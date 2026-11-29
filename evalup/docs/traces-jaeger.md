@@ -27,7 +27,8 @@ exporters:
     path: /var/tmp/evalup-spans.jsonl
     format: json                         # one OTLP ExportTraceServiceRequest per line;
                                          # normalize_trace.py reads that JSON Lines shape
-    rotation: { max_megabytes: 100, max_backups: 3 }
+    rotation: { max_megabytes: 100, max_backups: 3 }   # size it above one run:
+                                         # a rotation mid-case can drop a repeat's trace
   otlp/jaeger:                           # keep the dashboard you have
     endpoint: localhost:4317             # Jaeger accepts OTLP natively since 1.35
     tls: { insecure: true }

@@ -33,6 +33,23 @@ says when a release bumps it.
 
 ### Changed
 
+- **One trace wait per case at k > 1 (#17).** A single-turn case sends
+  its k repeats back to back, waits for the trace store once, then scores
+  each repeat on its own trace id, as before. It used to wait after every
+  repeat. The one wait ends when the store is quiet with every repeat's
+  trace in it, or at `max_wait_s`, so a batch flushed later than
+  `quiescence_ms` still lands; a lost trace now holds its case for
+  `max_wait_s`, and a repeat whose call failed is not waited for. The
+  store is read once at that point and every repeat is collected from that
+  read. Conversations are unchanged: a turn's verdict decides whether the
+  next turn is sent. The dry run's `wait_floor_s` counts one window per
+  single-turn case. On a TypeScript streaming tool agent exporting OTel
+  through a collector, 6 cases at k = 3 took 123.5 s instead of 187.9 s
+  live (12 cases with a fake model: 74.6 s, not 232.3 s), every repeat
+  verdict identical and no `infra_incomplete`. The repeats now reach the
+  app sooner one after another, so a rate-limited app wants
+  `invocation.rate_limit`. `SCORING_VERSION` unchanged: no verdict moves.
+
 - **`discover` sets the trace wait from the exporter (#15).** It wrote
   `traces.completeness.quiescence_ms: 3000` for every app. Now spans sent
   at once (a simple span processor, a collector's short batch timeout) get
@@ -52,6 +69,13 @@ says when a release bumps it.
 
 ### Fixed
 
+- **Pre-flight's trace join waits for the health check's trace.** It
+  checked the store the instant the response came back, but an exporter
+  sends after the response, so every app whose spans go through an SDK
+  exporter or a collector exited 3 ("did not arrive"). It now polls up to
+  `traces.completeness.max_wait_s`. Found on the first live run with a trace
+  store (a TypeScript streaming tool agent, OTel → collector → file).
+  `SCORING_VERSION` unchanged: no verdict moves.
 - `wait-run` on a `--not-before` run could exit 2 ("not a run directory
   run_cases.py has started") over a run that had finished. Past its wait, a
   one-case run starts and exits in about one `ps` call, so the first probe

@@ -2371,11 +2371,16 @@ class Runner:
                 "came back from the health check; declare "
                 "invocation.health_check as a real app call so the join can "
                 "be verified before spend")
-        if not self.trace_present(location, health["trace_id"]):
+        # An exporter sends after the response (a span ends with it, then a
+        # batch or a collector's flush), so the trace is waited for, up to
+        # max_wait_s -- the same bound a case's trace gets. Checked at once,
+        # a real exporter would fail here every time.
+        if not self.wait_for_trace(location, health["trace_id"]):
             preflight_fail(
-                "health-check trace {} did not arrive in {} -- traces are "
+                "health-check trace {} did not arrive in {} within "
+                "traces.completeness.max_wait_s ({} s) -- traces are "
                 "declared queryable but do not join".format(
-                    health["trace_id"], location))
+                    health["trace_id"], location, self.max_wait_s()))
         self.trace_state["collected"] = True
         self.trace_state["location"] = location
 
@@ -2601,15 +2606,33 @@ class Runner:
         except OSError:
             return False
 
-    def wait_for_quiescence(self, location):
-        """Poll the store until it stops growing, or give up at max_wait_s."""
-        completeness = (self.adapter.get("traces") or {}).get("completeness") \
-            or {}
-        quiet_s = (completeness.get("quiescence_ms") or 3000) / 1000.0
-        max_wait = completeness.get("max_wait_s") or 30
-        deadline = time.time() + max_wait
+    def completeness(self):
+        return (self.adapter.get("traces") or {}).get("completeness") or {}
+
+    def max_wait_s(self):
+        return self.completeness().get("max_wait_s") or 30
+
+    def wait_for_trace(self, location, trace_id):
+        """Pre-flight's join: poll until the trace is in the store, or give
+        up at max_wait_s. Presence only; quiescence is a case's concern."""
+        deadline = time.time() + self.max_wait_s()
+        while True:
+            if self.trace_present(location, trace_id):
+                return True
+            if time.time() >= deadline:
+                return False
+            time.sleep(0.1)
+
+    def wait_for_quiescence(self, location, require=()):
+        """Poll the store until it stops growing, or give up at max_wait_s.
+        With `require` (trace ids), quiet also needs every one of them in
+        the store: settle_store's shared wait must not end before a late
+        batch lands, which k waits of their own would have seen (#17)."""
+        quiet_s = (self.completeness().get("quiescence_ms") or 3000) / 1000.0
+        deadline = time.time() + self.max_wait_s()
         last = None
         stable_since = None
+        interval = min(0.05, quiet_s)
         while time.time() < deadline:
             try:
                 stat = os.stat(location)
@@ -2620,16 +2643,57 @@ class Runner:
             if current != last:
                 last, stable_since = current, now
             elif stable_since is not None and now - stable_since >= quiet_s:
-                return True
-            time.sleep(min(0.05, quiet_s))
+                if all(self.trace_present(location, trace_id)
+                       for trace_id in require):
+                    return True
+                # Quiet, but a repeat's trace is still out: poll on, more
+                # slowly, since each check reads the whole store.
+                interval = max(interval, min(0.25, quiet_s))
+            time.sleep(interval)
         return False
 
-    def collect_trace(self, case_dir, trace_id, body=None):
+    def settle_store(self, records):
+        """#17: one quiescence wait for a single-turn case's k repeats, sent
+        back to back. Returns {"quiet", "snapshot"} for
+        collect_trace, or None when nothing here would wait (k = 1, no
+        store, a response-borne trace, or no repeat with a trace id), so
+        collect_trace keeps its own path. Each repeat is still collected by
+        its own trace id, never by time.
+
+        The wait ends only once the store is quiet AND every awaited trace
+        is in it (else at max_wait_s), so no repeat gets less time to land
+        than its own wait gave it; a lost trace holds the case for
+        max_wait_s instead of one quiet window. A repeat whose call failed
+        is not awaited: its trace layers are infra_error whatever arrives.
+        The store is read ONCE, right then, and every repeat is collected
+        from that snapshot, so a write landing while earlier repeats are
+        scored never reaches a later one."""
+        if len(records) < 2 or not self.trace_state["collected"] \
+                or self.trace_state.get("source") == RESPONSE_TRACE_SOURCE:
+            return None
+        ids = [record["response"]["trace_id"] for record in records
+               if record["response"]["trace_id"]]
+        if not ids:
+            return None
+        awaited = [record["response"]["trace_id"] for record in records
+                   if record["response"]["trace_id"] and not record["error"]]
+        location = self.trace_state["location"]
+        quiet = self.wait_for_quiescence(location, awaited)
+        try:
+            with open(location, encoding="utf-8") as fh:
+                snapshot = fh.read()
+        except OSError:
+            snapshot = None
+        return {"quiet": quiet, "snapshot": snapshot}
+
+    def collect_trace(self, case_dir, trace_id, body=None, settled=None):
         """Copy the store's bytes for this case and say whether it joined.
 
         Returns (collected, reason). A trace that never arrives is
         infra_incomplete for the trace-dependent layers only -- never a fail
-        (SS7). The case's other layers still score.
+        (SS7). The case's other layers still score. `settled` is the result
+        of the wait the caller already did (settle_store's dict); None
+        waits here.
         """
         if self.trace_state.get("source") == RESPONSE_TRACE_SOURCE:
             return self.trace_from_response(case_dir, trace_id, body)
@@ -2638,16 +2702,19 @@ class Runner:
             return False, ("no trace id (a non-empty string) on the "
                            "response; correlation is "
                            "{!r}".format(self.trace_state["correlation"]))
-        quiet = self.wait_for_quiescence(location)
-        if not self.trace_present(location, trace_id):
+        quiet = self.wait_for_quiescence(location) if settled is None \
+            else settled["quiet"]
+        spans = settled["snapshot"] if settled is not None else None
+        if spans is None:
+            try:
+                with open(location, encoding="utf-8") as fh:
+                    spans = fh.read()
+            except OSError:
+                spans = ""      # unreadable reads as absent, as before
+        if trace_id not in spans:
             return False, ("trace {} not in {} after {}".format(
                 trace_id, location,
                 "quiescence" if quiet else "max_wait_s"))
-        try:
-            with open(location, encoding="utf-8") as fh:
-                spans = fh.read()
-        except OSError as exc:
-            return False, f"cannot read trace store: {exc}"
         atomic_write(os.path.join(case_dir, "trace.json"), spans)
         return True, None
 
@@ -3298,10 +3365,17 @@ class Runner:
                     attempts = [self.converse(case, n, scratches)
                                 for n in range(1, self.k + 1)]
                 else:
+                    # #17: all k repeats first, then ONE wait for the
+                    # store, then each scored on its own trace id. A
+                    # conversation cannot do this: a turn's verdict decides
+                    # whether the next turn is sent.
+                    records = [self.invoke_once(case, n)
+                               for n in range(1, self.k + 1)]
+                    settled = self.settle_store(records)
                     attempts = [
-                        self.scored_attempt(case, self.invoke_once(case, n),
-                                            expect_path, None, scratches)
-                        for n in range(1, self.k + 1)]
+                        self.scored_attempt(case, record, expect_path, None,
+                                            scratches, settled)
+                        for record in records]
                 if any(a["record"]["crashed"] for a in attempts) \
                         and case.get("category") in CRASH_RATE_CATEGORIES:
                     self.crashes += 1
@@ -3368,7 +3442,8 @@ class Runner:
         return {"request": request, "response": response, "error": None,
                 "crashed": False}
 
-    def scratch_for(self, record, scratches, wants_trace, expect=None):
+    def scratch_for(self, record, scratches, wants_trace, expect=None,
+                    settled=None):
         """A fresh scratch dir outside the run tree holding the scorers'
         inputs: `expect` (a turn's) as expect.json, the answer as
         answer.txt, and the trace when this run collects one and the
@@ -3384,13 +3459,14 @@ class Runner:
         if wants_trace and self.trace_state["collected"]:
             trace_collected, trace_reason = self.collect_trace(
                 scratch, record["response"]["trace_id"],
-                record["response"]["body"])
+                record["response"]["body"], settled)
         return scratch, trace_collected, trace_reason
 
-    def scored_attempt(self, case, record, expect_path, skip, scratches):
+    def scored_attempt(self, case, record, expect_path, skip, scratches,
+                       settled=None):
         """One repeat: materialize its scorer inputs, then score it (SS5)."""
         scratch, trace_collected, trace_reason = self.scratch_for(
-            record, scratches, not skip)
+            record, scratches, not skip, settled=settled)
         layers = self.score_layers(case, record, skip, scratch, expect_path,
                                    trace_collected, trace_reason)
         return {"n": record["response"]["repeat"], "record": record,
@@ -4925,6 +5001,10 @@ def dry_run_report(runner, plan_path=None):
             continue
         turns = conversation_turns(case)
         n = len(turns) if turns is not None else 1
+        if turns is None:
+            # #17: a single-turn case's k repeats share one wait.
+            planned.append((plan["k"], quiet_s))
+            continue
         # turn_delay_s runs from the previous reply (#17), so the
         # quiescence wait after a turn already covers part of it.
         planned.append((plan["k"] * n,
@@ -4957,8 +5037,9 @@ def dry_run_report(runner, plan_path=None):
         "wait_floor_s": round(sum(wait for _, wait in planned), 3),
         "wait_floor_note": (
             "seconds the run waits beyond the app's own latency, with no "
-            "retry: the trace quiescence window after every app call when "
-            "traces are collected from a store, plus whatever part of "
+            "retry: the trace quiescence window when traces are collected "
+            "from a store (once per single-turn case, after its k repeats; "
+            "after every conversation turn), plus whatever part of "
             "turn_delay_s that window has not covered between a "
             "conversation's turns (the delay runs from the previous reply). "
             "A real run is slower"),

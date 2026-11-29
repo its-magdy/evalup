@@ -36,7 +36,7 @@ run_cases.py --probe --adapter <state>/adapter.yaml --message "<text>"
 | `--out DIR` | the run directory to write. Must equal `<state>/reports/<run_id>` where `run_id` is the plan's. Required except with `--verify`. |
 | `--resume` | continue an interrupted run into an existing `--out` (§8). Without it, a non-empty `--out` is exit 2. |
 | `--verify DIR` | run **only** the completeness check (§9) over an existing run directory and exit. No app calls, no scoring, no writes. |
-| `--dry-run` | plan validation + pre-flight (§4) minus the health check (§4.3) + print the resolved case list and cost inputs; write nothing, call the app zero times. The cost inputs: `app_calls_planned` (a call per case or conversation turn, × `k`, no retry), `app_calls_max` (that × `execution.max_attempts`, a conversation retried from turn 1) and `wait_floor_s` (seconds waited beyond latency, no retry: `quiescence_ms` per call when traces come from a store, plus the part of `turn_delay_s` it leaves uncovered). Under `invocation.rate_limit` (§7), also `rate_limit` and `pace_floor_s`/`pace_max_s`: the least seconds it lets those two counts span (health check aside; not in `wait_floor_s`). A `pace_floor_s` ≥ 1800 s adds `resume_expected` (#144); a recent run, `earliest_start` (§7); unset login, `unresolved_login` (§3). |
+| `--dry-run` | plan validation + pre-flight (§4) minus the health check (§4.3) + print the resolved case list and cost inputs; write nothing, call the app zero times. The cost inputs: `app_calls_planned` (a call per case or conversation turn, × `k`, no retry), `app_calls_max` (that × `execution.max_attempts`, a conversation retried from turn 1) and `wait_floor_s` (seconds waited beyond latency, no retry: `quiescence_ms` per single-turn case or conversation turn when traces come from a store, plus the part of `turn_delay_s` it leaves uncovered). Under `invocation.rate_limit` (§7), also `rate_limit` and `pace_floor_s`/`pace_max_s`: the least seconds it lets those two counts span (health check aside; not in `wait_floor_s`). A `pace_floor_s` ≥ 1800 s adds `resume_expected` (#144); a recent run, `earliest_start` (§7); unset login, `unresolved_login` (§3). |
 | `--not-before TIME` | start no earlier than TIME (ISO 8601 with a UTC offset — `Z`, `+HH:MM` or `+HHMM`, any fraction ignored — at most 24 h + 5 s ahead; else exit 2). The runner waits after plan validation and the `--out` check, before pre-flight, **writing nothing**: killed while waiting, it leaves no run. `started_at` is the wait's end. With `--dry-run`: no wait, and the report adds `not_before` and `start_wait_s`. `wait_run.py` treats an absent `--out` as `not_started` (exit 3) unless `ps` shows no runner naming it. |
 | `--cost-from PATH` | `--dry-run` only (else exit 2): a run's `score_cost.py` output. The report's `estimate` always carries `messages`, `messages_max` and `models` (`manifest_extra.app.model`, or the cost file's); `usd`, `usd_max` and `usd_per_message` only when that run is `priced`: its `cost.all_repeats.usd` over `messages_with_usage` when `priced` (#129), else its `cost.usd` over the messages its priced cases sent (a case whose trajectories `score_cost.py` would price; a conversation counts its `turns_sent`), × this plan's messages (`rate_basis`). Else null; no price is assumed. A rate from another k is caveated in `note`. |
 | `--baseline-verdicts PATH` | a previous run's `verdicts_for_stats.jsonl`. Shells out to `stats.py` after scoring and writes `comparison.json` (§5.6). |
@@ -364,8 +364,8 @@ beyond the health check.
    other value but `response | view-only | none` (a typo: `otlp`) exits 3
    naming all four.
    - `source` in the queryable set **and** `correlation` explicit → verify a
-     trace arrives and joins on the health-check call, which must be
-     declared. No join, or no `invocation.health_check` → exit 3.
+     trace arrives (up to `max_wait_s`) and joins on the declared health
+     check. No join, or no `invocation.health_check` → exit 3.
    - `source: response` → tool calls are read off each response (an `sse`
      body's `tool_calls`, or the list at `traces.tool_calls_path`, default
      `tool_calls`) and written as `gen_ai` spans to the case's `trace.json`,
@@ -633,7 +633,9 @@ judged layer is `unjudged` in all of them and is never `pass`/`fail`.
 
 ### 5.5 Repeats (`k > 1`)
 
-Each repeat is a full independent invoke + score. The runner accumulates
+Each repeat is a full independent invoke + score. A single-turn case sends
+all k, waits once (until the store is quiet with every repeat's trace in it,
+or `max_wait_s`), then scores each on its own trace id. The runner accumulates
 `<out>/repeats.jsonl` (`{"case_id", "verdict"}`, k rows per case) and invokes
 `reduce_repeats.py` once at the end into `<out>/reliability.json` for the
 pass@k / pass^k gap.
@@ -641,13 +643,11 @@ pass@k / pass^k gap.
 **A case contributes to `repeats.jsonl` only when all k of its repeats scored
 `pass` or `fail`** (`reduce_repeats.py` refuses any other verdict, and a case
 with fewer than `--k` rows). The excluded cases and their verdicts are named
-in `reliability.json` under `excluded_cases`, never dropped quietly. When no
-case qualifies, the runner writes `reliability.json` as `unscored` with that
-reason rather than invoking the reducer.
+in `reliability.json` under `excluded_cases`. When no case qualifies, the
+runner writes `reliability.json` as `unscored` with that reason.
 
-Each repeat's scorer inputs are materialized in a **scratch directory outside
-the run tree**, and only the representative repeat's are copied in: §6's
-`repeats/<n>/` holds exactly three files.
+Each repeat's scorer inputs live in a **scratch directory outside the run
+tree**; only the representative repeat's are copied in (§6).
 
 A conversation's repeat re-runs the **whole** conversation, and the fold
 below is unchanged: one conversation is one case (§7.1).
@@ -910,16 +910,15 @@ conversation attempt:
    adapter's existing paths, score the turn with the existing layers against
    its expect (a checkpoint, or the final turn's top-level `expect`, with
    `every_turn` overlaid), and `roll_up()` the turn. Before turns 2+, the runner
-   waits until `turn_delay_s` has passed since the previous turn's response
-   arrived: the quiescence wait and scoring since then count toward it, and
-   the gap after the reply is never shorter than `turn_delay_s`.
+   waits until `turn_delay_s` has passed since the previous response
+   arrived; the quiescence wait and scoring count toward it.
 3. **Stop at the first turn that rolls up `fail` or `infra_*`; continue past
    `unscored`.** `verdict.json` records `failed_turn` and `stop_reason`.
 
 **The case verdict is `roll_up()` over the union of every sent turn's
 layers**, keyed `t<n>.<layer>`. The rollup strips the prefix before checking
 §10 rules 5-6, so `http` and `loops` still cannot carry a conversation to
-`pass`. A single-turn case has no prefix and rolls up exactly as before.
+`pass`. A single-turn case has no prefix.
 **A checkpoint can veto, never certify:** a union `pass` stands only when the
 final turn has a `pass` on a layer other than `http`/`loops`, or when no layer
 but those is applicable on any turn; otherwise the case is `unscored`

@@ -3697,6 +3697,254 @@ class TestTraceIdShape(RunnerCase):
         self.assertIn("a non-empty string", payload["error"])
 
 
+class TestPreflightJoinWaits(RunnerCase):
+    """SS4.4's join on a real exporter: the health check's span reaches the
+    store AFTER the response (#17/#39 live proof, 2026-11-29). Checked at
+    once, every asynchronous exporter failed pre-flight with exit 3."""
+
+    TRACE_ID = "5bf92f3577b34da6a3ce929d0e0e4737"
+    delay_s = 0.6
+
+    def setUp(self):
+        super().setUp()
+        self.spans = self.tmp / "spans.jsonl"
+        self.spans.write_text("", encoding="utf-8")
+        type(self).spans_path = self.spans
+
+    @classmethod
+    def responder(cls, path, body, headers):
+        if cls.delay_s is not None:
+            line = json.dumps(otlp([span(cls.TRACE_ID, "aaaaaaaaaaaaaaa1",
+                                         "invoke_agent", "units")]))
+            target = cls.spans_path
+
+            def export():
+                # A late timer may fire after the test removed its tmp dir.
+                with contextlib.suppress(OSError), \
+                        open(target, "a", encoding="utf-8") as fh:
+                    fh.write(line + "\n")
+            threading.Timer(cls.delay_s, export).start()
+        return 200, {"message": "ok"}, {
+            "traceparent": f"00-{cls.TRACE_ID}-00f067aa0ba902b7-01"}
+
+    def traced_plan(self, max_wait_s):
+        plan = make_plan(self.state, self.app.base_url)
+        plan["adapter"]["traces"] = {
+            "source": "otlp-file", "convention": "gen_ai",
+            "correlation": "traceparent-echo", "location": str(self.spans),
+            "completeness": {"quiescence_ms": 10, "max_wait_s": max_wait_s}}
+        plan["adapter"]["invocation"]["health_check"] = {
+            "method": "POST", "path": "/api/chat/ask", "expect_status": [200]}
+        return plan
+
+    def test_a_trace_that_lands_after_the_response_joins(self):
+        rc, _, proc = self.invoke(self.traced_plan(5))
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        self.assertTrue(self.read("manifest.yaml")["traces"]["collected"])
+
+    def test_a_trace_that_never_lands_exits_3_after_max_wait(self):
+        type(self).delay_s = None
+        self.addCleanup(setattr, type(self), "delay_s", 0.6)
+        started = time.time()
+        rc, payload, proc = self.invoke(self.traced_plan(2))
+        self.assertEqual(rc, 3, proc.stdout + proc.stderr)
+        # The runner starts in well under 2 s: an exit 3 on the first
+        # check would come back long before this.
+        self.assertGreaterEqual(time.time() - started, 2)
+        self.assertIn("max_wait_s (2 s)", payload["error"])
+
+
+class TestOneWaitPerCase(RunnerCase):
+    """#17 item 1: a single-turn case sends its k repeats back to back,
+    waits for the store ONCE, then scores each repeat on its own trace id.
+    Each send exports its spans late (as a real exporter does) and names a
+    different tool, so a repeat scored on another's trace would show."""
+
+    QUIET_MS = 1500
+    TOOLS = ("list_invoices", "delete_invoice", "list_invoices")
+    export_delay_s = 0.2
+    lose_case_traces = False
+    lock = threading.Lock()
+
+    def setUp(self):
+        super().setUp()
+        self.spans = self.tmp / "spans.jsonl"
+        self.spans.write_text("", encoding="utf-8")
+        type(self).spans_path = self.spans
+        type(self).sent = []
+
+    @classmethod
+    def responder(cls, path, body, headers):
+        trace_id = os.urandom(16).hex()
+        spans = [span(trace_id, "aaaaaaaaaaaaaaa1", "invoke_agent", "units")]
+        if path != "/health":
+            tool = cls.TOOLS[len(cls.sent) % len(cls.TOOLS)]
+            cls.sent.append((time.time(), trace_id, tool))
+            spans.append(span(trace_id, "aaaaaaaaaaaaaaa2", "execute_tool",
+                              tool))
+        line = json.dumps(otlp(spans))
+        target = cls.spans_path
+
+        def export():
+            # A late timer may fire after the test removed its tmp dir.
+            with cls.lock, contextlib.suppress(OSError), \
+                    open(target, "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+        if path == "/health" or not cls.lose_case_traces:
+            threading.Timer(cls.export_delay_s, export).start()
+        return 200, {"message": "ok"}, {
+            "traceparent": f"00-{trace_id}-00f067aa0ba902b7-01"}
+
+    def set_class(self, **values):
+        for name, value in values.items():
+            self.addCleanup(setattr, type(self), name, getattr(self, name))
+            setattr(type(self), name, value)
+
+    def traced_plan(self, k=3, max_wait_s=10):
+        case = make_case("c-0001")
+        case["expect"]["tools"] = {"subset": ["list_invoices"],
+                                   "forbidden": ["delete_invoice"]}
+        plan = make_plan(self.state, self.app.base_url, cases=[case], k=k)
+        plan["adapter"]["traces"] = {
+            "source": "otlp-file", "convention": "gen_ai",
+            "correlation": "traceparent-echo", "location": str(self.spans),
+            "completeness": {"quiescence_ms": self.QUIET_MS,
+                             "max_wait_s": max_wait_s}}
+        plan["adapter"]["invocation"]["health_check"] = {
+            "method": "POST", "path": "/health", "expect_status": [200]}
+        plan["capability_matrix"]["trajectory"] = {"enabled": True}
+        return plan
+
+    def test_each_repeat_is_scored_on_its_own_trace(self):
+        rc, _, proc = self.invoke(self.traced_plan())
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        self.assertEqual(len(self.sent), 3)
+        for n, (_, trace_id, tool) in enumerate(self.sent, start=1):
+            with self.subTest(repeat=n):
+                repeat = self.out_dir() / "cases" / "c-0001" / "repeats" / str(n)
+                response = json.loads((repeat / "response.json").read_text())
+                self.assertEqual(response["trace_id"], trace_id)
+                layers = json.loads(
+                    (repeat / "verdict.json").read_text())["layers"]
+                trajectory = layers["trajectory"]
+                self.assertEqual(trajectory["detail"]["observed"], [tool])
+                self.assertEqual(trajectory["verdict"],
+                                 "fail" if tool == "delete_invoice" else "pass")
+        verdict = self.read("cases", "c-0001", "verdict.json")
+        self.assertEqual([r["verdict"] for r in verdict["repeats"]],
+                         ["pass", "fail", "pass"])
+
+    def test_the_repeats_are_sent_before_the_one_wait(self):
+        """Waiting per repeat put >= QUIET_MS (here 3 s) between sends; back
+        to back they are milliseconds apart, so 2 s is load headroom."""
+        self.set_class(QUIET_MS=3000)
+        rc, _, proc = self.invoke(self.traced_plan())
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        times = [at for at, _, _ in self.sent]
+        gaps = [later - earlier for earlier, later in zip(times, times[1:])]
+        self.assertLess(max(gaps), 2.0, gaps)
+
+    def test_a_batch_later_than_the_quiet_window_still_scores(self):
+        """A batch exporter flushing after quiescence_ms: a store quiet at
+        nothing must not end the shared wait, or every repeat would be
+        infra_incomplete where k waits of their own scored repeats 2..k."""
+        self.set_class(QUIET_MS=300, export_delay_s=1.5)
+        rc, _, proc = self.invoke(self.traced_plan())
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        verdict = self.read("cases", "c-0001", "verdict.json")
+        self.assertEqual([r["verdict"] for r in verdict["repeats"]],
+                         ["pass", "fail", "pass"])
+
+    def test_lost_traces_are_infra_after_max_wait_on_every_repeat(self):
+        self.set_class(QUIET_MS=200, lose_case_traces=True)
+        rc, _, proc = self.invoke(self.traced_plan(k=2, max_wait_s=2))
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        for n in (1, 2):
+            with self.subTest(repeat=n):
+                repeat = self.out_dir() / "cases" / "c-0001" / "repeats" / str(n)
+                layer = json.loads((repeat / "verdict.json").read_text())[
+                    "layers"]["trajectory"]
+                self.assertEqual(layer["verdict"], "infra_incomplete")
+                self.assertIn("after max_wait_s", json.dumps(layer))
+
+    def test_dry_run_counts_one_wait_per_single_turn_case(self):
+        rc, payload, proc = self.invoke(self.traced_plan(k=3),
+                                        extra_argv=["--dry-run"])
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        self.assertEqual(payload["app_calls_planned"], 3)
+        self.assertEqual(payload["wait_floor_s"], self.QUIET_MS / 1000.0)
+
+
+class TestSettleStore(unittest.TestCase):
+    """settle_store in process (#17 review): what the shared wait hands
+    each repeat's collect_trace, with the store under the runner's feet."""
+
+    A, B = "a" * 32, "b" * 32
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.spans = self.tmp / "spans.jsonl"
+        plan = make_plan(self.tmp / ".evalup", "http://unused.invalid")
+        plan["adapter"]["traces"] = {
+            "source": "otlp-file", "location": str(self.spans),
+            "completeness": {"quiescence_ms": 50, "max_wait_s": 2}}
+        self.runner = run_cases.Runner(plan, str(self.tmp / "out"))
+        # Pre-flight would load it; this test never runs pre-flight.
+        self.runner.adapter = plan["adapter"]
+        self.runner.trace_state.update({
+            "collected": True, "source": "otlp-file",
+            "location": str(self.spans), "correlation": "traceparent-echo"})
+
+    def write(self, *trace_ids):
+        self.spans.write_text("".join(
+            json.dumps(otlp([span(t, "aaaaaaaaaaaaaaa1", "invoke_agent",
+                                  "units")])) + "\n" for t in trace_ids),
+            encoding="utf-8")
+
+    @staticmethod
+    def record(trace_id, error=None):
+        return {"response": {"trace_id": trace_id}, "error": error}
+
+    def collect(self, trace_id, settled):
+        case_dir = self.tmp / trace_id[:4]
+        case_dir.mkdir(exist_ok=True)
+        joined, reason = self.runner.collect_trace(str(case_dir), trace_id,
+                                                   settled=settled)
+        text = (case_dir / "trace.json").read_text() if joined else None
+        return joined, reason, text
+
+    def test_every_repeat_is_collected_from_one_snapshot(self):
+        """A write landing while repeat 1 is scored (another writer's half
+        line) never reaches repeat 2's trace.json."""
+        self.write(self.A, self.B)
+        settled = self.runner.settle_store([self.record(self.A),
+                                            self.record(self.B)])
+        before = self.spans.read_text()
+        self.assertTrue(settled["quiet"])
+        with open(self.spans, "a", encoding="utf-8") as fh:
+            fh.write('{"resourceSpans": [')
+        for trace_id in (self.A, self.B):
+            with self.subTest(trace_id=trace_id):
+                joined, _, text = self.collect(trace_id, settled)
+                self.assertTrue(joined)
+                self.assertEqual(text, before)
+
+    def test_a_failed_call_is_not_waited_for(self):
+        """Its trace layers are infra_error whatever arrives, so it does not
+        hold the case for max_wait_s."""
+        self.write(self.A)
+        started = time.time()
+        settled = self.runner.settle_store(
+            [self.record(self.A), self.record(self.B, error="HTTP 503")])
+        self.assertLess(time.time() - started, 1.5)
+        self.assertTrue(settled["quiet"])
+
+    def test_k1_is_left_to_collect_trace(self):
+        self.write(self.A)
+        self.assertIsNone(self.runner.settle_store([self.record(self.A)]))
+
+
 class TestRollUpRunTriggeredRows(unittest.TestCase):
     """SS10 rules 5-6 over `loops`, the row a collected trace adds to every
     case."""
