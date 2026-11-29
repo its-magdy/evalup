@@ -482,7 +482,10 @@ versions. Diffs between incomparable runs are refused.
   injection and wider red-teaming, use promptfoo's red-team tools
   (`promptfoo redteam`, <https://www.promptfoo.dev/docs/red-team/>), which
   are built for it.
-- **Runs are serial.** 100 cases × 3 repeats at 8 s a call is about 40 minutes.
+- **Runs are serial.** 100 cases × 3 repeats at 8 s a call is about 40
+  minutes, or ~57 with traces: after each call the runner waits for the trace
+  store to go quiet (`quiescence_ms`, 3 s by default). `traces.source:
+  response` has no store, so no wait.
 - **Trace conventions move.** The OpenTelemetry `gen_ai.*` conventions are
   still Development status upstream, so `scripts/normalize_trace.py` tracks a
   moving spec.
