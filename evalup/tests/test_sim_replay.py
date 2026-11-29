@@ -113,6 +113,7 @@ class TestWrite(ReplayCase):
         self.assertEqual(case["split"], ["full"])
         self.assertEqual(case["review"]["status"], "pending")
         self.assertEqual(case["provenance"]["replay_of"], "s-order-01-a1")
+        self.assertEqual(case["id"], "r-t1-s-order-01-a1")
         self.assertEqual(case["provenance"]["simulator"]["model_id"],
                          "claude-opus-5-5")
         self.assertEqual(case["expect"], {})
@@ -229,10 +230,61 @@ class TestReproduce(ReplayCase):
         self.turn(out["dir"], "garbage")
         rc, y, _ = self.replay("yield", "--session", str(self.session),
                                "--state-dir", str(self.state))
-        self.assertEqual(y["transcripts"], 1)
-        self.assertEqual(y["voided"], 1)
-        self.assertEqual(y["replays_reproduced"], 1)
-        self.assertEqual(y["yield"], 1.0)
+        groups = y["by_simulator_key"]
+        # A reply that never parsed reported no model id: unpooled.
+        self.assertEqual(groups["unpooled"]["voided"], 1)
+        (group,) = [g for k, g in groups.items() if k != "unpooled"]
+        self.assertEqual(group["transcripts"], 1)
+        self.assertEqual(group["replays_reproduced"], 1)
+        self.assertEqual(group["yield"], 1.0)
+        # Another session's transcripts share directory names: its yield
+        # does not count this session's check.
+        self.session = self.state / "simulations" / "runs" / "t2"
+        rc, out, _ = self.start()
+        self.turn(out["dir"], stop())
+        rc, y, _ = self.replay("yield", "--session", str(self.session),
+                               "--state-dir", str(self.state))
+        (group,) = y["by_simulator_key"].values()
+        self.assertEqual(group["transcripts"], 1)
+        self.assertEqual(group["replays_checked"], 0)
+        self.assertEqual(group["yield"], 0.0)
+
+    def test_an_empty_final_expect_is_refused_at_plan(self):
+        cdir = self.transcript_dir()
+        draft, _ = self.draft(cdir)
+        rc, out, _ = self.replay(
+            "plan", "--draft", str(draft), "--converted",
+            str(self.converted()), "--state-dir", str(self.state))
+        self.assertEqual(rc, 2)
+        self.assertIn("final expect is empty", out["error"])
+
+    def test_a_final_turn_that_certifies_nothing_does_not_reproduce(self):
+        """Routing is disabled in the matrix, so a final `route` check is
+        not graded: the runner's case verdict is not pass, and neither is
+        the check's."""
+        cdir = self.transcript_dir()
+        draft, _ = self.draft(cdir)
+        self.review(draft, "{route: orders}")
+        rc, check = self.run_check(draft)
+        self.assertEqual(rc, 3, check)
+        self.assertFalse(check["reproduced"])
+
+    def test_only_the_planned_run_is_checked(self):
+        cdir = self.transcript_dir()
+        draft, _ = self.draft(cdir)
+        self.review(draft, '{answer: {must_contain: ["Friday"]}}')
+        rc, check = self.run_check(draft)
+        self.assertEqual(rc, 0, check)
+        old_run = check["run"]
+        rc, plan, _ = self.replay(
+            "plan", "--draft", str(draft), "--converted",
+            str(self.converted()), "--state-dir", str(self.state))
+        if plan["run_dir"] == old_run:
+            self.skipTest("re-planned within the same second")
+        rc, again, _ = self.replay("check", "--draft", str(draft), "--run",
+                                   old_run)
+        self.assertEqual(rc, 2)
+        self.assertIn("is not the run", again["error"])
 
     def validate(self, draft):
         case = self.as_json(draft)

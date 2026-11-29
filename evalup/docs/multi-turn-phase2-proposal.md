@@ -7,12 +7,12 @@ the owner approved §7 decision 1 (2a only), and **2a is built**:
 this note left open (the stop reply's `goal`, flag codes, the per-app
 ledger, the reproduce check's definition, the identity key without the
 scenario hash), those scripts' docstrings say what it does. 2b–2d are not
-built. #33 is parked
-(`later`) until Phase 1 is proven, and since 2026-11-27 it is: scripted
-conversations ran live on #27's app with client-sent history (#165;
-`multi-turn.md`'s status line predates that and still says unproven). The
-park comment also names outcome checks (#28) as a prerequisite. 2a below
-does not need them, because it certifies nothing; 2d does. Revised the same
+built, and 2a is not yet proven on a live app. When this note was
+written, #33 was parked (`later`) until Phase 1 was proven, which it was
+on 2026-11-27: scripted conversations ran live on #27's app with
+client-sent history (#165). The park comment also names outcome checks
+(#28) as a prerequisite. 2a below does not need them, because it
+certifies nothing; 2d does. Revised the same
 day after an independent second opinion, whose claims were checked
 against the code. This note is written against three rules that stand:
 

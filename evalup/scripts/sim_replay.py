@@ -9,8 +9,9 @@ k = 3, and which a human accepted. This script does the mechanical parts.
 
   write  --dir C --out <state>/simulations/replays/<id>.yaml
          [--through N] [--id ID]
-      Drafts the case from a transcript that ended `stopped` or `max_turns`
-      (a void or an abandoned attempt is not a transcript). Its input.turns
+      Drafts the case from a transcript (ended `stopped`, `max_turns` or
+      `app_error`; a void or an abandoned attempt is not one). Its default
+      id is r-<session>-<conversation dir>, unique across sessions. Its input.turns
       are the opening lines and each simulated line, as `user:` turns,
       through turn N when given (end the replay at the turn that failed).
       The app's recorded replies are NOT in it (the runner sends turns
@@ -25,26 +26,34 @@ k = 3, and which a human accepted. This script does the mechanical parts.
   plan   --draft D --converted <converted.json> --state-dir S [--k 3]
       The reproduce run's plan: the state's converted document with the
       draft as its ONLY case, through make_plan.py --mode regression (k = 3),
-      written to <state>/simulations/checks/<id>/plan.json with the draft's
-      sha256 beside it. Prints the run-cases command, whose --out is under
+      written to <state>/simulations/checks/<id>/plan.json, with the draft's
+      sha256, the run id and the plan's sha256 beside it (draft.json). A
+      draft whose final expect is empty is refused: the review writes the
+      final turn's claim first. Prints the run-cases command, whose --out is under
       simulations/ too -- outside reports/, run history and every series.
 
   check  --draft D --run <run dir>
       REPRODUCES iff, on every one of the k >= 3 repeats, every turn was
-      sent, every earlier turn (a checkpoint, or the implicit HTTP check)
-      rolled up `pass` -- an `unscored` checkpoint is not reproduced,
-      since the runner continues past it and a divergence there would go
-      unseen -- and the final turn's verdict is the same `pass` or `fail`
-      on all of them. A consistent final `fail` is the reproduced failure
-      the case exists for. Refused when the draft changed since its plan.
+      sent, every layer each turn asserts was graded (an `unscored` or
+      `unscorable` one is not reproduced: the runner continues past it, so
+      a divergence there would go unseen), every earlier turn rolled up
+      `pass`, and the runner's CASE verdict -- which a final turn certifies
+      only with a graded check of its own -- is the same `pass` or `fail`
+      on all of them. A consistent `fail` is the reproduced failure the
+      case exists for. Refused when the draft changed since its plan, when
+      --run is not the run that plan names, or when the run's plan_sha256
+      is not the plan's. The app must be the build the transcript was
+      recorded against.
       Writes check.json beside the plan and prints the `provenance.check`
       block the draft must carry before anyone accepts it:
       validate_cases.py refuses an accepted replay without one whose
       case_sha256 matches the case as it stands (`replay_unchecked`).
 
   yield  --session D --state-dir S
-      The replay yield (SS3): replays that reproduce / transcripts recorded
-      in the session, with the voids beside it.
+      The replay yield (SS3), per simulator key: replays that reproduce /
+      transcripts recorded in the session, with the voids beside it. A
+      check is matched to its transcript by the transcript's sha256, never
+      by directory name.
 
 Nothing here scores a case or reads a verdict into a decision: `check`
 reads an ordinary run's verdicts to say whether a draft is stable enough to
@@ -60,6 +69,7 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 
+import run_cases
 from _common import (
     SCHEMA_VERSION,
     BadJSON,
@@ -71,7 +81,7 @@ from _common import (
 )
 
 EXIT_NOT_REPRODUCED = 3
-TRANSCRIPT_STATUSES = ("stopped", "max_turns")   # converse.py's
+TRANSCRIPT_STATUSES = ("stopped", "max_turns", "app_error")  # converse.py's
 MIN_K = 3
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -115,7 +125,11 @@ def cmd_write(a):
         die(f"bad input: --through {through}: a replay is a conversation "
             f"of at least 2 turns, and this transcript has {len(turns)}")
     turns = turns[:through]
-    case_id = a.id or f"r-{transcript['dir_name']}"
+    # The session's name is in the default id: <scenario>-a<n> repeats
+    # across sessions, and two checks of one id would overwrite each other.
+    case_id = a.id or "r-{}-{}".format(
+        transcript.get("session") or os.path.basename(os.path.dirname(cdir)),
+        transcript["dir_name"])
     if unsafe_case_id(case_id):
         die(f"bad input: --id {case_id!r} is not a safe case id")
     out = os.path.abspath(a.out)
@@ -221,6 +235,11 @@ def cmd_plan(a):
     if a.k < MIN_K:
         die(f"bad input: --k {a.k}: the reproduce check is k >= {MIN_K}")
     case = load_draft(a.draft)
+    if not case.get("expect"):
+        die(f"bad input: --draft {a.draft}: the final expect is empty. The "
+            "review writes the final turn's claim before the check: a "
+            "replay that asserts nothing would 'reproduce' while certifying "
+            "nothing")
     converted = read_json(a.converted, "--converted")
     if not isinstance(converted, dict) or "adapter" not in converted:
         die("bad input: --converted: not convert_suite.py's combined "
@@ -248,10 +267,11 @@ def cmd_plan(a):
     if proc.returncode != 0:
         die(f"make_plan.py: {(proc.stdout or proc.stderr).strip()}")
     sha = replay_sha256(case)
+    plan_sha = run_cases.plan_sha256_of(read_json(plan_path, "the plan"))
     with open(os.path.join(where, "draft.json"), "w", encoding="utf-8") as fh:
         json.dump({"draft": os.path.abspath(a.draft), "case_sha256": sha,
-                   "k": a.k, "run_id": run_id, "planned_at": stamp()}, fh,
-                  indent=2)
+                   "k": a.k, "run_id": run_id, "plan_sha256": plan_sha,
+                   "planned_at": stamp()}, fh, indent=2)
     run_dir = os.path.join(where, run_id)
     print(json.dumps({
         "plan": plan_path, "case_id": case["id"], "case_sha256": sha,
@@ -265,8 +285,33 @@ def cmd_plan(a):
 
 # -- check --------------------------------------------------------------------
 
+GRADED = ("pass", "fail")
+
+
+def turn_problem(t, row, final):
+    """Why turn t of one repeat does not count as reproduced, or None.
+    Every layer the turn asserts must be graded (an `unscored` or
+    `unscorable` one is not: the runner continues past it, so a divergence
+    there would go unseen); an earlier turn must pass outright."""
+    if row is None:
+        return "not sent (a checkpoint stopped it, or infra)"
+    ungraded = sorted(name for name, layer in (row.get("layers") or {})
+                      .items()
+                      if name not in run_cases.RUN_TRIGGERED
+                      and layer.get("verdict") not in GRADED + ("n/a",))
+    if ungraded:
+        return "layer(s) not graded: " + ", ".join(ungraded)
+    if not final and row.get("verdict") != "pass":
+        return f"rolled up {row.get('verdict')}"
+    return None
+
+
 def check_run(case, run_dir):
-    """(reproduced, reasons, per-repeat rows) from an ordinary run."""
+    """(reproduced, reasons, per-repeat rows) from an ordinary run: on
+    every repeat every turn was sent, every earlier turn passed with each
+    layer it asserts graded, and the CASE verdict (the runner's own, which
+    a final turn certifies only with a graded check of its own) is the same
+    pass or fail on all of them."""
     case_dir = os.path.join(run_dir, "cases", case["id"])
     verdict = read_json(os.path.join(case_dir, "verdict.json"),
                         "the run's verdict")
@@ -277,35 +322,31 @@ def check_run(case, run_dir):
         return False, [f"the run has k = {k!r}; the check needs k >= "
                        f"{MIN_K}"], rows
     if verdict.get("verdict") == "skipped":
-        return False, ["the run skipped the case: "
-                       + str(verdict.get("stop_reason") or "see verdict")], rows
+        return False, ["the run skipped the case"], rows
     finals = []
     for n in range(1, k + 1):
-        rdir = os.path.join(case_dir, "repeats", str(n), "turns")
-        row = {"repeat": n, "turns": {}}
+        rdir = os.path.join(case_dir, "repeats", str(n))
+        case_verdict = read_json(os.path.join(rdir, "verdict.json"),
+                                 "a repeat verdict").get("verdict")
+        row = {"repeat": n, "case_verdict": case_verdict, "turns": {}}
         for t in range(1, turns + 1):
-            path = os.path.join(rdir, str(t), "verdict.json")
-            row["turns"][t] = read_json(path, "a turn verdict")["verdict"] \
+            path = os.path.join(rdir, "turns", str(t), "verdict.json")
+            turn_row = read_json(path, "a turn verdict") \
                 if os.path.isfile(path) else None
+            row["turns"][t] = None if turn_row is None \
+                else turn_row.get("verdict")
+            problem = turn_problem(t, turn_row, t == turns)
+            if problem:
+                reasons.append(f"repeat {n}, turn {t}: {problem}")
         rows.append(row)
-        sent = [t for t, v in row["turns"].items() if v is not None]
-        if len(sent) < turns:
-            reasons.append(f"repeat {n}: {len(sent)} of {turns} turns sent "
-                           "(a checkpoint stopped it, or infra)")
-            continue
-        early = {t: v for t, v in row["turns"].items()
-                 if t < turns and v != "pass"}
-        if early:
-            reasons.append(f"repeat {n}: earlier turn(s) not pass: "
-                           + ", ".join(f"t{t} {v}" for t, v in early.items()))
-        finals.append(row["turns"][turns])
+        finals.append(case_verdict)
     if not reasons:
-        if any(v not in ("pass", "fail") for v in finals):
-            reasons.append(f"the final turn was not graded on every repeat: "
-                           f"{finals}")
+        if any(v not in GRADED for v in finals):
+            reasons.append(f"the case verdict is not pass or fail on every "
+                           f"repeat: {finals}")
         elif len(set(finals)) != 1:
-            reasons.append(f"the final turn's verdict differs across "
-                           f"repeats: {finals}")
+            reasons.append(f"the case verdict differs across repeats: "
+                           f"{finals}")
     return not reasons, reasons, rows
 
 
@@ -318,11 +359,22 @@ def cmd_check(a):
         die("bad input: the draft changed since `sim-replay plan` "
             f"({planned.get('case_sha256')} then, {sha} now): plan and run "
             "it again")
-    reproduced, reasons, rows = check_run(case, os.path.abspath(a.run))
-    finals = sorted({r["turns"].get(max(r["turns"])) for r in rows
-                     if r["turns"]} - {None})
+    run = os.path.abspath(a.run)
+    if os.path.basename(run) != planned.get("run_id"):
+        die(f"bad input: --run {run} is not the run `sim-replay plan` made "
+            f"last for this draft ({planned.get('run_id')}): run that plan, "
+            "or plan again")
+    manifest = read_json(os.path.join(run, "manifest.yaml"),
+                         "the run's manifest")
+    if manifest.get("plan_sha256") != planned.get("plan_sha256"):
+        die("bad input: the run's plan_sha256 is not the plan's: the run "
+            "was made from another plan")
+    reproduced, reasons, rows = check_run(case, run)
+    finals = sorted({r["case_verdict"] for r in rows} - {None})
     result = {"case_id": case["id"], "case_sha256": sha,
               "replay_of": case["provenance"]["replay_of"],
+              "transcript_sha256": case["provenance"].get(
+                  "transcript_sha256"),
               "run": os.path.abspath(a.run), "k": len(rows),
               "reproduced": reproduced, "reasons": reasons,
               "final_verdict": finals[0] if reproduced else None,
@@ -352,36 +404,58 @@ def state_of(run_dir):
 
 # -- yield --------------------------------------------------------------------
 
+def transcript_key(t):
+    """converse.simulator_key, restated (the two scripts share no module
+    beyond _common, and this one must not import the app-side one)."""
+    simulator = t.get("simulator") or {}
+    if simulator.get("model_id") in (None, "unknown", "mixed"):
+        return "unpooled"
+    return "|".join(str(simulator.get(k)) for k in (
+        "requested_model", "model_id", "agent_sha256", "simulator_version"))
+
+
 def cmd_yield(a):
+    """Matched by transcript sha256, never by directory name: <scenario>-a1
+    repeats across sessions."""
     session = os.path.abspath(a.session)
-    transcripts, voided = [], 0
+    groups = {}
+    shas = {}
     for name in sorted(os.listdir(session)) if os.path.isdir(session) else []:
         path = os.path.join(session, name, "simulation", "transcript.json")
         if not os.path.isfile(path):
             continue
         t = read_json(path, "transcript")
+        group = groups.setdefault(transcript_key(t), {
+            "transcripts": 0, "voided": 0, "replays_checked": 0,
+            "replays_reproduced": 0})
         if t.get("status") in TRANSCRIPT_STATUSES:
-            transcripts.append(name)
+            group["transcripts"] += 1
+            shas[file_sha256(path)] = group
         elif t.get("status") == "unscored":
-            voided += 1
+            group["voided"] += 1
     root = os.path.join(os.path.abspath(a.state_dir), "simulations", "checks")
-    reproduced, checked = set(), set()
+    seen = set()
     for case_id in sorted(os.listdir(root)) if os.path.isdir(root) else []:
         path = os.path.join(root, case_id, "check.json")
-        if os.path.isfile(path):
-            check = read_json(path, "check")
-            if check.get("replay_of") in transcripts:
-                checked.add(check["replay_of"])
-                if check.get("reproduced"):
-                    reproduced.add(check["replay_of"])
-    n = len(transcripts)
+        if not os.path.isfile(path):
+            continue
+        check = read_json(path, "check")
+        sha = check.get("transcript_sha256")
+        if sha not in shas or sha in seen:
+            continue
+        seen.add(sha)
+        shas[sha]["replays_checked"] += 1
+        shas[sha]["replays_reproduced"] += 1 if check.get("reproduced") \
+            else 0
+    for group in groups.values():
+        n = group["transcripts"]
+        group["yield"] = round(group["replays_reproduced"] / n, 4) \
+            if n else None
     print(json.dumps({
-        "session": session, "transcripts": n, "voided": voided,
-        "replays_checked": len(checked), "replays_reproduced":
-        len(reproduced), "yield": round(len(reproduced) / n, 4) if n else None,
+        "session": session, "by_simulator_key": groups,
         "note": "yield = transcripts whose replay reproduced at k >= 3 / "
-                "transcripts recorded (proposal SS3); a low yield brings "
-                "seeded assistant turns forward"}, indent=2))
+                "transcripts recorded, per simulator key (proposal SS3); a "
+                "low yield brings seeded assistant turns forward"}, indent=2))
     return 0
 
 

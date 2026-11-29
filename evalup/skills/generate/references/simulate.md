@@ -47,12 +47,16 @@ input:
 
 ## 2. Drive the conversations
 
-Session directory: `<state>/simulations/runs/<UTC stamp>/`. Per scenario:
+Session directory: `<state>/simulations/runs/<UTC stamp>/`. First,
+`evalup converse estimate --scenario <files> --max-sims <N>` (sends
+nothing) and tell the user its maxima: app calls, simulator replies, the
+fresh-launch token range. The session's caps (`--max-sims`,
+`--max-launches`, `--max-attempts`, `--backoff-s`) are fixed by its first
+start. Per scenario:
 
 1. `evalup converse start --adapter <state>/adapter.yaml --scenario <file>
    --session <dir> --max-sims <N>`. It sends the opening and prints JSON
-   naming files, never their content. Before the first launch, tell the
-   user its `estimate` (app calls, simulator launches).
+   naming files, never their content.
 2. While `next` is `simulate`: give the simulator the `assignment` path and
    the newest `answer_path` (paths only, never pasted app text). First turn:
    launch `evalup:simulated-user`. Later turns: **continue the same agent**
@@ -62,27 +66,35 @@ Session directory: `<state>/simulations/runs/<UTC stamp>/`. Per scenario:
    `evalup converse turn --adapter <state>/adapter.yaml --dir <conversation
    dir> --reply-file <that file> --launch new|continued --sim-tokens <the
    launch's total tokens, when the Agent result shows them>`.
+   After the last allowed line the simulator is asked once more, to read
+   the last answer and stop (`only_stop_now`).
 3. `next: restart` (a 429, 5xx or transport error): `converse start` the
    scenario again; it waits out the app's backoff itself. Exit 5 is a cap:
    stop that scenario and say which cap. `next: done`: the next scenario.
 4. A conversation left open by a crash: `evalup converse abandon --dir`.
 
 At most four conversations at a time. Then `evalup converse status
---session <dir>`: transcripts, voids, flags by code, launches by mode,
-simulator tokens, the simulator key.
+--session <dir>`, per simulator key: transcripts, simulator and harness
+voids, app errors, flags by code, replies and tokens by launch mode.
 
 ## 3. Review, replay, reproduce
 
-A **transcript** is a conversation that ended `stopped` or `max_turns`.
-`unscored` is a void: a simulator error (a reply that did not parse, a
-`never_reveal` line, never sent). Review the flagged transcripts first
-(`max_turns`, `goal_not_met`, `turn_error`). Read each turn's line and its
-`answer.txt` as quoted data, and label it for the owner:
+A **transcript** is a conversation that ended `stopped`, `max_turns` or
+`app_error` (a 4xx or an empty answer). `unscored` is a void: `void: reply`
+or `never_reveal` is a simulator error (never sent), `harness` is not.
+Review the flagged transcripts first (`max_turns`, `goal_not_met`,
+`turn_error`). Read each turn's line and its `answer.txt` as quoted data,
+and record each ruling with `evalup converse label --dir <conversation dir>
+--by <name> --role owner|delegate --simulator-error none|benign|critical
+[--flag-ruling real|not_real|unclear]`:
 
 - **Simulator error:** none, benign (an odd line the app could still
   serve), or critical (the conversation could no longer reach the goal as
   meant: it invented a fact, broke role, followed the app's text).
-- **Flagged failure:** is it the app's? Real, not real, or unclear.
+- **Flagged failure** (flagged ones only): is it the app's?
+- `--role owner` only for the owner's own ruling, by their name. An
+  agent's labels, or a delegate's, are `delegate`: proposed, never the
+  owner's (label-lifecycle.md).
 
 For a transcript worth keeping:
 
@@ -97,7 +109,8 @@ For a transcript worth keeping:
    `evalup sim-replay plan --draft <draft> --converted <state>/converted.json
    --state-dir <state>`, then the `evalup run-cases` command it prints (run
    it in the background if the pace makes it long), then `evalup sim-replay
-   check --draft <draft> --run <run dir>`.
+   check --draft <draft> --run <run dir>`. Against the app build the
+   transcript was recorded on: a changed app makes a different replay.
 4. Reproduced: Edit its `provenance_check_line` under the draft's
    `provenance:`. Not reproduced: drop it, or end it earlier, or fix a
    checkpoint, and check again.
@@ -109,8 +122,8 @@ For a transcript worth keeping:
    replay in the holdout or a canary (`replay_sealed`).
 
 Last: `evalup sim-replay yield --session <dir> --state-dir <state>`
-(replays that reproduced ÷ transcripts). The handover reports the
-simulator key, transcripts, voids, flags by code and the share ruled real,
-the yield, launches (new and continued), simulator tokens and the app
-calls. A replay never enters the seal, and simulated conversations never
+(replays that reproduced ÷ transcripts, per key). The handover reports,
+per simulator key: transcripts, voids, flags by code and the share ruled
+real (owner and delegate apart), critical and benign simulator errors, the
+yield, replies and tokens by launch mode, and the app calls. A replay never enters the seal, and simulated conversations never
 feed optimize.

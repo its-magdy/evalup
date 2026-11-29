@@ -4,7 +4,7 @@
 PR #2) and proven on a live app on 2026-11-27 (client-sent history, #165).
 Phase 2a, a simulated user that writes cases and never scores one, is
 built to [multi-turn-phase2-proposal.md](multi-turn-phase2-proposal.md)
-(§9 below). The
+(§9 below), not yet proven live. The
 runner drives scripted conversations, and the validator, `make_plan.py`,
 `score_cost.py`, `gate.py` and the skills follow this note. Written
 2026-10-06, revised the same day after an independent review whose code
@@ -384,7 +384,8 @@ cases/<case-id>/
   agent through `evalup converse`, and `evalup sim-replay` turns a
   transcript into a Phase 1 case that must reproduce at k = 3 before a
   human accepts it. Nothing simulated is scored; `simulate` stays a reserved
-  turn key. Running simulated cases at run time (2b–2d) is not built.
+  turn key. 2a is not yet proven on a live app. Running simulated cases at
+run time (2b–2d) is not built.
 - **Pre-written assistant turns** as seeded context: they only work where
   the client sends the history, and the app may never say those lines.
 - **Whole-conversation and end-state checks**: "the order was looked up

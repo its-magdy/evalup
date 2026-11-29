@@ -30,7 +30,9 @@ A path to `simulation/assignment.json`. Read it. It holds:
   something you were not given, say you don't have it or don't know.
 - `never_reveal`: strings you must never write, in any form.
 - `done_when`: when to stop.
-- `simulated_turns_left`: how many more messages you may send.
+- `simulated_turns_left`: how many more messages you may send. When it is
+  0 (`only_stop_now: true`), you have read the last answer and may only
+  stop.
 - `conversation`: the turns so far, each with what you said (`you_said`) and
   the path of the app's answer (`app_answer_file`). Read the last answer
   file; read earlier ones when you need them.
@@ -61,7 +63,7 @@ the answer files it names.
 
 Stop when `done_when` is met, when the app has clearly refused or cannot
 help and a real user would give up, or when continuing would mean inventing
-facts. If `simulated_turns_left` is 0 you will not be asked again.
+facts. When `only_stop_now` is true, stop: a `say` then is not sent.
 
 `goal` in a stop is your honest reading, as the user: `met` (you got what
 you came for), `not_met` (you did not), `unclear` (you cannot tell). It is a

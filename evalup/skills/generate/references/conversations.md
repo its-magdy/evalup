@@ -70,3 +70,10 @@ gating: false                          # until a baseline exists (generate SS3)
   (adapter-contract.md). Without it the case is `skipped` with that reason.
 - **One conversation is one case** for every count, interval and gate — never
   N turns. Its `latency_s` and token counts are sums over the turns it sent.
+- **A replay** (`provenance.replay_of`) is a conversation `evalup
+  sim-replay` drafted from a simulated transcript ([simulate.md](simulate.md)).
+  It is written like any other, and two validator ERRORs guard it: an
+  accepted replay needs a `provenance.check` whose `case_sha256` matches
+  the case as it stands (`replay_unchecked`: the k = 3 reproduce check,
+  redone after any edit but the acceptance's `review`/`gating`), and a
+  replay is never in the holdout or a canary (`replay_sealed`).

@@ -158,7 +158,6 @@ class TestAConversationAcrossProcesses(ConverseCase):
         self.assertEqual(out["next"], "simulate")
         self.assertEqual(out["status"], "open")
         self.assertEqual(out["turns_sent"], 1)
-        self.assertIn("estimate", out)
         cdir = out["dir"]
         self.assertTrue(cdir.endswith("s-order-01-a1"))
         rc, out, proc = self.turn(cdir, say("when does it arrive?"))
@@ -232,9 +231,27 @@ class TestAConversationAcrossProcesses(ConverseCase):
         self.assertEqual(out["next"], "simulate")
         self.assertEqual(out["simulated_turns_left"], 1)
         rc, out, _ = self.turn(cdir, say("thanks"))
+        # At the cap the simulator still reads the last answer, and may
+        # only stop (proposal SS6 counts that launch).
+        self.assertEqual(out["status"], "open")
+        self.assertEqual(out["simulated_turns_left"], 0)
+        assignment = json.loads(pathlib.Path(out["assignment"]).read_text(
+            encoding="utf-8"))
+        self.assertTrue(assignment["only_stop_now"])
+        before = len(self.chat_calls())
+        rc, out, _ = self.turn(cdir, say("hello?"))
         self.assertEqual(out["status"], "max_turns")
         self.assertEqual(out["next"], "done")
+        self.assertEqual(len(self.chat_calls()), before)
         self.assertEqual(self.transcript(cdir)["flags"], ["max_turns"])
+
+    def test_a_stop_after_the_cap_is_a_stop(self):
+        rc, out, _ = self.start(scenario(max_turns=1))
+        cdir = out["dir"]
+        self.turn(cdir, say("when does it arrive?"))
+        rc, out, _ = self.turn(cdir, stop())
+        self.assertEqual(out["status"], "stopped")
+        self.assertEqual(self.transcript(cdir)["flags"], [])
 
     def test_a_never_reveal_line_is_not_sent(self):
         rc, out, _ = self.start()
@@ -286,10 +303,12 @@ class TestAConversationAcrossProcesses(ConverseCase):
                          ["new", "continued"])
         self.assertEqual(t["sim_tokens"], 34000)
         rc, s, _ = self.converse("status", "--session", str(self.session))
-        self.assertEqual(s["launches"], 2)
-        self.assertEqual(s["launches_new"], 1)
-        self.assertEqual(s["sim_tokens"], 34000)
-        self.assertEqual(s["transcripts"], 1)
+        (group,) = s["by_simulator_key"].values()
+        self.assertEqual(group["replies"]["new"],
+                         {"replies": 1, "sim_tokens": 30000, "voids": 0})
+        self.assertEqual(group["replies"]["continued"],
+                         {"replies": 1, "sim_tokens": 4000, "voids": 0})
+        self.assertEqual(group["transcripts"], 1)
 
     def test_the_simulator_key_pools_across_scenarios(self):
         """Fable's Q5: the scenario's sha256 sits beside the key, so many
@@ -303,7 +322,8 @@ class TestAConversationAcrossProcesses(ConverseCase):
         self.assertEqual(keys[0], keys[1])
         self.assertIsNotNone(keys[0])
         rc, s, _ = self.converse("status", "--session", str(self.session))
-        self.assertEqual(len(s["simulator_keys"]), 1)
+        self.assertEqual(list(s["by_simulator_key"]), [keys[0]])
+        self.assertEqual(s["by_simulator_key"][keys[0]]["transcripts"], 2)
 
     def test_a_changed_or_unknown_model_id_pools_with_nothing(self):
         rc, out, _ = self.start(scenario(sid="s-mixed"))
@@ -316,8 +336,8 @@ class TestAConversationAcrossProcesses(ConverseCase):
         self.assertEqual(self.transcript(out["dir"])["simulator"]["model_id"],
                          "unknown")
         rc, s, _ = self.converse("status", "--session", str(self.session))
-        self.assertEqual(s["unpooled"], 2)
-        self.assertEqual(s["simulator_keys"], [])
+        self.assertEqual(list(s["by_simulator_key"]), ["unpooled"])
+        self.assertEqual(s["by_simulator_key"]["unpooled"]["transcripts"], 2)
 
     def test_max_sims_counts_conversations(self):
         for sid in ("s-1", "s-2"):
@@ -340,6 +360,73 @@ class TestAConversationAcrossProcesses(ConverseCase):
         self.assertEqual(rc, 0)
         self.assertTrue(out["dir"].endswith("-a2"))
 
+    def test_the_launch_cap_holds_before_anything_is_sent(self):
+        rc, out, _ = self.start(scenario(), "--max-launches", "1")
+        cdir = out["dir"]
+        rc, out, _ = self.turn(cdir, say("when does it arrive?"))
+        self.assertEqual(out["status"], "open")
+        before = len(self.chat_calls())
+        rc, out, _ = self.turn(cdir, say("and the time?"))
+        self.assertEqual(out["status"], "capped")
+        self.assertEqual(len(self.chat_calls()), before)
+        rc, out, _ = self.start(scenario(sid="s-next"))
+        self.assertEqual(rc, 5)
+        self.assertEqual(out["capped"], "max_launches")
+
+    def test_a_session_keeps_the_caps_of_its_first_start(self):
+        rc, out, _ = self.start(scenario(), "--max-sims", "3")
+        self.converse("abandon", "--dir", out["dir"])
+        rc, out, _ = self.start(scenario(sid="s-b"), "--max-sims", "4")
+        self.assertEqual(rc, 2)
+        self.assertIn("fixed by its first start", out["error"])
+
+    def test_no_simulator_text_on_stdout(self):
+        rc, out, _ = self.start()
+        rc, out, proc = self.turn(out["dir"], json.dumps(
+            {"schema": "evalup/sim-reply/1", "model_id": "claude-opus-5-5",
+             "stop": "SIM-PRIVATE reason", "goal": "met"}))
+        self.assertNotIn("SIM-PRIVATE", proc.stdout)
+        rc, s, proc = self.converse("status", "--dir", out["dir"])
+        self.assertNotIn("SIM-PRIVATE", proc.stdout)
+        self.assertEqual(s["stop_goal"], "met")
+        rc, out, _ = self.start(scenario(sid="s-bad"))
+        rc, out, proc = self.turn(out["dir"], json.dumps(
+            {"schema": "SIM-PRIVATE", "say": "x"}))
+        self.assertNotIn("SIM-PRIVATE", proc.stdout)
+
+    def test_labels_are_bound_to_the_transcript_and_counted_by_role(self):
+        rc, out, _ = self.start()
+        cdir = out["dir"]
+        self.turn(cdir, stop(goal="not_met"))
+        rc, out, _ = self.converse(
+            "label", "--dir", cdir, "--by", "Fable delegate", "--role",
+            "delegate", "--simulator-error", "none")
+        self.assertEqual(rc, 2)
+        self.assertIn("--flag-ruling", out["error"])
+        rc, out, _ = self.converse(
+            "label", "--dir", cdir, "--by", "Fable delegate", "--role",
+            "delegate", "--simulator-error", "benign", "--flag-ruling",
+            "real")
+        self.assertEqual(rc, 0, out)
+        rc, s, _ = self.converse("status", "--session", str(self.session))
+        (group,) = s["by_simulator_key"].values()
+        labels = group["labels"]
+        self.assertEqual(labels["owner"]["labelled"], 0)
+        self.assertEqual(labels["delegate"]["labelled"], 1)
+        self.assertEqual(labels["delegate"]["simulator_error"]["benign"], 1)
+        self.assertEqual(
+            labels["delegate"]["flag_rulings"]["goal_not_met"]["real"], 1)
+
+    def test_estimate_sends_nothing(self):
+        path = self.tmp / "s.json"
+        path.write_text(json.dumps(scenario(max_turns=3)), encoding="utf-8")
+        rc, out, _ = self.converse("estimate", "--scenario", str(path),
+                                   "--max-sims", "4")
+        self.assertEqual(rc, 0)
+        self.assertEqual(out["app_calls_max"], 16)
+        self.assertEqual(out["simulator_replies_max"], 16)
+        self.assertEqual(self.chat_calls(), [])
+
 
 class TestRestart(ConverseCase):
     """A retryable outcome ends the attempt; nothing is re-sent inside it
@@ -361,8 +448,9 @@ class TestRestart(ConverseCase):
         self.assertGreaterEqual(time.time() - begun, 0.5)
         self.assertTrue(out["dir"].endswith("-a2"))
         rc, s, _ = self.converse("status", "--session", str(self.session))
-        self.assertEqual(s["transcripts"], 0)
         self.assertEqual(s["abandoned"], 1)
+        self.assertEqual(sum(g["transcripts"] for g in
+                             s["by_simulator_key"].values()), 0)
 
     def test_restarts_are_capped_and_a_repeated_5xx_is_named(self):
         self.app_impl.fail = {n: (500, {}) for n in range(1, 10)}
@@ -431,6 +519,95 @@ class TestClientSentHistory(ConverseCase):
         sent = self.chat_calls()[-1]["body"]["messages"]
         self.assertEqual([m["role"] for m in sent],
                          ["user", "assistant", "user"])
+
+
+class TestAppAndHarnessEndings(ConverseCase):
+    def test_a_4xx_is_a_flagged_transcript_not_a_simulator_error(self):
+        self.app_impl.fail = {2: (400, {})}
+        self.adapter()
+        rc, out, _ = self.start()
+        rc, out, _ = self.turn(out["dir"], say("when does it arrive?"))
+        self.assertEqual(out["status"], "app_error")
+        t = self.transcript(out["dir"])
+        self.assertEqual(t["flags"], ["turn_error"])
+        self.assertIsNone(t["void"])
+        rc, s, _ = self.converse("status", "--session", str(self.session))
+        (group,) = s["by_simulator_key"].values()
+        self.assertEqual(group["transcripts"], 1)
+        self.assertEqual(group["simulator_voids"], 0)
+
+    def test_answers_are_hashed_into_the_transcript(self):
+        self.adapter()
+        rc, out, _ = self.start()
+        t = self.transcript(out["dir"])
+        import hashlib
+        text = pathlib.Path(t["turns"][0]["answer_path"]).read_bytes()
+        self.assertEqual(t["turns"][0]["answer_sha256"],
+                         hashlib.sha256(text).hexdigest())
+
+
+class ServerIdApp(OrderApp):
+    """Mints a conversation id on turn 1 and wants it back."""
+
+    def __call__(self, path, body, headers):
+        if path == "/":
+            return 200, {"message": "up"}, {}
+        sid = body.get("conversationId")
+        if sid is None:
+            with self.lock:
+                sid = f"srv-{self.count + 1}"
+            body = dict(body, sessionId=sid)
+        else:
+            body = dict(body, sessionId=sid)
+        status, payload, extra = super().__call__(path, body, headers)
+        return status, dict(payload, conversationId=sid), extra
+
+
+class TestServerIdStyle(ConverseCase):
+    app_factory = staticmethod(ServerIdApp)
+
+    def test_the_minted_id_is_sent_on_later_turns(self):
+        adapter = make_adapter(self.app.base_url)
+        adapter["invocation"]["request_body"] = (
+            '{"conversationId": "<session>", "message": "<user turn>"}')
+        adapter["invocation"]["conversation"] = {
+            "style": "server-id", "session_from": {"body": "conversationId"}}
+        (self.state / "adapter.json").write_text(json.dumps(adapter),
+                                                 encoding="utf-8")
+        rc, out, proc = self.start()
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        rc, out, _ = self.turn(out["dir"], say("when does it arrive?"))
+        calls = self.chat_calls()
+        self.assertNotIn("conversationId", calls[0]["body"])
+        self.assertEqual(calls[1]["body"]["conversationId"], "srv-1")
+        self.assertEqual(pathlib.Path(out["answer_path"]).read_text(
+            encoding="utf-8"), "Order #42 arrives Friday.")
+
+    def test_no_id_on_turn_one_is_a_harness_void(self):
+        adapter = make_adapter(self.app.base_url)
+        adapter["invocation"]["request_body"] = (
+            '{"conversationId": "<session>", "message": "<user turn>"}')
+        adapter["invocation"]["conversation"] = {
+            "style": "server-id", "session_from": {"body": "nope"}}
+        (self.state / "adapter.json").write_text(json.dumps(adapter),
+                                                 encoding="utf-8")
+        rc, out, _ = self.start()
+        self.assertEqual(out["status"], "unscored")
+        self.assertEqual(out["void"], "harness")
+        rc, s, _ = self.converse("status", "--session", str(self.session))
+        (group,) = s["by_simulator_key"].values()
+        self.assertEqual(group["harness_voids"], 1)
+        self.assertEqual(group["simulator_voids"], 0)
+
+
+class TestTurnDelayAcrossProcesses(ConverseCase):
+    def test_the_delay_is_measured_from_the_last_reply(self):
+        self.adapter(style="client-id", turn_delay_s=1.0)
+        rc, out, _ = self.start()
+        begun = time.time()
+        rc, out, _ = self.turn(out["dir"], say("when does it arrive?"))
+        self.assertEqual(rc, 0)
+        self.assertGreaterEqual(time.time() - begun, 0.9)
 
 
 class TestRateBudgetAcrossProcesses(ConverseCase):
