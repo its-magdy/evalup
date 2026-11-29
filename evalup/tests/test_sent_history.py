@@ -861,10 +861,6 @@ class TestRender(unittest.TestCase):
                                           "<request id> or <case id>?"})
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestRepeatedIds(unittest.TestCase):
     """#173: _history.repeated_ids reads ids where the templates put
     <message id>, whatever the key path, and changes nothing."""
@@ -891,3 +887,7 @@ class TestRepeatedIds(unittest.TestCase):
         config = self.config({"preset": "openai"})
         self.assertEqual(_history.repeated_ids(
             config, [{"role": "user", "content": "x"}] * 2), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

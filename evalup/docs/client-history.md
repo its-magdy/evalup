@@ -368,8 +368,10 @@ Where the code had to settle something the design left open:
   `ag-ui` stream with a declared history only.
 - **The probe's turn 2** re-sends the same `--message`; its report's
   `history_check` carries turn 2's status, answer and request body, and
-  `tool_call_names`, the calls turn 2 made (null, with `tool_calls_note`,
-  unless `traces.source: response`), so a re-called tool shows (#173).
+  `tool_call_names`, the calls turn 2 made, so a re-called tool shows
+  (#173). It is null, with `tool_calls_note` saying why, when they cannot
+  be read: without `traces.source: response`, or when turn 2 failed or
+  its body has no list at `tool_calls_path`.
 - **A carried id can repeat.** A tool result entry takes the app's
   `TOOL_CALL_RESULT` `messageId`, and an app may set it to the parent
   assistant message's id, so two entries share one id. It is sent as
