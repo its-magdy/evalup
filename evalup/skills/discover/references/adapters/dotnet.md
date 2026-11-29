@@ -105,7 +105,7 @@ each behaviour arrived, so an app pinned to an older package reads differently.
 - **adapter.yaml mapping:**
   ```yaml
   traces:
-    source: otlp-file            # or your OTel collector's export target
+    source: otlp-file            # the export file; no other value (exit 3)
     location: ${TRACE_URL_OR_PATH}
     convention: gen_ai            # native: MEAI >= 9.5.0 emits execute_tool spans
     correlation: response-field:trace_id   # the X-Trace-Id echo above

@@ -697,7 +697,7 @@ class TestPreflight(RunnerCase):
         refused for a trace file's location (`viewonly`, correlated)."""
         spans = self.tmp / "spans.json"
         spans.write_text("[]", encoding="utf-8")
-        for source in ("otlp", "viewonly", "", "OTLP-FILE"):
+        for source in ("otlp", "viewonly", "", "OTLP-FILE", False, 0):
             for correlation in ("traceparent-echo", None):
                 with self.subTest(source=source, correlation=correlation):
                     plan = make_plan(self.state, self.app.base_url)
@@ -710,6 +710,18 @@ class TestPreflight(RunnerCase):
                                   "response | view-only | none",
                                   payload["error"])
                     self.assertIn(repr(source), payload["error"])
+
+    def test_an_absent_trace_source_is_trace_less_not_refused(self):
+        for i, traces in enumerate((None, {}, {"source": None})):
+            with self.subTest(traces=traces):
+                plan = make_plan(self.state, self.app.base_url)
+                if traces is None:
+                    plan["adapter"].pop("traces", None)
+                else:
+                    plan["adapter"]["traces"] = traces
+                out = self.tmp / f"out-{i}" / plan["run_id"]
+                rc, _, proc = self.invoke(plan, out=out)
+                self.assertEqual(rc, 0, proc.stdout + proc.stderr)
 
     def test_non_gen_ai_convention_without_a_shim_is_trace_less(self):
         """Adapter hard rule 5: raw non-gen_ai spans never reach the
