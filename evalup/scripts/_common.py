@@ -487,6 +487,10 @@ def resume_command(out, plan=None, baseline=None, not_before=None):
     return " ".join(shlex.quote(str(arg)) for arg in argv)
 
 
+# The one every_turn key whose two lists union instead of colliding (#173).
+UNION_PATH = "tools.forbidden"
+
+
 def overlay_expect(every_turn, expect):
     """A turn's expect with `every_turn`'s keys copied in (docs/multi-turn.md
     SS1). Returns (merged, collisions).
@@ -495,7 +499,10 @@ def overlay_expect(every_turn, expect):
     beside a turn's `tools: {subset: [y]}` checks both -- a shallow copy
     would drop one of them, and "never call x during the conversation" would
     silently stop meaning that on the one turn that also names a subset.
-    Anything else that both sides set is a COLLISION: the turn's own value
+    `tools.forbidden` set as a list on both sides is the one exception
+    (#173): the lists union, every_turn's first, so a turn can forbid one
+    more tool -- a stricter check, never a looser one. Anything else that
+    both sides set is a COLLISION: the turn's own value
     is kept (it is the more specific claim) and the dotted path is returned,
     which validate_cases.py reports as an ERROR. Written once here because
     the runner scores what the linter checked.
@@ -509,6 +516,10 @@ def overlay_expect(every_turn, expect):
             if key in out and isinstance(out[key], dict) \
                     and isinstance(value, dict):
                 out[key] = merge(out[key], value, where)
+            elif where == UNION_PATH and isinstance(out.get(key), list) \
+                    and isinstance(value, list):
+                out[key] = out[key] + [v for v in value
+                                       if v not in out[key]]
             else:
                 if key in out:
                     collisions.append(where)

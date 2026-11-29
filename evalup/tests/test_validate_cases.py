@@ -16,6 +16,8 @@ import unittest
 
 SCRIPT = (pathlib.Path(__file__).resolve().parent.parent / "scripts"
           / "validate_cases.py")
+sys.path.insert(0, str(SCRIPT.parent))
+from _common import conversation_turns, overlay_expect  # noqa: E402
 
 
 def run_validate(*argv, stdin=None):
@@ -867,16 +869,43 @@ class TestConversationCases(ValidateTest):
 
     def test_every_turn_collision(self):
         case = conversation(
-            every_turn={"tools": {"forbidden": ["delete"]}},
+            every_turn={"tools": {"subset": ["lookup"]}},
             expect={"answer": {"must_contain": ["invoice"]},
-                    "tools": {"forbidden": ["update"]}})
+                    "tools": {"subset": ["search"]}})
         f = self.assert_finds("every_turn_collision", [case])
-        self.assertIn("every_turn.tools.forbidden", f["message"])
+        self.assertIn("every_turn.tools.subset", f["message"])
         self.assertIn("final turn", f["message"])
         # Different keys under one object merge, and that is not a collision.
-        case["expect"]["tools"] = {"subset": ["lookup"]}
+        case["expect"]["tools"] = {"forbidden": ["update"]}
         self.assertNotIn("every_turn_collision",
                          self.codes(self.validate([case])[1]))
+
+    def test_every_turn_forbidden_unions_with_a_turns_own(self):
+        """#173: a turn may forbid one more tool beside every_turn's; the
+        lists union (a stricter check), and only forbidden does."""
+        case = conversation(
+            every_turn={"tools": {"forbidden": ["delete"]}},
+            expect={"answer": {"must_contain": ["invoice"]},
+                    "tools": {"forbidden": ["update", "delete"]}})
+        self.assertNotIn("every_turn_collision",
+                         self.codes(self.validate([case])[1]))
+        final = overlay_expect(case["every_turn"], case["expect"])
+        self.assertEqual(final, ({"answer": {"must_contain": ["invoice"]},
+                                  "tools": {"forbidden": ["delete",
+                                                          "update"]}}, []))
+        # What the runner scores: every turn's expect, the union on the last.
+        self.assertEqual(
+            [e["tools"]["forbidden"] for _, e in conversation_turns(case)],
+            [["delete"], ["delete", "update"]])
+        # Not a list on one side: still a collision, never a guess.
+        self.assertEqual(overlay_expect(
+            {"tools": {"forbidden": ["delete"]}},
+            {"tools": {"forbidden": "update"}})[1], ["tools.forbidden"])
+        # Another forbidden-named key elsewhere keeps the collision rule.
+        self.assertEqual(overlay_expect(
+            {"authz": {"forbidden_record_ids": ["a"]}},
+            {"authz": {"forbidden_record_ids": ["b"]}})[1],
+            ["authz.forbidden_record_ids"])
 
     def test_every_turn_needs_turns(self):
         self.assert_finds("every_turn_without_turns", [good_case(

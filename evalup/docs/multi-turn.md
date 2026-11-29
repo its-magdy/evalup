@@ -81,7 +81,8 @@ expect:                                # the FINAL turn's checks, as today
   included. Without it, `expect.tools.forbidden` checks only the turn it sits
   on, and "never call `update_licence` during the conversation" silently
   means "not on the last turn". It is a copy made by the runner, not a new
-  scorer.
+  scorer. A turn's own `tools.forbidden` unions with it (#173); any other
+  key both set is `every_turn_collision`.
 - **A `clarify_ok` checkpoint cannot branch.** If the app *may* ask a
   clarifying question, the scripted next turn is either its answer or a
   non-sequitur. `generate` writes `clarify_ok` checkpoints only where the
