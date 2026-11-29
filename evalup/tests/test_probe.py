@@ -314,15 +314,18 @@ class TestSecondReview(ProbeCase):
                 self.assertIs(report["ok"], False)
                 self.assertNotIn("Traceback", proc.stderr)
 
-    def test_a_jaeger_store_is_not_queried_by_the_probe(self):
-        """Like a file store: the probe reads the trace id, never the
-        store (a query service at a closed port would fail it)."""
+    def test_a_jaeger_store_that_cannot_be_read_is_reported_not_failed(self):
+        """The probe reads the probed trace from jaeger (test_jaeger.py has
+        the found and not-yet cases); a store it cannot reach says nothing
+        about the app: exit 0, the reason under traces.trace."""
         adapter = make_adapter(self.app.base_url, traces={
             "source": "jaeger", "location": "http://127.0.0.1:9",
-            "correlation": "traceparent-echo", "convention": "gen_ai"})
+            "correlation": "response-field:traceId", "convention": "gen_ai",
+            "completeness": {"max_wait_s": 1}})
         rc, report, proc = self.probe(self.write_adapter(adapter))
         self.assertEqual(rc, 0, proc.stdout + proc.stderr)
         self.assertEqual(report["traces"]["source"], "jaeger")
+        self.assertFalse(report["traces"]["trace"]["found"])
 
     def test_an_unimplemented_trace_source_is_refused(self):
         adapter = make_adapter(self.app.base_url, traces={

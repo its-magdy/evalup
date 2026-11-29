@@ -173,7 +173,7 @@ verifies. With `history` it sends two (`history_check`); a turn-2 400 is
 a wrong mapping. An out-of-scope refusal: note its status in findings.md for
 `oos` cases. A validation error: fix the adapter.
 Compare observed agent and tool names and `invoke_agent` span shape
-(Read the store at the printed `trace_id`) against the profile. Mark
+(Read the store at the printed `trace_id`; `jaeger`: the probe's `traces.trace`) against the profile. Mark
 every profile entry `verified: true|false`, and note each request's latency in
 findings.md — run §2's time estimate uses it. The **core entries** are exactly
 three: `architecture.kind`, the invocation shape (endpoint, request and

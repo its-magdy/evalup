@@ -6111,6 +6111,12 @@ def probe_send(adapter, adapter_path, message, insecure_tls, timeout_s,
     # A refusal's warning says the adapter works: never beside a problem
     # that says it does not. The status stays on response.status.
     warnings = [] if problems else probe_warnings(response, tool_calls_error)
+    if runner.trace_state["source"] == JAEGER_TRACE_SOURCE \
+            and response["error"] is None:
+        traces["note"] = ("tool calls are read from a response only with "
+                          "traces.source: response; the probed trace is "
+                          "read from jaeger below")
+        traces["trace"] = probe_jaeger_trace(runner, response["trace_id"])
     if isinstance(_mapping(adapter.get("invocation")).get("health_check"),
                   dict):
         traces["health_check"] = ("declared, not exercised: a run's "
@@ -6144,6 +6150,54 @@ def probe_send(adapter, adapter_path, message, insecure_tls, timeout_s,
     if problems:
         return EXIT_PREFLIGHT
     return EXIT_PROBE_APP_4XX if warnings else EXIT_OK
+
+
+PROBE_SPAN_NAMES_MAX = 40
+PROBE_ATTRIBUTE_KEYS_MAX = 40
+
+
+def probe_jaeger_trace(runner, trace_id):
+    """traces.source: jaeger. The probed call's own trace, read once from the
+    query service after waiting for it (up to max_wait_s, as pre-flight's
+    join does), as its span shape: each span name with its count and
+    attribute keys, never values. What discover reads to check the spans'
+    convention. A miss or a query error is {"found": false, "reason"}: it
+    says nothing about the app, so it is neither a problem nor a warning."""
+    location = (runner.adapter.get("traces") or {}).get("location")
+    problem = _jaeger.location_error(location)
+    if problem:
+        return {"found": False, "reason": f"location {location!r} {problem}"}
+    if not trace_id:
+        return {"found": False,
+                "reason": "no trace id on the response to read"}
+    if not runner.wait_for_trace(location, trace_id):
+        return {"found": False, "reason": (
+            f"trace {trace_id} not in {location} within max_wait_s "
+            f"({runner.max_wait_s()} s){runner.last_store_error()}")}
+    try:
+        resource_spans = _jaeger.fetch(location, trace_id)
+    except _jaeger.JaegerError as exc:
+        return {"found": False, "reason": f"cannot read trace store: {exc}"}
+    names = {}
+    for resource in resource_spans:
+        for scope in (resource or {}).get("scopeSpans") or []:
+            for span in (scope or {}).get("spans") or []:
+                if not isinstance(span, dict):
+                    continue
+                entry = names.setdefault(str(span.get("name")),
+                                         {"count": 0, "keys": set()})
+                entry["count"] += 1
+                entry["keys"].update(
+                    str(a.get("key")) for a in span.get("attributes") or []
+                    if isinstance(a, dict))
+    shown = sorted(names.items())[:PROBE_SPAN_NAMES_MAX]
+    return {"found": True, "trace_id": trace_id,
+            "spans": _jaeger.span_count(resource_spans),
+            "names": [{"name": name, "count": entry["count"],
+                       "attribute_keys":
+                       sorted(entry["keys"])[:PROBE_ATTRIBUTE_KEYS_MAX]}
+                      for name, entry in shown],
+            "names_omitted": max(0, len(names) - PROBE_SPAN_NAMES_MAX)}
 
 
 def probe_history(runner, message):

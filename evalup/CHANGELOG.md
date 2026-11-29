@@ -33,7 +33,11 @@ says when a release bumps it.
   a live k = 3 run with `jaeger` scored the trace layers as `otlp-file`
   did, and every repeat's trace (18 live, 36 fake-model) normalized from
   both stores was identical.
-  `SCORING_VERSION` unchanged: a new way to reach the same spans.
+  Under `jaeger` the probe also reads the probed call's trace (waited for
+  up to `max_wait_s`) and shows its span names and attribute keys under
+  `traces.trace`, which discover's step 4 reads; a miss is reported there,
+  never as a problem. `SCORING_VERSION` unchanged: a new way to reach the
+  same spans.
 
 - **An earliest safe start (#168).** Pacing is per process, so under
   `invocation.rate_limit` the dry run names `earliest_start.not_before`

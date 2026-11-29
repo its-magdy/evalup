@@ -13,6 +13,7 @@ import json
 import os
 import pathlib
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -259,6 +260,49 @@ class TestJaegerPreflight(JaegerCase):
         rc, _, proc = self.invoke(self.jaeger_plan(), extra_argv=["--dry-run"])
         self.assertEqual(rc, 0, proc.stdout + proc.stderr)
         self.assertEqual(self.jaeger.requests, 0)
+
+
+class TestJaegerProbe(JaegerCase):
+    """`run_cases.py --probe` under jaeger: the probed call's own trace,
+    waited for and read once, shown as span names and attribute keys."""
+
+    def probe(self, max_wait_s=3):
+        adapter = self.jaeger_plan(max_wait_s=max_wait_s)["adapter"]
+        path = self.tmp / "adapter.json"
+        path.write_text(json.dumps(adapter), encoding="utf-8")
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPTS / "run_cases.py"), "--probe",
+             "--adapter", str(path), "--message", "hello"],
+            # Not "1": the probe masks env values in its output.
+            env=dict(os.environ, EVAL_USER_ID="probe-user"),
+            capture_output=True, text=True, check=False)
+        return proc.returncode, json.loads(proc.stdout), proc
+
+    def test_the_probed_trace_is_read_and_shown(self):
+        rc, report, proc = self.probe()
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        trace = report["traces"]["trace"]
+        self.assertTrue(trace["found"])
+        self.assertEqual(trace["trace_id"], self.sent[0][0])
+        self.assertEqual(trace["spans"], 2)
+        by_name = {n["name"]: n for n in trace["names"]}
+        self.assertIn("gen_ai.tool.name", by_name["list_invoices"][
+            "attribute_keys"])
+
+    def test_a_trace_that_never_lands_is_reported_not_failed(self):
+        self.jaeger.export = lambda trace_id, spans: None
+        rc, report, proc = self.probe(max_wait_s=1)
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        trace = report["traces"]["trace"]
+        self.assertFalse(trace["found"])
+        self.assertIn("within max_wait_s (1 s)", trace["reason"])
+
+    def test_a_query_error_is_named(self):
+        self.jaeger.server.server.responder = lambda path, body, headers: (
+            503, {"error": {"httpCode": 503}}, {})
+        rc, report, proc = self.probe(max_wait_s=1)
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        self.assertIn("HTTP 503", report["traces"]["trace"]["reason"])
 
 
 class TestJaegerParse(unittest.TestCase):
