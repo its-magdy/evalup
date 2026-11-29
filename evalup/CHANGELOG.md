@@ -36,7 +36,10 @@ says when a release bumps it.
 - **One trace wait per case at k > 1 (#17).** A single-turn case sends
   its k repeats back to back, waits for the trace store once, then scores
   each repeat on its own trace id, as before. It used to wait after every
-  repeat. Conversations are unchanged: a turn's verdict decides whether the
+  repeat. The one wait ends when the store is quiet with every repeat's
+  trace in it, or at `max_wait_s`, so a batch flushed later than
+  `quiescence_ms` still lands; a lost trace now holds its case for
+  `max_wait_s`. Conversations are unchanged: a turn's verdict decides whether the
   next turn is sent. The dry run's `wait_floor_s` counts one window per
   single-turn case. On a TypeScript streaming tool agent exporting OTel
   through a collector, 6 cases at k = 3 took 123.5 s instead of 187.9 s

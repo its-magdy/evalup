@@ -3744,10 +3744,12 @@ class TestPreflightJoinWaits(RunnerCase):
         type(self).delay_s = None
         self.addCleanup(setattr, type(self), "delay_s", 0.6)
         started = time.time()
-        rc, payload, proc = self.invoke(self.traced_plan(1))
+        rc, payload, proc = self.invoke(self.traced_plan(2))
         self.assertEqual(rc, 3, proc.stdout + proc.stderr)
-        self.assertGreaterEqual(time.time() - started, 1)
-        self.assertIn("max_wait_s (1 s)", payload["error"])
+        # The runner starts in well under 2 s: an exit 3 on the first
+        # check would come back long before this.
+        self.assertGreaterEqual(time.time() - started, 2)
+        self.assertIn("max_wait_s (2 s)", payload["error"])
 
 
 class TestOneWaitPerCase(RunnerCase):
@@ -3758,6 +3760,9 @@ class TestOneWaitPerCase(RunnerCase):
 
     QUIET_MS = 1500
     TOOLS = ("list_invoices", "delete_invoice", "list_invoices")
+    export_delay_s = 0.2
+    lose_case_traces = False
+    lock = threading.Lock()
 
     def setUp(self):
         super().setUp()
@@ -3779,13 +3784,19 @@ class TestOneWaitPerCase(RunnerCase):
         target = cls.spans_path
 
         def export():
-            with open(target, "a", encoding="utf-8") as fh:
+            with cls.lock, open(target, "a", encoding="utf-8") as fh:
                 fh.write(line + "\n")
-        threading.Timer(0.2, export).start()
+        if path == "/health" or not cls.lose_case_traces:
+            threading.Timer(cls.export_delay_s, export).start()
         return 200, {"message": "ok"}, {
             "traceparent": f"00-{trace_id}-00f067aa0ba902b7-01"}
 
-    def traced_plan(self, k=3):
+    def set_class(self, **values):
+        for name, value in values.items():
+            self.addCleanup(setattr, type(self), name, getattr(self, name))
+            setattr(type(self), name, value)
+
+    def traced_plan(self, k=3, max_wait_s=10):
         case = make_case("c-0001")
         case["expect"]["tools"] = {"subset": ["list_invoices"],
                                    "forbidden": ["delete_invoice"]}
@@ -3793,7 +3804,8 @@ class TestOneWaitPerCase(RunnerCase):
         plan["adapter"]["traces"] = {
             "source": "otlp-file", "convention": "gen_ai",
             "correlation": "traceparent-echo", "location": str(self.spans),
-            "completeness": {"quiescence_ms": self.QUIET_MS, "max_wait_s": 10}}
+            "completeness": {"quiescence_ms": self.QUIET_MS,
+                             "max_wait_s": max_wait_s}}
         plan["adapter"]["invocation"]["health_check"] = {
             "method": "POST", "path": "/health", "expect_status": [200]}
         plan["capability_matrix"]["trajectory"] = {"enabled": True}
@@ -3819,12 +3831,37 @@ class TestOneWaitPerCase(RunnerCase):
                          ["pass", "fail", "pass"])
 
     def test_the_repeats_are_sent_before_the_one_wait(self):
-        """Waiting per repeat put >= QUIET_MS between sends."""
+        """Waiting per repeat put >= QUIET_MS (here 3 s) between sends; back
+        to back they are milliseconds apart, so 2 s is load headroom."""
+        self.set_class(QUIET_MS=3000)
         rc, _, proc = self.invoke(self.traced_plan())
         self.assertEqual(rc, 0, proc.stdout + proc.stderr)
         times = [at for at, _, _ in self.sent]
         gaps = [later - earlier for earlier, later in zip(times, times[1:])]
-        self.assertLess(max(gaps), self.QUIET_MS / 1000.0 * 2 / 3, gaps)
+        self.assertLess(max(gaps), 2.0, gaps)
+
+    def test_a_batch_later_than_the_quiet_window_still_scores(self):
+        """A batch exporter flushing after quiescence_ms: a store quiet at
+        nothing must not end the shared wait, or every repeat would be
+        infra_incomplete where k waits of their own scored repeats 2..k."""
+        self.set_class(QUIET_MS=300, export_delay_s=1.5)
+        rc, _, proc = self.invoke(self.traced_plan())
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        verdict = self.read("cases", "c-0001", "verdict.json")
+        self.assertEqual([r["verdict"] for r in verdict["repeats"]],
+                         ["pass", "fail", "pass"])
+
+    def test_lost_traces_are_infra_after_max_wait_on_every_repeat(self):
+        self.set_class(QUIET_MS=200, lose_case_traces=True)
+        rc, _, proc = self.invoke(self.traced_plan(k=2, max_wait_s=2))
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        for n in (1, 2):
+            with self.subTest(repeat=n):
+                repeat = self.out_dir() / "cases" / "c-0001" / "repeats" / str(n)
+                layer = json.loads((repeat / "verdict.json").read_text())[
+                    "layers"]["trajectory"]
+                self.assertEqual(layer["verdict"], "infra_incomplete")
+                self.assertIn("after max_wait_s", json.dumps(layer))
 
     def test_dry_run_counts_one_wait_per_single_turn_case(self):
         rc, payload, proc = self.invoke(self.traced_plan(k=3),

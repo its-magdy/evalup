@@ -634,7 +634,8 @@ judged layer is `unjudged` in all of them and is never `pass`/`fail`.
 ### 5.5 Repeats (`k > 1`)
 
 Each repeat is a full independent invoke + score. A single-turn case sends
-all k, waits for a trace store once, then scores each on its own trace id. The runner accumulates
+all k, waits once (until the store is quiet with every repeat's trace in it,
+or `max_wait_s`), then scores each on its own trace id. The runner accumulates
 `<out>/repeats.jsonl` (`{"case_id", "verdict"}`, k rows per case) and invokes
 `reduce_repeats.py` once at the end into `<out>/reliability.json` for the
 pass@k / pass^k gap.
@@ -645,9 +646,8 @@ with fewer than `--k` rows). The excluded cases and their verdicts are named
 in `reliability.json` under `excluded_cases`. When no case qualifies, the
 runner writes `reliability.json` as `unscored` with that reason.
 
-Each repeat's scorer inputs are materialized in a **scratch directory outside
-the run tree**, and only the representative repeat's are copied in: §6's
-`repeats/<n>/` holds exactly three files.
+Each repeat's scorer inputs live in a **scratch directory outside the run
+tree**; only the representative repeat's are copied in (§6).
 
 A conversation's repeat re-runs the **whole** conversation, and the fold
 below is unchanged: one conversation is one case (§7.1).

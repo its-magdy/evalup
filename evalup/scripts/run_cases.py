@@ -2623,12 +2623,16 @@ class Runner:
                 return False
             time.sleep(0.1)
 
-    def wait_for_quiescence(self, location):
-        """Poll the store until it stops growing, or give up at max_wait_s."""
+    def wait_for_quiescence(self, location, require=()):
+        """Poll the store until it stops growing, or give up at max_wait_s.
+        With `require` (trace ids), quiet also needs every one of them in
+        the store: settle_store's shared wait must not end before a late
+        batch lands, which k waits of their own would have seen (#17)."""
         quiet_s = (self.completeness().get("quiescence_ms") or 3000) / 1000.0
         deadline = time.time() + self.max_wait_s()
         last = None
         stable_since = None
+        interval = min(0.05, quiet_s)
         while time.time() < deadline:
             try:
                 stat = os.stat(location)
@@ -2639,23 +2643,34 @@ class Runner:
             if current != last:
                 last, stable_since = current, now
             elif stable_since is not None and now - stable_since >= quiet_s:
-                return True
-            time.sleep(min(0.05, quiet_s))
+                if all(self.trace_present(location, trace_id)
+                       for trace_id in require):
+                    return True
+                # Quiet, but a repeat's trace is still out: poll on, more
+                # slowly, since each check reads the whole store.
+                interval = max(interval, min(0.25, quiet_s))
+            time.sleep(interval)
         return False
 
     def settle_store(self, records):
         """#17: one quiescence wait for a single-turn case's k repeats, sent
         back to back. Returns what wait_for_quiescence said, or None when
-        nothing here would wait (no store, a response-borne trace, or no
-        repeat with a trace id), so collect_trace keeps its own path. Each
-        repeat is still collected by its own trace id, never by time, and a
-        late span only gets longer to land."""
-        if not self.trace_state["collected"] \
+        nothing here would wait (k = 1, no store, a response-borne trace, or
+        no repeat with a trace id), so collect_trace keeps its own path.
+        Each repeat is still collected by its own trace id, never by time.
+        The wait ends only once the store is quiet AND every repeat's trace
+        is in it (else at max_wait_s), so no repeat gets less time to land
+        than its own wait gave it; a lost trace holds the case for
+        max_wait_s instead of one quiet window."""
+        if len(records) < 2 or not self.trace_state["collected"] \
                 or self.trace_state.get("source") == RESPONSE_TRACE_SOURCE:
             return None
-        if not any(record["response"]["trace_id"] for record in records):
+        trace_ids = [record["response"]["trace_id"] for record in records
+                     if record["response"]["trace_id"]]
+        if not trace_ids:
             return None
-        return self.wait_for_quiescence(self.trace_state["location"])
+        return self.wait_for_quiescence(self.trace_state["location"],
+                                        trace_ids)
 
     def collect_trace(self, case_dir, trace_id, body=None, settled=None):
         """Copy the store's bytes for this case and say whether it joined.
