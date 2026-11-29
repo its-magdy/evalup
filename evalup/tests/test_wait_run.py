@@ -279,6 +279,38 @@ class WaitRunTest(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("relaunch", out["error"])
 
+    def test_a_run_that_starts_and_ends_inside_one_ps_probe_is_finalized(self):
+        # The --not-before runner test's flake: past its wait, a one-case
+        # run went from no directory to exited in ~50 ms, about one `ps`
+        # call. Probed absent, then found gone, it was reported as bad
+        # input ("not a run directory run_cases.py has started"), exit 2,
+        # over a finished run. The probe here plays that interleaving.
+        sys.path.insert(0, str(SCRIPTS))
+        import contextlib
+        import io
+        from unittest import mock
+
+        import wait_run as module
+        pending = self.run_dir.parent / "regression-20261129T120000Z"
+
+        def runner_starts_and_finishes(_run_dir):
+            pending.mkdir()
+            (pending / "manifest.yaml").write_text("{}", encoding="utf-8")
+            (pending / "results.json").write_text(json.dumps(
+                results(pending.name, "ok", 0)), encoding="utf-8")
+            return "gone"
+        stdout = io.StringIO()
+        argv = ["wait_run.py", str(pending), "--timeout-s", "5",
+                "--interval-s", "0.2"]
+        with mock.patch.object(module, "runner_process",
+                               side_effect=runner_starts_and_finishes), \
+                mock.patch.object(sys, "argv", argv), \
+                contextlib.redirect_stdout(stdout):
+            rc = module.main()
+        self.assertEqual(rc, 0, stdout.getvalue())
+        out = json.loads(stdout.getvalue())
+        self.assertEqual((out["status"], out["exit_code"]), ("ok", 0))
+
     def test_without_ps_a_run_not_started_is_still_waited_on(self):
         # Review of #111: "unknown" (no ps) is not "gone" -- an exit 2 there
         # would invite a second launch beside a runner still waiting.

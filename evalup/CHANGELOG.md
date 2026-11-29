@@ -19,6 +19,15 @@ says when a release bumps it.
 
 ## [Unreleased]
 
+### Fixed
+
+- `wait-run` on a `--not-before` run could exit 2 ("not a run directory
+  run_cases.py has started") over a run that had finished. Past its wait, a
+  one-case run starts and exits in about one `ps` call, so the probe found
+  no directory and then no runner. It now checks the directory again before
+  it calls the run bad input, as it already did for a running one. This was
+  the flaky `TestNotBefore` runner test.
+
 ## [0.2.0] — 2026-11-27
 
 Pin it in CI with `EVALUP_REF: v0.2.0`. `SCORING_VERSION`, `JUDGE_VERSION`
