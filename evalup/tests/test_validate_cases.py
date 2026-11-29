@@ -1487,16 +1487,6 @@ class TestAdapterCrossCheck(ValidateTest):
                 self.assert_finds("answer_after_interrupt", [case],
                                   *self.adapter(ag_ui), severity="WARN")
 
-    def test_the_attack_categories_match_the_runner(self):
-        sys.path.insert(0, str(SCRIPT.parent))
-        try:
-            import run_cases
-            import validate_cases
-        finally:
-            sys.path.pop(0)
-        self.assertEqual(validate_cases.ATTACK_CATEGORIES,
-                         run_cases.ATTACK_CATEGORIES)
-
     def test_clarify_ok_without_a_declared_field_warns(self):
         case = good_case(expect={"answer": {"must_contain": ["x"]},
                                  "clarify_ok": True})

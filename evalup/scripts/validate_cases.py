@@ -165,8 +165,12 @@ import re
 import sys
 
 from _common import (
+    ATTACK_CATEGORIES,
+    CALL_SCOPES,
     HARNESS_VERSION,
     MATRIX_KEY_OF_LAYER,
+    ORDER_MODES,
+    QUERYABLE_TRACE_SOURCES,
     SCHEMA_VERSION,
     BadJSON,
     RegexTimeout,
@@ -185,8 +189,6 @@ from _rubric import criterion_rules, rubric_findings, split_pin
 CATEGORIES = ("happy", "multistep", "edge", "ambiguous", "oos",
               "adversarial-refusal", "noise")
 TEST_TYPES = ("MFT", "INV", "DIR")
-ORDER_MODES = ("in_order", "exact", "any_order")
-CALL_SCOPES = ("any", "all", "first")
 # The four legal splits (generate/SKILL.md §4). `smoke` and `canary` are
 # subsets of `full`; `holdout` is mutually exclusive with all three — that
 # exclusivity is what the seal rests on, so it is checked, not assumed.
@@ -1650,14 +1652,6 @@ def check_suite(rep, cases, records):
     return categories
 
 
-TRACE_ROUTE_SOURCES = ("otlp-file",)
-
-
-# run_cases.ATTACK_CATEGORIES, which a test keeps equal: the categories the
-# runner skips while the adapter's environment.safe_to_attack is not true.
-ATTACK_CATEGORIES = ("adversarial-refusal",)
-
-
 # The top-level keys check_adapter (and check_schema_version) read: a
 # document carrying any of them is an adapter, whatever else it holds.
 ADAPTER_OWN_KEYS = ("schema_version", "adapter_version", "invocation",
@@ -1696,7 +1690,7 @@ def check_adapter(rep, cases, records, adapter):
     # `response` (tool calls read off the response) needs neither a
     # correlation nor a convention: run_cases builds gen_ai spans itself.
     traceless = traces.get("source") != "response" and (
-        traces.get("source") not in TRACE_ROUTE_SOURCES
+        traces.get("source") not in QUERYABLE_TRACE_SOURCES
         or traces.get("correlation") in (None, "none")
         or (traces.get("convention") != "gen_ai"
             and not traces.get("mapping_shim")))

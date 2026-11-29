@@ -35,6 +35,7 @@ import json
 from collections import Counter
 
 from _common import (
+    ORDER_MODES,
     add_version_flag,
     die,
     load_object,
@@ -44,8 +45,6 @@ from _common import (
     optional_mapping,
     require_list,
 )
-
-ORDER_MODES = ("in_order", "exact", "any_order")
 
 
 def is_subsequence(needle, haystack):

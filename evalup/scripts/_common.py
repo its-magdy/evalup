@@ -11,6 +11,7 @@ lenient about wrapping (normalize_trace.py's full output and a bare trajectory
 both work).
 """
 import json
+import os
 import re
 import shlex
 import signal
@@ -439,6 +440,23 @@ MATRIX_KEY_OF_LAYER = {
     "judged": "answer_quality",
 }
 
+# Constants the linter checks a case or an adapter against, written once
+# here so it cannot drift from the script that acts on them.
+# trajectory_match.py's `expect.tools.order` modes.
+ORDER_MODES = ("in_order", "exact", "any_order")
+# score_args.py's per-assertion `call` scopes.
+CALL_SCOPES = ("any", "all", "first")
+# Categories the environment.safe_to_attack gate refuses outright (SS4.5/SS7).
+# adversarial-refusal is the only attack-shaped category case-format.md
+# defines; red-team/chaos are run kinds, not case categories.
+ATTACK_CATEGORIES = ("adversarial-refusal",)
+# Trace sources run_cases.py can query. view-only and none are trace-less by
+# declaration; jaeger/tempo/clickhouse are declared in adapter-contract.md but
+# each needs its own client, so v1 refuses them loudly at pre-flight rather
+# than treating an unimplemented store as "no trace" (which would silently
+# downgrade a fully instrumented app to trace-less scoring).
+QUERYABLE_TRACE_SOURCES = ("otlp-file",)
+
 
 def infra_rate(infra_errors, n, skipped, ndigits=4):
     """runner-contract SS10: infra verdicts over the non-canary cases SENT.
@@ -697,6 +715,58 @@ def load_object(path):
         die(f"{path}: expected a JSON object, got "
             f"{type(doc).__name__}")
     return doc
+
+
+# -- reading a finished run (run_history.py, score_cost.py) ---------------
+
+# SS9(b): both are REQUIRED_ALWAYS, so a directory with neither is not a run.
+RUN_MANIFEST = "manifest.yaml"
+RUN_RESULTS = "results.json"
+# SS9(c) writes this only after the completeness check passes, and run/SKILL.md
+# SS3 calls anything else "not quotable, not a baseline".
+QUOTABLE_STATUS = "ok"
+
+
+class BadRun(Exception):
+    """One unreadable run artifact names itself rather than sinking the
+    report; SS9's whole point is that a missing artifact is NAMED rather than
+    silently absorbed."""
+
+
+def bad_run(message):
+    raise BadRun(message)
+
+
+def read_run_json(path, on_error=bad_run):
+    """Read one run artifact through load_json's error contract, as an
+    object. A bad file raises BadRun by default, for the caller to name;
+    pass `on_error=die` where it must end the script (exit 2)."""
+    doc = load_json(path, on_error=on_error)
+    if not isinstance(doc, dict):
+        on_error(f"{os.path.basename(path)}: expected a JSON object, got "
+                 f"{type(doc).__name__}")
+    return doc
+
+
+def read_optional_run_json(path):
+    """A conditional artifact (SS6). Absent -- or unreadable -- is None."""
+    if not os.path.isfile(path):
+        return None
+    try:
+        return read_run_json(path)
+    except BadRun:
+        return None
+
+
+def quotable_summary(results, refusal):
+    """results.json's summary, or BadRun: no summary object, or a status
+    other than QUOTABLE_STATUS (`refusal(status)` is the message)."""
+    summary = results.get("summary")
+    if not isinstance(summary, dict):
+        bad_run("results.json has no summary object")
+    if summary.get("status") != QUOTABLE_STATUS:
+        bad_run(refusal(summary.get("status")))
+    return summary
 
 
 def load_trajectory(path):

@@ -62,6 +62,7 @@ import json
 from itertools import islice
 
 from _common import (
+    CALL_SCOPES,
     add_version_flag,
     die,
     found_in,
@@ -72,7 +73,6 @@ from _common import (
     stringify,
 )
 
-CALL_SCOPES = ("any", "all", "first")
 CALLS_KEY = "calls"
 
 

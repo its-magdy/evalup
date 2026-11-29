@@ -221,11 +221,19 @@ from decimal import Decimal, InvalidOperation
 
 from _common import (
     HARNESS_VERSION,
+    QUOTABLE_STATUS,
+    RUN_MANIFEST,
+    RUN_RESULTS,
+    BadRun,
     add_version_flag,
+    bad_run,
     die,
     load_json,
     load_text,
     loads_strict,
+    quotable_summary,
+    read_optional_run_json,
+    read_run_json,
     require_range,
     scoring_comparison,
     unsafe_case_id,
@@ -233,9 +241,6 @@ from _common import (
 )
 from stats import binom_one_sided_p
 
-# SS9(b): both are REQUIRED_ALWAYS, so a directory with neither is not a run.
-MANIFEST = "manifest.yaml"
-RESULTS = "results.json"
 # SS6 `# only when: a trace was collected for this case`. The ONLY cost input.
 TRAJECTORY = "trajectory.json"
 
@@ -276,30 +281,11 @@ HOLDOUT_AGGREGATE_FLOOR = 5
 # The runner's per-case record; the only file here that names a sealed id.
 # Read by sealed_cost() alone, which never returns one.
 VERDICTS = "verdicts.jsonl"
-# SS9(c) writes "ok" only after the completeness check passes, and run/SKILL.md
-# SS3 calls anything else "not quotable". run_history.py applies the same rule.
-QUOTABLE_STATUS = "ok"
 
 # The words this file must never emit, because each of them is a verdict and
 # stats.py owns the only one in the package. Asserted by a test.
 FORBIDDEN_VERDICT_WORDS = ("keep", "better", "worse", "improved", "regressed",
                            "budget", "pass_rate")
-
-
-class BadRun(Exception):
-    """One unreadable artifact names itself rather than sinking the report."""
-
-
-def _raise(message):
-    raise BadRun(message)
-
-
-def read_run_json(path, on_error=die):
-    doc = load_json(path, on_error=on_error)
-    if not isinstance(doc, dict):
-        on_error(f"{os.path.basename(path)}: expected a JSON object, got "
-                 f"{type(doc).__name__}")
-    return doc
 
 
 # -- the price table -------------------------------------------------------
@@ -333,7 +319,7 @@ def pico_per_token(field, model, raw):
 
 def load_prices(path):
     """The declared sidecar. Absent is a fact, a malformed one is an error."""
-    doc = read_run_json(path)
+    doc = read_run_json(path, on_error=die)
     if doc.get("schema") != PRICE_SCHEMA:
         die(f"price table: expected schema {PRICE_SCHEMA!r}, got "
             f"{doc.get('schema')!r}")
@@ -401,18 +387,14 @@ def visible_cases(run_dir):
     this script opens is built from an id taken from here, so `cases/` is
     indexed and never listed -- listing it would enumerate the sealed ids.
     """
-    results = read_run_json(os.path.join(run_dir, RESULTS), on_error=_raise)
-    summary = results.get("summary")
-    if not isinstance(summary, dict):
-        _raise("results.json has no summary object")
-    if summary.get("status") != QUOTABLE_STATUS:
-        _raise("summary.status is {!r}, not {!r} -- SS9(c) writes 'ok' only "
-               "after the completeness check passes, and run/SKILL.md SS3 "
-               "calls anything else not quotable".format(
-                   summary.get("status"), QUOTABLE_STATUS))
+    results = read_run_json(os.path.join(run_dir, RUN_RESULTS))
+    summary = quotable_summary(results, lambda status: (
+        f"summary.status is {status!r}, not {QUOTABLE_STATUS!r} -- SS9(c) "
+        "writes 'ok' only after the completeness check passes, and "
+        "run/SKILL.md SS3 calls anything else not quotable"))
     rows = results.get("cases")
     if not isinstance(rows, list):
-        _raise("results.json has no cases list")
+        bad_run("results.json has no cases list")
     cases = {}
     for row in rows:
         if isinstance(row, dict) and isinstance(row.get("case_id"), str):
@@ -461,11 +443,8 @@ def trajectory_usage(path):
     which is not the same as zero; one that is not a whole number is a bad
     count like any other.
     """
-    if not os.path.isfile(path):
-        return None
-    try:
-        doc = read_run_json(path, on_error=_raise)
-    except BadRun:
+    doc = read_optional_run_json(path)
+    if doc is None:
         return None
     trajectory = doc.get("trajectory")
     if not isinstance(trajectory, dict):
@@ -772,11 +751,8 @@ def response_usage(path):
     reports no usage at all: a repeat that recorded nothing is COUNTED as
     such, never priced at zero (case_usage's rule).
     """
-    if not os.path.isfile(path):
-        return None
-    try:
-        doc = read_run_json(path, on_error=_raise)
-    except BadRun:
+    doc = read_optional_run_json(path)
+    if doc is None:
         return None
     body = doc.get("body")
     if not isinstance(body, dict):
@@ -826,8 +802,7 @@ def repeat_units(run_dir, cases, k):
     for case_id, row in cases.items():
         case_dir = os.path.join(run_dir, "cases", case_id)
         try:
-            verdict = read_run_json(os.path.join(case_dir, "verdict.json"),
-                                    on_error=_raise)
+            verdict = read_run_json(os.path.join(case_dir, "verdict.json"))
         except BadRun:
             for n in range(1, k + 1):
                 units[(case_id, n)] = []
@@ -1143,11 +1118,12 @@ def scaled_permutation(block, scale):
 def load_run(run_dir):
     if not os.path.isdir(run_dir):
         die(f"{run_dir} is not a directory (expected a run directory, one "
-            f"containing {MANIFEST})")
-    if not os.path.isfile(os.path.join(run_dir, MANIFEST)):
-        die(f"{run_dir} holds no {MANIFEST} -- a run directory is one "
+            f"containing {RUN_MANIFEST})")
+    if not os.path.isfile(os.path.join(run_dir, RUN_MANIFEST)):
+        die(f"{run_dir} holds no {RUN_MANIFEST} -- a run directory is one "
             "containing it.")
-    manifest = read_run_json(os.path.join(run_dir, MANIFEST))
+    manifest = read_run_json(os.path.join(run_dir, RUN_MANIFEST),
+                             on_error=die)
     try:
         results, summary, cases = visible_cases(run_dir)
     except BadRun as exc:
@@ -1190,7 +1166,7 @@ def sealed_rows(run):
     """
     n = run["meta"]["holdout_excluded"]
     try:
-        text = load_text(os.path.join(run["dir"], VERDICTS), on_error=_raise)
+        text = load_text(os.path.join(run["dir"], VERDICTS), on_error=bad_run)
     except BadRun:
         return None, f"{VERDICTS} is unreadable"
     rows = {}
@@ -1209,7 +1185,7 @@ def sealed_rows(run):
     for case_id in rows:
         try:
             verdict = read_run_json(os.path.join(
-                run["dir"], "cases", case_id, "verdict.json"), on_error=_raise)
+                run["dir"], "cases", case_id, "verdict.json"))
         except BadRun:
             verdict = {}
         if verdict.get("holdout") is not True:
