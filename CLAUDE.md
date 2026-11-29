@@ -11,7 +11,7 @@ documents named below, not here.
 ## Layout
 
 - **`evalup/`** — the plugin (v0.2.0). 7 skills (`start`, `discover`,
-  `generate`, `run`, `analyze`, `optimize`, `help`), 3 agents, 28 CLIs in
+  `generate`, `run`, `analyze`, `optimize`, `help`), 4 agents, 30 CLIs in
   `scripts/` (each an `evalup <name>` subcommand; `_*.py` are shared
   modules), specs in `docs/`, the worked example in `examples/quickstart/`,
   five `claude plugin eval` cases in `evals/`.
@@ -97,9 +97,10 @@ uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests 
   the power check's `headroom_note` (#159).
   2026-11-29: #175 fixed #117's flaky `--not-before` test (a `wait_run.py`
   race); #176 added dry-run auth and an earliest safe start (#168).
-- **Health** (2026-11-29, `main` at `4e6d0fe`): 1607 tests pass on
-  3.14 (the 3.9 floor `--with pyyaml` last passed at 1592, before #176;
-  without PyYAML, the tests that need it skip), ruff clean, all 28 CLIs
+- **Health** (2026-11-29, #183's head `39f38e0`, on `main` at `fde00cd`):
+  1672 tests pass on 3.14 (the 3.9 floor `--with pyyaml` last passed in
+  full at 1592, before #176; #183's CI floor job passed; without PyYAML,
+  the tests that need it skip), ruff clean, all 30 CLIs
   answer `--help`, `claude plugin validate` passes for the plugin (one
   warning: no icon) and the root marketplace. #117's flaky `--not-before`
   test (2 of 40 on 3.9) is fixed (#175): 0 of 40 on 3.9 and 3.14 since.
@@ -128,7 +129,9 @@ uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests 
   client-sent history (#165, #166: an `ag-ui` preset, `tools: text-only`
   because the app drops tool parts) ran §8's five conversations: k = 3
   15/15, every turn carried the prior `answer.txt` verbatim (33/33 pairs),
-  ~$0.72. **2026-11-29:** `tools: carried` live on a copy of that app
+  ~$0.72. **2026-11-29, #33 phase 2a live:** 32 simulated transcripts,
+  9 replays reproduced at k = 3, $2.05; the simulator's flags were 0 of 5
+  real and missed the one real error (bar (ii) not met). **2026-11-29:** `tools: carried` live on a copy of that app
   patched to keep tool parts (k = 3 5/5, carried calls and results byte for
   byte 21/21, a text-only control re-called the tool 5/5, $0.88). The
   `openai` preset is proven by stubs only. **#27 closed 2026-11-27**; a keep with a positive training run was
@@ -179,8 +182,9 @@ uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests 
     (headless open questions have no home), F-014/F-020/F-030, F-106, F-125
     (friction), F-129 (the bench's agents), F-133, F-144, F-147, F-149
     (nits). Deferred: the validator's profile-name check (F-155).
-- **Known gaps, stated in the README, not bugs:** conversations are scripted,
-  Phase 1 only (no simulated user, §9 of the spec); judged verdicts (and
+- **Known gaps, stated in the README, not bugs:** conversations are scripted;
+  a simulated user only writes them (#33 phase 2a: a replay gates, nothing
+  simulated is scored; 2b–2d not built); judged verdicts (and
   judged business rules) are provisional and never gate until a live
   calibration (#27); a release check is two runs, regression then holdout.
 - **Renamed `agent-eval` → `evalup` on 2026-09-14** (committed 2026-09-20).

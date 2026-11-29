@@ -1,0 +1,427 @@
+#!/usr/bin/env python3
+"""Tests for sim_replay.py (#33 phase 2a: replay gates).
+
+A transcript converse.py recorded becomes a draft scripted case, runs at
+k = 3 through the ordinary runner, and is checked for reproduction; the
+validator then refuses an accepted replay with no check, or one edited
+after it. Everything runs as subprocesses against a real HTTP server.
+
+Run: python3 -m unittest discover -s tests -v   (from the plugin root)
+"""
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from test_converse import ConverseCase, say, scenario, stop  # noqa: E402
+from test_run_cases import RUNNER, SCRIPTS  # noqa: E402
+
+sys.path.insert(0, str(SCRIPTS))
+from _common import replay_sha256  # noqa: E402
+
+REPLAY = SCRIPTS / "sim_replay.py"
+VALIDATE = SCRIPTS / "validate_cases.py"
+
+
+def lint_argv(path):
+    return [sys.executable, str(VALIDATE), "--cases", str(path),
+            "--no-capabilities"]
+
+
+def needs_yaml(test):
+    try:
+        import yaml  # noqa: F401
+    except ImportError:
+        return unittest.skip("needs PyYAML: drafts are YAML")(test)
+    return test
+
+
+class ReplayCase(ConverseCase):
+    def setUp(self):
+        super().setUp()
+        self.adapter()
+
+    def replay(self, *argv):
+        proc = subprocess.run([sys.executable, str(REPLAY), *argv],
+                              capture_output=True, text=True,
+                              env=dict(os.environ, EVAL_USER_ID="1"))
+        try:
+            return proc.returncode, json.loads(proc.stdout), proc
+        except ValueError:
+            self.fail(f"not JSON: {proc.stdout!r} {proc.stderr!r}")
+
+    def transcript_dir(self, lines=("when does it arrive?",), end=None):
+        rc, out, _ = self.start()
+        cdir = out["dir"]
+        for line in lines:
+            self.turn(cdir, say(line))
+        self.turn(cdir, end or stop())
+        return cdir
+
+    def draft(self, cdir, *extra):
+        out = self.state / "simulations" / "replays" / "r.yaml"
+        rc, payload, proc = self.replay("write", "--dir", cdir, "--out",
+                                        str(out), *extra)
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        return out, payload
+
+    def converted(self):
+        adapter = json.loads((self.state / "adapter.json")
+                             .read_text(encoding="utf-8"))
+        doc = {"adapter": adapter, "capability_matrix": {
+            "routing": {"enabled": False, "blocked_by": "none"},
+            "answer_quality": {"enabled": True, "judged": "uncalibrated"},
+            "multi_turn": {"enabled": True}},
+            "profile": {}, "cases": []}
+        path = self.tmp / "converted.json"
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        return path
+
+    def as_json(self, draft):
+        proc = subprocess.run([sys.executable,
+                               str(SCRIPTS / "convert_suite.py"),
+                               "--replay-file", str(draft)],
+                              capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        return json.loads(proc.stdout)
+
+    def review(self, draft, final, checkpoint=None):
+        """What the review writes: a checkpoint on turn 1 and the final
+        expect, as Edits to the YAML."""
+        text = draft.read_text(encoding="utf-8")
+        text = text.replace("expect: {}", f"expect: {final}")
+        if checkpoint:
+            text = text.replace('    - user: "my order is #42"',
+                                '    - user: "my order is #42"\n'
+                                f"      expect: {checkpoint}", 1)
+        draft.write_text(text, encoding="utf-8")
+
+
+@needs_yaml
+class TestWrite(ReplayCase):
+    def test_the_draft_is_a_phase_one_case_of_the_recorded_lines(self):
+        cdir = self.transcript_dir()
+        draft, payload = self.draft(cdir)
+        case = self.as_json(draft)
+        self.assertEqual([t["user"] for t in case["input"]["turns"]],
+                         ["my order is #42", "when does it arrive?"])
+        self.assertNotIn("simulate", json.dumps(case["input"]))
+        self.assertEqual(case["gating"], False)
+        self.assertEqual(case["split"], ["full"])
+        self.assertEqual(case["category"], "multistep")
+        self.assertEqual(case["review"]["status"], "pending")
+        self.assertEqual(case["provenance"]["replay_of"], "s-order-01-a1")
+        self.assertEqual(case["id"], "r-t1-s-order-01-a1")
+        self.assertEqual(case["provenance"]["simulator"]["model_id"],
+                         "claude-opus-5-5")
+        self.assertEqual(case["expect"], {})
+        # The app's replies are not in it: only their paths, in comments.
+        self.assertNotIn("Friday", draft.read_text(encoding="utf-8"))
+        self.assertIn("answer.txt", draft.read_text(encoding="utf-8"))
+
+    def test_through_ends_the_replay_early(self):
+        cdir = self.transcript_dir(lines=("when does it arrive?", "thanks"))
+        draft, payload = self.draft(cdir, "--through", "2")
+        self.assertEqual(len(self.as_json(draft)["input"]["turns"]), 2)
+
+    def test_a_void_is_not_replayed(self):
+        rc, out, _ = self.start()
+        self.turn(out["dir"], "not json")
+        rc, payload, _ = self.replay("write", "--dir", out["dir"], "--out",
+                                     str(self.tmp / "x.yaml"))
+        self.assertEqual(rc, 2)
+        self.assertIn("unscored", payload["error"])
+
+    def test_a_draft_is_never_overwritten(self):
+        cdir = self.transcript_dir()
+        draft, _ = self.draft(cdir)
+        rc, payload, _ = self.replay("write", "--dir", cdir, "--out",
+                                     str(draft))
+        self.assertEqual(rc, 2)
+        self.assertIn("exists", payload["error"])
+
+
+@needs_yaml
+class TestReproduce(ReplayCase):
+    def run_check(self, draft):
+        rc, plan, proc = self.replay(
+            "plan", "--draft", str(draft), "--converted",
+            str(self.converted()), "--state-dir", str(self.state))
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        self.assertIn(str(self.state / "simulations" / "checks"),
+                      plan["run_dir"])
+        proc = subprocess.run(
+            [sys.executable, str(RUNNER), "--plan", plan["plan"], "--out",
+             plan["run_dir"]], capture_output=True, text=True,
+            env=dict(os.environ, EVAL_USER_ID="1"))
+        self.assertIn(proc.returncode, (0, 1, 6), proc.stdout + proc.stderr)
+        rc, check, proc = self.replay("check", "--draft", str(draft),
+                                      "--run", plan["run_dir"])
+        return rc, check
+
+    def test_a_stable_replay_reproduces_and_validates_once_accepted(self):
+        cdir = self.transcript_dir()
+        draft, _ = self.draft(cdir)
+        self.review(draft, '{answer: {must_contain: ["Friday"]}}',
+                    '{answer: {must_contain: ["#42"]}}')
+        rc, check = self.run_check(draft)
+        self.assertEqual(rc, 0, check)
+        self.assertTrue(check["reproduced"])
+        self.assertEqual(check["final_verdict"], "pass")
+        self.assertEqual(check["k"], 3)
+        self.assertFalse((self.state / "reports").exists()
+                         and any((self.state / "reports").iterdir()))
+        # Accepting without the check line: refused.
+        text = draft.read_text(encoding="utf-8").replace(
+            "review: { status: pending, by: null, at: null }",
+            "review: { status: accepted, by: Pat Owner, at: 2026-11-29 }")
+        draft.write_text(text, encoding="utf-8")
+        self.assertIn("replay_unchecked", self.validate(draft))
+        # With it: clean of replay findings.
+        text = text.replace("  replay_of:",
+                            check["provenance_check_line"] + "\n  replay_of:",
+                            1)
+        draft.write_text(text, encoding="utf-8")
+        self.assertNotIn("replay_unchecked", self.validate(draft))
+        # Edited after the check: refused again.
+        draft.write_text(text.replace('"#42"]', '"42"]'), encoding="utf-8")
+        self.assertIn("replay_unchecked", self.validate(draft))
+
+    def test_plan_reads_the_state_when_no_converted_is_given(self):
+        """A state that only simulated has no datasets/, so the combined
+        conversion refuses it; plan builds its document from adapter.yaml
+        and profile.yaml (JSON is YAML)."""
+        converted = json.loads(self.converted().read_text(encoding="utf-8"))
+        (self.state / "adapter.yaml").write_text(
+            json.dumps(converted["adapter"]), encoding="utf-8")
+        (self.state / "profile.yaml").write_text(json.dumps(
+            {"schema_version": 1,
+             "capability_matrix": converted["capability_matrix"]}),
+            encoding="utf-8")
+        cdir = self.transcript_dir()
+        draft, _ = self.draft(cdir)
+        self.review(draft, '{answer: {must_contain: ["Friday"]}}')
+        rc, plan, proc = self.replay("plan", "--draft", str(draft),
+                                     "--state-dir", str(self.state))
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        doc = json.loads((pathlib.Path(plan["plan"]).parent
+                          / "converted.json").read_text(encoding="utf-8"))
+        self.assertEqual([c["id"] for c in doc["cases"]], [plan["case_id"]])
+        self.assertIn("multi_turn", doc["capability_matrix"])
+
+    def test_a_consistent_final_fail_reproduces(self):
+        cdir = self.transcript_dir()
+        draft, _ = self.draft(cdir)
+        self.review(draft, '{answer: {must_contain: ["Saturday"]}}')
+        rc, check = self.run_check(draft)
+        self.assertEqual(rc, 0, check)
+        self.assertEqual(check["final_verdict"], "fail")
+
+    def test_a_failing_checkpoint_does_not_reproduce(self):
+        cdir = self.transcript_dir()
+        draft, _ = self.draft(cdir)
+        self.review(draft, '{answer: {must_contain: ["Friday"]}}',
+                    '{answer: {must_contain: ["order number please"]}}')
+        rc, check = self.run_check(draft)
+        self.assertEqual(rc, 3, check)
+        self.assertFalse(check["reproduced"])
+        self.assertIsNone(check["provenance_check_line"])
+
+    def test_a_draft_edited_after_its_plan_is_refused(self):
+        cdir = self.transcript_dir()
+        draft, _ = self.draft(cdir)
+        self.review(draft, '{answer: {must_contain: ["Friday"]}}')
+        rc, plan, _ = self.replay(
+            "plan", "--draft", str(draft), "--converted",
+            str(self.converted()), "--state-dir", str(self.state))
+        draft.write_text(draft.read_text(encoding="utf-8").replace(
+            "Friday", "Fri"), encoding="utf-8")
+        rc, check, _ = self.replay("check", "--draft", str(draft), "--run",
+                                   plan["run_dir"])
+        self.assertEqual(rc, 2)
+        self.assertIn("changed since", check["error"])
+
+    def test_yield(self):
+        cdir = self.transcript_dir()
+        draft, _ = self.draft(cdir)
+        self.review(draft, '{answer: {must_contain: ["Friday"]}}')
+        self.run_check(draft)
+        rc, out, _ = self.start(scenario(sid="s-void"))
+        self.turn(out["dir"], "garbage")
+        rc, y, _ = self.replay("yield", "--session", str(self.session),
+                               "--state-dir", str(self.state))
+        groups = y["by_simulator_key"]
+        # A reply that never parsed reported no model id: unpooled.
+        self.assertEqual(groups["unpooled"]["voided"], 1)
+        (group,) = [g for k, g in groups.items() if k != "unpooled"]
+        self.assertEqual(group["transcripts"], 1)
+        self.assertEqual(group["replays_reproduced"], 1)
+        self.assertEqual(group["yield"], 1.0)
+        # Another session's transcripts share directory names: its yield
+        # does not count this session's check.
+        self.session = self.state / "simulations" / "runs" / "t2"
+        rc, out, _ = self.start()
+        self.turn(out["dir"], stop())
+        rc, y, _ = self.replay("yield", "--session", str(self.session),
+                               "--state-dir", str(self.state))
+        (group,) = y["by_simulator_key"].values()
+        self.assertEqual(group["transcripts"], 1)
+        self.assertEqual(group["replays_checked"], 0)
+        self.assertEqual(group["yield"], 0.0)
+
+    def test_an_empty_final_expect_is_refused_at_plan(self):
+        cdir = self.transcript_dir()
+        draft, _ = self.draft(cdir)
+        rc, out, _ = self.replay(
+            "plan", "--draft", str(draft), "--converted",
+            str(self.converted()), "--state-dir", str(self.state))
+        self.assertEqual(rc, 2)
+        self.assertIn("final expect is empty", out["error"])
+
+    def test_a_final_turn_that_certifies_nothing_does_not_reproduce(self):
+        """Routing is disabled in the matrix, so a final `route` check is
+        not graded: the runner's case verdict is not pass, and neither is
+        the check's."""
+        cdir = self.transcript_dir()
+        draft, _ = self.draft(cdir)
+        self.review(draft, "{route: orders}")
+        rc, check = self.run_check(draft)
+        self.assertEqual(rc, 3, check)
+        self.assertFalse(check["reproduced"])
+
+    def test_only_the_planned_run_is_checked(self):
+        cdir = self.transcript_dir()
+        draft, _ = self.draft(cdir)
+        self.review(draft, '{answer: {must_contain: ["Friday"]}}')
+        rc, check = self.run_check(draft)
+        self.assertEqual(rc, 0, check)
+        old_run = pathlib.Path(check["run"])
+        # A later plan names another run (as a re-plan does): the old run is
+        # no longer the one this draft's check may read.
+        record = old_run.parent / "draft.json"
+        planned = json.loads(record.read_text(encoding="utf-8"))
+        planned["run_id"] = "regression-20000101T000000Z"
+        record.write_text(json.dumps(planned), encoding="utf-8")
+        rc, again, _ = self.replay("check", "--draft", str(draft), "--run",
+                                   str(old_run))
+        self.assertEqual(rc, 2)
+        self.assertIn("is not the run", again["error"])
+        # And a run made from another plan is refused by its plan_sha256.
+        planned["run_id"] = old_run.name
+        planned["plan_sha256"] = "0" * 64
+        record.write_text(json.dumps(planned), encoding="utf-8")
+        rc, again, _ = self.replay("check", "--draft", str(draft), "--run",
+                                   str(old_run))
+        self.assertEqual(rc, 2)
+        self.assertIn("plan_sha256", again["error"])
+
+    def validate(self, draft):
+        case = self.as_json(draft)
+        path = self.tmp / "suite.json"
+        path.write_text(json.dumps({"cases": [case]}), encoding="utf-8")
+        proc = subprocess.run(lint_argv(path),
+                              capture_output=True, text=True)
+        return proc.stdout + proc.stderr
+
+
+@needs_yaml
+class TestReplayReviewFindings(ReplayCase):
+    def test_an_edit_after_the_check_leaves_the_yield(self):
+        cdir = self.transcript_dir()
+        draft, _ = self.draft(cdir)
+        self.review(draft, '{answer: {must_contain: ["Friday"]}}')
+        TestReproduce.run_check(self, draft)
+        draft.write_text(draft.read_text(encoding="utf-8").replace(
+            "Friday", "Fri"), encoding="utf-8")
+        rc, y, _ = self.replay("yield", "--session", str(self.session),
+                               "--state-dir", str(self.state))
+        (group,) = y["by_simulator_key"].values()
+        self.assertEqual(group["replays_reproduced"], 0)
+        self.assertEqual(y["stale_checks"], 1)
+
+    def test_a_one_turn_app_error_replays_as_a_single_turn_case(self):
+        self.app_impl.fail = {1: (400, {})}
+        rc, out, _ = self.start()
+        self.assertEqual(out["status"], "app_error")
+        draft, _ = self.draft(out["dir"])
+        case = self.as_json(draft)
+        self.assertEqual(case["input"]["messages"],
+                         [{"role": "user", "content": "my order is #42"}])
+        self.assertIsNone(case["provenance"]["simulator"]["model_id"])
+
+    def test_a_run_that_did_not_finish_does_not_reproduce(self):
+        cdir = self.transcript_dir()
+        draft, _ = self.draft(cdir)
+        self.review(draft, '{answer: {must_contain: ["Friday"]}}')
+        rc, check = TestReproduce.run_check(self, draft)
+        self.assertEqual(rc, 0, check)
+        (pathlib.Path(check["run"]) / "cases" / case_id(draft) / "repeats"
+         / "3" / "verdict.json").unlink()
+        rc, check, _ = self.replay("check", "--draft", str(draft), "--run",
+                                   check["run"])
+        self.assertEqual(rc, 3, check)
+        self.assertIn("did not finish", " ".join(check["reasons"]))
+
+
+def case_id(draft):
+    for line in draft.read_text(encoding="utf-8").splitlines():
+        if line.startswith("id: "):
+            return json.loads(line[4:])
+    raise AssertionError("no id")
+
+
+class TestValidatorRules(unittest.TestCase):
+    def lint(self, case):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "suite.json"
+            path.write_text(json.dumps({"cases": [case]}), encoding="utf-8")
+            proc = subprocess.run(lint_argv(path),
+                                  capture_output=True, text=True)
+        return proc.stdout + proc.stderr
+
+    def base(self, **over):
+        case = {"id": "r-x", "split": ["full"], "gating": False,
+                "test_type": "MFT", "template_id": None,
+                "review": {"status": "pending"},
+                "provenance": {"replay_of": "s-a1"},
+                "input": {"turns": [{"user": "a"}, {"user": "b"}]},
+                "expect": {"answer": {"must_contain": ["x"]}}}
+        case.update(over)
+        return case
+
+    def test_a_replay_is_never_sealed(self):
+        out = self.lint(self.base(split=["holdout"]))
+        self.assertIn("replay_sealed", out)
+        self.assertNotIn("replay_sealed", self.lint(self.base()))
+
+    def test_the_check_is_bound_to_the_case(self):
+        case = self.base(review={"status": "accepted", "by": "Pat"})
+        self.assertIn("replay_unchecked", self.lint(case))
+        case["provenance"]["check"] = {"reproduced": True,
+                                       "case_sha256": replay_sha256(case)}
+        self.assertNotIn("replay_unchecked", self.lint(case))
+        # The acceptance edit itself (review, gating) and a label do not
+        # break it: the check is bound to what the run executed.
+        case["gating"] = True
+        case["category"] = "ambiguous"
+        case["notes"] = "edited after the check"
+        self.assertNotIn("replay_unchecked", self.lint(case))
+        case["expect"] = {"answer": {"must_contain": ["y"]}}
+        self.assertIn("replay_unchecked", self.lint(case))
+        del case["expect"]["answer"]
+        case["expect"] = {"answer": {"must_contain": ["x"]}}
+        case["input"]["turns"][1]["user"] = "c"
+        self.assertIn("replay_unchecked", self.lint(case))
+
+    def test_a_case_that_is_not_a_replay_is_untouched(self):
+        case = self.base(review={"status": "accepted", "by": "Pat"})
+        del case["provenance"]
+        self.assertNotIn("replay_", self.lint(case))
+
+
+if __name__ == "__main__":
+    unittest.main()

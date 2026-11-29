@@ -54,7 +54,7 @@ two scripts get. Eleven review-viewer tests also skip when `node` is absent: the
 boot the page's JS, so check the skip count on a machine without it.
 **Run it before any release.**
 
-There are **28** CLIs in `scripts/` (everything not underscore-prefixed) and
+There are **30** CLIs in `scripts/` (everything not underscore-prefixed) and
 each must answer `--help` with rc=0 *and* non-empty output. `scripts/_common.py`,
 `_rubric.py`, `_sse.py`, `_exec.py`, `_history.py` and `_jaeger.py` are shared modules, not CLIs: they have
 no argparse, so `python _common.py --help` exits 0 having printed nothing,

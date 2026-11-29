@@ -10,6 +10,7 @@ an empty default — defaulting would score an unread trace as an empty one) and
 lenient about wrapping (normalize_trace.py's full output and a bare trajectory
 both work).
 """
+import hashlib
 import json
 import os
 import re
@@ -39,6 +40,14 @@ SCORING_VERSION = 1
 # Bumped by the same discipline as SCORING_VERSION, and separate from it
 # because the runner's verdicts do not move when the judge's rules do.
 JUDGE_VERSION = 1
+
+# The simulated user's rules (#33 phase 2a, docs/multi-turn-phase2-proposal.md
+# SS3): its reply contract and the guards converse.py applies to it. Part of
+# the simulator identity key, so bump it when either changes: two simulated
+# sessions whose keys differ are never pooled. It scores nothing, so it moves
+# no verdict and is not SCORING_VERSION's business.
+SIMULATOR_VERSION = 1
+SIM_REPLY_SCHEMA = "evalup/sim-reply/1"
 
 # What every state file the plugin writes declares (`schema_version: 1`):
 # profile.yaml, adapter.yaml, case files, plan.json, the run manifest.
@@ -573,6 +582,29 @@ def conversation_turns(case):
         out.append((text if isinstance(text, str) else "",
                     overlay_expect(every_turn, own)[0]))
     return out
+
+
+# What a replay's reproduce check is bound to (#33 phase 2a): what the run
+# executed and scored -- the turns, the checks, the identity, the repeats --
+# plus the provenance that ties it to its transcript. Labels (review,
+# gating, category, notes, covers ...) are not in it: editing one after the
+# check changes nothing the check measured.
+REPLAY_HASHED = ("id", "persona", "identity", "input", "expect",
+                 "every_turn", "k", "provenance")
+
+
+def replay_sha256(case):
+    """The sha256 a replay's reproduce check is bound to: REPLAY_HASHED of
+    the case as canonical JSON, provenance.check left out. sim_replay.py
+    writes it and validate_cases.py checks it, so an accepted replay whose
+    turns or checks changed after its check is refused."""
+    body = {k: case[k] for k in REPLAY_HASHED if k in case}
+    if isinstance(body.get("provenance"), dict):
+        body["provenance"] = {k: v for k, v in body["provenance"].items()
+                              if k != "check"}
+    text = json.dumps(body, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def unsafe_case_id(case_id):

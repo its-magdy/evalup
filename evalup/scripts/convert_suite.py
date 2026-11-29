@@ -67,6 +67,17 @@ discover runs before any case exists; the runner hands its adapter.yaml here
 so it still parses no YAML itself (runner-contract.md SS1.1). Same strict
 loader, same `${VAR}` refs left as written, same {"error": ...}/exit 2.
 
+--scenario-file <path> converts ONE simulation scenario
+(<state>/simulations/<id>.yaml, #33 phase 2a) the same way, for
+`converse.py start`, which checks its shape itself. A scenario is not a
+case: it is never under datasets/, and nothing here reads it as one.
+--profile-file <path> converts ONE profile.yaml the same way, for
+`sim_replay.py plan` on a state that has simulations but no datasets/ yet
+(the combined conversion refuses a state without case files).
+--replay-file <path> converts ONE replay draft
+(<state>/simulations/replays/<id>.yaml) as written, for `sim_replay.py
+plan|check`.
+
 --self-check reads nothing and converts nothing: it only imports PyYAML, then
 prints {"ok": true, "pyyaml": <version>, "python": <interpreter>} and exits 0,
 or exits 2 with the same install hint a conversion would hit. It exists so
@@ -94,6 +105,8 @@ Usage:
   convert_suite.py <state-dir> --templates [-o templates.json]
   convert_suite.py --rubrics-dir <state-dir>/rubrics [-o rubrics.json]
   convert_suite.py --adapter-file <state-dir>/adapter.yaml [-o adapter.json]
+  convert_suite.py --scenario-file <state-dir>/simulations/<id>.yaml
+  convert_suite.py --replay-file <state-dir>/simulations/replays/<id>.yaml
   convert_suite.py --self-check
 """
 import argparse
@@ -349,6 +362,16 @@ def main():
     ap.add_argument("--adapter-file", metavar="PATH",
                     help="convert only this adapter.yaml (no profile, no "
                          "datasets) -- what run_cases.py --probe reads")
+    ap.add_argument("--scenario-file", metavar="PATH",
+                    help="convert only this simulation scenario (#33) -- "
+                         "what converse.py start reads")
+    ap.add_argument("--profile-file", metavar="PATH",
+                    help="convert only this profile.yaml -- what "
+                         "sim_replay.py plan reads when a state has no "
+                         "datasets/ yet")
+    ap.add_argument("--replay-file", metavar="PATH",
+                    help="convert only this replay draft (#33) -- what "
+                         "sim_replay.py plan and check read")
     ap.add_argument("--rubrics-dir", metavar="DIR",
                     help="convert only the rubric files in DIR (their "
                          "frontmatter and sha256) -- what judge_run.py plan "
@@ -372,15 +395,21 @@ def main():
             doc["via"] = "uv"
         print(json.dumps(doc))
         return
-    if a.adapter_file is not None:
-        if a.state_dir is not None or a.split_dir:
-            ap.error("--adapter-file converts one file: it takes no state_dir "
-                     "and no --split-dir")
-        if not os.path.isfile(a.adapter_file):
-            die(f"bad input: {a.adapter_file}: not a file")
+    singles = (("--adapter-file", a.adapter_file),
+               ("--scenario-file", a.scenario_file),
+               ("--replay-file", a.replay_file),
+               ("--profile-file", a.profile_file))
+    for flag, path in singles:
+        if path is None:
+            continue
+        if a.state_dir is not None or a.split_dir \
+                or sum(1 for _, p in singles if p is not None) > 1:
+            ap.error(f"{flag} converts one file: it takes no state_dir, "
+                     "no --split-dir and no second file")
+        if not os.path.isfile(path):
+            die(f"bad input: {path}: not a file")
         yaml = yaml_module()
-        dump(load_mapping(yaml, strict_loader(yaml), a.adapter_file),
-             a.output)
+        dump(load_mapping(yaml, strict_loader(yaml), path), a.output)
         return
     if a.rubrics_dir is not None:
         if a.state_dir is not None or a.split_dir or a.adapter_file:

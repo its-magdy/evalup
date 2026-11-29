@@ -42,6 +42,20 @@ says when a release bumps it.
   never as a problem. `SCORING_VERSION` unchanged: a new way to reach the
   same spans.
 
+- **A simulated user writes conversations; a replay gates them (#33,
+  phase 2a).** `generate --simulate N` drives N scenarios
+  (`<state>/simulations/<id>.yaml`) against the live app: `evalup
+  converse` sends each turn, and a new read-only `simulated-user` agent
+  (`tools: Read`) reads the app's answer from a file and returns the
+  user's next line as one JSON line. A transcript is never scored. `evalup
+  sim-replay` drafts a scripted case from it, runs it k = 3, and checks
+  that it reproduces; a human reviews and accepts it, and only then does it
+  run as an ordinary conversation. The validator refuses an accepted replay
+  without a reproduce check bound to it (`replay_unchecked`) and a replay
+  in the holdout or a canary (`replay_sealed`). `convert-suite
+  --scenario-file`, `--replay-file` and `--profile-file` convert one such
+  file each. `simulate` stays a reserved case key. `SCORING_VERSION` unchanged: no verdict moves.
+
 - **An earliest safe start (#168).** Pacing is per process, so under
   `invocation.rate_limit` the dry run names `earliest_start.not_before`
   (a `--not-before` value) one gap after the newest finished run beside

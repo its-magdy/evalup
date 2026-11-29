@@ -6,9 +6,9 @@ description: >-
   subsets and a sealed holdout), and a targeted human-review pass. Use when
   the app has a verified profile and needs test cases, or to expand coverage
   for a specific layer or domain.
-argument-hint: "[--layer routing|tools|answer] [--count N]"
+argument-hint: "[--layer routing|tools|answer] [--count N] [--simulate N]"
 allowed-tools: >-
-  Read Grep Glob Bash(evalup *)
+  Read Grep Glob Agent(evalup:simulated-user) Bash(evalup *)
 ---
 
 # Generate — Build the Dataset
@@ -53,8 +53,9 @@ the budget: ~30 cases by default, ~12 the minimum — what
 `${CLAUDE_PLUGIN_ROOT}/skills/start/SKILL.md`'s first session asks for.
 `--count N` sets that size (quotas stay ratios plus floors).
 `--layer routing|tools|answer` limits §1's grid to the cases that exercise
-that layer, to extend a suite where one layer is thin; the new
-cases go beside the old ones and no existing case changes.
+that layer, to extend a thin layer; the new cases go beside the
+old ones, and none changes.
+`--simulate N`: [references/simulate.md](references/simulate.md).
 
 Four documents own what they name; this file never restates them:
 [case-format.md](references/case-format.md) (schema + `validate_cases.py`'s

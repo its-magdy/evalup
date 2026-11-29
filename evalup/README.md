@@ -429,7 +429,7 @@ versions. Diffs between incomparable runs are refused.
 
 ## Limits
 
-- **Conversations are scripted, Phase 1 only.** A case can be a live
+- **Conversations are scripted; a simulated user only writes them.** A case can be a live
   conversation (`input.turns`): the user's turns are scripted, the app's real
   replies are the history, and the run stops at the first failed turn. It runs
   only when the adapter declares `invocation.conversation`, and is skipped
@@ -438,7 +438,14 @@ versions. Diffs between incomparable runs are refused.
   builds that array from the scripted turns and the app's own scored
   replies, never an assistant line it wrote (`docs/client-history.md`).
   It is proven live on an AG-UI app (`text-only`, and `carried` on a copy
-  patched to read tool parts); the `openai` preset by stubs only. Not built: a simulated user, pre-written assistant turns, resuming
+  patched to read tool parts); the `openai` preset by stubs only.
+  `generate --simulate N` (#33 phase 2a) lets a simulated user improvise
+  conversations, but scores none of them: a transcript becomes a case only
+  as a scripted replay that reproduced at k = 3 and a human accepted
+  (`docs/multi-turn-phase2-proposal.md`). Proven live once (2026-11-29, 32
+  transcripts, 9 replays reproduced at k = 3), where its flags were not a
+  signal: 0 of 5 real, and the one real error unflagged. Not built: simulated cases at run
+  time (2b–2d), pre-written assistant turns, resuming
   an interrupted run, and whole-conversation end-state checks
   (`docs/multi-turn.md` §9). A suite made only of skipped cases closes the
   gate. WebSocket apps are not driven, and a CLI only through
