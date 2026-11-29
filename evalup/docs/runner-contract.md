@@ -69,7 +69,8 @@ never in a shell command.
   joined; a declared correlation's trace id is still read and shown. An
   unimplemented store (jaeger, tempo, clickhouse) is still refused, as a run
   would. Under `conversation.history` it sends turn 1, then turn 2 (the
-  same `--message`) carrying its rebuilt reply (§7.1), in `history_check`;
+  same `--message`) carrying its rebuilt reply (§7.1), in `history_check`
+  (client-history.md §11);
   a turn 2 not 2xx, or a turn 1 that cannot be carried, is exit 3. A declared `invocation.health_check` is not sent;
   `traces.health_check` says so.
 - **Output**, on stdout, always JSON in one shape once the adapter is read

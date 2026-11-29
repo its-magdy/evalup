@@ -155,7 +155,7 @@ business_rules:                  # versioned like the cases; reported by id (#26
     status: inferred             # inferred | confirmed. Only a human confirms, by name in
     confirmed_by: null           # confirmed_by (interview, label review); unconfirmed: `gating: false`, no canary
     check: { must_not_contain: ['/(?m)^[ \t]*[-*]/'] }   # a script checks it; else a judge (rubric `rule:`)
-    # contradiction: "<the other side, with its source>"   when docs and code disagree
+    # contradiction: "<the other side, with its source>"   when two sources disagree
     # outside: true + quote_in: local   a source outside the app repo (interview.md)
 risks:                           # ranked, costliest first; cases `covers` them too
   - id: risk-refund-overpromise

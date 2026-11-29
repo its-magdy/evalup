@@ -388,7 +388,13 @@ def main():
                 "use --mode regression --k N for repeats")
         k = a.k
     if a.run_id and not RUN_ID_RE.fullmatch(a.run_id):
-        die(f"--run-id must match <mode>-<YYYYMMDDTHHMMSSZ>, got {a.run_id!r}")
+        # #173: kept strict. A custom name would be refused by every reader
+        # that parses it, so it is refused here, before a plan exists.
+        die(f"--run-id must match <mode>-<YYYYMMDDTHHMMSSZ>, got "
+            f"{a.run_id!r}: the id names the run directory, run_cases.py "
+            "refuses a plan whose run_id has another shape, and gate.py "
+            "--latest and judge_run.py find runs by its mode and timestamp. "
+            "Omit --run-id for <mode>-<UTC now>")
     if not os.path.isdir(a.state_dir):
         die(f"bad input: {a.state_dir}: not a directory")
     state_dir = os.path.abspath(a.state_dir)

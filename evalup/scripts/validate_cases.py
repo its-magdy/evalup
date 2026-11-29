@@ -2094,9 +2094,9 @@ def check_traceability(rep, cases, profile):
         elif stale:
             rep.warn(label, "covers_contradicted_rule",
                      f"covers {', '.join(repr(r) for r in stale)}, which "
-                     "still carries a `contradiction:`: docs and code "
-                     "disagree, so the case's expectation picks a side the "
-                     "owner has not chosen. Ask the owner (discover "
+                     "still carries a `contradiction:`: two sources "
+                     "disagree on it, so the case's expectation picks a side "
+                     "the owner has not chosen. Ask the owner (discover "
                      "interview), then clear the contradiction")
         count_sealed(sealed_findings, found)
     report_sealed_findings(rep, sealed_findings)

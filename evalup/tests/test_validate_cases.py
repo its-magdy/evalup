@@ -2006,6 +2006,11 @@ class TestTraceability(ValidateTest):
         rc, out = self.lint([good_case(covers=["refund-cap"])], [rule])
         self.assertIn("covers_contradicted_rule", self.codes(out))
         self.assertEqual(rc, 0)
+        # #173: both sides may be lines of one prompt, so it names no kind.
+        message = next(f["message"] for f in out["findings"]
+                       if f["code"] == "covers_contradicted_rule")
+        self.assertNotIn("docs and code", message)
+        self.assertIn("two sources disagree", message)
         rc, out = self.lint([good_case(covers=["refund-cap"])], [a_rule()])
         self.assertNotIn("covers_contradicted_rule", self.codes(out))
 
