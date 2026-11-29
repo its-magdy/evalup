@@ -70,8 +70,10 @@ invocation:
   (`scripts/_jaeger.py`). It answers OTLP/JSON under `result` —
   `{"result": {"resourceSpans": [...]}}`, confirmed live on Jaeger v2.12 —
   which is what `normalize_trace.py` reads; GetTrace streams, so several
-  newline-delimited `{"result": …}` chunks are all kept. A 404 (or gRPC
-  NOT_FOUND) is "not there yet"; any other error is a query failure. The v1
+  newline-delimited `{"result": …}` chunks are all kept. api_v3's own
+  not-found envelope (`httpCode` 404, or gRPC NOT_FOUND under `grpcCode`)
+  is "not there yet"; any other 404 (a host without api_v3, another
+  service at `location`) and any other error is a query failure. The v1
   `/api/traces` path is not read: Jaeger calls it internal and it is not
   OTLP.
 - **Selection.** None. The runner asks for the one trace whose id the
@@ -79,16 +81,20 @@ invocation:
   window, nothing to pick between. A tag join (`select_tag`) was not built.
 - **Pre-flight.** `location` must be an http(s) URL (exit 3). The health
   check's trace is fetched until it appears, up to `max_wait_s`; an
-  unreachable query service or an error answer is exit 3 naming it.
+  unreachable query service, no api_v3 or an error answer is exit 3 naming
+  it, and a query error while it waits is named in the refusal.
   `--dry-run` and the probe query nothing.
 - **Per case.** The quiescence wait re-reads every awaited trace (all k
   repeats of a single-turn case at once, #17) and is quiet once each has
   spans and no count has changed for `quiescence_ms`; a trace with no span
   keeps it waiting, up to `max_wait_s`. So one lost trace holds its whole
   case (all k repeats) for `max_wait_s`, and a query service that goes down
-  mid-run costs that per case — time, never a verdict. The case's `trace.json` holds that
-  trace alone, as one OTLP document. A trace that never arrives, or a query
-  that fails, is `infra_incomplete` for the trace layers.
+  mid-run costs that per case — time, never a verdict. A failed poll is no
+  observation: it neither ends nor restarts the quiet window. The case's
+  `trace.json` holds that trace alone, as one OTLP document. A trace that
+  never arrives, or a final read that fails, is `infra_incomplete` for the
+  trace layers (the last query error in its reason). As with `otlp-file`, a
+  wait that reaches `max_wait_s` scores whatever spans have arrived.
 - **Live check.** The same 36 repeats normalized from Jaeger and from the
   collector's file gave identical trajectories (tool calls, arguments,
   results, usage, durations); Jaeger adds a `@jaeger@warnings` attribute on

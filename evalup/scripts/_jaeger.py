@@ -48,6 +48,16 @@ def trace_url(location, trace_id):
         location.rstrip("/"), urllib.parse.quote(trace_id, safe=""))
 
 
+def not_found(error):
+    """api_v3's error envelope for "no such trace": HTTP 404, or gRPC
+    NOT_FOUND (5) under `grpcCode` (Jaeger v2's GRPCGatewayError) or
+    `code`."""
+    if not isinstance(error, dict):
+        return False
+    return error.get("httpCode") == 404 \
+        or 5 in (error.get("grpcCode"), error.get("code"))
+
+
 def parse(text):
     """The resourceSpans of an api_v3 GetTrace body; [] when Jaeger says
     the trace is not there (yet). Raises JaegerError on anything else."""
@@ -67,9 +77,7 @@ def parse(text):
             raise JaegerError("not api_v3 JSON: a chunk is not an object")
         error = doc.get("error")
         if error is not None:
-            code = error.get("httpCode") or error.get("code") \
-                if isinstance(error, dict) else None
-            if code in (404, 5):          # HTTP 404 / gRPC NOT_FOUND
+            if not_found(error):
                 continue
             raise JaegerError(f"query service error: {str(error)[:300]}")
         result = doc.get("result", doc)
@@ -89,7 +97,20 @@ def fetch(location, trace_id, timeout=TIMEOUT_S):
             raw = response.read(MAX_BYTES + 1)
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
-            return []
+            # Only api_v3's own not-found answer is "not there yet". Any
+            # other 404 (a host without api_v3, a location on another
+            # service) fails now rather than reading as a slow trace.
+            try:
+                doc = loads_strict(exc.read(MAX_BYTES).decode(
+                    "utf-8", errors="replace"))
+            except (BadJSON, OSError):
+                doc = None
+            if isinstance(doc, dict) and not_found(doc.get("error")):
+                return []
+            raise JaegerError(
+                "HTTP 404 that is not api_v3's not-found answer: no "
+                "/api/v3 at this location (a Jaeger without api_v3, or not "
+                "the query service)") from None
         raise JaegerError(f"query service answered HTTP {exc.code}") from None
     except (OSError, ValueError) as exc:
         raise JaegerError(f"query service unreachable: {exc}") from None

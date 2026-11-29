@@ -314,6 +314,16 @@ class TestSecondReview(ProbeCase):
                 self.assertIs(report["ok"], False)
                 self.assertNotIn("Traceback", proc.stderr)
 
+    def test_a_jaeger_store_is_not_queried_by_the_probe(self):
+        """Like a file store: the probe reads the trace id, never the
+        store (a query service at a closed port would fail it)."""
+        adapter = make_adapter(self.app.base_url, traces={
+            "source": "jaeger", "location": "http://127.0.0.1:9",
+            "correlation": "traceparent-echo", "convention": "gen_ai"})
+        rc, report, proc = self.probe(self.write_adapter(adapter))
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        self.assertEqual(report["traces"]["source"], "jaeger")
+
     def test_an_unimplemented_trace_source_is_refused(self):
         adapter = make_adapter(self.app.base_url, traces={
             "source": "tempo", "correlation": "traceparent-echo"})

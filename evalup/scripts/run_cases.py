@@ -293,6 +293,8 @@ RESPONSE_TRACE_SOURCE = "response"
 UNIMPLEMENTED_TRACE_SOURCES = ("tempo", "clickhouse")
 # A queryable store read by trace id over HTTP (_jaeger.py), not a file.
 JAEGER_TRACE_SOURCE = "jaeger"
+# store_state's "the query failed": not an observation of the store.
+STORE_ERROR = object()
 TRACELESS_TRACE_SOURCES = ("view-only", "none")
 # Every source adapter-contract.md lets an adapter declare. Anything else (a
 # typo like `otlp` or `viewonly`) is refused at pre-flight (#181): read as
@@ -2387,7 +2389,9 @@ class Runner:
             try:
                 _jaeger.fetch(location, health["trace_id"])
             except _jaeger.JaegerError as exc:
-                preflight_fail(f"traces.source: jaeger at {location}: {exc}")
+                preflight_fail(f"traces.source: jaeger at {location}: {exc}"
+                               " -- docs/traces-jaeger.md SS1 feeds "
+                               "otlp-file from a store this cannot read")
         if not self.wait_for_trace(location, health["trace_id"]):
             # api_v3 answers 404 for a trace not there yet, so a query
             # service without api_v3 (v1 only) or a location on the wrong
@@ -2400,8 +2404,9 @@ class Runner:
             preflight_fail(
                 "health-check trace {} did not arrive in {} within "
                 "traces.completeness.max_wait_s ({} s) -- traces are "
-                "declared queryable but do not join{}".format(
-                    health["trace_id"], location, self.max_wait_s(), hint))
+                "declared queryable but do not join{}{}".format(
+                    health["trace_id"], location, self.max_wait_s(),
+                    self.last_store_error(), hint))
         self.trace_state["collected"] = True
         self.trace_state["location"] = location
 
@@ -2617,10 +2622,13 @@ class Runner:
         for the id (a query error reads as not yet). A file: below."""
         if self.trace_state.get("source") == JAEGER_TRACE_SOURCE:
             try:
-                return _jaeger.span_count(
+                found = _jaeger.span_count(
                     _jaeger.fetch(location, trace_id)) > 0
-            except _jaeger.JaegerError:
+            except _jaeger.JaegerError as exc:
+                self.store_error = str(exc)
                 return False
+            self.store_error = None
+            return found
         return self.file_has_trace(location, trace_id)
 
     @staticmethod
@@ -2644,6 +2652,10 @@ class Runner:
     def max_wait_s(self):
         return self.completeness().get("max_wait_s") or 30
 
+    def last_store_error(self):
+        error = getattr(self, "store_error", None)
+        return f" (last query error: {error})" if error else ""
+
     def wait_for_trace(self, location, trace_id):
         """Pre-flight's join: poll until the trace is in the store, or give
         up at max_wait_s. Presence only; quiescence is a case's concern."""
@@ -2658,14 +2670,18 @@ class Runner:
     def store_state(self, location, trace_ids):
         """What quiescence watches. A file: its size and mtime. Jaeger:
         each awaited trace's span count, None while one has no span yet
-        (an empty trace is not quiet, it has not arrived) or the query
-        fails -- so a store stable at nothing waits on to max_wait_s."""
+        (an empty trace is not quiet, it has not arrived) -- so a store
+        stable at nothing waits on to max_wait_s. A failed query is
+        STORE_ERROR: no observation, so it neither ends nor restarts the
+        quiet window; store_error keeps it for the reason."""
         if self.trace_state.get("source") == JAEGER_TRACE_SOURCE:
             try:
                 counts = tuple(_jaeger.span_count(_jaeger.fetch(location, tid))
                                for tid in trace_ids)
-            except _jaeger.JaegerError:
-                return None
+            except _jaeger.JaegerError as exc:
+                self.store_error = str(exc)
+                return STORE_ERROR
+            self.store_error = None
             return counts if all(counts) else None
         try:
             stat = os.stat(location)
@@ -2688,6 +2704,9 @@ class Runner:
         stable_since = None
         while time.time() < deadline:
             current = self.store_state(location, trace_ids)
+            if current is STORE_ERROR:
+                time.sleep(interval)
+                continue
             now = time.time()
             if current != last:
                 last, stable_since = current, now
@@ -2774,8 +2793,7 @@ class Runner:
         atomic_write(os.path.join(case_dir, "trace.json"), spans)
         return True, None
 
-    @staticmethod
-    def trace_from_jaeger(case_dir, location, trace_id, quiet):
+    def trace_from_jaeger(self, case_dir, location, trace_id, quiet):
         """traces.source: jaeger. This trace alone, by its id, as one OTLP
         document; normalize_trace.py filters by the id as for a file."""
         try:
@@ -2783,8 +2801,9 @@ class Runner:
         except _jaeger.JaegerError as exc:
             return False, f"cannot read trace store: {exc}"
         if not _jaeger.span_count(spans):
-            return False, ("trace {} not in {} after {}".format(
-                trace_id, location, "quiescence" if quiet else "max_wait_s"))
+            return False, ("trace {} not in {} after {}{}".format(
+                trace_id, location, "quiescence" if quiet else "max_wait_s",
+                self.last_store_error()))
         atomic_write_json(os.path.join(case_dir, "trace.json"),
                           _jaeger.traces_data(spans))
         return True, None

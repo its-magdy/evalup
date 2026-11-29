@@ -149,6 +149,47 @@ class TestJaegerRun(JaegerCase):
         self.assertIn("after max_wait_s", json.dumps(layers["trajectory"]))
 
 
+class TestJaegerWait(JaegerCase):
+    """The quiescence wait against a store that is not settled yet."""
+
+    def test_a_span_that_lands_inside_the_window_restarts_it(self):
+        """The root span is visible first, the tool span 0.4 s later, inside
+        the 1 s window: the span count changed, so the window restarts and
+        the trace is read whole. Quiet on first presence would miss it."""
+        def export(trace_id, spans):
+            StubJaeger.export(self.jaeger, trace_id, spans[:1])
+            if len(spans) > 1:
+                threading.Timer(0.4, StubJaeger.export,
+                                (self.jaeger, trace_id, spans)).start()
+        self.jaeger.export = export
+        plan = self.jaeger_plan(k=1)
+        plan["adapter"]["traces"]["completeness"]["quiescence_ms"] = 1000
+        rc, _, proc = self.invoke(plan)
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        trajectory = self.read("cases", "c-0001", "verdict.json")[
+            "layers"]["trajectory"]
+        self.assertEqual(trajectory["verdict"], "pass")
+        self.assertEqual(trajectory["detail"]["observed"], ["list_invoices"])
+
+    def test_a_query_error_mid_wait_does_not_end_or_restart_it(self):
+        """One 500 among the polls is no observation: the trace still
+        scores, from the reads either side of it."""
+        respond = self.jaeger.respond
+        state = {"n": 0}
+
+        def flaky(path, body, headers):
+            state["n"] += 1
+            if state["n"] == 4:
+                return 500, {"error": {"httpCode": 500}}, {}
+            return respond(path, body, headers)
+        self.jaeger.server.server.responder = flaky
+        rc, _, proc = self.invoke(self.jaeger_plan(k=3))
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        verdict = self.read("cases", "c-0001", "verdict.json")
+        self.assertEqual([r["verdict"] for r in verdict["repeats"]],
+                         ["pass", "fail", "pass"])
+
+
 class TestJaegerPreflight(JaegerCase):
 
     def test_a_location_that_is_not_a_url_exits_3(self):
@@ -165,18 +206,54 @@ class TestJaegerPreflight(JaegerCase):
         self.assertEqual(rc, 3)
         self.assertIn("unreachable", payload["error"])
 
-    def test_a_query_service_without_api_v3_is_named_in_the_refusal(self):
-        """A v1-only host (or the OTLP port) 404s every api_v3 path, which
-        reads as "not there yet": the exit 3 says what else it can be."""
+    def test_a_query_service_without_api_v3_is_refused_at_once(self):
+        """A v1-only host (or another service) 404s the api_v3 path without
+        api_v3's not-found envelope: refused on the first fetch, not after
+        waiting out max_wait_s as a trace that "did not arrive"."""
         def v1_only(path, body, headers):
             return 404, {"errors": [{"code": 404, "msg": "not found"}]}, {}
         v1 = FakeApp(v1_only)
         self.addCleanup(v1.close)
+        started = time.time()
         rc, payload, _ = self.invoke(
-            self.jaeger_plan(location=v1.base_url, max_wait_s=1))
+            self.jaeger_plan(location=v1.base_url, max_wait_s=20))
         self.assertEqual(rc, 3)
-        self.assertIn("without api_v3", payload["error"])
+        self.assertLess(time.time() - started, 10)
+        self.assertIn("no /api/v3 at this location", payload["error"])
         self.assertIn("docs/traces-jaeger.md", payload["error"])
+
+    def test_an_api_v3_not_found_that_never_ends_still_names_the_fallback(self):
+        """A real api_v3 that never gets the trace (spans exported
+        elsewhere): the refusal after max_wait_s says what that can mean."""
+        def never(path, body, headers):
+            return 404, {"error": {"grpcCode": 5, "httpCode": 404,
+                                   "message": "trace not found"}}, {}
+        empty = FakeApp(never)
+        self.addCleanup(empty.close)
+        rc, payload, _ = self.invoke(
+            self.jaeger_plan(location=empty.base_url, max_wait_s=1))
+        self.assertEqual(rc, 3)
+        self.assertIn("did not arrive", payload["error"])
+        self.assertIn("docs/traces-jaeger.md", payload["error"])
+
+    def test_a_query_error_while_waiting_is_named(self):
+        """A 503 after the first fetch: the refusal names it, not only "did
+        not arrive"."""
+        calls = []
+
+        def flaky(path, body, headers):
+            calls.append(path)
+            if len(calls) == 1:
+                return 404, {"error": {"httpCode": 404}}, {}
+            return 503, {"error": {"httpCode": 503,
+                                   "message": "storage down"}}, {}
+        down = FakeApp(flaky)
+        self.addCleanup(down.close)
+        rc, payload, _ = self.invoke(
+            self.jaeger_plan(location=down.base_url, max_wait_s=1))
+        self.assertEqual(rc, 3)
+        self.assertIn("last query error", payload["error"])
+        self.assertIn("HTTP 503", payload["error"])
 
     def test_a_dry_run_queries_no_store(self):
         rc, _, proc = self.invoke(self.jaeger_plan(), extra_argv=["--dry-run"])
@@ -202,6 +279,7 @@ class TestJaegerParse(unittest.TestCase):
 
     def test_not_found_is_no_spans_not_an_error(self):
         for body in ('{"error": {"httpCode": 404, "message": "No traces found"}}',
+                     '{"error": {"grpcCode": 5, "message": "trace not found"}}',
                      '{"error": {"code": 5, "message": "trace not found"}}'):
             with self.subTest(body=body):
                 self.assertEqual(_jaeger.parse(body), [])

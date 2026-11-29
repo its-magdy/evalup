@@ -52,7 +52,7 @@ invocation:
 - Tool calls: print them in the stdout object (`{"text": ..., "tool_calls":
   [{"name": ..., "arguments": {...}}]}`) and declare `traces.source:
   response`; a different path is `traces.tool_calls_path`. A trace store
-  (`otlp-file`) is refused in exec mode.
+  (`otlp-file`, `jaeger`) is refused in exec mode.
 
 ## The shim's contract
 

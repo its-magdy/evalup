@@ -342,7 +342,7 @@ beyond the health check.
    - Refused in exec mode (exit 3): `auth` other than `none` (a `token_env`
      or `cookie_env` credential goes in `exec.env` by name; the message
      says which), `route_from_status`, a trace store as `traces.source`
-     (`otlp-file` or a reserved one; tool calls come from `traces.source:
+     (`otlp-file`, `jaeger` or a reserved one; tool calls come from `traces.source:
      response`, or the run is trace-less), `identity_map`,
      `headers`, `health_check`, `response_format: sse`, and
      `conversation.style: cookie` or `session_from.header`. `request.json`
