@@ -39,8 +39,9 @@ says when a release bumps it.
   repeat. Conversations are unchanged: a turn's verdict decides whether the
   next turn is sent. The dry run's `wait_floor_s` counts one window per
   single-turn case. On a TypeScript streaming tool agent exporting OTel
-  through a collector, 12 cases at k = 3 took 74.6 s instead of 232.3 s
-  (fake model), with every verdict identical. The repeats now reach the
+  through a collector, 6 cases at k = 3 took 123.5 s instead of 187.9 s
+  live (12 cases with a fake model: 74.6 s, not 232.3 s), every repeat
+  verdict identical and no `infra_incomplete`. The repeats now reach the
   app sooner one after another, so a rate-limited app wants
   `invocation.rate_limit`. `SCORING_VERSION` unchanged: no verdict moves.
 
