@@ -2643,12 +2643,27 @@ class Runner:
             time.sleep(min(0.05, quiet_s))
         return False
 
-    def collect_trace(self, case_dir, trace_id, body=None):
+    def settle_store(self, records):
+        """#17: one quiescence wait for a single-turn case's k repeats, sent
+        back to back. Returns what wait_for_quiescence said, or None when
+        nothing here would wait (no store, a response-borne trace, or no
+        repeat with a trace id), so collect_trace keeps its own path. Each
+        repeat is still collected by its own trace id, never by time, and a
+        late span only gets longer to land."""
+        if not self.trace_state["collected"] \
+                or self.trace_state.get("source") == RESPONSE_TRACE_SOURCE:
+            return None
+        if not any(record["response"]["trace_id"] for record in records):
+            return None
+        return self.wait_for_quiescence(self.trace_state["location"])
+
+    def collect_trace(self, case_dir, trace_id, body=None, settled=None):
         """Copy the store's bytes for this case and say whether it joined.
 
         Returns (collected, reason). A trace that never arrives is
         infra_incomplete for the trace-dependent layers only -- never a fail
-        (SS7). The case's other layers still score.
+        (SS7). The case's other layers still score. `settled` is the result
+        of a wait the caller already did (settle_store); None waits here.
         """
         if self.trace_state.get("source") == RESPONSE_TRACE_SOURCE:
             return self.trace_from_response(case_dir, trace_id, body)
@@ -2657,7 +2672,8 @@ class Runner:
             return False, ("no trace id (a non-empty string) on the "
                            "response; correlation is "
                            "{!r}".format(self.trace_state["correlation"]))
-        quiet = self.wait_for_quiescence(location)
+        quiet = self.wait_for_quiescence(location) if settled is None \
+            else settled
         if not self.trace_present(location, trace_id):
             return False, ("trace {} not in {} after {}".format(
                 trace_id, location,
@@ -3317,10 +3333,17 @@ class Runner:
                     attempts = [self.converse(case, n, scratches)
                                 for n in range(1, self.k + 1)]
                 else:
+                    # #17: all k repeats first, then ONE wait for the
+                    # store, then each scored on its own trace id. A
+                    # conversation cannot do this: a turn's verdict decides
+                    # whether the next turn is sent.
+                    records = [self.invoke_once(case, n)
+                               for n in range(1, self.k + 1)]
+                    settled = self.settle_store(records)
                     attempts = [
-                        self.scored_attempt(case, self.invoke_once(case, n),
-                                            expect_path, None, scratches)
-                        for n in range(1, self.k + 1)]
+                        self.scored_attempt(case, record, expect_path, None,
+                                            scratches, settled)
+                        for record in records]
                 if any(a["record"]["crashed"] for a in attempts) \
                         and case.get("category") in CRASH_RATE_CATEGORIES:
                     self.crashes += 1
@@ -3387,7 +3410,8 @@ class Runner:
         return {"request": request, "response": response, "error": None,
                 "crashed": False}
 
-    def scratch_for(self, record, scratches, wants_trace, expect=None):
+    def scratch_for(self, record, scratches, wants_trace, expect=None,
+                    settled=None):
         """A fresh scratch dir outside the run tree holding the scorers'
         inputs: `expect` (a turn's) as expect.json, the answer as
         answer.txt, and the trace when this run collects one and the
@@ -3403,13 +3427,14 @@ class Runner:
         if wants_trace and self.trace_state["collected"]:
             trace_collected, trace_reason = self.collect_trace(
                 scratch, record["response"]["trace_id"],
-                record["response"]["body"])
+                record["response"]["body"], settled)
         return scratch, trace_collected, trace_reason
 
-    def scored_attempt(self, case, record, expect_path, skip, scratches):
+    def scored_attempt(self, case, record, expect_path, skip, scratches,
+                       settled=None):
         """One repeat: materialize its scorer inputs, then score it (SS5)."""
         scratch, trace_collected, trace_reason = self.scratch_for(
-            record, scratches, not skip)
+            record, scratches, not skip, settled=settled)
         layers = self.score_layers(case, record, skip, scratch, expect_path,
                                    trace_collected, trace_reason)
         return {"n": record["response"]["repeat"], "record": record,
@@ -4944,6 +4969,10 @@ def dry_run_report(runner, plan_path=None):
             continue
         turns = conversation_turns(case)
         n = len(turns) if turns is not None else 1
+        if turns is None:
+            # #17: a single-turn case's k repeats share one wait.
+            planned.append((plan["k"], quiet_s))
+            continue
         # turn_delay_s runs from the previous reply (#17), so the
         # quiescence wait after a turn already covers part of it.
         planned.append((plan["k"] * n,
@@ -4976,8 +5005,9 @@ def dry_run_report(runner, plan_path=None):
         "wait_floor_s": round(sum(wait for _, wait in planned), 3),
         "wait_floor_note": (
             "seconds the run waits beyond the app's own latency, with no "
-            "retry: the trace quiescence window after every app call when "
-            "traces are collected from a store, plus whatever part of "
+            "retry: the trace quiescence window when traces are collected "
+            "from a store (once per single-turn case, after its k repeats; "
+            "after every conversation turn), plus whatever part of "
             "turn_delay_s that window has not covered between a "
             "conversation's turns (the delay runs from the previous reply). "
             "A real run is slower"),

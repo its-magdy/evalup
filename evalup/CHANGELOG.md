@@ -33,6 +33,17 @@ says when a release bumps it.
 
 ### Changed
 
+- **One trace wait per case at k > 1 (#17).** A single-turn case sends
+  its k repeats back to back, waits for the trace store once, then scores
+  each repeat on its own trace id, as before. It used to wait after every
+  repeat. Conversations are unchanged: a turn's verdict decides whether the
+  next turn is sent. The dry run's `wait_floor_s` counts one window per
+  single-turn case. On a TypeScript streaming tool agent exporting OTel
+  through a collector, 12 cases at k = 3 took 74.6 s instead of 232.3 s
+  (fake model), with every verdict identical. The repeats now reach the
+  app sooner one after another, so a rate-limited app wants
+  `invocation.rate_limit`. `SCORING_VERSION` unchanged: no verdict moves.
+
 - **`discover` sets the trace wait from the exporter (#15).** It wrote
   `traces.completeness.quiescence_ms: 3000` for every app. Now spans sent
   at once (a simple span processor, a collector's short batch timeout) get

@@ -3750,6 +3750,90 @@ class TestPreflightJoinWaits(RunnerCase):
         self.assertIn("max_wait_s (1 s)", payload["error"])
 
 
+class TestOneWaitPerCase(RunnerCase):
+    """#17 item 1: a single-turn case sends its k repeats back to back,
+    waits for the store ONCE, then scores each repeat on its own trace id.
+    Each send exports its spans late (as a real exporter does) and names a
+    different tool, so a repeat scored on another's trace would show."""
+
+    QUIET_MS = 1500
+    TOOLS = ("list_invoices", "delete_invoice", "list_invoices")
+
+    def setUp(self):
+        super().setUp()
+        self.spans = self.tmp / "spans.jsonl"
+        self.spans.write_text("", encoding="utf-8")
+        type(self).spans_path = self.spans
+        type(self).sent = []
+
+    @classmethod
+    def responder(cls, path, body, headers):
+        trace_id = os.urandom(16).hex()
+        spans = [span(trace_id, "aaaaaaaaaaaaaaa1", "invoke_agent", "units")]
+        if path != "/health":
+            tool = cls.TOOLS[len(cls.sent) % len(cls.TOOLS)]
+            cls.sent.append((time.time(), trace_id, tool))
+            spans.append(span(trace_id, "aaaaaaaaaaaaaaa2", "execute_tool",
+                              tool))
+        line = json.dumps(otlp(spans))
+        target = cls.spans_path
+
+        def export():
+            with open(target, "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+        threading.Timer(0.2, export).start()
+        return 200, {"message": "ok"}, {
+            "traceparent": f"00-{trace_id}-00f067aa0ba902b7-01"}
+
+    def traced_plan(self, k=3):
+        case = make_case("c-0001")
+        case["expect"]["tools"] = {"subset": ["list_invoices"],
+                                   "forbidden": ["delete_invoice"]}
+        plan = make_plan(self.state, self.app.base_url, cases=[case], k=k)
+        plan["adapter"]["traces"] = {
+            "source": "otlp-file", "convention": "gen_ai",
+            "correlation": "traceparent-echo", "location": str(self.spans),
+            "completeness": {"quiescence_ms": self.QUIET_MS, "max_wait_s": 10}}
+        plan["adapter"]["invocation"]["health_check"] = {
+            "method": "POST", "path": "/health", "expect_status": [200]}
+        plan["capability_matrix"]["trajectory"] = {"enabled": True}
+        return plan
+
+    def test_each_repeat_is_scored_on_its_own_trace(self):
+        rc, _, proc = self.invoke(self.traced_plan())
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        self.assertEqual(len(self.sent), 3)
+        for n, (_, trace_id, tool) in enumerate(self.sent, start=1):
+            with self.subTest(repeat=n):
+                repeat = self.out_dir() / "cases" / "c-0001" / "repeats" / str(n)
+                response = json.loads((repeat / "response.json").read_text())
+                self.assertEqual(response["trace_id"], trace_id)
+                layers = json.loads(
+                    (repeat / "verdict.json").read_text())["layers"]
+                trajectory = layers["trajectory"]
+                self.assertEqual(trajectory["detail"]["observed"], [tool])
+                self.assertEqual(trajectory["verdict"],
+                                 "fail" if tool == "delete_invoice" else "pass")
+        verdict = self.read("cases", "c-0001", "verdict.json")
+        self.assertEqual([r["verdict"] for r in verdict["repeats"]],
+                         ["pass", "fail", "pass"])
+
+    def test_the_repeats_are_sent_before_the_one_wait(self):
+        """Waiting per repeat put >= QUIET_MS between sends."""
+        rc, _, proc = self.invoke(self.traced_plan())
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        times = [at for at, _, _ in self.sent]
+        gaps = [later - earlier for earlier, later in zip(times, times[1:])]
+        self.assertLess(max(gaps), self.QUIET_MS / 1000.0 * 2 / 3, gaps)
+
+    def test_dry_run_counts_one_wait_per_single_turn_case(self):
+        rc, payload, proc = self.invoke(self.traced_plan(k=3),
+                                        extra_argv=["--dry-run"])
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        self.assertEqual(payload["app_calls_planned"], 3)
+        self.assertEqual(payload["wait_floor_s"], self.QUIET_MS / 1000.0)
+
+
 class TestRollUpRunTriggeredRows(unittest.TestCase):
     """SS10 rules 5-6 over `loops`, the row a collected trace adds to every
     case."""
