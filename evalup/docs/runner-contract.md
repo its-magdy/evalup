@@ -66,9 +66,9 @@ never in a shell command.
   `max_attempts: 1`: the same env resolution, auth, headers, body template,
   SSE decode and answer extraction a case gets, and with `traces.source:
   response` the same tool-call read. A trace store is neither checked nor
-  joined; a declared correlation's trace id is still read and shown. An
-  unimplemented store (jaeger, tempo, clickhouse) is still refused, as a run
-  would. Under `conversation.history` it sends turn 1, then turn 2 (the
+  joined; a declared correlation's trace id is still read and shown. A
+  reserved store (jaeger, tempo, clickhouse) or an unknown source is still
+  refused, as a run would. Under `conversation.history` it sends turn 1, then turn 2 (the
   same `--message`) carrying its rebuilt reply (§7.1), in `history_check`
   (client-history.md §11);
   a turn 2 not 2xx, or a turn 1 that cannot be carried, is exit 3. A declared `invocation.health_check` is not sent;
@@ -358,23 +358,22 @@ beyond the health check.
    check is the entrypoint import, so an unimportable entrypoint is exit 3
    with nothing billed.
 4. **Trace branch**, off `adapter.traces`. The queryable set in v1 is
-   **`otlp-file` only**; `jaeger`, `tempo` and `clickhouse` exit 3 with
-   `runner v1 queries traces.source: otlp-file only (got: 'jaeger'); declare
-   view-only to run trace-less instead`. An unimplemented store is never
-   treated as "no trace".
+   **`otlp-file` only**; `jaeger`, `tempo` and `clickhouse` exit 3 (`runner
+   v1 queries traces.source: otlp-file only (got: 'jaeger'); declare
+   view-only to run trace-less instead`), never read as "no trace". Any
+   other value but `response | view-only | none` (a typo: `otlp`) exits 3
+   naming all four.
    - `source` in the queryable set **and** `correlation` explicit → verify a
-     trace arrives and joins on the health-check call. No join → exit 3. The
-     join requires a declared `invocation.health_check`; without one the
-     runner exits 3 asking for it.
+     trace arrives and joins on the health-check call, which must be
+     declared. No join, or no `invocation.health_check` → exit 3.
    - `source: response` → tool calls are read off each response (an `sse`
      body's `tool_calls`, or the list at `traces.tool_calls_path`, default
      `tool_calls`) and written as `gen_ai` spans to the case's `trace.json`,
      which `normalize_trace.py` reads as usual. No location, correlation,
      convention or health-check join applies: the trace id is minted per
-     response. A stream that reported a run error or ended before its
-     terminal event, or a body with no list at the path, is
-     `infra_incomplete` for the trace layers — an incomplete list never
-     reads as "called nothing".
+     response. A stream that reported a run error or ended early, or a body
+     with no list at the path, is `infra_incomplete` for the trace layers —
+     never "called nothing".
    - `source: view-only|none`, **or** `correlation: none`, **or**
      `convention != gen_ai` with no `mapping_shim` → **trace-less mode** for the
      whole run. Record `traces.collected: false` plus `disabled_layers` in the

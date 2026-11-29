@@ -59,6 +59,13 @@ says when a release bumps it.
   the exit 2 went out without the files being read again. It now reads them
   again before it calls the run bad input, as it already did for a running
   one. This was the flaky `TestNotBefore` runner test.
+- **An adapter with a misspelt `traces.source` now exits 3 (#181).** The
+  runner refused only `jaeger`/`tempo`/`clickhouse`; any other unknown value
+  (`otlp`, `viewonly`) was run as `otlp-file`, or trace-less when no
+  correlation or convention applied. Now the run and the probe
+  refuse it at pre-flight, naming `otlp-file | response | view-only | none`.
+  An adapter that ran with such a typo before must fix it. Intake only: the
+  scoring version is unchanged.
 
 ## [0.2.0] — 2026-11-27
 

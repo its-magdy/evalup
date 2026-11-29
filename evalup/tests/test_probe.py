@@ -322,6 +322,20 @@ class TestSecondReview(ProbeCase):
         self.assertIn("jaeger", report["error"])
         self.assertEqual(self.app.calls, [])
 
+    def test_an_unknown_trace_source_is_refused(self):
+        """#181: the probe refused only a reserved store, and carried on
+        with an unknown one as if trace-less."""
+        for source in ("otlp", "viewonly"):
+            with self.subTest(source=source):
+                adapter = make_adapter(self.app.base_url, traces={
+                    "source": source, "correlation": "traceparent-echo"})
+                rc, report, _ = self.probe(self.write_adapter(adapter))
+                self.assertEqual(rc, 3)
+                self.assertIn("traces.source must be one of otlp-file | "
+                              "response | view-only | none", report["error"])
+                self.assertIn(repr(source), report["error"])
+                self.assertEqual(self.app.calls, [])
+
     def test_an_infinite_timeout_is_bad_input(self):
         path = self.write_adapter(make_adapter(self.app.base_url))
         rc, report, _ = self.probe(path, extra=["--timeout", "inf"])
