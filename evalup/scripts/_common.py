@@ -584,17 +584,21 @@ def conversation_turns(case):
     return out
 
 
-# The fields an acceptance edits (who accepted, whether it gates) and the
-# check record itself: everything else in a replay is what was checked.
-REPLAY_UNHASHED = ("review", "gating")
+# What a replay's reproduce check is bound to (#33 phase 2a): what the run
+# executed and scored -- the turns, the checks, the identity, the repeats --
+# plus the provenance that ties it to its transcript. Labels (review,
+# gating, category, notes, covers ...) are not in it: editing one after the
+# check changes nothing the check measured.
+REPLAY_HASHED = ("id", "persona", "identity", "input", "expect",
+                 "every_turn", "k", "provenance")
 
 
 def replay_sha256(case):
-    """The sha256 a replay's reproduce check is bound to (#33 phase 2a):
-    the case as JSON, canonical, without REPLAY_UNHASHED and without
-    provenance.check. sim_replay.py writes it and validate_cases.py checks
-    it, so an accepted replay edited after its check is refused."""
-    body = {k: v for k, v in case.items() if k not in REPLAY_UNHASHED}
+    """The sha256 a replay's reproduce check is bound to: REPLAY_HASHED of
+    the case as canonical JSON, provenance.check left out. sim_replay.py
+    writes it and validate_cases.py checks it, so an accepted replay whose
+    turns or checks changed after its check is refused."""
+    body = {k: case[k] for k in REPLAY_HASHED if k in case}
     if isinstance(body.get("provenance"), dict):
         body["provenance"] = {k: v for k, v in body["provenance"].items()
                               if k != "check"}

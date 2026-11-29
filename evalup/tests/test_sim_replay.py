@@ -111,6 +111,7 @@ class TestWrite(ReplayCase):
         self.assertNotIn("simulate", json.dumps(case["input"]))
         self.assertEqual(case["gating"], False)
         self.assertEqual(case["split"], ["full"])
+        self.assertEqual(case["category"], "multistep")
         self.assertEqual(case["review"]["status"], "pending")
         self.assertEqual(case["provenance"]["replay_of"], "s-order-01-a1")
         self.assertEqual(case["id"], "r-t1-s-order-01-a1")
@@ -188,6 +189,28 @@ class TestReproduce(ReplayCase):
         # Edited after the check: refused again.
         draft.write_text(text.replace('"#42"]', '"42"]'), encoding="utf-8")
         self.assertIn("replay_unchecked", self.validate(draft))
+
+    def test_plan_reads_the_state_when_no_converted_is_given(self):
+        """A state that only simulated has no datasets/, so the combined
+        conversion refuses it; plan builds its document from adapter.yaml
+        and profile.yaml (JSON is YAML)."""
+        converted = json.loads(self.converted().read_text(encoding="utf-8"))
+        (self.state / "adapter.yaml").write_text(
+            json.dumps(converted["adapter"]), encoding="utf-8")
+        (self.state / "profile.yaml").write_text(json.dumps(
+            {"schema_version": 1,
+             "capability_matrix": converted["capability_matrix"]}),
+            encoding="utf-8")
+        cdir = self.transcript_dir()
+        draft, _ = self.draft(cdir)
+        self.review(draft, '{answer: {must_contain: ["Friday"]}}')
+        rc, plan, proc = self.replay("plan", "--draft", str(draft),
+                                     "--state-dir", str(self.state))
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        doc = json.loads((pathlib.Path(plan["plan"]).parent
+                          / "converted.json").read_text(encoding="utf-8"))
+        self.assertEqual([c["id"] for c in doc["cases"]], [plan["case_id"]])
+        self.assertIn("multi_turn", doc["capability_matrix"])
 
     def test_a_consistent_final_fail_reproduces(self):
         cdir = self.transcript_dir()
@@ -275,16 +298,25 @@ class TestReproduce(ReplayCase):
         self.review(draft, '{answer: {must_contain: ["Friday"]}}')
         rc, check = self.run_check(draft)
         self.assertEqual(rc, 0, check)
-        old_run = check["run"]
-        rc, plan, _ = self.replay(
-            "plan", "--draft", str(draft), "--converted",
-            str(self.converted()), "--state-dir", str(self.state))
-        if plan["run_dir"] == old_run:
-            self.skipTest("re-planned within the same second")
+        old_run = pathlib.Path(check["run"])
+        # A later plan names another run (as a re-plan does): the old run is
+        # no longer the one this draft's check may read.
+        record = old_run.parent / "draft.json"
+        planned = json.loads(record.read_text(encoding="utf-8"))
+        planned["run_id"] = "regression-20000101T000000Z"
+        record.write_text(json.dumps(planned), encoding="utf-8")
         rc, again, _ = self.replay("check", "--draft", str(draft), "--run",
-                                   old_run)
+                                   str(old_run))
         self.assertEqual(rc, 2)
         self.assertIn("is not the run", again["error"])
+        # And a run made from another plan is refused by its plan_sha256.
+        planned["run_id"] = old_run.name
+        planned["plan_sha256"] = "0" * 64
+        record.write_text(json.dumps(planned), encoding="utf-8")
+        rc, again, _ = self.replay("check", "--draft", str(draft), "--run",
+                                   str(old_run))
+        self.assertEqual(rc, 2)
+        self.assertIn("plan_sha256", again["error"])
 
     def validate(self, draft):
         case = self.as_json(draft)
@@ -372,9 +404,16 @@ class TestValidatorRules(unittest.TestCase):
         case["provenance"]["check"] = {"reproduced": True,
                                        "case_sha256": replay_sha256(case)}
         self.assertNotIn("replay_unchecked", self.lint(case))
-        # The acceptance edit itself (review, gating) does not break it.
+        # The acceptance edit itself (review, gating) and a label do not
+        # break it: the check is bound to what the run executed.
         case["gating"] = True
+        case["category"] = "ambiguous"
+        case["notes"] = "edited after the check"
         self.assertNotIn("replay_unchecked", self.lint(case))
+        case["expect"] = {"answer": {"must_contain": ["y"]}}
+        self.assertIn("replay_unchecked", self.lint(case))
+        del case["expect"]["answer"]
+        case["expect"] = {"answer": {"must_contain": ["x"]}}
         case["input"]["turns"][1]["user"] = "c"
         self.assertIn("replay_unchecked", self.lint(case))
 

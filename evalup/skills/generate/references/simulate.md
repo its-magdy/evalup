@@ -105,9 +105,8 @@ For a transcript worth keeping:
    the reply before it ("asks for the order number"), so a divergent replay
    stops where it diverges, and the final `expect` the transcript now makes
    knowable. Answer checks for a trace-less app.
-3. `evalup convert-suite <state> -o <state>/converted.json`, then
-   `evalup sim-replay plan --draft <draft> --converted <state>/converted.json
-   --state-dir <state>`, then the `evalup run-cases` command it prints (run
+3. `evalup sim-replay plan --draft <draft> --state-dir <state>` (it reads
+   `adapter.yaml` and `profile.yaml` itself), then the `evalup run-cases` command it prints (run
    it in the background if the pace makes it long), then `evalup sim-replay
    check --draft <draft> --run <run dir>`. Against the app build the
    transcript was recorded on: a changed app makes a different replay.

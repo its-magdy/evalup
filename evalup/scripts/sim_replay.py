@@ -23,7 +23,7 @@ k = 3, and which a human accepted. This script does the mechanical parts.
       review writes. Drafts live under simulations/, never datasets/, so no
       run picks one up and none counts toward a split.
 
-  plan   --draft D --converted <converted.json> --state-dir S [--k 3]
+  plan   --draft D --state-dir S [--converted <converted.json>] [--k 3]
       The reproduce run's plan: the state's converted document with the
       draft as its ONLY case, through make_plan.py --mode regression (k = 3),
       written to <state>/simulations/checks/<id>/plan.json, with the draft's
@@ -152,6 +152,10 @@ def cmd_write(a):
     if "persona" in scenario:
         lines.append(f"persona: {q(scenario['persona'])}")
     lines += [
+        # A default the review may change: a replay is a multi-step
+        # conversation (one turn: a single-turn case, so "edge").
+        "category: " + ("multistep" if len(turns) > 1 else "edge")
+        + "          # happy|multistep|edge|ambiguous|oos|...: review",
         "test_type: MFT",
         "template_id: null",
         f"origin: {q('simulated:' + transcript['scenario_id'])}",
@@ -238,6 +242,34 @@ def load_draft(path):
     return case
 
 
+def state_document(state_dir):
+    """The combined document's adapter, capability matrix and profile,
+    from <state>/adapter.yaml and profile.yaml, for a state whose datasets/
+    holds no case yet (a first session that only simulated): the combined
+    conversion refuses one. The cases are the draft alone either way."""
+    def one(flag, name):
+        path = os.path.join(state_dir, name)
+        if not os.path.isfile(path):
+            die(f"bad input: {path}: not a file -- discover writes it; or "
+                "pass --converted")
+        proc = subprocess.run(
+            [sys.executable, os.path.join(HERE, "convert_suite.py"), flag,
+             path], capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            die(f"bad input: {path}: convert_suite.py: "
+                f"{(proc.stdout or proc.stderr).strip()}")
+        return loads_strict(proc.stdout)
+    adapter = one("--adapter-file", "adapter.yaml")
+    profile = one("--profile-file", "profile.yaml")
+    matrix = profile.get("capability_matrix")
+    if not isinstance(matrix, dict):
+        die(f"bad input: {state_dir}/profile.yaml: no capability_matrix")
+    return {"adapter": adapter, "capability_matrix": matrix,
+            "profile": {k: profile[k] for k in ("business_rules", "risks")
+                        if k in profile},
+            "cases": []}
+
+
 def checks_dir(state_dir, case_id):
     return os.path.join(os.path.abspath(state_dir), "simulations", "checks",
                         case_id)
@@ -252,7 +284,8 @@ def cmd_plan(a):
             "review writes the final turn's claim before the check: a "
             "replay that asserts nothing would 'reproduce' while certifying "
             "nothing")
-    converted = read_json(a.converted, "--converted")
+    converted = read_json(a.converted, "--converted") if a.converted \
+        else state_document(a.state_dir)
     if not isinstance(converted, dict) or "adapter" not in converted:
         die("bad input: --converted: not convert_suite.py's combined "
             "document")
@@ -511,8 +544,10 @@ def main(argv=None):
     w.add_argument("--id", default=None, help="the case id (default r-<dir>)")
     p = sub.add_parser("plan", help="the reproduce run's plan")
     p.add_argument("--draft", required=True)
-    p.add_argument("--converted", required=True,
-                   help="convert_suite.py's combined document for the state")
+    p.add_argument("--converted", default=None,
+                   help="convert_suite.py's combined document for the state "
+                        "(default: built from <state>/adapter.yaml and "
+                        "profile.yaml)")
     p.add_argument("--state-dir", required=True)
     p.add_argument("--k", type=int, default=MIN_K)
     p.add_argument("--timeout-s", type=float, default=None)

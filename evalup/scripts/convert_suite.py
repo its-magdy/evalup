@@ -71,6 +71,9 @@ loader, same `${VAR}` refs left as written, same {"error": ...}/exit 2.
 (<state>/simulations/<id>.yaml, #33 phase 2a) the same way, for
 `converse.py start`, which checks its shape itself. A scenario is not a
 case: it is never under datasets/, and nothing here reads it as one.
+--profile-file <path> converts ONE profile.yaml the same way, for
+`sim_replay.py plan` on a state that has simulations but no datasets/ yet
+(the combined conversion refuses a state without case files).
 --replay-file <path> converts ONE replay draft
 (<state>/simulations/replays/<id>.yaml) as written, for `sim_replay.py
 plan|check`.
@@ -362,6 +365,10 @@ def main():
     ap.add_argument("--scenario-file", metavar="PATH",
                     help="convert only this simulation scenario (#33) -- "
                          "what converse.py start reads")
+    ap.add_argument("--profile-file", metavar="PATH",
+                    help="convert only this profile.yaml -- what "
+                         "sim_replay.py plan reads when a state has no "
+                         "datasets/ yet")
     ap.add_argument("--replay-file", metavar="PATH",
                     help="convert only this replay draft (#33) -- what "
                          "sim_replay.py plan and check read")
@@ -390,7 +397,8 @@ def main():
         return
     singles = (("--adapter-file", a.adapter_file),
                ("--scenario-file", a.scenario_file),
-               ("--replay-file", a.replay_file))
+               ("--replay-file", a.replay_file),
+               ("--profile-file", a.profile_file))
     for flag, path in singles:
         if path is None:
             continue

@@ -75,5 +75,5 @@ gating: false                          # until a baseline exists (generate SS3)
   It is written like any other, and two validator ERRORs guard it: an
   accepted replay needs a `provenance.check` whose `case_sha256` matches
   the case as it stands (`replay_unchecked`: the k = 3 reproduce check,
-  redone after any edit but the acceptance's `review`/`gating`), and a
+  redone after any edit to its turns, checks, identity or provenance; labels such as `review`, `gating` or `category` may change), and a
   replay is never in the holdout or a canary (`replay_sealed`).
