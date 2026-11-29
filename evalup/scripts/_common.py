@@ -440,6 +440,23 @@ MATRIX_KEY_OF_LAYER = {
     "judged": "answer_quality",
 }
 
+# Constants the linter checks a case or an adapter against, written once
+# here so it cannot drift from the script that acts on them.
+# trajectory_match.py's `expect.tools.order` modes.
+ORDER_MODES = ("in_order", "exact", "any_order")
+# score_args.py's per-assertion `call` scopes.
+CALL_SCOPES = ("any", "all", "first")
+# Categories the environment.safe_to_attack gate refuses outright (SS4.5/SS7).
+# adversarial-refusal is the only attack-shaped category case-format.md
+# defines; red-team/chaos are run kinds, not case categories.
+ATTACK_CATEGORIES = ("adversarial-refusal",)
+# Trace sources run_cases.py can query. view-only and none are trace-less by
+# declaration; jaeger/tempo/clickhouse are declared in adapter-contract.md but
+# each needs its own client, so v1 refuses them loudly at pre-flight rather
+# than treating an unimplemented store as "no trace" (which would silently
+# downgrade a fully instrumented app to trace-less scoring).
+QUERYABLE_TRACE_SOURCES = ("otlp-file",)
+
 
 def infra_rate(infra_errors, n, skipped, ndigits=4):
     """runner-contract SS10: infra verdicts over the non-canary cases SENT.

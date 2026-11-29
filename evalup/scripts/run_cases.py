@@ -81,10 +81,12 @@ import _exec
 import _history
 import _sse
 from _common import (
+    ATTACK_CATEGORIES,
     BACKGROUND_CAP_S,
     FULL_MODE_REMOVED,
     HARNESS_VERSION,
     MATRIX_KEY_OF_LAYER,
+    QUERYABLE_TRACE_SOURCES,
     REGEX_TIMEOUT_S,
     RUN_ID_RE,
     SCHEMA_VERSION,
@@ -263,11 +265,8 @@ RUBRIC_PIN = re.compile(r"-v\d+$")
 # than pass.
 TRAJECTORY_LAYERS = ("trajectory", "tool_selection", "loops", "authz")
 
-# Categories the environment.safe_to_attack gate refuses outright (SS4.5/SS7).
-# adversarial-refusal is the only attack-shaped category case-format.md
-# defines; red-team/chaos are run kinds, not case categories.
-ATTACK_CATEGORIES = ("adversarial-refusal",)
-# ...and the categories whose crash increments crash_rate's numerator (SS7).
+# The categories whose crash increments crash_rate's numerator (SS7);
+# _common.ATTACK_CATEGORIES are the ones safe_to_attack refuses.
 CRASH_RATE_CATEGORIES = ("noise", "adversarial-refusal")
 
 SCORING_DEFAULTS = {
@@ -282,14 +281,10 @@ EXECUTION_DEFAULTS = {
 # SS7: checked after each case, but only once the denominator means something.
 INFRA_ABORT_MIN_CASES = 8
 
-# Trace sources this runner can query. view-only and none are trace-less by
-# declaration; jaeger/tempo/clickhouse are declared in adapter-contract.md but
-# each needs its own client, so v1 refuses them loudly at pre-flight rather
-# than treating an unimplemented store as "no trace" (which would silently
-# downgrade a fully instrumented app to trace-less scoring).
-QUERYABLE_TRACE_SOURCES = ("otlp-file",)
-# Tool calls read off the response itself (an SSE stream's tool-call events,
-# or a declared list in a JSON body): no store, no join, no quiescence wait.
+# Trace sources besides _common.QUERYABLE_TRACE_SOURCES, the ones this runner
+# can query. Tool calls read off the response itself (an SSE stream's
+# tool-call events, or a declared list in a JSON body): no store, no join, no
+# quiescence wait.
 RESPONSE_TRACE_SOURCE = "response"
 UNIMPLEMENTED_TRACE_SOURCES = ("jaeger", "tempo", "clickhouse")
 TRACELESS_TRACE_SOURCES = ("view-only", "none")
