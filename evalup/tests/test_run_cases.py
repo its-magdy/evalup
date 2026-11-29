@@ -686,11 +686,11 @@ class TestPreflight(RunnerCase):
         app to trace-less scoring and report the result as normal.
         """
         plan = make_plan(self.state, self.app.base_url)
-        plan["adapter"]["traces"] = {"source": "jaeger", "convention": "gen_ai",
+        plan["adapter"]["traces"] = {"source": "tempo", "convention": "gen_ai",
                                      "correlation": "traceparent-echo"}
         rc, payload, _ = self.invoke(plan)
         self.assertEqual(rc, 3)
-        self.assertIn("traces.source: otlp-file only", payload["error"])
+        self.assertIn("traces.source: otlp-file|jaeger only", payload["error"])
 
     def test_an_unknown_trace_source_is_refused_naming_the_allowed_set(self):
         """#181: a misspelt source is neither run as otlp-file (`otlp`) nor
@@ -706,7 +706,7 @@ class TestPreflight(RunnerCase):
                         "location": str(spans), "correlation": correlation}
                     rc, payload, _ = self.invoke(plan)
                     self.assertEqual(rc, 3)
-                    self.assertIn("traces.source must be one of otlp-file | "
+                    self.assertIn("traces.source must be one of otlp-file | jaeger | "
                                   "response | view-only | none",
                                   payload["error"])
                     self.assertIn(repr(source), payload["error"])

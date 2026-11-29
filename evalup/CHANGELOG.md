@@ -21,6 +21,18 @@ says when a release bumps it.
 
 ### Added
 
+- **`traces.source: jaeger` (#39).** The runner reads each case's trace
+  from a Jaeger query service by the trace id the response declared:
+  `GET <location>/api/v3/traces/<id>`, OTLP/JSON, so `normalize_trace.py`
+  reads it as it reads a file (`scripts/_jaeger.py`, stdlib). No search,
+  no time window. `location` is the query URL; the quiescence wait
+  re-reads every awaited trace until each has spans and none changes. A
+  query error is exit 3 at pre-flight and `infra_incomplete` on a case.
+  `tempo` and `clickhouse` stay reserved (exit 3). On a TypeScript streaming
+  tool agent exporting OTel through a collector to a file and to Jaeger v2,
+  the same 36 repeats normalized from both stores were identical.
+  `SCORING_VERSION` unchanged: a new way to reach the same spans.
+
 - **An earliest safe start (#168).** Pacing is per process, so under
   `invocation.rate_limit` the dry run names `earliest_start.not_before`
   (a `--not-before` value) one gap after the newest finished run beside

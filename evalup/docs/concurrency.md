@@ -32,7 +32,7 @@ every configuration Phase 1 does not cover. `null` is absent, as today
 |---|---|
 | no `rate_limit.requests` + `window_s` | #30's decision: concurrency only behind a declared budget. A loose budget is how an app with headroom says so |
 | `rate_limit.min_interval_s` is set | the interval runs from the previous call's *finish* (`RateBudget`, L601-610), so no two calls may overlap |
-| `traces.source` is anything but `response`, `view-only`, `none` or absent (L280, L282; absent is `not source`, L2065) | an allow-list: `otlp-file`'s quiescence wait watches the whole store (§1.2), and `jaeger`/`tempo`/`clickhouse` fail pre-flight anyway (L2059-2063). Keyed on the declared `source` alone; declare `view-only` to run a store trace-less |
+| `traces.source` is anything but `response`, `view-only`, `none` or absent (L280, L282; absent is `not source`, L2065) | an allow-list: `otlp-file`'s quiescence wait watches the whole store (§1.2), `jaeger` re-reads each awaited trace while it waits (#39, 2026-11-29), and `tempo`/`clickhouse` fail pre-flight anyway (L2059-2063). Keyed on the declared `source` alone; declare `view-only` to run a store trace-less |
 | `invocation.mode: function` | an in-process callable of unknown thread safety (`send_function`, L1278), whose `timeout_s` is not enforced (L2238) |
 | `invocation.conversation.memory: user` | memory outlives a session (`multi-turn.md` §6), so concurrent repeats would contaminate each other in an order no one controls |
 | any `w` outside the integers `[1, 8]` (exit 2 at every `w`; `w > 1` also needs every row above) | a bound against a typo. A small behaviour change: today a non-integer or 0 passes silently (L551-552) |

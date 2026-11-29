@@ -576,7 +576,7 @@ class TestPreflight(ExecRunnerCase):
                                      "correlation": "traceparent-echo",
                                      "convention": "gen_ai"}
         payload = self.refused(plan, "traces.source must be one of "
-                                     "otlp-file | response | view-only | "
+                                     "otlp-file | jaeger | response | view-only | "
                                      "none (got: 'otlp')")
         self.assertNotIn("cannot be joined", payload["error"])
 

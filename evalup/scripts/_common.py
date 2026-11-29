@@ -450,12 +450,13 @@ CALL_SCOPES = ("any", "all", "first")
 # adversarial-refusal is the only attack-shaped category case-format.md
 # defines; red-team/chaos are run kinds, not case categories.
 ATTACK_CATEGORIES = ("adversarial-refusal",)
-# Trace sources run_cases.py can query. view-only and none are trace-less by
-# declaration; jaeger/tempo/clickhouse are declared in adapter-contract.md but
-# each needs its own client, so v1 refuses them loudly at pre-flight rather
-# than treating an unimplemented store as "no trace" (which would silently
+# Trace sources run_cases.py can query: an OTLP file, or Jaeger by trace id
+# (_jaeger.py). view-only and none are trace-less by declaration; tempo and
+# clickhouse are declared in adapter-contract.md but each needs its own
+# client, so the runner refuses them loudly at pre-flight rather than
+# treating an unimplemented store as "no trace" (which would silently
 # downgrade a fully instrumented app to trace-less scoring).
-QUERYABLE_TRACE_SOURCES = ("otlp-file",)
+QUERYABLE_TRACE_SOURCES = ("otlp-file", "jaeger")
 
 
 def infra_rate(infra_errors, n, skipped, ndigits=4):

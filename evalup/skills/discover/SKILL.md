@@ -107,7 +107,7 @@ Read the code for: agent definitions and their system prompts (files, constants,
 DB references), tool schemas and descriptions, routing/dispatch definitions (the
 route targets the app chooses between, if any), model configuration
 (→ `app_model`), conversation/session handling, OTel setup (its exporter →
-`quiescence_ms`). Record as you go:
+`quiescence_ms`; Jaeger → `source: jaeger`). Record as you go:
 - Every **optimizable surface** — prompt and tool-description locations → `prompts[]`
   — and whether an edit to it takes effect only after a rebuild or restart
   (compiled-in, embedded, or loaded at startup). Record that in findings.md

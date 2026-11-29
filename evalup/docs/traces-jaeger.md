@@ -1,13 +1,14 @@
-# Reading traces from Jaeger — what works today, and a design note
+# Reading traces from Jaeger
 
-**Status:** design note, not a feature. Written 2026-09-26 after the first
+**Status:** `traces.source: jaeger` is built (#39, proven live 2026-11-29 on
+a TypeScript streaming tool agent exporting OTel through a collector to both
+a file and Jaeger v2; §2). §1 is still the route for a store the runner
+cannot read (Tempo, or a Jaeger without api_v3), and §3's header-based
+correlation is still a proposal. This note began 2026-09-26, after the first
 field test on a real app (RefApp, ASP.NET Core, OTLP → Jaeger / Aspire)
-found that the runner reads `traces.source: otlp-file` only and that the docs
-sent a Jaeger user to a `discover` step that does not install anything
-(findings F-007, F-009, F-040). The runner is feature-frozen (CLAUDE.md), so
-this records the shape of the work and its cost; it does not authorize it.
+found that the runner read `otlp-file` only (findings F-007, F-009, F-040).
 
-## 1. What a Jaeger user can do today — no plugin change
+## 1. Feeding `otlp-file` from any backend — no plugin change
 
 The runner reads one growing file of OTLP/JSON spans (`traces.location`),
 copies it into each case's `trace.json` once the case's trace id appears in
@@ -52,45 +53,44 @@ A port note from the field test: the app was already pointed at `:4317`,
 which on that host was the Aspire dashboard, not Jaeger. Whoever sets this up
 checks what listens on the OTLP port before assuming spans reached Jaeger.
 
-## 2. A Jaeger client in the runner — the design
+## 2. `traces.source: jaeger` — what the runner does
 
-If the runner ever queries Jaeger directly (`traces.source: jaeger`), the
-shape is:
+```yaml
+traces:
+  source: jaeger
+  location: http://localhost:16686   # the query service, not the OTLP port
+  convention: gen_ai
+  correlation: traceparent-echo      # or response-field:<name>; never none
+  completeness: { quiescence_ms: 1000, max_wait_s: 30 }
+invocation:
+  health_check: { method: POST, path: /api/chat, expect_status: [403] }  # any call the app traces
+```
 
-- **API.** Jaeger's `GET /api/traces?service=&start=&end=&limit=&tags=`
-  (port 16686, microsecond epochs, `tags` a JSON map) is the one the field
-  test used by hand. Jaeger's own docs call it internal: "This JSON API is
-  intentionally undocumented and subject to change" (jaegertracing.io,
-  docs/1.76/architecture/apis). The supported interface is `api_v3` — gRPC on
-  16685 and, via grpc-gateway on 16686,
-  `GET /api/v3/traces?query.service_name=…&query.start_time_min=<RFC3339>&
-  query.start_time_max=<RFC3339>` — whose responses we expect to be
-  OTLP-shaped `resourceSpans`, the format `normalize_trace.py` already
-  parses; that shape is to be confirmed on a live api_v3 call. Whether
-  Jaeger v2 still serves the v1 path is unconfirmed; target v3, keep v1 as a
-  documented fallback for `all-in-one` v1 hosts.
-- **Selection.** Never "the most recent trace" (adapter hard rule 1). The
-  runner fetches by service name and the case's time window, then keeps only
-  the trace whose id matches the case's correlation value. A tag join (a
-  hypothetical `traces.select_tag: <attribute>`) is valid only on a value the
-  runner generated, sent with the call and recorded in `request.json`, and
-  that the app copied onto the span — a tag the app mints server-side proves
-  nothing the runner sent, and joining on it is the time-window guess rule 1
-  forbids. Zero or more than one matching trace ⇒ `infra_incomplete`, never a
-  pick. `select_tag` would be a new correlation mode, so it needs the same
-  hard-rule-1 amendment as §3's proposal. Nothing else joins.
-- **Where it lands.** `run_cases.py` pre-flight (`trace_branch`): a v3 probe
-  for the health-check trace replaces the file-presence check;
-  `collect_trace` fetches by id instead of copying the file; the quiescence
-  wait becomes "re-fetch until the span count is stable". Runner contract §4
-  item 4 ("Trace branch") and adapter-contract `traces:` gain `jaeger` with
-  `location: <query base URL>`.
-- **Effort.** stdlib `urllib` client with RFC3339 formatting and one retry:
-  ~150 lines in the runner; a stub Jaeger HTTP server for tests plus v1 and
-  v3 fixture payloads: ~250 lines; contract and adapter-contract edits; one
-  live proof against `jaeger-all-in-one`. About two focused days, one of
-  them the live proof, since v3's attribute-filter parameters are still
-  being clarified upstream (jaegertracing/jaeger#3108).
+- **API.** api_v3's HTTP gateway, `GET <location>/api/v3/traces/<trace id>`
+  (`scripts/_jaeger.py`). It answers OTLP/JSON under `result` —
+  `{"result": {"resourceSpans": [...]}}`, confirmed live on Jaeger v2.12 —
+  which is what `normalize_trace.py` reads; GetTrace streams, so several
+  newline-delimited `{"result": …}` chunks are all kept. A 404 (or gRPC
+  NOT_FOUND) is "not there yet"; any other error is a query failure. The v1
+  `/api/traces` path is not read: Jaeger calls it internal and it is not
+  OTLP.
+- **Selection.** None. The runner asks for the one trace whose id the
+  response declared (adapter hard rule 1): no service filter, no time
+  window, nothing to pick between. A tag join (`select_tag`) was not built.
+- **Pre-flight.** `location` must be an http(s) URL (exit 3). The health
+  check's trace is fetched until it appears, up to `max_wait_s`; an
+  unreachable query service or an error answer is exit 3 naming it.
+  `--dry-run` and the probe query nothing.
+- **Per case.** The quiescence wait re-reads every awaited trace (all k
+  repeats of a single-turn case at once, #17) and is quiet once each has
+  spans and no count has changed for `quiescence_ms`; a trace with no span
+  keeps it waiting, up to `max_wait_s`. The case's `trace.json` holds that
+  trace alone, as one OTLP document. A trace that never arrives, or a query
+  that fails, is `infra_incomplete` for the trace layers.
+- **Live check.** The same 36 repeats normalized from Jaeger and from the
+  collector's file gave identical trajectories (tool calls, arguments,
+  results, usage, durations); Jaeger adds a `@jaeger@warnings` attribute on
+  a zero-length span, which nothing reads.
 
 ## 3. Correlation — the three options, and the one that needs no patch
 
@@ -107,7 +107,7 @@ minted server-side, so the field test had to declare `correlation: none`.
 
 The third row is the one that unlocks trajectory scoring for every ASP.NET
 Core app without touching its code, and it would work against `otlp-file`
-as well as against a future Jaeger client — once implemented; today the
+as well as against `jaeger` — once implemented; today the
 runner does not know the value. It is a runner change: ~40 lines
 (`read_trace_id` learns the new value; the HTTP client sets the header;
 `request.json` records it), a contract amendment to hard rule 1 naming it as

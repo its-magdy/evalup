@@ -67,7 +67,7 @@ never in a shell command.
   SSE decode and answer extraction a case gets, and with `traces.source:
   response` the same tool-call read. A trace store is neither checked nor
   joined; a declared correlation's trace id is still read and shown. A
-  reserved store (jaeger, tempo, clickhouse) or an unknown source is still
+  reserved store (tempo, clickhouse) or an unknown source is still
   refused, as a run would. Under `conversation.history` it sends turn 1, then turn 2 (the
   same `--message`) carrying its rebuilt reply (§7.1), in `history_check`
   (client-history.md §11);
@@ -357,12 +357,13 @@ beyond the health check.
    status outside `expect_status` is exit 3. In `function` mode the health
    check is the entrypoint import, so an unimportable entrypoint is exit 3
    with nothing billed.
-4. **Trace branch**, off `adapter.traces`. The queryable set in v1 is
-   **`otlp-file` only**; `jaeger`, `tempo` and `clickhouse` exit 3 (`runner
-   v1 queries traces.source: otlp-file only (got: 'jaeger'); declare
-   view-only to run trace-less instead`), never read as "no trace". Any
-   other value but `response | view-only | none` (a typo: `otlp`) exits 3
-   naming all four.
+4. **Trace branch**, off `adapter.traces`. The queryable set is
+   **`otlp-file` and `jaeger`**; `tempo` and `clickhouse` exit 3 (`…queries
+   traces.source: otlp-file|jaeger only (got: 'tempo')…`), never "no trace".
+   Any other value but `response | view-only | none` (a typo)
+   exits 3 naming all five. `jaeger` fetches each trace by id (`GET
+   <location>/api/v3/traces/<id>`) into the case's `trace.json`; it is
+   quiet once every awaited trace's span count is non-zero and unchanged.
    - `source` in the queryable set **and** `correlation` explicit → verify a
      trace arrives (up to `max_wait_s`) and joins on the declared health
      check. No join, or no `invocation.health_check` → exit 3.
@@ -376,9 +377,8 @@ beyond the health check.
      never "called nothing".
    - `source: view-only|none`, **or** `correlation: none`, **or**
      `convention != gen_ai` with no `mapping_shim` → **trace-less mode** for the
-     whole run. Record `traces.collected: false` plus `disabled_layers` in the
-     manifest. Raw non-`gen_ai` spans are never passed to `normalize_trace.py`
-     (adapter hard rule 5).
+     whole run (`traces.collected: false` plus `disabled_layers` in the
+     manifest). Raw non-`gen_ai` spans never reach `normalize_trace.py`.
 4b. **Conversation block** (docs/multi-turn.md §2): when the adapter declares
    `invocation.conversation`, check it — `style` one of
    `client-id|server-id|cookie|none` (`none` only beside `history`); `session_from` exactly one of `body` (a

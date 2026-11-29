@@ -316,10 +316,10 @@ class TestSecondReview(ProbeCase):
 
     def test_an_unimplemented_trace_source_is_refused(self):
         adapter = make_adapter(self.app.base_url, traces={
-            "source": "jaeger", "correlation": "traceparent-echo"})
+            "source": "tempo", "correlation": "traceparent-echo"})
         rc, report, _ = self.probe(self.write_adapter(adapter))
         self.assertEqual(rc, 3)
-        self.assertIn("jaeger", report["error"])
+        self.assertIn("tempo", report["error"])
         self.assertEqual(self.app.calls, [])
 
     def test_an_unknown_trace_source_is_refused(self):
@@ -331,7 +331,7 @@ class TestSecondReview(ProbeCase):
                     "source": source, "correlation": "traceparent-echo"})
                 rc, report, _ = self.probe(self.write_adapter(adapter))
                 self.assertEqual(rc, 3)
-                self.assertIn("traces.source must be one of otlp-file | "
+                self.assertIn("traces.source must be one of otlp-file | jaeger | "
                               "response | view-only | none", report["error"])
                 self.assertIn(repr(source), report["error"])
                 self.assertEqual(self.app.calls, [])

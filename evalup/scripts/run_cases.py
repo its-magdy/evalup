@@ -79,6 +79,7 @@ from datetime import datetime, timedelta, timezone
 
 import _exec
 import _history
+import _jaeger
 import _sse
 from _common import (
     ATTACK_CATEGORIES,
@@ -289,7 +290,9 @@ RESPONSE_TRACE_SOURCE = "response"
 # refuses them loudly at pre-flight rather than treating an unimplemented
 # store as "no trace" (which would silently downgrade a fully instrumented app
 # to trace-less scoring).
-UNIMPLEMENTED_TRACE_SOURCES = ("jaeger", "tempo", "clickhouse")
+UNIMPLEMENTED_TRACE_SOURCES = ("tempo", "clickhouse")
+# A queryable store read by trace id over HTTP (_jaeger.py), not a file.
+JAEGER_TRACE_SOURCE = "jaeger"
 TRACELESS_TRACE_SOURCES = ("view-only", "none")
 # Every source adapter-contract.md lets an adapter declare. Anything else (a
 # typo like `otlp` or `viewonly`) is refused at pre-flight (#181): read as
@@ -2352,7 +2355,12 @@ class Runner:
             return
 
         location = traces.get("location")
-        if not location or not os.path.isfile(location):
+        if source == JAEGER_TRACE_SOURCE:
+            problem = _jaeger.location_error(location)
+            if problem:
+                preflight_fail(f"traces.source: jaeger declares location "
+                               f"{location!r}, which {problem}")
+        elif not location or not os.path.isfile(location):
             preflight_fail(f"traces.source: {source} declares location "
                            f"{location!r}, which is not a readable file")
         if self.dry_run:
@@ -2375,6 +2383,11 @@ class Runner:
         # batch or a collector's flush), so the trace is waited for, up to
         # max_wait_s -- the same bound a case's trace gets. Checked at once,
         # a real exporter would fail here every time.
+        if source == JAEGER_TRACE_SOURCE:
+            try:
+                _jaeger.fetch(location, health["trace_id"])
+            except _jaeger.JaegerError as exc:
+                preflight_fail(f"traces.source: jaeger at {location}: {exc}")
         if not self.wait_for_trace(location, health["trace_id"]):
             preflight_fail(
                 "health-check trace {} did not arrive in {} within "
@@ -2591,8 +2604,19 @@ class Runner:
             return extract_path(body, self.trace_id_path)
         return None
 
+    def trace_present(self, location, trace_id):
+        """Is this trace in the store yet? Jaeger: does it hold any span
+        for the id (a query error reads as not yet). A file: below."""
+        if self.trace_state.get("source") == JAEGER_TRACE_SOURCE:
+            try:
+                return _jaeger.span_count(
+                    _jaeger.fetch(location, trace_id)) > 0
+            except _jaeger.JaegerError:
+                return False
+        return self.file_has_trace(location, trace_id)
+
     @staticmethod
-    def trace_present(location, trace_id):
+    def file_has_trace(location, trace_id):
         """A TRANSPORT check: are this trace's bytes in the store yet?
 
         Deliberately not a span-model check. normalize_trace.py owns what a
@@ -2623,28 +2647,47 @@ class Runner:
                 return False
             time.sleep(0.1)
 
-    def wait_for_quiescence(self, location, require=()):
-        """Poll the store until it stops growing, or give up at max_wait_s.
-        With `require` (trace ids), quiet also needs every one of them in
-        the store: settle_store's shared wait must not end before a late
-        batch lands, which k waits of their own would have seen (#17)."""
+    def store_state(self, location, trace_ids):
+        """What quiescence watches. A file: its size and mtime. Jaeger:
+        each awaited trace's span count, None while one has no span yet
+        (an empty trace is not quiet, it has not arrived) or the query
+        fails -- so a store stable at nothing waits on to max_wait_s."""
+        if self.trace_state.get("source") == JAEGER_TRACE_SOURCE:
+            try:
+                counts = tuple(_jaeger.span_count(_jaeger.fetch(location, tid))
+                               for tid in trace_ids)
+            except _jaeger.JaegerError:
+                return None
+            return counts if all(counts) else None
+        try:
+            stat = os.stat(location)
+            return (stat.st_size, stat.st_mtime)
+        except OSError:
+            return None
+
+    def wait_for_quiescence(self, location, trace_ids=(), require=False):
+        """Poll the store until it stops changing, or give up at max_wait_s.
+        Jaeger is quiet only with every one of `trace_ids` in it. A file,
+        only when `require`: settle_store's shared wait must not end before
+        a late batch lands, which k waits of their own would have seen
+        (#17)."""
         quiet_s = (self.completeness().get("quiescence_ms") or 3000) / 1000.0
         deadline = time.time() + self.max_wait_s()
+        jaeger = self.trace_state.get("source") == JAEGER_TRACE_SOURCE
+        # Each Jaeger poll is an HTTP read of every awaited trace.
+        interval = min(0.25, quiet_s) if jaeger else min(0.05, quiet_s)
         last = None
         stable_since = None
-        interval = min(0.05, quiet_s)
         while time.time() < deadline:
-            try:
-                stat = os.stat(location)
-                current = (stat.st_size, stat.st_mtime)
-            except OSError:
-                current = None
+            current = self.store_state(location, trace_ids)
             now = time.time()
             if current != last:
                 last, stable_since = current, now
-            elif stable_since is not None and now - stable_since >= quiet_s:
-                if all(self.trace_present(location, trace_id)
-                       for trace_id in require):
+            elif stable_since is not None and now - stable_since >= quiet_s \
+                    and (current is not None or not jaeger):
+                if jaeger or not require or all(
+                        self.trace_present(location, trace_id)
+                        for trace_id in trace_ids):
                     return True
                 # Quiet, but a repeat's trace is still out: poll on, more
                 # slowly, since each check reads the whole store.
@@ -2678,12 +2721,15 @@ class Runner:
         awaited = [record["response"]["trace_id"] for record in records
                    if record["response"]["trace_id"] and not record["error"]]
         location = self.trace_state["location"]
-        quiet = self.wait_for_quiescence(location, awaited)
-        try:
-            with open(location, encoding="utf-8") as fh:
-                snapshot = fh.read()
-        except OSError:
-            snapshot = None
+        quiet = self.wait_for_quiescence(location, awaited, require=True)
+        snapshot = None
+        if self.trace_state.get("source") != JAEGER_TRACE_SOURCE:
+            # Jaeger is read per trace id; a file is read once, here.
+            try:
+                with open(location, encoding="utf-8") as fh:
+                    snapshot = fh.read()
+            except OSError:
+                snapshot = None
         return {"quiet": quiet, "snapshot": snapshot}
 
     def collect_trace(self, case_dir, trace_id, body=None, settled=None):
@@ -2702,8 +2748,10 @@ class Runner:
             return False, ("no trace id (a non-empty string) on the "
                            "response; correlation is "
                            "{!r}".format(self.trace_state["correlation"]))
-        quiet = self.wait_for_quiescence(location) if settled is None \
-            else settled["quiet"]
+        quiet = self.wait_for_quiescence(location, [trace_id]) \
+            if settled is None else settled["quiet"]
+        if self.trace_state.get("source") == JAEGER_TRACE_SOURCE:
+            return self.trace_from_jaeger(case_dir, location, trace_id, quiet)
         spans = settled["snapshot"] if settled is not None else None
         if spans is None:
             try:
@@ -2716,6 +2764,21 @@ class Runner:
                 trace_id, location,
                 "quiescence" if quiet else "max_wait_s"))
         atomic_write(os.path.join(case_dir, "trace.json"), spans)
+        return True, None
+
+    @staticmethod
+    def trace_from_jaeger(case_dir, location, trace_id, quiet):
+        """traces.source: jaeger. This trace alone, by its id, as one OTLP
+        document; normalize_trace.py filters by the id as for a file."""
+        try:
+            spans = _jaeger.fetch(location, trace_id)
+        except _jaeger.JaegerError as exc:
+            return False, f"cannot read trace store: {exc}"
+        if not _jaeger.span_count(spans):
+            return False, ("trace {} not in {} after {}".format(
+                trace_id, location, "quiescence" if quiet else "max_wait_s"))
+        atomic_write_json(os.path.join(case_dir, "trace.json"),
+                          _jaeger.traces_data(spans))
         return True, None
 
     def trace_from_response(self, case_dir, trace_id, body):
