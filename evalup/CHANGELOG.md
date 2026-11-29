@@ -33,6 +33,15 @@ says when a release bumps it.
 
 ### Changed
 
+- **`discover` sets the trace wait from the exporter (#15).** It wrote
+  `traces.completeness.quiescence_ms: 3000` for every app. Now spans sent
+  at once (a simple span processor, a collector's short batch timeout) get
+  500–1000, and a batched exporter gets 3000, or more than its flush delay
+  (OTel SDKs default to 5000 ms; `adapters/dotnet.md` covers .NET's). The
+  reason goes in findings.md. `traces.source: response` waits for nothing.
+  A value too low only adds `infra_incomplete`, never a wrong verdict.
+  No runner change.
+
 - **A dry run checks login only as far as reporting it (#168).**
   `run-cases --dry-run` (with or without `--cost-from`) sends nothing, so
   an unset name only the login needs (`auth.token_env`/`cookie_env`, a
