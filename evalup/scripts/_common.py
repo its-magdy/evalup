@@ -739,7 +739,8 @@ def bad_run(message):
 
 def read_run_json(path, on_error=bad_run):
     """Read one run artifact through load_json's error contract, as an
-    object."""
+    object. A bad file raises BadRun by default, for the caller to name;
+    pass `on_error=die` where it must end the script (exit 2)."""
     doc = load_json(path, on_error=on_error)
     if not isinstance(doc, dict):
         on_error(f"{os.path.basename(path)}: expected a JSON object, got "

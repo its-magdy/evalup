@@ -281,11 +281,14 @@ EXECUTION_DEFAULTS = {
 # SS7: checked after each case, but only once the denominator means something.
 INFRA_ABORT_MIN_CASES = 8
 
-# Trace sources besides _common.QUERYABLE_TRACE_SOURCES, the ones this runner
-# can query. Tool calls read off the response itself (an SSE stream's
-# tool-call events, or a declared list in a JSON body): no store, no join, no
-# quiescence wait.
+# _common.QUERYABLE_TRACE_SOURCES are the trace stores this runner can query.
+# Tool calls read off the response itself (an SSE stream's tool-call events,
+# or a declared list in a JSON body): no store, no join, no quiescence wait.
 RESPONSE_TRACE_SOURCE = "response"
+# Declared in adapter-contract.md, but each needs its own client, so v1
+# refuses them loudly at pre-flight rather than treating an unimplemented
+# store as "no trace" (which would silently downgrade a fully instrumented app
+# to trace-less scoring).
 UNIMPLEMENTED_TRACE_SOURCES = ("jaeger", "tempo", "clickhouse")
 TRACELESS_TRACE_SOURCES = ("view-only", "none")
 # The capability taxonomy the manifest reports as disabled on a trace-less run.
