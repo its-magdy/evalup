@@ -277,6 +277,10 @@ per-turn token growth curve (`multi-turn.md` §9) fits here: it is reporting,
 not scoring.
 *Needs first:* 2a's numbers, for the same simulator key, showing that a
 report of simulated failures is worth reading (§7 decision 5 has the bar).
+Amended 2026-11-29 after 2a's live run (decision 5): the report's signal is
+a transcript-judged `goal-reached` rubric, not the simulator's own `goal`
+reading. That reading is the user's satisfaction, and live it flagged
+correct refusals (0 of 5 flags real) and missed the one real error.
 
 **2c — an opt-in gate on simulated vetoes.** `gate.py --simulated`
 closing on an `every_turn` veto in a `gating: true` simulated case, never on
@@ -380,6 +384,18 @@ decision (§1, reasons 2 and 3).
    gives a similar bound (14.0%) and a 5% simulator meets it 94% of the
    time. Good enough for a
    report-only 2b, and not a precedent for 2c.
+   **Amended 2026-11-29, after 2a's live run (#183)**, where (i) held on a
+   delegate's labels (1 critical in 32) and (ii) failed: 5 flagged, 0 real,
+   and the one real app error unflagged, so counting flags measured nothing.
+   (ii) becomes: against **at least 10 known faults** (planted, or found by
+   a check against the app's seeded data), the flags reach **precision ≥
+   2/3 and recall ≥ 1/2**. The source of the flag is 2b's judged
+   `goal-reached` rubric (§5), not the simulator's self-report. (i) stays,
+   but holds only on the owner's labels or a labeller of another model
+   family. Read under 2b, where the report is the flags, a misleading goal
+   reading is a critical simulator error. What would reopen 2b as first
+   designed: a second app with planted faults on which the simulator's own
+   flags reach that precision and recall.
 6. **Defaults:** `--max-sims` 10 conversations per session; `simulate.max_turns` 6,
    inside the plan's `execution.max_turns` 12. The validator's existing
    WARN counts **total** turns above 8 (`validate_cases.py`
