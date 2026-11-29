@@ -291,6 +291,21 @@ RESPONSE_TRACE_SOURCE = "response"
 # to trace-less scoring).
 UNIMPLEMENTED_TRACE_SOURCES = ("jaeger", "tempo", "clickhouse")
 TRACELESS_TRACE_SOURCES = ("view-only", "none")
+# Every source adapter-contract.md lets an adapter declare. Anything else (a
+# typo like `otlp` or `viewonly`) is refused at pre-flight (#181): read as
+# otlp-file it would query a store the adapter never named, read as
+# trace-less it would silently drop the trace layers.
+KNOWN_TRACE_SOURCES = (*QUERYABLE_TRACE_SOURCES, RESPONSE_TRACE_SOURCE,
+                       *TRACELESS_TRACE_SOURCES)
+
+
+def unknown_trace_source(source):
+    """True for a declared traces.source that is neither one the runner
+    implements nor a reserved store. An absent one (None) is trace-less."""
+    return (source is not None and source not in KNOWN_TRACE_SOURCES
+            and source not in UNIMPLEMENTED_TRACE_SOURCES)
+
+
 # The capability taxonomy the manifest reports as disabled on a trace-less run.
 # `cost_latency` is in here and deliberately NOT in LAYER_ORDER (SS5.7): it is a
 # run-level CAPABILITY, not a per-case layer, so this runner emits no row for it
@@ -2064,8 +2079,10 @@ class Runner:
             (invocation.get("health_check") is not None,
              "health_check needs invocation.mode: http; exec's pre-flight "
              "check is that its cwd and command resolve"),
+            # A store; an unknown source is left to trace_branch, which
+            # names the allowed values (#181).
             ((self.adapter.get("traces") or {}).get("source")
-             not in (RESPONSE_TRACE_SOURCE, *TRACELESS_TRACE_SOURCES, None),
+             in (*QUERYABLE_TRACE_SOURCES, *UNIMPLEMENTED_TRACE_SOURCES),
              "traces.source {!r} cannot be joined in invocation.mode: "
              "exec (a store's join needs an http health check). Use "
              "traces.source: response -- tool calls in the stdout object "
@@ -2289,6 +2306,10 @@ class Runner:
         matching is forbidden), or a non-gen_ai convention with no mapping_shim
         (hard rule 5 -- raw spans must never reach normalize_trace.py, which
         would silently produce empty trajectories).
+
+        A reserved store (jaeger/tempo/clickhouse) and any source outside
+        KNOWN_TRACE_SOURCES are refused first (exit 3), so a misspelt source
+        is never read as otlp-file nor as trace-less (#181).
         """
         traces = self.adapter.get("traces") or {}
         source = traces.get("source")
@@ -2315,6 +2336,10 @@ class Runner:
                 "runner v1 queries traces.source: {} only (got: {!r}); "
                 "declare view-only to run trace-less instead".format(
                     "|".join(QUERYABLE_TRACE_SOURCES), source))
+        if unknown_trace_source(source):
+            preflight_fail(
+                "traces.source must be one of {} (got: {!r})".format(
+                    " | ".join(KNOWN_TRACE_SOURCES), source))
 
         traceless = (source in TRACELESS_TRACE_SOURCES or not source
                      or correlation in (None, "none")
@@ -5578,9 +5603,10 @@ class ProbeRunner(Runner):
         traces = self.adapter.get("traces") or {}
         source = traces.get("source")
         if source == RESPONSE_TRACE_SOURCE or source in (
-                UNIMPLEMENTED_TRACE_SOURCES):
-            # The response branch reads no store; an unimplemented store is
-            # refused before any store is touched -- as a run would.
+                UNIMPLEMENTED_TRACE_SOURCES) or unknown_trace_source(source):
+            # The response branch reads no store; an unimplemented or an
+            # unknown store is refused before any store is touched -- as a
+            # run would (#181).
             super().trace_branch(health)
             return
         self.trace_state["source"] = source

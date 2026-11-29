@@ -692,6 +692,25 @@ class TestPreflight(RunnerCase):
         self.assertEqual(rc, 3)
         self.assertIn("traces.source: otlp-file only", payload["error"])
 
+    def test_an_unknown_trace_source_is_refused_naming_the_allowed_set(self):
+        """#181: a misspelt source is neither run as otlp-file (`otlp`) nor
+        refused for a trace file's location (`viewonly`, correlated)."""
+        spans = self.tmp / "spans.json"
+        spans.write_text("[]", encoding="utf-8")
+        for source in ("otlp", "viewonly", "", "OTLP-FILE"):
+            for correlation in ("traceparent-echo", None):
+                with self.subTest(source=source, correlation=correlation):
+                    plan = make_plan(self.state, self.app.base_url)
+                    plan["adapter"]["traces"] = {
+                        "source": source, "convention": "gen_ai",
+                        "location": str(spans), "correlation": correlation}
+                    rc, payload, _ = self.invoke(plan)
+                    self.assertEqual(rc, 3)
+                    self.assertIn("traces.source must be one of otlp-file | "
+                                  "response | view-only | none",
+                                  payload["error"])
+                    self.assertIn(repr(source), payload["error"])
+
     def test_non_gen_ai_convention_without_a_shim_is_trace_less(self):
         """Adapter hard rule 5: raw non-gen_ai spans never reach the
         normalizer, which would silently produce empty trajectories."""

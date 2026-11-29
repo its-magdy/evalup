@@ -1683,10 +1683,13 @@ def check_adapter(rep, cases, records, adapter):
     invocation = mapping(adapter.get("invocation"))
     traces = mapping(adapter.get("traces"))
     status_map = invocation.get("route_from_status")
-    # The same three trace-less triggers run_cases.trace_branch applies
-    # (SS4.4): an unqueryable source, no declared correlation, or a foreign
-    # convention with no mapping_shim. An `otlp-file` adapter WITH
-    # `correlation: none` is trace-less.
+    # The three trace-less triggers run_cases.trace_branch applies (SS4.4):
+    # a trace-less source (view-only, none, or absent), no declared
+    # correlation, or a foreign convention with no mapping_shim. An
+    # `otlp-file` adapter WITH `correlation: none` is trace-less. A reserved
+    # store (jaeger/tempo/clickhouse) or an unknown source is counted
+    # trace-less here, but the runner refuses both at pre-flight (exit 3,
+    # #181), so the warning below never misleads a run that goes ahead.
     # `response` (tool calls read off the response) needs neither a
     # correlation nor a convention: run_cases builds gen_ai spans itself.
     traceless = traces.get("source") != "response" and (

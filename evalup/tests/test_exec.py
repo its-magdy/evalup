@@ -568,6 +568,18 @@ class TestPreflight(ExecRunnerCase):
                                      "joined in invocation.mode: exec")
         self.assertIn("traces.source: response", payload["error"])
 
+    def test_an_unknown_trace_source_is_named_not_called_a_store(self):
+        # #181: refused by trace_branch, which names the allowed values,
+        # rather than by the exec check as if it were a store.
+        plan = self.exec_plan()
+        plan["adapter"]["traces"] = {"source": "otlp",
+                                     "correlation": "traceparent-echo",
+                                     "convention": "gen_ai"}
+        payload = self.refused(plan, "traces.source must be one of "
+                                     "otlp-file | response | view-only | "
+                                     "none (got: 'otlp')")
+        self.assertNotIn("cannot be joined", payload["error"])
+
     def test_cwd_is_relative_to_the_state_location_not_app_repo(self):
         # app.repo is `.` (the state dir) here, as the templates write it;
         # exec.cwd still resolves against the state location alone.
