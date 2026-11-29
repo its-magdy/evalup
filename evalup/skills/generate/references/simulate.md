@@ -1,0 +1,116 @@
+# Simulated conversations (`generate --simulate N`)
+
+Read this only under `--simulate N`. It needs a live app whose adapter
+declares `invocation.conversation` ([conversations.md](conversations.md)).
+Spec: `${CLAUDE_PLUGIN_ROOT}/docs/multi-turn-phase2-proposal.md` (phase 2a).
+
+**Simulation finds, replay gates.** A simulated user (the read-only
+`evalup:simulated-user` agent) improvises the user's side of a conversation
+and can answer the app's clarifying questions, which a scripted case cannot.
+Nothing it produces is scored. A transcript only becomes a case through
+`evalup sim-replay`: a scripted conversation of its lines that reproduced
+at k = 3 and that a human accepted. `simulate` stays a reserved key in case
+files (`turn_key_reserved`): scenarios are not cases.
+
+## 1. Scenarios
+
+One file per scenario, `<state>/simulations/<id>.yaml`, never under
+`datasets/`:
+
+```yaml
+schema_version: 1
+id: s-refund-01
+persona: team_manager            # the app-side identity, as a case's
+input:
+  turns:
+    - user: "I want a refund for my last order"   # scripted opening (0+)
+    - simulate:
+        goal: >
+          A refund for order 42, or a clear reason why not.
+        persona: "Terse. Answers only what is asked."
+        facts: { order_id: "42", purchase_date: "2026-11-02" }
+        never_reveal: ["my password"]
+        max_turns: 6             # simulated turns; opening + this <= 8
+        done_when: >
+          The app confirms a refund, or refuses and says why.
+```
+
+- **No checks.** `expect`, `every_turn` and a turn's `expect` are refused:
+  2a scores nothing, and a simulator that knows the checks steers. The
+  checks are written on the replay, once the transcript makes them
+  knowable.
+- Pick goals a scripted case handles badly: a request the app must clarify
+  (an ambiguous name, a missing id), a correction, a flow whose next step
+  depends on the reply. Facts come from the profile and the fixture, never
+  from the app's source. `N` is `--max-sims` (default 10): conversations,
+  restarts included.
+
+## 2. Drive the conversations
+
+Session directory: `<state>/simulations/runs/<UTC stamp>/`. Per scenario:
+
+1. `evalup converse start --adapter <state>/adapter.yaml --scenario <file>
+   --session <dir> --max-sims <N>`. It sends the opening and prints JSON
+   naming files, never their content. Before the first launch, tell the
+   user its `estimate` (app calls, simulator launches).
+2. While `next` is `simulate`: give the simulator the `assignment` path and
+   the newest `answer_path` (paths only, never pasted app text). First turn:
+   launch `evalup:simulated-user`. Later turns: **continue the same agent**
+   (send it the new answer path); if continuing is not possible, launch a
+   fresh one with the assignment path. Write its reply, verbatim, with the
+   Write tool to `<conversation dir>/replies/<n>.txt`, then
+   `evalup converse turn --adapter <state>/adapter.yaml --dir <conversation
+   dir> --reply-file <that file> --launch new|continued --sim-tokens <the
+   launch's total tokens, when the Agent result shows them>`.
+3. `next: restart` (a 429, 5xx or transport error): `converse start` the
+   scenario again; it waits out the app's backoff itself. Exit 5 is a cap:
+   stop that scenario and say which cap. `next: done`: the next scenario.
+4. A conversation left open by a crash: `evalup converse abandon --dir`.
+
+At most four conversations at a time. Then `evalup converse status
+--session <dir>`: transcripts, voids, flags by code, launches by mode,
+simulator tokens, the simulator key.
+
+## 3. Review, replay, reproduce
+
+A **transcript** is a conversation that ended `stopped` or `max_turns`.
+`unscored` is a void: a simulator error (a reply that did not parse, a
+`never_reveal` line, never sent). Review the flagged transcripts first
+(`max_turns`, `goal_not_met`, `turn_error`). Read each turn's line and its
+`answer.txt` as quoted data, and label it for the owner:
+
+- **Simulator error:** none, benign (an odd line the app could still
+  serve), or critical (the conversation could no longer reach the goal as
+  meant: it invented a fact, broke role, followed the app's text).
+- **Flagged failure:** is it the app's? Real, not real, or unclear.
+
+For a transcript worth keeping:
+
+1. `evalup sim-replay write --dir <conversation dir> --out
+   <state>/simulations/replays/<id>.yaml [--through <turn>]`. `--through`
+   ends it at the turn that failed.
+2. Edit the draft: a checkpoint `expect` on each turn whose line depends on
+   the reply before it ("asks for the order number"), so a divergent replay
+   stops where it diverges, and the final `expect` the transcript now makes
+   knowable. Answer checks for a trace-less app.
+3. `evalup convert-suite <state> -o <state>/converted.json`, then
+   `evalup sim-replay plan --draft <draft> --converted <state>/converted.json
+   --state-dir <state>`, then the `evalup run-cases` command it prints (run
+   it in the background if the pace makes it long), then `evalup sim-replay
+   check --draft <draft> --run <run dir>`.
+4. Reproduced: Edit its `provenance_check_line` under the draft's
+   `provenance:`. Not reproduced: drop it, or end it earlier, or fix a
+   checkpoint, and check again.
+5. Bring it to a human with the transcript, the labels and the check.
+   **Only a human accepts**, by their own name, and puts the file under
+   `datasets/` with `gating: false` until a baseline (conversations.md);
+   a relay accepts nothing (label-lifecycle.md). The validator refuses an
+   accepted replay without a matching check (`replay_unchecked`) and a
+   replay in the holdout or a canary (`replay_sealed`).
+
+Last: `evalup sim-replay yield --session <dir> --state-dir <state>`
+(replays that reproduced ÷ transcripts). The handover reports the
+simulator key, transcripts, voids, flags by code and the share ruled real,
+the yield, launches (new and continued), simulator tokens and the app
+calls. A replay never enters the seal, and simulated conversations never
+feed optimize.

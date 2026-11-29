@@ -181,6 +181,7 @@ from _common import (
     loads_strict,
     nfc,
     overlay_expect,
+    replay_sha256,
     run_bounded,
     unsafe_case_id,
 )
@@ -949,6 +950,38 @@ def check_review(rep, case_id, case):
                  f"gating is not false (absent means true) while "
                  f"review.status is {status!r}; an "
                  "unreviewed case is deciding whether the suite passes")
+    check_replay(rep, case_id, case, status)
+
+
+def check_replay(rep, case_id, case, status):
+    """#33 phase 2a: a case `sim-replay write` drafted from a simulated
+    transcript (provenance.replay_of). It may never be sealed -- a human
+    read its transcript to accept it, and a sealed case is one nobody has
+    read -- and an accepted one must carry a reproduce check bound to the
+    case as it stands (docs/multi-turn-phase2-proposal.md SS3, SS6)."""
+    provenance = mapping(case.get("provenance"))
+    if "replay_of" not in provenance:
+        return
+    splits = case.get("split") if isinstance(case.get("split"), list) else []
+    held = [name for name in ("holdout", "canary") if name in splits]
+    if held:
+        rep.error(case_id, "replay_sealed",
+                  f"a replay of a simulated transcript is in {held}: a "
+                  "replay never enters the sealed holdout (its transcript "
+                  "was read to accept it) and is never a canary")
+    if status != "accepted":
+        return
+    check = mapping(provenance.get("check"))
+    if check.get("reproduced") is not True:
+        rep.error(case_id, "replay_unchecked",
+                  "an accepted replay carries no provenance.check with "
+                  "reproduced: true: run `evalup sim-replay plan`, the k = 3 "
+                  "run and `sim-replay check` before accepting it")
+    elif check.get("case_sha256") != replay_sha256(case):
+        rep.error(case_id, "replay_unchecked",
+                  "the replay changed after its reproduce check "
+                  "(provenance.check.case_sha256 does not match the case): "
+                  "check it again before accepting it")
 
 
 # docs/multi-turn.md SS1/SS10. Above this many turns a conversation is

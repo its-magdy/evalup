@@ -19,6 +19,7 @@
   "skills": "./skills/",
   "agents": [
     "./agents/judge.md",
+    "./agents/simulated-user.md",
     "./agents/test-generator.md",
     "./agents/trace-analyzer.md"
   ]

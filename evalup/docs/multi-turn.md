@@ -1,7 +1,10 @@
 # Multi-turn conversations — design
 
-**Status:** Phase 1 **built** (2026-10-06) and merged to `main` (2026-11-19,
-PR #2), not yet proven on a live app. The
+**Status:** Phase 1 **built** (2026-10-06), merged to `main` (2026-11-19,
+PR #2) and proven on a live app on 2026-11-27 (client-sent history, #165).
+Phase 2a, a simulated user that writes cases and never scores one, is
+built to [multi-turn-phase2-proposal.md](multi-turn-phase2-proposal.md)
+(§9 below). The
 runner drives scripted conversations, and the validator, `make_plan.py`,
 `score_cost.py`, `gate.py` and the skills follow this note. Written
 2026-10-06, revised the same day after an independent review whose code
@@ -374,8 +377,14 @@ cases/<case-id>/
 - **A simulated user**: an LLM that improvises turns and can answer the app's
   clarifying question (`EVAL-DESIGN-RECOMMENDATION.md`, interactive cases).
   The natural Phase 2 is the hybrid other tools use: a scripted opening, then
-  the simulator. It needs the judge's run-time scorer first, and simulators
-  err often (τ²-bench measured 40–47% simulator error, §12).
+  the simulator. Simulators err often (τ²-bench measured 40–47% simulator
+  error, §12). **Phase 2a is built** (#33,
+  [multi-turn-phase2-proposal.md](multi-turn-phase2-proposal.md)): simulation
+  finds, replay gates. `generate --simulate` drives the `simulated-user`
+  agent through `evalup converse`, and `evalup sim-replay` turns a
+  transcript into a Phase 1 case that must reproduce at k = 3 before a
+  human accepts it. Nothing simulated is scored; `simulate` stays a reserved
+  turn key. Running simulated cases at run time (2b–2d) is not built.
 - **Pre-written assistant turns** as seeded context: they only work where
   the client sends the history, and the app may never say those lines.
 - **Whole-conversation and end-state checks**: "the order was looked up

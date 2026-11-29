@@ -64,6 +64,8 @@ CONDITIONAL = {
         "rationale: read only when a rule is challenged",
     "skills/generate/references/conversations.md":
         "only when the adapter declares invocation.conversation",
+    "skills/generate/references/simulate.md":
+        "only under generate --simulate N",
     "skills/run/references/run-modes.md":
         "before a run in any mode but smoke",
     "skills/run/references/ci-gate.md": "wiring a run into CI",

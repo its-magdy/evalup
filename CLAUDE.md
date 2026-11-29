@@ -11,7 +11,7 @@ documents named below, not here.
 ## Layout
 
 - **`evalup/`** — the plugin (v0.2.0). 7 skills (`start`, `discover`,
-  `generate`, `run`, `analyze`, `optimize`, `help`), 3 agents, 28 CLIs in
+  `generate`, `run`, `analyze`, `optimize`, `help`), 4 agents, 30 CLIs in
   `scripts/` (each an `evalup <name>` subcommand; `_*.py` are shared
   modules), specs in `docs/`, the worked example in `examples/quickstart/`,
   five `claude plugin eval` cases in `evals/`.
@@ -179,8 +179,9 @@ uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests 
     (headless open questions have no home), F-014/F-020/F-030, F-106, F-125
     (friction), F-129 (the bench's agents), F-133, F-144, F-147, F-149
     (nits). Deferred: the validator's profile-name check (F-155).
-- **Known gaps, stated in the README, not bugs:** conversations are scripted,
-  Phase 1 only (no simulated user, §9 of the spec); judged verdicts (and
+- **Known gaps, stated in the README, not bugs:** conversations are scripted;
+  a simulated user only writes them (#33 phase 2a: a replay gates, nothing
+  simulated is scored; 2b–2d not built); judged verdicts (and
   judged business rules) are provisional and never gate until a live
   calibration (#27); a release check is two runs, regression then holdout.
 - **Renamed `agent-eval` → `evalup` on 2026-09-14** (committed 2026-09-20).
