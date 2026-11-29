@@ -362,7 +362,7 @@ beyond the health check.
    "no trace".
    Any other value but `response | view-only | none` exits 3 naming all
    five. `jaeger` fetches each trace by id (`GET
-   <location>/api/v3/traces/<id>`) into the case's `trace.json`; it is
+   <location>/api/v3/traces/<id>`); it is
    quiet once each awaited trace's span count is non-zero and unchanged
    (a lost trace holds its case for `max_wait_s`).
    - `source` in the queryable set **and** `correlation` explicit → verify a

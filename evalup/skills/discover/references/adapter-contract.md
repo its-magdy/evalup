@@ -78,8 +78,9 @@ invocation:
   health_check:                           # optional. Pre-flight's one trivial call.
     method: GET                           # Undeclared -> GET base_url, and ANY response
     path: /healthz                        # (including 404) counts as "the host is up".
-    expect_status: [200]                  # REQUIRED when traces are queryable: the
-                                          # trace-join check needs a real call to join on.
+    expect_status: [200]                  # REQUIRED when traces are queryable: a call
+                                          # the app TRACES (its response carries the
+                                          # trace id), for pre-flight's join.
 
   # --- what the runner may OBSERVE, all optional, all declared ---
   # A route, a clarification and a result are read only from paths named
