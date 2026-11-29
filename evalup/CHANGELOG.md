@@ -30,7 +30,9 @@ says when a release bumps it.
   query error is exit 3 at pre-flight and `infra_incomplete` on a case.
   `tempo` and `clickhouse` stay reserved (exit 3). On a TypeScript streaming
   tool agent exporting OTel through a collector to a file and to Jaeger v2,
-  the same 36 repeats normalized from both stores were identical.
+  a live k = 3 run with `jaeger` scored the trace layers as `otlp-file`
+  did, and every repeat's trace (18 live, 36 fake-model) normalized from
+  both stores was identical.
   `SCORING_VERSION` unchanged: a new way to reach the same spans.
 
 - **An earliest safe start (#168).** Pacing is per process, so under
