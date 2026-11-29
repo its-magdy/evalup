@@ -32,7 +32,7 @@ one. The short version:
 
 ```sh
 cd evalup
-python3 -m unittest discover -s tests                    # 1577 tests, ~6 min
+python3 -m unittest discover -s tests                    # 1584 tests, ~6 min
 python3 tests/run_shards.py      # CI's 4 shards in parallel, ~50 s; not conclusive
 ruff check --config ruff.toml .                          # --config is required
 uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests -q
@@ -95,7 +95,7 @@ uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests 
   agent types; then `seal-record archive` (a grown seal gets its 5 looks
   back, #157), a sealed id never on `answer_after_interrupt` (#158), and
   the power check's `headroom_note` (#159).
-- **Health** (2026-11-27, `main` at `4ba26c6`): 1577 tests pass on 3.14
+- **Health** (2026-11-29, `main` at `1485da0`): 1584 tests pass on 3.14
   and on the 3.9 floor `--with pyyaml` (without PyYAML, the tests that need
   it skip; last counted 2026-11-22), ruff clean, all 28 CLIs answer `--help`,
   `claude plugin validate` passes for the plugin (one warning: no icon) and
@@ -127,8 +127,10 @@ uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests 
   client-sent history (#165, #166: an `ag-ui` preset, `tools: text-only`
   because the app drops tool parts) ran §8's five conversations: k = 3
   15/15, every turn carried the prior `answer.txt` verbatim (33/33 pairs),
-  ~$0.72. `tools: carried` and the `openai` preset are proven by stubs
-  only. **#27 closed 2026-11-27**; a keep with a positive training run was
+  ~$0.72. **2026-11-29:** `tools: carried` live on a copy of that app
+  patched to keep tool parts (k = 3 5/5, carried calls and results byte for
+  byte 21/21, a text-only control re-called the tool 5/5, $0.88). The
+  `openai` preset is proven by stubs only. **#27 closed 2026-11-27**; a keep with a positive training run was
   not reached (the seal would need 69 cases; the owner declined). Friction
   from the run: #167, #168.
 - **`claude plugin eval`:** five cases in `evalup/evals/`. The three app-bound
