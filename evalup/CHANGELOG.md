@@ -19,6 +19,16 @@ says when a release bumps it.
 
 ## [Unreleased]
 
+### Fixed
+
+- `wait-run` on a `--not-before` run could exit 2 ("not a run directory
+  run_cases.py has started") over a run that had finished. Past its wait, a
+  one-case run starts and exits in about one `ps` call, so the first probe
+  saw no `manifest.yaml` or `results.json`, `ps` then saw no runner, and
+  the exit 2 went out without the files being read again. It now reads them
+  again before it calls the run bad input, as it already did for a running
+  one. This was the flaky `TestNotBefore` runner test.
+
 ## [0.2.0] — 2026-11-27
 
 Pin it in CI with `EVALUP_REF: v0.2.0`. `SCORING_VERSION`, `JUDGE_VERSION`

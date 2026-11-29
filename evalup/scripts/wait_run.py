@@ -225,6 +225,12 @@ def main():
         # may still be waiting, and exit 2 would invite a second launch --
         # on a holdout, a second look.
         if process == "gone":
+            # Re-read, as the loop below does: the runner may have started
+            # AND finished between the two probes. Past its wait, a one-case
+            # run takes about as long as one `ps` call (~50 ms), and an exit
+            # 2 here would call a finished run "not started".
+            if started_run(run_dir):
+                break
             if not os.path.isdir(run_dir):
                 die(f"bad input: {run_dir}: not a directory, and no "
                     "run_cases.py process names it (a --not-before runner "

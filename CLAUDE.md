@@ -32,7 +32,7 @@ one. The short version:
 
 ```sh
 cd evalup
-python3 -m unittest discover -s tests                    # 1584 tests, ~6 min
+python3 -m unittest discover -s tests                    # 1592 tests, ~6 min
 python3 tests/run_shards.py      # CI's 4 shards in parallel, ~50 s; not conclusive
 ruff check --config ruff.toml .                          # --config is required
 uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests -q
@@ -95,13 +95,14 @@ uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests 
   agent types; then `seal-record archive` (a grown seal gets its 5 looks
   back, #157), a sealed id never on `answer_after_interrupt` (#158), and
   the power check's `headroom_note` (#159).
-- **Health** (2026-11-29, `main` at `1485da0`): 1584 tests pass on 3.14
-  and on the 3.9 floor `--with pyyaml` (without PyYAML, the tests that need
-  it skip; last counted 2026-11-22), ruff clean, all 28 CLIs answer `--help`,
+- **Health** (2026-11-29, after the flaky-test fix): 1592 tests pass on
+  3.14 and on the 3.9 floor `--with pyyaml` (without PyYAML, the tests that need it skip; last
+  counted 2026-11-22), ruff clean, all 28 CLIs answer `--help`,
   `claude plugin validate` passes for the plugin (one warning: no icon) and
-  the root marketplace. #117's
-  `TestNotBefore::test_the_runner_waits_writing_nothing_then_runs` is flaky:
-  `wait_run.py` exited nonzero in 2 of ~20 runs on 3.9.
+  the root marketplace. #117's flaky
+  `TestNotBefore::test_the_runner_waits_writing_nothing_then_runs` (2 of 40
+  on 3.9) was a real `wait_run.py` race, fixed: a one-case run started and
+  ended inside one `ps` probe and got exit 2. 0 of 40 on 3.9 and 3.14 since.
 - **What live sessions have shown.** Headless `/evalup:start` reaches a scored
   run on an unseen toy app (4.5 min, 3/3 planted flaws) and on a real ASP.NET
   Core app (3/5 planted flaws); two first-time-user rounds ran on RefApp
