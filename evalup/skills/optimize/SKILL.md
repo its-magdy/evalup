@@ -151,8 +151,8 @@ With R, P and H their `app_calls_planned`:
   that the latency keeps under it is fine. Start each run a full window
   after the last one ended, so two runs never share one (time ≥ runs × W):
   pass each run `--not-before <that end + W, e.g. 2026-11-22T14:05:00Z>`, never a sleep.
-  Declared as `invocation.rate_limit`, the dry run computes it:
-  `earliest_start.not_before` (the probe's output names its own).
+  Declared as `invocation.rate_limit`, a dry run made after the last run
+  ended computes it: `earliest_start.not_before` (a probe names its own).
   No limit recorded → say so; never assume one.
 - e.g. 30 single-turn training cases and 10 sealed, k = 3: R = 90, H = 30,
   so 180 messages on the first iteration (540 worst case). Against 20 per

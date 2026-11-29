@@ -1881,9 +1881,10 @@ class Runner:
     def log(self, event, **fields):
         """Append-only JSONL for post-hoc debugging.
 
-        Deliberately NOT in REQUIRED_ALWAYS: nothing reads it programmatically,
-        and a required file nobody consumes is how required files rot. Opened
-        per write so a killed run still has every line up to the kill.
+        Deliberately NOT in REQUIRED_ALWAYS: only a later dry run's
+        earliest_start reads it (#168), and an absent log there just names
+        no time. Opened per write so a killed run still has every line up
+        to the kill.
         """
         if self.dry_run:
             return
