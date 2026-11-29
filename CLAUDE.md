@@ -95,14 +95,14 @@ uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests 
   agent types; then `seal-record archive` (a grown seal gets its 5 looks
   back, #157), a sealed id never on `answer_after_interrupt` (#158), and
   the power check's `headroom_note` (#159).
-- **Health** (2026-11-29, after the flaky-test fix): 1592 tests pass on
-  3.14 and on the 3.9 floor `--with pyyaml` (without PyYAML, the tests that need it skip; last
-  counted 2026-11-22), ruff clean, all 28 CLIs answer `--help`,
-  `claude plugin validate` passes for the plugin (one warning: no icon) and
-  the root marketplace. #117's flaky
-  `TestNotBefore::test_the_runner_waits_writing_nothing_then_runs` (2 of 40
-  on 3.9) was a real `wait_run.py` race, fixed: a one-case run started and
-  ended inside one `ps` probe and got exit 2. 0 of 40 on 3.9 and 3.14 since.
+  2026-11-29: #175 fixed #117's flaky `--not-before` test (a `wait_run.py`
+  race); #176 added dry-run auth and an earliest safe start (#168).
+- **Health** (2026-11-29, `main` at `4e6d0fe`): 1607 tests pass on
+  3.14 (the 3.9 floor `--with pyyaml` last passed at 1592, before #176;
+  without PyYAML, the tests that need it skip), ruff clean, all 28 CLIs
+  answer `--help`, `claude plugin validate` passes for the plugin (one
+  warning: no icon) and the root marketplace. #117's flaky `--not-before`
+  test (2 of 40 on 3.9) is fixed (#175): 0 of 40 on 3.9 and 3.14 since.
 - **What live sessions have shown.** Headless `/evalup:start` reaches a scored
   run on an unseen toy app (4.5 min, 3/3 planted flaws) and on a real ASP.NET
   Core app (3/5 planted flaws); two first-time-user rounds ran on RefApp
