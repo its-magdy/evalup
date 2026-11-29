@@ -295,6 +295,52 @@ class TestReproduce(ReplayCase):
         return proc.stdout + proc.stderr
 
 
+@needs_yaml
+class TestReplayReviewFindings(ReplayCase):
+    def test_an_edit_after_the_check_leaves_the_yield(self):
+        cdir = self.transcript_dir()
+        draft, _ = self.draft(cdir)
+        self.review(draft, '{answer: {must_contain: ["Friday"]}}')
+        TestReproduce.run_check(self, draft)
+        draft.write_text(draft.read_text(encoding="utf-8").replace(
+            "Friday", "Fri"), encoding="utf-8")
+        rc, y, _ = self.replay("yield", "--session", str(self.session),
+                               "--state-dir", str(self.state))
+        (group,) = y["by_simulator_key"].values()
+        self.assertEqual(group["replays_reproduced"], 0)
+        self.assertEqual(y["stale_checks"], 1)
+
+    def test_a_one_turn_app_error_replays_as_a_single_turn_case(self):
+        self.app_impl.fail = {1: (400, {})}
+        rc, out, _ = self.start()
+        self.assertEqual(out["status"], "app_error")
+        draft, _ = self.draft(out["dir"])
+        case = self.as_json(draft)
+        self.assertEqual(case["input"]["messages"],
+                         [{"role": "user", "content": "my order is #42"}])
+        self.assertIsNone(case["provenance"]["simulator"]["model_id"])
+
+    def test_a_run_that_did_not_finish_does_not_reproduce(self):
+        cdir = self.transcript_dir()
+        draft, _ = self.draft(cdir)
+        self.review(draft, '{answer: {must_contain: ["Friday"]}}')
+        rc, check = TestReproduce.run_check(self, draft)
+        self.assertEqual(rc, 0, check)
+        (pathlib.Path(check["run"]) / "cases" / case_id(draft) / "repeats"
+         / "3" / "verdict.json").unlink()
+        rc, check, _ = self.replay("check", "--draft", str(draft), "--run",
+                                   check["run"])
+        self.assertEqual(rc, 3, check)
+        self.assertIn("did not finish", " ".join(check["reasons"]))
+
+
+def case_id(draft):
+    for line in draft.read_text(encoding="utf-8").splitlines():
+        if line.startswith("id: "):
+            return json.loads(line[4:])
+    raise AssertionError("no id")
+
+
 class TestValidatorRules(unittest.TestCase):
     def lint(self, case):
         import tempfile

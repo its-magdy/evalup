@@ -696,5 +696,108 @@ class TestPreflightAndScenario(ConverseCase):
         self.assertEqual(self.transcript(out["dir"])["max_turns"], 6)
 
 
+class TestReviewFindings(ConverseCase):
+    """The 2026-11-29 review's findings, one test each."""
+
+    def setUp(self):
+        super().setUp()
+        self.adapter()
+
+    def test_a_torn_ledger_line_keeps_the_rest(self):
+        adapter = make_adapter(self.app.base_url)
+        adapter["invocation"]["conversation"] = {"style": "client-id"}
+        adapter["invocation"]["rate_limit"] = {"min_interval_s": 1.0}
+        (self.state / "adapter.json").write_text(json.dumps(adapter),
+                                                 encoding="utf-8")
+        rc, out, _ = self.start()
+        ledger = self.state / "simulations" / "app-calls.jsonl"
+        with open(ledger, "a", encoding="utf-8") as fh:
+            fh.write('{"finished": 12')       # a write cut short
+        begun = time.time()
+        rc, out, _ = self.turn(out["dir"], say("when does it arrive?"))
+        self.assertEqual(rc, 0)
+        self.assertGreaterEqual(time.time() - begun, 0.9)
+
+    def test_the_launch_cap_holds_for_overlapping_turns(self):
+        dirs = []
+        for sid in ("s-a", "s-b", "s-c"):
+            rc, out, _ = self.start(scenario(sid=sid), "--max-launches", "1")
+            dirs.append(out["dir"])
+        procs = []
+        for n, cdir in enumerate(dirs):
+            reply = self.tmp / f"r{n}.txt"
+            reply.write_text(say("when does it arrive?") + "\n",
+                             encoding="utf-8")
+            procs.append(subprocess.Popen(
+                [sys.executable, str(CONVERSE), "turn", "--adapter",
+                 str(self.state / "adapter.json"), "--dir", cdir,
+                 "--reply-file", str(reply), "--launch", "new"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                env=dict(os.environ, EVAL_USER_ID="1")))
+        statuses = sorted(json.loads(p.communicate()[0])["status"]
+                          for p in procs)
+        self.assertEqual(statuses, ["capped", "capped", "open"])
+        self.assertEqual(len(self.chat_calls()), 3 + 1)   # 3 openings + 1
+
+    def test_a_long_backoff_is_waited_in_full(self):
+        sys.path.insert(0, str(SCRIPTS))
+        from unittest import mock
+
+        import converse
+        ledger = converse.Ledger(str(self.state))
+        with ledger.locked():
+            ledger.add(not_before=time.time() + 300)
+        runner = mock.Mock(rate_limit=None)
+        with mock.patch.object(converse.time, "sleep") as sleep, \
+                ledger.locked():
+            converse.arm_budget(runner, ledger)
+        (wait,), _ = sleep.call_args
+        self.assertGreater(wait, 290)
+
+    def test_never_reveal_wins_over_the_cap(self):
+        rc, out, _ = self.start(scenario(max_turns=1))
+        cdir = out["dir"]
+        self.turn(cdir, say("when does it arrive?"))
+        rc, out, _ = self.turn(cdir, say(f"fine, {SECRET}"))
+        self.assertEqual(out["status"], "unscored")
+        self.assertEqual(out["void"], "never_reveal")
+
+    def test_a_turn_cut_off_mid_send_is_never_resent(self):
+        rc, out, _ = self.start()
+        cdir = out["dir"]
+        t = self.transcript(cdir)
+        t["pending_turn"] = 2
+        (pathlib.Path(cdir) / "simulation" / "transcript.json").write_text(
+            json.dumps(t), encoding="utf-8")
+        before = len(self.chat_calls())
+        rc, out, _ = self.turn(cdir, say("when does it arrive?"))
+        self.assertEqual(out["status"], "abandoned")
+        self.assertIn("cut off mid-turn", out["reason"])
+        self.assertEqual(len(self.chat_calls()), before)
+
+    def test_an_agent_cannot_label_as_the_owner(self):
+        rc, out, _ = self.start()
+        self.turn(out["dir"], stop())
+        for name in ("Claude", "Fable delegate", "generate-review"):
+            with self.subTest(by=name):
+                rc, res, _ = self.converse(
+                    "label", "--dir", out["dir"], "--by", name, "--role",
+                    "owner", "--simulator-error", "none")
+                self.assertEqual(rc, 2, res)
+                self.assertIn("--role delegate", res["error"])
+
+    def test_a_torn_label_line_hides_nothing_else(self):
+        rc, out, _ = self.start()
+        cdir = out["dir"]
+        self.turn(cdir, stop())
+        self.converse("label", "--dir", cdir, "--by", "Pat Owner", "--role",
+                      "owner", "--simulator-error", "none")
+        with open(pathlib.Path(cdir) / "simulation" / "labels.jsonl", "a",
+                  encoding="utf-8") as fh:
+            fh.write('{"role": "deleg')
+        rc, s, _ = self.converse("status", "--dir", cdir)
+        self.assertEqual(s["labels"]["owner"]["by"], "Pat Owner")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -117,13 +117,14 @@ def cmd_write(a):
     scenario = read_json(os.path.join(cdir, "scenario.json"), "scenario")
     if transcript.get("status") not in TRANSCRIPT_STATUSES:
         die(f"bad input: {cdir} ended {transcript.get('status')!r}: only a "
-            "transcript that ended stopped or max_turns is replayed (a void "
-            "is a simulator error, an attempt is not a transcript)")
+            f"transcript ({', '.join(TRANSCRIPT_STATUSES)}) is replayed (a "
+            "void is a simulator or harness error, an attempt is not a "
+            "transcript)")
     turns = transcript["turns"]
     through = a.through or len(turns)
-    if not 2 <= through <= len(turns):
-        die(f"bad input: --through {through}: a replay is a conversation "
-            f"of at least 2 turns, and this transcript has {len(turns)}")
+    if not 1 <= through <= len(turns):
+        die(f"bad input: --through {through}: this transcript has "
+            f"{len(turns)} turn(s)")
     turns = turns[:through]
     # The session's name is in the default id: <scenario>-a<n> repeats
     # across sessions, and two checks of one id would overwrite each other.
@@ -169,10 +170,21 @@ def cmd_write(a):
     for key in ("requested_model", "model_id", "agent_sha256",
                 "simulator_version"):
         value = simulator.get(key)
-        lines.append(f"    {key}: "
-                     f"{value if isinstance(value, int) else q(str(value))}")
-    lines += ["input:", "  turns:"]
-    for turn in turns:
+        lines.append(f"    {key}: " + (
+            "null" if value is None else str(value)
+            if isinstance(value, int) else q(str(value))))
+    if len(turns) == 1:
+        # One turn is a single-turn case: a conversation needs two
+        # (single_turn_conversation). An app_error on the first turn is
+        # still a transcript, so it can still be replayed.
+        turn = turns[0]
+        lines += ["input:", "  messages:",
+                  f"    # turn 1 ({turn['source']}); the app's reply was "
+                  f"{turn['answer_path']}",
+                  f"    - {{ role: user, content: {q(turn['user'])} }}"]
+    else:
+        lines += ["input:", "  turns:"]
+    for turn in turns if len(turns) > 1 else ():
         lines.append(f"    # turn {turn['turn']} ({turn['source']}); the "
                      f"app's reply was {turn['answer_path']}")
         lines.append(f"    - user: {q(turn['user'])}")
@@ -246,6 +258,10 @@ def cmd_plan(a):
             "document")
     where = checks_dir(a.state_dir, case["id"])
     os.makedirs(where, exist_ok=True)
+    # A new plan voids the last check: it was of another draft or run.
+    stale = os.path.join(where, "check.json")
+    if os.path.isfile(stale):
+        os.remove(stale)
     doc = dict(converted, cases=[case],
                sources={case["id"]: os.path.relpath(
                    os.path.abspath(a.draft), os.path.abspath(a.state_dir))})
@@ -326,8 +342,14 @@ def check_run(case, run_dir):
     finals = []
     for n in range(1, k + 1):
         rdir = os.path.join(case_dir, "repeats", str(n))
-        case_verdict = read_json(os.path.join(rdir, "verdict.json"),
-                                 "a repeat verdict").get("verdict")
+        vpath = os.path.join(rdir, "verdict.json")
+        if not os.path.isfile(vpath):
+            reasons.append(f"repeat {n}: no verdict (the run did not "
+                           "finish)")
+            rows.append({"repeat": n, "case_verdict": None, "turns": {}})
+            finals.append(None)
+            continue
+        case_verdict = read_json(vpath, "a repeat verdict").get("verdict")
         row = {"repeat": n, "case_verdict": case_verdict, "turns": {}}
         for t in range(1, turns + 1):
             path = os.path.join(rdir, "turns", str(t), "verdict.json")
@@ -434,25 +456,39 @@ def cmd_yield(a):
         elif t.get("status") == "unscored":
             group["voided"] += 1
     root = os.path.join(os.path.abspath(a.state_dir), "simulations", "checks")
-    seen = set()
+    checked, reproduced, stale = set(), set(), 0
     for case_id in sorted(os.listdir(root)) if os.path.isdir(root) else []:
         path = os.path.join(root, case_id, "check.json")
         if not os.path.isfile(path):
             continue
         check = read_json(path, "check")
         sha = check.get("transcript_sha256")
-        if sha not in shas or sha in seen:
+        if sha not in shas:
             continue
-        seen.add(sha)
+        planned = read_json(os.path.join(root, case_id, "draft.json"),
+                            "the plan record")
+        # Counted only while the draft is still what was checked: an edit
+        # after the check (or a draft since deleted) voids it.
+        draft = planned.get("draft")
+        if not draft or not os.path.isfile(draft) or replay_sha256(
+                load_draft(draft)) != check.get("case_sha256"):
+            stale += 1
+            continue
+        checked.add(sha)
+        if check.get("reproduced"):
+            reproduced.add(sha)
+    # One transcript counts once, reproduced if any current replay of it is.
+    for sha in checked:
         shas[sha]["replays_checked"] += 1
-        shas[sha]["replays_reproduced"] += 1 if check.get("reproduced") \
-            else 0
+    for sha in reproduced:
+        shas[sha]["replays_reproduced"] += 1
     for group in groups.values():
         n = group["transcripts"]
         group["yield"] = round(group["replays_reproduced"] / n, 4) \
             if n else None
     print(json.dumps({
         "session": session, "by_simulator_key": groups,
+        "stale_checks": stale,
         "note": "yield = transcripts whose replay reproduced at k >= 3 / "
                 "transcripts recorded, per simulator key (proposal SS3); a "
                 "low yield brings seeded assistant turns forward"}, indent=2))

@@ -142,6 +142,7 @@ except ImportError:  # Windows: no lock (Ledger says so)
     fcntl = None
 
 import run_cases
+import validate_cases
 from _common import (
     SCHEMA_VERSION,
     SIM_REPLY_SCHEMA,
@@ -399,12 +400,10 @@ class Ledger:
                     fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
     def rows(self):
-        try:
-            with open(self.path, encoding="utf-8") as fh:
-                rows = [json.loads(line) for line in fh if line.strip()]
-        except (OSError, ValueError):
-            return []
-        return [row for row in rows if isinstance(row, dict)]
+        """Every row that parses. A torn line (a write cut short) is
+        skipped on its own: dropping the whole ledger over it would send
+        the next call inside the window the earlier rows enforce."""
+        return jsonl_rows(self.path)
 
     def finished(self):
         """Finish times, oldest first; one in the future (a clock moved
@@ -419,8 +418,7 @@ class Ledger:
         return max(times) if times else None
 
     def add(self, **row):
-        with open(self.path, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(row) + "\n")
+        append_line(self.path, row)
 
 
 def arm_budget(runner, ledger):
@@ -428,8 +426,11 @@ def arm_budget(runner, ledger):
     the ledger. Call inside ledger.locked()."""
     hold = ledger.not_before()
     if hold is not None:
-        wait = min(hold - time.time(), run_cases.RETRY_AFTER_CAP_S)
-        if wait > 0:
+        # In full: a Retry-After was capped by retry_wait before it was
+        # stored, and a longer --backoff-s is the owner's own choice. A
+        # hold more than a day out is a clock that moved, not a wait.
+        wait = hold - time.time()
+        if 0 < wait <= run_cases.RATE_LIMIT_MAX_S:
             time.sleep(wait)
     declared = runner.rate_limit
     if declared is None:
@@ -458,15 +459,62 @@ def write_transcript(cdir, transcript):
     run_cases.atomic_write_json(sim_path(cdir, "transcript.json"), transcript)
 
 
+def jsonl_rows(path):
+    """The objects in a JSONL file, a line that does not parse skipped."""
+    rows = []
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict):
+                    rows.append(row)
+    except OSError:
+        return []
+    return rows
+
+
+def append_line(path, row):
+    """One JSON line, appended under an exclusive lock on the file itself,
+    so two writers never interleave a line."""
+    with open(path, "a", encoding="utf-8") as fh:
+        if fcntl is not None:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+            fh.flush()
+        finally:
+            if fcntl is not None:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+@contextlib.contextmanager
+def private_files():
+    """Files created here are 0600 from the start: the session id, the
+    carried history and the app's cookie jar are never world-readable,
+    not even until a chmod."""
+    old = os.umask(0o077)
+    try:
+        yield
+    finally:
+        os.umask(old)
+
+
 def write_private(path, obj):
-    run_cases.atomic_write_json(path, obj)
+    with private_files():
+        run_cases.atomic_write_json(path, obj)
     os.chmod(path, 0o600)
 
 
 def save_state(cdir, state):
     jar = state["jar"]
     if jar is not None:
-        jar.save(ignore_discard=True, ignore_expires=True)
+        with private_files():
+            jar.save(ignore_discard=True, ignore_expires=True)
         os.chmod(jar.filename, 0o600)
     write_private(sim_path(cdir, "state.json"), {
         "session_id": state["session_id"], "session": state["session"],
@@ -497,10 +545,11 @@ def fresh_state(cdir, runner, case):
     return state
 
 
-def forget_state(cdir):
+def forget_state(cdir, keep_jar=False):
     """The conversation ended: its session cookie and ids are credentials
-    nobody needs any more."""
-    for name in ("state.json", "cookies.lwp"):
+    nobody needs any more. keep_jar: only the state.json goes (between a
+    send and the transcript's write; the jar is re-saved right after)."""
+    for name in ("state.json",) + (() if keep_jar else ("cookies.lwp",)):
         with contextlib.suppress(FileNotFoundError):
             os.remove(sim_path(cdir, name))
 
@@ -593,9 +642,10 @@ def send_turn(runner, state, case, cdir, transcript, text, source, ledger):
     index = len(transcript["turns"]) + 1
     conversation = runner.conversation
     if state.get("replied_at") and conversation["turn_delay_s"]:
-        # #17: measured from the previous reply, across processes.
-        wait = conversation["turn_delay_s"] - (time.time()
-                                               - state["replied_at"])
+        # #17: measured from the previous reply, across processes; a reply
+        # time in the future (the clock moved back) is read as now.
+        replied = min(state["replied_at"], time.time())
+        wait = conversation["turn_delay_s"] - (time.time() - replied)
         if wait > 0:
             time.sleep(wait)
     tdir = os.path.join(cdir, "turns", str(index))
@@ -842,10 +892,15 @@ def cmd_start(a):
     case = pseudo_case(scenario)
     state = fresh_state(cdir, runner, case)
     for text in opening_lines(scenario):
+        # A start cut off mid-opening leaves pending_turn set and no
+        # state.json: the next turn abandons it instead of resending.
+        transcript["pending_turn"] = len(transcript["turns"]) + 1
+        write_transcript(cdir, transcript)
         with contextlib.redirect_stdout(sys.stderr):
             turn, outcome = send_turn(runner, state, case, cdir, transcript,
                                       text, "scripted", ledger)
         transcript["turns"].append(turn)
+        transcript["pending_turn"] = None
         if "retry" in turn:
             wait = restart(cdir, transcript, turn, ledger, len(restarts),
                            settings)
@@ -855,9 +910,9 @@ def cmd_start(a):
             finish_on(cdir, transcript, outcome)
             emit(summary(cdir, transcript, "done"))
             return run_cases.EXIT_OK
-    save_state(cdir, state)
     write_assignment(cdir, scenario, transcript)
     write_transcript(cdir, transcript)
+    save_state(cdir, state)
     emit(summary(cdir, transcript, "simulate"))
     return run_cases.EXIT_OK
 
@@ -983,10 +1038,49 @@ def load_open(a):
     return cdir, transcript
 
 
+@contextlib.contextmanager
+def conversation_lock(cdir):
+    """One turn at a time per conversation: two overlapping `converse turn
+    --dir` calls on one directory would send two lines into one history."""
+    with open(sim_path(cdir, "turn.lock"), "a", encoding="utf-8") as fh:
+        if fcntl is not None:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            yield
+        finally:
+            if fcntl is not None:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+INTERRUPTED = ("the previous call was cut off mid-turn (turn {} was being "
+               "sent): what the app stored is unknown, so the conversation "
+               "is not continued and nothing is re-sent")
+
+
 def cmd_turn(a):
+    cdir = os.path.abspath(a.dir)
+    if not os.path.isdir(os.path.join(cdir, "simulation")):
+        bad(f"--dir {cdir}: not a conversation directory")
+    try:
+        with conversation_lock(cdir):
+            return turn_locked(a)
+    except BlockingIOError:
+        bad(f"--dir {cdir}: another converse call is on this conversation "
+            "now; one turn at a time")
+
+
+def turn_locked(a):
     cdir, transcript = load_open(a)
     session_dir = os.path.dirname(cdir)
     settings = read_session(session_dir)
+    if transcript.get("pending_turn") or not os.path.isfile(
+            sim_path(cdir, "state.json")):
+        # A crash between a send and the transcript's write: never resend
+        # into a history the app may already hold.
+        end(cdir, transcript, ABANDONED, INTERRUPTED.format(
+            transcript.get("pending_turn") or len(transcript["turns"]) + 1))
+        emit(summary(cdir, transcript, "done"))
+        return run_cases.EXIT_OK
     with open(os.path.join(cdir, "scenario.json"), encoding="utf-8") as fh:
         scenario = loads_strict(fh.read())
     reply, why = read_reply(a.reply_file)
@@ -994,11 +1088,15 @@ def cmd_turn(a):
               "sim_tokens": a.sim_tokens, "at": now(),
               "kind": None if reply is None else
               ("say" if "say" in reply else "stop")}
-    # The cap counts this reply too: it was an agent invocation whatever
-    # happens to it, and it is checked BEFORE anything is sent.
-    over = session_replies(session_dir) + 1 > settings["max_launches"]
-    transcript["replies"].append(record)
-    transcript["sim_tokens"] += a.sim_tokens or 0
+    ledger = Ledger(os.path.dirname(os.path.abspath(a.adapter)))
+    # The launch cap counts this reply too -- it was an agent invocation
+    # whatever happens to it -- and the count and the record are made under
+    # the ledger's lock, so overlapping turns cannot all pass it.
+    with ledger.locked():
+        over = session_replies(session_dir) + 1 > settings["max_launches"]
+        transcript["replies"].append(record)
+        transcript["sim_tokens"] += a.sim_tokens or 0
+        write_transcript(cdir, transcript)
     if reply is None:
         transcript["void"] = "reply"
         record["void"] = True
@@ -1009,6 +1107,20 @@ def cmd_turn(a):
     if "stop" in reply:
         transcript["stop"] = {"reason": reply["stop"], "goal": reply["goal"]}
         end(cdir, transcript, STOPPED, "the simulator stopped")
+        emit(summary(cdir, transcript, "done"))
+        return run_cases.EXIT_OK
+    line = reply["say"]
+    block = simulate_block(scenario)
+    leaked = [x for x in block.get("never_reveal", [])
+              if normal(x) in normal(line)]
+    if leaked:
+        # First, whatever else holds: a never_reveal line is a simulator
+        # error (SS4), and it is never sent.
+        transcript["void"] = "never_reveal"
+        record["void"] = True
+        end(cdir, transcript, UNSCORED,
+            f"the simulator's line {record['n']} held {len(leaked)} "
+            "never_reveal string(s); it was not sent")
         emit(summary(cdir, transcript, "done"))
         return run_cases.EXIT_OK
     simulated = simulated_count(transcript)
@@ -1026,29 +1138,19 @@ def cmd_turn(a):
             "was not sent")
         emit(summary(cdir, transcript, "done"))
         return run_cases.EXIT_OK
-    line = reply["say"]
-    block = simulate_block(scenario)
-    leaked = [s for s in block.get("never_reveal", [])
-              if normal(s) in normal(line)]
-    if leaked:
-        # Never sent: the guard exists so the app never sees it.
-        transcript["void"] = "never_reveal"
-        record["void"] = True
-        end(cdir, transcript, UNSCORED,
-            f"the simulator's line {record['n']} held {len(leaked)} "
-            "never_reveal string(s); it was not sent")
-        emit(summary(cdir, transcript, "done"))
-        return run_cases.EXIT_OK
     adapter = run_cases.load_probe_adapter(a.adapter)
     runner = make_runner(adapter, a.adapter, a.timeout_s, a.insecure_tls)
     case = pseudo_case(scenario)
     state = load_state(cdir, runner, case)
     ledger = Ledger(runner.state_dir)
+    transcript["pending_turn"] = len(transcript["turns"]) + 1
+    write_transcript(cdir, transcript)
     with contextlib.redirect_stdout(sys.stderr):
         turn, outcome = send_turn(runner, state, case, cdir, transcript,
                                   line, "simulated", ledger)
     turn["reply"] = record["n"]
     transcript["turns"].append(turn)
+    transcript["pending_turn"] = None
     if "retry" in turn:
         prior = sum(1 for _, t in conversations_in(session_dir)
                     if t and t.get("scenario_id") == transcript["scenario_id"]
@@ -1060,11 +1162,13 @@ def cmd_turn(a):
         finish_on(cdir, transcript, outcome)
         emit(summary(cdir, transcript, "done"))
         return run_cases.EXIT_OK
-    # At the cap the simulator still reads the last answer: it may only
-    # stop now (proposal SS6 counts that last launch).
-    save_state(cdir, state)
+    # The transcript first, then the state: a crash between them leaves a
+    # transcript that knows the turn and no stale state to resend from
+    # (the stale state.json is removed before the transcript is written).
+    forget_state(cdir, keep_jar=True)
     write_assignment(cdir, scenario, transcript)
     write_transcript(cdir, transcript)
+    save_state(cdir, state)
     emit(summary(cdir, transcript, "simulate"))
     return run_cases.EXIT_OK
 
@@ -1098,14 +1202,18 @@ def cmd_label(a):
         bad("--flag-ruling is for a flagged transcript; this one has none")
     if not a.by.strip():
         bad("--by needs the reviewer's name")
+    if a.role == "owner" and validate_cases.machine_signed(a.by):
+        # The rule review.by follows (validate_cases.machine_signed): an
+        # agent's, a model's or a relay's name is never the owner's ruling.
+        bad(f"--role owner needs the owner's own name; {a.by!r} reads as an "
+            "agent, a model or a relay -- record it as --role delegate")
     row = {"at": now(), "by": a.by.strip(), "role": a.role,
            "simulator_error": a.simulator_error,
            "flag_ruling": a.flag_ruling,
            "flags": transcript.get("flags") or [],
            "transcript_sha256": file_sha256(sim_path(cdir,
                                                      "transcript.json"))}
-    with open(sim_path(cdir, "labels.jsonl"), "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    append_line(sim_path(cdir, "labels.jsonl"), row)
     emit({"dir": cdir, "labelled": {k: v for k, v in row.items()
                                     if k != "transcript_sha256"}})
     return run_cases.EXIT_OK
@@ -1115,13 +1223,9 @@ def latest_labels(cdir):
     """{role: the latest label} whose transcript_sha256 is still current."""
     out = {}
     current = file_sha256(sim_path(cdir, "transcript.json"))
-    try:
-        with open(sim_path(cdir, "labels.jsonl"), encoding="utf-8") as fh:
-            rows = [json.loads(line) for line in fh if line.strip()]
-    except (OSError, ValueError):
-        return out
-    for row in rows:
-        if isinstance(row, dict) and row.get("transcript_sha256") == current:
+    for row in jsonl_rows(sim_path(cdir, "labels.jsonl")):
+        if row.get("transcript_sha256") == current \
+                and row.get("simulator_error") in SIMULATOR_ERRORS:
             out[row.get("role")] = row
     return out
 
