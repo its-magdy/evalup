@@ -178,7 +178,7 @@ jobs:
   # Every CLI answers --help with rc=0.
   #
   # TRAP, and the reason this does not just loop over scripts/*.py: there are
-  # 35 files in scripts/ but only 30 CLIs. scripts/_common.py, _rubric.py,
+  # 36 files in scripts/ but only 30 CLIs. scripts/_common.py, _rubric.py,
   # _sse.py and _exec.py are shared modules with no argparse and no __main__
   # block, so `python _common.py --help` exits 0 having printed NOTHING -- a
   # naive loop passes on it for entirely the wrong reason, and would keep
