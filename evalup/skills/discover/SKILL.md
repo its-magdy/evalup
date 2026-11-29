@@ -107,7 +107,7 @@ Read the code for: agent definitions and their system prompts (files, constants,
 DB references), tool schemas and descriptions, routing/dispatch definitions (the
 route targets the app chooses between, if any), model configuration
 (→ `app_model`), conversation/session handling, OTel setup (its exporter →
-`quiescence_ms`). Record as you go:
+`quiescence_ms`; Jaeger → `source: jaeger`). Record as you go:
 - Every **optimizable surface** — prompt and tool-description locations → `prompts[]`
   — and whether an edit to it takes effect only after a rebuild or restart
   (compiled-in, embedded, or loaded at startup). Record that in findings.md
@@ -173,7 +173,7 @@ verifies. With `history` it sends two (`history_check`); a turn-2 400 is
 a wrong mapping. An out-of-scope refusal: note its status in findings.md for
 `oos` cases. A validation error: fix the adapter.
 Compare observed agent and tool names and `invoke_agent` span shape
-(Read the store at the printed `trace_id`) against the profile. Mark
+(Read the store at the printed `trace_id`; `jaeger`: the probe's `traces.trace`) against the profile. Mark
 every profile entry `verified: true|false`, and note each request's latency in
 findings.md — run §2's time estimate uses it. The **core entries** are exactly
 three: `architecture.kind`, the invocation shape (endpoint, request and

@@ -78,8 +78,9 @@ invocation:
   health_check:                           # optional. Pre-flight's one trivial call.
     method: GET                           # Undeclared -> GET base_url, and ANY response
     path: /healthz                        # (including 404) counts as "the host is up".
-    expect_status: [200]                  # REQUIRED when traces are queryable: the
-                                          # trace-join check needs a real call to join on.
+    expect_status: [200]                  # REQUIRED when traces are queryable: a call
+                                          # the app TRACES (its response carries the
+                                          # trace id), for pre-flight's join.
 
   # --- what the runner may OBSERVE, all optional, all declared ---
   # A route, a clarification and a result are read only from paths named
@@ -172,15 +173,13 @@ invocation:
   # paces every call (runner-contract.md §7)
 
 traces:
-  source: otlp-file | response | view-only | none   # jaeger | tempo | clickhouse are reserved:
-                                         # runner v1 refuses them (exit 3) rather than
-                                         # silently scoring trace-less
+  source: otlp-file | jaeger | response | view-only | none   # tempo | clickhouse: reserved, exit 3
+  # jaeger: location = its query URL (http://localhost:16686), read by trace id.
   # response: tool calls read off the response (an sse body's tool_calls, or
   # a JSON list at `tool_calls_path`, default tool_calls) -- no location,
   # correlation or join. runner-contract.md §4 item 4.
-  # view-only: traces exist but the runner cannot read them (a human
-  # dashboard, or a store the runner has no client for -- see
-  # docs/traces-jaeger.md). Treated as trace-less for scoring; discover records
+  # view-only: traces the runner cannot read (a dashboard, a store with no
+  # client: docs/traces-jaeger.md). Trace-less for scoring; discover records
   # it as a finding with the unlock path (queryable exporter or trace-id echo).
   location: ${TRACE_URL_OR_PATH}
   convention: gen_ai | openinference | openllmetry-legacy   # declared, not guessed

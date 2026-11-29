@@ -568,6 +568,15 @@ class TestPreflight(ExecRunnerCase):
                                      "joined in invocation.mode: exec")
         self.assertIn("traces.source: response", payload["error"])
 
+    def test_jaeger_is_a_store_and_refused_in_exec_mode(self):
+        plan = self.exec_plan()
+        plan["adapter"]["traces"] = {"source": "jaeger",
+                                     "location": "http://127.0.0.1:16686",
+                                     "correlation": "traceparent-echo",
+                                     "convention": "gen_ai"}
+        self.refused(plan, "traces.source 'jaeger' cannot be joined in "
+                           "invocation.mode: exec")
+
     def test_an_unknown_trace_source_is_named_not_called_a_store(self):
         # #181: refused by trace_branch, which names the allowed values,
         # rather than by the exec check as if it were a store.
@@ -576,7 +585,7 @@ class TestPreflight(ExecRunnerCase):
                                      "correlation": "traceparent-echo",
                                      "convention": "gen_ai"}
         payload = self.refused(plan, "traces.source must be one of "
-                                     "otlp-file | response | view-only | "
+                                     "otlp-file | jaeger | response | view-only | "
                                      "none (got: 'otlp')")
         self.assertNotIn("cannot be joined", payload["error"])
 

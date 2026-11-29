@@ -314,12 +314,25 @@ class TestSecondReview(ProbeCase):
                 self.assertIs(report["ok"], False)
                 self.assertNotIn("Traceback", proc.stderr)
 
+    def test_a_jaeger_store_that_cannot_be_read_is_reported_not_failed(self):
+        """The probe reads the probed trace from jaeger (test_jaeger.py has
+        the found and not-yet cases); a store it cannot reach says nothing
+        about the app: exit 0, the reason under traces.trace."""
+        adapter = make_adapter(self.app.base_url, traces={
+            "source": "jaeger", "location": "http://127.0.0.1:9",
+            "correlation": "response-field:traceId", "convention": "gen_ai",
+            "completeness": {"max_wait_s": 1}})
+        rc, report, proc = self.probe(self.write_adapter(adapter))
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        self.assertEqual(report["traces"]["source"], "jaeger")
+        self.assertFalse(report["traces"]["trace"]["found"])
+
     def test_an_unimplemented_trace_source_is_refused(self):
         adapter = make_adapter(self.app.base_url, traces={
-            "source": "jaeger", "correlation": "traceparent-echo"})
+            "source": "tempo", "correlation": "traceparent-echo"})
         rc, report, _ = self.probe(self.write_adapter(adapter))
         self.assertEqual(rc, 3)
-        self.assertIn("jaeger", report["error"])
+        self.assertIn("tempo", report["error"])
         self.assertEqual(self.app.calls, [])
 
     def test_an_unknown_trace_source_is_refused(self):
@@ -331,7 +344,7 @@ class TestSecondReview(ProbeCase):
                     "source": source, "correlation": "traceparent-echo"})
                 rc, report, _ = self.probe(self.write_adapter(adapter))
                 self.assertEqual(rc, 3)
-                self.assertIn("traces.source must be one of otlp-file | "
+                self.assertIn("traces.source must be one of otlp-file | jaeger | "
                               "response | view-only | none", report["error"])
                 self.assertIn(repr(source), report["error"])
                 self.assertEqual(self.app.calls, [])
