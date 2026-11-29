@@ -1,8 +1,9 @@
 # Client-sent history — design
 
 **Status:** **built** (2026-11-25) to this design, with §10's decisions;
-proven by stub apps (`tests/test_sent_history.py`), not yet on a live app
-(§8). The rules are in `runner-contract.md` §1.1/§4/§7.1 and
+proven by stub apps (`tests/test_sent_history.py`) and live (§8):
+`text-only` on 2026-11-27, `carried` on 2026-11-29 on a copy of the same
+app patched to read tool parts. The `openai` preset is proven by stubs only. The rules are in `runner-contract.md` §1.1/§4/§7.1 and
 `adapter-contract.md`; §11 says what the code settled that this left open.
 It extends multi-turn Phase 1 ([multi-turn.md](multi-turn.md)) to apps whose **client** sends the whole conversation in every request
 (OpenAI-style), where Phase 1 covers apps that keep the history themselves.
@@ -303,7 +304,12 @@ accepted), every turn *n+1*'s request carries turn *n*'s `answer.txt`
 verbatim (checked from disk), and each verdict can be explained from the
 answers. A failing app verdict is a finding, not a failed proof. If the app
 drops tool parts, `carried` stays proven by stubs only, and the docs say so
-until an app that reads them is run.
+until an app that reads them is run. (It did: `carried` was then run on a
+copy patched to keep the client's tool calls and results, paired. k = 3
+5/5, each turn's carried calls and results byte for byte what the last
+turn decoded (21/21 pairs), and a turn-2 detail found only in turn 1's tool
+result answered with no new call; a `text-only` control re-called the tool
+in 5/5.)
 
 ## 9. Effort
 
