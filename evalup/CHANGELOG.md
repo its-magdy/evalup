@@ -27,8 +27,7 @@ says when a release bumps it.
   saw no `manifest.yaml` or `results.json`, `ps` then saw no runner, and
   the exit 2 went out without the files being read again. It now reads them
   again before it calls the run bad input, as it already did for a running
-  one. This was
-  the flaky `TestNotBefore` runner test.
+  one. This was the flaky `TestNotBefore` runner test.
 
 ## [0.2.0] — 2026-11-27
 
