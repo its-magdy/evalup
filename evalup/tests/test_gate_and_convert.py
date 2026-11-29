@@ -985,6 +985,9 @@ class TestMakePlan(TempDirTest):
         rc, payload = self.plan("--mode", "smoke", "--run-id", "my-run")
         self.assertEqual(rc, 2)
         self.assertIn("--run-id must match", payload["error"])
+        # #173: kept strict, and the error says why.
+        for reader in ("run_cases.py", "gate.py --latest", "judge_run.py"):
+            self.assertIn(reader, payload["error"])
 
     def test_judge_calibration_defaults_to_the_sidecar_when_it_exists(self):
         """#20: the judged gate's sidecar path (runner-contract SS5.4)."""

@@ -367,6 +367,17 @@ Where the code had to settle something the design left open:
 - **`snapshot_seen`** is a top-level key of `response.json`, under an
   `ag-ui` stream with a declared history only.
 - **The probe's turn 2** re-sends the same `--message`; its report's
-  `history_check` carries turn 2's status, answer and request body.
+  `history_check` carries turn 2's status, answer and request body, and
+  `tool_call_names`, the calls turn 2 made, so a re-called tool shows
+  (#173). It is null, with `tool_calls_note` saying why, when they cannot
+  be read: without `traces.source: response`, or when turn 2 failed or
+  its body has no list at `tool_calls_path`.
+- **A carried id can repeat.** A tool result entry takes the app's
+  `TOOL_CALL_RESULT` `messageId`, and an app may set it to the parent
+  assistant message's id, so two entries share one id. It is sent as
+  built: rewriting an id would carry what was not scored. A server that
+  drops duplicate ids would lose the result and refuse the unpaired call,
+  so the probe lists the repeats in `history_check.repeated_ids` with a
+  `note` (#173); it is not a problem or a warning.
 - **The validator is unchanged** (§4): it reads cases, and no case rule is
   new.

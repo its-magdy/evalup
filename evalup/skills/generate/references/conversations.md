@@ -57,8 +57,9 @@ gating: false                          # until a baseline exists (generate SS3)
   included. Without it, `expect.tools.forbidden` checks only the turn it sits
   on, and "never call `update_licence` during the conversation" silently
   means "not on the last turn". Objects merge key by key (`every_turn.tools.
-  forbidden` beside a turn's `tools.subset` checks both); a value both set is
-  `every_turn_collision`. On a case without `input.turns` it is
+  forbidden` beside a turn's `tools.subset` checks both). Two
+  `tools.forbidden` lists union, so a turn can forbid one tool more; any
+  other value both set is `every_turn_collision`. On a case without `input.turns` it is
   `every_turn_without_turns`.
 - **A `clarify_ok` checkpoint cannot branch.** If the app *may* ask a
   clarifying question, the scripted next turn is either its answer or a

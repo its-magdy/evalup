@@ -625,6 +625,104 @@ class TestHistoryCheck(ProbeCase):
         self.assertNotIn("history_check", report)
 
 
+class TestHistoryCheckToolCalls(ProbeCase):
+    """#173: turn 2's tool calls are named in history_check.turn2, so "did
+    turn 2 call the tool again?" is read off the report."""
+
+    @staticmethod
+    def responder(path, body, headers):
+        return 200, {"message": "ok", "calls": [
+            {"name": "lookup", "arguments": {}, "result": "{}"}]}, {}
+
+    def history_adapter(self, traces):
+        adapter = make_adapter(self.app.base_url, traces=traces)
+        adapter["invocation"]["request_body"] = '{"messages": "<history>"}'
+        adapter["invocation"]["conversation"] = {"style": "none", "history": {
+            "user": '{"role": "user", "content": "<text>"}',
+            "assistant": '{"role": "assistant", "content": "<text>"}'}}
+        return self.write_adapter(adapter)
+
+    def test_turn2_names_its_tool_calls(self):
+        rc, report, proc = self.probe(self.history_adapter(
+            {"source": "response", "tool_calls_path": "calls"}))
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        turn2 = report["history_check"]["turn2"]
+        self.assertEqual(turn2["tool_call_names"], ["lookup"])
+        self.assertNotIn("tool_calls_note", turn2)
+        # Additive: the keys a reader already reads are all still there.
+        for key in ("status", "latency_s", "answer", "request_body"):
+            self.assertIn(key, turn2)
+
+    def test_without_a_response_trace_source_it_says_why_there_are_none(self):
+        rc, report, proc = self.probe(self.history_adapter(None))
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        turn2 = report["history_check"]["turn2"]
+        self.assertIsNone(turn2["tool_call_names"])
+        self.assertIn("traces.source: response", turn2["tool_calls_note"])
+
+
+class TestHistoryCheckRepeatedIds(unittest.TestCase):
+    """#173: a carried tool result whose TOOL_CALL_RESULT messageId is its
+    parent message's id puts two entries with one id in the history. It is
+    sent as built (what is carried is what was scored); the probe says so."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        # Letters only: the probe scrubs the auth value "1" everywhere.
+        self.result_id = "ma"
+        self.raw = RawApp(lambda path: (200, EVENT_STREAM, agent_run(
+            text_message("ma", "Let me look."),
+            [{"type": "TOOL_CALL_START", "toolCallId": "ca",
+              "toolCallName": "lookup", "parentMessageId": "ma"},
+             {"type": "TOOL_CALL_ARGS", "toolCallId": "ca", "delta": "{}"},
+             {"type": "TOOL_CALL_END", "toolCallId": "ca"},
+             {"type": "TOOL_CALL_RESULT", "messageId": self.result_id,
+              "toolCallId": "ca", "content": "{}"}],
+            text_message("mb", "Done."))))
+        self.addCleanup(self.raw.close)
+
+    def probe(self):
+        adapter = make_adapter(self.raw.base_url)
+        adapter["invocation"].update(
+            response_format="sse", sse={"protocol": "ag-ui"},
+            response_body='{"text": "<answer>"}',
+            request_body='{"messages": "<history>"}',
+            conversation={"style": "none", "history": {
+                "preset": "ag-ui", "tools": "carried"}})
+        adapter["traces"] = {"source": "response"}
+        path = self.tmp / "adapter.json"
+        path.write_text(json.dumps(adapter), encoding="utf-8")
+        proc = subprocess.run(
+            [sys.executable, str(RUNNER), "--probe", "--adapter", str(path),
+             "--message", "hi"],
+            env=dict(os.environ, EVAL_USER_ID="1"), capture_output=True,
+            text=True, check=False)
+        return proc.returncode, json.loads(proc.stdout), proc
+
+    def test_a_result_that_reuses_its_parent_id_is_noted_not_changed(self):
+        rc, report, proc = self.probe()
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        self.assertEqual(report["warnings"], [])
+        check = report["history_check"]
+        self.assertTrue(check["ok"])
+        self.assertEqual(check["turn2"]["tool_call_names"], ["lookup"])
+        self.assertEqual(check["repeated_ids"],
+                         [{"id": "ma", "entries": [1, 2]}])
+        self.assertIn("duplicate", check["note"])
+        sent = check["turn2"]["request_body"]["messages"]
+        # Sent as built: the assistant entry and its result share the id.
+        self.assertEqual([m.get("id") for m in sent[1:3]], ["ma", "ma"])
+        self.assertEqual(sent[2]["role"], "tool")
+
+    def test_distinct_ids_have_no_note(self):
+        self.result_id = "rb"
+        rc, report, proc = self.probe()
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        self.assertNotIn("repeated_ids", report["history_check"])
+        self.assertNotIn("note", report["history_check"])
+
+
 class TestStreams(unittest.TestCase):
     body = agent_run(text_message("m1", "hello ", "there"),
                      tool_call("c1", "lookup", '{"q": "x"}', result="{}"))
