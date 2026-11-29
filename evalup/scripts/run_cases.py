@@ -1115,6 +1115,14 @@ def redact(headers, secret_names):
             for name, value in headers.items()}
 
 
+def write_exchange(directory, record):
+    """A record's request.json, then its response.json, into `directory`."""
+    atomic_write_json(os.path.join(directory, "request.json"),
+                      record["request"])
+    atomic_write_json(os.path.join(directory, "response.json"),
+                      record["response"])
+
+
 class _CookieResponse:
     """What CookieJar.extract_cookies reads off a response: its headers."""
 
@@ -1647,6 +1655,11 @@ def body_key(body):
                           default=repr)
     except (TypeError, ValueError):
         return repr(body)
+
+
+def persona(case):
+    """The persona a request records and `<persona>` renders."""
+    return case.get("persona") or (case.get("identity") or {}).get("role")
 
 
 def case_text(case):
@@ -2764,9 +2777,8 @@ class Runner:
         """The placeholders one request renders (adapter-contract.md).
         `<request id>` is fresh per request sent; `<history>` is set only
         under a declared history (docs/client-history.md SS2)."""
-        persona = case.get("persona") or (case.get("identity") or {}).get("role")
         values = {"<user turn>": text, "<uuid>": session_id,
-                  "<persona>": persona, "<case id>": case["id"],
+                  "<persona>": persona(case), "<case id>": case["id"],
                   SESSION_MARKER: session}
         if self.uses_request_id:
             # Only when the template uses it: Phase 1 adapters render exactly
@@ -2780,7 +2792,6 @@ class Runner:
     def invoke_once(self, case, repeat):
         """One repeat: build, send with bounded retries, extract, record."""
         session_id = str(uuid.uuid4())
-        persona = case.get("persona") or (case.get("identity") or {}).get("role")
         text = case_text(case)
         # docs/client-history.md SS4: a single-turn case's <history> holds
         # its one user entry (none when <user turn> sits beside it), so the
@@ -2792,11 +2803,7 @@ class Runner:
         headers = build_headers(self.adapter, case, self.identity_map,
                                 self.auth_values)
         self.pace()
-        request = {"case_id": case["id"], "repeat": repeat, "persona": persona,
-                   "headers_sent": redact(headers, self.secret_names),
-                   "url": self.record_url, "method": self.method,
-                   "body": render_template(self.record_template, values),
-                   "sent_at": utc_now(), "sent": True}
+        request = self.request_record(case, repeat, headers, values)
 
         max_attempts = self.execution["max_attempts"]
         backoff = self.execution["backoff_s"]
@@ -2840,20 +2847,8 @@ class Runner:
                          attempt=attempts, error=error, wait_s=wait)
                 time.sleep(wait)
 
-        response = {"case_id": case["id"], "repeat": repeat,
-                    "status": result["status"] if result else None,
-                    "latency_s": result["latency_s"] if result else None,
-                    "attempts": attempts, "retry_count": attempts - 1,
-                    "body": result["body"] if result else None,
-                    "answer": None, "trace_id": None, "error": error,
-                    "crashed": crashed and error is not None}
-        if result is not None:
-            answer = extract_path(result["body"], self.answer_path)
-            response["answer"] = answer if isinstance(answer, str) else \
-                (None if answer is None else json.dumps(answer,
-                                                        ensure_ascii=False))
-            response["trace_id"] = self.read_trace_id(result)
-            self.note_snapshot(response, result)
+        response = self.response_record(case, repeat, result, error, crashed,
+                                        attempts)
         # Every attempt got the same 5xx, body and all -- a timeout, a 429 or
         # a different 5xx on any one of them breaks the run. repeated_5xx()
         # reads this across the repeats (F-165); it is not in response.json.
@@ -2902,16 +2897,37 @@ class Runner:
         kind = "header" if "header" in source else "body"
         return f"session_from.{kind} {source[kind]!r}"
 
-    def turn_response(self, case, repeat, turn, result, error, crashed,
-                      attempts):
-        """A turn's response.json, in invoke_once's shape plus `turn`."""
-        response = {"case_id": case["id"], "repeat": repeat, "turn": turn,
-                    "status": result["status"] if result else None,
-                    "latency_s": result["latency_s"] if result else None,
-                    "attempts": attempts, "retry_count": attempts - 1,
-                    "body": result["body"] if result else None,
-                    "answer": None, "trace_id": None, "error": error,
-                    "crashed": crashed and error is not None}
+    def request_record(self, case, repeat, headers, values, turn=None,
+                       attempt=None, secret_names=None, sent=True):
+        """A request.json: the request as sent (`sent_at` stamped now, so
+        call it after pace()), or as it would have been (`sent` false).
+        A conversation's turn carries `turn` and `attempt` after `repeat`."""
+        request = {"case_id": case["id"], "repeat": repeat}
+        if turn is not None:
+            request.update(turn=turn, attempt=attempt)
+        request.update(
+            persona=persona(case),
+            headers_sent=redact(headers, self.secret_names
+                                if secret_names is None else secret_names),
+            url=self.record_url, method=self.method,
+            body=render_template(self.record_template, values),
+            sent_at=utc_now() if sent else None, sent=sent)
+        return request
+
+    def response_record(self, case, repeat, result, error, crashed,
+                        attempts, turn=None):
+        """A sent request's response.json; a conversation's turn carries
+        `turn` after `repeat`."""
+        response = {"case_id": case["id"], "repeat": repeat}
+        if turn is not None:
+            response["turn"] = turn
+        response.update({
+            "status": result["status"] if result else None,
+            "latency_s": result["latency_s"] if result else None,
+            "attempts": attempts, "retry_count": attempts - 1,
+            "body": result["body"] if result else None,
+            "answer": None, "trace_id": None, "error": error,
+            "crashed": crashed and error is not None})
         if result is not None:
             answer = extract_path(result["body"], self.answer_path)
             response["answer"] = answer if isinstance(answer, str) else \
@@ -2966,19 +2982,11 @@ class Runner:
         scratch dir and handed to the scorers exactly as a single-turn
         case's is. `shared` is the reason this conversation's turns share a
         trace id (SS5); then this turn reads no trace at all."""
-        scratch = tempfile.mkdtemp(prefix="evalup-run-")
-        scratches.append(scratch)
+        scratch, trace_collected, trace_reason = self.scratch_for(
+            record, scratches, record["error"] is None and not shared,
+            expect=expect)
         expect_path = os.path.join(scratch, "expect.json")
-        atomic_write_json(expect_path, expect)
-        atomic_write(os.path.join(scratch, "answer.txt"),
-                     record["response"]["answer"] or "")
         turn_case = dict(case, expect=expect)
-        trace_collected, trace_reason = False, None
-        if record["error"] is None and self.trace_state["collected"] \
-                and not shared:
-            trace_collected, trace_reason = self.collect_trace(
-                scratch, record["response"]["trace_id"],
-                record["response"]["body"])
         layers = self.score_layers(turn_case, record, None, scratch,
                                    expect_path, trace_collected, trace_reason)
         scored = {"turn": turn, "record": record, "scratch": scratch,
@@ -3027,7 +3035,6 @@ class Runner:
     def turn_request(self, state, case, repeat, index, attempt, text):
         """Render one turn: (body, headers, request record, user entry).
         Paced before the record is stamped, so `sent_at` is when it left."""
-        persona = case.get("persona") or (case.get("identity") or {}).get("role")
         entry, history = None, None
         if self.history is not None:
             entry = _history.user_entry(self.history, text)
@@ -3046,16 +3053,12 @@ class Runner:
             if cookie:
                 headers["Cookie"] = cookie
         self.pace()
-        request = {"case_id": case["id"], "repeat": repeat, "turn": index,
-                   "attempt": attempt, "persona": persona,
-                   # Cookie is redacted under the cookie style whatever
-                   # the auth: the app's session cookie is a credential.
-                   "headers_sent": redact(
-                       headers, self.secret_names
-                       | ({"Cookie"} if jar is not None else set())),
-                   "url": self.record_url, "method": self.method,
-                   "body": render_template(self.record_template, values),
-                   "sent_at": utc_now(), "sent": True}
+        request = self.request_record(
+            case, repeat, headers, values, turn=index, attempt=attempt,
+            # Cookie is redacted under the cookie style whatever the auth:
+            # the app's session cookie is a credential.
+            secret_names=self.secret_names
+            | ({"Cookie"} if jar is not None else set()))
         return body, headers, request, entry
 
     def uncarried_reason(self, index, why):
@@ -3111,9 +3114,9 @@ class Runner:
                                 (status, body_key(result["body"]), index)}
                 return out
             record = {"request": request,
-                      "response": self.turn_response(case, repeat, index,
-                                                     result, None, False,
-                                                     attempt),
+                      "response": self.response_record(
+                          case, repeat, result, None, False, attempt,
+                          turn=index),
                       "error": None, "crashed": False, "same_5xx": None}
             trace_id = record["response"]["trace_id"]
             if self.trace_state["collected"] and trace_id:
@@ -3198,9 +3201,9 @@ class Runner:
             same = endings[0] if len(endings) == attempt and endings[0] \
                 and len(set(endings)) == 1 else None
             record = {"request": retry["request"],
-                      "response": self.turn_response(
-                          case, repeat, retry["turn"], retry["result"],
-                          retry["error"], crashed, attempt),
+                      "response": self.response_record(
+                          case, repeat, retry["result"], retry["error"],
+                          crashed, attempt, turn=retry["turn"]),
                       "error": retry["error"], "crashed": crashed,
                       "same_5xx": same}
             sent.append(self.score_turn(case, retry["turn"],
@@ -3324,19 +3327,14 @@ class Runner:
         whether the refusal was right -- and the response says plainly that
         nothing was sent.
         """
-        persona = case.get("persona") or (case.get("identity") or {}).get("role")
         turns = conversation_turns(case)
         text = turns[0][0] if turns else case_text(case)
         values = {"<user turn>": text, "<uuid>": None,
-                  "<persona>": persona, "<case id>": case["id"],
+                  "<persona>": persona(case), "<case id>": case["id"],
                   SESSION_MARKER: None}
         headers = build_headers(self.adapter, case, self.identity_map,
                                 self.auth_values)
-        request = {"case_id": case["id"], "repeat": 1, "persona": persona,
-                   "headers_sent": redact(headers, self.secret_names),
-                   "url": self.record_url, "method": self.method,
-                   "body": render_template(self.record_template, values),
-                   "sent_at": None, "sent": False}
+        request = self.request_record(case, 1, headers, values, sent=False)
         response = {"case_id": case["id"], "repeat": 1, "status": None,
                     "latency_s": None, "attempts": 0, "retry_count": 0,
                     "body": None, "answer": None, "trace_id": None,
@@ -3347,17 +3345,29 @@ class Runner:
         return {"request": request, "response": response, "error": None,
                 "crashed": False}
 
-    def scored_attempt(self, case, record, expect_path, skip, scratches):
-        """One repeat: materialize its scorer inputs, then score it (SS5)."""
+    def scratch_for(self, record, scratches, wants_trace, expect=None):
+        """A fresh scratch dir outside the run tree holding the scorers'
+        inputs: `expect` (a turn's) as expect.json, the answer as
+        answer.txt, and the trace when this run collects one and the
+        caller `wants_trace`. Returns (scratch, trace_collected,
+        trace_reason)."""
         scratch = tempfile.mkdtemp(prefix="evalup-run-")
         scratches.append(scratch)
+        if expect is not None:
+            atomic_write_json(os.path.join(scratch, "expect.json"), expect)
         atomic_write(os.path.join(scratch, "answer.txt"),
                      record["response"]["answer"] or "")
         trace_collected, trace_reason = False, None
-        if not skip and self.trace_state["collected"]:
+        if wants_trace and self.trace_state["collected"]:
             trace_collected, trace_reason = self.collect_trace(
                 scratch, record["response"]["trace_id"],
                 record["response"]["body"])
+        return scratch, trace_collected, trace_reason
+
+    def scored_attempt(self, case, record, expect_path, skip, scratches):
+        """One repeat: materialize its scorer inputs, then score it (SS5)."""
+        scratch, trace_collected, trace_reason = self.scratch_for(
+            record, scratches, not skip)
         layers = self.score_layers(case, record, skip, scratch, expect_path,
                                    trace_collected, trace_reason)
         return {"n": record["response"]["repeat"], "record": record,
@@ -3375,11 +3385,7 @@ class Runner:
         which is what lets SS9's check read the same condition off the tree
         later without a plan.
         """
-        record = attempt["record"]
-        atomic_write_json(os.path.join(case_dir, "request.json"),
-                          record["request"])
-        atomic_write_json(os.path.join(case_dir, "response.json"),
-                          record["response"])
+        write_exchange(case_dir, attempt["record"])
         # A conversation's case-level files are its DECIDING turn's
         # (docs/multi-turn.md SS7), expect.json included: that turn's expect
         # is what its answer and actual were scored against.
@@ -3401,10 +3407,7 @@ class Runner:
         for attempt in attempts:
             repeat_dir = os.path.join(case_dir, "repeats", str(attempt["n"]))
             os.makedirs(repeat_dir, exist_ok=True)
-            atomic_write_json(os.path.join(repeat_dir, "request.json"),
-                              attempt["record"]["request"])
-            atomic_write_json(os.path.join(repeat_dir, "response.json"),
-                              attempt["record"]["response"])
+            write_exchange(repeat_dir, attempt["record"])
             atomic_write_json(os.path.join(repeat_dir, "verdict.json"),
                               {"case_id": case["id"], "repeat": attempt["n"],
                                "verdict": attempt["verdict"],
@@ -3422,11 +3425,7 @@ class Runner:
         for turn in attempt["turns"]:
             turn_dir = os.path.join(turns_dir, str(turn["turn"]))
             os.makedirs(turn_dir, exist_ok=True)
-            record = turn["record"]
-            atomic_write_json(os.path.join(turn_dir, "request.json"),
-                              record["request"])
-            atomic_write_json(os.path.join(turn_dir, "response.json"),
-                              record["response"])
+            write_exchange(turn_dir, turn["record"])
             names = ("expect.json", "answer.txt") \
                 + (TURN_TRACE_FILES if traces else ())
             for name in names:
@@ -5978,8 +5977,8 @@ def probe_history(runner, message):
             if state["jar"] is not None:
                 absorb_cookies(state["jar"], runner.url,
                                result.get("set_cookies"))
-        response = runner.turn_response(case, 1, index, result, error,
-                                        crashed, 1)
+        response = runner.response_record(case, 1, result, error, crashed,
+                                          1, turn=index)
         records.append({"request": request, "response": response,
                         "error": error})
         check["turns_sent"] = index
