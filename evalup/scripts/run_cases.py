@@ -2371,11 +2371,16 @@ class Runner:
                 "came back from the health check; declare "
                 "invocation.health_check as a real app call so the join can "
                 "be verified before spend")
-        if not self.trace_present(location, health["trace_id"]):
+        # An exporter sends after the response (a span ends with it, then a
+        # batch or a collector's flush), so the trace is waited for, up to
+        # max_wait_s -- the same bound a case's trace gets. Checked at once,
+        # a real exporter would fail here every time.
+        if not self.wait_for_trace(location, health["trace_id"]):
             preflight_fail(
-                "health-check trace {} did not arrive in {} -- traces are "
+                "health-check trace {} did not arrive in {} within "
+                "traces.completeness.max_wait_s ({} s) -- traces are "
                 "declared queryable but do not join".format(
-                    health["trace_id"], location))
+                    health["trace_id"], location, self.max_wait_s()))
         self.trace_state["collected"] = True
         self.trace_state["location"] = location
 
@@ -2601,13 +2606,27 @@ class Runner:
         except OSError:
             return False
 
+    def completeness(self):
+        return (self.adapter.get("traces") or {}).get("completeness") or {}
+
+    def max_wait_s(self):
+        return self.completeness().get("max_wait_s") or 30
+
+    def wait_for_trace(self, location, trace_id):
+        """Pre-flight's join: poll until the trace is in the store, or give
+        up at max_wait_s. Presence only; quiescence is a case's concern."""
+        deadline = time.time() + self.max_wait_s()
+        while True:
+            if self.trace_present(location, trace_id):
+                return True
+            if time.time() >= deadline:
+                return False
+            time.sleep(0.1)
+
     def wait_for_quiescence(self, location):
         """Poll the store until it stops growing, or give up at max_wait_s."""
-        completeness = (self.adapter.get("traces") or {}).get("completeness") \
-            or {}
-        quiet_s = (completeness.get("quiescence_ms") or 3000) / 1000.0
-        max_wait = completeness.get("max_wait_s") or 30
-        deadline = time.time() + max_wait
+        quiet_s = (self.completeness().get("quiescence_ms") or 3000) / 1000.0
+        deadline = time.time() + self.max_wait_s()
         last = None
         stable_since = None
         while time.time() < deadline:

@@ -364,8 +364,8 @@ beyond the health check.
    other value but `response | view-only | none` (a typo: `otlp`) exits 3
    naming all four.
    - `source` in the queryable set **and** `correlation` explicit → verify a
-     trace arrives and joins on the health-check call, which must be
-     declared. No join, or no `invocation.health_check` → exit 3.
+     trace arrives (up to `max_wait_s`) and joins on the declared health
+     check. No join, or no `invocation.health_check` → exit 3.
    - `source: response` → tool calls are read off each response (an `sse`
      body's `tool_calls`, or the list at `traces.tool_calls_path`, default
      `tool_calls`) and written as `gen_ai` spans to the case's `trace.json`,
@@ -641,9 +641,8 @@ pass@k / pass^k gap.
 **A case contributes to `repeats.jsonl` only when all k of its repeats scored
 `pass` or `fail`** (`reduce_repeats.py` refuses any other verdict, and a case
 with fewer than `--k` rows). The excluded cases and their verdicts are named
-in `reliability.json` under `excluded_cases`, never dropped quietly. When no
-case qualifies, the runner writes `reliability.json` as `unscored` with that
-reason rather than invoking the reducer.
+in `reliability.json` under `excluded_cases`. When no case qualifies, the
+runner writes `reliability.json` as `unscored` with that reason.
 
 Each repeat's scorer inputs are materialized in a **scratch directory outside
 the run tree**, and only the representative repeat's are copied in: §6's

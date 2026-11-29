@@ -52,6 +52,13 @@ says when a release bumps it.
 
 ### Fixed
 
+- **Pre-flight's trace join waits for the health check's trace.** It
+  checked the store the instant the response came back, but an exporter
+  sends after the response, so every app whose spans go through an SDK
+  exporter or a collector exited 3 ("did not arrive"). It now polls up to
+  `traces.completeness.max_wait_s`. Found on the first live run with a trace
+  store (a TypeScript streaming tool agent, OTel → collector → file).
+  `SCORING_VERSION` unchanged: no verdict moves.
 - `wait-run` on a `--not-before` run could exit 2 ("not a run directory
   run_cases.py has started") over a run that had finished. Past its wait, a
   one-case run starts and exits in about one `ps` call, so the first probe

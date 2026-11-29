@@ -3697,6 +3697,59 @@ class TestTraceIdShape(RunnerCase):
         self.assertIn("a non-empty string", payload["error"])
 
 
+class TestPreflightJoinWaits(RunnerCase):
+    """SS4.4's join on a real exporter: the health check's span reaches the
+    store AFTER the response (#17/#39 live proof, 2026-11-29). Checked at
+    once, every asynchronous exporter failed pre-flight with exit 3."""
+
+    TRACE_ID = "5bf92f3577b34da6a3ce929d0e0e4737"
+    delay_s = 0.6
+
+    def setUp(self):
+        super().setUp()
+        self.spans = self.tmp / "spans.jsonl"
+        self.spans.write_text("", encoding="utf-8")
+        type(self).spans_path = self.spans
+
+    @classmethod
+    def responder(cls, path, body, headers):
+        if cls.delay_s is not None:
+            line = json.dumps(otlp([span(cls.TRACE_ID, "aaaaaaaaaaaaaaa1",
+                                         "invoke_agent", "units")]))
+            target = cls.spans_path
+
+            def export():
+                with open(target, "a", encoding="utf-8") as fh:
+                    fh.write(line + "\n")
+            threading.Timer(cls.delay_s, export).start()
+        return 200, {"message": "ok"}, {
+            "traceparent": f"00-{cls.TRACE_ID}-00f067aa0ba902b7-01"}
+
+    def traced_plan(self, max_wait_s):
+        plan = make_plan(self.state, self.app.base_url)
+        plan["adapter"]["traces"] = {
+            "source": "otlp-file", "convention": "gen_ai",
+            "correlation": "traceparent-echo", "location": str(self.spans),
+            "completeness": {"quiescence_ms": 10, "max_wait_s": max_wait_s}}
+        plan["adapter"]["invocation"]["health_check"] = {
+            "method": "POST", "path": "/api/chat/ask", "expect_status": [200]}
+        return plan
+
+    def test_a_trace_that_lands_after_the_response_joins(self):
+        rc, _, proc = self.invoke(self.traced_plan(5))
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        self.assertTrue(self.read("manifest.yaml")["traces"]["collected"])
+
+    def test_a_trace_that_never_lands_exits_3_after_max_wait(self):
+        type(self).delay_s = None
+        self.addCleanup(setattr, type(self), "delay_s", 0.6)
+        started = time.time()
+        rc, payload, proc = self.invoke(self.traced_plan(1))
+        self.assertEqual(rc, 3, proc.stdout + proc.stderr)
+        self.assertGreaterEqual(time.time() - started, 1)
+        self.assertIn("max_wait_s (1 s)", payload["error"])
+
+
 class TestRollUpRunTriggeredRows(unittest.TestCase):
     """SS10 rules 5-6 over `loops`, the row a collected trace adds to every
     case."""
