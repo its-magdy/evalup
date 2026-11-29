@@ -47,10 +47,8 @@ invocation:
                                 # name auth or identity_map sets.
 
   # --- http mode: how a request is BUILT and a response is READ ---
-  # These are TEMPLATES the runner substitutes into, not examples. The runner
-  # never guesses an app's request shape or hunts a response for "the longest
-  # string that looks like an answer" -- a heuristic that works on four cases
-  # and silently picks the wrong field on the fifth. Declared here, once.
+  # TEMPLATES the runner substitutes into, not examples: it never guesses a
+  # request shape or hunts a response for an answer-looking string.
   endpoint: "POST /api/chat/ask"          # <METHOD> /<path>, appended to base_url
   request_body: '{"sessionId": "<uuid>", "message": "<user turn>"}'
   response_body: '{"message": "<answer>"}'
@@ -96,14 +94,11 @@ invocation:
                                           # the fallback names IT, not the sub-agent.
                                           # Declare this field on any app with a
                                           # dispatching parent agent.
-  route_from_status:                      # optional, trace-less apps only. Makes
-    200: "<answered>"                     # status-derived routing DECLARED and per-app
-    400: "__oos__"                        # instead of a runner-wide heuristic. Without
-    403: "denied"                         # it, a trace-less run scores no routing layer.
-                                          # Values are LITERAL labels the runner observes
-                                          # verbatim: "<answered>" is that string, angle
-                                          # brackets and all (write `answered` to get
-                                          # `answered`); "__oos__" is score_routing.py's
+  route_from_status:                      # optional, trace-less apps only; without
+    200: "<answered>"                     # it a trace-less run scores no routing layer.
+    400: "__oos__"                        # Values are LITERAL labels the runner observes
+    403: "denied"                         # verbatim: "<answered>" is that string, angle
+                                          # brackets and all; "__oos__" is score_routing.py's
                                           # out-of-scope label. Map only statuses that carry
                                           # app behaviour (2xx/4xx), never a 5xx: an
                                           # exhausted 5xx is infra_error before routing is
@@ -200,8 +195,13 @@ traces:
                                # cannot join -> trace-less mode for the whole run
                                # (manifest: traces.collected: false plus
                                # disabled_layers; runner-contract §4 item 4)
-  completeness:
-    quiescence_ms: 3000        # trace considered complete after no new spans for this long
+  completeness:                # a store only; `response` waits for nothing
+    quiescence_ms: 3000        # complete once the store is quiet this long. Spans
+                               # sent at once (simple span processor, a collector's
+                               # short batch timeout): 500-1000. Batched: 3000, or
+                               # above its flush delay (OTel SDKs: 5000). Why: in
+                               # findings.md. Too low adds infra_incomplete, never a
+                               # wrong verdict.
     max_wait_s: 30             # after which the case is INFRA_INCOMPLETE (never FAIL)
   eval_sampling_override: always_on   # eval runs must not be sampled away
 

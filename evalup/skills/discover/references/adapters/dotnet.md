@@ -109,7 +109,17 @@ each behaviour arrived, so an app pinned to an older package reads differently.
     location: ${TRACE_URL_OR_PATH}
     convention: gen_ai            # native: MEAI >= 9.5.0 emits execute_tool spans
     correlation: response-field:trace_id   # the X-Trace-Id echo above
+    completeness: { quiescence_ms: 6000, max_wait_s: 30 }   # default batch; below
   ```
+- **Quiescence:** `AddOtlpExporter` batches by default, flushing every
+  `BatchExportProcessorOptions.ScheduledDelayMilliseconds` (5000), so spans
+  can land up to 5 s after the reply. Read the exporter setup, then write
+  `quiescence_ms` in adapter.yaml and say why in findings.md:
+  `ExportProcessorType = ExportProcessorType.Simple` (spans sent as each one
+  ends) → 500–1000; the default batch → above its delay, e.g. 6000; a
+  shorter delay → that plus ~1000, and never under 3000. A collector between
+  the app and the file adds its own batch timeout. Too low a value only
+  makes cases `infra_incomplete`, never a wrong pass or fail.
 
 ## Optimizable surfaces
 
@@ -259,7 +269,7 @@ traces:
   location: ${TRACE_URL_OR_PATH}
   convention: gen_ai
   correlation: response-field:trace_id   # X-Trace-Id echo middleware
-  completeness: { quiescence_ms: 3000, max_wait_s: 30 }
+  completeness: { quiescence_ms: 6000, max_wait_s: 30 }   # default batch exporter (Quiescence above)
   eval_sampling_override: always_on
 
 tools:
