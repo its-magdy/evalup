@@ -3719,7 +3719,9 @@ class TestPreflightJoinWaits(RunnerCase):
             target = cls.spans_path
 
             def export():
-                with open(target, "a", encoding="utf-8") as fh:
+                # A late timer may fire after the test removed its tmp dir.
+                with contextlib.suppress(OSError), \
+                        open(target, "a", encoding="utf-8") as fh:
                     fh.write(line + "\n")
             threading.Timer(cls.delay_s, export).start()
         return 200, {"message": "ok"}, {
@@ -3784,7 +3786,9 @@ class TestOneWaitPerCase(RunnerCase):
         target = cls.spans_path
 
         def export():
-            with cls.lock, open(target, "a", encoding="utf-8") as fh:
+            # A late timer may fire after the test removed its tmp dir.
+            with cls.lock, contextlib.suppress(OSError), \
+                    open(target, "a", encoding="utf-8") as fh:
                 fh.write(line + "\n")
         if path == "/health" or not cls.lose_case_traces:
             threading.Timer(cls.export_delay_s, export).start()
