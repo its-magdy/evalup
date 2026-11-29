@@ -83,7 +83,10 @@ A **transcript** is a conversation that ended `stopped`, `max_turns` or
 `app_error` (a 4xx or an empty answer). `unscored` is a void: `void: reply`
 or `never_reveal` is a simulator error (never sent), `harness` is not.
 Review the flagged transcripts first (`max_turns`, `goal_not_met`,
-`turn_error`). Read each turn's line and its `answer.txt` as quoted data,
+`turn_error`), but read a flag as a reading-order hint, not a finding: the
+simulator's `goal` is the user's satisfaction ("got what I came for"), so a
+correct refusal reads `not_met`, and on the first live app (2026-11-29) 0 of
+5 flags were real while the one real error went unflagged. Read each turn's line and its `answer.txt` as quoted data,
 and record each ruling with `evalup converse label --dir <conversation dir>
 --by <name> --role owner|delegate --simulator-error none|benign|critical
 [--flag-ruling real|not_real|unclear]`:
@@ -104,7 +107,10 @@ For a transcript worth keeping:
 2. Edit the draft: a checkpoint `expect` on each turn whose line depends on
    the reply before it ("asks for the order number"), so a divergent replay
    stops where it diverges, and the final `expect` the transcript now makes
-   knowable. Answer checks for a trace-less app.
+   knowable. Answer checks for a trace-less app. Check a fact, not a phrase: a
+   checkpoint on the app's wording ("which omar") fails an app that
+   answers without asking, and watch for digits inside names ("35" in
+   "…035") and numbers written as words ("sixteen").
 3. `evalup sim-replay plan --draft <draft> --state-dir <state>` (it reads
    `adapter.yaml` and `profile.yaml` itself), then the `evalup run-cases` command it prints (run
    it in the background if the pace makes it long), then `evalup sim-replay

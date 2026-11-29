@@ -442,7 +442,9 @@ versions. Diffs between incomparable runs are refused.
   `generate --simulate N` (#33 phase 2a) lets a simulated user improvise
   conversations, but scores none of them: a transcript becomes a case only
   as a scripted replay that reproduced at k = 3 and a human accepted
-  (`docs/multi-turn-phase2-proposal.md`); not yet proven on a live app. Not built: simulated cases at run
+  (`docs/multi-turn-phase2-proposal.md`). Proven live once (2026-11-29, 32
+  transcripts, 9 replays reproduced at k = 3), where its flags were not a
+  signal: 0 of 5 real, and the one real error unflagged. Not built: simulated cases at run
   time (2b–2d), pre-written assistant turns, resuming
   an interrupted run, and whole-conversation end-state checks
   (`docs/multi-turn.md` §9). A suite made only of skipped cases closes the

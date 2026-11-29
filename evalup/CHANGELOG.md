@@ -52,8 +52,9 @@ says when a release bumps it.
   that it reproduces; a human reviews and accepts it, and only then does it
   run as an ordinary conversation. The validator refuses an accepted replay
   without a reproduce check bound to it (`replay_unchecked`) and a replay
-  in the holdout or a canary (`replay_sealed`). `simulate` stays a
-  reserved case key. `SCORING_VERSION` unchanged: no verdict moves.
+  in the holdout or a canary (`replay_sealed`). `convert-suite
+  --scenario-file`, `--replay-file` and `--profile-file` convert one such
+  file each. `simulate` stays a reserved case key. `SCORING_VERSION` unchanged: no verdict moves.
 
 - **An earliest safe start (#168).** Pacing is per process, so under
   `invocation.rate_limit` the dry run names `earliest_start.not_before`
