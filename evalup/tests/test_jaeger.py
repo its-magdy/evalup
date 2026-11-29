@@ -9,6 +9,7 @@ test_run_cases.py, whose fixtures this module borrows.
 
 Run: python3 -m unittest discover -s tests -v   (from the plugin root)
 """
+import contextlib
 import json
 import os
 import pathlib
@@ -53,9 +54,9 @@ class StubJaeger:
 
     def respond(self, path, body, headers):
         self.requests += 1
-        if not path.startswith(PREFIX):
+        if PREFIX not in path:      # a location may carry a path prefix
             return 404, {"error": {"httpCode": 404, "message": "no route"}}, {}
-        trace_id = path[len(PREFIX):]
+        trace_id = path.split(PREFIX, 1)[1]
         with self.lock:
             visible_at, spans = self.traces.get(trace_id, (None, None))
         if visible_at is None or time.time() < visible_at:
@@ -305,6 +306,67 @@ class TestJaegerProbe(JaegerCase):
         self.assertIn("HTTP 503", report["traces"]["trace"]["reason"])
 
 
+def not_http_server(test):
+    """A port that answers with bytes that are not HTTP (a gRPC port, say):
+    http.client raises BadStatusLine, which is not an OSError."""
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+    test.addCleanup(listener.close)
+
+    def serve():
+        while True:
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            with conn, contextlib.suppress(OSError):
+                conn.recv(65536)
+                conn.sendall(b"\x00\x00\x00\x04\x08 not http\r\n\r\n")
+    threading.Thread(target=serve, daemon=True).start()
+    return f"http://127.0.0.1:{listener.getsockname()[1]}"
+
+
+class TestJaegerReadErrors(JaegerCase):
+    """A store that is not HTTP, a bad URL, a malformed body, a secret in
+    the location: an exit 3 or a reason, never a traceback (#185 review)."""
+
+    def test_a_port_that_is_not_http_exits_3_at_preflight(self):
+        rc, payload, proc = self.invoke(
+            self.jaeger_plan(location=not_http_server(self)))
+        self.assertEqual(rc, 3, proc.stdout + proc.stderr)
+        self.assertIn("not HTTP", payload["error"])
+        self.assertNotIn("Traceback", proc.stderr)
+
+    def test_the_probe_on_a_port_that_is_not_http_still_reports_the_app(self):
+        adapter = self.jaeger_plan(location=not_http_server(self),
+                                   max_wait_s=1)["adapter"]
+        path = self.tmp / "adapter.json"
+        path.write_text(json.dumps(adapter), encoding="utf-8")
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPTS / "run_cases.py"), "--probe",
+             "--adapter", str(path), "--message", "hello"],
+            env=dict(os.environ, EVAL_USER_ID="probe-user"),
+            capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        report = json.loads(proc.stdout)
+        self.assertEqual(report["response"]["status"], 200)
+        self.assertFalse(report["traces"]["trace"]["found"])
+
+    def test_a_secret_in_the_location_never_reaches_disk_or_stdout(self):
+        secret = "jaeger-token-4c1d"
+        plan = self.jaeger_plan(location=self.jaeger.url + "/${JTOK}")
+        rc, _, proc = self.invoke(plan, env={"JTOK": secret})
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        self.assertEqual(self.read("manifest.yaml")["traces"]["location"],
+                         self.jaeger.url + "/${JTOK}")
+        self.assertNotIn(secret, proc.stdout + proc.stderr)
+        for path in self.out_dir().rglob("*"):
+            if path.is_file():
+                with self.subTest(path=path.name):
+                    self.assertNotIn(secret, path.read_text(errors="replace"))
+
+
 class TestJaegerParse(unittest.TestCase):
     """api_v3's GetTrace body, as the grpc-gateway sends it."""
 
@@ -335,11 +397,17 @@ class TestJaegerParse(unittest.TestCase):
                     self.assertRaises(_jaeger.JaegerError):
                 _jaeger.parse(body)
 
+    def test_malformed_shapes_count_as_no_spans(self):
+        self.assertEqual(_jaeger.span_count(
+            [1, {"scopeSpans": 3}, {"scopeSpans": [{"spans": 4}, 5]}]), 0)
+        self.assertEqual(_jaeger.span_count("x"), 0)
+
     def test_location_checks(self):
         self.assertIsNone(_jaeger.location_error("http://localhost:16686"))
         self.assertIsNone(_jaeger.location_error("https://jaeger.example/q/"))
         for bad in (None, "", "file:///tmp/x", "localhost:16686",
-                    "http://h:1/?a=b"):
+                    "http://h:1/?a=b", "http://localhost:1668x",
+                    "http://[::1:16686"):
             with self.subTest(location=bad):
                 self.assertIsNotNone(_jaeger.location_error(bad))
 

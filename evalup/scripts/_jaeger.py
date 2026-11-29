@@ -15,6 +15,7 @@ the collector fan-out to `otlp-file` (docs/traces-jaeger.md SS1).
 
 Stdlib only, no CLI (a shared module, like _sse.py).
 """
+import http.client
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -35,7 +36,12 @@ def location_error(location):
     """Why `location` cannot be a Jaeger query base URL, or None."""
     if not isinstance(location, str) or not location.strip():
         return "is empty"
-    parts = urllib.parse.urlsplit(location)
+    try:
+        parts = urllib.parse.urlsplit(location)
+        if parts.port == 0:           # .port raises on one that is no port
+            return "has port 0"
+    except ValueError:
+        return "is not a valid URL"
     if parts.scheme not in ("http", "https") or not parts.netloc:
         return "is not an http(s) URL (the query service, e.g. http://localhost:16686)"
     if parts.query or parts.fragment:
@@ -103,7 +109,7 @@ def fetch(location, trace_id, timeout=TIMEOUT_S):
             try:
                 doc = loads_strict(exc.read(MAX_BYTES).decode(
                     "utf-8", errors="replace"))
-            except (BadJSON, OSError):
+            except (BadJSON, OSError, http.client.HTTPException):
                 doc = None
             if isinstance(doc, dict) and not_found(doc.get("error")):
                 return []
@@ -112,18 +118,28 @@ def fetch(location, trace_id, timeout=TIMEOUT_S):
                 "/api/v3 at this location (a Jaeger without api_v3, or not "
                 "the query service)") from None
         raise JaegerError(f"query service answered HTTP {exc.code}") from None
-    except (OSError, ValueError) as exc:
-        raise JaegerError(f"query service unreachable: {exc}") from None
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        # HTTPException: not HTTP at all (a gRPC port), or a reply cut short
+        # (IncompleteRead) -- a failed read, never a crash.
+        raise JaegerError("query service unreachable or not HTTP: "
+                          f"{type(exc).__name__}: {exc}") from None
     if len(raw) > MAX_BYTES:
         raise JaegerError(f"trace body over {MAX_BYTES} bytes")
     return parse(raw.decode("utf-8", errors="replace"))
 
 
 def span_count(resource_spans):
-    return sum(len(scope.get("spans") or [])
-               for resource in resource_spans if isinstance(resource, dict)
-               for scope in resource.get("scopeSpans") or []
-               if isinstance(scope, dict))
+    """Spans in a resourceSpans list; any part that is not the OTLP shape
+    counts as nothing (normalize_trace.py reports what it cannot read)."""
+    total = 0
+    for resource in resource_spans if isinstance(resource_spans, list) else []:
+        scopes = resource.get("scopeSpans") if isinstance(resource, dict) \
+            else None
+        for scope in scopes if isinstance(scopes, list) else []:
+            spans = scope.get("spans") if isinstance(scope, dict) else None
+            if isinstance(spans, list):
+                total += len(spans)
+    return total
 
 
 def traces_data(resource_spans):

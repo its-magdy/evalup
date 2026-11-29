@@ -3892,6 +3892,7 @@ class TestSettleStore(unittest.TestCase):
         self.runner = run_cases.Runner(plan, str(self.tmp / "out"))
         # Pre-flight would load it; this test never runs pre-flight.
         self.runner.adapter = plan["adapter"]
+        self.runner.store_location = str(self.spans)
         self.runner.trace_state.update({
             "collected": True, "source": "otlp-file",
             "location": str(self.spans), "correlation": "traceparent-echo"})

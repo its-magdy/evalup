@@ -27,7 +27,10 @@ says when a release bumps it.
   reads it as it reads a file (`scripts/_jaeger.py`, stdlib). No search,
   no time window. `location` is the query URL; the quiescence wait
   re-reads every awaited trace until each has spans and none changes. A
-  query error is exit 3 at pre-flight and `infra_incomplete` on a case.
+  query error (an unreachable or non-HTTP port, a reply cut short, a
+  malformed body) is exit 3 at pre-flight and `infra_incomplete` on a case,
+  never a traceback. A `${REF}` in `location` is resolved for the reads
+  only; the manifest and messages keep it as declared.
   `tempo` and `clickhouse` stay reserved (exit 3). On a TypeScript streaming
   tool agent exporting OTel through a collector to a file and to Jaeger v2,
   a live k = 3 run with `jaeger` scored the trace layers as `otlp-file`

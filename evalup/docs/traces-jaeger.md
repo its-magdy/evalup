@@ -83,7 +83,8 @@ invocation:
   check's trace is fetched until it appears, up to `max_wait_s`; an
   unreachable query service, no api_v3 or an error answer is exit 3 naming
   it, and a query error while it waits is named in the refusal.
-  `--dry-run` and the probe query nothing.
+  `--dry-run` queries nothing; the probe reads the probed call's trace
+  and shows its span names and attribute keys (`traces.trace`).
 - **Per case.** The quiescence wait re-reads every awaited trace (all k
   repeats of a single-turn case at once, #17) and is quiet once each has
   spans and no count has changed for `quiescence_ms`; a trace with no span
@@ -95,10 +96,11 @@ invocation:
   never arrives, or a final read that fails, is `infra_incomplete` for the
   trace layers (the last query error in its reason). As with `otlp-file`, a
   wait that reaches `max_wait_s` scores whatever spans have arrived.
-- **Live check.** The same 36 repeats normalized from Jaeger and from the
-  collector's file gave identical trajectories (tool calls, arguments,
-  results, usage, durations); Jaeger adds a `@jaeger@warnings` attribute on
-  a zero-length span, which nothing reads.
+- **Live check.** The same trace ids (18 live, 36 fake-model) normalized
+  from Jaeger and from the collector's file gave identical trajectories
+  (tool calls, arguments, results, usage, durations). Jaeger may add a
+  `@jaeger@warnings` attribute (seen on a hand-made zero-length span),
+  which nothing reads.
 
 ## 3. Correlation — the three options, and the one that needs no patch
 
