@@ -2654,23 +2654,37 @@ class Runner:
 
     def settle_store(self, records):
         """#17: one quiescence wait for a single-turn case's k repeats, sent
-        back to back. Returns what wait_for_quiescence said, or None when
-        nothing here would wait (k = 1, no store, a response-borne trace, or
-        no repeat with a trace id), so collect_trace keeps its own path.
-        Each repeat is still collected by its own trace id, never by time.
-        The wait ends only once the store is quiet AND every repeat's trace
+        back to back. Returns {"quiet", "snapshot"} for
+        collect_trace, or None when nothing here would wait (k = 1, no
+        store, a response-borne trace, or no repeat with a trace id), so
+        collect_trace keeps its own path. Each repeat is still collected by
+        its own trace id, never by time.
+
+        The wait ends only once the store is quiet AND every awaited trace
         is in it (else at max_wait_s), so no repeat gets less time to land
         than its own wait gave it; a lost trace holds the case for
-        max_wait_s instead of one quiet window."""
+        max_wait_s instead of one quiet window. A repeat whose call failed
+        is not awaited: its trace layers are infra_error whatever arrives.
+        The store is read ONCE, right then, and every repeat is collected
+        from that snapshot, so a write landing while earlier repeats are
+        scored never reaches a later one."""
         if len(records) < 2 or not self.trace_state["collected"] \
                 or self.trace_state.get("source") == RESPONSE_TRACE_SOURCE:
             return None
-        trace_ids = [record["response"]["trace_id"] for record in records
-                     if record["response"]["trace_id"]]
-        if not trace_ids:
+        ids = [record["response"]["trace_id"] for record in records
+               if record["response"]["trace_id"]]
+        if not ids:
             return None
-        return self.wait_for_quiescence(self.trace_state["location"],
-                                        trace_ids)
+        awaited = [record["response"]["trace_id"] for record in records
+                   if record["response"]["trace_id"] and not record["error"]]
+        location = self.trace_state["location"]
+        quiet = self.wait_for_quiescence(location, awaited)
+        try:
+            with open(location, encoding="utf-8") as fh:
+                snapshot = fh.read()
+        except OSError:
+            snapshot = None
+        return {"quiet": quiet, "snapshot": snapshot}
 
     def collect_trace(self, case_dir, trace_id, body=None, settled=None):
         """Copy the store's bytes for this case and say whether it joined.
@@ -2678,7 +2692,8 @@ class Runner:
         Returns (collected, reason). A trace that never arrives is
         infra_incomplete for the trace-dependent layers only -- never a fail
         (SS7). The case's other layers still score. `settled` is the result
-        of a wait the caller already did (settle_store); None waits here.
+        of the wait the caller already did (settle_store's dict); None
+        waits here.
         """
         if self.trace_state.get("source") == RESPONSE_TRACE_SOURCE:
             return self.trace_from_response(case_dir, trace_id, body)
@@ -2688,16 +2703,18 @@ class Runner:
                            "response; correlation is "
                            "{!r}".format(self.trace_state["correlation"]))
         quiet = self.wait_for_quiescence(location) if settled is None \
-            else settled
-        if not self.trace_present(location, trace_id):
+            else settled["quiet"]
+        spans = settled["snapshot"] if settled is not None else None
+        if spans is None:
+            try:
+                with open(location, encoding="utf-8") as fh:
+                    spans = fh.read()
+            except OSError:
+                spans = ""      # unreadable reads as absent, as before
+        if trace_id not in spans:
             return False, ("trace {} not in {} after {}".format(
                 trace_id, location,
                 "quiescence" if quiet else "max_wait_s"))
-        try:
-            with open(location, encoding="utf-8") as fh:
-                spans = fh.read()
-        except OSError as exc:
-            return False, f"cannot read trace store: {exc}"
         atomic_write(os.path.join(case_dir, "trace.json"), spans)
         return True, None
 

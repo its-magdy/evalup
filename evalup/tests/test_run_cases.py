@@ -3875,6 +3875,76 @@ class TestOneWaitPerCase(RunnerCase):
         self.assertEqual(payload["wait_floor_s"], self.QUIET_MS / 1000.0)
 
 
+class TestSettleStore(unittest.TestCase):
+    """settle_store in process (#17 review): what the shared wait hands
+    each repeat's collect_trace, with the store under the runner's feet."""
+
+    A, B = "a" * 32, "b" * 32
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.spans = self.tmp / "spans.jsonl"
+        plan = make_plan(self.tmp / ".evalup", "http://unused.invalid")
+        plan["adapter"]["traces"] = {
+            "source": "otlp-file", "location": str(self.spans),
+            "completeness": {"quiescence_ms": 50, "max_wait_s": 2}}
+        self.runner = run_cases.Runner(plan, str(self.tmp / "out"))
+        # Pre-flight would load it; this test never runs pre-flight.
+        self.runner.adapter = plan["adapter"]
+        self.runner.trace_state.update({
+            "collected": True, "source": "otlp-file",
+            "location": str(self.spans), "correlation": "traceparent-echo"})
+
+    def write(self, *trace_ids):
+        self.spans.write_text("".join(
+            json.dumps(otlp([span(t, "aaaaaaaaaaaaaaa1", "invoke_agent",
+                                  "units")])) + "\n" for t in trace_ids),
+            encoding="utf-8")
+
+    @staticmethod
+    def record(trace_id, error=None):
+        return {"response": {"trace_id": trace_id}, "error": error}
+
+    def collect(self, trace_id, settled):
+        case_dir = self.tmp / trace_id[:4]
+        case_dir.mkdir(exist_ok=True)
+        joined, reason = self.runner.collect_trace(str(case_dir), trace_id,
+                                                   settled=settled)
+        text = (case_dir / "trace.json").read_text() if joined else None
+        return joined, reason, text
+
+    def test_every_repeat_is_collected_from_one_snapshot(self):
+        """A write landing while repeat 1 is scored (another writer's half
+        line) never reaches repeat 2's trace.json."""
+        self.write(self.A, self.B)
+        settled = self.runner.settle_store([self.record(self.A),
+                                            self.record(self.B)])
+        before = self.spans.read_text()
+        self.assertTrue(settled["quiet"])
+        with open(self.spans, "a", encoding="utf-8") as fh:
+            fh.write('{"resourceSpans": [')
+        for trace_id in (self.A, self.B):
+            with self.subTest(trace_id=trace_id):
+                joined, _, text = self.collect(trace_id, settled)
+                self.assertTrue(joined)
+                self.assertEqual(text, before)
+
+    def test_a_failed_call_is_not_waited_for(self):
+        """Its trace layers are infra_error whatever arrives, so it does not
+        hold the case for max_wait_s."""
+        self.write(self.A)
+        started = time.time()
+        settled = self.runner.settle_store(
+            [self.record(self.A), self.record(self.B, error="HTTP 503")])
+        self.assertLess(time.time() - started, 1.5)
+        self.assertTrue(settled["quiet"])
+
+    def test_k1_is_left_to_collect_trace(self):
+        self.write(self.A)
+        self.assertIsNone(self.runner.settle_store([self.record(self.A)]))
+
+
 class TestRollUpRunTriggeredRows(unittest.TestCase):
     """SS10 rules 5-6 over `loops`, the row a collected trace adds to every
     case."""

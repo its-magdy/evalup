@@ -39,7 +39,9 @@ says when a release bumps it.
   repeat. The one wait ends when the store is quiet with every repeat's
   trace in it, or at `max_wait_s`, so a batch flushed later than
   `quiescence_ms` still lands; a lost trace now holds its case for
-  `max_wait_s`. Conversations are unchanged: a turn's verdict decides whether the
+  `max_wait_s`, and a repeat whose call failed is not waited for. The
+  store is read once at that point and every repeat is collected from that
+  read. Conversations are unchanged: a turn's verdict decides whether the
   next turn is sent. The dry run's `wait_floor_s` counts one window per
   single-turn case. On a TypeScript streaming tool agent exporting OTel
   through a collector, 6 cases at k = 3 took 123.5 s instead of 187.9 s
