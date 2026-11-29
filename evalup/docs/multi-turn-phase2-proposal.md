@@ -227,13 +227,17 @@ vetoes, guards) start in 2b. In 2a the reviewer applies them by reading.
 
 What it needs to build:
 
-- `agents/simulated-user.md`: **a tool-less subagent.** Every existing
-  agent is read-only (`agents/judge.md`, `trace-analyzer.md`: `Read, Grep,
-  Glob`), and that is the #37 mitigation the skills rely on. The simulator
-  reads the most untrusted text evalup handles, so it gets no tools. Each
-  turn it returns one strict JSON line (`{"say": …}` or `{"stop": …}`), and
-  the generate skill, not the agent, runs `evalup converse` and hands the
-  app's reply back. An agent holding `Bash(evalup converse *)` is cheaper
+- `agents/simulated-user.md`: **a read-only subagent** (`tools: Read`).
+  Every existing agent is read-only (`agents/judge.md`, `trace-analyzer.md`:
+  `Read, Grep, Glob`), and that is the #37 mitigation the skills rely on.
+  The simulator reads the most untrusted text evalup handles, so it can run
+  nothing. Each turn the skill hands it the *path* of the app's latest
+  `answer.txt`, never the text, so app output stays out of the main
+  session. The agent returns one strict JSON line (`{"say": …}` or
+  `{"stop": …}`); the skill writes that line to a file and runs
+  `evalup converse … --reply-file <path>`, never with the line as a shell
+  argument (as `judge_run.py record` takes `--reply-file`, `judge-run.md`
+  §5). An agent holding `Bash(evalup converse *)` is cheaper
   (§6), but no agent in the repo scopes Bash that way, and it would be the
   first that reads app output and can run a command. That stays a later
   option, once the scoping is proven.
@@ -287,16 +291,18 @@ decision (§1, reasons 2 and 3).
 ## 6. Cost, pacing, the seal and the optimizer
 
 - **Cost.** The user tests measured 17–35k tokens of overhead per subagent
-  launch. A tool-less simulator launched fresh for each of six simulated
-  turns is therefore about 100–210k tokens per conversation, on top of the
+  launch. A read-only simulator launched fresh for each of six simulated
+  turns (a seventh for its `stop`, plus the growing transcript it re-reads)
+  is therefore at least 100–210k tokens per conversation, and decision 5's
+  30 transcripts roughly 3–6M, on top of the
   app's own calls (`judge-run.md` §11's estimate method, reused). If the
   skill can continue one simulator per conversation (resuming the same
   agent with the app's reply), the overhead is paid about once, roughly
   25–50k. That is unmeasured, and so is whether resuming works headless,
   so 2a measures it. A Bash-holding simulator would land in the same
-  range. A cap, `--max-sims` (default 10), counts every launch, retries
-  included, and the estimate is printed before the first one, as the judge
-  pass does.
+  range. A cap, `--max-sims` (default 10), counts **conversations**, every
+  restart included, and a second cap counts launches. The estimate is
+  printed before the first launch, as the judge pass does.
 - **Pacing.** App calls go through `evalup converse` and so through the
   plan's rate budget (#76) and the conversation restart rule (contract
   §7.1: a retryable outcome restarts the conversation). A restarted
@@ -332,8 +338,8 @@ decision (§1, reasons 2 and 3).
    any number means, so it fits the Scope rule without lifting it. The
    freeze note on #33 is answered by not needing a lift, and #28 is not
    needed until 2d.
-2. **Who plays the user, and with what tools.** *Recommended: a tool-less
-   Claude subagent* (the issue's proposal: no key, one family to account
+2. **Who plays the user, and with what tools.** *Recommended: a read-only
+   (`Read`-only) Claude subagent* (the issue's proposal: no key, one family to account
    for), with the skill running `evalup converse`, so every agent stays
    read-only (#37). It cannot be seeded or given a temperature, so §3
    makes recording, not seeding, the reproducibility story. The cost is
@@ -357,11 +363,16 @@ decision (§1, reasons 2 and 3).
    near 15%; "≤ 15% observed" would allow 4 of 30, and a simulator with a
    true critical rate of 20% would pass that about a quarter of the time.
    (ii) At least 10 flagged failures, of which the owner rules at least
-   two-thirds real. That is the denominator a report reader cares about,
+   two-thirds real, the run continuing past 30 transcripts until 10 are
+   flagged. That is the denominator a report reader cares about,
    since simulator errors concentrate in failed conversations. Stated
-   caveats: one app, one labeller who is not blind. Good enough for a
+   caveats: one app, one labeller who is not blind. The bar is strict: a
+   simulator at τ²-bench's 12% critical rate meets it only about 11% of the
+   time, one at 5% about 55%. If that proves too strict, at most 8 of 100
+   gives a similar bound (14.0%) and a 5% simulator meets it 94% of the
+   time. Good enough for a
    report-only 2b, and not a precedent for 2c.
-6. **Defaults:** `--max-sims` 10 per session; `simulate.max_turns` 6,
+6. **Defaults:** `--max-sims` 10 conversations per session; `simulate.max_turns` 6,
    inside the plan's `execution.max_turns` 12. The validator's existing
    WARN counts **total** turns above 8 (`validate_cases.py`
    `LONG_CONVERSATION_TURNS`), so an opening of 3 plus 6 simulated turns
