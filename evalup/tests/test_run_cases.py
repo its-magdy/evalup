@@ -907,6 +907,19 @@ class TestDryRunLogin(RunnerCase):
         self.assertEqual(rc, 3)
         self.assertEqual(payload["missing_env"], ["APP_URL"])
 
+    def test_with_the_token_and_a_body_ref_unset_the_body_ref_fails(self):
+        plan = self.bearer_plan()
+        plan["adapter"]["invocation"]["request_body"] = (
+            '{"message": "<user turn>", "tenant": "${TENANT}"}')
+        rc, payload, _ = self.invoke(
+            plan, env={"APP_TOKEN": None, "TENANT": None},
+            extra_argv=["--dry-run"])
+        self.assertEqual(rc, 3)
+        self.assertEqual(payload["missing_env"], ["TENANT"])
+        rc, payload, _ = self.invoke(
+            plan, env={"APP_TOKEN": None, "TENANT": None})
+        self.assertEqual(payload["missing_env"], ["APP_TOKEN", "TENANT"])
+
     def test_nothing_unset_says_nothing(self):
         rc, payload, proc = self.invoke(
             make_plan(self.state, self.app.base_url), extra_argv=["--dry-run"])
@@ -978,6 +991,25 @@ class TestEarliestStart(RunnerCase):
         shutil.rmtree(self.state / "reports" / "smoke-a")
         self.prior("smoke-a", ("preflight", old), ("finalize", old))
         self.assertNotIn("earliest_start", self.dry_run())
+
+    def test_the_gap_is_the_larger_of_window_and_interval(self):
+        done = self.now() - datetime.timedelta(seconds=60)
+        self.prior("smoke-a", ("preflight", done), ("finalize", done))
+        for budget, gap in (({"min_interval_s": 120}, 120),
+                            ({"requests": 5, "window_s": 90,
+                              "min_interval_s": 120}, 120)):
+            with self.subTest(budget=budget):
+                start = self.dry_run(budget=budget)["earliest_start"]
+                self.assertEqual(start["gap_s"], gap)
+                self.assertEqual(start["not_before"], self.stamp(
+                    done + datetime.timedelta(seconds=gap + 1)))
+
+    def test_a_day_long_window_prints_a_time_not_before_accepts(self):
+        # A day plus the rounding: the runner takes what it prints.
+        stamp = run_cases.stamp_up(
+            datetime.datetime.now(datetime.timezone.utc)
+            + datetime.timedelta(seconds=86400 + 1.5))
+        self.assertIsNotNone(run_cases.parse_not_before(stamp))
 
     def test_an_unfinished_run_names_no_time(self):
         done = self.now() - datetime.timedelta(seconds=3000)

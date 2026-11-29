@@ -5116,6 +5116,10 @@ def resume_expected(runner, plan_path):
 # --not-before (#111): the longest a runner will wait to start. A rate-limit
 # window is minutes to an hour, a daily quota a day; a later time is a typo.
 NOT_BEFORE_MAX_S = 24 * 3600
+# #168: earliest_start under a day-long window is a day plus its rounding
+# (a second up, and a second for run.log's resolution), so --not-before
+# takes what the runner itself prints.
+NOT_BEFORE_SLACK_S = 5
 
 
 def parse_not_before(text):
@@ -5136,7 +5140,7 @@ def parse_not_before(text):
     if when.tzinfo is None:
         bad_input(f"--not-before {text!r} has no UTC offset: add Z or +HH:MM")
     ahead = (when - datetime.now(timezone.utc)).total_seconds()
-    if ahead > NOT_BEFORE_MAX_S:
+    if ahead > NOT_BEFORE_MAX_S + NOT_BEFORE_SLACK_S:
         bad_input(f"--not-before {text!r} is {ahead / 3600:.2f} h away; the "
                   f"limit is {NOT_BEFORE_MAX_S // 3600} h")
     return when

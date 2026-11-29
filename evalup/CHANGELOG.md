@@ -27,6 +27,8 @@ says when a release bumps it.
   `--out`, from its `run.log`; an unfinished one names no time
   (`unfinished`). The probe's report names the start its own calls leave.
   Nothing is said without a budget or a recorded recent call.
+  `--not-before` takes up to 5 s past its 24 h limit, so the time printed
+  under a day-long window is accepted.
   `SCORING_VERSION` unchanged: no verdict moves.
 
 ### Changed

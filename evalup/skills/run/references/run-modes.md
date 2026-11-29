@@ -203,9 +203,9 @@ Every flag fills the plan; never hand-edit `plan.json` to change one
   and 4 s waits) — under an app-side rate limit, declare `invocation.rate_limit`: the
   runner then paces every call, a retry included, so a run longer than one
   window just spans several (`pace_floor_s` planned, `pace_max_s` with every
-  retry; a 429 often counts too). Paced per process: after a recent run
-  or probe, start with the dry run's `earliest_start.not_before` as
-  `--not-before`. Size `--max-attempts` to the extra time
+  retry; a 429 often counts too). Paced per process: pass as `--not-before`
+  the later of the probe's and the dry run's `earliest_start.not_before`
+  (the dry run does not see a probe). Size `--max-attempts` to the extra time
   `pace_max_s` shows you will accept, not to fit `app_calls_max` in one
   window, which cannot hold once `app_calls_planned` alone exceeds it (36
   planned against 20 per 10 min); the last flag for a self-signed local dev host only —

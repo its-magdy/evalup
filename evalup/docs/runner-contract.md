@@ -36,7 +36,7 @@ run_cases.py --probe --adapter <state>/adapter.yaml --message "<text>"
 | `--out DIR` | the run directory to write. Must equal `<state>/reports/<run_id>` where `run_id` is the plan's. Required except with `--verify`. |
 | `--resume` | continue an interrupted run into an existing `--out` (§8). Without it, a non-empty `--out` is exit 2. |
 | `--verify DIR` | run **only** the completeness check (§9) over an existing run directory and exit. No app calls, no scoring, no writes. |
-| `--dry-run` | plan validation + pre-flight (§4) but its health check (§4.3) + print the resolved case list and cost inputs; write nothing, call the app zero times. The cost inputs: `app_calls_planned` (a call per case or conversation turn, × `k`, no retry), `app_calls_max` (that × `execution.max_attempts`: every attempt retried, a conversation from turn 1) and `wait_floor_s` (seconds waited beyond latency, no retry: `quiescence_ms` per call when traces come from a store, plus the part of `turn_delay_s` it leaves uncovered). Under `invocation.rate_limit` (§7), also `rate_limit` and `pace_floor_s`/`pace_max_s`: the least seconds it lets those two counts span (health check aside; not in `wait_floor_s`). A `pace_floor_s` ≥ 1800 s adds `resume_expected` (#144); a recent run, `earliest_start` (§7); unset login, `unresolved_login` (§3). |
+| `--dry-run` | plan validation + pre-flight (§4) minus the health check (§4.3) + print the resolved case list and cost inputs; write nothing, call the app zero times. The cost inputs: `app_calls_planned` (a call per case or conversation turn, × `k`, no retry), `app_calls_max` (that × `execution.max_attempts`, a conversation retried from turn 1) and `wait_floor_s` (seconds waited beyond latency, no retry: `quiescence_ms` per call when traces come from a store, plus the part of `turn_delay_s` it leaves uncovered). Under `invocation.rate_limit` (§7), also `rate_limit` and `pace_floor_s`/`pace_max_s`: the least seconds it lets those two counts span (health check aside; not in `wait_floor_s`). A `pace_floor_s` ≥ 1800 s adds `resume_expected` (#144); a recent run, `earliest_start` (§7); unset login, `unresolved_login` (§3). |
 | `--not-before TIME` | start no earlier than TIME (ISO 8601 with a UTC offset — `Z`, `+HH:MM` or `+HHMM`, any fraction ignored — at most 24 h ahead; else exit 2). The runner waits after plan validation and the `--out` check, before pre-flight, **writing nothing**: a runner killed while waiting leaves no run. `started_at` is when the wait ended. With `--dry-run`: no wait, and the report adds `not_before` and `start_wait_s`. `wait_run.py` treats an absent `--out` as `not_started` (exit 3) unless `ps` shows no runner naming it. |
 | `--cost-from PATH` | `--dry-run` only (else exit 2): a run's `score_cost.py` output. The report's `estimate` always carries `messages`, `messages_max` and `models` (`manifest_extra.app.model`, or the cost file's); `usd`, `usd_max` and `usd_per_message` only when that run is `priced`: its `cost.all_repeats.usd` over `messages_with_usage` when `priced` (#129), else its `cost.usd` over the messages its priced cases sent (a case whose trajectories `score_cost.py` would price; a conversation counts its `turns_sent`), × this plan's messages (`rate_basis`). Else null; no price is assumed. A rate from another k is caveated in `note`. |
 | `--baseline-verdicts PATH` | a previous run's `verdicts_for_stats.jsonl`. Shells out to `stats.py` after scoring and writes `comparison.json` (§5.6). |
@@ -292,7 +292,7 @@ beyond the health check.
      `TEMP` (and Windows' `SYSTEMROOT`, `COMSPEC`, `PATHEXT`, `USERPROFILE`,
      `APPDATA`, `LOCALAPPDATA`, `SYSTEMDRIVE`, `WINDIR`, `PROGRAMDATA`) when
      set, plus the names in `exec.env`. A listed name unset or empty is exit 3 with
-     the others in `missing_env` (§3). A secret goes by name in `exec.env`
+     the others in `missing_env` (§3; a dry run lists it). A secret goes by name in `exec.env`
      or as a `${REF}` in `request_body` (recorded as `${NAME}`, §3), never
      in argv.
    - The request is `request_body`, rendered as for http, written as one JSON
@@ -868,13 +868,13 @@ event in `run.log`, and the manifest records the block under `invocation`.
 A request's `sent_at` is stamped after the wait. A retry waits its
 `backoff_s`/`Retry-After` and then whatever of the pace is left, so the
 longer of the two. **The budget is per process:** a run started after
-another, a probe, or a `--resume` has no record of their calls and can
-share their last window: start one gap
-(`window_s`, else `min_interval_s`) later: `earliest_start.not_before`
-(#168). The probe counts its last call; the dry run's, the newest
+another, a probe, or a `--resume` can share
+their last window: start one gap
+(max of `window_s`, `min_interval_s`) later, `earliest_start.not_before`
+(#168): the probe's from its own calls, the dry run's from the newest
 `finalize` (+1 s) after the last `preflight` in a `run.log` beside
-`--out`, else `null`, `unfinished`. Absent without a budget or a call
-within a gap. Pacing is transport only: no verdict, retry rule or
+`--out` (else `null`, `unfinished`); pass the later. Absent with no
+recorded call within a gap. Pacing is transport only: no verdict, retry rule or
 `SCORING_VERSION` changes.
 Absent (or `null`), the runner sends each call as soon as the last finished,
 and the manifest and dry run carry no trace of it.
