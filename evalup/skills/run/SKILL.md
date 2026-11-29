@@ -140,7 +140,8 @@ recorded in findings.md, plus the larger of its `wait_floor_s` and
 give messages and minutes, name `estimate.models`, ask for prices. A
 budget is checked against `usd_max` (every call retried): when only `usd`
 fits, say so and ask. A start
-time: `--not-before` (`wait-run` exit 3 `not_started`). Under an app-side
+time: `--not-before` (`wait-run` exit 3 `not_started`; dry run:
+`earliest_start`). Under an app-side
 rate limit, state `app_calls_max`
 and size `--max-attempts` to `pace_max_s`. With `resume_expected`
 (`pace_floor_s` ≥ 1800 s), say a resume will come; quote its `command`. Ask "≈ $X, ~Y min.

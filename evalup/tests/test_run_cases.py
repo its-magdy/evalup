@@ -834,6 +834,218 @@ class TestNotBefore(RunnerCase):
         self.assertTrue(payload["not_before"].endswith("Z"))
 
 
+class TestDryRunLogin(RunnerCase):
+    """#168 item 3: a dry run sends nothing, so an unset login env var is
+    reported, not exit 3 -- and a real run still refuses at pre-flight."""
+
+    def bearer_plan(self):
+        plan = make_plan(self.state, self.app.base_url)
+        plan["adapter"]["invocation"]["auth"] = {"type": "bearer",
+                                                 "token_env": "APP_TOKEN"}
+        return plan
+
+    def test_a_priced_dry_run_needs_no_token_and_says_it_is_unset(self):
+        cost = self.tmp / "cost.json"
+        cost.write_text(json.dumps({
+            "run": {"run_id": "r"},
+            "cost": {"status": "unpriced", "reason": "no price table",
+                     "models": {}}}), encoding="utf-8")
+        plan = self.bearer_plan()
+        rc, payload, proc = self.invoke(
+            plan, env={"APP_TOKEN": None},
+            extra_argv=["--dry-run", "--cost-from", str(cost)])
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        self.assertEqual(payload["unresolved_login"]["env"], ["APP_TOKEN"])
+        self.assertIn("exit 3", payload["unresolved_login"]["note"])
+        self.assertIn("estimate", payload)
+        self.assertEqual(self.app.calls, [])
+        self.assertFalse(self.out_dir().exists())
+        # The real run is refused exactly as before, naming the same var.
+        rc, payload, _ = self.invoke(plan, env={"APP_TOKEN": None})
+        self.assertEqual(rc, 3)
+        self.assertEqual(payload["missing_env"], ["APP_TOKEN"])
+        self.assertEqual(self.app.calls, [])
+
+    def test_a_header_ref_and_a_cookie_are_login_too(self):
+        # make_adapter's auth.headers carry ${EVAL_USER_ID}.
+        rc, payload, proc = self.invoke(
+            make_plan(self.state, self.app.base_url),
+            env={"EVAL_USER_ID": None}, extra_argv=["--dry-run"])
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        self.assertEqual(payload["unresolved_login"]["env"], ["EVAL_USER_ID"])
+        plan = make_plan(self.state, self.app.base_url)
+        plan["adapter"]["invocation"]["auth"] = {"type": "cookie",
+                                                 "cookie_env": "APP_COOKIE"}
+        plan["adapter"]["invocation"]["headers"] = {"X-Tenant": "${TENANT}"}
+        rc, payload, proc = self.invoke(
+            plan, env={"APP_COOKIE": None, "TENANT": None},
+            extra_argv=["--dry-run"])
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        self.assertEqual(payload["unresolved_login"]["env"],
+                         ["APP_COOKIE", "TENANT"])
+        rc, payload, _ = self.invoke(
+            plan, env={"APP_COOKIE": None, "TENANT": None})
+        self.assertEqual(rc, 3)
+        self.assertEqual(payload["missing_env"], ["APP_COOKIE", "TENANT"])
+
+    def test_a_ref_the_body_or_url_needs_still_fails_the_dry_run(self):
+        plan = make_plan(self.state, self.app.base_url)
+        plan["adapter"]["invocation"]["request_body"] = (
+            '{"message": "<user turn>", "tenant": "${TENANT}", '
+            '"user": "${EVAL_USER_ID}"}')
+        # TENANT only in the body; EVAL_USER_ID in the body AND a header.
+        for unset in ("TENANT", "EVAL_USER_ID"):
+            with self.subTest(unset=unset):
+                rc, payload, _ = self.invoke(
+                    plan, env={"TENANT": "t", unset: None},
+                    extra_argv=["--dry-run"])
+                self.assertEqual(rc, 3)
+                self.assertEqual(payload["missing_env"], [unset])
+        plan = make_plan(self.state, "${APP_URL}")
+        rc, payload, _ = self.invoke(plan, env={"APP_URL": None},
+                                     extra_argv=["--dry-run"])
+        self.assertEqual(rc, 3)
+        self.assertEqual(payload["missing_env"], ["APP_URL"])
+
+    def test_with_the_token_and_a_body_ref_unset_the_body_ref_fails(self):
+        plan = self.bearer_plan()
+        plan["adapter"]["invocation"]["request_body"] = (
+            '{"message": "<user turn>", "tenant": "${TENANT}"}')
+        rc, payload, _ = self.invoke(
+            plan, env={"APP_TOKEN": None, "TENANT": None},
+            extra_argv=["--dry-run"])
+        self.assertEqual(rc, 3)
+        self.assertEqual(payload["missing_env"], ["TENANT"])
+        rc, payload, _ = self.invoke(
+            plan, env={"APP_TOKEN": None, "TENANT": None})
+        self.assertEqual(payload["missing_env"], ["APP_TOKEN", "TENANT"])
+
+    def test_nothing_unset_says_nothing(self):
+        rc, payload, proc = self.invoke(
+            make_plan(self.state, self.app.base_url), extra_argv=["--dry-run"])
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        self.assertNotIn("unresolved_login", payload)
+
+
+class TestEarliestStart(RunnerCase):
+    """#168 item 2: pacing is per process, so a dry run names the earliest
+    --not-before that clears the last window of a run evalup recorded
+    beside --out -- and says nothing it cannot know."""
+
+    BUDGET = {"requests": 5, "window_s": 600}
+
+    @staticmethod
+    def stamp(when):
+        return when.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def now(self):
+        return datetime.datetime.now(datetime.timezone.utc).replace(
+            microsecond=0)
+
+    def prior(self, run_id, *events):
+        """A run beside --out whose run.log holds (event, ts) rows."""
+        run_dir = self.state / "reports" / run_id
+        run_dir.mkdir(parents=True)
+        (run_dir / "run.log").write_text("".join(
+            json.dumps({"ts": self.stamp(ts), "event": event}) + "\n"
+            for event, ts in events), encoding="utf-8")
+
+    def dry_run(self, budget=BUDGET, extra=()):
+        plan = make_plan(self.state, self.app.base_url,
+                         run_id="smoke-20261129T000001Z")
+        if budget:
+            plan["adapter"]["invocation"]["rate_limit"] = budget
+        rc, payload, proc = self.invoke(
+            plan, out=self.out_dir("smoke-20261129T000001Z"),
+            extra_argv=["--dry-run", *extra])
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        return payload
+
+    def test_a_run_that_finished_a_minute_ago_names_the_start(self):
+        ago = datetime.timedelta(seconds=60)
+        done = self.now() - ago
+        self.prior("smoke-a", ("preflight", done - ago), ("finalize", done))
+        self.prior("smoke-b", ("preflight", done - 2 * ago),
+                   ("finalize", done - ago))
+        start = self.dry_run()["earliest_start"]
+        # One window after the later finalize, its ts a second late.
+        self.assertEqual(start["not_before"], self.stamp(
+            done + datetime.timedelta(seconds=601)))
+        self.assertEqual((start["after"], start["gap_s"]), ("smoke-a", 600))
+        self.assertIn("--not-before " + start["not_before"], start["note"])
+        # Usable as given: --not-before takes it.
+        run_cases.parse_not_before(start["not_before"])
+
+    def test_nothing_is_said_without_a_budget_or_a_recent_call(self):
+        done = self.now() - datetime.timedelta(seconds=60)
+        self.prior("smoke-a", ("preflight", done), ("finalize", done))
+        self.assertNotIn("earliest_start", self.dry_run(budget=None))
+        # min_interval_s alone is the gap: 30 s, long past.
+        self.assertNotIn("earliest_start",
+                         self.dry_run(budget={"min_interval_s": 30}))
+        # A log naming neither event is not a run evalup recorded.
+        (self.state / "reports" / "other").mkdir()
+        (self.state / "reports" / "other" / "run.log").write_text(
+            "not json\n", encoding="utf-8")
+        old = self.now() - datetime.timedelta(seconds=700)
+        shutil.rmtree(self.state / "reports" / "smoke-a")
+        self.prior("smoke-a", ("preflight", old), ("finalize", old))
+        self.assertNotIn("earliest_start", self.dry_run())
+
+    def test_the_gap_is_the_larger_of_window_and_interval(self):
+        done = self.now() - datetime.timedelta(seconds=60)
+        self.prior("smoke-a", ("preflight", done), ("finalize", done))
+        for budget, gap in (({"min_interval_s": 120}, 120),
+                            ({"requests": 5, "window_s": 90,
+                              "min_interval_s": 120}, 120)):
+            with self.subTest(budget=budget):
+                start = self.dry_run(budget=budget)["earliest_start"]
+                self.assertEqual(start["gap_s"], gap)
+                self.assertEqual(start["not_before"], self.stamp(
+                    done + datetime.timedelta(seconds=gap + 1)))
+
+    def test_a_day_long_window_prints_a_time_not_before_accepts(self):
+        # A day plus the rounding: the runner takes what it prints.
+        stamp = run_cases.stamp_up(
+            datetime.datetime.now(datetime.timezone.utc)
+            + datetime.timedelta(seconds=86400 + 1.5))
+        self.assertIsNotNone(run_cases.parse_not_before(stamp))
+
+    def test_an_unfinished_run_names_no_time(self):
+        done = self.now() - datetime.timedelta(seconds=3000)
+        # Finished once, then resumed and not finished again: killed or
+        # still running, and its last call's end is on no record.
+        self.prior("smoke-a", ("preflight", done), ("finalize", done),
+                   ("preflight", done))
+        start = self.dry_run()["earliest_start"]
+        self.assertIsNone(start["not_before"])
+        self.assertEqual(start["unfinished"], ["smoke-a"])
+        self.assertIn("wait-run", start["note"])
+
+    def test_a_given_not_before_is_checked_against_it(self):
+        done = self.now() - datetime.timedelta(seconds=60)
+        self.prior("smoke-a", ("preflight", done), ("finalize", done))
+        late = self.stamp(done + datetime.timedelta(seconds=700))
+        early = self.stamp(done + datetime.timedelta(seconds=300))
+        self.assertTrue(self.dry_run(extra=["--not-before", late])
+                        ["earliest_start"]["covered_by_not_before"])
+        self.assertFalse(self.dry_run(extra=["--not-before", early])
+                         ["earliest_start"]["covered_by_not_before"])
+
+    def test_a_real_run_then_a_dry_run_for_the_next(self):
+        plan = make_plan(self.state, self.app.base_url)
+        plan["adapter"]["invocation"]["rate_limit"] = self.BUDGET
+        before = self.now()
+        rc, _, proc = self.invoke(plan)
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        start = self.dry_run()["earliest_start"]
+        self.assertEqual(start["after"], RUN_ID)
+        self.assertGreaterEqual(start["not_before"], self.stamp(
+            before + datetime.timedelta(seconds=600)))
+        self.assertLessEqual(start["not_before"], self.stamp(
+            self.now() + datetime.timedelta(seconds=602)))
+
+
 TRAJ = json.dumps({"trajectory": {"llm_calls": []}})
 
 
