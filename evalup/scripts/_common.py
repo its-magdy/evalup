@@ -11,6 +11,7 @@ lenient about wrapping (normalize_trace.py's full output and a bare trajectory
 both work).
 """
 import json
+import os
 import re
 import shlex
 import signal
@@ -697,6 +698,57 @@ def load_object(path):
         die(f"{path}: expected a JSON object, got "
             f"{type(doc).__name__}")
     return doc
+
+
+# -- reading a finished run (run_history.py, score_cost.py) ---------------
+
+# SS9(b): both are REQUIRED_ALWAYS, so a directory with neither is not a run.
+RUN_MANIFEST = "manifest.yaml"
+RUN_RESULTS = "results.json"
+# SS9(c) writes this only after the completeness check passes, and run/SKILL.md
+# SS3 calls anything else "not quotable, not a baseline".
+QUOTABLE_STATUS = "ok"
+
+
+class BadRun(Exception):
+    """One unreadable run artifact names itself rather than sinking the
+    report; SS9's whole point is that a missing artifact is NAMED rather than
+    silently absorbed."""
+
+
+def bad_run(message):
+    raise BadRun(message)
+
+
+def read_run_json(path, on_error=bad_run):
+    """Read one run artifact through load_json's error contract, as an
+    object."""
+    doc = load_json(path, on_error=on_error)
+    if not isinstance(doc, dict):
+        on_error(f"{os.path.basename(path)}: expected a JSON object, got "
+                 f"{type(doc).__name__}")
+    return doc
+
+
+def read_optional_run_json(path):
+    """A conditional artifact (SS6). Absent -- or unreadable -- is None."""
+    if not os.path.isfile(path):
+        return None
+    try:
+        return read_run_json(path)
+    except BadRun:
+        return None
+
+
+def quotable_summary(results, refusal):
+    """results.json's summary, or BadRun: no summary object, or a status
+    other than QUOTABLE_STATUS (`refusal(status)` is the message)."""
+    summary = results.get("summary")
+    if not isinstance(summary, dict):
+        bad_run("results.json has no summary object")
+    if summary.get("status") != QUOTABLE_STATUS:
+        bad_run(refusal(summary.get("status")))
+    return summary
 
 
 def load_trajectory(path):

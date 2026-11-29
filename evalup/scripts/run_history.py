@@ -183,26 +183,26 @@ import os
 
 from _common import (
     HARNESS_VERSION,
+    QUOTABLE_STATUS,
+    RUN_MANIFEST,
+    RUN_RESULTS,
+    BadRun,
     add_version_flag,
+    bad_run,
     die,
     infra_rate,
-    load_json,
+    quotable_summary,
+    read_optional_run_json,
+    read_run_json,
     require_range,
     scoring_key,
     write_output,
 )
 
-# SS9(b): both are REQUIRED_ALWAYS, so a directory with neither is not a run.
-MANIFEST = "manifest.yaml"
-RESULTS = "results.json"
 # Conditional per SS6's `# only when:` markers. Read when present, and a metric
 # is emitted only when EVERY run in the series has it (see series_metrics).
 ROUTING_REPORT = "routing_report.json"
 RELIABILITY = "reliability.json"
-
-# SS9(c) writes this only after the completeness check passes, and run/SKILL.md
-# SS3 calls anything else "not quotable, not a baseline".
-QUOTABLE_STATUS = "ok"
 
 # stats.py's ATTRITION_WARN_FRACTION, restated at series scope rather than
 # redefined: the same 10% of the case set going missing means the same thing.
@@ -215,34 +215,6 @@ MAX_REPORTED_CASES = 40
 # block says it was not tested -- this file substitutes no approximation for an
 # exact test it declined to run.
 MAX_EXACT_RUNS = 100
-
-
-class BadRun(Exception):
-    """One unreadable run must not sink the report; SS9's whole point is that a
-    missing artifact is NAMED rather than silently absorbed."""
-
-
-def _raise(message):
-    raise BadRun(message)
-
-
-def read_run_json(path):
-    """Read one run artifact through _common's error contract, as an object."""
-    doc = load_json(path, on_error=_raise)
-    if not isinstance(doc, dict):
-        _raise(f"{os.path.basename(path)}: expected a JSON object, got "
-               f"{type(doc).__name__}")
-    return doc
-
-
-def read_optional(path):
-    """A conditional artifact (SS6). Absent is a fact, not an error."""
-    if not os.path.isfile(path):
-        return None
-    try:
-        return read_run_json(path)
-    except BadRun:
-        return None
 
 
 # -- run discovery ---------------------------------------------------------
@@ -260,7 +232,7 @@ def discover(paths):
         if not os.path.isdir(path):
             die(f"{path} is not a directory (expected a reports/ directory or "
                 "a run directory)")
-        if os.path.isfile(os.path.join(path, MANIFEST)):
+        if os.path.isfile(os.path.join(path, RUN_MANIFEST)):
             found.append(os.path.abspath(path))
             continue
         roots.append(path)
@@ -273,7 +245,7 @@ def discover(paths):
     if not found:
         die("no run directory found under {} -- a run directory is one "
             "containing {}.".format(
-                ", ".join(roots) or ", ".join(paths), MANIFEST))
+                ", ".join(roots) or ", ".join(paths), RUN_MANIFEST))
     # De-duplicated because `reports/ reports/<id>` names the same run twice.
     return sorted(set(found))
 
@@ -295,23 +267,18 @@ def run_id_time(run_id):
 
 def load_point(run_dir):
     """One run -> one series point, or BadRun with the reason it is excluded."""
-    manifest = read_run_json(os.path.join(run_dir, MANIFEST))
-    results = read_run_json(os.path.join(run_dir, RESULTS))
-    summary = results.get("summary")
-    if not isinstance(summary, dict):
-        _raise("results.json has no summary object")
-    status = summary.get("status")
-    if status != QUOTABLE_STATUS:
-        _raise(
-            "summary.status is {!r}, not {!r}; SS9(c) writes {!r} only after "
-            "the completeness check passes, and run/SKILL.md SS3 calls "
-            "anything else not quotable and not a baseline{}".format(
-                status, QUOTABLE_STATUS, QUOTABLE_STATUS,
-                " (a run directory written before run_cases.py existed has no "
-                "status at all)" if status is None else ""))
+    manifest = read_run_json(os.path.join(run_dir, RUN_MANIFEST))
+    results = read_run_json(os.path.join(run_dir, RUN_RESULTS))
+    summary = quotable_summary(results, lambda status: (
+        "summary.status is {!r}, not {!r}; SS9(c) writes {!r} only after "
+        "the completeness check passes, and run/SKILL.md SS3 calls "
+        "anything else not quotable and not a baseline{}".format(
+            status, QUOTABLE_STATUS, QUOTABLE_STATUS,
+            " (a run directory written before run_cases.py existed has no "
+            "status at all)" if status is None else "")))
     run_id = manifest.get("run_id")
     if not isinstance(run_id, str) or not run_id:
-        _raise("manifest.yaml has no run_id")
+        bad_run("manifest.yaml has no run_id")
     app = manifest.get("app") if isinstance(manifest.get("app"), dict) else {}
     traces = manifest.get("traces") \
         if isinstance(manifest.get("traces"), dict) else {}
@@ -334,8 +301,10 @@ def load_point(run_dir):
         "case_verdicts": {row.get("case_id"): row.get("verdict")
                           for row in (results.get("cases") or [])
                           if isinstance(row, dict) and row.get("case_id")},
-        "routing": read_optional(os.path.join(run_dir, ROUTING_REPORT)),
-        "reliability": read_optional(os.path.join(run_dir, RELIABILITY)),
+        "routing": read_optional_run_json(
+            os.path.join(run_dir, ROUTING_REPORT)),
+        "reliability": read_optional_run_json(
+            os.path.join(run_dir, RELIABILITY)),
     }
 
 
@@ -360,7 +329,7 @@ def series_key(manifest):
     if scoring[0] == "malformed":
         # Never comparable, so it can join no series -- and a crash here used
         # to abort the whole report over one bad manifest.
-        _raise(f"manifest.yaml has a malformed version field: {scoring[1]}")
+        bad_run(f"manifest.yaml has a malformed version field: {scoring[1]}")
     return {
         "mode": manifest.get("mode"),
         "selecting_split": manifest.get("selecting_split"),
