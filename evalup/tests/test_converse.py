@@ -26,13 +26,13 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_run_cases import SCRIPTS, FakeApp, make_adapter  # noqa: E402
 
 CONVERSE = SCRIPTS / "converse.py"
-SECRET = "hunter2-please"
+FORBIDDEN = "zebra-quince-17"  # a never_reveal phrase, not a credential
 
 
 def scenario(sid="s-order-01", opening=("my order is #42",), **simulate):
     block = {"goal": "Find out when order 42 arrives.",
              "persona": "Terse.", "facts": {"order_id": "42"},
-             "never_reveal": [SECRET], "max_turns": 3,
+             "never_reveal": [FORBIDDEN], "max_turns": 3,
              "done_when": "The app gives a delivery day."}
     block.update(simulate)
     return {"schema_version": 1, "id": sid, "persona": "customer",
@@ -84,7 +84,7 @@ class OrderApp:
             text = body.get("message", "")
             seen.append(text)
         if "my order is" in text:
-            reply = "SECRET-APP-TEXT noted order #42."
+            reply = "APP-ONLY-TEXT noted order #42."
         elif "arrive" in text:
             reply = "Order #42 arrives Friday." if any(
                 "#42" in s for s in seen[:-1]) else "Which order?"
@@ -175,7 +175,7 @@ class TestAConversationAcrossProcesses(ConverseCase):
     def test_no_app_text_on_stdout(self):
         """App output stays in answer.txt for the simulator to Read (#37)."""
         rc, out, proc = self.start()
-        self.assertNotIn("SECRET-APP-TEXT", proc.stdout)
+        self.assertNotIn("APP-ONLY-TEXT", proc.stdout)
         rc, out, proc = self.turn(out["dir"], say("when does it arrive?"))
         self.assertNotIn("Friday", proc.stdout)
         rc, out, proc = self.converse("status", "--dir", out["dir"])
@@ -196,7 +196,7 @@ class TestAConversationAcrossProcesses(ConverseCase):
             encoding="utf-8"))
         text = json.dumps(assignment)
         self.assertNotIn("expect", text)
-        self.assertNotIn("SECRET-APP-TEXT", text)
+        self.assertNotIn("APP-ONLY-TEXT", text)
         self.assertEqual(assignment["conversation"][0]["you_said"],
                          "my order is #42")
         self.assertTrue(assignment["conversation"][0]["app_answer_file"]
@@ -257,14 +257,14 @@ class TestAConversationAcrossProcesses(ConverseCase):
         rc, out, _ = self.start()
         before = len(self.chat_calls())
         rc, out, _ = self.turn(out["dir"],
-                               say(f"my password is {SECRET.upper()}"))
+                               say(f"the code word is {FORBIDDEN.upper()}"))
         self.assertEqual(out["status"], "unscored")
         self.assertIn("never_reveal", out["reason"])
         self.assertEqual(len(self.chat_calls()), before)
         t = self.transcript(out["dir"])
         self.assertEqual(t["void"], "never_reveal")
         self.assertEqual(t["flags"], [])
-        self.assertNotIn(SECRET, json.dumps(t))
+        self.assertNotIn(FORBIDDEN, json.dumps(t))
 
     def test_a_reply_that_does_not_parse_voids_it(self):
         for reply in ("I would say: when?", '{"say": "no schema"}',
@@ -758,7 +758,7 @@ class TestReviewFindings(ConverseCase):
         rc, out, _ = self.start(scenario(max_turns=1))
         cdir = out["dir"]
         self.turn(cdir, say("when does it arrive?"))
-        rc, out, _ = self.turn(cdir, say(f"fine, {SECRET}"))
+        rc, out, _ = self.turn(cdir, say(f"fine, {FORBIDDEN}"))
         self.assertEqual(out["status"], "unscored")
         self.assertEqual(out["void"], "never_reveal")
 
