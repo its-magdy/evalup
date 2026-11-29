@@ -358,12 +358,13 @@ beyond the health check.
    check is the entrypoint import, so an unimportable entrypoint is exit 3
    with nothing billed.
 4. **Trace branch**, off `adapter.traces`. The queryable set is
-   **`otlp-file` and `jaeger`**; `tempo` and `clickhouse` exit 3 (`…queries
-   traces.source: otlp-file|jaeger only (got: 'tempo')…`), never "no trace".
-   Any other value but `response | view-only | none` (a typo)
-   exits 3 naming all five. `jaeger` fetches each trace by id (`GET
+   **`otlp-file` and `jaeger`**; `tempo` and `clickhouse` exit 3, never
+   "no trace".
+   Any other value but `response | view-only | none` exits 3 naming all
+   five. `jaeger` fetches each trace by id (`GET
    <location>/api/v3/traces/<id>`) into the case's `trace.json`; it is
-   quiet once every awaited trace's span count is non-zero and unchanged.
+   quiet once each awaited trace's span count is non-zero and unchanged
+   (a lost trace holds its case for `max_wait_s`).
    - `source` in the queryable set **and** `correlation` explicit → verify a
      trace arrives (up to `max_wait_s`) and joins on the declared health
      check. No join, or no `invocation.health_check` → exit 3.

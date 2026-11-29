@@ -165,6 +165,19 @@ class TestJaegerPreflight(JaegerCase):
         self.assertEqual(rc, 3)
         self.assertIn("unreachable", payload["error"])
 
+    def test_a_query_service_without_api_v3_is_named_in_the_refusal(self):
+        """A v1-only host (or the OTLP port) 404s every api_v3 path, which
+        reads as "not there yet": the exit 3 says what else it can be."""
+        def v1_only(path, body, headers):
+            return 404, {"errors": [{"code": 404, "msg": "not found"}]}, {}
+        v1 = FakeApp(v1_only)
+        self.addCleanup(v1.close)
+        rc, payload, _ = self.invoke(
+            self.jaeger_plan(location=v1.base_url, max_wait_s=1))
+        self.assertEqual(rc, 3)
+        self.assertIn("without api_v3", payload["error"])
+        self.assertIn("docs/traces-jaeger.md", payload["error"])
+
     def test_a_dry_run_queries_no_store(self):
         rc, _, proc = self.invoke(self.jaeger_plan(), extra_argv=["--dry-run"])
         self.assertEqual(rc, 0, proc.stdout + proc.stderr)

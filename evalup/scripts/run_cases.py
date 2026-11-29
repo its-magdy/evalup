@@ -2389,11 +2389,19 @@ class Runner:
             except _jaeger.JaegerError as exc:
                 preflight_fail(f"traces.source: jaeger at {location}: {exc}")
         if not self.wait_for_trace(location, health["trace_id"]):
+            # api_v3 answers 404 for a trace not there yet, so a query
+            # service without api_v3 (v1 only) or a location on the wrong
+            # port (the OTLP receiver's) fails the same way: say so.
+            hint = ("; a Jaeger query service without api_v3, or a "
+                    "location that is not the query service (16686, not "
+                    "the OTLP port), looks the same -- docs/traces-jaeger.md "
+                    "SS1 feeds otlp-file instead"
+                    if source == JAEGER_TRACE_SOURCE else "")
             preflight_fail(
                 "health-check trace {} did not arrive in {} within "
                 "traces.completeness.max_wait_s ({} s) -- traces are "
-                "declared queryable but do not join".format(
-                    health["trace_id"], location, self.max_wait_s()))
+                "declared queryable but do not join{}".format(
+                    health["trace_id"], location, self.max_wait_s(), hint))
         self.trace_state["collected"] = True
         self.trace_state["location"] = location
 

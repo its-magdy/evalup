@@ -84,7 +84,9 @@ invocation:
 - **Per case.** The quiescence wait re-reads every awaited trace (all k
   repeats of a single-turn case at once, #17) and is quiet once each has
   spans and no count has changed for `quiescence_ms`; a trace with no span
-  keeps it waiting, up to `max_wait_s`. The case's `trace.json` holds that
+  keeps it waiting, up to `max_wait_s`. So one lost trace holds its whole
+  case (all k repeats) for `max_wait_s`, and a query service that goes down
+  mid-run costs that per case — time, never a verdict. The case's `trace.json` holds that
   trace alone, as one OTLP document. A trace that never arrives, or a query
   that fails, is `infra_incomplete` for the trace layers.
 - **Live check.** The same 36 repeats normalized from Jaeger and from the
