@@ -9,6 +9,7 @@ as ${NAME}. These tests drive it as a subprocess against a stub app, like
 test_run_cases.py, and assert the two promises that matter: the secret never
 reaches stdout or stderr, and nothing is written.
 """
+import datetime
 import json
 import os
 import pathlib
@@ -166,6 +167,46 @@ class TestCookieAuth(ProbeCase):
                          ["APP_BASE_URL", "APP_TEST_COOKIE"])
         self.assertIn("unresolved env var", report["problems"][0])
         self.assertIsNone(report["response"])
+
+
+class TestEarliestStart(ProbeCase):
+    """#168: the probe writes nothing, so its own report names the start
+    its calls leave under a declared rate budget."""
+
+    @staticmethod
+    def stamp(seconds):
+        when = datetime.datetime.now(datetime.timezone.utc) \
+            + datetime.timedelta(seconds=seconds)
+        return when.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def test_a_budget_names_the_start_after_the_call(self):
+        adapter = cookie_adapter(self.app.base_url,
+                                 rate_limit={"min_interval_s": 30})
+        before = self.stamp(30)
+        rc, report, proc = self.probe(self.write_adapter(adapter))
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        start = report["earliest_start"]
+        self.assertEqual(start["gap_s"], 30)
+        self.assertGreaterEqual(start["not_before"], before)
+        self.assertLessEqual(start["not_before"], self.stamp(32))
+        self.assertIn("--not-before " + start["not_before"], start["note"])
+
+    def test_a_refused_call_counts_too_and_no_call_says_nothing(self):
+        adapter = cookie_adapter(self.app.base_url,
+                                 rate_limit={"requests": 2, "window_s": 60})
+        path = self.write_adapter(adapter)
+        rc, report, _ = self.probe(path, env={"APP_TEST_COOKIE": "sid=no"})
+        self.assertEqual(rc, 3)
+        self.assertEqual(report["earliest_start"]["gap_s"], 60)
+        # Pre-flight refused: no call made, nothing to wait out.
+        rc, report, _ = self.probe(path, env={"APP_TEST_COOKIE": None})
+        self.assertEqual(rc, 3)
+        self.assertNotIn("earliest_start", report)
+        # No budget declared: nothing said.
+        rc, report, _ = self.probe(
+            self.write_adapter(cookie_adapter(self.app.base_url)))
+        self.assertEqual(rc, 0)
+        self.assertNotIn("earliest_start", report)
 
 
 class TestScrubEdges(ProbeCase):

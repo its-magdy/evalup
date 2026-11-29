@@ -451,6 +451,16 @@ class TestEnvPassthrough(ExecRunnerCase):
                                env={"SHIM_TOKEN": None})
         self.assertEqual(payload["missing_env"], ["SHIM_TOKEN"])
 
+    def test_a_dry_run_reports_an_unset_listed_name(self):
+        # #168: exec.env is how an exec command gets its credential, and a
+        # dry run starts no command.
+        rc, payload, proc = self.invoke(
+            self.exec_plan(env=["SHIM_TOKEN"]), env={"SHIM_TOKEN": None},
+            extra_argv=["--dry-run"])
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        self.assertEqual(payload["unresolved_login"]["env"], ["SHIM_TOKEN"])
+        self.assertEqual(self.calls(), [])
+
     def test_a_body_secret_goes_by_stdin_and_is_recorded_as_its_name(self):
         plan = self.exec_plan(request_body='{"message": "<user turn>", '
                                            '"key": "${SHIM_PLANTED}"}')

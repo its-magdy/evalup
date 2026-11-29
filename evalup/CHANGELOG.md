@@ -19,6 +19,26 @@ says when a release bumps it.
 
 ## [Unreleased]
 
+### Added
+
+- **An earliest safe start (#168).** Pacing is per process, so under
+  `invocation.rate_limit` the dry run names `earliest_start.not_before`
+  (a `--not-before` value) one gap after the newest finished run beside
+  `--out`, from its `run.log`; an unfinished one names no time
+  (`unfinished`). The probe's report names the start its own calls leave.
+  Nothing is said without a budget or a recorded recent call.
+  `SCORING_VERSION` unchanged: no verdict moves.
+
+### Changed
+
+- **A dry run checks login only as far as reporting it (#168).**
+  `run-cases --dry-run` (with or without `--cost-from`) sends nothing, so
+  an unset name only the login needs (`auth.token_env`/`cookie_env`, a
+  `${ref}` under `invocation.auth` or `invocation.headers`, `exec.env`) is
+  listed in the report's `unresolved_login` instead of exit 3. A name the
+  body or URL needs still fails it; a real run and `--probe` refuse exactly
+  as before.
+
 ### Fixed
 
 - `wait-run` on a `--not-before` run could exit 2 ("not a run directory

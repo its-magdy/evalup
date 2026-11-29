@@ -36,9 +36,9 @@ run_cases.py --probe --adapter <state>/adapter.yaml --message "<text>"
 | `--out DIR` | the run directory to write. Must equal `<state>/reports/<run_id>` where `run_id` is the plan's. Required except with `--verify`. |
 | `--resume` | continue an interrupted run into an existing `--out` (§8). Without it, a non-empty `--out` is exit 2. |
 | `--verify DIR` | run **only** the completeness check (§9) over an existing run directory and exit. No app calls, no scoring, no writes. |
-| `--dry-run` | plan validation + pre-flight (§4) + print the resolved case list and cost inputs; write nothing, call the app zero times. The health check (§4.3) is the one pre-flight step it skips. The cost inputs: `app_calls_planned` (a call per case or conversation turn, × `k`, no retry), `app_calls_max` (that × `execution.max_attempts`: every attempt retried, a conversation from turn 1) and `wait_floor_s` (seconds waited beyond the app's latency with no retry: `quiescence_ms` after each call when traces come from a store — none for `traces.source: response` — plus whatever part of `turn_delay_s` that window has not already covered between turns, since the delay runs from the previous reply). With `invocation.rate_limit` declared (§7), also `rate_limit`, `pace_floor_s` and `pace_max_s`: the least seconds that budget lets `app_calls_planned` and `app_calls_max` calls span, the health check aside. Not added to `wait_floor_s`. Absent with no budget. A `pace_floor_s` ≥ 1800 s adds `resume_expected` (#144). |
+| `--dry-run` | plan validation + pre-flight (§4) but its health check (§4.3) + print the resolved case list and cost inputs; write nothing, call the app zero times. The cost inputs: `app_calls_planned` (a call per case or conversation turn, × `k`, no retry), `app_calls_max` (that × `execution.max_attempts`: every attempt retried, a conversation from turn 1) and `wait_floor_s` (seconds waited beyond latency, no retry: `quiescence_ms` per call when traces come from a store, plus the part of `turn_delay_s` it leaves uncovered). Under `invocation.rate_limit` (§7), also `rate_limit` and `pace_floor_s`/`pace_max_s`: the least seconds it lets those two counts span (health check aside; not in `wait_floor_s`). A `pace_floor_s` ≥ 1800 s adds `resume_expected` (#144); a recent run, `earliest_start` (§7); unset login, `unresolved_login` (§3). |
 | `--not-before TIME` | start no earlier than TIME (ISO 8601 with a UTC offset — `Z`, `+HH:MM` or `+HHMM`, any fraction ignored — at most 24 h ahead; else exit 2). The runner waits after plan validation and the `--out` check, before pre-flight, **writing nothing**: a runner killed while waiting leaves no run. `started_at` is when the wait ended. With `--dry-run`: no wait, and the report adds `not_before` and `start_wait_s`. `wait_run.py` treats an absent `--out` as `not_started` (exit 3) unless `ps` shows no runner naming it. |
-| `--cost-from PATH` | `--dry-run` only (else exit 2): a run's `score_cost.py` output. The report's `estimate` always carries `messages`, `messages_max` and `models` (`manifest_extra.app.model`, or the cost file's); `usd`, `usd_max` and `usd_per_message` only when that run is `priced`: its `cost.all_repeats.usd` over `messages_with_usage` when `priced` (#129), else its `cost.usd` over the messages its priced cases sent (a case whose trajectories `score_cost.py` would price; a conversation counts its `turns_sent`), × this plan's messages (`rate_basis`). Otherwise null. No price is assumed. A rate from another k is caveated in `note`. |
+| `--cost-from PATH` | `--dry-run` only (else exit 2): a run's `score_cost.py` output. The report's `estimate` always carries `messages`, `messages_max` and `models` (`manifest_extra.app.model`, or the cost file's); `usd`, `usd_max` and `usd_per_message` only when that run is `priced`: its `cost.all_repeats.usd` over `messages_with_usage` when `priced` (#129), else its `cost.usd` over the messages its priced cases sent (a case whose trajectories `score_cost.py` would price; a conversation counts its `turns_sent`), × this plan's messages (`rate_basis`). Else null; no price is assumed. A rate from another k is caveated in `note`. |
 | `--baseline-verdicts PATH` | a previous run's `verdicts_for_stats.jsonl`. Shells out to `stats.py` after scoring and writes `comparison.json` (§5.6). |
 | `--probe` | send **one** request through the adapter and print what came back; no plan, no scoring, no writes (§1.1). Runs alone, with `--adapter` and `--message`, plus optional `--insecure-tls` and `--timeout`, which are probe-only flags. |
 | `--version` | `evalup harness <HARNESS_VERSION> (scoring <SCORING_VERSION>)`, via `_common.add_version_flag`, same string as every scorer. |
@@ -82,16 +82,15 @@ never in a shell command.
   `answer`, `trace_id` (a declared correlation's; null under `traces.source:
   response`, whose ids are minted), `tool_calls` (null unless `traces.source:
   response`), and `body_preview` (the first 4,000 characters of the body as
-  JSON, `body_truncated` if cut), and `usage` for `score_cost.py --probe`
-  (#167).
+  JSON, `body_truncated` if cut), `usage` for `score_cost.py --probe`
+  (#167), and under a budget, once sent, `earliest_start` (§7).
 - **Secrets.** Stricter than §3's record. Every resolved env value of four
   characters or more, and every auth value whatever its length, is put back
   as `${NAME}` *everywhere* in the output, the app's answer and body
   included. The body is scrubbed as a structure before it is dumped and cut,
   so JSON escaping and the 4,000-character cut cannot leave part of a value.
-  A value bound for a header or the URL that holds a CR or LF is exit 3
-  naming the variable, before any send, and so is any control character
-  (tab, NUL…). The scrub also matches each value's JSON-escaped and `repr`
+  A value bound for a header or the URL holding a control character (CR,
+  LF, tab, NUL…) is exit 3 naming the variable, before any send. The scrub also matches each value's JSON-escaped and `repr`
   forms; an auth value is any `${NAME}` under `invocation.auth` plus
   `token_env`/`cookie_env`. Function mode's own prints go to stderr, so
   stdout stays one report, and no outcome prints a traceback.
@@ -104,9 +103,7 @@ never in a shell command.
   guard's, with a non-empty answer at the `<answer>` field and nothing else
   wrong. `problems` is then empty, `ok` false, and `warnings` names the
   status (and a refusal's unread tool-call list, which is not a problem
-  here). The request reached the app and the response template read its
-  reply, but the 2xx path is unverified: probe again with an in-scope
-  question. A 429 or 5xx is a transport error, so exit 3. 2 for bad input.
+  here). The 2xx path is unverified: probe it in scope. A 429 or 5xx is a transport error, so exit 3. 2 for bad input.
   It scores nothing. Every report carries `warnings`, empty unless exit 8.
 
 ---
@@ -209,8 +206,10 @@ resolves them itself from `os.environ` at pre-flight, and a resolved value is
 never written into the plan.
 
 - Resolution is literal `${NAME}` substitution inside string values, anywhere in
-  `adapter`. Unset or empty → exit 3, listing **every** missing name at once
-  (not the first).
+  `adapter`. Unset or empty → exit 3, listing **every** missing name at once.
+  `--dry-run` lists a name only login
+  needs (`token_env`/`cookie_env`, a ref under `invocation.auth`/`headers`,
+  `exec.env`) in `unresolved_login` instead (#168); `--probe` does not.
 - A resolved value never reaches disk. `request.json` records header **names**
   and writes `"<redacted>"` for the value of any header whose value came from an
   env ref, or whose name appears in the adapter's auth block. Non-secret headers
@@ -868,10 +867,14 @@ transport error). A wait is logged as a `pace`
 event in `run.log`, and the manifest records the block under `invocation`.
 A request's `sent_at` is stamped after the wait. A retry waits its
 `backoff_s`/`Retry-After` and then whatever of the pace is left, so the
-longer of the two. **The budget is per process:** a run started right
-after another one, or a `--resume` of a killed run, starts with no record
-of the last run's calls and can share its last window; wait a window
-between them. Pacing is transport only: no verdict, retry rule or
+longer of the two. **The budget is per process:** a run started after
+another, a probe, or a `--resume` has no record of their calls and can
+share their last window: start one gap
+(`window_s`, else `min_interval_s`) later: `earliest_start.not_before`
+(#168). The probe counts its last call; the dry run's, the newest
+`finalize` (+1 s) after the last `preflight` in a `run.log` beside
+`--out`, else `null`, `unfinished`. Absent without a budget or a call
+within a gap. Pacing is transport only: no verdict, retry rule or
 `SCORING_VERSION` changes.
 Absent (or `null`), the runner sends each call as soon as the last finished,
 and the manifest and dry run carry no trace of it.
@@ -1003,8 +1006,8 @@ The plan's `gate` field is recorded in the manifest and otherwise unused here.
    `verdicts.jsonl` and `verdicts_for_stats.jsonl` from it (§9) before invoking
    anything.
 4. If an adopted case is a **canary that scored `fail`**, stop here: exit 4,
-   `summary.status: "aborted_canary"`, no case invoked (pre-flight has run, so
-   the health check was made — and a down app is exit 3 first). The verdict
+   `summary.status: "aborted_canary"`, no case invoked (the health check was
+   made; a down app is exit 3 first). The verdict
    is on disk and would be adopted again; fix the drift and start a new run
    id.
 5. Continue with the first not-done case in plan order.
