@@ -61,7 +61,8 @@ says when a release bumps it.
   one. This was the flaky `TestNotBefore` runner test.
 - **An adapter with a misspelt `traces.source` now exits 3 (#181).** The
   runner refused only `jaeger`/`tempo`/`clickhouse`; any other unknown value
-  (`otlp`, `viewonly`) was run as `otlp-file`. Now the run and the probe
+  (`otlp`, `viewonly`) was run as `otlp-file`, or trace-less when no
+  correlation or convention applied. Now the run and the probe
   refuse it at pre-flight, naming `otlp-file | response | view-only | none`.
   An adapter that ran with such a typo before must fix it. Intake only: the
   scoring version is unchanged.
