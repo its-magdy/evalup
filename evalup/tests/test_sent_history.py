@@ -863,3 +863,31 @@ class TestRender(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRepeatedIds(unittest.TestCase):
+    """#173: _history.repeated_ids reads ids where the templates put
+    <message id>, whatever the key path, and changes nothing."""
+
+    def config(self, history):
+        config, problems = _history.check_config(history, history, None,
+                                                 True)
+        self.assertEqual(problems, [])
+        return config
+
+    def test_a_nested_id_path_and_its_positions(self):
+        config = self.config({
+            "user": '{"meta": {"key": "<message id>"}, "text": "<text>"}',
+            "assistant": '{"meta": {"key": "<message id>"}, '
+                         '"text": "<text>"}'})
+        entries = [{"meta": {"key": "u"}}, {"meta": {"key": "a"}},
+                   {"meta": {"key": "a"}}, {"meta": {"key": "u"}},
+                   {"meta": {}}]
+        self.assertEqual(_history.repeated_ids(config, entries),
+                         [{"id": "u", "entries": [0, 3]},
+                          {"id": "a", "entries": [1, 2]}])
+
+    def test_a_template_with_no_message_id_has_none(self):
+        config = self.config({"preset": "openai"})
+        self.assertEqual(_history.repeated_ids(
+            config, [{"role": "user", "content": "x"}] * 2), [])

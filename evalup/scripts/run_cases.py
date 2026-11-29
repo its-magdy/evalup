@@ -5801,6 +5801,21 @@ def probe_history(runner, message):
                               "latency_s": response["latency_s"],
                               "answer": response["answer"],
                               "request_body": request["body"]}
+            check["turn2"].update(probe_turn2_tool_calls(runner, response))
+            repeated = _history.repeated_ids(runner.history, _history
+                                             .history_value(runner.history,
+                                                            state["history"],
+                                                            entry))
+            if repeated:
+                check["repeated_ids"] = repeated
+                check["note"] = (
+                    "the history sent on turn 2 holds a duplicate id (at "
+                    "repeated_ids' 0-based entries): the app's reply reused "
+                    "one, e.g. a TOOL_CALL_RESULT messageId equal to its "
+                    "parent message's. It is sent as built, since what is "
+                    "carried is what was scored; a server that drops "
+                    "duplicate ids would lose an entry "
+                    "(docs/client-history.md SS11)")
             if error is not None:
                 check["reason"] = (f"turn 2, carrying turn 1's reply, got no "
                                    f"usable response: {error}")
@@ -5834,6 +5849,24 @@ def probe_history(runner, message):
     return {"request": first["request"], "response": first["response"],
             "error": first["error"],
             "bodies": [r["response"]["body"] for r in records]}, check
+
+
+def probe_turn2_tool_calls(runner, response):
+    """#173: the tool calls turn 2 made, by name, so "did turn 2 call the
+    tool again?" is read off the report. Read as response.tool_calls is
+    (traces.source: response); else None with the reason."""
+    if runner.trace_state["source"] != RESPONSE_TRACE_SOURCE:
+        return {"tool_call_names": None,
+                "tool_calls_note": "tool calls are read from a response "
+                                   "only with traces.source: response"}
+    if response["error"] is not None:
+        return {"tool_call_names": None,
+                "tool_calls_note": "turn 2 got no usable response"}
+    calls, why = response_tool_calls(response["body"],
+                                     runner.trace_state["tool_calls_path"])
+    if calls is None:
+        return {"tool_call_names": None, "tool_calls_note": why}
+    return {"tool_call_names": [call.get("name") for call in calls]}
 
 
 def probe_usage(adapter, bodies):

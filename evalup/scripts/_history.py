@@ -399,3 +399,39 @@ def _ag_ui_entries(config, body, answer, carried):
                                   group["calls"]))
         entries += _results(config, group["calls"], result_ids)
     return entries, None
+
+
+def _id_paths(node, path=()):
+    """The key paths in a parsed message template whose value is the whole
+    string `<message id>`."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield from _id_paths(value, path + (key,))
+    elif node == "<message id>":
+        yield path
+
+
+def _at(entry, path):
+    for key in path:
+        if not isinstance(entry, dict) or key not in entry:
+            return None
+        entry = entry[key]
+    return entry
+
+
+def repeated_ids(config, entries):
+    """#173: ids that two or more entries of a history share, read at the
+    paths where the templates put `<message id>`: [{id, entries: [i, ...]}]
+    with 0-based positions, in first-seen order. Nothing is changed: an app
+    may set a tool result's messageId to its parent message's id, and the
+    history is sent as built (SS11)."""
+    paths = sorted({p for key in ("user", "assistant", "tool_result")
+                    for p in _id_paths(config.get(key))})
+    seen = {}
+    for index, entry in enumerate(entries):
+        ids = {_at(entry, p) for p in paths}
+        for value in ids:
+            if isinstance(value, str) and value:
+                seen.setdefault(value, []).append(index)
+    return [{"id": value, "entries": where} for value, where in seen.items()
+            if len(where) > 1]
