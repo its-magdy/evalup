@@ -59,11 +59,15 @@ says when a release bumps it.
   wrote matched a phrase of the app's own reply at that turn of the
   transcript (`app_wording`: "which <name>" fails an app that answers
   without asking), digits inside a longer token (`digits_in_token`:
-  "35" inside "…035"), or nothing (`not_in_reply`), and when the turn
-  ended on an approval interrupt with no text (`approval_interrupt`: a
-  replay through it is unscored) (#188, #186). It finds the
-  transcript by its sha256 under `simulations/runs` (or `--dir`) and
-  says `wording_check: done`, `partial` or `skipped`, with the reason.
+  "35" inside "…035"), or nothing at a checkpoint (`not_in_reply`),
+  and when the turn ended on an approval interrupt with no text
+  (`approval_interrupt`: a replay through it is unscored) (#188, #186).
+  A final entry the reply misses is listed apart
+  (`final_on_recorded_reply`), since a failure replay misses there by
+  design. It finds the transcript by its sha256 under `simulations/runs`
+  (or `--dir`), says `wording_check: done`, `partial` or `skipped` with
+  the reason, and writes it all to `wording.json` beside the plan, in no
+  hash; `check` carries it into `check.json` for the human who accepts.
   `convert-suite <state>` converts a state that has a `simulations/`
   folder and no case file, with no cases (it still refuses one with
   neither), and `plan` reads that document, so a reproduce run on a
@@ -85,6 +89,13 @@ says when a release bumps it.
   `SCORING_VERSION` unchanged: no verdict moves.
 
 ### Changed
+
+- **`convert-suite` withholds the YAML parser's text for a case file**
+  (and `datasets/dataset.yaml`): the error names the file, the line and
+  the column, and whether it is a duplicate key, as `--templates` does. A
+  case can be sealed, and the parser's message quotes its line; a file
+  that does not parse cannot be told apart by its split. The adapter's
+  and the profile's errors keep the full text.
 
 - **One trace wait per case at k > 1 (#17).** A single-turn case sends
   its k repeats back to back, waits for the trace store once, then scores

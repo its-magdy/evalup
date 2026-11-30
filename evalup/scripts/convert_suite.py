@@ -226,15 +226,28 @@ def strict_loader(yaml):
     return Loader
 
 
-def load_yaml(yaml, loader, path):
+def load_yaml(yaml, loader, path, withhold=False):
+    """`withhold`: a case file (or the dataset manifest) can be sealed,
+    and the parser's message quotes its text -- a line, a character, a
+    key. Its split is a field inside the file, so a file that does not
+    parse cannot be told apart: every case file's error names the file
+    and the place only, as --templates does."""
     try:
         return yaml.load(load_text(path), Loader=loader)  # noqa: S506 - a SafeLoader subclass
     except yaml.YAMLError as exc:
-        die(f"bad input: {path}: {' '.join(str(exc).split())}")
+        if not withhold:
+            die(f"bad input: {path}: {' '.join(str(exc).split())}")
+        mark = getattr(exc, "problem_mark", None)
+        where = f" at line {mark.line + 1}, column {mark.column + 1}" \
+            if mark is not None else ""
+        what = "a duplicate key" if str(getattr(exc, "problem", "")) \
+            .startswith("duplicate key") else "not valid YAML"
+        die(f"bad input: {path}: {what}{where} (the parser's message is "
+            "withheld: it quotes the file, and a case can be sealed)")
 
 
-def load_mapping(yaml, loader, path):
-    doc = load_yaml(yaml, loader, path)
+def load_mapping(yaml, loader, path, withhold=False):
+    doc = load_yaml(yaml, loader, path, withhold)
     if not isinstance(doc, dict):
         die(f"bad input: {path}: expected a YAML mapping, got "
             f"{type(doc).__name__}")
@@ -453,11 +466,12 @@ def main():
         # adapter, matrix and profile are what `sim_replay.py plan` needs,
         # with the draft as its only case. An empty suite still runs
         # nothing: make_plan.py refuses "no case selected".
-        print(f"note: {at('datasets')}: no case files; converting a state "
-              "with only simulations/ (cases: [])", file=sys.stderr)
+        print(f"note: {at('datasets')}: no case files (generate writes "
+              "them); converting a state with only simulations/ (cases: [])",
+              file=sys.stderr)
     cases, sources = [], {}
     for path in files:
-        case = load_mapping(yaml, loader, path)
+        case = load_mapping(yaml, loader, path, withhold=True)
         case_id = case.get("id")
         if isinstance(case_id, str) and case_id in sources:
             die(f"bad input: case id {case_id!r} is in both {sources[case_id]} "
@@ -472,7 +486,7 @@ def main():
                               str(c.get("id"))))
 
     manifest_path = at("datasets", NOT_A_CASE)
-    manifest = load_mapping(yaml, loader, manifest_path) \
+    manifest = load_mapping(yaml, loader, manifest_path, withhold=True) \
         if os.path.isfile(manifest_path) else None
 
     doc = {"adapter": adapter, "capability_matrix": matrix,

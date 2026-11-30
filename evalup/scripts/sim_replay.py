@@ -43,13 +43,19 @@ k = 3, and which a human accepted. This script does the mechanical parts.
       with only spaces between them (`app_wording`: the app's own
       wording, which fails an app that says it otherwise or answers
       without asking), digits inside a longer token (`digits_in_token`:
-      "35" in "...035"), or nothing (`not_in_reply`). Not seen, among
-      others (wording_warnings says which): a number written as a word
-      ("sixteen"), a one-word pin, every_turn, must_not_contain;
+      "35" in "...035"), or nothing at a checkpoint (`not_in_reply`).
+      Not seen, among others (wording_warnings says which): a number
+      written as a word ("sixteen"), a one-word pin, every_turn,
+      must_not_contain;
       simulate.md SS3 says what to check instead. `wording_check` says
       "done", "partial" (a turn's reply missing or changed since it was
       recorded, or its line edited) or why it was skipped, and `next`
-      leads with it when it is not "done".
+      leads with it when it is not "done". A final-expect entry the
+      recorded reply does not hold is listed apart
+      (`final_on_recorded_reply`), not warned: a failure replay misses
+      there by design. All of it is written to wording.json beside the
+      plan, in no hash, and `check` carries it into check.json and its
+      output for the human who accepts.
 
   check  --draft D --run <run dir>
       REPRODUCES iff, on every one of the k >= 3 repeats, every turn was
@@ -284,7 +290,8 @@ def state_document(state_dir):
         except (ValueError, KeyError, TypeError):
             message = (proc.stdout or proc.stderr).strip()
         die(f"bad input: --state-dir {state_dir}: convert_suite.py: "
-            f"{message} (or pass --converted)")
+            f"{message} (a run's conversion stops on it too: fix the "
+            "file)")
     try:
         return loads_strict(proc.stdout)
     except BadJSON as exc:
@@ -401,7 +408,8 @@ def recorded_answer(cdir, transcript, n, line):
 
 
 def wording_warnings(case, cdir, transcript):
-    """(warnings, turns not read). A warning, never a refusal: a
+    """(warnings, turns not read, final misses). A warning, never a
+    refusal: a
     must_contain entry that, on the reply the app gave at that turn of the
     transcript, matched
 
@@ -413,11 +421,20 @@ def wording_warnings(case, cdir, transcript):
         ("35" inside "...035" or "user_35"), so a name or a longer number
         satisfies it ("35kg" too: the unit may be the fact);
       - approval_interrupt: the turn ended on an approval interrupt with
-        no text (#186), so a replay through it is unscored;
-      - not_in_reply: it did not match the reply at all. On a checkpoint
-        the replay stops there, so it will not reproduce; on the final
-        expect it reproduces as a failure, which is right only when that
-        failure is the claim.
+        no text (#186), so a replay through it is unscored -- for a
+        checkpoint and for the final expect alike, never not_in_reply
+        and never a final miss: the case is unscored, not failed;
+      - not_in_reply: a checkpoint entry that did not match the reply at
+        all: the replay stops there, so it will not reproduce.
+
+    A final-expect entry that does not match the recorded reply is no
+    warning: a replay of a failure misses there by design (the review
+    writes what a right answer holds). It is listed apart, entry by entry,
+    as `final_on_recorded_reply.missed`, never as a predicted verdict:
+    must_not_contain and the other layers are not read.
+
+    A greedy pattern (`/.*42.*/`) matches the whole line, so it warns
+    app_wording on the line's first two words.
 
     A heuristic on the recorded reply alone. It does not see a number
     written as a word ("sixteen"), a one-word pin ("which"), digits after
@@ -427,7 +444,7 @@ def wording_warnings(case, cdir, transcript):
     multi-word name, a fixed term) is warned on too: the reviewer keeps it
     and says why in the draft's `notes:`, which the reproduce check does
     not hash."""
-    out, unread = [], []
+    out, unread, missed = [], [], []
     for n, which, expect, line in checked_turns(case):
         answer = (expect or {}).get("answer") if isinstance(expect, dict) \
             else None
@@ -459,18 +476,16 @@ def wording_warnings(case, cdir, transcript):
                 continue
             found = spans(entry, text)
             where = f"turn {n} ({which})"
+            if not found and which == "final":
+                missed.append({"turn": n, "entry": raw, "answer_path": path})
+                continue
             if not found:
                 out.append({
                     "turn": n, "check": which, "entry": raw,
                     "code": "not_in_reply", "answer_path": path,
                     "message": f"{where}: {raw!r} does not match the app's "
-                               "recorded reply" + (
-                                   ": the replay stops at this checkpoint "
-                                   "and will not reproduce"
-                                   if which == "checkpoint" else
-                                   ": the replay reproduces as a failure, "
-                                   "right only when that failure is the "
-                                   "claim")})
+                               "recorded reply: the replay stops at this "
+                               "checkpoint and will not reproduce"})
                 continue
             phrase = next((m.group(0) for a, b in found
                            for m in [PHRASE_RE.search(text[a:b])] if m),
@@ -511,7 +526,7 @@ def wording_warnings(case, cdir, transcript):
                                    f"bound them, e.g. /\\b{digits}\\b/") +
                                "; plan again, and read whether the new "
                                "check still matches the reply"})
-    return out, unread
+    return out, unread, missed
 
 
 def checks_dir(state_dir, case_id):
@@ -568,10 +583,22 @@ def cmd_plan(a):
     run_dir = os.path.join(where, run_id)
     cdir, transcript, skipped = recorded_transcript(
         a.state_dir, case["provenance"], a.dir)
-    warnings, unread = wording_warnings(case, cdir, transcript) if cdir \
-        else ([], [])
+    warnings, unread, missed = wording_warnings(case, cdir, transcript) \
+        if cdir else ([], [], [])
     if unread:
         skipped = "partial: not read: " + "; ".join(unread)
+    wording = {"case_sha256": sha, "wording_check": skipped or "done",
+               "warnings": warnings,
+               "final_on_recorded_reply": {
+                   "missed": missed,
+                   "note": "final-expect entries the app's recorded reply "
+                           "does not hold: expected when the replay is of "
+                           "a failure; not a predicted verdict"}}
+    # Beside the plan for `check` to carry to the human who accepts; in no
+    # hash (the plan's, the draft's or the check block's).
+    wording_path = os.path.join(where, "wording.json")
+    with open(wording_path, "w", encoding="utf-8") as fh:
+        json.dump(wording, fh, indent=2, ensure_ascii=False)
     check_note = "" if not skipped else (
         f"the wording check was {skipped.split(':')[0]} (`wording_check`): ")
     step = (f"evalup run-cases --plan {plan_path} --out {run_dir}, then "
@@ -579,7 +606,8 @@ def cmd_plan(a):
     print(json.dumps({
         "plan": plan_path, "case_id": case["id"], "case_sha256": sha,
         "k": a.k, "run_dir": run_dir,
-        "wording_check": skipped or "done", "warnings": warnings,
+        "wording_check": wording["wording_check"], "warnings": warnings,
+        "final_on_recorded_reply": wording["final_on_recorded_reply"],
         "next": check_note + ((
             f"read the {len(warnings)} warning(s) first: an edit means "
             "plan again; or keep the checks (say why in the draft's notes:) "
@@ -690,6 +718,14 @@ def cmd_check(a):
             "was made from another plan")
     reproduced, reasons, rows = check_run(case, run)
     finals = sorted({r["case_verdict"] for r in rows} - {None})
+    # plan's wording check, carried to the human who accepts: only while
+    # it is of this draft.
+    wpath = os.path.join(where, "wording.json")
+    wording = read_json(wpath, "the wording check") \
+        if os.path.isfile(wpath) else None
+    if not isinstance(wording, dict) or wording.get("case_sha256") != sha:
+        wording = {"wording_check": "not recorded for this draft (plan "
+                                    "again to see it)"}
     result = {"case_id": case["id"], "case_sha256": sha,
               "replay_of": case["provenance"]["replay_of"],
               "transcript_sha256": case["provenance"].get(
@@ -697,7 +733,9 @@ def cmd_check(a):
               "run": os.path.abspath(a.run), "k": len(rows),
               "reproduced": reproduced, "reasons": reasons,
               "final_verdict": finals[0] if reproduced else None,
-              "repeats": rows, "checked_at": stamp()}
+              "repeats": rows, "checked_at": stamp(),
+              "wording": {k: v for k, v in wording.items()
+                          if k != "case_sha256"}}
     check_path = os.path.join(where, "check.json")
     with open(check_path, "w", encoding="utf-8") as fh:
         json.dump(result, fh, indent=2)
