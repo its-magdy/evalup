@@ -25,13 +25,27 @@ k = 3, and which a human accepted. This script does the mechanical parts.
       run picks one up and none counts toward a split.
 
   plan   --draft D --state-dir S [--converted <converted.json>] [--k 3]
-      The reproduce run's plan: the state's converted document with the
+         [--dir C]
+      The reproduce run's plan: the state's converted document (default:
+      convert_suite.py <state>, which converts a state with only
+      simulations/ and no datasets/ too, #192) with the
       draft as its ONLY case, through make_plan.py --mode regression (k = 3),
       written to <state>/simulations/checks/<id>/plan.json, with the draft's
       sha256, the run id and the plan's sha256 beside it (draft.json). A
       draft whose final expect is empty is refused: the review writes the
       final turn's claim first. Prints the run-cases command, whose --out is under
       simulations/ too -- outside reports/, run history and every series.
+      It also prints `warnings` (#188), never a refusal and never a
+      verdict: each must_contain entry the review wrote (a checkpoint, or
+      the final expect) is run on the reply the app gave at that turn of
+      the transcript (found by its sha256 under simulations/runs, or
+      --dir), and warned on when it matched a phrase of two or more words
+      with no digit (`app_wording`: the app's own wording, which fails an
+      app that says it otherwise or answers without asking) or digits
+      inside a longer token (`digits_in_token`: "35" in "...035"). A
+      number written as a word ("sixteen") is not seen; simulate.md SS3
+      says what to check instead. `wording_check` says "done" or why it
+      was skipped.
 
   check  --draft D --run <run dir>
       REPRODUCES iff, on every one of the k >= 3 repeats, every turn was
@@ -62,10 +76,12 @@ review. Exit 0 done, 2 bad input ({"error": ...} on stdout), 3 when a check
 finds the draft does not reproduce.
 """
 import argparse
+import glob
 import hashlib
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -74,13 +90,17 @@ import run_cases
 from _common import (
     SCHEMA_VERSION,
     BadJSON,
+    RegexTimeout,
     add_version_flag,
     die,
     loads_strict,
+    nfc,
     replay_sha256,
     replay_sha256_before_hashed,
+    run_bounded,
     unsafe_case_id,
 )
+from score_answer import is_regex_entry, normalize_entry
 
 EXIT_NOT_REPRODUCED = 3
 TRANSCRIPT_STATUSES = ("stopped", "max_turns", "app_error",  # converse.py's
@@ -246,31 +266,158 @@ def load_draft(path):
 
 
 def state_document(state_dir):
-    """The combined document's adapter, capability matrix and profile,
-    from <state>/adapter.yaml and profile.yaml, for a state whose datasets/
-    holds no case yet (a first session that only simulated): the combined
-    conversion refuses one. The cases are the draft alone either way."""
-    def one(flag, name):
-        path = os.path.join(state_dir, name)
-        if not os.path.isfile(path):
-            die(f"bad input: {path}: not a file -- discover writes it; or "
-                "pass --converted")
-        proc = subprocess.run(
-            [sys.executable, os.path.join(HERE, "convert_suite.py"), flag,
-             path], capture_output=True, text=True, check=False)
-        if proc.returncode != 0:
-            die(f"bad input: {path}: convert_suite.py: "
-                f"{(proc.stdout or proc.stderr).strip()}")
+    """The state's combined document (convert_suite.py <state>), the one an
+    ordinary run is planned from, so the reproduce run reads the same
+    adapter, matrix, scoring fields and profile. A state whose datasets/
+    holds no case yet (a first session that only simulated) converts too,
+    with no cases (#192). The cases are the draft alone either way."""
+    proc = subprocess.run(
+        [sys.executable, os.path.join(HERE, "convert_suite.py"), state_dir],
+        capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        try:
+            message = json.loads(proc.stdout)["error"]
+        except (ValueError, KeyError, TypeError):
+            message = (proc.stdout or proc.stderr).strip()
+        die(f"bad input: --state-dir {state_dir}: convert_suite.py: "
+            f"{message} (or pass --converted)")
+    try:
         return loads_strict(proc.stdout)
-    adapter = one("--adapter-file", "adapter.yaml")
-    profile = one("--profile-file", "profile.yaml")
-    matrix = profile.get("capability_matrix")
-    if not isinstance(matrix, dict):
-        die(f"bad input: {state_dir}/profile.yaml: no capability_matrix")
-    return {"adapter": adapter, "capability_matrix": matrix,
-            "profile": {k: profile[k] for k in ("business_rules", "risks")
-                        if k in profile},
-            "cases": []}
+    except BadJSON as exc:
+        die(f"bad input: --state-dir {state_dir}: {exc}")
+
+
+# -- the wording check (#188) -------------------------------------------------
+
+# A word is a run of letters (any script); a phrase is two or more of them.
+WORD_RE = re.compile(r"[^\W\d_]+")
+MAX_MATCHES = 50        # occurrences looked at per entry
+
+
+def recorded_transcript(state_dir, provenance, given_dir):
+    """(conversation dir, why not) for the transcript the draft was written
+    from: --dir, else <state>/simulations/runs/*/<replay_of>/, the one whose
+    transcript.json has the draft's transcript_sha256 (a directory name
+    repeats across sessions)."""
+    want = provenance.get("transcript_sha256")
+    name = provenance.get("replay_of")
+    if given_dir:
+        candidates = [os.path.abspath(given_dir)]
+    elif isinstance(name, str) and name not in ("", ".", "..") \
+            and os.path.basename(name) == name:
+        candidates = sorted(glob.glob(os.path.join(
+            glob.escape(os.path.abspath(state_dir)), "simulations", "runs",
+            "*", glob.escape(name))))
+    else:
+        candidates = []
+    for cdir in candidates:
+        path = os.path.join(cdir, "simulation", "transcript.json")
+        if os.path.isfile(path) and file_sha256(path) == want:
+            return cdir, None
+    where = given_dir or os.path.join(state_dir, "simulations", "runs", "*",
+                                      str(name))
+    return None, (f"skipped: no transcript with the draft's "
+                  f"transcript_sha256 at {where} (pass --dir <conversation "
+                  "dir>)")
+
+
+def checked_turns(case):
+    """(turn number, which, expect) for each answer check the review wrote:
+    a turn's own `expect` (a checkpoint), and the case's final `expect`,
+    which is the last turn's claim."""
+    turns = (case.get("input") or {}).get("turns")
+    if not isinstance(turns, list) or not turns:
+        return [(1, "final", case.get("expect"))]
+    out = [(n, "checkpoint", t["expect"]) for n, t in enumerate(turns, 1)
+           if isinstance(t, dict) and t.get("expect")]
+    return out + [(len(turns), "final", case.get("expect"))]
+
+
+def spans(entry, text):
+    """Where a must_contain entry matches `text`, as score_answer.py would
+    read it (a /pattern/ is a regex, anything else a substring): a list of
+    (start, end), or [] when it does not match or cannot be run."""
+    if is_regex_entry(entry):
+        try:
+            found = run_bounded(lambda: [
+                m.span() for _, m in zip(range(MAX_MATCHES),
+                                         re.finditer(entry[1:-1], text))])
+        except (re.error, RegexTimeout):
+            return []
+        return [(a, b) for a, b in found if b > a]
+    needle, found, at = nfc(entry), [], 0
+    while needle and len(found) < MAX_MATCHES:
+        at = text.find(needle, at)
+        if at < 0:
+            break
+        found.append((at, at + len(needle)))
+        at += 1
+    return found
+
+
+def wording_warnings(case, cdir):
+    """Warnings, never a refusal: a must_contain entry that, on the reply
+    the app gave at that turn of the transcript, matched
+
+      - app_wording: a phrase of two or more words with no digit in it --
+        the app's own wording, which fails an app that states the same
+        fact in other words, or answers without asking ("which <name>");
+      - digits_in_token: digits that sit inside a longer token there
+        ("35" inside "...035"), so a name or a longer number satisfies it.
+
+    A heuristic on the recorded reply alone. It does not see a number
+    written as a word ("sixteen"), must_not_contain, every_turn or a judged
+    rule; and a phrase that IS the claim (a fixed disclaimer) is warned on
+    too: the reviewer says why it stays."""
+    out = []
+    for n, which, expect in checked_turns(case):
+        answer = (expect or {}).get("answer") if isinstance(expect, dict) \
+            else None
+        entries = (answer or {}).get("must_contain") \
+            if isinstance(answer, dict) else None
+        path = os.path.join(cdir, "turns", str(n), "answer.txt")
+        if not isinstance(entries, list) or not os.path.isfile(path):
+            continue
+        try:
+            text = nfc(pathlib.Path(path).read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError):
+            continue
+        for raw in entries:
+            entry = normalize_entry(raw)
+            if entry is None:
+                continue
+            found = spans(entry, text)
+            phrase = next((text[a:b] for a, b in found
+                           if len(WORD_RE.findall(text[a:b])) >= 2
+                           and not any(c.isdigit() for c in text[a:b])), None)
+            inside = next((text[a:b] for a, b in found
+                           if text[a:b].isdigit() and (
+                               (a > 0 and text[a - 1].isalnum())
+                               or (b < len(text) and text[b].isalnum()))),
+                          None)
+            where = f"turn {n} ({which})"
+            if phrase is not None:
+                out.append({
+                    "turn": n, "check": which, "entry": raw,
+                    "code": "app_wording", "matched": phrase[:80],
+                    "answer_path": path,
+                    "message": f"{where}: {raw!r} matched {phrase[:80]!r}, "
+                               "words of the app's own reply: an app that "
+                               "states the same fact in other words, or "
+                               "answers without asking, fails it. Check the "
+                               "fact (a name, a number, yes or no), or keep "
+                               "it and say why the phrase is the claim"})
+            if inside is not None:
+                out.append({
+                    "turn": n, "check": which, "entry": raw,
+                    "code": "digits_in_token", "matched": inside,
+                    "answer_path": path,
+                    "message": f"{where}: {raw!r} matched digits inside a "
+                               "longer token of the app's reply (a name or "
+                               "a longer number satisfies it): bound it, "
+                               f"e.g. /\\b{inside}\\b/, or add the word "
+                               "before it"})
+    return out
 
 
 def checks_dir(state_dir, case_id):
@@ -325,11 +472,18 @@ def cmd_plan(a):
                    "k": a.k, "run_id": run_id, "plan_sha256": plan_sha,
                    "planned_at": stamp()}, fh, indent=2)
     run_dir = os.path.join(where, run_id)
+    cdir, skipped = recorded_transcript(a.state_dir, case["provenance"],
+                                        a.dir)
+    warnings = wording_warnings(case, cdir) if cdir else []
+    step = (f"evalup run-cases --plan {plan_path} --out {run_dir}, then "
+            f"evalup sim-replay check --draft {a.draft} --run {run_dir}")
     print(json.dumps({
         "plan": plan_path, "case_id": case["id"], "case_sha256": sha,
         "k": a.k, "run_dir": run_dir,
-        "next": f"evalup run-cases --plan {plan_path} --out {run_dir}, then "
-                f"evalup sim-replay check --draft {a.draft} --run {run_dir}",
+        "wording_check": skipped or "done", "warnings": warnings,
+        "next": (f"read the {len(warnings)} warning(s) first: an edit means "
+                 "plan again; or keep the checks and " + step) if warnings
+        else step,
         "note": "the run is written under simulations/, outside reports/: "
                 "no run history, series or gate reads it"}, indent=2))
     return 0
@@ -556,9 +710,13 @@ def main(argv=None):
     p.add_argument("--draft", required=True)
     p.add_argument("--converted", default=None,
                    help="convert_suite.py's combined document for the state "
-                        "(default: built from <state>/adapter.yaml and "
-                        "profile.yaml)")
+                        "(default: convert_suite.py <state>, which takes a "
+                        "state with only simulations/ too)")
     p.add_argument("--state-dir", required=True)
+    p.add_argument("--dir", default=None,
+                   help="the conversation directory the draft came from, "
+                        "for the wording check (default: found under "
+                        "<state>/simulations/runs by its transcript_sha256)")
     p.add_argument("--k", type=int, default=MIN_K)
     p.add_argument("--timeout-s", type=float, default=None)
     p.add_argument("--max-attempts", type=int, default=None)

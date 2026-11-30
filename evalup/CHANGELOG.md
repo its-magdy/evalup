@@ -53,8 +53,17 @@ says when a release bumps it.
   run as an ordinary conversation. The validator refuses an accepted replay
   without a reproduce check bound to it (`replay_unchecked`) and a replay
   in the holdout or a canary (`replay_sealed`). `convert-suite
-  --scenario-file`, `--replay-file` and `--profile-file` convert one such
-  file each. `simulate` stays a reserved case key. `SCORING_VERSION` unchanged: no verdict moves.
+  --scenario-file` and `--replay-file` convert one such file each.
+  `simulate` stays a reserved case key. `SCORING_VERSION` unchanged: no verdict moves.
+  `sim-replay plan` warns, never refuses, when a `must_contain` the review
+  wrote matched a phrase of the app's own reply at that turn of the
+  transcript (`app_wording`: "which <name>" fails an app that answers
+  without asking) or digits inside a longer token (`digits_in_token`:
+  "35" inside "…035") (#188). `convert-suite <state>` converts a state
+  with only `simulations/` and no `datasets/`, with no cases, and `plan`
+  reads that document, so a reproduce run on a first session keeps the
+  profile's scoring fields (`oos_handling`, `record_id_pattern`), which
+  the adapter-and-profile-only workaround dropped (#192).
 
 - **An earliest safe start (#168).** Pacing is per process, so under
   `invocation.rate_limit` the dry run names `earliest_start.not_before`

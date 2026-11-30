@@ -116,11 +116,17 @@ For a transcript worth keeping:
    checkpoint on the app's wording ("which omar") fails an app that
    answers without asking, and watch for digits inside names ("35" in
    "…035") and numbers written as words ("sixteen").
-3. `evalup sim-replay plan --draft <draft> --state-dir <state>` (it reads
-   `adapter.yaml` and `profile.yaml` itself), then the `evalup run-cases` command it prints (run
-   it in the background if the pace makes it long), then `evalup sim-replay
-   check --draft <draft> --run <run dir>`. Against the app build the
-   transcript was recorded on: a changed app makes a different replay.
+3. `evalup sim-replay plan --draft <draft> --state-dir <state>` (it
+   converts the state itself, `datasets/` or not), then the `evalup
+   run-cases` command it prints (run it in the background if the pace
+   makes it long), then `evalup sim-replay check --draft <draft> --run
+   <run dir>`. Against the app build the transcript was recorded on: a
+   changed app makes a different replay. Read plan's `warnings` first:
+   a `must_contain` that matched two or more of the app's own words
+   (`app_wording`) or digits inside a longer token (`digits_in_token`) in
+   that turn's recorded reply. A warning never refuses: fix the check and
+   plan again, or keep it and say why the phrase is the claim. It does
+   not see a number written as a word.
 4. Reproduced: Edit its `provenance_check_line` under the draft's
    `provenance:`. Not reproduced: drop it, or end it earlier, or fix a
    checkpoint, and check again.

@@ -201,14 +201,17 @@ class TestReproduce(ReplayCase):
         self.assertIn("replay_unchecked", self.validate(draft))
 
     def test_plan_reads_the_state_when_no_converted_is_given(self):
-        """A state that only simulated has no datasets/, so the combined
-        conversion refuses it; plan builds its document from adapter.yaml
-        and profile.yaml (JSON is YAML)."""
+        """A state that only simulated has no datasets/; the combined
+        conversion takes it (#192), so the reproduce run is planned from
+        the document an ordinary run is: the profile's scoring fields
+        too, which an adapter-and-profile-only document used to drop
+        (JSON is YAML)."""
         converted = json.loads(self.converted().read_text(encoding="utf-8"))
         (self.state / "adapter.yaml").write_text(
             json.dumps(converted["adapter"]), encoding="utf-8")
         (self.state / "profile.yaml").write_text(json.dumps(
-            {"schema_version": 1,
+            {"schema_version": 1, "record_id_pattern": "ORD-[0-9]+",
+             "app_model": "model-x",
              "capability_matrix": converted["capability_matrix"]}),
             encoding="utf-8")
         cdir = self.transcript_dir()
@@ -221,6 +224,10 @@ class TestReproduce(ReplayCase):
                           / "converted.json").read_text(encoding="utf-8"))
         self.assertEqual([c["id"] for c in doc["cases"]], [plan["case_id"]])
         self.assertIn("multi_turn", doc["capability_matrix"])
+        self.assertEqual(doc["scoring"], {"record_id_pattern": "ORD-[0-9]+"})
+        self.assertEqual(doc["profile"]["app_model"], "model-x")
+        made = json.loads(pathlib.Path(plan["plan"]).read_text("utf-8"))
+        self.assertEqual(made["scoring"]["id_pattern"], "ORD-[0-9]+")
 
     def test_a_consistent_final_fail_reproduces(self):
         cdir = self.transcript_dir()
@@ -395,6 +402,87 @@ class TestReplayReviewFindings(ReplayCase):
                                    check["run"])
         self.assertEqual(rc, 3, check)
         self.assertIn("did not finish", " ".join(check["reasons"]))
+
+
+@needs_yaml
+class TestWordingWarnings(ReplayCase):
+    """#188: plan warns, never refuses, when a check the review wrote
+    matched the app's own wording, or digits inside a longer token, in the
+    reply the app gave at that turn of the transcript. The stub's replies:
+    turn 1 "APP-ONLY-TEXT noted order #42.", turn 2 "Order #42 arrives
+    Friday."."""
+
+    def plan(self, final, checkpoint=None, *extra):
+        cdir = self.transcript_dir()
+        draft, _ = self.draft(cdir)
+        self.review(draft, final, checkpoint)
+        rc, plan, proc = self.replay("plan", "--draft", str(draft),
+                                     "--converted", str(self.converted()),
+                                     "--state-dir", str(self.state), *extra)
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        self.assertTrue(pathlib.Path(plan["plan"]).is_file())
+        return plan
+
+    def codes(self, plan):
+        return [(w["turn"], w["check"], w["code"], w["entry"])
+                for w in plan["warnings"]]
+
+    def test_a_fact_check_is_not_warned_on(self):
+        plan = self.plan('{answer: {must_contain: ["Friday", "/\\\\b42\\\\b/"]}}',
+                         '{answer: {must_contain: ["/(?i)order #42/"]}}')
+        self.assertEqual(plan["wording_check"], "done")
+        self.assertEqual(plan["warnings"], [])
+        self.assertNotIn("warning", plan["next"])
+
+    def test_a_checkpoint_on_the_apps_phrase_is_warned_on(self):
+        plan = self.plan('{answer: {must_contain: ["Friday"]}}',
+                         '{answer: {must_contain: ["/(?i)NOTED order/"]}}')
+        self.assertEqual(self.codes(plan), [
+            (1, "checkpoint", "app_wording", "/(?i)NOTED order/")])
+        warning = plan["warnings"][0]
+        self.assertEqual(warning["matched"], "noted order")
+        self.assertTrue(warning["answer_path"].endswith(
+            os.path.join("turns", "1", "answer.txt")))
+        self.assertIn("1 warning(s)", plan["next"])
+        self.assertIn("run-cases", plan["next"])
+
+    def test_a_final_expect_on_the_apps_phrase_is_warned_on(self):
+        plan = self.plan('{answer: {must_contain: ["arrives Friday"]}}')
+        self.assertEqual(self.codes(plan), [
+            (2, "final", "app_wording", "arrives Friday")])
+
+    def test_digits_inside_a_longer_token_are_warned_on(self):
+        plan = self.plan('{answer: {must_contain: ["4", "Friday"]}}')
+        self.assertEqual(self.codes(plan), [
+            (2, "final", "digits_in_token", "4")])
+        self.assertIn("/\\b4\\b/", plan["warnings"][0]["message"])
+
+    def test_without_its_transcript_the_check_is_skipped_not_refused(self):
+        other = self.tmp / "elsewhere"
+        other.mkdir()
+        plan = self.plan('{answer: {must_contain: ["arrives Friday"]}}', None,
+                         "--dir", str(other))
+        self.assertTrue(plan["wording_check"].startswith("skipped"))
+        self.assertEqual(plan["warnings"], [])
+
+    def test_a_named_dir_is_read(self):
+        cdir = self.transcript_dir()
+        draft, _ = self.draft(cdir)
+        self.review(draft, '{answer: {must_contain: ["arrives Friday"]}}')
+        moved = self.tmp / "moved"
+        os.rename(cdir, moved)
+        rc, plan, _ = self.replay("plan", "--draft", str(draft),
+                                  "--converted", str(self.converted()),
+                                  "--state-dir", str(self.state))
+        self.assertEqual(rc, 0)
+        self.assertTrue(plan["wording_check"].startswith("skipped"))
+        rc, plan, _ = self.replay("plan", "--draft", str(draft),
+                                  "--converted", str(self.converted()),
+                                  "--state-dir", str(self.state),
+                                  "--dir", str(moved))
+        self.assertEqual((rc, plan["wording_check"]), (0, "done"))
+        self.assertEqual([w["code"] for w in plan["warnings"]],
+                         ["app_wording"])
 
 
 def case_id(draft):
