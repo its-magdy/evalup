@@ -123,9 +123,12 @@ For a transcript worth keeping:
    `app_wording`: a checkpoint's or the final `must_contain` matched two
    or more of the app's own words in that turn's recorded reply.
    `digits_in_token`: it matched digits inside a longer token.
-   `not_in_reply`: it matched nothing there. `approval_interrupt`: the
-   turn ended on one, so the replay is unscored; end it before that turn
-   with `--through`. Fix the check and plan again,
+   `not_in_reply`: a checkpoint matched nothing there (the replay stops
+   there). A final entry the reply misses is listed apart
+   (`final_on_recorded_reply`): a failure replay misses by design.
+   `approval_interrupt`: the turn ended on one, so the replay is
+   unscored; end it before that turn with `--through`. Fix the check and
+   plan again,
    or keep it and say why in the draft's `notes:` (outside the check's
    hash). It does not see a number written as a word, a one-word pin or
    `every_turn`. `wording_check` is `done`, or `partial` or `skipped`
@@ -137,7 +140,8 @@ For a transcript worth keeping:
 4. Reproduced: Edit its `provenance_check_line` under the draft's
    `provenance:`. Not reproduced: drop it, or end it earlier, or fix a
    checkpoint, and check again.
-5. Bring it to a human with the transcript, the labels and the check.
+5. Bring it to a human with the transcript, the labels and the check
+   (its `wording` is plan's wording check, with any kept warning).
    **Only a human accepts**, by their own name, and puts the file under
    `datasets/` with `gating: false` until a baseline (conversations.md);
    a relay accepts nothing (label-lifecycle.md). The validator refuses an

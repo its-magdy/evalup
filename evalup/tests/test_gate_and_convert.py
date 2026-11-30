@@ -1336,6 +1336,7 @@ class TestConvertSuite(TempDirTest):
                            "--split-dir", str(self.tmp / "split"))
         self.assertEqual(rc, 0, out + err)
         self.assertIn("only simulations/", err)
+        self.assertIn("generate writes them", err)
         doc = json.loads(out)
         self.assertEqual((doc["cases"], doc["sources"], doc["manifest"]),
                          ([], {}, None))
@@ -1352,6 +1353,18 @@ class TestConvertSuite(TempDirTest):
                            "-o", str(self.tmp / "plan.json"))
         self.assertEqual(rc, 2, out + err)
         self.assertIn("no case selected", out + err)
+
+    def test_templates_alone_beside_simulations_are_no_cases(self):
+        state = self.state()
+        shutil.rmtree(state / "datasets")
+        (state / "datasets" / "templates").mkdir(parents=True)
+        (state / "datasets" / "templates" / "t-1.yaml").write_text(
+            "id: t-1\n", encoding="utf-8")
+        rc, out, _ = run("convert_suite.py", str(state))
+        self.assertEqual(rc, 2)
+        (state / "simulations").mkdir()
+        rc, out, err = run("convert_suite.py", str(state))
+        self.assertEqual((rc, json.loads(out)["cases"]), (0, []), err)
 
     def test_judge_run_plan_reads_a_rubrics_directory(self):
         state = self.state()
@@ -1389,7 +1402,25 @@ class TestConvertSuite(TempDirTest):
             "id: c-aaaa0001\nsplit: [full]\nid: c-aaaa0002\n", encoding="utf-8")
         rc, out, err = run("convert_suite.py", str(state))
         self.assertEqual(rc, 2, err)
-        self.assertIn("duplicate key 'id'", json.loads(out)["error"])
+        error = json.loads(out)["error"]
+        self.assertIn("dup.yaml: a duplicate key at line 3", error)
+        self.assertNotIn("c-aaaa000", error)
+
+    def test_a_case_files_parse_error_withholds_its_text(self):
+        """A case can be sealed, and the parser quotes the line: the error
+        names the file and the place only (as --templates does)."""
+        state = self.state()
+        (state / "datasets" / "broken.yaml").write_text(
+            'id: c-aaaa0001\nnotes: "SEALED-MARKER\n', encoding="utf-8")
+        rc, out, _ = run("convert_suite.py", str(state))
+        self.assertEqual(rc, 2)
+        error = json.loads(out)["error"]
+        self.assertIn("broken.yaml: not valid YAML at line", error)
+        self.assertNotIn("SEALED-MARKER", error)
+        (state / "adapter.yaml").write_text('a: "ADAPTER-TEXT\n',
+                                            encoding="utf-8")
+        rc, out, _ = run("convert_suite.py", str(state))
+        self.assertIn("ADAPTER-TEXT", json.loads(out)["error"])
 
     def test_one_id_in_two_files_is_an_error(self):
         state = self.state()

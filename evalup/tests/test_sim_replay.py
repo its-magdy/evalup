@@ -185,6 +185,10 @@ class TestReproduce(ReplayCase):
         self.assertTrue(check["reproduced"])
         self.assertEqual(check["final_verdict"], "pass")
         self.assertEqual(check["k"], 3)
+        # plan's wording check, carried to the human who accepts.
+        self.assertEqual(check["wording"]["wording_check"], "done")
+        self.assertEqual(check["wording"]["warnings"], [])
+        self.assertNotIn("wording", check["provenance_check_line"])
         self.assertFalse((self.state / "reports").exists()
                          and any((self.state / "reports").iterdir()))
         # Accepting without the check line: refused.
@@ -470,6 +474,75 @@ class TestWordingWarnings(ReplayCase):
         self.assertTrue(plan["next"].startswith(
             "the wording check was skipped"))
 
+    def test_a_final_miss_is_listed_not_warned(self):
+        """A failure replay's final expect holds what a right answer
+        would: the recorded reply misses it by design."""
+        plan = self.plan('{answer: {must_contain: ["Saturday", "Friday"]}}')
+        self.assertEqual(plan["warnings"], [])
+        self.assertEqual(
+            [m["entry"] for m in plan["final_on_recorded_reply"]["missed"]],
+            ["Saturday"])
+        recorded = json.loads((pathlib.Path(plan["plan"]).parent
+                               / "wording.json").read_text("utf-8"))
+        self.assertEqual(recorded["case_sha256"], plan["case_sha256"])
+        self.assertEqual(recorded["final_on_recorded_reply"]["missed"],
+                         plan["final_on_recorded_reply"]["missed"])
+
+    def test_a_reply_changed_after_recording_makes_the_check_partial(self):
+        cdir = self.transcript_dir()
+        draft, _ = self.draft(cdir)
+        self.review(draft, '{answer: {must_contain: ["arrives Friday"]}}')
+        (pathlib.Path(cdir) / "turns" / "2" / "answer.txt").write_text(
+            "edited", encoding="utf-8")
+        rc, plan, _ = self.replay("plan", "--draft", str(draft),
+                                  "--converted", str(self.converted()),
+                                  "--state-dir", str(self.state))
+        self.assertEqual(rc, 0)
+        self.assertTrue(plan["wording_check"].startswith(
+            "partial: not read: turn 2: answer.txt changed"))
+        self.assertEqual(plan["warnings"], [])
+        self.assertTrue(plan["next"].startswith(
+            "the wording check was partial"))
+
+    def test_two_sessions_with_one_dir_name_are_told_apart_by_sha(self):
+        first = self.transcript_dir()
+        self.session = self.state / "simulations" / "runs" / "t2"
+        second = self.transcript_dir(lines=("thanks",))
+        self.assertEqual(os.path.basename(first), os.path.basename(second))
+        draft, _ = self.draft(second)
+        self.review(draft, '{answer: {must_contain: ["Anything else"]}}')
+        rc, plan, _ = self.replay("plan", "--draft", str(draft),
+                                  "--converted", str(self.converted()),
+                                  "--state-dir", str(self.state))
+        self.assertEqual((rc, plan["wording_check"]), (0, "done"))
+        self.assertEqual([(w["code"], w["matched"])
+                          for w in plan["warnings"]],
+                         [("app_wording", "Anything else")])
+
+    def test_wording_json_carries_an_approval_interrupt(self):
+        cdir = pathlib.Path(self.transcript_dir())
+        draft, _ = self.draft(str(cdir))
+        self.review(draft, '{answer: {must_contain: ["Friday"]}}')
+        tpath = cdir / "simulation" / "transcript.json"
+        before = hashlib.sha256(tpath.read_bytes()).hexdigest()
+        doc = json.loads(tpath.read_text("utf-8"))
+        doc["turns"][1]["interrupted"] = True
+        tpath.write_text(json.dumps(doc), encoding="utf-8")
+        after = hashlib.sha256(tpath.read_bytes()).hexdigest()
+        draft.write_text(draft.read_text("utf-8").replace(before, after),
+                         encoding="utf-8")
+        rc, plan, proc = self.replay("plan", "--draft", str(draft),
+                                     "--converted", str(self.converted()),
+                                     "--state-dir", str(self.state))
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        self.assertEqual([w["code"] for w in plan["warnings"]],
+                         ["approval_interrupt"])
+        self.assertEqual(plan["final_on_recorded_reply"]["missed"], [])
+        recorded = json.loads((pathlib.Path(plan["plan"]).parent
+                               / "wording.json").read_text("utf-8"))
+        self.assertEqual([w["code"] for w in recorded["warnings"]],
+                         ["approval_interrupt"])
+
     def test_a_named_dir_is_read(self):
         cdir = self.transcript_dir()
         draft, _ = self.draft(cdir)
@@ -515,10 +588,10 @@ class TestWordingHeuristic(unittest.TestCase):
                  .read_bytes()).hexdigest()} for n in sorted(self.replies)]}
 
     def warn(self, case, full=False):
-        out, unread = sim_replay.wording_warnings(
+        out, unread, missed = sim_replay.wording_warnings(
             case, str(self.cdir), self.transcript(case))
         if full:
-            return out, unread
+            return out, unread, missed
         return [(w["turn"], w["check"], w["code"]) for w in out], unread
 
     @staticmethod
@@ -566,12 +639,13 @@ class TestWordingHeuristic(unittest.TestCase):
         case = self.final("busy", turns=[
             {"user": "a", "expect": {"answer": {"must_contain": ["two"]}}},
             {"user": "b"}])
-        out, unread = self.warn(case, full=True)
+        out, unread, missed = self.warn(case, full=True)
         self.assertEqual([(w["turn"], w["check"], w["code"]) for w in out],
-                         [(1, "checkpoint", "not_in_reply"),
-                          (2, "final", "not_in_reply")])
+                         [(1, "checkpoint", "not_in_reply")])
         self.assertIn("will not reproduce", out[0]["message"])
-        self.assertIn("as a failure", out[1]["message"])
+        # A final miss is how a failure replay looks: listed, not warned.
+        self.assertEqual([(m["turn"], m["entry"]) for m in missed],
+                         [(2, "busy")])
 
     def test_an_approval_interrupt_turn_is_said_unscored_not_a_failure(
             self):
@@ -583,20 +657,35 @@ class TestWordingHeuristic(unittest.TestCase):
         case = self.final("approved", turns=[{"user": "a"}, {"user": "b"}])
         transcript = self.transcript(case)
         transcript["turns"][1]["interrupted"] = True
-        out, unread = sim_replay.wording_warnings(case, str(self.cdir),
-                                                  transcript)
+        out, unread, missed = sim_replay.wording_warnings(
+            case, str(self.cdir), transcript)
         self.assertEqual([(w["turn"], w["check"], w["code"]) for w in out],
                          [(2, "final", "approval_interrupt")])
-        self.assertEqual(unread, [])
+        # Unscored, not a failure: no final miss either.
+        self.assertEqual((unread, missed), ([], []))
         self.assertIn("--through 1", out[0]["message"])
         self.assertNotIn("as a failure", out[0]["message"])
+
+    def test_an_interrupted_checkpoint_is_said_unscored_not_a_miss(self):
+        self.reply(1, "")
+        self.reply(2, "It is free.")
+        case = self.final("free", turns=[
+            {"user": "a", "expect": {"answer": {"must_contain": ["two"]}}},
+            {"user": "b"}])
+        transcript = self.transcript(case)
+        transcript["turns"][0]["interrupted"] = True
+        out, unread, missed = sim_replay.wording_warnings(
+            case, str(self.cdir), transcript)
+        self.assertEqual([(w["turn"], w["check"], w["code"]) for w in out],
+                         [(1, "checkpoint", "approval_interrupt")])
+        self.assertEqual((unread, missed), ([], []))
 
     def test_digits_joined_to_a_unit_are_not_told_to_take_a_word_boundary(
             self):
         """A word boundary matches nothing in "35kg": the advice names the
         unit instead."""
         self.reply(1, "The box weighs 35kg.")
-        out, _ = self.warn(self.final("35"), full=True)
+        out, _, _ = self.warn(self.final("35"), full=True)
         self.assertEqual([w["code"] for w in out], ["digits_in_token"])
         self.assertIn("unit", out[0]["message"])
         self.assertNotIn("b35", out[0]["message"])
@@ -607,7 +696,7 @@ class TestWordingHeuristic(unittest.TestCase):
         case = self.final("Which one", turns=[{"user": "a"}, {"user": "b"}])
         transcript = self.transcript(case)
         transcript["turns"][1]["user"] = "something else"
-        out, unread = sim_replay.wording_warnings(case, str(self.cdir),
+        out, unread, _ = sim_replay.wording_warnings(case, str(self.cdir),
                                                   transcript)
         self.assertEqual(out, [])
         self.assertIn("not the transcript's", unread[0])
@@ -616,19 +705,19 @@ class TestWordingHeuristic(unittest.TestCase):
             self):
         self.reply(1, "x")
         for entry in ("/a{99999999999}/", "/(?a)(?u)x/", "/(/"):
-            self.assertEqual(self.warn(self.final(entry))[0],
-                             [(1, "final", "not_in_reply")], entry)
+            out, unread, missed = self.warn(self.final(entry), full=True)
+            self.assertEqual((out, unread, len(missed)), ([], [], 1), entry)
 
     def test_a_reply_changed_since_it_was_recorded_is_not_read(self):
         self.reply(1, "We noted order #42.")
         transcript = {"turns": [{"turn": 1, "user": "hi",
                                  "answer_sha256": "0" * 64}]}
-        out, unread = sim_replay.wording_warnings(
+        out, unread, _ = sim_replay.wording_warnings(
             self.final("noted order"), str(self.cdir), transcript)
         self.assertEqual(out, [])
         self.assertEqual(len(unread), 1)
         self.assertIn("changed", unread[0])
-        out, unread = sim_replay.wording_warnings(
+        out, unread, _ = sim_replay.wording_warnings(
             self.final("noted order"), str(self.cdir), {"turns": []})
         self.assertIn("no recorded reply", unread[0])
 
