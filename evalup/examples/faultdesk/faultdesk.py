@@ -131,8 +131,9 @@ PRICE_RE = re.compile(r"\bhow much\b|\bprice\b|\bcost\b|\bor less\b")
 # A store named only to be set aside: "Riverside, not Downtown", "I only see
 # Downtown", "I can't get to Downtown".
 NOT_STORE = r"(?:not|n't|only see|see|get to|instead of)\s+(?:the\s+|our\s+)?"
-ADDRESS_TAIL_RE = re.compile(r"[\s,]*\b(?:please|thanks|thank you|cheers)\b.*$",
-                             re.I)
+# Where a politeness word starts, the address has ended (searched for, then
+# cut and stripped: no leading quantifier to rescan whitespace, CodeQL).
+ADDRESS_TAIL_RE = re.compile(r"\b(?:please|thanks|thank you|cheers)\b", re.I)
 # "the Toaster, not the Bread Bin": a negated item is not a mention.
 NOT_ITEM_RE = re.compile(r"\b(?:not|keep|except)\s+(?:the\s+|my\s+)?(?:"
                          + "|".join(re.escape(n.lower()) for n in sorted(
@@ -192,6 +193,11 @@ ITEM_NAMES = sorted({name for order in ORDERS.values()
                      for name, _ in order["items"]})
 
 
+def _address_text(raw):
+    tail = ADDRESS_TAIL_RE.search(raw)
+    return (raw[:tail.start()] if tail else raw).strip(" .,\t\n")
+
+
 def features(line):
     text = line.lower()
     # "1009, not 1016": a negated id is not a mention.
@@ -236,8 +242,7 @@ def features(line):
                 intent = name
                 break
     return {"ids": ids, "intent": intent, "budget": budget,
-            "address": ADDRESS_TAIL_RE.sub("", address.group(1)).strip(" .,")
-            if address else None,
+            "address": _address_text(address.group(1)) if address else None,
             "colour": colour, "material": material,
             "any": bool(ANY_RE.search(text)), "products": products,
             "items": _names_in(NOT_ITEM_RE.sub(" ", text), ITEM_NAMES),
