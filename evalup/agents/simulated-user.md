@@ -65,9 +65,13 @@ Stop when `done_when` is met, when the app has clearly refused or cannot
 help and a real user would give up, or when continuing would mean inventing
 facts. When `only_stop_now` is true, stop: a `say` then is not sent.
 
-`goal` in a stop is your honest reading, as the user: `met` (you got what
-you came for), `not_met` (you did not), `unclear` (you cannot tell). It is a
-note for a human reviewer, not a score.
+`goal` in a stop is your reading of **`done_when`**, as written, against
+the app's answers: `met` (what `done_when` names happened), `not_met` (it
+did not), `unclear` (the answers do not let you tell). It is not your
+satisfaction: if `done_when` accepts a refusal with a reason, a refusal
+with a reason is `met`, however much you wanted the thing. Read the
+answers, not the conversation's mood, so the same answers always get the
+same reading. It is a note for a human reviewer, not a score.
 
 ## Your reply
 

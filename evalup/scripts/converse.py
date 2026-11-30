@@ -790,7 +790,7 @@ def flags_of(transcript):
                        "the app may have stonewalled")
     if (transcript.get("stop") or {}).get("goal") == "not_met":
         codes.append("goal_not_met")
-        details.append("the simulator stopped short of its goal")
+        details.append("the simulator read its done_when as not met")
     # An approval interrupt with no text is no turn_error (#186): the app
     # is waiting for the user, and nothing failed.
     bad_turns = [t for t in transcript["turns"]

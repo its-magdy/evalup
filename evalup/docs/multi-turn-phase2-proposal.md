@@ -280,8 +280,11 @@ not scoring.
 report of simulated failures is worth reading (§7 decision 5 has the bar).
 Amended 2026-11-29 after 2a's live run (decision 5): the report's signal is
 a transcript-judged `goal-reached` rubric, not the simulator's own `goal`
-reading. That reading is the user's satisfaction, and live it flagged
+reading. That reading was the user's satisfaction, and live it flagged
 correct refusals (0 of 5 flags real) and missed the one real error.
+Since #187 it is the simulator's reading of the case's `done_when`; that
+changed the agent file, and so the simulator key, so 2a's evidence
+restarts under the new key and 2b's relabel (decision 5) is bound to it.
 
 **2c — an opt-in gate on simulated vetoes.** `gate.py --simulated`
 closing on an `every_turn` veto in a `gating: true` simulated case, never on
