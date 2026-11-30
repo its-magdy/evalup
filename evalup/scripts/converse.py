@@ -719,6 +719,8 @@ def send_turn(runner, state, case, cdir, transcript, text, source, ledger):
         return turn, ("app", f"turn {index}: HTTP {response['status']}")
     if not turn["answered"]:
         # #186: #103's reason, read as the runner reads it for `answer`.
+        # Whitespace-only text before the interrupt stays app_error: the
+        # runner scores it as an answer, so a replay would not be unscored.
         gap = run_cases.stream_gap(response.get("body"), answer=True)
         if gap == run_cases.INTERRUPT_GAP:
             turn["interrupted"] = True

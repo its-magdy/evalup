@@ -651,6 +651,16 @@ class TestApprovalInterrupt(ConverseCase):
         self.assertEqual(self.transcript(out["dir"])["flags"],
                          ["turn_error"])
 
+    def test_whitespace_before_the_interrupt_is_not_read_as_one(self):
+        """stream_gap names only a run with no text (#103): the runner
+        scores whitespace as an answer, so it stays an app_error here."""
+        self.second = agent_run(text_message("m2", "  "),
+                                tool_call("c1", "move_order", "{}"),
+                                end=INTERRUPT)
+        out, _ = self.converse_to_turn_two()
+        self.assertEqual(out["status"], "app_error")
+        self.assertEqual(out["reason"], "turn 2: no answer text")
+
     def test_a_stream_error_is_not_read_as_an_interrupt(self):
         self.second = agent_run(
             [{"type": "RUN_ERROR", "message": "boom", "code": "E1"}],
