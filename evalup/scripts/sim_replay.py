@@ -40,12 +40,14 @@ k = 3, and which a human accepted. This script does the mechanical parts.
       the final expect) is run on the reply the app gave at that turn of
       the transcript (found by its sha256 under simulations/runs, or
       --dir), and warned on when it matched a phrase of two or more words
-      with no digit (`app_wording`: the app's own wording, which fails an
-      app that says it otherwise or answers without asking) or digits
-      inside a longer token (`digits_in_token`: "35" in "...035"). A
-      number written as a word ("sixteen") is not seen; simulate.md SS3
-      says what to check instead. `wording_check` says "done" or why it
-      was skipped.
+      with only spaces between them (`app_wording`: the app's own
+      wording, which fails an app that says it otherwise or answers
+      without asking) or digits inside a longer token (`digits_in_token`:
+      "35" in "...035"). Not seen: a number written as a word
+      ("sixteen"), a zero-width match, every_turn, must_not_contain;
+      simulate.md SS3 says what to check instead. `wording_check` says
+      "done", "partial" (a turn's reply missing or changed since it was
+      recorded) or why it was skipped.
 
   check  --draft D --run <run dir>
       REPRODUCES iff, on every one of the k >= 3 repeats, every turn was
@@ -289,16 +291,18 @@ def state_document(state_dir):
 
 # -- the wording check (#188) -------------------------------------------------
 
-# A word is a run of letters (any script); a phrase is two or more of them.
-WORD_RE = re.compile(r"[^\W\d_]+")
+# A phrase: two or more words (runs of letters, any script) with only
+# spaces between them, looked for inside the text a check matched, so a
+# pattern that matches more than the phrase (`noted order.*`) is still seen.
+PHRASE_RE = re.compile(r"[^\W\d_]+(?:[^\S\n]+[^\W\d_]+)+")
 MAX_MATCHES = 50        # occurrences looked at per entry
 
 
 def recorded_transcript(state_dir, provenance, given_dir):
-    """(conversation dir, why not) for the transcript the draft was written
-    from: --dir, else <state>/simulations/runs/*/<replay_of>/, the one whose
-    transcript.json has the draft's transcript_sha256 (a directory name
-    repeats across sessions)."""
+    """(conversation dir, transcript, why not) for the transcript the draft
+    was written from: --dir, else <state>/simulations/runs/*/<replay_of>/,
+    the one whose transcript.json has the draft's transcript_sha256 (a
+    directory name repeats across sessions)."""
     want = provenance.get("transcript_sha256")
     name = provenance.get("replay_of")
     if given_dir:
@@ -313,22 +317,24 @@ def recorded_transcript(state_dir, provenance, given_dir):
     for cdir in candidates:
         path = os.path.join(cdir, "simulation", "transcript.json")
         if os.path.isfile(path) and file_sha256(path) == want:
-            return cdir, None
+            return cdir, read_json(path, "transcript"), None
     where = given_dir or os.path.join(state_dir, "simulations", "runs", "*",
                                       str(name))
-    return None, (f"skipped: no transcript with the draft's "
-                  f"transcript_sha256 at {where} (pass --dir <conversation "
-                  "dir>)")
+    return None, None, (f"skipped: no transcript with the draft's "
+                        f"transcript_sha256 at {where} (pass --dir "
+                        "<conversation dir>)")
 
 
 def checked_turns(case):
     """(turn number, which, expect) for each answer check the review wrote:
-    a turn's own `expect` (a checkpoint), and the case's final `expect`,
-    which is the last turn's claim."""
+    an earlier turn's own `expect` (a checkpoint), and the case's final
+    `expect`, which is the last turn's claim. The last turn's own `expect`
+    is not one: the runner reads the case's (final_turn_expect)."""
     turns = (case.get("input") or {}).get("turns")
     if not isinstance(turns, list) or not turns:
         return [(1, "final", case.get("expect"))]
-    out = [(n, "checkpoint", t["expect"]) for n, t in enumerate(turns, 1)
+    out = [(n, "checkpoint", t["expect"])
+           for n, t in enumerate(turns[:-1], 1)
            if isinstance(t, dict) and t.get("expect")]
     return out + [(len(turns), "final", case.get("expect"))]
 
@@ -336,7 +342,8 @@ def checked_turns(case):
 def spans(entry, text):
     """Where a must_contain entry matches `text`, as score_answer.py would
     read it (a /pattern/ is a regex, anything else a substring): a list of
-    (start, end), or [] when it does not match or cannot be run."""
+    (start, end), or [] when it does not match or cannot be run. A
+    zero-width match has no text to look at."""
     if is_regex_entry(entry):
         try:
             found = run_bounded(lambda: [
@@ -355,45 +362,72 @@ def spans(entry, text):
     return found
 
 
-def wording_warnings(case, cdir):
-    """Warnings, never a refusal: a must_contain entry that, on the reply
-    the app gave at that turn of the transcript, matched
+def in_token(c):
+    """A character that continues a token: `\\b` does not fall between
+    it and a digit."""
+    return c.isalnum() or c == "_"
 
-      - app_wording: a phrase of two or more words with no digit in it --
-        the app's own wording, which fails an app that states the same
-        fact in other words, or answers without asking ("which <name>");
+
+def recorded_answer(cdir, transcript, n):
+    """(text, why not) for the app's reply at turn n: turns/<n>/answer.txt,
+    only while its sha256 is still the one the transcript recorded."""
+    path = os.path.join(cdir, "turns", str(n), "answer.txt")
+    turn = next((t for t in transcript.get("turns") or []
+                 if isinstance(t, dict) and t.get("turn") == n), None)
+    if turn is None or not os.path.isfile(path):
+        return None, f"turn {n}: no recorded reply"
+    want = turn.get("answer_sha256")
+    if want and file_sha256(path) != want:
+        return None, f"turn {n}: answer.txt changed since it was recorded"
+    try:
+        return nfc(pathlib.Path(path).read_text(encoding="utf-8")), None
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, f"turn {n}: {exc}"
+
+
+def wording_warnings(case, cdir, transcript):
+    """(warnings, turns not read). A warning, never a refusal: a
+    must_contain entry that, on the reply the app gave at that turn of the
+    transcript, matched
+
+      - app_wording: text holding a phrase of two or more words with only
+        spaces between them -- the app's own wording, which fails an app
+        that states the same fact in other words, or answers without
+        asking ("which <name>");
       - digits_in_token: digits that sit inside a longer token there
-        ("35" inside "...035"), so a name or a longer number satisfies it.
+        ("35" inside "...035" or "user_35"), so a name or a longer number
+        satisfies it.
 
     A heuristic on the recorded reply alone. It does not see a number
-    written as a word ("sixteen"), must_not_contain, every_turn or a judged
-    rule; and a phrase that IS the claim (a fixed disclaimer) is warned on
-    too: the reviewer says why it stays."""
-    out = []
+    written as a word ("sixteen"), a zero-width or lookaround-only match,
+    must_not_contain, every_turn or a judged rule; and a phrase that IS the
+    claim (a fixed disclaimer) is warned on too: the reviewer says why it
+    stays."""
+    out, unread = [], []
     for n, which, expect in checked_turns(case):
         answer = (expect or {}).get("answer") if isinstance(expect, dict) \
             else None
         entries = (answer or {}).get("must_contain") \
             if isinstance(answer, dict) else None
+        if not isinstance(entries, list) or not entries:
+            continue
+        text, why = recorded_answer(cdir, transcript, n)
+        if text is None:
+            unread.append(why)
+            continue
         path = os.path.join(cdir, "turns", str(n), "answer.txt")
-        if not isinstance(entries, list) or not os.path.isfile(path):
-            continue
-        try:
-            text = nfc(pathlib.Path(path).read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError):
-            continue
         for raw in entries:
             entry = normalize_entry(raw)
             if entry is None:
                 continue
             found = spans(entry, text)
-            phrase = next((text[a:b] for a, b in found
-                           if len(WORD_RE.findall(text[a:b])) >= 2
-                           and not any(c.isdigit() for c in text[a:b])), None)
+            phrase = next((m.group(0) for a, b in found
+                           for m in [PHRASE_RE.search(text[a:b])] if m),
+                          None)
             inside = next((text[a:b] for a, b in found
                            if text[a:b].isdigit() and (
-                               (a > 0 and text[a - 1].isalnum())
-                               or (b < len(text) and text[b].isalnum()))),
+                               (a > 0 and in_token(text[a - 1]))
+                               or (b < len(text) and in_token(text[b])))),
                           None)
             where = f"turn {n} ({which})"
             if phrase is not None:
@@ -417,7 +451,7 @@ def wording_warnings(case, cdir):
                                "a longer number satisfies it): bound it, "
                                f"e.g. /\\b{inside}\\b/, or add the word "
                                "before it"})
-    return out
+    return out, unread
 
 
 def checks_dir(state_dir, case_id):
@@ -472,9 +506,12 @@ def cmd_plan(a):
                    "k": a.k, "run_id": run_id, "plan_sha256": plan_sha,
                    "planned_at": stamp()}, fh, indent=2)
     run_dir = os.path.join(where, run_id)
-    cdir, skipped = recorded_transcript(a.state_dir, case["provenance"],
-                                        a.dir)
-    warnings = wording_warnings(case, cdir) if cdir else []
+    cdir, transcript, skipped = recorded_transcript(
+        a.state_dir, case["provenance"], a.dir)
+    warnings, unread = wording_warnings(case, cdir, transcript) if cdir \
+        else ([], [])
+    if unread:
+        skipped = "partial: not read: " + "; ".join(unread)
     step = (f"evalup run-cases --plan {plan_path} --out {run_dir}, then "
             f"evalup sim-replay check --draft {a.draft} --run {run_dir}")
     print(json.dumps({

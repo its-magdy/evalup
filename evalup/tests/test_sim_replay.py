@@ -8,11 +8,14 @@ after it. Everything runs as subprocesses against a real HTTP server.
 
 Run: python3 -m unittest discover -s tests -v   (from the plugin root)
 """
+import hashlib
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -483,6 +486,82 @@ class TestWordingWarnings(ReplayCase):
         self.assertEqual((rc, plan["wording_check"]), (0, "done"))
         self.assertEqual([w["code"] for w in plan["warnings"]],
                          ["app_wording"])
+
+
+class TestWordingHeuristic(unittest.TestCase):
+    """wording_warnings in-process (no YAML): the shapes #188's warning
+    must see, and the ones it must leave alone."""
+
+    def setUp(self):
+        self.cdir = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.cdir, True)
+        self.replies = {}
+
+    def reply(self, n, text):
+        path = self.cdir / "turns" / str(n) / "answer.txt"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        self.replies[n] = text
+
+    def warn(self, case):
+        transcript = {"turns": [
+            {"turn": n, "answer_sha256": hashlib.sha256(
+                (self.cdir / "turns" / str(n) / "answer.txt")
+                .read_bytes()).hexdigest()} for n in sorted(self.replies)]}
+        out, unread = sim_replay.wording_warnings(case, str(self.cdir),
+                                                  transcript)
+        return [(w["turn"], w["check"], w["code"]) for w in out], unread
+
+    @staticmethod
+    def final(*entries, turns=None):
+        case = {"expect": {"answer": {"must_contain": list(entries)}}}
+        case["input"] = {"turns": turns} if turns else {"messages": [
+            {"role": "user", "content": "hi"}]}
+        return case
+
+    def test_a_pattern_that_matches_more_than_the_phrase_is_seen(self):
+        self.reply(1, "We noted order #42 today.")
+        for entry in ("/(?i)NOTED order.*/", "noted order #42",
+                      "/noted order #\\d+/"):
+            self.assertEqual(self.warn(self.final(entry)),
+                             ([(1, "final", "app_wording")], []), entry)
+
+    def test_facts_are_left_alone(self):
+        self.reply(1, "Seat 35 is free; order #42 arrives on December 10.")
+        for entry in ("/(?i)seat 35\\b/", "December 10", "/\\b42\\b/",
+                      "Friday-free", "35"):
+            self.assertEqual(self.warn(self.final(entry))[0], [], entry)
+
+    def test_digits_inside_a_token_with_an_underscore_are_seen(self):
+        self.reply(1, "Ask user_35 or id-35, or the guest 035.")
+        self.assertEqual(self.warn(self.final("35"))[0],
+                         [(1, "final", "digits_in_token")])
+        self.reply(1, "Ask id-35.")
+        self.assertEqual(self.warn(self.final("35"))[0], [])
+
+    def test_a_last_turns_own_expect_is_not_a_checkpoint(self):
+        """The runner reads the case's expect on the last turn
+        (final_turn_expect): the turn's own is not a check that runs."""
+        self.reply(1, "Which one do you mean?")
+        self.reply(2, "Which one do you mean?")
+        own = {"answer": {"must_contain": ["Which one"]}}
+        case = self.final("/(?i)\\bone\\b/", turns=[
+            {"user": "a", "expect": dict(own)},
+            {"user": "b", "expect": dict(own)}])
+        self.assertEqual(self.warn(case),
+                         ([(1, "checkpoint", "app_wording")], []))
+
+    def test_a_reply_changed_since_it_was_recorded_is_not_read(self):
+        self.reply(1, "We noted order #42.")
+        transcript = {"turns": [{"turn": 1, "answer_sha256": "0" * 64}]}
+        out, unread = sim_replay.wording_warnings(
+            self.final("noted order"), str(self.cdir), transcript)
+        self.assertEqual(out, [])
+        self.assertEqual(len(unread), 1)
+        self.assertIn("changed", unread[0])
+        out, unread = sim_replay.wording_warnings(
+            self.final("noted order"), str(self.cdir), {"turns": []})
+        self.assertIn("no recorded reply", unread[0])
 
 
 def case_id(draft):

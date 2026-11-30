@@ -122,11 +122,12 @@ For a transcript worth keeping:
    makes it long), then `evalup sim-replay check --draft <draft> --run
    <run dir>`. Against the app build the transcript was recorded on: a
    changed app makes a different replay. Read plan's `warnings` first:
-   a `must_contain` that matched two or more of the app's own words
-   (`app_wording`) or digits inside a longer token (`digits_in_token`) in
-   that turn's recorded reply. A warning never refuses: fix the check and
-   plan again, or keep it and say why the phrase is the claim. It does
-   not see a number written as a word.
+   a checkpoint's or the final `must_contain` that matched two or more of
+   the app's own words (`app_wording`) or digits inside a longer token
+   (`digits_in_token`) in that turn's recorded reply. A warning never
+   refuses: fix the check and plan again, or keep it and say why the
+   phrase is the claim. It does not see a number written as a word, nor
+   `every_turn`; `wording_check: partial` names a reply it could not read.
 4. Reproduced: Edit its `provenance_check_line` under the draft's
    `provenance:`. Not reproduced: drop it, or end it earlier, or fix a
    checkpoint, and check again.
