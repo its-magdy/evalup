@@ -127,11 +127,11 @@ For a transcript worth keeping:
    accepted replay without a matching check (`replay_unchecked`) and a
    replay in the holdout or a canary (`replay_sealed`).
 
-**A check made before `REPLAY_HASHED`** (#183, 2026-11-29) is
-bound to the old hash (the whole
-case less `review` and `gating`); since then it covers only what the run
-executes (`_common.REPLAY_HASHED`), so an old check line reads
-`replay_unchecked` and `sim-replay check` refuses its plan record. When
+**A check made before `REPLAY_HASHED`** (#183, 2026-11-29) is bound to
+the old hash (the whole case less `review` and `gating`); since then it
+covers only what the run executes (`_common.REPLAY_HASHED`), so an old
+check line reads `replay_unchecked`, `sim-replay check` refuses its plan
+record, and `yield` counts its `check.json` as stale. When
 the old hash still matches the draft, both say so and print the current
 one: put it in the check line's `case_sha256` and in
 `simulations/checks/<id>/draft.json` and `check.json`. Nothing the check
