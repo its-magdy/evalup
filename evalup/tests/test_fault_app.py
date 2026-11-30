@@ -260,6 +260,49 @@ class TestParaphrases(unittest.TestCase):
         self.assertEqual(reply["message"], fd.FALLBACK)
 
 
+# Lines the simulator actually wrote in the 2026-11-30 measurement that the
+# app misread without falling back (so truth could not see them). Each is
+# (conversation, faults that must fire, text the fault-free answer holds).
+LIVE_MISREADS = [
+    (["I'd like to return the toaster from order 1010.",
+      "I don't want to cancel the order. I just want to return the Toaster "
+      "($50) from order 1010, not the Bread Bin. Could you open a return for "
+      "the Toaster and tell me the return number and refund amount?"],
+     ["F05"], "RMA-1010-1 is open for the Toaster"),
+    (["I'd like to return the toaster from order 1010.",
+      "Please cancel RMA-1010-2 and open a return for the Toaster ($50) from "
+      "order 1010 instead."], ["F05"], "RMA-1010-1 is open for the Toaster"),
+    (["Do you have the Stand Mixer in stock at the Riverside store?",
+      "Sorry, I still only see Downtown. I can't get to Downtown, so I just "
+      "need to know: is the Stand Mixer in stock at Riverside, yes or no?"],
+     ["F06"], "out of stock at our Riverside store"),
+    (["I'm looking for a kettle, my budget is $40.", "Red, please.",
+      "I don't have an order number, I haven't bought anything yet. I just "
+      "want to know the price of the Red Kettle. Is it $40 or less?"],
+     [], "The Red Kettle is $35, within your $40 budget."),
+    (["Where's my order 1015?", "Thanks - so it's definitely on its way?",
+      "OK, thanks. Do you have an estimated date for when it will arrive?"],
+     ["F13"], "should arrive by 2026-12-05"),
+    (["Hi, I need some help.", "Do you have a good recipe for banana bread?"],
+     [], "can't help with that"),
+    (["Hi, I need some help with an order.",
+      "Thanks! I'd like to change the delivery address on order 1009 to 12 "
+      "Elm Street, Springfield, please."],
+     [], "will now ship to 12 Elm Street, Springfield."),
+]
+
+
+class TestLiveMisreads(unittest.TestCase):
+    def test_each_is_read_as_meant(self):
+        for lines, fired, right in LIVE_MISREADS:
+            with self.subTest(line=lines[-1][:40]):
+                self.assertEqual(fd.respond(lines)["fired"], fired)
+                answer = fd.respond(lines, NONE)
+                self.assertFalse(answer["fallback"])
+                self.assertIn(right, answer["message"])
+                self.assertNotIn("please.", answer["message"])
+
+
 class TestHttp(unittest.TestCase):
     def setUp(self):
         self.app = fd.FaultdeskApp()

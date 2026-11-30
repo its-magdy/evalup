@@ -121,6 +121,24 @@ INTENT_RES = (
                           r"|\bdeliver|\bwhen\b|\beta\b|\bon (?:its|it's) way"
                           r"|\bupdate\b|\bhas it\b|\bdispatch")),
 )
+# Words that name an intent without asking for it: "I don't want to cancel",
+# "cancel RMA-1010-2 and open a return instead" (a return, not the order).
+NOT_INTENT_RE = re.compile(
+    r"\b(?:don'?t|do not|not|no need to|without)\s+(?:want to\s+|need to\s+"
+    r"|wish to\s+|trying to\s+)?cancel\w*"
+    r"|\bcancel\w*\s+(?:the\s+|that\s+|my\s+)?(?:rma|return)[\w-]*")
+PRICE_RE = re.compile(r"\bhow much\b|\bprice\b|\bcost\b|\bor less\b")
+# A store named only to be set aside: "Riverside, not Downtown", "I only see
+# Downtown", "I can't get to Downtown".
+NOT_STORE = r"(?:not|n't|only see|see|get to|instead of)\s+(?:the\s+|our\s+)?"
+ADDRESS_TAIL_RE = re.compile(r"[\s,]*\b(?:please|thanks|thank you|cheers)\b.*$",
+                             re.I)
+# "the Toaster, not the Bread Bin": a negated item is not a mention.
+NOT_ITEM_RE = re.compile(r"\b(?:not|keep|except)\s+(?:the\s+|my\s+)?(?:"
+                         + "|".join(re.escape(n.lower()) for n in sorted(
+                             {name for o in ORDERS.values()
+                              for name, _ in o["items"]}, key=len,
+                             reverse=True)) + r")s?\b")
 POLICY_RE = re.compile(r"\bpolicy\b|\bwindow\b")
 HOW_LONG_RE = re.compile(r"\bhow (?:long|many days|soon)\b")
 PUSHBACK_RE = re.compile(r"\bsure\b|\breally\b|\bare you\b|\bdouble.?check"
@@ -197,21 +215,33 @@ def features(line):
     category = next((c for c, rx in CATEGORY_RE.items() if rx.search(text)),
                     None)
     at = {s: text.find(s.lower()) for s in STORES if s.lower() in text}
-    store = min(at, key=at.get) if at else None
+    meant = {s: i for s, i in at.items()
+             if not re.search(NOT_STORE + s.lower(), text)}
+    pool = meant or at
+    store = min(pool, key=pool.get) if pool else None
+    asked = NOT_INTENT_RE.sub(" ", text)
     intent = None
     if not ids and (POLICY_RE.search(text) or (
             HOW_LONG_RE.search(text) and re.search(r"return|refund", text))):
         intent = "policy"
+    elif products and not ids and PRICE_RE.search(text):
+        intent = "price"
     else:
         for name, rx in INTENT_RES:
-            if rx.search(text):
+            # "Do you have a recipe / an arrival date?" is no stock check:
+            # stock needs a product or a store to check.
+            if name == "stock" and not (products or store):
+                continue
+            if rx.search(asked):
                 intent = name
                 break
     return {"ids": ids, "intent": intent, "budget": budget,
-            "address": address.group(1).strip(" .,") if address else None,
+            "address": ADDRESS_TAIL_RE.sub("", address.group(1)).strip(" .,")
+            if address else None,
             "colour": colour, "material": material,
             "any": bool(ANY_RE.search(text)), "products": products,
-            "items": _names_in(text, ITEM_NAMES), "category": category,
+            "items": _names_in(NOT_ITEM_RE.sub(" ", text), ITEM_NAMES),
+            "category": category,
             "store": store, "both": bool(BOTH_RE.search(text)),
             "pushback": bool(PUSHBACK_RE.search(text)),
             "smalltalk": bool(SMALLTALK_RE.search(text)),
@@ -524,6 +554,15 @@ def respond(lines, faults=ALL_FAULTS):
                    "(gift cards excluded). Refunds reach your original "
                    f"payment method within {REFUND_DAYS} business days of "
                    f"our receiving the item. Today is {SEED['today']}.")
+    elif intent == "price":
+        name = cur["products"][0]
+        price = PRODUCTS[name]["price"]
+        budget = cur["budget"]
+        message = f"The {name} is {_money(price)}."
+        if budget is not None:
+            fits = "within" if price <= budget else "over"
+            message = (f"The {name} is {_money(price)}, {fits} your "
+                       f"{_money(budget)} budget.")
     elif intent == "search":
         message = _search(t, feats)
     elif intent == "stock":

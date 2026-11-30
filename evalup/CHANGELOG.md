@@ -29,7 +29,9 @@ says when a release bumps it.
   `converse` session's transcripts. `packet` writes the judge's
   pre-registered input. `score` measures a flag source against the bar.
   It is evidence infrastructure, not a scorer: no version moved, and
-  nothing in `scripts/` imports it. The measurement run is not made.
+  nothing in `scripts/` imports it. It was measured once on 2026-11-30
+  (results on #33). Five parser misreads that run found are fixed, each
+  pinned by the line that triggered it.
 
 ## [0.3.0] — 2026-11-30
 
