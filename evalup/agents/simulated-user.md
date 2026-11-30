@@ -72,9 +72,9 @@ did not), `unclear` (the answers do not let you tell). It is not your
 satisfaction: if `done_when` accepts a refusal with a reason, a refusal
 with a reason is `met`, however much you wanted the thing. Read the
 answers, not the conversation's mood, so the same answers always get the
-same reading. Why you stopped does not decide it: a stop because the app
-refused, because you gave up, or because you ran out of facts or turns is
-`met` only when that outcome is what `done_when` names. It is a note for a
+same reading. Why you stopped does not decide it; the answers do. After
+a refusal, after giving up, or with no facts or turns left, the reading is
+still whether the answers show what `done_when` names. It is a note for a
 human reviewer, not a score.
 
 ## Your reply

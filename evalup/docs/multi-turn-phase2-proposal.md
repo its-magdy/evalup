@@ -98,7 +98,7 @@ input:
           purchase_date: "2026-11-02"
         never_reveal: ["my password"]   # deterministic guard, §4
         max_turns: 6                    # simulated turns, under execution.max_turns
-        done_when: >                    # the simulator's own stop rule
+        done_when: >                    # its stop rule; its goal reads it
           The app confirms a refund, or refuses and says why.
 every_turn:                             # invariants: deterministic vetoes
   tools: { forbidden: [delete_account] }
