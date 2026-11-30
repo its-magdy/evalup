@@ -404,6 +404,13 @@ decision (§1, reasons 2 and 3).
    reading is a critical simulator error. What would reopen 2b as first
    designed: a second app with planted faults on which the simulator's own
    flags reach that precision and recall.
+   **Amended 2026-11-30:** the rubric's flags are measured **offline**,
+   before 2b is built: the judge agent reads a draft `goal-reached` rubric
+   over recorded `generate --simulate` transcripts from an app copy with at
+   least 10 known faults. Nothing is added to `run`, and nothing reaches a
+   report. (i) is relabelled then, on that attempt's transcripts, by a
+   blind labeller of another family, with the owner ruling on each
+   transcript it marks critical; 2a's delegate labels do not count.
 6. **Defaults:** `--max-sims` 10 conversations per session; `simulate.max_turns` 6,
    inside the plan's `execution.max_turns` 12. The validator's existing
    WARN counts **total** turns above 8 (`validate_cases.py`

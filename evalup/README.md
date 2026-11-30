@@ -449,7 +449,8 @@ versions. Diffs between incomparable runs are refused.
   an interrupted run, and whole-conversation end-state checks
   (`docs/multi-turn.md` §9). A suite made only of skipped cases closes the
   gate. WebSocket apps are not driven, and a CLI only through
-  `invocation.mode: exec` (JSON in, JSON out); streaming (SSE) answers are
+  `invocation.mode: exec` (JSON in, JSON out), which is proven by tests and
+  a stub shim only, never against a live app; streaming (SSE) answers are
   read (`invocation.response_format: sse`), but no time-to-first-token is
   recorded.
 - **Conversations are slow and look worse.** Every turn waits for trace
