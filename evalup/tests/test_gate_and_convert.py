@@ -216,6 +216,16 @@ class TestGate(TempDirTest):
         rc, out, _ = run("gate.py", "--no-verify", reports, "--latest")
         self.assertIn("smoke-20260903T120000Z", out)
 
+    def test_mode_with_a_run_directory_checks_the_runs_mode(self):
+        # F-133: a matching --mode is a check that passes, not a refusal.
+        path = self.write_run()
+        rc, out, err = run("gate.py", "--no-verify", path,
+                           "--mode", "regression")
+        self.assertEqual(rc, 0, out + err)
+        rc, out, _ = run("gate.py", "--no-verify", path, "--mode", "smoke")
+        self.assertEqual(rc, 2)
+        self.assertIn("'regression' run", json.loads(out)["error"])
+
     def test_bad_input_is_the_shared_error_contract(self):
         for argv in ([str(self.tmp)], [str(self.tmp), "--latest"],
                      [self.write_run(), "--mode", "smoke"],
