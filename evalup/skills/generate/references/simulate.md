@@ -64,12 +64,15 @@ start. Per scenario:
    the newest `answer_path` (paths only, never pasted app text). Each turn,
    launch `evalup:simulated-user` fresh with the assignment path (it lists
    every earlier turn). Continuing the same agent also works, but saves no
-   tokens: a reply re-reads its whole context either way (~26k measured,
-   2026-11-29). Write its reply, verbatim, with the
+   tokens: a reply re-reads its whole context either way (~47–50k summed
+   over its calls, 2026-11-29; the Agent result showed ~26k, its last call
+   only, #191). Write its reply, verbatim, with the
    Write tool to `<conversation dir>/replies/<n>.txt`, then
    `evalup converse turn --adapter <state>/adapter.yaml --dir <conversation
    dir> --reply-file <that file> --launch new|continued --sim-tokens <the
-   launch's total tokens, when the Agent result shows them>`.
+   launch's total tokens, when the Agent result shows them>`. That figure
+   is the launch's last API call, not its sum, so `--sim-tokens` and
+   `converse status` undercount: summed tokens ran ~1.8–1.9× it.
    After the last allowed line the simulator is asked once more, to read
    the last answer and stop (`only_stop_now`).
 3. `next: restart` (a 429, 5xx or transport error): `converse start` the
@@ -77,7 +80,11 @@ start. Per scenario:
    stop that scenario and say which cap. `next: done`: the next scenario.
 4. A conversation left open by a crash: `evalup converse abandon --dir`.
 
-At most four conversations at a time. Then `evalup converse status
+At most four conversations at a time, and batch each phase into one step
+(one message of parallel calls): the four simulator launches, then their
+four Writes, then the four `converse turn` calls (a turn reads the file its
+Write made, so not in the Writes' step). One tool call per step re-reads
+the main context about four times as often (#191). When every conversation is done, `evalup converse status
 --session <dir>`, per simulator key: transcripts, simulator and harness
 voids, app errors, approval interrupts, flags by code, replies and tokens by
 launch mode.

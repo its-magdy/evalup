@@ -317,6 +317,11 @@ class TestAConversationAcrossProcesses(ConverseCase):
         self.assertEqual(group["replies"]["continued"],
                          {"replies": 1, "sim_tokens": 4000, "voids": 0})
         self.assertEqual(group["transcripts"], 1)
+        # #191: the Agent result's figure is the last call, an undercount.
+        self.assertIn("undercount", s["sim_tokens_note"])
+        rc, d, _ = self.converse("status", "--dir", cdir)
+        self.assertEqual(d["sim_tokens"], 34000)
+        self.assertIn("undercount", d["sim_tokens_note"])
 
     def test_the_simulator_key_pools_across_scenarios(self):
         """Fable's Q5: the scenario's sha256 sits beside the key, so many
@@ -433,6 +438,10 @@ class TestAConversationAcrossProcesses(ConverseCase):
         self.assertEqual(rc, 0)
         self.assertEqual(out["app_calls_max"], 16)
         self.assertEqual(out["simulator_replies_max"], 16)
+        # #191: a reply summed over its calls, not the last call alone.
+        self.assertEqual(out["fresh_launch_tokens"],
+                         [16 * 47_000, 16 * 50_000])
+        self.assertIn("summed", out["note"])
         self.assertEqual(self.chat_calls(), [])
 
 

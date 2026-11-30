@@ -193,10 +193,16 @@ SIMULATOR_VOIDS = ("reply", "never_reveal")
 SIMULATOR_ERRORS = ("none", "benign", "critical")
 FLAG_RULINGS = ("real", "not_real", "unclear")
 LABEL_ROLES = ("owner", "delegate")
-# proposal SS6: a reply costs 17-35k tokens of overhead (the user tests'
-# measure), fresh or continued: 2a measured ~25.5k fresh, ~26.9k continued
-# (#190), as a continued reply re-reads its whole context.
-LAUNCH_TOKENS = (17_000, 35_000)
+# A reply's tokens summed over its API calls, fresh or continued (#190: a
+# continued reply re-reads its whole context). 2a's Agent results showed
+# ~25.5k fresh, ~26.9k continued, but that is a launch's last call only; a
+# reply takes about two calls (a Read, then the answer), and summed it was
+# ~47-50k (#191; the proposal's SS6 17-35k was the same last-call figure).
+LAUNCH_TOKENS = (47_000, 50_000)
+# --sim-tokens is what the Agent result shows: the launch's last call.
+SIM_TOKENS_NOTE = ("sim_tokens is an undercount: each is the Agent result's "
+                   "last API call, not the launch's sum. Summed tokens ran "
+                   "~1.8-1.9x it (#191)")
 SESSION_FILE = "session.json"
 AGENT_FILE = os.path.join(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))), "agents", "simulated-user.md")
@@ -972,12 +978,14 @@ def cmd_estimate(a):
           "fresh_launch_tokens": [replies * LAUNCH_TOKENS[0],
                                   replies * LAUNCH_TOKENS[1]],
           "continued_tokens": "the same as fresh: a continued reply "
-                              "re-reads its whole context (measured "
-                              "~26.9k vs ~25.5k fresh, 2026-11-29)",
+                              "re-reads its whole context (~47-50k a "
+                              "reply summed over its calls, 2026-11-29)",
           "note": "maxima: a conversation that stops early costs less. "
                   "Restarts add conversations, capped by --max-sims. "
-                  "Simulator tokens are the Claude plan's; app calls are "
-                  "the app's own cost",
+                  "Simulator tokens are the Claude plan's, summed over "
+                  "each launch's calls (converse status shows only each "
+                  "launch's last call, ~1.8-1.9x less); app calls are the "
+                  "app's own cost",
           "rows": rows})
     return run_cases.EXIT_OK
 
@@ -1320,6 +1328,7 @@ def cmd_status(a):
                      simulator=transcript["simulator"],
                      simulator_key=simulator_key(transcript["simulator"]),
                      sim_tokens=transcript["sim_tokens"],
+                     sim_tokens_note=SIM_TOKENS_NOTE,
                      stop_goal=(transcript.get("stop") or {}).get("goal"),
                      flag_details=transcript.get("flag_details") or [],
                      labels={role: {k: v for k, v in row.items()
@@ -1352,6 +1361,7 @@ def cmd_status(a):
           "simulator_voids": sum(g["simulator_voids"]
                                  for g in groups.values()),
           "harness_voids": sum(g["harness_voids"] for g in groups.values()),
+          "sim_tokens_note": SIM_TOKENS_NOTE,
           "by_simulator_key": groups,
           "note": "per simulator key, never pooled across keys (proposal "
                   "SS3); `unpooled` holds unknown or mixed model ids and "
