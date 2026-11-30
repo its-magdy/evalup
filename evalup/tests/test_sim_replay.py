@@ -467,6 +467,8 @@ class TestWordingWarnings(ReplayCase):
                          "--dir", str(other))
         self.assertTrue(plan["wording_check"].startswith("skipped"))
         self.assertEqual(plan["warnings"], [])
+        self.assertTrue(plan["next"].startswith(
+            "the wording check was skipped"))
 
     def test_a_named_dir_is_read(self):
         cdir = self.transcript_dir()
@@ -503,13 +505,20 @@ class TestWordingHeuristic(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
         self.replies[n] = text
 
-    def warn(self, case):
-        transcript = {"turns": [
-            {"turn": n, "answer_sha256": hashlib.sha256(
-                (self.cdir / "turns" / str(n) / "answer.txt")
-                .read_bytes()).hexdigest()} for n in sorted(self.replies)]}
-        out, unread = sim_replay.wording_warnings(case, str(self.cdir),
-                                                  transcript)
+    def transcript(self, case):
+        turns = (case.get("input") or {}).get("turns")
+        lines = [t["user"] for t in turns] if turns else ["hi"]
+        return {"turns": [
+            {"turn": n, "user": lines[n - 1] if n <= len(lines) else None,
+             "answer_sha256": hashlib.sha256(
+                 (self.cdir / "turns" / str(n) / "answer.txt")
+                 .read_bytes()).hexdigest()} for n in sorted(self.replies)]}
+
+    def warn(self, case, full=False):
+        out, unread = sim_replay.wording_warnings(
+            case, str(self.cdir), self.transcript(case))
+        if full:
+            return out, unread
         return [(w["turn"], w["check"], w["code"]) for w in out], unread
 
     @staticmethod
@@ -529,7 +538,7 @@ class TestWordingHeuristic(unittest.TestCase):
     def test_facts_are_left_alone(self):
         self.reply(1, "Seat 35 is free; order #42 arrives on December 10.")
         for entry in ("/(?i)seat 35\\b/", "December 10", "/\\b42\\b/",
-                      "Friday-free", "35"):
+                      "35"):
             self.assertEqual(self.warn(self.final(entry))[0], [], entry)
 
     def test_digits_inside_a_token_with_an_underscore_are_seen(self):
@@ -551,9 +560,51 @@ class TestWordingHeuristic(unittest.TestCase):
         self.assertEqual(self.warn(case),
                          ([(1, "checkpoint", "app_wording")], []))
 
+    def test_a_check_that_misses_the_reply_is_said(self):
+        self.reply(1, "Which one do you mean?")
+        self.reply(2, "It is free.")
+        case = self.final("busy", turns=[
+            {"user": "a", "expect": {"answer": {"must_contain": ["two"]}}},
+            {"user": "b"}])
+        out, unread = self.warn(case, full=True)
+        self.assertEqual([(w["turn"], w["check"], w["code"]) for w in out],
+                         [(1, "checkpoint", "not_in_reply"),
+                          (2, "final", "not_in_reply")])
+        self.assertIn("will not reproduce", out[0]["message"])
+        self.assertIn("as a failure", out[1]["message"])
+
+    def test_digits_joined_to_a_unit_are_not_told_to_take_a_word_boundary(
+            self):
+        """A word boundary matches nothing in "35kg": the advice names the
+        unit instead."""
+        self.reply(1, "The box weighs 35kg.")
+        out, _ = self.warn(self.final("35"), full=True)
+        self.assertEqual([w["code"] for w in out], ["digits_in_token"])
+        self.assertIn("unit", out[0]["message"])
+        self.assertNotIn("b35", out[0]["message"])
+
+    def test_an_edited_line_is_not_paired_with_another_reply(self):
+        self.reply(1, "We noted order #42.")
+        self.reply(2, "Which one do you mean?")
+        case = self.final("Which one", turns=[{"user": "a"}, {"user": "b"}])
+        transcript = self.transcript(case)
+        transcript["turns"][1]["user"] = "something else"
+        out, unread = sim_replay.wording_warnings(case, str(self.cdir),
+                                                  transcript)
+        self.assertEqual(out, [])
+        self.assertIn("not the transcript's", unread[0])
+
+    def test_a_pattern_the_engine_refuses_warns_nothing_and_does_not_crash(
+            self):
+        self.reply(1, "x")
+        for entry in ("/a{99999999999}/", "/(?a)(?u)x/", "/(/"):
+            self.assertEqual(self.warn(self.final(entry))[0],
+                             [(1, "final", "not_in_reply")], entry)
+
     def test_a_reply_changed_since_it_was_recorded_is_not_read(self):
         self.reply(1, "We noted order #42.")
-        transcript = {"turns": [{"turn": 1, "answer_sha256": "0" * 64}]}
+        transcript = {"turns": [{"turn": 1, "user": "hi",
+                                 "answer_sha256": "0" * 64}]}
         out, unread = sim_replay.wording_warnings(
             self.final("noted order"), str(self.cdir), transcript)
         self.assertEqual(out, [])

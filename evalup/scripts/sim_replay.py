@@ -42,12 +42,14 @@ k = 3, and which a human accepted. This script does the mechanical parts.
       --dir), and warned on when it matched a phrase of two or more words
       with only spaces between them (`app_wording`: the app's own
       wording, which fails an app that says it otherwise or answers
-      without asking) or digits inside a longer token (`digits_in_token`:
-      "35" in "...035"). Not seen: a number written as a word
-      ("sixteen"), a zero-width match, every_turn, must_not_contain;
+      without asking), digits inside a longer token (`digits_in_token`:
+      "35" in "...035"), or nothing (`not_in_reply`). Not seen, among
+      others (wording_warnings says which): a number written as a word
+      ("sixteen"), a one-word pin, every_turn, must_not_contain;
       simulate.md SS3 says what to check instead. `wording_check` says
       "done", "partial" (a turn's reply missing or changed since it was
-      recorded) or why it was skipped.
+      recorded, or its line edited) or why it was skipped, and `next`
+      leads with it when it is not "done".
 
   check  --draft D --run <run dir>
       REPRODUCES iff, on every one of the k >= 3 repeats, every turn was
@@ -291,9 +293,11 @@ def state_document(state_dir):
 
 # -- the wording check (#188) -------------------------------------------------
 
-# A phrase: two or more words (runs of letters, any script) with only
-# spaces between them, looked for inside the text a check matched, so a
-# pattern that matches more than the phrase (`noted order.*`) is still seen.
+# A phrase: two or more words (runs of letters as Python's \\w reads them)
+# with only spaces between them, looked for inside the text a check
+# matched, so a pattern that matches more than the phrase (`noted
+# order.*`) is still seen. Scripts written without spaces, and letters
+# with combining marks (which \\w does not count), are not seen.
 PHRASE_RE = re.compile(r"[^\W\d_]+(?:[^\S\n]+[^\W\d_]+)+")
 MAX_MATCHES = 50        # occurrences looked at per entry
 
@@ -326,17 +330,22 @@ def recorded_transcript(state_dir, provenance, given_dir):
 
 
 def checked_turns(case):
-    """(turn number, which, expect) for each answer check the review wrote:
-    an earlier turn's own `expect` (a checkpoint), and the case's final
-    `expect`, which is the last turn's claim. The last turn's own `expect`
-    is not one: the runner reads the case's (final_turn_expect)."""
+    """(turn number, which, expect, the draft's line) for each answer check
+    the review wrote: an earlier turn's own `expect` (a checkpoint), and
+    the case's final `expect`, which is the last turn's claim. The last
+    turn's own `expect` is not one: the runner reads the case's
+    (final_turn_expect)."""
     turns = (case.get("input") or {}).get("turns")
     if not isinstance(turns, list) or not turns:
-        return [(1, "final", case.get("expect"))]
-    out = [(n, "checkpoint", t["expect"])
+        messages = (case.get("input") or {}).get("messages") or [{}]
+        last = messages[-1] if isinstance(messages[-1], dict) else {}
+        return [(1, "final", case.get("expect"), last.get("content"))]
+    out = [(n, "checkpoint", t["expect"], t.get("user"))
            for n, t in enumerate(turns[:-1], 1)
            if isinstance(t, dict) and t.get("expect")]
-    return out + [(len(turns), "final", case.get("expect"))]
+    last = turns[-1] if isinstance(turns[-1], dict) else {}
+    return out + [(len(turns), "final", case.get("expect"),
+                   last.get("user"))]
 
 
 def spans(entry, text):
@@ -349,7 +358,8 @@ def spans(entry, text):
             found = run_bounded(lambda: [
                 m.span() for _, m in zip(range(MAX_MATCHES),
                                          re.finditer(entry[1:-1], text))])
-        except (re.error, RegexTimeout):
+        except (re.error, RegexTimeout, OverflowError, ValueError,
+                RecursionError):
             return []
         return [(a, b) for a, b in found if b > a]
     needle, found, at = nfc(entry), [], 0
@@ -368,14 +378,19 @@ def in_token(c):
     return c.isalnum() or c == "_"
 
 
-def recorded_answer(cdir, transcript, n):
+def recorded_answer(cdir, transcript, n, line):
     """(text, why not) for the app's reply at turn n: turns/<n>/answer.txt,
-    only while its sha256 is still the one the transcript recorded."""
+    only while the draft's line at turn n is the transcript's (an edited
+    draft pairs turns otherwise) and the reply's sha256 is still the one
+    the transcript recorded."""
     path = os.path.join(cdir, "turns", str(n), "answer.txt")
     turn = next((t for t in transcript.get("turns") or []
                  if isinstance(t, dict) and t.get("turn") == n), None)
     if turn is None or not os.path.isfile(path):
         return None, f"turn {n}: no recorded reply"
+    if line is not None and line != turn.get("user"):
+        return None, (f"turn {n}: the draft's line is not the transcript's "
+                      "(a turn edited, added or dropped)")
     want = turn.get("answer_sha256")
     if want and file_sha256(path) != want:
         return None, f"turn {n}: answer.txt changed since it was recorded"
@@ -396,22 +411,29 @@ def wording_warnings(case, cdir, transcript):
         asking ("which <name>");
       - digits_in_token: digits that sit inside a longer token there
         ("35" inside "...035" or "user_35"), so a name or a longer number
-        satisfies it.
+        satisfies it ("35kg" too: the unit may be the fact);
+      - not_in_reply: it did not match the reply at all. On a checkpoint
+        the replay stops there, so it will not reproduce; on the final
+        expect it reproduces as a failure, which is right only when that
+        failure is the claim.
 
     A heuristic on the recorded reply alone. It does not see a number
-    written as a word ("sixteen"), a zero-width or lookaround-only match,
-    must_not_contain, every_turn or a judged rule; and a phrase that IS the
-    claim (a fixed disclaimer) is warned on too: the reviewer says why it
-    stays."""
+    written as a word ("sixteen"), a one-word pin ("which"), digits after
+    a `.`, `:` or `-` ("3.35"), words split by punctuation or markup, a
+    zero-width match, past the first 50 matches, must_not_contain,
+    every_turn or a judged rule; and a phrase that IS the claim (a
+    multi-word name, a fixed term) is warned on too: the reviewer keeps it
+    and says why in the draft's `notes:`, which the reproduce check does
+    not hash."""
     out, unread = [], []
-    for n, which, expect in checked_turns(case):
+    for n, which, expect, line in checked_turns(case):
         answer = (expect or {}).get("answer") if isinstance(expect, dict) \
             else None
         entries = (answer or {}).get("must_contain") \
             if isinstance(answer, dict) else None
         if not isinstance(entries, list) or not entries:
             continue
-        text, why = recorded_answer(cdir, transcript, n)
+        text, why = recorded_answer(cdir, transcript, n, line)
         if text is None:
             unread.append(why)
             continue
@@ -421,15 +443,28 @@ def wording_warnings(case, cdir, transcript):
             if entry is None:
                 continue
             found = spans(entry, text)
+            where = f"turn {n} ({which})"
+            if not found:
+                out.append({
+                    "turn": n, "check": which, "entry": raw,
+                    "code": "not_in_reply", "answer_path": path,
+                    "message": f"{where}: {raw!r} does not match the app's "
+                               "recorded reply" + (
+                                   ": the replay stops at this checkpoint "
+                                   "and will not reproduce"
+                                   if which == "checkpoint" else
+                                   ": the replay reproduces as a failure, "
+                                   "right only when that failure is the "
+                                   "claim")})
+                continue
             phrase = next((m.group(0) for a, b in found
                            for m in [PHRASE_RE.search(text[a:b])] if m),
                           None)
-            inside = next((text[a:b] for a, b in found
+            inside = next(((a, b) for a, b in found
                            if text[a:b].isdigit() and (
                                (a > 0 and in_token(text[a - 1]))
                                or (b < len(text) and in_token(text[b])))),
                           None)
-            where = f"turn {n} ({which})"
             if phrase is not None:
                 out.append({
                     "turn": n, "check": which, "entry": raw,
@@ -439,18 +474,28 @@ def wording_warnings(case, cdir, transcript):
                                "words of the app's own reply: an app that "
                                "states the same fact in other words, or "
                                "answers without asking, fails it. Check the "
-                               "fact (a name, a number, yes or no), or keep "
-                               "it and say why the phrase is the claim"})
+                               "fact (a name, a number, yes or no); a "
+                               "multi-word name or fixed term may stay: say "
+                               "why in the draft's notes:"})
             if inside is not None:
+                a, b = inside
+                digits = text[a:b]
+                lettered = any(c.isalpha() for c in
+                               text[max(0, a - 1):a] + text[b:b + 1])
                 out.append({
                     "turn": n, "check": which, "entry": raw,
-                    "code": "digits_in_token", "matched": inside,
+                    "code": "digits_in_token", "matched": digits,
                     "answer_path": path,
                     "message": f"{where}: {raw!r} matched digits inside a "
                                "longer token of the app's reply (a name or "
-                               "a longer number satisfies it): bound it, "
-                               f"e.g. /\\b{inside}\\b/, or add the word "
-                               "before it"})
+                               "a longer number satisfies it): " + (
+                                   "if a unit or word joined to them is the "
+                                   "fact, check it with them; else bound "
+                                   f"them (/(?<![\\w.:-]){digits}(?![\\w])/)"
+                                   if lettered else
+                                   f"bound them, e.g. /\\b{digits}\\b/") +
+                               "; plan again, and read whether the new "
+                               "check still matches the reply"})
     return out, unread
 
 
@@ -512,15 +557,18 @@ def cmd_plan(a):
         else ([], [])
     if unread:
         skipped = "partial: not read: " + "; ".join(unread)
+    check_note = "" if not skipped else (
+        f"the wording check was {skipped.split(':')[0]} (`wording_check`): ")
     step = (f"evalup run-cases --plan {plan_path} --out {run_dir}, then "
             f"evalup sim-replay check --draft {a.draft} --run {run_dir}")
     print(json.dumps({
         "plan": plan_path, "case_id": case["id"], "case_sha256": sha,
         "k": a.k, "run_dir": run_dir,
         "wording_check": skipped or "done", "warnings": warnings,
-        "next": (f"read the {len(warnings)} warning(s) first: an edit means "
-                 "plan again; or keep the checks and " + step) if warnings
-        else step,
+        "next": check_note + ((
+            f"read the {len(warnings)} warning(s) first: an edit means "
+            "plan again; or keep the checks (say why in the draft's notes:) "
+            "and " + step) if warnings else step),
         "note": "the run is written under simulations/, outside reports/: "
                 "no run history, series or gate reads it"}, indent=2))
     return 0

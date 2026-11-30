@@ -113,21 +113,24 @@ For a transcript worth keeping:
    the reply before it ("asks for the order number"), so a divergent replay
    stops where it diverges, and the final `expect` the transcript now makes
    knowable. Answer checks for a trace-less app. Check a fact, not a phrase: a
-   checkpoint on the app's wording ("which omar") fails an app that
+   checkpoint on the app's wording ("which <name>") fails an app that
    answers without asking, and watch for digits inside names ("35" in
    "…035") and numbers written as words ("sixteen").
 3. `evalup sim-replay plan --draft <draft> --state-dir <state>` (it
-   converts the state itself, `datasets/` or not), then the `evalup
-   run-cases` command it prints (run it in the background if the pace
-   makes it long), then `evalup sim-replay check --draft <draft> --run
-   <run dir>`. Against the app build the transcript was recorded on: a
-   changed app makes a different replay. Read plan's `warnings` first:
-   a checkpoint's or the final `must_contain` that matched two or more of
-   the app's own words (`app_wording`) or digits inside a longer token
-   (`digits_in_token`) in that turn's recorded reply. A warning never
-   refuses: fix the check and plan again, or keep it and say why the
-   phrase is the claim. It does not see a number written as a word, nor
-   `every_turn`; `wording_check: partial` names a reply it could not read.
+   converts the state itself, `datasets/` or not). Read its `warnings`
+   before anything runs; each one is a hint and never refuses.
+   `app_wording`: a checkpoint's or the final `must_contain` matched two
+   or more of the app's own words in that turn's recorded reply.
+   `digits_in_token`: it matched digits inside a longer token.
+   `not_in_reply`: it matched nothing there. Fix the check and plan again,
+   or keep it and say why in the draft's `notes:` (outside the check's
+   hash). It does not see a number written as a word, a one-word pin or
+   `every_turn`. `wording_check` is `done`, or `partial` or `skipped`
+   with the reason (pass `--dir` for a moved conversation). Then the
+   `evalup run-cases` command it prints (run it in the background if the
+   pace makes it long), then `evalup sim-replay check --draft <draft>
+   --run <run dir>`. Against the app build the transcript was recorded
+   on: a changed app makes a different replay.
 4. Reproduced: Edit its `provenance_check_line` under the draft's
    `provenance:`. Not reproduced: drop it, or end it earlier, or fix a
    checkpoint, and check again.
