@@ -573,6 +573,24 @@ class TestWordingHeuristic(unittest.TestCase):
         self.assertIn("will not reproduce", out[0]["message"])
         self.assertIn("as a failure", out[1]["message"])
 
+    def test_an_approval_interrupt_turn_is_said_unscored_not_a_failure(
+            self):
+        """#186 with #188: an interrupted turn's answer.txt is empty, but
+        the replay leaves its answer unscored, so the case is unscored:
+        not the failure not_in_reply would predict."""
+        self.reply(1, "Which one do you mean?")
+        self.reply(2, "")
+        case = self.final("approved", turns=[{"user": "a"}, {"user": "b"}])
+        transcript = self.transcript(case)
+        transcript["turns"][1]["interrupted"] = True
+        out, unread = sim_replay.wording_warnings(case, str(self.cdir),
+                                                  transcript)
+        self.assertEqual([(w["turn"], w["check"], w["code"]) for w in out],
+                         [(2, "final", "approval_interrupt")])
+        self.assertEqual(unread, [])
+        self.assertIn("--through 1", out[0]["message"])
+        self.assertNotIn("as a failure", out[0]["message"])
+
     def test_digits_joined_to_a_unit_are_not_told_to_take_a_word_boundary(
             self):
         """A word boundary matches nothing in "35kg": the advice names the

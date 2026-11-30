@@ -86,7 +86,8 @@ A **transcript** is a conversation that ended `stopped`, `max_turns`,
 run that ended on an approval interrupt with no text: the app is waiting
 for the user to approve, so nothing failed and it is not flagged;
 converse's `warning` says a replay through that turn leaves its `answer`
-unscored). `unscored` is a void: `void: reply` or `never_reveal` is a simulator error (never sent), `harness` is not.
+unscored). `unscored` is a void: `void: reply` or `never_reveal` is a
+simulator error (never sent), `harness` is not.
 Review the flagged transcripts first (`max_turns`, `goal_not_met`,
 `turn_error`), but read a flag as a reading-order hint, not a finding: the
 simulator's `goal` is the user's satisfaction ("got what I came for"), so a
@@ -122,7 +123,9 @@ For a transcript worth keeping:
    `app_wording`: a checkpoint's or the final `must_contain` matched two
    or more of the app's own words in that turn's recorded reply.
    `digits_in_token`: it matched digits inside a longer token.
-   `not_in_reply`: it matched nothing there. Fix the check and plan again,
+   `not_in_reply`: it matched nothing there. `approval_interrupt`: the
+   turn ended on one, so the replay is unscored; end it before that turn
+   with `--through`. Fix the check and plan again,
    or keep it and say why in the draft's `notes:` (outside the check's
    hash). It does not see a number written as a word, a one-word pin or
    `every_turn`. `wording_check` is `done`, or `partial` or `skipped`

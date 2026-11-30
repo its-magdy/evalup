@@ -412,6 +412,8 @@ def wording_warnings(case, cdir, transcript):
       - digits_in_token: digits that sit inside a longer token there
         ("35" inside "...035" or "user_35"), so a name or a longer number
         satisfies it ("35kg" too: the unit may be the fact);
+      - approval_interrupt: the turn ended on an approval interrupt with
+        no text (#186), so a replay through it is unscored;
       - not_in_reply: it did not match the reply at all. On a checkpoint
         the replay stops there, so it will not reproduce; on the final
         expect it reproduces as a failure, which is right only when that
@@ -432,6 +434,19 @@ def wording_warnings(case, cdir, transcript):
         entries = (answer or {}).get("must_contain") \
             if isinstance(answer, dict) else None
         if not isinstance(entries, list) or not entries:
+            continue
+        turn = next((t for t in transcript.get("turns") or []
+                     if isinstance(t, dict) and t.get("turn") == n), None)
+        if isinstance(turn, dict) and turn.get("interrupted"):
+            # #186: the replay leaves this turn's answer unscored, so the
+            # case is unscored, neither the reproduced failure nor a stop.
+            out.append({
+                "turn": n, "check": which, "code": "approval_interrupt",
+                "message": f"turn {n} ({which}): the app ended this turn on "
+                           "an approval interrupt with no text, so a replay "
+                           "leaves its answer unscored and the case "
+                           "unscored; past turn 1, `sim-replay write "
+                           f"--through {n - 1}` ends the replay before it"})
             continue
         text, why = recorded_answer(cdir, transcript, n, line)
         if text is None:

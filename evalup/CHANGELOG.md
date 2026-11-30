@@ -54,12 +54,14 @@ says when a release bumps it.
   without a reproduce check bound to it (`replay_unchecked`) and a replay
   in the holdout or a canary (`replay_sealed`). `convert-suite
   --scenario-file` and `--replay-file` convert one such file each.
-  `simulate` stays a reserved case key. `SCORING_VERSION` unchanged: no verdict moves.
+  `simulate` stays a reserved case key.
   `sim-replay plan` warns, never refuses, when a `must_contain` the review
   wrote matched a phrase of the app's own reply at that turn of the
   transcript (`app_wording`: "which <name>" fails an app that answers
   without asking), digits inside a longer token (`digits_in_token`:
-  "35" inside "…035"), or nothing (`not_in_reply`) (#188). It finds the
+  "35" inside "…035"), or nothing (`not_in_reply`), and when the turn
+  ended on an approval interrupt with no text (`approval_interrupt`: a
+  replay through it is unscored) (#188, #186). It finds the
   transcript by its sha256 under `simulations/runs` (or `--dir`) and
   says `wording_check: done`, `partial` or `skipped`, with the reason.
   `convert-suite <state>` converts a state that has a `simulations/`
@@ -69,7 +71,8 @@ says when a release bumps it.
   `record_id_pattern`), which the adapter-and-profile-only workaround
   dropped (#192). `plan` now converts the whole state, so a broken case
   file under `datasets/` stops it as it stops a run (`--converted`
-  still skips the conversion).
+  still skips the conversion). `SCORING_VERSION` unchanged: no verdict
+  moves.
 
 - **An earliest safe start (#168).** Pacing is per process, so under
   `invocation.rate_limit` the dry run names `earliest_start.not_before`
