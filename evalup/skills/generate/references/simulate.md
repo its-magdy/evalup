@@ -76,18 +76,17 @@ start. Per scenario:
 
 At most four conversations at a time. Then `evalup converse status
 --session <dir>`, per simulator key: transcripts, simulator and harness
-voids, app errors, interrupts, flags by code, replies and tokens by
+voids, app errors, approval interrupts, flags by code, replies and tokens by
 launch mode.
 
 ## 3. Review, replay, reproduce
 
 A **transcript** is a conversation that ended `stopped`, `max_turns`,
-`app_error` (a 4xx or an empty answer) or `interrupted` (an `ag-ui` run
-that ended on an approval interrupt with no text: the app is waiting for
-the user to approve, so nothing failed and it is not flagged; converse's
-`warning` says a replay through that turn leaves its `answer` unscored).
-`unscored` is a void: `void: reply`
-or `never_reveal` is a simulator error (never sent), `harness` is not.
+`app_error` (a 4xx or an empty answer) or `approval_interrupt` (an `ag-ui`
+run that ended on an approval interrupt with no text: the app is waiting
+for the user to approve, so nothing failed and it is not flagged;
+converse's `warning` says a replay through that turn leaves its `answer`
+unscored). `unscored` is a void: `void: reply` or `never_reveal` is a simulator error (never sent), `harness` is not.
 Review the flagged transcripts first (`max_turns`, `goal_not_met`,
 `turn_error`), but read a flag as a reading-order hint, not a finding: the
 simulator's `goal` is the user's satisfaction ("got what I came for"), so a

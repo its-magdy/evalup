@@ -66,9 +66,8 @@ Six subcommands, one process per call:
       The transcript's summary, or the session's, PER SIMULATOR KEY (never
       pooled across keys): transcripts (the yield's denominator), simulator
       and harness voids, app errors, flags by code, replies and tokens by
-      launch mode, interrupts, and the labels by role with the rulings per
-      flag code.
-      Reads nothing the app wrote.
+      launch mode, approval interrupts, and the labels by role with the
+      rulings per flag code. Reads nothing the app wrote.
 
 Every call prints one JSON object on stdout. It names files, never their
 content, and no simulator text either (a stop's reason, a bad reply's
@@ -85,7 +84,7 @@ session (#37). `next` says what the skill does now:
 Statuses: open; stopped (the simulator stopped), max_turns (the cap with
 no stop, since an app that stonewalls is a likely real failure), app_error
 (a 4xx, or an answer with no text: the app's outcome, ended there) and
-interrupted (#186: an ag-ui run that ended on an approval interrupt with no
+approval_interrupt (#186: an ag-ui run that ended on an approval interrupt with no
 text, run_cases.stream_gap's #103 reason; the app is waiting for the user,
 nothing failed, and the simulator has no reply to read, so it ends there
 with a `warning`) -- the four that make a TRANSCRIPT; unscored, a void, with
@@ -179,10 +178,10 @@ LAUNCHES = ("new", "continued")
 OPEN, STOPPED, MAX_TURNS, APP_ERROR, UNSCORED, RESTART, CAPPED, ABANDONED = (
     "open", "stopped", "max_turns", "app_error", "unscored", "restart",
     "capped", "abandoned")
-APPROVAL_INTERRUPT = "interrupted"
+APPROVAL_INTERRUPT = "approval_interrupt"
 # The statuses that make a transcript: the yield's denominator, and the only
 # ones flagged. app_error is the app's 4xx or empty answer, ended there and
-# flagged turn_error. interrupted (#186) is a run that stopped at an approval
+# flagged turn_error. approval_interrupt (#186) is a run that stopped at an
 # interrupt with no text: the app's outcome, ended there, never flagged (the
 # app is waiting, nothing failed). unscored is a void: a simulator error
 # (`reply`, `never_reveal`) or the harness's (`harness`: no session id, a
@@ -1268,7 +1267,7 @@ def new_group():
     return {"transcripts": 0, "flagged": 0,
             "flag_counts": {code: 0 for code in FLAG_CODES},
             "simulator_voids": 0, "harness_voids": 0, "app_errors": 0,
-            "interrupts": 0,
+            "approval_interrupts": 0,
             "replies": {mode: {"replies": 0, "sim_tokens": 0, "voids": 0}
                         for mode in LAUNCHES},
             "labels": {role: {"labelled": 0,
@@ -1295,7 +1294,7 @@ def tally(group, cdir, t):
         return
     group["transcripts"] += 1
     group["app_errors"] += 1 if t["status"] == APP_ERROR else 0
-    group["interrupts"] += 1 if t["status"] == APPROVAL_INTERRUPT else 0
+    group["approval_interrupts"] += 1 if t["status"] == APPROVAL_INTERRUPT else 0
     flags = t.get("flags") or []
     group["flagged"] += 1 if flags else 0
     for code in flags:
@@ -1356,7 +1355,7 @@ def cmd_status(a):
           "note": "per simulator key, never pooled across keys (proposal "
                   "SS3); `unpooled` holds unknown or mixed model ids and "
                   "counts toward no decision-5 number. transcripts = ended "
-                  "stopped, max_turns, app_error or interrupted (an "
+                  "stopped, max_turns, app_error or approval_interrupt (an "
                   "approval interrupt with no text, never flagged): the "
                   "yield's denominator. simulator_voids are simulator "
                   "errors; harness_voids are not. labels count only those "

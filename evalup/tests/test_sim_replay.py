@@ -128,6 +128,15 @@ class TestWrite(ReplayCase):
         draft, payload = self.draft(cdir, "--through", "2")
         self.assertEqual(len(self.as_json(draft)["input"]["turns"]), 2)
 
+    def test_through_zero_is_refused_not_read_as_absent(self):
+        cdir = self.transcript_dir(lines=("when does it arrive?", "thanks"))
+        out = self.tmp / "zero.yaml"
+        rc, payload, _ = self.replay("write", "--dir", cdir, "--out",
+                                     str(out), "--through", "0")
+        self.assertEqual(rc, 2)
+        self.assertIn("--through 0", payload["error"])
+        self.assertFalse(out.exists())
+
     def test_a_void_is_not_replayed(self):
         rc, out, _ = self.start()
         self.turn(out["dir"], "not json")

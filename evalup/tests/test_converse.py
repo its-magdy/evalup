@@ -560,7 +560,7 @@ INTERRUPT = dict(FINISHED, outcome={"type": "interrupt", "interrupts": []})
 class TestApprovalInterrupt(ConverseCase):
     """#186: an ag-ui turn that ends on an approval interrupt with no text
     is the app waiting for the user, not an app_error: the conversation
-    ends `interrupted`, a transcript, with no turn_error flag (#103's
+    ends `approval_interrupt`, a transcript, with no turn_error flag (#103's
     reason, run_cases.stream_gap). Turn 1 answers; turn 2 is `second`."""
 
     second = agent_run(tool_call("c1", "move_order", '{"order": "42"}'),
@@ -595,9 +595,9 @@ class TestApprovalInterrupt(ConverseCase):
         self.assertEqual(rc, 0, proc.stdout + proc.stderr)
         return out, proc
 
-    def test_a_textless_interrupt_ends_it_interrupted_and_unflagged(self):
+    def test_a_textless_interrupt_ends_it_unflagged(self):
         out, proc = self.converse_to_turn_two()
-        self.assertEqual(out["status"], "interrupted")
+        self.assertEqual(out["status"], "approval_interrupt")
         self.assertEqual(out["next"], "done")
         self.assertEqual(out["reason"], "turn 2: the run ended on an "
                          "approval interrupt with no text")
@@ -614,12 +614,12 @@ class TestApprovalInterrupt(ConverseCase):
                           / "state.json").exists())
         rc, s, _ = self.converse("status", "--session", str(self.session))
         (group,) = s["by_simulator_key"].values()
-        self.assertEqual((group["transcripts"], group["interrupts"],
+        self.assertEqual((group["transcripts"], group["approval_interrupts"],
                           group["app_errors"], group["flagged"]),
                          (1, 1, 0, 0))
         self.assertEqual(group["flag_counts"]["turn_error"], 0)
         rc, d, _ = self.converse("status", "--dir", out["dir"])
-        self.assertEqual(d["status"], "interrupted")
+        self.assertEqual(d["status"], "approval_interrupt")
         self.assertIn("warning", d)
 
     def test_it_is_a_transcript_a_replay_can_draft(self):

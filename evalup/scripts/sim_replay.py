@@ -10,7 +10,7 @@ k = 3, and which a human accepted. This script does the mechanical parts.
   write  --dir C --out <state>/simulations/replays/<id>.yaml
          [--through N] [--id ID]
       Drafts the case from a transcript (ended `stopped`, `max_turns`,
-      `app_error` or `interrupted`; a void or an abandoned attempt is not
+      `app_error` or `approval_interrupt`; a void or an abandoned attempt is not
       one). Its default id is r-<session>-<conversation dir>, unique
       across sessions. Its input.turns
       are the opening lines and each simulated line, as `user:` turns,
@@ -84,7 +84,7 @@ from _common import (
 
 EXIT_NOT_REPRODUCED = 3
 TRANSCRIPT_STATUSES = ("stopped", "max_turns", "app_error",  # converse.py's
-                       "interrupted")
+                       "approval_interrupt")
 MIN_K = 3
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -124,7 +124,7 @@ def cmd_write(a):
             "void is a simulator or harness error, an attempt is not a "
             "transcript)")
     turns = transcript["turns"]
-    through = a.through or len(turns)
+    through = len(turns) if a.through is None else a.through
     if not 1 <= through <= len(turns):
         die(f"bad input: --through {through}: this transcript has "
             f"{len(turns)} turn(s)")

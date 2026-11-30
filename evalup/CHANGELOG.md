@@ -115,13 +115,14 @@ says when a release bumps it.
   (#186).** An `ag-ui` turn whose run ended on an approval interrupt and
   streamed no text (the app proposed a write and is waiting for the user)
   ended the conversation `app_error` ("no answer text") and flagged it
-  `turn_error`. It now ends `interrupted`, with #103's reason ("the run
-  ended on an approval interrupt with no text") and a `warning` that a
+  `turn_error`. It now ends `approval_interrupt`, with #103's reason ("the
+  run ended on an approval interrupt with no text") and a `warning` that a
   replay through that turn leaves its `answer` unscored. It is still a
   transcript (`sim-replay write` drafts it; `status` counts it under
-  `interrupts`), and it is never flagged. Non-blank text streamed before
-  the interrupt goes on as any answer does; whitespace alone stays
-  `app_error`, since the runner scores it. Both `turn_error` flags on 2a's
+  `approval_interrupts`), and it is never flagged. Non-blank text streamed
+  before the interrupt goes on as any answer does; whitespace alone stays
+  `app_error`, since the runner scores it. `sim-replay write --through 0`
+  is refused, no longer read as absent. Both `turn_error` flags on 2a's
   live run were this. Nothing is scored, so `SCORING_VERSION` is unchanged.
 - **Pre-flight's trace join waits for the health check's trace.** It
   checked the store the instant the response came back, but an exporter
