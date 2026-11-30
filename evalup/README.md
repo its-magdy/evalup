@@ -193,6 +193,9 @@ request to your app, editing a prompt.
   { "permissions": { "allow": ["Bash(git -C *)"] } }
   ```
 
+- **From a subagent:** it can load `/evalup:*` skills only when its
+  `tools:` list includes `Skill` or it has no `tools:` line at all.
+  `optimize` never loads from a subagent (`disable-model-invocation`).
 - **Headless: put the whole request in one prompt.** Pre-approvals belong to
   the turn that invoked the skill, so a `--resume` turn starts without them.
 - **Run the recipe from a terminal or a CI job.** A Claude Code session in

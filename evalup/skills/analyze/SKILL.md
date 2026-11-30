@@ -51,7 +51,7 @@ numbers), `${CLAUDE_PLUGIN_ROOT}/agents/judge.md` (judge runtime, model family)
 and `${CLAUDE_PLUGIN_ROOT}/skills/generate/references/case-format.md` (what a
 valid case is).
 
-Arguments, when the user typed any: `$ARGUMENTS`
+Arguments (blank if none): $ARGUMENTS
 
 ## `--transcripts <path>` — real conversations, before any dataset exists
 The error-analysis-first entry, and the one branch that needs **no profile, no
@@ -153,7 +153,9 @@ below answers `real` or `label_suspect`, then rewrite the file (the
 never-passed group is `label_suspect` from the start). If the write is
 denied, say so: optimize falls back to `verdicts.jsonl`.
 The user just fixing the top cluster by hand is success too. End by asking which clusters are real and which mean the case
-label is wrong. A wrong label is a proposed fix under `label_fixes:` in
+label is wrong. With nobody to answer (headless), the file is where the
+question waits: leave each cluster `unconfirmed`, say so, and `start` asks
+it next session. A wrong label is a proposed fix under `label_fixes:` in
 `dataset.yaml` until the owner decides; an applied one keeps `review`
 accepted, adds a dated `notes` line, bumps `dataset_version` and needs a
 re-pin — `${CLAUDE_PLUGIN_ROOT}/skills/generate/references/label-lifecycle.md`.

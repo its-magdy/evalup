@@ -42,7 +42,7 @@ allowed-tools: >-
 > output to the read-only `judge` / `trace-analyzer` subagents and working
 > from their summaries.
 
-Arguments, when the user typed any: `$ARGUMENTS`
+Arguments (blank if none): $ARGUMENTS
 
 User-invoked only (`disable-model-invocation`): this skill edits the user's
 prompts and spends sealed holdout looks, so it starts when they type

@@ -83,12 +83,14 @@ the scored non-canary cases, gating or not -- is below R.
 TIMESTAMP SEGMENT of its run id (<mode>-<YYYYMMDDTHHMMSSZ>), never by mtime,
 which drifts when a report is regenerated or a directory is copied. `--mode`
 narrows it, because the newest run is often a smoke and the gate wants the
-regression.
+regression. With a run directory, `--mode` is a check instead: a run of
+another mode is exit 2 (F-133).
 
 Usage:
   gate.py <reports/<run-id>> [--max-infra-rate 0.05] [--require-canaries]
           [--baseline <run>]... [--min-pass-rate R] [--no-verify] [--json]
   gate.py <reports/> --latest [--mode regression] [--json]
+  gate.py <reports/<run-id>> --mode regression     # refuses a run of another mode
 """
 import argparse
 import json
@@ -692,7 +694,8 @@ def main():
                     help="treat path as reports/ and gate its newest run, by "
                          "the run id's timestamp segment (never mtime)")
     ap.add_argument("--mode", help="with --latest, only runs of this mode "
-                                   "(e.g. regression)")
+                                   "(e.g. regression); with a run directory, "
+                                   "refuse a run of any other mode")
     ap.add_argument("--max-infra-rate", type=float, default=0.05,
                     help="close the gate above this infra_rate "
                          "(default: %(default)s)")
@@ -722,9 +725,6 @@ def main():
     require_range("--max-infra-rate", a.max_infra_rate, lo=0, hi=1)
     if a.min_pass_rate is not None:
         require_range("--min-pass-rate", a.min_pass_rate, lo=0, hi=1)
-    if a.mode and not a.latest:
-        die("--mode only narrows --latest")
-
     run_dir = latest_run(a.path, a.mode) if a.latest else a.path
     results_path = os.path.join(run_dir, "results.json")
     if not os.path.isfile(results_path):
@@ -732,6 +732,10 @@ def main():
             "reports/<run-id>; pass --latest to gate the newest run under a "
             "reports/ directory")
     results = load_object(results_path)
+    if a.mode and not a.latest and results.get("mode") != a.mode:
+        die(f"bad input: --mode {a.mode}, but {run_dir} is a "
+            f"{results.get('mode')!r} run -- gate the run you meant, or drop "
+            "--mode")
     baseline = load_baselines(a.baseline, results, not a.no_verify, run_dir) \
         if a.baseline else None
     reasons, facts = evaluate(results, a.max_infra_rate, a.require_canaries,
