@@ -184,8 +184,9 @@ SIMULATOR_VOIDS = ("reply", "never_reveal")
 SIMULATOR_ERRORS = ("none", "benign", "critical")
 FLAG_RULINGS = ("real", "not_real", "unclear")
 LABEL_ROLES = ("owner", "delegate")
-# proposal SS6: a fresh launch costs 17-35k tokens of overhead (the user
-# tests' measure); a continued agent's cost is what 2a measures.
+# proposal SS6: a reply costs 17-35k tokens of overhead (the user tests'
+# measure), fresh or continued: 2a measured ~25.5k fresh, ~26.9k continued
+# (#190), as a continued reply re-reads its whole context.
 LAUNCH_TOKENS = (17_000, 35_000)
 SESSION_FILE = "session.json"
 AGENT_FILE = os.path.join(os.path.dirname(os.path.dirname(
@@ -937,11 +938,9 @@ def cmd_estimate(a):
           "app_calls_max": calls, "simulator_replies_max": replies,
           "fresh_launch_tokens": [replies * LAUNCH_TOKENS[0],
                                   replies * LAUNCH_TOKENS[1]],
-          "continued_tokens": "one launch's overhead per conversation "
-                              f"({n * LAUNCH_TOKENS[0]}-"
-                              f"{n * LAUNCH_TOKENS[1]}) plus each turn's "
-                              "re-read context: unmeasured until a "
-                              "session records --sim-tokens",
+          "continued_tokens": "the same as fresh: a continued reply "
+                              "re-reads its whole context (measured "
+                              "~26.9k vs ~25.5k fresh, 2026-11-29)",
           "note": "maxima: a conversation that stops early costs less. "
                   "Restarts add conversations, capped by --max-sims. "
                   "Simulator tokens are the Claude plan's; app calls are "

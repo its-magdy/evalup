@@ -182,6 +182,7 @@ from _common import (
     nfc,
     overlay_expect,
     replay_sha256,
+    replay_sha256_before_hashed,
     run_bounded,
     unsafe_case_id,
 )
@@ -977,7 +978,18 @@ def check_replay(rep, case_id, case, status):
                   "an accepted replay carries no provenance.check with "
                   "reproduced: true: run `evalup sim-replay plan`, the k = 3 "
                   "run and `sim-replay check` before accepting it")
-    elif check.get("case_sha256") != replay_sha256(case):
+    elif check.get("case_sha256") == replay_sha256(case):
+        return
+    elif check.get("case_sha256") == replay_sha256_before_hashed(case):
+        rep.error(case_id, "replay_unchecked",
+                  "provenance.check.case_sha256 is bound under the hash "
+                  "before REPLAY_HASHED (the whole case less review and "
+                  "gating), and it matches the case as it stands: nothing "
+                  "the check measured changed. Migrate it: set case_sha256 "
+                  f"to {replay_sha256(case)} in the check line, and in "
+                  "simulations/checks/<id>/draft.json and check.json "
+                  "(simulate.md §3)")
+    else:
         rep.error(case_id, "replay_unchecked",
                   "the replay changed after its reproduce check "
                   "(provenance.check.case_sha256 does not match the case): "

@@ -102,6 +102,13 @@ says when a release bumps it.
   body or URL needs still fails it; a real run and `--probe` refuse exactly
   as before.
 
+- **Continuing the simulator is no longer advised for cost (#190).** Live,
+  a continued reply used about as many tokens as a fresh launch (~26.9k vs
+  ~25.5k): each reply re-reads its whole context. simulate.md now launches
+  the simulator fresh each turn (continuing still works), `converse
+  estimate` says a continued reply costs what a fresh one does, and the
+  proposal's §6 records the measurement. No scoring change.
+
 ### Fixed
 
 - **Pre-flight's trace join waits for the health check's trace.** It
@@ -125,6 +132,13 @@ says when a release bumps it.
   refuse it at pre-flight, naming `otlp-file | response | view-only | none`.
   An adapter that ran with such a typo before must fix it. Intake only: the
   scoring version is unchanged.
+- **A reproduce check bound to the old replay hash is named (#189).** A
+  check line or plan record made before `REPLAY_HASHED` read as a bare
+  `replay_unchecked`, or "the draft changed". When its hash is the old
+  binding's and the draft is unchanged, the validator and `sim-replay
+  check` now say so and print the current hash to put in its place
+  (simulate.md §3). Still `replay_unchecked` until migrated: messages only,
+  `SCORING_VERSION` unchanged.
 
 ## [0.2.0] — 2026-11-27
 

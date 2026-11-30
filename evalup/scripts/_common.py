@@ -598,7 +598,18 @@ def replay_sha256(case):
     the case as canonical JSON, provenance.check left out. sim_replay.py
     writes it and validate_cases.py checks it, so an accepted replay whose
     turns or checks changed after its check is refused."""
-    body = {k: case[k] for k in REPLAY_HASHED if k in case}
+    return _replay_digest({k: case[k] for k in REPLAY_HASHED if k in case})
+
+
+def replay_sha256_before_hashed(case):
+    """The binding before REPLAY_HASHED (#189): the whole case less review,
+    gating and provenance.check. Read only to name an old check line or
+    plan record in a message; nothing is accepted on it."""
+    body = {k: v for k, v in case.items() if k not in ("review", "gating")}
+    return _replay_digest(body)
+
+
+def _replay_digest(body):
     if isinstance(body.get("provenance"), dict):
         body["provenance"] = {k: v for k, v in body["provenance"].items()
                               if k != "check"}

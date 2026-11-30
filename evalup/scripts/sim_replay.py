@@ -77,6 +77,7 @@ from _common import (
     die,
     loads_strict,
     replay_sha256,
+    replay_sha256_before_hashed,
     unsafe_case_id,
 )
 
@@ -410,6 +411,13 @@ def cmd_check(a):
     where = checks_dir(a.state_dir or state_of(a.run), case["id"])
     planned = read_json(os.path.join(where, "draft.json"), "the plan record")
     sha = replay_sha256(case)
+    if planned.get("case_sha256") != sha and planned.get(
+            "case_sha256") == replay_sha256_before_hashed(case):
+        die("bad input: the plan record is bound under the hash before "
+            "REPLAY_HASHED (the whole case less review and gating), and the "
+            f"draft is unchanged since: set its case_sha256 to {sha} "
+            f"({os.path.join(where, 'draft.json')}) and check again "
+            "(simulate.md §3)")
     if planned.get("case_sha256") != sha:
         die("bad input: the draft changed since `sim-replay plan` "
             f"({planned.get('case_sha256')} then, {sha} now): plan and run "
