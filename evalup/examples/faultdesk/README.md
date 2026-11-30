@@ -112,7 +112,25 @@ are `unplanned`. `score --converse-flags` scores the simulator's own flags
 against the same truth: the proposal's other way to reopen 2b, reported
 only.
 
-## The measurement, for the owner to approve (not run)
+## The measurement
+
+**Run once, on 2026-11-30, against `main` at `32437ed`.** The results are on
+#33. That run found five lines the parser misread without reaching its
+fallback answer, so `truth` could not see them:
+
+- "do you have …" read as a stock question;
+- "I don't want to cancel" read as a cancel request;
+- the first store named winning over the one asked about;
+- a price question with no order read as needing an order number;
+- a new address keeping the trailing "please".
+
+All five are fixed, and the run's own lines are pinned in
+`tests/test_fault_app.py` (`LIVE_MISREADS`). The fixes change answers, so a
+session recorded on the old build reads as `drift` under `truth` on this one.
+Score an old session with the build it ran on (`truth` records the sha256 of
+each file).
+
+What was pre-registered, and the commands as run:
 
 Pre-registered before any transcript exists:
 
