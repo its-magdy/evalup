@@ -58,10 +58,11 @@ start. Per scenario:
    --session <dir> --max-sims <N>`. It sends the opening and prints JSON
    naming files, never their content.
 2. While `next` is `simulate`: give the simulator the `assignment` path and
-   the newest `answer_path` (paths only, never pasted app text). First turn:
-   launch `evalup:simulated-user`. Later turns: **continue the same agent**
-   (send it the new answer path); if continuing is not possible, launch a
-   fresh one with the assignment path. Write its reply, verbatim, with the
+   the newest `answer_path` (paths only, never pasted app text). Each turn,
+   launch `evalup:simulated-user` fresh with the assignment path (it lists
+   every earlier turn). Continuing the same agent also works, but saves no
+   tokens: a reply re-reads its whole context either way (~26k measured,
+   2026-11-29). Write its reply, verbatim, with the
    Write tool to `<conversation dir>/replies/<n>.txt`, then
    `evalup converse turn --adapter <state>/adapter.yaml --dir <conversation
    dir> --reply-file <that file> --launch new|continued --sim-tokens <the

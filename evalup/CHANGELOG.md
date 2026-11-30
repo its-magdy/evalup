@@ -102,6 +102,13 @@ says when a release bumps it.
   body or URL needs still fails it; a real run and `--probe` refuse exactly
   as before.
 
+- **Continuing the simulator is no longer advised for cost (#190).** Live,
+  a continued reply used about as many tokens as a fresh launch (~26.9k vs
+  ~25.5k): each reply re-reads its whole context. simulate.md now launches
+  the simulator fresh each turn (continuing still works), `converse
+  estimate` says a continued reply costs what a fresh one does, and the
+  proposal's §6 records the measurement. No scoring change.
+
 ### Fixed
 
 - **Pre-flight's trace join waits for the health check's trace.** It

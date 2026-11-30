@@ -307,12 +307,16 @@ decision (§1, reasons 2 and 3).
   turns (a seventh for its `stop`, plus the growing transcript it re-reads)
   is therefore at least 100–210k tokens per conversation, and decision 5's
   30 transcripts roughly 3–6M, on top of the
-  app's own calls (`judge-run.md` §11's estimate method, reused). If the
-  skill can continue one simulator per conversation (resuming the same
-  agent with the app's reply), the overhead is paid about once, roughly
-  25–50k. That is unmeasured, and so is whether resuming works headless,
-  so 2a measures it. A Bash-holding simulator would land in the same
-  range. A cap, `--max-sims` (default 10), counts **conversations**, every
+  app's own calls (`judge-run.md` §11's estimate method, reused). This
+  note expected that continuing one simulator per conversation would pay
+  the overhead about once. **Measured in 2a's live run (2026-11-29), it
+  does not** (#190): a fresh launch used about 25.5k subagent tokens and a
+  continued reply about 26.9k, because each reply re-reads the whole
+  context, mostly from cache. Continuing worked (15 of 15, in one
+  session; headless is still unmeasured) but saves no tokens, so the
+  estimate counts every reply as a launch, and continuing is not a cost
+  measure. The session's 47 replies (32 fresh, 15 continued) came to
+  about 1.23M tokens, ~38.5k per conversation. A cap, `--max-sims` (default 10), counts **conversations**, every
   restart included, and a second cap counts launches. The estimate is
   printed before the first launch, as the judge pass does.
 - **Pacing.** App calls go through `evalup converse` and so through the
