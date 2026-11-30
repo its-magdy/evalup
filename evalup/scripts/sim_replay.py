@@ -9,9 +9,10 @@ k = 3, and which a human accepted. This script does the mechanical parts.
 
   write  --dir C --out <state>/simulations/replays/<id>.yaml
          [--through N] [--id ID]
-      Drafts the case from a transcript (ended `stopped`, `max_turns` or
-      `app_error`; a void or an abandoned attempt is not one). Its default
-      id is r-<session>-<conversation dir>, unique across sessions. Its input.turns
+      Drafts the case from a transcript (ended `stopped`, `max_turns`,
+      `app_error` or `interrupted`; a void or an abandoned attempt is not
+      one). Its default id is r-<session>-<conversation dir>, unique
+      across sessions. Its input.turns
       are the opening lines and each simulated line, as `user:` turns,
       through turn N when given (end the replay at the turn that failed).
       The app's recorded replies are NOT in it (the runner sends turns
@@ -82,7 +83,8 @@ from _common import (
 )
 
 EXIT_NOT_REPRODUCED = 3
-TRANSCRIPT_STATUSES = ("stopped", "max_turns", "app_error")  # converse.py's
+TRANSCRIPT_STATUSES = ("stopped", "max_turns", "app_error",  # converse.py's
+                       "interrupted")
 MIN_K = 3
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -180,8 +182,8 @@ def cmd_write(a):
             if isinstance(value, int) else q(str(value))))
     if len(turns) == 1:
         # One turn is a single-turn case: a conversation needs two
-        # (single_turn_conversation). An app_error on the first turn is
-        # still a transcript, so it can still be replayed.
+        # (single_turn_conversation). An app_error or an interrupt on the
+        # first turn is still a transcript, so it can still be replayed.
         turn = turns[0]
         lines += ["input:", "  messages:",
                   f"    # turn 1 ({turn['source']}); the app's reply was "
