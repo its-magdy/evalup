@@ -263,7 +263,7 @@ class TestReproduce(ReplayCase):
         rc, check, _ = self.replay("check", "--draft", str(draft), "--run",
                                    plan["run_dir"])
         self.assertEqual(rc, 2)
-        self.assertIn("before 2026-11-29", check["error"])
+        self.assertIn("before REPLAY_HASHED", check["error"])
         self.assertIn(replay_sha256(case), check["error"])
 
     def test_yield(self):
@@ -448,12 +448,12 @@ class TestValidatorRules(unittest.TestCase):
             "case_sha256": replay_sha256_before_hashed(case)}
         out = self.lint(case)
         self.assertIn("replay_unchecked", out)
-        self.assertIn("before 2026-11-29", out)
+        self.assertIn("before REPLAY_HASHED", out)
         self.assertIn(replay_sha256(case), out)
         case["input"]["turns"][1]["user"] = "c"
         out = self.lint(case)
         self.assertIn("replay_unchecked", out)
-        self.assertNotIn("before 2026-11-29", out)
+        self.assertNotIn("before REPLAY_HASHED", out)
         self.assertIn("changed after its reproduce check", out)
 
     def test_a_case_that_is_not_a_replay_is_untouched(self):

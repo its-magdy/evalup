@@ -983,7 +983,7 @@ def check_replay(rep, case_id, case, status):
     elif check.get("case_sha256") == replay_sha256_before_hashed(case):
         rep.error(case_id, "replay_unchecked",
                   "provenance.check.case_sha256 is bound under the hash "
-                  "before 2026-11-29 (the whole case less review and "
+                  "before REPLAY_HASHED (the whole case less review and "
                   "gating), and it matches the case as it stands: nothing "
                   "the check measured changed. Migrate it: set case_sha256 "
                   f"to {replay_sha256(case)} in the check line, and in "

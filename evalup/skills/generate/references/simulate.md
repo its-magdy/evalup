@@ -127,7 +127,8 @@ For a transcript worth keeping:
    accepted replay without a matching check (`replay_unchecked`) and a
    replay in the holdout or a canary (`replay_sealed`).
 
-**A check made before 2026-11-29** is bound to the old hash (the whole
+**A check made before `REPLAY_HASHED`** (#183, 2026-11-29) is
+bound to the old hash (the whole
 case less `review` and `gating`); since then it covers only what the run
 executes (`_common.REPLAY_HASHED`), so an old check line reads
 `replay_unchecked` and `sim-replay check` refuses its plan record. When

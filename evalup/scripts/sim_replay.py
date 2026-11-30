@@ -414,7 +414,7 @@ def cmd_check(a):
     if planned.get("case_sha256") != sha and planned.get(
             "case_sha256") == replay_sha256_before_hashed(case):
         die("bad input: the plan record is bound under the hash before "
-            "2026-11-29 (the whole case less review and gating), and the "
+            "REPLAY_HASHED (the whole case less review and gating), and the "
             f"draft is unchanged since: set its case_sha256 to {sha} "
             f"({os.path.join(where, 'draft.json')}) and check again "
             "(simulate.md §3)")
