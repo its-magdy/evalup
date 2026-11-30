@@ -737,8 +737,11 @@ class TestServerIdStyle(ConverseCase):
 class TestTurnDelayAcrossProcesses(ConverseCase):
     def test_the_delay_is_measured_from_the_last_reply(self):
         self.adapter(style="client-id", turn_delay_s=1.0)
-        rc, out, _ = self.start()
+        # The clock starts before start: the delay counts from turn 1's
+        # reply, which comes back inside start, so a clock started after
+        # start returns misses that time (0.85 s seen on CI, 3.9 floor).
         begun = time.time()
+        rc, out, _ = self.start()
         rc, out, _ = self.turn(out["dir"], say("when does it arrive?"))
         self.assertEqual(rc, 0)
         self.assertGreaterEqual(time.time() - begun, 0.9)
@@ -751,8 +754,9 @@ class TestRateBudgetAcrossProcesses(ConverseCase):
         adapter["invocation"]["rate_limit"] = {"min_interval_s": 1.0}
         (self.state / "adapter.json").write_text(json.dumps(adapter),
                                                  encoding="utf-8")
-        rc, out, _ = self.start()
+        # Before start, as above: the interval counts from turn 1's send.
         begun = time.time()
+        rc, out, _ = self.start()
         rc, out, _ = self.turn(out["dir"], say("when does it arrive?"))
         self.assertEqual(rc, 0)
         self.assertGreaterEqual(time.time() - begun, 0.9)
