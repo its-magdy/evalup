@@ -98,8 +98,9 @@ uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests 
   the power check's `headroom_note` (#159).
   2026-11-29: #175 fixed #117's flaky `--not-before` test (a `wait_run.py`
   race); #176 added dry-run auth and an earliest safe start (#168).
-  Later on 2026-11-29: #182 (`fde00cd`) refuses an unknown
-  `traces.source` at pre-flight (#181); #184 (`792446f`) one trace wait
+  Then #177 (the phase 2 proposal, #33), #179 (discover sets the trace
+  wait, #15), #180 (runner dedupe, #18). Later on 2026-11-29: #182
+  (`fde00cd`) refuses an unknown `traces.source` at pre-flight (#181); #184 (`792446f`) one trace wait
   per case at k > 1, #17's item 1, and pre-flight's join waits for its
   trace; #185 (`bbf843e`) `traces.source: jaeger` (api_v3, by trace id;
   #39's last option); #183 (`f6ed5ef`) multi-turn phase 2a, `evalup
@@ -109,8 +110,8 @@ uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests 
   (serial, 489 s; one earlier serial run hung in `test_example` and was
   killed at 20 min, not reproduced), ruff clean, all 30 CLIs answer
   `--help`, `claude plugin validate` passes for the plugin (one warning:
-  no icon) and the root marketplace. The 3.9 floor was not re-run locally;
-  CI runs it on every PR.
+  no icon) and the root marketplace. The 3.9 floor: 1708 passed
+  `--with pyyaml`; 1647 passed, 61 skipped (all PyYAML) without.
 - **What live sessions have shown.** Headless `/evalup:start` reaches a scored
   run on an unseen toy app (4.5 min, 3/3 planted flaws) and on a real ASP.NET
   Core app (3/5 planted flaws); two first-time-user rounds ran on RefApp
@@ -137,7 +138,7 @@ uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests 
   because the app drops tool parts) ran §8's five conversations: k = 3
   15/15, every turn carried the prior `answer.txt` verbatim (33/33 pairs),
   ~$0.72. **2026-11-29, #33 phase 2a live:** 32 simulated transcripts,
-  9 replays reproduced at k = 3, $2.05; the simulator's flags were 0 of 5
+  9 replays reproduced at k = 3, $2.64 with re-checks; the simulator's flags were 0 of 5
   real and missed the one real error (bar (ii) not met). **2026-11-29:** `tools: carried` live on a copy of that app
   patched to keep tool parts (k = 3 5/5, carried calls and results byte for
   byte 21/21, a text-only control re-called the tool 5/5, $0.88). The
@@ -228,7 +229,8 @@ uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests 
   2026-11-19; it replaced the blanket runner/scorer freeze of 2026-09).
   Changes to how evalup reaches an app (transport, intake) are allowed —
   that is what lets the run-time judge (#23) and reach (#39) proceed.
-  Multi-turn Phase 1 is built; later phases (§9 of the spec) are not. The
+  Multi-turn Phase 1 and phase 2a are built; 2b–2d and the rest of §9 are
+  not. The
   roadmap is issue #32, worked in step order.
 - **Out of plan by decision:** RAG/retrieval scoring, and the five "ideas worth
   stealing" from the 2026-08 review. Those are a greenfield wave, not
