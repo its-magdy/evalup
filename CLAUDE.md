@@ -11,7 +11,8 @@ documents named below, not here.
 ## Layout
 
 - **`evalup/`** — the plugin (v0.2.0). 7 skills (`start`, `discover`,
-  `generate`, `run`, `analyze`, `optimize`, `help`), 4 agents, 30 CLIs in
+  `generate`, `run`, `analyze`, `optimize`, `help`), 4 agents (`judge`,
+  `simulated-user`, `test-generator`, `trace-analyzer`), 30 CLIs in
   `scripts/` (each an `evalup <name>` subcommand; `_*.py` are shared
   modules), specs in `docs/`, the worked example in `examples/quickstart/`,
   five `claude plugin eval` cases in `evals/`.
@@ -32,7 +33,7 @@ one. The short version:
 
 ```sh
 cd evalup
-python3 -m unittest discover -s tests                    # 1607 tests, ~6 min
+python3 -m unittest discover -s tests                    # 1708 tests, ~8 min
 python3 tests/run_shards.py      # CI's 4 shards in parallel, ~50 s; not conclusive
 ruff check --config ruff.toml .                          # --config is required
 uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests -q
@@ -66,7 +67,7 @@ uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests 
   Since then (roadmap #32, PRs #44–#93): the keep rule and schema versions
   (#36–#38), the run-time judge, provisional only (#23), business rules
   (#25, #26), reach — `traces.source: response`, SSE, `invocation.mode:
-  exec` (#39; Jaeger not built), pacing (#76, #30), the **v0.1.0 tag**
+  exec` (#39; exec never run live), pacing (#76, #30), the **v0.1.0 tag**
   (#40), `bin/evalup` (#41), two stages (#42), the prose budget (#92).
   #96: `convert_suite` re-runs under uv without PyYAML (#95 stays open).
   On 2026-11-22, fixes for the #27 re-proof's issues (#97–#112):
@@ -97,13 +98,19 @@ uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests 
   the power check's `headroom_note` (#159).
   2026-11-29: #175 fixed #117's flaky `--not-before` test (a `wait_run.py`
   race); #176 added dry-run auth and an earliest safe start (#168).
-- **Health** (2026-11-29, #183's head `39f38e0`, on `main` at `fde00cd`):
-  1672 tests pass on 3.14 (the 3.9 floor `--with pyyaml` last passed in
-  full at 1592, before #176; #183's CI floor job passed; without PyYAML,
-  the tests that need it skip), ruff clean, all 30 CLIs
-  answer `--help`, `claude plugin validate` passes for the plugin (one
-  warning: no icon) and the root marketplace. #117's flaky `--not-before`
-  test (2 of 40 on 3.9) is fixed (#175): 0 of 40 on 3.9 and 3.14 since.
+  Later on 2026-11-29: #182 (`fde00cd`) refuses an unknown
+  `traces.source` at pre-flight (#181); #184 (`792446f`) one trace wait
+  per case at k > 1, #17's item 1, and pre-flight's join waits for its
+  trace; #185 (`bbf843e`) `traces.source: jaeger` (api_v3, by trace id;
+  #39's last option); #183 (`f6ed5ef`) multi-turn phase 2a, `evalup
+  converse` + `sim-replay` (#33); #193 (`d88a605`) amends 2b's evidence
+  bar: flag precision ≥ 2/3 and recall ≥ 1/2 against ≥ 10 known faults.
+- **Health** (2026-11-30, `main` at `d88a605`): 1708 tests pass on 3.14
+  (serial, 489 s; one earlier serial run hung in `test_example` and was
+  killed at 20 min, not reproduced), ruff clean, all 30 CLIs answer
+  `--help`, `claude plugin validate` passes for the plugin (one warning:
+  no icon) and the root marketplace. The 3.9 floor was not re-run locally;
+  CI runs it on every PR.
 - **What live sessions have shown.** Headless `/evalup:start` reaches a scored
   run on an unseen toy app (4.5 min, 3/3 planted flaws) and on a real ASP.NET
   Core app (3/5 planted flaws); two first-time-user rounds ran on RefApp
@@ -149,8 +156,8 @@ uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests 
   same way (its history before the #42 trim). The user tests' findings are in
   `~/Documents/Personal/Sandboxes/evalup-usertest/` (42) and
   `evalup-usertest-2/` (66) — **read-only**; each REPORT.md §2 is the ranked
-  list. The field-test folder is untouched. `evalup/docs/traces-jaeger.md` is
-  the Jaeger design note (not built).
+  list. The field-test folder is untouched. `evalup/docs/traces-jaeger.md`
+  describes the `jaeger` source as built (#185).
 - **Decided — do not re-propose:**
   - An app's own 5xx stays `infra_error`: its body was byte-identical to a
     provider outage's. A same-5xx-every-attempt case is flagged instead
