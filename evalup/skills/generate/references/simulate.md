@@ -76,13 +76,18 @@ start. Per scenario:
 
 At most four conversations at a time. Then `evalup converse status
 --session <dir>`, per simulator key: transcripts, simulator and harness
-voids, app errors, flags by code, replies and tokens by launch mode.
+voids, app errors, approval interrupts, flags by code, replies and tokens by
+launch mode.
 
 ## 3. Review, replay, reproduce
 
-A **transcript** is a conversation that ended `stopped`, `max_turns` or
-`app_error` (a 4xx or an empty answer). `unscored` is a void: `void: reply`
-or `never_reveal` is a simulator error (never sent), `harness` is not.
+A **transcript** is a conversation that ended `stopped`, `max_turns`,
+`app_error` (a 4xx or an empty answer) or `approval_interrupt` (an `ag-ui`
+run that ended on an approval interrupt with no text: the app is waiting
+for the user to approve, so nothing failed and it is not flagged;
+converse's `warning` says a replay through that turn leaves its `answer`
+unscored). `unscored` is a void: `void: reply` or `never_reveal` is a
+simulator error (never sent), `harness` is not.
 Review the flagged transcripts first (`max_turns`, `goal_not_met`,
 `turn_error`), but read a flag as a reading-order hint, not a finding: the
 simulator's `goal` is the user's satisfaction ("got what I came for"), so a
@@ -109,14 +114,26 @@ For a transcript worth keeping:
    the reply before it ("asks for the order number"), so a divergent replay
    stops where it diverges, and the final `expect` the transcript now makes
    knowable. Answer checks for a trace-less app. Check a fact, not a phrase: a
-   checkpoint on the app's wording ("which omar") fails an app that
+   checkpoint on the app's wording ("which <name>") fails an app that
    answers without asking, and watch for digits inside names ("35" in
    "…035") and numbers written as words ("sixteen").
-3. `evalup sim-replay plan --draft <draft> --state-dir <state>` (it reads
-   `adapter.yaml` and `profile.yaml` itself), then the `evalup run-cases` command it prints (run
-   it in the background if the pace makes it long), then `evalup sim-replay
-   check --draft <draft> --run <run dir>`. Against the app build the
-   transcript was recorded on: a changed app makes a different replay.
+3. `evalup sim-replay plan --draft <draft> --state-dir <state>` (it
+   converts the state itself, `datasets/` or not). Read its `warnings`
+   before anything runs; each one is a hint and never refuses.
+   `app_wording`: a checkpoint's or the final `must_contain` matched two
+   or more of the app's own words in that turn's recorded reply.
+   `digits_in_token`: it matched digits inside a longer token.
+   `not_in_reply`: it matched nothing there. `approval_interrupt`: the
+   turn ended on one, so the replay is unscored; end it before that turn
+   with `--through`. Fix the check and plan again,
+   or keep it and say why in the draft's `notes:` (outside the check's
+   hash). It does not see a number written as a word, a one-word pin or
+   `every_turn`. `wording_check` is `done`, or `partial` or `skipped`
+   with the reason (pass `--dir` for a moved conversation). Then the
+   `evalup run-cases` command it prints (run it in the background if the
+   pace makes it long), then `evalup sim-replay check --draft <draft>
+   --run <run dir>`. Against the app build the transcript was recorded
+   on: a changed app makes a different replay.
 4. Reproduced: Edit its `provenance_check_line` under the draft's
    `provenance:`. Not reproduced: drop it, or end it earlier, or fix a
    checkpoint, and check again.

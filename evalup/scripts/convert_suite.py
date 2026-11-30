@@ -41,6 +41,11 @@ Reads, under <state-dir>:
                                        `dataset.yaml` is the manifest, not a
                                        case; anything under a templates/ dir is
                                        a generation template, not a case.
+A state with no case file is refused, unless it has a simulations/ folder:
+a first session that only simulated (#33) has no datasets/ yet, and
+`sim_replay.py plan` reads its adapter, matrix and profile from this same
+document (#192). Its `cases` is then [] (a note on stderr says so); an
+empty suite still runs nothing, since make_plan.py selects no case.
 
 Writes one JSON document (stdout, or -o <file>):
   {"adapter", "capability_matrix", "scoring", "profile", "manifest", "cases",
@@ -71,9 +76,6 @@ loader, same `${VAR}` refs left as written, same {"error": ...}/exit 2.
 (<state>/simulations/<id>.yaml, #33 phase 2a) the same way, for
 `converse.py start`, which checks its shape itself. A scenario is not a
 case: it is never under datasets/, and nothing here reads it as one.
---profile-file <path> converts ONE profile.yaml the same way, for
-`sim_replay.py plan` on a state that has simulations but no datasets/ yet
-(the combined conversion refuses a state without case files).
 --replay-file <path> converts ONE replay draft
 (<state>/simulations/replays/<id>.yaml) as written, for `sim_replay.py
 plan|check`.
@@ -365,10 +367,6 @@ def main():
     ap.add_argument("--scenario-file", metavar="PATH",
                     help="convert only this simulation scenario (#33) -- "
                          "what converse.py start reads")
-    ap.add_argument("--profile-file", metavar="PATH",
-                    help="convert only this profile.yaml -- what "
-                         "sim_replay.py plan reads when a state has no "
-                         "datasets/ yet")
     ap.add_argument("--replay-file", metavar="PATH",
                     help="convert only this replay draft (#33) -- what "
                          "sim_replay.py plan and check read")
@@ -397,8 +395,7 @@ def main():
         return
     singles = (("--adapter-file", a.adapter_file),
                ("--scenario-file", a.scenario_file),
-               ("--replay-file", a.replay_file),
-               ("--profile-file", a.profile_file))
+               ("--replay-file", a.replay_file))
     for flag, path in singles:
         if path is None:
             continue
@@ -448,9 +445,16 @@ def main():
         die(f"bad input: {at('profile.yaml')}: no capability_matrix mapping")
 
     files = case_files(at("datasets")) if os.path.isdir(at("datasets")) else []
-    if not files:
+    if not files and not os.path.isdir(at("simulations")):
         die(f"bad input: {at('datasets')}: no case files (*.yaml) -- generate "
             "writes them")
+    if not files:
+        # A first session that only simulated (#192): the document's
+        # adapter, matrix and profile are what `sim_replay.py plan` needs,
+        # with the draft as its only case. An empty suite still runs
+        # nothing: make_plan.py refuses "no case selected".
+        print(f"note: {at('datasets')}: no case files; converting a state "
+              "with only simulations/ (cases: [])", file=sys.stderr)
     cases, sources = [], {}
     for path in files:
         case = load_mapping(yaml, loader, path)

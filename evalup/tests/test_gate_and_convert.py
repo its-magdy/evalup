@@ -1318,6 +1318,41 @@ class TestConvertSuite(TempDirTest):
         self.assertNotIn("rubrics", json.loads(out))
         self.assertFalse((self.tmp / "split" / "rubrics.json").exists())
 
+    def test_a_state_with_no_case_file_is_refused(self):
+        state = self.state()
+        shutil.rmtree(state / "datasets")
+        rc, out, _ = run("convert_suite.py", str(state))
+        self.assertEqual(rc, 2)
+        self.assertIn("no case files", json.loads(out)["error"])
+
+    def test_a_state_with_only_simulations_converts_with_no_cases(self):
+        """#192: a first session that only simulated has no datasets/;
+        sim_replay.py plan reads this document. Its empty suite still
+        runs nothing: make_plan.py selects no case."""
+        state = self.state()
+        shutil.rmtree(state / "datasets")
+        (state / "simulations").mkdir()
+        rc, out, err = run("convert_suite.py", str(state),
+                           "--split-dir", str(self.tmp / "split"))
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("only simulations/", err)
+        doc = json.loads(out)
+        self.assertEqual((doc["cases"], doc["sources"], doc["manifest"]),
+                         ([], {}, None))
+        full = json.loads(run("convert_suite.py",
+                              str(QUICKSTART / ".evalup"))[1])
+        for key in ("adapter", "capability_matrix", "scoring", "profile"):
+            self.assertEqual(doc[key], full[key], key)
+        self.assertEqual(json.loads((self.tmp / "split" / "suite.json")
+                                    .read_text("utf-8")), [])
+        path = self.tmp / "c.json"
+        path.write_text(out, encoding="utf-8")
+        rc, out, err = run("make_plan.py", str(path), "--mode", "smoke",
+                           "--state-dir", str(state),
+                           "-o", str(self.tmp / "plan.json"))
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("no case selected", out + err)
+
     def test_judge_run_plan_reads_a_rubrics_directory(self):
         state = self.state()
         run_dir = self.tmp / "reports" / "smoke-20261121T100000Z"

@@ -1224,6 +1224,11 @@ def transport_kind(exc):
     return kind, f"{type(exc).__name__}: {exc}"
 
 
+# stream_gap's answer reason for a whole run that stopped at an approval
+# interrupt (#103); converse.py ends a conversation's turn on it (#186).
+INTERRUPT_GAP = "the run ended on an approval interrupt with no text"
+
+
 def stream_gap(body, answer=False):
     """Why a decoded SSE body (_sse.decode) holds no whole run, or None.
 
@@ -1242,7 +1247,7 @@ def stream_gap(body, answer=False):
     if body.get("finished") is False:
         return "the stream ended before its terminal event"
     if answer and body.get("interrupted") is True and not body.get("text"):
-        return "the run ended on an approval interrupt with no text"
+        return INTERRUPT_GAP
     return None
 
 

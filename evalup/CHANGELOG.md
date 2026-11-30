@@ -53,8 +53,26 @@ says when a release bumps it.
   run as an ordinary conversation. The validator refuses an accepted replay
   without a reproduce check bound to it (`replay_unchecked`) and a replay
   in the holdout or a canary (`replay_sealed`). `convert-suite
-  --scenario-file`, `--replay-file` and `--profile-file` convert one such
-  file each. `simulate` stays a reserved case key. `SCORING_VERSION` unchanged: no verdict moves.
+  --scenario-file` and `--replay-file` convert one such file each.
+  `simulate` stays a reserved case key.
+  `sim-replay plan` warns, never refuses, when a `must_contain` the review
+  wrote matched a phrase of the app's own reply at that turn of the
+  transcript (`app_wording`: "which <name>" fails an app that answers
+  without asking), digits inside a longer token (`digits_in_token`:
+  "35" inside "…035"), or nothing (`not_in_reply`), and when the turn
+  ended on an approval interrupt with no text (`approval_interrupt`: a
+  replay through it is unscored) (#188, #186). It finds the
+  transcript by its sha256 under `simulations/runs` (or `--dir`) and
+  says `wording_check: done`, `partial` or `skipped`, with the reason.
+  `convert-suite <state>` converts a state that has a `simulations/`
+  folder and no case file, with no cases (it still refuses one with
+  neither), and `plan` reads that document, so a reproduce run on a
+  first session keeps the profile's scoring fields (`oos_handling`,
+  `record_id_pattern`), which the adapter-and-profile-only workaround
+  dropped (#192). `plan` now converts the whole state, so a broken case
+  file under `datasets/` stops it as it stops a run (`--converted`
+  still skips the conversion). `SCORING_VERSION` unchanged: no verdict
+  moves.
 
 - **An earliest safe start (#168).** Pacing is per process, so under
   `invocation.rate_limit` the dry run names `earliest_start.not_before`
@@ -111,6 +129,19 @@ says when a release bumps it.
 
 ### Fixed
 
+- **`converse`: an approval interrupt with no text is not an app error
+  (#186).** An `ag-ui` turn whose run ended on an approval interrupt and
+  streamed no text (the app proposed a write and is waiting for the user)
+  ended the conversation `app_error` ("no answer text") and flagged it
+  `turn_error`. It now ends `approval_interrupt`, with #103's reason ("the
+  run ended on an approval interrupt with no text") and a `warning` that a
+  replay through that turn leaves its `answer` unscored. It is still a
+  transcript (`sim-replay write` drafts it; `status` counts it under
+  `approval_interrupts`), and it is never flagged. Non-blank text streamed
+  before the interrupt goes on as any answer does; whitespace alone stays
+  `app_error`, since the runner scores it. `sim-replay write --through 0`
+  is refused, no longer read as absent. Both `turn_error` flags on 2a's
+  live run were this. Nothing is scored, so `SCORING_VERSION` is unchanged.
 - **Pre-flight's trace join waits for the health check's trace.** It
   checked the store the instant the response came back, but an exporter
   sends after the response, so every app whose spans go through an SDK

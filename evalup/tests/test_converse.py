@@ -24,6 +24,14 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_run_cases import SCRIPTS, FakeApp, make_adapter  # noqa: E402
+from test_sse import (  # noqa: E402 - the ag-ui stream fixtures
+    EVENT_STREAM,
+    FINISHED,
+    RawApp,
+    agent_run,
+    text_message,
+    tool_call,
+)
 
 CONVERSE = SCRIPTS / "converse.py"
 FORBIDDEN = "zebra-quince-17"  # a never_reveal phrase, not a credential
@@ -544,6 +552,123 @@ class TestAppAndHarnessEndings(ConverseCase):
         text = pathlib.Path(t["turns"][0]["answer_path"]).read_bytes()
         self.assertEqual(t["turns"][0]["answer_sha256"],
                          hashlib.sha256(text).hexdigest())
+
+
+INTERRUPT = dict(FINISHED, outcome={"type": "interrupt", "interrupts": []})
+
+
+class TestApprovalInterrupt(ConverseCase):
+    """#186: an ag-ui turn that ends on an approval interrupt with no text
+    is the app waiting for the user, not an app_error: the conversation
+    ends `approval_interrupt`, a transcript, with no turn_error flag (#103's
+    reason, run_cases.stream_gap). Turn 1 answers; turn 2 is `second`."""
+
+    second = agent_run(tool_call("c1", "move_order", '{"order": "42"}'),
+                       end=INTERRUPT)
+
+    def setUp(self):
+        super().setUp()
+        self.raw = RawApp(self.respond)
+        self.addCleanup(self.raw.close)
+        adapter = make_adapter(self.raw.base_url)
+        invocation = adapter["invocation"]
+        invocation["conversation"] = {"style": "client-id"}
+        invocation["response_format"] = "sse"
+        invocation["sse"] = {"protocol": "ag-ui"}
+        invocation["response_body"] = '{"text": "<answer>"}'
+        (self.state / "adapter.json").write_text(json.dumps(adapter),
+                                                 encoding="utf-8")
+
+    def respond(self, path):
+        if path == "/":
+            return 200, "application/json", '{"message": "up"}'
+        calls = [c for c in self.raw.server.calls if c]
+        if len(calls) <= 1:
+            return 200, EVENT_STREAM, agent_run(
+                text_message("m1", "APP-ONLY-TEXT noted order #42."))
+        return 200, EVENT_STREAM, self.second
+
+    def converse_to_turn_two(self):
+        rc, out, proc = self.start()
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        rc, out, proc = self.turn(out["dir"], say("move it to Friday"))
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        return out, proc
+
+    def test_a_textless_interrupt_ends_it_unflagged(self):
+        out, proc = self.converse_to_turn_two()
+        self.assertEqual(out["status"], "approval_interrupt")
+        self.assertEqual(out["next"], "done")
+        self.assertEqual(out["reason"], "turn 2: the run ended on an "
+                         "approval interrupt with no text")
+        self.assertIn("approval interrupt", out["warning"])
+        self.assertEqual(out["flags"], [])
+        self.assertNotIn("APP-ONLY-TEXT", proc.stdout)
+        t = self.transcript(out["dir"])
+        self.assertIsNone(t["void"])
+        self.assertEqual((t["flags"], t["flag_details"]), ([], []))
+        self.assertTrue(t["turns"][1]["interrupted"])
+        self.assertFalse(t["turns"][1]["answered"])
+        self.assertNotIn("interrupted", t["turns"][0])
+        self.assertFalse((pathlib.Path(out["dir"]) / "simulation"
+                          / "state.json").exists())
+        rc, s, _ = self.converse("status", "--session", str(self.session))
+        (group,) = s["by_simulator_key"].values()
+        self.assertEqual((group["transcripts"], group["approval_interrupts"],
+                          group["app_errors"], group["flagged"]),
+                         (1, 1, 0, 0))
+        self.assertEqual(group["flag_counts"]["turn_error"], 0)
+        rc, d, _ = self.converse("status", "--dir", out["dir"])
+        self.assertEqual(d["status"], "approval_interrupt")
+        self.assertIn("warning", d)
+
+    def test_it_is_a_transcript_a_replay_can_draft(self):
+        out, _ = self.converse_to_turn_two()
+        draft = self.tmp / "replays" / "r.yaml"
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPTS / "sim_replay.py"), "write",
+             "--dir", out["dir"], "--out", str(draft)],
+            capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["turns"], 2)
+
+    def test_text_before_the_interrupt_goes_on(self):
+        self.second = agent_run(
+            text_message("m2", "I can move it to Friday. Approve?"),
+            tool_call("c1", "move_order", '{"order": "42"}'), end=INTERRUPT)
+        out, _ = self.converse_to_turn_two()
+        self.assertEqual(out["status"], "open")
+        self.assertEqual(out["next"], "simulate")
+        self.assertNotIn("interrupted", self.transcript(out["dir"])
+                         ["turns"][1])
+
+    def test_no_text_without_an_interrupt_is_still_an_app_error(self):
+        self.second = agent_run(tool_call("c1", "move_order", "{}"))
+        out, _ = self.converse_to_turn_two()
+        self.assertEqual(out["status"], "app_error")
+        self.assertEqual(out["reason"], "turn 2: no answer text")
+        self.assertNotIn("warning", out)
+        self.assertEqual(self.transcript(out["dir"])["flags"],
+                         ["turn_error"])
+
+    def test_whitespace_before_the_interrupt_is_not_read_as_one(self):
+        """stream_gap names only a run with no text (#103): the runner
+        scores whitespace as an answer, so it stays an app_error here."""
+        self.second = agent_run(text_message("m2", "  "),
+                                tool_call("c1", "move_order", "{}"),
+                                end=INTERRUPT)
+        out, _ = self.converse_to_turn_two()
+        self.assertEqual(out["status"], "app_error")
+        self.assertEqual(out["reason"], "turn 2: no answer text")
+
+    def test_a_stream_error_is_not_read_as_an_interrupt(self):
+        self.second = agent_run(
+            [{"type": "RUN_ERROR", "message": "boom", "code": "E1"}],
+            end=INTERRUPT)
+        out, _ = self.converse_to_turn_two()
+        self.assertEqual(out["status"], "app_error")
+        self.assertEqual(self.transcript(out["dir"])["flags"],
+                         ["turn_error"])
 
 
 class ServerIdApp(OrderApp):

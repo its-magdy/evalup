@@ -9,9 +9,10 @@ k = 3, and which a human accepted. This script does the mechanical parts.
 
   write  --dir C --out <state>/simulations/replays/<id>.yaml
          [--through N] [--id ID]
-      Drafts the case from a transcript (ended `stopped`, `max_turns` or
-      `app_error`; a void or an abandoned attempt is not one). Its default
-      id is r-<session>-<conversation dir>, unique across sessions. Its input.turns
+      Drafts the case from a transcript (ended `stopped`, `max_turns`,
+      `app_error` or `approval_interrupt`; a void or an abandoned attempt is not
+      one). Its default id is r-<session>-<conversation dir>, unique
+      across sessions. Its input.turns
       are the opening lines and each simulated line, as `user:` turns,
       through turn N when given (end the replay at the turn that failed).
       The app's recorded replies are NOT in it (the runner sends turns
@@ -24,13 +25,31 @@ k = 3, and which a human accepted. This script does the mechanical parts.
       run picks one up and none counts toward a split.
 
   plan   --draft D --state-dir S [--converted <converted.json>] [--k 3]
-      The reproduce run's plan: the state's converted document with the
+         [--dir C]
+      The reproduce run's plan: the state's converted document (default:
+      convert_suite.py <state>, which converts a state with only
+      simulations/ and no datasets/ too, #192) with the
       draft as its ONLY case, through make_plan.py --mode regression (k = 3),
       written to <state>/simulations/checks/<id>/plan.json, with the draft's
       sha256, the run id and the plan's sha256 beside it (draft.json). A
       draft whose final expect is empty is refused: the review writes the
       final turn's claim first. Prints the run-cases command, whose --out is under
       simulations/ too -- outside reports/, run history and every series.
+      It also prints `warnings` (#188), never a refusal and never a
+      verdict: each must_contain entry the review wrote (a checkpoint, or
+      the final expect) is run on the reply the app gave at that turn of
+      the transcript (found by its sha256 under simulations/runs, or
+      --dir), and warned on when it matched a phrase of two or more words
+      with only spaces between them (`app_wording`: the app's own
+      wording, which fails an app that says it otherwise or answers
+      without asking), digits inside a longer token (`digits_in_token`:
+      "35" in "...035"), or nothing (`not_in_reply`). Not seen, among
+      others (wording_warnings says which): a number written as a word
+      ("sixteen"), a one-word pin, every_turn, must_not_contain;
+      simulate.md SS3 says what to check instead. `wording_check` says
+      "done", "partial" (a turn's reply missing or changed since it was
+      recorded, or its line edited) or why it was skipped, and `next`
+      leads with it when it is not "done".
 
   check  --draft D --run <run dir>
       REPRODUCES iff, on every one of the k >= 3 repeats, every turn was
@@ -61,10 +80,12 @@ review. Exit 0 done, 2 bad input ({"error": ...} on stdout), 3 when a check
 finds the draft does not reproduce.
 """
 import argparse
+import glob
 import hashlib
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -73,16 +94,21 @@ import run_cases
 from _common import (
     SCHEMA_VERSION,
     BadJSON,
+    RegexTimeout,
     add_version_flag,
     die,
     loads_strict,
+    nfc,
     replay_sha256,
     replay_sha256_before_hashed,
+    run_bounded,
     unsafe_case_id,
 )
+from score_answer import is_regex_entry, normalize_entry
 
 EXIT_NOT_REPRODUCED = 3
-TRANSCRIPT_STATUSES = ("stopped", "max_turns", "app_error")  # converse.py's
+TRANSCRIPT_STATUSES = ("stopped", "max_turns", "app_error",  # converse.py's
+                       "approval_interrupt")
 MIN_K = 3
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -122,7 +148,7 @@ def cmd_write(a):
             "void is a simulator or harness error, an attempt is not a "
             "transcript)")
     turns = transcript["turns"]
-    through = a.through or len(turns)
+    through = len(turns) if a.through is None else a.through
     if not 1 <= through <= len(turns):
         die(f"bad input: --through {through}: this transcript has "
             f"{len(turns)} turn(s)")
@@ -180,8 +206,8 @@ def cmd_write(a):
             if isinstance(value, int) else q(str(value))))
     if len(turns) == 1:
         # One turn is a single-turn case: a conversation needs two
-        # (single_turn_conversation). An app_error on the first turn is
-        # still a transcript, so it can still be replayed.
+        # (single_turn_conversation). An app_error or an interrupt on the
+        # first turn is still a transcript, so it can still be replayed.
         turn = turns[0]
         lines += ["input:", "  messages:",
                   f"    # turn 1 ({turn['source']}); the app's reply was "
@@ -244,31 +270,248 @@ def load_draft(path):
 
 
 def state_document(state_dir):
-    """The combined document's adapter, capability matrix and profile,
-    from <state>/adapter.yaml and profile.yaml, for a state whose datasets/
-    holds no case yet (a first session that only simulated): the combined
-    conversion refuses one. The cases are the draft alone either way."""
-    def one(flag, name):
-        path = os.path.join(state_dir, name)
-        if not os.path.isfile(path):
-            die(f"bad input: {path}: not a file -- discover writes it; or "
-                "pass --converted")
-        proc = subprocess.run(
-            [sys.executable, os.path.join(HERE, "convert_suite.py"), flag,
-             path], capture_output=True, text=True, check=False)
-        if proc.returncode != 0:
-            die(f"bad input: {path}: convert_suite.py: "
-                f"{(proc.stdout or proc.stderr).strip()}")
+    """The state's combined document (convert_suite.py <state>), the one an
+    ordinary run is planned from, so the reproduce run reads the same
+    adapter, matrix, scoring fields and profile. A state whose datasets/
+    holds no case yet (a first session that only simulated) converts too,
+    with no cases (#192). The cases are the draft alone either way."""
+    proc = subprocess.run(
+        [sys.executable, os.path.join(HERE, "convert_suite.py"), state_dir],
+        capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        try:
+            message = json.loads(proc.stdout)["error"]
+        except (ValueError, KeyError, TypeError):
+            message = (proc.stdout or proc.stderr).strip()
+        die(f"bad input: --state-dir {state_dir}: convert_suite.py: "
+            f"{message} (or pass --converted)")
+    try:
         return loads_strict(proc.stdout)
-    adapter = one("--adapter-file", "adapter.yaml")
-    profile = one("--profile-file", "profile.yaml")
-    matrix = profile.get("capability_matrix")
-    if not isinstance(matrix, dict):
-        die(f"bad input: {state_dir}/profile.yaml: no capability_matrix")
-    return {"adapter": adapter, "capability_matrix": matrix,
-            "profile": {k: profile[k] for k in ("business_rules", "risks")
-                        if k in profile},
-            "cases": []}
+    except BadJSON as exc:
+        die(f"bad input: --state-dir {state_dir}: {exc}")
+
+
+# -- the wording check (#188) -------------------------------------------------
+
+# A phrase: two or more words (runs of letters as Python's \\w reads them)
+# with only spaces between them, looked for inside the text a check
+# matched, so a pattern that matches more than the phrase (`noted
+# order.*`) is still seen. Scripts written without spaces, and letters
+# with combining marks (which \\w does not count), are not seen.
+PHRASE_RE = re.compile(r"[^\W\d_]+(?:[^\S\n]+[^\W\d_]+)+")
+MAX_MATCHES = 50        # occurrences looked at per entry
+
+
+def recorded_transcript(state_dir, provenance, given_dir):
+    """(conversation dir, transcript, why not) for the transcript the draft
+    was written from: --dir, else <state>/simulations/runs/*/<replay_of>/,
+    the one whose transcript.json has the draft's transcript_sha256 (a
+    directory name repeats across sessions)."""
+    want = provenance.get("transcript_sha256")
+    name = provenance.get("replay_of")
+    if given_dir:
+        candidates = [os.path.abspath(given_dir)]
+    elif isinstance(name, str) and name not in ("", ".", "..") \
+            and os.path.basename(name) == name:
+        candidates = sorted(glob.glob(os.path.join(
+            glob.escape(os.path.abspath(state_dir)), "simulations", "runs",
+            "*", glob.escape(name))))
+    else:
+        candidates = []
+    for cdir in candidates:
+        path = os.path.join(cdir, "simulation", "transcript.json")
+        if os.path.isfile(path) and file_sha256(path) == want:
+            return cdir, read_json(path, "transcript"), None
+    where = given_dir or os.path.join(state_dir, "simulations", "runs", "*",
+                                      str(name))
+    return None, None, (f"skipped: no transcript with the draft's "
+                        f"transcript_sha256 at {where} (pass --dir "
+                        "<conversation dir>)")
+
+
+def checked_turns(case):
+    """(turn number, which, expect, the draft's line) for each answer check
+    the review wrote: an earlier turn's own `expect` (a checkpoint), and
+    the case's final `expect`, which is the last turn's claim. The last
+    turn's own `expect` is not one: the runner reads the case's
+    (final_turn_expect)."""
+    turns = (case.get("input") or {}).get("turns")
+    if not isinstance(turns, list) or not turns:
+        messages = (case.get("input") or {}).get("messages") or [{}]
+        last = messages[-1] if isinstance(messages[-1], dict) else {}
+        return [(1, "final", case.get("expect"), last.get("content"))]
+    out = [(n, "checkpoint", t["expect"], t.get("user"))
+           for n, t in enumerate(turns[:-1], 1)
+           if isinstance(t, dict) and t.get("expect")]
+    last = turns[-1] if isinstance(turns[-1], dict) else {}
+    return out + [(len(turns), "final", case.get("expect"),
+                   last.get("user"))]
+
+
+def spans(entry, text):
+    """Where a must_contain entry matches `text`, as score_answer.py would
+    read it (a /pattern/ is a regex, anything else a substring): a list of
+    (start, end), or [] when it does not match or cannot be run. A
+    zero-width match has no text to look at."""
+    if is_regex_entry(entry):
+        try:
+            found = run_bounded(lambda: [
+                m.span() for _, m in zip(range(MAX_MATCHES),
+                                         re.finditer(entry[1:-1], text))])
+        except (re.error, RegexTimeout, OverflowError, ValueError,
+                RecursionError):
+            return []
+        return [(a, b) for a, b in found if b > a]
+    needle, found, at = nfc(entry), [], 0
+    while needle and len(found) < MAX_MATCHES:
+        at = text.find(needle, at)
+        if at < 0:
+            break
+        found.append((at, at + len(needle)))
+        at += 1
+    return found
+
+
+def in_token(c):
+    """A character that continues a token: `\\b` does not fall between
+    it and a digit."""
+    return c.isalnum() or c == "_"
+
+
+def recorded_answer(cdir, transcript, n, line):
+    """(text, why not) for the app's reply at turn n: turns/<n>/answer.txt,
+    only while the draft's line at turn n is the transcript's (an edited
+    draft pairs turns otherwise) and the reply's sha256 is still the one
+    the transcript recorded."""
+    path = os.path.join(cdir, "turns", str(n), "answer.txt")
+    turn = next((t for t in transcript.get("turns") or []
+                 if isinstance(t, dict) and t.get("turn") == n), None)
+    if turn is None or not os.path.isfile(path):
+        return None, f"turn {n}: no recorded reply"
+    if line is not None and line != turn.get("user"):
+        return None, (f"turn {n}: the draft's line is not the transcript's "
+                      "(a turn edited, added or dropped)")
+    want = turn.get("answer_sha256")
+    if want and file_sha256(path) != want:
+        return None, f"turn {n}: answer.txt changed since it was recorded"
+    try:
+        return nfc(pathlib.Path(path).read_text(encoding="utf-8")), None
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, f"turn {n}: {exc}"
+
+
+def wording_warnings(case, cdir, transcript):
+    """(warnings, turns not read). A warning, never a refusal: a
+    must_contain entry that, on the reply the app gave at that turn of the
+    transcript, matched
+
+      - app_wording: text holding a phrase of two or more words with only
+        spaces between them -- the app's own wording, which fails an app
+        that states the same fact in other words, or answers without
+        asking ("which <name>");
+      - digits_in_token: digits that sit inside a longer token there
+        ("35" inside "...035" or "user_35"), so a name or a longer number
+        satisfies it ("35kg" too: the unit may be the fact);
+      - approval_interrupt: the turn ended on an approval interrupt with
+        no text (#186), so a replay through it is unscored;
+      - not_in_reply: it did not match the reply at all. On a checkpoint
+        the replay stops there, so it will not reproduce; on the final
+        expect it reproduces as a failure, which is right only when that
+        failure is the claim.
+
+    A heuristic on the recorded reply alone. It does not see a number
+    written as a word ("sixteen"), a one-word pin ("which"), digits after
+    a `.`, `:` or `-` ("3.35"), words split by punctuation or markup, a
+    zero-width match, past the first 50 matches, must_not_contain,
+    every_turn or a judged rule; and a phrase that IS the claim (a
+    multi-word name, a fixed term) is warned on too: the reviewer keeps it
+    and says why in the draft's `notes:`, which the reproduce check does
+    not hash."""
+    out, unread = [], []
+    for n, which, expect, line in checked_turns(case):
+        answer = (expect or {}).get("answer") if isinstance(expect, dict) \
+            else None
+        entries = (answer or {}).get("must_contain") \
+            if isinstance(answer, dict) else None
+        if not isinstance(entries, list) or not entries:
+            continue
+        turn = next((t for t in transcript.get("turns") or []
+                     if isinstance(t, dict) and t.get("turn") == n), None)
+        if isinstance(turn, dict) and turn.get("interrupted"):
+            # #186: the replay leaves this turn's answer unscored, so the
+            # case is unscored, neither the reproduced failure nor a stop.
+            out.append({
+                "turn": n, "check": which, "code": "approval_interrupt",
+                "message": f"turn {n} ({which}): the app ended this turn on "
+                           "an approval interrupt with no text, so a replay "
+                           "leaves its answer unscored and the case "
+                           "unscored; past turn 1, `sim-replay write "
+                           f"--through {n - 1}` ends the replay before it"})
+            continue
+        text, why = recorded_answer(cdir, transcript, n, line)
+        if text is None:
+            unread.append(why)
+            continue
+        path = os.path.join(cdir, "turns", str(n), "answer.txt")
+        for raw in entries:
+            entry = normalize_entry(raw)
+            if entry is None:
+                continue
+            found = spans(entry, text)
+            where = f"turn {n} ({which})"
+            if not found:
+                out.append({
+                    "turn": n, "check": which, "entry": raw,
+                    "code": "not_in_reply", "answer_path": path,
+                    "message": f"{where}: {raw!r} does not match the app's "
+                               "recorded reply" + (
+                                   ": the replay stops at this checkpoint "
+                                   "and will not reproduce"
+                                   if which == "checkpoint" else
+                                   ": the replay reproduces as a failure, "
+                                   "right only when that failure is the "
+                                   "claim")})
+                continue
+            phrase = next((m.group(0) for a, b in found
+                           for m in [PHRASE_RE.search(text[a:b])] if m),
+                          None)
+            inside = next(((a, b) for a, b in found
+                           if text[a:b].isdigit() and (
+                               (a > 0 and in_token(text[a - 1]))
+                               or (b < len(text) and in_token(text[b])))),
+                          None)
+            if phrase is not None:
+                out.append({
+                    "turn": n, "check": which, "entry": raw,
+                    "code": "app_wording", "matched": phrase[:80],
+                    "answer_path": path,
+                    "message": f"{where}: {raw!r} matched {phrase[:80]!r}, "
+                               "words of the app's own reply: an app that "
+                               "states the same fact in other words, or "
+                               "answers without asking, fails it. Check the "
+                               "fact (a name, a number, yes or no); a "
+                               "multi-word name or fixed term may stay: say "
+                               "why in the draft's notes:"})
+            if inside is not None:
+                a, b = inside
+                digits = text[a:b]
+                lettered = any(c.isalpha() for c in
+                               text[max(0, a - 1):a] + text[b:b + 1])
+                out.append({
+                    "turn": n, "check": which, "entry": raw,
+                    "code": "digits_in_token", "matched": digits,
+                    "answer_path": path,
+                    "message": f"{where}: {raw!r} matched digits inside a "
+                               "longer token of the app's reply (a name or "
+                               "a longer number satisfies it): " + (
+                                   "if a unit or word joined to them is the "
+                                   "fact, check it with them; else bound "
+                                   f"them (/(?<![\\w.:-]){digits}(?![\\w])/)"
+                                   if lettered else
+                                   f"bound them, e.g. /\\b{digits}\\b/") +
+                               "; plan again, and read whether the new "
+                               "check still matches the reply"})
+    return out, unread
 
 
 def checks_dir(state_dir, case_id):
@@ -323,11 +566,24 @@ def cmd_plan(a):
                    "k": a.k, "run_id": run_id, "plan_sha256": plan_sha,
                    "planned_at": stamp()}, fh, indent=2)
     run_dir = os.path.join(where, run_id)
+    cdir, transcript, skipped = recorded_transcript(
+        a.state_dir, case["provenance"], a.dir)
+    warnings, unread = wording_warnings(case, cdir, transcript) if cdir \
+        else ([], [])
+    if unread:
+        skipped = "partial: not read: " + "; ".join(unread)
+    check_note = "" if not skipped else (
+        f"the wording check was {skipped.split(':')[0]} (`wording_check`): ")
+    step = (f"evalup run-cases --plan {plan_path} --out {run_dir}, then "
+            f"evalup sim-replay check --draft {a.draft} --run {run_dir}")
     print(json.dumps({
         "plan": plan_path, "case_id": case["id"], "case_sha256": sha,
         "k": a.k, "run_dir": run_dir,
-        "next": f"evalup run-cases --plan {plan_path} --out {run_dir}, then "
-                f"evalup sim-replay check --draft {a.draft} --run {run_dir}",
+        "wording_check": skipped or "done", "warnings": warnings,
+        "next": check_note + ((
+            f"read the {len(warnings)} warning(s) first: an edit means "
+            "plan again; or keep the checks (say why in the draft's notes:) "
+            "and " + step) if warnings else step),
         "note": "the run is written under simulations/, outside reports/: "
                 "no run history, series or gate reads it"}, indent=2))
     return 0
@@ -554,9 +810,13 @@ def main(argv=None):
     p.add_argument("--draft", required=True)
     p.add_argument("--converted", default=None,
                    help="convert_suite.py's combined document for the state "
-                        "(default: built from <state>/adapter.yaml and "
-                        "profile.yaml)")
+                        "(default: convert_suite.py <state>, which takes a "
+                        "state with only simulations/ too)")
     p.add_argument("--state-dir", required=True)
+    p.add_argument("--dir", default=None,
+                   help="the conversation directory the draft came from, "
+                        "for the wording check (default: found under "
+                        "<state>/simulations/runs by its transcript_sha256)")
     p.add_argument("--k", type=int, default=MIN_K)
     p.add_argument("--timeout-s", type=float, default=None)
     p.add_argument("--max-attempts", type=int, default=None)

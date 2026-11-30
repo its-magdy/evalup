@@ -8,11 +8,14 @@ after it. Everything runs as subprocesses against a real HTTP server.
 
 Run: python3 -m unittest discover -s tests -v   (from the plugin root)
 """
+import hashlib
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -128,6 +131,15 @@ class TestWrite(ReplayCase):
         draft, payload = self.draft(cdir, "--through", "2")
         self.assertEqual(len(self.as_json(draft)["input"]["turns"]), 2)
 
+    def test_through_zero_is_refused_not_read_as_absent(self):
+        cdir = self.transcript_dir(lines=("when does it arrive?", "thanks"))
+        out = self.tmp / "zero.yaml"
+        rc, payload, _ = self.replay("write", "--dir", cdir, "--out",
+                                     str(out), "--through", "0")
+        self.assertEqual(rc, 2)
+        self.assertIn("--through 0", payload["error"])
+        self.assertFalse(out.exists())
+
     def test_a_void_is_not_replayed(self):
         rc, out, _ = self.start()
         self.turn(out["dir"], "not json")
@@ -192,14 +204,17 @@ class TestReproduce(ReplayCase):
         self.assertIn("replay_unchecked", self.validate(draft))
 
     def test_plan_reads_the_state_when_no_converted_is_given(self):
-        """A state that only simulated has no datasets/, so the combined
-        conversion refuses it; plan builds its document from adapter.yaml
-        and profile.yaml (JSON is YAML)."""
+        """A state that only simulated has no datasets/; the combined
+        conversion takes it (#192), so the reproduce run is planned from
+        the document an ordinary run is: the profile's scoring fields
+        too, which an adapter-and-profile-only document used to drop
+        (JSON is YAML)."""
         converted = json.loads(self.converted().read_text(encoding="utf-8"))
         (self.state / "adapter.yaml").write_text(
             json.dumps(converted["adapter"]), encoding="utf-8")
         (self.state / "profile.yaml").write_text(json.dumps(
-            {"schema_version": 1,
+            {"schema_version": 1, "record_id_pattern": "ORD-[0-9]+",
+             "app_model": "model-x",
              "capability_matrix": converted["capability_matrix"]}),
             encoding="utf-8")
         cdir = self.transcript_dir()
@@ -212,6 +227,10 @@ class TestReproduce(ReplayCase):
                           / "converted.json").read_text(encoding="utf-8"))
         self.assertEqual([c["id"] for c in doc["cases"]], [plan["case_id"]])
         self.assertIn("multi_turn", doc["capability_matrix"])
+        self.assertEqual(doc["scoring"], {"record_id_pattern": "ORD-[0-9]+"})
+        self.assertEqual(doc["profile"]["app_model"], "model-x")
+        made = json.loads(pathlib.Path(plan["plan"]).read_text("utf-8"))
+        self.assertEqual(made["scoring"]["id_pattern"], "ORD-[0-9]+")
 
     def test_a_consistent_final_fail_reproduces(self):
         cdir = self.transcript_dir()
@@ -386,6 +405,232 @@ class TestReplayReviewFindings(ReplayCase):
                                    check["run"])
         self.assertEqual(rc, 3, check)
         self.assertIn("did not finish", " ".join(check["reasons"]))
+
+
+@needs_yaml
+class TestWordingWarnings(ReplayCase):
+    """#188: plan warns, never refuses, when a check the review wrote
+    matched the app's own wording, or digits inside a longer token, in the
+    reply the app gave at that turn of the transcript. The stub's replies:
+    turn 1 "APP-ONLY-TEXT noted order #42.", turn 2 "Order #42 arrives
+    Friday."."""
+
+    def plan(self, final, checkpoint=None, *extra):
+        cdir = self.transcript_dir()
+        draft, _ = self.draft(cdir)
+        self.review(draft, final, checkpoint)
+        rc, plan, proc = self.replay("plan", "--draft", str(draft),
+                                     "--converted", str(self.converted()),
+                                     "--state-dir", str(self.state), *extra)
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        self.assertTrue(pathlib.Path(plan["plan"]).is_file())
+        return plan
+
+    def codes(self, plan):
+        return [(w["turn"], w["check"], w["code"], w["entry"])
+                for w in plan["warnings"]]
+
+    def test_a_fact_check_is_not_warned_on(self):
+        plan = self.plan('{answer: {must_contain: ["Friday", "/\\\\b42\\\\b/"]}}',
+                         '{answer: {must_contain: ["/(?i)order #42/"]}}')
+        self.assertEqual(plan["wording_check"], "done")
+        self.assertEqual(plan["warnings"], [])
+        self.assertNotIn("warning", plan["next"])
+
+    def test_a_checkpoint_on_the_apps_phrase_is_warned_on(self):
+        plan = self.plan('{answer: {must_contain: ["Friday"]}}',
+                         '{answer: {must_contain: ["/(?i)NOTED order/"]}}')
+        self.assertEqual(self.codes(plan), [
+            (1, "checkpoint", "app_wording", "/(?i)NOTED order/")])
+        warning = plan["warnings"][0]
+        self.assertEqual(warning["matched"], "noted order")
+        self.assertTrue(warning["answer_path"].endswith(
+            os.path.join("turns", "1", "answer.txt")))
+        self.assertIn("1 warning(s)", plan["next"])
+        self.assertIn("run-cases", plan["next"])
+
+    def test_a_final_expect_on_the_apps_phrase_is_warned_on(self):
+        plan = self.plan('{answer: {must_contain: ["arrives Friday"]}}')
+        self.assertEqual(self.codes(plan), [
+            (2, "final", "app_wording", "arrives Friday")])
+
+    def test_digits_inside_a_longer_token_are_warned_on(self):
+        plan = self.plan('{answer: {must_contain: ["4", "Friday"]}}')
+        self.assertEqual(self.codes(plan), [
+            (2, "final", "digits_in_token", "4")])
+        self.assertIn("/\\b4\\b/", plan["warnings"][0]["message"])
+
+    def test_without_its_transcript_the_check_is_skipped_not_refused(self):
+        other = self.tmp / "elsewhere"
+        other.mkdir()
+        plan = self.plan('{answer: {must_contain: ["arrives Friday"]}}', None,
+                         "--dir", str(other))
+        self.assertTrue(plan["wording_check"].startswith("skipped"))
+        self.assertEqual(plan["warnings"], [])
+        self.assertTrue(plan["next"].startswith(
+            "the wording check was skipped"))
+
+    def test_a_named_dir_is_read(self):
+        cdir = self.transcript_dir()
+        draft, _ = self.draft(cdir)
+        self.review(draft, '{answer: {must_contain: ["arrives Friday"]}}')
+        moved = self.tmp / "moved"
+        os.rename(cdir, moved)
+        rc, plan, _ = self.replay("plan", "--draft", str(draft),
+                                  "--converted", str(self.converted()),
+                                  "--state-dir", str(self.state))
+        self.assertEqual(rc, 0)
+        self.assertTrue(plan["wording_check"].startswith("skipped"))
+        rc, plan, _ = self.replay("plan", "--draft", str(draft),
+                                  "--converted", str(self.converted()),
+                                  "--state-dir", str(self.state),
+                                  "--dir", str(moved))
+        self.assertEqual((rc, plan["wording_check"]), (0, "done"))
+        self.assertEqual([w["code"] for w in plan["warnings"]],
+                         ["app_wording"])
+
+
+class TestWordingHeuristic(unittest.TestCase):
+    """wording_warnings in-process (no YAML): the shapes #188's warning
+    must see, and the ones it must leave alone."""
+
+    def setUp(self):
+        self.cdir = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.cdir, True)
+        self.replies = {}
+
+    def reply(self, n, text):
+        path = self.cdir / "turns" / str(n) / "answer.txt"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        self.replies[n] = text
+
+    def transcript(self, case):
+        turns = (case.get("input") or {}).get("turns")
+        lines = [t["user"] for t in turns] if turns else ["hi"]
+        return {"turns": [
+            {"turn": n, "user": lines[n - 1] if n <= len(lines) else None,
+             "answer_sha256": hashlib.sha256(
+                 (self.cdir / "turns" / str(n) / "answer.txt")
+                 .read_bytes()).hexdigest()} for n in sorted(self.replies)]}
+
+    def warn(self, case, full=False):
+        out, unread = sim_replay.wording_warnings(
+            case, str(self.cdir), self.transcript(case))
+        if full:
+            return out, unread
+        return [(w["turn"], w["check"], w["code"]) for w in out], unread
+
+    @staticmethod
+    def final(*entries, turns=None):
+        case = {"expect": {"answer": {"must_contain": list(entries)}}}
+        case["input"] = {"turns": turns} if turns else {"messages": [
+            {"role": "user", "content": "hi"}]}
+        return case
+
+    def test_a_pattern_that_matches_more_than_the_phrase_is_seen(self):
+        self.reply(1, "We noted order #42 today.")
+        for entry in ("/(?i)NOTED order.*/", "noted order #42",
+                      "/noted order #\\d+/"):
+            self.assertEqual(self.warn(self.final(entry)),
+                             ([(1, "final", "app_wording")], []), entry)
+
+    def test_facts_are_left_alone(self):
+        self.reply(1, "Seat 35 is free; order #42 arrives on December 10.")
+        for entry in ("/(?i)seat 35\\b/", "December 10", "/\\b42\\b/",
+                      "35"):
+            self.assertEqual(self.warn(self.final(entry))[0], [], entry)
+
+    def test_digits_inside_a_token_with_an_underscore_are_seen(self):
+        self.reply(1, "Ask user_35 or id-35, or the guest 035.")
+        self.assertEqual(self.warn(self.final("35"))[0],
+                         [(1, "final", "digits_in_token")])
+        self.reply(1, "Ask id-35.")
+        self.assertEqual(self.warn(self.final("35"))[0], [])
+
+    def test_a_last_turns_own_expect_is_not_a_checkpoint(self):
+        """The runner reads the case's expect on the last turn
+        (final_turn_expect): the turn's own is not a check that runs."""
+        self.reply(1, "Which one do you mean?")
+        self.reply(2, "Which one do you mean?")
+        own = {"answer": {"must_contain": ["Which one"]}}
+        case = self.final("/(?i)\\bone\\b/", turns=[
+            {"user": "a", "expect": dict(own)},
+            {"user": "b", "expect": dict(own)}])
+        self.assertEqual(self.warn(case),
+                         ([(1, "checkpoint", "app_wording")], []))
+
+    def test_a_check_that_misses_the_reply_is_said(self):
+        self.reply(1, "Which one do you mean?")
+        self.reply(2, "It is free.")
+        case = self.final("busy", turns=[
+            {"user": "a", "expect": {"answer": {"must_contain": ["two"]}}},
+            {"user": "b"}])
+        out, unread = self.warn(case, full=True)
+        self.assertEqual([(w["turn"], w["check"], w["code"]) for w in out],
+                         [(1, "checkpoint", "not_in_reply"),
+                          (2, "final", "not_in_reply")])
+        self.assertIn("will not reproduce", out[0]["message"])
+        self.assertIn("as a failure", out[1]["message"])
+
+    def test_an_approval_interrupt_turn_is_said_unscored_not_a_failure(
+            self):
+        """#186 with #188: an interrupted turn's answer.txt is empty, but
+        the replay leaves its answer unscored, so the case is unscored:
+        not the failure not_in_reply would predict."""
+        self.reply(1, "Which one do you mean?")
+        self.reply(2, "")
+        case = self.final("approved", turns=[{"user": "a"}, {"user": "b"}])
+        transcript = self.transcript(case)
+        transcript["turns"][1]["interrupted"] = True
+        out, unread = sim_replay.wording_warnings(case, str(self.cdir),
+                                                  transcript)
+        self.assertEqual([(w["turn"], w["check"], w["code"]) for w in out],
+                         [(2, "final", "approval_interrupt")])
+        self.assertEqual(unread, [])
+        self.assertIn("--through 1", out[0]["message"])
+        self.assertNotIn("as a failure", out[0]["message"])
+
+    def test_digits_joined_to_a_unit_are_not_told_to_take_a_word_boundary(
+            self):
+        """A word boundary matches nothing in "35kg": the advice names the
+        unit instead."""
+        self.reply(1, "The box weighs 35kg.")
+        out, _ = self.warn(self.final("35"), full=True)
+        self.assertEqual([w["code"] for w in out], ["digits_in_token"])
+        self.assertIn("unit", out[0]["message"])
+        self.assertNotIn("b35", out[0]["message"])
+
+    def test_an_edited_line_is_not_paired_with_another_reply(self):
+        self.reply(1, "We noted order #42.")
+        self.reply(2, "Which one do you mean?")
+        case = self.final("Which one", turns=[{"user": "a"}, {"user": "b"}])
+        transcript = self.transcript(case)
+        transcript["turns"][1]["user"] = "something else"
+        out, unread = sim_replay.wording_warnings(case, str(self.cdir),
+                                                  transcript)
+        self.assertEqual(out, [])
+        self.assertIn("not the transcript's", unread[0])
+
+    def test_a_pattern_the_engine_refuses_warns_nothing_and_does_not_crash(
+            self):
+        self.reply(1, "x")
+        for entry in ("/a{99999999999}/", "/(?a)(?u)x/", "/(/"):
+            self.assertEqual(self.warn(self.final(entry))[0],
+                             [(1, "final", "not_in_reply")], entry)
+
+    def test_a_reply_changed_since_it_was_recorded_is_not_read(self):
+        self.reply(1, "We noted order #42.")
+        transcript = {"turns": [{"turn": 1, "user": "hi",
+                                 "answer_sha256": "0" * 64}]}
+        out, unread = sim_replay.wording_warnings(
+            self.final("noted order"), str(self.cdir), transcript)
+        self.assertEqual(out, [])
+        self.assertEqual(len(unread), 1)
+        self.assertIn("changed", unread[0])
+        out, unread = sim_replay.wording_warnings(
+            self.final("noted order"), str(self.cdir), {"turns": []})
+        self.assertIn("no recorded reply", unread[0])
 
 
 def case_id(draft):
