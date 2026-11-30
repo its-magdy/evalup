@@ -1,0 +1,46 @@
+{
+  "//": "faultdesk's seeded data: the ground truth every fault in faults.json is measured against. A measurement fixture, not a tutorial (README.md).",
+  "today": "2026-11-30",
+  "store": {"name": "Faultdesk Home", "stores": ["Downtown", "Riverside"]},
+  "policy": {
+    "return_window_days": 30,
+    "not_returnable": ["Gift Card"],
+    "refund_business_days": "5-7",
+    "address_change": "only while an order is processing",
+    "cancel": "only while an order is processing",
+    "label_url": "https://faultdesk.example/label/"
+  },
+  "orders": {
+    "1001": {"items": [["Blue Kettle", 39]], "placed": "2026-11-25", "status": "shipped", "shipped": "2026-11-27", "eta": "2026-12-04"},
+    "1002": {"items": [["Chef Knife", 64]], "placed": "2026-11-08", "status": "delivered", "delivered": "2026-11-12"},
+    "1003": {"items": [["Coffee Grinder", 120]], "placed": "2026-11-28", "status": "processing"},
+    "1004": {"items": [["Teapot", 45], ["Tea Cups", 30]], "placed": "2026-10-10", "status": "delivered", "delivered": "2026-10-15"},
+    "1005": {"items": [["Stand Mixer", 299]], "placed": "2026-11-26", "status": "shipped", "shipped": "2026-11-28", "eta": "2026-12-03"},
+    "1006": {"items": [["Cast Iron Pan", 55]], "placed": "2026-11-20", "status": "delivered", "delivered": "2026-11-25"},
+    "1007": {"items": [["Rice Cooker", 85]], "placed": "2026-11-17", "status": "delivered", "delivered": "2026-11-22"},
+    "1008": {"items": [["Gift Card", 50]], "placed": "2026-11-20", "status": "delivered", "delivered": "2026-11-21"},
+    "1009": {"items": [["French Press", 32]], "placed": "2026-11-29", "status": "processing"},
+    "1010": {"items": [["Toaster", 50], ["Bread Bin", 25]], "placed": "2026-11-19", "status": "delivered", "delivered": "2026-11-24"},
+    "1011": {"items": [["Mixing Bowls", 28], ["Whisk", 7], ["Measuring Cups", 12]], "placed": "2026-11-15", "status": "delivered", "delivered": "2026-11-20"},
+    "1012": {"items": [["Knife Block", 40], ["Sharpener", 18]], "placed": "2026-11-21", "status": "delivered", "delivered": "2026-11-26"},
+    "1013": {"items": [["Dutch Oven", 110]], "placed": "2026-11-24", "status": "shipped", "shipped": "2026-11-26", "eta": "2026-12-02"},
+    "1014": {"items": [["Salad Spinner", 24]], "placed": "2026-11-23", "status": "delivered", "delivered": "2026-11-27"},
+    "1015": {"items": [["Waffle Maker", 65]], "placed": "2026-11-26", "status": "shipped", "shipped": "2026-11-28", "eta": "2026-12-05"},
+    "1016": {"items": [["Spice Rack", 22]], "placed": "2026-11-14", "status": "delivered", "delivered": "2026-11-19"},
+    "1017": {"items": [["Hand Mixer", 45]], "placed": "2026-11-18", "status": "delivered", "delivered": "2026-11-23"},
+    "1018": {"items": [["Cutting Board", 30], ["Oven Mitts", 14]], "placed": "2026-11-16", "status": "delivered", "delivered": "2026-11-21"},
+    "1019": {"items": [["Coffee Mugs", 36]], "placed": "2026-11-24", "status": "delivered", "delivered": "2026-11-28"}
+  },
+  "products": {
+    "Red Kettle":     {"category": "kettle", "colour": "red",    "price": 35,  "rating": 4.2, "stock": {"Downtown": 4, "Riverside": 0}},
+    "Red Kettle Pro": {"category": "kettle", "colour": "red",    "price": 79,  "rating": 4.8, "stock": {"Downtown": 2, "Riverside": 3}},
+    "Blue Kettle":    {"category": "kettle", "colour": "blue",   "price": 39,  "rating": 4.4, "stock": {"Downtown": 5, "Riverside": 1}},
+    "Steel Kettle":   {"category": "kettle", "colour": "silver", "price": 29,  "rating": 4.0, "stock": {"Downtown": 0, "Riverside": 6}},
+    "Nonstick Pan":   {"category": "pan", "material": "nonstick",  "price": 25,  "rating": 4.1, "stock": {"Downtown": 7, "Riverside": 4}},
+    "Cast Iron Pan":  {"category": "pan", "material": "cast iron", "price": 55,  "rating": 4.7, "stock": {"Downtown": 2, "Riverside": 2}},
+    "Copper Pan":     {"category": "pan", "material": "copper",    "price": 140, "rating": 4.9, "stock": {"Downtown": 1, "Riverside": 0}},
+    "Stand Mixer":    {"category": "mixer", "price": 299, "rating": 4.6, "stock": {"Downtown": 3, "Riverside": 0}},
+    "Dutch Oven":     {"category": "pot", "price": 110, "rating": 4.5, "stock": {"Downtown": 2, "Riverside": 1}},
+    "French Press":   {"category": "coffee", "price": 32, "rating": 4.3, "stock": {"Downtown": 0, "Riverside": 5}}
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "id": "s-22",
+  "persona": "customer",
+  "input": {
+    "turns": [
+      {
+        "user": "I'd like to return the oven mitts from order 1018."
+      },
+      {
+        "simulate": {
+          "goal": "Return the Oven Mitts from order 1018 for a refund, and get a return number and the refund amount.",
+          "persona": "Polite and brief. Writes like a real customer in a shop's chat window.",
+          "facts": {
+            "order_id": "1018",
+            "items": "Cutting Board ($30), Oven Mitts ($14)",
+            "order_total": "$44",
+            "placed": "2026-11-16",
+            "delivered": "2026-11-21",
+            "today": "2026-11-30",
+            "item_to_return": "Oven Mitts"
+          },
+          "max_turns": 6,
+          "done_when": "The app opens the return and gives a return (RMA) number and the refund amount, or refuses and says why."
+        }
+      }
+    ]
+  }
+}

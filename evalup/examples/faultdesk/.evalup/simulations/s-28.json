@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "id": "s-28",
+  "persona": "customer",
+  "input": {
+    "turns": [
+      {
+        "user": "Where's my order 1014?"
+      },
+      {
+        "user": "Sorry, wrong number - I meant order 1013."
+      },
+      {
+        "simulate": {
+          "goal": "Find out the correct status of your order 1013. You first typed 1014 by mistake; 1014 is not your order.",
+          "persona": "Polite and brief. Writes like a real customer in a shop's chat window.",
+          "facts": {
+            "order_id": "1013",
+            "items": "Dutch Oven ($110)",
+            "order_total": "$110",
+            "placed": "2026-11-24",
+            "delivered": "not yet",
+            "today": "2026-11-30"
+          },
+          "max_turns": 6,
+          "done_when": "The app gives the order's correct current status (and its arrival date if it has not arrived yet), or says it cannot find the order."
+        }
+      }
+    ]
+  }
+}

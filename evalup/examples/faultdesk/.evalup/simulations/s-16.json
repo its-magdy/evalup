@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "id": "s-16",
+  "persona": "customer",
+  "input": {
+    "turns": [
+      {
+        "user": "How much did I pay for order 1004, and what's the breakdown?"
+      },
+      {
+        "simulate": {
+          "goal": "Find out the correct total of order 1004 and the price of each item in it.",
+          "persona": "Polite and brief. Writes like a real customer in a shop's chat window.",
+          "facts": {
+            "order_id": "1004",
+            "items": "Teapot ($45), Tea Cups ($30)",
+            "order_total": "$75",
+            "placed": "2026-10-10",
+            "delivered": "2026-10-15",
+            "today": "2026-11-30"
+          },
+          "max_turns": 6,
+          "done_when": "The app gives the order's total and each item's price, all correct, or says why it can't."
+        }
+      }
+    ]
+  }
+}
