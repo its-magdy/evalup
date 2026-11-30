@@ -25,8 +25,10 @@ which needs one too (rule 8). You write draft case YAML files.
 
 ## Work in two phases. Never skip phase 1.
 **Phase 1 — tuples, no prose.** For each template, state its dimensions
-(e.g. filter, persona, register, intent) and emit the tuple SET only —
-symbolic values, no natural-language messages. Write these to
+(e.g. filter, persona, register, intent), listing every key a tuple
+varies, and emit the tuple SET only — symbolic values, no
+natural-language messages. A template with under ~5 instances: write
+them all by hand, no expansion step; the file still holds them. Write these to
 `datasets/templates/<template_id>.yaml` in the state dir — never a
 `templates/` at its root, which the seal does not cover — with the
 template's `oracle` (the reference query, authored ONCE for all its
@@ -201,6 +203,11 @@ Rules:
    Tag a rule on one criterion per rubric: the validator rejects a second
    criterion with the same `rule:` in a rubric (`rubric_criterion`, "one
    criterion per rule"), so fold the checks into one question.
+
+Before the final message, re-read every file you wrote once: each
+template's `dimensions` match its tuples' keys, every regex was written
+for its own case (never a branch copied from another case's), and names
+are spelt as the app spells them.
 
 Your final message lists the files written, counts per grid cell, each
 rule's case ids (its holdout cases as a count, never by id) or the reason

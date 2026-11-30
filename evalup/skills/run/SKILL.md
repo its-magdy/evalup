@@ -47,7 +47,8 @@ every app call, every scorer, the artifacts, the completeness check and the
 baseline diff. **Never hand-orchestrate a run; never eyeball-score anything.**
 Yours is that contract's §13, below.
 
-Arguments, when the user typed any: `$ARGUMENTS` — the mode flag is in there.
+Arguments, the mode flag among them (blank if none): $ARGUMENTS
+
 `--holdout` spends a sealed look (§4), so read it before you plan.
 
 ## 0. Run modes
@@ -68,9 +69,7 @@ there is.
 No mode flag → `regression`. Release validation is `regression`, then
 `holdout` (two runs; there is no `full` mode). `k` is plan-level: no script reads a per-case `k`.
 **Selection reads the
-case's `split` field, never a directory** — the field is owned by
-`${CLAUDE_PLUGIN_ROOT}/skills/generate/references/case-format.md`, and `full`
-and `holdout` are mutually exclusive there, so the seal travels with the case.
+case's `split` field, never a directory**, so the seal travels with the case.
 
 ## 1. Build `plan.json`
 
@@ -86,14 +85,12 @@ evalup make-plan <work-dir>/converted.json --mode <mode> --state-dir <state-dir>
 
 `<work-dir>` is `<state-dir>/work/`: derived files only (`converted.json`,
 the split JSON, `plan.json`), rebuilt every run and never committed. Never
-`/tmp`, which the shell rule above forbids. When the state location is
+`/tmp`. When the state location is
 inside the app's repo, tell the user once to add `<state-dir>/work/` — that
 folder only; the rest of the state is versioned — to their `.gitignore`.
 
-- **`convert_suite.py`** is the run's parse of the YAML, not a second opinion,
-  which is why you do not re-type it. It leaves `${VAR}` refs unresolved (the
-  runner resolves them, so no secret reaches a file). It needs PyYAML, the only
-  script that does; with `uv` on PATH it fetches it itself, else the error
+- **`convert_suite.py`** is the run's parse of the YAML: never re-type it. It leaves `${VAR}` refs unresolved (the
+  runner resolves them, so no secret reaches a file). It needs PyYAML; with `uv` on PATH it fetches it itself, else the error
   names the fix.
 - **`validate_cases.py`** owns what a valid case is; the runner does not
   re-lint. Fix errors in the YAML and re-convert — never in the JSON.
@@ -154,7 +151,8 @@ turns).
 
 **Wait for the runner; never end the turn on a `running` run.** Launch
 `run_cases.py` in the **foreground** of one Bash call with `timeout` at its
-600000 ms maximum. Past it the harness moves the call to the background and
+600000 ms maximum. An estimate over 10 minutes will reach that cap: say
+so first, as normal. Past it the harness moves the call to the background and
 stops it 30 minutes later (`run_in_background` may set up to 7200000 ms).
 Either way the turn must not end — headless, a background shell dies
 seconds after, leaving `results.json` at `summary.status: "running"`, its

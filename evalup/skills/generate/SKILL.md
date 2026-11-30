@@ -40,7 +40,7 @@ allowed-tools: >-
 > output to the read-only `judge` / `trace-analyzer` subagents and working
 > from their summaries.
 
-Arguments, when the user typed any: `$ARGUMENTS`
+Arguments (blank if none): $ARGUMENTS
 
 Precondition: `profile.yaml` exists with its core entries verified
 (`architecture.kind`, the invocation shape, one route target or tool seen
@@ -94,8 +94,8 @@ because those flavors share one oracle. Author each case against
 case-format.md's whole schema, not just its grid cell.
 
 The grid maps risk, not a quota: cover every UNIT at least once, then give
-costly or frequent paths depth and rare ones one case or none. Show the grid with counts before generating so the user can
-rebalance, and list uncovered cells in the metadata as known gaps. Report
+costly or frequent paths depth and rare ones one case or none. Show the grid with counts before generating, headless too, naming
+each uncovered unit, so the user can rebalance; list uncovered cells in the metadata as known gaps. Report
 coverage BY COLUMN too: a suite can cover every unit and still be 40%
 happy-path MFT with no INV (`validate_cases.py` warns above 40% in a category).
 
@@ -132,8 +132,8 @@ metadata too.
 ### 2a. Two phases, always — tuples first, prose second
 Never let the generator emit finished case prose straight from a grid cell.
 **Phase 1** names a template's dimensions (e.g. `persona`, `intent`),
-hand-writes ~20 tuples, then expands the tuple SET — still
-symbolic, into `datasets/templates/<template_id>.yaml`. **Phase 2** realizes
+hand-writes ~20 tuples (under ~5 to a template: all of them, no
+expansion), then expands the tuple SET — still symbolic, into `datasets/templates/<template_id>.yaml`. **Phase 2** realizes
 one tuple at a time as a natural-language message, **in a separate prompt**.
 Each realized case then carries `template_id` + `instantiation_params`, its
 tuple; a one-off writes `template_id: null` and never omits the key. The split
@@ -194,8 +194,7 @@ for good. Never relabel one as `edge` or `oos` to pass the gate; the flag is
 the owner's call.
 
 ## 3. Targeted review — 15 minutes, not 100 cases
-Never ask the user to review everything; they won't, and silent label errors
-become a permanent noise floor. Send only three kinds: hard-negative and OOS
+Never ask the user to review everything. Send only three kinds: hard-negative and OOS
 labels (`review.status: quarantined`, `gating: false`: it runs and is
 reported but cannot close the gate until a human accepts it and flips
 `gating`; no script drops it), cases the generator marked uncertain, and cases a cheap probe
@@ -271,8 +270,7 @@ on that.
   never open one. Grown after a look: `evalup seal-record archive`
   (label-lifecycle.md).
 - `canary` (~10% of full, floor 2): a small fixed subset with stable, versioned
-  answers, reused across runs instead of regenerated with smoke/full. Movement
-  there signals an app/model/judge change, not a traffic shift. A canary
+  answers, reused across runs instead of regenerated with smoke/full. A canary
   asserts content (`expect.result` or `expect.answer`): drift shows in the
   answer, and `http: 200` comes back either way (suite-sizing.md).
   **Every canary also carries `smoke`**: a run selects on its mode's split alone, so a canary tagged only

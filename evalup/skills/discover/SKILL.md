@@ -40,8 +40,10 @@ allowed-tools: >-
 > output to the read-only `judge` / `trace-analyzer` subagents and working
 > from their summaries.
 
-Arguments, when the user typed any: `$ARGUMENTS`. The app path is the one in
-there (or the one `start` passed): **read and list only under it, its state
+Arguments (blank if none): $ARGUMENTS
+
+The app path is the one in
+the arguments (or the one `start` passed): **read and list only under it, its state
 location and the plugin.** An outside source (wiki, MCP server)
 needs the user's yes first (step 7). Files the user did not name — the parent
 directory, sibling folders, notes and logs beside the app — are out of scope
@@ -107,7 +109,8 @@ Read the code for: agent definitions and their system prompts (files, constants,
 DB references), tool schemas and descriptions, routing/dispatch definitions (the
 route targets the app chooses between, if any), model configuration
 (→ `app_model`), conversation/session handling, OTel setup (its exporter →
-`quiescence_ms`; Jaeger → `source: jaeger`). Record as you go:
+`quiescence_ms`; Jaeger → `source: jaeger`). Search with the Grep and Glob
+tools, not a shell `grep`. Record as you go:
 - Every **optimizable surface** — prompt and tool-description locations → `prompts[]`
   — and whether an edit to it takes effect only after a rebuild or restart
   (compiled-in, embedded, or loaded at startup). Record that in findings.md
