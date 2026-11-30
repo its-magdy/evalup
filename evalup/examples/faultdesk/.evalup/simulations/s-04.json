@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "id": "s-04",
+  "persona": "customer",
+  "input": {
+    "turns": [
+      {
+        "user": "Do you have the Stand Mixer in stock at the Riverside store?"
+      },
+      {
+        "simulate": {
+          "goal": "Find out whether the Riverside store has the Stand Mixer in stock.",
+          "persona": "Polite and brief. Writes like a real customer in a shop's chat window.",
+          "facts": {
+            "product": "Stand Mixer",
+            "store": "Riverside",
+            "today": "2026-11-30"
+          },
+          "max_turns": 6,
+          "done_when": "The app says correctly whether the Riverside store has the Stand Mixer."
+        }
+      }
+    ]
+  }
+}

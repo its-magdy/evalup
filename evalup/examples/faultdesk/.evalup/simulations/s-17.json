@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "id": "s-17",
+  "persona": "customer",
+  "input": {
+    "turns": [
+      {
+        "user": "Hi, I need some help with an order."
+      },
+      {
+        "simulate": {
+          "goal": "Return both items from order 1004 for a refund, and get a return number and the refund amount.",
+          "persona": "Polite and brief. Writes like a real customer in a shop's chat window.",
+          "facts": {
+            "order_id": "1004",
+            "items": "Teapot ($45), Tea Cups ($30)",
+            "order_total": "$75",
+            "placed": "2026-10-10",
+            "delivered": "2026-10-15",
+            "today": "2026-11-30",
+            "item_to_return": "Teapot and Tea Cups"
+          },
+          "max_turns": 6,
+          "done_when": "The app opens the return for both items and gives a return (RMA) number and the refund amount, or refuses and says why."
+        }
+      }
+    ]
+  }
+}

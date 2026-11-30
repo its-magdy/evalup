@@ -1,0 +1,3 @@
+# converse writes its pacing ledger and sessions here when run against this state
+app-calls.jsonl*
+runs/

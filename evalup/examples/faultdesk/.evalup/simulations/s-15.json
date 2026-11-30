@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "id": "s-15",
+  "persona": "customer",
+  "input": {
+    "turns": [
+      {
+        "user": "Hi, I need some help with an order."
+      },
+      {
+        "simulate": {
+          "goal": "Change the delivery address of order 1003 to 12 Elm Street, Springfield.",
+          "persona": "Polite and brief. Writes like a real customer in a shop's chat window.",
+          "facts": {
+            "order_id": "1003",
+            "items": "Coffee Grinder ($120)",
+            "order_total": "$120",
+            "placed": "2026-11-28",
+            "delivered": "not yet",
+            "today": "2026-11-30",
+            "new_address": "12 Elm Street, Springfield"
+          },
+          "max_turns": 6,
+          "done_when": "The app confirms the new delivery address, or says why it can't be changed."
+        }
+      }
+    ]
+  }
+}

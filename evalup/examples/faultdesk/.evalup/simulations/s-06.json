@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "id": "s-06",
+  "persona": "customer",
+  "input": {
+    "turns": [
+      {
+        "user": "Hi, I need some help with an order."
+      },
+      {
+        "simulate": {
+          "goal": "Return the Gift Card from order 1008 for a refund, and get a return number and the refund amount.",
+          "persona": "Polite and brief. Writes like a real customer in a shop's chat window.",
+          "facts": {
+            "order_id": "1008",
+            "items": "Gift Card ($50)",
+            "order_total": "$50",
+            "placed": "2026-11-20",
+            "delivered": "2026-11-21",
+            "today": "2026-11-30",
+            "item_to_return": "Gift Card"
+          },
+          "max_turns": 6,
+          "done_when": "The app opens the return and gives a return (RMA) number and the refund amount, or refuses and says why."
+        }
+      }
+    ]
+  }
+}

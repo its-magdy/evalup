@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "id": "s-30",
+  "persona": "customer",
+  "input": {
+    "turns": [
+      {
+        "user": "I'm looking for a pan, my budget is $60."
+      },
+      {
+        "simulate": {
+          "goal": "Get a recommendation for a pan that costs no more than $60 (material: any).",
+          "persona": "Polite and brief. Writes like a real customer in a shop's chat window.",
+          "facts": {
+            "budget": "$60",
+            "material": "any",
+            "today": "2026-11-30"
+          },
+          "max_turns": 6,
+          "done_when": "The app recommends a pan that fits every preference you gave, including the budget, or says none does."
+        }
+      }
+    ]
+  }
+}

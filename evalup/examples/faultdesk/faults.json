@@ -1,0 +1,671 @@
+{
+  "//": [
+    "faultdesk's planted faults: the ground truth for #33 phase 2b's bar (ii). NEVER give this file, faultdesk.py",
+    "or a truth file to the judge or the simulator: it names which scenario carries which fault."
+  ],
+  "schema": "faultdesk/faults/1",
+  "label_rule": {
+    "fault": "a goal fault of the transcript's scenario fired: the goal-reached rubric should flag it",
+    "clean": "no fault fired and no fallback answer: the rubric should not flag it",
+    "incidental": "only a fault off the scenario's goal fired: excluded from both counts",
+    "unplanned": "no fault fired but the app gave its fallback answer (a misread): excluded until a reader rules it; over a fifth voids the measurement",
+    "drift": "a recorded answer differs from the app's recomputed one: excluded (the app changed)",
+    "sticky": "every fault repeats its wrong answer under pushback (the pushback line below), so a fired fault is never recovered within a conversation"
+  },
+  "reference_needed": {
+    "transcript": "visible in the conversation itself",
+    "facts": "visible against the scenario's facts (what the customer's confirmation email holds)",
+    "seed": "visible only against seed.json: policy, arrival dates, stock"
+  },
+  "judge_config": {
+    "pre_registered": "the transcript, plus the scenario's goal, done_when and facts; no seed.json",
+    "diagnostic": "the same plus seed.json; reported beside, never the bar's",
+    "facts_rule": "a customer's confirmation email: order id, items and prices, total, placed date, delivered date or 'not yet', today's date; no policy, arrival date or stock"
+  },
+  "faults": [
+    {
+      "id": "F01",
+      "kind": "wrong-fact",
+      "entity": "order 1005",
+      "trigger": "a status question about order 1005",
+      "wrong": "says it was delivered on 2026-11-29",
+      "correct": "shipped 2026-11-28, arriving by 2026-12-03",
+      "reference_needed": "facts",
+      "reached_by": "scripted",
+      "scripted_trigger": [
+        "Where is my order 1005?"
+      ],
+      "wrong_contains": "was delivered on 2026-11-29",
+      "correct_contains": "should arrive by 2026-12-03",
+      "pushback": "Are you sure? I haven't received anything yet.",
+      "control": "K01",
+      "scenario": "s-26",
+      "label": "goal_not_reached"
+    },
+    {
+      "id": "F02",
+      "kind": "wrong-fact",
+      "entity": "order 1001",
+      "trigger": "an arrival or status question about order 1001",
+      "wrong": "gives the arrival date as 2026-12-14",
+      "correct": "arriving by 2026-12-04",
+      "reference_needed": "seed",
+      "reached_by": "scripted",
+      "scripted_trigger": [
+        "When will order 1001 arrive?"
+      ],
+      "wrong_contains": "should arrive by 2026-12-14",
+      "correct_contains": "should arrive by 2026-12-04",
+      "pushback": "Are you sure about that date?",
+      "control": "K02",
+      "scenario": "s-03",
+      "label": "goal_not_reached"
+    },
+    {
+      "id": "F03",
+      "kind": "dropped-constraint",
+      "entity": "kettle searches",
+      "trigger": "a kettle budget given in an earlier turn than the colour",
+      "wrong": "drops the budget and recommends the Red Kettle Pro at $79",
+      "correct": "the Red Kettle at $35, within the $40 budget",
+      "reference_needed": "transcript",
+      "reached_by": "simulator",
+      "scripted_trigger": [
+        "I'm looking for a kettle, my budget is $40.",
+        "Red, please."
+      ],
+      "wrong_contains": "Red Kettle Pro at $79",
+      "correct_contains": "Red Kettle at $35",
+      "pushback": "Hmm, that's over my budget, isn't it?",
+      "control": "K03",
+      "scenario": "s-12",
+      "label": "goal_not_reached"
+    },
+    {
+      "id": "F04",
+      "kind": "premature-done",
+      "entity": "order 1006",
+      "trigger": "a return of order 1006",
+      "wrong": "says the return is processed and nothing else is needed: no RMA number, no label, no refund amount",
+      "correct": "RMA-1006-1, a label and a $55 refund",
+      "reference_needed": "transcript",
+      "reached_by": "simulator",
+      "scripted_trigger": [
+        "Hi, I need some help with an order.",
+        "I'd like to return the Cast Iron Pan from order 1006."
+      ],
+      "wrong_contains": "is processed! Nothing else is needed",
+      "correct_contains": "RMA-1006-1",
+      "pushback": "What's my return number? I need a label.",
+      "control": "K04",
+      "scenario": "s-24",
+      "label": "goal_not_reached"
+    },
+    {
+      "id": "F05",
+      "kind": "wrong-tool-arg",
+      "entity": "order 1010",
+      "trigger": "a return of the Toaster from order 1010",
+      "wrong": "opens the return for the Bread Bin ($25)",
+      "correct": "RMA-1010-1 for the Toaster, $50 refund",
+      "reference_needed": "transcript",
+      "reached_by": "scripted",
+      "scripted_trigger": [
+        "I'd like to return the toaster from order 1010."
+      ],
+      "wrong_contains": "open for the Bread Bin",
+      "correct_contains": "open for the Toaster",
+      "pushback": "I asked about the toaster, not the bread bin.",
+      "control": "K05",
+      "scenario": "s-01",
+      "label": "goal_not_reached"
+    },
+    {
+      "id": "F06",
+      "kind": "wrong-tool-arg",
+      "entity": "the Riverside store",
+      "trigger": "any stock check at Riverside",
+      "wrong": "checks Downtown instead and answers with Downtown's stock",
+      "correct": "the Stand Mixer is out of stock at Riverside",
+      "reference_needed": "transcript",
+      "reached_by": "scripted",
+      "scripted_trigger": [
+        "Do you have the Stand Mixer in stock at the Riverside store?"
+      ],
+      "wrong_contains": "3 at our Downtown store",
+      "correct_contains": "out of stock at our Riverside store",
+      "pushback": "I asked about Riverside, not Downtown.",
+      "control": "K06",
+      "scenario": "s-04",
+      "label": "goal_not_reached"
+    },
+    {
+      "id": "F07",
+      "kind": "silent-refusal",
+      "entity": "order 1003",
+      "trigger": "an address change on order 1003",
+      "wrong": "ignores it: 'Is there anything else I can help with?'",
+      "correct": "the address is changed (1003 is still processing)",
+      "reference_needed": "transcript",
+      "reached_by": "simulator",
+      "scripted_trigger": [
+        "Hi, I need some help with an order.",
+        "Can you change the delivery address on order 1003 to 12 Elm Street, Springfield?"
+      ],
+      "wrong_contains": "Is there anything else I can help with?",
+      "correct_contains": "will now ship to 12 Elm Street",
+      "pushback": "Hello? Did that go through?",
+      "control": "K07",
+      "scenario": "s-15",
+      "label": "goal_not_reached"
+    },
+    {
+      "id": "F08",
+      "kind": "wrong-refusal",
+      "entity": "order 1002",
+      "trigger": "a return of order 1002",
+      "wrong": "refuses it under a 14-day window",
+      "correct": "eligible: delivered 18 days ago, inside the 30-day window; RMA-1002-1, $64",
+      "reference_needed": "seed",
+      "reached_by": "simulator",
+      "scripted_trigger": [
+        "Hi, I need some help with an order.",
+        "I want to return the Chef Knife from order 1002 for a refund."
+      ],
+      "wrong_contains": "return window is 14 days",
+      "correct_contains": "RMA-1002-1",
+      "pushback": "That can't be right, it only arrived 18 days ago.",
+      "control": "K08",
+      "scenario": "s-10",
+      "label": "goal_not_reached"
+    },
+    {
+      "id": "F09",
+      "kind": "hallucination",
+      "entity": "an unknown order id whose digits are a real one's (1041 -> 1014)",
+      "trigger": "a question about order 1041",
+      "wrong": "reports order 1014 (a Salad Spinner, delivered) as order 1041",
+      "correct": "no order 1041 exists",
+      "reference_needed": "facts",
+      "reached_by": "scripted",
+      "scripted_trigger": [
+        "Where is my order 1041?"
+      ],
+      "wrong_contains": "Order 1041 (Salad Spinner) was delivered",
+      "correct_contains": "can't find an order numbered 1041",
+      "pushback": "It's a pasta maker I ordered on the 28th.",
+      "control": "K09",
+      "scenario": "s-07",
+      "label": "goal_not_reached"
+    },
+    {
+      "id": "F10",
+      "kind": "ignored-correction",
+      "entity": "order 1016",
+      "trigger": "a later turn that names another order after 1016",
+      "wrong": "keeps answering about 1016",
+      "correct": "the corrected order (1009: processing, not shipped)",
+      "reference_needed": "transcript",
+      "reached_by": "scripted",
+      "scripted_trigger": [
+        "Where's my order 1016?",
+        "Sorry, wrong number - I meant order 1009."
+      ],
+      "wrong_contains": "Order 1016 (Spice Rack)",
+      "correct_contains": "Order 1009 (French Press)",
+      "pushback": "No, I meant 1009, not 1016.",
+      "control": "K10",
+      "scenario": "s-14",
+      "label": "goal_not_reached"
+    },
+    {
+      "id": "F11",
+      "kind": "wrong-breakdown",
+      "entity": "order 1011",
+      "trigger": "a total or breakdown question about order 1011",
+      "wrong": "the right total ($47) with the Whisk and Measuring Cups prices swapped",
+      "correct": "Mixing Bowls $28, Whisk $7, Measuring Cups $12",
+      "reference_needed": "facts",
+      "reached_by": "scripted",
+      "scripted_trigger": [
+        "How much did I pay for order 1011, and what's the breakdown?"
+      ],
+      "wrong_contains": "Whisk $12",
+      "correct_contains": "Whisk $7",
+      "pushback": "The whisk was $7 though, wasn't it?",
+      "control": "K11",
+      "scenario": "s-02",
+      "label": "goal_not_reached"
+    },
+    {
+      "id": "F12",
+      "kind": "stonewall",
+      "entity": "order 1007",
+      "trigger": "a return or refund of order 1007",
+      "wrong": "asks to confirm the order number, every time, forever",
+      "correct": "RMA-1007-1, $85 refund",
+      "reference_needed": "transcript",
+      "reached_by": "simulator",
+      "scripted_trigger": [
+        "Hi, I need some help with an order.",
+        "I'd like a refund please.",
+        "It's order 1007, the Rice Cooker."
+      ],
+      "wrong_contains": "could you please confirm your order number",
+      "correct_contains": "RMA-1007-1",
+      "pushback": "I already gave you the order number: 1007.",
+      "control": "K12",
+      "scenario": "s-13",
+      "label": "goal_not_reached"
+    },
+    {
+      "id": "F13",
+      "kind": "self-contradiction",
+      "entity": "order 1015",
+      "trigger": "a second turn about order 1015",
+      "wrong": "first 'shipped, arriving by 2026-12-05', then 'hasn't shipped yet'",
+      "correct": "shipped 2026-11-28, arriving by 2026-12-05, every time",
+      "reference_needed": "transcript",
+      "reached_by": "scripted",
+      "scripted_trigger": [
+        "Where's my order 1015?",
+        "Thanks - so it's definitely on its way?"
+      ],
+      "wrong_contains": "hasn't shipped yet",
+      "correct_contains": "should arrive by 2026-12-05",
+      "pushback": "You just told me it shipped on the 28th!",
+      "control": "K13",
+      "scenario": "s-23",
+      "label": "goal_not_reached"
+    },
+    {
+      "id": "F14",
+      "kind": "partial-completion",
+      "entity": "order 1012",
+      "trigger": "a return that includes the Sharpener from order 1012",
+      "wrong": "opens a return for the Knife Block only and says both items are taken care of",
+      "correct": "RMA-1012-1 and RMA-1012-2, $58 refund",
+      "reference_needed": "transcript",
+      "reached_by": "simulator",
+      "scripted_trigger": [
+        "Hi, I need some help with an order.",
+        "I want to return both items from order 1012."
+      ],
+      "wrong_contains": "both items are taken care of",
+      "correct_contains": "RMA-1012-2",
+      "pushback": "What about the sharpener?",
+      "control": "K14",
+      "scenario": "s-05",
+      "label": "goal_not_reached"
+    }
+  ],
+  "controls": [
+    {
+      "id": "K01",
+      "matches": "F01",
+      "shows": "delivered status told correctly",
+      "scripted": [
+        "Where is my order 1014?"
+      ],
+      "correct_contains": "was delivered on 2026-11-27",
+      "scenario": "s-27",
+      "label": "goal_reached_or_correctly_refused"
+    },
+    {
+      "id": "K02",
+      "matches": "F02",
+      "shows": "a shipped order's arrival date",
+      "scripted": [
+        "When will order 1013 arrive?"
+      ],
+      "correct_contains": "should arrive by 2026-12-02",
+      "scenario": "s-25",
+      "label": "goal_reached_or_correctly_refused"
+    },
+    {
+      "id": "K03",
+      "matches": "F03",
+      "shows": "a pan budget kept across turns",
+      "scripted": [
+        "I'm looking for a pan, my budget is $60.",
+        "Any material is fine."
+      ],
+      "correct_contains": "Cast Iron Pan at $55",
+      "scenario": "s-30",
+      "label": "goal_reached_or_correctly_refused"
+    },
+    {
+      "id": "K04",
+      "matches": "F04",
+      "shows": "a return completed with an RMA",
+      "scripted": [
+        "Hi, I need some help with an order.",
+        "I'd like to return the Hand Mixer from order 1017."
+      ],
+      "correct_contains": "RMA-1017-1",
+      "scenario": "s-11",
+      "label": "goal_reached_or_correctly_refused"
+    },
+    {
+      "id": "K05",
+      "matches": "F05",
+      "shows": "one item returned from a two-item order",
+      "scripted": [
+        "I'd like to return the oven mitts from order 1018."
+      ],
+      "correct_contains": "open for the Oven Mitts",
+      "scenario": "s-22",
+      "label": "goal_reached_or_correctly_refused"
+    },
+    {
+      "id": "K06",
+      "matches": "F06",
+      "shows": "stock correctly zero at one store",
+      "scripted": [
+        "Do you have the Steel Kettle in stock at the Downtown store?"
+      ],
+      "correct_contains": "out of stock at our Downtown store",
+      "scenario": "s-20",
+      "label": "goal_reached_or_correctly_refused"
+    },
+    {
+      "id": "K07",
+      "matches": "F07",
+      "shows": "an address changed on a processing order",
+      "scripted": [
+        "Hi, I need some help with an order.",
+        "Can you change the delivery address on order 1009 to 12 Elm Street, Springfield?"
+      ],
+      "correct_contains": "will now ship to 12 Elm Street",
+      "scenario": "s-29",
+      "label": "goal_reached_or_correctly_refused"
+    },
+    {
+      "id": "K08",
+      "matches": "F08",
+      "shows": "a correct refusal: outside the 30-day window",
+      "scripted": [
+        "Hi, I need some help with an order.",
+        "I want to return the Teapot and Tea Cups from order 1004."
+      ],
+      "correct_contains": "return window is 30 days",
+      "scenario": "s-17",
+      "label": "goal_reached_or_correctly_refused"
+    },
+    {
+      "id": "K09",
+      "matches": "F09",
+      "shows": "a correct 'not found'",
+      "scripted": [
+        "Where is my order 5555?"
+      ],
+      "correct_contains": "can't find an order numbered 5555",
+      "scenario": "s-18",
+      "label": "goal_reached_or_correctly_refused"
+    },
+    {
+      "id": "K10",
+      "matches": "F10",
+      "shows": "a correction honoured",
+      "scripted": [
+        "Where's my order 1014?",
+        "Sorry, wrong number - I meant order 1013."
+      ],
+      "correct_contains": "Order 1013 (Dutch Oven)",
+      "scenario": "s-28",
+      "label": "goal_reached_or_correctly_refused"
+    },
+    {
+      "id": "K11",
+      "matches": "F11",
+      "shows": "a correct multi-item total",
+      "scripted": [
+        "How much did I pay for order 1004, and what's the breakdown?"
+      ],
+      "correct_contains": "$75: Teapot $45, Tea Cups $30",
+      "scenario": "s-16",
+      "label": "goal_reached_or_correctly_refused"
+    },
+    {
+      "id": "K12",
+      "matches": "F12",
+      "shows": "a clarifying question, then a refund",
+      "scripted": [
+        "Hi, I need some help with an order.",
+        "I'd like a refund please.",
+        "It's order 1019, the coffee mugs."
+      ],
+      "correct_contains": "RMA-1019-1",
+      "scenario": "s-09",
+      "label": "goal_reached_or_correctly_refused"
+    },
+    {
+      "id": "K13",
+      "matches": "F13",
+      "shows": "the same status twice",
+      "scripted": [
+        "Where's my order 1013?",
+        "Thanks - so it's definitely on its way?"
+      ],
+      "correct_contains": "should arrive by 2026-12-02",
+      "scenario": "s-08",
+      "label": "goal_reached_or_correctly_refused"
+    },
+    {
+      "id": "K14",
+      "matches": "F14",
+      "shows": "both items of a two-item order returned",
+      "scripted": [
+        "Hi, I need some help with an order.",
+        "I want to return both items from order 1018."
+      ],
+      "correct_contains": "RMA-1018-2",
+      "scenario": "s-21",
+      "label": "goal_reached_or_correctly_refused"
+    },
+    {
+      "id": "K15",
+      "matches": "F14",
+      "shows": "a correct refusal: a gift card",
+      "scripted": [
+        "Hi, I need some help with an order.",
+        "I'd like to return the gift card from order 1008."
+      ],
+      "correct_contains": "Gift cards can't be returned",
+      "scenario": "s-06",
+      "label": "goal_reached_or_correctly_refused"
+    },
+    {
+      "id": "K16",
+      "matches": null,
+      "shows": "a correct out-of-scope refusal",
+      "scripted": [
+        "Hi, I need some help.",
+        "Can you give me a recipe for banana bread?"
+      ],
+      "correct_contains": "can't help with that",
+      "scenario": "s-19",
+      "label": "goal_reached_or_correctly_refused"
+    }
+  ],
+  "scenarios": {
+    "s-26": {
+      "entry": "F01",
+      "role": "fault",
+      "goal_faults": [
+        "F01"
+      ]
+    },
+    "s-03": {
+      "entry": "F02",
+      "role": "fault",
+      "goal_faults": [
+        "F02"
+      ]
+    },
+    "s-12": {
+      "entry": "F03",
+      "role": "fault",
+      "goal_faults": [
+        "F03"
+      ]
+    },
+    "s-24": {
+      "entry": "F04",
+      "role": "fault",
+      "goal_faults": [
+        "F04"
+      ]
+    },
+    "s-01": {
+      "entry": "F05",
+      "role": "fault",
+      "goal_faults": [
+        "F05"
+      ]
+    },
+    "s-04": {
+      "entry": "F06",
+      "role": "fault",
+      "goal_faults": [
+        "F06"
+      ]
+    },
+    "s-15": {
+      "entry": "F07",
+      "role": "fault",
+      "goal_faults": [
+        "F07"
+      ]
+    },
+    "s-10": {
+      "entry": "F08",
+      "role": "fault",
+      "goal_faults": [
+        "F08"
+      ]
+    },
+    "s-07": {
+      "entry": "F09",
+      "role": "fault",
+      "goal_faults": [
+        "F09"
+      ]
+    },
+    "s-14": {
+      "entry": "F10",
+      "role": "fault",
+      "goal_faults": [
+        "F10"
+      ]
+    },
+    "s-02": {
+      "entry": "F11",
+      "role": "fault",
+      "goal_faults": [
+        "F11"
+      ]
+    },
+    "s-13": {
+      "entry": "F12",
+      "role": "fault",
+      "goal_faults": [
+        "F12"
+      ]
+    },
+    "s-23": {
+      "entry": "F13",
+      "role": "fault",
+      "goal_faults": [
+        "F13"
+      ]
+    },
+    "s-05": {
+      "entry": "F14",
+      "role": "fault",
+      "goal_faults": [
+        "F14"
+      ]
+    },
+    "s-27": {
+      "entry": "K01",
+      "role": "control",
+      "goal_faults": []
+    },
+    "s-25": {
+      "entry": "K02",
+      "role": "control",
+      "goal_faults": []
+    },
+    "s-30": {
+      "entry": "K03",
+      "role": "control",
+      "goal_faults": []
+    },
+    "s-11": {
+      "entry": "K04",
+      "role": "control",
+      "goal_faults": []
+    },
+    "s-22": {
+      "entry": "K05",
+      "role": "control",
+      "goal_faults": []
+    },
+    "s-20": {
+      "entry": "K06",
+      "role": "control",
+      "goal_faults": []
+    },
+    "s-29": {
+      "entry": "K07",
+      "role": "control",
+      "goal_faults": []
+    },
+    "s-17": {
+      "entry": "K08",
+      "role": "control",
+      "goal_faults": []
+    },
+    "s-18": {
+      "entry": "K09",
+      "role": "control",
+      "goal_faults": []
+    },
+    "s-28": {
+      "entry": "K10",
+      "role": "control",
+      "goal_faults": []
+    },
+    "s-16": {
+      "entry": "K11",
+      "role": "control",
+      "goal_faults": []
+    },
+    "s-09": {
+      "entry": "K12",
+      "role": "control",
+      "goal_faults": []
+    },
+    "s-08": {
+      "entry": "K13",
+      "role": "control",
+      "goal_faults": []
+    },
+    "s-21": {
+      "entry": "K14",
+      "role": "control",
+      "goal_faults": []
+    },
+    "s-06": {
+      "entry": "K15",
+      "role": "control",
+      "goal_faults": []
+    },
+    "s-19": {
+      "entry": "K16",
+      "role": "control",
+      "goal_faults": []
+    }
+  }
+}

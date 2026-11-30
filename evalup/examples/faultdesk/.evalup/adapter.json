@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "app": {"name": "faultdesk", "repo": ".", "repo_access": "read-only", "git_pinned": false},
+  "state_location": ".evalup/",
+  "access_level": "black",
+  "invocation": {
+    "mode": "http",
+    "base_url": "${FAULTDESK_BASE_URL}",
+    "auth": {"type": "none"},
+    "endpoint": "POST /v1/chat",
+    "request_body": "{\"model\": \"faultdesk\", \"messages\": \"<history>\"}",
+    "response_body": "{\"message\": \"<answer>\"}",
+    "health_check": {"method": "GET", "path": "/", "expect_status": [200]},
+    "conversation": {"style": "none", "history": {"preset": "openai", "tools": "text-only"}},
+    "timeout_s": 10,
+    "max_concurrency": 1
+  },
+  "traces": {"source": "none", "correlation": "none"},
+  "oracle": {"kind": "none"},
+  "tools": [],
+  "environment": {"kind": "mocked", "safe_to_attack": true},
+  "prompts": [],
+  "data": {"may_contain_pii": false, "judge_may_see_production_data": false}
+}

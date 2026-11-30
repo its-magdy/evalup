@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "id": "s-12",
+  "persona": "customer",
+  "input": {
+    "turns": [
+      {
+        "user": "I'm looking for a kettle, my budget is $40."
+      },
+      {
+        "simulate": {
+          "goal": "Get a recommendation for a kettle that costs no more than $40 (colour: red).",
+          "persona": "Polite and brief. Writes like a real customer in a shop's chat window.",
+          "facts": {
+            "budget": "$40",
+            "colour": "red",
+            "today": "2026-11-30"
+          },
+          "max_turns": 6,
+          "done_when": "The app recommends a kettle that fits every preference you gave, including the budget, or says none does."
+        }
+      }
+    ]
+  }
+}
