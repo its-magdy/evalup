@@ -20,7 +20,8 @@ from test_converse import ConverseCase, say, scenario, stop  # noqa: E402
 from test_run_cases import RUNNER, SCRIPTS  # noqa: E402
 
 sys.path.insert(0, str(SCRIPTS))
-from _common import replay_sha256  # noqa: E402
+import sim_replay  # noqa: E402
+from _common import replay_sha256, replay_sha256_before_hashed  # noqa: E402
 
 REPLAY = SCRIPTS / "sim_replay.py"
 VALIDATE = SCRIPTS / "validate_cases.py"
@@ -244,6 +245,27 @@ class TestReproduce(ReplayCase):
         self.assertEqual(rc, 2)
         self.assertIn("changed since", check["error"])
 
+    def test_a_plan_record_bound_to_the_old_hash_is_named(self):
+        """#189: a plan record made before REPLAY_HASHED, of a draft that
+        has not changed since, is named as such with the current hash; the
+        draft is still refused until the record is migrated."""
+        cdir = self.transcript_dir()
+        draft, _ = self.draft(cdir)
+        self.review(draft, '{answer: {must_contain: ["Friday"]}}')
+        rc, plan, _ = self.replay(
+            "plan", "--draft", str(draft), "--converted",
+            str(self.converted()), "--state-dir", str(self.state))
+        record = pathlib.Path(plan["plan"]).parent / "draft.json"
+        planned = json.loads(record.read_text(encoding="utf-8"))
+        case = sim_replay.load_draft(str(draft))
+        planned["case_sha256"] = replay_sha256_before_hashed(case)
+        record.write_text(json.dumps(planned), encoding="utf-8")
+        rc, check, _ = self.replay("check", "--draft", str(draft), "--run",
+                                   plan["run_dir"])
+        self.assertEqual(rc, 2)
+        self.assertIn("before 2026-11-29", check["error"])
+        self.assertIn(replay_sha256(case), check["error"])
+
     def test_yield(self):
         cdir = self.transcript_dir()
         draft, _ = self.draft(cdir)
@@ -416,6 +438,23 @@ class TestValidatorRules(unittest.TestCase):
         case["expect"] = {"answer": {"must_contain": ["x"]}}
         case["input"]["turns"][1]["user"] = "c"
         self.assertIn("replay_unchecked", self.lint(case))
+
+    def test_a_check_bound_to_the_old_hash_is_named(self):
+        """#189: still replay_unchecked, but the message names the old
+        binding and the current hash; a changed case gets the old one."""
+        case = self.base(review={"status": "accepted", "by": "Pat"})
+        case["provenance"]["check"] = {
+            "reproduced": True,
+            "case_sha256": replay_sha256_before_hashed(case)}
+        out = self.lint(case)
+        self.assertIn("replay_unchecked", out)
+        self.assertIn("before 2026-11-29", out)
+        self.assertIn(replay_sha256(case), out)
+        case["input"]["turns"][1]["user"] = "c"
+        out = self.lint(case)
+        self.assertIn("replay_unchecked", out)
+        self.assertNotIn("before 2026-11-29", out)
+        self.assertIn("changed after its reproduce check", out)
 
     def test_a_case_that_is_not_a_replay_is_untouched(self):
         case = self.base(review={"status": "accepted", "by": "Pat"})
