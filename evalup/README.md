@@ -452,7 +452,6 @@ versions. Diffs between incomparable runs are refused.
   `invocation.mode: exec` (JSON in, JSON out); streaming (SSE) answers are
   read (`invocation.response_format: sse`), but no time-to-first-token is
   recorded.
-  Phase 1 has passed its tests but has not yet been run against a live app.
 - **Conversations are slow and look worse.** Every turn waits for trace
   quiescence (3 s or more when traces come from a store; none for
   `traces.source: response`), or `turn_delay_s` from the reply when that
