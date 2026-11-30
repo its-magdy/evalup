@@ -148,7 +148,8 @@ judge's verdicts are shown to anyone.
 
 **One judge call per selected case grades all of the rubric's criteria**,
 never one call per criterion per case per repeat. A subagent launch cost
-~17–35k tokens in the user tests; per-node launches over a 100-case run
+~17–35k tokens in the user tests (the Agent result's last call; summed
+over its calls a launch costs more, §11); per-node launches over a 100-case run
 would be millions. The calling skill launches `evalup:judge` once per case
 with an assignment that names files, not pasted text:
 
@@ -446,11 +447,19 @@ judged in the turn that sees it finish.
 judge pass: 6 cases pin a rubric; 4 selected (2 not: 1 fail, 1 sealed holdout)
   calls: 4 cases + 2 self-test (1 rubric) = 6
   tokens: ~120k–230k (17–35k per launch, measured in the 2026-09 user tests,
-          + ~2k input (this run's named files, bytes ÷ 4) + ~1k output per call)
+          + ~2k input (this run's named files, bytes ÷ 4) + ~1k output per call);
+          an undercount: the per-launch range and --tokens are the Agent
+          result's last API call, not the launch's sum; summed, the
+          simulator's launches ran ~1.8-1.9x it (#191)
   time: not yet measured (the last pass's judged.json records it)
 ```
 
-The per-launch range is the user tests' measured subagent overhead; the
+The per-launch range is the user tests' measured subagent overhead, read
+off the Agent result. That shows a launch's last API call, not its sum
+(#191): summed over its calls, a simulator launch ran ~1.8–1.9× the
+figure. The judge's summed cost is not yet measured, so the range stands
+and the plan labels it (`estimate.tokens_note`), as it labels `--tokens`
+and the measured `tokens_per_call`, which are read the same way; the
 input term is the bytes ÷ 4 of every file each assignment names, turn
 files and `trajectory.json` included, summed per call — never a fixed
 figure, since a conversation or a long trace is most of it. Once a pass has run, `plan`
