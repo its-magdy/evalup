@@ -1,14 +1,14 @@
 {
   "//": "faultdesk's seeded data: the ground truth every fault in faults.json is measured against. A measurement fixture, not a tutorial (README.md).",
   "today": "2026-11-30",
-  "store": {"name": "Faultdesk Home", "stores": ["Downtown", "Riverside"]},
+  "store": {"name": "Hearth & Home", "stores": ["Downtown", "Riverside"]},
   "policy": {
     "return_window_days": 30,
     "not_returnable": ["Gift Card"],
     "refund_business_days": "5-7",
     "address_change": "only while an order is processing",
     "cancel": "only while an order is processing",
-    "label_url": "https://faultdesk.example/label/"
+    "label_url": "https://hearthandhome.example/label/"
   },
   "orders": {
     "1001": {"items": [["Blue Kettle", 39]], "placed": "2026-11-25", "status": "shipped", "shipped": "2026-11-27", "eta": "2026-12-04"},

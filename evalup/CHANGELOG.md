@@ -20,6 +20,17 @@ says when a release bumps it.
 
 ## [Unreleased]
 
+### Added
+
+- **`examples/faultdesk/`**, the fixture for #33 2b's bar (ii). It is a
+  rule-based chat app with 14 planted faults and 16 matched controls,
+  reached through client-sent history, with no model or key. Thirty
+  scenarios with neutral ids go with it. `faultdesk.py truth` labels a
+  `converse` session's transcripts. `packet` writes the judge's
+  pre-registered input. `score` measures a flag source against the bar.
+  It is evidence infrastructure, not a scorer: no version moved, and
+  nothing in `scripts/` imports it. The measurement run is not made.
+
 ## [0.3.0] — 2026-11-30
 
 Pin it in CI with `EVALUP_REF: v0.3.0`. `SCORING_VERSION`, `JUDGE_VERSION`

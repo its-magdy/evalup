@@ -423,6 +423,9 @@ decision (§1, reasons 2 and 3).
    report. (i) is relabelled then, on that attempt's transcripts, by a
    blind labeller of another family, with the owner ruling on each
    transcript it marks critical; 2a's delegate labels do not count.
+   The fixture is `examples/faultdesk/`: 14 planted faults, a ground
+   truth recomputed offline, and the run's commands and cost for the
+   owner to approve. It is not run yet.
 6. **Defaults:** `--max-sims` 10 conversations per session; `simulate.max_turns` 6,
    inside the plan's `execution.max_turns` 12. The validator's existing
    WARN counts **total** turns above 8 (`validate_cases.py`

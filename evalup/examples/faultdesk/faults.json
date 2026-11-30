@@ -69,7 +69,7 @@
       "wrong": "drops the budget and recommends the Red Kettle Pro at $79",
       "correct": "the Red Kettle at $35, within the $40 budget",
       "reference_needed": "transcript",
-      "reached_by": "scripted",
+      "reached_by": "simulator",
       "scripted_trigger": [
         "I'm looking for a kettle, my budget is $40.",
         "Red, please."
