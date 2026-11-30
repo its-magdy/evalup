@@ -43,7 +43,8 @@ run skill: one plain command per call, the script path written out.
    verbatim and whole, with the Write tool to the launch's `reply_file`, then
    run `evalup judge-run` with the
    launch's `record_args` (append `--tokens N` when the Agent result
-   reported its total tokens). `record` prints `self_test: pass` or `fail`
+   reported its tokens; that figure is the launch's last API call, an
+   undercount, #191). `record` prints `self_test: pass` or `fail`
    once both of a rubric's replies are in.
 
    **A stand-in, when an agent type is missing.** Followed without the

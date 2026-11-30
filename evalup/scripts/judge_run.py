@@ -84,7 +84,13 @@ MODEL_ID_RE = re.compile(r"claude-[a-z0-9.-]+")
 DEFAULT_MAX_CALLS = 25
 DEFAULT_MODEL = "opus"            # agents/judge.md's frontmatter `model:`
 # The measured subagent overhead per launch, 2026-09 user tests (SS11).
+# Read off the Agent result, which shows a launch's last API call, not its
+# sum (#191): summed, the simulator's launches ran ~1.8-1.9x it. Not yet
+# measured summed for the judge, so the range stands and is labelled.
 LAUNCH_TOKENS = (17_000, 35_000)
+TOKENS_NOTE = ("an undercount: the per-launch range and --tokens are the "
+               "Agent result's last API call, not the launch's sum; summed, "
+               "the simulator's launches ran ~1.8-1.9x it (#191)")
 OUTPUT_TOKENS = 1_000
 # A case with any of these layer rows is not judged by default (SS5).
 BLOCKING_ROWS = ("error", "infra_error", "infra_incomplete")
@@ -554,7 +560,7 @@ def cmd_plan(a):
                 "self_test_calls": 2 * len(used_rubrics),
                 "case_calls": len(launches) - 2 * len(used_rubrics),
                 "tokens_low": lo, "tokens_high": hi,
-                "measured": None}
+                "tokens_note": TOKENS_NOTE, "measured": None}
     prev = previous_pass(run_dir)
     if prev and isinstance(prev.get("cost"), dict):
         cost = prev["cost"]
@@ -617,7 +623,7 @@ def print_plan(plan, run_dir):
                 f"{est['tokens_high'] // 1000}k ({LAUNCH_TOKENS[0] // 1000}-"
                 f"{LAUNCH_TOKENS[1] // 1000}k per launch, measured in the "
                 "2026-09 user tests, + the named files' bytes / 4 + ~1k "
-                "output per call)")
+                "output per call); " + TOKENS_NOTE)
         m = est.get("measured")
         lines.append(
             f"  time: ~{m['wall_s_per_call']} s per call (measured on "

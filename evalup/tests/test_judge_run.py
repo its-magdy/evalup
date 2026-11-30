@@ -739,6 +739,9 @@ class TestEstimate(JudgeRunTest):
         self.assertGreater(est["tokens_low"], 3 * 17_000)
         self.assertIn("calls: 1 cases + 2 self-test", out["summary"][1])
         self.assertIn("not yet measured", out["summary"][-1])
+        # #191: the per-launch range is the Agent result's last call.
+        self.assertIn("undercount", est["tokens_note"])
+        self.assertIn("undercount", out["summary"][2])
 
     def test_the_last_pass_measures_time(self):
         prev = self.tmp / "reports" / "regression-20261120T100000Z" / "judge"
