@@ -119,8 +119,9 @@ says when a release bumps it.
   ended on an approval interrupt with no text") and a `warning` that a
   replay through that turn leaves its `answer` unscored. It is still a
   transcript (`sim-replay write` drafts it; `status` counts it under
-  `interrupts`), and it is never flagged. Text streamed before the
-  interrupt goes on as any answer does. Both `turn_error` flags on 2a's
+  `interrupts`), and it is never flagged. Non-blank text streamed before
+  the interrupt goes on as any answer does; whitespace alone stays
+  `app_error`, since the runner scores it. Both `turn_error` flags on 2a's
   live run were this. Nothing is scored, so `SCORING_VERSION` is unchanged.
 - **Pre-flight's trace join waits for the health check's trace.** It
   checked the store the instant the response came back, but an exporter

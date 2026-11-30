@@ -810,8 +810,8 @@ INTERRUPT_WARNING = (
     "the app ended the run on an approval interrupt with no text: it is "
     "waiting for the user to approve, so the conversation ended there "
     "unflagged. A replay through that turn leaves its `answer` unscored "
-    "(case-format.md, Scoring semantics); `sim-replay write --through` "
-    "ends the replay a turn earlier")
+    "(case-format.md, Scoring semantics); past turn 1, `sim-replay write "
+    "--through` ends the replay before it")
 
 
 def simulated_count(transcript):
