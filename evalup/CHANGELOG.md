@@ -14,174 +14,112 @@ says when a release bumps it.
 
 [kac]: https://keepachangelog.com/en/1.1.0/
 [semver]: https://semver.org/spec/v2.0.0.html
+[0.3.0]: https://github.com/its-magdy/evalup/releases/tag/v0.3.0
 [0.2.0]: https://github.com/its-magdy/evalup/releases/tag/v0.2.0
 [0.1.0]: https://github.com/its-magdy/evalup/releases/tag/v0.1.0
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-11-30
+
+Pin it in CI with `EVALUP_REF: v0.3.0`. `SCORING_VERSION`, `JUDGE_VERSION`
+and every `schema_version` are still 1, so 0.2.0 baselines stay
+comparable: no change below alters what a verdict means. The long-form
+entries are in the git history: `git show c179f0c:evalup/CHANGELOG.md`.
+
 ### Added
 
-- **`traces.source: jaeger` (#39).** The runner reads each case's trace
-  from a Jaeger query service by the trace id the response declared:
-  `GET <location>/api/v3/traces/<id>`, OTLP/JSON, so `normalize_trace.py`
-  reads it as it reads a file (`scripts/_jaeger.py`, stdlib). No search,
-  no time window. `location` is the query URL; the quiescence wait
-  re-reads every awaited trace until each has spans and none changes. A
-  query error (an unreachable or non-HTTP port, a reply cut short, a
-  malformed body) is exit 3 at pre-flight and `infra_incomplete` on a case,
-  never a traceback. A `${REF}` in `location` is resolved for the reads
-  only; the manifest and messages keep it as declared.
-  `tempo` and `clickhouse` stay reserved (exit 3). On a TypeScript streaming
-  tool agent exporting OTel through a collector to a file and to Jaeger v2,
-  a live k = 3 run with `jaeger` scored the trace layers as `otlp-file`
-  did, and every repeat's trace (18 live, 36 fake-model) normalized from
-  both stores was identical.
-  Under `jaeger` the probe also reads the probed call's trace (waited for
-  up to `max_wait_s`) and shows its span names and attribute keys under
-  `traces.trace`, which discover's step 4 reads; a miss is reported there,
-  never as a problem. `SCORING_VERSION` unchanged: a new way to reach the
-  same spans.
-
-- **A simulated user writes conversations; a replay gates them (#33,
-  phase 2a).** `generate --simulate N` drives N scenarios
-  (`<state>/simulations/<id>.yaml`) against the live app: `evalup
-  converse` sends each turn, and a new read-only `simulated-user` agent
-  (`tools: Read`) reads the app's answer from a file and returns the
-  user's next line as one JSON line. A transcript is never scored. `evalup
-  sim-replay` drafts a scripted case from it, runs it k = 3, and checks
-  that it reproduces; a human reviews and accepts it, and only then does it
-  run as an ordinary conversation. The validator refuses an accepted replay
-  without a reproduce check bound to it (`replay_unchecked`) and a replay
-  in the holdout or a canary (`replay_sealed`). `convert-suite
+- **`traces.source: jaeger`** (#39, #185). The runner reads each case's
+  trace from a Jaeger query service by the trace id the response declared
+  (`GET <location>/api/v3/traces/<id>`, stdlib `scripts/_jaeger.py`): no
+  search, no time window. A query error is exit 3 at pre-flight and
+  `infra_incomplete` on a case, and a `${REF}` in `location` stays as
+  declared in the manifest. Under `jaeger` the probe shows the probed
+  trace's span names and attribute keys (`traces.trace`) for discover's
+  step 4. `tempo` and `clickhouse` stay reserved. Live, the trace layers
+  scored as they did from `otlp-file`, repeat by repeat.
+- **A simulated user writes conversations; a replay gates them** (#33
+  phase 2a, #183). `generate --simulate N` drives scenarios against the
+  app: `evalup converse` sends each turn, and a read-only `simulated-user`
+  agent returns the user's next line. Nothing simulated is scored. `evalup
+  sim-replay` drafts a scripted case from a transcript, plans its k = 3
+  run and checks that it reproduced. A human accepts it, and only then
+  does it run as an ordinary conversation. The validator refuses an
+  accepted replay with no reproduce check bound to it (`replay_unchecked`)
+  and one in the holdout or a canary (`replay_sealed`). `convert-suite
   --scenario-file` and `--replay-file` convert one such file each.
-  `simulate` stays a reserved case key.
-  `sim-replay plan` warns, never refuses, when a `must_contain` the review
-  wrote matched a phrase of the app's own reply at that turn of the
-  transcript (`app_wording`: "which <name>" fails an app that answers
-  without asking), digits inside a longer token (`digits_in_token`:
-  "35" inside "…035"), or nothing at a checkpoint (`not_in_reply`),
-  and when the turn ended on an approval interrupt with no text
-  (`approval_interrupt`: a replay through it is unscored) (#188, #186).
-  A final entry the reply misses is listed apart
-  (`final_on_recorded_reply`), since a failure replay misses there by
-  design. It finds the transcript by its sha256 under `simulations/runs`
-  (or `--dir`), says `wording_check: done`, `partial` or `skipped` with
-  the reason, and writes it all to `wording.json` beside the plan, in no
-  hash; `check` carries it into `check.json` for the human who accepts.
-  `convert-suite <state>` converts a state that has a `simulations/`
-  folder and no case file, with no cases (it still refuses one with
-  neither), and `plan` reads that document, so a reproduce run on a
-  first session keeps the profile's scoring fields (`oos_handling`,
-  `record_id_pattern`), which the adapter-and-profile-only workaround
-  dropped (#192). `plan` now converts the whole state, so a broken case
-  file under `datasets/` stops it as it stops a run (`--converted`
-  still skips the conversion). `SCORING_VERSION` unchanged: no verdict
-  moves.
-
-- **An earliest safe start (#168).** Pacing is per process, so under
-  `invocation.rate_limit` the dry run names `earliest_start.not_before`
-  (a `--not-before` value) one gap after the newest finished run beside
-  `--out`, from its `run.log`; an unfinished one names no time
-  (`unfinished`). The probe's report names the start its own calls leave.
-  Nothing is said without a budget or a recorded recent call.
-  `--not-before` takes up to 5 s past its 24 h limit, so the time printed
-  under a day-long window is accepted.
-  `SCORING_VERSION` unchanged: no verdict moves.
+  `simulate` stays a reserved case key. Since 2a first landed on `main`:
+  - `sim-replay plan` warns on a `must_contain` that matches the app's own
+    wording (`app_wording`), digits inside a longer token, nothing at a
+    checkpoint, or a turn ending on a text-less approval interrupt (#188,
+    #186). It reports `wording_check` and `final_on_recorded_reply` in
+    `wording.json` beside the plan, and `check` carries them.
+  - `converse` ends a turn that stopped on an approval interrupt with no
+    text as `approval_interrupt`, not `app_error`, and never flags it; a
+    replay through it leaves `answer` unscored (#186).
+  - A reproduce check bound to the old replay hash is named, with the
+    hash to put in its place (#189).
+  - Continuing the simulator is no longer advised for cost: measured
+    live, a continued reply costs what a fresh launch does (#190).
+  - The simulator's stop reads its `goal` against the scenario's
+    `done_when`, not the user's satisfaction, so a correct refusal that
+    `done_when` accepts is `met` and no longer flags `goal_not_met`
+    (#187, #199). The agent file changed, so the simulator key did, and
+    2a's evidence restarts.
+  - The proposal records the main session's measured cost of the
+    simulator loop; the Bash-scoped simulator agent stays deferred (#191,
+    #200). The guide batches each phase of the loop, `converse estimate`
+    uses the summed ~47–50k tokens per reply (was 17–35k), and `converse
+    status` labels `sim_tokens` as a last-call undercount (~1.8–1.9×) in
+    `sim_tokens_note` (#191, #201).
+  - `convert-suite <state>` converts a state with only `simulations/`, so
+    a reproduce run on a first session keeps the profile's scoring fields
+    (#192).
+- **An earliest safe start** (#168). Under `invocation.rate_limit` the
+  dry run names `earliest_start.not_before` from the newest finished run's
+  `run.log` (`null` while a run is unfinished), and the probe names the
+  start its own calls leave.
+- **The probe's history check names turn 2's tool calls** (#173, #174):
+  `tool_call_names` (or `tool_calls_note`), and `repeated_ids` with a
+  `note` for ids a carried history repeats.
 
 ### Changed
 
+- **One trace wait per case at k > 1** (#17, #184). A single-turn case
+  sends its k repeats back to back, waits for the store once (until it is
+  quiet with every repeat's trace in it, or `max_wait_s`), reads it once,
+  and scores each repeat on its own trace id. Conversations and k = 1 are
+  unchanged. A lost trace now holds its case for `max_wait_s`, a repeat
+  whose call failed is not waited for, and the dry run's `wait_floor_s`
+  counts one window per single-turn case. Live, 6 cases at k = 3 took
+  123.5 s instead of 187.9 s, every repeat verdict identical. Repeats now
+  reach the app back to back, so a rate-limited app wants
+  `invocation.rate_limit`. On an app that returns one trace id for every
+  request, repeat 1 now also reads its siblings' spans, as repeats 2..k
+  already did (#195).
+- **`discover` sets the trace wait from the exporter** (#15): 500–1000 ms
+  for spans sent at once, and 3000 or more than its flush delay for a
+  batched exporter, not 3000 for every app.
+- **A turn's `tools.forbidden` unions with `every_turn`'s** (#173, #174)
+  instead of failing as `every_turn_collision`; any other key both set is
+  still refused. Only a suite the validator refused can score
+  differently.
+- **A dry run reports a missing login name instead of failing** (#168):
+  `unresolved_login`. A real run and `--probe` refuse as before.
 - **`convert-suite` withholds the YAML parser's text for a case file**
-  (and `datasets/dataset.yaml`): the error names the file, the line and
-  the column, and whether it is a duplicate key, as `--templates` does. A
-  case can be sealed, and the parser's message quotes its line; a file
-  that does not parse cannot be told apart by its split. The adapter's
-  and the profile's errors keep the full text.
-
-- **One trace wait per case at k > 1 (#17).** A single-turn case sends
-  its k repeats back to back, waits for the trace store once, then scores
-  each repeat on its own trace id, as before. It used to wait after every
-  repeat. The one wait ends when the store is quiet with every repeat's
-  trace in it, or at `max_wait_s`, so a batch flushed later than
-  `quiescence_ms` still lands; a lost trace now holds its case for
-  `max_wait_s`, and a repeat whose call failed is not waited for. The
-  store is read once at that point and every repeat is collected from that
-  read. Conversations are unchanged: a turn's verdict decides whether the
-  next turn is sent. The dry run's `wait_floor_s` counts one window per
-  single-turn case. On a TypeScript streaming tool agent exporting OTel
-  through a collector, 6 cases at k = 3 took 123.5 s instead of 187.9 s
-  live (12 cases with a fake model: 74.6 s, not 232.3 s), every repeat
-  verdict identical and no `infra_incomplete`. The repeats now reach the
-  app sooner one after another, so a rate-limited app wants
-  `invocation.rate_limit`. `SCORING_VERSION` unchanged: no verdict moves.
-
-- **`discover` sets the trace wait from the exporter (#15).** It wrote
-  `traces.completeness.quiescence_ms: 3000` for every app. Now spans sent
-  at once (a simple span processor, a collector's short batch timeout) get
-  500–1000, and a batched exporter gets 3000, or more than its flush delay
-  (OTel SDKs default to 5000 ms; `adapters/dotnet.md` covers .NET's). The
-  reason goes in findings.md. `traces.source: response` waits for nothing.
-  A value too low only adds `infra_incomplete`, never a wrong verdict.
-  No runner change.
-
-- **A dry run checks login only as far as reporting it (#168).**
-  `run-cases --dry-run` (with or without `--cost-from`) sends nothing, so
-  an unset name only the login needs (`auth.token_env`/`cookie_env`, a
-  `${ref}` under `invocation.auth` or `invocation.headers`, `exec.env`) is
-  listed in the report's `unresolved_login` instead of exit 3. A name the
-  body or URL needs still fails it; a real run and `--probe` refuse exactly
-  as before.
-
-- **Continuing the simulator is no longer advised for cost (#190).** Live,
-  a continued reply used about as many tokens as a fresh launch (~26.9k vs
-  ~25.5k): each reply re-reads its whole context. simulate.md now launches
-  the simulator fresh each turn (continuing still works), `converse
-  estimate` says a continued reply costs what a fresh one does, and the
-  proposal's §6 records the measurement. No scoring change.
+  and `datasets/dataset.yaml`: the error names the file, line and column,
+  since the parser's message can quote a sealed case.
 
 ### Fixed
 
-- **simulated-user: a stop's `goal` reads `done_when`, not the user's satisfaction (#187);** the agent file changed, so the simulator key did and 2a's evidence restarts.
-- **`converse`: an approval interrupt with no text is not an app error
-  (#186).** An `ag-ui` turn whose run ended on an approval interrupt and
-  streamed no text (the app proposed a write and is waiting for the user)
-  ended the conversation `app_error` ("no answer text") and flagged it
-  `turn_error`. It now ends `approval_interrupt`, with #103's reason ("the
-  run ended on an approval interrupt with no text") and a `warning` that a
-  replay through that turn leaves its `answer` unscored. It is still a
-  transcript (`sim-replay write` drafts it; `status` counts it under
-  `approval_interrupts`), and it is never flagged. Non-blank text streamed
-  before the interrupt goes on as any answer does; whitespace alone stays
-  `app_error`, since the runner scores it. `sim-replay write --through 0`
-  is refused, no longer read as absent. Both `turn_error` flags on 2a's
-  live run were this. Nothing is scored, so `SCORING_VERSION` is unchanged.
-- **Pre-flight's trace join waits for the health check's trace.** It
-  checked the store the instant the response came back, but an exporter
-  sends after the response, so every app whose spans go through an SDK
-  exporter or a collector exited 3 ("did not arrive"). It now polls up to
-  `traces.completeness.max_wait_s`. Found on the first live run with a trace
-  store (a TypeScript streaming tool agent, OTel → collector → file).
-  `SCORING_VERSION` unchanged: no verdict moves.
-- `wait-run` on a `--not-before` run could exit 2 ("not a run directory
-  run_cases.py has started") over a run that had finished. Past its wait, a
-  one-case run starts and exits in about one `ps` call, so the first probe
-  saw no `manifest.yaml` or `results.json`, `ps` then saw no runner, and
-  the exit 2 went out without the files being read again. It now reads them
-  again before it calls the run bad input, as it already did for a running
-  one. This was the flaky `TestNotBefore` runner test.
-- **An adapter with a misspelt `traces.source` now exits 3 (#181).** The
-  runner refused only `jaeger`/`tempo`/`clickhouse`; any other unknown value
-  (`otlp`, `viewonly`) was run as `otlp-file`, or trace-less when no
-  correlation or convention applied. Now the run and the probe
-  refuse it at pre-flight, naming `otlp-file | response | view-only | none`.
-  An adapter that ran with such a typo before must fix it. Intake only: the
-  scoring version is unchanged.
-- **A reproduce check bound to the old replay hash is named (#189).** A
-  check line or plan record made before `REPLAY_HASHED` read as a bare
-  `replay_unchecked`, or "the draft changed". When its hash is the old
-  binding's and the draft is unchanged, the validator and `sim-replay
-  check` now say so and print the current hash to put in its place
-  (simulate.md §3). Still `replay_unchecked` until migrated: messages only,
-  `SCORING_VERSION` unchanged.
+- **A misspelt `traces.source` exits 3** (#181, #182). Any unknown value
+  ran as `otlp-file` or trace-less; it is now refused at pre-flight. An
+  adapter that ran with such a typo must fix it.
+- **Pre-flight's trace join waits for the health check's trace**, up to
+  `max_wait_s`. Every app exporting through an SDK or a collector used to
+  exit 3.
+- `wait-run` on a `--not-before` run could exit 2 over a run that had
+  finished (the flaky `TestNotBefore` test).
 
 ## [0.2.0] — 2026-11-27
 

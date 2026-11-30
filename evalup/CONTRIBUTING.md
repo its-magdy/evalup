@@ -17,7 +17,7 @@ them — see the bottom of this file.
 ```sh
 python3 -m unittest discover -s tests
 ```
-1708 tests, ~8 min (489 s measured 2026-11-30), the blessed command.
+1743 tests, ~8 min (431 s measured 2026-11-30), the blessed command.
 `test_run_cases.py` is most of that: a real HTTP server per test, and one test
 kills a runner mid-run.
 
@@ -43,13 +43,13 @@ ignored silently.**
 uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests -q
 ```
 The only conclusive 3.9 floor check — the blessed `unittest` command runs on
-whatever `python3` happens to be. Expect 1647 passed, 61 skipped, 10056 subtests
-(measured 2026-11-30). All sixty-one skips need PyYAML (thirteen are
+whatever `python3` happens to be. Expect 1666 passed, 77 skipped, 10063 subtests
+(measured 2026-11-30). All seventy-seven skips need PyYAML (seventeen are
 `convert_suite.py`'s, rubric files included, twenty-four `prelook_fix.py`'s,
-sixteen `sim_replay.py`'s, whose drafts are YAML, two are the probe's
+twenty-eight `sim_replay.py`'s, whose drafts are YAML, two are the probe's
 `adapter.yaml` path, one is the example's fidelity check, four read the CI
 workflow template, one is `converse`'s); add `--with pyyaml` and they run
-(1708 passed, none skipped) — do that before a release too, since it is the only floor check those
+(1743 passed, none skipped) — do that before a release too, since it is the only floor check those
 scripts get. Eleven review-viewer tests also skip when `node` is absent: they
 boot the page's JS, so check the skip count on a machine without it.
 **Run it before any release.**

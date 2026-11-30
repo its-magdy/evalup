@@ -10,7 +10,7 @@ documents named below, not here.
 
 ## Layout
 
-- **`evalup/`** — the plugin (v0.2.0). 7 skills (`start`, `discover`,
+- **`evalup/`** — the plugin (v0.3.0). 7 skills (`start`, `discover`,
   `generate`, `run`, `analyze`, `optimize`, `help`), 4 agents (`judge`,
   `simulated-user`, `test-generator`, `trace-analyzer`), 30 CLIs in
   `scripts/` (each an `evalup <name>` subcommand; `_*.py` are shared
@@ -33,7 +33,7 @@ one. The short version:
 
 ```sh
 cd evalup
-python3 -m unittest discover -s tests                    # 1708 tests, ~8 min
+python3 -m unittest discover -s tests                    # 1743 tests, ~8 min
 python3 tests/run_shards.py      # CI's 4 shards in parallel, ~50 s; not conclusive
 ruff check --config ruff.toml .                          # --config is required
 uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests -q
@@ -106,12 +106,24 @@ uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests 
   #39's last option); #183 (`f6ed5ef`) multi-turn phase 2a, `evalup
   converse` + `sim-replay` (#33); #193 (`d88a605`) amends 2b's evidence
   bar: flag precision ≥ 2/3 and recall ≥ 1/2 against ≥ 10 known faults.
-- **Health** (2026-11-30, `main` at `d88a605`): 1708 tests pass on 3.14
-  (serial, 489 s; one earlier serial run hung in `test_example` and was
-  killed at 20 min, not reproduced), ruff clean, all 30 CLIs answer
-  `--help`, `claude plugin validate` passes for the plugin (one warning:
-  no icon) and the root marketplace. The 3.9 floor: 1708 passed
-  `--with pyyaml`; 1647 passed, 61 skipped (all PyYAML) without.
+  2026-11-30: #194 (`5932756`) docs; #196 (`21395ad`) an old-hash replay
+  check named, continuing the simulator saves no tokens (#189, #190); #197
+  (`0611858`) a text-less approval interrupt in `converse`, `sim-replay`'s
+  wording check, a simulations-only state (#186, #188, #192); #198
+  (`ddecb50`) the delegate's decisions on #188/#192; #199 (`49fa708`) the
+  simulator's `goal` reads `done_when` (#187; a new simulator key); #200
+  (`b7fc38a`) the simulator loop's main-session cost measured (#191); #201
+  (`c179f0c`) the loop batched per phase, the token undercount labelled
+  (#191); #202 (`e9dbb21`) the converse pacing tests' 3.9 flake fixed;
+  #203 (`274ebaf`) `judge-run plan`'s token range labelled an undercount
+  (#191); then the **v0.3.0** release commit (#195 decided: no bump, not built).
+- **Health** (2026-11-30, the v0.3.0 release commit on `274ebaf`): 1743
+  tests pass on 3.14 (serial, 431 s), the 4
+  shards pass, ruff clean, all 30 CLIs answer `--help`, `claude plugin
+  validate` passes for the plugin (one warning: no icon) and the root
+  marketplace. The 3.9 floor: 1666 passed, 77 skipped (all PyYAML)
+  without it; 1743 passed `--with pyyaml`, no skips. The converse pacing
+  tests' 3.9 timing flake is fixed (#202).
 - **What live sessions have shown.** Headless `/evalup:start` reaches a scored
   run on an unseen toy app (4.5 min, 3/3 planted flaws) and on a real ASP.NET
   Core app (3/5 planted flaws); two first-time-user rounds ran on RefApp
