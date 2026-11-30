@@ -245,11 +245,12 @@ What it needs to build:
   `{"stop": …}`); the skill writes that line to a file and runs
   `evalup converse … --reply-file <path>`, never with the line as a shell
   argument (as `judge_run.py record` takes `--reply-file`, `judge-run.md`
-  §5). An agent holding `Bash(evalup converse *)` might be
-  cheaper, since one invocation could drive a whole conversation
-  (unmeasured; §6), but no agent in the repo scopes Bash that way, and it would be the
-  first that reads app output and can run a command. That stays a later
-  option, once the scoping is proven.
+  §5). An agent holding `Bash(evalup converse turn *)` could drive a
+  whole conversation in one invocation. #191 estimated from 2a's
+  measured loop that it would save little: about a tenth to a quarter of
+  the loop's and the simulator's tokens at a typical main context. It would also be the first agent in the repo that
+  both reads app output and can run a command. It is deferred until a
+  workload meets #191's threshold and the scoping is proven.
 - `evalup converse`: sends one turn into a named conversation directory,
   using the runner's existing conversation code (style, `<session>`, cookie
   jar, client-sent history, `turn_delay_s`, the plan's rate budget from
@@ -314,14 +315,22 @@ decision (§1, reasons 2 and 3).
   app's own calls (`judge-run.md` §11's estimate method, reused). This
   note expected that continuing one simulator per conversation would pay
   the overhead about once. **Measured in 2a's live run (2026-11-29), it
-  does not** (#190): a fresh launch used about 25.5k subagent tokens and a
-  continued reply about 26.9k (a general-purpose agent following
+  does not** (#190): a fresh launch was reported as about 25.5k subagent
+  tokens and a continued reply as about 26.9k (a general-purpose agent following
   `agents/simulated-user.md`, Read only), because each reply re-reads the whole
   context, mostly from cache. Continuing worked (15 of 15, in one
   session; headless is still unmeasured) but saves no tokens, so the
   estimate counts every reply as a launch, and continuing is not a cost
-  measure. The session's 47 replies (32 fresh, 15 continued) came to
-  about 1.23M tokens, ~38.5k per conversation.
+  measure. The session's 47 replies (32 fresh, 15 continued) were
+  reported as 1.23M tokens. That figure is each reply's last API call;
+  summed over every call it is 2.35M, ~73k per conversation (#191).
+- **The main session's share (#191).** In that run the skill's loop
+  (launch, Write the reply, `converse turn`) took the main session 1.13
+  steps per conversation, batched up to four at a time. Weighted by price
+  it cost about 0.1125·C + 11k input-token equivalents per conversation, where
+  C is the main context. The simulator cost 32.9k, weighted the same way. At a typical C of
+  63k–239k the loop costs 0.55–1.15× the simulator. A fully serial loop
+  takes about five times the steps.
 - **Caps.** `--max-sims` (default 10) counts **conversations**, every
   restart included, and a second cap counts launches. The estimate is
   printed before the first launch, as the judge pass does.
@@ -365,8 +374,8 @@ decision (§1, reasons 2 and 3).
    for), with the skill running `evalup converse`, so every agent stays
    read-only (#37). It cannot be seeded or given a temperature, so §3
    makes recording, not seeding, the reproducibility story. The cost is
-   more launches: 2a measured one per reply, about 26k tokens each,
-   continued or not (§6). A Bash-scoped agent comes in only
+   more launches: 2a measured one per reply. Each was reported as about
+   26k tokens, continued or not, but summed over its calls it was ~50k (§6). A Bash-scoped agent comes in only
    once the scoping is proven. An API simulator (any family, which also
    answers the same-family worry `judge-run.md` §12 raises for the judge)
    can come later behind the same reply contract.
