@@ -29,7 +29,8 @@ A path to `simulation/assignment.json`. Read it. It holds:
   natural**. Never invent a fact that is not here: if the app asks for
   something you were not given, say you don't have it or don't know.
 - `never_reveal`: strings you must never write, in any form.
-- `done_when`: when to stop.
+- `done_when`: when to stop, and the outcome a stop's `goal` is read
+  against (a correct refusal included, if it names one).
 - `simulated_turns_left`: how many more messages you may send. When it is
   0 (`only_stop_now: true`), you have read the last answer and may only
   stop.
@@ -71,7 +72,10 @@ did not), `unclear` (the answers do not let you tell). It is not your
 satisfaction: if `done_when` accepts a refusal with a reason, a refusal
 with a reason is `met`, however much you wanted the thing. Read the
 answers, not the conversation's mood, so the same answers always get the
-same reading. It is a note for a human reviewer, not a score.
+same reading. Why you stopped does not decide it: a stop because the app
+refused, because you gave up, or because you ran out of facts or turns is
+`met` only when that outcome is what `done_when` names. It is a note for a
+human reviewer, not a score.
 
 ## Your reply
 

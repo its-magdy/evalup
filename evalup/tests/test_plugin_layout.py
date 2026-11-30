@@ -219,6 +219,7 @@ class TestPluginLayout(unittest.TestCase):
                        "It is not your satisfaction",
                        "a refusal with a reason is `met`",
                        "the same answers always get the same reading",
+                       "Why you stopped does not decide it",
                        "not a score"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, paragraph)
