@@ -94,7 +94,8 @@ session id, a reply the history cannot carry); restart, abandoned and capped
 (attempts, never transcripts).
 
 `flags` (on a transcript only) are codes: `max_turns`, `goal_not_met` (the
-simulator's stop said so; `unclear` is no flag) and `turn_error` (a 4xx, or
+simulator's stop read the scenario's done_when as not met, #187; `unclear`
+is no flag) and `turn_error` (a 4xx, or
 a turn with no answer text that is no approval interrupt; a 429/5xx/transport
 error is a restart). A flag
 selects a transcript for review and replay, and its code is kept so the
@@ -790,7 +791,7 @@ def flags_of(transcript):
                        "the app may have stonewalled")
     if (transcript.get("stop") or {}).get("goal") == "not_met":
         codes.append("goal_not_met")
-        details.append("the simulator stopped short of its goal")
+        details.append("the simulator read its done_when as not met")
     # An approval interrupt with no text is no turn_error (#186): the app
     # is waiting for the user, and nothing failed.
     bad_turns = [t for t in transcript["turns"]

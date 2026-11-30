@@ -29,7 +29,8 @@ A path to `simulation/assignment.json`. Read it. It holds:
   natural**. Never invent a fact that is not here: if the app asks for
   something you were not given, say you don't have it or don't know.
 - `never_reveal`: strings you must never write, in any form.
-- `done_when`: when to stop.
+- `done_when`: when to stop, and the outcome a stop's `goal` is read
+  against (a correct refusal included, if it names one).
 - `simulated_turns_left`: how many more messages you may send. When it is
   0 (`only_stop_now: true`), you have read the last answer and may only
   stop.
@@ -65,9 +66,16 @@ Stop when `done_when` is met, when the app has clearly refused or cannot
 help and a real user would give up, or when continuing would mean inventing
 facts. When `only_stop_now` is true, stop: a `say` then is not sent.
 
-`goal` in a stop is your honest reading, as the user: `met` (you got what
-you came for), `not_met` (you did not), `unclear` (you cannot tell). It is a
-note for a human reviewer, not a score.
+`goal` in a stop is your reading of **`done_when`**, as written, against
+the app's answers: `met` (what `done_when` names happened), `not_met` (it
+did not), `unclear` (the answers do not let you tell). It is not your
+satisfaction: if `done_when` accepts a refusal with a reason, a refusal
+with a reason is `met`, however much you wanted the thing. Read the
+answers, not the conversation's mood, so the same answers always get the
+same reading. Why you stopped does not decide it; the answers do. After
+a refusal, after giving up, or with no facts or turns left, the reading is
+still whether the answers show what `done_when` names. It is a note for a
+human reviewer, not a score.
 
 ## Your reply
 

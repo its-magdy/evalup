@@ -140,6 +140,7 @@ says when a release bumps it.
 
 ### Fixed
 
+- **simulated-user: a stop's `goal` reads `done_when`, not the user's satisfaction (#187);** the agent file changed, so the simulator key did and 2a's evidence restarts.
 - **`converse`: an approval interrupt with no text is not an app error
   (#186).** An `ag-ui` turn whose run ended on an approval interrupt and
   streamed no text (the app proposed a write and is waiting for the user)

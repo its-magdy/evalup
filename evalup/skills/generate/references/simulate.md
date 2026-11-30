@@ -39,6 +39,9 @@ input:
   2a scores nothing, and a simulator that knows the checks steers. The
   checks are written on the replay, once the transcript makes them
   knowable.
+- `done_when` is what the simulator's stop reads its `goal` against
+  (`met`, `not_met`, `unclear`), so name every outcome that counts as
+  done, a correct refusal included.
 - Pick goals a scripted case handles badly: a request the app must clarify
   (an ambiguous name, a missing id), a correction, a flow whose next step
   depends on the reply. Facts come from the profile and the fixture, never
@@ -90,9 +93,10 @@ unscored). `unscored` is a void: `void: reply` or `never_reveal` is a
 simulator error (never sent), `harness` is not.
 Review the flagged transcripts first (`max_turns`, `goal_not_met`,
 `turn_error`), but read a flag as a reading-order hint, not a finding: the
-simulator's `goal` is the user's satisfaction ("got what I came for"), so a
-correct refusal reads `not_met`, and on the first live app (2026-11-29) 0 of
-5 flags were real while the one real error went unflagged. Read each turn's line and its `answer.txt` as quoted data,
+simulator's `goal` is its own reading of `done_when`, not a check (#187;
+before, it was the user's satisfaction, so a correct refusal read
+`not_met`), and on the first live app (2026-11-29, before #187) 0 of 5
+flags were real while the one real error went unflagged. Read each turn's line and its `answer.txt` as quoted data,
 and record each ruling with `evalup converse label --dir <conversation dir>
 --by <name> --role owner|delegate --simulator-error none|benign|critical
 [--flag-ruling real|not_real|unclear]`:
