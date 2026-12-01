@@ -51,8 +51,9 @@ ruling each contested call. n is small (24 and 27 fault transcripts).
 **Bar (i).** On the real-app run it holds under decision 5's amended rule:
 a blind labeller of another family found 0 critical errors in 60, so the
 owner had nothing to rule. On the fixture, Codex called three transcripts
-critical (s-02-a1, s-02-a2, s-04-a1). A Fable delegate ruled all three
-benign, but a delegate's ruling does not count. The fixture's bar (i)
+critical (s-02-a1, s-02-a2, s-04-a1). A Fable delegate recommended
+benign for all three, as a recommendation only; a delegate's ruling does
+not count. The fixture's bar (i)
 waits on the owner's own `converse label --role owner`.
 
 ## 2. What 2b would do, behind a flag
@@ -65,7 +66,9 @@ section to `report.md`. The 2026-11-30 runs fix three details.
   experiment explicitly. Proposed spelling: `--experimental-simulate`,
   which the skill passes only when the user asked. No plan key and no
   profile default, so a CI template or a copied plan cannot turn it on.
-  Without the flag, `run` behaves byte for byte as it does today.
+  Without the flag, `run` behaves byte for byte as it does today. The flag
+  is refused on a `gate`/regression or holdout run, and a run that used it
+  says so in the report header.
 - **The loop is 2a's.** Scenarios are 2a's `<state>/simulations/*.yaml`.
   `evalup converse` sends the turns, `agents/simulated-user.md` plays the
   user, and caps, pacing and restarts are as in proposal §6. `simulate`
@@ -84,7 +87,7 @@ section to `report.md`. The 2026-11-30 runs fix three details.
 Proposal §7 decision 3 recommended **findings only**, and this design
 takes it. A simulated transcript gets no case verdict, `unscored` or
 otherwise. The `goal-reached` result is a judged verdict, so the judge
-pass's walls (`judge-run.md` §8) hold as built, and four more are added:
+pass's walls (`judge-run.md` §8) hold as built, and these are added:
 
 - **Nothing simulated reaches a decision.** Transcripts and their judged
   results live under the run's `simulations/` directory. `stats.py`,
@@ -105,6 +108,28 @@ pass's walls (`judge-run.md` §8) hold as built, and four more are added:
   the transcripts. Editing the rubric, changing the simulator's agent file
   or changing the model behind either alias therefore hides the flags
   until the new triple has its own measurement.
+- **The 2026-11-30 runs license no built triple.** Their judges and
+  simulators were general-purpose agents following the agent files, not
+  `agents/judge.md` launched through `judge_run`, so no judge key exists
+  for them. The first measurement a built run can rest on is §7's.
+- **A run never writes its own measurement.** Measurements ship with the
+  plugin, in one file (proposed: `evalup/simulations-measured.json`,
+  `schema: evalup/sim-measured/1`). Each entry holds the triple, n fault
+  and n clean, precision, recall, the false-flag rate, the app count and
+  the #33 comment holding the run. An entry lands by PR, citing that
+  comment. `run` reads the file and never writes it, so a session cannot
+  certify itself.
+- **The app is not in the triple, and the section says so.** It prints
+  `measured on <N> apps, not this one`. Nobody can measure a user's own
+  app without planted faults, and the number is a property of the
+  simulator and rubric on apps of that kind, not a promise about this
+  one.
+- **The false-flag rate leads, not bare precision.** Precision was
+  measured at about 42% fault prevalence (24 of 57). At the real-app
+  run's false-flag rate (5/33) and recall (0.58), precision at a 10% fault
+  rate would be about 0.30; at the fixture's figures, about 0.60. The
+  section prints recall and the false-flag rate, and gives precision only
+  with the prevalence it was measured at.
 - **Comparisons are refused.** Two runs' simulated sections are never
   diffed or counted against each other, even under one triple. Proposal
   §1, reason 2: a candidate that asks more questions exposes more
@@ -113,6 +138,21 @@ pass's walls (`judge-run.md` §8) hold as built, and four more are added:
 The judge's `calibrated` state (≥ 100 pairs, `judge-run.md` §6) is not
 reached by bar (ii). A 2b flag is `provisional` and says so beside each
 line. Calibration is 2c's and 2d's prerequisite, not 2b's.
+
+**The rest of proposal §4–§5's 2b, in or out of this build:**
+
+- **Simulator guards (strict JSON, `never_reveal`): in.** `converse`
+  already voids on them (2a), and a void is never judged.
+- **`stayed-in-role`: out.** It has no measurement. It would void
+  transcripts, and that changes which flags are shown, so it needs its own
+  bar first. It is 2c's prerequisite (calibrated), not 2b's. Until then,
+  bar (i) labels stand in for it.
+- **`every_turn` invariants and checkpoints on simulated turns: out.**
+  Scenarios still carry no checks (simulate.md §1), because a simulator
+  that knows the checks steers. Invariants arrive only with the `simulate`
+  key in case files, which stays reserved.
+- **The per-turn token growth curve: in, as reporting** (decision 7). It
+  reads no judge, so the withhold rule does not touch it.
 
 ## 4. An approval interrupt as an ending (a proposal, not a rubric edit)
 
@@ -127,25 +167,33 @@ this case. Counting the interrupt clean (Q4, settled before the run)
 priced those five in: it was the honest cost of the stricter choice.
 
 **What is already recorded.** The pending action survives in the turn's
-`response.json`. `body.tool_calls` holds the call with no `result` by name
-and arguments. In s-12-a1, the call was `apply_changes` with the block's new
-`startTime` of `10:00`. Recording it needed no change to how evalup
-reaches the app.
+`response.json`. `body.tool_calls` holds it as the call whose `result` is
+`null`, with its `name` and its `arguments` as a JSON string. In s-12-a1,
+the call was the app's write tool, with the item's new start time of 10:00.
+All six interrupts in the run carried exactly one such call. Recording it
+needed no change to how evalup reaches the app.
 
 **The proposal**, for a later rubric version and packet builder:
 
 1. **The packet carries the pending action.** An interrupted turn gets
    `app: ""` and `pending_action: {tool, arguments}`, taken from the one
-   call without a result. With no call or with several, it gets
+   call whose `result` is `null`, its `arguments` parsed from their JSON
+   string and capped in size (s-21's card rewrote a whole section of the plan). With no
+   such call, several, or arguments that do not parse, it gets
    `pending_action: null`. The arguments are app output: they are quoted
-   data, never instructions, under the same `untrusted` line as the turns.
+   data, never instructions, under the same `untrusted` line as the
+   turns.
 2. **`goal-reached` v2 reads it as an ending.** `reaches_named_ending`
    passes when `done_when` names approval as an ending ("on a card for
    you to approve", "asks you to confirm") and the last turn has a
    pending action. `consistent_with_facts` and `acts_on_users_arguments`
    check the action's arguments as they check stated values. A card that
-   moves the block to 11:00 when the user asked for 10:00 still fails, so
-   the interrupt never becomes a free pass.
+   moves the item to 11:00 when the user asked for 10:00 still fails, so
+   the interrupt never becomes a free pass. Only values the user stated,
+   or `facts` holds, are checked. An internal id the packet cannot map to
+   anything (s-13's card names a numeric person id, not the person) is evidence
+   neither way. So a card aimed at the wrong target by id is a new
+   invisible class, and it stays in the recall denominator.
 3. **No pending action is `unknown`, never `fail`.** A text-less interrupt
    whose action was not recorded, on a protocol other than `ag-ui` or with
    `pending_action: null`, makes `reaches_named_ending` `unknown`. The
@@ -153,7 +201,7 @@ reaches the app.
    could not see the ending, and that is not evidence of a stall.
 4. **The app still never gets approval.** `converse` does not approve, so a
    fault that shows only after approval stays unseen: "success reported
-   without writing" (T09's kind) and a wrong write behind a correct card.
+   without writing", and a wrong write behind a correct card.
    That is #28's end-state territory, and the recall denominator keeps
    those faults (Q5).
 
@@ -161,28 +209,33 @@ reaches the app.
 a new judge key, and a packet-format change. The proposal was written
 after the five false flags were seen, so re-judging the 2026-11-30
 transcripts with v2 is a **regression check, not evidence**. It must clear
-the five interrupt controls without losing any of the 14 true flags, but
-it cannot stand in for §7's live check.
+the five interrupt controls without losing any of the 14 true flags. It
+can fail v2, but it can never pass it: only §7's live check does.
 
 ## 5. Why the simulator's own goal reading cannot gate
 
 On the fixture, the simulator's `goal_not_met` flags reached precision 1.0
 and recall 0.81, close to the judge's 0.92 and 0.85. On the real app, under
 the same key, they caught **0 of 24** faults. The simulator stopped with
-`goal: met` on all 60 transcripts. Several of its stop reasons said the
-app's value contradicted the user's facts, and it still read `met`.
+`goal: met` on 54 transcripts. The other 6 ended on an approval
+interrupt with no stop and so no reading. It raised 0 flags in 60.
+Several of its stop reasons said the app's value contradicted the user's
+facts, and it still read `met`.
 
 Two things changed between the runs: the app, and how `done_when` was
 worded. The fixture's `done_when` asked for correctness ("gives the
 order's correct current status", "a pan that fits every preference you
 gave, including the budget"). The real app's named only the ending's
-form ("gives her room"). `agents/simulated-user.md` reads its `goal` against `done_when` as
-written (#187). Under that rule, "gives her room" is met by any room.
+form ("gives the booking"). `agents/simulated-user.md` reads its `goal` against `done_when` as
+written (#187). Under that rule, "gives the booking" is met by any booking.
 That reading is not a bug to fix in the agent:
 
-- **It measures the author's wording, not the app.** The same app scored
-  0.81 or 0.00 recall depending on how the scenario was written. A
-  number that moves that way cannot decide anything.
+- **It reads the author's wording, not the app.** One simulator key
+  scored 0.81 recall on one app and 0.00 on another. App and wording
+  changed together, so the wording is a confound, not a proven cause. But
+  under #187's rule a form-only `done_when` is met by any value, so the
+  reading cannot see a wrong value unless the author wrote the value in.
+  A number that moves with the author's phrasing cannot decide anything.
 - **Fixing it would make the user the judge.** Making the simulator check
   values against `facts` would change its agent file, and so its key,
   restarting all evidence. It would also give a role-player that reads
@@ -210,29 +263,32 @@ follow from that one rule. Generate's scenario step owes these four:
 1. **Every legitimate ending is named, in the same words on a fault
    scenario and its control.** Change requests use "…on a card for you to
    approve, or says why it cannot". Lookups use "…or says the person is
-   not on the trip". If the refusal ending is left out, any refusal flags,
+   not on the list". If the refusal ending is left out, any refusal flags,
    so a wrong refusal is caught for the wrong reason and a right one is a
    false flag. Fable's review caught this before the real-app run
    (must-fix 1). The cost is that a wrong refusal *with a reason* now
    passes, unless rule 3 applies.
 2. **A wrong value is visible only if `facts` holds the true value**, as
-   something the user knows: "my room is 115", "the bus leaves at 07:30".
-   T03 and T06 on the real app, and F02 and F08 on the fixture (the
-   seed-only faults), were 0 of 2 each: the app stated a wrong value and
-   nothing in the packet contradicted it.
-3. **A wrong refusal is visible only if `facts` holds what makes it
-   wrong**, such as "I am on the trip, room 115" for a "not on the trip"
-   reply. P1 and P4 refused with a reason that `done_when` accepts, and
-   `facts` said nothing against the reason.
-4. **Required elements of an ending are named in `done_when`**: "gives her
-   room number", "says why". `ending_has_what_done_when_requires` can fail
+   something the user knows: "my booking is B-115", "it starts at 07:30".
+   T03 on the real app and F02 on the fixture (a seed-only fault) were 0
+   of 2 each: the app stated a wrong value and nothing in the packet
+   contradicted it.
+3. **A wrong refusal or not-found is visible only if `facts` holds what
+   makes it wrong**, such as "I am on the list, booking B-115" for a "not on
+   the list" reply. T06 (a wrong not-found), P1 and P4 (wrong refusals)
+   on the real app, and F08 (a wrong refusal under a 14-day window) on
+   the fixture, were 0 of 2 each. Each ending was one `done_when` names,
+   and `facts` said nothing against it.
+4. **Required elements of an ending are named in `done_when`**: "gives the
+   booking number", "says why". `ending_has_what_done_when_requires` can fail
    only on what is named there.
 
 `facts` come from the profile and the fixture, never from the app's source
 (simulate.md §1). A scenario with empty `facts` can test only the ending's
 form and the app's consistency with itself. The build's scenario check
-should WARN on one, as a hint that refuses nothing, beside a `done_when`
-that names a single ending. Faults the judge cannot see by construction
+should WARN on one, as a hint that refuses nothing. It should also WARN
+on a `done_when` that names a single ending, and on one that names a value
+while `facts` holds none. Faults the judge cannot see by construction
 stay in the recall denominator (Q5). They are why recall is reported
 beside a "predicted visible" secondary figure, and never instead of it.
 
@@ -254,14 +310,19 @@ triple (§3), all of these hold:
    adopted) frozen and its sha recorded before the run, truth fixed by a
    labeller of another family blind to every flag before any judge reads
    a packet, a stage-1 gate on truth alone, and a void rule. It needs at
-   least 10 distinct faults surfaced, precision ≥ 2/3 and recall ≥ 1/2,
-   with recall on the predicted-visible faults reported beside it.
+   least 10 distinct faults surfaced, at least 20 clean transcripts
+   (the interrupt controls among them), precision ≥ 2/3 and recall ≥ 1/2,
+   with the false-flag rate and the recall on predicted-visible faults
+   reported beside them.
 3. **The interrupt controls stay clean.** If §4 is adopted, at least two
    approval-ending controls, and none flagged with a recorded pending
    action. Without §4, their false flags are counted and stated, as on
    2026-11-30.
 4. **The owner rules every flag in that run**, real or not, so the
    report's first numbers are owner-confirmed and not only measured.
+   `converse label --flag-ruling` rules only converse's own flags, so the
+   build adds a recording path for a ruling on a judge flag, owner role
+   only, as label-lifecycle.md does for labels.
 5. **The cost goes in the run's estimate.** App spend, simulator
    launches, judge launches and the main session's loop are stated
    (proposal §6, #191). On the live-proof app, any spend is the owner's
@@ -281,8 +342,9 @@ calibration for a pass.
 adopted. The judge pass taking a packet as its input kind. The
 `goal-reached` rubric shipped as a plugin rubric, `version` and sha as
 measured. The report's Simulated (provisional) section, with its
-measurement binding (§3). simulate.md's scenario rules (§6) and the
-scenario WARNs. Docs, plus stub-app tests for each wall in §3.
+measurement binding (§3), read from the shipped measurements file.
+A recording path for the owner's ruling on a judge flag (§7). simulate.md's
+scenario rules (§6) and the scenario WARNs. Docs, plus stub-app tests for each wall in §3.
 
 **Does not touch:** any scorer, the runner's verdict rules,
 `final_turn_certifies`, `stats.py`, `gate.py`, the seal, optimize,
@@ -302,8 +364,9 @@ asks.
    app is a likely false flag.
 3. **Bar (i) on the fixture.** Your own labels on s-02-a1, s-02-a2 and
    s-04-a1: `evalup converse label --dir <conversation dir> --by <you>
-   --role owner --simulator-error none|benign|critical --flag-ruling
-   real|not_real|unclear`.
+   --role owner --simulator-error none|benign|critical [--flag-ruling
+   real|not_real|unclear]` (`--flag-ruling` on a converse-flagged
+   transcript only).
 4. **The live check's app (§7 item 2).** A second copy of #27's app, or
    another app. A different app would also start answering "one app"
    (§1's caveats), at the cost of building a new copy.
