@@ -299,25 +299,26 @@ the built path, even as a provisional finding. Offline measurement is
 over. Before the built `run --experimental-simulate` may show flags for a
 triple (§3), all of these hold:
 
-1. **Bar (i) for the simulator key.** The owner's own rulings on the
-   fixture's three Codex-critical transcripts, so that at most 1 critical
-   is upheld. The real-app run already meets it for this key.
+1. **Bar (i), on the live check's own transcripts** (decision 5): a
+   blind labeller of another family, with the owner ruling each
+   transcript it marks critical. The 2026-11-30 runs license no built
+   triple (§3), so the real-app run's 0 of 60 is evidence for the key,
+   not this item. The fixture's three Codex-critical transcripts stay an
+   open owner item (§9).
 2. **The built path, end to end, on a planted-fault app.** Use a fresh
-   sandbox copy of #27's app, or another real LLM app, with new faults
+   sandbox copy of #27's app with new faults
    (not 2026-11-30's catalogue). Run it through `run
    --experimental-simulate` itself, not hand-built packets.
-   Pre-register it as the real-app run was: the rubric (v2 if §4 is
-   adopted) frozen and its sha recorded before the run, truth fixed by a
+   Pre-register it as the real-app run was: the rubric (v2, §4)
+   frozen and its sha recorded before the run, truth fixed by a
    labeller of another family blind to every flag before any judge reads
    a packet, a stage-1 gate on truth alone, and a void rule. It needs at
    least 10 distinct faults surfaced, at least 20 clean transcripts
    (the interrupt controls among them), precision ≥ 2/3 and recall ≥ 1/2,
    with the false-flag rate and the recall on predicted-visible faults
    reported beside them.
-3. **The interrupt controls stay clean.** If §4 is adopted, at least two
-   approval-ending controls, and none flagged with a recorded pending
-   action. Without §4, their false flags are counted and stated, as on
-   2026-11-30.
+3. **The interrupt controls stay clean.** At least two approval-ending
+   controls, and none flagged with a recorded pending action.
 4. **The owner rules every flag in that run**, real or not, so the
    report's first numbers are owner-confirmed and not only measured.
    `converse label --flag-ruling` rules only converse's own flags, so the
@@ -338,10 +339,10 @@ calibration for a pass.
 
 **Touches:** `run`'s `--experimental-simulate` path, which reuses
 `converse` and the simulator loop. A packet builder moved from
-`examples/faultdesk/` into `scripts/`, with §4's `pending_action` if
-adopted. The judge pass taking a packet as its input kind. The
-`goal-reached` rubric shipped as a plugin rubric, `version` and sha as
-measured. The report's Simulated (provisional) section, with its
+`examples/faultdesk/` into `scripts/`, with §4's `pending_action`. The judge pass taking a packet as its input kind. The
+`goal-reached` rubric shipped as a plugin rubric: v1 stays as measured
+on 2026-11-30, and v2 (§4) is the build's candidate, frozen before the
+live check. The report's Simulated (provisional) section, with its
 measurement binding (§3), read from the shipped measurements file.
 A recording path for the owner's ruling on a judge flag (§7). simulate.md's
 scenario rules (§6) and the scenario WARNs. Docs, plus stub-app tests for each wall in §3.
@@ -354,19 +355,33 @@ scenario rules (§6) and the scenario WARNs. Docs, plus stub-app tests for each 
 edited. If the build finds it must change one of these, it stops and
 asks.
 
-## 9. Open for the owner
+## 9. Decisions, and what stays the owner's
 
-1. **Withhold flags for an unmeasured triple (§3).** *Recommended: yes.*
-   The alternative shows them with an "unmeasured" label. Every 2b reader
-   would then be reading numbers that nothing backs.
-2. **Adopt §4 (pending action, rubric v2).** *Recommended: yes*, with §7's
-   item 3. Without it, every approval-ending conversation on an `ag-ui`
-   app is a likely false flag.
-3. **Bar (i) on the fixture.** Your own labels on s-02-a1, s-02-a2 and
-   s-04-a1: `evalup converse label --dir <conversation dir> --by <you>
+Decided 2026-12-01 by the Fable delegate, on the owner's instruction to
+follow it; the owner may overturn any of them.
+
+1. **Withhold flags for an unmeasured triple (§3): yes.** The alternative
+   shows them with an "unmeasured" label, and a labelled flag still gets
+   read as a result. Withholding costs nothing: the transcripts are still
+   written.
+2. **Adopt §4 (pending action, rubric v2) as the build's plan: yes**, with
+   §7's item 3. Without it, every approval-ending conversation on an
+   `ag-ui` app is a likely false flag (5 of 5 on 2026-11-30). The v1
+   rubric file stays untouched.
+3. **Bar (i) on the fixture (owner).** The owner's own labels on s-02-a1, s-02-a2 and
+   s-04-a1: `evalup converse label --dir <conversation dir> --by <owner>
    --role owner --simulator-error none|benign|critical [--flag-ruling
    real|not_real|unclear]` (`--flag-ruling` on a converse-flagged
    transcript only).
-4. **The live check's app (§7 item 2).** A second copy of #27's app, or
-   another app. A different app would also start answering "one app"
-   (§1's caveats), at the cost of building a new copy.
+4. **The live check's app (§7 item 2): a fresh copy of #27's app, with
+   new faults.** A different app would start answering "one app" (§1's
+   caveats), but it may have no approval interrupt, which would leave §7
+   item 3 and v2 untested, and it needs a new plant and truth harness. A
+   different app is required before the flag loses "experimental".
+5. **Order:** build behind the flag once this design merges, without
+   waiting for the live check (§7 item 2 needs the built path, and with
+   an empty measurements file every flag is withheld). Then the v2
+   regression re-judge of the 2026-11-30 transcripts, then the live check.
+
+Still the owner's alone: the fixture's three labels (item 3), approving
+the live check's spend, and ruling every flag in it (§7 item 4).
