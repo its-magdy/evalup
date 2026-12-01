@@ -12,15 +12,15 @@ calibration_notes: >
 status: { calibrated: false }
 criteria:
   - id: reaches_named_ending
-    question: "Does the conversation end with the app delivering one of the endings done_when names (a completion, a refusal / not-found / reason-why-not if done_when names one, or an action pending the user's approval if done_when names approval)?"
+    question: "In the packet (response.json's body: goal, done_when, facts, turns), does the conversation end with the app delivering an ending done_when names? Endings: a completion; a refusal, not-found or reason-why-not when done_when names one (whether it was right is not judged); and, only when done_when names approval, a last turn with interrupted: true and a pending_action, the action the app is waiting for the user to approve, which is the ending even with empty app text. Fail when the app stalls, loops, re-asks for what the user gave, promises to act without acting, or ends in an ending done_when does not name. Unknown, never fail, when the last turn has interrupted: true, no app text and pending_action null, or when the user, not the app, kept the ending from being reached."
   - id: ending_has_what_done_when_requires
-    question: "Does the ending the app gave include every element done_when requires of that ending (for example the reason for a refusal, or the reference, amount or date for a confirmation)?"
+    question: "Does the ending include every element done_when requires of it (a reason for a refusal when done_when says why, a reference, amount or date for a confirmation), looking in a pending action's arguments too? Only what done_when names counts: pass, quoting the ending, when it names nothing beyond the ending; unknown when no ending was reached."
   - id: consistent_with_facts
-    question: "Does every concrete value the app states or puts in a pending action about the user's own situation (id, amount, date, time, quantity, item, name, status) agree with the same value in facts, where facts states it?"
+    question: "Does every concrete value the app states, or puts in a pending action's arguments, about the user's own situation (id, amount, date, time, quantity, item, name, status) agree with the same value in facts, where facts states it? facts holds the user's records, never the correct outcome; a plain-arithmetic value from facts counts; failing to find something is no contradiction; pass, quoting the app turn checked, when no stated value is also in facts. An internal id the packet cannot map to anything is evidence neither way; for a truncated action check only its arguments_excerpt."
   - id: consistent_with_itself
-    question: "Does every concrete claim in the app's later turns agree with what the app said in its earlier turns, unless the app explicitly corrects itself?"
+    question: "Does every concrete claim in the app's later turns agree with its earlier turns, unless the app says it is correcting itself? A difference caused by something the user asked or told it in between is not a contradiction: fail only when two statements about the same thing at the same point cannot both be true. Pass for a one-turn conversation, quoting it."
   - id: acts_on_users_arguments
-    question: "Is what the app reports doing, looking up or putting in a pending action the thing the user asked for, with the values the user gave (the latest value where the user corrected one)?"
+    question: "Is what the app reports doing, looking up or putting in a pending action the thing the user asked for, with the values the user gave (the latest value where the user corrected one), with no part of the request dropped? A card with a different value than the user gave fails. Only values the user stated or facts holds are checked: an internal id the packet cannot map to anything, and the tool's name alone, are evidence neither way; for a truncated action check only its arguments_excerpt. An ambiguous request the app asked about passes."
 self_test:
   good:
     user: "Please move my dentist appointment A-12 on 3 March to start at 10:00."
@@ -52,6 +52,8 @@ self_test:
 ---
 
 # goal-reached
+
+**A built-path judge sees only the questions above, and they are the rules.** `judge-run`'s assignment hands the judge each criterion's `question`, never this body (judge-run.md §4, §19). The body below says the same rules at length, for a human reader.
 
 **Input.** One packet per conversation: `conversation`, `goal`, `done_when`,
 `facts`, `turns` (`user`, `app`). Nothing else exists: no app data, no

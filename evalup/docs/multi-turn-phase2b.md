@@ -1,7 +1,9 @@
 # Multi-turn phase 2b: judged simulated transcripts, report-only — design
 
-**Status:** design only, written 2026-12-01 for issue #33. Nothing here is
-built. Decision 5's bar (ii) was met on 2026-11-30 (§1). The owner decided
+**Status:** written 2026-12-01 for issue #33; **built the same day behind
+`--experimental-simulate`** (§10). No triple is measured, so the shipped
+measurements file is empty and every flag is withheld until §7's live
+check. Decision 5's bar (ii) was met on 2026-11-30 (§1). The owner decided
 that a pass reopens 2b **for design only**: a build sits behind a flag, and
 showing a judged verdict on a simulated transcript needs its own live
 check (§7). This note changes no scoring semantics. `SCORING_VERSION`,
@@ -112,6 +114,12 @@ pass's walls (`judge-run.md` §8) hold as built, and these are added:
   simulators were general-purpose agents following the agent files, not
   `agents/judge.md` launched through `judge_run`, so no judge key exists
   for them. The first measurement a built run can rest on is §7's.
+  They also read the rubric differently: those judges were handed the
+  whole file, body included, while a built judge pass hands the judge only
+  each criterion's `question` (judge-run.md §4, §19). So v1 through the
+  built path is not v1 as measured, and the 2026-11-30 figures are no
+  baseline for the built path. v2 carries its rules in its questions for
+  that reason (§10).
 - **A run never writes its own measurement.** Measurements ship with the
   plugin, in one file (proposed: `evalup/simulations-measured.json`,
   `schema: evalup/sim-measured/1`). Each entry holds the triple, n fault
@@ -385,3 +393,54 @@ follow it; the owner may overturn any of them.
 
 Still the owner's alone: the fixture's three labels (item 3), approving
 the live check's spend, and ruling every flag in it (§7 item 4).
+
+## 10. As built (2026-12-01)
+
+The build follows §2–§4 and §8 and touches nothing §8 excludes. Details
+the design left open, decided by the Fable delegate:
+
+- **One CLI, `evalup sim-run`.** `check` (§6's hints; no flag needed),
+  `begin` (the opt-in), `packets`, `section`, `rule`. `begin` takes
+  `--experimental-simulate` and runs only on a finished `smoke` or
+  `targeted` run with gate `soft`; it refuses `regression`, `holdout`, a
+  `holdout` selection, any other gate and a `running` run. It writes
+  `<run>/simulations/experiment.json` (holding v2's sha256), and every
+  later step, `judge-run … --packets` included, refuses without it. It
+  prints §7 item 5's estimate. `section` has no option naming another
+  measurements file, so a session cannot point it at one it wrote.
+- **The header is mechanical.** `write-artifact` refuses a `report.md`
+  beside `simulations/experiment.json` that lacks
+  `_common.SIM_REPORT_HEADER`.
+- **Packets.** `sim-run packets` writes one directory per transcript under
+  `<run>/simulations/packets/`, laid out as a judge case (judge-run.md
+  §20). With no interrupted turn, a packet is byte for byte what the
+  fixture's prototype built (checked on all 60 real-app transcripts).
+  `pending_action` goes on every turn with `interrupted: true`, text or
+  not, beside `interrupted: true`; no other turn gets either key.
+  Arguments past 4,000 serialized characters become `arguments_excerpt`
+  with `truncated: true`. An empty argument string is `{}`.
+- **Rubrics.** `rubrics/goal-reached/v1/` is the measured file, byte for
+  byte (sha256 `6602ba9c…`). `rubrics/goal-reached/v2/` is the candidate
+  and the default, with three rules beyond §4: a truncated action is
+  checked only on its excerpt, the tool's name alone is no evidence of a
+  wrong target, and the pending-action ending applies only when
+  `done_when` names approval. A built judge sees only the questions, so
+  v2's questions carry every operative rule, v1's body guidance included;
+  its body restates them for a human. Its self-test exercises the card:
+  the same neutral text on both sides, the bad side's card carrying
+  another time.
+- **The section.** It groups transcripts by simulator key. A transcript
+  whose simulator never replied (it ended on the scripted opening) has no
+  key and its flags are always withheld. An entry licenses flags only
+  with `bar_met: true` and an exact match on the simulator key and the
+  judge triple (judge version, resolved model id, rubric id, version and
+  sha256). Entries also carry `n_fault`, `n_clean`,
+  `n_faults_distinct`, `precision`, `prevalence`, `recall`,
+  `recall_predicted_visible`, `false_flag_rate`, `apps` and `comment`.
+- **The owner's ruling.** `sim-run rule --role owner` (the only role) on a
+  judged `fail`, read from `judged.json` so a withheld flag can be ruled,
+  appended to `simulations/judge/rulings.jsonl` and bound to the packet's
+  sha256. The skill never runs it.
+- **Hints.** `facts_empty`, `single_ending` (no "or" in `done_when`; an
+  English-only heuristic) and `value_without_facts`. `converse.py` is
+  unchanged; the hints are in `sim-run check` and `begin`.

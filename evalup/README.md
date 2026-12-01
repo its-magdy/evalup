@@ -447,8 +447,12 @@ versions. Diffs between incomparable runs are refused.
   as a scripted replay that reproduced at k = 3 and a human accepted
   (`docs/multi-turn-phase2-proposal.md`). Proven live once (2026-11-29, 32
   transcripts, 9 replays reproduced at k = 3), where its flags were not a
-  signal: 0 of 5 real, and the one real error unflagged. Not built: simulated cases at run
-  time (2b–2d), pre-written assistant turns, resuming
+  signal: 0 of 5 real, and the one real error unflagged. `run
+  --experimental-simulate` (#33 phase 2b, experimental) judges simulated
+  transcripts after a smoke or targeted run, report-only, and withholds
+  every flag until a measurement ships for its simulator and judge
+  (`docs/multi-turn-phase2b.md`); none has. Not built: simulated cases
+  that gate (2c–2d), pre-written assistant turns, resuming
   an interrupted run, and whole-conversation end-state checks
   (`docs/multi-turn.md` §9). A suite made only of skipped cases closes the
   gate. WebSocket apps are not driven, and a CLI only through

@@ -71,6 +71,8 @@ CONDITIONAL = {
     "skills/run/references/ci-gate.md": "wiring a run into CI",
     "skills/run/references/judge-pass.md":
         "after a run in which a selected case pins a rubric",
+    "skills/run/references/simulate-run.md":
+        "only under run --experimental-simulate (#33 2b, experimental)",
     "skills/generate/references/label-lifecycle.md":
         "after review: a wrong accepted label, a bump, a re-pin, a bulk "
         "accept, an owner not in this session, choosing canaries, sealing "

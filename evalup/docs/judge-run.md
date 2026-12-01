@@ -715,3 +715,36 @@ unless the owner says otherwise.
 - **The quickstart's fixture app** returns `invoices: 4` beside the total,
   so the answer's "across 4 invoices" is grounded and the case's
   provisional `pass` is the right verdict.
+
+- **The judge sees a rubric's questions, never its body.** The
+  assignment lists each criterion's `id` and `question` (§4); the
+  Markdown under the frontmatter is for human readers. Anything a judge
+  must apply goes in a question. Found 2026-12-01 building #33 2b: the
+  2026-11-30 `goal-reached` v1 measurement handed general-purpose judges
+  the whole file, so its figures do not carry to this path.
+
+## 20. Packets: simulated transcripts (#33 phase 2b, experimental)
+
+`judge-run plan|record|merge … --packets` runs this same pass over the
+packets `sim-run packets` built from a run's simulated transcripts
+([multi-turn-phase2b.md](multi-turn-phase2b.md) §2–§3). It edits none of
+§1 (the fold), §4 (the call and its checks) or §6 (calibration), so
+`JUDGE_VERSION` did not move; the `goal-reached` rubric adds a judge key
+(§7) instead. What differs:
+
+- **Input kind.** A packet directory has the files a case directory has,
+  laid out as a rubric self-test is (§3): `response.json`'s `body` is the
+  packet (goal, done_when, facts, turns), `request.json` the first user
+  line, `answer.txt` the last app text, and `turns/<t>/request.json` and
+  `answer.txt` each turn in plain text, so a multi-line quote checks
+  against a file where it is not JSON-escaped.
+- **Where.** `<run>/simulations/judge/`, never `<run>/judge/`. `plan`
+  refuses a run `sim-run begin --experimental-simulate` did not open.
+  `--rubrics` defaults to the plugin's `rubrics/goal-reached/v2`.
+- **Selection.** Every packet, with no layer rows to read and no answer
+  check: a text-less approval interrupt is judged too (rubric v2 reads its
+  pending action). `--include-failed` is refused.
+- **States.** `provisional` at most: no calibration (`merge
+  --calibration` is refused), no canary, no holdout. `judged.json` says
+  `input_kind: packet`; a case pass writes no such key.
+- **Never compared.** `diff` refuses a packet pass, even under one triple.

@@ -648,6 +648,17 @@ class TestShippedFiles(unittest.TestCase):
                        "arguments_excerpt"):
             self.assertIn(phrase, text)
 
+    def test_v2s_rules_are_in_its_questions(self):
+        """A built judge sees only the questions (judge-run.md SS19), so
+        the operative rules live in the frontmatter, not only the body."""
+        front = self.V2.read_text("utf-8").split("\nself_test:", 1)[0]
+        for phrase in ("pending_action null", "evidence neither way",
+                       "only when done_when names approval",
+                       "tool's name alone", "arguments_excerpt",
+                       "whether it was right is not judged"):
+            self.assertIn(phrase, front)
+        self.assertNotIn("11:00", front)   # the self-test's bad value
+
     @unittest.skipUnless(HAVE_YAML, "PyYAML parses the rubric frontmatter")
     def test_both_rubrics_are_valid(self):
         from _rubric import rubric_findings

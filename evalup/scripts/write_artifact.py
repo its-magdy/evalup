@@ -27,6 +27,10 @@ from stdin. Empty text is refused, since a blank findings.md is never meant.
 --move deletes the draft once the artifact is written, and only a draft:
 a regular file (not a symlink) inside `<state>/drafts/`.
 
+A run's report.md beside `simulations/experiment.json` (the run used
+--experimental-simulate, #33 2b) must carry _common.SIM_REPORT_HEADER, the
+line `evalup sim-run section` prints, or nothing is written.
+
 Prints one JSON object on stdout: {"wrote", "bytes", "replaced", "moved"}.
 Exit 0 on success, 2 on bad input ({"error": ...} on stdout, like every
 script here).
