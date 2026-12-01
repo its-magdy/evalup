@@ -304,7 +304,7 @@ class TestTheFlag(SimRunCase):
                             .read_text("utf-8"))
         self.assertEqual(marker["flag"], FLAG)
         self.assertEqual(marker["rubric"]["sha256"], hashlib.sha256(
-            (ROOT / "rubrics" / "goal-reached" / "v2" / "goal-reached.md")
+            (ROOT / "rubrics" / "goal-reached" / "v3" / "goal-reached.md")
             .read_bytes()).hexdigest())
 
     def test_every_later_step_needs_the_marker(self):
@@ -634,11 +634,17 @@ class TestACasePassIsUnchanged(JudgeRunTest):
 class TestShippedFiles(unittest.TestCase):
     V1 = ROOT / "rubrics" / "goal-reached" / "v1" / "goal-reached.md"
     V2 = ROOT / "rubrics" / "goal-reached" / "v2" / "goal-reached.md"
+    V3 = ROOT / "rubrics" / "goal-reached" / "v3" / "goal-reached.md"
 
     def test_v1_is_byte_for_byte_the_measured_rubric(self):
         self.assertEqual(hashlib.sha256(self.V1.read_bytes()).hexdigest(),
                          "6602ba9cd915571a051275439e815bbe524974c2ff9e754f"
                          "1568f5ac7232ee33")
+
+    def test_v2_is_byte_for_byte_the_regression_rubric(self):
+        self.assertEqual(hashlib.sha256(self.V2.read_bytes()).hexdigest(),
+                         "58a5d310ea6097ddfeb5518723dee1643e86313f1855cd98"
+                         "04186e03fed1ba31")
 
     def test_v2_carries_the_pending_action_rules(self):
         text = self.V2.read_text("utf-8")
@@ -659,10 +665,42 @@ class TestShippedFiles(unittest.TestCase):
             self.assertIn(phrase, front)
         self.assertNotIn("11:00", front)   # the self-test's bad value
 
+    def test_v3_keeps_v2s_rules_and_names_the_users_record(self):
+        """v3 changes only consistent_with_facts: a value facts states,
+        the user's own copy of a record included, is the reference, and
+        the new value of a requested change is not compared with it."""
+        v2 = self.V2.read_text("utf-8").split("\nself_test:", 1)
+        v3 = self.V3.read_text("utf-8").split("\nself_test:", 1)
+        front = v3[0]
+        for phrase in ("pending_action null", "evidence neither way",
+                       "only when done_when names approval",
+                       "tool's name alone", "arguments_excerpt",
+                       "whether it was right is not judged",
+                       "user's own copy of a record included",
+                       "Every value facts states is the reference",
+                       "even when the goal is to check the app against "
+                       "that record",
+                       "the new value of something the user asked the app "
+                       "to change", "granted or refused"):
+            self.assertIn(phrase, front)
+        self.assertNotIn("never the correct outcome", front)
+        self.assertNotIn("11:00", front)   # the self-test's bad value
+
+        q2 = [ln for ln in v2[0].splitlines()
+              if ln.lstrip().startswith("question:")]
+        q3 = [ln for ln in front.splitlines()
+              if ln.lstrip().startswith("question:")]
+        self.assertEqual(len(q2), len(q3))
+        changed = [i for i, (a, b) in enumerate(zip(q2, q3)) if a != b]
+        self.assertEqual(changed, [2])     # consistent_with_facts only
+        self.assertEqual(v2[1].split("\n---", 1)[0],
+                         v3[1].split("\n---", 1)[0])   # same self-test
+
     @unittest.skipUnless(HAVE_YAML, "PyYAML parses the rubric frontmatter")
-    def test_both_rubrics_are_valid(self):
+    def test_every_rubric_is_valid(self):
         from _rubric import rubric_findings
-        for path, version in ((self.V1, 1), (self.V2, 2)):
+        for path, version in ((self.V1, 1), (self.V2, 2),
+                              (self.V3, 3)):
             text = path.read_text("utf-8")
             front = yaml.safe_load(text.split("---")[1])
             self.assertEqual(front["version"], version)
