@@ -33,6 +33,17 @@ says when a release bumps it.
   (results on #33). Five parser misreads that run found are fixed, each
   pinned by the line that triggered it.
 
+- **`docs/multi-turn-phase2b.md`**, the design for #33's phase 2b, a
+  report of judged simulated transcripts. It is design only: nothing is
+  built and no version moved. It records the 2026-11-30 measurements of
+  bar (ii), which was met. It proposes findings that never gate, flags
+  withheld until a measurement covers the simulator and rubric in use,
+  and a text-less approval interrupt read as an ending through its pending
+  action. It says why the simulator's own goal reading cannot gate (0 of
+  24 faults on the real-app copy), what a scenario's `done_when` and
+  `facts` must hold for a fault to be visible, and the live check required
+  before any simulated transcript is scored.
+
 ## [0.3.0] — 2026-11-30
 
 Pin it in CI with `EVALUP_REF: v0.3.0`. `SCORING_VERSION`, `JUDGE_VERSION`

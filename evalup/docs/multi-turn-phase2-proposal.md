@@ -9,7 +9,10 @@ ledger, the reproduce check's definition, the identity key without the
 scenario hash), those scripts' docstrings say what it does. 2b–2d are not
 built, and 2a ran live on 2026-11-29 (PR #183: 32 transcripts, 9
 replays reproduced at k = 3, flags 0 of 5 real; decision 5's bar (ii)
-not met). When this note was
+not met). Bar (ii) as amended was met on 2026-11-30 (decision 5), and
+2b is reopened for design only: see
+[multi-turn-phase2b.md](multi-turn-phase2b.md), which supersedes §5's 2b
+paragraph where they differ. When this note was
 written, #33 was parked (`later`) until Phase 1 was proven, which it was
 on 2026-11-27: scripted conversations ran live on #27's app with
 client-sent history (#165). The park comment also names outcome checks
@@ -425,7 +428,12 @@ decision (§1, reasons 2 and 3).
    transcript it marks critical; 2a's delegate labels do not count.
    The fixture is `examples/faultdesk/`: 14 planted faults, a ground
    truth recomputed offline, and the run's commands and cost for the
-   owner to approve. It is not run yet.
+   owner to approve. **Measured 2026-11-30**, offline, with one frozen
+   draft rubric: on the fixture, precision 0.92 and recall 0.85; on a
+   planted-fault copy of #27's app, 14/19 = 0.74 and 14/24 = 0.58, so
+   (ii) is met. The simulator's own flags caught 0 of 24 there. Results,
+   lessons and what 2b needs next are in
+   [multi-turn-phase2b.md](multi-turn-phase2b.md).
 6. **Defaults:** `--max-sims` 10 conversations per session; `simulate.max_turns` 6,
    inside the plan's `execution.max_turns` 12. The validator's existing
    WARN counts **total** turns above 8 (`validate_cases.py`
