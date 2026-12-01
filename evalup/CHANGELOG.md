@@ -27,14 +27,16 @@ says when a release bumps it.
   conversations, builds one judge packet per transcript (an approval
   interrupt's pending action included), and prints the report's
   **Simulated (provisional)** section. `judge-run --packets` judges them
-  with `goal-reached` v2. The section withholds every flag unless
+  with `goal-reached` v3. The section withholds every flag unless
   `simulations-measured.json` holds a measurement for the run's simulator
   and judge key, and it ships empty. Nothing simulated reaches a pass rate,
   the gate, stats, the seal, optimize or the exit code. `sim-run rule`
   records the owner's ruling on a judge flag, and `sim-run check` prints
   the scenario hints. The plugin ships `rubrics/goal-reached/` v1 (the
-  measured file) and v2 (the candidate). No `SCORING_VERSION`,
-  `JUDGE_VERSION` or `schema_version` moved.
+  measured file), v2, and v3 (the candidate and default: in
+  `consistent_with_facts`, a value `facts` states, the user's own copy of
+  a record included, is the reference, and a mismatch fails). No
+  `SCORING_VERSION`, `JUDGE_VERSION` or `schema_version` moved.
 
 - **`examples/faultdesk/`**, the fixture for #33 2b's bar (ii). It is a
   rule-based chat app with 14 planted faults and 16 matched controls,

@@ -317,7 +317,7 @@ triple (§3), all of these hold:
    sandbox copy of #27's app with new faults
    (not 2026-11-30's catalogue). Run it through `run
    --experimental-simulate` itself, not hand-built packets.
-   Pre-register it as the real-app run was: the rubric (v2, §4)
+   Pre-register it as the real-app run was: the rubric (v3, §10; v2 was §4's)
    frozen and its sha recorded before the run, truth fixed by a
    labeller of another family blind to every flag before any judge reads
    a packet, a stage-1 gate on truth alone, and a void rule. It needs at
@@ -404,7 +404,7 @@ the design left open, decided by the Fable delegate:
   `--experimental-simulate` and runs only on a finished `smoke` or
   `targeted` run with gate `soft`; it refuses `regression`, `holdout`, a
   `holdout` selection, any other gate and a `running` run. It writes
-  `<run>/simulations/experiment.json` (holding v2's sha256), and every
+  `<run>/simulations/experiment.json` (holding the default rubric's sha256, v3's since 2026-12-01), and every
   later step, `judge-run … --packets` included, refuses without it. It
   prints §7 item 5's estimate. `section` has no option naming another
   measurements file, so a session cannot point it at one it wrote.
@@ -420,8 +420,8 @@ the design left open, decided by the Fable delegate:
   Arguments past 4,000 serialized characters become `arguments_excerpt`
   with `truncated: true`. An empty argument string is `{}`.
 - **Rubrics.** `rubrics/goal-reached/v1/` is the measured file, byte for
-  byte (sha256 `6602ba9c…`). `rubrics/goal-reached/v2/` is the candidate
-  and the default, with three rules beyond §4: a truncated action is
+  byte (sha256 `6602ba9c…`). `rubrics/goal-reached/v2/` (sha256
+  `58a5d310…`) was the candidate and the default, with three rules beyond §4: a truncated action is
   checked only on its excerpt, the tool's name alone is no evidence of a
   wrong target, and the pending-action ending applies only when
   `done_when` names approval. A built judge sees only the questions, so
@@ -429,6 +429,18 @@ the design left open, decided by the Fable delegate:
   its body restates them for a human. Its self-test exercises the card:
   the same neutral text on both sides, the bad side's card carrying
   another time.
+  `rubrics/goal-reached/v3/` is the candidate and the default since
+  2026-12-01. It changes one question, `consistent_with_facts`: every
+  value `facts` states is the reference, the user's own copy of a record
+  included, so a different value for the same thing fails even when the
+  goal is to check the app against that record; the new value of
+  something the user asked to change is not compared with the old one;
+  and "never the correct outcome" became "never says whether a request
+  should be granted or refused". v2's offline regression re-judge lost
+  two true flags to `unknown` on that question. Its other questions and
+  its self-test are v2's. The new sha256 is a new judge key; no version
+  moved. Re-judging the 2026-11-30 transcripts with it is a regression
+  check, never evidence.
 - **The section.** It groups transcripts by simulator key. A transcript
   whose simulator never replied (it ended on the scripted opening) has no
   key and its flags are always withheld. An entry licenses flags only
