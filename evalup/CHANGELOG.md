@@ -22,6 +22,20 @@ says when a release bumps it.
 
 ### Added
 
+- **`run --experimental-simulate`, #33 phase 2b (experimental).** After a
+  finished smoke or targeted run, `evalup sim-run` drives 2a's simulated
+  conversations, builds one judge packet per transcript (an approval
+  interrupt's pending action included), and prints the report's
+  **Simulated (provisional)** section. `judge-run --packets` judges them
+  with `goal-reached` v2. The section withholds every flag unless
+  `simulations-measured.json` holds a measurement for the run's simulator
+  and judge key, and it ships empty. Nothing simulated reaches a pass rate,
+  the gate, stats, the seal, optimize or the exit code. `sim-run rule`
+  records the owner's ruling on a judge flag, and `sim-run check` prints
+  the scenario hints. The plugin ships `rubrics/goal-reached/` v1 (the
+  measured file) and v2 (the candidate). No `SCORING_VERSION`,
+  `JUDGE_VERSION` or `schema_version` moved.
+
 - **`examples/faultdesk/`**, the fixture for #33 2b's bar (ii). It is a
   rule-based chat app with 14 planted faults and 16 matched controls,
   reached through client-sent history, with no model or key. Thirty

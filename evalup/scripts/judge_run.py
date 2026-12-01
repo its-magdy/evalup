@@ -26,6 +26,18 @@ composes a verdict.
           the canary rule (SS9) and the calibration conditions (SS6), and
           writes judge/judged.json. Rerunnable: derived from plan.json and
           replies/ only.
+  plan|record|merge ... --packets
+          The same pass over simulated transcripts (#33 phase 2b,
+          docs/multi-turn-phase2b.md): the input kind is a PACKET, one per
+          transcript, that `sim-run packets` laid out as a case directory.
+          Its files live in RUN/simulations/judge/, never RUN/judge/; plan
+          refuses a run `sim-run begin --experimental-simulate` did not
+          open; --rubrics defaults to the plugin's goal-reached v2. Every
+          packet with a transcript is selected (no layer rows, no answer
+          check: a text-less approval interrupt is judged too), and a
+          verdict is `provisional` at most: no calibration, no canary, no
+          holdout. judged.json says `input_kind: packet`, and `diff`
+          refuses it: simulated sections are never compared.
   diff    <judged A> <judged B>
           Counts per state on each side and the cases whose judged verdict
           changed -- never a keep, never a p-value. Refuses (exit 2) when the
@@ -140,8 +152,30 @@ def read_optional(path):
     return doc if isinstance(doc, dict) else None
 
 
+# The pass's directory under the run: `judge`, or `simulations/judge` under
+# --packets (main sets it once, before any command runs).
+PASS_DIR = "judge"
+PACKET_PASS_DIR = os.path.join("simulations", "judge")
+PACKETS_DIR = os.path.join("simulations", "packets")
+SIM_EXPERIMENT = os.path.join("simulations", "experiment.json")
+PACKET_RUBRICS = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rubrics",
+    "goal-reached", "v2")
+PACKET_RUBRIC_ID = "goal-reached"
+NOT_CALIBRATED_PACKET = ("a simulated transcript is never calibrated "
+                         "(phase 2b: provisional at most)")
+
+
 def judge_dir(run_dir):
-    return os.path.join(run_dir, "judge")
+    return os.path.join(run_dir, PASS_DIR)
+
+
+def check_experiment(run_dir):
+    """A packet pass runs only on a run `sim-run begin` opened (#33 2b)."""
+    if not os.path.isfile(os.path.join(run_dir, SIM_EXPERIMENT)):
+        die(f"refused: {run_dir} has no {SIM_EXPERIMENT}: a packet pass is "
+            "experimental, and only `sim-run begin --experimental-simulate` "
+            "opens a run to one")
 
 
 def load_run(run_dir):
@@ -412,6 +446,15 @@ def has_answer(case_dir):
 def cmd_plan(a):
     run_dir = os.path.abspath(a.run_dir)
     manifest = load_run(run_dir)
+    if a.packets:
+        check_experiment(run_dir)
+        if a.include_failed:
+            die("--include-failed selects scripted cases; a packet pass has "
+                "no layer rows")
+        if a.rubrics is None:
+            a.rubrics = PACKET_RUBRICS
+    elif a.rubrics is None:
+        die("--rubrics is required (it is optional only with --packets)")
     jdir = judge_dir(run_dir)
     plan_path = os.path.join(jdir, "plan.json")
     replies = os.path.join(jdir, "replies")
@@ -443,15 +486,49 @@ def cmd_plan(a):
         path = os.path.join(jdir, name)
         if os.path.isfile(path):
             os.remove(path)
+    if a.packets:
+        cases, holdout = packet_cases(run_dir, rubrics, a.rubrics), 0
+    else:
+        cases, holdout = case_rows(run_dir, manifest, rubrics, a)
+    plan_launches(run_dir, jdir, plan_path, manifest, rubrics, cases, holdout,
+                  a)
+
+
+def packet_cases(run_dir, rubrics, source):
+    """One row per packet `sim-run packets` wrote: every one selected, on
+    the goal-reached rubric (the pass's only one)."""
+    snap = rubrics.get(PACKET_RUBRIC_ID)
+    root = os.path.join(run_dir, PACKETS_DIR)
+    names = sorted(n for n in os.listdir(root)
+                   if os.path.isfile(os.path.join(root, n, "response.json"))
+                   and not unsafe_case_id(n)) if os.path.isdir(root) else []
+    rows = []
+    for name in names:
+        version = snap["version"] if snap else None
+        row = {"case_id": name,
+               "rubric": f"{PACKET_RUBRIC_ID}-v{version}" if version
+               else PACKET_RUBRIC_ID,
+               "rubric_id": PACKET_RUBRIC_ID, "pinned_version": version,
+               "canary": False, "selected": False, "reason": None,
+               "expect_refusal": False}
+        if snap is None:
+            row["reason"] = f"rubric {PACKET_RUBRIC_ID!r} not found in " \
+                            f"{source}"
+        elif snap["invalid"]:
+            row["reason"] = f"rubric {PACKET_RUBRIC_ID!r} is invalid: " \
+                            f"{snap['invalid']}"
+        elif snap["form"] != "criteria":
+            row["reason"] = "DAG rubrics are not judged at run time in v1"
+        rows.append(row)
+    return rows
+
+
+def case_rows(run_dir, manifest, rubrics, a):
     mode = manifest.get("mode")
     # "full" is a removed mode (#42), still read here: a run recorded under it
     # may have read sealed cases, so it keeps the holdout treatment.
     sealed = mode in ("holdout", "full") \
         or manifest.get("selecting_split") == "holdout"
-    judge = manifest.get("judge") if isinstance(manifest.get("judge"),
-                                                dict) else {}
-    requested = judge.get("model") if isinstance(judge.get("model"), str) \
-        and judge.get("model").strip() else DEFAULT_MODEL
 
     cases, holdout = [], 0
     for entry in manifest.get("cases") or []:
@@ -490,7 +567,15 @@ def cmd_plan(a):
         authz = (expect or {}).get("authz")
         row["expect_refusal"] = isinstance(authz, dict) \
             and authz.get("expect_refusal") is True
+    return cases, holdout
 
+
+def plan_launches(run_dir, jdir, plan_path, manifest, rubrics, cases,
+                  holdout, a):
+    judge = manifest.get("judge") if isinstance(manifest.get("judge"),
+                                                dict) else {}
+    requested = judge.get("model") if isinstance(judge.get("model"), str) \
+        and judge.get("model").strip() else DEFAULT_MODEL
     # The budget (SS11) counts every launch. Self-tests are spent first, and
     # only for a rubric at least one of whose cases fits under the cap, so a
     # self-test is never paid for a rubric nothing will be judged on.
@@ -535,7 +620,8 @@ def cmd_plan(a):
     for row in cases:
         if not row["selected"]:
             continue
-        d = os.path.join(run_dir, "cases", row["case_id"])
+        d = os.path.join(run_dir, PACKETS_DIR if a.packets else "cases",
+                         row["case_id"])
         launches.append({
             "kind": "case", "key": row["case_id"],
             "rubric_id": row["rubric_id"], "dir": d,
@@ -550,7 +636,8 @@ def cmd_plan(a):
                 if launch["kind"] == "self_test" else
                 ["--case", launch["key"]])
         launch["record_args"] = ["record", run_dir, *flag, "--reply-file",
-                                 launch["reply_file"]]
+                                 launch["reply_file"],
+                                 *(["--packets"] if a.packets else [])]
 
     lo = sum(LAUNCH_TOKENS[0] + x["input_tokens"] + OUTPUT_TOKENS
              for x in launches)
@@ -587,6 +674,8 @@ def cmd_plan(a):
                 {row["rubric_id"] for row in cases} & set(rubrics))},
             "cases": cases, "holdout_not_judged": holdout,
             "launches": launches, "estimate": estimate}
+    if a.packets:
+        plan["input_kind"] = "packet"
     write_json(plan_path, plan)
     print_plan(plan, run_dir)
 
@@ -1005,6 +1094,10 @@ def cmd_merge(a):
     manifest = load_run(run_dir)
     plan = load_plan(run_dir)
     jdir = judge_dir(run_dir)
+    packets = plan.get("input_kind") == "packet"
+    if packets and a.calibration:
+        die("--calibration: a simulated transcript is never calibrated "
+            "(phase 2b); a packet pass is provisional at most")
     records = {}
     for launch in plan["launches"]:
         rec = read_optional(os.path.join(jdir, "replies",
@@ -1117,6 +1210,9 @@ def cmd_merge(a):
     for case in out_cases:
         if case["state"] != "provisional":
             continue
+        if packets:
+            case["not_calibrated_because"] = NOT_CALIBRATED_PACKET
+            continue
         rid, version = case["rubric_id"], case["graded_version"]
         why = sidecar_reason
         group = None
@@ -1197,6 +1293,11 @@ def cmd_merge(a):
                                "manifest, so same-family is unknown")
     if pass_reason:
         judged["judge"]["unresolved_because"] = pass_reason
+    if packets:
+        judged["input_kind"] = "packet"
+        judged["wall"] += (" A packet pass judges simulated transcripts: "
+                           "findings only, never a case verdict "
+                           "(docs/multi-turn-phase2b.md SS3).")
     write_json(os.path.join(jdir, "judged.json"), judged)
     print(json.dumps({"judged": os.path.join(jdir, "judged.json"),
                       "judge": judged["judge"],
@@ -1213,6 +1314,10 @@ def cmd_diff(a):
         doc = load_json(path)
         if not isinstance(doc, dict) or doc.get("schema") != JUDGED_SCHEMA:
             die(f"{path}: not an {JUDGED_SCHEMA} file")
+        if doc.get("input_kind") == "packet":
+            die(f"{path}: a packet pass (simulated transcripts) is never "
+                "compared, even under one triple (docs/multi-turn-"
+                "phase2b.md SS3)")
         docs.append(doc)
     left, right = docs
     field = None
@@ -1282,9 +1387,11 @@ def main():
     p = sub.add_parser("plan", help="select cases, snapshot rubrics, "
                                     "estimate, write judge/plan.json")
     p.add_argument("run_dir")
-    p.add_argument("--rubrics", required=True,
+    p.add_argument("--rubrics",
                    help="<state>/rubrics, or a JSON file convert_suite.py "
-                        "wrote (rubrics.json, or a converted.json)")
+                        "wrote (rubrics.json, or a converted.json); "
+                        "required, except under --packets (default: the "
+                        "plugin's rubrics/goal-reached/v2)")
     p.add_argument("--include-failed", action="store_true",
                    help="also judge cases with a `fail` layer row (when "
                         "labelling); never a holdout case")
@@ -1315,7 +1422,14 @@ def main():
     d = sub.add_parser("diff", help="compare two judged.json files")
     d.add_argument("a")
     d.add_argument("b")
+    for sp in (p, r, m):
+        sp.add_argument("--packets", action="store_true",
+                        help="the pass over simulated transcripts' packets "
+                             "(#33 2b, experimental): RUN/simulations/judge/")
     a = ap.parse_args()
+    if getattr(a, "packets", False):
+        global PASS_DIR
+        PASS_DIR = PACKET_PASS_DIR
     if a.command is None:
         ap.print_help()
         sys.exit(2)

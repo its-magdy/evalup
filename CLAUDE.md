@@ -12,7 +12,7 @@ documents named below, not here.
 
 - **`evalup/`** — the plugin (v0.3.0). 7 skills (`start`, `discover`,
   `generate`, `run`, `analyze`, `optimize`, `help`), 4 agents (`judge`,
-  `simulated-user`, `test-generator`, `trace-analyzer`), 30 CLIs in
+  `simulated-user`, `test-generator`, `trace-analyzer`), 31 CLIs in
   `scripts/` (each an `evalup <name>` subcommand; `_*.py` are shared
   modules), specs in `docs/`, the worked example in `examples/quickstart/`,
   five `claude plugin eval` cases in `evals/`.

@@ -1,0 +1,5 @@
+{
+  "schema": "evalup/sim-measured/1",
+  "about": "Measurements a simulated section's flags rest on (docs/multi-turn-phase2b.md SS3). One entry per measured triple: simulator key, judge key. Lands by PR only, citing the #33 comment that holds the run. `evalup sim-run` reads this file and never writes it. Empty: every flag is withheld.",
+  "entries": []
+}

@@ -27,6 +27,10 @@ from stdin. Empty text is refused, since a blank findings.md is never meant.
 --move deletes the draft once the artifact is written, and only a draft:
 a regular file (not a symlink) inside `<state>/drafts/`.
 
+A run's report.md beside `simulations/experiment.json` (the run used
+--experimental-simulate, #33 2b) must carry _common.SIM_REPORT_HEADER, the
+line `evalup sim-run section` prints, or nothing is written.
+
 Prints one JSON object on stdout: {"wrote", "bytes", "replaced", "moved"}.
 Exit 0 on success, 2 on bad input ({"error": ...} on stdout, like every
 script here).
@@ -40,7 +44,7 @@ import os
 import sys
 import tempfile
 
-from _common import add_version_flag, die
+from _common import SIM_EXPERIMENT, SIM_REPORT_HEADER, add_version_flag, die
 
 
 def inside(root, path):
@@ -94,6 +98,20 @@ def read_text(src):
         die(f"bad input: {name}: not valid utf-8 text: {e}")
     except OSError as e:
         die(f"bad input: {e}")
+
+
+def check_sim_header(real, text):
+    """A run's report.md beside `simulations/experiment.json` (#33 2b: the
+    run used --experimental-simulate) must say so: SIM_REPORT_HEADER, word
+    for word, or nothing is written."""
+    if os.path.basename(real) != "report.md":
+        return
+    marker = os.path.join(os.path.dirname(real), SIM_EXPERIMENT)
+    if os.path.isfile(marker) and SIM_REPORT_HEADER not in text:
+        die("refused: this run used --experimental-simulate "
+            f"({marker}), so its report.md must carry the header line "
+            f"`evalup sim-run section` prints, word for word: "
+            f"{SIM_REPORT_HEADER!r} (nothing was written)")
 
 
 def existing_mode(path):
@@ -157,6 +175,7 @@ def main():
     text = read_text(a.src)
     if not text.strip():
         die("bad input: the text is empty; nothing was written")
+    check_sim_header(real, text)
     replaced = os.path.isfile(real)
     write_atomic(real, text)
     moved = False

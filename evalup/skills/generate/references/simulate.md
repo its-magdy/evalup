@@ -48,6 +48,30 @@ input:
   from the app's source. `N` is `--max-sims` (default 10): conversations,
   restarts included.
 
+**What a scenario must hold for a fault to be visible.** A transcript is
+read by someone with no app data and no policy (a reviewer here, the
+`goal-reached` judge under `run --experimental-simulate`), so a fault shows
+only through the transcript, `facts` and `done_when`
+(`${CLAUDE_PLUGIN_ROOT}/docs/multi-turn-phase2b.md` §6):
+
+1. **Name every legitimate ending, in the same words on a fault scenario
+   and its control.** A change: "…puts it on a card for you to approve, or
+   says why it cannot". A lookup: "…or says the person is not on the
+   list". Leave out the refusal and any refusal flags, right or wrong.
+2. **A wrong value is visible only if `facts` holds the true one**, as
+   something the user knows: "my booking is B-115", "it starts at 07:30".
+3. **A wrong refusal or not-found is visible only if `facts` holds what
+   makes it wrong**: "I am on the list, booking B-115".
+4. **Name an ending's required elements in `done_when`**: "gives the
+   booking number", "says why". Only what is named there can be missing.
+
+Before the session, `evalup sim-run check --scenario <files>` prints three
+hints, which refuse nothing: `facts_empty` (only the ending's form and the
+app's consistency with itself can be tested), `single_ending` (`done_when`
+has no "or": an English-only heuristic for rule 1), and
+`value_without_facts` (`done_when` names a value while `facts` holds none).
+Fix the scenario, or keep it and know what it cannot show.
+
 ## 2. Drive the conversations
 
 Session directory: `<state>/simulations/runs/<UTC stamp>/`. First,

@@ -49,6 +49,16 @@ JUDGE_VERSION = 1
 SIMULATOR_VERSION = 1
 SIM_REPLY_SCHEMA = "evalup/sim-reply/1"
 
+# #33 phase 2b (docs/multi-turn-phase2b.md SS2): a run that used
+# `--experimental-simulate` holds this marker, relative to the run directory,
+# written by `sim-run begin` only. write_artifact.py refuses a report.md
+# beside it that lacks SIM_REPORT_HEADER, so the header cannot be dropped.
+# Nothing on the decision path (runner, gate.py, stats.py, run_history.py,
+# optimize) reads anything under <run>/simulations/.
+SIM_EXPERIMENT = os.path.join("simulations", "experiment.json")
+SIM_REPORT_HEADER = ("**Experimental:** this run used `--experimental-simulate`."
+                     " Its Simulated (provisional) section gates nothing.")
+
 # What every state file the plugin writes declares (`schema_version: 1`):
 # profile.yaml, adapter.yaml, case files, plan.json, the run manifest.
 # validate_cases.py warns on a missing or older value; it never errors.

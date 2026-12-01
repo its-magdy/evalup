@@ -6,9 +6,9 @@ description: >-
   scorer, the artifacts and the baseline diff; this skill decides what to run
   and what the numbers mean. Four modes — smoke, regression, targeted, holdout
   — cover everyday edits through release validation, plus a CI gate.
-argument-hint: "[--smoke|--regression|--targeted|--holdout] [--tag <component>] [--filter-failing] [--layer X] [--k N] [--single-turn] [--no-judge]"
+argument-hint: "[--smoke|--regression|--targeted|--holdout] [--tag <component>] [--filter-failing] [--layer X] [--k N] [--single-turn] [--no-judge] [--experimental-simulate]"
 allowed-tools: >-
-  Read Grep Glob Agent(evalup:judge) Bash(evalup *)
+  Read Grep Glob Agent(evalup:judge) Agent(evalup:simulated-user) Bash(evalup *)
 ---
 
 # Run — Execute and Score
@@ -53,11 +53,9 @@ Arguments, the mode flag among them (blank if none): $ARGUMENTS
 
 ## 0. Run modes
 
-Five selections + gate policies over one engine. Each mode's mechanics, and
-what every `make_plan.py` flag does:
-[references/run-modes.md](references/run-modes.md) — read the mode's section
-before running any mode but `smoke`; for a smoke run the row below is all
-there is.
+Each mode's mechanics and every `make_plan.py` flag:
+[references/run-modes.md](references/run-modes.md); read its section before
+any mode but `smoke`.
 
 | Mode | Selection | k | Gate | When |
 |---|---|---|---|---|
@@ -240,6 +238,8 @@ beside them with `evalup write-artifact` (see `--help`).
   lists rules, `evalup rule-report reports/<run-id> --profile <work-dir>/profile.json`,
   whose `summary` goes under **Business rules**. Neither report decides the
   pass rate or gate; never judge by eye.
+- **`--experimental-simulate`**, only when the user asked:
+  [references/simulate-run.md](references/simulate-run.md), after the judge pass.
 - **Before quoting any app response**, check the adapter's
   `data.may_contain_pii`. If true, redact the excerpts and say they are
   redacted: reports are written to be shared and committed. When nothing
