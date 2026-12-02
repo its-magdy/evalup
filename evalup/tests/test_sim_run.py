@@ -495,13 +495,37 @@ class TestSection(SimRunCase):
             "*/simulation/transcript.json")).read_text("utf-8"))
         return sim_run.converse.simulator_key(t["simulator"])
 
-    def test_the_shipped_file_is_empty_so_flags_are_withheld(self):
+    def test_the_shipped_file_is_well_formed_and_an_unmeasured_triple_is_withheld(self):
         doc = json.loads((ROOT / "simulations-measured.json")
                          .read_text("utf-8"))
         self.assertEqual(doc["schema"], "evalup/sim-measured/1")
-        self.assertEqual(doc["entries"], [])
+        for entry in doc["entries"]:
+            self.assertIsInstance(entry["bar_met"], bool)
+            parts = entry["simulator_key"].split("|")
+            self.assertEqual(len(parts), 4)
+            for part in parts:
+                self.assertNotIn(part, ("None", "unknown", "mixed", ""))
+            self.assertEqual(set(entry["judge"]), {
+                "judge_version", "model_id", "rubric_id", "rubric_version",
+                "rubric_sha256"})
+            self.assertEqual(entry["judge"]["rubric_id"], sim_run.RUBRIC_ID)
+            self.assertRegex(entry["judge"]["rubric_sha256"],
+                             r"^[0-9a-f]{64}$")
+            for k in ("n_fault", "n_clean", "n_faults_distinct", "apps"):
+                self.assertIsInstance(entry[k], int)
+                self.assertGreaterEqual(entry[k], 1)
+            for k in ("false_flag_rate", "recall", "recall_predicted_visible",
+                      "precision", "prevalence"):
+                self.assertTrue(0 <= entry[k] <= 1, k)
+            self.assertTrue(entry["comment"].startswith(
+                "https://github.com/its-magdy/evalup/issues/33"
+                "#issuecomment-"))
         out, _, _ = self.full()
         self.judge(out)
+        judged = json.loads((out / "simulations" / "judge" / "judged.json")
+                            .read_text("utf-8"))
+        self.assertIsNone(sim_run.matching_entry(
+            doc["entries"], self.sim_key(out), sim_run.judge_triple(judged)))
         rc, sec, proc = script("sim_run.py", "section", out)
         self.assertEqual(rc, 0, proc.stdout)
         self.assertEqual(sec["flags_shown"], [])

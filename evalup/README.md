@@ -451,7 +451,8 @@ versions. Diffs between incomparable runs are refused.
   --experimental-simulate` (#33 phase 2b, experimental) judges simulated
   transcripts after a smoke or targeted run, report-only, and withholds
   every flag until a measurement ships for its simulator and judge
-  (`docs/multi-turn-phase2b.md`); none has. Not built: simulated cases
+  (`docs/multi-turn-phase2b.md`); one has, from #33's live check (opus
+  simulator and judge, `goal-reached` v4, one app). Not built: simulated cases
   that gate (2c–2d), pre-written assistant turns, resuming
   an interrupted run, and whole-conversation end-state checks
   (`docs/multi-turn.md` §9). A suite made only of skipped cases closes the

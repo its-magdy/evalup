@@ -615,7 +615,8 @@ def section(run_dir, measured_path=None):
                 f"{entry.get('recall_predicted_visible')}); precision "
                 f"{entry.get('precision')} at the prevalence it was "
                 f"measured at, {entry.get('prevalence')}. Measured on "
-                f"{entry.get('apps')} apps, not this one "
+                f"{entry.get('apps')} app"
+                f"{'' if entry.get('apps') == 1 else 's'}, not this one "
                 f"({entry.get('comment')}).")
             lines.append("")
             lines.append(f"Flags ({len(group_fails)}), each provisional:")
