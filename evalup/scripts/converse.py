@@ -734,7 +734,8 @@ def send_turn(runner, state, case, cdir, transcript, text, source, ledger):
             turn["interrupted"] = True
             return turn, ("interrupt", f"turn {index}: {gap}")
         return turn, ("app", f"turn {index}: no answer text")
-    if interrupted_after_text(response.get("body")):
+    if (runner.sse or {}).get("protocol") == "ag-ui" \
+            and interrupted_after_text(response.get("body")):
         # #212: the same interrupt after text. The turn keeps its text and
         # is marked as the text-less one is, so the conversation ends where
         # the app is waiting and the packet gets its pending_action.
@@ -762,9 +763,10 @@ INTERRUPT_TEXT_GAP = "the run ended on an approval interrupt after its text"
 
 
 def interrupted_after_text(body):
-    """#212: a decoded ag-ui stream that finished whole, with no run
-    error, on an approval interrupt. send_turn asks only once the turn has
-    text: with none, stream_gap's #103 reason already named it."""
+    """#212: a decoded stream that finished whole, with no run error, on
+    an approval interrupt. send_turn asks only under an ag-ui adapter (a
+    JSON body with such keys is no stream) and once the turn has text: with
+    none, stream_gap's #103 reason already named it."""
     return (isinstance(body, dict) and isinstance(body.get("sse"), dict)
             and run_cases.stream_gap(body) is None
             and body.get("interrupted") is True)

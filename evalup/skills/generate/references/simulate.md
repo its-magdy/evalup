@@ -161,8 +161,9 @@ For a transcript worth keeping:
    `not_in_reply`: a checkpoint matched nothing there (the replay stops
    there). A final entry the reply misses is listed apart
    (`final_on_recorded_reply`): a failure replay misses by design.
-   `approval_interrupt`: the turn ended on one, so the replay is
-   unscored; end it before that turn with `--through`. Fix the check and
+   `approval_interrupt`: the turn ended on one with no text, so the
+   replay is unscored; past turn 1, end it before that turn with
+   `--through` (one after text is checked as any reply). Fix the check and
    plan again,
    or keep it and say why in the draft's `notes:` (outside the check's
    hash). It does not see a number written as a word, a one-word pin or

@@ -574,6 +574,7 @@ class TestApprovalInterrupt(ConverseCase):
 
     second = agent_run(tool_call("c1", "move_order", '{"order": "42"}'),
                        end=INTERRUPT)
+    first = None  # turn 1's stream, when not the default text answer
 
     def setUp(self):
         super().setUp()
@@ -592,6 +593,10 @@ class TestApprovalInterrupt(ConverseCase):
         if path == "/":
             return 200, "application/json", '{"message": "up"}'
         calls = [c for c in self.raw.server.calls if c]
+        if len(calls) <= 1 and self.first:
+            kind = "application/json" if self.first.startswith("{") \
+                else EVENT_STREAM
+            return 200, kind, self.first
         if len(calls) <= 1:
             return 200, EVENT_STREAM, agent_run(
                 text_message("m1", "APP-ONLY-TEXT noted order #42."))
@@ -675,6 +680,59 @@ class TestApprovalInterrupt(ConverseCase):
         rc, d, _ = self.converse("status", "--dir", out["dir"])
         self.assertEqual(d["status"], "approval_interrupt")
         self.assertIn("after its text", d["warning"])
+
+    def interrupt_on_turn_one(self, conversation, request_body=None):
+        """#212 on the opening turn, as seen live: the card and its text
+        come back to `start`, before any session id or history is read."""
+        self.second = agent_run(
+            text_message("m1", "I can move it to Friday."),
+            tool_call("c1", "move_order", '{"order": "42"}'), end=INTERRUPT)
+        self.first = self.second
+        adapter = json.loads((self.state / "adapter.json").read_text("utf-8"))
+        adapter["invocation"]["conversation"] = conversation
+        if request_body:
+            adapter["invocation"]["request_body"] = request_body
+        (self.state / "adapter.json").write_text(json.dumps(adapter),
+                                                 encoding="utf-8")
+        rc, out, proc = self.start()
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        self.assertEqual(out["status"], "approval_interrupt")
+        self.assertEqual(out["reason"], "turn 1: the run ended on an "
+                         "approval interrupt after its text")
+        self.assertEqual((out["turns_sent"], out["launches"]), (1, 0))
+        self.assertEqual(len([c for c in self.raw.server.calls if c]), 1)
+        t = self.transcript(out["dir"])
+        self.assertTrue(t["turns"][0]["interrupted"])
+        self.assertIsNone(t["void"])
+
+    def test_turn_one_under_server_id_needs_no_session_id(self):
+        self.interrupt_on_turn_one(
+            {"style": "server-id", "session_from": {"body": "nope"}},
+            '{"conversationId": "<session>", "message": "<user turn>"}')
+
+    def test_turn_one_under_carried_history_carries_nothing(self):
+        self.interrupt_on_turn_one(
+            {"style": "none",
+             "history": {"preset": "ag-ui", "tools": "carried"}},
+            '{"messages": "<history>"}')
+
+    def test_a_json_body_shaped_like_a_stream_is_no_interrupt(self):
+        """#212's check reads only an ag-ui stream: a JSON reply that
+        happens to hold `sse`, `finished` and `interrupted` goes on."""
+        self.first = json.dumps({"text": "Order 42 is due Monday.",
+                                 "sse": {}, "finished": True,
+                                 "interrupted": True})
+        adapter = json.loads((self.state / "adapter.json").read_text("utf-8"))
+        invocation = adapter["invocation"]
+        invocation["response_format"] = "json"
+        invocation.pop("sse")
+        (self.state / "adapter.json").write_text(json.dumps(adapter),
+                                                 encoding="utf-8")
+        rc, out, proc = self.start()
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        self.assertEqual(out["status"], "open")
+        self.assertNotIn("interrupted", self.transcript(out["dir"])
+                         ["turns"][0])
 
     def test_the_textless_warning_is_unchanged(self):
         """#186's path stays as it was: its own warning, word for word."""
