@@ -421,7 +421,8 @@ def wording_warnings(case, cdir, transcript):
         ("35" inside "...035" or "user_35"), so a name or a longer number
         satisfies it ("35kg" too: the unit may be the fact);
       - approval_interrupt: the turn ended on an approval interrupt with
-        no text (#186), so a replay through it is unscored -- for a
+        no text (#186), so a replay through it is unscored (one after text,
+        #212, is checked as any reply) -- for a
         checkpoint and for the final expect alike, never not_in_reply
         and never a final miss: the case is unscored, not failed;
       - not_in_reply: a checkpoint entry that did not match the reply at
@@ -454,9 +455,12 @@ def wording_warnings(case, cdir, transcript):
             continue
         turn = next((t for t in transcript.get("turns") or []
                      if isinstance(t, dict) and t.get("turn") == n), None)
-        if isinstance(turn, dict) and turn.get("interrupted"):
+        if isinstance(turn, dict) and turn.get("interrupted") \
+                and not turn.get("answered"):
             # #186: the replay leaves this turn's answer unscored, so the
             # case is unscored, neither the reproduced failure nor a stop.
+            # An interrupt after text (#212) is checked as any reply: the
+            # runner scores that text as the answer.
             out.append({
                 "turn": n, "check": which, "code": "approval_interrupt",
                 "message": f"turn {n} ({which}): the app ended this turn on "

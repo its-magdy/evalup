@@ -84,14 +84,14 @@ session (#37). `next` says what the skill does now:
 Statuses: open; stopped (the simulator stopped), max_turns (the cap with
 no stop, since an app that stonewalls is a likely real failure), app_error
 (a 4xx, or an answer with no text: the app's outcome, ended there) and
-approval_interrupt (#186: an ag-ui run that ended on an approval interrupt with no
-text, run_cases.stream_gap's #103 reason; the app is waiting for the user,
-nothing failed, and the simulator has no reply to read, so it ends there
-with a `warning`) -- the four that make a TRANSCRIPT; unscored, a void, with
-`void` naming
-whose: `reply` or `never_reveal` (a simulator error) or `harness` (no
-session id, a reply the history cannot carry); restart, abandoned and capped
-(attempts, never transcripts).
+approval_interrupt (#186: an ag-ui run that ended on an approval interrupt
+with no text, run_cases.stream_gap's #103 reason; #212: or after text, which
+the turn keeps; the app is waiting for the user, nothing failed, and the
+simulator has nothing it can answer, so it ends there with a `warning`) --
+the four that make a TRANSCRIPT; unscored, a void, with `void` naming whose:
+`reply` or `never_reveal` (a simulator error) or `harness` (no session id, a
+reply the history cannot carry); restart, abandoned and capped (attempts,
+never transcripts).
 
 `flags` (on a transcript only) are codes: `max_turns`, `goal_not_met` (the
 simulator's stop read the scenario's done_when as not met, #187; `unclear`
@@ -183,10 +183,11 @@ APPROVAL_INTERRUPT = "approval_interrupt"
 # The statuses that make a transcript: the yield's denominator, and the only
 # ones flagged. app_error is the app's 4xx or empty answer, ended there and
 # flagged turn_error. approval_interrupt (#186) is a run that stopped at an
-# interrupt with no text: the app's outcome, ended there, never flagged (the
-# app is waiting, nothing failed). unscored is a void: a simulator error
-# (`reply`, `never_reveal`) or the harness's (`harness`: no session id, a
-# reply the history cannot carry). The rest are attempts, never transcripts.
+# interrupt, with no text or after some (#212): the app's outcome, ended
+# there, never flagged (the app is waiting, nothing failed). unscored is a
+# void: a simulator error (`reply`, `never_reveal`) or the harness's
+# (`harness`: no session id, a reply the history cannot carry). The rest are
+# attempts, never transcripts.
 TRANSCRIPT_STATUSES = (STOPPED, MAX_TURNS, APP_ERROR, APPROVAL_INTERRUPT)
 FLAG_CODES = ("max_turns", "goal_not_met", "turn_error")
 SIMULATOR_VOIDS = ("reply", "never_reveal")
@@ -652,8 +653,9 @@ def send_turn(runner, state, case, cdir, transcript, text, source, ledger):
 
     Returns (turn entry, None) when the conversation can go on, or (entry,
     (kind, reason)) when it cannot: kind `app` (a 4xx, or no answer text:
-    the app's outcome, a flagged transcript), `interrupt` (no text, and the
-    run ended on an approval interrupt: the app's outcome, unflagged, #186)
+    the app's outcome, a flagged transcript), `interrupt` (the run ended on
+    an approval interrupt, with no text (#186) or after it (#212): the
+    app's outcome, unflagged)
     or `harness` (no session id, a
     reply the history cannot carry: a void). A retryable outcome sets
     entry["retry"] instead, and nothing is re-sent (multi-turn.md SS3)."""
@@ -732,6 +734,13 @@ def send_turn(runner, state, case, cdir, transcript, text, source, ledger):
             turn["interrupted"] = True
             return turn, ("interrupt", f"turn {index}: {gap}")
         return turn, ("app", f"turn {index}: no answer text")
+    if (runner.sse or {}).get("protocol") == "ag-ui" \
+            and interrupted_after_text(response.get("body")):
+        # #212: the same interrupt after text. The turn keeps its text and
+        # is marked as the text-less one is, so the conversation ends where
+        # the app is waiting and the packet gets its pending_action.
+        turn["interrupted"] = True
+        return turn, ("interrupt", f"turn {index}: {INTERRUPT_TEXT_GAP}")
     if conversation["style"] == "server-id" and index == 1:
         state["session"] = runner.read_session(result)
         if state["session"] is None:
@@ -745,6 +754,22 @@ def send_turn(runner, state, case, cdir, transcript, text, source, ledger):
             return turn, ("harness", runner.uncarried_reason(index, why))
         state["history"] += [entry] + entries
     return turn, None
+
+
+# #212: converse's reason for a whole run that streamed text and then
+# stopped at an approval interrupt. Not run_cases.stream_gap's: the runner
+# scores that text as the turn's answer, and that is unchanged.
+INTERRUPT_TEXT_GAP = "the run ended on an approval interrupt after its text"
+
+
+def interrupted_after_text(body):
+    """#212: a decoded stream that finished whole, with no run error, on
+    an approval interrupt. send_turn asks only under an ag-ui adapter (a
+    JSON body with such keys is no stream) and once the turn has text: with
+    none, stream_gap's #103 reason already named it."""
+    return (isinstance(body, dict) and isinstance(body.get("sse"), dict)
+            and run_cases.stream_gap(body) is None
+            and body.get("interrupted") is True)
 
 
 def finish_on(cdir, transcript, outcome):
@@ -798,8 +823,8 @@ def flags_of(transcript):
     if (transcript.get("stop") or {}).get("goal") == "not_met":
         codes.append("goal_not_met")
         details.append("the simulator read its done_when as not met")
-    # An approval interrupt with no text is no turn_error (#186): the app
-    # is waiting for the user, and nothing failed.
+    # An approval interrupt is no turn_error (#186, #212): the app is
+    # waiting for the user, and nothing failed.
     bad_turns = [t for t in transcript["turns"]
                  if t.get("status") is not None and t.get("error") is None
                  and not t.get("interrupted")
@@ -818,6 +843,11 @@ INTERRUPT_WARNING = (
     "unflagged. A replay through that turn leaves its `answer` unscored "
     "(case-format.md, Scoring semantics); past turn 1, `sim-replay write "
     "--through` ends the replay before it")
+INTERRUPT_TEXT_WARNING = (
+    "the app ended the run on an approval interrupt after its text: it is "
+    "waiting for the user to approve, so the conversation ended there "
+    "unflagged. The turn's text is recorded as its answer; a replay "
+    "through that turn scores that text, as the runner does (#212)")
 
 
 def simulated_count(transcript):
@@ -847,7 +877,8 @@ def summary(cdir, transcript, next_step, **extra):
         # Harness-written: an HTTP status, a cap, a guard's name.
         out["reason"] = transcript.get("reason")
     if transcript["status"] == APPROVAL_INTERRUPT:
-        out["warning"] = INTERRUPT_WARNING
+        out["warning"] = INTERRUPT_TEXT_WARNING if last.get("answered") \
+            else INTERRUPT_WARNING
     out.update(extra)
     return out
 
@@ -1367,7 +1398,7 @@ def cmd_status(a):
                   "SS3); `unpooled` holds unknown or mixed model ids and "
                   "counts toward no decision-5 number. transcripts = ended "
                   "stopped, max_turns, app_error or approval_interrupt (an "
-                  "approval interrupt with no text, never flagged): the "
+                  "approval interrupt, never flagged): the "
                   "yield's denominator. simulator_voids are simulator "
                   "errors; harness_voids are not. labels count only those "
                   "still "
