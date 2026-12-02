@@ -161,8 +161,10 @@ uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests 
   app): precision 20/20, recall 20/28, 0 flags on 16 clean approval cards;
   v4 passed one "different place" fault as a label, and 58 of 62
   conversations were one turn. Attempts 1–3 failed (gate twice, then
-  item 3). The entry in `simulations-measured.json` covers keyed
-  transcripts only (#215).
+  item 3). The entry in `simulations-measured.json` covers both groups,
+  each with its own numbers: keyed transcripts, and the 23 that ended on
+  an approval interrupt before any simulator reply, matched on the judge
+  key alone (#215).
 - **`claude plugin eval`:** five cases in `evalup/evals/`. The three app-bound
   ones need a Bash-granting sandbox, which this machine refuses (symlinks
   inside `~/.docker`; `DOCKER_CONFIG` does not bypass it); they were proven by

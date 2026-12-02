@@ -58,8 +58,9 @@ only as an accepted replay. Never compare two runs' simulated sections.
   plainly. Never list, describe or hint at the withheld flags, and never
   read them out of `judged.json` yourself: a withheld flag is not a
   finding. The transcripts are still there to read as 2a's.
-- A transcript whose simulator never replied (it ended on the scripted
-  opening) has no simulator key, and its flags are always withheld.
+- A conversation that ended on an approval interrupt before any
+  simulator reply is matched on the judge key alone and prints its own
+  numbers. Any other transcript with no simulator key is always withheld.
 - When flags are shown, the section leads with the false-flag rate, then
   recall, and gives precision only with the prevalence it was measured at,
   "measured on N apps, not this one". Each flag is `provisional`. Quote
