@@ -27,7 +27,8 @@ says when a release bumps it.
   conversations, builds one judge packet per transcript (an approval
   interrupt's pending action included), and prints the report's
   **Simulated (provisional)** section. `judge-run --packets` judges them
-  with `goal-reached` v3. The section withholds every flag unless
+  with `goal-reached` v4 (v3 until 2026-12-02; v4 compares a card's
+  title or label by what it refers to, not word for word). The section withholds every flag unless
   `simulations-measured.json` holds a measurement for the run's simulator
   and judge key, and it ships empty. Nothing simulated reaches a pass rate,
   the gate, stats, the seal, optimize or the exit code. `sim-run rule`

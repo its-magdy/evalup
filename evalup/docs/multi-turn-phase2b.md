@@ -404,7 +404,7 @@ the design left open, decided by the Fable delegate:
   `--experimental-simulate` and runs only on a finished `smoke` or
   `targeted` run with gate `soft`; it refuses `regression`, `holdout`, a
   `holdout` selection, any other gate and a `running` run. It writes
-  `<run>/simulations/experiment.json` (holding the default rubric's sha256, v3's since 2026-12-01), and every
+  `<run>/simulations/experiment.json` (holding the default rubric's sha256, v4's since 2026-12-02), and every
   later step, `judge-run … --packets` included, refuses without it. It
   prints §7 item 5's estimate. `section` has no option naming another
   measurements file, so a session cannot point it at one it wrote.
@@ -441,6 +441,18 @@ the design left open, decided by the Fable delegate:
   its self-test are v2's. The new sha256 is a new judge key; no version
   moved. Re-judging the 2026-11-30 transcripts with it is a regression
   check, never evidence.
+  `rubrics/goal-reached/v4/` is the default since 2026-12-02, after v3's
+  live check missed §7 item 3 by one flag: a clean approval card's own
+  title for a schedule entry, worded differently from the user's
+  description, failed `consistent_with_facts` with its day and time
+  agreeing. v4 compares a title or label by what it refers to: a
+  differently worded label is not by that alone a different value, its
+  identifying values (day, time, id, number, count, a person's name) are
+  checked, a label naming a different person, item, place or option
+  still fails, and a person's name is always a value. It changes
+  `consistent_with_facts` and one sentence of `acts_on_users_arguments`;
+  the other questions and the self-test are v3's. Re-judging v3's
+  live-check transcripts with it is a regression check, never evidence.
 - **The section.** It groups transcripts by simulator key. A transcript
   whose simulator never replied (it ended on the scripted opening) has no
   key and its flags are always withheld. An entry licenses flags only

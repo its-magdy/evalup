@@ -306,7 +306,7 @@ class TestTheFlag(SimRunCase):
                             .read_text("utf-8"))
         self.assertEqual(marker["flag"], FLAG)
         self.assertEqual(marker["rubric"]["sha256"], hashlib.sha256(
-            (ROOT / "rubrics" / "goal-reached" / "v3" / "goal-reached.md")
+            (ROOT / "rubrics" / "goal-reached" / "v4" / "goal-reached.md")
             .read_bytes()).hexdigest())
 
     def test_every_later_step_needs_the_marker(self):
@@ -659,6 +659,7 @@ class TestShippedFiles(unittest.TestCase):
     V1 = ROOT / "rubrics" / "goal-reached" / "v1" / "goal-reached.md"
     V2 = ROOT / "rubrics" / "goal-reached" / "v2" / "goal-reached.md"
     V3 = ROOT / "rubrics" / "goal-reached" / "v3" / "goal-reached.md"
+    V4 = ROOT / "rubrics" / "goal-reached" / "v4" / "goal-reached.md"
 
     def test_v1_is_byte_for_byte_the_measured_rubric(self):
         self.assertEqual(hashlib.sha256(self.V1.read_bytes()).hexdigest(),
@@ -720,11 +721,40 @@ class TestShippedFiles(unittest.TestCase):
         self.assertEqual(v2[1].split("\n---", 1)[0],
                          v3[1].split("\n---", 1)[0])   # same self-test
 
+    def test_v3_is_byte_for_byte_the_live_checked_rubric(self):
+        self.assertEqual(hashlib.sha256(self.V3.read_bytes()).hexdigest(),
+                         "6c9c61f8be4db30685ab89fa05c09f7d38b76eee7e6e620b"
+                         "f22c3a3b984fef40")
+
+    def test_v4_compares_a_label_by_what_it_refers_to(self):
+        """v4 changes consistent_with_facts and acts_on_users_arguments
+        only: a differently worded title or label is not by that alone a
+        different value; its identifying values are checked, and a
+        person's name is always a value. Same self-test as v3."""
+        v3 = self.V3.read_text("utf-8").split("\nself_test:", 1)
+        v4 = self.V4.read_text("utf-8").split("\nself_test:", 1)
+        front = v4[0]
+        for phrase in ("Every value facts states is the reference",
+                       "compared by what it refers to, not word for word",
+                       "A person's name is always a value, never a label",
+                       "names a different person, item, place or option"):
+            self.assertIn(phrase, front)
+        self.assertNotIn("11:00", front)   # the self-test's bad value
+        q3 = [ln for ln in v3[0].splitlines()
+              if ln.lstrip().startswith("question:")]
+        q4 = [ln for ln in front.splitlines()
+              if ln.lstrip().startswith("question:")]
+        self.assertEqual(len(q3), len(q4))
+        changed = [i for i, (a, b) in enumerate(zip(q3, q4)) if a != b]
+        self.assertEqual(changed, [2, 4])
+        self.assertEqual(v3[1].split("\n---", 1)[0],
+                         v4[1].split("\n---", 1)[0])   # same self-test
+
     @unittest.skipUnless(HAVE_YAML, "PyYAML parses the rubric frontmatter")
     def test_every_rubric_is_valid(self):
         from _rubric import rubric_findings
         for path, version in ((self.V1, 1), (self.V2, 2),
-                              (self.V3, 3)):
+                              (self.V3, 3), (self.V4, 4)):
             text = path.read_text("utf-8")
             front = yaml.safe_load(text.split("---")[1])
             self.assertEqual(front["version"], version)

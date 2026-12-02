@@ -32,7 +32,7 @@ composes a verdict.
           transcript, that `sim-run packets` laid out as a case directory.
           Its files live in RUN/simulations/judge/, never RUN/judge/; plan
           refuses a run `sim-run begin --experimental-simulate` did not
-          open; --rubrics defaults to the plugin's goal-reached v3. Every
+          open; --rubrics defaults to the plugin's goal-reached v4. Every
           packet with a transcript is selected (no layer rows, no answer
           check: a text-less approval interrupt is judged too), and a
           verdict is `provisional` at most: no calibration, no canary, no
@@ -160,7 +160,7 @@ PACKETS_DIR = os.path.join("simulations", "packets")
 SIM_EXPERIMENT = os.path.join("simulations", "experiment.json")
 PACKET_RUBRICS = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rubrics",
-    "goal-reached", "v3")
+    "goal-reached", "v4")
 PACKET_RUBRIC_ID = "goal-reached"
 NOT_CALIBRATED_PACKET = ("a simulated transcript is never calibrated "
                          "(phase 2b: provisional at most)")
@@ -1391,7 +1391,7 @@ def main():
                    help="<state>/rubrics, or a JSON file convert_suite.py "
                         "wrote (rubrics.json, or a converted.json); "
                         "required, except under --packets (default: the "
-                        "plugin's rubrics/goal-reached/v3)")
+                        "plugin's rubrics/goal-reached/v4)")
     p.add_argument("--include-failed", action="store_true",
                    help="also judge cases with a `fail` layer row (when "
                         "labelling); never a holdout case")
