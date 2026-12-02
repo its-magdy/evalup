@@ -30,7 +30,9 @@ says when a release bumps it.
   with `goal-reached` v4 (v3 until 2026-12-02; v4 compares a card's
   title or label by what it refers to, not word for word). The section withholds every flag unless
   `simulations-measured.json` holds a measurement for the run's simulator
-  and judge key, and it ships empty. Nothing simulated reaches a pass rate,
+  and judge key; it ships one entry, from #33's live check of v4 (opus
+  simulator and judge, one app, keyed transcripts only; #215 for the
+  rest). Nothing simulated reaches a pass rate,
   the gate, stats, the seal, optimize or the exit code. `sim-run rule`
   records the owner's ruling on a judge flag, and `sim-run check` prints
   the scenario hints. The plugin ships `rubrics/goal-reached/` v1 (the

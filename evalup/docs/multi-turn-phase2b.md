@@ -1,9 +1,10 @@
 # Multi-turn phase 2b: judged simulated transcripts, report-only — design
 
 **Status:** written 2026-12-01 for issue #33; **built the same day behind
-`--experimental-simulate`** (§10). No triple is measured, so the shipped
-measurements file is empty and every flag is withheld until §7's live
-check. Decision 5's bar (ii) was met on 2026-11-30 (§1). The owner decided
+`--experimental-simulate`** (§10). §7's live check passed on 2026-12-02
+(attempt 4, `goal-reached` v4; #33's comment): the shipped measurements
+file holds that one triple, for transcripts a simulator replied in
+(#215); every other triple's flags are withheld. Decision 5's bar (ii) was met on 2026-11-30 (§1). The owner decided
 that a pass reopens 2b **for design only**: a build sits behind a flag, and
 showing a judged verdict on a simulated transcript needs its own live
 check (§7). This note changes no scoring semantics. `SCORING_VERSION`,

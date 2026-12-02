@@ -156,7 +156,13 @@ uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests 
   byte 21/21, a text-only control re-called the tool 5/5, $0.88). The
   `openai` preset is proven by stubs only. **#27 closed 2026-11-27**; a keep with a positive training run was
   not reached (the seal would need 69 cases; the owner declined). Friction
-  from the run: #167, #168.
+  from the run: #167, #168. **2026-12-02, #33 2b's live check PASSED** on
+  attempt 4 (`goal-reached` v4, opus stand-ins, an older copy of #27's
+  app): precision 20/20, recall 20/28, 0 flags on 16 clean approval cards;
+  v4 passed one "different place" fault as a label, and 58 of 62
+  conversations were one turn. Attempts 1–3 failed (gate twice, then
+  item 3). The entry in `simulations-measured.json` covers keyed
+  transcripts only (#215).
 - **`claude plugin eval`:** five cases in `evalup/evals/`. The three app-bound
   ones need a Bash-granting sandbox, which this machine refuses (symlinks
   inside `~/.docker`; `DOCKER_CONFIG` does not bypass it); they were proven by
@@ -204,7 +210,7 @@ uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests 
     (nits). Deferred: the validator's profile-name check (F-155).
 - **Known gaps, stated in the README, not bugs:** conversations are scripted;
   a simulated user only writes them (#33 phase 2a: a replay gates, nothing
-  simulated is scored; 2b–2d not built); judged verdicts (and
+  simulated is scored; 2b is report-only behind `--experimental-simulate`, 2c–2d not built); judged verdicts (and
   judged business rules) are provisional and never gate until a live
   calibration (#27); a release check is two runs, regression then holdout.
 - **Renamed `agent-eval` → `evalup` on 2026-09-14** (committed 2026-09-20).

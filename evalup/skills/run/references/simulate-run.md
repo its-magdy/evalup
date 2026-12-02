@@ -50,8 +50,10 @@ only as an accepted replay. Never compare two runs' simulated sections.
 
 - **Flags are withheld** unless the plugin's measurements file
   (`simulations-measured.json`, shipped, read only) holds an entry that
-  met the bar for this run's simulator key and judge key. It ships empty,
-  so today every flag is withheld: the section says
+  met the bar for this run's simulator key and judge key. It ships one
+  entry (#33's live check: the opus simulator and judge with
+  `goal-reached` v4, one app); any other triple is withheld, and the
+  section says
   `flags withheld: <key> / rubric sha256 <sha> is unmeasured`. Say that
   plainly. Never list, describe or hint at the withheld flags, and never
   read them out of `judged.json` yourself: a withheld flag is not a
