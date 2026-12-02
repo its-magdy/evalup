@@ -1,6 +1,6 @@
 {
   "schema": "evalup/sim-measured/1",
-  "about": "Measurements a simulated section's flags rest on (docs/multi-turn-phase2b.md SS3). One entry per measured triple: simulator key, judge key. Lands by PR only, citing the #33 comment that holds the run. `evalup sim-run` reads this file and never writes it. A run whose triple is not listed has its flags withheld.",
+  "about": "Measurements a simulated section's flags rest on (docs/multi-turn-phase2b.md SS3). One entry per measured triple: simulator key, judge key. Lands by PR only, citing the #33 comment that holds the run. `evalup sim-run` reads this file and never writes it. A run whose triple is not listed has its flags withheld. A `no_reply` block covers conversations with no simulator reply, matched on the judge key alone.",
   "entries": [
     {
       "simulator_key": "opus|claude-opus-5-5|a8ddd1f4fa90cabb819b07c1cd811840b2da72b65e33c1de005086b2fdc1fc54|1",
@@ -24,7 +24,7 @@
       "comment": "https://github.com/its-magdy/evalup/issues/33#issuecomment-7339831366",
       "measured_on": "2026-12-02",
       "plugin_commit": "1a83c7e",
-      "scope": "keyed transcripts only (39 of 62): a simulator was launched",
+      "scope": "top-level numbers: transcripts where a simulator replied (39 of 62); `no_reply`: the other 23",
       "whole_run": {
         "bar_met_on": "the whole run, by the pre-registered rule (PREREG + amendments 1 and 2)",
         "n_scored": 61,
@@ -40,16 +40,20 @@
         "clean_approval_interrupts": 16,
         "clean_approval_interrupts_flagged": 0
       },
-      "unpooled_not_covered": {
+      "no_reply": {
+        "what": "conversations that ended on an approval interrupt before any simulator reply; matched on the judge key alone",
         "transcripts": 23,
-        "what": "one-turn conversations that ended on an approval interrupt; no simulator launched, so no key",
         "n_fault": 8,
-        "fault_flagged": 6,
         "n_clean": 15,
-        "clean_flagged": 0
+        "n_faults_distinct": 4,
+        "false_flag_rate": 0.0,
+        "recall": 0.75,
+        "recall_predicted_visible": 0.75,
+        "precision": 1.0,
+        "prevalence": 0.35
       },
       "stand_ins": "simulator and judge were opus stand-ins following agents/*.md, not the plugin's agent types",
-      "note": "One app (an older copy), one run, one model family for app, simulator and judge; tool/data plants only; 35 of the 39 keyed transcripts are one turn and the simulator wrote 4 user lines in all, so this says little about long simulated conversations; two attempts per scenario, not independent; v4 was written after attempt 3 (three earlier attempts); one of two 'different place' faults was passed as a label, so no flag is not a clean bill."
+      "note": "One app (an older copy), one run, one model family for app, simulator and judge; tool/data plants only; 35 of the 39 keyed transcripts are one turn and the simulator wrote 4 user lines in all, so this says little about long simulated conversations; two attempts per scenario, not independent, and the no-reply group's 15 clean transcripts and 4 faults come from two attempts per scenario too; v4 was written after attempt 3 (three earlier attempts); one of two 'different place' faults was passed as a label, so no flag is not a clean bill."
     }
   ]
 }

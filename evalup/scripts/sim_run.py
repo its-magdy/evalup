@@ -47,9 +47,13 @@ it. The conversations are 2a's: `evalup converse` with the read-only
       (simulations-measured.json, read only). A flag is shown only when an
       entry there met the bar for this run's triple (simulator key, judge
       key); otherwise the flags are WITHHELD and the section says which
-      triple is unmeasured. It leads with the false-flag rate, prints
-      "measured on N apps, not this one", and gives precision only with the
-      prevalence it was measured at.
+      triple is unmeasured. A conversation that ended on an approval
+      interrupt before any simulator reply holds no simulator output, so it
+      is matched on the judge key alone, against an entry's `no_reply`
+      block, and prints that block's numbers (#215); any other transcript
+      with no simulator key is always withheld. It leads with the
+      false-flag rate, prints "measured on N apps, not this one", and gives
+      precision only with the prevalence it was measured at.
 
   rule    RUN --conversation C --by NAME --role owner --ruling R
       The OWNER's own ruling (real | not_real | unclear) on a judge flag,
@@ -493,6 +497,53 @@ def matching_entry(entries, sim_key, judge):
     return None
 
 
+def section_group(transcript):
+    """#215: ("no_reply", None) for a conversation that ended on an
+    approval interrupt before any simulator reply (no simulator output is
+    in it, so it is matched on the judge key alone); ("simulator", key)
+    for a keyed one; ("unkeyed", None) for the rest (an unknown or mixed
+    model id, or no reply and another ending), which nothing covers."""
+    if not transcript.get("replies") \
+            and transcript.get("status") == converse.APPROVAL_INTERRUPT:
+        return ("no_reply", None)
+    key = converse.simulator_key(transcript["simulator"])
+    return ("unkeyed", None) if key is None else ("simulator", key)
+
+
+def matching_no_reply(entries, judge):
+    """#215: the first entry that met the bar for this judge triple and
+    carries a `no_reply` block; its `simulator_key` is not compared."""
+    if judge is None:
+        return None
+    for entry in entries:
+        if isinstance(entry, dict) and entry.get("bar_met") is True \
+                and entry.get("judge") == judge \
+                and isinstance(entry.get("no_reply"), dict):
+            return entry
+    return None
+
+
+def measurement_line(numbers, entry):
+    """The measurement as printed: `numbers` is the entry (a simulator
+    group) or its `no_reply` block; `apps` and `comment` are the entry's."""
+    line = (
+        "Measurement: false-flag rate "
+        f"{numbers.get('false_flag_rate')} (n clean {numbers.get('n_clean')}"
+        f"); recall {numbers.get('recall')} (n fault "
+        f"{numbers.get('n_fault')}, {numbers.get('n_faults_distinct')} "
+        "distinct faults; on faults predicted visible "
+        f"{numbers.get('recall_predicted_visible')}); precision "
+        f"{numbers.get('precision')} at the prevalence it was measured at, "
+        f"{numbers.get('prevalence')}. Measured on {entry.get('apps')} app"
+        f"{'' if entry.get('apps') == 1 else 's'}, not this one "
+        f"({entry.get('comment')}).")
+    whole = entry.get("whole_run")
+    if isinstance(whole, dict) and whole.get("n_scored") is not None:
+        line += (" The bar was met on that run as a whole (n scored "
+                 f"{whole['n_scored']}), not on this group alone.")
+    return line
+
+
 def fmt_rate(k, n):
     return f"{k}/{n} = {k / n:.2f}" if n else "n/a"
 
@@ -559,8 +610,8 @@ def section(run_dir, measured_path=None):
              if isinstance(c, dict)}
     keys = {}
     for cdir, t in pairs:
-        keys.setdefault(converse.simulator_key(t["simulator"]), []).append(
-            (cdir, t))
+        keys.setdefault(section_group(t), []).append((cdir, t))
+    order = {"simulator": 0, "no_reply": 1, "unkeyed": 2}
     statuses = {}
     for _, t in pairs:
         statuses[t["status"]] = statuses.get(t["status"], 0) + 1
@@ -584,18 +635,38 @@ def section(run_dir, measured_path=None):
                      f"{summ.get('provisional', 0)} provisional, "
                      f"{summ.get('unjudged', 0)} unjudged (not a flag).")
         rulings = owner_rulings(run_dir)
-        for sim_key, group in sorted(keys.items(), key=lambda kv: str(kv[0])):
+        sha = f"{str((judge or {}).get('rubric_sha256'))[:12]}…"
+        for (kind, sim_key), group in sorted(
+                keys.items(), key=lambda kv: (order[kv[0][0]],
+                                              str(kv[0][1]))):
             names = {t["dir_name"] for _, t in group}
             group_fails = [c for c in fails if c["case_id"] in names]
-            entry = matching_entry(entries, sim_key, judge)
             lines.append("")
-            lines.append(f"### Simulator key `{sim_key or 'unpooled'}`")
+            if kind == "simulator":
+                entry = matching_entry(entries, sim_key, judge)
+                numbers = entry
+                lines.append(f"### Simulator key `{sim_key}`")
+                why = f"flags withheld: {sim_key} / rubric sha256 {sha} " \
+                      "is unmeasured"
+            elif kind == "no_reply":
+                entry = matching_no_reply(entries, judge)
+                numbers = (entry or {}).get("no_reply")
+                lines.append("### No simulator reply (ended on the "
+                             "opening's approval interrupt)")
+                why = ("flags withheld: no measurement covers a "
+                       "conversation with no simulator reply / rubric "
+                       f"sha256 {sha} is unmeasured")
+            else:
+                entry = numbers = None
+                lines.append("### No simulator key")
+                odd = sum(1 for _, t in group if t.get("replies"))
+                why = (f"flags withheld: no simulator key ({odd} with an "
+                       "unknown or mixed simulator model id, "
+                       f"{len(group) - odd} that ended before any "
+                       "simulator reply on something other than an "
+                       "approval interrupt); no measurement can cover these")
             lines.append("")
             if entry is None:
-                why = (f"flags withheld: {sim_key or 'an unknown simulator'}"
-                       f" / rubric sha256 "
-                       f"{str((judge or {}).get('rubric_sha256'))[:12]}… "
-                       "is unmeasured")
                 if judge is None:
                     why = ("flags withheld: the judge model is unresolved, "
                            "so the triple is unknown")
@@ -605,19 +676,12 @@ def section(run_dir, measured_path=None):
                              "be flags. Withheld flags are not findings: "
                              "read the transcripts as 2a's, unflagged.")
                 continue
-            fault, clean = entry.get("n_fault"), entry.get("n_clean")
-            lines.append(
-                "Measurement: false-flag rate "
-                f"{entry.get('false_flag_rate')} (n clean {clean}); "
-                f"recall {entry.get('recall')} (n fault {fault}, "
-                f"{entry.get('n_faults_distinct')} distinct faults; on "
-                "faults predicted visible "
-                f"{entry.get('recall_predicted_visible')}); precision "
-                f"{entry.get('precision')} at the prevalence it was "
-                f"measured at, {entry.get('prevalence')}. Measured on "
-                f"{entry.get('apps')} app"
-                f"{'' if entry.get('apps') == 1 else 's'}, not this one "
-                f"({entry.get('comment')}).")
+            if kind == "no_reply":
+                lines.append("No simulator output is in these transcripts, "
+                             "so the measurement is matched on the judge "
+                             "key alone.")
+                lines.append("")
+            lines.append(measurement_line(numbers, entry))
             lines.append("")
             lines.append(f"Flags ({len(group_fails)}), each provisional:")
             for case in sorted(group_fails, key=lambda c: c["case_id"]):

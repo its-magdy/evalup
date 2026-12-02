@@ -111,6 +111,17 @@ pass's walls (`judge-run.md` §8) hold as built, and these are added:
   the transcripts. Editing the rubric, changing the simulator's agent file
   or changing the model behind either alias therefore hides the flags
   until the new triple has its own measurement.
+  A transcript is in the **no-reply group** when its `replies` list is
+  empty and its status is `approval_interrupt` (#215). No simulator output
+  is in it, so its measurement is matched on the judge key alone: the
+  first entry with `bar_met: true`, a `judge` equal to the run's judge
+  triple, and a `no_reply` block. The entry's `simulator_key` is not
+  compared. The block's numbers are that group's in the measured run, and
+  they are what the section prints. Every other transcript is matched as
+  above, on simulator key and judge triple, and prints the entry's
+  top-level numbers. A transcript with no key that is not in the no-reply
+  group (an unknown or mixed model id, or no reply and another ending)
+  matches nothing.
 - **The 2026-11-30 runs license no built triple.** Their judges and
   simulators were general-purpose agents following the agent files, not
   `agents/judge.md` launched through `judge_run`, so no judge key exists
@@ -454,14 +465,21 @@ the design left open, decided by the Fable delegate:
   `consistent_with_facts` and one sentence of `acts_on_users_arguments`;
   the other questions and the self-test are v3's. Re-judging v3's
   live-check transcripts with it is a regression check, never evidence.
-- **The section.** It groups transcripts by simulator key. A transcript
-  whose simulator never replied (it ended on the scripted opening) has no
-  key and its flags are always withheld. An entry licenses flags only
-  with `bar_met: true` and an exact match on the simulator key and the
-  judge triple (judge version, resolved model id, rubric id, version and
-  sha256). Entries also carry `n_fault`, `n_clean`,
+- **The section.** It prints three kinds of group (#215, §3). `Simulator
+  key <key>`: an entry licenses its flags only with `bar_met: true` and an
+  exact match on the simulator key and the judge triple (judge version,
+  resolved model id, rubric id, version and sha256), and prints the
+  entry's top-level numbers. `No simulator reply (ended on the opening's
+  approval interrupt)`: matched on the judge triple alone against an
+  entry's `no_reply` block, whose numbers it prints. `No simulator key`
+  (an unknown or mixed model id, or no reply and another ending): always
+  withheld. When the entry holds `whole_run.n_scored`, a measured group
+  also says the bar was met on that run as a whole, not on the group
+  alone. Entries also carry `n_fault`, `n_clean`,
   `n_faults_distinct`, `precision`, `prevalence`, `recall`,
-  `recall_predicted_visible`, `false_flag_rate`, `apps` and `comment`.
+  `recall_predicted_visible`, `false_flag_rate`, `apps` and `comment`,
+  and may carry `no_reply` with the same numbers for that group plus
+  `transcripts`.
 - **The owner's ruling.** `sim-run rule --role owner` (the only role) on a
   judged `fail`, read from `judged.json` so a withheld flag can be ruled,
   appended to `simulations/judge/rulings.jsonl` and bound to the packet's
