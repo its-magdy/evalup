@@ -60,6 +60,19 @@ says when a release bumps it.
   `facts` must hold for a fault to be visible, and the live check required
   before any simulated transcript is scored.
 
+### Fixed
+
+- **`converse` reads an approval interrupt after text as an interrupt
+  (#212).** An `ag-ui` turn that streamed text and then stopped on an
+  approval interrupt was recorded as a plain reply, so the conversation
+  went on, never ended `approval_interrupt`, and its `sim-run packets`
+  turn had no `interrupted` or `pending_action`. The turn now keeps its
+  text, is marked `interrupted`, and ends the conversation
+  `approval_interrupt`, unflagged, with its own `warning`; the packet
+  carries the pending action. `sim-replay`'s wording check reads that
+  turn as any reply, since the runner scores the text (unchanged). The
+  text-less path (#186) is unchanged. No version moved.
+
 ## [0.3.0] — 2026-11-30
 
 Pin it in CI with `EVALUP_REF: v0.3.0`. `SCORING_VERSION`, `JUDGE_VERSION`

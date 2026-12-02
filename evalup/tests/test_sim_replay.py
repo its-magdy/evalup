@@ -526,7 +526,8 @@ class TestWordingWarnings(ReplayCase):
         tpath = cdir / "simulation" / "transcript.json"
         before = hashlib.sha256(tpath.read_bytes()).hexdigest()
         doc = json.loads(tpath.read_text("utf-8"))
-        doc["turns"][1]["interrupted"] = True
+        # #186's text-less interrupt (#212: one after text is a reply).
+        doc["turns"][1].update(interrupted=True, answered=False)
         tpath.write_text(json.dumps(doc), encoding="utf-8")
         after = hashlib.sha256(tpath.read_bytes()).hexdigest()
         draft.write_text(draft.read_text("utf-8").replace(before, after),
@@ -665,6 +666,20 @@ class TestWordingHeuristic(unittest.TestCase):
         self.assertEqual((unread, missed), ([], []))
         self.assertIn("--through 1", out[0]["message"])
         self.assertNotIn("as a failure", out[0]["message"])
+
+    def test_an_interrupt_after_text_is_checked_as_any_reply(self):
+        """#212: the runner scores the text before an interrupt as the
+        answer, so the wording check reads that turn as any reply."""
+        self.reply(1, "Which one do you mean?")
+        self.reply(2, "Moved to Friday? Approve the card.")
+        case = self.final("approved", turns=[{"user": "a"}, {"user": "b"}])
+        transcript = self.transcript(case)
+        transcript["turns"][1].update(interrupted=True, answered=True)
+        out, unread, missed = sim_replay.wording_warnings(
+            case, str(self.cdir), transcript)
+        self.assertEqual(out, [])
+        self.assertEqual([(m["turn"], m["entry"]) for m in missed],
+                         [(2, "approved")])
 
     def test_an_interrupted_checkpoint_is_said_unscored_not_a_miss(self):
         self.reply(1, "")

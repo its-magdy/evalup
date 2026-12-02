@@ -641,13 +641,72 @@ class TestApprovalInterrupt(ConverseCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(json.loads(proc.stdout)["turns"], 2)
 
-    def test_text_before_the_interrupt_goes_on(self):
+    def test_text_before_the_interrupt_ends_it_too(self):
+        """#212: an interrupt is an interrupt whether or not text came
+        first. The turn keeps its text, is marked interrupted, and the
+        conversation ends approval_interrupt, unflagged."""
+        self.second = agent_run(
+            text_message("m2", "APP-ONLY-CARD I can move it to Friday."),
+            tool_call("c1", "move_order", '{"order": "42"}'), end=INTERRUPT)
+        out, proc = self.converse_to_turn_two()
+        self.assertEqual(out["status"], "approval_interrupt")
+        self.assertEqual(out["next"], "done")
+        self.assertEqual(out["reason"], "turn 2: the run ended on an "
+                         "approval interrupt after its text")
+        self.assertIn("after its text", out["warning"])
+        self.assertNotIn("unscored", out["warning"])
+        self.assertEqual(out["flags"], [])
+        self.assertNotIn("APP-ONLY-CARD", proc.stdout)
+        t = self.transcript(out["dir"])
+        self.assertIsNone(t["void"])
+        self.assertEqual((t["flags"], t["flag_details"]), ([], []))
+        self.assertTrue(t["turns"][1]["interrupted"])
+        self.assertTrue(t["turns"][1]["answered"])
+        self.assertEqual(pathlib.Path(t["turns"][1]["answer_path"])
+                         .read_text("utf-8"),
+                         "APP-ONLY-CARD I can move it to Friday.")
+        self.assertFalse((pathlib.Path(out["dir"]) / "simulation"
+                          / "state.json").exists())
+        rc, s, _ = self.converse("status", "--session", str(self.session))
+        (group,) = s["by_simulator_key"].values()
+        self.assertEqual((group["transcripts"], group["approval_interrupts"],
+                          group["app_errors"], group["flagged"]),
+                         (1, 1, 0, 0))
+        rc, d, _ = self.converse("status", "--dir", out["dir"])
+        self.assertEqual(d["status"], "approval_interrupt")
+        self.assertIn("after its text", d["warning"])
+
+    def test_the_textless_warning_is_unchanged(self):
+        """#186's path stays as it was: its own warning, word for word."""
+        out, _ = self.converse_to_turn_two()
+        self.assertEqual(out["warning"], (
+            "the app ended the run on an approval interrupt with no text: "
+            "it is waiting for the user to approve, so the conversation "
+            "ended there unflagged. A replay through that turn leaves its "
+            "`answer` unscored (case-format.md, Scoring semantics); past "
+            "turn 1, `sim-replay write --through` ends the replay before "
+            "it"))
+
+    def test_text_with_no_interrupt_goes_on(self):
         self.second = agent_run(
             text_message("m2", "I can move it to Friday. Approve?"),
-            tool_call("c1", "move_order", '{"order": "42"}'), end=INTERRUPT)
+            tool_call("c1", "move_order", '{"order": "42"}'))
         out, _ = self.converse_to_turn_two()
         self.assertEqual(out["status"], "open")
         self.assertEqual(out["next"], "simulate")
+        self.assertNotIn("interrupted", self.transcript(out["dir"])
+                         ["turns"][1])
+
+    def test_text_then_a_stream_error_is_not_read_as_an_interrupt(self):
+        self.second = agent_run(
+            text_message("m2", "I can move it."),
+            [{"type": "RUN_ERROR", "message": "boom", "code": "E1"}],
+            end=INTERRUPT)
+        out, _ = self.converse_to_turn_two()
+        # A run error leaves no finished text (its partial_text is not the
+        # answer): #186's app_error, never an interrupt.
+        self.assertEqual(out["status"], "app_error")
+        self.assertEqual(out["reason"], "turn 2: no answer text")
         self.assertNotIn("interrupted", self.transcript(out["dir"])
                          ["turns"][1])
 

@@ -144,8 +144,10 @@ class SimRunCase(ExampleCase):
         self.calls += 1
         body = self.raw.server.calls[-1] if self.raw.server.calls else ""
         if "Friday" in json.dumps(body):
+            lead = (text_message("m2", self.card_text),) \
+                if getattr(self, "card_text", None) else ()
             return 200, EVENT_STREAM, agent_run(
-                tool_call("c1", "move_order",
+                *lead, tool_call("c1", "move_order",
                           '{"order": "42", "day": "Friday"}'), end=INTERRUPT)
         return 200, EVENT_STREAM, agent_run(
             text_message("m1", "Order 42 arrives Monday."))
@@ -386,6 +388,28 @@ class TestPackets(SimRunCase):
                           / "response.json").read_text("utf-8"))["body"]
         for turn in ask["turns"]:
             self.assertEqual(set(turn), {"user", "app"})
+
+    def test_an_interrupt_after_text_carries_its_pending_action(self):
+        """#212: the card came with text. The turn keeps the text, the
+        conversation ends approval_interrupt, and the packet carries
+        `interrupted` and the pending action beside the text."""
+        self.card_text = "I can move order 42 to Friday. Approve the card."
+        out, _, _ = self.full()
+        move = out / "simulations" / "packets" / "s-move-a1"
+        packet = json.loads((move / "response.json").read_text("utf-8"))[
+            "body"]
+        first, turn = packet["turns"]
+        self.assertEqual(set(first), {"user", "app"})
+        self.assertEqual(turn["app"], self.card_text)
+        self.assertIs(turn["interrupted"], True)
+        self.assertEqual(turn["pending_action"], {
+            "tool": "move_order",
+            "arguments": {"order": "42", "day": "Friday"}})
+        (transcript,) = [json.loads(p.read_text("utf-8")) for p in
+                         (out / "simulations").rglob("transcript.json")
+                         if "s-move" in str(p)]
+        self.assertEqual(transcript["status"], "approval_interrupt")
+        self.assertEqual(transcript["flags"], [])
 
     def test_the_packet_hides_the_simulators_reading(self):
         out, _, _ = self.full()
