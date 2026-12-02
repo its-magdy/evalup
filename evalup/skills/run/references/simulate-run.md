@@ -35,7 +35,7 @@ only as an accepted replay. Never compare two runs' simulated sections.
    approval interrupt carries the action the app was waiting on.
 4. **Judge.** The judge pass of [judge-pass.md](judge-pass.md), with
    `--packets` on every `judge-run` call and no `--rubrics` (the plugin's
-   `goal-reached` v3 is the default): `evalup judge-run plan
+   `goal-reached` v4 is the default): `evalup judge-run plan
    reports/<run-id> --packets`, then its self-tests and launches exactly as
    judge-pass.md steps 2–3 say (each `record_args` already carries
    `--packets`), then `evalup judge-run merge reports/<run-id> --packets`.

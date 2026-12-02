@@ -740,9 +740,9 @@ packets `sim-run packets` built from a run's simulated transcripts
   against a file where it is not JSON-escaped.
 - **Where.** `<run>/simulations/judge/`, never `<run>/judge/`. `plan`
   refuses a run `sim-run begin --experimental-simulate` did not open.
-  `--rubrics` defaults to the plugin's `rubrics/goal-reached/v3`.
+  `--rubrics` defaults to the plugin's `rubrics/goal-reached/v4`.
 - **Selection.** Every packet, with no layer rows to read and no answer
-  check: a text-less approval interrupt is judged too (rubric v3, like v2, reads its
+  check: a text-less approval interrupt is judged too (rubric v4, like v2 and v3, reads its
   pending action). `--include-failed` is refused.
 - **States.** `provisional` at most: no calibration (`merge
   --calibration` is refused), no canary, no holdout. `judged.json` says
