@@ -1,9 +1,11 @@
 // scripts/_pystr.ts against CPython 3.11: the committed golden (zero differences, every code point's classes and
 // case mappings included), then targeted cases. Expected values were printed by CPython 3.11.11.
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { pyDict } from "../scripts/_pyjson.ts";
+import { loads, pyDict } from "../scripts/_pyjson.ts";
 import { float, floatRepr } from "../scripts/_pynum.ts";
 import {
   PyDateTime,
@@ -17,6 +19,7 @@ import {
   isoformat,
   lower,
   pyRepr,
+  readText,
   rsplit,
   shlexQuote,
   sortedStrs,
@@ -30,6 +33,9 @@ import {
   unifiedDiff,
   upper,
   utcNow,
+  utf8Decode,
+  utf8Encode,
+  writeText,
 } from "../scripts/_pystr.ts";
 import { checkPystr } from "./golden-gen/check_pystr.ts";
 import { collect, readGolden } from "./golden-gen/golden.ts";
@@ -121,6 +127,36 @@ describe("datetime", () => {
     const b = new PyDateTime(2026, 11, 22, 13, 4, 59, 500000, -3600 * 1e6);
     expect(floatRepr(totalSeconds(a, b))).toBe("0.5");
     expect(() => totalSeconds(a, new PyDateTime(2026, 1, 1))).toThrow("can't subtract offset-naive");
+  });
+});
+
+describe("UTF-8 as Python's codec (review M1, M2)", () => {
+  test("a BOM survives a read, so json.loads refuses it as Python does", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pystr-"));
+    const path = join(dir, "bom.json");
+    writeFileSync(path, Uint8Array.from([0xef, 0xbb, 0xbf, 0x31, 0x0d, 0x0a]));
+    const text = readText(path);
+    expect(text).toBe("﻿1\n");
+    expect(() => loads(text)).toThrow("Unexpected UTF-8 BOM (decode using utf-8-sig): line 1 column 1 (char 0)");
+    writeText(path, "é\n");
+    expect(readText(path)).toBe("é\n");
+  });
+
+  test("strict decode and encode raise Python's errors", () => {
+    // CPython 3.11.11: b"a\xe2\x82".decode(), b"\xff".decode(), "a\ud800".encode(), "\udc00\ud800x".encode()
+    expect(() => utf8Decode(Uint8Array.from([0x61, 0xe2, 0x82]))).toThrow(
+      "'utf-8' codec can't decode bytes in position 1-2: unexpected end of data",
+    );
+    expect(() => utf8Decode(Uint8Array.from([0xff]))).toThrow(
+      "'utf-8' codec can't decode byte 0xff in position 0: invalid start byte",
+    );
+    expect(() => utf8Encode("a\ud800")).toThrow(
+      "'utf-8' codec can't encode character '\\ud800' in position 1: surrogates not allowed",
+    );
+    expect(() => utf8Encode("\udc00\ud800x")).toThrow(
+      "'utf-8' codec can't encode characters in position 0-1: surrogates not allowed",
+    );
+    expect(utf8Decode(Uint8Array.from([0x61, 0xff, 0x62]), "replace")).toBe("a�b");
   });
 });
 

@@ -9,6 +9,7 @@ import {
   cpLen,
   cpSlice,
   dateFromisoformat,
+  decodeTextFile,
   fromEpochMicros,
   fromisoformat,
   getCloseMatches,
@@ -37,6 +38,8 @@ import {
   totalSeconds,
   unifiedDiff,
   upper,
+  utf8Decode,
+  utf8Encode,
 } from "../../scripts/_pystr.ts";
 import { errText, show } from "./golden.ts";
 
@@ -151,6 +154,25 @@ export function checkPystr(rec: Record<string, unknown>): string[] {
         }
       }
       return bad;
+    }
+    case "decode": {
+      const bytes = Uint8Array.from(Buffer.from(String(rec["hex"]), "hex"));
+      const bad: string[] = [];
+      const checks: [string, () => string][] = [
+        ["replace", () => utf8Decode(bytes, "replace")],
+        ["strict", () => utf8Decode(bytes)],
+        ["file", () => decodeTextFile(bytes)],
+      ];
+      for (const [key, f] of checks) {
+        const got = attempt(f);
+        if (got !== rec[key]) bad.push(`decode ${key} ${String(rec["hex"])}: got ${show(got)} want ${show(rec[key])}`);
+      }
+      return bad;
+    }
+    case "encode": {
+      const s = String(rec["s"]);
+      const got = attempt(() => Buffer.from(utf8Encode(s)).toString("hex"));
+      return got === rec["out"] ? [] : [`encode ${show(s)}: got ${show(got)} want ${show(rec["out"])}`];
     }
     case "sort": {
       const got = sortedStrs(rec["xs"] as string[]);

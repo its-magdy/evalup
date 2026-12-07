@@ -22,6 +22,7 @@ import datetime as dt
 import difflib
 import hashlib
 import html
+import io
 import json
 import shlex
 import sys
@@ -40,7 +41,7 @@ def err(exc):
 def attempt(f, *args):
     try:
         return f(*args)
-    except (ValueError, TypeError, OverflowError) as exc:
+    except (ValueError, TypeError, OverflowError, UnicodeError) as exc:
         return err(exc)
 
 
@@ -198,6 +199,26 @@ WORDS = ["the", "a", "cat", "dog", "sat", "on", "mat", "x", "y", "\u00e9t\u00e9"
          "\U0001F600", ""]
 
 
+BYTE_PIECES = [b"a", b"\r\n", b"\r", b"\n", b"\xef\xbb\xbf", "é".encode(),
+               "€".encode(), "\U0001F600".encode(), b"\x80", b"\xc0\xaf",
+               b"\xc2", b"\xe2\x82", b"\xed\xa0\x80", b"\xe0\x80\x80", b"\xf0\x9f",
+               b"\xf0\x9f\x98", b"\xf4\x90\x80\x80", b"\xf5", b"\xff", b"\xe2\x28",
+               b"\xf0\x28\x8c\xbc", b"\xf0\x90\x28\xbc", b"\x00"]
+
+
+def byte_case(r):
+    b = b"".join(r.choice(BYTE_PIECES) for _ in range(r.randint(0, 8)))
+    rec = {"t": "decode", "hex": b.hex(),
+           "replace": b.decode("utf-8", "replace"),
+           "strict": attempt(lambda x: x.decode("utf-8"), b),
+           "file": attempt(lambda x: io.TextIOWrapper(
+               io.BytesIO(x), encoding="utf-8").read(), b)}
+    s = canon(rand_text(r, 8))
+    enc = {"t": "encode", "s": s,
+           "out": attempt(lambda x: x.encode("utf-8").hex(), s)}
+    return [rec, enc]
+
+
 def records(seed, count):
     yield ucd()
     yield from case_records()
@@ -240,6 +261,9 @@ def records(seed, count):
         (ua, oa), (ub, ob) = rand_dt(r), rand_dt(r)
         yield {"t": "totalsec", "a": [str(ua), oa], "b": [str(ub), ob],
                "out": repr((make_dt(ua, oa) - make_dt(ub, ob)).total_seconds())}
+    r = rng(seed, "utf8")
+    for _ in range(count // 3):
+        yield from byte_case(r)
     r = rng(seed, "diff")
     for _ in range(count // 5):
         a = [r.choice(WORDS) for _ in range(r.randint(0, 30))]

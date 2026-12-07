@@ -44,7 +44,13 @@
 //   date/datetime .isoformat()      convert_suite (jsonable, YAML dates)                              -> isoformat
 //   timedelta arithmetic, .replace(microsecond=0), .total_seconds()   run_cases wait_run
 //                                                      -> addMicros, addSeconds, replaceMicrosecond, totalSeconds
+//   open(path, encoding="utf-8").read() / .write()   _common.load_text / write_output and every reader
+//                                                                       -> readText, writeText, decodeTextFile
+//   .encode("utf-8") on hash paths (canonical_json, _replay_digest, sha256 of text)              -> utf8Encode
+//   .decode("utf-8", errors="replace")   _jaeger _exec build_review_viewer run_cases             -> utf8Decode
 //   textwrap: not used.
+
+import { readFileSync, writeFileSync } from "node:fs";
 
 import { PyDict, PyTuple, compareCodePoints, items, pyTypeName, tuple } from "./_pyjson.ts";
 import {
@@ -1373,3 +1379,124 @@ export function dateFromisoformat(text: string): PyDate {
   return new PyDate(year, month, day);
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// UTF-8 as Python's codec does it: strict by default, a BOM kept as U+FEFF (TextDecoder and Bun.file().text()
+// drop it, and json.loads then raises "Unexpected UTF-8 BOM" in Python and not in JavaScript), a lone surrogate
+// refused on encode (TextEncoder writes U+FFFD, so "\ud800" and "�" would hash alike).
+
+export class PyUnicodeDecodeError extends PyValueError {
+  override name = "UnicodeDecodeError";
+}
+
+export class PyUnicodeEncodeError extends PyValueError {
+  override name = "UnicodeEncodeError";
+}
+
+const isCont = (b: number | undefined): boolean => b !== undefined && b >= 0x80 && b <= 0xbf;
+
+/** The first error CPython's UTF-8 decoder (stringlib utf8_decode) reports: [start, end, reason], or null. */
+function firstUtf8Error(b: Uint8Array): [number, number, string] | null {
+  const end = b.length;
+  let s = 0;
+  while (s < end) {
+    const ch = b[s] ?? 0;
+    if (ch < 0x80) {
+      s++;
+      continue;
+    }
+    const left = end - s;
+    const c2 = b[s + 1];
+    const c3 = b[s + 2];
+    const c4 = b[s + 3];
+    let code: number; // 0 incomplete, 1 invalid start, 2..4 invalid continuation at s+1..s+3, -1 fine
+    let len = 0;
+    if (ch < 0xc2) code = 1;
+    else if (ch < 0xe0) {
+      if (left < 2) code = 0;
+      else if (!isCont(c2)) code = 2;
+      else [code, len] = [-1, 2];
+    } else if (ch < 0xf0) {
+      const bad2 = !isCont(c2) || ((c2 ?? 0) < 0xa0 ? ch === 0xe0 : ch === 0xed);
+      if (left < 3) code = left < 2 ? 0 : bad2 ? 2 : 0;
+      else if (bad2) code = 2;
+      else if (!isCont(c3)) code = 3;
+      else [code, len] = [-1, 3];
+    } else if (ch < 0xf5) {
+      const bad2 = !isCont(c2) || ((c2 ?? 0) < 0x90 ? ch === 0xf0 : ch === 0xf4);
+      if (left < 4) {
+        if (left < 2) code = 0;
+        else if (bad2) code = 2;
+        else if (left === 3 && !isCont(c3)) code = 3;
+        else code = 0;
+      } else if (bad2) code = 2;
+      else if (!isCont(c3)) code = 3;
+      else if (!isCont(c4)) code = 4;
+      else [code, len] = [-1, 4];
+    } else code = 1;
+    if (code === -1) {
+      s += len;
+      continue;
+    }
+    if (code === 0) return [s, end, "unexpected end of data"];
+    if (code === 1) return [s, s + 1, "invalid start byte"];
+    return [s, s + code - 1, "invalid continuation byte"];
+  }
+  return null;
+}
+
+const looseDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
+
+/** bytes.decode("utf-8", errors): "strict" raises UnicodeDecodeError worded as Python's; "replace" puts one
+ * U+FFFD for each invalid sequence, as Python does. A leading BOM is kept, as Python keeps it. */
+export function utf8Decode(bytes: Uint8Array, errors: "strict" | "replace" = "strict"): string {
+  if (errors === "strict") {
+    const err = firstUtf8Error(bytes);
+    if (err !== null) {
+      const [start, end, reason] = err;
+      const where =
+        end - start === 1
+          ? `byte 0x${(bytes[start] ?? 0).toString(16).padStart(2, "0")} in position ${start}`
+          : `bytes in position ${start}-${end - 1}`;
+      throw new PyUnicodeDecodeError(`'utf-8' codec can't decode ${where}: ${reason}`);
+    }
+  }
+  return looseDecoder.decode(bytes);
+}
+
+/** str.encode("utf-8"): a lone surrogate raises UnicodeEncodeError worded as Python's (a run of them is one
+ * error, positions in code points). */
+export function utf8Encode(s: string): Uint8Array {
+  if (!s.isWellFormed()) {
+    const cps = cpArray(s);
+    const isSur = (ch: string | undefined): boolean => {
+      const cp = ch?.codePointAt(0) ?? 0;
+      return cp >= 0xd800 && cp <= 0xdfff;
+    };
+    const start = cps.findIndex((ch) => isSur(ch));
+    let end = start + 1;
+    while (end < cps.length && isSur(cps[end])) end++;
+    const what =
+      end - start === 1
+        ? `character '\\u${((cps[start] ?? "").codePointAt(0) ?? 0).toString(16)}' in position ${start}`
+        : `characters in position ${start}-${end - 1}`;
+    throw new PyUnicodeEncodeError(`'utf-8' codec can't encode ${what}: surrogates not allowed`);
+  }
+  return new TextEncoder().encode(s);
+}
+
+/** What open(path, encoding="utf-8").read() gives for these bytes: strict UTF-8, BOM kept, and universal
+ * newlines ("\r\n" and a lone "\r" become "\n"). */
+export function decodeTextFile(bytes: Uint8Array): string {
+  const text = utf8Decode(bytes, "strict");
+  return text.indexOf("\r") < 0 ? text : text.split("\r\n").join("\n").split("\r").join("\n");
+}
+
+/** open(path, encoding="utf-8").read(). OS errors are Node's (an allowed divergence: their wording). */
+export function readText(path: string): string {
+  return decodeTextFile(readFileSync(path));
+}
+
+/** open(path, "w", encoding="utf-8").write(text), no newline translation (POSIX). */
+export function writeText(path: string, text: string): void {
+  writeFileSync(path, utf8Encode(text));
+}
