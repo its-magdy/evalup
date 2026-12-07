@@ -164,7 +164,10 @@ uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests 
   item 3). The entry in `simulations-measured.json` covers both groups,
   each with its own numbers: keyed transcripts, and the 23 that ended on
   an approval interrupt before any simulator reply, matched on the judge
-  key alone (#215).
+  key alone (#215). **2026-12-07, a5 (the multi-turn follow-up) VOID**
+  at its stage-1 gate, twice on one clause: the app never wrote text
+  beside an approval card (0 of 3 each time). No judge ran; the entry is
+  unchanged. $2.84; live proof $58.23 of $65 (#33 issuecomment-7476354405).
 - **`claude plugin eval`:** five cases in `evalup/evals/`. The three app-bound
   ones need a Bash-granting sandbox, which this machine refuses (symlinks
   inside `~/.docker`; `DOCKER_CONFIG` does not bypass it); they were proven by
