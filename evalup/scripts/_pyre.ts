@@ -1026,6 +1026,9 @@ function parseRepeatCount(digits: string): number {
 
 function parse(source: Tokenizer, state: ParseState, verboseIn: boolean, nested: number, first = false): SubPattern {
   // parse a simple pattern
+  // `nested` counts Python frames: a group is two (_parse_sub, _parse), a conditional's branch is one. Checked
+  // here as well as in parseSub, because a conditional recurses into parse directly.
+  if (nested > 2 * MAX_NESTING) throw new ReRecursionError("maximum recursion depth exceeded");
   let verbose = verboseIn;
   const subpattern = new SubPattern(state);
   const data = subpattern.data;

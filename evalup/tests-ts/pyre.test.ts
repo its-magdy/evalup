@@ -196,6 +196,20 @@ describe("refused constructs", () => {
     expect(() => re.compile(`${"(".repeat(600)}a${")".repeat(600)}`)).toThrow(re.ReRecursionError);
   });
 
+  test("nesting is bounded for every recursive construct, never a raw RangeError", () => {
+    // CPython 3.11.14 at top level: RecursionError from 496 groups, from 992 conditionals
+    const nest = (open: string, n: number): string => `(a)${open.repeat(n)}a${")".repeat(n)}`;
+    for (const n of [1000, 2000, 20000, 100000]) {
+      expect(() => re.compile(nest("(?(1)", n))).toThrow(re.ReRecursionError);
+      expect(() => re.compile(nest("(?:", n))).toThrow(re.ReRecursionError);
+      expect(() => re.compile(nest("(?=", n))).toThrow(re.ReRecursionError);
+      expect(() => re.compile(nest("(?<=", n))).toThrow(re.ReRecursionError);
+      expect(() => re.compile(nest("(?i:", n))).toThrow(re.ReRecursionError);
+    }
+    // and below the bound they compile and match
+    expect(re.fullmatch(nest("(?(1)", 900), "aa")).not.toBeNull();
+    expect(re.fullmatch(nest("(?:", 450), "aa")).not.toBeNull();  });
+
   test("a native RegExp is not a fallback: JavaScript-only syntax is an error", () => {
     expect(() => re.compile("(?<name>a)")).toThrow("unknown extension ?<n at position 1");
     expect(() => re.compile("\\p{L}")).toThrow("bad escape \\p at position 0");
