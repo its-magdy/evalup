@@ -10,6 +10,8 @@ import {
   median,
   normalInvCdf,
   numStr,
+  pyFloatFromStr,
+  pyIntFromStr,
   pyMod,
   pyPow,
   pyRound,
@@ -17,7 +19,6 @@ import {
   toNumber,
   trueDiv,
 } from "../../scripts/_pynum.ts";
-import { isSpace } from "../../scripts/_pystr.ts";
 import { errText, show } from "./golden.ts";
 
 const view = new DataView(new ArrayBuffer(8));
@@ -156,10 +157,22 @@ export function checkPynum(rec: Record<string, unknown>): string[] {
       got = toBits(toNumber(pySum(xs)));
       break;
     }
+    case "intstr": {
+      const s = String(rec["s"]);
+      what = `int(${show(s)})`;
+      got = attempt(() => numStr(pyIntFromStr(s)));
+      break;
+    }
+    case "floatstr": {
+      const s = String(rec["s"]);
+      what = `float(${show(s)})`;
+      got = attempt(() => floatRepr(pyFloatFromStr(s)));
+      break;
+    }
     case "decimal": {
       const s = String(rec["s"]);
       what = `Decimal(${show(s)})`;
-      const r = decimalScaled(s, 6, isSpace);
+      const r = decimalScaled(s, 6);
       if (r.kind !== "ok") got = r.kind;
       else {
         const digits = r.value.toString();

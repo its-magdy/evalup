@@ -17,6 +17,8 @@ import {
   median,
   normalInvCdf,
   numStr,
+  pyFloatFromStr,
+  pyIntFromStr,
   pyMod,
   pyPow,
   pyRound,
@@ -24,9 +26,10 @@ import {
   pySum,
   toNumber,
   trueDiv,
+  unicodeDigitValue,
 } from "../scripts/_pynum.ts";
 import { dumps } from "../scripts/_pyjson.ts";
-import { PyDateTime, isSpace, totalSeconds } from "../scripts/_pystr.ts";
+import { PyDateTime, totalSeconds } from "../scripts/_pystr.ts";
 import { DIVERGENCE, checkPynum } from "./golden-gen/check_pynum.ts";
 import { collect, readGolden } from "./golden-gen/golden.ts";
 
@@ -187,17 +190,52 @@ describe("numbers", () => {
   });
 });
 
+describe("int(str) and float(str) (review H2, M4)", () => {
+  test("CPython 3.11.11's answers", () => {
+    const cases: [string, string, string][] = [
+      ["²", "ValueError: invalid literal for int() with base 10: '²'", "ValueError: could not convert string to float: '²'"],
+      [" 1_5　", "15", "15.0"],
+      ["١٢", "12", "12.0"],
+      [
+        "\u{11F51}",
+        "ValueError: invalid literal for int() with base 10: '\\U00011f51'",
+        "ValueError: could not convert string to float: '\\U00011f51'",
+      ],
+      ["\x1c5", "ValueError: invalid literal for int() with base 10: '\\x1c5'", "ValueError: could not convert string to float: '\\x1c5'"],
+      ["1__0", "ValueError: invalid literal for int() with base 10: '1__0'", "ValueError: could not convert string to float: '1__0'"],
+      ["-inF", "ValueError: invalid literal for int() with base 10: '-inF'", "-inf"],
+    ];
+    const run = (f: () => string): string => {
+      try {
+        return f();
+      } catch (e) {
+        return e instanceof Error ? `${e.name}: ${e.message}` : String(e);
+      }
+    };
+    for (const [s, wantInt, wantFloat] of cases) {
+      expect(run(() => numStr(pyIntFromStr(s)))).toBe(wantInt);
+      expect(run(() => floatRepr(pyFloatFromStr(s)))).toBe(wantFloat);
+    }
+  });
+
+  test("a digit Unicode added after 14.0 is not a digit to CPython 3.11", () => {
+    expect(unicodeDigitValue("\u{11F51}")).toBe(undefined);
+    expect(unicodeDigitValue("٣")).toBe(3);
+    for (const ch of ["\u{11F51}", "\u{1E4F3}", "\u{116D1}"]) expect(decimalScaled(ch, 6)).toEqual({ kind: "invalid" });
+  });
+});
+
 describe("decimalScaled (score_cost's price check)", () => {
   test("Decimal(str) * 10**6, then integral", () => {
-    expect(decimalScaled("3e-6", 6, isSpace)).toEqual({ kind: "ok", value: 3n });
-    expect(decimalScaled("0.0000025", 6, isSpace)).toEqual({ kind: "fractional" });
-    expect(decimalScaled(" 1_0.5 ", 6, isSpace)).toEqual({ kind: "ok", value: 10500000n });
-    expect(decimalScaled("١٢", 6, isSpace)).toEqual({ kind: "ok", value: 12000000n });
-    expect(decimalScaled("1,5", 6, isSpace)).toEqual({ kind: "invalid" });
-    expect(decimalScaled("-1e-7", 6, isSpace)).toEqual({ kind: "negative" });
-    expect(decimalScaled("NaN", 6, isSpace)).toEqual({ kind: "nan" });
-    expect(decimalScaled("inf", 6, isSpace)).toEqual({ kind: "infinite" });
-    expect(decimalScaled("1000000000000000000000000000.0000001", 6, isSpace)).toEqual({
+    expect(decimalScaled("3e-6", 6)).toEqual({ kind: "ok", value: 3n });
+    expect(decimalScaled("0.0000025", 6)).toEqual({ kind: "fractional" });
+    expect(decimalScaled(" 1_0.5 ", 6)).toEqual({ kind: "ok", value: 10500000n });
+    expect(decimalScaled("١٢", 6)).toEqual({ kind: "ok", value: 12000000n });
+    expect(decimalScaled("1,5", 6)).toEqual({ kind: "invalid" });
+    expect(decimalScaled("-1e-7", 6)).toEqual({ kind: "negative" });
+    expect(decimalScaled("NaN", 6)).toEqual({ kind: "nan" });
+    expect(decimalScaled("inf", 6)).toEqual({ kind: "infinite" });
+    expect(decimalScaled("1000000000000000000000000000.0000001", 6)).toEqual({
       kind: "ok",
       value: 10n ** 33n,
     });

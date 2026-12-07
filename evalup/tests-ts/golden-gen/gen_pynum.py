@@ -124,6 +124,7 @@ def decimal_text(r):
             "1." + "0" * 100, "3.000000", "12345678901234567890.123456",
             "Infinity", "-inf", "INF", "NAN", "-0.0", "00012.5", "1e-1000000",
             "\U0001D7D9", "๒.5", "1́",
+            "\U00011F51", "\U0001E4F3", "\U000116D1", "1\U00011F51",
         ])
     digits = "".join(r.choice("0123456789") for _ in range(r.randint(0, 35)))
     frac = "".join(r.choice("0123456789") for _ in range(r.randint(0, 12)))
@@ -134,6 +135,20 @@ def decimal_text(r):
         text += r.choice(["e", "E"]) + r.choice(["", "-", "+"]) + str(
             r.randint(0, 40))
     return text
+
+
+NUM_PIECES = [
+    "0", "1", "7", "12", "007", "9" * 20, "١", "٢٣", "１",
+    "\U0001D7D9", "\U00011F51", "\U0001E4F3", "\U000116D1", "²", "①",
+    " ", "\t", "\n", "\x0b", "\x0c", "\r", "\x1c", "\x85", "\xa0", "　",
+    " ", "_", "__", "+", "-", ".", "e", "E", "e-", "e+5", "inf",
+    "Infinity", "nan", "NaN", "iNF", "x", "\0", "€", "0x1", "1_000",
+    ".5", "5.", "1e5", "é",
+]
+
+
+def num_text(r):
+    return canon("".join(r.choice(NUM_PIECES) for _ in range(r.randint(0, 5))))
 
 
 def decimal_case(text):
@@ -239,6 +254,18 @@ def records(seed, count):
     for _ in range(count // 5):
         text = canon(decimal_text(r))
         yield {"t": "decimal", "s": text, "out": decimal_case(text)}
+    r = rng(seed, "numstr")
+    hand = ["", " ", "1" * 4301, "1" * 4301 + "x", "-" + "1" * 4300, "1" * 4300,
+            "_1", "1_", "1__0", "+_1", "1_0", " 1 ", "\u00b2", "\x1c5",
+            "\u30005\u3000", "1\0", "1.5\0", " \u3000", "abc", "abc\u20ac",
+            "1e5_0", "1_e5", "1._5", "1_.5", "-nan", "+inf", "infinityx",
+            "x" * 300]
+    for text in hand + [num_text(r) for _ in range(count)]:
+        text = canon(text)
+        yield {"t": "intstr", "s": text,
+               "out": attempt(lambda x: repr(int(x)), text)}
+        yield {"t": "floatstr", "s": text,
+               "out": attempt(lambda x: repr(float(x)), text)}
 
 
 def main():
