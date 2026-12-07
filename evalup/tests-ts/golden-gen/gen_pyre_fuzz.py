@@ -28,6 +28,9 @@ Three modes, one record per line, the first line a `meta` record:
           the set of code points it matches under IGNORECASE as a literal, in
           a set and in a range.
 
+A fourth mode, `targeted`, writes a fixed list of cases aimed at the port's
+seams (see targeted_cases).
+
 A record holds everything `re` returns for the triple: the compile error
 (type, str(exc), pos) or search / match / fullmatch spans for every group with
 lastindex and lastgroup, the first finditer matches, findall, split, subn with
@@ -115,6 +118,9 @@ def observe(pattern, flags, text, repl):
             out["sub1"] = list(rx.subn(repl, text, 1))
         except (re.error, IndexError) as exc:
             out["sub"] = err(exc)
+        # a callable repl: the comparer passes the same function
+        out["cb"] = rx.sub(
+            lambda m: f"[{m.start()}:{m.end()}:{m.lastindex}:{m.group(0)}]", text)
         return out
     except Timeout:
         return None
@@ -826,6 +832,168 @@ def corpus_records(seed):
                              {"w": where} if i == 0 and not extra else None)
 
 
+def targeted_cases(seed):
+    """(pattern, flags, text, repl): the cases a reviewer aimed at the port's
+    seams (2026-12-07), which a random triple seldom reaches: long texts and
+    deep stacks, case-insensitive backreferences past the BMP, word
+    boundaries beside astral characters, repeat counts at the limit, a
+    hundred groups against octal escapes, split with groups and empty
+    matches, verbose mode around classes, lookbehind inside repeats, and the
+    literal-prefix search on long two-letter texts."""
+    rng = random.Random(seed)
+    out = []
+
+    def add(p, t, f=0, r="<\\g<0>>"):
+        out.append((p, f, t, r))
+
+    # long texts, deep stacks
+    add(r"(a|b)*c", "ab" * 40000 + "c")
+    add(r"(?:a|b)*?c", "ab" * 40000 + "c")
+    add(r"((a)|(b))*c", "ab" * 30000 + "c", r="\\1\\2\\3")
+    add(r"((a)|(b))*?c", "ab" * 30000 + "c", r="\\1\\2\\3")
+    add(r"((?:a|b)(?<=b))*", "ab" * 20000)
+    add(r"(?:(?<=(a))b|a)+", "ab" * 20000, r="\\1")
+    add(r"(?:(?<!(b))a|b)+?$", "ab" * 20000)
+    add(r"^(\w+\s?)*$", "word " * 5000)
+    add(r"(x+x+)+y", "x" * 18)
+    add(r"(\w+)\s+\1", ("abc " * 3000) + "zz zz")
+    add(r"(.)\1*", "aaabbbccc" * 3000)
+    add(r"(?s).*?(\d)", "x" * 100000 + "5")
+    add(r"(?:a{2}|b){3,}c", ("aab" * 30000) + "c")
+    add(r"(?:(a)|b)*", ("ab" * 50000), r="\\1")
+    add(r"(a?){1000,}b", "a" * 1500 + "b")
+    add(r"(?:a*?b*?)*c", "ab" * 3000 + "c")
+    add(r"(?:a|b|ab){0,50000}?$", "ab" * 30000)
+    # astral and case-insensitive backreferences
+    for t in ["\U00010400\U00010428", "\U00010428\U00010400",
+              "\U0001e900\U0001e922", "ſsSs", "ǅǆǄ", "Σσς", "ẞ\xdf"]:
+        add(r"(?i)(.)\1", t)
+        add(r"(?i)(?P<x>.)(?P=x)", t)
+        add(r"(?i)(.+)\1", t + t.swapcase())
+        add(r"(?ia)(.)\1", t)
+    # \b beside astral characters
+    for t in ["😀a😀", "a\U00010400", "\U0001d7d8x", "\U0001d7d8 ", "x\U0001f600",
+              "\U00020000\U00020001 a", "áb", "\U000e0001a"]:
+        for p in [r"\b", r"\B", r"\b\w+\b", r"(?a)\b", r"(?a)\B\w"]:
+            add(p, t)
+    # repeat counts at the limit
+    for p in [r"a{4294967294}", r"a{0,4294967294}", r"(?:ab){1,4294967294}",
+              r"a{4294967295}", r"a{4294967296}", r"a{1,4294967295}",
+              r"a{2,4294967294}?b", r"(?:a{0,4294967294}){0,4294967294}b",
+              r"a{,4294967294}", r"a{4294967294,}"]:
+        add(p, "aaab")
+    # many groups: octal escape or backreference
+    g120 = "(a)" * 120
+    for tail in [r"\10", r"\99", r"\100", r"\119", r"\120", r"\12a", r"\0", r"\00",
+                 r"\000", r"\8", r"\08", r"\9", r"\118", r"\1000"]:
+        add(g120 + tail, "a" * 125 + "@\x00\x08" + "8", r="\\g<110>\\100\\99\\0")
+    add(r"(a)" + r"\8", "a8")
+    add(r"(a)(b)(c)(d)(e)(f)(g)(h)\8", "abcdefghh", r="\\8\\9")
+    add(r"(a)", "a", r="\\8")
+    add(r"[\8]", "8")
+    add(r"[\0\08\9]", "\x008")
+    add(r"\0\07\077\0777", "\x00\x07?\x3f7")
+    # split with groups and empty matches
+    for p in [r"(\b)|(x*)", r"(?=b)", r"(a)|", r"(x)*", r"(?:(a)|(b))??", r"\b",
+              r"(\B)", r"$|(\s)", r"(?m)^"]:
+        for t in ["ab cd", "", "abxba", "a\nb\n", "xx"]:
+            add(p, t, r="[\\g<0>]")
+    # verbose mode, with # and spaces in and around classes and repeats
+    for p in ["(?x)[#] a", "(?x)[ #]b", "(?x)a#c[\nb", "(?x)a [#] # [ comment\n b",
+              "(?x)[\\#]x", "(?x)a{2 }", "(?x)a{ 2}", "(?x)a {2}", "(?x)(?P< n >a)",
+              "(?x)\\ a", "(?x)a\\\n", "(?x)[a-#]", "(?x)(?#x)a", "(?x)a(?x: b)",
+              "(?x)a(?-x: b)", "(?x)a  # c\n  ?"]:
+        for t in ["#", " #a", "ab", "a b", "#x", "aa"]:
+            add(p, t)
+    # empty matches in iteration
+    for p in [r"x*", r"\b|a", r"a|\b", r"(?=a)|a", r"a??", r"(?<=a)", r"(?:)", r"$",
+              r"\Z|a", r"(?m)$"]:
+        for t in ["abxd", "aa", "", "a\n", "xax"]:
+            add(p, t, r="-")
+    # lookbehind inside repeats
+    for p in [r"(?:(?<=a)a)+", r"((?<=(a))a|b)*", r"(?:a(?<=a)){2,}?",
+              r"(?:(?<!a)b|a)*?c", r"((?<=ab)c|a|b)+", r"(?:(?<=(.))\1)+",
+              r"(?:a(?=(b))\1)*"]:
+        for t in ["aaab", "ababc", "aabbc", "abcabc", "aabb" * 10]:
+            add(p, t, r="\\g<0>")
+    # IGNORECASE over ranges and big classes
+    for p in [r"(?i)[\x00-\U0010ffff]", r"(?i)[^\x00-\U0010ffff]", r"(?i)[k-k]",
+              r"(?i)[K]", r"(?i)[^k]", r"(?i)[a-z]+", r"(?i)[\U00010400-\U0001044f]+",
+              r"(?i)[^Ā-￿]", r"(?i)[\ud800-\udfff]", r"(?ia)[k]"]:
+        for t in ["KKk", "\U00010428\U00010400", "İi", "\ud800"]:
+            add(p, t)
+    for f in [re.I, re.M | re.S, re.X | re.I, re.A | re.I]:
+        add(r"(?-i:a)B", "Ab", f)
+        add(r"(?i:a)b", "AB", f)
+        add(r"(?u)a", "a", f)
+    # the literal-prefix search with overlaps, on long texts
+    for _ in range(400):
+        lit = "".join(rng.choice("ab") for _ in range(rng.randint(2, 12)))
+        tail = rng.choice(["", "(b)", "\\w", "(?=a)", "a*b", "(a|b)", "$", "(?!a)",
+                           "\\b"])
+        head = rng.choice(["", "(", "(?:", "(?P<g>"])
+        if head:
+            k = rng.randint(1, len(lit))
+            pat = head + lit[:k] + ")" + lit[k:] + tail
+        else:
+            pat = lit + tail
+        text = "".join(rng.choice("ab") for _ in range(rng.choice([50, 300, 2000])))
+        if rng.random() < 0.5:
+            text += lit
+        add(pat, text, rng.choice([0, 0, 2, 8]))
+    # long astral texts: positions and slices in code points
+    astral = ["a", "b", "😀", "\U00010400", "\U00010428", " ", "\n", "é",
+              "\U0001d7d8"]
+    for _ in range(150):
+        text = "".join(rng.choice(astral) for _ in range(rng.choice([500, 3000])))
+        pat = rng.choice([
+            r"\w+", r"(?i)\U00010400+", r"(.)\1", r"(?i)(\w)\1", r"\b\w", r"😀(\w*)",
+            r"[^\w\s]+", r"(?s).{3}$", r"(?m)^\W*$", r"(?<=😀)\w", r"\B",
+            r"(\U0001d7d8|a)+"])
+        add(pat, text,
+            r="[\\1]" if "(" in pat and "(?i)\\U" not in pat else "[\\g<0>]")
+    # lookbehind holding repeats, groups and assertions
+    for p in [r"(?<=(?:(a)|b){3})c", r"(?<=(?:a(b)){2})c", r"(?<!(?:ab){2})c",
+              r"(?<=\b)a", r"(?<=^)a", r"(?m)(?<=^)a", r"(?<=a(?=b))b",
+              r"(?<=(?<=a)b)c", r"(?<=(?<!a)b)c", r"(?<=a|bc)d", r"(?<=(a)|(b))c",
+              r"(a)(?<=(?(1)a|b))", r"(?<=[^\n]{3})x", r"(?<=\d{2})x",
+              r"(?<=(?i:A))b", r"(?<=.)(?<!\n)x", r"(?:(?<=a)|(?<=b))+c",
+              r"(?:x(?<=(x))){2,5}"]:
+        for t in ["abac", "abbc", "babababc", "a\nax", "12x", "Ab", "xxxxxxc",
+                  "bcd", "aabbcc", "ababc"]:
+            add(p, t, r="\\g<0>")
+    # MIN_UNTIL and MAX_UNTIL nested, minimum above zero
+    for p in [r"(?:(a)|b){2,}?c", r"(?:(?:a|b){2,3}){2,}c", r"((?:a|b)+?){3}c",
+              r"(?:a(?:b|c)*?){2,4}?d", r"(?:(a+?)b){3,}", r"((a)|b)+?\2",
+              r"(?:(a)|(b))*?(?(1)c|d)"]:
+        for n in [5, 200, 3000]:
+            t = "".join(rng.choice("abc") for _ in range(n)) + rng.choice(
+                ["c", "d", ""])
+            add(p, t, r="\\g<0>")
+    # templates: group numbers near the limit, odd spellings
+    add("(a)" * 100, "a" * 100, r="\\100\\g<100>\\99")
+    add("(a)", "a", r="\\g<0x1>")
+    add("(a)", "a", r="\\g<١>")
+    add("(a)", "a", r="\\g<1_>")
+    add("(?P<a>x)", "x", r="\\g<a>\\g<1>\\0\\00\\01\\011\\0111")
+    # global flags and verbose mode at the start of the pattern
+    for p in ["(?x) (?i)a", "(?x)#c\n(?i)a", "(?x)(?#c)(?i)a", "(?#c)(?i)a",
+              "(?i)(?x) a", "a(?i)", "(?i)a|(?m)b", "(?x)\n\t(?s).", "(?x)(?i) #\n a",
+              "((?i)a)", "(?i:(?x)a)", "(?au)a", "(?a)(?u)a", "(?ia)K", "(?x)[ ] ]",
+              "(?x)[^ ]", "(?x)a{1, 2}", "(?x)a{1 ,2}", "(?x)(? i)a", "(?x)( ?i)a",
+              "(?x)\\ ", "(?x)a #\\\nb"]:
+        for t in ["a", "A", " a", "b\n", "K", "a  b", " ]"]:
+            add(p, t, r="-")
+    for f in [re.A | re.U, re.L, re.T, re.I | re.A, re.X | re.I]:
+        add("a", "a", f, "-")
+    return out
+
+
+def targeted_records(seed):
+    for pattern, flags, text, repl in targeted_cases(seed):
+        yield record(pattern, flags, text, repl)
+
+
 def all_chars():
     """Every code point but the surrogates, in order: the text the `tables`
     records were measured on. The TS side builds the same string."""
@@ -869,8 +1037,9 @@ def tables_records():
 
 
 def main():
+    global TRIPLE_SECONDS  # noqa: PLW0603 - one process, one mode
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("mode", choices=["random", "corpus", "tables"])
+    ap.add_argument("mode", choices=["random", "corpus", "tables", "targeted"])
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--count", type=int, default=10000)
     ap.add_argument("--out", required=True)
@@ -886,6 +1055,11 @@ def main():
         records = random_records(a.seed, a.count)
     elif a.mode == "corpus":
         records = corpus_records(a.seed)
+    elif a.mode == "targeted":
+        # long texts on purpose: CPython needs more than the fuzz budget
+        TRIPLE_SECONDS = 8
+        meta["triple_seconds"] = TRIPLE_SECONDS
+        records = targeted_records(a.seed)
     else:
         records = tables_records()
     write_records(a.out, meta, records)

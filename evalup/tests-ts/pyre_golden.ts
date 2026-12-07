@@ -31,6 +31,8 @@ interface Seen {
   sp2?: (string | null)[];
   sub?: [string, number] | SeenError;
   sub1?: [string, number];
+  /** sub with the callable `[start:end:lastindex:group(0)]` */
+  cb?: string;
 }
 
 export interface TripleRecord {
@@ -145,6 +147,15 @@ export function checkTriple(rec: TripleRecord, tally: Tally): string[] {
   }
   differ("subn", subbed, want.sub);
   differ("subn count=1", subbedOnce, want.sub1);
+  if (want.cb !== undefined) {
+    const viaCallable = rx.sub(
+      (m) => `[${m.start()}:${m.end()}:${m.lastindex ?? "None"}:${m.group()}]`,
+      rec.t,
+      0,
+      FUZZ_TIMEOUT,
+    );
+    differ("sub with a callable", viaCallable, want.cb);
+  }
   return out;
 }
 

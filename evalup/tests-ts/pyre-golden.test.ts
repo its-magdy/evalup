@@ -5,7 +5,9 @@
 // `bun tests-ts/pyre_fuzz.ts`. To regenerate, from evalup/:
 //
 //   uv run --python 3.11 --no-project python tests-ts/golden-gen/gen_pyre_fuzz.py random --seed 1 \
-//       --count 20000 --out tests-ts/golden/pyre-random.jsonl.gz
+//       --count 13000 --out tests-ts/golden/pyre-random.jsonl.gz
+//   uv run --python 3.11 --no-project python tests-ts/golden-gen/gen_pyre_fuzz.py targeted --seed 7 \
+//       --out tests-ts/golden/pyre-targeted.jsonl.gz
 //   uv run --python 3.11 --no-project python tests-ts/golden-gen/gen_pyre_fuzz.py corpus --seed 1 \
 //       --out tests-ts/golden/pyre-corpus.jsonl.gz
 //   uv run --python 3.11 --no-project python tests-ts/golden-gen/gen_pyre_fuzz.py tables \
@@ -21,9 +23,10 @@ const GOLDEN = join(import.meta.dir, "golden");
 
 // file, the fewest records it may hold (a truncated or emptied file must not pass)
 const FILES: [string, number][] = [
-  ["pyre-random.jsonl.gz", 19000],
+  ["pyre-random.jsonl.gz", 12500],
   ["pyre-corpus.jsonl.gz", 3000],
   ["pyre-tables.jsonl.gz", 2900],
+  ["pyre-targeted.jsonl.gz", 1300],
 ];
 
 for (const [name, atLeast] of FILES) {
