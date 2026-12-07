@@ -119,6 +119,8 @@ and no Python; Python stays a dev-only requirement until stage 6.
 | `len("😀")` is 1, slices and `[::-1]` are by code point | `.length` is 2; slices cut surrogate pairs | `_pystr` |
 | `sum([0.1] * 10)` is `0.9999999999999999` on 3.11 and `1.0` from 3.12 (compensated) | `0.9999999999999999`: plain addition | the oracle runs **Python 3.11.11** (`.tool-versions`); never compare against 3.12+ |
 | `_common.run_bounded` bounds the five user-pattern sites with SIGALRM; evalup's own patterns run unbounded | — | `_pyre.runBounded(fn, REGEX_TIMEOUT_S)` around the same five sites (`score_answer`, `score_authz` `--id-pattern`, `validate_cases` ~903, `sim_replay` ~365, `run_cases` ~4069) and nowhere else: a bare `_pyre` call is unbounded, as in Python. `runBounded` is synchronous only. `re.error` is `PyReError`; `ValueError`/`OverflowError`/`RecursionError` from `re` are `ReValueError`/`ReOverflowError`/`ReRecursionError` |
+| argparse `type=float` gives `700.0` for `--x 700`; a float default `5.0` stays a float | an integral number is an int | `_argparse` returns `PyFloat` for `type: "float"`; write a float default as `float(5)` |
+| `open(p).read()` turns `\r\n` into `\n` before PyYAML sees it | Bun keeps `\r` | read suite files with `_pystr.readText`, then `_yaml11.loadYaml` |
 | `$` matches before a final newline; `\w \d \b` are Unicode; `\s` includes U+001C–U+001F | `$` does not; `\w \d \b` are ASCII; `\s` is another set, without those four | `_pyre` |
 | a backreference to an unset group fails the match | it matches the empty string | `_pyre` |
 | `sorted()` of strings is by code point: U+FF5E before U+1F600 | `.sort()` is by UTF-16 unit: U+1F600 first | `_pystr` sort |
@@ -174,7 +176,7 @@ the coordinator; it is not added in a porting PR.
 | 0a | `package.json`, `bunfig.toml`, `tsconfig.json`, oxlint, CI job `ts`, the oracle, this doc | serial | done |
 | 0b | `_pyjson`, `_pynum`, `_pystr`, goldens from CPython 3.11 | parallel with 0c, 0d | done (#221) |
 | 0c | `_pyre`, a fuzz corpus of ≥ 200k (pattern, flags, text) triples at zero differences | parallel | done (#222) |
-| 0d | `_yaml11`, `scripts/vendor/yaml.js`, `_argparse` | parallel | review fixes (#223) |
+| 0d | `_yaml11` (+ `_yaml11_scan`, a port of PyYAML's scanner and parser), `scripts/vendor/yaml.js`, `_argparse` | parallel | done (#223) |
 | 1 | `_common`, `_rubric`, `_history` | serial, one porter | not started |
 | 2a | pilot: `run_history`, `wait_run`, `write_artifact`, `make_plan`; then fix the harness and this doc | one lane | not started |
 | 2b-A | `score_answer`, `score_args`, `score_routing`, `score_execution`, `score_authz`, `trajectory_match`, `detect_loops`, `normalize_trace` | lane | not started |
