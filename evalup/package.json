@@ -9,7 +9,8 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "lint:ts": "oxlint --type-aware scripts tests-ts",
-    "test:ts": "bun test"
+    "test:ts": "bun test",
+    "build:vendor-yaml": "bun tests-ts/tools/build_vendor_yaml.ts"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",
