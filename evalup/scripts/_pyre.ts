@@ -2017,6 +2017,8 @@ class State {
     if (ambientDeadline !== null && ambientDeadline < deadline) {
       deadline = ambientDeadline;
       seconds = ambientSeconds;
+      // SIGALRM would have fired between two short calls; a call that starts past the shared deadline says so
+      if (performance.now() > deadline) throw new RegexTimeout(seconds);
     }
     this.deadline = deadline;
     this.seconds = seconds;
