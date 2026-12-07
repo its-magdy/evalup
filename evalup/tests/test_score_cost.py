@@ -1463,21 +1463,26 @@ class TestAgainstTheRealRunner(unittest.TestCase):
         verdicts.jsonl, are confirmed by verdict.json, and stay unsaid."""
         from test_run_cases import FakeApp, make_case, make_plan, otlp, span
 
-        trace_id = "4bf92f3577b34da6a3ce929d0e0e4736"
+        # One trace id per request (the health check's first): a case that
+        # reused an earlier case's id would read no trace (#195).
+        trace_ids = [f"4bf92f3577b34da6a3ce929d0e0e47{n:02d}"
+                     for n in range(6)]
         tmp = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, True)
         state = tmp / ".evalup"
         (state / "reports").mkdir(parents=True)
         spans = tmp / "spans.json"
         spans.write_text(json.dumps(otlp([
-            span(trace_id, "aaaaaaaaaaaaaaa1", "invoke_agent", "units"),
-            span(trace_id, "aaaaaaaaaaaaaaa2", "chat", "llm",
-                 **{"gen_ai.request.model": "m-1",
-                    "gen_ai.usage.input_tokens": 1000,
-                    "gen_ai.usage.output_tokens": 100}),
-        ])), encoding="utf-8")
+            item for trace_id in trace_ids for item in (
+                span(trace_id, "aaaaaaaaaaaaaaa1", "invoke_agent", "units"),
+                span(trace_id, "aaaaaaaaaaaaaaa2", "chat", "llm",
+                     **{"gen_ai.request.model": "m-1",
+                        "gen_ai.usage.input_tokens": 1000,
+                        "gen_ai.usage.output_tokens": 100}))])),
+            encoding="utf-8")
+        sent = iter(trace_ids)
         app = FakeApp(lambda path, body, headers:
-                      (200, {"message": "ok", "traceId": trace_id}, {}))
+                      (200, {"message": "ok", "traceId": next(sent)}, {}))
         self.addCleanup(app.close)
         run_id = "holdout-20260901T120000Z"
         sealed = [f"sealed-{i:04d}" for i in range(5)]

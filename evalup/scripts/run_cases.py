@@ -1885,6 +1885,9 @@ class Runner:
         self.holdout_looks = None
         self.status = "running"
         self.routing_rows = []      # SS5.2's run-level input, accumulated
+        # SS7 (#195): each trace id a case's response returned, to the first
+        # case that returned it, so a later case reusing one is caught.
+        self.trace_ids_seen = {}
         self.baseline_verdicts = baseline_verdicts
         # Set by run() from validate_baseline(): a pre-#38 baseline is keyed
         # on its release (_common.scoring_key), and comparison.json says so.
@@ -3478,10 +3481,15 @@ class Runner:
                     records = [self.invoke_once(case, n)
                                for n in range(1, self.k + 1)]
                     settled = self.settle_store(records)
+                    shared = self.shared_trace_reasons(records)
                     attempts = [
                         self.scored_attempt(case, record, expect_path, None,
-                                            scratches, settled)
-                        for record in records]
+                                            scratches, settled, reason)
+                        for record, reason in zip(records, shared)]
+                self.note_trace_ids(case_id, (
+                    turn["record"]["response"]["trace_id"]
+                    for attempt in attempts
+                    for turn in attempt.get("turns", [attempt])))
                 if any(a["record"]["crashed"] for a in attempts) \
                         and case.get("category") in CRASH_RATE_CATEGORIES:
                     self.crashes += 1
@@ -3569,17 +3577,64 @@ class Runner:
         return scratch, trace_collected, trace_reason
 
     def scored_attempt(self, case, record, expect_path, skip, scratches,
-                       settled=None):
-        """One repeat: materialize its scorer inputs, then score it (SS5)."""
+                       settled=None, shared=None):
+        """One repeat: materialize its scorer inputs, then score it (SS5).
+        `shared` is the reason its trace id is not its own (SS7); then it
+        reads no trace, as a conversation turn sharing one does."""
         scratch, trace_collected, trace_reason = self.scratch_for(
-            record, scratches, not skip, settled=settled)
+            record, scratches, not skip and not shared, settled=settled)
         layers = self.score_layers(case, record, skip, scratch, expect_path,
-                                   trace_collected, trace_reason)
-        return {"n": record["response"]["repeat"], "record": record,
-                "scratch": scratch, "layers": layers,
-                "verdict": roll_up(layers, skip),
-                "trace_collected": trace_collected,
-                "trace_reason": trace_reason}
+                                   trace_collected, trace_reason or shared)
+        attempt = {"n": record["response"]["repeat"], "record": record,
+                   "scratch": scratch, "layers": layers,
+                   "verdict": roll_up(layers, skip),
+                   "trace_collected": trace_collected,
+                   "trace_reason": trace_reason}
+        if shared:
+            attempt["trace_reason"] = shared
+            self.unscorable_trace_layers(attempt, shared)
+        return attempt
+
+    def shared_trace_reasons(self, records):
+        """SS7 (#195): per repeat, why its trace id is not its own, or None.
+
+        An id an earlier case returned, or one two of this case's repeats
+        returned, holds spans no reader can attribute to one request. Every
+        repeat holding a repeated id is marked, the first too: the k
+        repeats are sent before the one wait (#17), so each reads them all.
+        An earlier case is never re-scored: it read the store before this
+        case was sent. A repeat whose call failed keeps its infra_error."""
+        if not self.trace_state["collected"]:
+            return [None] * len(records)
+        ids = [record["response"]["trace_id"] for record in records]
+        reasons = []
+        for record, trace_id in zip(records, ids):
+            holders = [n for n, other in enumerate(ids, 1)
+                       if trace_id and other == trace_id]
+            earlier = self.trace_ids_seen.get(trace_id) if trace_id else None
+            if record["error"] or not (earlier or len(holders) > 1):
+                reasons.append(None)
+            elif earlier:
+                reasons.append(
+                    f"case {earlier} returned the same trace id {trace_id} "
+                    "earlier in this run, so no span in it can be "
+                    "attributed to this case (docs/runner-contract.md SS7)")
+            else:
+                reasons.append(
+                    "repeats {} returned the same trace id {}, so no span "
+                    "in it can be attributed to one repeat "
+                    "(docs/runner-contract.md SS7)".format(
+                        ", ".join(map(str, holders)), trace_id))
+        return reasons
+
+    def note_trace_ids(self, case_id, trace_ids):
+        """Remember each trace id `case_id` returned, for
+        shared_trace_reasons; the first case to return one keeps it."""
+        if not self.trace_state["collected"]:
+            return
+        for trace_id in trace_ids:
+            if trace_id:
+                self.trace_ids_seen.setdefault(trace_id, case_id)
 
     @staticmethod
     def publish(case_dir, attempt):
@@ -4476,6 +4531,23 @@ class Runner:
                         "id".format(verdict["case_id"], verdict["verdict"]))
         return None
 
+    def trace_ids_on_disk(self, case):
+        """Every trace id an adopted case's response.json files recorded:
+        the case's, each repeat's and each turn's."""
+        if not self.trace_state["collected"]:
+            return []
+        ids = []
+        case_dir = os.path.join(self.cases_dir, case["id"])
+        for root, dirs, files in os.walk(case_dir):
+            dirs.sort()
+            if "response.json" in files:
+                try:
+                    ids.append(read_json(os.path.join(
+                        root, "response.json")).get("trace_id"))
+                except (OSError, ValueError, AttributeError):
+                    continue
+        return [trace_id for trace_id in ids if isinstance(trace_id, str)]
+
     def crashed_on_disk(self, case):
         """execute_case's rule, read back: a crash on ANY repeat counts.
 
@@ -4501,6 +4573,10 @@ class Runner:
     def execute(self, already_done):
         for case in self.ordered_cases():
             if case["id"] in already_done:
+                # Read here, after pre-flight said whether traces are
+                # collected: a resumed run catches a shared id as a
+                # straight-through one does (SS7).
+                self.note_trace_ids(case["id"], self.trace_ids_on_disk(case))
                 continue
             verdict = self.execute_case(case)
             self.refresh_derived()
