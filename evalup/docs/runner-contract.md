@@ -14,9 +14,6 @@ Two constraints hold throughout:
    calling skill converts YAML → JSON (`convert_suite.py`), and that
    conversion is the run's parse.
 
-§9 (completeness) is the check every other section exists to make
-well-defined.
-
 ---
 
 ## 1. Invocation
@@ -439,7 +436,7 @@ For each case the runner walks this table top to bottom. A layer is
 **Not applicable ⇒ `"n/a"`. Applicable but disabled ⇒ `"unscorable"` with
 `blocked_by` copied from the capability matrix. Applicable, enabled, but its
 input could not be produced ⇒ `"unscored"` with a `reason`. None of these three
-is ever `pass`, and none is ever `fail`.**
+is ever `pass` or `fail`.**
 
 Four rules make that mechanical:
 
@@ -473,8 +470,7 @@ default id recognizer sees only `letters[-_]digits` tokens (`INV-1042`), so an
 app whose records are integer keys, UUIDs or separator-less ids scores its
 `allowed_record_ids` checks `unscorable` (`forbidden_record_ids` is a literal
 search and is unaffected). `scoring.id_pattern` comes from the profile's
-`record_id_pattern`: when allowed-id checks come back uniformly `unscorable`
-on an app that plainly returns ids, that field is unset or wrong.
+`record_id_pattern`.
 `validate_cases.py` warns `unrecognizable_record_ids` on those cases at
 generate time.
 
@@ -720,7 +716,7 @@ recorded on every run, traced or not.
 runner does not write reports). It reads a finished run directory — plus a
 second one for the paired diff, and a **declared price-table sidecar**, which
 is not in `plan.json`. Its output goes to stdout or `-o`, never into a run
-directory, so §6's tree is unchanged. TTFT is **reserved**, not built.
+directory (§6). TTFT is **reserved**, not built.
 **Cached tokens (#105):** a model's table entry may add
 `cache_read_per_mtok` and `cache_write_per_mtok` (both or neither; none
 ship). Only where the trace source declares cache counts to be parts of
@@ -853,7 +849,7 @@ id has none (a first attempt that died before its append).
 
 **Serial.** One case at a time, in the plan's case order, canaries first.
 `adapter.invocation.max_concurrency > 1` is **refused at plan validation with
-exit 2**, never warned about and downgraded.
+exit 2**, never downgraded.
 
 **Paced to a declared rate budget (#76).** `adapter.invocation.rate_limit`
 declares what the app's limiter allows: `min_interval_s` (the least gap
@@ -865,9 +861,9 @@ a restarted conversation), the runner waits until both forms hold. Each
 interval runs from the moment the earlier call *finished* (response or
 transport error). A wait is logged as a `pace`
 event in `run.log`, and the manifest records the block under `invocation`.
-A request's `sent_at` is stamped after the wait. A retry waits its
-`backoff_s`/`Retry-After` and then whatever of the pace is left, so the
-longer of the two. **The budget is per process:** a run started after
+A request's `sent_at` is stamped after the wait. A retry waits the
+longer of its `backoff_s`/`Retry-After` and the pace left.
+**The budget is per process:** a run started after
 another, a probe, or a `--resume` can share
 their last window: start one gap
 (max of `window_s`, `min_interval_s`) later, `earliest_start.not_before`
@@ -876,8 +872,8 @@ their last window: start one gap
 `--out` (else `null`, `unfinished`); pass the later. Absent with no
 recorded call within a gap. Pacing is transport only: no verdict, retry rule or
 `SCORING_VERSION` changes.
-Absent (or `null`), the runner sends each call as soon as the last finished,
-and the manifest and dry run carry no trace of it.
+Absent (or `null`): no wait, and neither the manifest nor the dry run
+shows it.
 
 **Verdict vocabulary**, unchanged from the rest of the harness:
 `pass | fail | unscored | skipped | infra_error | infra_incomplete`.
@@ -899,6 +895,13 @@ and the manifest and dry run carry no trace of it.
 
 **Infra and `skipped` verdicts never enter pass/fail denominators.** They are
 counted separately and reported.
+
+**One trace id, one request (#195).** With traces collected, a single-turn
+repeat whose trace id another repeat or an earlier case (adopted ones
+included) also returned reads no trace, for routing and `result_from_tool`
+too, and its `TRAJECTORY_LAYERS` (`loops` too) are `unscorable`, naming the
+id. Every repeat holding it is marked (one wait, §5.5); an earlier case is
+never re-scored.
 
 ### 7.1 Conversations (docs/multi-turn.md)
 

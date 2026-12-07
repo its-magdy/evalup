@@ -67,6 +67,20 @@ says when a release bumps it.
 
 ### Fixed
 
+- **A trace id returned twice is attributed to no request (#195).** A
+  single-turn case whose response returns a trace id already returned
+  earlier in the run, by another of its repeats or by an earlier case,
+  now gets `unscorable` on every trace-dependent layer (`loops`
+  included), naming the id, and reads no trace for routing or
+  `result_from_tool`: the conversations' rule (contract §7). Since #184
+  sends the k repeats before one wait, every repeat holding the id is
+  marked, the first too; an earlier case keeps its verdict, since it read
+  the store before the later case was sent. An app with distinct trace
+  ids gets byte-identical verdicts, so `SCORING_VERSION` did not move.
+  **An app that shares trace ids: re-pin its baseline** (`evalup
+  pin-baseline`) on a run with this version. A case that failed on a
+  trace layer can now pass on the layers left, and a paired comparison
+  against the old baseline would read that as an improvement.
 - **`converse` reads an approval interrupt after text as an interrupt
   (#212).** An `ag-ui` turn that streamed text and then stopped on an
   approval interrupt was recorded as a plain reply, so the conversation
