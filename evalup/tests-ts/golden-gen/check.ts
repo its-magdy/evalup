@@ -7,11 +7,13 @@
 // Prints the record count, the CPython that wrote the file, and every mismatch (the first 50); exit 1 on any.
 import { checkPyjson } from "./check_pyjson.ts";
 import { checkPynum } from "./check_pynum.ts";
+import { checkPystr } from "./check_pystr.ts";
 import { collect, readGolden } from "./golden.ts";
 
 const CHECKS: Record<string, (rec: Record<string, unknown>) => string[]> = {
   pyjson: checkPyjson,
   pynum: checkPynum,
+  pystr: checkPystr,
 };
 
 export function main(argv: string[]): number {

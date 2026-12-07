@@ -46,7 +46,7 @@
 //                                                      -> addMicros, addSeconds, replaceMicrosecond, totalSeconds
 //   textwrap: not used.
 
-import { PyDict, compareCodePoints } from "./_pyjson.ts";
+import { PyDict, compareCodePoints, items } from "./_pyjson.ts";
 import {
   PyFloat,
   PyTypeError,
@@ -429,13 +429,26 @@ function hasUnassigned(s: string): boolean {
   return false;
 }
 
+/** A character whose case CPython 3.11 leaves alone though ICU maps it: one Python does not know, or one whose
+ * ICU mapping is to a character Python does not know (a case pair Unicode completed later: ƛ -> U+A7DC). */
+function frozen(ch: string, f: (part: string) => string): boolean {
+  return hasUnassigned(ch) || hasUnassigned(f(ch));
+}
+
 function mapCase(s: string, f: (part: string) => string): string {
-  if (!hasUnassigned(s)) return f(s);
-  // A character CPython 3.11 does not know keeps its case; the parts between are mapped as wholes.
+  let ascii = true;
+  for (let i = 0; i < s.length; i++) {
+    if (s.charCodeAt(i) >= 0x80) {
+      ascii = false;
+      break;
+    }
+  }
+  if (ascii) return f(s);
+  // A frozen character keeps its case; the parts between are mapped as wholes (final sigma looks at context).
   let out = "";
   let part = "";
   for (const ch of s) {
-    if (pyUnassigned(ch.codePointAt(0) ?? 0)) {
+    if ((ch.codePointAt(0) ?? 0) >= 0x80 && frozen(ch, f)) {
       out += f(part) + ch;
       part = "";
     } else part += ch;
@@ -461,7 +474,7 @@ export function casefold(s: string): string {
     const fold = FOLDS.get(cp);
     if (fold !== undefined) out += fold;
     else if (cp < 0x80) out += cp >= 0x41 && cp <= 0x5a ? String.fromCharCode(cp + 32) : ch;
-    else out += pyUnassigned(cp) ? ch : ch.toLowerCase();
+    else out += frozen(ch, (x) => x.toLowerCase()) ? ch : ch.toLowerCase();
   }
   return out;
 }
@@ -595,14 +608,8 @@ export function pyRepr(x: unknown): string {
     return "{" + parts.join(", ") + "}";
   }
   if (isPlainObject(x)) {
-    const parts: string[] = [];
-    for (const k of Object.keys(x)) {
-      if (/^(?:0|[1-9][0-9]*)$/.test(k)) {
-        throw new PyTypeError(`a plain object with the integer-like key "${k}" has lost its order; build a PyDict`);
-      }
-      parts.push(strRepr(k) + ": " + pyRepr(x[k]));
-    }
-    return "{" + parts.join(", ") + "}";
+    // _pyjson's items() refuses an object JavaScript has reordered (an integer-like key).
+    return "{" + items(x).map(([k, v]) => strRepr(k) + ": " + pyRepr(v)).join(", ") + "}";
   }
   throw new PyTypeError(`pyRepr: no Python repr for a ${typeof x}`);
 }
@@ -1314,16 +1321,52 @@ function parseDigits(s: Bytes, p: number, n: number, start = 0): [number, number
   return [v, p];
 }
 
+// The ISO-week path runs the C calendar code on a year 0 too (its assert is compiled out), with C's truncating
+// division and remainder, and reports what comes out of it. These are those functions with C arithmetic.
+const cdiv = (a: number, b: number): number => Math.trunc(a / b);
+const crem = (a: number, b: number): number => a - cdiv(a, b) * b;
+
+function cYmdToOrd(y: number, m: number, d: number): number {
+  const z = y - 1;
+  const before = z * 365 + cdiv(z, 4) - cdiv(z, 100) + cdiv(z, 400);
+  return before + (DAYS_BEFORE_MONTH[m] ?? 0) + (m > 2 && isLeap(y) ? 1 : 0) + d;
+}
+
 function weekday(y: number, m: number, d: number): number {
-  return (((ymdToOrd(y, m, d) + 6) % 7) + 7) % 7;
+  return crem(cYmdToOrd(y, m, d) + 6, 7);
 }
 
 function isoWeek1Monday(year: number): number {
-  const firstDay = ymdToOrd(year, 1, 1);
-  const firstWeekday = (((firstDay + 6) % 7) + 7) % 7;
+  const firstDay = cYmdToOrd(year, 1, 1);
+  const firstWeekday = crem(firstDay + 6, 7);
   let week1Monday = firstDay - firstWeekday;
   if (firstWeekday > 3) week1Monday += 7;
   return week1Monday;
+}
+
+/** CPython's ord_to_ymd with C arithmetic. Past its domain (ordinal < 1) the month can leave 1..12, which
+ * new_datetime then reports; a table read out of bounds there counts as 0. */
+function cOrdToYmd(ordinal: number): [number, number, number] {
+  ordinal -= 1;
+  const n400 = cdiv(ordinal, 146097);
+  let n = crem(ordinal, 146097);
+  let year = n400 * 400 + 1;
+  const n100 = cdiv(n, 36524);
+  n = crem(n, 36524);
+  const n4 = cdiv(n, 1461);
+  n = crem(n, 1461);
+  const n1 = cdiv(n, 365);
+  n = crem(n, 365);
+  year += n100 * 100 + n4 * 4 + n1;
+  if (n1 === 4 || n100 === 4) return [year - 1, 12, 31];
+  const leap = n1 === 3 && (n4 !== 24 || n100 === 3);
+  let month = (n + 50) >> 5;
+  let preceding = (DAYS_BEFORE_MONTH[month] ?? 0) + (month > 2 && leap ? 1 : 0);
+  if (preceding > n) {
+    month -= 1;
+    preceding -= month >= 1 && month <= 12 ? daysInMonth(year, month) : 0;
+  }
+  return [year, month, n - preceding + 1];
 }
 
 /** parse_isoformat_date: [rv, year, month, day]. */
@@ -1357,7 +1400,7 @@ function parseIsoDate(s: Bytes, base: number, len: number): [number, number, num
       if (outOfRange) return [-5, 0, 0, 0];
     }
     if (isoDay <= 0 || isoDay >= 8) return [-6, 0, 0, 0];
-    const [yy, mm, dd] = ordToYmd(isoWeek1Monday(year) + (isoWeek - 1) * 7 + isoDay - 1);
+    const [yy, mm, dd] = cOrdToYmd(isoWeek1Monday(year) + (isoWeek - 1) * 7 + isoDay - 1);
     return [0, yy, mm, dd];
   }
   const m = parseDigits(s, p, 2);
