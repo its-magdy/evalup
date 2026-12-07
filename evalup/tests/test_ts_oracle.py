@@ -518,11 +518,8 @@ class TestDualMode(OracleCase):
             [str(launcher), "--stdin"], stdin=stdin, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env=self.env("dual", EVALUP_DUAL_ONLY="same"))
-        if data is not None:
-            proc.stdin.write(data)
-            proc.stdin.close()
         try:
-            out, err = proc.communicate(timeout=30)
+            out, err = proc.communicate(data, timeout=30)
         finally:
             if proc.poll() is None:
                 proc.kill()
