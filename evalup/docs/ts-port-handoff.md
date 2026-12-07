@@ -1,0 +1,348 @@
+# The TypeScript port: working doc for porters and reviewers
+
+evalup's 31 CLIs and 6 shared modules in `scripts/` are being ported from
+Python to TypeScript on Bun. This is the port's one working document. It is
+deleted in the cutover PR; until then, read it before porting or reviewing a
+file. The plan was decided by the owner on 2026-12-07 and is summarised here
+in full, because the note it came from is not in the repository.
+
+**State today:** Python is the shipped implementation and nothing calls the
+TypeScript. Users need Python and no Bun. After the cutover users need Bun
+and no Python; Python stays a dev-only requirement until stage 6.
+
+## 1. The plan in short
+
+1. **Regex.** Every user-supplied pattern is compiled and matched by
+   evalup's own engine, `scripts/_pyre.ts`: Python 3.9 `re` syntax and
+   semantics, a wall-clock check every 4,096 steps against
+   `REGEX_TIMEOUT_S = 2.0`, a `RegexTimeout` the callers turn into today's
+   "unscorable". A construct the engine does not support is refused by name
+   and position where `re.error` is reported today; never a fallback to a
+   literal or to native `RegExp`. evalup's own ~70 patterns go through
+   `_pyre` too, copied verbatim.
+2. **Runtime.** Bun ≥ 1.4.2 (`packageManager: bun@1.4.3`), Node unsupported.
+   The `.ts` files ship and run as they are: no bundle of evalup's own code.
+   The one third-party runtime dependency, eemeli `yaml`, is vendored as
+   `scripts/vendor/yaml.js`, built by esbuild from the version in `bun.lock`
+   and byte-compared by a test. Nothing else is imported from `node_modules`
+   at runtime.
+3. **Compatibility.** Byte-identical to Python for everything persisted,
+   hashed or printed on stdout, and the same exit codes. No state-version
+   bump, `scoring_version` unchanged, `harness_version` becomes 0.4.0. The
+   sealed holdout, replay checks, `plan_sha256` and the history series key
+   are hashes over `json.dumps` output, so "is the port right?" is a `cmp`.
+   §4 lists the only things allowed to differ.
+4. **Order.** Python stays untouched until one cutover PR. TypeScript lands
+   beside it, inert, one PR per stage or lane onto `main`, each green on
+   `ci-ok`. Feature work on `scripts/` is frozen meanwhile; a fix that
+   cannot wait lands in both. Python is deleted all at once at cutover, with
+   no fallback kept.
+
+## 2. Hard rules for a porter
+
+- **One file, one file.** `scripts/score_answer.py` becomes
+  `scripts/score_answer.ts`. `_common.ts` is one file mirroring
+  `_common.py`; it does not split. Exported names are the camelCase of the
+  Python name; constants and JSON keys are unchanged.
+- **No refactor.** Same functions, same order, same messages, same control
+  flow. A thing that looks wrong in the Python is ported as it is and
+  reported.
+- **No edit to any `*.py`**, to `bin/evalup`, a skill, an agent or the
+  README. A lane never edits a shared module either: it reports the need,
+  the coordinator lands a shared fix, the lanes rebase.
+- **Every CLI is directly runnable and exports its entry point:**
+
+  ```ts
+  export function main(argv: string[]): number { … }
+  if (import.meta.main) process.exit(main(process.argv.slice(2)));
+  ```
+
+  No CLI module imports another CLI's `main`.
+- **Relative imports carry `.ts`** (`import { die } from "./_common.ts"`).
+  No `paths`, no bare specifier except `node:` and `bun:` modules; `yaml`
+  only through `./vendor/yaml.js`, and only from `_yaml11.ts`.
+- **No native `RegExp` on a user pattern**, ever; use `_pyre`. A native
+  regex literal is allowed only for an evalup-authored pattern with
+  explicit ASCII classes, no `i` flag, none of `. $ \w \d \s \b`, no nested
+  quantifier, and never on a decision a verdict depends on. A test holds
+  the allowlist.
+- **JSON only through `_pyjson`.** No `JSON.parse`, no `JSON.stringify` on
+  anything persisted, hashed or printed.
+- **No `Object.keys`, `Object.entries`, `Object.values` or `for…in` on
+  parsed JSON.** Iterate with `_pyjson`'s `keys()`/`items()`, which keep the
+  order as read. JavaScript moves integer-like keys to the front.
+- **Rounding and number formatting only through `_pynum`:** `pyRound`,
+  `fmt`, `trueDiv`, `comb`, `median`. Where Python's value is a float, wrap
+  it with `float()`, so `1.0` does not print as `1`.
+- **Strings through `_pystr`** wherever Python counts code points or uses
+  its own whitespace set: `len`, slices, `strip`, `split`, `splitlines`,
+  `casefold`, sorting, `pyRepr` for every `!r`.
+- **YAML only through `_yaml11`.** Not `Bun.YAML`.
+- **A subprocess edge stays a subprocess**, so timeouts and isolation do
+  not change: `run_cases` → scorers, `gate` → `run_cases --verify`,
+  `candidate` → `stats`, `sim_replay` → `convert_suite` and `make_plan`,
+  and the `convert_suite` calls in `run_cases`, `converse`, `judge_run` and
+  `prelook_fix`. The argv is §6's, with `process.execPath` as the Bun.
+- **Float sums are plain left-to-right additions**, as Python 3.11 does.
+- **In-process tests move with their module:** `test_exec.py`,
+  `test_sent_history.py`, `test_rate_budget.py` and the `mock.patch` sites
+  are ported to `bun:test` in `tests-ts/` in the same PR, same test names,
+  same count. Subprocess tests stay Python until stage 6.
+- **No new dependency.** `package.json` holds dev tools only.
+
+## 3. Gotchas, each one measured
+
+| Python does | JavaScript or Bun does | Use |
+| --- | --- | --- |
+| PyYAML is YAML 1.1: `yes`, `on` are `true`; `010` is 8; `2026-12-07` is a date; `1:30` is 90; `1e3` is a string | `Bun.YAML` is 1.2: two strings, 10, a string, a string, 1000 | `_yaml11` |
+| `json.dumps(1.0)` is `1.0`; `1e16` prints `1e+16`, `0.00001` prints `1e-05` | `1`, `10000000000000000`, `0.00001` | `_pyjson`, `float()` |
+| `round(2.5)` is 2 and `round(0.125, 2)` is 0.12: half-even on the exact binary value | `Math.round(2.5)` is 3; `(0.125).toFixed(2)` is `0.13` | `_pynum.pyRound`, `fmt` |
+| `(?i)…` and `(?P<name>…)` are valid | `new RegExp` throws on both | `_pyre` |
+| `\Z` is end of text | accepted without `u`, and means a literal `Z` | `_pyre` |
+| a runaway pattern runs until `SIGALRM` at 2.0 s and is "unscorable" | after ~0.6 s Bun's engine returns `null`, with no error: `^(?:(a+)+$\|a+b)` on 200 `a` and a `b` reports no match, and the true answer is a match | `_pyre`'s clock |
+| a timeout stops the match | `worker.terminate()` does not stop a running regex; only killing the process does | `_pyre`'s clock |
+| a dict keeps insertion order for every key | `{"b":1,"10":2,"2":3}` iterates `2, 10, b` | `_pyjson` `keys()`/`items()` |
+| `len("😀")` is 1, slices and `[::-1]` are by code point | `.length` is 2; slices cut surrogate pairs | `_pystr` |
+| `sum([0.1] * 10)` is `0.9999999999999999` on 3.11 and `1.0` from 3.12 (compensated) | `0.9999999999999999`: plain addition | the oracle runs **Python 3.11.11** (`.tool-versions`); never compare against 3.12+ |
+| `$` matches before a final newline; `\w \d \b` are Unicode; `\s` includes U+001C–U+001F | `$` does not; `\w \d \b` are ASCII; `\s` is another set, without those four | `_pyre` |
+| a backreference to an unset group fails the match | it matches the empty string | `_pyre` |
+| `sorted()` of strings is by code point: U+FF5E before U+1F600 | `.sort()` is by UTF-16 unit: U+1F600 first | `_pystr` sort |
+| `strip()` and `split()` use Python's whitespace set: U+001C–U+001F and U+0085 are in it, U+FEFF is not | `trim()` leaves the first five and strips U+FEFF | `_pystr` |
+| `int` is unbounded; `isinstance(True, int)` is true | 2^53 limit; no int/float distinction | `_pyjson` gives `bigint` past 2^53−1; `isInt(x)` is Python's "int and not bool" |
+| a script reads no config from the caller's directory | Bun reads `./bunfig.toml` from the directory it is started in, and its `preload` runs inside the script | §6's argv |
+| — | Bun reads `./tsconfig.json` from there too: a `paths` entry `"*": ["./f.ts"]` runs `f.ts` instead of the script, exit 0 | not closed; §6 |
+| — | `--tsconfig-override=` works, and on Bun 1.4.2 also prints `Internal error: directory mismatch … this indicates a bug.` on stderr, every run, macOS and Linux | not used; §6 |
+| — | `bun --config <path> x.ts` and `bun -c <path> x.ts` run nothing and exit 0 | `--config=<path>`, with the `=` |
+
+Measured on Bun 1.4.3 (and 1.4.2 where named), 2026-12-07. The
+`worker.terminate()` row is from the plan's own measurements; every other
+row was re-run while this doc was written.
+
+## 4. Allowed to differ, and only these
+
+1. `--help` text, the `usage:` block included.
+2. argparse abbreviations (`--out` for `--output`): not supported.
+   `_argparse.ts` keeps `usage:` and `error:` on stderr and exit code 2.
+3. OS and library error strings embedded in a message (`[Errno 2] No such
+   file or directory: …`, an `http.client` message).
+4. The default User-Agent: set `evalup/<version>` explicitly.
+5. Unicode-table drift between CPython's tables and ICU's.
+6. Regex constructs `_pyre` refuses: flag `L`, `\N{NAME}`, atomic groups,
+   possessive quantifiers, a global flag not at the start, and a character
+   whose case folding differs under Unicode `i`. A suite that uses one
+   becomes unscorable with a named error in 0.4.0.
+
+Anything else that differs is a bug. A porter who needs a seventh line asks
+the coordinator; it is not added in a porting PR.
+
+## 5. Stages
+
+| Stage | What | How | Status |
+| --- | --- | --- | --- |
+| 0a | `package.json`, `bunfig.toml`, `tsconfig.json`, oxlint, CI job `ts`, the oracle, this doc | serial | done |
+| 0b | `_pyjson`, `_pynum`, `_pystr`, goldens from CPython 3.11 | parallel with 0c, 0d | not started |
+| 0c | `_pyre`, a fuzz corpus of ≥ 200k (pattern, flags, text) triples at zero differences | parallel | not started |
+| 0d | `_yaml11`, `scripts/vendor/yaml.js`, `_argparse` | parallel | not started |
+| 1 | `_common`, `_rubric`, `_history` | serial, one porter | not started |
+| 2a | pilot: `run_history`, `wait_run`, `write_artifact`, `make_plan`; then fix the harness and this doc | one lane | not started |
+| 2b-A | `score_answer`, `score_args`, `score_routing`, `score_execution`, `score_authz`, `trajectory_match`, `detect_loops`, `normalize_trace` | lane | not started |
+| 2b-B | `stats`, `score_cost`, `score_agreement`, `reduce_repeats`, `candidate`, `cluster_failures` | lane | not started |
+| 2b-C | `gate`, `pin_baseline`, `seal_record` | lane | not started |
+| 2b-D | `validate_cases`, `convert_suite`, `rule_report` | lane | not started |
+| 2b-E | `build_review_viewer`, `judge_run` | lane | not started |
+| 3 | `_sse`, `_jaeger`, `_exec` (with `exec_shim` and `test_exec`; a macOS leg), then `run_cases` in five commits: plan and validation; HTTP and SSE; exec mode; scoring; verify, resume, seal. First a spike: do Bun's `node:http` errors map 1:1 onto the `infra_error` taxonomy? | serial | not started |
+| 4 | `converse` → `sim_run`; `sim_replay`, `prelook_fix`. `converse`'s `flock` becomes an `O_EXCL` lockfile holding pid and start time | two lanes | not started |
+| 5 | cutover, one PR | serial | not started |
+| 6 | the remaining Python tests and fake apps to `bun:test`, one file per PR; then Python leaves CI | parallel | not started |
+
+**A stage's exit evidence** is the suite green under `EVALUP_IMPL=ts` for
+the test files it claims, with a rewrite count above zero for each (§7),
+plus, for the pure CLIs, `EVALUP_IMPL=dual` at zero mismatches.
+
+**Cutover gate (stage 5):** all 31 CLIs green under `EVALUP_IMPL=ts`; dual
+mode and the replay over recorded state (the quickstart, and the owner's
+live run directories, kept local) at zero differences; the Bun floor leg
+green; one live regression run at k = 1 on the owner's app with the
+TypeScript runner, infra rate 0, its recorded streams then scored offline
+by both implementations with identical results. Then, in that PR:
+`bin/evalup` as POSIX `sh`, `scripts/evalup.ts` (a static table, lazy
+`import()`, the same `-`/`_` rule, usage text and exit 2), the SessionStart
+hook `hooks/check-bun.sh`, the skills, README, CONTRIBUTING, CLAUDE.md and
+the CI template moved to `bin/evalup`, `demo.py` → `demo.ts`, the tests'
+`sys.executable, SCRIPTS / "x.py"` rewritten to a `cli("x")` helper,
+`scripts/*.py`, `ruff.toml` and the 3.9 floor job deleted, the oracle and
+this doc deleted, plugin 0.4.0.
+
+## 6. How a script is started
+
+```sh
+bun --no-install --no-env-file --config="$root/bunfig.toml" "$root/scripts/x.ts" …
+```
+
+`$root` is the plugin directory. Each flag is there for a measured reason:
+
+- `--no-install`: a missing import is an error, never a fetch from the
+  registry.
+- `--no-env-file`: the user's `.env` holds the app's secrets.
+- `--config=`: without it Bun reads the `bunfig.toml` of the directory it
+  is started in, which is the user's project, and runs its `preload`
+  inside the script. Only the `--config=<path>` spelling works: `--config
+  <path>` and `-c <path>` run nothing and exit 0, and `-c=<path>` does not
+  pin.
+
+So `bunfig.toml` ships with the plugin and is read at runtime. A script
+that starts a sibling passes the three flags again with
+`process.execPath`: a child started without `--config=` reads the user's
+`bunfig.toml` even when its parent was pinned (measured). One helper builds
+that argv; it is written in stage 1 and no CLI spells the flags itself.
+
+Two things no flag in that argv closes:
+
+- **The user's `tsconfig.json`.** Bun reads the one in its working
+  directory, and a `paths` entry whose pattern matches the script's path
+  and whose target is a fixed existing file (`"*": ["./f.ts"]`) runs that
+  file instead of the script, silently, exit 0. The common
+  `"*": ["./src/*"]` does not (no file at the mapped path), and relative
+  imports inside `scripts/` were not remapped by `"./*"` or `"*"`.
+  `--tsconfig-override="$root/tsconfig.json"` closes it on 1.4.3, but on
+  the 1.4.2 floor the same flag prints an `Internal error: directory
+  mismatch` line on stderr on every run, so it is left out. Raising the
+  floor to 1.4.3 and adding the flag is the owner's call at cutover (§11).
+- **`BUN_OPTIONS`** in the user's environment
+  (`BUN_OPTIONS="--preload x"` still preloads). The cutover decides whether
+  `bin/evalup` unsets it.
+
+## 7. The oracle
+
+`tests/ts_oracle/` holds a `sitecustomize.py` and its module. It is on
+nobody's path by default, and does nothing unless `EVALUP_IMPL` is set.
+
+```sh
+cd evalup
+export PYTHONPATH="$PWD/tests/ts_oracle" EVALUP_ORACLE_LOG=/tmp/oracle.log
+rm -f "$EVALUP_ORACLE_LOG"
+
+# The Python tests drive the TypeScript CLIs:
+EVALUP_IMPL=ts python3 -m unittest discover -s tests -p "test_score_cost.py"
+python3 tests/ts_oracle/evalup_ts_oracle.py report "$EVALUP_ORACLE_LOG" \
+  --require test_score_cost.py
+
+# Both run, and are compared:
+rm -f "$EVALUP_ORACLE_LOG"
+EVALUP_IMPL=dual python3 -m unittest discover -s tests
+python3 tests/ts_oracle/evalup_ts_oracle.py report "$EVALUP_ORACLE_LOG"
+```
+
+Use Python 3.11 for both (`uv run --python 3.11 python -m unittest …`).
+
+- **`ts`**: a start of `[python, …/scripts/x.py, …]`, or of `x.py` by its
+  shebang, becomes §6's argv on `x.ts` when `x.ts` exists (the script must
+  be in a directory named `scripts` and not start with `_`). It covers
+  `subprocess.run`, `call`, `check_call`, `check_output`, `Popen` and every
+  `os.exec*`, in the test process and in every Python child, so a Python
+  runner calls TypeScript scorers and `bin/evalup` dispatches to them.
+  `EVALUP_TS_ONLY="stats,score_cost"` narrows it.
+- **`dual`**: for the pure CLIs (the five scorers, `stats`, `score_cost`,
+  `score_agreement`, `validate_cases`, `make_plan`, `trajectory_match`,
+  `normalize_trace`, `detect_loops`, `reduce_repeats`, `cluster_failures`;
+  `EVALUP_DUAL_ONLY` replaces the list) that have an `x.ts`, the TypeScript
+  runs first, then the Python, and the caller gets the Python's result. A
+  difference in exit code, stdout bytes or normalised stderr exits 97 with
+  `EVALUP ORACLE MISMATCH` on stderr and a line in the log.
+- **The report is the conclusive check**, not the suite's exit code: a test
+  that expects a failure swallows exit 97, and a test file that starts no
+  script passes under `ts` having proven nothing. `report` exits 1 on any
+  mismatch and on a `--require`d test file with no rewrite.
+- **What it cannot reach:** `python -c`, `python -m`, and a module a test
+  imports in-process. Those tests are ported with their module (§2).
+- **Limits of `dual`:** both sides run in one working directory, so a CLI
+  that refuses to overwrite its own output, or prints a timestamp, shows as
+  a mismatch; take it off the list with `EVALUP_DUAL_ONLY` and compare it
+  under `ts` instead. The caller's timeout covers both runs. Files written
+  are not compared; that is the state replay's job (stage 5).
+- **stderr normalising** drops §4's items 1 and 2 only: the `usage:` block
+  before an `error:` line at exit 2, and the `.py`/`.ts` in `x.py: error:`.
+  With `-h` or `--help` in the arguments only the exit code is compared.
+  Item 3 has no pattern yet: add one in `normalise_stderr` with the port
+  that first meets it, naming the string.
+
+`tests/test_ts_oracle.py` tests the oracle on a fake scripts directory. It
+is part of the normal suite; the tests that start Bun skip where Bun is
+absent and run in CI's `ts` job, where `EVALUP_REQUIRE_BUN=1` makes a
+missing Bun a failure.
+
+## 8. Checks
+
+From `evalup/`, after `bun install --frozen-lockfile`:
+
+```sh
+bun run typecheck     # tsc -p tsconfig.json
+bun run lint:ts       # oxlint --type-aware scripts tests-ts
+bun test              # tests-ts/ only (bunfig.toml)
+```
+
+and CONTRIBUTING.md's three Python checks, unchanged. CI's `ts` job runs
+the three above on the pinned Bun and on the 1.4.2 floor. Read the run
+before calling anything green.
+
+## 9. Review checklist
+
+The reviewer gets the diff and the Python source, not the porter's summary.
+
+1. Each `x.ts` has an `x.py` of the same name; no `.py`, skill, agent,
+   README or `bin/evalup` is in the diff; no shared module is edited by a
+   lane.
+2. Function for function against the Python: same order of checks, same
+   messages byte for byte, same exit codes, same stdout/stderr split.
+3. `grep` the diff for `new RegExp`, a regex literal, `JSON.parse`,
+   `JSON.stringify`, `Object.keys`, `Object.entries`, `Object.values`,
+   `for (… in `, `Math.round`, `toFixed`, `toPrecision`, `.length` on text
+   that can hold non-BMP characters, `.sort()` with no comparator,
+   `.trim()`, `.split(/\s+/)`, `localeCompare`, `Bun.YAML`, `Date` parsing.
+   Each hit is either through a `_py*` module or justified in the PR.
+4. Every float Python would print as `N.0` is a `float()`; every division
+   that is `/` in Python is `trueDiv` or float division, every `//` is
+   floor division, and `%` on a negative number follows Python's sign.
+5. Every subprocess edge is still a subprocess, started through the
+   helper (§6), with the same timeout.
+6. `import.meta.main`, an exported `main(argv)`, `.ts` on relative imports,
+   nothing from `node_modules`.
+7. Evidence: the claimed test files green under `EVALUP_IMPL=ts`, the
+   report's rewrite count above zero for each, `dual` at zero mismatches
+   for the pure CLIs. The coordinator re-runs these and reads the CI run.
+8. Any new divergence is one of §4's, and is named in the PR.
+
+## 10. Decisions taken in stage 0a
+
+- **TypeScript tests live in `tests-ts/`**, the only root `bun test`
+  collects. Alternative: `tests/ts/`, inside the Python suite's directory;
+  rejected so that no runner ever walks the other's files.
+- **The oracle is two files with a name of their own**
+  (`evalup_ts_oracle.py`), because its directory goes on `PYTHONPATH` and a
+  short module name there would shadow one elsewhere.
+- **The `ts` job installs Python 3.11** and runs `test_ts_oracle.py`
+  itself, rather than adding Bun to the three `tests` legs. Alternative:
+  setup-bun in `tests`; rejected because those legs assert that the suite
+  needs nothing installed.
+- **`dual` runs TypeScript first and answers as Python did**, so a dual run
+  of the suite behaves as the Python suite does, plus the comparison.
+- **In `dual`, the program name in `x.py: error:` is normalised.** Stage 0d
+  decides what `_argparse.ts` prints there; if it prints `x.py`, drop the
+  normaliser.
+- **`--config=<plugin>/bunfig.toml` is in the argv**, on the measurement
+  the plan asked for. **`--tsconfig-override` is not**, because of what it
+  prints on the 1.4.2 floor (§6). Alternative: raise the floor to 1.4.3 and
+  add it; not taken, the floor is the owner's and is shared with another
+  plugin's hook.
+- **`yaml` and `esbuild` are pinned to exact versions** in `package.json`,
+  because the vendored bundle is compared byte for byte.
+
+## 11. Open, for the stage named
+
+- 0d: the program name in argparse's error line (above).
+- 1: the name and home of the helper that builds §6's argv.
+- 2a: an OS error string that reaches **stdout** (inside a JSON `error`
+  field) is compared byte for byte by `dual` today. Either the port
+  reproduces Python's string or the pilot adds a narrow, named exception.
+- 5 (owner): floor 1.4.3 plus `--tsconfig-override`, or floor 1.4.2 and
+  the `tsconfig.json` case in §6 left open. And `BUN_OPTIONS`.
