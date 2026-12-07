@@ -25,8 +25,42 @@ interface Allowed {
   why: string;
 }
 
-// Empty on purpose: stage 0c ships no native regex.
-const ALLOWED: Allowed[] = [];
+// Stage 0b's character tests. The `\p{…}` ones are the only way to reach ICU's Unicode tables; each is
+// anchored, single-character, flag `u` only, and its answer is then masked to CPython 3.11's Unicode 14 tables
+// (tests-ts/golden/pystr.jsonl.gz checks every code point). They classify characters; no user pattern reaches
+// them. Reviewed in #221.
+const ALLOWED: Allowed[] = [
+  {
+    file: "scripts/_pyjson.ts",
+    source: String.raw`/[^\x20-\x21\x23-\x5b\x5d-\x7e]/`,
+    why: "json.dumps(ensure_ascii=True)'s escape test: explicit ASCII ranges, no flags",
+  },
+  {
+    file: "scripts/_pyjson.ts",
+    source: String.raw`/[\x00-\x1f\x22\x5c]/`,
+    why: "json.dumps(ensure_ascii=False)'s escape test: explicit ASCII ranges, no flags",
+  },
+  {
+    file: "scripts/_pynum.ts",
+    source: String.raw`/^\p{Nd}/u`,
+    why: "one code point's Unicode decimal digit category for int()/float(), masked to CPython's tables",
+  },
+  {
+    file: "scripts/_pynum.ts",
+    source: String.raw`/^[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Zs}]/u`,
+    why: "str.isprintable()'s category test for repr(), masked to CPython's tables",
+  },
+  {
+    file: "scripts/_pystr.ts",
+    source: String.raw`/^\p{L}/u`,
+    why: "str.isalpha() for one code point, masked to CPython's tables",
+  },
+  {
+    file: "scripts/_pystr.ts",
+    source: String.raw`/^\p{N}/u`,
+    why: "str.isnumeric()-family test for one code point, masked to CPython's tables",
+  },
+];
 
 const ROOT = join(import.meta.dir, "..");
 
