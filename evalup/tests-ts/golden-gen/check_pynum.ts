@@ -23,8 +23,13 @@ import { errText, show } from "./golden.ts";
 
 const view = new DataView(new ArrayBuffer(8));
 
-/** The prefix of a difference that is a proposed divergence, not a mismatch. */
-export const DIVERGENCE = "DIVERGENCE(libm pow, 1 ulp)";
+/** The prefix of a platform-bound difference (a golden from another OS/CPU), not a mismatch. */
+export const PLATFORM = "PLATFORM";
+
+const HEX16 = /^[0-9a-f]{16}$/;
+
+/** This host as gen_pynum.py names a platform: sys.platform + "-" + machine (x86_64 -> x64, aarch64 -> arm64). */
+export const HOST = `${process.platform}-${process.arch}`;
 
 export function fromBits(hex: string): number {
   view.setBigUint64(0, BigInt("0x" + hex));
@@ -184,12 +189,12 @@ export function checkPynum(rec: Record<string, unknown>): string[] {
       return [`unknown record type ${t}`];
   }
   if (got === want) return [];
-  // float ** int: CPython calls the C library's pow(), which is not correctly rounded in every case (macOS's is
-  // one unit in the last place off in about 1 case in 1,000 here); pyPow is correctly rounded. A one-ulp
-  // difference there is the proposed divergence, reported apart; anything else is a mismatch.
-  if (t === "pow" && /^[0-9a-f]{16}$/.test(want) && /^[0-9a-f]{16}$/.test(got)) {
+  // pow and inv_cdf answer with the platform's C library (and, for inv_cdf, its compiler's FMA choice). A golden
+  // written on another platform is held to a few ulps there, reported apart; on its own platform, exactly.
+  const plat = typeof rec["plat"] === "string" ? rec["plat"] : null;
+  if (plat !== null && plat !== HOST && HEX16.test(want) && HEX16.test(got)) {
     const d = BigInt("0x" + got) - BigInt("0x" + want);
-    if (d === 1n || d === -1n) return [`${DIVERGENCE} ${what}: got ${got} want ${want}`];
+    if (d >= -4n && d <= 4n) return [`${PLATFORM} ${what}: got ${got} want ${want} (golden from ${plat})`];
   }
   return [`${what}: got ${show(got)} want ${show(want)}`];
 }

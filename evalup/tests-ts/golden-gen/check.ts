@@ -25,15 +25,15 @@ export function main(argv: string[]): number {
   }
   const { header, records } = readGolden(path);
   const all = collect(records, check);
-  const divergent = all.filter((line) => line.startsWith("DIVERGENCE"));
-  const bad = all.filter((line) => !line.startsWith("DIVERGENCE"));
+  const platformBound = all.filter((line) => line.startsWith("PLATFORM"));
+  const bad = all.filter((line) => !line.startsWith("PLATFORM"));
   process.stdout.write(
     `${path}: ${records.length} records from ${header.generator} seed ${header.seed} on ` +
       `${header.implementation} ${header.python} (${header.machine}): ${bad.length} mismatches, ` +
-      `${divergent.length} proposed-divergence differences\n`,
+      `${platformBound.length} platform-bound differences (golden from another platform)\n`,
   );
   const show = Number(process.env["CHECK_SHOW"] ?? 50);
-  for (const line of [...bad.slice(0, show), ...divergent.slice(0, 5)]) process.stdout.write(line + "\n");
+  for (const line of [...bad.slice(0, show), ...platformBound.slice(0, 5)]) process.stdout.write(line + "\n");
   return bad.length === 0 ? 0 : 1;
 }
 

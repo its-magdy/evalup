@@ -42,7 +42,10 @@
 //                                                                                  -> pyIntFromStr, pyFloatFromStr
 //   // and % on ints             judge_run sim_run run_history score_cost run_cases converse    -> floorDiv, pyMod
 //   sum() of floats               many: plain left-to-right addition (3.11; 3.12 compensates)         -> pySum
-//   float ** int (p ** i)         score_agreement: JS `**` is used as is; the goldens check it bit for bit.
+//   float ** int (p ** i)         score_agreement: the C library's pow() through bun:ffi, as CPython calls it
+//                                 (JavaScript's `**` is several ulps off for large exponents)        -> pyPow
+
+import { FFIType, dlopen } from "bun:ffi";
 
 // ---------------------------------------------------------------------------------------------------------------
 // Python's exception types, as far as a caller needs to tell them apart. `message` is Python's str(exc).
@@ -821,8 +824,50 @@ export function fma(a: number, b: number, c: number): number {
   return roundDyadic(sum, e);
 }
 
-/** Python's float ** int: the correctly rounded power, which is what the C library's pow() returns for these
- * operands (JavaScript's `**` is off by several units in the last place for large exponents). */
+// The platform's C math library, as CPython calls it: pow() for float ** int and log() for inv_cdf. CPython's
+// answer is whatever that library returns (macOS's pow is one ulp from correctly rounded in about 1 case in 1,000;
+// glibc's differs elsewhere), so the port calls the same library through bun:ffi. Loaded on first use. Where it
+// cannot be loaded, pow falls back to the correctly rounded power and log to Math.log; libmSource() says which.
+interface Libm {
+  pow: (x: number, y: number) => number;
+  log: (x: number) => number;
+}
+
+let libm: Libm | null | undefined;
+let libmPath = "";
+
+function loadLibm(): Libm | null {
+  if (libm !== undefined) return libm;
+  const candidates =
+    process.platform === "darwin" ? ["/usr/lib/libSystem.B.dylib", "libSystem.B.dylib"] : ["libm.so.6", "libm.so"];
+  for (const path of candidates) {
+    try {
+      const h = dlopen(path, {
+        pow: { args: [FFIType.f64, FFIType.f64], returns: FFIType.f64 },
+        log: { args: [FFIType.f64], returns: FFIType.f64 },
+      });
+      libm = { pow: h.symbols.pow, log: h.symbols.log };
+      libmPath = path;
+      return libm;
+    } catch {
+      // try the next name
+    }
+  }
+  libm = null;
+  return null;
+}
+
+/** Which pow()/log() the port uses: the library path, or "fallback" (correctly rounded pow, Math.log). */
+export function libmSource(): string {
+  return loadLibm() === null ? "fallback" : libmPath;
+}
+
+function libLog(x: number): number {
+  const m = loadLibm();
+  return m === null ? Math.log(x) : m.log(x);
+}
+
+/** Python's float ** int: CPython's float_pow, which calls the C library's pow(). */
 export function pyPow(x: number | PyFloat, n: number): PyFloatValue {
   return asFloat(pyPowNum(toNumber(x), n));
 }
@@ -830,10 +875,18 @@ export function pyPow(x: number | PyFloat, n: number): PyFloatValue {
 function pyPowNum(x: number, n: number): number {
   if (!Number.isInteger(n)) throw new PyTypeError("pyPow: an int exponent is required");
   if (n === 0) return 1;
-  if (!Number.isFinite(x) || x === 0) {
-    if (x === 0 && n < 0) throw new PyZeroDivisionError("0.0 cannot be raised to a negative power");
-    return x ** n;
-  }
+  if (x === 0 && n < 0) throw new PyZeroDivisionError("0.0 cannot be raised to a negative power");
+  const m = loadLibm();
+  const out = m === null || !Number.isFinite(x) || x === 0 ? powCorrectlyRounded(x, n) : m.pow(x, n);
+  // float_pow: errno ERANGE on overflow is an OverflowError; an underflow is not an error.
+  if (!Number.isFinite(out) && Number.isFinite(x)) throw new PyOverflowError("(34, 'Result too large')");
+  return out;
+}
+
+/** x ** n rounded once, exactly; the fallback where the C library cannot be loaded. */
+export function powCorrectlyRounded(x: number, n: number): number {
+  if (n === 0) return 1;
+  if (!Number.isFinite(x) || x === 0) return x ** n;
   const [m, e] = dyadic(x);
   const k = Math.abs(n);
   const mk = m ** BigInt(k);
@@ -841,7 +894,6 @@ function pyPowNum(x: number, n: number): number {
   let out: number;
   if (n > 0) out = roundDyadic(mk, ek);
   else out = ek <= 0 ? trueDivNum(1n << BigInt(-ek), mk) : trueDivNum(1n, mk << BigInt(ek));
-  if (!Number.isFinite(out)) throw new PyOverflowError("(34, 'Result too large')");
   return out;
 }
 
@@ -875,7 +927,7 @@ function invCdf(p: number, mu: number, sigma: number, fused: boolean): number {
     return f(x, sigma, mu);
   }
   let r = q <= 0.0 ? p : 1.0 - p;
-  r = Math.sqrt(-Math.log(r));
+  r = Math.sqrt(-libLog(r));
   if (r <= 5.0) {
     r = r - 1.6;
     num = poly(B_NUM, r);

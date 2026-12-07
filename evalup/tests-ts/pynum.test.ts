@@ -1,5 +1,5 @@
-// scripts/_pynum.ts against CPython 3.11: the committed golden (zero differences, bar the one proposed divergence
-// named below), then targeted cases. Expected values were printed by CPython 3.11.11 on macOS arm64.
+// scripts/_pynum.ts against CPython 3.11: the committed golden (zero differences; pow and inv_cdf exactly when run
+// on the platform that wrote it), then targeted cases. Expected values were printed by CPython 3.11.11 on macOS arm64.
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 
@@ -20,6 +20,8 @@ import {
   pyFloatFromStr,
   pyIntFromStr,
   pyMod,
+  libmSource,
+  powCorrectlyRounded,
   pyPow,
   pyRound,
   roundF,
@@ -30,10 +32,16 @@ import {
 } from "../scripts/_pynum.ts";
 import { dumps } from "../scripts/_pyjson.ts";
 import { PyDateTime, totalSeconds } from "../scripts/_pystr.ts";
-import { DIVERGENCE, checkPynum } from "./golden-gen/check_pynum.ts";
+import { HOST, PLATFORM, checkPynum } from "./golden-gen/check_pynum.ts";
 import { collect, readGolden } from "./golden-gen/golden.ts";
 
 const GOLDEN = join(import.meta.dir, "golden", "pynum.jsonl.gz");
+
+function fromHex(hex: string): number {
+  const v = new DataView(new ArrayBuffer(8));
+  v.setBigUint64(0, BigInt("0x" + hex));
+  return v.getFloat64(0);
+}
 
 describe("golden", () => {
   const { header, records } = readGolden(GOLDEN);
@@ -46,15 +54,16 @@ describe("golden", () => {
   });
 
   test("every record matches CPython", () => {
-    const bad = all.filter((line) => !line.startsWith(DIVERGENCE));
+    const bad = all.filter((line) => !line.startsWith(PLATFORM));
     expect(bad.slice(0, 20)).toEqual([]);
     expect(bad.length).toBe(0);
   });
 
-  test("the only differences are libm pow's, one ulp each, rare", () => {
-    const pows = records.filter((r) => r["t"] === "pow").length;
-    const divergent = all.filter((line) => line.startsWith(DIVERGENCE));
-    expect(divergent.length).toBeLessThan(pows / 200);
+  test("pow and inv_cdf match exactly on the golden's own platform, within 4 ulps elsewhere", () => {
+    const bound = all.filter((line) => line.startsWith(PLATFORM));
+    const own = records.some((r) => r["plat"] === HOST);
+    if (own) expect(bound).toEqual([]);
+    else expect(bound.length).toBeLessThan(records.length / 50);
   });
 });
 
@@ -167,7 +176,13 @@ describe("numbers", () => {
     expect(floatRepr(pySum(Array.from({ length: 10 }, () => 0.1)))).toBe("0.9999999999999999");
   });
 
-  test("float ** int is correctly rounded; JavaScript's ** is not", () => {
+  test("float ** int is the C library's pow, as CPython's; JavaScript's ** is not", () => {
+    expect(libmSource()).not.toBe("fallback");
+    // CPython 3.11.11 on macOS arm64 (libm, not correctly rounded here): 0x3a69e00193a4d1a3.
+    if (process.platform === "darwin") {
+      expect(floatRepr(pyPow(0.7765211146585814, 242))).toBe(floatRepr(fromHex("3a69e00193a4d1a3")));
+    }
+    expect(floatRepr(powCorrectlyRounded(0.7765211146585814, 242))).toBe(floatRepr(fromHex("3a69e00193a4d1a4")));
     // 0.8133860354370558 ** 329 from CPython (macOS libm); JavaScript's ** gives 0x39cf2afcae1c45f9.
     const view = new DataView(new ArrayBuffer(8));
     view.setFloat64(0, toNumber(pyPow(0.8133860354370558, 329)));

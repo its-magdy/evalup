@@ -11,6 +11,7 @@ import math
 import platform
 import statistics
 import struct
+import sys
 
 from _genlib import (
     SPECIAL_FLOATS,
@@ -26,6 +27,10 @@ from _genlib import (
 # clang contracts a * b + c into one FMA in CPython's C on arm64; x86-64
 # builds do not (see normalInvCdf in scripts/_pynum.ts).
 FUSED = platform.machine() in ("arm64", "aarch64")
+# pow() and log() come from the C library: these records are bound to this
+# platform, named as Bun names it (process.platform-process.arch).
+PLAT = sys.platform + "-" + {"x86_64": "x64", "aarch64": "arm64", "AMD64": "x64"}.get(
+    platform.machine(), platform.machine())
 
 
 def bits(x):
@@ -236,13 +241,13 @@ def records(seed, count):
                           -0.1, 0.075, 0.925, 0.425 + 0.5, 0.5 - 0.425])
         else:
             p = r.uniform(0.07, 0.93)
-        yield {"t": "invcdf", "b": bits(p), "fused": FUSED,
+        yield {"t": "invcdf", "b": bits(p), "fused": FUSED, "plat": PLAT,
                "out": attempt(lambda p: bits(nd.inv_cdf(p)), p)}
     r = rng(seed, "pow")
     for _ in range(count):
         p = r.random() if r.random() < 0.7 else rand_float(r, nonfinite=False)
         i = r.randint(0, 400)
-        yield {"t": "pow", "b": bits(p), "i": i,
+        yield {"t": "pow", "b": bits(p), "i": i, "plat": PLAT,
                "out": attempt(lambda p, i: bits(p ** i), p, i)}
     r = rng(seed, "sum")
     for _ in range(count // 5):
