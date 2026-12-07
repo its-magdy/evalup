@@ -1,9 +1,45 @@
 scripts/_pyre.ts and scripts/_pyre_tables.ts are a derived work of CPython 3.11's
 Lib/re/_parser.py, Lib/re/_compiler.py and Modules/_sre/sre_lib.h, and of its
-Unicode tables. CPython's licence, as shipped with CPython 3.11.14, follows.
+Unicode tables. CPython's licence, as shipped with CPython 3.11.14, follows
+in full below the line.
 
-Modules/_sre is also Copyright (c) 1997-2001 by Secret Labs AB, under the
-same terms.
+The three sources are Secret Labs' Regular Expression Engine (SRE), and carry
+Secret Labs AB's copyright:
+
+    Lib/re/_parser.py        Copyright (c) 1998-2001 by Secret Labs AB.  All rights reserved.
+    Lib/re/_compiler.py      Copyright (c) 1997-2001 by Secret Labs AB.  All rights reserved.
+    Modules/_sre (sre.c,     Copyright (c) 1997-2001 by Secret Labs AB.  All rights reserved.
+      sre_lib.h)
+
+The SRE notice, verbatim from Modules/_sre/sre.c and Lib/re/__init__.py:
+
+    This version of the SRE library can be redistributed under CNRI's
+    Python 1.6 license.  For any other use, please contact Secret Labs
+    AB (info@pythonware.com).
+
+    Portions of this engine have been developed in cooperation with
+    CNRI.  Hewlett-Packard provided funding for 1.6 integration and
+    other compatibility work.
+
+So the SRE parts are redistributed here under CNRI's Python 1.6 licence: the
+"CNRI LICENSE AGREEMENT FOR PYTHON 1.6.1" in section B below, not the PSF
+terms. The changes made to those sources by CPython's contributors since, and
+the Unicode data read from CPython 3.11.14, are under the "PYTHON SOFTWARE
+FOUNDATION LICENSE VERSION 2", also in section B.
+
+Summary of the changes made to the sources (clause 3 of both agreements). The
+full account is the header comment of scripts/_pyre.ts.
+  - Translated from Python and C to TypeScript, for str patterns only; bytes
+    patterns and the `pos` / `endpos` arguments are not implemented.
+  - The matcher's context stack is explicit typed arrays; a character set is
+    one compiled object in place of sre's CHARSET / BIGCHARSET words.
+  - A step clock was added: the matcher reads the wall clock every 4,096
+    steps and raises RegexTimeout past a caller's deadline.
+  - Three constructs CPython 3.11 accepts are refused by name: possessive
+    quantifiers, atomic groups, and \N{NAME}.
+  - The Unicode tables (word, digit, space, alpha, printable, identifier
+    classes; simple lower and upper case maps; re._casefix) are re-encoded
+    as text in scripts/_pyre_tables.ts.
 
 ----------------------------------------------------------------------
 

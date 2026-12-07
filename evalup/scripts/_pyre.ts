@@ -10,8 +10,10 @@
 // context stack, same mark save/restore points, same repeat contexts). That is deliberate: sre's capture and
 // backtracking quirks are part of what a pattern means, and only the same structure reproduces them. The oracle
 // is CPython 3.11 (tests-ts/golden-gen/gen_pyre_fuzz.py); the Unicode tables are read from it
-// (_pyre_tables.ts). CPython is Copyright (c) Python Software Foundation and Secret Labs AB, under the PSF
-// License Version 2; this file is a derived work of those three sources. The licence text is in LICENSE-PSF.txt.
+// (_pyre_tables.ts). This file is a derived work of those three sources, which are Secret Labs' Regular
+// Expression Engine: Copyright (c) 1997-2001 by Secret Labs AB, redistributed under CNRI's Python 1.6 licence,
+// with later changes Copyright (c) Python Software Foundation under the PSF License Version 2. Both licences,
+// the SRE notice and the summary of changes are in LICENSE-PSF.txt.
 //
 // All positions are code points, as in Python: `start()`, `end()`, `span()` and every slice count U+1F600 as one.
 //
