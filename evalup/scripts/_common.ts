@@ -385,8 +385,13 @@ export const ATTACK_CATEGORIES = ["adversarial-refusal"] as const;
 export const QUERYABLE_TRACE_SOURCES = ["otlp-file", "jaeger"] as const;
 
 /** infra_rate(infra_errors, n, skipped, ndigits=4): infra verdicts over the non-canary cases SENT. */
-export function infraRate(infraErrors: number, n: number, skipped: number, ndigits = 4): PyFloatValue {
-  const sent = n - skipped;
+export function infraRate(
+  infraErrors: number | bigint,
+  n: number | bigint,
+  skipped: number | bigint,
+  ndigits = 4,
+): PyFloatValue {
+  const sent = typeof n !== "bigint" && typeof skipped !== "bigint" ? n - skipped : BigInt(n) - BigInt(skipped);
   return sent ? roundF(trueDiv(infraErrors, sent), ndigits) : float(0);
 }
 
@@ -649,9 +654,9 @@ export class BadRun extends Error {
   override name = "BadRun";
 }
 
-/** bad_run. */
-export function badRun(message: string): never {
-  throw new BadRun(message);
+/** bad_run. Like any Python exception, str() of the message. */
+export function badRun(message: unknown): never {
+  throw new BadRun(pyStr(message));
 }
 
 /** os.path.basename: everything after the last "/" (Node's basename also drops a trailing slash). */
