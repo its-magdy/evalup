@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -504,6 +505,46 @@ class TestDualMode(OracleCase):
         self.assertEqual([(r["event"], r["script"], r["origin"])
                           for r in self.records()],
                          [("dual-mismatch", "x", "test_driver.py")])
+
+    def exec_same(self, stdin, data=None):
+        """A launcher that execs same.py, as bin/evalup does, started with
+        `stdin`; returns (stdout, seconds)."""
+        launcher = self.plugin / "bin" / "same-launcher"
+        self.write(launcher, LAUNCHER.format(python=sys.executable)
+                   .replace('"x.py"', '"same.py"'))
+        os.chmod(launcher, 0o755)
+        start = time.monotonic()
+        proc = subprocess.Popen(
+            [str(launcher), "--stdin"], stdin=stdin, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=self.env("dual", EVALUP_DUAL_ONLY="same"))
+        if data is not None:
+            proc.stdin.write(data)
+            proc.stdin.close()
+        try:
+            out, err = proc.communicate(timeout=30)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        self.assertEqual(proc.returncode, 0, err)
+        return out.decode(), time.monotonic() - start
+
+    def test_an_execd_script_does_not_wait_on_a_silent_inherited_pipe(self):
+        # The review's case: bin/evalup execs, so the wrapper sees the
+        # caller's stdin; a pipe that never speaks or closes must not hang.
+        read_end, write_end = os.pipe()
+        self.addCleanup(os.close, write_end)
+        try:
+            out, seconds = self.exec_same(read_end)
+        finally:
+            os.close(read_end)
+        self.assertEqual(out, "same --stdin \n")
+        self.assertLess(seconds, 15)
+
+    def test_an_execd_script_still_gets_piped_input(self):
+        out, _ = self.exec_same(subprocess.PIPE, b"piped")
+        self.assertEqual(out, "same --stdin piped\n")
+        self.assertEqual([r["event"] for r in self.records()], ["dual-ok"])
 
 
 if __name__ == "__main__":

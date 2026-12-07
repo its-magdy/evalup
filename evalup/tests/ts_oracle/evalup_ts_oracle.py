@@ -44,6 +44,7 @@ log cannot be read.
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import stat
@@ -58,6 +59,9 @@ OWN_BUNFIG = os.path.join(os.path.dirname(os.path.dirname(HERE)),
 
 MODES = ("ts", "dual")
 MISMATCH_EXIT = 97
+# How long dual waits for an exec'd script's inherited pipe to show data or
+# EOF before treating it as not meant for the script (dual_main).
+AUTO_STDIN_WAIT_S = 2.0
 
 # Decision 4, "The oracle", item 2: the CLIs that read their inputs and
 # print, so two runs of one argv can be compared.
@@ -399,11 +403,20 @@ def dual_main(argv):
                       or shutil.which("bun") or "bun")
     # An inherited stdin is the test runner's own: neither side may read it.
     # After an exec (bin/evalup) nobody knows whose it is, so it is read
-    # only when it is a pipe or a file, never a terminal or /dev/null.
+    # only when it is a file, or a pipe or socket that has data or EOF
+    # within AUTO_STDIN_WAIT_S -- what a caller's `input=` gives at once.
+    # A pipe that stays silent (a harness's open stdin) is left alone
+    # rather than waited on forever; one that sends data and then never
+    # closes still blocks (handoff doc §7).
     if stdin_mode == "auto":
         kind = os.fstat(0).st_mode
-        stdin_mode = "given" if (stat.S_ISFIFO(kind) or stat.S_ISREG(kind)
-                                 or stat.S_ISSOCK(kind)) else "inherit"
+        if stat.S_ISREG(kind):
+            stdin_mode = "given"
+        elif stat.S_ISFIFO(kind) or stat.S_ISSOCK(kind):
+            ready, _, _ = select.select([0], [], [], AUTO_STDIN_WAIT_S)
+            stdin_mode = "given" if ready else "inherit"
+        else:
+            stdin_mode = "inherit"
     data = sys.stdin.buffer.read() if stdin_mode == "given" else b""
 
     def run(cmd):

@@ -84,10 +84,24 @@ and no Python; Python stays a dev-only requirement until stage 6.
   and the `convert_suite` calls in `run_cases`, `converse`, `judge_run` and
   `prelook_fix`. The argv is §6's, with `process.execPath` as the Bun.
 - **Float sums are plain left-to-right additions**, as Python 3.11 does.
-- **In-process tests move with their module:** `test_exec.py`,
-  `test_sent_history.py`, `test_rate_budget.py` and the `mock.patch` sites
-  are ported to `bun:test` in `tests-ts/` in the same PR, same test names,
-  same count. Subprocess tests stay Python until stage 6.
+- **In-process tests move with their module.** Most test files also
+  import a `scripts/` module and call it directly, and the oracle cannot
+  see those calls (§7). Every test that calls a ported module in-process
+  is ported to `bun:test` in `tests-ts/` in the same PR, same test names,
+  same count. Subprocess tests stay Python until stage 6. Find them with
+  ```sh
+  grep -nE '^\s*(import|from) <module>\b' tests/test_*.py
+  ```
+  for each module the stage ports (indented imports count: several tests
+  import inside a function). On 2026-12-07 that matched, at top level:
+  `test_agreement`, `test_business_rules`, `test_exec`, `test_fault_app`,
+  `test_jaeger`, `test_multi_turn`, `test_pin_baseline`,
+  `test_prelook_fix`, `test_rate_budget`, `test_run_cases`,
+  `test_run_history`, `test_score_cost`, `test_sent_history`,
+  `test_sim_replay`, `test_sim_run`, `test_sse`, `test_validate_cases`;
+  inside functions also `test_converse`, `test_example`,
+  `test_gate_and_convert`, `test_judge_run`, `test_scorers`,
+  `test_wait_run`.
 - **No new dependency.** `package.json` holds dev tools only.
 
 ## 3. Gotchas, each one measured
@@ -112,7 +126,7 @@ and no Python; Python stays a dev-only requirement until stage 6.
 | a script reads no config from the caller's directory | Bun reads `./bunfig.toml` from the directory it is started in, and its `preload` runs inside the script | §6's argv |
 | — | Bun reads `./tsconfig.json` from there too: a `paths` entry `"*": ["./f.ts"]` runs `f.ts` instead of the script, exit 0 | not closed; §6 |
 | — | `--tsconfig-override=` works, and on Bun 1.4.2 also prints `Internal error: directory mismatch … this indicates a bug.` on stderr, every run, macOS and Linux | not used; §6 |
-| — | `bun --config <path> x.ts` and `bun -c <path> x.ts` run nothing and exit 0 | `--config=<path>`, with the `=` |
+| — | `bun --config <path> x.ts` and `bun -c <path> x.ts` do not run the script and exit 0, but the cwd `bunfig.toml`'s `preload` still runs | `--config=<path>`, with the `=` |
 
 Measured on Bun 1.4.3 (and 1.4.2 where named), 2026-12-07. The
 `worker.terminate()` row is from the plan's own measurements; every other
@@ -157,7 +171,11 @@ the coordinator; it is not added in a porting PR.
 
 **A stage's exit evidence** is the suite green under `EVALUP_IMPL=ts` for
 the test files it claims, with a rewrite count above zero for each (§7),
-plus, for the pure CLIs, `EVALUP_IMPL=dual` at zero mismatches.
+plus, for the pure CLIs, `EVALUP_IMPL=dual` at zero mismatches, **plus**
+§2's grep showing every in-process call of a ported module has a
+`bun:test` twin. A rewrite count above zero says one subprocess start was
+rewritten; it says nothing about the same file's in-process tests, which
+still check only the Python.
 
 **Cutover gate (stage 5):** all 31 CLIs green under `EVALUP_IMPL=ts`; dual
 mode and the replay over recorded state (the quickstart, and the owner's
@@ -187,8 +205,8 @@ bun --no-install --no-env-file --config="$root/bunfig.toml" "$root/scripts/x.ts"
 - `--config=`: without it Bun reads the `bunfig.toml` of the directory it
   is started in, which is the user's project, and runs its `preload`
   inside the script. Only the `--config=<path>` spelling works: `--config
-  <path>` and `-c <path>` run nothing and exit 0, and `-c=<path>` does not
-  pin.
+  <path>` and `-c <path>` do not run the script yet still run the cwd's
+  `preload`, exit 0; and `-c=<path>` does not pin.
 
 So `bunfig.toml` ships with the plugin and is read at runtime. A script
 that starts a sibling passes the three flags again with
@@ -259,8 +277,16 @@ Use Python 3.11 for both (`uv run --python 3.11 python -m unittest …`).
 - **Limits of `dual`:** both sides run in one working directory, so a CLI
   that refuses to overwrite its own output, or prints a timestamp, shows as
   a mismatch; take it off the list with `EVALUP_DUAL_ONLY` and compare it
-  under `ts` instead. The caller's timeout covers both runs. Files written
-  are not compared; that is the state replay's job (stage 5).
+  under `ts` instead. The caller's timeout covers both runs, and when it
+  fires it kills only the wrapper: the TS or Python child it was waiting
+  on keeps running and may still write into a run or temp directory, so a
+  timeout under `dual` is a failed run to rerun, never evidence. Files
+  written are not compared; that is the state replay's job (stage 5).
+- **stdin after an exec** (`bin/evalup`): the wrapper cannot tell whose
+  stdin it inherited. It reads a regular file; a pipe or socket only if it
+  shows data or EOF within `AUTO_STDIN_WAIT_S` (2 s), else neither side
+  gets stdin. A pipe that sends data and then never closes still blocks,
+  and data meant for the test runner itself would be read.
 - **stderr normalising** drops §4's items 1 and 2 only: the `usage:` block
   before an `error:` line at exit 2, and the `.py`/`.ts` in `x.py: error:`.
   With `-h` or `--help` in the arguments only the exit code is compared.
