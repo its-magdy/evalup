@@ -25,6 +25,7 @@ import {
   pyDict,
   pyEq,
   type PyKey,
+  truthy,
   tuple,
   rawDecode,
   values,
@@ -360,5 +361,17 @@ describe("pyEq", () => {
     expect(pyEq(loads('{"a": 1}'), loads('{"a": 1, "b": 2}'))).toBe(false);
     expect(pyEq(null, null)).toBe(true);
     expect(pyEq(null, 0)).toBe(false);
+  });
+});
+
+describe("truthy (stage 1)", () => {
+  test("Python's bool() over the value model", () => {
+    // bool(x) for each, as CPython 3.11.11 answers
+    const falsy: unknown[] = [null, false, 0, -0, 0n, new PyFloat(0), new PyFloat(-0), "", [], tuple(), new PyDict(),
+      new Map(), new Uint8Array()];
+    const truthyValues: unknown[] = [true, 1, -1, 0.5, NaN, Infinity, 2n ** 64n, new PyFloat(1), " ", "0", [0],
+      tuple(null), loads('{"a": null}'), new Uint8Array([0])];
+    for (const x of falsy) expect(truthy(x)).toBe(false);
+    for (const x of truthyValues) expect(truthy(x)).toBe(true);
   });
 });

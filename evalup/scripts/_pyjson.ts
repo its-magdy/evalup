@@ -280,6 +280,22 @@ export function isBool(x: unknown): x is boolean {
   return typeof x === "boolean";
 }
 
+/** bool(x) for the value model: None, False, a zero (0, 0.0, -0.0, 0n), "", and an empty list, tuple, dict or
+ * bytes are false; everything else is true, a NaN included. `x or y` is `truthy(x) ? x : y`. Added in stage 1. */
+export function truthy(x: unknown): boolean {
+  if (x === null || x === undefined || x === false) return false;
+  if (x === true) return true;
+  if (typeof x === "number") return x !== 0;
+  if (typeof x === "bigint") return x !== 0n;
+  if (typeof x === "string") return x.length > 0;
+  if (x instanceof PyFloat) return x.value !== 0;
+  if (Array.isArray(x)) return x.length > 0;
+  if (x instanceof PyTuple) return x.items.length > 0;
+  if (x instanceof PyDict || x instanceof Map) return x.size > 0;
+  if (x instanceof Uint8Array) return x.length > 0;
+  return true;
+}
+
 function isArrayIndex(k: string): boolean {
   // What JavaScript orders first in a plain object: a canonical array index, 0 .. 2^32 − 2.
   if (k.length === 0 || k.length > 10) return false;
