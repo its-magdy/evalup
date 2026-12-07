@@ -127,6 +127,11 @@ and no Python; Python stays a dev-only requirement until stage 6.
 | — | Bun reads `./tsconfig.json` from there too: a `paths` entry `"*": ["./f.ts"]` runs `f.ts` instead of the script, exit 0 | not closed; §6 |
 | — | `--tsconfig-override=` works, and on Bun 1.4.2 also prints `Internal error: directory mismatch … this indicates a bug.` on stderr, every run, macOS and Linux | not used; §6 |
 | — | `bun --config <path> x.ts` and `bun -c <path> x.ts` do not run the script and exit 0, but the cwd `bunfig.toml`'s `preload` still runs | `--config=<path>`, with the `=` |
+| `4/2`, `round(3/3, 4)`, `median([1,3])`, `(b-a).total_seconds()` are floats and dump as `2.0`, `1.0`, `2.0`, `5.0` | an integral result is just `2`, so it dumps as `2` | `_pynum`'s helpers return `PyFloatValue` (`number \| PyFloat`); wrap a computed float with `asFloat`/`float()`, read it with `toNumber`. A float literal that happens to be integral (`1.5e300`, `0.0`) is an int unless wrapped |
+| a `1.0` read from JSON is a float, `== 1`, and dedupes with `1` in a set | it is a `PyFloat` object: `typeof` is `"object"`, `=== 1` is false, a `Set` keeps both | test with `isNumber`/`isInt`/`isFloat`, compare with `pyEq`; `typeof x === "number"` is banned in `scripts/*.ts` (`tests-ts/pycompat-lint.test.ts`) |
+| `int("١٢٣")` is 123, `float(" 1_5\u3000")` is 15.0, `int("²")` raises | `Number` gives `NaN`, `parseInt` gives a prefix | `pyIntFromStr`, `pyFloatFromStr` |
+| `open(p, encoding="utf-8").read()` keeps a BOM (so `json.loads` refuses it) and turns `\r\n`/`\r` into `\n`; `.encode()` raises on a lone surrogate | `TextDecoder` and `Bun.file().text()` drop the BOM and keep `\r\n`; `TextEncoder` writes U+FFFD | `_pystr.readText`/`decodeTextFile`/`utf8Decode`/`utf8Encode`/`writeText` |
+| `float ** int` and `math.log` call the C library | `**` and `Math.log` can be many ulps off | `_pynum.pyPow` (libm through `bun:ffi`) |
 
 Measured on Bun 1.4.3 (and 1.4.2 where named), 2026-12-07. The
 `worker.terminate()` row is from the plan's own measurements; every other
@@ -145,8 +150,20 @@ row was re-run while this doc was written.
    possessive quantifiers, a global flag not at the start, and a character
    whose case folding differs under Unicode `i`. A suite that uses one
    becomes unscorable with a named error in 0.4.0.
+7. Nesting limits: `json.loads` past 992 levels and `json.dumps` past 991
+   raise RecursionError; Python's limit depends on how deep its stack
+   already is.
+8. Platform-bound float results: `float ** int` and `NormalDist.inv_cdf`
+   follow the host's C library and FMA build, as CPython itself does, so
+   a golden written on one platform is held to 4 ulps on another. Without
+   `bun:ffi` they fall back to a correctly rounded `pow` and `Math.log`.
+9. `strftime("%Y")` for a year below 1000 is padded to four digits
+   (platform-dependent in Python; no script reaches such a year).
+10. Python-only string states no input can produce: two adjacent lone
+    surrogates (one astral character in JS), and a NaN dict key, which
+    equals itself in `PyDict` where Python compares by identity.
 
-Anything else that differs is a bug. A porter who needs a seventh line asks
+Anything else that differs is a bug. A porter who needs another line asks
 the coordinator; it is not added in a porting PR.
 
 ## 5. Stages
@@ -154,9 +171,9 @@ the coordinator; it is not added in a porting PR.
 | Stage | What | How | Status |
 | --- | --- | --- | --- |
 | 0a | `package.json`, `bunfig.toml`, `tsconfig.json`, oxlint, CI job `ts`, the oracle, this doc | serial | done |
-| 0b | `_pyjson`, `_pynum`, `_pystr`, goldens from CPython 3.11 | parallel with 0c, 0d | not started |
-| 0c | `_pyre`, a fuzz corpus of ≥ 200k (pattern, flags, text) triples at zero differences | parallel | not started |
-| 0d | `_yaml11`, `scripts/vendor/yaml.js`, `_argparse` | parallel | not started |
+| 0b | `_pyjson`, `_pynum`, `_pystr`, goldens from CPython 3.11 | parallel with 0c, 0d | done (#221) |
+| 0c | `_pyre`, a fuzz corpus of ≥ 200k (pattern, flags, text) triples at zero differences | parallel | review fixes (#222) |
+| 0d | `_yaml11`, `scripts/vendor/yaml.js`, `_argparse` | parallel | review fixes (#223) |
 | 1 | `_common`, `_rubric`, `_history` | serial, one porter | not started |
 | 2a | pilot: `run_history`, `wait_run`, `write_artifact`, `make_plan`; then fix the harness and this doc | one lane | not started |
 | 2b-A | `score_answer`, `score_args`, `score_routing`, `score_execution`, `score_authz`, `trajectory_match`, `detect_loops`, `normalize_trace` | lane | not started |
