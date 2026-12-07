@@ -422,6 +422,9 @@ export function pyRepr(x: unknown): string {
   if (x instanceof PyTuple) {
     return "(" + x.items.map(pyRepr).join(", ") + (x.items.length === 1 ? "," : "") + ")";
   }
+  if (x instanceof PyDate && !(x instanceof PyDateTime)) return `datetime.date(${x.year}, ${x.month}, ${x.day})`;
+  if (x instanceof PyDateTime) return dateTimeRepr(x);
+  if (x instanceof Uint8Array) return bytesRepr(x);
   if (x instanceof PyDict || x instanceof Map) {
     const parts: string[] = [];
     for (const [k, v] of x as Map<unknown, unknown>) parts.push(pyRepr(k) + ": " + pyRepr(v));
@@ -432,6 +435,34 @@ export function pyRepr(x: unknown): string {
     return "{" + items(x).map(([k, v]) => strRepr(k) + ": " + pyRepr(v)).join(", ") + "}";
   }
   throw new PyTypeError(`pyRepr: no Python repr for a ${pyTypeName(x)}`);
+}
+
+/** repr(datetime): trailing zero second and microsecond left out, the tzinfo a fixed-offset timezone. */
+function dateTimeRepr(x: PyDateTime): string {
+  const fields = [x.year, x.month, x.day, x.hour, x.minute];
+  if (x.microsecond !== 0) fields.push(x.second, x.microsecond);
+  else if (x.second !== 0) fields.push(x.second);
+  let tz = "";
+  if (x.utcoffset !== null) {
+    tz = x.utcoffset === 0 ? ", tzinfo=datetime.timezone.utc" : `, tzinfo=datetime.timezone(${timedeltaRepr(x.utcoffset)})`;
+  }
+  return `datetime.datetime(${fields.join(", ")}${tz})`;
+}
+
+/** repr(bytes). */
+function bytesRepr(bytes: Uint8Array): string {
+  const quote = bytes.includes(0x27) && !bytes.includes(0x22) ? '"' : "'";
+  let out = `b${quote}`;
+  for (const b of bytes) {
+    const ch = String.fromCharCode(b);
+    if (ch === quote || ch === "\\") out += `\\${ch}`;
+    else if (b === 0x09) out += "\\t";
+    else if (b === 0x0a) out += "\\n";
+    else if (b === 0x0d) out += "\\r";
+    else if (b < 0x20 || b >= 0x7f) out += `\\x${b.toString(16).padStart(2, "0")}`;
+    else out += ch;
+  }
+  return out + quote;
 }
 
 /** str(x): a str as it is, anything else as repr (which is str for every type above). */
@@ -563,11 +594,16 @@ export class PyDate {
   readonly year: number;
   readonly month: number;
   readonly day: number;
+  readonly pyTypeName = "date";
   constructor(year: number, month: number, day: number) {
     checkDate(year, month, day);
     this.year = year;
     this.month = month;
     this.day = day;
+  }
+  /** A dict key: equal dates are one key, and a date is never equal to a datetime. */
+  pyHashKey(): string {
+    return `date(${isoformat(this)})`;
   }
 }
 
@@ -602,6 +638,11 @@ export class PyDateTime {
     this.second = second;
     this.microsecond = microsecond;
     this.utcoffset = utcoffset;
+  }
+  readonly pyTypeName = "datetime";
+  /** A dict key: aware datetimes are equal when their UTC instants are, and never equal a naive one. */
+  pyHashKey(): string {
+    return this.utcoffset === null ? `datetime(${isoformat(this)})` : `datetime@${epochMicros(this)}`;
   }
 }
 

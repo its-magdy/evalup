@@ -12,15 +12,10 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-  hashKey,
-  loadYaml,
-  PyDict,
-  PyFloat,
-  pyFloatRepr,
-  YamlDate,
-  YamlError,
-} from "../scripts/_yaml11.ts";
+import { PyDict, PyTuple, dumps } from "../scripts/_pyjson.ts";
+import { PyFloat } from "../scripts/_pynum.ts";
+import { isoformat, PyDate } from "../scripts/_pystr.ts";
+import { loadYaml, PySet, YamlError, type YamlKey, type YamlValue } from "../scripts/_yaml11.ts";
 import { type GoldenCase, normalise, run } from "./golden/yaml11_encode.ts";
 
 interface Golden {
@@ -79,33 +74,54 @@ describe("goldens from CPython + PyYAML", () => {
   });
 });
 
-describe("the value types", () => {
-  test("ints are numbers, bigint past 2^53 - 1; integral floats are PyFloat", () => {
-    const doc = loadYaml("a: 1\nb: 1.0\nc: 0.5\nd: 12345678901234567890\ne: -0.0\nf: .nan\n");
-    expect(doc).toBeInstanceOf(PyDict);
-    const map = doc as PyDict;
+describe("the value types (stage 0b's)", () => {
+  type Dict = PyDict<YamlValue, YamlKey>;
+
+  test("ints are numbers, bigint past 2^53 - 1; integral floats are PyFloat; NaN is a PyFloat", () => {
+    const map = loadYaml("a: 1\nb: 1.0\nc: 0.5\nd: 12345678901234567890\ne: -0.0\nf: .nan\n") as Dict;
+    expect(map).toBeInstanceOf(PyDict);
     expect(map.get("a")).toBe(1);
     expect(map.get("b")).toBeInstanceOf(PyFloat);
     expect((map.get("b") as PyFloat).value).toBe(1);
     expect(map.get("c")).toBe(0.5);
     expect(map.get("d")).toBe(12345678901234567890n);
     expect(Object.is((map.get("e") as PyFloat).value, -0)).toBe(true);
-    expect(Number.isNaN(map.get("f"))).toBe(true);
+    expect(Number.isNaN((map.get("f") as PyFloat).value)).toBe(true);
   });
 
-  test("a dict keeps integer-like keys where they were written", () => {
-    const map = loadYaml("b: 1\n'10': 2\n'2': 3\n1: 4\n") as PyDict;
-    expect(map.keys()).toEqual(["b", "10", "2", 1]);
+  test("a dict keeps integer-like keys where they were written, with Python key equality", () => {
+    const map = loadYaml("b: 1\n'10': 2\n'2': 3\n1: 4\n") as Dict;
+    expect([...map.keys()]).toEqual(["b", "10", "2", 1]);
     expect(map.get(true)).toBe(4);
-    expect(hashKey(1)).toBe(hashKey(true));
-    expect(hashKey(1)).toBe(hashKey(new PyFloat(1)));
+    expect(map.get(new PyFloat(1))).toBe(4);
   });
 
-  test("a date is a YamlDate whose isoformat is what convert_suite writes", () => {
-    const map = loadYaml("as_of: 2026-09-01\n") as PyDict;
+  test("_pyjson writes what convert_suite's json.dumps writes", () => {
+    const map = loadYaml("b: 1.0\n10: [x, 2]\nc: {d: ~}\n") as Dict;
+    expect(dumps(map)).toBe('{"b": 1.0, "10": ["x", 2], "c": {"d": null}}');
+  });
+
+  test("two .nan keys are one key, two float('nan') keys are two", () => {
+    expect(() => loadYaml(".nan: a\n.NaN: b\n")).toThrow(YamlError);
+    const map = loadYaml("!!float nan: a\n!!float nan: b\n") as Dict;
+    expect(map.size).toBe(2);
+  });
+
+  test("a date is _pystr's PyDate, a usable dict key", () => {
+    const map = loadYaml("as_of: 2026-09-01\n2026-09-01: x\n") as Dict;
     const date = map.get("as_of");
-    expect(date).toBeInstanceOf(YamlDate);
-    expect((date as YamlDate).isoformat()).toBe("2026-09-01");
+    expect(date).toBeInstanceOf(PyDate);
+    expect(isoformat(date as PyDate)).toBe("2026-09-01");
+    expect(map.get(new PyDate(2026, 9, 1))).toBe("x");
+  });
+
+  test("!!set is a PySet, !!omap a list of PyTuple", () => {
+    const map = loadYaml("s: !!set {a, b}\no: !!omap [x: 1]\n") as Dict;
+    expect(map.get("s")).toBeInstanceOf(PySet);
+    expect((map.get("s") as PySet).values()).toEqual(["a", "b"]);
+    const omap = map.get("o") as PyTuple[];
+    expect(omap[0]).toBeInstanceOf(PyTuple);
+    expect(omap[0]?.items).toEqual(["x", 1]);
   });
 
   test("a duplicate key is a YamlError with convert_suite's message", () => {
@@ -119,13 +135,5 @@ describe("the value types", () => {
     const err = caught as YamlError;
     expect(err.problem).toBe("duplicate key 'a': YAML keeps only the last, so the earlier value would vanish silently");
     expect(err.problemMark).toEqual({ line: 1, column: 0, pointer: 5 });
-  });
-
-  test("float repr is Python's", () => {
-    expect(pyFloatRepr(1e16)).toBe("1e+16");
-    expect(pyFloatRepr(1e15)).toBe("1000000000000000.0");
-    expect(pyFloatRepr(0.0001)).toBe("0.0001");
-    expect(pyFloatRepr(0.00001)).toBe("1e-05");
-    expect(pyFloatRepr(-1.5e-7)).toBe("-1.5e-07");
   });
 });

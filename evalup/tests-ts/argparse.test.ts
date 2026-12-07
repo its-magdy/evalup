@@ -14,11 +14,10 @@ import {
   type MutuallyExclusiveGroup,
   type Namespace,
   type Nargs,
-  pyFloat,
-  pyInt,
   SUPPRESS,
   type TypeFunc,
 } from "../scripts/_argparse.ts";
+import { floatRepr, PyFloat, pyFloatFromStr, pyIntFromStr, toNumber } from "../scripts/_pynum.ts";
 
 type Tagged =
   | { t: "null" }
@@ -82,9 +81,9 @@ function decode(tagged: Tagged): unknown {
     case "bool":
       return tagged.v;
     case "int":
-      return pyInt(tagged.v);
+      return pyIntFromStr(tagged.v);
     case "float":
-      return pyFloat(tagged.v);
+      return pyFloatFromStr(tagged.v);
     case "str":
       return tagged.v;
     case "func":
@@ -94,14 +93,14 @@ function decode(tagged: Tagged): unknown {
   }
 }
 
-/** A canonical string for comparing a Python value with a TS one: numbers by value, int or float alike. */
+/** A canonical string for comparing a Python value with a TS one: an int is not a float (700 is not 700.0). */
 function canon(value: unknown): string {
   if (value === null || value === undefined) return "None";
   if (typeof value === "boolean") return value ? "True" : "False";
-  if (typeof value === "bigint") return `n:${value}`;
+  if (typeof value === "bigint") return `int:${value}`;
+  if (value instanceof PyFloat) return `float:${floatRepr(value.value)}`;
   if (typeof value === "number") {
-    if (Number.isNaN(value)) return "n:nan";
-    return Number.isInteger(value) ? `n:${BigInt(value)}` : `n:${value}`;
+    return Number.isInteger(value) ? `int:${BigInt(value)}` : `float:${floatRepr(value)}`;
   }
   if (typeof value === "string") return `s:${JSON.stringify(value)}`;
   if (value instanceof Func) return `f:${value.name}`;
@@ -110,17 +109,19 @@ function canon(value: unknown): string {
 }
 
 /** converse.backoff_list, the one custom `type` the CLIs use. */
-function backoff_list(text: string): number[] {
-  const values: number[] = [];
+function backoff_list(text: string): Array<number | PyFloat> {
+  const values: Array<number | PyFloat> = [];
   for (const part of text.split(",")) {
     if (part.trim() === "") continue;
     try {
-      values.push(pyFloat(part));
+      values.push(pyFloatFromStr(part));
     } catch {
       throw new ArgumentTypeError("a comma list of seconds");
     }
   }
-  if (values.length === 0 || values.some((v) => v < 0)) throw new ArgumentTypeError("a comma list of seconds >= 0");
+  if (values.length === 0 || values.some((v) => toNumber(v) < 0)) {
+    throw new ArgumentTypeError("a comma list of seconds >= 0");
+  }
   return values;
 }
 const TYPES: Record<string, "int" | "float" | TypeFunc> = { int: "int", float: "float", backoff_list };
@@ -244,6 +245,20 @@ describe("the API", () => {
     expect(exit.code).toBe(2);
     expect(exit.stderr.endsWith("x.py: error: --adapter-file converts one file\n")).toBe(true);
     expect(exit.stderr.startsWith("usage: x.py")).toBe(true);
+  });
+
+  test("type=float gives a PyFloat for an integral value, as Python's float does (700 prints 700.0)", () => {
+    const parser = new ArgumentParser({ prog: "wait_run.py" });
+    parser.addArgument("--timeout-s", { type: "float", default: pyFloatFromStr("540") });
+    parser.addArgument("--k", { type: "int" });
+    const ns = parser.tryParseArgs(["--timeout-s", "700", "--k", "3"]) as Namespace;
+    expect(ns["timeout_s"]).toBeInstanceOf(PyFloat);
+    expect(canon(ns["timeout_s"])).toBe("float:700.0");
+    expect(canon(ns["k"])).toBe("int:3");
+    expect(canon(ns["timeout_s"])).not.toBe(canon(700));
+    const defaults = parser.tryParseArgs([]) as Namespace;
+    expect(canon(defaults["timeout_s"])).toBe("float:540.0");
+    expect(canon((parser.tryParseArgs(["--timeout-s", "0.5"]) as Namespace)["timeout_s"])).toBe("float:0.5");
   });
 
   test("the default prog is the running script's basename", () => {

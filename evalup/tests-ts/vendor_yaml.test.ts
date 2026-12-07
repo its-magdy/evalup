@@ -68,7 +68,7 @@ test("the specifier scan finds every import form it is meant to", () => {
   );
 });
 
-test("scripts/ imports only node: builtins, bun, relative .ts files, and the vendored yaml.js", () => {
+test("scripts/ imports only node: and bun: builtins, relative .ts files, and the vendored yaml.js", () => {
   const bad: string[] = [];
   for (const path of runtimeFiles()) {
     const rel = relative(SCRIPTS, path);
@@ -79,7 +79,7 @@ test("scripts/ imports only node: builtins, bun, relative .ts files, and the ven
       continue;
     }
     for (const spec of specifiers(text)) {
-      if (spec.startsWith("node:") || spec === "bun") continue;
+      if (spec.startsWith("node:") || spec === "bun" || spec.startsWith("bun:")) continue;
       if (spec === "./vendor/yaml.js") {
         if (rel !== "_yaml11.ts") bad.push(`${rel}: ${spec} (only _yaml11.ts may import the vendored yaml)`);
         continue;

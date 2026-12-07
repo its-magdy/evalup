@@ -13,8 +13,6 @@ const ALLOW: Record<string, string> = {
   "_pynum.ts": "the value model's own module",
   "_pystr.ts": "the value model's own module",
   "_pyre.ts": "stage 0c's regex engine: indexes and counts, never parsed JSON",
-  "_yaml11.ts": "stage 0d's YAML loader: builds the values the model describes",
-  "_argparse.ts": "stage 0d's argparse: option values it converts itself",
 };
 
 const TYPEOF_NUMBER = /typeof\s+[^=!;)]+?\s*[!=]==?\s*["'`]number["'`]|["'`]number["'`]\s*[!=]==?\s*typeof\s/;

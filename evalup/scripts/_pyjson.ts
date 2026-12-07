@@ -60,8 +60,14 @@ import {
 
 export { PyFloat, PyTypeError, PyValueError, float, isFloat, isInt, isNumber, toNumber };
 
-/** A value a Python dict accepts as a key (hashable): str, int, float, bool, None, tuple. */
-export type PyKey = string | number | bigint | boolean | null | PyFloat | PyTuple;
+/** A hashable object of another module (_pystr's date and datetime): equal objects give equal keys. */
+export interface PyHashable {
+  pyHashKey(): string;
+}
+
+/** A value a Python dict accepts as a key (hashable): str, int, float, bool, None, tuple, bytes (a Uint8Array),
+ * and a PyHashable (a date or datetime: stage 0d's YAML loader makes them keys). */
+export type PyKey = string | number | bigint | boolean | null | PyFloat | PyTuple | Uint8Array | PyHashable;
 
 export type JsonValue = null | boolean | number | bigint | string | PyFloat | JsonValue[] | PyDict;
 
@@ -74,6 +80,7 @@ export function pyTypeName(x: unknown): string {
   if (x === null) return "NoneType";
   if (typeof x === "bigint") return "int";
   if (typeof x === "number") return Number.isInteger(x) ? "int" : "float";
+  if (x instanceof Uint8Array) return "bytes";
   if (x instanceof PyFloat) return "float";
   if (Array.isArray(x)) return "list";
   if (x === undefined) return "undefined";
@@ -107,7 +114,12 @@ function canonKey(k: unknown): unknown {
   if (typeof k === "number") return Number.isInteger(k) && !Number.isSafeInteger(k) ? BigInt(k) : k;
   if (typeof k === "boolean") return k ? 1 : 0;
   if (typeof k === "bigint") return k >= -MAX_SAFE_BIG && k <= MAX_SAFE_BIG ? Number(k) : k;
-  if (k instanceof PyFloat) return canonKey(k.value);
+  // A NaN key is equal only to itself, by identity, as in Python: a NaN in a PyFloat is that object.
+  if (k instanceof PyFloat) return Number.isNaN(k.value) ? k : canonKey(k.value);
+  if (k instanceof Uint8Array) return Symbol.for("\u0000bytes(" + Array.from(k, (b) => b.toString(16).padStart(2, "0")).join("") + ")");
+  if (typeof k === "object" && k !== null && typeof (k as Partial<PyHashable>).pyHashKey === "function") {
+    return Symbol.for("\u0000" + (k as PyHashable).pyHashKey());
+  }
   if (k === null) return null;
   if (k instanceof PyTuple) return Symbol.for("\u0000tuple(" + k.items.map(serialKey).join(",") + ")");
   throw new PyTypeError(`unhashable type: '${pyTypeName(k)}'`);

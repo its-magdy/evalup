@@ -14,10 +14,17 @@
 // value. Not supported, because no CLI uses them: parse_known_args with extras returned, fromfile_prefix_chars,
 // prefix characters other than `-`, argument groups (they only affect --help), append_const, extend.
 //
+// Values: `type: "int"` gives a number (bigint past 2^53 − 1), `type: "float"` _pynum's PyFloatValue (a PyFloat
+// when integral, so `--timeout-s 700` prints 700.0 as Python's does). A float default must be written float(5)
+// (or pyFloatFromStr), as the Python's `default=5.0` is a float; a string default goes through `type` as in Python.
+//
 // The program name is the running script's basename (`x.ts`), as Python's is `x.py`, unless `prog` is given; a
 // subparser's is `<parent prog> <name>`. The oracle normalises `.py`/`.ts` in the error line (§10).
 import { writeSync } from "node:fs";
 import { basename } from "node:path";
+import { pyEq } from "./_pyjson.ts";
+import { isInt, pyFloatFromStr, pyIntFromStr, unicodeDigitValue } from "./_pynum.ts";
+import { pyRepr } from "./_pystr.ts";
 
 export const SUPPRESS = "==SUPPRESS==";
 export const OPTIONAL = "?";
@@ -610,8 +617,8 @@ export class ArgumentParser {
     if (type === null) return text;
     const name = type === "int" ? "int" : type === "float" ? "float" : type.name;
     try {
-      if (type === "int") return pyInt(text);
-      if (type === "float") return pyFloat(text);
+      if (type === "int") return pyIntFromStr(text);
+      if (type === "float") return pyFloatFromStr(text);
       return type(text);
     } catch (err) {
       if (err instanceof ArgumentTypeError) throw new ArgumentError(action, err.message);
@@ -623,7 +630,7 @@ export class ArgumentParser {
   private checkValue(action: Action, value: unknown): void {
     const choices = action.choiceList;
     if (choices === null) return;
-    if (choices.some((c) => pyEquals(c, value))) return;
+    if (choices.some((c) => pyEq(c, value))) return;
     throw new ArgumentError(action, `invalid choice: ${pyRepr(value)} (choose from ${choices.map(pyRepr).join(", ")})`);
   }
 
@@ -647,7 +654,7 @@ export class ArgumentParser {
       }
       case "count": {
         const count = namespace[action.dest];
-        namespace[action.dest] = (typeof count === "number" ? count : 0) + 1;
+        namespace[action.dest] = (isInt(count) ? Number(count) : 0) + 1;
         return;
       }
       case "help":
@@ -767,7 +774,7 @@ function matchArgument(action: Action, pattern: string): number {
   if (nargs === null) throw new ArgumentError(action, "expected one argument");
   if (nargs === OPTIONAL) throw new ArgumentError(action, "expected at most one argument");
   if (nargs === ONE_OR_MORE) throw new ArgumentError(action, "expected at least one argument");
-  if (typeof nargs === "number") {
+  if (nargs !== null && typeof nargs !== "string") {
     throw new ArgumentError(action, nargs === 1 ? "expected 1 argument" : `expected ${nargs} arguments`);
   }
   throw new ArgumentError(action, "expected one argument");
@@ -783,161 +790,17 @@ function matchArgumentsPartial(actions: Action[], pattern: string): number[] {
 }
 
 // ----------------------------------------------------------------------------------------------------------------
-// Python's int(), float(), repr() and == for what argparse hands them
+// argparse's _negative_number_matcher
 
-/** Python's str.isspace() set: int() and float() strip it. */
-const PY_SPACE = new Set([
-  0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x85, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003,
-  0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000,
-]);
-
-// Unicode category tests on one code point: no ASCII-class equivalent exists, and they decide no verdict
-// (docs/ts-port-handoff.md §2). Unanchored: the caller passes exactly one character.
-const ND = /\p{Nd}/u;
-const NOT_PRINTABLE = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Zs}]/u;
-
-/** A Unicode decimal digit's value, or -1. Nd runs are blocks of ten that start at a zero. */
-function decimalValue(ch: string): number {
-  const cp = ch.codePointAt(0) ?? 0;
-  if (cp >= 0x30 && cp <= 0x39) return cp - 0x30;
-  if (cp < 0x80 || !ND.test(ch)) return -1;
-  let runStart = cp;
-  while (runStart > 0 && ND.test(String.fromCodePoint(runStart - 1))) runStart--;
-  return (cp - runStart) % 10;
-}
-
-/** Unicode spaces to " ", decimal digits to ASCII; null if any other non-ASCII character is there. */
-function toAsciiNumber(s: string): string | null {
-  let out = "";
-  for (const ch of s) {
-    const cp = ch.codePointAt(0) ?? 0;
-    if (cp < 0x80) out += ch;
-    else if (PY_SPACE.has(cp)) out += " ";
-    else {
-      const d = decimalValue(ch);
-      if (d < 0) return null;
-      out += String(d);
-    }
-  }
-  return out;
-}
-
-function stripAscii(s: string): string {
-  const space = " \t\n\x0b\x0c\r";
-  let a = 0;
-  let b = s.length;
-  while (a < b && space.includes(s[a] ?? "")) a++;
-  while (b > a && space.includes(s[b - 1] ?? "")) b--;
-  return s.slice(a, b);
-}
-
-/** Digits with single underscores between them (PEP 515), as int() and float() accept. */
-function digitsWithUnderscores(s: string): boolean {
-  if (s === "" || s[0] === "_" || s[s.length - 1] === "_") return false;
-  for (let k = 0; k < s.length; k++) {
-    const ch = s[k] ?? "";
-    if (ch === "_") {
-      if (s[k + 1] === "_") return false;
-    } else if (ch < "0" || ch > "9") {
-      return false;
-    }
-  }
-  return true;
-}
-
-/** Python's int(text): a number, or a bigint past 2^53 − 1. Throws a plain Error when Python raises ValueError. */
-export function pyInt(text: string): number | bigint {
-  const ascii = toAsciiNumber(text);
-  if (ascii === null) throw new Error("invalid int");
-  let body = stripAscii(ascii);
-  let negative = false;
-  if (body[0] === "-" || body[0] === "+") {
-    negative = body[0] === "-";
-    body = body.slice(1);
-  }
-  if (!digitsWithUnderscores(body)) throw new Error("invalid int");
-  const digits = body.replaceAll("_", "");
-  if (digits.length > 4300) throw new Error("too many digits");
-  const value = BigInt(digits) * (negative ? -1n : 1n);
-  return value >= -9007199254740991n && value <= 9007199254740991n ? Number(value) : value;
-}
-
-/** Python's float(text). Throws a plain Error when Python raises ValueError. */
-export function pyFloat(text: string): number {
-  const ascii = toAsciiNumber(text);
-  if (ascii === null) throw new Error("invalid float");
-  let body = stripAscii(ascii).toLowerCase();
-  let negative = false;
-  if (body[0] === "-" || body[0] === "+") {
-    negative = body[0] === "-";
-    body = body.slice(1);
-  }
-  if (body === "inf" || body === "infinity") return negative ? -Infinity : Infinity;
-  if (body === "nan") return NaN;
-  const e = body.indexOf("e");
-  const mantissa = e < 0 ? body : body.slice(0, e);
-  const exponent = e < 0 ? null : body.slice(e + 1);
-  const dot = mantissa.indexOf(".");
-  const intPart = dot < 0 ? mantissa : mantissa.slice(0, dot);
-  const fracPart = dot < 0 ? "" : mantissa.slice(dot + 1);
-  if (intPart === "" && fracPart === "") throw new Error("invalid float");
-  if (intPart !== "" && !digitsWithUnderscores(intPart)) throw new Error("invalid float");
-  if (fracPart !== "" && !digitsWithUnderscores(fracPart)) throw new Error("invalid float");
-  if (exponent !== null) {
-    const digits = exponent[0] === "-" || exponent[0] === "+" ? exponent.slice(1) : exponent;
-    if (!digitsWithUnderscores(digits)) throw new Error("invalid float");
-  }
-  const value = Number(body.replaceAll("_", ""));
-  return negative ? -value : value;
-}
-
-/** `-5`, `-1.5`, `-.5`: argparse's _negative_number_matcher ('^-\d+$|^-\d*\.\d+$', Unicode digits). */
+/** `-5`, `-1.5`, `-.5`: '^-\\d+$|^-\\d*\\.\\d+$', with Unicode digits and Python's `$`. */
 function isNegativeNumber(arg: string): boolean {
   let s = arg;
   if (s.endsWith("\n")) s = s.slice(0, -1);
   if (s[0] !== "-") return false;
   const cps = [...s.slice(1)];
-  const isDigit = (ch: string): boolean => decimalValue(ch) >= 0;
+  const isDigit = (ch: string): boolean => unicodeDigitValue(ch) !== undefined;
   const dot = cps.indexOf(".");
   if (dot < 0) return cps.length > 0 && cps.every(isDigit);
   const after = cps.slice(dot + 1);
   return cps.slice(0, dot).every(isDigit) && after.length > 0 && after.every(isDigit);
-}
-
-function hex(n: number, width: number): string {
-  return n.toString(16).padStart(width, "0");
-}
-
-/** repr() of a str, int, float, bool or None (a stand-in for stage 0b's _pystr.pyRepr, which supersedes it). */
-export function pyRepr(value: unknown): string {
-  if (value === null || value === undefined) return "None";
-  if (typeof value === "boolean") return value ? "True" : "False";
-  if (typeof value === "bigint") return value.toString();
-  if (typeof value === "number") return String(value);
-  if (typeof value !== "string") return String(value);
-  const quote = value.includes("'") && !value.includes('"') ? '"' : "'";
-  let out = quote;
-  for (let i = 0; i < value.length; ) {
-    const cp = value.codePointAt(i) ?? 0;
-    const ch = String.fromCodePoint(cp);
-    i += ch.length;
-    if (ch === quote || ch === "\\") out += `\\${ch}`;
-    else if (ch === "\t") out += "\\t";
-    else if (ch === "\n") out += "\\n";
-    else if (ch === "\r") out += "\\r";
-    else if (cp < 0x20 || cp === 0x7f) out += `\\x${hex(cp, 2)}`;
-    else if (cp < 0x7f) out += ch;
-    else if (NOT_PRINTABLE.test(ch)) {
-      out += cp <= 0xff ? `\\x${hex(cp, 2)}` : cp <= 0xffff ? `\\u${hex(cp, 4)}` : `\\U${hex(cp, 8)}`;
-    } else out += ch;
-  }
-  return out + quote;
-}
-
-/** Python's == for a parsed value against a choice: numbers by value, everything else strictly. */
-function pyEquals(a: unknown, b: unknown): boolean {
-  if ((typeof a === "number" || typeof a === "bigint") && (typeof b === "number" || typeof b === "bigint")) {
-    return typeof a === typeof b ? a === b : BigInt(a) === BigInt(b);
-  }
-  return a === b;
 }

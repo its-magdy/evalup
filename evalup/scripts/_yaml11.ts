@@ -13,15 +13,16 @@
 //
 // Values, as Python builds them:
 //   int       number, or bigint past ±(2^53 − 1)
-//   float     number when not integral (incl. nan and ±inf); PyFloat when integral (1.0, -0.0, 1e+16), so a JSON
-//             writer prints `1.0` (see PyFloat below)
+//   float     _pynum's PyFloatValue: a number when not integral (0.5, ±inf), a PyFloat when integral (1.0, -0.0,
+//             1e+16), so _pyjson prints `1.0`; and a NaN is a PyFloat, so a NaN key is equal only to itself
+//             (SafeConstructor's `.nan` is one shared object, as in Python)
 //   bool, None, str      boolean, null, string
-//   date, datetime       YamlDate, YamlDateTime (isoformat() is convert_suite's `jsonable`)
+//   date, datetime       _pystr's PyDate, PyDateTime (isoformat() is convert_suite's `jsonable`)
 //   bytes (!!binary)     Uint8Array
-//   list (and the tuples of !!omap / !!pairs)  Array
-//   dict      PyDict: insertion order kept for every key, integer-like and non-string keys included, with Python's
-//             key equality (1 == 1.0 == True)
-//   set       PySet (!!set)
+//   list      Array; the tuples of !!omap / !!pairs are _pyjson's PyTuple
+//   dict      _pyjson's PyDict: insertion order kept for every key, integer-like and non-string keys included,
+//             with Python's key equality (1 == 1.0 == True)
+//   set       PySet (!!set), defined here: 0b has no set
 // An alias is the same JS object as its anchor, and a recursive sequence is a cycle, as in Python.
 //
 // What eemeli yaml decides: where a scalar, collection, anchor or tag starts and ends, and a scalar's text after
@@ -40,104 +41,15 @@ import {
   type Document,
   type Node as YamlNode,
 } from "./vendor/yaml.js";
+import { PyDict, PyTuple } from "./_pyjson.ts";
+import { asFloat, PyFloat, PyValueError, pyFloatFromStr, toNumber } from "./_pynum.ts";
+import { PyDate, PyDateTime, pyRepr, strRepr, timedeltaRepr } from "./_pystr.ts";
 
 // ---------------------------------------------------------------------------------------------------------------
 // Values
 
-/**
- * A Python float whose value is integral (1.0, -0.0, 1e+16): JSON must print it with a `.0` or an exponent, so it
- * cannot be a bare `number`. Stage 0b's `_pyjson.ts` provides the shared `PyFloat`; this module needs only what is
- * below, so swapping is one import line:
- *
- *   class PyFloat { readonly value: number; constructor(value: number) }
- *
- * A float that is not integral (0.5, nan, inf) is a plain `number`, and an int never is one of those, so a reader
- * tells int from float by `instanceof PyFloat` or `Number.isInteger`.
- */
-export class PyFloat {
-  readonly value: number;
-  constructor(value: number) {
-    this.value = value;
-  }
-}
-
-/** datetime.date */
-export class YamlDate {
-  readonly year: number;
-  readonly month: number;
-  readonly day: number;
-  constructor(year: number, month: number, day: number) {
-    this.year = year;
-    this.month = month;
-    this.day = day;
-  }
-  isoformat(): string {
-    return `${pad(this.year, 4)}-${pad(this.month, 2)}-${pad(this.day, 2)}`;
-  }
-  pyRepr(): string {
-    return `datetime.date(${this.year}, ${this.month}, ${this.day})`;
-  }
-}
-
-/** datetime.datetime; `offsetSeconds` is null for a naive one, else the UTC offset (whole minutes). */
-export class YamlDateTime {
-  readonly year: number;
-  readonly month: number;
-  readonly day: number;
-  readonly hour: number;
-  readonly minute: number;
-  readonly second: number;
-  readonly microsecond: number;
-  readonly offsetSeconds: number | null;
-  constructor(
-    year: number,
-    month: number,
-    day: number,
-    hour: number,
-    minute: number,
-    second: number,
-    microsecond: number,
-    offsetSeconds: number | null,
-  ) {
-    this.year = year;
-    this.month = month;
-    this.day = day;
-    this.hour = hour;
-    this.minute = minute;
-    this.second = second;
-    this.microsecond = microsecond;
-    this.offsetSeconds = offsetSeconds;
-  }
-  isoformat(): string {
-    let out = `${pad(this.year, 4)}-${pad(this.month, 2)}-${pad(this.day, 2)}T`;
-    out += `${pad(this.hour, 2)}:${pad(this.minute, 2)}:${pad(this.second, 2)}`;
-    if (this.microsecond !== 0) out += `.${pad(this.microsecond, 6)}`;
-    if (this.offsetSeconds !== null) {
-      const off = Math.abs(this.offsetSeconds);
-      out += `${this.offsetSeconds < 0 ? "-" : "+"}${pad(Math.floor(off / 3600), 2)}:${pad(Math.floor(off / 60) % 60, 2)}`;
-    }
-    return out;
-  }
-  pyRepr(): string {
-    const fields = [this.year, this.month, this.day, this.hour, this.minute];
-    if (this.microsecond !== 0) fields.push(this.second, this.microsecond);
-    else if (this.second !== 0) fields.push(this.second);
-    let out = `datetime.datetime(${fields.join(", ")}`;
-    if (this.offsetSeconds !== null) {
-      out +=
-        this.offsetSeconds === 0
-          ? ", tzinfo=datetime.timezone.utc"
-          : `, tzinfo=datetime.timezone(${timedeltaRepr(this.offsetSeconds)})`;
-    }
-    return `${out})`;
-  }
-  /** Microseconds since 0001-01-01 in UTC: aware datetimes are equal when this is. */
-  utcMicros(): bigint {
-    const days = BigInt(daysBefore(this.year, this.month) + this.day);
-    const secs = days * 86400n + BigInt(this.hour * 3600 + this.minute * 60 + this.second - (this.offsetSeconds ?? 0));
-    return secs * 1_000_000n + BigInt(this.microsecond);
-  }
-}
+/** What a mapping key or set member can be: every hashable value (all but list, dict and set). */
+export type YamlKey = null | boolean | number | bigint | string | PyFloat | PyDate | PyDateTime | Uint8Array | PyTuple;
 
 export type YamlValue =
   | null
@@ -146,96 +58,41 @@ export type YamlValue =
   | bigint
   | string
   | PyFloat
-  | YamlDate
-  | YamlDateTime
+  | PyDate
+  | PyDateTime
   | Uint8Array
+  | PyTuple
   | YamlValue[]
-  | PyDict
+  | PyDict<YamlValue, YamlKey>
   | PySet;
 
-/** A Python dict: insertion-ordered, keyed by Python equality (hashKey). */
-export class PyDict {
-  private readonly slots = new Map<string, number>();
-  private readonly pairs: Array<[YamlValue, YamlValue]> = [];
-  get size(): number {
-    return this.pairs.length;
-  }
-  keys(): YamlValue[] {
-    return this.pairs.map(([k]) => k);
-  }
-  values(): YamlValue[] {
-    return this.pairs.map(([, v]) => v);
-  }
-  items(): Array<readonly [YamlValue, YamlValue]> {
-    return this.pairs.map(([k, v]) => [k, v] as const);
-  }
-  has(key: YamlValue): boolean {
-    const h = hashKey(key);
-    return h !== null && this.slots.has(h);
-  }
-  get(key: YamlValue): YamlValue | undefined {
-    const h = hashKey(key);
-    const at = h === null ? undefined : this.slots.get(h);
-    return at === undefined ? undefined : this.pairs[at]?.[1];
-  }
-  /** `d[key] = value`: an equal key already present keeps its place and its key object. */
-  setItem(key: YamlValue, value: YamlValue, hash: string | null = hashKey(key)): void {
-    if (hash === null) throw new TypeError("unhashable key");
-    const at = this.slots.get(hash);
-    const pair = at === undefined ? undefined : this.pairs[at];
-    if (pair !== undefined) {
-      pair[1] = value;
-      return;
-    }
-    this.slots.set(hash, this.pairs.length);
-    this.pairs.push([key, value]);
-  }
-}
-
-/** A Python set (only !!set makes one). Iteration is insertion order here; Python's is hash order. */
+/** A Python set (only !!set makes one), on _pyjson's PyDict for Python's key equality. Iteration is insertion
+ * order here; Python's is hash order, and a set has no JSON form, so nothing reads that order. */
 export class PySet {
-  private readonly slots = new Map<string, YamlValue>();
+  private readonly members = new PyDict<null, YamlKey>();
+  readonly pyTypeName = "set";
   get size(): number {
-    return this.slots.size;
+    return this.members.size;
   }
-  values(): YamlValue[] {
-    return [...this.slots.values()];
+  values(): YamlKey[] {
+    return [...this.members.keys()];
   }
-  has(value: YamlValue): boolean {
-    const h = hashKey(value);
-    return h !== null && this.slots.has(h);
+  has(value: YamlKey): boolean {
+    return this.members.has(value);
   }
-  add(value: YamlValue, hash: string | null = hashKey(value)): void {
-    if (hash === null) throw new TypeError("unhashable element");
-    if (!this.slots.has(hash)) this.slots.set(hash, value);
+  /** set.add: an equal member already there stays. */
+  add(value: YamlKey): void {
+    if (!this.members.has(value)) this.members.set(value, null);
   }
 }
 
-/**
- * Python's hash equality as a string, or null for an unhashable value (list, dict, set). Numbers compare by value
- * across bool, int and float; NaN is never equal to anything (Python's `in` also matches the same object: the
- * constructor handles that, it knows where a NaN came from); an aware datetime compares by its UTC instant and
- * never equals a naive one or a date.
- */
-export function hashKey(value: YamlValue): string | null {
-  if (value === null) return "N";
-  if (typeof value === "boolean") return value ? "n:1" : "n:0";
-  if (typeof value === "bigint") return `n:${value}`;
-  if (typeof value === "number" || value instanceof PyFloat) {
-    const x = typeof value === "number" ? value : value.value;
-    if (Number.isNaN(x)) return `nan:${nextNanId++}`;
-    return Number.isInteger(x) ? `n:${BigInt(x)}` : `n:${x}`;
-  }
-  if (typeof value === "string") return `s:${value}`;
-  if (value instanceof Uint8Array) return `b:${hex(value)}`;
-  if (value instanceof YamlDateTime) {
-    if (value.offsetSeconds === null) return `dt:${value.isoformat()}`;
-    return `dta:${value.utcMicros()}`;
-  }
-  if (value instanceof YamlDate) return `d:${value.isoformat()}`;
-  return null;
+/** Is a constructed value hashable (a dict key, a set member)? list, dict and set are not. */
+function isHashable(value: YamlValue): value is YamlKey {
+  return !(Array.isArray(value) || value instanceof PyDict || value instanceof PySet);
 }
-let nextNanId = 0;
+
+/** SafeConstructor.nan_value: the one NaN object `.nan` gives, so two `.nan` keys are one key. */
+const NAN_VALUE = new PyFloat(NaN);
 
 // ---------------------------------------------------------------------------------------------------------------
 // Errors
@@ -1072,7 +929,7 @@ function pyyamlChecks(src: Source, patched: Patched, cst: CST.Token[], directive
       found.push({
         at,
         error: () =>
-          src.error("ScannerError", "while scanning a tag", src.mark(tagAt), `expected ' ', but found ${pyStrRepr(after)}`, src.mark(at)),
+          src.error("ScannerError", "while scanning a tag", src.mark(tagAt), `expected ' ', but found ${strRepr(after)}`, src.mark(at)),
       });
       return;
     }
@@ -1088,7 +945,7 @@ function pyyamlChecks(src: Source, patched: Patched, cst: CST.Token[], directive
               "ConstructorError",
               null,
               null,
-              `could not determine a constructor for the tag ${pyStrRepr((token.source.startsWith("!!") ? TAG_PREFIX + token.source.slice(2) : token.source) + swallowed)}`,
+              `could not determine a constructor for the tag ${strRepr((token.source.startsWith("!!") ? TAG_PREFIX + token.source.slice(2) : token.source) + swallowed)}`,
               src.mark(tagAt),
             ),
     });
@@ -1112,7 +969,7 @@ function pyyamlChecks(src: Source, patched: Patched, cst: CST.Token[], directive
               "ScannerError",
               `while scanning ${what}`,
               src.mark(at),
-              `expected alphabetic or numeric character, but found ${pyStrRepr(ch)}`,
+              `expected alphabetic or numeric character, but found ${strRepr(ch)}`,
               src.mark(bad),
             ),
         });
@@ -1137,7 +994,7 @@ function pyyamlChecks(src: Source, patched: Patched, cst: CST.Token[], directive
             "ScannerError",
             "while scanning a directive",
             src.mark(at),
-            `expected alphabetic or numeric character, but found ${pyStrRepr(after)}`,
+            `expected alphabetic or numeric character, but found ${strRepr(after)}`,
             src.mark(bad),
           ),
       });
@@ -1199,7 +1056,7 @@ function directiveChecks(src: Source, patched: Patched, cst: CST.Token[]): Found
       if (handles.has(handle)) {
         found.push({
           at,
-          error: () => src.error("ParserError", null, null, `duplicate tag handle ${pyStrRepr(handle)}`, src.mark(at)),
+          error: () => src.error("ParserError", null, null, `duplicate tag handle ${strRepr(handle)}`, src.mark(at)),
         });
       }
       handles.add(handle);
@@ -1553,7 +1410,7 @@ class Builder {
     if (first !== undefined) {
       throw this.src.error(
         "ComposerError",
-        `found duplicate anchor ${pyStrRepr(anchor)}; first occurrence`,
+        `found duplicate anchor ${strRepr(anchor)}; first occurrence`,
         this.src.mark(first.start),
         "second occurrence",
         this.src.mark(node.start),
@@ -1625,7 +1482,7 @@ class Builder {
           "ComposerError",
           null,
           null,
-          `found undefined alias ${pyStrRepr(node.source)}`,
+          `found undefined alias ${strRepr(node.source)}`,
           this.src.mark(this.patched.toOrig((node.range ?? [0])[0])),
         );
       }
@@ -1940,16 +1797,11 @@ interface Built {
   readonly rest?: () => void;
 }
 
-/** float('nan') as SafeConstructor.nan_value: one object, so two `.nan` keys are the same key to `in`. */
-const NAN_SINGLETON = "nan:singleton";
-
 class Constructor {
   private readonly src: Source;
   private readonly constructed = new Map<PNode, YamlValue>();
   private readonly recursive = new Set<PNode>();
   private stateGenerators: Array<() => void> = [];
-  /** nodes whose value is SafeConstructor.nan_value */
-  private readonly nanSingletons = new Set<PNode>();
 
   constructor(src: Source) {
     this.src = src;
@@ -1978,14 +1830,6 @@ class Constructor {
     return built.data;
   }
 
-  /** The hash of a constructed key, with Python's identity rule for NaN (`x in s` is true for the same object). */
-  private hashOf(key: YamlValue, node: PNode): string | null {
-    const x = typeof key === "number" ? key : key instanceof PyFloat ? key.value : null;
-    if (x !== null && Number.isNaN(x)) {
-      return this.nanSingletons.has(node) ? NAN_SINGLETON : `nan:node:${this.nodeId(node)}`;
-    }
-    return hashKey(key);
-  }
   private readonly ids = new Map<PNode, number>();
   private nodeId(node: PNode): number {
     let id = this.ids.get(node);
@@ -2030,8 +1874,7 @@ class Constructor {
         return {
           data,
           rest: () => {
-            const value = this.safeConstructMapping(node);
-            for (const [key, hash] of value) data.add(key, hash);
+            for (const key of this.safeConstructMapping(node).keys()) data.add(key);
           },
         };
       }
@@ -2044,7 +1887,7 @@ class Constructor {
       case MAP_TAG:
         return { data: this.strictConstructMapping(node) };
       default:
-        throw this.err(null, null, `could not determine a constructor for the tag ${pyStrRepr(node.tag)}`, node.start);
+        throw this.err(null, null, `could not determine a constructor for the tag ${strRepr(node.tag)}`, node.start);
     }
   }
 
@@ -2069,7 +1912,7 @@ class Constructor {
   }
 
   /** convert_suite.strict_loader's construct_mapping: refuse a duplicate key, then SafeLoader's. */
-  private strictConstructMapping(node: PNode): PyDict {
+  private strictConstructMapping(node: PNode): PyDict<YamlValue, YamlKey> {
     // `for key_node, _ in node.value`: what Python makes of a scalar's str or a sequence's node list
     if (node.kind === "scalar" && node.value !== "") {
       throw new YamlCrash("ValueError", "not enough values to unpack (expected 2, got 1)");
@@ -2078,13 +1921,12 @@ class Constructor {
       throw new YamlCrash("TypeError", `cannot unpack non-iterable ${NODE_CLASS[node.value[0].kind]} object`);
     }
     if (node.kind === "mapping") {
-      const seen = new Set<string>();
+      const seen = new PySet();
       for (const [keyNode] of node.value) {
         const key = this.constructObject(keyNode);
-        const hash = this.hashOf(key, keyNode);
-        if (hash === null) continue; // an unhashable key: SafeLoader rejects it next
-        const duplicate = seen.has(hash);
-        seen.add(hash);
+        if (!isHashable(key)) continue; // an unhashable key: SafeLoader rejects it next
+        const duplicate = seen.has(key);
+        seen.add(key);
         if (duplicate) {
           throw this.err(
             null,
@@ -2095,44 +1937,27 @@ class Constructor {
         }
       }
     }
-    const dict = new PyDict();
-    for (const [key, hash, value] of this.safeConstructMappingWithValues(node)) dict.setItem(key, value, hash);
-    return dict;
-  }
-
-  /** SafeConstructor.construct_mapping's keys and hashes (a set needs no values). */
-  private safeConstructMapping(node: PNode): Array<[YamlValue, string]> {
-    return this.safeConstructMappingWithValues(node).map(([key, hash]) => [key, hash]);
+    return this.safeConstructMapping(node);
   }
 
   /**
-   * SafeConstructor.construct_mapping (flatten merges, then BaseConstructor's). Returns the dict's entries in
-   * order with Python's `mapping[key] = value` applied: an equal key keeps its first place and object.
+   * SafeConstructor.construct_mapping (flatten merges, then BaseConstructor's), with Python's
+   * `mapping[key] = value`: an equal key keeps its first place and object.
    */
-  private safeConstructMappingWithValues(node: PNode): Array<[YamlValue, string, YamlValue]> {
+  private safeConstructMapping(node: PNode): PyDict<YamlValue, YamlKey> {
     if (node.kind === "mapping") this.flattenMapping(node);
     if (node.kind !== "mapping") {
       throw this.err(null, null, `expected a mapping node, but found ${node.kind}`, node.start);
     }
-    const out: Array<[YamlValue, string, YamlValue]> = [];
-    const at = new Map<string, number>();
+    const dict = new PyDict<YamlValue, YamlKey>();
     for (const [keyNode, valueNode] of node.value) {
       const key = this.constructObject(keyNode);
-      const hash = this.hashOf(key, keyNode);
-      if (hash === null) {
+      if (!isHashable(key)) {
         throw this.err("while constructing a mapping", node.start, "found unhashable key", keyNode.start);
       }
-      const value = this.constructObject(valueNode);
-      const slot = at.get(hash);
-      const entry = slot === undefined ? undefined : out[slot];
-      if (entry !== undefined) {
-        entry[2] = value;
-      } else {
-        at.set(hash, out.length);
-        out.push([key, hash, value]);
-      }
+      dict.set(key, this.constructObject(valueNode));
     }
-    return out;
+    return dict;
   }
 
   /** SafeConstructor.flatten_mapping (PyYAML 6.0.4): merge keys spliced in front, `=` keys made str. */
@@ -2214,7 +2039,7 @@ class Constructor {
           const [keyNode, valueNode] = subnode.value[0] ?? [subnode, subnode];
           const key = this.constructObject(keyNode);
           const value = this.constructObject(valueNode);
-          data.push([key, value]);
+          data.push(new PyTuple([key, value]));
         }
       },
     };
@@ -2224,7 +2049,7 @@ class Constructor {
     const value = this.constructScalar(node);
     const lower = value.toLowerCase();
     const word = BOOL_VALUES.get(lower);
-    if (word === undefined) throw new YamlCrash("KeyError", pyStrRepr(lower));
+    if (word === undefined) throw new YamlCrash("KeyError", strRepr(lower));
     return word;
   }
 
@@ -2259,17 +2084,23 @@ class Constructor {
   }
 
   private constructFloat(node: PNode): number | PyFloat {
+    try {
+      return this.constructFloatOrRaise(node);
+    } catch (err) {
+      if (err instanceof PyValueError) throw new YamlCrash("ValueError", err.message);
+      throw err;
+    }
+  }
+
+  private constructFloatOrRaise(node: PNode): number | PyFloat {
     let value = this.constructScalar(node).replaceAll("_", "").toLowerCase();
     const first = pyIndex0(value);
     const sign = first === "-" ? -1 : 1;
     if ("+-".includes(first)) value = value.slice(1);
     if (value === ".inf") return sign * Infinity;
-    if (value === ".nan") {
-      this.nanSingletons.add(node);
-      return NaN;
-    }
+    if (value === ".nan") return NAN_VALUE;
     if (value.includes(":")) {
-      const digits = value.split(":").map((part) => pyFloatParse(part));
+      const digits = value.split(":").map((part) => toNumber(pyFloatFromStr(part)));
       digits.reverse();
       let base = 1;
       let total = 0.0;
@@ -2279,7 +2110,7 @@ class Constructor {
       }
       return floatValue(sign * total);
     }
-    return floatValue(sign * pyFloatParse(value));
+    return floatValue(sign * toNumber(pyFloatFromStr(value)));
   }
 
   private constructBinary(node: PNode): Uint8Array {
@@ -2295,7 +2126,7 @@ class Constructor {
     return decoded;
   }
 
-  private constructTimestamp(node: PNode): YamlDate | YamlDateTime {
+  private constructTimestamp(node: PNode): PyDate | PyDateTime {
     this.constructScalar(node);
     if (node.kind !== "scalar") {
       throw new YamlCrash("TypeError", `expected string or bytes-like object, got 'list'`);
@@ -2307,7 +2138,7 @@ class Constructor {
     const day = Number(m.day);
     if (m.hour === null || m.hour === "") {
       checkDate(year, month, day);
-      return new YamlDate(year, month, day);
+      return new PyDate(year, month, day);
     }
     const hour = Number(m.hour);
     const minute = Number(m.minute);
@@ -2321,7 +2152,7 @@ class Constructor {
         throw new YamlCrash(
           "ValueError",
           "offset must be a timedelta strictly between -timedelta(hours=24) and timedelta(hours=24), " +
-            `not ${timedeltaRepr(delta)}.`,
+            `not ${timedeltaRepr(delta * 1000000)}.`,
         );
       }
       offset = delta;
@@ -2332,7 +2163,7 @@ class Constructor {
     if (hour < 0 || hour > 23) throw new YamlCrash("ValueError", "hour must be in 0..23");
     if (minute < 0 || minute > 59) throw new YamlCrash("ValueError", "minute must be in 0..59");
     if (second < 0 || second > 59) throw new YamlCrash("ValueError", "second must be in 0..59");
-    return new YamlDateTime(year, month, day, hour, minute, second, fraction, offset);
+    return new PyDateTime(year, month, day, hour, minute, second, fraction, offset === null ? null : offset * 1000000);
   }
 }
 
@@ -2352,7 +2183,8 @@ function intValue(x: bigint): number | bigint {
 }
 
 function floatValue(x: number): number | PyFloat {
-  return Number.isInteger(x) ? new PyFloat(x) : x;
+  // A NaN is a PyFloat, so a NaN dict key is equal only to itself (see NAN_VALUE).
+  return Number.isNaN(x) ? new PyFloat(x) : asFloat(x);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -2409,7 +2241,7 @@ function stripAscii(s: string): string {
 /** Python's int(s, base) for bases 2, 8, 10, 16 (PyYAML strips `_` first, so none reach here). */
 function pyInt(s: string, base: 2 | 8 | 10 | 16): bigint {
   const fail = (): YamlCrash => {
-    let repr = pyStrRepr(s);
+    let repr = strRepr(s);
     if ([...repr].length > 200) repr = [...repr].slice(0, 200).join("");
     return new YamlCrash("ValueError", `invalid literal for int() with base ${base}: ${repr}`);
   };
@@ -2445,30 +2277,6 @@ function pyInt(s: string, base: 2 | 8 | 10 | 16): bigint {
   const clean = body.replaceAll("_", "");
   const value = BigInt(base === 10 ? clean : `0${prefix === "" ? "" : prefix[1]}${clean}`);
   return negative ? -value : value;
-}
-
-/** Python's float(s): decimal forms, inf/infinity/nan, surrounding whitespace, Unicode digits. */
-function pyFloatParse(s: string): number {
-  const fail = (): YamlCrash => new YamlCrash("ValueError", `could not convert string to float: ${pyStrRepr(s)}`);
-  const ascii = toAsciiNumber(s);
-  if (ascii === null) throw fail();
-  const body = stripAscii(ascii);
-  const sc = new Scan(body.toLowerCase());
-  const negative = sc.peek() === "-";
-  sc.eat("-+");
-  const rest = sc.s.slice(sc.i);
-  if (rest === "inf" || rest === "infinity") return negative ? -Infinity : Infinity;
-  if (rest === "nan") return NaN;
-  const intDigits = sc.many(DIGITS);
-  let fracDigits = 0;
-  if (sc.lit(".")) fracDigits = sc.many(DIGITS);
-  if (intDigits + fracDigits === 0) throw fail();
-  if (sc.eat("e")) {
-    sc.eat("-+");
-    if (sc.many(DIGITS) === 0) throw fail();
-  }
-  if (!sc.done) throw fail();
-  return Number(body);
 }
 
 /** UnicodeEncodeError's text for str.encode('ascii'), or null when the text is ASCII. */
@@ -2541,122 +2349,15 @@ const DAYS_IN_MONTH = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 function daysIn(year: number, month: number): number {
   return month === 2 && isLeap(year) ? 29 : (DAYS_IN_MONTH[month] ?? 0);
 }
-/** Days from 0001-01-01 to the first of `month` in `year`. */
-function daysBefore(year: number, month: number): number {
-  const y = year - 1;
-  let days = y * 365 + Math.floor(y / 4) - Math.floor(y / 100) + Math.floor(y / 400);
-  for (let m = 1; m < month; m++) days += daysIn(year, m);
-  return days;
-}
 function checkDate(year: number, month: number, day: number): void {
   if (year < 1 || year > 9999) throw new YamlCrash("ValueError", `year ${year} is out of range`);
   if (month < 1 || month > 12) throw new YamlCrash("ValueError", "month must be in 1..12");
   if (day < 1 || day > daysIn(year, month)) throw new YamlCrash("ValueError", "day is out of range for month");
 }
 
-/** repr(datetime.timedelta(seconds=s)) for a whole number of seconds. */
-function timedeltaRepr(totalSeconds: number): string {
-  const days = Math.floor(totalSeconds / 86400);
-  const seconds = totalSeconds - days * 86400;
-  const parts: string[] = [];
-  if (days !== 0) parts.push(`days=${days}`);
-  if (seconds !== 0) parts.push(`seconds=${seconds}`);
-  return `datetime.timedelta(${parts.length > 0 ? parts.join(", ") : "0"})`;
-}
-
-function pad(n: number, width: number): string {
-  return String(n).padStart(width, "0");
-}
 function hex2(n: number, width: number): string {
   return n.toString(16).padStart(width, "0");
 }
-function hex(bytes: Uint8Array): string {
-  let out = "";
-  for (const b of bytes) out += hex2(b, 2);
-  return out;
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// repr(), for the messages that quote a key or a tag. A stand-in for stage 0b's _pystr.pyRepr, which supersedes it.
-
-// Python's str.isprintable() is false for these categories (and true for U+0020).
-const NOT_PRINTABLE = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Zs}]/u;
-
-/** repr(str). */
-export function pyStrRepr(s: string): string {
-  const quote = s.includes("'") && !s.includes('"') ? '"' : "'";
-  let out = quote;
-  for (let i = 0; i < s.length; ) {
-    const cp = s.codePointAt(i) ?? 0;
-    const ch = String.fromCodePoint(cp);
-    i += ch.length;
-    if (ch === quote || ch === "\\") out += `\\${ch}`;
-    else if (ch === "\t") out += "\\t";
-    else if (ch === "\n") out += "\\n";
-    else if (ch === "\r") out += "\\r";
-    else if (cp < 0x20 || cp === 0x7f) out += `\\x${hex2(cp, 2)}`;
-    else if (cp < 0x7f) out += ch;
-    else if (NOT_PRINTABLE.test(ch) || (cp >= 0xd800 && cp <= 0xdfff)) {
-      out += cp <= 0xff ? `\\x${hex2(cp, 2)}` : cp <= 0xffff ? `\\u${hex2(cp, 4)}` : `\\U${hex2(cp, 8)}`;
-    } else out += ch;
-  }
-  return out + quote;
-}
-
-/** repr(float), Python's shortest round-trip form. */
-export function pyFloatRepr(x: number): string {
-  if (Number.isNaN(x)) return "nan";
-  if (x === Infinity) return "inf";
-  if (x === -Infinity) return "-inf";
-  if (x === 0) return Object.is(x, -0) ? "-0.0" : "0.0";
-  const [mantissa = "", expText = "0"] = x.toExponential().split("e");
-  const exp = Number(expText);
-  const negative = mantissa.startsWith("-");
-  const digits = mantissa.replace("-", "").replace(".", "");
-  let out: string;
-  if (exp < -4 || exp >= 16) {
-    const frac = digits.slice(1);
-    out = `${digits[0] ?? ""}${frac === "" ? "" : `.${frac}`}e${exp < 0 ? "-" : "+"}${pad(Math.abs(exp), 2)}`;
-  } else if (exp < 0) {
-    out = `0.${"0".repeat(-exp - 1)}${digits}`;
-  } else if (digits.length <= exp + 1) {
-    out = `${digits}${"0".repeat(exp + 1 - digits.length)}.0`;
-  } else {
-    out = `${digits.slice(0, exp + 1)}.${digits.slice(exp + 1)}`;
-  }
-  return negative ? `-${out}` : out;
-}
-
-/** repr(bytes). */
-function pyBytesRepr(bytes: Uint8Array): string {
-  const hasSingle = bytes.includes(0x27);
-  const quote = hasSingle && !bytes.includes(0x22) ? '"' : "'";
-  let out = `b${quote}`;
-  for (const b of bytes) {
-    const ch = String.fromCharCode(b);
-    if (ch === quote || ch === "\\") out += `\\${ch}`;
-    else if (b === 0x09) out += "\\t";
-    else if (b === 0x0a) out += "\\n";
-    else if (b === 0x0d) out += "\\r";
-    else if (b < 0x20 || b >= 0x7f) out += `\\x${hex2(b, 2)}`;
-    else out += ch;
-  }
-  return out + quote;
-}
-
-/** repr() of a hashable value (what a mapping key can be). */
-export function pyRepr(value: YamlValue): string {
-  if (value === null) return "None";
-  if (typeof value === "boolean") return value ? "True" : "False";
-  if (typeof value === "bigint") return value.toString();
-  if (typeof value === "number") return Number.isInteger(value) ? String(value) : pyFloatRepr(value);
-  if (value instanceof PyFloat) return pyFloatRepr(value.value);
-  if (typeof value === "string") return pyStrRepr(value);
-  if (value instanceof Uint8Array) return pyBytesRepr(value);
-  if (value instanceof YamlDateTime || value instanceof YamlDate) return value.pyRepr();
-  return "<unhashable>";
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // The loader
 

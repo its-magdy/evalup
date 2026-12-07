@@ -1,17 +1,9 @@
 // The tagged encoding tests-ts/golden-gen/gen_yaml11.py writes, made from a _yaml11 value, and the comparison of
 // one golden case with what _yaml11 does. Shared by tests-ts/yaml11.test.ts and ad-hoc debugging.
-import {
-  loadYaml,
-  PyDict,
-  PyFloat,
-  pyFloatRepr,
-  PySet,
-  YamlCrash,
-  YamlDate,
-  YamlDateTime,
-  YamlError,
-  type YamlValue,
-} from "../../scripts/_yaml11.ts";
+import { PyDict, PyTuple } from "../../scripts/_pyjson.ts";
+import { floatRepr, PyFloat } from "../../scripts/_pynum.ts";
+import { isoformat, PyDate, PyDateTime, pyRepr } from "../../scripts/_pystr.ts";
+import { loadYaml, PySet, YamlCrash, YamlError, type YamlValue } from "../../scripts/_yaml11.ts";
 
 export type Encoded =
   | { t: "null" }
@@ -54,20 +46,22 @@ export function encode(value: YamlValue, memo: Map<object, number> = new Map()):
   if (typeof value === "boolean") return { t: "bool", v: value };
   if (typeof value === "bigint") return { t: "int", v: value.toString() };
   if (typeof value === "number") {
-    return Number.isInteger(value) ? { t: "int", v: String(value) } : { t: "float", v: pyFloatRepr(value) };
+    return Number.isInteger(value) ? { t: "int", v: String(value) } : { t: "float", v: floatRepr(value) };
   }
-  if (value instanceof PyFloat) return { t: "float", v: pyFloatRepr(value.value) };
+  if (value instanceof PyFloat) return { t: "float", v: floatRepr(value.value) };
   if (typeof value === "string") return { t: "str", v: value };
   if (value instanceof Uint8Array) return { t: "bytes", v: Buffer.from(value).toString("hex") };
-  if (value instanceof YamlDateTime) return { t: "datetime", v: value.isoformat(), repr: value.pyRepr() };
-  if (value instanceof YamlDate) return { t: "date", v: value.isoformat(), repr: value.pyRepr() };
+  if (value instanceof PyDateTime) return { t: "datetime", v: isoformat(value), repr: pyRepr(value) };
+  if (value instanceof PyDate) return { t: "date", v: isoformat(value), repr: pyRepr(value) };
   const seen = memo.get(value);
   if (seen !== undefined) return { t: "ref", id: seen };
   const id = memo.size;
   memo.set(value, id);
   if (Array.isArray(value)) return { t: "list", id, v: value.map((v) => encode(v, memo)) };
+  // A tuple (of !!omap / !!pairs) is written as a list, as the generator writes it.
+  if (value instanceof PyTuple) return { t: "list", id, v: value.items.map((v) => encode(v as YamlValue, memo)) };
   if (value instanceof PyDict) {
-    return { t: "map", id, v: value.items().map(([k, v]) => [encode(k, memo), encode(v, memo)] as [Encoded, Encoded]) };
+    return { t: "map", id, v: [...value.entries()].map(([k, v]) => [encode(k, memo), encode(v, memo)] as [Encoded, Encoded]) };
   }
   if (value instanceof PySet) {
     const items = value.values().map((v) => encode(v, memo));
