@@ -23,6 +23,7 @@ import datetime
 import json
 import os
 import pathlib
+import random
 import sys
 
 import yaml
@@ -600,6 +601,146 @@ STRUCTURE = [
     ("long second key", "a: 1\n" + "k" * 1100 + ": 1\n"),
 ]
 
+# --- Stage 0d's review (2026-12-07): its findings and hand-written edge cases ---
+
+REVIEW = [
+    'a: "x"#c\n',
+    '- "x"# c\n',
+    "a: 'x'#c\n",
+    'a: [x]#c\n',
+    'a: {b: c}#x\n',
+    'must_contain: ["refund"]# note\n',
+    'a: [why?]\n',
+    'a: {q: what?}\n',
+    'a: {k?: 1}\n',
+    'a: [x ?y]\n',
+    'a: [a?b]\n',
+    'a: [? x]\n',
+    'a: {? x}\n',
+    'a: [x? ]\n',
+    'a: ["q?"]\n',
+    'a: {b: 1, c?: 2}\n',
+    'a: {c?: 2}\n',
+    'a: [x?y]\n',
+    'a: {b: 1, ver\nbose: yes}\n',
+    '{a\n b: 1}\n',
+    'a: {ver\n  bose: yes}\n',
+    'a: [ver\n bose: yes]\n',
+    'a: {b: 1,\n  ver\n  bose: yes}\n',
+    'a: {b: x\n y: 1}\n',
+    'a: 1\nscore:.5\nb: 2\n',
+    'a: 1\ninput |\n  hi\nb: 2\n',
+    'tools:\n  - name: x\n   args: 1\n',
+    'tools:\n  - name: x\n     args: 1\n',
+    'a: [1, 2\nb: 3\n',
+    'a: {x: 1, y: 2\nb: 3\n',
+    'a:\n  - x\n - y\n',
+    'a:\n  - x\n   - y\n',
+    'a: 1\nb\nc: 2\n',
+    'a:\n  b: 1\n c: 2\n',
+    'a: "x\nb: 1\n',
+    "a: 'it's'\n",
+    'a: "say "hi""\n',
+    '- a\n -b\n',
+    'a: 1\n  b: 2\nc: 3\n',
+    'a:\tb\n\tc: 1\n',
+    'key: value: other\n',
+    'a: x # c\n b: 1\n',
+    'a: |\n  x\n y: 1\n',
+    'a: |\nx\n',
+    'a: >\n x\n  y\nb: 1\n',
+    '"a": 1\n"b" 2\n',
+    'a: [x, y]z\n',
+    'a: {x: 1}}\n',
+    'a: [x, y]]\n',
+    "a: 'x' 'y'\n",
+    'a: &x\nb: *y\n',
+    'k: ? x\n',
+    'expect\n  :\n  must_contain: [x]\n',
+    'a: 1\nexpect\n  :\n  b: 2\n',
+    '---\n---\n',
+    'tags: ![a, b]\n',
+    'a: !x[y] 1\n',
+    'd:\n>-\n  A\n',
+    'd:\n|\n  A\nb: 1\n',
+    'description: \r\n>-\n  A\n',
+    'd: \n>-\n  A\n',
+    'd:\n"x"\n',
+    'd:\nplain\n',
+    'd:\n[a]\n',
+    '- user: "Hello,\n:  I need"\n',
+    'a: "x\n:y"\n',
+    'a: "x\n: y"\n',
+    'a: "x\n- y"\n',
+    'a: "x\n? y"\n',
+    "a: 'x\n:y'\n",
+    'a: {b: [hi,\n  "there"]}\n',
+    'a:\n  b: {m: [hi,\n\n  "there"], n: 3}\n',
+    'a: {m: [hi,\n\n  x]}\n',
+    'a: {m: 1,\n\n  n: 2}\n',
+    'a: [1,\n\n 2]\n',
+    'a: "x"   # c\nb:\n- "y"   # no\n- \'z\'\n',
+    "a: ['x', 'y']\n  b:\n",
+    'a:\n  b: "s"   # c\n  c: \'t\'\n',
+    'a: x\n  y: 1\n',
+    'a: 1\na: 2\n',
+    'x:\n  a: 1\n  b: 2\n  a: 3\n',
+    '- a: 1\n  a: 2\n',
+    '? a\n: 1\n? a\n: 2\n',
+    'a: {b: 1, b: 2}\n',
+    '\'a\': 1\n"a": 2\n',
+    '1: a\n1.0: b\n',
+    'é: 1\n"\\u00e9": 2\n',
+    '"a\\\nb": 1\nab: 2\n',
+    'a:\n  b:\n    - c: 1\n      c: 2\n',
+]
+
+# L1: more continuation lines than any round-by-round patching could take.
+LONG = [
+    "".join(f'k{i}: "line one\nline two"\n' for i in range(1100)),
+    "".join(f"k{i}: [a,\nb]\n" for i in range(300)),
+]
+
+FUZZ_BASES = [
+    ('id: c-1\nsplit: train\ndescription: >-\n  A user asks about\n  the refund po'
+     'licy.\ninput: |\n  Hi, a refund please.\n\n  Thanks!\nexpect:\n  must_contai'
+     'n: ["refund", \'policy\']\n  must_not_contain:\n    - "sorryé"   # no apolog'
+     "ies\n    - 'I can''t'\n  tools:\n    - name: lookup\n      args: {order_id: "
+     '"1", verbose: yes, n: 0x1F}\n  score: .5\n  as_of: 2026-09-01 10:00:00+02:00'
+     '\ntags: [a, b]\n'),
+    ('# suite\ncases:\n  - id: c-2   # the id\n    turns:\n      - user: "Hello,\n'
+     '          I need \\"help\\" é \\x41"\n        expect: {must_contain: [hi,\n '
+     '           "there"], max_turns: 3}\n      - user: >+\n          folded\n\n  '
+     '        keep\n\n    notes: |-\n        indented more\n      less? no\n    ru'
+     "bric: 'it''s\n      fine'\n    when: 2026-01-01T10:00:00.5+05:30\n    flags:"
+     ' [yes, No, ~, 0o17, 1_0]\n...\n'),
+]
+FUZZ_CHARS = [*" \t\n:-'\"#[]{},|>&*!?%@`\\", "  ", "\r\n", "x", "1", "\u00e9",
+              "\ufeff", "- ", ": ", "\n  ", "---", "..."]
+
+
+def fuzz_cases():
+    """The review's mutation fuzz of two realistic case files (1-3 random
+    inserts or deletions each, seed 7), every 20th variant: what a
+    hand-edited case file looks like when it goes wrong."""
+    out = []
+    for b, (base, count) in enumerate(zip(FUZZ_BASES, (6000, 5000))):
+        rng = random.Random(7)
+        for n in range(count):
+            text = base
+            for _ in range(rng.randint(1, 3)):
+                i = rng.randrange(len(text) + 1)
+                op = rng.random()
+                if op < 0.4:
+                    text = text[:i] + rng.choice(FUZZ_CHARS) + text[i:]
+                elif op < 0.7:
+                    text = text[:i] + text[i + 1:]
+                else:
+                    text = text[:i] + text[i + rng.randint(1, 6):]
+            if n % 20 == 0:
+                out.append((f"fuzz {b} #{n}", text))
+    return out
+
 
 def regression_files():
     """Every YAML file in the repository, as load_text reads it, and every
@@ -625,6 +766,8 @@ def regression_files():
 
 def main():
     cases = (scalar_cases() + tag_cases() + binary_cases() + STRUCTURE
+             + [(f"review {i}: {t[:40]!r}", t) for i, t in enumerate(REVIEW)]
+             + [(f"long {i}", t) for i, t in enumerate(LONG)] + fuzz_cases()
              + regression_files())
     names = [name for name, _ in cases]
     dupes = sorted({n for n in names if names.count(n) > 1})

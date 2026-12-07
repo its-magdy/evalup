@@ -2,7 +2,7 @@
 // one golden case with what _yaml11 does. Shared by tests-ts/yaml11.test.ts and ad-hoc debugging.
 import { PyDict, PyTuple } from "../../scripts/_pyjson.ts";
 import { floatRepr, PyFloat } from "../../scripts/_pynum.ts";
-import { isoformat, PyDate, PyDateTime, pyRepr } from "../../scripts/_pystr.ts";
+import { isoformat, PyDate, PyDateTime, pyRepr, split as pySplit } from "../../scripts/_pystr.ts";
 import { loadYaml, PySet, YamlCrash, YamlError, type YamlValue } from "../../scripts/_yaml11.ts";
 
 export type Encoded =
@@ -101,7 +101,7 @@ export function run(input: string): Outcome {
   } catch (err) {
     if (err instanceof YamlError) {
       return {
-        error: { yaml: true, class: err.pyClass, message: err.message.split(/\s+/).filter(Boolean).join(" "), withheld: withheld(err) },
+        error: { yaml: true, class: err.pyClass, message: pySplit(err.message).join(" "), withheld: withheld(err) },
       };
     }
     if (err instanceof YamlCrash) return { error: { yaml: false, class: err.pyClass, message: err.message } };

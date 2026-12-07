@@ -5,10 +5,9 @@
 //     (a traceback in convert_suite);
 //   - convert_suite's withheld message for a case file ("a duplicate key at line L, column C" / "not valid YAML at
 //     ..."): evalup's own wording, with PyYAML's line and column;
-//   - the full str(exc) of every ConstructorError, ComposerError and ReaderError (the duplicate-key message is
-//     convert_suite's own), and the class and message of every other exception.
-// A ScannerError's or ParserError's own text is the library's (docs/ts-port-handoff.md §4 item 3) and is not
-// compared; its line and column are, through the withheld message.
+//   - the class and full str(exc) of every exception, YAMLError or not: scanner and parser errors come from
+//     _yaml11_scan.ts, a port of PyYAML's own scanner and parser, so their wording and marks are PyYAML's too.
+// The cases include the stage 0d review's findings and a sample of its mutation fuzz of two real case files.
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -25,7 +24,6 @@ interface Golden {
 }
 
 const golden = JSON.parse(readFileSync(join(import.meta.dir, "golden", "yaml11.json"), "utf8")) as Golden;
-const LIBRARY_WORDED = new Set(["ScannerError", "ParserError"]);
 
 function differences(): string[] {
   const out: string[] = [];
@@ -46,14 +44,8 @@ function differences(): string[] {
       out.push(`${label}: want ${want.class}, got a value`);
       continue;
     }
-    if (want.yaml !== have.yaml) {
-      out.push(`${label}: want ${want.class}, got ${have.class}`);
-    } else if (!want.yaml || !LIBRARY_WORDED.has(want.class)) {
-      if (want.class !== have.class || want.message !== have.message) {
-        out.push(`${label}: want ${want.class} ${want.message} | got ${have.class} ${have.message}`);
-      }
-    } else if (!LIBRARY_WORDED.has(have.class)) {
-      out.push(`${label}: want ${want.class}, got ${have.class} ${have.message}`);
+    if (want.yaml !== have.yaml || want.class !== have.class || want.message !== have.message) {
+      out.push(`${label}: want ${want.class} ${want.message} | got ${have.class} ${have.message}`);
     }
     if (want.yaml && want.withheld !== have.withheld) {
       out.push(`${label}: withheld ${have.withheld ?? ""} != ${want.withheld ?? ""}`);
@@ -71,6 +63,23 @@ describe("goldens from CPython + PyYAML", () => {
 
   test("every case loads as PyYAML loads it", () => {
     expect(differences()).toEqual([]);
+  });
+});
+
+describe("speed (review M4: marks were found by walking from the start each time)", () => {
+  test("a 10,000-line file loads in well under 3 s", () => {
+    const lines: string[] = [];
+    for (let i = 0; i < 2000; i++) lines.push(`k${i}:`, '  text: "line one', '  line two"', "  tags: [a,", "  b]");
+    const started = performance.now();
+    const doc = loadYaml(`${lines.join("\n")}\n`) as PyDict<YamlValue, YamlKey>;
+    expect(doc.size).toBe(2000);
+    expect(performance.now() - started).toBeLessThan(3000);
+  });
+
+  test("1,100 quoted values with continuation lines load (review L1)", () => {
+    const text = Array.from({ length: 1100 }, (_, i) => `k${i}: "line one\nline two"\n`).join("");
+    const doc = loadYaml(text) as PyDict<YamlValue, YamlKey>;
+    expect(doc.get("k1099")).toBe("line one line two");
   });
 });
 

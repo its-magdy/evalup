@@ -25,10 +25,12 @@
 //   set       PySet (!!set), defined here: 0b has no set
 // An alias is the same JS object as its anchor, and a recursive sequence is a cycle, as in Python.
 //
-// What eemeli yaml decides: where a scalar, collection, anchor or tag starts and ends, and a scalar's text after
-// quoting, escapes and folding. Its parse-error wording and positions are allowed to differ from PyYAML's
-// (docs/ts-port-handoff.md §4 item 3: a library's error string); everything convert_suite itself prints, the
-// duplicate-key message included, is reproduced.
+// Two parsers, each for what it is exact at. _yaml11_scan.ts, a port of PyYAML's scanner, parser and composer
+// checks, runs first and decides whether yaml.load raises before construction: every ScannerError, ParserError
+// and ComposerError has PyYAML's wording and marks. When it passes, eemeli yaml decides the structure and each
+// scalar's text (with the text patches below where YAML 1.2 tokenizes otherwise), and the constructor here does
+// the rest. An error eemeli yaml still reports then is a divergence between the two, reported as eemeli yaml
+// words it; the goldens and the review's fuzz have none.
 import {
   isAlias,
   isMap,
@@ -41,6 +43,7 @@ import {
   type Document,
   type Node as YamlNode,
 } from "./vendor/yaml.js";
+import { pyyamlComposeError } from "./_yaml11_scan.ts";
 import { PyDict, PyTuple } from "./_pyjson.ts";
 import { asFloat, PyFloat, PyValueError, pyFloatFromStr, toNumber } from "./_pynum.ts";
 import { PyDate, PyDateTime, pyRepr, strRepr, timedeltaRepr } from "./_pystr.ts";
@@ -137,6 +140,10 @@ class Source {
   readonly buffer: string[];
   /** UTF-16 offset → code-point index (length text.length + 1) */
   private readonly cpAt: number[];
+  /** code-point index where each line starts (Reader.forward's line breaks) */
+  private readonly lineStarts: number[] = [0];
+  /** BOMs before each code-point index (a BOM does not count as a column), or null when the text has none */
+  private readonly bomsBefore: Int32Array | null;
   constructor(text: string) {
     this.text = text;
     this.buffer = [...text, "\0"];
@@ -147,14 +154,9 @@ class Source {
       const unit = text.charCodeAt(i);
       if (!(unit >= 0xd800 && unit <= 0xdbff && isLowSurrogate(text.charCodeAt(i + 1)))) cp++;
     }
-  }
-  /** Reader.forward's line and column counting up to a UTF-16 offset. */
-  mark(offset: number): Mark {
-    const pointer = this.cpAt[Math.max(0, Math.min(offset, this.text.length))] ?? 0;
-    let line = 0;
-    let column = 0;
-    for (let i = 0; i < pointer; i++) {
-      const ch = this.buffer[i] ?? "";
+    const n = this.buffer.length - 1;
+    for (let i = 0; i < n; i++) {
+      const ch = this.buffer[i];
       if (
         ch === "\n" ||
         ch === "\x85" ||
@@ -162,13 +164,29 @@ class Source {
         ch === "\u2029" ||
         (ch === "\r" && this.buffer[i + 1] !== "\n")
       ) {
-        line++;
-        column = 0;
-      } else if (ch !== "﻿") {
-        column++;
+        this.lineStarts.push(i + 1);
       }
     }
-    return { line, column, pointer };
+    if (text.includes("\ufeff")) {
+      this.bomsBefore = new Int32Array(n + 2);
+      for (let i = 0; i <= n; i++) this.bomsBefore[i + 1] = (this.bomsBefore[i] ?? 0) + (this.buffer[i] === "\ufeff" ? 1 : 0);
+    } else {
+      this.bomsBefore = null;
+    }
+  }
+  /** Reader.forward's line and column counting up to a UTF-16 offset, by binary search on the line starts. */
+  mark(offset: number): Mark {
+    const pointer = this.cpAt[Math.max(0, Math.min(offset, this.text.length))] ?? 0;
+    let lo = 0;
+    let hi = this.lineStarts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if ((this.lineStarts[mid] ?? 0) <= pointer) lo = mid;
+      else hi = mid - 1;
+    }
+    const start = this.lineStarts[lo] ?? 0;
+    const boms = this.bomsBefore === null ? 0 : (this.bomsBefore[pointer] ?? 0) - (this.bomsBefore[start] ?? 0);
+    return { line: lo, column: pointer - start - boms, pointer };
   }
   /** str(mark): `  in "<unicode string>", line L, column C:` and Mark.get_snippet's two lines. */
   describe(mark: Mark): string {
@@ -589,6 +607,8 @@ interface Edit {
   readonly at: number;
   readonly insert?: string;
   readonly replace?: string;
+  /** the replaced character stands for a plain "-" (see Patched.dashes) */
+  readonly dash?: true;
 }
 
 /**
@@ -639,6 +659,7 @@ class Patched {
     let k = 0;
     for (let i = 0; i <= this.text.length; i++) {
       let replaced: string | undefined;
+      let dash = false;
       while (k < sorted.length && sorted[k]?.at === i) {
         const edit = sorted[k];
         k++;
@@ -647,9 +668,10 @@ class Patched {
           text += edit.insert;
         }
         if (edit?.replace !== undefined) replaced = edit.replace;
+        if (edit?.dash === true) dash = true;
       }
       if (i === this.text.length) break;
-      if (replaced !== undefined || this.dashes.has(i)) dashes.add(text.length);
+      if (dash || this.dashes.has(i)) dashes.add(text.length);
       back.push(this.toOrig(i));
       text += replaced ?? this.text[i] ?? "";
     }
@@ -717,7 +739,7 @@ function quotedSpan(text: string, open: number): { lines: number[]; end: number 
  * The flow collection opening at `open`, as PyYAML's scanner would close it: its continuation line starts. Quoted
  * scalars are skipped (one opens after `[`, `{`, `,`, `:` or `?`); a plain scalar cannot hold a flow indicator.
  */
-function flowSpan(text: string, open: number): number[] | null {
+function flowSpan(text: string, open: number): { lines: number[]; end: number } | null {
   const lines: number[] = [];
   let depth = 0;
   let prev = "";
@@ -728,7 +750,7 @@ function flowSpan(text: string, open: number): number[] | null {
       depth++;
     } else if (ch === "]" || ch === "}") {
       depth--;
-      if (depth === 0) return lines;
+      if (depth === 0) return { lines, end: i + 1 };
     } else if (ch === "#" && " \t\n".includes(text[i - 1] ?? "\n")) {
       while (i < text.length && text[i] !== "\n") i++;
       continue;
@@ -749,15 +771,121 @@ function flowSpan(text: string, open: number): number[] | null {
   return null;
 }
 
-/** Spaces that make each continuation line deeper than the line its construct opened on. */
+/** Spaces that make each continuation line deeper than the column its construct opened at (enough for any
+ * block it sits in; PyYAML strips them from a quoted or flow scalar's continuation line). */
 function indentEdits(text: string, open: number, lines: number[]): Edit[] {
-  const want = lineIndent(text, open) + 1;
+  let lineStart = open;
+  while (lineStart > 0 && text[lineStart - 1] !== "\n") lineStart--;
+  const want = open - lineStart + 1;
   const edits: Edit[] = [];
   for (const at of lines) {
     let n = 0;
     while (text[at + n] === " ") n++;
     const next = text[at + n];
     if (n < want && next !== undefined && next !== "\n") edits.push({ at, insert: " ".repeat(want - n) });
+  }
+  return edits;
+}
+
+/**
+ * One pass over the text, before any parse, that finds what eemeli yaml would refuse for its indentation and PyYAML
+ * accepts: every quoted scalar and flow collection opening where a token may start, whose continuation lines are
+ * not indented (they get indentEdits), and a block scalar header (`|`, `>`) on the line after `key:` and not
+ * deeper than that key (it gets the spaces to be). A light scanner: comments and block scalar bodies are skipped,
+ * and a quote or bracket inside a plain scalar is not an opening. Whatever it misses, indentationEdits still
+ * catches from eemeli yaml's errors, one construct per parse.
+ */
+function prescanEdits(text: string): Edit[] {
+  const edits: Edit[] = [];
+  const n = text.length;
+  let i = 0;
+  let tokenStart = true;
+  let indent = 0;
+  let atLineStart = true;
+  let prevIndent = -1;
+  let prevEndsWithColon = false;
+  while (i < n) {
+    const ch = text[i] ?? "";
+    if (ch === "\n") {
+      // The line just ended: does it end in a `:` (a key whose value is on the next line)?
+      let j = i - 1;
+      while (j >= 0 && (text[j] === " " || text[j] === "\r")) j--;
+      let k = j;
+      while (k > 0 && text[k - 1] !== "\n") k--;
+      if (j >= k) {
+        prevEndsWithColon = text[j] === ":";
+        prevIndent = lineIndent(text, j);
+      }
+      i++;
+      indent = 0;
+      while (text[i] === " ") {
+        i++;
+        indent++;
+      }
+      tokenStart = true;
+      atLineStart = true;
+      continue;
+    }
+    if (ch === " " || ch === "\t" || ch === "\r") {
+      i++;
+      continue;
+    }
+    if (ch === "#" && (i === 0 || " \t\n\"']}".includes(text[i - 1] ?? ""))) {
+      while (i < n && text[i] !== "\n") i++;
+      continue;
+    }
+    const lineStart = atLineStart;
+    atLineStart = false;
+    if (tokenStart && (ch === '"' || ch === "'")) {
+      const span = quotedSpan(text, i);
+      if (span === null) break;
+      edits.push(...indentEdits(text, i, span.lines));
+      i = span.end;
+      tokenStart = false;
+      continue;
+    }
+    if (tokenStart && (ch === "[" || ch === "{")) {
+      const span = flowSpan(text, i);
+      if (span === null) break;
+      edits.push(...indentEdits(text, i, span.lines));
+      i = span.end;
+      tokenStart = false;
+      continue;
+    }
+    if (tokenStart && (ch === "|" || ch === ">")) {
+      if (lineStart && prevEndsWithColon && indent <= prevIndent) {
+        edits.push({ at: i, insert: " ".repeat(prevIndent + 1 - indent) });
+      }
+      const headerIndent = indent;
+      while (i < n && text[i] !== "\n") i++;
+      // The body: blank lines and lines deeper than the header's line.
+      while (i < n) {
+        const ls = i + 1;
+        let k = 0;
+        while (text[ls + k] === " ") k++;
+        const c = text[ls + k];
+        if (c === undefined) {
+          i = n;
+          break;
+        }
+        if (c !== "\n" && c !== "\r" && k <= headerIndent) break;
+        i = ls + k;
+        while (i < n && text[i] !== "\n") i++;
+      }
+      prevEndsWithColon = false;
+      continue;
+    }
+    if ((ch === "-" || ch === "?" || ch === ":") && " \t\r\n".includes(text[i + 1] ?? "\n")) {
+      i++;
+      tokenStart = true;
+      continue;
+    }
+    if (tokenStart && (ch === "&" || ch === "!")) {
+      while (i < n && !" \t\r\n".includes(text[i] ?? " ")) i++;
+      continue;
+    }
+    tokenStart = false;
+    i++;
   }
   return edits;
 }
@@ -779,7 +907,7 @@ function indentationEdits(text: string, cst: CST.Token[], errors: ParseErrorInfo
       }
     });
     if (open === null) continue;
-    const span = quote ? quotedSpan(text, open)?.lines : flowSpan(text, open);
+    const span = quote ? quotedSpan(text, open)?.lines : flowSpan(text, open)?.lines;
     if (span === undefined || span === null) continue;
     const edits = indentEdits(text, open, span);
     if (edits.length > 0) return edits;
@@ -851,376 +979,17 @@ function findEdits(original: string, cst: CST.Token[]): Edit[] {
       if ((first === "?" || first === ":") && second !== undefined && !WHITESPACE_OR_END.includes(second)) {
         edits.push({ at: token.offset + 1, insert: " " });
       }
+    } else if (token.type === "tag" && !token.source.startsWith("!<")) {
+      // PyYAML's tag takes every character up to a space; eemeli yaml stops at a flow indicator. The rest becomes
+      // placeholder letters, and Builder.tagName puts the original characters back in the tag.
+      let j = token.offset + token.source.length;
+      while (j < original.length && !" \t\r\n".includes(original[j] ?? " ")) edits.push({ at: j++, replace: "x" });
     } else if (inFlow && token.type === "seq-item-ind") {
       const next = original[token.offset + 1];
-      if (next === undefined || !WHITESPACE_OR_END.includes(next)) edits.push({ at: token.offset, replace: "x" });
+      if (next === undefined || !WHITESPACE_OR_END.includes(next)) edits.push({ at: token.offset, replace: "x", dash: true });
     }
   });
   return edits;
-}
-
-/** A PyYAML error found by a check of its own, at an original offset. */
-interface Found {
-  readonly at: number;
-  readonly error: () => YamlError | YamlCrash;
-}
-
-/** Spans (original offsets) where PyYAML reads any character as content: quoted scalars, block bodies, comments. */
-function contentSpans(cst: CST.Token[], patched: Patched): Array<[number, number]> {
-  const spans: Array<[number, number]> = [];
-  const add = (from: number, length: number): void => {
-    spans.push([patched.toOrig(from), patched.toOrig(from + length)]);
-  };
-  walkCst(cst, (token) => {
-    if (token.type === "comment" || token.type === "single-quoted-scalar" || token.type === "double-quoted-scalar") {
-      add(token.offset, token.source.length);
-    } else if (token.type === "block-scalar") {
-      const last = token.props[token.props.length - 1];
-      const bodyStart = last === undefined ? token.offset : last.offset + ("source" in last ? last.source.length : 0);
-      add(bodyStart, token.source.length);
-    }
-  });
-  return spans.sort((a, b) => a[0] - b[0]);
-}
-
-function inSpans(spans: Array<[number, number]>, at: number): boolean {
-  return spans.some(([from, to]) => at >= from && at < to);
-}
-
-/**
- * What PyYAML refuses and eemeli yaml accepts, or refuses at another place, checked on the parsed text. Each
- * finding carries the original offset PyYAML reports it at.
- */
-function pyyamlChecks(src: Source, patched: Patched, cst: CST.Token[], directiveStarts: number[]): Found[] {
-  const found: Found[] = [];
-  const text = src.text;
-  const spans = contentSpans(cst, patched);
-  // A tab is content only inside a quoted scalar, a block scalar's body or a comment: PyYAML's scanner skips only
-  // spaces between tokens, and a plain scalar ends at a tab.
-  for (let i = 0; i < text.length; i++) {
-    if (text[i] === "\t" && !inSpans(spans, i)) {
-      const at = i;
-      found.push({
-        at,
-        error: () =>
-          src.error(
-            "ScannerError",
-            "while scanning for the next token",
-            src.mark(at),
-            "found character '\\t' that cannot start any token",
-            src.mark(at),
-          ),
-      });
-      break;
-    }
-  }
-  walkCst(cst, (token) => {
-    if (token.type !== "tag") return;
-    const tagAt = patched.toOrig(token.offset);
-    let end = patched.toOrig(token.offset + token.source.length);
-    const uri = "-;/?:@&=+$,_.!~*'()[]%";
-    const absorbed = (ch: string): boolean => isAnchorChar(ch) || uri.includes(ch);
-    if (token.source.startsWith("!<") || "\0 \r\n\x85\u2028\u2029".includes(text[end] ?? "\0")) return;
-    let swallowed = "";
-    while (end < text.length && absorbed(text[end] ?? " ")) swallowed += text[end++] ?? "";
-    const after = text[end] ?? "\0";
-    const at = end;
-    if (!"\0 \r\n\x85\u2028\u2029".includes(after)) {
-      found.push({
-        at,
-        error: () =>
-          src.error("ScannerError", "while scanning a tag", src.mark(tagAt), `expected ' ', but found ${strRepr(after)}`, src.mark(at)),
-      });
-      return;
-    }
-    // The tag took a flow indicator: an unclosed collection fails at the end of the stream, else the tag is unknown.
-    const unclosed = swallowed.includes("]") || swallowed.includes("}");
-    const streamEnd = nextTokenOffset(text, text.length);
-    found.push({
-      at: unclosed ? streamEnd : tagAt,
-      error: () =>
-        unclosed
-          ? src.error("ParserError", null, null, "expected ',' or a closing bracket, but got '<stream end>'", src.mark(streamEnd))
-          : src.error(
-              "ConstructorError",
-              null,
-              null,
-              `could not determine a constructor for the tag ${strRepr((token.source.startsWith("!!") ? TAG_PREFIX + token.source.slice(2) : token.source) + swallowed)}`,
-              src.mark(tagAt),
-            ),
-    });
-  });
-  const directives = new Set<number>();
-  walkCst(cst, (token) => {
-    if (token.type === "directive") directives.add(patched.toOrig(token.offset));
-    if (token.type === "anchor" || token.type === "alias") {
-      const at = patched.toOrig(token.offset);
-      const name = token.source.slice(1);
-      let k = 0;
-      while (k < name.length && isAnchorChar(name[k] ?? "")) k++;
-      if (k < name.length || k === 0) {
-        const bad = patched.toOrig(token.offset + 1 + k);
-        const what = token.type === "anchor" ? "an anchor" : "an alias";
-        const ch = name[k] ?? "\0";
-        found.push({
-          at: bad,
-          error: () =>
-            src.error(
-              "ScannerError",
-              `while scanning ${what}`,
-              src.mark(at),
-              `expected alphabetic or numeric character, but found ${strRepr(ch)}`,
-              src.mark(bad),
-            ),
-        });
-      }
-    }
-  });
-  // A `%` in column 0 is a directive to PyYAML wherever it is, unless it is content: its name must be followed by
-  // a space or a line break, and the directive lines must be followed by `---`.
-  for (let i = 0; i < text.length; i++) {
-    const lineStart = i === 0 || "\n\r\x85\u2028\u2029".includes(text[i - 1] ?? "") || (i === 1 && text[0] === "﻿");
-    if (text[i] !== "%" || !lineStart || inSpans(spans, i)) continue;
-    let j = i + 1;
-    while (j < text.length && isAnchorChar(text[j] ?? "")) j++;
-    const after = text[j] ?? "\0";
-    const at = i;
-    if (j === i + 1 || !"\0 \r\n\x85\u2028\u2029".includes(after)) {
-      const bad = j;
-      found.push({
-        at: bad,
-        error: () =>
-          src.error(
-            "ScannerError",
-            "while scanning a directive",
-            src.mark(at),
-            `expected alphabetic or numeric character, but found ${strRepr(after)}`,
-            src.mark(bad),
-          ),
-      });
-      break;
-    }
-    // The next token after this and any following directive lines.
-    let next = i;
-    for (;;) {
-      while (next < text.length && !"\r\n\x85\u2028\u2029".includes(text[next] ?? "")) next++;
-      next = nextTokenOffset(text, next);
-      if (text[next] === "%" && "\n\r\x85\u2028\u2029".includes(text[next - 1] ?? "")) continue;
-      break;
-    }
-    if (text.startsWith("---", next) && " \t\r\n\x85\u2028\u2029".includes(text[next + 3] ?? " ")) {
-      directiveStarts.push(i);
-      continue;
-    }
-    const foundAt = next;
-    const what =
-      next >= text.length ? "'<stream end>'" : text.startsWith("...", next) ? "'<document end>'" : "another token";
-    found.push({
-      at: foundAt,
-      error: () => src.error("ParserError", null, null, `expected '<document start>', but found ${what}`, src.mark(foundAt)),
-    });
-    break;
-  }
-  return found;
-}
-
-/** Each document's `%YAML` and `%TAG` lines, as PyYAML's parser checks them. */
-function directiveChecks(src: Source, patched: Patched, cst: CST.Token[]): Found[] {
-  const found: Found[] = [];
-  let sawYaml = false;
-  const handles = new Set<string>();
-  for (const token of cst) {
-    if (token.type === "document") {
-      sawYaml = false;
-      handles.clear();
-      continue;
-    }
-    if (token.type !== "directive") continue;
-    const at = patched.toOrig(token.offset);
-    const parts = token.source.split(" ").filter((p) => p !== "");
-    if (parts[0] === "%YAML") {
-      if (sawYaml) {
-        found.push({ at, error: () => src.error("ParserError", null, null, "found duplicate YAML directive", src.mark(at)) });
-      }
-      sawYaml = true;
-      const major = (parts[1] ?? "").split(".")[0];
-      if (major !== "1") {
-        found.push({
-          at,
-          error: () =>
-            src.error("ParserError", null, null, "found incompatible YAML document (version 1.* is required)", src.mark(at)),
-        });
-      }
-    } else if (parts[0] === "%TAG") {
-      const handle = parts[1] ?? "";
-      if (handles.has(handle)) {
-        found.push({
-          at,
-          error: () => src.error("ParserError", null, null, `duplicate tag handle ${strRepr(handle)}`, src.mark(at)),
-        });
-      }
-      handles.add(handle);
-    }
-  }
-  return found;
-}
-
-/** The first significant token of a collection item, for a mapping's start mark. */
-function itemStartOffset(item: CST.CollectionItem): number | null {
-  for (const t of item.start) {
-    if (t.type === "anchor" || t.type === "tag" || t.type === "explicit-key-ind") return t.offset;
-  }
-  if (item.key !== null && item.key !== undefined) return item.key.offset;
-  const sep = item.sep?.find((t) => t.type === "map-value-ind");
-  return sep?.offset ?? null;
-}
-
-/**
- * Mapping entries PyYAML refuses: a `:` with no key and no `?` (an empty implicit key), and an implicit key whose
- * `:` is more than 1024 characters (code points) after the key's start.
- */
-function keyChecks(src: Source, patched: Patched, cst: CST.Token[]): Found[] {
-  const found: Found[] = [];
-  const orig = (offset: number): number => patched.toOrig(offset);
-  const cp = (offset: number): number => src.mark(offset).pointer;
-  walkCst(cst, (token) => {
-    if (token.type !== "block-map" && token.type !== "flow-collection") return;
-    const flow = token.type === "flow-collection";
-    const isMapping = !flow || token.start.source === "{";
-    const open = orig(token.offset);
-    const mapStart = token.type === "block-map" ? (itemStartOffset(token.items[0] ?? { start: [] }) ?? token.offset) : token.offset;
-    token.items.forEach((item, index) => {
-      const colon = item.sep?.find((t) => t.type === "map-value-ind");
-      if (colon === undefined) return;
-      const explicit = item.start.some((t) => t.type === "explicit-key-ind");
-      if (explicit) return;
-      const at = orig(colon.offset);
-      if (item.key === null || item.key === undefined) {
-        // `&a : v` is an empty key with an anchor: PyYAML's simple key starts at the anchor.
-        if (item.start.some((t) => t.type === "anchor" || t.type === "tag")) return;
-        found.push({
-          at,
-          error: () =>
-            flow
-              ? src.error("ParserError", "while parsing a flow node", src.mark(at), "expected the node content, but found ':'", src.mark(at))
-              : src.error(
-                  "ParserError",
-                  "while parsing a block mapping",
-                  src.mark(orig(mapStart)),
-                  "expected <block end>, but found ':'",
-                  src.mark(at),
-                ),
-        });
-        return;
-      }
-      const props = item.start.filter((t) => t.type === "anchor" || t.type === "tag").map((t) => t.offset);
-      const keyStart = orig(Math.min(item.key.offset, ...props));
-      if (cp(at) - cp(keyStart) <= 1024) return;
-      found.push({
-        at,
-        error: () => {
-          if (flow) {
-            const close = isMapping ? "'}'" : "']'";
-            return src.error(
-              "ParserError",
-              `while parsing a flow ${isMapping ? "mapping" : "sequence"}`,
-              src.mark(open),
-              `expected ',' or ${close}, but got ':'`,
-              src.mark(at),
-            );
-          }
-          if (index > 0) {
-            return src.error("ScannerError", "while scanning a simple key", src.mark(keyStart), "could not find expected ':'", src.mark(at));
-          }
-          return src.error("ScannerError", null, null, "mapping values are not allowed here", src.mark(at));
-        },
-      });
-    });
-  });
-  return found;
-}
-
-/** Where PyYAML's scan of an unclosed quoted scalar stops: a document marker's line, or the end. */
-function quotedFailure(text: string, open: number): number {
-  const quote = text[open];
-  let i = open + 1;
-  while (i < text.length) {
-    const ch = text[i];
-    if (ch === quote && !(quote === "'" && text[i + 1] === "'")) return i;
-    if (quote === "'" && ch === "'") {
-      i += 2;
-      continue;
-    }
-    if (quote === '"' && ch === "\\") {
-      i += 2;
-      continue;
-    }
-    if (ch === "\n") {
-      i++;
-      if (isDocumentMarker(text, i)) return i;
-      continue;
-    }
-    i++;
-  }
-  return text.length;
-}
-
-/** A `\\UXXXXXXXX` escape with eight hex digits past U+10FFFF: Python's chr() raises ValueError on it. */
-function outOfRangeEscape(text: string, near: number): number | null {
-  let at = near;
-  while (at > 0 && text[at] !== "\\") at--;
-  if (text[at + 1] !== "U") return null;
-  let value = 0;
-  for (let k = 2; k < 10; k++) {
-    const digit = "0123456789abcdef".indexOf((text[at + k] ?? "").toLowerCase());
-    if (digit < 0) return null;
-    value = value * 16 + digit;
-  }
-  return value > 0x10ffff ? at : null;
-}
-
-/** Where PyYAML would report an eemeli yaml parse error, as an original offset. */
-function parseErrorOffset(error: ParseErrorInfo, patched: Patched): number {
-  const text = patched.text;
-  let at = error.pos[0];
-  switch (error.code) {
-    case "BAD_INDENT":
-      while (text[at] === " ") at++;
-      break;
-    case "MISSING_CHAR":
-      if (error.message.startsWith("Missing closing")) {
-        const quote = error.message.startsWith("Missing closing \"") ? '"' : "'";
-        let open = at;
-        while (open > 0 && text[open] !== quote) open--;
-        at = quotedFailure(text, open);
-      } else if (error.message.startsWith("Implicit map keys need to be followed by map values")) {
-        let i = at;
-        while (i < text.length && text[i] !== "\n") i++;
-        at = nextTokenOffset(text, i);
-      }
-      break;
-    case "MULTILINE_IMPLICIT_KEY":
-    case "KEY_OVER_1024_CHARS":
-      at = error.pos[1];
-      break;
-    case "BLOCK_AS_IMPLICIT_KEY": {
-      let i = at;
-      while (i < text.length && !(text[i] === ":" && " \n".includes(text[i + 1] ?? "\n"))) i++;
-      at = i;
-      break;
-    }
-    case "BAD_DQ_ESCAPE": {
-      while (at > 0 && text[at] !== "\\") at--;
-      const kind = text[at + 1] ?? "";
-      const width = kind === "x" ? 2 : kind === "u" ? 4 : kind === "U" ? 8 : 0;
-      // PyYAML reports an unknown escape at its letter, a short hex escape just after its letter.
-      at += width > 0 ? 2 : 1;
-      break;
-    }
-    default:
-      break;
-  }
-  return patched.toOrig(at);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1230,6 +999,8 @@ type YDoc = Document.Parsed;
 
 interface PropToken {
   readonly offset: number;
+  /** a tag's end, null for an anchor */
+  readonly tagEnd: number | null;
   taken: boolean;
 }
 
@@ -1237,7 +1008,9 @@ interface PropToken {
 function propTokens(tokens: CST.Token[]): PropToken[] {
   const out: PropToken[] = [];
   walkCst(tokens, (token) => {
-    if (token.type === "anchor" || token.type === "tag") out.push({ offset: token.offset, taken: false });
+    if (token.type === "anchor" || token.type === "tag") {
+      out.push({ offset: token.offset, tagEnd: token.type === "tag" ? token.offset + token.source.length : null, taken: false });
+    }
   });
   return out.sort((a, b) => a.offset - b.offset);
 }
@@ -1252,7 +1025,12 @@ interface Pending {
 }
 
 /** PyYAML's start mark (a patched offset) for each eemeli node: its first property, else where its content starts. */
-function nodeStarts(contents: YamlNode | null, props: PropToken[], text: string): Map<YamlNode, number> {
+function nodeStarts(
+  contents: YamlNode | null,
+  props: PropToken[],
+  text: string,
+  tagEnds: Map<YamlNode, [number, number]>,
+): Map<YamlNode, number> {
   const pending: Pending[] = [];
   const firstChild = new Map<YamlNode, YamlNode>();
   const explicitKeyAt = new Map<YamlNode, number>();
@@ -1303,6 +1081,7 @@ function nodeStarts(contents: YamlNode | null, props: PropToken[], text: string)
       if (tok === undefined || tok.taken || tok.offset >= p.valueOffset) continue;
       tok.taken = true;
       p.propStart = tok.offset;
+      if (tok.tagEnd !== null) tagEnds.set(p.ynode, [tok.offset, tok.tagEnd]);
       need--;
     }
   }
@@ -1336,7 +1115,8 @@ function emptyScalarMark(text: string, offset: number): number {
   let i = offset;
   while (i > 0 && text[i - 1] === " ") i--;
   const before = text[i - 1];
-  if (before === ":" || before === "-" || before === "?") return i;
+  // A `-` that is part of `---` is no sequence indicator: an empty document's node is at the next token.
+  if (before === ":" || (before === "-" && text[i - 2] !== "-") || before === "?") return i;
   return nextTokenOffset(text, offset);
 }
 
@@ -1388,11 +1168,13 @@ class Builder {
   private readonly src: Source;
   private readonly patched: Patched;
   private readonly starts: Map<YamlNode, number>;
+  private readonly tagEnds: Map<YamlNode, [number, number]>;
   private readonly anchors = new Map<string, PNode>();
-  constructor(src: Source, patched: Patched, starts: Map<YamlNode, number>) {
+  constructor(src: Source, patched: Patched, starts: Map<YamlNode, number>, tagEnds: Map<YamlNode, [number, number]>) {
     this.src = src;
     this.patched = patched;
     this.starts = starts;
+    this.tagEnds = tagEnds;
   }
 
   private startOf(node: YamlNode): number {
@@ -1401,8 +1183,22 @@ class Builder {
 
   private tagName(node: YamlNode): string | null {
     const tag = "tag" in node ? node.tag : undefined;
-    return typeof tag === "string" ? decodeTag(tag) : null;
+    if (typeof tag !== "string") return null;
+    // PyYAML's tag runs on over every character up to a space: `[!a, b]` is a node tagged `!a,` and `![a, b]` one
+    // tagged `![a,`, which no constructor knows. eemeli yaml stops at the flow indicator (or, patched, reads
+    // placeholder letters there): its resolved tag gets the original's rest of the suffix.
+    const span = this.tagEnds.get(node);
+    if (span === undefined || this.patched.text[span[0] + 1] === "<") return decodeTag(tag);
+    const text = this.src.text;
+    let end = this.patched.toOrig(span[0]);
+    while (end < text.length && !" \t\r\n\x85\u2028\u2029".includes(text[end] ?? " ")) end++;
+    const original = text.slice(this.patched.toOrig(span[0]), end);
+    const parsed = this.patched.text.slice(span[0], span[1]);
+    let common = 0;
+    while (common < parsed.length && parsed[common] === original[common]) common++;
+    return decodeTag(tag.slice(0, tag.length - (parsed.length - common)) + original.slice(common));
   }
+
 
   private register(anchor: string | undefined, node: PNode): void {
     if (anchor === undefined) return;
@@ -2392,7 +2188,10 @@ function isOwnCheck(error: ParseErrorInfo, text: string): boolean {
     error.code === "KEY_OVER_1024_CHARS" ||
     (columnZero && error.message.startsWith("Plain value cannot start with directive indicator character")) ||
     error.message.startsWith("Anchor cannot be an empty string") ||
-    error.message.startsWith("Alias cannot be an empty string")
+    error.message.startsWith("Alias cannot be an empty string") ||
+    // PyYAML starts a comment at any `#` where a token may start: straight after a closing quote or bracket too.
+    (error.message.startsWith("Comments must be separated from other tokens by white space") &&
+      `"']}`.includes(text[error.pos[0] - 1] ?? "x"))
   );
 }
 
@@ -2422,8 +2221,10 @@ function parse(text: string): Parsed {
 /** Parse, patch what eemeli yaml tokenizes unlike PyYAML, and parse again, until nothing is left to patch. */
 function parsePatched(original: string): { patched: Patched; parsed: Parsed } {
   let patched = Patched.of(original);
+  const upfront = prescanEdits(patched.text);
+  if (upfront.length > 0) patched = patched.apply(upfront);
   let parsed = parse(patched.text);
-  for (let round = 0; round < 1000; round++) {
+  for (let round = 0; round < 50; round++) {
     const edits = findEdits(patched.text, parsed.cst);
     if (edits.length === 0) edits.push(...indentationEdits(patched.text, parsed.cst, parsed.errors));
     if (edits.length === 0) break;
@@ -2451,122 +2252,25 @@ export function loadYaml(text: string): YamlValue {
     position++;
   }
   const src = new Source(text);
+  // PyYAML's own scanner, parser and composer checks (_yaml11_scan.ts) decide whether yaml.load raises before
+  // construction, and with which class, message and marks.
+  const failure = pyyamlComposeError(src.buffer);
+  if (failure !== null) {
+    if (failure.kind === "crash") throw new YamlCrash(failure.pyClass, failure.message);
+    throw src.error(failure.pyClass, failure.context, failure.contextMark, failure.problem, failure.problemMark);
+  }
+  // PyYAML composes the text: eemeli yaml builds its one document. An error it still reports, other than the
+  // known false alarms, is a divergence between the two parsers, reported where eemeli yaml found it.
   const { patched, parsed } = parsePatched(text);
   const { docs, errors, cst } = parsed;
-
-  // PyYAML's documents: the first CST document, then each later one that has a `---` (one without, but with
-  // content, is PyYAML's "expected '<document start>'"; one with neither is the room between `...` markers).
-  const found: Found[] = [];
-  const top = cst.filter((t) => t.type === "document" || t.type === "doc-end" || t.type === "directive");
-  let limit = Infinity;
-  let second: number | null = null;
-  let firstDoc = -1;
-  let directiveAt: number | null = null;
-  let docIndex = -1;
-  for (const [k, token] of top.entries()) {
-    if (token.type === "directive") {
-      directiveAt ??= token.offset;
-      continue;
-    }
-    if (token.type !== "document") continue;
-    docIndex++;
-    const hasStart = token.start.some((t) => t.type === "doc-start");
-    const hasValue = token.value !== undefined;
-    const startAt = patched.toOrig(directiveAt ?? token.offset);
-    directiveAt = null;
-    if (firstDoc < 0) {
-      if (!hasStart && !hasValue && top[k + 1]?.type === "doc-end") {
-        const end = patched.toOrig(top[k + 1]?.offset ?? 0);
-        found.push({
-          at: end,
-          error: () =>
-            src.error(
-              "ParserError",
-              "while parsing a block node",
-              src.mark(end),
-              "expected the node content, but found '<document end>'",
-              src.mark(end),
-            ),
-        });
-      }
-      firstDoc = docIndex;
-      continue;
-    }
-    if (hasStart) {
-      second = startAt;
-      limit = startAt;
-      break;
-    }
-    if (hasValue) {
-      const at = patched.toOrig(token.value?.offset ?? token.offset);
-      found.push({
-        at,
-        error: () => src.error("ParserError", null, null, "expected '<document start>', but found another node", src.mark(at)),
-      });
-      limit = at + 1;
-      break;
-    }
-  }
-  const directiveStarts: number[] = [];
-  found.push(
-    ...pyyamlChecks(src, patched, cst, directiveStarts),
-    ...directiveChecks(src, patched, cst),
-    ...keyChecks(src, patched, cst),
-  );
-  // A directive line after the first document's content ends it, and the `---` after starts a second one.
-  const firstToken = cst.filter((t) => t.type === "document")[firstDoc];
-  const contentAt = firstToken?.type === "document" && firstToken.value !== undefined ? patched.toOrig(firstToken.value.offset) : null;
-  for (const at of directiveStarts) {
-    if (contentAt !== null && at > contentAt && at < limit) {
-      second = at;
-      limit = at;
-    }
-  }
   for (const error of errors) {
     if (isOwnCheck(error, patched.text)) continue;
-    const at = parseErrorOffset(error, patched);
-    const escape = error.code === "BAD_DQ_ESCAPE" ? outOfRangeEscape(patched.text, error.pos[0]) : null;
-    found.push({
-      at,
-      error: () =>
-        escape !== null
-          ? new YamlCrash("ValueError", "chr() arg not in range(0x110000)")
-          : src.error(error.code === "BAD_DQ_ESCAPE" ? "ScannerError" : "ParserError", null, null, error.message, src.mark(at)),
-    });
+    throw src.error("ParserError", null, null, error.message, src.mark(patched.toOrig(error.pos[0])));
   }
-  const doc = firstDoc < 0 ? undefined : docs[firstDoc];
-
-  // Composing the first document raises its composer errors (an undefined alias, a duplicate anchor) in text
-  // order, interleaved with the parse: whichever of the two comes first is PyYAML's error.
-  let root: PNode | null = null;
-  let composeError: YamlError | null = null;
-  if (doc !== undefined) {
-    try {
-      const starts = nodeStarts(doc.contents, propTokens(cst), patched.text);
-      root = new Builder(src, patched, starts).compose(doc.contents);
-    } catch (err) {
-      if (!(err instanceof YamlError)) throw err;
-      composeError = err;
-    }
-  }
-  const candidates = found.filter((f) => f.at <= limit).sort((a, b) => a.at - b.at);
-  const earliest = candidates[0];
-  if (earliest !== undefined) {
-    const composeAt = composeError?.problemMark?.pointer;
-    if (composeError === null || composeAt === undefined || src.mark(earliest.at).pointer <= composeAt) {
-      throw earliest.error();
-    }
-  }
-  if (composeError !== null) throw composeError;
-  if (root === null) return null;
-  if (second !== null) {
-    throw src.error(
-      "ComposerError",
-      "expected a single document in the stream",
-      src.mark(root.start),
-      "but found another document",
-      src.mark(second),
-    );
-  }
+  const doc = docs[0];
+  if (doc === undefined) return null;
+  const tagEnds = new Map<YamlNode, [number, number]>();
+  const starts = nodeStarts(doc.contents, propTokens(cst), patched.text, tagEnds);
+  const root = new Builder(src, patched, starts, tagEnds).compose(doc.contents);
   return new Constructor(src).constructDocument(root);
 }
