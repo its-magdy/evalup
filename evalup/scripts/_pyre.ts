@@ -51,6 +51,27 @@
 //   A DeprecationWarning or FutureWarning (a non-ASCII group number, "possible nested set") has no counterpart.
 //   re.DEBUG is accepted and prints nothing. `pos` and `endpos` arguments are not implemented (no caller).
 //   bytes patterns are not implemented (no caller).
+//
+// --- The clock, and what a porter does with it ---
+//   A regex call is unbounded by default, as in Python: evalup's own patterns run to the end.
+//   A user pattern is bounded where `_common.run_bounded` bounds it today (score_answer, score_authz's
+//       id_tokens, run_cases' result_pattern, sim_replay's spans, validate_cases' occurs): wrap the same lambda in
+//       `runBounded(fn)`. It is SIGALRM's wall clock around the whole of `fn` (REGEX_TIMEOUT_S), so the time in a
+//       `sub` callable or between `finditer` matches counts, exactly as under the signal. Synchronous only.
+//   The matcher reads the clock every CLOCK_CHECK_STEPS steps (opcodes, characters consumed by a
+//       single-character repeat, search positions) and throws RegexTimeout; it never returns a wrong answer.
+//   `{ timeout: seconds }` on one call is a second, narrower bound: the engine's own time for that call.
+//   Python-side exceptions are separate classes so a port can keep each `except` clause as it is: `re.error` is
+//       PyReError (PyReUnsupportedError is one); ValueError, IndexError, OverflowError, RecursionError and
+//       TypeError are ReValueError, ReIndexError, ReOverflowError, ReRecursionError and ReTypeError, and are NOT
+//       PyReError, exactly as they are not `re.error`.
+//
+// --- Speed (Bun 1.4.3, Apple silicon, 2026-12-07) ---
+//   100 KB of prose: a literal 0.2 ms; `\bword\b` 2 ms; `(?i)foo|bar`, found_in's lookaround shape, the record-id
+//       pattern and the quickstart's `(?m)` list pattern 4 to 5 ms each. 1 MB: 9 to 62 ms.
+//   Slower than CPython, and known: 2 to 6 times on texts of 10 MB and more, where building the code-point
+//       array for each call (4 bytes per character) dominates. Only a subject of at most 65,536 UTF-16 units is
+//       kept between calls.
 
 import {
   ALPHA_SET,
@@ -91,7 +112,7 @@ export const A = 256;
 const TYPE_FLAGS = ASCII | LOCALE | UNICODE;
 const GLOBAL_FLAGS = DEBUG | TEMPLATE;
 
-/** _common.REGEX_TIMEOUT_S: the wall-clock bound on one regex call, in seconds. */
+/** _common.REGEX_TIMEOUT_S: runBounded's default wall-clock bound, in seconds. Not a default for a bare call. */
 export const REGEX_TIMEOUT_S = 2.0;
 /** The clock is read once per this many matcher steps. */
 export const CLOCK_CHECK_STEPS = 4096;
@@ -193,6 +214,39 @@ export class ReOverflowError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "ReOverflowError";
+  }
+}
+
+/** Where Python's `re` raises TypeError: a `sub` callable that returns something other than a str. */
+export class ReTypeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ReTypeError";
+  }
+}
+
+/** type(x).__name__ for the JavaScript values a callable can hand back by mistake. */
+function pyTypeName(value: unknown): string {
+  switch (typeof value) {
+    case "number":
+      return Number.isInteger(value) ? "int" : "float";
+    case "bigint":
+      return "int";
+    case "boolean":
+      return "bool";
+    case "function":
+      return "function";
+    case "symbol":
+      return "symbol";
+    case "object":
+      if (value === null) return "NoneType";
+      if (Array.isArray(value)) return "list";
+      if (value instanceof Uint8Array) return "bytes";
+      return "dict";
+    case "string":
+      return "str";
+    case "undefined":
+      return "NoneType";
   }
 }
 
@@ -1944,12 +1998,16 @@ class Subject {
   }
 }
 
+// The last subject is kept, because callers run several patterns over one text (found_in, a scorer's entries).
+// Only a small one: a kept megabyte would pin the text and four bytes per character for the life of the process.
+const SUBJECT_CACHE_MAX = 1 << 16;
 let lastSubject: Subject | null = null;
 
 function subjectOf(text: string): Subject {
   if (lastSubject !== null && lastSubject.text === text) return lastSubject;
-  lastSubject = new Subject(text);
-  return lastSubject;
+  const subject = new Subject(text);
+  lastSubject = text.length <= SUBJECT_CACHE_MAX ? subject : null;
+  return subject;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1958,9 +2016,27 @@ function subjectOf(text: string): Subject {
 let ambientDeadline: number | null = null;
 let ambientSeconds = REGEX_TIMEOUT_S;
 
-/** `_common.run_bounded`: run `fn` with one deadline shared by every regex call inside it. A call's own `timeout`
- *  still applies when it is sooner. Nested calls keep the sooner deadline. */
+function checkSeconds(seconds: number, what: string): void {
+  // NaN would compare false against every clock reading and silently disable the bound
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) {
+    throw new RangeError(`${what} must be a finite number of seconds, 0 or more; got ${String(seconds)}`);
+  }
+}
+
+/** `_common.run_bounded`: run `fn` with one wall-clock deadline for everything inside it, as SIGALRM gives
+ *  Python. The clock starts here and does not stop: time spent in `fn`'s own code, in a `sub` callable or between
+ *  two `finditer` matches counts, and the next regex call or match after the deadline throws RegexTimeout. A call's
+ *  own `timeout` still applies when it is sooner; a nested runBounded cannot extend the outer one.
+ *
+ *  Synchronous only. The deadline is set for the duration of the call to `fn` and cleared when it returns, so an
+ *  async `fn` escapes it at its first `await`: everything after that runs unbounded. A `finditer` iterator created
+ *  inside keeps the deadline it was created under, wherever it is consumed.
+ *
+ *  This is the only bound there is by default: a regex call outside runBounded runs to the end, as an evalup
+ *  pattern does in Python. Wrap each user-pattern site (score_answer, score_authz, run_cases, sim_replay,
+ *  validate_cases), as `_common.run_bounded` wraps them today. */
 export function runBounded<R>(fn: () => R, seconds: number = REGEX_TIMEOUT_S): R {
+  checkSeconds(seconds, "runBounded's bound");
   const previous = ambientDeadline;
   const previousSeconds = ambientSeconds;
   const mine = performance.now() + seconds * 1000;
@@ -1976,8 +2052,10 @@ export function runBounded<R>(fn: () => R, seconds: number = REGEX_TIMEOUT_S): R
   }
 }
 
-/** Per-call options. `timeout` is in seconds; `null` means no bound for this call (an enclosing runBounded still
- *  applies). Default: REGEX_TIMEOUT_S. */
+/** Per-call options. `timeout` is a bound in seconds on the time this call spends matching; `null`, the default,
+ *  is no bound of its own (an enclosing runBounded still applies). Unlike runBounded it counts the engine's time
+ *  only: for `finditer` the time between two matches, and for `sub` the time in the callable, is not counted. A
+ *  value that is not a finite number of 0 or more is a RangeError. */
 export interface CallOptions {
   readonly timeout?: number | null;
 }
@@ -2007,8 +2085,14 @@ class State {
   mustAdvance = false;
   steps = 0;
   nextCheck = CLOCK_CHECK_STEPS;
-  readonly deadline: number;
-  readonly seconds: number;
+  /** The sooner of the call's own deadline and runBounded's; Infinity when there is neither. */
+  deadline = Infinity;
+  seconds = Infinity;
+  private own = Infinity; // moves forward by the time spent outside the engine
+  private readonly ownSeconds: number;
+  private readonly shared: number; // runBounded's: wall clock, never moves
+  private readonly sharedSeconds: number;
+  private leftAt = 0;
 
   constructor(program: Program, groups: number, subject: Subject, options: CallOptions | undefined) {
     this.program = program;
@@ -2016,17 +2100,41 @@ class State {
     this.text = subject.cps;
     this.end = subject.length;
     this.marks = new Int32Array(groups * 2);
-    const timeout = options?.timeout === undefined ? REGEX_TIMEOUT_S : options.timeout;
-    let deadline = timeout === null ? Infinity : performance.now() + timeout * 1000;
-    let seconds = timeout ?? Infinity;
-    if (ambientDeadline !== null && ambientDeadline < deadline) {
-      deadline = ambientDeadline;
-      seconds = ambientSeconds;
-      // SIGALRM would have fired between two short calls; a call that starts past the shared deadline says so
-      if (performance.now() > deadline) throw new RegexTimeout(seconds);
+    const timeout = options?.timeout ?? null;
+    if (timeout !== null) {
+      checkSeconds(timeout, "timeout");
+      this.own = performance.now() + timeout * 1000;
     }
-    this.deadline = deadline;
-    this.seconds = seconds;
+    this.ownSeconds = timeout ?? Infinity;
+    this.shared = ambientDeadline ?? Infinity;
+    this.sharedSeconds = ambientSeconds;
+    this.pick();
+    // SIGALRM would have fired between two short calls; a call that starts past the shared deadline says so
+    if (this.shared !== Infinity && performance.now() > this.shared) throw new RegexTimeout(this.sharedSeconds);
+  }
+
+  private pick(): void {
+    if (this.shared < this.own) {
+      this.deadline = this.shared;
+      this.seconds = this.sharedSeconds;
+    } else {
+      this.deadline = this.own;
+      this.seconds = this.ownSeconds;
+    }
+  }
+
+  /** Control is about to leave the engine for the caller's code (a finditer consumer, a sub callable). */
+  leave(): void {
+    if (this.own !== Infinity) this.leftAt = performance.now();
+  }
+
+  /** Back from the caller's code: the call's own bound did not run meanwhile; runBounded's did, and is checked. */
+  enter(): void {
+    if (this.own !== Infinity) {
+      this.own += performance.now() - this.leftAt;
+      this.pick();
+    }
+    if (this.shared !== Infinity && performance.now() > this.shared) throw new RegexTimeout(this.sharedSeconds);
   }
 
   /** state_reset */
@@ -3033,7 +3141,6 @@ function sreSearch(st: State): boolean {
   }
   const prefix = program.prefix;
   const prefixSkip = program.prefixSkip;
-  const begin = ptr;
 
   if (prefix !== null && prefix.length === 1) {
     // pattern starts with a literal character
@@ -3041,17 +3148,21 @@ function sreSearch(st: State): boolean {
     end = st.end;
     st.mustAdvance = false;
     while (ptr < end) {
+      const from = ptr;
       while (text[ptr] !== c) {
         if (++ptr >= end) {
-          st.steps += ptr - begin;
+          st.steps += ptr - from;
           if (st.steps >= st.nextCheck) st.checkClock();
           return false;
         }
       }
+      // every candidate is a step, found or not: a one-character pattern over a long run of that character
+      // never reaches the matcher, and must still meet the clock
+      st.steps += ptr - from + 1;
+      if (st.steps >= st.nextCheck) st.checkClock();
       st.start = ptr;
       st.ptr = ptr + prefixSkip;
       if (program.infoLiteral) return true; // we got all of it
-      st.steps += 1;
       if (sreMatch(st, 2 * prefixSkip, false)) return true;
       ++ptr;
       st.lastmark = -1;
@@ -3069,13 +3180,16 @@ function sreSearch(st: State): boolean {
     if (prefixLen > end - ptr) return false;
     const c = prefix[0] as number;
     while (ptr < end) {
+      const from = ptr;
       while (text[ptr++] !== c) {
         if (ptr >= end) {
-          st.steps += ptr - begin;
+          st.steps += ptr - from;
           if (st.steps >= st.nextCheck) st.checkClock();
           return false;
         }
       }
+      st.steps += ptr - from;
+      if (st.steps >= st.nextCheck) st.checkClock();
       if (ptr >= end) return false;
       i = 1;
       st.mustAdvance = false;
@@ -3417,15 +3531,18 @@ export class Pattern {
     }
   }
 
-  /** Every non-overlapping match, lazily, left to right. The clock starts at this call, not at the first
-   *  `next()`, and covers the whole iteration. */
+/** Every non-overlapping match, lazily, left to right. A `timeout` covers the matching of the whole iteration
+   *  and not the consumer's time between matches; inside runBounded the consumer's time counts too. */
   finditer(text: string, options?: CallOptions): IterableIterator<Match> {
-    return this.scan(this.state(text, options));
+    const st = this.state(text, options);
+    st.leave();
+    return this.scan(st);
   }
 
   private *scan(st: State): IterableIterator<Match> {
     // _sre.SRE_Scanner.search
     for (;;) {
+      st.enter();
       st.reset();
       st.ptr = st.start;
       let found: boolean;
@@ -3438,6 +3555,7 @@ export class Pattern {
       const match = new Match(this, st);
       st.mustAdvance = st.ptr === st.start;
       st.start = st.ptr;
+      st.leave();
       yield match;
     }
   }
@@ -3520,7 +3638,7 @@ export class Pattern {
     }
     const st = this.state(text, options);
     const subject = st.subject;
-    const out: string[] = [];
+    const out: unknown[] = [];
     let n = 0;
     let i = 0;
     while (!limit || n < limit) {
@@ -3537,7 +3655,15 @@ export class Pattern {
       const e = st.ptr;
       if (i < b) out.push(subject.slice(i, b)); // get segment before this match
       if (typeof filter === "string") out.push(filter);
-      else out.push(filter(new Match(this, st)));
+      else {
+        // pass match object through filter
+        const match = new Match(this, st);
+        st.leave();
+        const item: unknown = filter(match);
+        st.enter();
+        // Python drops None; undefined is the nearest thing a JavaScript callable returns by accident
+        if (item !== null && item !== undefined) out.push(item);
+      }
       i = e;
       n += 1;
       st.mustAdvance = st.ptr === st.start;
@@ -3545,6 +3671,13 @@ export class Pattern {
     }
     // get segment following last match
     if (i < st.end) out.push(subject.slice(i, st.end));
+    // str.join's check, at the end as in Python: every callable has run by the time a bad item is reported
+    for (let k = 0; k < out.length; k++) {
+      const item = out[k];
+      if (typeof item !== "string") {
+        throw new ReTypeError(`sequence item ${k}: expected str instance, ${pyTypeName(item)} found`);
+      }
+    }
     return [out.join(""), n];
   }
 }

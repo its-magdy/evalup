@@ -73,13 +73,13 @@ describe("the step clock", () => {
     expect(re.fullmatch("(?:ab?)*", text)?.end()).toBe(200000);
   });
 
-  test("the default is REGEX_TIMEOUT_S, and the message names it", () => {
+  test("runBounded's default is REGEX_TIMEOUT_S, and the message names it", () => {
     expect(re.REGEX_TIMEOUT_S).toBe(2.0);
     expect(re.CLOCK_CHECK_STEPS).toBe(4096);
     const started = performance.now();
     let message = "";
     try {
-      re.search("(a+)+$", `${"a".repeat(64)}b`);
+      re.runBounded(() => re.search("(a+)+$", `${"a".repeat(64)}b`));
     } catch (exc) {
       expect(exc).toBeInstanceOf(re.RegexTimeout);
       message = (exc as Error).message;
@@ -90,9 +90,113 @@ describe("the step clock", () => {
     expect(elapsed).toBeLessThan(2000 + SLACK_MS);
   });
 
-  test("timeout: null runs to the end", () => {
-    // ~2^18 steps: finishes, far past one clock check
-    expect(re.search("(a+)+$", `${"a".repeat(18)}b`, 0, { timeout: null })).toBeNull();
+  test("a bare call has no bound, as in Python; timeout: null says the same", () => {
+    // ~2^20 steps, hundreds of clock checks: the same search throws under a 1 ms bound and finishes without one
+    const text = `${"a".repeat(20)}b`;
+    expect(() => re.search("(a+)+$", text, 0, { timeout: 0.001 })).toThrow(re.RegexTimeout);
+    expect(re.search("(a+)+$", text)).toBeNull();
+    expect(re.search("(a+)+$", text, 0, { timeout: null })).toBeNull();
+    expect(re.search("(a+)+$", text, 0, {})).toBeNull();
+  });
+
+  test("a timeout that is not a finite number of 0 or more is refused, never a silent no-bound", () => {
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1]) {
+      expect(() => re.search("a", "a", 0, { timeout: bad })).toThrow(RangeError);
+      expect(() => re.compile("a").finditer("a", { timeout: bad })).toThrow(RangeError);
+      expect(() => re.runBounded(() => 1, bad)).toThrow(RangeError);
+    }
+    expect(() => re.search("a", "a", 0, { timeout: "2" as unknown as number })).toThrow(RangeError);
+    expect(re.search("a", "a", 0, { timeout: 0.5 })).not.toBeNull();
+  });
+
+  test("a one-character literal over a long run of it meets the clock in every method", () => {
+    // every position is a match found by the search's prefix scan alone: the matcher's dispatch loop never runs
+    const text = "a".repeat(4_000_000);
+    const tiny = { timeout: 0.002 } as const;
+    expect(timedOut(() => re.findall("a", text, 0, tiny))).toBeLessThan(SLACK_MS);
+    expect(timedOut(() => re.sub("a", "b", text, 0, 0, tiny))).toBeLessThan(SLACK_MS);
+    expect(timedOut(() => re.split("a", text, 0, 0, tiny))).toBeLessThan(SLACK_MS);
+    expect(timedOut(() => Array.from(re.finditer("a", text, 0, tiny)))).toBeLessThan(SLACK_MS);
+    expect(timedOut(() => re.findall("(a)", text, 0, tiny))).toBeLessThan(SLACK_MS);
+    expect(timedOut(() => re.findall("ab", text, 0, tiny))).toBeLessThan(SLACK_MS);
+    expect(timedOut(() => re.runBounded(() => re.findall("a", text), 0.002))).toBeLessThan(SLACK_MS);
+  });
+
+  test("a call's own timeout counts the engine's time, not the consumer's or the callable's", () => {
+    const busy = (ms: number): void => {
+      const until = performance.now() + ms;
+      while (performance.now() < until) {
+        // stands for the caller's own work
+      }
+    };
+    const text = `${"x".repeat(10000)}1`.repeat(3);
+    const bound = { timeout: 0.1 } as const;
+    const seen: number[] = [];
+    for (const m of re.finditer("\\d", text, 0, bound)) {
+      seen.push(m.start());
+      busy(150);
+    }
+    expect(seen).toEqual([10000, 20001, 30002]);
+    let calls = 0;
+    const replaced = re.sub(
+      "\\d",
+      () => {
+        calls += 1;
+        busy(150);
+        return "-";
+      },
+      text,
+      0,
+      0,
+      bound,
+    );
+    expect(calls).toBe(3);
+    expect(replaced.length).toBe(text.length);
+    // an iterator left idle before its first match is not timed either
+    const idle = re.finditer("\\d", text, 0, bound);
+    busy(150);
+    expect(Array.from(idle).length).toBe(3);
+  });
+
+  test("runBounded is SIGALRM's wall clock: the consumer's and the callable's time count", () => {
+    const busy = (ms: number): void => {
+      const until = performance.now() + ms;
+      while (performance.now() < until) {
+        // stands for the caller's own work
+      }
+    };
+    const text = `${"x".repeat(100)}1`.repeat(5);
+    let seen = 0;
+    expect(() =>
+      re.runBounded(() => {
+        for (const _ of re.finditer("\\d", text)) {
+          seen += 1;
+          busy(60);
+        }
+      }, 0.1),
+    ).toThrow("regex did not finish within 0.1s");
+    expect(seen).toBe(2);
+    let calls = 0;
+    expect(() =>
+      re.runBounded(
+        () =>
+          re.sub(
+            "\\d",
+            () => {
+              calls += 1;
+              busy(60);
+              return "-";
+            },
+            text,
+          ),
+        0.1,
+      ),
+    ).toThrow(re.RegexTimeout);
+    expect(calls).toBe(2);
+    // an iterator made inside keeps that deadline when it is consumed outside
+    const escaped = re.runBounded(() => re.finditer("\\d", text), 0.05);
+    busy(80);
+    expect(() => Array.from(escaped)).toThrow(re.RegexTimeout);
   });
 
   test("a pattern that finishes is not disturbed by the clock", () => {
@@ -337,6 +441,31 @@ describe("the re API", () => {
     expect(re.sub("\\d+", (m) => String(Number(m.group()) * 2), "a 2 b 21")).toBe("a 4 b 42");
     expect(re.sub("x*", "-", "abxd")).toBe("-a-b--d-");
     expect(() => re.sub("a", "\\g<nope>", "b")).toThrow(re.ReIndexError);
+  });
+
+  test("a callable that returns something other than a string is Python's TypeError, raised after the last call", () => {
+    const bad = (value: unknown) => (() => value) as unknown as () => string;
+    expect(() => re.sub("a", bad(1), "xa")).toThrow("sequence item 1: expected str instance, int found");
+    expect(() => re.sub("a", bad(1.5), "a")).toThrow("sequence item 0: expected str instance, float found");
+    expect(() => re.sub("a", bad(true), "ba")).toThrow("sequence item 1: expected str instance, bool found");
+    expect(() => re.sub("a", bad([1]), "a")).toThrow("sequence item 0: expected str instance, list found");
+    expect(() => re.sub("a", bad({}), "a")).toThrow("sequence item 0: expected str instance, dict found");
+    expect(() => re.sub("a", bad(1), "a")).toThrow(re.ReTypeError);
+    // None is dropped by Python; null and undefined are dropped here
+    expect(re.sub("a", bad(null), "xaya")).toBe("xy");
+    expect(re.sub("a", bad(undefined), "xaya")).toBe("xy");
+    let calls = 0;
+    expect(() =>
+      re.sub(
+        "a",
+        (() => {
+          calls += 1;
+          return calls;
+        }) as unknown as () => string,
+        "aaa",
+      ),
+    ).toThrow("sequence item 0: expected str instance, int found");
+    expect(calls).toBe(3);
     expect(() => re.sub("a", "\\2", "b")).toThrow("invalid group reference 2 at position 1");
     expect(() => re.sub("a", "\\q", "b")).toThrow("bad escape \\q at position 0");
   });
