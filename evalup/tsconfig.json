@@ -1,0 +1,32 @@
+{
+  // The TypeScript port's one project (docs/ts-port-handoff.md): the CLIs and shared modules in scripts/, and the
+  // bun:test files in tests-ts/. Bun runs the .ts as is, so nothing is emitted; `bun run typecheck` is `tsc -p` here.
+  "compilerOptions": {
+    "module": "nodenext",
+    "target": "es2024",
+    "lib": ["es2024"],
+    // Bun runs everything (bun-types also brings @types/node): Bun.*, bun:test, and the node: modules as Bun ships them
+    "types": ["bun"],
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitReturns": true,
+    "allowUnreachableCode": false,
+    "allowUnusedLabels": false,
+    // `k?: T` means absent-or-T; an undefined value must be spelled `T | undefined`
+    "exactOptionalPropertyTypes": true,
+    // `arr[i]` / `record[k]` are `T | undefined` until checked
+    "noUncheckedIndexedAccess": true,
+    "noEmit": true,
+    // Relative imports carry their .ts extension, because Bun resolves the file as written. No `paths`, ever: a
+    // script must resolve the same from a user's project as from here.
+    "allowImportingTsExtensions": true,
+    // No enums, namespaces or parameter properties: every file must run with its types erased and nothing else changed
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true
+  },
+  "include": ["scripts/**/*.ts", "tests-ts/**/*.ts"]
+}

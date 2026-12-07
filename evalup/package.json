@@ -1,0 +1,22 @@
+{
+  "name": "evalup-dev",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.3",
+  "engines": {
+    "bun": ">=1.4.2"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "lint:ts": "oxlint --type-aware scripts tests-ts",
+    "test:ts": "bun test"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "esbuild": "0.28.2",
+    "oxlint": "^1.95.0",
+    "oxlint-tsgolint": "^7.0.2009",
+    "typescript": "^7.0.2",
+    "yaml": "2.9.1"
+  }
+}

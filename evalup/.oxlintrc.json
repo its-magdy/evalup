@@ -1,0 +1,24 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  // Type-aware lint gate (oxlint + oxlint-tsgolint, which embeds typescript-go). Each file is typed by tsconfig.json.
+  "options": { "typeAware": true },
+  "plugins": ["typescript"],
+  // Only the rules below, no default categories.
+  "categories": { "correctness": "off", "suspicious": "off", "pedantic": "off", "perf": "off", "style": "off", "restriction": "off", "nursery": "off" },
+  // scripts/vendor/ holds the one vendored bundle (yaml.js, stage 0d); a .js file has no types to lint.
+  "ignorePatterns": ["**/*.js", "**/*.mjs", "**/node_modules/**", "scripts/vendor/**"],
+  "rules": {
+    "typescript/no-explicit-any": "error",
+    "typescript/no-unsafe-assignment": "error",
+    "typescript/no-unsafe-call": "error",
+    "typescript/no-unsafe-member-access": "error",
+    "typescript/no-unsafe-return": "error",
+    "typescript/no-unsafe-argument": "error",
+    "typescript/no-unnecessary-type-assertion": "error",
+    "typescript/no-floating-promises": "error",
+    "typescript/switch-exhaustiveness-check": "error",
+    "typescript/consistent-type-imports": ["error", { "prefer": "type-imports", "fixStyle": "inline-type-imports" }],
+    "typescript/restrict-template-expressions": ["error", { "allowNumber": true }],
+    "typescript/no-non-null-assertion": "error"
+  }
+}
