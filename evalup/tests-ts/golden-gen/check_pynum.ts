@@ -14,6 +14,7 @@ import {
   pyPow,
   pyRound,
   pySum,
+  toNumber,
   trueDiv,
 } from "../../scripts/_pynum.ts";
 import { isSpace } from "../../scripts/_pystr.ts";
@@ -74,8 +75,7 @@ export function checkPynum(rec: Record<string, unknown>): string[] {
       const n = rec["n"] === null ? undefined : Number(rec["n"]);
       what = `round(${floatRepr(x)}, ${String(n)})`;
       got = attempt(() => {
-        const r = pyRound(asFloat(x), n);
-        return n === undefined ? resultText(r) : floatRepr(Number(r));
+        return n === undefined ? resultText(pyRound(asFloat(x))) : floatRepr(pyRound(asFloat(x), n));
       });
       break;
     }
@@ -114,7 +114,7 @@ export function checkPynum(rec: Record<string, unknown>): string[] {
           const y = BigInt(b);
           return `${floorDiv(x, y).toString()} ${pyMod(x, y).toString()}`;
         }
-        return `${intStr(floorDiv(a, b))} ${intStr(pyMod(a, b))}`;
+        return `${numStr(floorDiv(a, b))} ${numStr(pyMod(a, b))}`;
       });
       break;
     }
@@ -134,26 +134,26 @@ export function checkPynum(rec: Record<string, unknown>): string[] {
       const xs = (rec["xs"] as number[]).map(Number);
       what = `median(${xs.join(",")})`;
       const m = median(xs);
-      got = xs.length % 2 === 1 ? intStr(m) : floatRepr(m);
+      got = numStr(m);
       break;
     }
     case "invcdf": {
       const p = fromBits(String(rec["b"]));
       what = `inv_cdf(${floatRepr(p)})`;
-      got = attempt(() => toBits(normalInvCdf(p, 0, 1, rec["fused"] === true)));
+      got = attempt(() => toBits(toNumber(normalInvCdf(p, 0, 1, rec["fused"] === true))));
       break;
     }
     case "pow": {
       const p = fromBits(String(rec["b"]));
       const i = Number(rec["i"]);
       what = `${floatRepr(p)} ** ${i}`;
-      got = attempt(() => toBits(pyPow(p, i)));
+      got = attempt(() => toBits(toNumber(pyPow(p, i))));
       break;
     }
     case "sum": {
       const xs = (rec["xs"] as string[]).map(fromBits);
       what = `sum(${xs.map(floatRepr).join(", ")})`;
-      got = toBits(pySum(xs));
+      got = toBits(toNumber(pySum(xs)));
       break;
     }
     case "decimal": {

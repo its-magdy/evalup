@@ -12,6 +12,11 @@
 //   - a `PyFloat` is a Python float whatever its value: `float(1)` prints `1.0`. A porter wraps every value that
 //     is a float in Python and can be integral (`float(x)`), and unwraps with `toNumber` for arithmetic.
 //   - `boolean` is Python's bool (an int subclass: `isInt` says no, arithmetic helpers accept it as 0/1).
+//   - every helper whose Python result is a float (trueDiv, roundF and pyRound of a float, pySum with a float,
+//     median of an even count, totalSeconds, pyPow, normalInvCdf, float // and %) returns PyFloatValue,
+//     `number | PyFloat`: an integral or -0.0 result is a PyFloat, so it dumps as `2.0`, and the type checker
+//     makes the caller say toNumber before doing arithmetic with it. asFloat(x) wraps a computed float the same
+//     way. Test numbers with isNumber/isInt/isFloat, never `typeof x === "number"` (tests-ts/pycompat-lint).
 //
 // Inventory: what scripts/*.py use, and where (surveyed 2026-12-07 on the umbrella branch).
 //   round(x, n), n = 1, 3, 4, 5, 6, 9 and a variable (_common.infra_rate)
@@ -59,18 +64,40 @@ export class StatisticsError extends PyValueError {
 // ---------------------------------------------------------------------------------------------------------------
 // The float wrapper.
 
-/** A Python float. Needed only where the value can be integral (`1.0`), but legal for any float. */
+/** A Python float. Needed only where the value can be integral (`1.0`, `-0.0`), but legal for any float.
+ *
+ * It is an object: `typeof` says "object", `=== 1` is false, a Set or a Map key compares it by identity. Test with
+ * isNumber/isFloat, take its value with toNumber, compare with pyEq. valueOf and toString are defined so that a
+ * coercion the type checker did not stop still does the Python thing: `+x`, `x < 2` use the value, `${x}` prints
+ * Python's str(float) ("1.0"). */
 export class PyFloat {
   readonly value: number;
+  readonly pyTypeName = "float";
   constructor(value: number) {
     this.value = value;
   }
+  valueOf(): number {
+    return this.value;
+  }
+  toString(): string {
+    return floatRepr(this.value);
+  }
+}
+
+/** A float result as the value model holds it: a PyFloat when integral or -0.0 (else it would print as an int),
+ * the plain number otherwise. Every helper here that returns a Python float returns this, so the type checker
+ * demands toNumber before arithmetic. */
+export type PyFloatValue = number | PyFloat;
+
+/** Wrap a computed float per the value model (see PyFloatValue). */
+export function asFloat(x: number): PyFloatValue {
+  return Number.isInteger(x) ? new PyFloat(x) : x;
 }
 
 /** Python's float(x) for a number the porter knows is a float in Python. */
 export function float(x: number | bigint | PyFloat | boolean): PyFloat {
   if (x instanceof PyFloat) return x;
-  if (typeof x === "bigint") return new PyFloat(intToFloat(x));
+  if (typeof x === "bigint") return new PyFloat(bigToFloat(x));
   if (typeof x === "boolean") return new PyFloat(x ? 1 : 0);
   return new PyFloat(x);
 }
@@ -78,7 +105,7 @@ export function float(x: number | bigint | PyFloat | boolean): PyFloat {
 /** The JS number for arithmetic. A bigint is converted as Python's float(int) is (correctly rounded). */
 export function toNumber(x: number | bigint | PyFloat | boolean): number {
   if (x instanceof PyFloat) return x.value;
-  if (typeof x === "bigint") return intToFloat(x);
+  if (typeof x === "bigint") return bigToFloat(x);
   if (typeof x === "boolean") return x ? 1 : 0;
   return x;
 }
@@ -197,7 +224,8 @@ function expSuffix(exp10: number, upper = false): string {
 // str() and repr() of numbers.
 
 /** repr(float) and str(float). */
-export function floatRepr(x: number): string {
+export function floatRepr(value: number | PyFloat): string {
+  const x = value instanceof PyFloat ? value.value : value;
   if (Number.isNaN(x)) return "nan";
   if (x === Infinity) return "inf";
   if (x === -Infinity) return "-inf";
@@ -232,10 +260,27 @@ export function numStr(x: number | bigint | PyFloat | boolean): string {
 // ---------------------------------------------------------------------------------------------------------------
 // round()
 
-/** Python's round(). With `ndigits` omitted it returns an int (Python's `round(x)`); otherwise the value Python's
- * round(x, ndigits) has, as a number. The result's TYPE follows the input in Python (float in, float out): wrap it
- * with float() where Python's is a float, or `1.0` prints as `1`. A bigint is an int and stays one. */
-export function pyRound(x: number | bigint | PyFloat | boolean, ndigits?: number): number | bigint {
+/** Python's round(). With `ndigits` omitted: an int. With it: the type follows the input, as in Python: a float
+ * (a PyFloat, or a non-integral number) gives a PyFloatValue, an int (an integral number, a bigint) gives an int.
+ * For a value that is a float in Python but an integral JS number here, use roundF. */
+export function pyRound(x: number | bigint | PyFloat | boolean): number | bigint;
+export function pyRound(x: bigint, ndigits: number): bigint;
+export function pyRound(x: number | PyFloat | boolean, ndigits: number): number | PyFloat;
+export function pyRound(x: number | bigint | PyFloat | boolean, ndigits?: number): number | bigint | PyFloat {
+  if (ndigits !== undefined && (x instanceof PyFloat || (typeof x === "number" && !Number.isInteger(x)))) {
+    return roundF(x, ndigits);
+  }
+  if (ndigits !== undefined && typeof x === "number") return Number(roundIntBig(BigInt(x), Math.min(ndigits, 0)));
+  if (ndigits !== undefined && typeof x === "boolean") return x ? 1 : 0;
+  return roundRaw(x, ndigits);
+}
+
+/** round(x, ndigits) for x a Python float, whatever its JS form: always a PyFloatValue. */
+export function roundF(x: number | PyFloat, ndigits: number): PyFloatValue {
+  return asFloat(roundRaw(x instanceof PyFloat ? x.value : x, ndigits) as number);
+}
+
+function roundRaw(x: number | bigint | PyFloat | boolean, ndigits?: number): number | bigint {
   if (typeof x === "boolean") x = x ? 1 : 0;
   if (typeof x === "bigint") return ndigits === undefined || ndigits >= 0 ? x : roundIntBig(x, ndigits);
   const v = x instanceof PyFloat ? x.value : x;
@@ -261,6 +306,7 @@ export function pyRound(x: number | bigint | PyFloat | boolean, ndigits?: number
 }
 
 function roundIntBig(x: bigint, ndigits: number): bigint {
+  if (ndigits >= 0) return x;
   // int.__round__ with negative ndigits: half to even on the exact value.
   const div = pow10(-ndigits);
   const neg = x < 0n;
@@ -519,7 +565,7 @@ export function fmt(value: number | bigint | PyFloat | boolean | string, spec: s
   if (typeof value === "bigint" || (typeof value === "number" && Number.isInteger(value))) {
     const big = typeof value === "bigint" ? value : BigInt(value);
     if (!FLOAT_TYPES.includes(s.type) || s.type === "" || s.type === "n") return formatInt(big, s);
-    return formatFloat(typeof value === "bigint" ? intToFloat(value) : value, s);
+    return formatFloat(typeof value === "bigint" ? bigToFloat(value) : value, s);
   }
   const v = value instanceof PyFloat ? value.value : value;
   return formatFloat(v, s);
@@ -529,7 +575,11 @@ export function fmt(value: number | bigint | PyFloat | boolean | string, spec: s
 // Integer arithmetic Python does exactly.
 
 /** Python's float(int): correctly rounded, OverflowError past the float range. */
-export function intToFloat(x: bigint): number {
+export function intToFloat(x: bigint): PyFloatValue {
+  return asFloat(bigToFloat(x));
+}
+
+function bigToFloat(x: bigint): number {
   const v = Number(x);
   if (!Number.isFinite(v)) throw new PyOverflowError("int too large to convert to float");
   return v;
@@ -539,8 +589,12 @@ function bitLength(x: bigint): number {
   return x === 0n ? 0 : x.toString(2).length;
 }
 
-/** Python's int / int: the correctly rounded quotient. */
-export function trueDiv(a: number | bigint, b: number | bigint): number {
+/** Python's int / int: the correctly rounded quotient, a float. */
+export function trueDiv(a: number | bigint, b: number | bigint): PyFloatValue {
+  return asFloat(trueDivNum(a, b));
+}
+
+function trueDivNum(a: number | bigint, b: number | bigint): number {
   const ab = typeof a === "bigint" ? a : BigInt(a);
   const bb = typeof b === "bigint" ? b : BigInt(b);
   if (bb === 0n) throw new PyZeroDivisionError("division by zero");
@@ -617,8 +671,8 @@ function intOperands(a: Num, b: Num): boolean {
  * side makes it float //. */
 export function floorDiv(a: bigint, b: bigint | number): bigint;
 export function floorDiv(a: number, b: bigint): bigint;
-export function floorDiv(a: number | PyFloat, b: number | PyFloat): number;
-export function floorDiv(a: Num, b: Num): number | bigint {
+export function floorDiv(a: number | PyFloat, b: number | PyFloat): number | PyFloat;
+export function floorDiv(a: Num, b: Num): number | bigint | PyFloat {
   if (intOperands(a, b)) {
     const x = asBig(a as number | bigint, "floorDiv");
     const y = asBig(b as number | bigint, "floorDiv");
@@ -628,14 +682,14 @@ export function floorDiv(a: Num, b: Num): number | bigint {
   }
   const wx = toNumber(b);
   if (wx === 0) throw new PyZeroDivisionError("float floor division by zero");
-  return floatDivmod(toNumber(a), wx)[0];
+  return asFloat(floatDivmod(toNumber(a), wx)[0]);
 }
 
 /** Python's %: the result takes the divisor's sign. Int and float as for floorDiv. */
 export function pyMod(a: bigint, b: bigint | number): bigint;
 export function pyMod(a: number, b: bigint): bigint;
-export function pyMod(a: number | PyFloat, b: number | PyFloat): number;
-export function pyMod(a: Num, b: Num): number | bigint {
+export function pyMod(a: number | PyFloat, b: number | PyFloat): number | PyFloat;
+export function pyMod(a: Num, b: Num): number | bigint | PyFloat {
   if (intOperands(a, b)) {
     const x = asBig(a as number | bigint, "pyMod");
     const y = asBig(b as number | bigint, "pyMod");
@@ -645,7 +699,7 @@ export function pyMod(a: Num, b: Num): number | bigint {
   }
   const wx = toNumber(b);
   if (wx === 0) throw new PyZeroDivisionError("float modulo");
-  return floatDivmod(toNumber(a), wx)[1];
+  return asFloat(floatDivmod(toNumber(a), wx)[1]);
 }
 
 function bigFloorDiv(x: bigint, y: bigint): bigint {
@@ -688,21 +742,27 @@ export function comb(n: number | bigint, k: number | bigint): bigint {
   return out;
 }
 
-/** sum() of floats: plain left-to-right addition from int 0, as Python 3.11 does. */
-export function pySum(xs: Iterable<number>): number {
+/** sum(): plain left-to-right addition from int 0, as Python 3.11 adds floats. An int when every item is one,
+ * else a float. */
+export function pySum(xs: Iterable<number | PyFloat>): PyFloatValue {
   let total = 0;
-  for (const x of xs) total += x;
-  return total;
+  let anyFloat = false;
+  for (const x of xs) {
+    if (x instanceof PyFloat || !Number.isInteger(x)) anyFloat = true;
+    total += toNumber(x);
+  }
+  return anyFloat ? asFloat(total) : total;
 }
 
-/** statistics.median of numbers. An even count averages the two middle values with a float division. */
-export function median(xs: readonly number[]): number {
-  const data = [...xs].sort((a, b) => a - b);
+/** statistics.median. An odd count returns the middle item as it is (an int stays an int); an even count averages
+ * the two middle items with a true division, a float. */
+export function median(xs: readonly (number | PyFloat)[]): PyFloatValue {
+  const data = [...xs].sort((a, b) => toNumber(a) - toNumber(b));
   const n = data.length;
   if (n === 0) throw new StatisticsError("no median for empty data");
   const i = Math.floor(n / 2);
   if (n % 2 === 1) return data[i] ?? NaN;
-  return ((data[i - 1] ?? NaN) + (data[i] ?? NaN)) / 2;
+  return asFloat((toNumber(data[i - 1] ?? NaN) + toNumber(data[i] ?? NaN)) / 2);
 }
 
 /** m * 2^e, exactly, for finite x (m a signed integer). */
@@ -736,7 +796,7 @@ function roundDyadic(m: bigint, e: number): number {
     return Number(m << BigInt(e));
   }
   try {
-    return trueDiv(m, 1n << BigInt(-e));
+    return trueDivNum(m, 1n << BigInt(-e));
   } catch {
     return m < 0n ? -Infinity : Infinity;
   }
@@ -760,7 +820,11 @@ export function fma(a: number, b: number, c: number): number {
 
 /** Python's float ** int: the correctly rounded power, which is what the C library's pow() returns for these
  * operands (JavaScript's `**` is off by several units in the last place for large exponents). */
-export function pyPow(x: number, n: number): number {
+export function pyPow(x: number | PyFloat, n: number): PyFloatValue {
+  return asFloat(pyPowNum(toNumber(x), n));
+}
+
+function pyPowNum(x: number, n: number): number {
   if (!Number.isInteger(n)) throw new PyTypeError("pyPow: an int exponent is required");
   if (n === 0) return 1;
   if (!Number.isFinite(x) || x === 0) {
@@ -773,7 +837,7 @@ export function pyPow(x: number, n: number): number {
   const ek = e * k;
   let out: number;
   if (n > 0) out = roundDyadic(mk, ek);
-  else out = ek <= 0 ? trueDiv(1n << BigInt(-ek), mk) : trueDiv(1n, mk << BigInt(ek));
+  else out = ek <= 0 ? trueDivNum(1n << BigInt(-ek), mk) : trueDivNum(1n, mk << BigInt(ek));
   if (!Number.isFinite(out)) throw new PyOverflowError("(34, 'Result too large')");
   return out;
 }
@@ -784,7 +848,11 @@ const FUSED_DEFAULT = process.arch === "arm64";
 
 /** statistics.NormalDist(mu, sigma).inv_cdf(p): Wichura's AS241, as CPython 3.11's C accelerator
  * (_statistics._normal_dist_inv_cdf) computes it. `fused` follows the platform's CPython build (see above). */
-export function normalInvCdf(p: number, mu = 0.0, sigma = 1.0, fused = FUSED_DEFAULT): number {
+export function normalInvCdf(p: number, mu = 0.0, sigma = 1.0, fused = FUSED_DEFAULT): PyFloatValue {
+  return asFloat(invCdf(p, mu, sigma, fused));
+}
+
+function invCdf(p: number, mu: number, sigma: number, fused: boolean): number {
   if (p <= 0.0 || p >= 1.0) throw new StatisticsError("p must be in the range 0.0 < p < 1.0");
   if (sigma <= 0.0) throw new StatisticsError("cdf() not defined when sigma at or below zero");
   const f = fused ? fma : (a: number, b: number, c: number): number => a * b + c;

@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 import {
   PyFloat,
+  asFloat,
   comb,
   decimalScaled,
   float,
@@ -13,16 +14,19 @@ import {
   fma,
   fmt,
   intToFloat,
+  median,
   normalInvCdf,
   numStr,
   pyMod,
   pyPow,
   pyRound,
+  roundF,
   pySum,
   toNumber,
   trueDiv,
 } from "../scripts/_pynum.ts";
-import { isSpace } from "../scripts/_pystr.ts";
+import { dumps } from "../scripts/_pyjson.ts";
+import { PyDateTime, isSpace, totalSeconds } from "../scripts/_pystr.ts";
 import { DIVERGENCE, checkPynum } from "./golden-gen/check_pynum.ts";
 import { collect, readGolden } from "./golden-gen/golden.ts";
 
@@ -48,6 +52,42 @@ describe("golden", () => {
     const pows = records.filter((r) => r["t"] === "pow").length;
     const divergent = all.filter((line) => line.startsWith(DIVERGENCE));
     expect(divergent.length).toBeLessThan(pows / 200);
+  });
+});
+
+describe("float results stay floats (review H1)", () => {
+  test("each float-producing helper dumps as CPython's float does", () => {
+    // CPython 3.11.11: json.dumps([4/2, round(3/3, 4), (a-b).total_seconds() of 5 s, median([1,3]), median([1,2,3]),
+    //   round(-1.5, -400), round(1.5e300, -300), sum([1,2]), sum([1,2.0]), sum([]), 7.0//2, 0.5**1, round(2, 3),
+    //   round(2.0, 3)])
+    const a = new PyDateTime(2026, 1, 1, 0, 0, 5, 0, 0);
+    const b = new PyDateTime(2026, 1, 1, 0, 0, 0, 0, 0);
+    const got = [
+      trueDiv(4, 2),
+      pyRound(trueDiv(3, 3), 4),
+      totalSeconds(a, b),
+      median([1, 3]),
+      median([1, 2, 3]),
+      pyRound(-1.5, -400),
+      pyRound(float(1.5e300), -300), // 1.5e300 as a bare JS number is integral, so an int: say float
+      pySum([1, 2]),
+      pySum([1, float(2)]),
+      pySum([]),
+      floorDiv(float(7), 2),
+      pyPow(0.5, 1),
+      pyRound(2, 3),
+      roundF(2, 3),
+    ];
+    expect(dumps(got)).toBe("[2.0, 1.0, 5.0, 2.0, 2, -0.0, 2e+300, 3, 3.0, 0, 3.0, 0.5, 2, 2.0]");
+  });
+
+  test("a PyFloat coerces to its value and prints as Python's str", () => {
+    const x = new PyFloat(1);
+    expect(String(x)).toBe("1.0");
+    expect(+x).toBe(1);
+    expect(toNumber(asFloat(-0))).toBe(-0);
+    expect(asFloat(-0)).toBeInstanceOf(PyFloat);
+    expect(asFloat(0.5)).toBe(0.5);
   });
 });
 
@@ -127,16 +167,16 @@ describe("numbers", () => {
   test("float ** int is correctly rounded; JavaScript's ** is not", () => {
     // 0.8133860354370558 ** 329 from CPython (macOS libm); JavaScript's ** gives 0x39cf2afcae1c45f9.
     const view = new DataView(new ArrayBuffer(8));
-    view.setFloat64(0, pyPow(0.8133860354370558, 329));
+    view.setFloat64(0, toNumber(pyPow(0.8133860354370558, 329)));
     expect(view.getBigUint64(0).toString(16)).toBe("39cf2afcae1c458e");
-    expect(pyPow(0.5, 1074)).toBe(5e-324);
+    expect(toNumber(pyPow(0.5, 1074))).toBe(5e-324);
     expect(() => pyPow(1e300, 2)).toThrow("(34, 'Result too large')");
   });
 
   test("NormalDist.inv_cdf as CPython's C computes it, fused on arm64", () => {
     expect(floatRepr(normalInvCdf(0.95, 0, 1, true))).toBe("1.6448536269514715");
     expect(floatRepr(normalInvCdf(0.8, 0, 1, true))).toBe("0.8416212335729144");
-    expect(Math.abs(normalInvCdf(0.95, 0, 1, false) - 1.6448536269514715)).toBeLessThan(1e-15);
+    expect(Math.abs(toNumber(normalInvCdf(0.95, 0, 1, false)) - 1.6448536269514715)).toBeLessThan(1e-15);
     expect(() => normalInvCdf(1)).toThrow("p must be in the range 0.0 < p < 1.0");
   });
 

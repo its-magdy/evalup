@@ -49,6 +49,7 @@
 import { PyDict, PyTuple, compareCodePoints, items, pyTypeName, tuple } from "./_pyjson.ts";
 import {
   PyFloat,
+  type PyFloatValue,
   PyTypeError,
   PyValueError,
   floatRepr,
@@ -827,7 +828,7 @@ export function replaceMicrosecond(dt: PyDateTime, microsecond = 0): PyDateTime 
 }
 
 /** (a - b).total_seconds(). Both naive or both aware, as Python requires. */
-export function totalSeconds(a: PyDateTime, b: PyDateTime): number {
+export function totalSeconds(a: PyDateTime, b: PyDateTime): PyFloatValue {
   if ((a.utcoffset === null) !== (b.utcoffset === null)) {
     throw new PyTypeError("can't subtract offset-naive and offset-aware datetimes");
   }
