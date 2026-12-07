@@ -199,6 +199,9 @@ export function checkTable(rec: TableRecord, foldText: string): string[] {
     const starts: number[] = [];
     for (const m of re.finditer(rec.p ?? "", allCharsText(), 0, TABLE_TIMEOUT)) starts.push(m.start());
     if (!same(starts, rec.starts)) out.push(`boundaries ${rec.p}: the positions differ`);
+  } else if (rec.k === "escape") {
+    const got = re.escape(rec.t ?? "");
+    if (got !== rec.o) out.push(`escape ${JSON.stringify(rec.t)}: got ${JSON.stringify(got)}`);
   } else if (rec.k === "fold") {
     const ch = re.escape(String.fromCodePoint(rec.c ?? 0));
     const length = Array.from(foldText).length;

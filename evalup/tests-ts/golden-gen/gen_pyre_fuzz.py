@@ -248,7 +248,10 @@ class PatternGen:
             (16, "*"), (16, "+"), (16, "?"), (6, "{2}"), (6, "{1,2}"), (6, "{,2}"),
             (6, "{1,}"), (3, "{0}"), (2, "{0,0}"), (2, "{,}"), (1, "{2,1}"),
             (1, "{"), (1, "{1"), (1, "{}"), (1, "{a}"), (1, "{1,2,3}"), (1, "{ 1}"),
-            (4, "{3,5}"), (2, "{10}"),
+            (4, "{3,5}"), (2, "{10}"), (0.3, "{65536}"), (0.3, "{4294967294}"),
+            (0.3, "{4294967295}"), (0.3, "{1,4294967294}"), (0.3, "{0,4294967295}"),
+            (0.2, "{" + "9" * 4301 + "}"), (0.3, "{99999999999999999999}"),
+            (0.3, "{007}"), (0.3, "{2,}"),
         ])
         r = self.rng.random()
         if r < 0.3:
@@ -284,7 +287,9 @@ class PatternGen:
             mine = self.groups
             name = f"n{mine}" if self.clean or self.rng.random() < 0.9 \
                 else self.rng.choice(
-                ["n", "_x", "é", "n1", "1n", "a b", "", "n.1"])
+                ["n", "_x", "é", "n1", "1n", "a b", "", "n.1", "n'", 'n"', "'\"",
+                 "n\\", "n\n", "n\x00", "n​", "n😀", "n\xad", "n͸",
+                 "n\x7f", "n\x85", "²"])
             body = self.alt(depth + 1)
             self.closed.append(mine)
             if name not in self.names:
@@ -294,7 +299,8 @@ class PatternGen:
             flags = self.rng.choice(
                 ["i", "m", "s", "x", "a", "u", "-i", "i-m", "s-i", "ims", "-x",
                  "a-i", "-s", "-m", "u-i", "i"] if self.rng.random() < 0.9 else
-                ["L", "t", "i-i", "au", "-a", "", "q", "i-"])
+                ["L", "t", "i-i", "au", "-a", "", "q", "i-", "iσ", "i²", "i_",
+                 "i-σ", "i-²", "i1", "-1", "i\\w", "i-\\w", "😀"])
             return f"(?{flags}:{self.alt(depth + 1)})"
         if kind == "ahead":
             return f"(?={self.alt(depth + 1)})"
@@ -315,7 +321,10 @@ class PatternGen:
             ref = self.rng.choice(
                 [str(self.rng.randint(1, max(1, self.groups)))] * 12
                 + self.names * 3 + [str(self.groups + 1), "0", "x", "-1", "1_0",
-                                    " 1", "٣"])
+                                    " 1", "٣", "+1", "1 ", "0x1", "1__0", "_1",
+                                    "１", "²", "00", "-0", "9" * 20, "\t1",
+                                    "1_", "0_1", "9" * 4301, "1073741823",
+                                    "١٠", "1\x1c"])
             yes = self.seq(depth + 1)
             if self.rng.random() < 0.7:
                 no = "|" + self.seq(depth + 1)
@@ -590,6 +599,17 @@ def random_records(seed, count):
         pattern, flags, gen = random_pattern(rng, chars, clean)
         texts = [random_text(rng, chars), random_text(rng, chars)]
         texts += sampled_texts(rng, pattern, flags, chars, 3 if clean else 2)
+        if rng.random() < 0.08:
+            # a literal prefix on a long two-letter text: the search's prefix
+            # and overlap-table paths, with many near misses
+            two = list("ab") if rng.random() < 0.8 else list("aA\U00010400")
+            lead = "".join(rng.choice(two) for _ in range(rng.randint(1, 5)))
+            wrap = rng.choice(["{}", "({})", "(?:{})", "{}(?:)", "(?i:{})"])
+            pattern = wrap.format(lead) + pattern
+            texts = ["".join(rng.choice(two) for _ in range(rng.randint(50, 400)))
+                     for _ in range(3)]
+            texts += [lead * rng.randint(1, 30) + t for t in
+                      sampled_texts(rng, pattern, flags, two, 2)]
         for text in texts:
             if made >= count:
                 break
@@ -823,6 +843,10 @@ def tables_records():
         yield {"k": "allchars", "p": pattern, "f": flags, "runs": runs}
     yield {"k": "boundaries", "p": r"\b",
            "starts": [m.start() for m in re.finditer(r"\b", text)]}
+    for sample_text in ("".join(chr(c) for c in range(0x250)),
+                        "a.b*c[d]-e f#g\n~&\t\r\v\f\\ é_\U0001f600/\"'<>@!%,:;=`",
+                        "", "C++ (a|b) {1,2}? ^$"):
+        yield {"k": "escape", "t": sample_text, "o": re.escape(sample_text)}
     cased = [c for c in range(0x110000)
              if chr(c).lower() != chr(c) or chr(c).upper() != chr(c)
              or chr(c).casefold() != chr(c) or chr(c).title() != chr(c)]

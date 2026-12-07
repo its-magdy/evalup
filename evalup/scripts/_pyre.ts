@@ -415,8 +415,10 @@ function pyInt(text: string): bigint | null {
   const chars: string[] = [];
   for (const ch of text) {
     const c = cpOf(ch);
-    if (SPACE.has(c)) chars.push(" ");
-    else if (c < 128) chars.push(ch);
+    // CPython maps a non-ASCII space to " " and leaves ASCII alone, then strips C whitespace: so U+00A0 and
+    // U+0085 are stripped, and U+001C to U+001F (which str.isspace() accepts) are not
+    if (c < 128) chars.push(ch);
+    else if (SPACE.has(c)) chars.push(" ");
     else if (DIGIT.has(c)) {
       // decimal digits come in runs of ten, 0 to 9 (asserted by the table generator)
       chars.push(String((c - runStart(c)) % 10));
@@ -424,8 +426,8 @@ function pyInt(text: string): bigint | null {
   }
   let lo = 0;
   let hi = chars.length;
-  while (lo < hi && chars[lo] === " ") lo += 1;
-  while (hi > lo && chars[hi - 1] === " ") hi -= 1;
+  while (lo < hi && WHITESPACE.includes(chars[lo] as string)) lo += 1;
+  while (hi > lo && WHITESPACE.includes(chars[hi - 1] as string)) hi -= 1;
   let negative = false;
   if (lo < hi && (chars[lo] === "+" || chars[lo] === "-")) {
     negative = chars[lo] === "-";
