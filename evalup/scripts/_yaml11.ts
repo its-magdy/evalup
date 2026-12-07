@@ -45,7 +45,7 @@ import {
 } from "./vendor/yaml.js";
 import { pyyamlComposeError } from "./_yaml11_scan.ts";
 import { PyDict, PyTuple } from "./_pyjson.ts";
-import { asFloat, PyFloat, PyValueError, pyFloatFromStr, toNumber } from "./_pynum.ts";
+import { asFloat, PyFloat, PyValueError, pyFloatFromStr, toNumber, unicodeDigitValue } from "./_pynum.ts";
 import { PyDate, PyDateTime, pyRepr, strRepr, timedeltaRepr } from "./_pystr.ts";
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1992,20 +1992,6 @@ const PY_SPACE = new Set([
   0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000,
 ]);
 
-/** A Unicode decimal digit's value (category Nd), or -1. Nd runs are blocks of ten starting at a zero. */
-function decimalValue(ch: string): number {
-  const cp = ch.codePointAt(0) ?? 0;
-  if (cp >= 0x30 && cp <= 0x39) return cp - 0x30;
-  if (cp < 0x80 || !ND.test(ch)) return -1;
-  // Adjacent runs (e.g. U+1D7CE–U+1D7FF) are each ten long, so the offset within the run is mod 10.
-  let runStart = cp;
-  while (runStart > 0 && ND.test(String.fromCodePoint(runStart - 1))) runStart--;
-  return (cp - runStart) % 10;
-}
-// Unicode category tests on one code point: no ASCII-class equivalent exists, and they decide no verdict
-// (docs/ts-port-handoff.md §2). Unanchored: the caller passes exactly one character.
-const ND = /\p{Nd}/u;
-
 /**
  * _PyUnicode_TransformDecimalAndSpaceToASCII: Unicode spaces become " ", decimal digits their ASCII digit; any
  * other non-ASCII character makes the literal invalid (null).
@@ -2017,7 +2003,7 @@ function toAsciiNumber(s: string): string | null {
     if (cp < 0x80) out += ch;
     else if (PY_SPACE.has(cp)) out += " ";
     else {
-      const d = decimalValue(ch);
+      const d = unicodeDigitValue(ch) ?? -1;
       if (d < 0) return null;
       out += String(d);
     }
