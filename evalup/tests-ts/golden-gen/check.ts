@@ -6,10 +6,12 @@
 //
 // Prints the record count, the CPython that wrote the file, and every mismatch (the first 50); exit 1 on any.
 import { checkPyjson } from "./check_pyjson.ts";
+import { checkPynum } from "./check_pynum.ts";
 import { collect, readGolden } from "./golden.ts";
 
 const CHECKS: Record<string, (rec: Record<string, unknown>) => string[]> = {
   pyjson: checkPyjson,
+  pynum: checkPynum,
 };
 
 export function main(argv: string[]): number {
@@ -20,12 +22,16 @@ export function main(argv: string[]): number {
     return 2;
   }
   const { header, records } = readGolden(path);
-  const bad = collect(records, check);
+  const all = collect(records, check);
+  const divergent = all.filter((line) => line.startsWith("DIVERGENCE"));
+  const bad = all.filter((line) => !line.startsWith("DIVERGENCE"));
   process.stdout.write(
     `${path}: ${records.length} records from ${header.generator} seed ${header.seed} on ` +
-      `${header.implementation} ${header.python}: ${bad.length} mismatches\n`,
+      `${header.implementation} ${header.python} (${header.machine}): ${bad.length} mismatches, ` +
+      `${divergent.length} proposed-divergence differences\n`,
   );
-  for (const line of bad.slice(0, 50)) process.stdout.write(line + "\n");
+  const show = Number(process.env["CHECK_SHOW"] ?? 50);
+  for (const line of [...bad.slice(0, show), ...divergent.slice(0, 5)]) process.stdout.write(line + "\n");
   return bad.length === 0 ? 0 : 1;
 }
 

@@ -1,0 +1,165 @@
+// scripts/_pynum.ts against CPython 3.11: the committed golden (zero differences, bar the one proposed divergence
+// named below), then targeted cases. Expected values were printed by CPython 3.11.11 on macOS arm64.
+import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
+
+import {
+  PyFloat,
+  comb,
+  decimalScaled,
+  float,
+  floatRepr,
+  floorDiv,
+  fma,
+  fmt,
+  intToFloat,
+  normalInvCdf,
+  numStr,
+  pyMod,
+  pyPow,
+  pyRound,
+  pySum,
+  toNumber,
+  trueDiv,
+} from "../scripts/_pynum.ts";
+import { isSpace } from "../scripts/_pystr.ts";
+import { DIVERGENCE, checkPynum } from "./golden-gen/check_pynum.ts";
+import { collect, readGolden } from "./golden-gen/golden.ts";
+
+const GOLDEN = join(import.meta.dir, "golden", "pynum.jsonl.gz");
+
+describe("golden", () => {
+  const { header, records } = readGolden(GOLDEN);
+  const all = collect(records, checkPynum);
+
+  test("was written by CPython 3.11", () => {
+    expect(header.implementation).toBe("CPython");
+    expect(header.python.startsWith("3.11.")).toBe(true);
+    expect(records.length).toBeGreaterThan(20000);
+  });
+
+  test("every record matches CPython", () => {
+    const bad = all.filter((line) => !line.startsWith(DIVERGENCE));
+    expect(bad.slice(0, 20)).toEqual([]);
+    expect(bad.length).toBe(0);
+  });
+
+  test("the only differences are libm pow's, one ulp each, rare", () => {
+    const pows = records.filter((r) => r["t"] === "pow").length;
+    const divergent = all.filter((line) => line.startsWith(DIVERGENCE));
+    expect(divergent.length).toBeLessThan(pows / 200);
+  });
+});
+
+describe("round", () => {
+  test("half to even on the exact binary value", () => {
+    expect(floatRepr(Number(pyRound(0.125, 2)))).toBe("0.12");
+    expect(floatRepr(Number(pyRound(2.675, 2)))).toBe("2.67");
+    expect([2.5, 0.5, -0.5, 1.5].map((x) => pyRound(x))).toEqual([2, 0, 0, 2]);
+    expect(Object.is(pyRound(-0.5), 0)).toBe(true);
+    expect(floatRepr(Number(pyRound(-0.4, 0)))).toBe("-0.0");
+    expect(floatRepr(Number(pyRound(1234.5, -1)))).toBe("1230.0");
+    expect(pyRound(25n, -1)).toBe(20n);
+    expect(numStr(float(Number(pyRound(0.96, 1))))).toBe("1.0");
+  });
+
+  test("non-finite input", () => {
+    expect(() => pyRound(NaN)).toThrow("cannot convert float NaN to integer");
+    expect(() => pyRound(Infinity)).toThrow("cannot convert float infinity to integer");
+    expect(pyRound(Infinity, 2)).toBe(Infinity);
+  });
+});
+
+describe("fmt", () => {
+  test("the specs the scripts use", () => {
+    const r = 0.73;
+    expect(
+      [fmt(r, ".0%"), fmt(r, ".1%"), fmt(-0.0123, "+.1%"), fmt(2 / 3, ".2f"), fmt(0.12345, ".4f")].join(" "),
+    ).toBe("73% 73.0% -1.2% 0.67 0.1235");
+    expect([fmt(float(2), "g"), fmt(1e-5, "g"), fmt(0.000123456789, ".6g"), fmt(123, "016x")].join(" ")).toBe(
+      "2 1e-05 0.000123457 000000000000007b",
+    );
+    expect(fmt("ab", "<16") + "|").toBe("ab              |");
+  });
+
+  test("an int is an int, a PyFloat a float", () => {
+    expect(fmt(5, "")).toBe("5");
+    expect(fmt(float(5), "")).toBe("5.0");
+    expect(fmt(true, "")).toBe("True");
+    expect(fmt(true, ">5")).toBe("    1");
+    expect(() => fmt(1.5, "d")).toThrow("Unknown format code 'd' for object of type 'float'");
+  });
+});
+
+describe("numbers", () => {
+  test("repr of floats", () => {
+    expect([1e16, 1e-5, 0.1, -0, 5e-324, 1e22].map(floatRepr)).toEqual([
+      "1e+16", "1e-05", "0.1", "-0.0", "5e-324", "1e+22",
+    ]);
+    expect(numStr(new PyFloat(3))).toBe("3.0");
+    expect(numStr(3)).toBe("3");
+    expect(numStr(2n ** 64n)).toBe("18446744073709551616");
+    expect(toNumber(new PyFloat(2))).toBe(2);
+  });
+
+  test("comb and int true division are exact, then correctly rounded", () => {
+    expect(floatRepr(trueDiv(comb(60, 30), comb(70, 35)))).toBe("0.00105418045652724");
+    expect(floatRepr(trueDiv(10n ** 30n, 3n))).toBe("3.333333333333333e+29");
+    expect(() => trueDiv(1, 0)).toThrow("division by zero");
+    expect(() => intToFloat(10n ** 400n)).toThrow("int too large to convert to float");
+    expect(comb(5, 7)).toBe(0n);
+    expect(() => comb(-1, 2)).toThrow("n must be a non-negative integer");
+  });
+
+  test("// and % follow Python's signs; a PyFloat makes it float division", () => {
+    expect([floorDiv(-7, 2), pyMod(-7, 2)]).toEqual([-4, 1]);
+    expect(floatRepr(floorDiv(float(-7), 2))).toBe("-4.0");
+    expect(floatRepr(pyMod(7.5, -2))).toBe("-0.5");
+    expect(floorDiv(-7n, 2n)).toBe(-4n);
+    expect(() => floorDiv(1, 0)).toThrow("integer division or modulo by zero");
+    expect(() => pyMod(1.5, 0)).toThrow("float modulo");
+  });
+
+  test("sum is left to right, as Python 3.11 adds", () => {
+    expect(floatRepr(pySum(Array.from({ length: 10 }, () => 0.1)))).toBe("0.9999999999999999");
+  });
+
+  test("float ** int is correctly rounded; JavaScript's ** is not", () => {
+    // 0.8133860354370558 ** 329 from CPython (macOS libm); JavaScript's ** gives 0x39cf2afcae1c45f9.
+    const view = new DataView(new ArrayBuffer(8));
+    view.setFloat64(0, pyPow(0.8133860354370558, 329));
+    expect(view.getBigUint64(0).toString(16)).toBe("39cf2afcae1c458e");
+    expect(pyPow(0.5, 1074)).toBe(5e-324);
+    expect(() => pyPow(1e300, 2)).toThrow("(34, 'Result too large')");
+  });
+
+  test("NormalDist.inv_cdf as CPython's C computes it, fused on arm64", () => {
+    expect(floatRepr(normalInvCdf(0.95, 0, 1, true))).toBe("1.6448536269514715");
+    expect(floatRepr(normalInvCdf(0.8, 0, 1, true))).toBe("0.8416212335729144");
+    expect(Math.abs(normalInvCdf(0.95, 0, 1, false) - 1.6448536269514715)).toBeLessThan(1e-15);
+    expect(() => normalInvCdf(1)).toThrow("p must be in the range 0.0 < p < 1.0");
+  });
+
+  test("fma rounds once", () => {
+    const a = 1 + 2 ** -30;
+    expect(fma(a, a, -1)).toBe(2 ** -29 + 2 ** -60);
+    expect(a * a - 1).toBe(2 ** -29);
+  });
+});
+
+describe("decimalScaled (score_cost's price check)", () => {
+  test("Decimal(str) * 10**6, then integral", () => {
+    expect(decimalScaled("3e-6", 6, isSpace)).toEqual({ kind: "ok", value: 3n });
+    expect(decimalScaled("0.0000025", 6, isSpace)).toEqual({ kind: "fractional" });
+    expect(decimalScaled(" 1_0.5 ", 6, isSpace)).toEqual({ kind: "ok", value: 10500000n });
+    expect(decimalScaled("١٢", 6, isSpace)).toEqual({ kind: "ok", value: 12000000n });
+    expect(decimalScaled("1,5", 6, isSpace)).toEqual({ kind: "invalid" });
+    expect(decimalScaled("-1e-7", 6, isSpace)).toEqual({ kind: "negative" });
+    expect(decimalScaled("NaN", 6, isSpace)).toEqual({ kind: "nan" });
+    expect(decimalScaled("inf", 6, isSpace)).toEqual({ kind: "infinite" });
+    expect(decimalScaled("1000000000000000000000000000.0000001", 6, isSpace)).toEqual({
+      kind: "ok",
+      value: 10n ** 33n,
+    });
+  });
+});

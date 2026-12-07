@@ -8,6 +8,7 @@ export interface GoldenHeader {
   python: string;
   implementation: string;
   seed: number;
+  machine?: string;
 }
 
 export function readGolden(path: string): { header: GoldenHeader; records: Record<string, unknown>[] } {

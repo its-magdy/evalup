@@ -53,6 +53,7 @@ def write(path, generator, seed, records):
             "generator": generator,
             "python": platform.python_version(),
             "implementation": platform.python_implementation(),
+            "machine": platform.machine(),
             "seed": seed,
         }
         gz.write((json.dumps(header) + "\n").encode("ascii"))
@@ -127,7 +128,7 @@ SPECIAL_FLOATS = [
     9999999999999998.0, 1e17, 1e-4, 1e-5, 0.0001, 0.00001, 1.5e-5, 5e-324,
     2.2250738585072014e-308, 2.225073858507201e-308, 1.7976931348623157e308,
     1e22, 1e21, 1e23, 123456789012345680.0, 0.3, 1 / 3, 2 / 3, 100.0, 1e300,
-    -1e-300, 4.35, 0.035, 1.005, 2 ** 53, 2.0 ** 63, 2.0 ** 64, 1e-7,
+    -1e-300, 4.35, 0.035, 1.005, 2.0 ** 53, 2.0 ** 63, 2.0 ** 64, 1e-7,
 ]
 
 

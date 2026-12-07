@@ -51,6 +51,10 @@ export class PyOverflowError extends Error {
 export class PyZeroDivisionError extends Error {
   override name = "ZeroDivisionError";
 }
+/** statistics.StatisticsError, a ValueError. */
+export class StatisticsError extends PyValueError {
+  override name = "StatisticsError";
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // The float wrapper.
@@ -416,9 +420,14 @@ function formatInt(v: bigint, s: Spec): string {
   return pad(signOf(neg, s) + prefix, body, s, ">");
 }
 
+const FLOAT_TYPES = ["", "e", "E", "f", "F", "g", "G", "%", "n"];
+
 function formatFloat(v: number, s: Spec): string {
   let type = s.type;
+  if (!FLOAT_TYPES.includes(type)) throw new PyValueError(`Unknown format code '${type}' for object of type 'float'`);
+  if (type === "n") type = "g";
   const upper = type === "F" || type === "E" || type === "G";
+  if (type === "%") v = v * 100;
   if (Number.isNaN(v) || !Number.isFinite(v)) {
     const neg = v === -Infinity;
     let word = Number.isNaN(v) ? "nan" : "inf";
@@ -428,7 +437,6 @@ function formatFloat(v: number, s: Spec): string {
   }
   let neg = v < 0 || Object.is(v, -0);
   let body: string;
-  if (type === "%") v = v * 100;
   if (type === "") {
     if (s.precision >= 0) throw new PyValueError("fmt: a float with precision and no type is not supported");
     body = floatRepr(Math.abs(v));
@@ -508,10 +516,9 @@ export function fmt(value: number | bigint | PyFloat | boolean | string, spec: s
     if (spec === "") return value ? "True" : "False";
     value = value ? 1 : 0;
   }
-  const intTypes = "dnxXobc";
   if (typeof value === "bigint" || (typeof value === "number" && Number.isInteger(value))) {
     const big = typeof value === "bigint" ? value : BigInt(value);
-    if (s.type === "" || intTypes.includes(s.type)) return formatInt(big, s);
+    if (!FLOAT_TYPES.includes(s.type) || s.type === "" || s.type === "n") return formatInt(big, s);
     return formatFloat(typeof value === "bigint" ? intToFloat(value) : value, s);
   }
   const v = value instanceof PyFloat ? value.value : value;
@@ -598,42 +605,47 @@ function asBig(x: number | bigint, what: string): bigint {
   return BigInt(x);
 }
 
-/** Python's //. Ints (integral numbers, bigints) floor exactly; a non-integral number follows float //. */
-export function floorDiv(a: number, b: number): number;
-export function floorDiv(a: bigint, b: bigint): bigint;
-export function floorDiv(a: number | bigint, b: number | bigint): number | bigint {
-  if (typeof a === "bigint" || typeof b === "bigint") {
-    const x = asBig(a, "floorDiv");
-    const y = asBig(b, "floorDiv");
-    if (y === 0n) throw new PyZeroDivisionError("integer division or modulo by zero");
-    return bigFloorDiv(x, y);
-  }
-  if (Number.isInteger(a) && Number.isInteger(b)) {
-    if (b === 0) throw new PyZeroDivisionError("integer division or modulo by zero");
-    if (Number.isSafeInteger(a) && Number.isSafeInteger(b)) {
-      return Number(bigFloorDiv(BigInt(a), BigInt(b)));
-    }
-  }
-  return floatDivmod(a, b)[0];
+type Num = number | bigint | PyFloat;
+
+/** Both operands ints (integral numbers or bigints, not PyFloat)? Then Python's int arithmetic applies. */
+function intOperands(a: Num, b: Num): boolean {
+  const isI = (x: Num): boolean => typeof x === "bigint" || (typeof x === "number" && Number.isInteger(x));
+  return isI(a) && isI(b);
 }
 
-/** Python's %: the result takes the divisor's sign. */
-export function pyMod(a: number, b: number): number;
-export function pyMod(a: bigint, b: bigint): bigint;
-export function pyMod(a: number | bigint, b: number | bigint): number | bigint {
-  if (typeof a === "bigint" || typeof b === "bigint") {
-    const x = asBig(a, "pyMod");
-    const y = asBig(b, "pyMod");
+/** Python's //. Two ints floor exactly (a bigint in, a bigint out); a PyFloat or a non-integral number on either
+ * side makes it float //. */
+export function floorDiv(a: bigint, b: bigint | number): bigint;
+export function floorDiv(a: number, b: bigint): bigint;
+export function floorDiv(a: number | PyFloat, b: number | PyFloat): number;
+export function floorDiv(a: Num, b: Num): number | bigint {
+  if (intOperands(a, b)) {
+    const x = asBig(a as number | bigint, "floorDiv");
+    const y = asBig(b as number | bigint, "floorDiv");
     if (y === 0n) throw new PyZeroDivisionError("integer division or modulo by zero");
-    return x - bigFloorDiv(x, y) * y;
+    const q = bigFloorDiv(x, y);
+    return typeof a === "bigint" || typeof b === "bigint" ? q : Number(q);
   }
-  if (Number.isInteger(a) && Number.isInteger(b) && Number.isSafeInteger(a) && Number.isSafeInteger(b)) {
-    if (b === 0) throw new PyZeroDivisionError("integer division or modulo by zero");
-    const x = BigInt(a);
-    const y = BigInt(b);
-    return Number(x - bigFloorDiv(x, y) * y);
+  const wx = toNumber(b);
+  if (wx === 0) throw new PyZeroDivisionError("float floor division by zero");
+  return floatDivmod(toNumber(a), wx)[0];
+}
+
+/** Python's %: the result takes the divisor's sign. Int and float as for floorDiv. */
+export function pyMod(a: bigint, b: bigint | number): bigint;
+export function pyMod(a: number, b: bigint): bigint;
+export function pyMod(a: number | PyFloat, b: number | PyFloat): number;
+export function pyMod(a: Num, b: Num): number | bigint {
+  if (intOperands(a, b)) {
+    const x = asBig(a as number | bigint, "pyMod");
+    const y = asBig(b as number | bigint, "pyMod");
+    if (y === 0n) throw new PyZeroDivisionError("integer division or modulo by zero");
+    const r = x - bigFloorDiv(x, y) * y;
+    return typeof a === "bigint" || typeof b === "bigint" ? r : Number(r);
   }
-  return floatDivmod(a, b)[1];
+  const wx = toNumber(b);
+  if (wx === 0) throw new PyZeroDivisionError("float modulo");
+  return floatDivmod(toNumber(a), wx)[1];
 }
 
 function bigFloorDiv(x: bigint, y: bigint): bigint {
@@ -642,8 +654,7 @@ function bigFloorDiv(x: bigint, y: bigint): bigint {
 }
 
 function floatDivmod(vx: number, wx: number): [number, number] {
-  // CPython's _float_div_mod (Objects/floatobject.c).
-  if (wx === 0) throw new PyZeroDivisionError("float floor division by zero");
+  // CPython's _float_div_mod (Objects/floatobject.c); wx is not zero.
   let mod = vx % wx;
   let div = (vx - mod) / wx;
   if (mod !== 0) {
@@ -688,83 +699,151 @@ export function pySum(xs: Iterable<number>): number {
 export function median(xs: readonly number[]): number {
   const data = [...xs].sort((a, b) => a - b);
   const n = data.length;
-  if (n === 0) throw new PyValueError("no median for empty data");
+  if (n === 0) throw new StatisticsError("no median for empty data");
   const i = Math.floor(n / 2);
   if (n % 2 === 1) return data[i] ?? NaN;
   return ((data[i - 1] ?? NaN) + (data[i] ?? NaN)) / 2;
 }
 
-/** statistics.NormalDist(mu, sigma).inv_cdf(p): Wichura's AS241, as CPython 3.11's _statistics computes it. */
-export function normalInvCdf(p: number, mu = 0.0, sigma = 1.0): number {
-  if (p <= 0.0 || p >= 1.0) throw new PyValueError("p must be in the range 0.0 < p < 1.0");
-  if (sigma <= 0.0) throw new PyValueError("cdf() not defined when sigma at or below zero");
+/** m * 2^e, exactly, for finite x (m a signed integer). */
+function dyadic(x: number): [bigint, number] {
+  const { neg, digits, scale } = exactBinary(x);
+  return [neg ? -digits : digits, scale];
+}
+
+function exactBinary(x: number): { neg: boolean; digits: bigint; scale: number } {
+  view.setFloat64(0, x);
+  const hi = view.getUint32(0);
+  const lo = view.getUint32(4);
+  const neg = hi >>> 31 === 1;
+  const biased = (hi >>> 20) & 0x7ff;
+  let mant = (BigInt(hi & 0xfffff) << 32n) | BigInt(lo);
+  let exp: number;
+  if (biased === 0) exp = -1074;
+  else {
+    mant |= 1n << 52n;
+    exp = biased - 1075;
+  }
+  return { neg, digits: mant, scale: exp };
+}
+
+/** The double nearest m * 2^e (ties to even), for an integer m. Overflow gives ±Infinity. */
+function roundDyadic(m: bigint, e: number): number {
+  if (m === 0n) return 0;
+  if (e >= 0) {
+    // Number(bigint) rounds once, correctly; past the range it is Infinity.
+    if (e > 2000) return m < 0n ? -Infinity : Infinity;
+    return Number(m << BigInt(e));
+  }
+  try {
+    return trueDiv(m, 1n << BigInt(-e));
+  } catch {
+    return m < 0n ? -Infinity : Infinity;
+  }
+}
+
+/** fma(a, b, c): a * b + c rounded once, as a fused multiply-add instruction gives it. */
+export function fma(a: number, b: number, c: number): number {
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(c)) return a * b + c;
+  const [ma, ea] = dyadic(a);
+  const [mb, eb] = dyadic(b);
+  const [mc, ec] = dyadic(c);
+  const mp = ma * mb;
+  const ep = ea + eb;
+  if (mp === 0n) return a * b + c;
+  if (mc === 0n) return roundDyadic(mp, ep);
+  const e = Math.min(ep, ec);
+  const sum = (mp << BigInt(ep - e)) + (mc << BigInt(ec - e));
+  if (sum === 0n) return 0;
+  return roundDyadic(sum, e);
+}
+
+/** Python's float ** int: the correctly rounded power, which is what the C library's pow() returns for these
+ * operands (JavaScript's `**` is off by several units in the last place for large exponents). */
+export function pyPow(x: number, n: number): number {
+  if (!Number.isInteger(n)) throw new PyTypeError("pyPow: an int exponent is required");
+  if (n === 0) return 1;
+  if (!Number.isFinite(x) || x === 0) {
+    if (x === 0 && n < 0) throw new PyZeroDivisionError("0.0 cannot be raised to a negative power");
+    return x ** n;
+  }
+  const [m, e] = dyadic(x);
+  const k = Math.abs(n);
+  const mk = m ** BigInt(k);
+  const ek = e * k;
+  let out: number;
+  if (n > 0) out = roundDyadic(mk, ek);
+  else out = ek <= 0 ? trueDiv(1n << BigInt(-ek), mk) : trueDiv(1n, mk << BigInt(ek));
+  if (!Number.isFinite(out)) throw new PyOverflowError("(34, 'Result too large')");
+  return out;
+}
+
+/** Fuse `a * b + c` into one rounding, as clang (-ffp-contract=on) compiles CPython's C on arm64; GCC on x86-64
+ * without FMA does not. CPython's NormalDist.inv_cdf therefore differs in the last place between the two. */
+const FUSED_DEFAULT = process.arch === "arm64";
+
+/** statistics.NormalDist(mu, sigma).inv_cdf(p): Wichura's AS241, as CPython 3.11's C accelerator
+ * (_statistics._normal_dist_inv_cdf) computes it. `fused` follows the platform's CPython build (see above). */
+export function normalInvCdf(p: number, mu = 0.0, sigma = 1.0, fused = FUSED_DEFAULT): number {
+  if (p <= 0.0 || p >= 1.0) throw new StatisticsError("p must be in the range 0.0 < p < 1.0");
+  if (sigma <= 0.0) throw new StatisticsError("cdf() not defined when sigma at or below zero");
+  const f = fused ? fma : (a: number, b: number, c: number): number => a * b + c;
+  const poly = (cs: readonly number[], r: number): number => {
+    let acc = cs[0] ?? 0;
+    for (let i = 1; i < cs.length; i++) acc = f(acc, r, cs[i] ?? 0);
+    return acc;
+  };
   const q = p - 0.5;
   let num: number;
   let den: number;
   if (Math.abs(q) <= 0.425) {
-    const r = 0.180625 - q * q;
-    num = (((((((2.5090809287301226727e+3 * r +
-      3.3430575583588128105e+4) * r +
-      6.7265770927008700853e+4) * r +
-      4.5921953931549871457e+4) * r +
-      1.3731693765509461125e+4) * r +
-      1.9715909503065514427e+3) * r +
-      1.3314166789178437745e+2) * r +
-      3.3871328727963666080e+0) * q;
-    den = (((((((5.2264952788528545610e+3 * r +
-      2.8729085735721942674e+4) * r +
-      3.9307895800092710610e+4) * r +
-      2.1213794301586595867e+4) * r +
-      5.3941960214247511077e+3) * r +
-      6.8718700749205790830e+2) * r +
-      4.2313330701600911252e+1) * r +
-      1.0);
+    const r = f(-q, q, 0.180625);
+    num = poly(A_NUM, r) * q;
+    den = poly(A_DEN, r);
     const x = num / den;
-    return mu + (x * sigma);
+    return f(x, sigma, mu);
   }
   let r = q <= 0.0 ? p : 1.0 - p;
   r = Math.sqrt(-Math.log(r));
   if (r <= 5.0) {
     r = r - 1.6;
-    num = (((((((7.7454501427834140764e-4 * r +
-      2.2723844989269184583e-2) * r +
-      2.4178072517745061177e-1) * r +
-      1.2704582524523683826e+0) * r +
-      3.6478483247632045960e+0) * r +
-      5.7694972214606914055e+0) * r +
-      4.6303378461565452959e+0) * r +
-      1.4234371107496835773e+0);
-    den = (((((((1.0507500716444168432e-9 * r +
-      5.4759380849953449460e-4) * r +
-      1.5198666563616457197e-2) * r +
-      1.4810397642748007459e-1) * r +
-      6.8976733498510000455e-1) * r +
-      1.6763848301838038494e+0) * r +
-      2.0531916266377588219e+0) * r +
-      1.0);
+    num = poly(B_NUM, r);
+    den = poly(B_DEN, r);
   } else {
     r = r - 5.0;
-    num = (((((((2.0103343992922881327e-7 * r +
-      2.7115555687434875782e-5) * r +
-      1.2426609473880784386e-3) * r +
-      2.6532189526576123093e-2) * r +
-      2.9656057182850489123e-1) * r +
-      1.7848265399172913358e+0) * r +
-      5.4637849111641143699e+0) * r +
-      6.6579046435011037772e+0);
-    den = (((((((2.0442631033899397856e-15 * r +
-      1.4215117583164458887e-7) * r +
-      1.8463183175100546818e-5) * r +
-      7.8686913114561325910e-4) * r +
-      1.4875361290850614853e-2) * r +
-      1.3692988092273580531e-1) * r +
-      5.9983220655588793769e-1) * r +
-      1.0);
+    num = poly(C_NUM, r);
+    den = poly(C_DEN, r);
   }
   let x = num / den;
   if (q < 0.0) x = -x;
-  return mu + (x * sigma);
+  return f(x, sigma, mu);
 }
+
+// The coefficients, highest power first, as written in CPython's statistics.py / _statisticsmodule.c.
+const A_NUM = [
+  2.5090809287301226727e+3, 3.3430575583588128105e+4, 6.7265770927008700853e+4, 4.5921953931549871457e+4,
+  1.3731693765509461125e+4, 1.9715909503065514427e+3, 1.3314166789178437745e+2, 3.3871328727963666080e+0,
+];
+const A_DEN = [
+  5.2264952788528545610e+3, 2.8729085735721942674e+4, 3.9307895800092710610e+4, 2.1213794301586595867e+4,
+  5.3941960214247511077e+3, 6.8718700749205790830e+2, 4.2313330701600911252e+1, 1.0,
+];
+const B_NUM = [
+  7.7454501427834140764e-4, 2.2723844989269184583e-2, 2.4178072517745061177e-1, 1.2704582524523683826e+0,
+  3.6478483247632045960e+0, 5.7694972214606914055e+0, 4.6303378461565452959e+0, 1.4234371107496835773e+0,
+];
+const B_DEN = [
+  1.0507500716444168432e-9, 5.4759380849953449460e-4, 1.5198666563616457197e-2, 1.4810397642748007459e-1,
+  6.8976733498510000455e-1, 1.6763848301838038494e+0, 2.0531916266377588219e+0, 1.0,
+];
+const C_NUM = [
+  2.0103343992922881327e-7, 2.7115555687434875782e-5, 1.2426609473880784386e-3, 2.6532189526576123093e-2,
+  2.9656057182850489123e-1, 1.7848265399172913358e+0, 5.4637849111641143699e+0, 6.6579046435011037772e+0,
+];
+const C_DEN = [
+  2.0442631033899397856e-15, 1.4215117583164458887e-7, 1.8463183175100546818e-5, 7.8686913114561325910e-4,
+  1.4875361290850614853e-2, 1.3692988092273580531e-1, 5.9983220655588793769e-1, 1.0,
+];
 
 // ---------------------------------------------------------------------------------------------------------------
 // decimal.Decimal, for score_cost's price table only: Decimal(text) * 10**scale under the default context
@@ -790,7 +869,8 @@ function isAsciiDigits(s: string): boolean {
 
 const ND = /^\p{Nd}/u;
 
-function unicodeDigitValue(ch: string): number | undefined {
+/** The value of a Unicode decimal digit (category Nd), or undefined. */
+export function unicodeDigitValue(ch: string): number | undefined {
   // Nd characters come in runs of ten from a zero (Unicode stability policy), so the value is the distance from
   // the start of the run of consecutive Nd code points, mod 10.
   if (!ND.test(ch)) return undefined;
