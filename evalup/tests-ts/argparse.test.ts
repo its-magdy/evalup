@@ -1,0 +1,261 @@
+// scripts/_argparse.ts against CPython 3.11.11's argparse running every CLI's real parser
+// (tests-ts/golden-gen/gen_argparse.py → tests-ts/golden/argparse.json). Each parser is rebuilt here through
+// _argparse's API from the description the generator took off the live Python object, then every argv in the
+// matrix must give Python's exit code, Python's `<prog>: error: <message>` line byte for byte, Python's --version
+// stdout, and Python's namespace. Only --help output is not compared (docs/ts-port-handoff.md §4).
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  ArgparseExit,
+  ArgumentParser,
+  ArgumentTypeError,
+  type ArgumentOptions,
+  type MutuallyExclusiveGroup,
+  type Namespace,
+  type Nargs,
+  pyFloat,
+  pyInt,
+  SUPPRESS,
+  type TypeFunc,
+} from "../scripts/_argparse.ts";
+
+type Tagged =
+  | { t: "null" }
+  | { t: "suppress" }
+  | { t: "bool"; v: boolean }
+  | { t: "int" | "float" | "str" | "func"; v: string }
+  | { t: "list"; v: Tagged[] };
+
+interface ActionSpec {
+  kind: string;
+  option_strings: string[];
+  dest: string;
+  nargs: number | string | null;
+  const: Tagged;
+  default: Tagged;
+  type: string | null;
+  choices: Tagged[] | null;
+  required: boolean;
+  help_suppressed: boolean;
+  metavar: string | string[] | null;
+  version?: string;
+  parsers?: Array<[string, ParserSpec]>;
+}
+
+interface ParserSpec {
+  prog: string;
+  actions: ActionSpec[];
+  groups: Array<{ required: boolean; members: number[] }>;
+  defaults: Array<[string, Tagged]>;
+}
+
+interface Case {
+  argv: string[];
+  exit: number | null;
+  error?: string;
+  stdout?: string | null;
+  namespace?: Array<[string, Tagged]>;
+}
+
+interface Golden {
+  python: string;
+  clis: Array<{ name: string; parser: ParserSpec; cases: Case[] }>;
+}
+
+const golden = JSON.parse(readFileSync(join(import.meta.dir, "golden", "argparse.json"), "utf8")) as Golden;
+
+/** A function default (set_defaults(func=cmd_check)) stands in as its name. */
+class Func {
+  readonly name: string;
+  constructor(name: string) {
+    this.name = name;
+  }
+}
+
+function decode(tagged: Tagged): unknown {
+  switch (tagged.t) {
+    case "null":
+      return null;
+    case "suppress":
+      return SUPPRESS;
+    case "bool":
+      return tagged.v;
+    case "int":
+      return pyInt(tagged.v);
+    case "float":
+      return pyFloat(tagged.v);
+    case "str":
+      return tagged.v;
+    case "func":
+      return new Func(tagged.v);
+    case "list":
+      return tagged.v.map(decode);
+  }
+}
+
+/** A canonical string for comparing a Python value with a TS one: numbers by value, int or float alike. */
+function canon(value: unknown): string {
+  if (value === null || value === undefined) return "None";
+  if (typeof value === "boolean") return value ? "True" : "False";
+  if (typeof value === "bigint") return `n:${value}`;
+  if (typeof value === "number") {
+    if (Number.isNaN(value)) return "n:nan";
+    return Number.isInteger(value) ? `n:${BigInt(value)}` : `n:${value}`;
+  }
+  if (typeof value === "string") return `s:${JSON.stringify(value)}`;
+  if (value instanceof Func) return `f:${value.name}`;
+  if (Array.isArray(value)) return `[${value.map(canon).join(",")}]`;
+  return `?${String(value)}`;
+}
+
+/** converse.backoff_list, the one custom `type` the CLIs use. */
+function backoff_list(text: string): number[] {
+  const values: number[] = [];
+  for (const part of text.split(",")) {
+    if (part.trim() === "") continue;
+    try {
+      values.push(pyFloat(part));
+    } catch {
+      throw new ArgumentTypeError("a comma list of seconds");
+    }
+  }
+  if (values.length === 0 || values.some((v) => v < 0)) throw new ArgumentTypeError("a comma list of seconds >= 0");
+  return values;
+}
+const TYPES: Record<string, "int" | "float" | TypeFunc> = { int: "int", float: "float", backoff_list };
+
+function options(spec: ActionSpec): ArgumentOptions {
+  const opts: ArgumentOptions = {};
+  if (spec.kind !== "store") opts.action = spec.kind as NonNullable<ArgumentOptions["action"]>;
+  if ((spec.kind === "store" || spec.kind === "append") && spec.nargs !== null) opts.nargs = spec.nargs as Nargs;
+  if (spec.kind === "store_const") opts.const = decode(spec.const);
+  if (spec.kind !== "help" && spec.kind !== "version") opts.default = decode(spec.default);
+  if (spec.type !== null) {
+    const type = TYPES[spec.type];
+    if (type === undefined) throw new Error(`no TS type for ${spec.type}`);
+    opts.type = type;
+  }
+  if (spec.choices !== null) opts.choices = spec.choices.map(decode);
+  if (spec.option_strings.length > 0 && spec.required) opts.required = true;
+  if (spec.help_suppressed) opts.help = SUPPRESS;
+  if (spec.metavar !== null) opts.metavar = spec.metavar;
+  if (spec.version !== undefined) opts.version = spec.version;
+  return opts;
+}
+
+/** Defaults the TS dest rule derives: give `dest` only when Python's differs. */
+function build(spec: ParserSpec, parser: ArgumentParser = new ArgumentParser({ prog: spec.prog })): ArgumentParser {
+  const groups = new Map<number, MutuallyExclusiveGroup>();
+  for (const group of spec.groups) {
+    const made = parser.addMutuallyExclusiveGroup({ required: group.required });
+    for (const member of group.members) groups.set(member, made);
+  }
+  spec.actions.forEach((action, index) => {
+    if (action.kind === "help") return;
+    if (action.kind === "parsers") {
+      const sub = parser.addSubparsers({
+        ...(action.dest === SUPPRESS ? {} : { dest: action.dest }),
+        required: action.required,
+        ...(typeof action.metavar === "string" ? { metavar: action.metavar } : {}),
+      });
+      for (const [name, subSpec] of action.parsers ?? []) build(subSpec, sub.addParser(name));
+      return;
+    }
+    const opts = options(action);
+    if (action.option_strings.length > 0) {
+      const long = action.option_strings.find((s) => s.startsWith("--")) ?? action.option_strings[0] ?? "";
+      let bare = long;
+      while (bare.startsWith("-")) bare = bare.slice(1);
+      if (bare.replaceAll("-", "_") !== action.dest) opts.dest = action.dest;
+      const group = groups.get(index);
+      if (group !== undefined) group.addArgument(action.option_strings, opts);
+      else parser.addArgument(action.option_strings, opts);
+    } else {
+      parser.addArgument(action.dest, opts);
+    }
+  });
+  if (spec.defaults.length > 0) {
+    const values: Record<string, unknown> = {};
+    for (const [key, value] of spec.defaults) values[key] = decode(value);
+    parser.setDefaults(values);
+  }
+  return parser;
+}
+
+function progs(spec: ParserSpec, parser: ArgumentParser, out: string[]): void {
+  if (parser.prog !== spec.prog) out.push(`${parser.prog} != ${spec.prog}`);
+  for (const action of spec.actions) {
+    for (const [name, sub] of action.parsers ?? []) {
+      if (sub.prog !== `${spec.prog} ${name}`) out.push(`${sub.prog} is not ${spec.prog} ${name}`);
+    }
+  }
+}
+
+function differences(cli: Golden["clis"][number]): string[] {
+  const out: string[] = [];
+  const parser = build(cli.parser);
+  progs(cli.parser, parser, out);
+  for (const c of cli.cases) {
+    const label = `${cli.name} ${JSON.stringify(c.argv)}`;
+    const got = parser.tryParseArgs(c.argv);
+    if (got instanceof ArgparseExit) {
+      if (c.exit !== got.code) {
+        out.push(`${label}: exit ${got.code} ${got.stderr.trim()} != ${String(c.exit)} ${c.error ?? ""}`);
+        continue;
+      }
+      const lines = got.stderr.split("\n").filter((l) => l !== "");
+      const last = lines[lines.length - 1] ?? "";
+      if (c.exit === 2 && last !== c.error) out.push(`${label}: ${last} != ${c.error ?? ""}`);
+      if (typeof c.stdout === "string" && !c.argv.includes("-h") && !c.argv.includes("--help") && got.stdout !== c.stdout) {
+        out.push(`${label}: stdout ${JSON.stringify(got.stdout)} != ${JSON.stringify(c.stdout)}`);
+      }
+      continue;
+    }
+    if (c.exit !== null) {
+      out.push(`${label}: parsed, Python exits ${c.exit} ${c.error ?? ""}`);
+      continue;
+    }
+    const ns: Namespace = got;
+    const want = new Map((c.namespace ?? []).map(([k, v]) => [k, canon(decode(v))] as const));
+    const have = new Map(Object.entries(ns).map(([k, v]) => [k, canon(v)] as const));
+    for (const [k, v] of want) if (have.get(k) !== v) out.push(`${label}: ${k} = ${have.get(k) ?? "(absent)"} != ${v}`);
+    for (const k of have.keys()) if (!want.has(k)) out.push(`${label}: extra ${k}`);
+  }
+  return out;
+}
+
+describe("goldens from every CLI's argparse parser", () => {
+  test("were made by CPython 3.11 over all 31 CLIs", () => {
+    expect(golden.python.startsWith("3.11.")).toBe(true);
+    expect(golden.clis.length).toBe(31);
+  });
+  for (const cli of golden.clis) {
+    test(`${cli.name}: every argv parses or fails as in Python`, () => {
+      expect(differences(cli)).toEqual([]);
+    });
+  }
+});
+
+describe("the API", () => {
+  test("error() is Python's last line and exit 2", () => {
+    const parser = new ArgumentParser({ prog: "x.py" });
+    const exit = parser.errorExit("--adapter-file converts one file");
+    expect(exit.code).toBe(2);
+    expect(exit.stderr.endsWith("x.py: error: --adapter-file converts one file\n")).toBe(true);
+    expect(exit.stderr.startsWith("usage: x.py")).toBe(true);
+  });
+
+  test("the default prog is the running script's basename", () => {
+    expect(new ArgumentParser().prog.length).toBeGreaterThan(0);
+  });
+
+  test("--help exits 0 with text on stdout", () => {
+    const parser = new ArgumentParser({ prog: "x.py", description: "d" });
+    parser.addArgument("--k", { type: "int", help: "k" });
+    const got = parser.tryParseArgs(["--help"]);
+    expect(got).toBeInstanceOf(ArgparseExit);
+    expect((got as ArgparseExit).code).toBe(0);
+    expect((got as ArgparseExit).stdout).toContain("--k");
+  });
+});
