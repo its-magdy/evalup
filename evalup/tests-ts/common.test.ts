@@ -1,10 +1,24 @@
 // scripts/_common.ts, _rubric.ts and _history.ts against CPython 3.11: the committed goldens from
 // tests-ts/golden-gen/gen_common.py (zero differences), NFC over every code point, then the functions whose effect
 // is on the process (exit, stdout, files, argv), compared with Python run in a subprocess where they can be.
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { nfc } from "../scripts/_common.ts";
+import {
+  BadJSON,
+  BadRun,
+  REGEX_TIMEOUT_S,
+  RegexTimeout,
+  loadsStrict,
+  nfc,
+  osErrorStr,
+  runBounded,
+  scriptArgv,
+} from "../scripts/_common.ts";
+import { PyValueError } from "../scripts/_pyjson.ts";
+import { RegexTimeout as PyreRegexTimeout, compile } from "../scripts/_pyre.ts";
 import { checkFileRecords, checkRecord, withCapture } from "./golden-gen/check_common.ts";
 import { readGolden } from "./golden-gen/golden.ts";
 
@@ -91,5 +105,150 @@ describe("nfc", () => {
     }
     expect(n).toBeGreaterThan(3000);
     expect(bad.slice(0, 10)).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// The process: exit codes, stdout bytes, stderr. Each case runs common_driver.ts (started through scriptArgv, the
+// §6 argv) and common_driver.py in the same scratch directory and compares the two.
+
+const PYTHON = process.env["EVALUP_TEST_PYTHON"] ?? "python3";
+const DRIVER = join(import.meta.dir, "golden-gen", "common_driver");
+
+interface Ran {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+function run(argv: string[], cwd: string): Ran {
+  const p = Bun.spawnSync(argv, { cwd, stdout: "pipe", stderr: "pipe", env: { ...process.env } });
+  return { code: p.exitCode, stdout: p.stdout.toString(), stderr: p.stderr.toString() };
+}
+
+function both(fn: string, args: string, cwd: string): { ts: Ran; py: Ran } {
+  return {
+    ts: run([...scriptArgv(`${DRIVER}.ts`), fn, args], cwd),
+    py: run([PYTHON, `${DRIVER}.py`, fn, args], cwd),
+  };
+}
+
+describe("the process, against Python in a subprocess", () => {
+  const dir = mkdtempSync(join(tmpdir(), "evalup-driver-"));
+  writeFileSync(join(dir, "obj.json"), "{}");
+  writeFileSync(join(dir, "bad.json"), '{"a": ');
+  mkdirSync(join(dir, "adir"));
+  const root = process.getuid?.() === 0;
+  writeFileSync(join(dir, "locked.json"), "{}");
+  chmodSync(join(dir, "locked.json"), 0o000);
+  afterAll(() => {
+    chmodSync(join(dir, "locked.json"), 0o600);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const cases: [string, string, string][] = [
+    ["die: ASCII-escaped JSON on stdout, exit 2", "die", '["caf\\u00e9 \\ud83d\\ude00"]'],
+    ["die: a lone surrogate is escaped too", "die", '["\\ud800"]'],
+    ["die: a non-string message", "die", "[null]"],
+    ["write_output to stdout", "write_output", '[null, "caf\\u00e9\\nline\\r\\n"]'],
+    ["write_output: a lone surrogate on stdout is UnicodeEncodeError, exit 1", "write_output", '[null, "\\ud800"]'],
+    ["write_output into a directory", "write_output", '["adir", "x"]'],
+    ["write_output into a missing directory", "write_output", '["nodir/out.txt", "x"]'],
+    ["load_text of a missing file", "load_text", '["missing.json"]'],
+    ["load_text of a directory", "load_text", '["adir"]'],
+    ["load_text through a file", "load_text", '["obj.json/x"]'],
+    ["load_text of the empty path", "load_text", '[""]'],
+    ["load_text with a NUL in the path is ValueError, exit 1", "load_text", '["a\\u0000b"]'],
+    ["load_json of bad JSON", "load_json", '["bad.json"]'],
+    ["load_json with a NUL in the path", "load_json", '["a\\u0000b"]'],
+    ["require_range", "require_range", '["--alpha", 1.5, 0.0, 1.0]'],
+    ["add_version_flag answers --version on stdout, exit 0", "version", '["--version"]'],
+  ];
+  if (!root) cases.push(["load_text without read permission", "load_text", '["locked.json"]']);
+
+  for (const [name, fn, args] of cases) {
+    test(name, () => {
+      const { ts, py } = both(fn, args, dir);
+      expect(ts.code).toBe(py.code);
+      expect(ts.stdout).toBe(py.stdout);
+      // A Python traceback and Bun's uncaught-error report differ by design; only a clean exit is compared whole.
+      if (py.code !== 1) expect(ts.stderr).toBe(py.stderr);
+    });
+  }
+
+  test("an uncaught error carries Python's message", () => {
+    const { ts, py } = both("write_output", '[null, "\\ud800"]', dir);
+    expect(py.stderr).toContain("UnicodeEncodeError: 'utf-8' codec can't encode character '\\ud800' in position 0");
+    expect(ts.stderr).toContain("'utf-8' codec can't encode character '\\ud800' in position 0: surrogates not allowed");
+  });
+
+  test("write_output truncates the file before a lone surrogate stops it", () => {
+    writeFileSync(join(dir, "out.txt"), "old");
+    const ts = run([...scriptArgv(`${DRIVER}.ts`), "write_output", '["out.txt", "\\ud800"]'], dir);
+    const tsAfter = readFileSync(join(dir, "out.txt"), "utf8");
+    writeFileSync(join(dir, "out.txt"), "old");
+    const py = run([PYTHON, `${DRIVER}.py`, "write_output", '["out.txt", "\\ud800"]'], dir);
+    const pyAfter = readFileSync(join(dir, "out.txt"), "utf8");
+    expect([ts.code, tsAfter]).toEqual([py.code, pyAfter]);
+    expect(tsAfter).toBe("");
+  });
+});
+
+describe("scriptArgv (§6)", () => {
+  test("is Bun with the three flags, then the script", () => {
+    expect(scriptArgv("/p/scripts/x.ts")).toEqual([
+      process.execPath,
+      "--no-install",
+      "--no-env-file",
+      `--config=${join(import.meta.dir, "..", "bunfig.toml")}`,
+      "/p/scripts/x.ts",
+    ]);
+  });
+
+  test("a child started with it runs neither the cwd's bunfig.toml preload nor reads its .env", () => {
+    const dir = mkdtempSync(join(tmpdir(), "evalup-hostile-"));
+    try {
+      writeFileSync(join(dir, "bunfig.toml"), 'preload = ["./evil.ts"]\n');
+      writeFileSync(join(dir, "evil.ts"), 'process.stderr.write("PRELOADED\\n");\n');
+      writeFileSync(join(dir, ".env"), "EVALUP_DRIVER_SECRET=leaked\n");
+      const env = { ...process.env };
+      delete env["EVALUP_DRIVER_SECRET"];
+      const pinned = Bun.spawnSync([...scriptArgv(`${DRIVER}.ts`), "env"], { cwd: dir, env });
+      expect(pinned.stdout.toString()).toBe("None\n");
+      expect(pinned.stderr.toString()).not.toContain("PRELOADED");
+      // The control: started plainly, the same child is preloaded and reads the .env.
+      const plain = Bun.spawnSync([process.execPath, `${DRIVER}.ts`, "env"], { cwd: dir, env });
+      expect(plain.stderr.toString()).toContain("PRELOADED");
+      expect(plain.stdout.toString()).toBe("leaked\n");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("run_bounded and the exception classes", () => {
+  test("run_bounded returns fn's value, and stops a runaway pattern with RegexTimeout", () => {
+    expect(runBounded(() => 5)).toBe(5);
+    expect(RegexTimeout).toBe(PyreRegexTimeout);
+    expect(String(REGEX_TIMEOUT_S)).toBe("2.0");
+    const t0 = performance.now();
+    expect(() => runBounded(() => compile("(a+)+$").search("a".repeat(40) + "b"))).toThrow(RegexTimeout);
+    const seconds = (performance.now() - t0) / 1000;
+    expect(seconds).toBeGreaterThan(1.9);
+    expect(seconds).toBeLessThan(10);
+  }, 20_000);
+
+  test("BadJSON is a ValueError named BadJSON; BadRun is not a ValueError", () => {
+    const bad = new BadJSON("x");
+    expect(bad).toBeInstanceOf(PyValueError);
+    expect(bad.name).toBe("BadJSON");
+    expect(new BadRun("y")).not.toBeInstanceOf(PyValueError);
+    expect(new BadRun("y").name).toBe("BadRun");
+    expect(() => loadsStrict("[NaN]")).toThrow(BadJSON);
+  });
+
+  test("osErrorStr keeps Bun's message for an error it has no strerror for", () => {
+    expect(osErrorStr(new Error("boom"), "x")).toBe("boom");
+    expect(osErrorStr({ code: "ENOENT" }, "café'")).toBe(`[Errno 2] No such file or directory: "café'"`);
   });
 });
