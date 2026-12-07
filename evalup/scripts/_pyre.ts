@@ -11,7 +11,7 @@
 // backtracking quirks are part of what a pattern means, and only the same structure reproduces them. The oracle
 // is CPython 3.11 (tests-ts/golden-gen/gen_pyre_fuzz.py); the Unicode tables are read from it
 // (_pyre_tables.ts). CPython is Copyright (c) Python Software Foundation and Secret Labs AB, under the PSF
-// License Version 2; this file is a derived work of those three sources.
+// License Version 2; this file is a derived work of those three sources. The licence text is in LICENSE-PSF.txt.
 //
 // All positions are code points, as in Python: `start()`, `end()`, `span()` and every slice count U+1F600 as one.
 //
