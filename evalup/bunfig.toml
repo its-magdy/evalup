@@ -1,11 +1,11 @@
 # Bun settings for working IN this directory during the TypeScript port (docs/ts-port-handoff.md): bun install,
 # bun run <script>, bun test. Dev tooling only, like pyproject.toml beside it: nothing here is a runtime dependency.
 #
-# Bun reads the bunfig.toml of the directory it is STARTED in, not the one beside the script it runs. So in a user's
-# project a `bun <plugin script>` would read the user's bunfig.toml, `preload` included (measured 2026-12-07, Bun
-# 1.4.3). Every invocation of a plugin script therefore names this file: `bun --no-install --no-env-file
-# --config=<plugin root>/bunfig.toml <script>.ts`. The `=` is required: `--config <path>` and `-c <path>` run
-# nothing and exit 0.
+# Bun reads the bunfig.toml of the directory it is STARTED in, not the one beside the script it runs. So in a
+# user's project a `bun <plugin script>` would read the user's bunfig.toml, `preload` included (measured
+# 2026-12-07, Bun 1.4.2 and 1.4.3). Every start of a plugin script therefore names this file: `bun --no-install
+# --no-env-file --config=<plugin root>/bunfig.toml <script>.ts` (docs/ts-port-handoff.md, "How a script is
+# started"). The `=` is required: `--config <path>` and `-c <path>` run nothing and exit 0.
 
 # Never read a .env file. Bun loads ./.env* into process.env by default; evalup takes its settings from the real
 # environment only, and a user's .env holds the app's secrets, which a scorer has no business seeing.
