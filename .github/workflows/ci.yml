@@ -270,6 +270,53 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # The TypeScript port (evalup/docs/ts-port-handoff.md): the scripts are
+  # being ported to TypeScript on Bun, beside the Python, which stays the
+  # shipped implementation until one cutover PR. This job is everything that
+  # checks the TypeScript: tsc, type-aware oxlint, and `bun test`, which
+  # collects evalup/tests-ts/ only (evalup/bunfig.toml).
+  #
+  # Two legs: the Bun that package.json's "packageManager" pins, and the
+  # oldest one its "engines" allows, which is the floor users are told.
+  # Dependabot bumps neither: move them by hand.
+  ts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        # "" is the packageManager pin, read from bun-version-file.
+        bun: ["", "1.4.2"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # `with:` paths are from the repo root, not the working-directory.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ matrix.bun }}
+          bun-version-file: evalup/package.json
+      # 3.11 is the oracle's interpreter (evalup/.tool-versions): from 3.12
+      # on, sum() of floats is compensated and no longer what the port must
+      # reproduce.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      # --frozen-lockfile: a bun.lock that does not match package.json fails
+      # here instead of being rewritten. Dev tools only; nothing installed
+      # is imported by a script.
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run lint:ts
+      - run: bun test
+      # The oracle that runs the Python suite against the TypeScript CLIs
+      # (tests/ts_oracle/) has a Python test of its own. The other jobs have
+      # no Bun, so most of it skips there; here a missing Bun is a failure.
+      - name: the oracle's own tests, with Bun present
+        env:
+          EVALUP_REQUIRE_BUN: "1"
+        run: python -m unittest discover -s tests -p "test_ts_oracle.py" -v
+
   # The one check main-guard requires. Requiring each job by name breaks the
   # day a job or matrix leg is renamed: the old name never reports again and
   # GitHub waits for it forever, refusing every push to main. This job's name
@@ -279,7 +326,7 @@ jobs:
   # as skipped, and a required check that is skipped counts as passed.
   ci-ok:
     if: always()
-    needs: [tests, lint, floor-3-9, cli-help, ci-template]
+    needs: [tests, lint, floor-3-9, cli-help, ci-template, ts]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     defaults:

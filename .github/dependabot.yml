@@ -4,8 +4,9 @@
 # release time to be noticed before it lands here. Security updates skip the
 # cooldown.
 #
-# Nothing else is listed on purpose: the harness is stdlib-only at runtime,
-# and the dev tools (ruff, pytest) are resolved fresh by uv on every run.
+# No Python ecosystem is listed on purpose: the harness is stdlib-only at
+# runtime, and the dev tools (ruff, pytest) are resolved fresh by uv on every
+# run.
 version: 2
 updates:
   - package-ecosystem: "github-actions"
@@ -16,4 +17,22 @@ updates:
       default-days: 7
     groups:
       actions:
+        patterns: ["*"]
+
+  # The TypeScript port's dev tools (evalup/package.json, evalup/bun.lock).
+  # evalup/bunfig.toml's minimumReleaseAge holds a local `bun install` to the
+  # same 7 days. Not bumped by this: packageManager (bun@x) and the `ts`
+  # job's floor leg; move them by hand. `yaml` and `esbuild` are pinned
+  # exactly because scripts/vendor/yaml.js is built from them and compared
+  # byte for byte: a PR that bumps either must rebuild that file.
+  - package-ecosystem: "bun"
+    directory: "/evalup"
+    schedule:
+      interval: "monthly"
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
+    groups:
+      bun-minor-patch:
+        update-types: ["minor", "patch"]
         patterns: ["*"]
