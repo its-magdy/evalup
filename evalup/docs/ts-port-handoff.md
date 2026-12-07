@@ -202,8 +202,9 @@ Two things no flag in that argv closes:
   directory, and a `paths` entry whose pattern matches the script's path
   and whose target is a fixed existing file (`"*": ["./f.ts"]`) runs that
   file instead of the script, silently, exit 0. The common
-  `"*": ["./src/*"]` does not (no file at the mapped path), and relative
-  imports inside `scripts/` were not remapped by `"./*"` or `"*"`.
+  `"*": ["./src/*"]` does not (no file at the mapped path), and a relative
+  import inside `scripts/` was not remapped by `"./*"` or by an entry
+  naming it (`"./helper.ts"`).
   `--tsconfig-override="$root/tsconfig.json"` closes it on 1.4.3, but on
   the 1.4.2 floor the same flag prints an `Internal error: directory
   mismatch` line on stderr on every run, so it is left out. Raising the
