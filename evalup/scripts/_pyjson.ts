@@ -12,14 +12,16 @@
 //   JsonValue[]                 list (and tuple)
 //   PyDict                      dict
 //
-// Key order: a PyDict, a Map subclass. A JSON object becomes a Map because a Map keeps every key in insertion
-// order and keeps Python's rules for it: assigning an existing key keeps its place, deleting and re-adding moves
-// it to the end, a duplicate key in the text keeps the first place and the last value. A plain object would put
-// integer-like keys ("10", "2") first, and would let `__proto__` in a document reach the prototype; recording
-// the order beside a plain object breaks silently the first time code assigns a key directly. With a Map the
-// type checker stops `doc.key` and `Object.keys(doc)` is empty, so a slip shows at once. Read through `get`,
-// `keys`, `values`, `items`, `has`, `set` below (or the Map methods); `dumps` also accepts a plain object literal,
-// but throws on one with an integer-like key, whose order JavaScript has already lost.
+// Key order and key equality: a PyDict, a class with Map's API over an internal Map. A JSON object becomes a
+// PyDict because it keeps Python's rules: insertion order for every key (assigning an existing key keeps its place
+// and its first key object, deleting and re-adding moves it to the end, a duplicate key in the text keeps the
+// first place and the last value), and Python's key equality (1, 1.0 and True are one key; str, int, float,
+// bool, None and tuple keys, as json.dumps writes them). A plain object would put integer-like keys ("10", "2")
+// first and let `__proto__` reach the prototype; recording the order beside a plain object breaks silently the
+// first time code assigns a key directly. With a PyDict the type checker stops `doc.key` and `Object.keys(doc)`
+// is empty, so a slip shows at once. Read through `get`, `keys`, `values`, `items`, `has`, `set` below (or the
+// methods); `dumps` and `pyRepr` also take a Map, and a plain object literal unless it has an integer-like key,
+// whose order JavaScript has already lost.
 //
 // Inventory: what scripts/*.py use, and where (surveyed 2026-12-07 on the umbrella branch).
 //   json.loads / json.load        _common _exec _history _sse build_review_viewer converse convert_suite gate
@@ -58,15 +60,131 @@ import {
 
 export { PyFloat, PyTypeError, PyValueError, float, isFloat, isInt, isNumber, toNumber };
 
+/** A value a Python dict accepts as a key (hashable): str, int, float, bool, None, tuple. */
+export type PyKey = string | number | bigint | boolean | null | PyFloat | PyTuple;
+
 export type JsonValue = null | boolean | number | bigint | string | PyFloat | JsonValue[] | PyDict;
 
-/** A Python dict: a Map with Python's ordering rules (see the header). */
-export class PyDict<V = JsonValue> extends Map<string, V> {}
+const MAX_SAFE_BIG = 9007199254740991n;
+
+/** Python's name for the type of `x`, as error messages print it. A class may declare `pyTypeName`. */
+export function pyTypeName(x: unknown): string {
+  if (typeof x === "string") return "str";
+  if (typeof x === "boolean") return "bool";
+  if (x === null) return "NoneType";
+  if (typeof x === "bigint") return "int";
+  if (typeof x === "number") return Number.isInteger(x) ? "int" : "float";
+  if (x instanceof PyFloat) return "float";
+  if (Array.isArray(x)) return "list";
+  if (x === undefined) return "undefined";
+  if (typeof x === "object") {
+    const declared = (x as { pyTypeName?: unknown }).pyTypeName;
+    if (typeof declared === "string") return declared;
+    if (x instanceof Map) return "dict";
+    const ctor = (x as { constructor?: { name?: unknown } }).constructor;
+    if (ctor !== undefined && typeof ctor.name === "string") return ctor.name === "Object" ? "dict" : ctor.name;
+    return "object";
+  }
+  return typeof x;
+}
+
+/** A Python tuple: hashable (a dict key), a list to json.dumps, `(1,)` to repr. */
+export class PyTuple {
+  readonly items: readonly unknown[];
+  readonly pyTypeName = "tuple";
+  constructor(items: readonly unknown[]) {
+    this.items = items;
+  }
+}
+
+export function tuple(...items: unknown[]): PyTuple {
+  return new PyTuple(items);
+}
+
+/** The Map key standing for a Python key: equal Python keys (1, 1.0, True; -0.0 and 0) give the same one. */
+function canonKey(k: unknown): unknown {
+  if (typeof k === "string") return k;
+  if (typeof k === "number") return Number.isInteger(k) && !Number.isSafeInteger(k) ? BigInt(k) : k;
+  if (typeof k === "boolean") return k ? 1 : 0;
+  if (typeof k === "bigint") return k >= -MAX_SAFE_BIG && k <= MAX_SAFE_BIG ? Number(k) : k;
+  if (k instanceof PyFloat) return canonKey(k.value);
+  if (k === null) return null;
+  if (k instanceof PyTuple) return Symbol.for("\u0000tuple(" + k.items.map(serialKey).join(",") + ")");
+  throw new PyTypeError(`unhashable type: '${pyTypeName(k)}'`);
+}
+
+function serialKey(k: unknown): string {
+  const c = canonKey(k);
+  if (typeof c === "string") return "s" + encodeString(c);
+  if (typeof c === "number" || typeof c === "bigint") return "n" + String(c);
+  if (c === null) return "N";
+  return "t" + String((c as symbol).description);
+}
+
+/** A Python dict. Keys keep insertion order (assigning an existing key keeps its place and its first key object,
+ * deleting and re-adding moves it to the end) and compare as Python's do: 1, 1.0 and True are one key. The API is
+ * Map's. JSON objects parse to PyDict<JsonValue> with str keys. */
+export class PyDict<V = JsonValue, K extends PyKey = string> implements Iterable<[K, V]> {
+  private readonly inner = new Map<unknown, [K, V]>();
+  readonly pyTypeName = "dict";
+
+  constructor(entries?: Iterable<readonly [K, V]> | null) {
+    if (entries) for (const [k, v] of entries) this.set(k, v);
+  }
+
+  get size(): number {
+    return this.inner.size;
+  }
+
+  get(key: K): V | undefined {
+    return this.inner.get(canonKey(key))?.[1];
+  }
+
+  has(key: K): boolean {
+    return this.inner.has(canonKey(key));
+  }
+
+  set(key: K, value: V): this {
+    const c = canonKey(key);
+    const slot = this.inner.get(c);
+    if (slot === undefined) this.inner.set(c, [key, value]);
+    else slot[1] = value;
+    return this;
+  }
+
+  delete(key: K): boolean {
+    return this.inner.delete(canonKey(key));
+  }
+
+  clear(): void {
+    this.inner.clear();
+  }
+
+  *keys(): IterableIterator<K> {
+    for (const [k] of this.inner.values()) yield k;
+  }
+
+  *values(): IterableIterator<V> {
+    for (const [, v] of this.inner.values()) yield v;
+  }
+
+  *entries(): IterableIterator<[K, V]> {
+    for (const [k, v] of this.inner.values()) yield [k, v];
+  }
+
+  [Symbol.iterator](): IterableIterator<[K, V]> {
+    return this.entries();
+  }
+
+  forEach(cb: (value: V, key: K, dict: this) => void): void {
+    for (const [k, v] of this.entries()) cb(v, k, this);
+  }
+}
 
 // ---------------------------------------------------------------------------------------------------------------
-// Dict helpers. Each takes a PyDict; `keys`/`items`/`values` also take a plain object without integer-like keys.
+// Dict helpers. Each takes a PyDict, a Map, or a plain object without integer-like keys.
 
-type DictLike<V> = PyDict<V> | Map<string, V> | Record<string, V>;
+type DictLike<V, K extends PyKey = string> = PyDict<V, K> | Map<K, V> | Record<string, V>;
 
 function plainEntries<V>(obj: Record<string, V>): [string, V][] {
   const out: [string, V][] = [];
@@ -82,56 +200,57 @@ function plainEntries<V>(obj: Record<string, V>): [string, V][] {
   return out;
 }
 
-function entriesOf<V>(d: DictLike<V>): [string, V][] {
-  if (d instanceof Map) return [...d.entries()];
-  return plainEntries(d);
+function entriesOf<V, K extends PyKey>(d: DictLike<V, K>): [K, V][] {
+  if (d instanceof PyDict || d instanceof Map) return [...d.entries()];
+  return plainEntries(d) as [K, V][];
 }
 
 /** dict.keys(), in insertion order. */
-export function keys<V>(d: DictLike<V>): string[] {
+export function keys<V, K extends PyKey = string>(d: DictLike<V, K>): K[] {
   return entriesOf(d).map(([k]) => k);
 }
 
 /** dict.values(), in insertion order. */
-export function values<V>(d: DictLike<V>): V[] {
+export function values<V, K extends PyKey = string>(d: DictLike<V, K>): V[] {
   return entriesOf(d).map(([, v]) => v);
 }
 
 /** dict.items(), in insertion order. */
-export function items<V>(d: DictLike<V>): [string, V][] {
+export function items<V, K extends PyKey = string>(d: DictLike<V, K>): [K, V][] {
   return entriesOf(d);
 }
 
 /** dict.get(key, default): `dflt` (None unless given) when the key is absent. */
-export function get<V, D = null>(d: PyDict<V> | Map<string, V>, key: string, dflt?: D): V | D {
+export function get<V, D = null, K extends PyKey = string>(
+  d: PyDict<V, K> | Map<K, V>,
+  key: K,
+  dflt?: D,
+): V | D {
   if (d.has(key)) return d.get(key) as V;
   return (dflt === undefined ? null : dflt) as D;
 }
 
 /** `key in dict`. */
-export function has<V>(d: PyDict<V> | Map<string, V>, key: string): boolean {
+export function has<V, K extends PyKey = string>(d: PyDict<V, K> | Map<K, V>, key: K): boolean {
   return d.has(key);
 }
 
 /** dict[key] = value: an existing key keeps its place. */
-export function set<V>(d: PyDict<V> | Map<string, V>, key: string, value: V): void {
+export function set<V, K extends PyKey = string>(d: PyDict<V, K> | Map<K, V>, key: K, value: V): void {
   d.set(key, value);
 }
 
 /** A PyDict from a plain object literal (no integer-like keys) or from [key, value] pairs. */
-export function pyDict<V = JsonValue>(src: Record<string, V> | Iterable<readonly [string, V]>): PyDict<V> {
-  const d = new PyDict<V>();
-  if (Symbol.iterator in src) {
-    for (const [k, v] of src) d.set(k, v);
-    return d;
-  }
-  for (const [k, v] of plainEntries(src)) d.set(k, v);
-  return d;
+export function pyDict<V = JsonValue, K extends PyKey = string>(
+  src: Record<string, V> | Iterable<readonly [K, V]>,
+): PyDict<V, K> {
+  if (Symbol.iterator in src) return new PyDict<V, K>(src);
+  return new PyDict<V, K>(plainEntries(src) as unknown as [K, V][]);
 }
 
-/** isinstance(x, dict) for a parsed value. */
-export function isDict(x: unknown): x is PyDict {
-  return x instanceof PyDict;
+/** isinstance(x, dict): a PyDict, or a Map (which dumps and repr also take as a dict). */
+export function isDict(x: unknown): x is PyDict | Map<unknown, unknown> {
+  return x instanceof PyDict || x instanceof Map;
 }
 
 /** isinstance(x, list) for a parsed value. */
@@ -163,43 +282,67 @@ function isArrayIndex(k: string): boolean {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Python's == on JSON values.
+// Python's == and < on JSON values.
 
-function numEq(a: number | bigint | PyFloat | boolean, b: number | bigint | PyFloat | boolean): boolean {
-  const x = typeof a === "boolean" ? (a ? 1 : 0) : a instanceof PyFloat ? a.value : a;
-  const y = typeof b === "boolean" ? (b ? 1 : 0) : b instanceof PyFloat ? b.value : b;
-  if (typeof x === "bigint" && typeof y === "bigint") return x === y;
-  if (typeof x === "number" && typeof y === "number") return x === y;
-  // int vs float compares exactly, as Python does.
-  const big = typeof x === "bigint" ? x : (y as bigint);
-  const num = typeof x === "number" ? x : (y as number);
-  return Number.isInteger(num) && BigInt(num) === big;
+type NumLike = number | bigint | PyFloat | boolean;
+
+function numValue(a: NumLike): number | bigint {
+  return typeof a === "boolean" ? (a ? 1 : 0) : a instanceof PyFloat ? a.value : a;
 }
 
-function isNumLike(x: unknown): x is number | bigint | PyFloat | boolean {
+/** Exact comparison of two Python numbers: -1, 0, 1, or NaN when either is a NaN. */
+function numCompare(a: NumLike, b: NumLike): number {
+  const x = numValue(a);
+  const y = numValue(b);
+  if (typeof x === "number" && typeof y === "number") return x < y ? -1 : x > y ? 1 : x === y ? 0 : NaN;
+  if (typeof x === "bigint" && typeof y === "bigint") return x < y ? -1 : x > y ? 1 : 0;
+  // int vs float, exactly, as Python compares them.
+  const num = (typeof x === "number" ? x : y) as number;
+  const big = (typeof x === "bigint" ? x : y) as bigint;
+  let r: number;
+  if (Number.isNaN(num)) return NaN;
+  if (num === Infinity) r = 1;
+  else if (num === -Infinity) r = -1;
+  else {
+    const fl = BigInt(Math.floor(num));
+    r = fl > big ? 1 : fl < big ? -1 : Number.isInteger(num) ? 0 : 1;
+  }
+  return typeof x === "number" ? r : -r;
+}
+
+function isNumLike(x: unknown): x is NumLike {
   return typeof x === "number" || typeof x === "bigint" || typeof x === "boolean" || x instanceof PyFloat;
 }
 
-/** Python's `a == b` for JSON values: 1 == 1.0 == True, dicts ignore order, lists compare items by identity
- * first (so a NaN parsed from JSON, one shared object in Python, equals itself inside a list but not alone). */
+function asPyDict(x: PyDict<unknown, PyKey> | Map<unknown, unknown>): PyDict<unknown, PyKey> {
+  return x instanceof PyDict ? x : new PyDict<unknown, PyKey>(x as Map<PyKey, unknown>);
+}
+
+/** Python's `a == b` for JSON values: 1 == 1.0 == True, dicts ignore order, lists and tuples compare items by
+ * identity first (so a NaN parsed from JSON, one shared object in Python, equals itself inside a list but not
+ * alone), a list never equals a tuple. */
 export function pyEq(a: unknown, b: unknown): boolean {
-  if (isNumLike(a) && isNumLike(b)) return numEq(a, b);
+  if (isNumLike(a) && isNumLike(b)) return numCompare(a, b) === 0;
   if (typeof a === "string" || typeof b === "string") return a === b;
   if (a === null || b === null) return a === b;
-  if (Array.isArray(a) && Array.isArray(b)) {
-    if (a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) {
-      const x: unknown = a[i];
-      const y: unknown = b[i];
+  const seqA = Array.isArray(a) ? a : a instanceof PyTuple ? a.items : null;
+  const seqB = Array.isArray(b) ? b : b instanceof PyTuple ? b.items : null;
+  if (seqA !== null && seqB !== null) {
+    if (Array.isArray(a) !== Array.isArray(b) || seqA.length !== seqB.length) return false;
+    for (let i = 0; i < seqA.length; i++) {
+      const x: unknown = seqA[i];
+      const y: unknown = seqB[i];
       if (!(sameIdentity(x, y) || pyEq(x, y))) return false;
     }
     return true;
   }
-  if (a instanceof Map && b instanceof Map) {
-    if (a.size !== b.size) return false;
-    for (const [k, x] of a as Map<unknown, unknown>) {
-      if (!(b as Map<unknown, unknown>).has(k)) return false;
-      const y = (b as Map<unknown, unknown>).get(k);
+  if (isDict(a) && isDict(b)) {
+    const da = asPyDict(a);
+    const db = asPyDict(b);
+    if (da.size !== db.size) return false;
+    for (const [k, x] of da) {
+      if (!db.has(k)) return false;
+      const y = db.get(k);
       if (!(sameIdentity(x, y) || pyEq(x, y))) return false;
     }
     return true;
@@ -210,6 +353,56 @@ export function pyEq(a: unknown, b: unknown): boolean {
 function sameIdentity(x: unknown, y: unknown): boolean {
   if (typeof x === "number" && typeof y === "number") return Number.isNaN(x) && Number.isNaN(y);
   return typeof x === "object" && x !== null && x === y;
+}
+
+/** Python's `a < b` for str, numbers and tuples of them; TypeError otherwise, worded as Python words it. */
+export function pyLess(a: unknown, b: unknown): boolean {
+  if (typeof a === "string" && typeof b === "string") return compareCodePoints(a, b) < 0;
+  if (isNumLike(a) && isNumLike(b)) return numCompare(a, b) < 0;
+  if (a instanceof PyTuple && b instanceof PyTuple) {
+    const n = Math.min(a.items.length, b.items.length);
+    for (let i = 0; i < n; i++) {
+      if (!pyEq(a.items[i], b.items[i])) return pyLess(a.items[i], b.items[i]);
+    }
+    return a.items.length < b.items.length;
+  }
+  throw new PyTypeError(`'<' not supported between instances of '${pyTypeName(a)}' and '${pyTypeName(b)}'`);
+}
+
+/** sorted(xs, key) with Python's comparisons made in CPython's order for a list under 64 items (count_run, then
+ * binary insertion), so an incomparable pair raises the TypeError Python raises. Stable. */
+export function pySorted<T>(xs: readonly T[], key: (x: T) => unknown = (x) => x): T[] {
+  const a = [...xs];
+  const n = a.length;
+  if (n < 2) return a;
+  const lt = (x: T, y: T): boolean => pyLess(key(x), key(y));
+  if (n >= 64) {
+    // Past one run CPython merges with galloping; the result is the same stable order, but which incomparable
+    // pair is met first (and so the message) can differ.
+    return a.sort((x, y) => (lt(x, y) ? -1 : lt(y, x) ? 1 : 0));
+  }
+  // count_run
+  let run = 2;
+  if (lt(a[1] as T, a[0] as T)) {
+    while (run < n && lt(a[run] as T, a[run - 1] as T)) run++;
+    a.splice(0, run, ...a.slice(0, run).reverse());
+  } else {
+    while (run < n && !lt(a[run] as T, a[run - 1] as T)) run++;
+  }
+  // binarysort(lo, hi, start=run)
+  for (let start = run; start < n; start++) {
+    const pivot = a[start] as T;
+    let l = 0;
+    let r = start;
+    do {
+      const p = l + ((r - l) >> 1);
+      if (lt(pivot, a[p] as T)) r = p;
+      else l = p + 1;
+    } while (l < r);
+    a.splice(start, 1);
+    a.splice(l, 0, pivot);
+  }
+  return a;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -602,6 +795,9 @@ export interface DumpsOptions {
   allowNan?: boolean;
   /** json.dumps(default=): called for a value with no JSON form; its result is encoded in its place. */
   default?: (o: unknown) => unknown;
+  /** Container nesting at which RecursionError is raised. Python's limit is its recursion limit less the frames
+   * already on the stack (995 levels fail at module level); 991 is a script's main() a few calls deep. */
+  maxDepth?: number;
 }
 
 const NEEDS_ESCAPE_ASCII = /[^\x20-\x21\x23-\x5b\x5d-\x7e]/;
@@ -666,53 +862,10 @@ function encodeInt(v: number | bigint): string {
   return text;
 }
 
-function typeName(o: unknown): string {
-  if (o === undefined) return "undefined";
-  if (typeof o === "object" && o !== null) {
-    const ctor = (o as { constructor?: { name?: unknown } }).constructor;
-    if (ctor !== undefined && typeof ctor.name === "string") return ctor.name;
-    return "object";
-  }
-  return typeof o;
-}
-
 function isPlainObject(o: unknown): o is Record<string, unknown> {
   if (typeof o !== "object" || o === null) return false;
   const proto: unknown = Object.getPrototypeOf(o);
   return proto === Object.prototype || proto === null;
-}
-
-type KeyKind = { rank: 0; v: number | bigint } | { rank: 1; v: string };
-
-function sortKey(k: unknown): KeyKind {
-  if (typeof k === "string") return { rank: 1, v: k };
-  if (typeof k === "boolean") return { rank: 0, v: k ? 1 : 0 };
-  if (typeof k === "number" || typeof k === "bigint") return { rank: 0, v: k };
-  if (k instanceof PyFloat) return { rank: 0, v: k.value };
-  throw new PyTypeError(`'<' not supported between instances of '${typeName(k)}' and 'str'`);
-}
-
-/** Python's `<` on dict keys, for sort_keys: str by code point, numbers by value, anything else TypeError. */
-function compareKeys(a: unknown, b: unknown): number {
-  const x = sortKey(a);
-  const y = sortKey(b);
-  if (x.rank === 1 && y.rank === 1) return compareCodePoints(x.v, y.v);
-  if (x.rank === 0 && y.rank === 0) {
-    const p = x.v;
-    const q = y.v;
-    if (typeof p === "bigint" || typeof q === "bigint") {
-      // Exact comparison of an int with a float, as Python does.
-      if (typeof p === "number" && !Number.isInteger(p)) return p < Number(q) ? -1 : 1;
-      if (typeof q === "number" && !Number.isInteger(q)) return Number(p) < q ? -1 : 1;
-      const bp = BigInt(p);
-      const bq = BigInt(q);
-      return bp < bq ? -1 : bp > bq ? 1 : 0;
-    }
-    return p < q ? -1 : p > q ? 1 : 0;
-  }
-  const left = x.rank === 1 ? "str" : "int";
-  const right = y.rank === 1 ? "str" : "int";
-  throw new PyTypeError(`'<' not supported between instances of '${left}' and '${right}'`);
 }
 
 /** Code-point order of two strings (Python's str <), not UTF-16 order. */
@@ -735,6 +888,14 @@ export function compareCodePoints(a: string, b: string): number {
   return i < a.length ? 1 : j < b.length ? -1 : 0;
 }
 
+function sortEntries(entries: [unknown, unknown][]): [unknown, unknown][] {
+  // sorted(dct.items()): every key a str is the common case, and any correct sort gives the one order.
+  if (entries.every(([k]) => typeof k === "string")) {
+    return [...entries].sort((a, b) => compareCodePoints(a[0] as string, b[0] as string));
+  }
+  return pySorted(entries, ([k]) => k);
+}
+
 class Encoder {
   readonly indent: number | null;
   readonly itemSep: string;
@@ -743,10 +904,14 @@ class Encoder {
   readonly ensureAscii: boolean;
   readonly allowNan: boolean;
   readonly dflt: ((o: unknown) => unknown) | undefined;
+  readonly maxDepth: number;
+  /** json.dump, or dumps with an indent, runs json/encoder.py's _make_iterencode; dumps without one, the C one. */
+  readonly pyEncoder: boolean;
   readonly markers = new Set<object>();
   readonly parts: string[] = [];
+  depth = 0;
 
-  constructor(opts: DumpsOptions) {
+  constructor(opts: DumpsOptions, pyEncoder: boolean) {
     this.indent = opts.indent ?? null;
     const seps = opts.separators ?? (this.indent === null ? [", ", ": "] : [",", ": "]);
     this.itemSep = seps[0];
@@ -755,22 +920,40 @@ class Encoder {
     this.ensureAscii = opts.ensureAscii ?? true;
     this.allowNan = opts.allowNan ?? true;
     this.dflt = opts.default;
+    this.maxDepth = opts.maxDepth ?? 991;
+    this.pyEncoder = pyEncoder || this.indent !== null;
+  }
+
+  float(v: number): string {
+    return encodeFloat(v, this.allowNan, this.pyEncoder);
   }
 
   keyString(k: unknown): string {
     if (typeof k === "string") return k;
-    if (k instanceof PyFloat) return encodeFloat(k.value, this.allowNan, this.indent !== null);
-    if (typeof k === "number") return Number.isInteger(k) ? encodeInt(k) : encodeFloat(k, this.allowNan, this.indent !== null);
+    if (k instanceof PyFloat) return this.float(k.value);
+    if (typeof k === "number") return Number.isInteger(k) ? encodeInt(k) : this.float(k);
     if (k === true) return "true";
     if (k === false) return "false";
     if (k === null) return "null";
     if (typeof k === "bigint") return encodeInt(k);
-    throw new PyTypeError(`keys must be str, int, float, bool or None, not ${typeName(k)}`);
+    throw new PyTypeError(`keys must be str, int, float, bool or None, not ${pyTypeName(k)}`);
   }
 
   enter(o: object): void {
     if (this.markers.has(o)) throw new PyValueError("Circular reference detected");
+    if (this.depth >= this.maxDepth) {
+      throw new PyRecursionError(
+        "maximum recursion depth exceeded " +
+          (this.pyEncoder ? "while calling a Python object" : "while encoding a JSON object"),
+      );
+    }
+    this.depth++;
     this.markers.add(o);
+  }
+
+  leave(o: object): void {
+    this.depth--;
+    this.markers.delete(o);
   }
 
   encode(o: unknown, level: number): void {
@@ -779,18 +962,20 @@ class Encoder {
     else if (o === true) p.push("true");
     else if (o === false) p.push("false");
     else if (typeof o === "string") p.push(encodeString(o, this.ensureAscii));
-    else if (typeof o === "number") p.push(Number.isInteger(o) ? encodeInt(o) : encodeFloat(o, this.allowNan, this.indent !== null));
+    else if (typeof o === "number") p.push(Number.isInteger(o) ? encodeInt(o) : this.float(o));
     else if (typeof o === "bigint") p.push(encodeInt(o));
-    else if (o instanceof PyFloat) p.push(encodeFloat(o.value, this.allowNan, this.indent !== null));
-    else if (Array.isArray(o)) this.encodeList(o as unknown[], level);
-    else if (o instanceof Map) this.encodeDict(o as Map<unknown, unknown>, [...(o as Map<unknown, unknown>).entries()], level);
-    else if (isPlainObject(o)) this.encodeDict(o, plainEntries(o), level);
+    else if (o instanceof PyFloat) p.push(this.float(o.value));
+    else if (Array.isArray(o)) this.encodeList(o, o as unknown[], level);
+    else if (o instanceof PyTuple) this.encodeList(o, o.items, level);
+    else if (o instanceof PyDict || o instanceof Map) {
+      this.encodeDict(o, [...(o as Map<unknown, unknown>).entries()], level);
+    } else if (isPlainObject(o)) this.encodeDict(o, plainEntries(o), level);
     else {
-      if (this.dflt === undefined) throw new PyTypeError(`Object of type ${typeName(o)} is not JSON serializable`);
+      if (this.dflt === undefined) throw new PyTypeError(`Object of type ${pyTypeName(o)} is not JSON serializable`);
       const isObj = typeof o === "object" && o !== null;
       if (isObj) this.enter(o);
       this.encode(this.dflt(o), level);
-      if (isObj) this.markers.delete(o);
+      if (isObj) this.leave(o);
     }
   }
 
@@ -798,9 +983,9 @@ class Encoder {
     return "\n" + " ".repeat((this.indent ?? 0) * level);
   }
 
-  encodeList(o: unknown[], level: number): void {
+  encodeList(o: object, list: readonly unknown[], level: number): void {
     const p = this.parts;
-    if (o.length === 0) {
+    if (list.length === 0) {
       p.push("[]");
       return;
     }
@@ -813,13 +998,13 @@ class Encoder {
       sep = this.itemSep + nl;
       p.push(nl);
     }
-    for (let i = 0; i < o.length; i++) {
+    for (let i = 0; i < list.length; i++) {
       if (i > 0) p.push(sep);
-      this.encode(o[i], level);
+      this.encode(list[i], level);
     }
     if (this.indent !== null) p.push(this.newline(level - 1));
     p.push("]");
-    this.markers.delete(o);
+    this.leave(o);
   }
 
   encodeDict(o: object, entries: [unknown, unknown][], level: number): void {
@@ -837,7 +1022,7 @@ class Encoder {
       sep = this.itemSep + nl;
       p.push(nl);
     }
-    if (this.sortKeys) entries = [...entries].sort((a, b) => compareKeys(a[0], b[0]));
+    if (this.sortKeys) entries = sortEntries(entries);
     let first = true;
     for (const [k, v] of entries) {
       const key = this.keyString(k);
@@ -848,16 +1033,21 @@ class Encoder {
     }
     if (this.indent !== null) p.push(this.newline(level - 1));
     p.push("}");
-    this.markers.delete(o);
+    this.leave(o);
   }
 }
 
 /** json.dumps(obj, ...). */
 export function dumps(obj: unknown, opts: DumpsOptions = {}): string {
-  const enc = new Encoder(opts);
+  const enc = new Encoder(opts, false);
   enc.encode(obj, 0);
   return enc.parts.join("");
 }
 
-/** json.dump(obj, fh, ...): the same text as dumps, and no newline after it. */
-export const dump = dumps;
+/** json.dump(obj, fh, ...): the text json.dump writes, without a newline after it. json.dump always runs the
+ * pure-Python encoder, so its errors are worded as dumps-with-an-indent's are (`...not JSON compliant: nan`). */
+export function dump(obj: unknown, opts: DumpsOptions = {}): string {
+  const enc = new Encoder(opts, true);
+  enc.encode(obj, 0);
+  return enc.parts.join("");
+}

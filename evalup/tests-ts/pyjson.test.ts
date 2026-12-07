@@ -12,9 +12,11 @@ import {
   PyTypeError,
   PyValueError,
   compareCodePoints,
+  dump,
   dumps,
   float,
   get,
+  isDict,
   isFloat,
   isInt,
   items,
@@ -22,6 +24,8 @@ import {
   loads,
   pyDict,
   pyEq,
+  type PyKey,
+  tuple,
   rawDecode,
   values,
 } from "../scripts/_pyjson.ts";
@@ -242,7 +246,7 @@ describe("dumps", () => {
       "TypeError: '<' not supported between instances of",
     );
     expect(errorOf(() => dumps(new Map([[[1], 2]])))).toBe(
-      "TypeError: keys must be str, int, float, bool or None, not Array",
+      "TypeError: keys must be str, int, float, bool or None, not list",
     );
   });
 
@@ -273,7 +277,73 @@ describe("dumps", () => {
   });
 });
 
+describe("review round: dict keys, tuples, dump, recursion", () => {
+  test("1, 1.0 and True are one key; the first key object stays", () => {
+    const d = new PyDict<string, PyKey>();
+    d.set(1, "a").set(new PyFloat(1), "b").set(true, "c");
+    expect(d.size).toBe(1);
+    expect(dumps(d)).toBe('{"1": "c"}');
+    expect(d.get(true)).toBe("c");
+    expect(d.has(2n ** 70n)).toBe(false);
+    d.set(2n ** 70n, "big");
+    expect(d.has(new PyFloat(2 ** 70))).toBe(true);
+    expect(d.has(tuple(1, "x"))).toBe(false);
+    d.set(tuple(1, "x"), "t");
+    expect(d.get(tuple(new PyFloat(1), "x"))).toBe("t");
+    expect(errorOf(() => d.set([1] as unknown as PyKey, "list"))).toBe("TypeError: unhashable type: 'list'");
+  });
+
+  test("sort_keys raises Python's TypeError, in CPython's comparison order", () => {
+    // CPython 3.11.11: json.dumps({"b": 1, "a": 2, 3: 4, "c": 5}, sort_keys=True), and {True: 1, None: 2}.
+    const mixed = new PyDict<number, PyKey>([["b", 1], ["a", 2], [3, 4], ["c", 5]]);
+    expect(errorOf(() => dumps(mixed, { sortKeys: true }))).toBe(
+      "TypeError: '<' not supported between instances of 'int' and 'str'",
+    );
+    const bn = new PyDict<number, PyKey>([[true, 1], [null, 2]]);
+    expect(errorOf(() => dumps(bn, { sortKeys: true }))).toBe(
+      "TypeError: '<' not supported between instances of 'NoneType' and 'bool'",
+    );
+  });
+
+  test("a tuple dumps as a list", () => {
+    expect(dumps(tuple(1, tuple(2, 3)))).toBe("[1, [2, 3]]");
+  });
+
+  test("dump words errors as the pure-Python encoder does", () => {
+    expect(errorOf(() => dump(NaN, { allowNan: false }))).toBe(
+      "ValueError: Out of range float values are not JSON compliant: nan",
+    );
+    expect(errorOf(() => dumps(NaN, { allowNan: false }))).toBe(
+      "ValueError: Out of range float values are not JSON compliant",
+    );
+  });
+
+  test("dumps nesting past maxDepth is a RecursionError worded per encoder", () => {
+    let v: unknown = 1;
+    for (let i = 0; i < 991; i++) v = [v];
+    expect(dumps(v).length).toBe(991 * 2 + 1);
+    v = [v];
+    expect(errorOf(() => dumps(v))).toBe(
+      "RecursionError: maximum recursion depth exceeded while encoding a JSON object",
+    );
+    expect(errorOf(() => dumps(v, { indent: 2 }))).toBe(
+      "RecursionError: maximum recursion depth exceeded while calling a Python object",
+    );
+  });
+
+  test("isDict accepts a Map, as dumps and repr do", () => {
+    expect(isDict(new Map())).toBe(true);
+    expect(isDict(new PyDict())).toBe(true);
+    expect(isDict({})).toBe(false);
+  });
+});
+
 describe("pyEq", () => {
+  test("a tuple equals a tuple, never a list", () => {
+    expect(pyEq(tuple(1, 2), tuple(new PyFloat(1), 2))).toBe(true);
+    expect(pyEq(tuple(1), [1])).toBe(false);
+  });
+
   test("numbers compare across int, float and bool", () => {
     expect(pyEq(1, new PyFloat(1))).toBe(true);
     expect(pyEq(true, 1)).toBe(true);

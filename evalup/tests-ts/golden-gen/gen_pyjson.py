@@ -9,12 +9,17 @@ Records (one per line after the header; see _genlib.py):
   {"t": "loads", "text": T, "out": json.dumps(json.loads(T))}
   {"t": "loads", "text": T, "error": "JSONDecodeError: ..."}
       Hand-made, lexeme-grammar and mutated texts, valid and not.
+  {"t": "mixed", "pairs": [[TAGGED_KEY, V], ...], "outs": [...]}
+      A dict built from the pairs (1, 1.0, True collapse), with keys of every
+      hashable type: dumps, sorted dumps (TypeError in CPython's order),
+      indent+sort+allow_nan=False, and repr.
   {"t": "raw", "text": T, "idx": I, "out": O, "end": E} / {..., "error": ...}
       JSONDecoder(parse_constant=reject).raw_decode(T, I), I and E in code
       points, as judge_run scans a judge's reply.
 """
 
 import json
+import struct
 
 from _genlib import canon, cli, rand_char, rand_str, rand_value, rng, write
 
@@ -154,6 +159,54 @@ def raw_cases(r):
     return out
 
 
+def mixed_key(r):
+    k = r.random()
+    if k < 0.3:
+        return r.choice(["a", "b", "1", "", "\U0001F600", "～"])
+    if k < 0.55:
+        return r.choice([0, 1, 2, -1, 10, 2 ** 53 + 1, 2 ** 70])
+    if k < 0.75:
+        return r.choice([0.0, -0.0, 1.0, 1.5, 2.0 ** 70, float("inf"), 1e16])
+    if k < 0.85:
+        return r.choice([True, False])
+    if k < 0.93:
+        return None
+    return tuple(mixed_key(r) for _ in range(r.randint(0, 2)))
+
+
+def tag(k):
+    if isinstance(k, str):
+        return {"s": k}
+    if isinstance(k, bool):
+        return {"b": k}
+    if isinstance(k, int):
+        return {"i": str(k)}
+    if isinstance(k, float):
+        return {"f": struct.pack(">d", k).hex()}
+    if k is None:
+        return {"n": None}
+    return {"t": [tag(x) for x in k]}
+
+
+def mixed_case(r):
+    """A dict with Python key equality at work (1, 1.0, True collapse) and
+    keys of every hashable type json.dumps sees; its dumps, sorted dumps,
+    dump, and repr, or the error each raises."""
+    pairs = [(mixed_key(r), r.randint(0, 9)) for _ in range(r.randint(0, 8))]
+    d = {}
+    for k, v in pairs:
+        d[k] = v
+    out = []
+    for f in (lambda: json.dumps(d), lambda: json.dumps(d, sort_keys=True),
+              lambda: json.dumps(d, indent=2, sort_keys=True, allow_nan=False),
+              lambda: repr(d)):
+        try:
+            out.append(f())
+        except (ValueError, TypeError) as exc:
+            out.append({"error": err(exc)})
+    return {"t": "mixed", "pairs": [[tag(k), v] for k, v in pairs], "outs": out}
+
+
 def records(seed, count):
     r = rng(seed, "values")
     for _ in range(count):
@@ -171,6 +224,9 @@ def records(seed, count):
     r = rng(seed, "raw")
     for _ in range(count // 10):
         yield from raw_cases(r)
+    r = rng(seed, "mixed")
+    for _ in range(count // 5):
+        yield mixed_case(r)
 
 
 def main():

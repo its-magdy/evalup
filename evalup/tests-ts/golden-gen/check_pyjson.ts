@@ -1,6 +1,17 @@
 // The check of one gen_pyjson.py record against scripts/_pyjson.ts. Used by tests-ts/pyjson.test.ts on the
 // committed golden, and by tests-ts/golden-gen/check.ts on a large local fuzz file.
-import { type DumpsOptions, PyValueError, dumps, loads, rawDecode } from "../../scripts/_pyjson.ts";
+import {
+  type DumpsOptions,
+  PyDict,
+  PyFloat,
+  type PyKey,
+  PyTuple,
+  PyValueError,
+  dumps,
+  loads,
+  rawDecode,
+} from "../../scripts/_pyjson.ts";
+import { pyRepr } from "../../scripts/_pystr.ts";
 import { errText, show } from "./golden.ts";
 
 // gen_pyjson.py's OPTS, in order.
@@ -44,6 +55,24 @@ function cpIndex(s: string, unit: number): number {
   return Array.from(s.slice(0, unit)).length;
 }
 
+const bitsView = new DataView(new ArrayBuffer(8));
+
+function untag(t: Record<string, unknown>): PyKey {
+  if ("s" in t) return String(t["s"]);
+  if ("b" in t) return t["b"] === true;
+  if ("i" in t) {
+    const b = BigInt(String(t["i"]));
+    return b >= -(2n ** 53n) + 1n && b <= 2n ** 53n - 1n ? Number(b) : b;
+  }
+  if ("f" in t) {
+    bitsView.setBigUint64(0, BigInt("0x" + String(t["f"])));
+    const x = bitsView.getFloat64(0);
+    return Number.isInteger(x) ? new PyFloat(x) : x;
+  }
+  if ("n" in t) return null;
+  return new PyTuple((t["t"] as Record<string, unknown>[]).map(untag));
+}
+
 const reject = (name: string): never => {
   throw new PyValueError(`${name} is not JSON`);
 };
@@ -82,6 +111,23 @@ export function checkPyjson(rec: Record<string, unknown>): string[] {
         return `${dumps(obj)} @${cpIndex(text, end)}`;
       });
       if (got !== want) bad.push(`raw_decode ${show(text)} at ${idx}: got ${show(got)} want ${show(want)}`);
+      break;
+    }
+    case "mixed": {
+      const d = new PyDict<unknown, PyKey>();
+      for (const [k, v] of rec["pairs"] as [Record<string, unknown>, number][]) d.set(untag(k), v);
+      const outs = rec["outs"] as unknown[];
+      const fs = [
+        (): string => dumps(d),
+        (): string => dumps(d, { sortKeys: true }),
+        (): string => dumps(d, { indent: 2, sortKeys: true, allowNan: false }),
+        (): string => pyRepr(d),
+      ];
+      fs.forEach((f, i) => {
+        const want = expected(outs[i]);
+        const got = attempt(f);
+        if (got !== want) bad.push(`mixed#${i} ${show(JSON.stringify(rec["pairs"]))}: got ${show(got)} want ${show(want)}`);
+      });
       break;
     }
     default:

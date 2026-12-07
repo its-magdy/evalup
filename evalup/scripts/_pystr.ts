@@ -46,7 +46,7 @@
 //                                                      -> addMicros, addSeconds, replaceMicrosecond, totalSeconds
 //   textwrap: not used.
 
-import { PyDict, compareCodePoints, items } from "./_pyjson.ts";
+import { PyDict, PyTuple, compareCodePoints, items, pyTypeName, tuple } from "./_pyjson.ts";
 import {
   PyFloat,
   PyTypeError,
@@ -57,7 +57,7 @@ import {
   unicodeDigitValue,
 } from "./_pynum.ts";
 
-export { compareCodePoints };
+export { PyTuple, compareCodePoints, tuple };
 
 export class PyIndexError extends Error {
   override name = "IndexError";
@@ -547,18 +547,6 @@ export function sortedStrs(xs: Iterable<string>): string[] {
 // ---------------------------------------------------------------------------------------------------------------
 // repr() and str().
 
-/** A Python tuple, for repr only: `(1,)`, `(1, 2)`. */
-export class PyTuple {
-  readonly items: readonly unknown[];
-  constructor(items: readonly unknown[]) {
-    this.items = items;
-  }
-}
-
-export function tuple(...items: unknown[]): PyTuple {
-  return new PyTuple(items);
-}
-
 function hex(n: number, width: number): string {
   return n.toString(16).padStart(width, "0");
 }
@@ -602,7 +590,7 @@ export function pyRepr(x: unknown): string {
   if (x instanceof PyTuple) {
     return "(" + x.items.map(pyRepr).join(", ") + (x.items.length === 1 ? "," : "") + ")";
   }
-  if (x instanceof Map) {
+  if (x instanceof PyDict || x instanceof Map) {
     const parts: string[] = [];
     for (const [k, v] of x as Map<unknown, unknown>) parts.push(pyRepr(k) + ": " + pyRepr(v));
     return "{" + parts.join(", ") + "}";
@@ -611,7 +599,7 @@ export function pyRepr(x: unknown): string {
     // _pyjson's items() refuses an object JavaScript has reordered (an integer-like key).
     return "{" + items(x).map(([k, v]) => strRepr(k) + ": " + pyRepr(v)).join(", ") + "}";
   }
-  throw new PyTypeError(`pyRepr: no Python repr for a ${typeof x}`);
+  throw new PyTypeError(`pyRepr: no Python repr for a ${pyTypeName(x)}`);
 }
 
 /** str(x): a str as it is, anything else as repr (which is str for every type above). */
@@ -1559,4 +1547,3 @@ export function dateFromisoformat(text: string): PyDate {
   return new PyDate(year, month, day);
 }
 
-export { PyDict };
