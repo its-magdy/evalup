@@ -177,7 +177,7 @@ the coordinator; it is not added in a porting PR.
 | 0b | `_pyjson`, `_pynum`, `_pystr`, goldens from CPython 3.11 | parallel with 0c, 0d | done (#221) |
 | 0c | `_pyre`, a fuzz corpus of ≥ 200k (pattern, flags, text) triples at zero differences | parallel | done (#222) |
 | 0d | `_yaml11` (+ `_yaml11_scan`, a port of PyYAML's scanner and parser), `scripts/vendor/yaml.js`, `_argparse` | parallel | done (#223) |
-| 1 | `_common`, `_rubric`, `_history` | serial, one porter | not started |
+| 1 | `_common`, `_rubric`, `_history` | serial, one porter | done (#224) |
 | 2a | pilot: `run_history`, `wait_run`, `write_artifact`, `make_plan`; then fix the harness and this doc | one lane | not started |
 | 2b-A | `score_answer`, `score_args`, `score_routing`, `score_execution`, `score_authz`, `trajectory_match`, `detect_loops`, `normalize_trace` | lane | not started |
 | 2b-B | `stats`, `score_cost`, `score_agreement`, `reduce_repeats`, `candidate`, `cluster_failures` | lane | not started |
@@ -384,10 +384,35 @@ The reviewer gets the diff and the Python source, not the porter's summary.
 - **`yaml` and `esbuild` are pinned to exact versions** in `package.json`,
   because the vendored bundle is compared byte for byte.
 
+### Decided in stage 1
+
+- **§6's argv helper is `_common.scriptArgv(path)`**; the caller appends
+  the script's arguments. No CLI spells the flags itself.
+- **`_pystr.nfc` masks to Unicode 14**, CPython 3.11's tables: a code
+  point unassigned there is kept as it is and splits the text into runs
+  ICU normalizes. Unmasked, 130 single code points differed from CPython;
+  masked, none. It lives in `_pystr`, not `_common`, so `converse`'s
+  direct `unicodedata.normalize` gets it too.
+- **`_pyjson.truthy(x)` is Python's `bool(x)`** over the value model,
+  `_yaml11`'s sets included. Use it for every `if x`, `x or y` and
+  `not x` on a value that can be a `PyFloat`, a bigint, a dict or a set:
+  a `PyFloat` 0.0 is an object, so JavaScript calls it true.
+- **`_pystr.pyStr` of a date or datetime is `str()`'s isoformat** (a
+  space in a datetime), no longer its repr.
+- **stdout is written with `_common.writeStdout`**, which retries
+  `EAGAIN`: Bun makes fd 1 non-blocking as soon as `process.stdout` is
+  touched, even to read `isTTY`.
+
 ## 11. Open, for the stage named
 
 - 0d: the program name in argparse's error line (above).
-- 1: the name and home of the helper that builds §6's argv.
+- Deferred from stage 1: three in-process tests that also call a module
+  not yet ported get their `bun:test` twin with that module.
+  `test_run_history.TestSeries.test_the_series_rule_is_the_pairwise_rule`
+  (2a), `test_validate_cases.TestExpectMapsToTheLayerTheRunnerScores.test_the_map_agrees_with_run_cases_applicable_layers`
+  (2b-D, its `run_cases` half in 3), and
+  `test_sim_replay.TestReproduce.test_a_plan_record_bound_to_the_old_hash_is_named`
+  (4).
 - 2a: an OS error string that reaches **stdout** (inside a JSON `error`
   field) is compared byte for byte by `dual` today. Either the port
   reproduces Python's string or the pilot adds a narrow, named exception.
