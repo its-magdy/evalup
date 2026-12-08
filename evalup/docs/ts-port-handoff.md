@@ -135,8 +135,14 @@ and no Python; Python stays a dev-only requirement until stage 6.
 | `int("١٢٣")` is 123, `float(" 1_5\u3000")` is 15.0, `int("²")` raises | `Number` gives `NaN`, `parseInt` gives a prefix | `pyIntFromStr`, `pyFloatFromStr` |
 | `open(p, encoding="utf-8").read()` keeps a BOM (so `json.loads` refuses it) and turns `\r\n`/`\r` into `\n`; `.encode()` raises on a lone surrogate | `TextDecoder` and `Bun.file().text()` drop the BOM and keep `\r\n`; `TextEncoder` writes U+FFFD | `_pystr.readText`/`decodeTextFile`/`utf8Decode`/`utf8Encode`/`writeText` |
 | `float ** int` and `math.log` call the C library | `**` and `Math.log` can be many ulps off | `_pynum.pyPow` (libm through `bun:ffi`) |
+| `os.path.join("a", "../b")` is `a/../b`; `realpath` keeps a missing component | `path.join` gives `b`; `realpathSync` throws on a missing path | `_common.osPath` (2a) |
+| `subprocess.run(["ps", …])` with `PATH=""` raises FileNotFoundError | `Bun.spawnSync` still finds `ps` (a default PATH) | `_common.findExecutable`, then spawn the path it returns (2a) |
+| `__file__` is the path as started, symlinks kept | `import.meta.dir`, `import.meta.path` and `process.argv[1]` are resolved through symlinks | not closed: `make_plan`'s `paths.scripts_dir` differs when the plugin is reached through a symlink (2a) |
+| `time.monotonic()` on macOS is `mach_absolute_time` (stops while asleep) | Bun documents no clock for its timers | `_common.monotonic` (`bun:ffi`) (2a) |
+| `die()` raises SystemExit, so `finally` blocks run on the way out | `die()` calls `process.exit`: no `finally` runs | clean up first, then die (`write_artifact.writeAtomic`) (2a) |
+| — | `spyOn(module, "f")` does not reach the module's own calls to `f` | a twin of a `mock.patch.object(module, …)` test fakes one level down (`wait_run`'s twin puts a `ps` on PATH) (2a) |
 
-Measured on Bun 1.4.3 (and 1.4.2 where named), 2026-12-07. The
+Measured on Bun 1.4.3 (and 1.4.2 where named), 2026-12-07; the rows marked 2a on 2026-12-08. The
 `worker.terminate()` row is from the plan's own measurements; every other
 row was re-run while this doc was written.
 
@@ -178,7 +184,7 @@ the coordinator; it is not added in a porting PR.
 | 0c | `_pyre`, a fuzz corpus of ≥ 200k (pattern, flags, text) triples at zero differences | parallel | done (#222) |
 | 0d | `_yaml11` (+ `_yaml11_scan`, a port of PyYAML's scanner and parser), `scripts/vendor/yaml.js`, `_argparse` | parallel | done (#223) |
 | 1 | `_common`, `_rubric`, `_history` | serial, one porter | done (#224) |
-| 2a | pilot: `run_history`, `wait_run`, `write_artifact`, `make_plan`; then fix the harness and this doc | one lane | not started |
+| 2a | pilot: `run_history`, `wait_run`, `write_artifact`, `make_plan`; then fix the harness and this doc | one lane | done (PR pending) |
 | 2b-A | `score_answer`, `score_args`, `score_routing`, `score_execution`, `score_authz`, `trajectory_match`, `detect_loops`, `normalize_trace` | lane | not started |
 | 2b-B | `stats`, `score_cost`, `score_agreement`, `reduce_repeats`, `candidate`, `cluster_failures` | lane | not started |
 | 2b-C | `gate`, `pin_baseline`, `seal_record` | lane | not started |
@@ -403,18 +409,49 @@ The reviewer gets the diff and the Python source, not the porter's summary.
   `EAGAIN`: Bun makes fd 1 non-blocking as soon as `process.stdout` is
   touched, even to read `isTTY`.
 
+### Learned in stage 2a (the pilot)
+
+- **A CLI that imports a helper from a CLI not yet ported keeps a marked
+  copy** (`TEMPORARY:` in its header) until that CLI's stage, which
+  replaces it with the import: `make_plan` copies
+  `validate_cases.asserted_layers` (2b-D), `wait_run` copies
+  `run_cases.plan_sha256_of` (3). A partial `x.ts` is not an option: the
+  oracle starts any `x.ts` in place of `x.py`.
+- **`_common.ts` holds the standard library the CLIs share** where Node
+  differs: `osPath`, `makedirs` (its error names the directory that
+  failed), `findExecutable`, `writeStderr`, `monotonic`. Spawn a program at
+  the path `findExecutable` returns, and word an OS error with
+  `osErrorStr`.
+- **In-process `main()`**: `tests-ts/twins.ts`'s `captureMain` runs it with
+  fd 1 captured and `process.exit` turned into a return code.
+- **Prove more than the suite does**: each pilot CLI was also run against
+  its Python on edge cases the suite does not reach (bad flags, OS errors,
+  odd JSON), comparing exit code, stdout, stderr and files. 41 cases for
+  `make_plan`, 15 for `write_artifact`, 6 OS-error runs for `run_history`;
+  no difference.
+- **`dual` and a default timestamp**: `make_plan` without `--run-id` stamps
+  `<mode>-<UTC now>`, and the TS and Python runs straddle a second about
+  one start in twenty (3 of 55 in `test_gate_and_convert`). Those starts
+  differ in that stamp only. The oracle needs a narrow normaliser for it
+  (or a pinned clock), which a lane cannot add: it is a `*.py`.
+
 ## 11. Open, for the stage named
 
 - 0d: the program name in argparse's error line (above).
 - Deferred from stage 1: three in-process tests that also call a module
   not yet ported get their `bun:test` twin with that module.
   `test_run_history.TestSeries.test_the_series_rule_is_the_pairwise_rule`
-  (2a), `test_validate_cases.TestExpectMapsToTheLayerTheRunnerScores.test_the_map_agrees_with_run_cases_applicable_layers`
+  (2a: done), `test_validate_cases.TestExpectMapsToTheLayerTheRunnerScores.test_the_map_agrees_with_run_cases_applicable_layers`
   (2b-D, its `run_cases` half in 3), and
   `test_sim_replay.TestReproduce.test_a_plan_record_bound_to_the_old_hash_is_named`
   (4).
-- 2a: an OS error string that reaches **stdout** (inside a JSON `error`
-  field) is compared byte for byte by `dual` today. Either the port
-  reproduces Python's string or the pilot adds a narrow, named exception.
+- 2a (answered): an OS error string that reaches **stdout** (inside a
+  JSON `error` field) is reproduced: `osErrorStr` matched Python for every
+  one the pilot met (ENOENT, EISDIR, EACCES, ELOOP, EEXIST, and
+  `mkstemp`'s EACCES, whose path is random on both sides). No oracle
+  exception was added. An errno outside `osErrorStr`'s table would still
+  print Bun's message.
+- Coordinator (from 2a): the `dual` normaliser for `make_plan`'s default
+  run-id stamp (§ "Learned in stage 2a").
 - 5 (owner): floor 1.4.3 plus `--tsconfig-override`, or floor 1.4.2 and
   the `tsconfig.json` case in §6 left open. And `BUN_OPTIONS`.
