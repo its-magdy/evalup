@@ -19,7 +19,20 @@
 //   - nfc is _pystr.nfc, which masks CPython 3.11's Unicode 14 onto ICU's newer tables.
 //   - The last section holds what the port needs and Python has no twin for: the argv that starts a sibling
 //     script (§6), the stdout writer die and write_output share, and Python's str(OSError).
-import { closeSync, openSync, readFileSync, statSync, writeSync } from "node:fs";
+import { FFIType, dlopen, ptr } from "bun:ffi";
+import {
+  type Stats,
+  accessSync,
+  closeSync,
+  constants as fsConstants,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readlinkSync,
+  statSync,
+  writeSync,
+} from "node:fs";
 import { constants as osConstants } from "node:os";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
@@ -54,6 +67,7 @@ import {
   pyRepr,
   pyStr,
   rsplit,
+  rstrip,
   shlexQuote,
   splitlines,
   strip,
@@ -826,4 +840,279 @@ export function osErrorStr(e: unknown, filename: string): string {
     return `[Errno ${errnos[code]}] ${STRERROR[code] as string}: ${pyRepr(filename)}`;
   }
   return e instanceof Error ? e.message : String(e);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// TypeScript only, added in stage 2a: what the CLIs call from Python's standard library and Node does otherwise.
+// Node's path.join and path.resolve normalise (`a/../b` is `b`), fs.realpathSync refuses a path that does not
+// exist, Bun.spawnSync searches a default PATH when PATH is empty, and Bun's clocks are not Python's.
+
+/** os.path (posixpath) as CPython 3.11 writes it: plain string operations, no normalising unless asked. */
+export const osPath = {
+  /** os.path.join(a, *p): an absolute component restarts the path. */
+  join(a: string, ...p: string[]): string {
+    let path = a;
+    for (const b of p) {
+      if (b.startsWith("/")) path = b;
+      else if (!path || path.endsWith("/")) path += b;
+      else path += "/" + b;
+    }
+    return path;
+  },
+  /** os.path.split. */
+  split(p: string): [string, string] {
+    const i = p.lastIndexOf("/") + 1;
+    let head = p.slice(0, i);
+    const tail = p.slice(i);
+    if (head && head !== "/".repeat(head.length)) head = rstrip(head, "/");
+    return [head, tail];
+  },
+  /** os.path.basename. */
+  basename(p: string): string {
+    return p.slice(p.lastIndexOf("/") + 1);
+  },
+  /** os.path.dirname. */
+  dirname(p: string): string {
+    return osPath.split(p)[0];
+  },
+  /** os.path.isabs. */
+  isabs(p: string): boolean {
+    return p.startsWith("/");
+  },
+  /** os.path.normpath: `//` at the start is kept, `///` is `/`. */
+  normpath(path: string): string {
+    if (path === "") return ".";
+    let initial = path.startsWith("/") ? 1 : 0;
+    if (initial && path.startsWith("//") && !path.startsWith("///")) initial = 2;
+    const comps: string[] = [];
+    for (const comp of path.split("/")) {
+      if (comp === "" || comp === ".") continue;
+      if (comp !== ".." || (!initial && comps.length === 0) || (comps.length > 0 && comps.at(-1) === "..")) {
+        comps.push(comp);
+      } else if (comps.length > 0) comps.pop();
+    }
+    const out = "/".repeat(initial) + comps.join("/");
+    return out || ".";
+  },
+  /** os.path.abspath: joined onto os.getcwd(), then normpath. */
+  abspath(p: string): string {
+    return osPath.normpath(osPath.isabs(p) ? p : osPath.join(process.cwd(), p));
+  },
+  /** os.path.realpath(p) (strict=False): symlinks resolved component by component; a missing component is kept. */
+  realpath(p: string): string {
+    return osPath.abspath(joinRealpath("", p, new Map())[0]);
+  },
+  /** os.path.relpath(path, start=os.curdir). */
+  relpath(path: string, start = "."): string {
+    if (!path) throw new PyValueError("no path specified");
+    const startList = osPath.abspath(start).split("/").filter((x) => x);
+    const pathList = osPath.abspath(path).split("/").filter((x) => x);
+    let i = 0;
+    while (i < startList.length && i < pathList.length && startList[i] === pathList[i]) i++;
+    const rel = [...Array<string>(startList.length - i).fill(".."), ...pathList.slice(i)];
+    if (rel.length === 0) return ".";
+    return osPath.join(rel[0] as string, ...rel.slice(1));
+  },
+  /** os.path.commonpath(paths). */
+  commonpath(paths: readonly string[]): string {
+    if (paths.length === 0) throw new PyValueError("commonpath() arg is an empty sequence");
+    const abs = new Set(paths.map((p) => p.startsWith("/")));
+    if (abs.size !== 1) throw new PyValueError("Can't mix absolute and relative paths");
+    const parts = paths.map((p) => p.split("/").filter((c) => c && c !== "."));
+    // min() and max() of lists of str: element by element, by code point.
+    const lt = (a: string[], b: string[]): boolean => {
+      const n = Math.min(a.length, b.length);
+      for (let i = 0; i < n; i++) if (a[i] !== b[i]) return pyLess(a[i], b[i]);
+      return a.length < b.length;
+    };
+    let s1 = parts[0] as string[];
+    let s2 = s1;
+    for (const s of parts.slice(1)) {
+      if (lt(s, s1)) s1 = s;
+      if (lt(s2, s)) s2 = s;
+    }
+    let common = s1;
+    for (let i = 0; i < s1.length; i++) {
+      if (s1[i] !== s2[i]) {
+        common = s1.slice(0, i);
+        break;
+      }
+    }
+    return (abs.has(true) ? "/" : "") + common.join("/");
+  },
+  /** os.path.exists: os.stat, symlinks followed; any error (a NUL in the path too) is false. */
+  exists(p: string): boolean {
+    return statOrNull(p, true) !== null;
+  },
+  /** os.path.lexists: os.lstat. */
+  lexists(p: string): boolean {
+    return statOrNull(p, false) !== null;
+  },
+  /** os.path.isfile. */
+  isfile(p: string): boolean {
+    return statOrNull(p, true)?.isFile() ?? false;
+  },
+  /** os.path.isdir. */
+  isdir(p: string): boolean {
+    return statOrNull(p, true)?.isDirectory() ?? false;
+  },
+  /** os.path.islink. */
+  islink(p: string): boolean {
+    return statOrNull(p, false)?.isSymbolicLink() ?? false;
+  },
+};
+
+function statOrNull(p: string, follow: boolean): Stats | null {
+  if (p.includes("\0")) return null;
+  try {
+    return follow ? statSync(p) : lstatSync(p);
+  } catch {
+    return null;
+  }
+}
+
+/** posixpath._joinrealpath (3.11, strict=False). */
+function joinRealpath(path: string, rest: string, seen: Map<string, string | null>): [string, boolean] {
+  if (rest.startsWith("/")) {
+    rest = rest.slice(1);
+    path = "/";
+  }
+  while (rest) {
+    const cut = rest.indexOf("/");
+    const name = cut < 0 ? rest : rest.slice(0, cut);
+    rest = cut < 0 ? "" : rest.slice(cut + 1);
+    if (!name || name === ".") continue;
+    if (name === "..") {
+      if (path) {
+        const [head, tail] = osPath.split(path);
+        path = tail === ".." ? osPath.join(head, "..", "..") : head;
+      } else path = "..";
+      continue;
+    }
+    const newpath = osPath.join(path, name);
+    if (newpath.includes("\0")) throw new PyValueError("embedded null byte");
+    let isLink: boolean;
+    try {
+      isLink = lstatSync(newpath).isSymbolicLink();
+    } catch {
+      isLink = false;
+    }
+    if (!isLink) {
+      path = newpath;
+      continue;
+    }
+    if (seen.has(newpath)) {
+      const known = seen.get(newpath) ?? null;
+      if (known !== null) {
+        path = known;
+        continue;
+      }
+      return [osPath.join(newpath, rest), false];
+    }
+    seen.set(newpath, null);
+    const [resolved, ok] = joinRealpath(path, readlinkSync(newpath), seen);
+    path = resolved;
+    if (!ok) return [osPath.join(path, rest), false];
+    seen.set(newpath, path);
+  }
+  return [path, true];
+}
+
+/** An fs error from makedirs, with the directory whose mkdir failed: Python's OSError.filename. */
+export interface MakedirsError {
+  code?: unknown;
+  pyFilename?: string;
+}
+
+/** os.makedirs(name, exist_ok=...): each missing parent made first, so a failure names the directory that failed,
+ * as Python's OSError does. Throws the fs error with `pyFilename` set; word it with osErrorStr(e, e.pyFilename). */
+export function makedirs(name: string, existOk = false): void {
+  let [head, tail] = osPath.split(name);
+  if (!tail) [head, tail] = osPath.split(head);
+  if (head && tail && !osPath.exists(head)) {
+    try {
+      makedirs(head, existOk);
+    } catch (e) {
+      // FileExistsError: another process made it first.
+      if ((e as MakedirsError).code !== "EEXIST") throw e;
+    }
+    if (tail === ".") return;
+  }
+  if (name.includes("\0")) throw new PyValueError("embedded null byte");
+  try {
+    mkdirSync(name, 0o777);
+  } catch (e) {
+    if (!existOk || !osPath.isdir(name)) {
+      (e as MakedirsError).pyFilename = name;
+      throw e;
+    }
+  }
+}
+
+/** subprocess's search for `name` (os._execvpe): a name with a slash is used as it is; else each entry of PATH in
+ * turn (os.defpath, "/bin:/usr/bin", when PATH is unset; an empty entry is the working directory), the first that
+ * is an executable regular file. null where Python raises FileNotFoundError or PermissionError. Bun's own search
+ * falls back to a default PATH when PATH is empty, so a script that must fail as Python does starts the path found
+ * here. */
+export function findExecutable(name: string): string | null {
+  if (name.includes("/")) return name;
+  const pathVar = process.env["PATH"];
+  for (const dir of (pathVar ?? "/bin:/usr/bin").split(":")) {
+    const candidate = osPath.join(dir, name);
+    if (!osPath.isfile(candidate)) continue;
+    try {
+      accessSync(candidate, fsConstants.X_OK);
+    } catch {
+      continue;
+    }
+    return candidate.includes("/") ? candidate : "./" + candidate;
+  }
+  return null;
+}
+
+/** sys.stderr.write(text), synchronous. Python's stderr writes a lone surrogate as `\udXXX` (backslashreplace). */
+export function writeStderr(text: string): void {
+  const safe = text.isWellFormed()
+    ? text
+    : Array.from(text, (ch) => {
+        const cp = ch.codePointAt(0) ?? 0;
+        return cp >= 0xd800 && cp <= 0xdfff ? "\\u" + cp.toString(16) : ch;
+      }).join("");
+  writeAll(2, utf8Encode(safe));
+}
+
+type Monotonic = () => number;
+let monotonicImpl: Monotonic | undefined;
+
+/** time.monotonic(): seconds on the clock CPython 3.11 reads. On macOS that is mach_absolute_time (the same as
+ * CLOCK_UPTIME_RAW), which stops while the machine sleeps; on Linux CLOCK_MONOTONIC. Through bun:ffi, because
+ * Bun's own clocks are not documented as either; performance.now() where the C library cannot be loaded. */
+export function monotonic(): number {
+  monotonicImpl ??= loadMonotonic();
+  return monotonicImpl();
+}
+
+function loadMonotonic(): Monotonic {
+  try {
+    if (process.platform === "darwin") {
+      const lib = dlopen("/usr/lib/libSystem.B.dylib", {
+        clock_gettime_nsec_np: { args: [FFIType.i32], returns: FFIType.u64 },
+      });
+      const CLOCK_UPTIME_RAW = 8;
+      return () => Number(lib.symbols.clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1e9;
+    }
+    if (process.platform === "linux") {
+      const lib = dlopen("libc.so.6", { clock_gettime: { args: [FFIType.i32, FFIType.ptr], returns: FFIType.i32 } });
+      const ts = new BigInt64Array(2);
+      const p = ptr(ts);
+      const CLOCK_MONOTONIC = 1;
+      return () => {
+        lib.symbols.clock_gettime(CLOCK_MONOTONIC, p);
+        return Number((ts[0] as bigint) * 1000000000n + (ts[1] as bigint)) / 1e9;
+      };
+    }
+  } catch {
+    // no C library: the fallback below
+  }
+  return () => performance.now() / 1000;
 }

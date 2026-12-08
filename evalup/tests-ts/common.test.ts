@@ -2,24 +2,29 @@
 // tests-ts/golden-gen/gen_common.py (zero differences), NFC over every code point, then the functions whose effect
 // is on the process (exit, stdout, files, argv), compared with Python run in a subprocess where they can be.
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
   BadJSON,
   BadRun,
+  type MakedirsError,
   REGEX_TIMEOUT_S,
   RegexTimeout,
+  findExecutable,
   infraRate,
   loadsStrict,
+  makedirs,
+  monotonic,
   nfc,
   overlayExpect,
   osErrorStr,
+  osPath,
   runBounded,
   scriptArgv,
 } from "../scripts/_common.ts";
-import { type JsonValue, type PyDict, PyValueError, dumps, get } from "../scripts/_pyjson.ts";
+import { type JsonValue, type PyDict, PyValueError, dumps, get, loads, pyDict } from "../scripts/_pyjson.ts";
 import { float } from "../scripts/_pynum.ts";
 import { loadYaml } from "../scripts/_yaml11.ts";
 import { RegexTimeout as PyreRegexTimeout, compile } from "../scripts/_pyre.ts";
@@ -302,5 +307,163 @@ describe("review round (stage 1)", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("stage 2a: os.path, makedirs, the PATH search, stderr and time.monotonic, against Python", () => {
+  const py = (code: string, input: string): string => {
+    const p = Bun.spawnSync([PYTHON, "-c", code], {
+      stdin: new TextEncoder().encode(input),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (p.exitCode !== 0) throw new Error(p.stderr.toString());
+    return p.stdout.toString();
+  };
+  const guard = (f: () => string): string => {
+    try {
+      return f();
+    } catch (e) {
+      if (e instanceof PyValueError) return `ValueError: ${e.message}`;
+      throw e;
+    }
+  };
+
+  test("join, split, dirname, basename, normpath, abspath, relpath, commonpath answer as posixpath", () => {
+    const paths = [
+      "", ".", "..", "/", "//", "///", "a", "a/", "a//b", "/a/b/", "//a/./b/../c", "a/../../b", "../x/..",
+      "/../a", "a/./b", "./", "x/y/z/../..", "/tmp//x/", "é/ü", "a b/c",
+    ];
+    const pairs = paths.flatMap((a) => ["b", "/b", "", "../c", "d/"].map((b) => [a, b] as [string, string]));
+    const want = loads(
+      py(
+        "import json, os.path as P, sys\n" +
+          "d = json.load(sys.stdin)\n" +
+          "def g(f, *a):\n" +
+          "    try: return f(*a)\n" +
+          "    except ValueError as e: return 'ValueError: ' + str(e)\n" +
+          "print(json.dumps({\n" +
+          "  'join': [P.join(a, b) for a, b in d['pairs']],\n" +
+          "  'split': [list(P.split(p)) for p in d['paths']],\n" +
+          "  'dirname': [P.dirname(p) for p in d['paths']],\n" +
+          "  'basename': [P.basename(p) for p in d['paths']],\n" +
+          "  'normpath': [P.normpath(p) for p in d['paths']],\n" +
+          "  'abspath': [P.abspath(p) for p in d['paths']],\n" +
+          "  'relpath': [g(P.relpath, a, b) for a, b in d['pairs']],\n" +
+          "  'commonpath': [g(P.commonpath, [a, b]) for a, b in d['pairs']] + [g(P.commonpath, [])],\n" +
+          "}))\n",
+        dumps({ paths, pairs }),
+      ),
+    ) as PyDict;
+    const got = pyDict<JsonValue>({
+      join: pairs.map(([a, b]) => osPath.join(a, b)),
+      split: paths.map((p) => osPath.split(p)),
+      dirname: paths.map((p) => osPath.dirname(p)),
+      basename: paths.map((p) => osPath.basename(p)),
+      normpath: paths.map((p) => osPath.normpath(p)),
+      abspath: paths.map((p) => osPath.abspath(p)),
+      relpath: pairs.map(([a, b]) => guard(() => osPath.relpath(a, b))),
+      commonpath: [...pairs.map(([a, b]) => guard(() => osPath.commonpath([a, b]))), guard(() => osPath.commonpath([]))],
+    });
+    for (const key of want.keys()) expect([key, dumps(got.get(key))]).toEqual([key, dumps(want.get(key))]);
+  });
+
+  test("realpath and the stat predicates follow symlinks, loops and missing components as posixpath does", () => {
+    const dir = mkdtempSync(join(tmpdir(), "evalup-ospath-"));
+    try {
+      mkdirSync(join(dir, "real", "sub"), { recursive: true });
+      writeFileSync(join(dir, "real", "f.md"), "x");
+      symlinkSync("real", join(dir, "link"));
+      symlinkSync(join(dir, "real", "f.md"), join(dir, "flink"));
+      symlinkSync("loop2", join(dir, "loop1"));
+      symlinkSync("loop1", join(dir, "loop2"));
+      symlinkSync("missing/x", join(dir, "dangling"));
+      const probes = [
+        "link", "link/sub/../f.md", "link/missing/y", "flink", "loop1", "loop1/z", "dangling", "dangling/q",
+        "real/../link/./sub", "nope", "real/f.md/x", "..", "link/..",
+      ].map((p) => join(dir, p));
+      const want = py(
+        "import json, os.path as P, sys\nps = json.load(sys.stdin)\n" +
+          "print(json.dumps([[P.realpath(p), P.exists(p), P.lexists(p), P.isfile(p), P.isdir(p), P.islink(p)] for p in ps]))",
+        dumps(probes),
+      );
+      const got = probes.map((p) => [
+        osPath.realpath(p), osPath.exists(p), osPath.lexists(p), osPath.isfile(p), osPath.isdir(p), osPath.islink(p),
+      ]);
+      expect(dumps(got) + "\n").toBe(want);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("makedirs names the directory whose mkdir failed, as Python's OSError does", () => {
+    const dir = mkdtempSync(join(tmpdir(), "evalup-makedirs-"));
+    try {
+      writeFileSync(join(dir, "file"), "x");
+      mkdirSync(join(dir, "ro"));
+      chmodSync(join(dir, "ro"), 0o500);
+      const targets = [join(dir, "file", "a", "b"), join(dir, "ro", "a", "b"), join(dir, "ok", "a", "b"), join(dir, "file")];
+      const want = py(
+        "import json, os, sys\nout = []\n" +
+          "for t in json.load(sys.stdin):\n" +
+          "    try:\n        os.makedirs(t, exist_ok=True); out.append('ok')\n" +
+          "    except OSError as e:\n        out.append(str(e))\n" +
+          "print(json.dumps(out))",
+        dumps(targets),
+      );
+      rmSync(join(dir, "ok"), { recursive: true, force: true });
+      const got = targets.map((t) => {
+        try {
+          makedirs(t, true);
+          return "ok";
+        } catch (e) {
+          return osErrorStr(e, (e as MakedirsError).pyFilename ?? t);
+        }
+      });
+      expect(dumps(got) + "\n").toBe(want);
+    } finally {
+      chmodSync(join(dir, "ro"), 0o700);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("findExecutable searches PATH as subprocess does: empty PATH is the working directory, unset is os.defpath", () => {
+    const saved = process.env["PATH"];
+    try {
+      process.env["PATH"] = "";
+      expect(findExecutable("ps")).toBeNull();
+      delete process.env["PATH"];
+      expect(findExecutable("ps")).toBe("/bin/ps");
+      process.env["PATH"] = "/nonexistent:/bin";
+      expect(findExecutable("ls")).toBe("/bin/ls");
+      expect(findExecutable("./x/y")).toBe("./x/y");
+    } finally {
+      process.env["PATH"] = saved;
+    }
+  });
+
+  test("writeStderr writes a lone surrogate as backslashreplace does", () => {
+    const dir = mkdtempSync(join(tmpdir(), "evalup-stderr-"));
+    try {
+      const script = join(dir, "e.ts");
+      writeFileSync(
+        script,
+        `import { writeStderr } from ${dumps(join(import.meta.dir, "..", "scripts", "_common.ts"))};\n` +
+          `writeStderr("a\\ud800b\\n");\n`,
+      );
+      const r = Bun.spawnSync([process.execPath, script], { stderr: "pipe" });
+      const p = Bun.spawnSync([PYTHON, "-c", "import sys; sys.stderr.write('a\\ud800b\\n')"], { stderr: "pipe" });
+      expect(r.stderr.toString()).toBe(p.stderr.toString());
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("monotonic reads the clock time.monotonic reads", () => {
+    const before = monotonic();
+    const theirs = Number(py("import time; print(repr(time.monotonic()))", ""));
+    const after = monotonic();
+    expect(theirs).toBeGreaterThanOrEqual(before);
+    expect(theirs).toBeLessThanOrEqual(after);
   });
 });
