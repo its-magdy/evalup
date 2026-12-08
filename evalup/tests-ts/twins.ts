@@ -2,6 +2,8 @@
 // module"): each *.test.ts named after a tests/test_*.py file holds that file's tests that call a ported module
 // in-process, under the same class and test names. Fixtures are written as JSON text and read with _pyjson, so a
 // fixture's dicts are PyDicts in the order written, as Python's literals are.
+import { spyOn } from "bun:test";
+import * as fs from "node:fs";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -40,6 +42,41 @@ export function at(d: unknown, ...path: (string | number)[]): JsonValue {
 export function runPython(script: string, argv: string[]): { code: number; stdout: string; stderr: string } {
   const p = Bun.spawnSync([PYTHON, join(SCRIPTS, script), ...argv], { stdout: "pipe", stderr: "pipe" });
   return { code: p.exitCode, stdout: p.stdout.toString(), stderr: p.stderr.toString() };
+}
+
+/** A CLI's main(argv) run in-process, as Python's tests call module.main() under redirect_stdout: its return
+ * value (or process.exit's code) and what it wrote to fd 1. */
+export function captureMain(body: () => number): { code: number; stdout: string } {
+  const chunks: Uint8Array[] = [];
+  const real = fs.writeSync;
+  const w = spyOn(fs, "writeSync").mockImplementation(((fd: number, data: Uint8Array, off?: number) => {
+    if (fd !== 1) return (real as (...a: unknown[]) => number)(fd, data, off);
+    const bytes = data.subarray(off ?? 0);
+    chunks.push(bytes.slice());
+    return bytes.length;
+  }) as never);
+  const e = spyOn(process, "exit").mockImplementation((code?: number | string | null) => {
+    throw new MainExit(Number(code ?? 0));
+  });
+  let code: number;
+  try {
+    code = body();
+  } catch (err) {
+    if (!(err instanceof MainExit)) throw err;
+    code = err.code;
+  } finally {
+    w.mockRestore();
+    e.mockRestore();
+  }
+  return { code, stdout: Buffer.concat(chunks).toString("utf8") };
+}
+
+class MainExit extends Error {
+  readonly code: number;
+  constructor(code: number) {
+    super(`exit ${code}`);
+    this.code = code;
+  }
 }
 
 /** Write `text` to `name` in a fresh temporary directory, run `body` with its path, then remove the directory. */
