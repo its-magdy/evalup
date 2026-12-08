@@ -389,9 +389,26 @@ export function isPrintable(s: string): boolean {
   return true;
 }
 
-/** unicodedata.normalize("NFC", s). */
+/** unicodedata.normalize("NFC", s) as CPython 3.11 computes it (Unicode 14.0). ICU's tables are newer, and a
+ * character assigned after 14.0 can carry a combining class or a canonical composition there (measured on Bun
+ * 1.4.3, ICU 78.1, Unicode 17: 76 such code points; unmasked, 130 single code points normalize differently). To
+ * CPython such a code point is unassigned: combining class 0, no decomposition, no composition -- a starter
+ * nothing composes with, so normalization never crosses it. So the text is normalized by ICU in the runs between
+ * those code points, and the code points are kept as they are. tests-ts/common.test.ts checks this against
+ * CPython for every code point. */
 export function nfc(s: string): string {
-  return s.normalize("NFC");
+  let out = "";
+  let from = 0;
+  for (let i = 0; i < s.length; ) {
+    const cp = s.codePointAt(i) as number;
+    const width = cp > 0xffff ? 2 : 1;
+    if (cp >= 0x0378 && pyUnassigned(cp)) {
+      out += s.slice(from, i).normalize("NFC") + s.slice(i, i + width);
+      from = i + width;
+    }
+    i += width;
+  }
+  return from === 0 ? s.normalize("NFC") : out + s.slice(from).normalize("NFC");
 }
 
 /** sorted(strs): code-point order, stable. */

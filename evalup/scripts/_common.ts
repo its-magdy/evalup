@@ -16,7 +16,7 @@
 //   - Keyword arguments are an options object (`requireList(field, value, { item, plural, ofStrings })`).
 //   - `die` writes to fd 1 synchronously and calls process.exit(2), as print + sys.exit(2) do.
 //   - run_bounded is _pyre.runBounded: the same 2.0 s bound, always on (Python's SIGALRM is main-thread only).
-//   - nfc masks CPython 3.11's Unicode 14 onto ICU's newer tables (see nfc).
+//   - nfc is _pystr.nfc, which masks CPython 3.11's Unicode 14 onto ICU's newer tables.
 //   - The last section holds what the port needs and Python has no twin for: the argv that starts a sibling
 //     script (§6), the stdout writer die and write_output share, and Python's str(OSError).
 import { closeSync, openSync, readFileSync, statSync, writeSync } from "node:fs";
@@ -50,10 +50,9 @@ import {
 import { type PyFloat, type PyFloatValue, asFloat, float, toNumber, roundF, trueDiv } from "./_pynum.ts";
 import { compile, escape as reEscape, runBounded as pyreRunBounded, RegexTimeout } from "./_pyre.ts";
 import {
-  nfc as icuNfc,
+  nfc as pyNfc,
   pyRepr,
   pyStr,
-  pyUnassigned,
   rsplit,
   shlexQuote,
   splitlines,
@@ -309,30 +308,9 @@ export function optionalList(field: string, value: unknown, opts: ListOptions = 
   return value === null || value === undefined ? [] : requireList(field, value, opts);
 }
 
-/** NFC as CPython 3.11 computes it (unicodedata, Unicode 14.0). ICU's tables are newer, and a character assigned
- * after 14.0 can carry a combining class or a canonical composition there (measured on Bun 1.4.3, ICU 78.1,
- * Unicode 17: 76 such code points). To CPython such a code point is unassigned: combining class 0, no
- * decomposition, no composition -- a starter nothing composes with, so normalization never crosses it. So the text
- * is normalized by ICU in the runs between those code points, and the code points are kept as they are.
- * tests-ts/common.test.ts checks this against CPython for every code point. */
-function nfcText(s: string): string {
-  let out = "";
-  let from = 0;
-  for (let i = 0; i < s.length; ) {
-    const cp = s.codePointAt(i) as number;
-    const width = cp > 0xffff ? 2 : 1;
-    if (cp >= 0x0378 && pyUnassigned(cp)) {
-      out += icuNfc(s.slice(from, i)) + s.slice(i, i + width);
-      from = i + width;
-    }
-    i += width;
-  }
-  return from === 0 ? icuNfc(s) : out + icuNfc(s.slice(from));
-}
-
 /** nfc: Unicode NFC, the harness's one canonical form for text comparison. Non-strings pass through untouched. */
 export function nfc<T>(value: T): T {
-  return typeof value === "string" ? (nfcText(value) as T) : value;
+  return typeof value === "string" ? (pyNfc(value) as T) : value;
 }
 
 /** stringify: a tool-call result (or any JSON value) as text, for substring/provenance matching. */
