@@ -3,6 +3,8 @@
 // key, undefined) names a JavaScript type.
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
+import { pyStr } from "../scripts/_pystr.ts";
+import { loadYaml } from "../scripts/_yaml11.ts";
 
 import {
   JSONDecodeError,
@@ -373,5 +375,18 @@ describe("truthy (stage 1)", () => {
       tuple(null), loads('{"a": null}'), new Uint8Array([0])];
     for (const x of falsy) expect(truthy(x)).toBe(false);
     for (const x of truthyValues) expect(truthy(x)).toBe(true);
+  });
+});
+
+describe("truthy: _yaml11's sets and _pystr.pyStr's dates (stage 1 review)", () => {
+  test("an empty !!set is false, a non-empty one true; str() of a date is its isoformat", () => {
+    expect(truthy(loadYaml("!!set {}"))).toBe(false);
+    expect(truthy(loadYaml("!!set {a: null}"))).toBe(true);
+    // str(yaml.safe_load(t)) on CPython 3.11.11 with PyYAML
+    expect(pyStr(loadYaml("2026-01-02"))).toBe("2026-01-02");
+    expect(pyStr(loadYaml("2026-01-02 03:04:05"))).toBe("2026-01-02 03:04:05");
+    expect(pyStr(loadYaml("2026-01-02T03:04:05.0006Z"))).toBe("2026-01-02 03:04:05.000600+00:00");
+    expect(pyStr(loadYaml("2026-01-02 00:00:00 -5"))).toBe("2026-01-02 00:00:00-05:00");
+    expect(pyStr([loadYaml("2026-01-02")])).toBe("[datetime.date(2026, 1, 2)]");
   });
 });

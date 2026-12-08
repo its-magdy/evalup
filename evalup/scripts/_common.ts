@@ -364,13 +364,20 @@ export const QUERYABLE_TRACE_SOURCES = ["otlp-file", "jaeger"] as const;
 
 /** infra_rate(infra_errors, n, skipped, ndigits=4): infra verdicts over the non-canary cases SENT. */
 export function infraRate(
-  infraErrors: number | bigint,
-  n: number | bigint,
-  skipped: number | bigint,
+  infraErrors: number | bigint | PyFloat,
+  n: number | bigint | PyFloat,
+  skipped: number | bigint | PyFloat,
   ndigits = 4,
 ): PyFloatValue {
-  const sent = typeof n !== "bigint" && typeof skipped !== "bigint" ? n - skipped : BigInt(n) - BigInt(skipped);
-  return sent ? roundF(trueDiv(infraErrors, sent), ndigits) : float(0);
+  if (isInt(infraErrors) && isInt(n) && isInt(skipped)) {
+    const sent = typeof n !== "bigint" && typeof skipped !== "bigint" ? n - skipped : BigInt(n) - BigInt(skipped);
+    return sent ? roundF(trueDiv(infraErrors, sent), ndigits) : float(0);
+  }
+  // A float anywhere (run_history passes a summary's numbers as read): Python's int-and-float arithmetic, where
+  // the int is converted to a float first.
+  const sent: number | bigint =
+    isInt(n) && isInt(skipped) ? BigInt(n) - BigInt(skipped) : toNumber(n) - toNumber(skipped);
+  return sent ? roundF(toNumber(infraErrors) / toNumber(sent), ndigits) : float(0);
 }
 
 // #144: Claude Code kills a Bash call it has moved to the background at thirty minutes.
@@ -426,7 +433,7 @@ export function overlayExpect(everyTurn: unknown, expect: unknown): [PyDict<Json
   const merge = (base: PyDict<JsonValue>, own: PyDict<JsonValue>, path: string): PyDict<JsonValue> => {
     const out = new PyDict<JsonValue>(base.entries());
     for (const [key, value] of items(own)) {
-      const where = path ? `${path}.${key}` : key;
+      const where = path ? `${path}.${pyStr(key)}` : pyStr(key);
       const current = out.has(key) ? (out.get(key) as JsonValue) : undefined;
       if (current !== undefined && isDict(current) && isDict(value)) {
         out.set(key, merge(current, value, where));
@@ -763,8 +770,17 @@ export function scriptArgv(scriptPath: string): string[] {
 }
 
 function writeAll(fd: number, bytes: Uint8Array): void {
+  // Bun makes fd 1 non-blocking once process.stdout is touched (even reading isTTY), and a full pipe then fails
+  // with EAGAIN where Python's blocking write waits. Wait and retry, so nothing is cut short.
   let off = 0;
-  while (off < bytes.length) off += writeSync(fd, bytes, off);
+  while (off < bytes.length) {
+    try {
+      off += writeSync(fd, bytes, off);
+    } catch (e) {
+      if ((e as { code?: unknown }).code !== "EAGAIN") throw e;
+      Bun.sleepSync(1);
+    }
+  }
 }
 
 /** sys.stdout.write(text), synchronous so it is ordered with die's and argparse's writes and complete before an

@@ -482,9 +482,13 @@ function bytesRepr(bytes: Uint8Array): string {
   return out + quote;
 }
 
-/** str(x): a str as it is, anything else as repr (which is str for every type above). */
+/** str(x): a str as it is, a date or datetime as str() gives it (isoformat, with a space in a datetime), anything
+ * else as repr (which is str for every other type above). */
 export function pyStr(x: unknown): string {
-  return typeof x === "string" ? x : pyRepr(x);
+  if (typeof x === "string") return x;
+  if (x instanceof PyDateTime) return isoformat(x, " ");
+  if (x instanceof PyDate) return isoformat(x);
+  return pyRepr(x);
 }
 
 // ---------------------------------------------------------------------------------------------------------------

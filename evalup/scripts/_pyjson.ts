@@ -293,6 +293,8 @@ export function truthy(x: unknown): boolean {
   if (x instanceof PyTuple) return x.items.length > 0;
   if (x instanceof PyDict || x instanceof Map) return x.size > 0;
   if (x instanceof Uint8Array) return x.length > 0;
+  // _yaml11's PySet (`!!set`), told apart by its type name so this module need not import it.
+  if (typeof x === "object" && (x as { pyTypeName?: unknown }).pyTypeName === "set") return (x as { size: number }).size > 0;
   return true;
 }
 

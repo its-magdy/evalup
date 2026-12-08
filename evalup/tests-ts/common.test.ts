@@ -11,13 +11,17 @@ import {
   BadRun,
   REGEX_TIMEOUT_S,
   RegexTimeout,
+  infraRate,
   loadsStrict,
   nfc,
+  overlayExpect,
   osErrorStr,
   runBounded,
   scriptArgv,
 } from "../scripts/_common.ts";
-import { PyValueError } from "../scripts/_pyjson.ts";
+import { type JsonValue, type PyDict, PyValueError, dumps, get } from "../scripts/_pyjson.ts";
+import { float } from "../scripts/_pynum.ts";
+import { loadYaml } from "../scripts/_yaml11.ts";
 import { RegexTimeout as PyreRegexTimeout, compile } from "../scripts/_pyre.ts";
 import { checkFileRecords, checkRecord, withCapture } from "./golden-gen/check_common.ts";
 import { readGolden } from "./golden-gen/golden.ts";
@@ -250,5 +254,53 @@ describe("run_bounded and the exception classes", () => {
   test("osErrorStr keeps Bun's message for an error it has no strerror for", () => {
     expect(osErrorStr(new Error("boom"), "x")).toBe("boom");
     expect(osErrorStr({ code: "ENOENT" }, "café'")).toBe(`[Errno 2] No such file or directory: "café'"`);
+  });
+});
+
+// The stage-1 review's findings, each pinned to what CPython 3.11 (with PyYAML) gives for the same input.
+describe("review round (stage 1)", () => {
+  test("overlay_expect names a colliding key as str() does: True, None, a date's isoformat", () => {
+    const d = loadYaml(
+      "every_turn: {tools: {on: 1, 2: a, 1.5: b, null: c, 2026-01-02: d}}\n" +
+        "expect: {tools: {on: 1, 2: a, 1.5: b, null: c, 2026-01-02: d}}\ntop: {yes: 1}\ntop2: {yes: 2}",
+    ) as PyDict<JsonValue>;
+    expect(overlayExpect(get(d, "every_turn"), get(d, "expect"))[1]).toEqual([
+      "tools.True",
+      "tools.2",
+      "tools.1.5",
+      "tools.None",
+      "tools.2026-01-02",
+    ]);
+    expect(overlayExpect(get(d, "top"), get(d, "top2"))[1]).toEqual(["True"]);
+  });
+
+  test("infra_rate takes a float anywhere, as run_history passes a summary's numbers as read", () => {
+    const cases: [unknown, unknown, unknown, string][] = [
+      [1, 10, 0.5, "0.105263"],
+      [0, 2, 0.5, "0.0"],
+      [float(1), 10, 2, "0.125"],
+      [3, float(10), 2, "0.375"],
+      [1, 3, float(3), "0.0"],
+      [2, 7, 1, "0.333333"],
+    ];
+    for (const [ie, n, sk, want] of cases) {
+      expect(dumps(infraRate(ie as number, n as number, sk as number, 6))).toBe(want);
+    }
+  });
+
+  test("writeStdout finishes a large write after process.stdout made fd 1 non-blocking", () => {
+    const dir = mkdtempSync(join(tmpdir(), "evalup-eagain-"));
+    try {
+      const script = join(dir, "w.ts");
+      writeFileSync(
+        script,
+        `import { writeStdout } from ${JSON.stringify(join(import.meta.dir, "..", "scripts", "_common.ts"))};\n` +
+          `void process.stdout.isTTY;\nwriteStdout("x".repeat(5_000_000));\n`,
+      );
+      const r = Bun.spawnSync(["sh", "-c", `"$0" "$1" | (sleep 1; wc -c)`, process.execPath, script]);
+      expect(new TextDecoder().decode(r.stdout).trim()).toBe("5000000");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
