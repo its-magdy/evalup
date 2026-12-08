@@ -41,6 +41,7 @@ prints the counts per test file and per script. Exit 1 on any mismatch, or
 when a --require'd test file has no rewrite and no comparison; 2 when the
 log cannot be read.
 """
+import datetime
 import json
 import os
 import re
@@ -372,6 +373,31 @@ def describe(label, py, ts):
             f"    ts:     {ts[lo:at + 120]!r}\n")
 
 
+RUN_ID_STAMP = re.compile(rb"(?<=-)\d{8}T\d{6}Z")
+STAMP_SLACK_S = 2
+
+
+def same_but_clock(py, ts):
+    """True when two stdouts differ only in run-id stamps (`<mode>-<UTC now>`,
+    make_plan's default run id) and each TS stamp is at most STAMP_SLACK_S
+    before Python's. The TypeScript side runs first, so the two can land in
+    different seconds; any other difference in a stamp is still a mismatch."""
+    py_stamps, ts_stamps = RUN_ID_STAMP.findall(py), RUN_ID_STAMP.findall(ts)
+    if not py_stamps or len(py_stamps) != len(ts_stamps):
+        return False
+    if RUN_ID_STAMP.sub(b"S", py) != RUN_ID_STAMP.sub(b"S", ts):
+        return False
+    for p, t in zip(py_stamps, ts_stamps):
+        try:
+            gap = (datetime.datetime.strptime(p.decode(), "%Y%m%dT%H%M%SZ")
+                   - datetime.datetime.strptime(t.decode(), "%Y%m%dT%H%M%SZ"))
+        except ValueError:
+            return False
+        if not 0 <= gap.total_seconds() <= STAMP_SLACK_S:
+            return False
+    return True
+
+
 def compare(args, py, ts):
     """The mismatches between two (returncode, stdout, stderr) results."""
     out = []
@@ -380,7 +406,7 @@ def compare(args, py, ts):
     if any(a in ("-h", "--help") for a in args):
         # --help text is an allowed divergence; its exit code is not.
         return out
-    if py[1] != ts[1]:
+    if py[1] != ts[1] and not same_but_clock(py[1], ts[1]):
         out.append(describe("stdout", py[1], ts[1]))
     py_err, ts_err = (normalise_stderr(r[2], r[0]) for r in (py, ts))
     if py_err != ts_err:

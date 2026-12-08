@@ -301,8 +301,8 @@ Use Python 3.11 for both (`uv run --python 3.11 python -m unittest …`).
 - **What it cannot reach:** `python -c`, `python -m`, and a module a test
   imports in-process. Those tests are ported with their module (§2).
 - **Limits of `dual`:** both sides run in one working directory, so a CLI
-  that refuses to overwrite its own output, or prints a timestamp, shows as
-  a mismatch; take it off the list with `EVALUP_DUAL_ONLY` and compare it
+  that refuses to overwrite its own output, or prints a timestamp (other
+  than a run-id stamp, below), shows as a mismatch; take it off the list with `EVALUP_DUAL_ONLY` and compare it
   under `ts` instead. The caller's timeout covers both runs, and when it
   fires it kills only the wrapper: the TS or Python child it was waiting
   on keeps running and may still write into a run or temp directory, so a
@@ -432,8 +432,9 @@ The reviewer gets the diff and the Python source, not the porter's summary.
 - **`dual` and a default timestamp**: `make_plan` without `--run-id` stamps
   `<mode>-<UTC now>`, and the TS and Python runs straddle a second about
   one start in twenty (3 of 55 in `test_gate_and_convert`). Those starts
-  differ in that stamp only. The oracle needs a narrow normaliser for it
-  (or a pinned clock), which a lane cannot add: it is a `*.py`.
+  differ in that stamp only. The oracle now accepts exactly that: stdouts
+  equal but for `-YYYYMMDDTHHMMSSZ` stamps, each TS stamp 0–2 s before
+  Python's (`same_but_clock`). Any other stamp difference is a mismatch.
 
 ## 11. Open, for the stage named
 
@@ -451,7 +452,5 @@ The reviewer gets the diff and the Python source, not the porter's summary.
   `mkstemp`'s EACCES, whose path is random on both sides). No oracle
   exception was added. An errno outside `osErrorStr`'s table would still
   print Bun's message.
-- Coordinator (from 2a): the `dual` normaliser for `make_plan`'s default
-  run-id stamp (§ "Learned in stage 2a").
 - 5 (owner): floor 1.4.3 plus `--tsconfig-override`, or floor 1.4.2 and
   the `tsconfig.json` case in §6 left open. And `BUN_OPTIONS`.

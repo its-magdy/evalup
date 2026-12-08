@@ -273,6 +273,23 @@ class TestInert(OracleCase):
         self.assertNotEqual(oracle.normalise_stderr(b"bad input: a\n", 1),
                             oracle.normalise_stderr(b"bad input: b\n", 1))
 
+    def test_a_run_id_stamp_may_trail_by_two_seconds_and_nothing_else(self):
+        oracle = load_module()
+        py = b'{"run_id": "smoke-20261208T183252Z"}\n'
+        ok = oracle.same_but_clock
+        self.assertTrue(ok(py, b'{"run_id": "smoke-20261208T183251Z"}\n'))
+        self.assertTrue(ok(py, b'{"run_id": "smoke-20261208T183250Z"}\n'))
+        # Too far apart, TS after Python, another byte, no stamp at all.
+        self.assertFalse(ok(py, b'{"run_id": "smoke-20261208T183249Z"}\n'))
+        self.assertFalse(ok(py, b'{"run_id": "smoke-20261208T183253Z"}\n'))
+        self.assertFalse(ok(py, b'{"run_id": "smoke-20261208T183251Z"} \n'))
+        self.assertFalse(ok(py, b'{"run_id": "full-20261208T183251Z"}\n'))
+        self.assertFalse(ok(b"a\n", b"b\n"))
+        self.assertEqual(
+            oracle.compare([], (0, py, b""),
+                           (0, b'{"run_id": "smoke-20261208T183251Z"}\n', b"")),
+            [])
+
     def test_the_dual_list_names_real_clis(self):
         oracle = load_module()
         scripts = TESTS.parent / "scripts"
