@@ -273,22 +273,36 @@ class TestInert(OracleCase):
         self.assertNotEqual(oracle.normalise_stderr(b"bad input: a\n", 1),
                             oracle.normalise_stderr(b"bad input: b\n", 1))
 
-    def test_a_run_id_stamp_may_trail_by_two_seconds_and_nothing_else(self):
+    def test_a_run_id_stamp_may_differ_only_inside_the_runs_window(self):
         oracle = load_module()
-        py = b'{"run_id": "smoke-20261208T183252Z"}\n'
+        import calendar
+        t0 = calendar.timegm((2026, 12, 8, 18, 32, 51))
+        window = (t0, t0 + 2)
         ok = oracle.same_but_clock
-        self.assertTrue(ok(py, b'{"run_id": "smoke-20261208T183251Z"}\n'))
-        self.assertTrue(ok(py, b'{"run_id": "smoke-20261208T183250Z"}\n'))
-        # Too far apart, TS after Python, another byte, no stamp at all.
-        self.assertFalse(ok(py, b'{"run_id": "smoke-20261208T183249Z"}\n'))
-        self.assertFalse(ok(py, b'{"run_id": "smoke-20261208T183253Z"}\n'))
-        self.assertFalse(ok(py, b'{"run_id": "smoke-20261208T183251Z"} \n'))
-        self.assertFalse(ok(py, b'{"run_id": "full-20261208T183251Z"}\n'))
-        self.assertFalse(ok(b"a\n", b"b\n"))
-        self.assertEqual(
-            oracle.compare([], (0, py, b""),
-                           (0, b'{"run_id": "smoke-20261208T183251Z"}\n', b"")),
-            [])
+        py = b'{"run_id": "smoke-20261208T183252Z"}\n'
+        self.assertTrue(ok(py, b'{"run_id": "smoke-20261208T183251Z"}\n',
+                           window))
+        # Outside the window, TS after Python, another byte, no stamp.
+        self.assertFalse(ok(py, b'{"run_id": "smoke-20261208T183250Z"}\n',
+                            window))
+        self.assertFalse(ok(b'{"run_id": "smoke-20261208T183251Z"}\n',
+                            b'{"run_id": "smoke-20261208T183252Z"}\n',
+                            window))
+        self.assertFalse(ok(py, b'{"run_id": "smoke-20261208T183251Z"} \n',
+                            window))
+        self.assertFalse(ok(py, b'{"run_id": "full-20261208T183251Z"}\n',
+                            window))
+        self.assertFalse(ok(b"a\n", b"b\n", window))
+        # Run ids read from input files are not inside the window.
+        self.assertFalse(ok(
+            b'{"candidate": "regression-20260101T000002Z"}',
+            b'{"candidate": "regression-20260101T000001Z"}', window))
+        ts = (0, b'{"run_id": "smoke-20261208T183251Z"}\n', b"")
+        self.assertEqual(oracle.compare([], (0, py, b""), ts, window), [])
+        # Without a window (any CLI but make_plan, or --run-id given) the
+        # stamp is compared as it is.
+        self.assertNotEqual(oracle.compare([], (0, py, b""), ts), [])
+        self.assertEqual(oracle.CLOCK_STAMPED, {"make_plan": "--run-id"})
 
     def test_the_dual_list_names_real_clis(self):
         oracle = load_module()

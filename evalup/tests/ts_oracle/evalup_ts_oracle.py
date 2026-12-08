@@ -51,6 +51,7 @@ import signal
 import stat
 import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # evalup/bunfig.toml: the config every TS start is pinned to when the
@@ -374,31 +375,35 @@ def describe(label, py, ts):
 
 
 RUN_ID_STAMP = re.compile(rb"(?<=-)\d{8}T\d{6}Z")
-STAMP_SLACK_S = 2
+# make_plan's default run id is `<mode>-<UTC now>`; no other CLI makes one.
+CLOCK_STAMPED = {"make_plan": "--run-id"}
 
 
-def same_but_clock(py, ts):
-    """True when two stdouts differ only in run-id stamps (`<mode>-<UTC now>`,
-    make_plan's default run id) and each TS stamp is at most STAMP_SLACK_S
-    before Python's. The TypeScript side runs first, so the two can land in
-    different seconds; any other difference in a stamp is still a mismatch."""
+def utc_stamp(seconds):
+    return datetime.datetime.fromtimestamp(
+        int(seconds), datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ").encode()
+
+
+def same_but_clock(py, ts, window):
+    """True when two stdouts differ only in run-id stamps, and every stamp
+    that differs is, on both sides, a second inside `window` (the UTC wall
+    clock from just before the TypeScript run started to just after the
+    Python run ended). The TypeScript side runs first, so the two can land
+    in different seconds; a stamp outside that window, or any other byte,
+    is still a mismatch. The caller limits this to CLOCK_STAMPED starts."""
     py_stamps, ts_stamps = RUN_ID_STAMP.findall(py), RUN_ID_STAMP.findall(ts)
     if not py_stamps or len(py_stamps) != len(ts_stamps):
         return False
     if RUN_ID_STAMP.sub(b"S", py) != RUN_ID_STAMP.sub(b"S", ts):
         return False
+    lo, hi = utc_stamp(window[0]), utc_stamp(window[1])
     for p, t in zip(py_stamps, ts_stamps):
-        try:
-            gap = (datetime.datetime.strptime(p.decode(), "%Y%m%dT%H%M%SZ")
-                   - datetime.datetime.strptime(t.decode(), "%Y%m%dT%H%M%SZ"))
-        except ValueError:
-            return False
-        if not 0 <= gap.total_seconds() <= STAMP_SLACK_S:
+        if p != t and not (lo <= t <= p <= hi):
             return False
     return True
 
 
-def compare(args, py, ts):
+def compare(args, py, ts, clock_window=None):
     """The mismatches between two (returncode, stdout, stderr) results."""
     out = []
     if py[0] != ts[0]:
@@ -406,7 +411,9 @@ def compare(args, py, ts):
     if any(a in ("-h", "--help") for a in args):
         # --help text is an allowed divergence; its exit code is not.
         return out
-    if py[1] != ts[1] and not same_but_clock(py[1], ts[1]):
+    if py[1] != ts[1] and not (
+            clock_window is not None
+            and same_but_clock(py[1], ts[1], clock_window)):
         out.append(describe("stdout", py[1], ts[1]))
     py_err, ts_err = (normalise_stderr(r[2], r[0]) for r in (py, ts))
     if py_err != ts_err:
@@ -452,13 +459,20 @@ def dual_main(argv):
         return proc.returncode, out, err
 
     ts_path = script[:-3] + ".ts"
+    started = time.time()
     ts = run(bun_argv([script, *args], 0, ts_path))
     py = run([*python, script, *args])
+    ended = time.time()
     name = os.path.basename(script)[:-3]
+    flag = CLOCK_STAMPED.get(name)
+    clock_window = None
+    if flag is not None and not any(
+            a == flag or a.startswith(flag + "=") for a in args):
+        clock_window = (started, ended + 1)
     record = {"script": name, "pid": os.getpid(), "mode": "dual",
               "origin": os.environ.get("EVALUP_ORACLE_ORIGIN") or "?",
               "via": "dual"}
-    problems = compare(args, py, ts)
+    problems = compare(args, py, ts, clock_window)
     if problems:
         report = (f"EVALUP ORACLE MISMATCH: {name} {' '.join(args)}\n"
                   + "".join(problems))

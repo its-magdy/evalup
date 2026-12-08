@@ -432,9 +432,11 @@ The reviewer gets the diff and the Python source, not the porter's summary.
 - **`dual` and a default timestamp**: `make_plan` without `--run-id` stamps
   `<mode>-<UTC now>`, and the TS and Python runs straddle a second about
   one start in twenty (3 of 55 in `test_gate_and_convert`). Those starts
-  differ in that stamp only. The oracle now accepts exactly that: stdouts
-  equal but for `-YYYYMMDDTHHMMSSZ` stamps, each TS stamp 0–2 s before
-  Python's (`same_but_clock`). Any other stamp difference is a mismatch.
+  differ in that stamp only. The oracle now accepts exactly that, for
+  `make_plan` started without `--run-id` only (`CLOCK_STAMPED`): stdouts
+  equal but for `-YYYYMMDDTHHMMSSZ` stamps, where each stamp that differs
+  is a second inside the two runs' wall-clock window and TS's is not later
+  than Python's (`same_but_clock`). Any other difference is a mismatch.
 
 ## 11. Open, for the stage named
 
@@ -452,5 +454,13 @@ The reviewer gets the diff and the Python source, not the porter's summary.
   `mkstemp`'s EACCES, whose path is random on both sides). No oracle
   exception was added. An errno outside `osErrorStr`'s table would still
   print Bun's message.
+- 5 (owner), from 2a's review: two differences a test does not reach.
+  (a) Bun resolves symlinks in `import.meta.path`, Python's `__file__`
+  keeps them, so `make_plan`'s `paths.scripts_dir` (and `plan_sha256`)
+  differ when a script is started through a symlinked plugin path;
+  `bin/evalup` realpaths its root, so only a direct call differs. (b) With
+  fd 0 closed, Bun reopens it on `/dev/null`, so `write_artifact` reports
+  "the text is empty" where Python reports "no --from and no text on
+  stdin" (both exit 2). Each is either added to §4 or closed at cutover.
 - 5 (owner): floor 1.4.3 plus `--tsconfig-override`, or floor 1.4.2 and
   the `tsconfig.json` case in §6 left open. And `BUN_OPTIONS`.
