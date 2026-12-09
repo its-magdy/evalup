@@ -510,25 +510,41 @@ class TestSection(SimRunCase):
         self.assertEqual(doc["schema"], "evalup/sim-measured/1")
         for entry in doc["entries"]:
             self.assertIsInstance(entry["bar_met"], bool)
-            parts = entry["simulator_key"].split("|")
-            self.assertEqual(len(parts), 4)
-            for part in parts:
-                self.assertNotIn(part, ("None", "unknown", "mixed", ""))
             self.assertEqual(set(entry["judge"]), {
                 "judge_version", "model_id", "rubric_id", "rubric_version",
                 "rubric_sha256"})
             self.assertEqual(entry["judge"]["rubric_id"], sim_run.RUBRIC_ID)
             self.assertRegex(entry["judge"]["rubric_sha256"],
                              r"^[0-9a-f]{64}$")
-            for k in ("n_fault", "n_clean", "n_faults_distinct", "apps"):
-                self.assertIsInstance(entry[k], int)
-                self.assertGreaterEqual(entry[k], 1)
-            for k in ("false_flag_rate", "recall", "recall_predicted_visible",
-                      "precision", "prevalence"):
-                self.assertTrue(0 <= entry[k] <= 1, k)
-            self.assertTrue(entry["comment"].startswith(
-                "https://github.com/its-magdy/evalup/issues/33"
-                "#issuecomment-"))
+            self.assertIsInstance(entry["apps"], int)
+            self.assertGreaterEqual(entry["apps"], 1)
+            # An entry with no simulator key holds a `no_reply` block and
+            # nothing keyed: it can match no simulator key.
+            keyed = entry["simulator_key"] is not None
+            if keyed:
+                parts = entry["simulator_key"].split("|")
+                self.assertEqual(len(parts), 4)
+                for part in parts:
+                    self.assertNotIn(part, ("None", "unknown", "mixed", ""))
+                for k in ("n_fault", "n_clean", "n_faults_distinct"):
+                    self.assertIsInstance(entry[k], int)
+                    self.assertGreaterEqual(entry[k], 1)
+                for k in ("false_flag_rate", "recall",
+                          "recall_predicted_visible", "precision",
+                          "prevalence"):
+                    self.assertTrue(0 <= entry[k] <= 1, k)
+            else:
+                self.assertIsInstance(entry.get("no_reply"), dict)
+                for k in ("n_fault", "n_clean", "precision", "recall"):
+                    self.assertNotIn(k, entry)
+            # A posted comment's numeric id: a placeholder cites nothing.
+            cited = [entry["comment"]] + [
+                entry[k]["comment"] for k in ("multi_turn_check",)
+                if k in entry]
+            for url in cited:
+                self.assertRegex(
+                    url, r"^https://github\.com/its-magdy/evalup/issues/33"
+                         r"#issuecomment-\d+$")
             # #215: the no-reply group is covered by its own block, and the
             # two groups partition the run.
             self.assertNotIn("unpooled_not_covered", entry)
@@ -546,8 +562,14 @@ class TestSection(SimRunCase):
                                     block["n_fault"] + block["n_clean"])
             whole = entry.get("whole_run")
             if whole is not None:
+                # The keyed half is this entry's own numbers, or those of
+                # the keyed entry for the same run (same judge and comment).
+                (half,) = [e for e in doc["entries"]
+                           if e["simulator_key"] is not None
+                           and e["judge"] == entry["judge"]
+                           and e["comment"] == entry["comment"]]
                 for k in ("n_fault", "n_clean"):
-                    self.assertEqual(entry[k] + block[k], whole[k], k)
+                    self.assertEqual(half[k] + block[k], whole[k], k)
         triples = [json.dumps(e["judge"], sort_keys=True)
                    for e in doc["entries"] if "no_reply" in e]
         self.assertEqual(len(triples), len(set(triples)))
@@ -565,6 +587,30 @@ class TestSection(SimRunCase):
         self.assertIn("is unmeasured", sec["markdown"])
         self.assertNotIn("move_order", sec["markdown"])
         self.assertTrue(sec["markdown"].startswith(sim_run.SIM_REPORT_HEADER))
+
+    def test_the_shipped_keyed_numbers_license_nothing_since_the_a6_miss(self):
+        # #33's multi-turn check (a6, 2026-12-08) missed item 3 on the
+        # shipped triple, so its keyed numbers are a record: no simulator
+        # key is licensed, and the no-reply block, which holds no simulator
+        # output, still is.
+        entries = json.loads((ROOT / "simulations-measured.json")
+                             .read_text("utf-8"))["entries"]
+        (keyed,) = [e for e in entries if e["simulator_key"] is not None]
+        self.assertIs(keyed["bar_met"], False)
+        self.assertNotIn("no_reply", keyed)
+        check = keyed["multi_turn_check"]
+        self.assertEqual((check["n_fault"], check["n_clean"],
+                          check["clean_approval_interrupts_after_a_line"],
+                          check["clean_approval_interrupts_flagged"]),
+                         (29, 27, 17, 2))
+        self.assertTrue(check["outcome"].startswith("miss"))
+        self.assertIsNone(sim_run.matching_entry(
+            entries, keyed["simulator_key"], keyed["judge"]))
+        covered = sim_run.matching_no_reply(entries, keyed["judge"])
+        self.assertIsNone(covered["simulator_key"])
+        self.assertEqual(covered["no_reply"]["transcripts"], 23)
+        self.assertIn("n scored 61", sim_run.measurement_line(
+            covered["no_reply"], covered))
 
     def test_no_flag_option_reads_another_file(self):
         rc, _, proc = script("sim_run.py", "section", "x", "--measured", "y")

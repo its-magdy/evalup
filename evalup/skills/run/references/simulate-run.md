@@ -50,17 +50,18 @@ only as an accepted replay. Never compare two runs' simulated sections.
 
 - **Flags are withheld** unless the plugin's measurements file
   (`simulations-measured.json`, shipped, read only) holds an entry that
-  met the bar for this run's simulator key and judge key. It ships one
-  entry (#33's live check: the opus simulator and judge with
-  `goal-reached` v4, one app); any other triple is withheld, and the
-  section says
+  met the bar for this run's simulator key and judge key. It ships none
+  for a simulator key: #33's multi-turn check of the opus simulator and
+  judge with `goal-reached` v4 (2026-12-08) missed its bar, so every
+  transcript a simulator replied in is withheld, and the section says
   `flags withheld: <key> / rubric sha256 <sha> is unmeasured`. Say that
-  plainly. Never list, describe or hint at the withheld flags, and never
+  plainly; for that opus triple say it was measured and missed, since
+  "unmeasured" there means no measurement that met the bar. Never list, describe or hint at the withheld flags, and never
   read them out of `judged.json` yourself: a withheld flag is not a
   finding. The transcripts are still there to read as 2a's.
 - A conversation that ended on an approval interrupt before any
   simulator reply is matched on the judge key alone and prints its own
-  numbers. Any other transcript with no simulator key is always withheld.
+  numbers (shipped for the opus judge with `goal-reached` v4, one app). Any other transcript with no simulator key is always withheld.
 - When flags are shown, the section leads with the false-flag rate, then
   recall, and gives precision only with the prevalence it was measured at,
   "measured on N apps, not this one". Each flag is `provisional`. Quote

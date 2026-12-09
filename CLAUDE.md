@@ -168,6 +168,11 @@ uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests 
   at its stage-1 gate, twice on one clause: the app never wrote text
   beside an approval card (0 of 3 each time). No judge ran; the entry is
   unchanged. $2.84; live proof $58.23 of $65 (#33 issuecomment-7476354405).
+  **2026-12-08, a6 (a5 again, fresh transcripts) MISSED item 3:** 2 flags
+  on 17 clean approval cards after a simulator line; precision 22/24,
+  recall 22/29, all 56 conversations multi-turn. The entry's keyed
+  numbers now license nothing (`bar_met: false`); only the `no_reply`
+  block shows flags. $2.80; live proof $61.03 of $65.
 - **`claude plugin eval`:** five cases in `evalup/evals/`. The three app-bound
   ones need a Bash-granting sandbox, which this machine refuses (symlinks
   inside `~/.docker`; `DOCKER_CONFIG` does not bypass it); they were proven by
