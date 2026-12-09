@@ -8,7 +8,9 @@
 //     fnmatch's interior `*` is an atomic group, which _pyre refuses, so the translated pattern is matched by its
 //     pieces: each one-character piece through _pyre, the `*`s by the atomic group's own rule (the earliest match
 //     of the fixed run that follows, never revisited).
-//   - CSS, JS, PAGE and EMPTY_PAGE are the Python's text verbatim (String.raw; a backtick is written ${"`"}).
+//   - CSS, JS, PAGE and EMPTY_PAGE are the Python's text verbatim (String.raw). A backtick, and every non-ASCII
+//     character, is written as an interpolation (${"`"}, ${"—"}): Bun turns non-ASCII template text into a \u
+//     escape, which String.raw keeps as six characters.
 import { readFileSync, readdirSync, statSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
@@ -345,6 +347,9 @@ function pathGlob(self: PPath, pattern: string): PPath[] {
   if (root) throw new GlobError("Non-relative patterns are unsupported");
   const parts = rel.split("/").filter((x) => x !== "" && x !== ".");
   if (pattern.endsWith("/")) parts.push("");
+  // A pattern of only "." parts leaves none, and _make_selector reads pattern_parts[0]: an IndexError, which
+  // _load_dir does not catch (a traceback, exit 1).
+  if (parts.length === 0) throw new Error("IndexError: tuple index out of range");
   // _make_selector builds every selector before any is used, so a bad part is refused first.
   const matchers: ((name: string) => boolean)[] = [];
   for (const pat of parts) {
@@ -1058,11 +1063,11 @@ const JS = String.raw`
   // Latest-wins map (trace_id -> annotation) for badges/taxonomy; the
   // append-only log below is what actually gets exported, so re-reviewing a
   // trace never loses the earlier note.
-  // Null-prototype because every key here is authored data — a trace_id, a
+  // Null-prototype because every key here is authored data ${"—"} a trace_id, a
   // case_id, a reviewer-typed category. On a plain {} those inherit
   // Object.prototype, so ${"`"}latest['constructor']${"`"} is truthy on an EMPTY map: the
   // trace renders a done dot, drops out of the "unannotated" filter, and the
-  // reviewer never sees it — the same silently-skipped-work failure the
+  // reviewer never sees it ${"—"} the same silently-skipped-work failure the
   // case_id join below exists to fix, reached by a different door. Object.keys
   // is unaffected; only ${"`"}x.hasOwnProperty(k)${"`"} breaks, hence the .call form.
   var latest = Object.create(null);
@@ -1071,12 +1076,12 @@ const JS = String.raw`
   // Resolve a loaded annotation onto THIS page's records before keying it.
   // Keyed by trace_id alone it would break: a record whose trace_id collided
   // is suffixed to "abc#3", and that suffix is the record's position under
-  // whatever --glob built the page — so an annotation exported from an
+  // whatever --glob built the page ${"—"} so an annotation exported from an
   // earlier page would stop matching the moment the record order shifts (one
   // case added ahead of it is enough) and read as unannotated: no dot, back
   // into the "unannotated only" filter, out of the taxonomy counts.
   // annotation-ux.md names the rule on the write side ("case_id is never
-  // suffixed — join on those, not on the #N id"), and the load path joins the
+  // suffixed ${"—"} join on those, not on the #N id"), and the load path joins the
   // same way. case_id is only usable as a key where it is unique on this
   // page, and old lines may predate it, hence the fallback to trace_id rather
   // than a straight re-key.
@@ -1156,7 +1161,7 @@ const JS = String.raw`
       return counts[b] - counts[a];
     });
     taxEl.innerHTML = cats.length ? '' :
-        '<span class="empty">No categories yet (open-coding stage — ' +
+        '<span class="empty">No categories yet (open-coding stage ${"—"} ' +
         'write free-text critiques; categories emerge from clustering ' +
         'them, see annotation-ux.md).</span>';
     cats.forEach(function (c) {
@@ -1214,7 +1219,7 @@ const JS = String.raw`
       '    <input type="text" id="category" list="category-options" placeholder="category (leave blank while open-coding)" style="max-width:260px">' +
       '    ' + labelNote +
       '  </div>' +
-      '  <textarea id="critique" placeholder="Free-text critique (why pass/fail, what was wrong) — hotkey: c to focus"></textarea>' +
+      '  <textarea id="critique" placeholder="Free-text critique (why pass/fail, what was wrong) ${"—"} hotkey: c to focus"></textarea>' +
       '</div>';
   }
 
@@ -1233,7 +1238,7 @@ const JS = String.raw`
       ts: new Date().toISOString() };
     // A disambiguated id is this VIEWER's ("abc#3", suffixed because two
     // records shared "abc"), and the export is appended to the user's tracked
-    // annotations JSONL — so without this the suffix leaks upstream as an id
+    // annotations JSONL ${"—"} so without this the suffix leaks upstream as an id
     // that exists in no dataset, and the "#3" is not even stable, since it is
     // the record's position under whatever --glob produced this page. Carry
     // the real id alongside it so the annotation stays traceable to the run;
@@ -1250,7 +1255,7 @@ const JS = String.raw`
     // ("unannotated only"), the list has already shifted: cur now points at the
     // next trace, so advancing again steps over it. That would walk every
     // other trace on the way down and pick up the missed ones in reverse off
-    // the end-of-list clamp (A,C,E,G,H,F,D,B for eight traces) — nothing is
+    // the end-of-list clamp (A,C,E,G,H,F,D,B for eight traces) ${"—"} nothing is
     // lost, but a time-boxed session ends up with a strided sample instead of
     // a prefix, which is a poor base for error analysis. Only advance when the
     // record is still there.
@@ -1364,7 +1369,7 @@ const PAGE = String.raw`<!doctype html>
 </div>
 <div class="export">
   <div style="padding:0 1em">
-    <b>Export annotations</b> — copy/download and append to your tracked
+    <b>Export annotations</b> ${"—"} copy/download and append to your tracked
     annotations JSONL (see annotation-ux.md: this viewer does not write to
     disk itself).
     <button id="copy-btn">Copy</button>
@@ -1388,7 +1393,7 @@ margin:4em auto;text-align:center;color:#555}}</style></head>
 <body>
 <h1>Nothing to review</h1>
 <p>{source} contained zero case records. That is a valid outcome (e.g. a
-fresh run before any case executed) — this is not an error. Re-run
+fresh run before any case executed) ${"—"} this is not an error. Re-run
 build_review_viewer.py once the run has produced cases.</p>
 </body></html>
 `;
