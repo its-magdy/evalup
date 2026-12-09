@@ -45,7 +45,7 @@ import {
 } from "./_pyjson.ts";
 import { fmt } from "./_pynum.ts";
 import { DOTALL, type Match, type Pattern, PyReError, compile, search } from "./_pyre.ts";
-import { cpLen, cpSlice, pyRepr, pyStr, sortedStrs } from "./_pystr.ts";
+import { contains, cpLen, cpSlice, pyRepr, pyStr, sortedStrs } from "./_pystr.ts";
 
 /** SCHEMA_TYPES: the type name -> isinstance test. Keys in Python's order. */
 const SCHEMA_TYPES = new Map<string, (v: JsonValue) => boolean>([
@@ -121,7 +121,7 @@ function entryMatches(entry: string, text: string): Matched {
     // /pattern/i (Perl/JS-style trailing flags) is not this convention: refuse to guess and say so.
     return "bad_flag_suffix";
   }
-  return text.includes(nfc(entry));
+  return contains(text, nfc(entry));
 }
 
 /** validate_schema */
