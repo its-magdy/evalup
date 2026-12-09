@@ -1,0 +1,727 @@
+// Write optimize's seal record, reports/holdout-seal.json (#143): a 1:1 port of seal_record.py
+// (docs/ts-port-handoff.md, stage 2b-C). The Python module's docstring is the documentation (and its --help text);
+// each function here names its Python twin.
+//
+// Where the port differs in form, not in result:
+//   - die() exits at once, where Python's SystemExit runs the `finally` blocks on its way out; write_atomic
+//     therefore closes and removes its temp file before it dies.
+//   - tempfile.mkstemp is written out, as write_artifact.ts does: the same prefix, directory, flags (O_EXCL,
+//     O_NOFOLLOW) and mode 0600.
+//   - A version read from a file is an int of any size (_pyjson gives a bigint past 2^53 - 1); comparisons and
+//     max() over them go through intLess/intMax, which order a number and a bigint as Python's ints.
+import { createHash, randomInt } from "node:crypto";
+import {
+  chmodSync,
+  closeSync,
+  constants as fsConstants,
+  fsyncSync,
+  ftruncateSync,
+  linkSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readdirSync,
+  renameSync,
+  unlinkSync,
+  writeSync,
+} from "node:fs";
+
+import { ArgumentParser } from "./_argparse.ts";
+import {
+  BadJSON,
+  SCHEMA_VERSION,
+  SCORING_VERSION,
+  addVersionFlag,
+  die,
+  loadObject,
+  loadText,
+  loadsStrict,
+  osErrorStr,
+  osPath,
+  writeStdout,
+} from "./_common.ts";
+import {
+  type JsonValue,
+  PyDict,
+  type PyKey,
+  PyTypeError,
+  PyValueError,
+  dumps,
+  get,
+  isDict,
+  isInt,
+  items,
+  loads,
+  pyEq,
+  pyTypeName,
+  values,
+} from "./_pyjson.ts";
+import { pyIntFromStr } from "./_pynum.ts";
+import { compile, escape as reEscape } from "./_pyre.ts";
+import { casefold, compareCodePoints, pyRepr, pyStr, splitlines, strip, utf8Decode, utf8Encode } from "./_pystr.ts";
+
+const NAME = "holdout-seal.json";
+const DEFAULT_LEDGER = osPath.join("datasets", "holdout-looks.jsonl");
+const DATASET_YAML = osPath.join("datasets", "dataset.yaml");
+const VERSIONS = ["dataset_version", "scoring_version", "k"] as const;
+
+type Int = number | bigint;
+
+/** is_int (named apart from _pyjson's isInt, which it calls). */
+function isIntValue(value: unknown): value is Int {
+  return isInt(value);
+}
+
+/** a < b over Python ints. */
+function intLess(a: Int, b: Int): boolean {
+  return a < b;
+}
+
+/** max() over Python ints: the first of the largest. */
+function intMax(xs: readonly Int[]): Int {
+  let best = xs[0] as Int;
+  for (const x of xs.slice(1)) if (intLess(best, x)) best = x;
+  return best;
+}
+
+/** str(OSError) with no filename, or with two (`'a' -> 'b'`, as os.link and os.replace word it). */
+function osErrorText(e: unknown, filename: string | null, filename2: string | null = null): string {
+  if (filename === null) {
+    const marker = "\u0000";
+    const withName = osErrorStr(e, marker);
+    const suffix = `: ${pyRepr(marker)}`;
+    return withName.endsWith(suffix) ? withName.slice(0, -suffix.length) : withName;
+  }
+  const text = osErrorStr(e, filename);
+  return filename2 === null || !text.startsWith("[Errno ") ? text : `${text} -> ${pyRepr(filename2)}`;
+}
+
+/** {key: d.get(key) for key in VERSIONS}. */
+function versionsOf(d: PyDict): PyDict {
+  return new PyDict<JsonValue>(VERSIONS.map((key) => [key, get(d, key)]));
+}
+
+/** holdout_run: (run_id, versions) of a finished holdout run, or die saying why. */
+function holdoutRun(runDir: string): [string, PyDict] {
+  if (!osPath.isdir(runDir)) die(`bad input: ${runDir}: not a directory`);
+  const manifestPath = osPath.join(runDir, "manifest.yaml");
+  const resultsPath = osPath.join(runDir, "results.json");
+  for (const path of [manifestPath, resultsPath]) {
+    if (!osPath.isfile(path)) {
+      die(`not recorded: ${runDir} holds no ${osPath.basename(path)} ` + "-- a run directory is reports/<run-id>");
+    }
+  }
+  const manifest = loadObject(manifestPath);
+  const problems: string[] = [];
+  const runId = get(manifest, "run_id");
+  if (!pyEq(runId, osPath.basename(runDir))) {
+    problems.push(`manifest run_id ${pyRepr(runId)} does not match the ` + "directory name");
+  }
+  if (get(manifest, "mode") !== "holdout") {
+    problems.push(`mode is ${pyRepr(get(manifest, "mode"))}: the seal record ` + "names holdout runs only");
+  }
+  for (const key of VERSIONS) {
+    if (!isIntValue(get(manifest, key))) {
+      problems.push(`manifest ${key} is ${pyRepr(get(manifest, key))}, not ` + "an integer");
+    }
+  }
+  const summary = get(loadObject(resultsPath), "summary");
+  const status = isDict(summary) ? get(summary, "status") : null;
+  if (status !== "ok") {
+    problems.push(
+      `results.json status is ${pyRepr(status)}, not 'ok'` +
+        (status === "running"
+          ? ": the run is still going or was cut off -- " +
+            "resume it under the same id (no new look), then " +
+            "record it"
+          : ""),
+    );
+  }
+  if (problems.length > 0) die("not recorded: " + problems.join(" | "));
+  return [runId as string, versionsOf(manifest)];
+}
+
+/** read_record. */
+function readRecord(path: string): PyDict | null {
+  if (!osPath.isfile(path)) return null;
+  let doc: JsonValue;
+  try {
+    doc = loadsStrict(loadText(path) as string);
+  } catch (e) {
+    if (!(e instanceof BadJSON)) throw e;
+    die(`bad input: ${path} is unreadable (${e.message}); move it aside, then ` + "record the noise runs again");
+  }
+  if (!isDict(doc) || !Array.isArray(get(doc, "noise_runs")) || !Array.isArray(get(doc, "candidate_runs"))) {
+    die(`bad input: ${path} is not a seal record; move it aside, then ` + "record the noise runs again");
+  }
+  return doc;
+}
+
+const TEMP_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_";
+
+/** tempfile.mkstemp(prefix=prefix, dir=dir): [fd, path]. Throws the fs error, with the path it was opening. */
+function mkstemp(prefix: string, dir: string): [number, string] {
+  const flags =
+    fsConstants.O_RDWR | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW; // Node opens every fd O_CLOEXEC itself
+  let last: unknown = null;
+  for (let attempt = 0; attempt < 10000; attempt++) {
+    let name = "";
+    for (let i = 0; i < 8; i++) name += TEMP_CHARS[randomInt(TEMP_CHARS.length)];
+    const file = osPath.join(dir, prefix + name);
+    try {
+      return [openSync(file, flags, 0o600), file];
+    } catch (e) {
+      (e as { pyFilename?: string }).pyFilename = file;
+      if ((e as { code?: unknown }).code === "EEXIST") {
+        last = e;
+        continue;
+      }
+      throw e;
+    }
+  }
+  throw last;
+}
+
+/** write_atomic: replace `path` whole through a fresh mkstemp file (never an existing name, never a symlink), with
+ * the mode a plain open would give it. `doc` is JSON, or bytes written as they are. With newName, an existing `path`
+ * is refused instead of replaced (link never overwrites). */
+function writeAtomic(path: string, doc: PyDict | Uint8Array, newName = false): void {
+  let fd: number | null = null;
+  let tmp: string | null = null;
+  let failure: string | null = null;
+  try {
+    try {
+      [fd, tmp] = mkstemp(".evalup-", osPath.dirname(path));
+    } catch (e) {
+      throw Object.assign(e as object, {
+        pyText: osErrorText(e, (e as { pyFilename?: string }).pyFilename ?? osPath.dirname(path)),
+      });
+    }
+    const bytes = doc instanceof Uint8Array ? doc : utf8Encode(dumps(doc, { indent: 2 }) + "\n");
+    try {
+      let off = 0;
+      while (off < bytes.length) off += writeSync(fd, bytes, off);
+      fsyncSync(fd);
+      const owned = fd;
+      fd = null;
+      closeSync(owned);
+    } catch (e) {
+      throw Object.assign(e as object, { pyText: osErrorText(e, null) });
+    }
+    const umask = process.umask();
+    try {
+      chmodSync(tmp, 0o666 & ~umask);
+    } catch (e) {
+      throw Object.assign(e as object, { pyText: osErrorText(e, tmp) });
+    }
+    if (newName) {
+      try {
+        linkSync(tmp, path);
+      } catch (e) {
+        if ((e as { code?: unknown }).code === "EEXIST") {
+          // Python's die() here is a SystemExit: the `except OSError` passes it, the `finally` still runs.
+          throw Object.assign(e as object, { pyRefusal: `refused: ${path} already exists; it was not written` });
+        }
+        throw Object.assign(e as object, { pyText: osErrorText(e, tmp, path) });
+      }
+      try {
+        unlinkSync(tmp);
+      } catch (e) {
+        throw Object.assign(e as object, { pyText: osErrorText(e, tmp) });
+      }
+    } else {
+      try {
+        renameSync(tmp, path);
+      } catch (e) {
+        throw Object.assign(e as object, { pyText: osErrorText(e, tmp, path) });
+      }
+    }
+    tmp = null;
+  } catch (e) {
+    const { pyText, pyRefusal } = e as { pyText?: unknown; pyRefusal?: unknown };
+    if (typeof pyRefusal === "string") failure = pyRefusal;
+    else if (typeof pyText === "string") failure = `cannot write ${path}: ${pyText}`;
+    else throw e;
+  } finally {
+    if (fd !== null) closeSync(fd);
+    if (tmp !== null) {
+      try {
+        unlinkSync(tmp);
+      } catch {
+        // contextlib.suppress(OSError)
+      }
+    }
+  }
+  if (failure !== null) die(failure);
+}
+
+/** same_seal. */
+function sameSeal(doc: PyDict, versions: PyDict): boolean {
+  return VERSIONS.every((key) => pyEq(get(doc, key), get(versions, key)));
+}
+
+/** pair_whole. */
+function pairWhole(doc: PyDict): boolean {
+  const runs = get(doc, "noise_runs");
+  return (Array.isArray(runs) ? runs : []).length === 2;
+}
+
+/** `x in xs` for a list read from JSON. */
+function inList(x: unknown, xs: JsonValue): boolean {
+  return (xs as JsonValue[]).some((y) => pyEq(y, x));
+}
+
+/** require_this_seal. */
+function requireThisSeal(doc: PyDict | null, path: string, versions: PyDict, what: string): asserts doc is PyDict {
+  if (doc === null) {
+    die(`not recorded: ${path} does not exist -- record the noise pair ` + `(\`evalup seal-record noise\`) before a ${what}`);
+  }
+  if (!sameSeal(doc, versions)) {
+    die(
+      `not recorded: this run's ${pyStr(versions)} differ from the record's ` +
+        `${pyStr(versionsOf(doc))}: it is another seal's ` +
+        "record, so measure this seal's noise pair first",
+    );
+  }
+  if (!pairWhole(doc)) {
+    die(
+      `not recorded: the record holds ${(get(doc, "noise_runs") as JsonValue[]).length} noise ` +
+        "run(s), not 2 -- finish the pair, on the unedited app, first",
+    );
+  }
+}
+
+type Outcome = [PyDict, string[], boolean];
+
+/** cmd_noise. */
+function cmdNoise(path: string, runId: string, versions: PyDict): Outcome {
+  let doc = readRecord(path);
+  const notes: string[] = [];
+  if (doc !== null && !sameSeal(doc, versions)) {
+    notes.push(
+      `replaced the record of another seal ` +
+        `(${pyStr(versionsOf(doc))}, noise runs ` +
+        `${pyStr(get(doc, "noise_runs"))})`,
+    );
+    doc = null;
+  }
+  if (doc === null) {
+    doc = new PyDict<JsonValue>([["schema_version", SCHEMA_VERSION]]);
+    for (const [key, value] of items(versions)) doc.set(key, value);
+    doc.set("noise_runs", [runId]);
+    doc.set("champion_run", runId);
+    doc.set("candidate_runs", []);
+  } else if (inList(runId, get(doc, "noise_runs"))) {
+    notes.push(`${runId} is already a noise run: nothing changed`);
+    return [doc, notes, false];
+  } else if (inList(runId, get(doc, "candidate_runs"))) {
+    die(`not recorded: ${runId} is a candidate run of this seal, not a ` + "noise run");
+  } else if (pairWhole(doc)) {
+    die(`not recorded: the pair is whole (${pyStr(get(doc, "noise_runs"))}); a seal ` + "has one noise pair");
+  } else {
+    (get(doc, "noise_runs") as JsonValue[]).push(runId);
+  }
+  return [doc, notes, true];
+}
+
+/** cmd_candidate. */
+function cmdCandidate(path: string, runId: string, versions: PyDict): Outcome {
+  const doc = readRecord(path);
+  requireThisSeal(doc, path, versions, "candidate run");
+  if (inList(runId, get(doc, "noise_runs"))) die(`not recorded: ${runId} is a noise run of this seal`);
+  if (inList(runId, get(doc, "candidate_runs"))) {
+    return [doc, [`${runId} is already a candidate run: nothing ` + "changed"], false];
+  }
+  (get(doc, "candidate_runs") as JsonValue[]).push(runId);
+  return [doc, [], true];
+}
+
+/** cmd_keep. */
+function cmdKeep(path: string, runId: string, versions: PyDict): Outcome {
+  const doc = readRecord(path);
+  requireThisSeal(doc, path, versions, "keep");
+  if (!inList(runId, get(doc, "candidate_runs"))) {
+    die(
+      `not recorded: ${runId} is not a candidate run of this seal ` + "(`evalup seal-record candidate` it first)",
+    );
+  }
+  if (pyEq(get(doc, "champion_run"), runId)) {
+    return [doc, [`${runId} is already the champion: nothing changed`], false];
+  }
+  doc.set("champion_run", runId);
+  return [
+    doc,
+    ["the noise pair measured the previous champion: later " + "looks of this seal are outside multi_look_false_keep_bound"],
+    true,
+  ];
+}
+
+/** cmd_show. */
+function cmdShow(reports: string): PyDict<unknown> {
+  if (!osPath.isdir(reports)) die(`bad input: ${reports}: not a directory`);
+  const path = osPath.join(reports, NAME);
+  const doc = readRecord(path);
+  if (doc === null) {
+    return new PyDict<unknown>([
+      ["record", path],
+      ["exists", false],
+      ["pair_whole", false],
+    ]);
+  }
+  const named: JsonValue[] = [
+    ...(get(doc, "noise_runs") as JsonValue[]),
+    ...(get(doc, "candidate_runs") as JsonValue[]),
+    get(doc, "champion_run"),
+  ];
+  // A set: Python's equality dedupes (1, 1.0 and True are one), and a list or a dict is unhashable.
+  const set = new PyDict<true, PyKey>();
+  for (const r of named) {
+    if (typeof r !== "string" || !osPath.isdir(osPath.join(reports, r))) {
+      if (Array.isArray(r) || isDict(r)) throw new PyTypeError(`unhashable type: '${pyTypeName(r)}'`);
+      if (!set.has(r)) set.set(r, true);
+    }
+  }
+  const missing = [...set.keys()].sort((x, y) => compareCodePoints(pyStr(x), pyStr(y)));
+  return new PyDict<unknown>([
+    ["record", path],
+    ["exists", true],
+    ["seal", doc],
+    ["pair_whole", pairWhole(doc)],
+    ["candidate_looks", (get(doc, "candidate_runs") as JsonValue[]).length],
+    ["missing_run_dirs", missing],
+    ["scoring_version_current", pyEq(get(doc, "scoring_version"), SCORING_VERSION)],
+  ]);
+}
+
+/** read_bytes. */
+function readBytes(path: string): Uint8Array {
+  try {
+    if (path.includes("\0")) throw new PyValueError("embedded null byte");
+    return readFileSync(path);
+  } catch (e) {
+    if (e instanceof PyValueError) throw e;
+    die(`cannot read ${path}: ${osErrorStr(e, path)}`);
+  }
+}
+
+/** bytes == bytes. */
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return Buffer.compare(a, b) === 0;
+}
+
+const DATASET_VERSION_RE = compile(String.raw`(?m)^dataset_version:[ \t]*(\d+)[ \t]*(?:#.*)?$`);
+
+/** current_dataset_version. */
+function currentDatasetVersion(stateDir: string): Int {
+  const path = osPath.join(stateDir, DATASET_YAML);
+  if (!osPath.isfile(path)) {
+    die(`refused: ${path} does not exist, so dataset_version is 1: a ` + "grown seal bumps it first. Nothing written");
+  }
+  const found = DATASET_VERSION_RE.findall(loadText(path) as string) as string[];
+  if (found.length !== 1) {
+    die(
+      `refused: ${path} does not hold one plain \`dataset_version: ` + "<int>` line; set it so, then re-run. Nothing written",
+    );
+  }
+  return pyIntFromStr(found[0] as string);
+}
+
+/** ledger_run_ids: the run ids of a ledger's lines (an unseal line has none). */
+function ledgerRunIds(data: Uint8Array): string[] {
+  const ids: string[] = [];
+  for (const line of splitlines(utf8Decode(data, "replace"))) {
+    let row: JsonValue;
+    try {
+      row = loads(line);
+    } catch (e) {
+      if (e instanceof PyValueError) continue;
+      throw e;
+    }
+    if (isDict(row) && typeof get(row, "run_id") === "string") ids.push(get(row, "run_id") as string);
+  }
+  return ids;
+}
+
+/** safe_run_id: a run id names one directory under reports/: never `.`, `..` or a path. */
+function safeRunId(runId: string): boolean {
+  return !["", ".", ".."].includes(runId) && !runId.includes("/") && osPath.normpath(runId) === runId;
+}
+
+/** old_versions: ({source: dataset_version} the old seal's witnesses give, [the ledger's run ids no manifest gives a
+ * version for]). */
+function oldVersions(reports: string, runIds: string[], record: PyDict | null): [PyDict<Int>, string[]] {
+  const seen = new PyDict<Int>();
+  const unknown: string[] = [];
+  for (const runId of runIds) {
+    const path = osPath.join(reports, runId, "manifest.yaml");
+    let version: JsonValue = null;
+    if (safeRunId(runId) && osPath.isfile(path)) {
+      try {
+        const doc = loadsStrict(loadText(path) as string);
+        version = isDict(doc) ? get(doc, "dataset_version") : null;
+      } catch (e) {
+        if (!(e instanceof BadJSON)) throw e;
+        version = null;
+      }
+    }
+    if (isIntValue(version)) seen.set(`reports/${runId}/manifest.yaml`, version);
+    else unknown.push(runId);
+  }
+  if (record !== null && isIntValue(get(record, "dataset_version"))) {
+    seen.set(`reports/${NAME}`, get(record, "dataset_version") as Int);
+  }
+  return [seen, unknown];
+}
+
+/** archived_versions: the <N> of every <stem>-v<N>.jsonl in `directory`, whatever its case. */
+function archivedVersions(directory: string, stem: string): Int[] {
+  const pattern = compile(reEscape(casefold(stem)) + String.raw`-v(\d+)\.jsonl`);
+  const out: Int[] = [];
+  for (const name of readdirSync(directory)) {
+    const m = pattern.fullmatch(casefold(name));
+    if (m) out.push(pyIntFromStr(m.group(1) as string));
+  }
+  return out.sort((a, b) => (intLess(a, b) ? -1 : intLess(b, a) ? 1 : 0));
+}
+
+/** copy_verified: write `data` to the new name `path` and read it back. Returns true when it wrote. */
+function copyVerified(path: string, data: Uint8Array, what: string): boolean {
+  if (osPath.lexists(path)) {
+    if (!osPath.islink(path) && osPath.isfile(path) && sameBytes(readBytes(path), data)) return false;
+    die(
+      `refused: ${path} already exists and is not this ${what}: this ` +
+        "seal was archived already, or the name is taken. Nothing " +
+        "written",
+    );
+  }
+  writeAtomic(path, data, true);
+  if (!sameBytes(readBytes(path), data)) {
+    unlinkSync(path);
+    die(`refused: ${path} did not read back as the ${what}; removed it. ` + "Nothing else written");
+  }
+  return true;
+}
+
+/** empty_in_place: empty the ledger's own inode, after checking it still holds `data`. */
+function emptyInPlace(ledger: string, data: Uint8Array): boolean {
+  const fd = openSync(ledger, fsConstants.O_RDWR);
+  try {
+    const chunks: Buffer[] = [];
+    const buf = Buffer.alloc(65536);
+    for (;;) {
+      const n = readSync(fd, buf, 0, buf.length, null);
+      if (n === 0) break;
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+    }
+    if (!sameBytes(Buffer.concat(chunks), data)) return false;
+    ftruncateSync(fd, 0);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  return true;
+}
+
+/** stale_record. */
+function staleRecord(record: PyDict | null, current: Int): boolean {
+  if (record === null) return false;
+  const version = get(record, "dataset_version");
+  return isIntValue(version) && intLess(version, current);
+}
+
+/** move_record: copy an older seal's record to holdout-seal-v<its version>.json, verified, then remove it. */
+function moveRecord(reports: string, recordPath: string, record: PyDict): string {
+  const target = osPath.join(reports, `holdout-seal-v${pyStr(get(record, "dataset_version"))}.json`);
+  copyVerified(target, readBytes(recordPath), "seal record");
+  unlinkSync(recordPath);
+  return target;
+}
+
+/** cmd_archive. */
+function cmdArchive(stateDir: string, ledgerArg: string, fromVersion: Int | null): PyDict<unknown> {
+  if (!osPath.isdir(stateDir)) die(`bad input: ${stateDir}: not a directory`);
+  const ledger = osPath.isabs(ledgerArg) ? ledgerArg : osPath.join(stateDir, ledgerArg);
+  if (!ledger.endsWith(".jsonl")) {
+    die(`bad input: --holdout-ledger must be a .jsonl file (got ` + `${pyRepr(ledgerArg)})`);
+  }
+  if (osPath.islink(ledger)) {
+    die(
+      `refused: ${ledger} is a symlink; the runner appends to its ` +
+        "target. Archive that file by its own path. Nothing written",
+    );
+  }
+  const data = osPath.isfile(ledger) ? readBytes(ledger) : new Uint8Array();
+  const looks = splitlines(utf8Decode(data, "replace")).filter((line) => strip(line)).length;
+  const reports = osPath.join(stateDir, "reports");
+  const recordPath = osPath.join(reports, NAME);
+  const record = osPath.isdir(reports) ? readRecord(recordPath) : null;
+  if (!looks) {
+    const out = new PyDict<unknown>([
+      ["archived", false],
+      ["ledger", ledger],
+      ["looks", 0],
+      ["seal_record", null],
+      ["notes", ["the ledger has no line: nothing to archive. This " + "seal starts with all 5 looks"]],
+    ]);
+    if (record !== null) {
+      const current = currentDatasetVersion(stateDir);
+      if (staleRecord(record, current)) {
+        const moved = moveRecord(reports, recordPath, record);
+        out.set("seal_record", moved);
+        (get(out, "notes") as string[]).push(
+          `moved an older seal's record to ${moved} ` + "(an archive cut off before its last step?)",
+        );
+      }
+    }
+    return out;
+  }
+  const current = currentDatasetVersion(stateDir);
+  const [seen, unknown] = oldVersions(reports, ledgerRunIds(data), record);
+  if (unknown.length > 0 && fromVersion === null) {
+    die(
+      `refused: no readable manifest gives the dataset_version of ` +
+        `the ledger's run(s) ${pyStr(unknown)}: one may be this seal's look. ` +
+        "Restore reports/<run-id>, or pass --from-version <N> if you " +
+        "know they are the old seal's. Nothing written",
+    );
+  }
+  let old: Int;
+  if (fromVersion !== null) {
+    if (seen.size > 0 && !pyEq(intMax(values(seen)), fromVersion)) {
+      die(
+        `refused: --from-version ${fromVersion} is not the old ` +
+          `seal's version these record: ${pyStr(seen)}. Nothing written`,
+      );
+    }
+    old = fromVersion;
+  } else if (seen.size > 0) {
+    old = intMax(values(seen));
+  } else {
+    die(
+      "refused: no manifest of the ledger's runs and no seal record " +
+        "names the old seal's dataset_version; pass --from-version <N> " +
+        "(the dataset_version before the grow). Nothing written",
+    );
+  }
+  const stem = ledger.slice(0, -".jsonl".length);
+  const archived = archivedVersions(osPath.dirname(ledger), osPath.basename(stem));
+  const archive = `${stem}-v${old}.jsonl`;
+  const resumed = osPath.isfile(archive) && !osPath.islink(archive) && sameBytes(readBytes(archive), data);
+  const above = archived.filter((v) => !(resumed && pyEq(v, old)));
+  if (!intLess(intMax([old, ...above]), current)) {
+    die(
+      `refused: datasets/dataset.yaml's dataset_version is ${current}, ` +
+        `not above the old seal's ${old} and every archived version ` +
+        `${pyStr(archived)}: bump it with the grow first (a new seal is a new ` +
+        "dataset_version). Nothing written",
+    );
+  }
+  if (record !== null && staleRecord(record, current)) {
+    const target = osPath.join(reports, `holdout-seal-v${pyStr(get(record, "dataset_version"))}.json`);
+    if (osPath.lexists(target) && !sameBytes(readBytes(target), readBytes(recordPath))) {
+      die(`refused: ${target} already exists and is not this seal ` + "record. Nothing written");
+    }
+  }
+
+  const digest = createHash("sha256").update(data).digest("hex");
+  const wrote = copyVerified(archive, data, "ledger");
+  if (!emptyInPlace(ledger, data)) {
+    if (wrote) unlinkSync(archive);
+    die(
+      "refused: the ledger changed while archiving (a holdout run " +
+        "appended?); the ledger is unchanged" +
+        (wrote ? "; removed the archive" : "") +
+        ". Re-run once no run is going",
+    );
+  }
+  const notes = [
+    `the ledger's ${looks} look(s) of dataset_version ${old} are in ` +
+      `${archive}; the ledger is empty, so this seal (dataset_version ` +
+      `${current}) starts with all 5 looks`,
+  ];
+  if (!wrote) {
+    notes.push(`${archive} already held these bytes: an earlier ` + "archive was cut off, and this one finished it");
+  }
+  const out = new PyDict<unknown>([
+    ["archived", true],
+    ["ledger", ledger],
+    ["archive", archive],
+    ["looks", looks],
+    ["sha256", digest],
+    ["from_version", old],
+    ["dataset_version", current],
+    ["seal_record", null],
+  ]);
+  if (record !== null && staleRecord(record, current)) {
+    const moved = moveRecord(reports, recordPath, record);
+    out.set("seal_record", moved);
+    notes.push(
+      `the old seal's record is ${moved}: ` +
+        "`evalup seal-record show` now finds none, so this " +
+        "seal's noise pair comes first",
+    );
+  } else if (record !== null) {
+    notes.push(
+      `${recordPath} is at dataset_version ` +
+        `${pyRepr(get(record, "dataset_version"))}, not an older ` +
+        "seal's: left in place",
+    );
+  }
+  out.set("notes", notes);
+  return out;
+}
+
+const DESCRIPTION = "Write optimize's seal record, reports/holdout-seal.json (#143). See seal_record.py's docstring.";
+
+export function main(argv: string[]): number {
+  const ap = new ArgumentParser({ description: DESCRIPTION });
+  addVersionFlag(ap);
+  ap.addArgument("command", { choices: ["noise", "candidate", "keep", "show", "archive"] });
+  ap.addArgument("target", { help: "reports/<run-id> (show: reports; " + "archive: the state dir)" });
+  ap.addArgument("--holdout-ledger", {
+    default: DEFAULT_LEDGER,
+    help: "archive: the run plan's paths.holdout_ledger, " + `relative to the state dir (default ${DEFAULT_LEDGER})`,
+  });
+  ap.addArgument("--from-version", {
+    type: "int",
+    metavar: "N",
+    help: "archive: the dataset_version before the grow, when " + "no manifest of the ledger's runs names it",
+  });
+  const a = ap.parseArgs(argv);
+  const command = a["command"] as string;
+  const holdoutLedger = a["holdout_ledger"] as string;
+  const fromVersion = (a["from_version"] as Int | null) ?? null;
+  const target = osPath.abspath(a["target"] as string);
+  if (command !== "archive" && (fromVersion !== null || holdoutLedger !== DEFAULT_LEDGER)) {
+    ap.error("--holdout-ledger and --from-version are archive's only");
+  }
+  if (command === "archive") {
+    writeStdout(dumps(cmdArchive(target, holdoutLedger, fromVersion), { indent: 2 }) + "\n");
+    return 0;
+  }
+  if (command === "show") {
+    writeStdout(dumps(cmdShow(target), { indent: 2 }) + "\n");
+    return 0;
+  }
+  const [runId, versions] = holdoutRun(target);
+  const path = osPath.join(osPath.dirname(target), NAME);
+  const cmd = command === "noise" ? cmdNoise : command === "candidate" ? cmdCandidate : cmdKeep;
+  const [doc, notes, changed] = cmd(path, runId, versions);
+  if (changed) writeAtomic(path, doc);
+  writeStdout(
+    dumps(
+      new PyDict<unknown>([
+        ["record", path],
+        ["seal", doc],
+        ["changed", changed],
+        ["pair_whole", pairWhole(doc)],
+        ["candidate_looks", (get(doc, "candidate_runs") as JsonValue[]).length],
+        ["notes", notes],
+      ]),
+      { indent: 2 },
+    ) + "\n",
+  );
+  return 0;
+}
+
+if (import.meta.main) process.exit(main(process.argv.slice(2)));
