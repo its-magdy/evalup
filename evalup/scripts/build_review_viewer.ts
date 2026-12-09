@@ -350,6 +350,9 @@ function pathGlob(self: PPath, pattern: string): PPath[] {
   // A pattern of only "." parts leaves none, and _make_selector reads pattern_parts[0]: an IndexError, which
   // _load_dir does not catch (a traceback, exit 1).
   if (parts.length === 0) throw new Error("IndexError: tuple index out of range");
+  // An empty first part (`./`, `.//`) is a _TerminatingSelector, which in 3.11 has no select_from: an
+  // AttributeError, a traceback, exit 1.
+  if (parts[0] === "") throw new Error("AttributeError: '_TerminatingSelector' object has no attribute 'select_from'");
   // _make_selector builds every selector before any is used, so a bad part is refused first.
   const matchers: ((name: string) => boolean)[] = [];
   for (const pat of parts) {

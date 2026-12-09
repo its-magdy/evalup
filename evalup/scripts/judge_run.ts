@@ -20,7 +20,7 @@ import {
   openSync,
   readFileSync,
   readdirSync,
-  rmSync,
+  rmdirSync,
   statSync,
   unlinkSync,
   writeSync,
@@ -787,7 +787,8 @@ function cmdPlan(a: Args): void {
 }
 
 /** shutil.rmtree(path, ignore_errors=True): a real directory only (rmtree refuses a symlink, and leaves a file
- * where it is), whatever can be removed. */
+ * where it is), then whatever can be removed: an entry that fails is skipped and the walk goes on, as rmtree's
+ * ignored onerror does. Names are bytes, so a non-UTF-8 name is removed too. */
 function rmtreeIgnoreErrors(path: string): void {
   let st;
   try {
@@ -796,8 +797,36 @@ function rmtreeIgnoreErrors(path: string): void {
     return;
   }
   if (!st.isDirectory()) return;
+  rmtreeWalk(Buffer.from(path));
+}
+
+function rmtreeWalk(dir: Buffer): void {
+  let names: Buffer[] = [];
   try {
-    rmSync(path, { recursive: true, force: true });
+    names = readdirSync(dir, { encoding: "buffer" });
+  } catch {
+    // ignore_errors=True
+  }
+  for (const name of names) {
+    const child = Buffer.concat([dir, Buffer.from("/"), name]);
+    let st;
+    try {
+      st = lstatSync(child);
+    } catch {
+      continue;
+    }
+    if (st.isDirectory()) {
+      rmtreeWalk(child);
+    } else {
+      try {
+        unlinkSync(child);
+      } catch {
+        // ignore_errors=True
+      }
+    }
+  }
+  try {
+    rmdirSync(dir);
   } catch {
     // ignore_errors=True
   }
@@ -1366,8 +1395,10 @@ function checkReply(obj: Dict | null, launch: unknown, snap: unknown): [string, 
     if (!order.has(id)) throw new Error(`KeyError: ${pyRepr(id)}`);
     return order.get(id) as number;
   };
-  out.sort((x, y) => indexOf(x) - indexOf(y));
-  return ["ok", null, modelId, out];
+  // list.sort(key=...) computes every key before it compares, so a missing id raises even for one row.
+  const keyed = out.map((r) => [indexOf(r), r] as const);
+  keyed.sort((x, y) => x[0] - y[0]);
+  return ["ok", null, modelId, keyed.map(([, r]) => r)];
 }
 
 /** self_test_side_ok: [ok, reason] for one side of a rubric's self-test (SS3). */
