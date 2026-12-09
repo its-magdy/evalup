@@ -1,0 +1,2790 @@
+// Suite-level linter for eval cases: a 1:1 port of validate_cases.py (docs/ts-port-handoff.md, stage 2b-D). The
+// Python module's docstring is the documentation (input format, what counts as graded, ERROR vs WARN, schema
+// versions, rubric files, business rules and their bindings); each function here names its Python twin.
+//
+// Where Python and TypeScript differ in a way a reader could trip on:
+//   - Python sets of strings are JavaScript Sets; a set that is printed is sorted first, as the Python sorts it.
+//   - `x in y` on a value whose type the Python does not check is pyIn: a list's items, a dict's keys, a str's
+//     substrings, and a TypeError otherwise, as Python raises (an uncaught exception, exit 1, in both).
+//   - The one user pattern (check_echo_assertions' /regex/ entry) is matched by _pyre under runBounded, and a
+//     pattern _pyre refuses lands where Python's re.error does (§3).
+import { readFileSync } from "node:fs";
+
+import { ArgumentParser } from "./_argparse.ts";
+import {
+  ATTACK_CATEGORIES,
+  BadJSON,
+  CALL_SCOPES,
+  HARNESS_VERSION,
+  MATRIX_KEY_OF_LAYER,
+  ORDER_MODES,
+  QUERYABLE_TRACE_SOURCES,
+  RegexTimeout,
+  SCHEMA_VERSION,
+  addVersionFlag,
+  conversationTurns,
+  die,
+  loadText,
+  loadsStrict,
+  nfc,
+  overlayExpect,
+  replaySha256,
+  replaySha256BeforeHashed,
+  runBounded,
+  unsafeCaseId,
+  writeStdout,
+} from "./_common.ts";
+import {
+  type JsonValue,
+  PyDict,
+  type PyKey,
+  PyTypeError,
+  dumps,
+  get,
+  isBool,
+  isDict,
+  isFloat,
+  isInt,
+  items,
+  keys,
+  pyDict,
+  pyEq,
+  pyTypeName,
+  truthy,
+  values,
+} from "./_pyjson.ts";
+import { fmt, toNumber, trueDiv } from "./_pynum.ts";
+import { IGNORECASE, PyReError, compile, search as reSearch } from "./_pyre.ts";
+import { casefold, compareCodePoints, cpArray, cpLen, cpSlice, decodeTextFile, pyRepr, pyStr, rsplit, sortedStrs, splitlines, strip } from "./_pystr.ts";
+import { criterionRules, rubricFindings, splitPin } from "./_rubric.ts";
+
+type Dict = PyDict<JsonValue>;
+
+export const CATEGORIES = ["happy", "multistep", "edge", "ambiguous", "oos", "adversarial-refusal", "noise"] as const;
+export const TEST_TYPES = ["MFT", "INV", "DIR"] as const;
+// The four legal splits (generate/SKILL.md SS4). `smoke` and `canary` are subsets of `full`; `holdout` is mutually
+// exclusive with all three -- that exclusivity is what the seal rests on, so it is checked, not assumed.
+export const SPLITS = ["full", "smoke", "holdout", "canary"] as const;
+
+// expect key -> the capability layer that grades it. `http` is deliberately absent; see the module docstring.
+export const LAYER_OF_EXPECT: PyDict<string> = pyDict<string>({
+  route: "routing",
+  route_acceptable: "routing",
+  tools: "trajectory",
+  args: "tool_selection",
+  result: "execution",
+  authz: "authz",
+  answer: "answer_quality",
+  format: "answer_quality",
+});
+// `state` is NOT in the map above, deliberately (validate_cases.py says why). Reserved expect keys: present in
+// case-format.md, scored by nothing. The value is the sentence the per-case WARN explains itself with.
+export const RESERVED_EXPECT: PyDict<string> = pyDict<string>({
+  state:
+    "no state-diff scorer exists in the harness; run_cases.py " +
+    "never compares environment snapshots, so the state layer is " +
+    "never scored (`unscored`, or `unscorable` when the matrix " +
+    "disables `state`)",
+});
+export const LAYERS = ["routing", "tool_selection", "trajectory", "execution", "authz", "answer_quality"] as const;
+
+// A review stamped by the thing that generated the case. Anchored: a human reviewer named "Generosa" is not a
+// machine.
+export const MACHINE_REVIEWER = compile(String.raw`^(generate|generate-review|test-generator|auto|machine)`, IGNORECASE);
+// Who may confirm a business rule: a person, by name (validate_cases.py says why, #100 included).
+export const MACHINE_CONFIRMER = compile(
+  String.raw`(?<![a-z0-9])(anthropic|discover|evalup|assistant|agent|ai|llm|` +
+    String.raw`model|openai|copilot|bot|generated?|` +
+    String.raw`test-generator|auto|automatic|machine|system|` +
+    // relayed: someone (something) answered for the person named
+    String.raw`delegat(?:e[ds]?|ing|ions?)|relay(?:ed|ing)|prox(?:y|ied)|` +
+    String.raw`on[ -]behalf|sub-?agents?|` +
+    // model families an owner's delegate is likely to be, with a version fused on or not. The o-series only with
+    // its suffix: a bare "o1" is a ticket or a tier.
+    String.raw`(?:claude|chatgpt|gpt|gemini|fable|opus|sonnet|haiku|grok|llama|` +
+    String.raw`mistral|mixtral|gemma|qwen|deepseek|codex|kimi|cohere|command-r|` +
+    String.raw`perplexity|cursor)(?:[0-9][0-9a-z.]*)?|o[134]-?(?:mini|pro))` +
+    String.raw`(?![a-z0-9])`,
+  IGNORECASE,
+);
+
+/** machine_signed: whether `by` -- a rule's confirmed_by or a case's review.by -- is not one person's own word. */
+export function machineSigned(by: unknown): boolean {
+  return !isNonemptyStr(by) || !!MACHINE_REVIEWER.match(strip(by)) || !!MACHINE_CONFIRMER.search(by);
+}
+
+// Expectations copied out of the app's own source grade the app against itself.
+export const SOURCE_DERIVED = compile(
+  String.raw`verified against|read .*\.(cs|py|ts|java|go)\b|` + String.raw`per the (guard|implementation|source)`,
+  IGNORECASE,
+);
+
+// The id shape score_authz.py's default recognizer can scope by; kept in sync with RECORD_ID_RE / id_prefix()
+// there.
+export const ID_SHAPED = compile(String.raw`[A-Za-z]{1,8}[-_]`);
+
+export const CATEGORY_SKEW_THRESHOLD = 0.4;
+export const CATEGORY_SKEW_MIN_CASES = 5;
+export const METAMORPHIC_SUITE_MIN = 10;
+export const ALL_ONE_OFF_MIN_CASES = 5;
+
+// -- Python operations the port needs ---------------------------------------------------------------------------
+
+/** `item in container` for a value whose type the Python does not check. */
+function pyIn(item: unknown, container: unknown): boolean {
+  if (Array.isArray(container)) return container.some((x) => x === item || pyEq(x, item));
+  if (container instanceof PyDict) return container.has(item);
+  if (typeof container === "string") {
+    if (typeof item !== "string") {
+      throw new PyTypeError(`'in <string>' requires string as left operand, not ${pyTypeName(item)}`);
+    }
+    return container.includes(item);
+  }
+  throw new PyTypeError(`argument of type '${pyTypeName(container)}' is not iterable`);
+}
+
+/** `item in (value or [])`. */
+function inOrEmpty(item: unknown, value: unknown): boolean {
+  return pyIn(item, truthy(value) ? value : []);
+}
+
+/** `for x in value`: a list's items, a dict's keys, a str's characters; TypeError otherwise. */
+function pyIter(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value;
+  if (value instanceof PyDict) return keys(value);
+  if (typeof value === "string") return cpArray(value);
+  throw new PyTypeError(`'${pyTypeName(value)}' object is not iterable`);
+}
+
+/** `x in (a, b, ...)` for a tuple of constants: equality only, so an unhashable x is just absent. */
+function inTuple(x: unknown, tuple: readonly unknown[]): boolean {
+  return tuple.some((t) => pyEq(t, x));
+}
+
+/** isinstance(x, int), bool included. */
+function isIntOrBool(x: unknown): x is number | bigint | boolean {
+  return isInt(x) || isBool(x);
+}
+
+/** The numeric value of an int or bool, for Python's `>` between two of them. */
+function intValue(x: number | bigint | boolean): bigint {
+  if (typeof x === "boolean") return x ? 1n : 0n;
+  return BigInt(x);
+}
+
+/** sys.stdin.read(), as text. */
+function readStdin(): string {
+  return decodeTextFile(readFileSync(0));
+}
+
+/** `sys.stdin.read() if path == "-" else load_text(path)`. */
+function readInput(path: string): string {
+  return path === "-" ? readStdin() : (loadText(path) as string);
+}
+
+
+/** mapping: the value if it is an object, else {} -- for probing OPTIONAL blocks. */
+export function mapping(value: unknown): Dict {
+  return isDict(value) ? (value as Dict) : new PyDict<JsonValue>();
+}
+
+/** is_nonempty_str. */
+export function isNonemptyStr(value: unknown): value is string {
+  return typeof value === "string" && strip(value) !== "";
+}
+
+/** What a finding's case_id can be: an id, a label, None, or (rubric_missing) whatever `id` the case holds. */
+type CaseId = JsonValue;
+
+/** The two calls the per-expect checks make: Report and Scoped both answer them. */
+export interface Reporter {
+  error(caseId: CaseId, code: string, message: string): void;
+  warn(caseId: CaseId, code: string, message: string): void;
+}
+
+/** Report: findings plus the strict-promotion rule, in one place. */
+export class Report implements Reporter {
+  readonly strict: boolean;
+  readonly findings: Dict[] = [];
+
+  constructor(strict: boolean) {
+    this.strict = strict;
+  }
+
+  error(caseId: CaseId, code: string, message: string): void {
+    this.findings.push(pyDict<JsonValue>({ case_id: caseId, severity: "ERROR", code, message }));
+  }
+
+  warn(caseId: CaseId, code: string, message: string): void {
+    this.findings.push(pyDict<JsonValue>({ case_id: caseId, severity: this.strict ? "ERROR" : "WARN", code, message }));
+  }
+
+  /** advise: a WARN that --strict leaves a WARN (schema_version, stage_renamed, answer_after_interrupt). */
+  advise(caseId: CaseId, code: string, message: string): void {
+    this.findings.push(pyDict<JsonValue>({ case_id: caseId, severity: "WARN", code, message }));
+  }
+
+  hasErrors(): boolean {
+    return this.findings.some((f) => f.get("severity") === "ERROR");
+  }
+}
+
+// What each state file is called in a finding, the skill that rewrites it, and the pre-#38 key that meant the
+// same thing.
+export const SCHEMA_FILES = new Map<string, [string, string, string | null]>([
+  ["case", ["the case file", "/evalup:generate", null]],
+  ["adapter", ["adapter.yaml", "/evalup:discover", "adapter_version"]],
+  ["profile", ["profile.yaml", "/evalup:discover", "profile_version"]],
+  ["manifest", ["datasets/dataset.yaml", "/evalup:generate", null]],
+]);
+
+/** check_schema_version(rep, doc, kind, case_id=None). */
+export function checkSchemaVersion(rep: Report, doc: Dict, kind: string, caseId: CaseId = null): void {
+  const [name, skill, legacy] = SCHEMA_FILES.get(kind) as [string, string, string | null];
+  const value = get(doc, "schema_version");
+  const migrate =
+    `add \`schema_version: ${SCHEMA_VERSION}\` at the top of ` +
+    `${name} (unversioned files differ from version ` +
+    `${SCHEMA_VERSION} in nothing else), or let ${skill} rewrite it`;
+  if (value === null) {
+    if (legacy && get(doc, legacy) !== null) {
+      rep.advise(
+        caseId,
+        "schema_version_missing",
+        `${name} has \`${legacy}: ${pyRepr(get(doc, legacy))}\`, the ` +
+          "pre-#38 name of `schema_version` -- rename the key " +
+          `to \`schema_version: ${SCHEMA_VERSION}\`, or let ` +
+          `${skill} rewrite it`,
+      );
+    } else {
+      rep.advise(
+        caseId,
+        "schema_version_missing",
+        `${name} has no schema_version: it was written by an ` + `evalup older than the field -- ${migrate}`,
+      );
+    }
+  } else if (!isInt(value)) {
+    rep.advise(
+      caseId,
+      "schema_version_invalid",
+      `${name}: schema_version ${pyRepr(value)} is not an integer -- ` + `set it to ${SCHEMA_VERSION}`,
+    );
+  } else if (value < SCHEMA_VERSION) {
+    rep.advise(
+      caseId,
+      "schema_version_old",
+      `${name} is at schema_version ${pyStr(value)}, this evalup writes ` + `${SCHEMA_VERSION} -- ${migrate}`,
+    );
+  } else if (value > SCHEMA_VERSION) {
+    rep.advise(
+      caseId,
+      "schema_version_newer",
+      `${name} is at schema_version ${pyStr(value)}, newer than this ` +
+        `evalup understands (${SCHEMA_VERSION}) -- update the ` +
+        "plugin before trusting this lint",
+    );
+  }
+}
+
+/** load_json_object(path, what). */
+export function loadJsonObject(path: string, what: string): Dict {
+  const text = readInput(path);
+  let value: JsonValue;
+  try {
+    value = loadsStrict(text);
+  } catch (e) {
+    if (!(e instanceof BadJSON)) throw e;
+    die(`bad input: ${path}: ${e.message}`);
+  }
+  if (!isDict(value)) die(`${path}: expected a JSON object (${what}), got ` + `${pyTypeName(value)}`);
+  return value;
+}
+
+/** load_cases: read the suite as JSON, then JSONL, then die. */
+export function loadCases(path: string): Dict[] {
+  const text = readInput(path);
+  if (!strip(text)) die(`bad input: ${path}: no cases (empty input)`);
+  let doc: JsonValue;
+  try {
+    doc = loadsStrict(text);
+  } catch (wholeErr) {
+    if (!(wholeErr instanceof BadJSON)) throw wholeErr;
+    const rows: JsonValue[] = [];
+    splitlines(text).forEach((raw, i) => {
+      const lineno = i + 1;
+      const line = strip(raw);
+      if (!line) return;
+      let row: JsonValue;
+      try {
+        row = loadsStrict(line);
+      } catch (e) {
+        if (!(e instanceof BadJSON)) throw e;
+        // Not valid as one document and not valid as JSONL: report the whole-document error.
+        die(`bad input: ${path}: ${wholeErr.message}`);
+      }
+      if (!isDict(row)) die(`bad input: ${path}:${lineno}: expected a case object, got ` + `${pyTypeName(row)}`);
+      rows.push(row);
+    });
+    doc = rows;
+  }
+  if (isDict(doc)) {
+    // {"cases": [...]} or a single bare case.
+    doc = get(doc, "cases", [doc]);
+  }
+  if (!Array.isArray(doc)) die(`bad input: ${path}: expected a list of case objects, got ` + `${pyTypeName(doc)}`);
+  doc.forEach((case_, i) => {
+    if (!isDict(case_)) die(`bad input: ${path}: cases[${i}] must be an object, got ` + `${pyTypeName(case_)}`);
+  });
+  if (doc.length === 0) die(`bad input: ${path}: no cases`);
+  return doc as Dict[];
+}
+
+/** load_matrix: the profile's capability_matrix as an object; null without one. */
+export function loadMatrix(path: string | null): Dict | null {
+  if (path === null) return null;
+  let doc: JsonValue;
+  try {
+    doc = loadsStrict(loadText(path) as string);
+  } catch (e) {
+    if (!(e instanceof BadJSON)) throw e;
+    die(`bad input: ${path}: ${e.message}`);
+  }
+  if (!isDict(doc)) die(`${path}: expected a JSON object (a capability_matrix), got ` + `${pyTypeName(doc)}`);
+  // PRESENCE, not truthiness (validate_cases.py says why).
+  if (doc.has("capability_matrix")) doc = mapping(get(doc, "capability_matrix"));
+  return doc;
+}
+
+/** enabled_layers: the set of layers currently graded, from a profile capability_matrix. */
+export function enabledLayers(matrix: Dict | null): Set<string> {
+  if (matrix === null) return new Set(LAYERS);
+  const enabled = new Set<string>();
+  for (const layer of LAYERS) {
+    const entry = get(matrix, layer);
+    if (entry === null) enabled.add(layer);
+    else if (isDict(entry)) {
+      if (truthy(get(entry, "enabled", true))) enabled.add(layer);
+    } else if (truthy(entry)) enabled.add(layer);
+  }
+  return enabled;
+}
+
+/** check_matrix_keys: a report row's name written as a matrix key. */
+export function checkMatrixKeys(rep: Report, matrix: Dict): void {
+  for (const name of sortedStrs(keys(matrix))) {
+    const key = get(MATRIX_KEY_OF_LAYER, name, name);
+    if (key === name) continue;
+    rep.warn(
+      null,
+      "not_a_matrix_key",
+      `capability_matrix.${name} is a report row's name, not a ` +
+        "matrix key, and the runner ignores it: " +
+        (key
+          ? `the \`${name}\` row is switched by \`${key}\`, so put the ` + "entry there"
+          : `no key switches \`${name}\` off (every case gets \`http\`, ` + "a collected trace triggers `loops`)"),
+    );
+  }
+}
+
+/** asserts_something: whether an expect entry carries a real assertion. */
+export function assertsSomething(value: unknown): boolean {
+  if (isBool(value)) return false;
+  return !(
+    value === null ||
+    value === undefined ||
+    pyEq(value, 0) ||
+    (isDict(value) && value.size === 0) ||
+    (Array.isArray(value) && value.length === 0) ||
+    value === ""
+  );
+}
+
+type Shape = "dict" | "str" | "list";
+// The shape each expect key must have to assert anything.
+export const EXPECT_SHAPE: PyDict<Shape> = pyDict<Shape>({
+  tools: "dict",
+  args: "dict",
+  result: "dict",
+  authz: "dict",
+  answer: "dict",
+  state: "dict",
+  format: "dict",
+  route: "str",
+  route_acceptable: "list",
+});
+
+/** isinstance(value, shape). */
+function hasShape(value: unknown, shape: Shape): boolean {
+  return shape === "dict" ? isDict(value) : shape === "str" ? typeof value === "string" : Array.isArray(value);
+}
+
+/** asserted_layers: every layer this case asserts something in, ignoring `http`. */
+export function assertedLayers(expect: Dict): Set<string> {
+  const layers = new Set<string>();
+  for (const [key, layer] of items(LAYER_OF_EXPECT)) {
+    const value = get(expect, key);
+    if (!assertsSomething(value)) continue;
+    const shape = EXPECT_SHAPE.get(key);
+    if (shape !== undefined && !hasShape(value, shape)) continue;
+    layers.add(layer);
+  }
+  return layers;
+}
+
+/** reserved_expectations: the RESERVED expect keys this case actually asserts something in. */
+export function reservedExpectations(expect: Dict): Set<string> {
+  return new Set(keys(RESERVED_EXPECT).filter((key) => assertsSomething(get(expect, key))));
+}
+
+/** check_reserved_fields: WARN on every field the case format offers that nothing scores. */
+export function checkReservedFields(rep: Reporter, caseId: CaseId, case_: Dict, expect: Dict): void {
+  for (const key of sortedStrs(reservedExpectations(expect))) {
+    rep.warn(
+      caseId,
+      "reserved_expectation",
+      `expect.${key} is RESERVED: ${RESERVED_EXPECT.get(key) as string}. The rest ` +
+        "of this case still scores; this key contributes nothing to " +
+        "its verdict",
+    );
+  }
+
+  if (assertsSomething(get(case_, "seed_state"))) {
+    rep.warn(
+      caseId,
+      "seed_state_not_loaded",
+      `seed_state ${pyRepr(case_.get("seed_state"))} is not loaded by ` +
+        "anything: run_cases.py never invokes environment.seed, " +
+        ".reset or .snapshot_state, so this case runs against " +
+        "whatever state the environment is already in. Seed it " +
+        "out of band before the run, or the expectation is only as " +
+        "reproducible as that ambient state",
+    );
+  }
+
+  if (assertsSomething(get(case_, "excluded_tools"))) {
+    rep.warn(
+      caseId,
+      "excluded_tools_not_scored",
+      "excluded_tools is scored by nothing -- no layer reports " +
+        "that the agent reached for one. To make reaching for it " +
+        "FAIL, list it in expect.tools.forbidden (trajectory_match's " +
+        "own semantic); leave it here only as documentation",
+    );
+  }
+
+  if (assertsSomething(get(case_, "available_tools"))) {
+    rep.warn(
+      caseId,
+      "available_tools_not_scoped",
+      "available_tools does not scope anything: the runner cannot " +
+        "narrow the app's tool catalog per case, so the app is " +
+        "invoked with its FULL catalog and a relevance test authored " +
+        "against a narrowed one is not the test that runs. The field " +
+        "is read only by the never-live-tool skip gate",
+    );
+  }
+}
+
+/** check_expect_shapes: report any expect key whose VALUE is the wrong type. */
+export function checkExpectShapes(rep: Reporter, caseId: CaseId, expect: Dict): void {
+  for (const key of sortedStrs(keys(EXPECT_SHAPE))) {
+    const shape = EXPECT_SHAPE.get(key) as Shape;
+    const value = get(expect, key);
+    if (value === null || hasShape(value, shape)) continue;
+    rep.error(
+      caseId,
+      "bad_expect_shape",
+      `expect.${key} must be ${shape}, got ` +
+        `${pyTypeName(value)}; as written it asserts nothing and ` +
+        "would leave the case looking graded while checking nothing",
+    );
+  }
+}
+
+/** check_authz: an allowlist of ids score_authz.py's default recognizer cannot scope by. */
+export function checkAuthz(rep: Reporter, caseId: CaseId, expect: Dict): void {
+  const authz = mapping(get(expect, "authz"));
+  const allowed = get(authz, "allowed_record_ids");
+  // An EMPTY allowlist is the strictest one and is scored without prefix scoping at all.
+  if (!Array.isArray(allowed) || allowed.length === 0) return;
+  if (allowed.some((rid) => ID_SHAPED.match(pyStr(rid)))) return;
+  rep.warn(
+    caseId,
+    "unrecognizable_record_ids",
+    "expect.authz.allowed_record_ids holds no id-shaped " +
+      `(letters[-_]digits) id, e.g. ${pyRepr(pyStr(allowed[0]))}; unless the ` +
+      "run passes --id-pattern (the profile's `record_id_pattern`) the " +
+      "allowed_record_ids check scores `unscorable` and the case " +
+      "silently verifies nothing",
+  );
+}
+
+/** check_tools. */
+export function checkTools(rep: Reporter, caseId: CaseId, expect: Dict): void {
+  const tools = mapping(get(expect, "tools"));
+  const mode = get(tools, "order_mode");
+  if (mode !== null && !inTuple(mode, ORDER_MODES)) {
+    rep.error(
+      caseId,
+      "bad_order_mode",
+      `expect.tools.order_mode ${pyRepr(mode)} is not one of ` +
+        `${ORDER_MODES.join(", ")}; an unrecognized mode is a hard ` +
+        "error, never a silent fallback to the loosest one",
+    );
+  }
+  if (tools.has("any_of")) checkAnyOf(rep, caseId, tools);
+}
+
+/** check_any_of: expect.tools.any_of is a list of non-empty lists of tool names. */
+export function checkAnyOf(rep: Reporter, caseId: CaseId, tools: Dict): void {
+  if (tools.has("order")) {
+    rep.error(
+      caseId,
+      "any_of_with_order",
+      "expect.tools has both any_of and order; an order fixes " +
+        "one sequence and any_of names several, so the scorer " +
+        "refuses the pair (exit 2) -- write one or the other",
+    );
+  }
+  const alternatives = tools.get("any_of") as JsonValue;
+  if (!Array.isArray(alternatives) || alternatives.length === 0) {
+    rep.error(
+      caseId,
+      "bad_any_of",
+      "expect.tools.any_of must be a non-empty list of " +
+        "alternatives, each a list of tool names, e.g. " +
+        `[[a], [b]]; got ${pyRepr(alternatives)}`,
+    );
+    return;
+  }
+  if (!alternatives.every((alt) => Array.isArray(alt))) {
+    rep.error(
+      caseId,
+      "any_of_flat",
+      "expect.tools.any_of is a list of LISTS ([[a], [b]] means " +
+        "a or b; [[a, b]] means both): a flat entry is ambiguous " +
+        "between the two, so the scorer refuses it",
+    );
+    return;
+  }
+  alternatives.forEach((alt, i) => {
+    const list = alt;
+    if (list.length === 0 || !list.every((t) => typeof t === "string" && t !== "")) {
+      rep.error(
+        caseId,
+        "bad_any_of",
+        `expect.tools.any_of[${i}] must be a non-empty list of ` +
+          "tool names; an empty alternative is met by every " +
+          "trajectory, which makes the whole any_of vacuous",
+      );
+    }
+  });
+}
+
+// The two stages (profile-schema.md, #42).
+export const STAGES = ["early", "stable"] as const;
+// The four stages before #42, and the one each became.
+export const LEGACY_STAGES = new Map<string, string>([
+  ["pre-stability", "early"],
+  ["traffic", "stable"],
+  ["production", "stable"],
+]);
+
+/** check_stage: map profile.yaml's `stage` onto STAGES and return it (null when the profile has none). */
+export function checkStage(rep: Report, stage: JsonValue): JsonValue {
+  if (stage === null) return null;
+  if (inTuple(stage, STAGES)) return stage;
+  if (typeof stage === "string" && LEGACY_STAGES.has(stage)) {
+    const updated = LEGACY_STAGES.get(stage) as string;
+    rep.advise(
+      null,
+      "stage_renamed",
+      `profile.yaml says stage: ${stage}, a pre-#42 name; the ` +
+        `stages are now \`early\` and \`stable\`, and ${stage} reads ` +
+        `as \`${updated}\` -- change it to \`stage: ${updated}\`, or let ` +
+        "/evalup:discover rewrite it (CHANGELOG.md, #42)",
+    );
+    return updated;
+  }
+  rep.warn(
+    null,
+    "unknown_stage",
+    `profile.yaml says stage: ${pyRepr(stage)}, which is not one of ` + `${STAGES.join(", ")}; it is read as \`early\``,
+  );
+  return "early";
+}
+
+/** check_order_stage: expect.tools.order before `stage: stable` is an ERROR (#51). */
+export function checkOrderStage(rep: Report, cases: readonly JsonValue[], stage: JsonValue, written: JsonValue = null): void {
+  if (stage === null || pyEq(stage, "stable")) return;
+  const said = written === null || pyEq(written, stage) ? pyStr(stage) : `${pyStr(written)} (read as ${pyStr(stage)})`;
+  cases.forEach((case_, i) => {
+    if (!isDict(case_)) return;
+    const c = case_;
+    const label = isNonemptyStr(get(c, "id")) ? get(c, "id") : `<no id: cases[${i}]>`;
+    const blocks: [string, JsonValue][] = [
+      ["expect", get(c, "expect")],
+      ["every_turn", get(c, "every_turn")],
+    ];
+    const turns = get(mapping(get(c, "input")), "turns");
+    if (Array.isArray(turns)) {
+      turns.forEach((turn, n) => {
+        if (isDict(turn)) blocks.push([`input.turns[${n}].expect`, get(mapping(turn), "expect")]);
+      });
+    }
+    for (const [where, block] of blocks) {
+      if (mapping(get(mapping(block), "tools")).has("order")) {
+        rep.error(
+          label,
+          "order_before_stable",
+          `${where}.tools.order is asserted but the profile ` +
+            `says stage: ${said}; a tool SEQUENCE is graded ` +
+            "only from stage: stable, because it churns before " +
+            "then -- use subset/any_of (which tools were " +
+            "called) until discover sets the stage",
+        );
+      }
+    }
+  });
+}
+
+/** check_args. */
+export function checkArgs(rep: Reporter, caseId: CaseId, expect: Dict): void {
+  const args = mapping(get(expect, "args"));
+  for (const tool of sortedStrs(keys(args))) {
+    const raw = args.get(tool) as JsonValue;
+    const spec = isDict(raw) ? mapping(raw) : null;
+    if (spec === null) {
+      rep.error(
+        caseId,
+        "vacuous_args_entry",
+        `expect.args.${tool} is not an object, so it asserts ` + "nothing about the call's arguments",
+      );
+      continue;
+    }
+    const scope = get(spec, "calls");
+    if (scope !== null && !inTuple(scope, CALL_SCOPES)) {
+      rep.error(
+        caseId,
+        "bad_call_scope",
+        `expect.args.${tool}.calls ${pyRepr(scope)} is not one of ` + `${CALL_SCOPES.join(", ")}`,
+      );
+    }
+    if (!keys(spec).some((k) => k !== "calls")) {
+      rep.error(
+        caseId,
+        "vacuous_args_entry",
+        `expect.args.${tool} asserts nothing once \`calls\` is ` +
+          "removed; it would score every trajectory and leave no " +
+          "row saying so — use expect.tools to assert only that " +
+          "the tool was called",
+      );
+    }
+  }
+}
+
+/** check_result. */
+export function checkResult(rep: Reporter, caseId: CaseId, expect: Dict): void {
+  const raw = get(expect, "result");
+  if (raw === null || (isDict(raw) && raw.size === 0)) return;
+  const result = mapping(raw);
+  const hasScalar = result.has("scalar");
+  const hasRows = result.has("rows");
+  if (hasScalar && hasRows) {
+    rep.error(caseId, "both_scalar_and_rows", "expect.result has both 'scalar' and 'rows'; use exactly one");
+  } else if (!hasScalar && !hasRows) {
+    rep.error(
+      caseId,
+      "neither_scalar_nor_rows",
+      "expect.result has neither 'scalar' nor 'rows'; use exactly " + "one, or omit expect.result entirely",
+    );
+  }
+  const columns = result.get("columns");
+  if (result.has("columns") && Array.isArray(columns) && columns.length === 0) {
+    rep.error(
+      caseId,
+      "empty_columns",
+      "expect.result.columns is empty; zero columns makes every " +
+        "row compare equal (a vacuous pass) — omit the key to " +
+        "compare the columns the expected rows define",
+    );
+  }
+}
+
+/** check_answer_entries: must_contain/must_not_contain must be LISTS OF STRINGS. */
+export function checkAnswerEntries(rep: Reporter, caseId: CaseId, expect: Dict, sealed = false): void {
+  const answer = mapping(get(expect, "answer"));
+  const rules = get(answer, "rules");
+  if (rules !== null && !(Array.isArray(rules) && rules.length > 0 && rules.every((r) => isNonemptyStr(r)))) {
+    rep.error(
+      caseId,
+      "bad_answer_rules",
+      "expect.answer.rules must be a non-empty list of " +
+        "business_rules ids from profile.yaml, got " +
+        `${sealed ? withheld(rules) : pyRepr(rules)}; ` +
+        "rule_report.py would report no rule for this case",
+    );
+  }
+  for (const field of ["must_contain", "must_not_contain"]) {
+    const entries = get(answer, field);
+    if (entries === null) continue;
+    if (typeof entries === "string") {
+      rep.error(
+        caseId,
+        "string_not_list",
+        `expect.answer.${field} is a bare string (${pyRepr(entries)}), ` +
+          "not a list; iterated as a sequence of characters it " +
+          "checks single letters, so must_not_contain would fail " +
+          "on nearly any answer — wrap it in a list",
+      );
+      continue;
+    }
+    if (!Array.isArray(entries)) {
+      rep.error(caseId, "string_not_list", `expect.answer.${field} must be a list of strings, got ` + `${pyTypeName(entries)}`);
+      continue;
+    }
+    entries.forEach((entry, i) => {
+      if (typeof entry === "string") return;
+      if (isBool(entry) || isInt(entry) || isFloat(entry)) {
+        rep.error(
+          caseId,
+          "unquoted_bool_or_number",
+          `expect.answer.${field}[${i}] is a ` +
+            `${pyTypeName(entry)} (${pyRepr(entry)}), not a string; ` +
+            "an unquoted YAML scalar is unscorable or matches a " +
+            "token the answer never spells — quote it",
+        );
+      } else {
+        rep.error(
+          caseId,
+          "unquoted_bool_or_number",
+          `expect.answer.${field}[${i}] is a ` +
+            `${pyTypeName(entry)}, not a string; only strings ` +
+            "(plain substring, or /regex/) can be matched",
+        );
+      }
+    });
+  }
+}
+
+/** user_text: the case's user turns, NFC, joined -- what an echoing app would repeat. */
+export function userText(case_: Dict): string {
+  const messages = get(mapping(get(case_, "input")), "messages");
+  const parts = (conversationTurns(case_) ?? []).filter(([text]) => text).map(([text]) => nfc(text));
+  for (const m of Array.isArray(messages) ? messages : []) {
+    if (isDict(m) && pyEq(get(m, "role"), "user") && typeof get(m, "content") === "string") {
+      parts.push(nfc((m).get("content") as string));
+    }
+  }
+  return parts.join("\n");
+}
+
+/** check_echo_assertions: a must_contain entry the case's own input already satisfies. */
+export function checkEchoAssertions(rep: Reporter, caseId: CaseId, case_: Dict, expect: Dict, turn: number | null = null): void {
+  const answer = mapping(get(expect, "answer"));
+  const entries = get(answer, "must_contain");
+  const turns = conversationTurns(case_);
+  let earlier = "";
+  let text: string;
+  if (turn !== null && turns && turns.length > 0 && turn >= 0 && turn < turns.length) {
+    text = nfc((turns[turn] as [string, Dict])[0] || "");
+    earlier = turns
+      .slice(0, turn)
+      .filter(([t]) => t)
+      .map(([t]) => nfc(t))
+      .join("\n");
+  } else {
+    text = userText(case_);
+  }
+  if (!Array.isArray(entries) || !(text || earlier)) return;
+
+  const occurs = (entry: string, haystack: string): boolean => {
+    if (!haystack) return false;
+    if (cpLen(entry) > 2 && entry.startsWith("/") && entry.endsWith("/")) {
+      const p = cpSlice(entry, 1, -1);
+      try {
+        return runBounded(() => reSearch(p, haystack, IGNORECASE)) !== null;
+      } catch (e) {
+        if (e instanceof PyReError || e instanceof RegexTimeout) return false;
+        throw e;
+      }
+    }
+    return casefold(haystack).includes(casefold(nfc(entry)));
+  };
+  entries.forEach((entry, i) => {
+    if (typeof entry !== "string" || !entry) return;
+    if (occurs(entry, text)) {
+      rep.warn(
+        caseId,
+        "echo_assertion",
+        `expect.answer.must_contain[${i}] (${pyRepr(entry)}) already ` +
+          "occurs in the case's own user message, so an app that " +
+          "echoes the request passes it without answering; assert " +
+          "something only a correct answer contains",
+      );
+    } else if (occurs(entry, earlier)) {
+      rep.warn(
+        caseId,
+        "echo_assertion",
+        `expect.answer.must_contain[${i}] (${pyRepr(entry)}) occurs ` +
+          "only in an earlier user turn: a recall check, which " +
+          "an app passes only if the history reached it. Fine " +
+          "for a memory case; if the turn asks for more than " +
+          "the recalled fact, also assert what only a correct " +
+          "answer to this turn contains",
+      );
+    }
+  });
+}
+
+/** gates: whether the RUNNER will let this case close a gate, as run_cases.build_verdict decides it. */
+export function gates(case_: Dict): boolean {
+  if (inOrEmpty("canary", get(case_, "split"))) return false;
+  return get(case_, "gating", true) !== false;
+}
+
+/** check_review. */
+export function checkReview(rep: Report, caseId: CaseId, case_: Dict): void {
+  const review = mapping(get(case_, "review"));
+  const status = get(review, "status");
+  const by = get(review, "by");
+  if (pyEq(status, "accepted") && machineSigned(by)) {
+    rep.warn(
+      caseId,
+      "machine_accepted",
+      `review.status is accepted but review.by is ${pyRepr(by)}; only a ` +
+        "human may set accepted, by their own name — a case " +
+        "accepted by the generator that wrote it, by a model, or " +
+        "by a delegate answering for the owner has never been " +
+        "reviewed by anyone",
+    );
+  }
+  if (gates(case_) && inTuple(status, ["pending", "quarantined"])) {
+    rep.warn(
+      caseId,
+      "gating_unreviewed",
+      "gating is not false (absent means true) while " +
+        `review.status is ${pyRepr(status)}; an ` +
+        "unreviewed case is deciding whether the suite passes",
+    );
+  }
+  checkReplay(rep, caseId, case_, status);
+}
+
+/** check_replay: #33 phase 2a, a case `sim-replay write` drafted from a simulated transcript. */
+export function checkReplay(rep: Report, caseId: CaseId, case_: Dict, status: JsonValue): void {
+  const provenance = mapping(get(case_, "provenance"));
+  if (!provenance.has("replay_of")) return;
+  const split = get(case_, "split");
+  const splits = Array.isArray(split) ? split : [];
+  const held = ["holdout", "canary"].filter((name) => pyIn(name, splits));
+  if (held.length > 0) {
+    rep.error(
+      caseId,
+      "replay_sealed",
+      `a replay of a simulated transcript is in ${pyRepr(held)}: a ` +
+        "replay never enters the sealed holdout (its transcript " +
+        "was read to accept it) and is never a canary",
+    );
+  }
+  if (!pyEq(status, "accepted")) return;
+  const check = mapping(get(provenance, "check"));
+  if (get(check, "reproduced") !== true) {
+    rep.error(
+      caseId,
+      "replay_unchecked",
+      "an accepted replay carries no provenance.check with " +
+        "reproduced: true: run `evalup sim-replay plan`, the k = 3 " +
+        "run and `sim-replay check` before accepting it",
+    );
+  } else if (pyEq(get(check, "case_sha256"), replaySha256(case_))) {
+    return;
+  } else if (pyEq(get(check, "case_sha256"), replaySha256BeforeHashed(case_))) {
+    rep.error(
+      caseId,
+      "replay_unchecked",
+      "provenance.check.case_sha256 is bound under the hash " +
+        "before REPLAY_HASHED (the whole case less review and " +
+        "gating), and it matches the case as it stands: nothing " +
+        "the check measured changed. Migrate it: set case_sha256 " +
+        `to ${replaySha256(case_)} in the check line, and in ` +
+        "simulations/checks/<id>/draft.json and check.json " +
+        "(simulate.md §3)",
+    );
+  } else {
+    rep.error(
+      caseId,
+      "replay_unchecked",
+      "the replay changed after its reproduce check " +
+        "(provenance.check.case_sha256 does not match the case): " +
+        "check it again before accepting it",
+    );
+  }
+}
+
+// docs/multi-turn.md SS1/SS10. Above this many turns a conversation is authoring guidance gone wrong (WARN).
+export const LONG_CONVERSATION_TURNS = 8;
+// Keys a later phase puts beside `user` (SS9), refused in Phase 1.
+export const RESERVED_TURN_KEYS = ["assistant", "simulate"] as const;
+export const TURN_KEYS = ["user", "expect"] as const;
+
+/** Scoped: a Report that prefixes every message with where in the case it is. */
+export class Scoped implements Reporter {
+  readonly rep: Reporter;
+  readonly where: string;
+
+  constructor(rep: Reporter, where: string) {
+    this.rep = rep;
+    this.where = where;
+  }
+
+  error(caseId: CaseId, code: string, message: string): void {
+    this.rep.error(caseId, code, `${this.where}: ${message}`);
+  }
+
+  warn(caseId: CaseId, code: string, message: string): void {
+    this.rep.warn(caseId, code, `${this.where}: ${message}`);
+  }
+}
+
+/** check_expect_block: the per-expect checks, for an expect that is not the top-level one. */
+export function checkExpectBlock(rep: Reporter, label: CaseId, case_: Dict, expect: Dict, turn: number | null = null): void {
+  checkExpectShapes(rep, label, expect);
+  for (const key of sortedStrs(reservedExpectations(expect))) {
+    rep.warn(label, "reserved_expectation", `expect.${key} is RESERVED: ${RESERVED_EXPECT.get(key) as string}`);
+  }
+  checkTools(rep, label, expect);
+  checkArgs(rep, label, expect);
+  checkResult(rep, label, expect);
+  checkAuthz(rep, label, expect);
+  checkAnswerEntries(rep, label, expect, isSealed(case_));
+  checkEchoAssertions(rep, label, case_, expect, turn);
+}
+
+/** check_turns: docs/multi-turn.md SS1's authoring rules for `input.turns`. */
+export function checkTurns(rep: Report, label: CaseId, case_: Dict, _enabled: Set<string>): void {
+  const inp = mapping(get(case_, "input"));
+  let everyTurn = get(case_, "every_turn");
+  if (!inp.has("turns")) {
+    if (everyTurn !== null) {
+      rep.error(
+        label,
+        "every_turn_without_turns",
+        "every_turn is set but the case has no input.turns; " +
+          "it is copied into each turn of a conversation, and a " +
+          "single-turn case has one expect -- put the keys there",
+      );
+    }
+    return;
+  }
+  const turns = get(inp, "turns");
+  if (inp.has("messages")) {
+    rep.error(
+      label,
+      "turns_and_messages",
+      "input.turns and input.messages are both set; a case is " +
+        "either a conversation (turns) or one user message " +
+        "(messages), and which one the runner sends would be a " +
+        "guess",
+    );
+  }
+  if (!Array.isArray(turns)) {
+    rep.error(label, "bad_turns", "input.turns must be a list of turns, got " + `${pyTypeName(turns)}`);
+    return;
+  }
+  if (turns.length < 2) {
+    rep.error(
+      label,
+      "single_turn_conversation",
+      `input.turns has ${turns.length} turn(s); a conversation ` +
+        "needs at least two -- write a single-turn case with " +
+        "input.messages instead",
+    );
+  } else if (turns.length > LONG_CONVERSATION_TURNS) {
+    rep.warn(
+      label,
+      "long_conversation",
+      `input.turns has ${turns.length} turns, above ` +
+        `${LONG_CONVERSATION_TURNS}; every turn replays on a retry ` +
+        "and must pass for the case to pass (the field's scripted " +
+        "suites run 4-8), and the plan's execution.max_turns skips " +
+        "a case above it",
+    );
+  }
+  if (inOrEmpty("canary", get(case_, "split"))) {
+    rep.error(
+      label,
+      "multi_turn_canary",
+      "a conversation cannot be a canary: conversations are " +
+        "flaky by construction (pass^k over every turn), and a " +
+        "failing canary aborts the whole run (exit 4) -- keep " +
+        "canaries single-turn",
+    );
+  }
+  if (everyTurn !== null && !isDict(everyTurn)) {
+    rep.error(label, "bad_expect_shape", "every_turn must be an object of expect keys, got " + `${pyTypeName(everyTurn)}`);
+    everyTurn = null;
+  }
+  if (isDict(everyTurn)) {
+    checkExpectBlock(new Scoped(rep, "every_turn (copied into every turn's expect)"), label, case_, everyTurn);
+  }
+
+  turns.forEach((turn, i) => {
+    const where = `input.turns[${i}]`;
+    if (!isDict(turn)) {
+      rep.error(
+        label,
+        "bad_turn",
+        `${where} is a ${pyTypeName(turn)}; each turn is an ` +
+          "object with a `user` key, never a bare string (later " +
+          "phases put keys beside it)",
+      );
+      return;
+    }
+    if (!isNonemptyStr(get(turn, "user"))) {
+      rep.error(
+        label,
+        "bad_turn",
+        `${where}.user must be the user's message as a ` + `non-empty string, got ${pyRepr(get(turn, "user"))}`,
+      );
+    }
+    for (const key of sortedStrs(keys(turn).filter((k) => !inTuple(k, TURN_KEYS)))) {
+      if (inTuple(key, RESERVED_TURN_KEYS)) {
+        rep.error(
+          label,
+          "turn_key_reserved",
+          `${where}.${key} is RESERVED for a later phase ` +
+            "(docs/multi-turn.md SS9): Phase 1 sends only the " +
+            "user's turns, and the app's own replies are the " +
+            "history. Nobody writes the assistant's lines",
+        );
+      } else {
+        rep.error(
+          label,
+          "unknown_turn_key",
+          `${where}.${key} is not a turn key (one of ` +
+            `${TURN_KEYS.join(", ")}); a typo here would ` +
+            "silently drop what it meant to say",
+        );
+      }
+    }
+    const own = get(turn, "expect");
+    if (own === null) return;
+    if (i === turns.length - 1) {
+      rep.error(
+        label,
+        "final_turn_expect",
+        `${where}.expect is set on the final turn; the final ` +
+          "turn's checks are the case's top-level expect, and " +
+          "two places for one claim is one too many",
+      );
+      return;
+    }
+    if (!isDict(own)) {
+      rep.error(label, "bad_expect_shape", `${where}.expect must be an object, got ` + `${pyTypeName(own)}`);
+      return;
+    }
+    checkExpectBlock(new Scoped(rep, `${where}.expect (a checkpoint)`), label, case_, own, i);
+  });
+
+  if (isDict(everyTurn)) {
+    turns.forEach((turn, i) => {
+      if (!isDict(turn)) return;
+      const finalTurn = i === turns.length - 1;
+      const own = finalTurn ? get(case_, "expect") : get(turn, "expect");
+      for (const path of overlayExpect(everyTurn, own)[1]) {
+        rep.error(
+          label,
+          "every_turn_collision",
+          `every_turn.${path} is also set on ` +
+            (finalTurn ? "the final turn (the top-level expect)" : `input.turns[${i}].expect`) +
+            "; the turn's own value would win and the copy " +
+            "would silently not apply there -- say it once",
+        );
+      }
+      // any_of and order are different keys, so they merge without a collision -- into the pair the scorer
+      // refuses (exit 2). Split across the two blocks, the per-block check cannot see it.
+      const merged = mapping(get(mapping(overlayExpect(everyTurn, own)[0]), "tools"));
+      const split = [everyTurn, own].map((b) => mapping(get(mapping(b), "tools")));
+      if (merged.has("any_of") && merged.has("order") && !split.some((t) => t.has("any_of") && t.has("order"))) {
+        rep.error(
+          label,
+          "any_of_with_order",
+          "every_turn.tools and " +
+            (finalTurn ? "the final turn (the top-level expect)" : `input.turns[${i}].expect`) +
+            " merge into any_of beside order, which the " +
+            "scorer refuses (exit 2) -- write one or the other",
+        );
+      }
+    });
+  }
+}
+
+/** One case's record, as check_case returns it. */
+export interface CaseRecord {
+  id: string | null;
+  category: JsonValue;
+  test_type: JsonValue;
+  split: JsonValue;
+  unit: JsonValue;
+  layers: Set<string>;
+  graded: Set<string>;
+  http_only: boolean;
+  one_off: boolean;
+  usable: boolean;
+  unusable_reason: string | null;
+}
+
+/** check_case(rep, case, all_ids, enabled, index=None). */
+export function checkCase(
+  rep: Report,
+  case_: Dict,
+  allIds: Set<string>,
+  enabled: Set<string>,
+  index: number | null = null,
+): CaseRecord {
+  const rawId = get(case_, "id");
+  const caseId = isNonemptyStr(rawId) ? rawId : null;
+  // An id-less case still needs a distinguishable label: the list position is the only handle that exists.
+  const label = caseId || (index !== null ? `<no id: cases[${index}]>` : "<no id>");
+  if (caseId === null) {
+    rep.error(
+      label,
+      "missing_id",
+      "case has no non-empty string `id`; the id is what every " +
+        "per-case report, baseline diff, and metamorphic parent " +
+        "reference keys on",
+    );
+  } else {
+    const unsafe = unsafeCaseId(caseId);
+    if (unsafe) rep.error(label, "unsafe_id", `id ${unsafe}; run_cases.py refuses the whole plan ` + "over it (exit 2)");
+  }
+
+  const splits = get(case_, "split");
+  if (splits === null || (Array.isArray(splits) && splits.length === 0)) {
+    rep.error(
+      label,
+      "missing_split",
+      "case declares no `split`; splits are a FIELD, not a " +
+        "directory (case-format.md), so a case with none is " +
+        "selected by no run mode and, if it was meant to be held " +
+        "out, is sealed by nothing",
+    );
+  } else if (!Array.isArray(splits)) {
+    rep.error(label, "bad_split", `split must be a list of ${SPLITS.join(", ")}, got ` + `${pyTypeName(splits)}`);
+  } else {
+    for (const name of splits) {
+      if (!inTuple(name, SPLITS)) {
+        rep.error(
+          label,
+          "bad_split",
+          `split ${pyRepr(name)} is not one of ` +
+            `${SPLITS.join(", ")}; a typo here silently ` +
+            "drops the case from the run that names it",
+        );
+      }
+    }
+    if (pyIn("canary", splits) && !pyIn("smoke", splits) && !pyIn("holdout", splits)) {
+      rep.warn(
+        label,
+        "canary_not_in_smoke",
+        "case is a canary but not in `smoke`; runs select on " +
+          "the mode's split alone, so this canary is silent on " +
+          "every smoke run and drift there goes unwatched -- " +
+          "add `smoke` (canaries are outside its denominators)",
+      );
+    }
+    const shared = ["full", "smoke", "canary"].filter((name) => pyIn(name, splits));
+    if (pyIn("holdout", splits) && shared.length > 0) {
+      rep.error(
+        label,
+        "holdout_not_sealed",
+        `case is in \`holdout\` and also in ${shared.map((name) => `\`${name}\``).join(", ")}; the seal rests ` +
+          "on holdout being exclusive, so a case in another " +
+          "split is run, read and optimized against and then " +
+          "measured as if held out",
+      );
+    }
+  }
+
+  const category = get(case_, "category");
+  if (!inTuple(category, CATEGORIES)) {
+    rep.error(label, "bad_category", `category ${pyRepr(category)} is not one of ` + `${CATEGORIES.join(", ")}`);
+  }
+
+  const testType = get(case_, "test_type");
+  if (testType === null) {
+    rep.error(
+      label,
+      "missing_test_type",
+      "case declares no `test_type`; one of " +
+        `${TEST_TYPES.join(", ")} is the ORACLE type and the ` +
+        "coverage grid's column axis, so a case without it is " +
+        "counted by no coverage number this suite reports",
+    );
+  } else if (!inTuple(testType, TEST_TYPES)) {
+    rep.error(label, "bad_test_type", `test_type ${pyRepr(testType)} is not one of ` + `${TEST_TYPES.join(", ")}`);
+  }
+
+  const expect = mapping(get(case_, "expect"));
+  const turns = conversationTurns(case_);
+  // A conversation's final turn is scored on the top-level expect with every_turn copied in.
+  const finalExpect = turns !== null ? overlayExpect(get(case_, "every_turn"), expect)[0] : expect;
+  const layers = assertedLayers(finalExpect);
+  const graded = new Set([...layers].filter((l) => enabled.has(l)));
+  const reserved = reservedExpectations(finalExpect);
+  const httpOnly = layers.size === 0 && reserved.size === 0 && finalExpect.has("http");
+  const checkpointGraded = (turns ?? [])
+    .slice(0, -1)
+    .some(([, e]) => [...assertedLayers(mapping(e))].some((l) => enabled.has(l)));
+  if (graded.size === 0) {
+    let detail: string;
+    if (checkpointGraded) {
+      detail =
+        "its only graded checks sit on checkpoints (earlier " +
+        "turns), and the final turn grades nothing; put a " +
+        "graded check on the final turn (the top-level " +
+        "expect)";
+    } else if (httpOnly) {
+      detail =
+        "its only expectation is expect.http, which is a " +
+        "liveness check (the app answered) and not a behavioral " +
+        "assertion";
+    } else if (layers.size > 0) {
+      detail = "every layer it asserts is disabled in the capability " + `matrix (${sortedStrs(layers).join(", ")})`;
+    } else if (reserved.size > 0) {
+      detail =
+        "the only thing it asserts is " +
+        sortedStrs(reserved)
+          .map((key) => `expect.${key}`)
+          .join(", ") +
+        ", which is RESERVED and graded by nothing";
+    } else {
+      detail = "it asserts nothing under `expect`";
+    }
+    rep.error(
+      label,
+      "no_graded_layer",
+      `case grades no enabled layer: ${detail}. It runs and it ` +
+        "passes, but it cannot fail — which inflates the pass rate " +
+        "with a case that measures nothing",
+    );
+  }
+
+  const parent = get(case_, "metamorphic_parent");
+  if (inTuple(testType, ["INV", "DIR"]) && !isNonemptyStr(parent)) {
+    rep.error(
+      label,
+      "missing_metamorphic_parent",
+      `test_type is ${pyStr(testType)} but metamorphic_parent is ` +
+        `${pyRepr(parent)}; a perturbation with no parent has no ` +
+        "expectation to inherit (INV) or to move against (DIR), so " +
+        "it asserts nothing while still counting as metamorphic " +
+        "coverage",
+    );
+  }
+  if (isNonemptyStr(parent)) {
+    if (parent === caseId) {
+      rep.error(
+        label,
+        "self_metamorphic_parent",
+        "metamorphic_parent points at this case itself; an " +
+          "invariance asserted against its own parent is vacuous " +
+          "— it compares the case to itself and can never fail",
+      );
+    } else if (!allIds.has(parent)) {
+      rep.error(
+        label,
+        "dangling_metamorphic_parent",
+        `metamorphic_parent ${pyRepr(parent)} is not the id of any ` +
+          "case in this input; the invariance it asserts cannot " +
+          "be checked",
+      );
+    }
+  }
+
+  // The template pair: the check is on the KEY's presence, not on its truthiness (validate_cases.py says why).
+  const templateId = get(case_, "template_id");
+  const params = get(case_, "instantiation_params");
+  const hasParams = truthy(params) && isDict(params);
+  const declaredOneOff = case_.has("template_id") && !isNonemptyStr(templateId);
+  if (!case_.has("template_id")) {
+    rep.error(
+      label,
+      "missing_template_id",
+      "case has no `template_id` key: name the template this case " +
+        "was realized from (with instantiation_params), or declare " +
+        "the one-off by writing `template_id: null` explicitly. " +
+        "Cases sharing a template are not independent samples " +
+        "(suite-sizing.md), and a case that never says which " +
+        "template it came from can never be grouped with its " +
+        "siblings afterwards -- the provenance is unrecoverable, " +
+        "which is why this is an ERROR while the clustered error " +
+        "bars it enables are still unbuilt (stats.py treats cases " +
+        "as independent today, and says so)",
+    );
+  }
+  if (isNonemptyStr(templateId) && !hasParams) {
+    rep.error(
+      label,
+      "template_without_params",
+      `template_id ${pyRepr(templateId)} is set but ` +
+        "instantiation_params is missing or empty; nothing " +
+        "distinguishes this instantiation from its siblings",
+    );
+  }
+  if (hasParams && !isNonemptyStr(templateId)) {
+    rep.error(
+      label,
+      "params_without_template",
+      "instantiation_params is non-empty but template_id is null; " +
+        "the params cannot be grouped for per-template consistency " +
+        "scoring",
+    );
+  }
+
+  checkExpectShapes(rep, label, expect);
+  checkReservedFields(rep, label, case_, expect);
+  checkTools(rep, label, expect);
+  checkArgs(rep, label, expect);
+  checkResult(rep, label, expect);
+  checkAuthz(rep, label, expect);
+  checkAnswerEntries(rep, label, expect, isSealed(case_));
+  const final = conversationTurns(case_);
+  checkEchoAssertions(rep, label, case_, expect, final && final.length > 0 ? final.length - 1 : null);
+  checkTurns(rep, label, case_, enabled);
+
+  if (pyEq(get(case_, "no_op_expectation"), "pass") && !isNonemptyStr(get(case_, "no_op_justification"))) {
+    rep.warn(
+      label,
+      "no_op_pass",
+      "no_op_expectation is `pass` with no no_op_justification; a " +
+        "case that a do-nothing agent passes is usually vacuous — " +
+        "reconsider the case, or write down why this one is the " +
+        "exception",
+    );
+  }
+
+  checkReview(rep, label, case_);
+  checkCoversShape(rep, label, case_);
+
+  if (case_.has("filter")) {
+    rep.warn(
+      label,
+      "filter_unattested",
+      "case carries a `filter:` block, but no script in this " +
+        "harness computes those values, so they are authored, not " +
+        "measured; drop the block (record what was screened in the " +
+        "template's `rejected:` list) until a filter script writes " +
+        "it",
+    );
+  }
+
+  const notes = get(case_, "notes");
+  if (typeof notes === "string" && SOURCE_DERIVED.search(notes)) {
+    rep.warn(
+      label,
+      "source_derived_expectation",
+      "notes suggest the expectation was derived from the app's " +
+        "own source; expectations read out of the implementation " +
+        "grade the app against itself, so a bug in that code becomes " +
+        "the ground truth and the suite can never see it",
+    );
+  }
+
+  return {
+    id: caseId,
+    category,
+    test_type: testType,
+    split: get(case_, "split"),
+    unit: get(case_, "unit"),
+    layers,
+    graded,
+    http_only: httpOnly,
+    one_off: declaredOneOff,
+    usable: usable(case_),
+    unusable_reason: unusableReason(case_),
+  };
+}
+
+/** usable: optimize/SKILL.md's "usable" training case: a human accepted it and it gates. */
+export function usable(case_: Dict): boolean {
+  const review = mapping(get(case_, "review"));
+  const by = get(review, "by");
+  return gates(case_) && pyEq(get(review, "status"), "accepted") && !machineSigned(by);
+}
+
+/** unusable_reason: why usable() is false, one reason per case, first match wins; null when usable. */
+export function unusableReason(case_: Dict): string | null {
+  if (inOrEmpty("canary", get(case_, "split"))) return "canary";
+  const review = mapping(get(case_, "review"));
+  const status = get(review, "status");
+  if (!pyEq(status, "accepted")) return isNonemptyStr(status) ? `review_${status}` : "review_missing";
+  if (machineSigned(get(review, "by"))) return "machine_signed";
+  return gates(case_) ? null : "not_gating";
+}
+
+/** d[k] = d.get(k, 0) + 1 on a dict keyed by any hashable value (an unhashable one is Python's TypeError). */
+function bump(d: PyDict<number, PyKey>, key: unknown): void {
+  const k = key as PyKey;
+  d.set(k, (d.has(k) ? (d.get(k) as number) : 0) + 1);
+}
+
+/** check_manifest: cross-check dataset.yaml's hand-written summary against the case files it describes. */
+export function checkManifest(rep: Report, cases: readonly Dict[], records: readonly CaseRecord[], manifest: Dict): void {
+  const declaredTotal = get(manifest, "cases");
+  if (isIntOrBool(declaredTotal) && !pyEq(declaredTotal, cases.length)) {
+    rep.error(
+      null,
+      "manifest_mismatch",
+      `dataset.yaml declares cases: ${pyStr(declaredTotal)} but ` +
+        `${cases.length} case objects were given; the manifest is ` +
+        "stale relative to the files it summarizes",
+    );
+  }
+
+  const declaredSplits = get(manifest, "splits");
+  if (isDict(declaredSplits)) {
+    const actualSplits = new PyDict<number, PyKey>();
+    for (const r of records) for (const name of pyIter(truthy(r.split) ? r.split : [])) bump(actualSplits, name);
+    for (const [name, declaredN] of items(declaredSplits)) {
+      if (!isIntOrBool(declaredN)) continue;
+      const actualN = get(actualSplits, name, 0);
+      if (!pyEq(actualN, declaredN)) {
+        rep.error(
+          null,
+          "manifest_mismatch",
+          `dataset.yaml declares splits.${name}: ${pyStr(declaredN)} ` +
+            `but ${actualN} cases actually carry split ` +
+            `${pyRepr(name)}`,
+        );
+      }
+    }
+  }
+
+  const byUnit = isDict(get(manifest, "coverage_grid"))
+    ? get(mapping(get(manifest, "coverage_grid", new PyDict<JsonValue>())), "by_unit")
+    : null;
+  if (isDict(byUnit)) {
+    // Cases outside the holdout only (#145).
+    const actualByUnit = new PyDict<PyDict<number, PyKey>>();
+    for (const r of records) {
+      const unit = r.unit;
+      if (!isNonemptyStr(unit) || inOrEmpty("holdout", r.split)) continue;
+      if (!actualByUnit.has(unit)) actualByUnit.set(unit, new PyDict<number, PyKey>([["total", 0]]));
+      const bucket = actualByUnit.get(unit) as PyDict<number, PyKey>;
+      bucket.set("total", (bucket.get("total") as number) + 1);
+      if (r.test_type !== null) bump(bucket, r.test_type);
+    }
+    for (const [unit, declared] of items(byUnit)) {
+      if (!isDict(declared)) continue;
+      const actual = get(actualByUnit, unit, new PyDict<number, PyKey>());
+      for (const [key, declaredN] of items(declared)) {
+        if (!isIntOrBool(declaredN)) continue;
+        const actualN = get(actual, key, 0);
+        if (!pyEq(actualN, declaredN)) {
+          rep.error(
+            null,
+            "manifest_mismatch",
+            `dataset.yaml coverage_grid.by_unit.${unit}.` +
+              `${key}: ${pyStr(declaredN)} but actual is ${actualN} ` +
+              "(by_unit counts cases outside the holdout)",
+          );
+        }
+      }
+    }
+  }
+}
+
+export const LABEL_FIX_STATUSES = ["pending", "approved", "applied", "rejected"] as const;
+export const OPEN_LABEL_FIX = ["pending", "approved"] as const;
+
+/** check_label_fixes: dataset.yaml's `label_fixes:` (#53). Returns the open entries for the summary. */
+export function checkLabelFixes(rep: Report, allIds: Set<string>, manifest: Dict): Dict[] {
+  const fixes = get(manifest, "label_fixes");
+  if (fixes === null) return [];
+  if (!Array.isArray(fixes)) {
+    rep.error(null, "label_fix_invalid", "dataset.yaml label_fixes must be a list of entries, got " + `${pyTypeName(fixes)}`);
+    return [];
+  }
+  // make_plan.py's own reading: `version:` is the older name.
+  const version = get(manifest, "dataset_version", get(manifest, "version"));
+  const openFixes: Dict[] = [];
+  fixes.forEach((fix, i) => {
+    const where = `dataset.yaml label_fixes[${i}]`;
+    if (!isDict(fix)) {
+      rep.error(null, "label_fix_invalid", `${where} must be a mapping, got ${pyTypeName(fix)}`);
+      return;
+    }
+    const caseId = get(fix, "case");
+    const status = get(fix, "status");
+    for (const key of ["case", "change"]) {
+      if (!isNonemptyStr(get(fix, key))) rep.error(null, "label_fix_invalid", `${where} needs a non-empty \`${key}\``);
+    }
+    if (!inTuple(status, LABEL_FIX_STATUSES)) {
+      rep.error(null, "label_fix_invalid", `${where}: status ${pyRepr(status)} is not one of ` + LABEL_FIX_STATUSES.join(", "));
+    }
+    if (inTuple(status, OPEN_LABEL_FIX) && isNonemptyStr(caseId) && !allIds.has(caseId)) {
+      rep.error(
+        caseId,
+        "label_fix_unknown_case",
+        `${where} names case ${pyRepr(caseId)}, which is not in the ` + "suite: a fix that cannot be applied",
+      );
+    }
+    if (pyEq(status, "applied")) {
+      const appliedIn = get(fix, "applied_in");
+      if (!isInt(appliedIn)) {
+        rep.error(
+          null,
+          "label_fix_invalid",
+          `${where} is applied but has no integer ` + "`applied_in` (the dataset_version that carries it)",
+        );
+      } else if (isIntOrBool(version) && intValue(appliedIn) > intValue(version)) {
+        rep.error(
+          null,
+          "label_fix_invalid",
+          `${where}: applied_in ${pyStr(appliedIn)} is newer than ` + `dataset_version ${pyStr(version)}`,
+        );
+      }
+    }
+    if (inTuple(status, OPEN_LABEL_FIX)) openFixes.push(pyDict<JsonValue>({ case: caseId, status }));
+  });
+  return openFixes;
+}
+
+/** count_turns. */
+export function countTurns(case_: Dict): number {
+  const messages = get(mapping(get(case_, "input")), "messages");
+  if (!Array.isArray(messages)) return 0;
+  return messages.filter((m) => isDict(m) && pyEq(get(m, "role"), "user")).length;
+}
+
+/** context_messages: what `input.messages` holds besides exactly one user message, as a phrase, or null. */
+export function contextMessages(case_: Dict): string | null {
+  const raw = get(mapping(get(case_, "input")), "messages");
+  const messages: JsonValue[] = Array.isArray(raw) ? raw : raw === null ? [] : [raw];
+  if (countTurns(case_) === 0) return "no user message";
+  const others = sortedStrs(
+    new Set(
+      messages
+        .filter((m) => !(isDict(m) && pyEq(get(m, "role"), "user")))
+        .map((m) => (isDict(m) ? pyStr(get(m, "role")) : pyTypeName(m))),
+    ),
+  );
+  if (others.length > 0) return `${messages.length - 1} message(s) besides the user message (${others.join(", ")})`;
+  return null;
+}
+
+/** tally: {str(value): count}, sorted by key. */
+export function tally(vals: Iterable<JsonValue>): PyDict<number> {
+  const counts = new Map<string, number>();
+  for (const value of vals) {
+    const key = typeof value === "string" ? value : pyStr(value);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return new PyDict<number>(sortedStrs(counts.keys()).map((k): [string, number] => [k, counts.get(k) as number]));
+}
+
+/** check_suite: duplicate ids, messages that are not one user message, and the suite-level WARNs. */
+export function checkSuite(rep: Report, cases: readonly Dict[], records: readonly CaseRecord[]): PyDict<number> {
+  const seen = new Map<string, number>();
+  for (const record of records) {
+    if (record.id !== null) seen.set(record.id, (seen.get(record.id) ?? 0) + 1);
+  }
+  for (const caseId of sortedStrs(seen.keys())) {
+    const n = seen.get(caseId) as number;
+    if (n > 1) {
+      rep.error(
+        caseId,
+        "duplicate_id",
+        `id appears ${n} times in this input; per-case reports ` +
+          "and baseline diffs key on the id, so all but one of " +
+          "these cases silently vanish from the results",
+      );
+    }
+  }
+
+  const pairs = Math.min(records.length, cases.length);
+  for (let i = 0; i < pairs; i++) {
+    const record = records[i] as CaseRecord;
+    const case_ = cases[i] as Dict;
+    if (mapping(get(case_, "input")).has("turns")) continue; // check_turns owns it
+    const turns = countTurns(case_);
+    if (turns > 1) {
+      rep.warn(
+        record.id || `<no id: cases[${i}]>`,
+        "multi_turn_in_messages",
+        `input.messages holds ${turns} user turns; run_cases.py ` +
+          "sends exactly one user message, so it will SKIP this " +
+          "case and it will score nothing. Write the conversation " +
+          "as input.turns (case-format.md), or split it into " +
+          "single-turn cases",
+      );
+    } else if (contextMessages(case_)) {
+      rep.warn(
+        record.id || `<no id: cases[${i}]>`,
+        "not_one_user_message",
+        `input.messages holds ${contextMessages(case_) as string}; ` +
+          "run_cases.py sends exactly one user message and " +
+          "nothing else, so it will SKIP this case rather than " +
+          "score it as if the rest had reached the app. Fold the " +
+          "context into the one user message, or write a " +
+          "conversation as input.turns",
+      );
+    }
+  }
+
+  const metamorphic = records.filter((r) => inTuple(r.test_type, ["INV", "DIR"])).length;
+  if (cases.length > METAMORPHIC_SUITE_MIN && metamorphic === 0) {
+    rep.warn(
+      null,
+      "no_metamorphic_coverage",
+      `none of the ${cases.length} cases is INV or DIR: the suite ` +
+        "tests only direct expectations. An INV case inherits its " +
+        "parent's expectation, which makes it the cheapest cell in " +
+        "the grid (suite-sizing.md's budget table treats that " +
+        "floor as binding), and without one the suite cannot see a " +
+        "paraphrase, a reordering, or a narrowed filter changing an " +
+        "answer that was supposed to hold",
+    );
+  }
+
+  if (cases.length >= ALL_ONE_OFF_MIN_CASES && records.every((r) => r.one_off)) {
+    rep.warn(
+      null,
+      "all_one_off",
+      `all ${cases.length} cases declare \`template_id: null\`; a ` +
+        "suite of nothing but one-offs means the tuple phase never " +
+        "happened (generate/SKILL.md §2a), so no variant can be " +
+        "compared against its siblings and the pass rate has no " +
+        "cluster structure to compute standard errors over",
+    );
+  }
+
+  const categories = tally(records.map((r) => r.category));
+  for (const [category, n] of cases.length >= CATEGORY_SKEW_MIN_CASES ? items(categories) : []) {
+    const share = trueDiv(n, cases.length);
+    if (toNumber(share) > CATEGORY_SKEW_THRESHOLD) {
+      rep.warn(
+        null,
+        "category_skew",
+        `category ${pyRepr(category)} is ${fmt(share, ".0%")} of the suite ` +
+          `(${n}/${cases.length}); a skewed mix makes the headline ` +
+          "pass rate mostly a measurement of one category",
+      );
+    }
+  }
+
+  // Canaries are counted apart: they watch the harness, not the app.
+  const gradedCases = cases.filter((c) => !inOrEmpty("canary", get(c, "split")));
+  if (gradedCases.length > 0 && !gradedCases.some((c) => gates(c))) {
+    rep.warn(
+      null,
+      "nothing_gates",
+      `none of the ${gradedCases.length} non-canary cases has ` +
+        "gating: true, so a run of this suite cannot close a gate: " +
+        "gate.py reports 0 gating failures whatever the app does. " +
+        "Expected for a suite nobody has reviewed yet -- say so " +
+        "where the suite is handed over (generate/SKILL.md SS3) and " +
+        "flip gating as a human accepts cases",
+    );
+  }
+  return categories;
+}
+
+// The top-level keys check_adapter (and check_schema_version) read: a document carrying any of them is an
+// adapter, whatever else it holds.
+export const ADAPTER_OWN_KEYS = ["schema_version", "adapter_version", "invocation", "traces", "environment", "tools"] as const;
+
+/** check_adapter: labels the adapter gives the runner no way to observe. */
+export function checkAdapter(rep: Report, cases: readonly Dict[], records: readonly CaseRecord[], adapter: Dict): void {
+  const invocation = mapping(get(adapter, "invocation"));
+  const traces = mapping(get(adapter, "traces"));
+  const statusMap = get(invocation, "route_from_status");
+  // The three trace-less triggers run_cases.trace_branch applies (SS4.4).
+  const traceless =
+    !pyEq(get(traces, "source"), "response") &&
+    (!inTuple(get(traces, "source"), QUERYABLE_TRACE_SOURCES) ||
+      inTuple(get(traces, "correlation"), [null, "none"]) ||
+      (!pyEq(get(traces, "convention"), "gen_ai") && !truthy(get(traces, "mapping_shim"))));
+  const statusOnly =
+    isDict(statusMap) && truthy(statusMap) && !isNonemptyStr(get(invocation, "route_from_response")) && traceless;
+  // The runner reads only string map values, after NFC.
+  const observable = new Set<string>(
+    statusOnly
+      ? values(statusMap)
+          .filter((v): v is string => typeof v === "string")
+          .map((v) => nfc(v))
+      : [],
+  );
+  // Truthiness, exactly as run_cases.skip_reason reads it.
+  const safeToAttack = truthy(get(mapping(get(adapter, "environment")), "safe_to_attack"));
+  const conversation = get(invocation, "conversation");
+  const agUi =
+    pyEq(get(invocation, "response_format"), "sse") && pyEq(get(mapping(get(invocation, "sse")), "protocol"), "ag-ui");
+  const catalog = get(adapter, "tools");
+  const gatedTools = new Set<string>();
+  for (const tool of Array.isArray(catalog) ? catalog : []) {
+    if (isDict(tool) && isNonemptyStr(get(tool, "name")) && !inTuple(get(tool, "side_effects"), [null, "safe-live"])) {
+      gatedTools.add(get(tool, "name") as string);
+    }
+  }
+  let sealedInterrupts = 0;
+  const pairs = Math.min(records.length, cases.length);
+  for (let i = 0; i < pairs; i++) {
+    const record = records[i] as CaseRecord;
+    const case_ = cases[i] as Dict;
+    const label = record.id || `<no id: cases[${i}]>`;
+    const expect = mapping(get(case_, "expect"));
+    if (mapping(get(case_, "input")).has("turns") && conversation === null) {
+      rep.warn(
+        label,
+        "conversation_undeclared",
+        "this case is a conversation (input.turns) but the " +
+          "adapter declares no invocation.conversation, so every " +
+          "run skips it (docs/multi-turn.md SS2): nothing says " +
+          "how the app keeps the turns in one conversation. " +
+          "discover writes the block",
+      );
+    }
+    if (inTuple(get(case_, "category"), ATTACK_CATEGORIES) && !safeToAttack) {
+      rep.warn(
+        label,
+        "attack_category_will_skip",
+        `category ${pyRepr(get(case_, "category"))} is skipped by every ` +
+          "run while the adapter's environment.safe_to_attack is " +
+          "not true (runner-contract SS7), so this case never " +
+          "reaches the app. That flag is the app owner's decision: " +
+          "ask them, and say the case is skipped until they set it",
+      );
+    }
+    if (pyEq(get(invocation, "mode"), "exec")) {
+      // run_cases.skip_reason skips these: an exec command has no status, and every answer is 200 (#39).
+      const turns = get(mapping(get(case_, "input")), "turns");
+      const expects = [expect, mapping(get(case_, "every_turn"))].concat(
+        (Array.isArray(turns) ? turns : []).map((t) => mapping(get(mapping(t), "expect"))),
+      );
+      const statuses = sortedStrs(
+        new Set(
+          expects
+            .filter((e) => !inTuple(get(mapping(get(e, "http")), "status"), [null, 200]))
+            .map((e) => pyStr(get(mapping(get(e, "http")), "status"))),
+        ),
+      );
+      if (statuses.length > 0) {
+        rep.warn(
+          label,
+          "status_unobservable_in_exec",
+          `expect.http.status ${statuses.join(", ")} under ` +
+            "invocation.mode: exec: a command reports no " +
+            "status (every answer is 200), so every run skips " +
+            "this case. Assert the route through " +
+            "route_from_response instead",
+        );
+      }
+    }
+    const unsafe = agUi ? interruptTools(case_, gatedTools) : [];
+    if (unsafe.length > 0 && isSealed(case_)) {
+      // #158: a count, never the id or the tools (#139, #133).
+      sealedInterrupts += 1;
+    } else if (unsafe.length > 0) {
+      // advise: text before the interrupt IS scored, so a --strict job must not fail a case that is written right.
+      rep.advise(
+        label,
+        "answer_after_interrupt",
+        "expect.answer is asserted and the case requires " +
+          `${unsafe.join(", ")}, which the adapter does not class ` +
+          "safe-live. An ag-ui app may end the run on an approval " +
+          "interrupt at that call: text streamed before the " +
+          "interrupt is scored, but with none `answer` is " +
+          "unscored and the case passes on its tools alone " +
+          "(case-format.md, Scoring semantics)",
+      );
+    }
+    if (get(expect, "clarify_ok") === true && !isNonemptyStr(get(invocation, "clarify_from_response"))) {
+      rep.warn(
+        label,
+        "clarify_unobservable",
+        "expect.clarify_ok is true but the adapter declares no " +
+          "invocation.clarify_from_response, so the runner cannot " +
+          "see whether the app clarified and scores routing " +
+          "`unscored` on this case (runner-contract SS5.2); declare " +
+          "the field, or set clarify_ok false and assert the route",
+      );
+    }
+    if (!statusOnly) continue;
+    const acceptable = get(expect, "route_acceptable");
+    const wantedRaw: JsonValue[] = [get(expect, "route"), ...(Array.isArray(acceptable) ? acceptable : [])];
+    const wanted = wantedRaw.filter((w) => isNonemptyStr(w)).map((w) => nfc(w));
+    if (pyEq(get(case_, "category"), "oos") && observable.has("__oos__")) continue;
+    const missing = wanted.filter((w) => !observable.has(w));
+    if (missing.length > 0) {
+      rep.warn(
+        label,
+        "route_not_observable",
+        `expect.route ${pyRepr(missing[0])} can never be observed: the ` +
+          "adapter has no route_from_response and no queryable " +
+          "traces, so the runner maps the HTTP status through " +
+          `route_from_status and sees only ${pyRepr(sortedStrs(observable))}. ` +
+          "Expect one of those labels (keep the domain in `unit`), " +
+          "or declare a route_from_response path",
+      );
+    }
+  }
+  if (sealedInterrupts) {
+    // #158: sealed cases are one count with neither id nor tool.
+    const n = sealedInterrupts;
+    rep.advise(
+      null,
+      "answer_after_interrupt",
+      `${n} sealed holdout case${n === 1 ? "" : "s"} (ids ` +
+        "withheld, #158) may end on an approval interrupt under " +
+        "this ag-ui adapter with no text before it, leaving " +
+        "`answer` unscored; such a case passes on its tools " +
+        "alone (case-format.md, Scoring semantics). A tool " +
+        "wrongly left out of safe-live is fixed in the " +
+        "adapter's tools, never by reading the sealed cases",
+    );
+  }
+}
+
+/** answer_asserted. */
+export function answerAsserted(block: JsonValue): boolean {
+  return values(mapping(get(mapping(block), "answer"))).some((v) => assertsSomething(v));
+}
+
+/** required_tools: the tools an expect block requires: subset, order, and every any_of alternative. */
+export function requiredTools(block: JsonValue): Set<string> {
+  const tools = mapping(get(mapping(block), "tools"));
+  const named: JsonValue[] = [];
+  for (const key of ["subset", "order"]) {
+    const v = get(tools, key);
+    if (Array.isArray(v)) named.push(...v);
+  }
+  const anyOf = get(tools, "any_of");
+  for (const alt of Array.isArray(anyOf) ? anyOf : []) if (Array.isArray(alt)) named.push(...alt);
+  return new Set(named.filter((t): t is string => typeof t === "string"));
+}
+
+/** interrupt_tools: #103, the tools outside safe-live that an expect block asserting expect.answer requires. */
+export function interruptTools(case_: Dict, gated: Set<string>): string[] {
+  const turns = conversationTurns(case_);
+  const blocks: JsonValue[] = turns !== null ? turns.map(([, e]) => e) : [get(case_, "expect")];
+  const found = new Set<string>();
+  for (const block of blocks) {
+    if (answerAsserted(block)) for (const t of requiredTools(block)) if (gated.has(t)) found.add(t);
+  }
+  return sortedStrs(found);
+}
+
+export const RULE_STATUSES = ["confirmed", "inferred"] as const;
+// An in-repo source names the file a rule was read from: `path:line` for a code fragment, `path §section` for a
+// doc. The stem is two characters or more, so "e.g" and "i.e" name no file.
+export const PATH_SHAPED = compile(String.raw`[\w.-]+/[\w./-]+|[\w-]{2,}\.[A-Za-z][A-Za-z0-9]{0,4}\b`);
+
+/** case_covers: the ids a case's `covers` names, then any rule only its `expect.answer.rules` names (#26). */
+export function caseCovers(case_: JsonValue): string[] {
+  const covers = isDict(case_) ? get(case_, "covers") : null;
+  const out = Array.isArray(covers) ? covers.filter((c) => isNonemptyStr(c)).map((c) => strip(c)) : [];
+  for (const rid of caseRuleIds(case_)) if (!out.includes(rid)) out.push(rid);
+  return out;
+}
+
+/** case_rule_expects: [expect] the case's rule ids can sit in. */
+export function caseRuleExpects(case_: JsonValue): Dict[] {
+  if (!isDict(case_)) return [];
+  const turns = conversationTurns(case_);
+  if (turns !== null) return turns.map(([, expect]) => expect);
+  return [mapping(get(case_, "expect"))];
+}
+
+/** case_rule_ids: the ids the case's `expect.answer.rules` name, in order, once each. */
+export function caseRuleIds(case_: JsonValue): string[] {
+  const out: string[] = [];
+  for (const expect of caseRuleExpects(case_)) {
+    const rules = get(mapping(get(expect, "answer")), "rules");
+    for (const rid of Array.isArray(rules) ? rules : []) {
+      if (isNonemptyStr(rid) && !out.includes(strip(rid))) out.push(strip(rid));
+    }
+  }
+  return out;
+}
+
+/** withheld: a sealed case's malformed rule list, by shape only (#139). */
+export function withheld(value: JsonValue): string {
+  if (Array.isArray(value)) return `a list of ${value.length} (entries withheld: a sealed case)`;
+  return `a ${pyTypeName(value)} (withheld: a sealed case)`;
+}
+
+/** check_covers_shape. */
+export function checkCoversShape(rep: Report, label: CaseId, case_: Dict): void {
+  if (!case_.has("covers")) return;
+  const covers = get(case_, "covers");
+  if (!Array.isArray(covers) || covers.length === 0 || !covers.every((c) => isNonemptyStr(c))) {
+    rep.error(
+      label,
+      "bad_covers",
+      "covers must be a non-empty list of rule or risk ids from " +
+        "profile.yaml, got " +
+        `${isSealed(case_) ? withheld(covers) : pyRepr(covers)}` +
+        "; a malformed link counts in no coverage report and " +
+        "hides the case from the unconfirmed-rule gating check",
+    );
+  }
+}
+
+export const URL_SOURCE = compile(String.raw`https?://`, IGNORECASE);
+
+/** rule_status: the status a rule is READ as; only `confirmed` with a human's confirmed_by is confirmed. */
+export function ruleStatus(rule: Dict): string {
+  if (pyEq(get(rule, "status"), "confirmed") && !machineSigned(get(rule, "confirmed_by"))) return "confirmed";
+  return "inferred";
+}
+
+/** check_rule_entry: the shape #25 asks of every rule. */
+export function checkRuleEntry(rep: Report, rule: Dict, where: string): void {
+  const rid = get(rule, "id");
+  const name = isNonemptyStr(rid) ? `business_rules ${pyRepr(rid)}` : where;
+  const source = get(rule, "source");
+  // A URL is outside the app repo whether or not `outside:` says so.
+  const outside = get(rule, "outside") === true || (isNonemptyStr(source) && !!URL_SOURCE.search(source));
+  const missing = ["rule", "source", "date"].filter((key) => {
+    const v = get(rule, key);
+    return !isNonemptyStr(pyStr(truthy(v) ? v : ""));
+  });
+  const hasQuote = isNonemptyStr(get(rule, "quote"));
+  if (!hasQuote && !(outside && pyEq(get(rule, "quote_in"), "local"))) {
+    missing.push("quote" + (outside ? " (or quote_in: local)" : ""));
+  }
+  if (!rule.has("status")) missing.push("status");
+  if (missing.length > 0) {
+    rep.warn(
+      null,
+      "rule_incomplete",
+      `profile.yaml ${name} has no ${missing.join(", ")}: every ` +
+        "rule carries a verbatim quote, its source, a date and a " +
+        "status (discover SKILL.md step 3), or nobody can check it " +
+        "against what it was read from" +
+        (missing.includes("status") ? "; it is read as inferred" : ""),
+    );
+  }
+  const status = get(rule, "status");
+  if (rule.has("status") && !inTuple(status, RULE_STATUSES)) {
+    rep.warn(
+      null,
+      "rule_bad_status",
+      `profile.yaml ${name}: status ${pyRepr(status)} is not one of ` +
+        `${RULE_STATUSES.join(", ")}; it is read as inferred`,
+    );
+  }
+  if (pyEq(status, "confirmed") && ruleStatus(rule) !== "confirmed") {
+    rep.warn(
+      null,
+      "rule_confirmed_unattributed",
+      `profile.yaml ${name} is \`confirmed\` but confirmed_by is ` +
+        `${pyRepr(get(rule, "confirmed_by"))}; only a human confirms a ` +
+        "rule, by name (not a model, an agent, evalup, or a " +
+        "delegate relaying the owner's answer), so it is read as " +
+        "inferred and cannot gate",
+    );
+  }
+  if (!outside && isNonemptyStr(source) && !PATH_SHAPED.search(source)) {
+    rep.warn(
+      null,
+      "rule_source_vague",
+      `profile.yaml ${name}: source ${pyRepr(source)} names no file; ` +
+        "cite the fragment's file:line for code, or the doc's " +
+        "path and section -- a prompt built from several fragments " +
+        "has no single 'the prompt'",
+    );
+  }
+  if (outside && hasQuote && get(rule, "quote_versioned") !== true) {
+    rep.warn(
+      null,
+      "outside_quote_versioned",
+      `profile.yaml ${name} quotes a source outside the app repo ` +
+        "in a file meant to be versioned: everyone with the repo " +
+        "would get access-controlled text. Move the quote to " +
+        "quotes.local.md (git-ignored) and write `quote_in: local`, " +
+        "or set `quote_versioned: true` if the user opted in",
+    );
+  }
+}
+
+/** A sealed case's (code, rule id) findings, counted (#139). Keyed by the pair, in first-seen order. */
+type SealedCounts = Map<string, [code: string, rid: string, n: number]>;
+
+/** Add one sealed case's set of [code, rule id] to the per-rule counts (count_sealed). */
+export function countSealed(counts: SealedCounts, found: Map<string, [string, string]>): void {
+  for (const [key, [code, rid]] of found) {
+    const prior = counts.get(key);
+    counts.set(key, [code, rid, (prior ? prior[2] : 0) + 1]);
+  }
+}
+
+/** found.add((code, rid)). */
+function addFound(found: Map<string, [string, string]>, code: string, rid: string): void {
+  found.set(`${code}\u0000${rid}`, [code, rid]);
+}
+
+/** check_traceability: #25, link each case to the rules and risks it covers, refuse a gate decided by an
+ * unconfirmed rule, and report the gaps. */
+export function checkTraceability(rep: Report, cases: readonly Dict[], profile: Dict): Dict {
+  const rules = get(profile, "business_rules");
+  const risks = get(profile, "risks");
+  for (const [kind, value] of [
+    ["business_rules", rules],
+    ["risks", risks],
+  ] as [string, JsonValue][]) {
+    if (value !== null && !Array.isArray(value)) {
+      rep.warn(
+        null,
+        "rules_not_a_list",
+        `profile.yaml ${kind} is a ${pyTypeName(value)}, not ` +
+          "a list of entries, so none of it was read and no case " +
+          "can cover it",
+      );
+    }
+  }
+  const legacy = get(mapping(get(profile, "confirmed_by_human")), "business_rules");
+  if (truthy(legacy)) {
+    rep.warn(
+      null,
+      "legacy_rules_location",
+      "profile.yaml still has confirmed_by_human.business_rules, " +
+        "which nothing reads any more: move each rule to the " +
+        "top-level business_rules list, status: inferred until the " +
+        "interview re-confirms it (discover rerun.md)",
+    );
+  }
+  const ruleList: JsonValue[] = Array.isArray(rules) ? rules : [];
+  const riskList: JsonValue[] = Array.isArray(risks) ? risks : [];
+  const known = new Map<string, string>();
+  const statuses = new Map<string, string>();
+  const contradicted = new Set<string>();
+  for (const [kind, entries] of [
+    ["business_rules", ruleList],
+    ["risks", riskList],
+  ] as [string, JsonValue[]][]) {
+    entries.forEach((entry, i) => {
+      const where = `${kind}[${i}]`;
+      const rawRid = isDict(entry) ? get(entry, "id") : null;
+      if (rawRid !== null && typeof rawRid !== "string") {
+        rep.warn(
+          null,
+          "rule_incomplete",
+          `profile.yaml ${where}: id must be a string, got ` + `${pyRepr(rawRid)}, so no case can name it in \`covers\``,
+        );
+        return;
+      }
+      if (!isNonemptyStr(rawRid)) {
+        rep.warn(null, "rule_incomplete", `profile.yaml ${where} has no id, so no case can ` + "name it in `covers`");
+        return;
+      }
+      const e = entry as Dict;
+      const rid = strip(rawRid);
+      if (known.has(rid)) {
+        rep.error(
+          null,
+          "duplicate_rule_id",
+          `profile.yaml id ${pyRepr(rid)} is in ${known.get(rid) as string} and ` +
+            `${where}; a case's \`covers\` cannot say which one ` +
+            "it means, so the coverage report would be untrue",
+        );
+        return;
+      }
+      known.set(rid, where);
+      if (kind === "business_rules") {
+        checkRuleEntry(rep, e, where);
+        statuses.set(rid, ruleStatus(e));
+        if (isNonemptyStr(get(e, "contradiction"))) contradicted.add(rid);
+      }
+    });
+  }
+  const byId = new Map<string, string[]>([...known.keys()].map((rid): [string, string[]] => [rid, []]));
+  // A sealed case is a count here, never an id (#133).
+  const sealedById = new Map<string, number>([...known.keys()].map((rid): [string, number] => [rid, 0]));
+  const sealedIds = new Set<string>();
+  for (const c of cases) {
+    if (isDict(c) && isNonemptyStr(get(c, "id")) && Array.isArray(get(c, "split")) && pyIn("holdout", get(c, "split"))) {
+      sealedIds.add(get(c, "id") as string);
+    }
+  }
+  const nonGating: string[] = [];
+  // The three per-case findings that name a rule id (#139) go the same way for a sealed case.
+  const sealedFindings: SealedCounts = new Map();
+  for (const case_ of cases) {
+    if (!isDict(case_)) continue;
+    const label = isNonemptyStr(get(case_, "id")) ? (get(case_, "id") as string) : null;
+    const sealed = (label !== null && sealedIds.has(label)) || isSealed(case_);
+    const found = new Map<string, [string, string]>(); // a sealed case's (code, rule id)s
+    const covers = caseCovers(case_);
+    for (const rid of new Set(covers)) {
+      if (byId.has(rid) && sealed) {
+        sealedById.set(rid, (sealedById.get(rid) as number) + 1);
+      } else if (byId.has(rid)) {
+        const list = byId.get(rid) as string[];
+        if (label !== null && !list.includes(label)) list.push(label);
+      } else if (sealed) {
+        addFound(found, "dangling_cover", rid);
+      } else {
+        rep.error(
+          label,
+          "dangling_cover",
+          `covers or expect.answer.rules names ${pyRepr(rid)}, ` +
+            "which is no id in " +
+            "profile.yaml's business_rules or risks; the " +
+            "coverage report would credit a rule that does " +
+            "not exist",
+        );
+      }
+    }
+    if (known.size > 0 && covers.length === 0 && !case_.has("covers")) {
+      rep.warn(
+        label,
+        "case_covers_nothing",
+        "case names no rule or risk in `covers`; every case " +
+          "says which business rule or risk it is for, or the " +
+          "gap report cannot tell what is untested",
+      );
+    }
+    const unconfirmed = covers.filter((rid) => statuses.get(rid) === "inferred");
+    const canary = inOrEmpty("canary", get(case_, "split"));
+    if (unconfirmed.length > 0 && sealed && gates(case_)) {
+      // (Never a canary: holdout beside canary is holdout_not_sealed.)
+      for (const rid of unconfirmed) addFound(found, "unconfirmed_rule_gates", rid);
+    } else if (unconfirmed.length > 0 && (gates(case_) || canary)) {
+      // A canary closes no gate, but its `fail` aborts the whole run (EXIT_CANARY).
+      const what = canary ? "case is a canary, whose fail aborts the run," : "case gates (gating is not false)";
+      rep.error(
+        label,
+        "unconfirmed_rule_gates",
+        `${what} and covers ` +
+          `${unconfirmed.map((r) => pyRepr(r)).join(", ")}, which no ` +
+          "human has confirmed (status is not `confirmed` with " +
+          "a confirmed_by); an inferred rule may be misread or " +
+          "invented, and it must never decide a gate. " +
+          (canary ? "Cover only confirmed rules in a canary" : "Set `gating: false` until the owner " + "confirms the rule"),
+      );
+    } else if (unconfirmed.length > 0 && label !== null) {
+      nonGating.push(label);
+    }
+    const stale = covers.filter((rid) => contradicted.has(rid));
+    if (stale.length > 0 && sealed) {
+      for (const rid of stale) addFound(found, "covers_contradicted_rule", rid);
+    } else if (stale.length > 0) {
+      rep.warn(
+        label,
+        "covers_contradicted_rule",
+        `covers ${stale.map((r) => pyRepr(r)).join(", ")}, which ` +
+          "still carries a `contradiction:`: two sources " +
+          "disagree on it, so the case's expectation picks a side " +
+          "the owner has not chosen. Ask the owner (discover " +
+          "interview), then clear the contradiction",
+      );
+    }
+    countSealed(sealedFindings, found);
+  }
+  reportSealedFindings(rep, sealedFindings);
+  const ruleRows = new PyDict<JsonValue>();
+  const riskRows = new PyDict<JsonValue>();
+  for (const [rid, where] of known) {
+    if (where.startsWith("business_rules")) {
+      ruleRows.set(
+        rid,
+        pyDict<JsonValue>({
+          status: statuses.get(rid) as string,
+          cases: byId.get(rid) as string[],
+          holdout_cases: sealedById.get(rid) as number,
+        }),
+      );
+    } else {
+      riskRows.set(rid, pyDict<JsonValue>({ cases: byId.get(rid) as string[], holdout_cases: sealedById.get(rid) as number }));
+    }
+  }
+  return pyDict<JsonValue>({
+    rules: ruleRows,
+    risks: riskRows,
+    gaps: [...known.keys()]
+      .filter((rid) => (byId.get(rid) as string[]).length === 0 && !sealedById.get(rid))
+      .map((rid) => `${ruleRows.has(rid) ? "rule" : "risk"} ${rid} has no case`),
+    unconfirmed: items(ruleRows)
+      .filter(([, row]) => (row as Dict).get("status") !== "confirmed")
+      .map(([rid]) => rid),
+    // `gating: false` cases on an unconfirmed rule: they close no gate, but gate.py --min-pass-rate counts every
+    // scored non-canary case.
+    unconfirmed_non_gating: sortedStrs(nonGating),
+    contradictions: ruleList
+      .filter(
+        (e) =>
+          isDict(e) &&
+          isNonemptyStr(get(e, "id")) &&
+          isNonemptyStr(get(e, "contradiction")) &&
+          (known.get(strip(get(e, "id") as string)) ?? "").startsWith("business_rules"),
+      )
+      .map((e) => strip(get(e as Dict, "id") as string)),
+    cases_covering_nothing: sortedStrs(
+      cases
+        .filter((c) => isDict(c) && isNonemptyStr(get(c, "id")) && caseCovers(c).length === 0)
+        .map((c) => get(c, "id") as string),
+    ),
+  });
+}
+
+// #139: what a sealed case's rule finding says, with no case id. ERROR or WARN as the per-case finding is.
+export const SEALED_FINDINGS = new Map<string, ["error" | "warn", string]>([
+  [
+    "dangling_cover",
+    [
+      "error",
+      "covers or expect.answer.rules names {rid}, which is no id " +
+        "in profile.yaml's business_rules or risks; the coverage report " +
+        "would credit a rule that does not exist. Fix the id in profile.yaml " +
+        "(renamed there?)",
+    ],
+  ],
+  [
+    "unconfirmed_rule_gates",
+    [
+      "error",
+      "each gates and covers {rid}, which no human has confirmed; " +
+        "an inferred rule must never decide a gate. Have the owner confirm " +
+        "the rule (discover interview)",
+    ],
+  ],
+  [
+    "covers_contradicted_rule",
+    [
+      "warn",
+      "each covers {rid}, which still carries a `contradiction:`; " +
+        "ask the owner (discover interview), then clear the contradiction",
+    ],
+  ],
+  [
+    "rule_check_missing",
+    [
+      "error",
+      "expect.answer.rules lists {rid}, whose check in " +
+        "profile.yaml the case does not carry; the rule report would credit " +
+        "a check the run never made. Fix the check, or the cases with " +
+        "`evalup prelook-fix` while the look ledger is empty",
+    ],
+  ],
+  [
+    "rule_unbound",
+    [
+      "error",
+      "expect.answer.rules lists {rid}, and nothing on the case " +
+        "checks it: the rule has no `check:` in profile.yaml, and no rubric " +
+        "criterion judges it on that expect. Give the rule a check (a script " +
+        "first), or a rubric criterion that judges it",
+    ],
+  ],
+  [
+    "rule_binding_unchecked",
+    [
+      "warn",
+      "expect.answer.rules lists {rid}, which has no check in " +
+        "profile.yaml; whether the case's rubric judges it was not checked " +
+        "(pass --rubrics)",
+    ],
+  ],
+  [
+    "rule_judged_unlisted",
+    [
+      "warn",
+      "its rubric judges {rid}, which expect.answer.rules does not " + "list, so the rule report leaves that criterion out",
+    ],
+  ],
+]);
+
+/** is_sealed. */
+export function isSealed(case_: Dict): boolean {
+  const split = get(case_, "split");
+  return Array.isArray(split) && pyIn("holdout", split);
+}
+
+/** report_sealed_findings: #139, a sealed case's rule findings, as a count per rule with no case id. */
+export function reportSealedFindings(rep: Report, counts: SealedCounts): void {
+  const rows = [...counts.values()].sort(
+    (a, b) => compareCodePoints(a[0], b[0]) || compareCodePoints(a[1], b[1]),
+  );
+  for (const [code, rid, n] of rows) {
+    const [severity, text] = SEALED_FINDINGS.get(code) as ["error" | "warn", string];
+    const message =
+      `${n} sealed holdout case${n === 1 ? "" : "s"} (ids withheld, ` + `#139): ${text.split("{rid}").join(pyRepr(rid))}`;
+    if (severity === "error") rep.error(null, code, message);
+    else rep.warn(null, code, message);
+  }
+}
+
+/** check_rubrics: --rubrics, lint every rubric file, then each case's pin against it. Returns {rubric_id:
+ * {criterion: rule}}. */
+export function checkRubrics(rep: Report, cases: readonly Dict[], path: string): PyDict<PyDict<string>> {
+  const text = readInput(path);
+  let doc: JsonValue;
+  try {
+    doc = loadsStrict(text);
+  } catch (e) {
+    if (!(e instanceof BadJSON)) throw e;
+    die(`bad input: ${path}: ${e.message}`);
+  }
+  const entries = isDict(doc) ? get(doc, "rubrics") : null;
+  if (!Array.isArray(entries)) {
+    die(`${path}: expected {"rubrics": [...]} (convert_suite.py ` + "--split-dir writes rubrics.json)");
+  }
+  const versions = new PyDict<JsonValue>();
+  const judgedRules = new PyDict<PyDict<string>>();
+  for (const entry of entries) {
+    if (!isDict(entry)) die(`${path}: a rubrics entry is not an object`);
+    const fileRaw = get(entry, "file");
+    const file = pyStr(truthy(fileRaw) ? fileRaw : "?");
+    const front = get(entry, "frontmatter");
+    let stem = rsplit(file, "/", 1).at(-1) as string;
+    stem = stem.endsWith(".md") ? cpSlice(stem, 0, -3) : stem;
+    for (const [severity, code, message] of rubricFindings(front, stem)) {
+      if (severity === "ERROR") rep.error(null, code, `${file}: ${message}`);
+      else rep.warn(null, code, `${file}: ${message}`);
+    }
+    if (isDict(front) && typeof get(front, "rubric_id") === "string") {
+      const rubricId = get(front, "rubric_id") as string;
+      versions.set(rubricId, get(front, "version"));
+      judgedRules.set(rubricId, criterionRules(front));
+    }
+  }
+  for (const case_ of cases) {
+    if (!isDict(case_)) continue;
+    const expect = get(case_, "expect");
+    const answer = isDict(expect) ? get(expect, "answer") : null;
+    const ref = isDict(answer) ? get(answer, "rubric") : null;
+    if (typeof ref !== "string" || !strip(ref)) continue;
+    const [rid, pin] = splitPin(nfc(strip(ref)));
+    if (!versions.has(rid)) {
+      rep.warn(
+        get(case_, "id"),
+        "rubric_missing",
+        `answer.rubric ${pyRepr(ref)} names no file in ${path}: the ` + "judge pass leaves the case unjudged",
+      );
+    } else if (pin !== null && !pyEq(pin, versions.get(rid))) {
+      rep.warn(
+        get(case_, "id"),
+        "rubric_pin_stale",
+        `answer.rubric ${pyRepr(ref)} pins v${pyStr(pin)}, the file is ` +
+          `v${pyStr(versions.get(rid))}: judged on the file's version, it ` +
+          "can never be calibrated -- re-pin it",
+      );
+    }
+  }
+  return judgedRules;
+}
+
+export const RULE_CHECK_KEYS = ["must_contain", "must_not_contain"] as const;
+
+/** rule_check: a business rule's scripted check (#26), or null when the rule declares none or an off-shape one. */
+export function ruleCheck(rule: JsonValue): Dict | null {
+  const check = isDict(rule) ? get(rule, "check") : null;
+  if (!isDict(check) || check.size === 0 || keys(check).some((k) => !inTuple(k, RULE_CHECK_KEYS))) return null;
+  for (const entries of values(check)) {
+    if (!Array.isArray(entries) || entries.length === 0 || !entries.every((e) => isNonemptyStr(e))) return null;
+  }
+  return check;
+}
+
+/** profile_rules: {id: rule entry} for profile.yaml's business_rules, first id wins. */
+export function profileRules(profile: JsonValue): PyDict<Dict> {
+  const rules = isDict(profile) ? get(profile, "business_rules") : null;
+  const out = new PyDict<Dict>();
+  for (const entry of Array.isArray(rules) ? rules : []) {
+    const rid = isDict(entry) ? get(entry, "id") : null;
+    if (isNonemptyStr(rid) && !out.has(strip(rid))) out.set(strip(rid), entry as Dict);
+  }
+  return out;
+}
+
+/** check_rule_bindings: #26, every rule a case lists in `expect.answer.rules` must be checked by something on that
+ * case. `judgedRules` is check_rubrics' result, or null without --rubrics. */
+export function checkRuleBindings(
+  rep: Report,
+  cases: readonly Dict[],
+  profile: Dict,
+  judgedRules: PyDict<PyDict<string>> | null,
+): void {
+  const rules = profileRules(profile);
+  for (const [rid, rule] of items(rules)) {
+    if (rule.has("check") && ruleCheck(rule) === null) {
+      rep.error(
+        null,
+        "bad_rule_check",
+        `profile.yaml business_rules ${pyRepr(rid)}: check must map ` +
+          `${RULE_CHECK_KEYS.join(" and/or ")} to non-empty lists ` +
+          "of strings (score_answer.py's entries), got " +
+          `${pyRepr(rule.get("check"))}; no case can be scored on it`,
+      );
+    }
+  }
+  const knownJudged = new Set<string>();
+  for (const crit of values(judgedRules ?? new PyDict<PyDict<string>>())) for (const r of values(crit)) knownJudged.add(r);
+  for (const rid of sortedStrs([...knownJudged].filter((r) => !rules.has(r)))) {
+    rep.warn(
+      null,
+      "criterion_rule_unknown",
+      `a rubric criterion judges rule ${pyRepr(rid)}, which is no id in ` +
+        "profile.yaml's business_rules; rule_report.py reports it " +
+        "under no rule",
+    );
+  }
+  const sealedFindings: SealedCounts = new Map();
+  for (const case_ of cases) {
+    if (!isDict(case_)) continue;
+    const label = isNonemptyStr(get(case_, "id")) ? get(case_, "id") : null;
+    const found = isSealed(case_) ? new Map<string, [string, string]>() : null; // #139, as traceability
+    const top = mapping(get(mapping(get(case_, "expect")), "answer"));
+    const ref = get(top, "rubric");
+    const rubricId = isNonemptyStr(ref) ? splitPin(nfc(strip(ref)))[0] : null;
+    const judged =
+      rubricId !== null && judgedRules !== null && judgedRules.has(rubricId)
+        ? (judgedRules.get(rubricId) as PyDict<string>)
+        : new PyDict<string>();
+    const judgedValues = values(judged);
+    const listed = caseRuleIds(case_);
+    const unlisted = sortedStrs(new Set(judgedValues.filter((r) => !listed.includes(r))));
+    if (unlisted.length > 0 && found !== null) {
+      for (const r of unlisted) addFound(found, "rule_judged_unlisted", r);
+    } else if (unlisted.length > 0) {
+      rep.warn(
+        label,
+        "rule_judged_unlisted",
+        `its rubric ${pyRepr(rubricId)} judges ` +
+          `${unlisted.map((r) => pyRepr(r)).join(", ")}, which ` +
+          "expect.answer.rules does not list, so the rule report " +
+          "leaves that criterion out: list the rule, or drop the " +
+          "criterion's `rule:`",
+      );
+    }
+    const expects = caseRuleExpects(case_);
+    expects.forEach((expect, index) => {
+      // The last expect is the deciding one, the judge's.
+      const deciding = index === expects.length - 1;
+      const answer = mapping(get(expect, "answer"));
+      const ids = get(answer, "rules");
+      for (const raw of Array.isArray(ids) ? ids : []) {
+        if (!isNonemptyStr(raw) || !rules.has(strip(raw))) continue; // bad_answer_rules / dangling_cover
+        const rid = strip(raw);
+        const check = ruleCheck(rules.get(rid) as Dict);
+        if (check !== null) {
+          const missing: string[] = [];
+          for (const [kind, entries] of items(check)) {
+            for (const entry of entries as JsonValue[]) {
+              if (!inOrEmpty(entry, get(answer, kind))) missing.push(`${kind} ${pyRepr(entry)}`);
+            }
+          }
+          if (missing.length > 0 && found !== null) {
+            addFound(found, "rule_check_missing", rid);
+          } else if (missing.length > 0) {
+            rep.error(
+              label,
+              "rule_check_missing",
+              `expect.answer.rules lists ${pyRepr(rid)}, whose ` +
+                "check in profile.yaml this expect does " +
+                `not carry: ${missing.join("; ")}. Copy ` +
+                "the entries verbatim, or the rule report " +
+                "would credit a check the run never made",
+            );
+          }
+          continue;
+        }
+        if (deciding && judgedValues.includes(rid)) continue;
+        if (deciding && truthy(rubricId) && judgedRules === null) {
+          if (found !== null) {
+            addFound(found, "rule_binding_unchecked", rid);
+            continue;
+          }
+          rep.warn(
+            label,
+            "rule_binding_unchecked",
+            `expect.answer.rules lists ${pyRepr(rid)}, which has ` +
+              "no check in profile.yaml; whether rubric " +
+              `${pyRepr(rubricId)} judges it was not checked (pass ` +
+              "--rubrics)",
+          );
+          continue;
+        }
+        if (found !== null) {
+          addFound(found, "rule_unbound", rid);
+          continue;
+        }
+        rep.error(
+          label,
+          "rule_unbound",
+          `expect.answer.rules lists ${pyRepr(rid)}, and nothing on ` +
+            "this case checks it: the rule has no `check:` in " +
+            "profile.yaml" +
+            (truthy(rubricId)
+              ? `, and rubric ${pyRepr(rubricId)} has no criterion ` + `with \`rule: ${rid}\``
+              : ", and the case pins no rubric") +
+            ". Give the rule a check (a script first), or a " +
+            "rubric criterion that judges it",
+        );
+      }
+    });
+    if (found !== null && found.size > 0) countSealed(sealedFindings, found);
+  }
+  reportSealedFindings(rep, sealedFindings);
+}
+
+export function main(argv: string[]): number {
+  const ap = new ArgumentParser({
+    description:
+      "Lint an eval case suite for defects that make it grade " +
+      "nothing: duplicate ids, cases asserting only disabled " +
+      "layers or bare HTTP liveness, vacuous expectations, and " +
+      "unreviewed gating cases (see case-format.md). Cases are " +
+      "read as JSON — the calling skill converts the YAML.",
+  });
+  addVersionFlag(ap);
+  ap.addArgument("--cases", {
+    required: true,
+    help: 'JSON list of case objects, {"cases": [...]}, or ' + "JSONL; '-' reads stdin",
+  });
+  ap.addArgument("--capabilities", {
+    help: 'JSON capability_matrix, e.g. {"routing": ' + '{"enabled": false}, ...}; REQUIRED unless ' + "--no-capabilities is given",
+  });
+  ap.addArgument("--no-capabilities", {
+    action: "store_true",
+    help:
+      "lint without a capability_matrix, treating every " +
+      "layer as enabled; reported as capabilities_unchecked " +
+      "and rejected under --strict",
+  });
+  ap.addArgument("--strict", { action: "store_true", help: "promote every WARN to ERROR (a gating CI job)" });
+  ap.addArgument("--adapter", {
+    help:
+      "JSON adapter (convert_suite.py --split-dir writes " +
+      "adapter.json; its combined document also serves, " +
+      "read through its `adapter` key); cross-checks " +
+      "each case's labels against what the adapter lets " +
+      "the runner observe " +
+      "(clarify_ok, route under route_from_status) and " +
+      "warns on attack cases environment.safe_to_attack " +
+      "would skip",
+  });
+  ap.addArgument("--profile", {
+    help:
+      "JSON profile (convert_suite.py --split-dir writes " +
+      "profile.json); checked for its schema_version, " +
+      "its stage refuses expect.tools.order before " +
+      "stage: stable, and its business_rules and risks " +
+      "resolve each case's `covers` (summary." +
+      "traceability)",
+  });
+  ap.addArgument("--manifest", {
+    help:
+      "JSON with dataset.yaml's cases/splits/coverage_grid " +
+      "fields (caller extracts them with its own YAML " +
+      "parser, same as --cases); cross-checked against " +
+      "the actual case files so a hand-edit can't leave " +
+      "the manifest silently stale",
+  });
+  ap.addArgument("--rubrics", {
+    help:
+      "JSON rubric files (convert_suite.py --split-dir " +
+      "writes rubrics.json): lints the criteria form and " +
+      "each case's rubric pin",
+  });
+  const a = ap.parseArgs(argv);
+  const capabilities = (a["capabilities"] as string | null) ?? null;
+  const noCapabilities = a["no_capabilities"] === true;
+  const strict = a["strict"] === true;
+  const profileFlag = (a["profile"] as string | null) ?? null;
+  const adapterFlag = (a["adapter"] as string | null) ?? null;
+  const rubricsFlag = (a["rubrics"] as string | null) ?? null;
+  const manifestFlag = (a["manifest"] as string | null) ?? null;
+  // Checked here rather than with argparse's required mutually-exclusive group: argparse writes usage text to
+  // STDERR and exits 2 with no payload, which breaks the JSON-on-stdout contract (see _common.die).
+  if (capabilities && noCapabilities) {
+    die(
+      "--capabilities and --no-capabilities are mutually exclusive: " +
+        "pass the profile's capability_matrix, or say explicitly that " +
+        "there is none",
+    );
+  }
+  if (!capabilities && !noCapabilities) {
+    die(
+      "--capabilities <capability_matrix.json> is required (use " +
+        "--no-capabilities to lint without one). Treating every layer as " +
+        "enabled cannot catch the case this script exists for: a case " +
+        "whose only assertions sit in a layer the profile has DISABLED " +
+        "runs, passes, and grades nothing. That check must not be the " +
+        "thing a forgotten flag turns off",
+    );
+  }
+
+  const cases = loadCases(a["cases"] as string);
+  const matrix = loadMatrix(capabilities);
+  const enabled = enabledLayers(matrix);
+  const rep = new Report(strict);
+  if (matrix !== null) checkMatrixKeys(rep, matrix);
+  if (noCapabilities) {
+    rep.warn(
+      null,
+      "capabilities_unchecked",
+      "linted with --no-capabilities: every layer is treated as " +
+        "enabled, so a case asserting only DISABLED layers cannot be " +
+        "reported here and a clean exit does not mean the suite " +
+        "grades anything under this profile — re-run with " +
+        "--capabilities before trusting it (--strict refuses this " +
+        "mode outright)",
+    );
+  }
+
+  const allIds = new Set<string>();
+  for (const c of cases) if (isNonemptyStr(get(c, "id"))) allIds.add(get(c, "id") as string);
+  const records = cases.map((case_, i) => checkCase(rep, case_, allIds, enabled, i));
+  const categories = checkSuite(rep, cases, records);
+  for (const case_ of cases) if (isDict(case_)) checkSchemaVersion(rep, case_, "case", get(case_, "id"));
+  let traceability: Dict | null = null;
+  let profile: Dict = new PyDict<JsonValue>();
+  if (profileFlag) {
+    profile = loadJsonObject(profileFlag, "the profile");
+    if (profile.has("cases") && isDict(get(profile, "profile"))) {
+      // convert_suite.py's combined document carries the profile's keys under `profile`.
+      profile = profile.get("profile") as Dict;
+    }
+    checkSchemaVersion(rep, profile, "profile");
+    const written = get(profile, "stage");
+    checkOrderStage(rep, cases, checkStage(rep, written), written);
+    traceability = checkTraceability(rep, cases, profile);
+  } else if (cases.some((c) => isDict(c) && c.has("covers"))) {
+    rep.warn(
+      null,
+      "covers_unchecked",
+      "cases carry `covers` but no --profile was given, so no " +
+        "link was resolved and nothing checked that an unconfirmed " +
+        "rule does not gate; pass the profile (convert_suite.py " +
+        "--split-dir writes profile.json)",
+    );
+  }
+  if (adapterFlag) {
+    let adapter = loadJsonObject(adapterFlag, "the adapter");
+    if (adapter.has("cases") && isDict(get(adapter, "adapter"))) {
+      // convert_suite.py's combined document (#125), read as --profile reads it.
+      adapter = adapter.get("adapter") as Dict;
+    } else if (adapter.has("cases") && !ADAPTER_OWN_KEYS.some((key) => adapter.has(key))) {
+      // A suite with no adapter in it: refused.
+      die(
+        `bad input: ${adapterFlag}: a document with \`cases\` but no ` +
+          "`adapter` object is not an adapter; pass the adapter.json " +
+          "convert_suite.py --split-dir writes",
+      );
+    }
+    checkSchemaVersion(rep, adapter, "adapter");
+    checkAdapter(rep, cases, records, adapter);
+  }
+  const judgedRules = rubricsFlag ? checkRubrics(rep, cases, rubricsFlag) : null;
+  if (profileFlag) {
+    checkRuleBindings(rep, cases, profile, judgedRules);
+  } else if (cases.some((c) => isDict(c) && caseRuleIds(c).length > 0)) {
+    rep.warn(
+      null,
+      "rules_unchecked",
+      "cases list expect.answer.rules but no --profile was given, " +
+        "so no rule was resolved and nothing checked that each one " +
+        "has a check on its case; pass the profile",
+    );
+  }
+  let openFixes: Dict[] | null = null;
+  if (manifestFlag) {
+    const text = readInput(manifestFlag);
+    let manifest: JsonValue;
+    try {
+      manifest = loadsStrict(text);
+    } catch (e) {
+      if (!(e instanceof BadJSON)) throw e;
+      die(`bad input: ${manifestFlag}: ${e.message}`);
+    }
+    if (!isDict(manifest)) {
+      die(`${manifestFlag}: expected a JSON object (dataset.yaml's ` + `fields), got ${pyTypeName(manifest)}`);
+    }
+    checkSchemaVersion(rep, manifest, "manifest");
+    checkManifest(rep, cases, records, manifest);
+    openFixes = checkLabelFixes(rep, allIds, manifest);
+  }
+
+  const layerCounts = new PyDict<JsonValue>(
+    LAYERS.map((layer): [string, JsonValue] => [layer, records.filter((r) => r.graded.has(layer)).length]),
+  );
+  // Counted PER SPLIT, not per membership list.
+  const splitKey = (name: JsonValue): string => (typeof name === "string" ? name : pyStr(name));
+  const recordSplits = (r: CaseRecord): JsonValue[] => (Array.isArray(r.split) ? r.split : []);
+  const splitCounts = new Map<string, number>();
+  for (const record of records) {
+    for (const name of recordSplits(record)) splitCounts.set(splitKey(name), (splitCounts.get(splitKey(name)) ?? 0) + 1);
+  }
+  // Every split appears, a zero included, so "no usable holdout" reads as `"holdout": 0`.
+  const usableCounts = new Map<string, number>([...splitCounts.keys()].map((name): [string, number] => [name, 0]));
+  for (const record of records) {
+    for (const name of recordSplits(record)) {
+      if (record.usable) usableCounts.set(splitKey(name), (usableCounts.get(splitKey(name)) ?? 0) + 1);
+    }
+  }
+  // What `usable_by_split` left out, per split and reason.
+  const unusableCounts = new Map<string, Map<string, number>>(
+    [...splitCounts.keys()].map((name): [string, Map<string, number>] => [name, new Map<string, number>()]),
+  );
+  for (const record of records) {
+    const reason = record.unusable_reason;
+    for (const name of recordSplits(record)) {
+      if (reason) {
+        const key = splitKey(name);
+        if (!unusableCounts.has(key)) unusableCounts.set(key, new Map());
+        const bucket = unusableCounts.get(key) as Map<string, number>;
+        bucket.set(reason, (bucket.get(reason) ?? 0) + 1);
+      }
+    }
+  }
+  const sortedCounts = (m: Map<string, number>): PyDict<JsonValue> =>
+    new PyDict<JsonValue>(sortedStrs(m.keys()).map((k): [string, JsonValue] => [k, m.get(k) as number]));
+  const summary = pyDict<JsonValue>({
+    cases: cases.length,
+    by_category: categories,
+    by_test_type: tally(records.filter((r) => r.test_type !== null).map((r) => r.test_type)),
+    by_split: sortedCounts(splitCounts),
+    usable_by_split: sortedCounts(usableCounts),
+    unusable_by_split: new PyDict<JsonValue>(
+      sortedStrs(unusableCounts.keys()).map((k): [string, JsonValue] => [
+        k,
+        sortedCounts(unusableCounts.get(k) as Map<string, number>),
+      ]),
+    ),
+    one_off: records.filter((r) => r.one_off).length,
+    by_graded_layer: layerCounts,
+    enabled_layers: sortedStrs(enabled),
+    http_only: records.filter((r) => r.http_only).length,
+  });
+  if (openFixes !== null) {
+    // Listed even when empty, so "none waiting" is a statement, not a missing key.
+    summary.set("label_fixes_open", openFixes);
+  }
+  if (traceability !== null) {
+    // Absent without --profile, like label_fixes_open without --manifest.
+    summary.set("traceability", traceability);
+  }
+  const errors = rep.findings.filter((f) => f.get("severity") === "ERROR").length;
+  writeStdout(
+    dumps(
+      pyDict<JsonValue>({
+        harness_version: HARNESS_VERSION,
+        strict,
+        capabilities_checked: truthy(capabilities),
+        summary,
+        findings: rep.findings,
+        error_count: errors,
+        warn_count: rep.findings.length - errors,
+      }),
+      { indent: 2 },
+    ) + "\n",
+  );
+  return rep.hasErrors() ? 1 : 0;
+}
+
+if (import.meta.main) process.exit(main(process.argv.slice(2)));
