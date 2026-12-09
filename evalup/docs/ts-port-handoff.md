@@ -141,8 +141,9 @@ and no Python; Python stays a dev-only requirement until stage 6.
 | `time.monotonic()` on macOS is `mach_absolute_time` (stops while asleep) | Bun documents no clock for its timers | `_common.monotonic` (`bun:ffi`) (2a) |
 | `die()` raises SystemExit, so `finally` blocks run on the way out | `die()` calls `process.exit`: no `finally` runs | clean up first, then die (`write_artifact.writeAtomic`) (2a) |
 | — | `spyOn(module, "f")` does not reach the module's own calls to `f` | a twin of a `mock.patch.object(module, …)` test fakes one level down (`wait_run`'s twin puts a `ps` on PATH) (2a) |
+| `"\u00e9"` in source is one character | Bun escapes non-ASCII in a template literal, so `String.raw` keeps `\u00e9` as six characters | write the character itself, or a plain string literal (2b-E) |
 
-Measured on Bun 1.4.3 (and 1.4.2 where named), 2026-12-07; the rows marked 2a on 2026-12-08. The
+Measured on Bun 1.4.3 (and 1.4.2 where named), 2026-12-07; the rows marked 2a on 2026-12-08, 2b on 2026-12-09. The
 `worker.terminate()` row is from the plan's own measurements; every other
 row was re-run while this doc was written.
 
@@ -314,7 +315,8 @@ Use Python 3.11 for both (`uv run --python 3.11 python -m unittest …`).
   gets stdin. A pipe that sends data and then never closes still blocks,
   and data meant for the test runner itself would be read.
 - **stderr normalising** drops §4's items 1 and 2 only: the `usage:` block
-  before an `error:` line at exit 2, and the `.py`/`.ts` in `x.py: error:`.
+  before an `error:` line at exit 2, and the `.py`/`.ts` in `x.py: error:`
+  (and in a subcommand's `x.py diff: error:`).
   With `-h` or `--help` in the arguments only the exit code is compared.
   Item 3 has no pattern yet: add one in `normalise_stderr` with the port
   that first meets it, naming the string.
@@ -457,6 +459,19 @@ The reviewer gets the diff and the Python source, not the porter's summary.
   2b-D replaces `make_plan`'s copy of `validate_cases.asserted_layers` with
   the import.
 
+- **`_pynum.decimalScaled` is exact** (2b-B's finding, landed shared):
+  `Decimal(str)` refuses an exponent outside the maxcontext as
+  InvalidOperation, and a subnormal product rounds to Etiny, so
+  `1e-1000033` is a price of 0, as in CPython.
+- **`build_review_viewer`'s pathlib glob and `fnmatch` stay in
+  `build_review_viewer.ts`.** It is the only `Path.glob` on a user
+  pattern; `sim_replay`'s `glob.glob` (stage 4) is a fixed pattern and
+  does not need it. Moved to `_common` only if a second caller needs the
+  same semantics.
+- **`test_bin.test_finds_the_scripts_through_a_symlink`** asserts
+  `usage: stats.py` in `--help`, which §4.1 lets differ: the test changes
+  at cutover (§11); `_argparse` keeps printing the `.ts` name.
+
 ## 11. Open, for the stage named
 
 - 0d: the program name in argparse's error line (above).
@@ -483,3 +498,15 @@ The reviewer gets the diff and the Python source, not the porter's summary.
   stdin" (both exit 2). Each is either added to §4 or closed at cutover.
 - 5 (owner): floor 1.4.3 plus `--tsconfig-override`, or floor 1.4.2 and
   the `tsconfig.json` case in §6 left open. And `BUN_OPTIONS`.
+- 5 (cutover), from 2b:
+  - **`convert_suite --self-check`** (2b-D): the TypeScript prints
+    `{"ok": true, "pyyaml": "_yaml11", "python": <bun's execPath>}` always,
+    with no uv re-run, since no PyYAML is needed. Six
+    `test_gate_and_convert.TestConvertSuiteSelfCheck` tests expect
+    Python's answer and change at cutover, as does
+    `skills/start/SKILL.md`'s PyYAML step (line 131).
+  - **`gate`'s TimeoutExpired message** (2b-C): Python's names the
+    child's argv (`Command '[…]' timed out after 120 seconds`), so the
+    TypeScript names `siblingArgv`'s. Either a §4 line (a library message,
+    item 3) or an oracle normaliser.
+  - **`test_bin`'s `usage: stats.py`** (2b-B, above).

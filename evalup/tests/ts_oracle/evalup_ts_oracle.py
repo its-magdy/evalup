@@ -336,7 +336,7 @@ def install():
 
 # ---------------------------------------------------------------- dual mode
 
-USAGE_ERROR = re.compile(rb"^(\S+?)\.(?:py|ts)(: error: )", re.MULTILINE)
+USAGE_ERROR = re.compile(rb"^(\S+?)\.(?:py|ts)((?: [\w-]+)?: error: )", re.MULTILINE)
 
 
 def normalise_stderr(data, returncode):
@@ -345,7 +345,8 @@ def normalise_stderr(data, returncode):
 
     - `--help` text and the `usage:` block argparse prints before an
       error: the block is dropped, the `error:` line is kept;
-    - the program name in that line, `x.py: error:` against `x.ts: error:`.
+    - the program name in that line, `x.py: error:` against `x.ts: error:`,
+      a subcommand's too (`x.py diff: error:`).
 
     OS and library error strings are on the list too, but none has a
     pattern here yet: add one with the port that first meets it, naming the

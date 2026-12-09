@@ -267,6 +267,13 @@ class TestInert(OracleCase):
         self.assertEqual(oracle.normalise_stderr(py, 2),
                          oracle.normalise_stderr(ts, 2))
         self.assertEqual(oracle.normalise_stderr(py, 2), b"x: error: bad A\n")
+        # A subcommand's program name is `x.py diff`.
+        sub_py = b"usage: x.py diff [-h] A\nx.py diff: error: bad\n"
+        sub_ts = b"usage: x.ts diff A\nx.ts diff: error: bad\n"
+        self.assertEqual(oracle.normalise_stderr(sub_py, 2),
+                         oracle.normalise_stderr(sub_ts, 2))
+        self.assertEqual(oracle.normalise_stderr(b"x.py diff: error: bad\n", 2),
+                         b"x diff: error: bad\n")
         # Not exit 2, or no usage block: the text is compared as it is.
         self.assertEqual(oracle.normalise_stderr(b"usage: kept\n", 1),
                          b"usage: kept\n")
