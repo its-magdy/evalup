@@ -413,9 +413,19 @@ export function main(argv: string[]): number {
     cases.push(case_);
   }
   // By id, not by path: the order is the run's order. Id-less cases sort last.
+  // str(id). A YAML set in an id has no repr here; Python's is in hash order, and such a suite always ends at
+  // dump's "set has no JSON form" error, so its place in the order is never seen: any text will do.
+  const idText = (id: JsonValue | undefined): string => {
+    try {
+      return pyStr(id);
+    } catch (e) {
+      if (e instanceof PyTypeError && e.message.endsWith("for a set")) return "";
+      throw e;
+    }
+  };
   const sortKey = (c: Dict): [number, string] => {
     const id = get(c, "id");
-    return [typeof id === "string" ? 0 : 1, pyStr(id)];
+    return [typeof id === "string" ? 0 : 1, idText(id)];
   };
   const keyed = cases.map((c): [[number, string], Dict] => [sortKey(c), c]);
   keyed.sort(([ka], [kb]) => ka[0] - kb[0] || compareCodePoints(ka[1], kb[1]));
