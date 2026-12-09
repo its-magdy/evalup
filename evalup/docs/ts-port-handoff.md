@@ -177,6 +177,10 @@ row was re-run while this doc was written.
     with Bun's error report on stderr; the exit code and stdout match. A
     `dual` run shows such a path as a stderr mismatch, so it is proven
     under `ts` and side by side instead (2b).
+12. Bad UTF-8 on stdin. The TypeScript decodes stdin strictly, as Python
+    does under a UTF-8 locale (a traceback, exit 1 on both). Under the C or
+    POSIX locale Python reads it with `surrogateescape` and goes on (2b-D,
+    `validate_cases --cases -`).
 
 Anything else that differs is a bug. A porter who needs another line asks
 the coordinator; it is not added in a porting PR.
@@ -194,7 +198,7 @@ the coordinator; it is not added in a porting PR.
 | 2b-A | `score_answer`, `score_args`, `score_routing`, `score_execution`, `score_authz`, `trajectory_match`, `detect_loops`, `normalize_trace` | lane | done (#229) |
 | 2b-B | `stats`, `score_cost`, `score_agreement`, `reduce_repeats`, `candidate`, `cluster_failures` | lane | not started |
 | 2b-C | `gate`, `pin_baseline`, `seal_record` | lane | done (#230) |
-| 2b-D | `validate_cases`, `convert_suite`, `rule_report` | lane | not started |
+| 2b-D | `validate_cases`, `convert_suite`, `rule_report` | lane | done (#231) |
 | 2b-E | `build_review_viewer`, `judge_run` | lane | done (#228) |
 | 3 | `_sse`, `_jaeger`, `_exec` (with `exec_shim` and `test_exec`; a macOS leg), then `run_cases` in five commits: plan and validation; HTTP and SSE; exec mode; scoring; verify, resume, seal. First a spike: do Bun's `node:http` errors map 1:1 onto the `infra_error` taxonomy? | serial | not started |
 | 4 | `converse` → `sim_run`; `sim_replay`, `prelook_fix`. `converse`'s `flock` becomes an `O_EXCL` lockfile holding pid and start time | two lanes | not started |
@@ -501,7 +505,10 @@ The reviewer gets the diff and the Python source, not the porter's summary.
   `bin/evalup` realpaths its root, so only a direct call differs. (b) With
   fd 0 closed, Bun reopens it on `/dev/null`, so `write_artifact` reports
   "the text is empty" where Python reports "no --from and no text on
-  stdin" (both exit 2). Each is either added to §4 or closed at cutover.
+  stdin" (both exit 2). Likewise `validate_cases --cases -` with fd 0
+  closed: Python's `sys.stdin` is None (a traceback, exit 1), the
+  TypeScript reports `-: no cases (empty input)`, exit 2 (2b-D). Each is
+  either added to §4 or closed at cutover.
 - 5 (owner): floor 1.4.3 plus `--tsconfig-override`, or floor 1.4.2 and
   the `tsconfig.json` case in §6 left open. And `BUN_OPTIONS`.
 - 5 (cutover), from 2b:
