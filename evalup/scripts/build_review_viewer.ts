@@ -1,0 +1,1523 @@
+// Generate a self-contained static HTML trace/annotation viewer: a 1:1 port of build_review_viewer.py
+// (docs/ts-port-handoff.md, stage 2b-E). The Python module's docstring is the documentation (and its --help text);
+// each function here names its Python twin.
+//
+// Where the port differs in form, not in result:
+//   - pathlib is written out below (TypeScript only): the parts of PurePosixPath the script reads (str, name,
+//     parent, a child, sorting) and Path.glob as CPython 3.11 selects (its _Selector classes, fnmatch.translate).
+//     fnmatch's interior `*` is an atomic group, which _pyre refuses, so the translated pattern is matched by its
+//     pieces: each one-character piece through _pyre, the `*`s by the atomic group's own rule (the earliest match
+//     of the fixed run that follows, never revisited).
+//   - CSS, JS, PAGE and EMPTY_PAGE are the Python's text verbatim (String.raw; a backtick is written ${"`"}).
+import { readFileSync, readdirSync, statSync } from "node:fs";
+
+import { ArgumentParser } from "./_argparse.ts";
+import { addVersionFlag, die, loadJson, loadJsonl, osPath, writeOutput, writeStderr } from "./_common.ts";
+import { SequenceMatcher } from "./_difflib.ts";
+import {
+  type JsonValue,
+  PyDict,
+  type PyKey,
+  PyValueError,
+  dumps,
+  get,
+  isDict,
+  items,
+  loads,
+  pyEq,
+  pyTypeName,
+  truthy,
+} from "./_pyjson.ts";
+import { float, isFloat, isInt, isNumber, pyRound, toNumber } from "./_pynum.ts";
+import { type Pattern, compile } from "./_pyre.ts";
+import {
+  cpArray,
+  cpLen,
+  cpSlice,
+  htmlEscape,
+  lower,
+  pyRepr,
+  pyStr,
+  sortedStrs,
+  split,
+  utf8Decode,
+} from "./_pystr.ts";
+
+type Dict = PyDict<JsonValue>;
+
+const DESCRIPTION =
+  "Build a self-contained static HTML trace/annotation " +
+  "viewer from a run's case records and (optionally) an " +
+  "existing JSONL annotations file. See " +
+  "skills/analyze/references/annotation-ux.md.";
+
+// Tool-result/answer text beyond this is elided in the span tree -- the raw record is still exported in full via the
+// embedded JSON, only the rendered HTML is capped.
+const TRUNCATE_AT = 4000;
+
+// ---------------------------------------------------------------------------------------------------------------
+// TypeScript only: pathlib (PurePosixPath and Path.glob, CPython 3.11) and fnmatch.translate.
+
+/** An OSError pathlib lets through: anything but ENOENT, ENOTDIR, EBADF, ELOOP (pathlib._ignore_error). */
+function ignoredError(e: unknown): boolean {
+  const code = (e as { code?: unknown } | null)?.code;
+  return code === "ENOENT" || code === "ENOTDIR" || code === "EBADF" || code === "ELOOP";
+}
+
+/** PermissionError: EACCES or EPERM. */
+function permissionError(e: unknown): boolean {
+  const code = (e as { code?: unknown } | null)?.code;
+  return code === "EACCES" || code === "EPERM";
+}
+
+/** A PurePosixPath: a root ("", "/" or "//") and its parts, "." and empty parts dropped. */
+class PPath {
+  readonly root: string;
+  readonly parts: readonly string[];
+  constructor(root: string, parts: readonly string[]) {
+    this.root = root;
+    this.parts = parts;
+  }
+
+  /** pathlib.Path(text). */
+  static of(text: string): PPath {
+    const [root, rel] = splitroot(text);
+    return new PPath(root, rel.split("/").filter((x) => x !== "" && x !== "."));
+  }
+
+  /** str(path). */
+  toString(): string {
+    const body = this.parts.join("/");
+    if (this.root) return this.root + body;
+    return body || ".";
+  }
+
+  /** path.name. */
+  get name(): string {
+    return this.parts.length > 0 ? (this.parts.at(-1) as string) : "";
+  }
+
+  /** path.parent. */
+  get parent(): PPath {
+    return this.parts.length === 0 ? this : new PPath(this.root, this.parts.slice(0, -1));
+  }
+
+  /** path / name, for a name that is one component (_make_child_relpath). */
+  child(name: string): PPath {
+    return new PPath(this.root, [...this.parts, name]);
+  }
+
+  /** Path.exists(): os.stat, an ignored error (or a NUL) is false, any other OSError is raised. */
+  exists(): boolean {
+    return statOf(this.toString()) !== null;
+  }
+
+  /** Path.is_dir(). */
+  isDir(): boolean {
+    return statOf(this.toString())?.isDirectory() ?? false;
+  }
+
+  /** Path.is_file(). */
+  isFile(): boolean {
+    return statOf(this.toString())?.isFile() ?? false;
+  }
+}
+
+/** os.stat for pathlib's predicates: null where pathlib answers false. */
+function statOf(path: string): ReturnType<typeof statSync> | null {
+  if (path.includes("\0")) return null;
+  try {
+    return statSync(path);
+  } catch (e) {
+    if (ignoredError(e)) return null;
+    throw e;
+  }
+}
+
+/** _PosixFlavour.splitroot. */
+function splitroot(part: string): [string, string] {
+  if (part.startsWith("/")) {
+    let k = 0;
+    while (k < part.length && part[k] === "/") k++;
+    return [k === 2 ? "//" : "/", part.slice(k)];
+  }
+  return ["", part];
+}
+
+/** sorted() of paths: by their parts (the root first), each compared by code point. */
+function comparePaths(a: PPath, b: PPath): number {
+  const pa = a.root ? [a.root, ...a.parts] : [...a.parts];
+  const pb = b.root ? [b.root, ...b.parts] : [...b.parts];
+  const n = Math.min(pa.length, pb.length);
+  for (let i = 0; i < n; i++) {
+    const c = comparePoints(pa[i] as string, pb[i] as string);
+    if (c !== 0) return c;
+  }
+  return pa.length - pb.length;
+}
+
+function comparePoints(a: string, b: string): number {
+  const ca = cpArray(a);
+  const cb = cpArray(b);
+  const n = Math.min(ca.length, cb.length);
+  for (let i = 0; i < n; i++) {
+    const x = (ca[i] as string).codePointAt(0) as number;
+    const y = (cb[i] as string).codePointAt(0) as number;
+    if (x !== y) return x - y;
+  }
+  return ca.length - cb.length;
+}
+
+/** A ValueError or NotImplementedError from Path.glob, worded as pathlib words it. */
+class GlobError extends Error {}
+
+const STAR = Symbol("STAR");
+type Piece = { kind: "lit"; ch: string } | { kind: "any" } | { kind: "never" } | { kind: "class"; re: Pattern };
+
+/** fnmatch.translate(pat) (CPython 3.11), kept as its pieces: STAR, or a regex that matches one character. */
+function translate(pat: string): (Piece | typeof STAR)[] {
+  const p = cpArray(pat);
+  const res: (Piece | typeof STAR)[] = [];
+  let i = 0;
+  const n = p.length;
+  while (i < n) {
+    const c = p[i] as string;
+    i = i + 1;
+    if (c === "*") {
+      // compress consecutive `*` into one
+      if (res.length === 0 || res.at(-1) !== STAR) res.push(STAR);
+    } else if (c === "?") {
+      res.push({ kind: "any" });
+    } else if (c === "[") {
+      let j = i;
+      if (j < n && p[j] === "!") j = j + 1;
+      if (j < n && p[j] === "]") j = j + 1;
+      while (j < n && p[j] !== "]") j = j + 1;
+      if (j >= n) {
+        res.push({ kind: "lit", ch: "[" });
+      } else {
+        let stuff = p.slice(i, j).join("");
+        if (!stuff.includes("-")) {
+          stuff = stuff.replaceAll("\\", "\\\\");
+        } else {
+          const chunks: string[] = [];
+          let k = p[i] === "!" ? i + 2 : i + 1;
+          for (;;) {
+            k = findIn(p, "-", k, j);
+            if (k < 0) break;
+            chunks.push(p.slice(i, k).join(""));
+            i = k + 1;
+            k = k + 3;
+          }
+          const chunk = p.slice(i, j).join("");
+          if (chunk) chunks.push(chunk);
+          else chunks[chunks.length - 1] += "-";
+          // Remove empty ranges -- invalid in RE.
+          for (let m = chunks.length - 1; m > 0; m--) {
+            const prev = cpArray(chunks[m - 1] as string);
+            const next = cpArray(chunks[m] as string);
+            if (comparePoints(prev.at(-1) as string, next[0] as string) > 0) {
+              chunks[m - 1] = prev.slice(0, -1).join("") + next.slice(1).join("");
+              chunks.splice(m, 1);
+            }
+          }
+          // Escape backslashes and hyphens for set difference (--). Hyphens that create ranges shouldn't be escaped.
+          stuff = chunks.map((s) => s.replaceAll("\\", "\\\\").replaceAll("-", "\\-")).join("-");
+        }
+        // Escape set operations (&&, ~~ and ||).
+        stuff = cpArray(stuff)
+          .map((ch) => (ch === "&" || ch === "~" || ch === "|" ? "\\" + ch : ch))
+          .join("");
+        i = j + 1;
+        if (!stuff) {
+          // Empty range: never match.
+          res.push({ kind: "never" });
+        } else if (stuff === "!") {
+          // Negated empty range: match any character.
+          res.push({ kind: "any" });
+        } else {
+          if (stuff[0] === "!") stuff = "^" + stuff.slice(1);
+          else if (stuff[0] === "^" || stuff[0] === "[") stuff = "\\" + stuff;
+          res.push({ kind: "class", re: compile(`(?s:[${stuff}])`) });
+        }
+      }
+    } else {
+      res.push({ kind: "lit", ch: c });
+    }
+  }
+  return res;
+}
+
+/** str.find(sub, start, end) over code points, for a one-character `sub`. */
+function findIn(p: readonly string[], sub: string, start: number, end: number): number {
+  for (let k = Math.max(start, 0); k < Math.min(end, p.length); k++) if (p[k] === sub) return k;
+  return -1;
+}
+
+function pieceMatches(piece: Piece, ch: string): boolean {
+  switch (piece.kind) {
+    case "lit":
+      return piece.ch === ch;
+    case "any":
+      return true;
+    case "never":
+      return false;
+    case "class":
+      return piece.re.fullmatch(ch) !== null;
+  }
+}
+
+/** `fixed` at code point `at` of `name`. */
+function fixedAt(fixed: readonly Piece[], name: readonly string[], at: number): boolean {
+  if (at + fixed.length > name.length) return false;
+  for (let k = 0; k < fixed.length; k++) if (!pieceMatches(fixed[k] as Piece, name[at + k] as string)) return false;
+  return true;
+}
+
+/** re.compile(fnmatch.translate(pat)).fullmatch, as a predicate. The translated regex is the fixed pieces at the
+ * start, then `(?>.*?FIXED)` for each interior star, then `.*` or `.*FIXED` at the end, then `\Z`: every fixed piece
+ * matches one character, so each atomic group takes the earliest place its run matches and keeps it. */
+function compileFnmatch(pat: string): (name: string) => boolean {
+  const inp = translate(pat);
+  return (text: string): boolean => {
+    const name = cpArray(text);
+    let pos = 0;
+    let i = 0;
+    const n = inp.length;
+    // Fixed pieces at the start?
+    while (i < n && inp[i] !== STAR) {
+      if (pos >= name.length || !pieceMatches(inp[i] as Piece, name[pos] as string)) return false;
+      pos += 1;
+      i += 1;
+    }
+    if (i === n) return pos === name.length;
+    while (i < n) {
+      i += 1; // the STAR
+      if (i === n) return true; // ".*" to the end
+      const fixed: Piece[] = [];
+      while (i < n && inp[i] !== STAR) {
+        fixed.push(inp[i] as Piece);
+        i += 1;
+      }
+      if (i === n) {
+        // ".*FIXED\Z": FIXED is the last len(FIXED) characters, after pos.
+        const at = name.length - fixed.length;
+        return at >= pos && fixedAt(fixed, name, at);
+      }
+      // "(?>.*?FIXED)": the earliest place FIXED matches.
+      let at = pos;
+      while (at + fixed.length <= name.length && !fixedAt(fixed, name, at)) at += 1;
+      if (at + fixed.length > name.length) return false;
+      pos = at + fixed.length;
+    }
+    return true;
+  };
+}
+
+interface DirEntryLike {
+  name: string;
+  /** DirEntry.is_dir(follow_symlinks) */
+  isDir: (followSymlinks: boolean) => boolean;
+}
+
+/** os.scandir(path), listed. Raises the fs error. */
+function scandir(path: PPath): DirEntryLike[] {
+  const where = path.toString();
+  return readdirSync(where, { withFileTypes: true }).map((d) => ({
+    name: d.name,
+    isDir: (follow: boolean): boolean => {
+      if (d.isDirectory()) return true;
+      if (!follow || !d.isSymbolicLink()) return false;
+      try {
+        return statSync(osPath.join(where, d.name)).isDirectory();
+      } catch (e) {
+        if ((e as { code?: unknown }).code === "ENOENT") return false;
+        throw e;
+      }
+    },
+  }));
+}
+
+/** Path.glob(pattern), listed (pathlib's _make_selector and its selectors). Raises GlobError. */
+function pathGlob(self: PPath, pattern: string): PPath[] {
+  if (!pattern) throw new GlobError(`Unacceptable pattern: ${pyRepr(pattern)}`);
+  const [root, rel] = splitroot(pattern);
+  if (root) throw new GlobError("Non-relative patterns are unsupported");
+  const parts = rel.split("/").filter((x) => x !== "" && x !== ".");
+  if (pattern.endsWith("/")) parts.push("");
+  // _make_selector builds every selector before any is used, so a bad part is refused first.
+  const matchers: ((name: string) => boolean)[] = [];
+  for (const pat of parts) {
+    if (!pat) break;
+    if (pat !== "**" && pat.includes("**")) {
+      throw new GlobError("Invalid pattern: '**' can only be an entire path component");
+    }
+    matchers.push(isWildcardPattern(pat) && pat !== "**" ? compileFnmatch(pat) : () => false);
+  }
+  const out: PPath[] = [];
+  if (!self.isDir()) return out;
+  selectFrom(parts, matchers, 0, self, out);
+  return out;
+}
+
+/** _is_wildcard_pattern */
+function isWildcardPattern(pat: string): boolean {
+  return pat.includes("*") || pat.includes("?") || pat.includes("[");
+}
+
+/** The selector for parts[i] on `parent`: each path it yields is pushed onto `out`. */
+function selectFrom(
+  parts: readonly string[],
+  matchers: readonly ((name: string) => boolean)[],
+  i: number,
+  parent: PPath,
+  out: PPath[],
+): void {
+  // _TerminatingSelector
+  if (i >= parts.length || !parts[i]) {
+    out.push(parent);
+    return;
+  }
+  const pat = parts[i];
+  const dironly = i + 1 < parts.length;
+  if (pat === "**") {
+    // _RecursiveWildcardSelector
+    const yielded = new Set<string>();
+    iterateDirectories(parent, (start) => {
+      const found: PPath[] = [];
+      selectFrom(parts, matchers, i + 1, start, found);
+      for (const p of found) {
+        const key = p.toString();
+        if (!yielded.has(key)) {
+          out.push(p);
+          yielded.add(key);
+        }
+      }
+    });
+    return;
+  }
+  if (isWildcardPattern(pat)) {
+    // _WildcardSelector
+    const match = matchers[i] as (name: string) => boolean;
+    let entries: DirEntryLike[];
+    try {
+      entries = scandir(parent);
+    } catch (e) {
+      if (permissionError(e)) return;
+      throw e;
+    }
+    for (const entry of entries) {
+      if (dironly) {
+        try {
+          if (!entry.isDir(true)) continue;
+        } catch (e) {
+          if (permissionError(e)) return;
+          if (!ignoredError(e)) throw e;
+          continue;
+        }
+      }
+      if (match(entry.name)) selectFrom(parts, matchers, i + 1, parent.child(entry.name), out);
+    }
+    return;
+  }
+  // _PreciseSelector
+  try {
+    const path = parent.child(pat);
+    if (dironly ? path.isDir() : path.exists()) selectFrom(parts, matchers, i + 1, path, out);
+  } catch (e) {
+    if (permissionError(e)) return;
+    throw e;
+  }
+}
+
+/** _RecursiveWildcardSelector._iterate_directories, calling `visit` for each directory in turn. A PermissionError
+ * ends the walk below the directory that raised it. */
+function iterateDirectories(parent: PPath, visit: (start: PPath) => void): void {
+  visit(parent);
+  let entries: DirEntryLike[];
+  try {
+    entries = scandir(parent);
+  } catch (e) {
+    if (permissionError(e)) return;
+    throw e;
+  }
+  for (const entry of entries) {
+    let entryIsDir = false;
+    try {
+      entryIsDir = entry.isDir(false);
+    } catch (e) {
+      if (permissionError(e)) return;
+      if (!ignoredError(e)) throw e;
+    }
+    if (entryIsDir) iterateDirectories(parent.child(entry.name), visit);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// loading
+
+// A record is recognized by carrying at least one field this viewer actually renders (identity fields here, the
+// rendered fields from RECORD_SHAPE below).
+const RECORD_KEYS = ["case_id", "trace_id", "verdict", "prompt_surface"] as const;
+
+/** is_record */
+function isRecord(doc: unknown): doc is Dict {
+  return isDict(doc) && [...RECORD_KEYS, ...RECORD_SHAPE.keys()].some((k) => (doc as Dict).has(k));
+}
+
+const RUN_DIR_GLOB = "cases/*/verdict.json";
+
+/** load_records: [records, source_note]. */
+export function loadRecords(runPath: string, pattern: string | null = null): [Dict[], string] {
+  const p = PPath.of(runPath);
+  if (!p.exists()) die(`bad input: ${runPath}: no such file or directory`);
+  if (pattern === null) {
+    const isRunDir = p.child("manifest.yaml").isFile() && p.child("cases").isDir();
+    pattern = isRunDir ? RUN_DIR_GLOB : "*.json";
+  }
+  if (p.isDir()) return loadDir(p, runPath, pattern);
+  return loadFile(p, runPath);
+}
+
+/** _sibling: a per-case artifact next to verdict.json, or null. */
+function sibling(caseDir: PPath, name: string): JsonValue {
+  const path = caseDir.child(name).toString();
+  let text: string;
+  try {
+    if (path.includes("\0")) throw new PyValueError("embedded null byte");
+    text = utf8Decode(readFileSync(path), "replace");
+  } catch (e) {
+    if (e instanceof PyValueError) throw e;
+    return null;
+  }
+  // read_text: universal newlines.
+  if (text.includes("\r")) text = text.split("\r\n").join("\n").split("\r").join("\n");
+  if (!name.endsWith(".json")) return text;
+  try {
+    return loads(text);
+  } catch (e) {
+    if (e instanceof PyValueError) return null;
+    throw e;
+  }
+}
+
+/** from_case_dir: a run_cases.py verdict.json, joined with its siblings into the record shape this page renders.
+ * The verdict's own keys win. */
+export function fromCaseDir(verdict: Dict, caseDir: PPath): Dict {
+  const rec: Dict = new PyDict(verdict.entries());
+  const layers = asDict(get(verdict, "layers"));
+  rec.set("layer_detail", layers);
+  rec.set(
+    "layers",
+    new PyDict(
+      items(layers).map(([name, body]) => [name, isDict(body) ? get(asDict(body), "verdict", body) : body] as const),
+    ),
+  );
+  const request = asDict(sibling(caseDir, "request.json"));
+  if (get(request, "body") !== null) setdefault(rec, "request", request.get("body") as JsonValue);
+  const expect = asDict(sibling(caseDir, "expect.json"));
+  const row = asDict(get(asDict(get(layers, "routing")), "row"));
+  if (truthy(row)) {
+    setdefault(rec, "route", new PyDict<JsonValue>([["expected", get(row, "expected")], ["actual", get(row, "observed")]]));
+  }
+  const answer = sibling(caseDir, "answer.txt");
+  if (answer !== null) setdefault(rec, "answer", new PyDict<JsonValue>([["actual", answer]]));
+  const actual = sibling(caseDir, "actual.json");
+  if (get(expect, "result") !== null || actual !== null) {
+    setdefault(rec, "result", new PyDict<JsonValue>([["expected", get(expect, "result")], ["actual", actual]]));
+  }
+  let trajectory = asDict(sibling(caseDir, "trajectory.json"));
+  const inner = asDict(get(trajectory, "trajectory"));
+  trajectory = truthy(inner) ? inner : trajectory;
+  if (Array.isArray(get(trajectory, "tool_calls"))) setdefault(rec, "tool_calls", trajectory.get("tool_calls") as JsonValue);
+  const latency = get(verdict, "latency_s");
+  if (isNumber(latency)) setdefault(rec, "latency_ms", timesThousandRounded(latency));
+  return rec;
+}
+
+/** dict.setdefault(key, value), its result unused. */
+function setdefault(d: Dict, key: string, value: JsonValue): void {
+  if (!d.has(key)) d.set(key, value);
+}
+
+/** round(latency * 1000): an int times 1000 is exact; a float is multiplied as a float, then rounded half-even. */
+function timesThousandRounded(latency: number | bigint | ReturnType<typeof float>): number | bigint {
+  if (isInt(latency)) {
+    const v = BigInt(latency) * 1000n;
+    return v >= BigInt(Number.MIN_SAFE_INTEGER) && v <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(v) : v;
+  }
+  return pyRound(float(toNumber(latency) * 1000));
+}
+
+/** _load_dir */
+function loadDir(p: PPath, runPath: string, pattern: string): [Dict[], string] {
+  let files: PPath[];
+  try {
+    files = pathGlob(p, pattern).sort(comparePaths);
+  } catch (e) {
+    if (!(e instanceof GlobError)) throw e;
+    const fix = !pattern
+      ? "omit --glob for the default flat scan, or name a pattern"
+      : `the pattern is relative to ${runPath} ` + `(e.g. 'cases/*/verdict.json'), not an absolute path`;
+    die(`bad input: --glob ${pyRepr(pattern)}: ${e.message} — ${fix}`);
+  }
+  if (files.length === 0) {
+    die(
+      `bad input: ${runPath}: no files match ${pyRepr(pattern)} in this ` +
+        `directory — check the path, or pass --glob if the run keeps ` +
+        `records one level down (e.g. --glob 'cases/*/verdict.json')`,
+    );
+  }
+  const records: Dict[] = [];
+  const skipped: string[] = [];
+  let holdoutDropped = 0;
+  for (const f of files) {
+    let doc = loadJson(f.toString(), null, false);
+    if (isDict(doc)) {
+      doc = [doc];
+    } else if (!Array.isArray(doc)) {
+      die(`bad input: ${f.toString()}: expected a JSON object or array of ` + `objects, got ${pyTypeName(doc)}`);
+    }
+    let found = doc.filter((d) => isRecord(d)) as Dict[];
+    if (f.name === "verdict.json" && f.parent.child("request.json").isFile()) {
+      // THE HOLDOUT SEAL (annotation-ux.md): a sealed case's material is never put on a review page.
+      const sealed = found.filter((d) => get(d, "holdout") === true);
+      holdoutDropped += sealed.length;
+      found = found.filter((d) => get(d, "holdout") !== true).map((d) => fromCaseDir(d, f.parent));
+      if (sealed.length > 0 && found.length === 0) continue;
+    }
+    records.push(...found);
+    if (found.length === 0) skipped.push(f.name);
+  }
+  const skippedNames = sortedStrs(skipped).slice(0, 4).join(", ");
+  if (skipped.length > 0 && records.length === 0) {
+    die(
+      `bad input: ${runPath}: ${files.length} file(s) matched ` +
+        `${pyRepr(pattern)} but none is a case record ` +
+        `(${skippedNames}) — if this is a run root, ` +
+        `the records are usually one level down: ` +
+        `--glob 'cases/*/verdict.json'`,
+    );
+  }
+  let note = `${files.length} file(s) under ${runPath}`;
+  if (holdoutDropped) {
+    note += ` (${holdoutDropped} sealed holdout case(s) not shown)`;
+    writeStderr(`note: ${holdoutDropped} holdout case(s) left off the page -- ` + "the holdout is aggregate-only\n");
+  }
+  if (skipped.length > 0) {
+    note += ` (${skipped.length} non-record file(s) skipped)`;
+    writeStderr(
+      `note: skipped ${skipped.length} file(s) matching ${pyRepr(pattern)} ` +
+        `that carry no case-record field: ${skippedNames}\n`,
+    );
+  }
+  return [records, note];
+}
+
+/** _load_file */
+function loadFile(p: PPath, runPath: string): [Dict[], string] {
+  const doc = loadJson(p.toString(), null, false);
+  if (Array.isArray(doc)) return [asDicts(doc), runPath];
+  if (isDict(doc)) {
+    for (const key of ["cases", "results", "traces", "records"]) {
+      if (Array.isArray(get(doc, key))) return [asDicts(get(doc, key)), runPath];
+    }
+    // A single bare record is also accepted (a one-case run).
+    return [[doc], runPath];
+  }
+  die(`bad input: ${runPath}: expected a JSON array or object, got ` + `${pyTypeName(doc)}`);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// rendering helpers
+
+/** esc: html.escape(str(x), quote=True). */
+function esc(x: unknown): string {
+  return htmlEscape(pyStr(x), true);
+}
+
+/** as_dict: a record field that should be an object, or {} when it isn't. */
+export function asDict(value: unknown): Dict {
+  return isDict(value) ? (value as Dict) : new PyDict<JsonValue>();
+}
+
+/** as_dicts: the list-of-objects sibling of as_dict; non-object entries are dropped. */
+export function asDicts(value: unknown): Dict[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((v) => isDict(v)) as Dict[];
+}
+
+// The shape every rendered field is coerced to. "changed" answers `coerce(value) != value` for that coercer: a
+// non-object for as_dict, and for as_dicts a non-list or a list holding a non-object.
+const RECORD_SHAPE = new Map<string, (value: unknown) => boolean>([
+  ["route", (v) => !isDict(v)],
+  ["answer", (v) => !isDict(v)],
+  ["result", (v) => !isDict(v)],
+  ["layers", (v) => !isDict(v)],
+  ["tool_calls", (v) => !Array.isArray(v) || v.some((x) => !isDict(x))],
+  ["stage_costs", (v) => !Array.isArray(v) || v.some((x) => !isDict(x))],
+]);
+
+/** offshape_fields: fields present on the record but not in the shape this viewer renders. */
+function offshapeFields(rec: Dict): string[] {
+  const out: string[] = [];
+  for (const [f, changed] of RECORD_SHAPE) {
+    if (get(rec, f) !== null && changed(rec.get(f))) out.push(f);
+  }
+  return sortedStrs(out);
+}
+
+/** as_text: strings as-is, everything else as canonical indented JSON. */
+function asText(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "string") return value;
+  return dumps(value, { indent: 2, sortKeys: true });
+}
+
+/** truncate */
+function truncate(text: string | null, limit = TRUNCATE_AT): string | null {
+  if (text === null) return null;
+  const n = cpLen(text);
+  if (n <= limit) return text;
+  return cpSlice(text, null, limit) + `\n... [truncated, ${n - limit} more chars]`;
+}
+
+/** word_diff_html: inline word-level diff, rendered as <del>/<ins> spans. */
+function wordDiffHtml(expectedText: string, actualText: string): string {
+  const expWords = split(expectedText);
+  const actWords = split(actualText);
+  const sm = new SequenceMatcher(expWords, actWords, false);
+  const out: string[] = [];
+  for (const [tag, i1, i2, j1, j2] of sm.getOpcodes()) {
+    if (tag === "equal") {
+      out.push(esc(expWords.slice(i1, i2).join(" ")));
+    } else if (tag === "delete") {
+      out.push(`<del>${esc(expWords.slice(i1, i2).join(" "))}</del>`);
+    } else if (tag === "insert") {
+      out.push(`<ins>${esc(actWords.slice(j1, j2).join(" "))}</ins>`);
+    } else if (tag === "replace") {
+      out.push(`<del>${esc(expWords.slice(i1, i2).join(" "))}</del>`);
+      out.push(`<ins>${esc(actWords.slice(j1, j2).join(" "))}</ins>`);
+    }
+  }
+  return out.join(" ");
+}
+
+const VERDICT_CLASS = new Map<string, string>([
+  ["pass", "v-pass"],
+  ["fail", "v-fail"],
+  ["unscored", "v-unscored"],
+  ["unjudged", "v-unscored"],
+  ["infra_error", "v-infra"],
+  ["infra_incomplete", "v-infra"],
+]);
+
+/** badge */
+function badge(text: unknown, cls: string | null = null): string {
+  const klass = cls || (VERDICT_CLASS.get(lower(pyStr(text))) ?? "v-unscored");
+  return `<span class="badge ${klass}">${esc(text)}</span>`;
+}
+
+/** render_span_tree */
+function renderSpanTree(rec: Dict): string {
+  const parts = ['<div class="span-tree">'];
+  const route = asDict(get(rec, "route"));
+  const toolCalls = asDicts(get(rec, "tool_calls"));
+  if (truthy(route)) {
+    const exp = get(route, "expected");
+    const act = get(route, "actual");
+    // Three states: a missing observation is NOT a match.
+    let cls: string;
+    let actText: string;
+    if (act === null) {
+      [cls, actText] = ["unknown", "n/a"];
+    } else if (exp !== null && !pyEq(exp, act)) {
+      [cls, actText] = ["mismatch", esc(act)];
+    } else {
+      [cls, actText] = ["match", esc(act)];
+    }
+    parts.push(
+      `<div class="span span-route">` +
+        `<div class="span-label">Router decision</div>` +
+        `expected <b>${esc(exp)}</b> &rarr; actual ` +
+        `<b class="${cls}">${actText}</b></div>`,
+    );
+  }
+
+  for (const tc of toolCalls) {
+    const name = get(tc, "name", "?");
+    const dur = get(tc, "duration_ms");
+    const durTxt = dur !== null ? `${pyStr(dur)} ms` : "duration n/a";
+    const argsTxt = esc(truncate(orText(asText(get(tc, "args")), "(none)")));
+    // An errored call has no result BY SPEC.
+    const err = get(tc, "error");
+    const resultTxt = esc(
+      truncate(
+        orText(
+          asText(get(tc, "result")),
+          truthy(err) ? `(call errored: ${pyStr(err)}; no result recorded)` : "(no result captured)",
+        ),
+      ),
+    );
+    const errHtml = truthy(err) ? `<span class="tool-error">errored: ${esc(err)}</span>` : "";
+    parts.push(
+      `<div class="span span-tool${truthy(err) ? " span-error" : ""}">` +
+        `<div class="span-label">Tool call: <code>${esc(name)}</code> ` +
+        `<span class="dur">${esc(durTxt)}</span> ${errHtml}</div>` +
+        `<div class="tool-block"><span class="tool-block-label">args` +
+        `</span><pre>${argsTxt}</pre></div>` +
+        `<div class="tool-block"><span class="tool-block-label">result` +
+        `</span><pre>${resultTxt}</pre></div></div>`,
+    );
+  }
+
+  const answer = asDict(get(rec, "answer"));
+  const actualAnswer = get(answer, "actual");
+  if (actualAnswer !== null) {
+    parts.push(
+      `<div class="span span-answer">` +
+        `<div class="span-label">Final answer</div>` +
+        `<pre>${esc(truncate(asText(actualAnswer)))}</pre></div>`,
+    );
+  } else if (!truthy(route) && toolCalls.length === 0) {
+    parts.push(
+      '<p class="empty">No trajectory data on this record — ' +
+        "answer-only case, or traces unavailable " +
+        "(trace-less mode).</p>",
+    );
+  }
+  parts.push("</div>");
+  return parts.join("\n");
+}
+
+/** `text or fallback` for an as_text result. */
+function orText(text: string | null, fallback: string): string {
+  return text ? text : fallback;
+}
+
+/** render_diff_section: the expected-vs-actual leaf, `result` before `answer`. */
+function renderDiffSection(rec: Dict): string {
+  for (const [key, label] of [
+    ["result", "Result (execution accuracy)"],
+    ["answer", "Answer"],
+  ] as const) {
+    const block = asDict(get(rec, key));
+    const expText = asText(get(block, "expected"));
+    const actText = asText(get(block, "actual"));
+    if (expText === null && actText === null) continue;
+    if (expText === null) {
+      return (
+        `<p class="note">No expected ${lower(label)} recorded ` +
+        `— nothing to diff. Actual:</p>` +
+        `<pre>${esc(truncate(actText || ""))}</pre>`
+      );
+    }
+    if (actText === null) {
+      return (
+        `<p class="note">No actual ${lower(label)} extracted ` +
+        `(unscorable, not a mismatch). Expected:</p>` +
+        `<pre>${esc(truncate(expText))}</pre>`
+      );
+    }
+    const diff = wordDiffHtml(truncate(expText) as string, truncate(actText) as string);
+    return `<div class="worddiff"><b>${esc(label)}:</b><br>${diff}</div>`;
+  }
+  return (
+    '<p class="empty">Nothing to diff on this record (no ' +
+    "<code>result</code> or <code>answer</code> expected/actual " +
+    "pair present).</p>"
+  );
+}
+
+/** render_request */
+function renderRequest(rec: Dict): string {
+  const request = get(rec, "request");
+  if (request === null) return "";
+  return `<section><h3>Request sent</h3>` + `<pre>${esc(truncate(asText(request) || ""))}</pre></section>`;
+}
+
+/** render_failed_checks: why a layer failed, in the scorer's own words. */
+function renderFailedChecks(rec: Dict): string {
+  const rows: string[] = [];
+  for (const [name, rawBody] of items(asDict(get(rec, "layer_detail")))) {
+    const body = asDict(rawBody);
+    const v = get(body, "verdict");
+    if (v === null || pyEq(v, "pass") || pyEq(v, "n/a")) continue;
+    let checks: Dict[] = asDicts(get(body, "checks")).filter((c) => {
+      const s = get(c, "status");
+      return !(pyEq(s, "pass") || s === null);
+    });
+    if (checks.length === 0 && truthy(get(body, "reason"))) {
+      checks = [
+        new PyDict<JsonValue>([
+          ["status", get(body, "verdict")],
+          ["reason", get(body, "reason")],
+        ]),
+      ];
+    }
+    for (const check of checks) {
+      const what = ["check", "entry", "tool"]
+        .filter((k) => get(check, k) !== null)
+        .map((k) => asText(check.get(k)) as string)
+        .join(" ");
+      const reason = get(check, "reason");
+      rows.push(
+        `<tr><td>${esc(name)}</td>` +
+          `<td>${badge(get(check, "status"))}</td>` +
+          `<td>${esc(what)}</td>` +
+          `<td>${esc(truthy(reason) ? reason : "")}</td></tr>`,
+      );
+    }
+  }
+  if (rows.length === 0) return "";
+  return (
+    "<section><h3>Checks that did not pass</h3>" +
+    '<table class="cost-table"><thead><tr><th>Layer</th><th>Status' +
+    "</th><th>Check</th><th>Reason</th></tr></thead><tbody>" +
+    rows.join("") +
+    "</tbody></table></section>"
+  );
+}
+
+/** render_cost_table */
+function renderCostTable(rec: Dict): string {
+  const stages = asDicts(get(rec, "stage_costs"));
+  if (stages.length > 0) {
+    const rows = stages
+      .map(
+        (s) =>
+          `<tr><td>${esc(get(s, "stage", "?"))}</td>` +
+          `<td>${esc(get(s, "latency_ms", "?"))} ms</td>` +
+          `<td>$${esc(get(s, "cost_usd", "?"))}</td></tr>`,
+      )
+      .join("");
+    return (
+      `<table class="cost-table"><thead><tr><th>Stage</th>` +
+      `<th>Latency</th><th>Cost</th></tr></thead>` +
+      `<tbody>${rows}</tbody></table>`
+    );
+  }
+  const lat = get(rec, "latency_ms");
+  const cost = get(rec, "cost_usd");
+  if (lat === null && cost === null) return '<p class="empty">No latency/cost recorded on this record.' + "</p>";
+  return (
+    `<p>Total latency: <b>${lat !== null ? esc(lat) : "n/a"} ` +
+    `ms</b> &middot; cost: <b>$` +
+    `${cost !== null ? esc(cost) : "n/a"}</b></p>`
+  );
+}
+
+/** `a or b or c` over record fields. */
+function firstTruthy(...xs: unknown[]): unknown {
+  for (const x of xs.slice(0, -1)) if (truthy(x)) return x;
+  return xs.at(-1);
+}
+
+/** render_record */
+function renderRecord(rec: Dict, idx: number): string {
+  const caseId = firstTruthy(get(rec, "case_id"), get(rec, "trace_id"), `case-${idx}`);
+  // A record with neither id gets a positional one -- flagged, since a synthesized id won't correlate back.
+  const synth = !truthy(firstTruthy(get(rec, "case_id"), get(rec, "trace_id")))
+    ? ' <span class="synth" title="id synthesized from position; ' +
+      'this record carried no case_id or trace_id">(synthesized id)</span>'
+    : "";
+  const verdict = get(rec, "verdict", "unscored");
+  const layers = asDict(get(rec, "layers"));
+  const layerBadges = items(layers)
+    .map(([name, v]) => `${esc(name)}: ${badge(v)}`)
+    .join(" ");
+  const surface = firstTruthy(get(rec, "prompt_surface"), get(rec, "surface"));
+  const surfaceHtml = truthy(surface) ? `<div class="callout">Implicated surface: ` + `<b>${esc(surface)}</b></div>` : "";
+  const offshape = offshapeFields(rec);
+  const offshapeHtml =
+    offshape.length > 0
+      ? `<div class="callout">Ignored off-shape field(s): ` +
+        `<b>${esc(offshape.join(", "))}</b> — not the object/array ` +
+        `shape this viewer renders. The raw value is still in the ` +
+        `exported record below.</div>`
+      : "";
+
+  return `
+<article class="detail">
+  <header>
+    <h2>${esc(caseId)}${synth}</h2>
+    <div class="badges">${badge(verdict)} ${layerBadges}</div>
+  </header>
+  ${surfaceHtml}
+  ${offshapeHtml}
+  ${renderRequest(rec)}
+  ${renderFailedChecks(rec)}
+  <section>
+    <h3>Span tree</h3>
+    ${renderSpanTree(rec)}
+  </section>
+  <section>
+    <h3>Expected vs actual</h3>
+    ${renderDiffSection(rec)}
+  </section>
+  <section>
+    <h3>Per-stage latency / cost</h3>
+    ${renderCostTable(rec)}
+  </section>
+</article>`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// page assembly
+
+const CSS = String.raw`
+:root { color-scheme: light dark; --pass:#1a7f37; --fail:#c22; --unscored:#8a6d00;
+  --infra:#666; }
+* { box-sizing: border-box; }
+body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,
+  Arial,sans-serif; color:#1a1a1a; background:#fff; }
+@media (prefers-color-scheme: dark) {
+  body { color:#e6e6e6; background:#14161a; }
+  aside, .toolbar, .detail pre, .tool-block pre { background:#1c1f25 !important;
+    border-color:#3a3f47 !important; }
+  .row:hover { background:#22262d !important; }
+  .row.selected { background:#28344a !important; }
+  input, textarea, select { background:#1c1f25; color:#e6e6e6; border-color:#444; }
+}
+.layout { display:flex; height:100vh; }
+aside { width:300px; flex:0 0 300px; border-right:1px solid #8885; background:#f7f7f8;
+  display:flex; flex-direction:column; overflow:hidden; }
+.toolbar { padding:.6em .7em; border-bottom:1px solid #8885; }
+.toolbar select { width:100%; padding:.3em; }
+.trace-list { overflow-y:auto; flex:1; }
+.row { padding:.5em .7em; border-bottom:1px solid #8882; cursor:pointer; font-size:.9em; }
+.row:hover { background:#eee; }
+.row.selected { background:#dbe7ff; }
+.row .rid { font-family:ui-monospace,monospace; font-size:.85em; opacity:.8; }
+.dot { display:inline-block; width:.6em; height:.6em; border-radius:50%; margin-right:.35em; }
+.dot.done { background:#1a7f37; } .dot.pending { background:transparent; border:1px solid #8888; }
+main { flex:1; overflow-y:auto; padding:1.2em 1.6em; }
+.badge { display:inline-block; padding:.1em .55em; border-radius:1em; font-size:.78em;
+  font-weight:600; color:#fff; margin-right:.3em; }
+.v-pass { background:var(--pass); } .v-fail { background:var(--fail); }
+.v-unscored { background:var(--unscored); } .v-infra { background:var(--infra); }
+.detail header { display:flex; align-items:center; gap:.8em; flex-wrap:wrap; }
+.detail h2 { margin:.2em 0; font-family:ui-monospace,monospace; font-size:1.05em; }
+.callout { background:#fff3cd; border:1px solid #e6c15c; padding:.5em .8em;
+  border-radius:.4em; margin:.6em 0; }
+@media (prefers-color-scheme: dark) { .callout { background:#3a3316; border-color:#7a6a2a; } }
+.span-tree .span { border-left:3px solid #8886; margin:.5em 0; padding:.35em .8em; }
+.span-route { border-color:#5b8dee; } .span-tool { border-color:#c98a2b; }
+.span-answer { border-color:#1a7f37; }
+.span-tool.span-error { border-color:var(--fail); }
+.tool-error { color:var(--fail); font-weight:600; font-size:.85em; }
+.span-label { font-weight:600; font-size:.85em; opacity:.85; margin-bottom:.2em; }
+.tool-block { margin-top:.3em; } .tool-block-label { font-size:.75em; opacity:.7; }
+pre { background:#8882; padding:.6em .8em; border-radius:.4em; overflow-x:auto;
+  white-space:pre-wrap; word-break:break-word; margin:.2em 0; }
+.match { color:var(--pass); } .mismatch { color:var(--fail); }
+.worddiff { line-height:1.7; }
+.worddiff del { background:#ffd6d6; text-decoration:line-through; color:#900; }
+.worddiff ins { background:#d7f5d7; text-decoration:none; color:#063; }
+@media (prefers-color-scheme: dark) {
+  .worddiff del { background:#4a1f1f; color:#ff9d9d; }
+  .worddiff ins { background:#1f3a24; color:#9de6a3; }
+}
+.cost-table { border-collapse:collapse; } .cost-table td, .cost-table th
+  { border:1px solid #8886; padding:.3em .6em; }
+.empty, .note { opacity:.75; font-style:italic; }
+.annobar { position:sticky; bottom:0; background:#f0f2f5; border-top:1px solid #8885;
+  padding:.7em 1em; margin-top:1.5em; }
+@media (prefers-color-scheme: dark) { .annobar { background:#1a1d22; } }
+.annobar .row1 { display:flex; gap:.6em; align-items:center; flex-wrap:wrap; }
+.annobar button { padding:.4em .9em; border-radius:.4em; border:1px solid #8886;
+  cursor:pointer; font-weight:600; }
+button.pass-btn { background:#e5f5ea; } button.fail-btn { background:#fde8e8; }
+@media (prefers-color-scheme: dark) {
+  button.pass-btn { background:#173a22; color:#e6e6e6; }
+  button.fail-btn { background:#3a1717; color:#e6e6e6; }
+}
+.annobar input[type=text], .annobar textarea { width:100%; padding:.4em; margin-top:.4em;
+  border-radius:.3em; border:1px solid #8886; font-family:inherit; }
+.annobar textarea { min-height:3em; resize:vertical; }
+.taxonomy { border-top:1px solid #8885; padding:.6em .7em; font-size:.85em; max-height:30%;
+  overflow-y:auto; }
+.taxonomy h4 { margin:.2em 0 .4em; }
+.taxonomy .cat-row { display:flex; justify-content:space-between; padding:.1em 0; }
+.hotkeys { font-size:.78em; opacity:.75; padding:.3em .7em; border-top:1px solid #8885; }
+.export { margin-top:1em; }
+.export textarea { width:100%; height:6em; font-family:ui-monospace,monospace; font-size:.8em; }
+.topbar { display:flex; justify-content:space-between; align-items:baseline;
+  padding:.5em 1em; border-bottom:1px solid #8885; }
+.topbar h1 { font-size:1.1em; margin:0; }
+.stat { font-size:.85em; opacity:.8; }
+`;
+
+const JS = String.raw`
+(function () {
+  var raw = JSON.parse(document.getElementById('trace-data').textContent);
+  var initialAnnotations = JSON.parse(
+      document.getElementById('annotation-data').textContent);
+  var records = raw.records;
+
+  // Latest-wins map (trace_id -> annotation) for badges/taxonomy; the
+  // append-only log below is what actually gets exported, so re-reviewing a
+  // trace never loses the earlier note.
+  // Null-prototype because every key here is authored data — a trace_id, a
+  // case_id, a reviewer-typed category. On a plain {} those inherit
+  // Object.prototype, so ${"`"}latest['constructor']${"`"} is truthy on an EMPTY map: the
+  // trace renders a done dot, drops out of the "unannotated" filter, and the
+  // reviewer never sees it — the same silently-skipped-work failure the
+  // case_id join below exists to fix, reached by a different door. Object.keys
+  // is unaffected; only ${"`"}x.hasOwnProperty(k)${"`"} breaks, hence the .call form.
+  var latest = Object.create(null);
+  var log = initialAnnotations.slice();
+
+  // Resolve a loaded annotation onto THIS page's records before keying it.
+  // Keyed by trace_id alone it would break: a record whose trace_id collided
+  // is suffixed to "abc#3", and that suffix is the record's position under
+  // whatever --glob built the page — so an annotation exported from an
+  // earlier page would stop matching the moment the record order shifts (one
+  // case added ahead of it is enough) and read as unannotated: no dot, back
+  // into the "unannotated only" filter, out of the taxonomy counts.
+  // annotation-ux.md names the rule on the write side ("case_id is never
+  // suffixed — join on those, not on the #N id"), and the load path joins the
+  // same way. case_id is only usable as a key where it is unique on this
+  // page, and old lines may predate it, hence the fallback to trace_id rather
+  // than a straight re-key.
+  var byCase = Object.create(null);
+  records.forEach(function (r) {
+    byCase[r.case_id] =
+        Object.prototype.hasOwnProperty.call(byCase, r.case_id) ? null : r;
+  });
+  function annotationKey(a) {
+    var r = a.case_id ? byCase[a.case_id] : null;
+    return r ? r.trace_id : a.trace_id;
+  }
+  log.forEach(function (a) { latest[annotationKey(a)] = a; });
+
+  var reviewer = localStorage.getItem('evalup_reviewer') || '';
+  var filterMode = 'all';
+  var cur = 0;
+
+  var listEl = document.getElementById('trace-list');
+  var mainEl = document.getElementById('main');
+  var filterEl = document.getElementById('filter');
+  var taxEl = document.getElementById('taxonomy-body');
+  var statEl = document.getElementById('stats');
+  var reviewerEl = document.getElementById('reviewer');
+  var exportEl = document.getElementById('export-text');
+  reviewerEl.value = reviewer;
+
+  // Memoized: without it one annotation keystroke re-runs this filter three
+  // times over every record (save -> render -> renderList), each pass
+  // allocating a fresh array, on the hottest interaction in the tool. The only
+  // inputs are filterMode and latest, so the cache is dropped exactly where
+  // those change.
+  var visCache = null;
+  function invalidateVisible() { visCache = null; }
+  function visible() {
+    if (visCache) return visCache;
+    visCache = records.filter(function (r) {
+      if (filterMode === 'all') return true;
+      if (filterMode === 'unannotated') return !latest[r.trace_id];
+      if (filterMode === 'fail') return r.verdict === 'fail';
+      if (filterMode === 'pass') return r.verdict === 'pass';
+      return true;
+    });
+    return visCache;
+  }
+
+  function renderList() {
+    var vis = visible();
+    listEl.innerHTML = '';
+    vis.forEach(function (r, i) {
+      var done = !!latest[r.trace_id];
+      var div = document.createElement('div');
+      div.className = 'row' + (i === cur ? ' selected' : '');
+      div.innerHTML = '<span class="dot ' + (done ? 'done' : 'pending') +
+          '"></span><b>' + escapeHtml(r.case_id) + '</b><br>' +
+          '<span class="rid">' + escapeHtml(r.trace_id || '') + '</span> ' +
+          '<span class="badge ' + verdictClass(r.verdict) + '">' +
+          escapeHtml(r.verdict || 'unscored') + '</span>';
+      div.addEventListener('click', function () { cur = i; render(); });
+      listEl.appendChild(div);
+    });
+    statEl.textContent = vis.length + ' / ' + records.length + ' traces shown, ' +
+        Object.keys(latest).length + ' annotated';
+  }
+
+  function renderTaxonomy() {
+    // Keyed by free text the reviewer typed, the least trustworthy key in the
+    // file: on a plain {} a category of "toString" makes (counts[c] || 0) + 1
+    // concatenate onto a native function and sort into the table as a string.
+    var counts = Object.create(null);
+    Object.keys(latest).forEach(function (tid) {
+      var c = (latest[tid].category || '').trim();
+      if (!c) return;
+      counts[c] = (counts[c] || 0) + 1;
+    });
+    var cats = Object.keys(counts).sort(function (a, b) {
+      return counts[b] - counts[a];
+    });
+    taxEl.innerHTML = cats.length ? '' :
+        '<span class="empty">No categories yet (open-coding stage — ' +
+        'write free-text critiques; categories emerge from clustering ' +
+        'them, see annotation-ux.md).</span>';
+    cats.forEach(function (c) {
+      var row = document.createElement('div');
+      row.className = 'cat-row';
+      row.innerHTML = '<span>' + escapeHtml(c) + '</span><b>' + counts[c] + '</b>';
+      taxEl.appendChild(row);
+    });
+    var dl = document.getElementById('category-options');
+    dl.innerHTML = cats.map(function (c) {
+      return '<option value="' + escapeHtml(c) + '">';
+    }).join('');
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;',
+               "'": '&#39;' }[c];
+    });
+  }
+
+  // Verdict is untrusted (not schema-enforced), so its class fragment must come
+  // from a fixed whitelist, never string-concatenated raw into an attribute.
+  var VERDICT_CLASS = { pass: 'v-pass', fail: 'v-fail', unscored: 'v-unscored',
+                        infra_error: 'v-unscored', infra_incomplete: 'v-unscored' };
+  function verdictClass(v) { return VERDICT_CLASS[v] || 'v-unscored'; }
+
+  function render() {
+    var vis = visible();
+    if (cur >= vis.length) cur = Math.max(0, vis.length - 1);
+    renderList();
+    renderTaxonomy();
+    if (!vis.length) {
+      mainEl.innerHTML = '<p class="empty">No traces match this filter.</p>';
+      return;
+    }
+    var r = vis[cur];
+    mainEl.innerHTML = r.detail_html + buildAnnobar(r);
+    var existing = latest[r.trace_id];
+    document.getElementById('critique').value = existing ? existing.critique || '' : '';
+    document.getElementById('category').value = existing ? existing.category || '' : '';
+    wireAnnobar(r);
+  }
+
+  function buildAnnobar(r) {
+    var existing = latest[r.trace_id];
+    var labelNote = existing ?
+        ('<span class="stat">current label: <b>' + escapeHtml(existing.label) +
+         '</b> by ' + escapeHtml(existing.reviewer || '?') + '</span>') : '';
+    return '' +
+      '<div class="annobar">' +
+      '  <div class="row1">' +
+      '    <button class="pass-btn" id="btn-pass" title="hotkey: p">Pass (p)</button>' +
+      '    <button class="fail-btn" id="btn-fail" title="hotkey: f">Fail (f)</button>' +
+      '    <input type="text" id="category" list="category-options" placeholder="category (leave blank while open-coding)" style="max-width:260px">' +
+      '    ' + labelNote +
+      '  </div>' +
+      '  <textarea id="critique" placeholder="Free-text critique (why pass/fail, what was wrong) — hotkey: c to focus"></textarea>' +
+      '</div>';
+  }
+
+  function wireAnnobar(r) {
+    document.getElementById('btn-pass').addEventListener('click', function () { save(r, 'pass'); });
+    document.getElementById('btn-fail').addEventListener('click', function () { save(r, 'fail'); });
+  }
+
+  function save(r, label) {
+    var critique = document.getElementById('critique').value;
+    var category = document.getElementById('category').value;
+    reviewer = reviewerEl.value;
+    localStorage.setItem('evalup_reviewer', reviewer);
+    var entry = { trace_id: r.trace_id, case_id: r.case_id, label: label,
+      category: category, critique: critique, reviewer: reviewer,
+      ts: new Date().toISOString() };
+    // A disambiguated id is this VIEWER's ("abc#3", suffixed because two
+    // records shared "abc"), and the export is appended to the user's tracked
+    // annotations JSONL — so without this the suffix leaks upstream as an id
+    // that exists in no dataset, and the "#3" is not even stable, since it is
+    // the record's position under whatever --glob produced this page. Carry
+    // the real id alongside it so the annotation stays traceable to the run;
+    // case_id is never suffixed and remains the reliable join key.
+    if (r.duplicate_trace_id) { entry.duplicate_trace_id = r.duplicate_trace_id; }
+    latest[r.trace_id] = entry;
+    log.push(entry);
+    invalidateVisible();  // the 'unannotated' filter reads latest
+    // Appended, not re-serialized: the export box holds the whole loaded
+    // annotations file, so rebuilding it from ${"`"}log${"`"} on every save would grow
+    // with the session for one new line of output.
+    exportEl.value += (exportEl.value ? '\n' : '') + JSON.stringify(entry);
+    // Under a filter that this annotation just excluded the record FROM
+    // ("unannotated only"), the list has already shifted: cur now points at the
+    // next trace, so advancing again steps over it. That would walk every
+    // other trace on the way down and pick up the missed ones in reverse off
+    // the end-of-list clamp (A,C,E,G,H,F,D,B for eight traces) — nothing is
+    // lost, but a time-boxed session ends up with a strided sample instead of
+    // a prefix, which is a poor base for error analysis. Only advance when the
+    // record is still there.
+    if (visible().indexOf(r) === -1) { render(); } else { goNext(); }
+  }
+
+  // Seeds the box from the annotations file loaded into the page; every later
+  // write appends its one line in save().
+  function seedExport() {
+    exportEl.value = log.map(function (e) { return JSON.stringify(e); }).join('\n');
+  }
+
+  function goNext(onlyUnannotated) {
+    var vis = visible();
+    if (!vis.length) return;
+    if (onlyUnannotated) {
+      for (var k = 1; k <= vis.length; k++) {
+        var idx = (cur + k) % vis.length;
+        if (!latest[vis[idx].trace_id]) { cur = idx; render(); return; }
+      }
+      return;
+    }
+    cur = Math.min(cur + 1, vis.length - 1);
+    render();
+  }
+  function goPrev() {
+    cur = Math.max(cur - 1, 0);
+    render();
+  }
+
+  filterEl.addEventListener('change', function () {
+    filterMode = filterEl.value; invalidateVisible(); cur = 0; render();
+  });
+
+  document.getElementById('copy-btn').addEventListener('click', function () {
+    exportEl.select();
+    try { navigator.clipboard.writeText(exportEl.value); }
+    catch (e) { document.execCommand('copy'); }
+  });
+  document.getElementById('download-btn').addEventListener('click', function () {
+    var blob = new Blob([exportEl.value + '\n'], { type: 'application/x-jsonlines' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'annotations.jsonl';
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  });
+
+  document.addEventListener('keydown', function (e) {
+    var tag = (e.target.tagName || '').toLowerCase();
+    var typing = tag === 'input' || tag === 'textarea';
+    if (typing) {
+      if (e.key === 'Escape') e.target.blur();
+      return;
+    }
+    if (e.key === 'j' || e.key === 'ArrowDown') { goNext(); }
+    else if (e.key === 'k' || e.key === 'ArrowUp') { goPrev(); }
+    else if (e.key === 'n') { goNext(true); }
+    else if (e.key === 'p') { var vr = visible()[cur]; if (vr) save(vr, 'pass'); }
+    else if (e.key === 'f') { var vr2 = visible()[cur]; if (vr2) save(vr2, 'fail'); }
+    else if (e.key === 'c' || e.key === '/') {
+      var el = document.getElementById('critique');
+      if (el) { el.focus(); e.preventDefault(); }
+    }
+    else if (e.key === 't') {
+      var el2 = document.getElementById('category');
+      if (el2) { el2.focus(); e.preventDefault(); }
+    }
+  });
+
+  seedExport();
+  render();
+})();
+`;
+
+const PAGE = String.raw`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<style>{css}</style>
+</head>
+<body>
+<div class="topbar">
+  <h1>{title}</h1>
+  <span class="stat" id="stats"></span>
+</div>
+<div class="layout">
+  <aside>
+    <div class="toolbar">
+      <select id="filter">
+        <option value="all">All traces</option>
+        <option value="unannotated">Unannotated only</option>
+        <option value="fail">Verdict: fail</option>
+        <option value="pass">Verdict: pass</option>
+      </select>
+    </div>
+    <div class="trace-list" id="trace-list"></div>
+    <div class="taxonomy">
+      <h4>Taxonomy (axial coding)</h4>
+      <div id="taxonomy-body"></div>
+    </div>
+    <div class="hotkeys">
+      j/k or &darr;/&uarr; next/prev &middot; n next unannotated &middot;
+      p pass &middot; f fail &middot; c critique &middot; t category<br>
+      reviewer: <input type="text" id="reviewer" placeholder="your name"
+        style="width:8em">
+    </div>
+  </aside>
+  <main id="main"></main>
+</div>
+<div class="export">
+  <div style="padding:0 1em">
+    <b>Export annotations</b> — copy/download and append to your tracked
+    annotations JSONL (see annotation-ux.md: this viewer does not write to
+    disk itself).
+    <button id="copy-btn">Copy</button>
+    <button id="download-btn">Download .jsonl</button>
+    <textarea id="export-text" readonly></textarea>
+  </div>
+</div>
+<datalist id="category-options"></datalist>
+<script type="application/json" id="trace-data">{trace_data}</script>
+<script type="application/json" id="annotation-data">{annotation_data}</script>
+<script>{js}</script>
+</body>
+</html>
+`;
+
+const EMPTY_PAGE = String.raw`<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>{title}</title>
+<style>body{{font-family:-apple-system,sans-serif;max-width:640px;
+margin:4em auto;text-align:center;color:#555}}</style></head>
+<body>
+<h1>Nothing to review</h1>
+<p>{source} contained zero case records. That is a valid outcome (e.g. a
+fresh run before any case executed) — this is not an error. Re-run
+build_review_viewer.py once the run has produced cases.</p>
+</body></html>
+`;
+
+/** str.format for the page templates: `{name}` from `values`, `{{` and `}}` as single braces. */
+function format(template: string, values: Record<string, string>): string {
+  let out = "";
+  let i = 0;
+  while (i < template.length) {
+    const ch = template[i] as string;
+    if (ch === "{" && template[i + 1] === "{") {
+      out += "{";
+      i += 2;
+    } else if (ch === "}" && template[i + 1] === "}") {
+      out += "}";
+      i += 2;
+    } else if (ch === "{") {
+      const end = template.indexOf("}", i);
+      out += values[template.slice(i + 1, end)] as string;
+      i = end + 1;
+    } else {
+      out += ch;
+      i += 1;
+    }
+  }
+  return out;
+}
+
+/** _no_script_break: "<", ">" and "&" as JSON string escapes, so nothing steers the HTML tokenizer out of the
+ * embedded JSON <script> block (Django's _json_script_escapes). One pass. */
+function noScriptBreak(s: string): string {
+  let out = "";
+  let last = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    const rep = c === 0x3c ? "\\u003C" : c === 0x3e ? "\\u003E" : c === 0x26 ? "\\u0026" : null;
+    if (rep !== null) {
+      out += s.slice(last, i) + rep;
+      last = i + 1;
+    }
+  }
+  return out + s.slice(last);
+}
+
+/** _finite: the same tree with every non-finite float spelled as a string. */
+function finite(node: unknown): unknown {
+  if (isFloat(node) && !Number.isFinite(toNumber(node))) return pyStr(node);
+  if (isDict(node)) return new PyDict(items(node as PyDict<unknown, PyKey>).map(([k, v]) => [k, finite(v)] as const));
+  if (Array.isArray(node)) return node.map((v: unknown) => finite(v));
+  return node;
+}
+
+/** build_page */
+export function buildPage(records: Dict[], annotations: Dict[], title: string, source: string): string {
+  if (records.length === 0) return format(EMPTY_PAGE, { title: esc(title), source: esc(source) });
+  // trace_id is the viewer's primary key: two records sharing one are disambiguated, and flagged in the page.
+  const taken = new PyDict<true, PyKey>();
+  records.forEach((r, i) => {
+    // Render BEFORE backfilling the ids, so a synthesized id is still flagged.
+    r.set("detail_html", renderRecord(r, i));
+    // Not setdefault: an explicit "trace_id": null must be backfilled too.
+    if (!truthy(get(r, "case_id"))) r.set("case_id", firstTruthy(get(r, "trace_id"), `case-${i}`) as JsonValue);
+    if (!truthy(get(r, "trace_id"))) r.set("trace_id", r.get("case_id") as JsonValue);
+    if (taken.has(r.get("trace_id") as PyKey)) {
+      const original = r.get("trace_id") as JsonValue;
+      r.set("trace_id", `${pyStr(original)}#${i}`);
+      r.set("duplicate_trace_id", original);
+      // Appended rather than rendered inside render_record: the id is not known to be a duplicate until the ids
+      // before it have been seen.
+      r.set(
+        "detail_html",
+        (r.get("detail_html") as string) +
+          `<div class="callout">Duplicate id <b>${esc(original)}</b> — ` +
+          `another record in this run carries it too. Annotations are ` +
+          `keyed per record, so this one was disambiguated to ` +
+          `<b>${esc(r.get("trace_id"))}</b>; that suffix is this viewer's, ` +
+          `not the dataset's.</div>`,
+      );
+    }
+    taken.set(r.get("trace_id") as PyKey, true);
+  });
+  const traceData = noScriptBreak(dumps(finite(new PyDict<JsonValue>([["records", records]])), { allowNan: false }));
+  const annotationData = noScriptBreak(dumps(finite(annotations), { allowNan: false }));
+  return format(PAGE, {
+    title: esc(title),
+    css: CSS,
+    js: JS,
+    trace_data: traceData,
+    annotation_data: annotationData,
+  });
+}
+
+export function main(argv: string[]): number {
+  const ap = new ArgumentParser({ description: DESCRIPTION });
+  addVersionFlag(ap);
+  ap.addArgument("run_path", {
+    help: "a run directory of *.json case records, or a " + "single JSON file (array, {cases:[...]}, or one " + "record)",
+  });
+  ap.addArgument(["-a", "--annotations"], {
+    default: null,
+    help: "existing annotations JSONL " + "(trace_id/label/category/critique/reviewer/ts); " + "omit to start with none",
+  });
+  ap.addArgument(["-o", "--output"], { default: null, help: "destination .html path (default: print to stdout)" });
+  ap.addArgument("--title", { default: null, help: "page title (default: derived from run_path)" });
+  ap.addArgument("--glob", {
+    default: null,
+    dest: "glob_pattern",
+    help:
+      "when run_path is a directory, which files hold case " +
+      "records. Default: 'cases/*/verdict.json' for a " +
+      "run_cases.py run directory (one holding " +
+      "manifest.yaml and cases/), otherwise a flat " +
+      "'*.json' scan",
+  });
+  const a = ap.parseArgs(argv);
+  const runPath = a["run_path"] as string;
+
+  const [records, source] = loadRecords(runPath, (a["glob_pattern"] as string | null) ?? null);
+  let annotations: Dict[] = [];
+  const annotationsPath = (a["annotations"] as string | null) ?? null;
+  if (annotationsPath) annotations = loadJsonl(annotationsPath, null, ["trace_id"]);
+
+  const titleArg = (a["title"] as string | null) ?? null;
+  const title = titleArg ? titleArg : `Review — ${PPath.of(runPath).name}`;
+  const page = buildPage(records, annotations, title, source);
+
+  writeOutput((a["output"] as string | null) ?? null, page);
+  return 0;
+}
+
+if (import.meta.main) process.exit(main(process.argv.slice(2)));
+
