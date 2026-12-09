@@ -12,6 +12,8 @@ import { addVersionFlag, die, loadJsonl, requireRange, writeStdout } from "./_co
 import { type JsonValue, PyDict, type PyKey, dumps, get, pyDict, pyEq, pySorted, truthy } from "./_pyjson.ts";
 import {
   type PyFloat,
+  PyOverflowError,
+  PyValueError,
   comb,
   fmt,
   intStr,
@@ -234,22 +236,27 @@ function minBy(keeps: readonly Keep[], key: (k: Keep) => [number, number]): Keep
   return best;
 }
 
-/** math.ceil of a float: an int (Python raises on inf/nan; neither reaches here from a finite input). */
-function ceil(x: number): number {
-  return Math.ceil(x);
+/** math.ceil of a float: an exact int, a bigint past 2^53 (`--headroom 1e-300` reaches one), and Python's
+ * errors on inf (`--headroom 1e-320` overflows the division) and nan. */
+function ceil(x: number): number | bigint {
+  if (Number.isNaN(x)) throw new PyValueError("cannot convert float NaN to integer");
+  if (!Number.isFinite(x)) throw new PyOverflowError("cannot convert float infinity to integer");
+  const c = Math.ceil(x);
+  if (c === 0) return 0;
+  return Number.isSafeInteger(c) ? c : BigInt(c);
 }
 
 /** no_holdout_power(rate, alpha, threshold) */
 export function noHoldoutPower(rate: Flt, alpha: Flt, threshold: Flt): PyDict<JsonValue> {
   const r = toNumber(rate);
   const f0 = fewestFixedClean(threshold);
-  let needed: number | null = null;
+  let needed: number | bigint | null = null;
   if (r > 0 && f0 !== null) {
     const x = ceil(f0 / r);
     const y = ceil(toNumber(pyPow(zSum(alpha, 0.8), 2)) / r);
     needed = y > x ? y : x;
   }
-  const keeps = needed ? smallestKeeps(needed, threshold) : [];
+  const keeps = needed ? smallestKeeps(Number(needed), threshold) : [];
   const fewest = minBy(keeps, (k) => [k.fixed, k.broken]);
   const net = minBy(keeps, (k) => [k.net, k.broken]);
   let verdict = "NO HOLDOUT: no case is sealed, so no look can keep anything";
@@ -296,12 +303,12 @@ export function holdoutPower(n: number, headroom: Flt, noise: Int, alpha: Flt, t
   const mde = minDetectableEffect(n, pDisc, alpha);
   const canKeep = fewest !== null && h >= fewest.fixed;
   const powered = canKeep && pDisc >= mde;
-  let needed: number | null = null;
+  let needed: number | bigint | null = null;
   if (h > 0 && fewest !== null) {
     // A holdout of m cases holds headroom * m / n cluster cases; it needs that to reach the fewest fixed, and
     // m >= z^2 / p_disc for the MDE (the `advice` formula below with delta = p_disc).
     const xs = [ceil(toNumber(fewest.fixed * n) / h), ceil(toNumber(pyPow(zSum(alpha, 0.8), 2)) / pDisc), n];
-    needed = xs.reduce((m, x) => (x > m ? x : m));
+    needed = xs.reduce<number | bigint>((m, x) => (x > m ? x : m), xs[0] as number | bigint);
   }
   let verdict: string;
   if (!canKeep) {
