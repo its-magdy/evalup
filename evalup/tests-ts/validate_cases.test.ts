@@ -1,13 +1,16 @@
-// tests/test_validate_cases.py's in-process tests of _common (TestConversationCases), on scripts/_common.ts. The
-// lint half still runs validate_cases.py (Python) until validate_cases is ported (stage 2b-D).
+// tests/test_validate_cases.py's in-process tests: TestConversationCases (of _common, on scripts/_common.ts, its lint
+// half run through validate_cases.ts's main in-process) and TestExpectMapsToTheLayerTheRunnerScores (of
+// validate_cases.ts and _common.ts).
 //
-// test_the_map_agrees_with_run_cases_applicable_layers also reads _common.MATRIX_KEY_OF_LAYER, beside
-// run_cases.applicable_layers and validate_cases' maps; it moves with those modules.
+// test_the_map_agrees_with_run_cases_applicable_layers also calls run_cases.applicable_layers, which is ported in
+// stage 3: its validate_cases half is here; the run_cases half (each expect key's layer is applicable for a case
+// carrying only that key) is added to that test when run_cases.ts lands.
 import { describe, expect, test } from "bun:test";
 
-import { conversationTurns, overlayExpect } from "../scripts/_common.ts";
-import { PyDict, dumps, loads, pyEq } from "../scripts/_pyjson.ts";
-import { at, jd, runPython, withTempFile } from "./twins.ts";
+import { MATRIX_KEY_OF_LAYER, conversationTurns, overlayExpect } from "../scripts/_common.ts";
+import { PyDict, dumps, items, loads, pyEq, values } from "../scripts/_pyjson.ts";
+import { LAYERS, LAYER_OF_EXPECT, main } from "../scripts/validate_cases.ts";
+import { at, captureMain, jd, withTempFile } from "./twins.ts";
 
 const ALL_LAYERS_ENABLED = jd(
   '{"capability_matrix": {"routing": {"enabled": true}, "tool_selection": {"enabled": true}, ' +
@@ -46,7 +49,7 @@ function conversation(overrides: PyDict, caseId = "c-convo-0001"): PyDict {
 function codes(cases: PyDict[]): string[] {
   return withTempFile("all-enabled.json", dumps(ALL_LAYERS_ENABLED), (caps) =>
     withTempFile("cases.json", dumps(cases), (path) => {
-      const { stdout } = runPython("validate_cases.py", ["--cases", path, "--capabilities", caps]);
+      const { stdout } = captureMain(() => main(["--cases", path, "--capabilities", caps]));
       return (at(loads(stdout), "findings") as PyDict[]).map((f) => f.get("code") as string);
     }),
   );
@@ -79,5 +82,18 @@ describe("TestConversationCases", () => {
     expect(
       overlayExpect(jd('{"authz": {"forbidden_record_ids": ["a"]}}'), jd('{"authz": {"forbidden_record_ids": ["b"]}}'))[1],
     ).toEqual(["authz.forbidden_record_ids"]);
+  });
+});
+
+describe("TestExpectMapsToTheLayerTheRunnerScores", () => {
+  test("test_the_map_agrees_with_run_cases_applicable_layers", () => {
+    // The validate_cases half. Deferred to stage 3 (run_cases.ts): for each [key, layer] of LAYER_OF_EXPECT,
+    // `layer` is in {MATRIX_KEY_OF_LAYER[name] for name in run_cases.applicable_layers({"expect": {key: {}}},
+    // trace_collected=True)}. Until then: each layer is one MATRIX_KEY_OF_LAYER translates to.
+    const matrixKeys = new Set(values(MATRIX_KEY_OF_LAYER));
+    for (const [key, layer] of items(LAYER_OF_EXPECT)) expect([key, matrixKeys.has(layer)]).toEqual([key, true]);
+    // Every layer the linter counts as graded is a key the runner honours: one it did not would be disabled in the
+    // lint and scored in the run.
+    for (const layer of LAYERS) expect(matrixKeys.has(layer)).toBe(true);
   });
 });
