@@ -1007,7 +1007,18 @@ export function unicodeDigitValue(ch: string): number | undefined {
   return count % 10;
 }
 
-/** `Decimal(text) * 10**scale`, checked as score_cost checks a price. */
+// _decimal's maxcontext, under which Decimal(str) parses exactly (any rounding or clamping is InvalidOperation), and
+// the default context's Emin and Etiny, under which `* 10**scale` rounds.
+const MAXCTX_EMAX = 999999999999999999n;
+const MAXCTX_ETINY = -1999999999999999997n;
+const DEFAULT_EMIN = -999999n;
+const DEFAULT_ETINY = -1000026n;
+
+/** `Decimal(text) * 10**scale`, checked as score_cost checks a price.
+ *
+ * Decimal(str) is exact: an exponent outside the maxcontext's range is InvalidOperation (`1e1000000000000000000`,
+ * `1e-1999999999999999998`), and the exponent is read as a bigint. The product rounds once under the default
+ * context: to 28 digits, or, when subnormal, to Etiny, so `1e-1000033` times 10^6 is 0E-1000026, a price of 0. */
 export function decimalScaled(text: string, scale: number): DecimalScaled {
   const isSpace = (ch: string): boolean => ch.length === 1 && pyIsSpaceCode(ch.charCodeAt(0));
   // _decimal's numeric_as_ascii: strip Python whitespace, drop every underscore, map Unicode decimal digits to
@@ -1061,23 +1072,34 @@ export function decimalScaled(text: string, scale: number): DecimalScaled {
     return { kind: "invalid" };
   }
   let coeff = BigInt(intDigits + fracDigits);
+  let exp = (expText === "" ? 0n : BigInt(expText)) - BigInt(fracDigits.length);
+  const ndExact = coeff === 0n ? 1 : coeff.toString().length;
+  if (exp < MAXCTX_ETINY || exp + BigInt(ndExact - 1) > MAXCTX_EMAX) return { kind: "invalid" };
   if (neg && coeff !== 0n) return { kind: "negative" };
   if (coeff === 0n) return { kind: "ok", value: 0n };
-  let exp = (expText === "" ? 0 : Number(expText)) - fracDigits.length + scale;
-  // The multiplication rounds the coefficient to 28 significant digits, half even.
+  exp += BigInt(scale);
   const nd = coeff.toString().length;
+  if (exp + BigInt(nd - 1) < DEFAULT_EMIN) {
+    if (exp < DEFAULT_ETINY) {
+      const drop = DEFAULT_ETINY - exp;
+      // Past nd + 1 dropped digits the quotient and the half are both zero: the result is 0.
+      coeff = drop > BigInt(nd + 1) ? 0n : divRoundHalfEven(coeff, Number(drop));
+    }
+    return coeff === 0n ? { kind: "ok", value: 0n } : { kind: "fractional" };
+  }
+  // The multiplication rounds the coefficient to 28 significant digits, half even.
   if (nd > 28) {
     coeff = divRoundHalfEven(coeff, nd - 28);
-    exp += nd - 28;
+    exp += BigInt(nd - 28);
     if (coeff.toString().length > 28) {
       coeff /= 10n;
-      exp += 1;
+      exp += 1n;
     }
   }
-  if (exp + coeff.toString().length - 1 > 999999) return { kind: "overflow" }; // DefaultContext.Emax
-  if (exp >= 0) return { kind: "ok", value: coeff * pow10(exp) };
-  if (exp < -28) return { kind: "fractional" }; // at most 28 digits, so not divisible by 10^29
-  const div = pow10(-exp);
+  if (exp + BigInt(coeff.toString().length - 1) > 999999n) return { kind: "overflow" }; // DefaultContext.Emax
+  if (exp >= 0n) return { kind: "ok", value: coeff * pow10(Number(exp)) };
+  if (exp < -28n) return { kind: "fractional" }; // at most 28 digits, so not divisible by 10^29
+  const div = pow10(Number(-exp));
   if (coeff % div !== 0n) return { kind: "fractional" };
   return { kind: "ok", value: coeff / div };
 }

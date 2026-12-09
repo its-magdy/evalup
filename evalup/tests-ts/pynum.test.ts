@@ -255,4 +255,25 @@ describe("decimalScaled (score_cost's price check)", () => {
       value: 10n ** 33n,
     });
   });
+
+  test("an exponent outside the maxcontext is invalid, and a subnormal product rounds to Etiny (CPython 3.11)", () => {
+    const cases: [string, string][] = [
+      ["1e-1000033", "ok"],
+      ["5e-1000033", "ok"],
+      ["1e-9999999", "ok"],
+      ["1e-1000032", "fractional"],
+      ["1e-1000027", "fractional"],
+      ["1e1000000000000000000", "invalid"],
+      ["1e-1999999999999999998", "invalid"],
+      ["0e-1999999999999999998", "invalid"],
+      ["-0e-1999999999999999998", "invalid"],
+      ["1e99999999999999999999", "invalid"],
+      ["1e9007199254740993", "overflow"],
+      ["1e999994", "overflow"],
+      ["9.99999999999999999999999999999e999993", "overflow"],
+    ];
+    for (const [text, kind] of cases) expect([text, decimalScaled(text, 6).kind]).toEqual([text, kind]);
+    expect(decimalScaled("1e-1000033", 6)).toEqual({ kind: "ok", value: 0n });
+    expect(decimalScaled("1e999993", 6)).toEqual({ kind: "ok", value: 10n ** 999999n });
+  });
 });
