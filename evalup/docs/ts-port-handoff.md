@@ -191,9 +191,9 @@ the coordinator; it is not added in a porting PR.
 | 0d | `_yaml11` (+ `_yaml11_scan`, a port of PyYAML's scanner and parser), `scripts/vendor/yaml.js`, `_argparse` | parallel | done (#223) |
 | 1 | `_common`, `_rubric`, `_history` | serial, one porter | done (#224) |
 | 2a | pilot: `run_history`, `wait_run`, `write_artifact`, `make_plan`; then fix the harness and this doc | one lane | done (#225) |
-| 2b-A | `score_answer`, `score_args`, `score_routing`, `score_execution`, `score_authz`, `trajectory_match`, `detect_loops`, `normalize_trace` | lane | not started |
+| 2b-A | `score_answer`, `score_args`, `score_routing`, `score_execution`, `score_authz`, `trajectory_match`, `detect_loops`, `normalize_trace` | lane | done (#229) |
 | 2b-B | `stats`, `score_cost`, `score_agreement`, `reduce_repeats`, `candidate`, `cluster_failures` | lane | not started |
-| 2b-C | `gate`, `pin_baseline`, `seal_record` | lane | not started |
+| 2b-C | `gate`, `pin_baseline`, `seal_record` | lane | done (#230) |
 | 2b-D | `validate_cases`, `convert_suite`, `rule_report` | lane | not started |
 | 2b-E | `build_review_viewer`, `judge_run` | lane | done (#228) |
 | 3 | `_sse`, `_jaeger`, `_exec` (with `exec_shim` and `test_exec`; a macOS leg), then `run_cases` in five commits: plan and validation; HTTP and SSE; exec mode; scoring; verify, resume, seal. First a spike: do Bun's `node:http` errors map 1:1 onto the `infra_error` taxonomy? | serial | not started |
