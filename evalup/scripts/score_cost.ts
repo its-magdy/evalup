@@ -7,8 +7,7 @@
 //   - Every token count, pico-USD figure and integer-millisecond latency is a bigint: Python's ints are unbounded
 //     and the docstring's point is that cost is exact integer arithmetic until rendered. A count reaches the output
 //     as a number when it fits in 2^53 − 1 (_pyjson's value model).
-//   - Decimal(str(raw)) * 10**6 is decimalScaled below, a copy of _pynum.decimalScaled with two fidelity fixes
-//     (the exponent's maxcontext bounds, and the subnormal rounding of the product); see its comment.
+//   - Decimal(str(raw)) * 10**6 is _pynum.decimalScaled.
 //   - A Python traceback (a NaN or infinite price, a decimal.Overflow) is an uncaught error here: exit 1 both
 //     ways, with Bun's message on stderr instead of the traceback.
 import { ArgumentParser } from "./_argparse.ts";
@@ -60,15 +59,14 @@ import {
   type PyFloatValue,
   PyOverflowError,
   asFloat,
+  decimalScaled,
   fmt,
   intStr,
-  pyIsSpaceCode,
   pyPow,
   pyRound,
   roundF,
   toNumber,
   trueDiv,
-  unicodeDigitValue,
 } from "./_pynum.ts";
 import { type PyDate, cpArray, dateFromisoformat, isoformat, pyRepr, pyStr, sortedStrs, splitlines, strip } from "./_pystr.ts";
 import { binomOneSidedP } from "./stats.ts";
@@ -137,136 +135,6 @@ function pyIter(value: unknown): unknown[] {
   if (isDict(value)) return keys(value as PyDict<unknown, PyKey>);
   if (typeof value === "string") return cpArray(value);
   throw new PyTypeError(`'${pyTypeName(value)}' object is not iterable`);
-}
-
-// -- Decimal ---------------------------------------------------------------
-
-export type DecimalScaled =
-  | { kind: "ok"; value: bigint }
-  | { kind: "invalid" } // Decimal() raised InvalidOperation
-  | { kind: "nan" } // a NaN: `value < 0` raises InvalidOperation (a traceback)
-  | { kind: "negative" } // value < 0, -Infinity included
-  | { kind: "fractional" } // scaled != scaled.to_integral_value()
-  | { kind: "infinite" } // +Infinity: int() raises OverflowError (a traceback)
-  | { kind: "overflow" }; // the product's exponent passes Emax: decimal.Overflow (a traceback)
-
-const MAXCTX_EMAX = 999999999999999999n;
-const MAXCTX_ETINY = -1999999999999999997n;
-const DEFAULT_EMIN = -999999n;
-const DEFAULT_ETINY = -1000026n;
-
-function isAsciiDigits(s: string): boolean {
-  if (s === "") return false;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c < 48 || c > 57) return false;
-  }
-  return true;
-}
-
-/** floor(digits / 10^drop) rounded half even (drop > 0). */
-function divRoundHalfEven(digits: bigint, drop: bigint): bigint {
-  const div = 10n ** drop;
-  const q = digits / div;
-  const r2 = (digits % div) * 2n;
-  if (r2 > div || (r2 === div && (q & 1n) === 1n)) return q + 1n;
-  return q;
-}
-
-/** `Decimal(text) * 10**scale` under the default context, as pico_per_token checks a price.
- *
- * TEMPORARY copy of _pynum.decimalScaled (the coordinator decides whether the shared one takes these fixes) with
- * two differences, each checked against CPython 3.11:
- *   - Decimal(str) is exact: _decimal parses under its maxcontext (Emax 10^18 − 1, Etiny −(2 × 10^18 − 3)) and
- *     turns any rounding or clamping into InvalidOperation, so `1e1000000000000000000` and
- *     `1e-1999999999999999998` are not decimal numbers (the shared one called the first an overflow and the
- *     second fractional, and read an exponent past 2^53 through a rounding Number()).
- *   - The product rounds to the default context's Etiny (−1000026) when it is subnormal: `1e-1000033` times 10^6
- *     is 0E-1000026, a price of 0 (the shared one called it fractional). */
-export function decimalScaled(text: string, scale: number): DecimalScaled {
-  const isSpace = (ch: string): boolean => ch.length === 1 && pyIsSpaceCode(ch.charCodeAt(0));
-  // _decimal's numeric_as_ascii: strip Python whitespace, drop every underscore, map Unicode decimal digits to
-  // ASCII; any other non-ASCII character makes the string invalid.
-  const cps = Array.from(text);
-  let lo = 0;
-  let hi = cps.length;
-  while (lo < hi && isSpace(cps[lo] ?? "")) lo++;
-  while (hi > lo && isSpace(cps[hi - 1] ?? "")) hi--;
-  let ascii = "";
-  for (const ch of cps.slice(lo, hi)) {
-    if (ch === "_") continue;
-    if ((ch.codePointAt(0) ?? 0) < 128) {
-      ascii += ch;
-      continue;
-    }
-    const d = unicodeDigitValue(ch);
-    if (d === undefined) return { kind: "invalid" };
-    ascii += String(d);
-  }
-  // libmpdec's syntax: [sign] (digits [. [digits]] | . digits) [(e|E) [sign] digits], or Inf, Infinity,
-  // NaN[digits], sNaN[digits], case-insensitive.
-  let i = 0;
-  let neg = false;
-  if (ascii[0] === "+" || ascii[0] === "-") {
-    neg = ascii[0] === "-";
-    i = 1;
-  }
-  const rest = ascii.slice(i).toLowerCase();
-  if (rest === "inf" || rest === "infinity") return neg ? { kind: "negative" } : { kind: "infinite" };
-  for (const word of ["nan", "snan"]) {
-    if (rest.startsWith(word)) {
-      const payload = rest.slice(word.length);
-      if (payload === "" || isAsciiDigits(payload)) return { kind: "nan" };
-    }
-  }
-  let mantissa = rest;
-  let expText = "";
-  const eAt = rest.indexOf("e");
-  if (eAt >= 0) {
-    mantissa = rest.slice(0, eAt);
-    expText = rest.slice(eAt + 1);
-    const body = expText[0] === "+" || expText[0] === "-" ? expText.slice(1) : expText;
-    if (!isAsciiDigits(body)) return { kind: "invalid" };
-  }
-  const dot = mantissa.indexOf(".");
-  const intDigits = dot < 0 ? mantissa : mantissa.slice(0, dot);
-  const fracDigits = dot < 0 ? "" : mantissa.slice(dot + 1);
-  if (intDigits === "" && fracDigits === "") return { kind: "invalid" };
-  if ((intDigits !== "" && !isAsciiDigits(intDigits)) || (fracDigits !== "" && !isAsciiDigits(fracDigits))) {
-    return { kind: "invalid" };
-  }
-  let coeff = BigInt(intDigits + fracDigits);
-  let exp = (expText === "" ? 0n : BigInt(expText)) - BigInt(fracDigits.length);
-  const ndExact = coeff === 0n ? 1 : coeff.toString().length;
-  if (exp < MAXCTX_ETINY || exp + BigInt(ndExact - 1) > MAXCTX_EMAX) return { kind: "invalid" };
-  if (neg && coeff !== 0n) return { kind: "negative" };
-  if (coeff === 0n) return { kind: "ok", value: 0n };
-  exp += BigInt(scale);
-  // One rounding under the default context (28 digits, half even, Emax 999999, Emin −999999): to 28 significant
-  // digits, or, for a subnormal result (adjusted exponent below Emin), to the exponent Etiny.
-  const nd = coeff.toString().length;
-  if (exp + BigInt(nd - 1) < DEFAULT_EMIN) {
-    if (exp < DEFAULT_ETINY) {
-      const drop = DEFAULT_ETINY - exp;
-      // Past nd + 1 dropped digits the quotient and the half are both zero: the result is 0.
-      coeff = drop > BigInt(nd + 1) ? 0n : divRoundHalfEven(coeff, drop);
-    }
-    return coeff === 0n ? { kind: "ok", value: 0n } : { kind: "fractional" };
-  }
-  if (nd > 28) {
-    coeff = divRoundHalfEven(coeff, BigInt(nd - 28));
-    exp += BigInt(nd - 28);
-    if (coeff.toString().length > 28) {
-      coeff /= 10n;
-      exp += 1n;
-    }
-  }
-  if (exp + BigInt(coeff.toString().length - 1) > 999999n) return { kind: "overflow" }; // DefaultContext.Emax
-  if (exp >= 0n) return { kind: "ok", value: coeff * 10n ** exp };
-  if (exp < -28n) return { kind: "fractional" }; // at most 28 digits, so not divisible by 10^29
-  const div = 10n ** -exp;
-  if (coeff % div !== 0n) return { kind: "fractional" };
-  return { kind: "ok", value: coeff / div };
 }
 
 // -- the price table -------------------------------------------------------

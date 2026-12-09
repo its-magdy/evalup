@@ -13,11 +13,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { type JsonValue, PyDict, dumps, loads } from "../scripts/_pyjson.ts";
-import { type PyFloat, comb, toNumber } from "../scripts/_pynum.ts";
+import { type PyFloat, comb, decimalScaled, toNumber } from "../scripts/_pynum.ts";
 import {
   FORBIDDEN_VERDICT_WORDS,
   HOLDOUT_AGGREGATE_FLOOR,
-  decimalScaled,
   main,
   medianDiffCi,
   permutationTestExact,
