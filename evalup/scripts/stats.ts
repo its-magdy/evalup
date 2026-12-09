@@ -381,7 +381,7 @@ export function main(argv: string[]): number {
       "posterior P(candidate better) required to keep " +
       `(default: ${DEFAULT_BAYES_THRESHOLD}, the holdout ` +
       "bar). 0.8 is for exploratory loops only: at 0.8 " +
-      "an unchanged app with flaky cases is kept 6-20%% " +
+      "an unchanged app with flaky cases is kept 6-20% " +
       "of the time per look",
   });
   ap.addArgument("--noise-floor", {
