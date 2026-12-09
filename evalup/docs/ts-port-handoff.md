@@ -446,6 +446,11 @@ The reviewer gets the diff and the Python source, not the porter's summary.
   `run_cases --verify` until stage 3, and `judge_run` → `convert_suite`
   until 2b-D lands. Messages keep Python's `x.py` wording. Stage 5 turns
   every call into `scriptArgv` and deletes the helper.
+- **`_difflib.ts`** is CPython 3.11's `SequenceMatcher` (no `isjunk`) and
+  `unified_diff`, for `candidate` (2b-B) and `build_review_viewer` (2b-E),
+  landed before the lanes: a 3,000-record golden, and 20,000 more on
+  another seed at zero differences. `get_grouped_opcodes` works on a copy;
+  Python's edits the matcher's cached opcodes, which no caller reads after.
 - **An import from a CLI in another lane or a later stage** is a marked
   `TEMPORARY:` copy, as in 2a (`convert_suite` copies
   `run_cases.sha256_of`). An import inside the same lane is a real import.
