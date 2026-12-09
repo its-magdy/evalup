@@ -172,6 +172,11 @@ row was re-run while this doc was written.
 10. Python-only string states no input can produce: two adjacent lone
     surrogates (one astral character in JS), and a NaN dict key, which
     equals itself in `PyDict` where Python compares by identity.
+11. The text of an uncaught error. Where Python dies with a traceback
+    (exit 1), the TypeScript throws the same exception's name and exits 1
+    with Bun's error report on stderr; the exit code and stdout match. A
+    `dual` run shows such a path as a stderr mismatch, so it is proven
+    under `ts` and side by side instead (2b).
 
 Anything else that differs is a bug. A porter who needs another line asks
 the coordinator; it is not added in a porting PR.
@@ -190,7 +195,7 @@ the coordinator; it is not added in a porting PR.
 | 2b-B | `stats`, `score_cost`, `score_agreement`, `reduce_repeats`, `candidate`, `cluster_failures` | lane | not started |
 | 2b-C | `gate`, `pin_baseline`, `seal_record` | lane | not started |
 | 2b-D | `validate_cases`, `convert_suite`, `rule_report` | lane | not started |
-| 2b-E | `build_review_viewer`, `judge_run` | lane | not started |
+| 2b-E | `build_review_viewer`, `judge_run` | lane | done (#228) |
 | 3 | `_sse`, `_jaeger`, `_exec` (with `exec_shim` and `test_exec`; a macOS leg), then `run_cases` in five commits: plan and validation; HTTP and SSE; exec mode; scoring; verify, resume, seal. First a spike: do Bun's `node:http` errors map 1:1 onto the `infra_error` taxonomy? | serial | not started |
 | 4 | `converse` → `sim_run`; `sim_replay`, `prelook_fix`. `converse`'s `flock` becomes an `O_EXCL` lockfile holding pid and start time | two lanes | not started |
 | 5 | cutover, one PR | serial | not started |
@@ -491,7 +496,8 @@ The reviewer gets the diff and the Python source, not the porter's summary.
 - 5 (owner), from 2a's review: two differences a test does not reach.
   (a) Bun resolves symlinks in `import.meta.path`, Python's `__file__`
   keeps them, so `make_plan`'s `paths.scripts_dir` (and `plan_sha256`)
-  differ when a script is started through a symlinked plugin path;
+  differ when a script is started through a symlinked plugin path, and so
+  does `judge_run`'s `rubrics_source` in `simulations/judge/plan.json`;
   `bin/evalup` realpaths its root, so only a direct call differs. (b) With
   fd 0 closed, Bun reopens it on `/dev/null`, so `write_artifact` reports
   "the text is empty" where Python reports "no --from and no text on
