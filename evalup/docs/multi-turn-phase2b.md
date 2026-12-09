@@ -2,9 +2,12 @@
 
 **Status:** written 2026-12-01 for issue #33; **built the same day behind
 `--experimental-simulate`** (§10). §7's live check passed on 2026-12-02
-(attempt 4, `goal-reached` v4; #33's comment): the shipped measurements
-file holds that one triple, for transcripts a simulator replied in
-(#215); every other triple's flags are withheld. Decision 5's bar (ii) was met on 2026-11-30 (§1). The owner decided
+(attempt 4, `goal-reached` v4; #33's comment). A multi-turn check of the
+same triple then missed item 3 on 2026-12-08 (2 flags on 17 clean
+approval cards after a simulator line; #33's comment), so the shipped
+measurements file now licenses flags only for
+conversations with no simulator reply (#215); every flag on a transcript
+a simulator replied in is withheld, for every triple. Decision 5's bar (ii) was met on 2026-11-30 (§1). The owner decided
 that a pass reopens 2b **for design only**: a build sits behind a flag, and
 showing a judged verdict on a simulated transcript needs its own live
 check (§7). This note changes no scoring semantics. `SCORING_VERSION`,
@@ -480,6 +483,18 @@ the design left open, decided by the Fable delegate:
   `recall_predicted_visible`, `false_flag_rate`, `apps` and `comment`,
   and may carry `no_reply` with the same numbers for that group plus
   `transcripts`.
+- **The shipped file since the 2026-12-08 miss.** Two entries, both from attempt 4
+  (2026-12-02). The first holds the opus simulator key with `bar_met:
+  false`: its top-level numbers are attempt 4's keyed group, kept as a
+  record, and `multi_turn_check` holds the 2026-12-08 run that withdrew
+  them (56 conversations with one or two simulator lines each: precision
+  0.92, recall 0.76, and 2 flags on 17 clean approval cards, where the
+  bar allows none). The second has `simulator_key: null`, `bar_met: true`
+  and the `no_reply` block unchanged, so it matches no simulator key and
+  still covers the no-reply group. No script changed for this. A
+  simulator key cannot tell a transcript with a simulator line from one
+  where the simulator only decided to stop, so the one-turn keyed
+  transcripts attempt 4 measured are withheld too.
 - **The owner's ruling.** `sim-run rule --role owner` (the only role) on a
   judged `fail`, read from `judged.json` so a withheld flag can be ruled,
   appended to `simulations/judge/rulings.jsonl` and bound to the packet's

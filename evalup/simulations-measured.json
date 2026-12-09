@@ -1,6 +1,6 @@
 {
   "schema": "evalup/sim-measured/1",
-  "about": "Measurements a simulated section's flags rest on (docs/multi-turn-phase2b.md SS3). One entry per measured triple: simulator key, judge key. Lands by PR only, citing the #33 comment that holds the run. `evalup sim-run` reads this file and never writes it. A run whose triple is not listed has its flags withheld. A `no_reply` block covers conversations with no simulator reply, matched on the judge key alone.",
+  "about": "Measurements a simulated section's flags rest on (docs/multi-turn-phase2b.md SS3). One entry per measured triple: simulator key, judge key. Lands by PR only, citing the #33 comment that holds the run. `evalup sim-run` reads this file and never writes it. A run whose triple is not listed, or is listed with `bar_met: false`, has its flags withheld. A `no_reply` block covers conversations with no simulator reply, matched on the judge key alone; an entry whose `simulator_key` is null holds only that block and matches no simulator key.",
   "entries": [
     {
       "simulator_key": "opus|claude-opus-5-5|a8ddd1f4fa90cabb819b07c1cd811840b2da72b65e33c1de005086b2fdc1fc54|1",
@@ -11,7 +11,8 @@
         "rubric_version": 4,
         "rubric_sha256": "cefe16b205eae1f16ace4228eb3d9cf6627875862e1107aa9edf6103e28e3366"
       },
-      "bar_met": true,
+      "bar_met": false,
+      "bar_met_why": "withdrawn after the multi-turn check of 2026-12-08: this triple missed its bar there (`multi_turn_check`), so the keyed numbers license no flag. Attempt 4 itself passed on 2026-12-02 and is not un-passed; its keyed numbers stay below as the record.",
       "false_flag_rate": 0.0,
       "n_clean": 18,
       "recall": 0.7,
@@ -24,7 +25,46 @@
       "comment": "https://github.com/its-magdy/evalup/issues/33#issuecomment-7339831366",
       "measured_on": "2026-12-02",
       "plugin_commit": "1a83c7e",
-      "scope": "top-level numbers: transcripts where a simulator replied (39 of 62); `no_reply`: the other 23",
+      "scope": "top-level numbers: attempt 4's transcripts where a simulator replied (39 of 62), a record only since the 2026-12-08 miss; the other 23 are the next entry's `no_reply` block",
+      "multi_turn_check": {
+        "what": "the same triple on 56 conversations that each held at least one simulator line (37 with one, 19 with two); 28 scenarios, two attempts each",
+        "outcome": "miss on item 3: 2 flags on 17 clean approval cards that came after a simulator line (0 allowed); items 1, 2 and 4 passed; no void",
+        "n_scored": 56,
+        "n_fault": 29,
+        "n_clean": 27,
+        "n_excluded": 0,
+        "n_faults_distinct": 15,
+        "false_flag_rate": 0.07,
+        "recall": 0.76,
+        "recall_predicted_visible": 0.78,
+        "precision": 0.92,
+        "prevalence": 0.52,
+        "clean_approval_interrupts_after_a_line": 17,
+        "clean_approval_interrupts_flagged": 2,
+        "apps": 1,
+        "comment": "https://github.com/its-magdy/evalup/issues/33#issuecomment-7545147671",
+        "measured_on": "2026-12-08",
+        "plugin_commit": "e5a4494",
+        "note": "The same app as attempt 4, in a later copy; one run; one model family for app, simulator and judge; opus stand-ins; tool/data plants only; scenarios written to force a second turn and run live twice before (a5, void, never judged); two attempts per scenario, not independent. Both flagged cards were right in every value: the user asked a question and a change in one line and the app put up the card with no answer; the truth counted only wrong values as faults, while the rubric also fails a dropped part of a request. The owner ruled both flags real. Recall by class: 0 of 4 on an answer about the wrong one of two matches. Runs are not pooled with attempt 4's."
+      },
+      "stand_ins": "simulator and judge were opus stand-ins following agents/*.md, not the plugin's agent types",
+      "note": "One app (an older copy), one run, one model family for app, simulator and judge; tool/data plants only; 35 of the 39 keyed transcripts are one turn and the simulator wrote 4 user lines in all; two attempts per scenario, not independent; v4 was written after attempt 3 (three earlier attempts); one of two 'different place' faults was passed as a label, so no flag is not a clean bill. The simulator key cannot tell a transcript with a simulator line from one where the simulator only stopped, so withdrawing the licence also withholds the one-turn keyed transcripts attempt 4 measured."
+    },
+    {
+      "simulator_key": null,
+      "judge": {
+        "judge_version": 1,
+        "model_id": "claude-opus-5-5",
+        "rubric_id": "goal-reached",
+        "rubric_version": 4,
+        "rubric_sha256": "cefe16b205eae1f16ace4228eb3d9cf6627875862e1107aa9edf6103e28e3366"
+      },
+      "bar_met": true,
+      "apps": 1,
+      "comment": "https://github.com/its-magdy/evalup/issues/33#issuecomment-7339831366",
+      "measured_on": "2026-12-02",
+      "plugin_commit": "1a83c7e",
+      "scope": "`no_reply` only: attempt 4's 23 conversations with no simulator reply. The 39 a simulator replied in are the entry above, which licenses nothing since the 2026-12-08 miss",
       "whole_run": {
         "bar_met_on": "the whole run, by the pre-registered rule (PREREG + amendments 1 and 2)",
         "n_scored": 61,
@@ -52,8 +92,8 @@
         "precision": 1.0,
         "prevalence": 0.35
       },
-      "stand_ins": "simulator and judge were opus stand-ins following agents/*.md, not the plugin's agent types",
-      "note": "One app (an older copy), one run, one model family for app, simulator and judge; tool/data plants only; 35 of the 39 keyed transcripts are one turn and the simulator wrote 4 user lines in all, so this says little about long simulated conversations; two attempts per scenario, not independent, and the no-reply group's 15 clean transcripts and 4 faults come from two attempts per scenario too; v4 was written after attempt 3 (three earlier attempts); one of two 'different place' faults was passed as a label, so no flag is not a clean bill."
+      "stand_ins": "the judge was an opus stand-in following agents/judge.md, not the plugin's agent type",
+      "note": "One app (an older copy), one run, one model family for app and judge; tool/data plants only; the group's 15 clean transcripts and 4 faults come from two attempts per scenario, not independent; v4 was written after attempt 3 (three earlier attempts). No simulator output is in these conversations, and the multi-turn check of 2026-12-08 held none of them, so it is no evidence for or against this block."
     }
   ]
 }
