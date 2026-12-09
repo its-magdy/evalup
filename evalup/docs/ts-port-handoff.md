@@ -196,7 +196,7 @@ the coordinator; it is not added in a porting PR.
 | 1 | `_common`, `_rubric`, `_history` | serial, one porter | done (#224) |
 | 2a | pilot: `run_history`, `wait_run`, `write_artifact`, `make_plan`; then fix the harness and this doc | one lane | done (#225) |
 | 2b-A | `score_answer`, `score_args`, `score_routing`, `score_execution`, `score_authz`, `trajectory_match`, `detect_loops`, `normalize_trace` | lane | done (#229) |
-| 2b-B | `stats`, `score_cost`, `score_agreement`, `reduce_repeats`, `candidate`, `cluster_failures` | lane | not started |
+| 2b-B | `stats`, `score_cost`, `score_agreement`, `reduce_repeats`, `candidate`, `cluster_failures` | lane | done (#232) |
 | 2b-C | `gate`, `pin_baseline`, `seal_record` | lane | done (#230) |
 | 2b-D | `validate_cases`, `convert_suite`, `rule_report` | lane | done (#231) |
 | 2b-E | `build_review_viewer`, `judge_run` | lane | done (#228) |
