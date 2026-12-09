@@ -177,7 +177,8 @@ export function verifyReasons(runDir: string): string[] {
     // text=True: stdout, then stderr, decoded strictly with universal newlines; either can raise.
     const stdout = decodeTextFile(child.stdout as Uint8Array);
     decodeTextFile(child.stderr as Uint8Array);
-    proc = { returncode: child.exitCode ?? -(child.signalCode ? 9 : 1), stdout };
+    // A child a signal killed has no exit code (Python's returncode is -signum); only `== 0` is read below.
+    proc = { returncode: child.exitCode ?? -1, stdout };
     payload = loads(proc.stdout);
   } catch (e) {
     const pyText = (e as { pyText?: unknown }).pyText;
