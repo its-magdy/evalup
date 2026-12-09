@@ -4,11 +4,6 @@
 //
 // The plan and the summary still name `run_cases.py` (paths.scripts_dir + the `run` command), as the Python does:
 // the cutover changes both together.
-//
-// TEMPORARY: Python imports validate_cases.asserted_layers. validate_cases is ported in stage 2b-D; until then the
-// definitions it needs (LAYER_OF_EXPECT, EXPECT_SHAPE, asserts_something, asserted_layers) are copied below,
-// verbatim in behaviour, and are to be replaced by that import. A partial validate_cases.ts is not an option: the
-// oracle would start it in place of validate_cases.py.
 import { ArgumentParser } from "./_argparse.ts";
 import {
   FULL_MODE_REMOVED,
@@ -56,6 +51,7 @@ import {
   strip,
   utcNow,
 } from "./_pystr.ts";
+import { assertedLayers } from "./validate_cases.ts";
 
 type Dict = PyDict<JsonValue>;
 
@@ -98,62 +94,6 @@ function pyIter(value: unknown): unknown[] {
 function inList(item: unknown, seq: readonly unknown[]): boolean {
   return seq.some((x) => x === item || pyEq(x, item));
 }
-
-// -- TEMPORARY copies from validate_cases.py (stage 2b-D replaces them with an import) ----------------------
-
-const LAYER_OF_EXPECT: [string, string][] = [
-  ["route", "routing"],
-  ["route_acceptable", "routing"],
-  ["tools", "trajectory"],
-  ["args", "tool_selection"],
-  ["result", "execution"],
-  ["authz", "authz"],
-  ["answer", "answer_quality"],
-  ["format", "answer_quality"],
-];
-
-type Shape = "dict" | "str" | "list";
-const EXPECT_SHAPE = new Map<string, Shape>([
-  ["tools", "dict"],
-  ["args", "dict"],
-  ["result", "dict"],
-  ["authz", "dict"],
-  ["answer", "dict"],
-  ["state", "dict"],
-  ["format", "dict"],
-  ["route", "str"],
-  ["route_acceptable", "list"],
-]);
-
-/** validate_cases.asserts_something: whether an expect entry carries a real assertion. */
-function assertsSomething(value: unknown): boolean {
-  if (typeof value === "boolean") return false;
-  return !(
-    value === null ||
-    pyEq(value, 0) ||
-    (isDict(value) && value.size === 0) ||
-    (Array.isArray(value) && value.length === 0) ||
-    value === ""
-  );
-}
-
-/** validate_cases.asserted_layers: every layer this case asserts something in, ignoring `http`. */
-function assertedLayers(expect: Dict): Set<string> {
-  const layers = new Set<string>();
-  for (const [key, layer] of LAYER_OF_EXPECT) {
-    const value = get(expect, key);
-    if (!assertsSomething(value)) continue;
-    const shape = EXPECT_SHAPE.get(key);
-    if (shape !== undefined) {
-      const ok = shape === "dict" ? isDict(value) : shape === "str" ? typeof value === "string" : Array.isArray(value);
-      if (!ok) continue;
-    }
-    layers.add(layer);
-  }
-  return layers;
-}
-
-// -- end of the TEMPORARY copies ---------------------------------------------------------------------------------
 
 /** is_conversation: an `input.turns` case (docs/multi-turn.md SS1). */
 function isConversation(case_: Dict): boolean {
