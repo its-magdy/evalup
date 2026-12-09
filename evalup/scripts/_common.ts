@@ -783,6 +783,18 @@ export function scriptArgv(scriptPath: string): string[] {
   return [process.execPath, "--no-install", "--no-env-file", `--config=${join(PLUGIN_ROOT, "bunfig.toml")}`, scriptPath];
 }
 
+/** TEMPORARY (deleted at cutover, stage 5): the argv that starts the sibling CLI Python names as `pyPath`
+ * (`<scripts>/x.py`), for a subprocess edge whose target is not ported yet (`gate` → `run_cases --verify` until
+ * stage 3). When `x.ts` exists beside it, this is `scriptArgv(x.ts)`; otherwise the Python, started with the
+ * `python3` found on PATH (Python's `sys.executable` has no TypeScript equivalent). The caller appends the
+ * arguments. Once every CLI is ported, every call becomes `scriptArgv`. */
+export function siblingArgv(pyPath: string): string[] {
+  if (!pyPath.endsWith(".py")) throw new Error(`siblingArgv: not a .py path: ${pyPath}`);
+  const tsPath = pyPath.slice(0, -3) + ".ts";
+  if (osPath.isfile(tsPath)) return scriptArgv(tsPath);
+  return [findExecutable("python3") ?? "python3", pyPath];
+}
+
 function writeAll(fd: number, bytes: Uint8Array): void {
   // Bun makes fd 1 non-blocking once process.stdout is touched (even reading isTTY), and a full pipe then fails
   // with EAGAIN where Python's blocking write waits. Wait and retry, so nothing is cut short.

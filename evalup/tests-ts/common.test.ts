@@ -23,6 +23,7 @@ import {
   osPath,
   runBounded,
   scriptArgv,
+  siblingArgv,
 } from "../scripts/_common.ts";
 import { type JsonValue, type PyDict, PyValueError, dumps, get, loads, pyDict } from "../scripts/_pyjson.ts";
 import { float } from "../scripts/_pynum.ts";
@@ -232,6 +233,36 @@ describe("scriptArgv (§6)", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("siblingArgv (TEMPORARY, until every CLI is ported)", () => {
+  test("is scriptArgv when the .ts exists beside the .py", () => {
+    const dir = mkdtempSync(join(tmpdir(), "evalup-sibling-"));
+    try {
+      writeFileSync(join(dir, "x.py"), "");
+      writeFileSync(join(dir, "x.ts"), "");
+      expect(siblingArgv(join(dir, "x.py"))).toEqual(scriptArgv(join(dir, "x.ts")));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("is python3 on the .py when there is no .ts", () => {
+    const dir = mkdtempSync(join(tmpdir(), "evalup-sibling-"));
+    try {
+      writeFileSync(join(dir, "y.py"), "");
+      const argv = siblingArgv(join(dir, "y.py"));
+      expect(argv.length).toBe(2);
+      expect(argv[0]?.endsWith("python3")).toBe(true);
+      expect(argv[1]).toBe(join(dir, "y.py"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("refuses a path that is not a .py", () => {
+    expect(() => siblingArgv("/p/scripts/x.ts")).toThrow();
   });
 });
 

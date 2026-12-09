@@ -184,7 +184,7 @@ the coordinator; it is not added in a porting PR.
 | 0c | `_pyre`, a fuzz corpus of ≥ 200k (pattern, flags, text) triples at zero differences | parallel | done (#222) |
 | 0d | `_yaml11` (+ `_yaml11_scan`, a port of PyYAML's scanner and parser), `scripts/vendor/yaml.js`, `_argparse` | parallel | done (#223) |
 | 1 | `_common`, `_rubric`, `_history` | serial, one porter | done (#224) |
-| 2a | pilot: `run_history`, `wait_run`, `write_artifact`, `make_plan`; then fix the harness and this doc | one lane | done (PR pending) |
+| 2a | pilot: `run_history`, `wait_run`, `write_artifact`, `make_plan`; then fix the harness and this doc | one lane | done (#225) |
 | 2b-A | `score_answer`, `score_args`, `score_routing`, `score_execution`, `score_authz`, `trajectory_match`, `detect_loops`, `normalize_trace` | lane | not started |
 | 2b-B | `stats`, `score_cost`, `score_agreement`, `reduce_repeats`, `candidate`, `cluster_failures` | lane | not started |
 | 2b-C | `gate`, `pin_baseline`, `seal_record` | lane | not started |
@@ -437,6 +437,20 @@ The reviewer gets the diff and the Python source, not the porter's summary.
   equal but for `-YYYYMMDDTHHMMSSZ` stamps, where each stamp that differs
   is a second inside the two runs' wall-clock window and TS's is not later
   than Python's (`same_but_clock`). Any other difference is a mismatch.
+
+### Decided for stage 2b
+
+- **A subprocess edge to a CLI not ported yet** is started with
+  `_common.siblingArgv(<scripts>/x.py)` (TEMPORARY): `scriptArgv(x.ts)` when
+  `x.ts` exists, else `python3 x.py` from PATH. It covers `gate` →
+  `run_cases --verify` until stage 3, and `judge_run` → `convert_suite`
+  until 2b-D lands. Messages keep Python's `x.py` wording. Stage 5 turns
+  every call into `scriptArgv` and deletes the helper.
+- **An import from a CLI in another lane or a later stage** is a marked
+  `TEMPORARY:` copy, as in 2a (`convert_suite` copies
+  `run_cases.sha256_of`). An import inside the same lane is a real import.
+  2b-D replaces `make_plan`'s copy of `validate_cases.asserted_layers` with
+  the import.
 
 ## 11. Open, for the stage named
 
