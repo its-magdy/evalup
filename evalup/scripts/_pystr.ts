@@ -411,6 +411,21 @@ export function nfc(s: string): string {
   return from === 0 ? s.normalize("NFC") : out + s.slice(from).normalize("NFC");
 }
 
+/** `needle in hay` by code point: a match that starts or ends inside a surrogate pair of `hay` is not one (a lone
+ * surrogate in `needle` would otherwise match half of an astral character; `.includes` compares UTF-16 units). */
+export function contains(hay: string, needle: string): boolean {
+  const splits = (i: number): boolean => {
+    if (i <= 0 || i >= hay.length) return false;
+    const hi = hay.charCodeAt(i - 1);
+    const lo = hay.charCodeAt(i);
+    return hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff;
+  };
+  for (let at = hay.indexOf(needle); at >= 0; at = hay.indexOf(needle, at + 1)) {
+    if (!splits(at) && !splits(at + needle.length)) return true;
+  }
+  return false;
+}
+
 /** sorted(strs): code-point order, stable. */
 export function sortedStrs(xs: Iterable<string>): string[] {
   return [...xs].sort(compareCodePoints);

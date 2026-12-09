@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { loads, pyDict } from "../scripts/_pyjson.ts";
 import { float, floatRepr } from "../scripts/_pynum.ts";
 import {
+  contains,
   PyDateTime,
   SequenceMatcher,
   casefold,
@@ -174,5 +175,18 @@ describe("difflib", () => {
     ]);
     expect(getCloseMatches("harnes", ["harness_version", "model", "git_sha"], 1)).toEqual([]);
     expect(getCloseMatches("modle", ["model", "mode", "git_sha"], 1)).toEqual(["mode"]);
+  });
+});
+
+describe("contains (Python's `in` on str)", () => {
+  test("by code point: a lone surrogate does not match half of an astral character", () => {
+    expect(contains("x \u{1F600}", "\ud83d")).toBe(false);
+    expect(contains("x \u{1F600}", "\ude00")).toBe(false);
+    expect(contains("x \u{1F600}", "\u{1F600}")).toBe(true);
+    expect(contains("\u{1F600}\ud83d", "\ud83d")).toBe(true); // the second, a real lone surrogate
+    expect(contains("abc", "")).toBe(true);
+    expect(contains("", "")).toBe(true);
+    expect(contains("abc", "bc")).toBe(true);
+    expect(contains("abc", "cb")).toBe(false);
   });
 });
