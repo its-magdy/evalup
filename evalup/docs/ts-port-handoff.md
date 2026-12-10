@@ -231,7 +231,12 @@ row was re-run while this doc was written.
     land later than Python's would; every such outcome is one Python
     gives for a slightly later Ctrl-C. `converse`'s subcommands other than
     `start` and `turn` keep Bun's default SIGINT (both die by SIGINT; a
-    `.tmp` file of an atomic write may be left) (4-A).
+    `.tmp` file of an atomic write may be left) (4-A). Output to a pipe
+    or socket: `_common`'s writers keep CPython's buffer counts but put
+    the bytes on the fd at once, so output written before a reader goes
+    away has reached it where Python might still hold it and fail at exit
+    (120); a print bigger than the buffer reaches the fd as one write
+    where Python writes its newline at exit (4-F).
 18. Function mode's worker (stage 3, #238), each measured, none reachable
     by a well-behaved app: (a) the app has no controlling terminal
     (`/dev/tty` fails, `getpass` falls back to stdin, Ctrl-Z stops the
@@ -246,7 +251,10 @@ row was re-run while this doc was written.
     `bool()`/`str()`; `--probe`'s guard computes `body_key` once where
     Python may three times, and an opaque object's `__repr__` prints from
     it reach stderr, not stdout (a 403/419 body; 4-A's verification); a
-    `dict` subclass with its own `items()` has it called twice; (f) an app that rebinds or closes `sys.stdout`
+    `dict` subclass with its own `items()` has it called twice; an app
+    that calls `os._exit(120)` at exit after an uncaught
+    KeyboardInterrupt ends the runner by SIGINT (120 is the worker's own
+    failed flush) (4-F); (f) an app that rebinds or closes `sys.stdout`
     at import (the runner's own stdout is not the app's); (g) a scorer
     killed by a SIGINT sent to it alone is read as the runner's Ctrl-C;
     (h) nesting past 8,000 levels crosses as a placeholder (Python's writes
@@ -263,6 +271,12 @@ row was re-run while this doc was written.
 20. A size Python cannot hold in memory (stage 4, `sim_run --max-sims`
     past 2^32): Python starts building the list and never returns; the
     TypeScript fails at once (RangeError, exit 1) after the same writes.
+21. Odd file descriptors at a crash (4-F): `_common.rmtreeIgnoreErrors`
+    goes by path (Bun has no `openat`/`fdopendir`), so a tree nested
+    past PATH_MAX is left where Python's fds still reach (Python fails
+    near 1,000 levels anyway); a crash with fd 2 a full non-blocking pipe
+    exits 1 (Bun's report waits; Python 120); with fd 2 a datagram socket
+    the exit check sends one empty datagram.
 
 Anything else that differs is a bug. A porter who needs another line asks
 the coordinator; it is not added in a porting PR.
@@ -291,6 +305,7 @@ the coordinator; it is not added in a porting PR.
 | 4-B | `sim_run` (after 4-A) | lane | done (#243) |
 | 4-C | `sim_replay` | lane | done (#241) |
 | 4-D | `prelook_fix` | lane | done (#240) |
+| 4-F | follow-up: one `rmtree`, a gone reader for every CLI, run_cases' KeyboardInterrupt exit, a flaky test | lane | done (#244) |
 | 5 | cutover, one PR | serial | not started |
 | 6 | the remaining Python tests and fake apps to `bun:test`, one file per PR; then Python leaves CI | parallel | not started |
 
@@ -671,7 +686,8 @@ The reviewer gets the diff and the Python source, not the porter's summary.
     item 3) or an oracle normaliser.
   - **`test_bin`'s `usage: stats.py`** (2b-B, above).
 - After stage 4, a coordinator follow-up (each found by a stage-4
-  review, each pre-existing or shared):
+  review, each pre-existing or shared): **done (#244)**, plus every
+  synchronous CLI's stdout/stderr meeting a gone reader as Python's:
   - `shutil.rmtree(ignore_errors=True)`: `judge_run.ts` and `sim_run.ts`
     each carry a copy that removes an empty directory it cannot open,
     which CPython's fd-based rmtree skips. One helper in `_common`.
