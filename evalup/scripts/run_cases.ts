@@ -1387,7 +1387,6 @@ export class PyOpaque implements PyHashable {
   readonly pyTypeName: string;
   private readonly worker: FunctionWorker;
   private readonly wireId: number;
-  private readonly results = new Map<string, { value?: unknown; error?: [string, string] }>();
   constructor(worker: FunctionWorker, type: string, wireId: number) {
     this.worker = worker;
     this.pyTypeName = type;
@@ -1398,48 +1397,47 @@ export class PyOpaque implements PyHashable {
     return `opaque#${this.wireId}`;
   }
 
-  /** repr(x), str(x) or bool(x), run in the worker now (once: the answer is kept), or raise what it raised. A
-   * SystemExit or another BaseException from it ends the runner, as in Python. */
-  async ensure(name: "repr" | "str" | "bool"): Promise<unknown> {
-    if (!this.results.has(name)) this.results.set(name, await this.worker.op(name, this.wireId));
-    return this.call(name);
-  }
-
-  /** The answer `ensure` fetched, for synchronous code (json.dumps's default). */
-  call(name: "repr" | "str" | "bool"): unknown {
-    const r = this.results.get(name);
-    if (r === undefined) throw new FunctionWorkerError(`${name}() of a ${this.pyTypeName} was not fetched`);
-    if (r.error !== undefined) throw new WorkerRaised(r.error[0], r.error[1]);
-    return r.value;
+  /** repr(x), str(x) or bool(x), run in the worker now, each time it is asked (as Python called __str__ at each
+   * use): the answer, or the exception it raised. A SystemExit or another BaseException from it ends the runner. */
+  async fetch(name: "repr" | "str" | "bool"): Promise<{ value?: unknown; error?: [string, string] }> {
+    return this.worker.op(name, this.wireId);
   }
 }
 
 /** bool(x) for a value that may be a PyOpaque. */
 async function pyBool(x: unknown): Promise<boolean> {
-  return x instanceof PyOpaque ? ((await x.ensure("bool")) as boolean) : truthy(x);
+  if (!(x instanceof PyOpaque)) return truthy(x);
+  const r = await x.fetch("bool");
+  if (r.error !== undefined) throw new WorkerRaised(r.error[0], r.error[1]);
+  return r.value as boolean;
 }
 
-/** default=str for json.dumps, PyOpaque included (its str() fetched first: prefetchStr). */
+/** The str() answers the next json.dumps(default=str) meets, in its order (prefetchStr). */
+const STR_QUEUE: { value?: unknown; error?: [string, string] }[] = [];
+
+/** default=str for json.dumps, a PyOpaque's str() taken off STR_QUEUE. */
 function strDefault(o: unknown): unknown {
-  return o instanceof PyOpaque ? o.call("str") : pyStr(o);
+  if (!(o instanceof PyOpaque)) return pyStr(o);
+  const r = STR_QUEUE.shift();
+  if (r === undefined) throw new FunctionWorkerError(`str() of a ${o.pyTypeName} was not fetched`);
+  if (r.error !== undefined) throw new WorkerRaised(r.error[0], r.error[1]);
+  return r.value;
 }
 
-/** json.dumps(o, default=str)'s calls of str(), made ahead in its order: the PyOpaques it would meet, up to the
- * first value it would fail on (a cycle, a key of no JSON type, an int past 4300 digits, too deep, or a str() that
- * raised), so the synchronous dumps that follows meets each answer, or that failure, where Python met it. */
+/** json.dumps(o, default=str)'s calls of str(), made ahead in its order -- one per occurrence, as Python calls
+ * __str__ each time -- up to the first value it would fail on (a cycle, a key of no JSON type, an int past 4300
+ * digits, too deep, or a str() that raised), so the synchronous dumps that follows meets each answer, or that
+ * failure, where Python met it. */
 async function prefetchStr(o: unknown): Promise<void> {
+  STR_QUEUE.length = 0;
   const markers = new Set<object>();
   const walk = async (x: unknown, depth: number): Promise<boolean> => {
     if (typeof x === "bigint") return (x < 0n ? -x : x).toString().length <= 4300;
     if (x === null || typeof x === "string" || typeof x === "boolean" || isNumber(x)) return true;
     if (x instanceof PyOpaque) {
-      try {
-        await x.ensure("str");
-        return true;
-      } catch (e) {
-        if (e instanceof WorkerRaised) return false;
-        throw e;
-      }
+      const r = await x.fetch("str");
+      STR_QUEUE.push(r);
+      return r.error === undefined;
     }
     const list = Array.isArray(x) ? (x as unknown[]) : x instanceof PyTuple ? [...x.items] : null;
     const dict = x instanceof PyDict ? (x as PyDict<unknown, PyKey>) : null;
