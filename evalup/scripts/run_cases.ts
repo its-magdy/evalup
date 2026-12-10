@@ -641,11 +641,53 @@ export function validateRateLimit(block: unknown): void {
 export type Clock = () => number;
 export type Sleep = (seconds: number) => void | Promise<void>;
 
-/** time.sleep: at least `seconds` on the monotonic clock, as Python's (a timer may fire a little early). */
-export async function sleepS(seconds: number): Promise<void> {
+const PYTIME_LIMIT = 2n ** 63n;
+// Bun's timers fire after 1 ms past 2^31 - 1 ms: a longer sleep is taken in pieces.
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/** _PyTime_FromSecondsObject(x, _PyTime_ROUND_TIMEOUT), as time.sleep and socket.settimeout read a duration: the
+ * nanoseconds, or the exception CPython 3.11 raises. */
+export function pyTimeNs(x: unknown): number {
+  const v = typeof x === "boolean" ? (x ? 1 : 0) : x;
+  if (isInt(v)) {
+    const ns = BigInt(v) * 1000000000n;
+    if (BigInt(v) >= PYTIME_LIMIT || BigInt(v) < -PYTIME_LIMIT || ns >= PYTIME_LIMIT || ns < -PYTIME_LIMIT) {
+      throw new PyOverflowError("timestamp too large to convert to C _PyTime_t");
+    }
+    return Number(ns);
+  }
+  if (isNumber(v)) {
+    const f = toNumber(v);
+    if (Number.isNaN(f)) throw new PyValueError("Invalid value NaN (not a number)");
+    const raw = f * 1e9;
+    const d = raw >= 0 ? Math.ceil(raw) : Math.floor(raw);
+    if (!(d >= -(2 ** 63) && d < 2 ** 63)) throw new PyOverflowError("timestamp out of range for platform time_t");
+    return d;
+  }
+  throw new PyTypeError(`'${pyTypeName(v)}' object cannot be interpreted as an integer`);
+}
+
+/** time.sleep(x): Python's exceptions for an off-range or off-type duration, then at least that long on the
+ * monotonic clock (a Bun timer may fire a little early, and fires at once past 2^31 - 1 ms). */
+export async function pySleep(x: unknown): Promise<void> {
+  const ns = pyTimeNs(x);
+  if (ns < 0) throw new PyValueError("sleep length must be non-negative");
+  const seconds = ns / 1e9;
   if (!(seconds > 0)) return;
   const end = monotonic() + seconds;
-  for (let left = seconds; left > 0; left = end - monotonic()) await Bun.sleep(left * 1000);
+  for (let left = seconds; left > 0; left = end - monotonic()) await Bun.sleep(Math.min(left * 1000, MAX_TIMER_MS));
+}
+
+/** time.sleep for a computed float. */
+export async function sleepS(seconds: number): Promise<void> {
+  await pySleep(seconds);
+}
+
+/** socket.settimeout(x)'s checks, as create_connection meets them: null (no timeout), or the seconds. */
+export function pySocketTimeout(x: unknown): number | null {
+  if (x === null) return null;
+  if (pyTimeNs(x) < 0) throw new PyValueError("Timeout value out of range");
+  return toNumber(typeof x === "boolean" ? (x ? 1 : 0) : (x as number));
 }
 
 /** RateBudget (#76): the app's declared rate budget, paced against on every app call the runner makes. */
@@ -727,6 +769,7 @@ export class RateBudget {
 
 /** A parsed int or float as a JS number (the budget's arithmetic is float arithmetic either way). */
 function toNum(x: unknown): number {
+  if (typeof x === "bigint" && !Number.isFinite(Number(x))) throw new PyOverflowError("int too large to convert to float");
   if (isNumber(x) || typeof x === "boolean") return toNumber(x);
   throw new PyTypeError(`unsupported operand type(s): '${pyTypeName(x)}'`);
 }
@@ -1182,7 +1225,10 @@ export async function sendHttp(url: string, method: string, headers: PyDict<unkn
   const responseHeaders = new PyDict<unknown>();
   let setCookies: string[];
   try {
-    const response = await urlopen(request, { timeout: toNumber(timeout as number), context: sslContext(insecure) });
+    // socket.settimeout's checks happen inside urlopen (create_connection), and what they raise is not an OSError,
+    // so it leaves send_http as it came.
+    const seconds = pySocketTimeout(timeout);
+    const response = await urlopen(request, { timeout: seconds, context: sslContext(insecure) });
     try {
       status = response.getcode();
       raw = await response.read();
@@ -2797,7 +2843,7 @@ export class Runner {
         this.log("retry", new PyDict<unknown>([
           ["case_id", sub(case_, "id")], ["repeat", repeat], ["attempt", attempts], ["error", error], ["wait_s", wait],
         ]));
-        await sleepS(toNum(wait));
+        await pySleep(wait);
       }
     }
 
@@ -3105,7 +3151,7 @@ export class Runner {
         ["case_id", sub(case_, "id")], ["repeat", repeat], ["attempt", attempt], ["turn", retry.get("turn")],
         ["error", retry.get("error")], ["wait_s", wait], ["restart", "conversation"],
       ]));
-      await sleepS(toNum(wait));
+      await pySleep(wait);
     }
 
     const sent = outcome.get("turns") as Obj[];
