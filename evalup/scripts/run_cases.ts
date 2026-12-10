@@ -1570,23 +1570,30 @@ const LIVE_WORKERS = new Set<FunctionWorker>();
 // blocks Python's did (the scorers' scratch dirs, an exec call's process group) and ends the run: traceback, stdout
 // flushed, SIGINT. Installed by main in every mode once the plan is read (unless SIGINT was ignored at start).
 
-/** sigaction(signo)'s current handler, through libc: read only at load, before any listener is added (as _exec
- * reads SIGTERM's), so an ignored signal is one inherited (nothing here ignores one). */
-const SIGNAL_HANDLER_AT_START = ((): ((signo: number) => bigint) => {
+/** sigaction through libc: `handler(signo)`, the current handler (read at load, before any listener is added, as
+ * _exec reads SIGTERM's, so an ignored signal is one inherited: nothing here ignores one); `setDefault(signo)`,
+ * SIG_DFL. */
+const SIGACTION = ((): { handler: (signo: number) => bigint; setDefault: (signo: number) => void } => {
+  const none = { handler: () => 0n, setDefault: () => undefined };
   const path = process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib"
     : process.platform === "linux" ? "libc.so.6" : null;
-  if (path === null) return () => 0n;
+  if (path === null) return none;
   try {
     const lib = dlopen(path, { sigaction: { args: [FFIType.i32, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 } });
-    return (signo) => {
-      // struct sigaction starts with the handler on macOS and glibc alike: SIG_DFL is 0, SIG_IGN 1.
-      const old = new BigUint64Array(32);
-      return lib.symbols.sigaction(signo, null, ptr(old)) === 0 ? (old[0] as bigint) : 0n;
+    return {
+      handler: (signo) => {
+        // struct sigaction starts with the handler on macOS and glibc alike: SIG_DFL is 0, SIG_IGN 1.
+        const old = new BigUint64Array(32);
+        return lib.symbols.sigaction(signo, null, ptr(old)) === 0 ? (old[0] as bigint) : 0n;
+      },
+      // All zero, larger than either struct: SIG_DFL, an empty mask, no flags.
+      setDefault: (signo) => void lib.symbols.sigaction(signo, ptr(new BigUint64Array(32)), null),
     };
   } catch {
-    return () => 0n;
+    return none;
   }
 })();
+const SIGNAL_HANDLER_AT_START = SIGACTION.handler;
 
 /** SIGINT ignored when this process started (a background job): Python's runner keeps it ignored, and so does the
  * worker. */
@@ -1691,6 +1698,9 @@ function dieAs(code: number | null, signal: NodeJS.Signals | null): never {
   for (const name of DEATH_SIGNALS) process.removeAllListeners(name);
   if (signal !== null) {
     process.removeAllListeners(signal);
+    // CPython's exit after an uncaught KeyboardInterrupt sets SIGINT to SIG_DFL before it kills itself, so it dies by
+    // SIGINT (130) even when SIGINT was ignored at start.
+    if (signal === "SIGINT") SIGACTION.setDefault(osConstants.signals.SIGINT);
     process.kill(process.pid, signal);
   }
   process.exit(code ?? 1);
