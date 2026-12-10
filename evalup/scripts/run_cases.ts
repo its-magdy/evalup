@@ -711,7 +711,7 @@ export class RateBudget {
     this.requestsRaw = get(spec, "requests");
     this.minInterval = toNum(or(get(spec, "min_interval_s"), 0));
     const requests = get(spec, "requests");
-    this.requests = requests === null ? null : Number(requests as number | bigint);
+    this.requests = requests === null ? null : Number(requests);
     this.window = toNum(or(get(spec, "window_s"), 0));
     this.finished = [];
     // collections.deque(maxlen=...): a C ssize_t.
