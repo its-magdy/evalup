@@ -9,8 +9,9 @@
 //     and a Python converse exclude each other. append_line takes LOCK_EX blocking (held for one write). The ledger's
 //     lock, held across an app call, is LOCK_EX|LOCK_NB retried every 10 ms on an interruptible sleep, so the event
 //     loop stays live for signals while another process holds it. conversation_lock is LOCK_NB, as in Python: a
-//     lock held elsewhere is BlockingIOError, which cmd_turn words. Where libc cannot be opened there is no lock, as
-//     on Python's Windows.
+//     lock held elsewhere is BlockingIOError, which cmd_turn words. The C library is glibc's libc.so.6, else musl's
+//     (Alpine), else libSystem on macOS. On Windows there is no lock, as Python's `fcntl = None` there; on any other
+//     platform where no C library loads, a lock is an internal error, never a silent run without one.
 //   - `time` is an object this module calls through, so a test can replace `time.sleep` as the Python test patches
 //     converse.time.sleep.
 //   - contextlib.redirect_stdout(sys.stderr) around pre-flight and each send: function mode's worker sends the app's
@@ -487,32 +488,41 @@ const LOCK_UN = 8;
 const EINTR = osConstants.errno.EINTR;
 const EWOULDBLOCK = osConstants.errno.EWOULDBLOCK ?? osConstants.errno.EAGAIN;
 
-interface Libc {
+export interface Libc {
   flock(fd: number, op: number): number;
   errno(): number;
   strerror(errno: number): string;
 }
 
-/** libc's flock, errno and strerror; null where libc cannot be opened (Python's `fcntl = None`: no lock). */
-const LIBC: Libc | null = ((): Libc | null => {
+/** The C libraries flock(2) is looked for in, in order: libSystem on macOS; on Linux glibc's, then musl's (Alpine
+ * names it libc.musl-<arch>.so.1, a link to its loader, which is the C library itself). */
+export function libcCandidates(platform: string = process.platform, arch: string = process.arch): string[] {
+  if (platform === "darwin") return ["/usr/lib/libSystem.B.dylib"];
+  const machine = arch === "x64" ? "x86_64" : arch === "arm64" ? "aarch64" : arch;
+  return ["libc.so.6", `libc.musl-${machine}.so.1`, `/lib/ld-musl-${machine}.so.1`, "libc.so"];
+}
+
+/** flock, errno and strerror from the first of `paths` that loads with all three; null when none does. */
+export function loadLibc(paths: readonly string[], darwin: boolean = process.platform === "darwin"): Libc | null {
   const sig = {
     flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
     strerror: { args: [FFIType.i32], returns: FFIType.cstring },
   } as const;
-  try {
-    if (process.platform === "darwin") {
-      const lib = dlopen("/usr/lib/libSystem.B.dylib", { ...sig, __error: { args: [], returns: FFIType.ptr } });
-      return {
-        flock: (fd, op) => lib.symbols.flock(fd, op),
-        errno: () => {
-          const p = lib.symbols.__error();
-          return p === null ? 0 : read.i32(p, 0);
-        },
-        strerror: (n) => String(lib.symbols.strerror(n)),
-      };
-    }
-    if (process.platform === "linux") {
-      const lib = dlopen("libc.so.6", { ...sig, __errno_location: { args: [], returns: FFIType.ptr } });
+  for (const path of paths) {
+    try {
+      if (darwin) {
+        const lib = dlopen(path, { ...sig, __error: { args: [], returns: FFIType.ptr } });
+        return {
+          flock: (fd, op) => lib.symbols.flock(fd, op),
+          errno: () => {
+            const p = lib.symbols.__error();
+            return p === null ? 0 : read.i32(p, 0);
+          },
+          strerror: (n) => String(lib.symbols.strerror(n)),
+        };
+      }
+      // glibc and musl both name errno's accessor __errno_location.
+      const lib = dlopen(path, { ...sig, __errno_location: { args: [], returns: FFIType.ptr } });
       return {
         flock: (fd, op) => lib.symbols.flock(fd, op),
         errno: () => {
@@ -521,12 +531,27 @@ const LIBC: Libc | null = ((): Libc | null => {
         },
         strerror: (n) => String(lib.symbols.strerror(n)),
       };
+    } catch {
+      // the next one
     }
-  } catch {
-    // no libc: no lock
   }
   return null;
-})();
+}
+
+const LIBC: Libc | null = process.platform === "win32" ? null : loadLibc(libcCandidates());
+
+/** The C library a lock goes through: null on Windows (Python's `fcntl = None`: no lock); elsewhere, when none
+ * loaded, a RuntimeError (an internal error) rather than a run without the lock Python's fcntl takes. */
+export function lockLibc(platform: string = process.platform, libc: Libc | null = LIBC): Libc | null {
+  if (libc !== null || platform === "win32") return libc;
+  throw new LockUnavailableError(`converse cannot lock: no C library with flock(2) could be loaded (tried ` +
+    `${libcCandidates(platform).join(", ")}); it will not run without the lock Python's fcntl takes`);
+}
+
+/** No C library for flock(2) on a platform where Python's fcntl locks. */
+class LockUnavailableError extends Error {
+  override name = "RuntimeError";
+}
 
 /** The OSError fcntl.flock raises: BlockingIOError for EWOULDBLOCK, else by its errno's class. */
 export class FlockError extends Error {
@@ -543,7 +568,7 @@ export class FlockError extends Error {
 
 /** fcntl.flock(fd, op): retried on EINTR (PEP 475), else an OSError. True when taken. */
 function flock(fd: number, op: number): void {
-  const libc = LIBC as Libc;
+  const libc = lockLibc() as Libc;
   for (;;) {
     if (libc.flock(fd, op) === 0) return;
     const errno = libc.errno();
@@ -586,11 +611,11 @@ export class Ledger {
   async locked<T>(body: () => T | Promise<T>): Promise<T> {
     const fd = openAppend(this.lockPath);
     try {
-      if (LIBC !== null) await flockExclusive(fd);
+      if (lockLibc() !== null) await flockExclusive(fd);
       try {
         return await body();
       } finally {
-        if (LIBC !== null) flock(fd, LOCK_UN);
+        if (lockLibc() !== null) flock(fd, LOCK_UN);
       }
     } finally {
       closeSync(fd);
@@ -704,11 +729,11 @@ export function jsonlRows(path: string): Obj[] {
 export function appendLine(path: string, row: unknown): void {
   const fd = openAppend(path);
   try {
-    if (LIBC !== null) flock(fd, LOCK_EX);
+    if (lockLibc() !== null) flock(fd, LOCK_EX);
     try {
       writeSync(fd, utf8Encode(dumps(row, { ensureAscii: false }) + "\n"));
     } finally {
-      if (LIBC !== null) flock(fd, LOCK_UN);
+      if (lockLibc() !== null) flock(fd, LOCK_UN);
     }
   } finally {
     closeSync(fd);
@@ -1384,11 +1409,11 @@ export function loadOpen(a: Args): [string, Obj] {
 export async function conversationLock<T>(cdir: string, body: () => Promise<T>): Promise<T> {
   const fd = openAppend(simPath(cdir, "turn.lock"));
   try {
-    if (LIBC !== null) flock(fd, LOCK_EX | LOCK_NB);
+    if (lockLibc() !== null) flock(fd, LOCK_EX | LOCK_NB);
     try {
       return await body();
     } finally {
-      if (LIBC !== null) flock(fd, LOCK_UN);
+      if (lockLibc() !== null) flock(fd, LOCK_UN);
     }
   } finally {
     closeSync(fd);

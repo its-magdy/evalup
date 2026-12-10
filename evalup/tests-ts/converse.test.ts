@@ -438,6 +438,35 @@ describe("a hand-edited transcript's += (stage 4-A)", () => {
   });
 });
 
+// Not a twin: the C library flock(2) comes from (stage 4-A, review F5). glibc, then musl (Alpine); on Windows no
+// lock, as Python's fcntl = None; anywhere else with none loaded, a loud internal error, never a run unlocked.
+describe("the C library for flock (stage 4-A)", () => {
+  test("glibc's name first, then musl's; libSystem on macOS", () => {
+    expect(converse.libcCandidates("linux", "arm64")).toEqual(
+      ["libc.so.6", "libc.musl-aarch64.so.1", "/lib/ld-musl-aarch64.so.1", "libc.so"]);
+    expect(converse.libcCandidates("linux", "x64")[1]).toBe("libc.musl-x86_64.so.1");
+    expect(converse.libcCandidates("darwin", "arm64")).toEqual(["/usr/lib/libSystem.B.dylib"]);
+  });
+
+  test("this platform's loads, and a name that is no library is skipped", () => {
+    expect(converse.loadLibc(["/nonexistent/libc.so.9"])).toBeNull();
+    const libc = converse.loadLibc(["/nonexistent/libc.so.9", ...converse.libcCandidates()]);
+    expect(libc).not.toBeNull();
+    expect(converse.lockLibc()).not.toBeNull();
+  });
+
+  test("none loaded: no lock on Windows, an error elsewhere", () => {
+    expect(converse.lockLibc("win32", null)).toBeNull();
+    expect(() => converse.lockLibc("linux", null)).toThrow(
+      "converse cannot lock: no C library with flock(2) could be loaded (tried libc.so.6, ");
+    try {
+      converse.lockLibc("linux", null);
+    } catch (e) {
+      expect(converse.pyErrorText(e)).toStartWith("RuntimeError: converse cannot lock");
+    }
+  });
+});
+
 describe("TestReviewFindings", () => {
   let tmp = "";
   beforeEach(() => {
