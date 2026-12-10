@@ -41,6 +41,7 @@ the traceback. A worker that dies (os._exit, a signal) ends the runner with
 the same status. Stdlib only, Python 3.9 compatible. This is the one .py that
 survives the cutover (stage 5).
 """
+import atexit
 import contextlib
 import fcntl
 import importlib
@@ -325,6 +326,10 @@ def main():
 
     # Before any app code: a death after this line is the app's.
     reply({"started": sys.version.split()[0]})
+    # Registered before the app's own, so it runs after all of them: a
+    # shutdown that ends before it (os._exit in an atexit handler or a
+    # thread, even os._exit(0)) is the app ending the process.
+    atexit.register(reply, {"bye": True})
     line = requests.readline()
     if not line:
         return 0
