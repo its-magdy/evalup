@@ -214,6 +214,13 @@ export function pyErrorText(e: unknown): string {
   return `Exception: ${pyStr(e)}`;
 }
 
+/** os.path.abspath(p) of an argument that may be None (`status --dir ""` reads --session, which is None): Python's
+ * TypeError for anything but a str. */
+function abspath(p: unknown): string {
+  if (!isStr(p)) throw new PyTypeError(`expected str, bytes or os.PathLike object, not ${pyTypeName(p)}`);
+  return osPath.abspath(p);
+}
+
 /** A number as Python's arithmetic reads it: a bool is 0 or 1, an int past the float range is OverflowError. */
 function num(x: unknown): number {
   if (typeof x === "boolean") return x ? 1 : 0;
@@ -1146,7 +1153,7 @@ function sub2(a: unknown, b: number): unknown {
 export async function cmdStart(a: Args): Promise<number> {
   const adapter = runCases.loadProbeAdapter(a.adapter);
   const scenario = loadScenario(a.scenario as string);
-  const sessionDir = osPath.abspath(a.session);
+  const sessionDir = abspath(a.session);
   makedirs(sessionDir, true);
   const runner = await makeRunner(adapter, a.adapter, a.timeout_s, a.insecure_tls);
   const ledger = new Ledger(runner.stateDir);
@@ -1360,7 +1367,7 @@ export function noteModel(transcript: Obj, modelId: unknown): void {
 
 /** load_open. */
 export function loadOpen(a: Args): [string, Obj] {
-  const cdir = osPath.abspath(a.dir as string);
+  const cdir = abspath(a.dir);
   const transcript = readTranscript(cdir);
   if (!pyEq(sub(transcript, "status"), OPEN)) {
     bad(`--dir ${cdir}: the conversation has ended (${pyStr(sub(transcript, "status"))})`);
@@ -1389,7 +1396,7 @@ export const INTERRUPTED = (turn: unknown): string => `the previous call was cut
 
 /** cmd_turn. */
 export async function cmdTurn(a: Args): Promise<number> {
-  const cdir = osPath.abspath(a.dir as string);
+  const cdir = abspath(a.dir);
   if (!osPath.isdir(osPath.join(cdir, "simulation"))) bad(`--dir ${cdir}: not a conversation directory`);
   try {
     return await conversationLock(cdir, () => turnLocked(a));
@@ -1520,7 +1527,7 @@ export async function cmdAbandon(a: Args): Promise<number> {
 
 /** cmd_label: one reviewer's ruling on one transcript. */
 export async function cmdLabel(a: Args): Promise<number> {
-  const cdir = osPath.abspath(a.dir as string);
+  const cdir = abspath(a.dir);
   const transcript = readTranscript(cdir);
   if (!inSeq(sub(transcript, "status"), TRANSCRIPT_STATUSES)) {
     bad(`--dir ${cdir} ended ${pyStr(sub(transcript, "status"))}: only a transcript ` +
@@ -1625,7 +1632,7 @@ export function tally(group: Obj, cdir: string, t: Obj): void {
 /** cmd_status. */
 export async function cmdStatus(a: Args): Promise<number> {
   if (truthy(a.dir)) {
-    const cdir = osPath.abspath(a.dir as string);
+    const cdir = abspath(a.dir);
     const transcript = readTranscript(cdir);
     const nxt = pyEq(sub(transcript, "status"), OPEN) ? "simulate" : "done";
     const stop = aget(transcript, "stop");
@@ -1645,7 +1652,7 @@ export async function cmdStatus(a: Args): Promise<number> {
       ["labels", labels]));
     return runCases.EXIT_OK;
   }
-  const session = osPath.abspath(a.session);
+  const session = abspath(a.session);
   const groups = new PyDict<unknown>();
   const rows: Obj[] = [];
   let unreadable = 0;

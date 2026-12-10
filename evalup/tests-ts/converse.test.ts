@@ -375,6 +375,17 @@ describe("a stdout whose reader is gone (stage 4-A)", () => {
   });
 });
 
+// Not a twin: `status --dir ""` (stage 4-A, review F3): an empty --dir is false, so Python reads --session, which is
+// None, and os.path.abspath(None) raises; its text is CPython 3.11's.
+describe("status --dir with an empty value (stage 4-A)", () => {
+  test("is os.path.abspath(None)'s TypeError", async () => {
+    const { code, stdout } = await captureMainAsync(() => converse.main(["status", "--dir", ""]));
+    expect(code).toBe(1);
+    expect(stdout).toBe('{\n  "error": "internal error: TypeError: expected str, bytes or os.PathLike object, not ' +
+      'NoneType"\n}\n');
+  });
+});
+
 describe("TestReviewFindings", () => {
   let tmp = "";
   beforeEach(() => {
