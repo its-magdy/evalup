@@ -34,7 +34,7 @@ import {
   unsafeCaseId,
   writeStdout,
 } from "./_common.ts";
-import { PyAttributeError, PyKeyError, PyUnicodeDecodeError } from "./_pyexc.ts";
+import { PyAttributeError, PyKeyError, PyOverflowError, PyUnicodeDecodeError } from "./_pyexc.ts";
 import {
   type JsonValue,
   PyDict,
@@ -208,7 +208,11 @@ function isOsError(e: unknown): boolean {
 function isfileOf(x: unknown): boolean {
   if (typeof x === "string") return osPath.isfile(x);
   if (isPyInt(x)) {
-    const fd = typeof x === "boolean" ? (x ? 1 : 0) : Number(x);
+    const big = typeof x === "boolean" ? (x ? 1n : 0n) : BigInt(x);
+    // CPython's fd converter (_PyLong_FileDescriptor_Converter): an int outside C int range is OverflowError.
+    if (big > 2147483647n) throw new PyOverflowError("fd is greater than maximum");
+    if (big < -2147483648n) throw new PyOverflowError("fd is less than minimum");
+    const fd = Number(big);
     try {
       return fstatSync(fd).isFile();
     } catch {
@@ -318,31 +322,54 @@ function dumpFile(path: string, obj: unknown, ensureAscii: boolean): void {
   }
 }
 
-/** glob.glob(<escaped root>/simulations/runs/*\/<escaped name>): the non-hidden entries of runs/ that are
- * directories (is_dir() follows a symlink; an error is false), each joined to `name` when that path lexists. */
+/** glob.glob(os.path.join(glob.escape(root), "simulations", "runs", "*", glob.escape(name))), as CPython 3.11's glob
+ * walks it. glob.escape makes a component holding `*`, `?` or `[` a pattern that matches only itself, so such a
+ * component is found by listing its parent and comparing names exactly (case-sensitively, as fnmatch on POSIX),
+ * where a plain component is only lexists()-checked (case-insensitive on APFS). Components before the first magic
+ * one are not checked at all; a component that is not the last must be a directory (scandir's is_dir(), following
+ * a symlink, an error false); `*` skips names starting with "."; a listing that fails matches nothing. */
 function runsMatching(root: string, name: string): string[] {
-  const runs = osPath.join(root, "simulations", "runs");
-  let names: string[];
-  try {
-    names = readdirSync(runs);
-  } catch {
-    return [];
-  }
-  const out: string[] = [];
-  for (const entry of names) {
-    if (entry.startsWith(".")) continue;
-    const dir = osPath.join(runs, entry);
-    let isDir = false;
-    try {
-      isDir = statSync(dir).isDirectory();
-    } catch {
-      isDir = false;
+  const isMagic = (c: string): boolean => c.includes("*") || c.includes("?") || c.includes("[");
+  const comps: [string, "literal" | "star"][] = [];
+  for (const c of root.split("/")) if (c !== "") comps.push([c, "literal"]);
+  comps.push(["simulations", "literal"], ["runs", "literal"], ["*", "star"], [name, "literal"]);
+  const first = comps.findIndex(([c, kind]) => kind === "star" || isMagic(c));
+  const lead = (root.startsWith("/") ? "/" : "") + comps.slice(0, first).map(([c]) => c).join("/");
+  let paths = [lead];
+  for (let i = first; i < comps.length; i++) {
+    const [c, kind] = comps[i] as [string, "literal" | "star"];
+    const last = i === comps.length - 1;
+    const next: string[] = [];
+    for (const dir of paths) {
+      if (kind === "literal" && !isMagic(c)) {
+        const path = osPath.join(dir, c);
+        if (osPath.lexists(path)) next.push(path);
+        continue;
+      }
+      let names: string[];
+      try {
+        names = readdirSync(dir === "" ? "." : dir);
+      } catch {
+        continue;
+      }
+      for (const entry of names) {
+        if (kind === "star" ? entry.startsWith(".") : entry !== c) continue;
+        const path = osPath.join(dir, entry);
+        if (!last) {
+          let isDir = false;
+          try {
+            isDir = statSync(path).isDirectory();
+          } catch {
+            isDir = false;
+          }
+          if (!isDir) continue;
+        }
+        next.push(path);
+      }
     }
-    if (!isDir) continue;
-    const path = osPath.join(dir, name);
-    if (osPath.lexists(path)) out.push(path);
+    paths = next;
   }
-  return out;
+  return paths;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
