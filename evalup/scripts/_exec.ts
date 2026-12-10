@@ -557,12 +557,24 @@ function feedSink(sink: { write(d: Uint8Array): unknown; end(): unknown }, data:
 
 type Proc = Bun.Subprocess<number | "pipe", number | "pipe", number | "pipe">;
 
+// os.waitid: CPython 3.11 has it on Linux, not on macOS (nor Windows), where _wait_unreaped falls back to
+// Popen.wait. The two differ only for a NaN deadline (a NaN timeout_s, which nothing validates).
+const HAS_WAITID = process.platform === "linux";
+
 /** _wait_unreaped: wait for the child to exit until `deadline`; true when it exited. Bun reaps it (see the
  * header). */
 async function waitExit(proc: Proc, deadline: number): Promise<boolean> {
   const left = deadline - monotonic();
   if (proc.exitCode !== null || proc.signalCode !== null) return true;
+  if (!HAS_WAITID) {
+    // proc.wait(timeout=max(0.0, left)): max keeps 0.0 against a NaN, so a NaN deadline is one look, then False.
+    if (!(left > 0)) return false;
+    return within(proc.exited.then(() => true), left, false);
+  }
   if (left <= 0) return false;
+  // The waitid loop: `left <= 0` is False for a NaN and time.sleep(min(pause, left)) sleeps `pause`, so a NaN
+  // deadline waits for the command, however long it takes. No timer: setTimeout(NaN) would warn (TimeoutNaNWarning).
+  if (Number.isNaN(left)) return proc.exited.then(() => true);
   return within(proc.exited.then(() => true), left, false);
 }
 
