@@ -581,7 +581,7 @@ export function validateExecutionBlock(plan: Dict): void {
       `${pyStr(BigInt(attempts) - 1n)} entries (one per retry), got ${pyRepr(backoff)}`);
   }
   const rate = execution.get("infra_rate_abort") as JsonValue;
-  if (!isRealNumber(rate) || !(0 < toNumber(rate) && toNumber(rate) <= 1)) {
+  if (!isRealNumber(rate) || !(pyLess(0, rate) && !pyLess(1, rate))) {
     badInput(`execution.infra_rate_abort must be a fraction in (0, 1], got ${pyRepr(rate)}`);
   }
   const cap = execution.get("max_turns") as JsonValue;
@@ -711,9 +711,13 @@ export class RateBudget {
     this.requestsRaw = get(spec, "requests");
     this.minInterval = toNum(or(get(spec, "min_interval_s"), 0));
     const requests = get(spec, "requests");
-    this.requests = requests === null ? null : toNum(requests);
+    this.requests = requests === null ? null : Number(requests as number | bigint);
     this.window = toNum(or(get(spec, "window_s"), 0));
     this.finished = [];
+    // collections.deque(maxlen=...): a C ssize_t.
+    if (typeof requests === "bigint" && requests > 9223372036854775807n) {
+      throw new PyOverflowError("Python int too large to convert to C ssize_t");
+    }
     this.maxlen = this.requests || 1;
     this.clock = clock;
     this.sleep = sleep;
@@ -742,29 +746,62 @@ export class RateBudget {
     }
   }
 
-  /** floor_s: the least time `calls` back-to-back calls span under this budget (#48). Int arithmetic is exact, as
-   * Python's, when the budget's numbers are ints; float(floor) at the end. */
+  /** floor_s: the least time `calls` back-to-back calls span under this budget (#48), in Python's int and float
+   * arithmetic (an int stays exact until it meets a float; float() of an int past the float range is OverflowError). */
   floorS(calls: number | bigint): PyFloatValue {
     if (calls < 2) return float(0);
-    const mi = this.minIntervalRaw;
-    const win = this.windowRaw;
-    if (isInt(mi) && isInt(win) && (this.requests === null || isInt(this.requestsRaw))) {
-      const gaps = BigInt(calls) - 1n;
-      let floor = gaps * BigInt(mi);
-      if (this.requests) {
-        const req = BigInt(this.requestsRaw as number | bigint);
-        const alt = (gaps / req) * BigInt(win) + (gaps % req) * BigInt(mi);
-        if (alt > floor) floor = alt;
-      }
-      return float(Number(floor));
-    }
-    const gaps = toNumber(calls) - 1;
-    let floor = gaps * this.minInterval;
+    const gaps: PyNum = { i: BigInt(calls) - 1n };
+    const mi = pyNum(this.minIntervalRaw);
+    let floor = pnMul(gaps, mi);
     if (this.requests) {
-      floor = Math.max(floor, Math.floor(gaps / this.requests) * this.window + (gaps % this.requests) * this.minInterval);
+      const req = BigInt(this.requestsRaw as number | bigint);
+      const alt = pnAdd(pnMul({ i: gaps.i / req }, pyNum(this.windowRaw)), pnMul({ i: gaps.i % req }, mi));
+      if (pnGt(alt, floor)) floor = alt;
     }
-    return float(floor);
+    return float(pnFloat(floor));
   }
+}
+
+/** A Python int (exact) or float, for arithmetic that must follow Python's. */
+type PyNum = { i: bigint } | { f: number };
+
+function pyNum(x: unknown): PyNum {
+  if (typeof x === "boolean") return { i: x ? 1n : 0n };
+  if (isInt(x)) return { i: BigInt(x) };
+  return { f: toNumber(x as number) };
+}
+
+/** float(x): OverflowError for an int past the float range, as Python's. */
+function pnFloat(x: PyNum): number {
+  if ("f" in x) return x.f;
+  const v = Number(x.i);
+  if (!Number.isFinite(v)) throw new PyOverflowError("int too large to convert to float");
+  return v;
+}
+
+function pnMul(a: PyNum, b: PyNum): PyNum {
+  return "i" in a && "i" in b ? { i: a.i * b.i } : { f: pnFloat(a) * pnFloat(b) };
+}
+
+function pnAdd(a: PyNum, b: PyNum): PyNum {
+  return "i" in a && "i" in b ? { i: a.i + b.i } : { f: pnFloat(a) + pnFloat(b) };
+}
+
+/** a > b, exact across int and float as Python compares them. */
+function pnGt(a: PyNum, b: PyNum): boolean {
+  if ("i" in a && "i" in b) return a.i > b.i;
+  if ("f" in a && "f" in b) return a.f > b.f;
+  const [i, f, sign] = "i" in a ? [a.i, (b as { f: number }).f, 1] : [(b as { i: bigint }).i, a.f, -1];
+  if (Number.isNaN(f)) return false;
+  let c: number;
+  if (f === Infinity) c = -1;
+  else if (f === -Infinity) c = 1;
+  else {
+    const t = Math.trunc(f);
+    const ti = BigInt(t);
+    c = i !== ti ? (i < ti ? -1 : 1) : f - t > 0 ? -1 : f - t < 0 ? 1 : 0;
+  }
+  return sign * c > 0;
 }
 
 /** A parsed int or float as a JS number (the budget's arithmetic is float arithmetic either way). */
@@ -2206,7 +2243,7 @@ export class Runner {
     }
     if (pyEq(style, "cookie") && !pyEq(mode, "http")) preflightFail(`${where}.style: cookie needs invocation.mode: http`);
     const delay = get(b, "turn_delay_s", 0);
-    if (!isRealNumber(delay) || toNumber(delay) < 0) {
+    if (!isRealNumber(delay) || pyLess(delay, 0)) {
       preflightFail(`${where}.turn_delay_s must be a number >= 0, got ${pyRepr(delay)}`);
     }
     const memory = get(b, "memory");
@@ -4530,7 +4567,7 @@ export function dryRunReport(runner: Runner, planPath: string | null = null): Ob
   const quietS = truthy(runner.traceState.get("collected"))
       && !pyEq(runner.traceState.get("source"), RESPONSE_TRACE_SOURCE)
     ? toNum(or(aget(completeness, "quiescence_ms"), 3000)) / 1000.0 : 0.0;
-  const delayS = toNum(or(aget(orDict(runner.conversation), "turn_delay_s"), 0));
+  const delayRaw = or(aget(orDict(runner.conversation), "turn_delay_s"), 0);
   const k = sub(plan, "k") as number | bigint;
   const planned: [number | bigint, number][] = [];
   for (const case_ of sub(plan, "cases") as Dict[]) {
@@ -4541,7 +4578,7 @@ export function dryRunReport(runner: Runner, planPath: string | null = null): Ob
       planned.push([k, quietS]);
       continue;
     }
-    planned.push([intMul(k, n), toNumber(k) * (n * quietS + (n - 1) * Math.max(0.0, delayS - quietS))]);
+    planned.push([intMul(k, n), toNum(k) * (n * quietS + (n - 1) * Math.max(0.0, toNum(delayRaw) - quietS))]);
   }
   const appCallsPlanned = planned.reduce<number | bigint>((s, [calls]) => intAdd(s, calls), 0);
   const appCallsMax = intMul(appCallsPlanned, sub(runner.execution, "max_attempts") as number | bigint);
@@ -4783,7 +4820,7 @@ function pyDiv(a: unknown, b: unknown): PyFloatValue {
 
 /** Python's `a * b` where `a` is a float. */
 function fmul(a: PyFloatValue, b: unknown): PyFloatValue {
-  return float(toNumber(a) * toNumber(b as number));
+  return float(toNumber(a) * toNum(b));
 }
 
 /** estimate_block: --dry-run's `estimate` (#105). */
