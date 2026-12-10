@@ -2092,7 +2092,7 @@ export function main(argv: string[]): number {
   } as Args;
   if (a.packets) PASS_DIR = PACKET_PASS_DIR;
   if (a.command === null) {
-    writeStdout(ap.formatHelp());
+    ap.printHelp();
     return 2;
   }
   if (a.command === "plan" && a.resume && a.restart) die("--resume and --restart are opposites: pick one");

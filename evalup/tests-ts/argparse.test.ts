@@ -18,6 +18,8 @@ import {
   type TypeFunc,
 } from "../scripts/_argparse.ts";
 import { floatRepr, PyFloat, pyFloatFromStr, pyIntFromStr, toNumber } from "../scripts/_pynum.ts";
+import { scriptArgv } from "../scripts/_common.ts";
+import { PYTHON, SCRIPTS } from "./twins.ts";
 
 type Tagged =
   | { t: "null" }
@@ -273,4 +275,66 @@ describe("the API", () => {
     expect((got as ArgparseExit).code).toBe(0);
     expect((got as ArgparseExit).stdout).toContain("--k");
   });
+});
+
+describe("stage 4-F: an argparse exit into a stream whose reader is gone, as CPython 3.11", () => {
+  // Each CLI started with stdout, stderr or both a pipe whose read end was closed before it started (a Python
+  // harness, as Bun has no os.pipe); the other stream captured. Python's own CLI beside it, compared on exit status
+  // and the captured stream. Measured on every CLI and subcommand (373 cases, .handoff/epipe/cmp.py, 4-F).
+  const HARNESS = [
+    "import os, subprocess, sys",
+    "closed = sys.argv[1]",
+    "r, w = os.pipe(); os.close(r)",
+    "out = w if closed in ('out', 'both') else subprocess.PIPE",
+    "err = w if closed in ('err', 'both') else subprocess.PIPE",
+    "p = subprocess.run(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=out, stderr=err)",
+    "sys.stdout.buffer.write((p.stdout or b'') + b'|' + (p.stderr or b''))",
+    "sys.exit(p.returncode)",
+  ].join("\n");
+  const IGNORED = "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n" +
+    "BrokenPipeError: [Errno 32] Broken pipe\n";
+
+  // 3.14 words the unraisable line otherwise ("Exception ignored while flushing sys.stdout:"); the TypeScript
+  // follows 3.11, so another Python's text is not compared, only its status.
+  const PY311 = Bun.spawnSync([PYTHON, "-c", "import sys; print(sys.version_info[:2] == (3, 11))"], { stdout: "pipe" })
+    .stdout.toString().trim() === "True";
+
+  function run(closed: string, argv: string[]): { code: number; captured: string } {
+    const p = Bun.spawnSync([PYTHON, "-c", HARNESS, closed, ...argv], { stdout: "pipe", stderr: "inherit" });
+    return { code: p.exitCode ?? -1, captured: p.stdout.toString() };
+  }
+
+  const cases: [string, string, string[], number, string][] = [
+    // [cli, closed, args, Python's status, what the open stream gets ("<help>": non-empty, §4.1)]
+    ["stats", "out", ["--help"], 120, "|" + IGNORED],
+    ["converse", "out", ["--version"], 120, "|" + IGNORED],
+    ["run_cases", "out", ["--help"], 120, "|" + IGNORED],
+    ["score_cost", "out", ["--version"], 120, "|" + IGNORED],
+    ["converse", "out", ["turn", "--help"], 120, "|" + IGNORED],
+    ["judge_run", "out", [], 120, "|" + IGNORED],
+    ["sim_run", "out", [], 120, "|" + IGNORED],
+    ["stats", "err", ["--no-such-flag"], 120, "|"],
+    ["converse", "err", ["start", "--nope"], 120, "|"],
+    ["run_cases", "err", ["--no-such-flag"], 120, "|"],
+    ["score_cost", "err", ["--no-such-flag"], 120, "|"],
+    ["stats", "both", ["--help"], 120, "|"],
+    ["converse", "both", ["--no-such-flag"], 120, "|"],
+    ["run_cases", "err", ["--help"], 0, "<help>"],
+    ["score_cost", "err", ["--version"], 0, "evalup harness 0.3.0 (scoring 1)\n|"],
+  ];
+  for (const [cli, closed, args, code, captured] of cases) {
+    test(`${cli} ${args.join(" ") || "(no command)"}, ${closed} closed: status ${code}`, () => {
+      const ts = run(closed, [...scriptArgv(join(SCRIPTS, `${cli}.ts`)), ...args]);
+      const py = run(closed, [PYTHON, join(SCRIPTS, `${cli}.py`), ...args]);
+      expect(ts.code).toBe(code);
+      expect(py.code).toBe(code);
+      if (captured === "<help>") {
+        expect(ts.captured.startsWith("usage: ")).toBe(true);
+        expect(py.captured.startsWith("usage: ")).toBe(true);
+      } else {
+        expect(ts.captured).toBe(captured);
+        if (PY311) expect(py.captured).toBe(captured);
+      }
+    });
+  }
 });

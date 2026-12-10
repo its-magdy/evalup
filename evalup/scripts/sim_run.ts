@@ -920,7 +920,7 @@ export function main(argv: string[]): number {
     conversation: "", by: "", role: "", ruling: "", ...ns,
   } as Args & { func?: string };
   if (a.cmd === null) {
-    writeStdout(ap.formatHelp());
+    ap.printHelp();
     return 2;
   }
   const funcs: Record<string, (args: Args) => number> = {

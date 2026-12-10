@@ -18,10 +18,16 @@
 // when integral, so `--timeout-s 700` prints 700.0 as Python's does). A float default must be written float(5)
 // (or pyFloatFromStr), as the Python's `default=5.0` is a float; a string default goes through `type` as in Python.
 //
+// The exit writes as Python's interpreter does (exitWith, printHelp): --help and --version into stdout's buffer, flushed at
+// exit, so a pipe whose reader is gone ends with "Exception ignored" and status 120; a usage error whose stderr
+// reader is gone ends with 120 and nothing printed.
+//
 // The program name is the running script's basename (`x.ts`), as Python's is `x.py`, unless `prog` is given; a
 // subparser's is `<parent prog> <name>`. The oracle normalises `.py`/`.ts` in the error line (§10).
-import { writeSync } from "node:fs";
+import { fstatSync } from "node:fs";
 import { basename } from "node:path";
+import { isatty } from "node:tty";
+import { osErrorStr, writeStderr, writeStdout } from "./_common.ts";
 import { pyEq } from "./_pyjson.ts";
 import { isInt, pyFloatFromStr, pyIntFromStr, unicodeDigitValue } from "./_pynum.ts";
 import { pyRepr } from "./_pystr.ts";
@@ -280,6 +286,12 @@ export class ArgumentParser {
     const outcome = this.tryParseArgs(argv);
     if (outcome instanceof ArgparseExit) exitWith(outcome);
     return outcome;
+  }
+
+  /** parser.print_help(): the help text on stdout, as _print_message writes it (an OSError swallowed; one Python
+   * would meet at exit is its status 120). */
+  printHelp(): void {
+    printMessage(1, this.formatHelp());
   }
 
   /** parser.error(message): the usage block and `<prog>: error: <message>` on stderr, exit 2. */
@@ -695,11 +707,98 @@ interface OptionTuple {
   explicitArg: string | null;
 }
 
+/** parser.exit(status, message) after _print_message: what each stream gets, then sys.exit(code). */
 function exitWith(exit: ArgparseExit): never {
-  if (exit.stdout !== "") writeSync(1, exit.stdout);
-  if (exit.stderr !== "") writeSync(2, exit.stderr);
+  printMessage(1, exit.stdout);
+  printMessage(2, exit.stderr);
   process.exit(exit.code);
 }
+
+// -- Python's stdout and stderr at an argparse exit --------------------------------------------------------------
+// CPython 3.11 writes stdout through a TextIOWrapper (text below its 8,192-byte chunk waits there; a bigger one goes
+// on) over a BufferedWriter of st_blksize (what fits is held; a bigger write goes out at once); off a terminal
+// nothing flushes it before exit, on one each line does. What is still held is written at exit, and a failure there
+// (a pipe whose reader is gone) is "Exception ignored in: <stdout>" on stderr and status 120 (flush_std_files). A
+// write that went out at once fails inside _print_message, which swallows the OSError, and the status stands.
+// stderr is line-buffered: each message is flushed as it is written and, when that fails, stays in the buffer, whose
+// flush at exit fails again: status 120, nothing printed. Here each write is made at once (nothing else is written
+// after it) and a failure Python would have met at exit is recorded for `finalize`. run_cases.ts's stdout buffer
+// is the same model, async, for the function worker's prints.
+
+let STDOUT_FLUSH_ERROR: { code?: unknown } | null = null;
+let STDERR_HELD = false;
+let FINALIZE_HOOKED = false;
+
+/** ArgumentParser._print_message(message, file): file.write(message), an OSError swallowed. */
+function printMessage(fd: 1 | 2, message: string): void {
+  if (message === "") return;
+  const e = writeError(() => (fd === 1 ? writeStdout(message) : writeStderr(message)));
+  if (e === null) return;
+  if (fd === 2) STDERR_HELD = true;
+  else if (stdoutHolds(message)) STDOUT_FLUSH_ERROR ??= e;
+  else return;
+  if (!FINALIZE_HOOKED) {
+    FINALIZE_HOOKED = true;
+    process.on("exit", finalize);
+  }
+}
+
+/** Whether `message`, written alone to Python's stdout, waits in a buffer (and fails at exit) or goes out at once. */
+function stdoutHolds(message: string): boolean {
+  const size = Buffer.byteLength(message, "utf8");
+  if (isatty(1)) return size <= stdoutBufferSize();
+  return size < TEXT_CHUNK || size <= stdoutBufferSize();
+}
+
+/** Py_FinalizeEx's flush_std_files: stdout's failed flush printed as unraisable (through stderr, lost too when its
+ * reader is gone), then stderr's; either makes the status 120. */
+function finalize(): void {
+  if (STDOUT_FLUSH_ERROR !== null) {
+    const e = STDOUT_FLUSH_ERROR;
+    const lost = writeError(() => writeStderr(
+      "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n" +
+        `${OS_ERROR_CLASS[String(e.code)] ?? "OSError"}: ${osErrorStr(e)}\n`));
+    if (lost !== null) STDERR_HELD = true;
+    process.exitCode = 120;
+  }
+  if (STDERR_HELD) process.exitCode = 120;
+}
+
+/** TextIOWrapper's chunk size (_CHUNK_SIZE). */
+const TEXT_CHUNK = 8192;
+
+/** The BufferedWriter's size for fd 1: its st_blksize when above 1, else io.DEFAULT_BUFFER_SIZE. */
+function stdoutBufferSize(): number {
+  try {
+    const size = fstatSync(1).blksize;
+    return size > 1 ? size : 8192;
+  } catch {
+    return 8192;
+  }
+}
+
+/** The OSError a write raised (null when it succeeded); anything else is not an OSError and propagates. */
+function writeError(write: () => void): { code?: unknown } | null {
+  try {
+    write();
+    return null;
+  } catch (e) {
+    if (typeof (e as { code?: unknown } | null)?.code === "string" && (e as { syscall?: unknown }).syscall === "write") {
+      return e as { code?: unknown };
+    }
+    throw e;
+  }
+}
+
+/** The OSError subclass Python raises for a write's errno (PEP 3151); OSError for any other. */
+const OS_ERROR_CLASS: Record<string, string> = {
+  EPIPE: "BrokenPipeError",
+  ESHUTDOWN: "BrokenPipeError",
+  ECONNRESET: "ConnectionResetError",
+  ECONNABORTED: "ConnectionAbortedError",
+  EACCES: "PermissionError",
+  EPERM: "PermissionError",
+};
 
 function metavarOf(action: Action): string {
   if (action.metavar !== null) return typeof action.metavar === "string" ? action.metavar : action.metavar.join(" ");
