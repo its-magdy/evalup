@@ -372,7 +372,8 @@ export function scenarioProblems(doc: unknown): string[] {
       } else if (t !== null && t.has("expect")) {
         out.push(`turn ${index}: expect: ${NO_CHECKS}`);
       } else {
-        out.push(`turn ${index}: an opening turn is {user: <non-empty text>} and nothing else`);
+        // Python joins an f-string to a plain literal here, so its `}}` is printed as two braces.
+        out.push(`turn ${index}: an opening turn is {user: <non-empty text>}} and nothing else`);
       }
     }
   });
