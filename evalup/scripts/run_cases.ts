@@ -5307,6 +5307,8 @@ export async function probeCommand(adapterPath: string, message: unknown, insecu
   try {
     return await probeSend(adapter, adapterPath, message, insecureTls, timeoutS, held);
   } catch (e) {
+    // SystemExit is not an Exception: probe_command's `except Exception` lets it through.
+    if (e instanceof PySystemExit) throw e;
     if (e instanceof RunnerExit) {
       const payload = e.payload();
       const problems = [payload.get("error") as string];
@@ -5759,6 +5761,7 @@ export async function main(argv: string[]): Promise<number> {
 /** The exit status sys.exit(code) gives: None 0, an int itself, anything else printed to stderr and 1. */
 function systemExitCode(code: unknown): number {
   if (code === null) return 0;
+  if (typeof code === "boolean") return code ? 1 : 0;
   if (isInt(code)) return Number(BigInt.asUintN(8, BigInt(code)));
   writeStderr(pyStr(code) + "\n");
   return 1;
