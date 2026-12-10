@@ -1619,8 +1619,11 @@ export class HTTPConnection {
     });
     const msg = Buffer.concat(parts);
     this.buffer = [];
-    await this.send(msg);
-    if (messageBody !== null && messageBody.length) await this.send(messageBody); // a zero-length chunk is skipped
+    // Python sends the head and then the body with two back-to-back sendall()s. Here they go in ONE write: Bun
+    // flushes a second write a loop turn later, and that gap lets a server that reads the head with one recv()
+    // and closes reset the connection, which drops the tail of its reply (measured on macOS: an 8 MiB reply
+    // stalls, a read-to-EOF reply resets). A zero-length body is skipped, as Python skips it.
+    await this.send(messageBody !== null && messageBody.length ? Buffer.concat([msg, messageBody]) : msg);
   }
 
   /** putrequest(method, url, skip_host, skip_accept_encoding). urllib always sends Host itself (skip_host). */
