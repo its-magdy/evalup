@@ -21,8 +21,8 @@ once, so the callable's own fd 3 and 4 are as unopened as they were in the
 runner. Fd 0, 1 and 2 are the runner's own, buffered as they were in the
 runner's process: the callable's prints land when Python would have flushed
 them (the runner ends the worker before it writes its own stdout). Under
---probe the runner asks for sys.stdout = sys.stderr, as run_cases.py's
-contextlib.redirect_stdout(sys.stderr) did.
+--probe the import and each call run under contextlib.redirect_stdout(
+sys.stderr), as run_cases.py's pre-flight and invoke_once did.
 
 THE RESULT keeps Python's types across the wire (the "typed encoding"): plain
 JSON for None, bool, int, float, str, list and str-keyed dicts; a marked
@@ -299,6 +299,15 @@ def ending(exc):
     return base_exception(exc)
 
 
+def probe_redirect():
+    """--probe ran pre-flight (the import) and the call under
+    contextlib.redirect_stdout(sys.stderr), so its stdout stays the one JSON
+    report; nothing else (a str() the report needs, atexit) is redirected."""
+    if PROBE[0]:
+        return contextlib.redirect_stdout(sys.stderr)
+    return contextlib.nullcontext()
+
+
 def flush():
     """CPython's flush_io() when the main script returns, before the
     interpreter waits for threads and runs atexit handlers."""
@@ -321,12 +330,11 @@ def main():
         return 0
     hello = json.loads(line)
     sys.argv = list(hello["argv"])
-    if hello.get("stdout_to_stderr"):
-        PROBE[0] = True
-        sys.stdout = sys.stderr
+    PROBE[0] = bool(hello.get("stdout_to_stderr"))
     target = None
     try:
-        target, answer = load(hello)
+        with probe_redirect():
+            target, answer = load(hello)
     except BaseException as exc:  # noqa: BLE001 - re-raised by the runner
         answer = ending(exc)
     reply(answer)
@@ -347,7 +355,8 @@ def main():
             continue
         try:
             if "body" in message:
-                answer = call(target, message["body"])
+                with probe_redirect():
+                    answer = call(target, message["body"])
             elif message.get("op") == "release":
                 OBJECTS.clear()
                 answer = {"value": None}
