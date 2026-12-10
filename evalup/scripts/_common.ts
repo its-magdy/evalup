@@ -41,8 +41,10 @@ import {
 import { constants as osConstants } from "node:os";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
+import { isatty } from "node:tty";
 
 import type { ArgumentParser } from "./_argparse.ts";
+import { BrokenPipeError, ConnectionAbortedError, ConnectionResetError, PyOSError } from "./_pyexc.ts";
 import {
   type JsonValue,
   PyDict,
@@ -241,7 +243,7 @@ export function addVersionFlag(ap: ArgumentParser): ArgumentParser {
 
 /** die: the single exit path for bad input. {"error": message} on STDOUT, exit 2. */
 export function die(message: unknown): never {
-  writeStdout(dumps(pyDict({ error: message })) + "\n");
+  printStdout(dumps(pyDict({ error: message })));
   process.exit(2);
 }
 
@@ -815,8 +817,21 @@ function writeAll(fd: number, bytes: Uint8Array): void {
 }
 
 /** sys.stdout.write(text), synchronous so it is ordered with die's and argparse's writes and complete before an
- * exit. Strict UTF-8: a lone surrogate raises UnicodeEncodeError, as Python's stdout does. */
+ * exit. Strict UTF-8: a lone surrogate raises UnicodeEncodeError, as Python's stdout does. A reader gone is
+ * Python's: see "sys.stdout and sys.stderr" below. */
 export function writeStdout(text: string): void {
+  streamWrite(stdoutStream(), utf8Encode(text), text);
+}
+
+/** print(text): two writes, the text and then its newline, as Python's print makes them. */
+export function printStdout(text: string): void {
+  writeStdout(text);
+  writeStdout("\n");
+}
+
+/** The bytes to fd 1 at once, outside the model below: for run_cases.ts, whose own buffer is Python's stdout and
+ * calls this for each write that buffer makes. An OSError is thrown as the fs error. */
+export function writeStdoutRaw(text: string): void {
   writeAll(1, utf8Encode(text));
 }
 
@@ -1227,7 +1242,8 @@ export function findExecutable(name: string): string | null {
   return null;
 }
 
-/** sys.stderr.write(text), synchronous. Python's stderr writes a lone surrogate as `\udXXX` (backslashreplace). */
+/** sys.stderr.write(text), synchronous. Python's stderr writes a lone surrogate as `\udXXX` (backslashreplace). A
+ * reader gone is Python's: see "sys.stdout and sys.stderr" below. */
 export function writeStderr(text: string): void {
   const safe = text.isWellFormed()
     ? text
@@ -1235,7 +1251,215 @@ export function writeStderr(text: string): void {
         const cp = ch.codePointAt(0) ?? 0;
         return cp >= 0xd800 && cp <= 0xdfff ? "\\u" + cp.toString(16) : ch;
       }).join("");
-  writeAll(2, utf8Encode(safe));
+  streamWrite(stderrStream(), utf8Encode(safe), safe);
+}
+
+/** sys.stderr written as the interpreter writes a traceback or an "Exception ignored" (PyErr_Print,
+ * PyErr_WriteUnraisable): an OSError is ignored, and what stays held fails again at exit (status 120). */
+export function writeStderrQuiet(text: string): void {
+  try {
+    writeStderr(text);
+  } catch (e) {
+    if (!(e instanceof PyOSError)) throw e;
+  }
+}
+
+/** print(text, file=sys.stderr): the text, then its newline. */
+export function printStderr(text: string): void {
+  writeStderr(text);
+  writeStderr("\n");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// sys.stdout and sys.stderr when a reader is gone. CPython 3.11 writes each through a TextIOWrapper (text waits
+// until it reaches the 8,192-byte chunk; on a line-buffered stream a write holding "\n" or "\r" is pushed through and
+// flushed) over a BufferedWriter of st_blksize (a write that fits is held; else what is held is written first and a
+// write still bigger than the buffer goes out at once). stdout is line-buffered on a terminal only, stderr always.
+// A raw write that fails raises (BrokenPipeError for EPIPE) from the print that made it, and what the buffer held
+// stays held; at exit (Py_FinalizeEx's flush_std_files) stdout's failed flush is "Exception ignored in: <stdout>"
+// on stderr and stderr's is silent, and either makes the status 120.
+//
+// Here every write still goes to the fd at once (so the order of output, and an in-process test's capture, are
+// unchanged); the model keeps Python's byte counts only. The first write that fails marks the stream's reader gone
+// (nothing more is written to it), and from then on each raw write the model makes raises that error, where
+// Python's would have, and the exit replays the finalization. run_cases.ts keeps its own async buffer for stdout
+// (writeStdoutRaw) and shares stderr's.
+
+const TEXT_CHUNK = 8192;
+
+interface PyStream {
+  readonly fd: 1 | 2;
+  readonly name: string;
+  readonly lineBuffering: boolean;
+  readonly bufferSize: number;
+  /** TextIOWrapper's pending bytes. */
+  pending: number;
+  /** BufferedWriter's held bytes. */
+  held: number;
+  /** The OSError the first failed write met: the reader is gone. */
+  dead: { code?: unknown } | null;
+}
+
+let STDOUT_STREAM: PyStream | null = null;
+let STDERR_STREAM: PyStream | null = null;
+let STDIO_FINALIZE_HOOKED = false;
+/** An uncaught exception ends the process: Python prints its traceback through sys.stderr, Bun its report to fd 2
+ * (§4.11). Set before Bun's report, which does not change. */
+let UNCAUGHT = false;
+process.on("uncaughtExceptionMonitor", () => {
+  UNCAUGHT = true;
+  hookFinalize();
+});
+
+function hookFinalize(): void {
+  if (STDIO_FINALIZE_HOOKED) return;
+  STDIO_FINALIZE_HOOKED = true;
+  process.on("exit", finalizeStdio);
+}
+
+function newStream(fd: 1 | 2, name: string): PyStream {
+  let bufferSize = 8192;
+  try {
+    const size = fstatSync(fd).blksize;
+    if (size > 1) bufferSize = size;
+  } catch {
+    // io.DEFAULT_BUFFER_SIZE
+  }
+  hookFinalize();
+  return { fd, name, lineBuffering: fd === 2 || isatty(fd), bufferSize, pending: 0, held: 0, dead: null };
+}
+
+function stdoutStream(): PyStream {
+  STDOUT_STREAM ??= newStream(1, "<stdout>");
+  return STDOUT_STREAM;
+}
+
+function stderrStream(): PyStream {
+  STDERR_STREAM ??= newStream(2, "<stderr>");
+  return STDERR_STREAM;
+}
+
+/** The error a raw write to a gone reader raises: Python's OSError subclass for its errno (PEP 3151), worded as
+ * str(OSError), and still carrying the fs error's `code` for a caller that tests it. */
+function streamError(dead: { code?: unknown }): PyOSError {
+  const code = String(dead.code);
+  const errnos = osConstants.errno as Record<string, number | undefined>;
+  const message = osErrorStr(dead);
+  const e = code === "EPIPE" || code === "ESHUTDOWN" ? new BrokenPipeError(message, errnos[code] ?? null)
+    : code === "ECONNRESET" ? new ConnectionResetError(message, errnos[code] ?? null)
+    : code === "ECONNABORTED" ? new ConnectionAbortedError(message, errnos[code] ?? null)
+    : new PyOSError(message, errnos[code] ?? null);
+  if (code === "EACCES" || code === "EPERM") e.name = "PermissionError";
+  (e as { code?: unknown }).code = dead.code;
+  return e;
+}
+
+/** TextIOWrapper.write: the bytes to the fd now (the first failure marks the reader gone), then Python's counts. */
+function streamWrite(s: PyStream, bytes: Uint8Array, text: string): void {
+  if (s.dead === null) {
+    try {
+      writeAll(s.fd, bytes);
+    } catch (e) {
+      const err = e as { code?: unknown; syscall?: unknown };
+      if (typeof err.code !== "string" || err.syscall !== "write") throw e;
+      s.dead = err;
+    }
+  }
+  const n = bytes.length;
+  const needflush = s.lineBuffering && (text.includes("\n") || text.includes("\r"));
+  if (s.pending + n > TEXT_CHUNK) flushText(s);
+  s.pending += n;
+  if (s.pending >= TEXT_CHUNK || needflush) flushText(s);
+  if (needflush) flushBuffer(s);
+}
+
+/** TextIOWrapper's writeflush: what waits, to the buffer -- cleared first, so a write that fails loses it. */
+function flushText(s: PyStream): void {
+  if (s.pending === 0) return;
+  const n = s.pending;
+  s.pending = 0;
+  bufferWrite(s, n);
+}
+
+/** BufferedWriter.write. */
+function bufferWrite(s: PyStream, n: number): void {
+  if (s.held + n <= s.bufferSize) {
+    s.held += n;
+    return;
+  }
+  flushBuffer(s);
+  if (n > s.bufferSize) {
+    rawWrite(s);
+    return;
+  }
+  s.held = n;
+}
+
+/** BufferedWriter.flush: all it holds, in one raw write; kept when that write fails. */
+function flushBuffer(s: PyStream): void {
+  if (s.held === 0) return;
+  rawWrite(s);
+  s.held = 0;
+}
+
+/** A raw write: already made, unless the reader is gone. */
+function rawWrite(s: PyStream): void {
+  if (s.dead !== null) throw streamError(s.dead);
+}
+
+/** sys.stdout.flush() and sys.stderr.flush(): what each model holds, written or raised. */
+function flushStream(s: PyStream): void {
+  flushText(s);
+  flushBuffer(s);
+}
+
+/** Py_FinalizeEx's flush_std_files, at exit: stdout's failure printed as unraisable (through stderr, lost too when
+ * its reader is gone), then stderr's, silent; either makes the status 120. */
+function finalizeStdio(): void {
+  if (STDOUT_STREAM !== null) {
+    try {
+      flushStream(STDOUT_STREAM);
+    } catch (e) {
+      if (!(e instanceof PyOSError)) throw e;
+      writeStderrQuiet(`Exception ignored in: <_io.TextIOWrapper name='${STDOUT_STREAM.name}' mode='w' ` +
+        `encoding='utf-8'>\n${e.name}: ${e.message}\n`);
+      process.exitCode = 120;
+    }
+  }
+  if (STDERR_STREAM !== null) {
+    try {
+      flushStream(STDERR_STREAM);
+    } catch (e) {
+      if (!(e instanceof PyOSError)) throw e;
+      process.exitCode = 120;
+    }
+  }
+  // Python's traceback of an uncaught exception, written through sys.stderr whose reader is gone, stays held and
+  // fails again here. Bun wrote its report to fd 2 itself, so ask the fd.
+  if (UNCAUGHT && (STDERR_STREAM?.dead != null || readerGone(2))) process.exitCode = 120;
+}
+
+/** Whether a write to `fd` would fail because its reader is gone: poll(2) reports POLLERR (Linux) or POLLHUP
+ * (macOS) for a pipe or socket with no reader; false where the C library cannot be loaded. */
+function readerGone(fd: number): boolean {
+  const darwin = process.platform === "darwin";
+  const path = darwin ? "/usr/lib/libSystem.B.dylib" : process.platform === "linux" ? "libc.so.6" : null;
+  if (path === null) return false;
+  try {
+    const lib = dlopen(path, { poll: { args: [FFIType.ptr, FFIType.u32, FFIType.i32], returns: FFIType.i32 } });
+    // struct pollfd { int fd; short events; short revents; }
+    const pfd = new Int32Array(2);
+    pfd[0] = fd;
+    const shorts = new Int16Array(pfd.buffer);
+    const POLLOUT = 0x4;
+    const POLLERR = 0x8;
+    const POLLHUP = 0x10;
+    shorts[2] = POLLOUT;
+    if (lib.symbols.poll(ptr(pfd), 1, 0) !== 1) return false;
+    return ((shorts[3] ?? 0) & (POLLERR | POLLHUP)) !== 0;
+  } catch {
+    return false;
+  }
 }
 
 type Monotonic = () => number;

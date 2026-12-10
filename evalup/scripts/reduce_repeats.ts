@@ -2,7 +2,7 @@
 // stage 2b-B). The Python module's docstring is the documentation (pass@k and pass^k, exact combinatorics); each
 // function here names its Python twin.
 import { ArgumentParser } from "./_argparse.ts";
-import { addVersionFlag, die, loadJsonl, requireRange, writeStdout } from "./_common.ts";
+import { addVersionFlag, die, loadJsonl, requireRange, printStdout } from "./_common.ts";
 import { type JsonValue, PyDict, type PyKey, dumps, pyDict, pyEq, pySorted } from "./_pyjson.ts";
 import { type PyFloatValue, comb, intStr, roundF, toNumber, trueDiv } from "./_pynum.ts";
 import { pyRepr } from "./_pystr.ts";
@@ -129,7 +129,7 @@ export function main(argv: string[]): number {
       "is a real bug, not noise.",
     per_case: perCase,
   });
-  writeStdout(dumps(out, { indent: 2 }) + "\n");
+  printStdout(dumps(out, { indent: 2 }));
   return 0;
 }
 

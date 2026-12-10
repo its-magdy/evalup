@@ -20,8 +20,8 @@ import {
   scoringComparison,
   spawnEnv,
   writeOutput,
-  writeStderr,
-  writeStdout,
+  printStderr,
+  printStdout,
 } from "./_common.ts";
 import {
   type JsonValue,
@@ -592,7 +592,7 @@ export function main(argv: string[]): number {
         `--layer ${layer} leaves canary ${sortedUnverified.join(", ")} with no enabled layer: ` +
         "unscored on this run, so gate.py will report the harness " +
         `as not verified by ${sortedUnverified.length === 1 ? "it" : "them"}`;
-      writeStderr(note + "\n");
+      printStderr(note);
       notes.push(note);
     }
   }
@@ -637,7 +637,7 @@ export function main(argv: string[]): number {
     const caller = loadObject(manifestExtra);
     const mergeNotes = unrecordedKeys(caller);
     extra = mergeExtra(extra, caller, mergeNotes);
-    for (const note of mergeNotes) writeStderr(note + "\n");
+    for (const note of mergeNotes) printStderr(note);
     notes.push(...mergeNotes);
   }
 
@@ -689,7 +689,7 @@ export function main(argv: string[]): number {
   const outDir = osPath.join(stateDir, "reports", runId);
   const runner = osPath.join(scriptsDir, "run_cases.py");
   const planPath = osPath.abspath(output);
-  writeStdout(
+  printStdout(
     dumps(
       pyDict<JsonValue>({
         plan: planPath,
@@ -704,7 +704,7 @@ export function main(argv: string[]): number {
         run: `python3 "${runner}" --plan "${planPath}" ` + `--out "${outDir}"`,
       }),
       { indent: 2, ensureAscii: false },
-    ) + "\n",
+    ),
   );
   return 0;
 }

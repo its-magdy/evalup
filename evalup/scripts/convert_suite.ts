@@ -24,8 +24,8 @@ import {
   osErrorStr,
   osPath,
   writeOutput,
-  writeStderr,
-  writeStdout,
+  printStderr,
+  printStdout,
 } from "./_common.ts";
 import {
   type JsonValue,
@@ -324,7 +324,7 @@ export function main(argv: string[]): number {
 
   if (a["self_check"] === true) {
     // No PyYAML to check: _yaml11 is part of the script (see the header).
-    writeStdout(dumps(pyDict<JsonValue>({ ok: true, pyyaml: "_yaml11", python: process.execPath })) + "\n");
+    printStdout(dumps(pyDict<JsonValue>({ ok: true, pyyaml: "_yaml11", python: process.execPath })));
     return 0;
   }
   const singles: [string, string | null][] = [
@@ -376,9 +376,9 @@ export function main(argv: string[]): number {
   }
   if (files.length === 0) {
     // A first session that only simulated (#192).
-    writeStderr(
+    printStderr(
       `note: ${at("datasets")}: no case files (generate writes ` +
-        "them); converting a state with only simulations/ (cases: [])\n",
+        "them); converting a state with only simulations/ (cases: [])",
     );
   }
   const cases: Dict[] = [];

@@ -22,7 +22,7 @@ import {
   osPath,
   scriptArgv,
   spawnEnv,
-  writeStdout,
+  printStdout,
 } from "./_common.ts";
 import { PyAttributeError, PyKeyError } from "./_pyexc.ts";
 import {
@@ -631,7 +631,7 @@ function withoutExpect(d: Dict): Dict {
 
 /** print(json.dumps(obj, indent=2[, ensure_ascii=False])). */
 function printJson(obj: unknown, ensureAscii: boolean): void {
-  writeStdout(dumps(obj, { indent: 2, ensureAscii }) + "\n");
+  printStdout(dumps(obj, { indent: 2, ensureAscii }));
 }
 
 const DESCRIPTION =

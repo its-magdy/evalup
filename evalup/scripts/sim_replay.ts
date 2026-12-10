@@ -33,7 +33,7 @@ import {
   scriptArgv,
   spawnEnv,
   unsafeCaseId,
-  writeStdout,
+  printStdout,
 } from "./_common.ts";
 import { PyAttributeError, PyKeyError, PyOverflowError, PyUnicodeDecodeError } from "./_pyexc.ts";
 import {
@@ -524,7 +524,7 @@ function cmdWrite(a: Args): number {
   } finally {
     closeSync(fd);
   }
-  writeStdout(
+  printStdout(
     dumps(
       pyDict<unknown>({
         draft: out,
@@ -535,7 +535,7 @@ function cmdWrite(a: Args): number {
         next: "review the draft (checkpoints and the final " + "expect), then `evalup sim-replay plan`",
       }),
       { indent: 2 },
-    ) + "\n",
+    ),
   );
   return 0;
 }
@@ -958,7 +958,7 @@ function cmdPlan(a: Args): number {
   const checkNote = !skipped ? "" : `the wording check was ${skipped.split(":")[0] as string} (\`wording_check\`): `;
   const step =
     `evalup run-cases --plan ${planPath} --out ${runDir}, then ` + `evalup sim-replay check --draft ${a.draft} --run ${runDir}`;
-  writeStdout(
+  printStdout(
     dumps(
       pyDict<unknown>({
         plan: planPath,
@@ -980,7 +980,7 @@ function cmdPlan(a: Args): number {
         note: "the run is written under simulations/, outside reports/: " + "no run history, series or gate reads it",
       }),
       { indent: 2 },
-    ) + "\n",
+    ),
   );
   return 0;
 }
@@ -1134,7 +1134,7 @@ function cmdCheck(a: Args): number {
       ? "add provenance_check_line under the draft's provenance: (an Edit), " + "then bring the draft to a human to accept"
       : "not reproduced: drop it, or end it earlier (`write --through`) or " + "fix a checkpoint and plan again",
   );
-  writeStdout(dumps(printed, { indent: 2 }) + "\n");
+  printStdout(dumps(printed, { indent: 2 }));
   return reproduced ? 0 : EXIT_NOT_REPRODUCED;
 }
 
@@ -1208,7 +1208,7 @@ function cmdYield(a: Args): number {
     const n = group.get("transcripts") as number;
     group.set("yield", n ? pyRound(trueDiv(group.get("replays_reproduced") as number, n), 4) : null);
   }
-  writeStdout(
+  printStdout(
     dumps(
       pyDict<unknown>({
         session,
@@ -1220,7 +1220,7 @@ function cmdYield(a: Args): number {
           "low yield brings seeded assistant turns forward",
       }),
       { indent: 2 },
-    ) + "\n",
+    ),
   );
   return 0;
 }

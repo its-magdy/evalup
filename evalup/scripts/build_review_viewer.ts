@@ -14,7 +14,7 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
-import { addVersionFlag, die, loadJson, loadJsonl, osPath, writeOutput, writeStderr } from "./_common.ts";
+import { addVersionFlag, die, loadJson, loadJsonl, osPath, writeOutput, printStderr } from "./_common.ts";
 import { SequenceMatcher } from "./_difflib.ts";
 import {
   type JsonValue,
@@ -610,13 +610,13 @@ function loadDir(p: PPath, runPath: string, pattern: string): [Dict[], string] {
   let note = `${files.length} file(s) under ${runPath}`;
   if (holdoutDropped) {
     note += ` (${holdoutDropped} sealed holdout case(s) not shown)`;
-    writeStderr(`note: ${holdoutDropped} holdout case(s) left off the page -- ` + "the holdout is aggregate-only\n");
+    printStderr(`note: ${holdoutDropped} holdout case(s) left off the page -- ` + "the holdout is aggregate-only");
   }
   if (skipped.length > 0) {
     note += ` (${skipped.length} non-record file(s) skipped)`;
-    writeStderr(
+    printStderr(
       `note: skipped ${skipped.length} file(s) matching ${pyRepr(pattern)} ` +
-        `that carry no case-record field: ${skippedNames}\n`,
+        `that carry no case-record field: ${skippedNames}`,
     );
   }
   return [records, note];

@@ -27,7 +27,7 @@ import {
   osErrorStr,
   osPath,
   rmtreeIgnoreErrors,
-  writeStdout,
+  printStdout,
 } from "./_common.ts";
 import { PyTypeError, PyUnicodeDecodeError } from "./_pyexc.ts";
 import { type JsonValue, PyDict, type PyKey, compareCodePoints, dumps, isDict, isList, isStr, keys, pyEq, pyLess,
@@ -152,7 +152,7 @@ function intMedian(xs: readonly Int[]): Int {
 
 /** emit: print(json.dumps(obj, indent=2, ensure_ascii=False)). */
 export function emit(obj: unknown): void {
-  writeStdout(dumps(obj, { indent: 2, ensureAscii: false }) + "\n");
+  printStdout(dumps(obj, { indent: 2, ensureAscii: false }));
 }
 
 /** read_json. */

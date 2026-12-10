@@ -15,7 +15,7 @@ import {
   nfc,
   optionalMapping,
   stringify,
-  writeStdout,
+  printStdout,
 } from "./_common.ts";
 import { type JsonValue, PyDict, dumps, get, isDict, isList, isStr, pyDict, pyEq, truthy } from "./_pyjson.ts";
 import { cpLen, pyRepr, pyStr } from "./_pystr.ts";
@@ -252,7 +252,7 @@ export function main(argv: string[]): number {
   if (statuses.includes("fail")) verdict = "fail";
   else if (statuses.includes("pass")) verdict = "pass";
   else verdict = "unscored";
-  writeStdout(
+  printStdout(
     dumps(
       pyDict<JsonValue>({
         layer: "args",
@@ -261,7 +261,7 @@ export function main(argv: string[]): number {
         unscorable: statuses.filter((s) => s === "unscorable").length,
       }),
       { indent: 2 },
-    ) + "\n",
+    ),
   );
   return 0;
 }

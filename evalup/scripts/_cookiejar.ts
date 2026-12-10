@@ -71,7 +71,12 @@ function defaultWarn(err: unknown): void {
   const text = `UserWarning: http.cookiejar bug!\n${what}\n`;
   if (shownWarnings.has(text)) return;
   shownWarnings.add(text);
-  writeStderr(text);
+  // warnings._showwarnmsg_impl: file.write(text), an OSError ignored ("this warning gets lost").
+  try {
+    writeStderr(text);
+  } catch (e) {
+    if (!(e instanceof PyOSError)) throw e;
+  }
 }
 
 export const hooks: { time: () => number; warn: (err: unknown) => void } = {

@@ -8,7 +8,7 @@
 import { createHash } from "node:crypto";
 
 import { ArgumentParser } from "./_argparse.ts";
-import { addVersionFlag, loadTrajectory, requireRange, writeStdout } from "./_common.ts";
+import { addVersionFlag, loadTrajectory, requireRange, printStdout } from "./_common.ts";
 import { type JsonValue, PyDict, dumps, get, pyDict, pyLess, truthy } from "./_pyjson.ts";
 import { utf8Encode } from "./_pystr.ts";
 
@@ -98,7 +98,7 @@ export function main(argv: string[]): number {
   if (heavyTools.length > 0) findings.push("possible-flailing");
   if (pyLess(callBudget, calls.length)) findings.push("call-budget-exceeded");
 
-  writeStdout(
+  printStdout(
     dumps(
       pyDict<JsonValue>({
         layer: "loops",
@@ -109,7 +109,7 @@ export function main(argv: string[]): number {
         heavy_tools: heavyTools,
       }),
       { indent: 2 },
-    ) + "\n",
+    ),
   );
   return 0;
 }

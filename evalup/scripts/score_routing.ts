@@ -8,7 +8,7 @@
 //   - Floats are computed as JavaScript numbers (the same IEEE arithmetic, left to right) and wrapped as Python
 //     floats where they are output.
 import { ArgumentParser } from "./_argparse.ts";
-import { addVersionFlag, die, loadJsonl, nfc, requireList, writeStdout } from "./_common.ts";
+import { addVersionFlag, die, loadJsonl, nfc, requireList, printStdout } from "./_common.ts";
 import {
   type JsonValue,
   PyDict,
@@ -286,7 +286,7 @@ export function main(argv: string[]): number {
         "underperform — check per_target",
     );
   }
-  writeStdout(dumps(out, { indent: 2 }) + "\n");
+  printStdout(dumps(out, { indent: 2 }));
   return 0;
 }
 

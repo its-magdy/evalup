@@ -16,7 +16,7 @@ import {
   optionalList,
   optionalMapping,
   requireList,
-  writeStdout,
+  printStdout,
 } from "./_common.ts";
 import { type JsonValue, type PyDict, dumps, get, pyDict, pyEq, pyTypeName, truthy } from "./_pyjson.ts";
 import { type PyFloatValue, roundF, trueDiv } from "./_pynum.ts";
@@ -265,7 +265,7 @@ export function main(argv: string[]): number {
         "--fail-on-errored-calls to gate on it",
     );
   }
-  writeStdout(dumps(out, { indent: 2 }) + "\n");
+  printStdout(dumps(out, { indent: 2 }));
   return 0;
 }
 

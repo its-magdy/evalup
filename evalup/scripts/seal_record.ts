@@ -38,7 +38,7 @@ import {
   loadsStrict,
   osErrorStr,
   osPath,
-  writeStdout,
+  printStdout,
 } from "./_common.ts";
 import {
   type JsonValue,
@@ -696,11 +696,11 @@ export function main(argv: string[]): number {
     ap.error("--holdout-ledger and --from-version are archive's only");
   }
   if (command === "archive") {
-    writeStdout(dumps(cmdArchive(target, holdoutLedger, fromVersion), { indent: 2 }) + "\n");
+    printStdout(dumps(cmdArchive(target, holdoutLedger, fromVersion), { indent: 2 }));
     return 0;
   }
   if (command === "show") {
-    writeStdout(dumps(cmdShow(target), { indent: 2 }) + "\n");
+    printStdout(dumps(cmdShow(target), { indent: 2 }));
     return 0;
   }
   const [runId, versions] = holdoutRun(target);
@@ -708,7 +708,7 @@ export function main(argv: string[]): number {
   const cmd = command === "noise" ? cmdNoise : command === "candidate" ? cmdCandidate : cmdKeep;
   const [doc, notes, changed] = cmd(path, runId, versions);
   if (changed) writeAtomic(path, doc);
-  writeStdout(
+  printStdout(
     dumps(
       new PyDict<unknown>([
         ["record", path],
@@ -719,7 +719,7 @@ export function main(argv: string[]): number {
         ["notes", notes],
       ]),
       { indent: 2 },
-    ) + "\n",
+    ),
   );
   return 0;
 }

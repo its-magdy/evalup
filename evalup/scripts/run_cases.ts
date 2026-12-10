@@ -66,8 +66,10 @@ import {
   secretForms,
   spawnEnv,
   unsafeCaseId,
+  printStderr,
   writeStderr,
-  writeStdout,
+  writeStderrQuiet,
+  writeStdoutRaw,
 } from "./_common.ts";
 import { CookieJar, Message } from "./_cookiejar.ts";
 import * as _exec from "./_exec.ts";
@@ -5559,7 +5561,8 @@ export async function verifyCommand(outDir: string): Promise<number> {
       new PyDict<unknown>([["verified", outDir], ["missing_artifacts", missing]]));
   }
   await pyPrint(dumps(new PyDict<unknown>([["verified", outDir], ["status", "ok"], ["missing_artifacts", []]]),
-    { indent: 2 }));
+    { indent: 2 }),
+  );
   return EXIT_OK;
 }
 
@@ -5601,7 +5604,7 @@ export async function run(plan: JsonValue, outDir: string, resume = false, dryRu
   }
 
   if (notBefore !== null) {
-    writeStderr(dumps(new PyDict<unknown>([["waiting", "not_before"], ["until", utcStamp(notBefore)]])) + "\n");
+    printStderr(dumps(new PyDict<unknown>([["waiting", "not_before"], ["until", utcStamp(notBefore)]])));
     await waitUntil(notBefore);
     runner.startedAt = utcNowStamp();
     if (!resume && nonEmptyDir(outDir)) badInput(`--out ${outDir} filled while --not-before waited; choose a new run id`);
@@ -6360,7 +6363,13 @@ export async function main(argv: string[]): Promise<number> {
     if (e instanceof PyBaseExit) return endWorkers(1, e.interrupt, e.traceback);
     const traceback = `Traceback (most recent call last):\n${e instanceof Error ? (e.stack ?? "") : ""}\n` +
       `${pyErrorText(e)}\n`;
-    writeStderr(traceback);
+    try {
+      // traceback.print_exc(): an ordinary write to sys.stderr, which raises when its reader is gone.
+      writeStderr(traceback);
+    } catch (printed) {
+      if (!(printed instanceof PyOSError)) throw printed;
+      return await endWorkers(1, false, chainedTraceback(traceback, printed));
+    }
     try {
       await pyPrint(dumps(new PyDict<unknown>([["error", `internal error: ${pyErrorText(e)}`]])));
     } catch (printed) {
@@ -6398,7 +6407,7 @@ let HELD_BYTES = 0;
 /** The raw write to fd 1: BrokenPipeError when its reader is gone. */
 function rawWrite(text: string): void {
   try {
-    writeStdout(text);
+    writeStdoutRaw(text);
   } catch (e) {
     if ((e as { code?: unknown }).code === "EPIPE") throw new BrokenPipeError("[Errno 32] Broken pipe", 32);
     throw e;
@@ -6486,7 +6495,7 @@ async function flushStdout(): Promise<boolean> {
 export async function endWorkers(code: number, interrupt = false, stderrAfter = ""): Promise<number> {
   for (const worker of [...LIVE_WORKERS]) await worker.finish();
   await flushStdout();
-  if (stderrAfter) writeStderr(stderrAfter);
+  if (stderrAfter) writeStderrQuiet(stderrAfter);
   const dead = await closeFunctionWorkers();
   // A worker's 120 is its stdout failing to flush at shutdown, "Exception ignored" printed by it: Python's one
   // buffer, so the runner's own flush is not tried again, and an uncaught KeyboardInterrupt still ends the process
@@ -6495,7 +6504,7 @@ export async function endWorkers(code: number, interrupt = false, stderrAfter = 
   if (dead !== null && interrupt && dead.signal === null && dead.code === WORKER_FLUSH_FAILED) dieAs(null, "SIGINT");
   if (dead !== null) dieAs(dead.code, dead.signal);
   if (!(await flushStdout())) {
-    writeStderr("Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n" +
+    writeStderrQuiet("Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n" +
       "BrokenPipeError: [Errno 32] Broken pipe\n");
     if (interrupt) dieAs(null, "SIGINT");
     return 120;

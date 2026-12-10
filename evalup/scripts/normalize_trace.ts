@@ -14,7 +14,7 @@
 //   - A set of span ids is a PyDict used as a set: 1, 1.0 and True are one key, and a list id raises Python's
 //     "unhashable type" TypeError.
 import { ArgumentParser } from "./_argparse.ts";
-import { BadJSON, addVersionFlag, loadText, loadsStrict, writeStdout } from "./_common.ts";
+import { BadJSON, addVersionFlag, loadText, loadsStrict, printStdout } from "./_common.ts";
 import {
   JSONDecodeError,
   type JsonValue,
@@ -292,7 +292,7 @@ export function main(argv: string[]): number {
 
   /** This script's error shape: {"status": "error", "error": ...}, exit 2. */
   const fail: Fail = (message: string): never => {
-    writeStdout(dumps(pyDict<JsonValue>({ status: "error", error: message })) + "\n");
+    printStdout(dumps(pyDict<JsonValue>({ status: "error", error: message })));
     process.exit(2);
   };
 
@@ -454,7 +454,7 @@ export function main(argv: string[]): number {
   }
   const incomplete = spans.length === 0 || orphans.length > 0 || unnamed.length > 0;
 
-  writeStdout(
+  printStdout(
     dumps(
       pyDict<JsonValue>({
         status: incomplete ? "incomplete" : "ok",
@@ -468,7 +468,7 @@ export function main(argv: string[]): number {
         checks,
       }),
       { indent: 2 },
-    ) + "\n",
+    ),
   );
   return 0;
 }

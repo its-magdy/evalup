@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
-import { addVersionFlag, die, loadJson, osPath, unsafeCaseId, writeOutput, writeStdout } from "./_common.ts";
+import { addVersionFlag, die, loadJson, osPath, unsafeCaseId, writeOutput, printStdout } from "./_common.ts";
 import {
   type JsonValue,
   PyDict,
@@ -564,7 +564,7 @@ export function main(argv: string[]): number {
   });
   const out = outFlag || osPath.join(runDir, "rules.json");
   writeOutput(out, dumps(doc, { indent: 2, ensureAscii: false }) + "\n");
-  writeStdout(dumps(pyDict<JsonValue>({ rules_json: out, summary: lines }), { indent: 2, ensureAscii: false }) + "\n");
+  printStdout(dumps(pyDict<JsonValue>({ rules_json: out, summary: lines }), { indent: 2, ensureAscii: false }));
   return 0;
 }
 

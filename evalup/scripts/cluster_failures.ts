@@ -17,7 +17,7 @@ import {
   loadsStrict,
   osErrorStr,
   osPath,
-  writeStdout,
+  printStdout,
 } from "./_common.ts";
 import { type JsonValue, PyDict, type PyTuple, PyValueError, dumps, get, isDict, items, pyDict, pyEq, tuple } from "./_pyjson.ts";
 import { roundF, trueDiv } from "./_pynum.ts";
@@ -231,7 +231,7 @@ export function main(argv: string[]): number {
     clusters,
   });
   writeAtomic(path, doc);
-  writeStdout(dumps(pyDict<JsonValue>({ wrote: path, population, clusters, note }), { indent: 2 }) + "\n");
+  printStdout(dumps(pyDict<JsonValue>({ wrote: path, population, clusters, note }), { indent: 2 }));
   return 0;
 }
 

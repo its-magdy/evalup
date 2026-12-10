@@ -24,7 +24,7 @@ import {
   scriptArgv,
   spawnEnv,
   unsafeCaseId,
-  writeStdout,
+  printStdout,
 } from "./_common.ts";
 import {
   type JsonValue,
@@ -832,9 +832,9 @@ export function main(argv: string[]): number {
   if (a["json"]) {
     facts.set("gate", reasons.length > 0 ? "closed" : "open");
     facts.set("reasons", reasons);
-    writeStdout(dumps(facts, { ensureAscii: false }) + "\n");
+    printStdout(dumps(facts, { ensureAscii: false }));
   } else {
-    writeStdout(render(facts, reasons) + "\n");
+    printStdout(render(facts, reasons));
   }
   return reasons.length > 0 ? 1 : 0;
 }

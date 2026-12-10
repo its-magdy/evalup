@@ -44,7 +44,7 @@ import {
   scriptArgv,
   spawnEnv,
   unsafeCaseId,
-  writeStdout,
+  printStdout,
 } from "./_common.ts";
 import {
   type JsonValue,
@@ -271,7 +271,7 @@ function bisectRight(a: readonly number[], x: number): number {
 
 /** print(json.dumps(doc, indent=2, ensure_ascii=...)). */
 function printJson(doc: unknown, ensureAscii: boolean): void {
-  writeStdout(dumps(doc, { indent: 2, ensureAscii }) + "\n");
+  printStdout(dumps(doc, { indent: 2, ensureAscii }));
 }
 
 // ---------------------------------------------------------------------------------------------------------------

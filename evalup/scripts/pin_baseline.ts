@@ -8,7 +8,7 @@
 import { closeSync, openSync, renameSync, unlinkSync, writeSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
-import { SCHEMA_VERSION, addVersionFlag, die, loadObject, osErrorStr, osPath, writeStdout } from "./_common.ts";
+import { SCHEMA_VERSION, addVersionFlag, die, loadObject, osErrorStr, osPath, printStdout } from "./_common.ts";
 import { type JsonValue, PyDict, PyValueError, dumps, get, isDict, isInt, loads, pyEq, pyLess, truthy } from "./_pyjson.ts";
 import { pyRepr, pyStr, readText, strftime, utcNow, utf8Encode } from "./_pystr.ts";
 import { evaluate, verifyReasons } from "./gate.ts";
@@ -263,7 +263,7 @@ export function main(argv: string[]): number {
     ["replaced", previous !== null && truthy(previous) && previous !== UNREADABLE ? get(previous, "run_id") : null],
     ["notes", notes],
   ]);
-  writeStdout(dumps(out, { indent: 2, ensureAscii: false }) + "\n");
+  printStdout(dumps(out, { indent: 2, ensureAscii: false }));
   return 0;
 }
 

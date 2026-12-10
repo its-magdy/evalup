@@ -8,7 +8,7 @@
 //   - `int * float` converts the int first, correctly rounded (toNumber of a bigint), and raises OverflowError past
 //     the float range exactly where Python does; `float ** int` is _pynum.pyPow (the C library's pow, as CPython).
 import { ArgumentParser } from "./_argparse.ts";
-import { addVersionFlag, die, loadJsonl, requireRange, writeStdout } from "./_common.ts";
+import { addVersionFlag, die, loadJsonl, requireRange, printStdout } from "./_common.ts";
 import { type JsonValue, PyDict, type PyKey, dumps, get, pyDict, pyEq, pySorted, truthy } from "./_pyjson.ts";
 import {
   type PyFloat,
@@ -473,7 +473,7 @@ export function main(argv: string[]): number {
       }
       if (clusterRate === null) die("--holdout-power 0 needs --cluster-rate R (optimize " + "step 4 says how to compute it)");
       requireRange("--cluster-rate", clusterRate, { lo: 0, hi: 1, note: " (it is a share of cases)" });
-      writeStdout(dumps(noHoldoutPower(clusterRate, alpha, bayesThreshold), { indent: 2 }) + "\n");
+      printStdout(dumps(noHoldoutPower(clusterRate, alpha, bayesThreshold), { indent: 2 }));
       return 0;
     }
     if (clusterRate !== null) {
@@ -482,9 +482,8 @@ export function main(argv: string[]): number {
     if (headroom === null) die("--holdout-power needs --headroom C (optimize step 4 says " + "how to estimate it)");
     requireRange("--headroom", headroom, { lo: 0, hi: holdoutPowerArg, note: " (it is a count of holdout cases)" });
     if (noiseDisagreements < 0) die("--noise-disagreements must be >= 0 (got " + `${intStr(noiseDisagreements)})`);
-    writeStdout(
-      dumps(holdoutPower(Number(holdoutPowerArg), headroom, noiseDisagreements, alpha, bayesThreshold), { indent: 2 }) +
-        "\n",
+    printStdout(
+      dumps(holdoutPower(Number(holdoutPowerArg), headroom, noiseDisagreements, alpha, bayesThreshold), { indent: 2 }),
     );
     return 0;
   }
@@ -714,7 +713,7 @@ export function main(argv: string[]): number {
       );
     }
   }
-  writeStdout(dumps(out, { indent: 2 }) + "\n");
+  printStdout(dumps(out, { indent: 2 }));
   return 0;
 }
 

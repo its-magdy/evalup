@@ -18,7 +18,7 @@ import {
   resumeCommand,
   resumeGapS,
   spawnEnv,
-  writeStdout,
+  printStdout,
 } from "./_common.ts";
 import {
   type JsonValue,
@@ -253,7 +253,7 @@ export function main(argv: string[]): number {
       die(`bad input: ${runDir}: no results.json or manifest.yaml; ` + "this is not a run directory run_cases.py has started");
     }
     if (monotonic() - started >= timeoutS) {
-      writeStdout(
+      printStdout(
         dumps(
           pyDict<JsonValue>({
             run_id: osPath.basename(osPath.abspath(runDir)),
@@ -264,7 +264,7 @@ export function main(argv: string[]): number {
             waited_s: waited(started),
           }),
           { ensureAscii: false },
-        ) + "\n",
+        ),
       );
       return STILL_RUNNING;
     }
@@ -282,7 +282,7 @@ export function main(argv: string[]): number {
         last_event: lastLogEvent(runDir),
         waited_s: waited(started),
       });
-      writeStdout(dumps(report, { ensureAscii: false }) + "\n");
+      printStdout(dumps(report, { ensureAscii: false }));
       return 0;
     }
     const proc = runnerProcess(runDir);
@@ -305,12 +305,12 @@ export function main(argv: string[]): number {
       if (notBefore) out.set("not_before", notBefore);
       if (!plan) out.set("plan_note", PLAN_NOTE);
       out.set("holdout_look", "a resume spends no new one: the ledger " + "holds one row per run id");
-      writeStdout(dumps(out, { ensureAscii: false }) + "\n");
+      printStdout(dumps(out, { ensureAscii: false }));
       return RUNNER_GONE;
     }
     if (monotonic() - started >= timeoutS) {
       const runIdRaw = get(results ?? new PyDict<JsonValue>(), "run_id");
-      writeStdout(
+      printStdout(
         dumps(
           pyDict<JsonValue>({
             run_id: truthy(runIdRaw) ? runIdRaw : osPath.basename(osPath.abspath(runDir)),
@@ -321,7 +321,7 @@ export function main(argv: string[]): number {
             waited_s: waited(started),
           }),
           { ensureAscii: false },
-        ) + "\n",
+        ),
       );
       return STILL_RUNNING;
     }

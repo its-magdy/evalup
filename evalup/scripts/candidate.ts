@@ -39,6 +39,7 @@ import {
   spawnEnv,
   unsafeCaseId,
   writeStderr,
+  printStdout,
   writeStdout,
 } from "./_common.ts";
 import { unifiedDiff } from "./_difflib.ts";
@@ -317,7 +318,7 @@ export function cmdBegin(a: Args): number {
   }
   const doc = pyDict<JsonValue>({ schema_version: SCHEMA_VERSION, id: a.id, app: appRoot, began_at: now(), files: entries });
   writeRecord(cdir, doc);
-  writeStdout(
+  printStdout(
     dumps(
       pyDict<JsonValue>({
         candidate: a.id,
@@ -325,7 +326,7 @@ export function cmdBegin(a: Args): number {
         snapshotted: entries.map((e) => e.get("path") as JsonValue),
       }),
       { indent: 2 },
-    ) + "\n",
+    ),
   );
   return 0;
 }
@@ -358,7 +359,7 @@ export function cmdDiff(a: Args): number {
   writeBytesAtomic(patch, utf8Encode(chunks.join("")));
   doc.set("diffed_at", now());
   writeRecord(cdir, doc);
-  writeStdout(dumps(pyDict<JsonValue>({ candidate: a.id, diff: patch, changed }), { indent: 2 }) + "\n");
+  printStdout(dumps(pyDict<JsonValue>({ candidate: a.id, diff: patch, changed }), { indent: 2 }));
   return 0;
 }
 
@@ -405,7 +406,7 @@ export function cmdRevert(a: Args): number {
     }
     restored.push(entry.get("path") as string);
   }
-  writeStdout(
+  printStdout(
     dumps(
       pyDict<JsonValue>({
         candidate: a.id,
@@ -416,7 +417,7 @@ export function cmdRevert(a: Args): number {
         verified: true,
       }),
       { indent: 2 },
-    ) + "\n",
+    ),
   );
   return 0;
 }

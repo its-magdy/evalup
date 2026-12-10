@@ -32,7 +32,7 @@ import {
   replaySha256BeforeHashed,
   runBounded,
   unsafeCaseId,
-  writeStdout,
+  printStdout,
 } from "./_common.ts";
 import {
   type JsonValue,
@@ -2770,7 +2770,7 @@ export function main(argv: string[]): number {
     summary.set("traceability", traceability);
   }
   const errors = rep.findings.filter((f) => f.get("severity") === "ERROR").length;
-  writeStdout(
+  printStdout(
     dumps(
       pyDict<JsonValue>({
         harness_version: HARNESS_VERSION,
@@ -2782,7 +2782,7 @@ export function main(argv: string[]): number {
         warn_count: rep.findings.length - errors,
       }),
       { indent: 2 },
-    ) + "\n",
+    ),
   );
   return rep.hasErrors() ? 1 : 0;
 }

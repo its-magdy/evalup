@@ -18,7 +18,7 @@ import {
   optionalMapping,
   requireList,
   requireRange,
-  writeStdout,
+  printStdout,
 } from "./_common.ts";
 import {
   type JsonValue,
@@ -313,9 +313,8 @@ export function main(argv: string[]): number {
   const spec = optionalMapping("expect.result", get(expect, "result"));
   if (!truthy(spec) || (!spec.has("scalar") && !spec.has("rows"))) {
     // Nothing to score for this layer — not every case is a data question.
-    writeStdout(
-      dumps(pyDict<JsonValue>({ layer: "execution", verdict: "unscored", checks: [], unscorable: 0 }), { indent: 2 }) +
-        "\n",
+    printStdout(
+      dumps(pyDict<JsonValue>({ layer: "execution", verdict: "unscored", checks: [], unscorable: 0 }), { indent: 2 }),
     );
     return 0;
   }
@@ -328,7 +327,7 @@ export function main(argv: string[]): number {
   const actual = loadObject(a["actual"] as string);
   if (truthy(get(actual, "missing"))) {
     const reason = get(actual, "reason", "runner could not extract a result set");
-    writeStdout(
+    printStdout(
       dumps(
         pyDict<JsonValue>({
           layer: "execution",
@@ -337,7 +336,7 @@ export function main(argv: string[]): number {
           unscorable: 1,
         }),
         { indent: 2 },
-      ) + "\n",
+      ),
     );
     return 0;
   }
@@ -354,7 +353,7 @@ export function main(argv: string[]): number {
   }
 
   const status = check.get("status") as string;
-  writeStdout(
+  printStdout(
     dumps(
       pyDict<JsonValue>({
         layer: "execution",
@@ -363,7 +362,7 @@ export function main(argv: string[]): number {
         unscorable: status === "unscorable" ? 1 : 0,
       }),
       { indent: 2 },
-    ) + "\n",
+    ),
   );
   return 0;
 }

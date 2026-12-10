@@ -23,7 +23,7 @@ import {
   requireList,
   requireMapping,
   runBounded,
-  writeStdout,
+  printStdout,
 } from "./_common.ts";
 import {
   JSONDecodeError,
@@ -341,7 +341,7 @@ export function main(argv: string[]): number {
   else if (statuses.includes("pass")) verdict = "pass";
   else verdict = "unscored";
   const unscorable = statuses.filter((s) => s === "unscorable").length;
-  writeStdout(
+  printStdout(
     dumps(
       pyDict<JsonValue>({
         layer: "answer",
@@ -352,7 +352,7 @@ export function main(argv: string[]): number {
         unscorable,
       }),
       { indent: 2 },
-    ) + "\n",
+    ),
   );
   return 0;
 }

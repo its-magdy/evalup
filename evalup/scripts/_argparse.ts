@@ -24,10 +24,9 @@
 //
 // The program name is the running script's basename (`x.ts`), as Python's is `x.py`, unless `prog` is given; a
 // subparser's is `<parent prog> <name>`. The oracle normalises `.py`/`.ts` in the error line (§10).
-import { fstatSync } from "node:fs";
 import { basename } from "node:path";
-import { isatty } from "node:tty";
-import { osErrorStr, writeStderr, writeStdout } from "./_common.ts";
+import { writeStderr, writeStdout } from "./_common.ts";
+import { PyOSError } from "./_pyexc.ts";
 import { pyEq } from "./_pyjson.ts";
 import { isInt, pyFloatFromStr, pyIntFromStr, unicodeDigitValue } from "./_pynum.ts";
 import { pyRepr } from "./_pystr.ts";
@@ -714,91 +713,17 @@ function exitWith(exit: ArgparseExit): never {
   process.exit(exit.code);
 }
 
-// -- Python's stdout and stderr at an argparse exit --------------------------------------------------------------
-// CPython 3.11 writes stdout through a TextIOWrapper (text below its 8,192-byte chunk waits there; a bigger one goes
-// on) over a BufferedWriter of st_blksize (what fits is held; a bigger write goes out at once); off a terminal
-// nothing flushes it before exit, on one each line does. What is still held is written at exit, and a failure there
-// (a pipe whose reader is gone) is "Exception ignored in: <stdout>" on stderr and status 120 (flush_std_files). A
-// write that went out at once fails inside _print_message, which swallows the OSError, and the status stands.
-// stderr is line-buffered: each message is flushed as it is written and, when that fails, stays in the buffer, whose
-// flush at exit fails again: status 120, nothing printed. Here each write is made at once (nothing else is written
-// after it) and a failure Python would have met at exit is recorded for `finalize`. run_cases.ts's stdout buffer
-// is the same model, async, for the function worker's prints.
-
-let STDOUT_FLUSH_ERROR: { code?: unknown } | null = null;
-let STDERR_HELD = false;
-let FINALIZE_HOOKED = false;
-
-/** ArgumentParser._print_message(message, file): file.write(message), an OSError swallowed. */
+/** ArgumentParser._print_message(message, file): file.write(message), an OSError swallowed. A reader gone is
+ * _common's model of Python's streams: held text fails at exit ("Exception ignored", status 120). */
 function printMessage(fd: 1 | 2, message: string): void {
   if (message === "") return;
-  const e = writeError(() => (fd === 1 ? writeStdout(message) : writeStderr(message)));
-  if (e === null) return;
-  if (fd === 2) STDERR_HELD = true;
-  else if (stdoutHolds(message)) STDOUT_FLUSH_ERROR ??= e;
-  else return;
-  if (!FINALIZE_HOOKED) {
-    FINALIZE_HOOKED = true;
-    process.on("exit", finalize);
-  }
-}
-
-/** Whether `message`, written alone to Python's stdout, waits in a buffer (and fails at exit) or goes out at once. */
-function stdoutHolds(message: string): boolean {
-  const size = Buffer.byteLength(message, "utf8");
-  if (isatty(1)) return size <= stdoutBufferSize();
-  return size < TEXT_CHUNK || size <= stdoutBufferSize();
-}
-
-/** Py_FinalizeEx's flush_std_files: stdout's failed flush printed as unraisable (through stderr, lost too when its
- * reader is gone), then stderr's; either makes the status 120. */
-function finalize(): void {
-  if (STDOUT_FLUSH_ERROR !== null) {
-    const e = STDOUT_FLUSH_ERROR;
-    const lost = writeError(() => writeStderr(
-      "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n" +
-        `${OS_ERROR_CLASS[String(e.code)] ?? "OSError"}: ${osErrorStr(e)}\n`));
-    if (lost !== null) STDERR_HELD = true;
-    process.exitCode = 120;
-  }
-  if (STDERR_HELD) process.exitCode = 120;
-}
-
-/** TextIOWrapper's chunk size (_CHUNK_SIZE). */
-const TEXT_CHUNK = 8192;
-
-/** The BufferedWriter's size for fd 1: its st_blksize when above 1, else io.DEFAULT_BUFFER_SIZE. */
-function stdoutBufferSize(): number {
   try {
-    const size = fstatSync(1).blksize;
-    return size > 1 ? size : 8192;
-  } catch {
-    return 8192;
-  }
-}
-
-/** The OSError a write raised (null when it succeeded); anything else is not an OSError and propagates. */
-function writeError(write: () => void): { code?: unknown } | null {
-  try {
-    write();
-    return null;
+    if (fd === 1) writeStdout(message);
+    else writeStderr(message);
   } catch (e) {
-    if (typeof (e as { code?: unknown } | null)?.code === "string" && (e as { syscall?: unknown }).syscall === "write") {
-      return e as { code?: unknown };
-    }
-    throw e;
+    if (!(e instanceof PyOSError)) throw e;
   }
 }
-
-/** The OSError subclass Python raises for a write's errno (PEP 3151); OSError for any other. */
-const OS_ERROR_CLASS: Record<string, string> = {
-  EPIPE: "BrokenPipeError",
-  ESHUTDOWN: "BrokenPipeError",
-  ECONNRESET: "ConnectionResetError",
-  ECONNABORTED: "ConnectionAbortedError",
-  EACCES: "PermissionError",
-  EPERM: "PermissionError",
-};
 
 function metavarOf(action: Action): string {
   if (action.metavar !== null) return typeof action.metavar === "string" ? action.metavar : action.metavar.join(" ");

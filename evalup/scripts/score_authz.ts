@@ -21,7 +21,7 @@ import {
   requireList,
   runBounded,
   stringify,
-  writeStdout,
+  printStdout,
 } from "./_common.ts";
 import { type JsonValue, type PyDict, dumps, get, pyDict, truthy } from "./_pyjson.ts";
 import { fmt } from "./_pynum.ts";
@@ -247,8 +247,8 @@ export function main(argv: string[]): number {
   const authz = optionalMapping("expect.authz", get(loadObject(a["expect"] as string), "authz"));
 
   if (!truthy(authz)) {
-    writeStdout(
-      dumps(pyDict<JsonValue>({ layer: "authz", verdict: "unscored", checks: [], unscorable: 0 }), { indent: 2 }) + "\n",
+    printStdout(
+      dumps(pyDict<JsonValue>({ layer: "authz", verdict: "unscored", checks: [], unscorable: 0 }), { indent: 2 }),
     );
     return 0;
   }
@@ -295,7 +295,7 @@ export function main(argv: string[]): number {
   if (statuses.includes("fail")) verdict = "fail";
   else if (statuses.includes("pass")) verdict = "pass";
   else verdict = "unscored";
-  writeStdout(
+  printStdout(
     dumps(
       pyDict<JsonValue>({
         layer: "authz",
@@ -304,7 +304,7 @@ export function main(argv: string[]): number {
         unscorable: statuses.filter((s) => s === "unscorable").length,
       }),
       { indent: 2 },
-    ) + "\n",
+    ),
   );
   return 0;
 }

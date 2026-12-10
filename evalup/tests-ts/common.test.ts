@@ -661,3 +661,81 @@ describe("stage 4-F: rmtreeIgnoreErrors is CPython 3.11's fd-based shutil.rmtree
     expect(existsSync(join(ts, "t", "e600"))).toBe(false);
   });
 });
+
+describe("stage 4-F: a CLI's ordinary output into a stream whose reader is gone, as CPython 3.11", () => {
+  // writeStdout/writeStderr keep Python's byte counts (TextIOWrapper's 8,192-byte chunk over a BufferedWriter of
+  // st_blksize), so a reader gone is Python's: held output fails at exit ("Exception ignored", 120), a print bigger
+  // than the buffer raises BrokenPipeError at once (uncaught: exit 1), a crash whose traceback cannot reach stderr
+  // is 120. Measured on all 31 CLIs (207 cases, .handoff/epipe/out_cmp.py, 4-F). Each case runs the Python CLI
+  // beside the TypeScript one; Python's side is held to 3.11's answers only when it is 3.11 (3.14 words the
+  // unraisable line otherwise, and its pathlib and shutdown differ on two of these cases).
+  const PY311 = Bun.spawnSync([PYTHON, "-c", "import sys; print(sys.version_info[:2] == (3, 11))"], { stdout: "pipe" })
+    .stdout.toString().trim() === "True";
+  const IGNORED = "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n" +
+    "BrokenPipeError: [Errno 32] Broken pipe\n";
+  const HARNESS = [
+    "import os, subprocess, sys",
+    "closed = sys.argv[1]",
+    "r, w = os.pipe(); os.close(r)",
+    "out = w if closed == 'out' else subprocess.PIPE",
+    "err = w if closed == 'err' else subprocess.PIPE",
+    "p = subprocess.run(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=out, stderr=err)",
+    "sys.stdout.buffer.write((p.stdout or b'') + b'|' + (p.stderr or b''))",
+    "sys.exit(p.returncode)",
+  ].join("\n");
+  const dir = mkdtempSync(join(tmpdir(), "evalup-pipe-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "answer.txt"), "hello ".repeat(100));
+  writeFileSync(join(dir, "small.json"), '{"answer": {"must_contain": ["hello"]}}');
+  writeFileSync(join(dir, "big.json"), dumps(pyDict({ answer: pyDict({
+    must_contain: Array.from({ length: 3000 }, (_, i) => `word${i}`) }) })));
+  const LONG = "/nonexistent-4f/" + "a".repeat(20000);
+
+  function both(closed: string, cli: string, args: string[]): { ts: [number, string]; py: [number, string] } {
+    const run = (argv: string[]): [number, string] => {
+      const p = Bun.spawnSync([PYTHON, "-c", HARNESS, closed, ...argv], { stdout: "pipe", stderr: "inherit" });
+      return [p.exitCode ?? -1, p.stdout.toString()];
+    };
+    return {
+      ts: run([...scriptArgv(join(SCRIPTS, `${cli}.ts`)), ...args]),
+      py: run([PYTHON, join(SCRIPTS, `${cli}.py`), ...args]),
+    };
+  }
+
+  test("a small output is held and fails at exit: Exception ignored, 120", () => {
+    for (const [cli, args] of [
+      ["stats", ["--holdout-power", "20"]],
+      ["score_answer", [join(dir, "answer.txt"), join(dir, "small.json")]],
+      ["validate_cases", ["--cases", join(dir, "missing.yaml")]],
+    ] as [string, string[]][]) {
+      const { ts, py } = both("out", cli, args);
+      expect([cli, ts[0]]).toEqual([cli, 120]);
+      expect(ts[1]).toBe("|" + IGNORED);
+      if (PY311) expect([cli, py[0], py[1]]).toEqual([cli, 120, "|" + IGNORED]);
+    }
+  });
+
+  test("a print bigger than the buffer raises BrokenPipeError at once: uncaught, exit 1, nothing held", () => {
+    for (const [cli, args] of [
+      ["score_answer", [join(dir, "answer.txt"), join(dir, "big.json")]],
+      ["stats", [LONG, LONG]],
+    ] as [string, string[]][]) {
+      const { ts, py } = both("out", cli, args);
+      expect([cli, ts[0]]).toEqual([cli, 1]);
+      if (PY311) expect([cli, py[0]]).toEqual([cli, 1]);
+      for (const side of PY311 ? [ts[1], py[1]] : [ts[1]]) {
+        expect(side.includes("BrokenPipeError: [Errno 32] Broken pipe")).toBe(true);
+        expect(side.includes("Exception ignored")).toBe(false);
+      }
+    }
+  });
+
+  test("stderr's reader gone: the output stands, and a crash's traceback that cannot be written is 120", () => {
+    const fine = both("err", "stats", ["--holdout-power", "20"]);
+    expect(fine.ts[0]).toBe(2);
+    if (PY311) expect(fine.ts).toEqual(fine.py);
+    const crash = both("err", "build_review_viewer", [LONG]);
+    expect(crash.ts[0]).toBe(120);
+    if (PY311) expect(crash.py[0]).toBe(120);
+  });
+});

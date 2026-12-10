@@ -32,7 +32,7 @@ import {
   makedirs,
   osErrorStr,
   osPath,
-  writeStdout,
+  printStdout,
 } from "./_common.ts";
 import { PyValueError, dumps, pyDict } from "./_pyjson.ts";
 import { pyRepr, strip, utf8Decode, utf8Encode } from "./_pystr.ts";
@@ -255,7 +255,7 @@ export function main(argv: string[]): number {
       die(`wrote ${real}, but cannot delete --from: ${osErrorText(e, src)}`);
     }
   }
-  writeStdout(dumps(pyDict({ wrote: real, bytes: utf8Encode(text).length, replaced, moved })) + "\n");
+  printStdout(dumps(pyDict({ wrote: real, bytes: utf8Encode(text).length, replaced, moved })));
   return 0;
 }
 
