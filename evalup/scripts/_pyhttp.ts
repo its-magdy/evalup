@@ -1768,9 +1768,10 @@ export class HTTPConnection {
     if (!skipAcceptEncoding) this.putheader("Accept-Encoding", "identity");
   }
 
+  /** _contains_disallowed_method_pchar_re: [\x00-\x1f] (DEL is allowed in a method). */
   private validateMethod(method: string): void {
-    const c = firstDisallowed(method, 0x1f);
-    if (c !== null && c.charCodeAt(0) !== 0x7f) {
+    const c = [...method].find((ch) => ch.charCodeAt(0) <= 0x1f) ?? null;
+    if (c !== null) {
       throw new PyValueError(`method can't contain control characters. ${pyRepr(method)} (found at least ${pyRepr(c)})`);
     }
   }
