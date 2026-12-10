@@ -28,11 +28,11 @@
 import dns from "node:dns";
 import net from "node:net";
 import { Duplex } from "node:stream";
-import { constants as osConstants } from "node:os";
+import { constants as osConstants, totalmem } from "node:os";
 import tls from "node:tls";
 import { HARNESS_VERSION, monotonic, osErrorStr } from "./_common.ts";
 import { PyValueError } from "./_pyjson.ts";
-import { pyIntFromStr } from "./_pynum.ts";
+import { PyOverflowError, pyIntFromStr } from "./_pynum.ts";
 import { PyUnicodeEncodeError, isDigit, lower, pyRepr, split, strip, utf8Decode, utf8Encode } from "./_pystr.ts";
 
 const DARWIN = process.platform === "darwin";
@@ -1096,6 +1096,15 @@ async function wrapSocket(raw: PySocket, context: SSLContext, serverHostname: st
   });
 }
 
+const INT_MAX = 2n ** 31n - 1n;
+// The largest PyBytes_FromStringAndSize(NULL, n) can get (n + 33 bytes of malloc): see SocketFile.read.
+const MALLOC_LIMIT = DARWIN ? 1n << 46n : BigInt(totalmem());
+
+/** MemoryError: str() is "". */
+export class PyMemoryError extends Error {
+  override name = "MemoryError";
+}
+
 /** sock.makefile("rb"): io.BufferedReader's readline(limit) and read(n) over recv(). */
 class SocketFile {
   sock: PySocket;
@@ -1113,9 +1122,23 @@ class SocketFile {
     }
   }
 
-  /** read(n): n bytes, fewer only at EOF; read() or a negative n: everything to EOF. */
+  /** read(n): n bytes, fewer only at EOF; read() or read(-1): everything to EOF. A hostile size (a chunk size
+   * or Content-Length that _safe_read passes on) fails as io.BufferedReader.read does, measured on 3.11:
+   * n >= 2**63 is OverflowError and n < -1 ValueError (neither caught by urllib's callers: exit 1, §4.11); n is
+   * allocated before it is read, so one past what malloc gives is MemoryError (an approximation: macOS's limit
+   * is its 64 TiB address space less what is mapped, Linux's here the physical memory overcommit allows); on
+   * macOS a plain socket's recv() of more than INT_MAX bytes is OSError EINVAL, while Linux reads on and TLS
+   * (SSL_read_ex) has no such limit, so those end in IncompleteRead. */
   async read(n: bigint | number | null = null): Promise<Buffer> {
+    if (n !== null && BigInt(n) >= 1n << 63n) throw new PyOverflowError("cannot fit 'int' into an index-sized integer");
+    if (n !== null && BigInt(n) < -1n) throw new PyValueError("read length must be non-negative or -1");
     const want = n === null || BigInt(n) < 0n ? null : BigInt(n);
+    if (want !== null && want > BigInt(this.sock.buffered)) {
+      if (want + 33n > MALLOC_LIMIT) throw new PyMemoryError("");
+      if (DARWIN && !this.sock.secure && want - BigInt(this.sock.buffered) > INT_MAX) {
+        throw new PyOSError(osErrorStr({ code: "EINVAL" }), errnoOf("EINVAL"));
+      }
+    }
     for (;;) {
       if (want !== null && BigInt(this.sock.buffered) >= want) return this.sock.take(Number(want));
       if (!(await this.sock.fill())) return this.sock.take(this.sock.buffered);
@@ -1542,8 +1565,8 @@ export class HTTPResponse {
     }
   }
 
-  /** _safe_read(amt): exactly `amt` bytes, or IncompleteRead(data, amt - len(data)). A negative amt reads to
-   * EOF, as fp.read(-n) does. */
+  /** _safe_read(amt): exactly `amt` bytes, or IncompleteRead(data, amt - len(data)). A chunk size of -1 reads
+   * to EOF (fp.read(-1)); any other negative one is fp.read's ValueError, uncaught (SocketFile.read). */
   private async safeRead(amt: bigint): Promise<Buffer> {
     const data = await (this.fp as SocketFile).read(amt);
     if (BigInt(data.length) < amt) throw new IncompleteRead(data, amt - BigInt(data.length));

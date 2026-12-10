@@ -4,6 +4,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import net from "node:net";
 
+import { PyValueError } from "../scripts/_pyjson.ts";
 import {
   BadStatusLine,
   ConnectionRefusedError,
@@ -11,6 +12,7 @@ import {
   HTTPException,
   IncompleteRead,
   InvalidURL,
+  PyOSError,
   RemoteDisconnected,
   Request,
   SSLError,
@@ -53,6 +55,9 @@ const REPLIES: Record<string, Buffer | "stall" | "close"> = {
   "/302": Buffer.from("HTTP/1.1 302 Found\r\nLocation: /echo-method\r\nContent-Length: 0\r\n\r\n"),
   "/307": Buffer.from("HTTP/1.1 307 Temporary Redirect\r\nLocation: /ok\r\nContent-Length: 0\r\n\r\n"),
   "/404": Buffer.from("HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\n\r\nnope"),
+  "/chunk-minus-5": Buffer.from("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n-5\r\nabc"),
+  "/cl-2-63": Buffer.from("HTTP/1.1 200 OK\r\nContent-Length: 9223372036854775808\r\n\r\nabc"),
+  "/cl-2-32": Buffer.from("HTTP/1.1 200 OK\r\nContent-Length: 4294967296\r\n\r\nabc"),
   "/stall": "stall",
   "/close": "close",
 };
@@ -189,6 +194,22 @@ describe("the errors are Python's, worded as Python words them", () => {
     expect(gone).toBeInstanceOf(RemoteDisconnected);
     expect(isHTTPException(gone)).toBe(true);
     expect((gone as Error).message).toBe("Remote end closed connection without response");
+  });
+
+  test("hostile sizes fail as io.BufferedReader.read does", async () => {
+    const minus = await failure("/chunk-minus-5");
+    expect(minus).toBeInstanceOf(PyValueError);
+    expect((minus as Error).message).toBe("read length must be non-negative or -1");
+    const huge = await failure("/cl-2-63");
+    expect((huge as Error).name).toBe("OverflowError");
+    expect((huge as Error).message).toBe("cannot fit 'int' into an index-sized integer");
+    const big = await failure("/cl-2-32");
+    if (process.platform === "darwin") {
+      expect(big).toBeInstanceOf(PyOSError);
+      expect((big as Error).message).toBe("[Errno 22] Invalid argument");
+    } else {
+      expect((big as Error).message).toBe("IncompleteRead(3 bytes read, 4294967293 more expected)");
+    }
   });
 
   test("a read that waits past the timeout is socket.timeout, unwrapped", async () => {
