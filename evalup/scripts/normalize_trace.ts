@@ -1,0 +1,476 @@
+// OTel trace -> evalup trajectory normalizer: a 1:1 port of normalize_trace.py (docs/ts-port-handoff.md, stage 2b).
+// The Python module's docstring is the documentation (and its --help text); each function here names its Python
+// twin.
+//
+// Where the port differs in form, not in result:
+//   - The input is any JSON a mapping_shim emitted, and the Python probes it with `in`, `.get`, iteration and `int()`
+//     the way Python defines them on every type: `"x" in v` is a key test on a dict, an element test on a list and a
+//     substring test on a str; iterating a dict gives its keys and a str its characters; `int()` truncates a float.
+//     The local helpers below (pyIn, pyGet, pyIter, pyIndex, pyInt) do the same, and raise where Python raises, so a
+//     shape the Python crashes on (exit 1, a traceback) crashes here too (exit 1, Bun's uncaught-error report). The
+//     traceback text is not reproduced.
+//   - A timestamp or token count past 2^53 is a bigint (OTLP's int64 nanoseconds are), compared and subtracted
+//     exactly, as Python's int is.
+//   - A set of span ids is a PyDict used as a set: 1, 1.0 and True are one key, and a list id raises Python's
+//     "unhashable type" TypeError.
+import { ArgumentParser } from "./_argparse.ts";
+import { BadJSON, addVersionFlag, loadText, loadsStrict, printStdout } from "./_common.ts";
+import {
+  JSONDecodeError,
+  type JsonValue,
+  PyDict,
+  type PyKey,
+  PyRecursionError,
+  PyTypeError,
+  PyValueError,
+  dumps,
+  isDict,
+  isInt,
+  isStr,
+  loads,
+  pyDict,
+  pyEq,
+  pySorted,
+  pyTypeName,
+  truthy,
+} from "./_pyjson.ts";
+import { type PyFloatValue, PyOverflowError, isFloat, pyIntFromStr, roundF, toNumber } from "./_pynum.ts";
+import { cpArray, isDigit, pyRepr, splitlines, strip } from "./_pystr.ts";
+
+type Dict = PyDict<JsonValue, PyKey>;
+type Int = number | bigint;
+
+// ---------------------------------------------------------------------------------------------------------------
+// Python's operators on a value of any JSON type (see the header).
+
+/** `key in v`. */
+function pyIn(key: string, v: unknown): boolean {
+  if (isDict(v)) return (v as Dict).has(key);
+  if (Array.isArray(v)) return v.some((x) => pyEq(x, key));
+  if (typeof v === "string") return v.includes(key);
+  throw new PyTypeError(`argument of type '${pyTypeName(v)}' is not iterable`);
+}
+
+/** `v.get(key, dflt)`: an AttributeError on anything but a dict. */
+function pyGet(v: unknown, key: PyKey, dflt: JsonValue = null): JsonValue {
+  if (isDict(v)) {
+    const d = v as Dict;
+    return d.has(key) ? (d.get(key) as JsonValue) : dflt;
+  }
+  throw new PyTypeError(`'${pyTypeName(v)}' object has no attribute 'get'`);
+}
+
+/** `v[key]` with a str key. */
+function pyIndex(v: unknown, key: string): JsonValue {
+  if (isDict(v)) {
+    const d = v as Dict;
+    if (!d.has(key)) throw new Error(`KeyError: ${pyRepr(key)}`);
+    return d.get(key) as JsonValue;
+  }
+  if (Array.isArray(v)) throw new PyTypeError("list indices must be integers or slices, not str");
+  if (typeof v === "string") throw new PyTypeError("string indices must be integers");
+  throw new PyTypeError(`'${pyTypeName(v)}' object is not subscriptable`);
+}
+
+/** `for x in v`. */
+function pyIter(v: unknown): JsonValue[] {
+  if (Array.isArray(v)) return v as JsonValue[];
+  if (isDict(v)) return [...(v as Dict).keys()] as JsonValue[];
+  if (typeof v === "string") return cpArray(v);
+  throw new PyTypeError(`'${pyTypeName(v)}' object is not iterable`);
+}
+
+/** An int in the value model: a number when it fits in 2^53, else a bigint. */
+function intOf(x: bigint): Int {
+  return x >= -9007199254740991n && x <= 9007199254740991n ? Number(x) : x;
+}
+
+/** `int(v)`. */
+function pyInt(v: unknown): Int {
+  if (typeof v === "string") return pyIntFromStr(v);
+  if (typeof v === "boolean") return v ? 1 : 0;
+  if (isInt(v)) return v;
+  if (isFloat(v)) {
+    const x = toNumber(v);
+    if (Number.isNaN(x)) throw new PyValueError("cannot convert float NaN to integer");
+    if (!Number.isFinite(x)) throw new PyOverflowError("cannot convert float infinity to integer");
+    return intOf(BigInt(Math.trunc(x)));
+  }
+  throw new PyTypeError(
+    `int() argument must be a string, a bytes-like object or a real number, not '${pyTypeName(v)}'`,
+  );
+}
+
+/** Python's int + int. */
+function intAdd(a: Int, b: Int): Int {
+  return intOf(BigInt(a) + BigInt(b));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+
+/** any_value: OTLP AnyValue -> native value. 0 and false are real values; an unrecognized or empty AnyValue ->
+ * None. */
+function anyValue(v: unknown): JsonValue {
+  for (const t of ["stringValue", "intValue", "doubleValue", "boolValue", "bytesValue"]) {
+    if (pyIn(t, v)) return pyIndex(v, t);
+  }
+  if (pyIn("arrayValue", v)) {
+    return pyIter(pyGet(pyIndex(v, "arrayValue"), "values", [])).map((x) => anyValue(x));
+  }
+  if (pyIn("kvlistValue", v)) {
+    const out: Dict = new PyDict<JsonValue, PyKey>();
+    for (const kv of pyIter(pyGet(pyIndex(v, "kvlistValue"), "values", []))) {
+      const key = pyGet(kv, "key") as PyKey;
+      out.set(key, anyValue(pyGet(kv, "value", new PyDict())));
+    }
+    return out as unknown as JsonValue;
+  }
+  return null;
+}
+
+/** attr_dict */
+function attrDict(span: Dict): Dict {
+  const out: Dict = new PyDict<JsonValue, PyKey>();
+  for (const kv of pyIter(pyGet(span, "attributes", []))) {
+    const key = pyGet(kv, "key") as PyKey;
+    out.set(key, anyValue(pyGet(kv, "value", new PyDict())));
+  }
+  return out;
+}
+
+/** nano: OTLP encodes int64 timestamps as JSON strings. Anything unparseable is None. */
+function nano(value: JsonValue): Int | null {
+  if (value === null) return null;
+  try {
+    return pyInt(value);
+  } catch (e) {
+    if (e instanceof PyTypeError || e instanceof PyValueError) return null;
+    throw e;
+  }
+}
+
+/** start_key: spans with an unusable start time sort first. */
+function startKey(span: Dict): Int {
+  const value = nano(pyGet(span, "startTimeUnixNano"));
+  return value !== null ? value : 0;
+}
+
+/** duration_ms: None when either timestamp is missing, unparseable, or the pair is inconsistent. */
+function durationMs(span: Dict): PyFloatValue | null {
+  const start = nano(pyGet(span, "startTimeUnixNano"));
+  const end = nano(pyGet(span, "endTimeUnixNano"));
+  if (start === null || end === null) return null;
+  const dur = toNumber(BigInt(end) - BigInt(start)) / 1e6;
+  return dur >= 0 ? roundF(dur, 1) : null;
+}
+
+/** flatten_otlp: accept OTLP TracesData, a list of TracesData (JSONL pre-parsed), or a raw span list. */
+function flattenOtlp(doc: JsonValue): Dict[] {
+  if (Array.isArray(doc) && doc.length > 0 && isDict(doc[0]) && !(doc[0] as Dict).has("resourceSpans")) {
+    return doc.filter((s) => isDict(s)) as Dict[];
+  }
+  const docs = Array.isArray(doc) ? doc : [doc];
+  const spans: Dict[] = [];
+  for (const d of docs) {
+    if (!isDict(d)) continue;
+    for (const rs of pyIter(pyGet(d, "resourceSpans", []))) {
+      if (!isDict(rs)) continue;
+      for (const ss of pyIter(pyGet(rs, "scopeSpans", []))) {
+        if (!isDict(ss)) continue;
+        for (const s of pyIter(pyGet(ss, "spans", []))) if (isDict(s)) spans.push(s);
+      }
+    }
+  }
+  return spans;
+}
+
+/** has_parent: True when the span declares a real parent. */
+function hasParent(span: Dict): boolean {
+  const parent = pyGet(span, "parentSpanId");
+  if (!isStr(parent) || !strip(parent)) return false;
+  const chars = new Set(cpArray(strip(parent)));
+  // Character-set tests, not a strip().
+  if ([...chars].every((c) => c === "0")) return false; // all-zero hex
+  if ([...chars].every((c) => c === "A" || c === "=")) return false; // all-zero bytes, base64
+  return true;
+}
+
+/** span_error: the error a span ended with, or None. */
+function spanError(span: Dict, at: Dict): JsonValue {
+  const errorType = pyGet(at, "error.type");
+  if (isStr(errorType) && strip(errorType)) return errorType;
+  const status = pyGet(span, "status");
+  if (isDict(status)) {
+    const code = pyGet(status, "code");
+    if ([2, "2", "STATUS_CODE_ERROR"].some((x) => pyEq(code, x))) {
+      const message = pyGet(status, "message");
+      return isStr(message) && strip(message) ? message : "STATUS_CODE_ERROR";
+    }
+  }
+  return null;
+}
+
+/** int_or_zero */
+function intOrZero(v: JsonValue): Int {
+  try {
+    return pyInt(truthy(v) ? v : 0);
+  } catch (e) {
+    if (e instanceof PyTypeError || e instanceof PyValueError) return 0;
+    throw e;
+  }
+}
+
+// gen_ai span attribute -> the trajectory's usage key. Recorded only when the span carried the attribute.
+const CACHE_ATTRS: readonly (readonly [string, string])[] = [
+  ["gen_ai.usage.cache_read.input_tokens", "cache_read_input_tokens"],
+  ["gen_ai.usage.cache_creation.input_tokens", "cache_write_input_tokens"],
+];
+
+/** cache_count: a cache count as an int, or the raw value when it is not a whole non-negative number. */
+function cacheCount(value: JsonValue): JsonValue {
+  if (isStr(value) && isDigit(strip(value)) && strip(value) !== "") return pyInt(value);
+  return value;
+}
+
+/** add_usage: add one call's usage into a total, a cache key only when the call reported it. */
+function addUsage(total: PyDict<JsonValue>, callUsage: PyDict<JsonValue>): void {
+  for (const [k, v] of callUsage) {
+    if (isInt(v)) {
+      const prior = total.has(k) ? (total.get(k) as Int) : 0;
+      total.set(k, intAdd(prior, v));
+    }
+  }
+}
+
+type Fail = (message: string) => never;
+
+/** load_spans_file: one JSON document, or JSON Lines -- one document per line. */
+function loadSpansFile(path: string, fail: Fail): JsonValue {
+  const text = loadText(path, fail) as string;
+  try {
+    return loadsStrict(text);
+  } catch (whole) {
+    if (!(whole instanceof BadJSON || whole instanceof PyValueError || whole instanceof PyRecursionError)) throw whole;
+    const lines = splitlines(text).filter((ln) => strip(ln));
+    if (lines.length < 2) fail(`bad input: ${path}: ${whole.message}`);
+    const docs: JsonValue[] = [];
+    lines.forEach((line, i) => {
+      try {
+        docs.push(loadsStrict(line));
+      } catch (e) {
+        if (!(e instanceof BadJSON || e instanceof PyValueError || e instanceof PyRecursionError)) throw e;
+        fail(
+          `bad input: ${path}: not one JSON document (${whole.message}) ` + `and not JSON Lines: line ${i + 1}: ${e.message}`,
+        );
+      }
+    });
+    return docs;
+  }
+}
+
+export function main(argv: string[]): number {
+  const ap = new ArgumentParser({
+    description:
+      "Normalize OTel gen_ai.* spans (OTLP JSON) into an " +
+      "evalup trajectory, with transport-integrity checks. " +
+      "Other conventions need an adapter mapping_shim first.",
+  });
+  addVersionFlag(ap);
+  ap.addArgument("spans_file", {
+    help:
+      "OTLP TracesData JSON, a list of them, a raw span " +
+      "list, or JSON Lines (one TracesData per line, as " +
+      "the collector's file exporter writes)",
+  });
+  ap.addArgument("--trace-id", {
+    required: true,
+    help: "the trace to extract; spans from other traces are " + "ignored",
+  });
+  const a = ap.parseArgs(argv);
+  const spansFile = a["spans_file"] as string;
+  const traceId = a["trace_id"] as string;
+
+  /** This script's error shape: {"status": "error", "error": ...}, exit 2. */
+  const fail: Fail = (message: string): never => {
+    printStdout(dumps(pyDict<JsonValue>({ status: "error", error: message })));
+    process.exit(2);
+  };
+
+  const raw = loadSpansFile(spansFile, fail);
+
+  const badInput = (detail: string): never =>
+    fail(`${spansFile}: expected OTLP TracesData, a list of them, or a ` + `span list; ${detail}`);
+
+  // A shape this script cannot read is a DATA error, reported loudly.
+  if (!(isDict(raw) || Array.isArray(raw))) badInput(`got ${pyTypeName(raw)}`);
+  if (Array.isArray(raw) && raw.length > 0 && !raw.some((d) => isDict(d))) {
+    badInput("got a list containing no JSON objects");
+  }
+
+  const allSpans = flattenOtlp(raw);
+  let spans = allSpans.filter((s) => pyEq(pyGet(s, "traceId"), traceId));
+
+  const spanIds = new PyDict<true, PyKey>();
+  for (const s of spans) spanIds.set(pyGet(s, "spanId") as PyKey, true);
+  const orphans: JsonValue[] = [];
+  for (const s of spans) {
+    if (hasParent(s) && !spanIds.has(pyIndex(s, "parentSpanId") as PyKey)) orphans.push(pyGet(s, "spanId"));
+  }
+
+  spans = pySorted(spans, startKey);
+  const byId = new PyDict<Dict, PyKey>();
+  for (const s of spans) byId.set(pyGet(s, "spanId") as PyKey, s);
+
+  // First pass: agent stages, so LLM-call tokens can roll up to them.
+  const agents: JsonValue[] = [];
+  const agentEntryById = new PyDict<PyDict<JsonValue>, PyKey>();
+  for (const s of spans) {
+    const at = attrDict(s);
+    if (pyEq(pyGet(at, "gen_ai.operation.name"), "invoke_agent")) {
+      const entry = pyDict<JsonValue>({
+        name: pyGet(at, "gen_ai.agent.name"),
+        duration_ms: durationMs(s),
+        usage: pyDict<JsonValue>({ input_tokens: 0, output_tokens: 0 }),
+      });
+      agents.push(entry);
+      agentEntryById.set(pyGet(s, "spanId") as PyKey, entry);
+    }
+  }
+
+  const llmCalls: JsonValue[] = [];
+  const toolCalls: PyDict<JsonValue>[] = [];
+  const usage = pyDict<JsonValue>({ input_tokens: 0, output_tokens: 0 });
+  for (const s of spans) {
+    const at = attrDict(s);
+    const op = pyGet(at, "gen_ai.operation.name");
+    if (pyEq(op, "execute_tool")) {
+      let argsRaw = pyGet(at, "gen_ai.tool.call.arguments");
+      // An empty argument string is a call with no arguments. Only malformed JSON is _unparsed.
+      if (isStr(argsRaw) && !strip(argsRaw)) argsRaw = "{}";
+      let args: JsonValue;
+      try {
+        args = isStr(argsRaw) ? loads(argsRaw) : argsRaw;
+      } catch (e) {
+        if (!(e instanceof JSONDecodeError)) throw e;
+        args = pyDict<JsonValue>({ _unparsed: true });
+      }
+      toolCalls.push(
+        pyDict<JsonValue>({
+          name: pyGet(at, "gen_ai.tool.name"),
+          call_id: pyGet(at, "gen_ai.tool.call.id"),
+          args,
+          result: pyGet(at, "gen_ai.tool.call.result"),
+          error: spanError(s, at),
+          duration_ms: durationMs(s),
+        }),
+      );
+    } else if (["chat", "text_completion", "generate_content"].some((x) => pyEq(op, x))) {
+      const callUsage = pyDict<JsonValue>({
+        input_tokens: intOrZero(pyGet(at, "gen_ai.usage.input_tokens")),
+        output_tokens: intOrZero(pyGet(at, "gen_ai.usage.output_tokens")),
+      });
+      for (const [attr, key] of CACHE_ATTRS) {
+        if (pyGet(at, attr) !== null) callUsage.set(key, cacheCount(pyGet(at, attr)));
+      }
+      llmCalls.push(
+        pyDict<JsonValue>({
+          model: pyGet(at, "gen_ai.request.model"),
+          duration_ms: durationMs(s),
+          usage: callUsage,
+        }),
+      );
+      addUsage(usage, callUsage);
+      // Attribute to the nearest ancestor agent stage.
+      let parent = pyGet(s, "parentSpanId");
+      const hops = new PyDict<true, PyKey>();
+      while (truthy(parent) && byId.has(parent as PyKey) && !hops.has(parent as PyKey)) {
+        hops.set(parent as PyKey, true);
+        if (agentEntryById.has(parent as PyKey)) {
+          addUsage(
+            (agentEntryById.get(parent as PyKey) as PyDict<JsonValue>).get("usage") as PyDict<JsonValue>,
+            callUsage,
+          );
+          break;
+        }
+        parent = pyGet(byId.get(parent as PyKey), "parentSpanId");
+      }
+    }
+  }
+
+  // An errored call is NOT an uncaptured one.
+  const errored: JsonValue[] = toolCalls
+    .filter((t) => t.get("error") !== null)
+    .map((t) =>
+      pyDict<JsonValue>({ call_id: t.get("call_id") as JsonValue, tool: t.get("name") as JsonValue, error: t.get("error") as JsonValue }),
+    );
+  // Identified positionally when the exporter set no gen_ai.tool.call.id.
+  const missingResults: JsonValue[] = [];
+  toolCalls.forEach((t, i) => {
+    if (t.get("result") === null && t.get("error") === null) {
+      const callId = t.get("call_id") as JsonValue;
+      missingResults.push(truthy(callId) ? callId : `index:${i}`);
+    }
+  });
+  const checks = pyDict<JsonValue>({
+    spans_for_trace: spans.length,
+    spans_in_file: allSpans.length,
+    orphaned_parents: orphans,
+    tool_calls_errored: errored,
+    tool_calls_without_result: missingResults,
+    arg_capture_seen: toolCalls.some((t) => {
+      const args = t.get("args");
+      return !(pyEq(args, null) || pyEq(args, new PyDict()));
+    }),
+    result_capture_seen: toolCalls.some((t) => t.get("result") !== null),
+    spans_missing_duration: spans.filter((s) => durationMs(s) === null).map((s) => pyGet(s, "spanId")),
+  });
+  if (spans.length === 0 && allSpans.length > 0) {
+    const otherIds = new PyDict<true, PyKey>();
+    for (const s of allSpans) otherIds.set(pyGet(s, "traceId") as PyKey, true);
+    checks.set(
+      "trace_id_note",
+      `no span carries trace_id ${pyRepr(traceId)}, but the file holds ` +
+        `${allSpans.length} span(s) across ` +
+        `${otherIds.size} other trace id(s) ` +
+        "— check --trace-id (a mistyped or wrong-run id looks exactly " +
+        "like an empty trace here)",
+    );
+  }
+  // An execute_tool span with no gen_ai.tool.name is a tool call the scorers cannot name.
+  const unnamed: number[] = [];
+  toolCalls.forEach((call, i) => {
+    const name = call.get("name");
+    if (!isStr(name) || !strip(name)) unnamed.push(i);
+  });
+  if (unnamed.length > 0) {
+    checks.set("unnamed_tool_spans", unnamed.length);
+    checks.set(
+      "unnamed_tool_note",
+      `${unnamed.length} execute_tool span(s) carry no gen_ai.tool.name, ` +
+        "so the tool they called cannot be checked against any expected " +
+        "or forbidden tool -- the instrumentation (or the adapter's " +
+        "mapping_shim) records the tool name under another attribute",
+    );
+  }
+  const incomplete = spans.length === 0 || orphans.length > 0 || unnamed.length > 0;
+
+  printStdout(
+    dumps(
+      pyDict<JsonValue>({
+        status: incomplete ? "incomplete" : "ok",
+        trajectory: pyDict<JsonValue>({
+          trace_id: traceId,
+          agents,
+          llm_calls: llmCalls,
+          tool_calls: toolCalls,
+          usage,
+        }),
+        checks,
+      }),
+      { indent: 2 },
+    ),
+  );
+  return 0;
+}
+
+if (import.meta.main) process.exit(main(process.argv.slice(2)));

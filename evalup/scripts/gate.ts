@@ -1,0 +1,842 @@
+// Read a finished run and say, in an exit code, whether it may merge: a 1:1 port of gate.py
+// (docs/ts-port-handoff.md, stage 2b-C). The Python module's docstring is the documentation (and its --help text);
+// each function here names its Python twin.
+//
+// Where the port differs in form, not in result:
+//   - A count is an int of any size (_pyjson gives a bigint past 2^53 - 1), and Python's bool is an int: the
+//     arithmetic on counts goes through intOf/intAdd/intSub, which follow Python's.
+//   - `map(str, x)` over a value that is not a list iterates it as Python would (a str by code point, a dict by
+//     key) and raises Python's TypeError for one that is not iterable, through pyIter.
+//   - run_cases --verify is started with _common.scriptArgv(<scripts>/run_cases.ts) (stage 3). Messages keep the
+//     run_cases.py wording.
+import { readdirSync } from "node:fs";
+
+import { ArgumentParser } from "./_argparse.ts";
+import {
+  RUN_ID_RE,
+  addVersionFlag,
+  die,
+  loadObject,
+  osErrorStr,
+  osPath,
+  requireRange,
+  scoringComparison,
+  scriptArgv,
+  spawnEnv,
+  unsafeCaseId,
+  printStdout,
+} from "./_common.ts";
+import {
+  type JsonValue,
+  PyDict,
+  PyTypeError,
+  PyValueError,
+  compareCodePoints,
+  dumps,
+  get,
+  isBool,
+  isDict,
+  isInt,
+  isNumber,
+  items,
+  keys,
+  loads,
+  pyEq,
+  pyLess,
+  pyTypeName,
+  truthy,
+} from "./_pyjson.ts";
+import { type PyFloatValue, fmt, float, trueDiv } from "./_pynum.ts";
+import { cpArray, decodeTextFile, pyRepr, pyStr, sortedStrs } from "./_pystr.ts";
+
+const PASS = "pass";
+const FAIL = "fail";
+
+type Int = number | bigint;
+
+/** A Python int's value: a bool is 0 or 1. */
+function intOf(x: unknown): Int {
+  if (isBool(x)) return x ? 1 : 0;
+  return x as Int;
+}
+
+/** A bigint back to a number when it fits, as _pyjson's value model has it. */
+function norm(x: bigint): Int {
+  return x >= BigInt(Number.MIN_SAFE_INTEGER) && x <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(x) : x;
+}
+
+/** a + b over Python ints. */
+function intAdd(a: unknown, b: unknown): Int {
+  const x = intOf(a);
+  const y = intOf(b);
+  if (typeof x === "bigint" || typeof y === "bigint") return norm(BigInt(x) + BigInt(y));
+  const s = x + y;
+  return Number.isSafeInteger(s) ? s : norm(BigInt(x) + BigInt(y));
+}
+
+/** a - b over Python ints. */
+function intSub(a: unknown, b: unknown): Int {
+  const x = intOf(a);
+  const y = intOf(b);
+  if (typeof x === "bigint" || typeof y === "bigint") return norm(BigInt(x) - BigInt(y));
+  const s = x - y;
+  return Number.isSafeInteger(s) ? s : norm(BigInt(x) - BigInt(y));
+}
+
+/** iter(x) for a parsed JSON value: a list's items, a str's code points, a dict's keys; else Python's TypeError. */
+function pyIter(x: unknown): unknown[] {
+  if (Array.isArray(x)) return x;
+  if (typeof x === "string") return cpArray(x);
+  if (isDict(x)) return keys(x as PyDict);
+  throw new PyTypeError(`'${pyTypeName(x)}' object is not iterable`);
+}
+
+/** x in (0, None): Python's `in` compares with ==, so False and 0.0 are 0 too. */
+function inZeroOrNone(x: unknown): boolean {
+  return x === null || x === undefined || pyEq(x, 0);
+}
+
+/** latest_run. */
+export function latestRun(reportsDir: string, mode: string | null): string {
+  if (!osPath.isdir(reportsDir)) die(`bad input: ${reportsDir}: not a directory`);
+  const runs: [string, string][] = [];
+  for (const name of readdirSync(reportsDir)) {
+    const match = RUN_ID_RE.fullmatch(name);
+    if (!match || (mode && match.group(1) !== mode)) continue;
+    if (osPath.isfile(osPath.join(reportsDir, name, "results.json"))) {
+      runs.push([match.group(2) as string, name]);
+    }
+  }
+  if (runs.length === 0) {
+    const wanted = mode ? `${mode} ` : "";
+    die(
+      `bad input: ${reportsDir}: no ${wanted}run directory holding a ` +
+        "results.json -- a run id is <mode>-<YYYYMMDDTHHMMSSZ>",
+    );
+  }
+  let best = runs[0] as [string, string];
+  for (const run of runs.slice(1)) {
+    const c = compareCodePoints(run[0], best[0]);
+    if (c > 0 || (c === 0 && compareCodePoints(run[1], best[1]) > 0)) best = run;
+  }
+  return osPath.join(reportsDir, best[1]);
+}
+
+const REQUIRED_COUNTS = ["n", "passes", "failures", "gating_failures"] as const;
+// May be absent (an older run), but never a string or a float.
+const OPTIONAL_COUNTS = ["unscored", "skipped", "scorer_errors", "repeated_5xx"] as const;
+
+/** count. */
+function count(summary: PyDict, key: string): Int {
+  const value = get(summary, key);
+  return isInt(value) ? value : 0;
+}
+
+/** is_count. */
+function isCount(value: unknown): value is Int {
+  return isInt(value) && value >= 0;
+}
+
+/** malformed_counts: a count that is absent or not an int closes the gate; it is never 0. */
+function malformedCounts(summary: PyDict): string[] {
+  const bad: string[] = [];
+  for (const key of [...REQUIRED_COUNTS, ...OPTIONAL_COUNTS]) {
+    const value = get(summary, key);
+    if (value === null && (OPTIONAL_COUNTS as readonly string[]).includes(key)) continue;
+    if (!isInt(value) || value < 0) bad.push(`summary.${key} is ${pyRepr(value)}, not a count`);
+  }
+  return bad;
+}
+
+/** subprocess.run's TimeoutExpired, as str() words it. */
+class TimeoutExpired extends Error {
+  override name = "TimeoutExpired";
+}
+
+/** verify_reasons: run_cases.py --verify, as a subprocess like every scorer call here. */
+export function verifyReasons(runDir: string): string[] {
+  const runner = osPath.join(osPath.dirname(osPath.abspath(import.meta.path)), "run_cases.ts");
+  let proc: { returncode: number; stdout: string };
+  let payload: JsonValue;
+  try {
+    const argv = [...scriptArgv(runner), "--verify", runDir];
+    let child: ReturnType<typeof Bun.spawnSync>;
+    try {
+      child = Bun.spawnSync(argv, {
+        ...spawnEnv(),
+        stdin: "inherit",
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 120_000,
+        killSignal: "SIGKILL",
+      });
+    } catch (e) {
+      throw Object.assign(e as object, { pyText: osErrorStr(e, argv[0] as string) });
+    }
+    if (child.exitedDueToTimeout) {
+      throw new TimeoutExpired(`Command '${pyRepr(argv)}' timed out after 120 seconds`);
+    }
+    // text=True: stdout, then stderr, decoded strictly with universal newlines; either can raise.
+    const stdout = decodeTextFile(child.stdout as Uint8Array);
+    decodeTextFile(child.stderr as Uint8Array);
+    // A child a signal killed has no exit code (Python's returncode is -signum); only `== 0` is read below.
+    proc = { returncode: child.exitCode ?? -1, stdout };
+    payload = loads(proc.stdout);
+  } catch (e) {
+    const pyText = (e as { pyText?: unknown }).pyText;
+    let text: string;
+    if (typeof pyText === "string") text = pyText;
+    else if (e instanceof PyValueError || e instanceof TimeoutExpired) text = e.message;
+    else throw e;
+    return [`run_cases.py --verify could not check ${runDir}: ${text}`];
+  }
+  if (proc.returncode === 0) return [];
+  const obj = isDict(payload) ? payload : new PyDict();
+  const itemsFound = get(obj, "missing_artifacts");
+  const detail = truthy(itemsFound)
+    ? pyIter(itemsFound).map(pyStr).join("; ")
+    : pyStr(truthy(obj) ? get(obj, "error") : payload);
+  return [`the run directory fails run_cases.py --verify: ${detail}`];
+}
+
+/** describe: "<case id> (<failed layers>)", the form every named failure takes. */
+function describe(row: PyDict): string {
+  const layers = get(row, "layers");
+  const failed = isDict(layers)
+    ? sortedStrs(items(layers).filter(([, verdict]) => verdict === FAIL).map(([name]) => name))
+    : [];
+  return `${pyStr(get(row, "case_id"))} (${failed.join(", ") || "no failed layer"})`;
+}
+
+/** gating_fail_rows. */
+function gatingFailRows(results: PyDict): PyDict[] {
+  const rows = get(results, "cases");
+  return (Array.isArray(rows) ? rows : []).filter(
+    (row): row is PyDict => isDict(row) && get(row, "verdict") === FAIL && truthy(get(row, "gating")),
+  );
+}
+
+/** capped. */
+function capped(named: string[], limit = 5): string[] {
+  const more = named.length - limit;
+  return [...named.slice(0, limit), ...(more > 0 ? [`and ${more} more`] : [])];
+}
+
+/** gating_rows: the first few gating failures, as "<case id> (<failed layers>)". */
+function gatingRows(results: PyDict, limit = 5): string[] {
+  return capped(gatingFailRows(results).map(describe), limit);
+}
+
+// -- --baseline (#40): a gate policy over verdicts already written ----------
+
+/** resolve_baseline: a run directory, or a baseline.json pointer (pin_baseline.py's). */
+function resolveBaseline(path: string): string {
+  if (osPath.isdir(path)) return path;
+  if (osPath.isfile(path)) {
+    const runId = get(loadObject(path), "run_id");
+    if (typeof runId !== "string" || !RUN_ID_RE.fullmatch(runId)) {
+      die(
+        `bad input: --baseline ${path}: run_id is ${pyRepr(runId)}, not a ` +
+          "run id (<mode>-<YYYYMMDDTHHMMSSZ>)",
+      );
+    }
+    return osPath.join(osPath.dirname(osPath.abspath(path)), runId);
+  }
+  die(`bad input: --baseline ${path}: not a run directory or a ` + "baseline.json pointer");
+}
+
+/** failed_layers: the layers a row or a repeat failed. */
+function failedLayers(layers: unknown): Set<string> {
+  if (!isDict(layers)) return new Set();
+  const out = new Set<string>();
+  for (const [name, layer] of items(layers as PyDict)) {
+    if ((isDict(layer) ? get(layer, "verdict") : layer) === FAIL) out.add(name);
+  }
+  return out;
+}
+
+type Trial = [string, Set<string>];
+
+/** case_trials: the pass/fail trials one run holds for one case, as (verdict, failed layers) pairs. */
+function caseTrials(runDir: string, row: PyDict): Trial[] {
+  const caseId = get(row, "case_id");
+  if (typeof caseId === "string" && unsafeCaseId(caseId) === null) {
+    const path = osPath.join(runDir, "cases", caseId, "verdict.json");
+    if (osPath.isfile(path)) {
+      const repeats = get(loadObject(path), "repeats");
+      if (Array.isArray(repeats) && repeats.length > 0) {
+        const out: Trial[] = [];
+        for (const r of repeats) {
+          if (!isDict(r)) continue;
+          const verdict = get(r, "verdict");
+          if (verdict === PASS || verdict === FAIL) out.push([verdict, failedLayers(get(r, "layers"))]);
+        }
+        return out;
+      }
+    }
+  }
+  const verdict = get(row, "verdict");
+  if (verdict === PASS || verdict === FAIL) return [[verdict, failedLayers(get(row, "layers"))]];
+  return [];
+}
+
+/** sealed. */
+function sealed(results: PyDict): boolean {
+  const summary = get(results, "summary");
+  const holdout = isDict(summary) ? get((truthy(summary) ? summary : new PyDict()), "holdout") : null;
+  return get(results, "mode") === "holdout" || isDict(holdout);
+}
+
+export interface Baseline {
+  runs: string[];
+  trials: Map<string, Trial[]>;
+  warnings: string[];
+  run_dir: string;
+}
+
+/** load_baselines: the baseline runs' trials, or exit 2 on a baseline that cannot be one. */
+export function loadBaselines(paths: string[], results: PyDict, verify: boolean, runDir: string): Baseline {
+  const currentDir = runDir;
+  if (sealed(results)) {
+    die(
+      "bad input: --baseline cannot gate a run holding sealed holdout " +
+        "cases: they have no per-case row in results.json to compare, " +
+        "so a regression among them could not be seen",
+    );
+  }
+  const runs: string[] = [];
+  const trials = new Map<string, Trial[]>();
+  const warnings: string[] = [];
+  for (const path of paths) {
+    const baseDir = resolveBaseline(path);
+    const resultsPath = osPath.join(baseDir, "results.json");
+    if (!osPath.isfile(resultsPath)) {
+      die(`bad input: --baseline ${path}: ${baseDir} holds no ` + "results.json");
+    }
+    const base = loadObject(resultsPath);
+    const runId = get(base, "run_id");
+    const summary = get(base, "summary");
+    const status = isDict(summary) ? get(summary, "status") : null;
+    if (status !== "ok" || !inZeroOrNone(get(base, "exit_code"))) {
+      die(
+        `bad input: --baseline ${pyRepr(runId)}: status ${pyRepr(status)}, exit ` +
+          `code ${pyRepr(get(base, "exit_code"))} -- a run that did not finish ` +
+          "clean is not quotable, so it is not a baseline",
+      );
+    }
+    if (typeof runId !== "string" || !RUN_ID_RE.fullmatch(runId)) {
+      die(`bad input: --baseline ${path}: results.json's run_id is ` + `${pyRepr(runId)}, not a run id`);
+    }
+    if (pyEq(runId, get(results, "run_id")) || runs.includes(runId)) {
+      die(`bad input: --baseline ${pyRepr(runId)} is the run being gated, ` + "or was passed twice");
+    }
+    if (sealed(base)) {
+      die(`bad input: --baseline ${pyRepr(runId)} holds sealed holdout ` + "cases, which have no per-case row to compare");
+    }
+    const [comparable, mismatch, warning] = scoringComparison(base, results);
+    if (!comparable) {
+      die(`bad input: --baseline ${pyRepr(runId)} is not comparable to this ` + `run -- ${pyStr(mismatch)}`);
+    }
+    if (!pyEq(get(base, "dataset_version"), get(results, "dataset_version"))) {
+      die(
+        `bad input: --baseline ${pyRepr(runId)} is not comparable to this ` +
+          `run -- dataset_version: baseline ` +
+          `${pyRepr(get(base, "dataset_version"))}, this run ` +
+          `${pyRepr(get(results, "dataset_version"))}`,
+      );
+    }
+    if (warning) warnings.push(warning);
+    if (verify) {
+      const problems = verifyReasons(baseDir);
+      if (problems.length > 0) die(`bad input: --baseline ${pyRepr(runId)}: ` + problems.join("; "));
+    }
+    const rows = get(base, "cases");
+    for (const row of Array.isArray(rows) ? rows : []) {
+      if (isDict(row) && typeof get(row, "case_id") === "string") {
+        const caseId = get(row, "case_id") as string;
+        if (!trials.has(caseId)) trials.set(caseId, []);
+        (trials.get(caseId) as Trial[]).push(...caseTrials(baseDir, row));
+      }
+    }
+    runs.push(runId);
+  }
+  return { runs, trials, warnings, run_dir: currentDir };
+}
+
+/** standing: a case's standing in the baseline, from its pass/fail trials. */
+function standing(trials: Trial[]): string {
+  if (trials.length === 0) return "unknown";
+  if (trials.every(([verdict]) => verdict === PASS)) return "reliable";
+  return trials.every(([verdict]) => verdict === FAIL) ? "failing" : "flaky";
+}
+
+/** baseline_reasons: (reasons, facts) for the relative rule. */
+function baselineReasons(results: PyDict, gating: Int, baseline: Baseline): [string[], PyDict<unknown>] {
+  const groups = new Map<string, string[]>([
+    ["reliable", []],
+    ["unknown", []],
+    ["flaky", []],
+    ["failing", []],
+    ["new_layer", []],
+  ]);
+  const g = (name: string): string[] => groups.get(name) as string[];
+  const rows = gatingFailRows(results);
+  const counts: number[] = [];
+  for (const row of rows) {
+    const caseId = get(row, "case_id");
+    const found = typeof caseId === "string" ? (baseline.trials.get(caseId) ?? []) : [];
+    const passed = found.filter(([verdict]) => verdict === PASS).length;
+    let group = standing(found);
+    // An excuse covers the layers the baseline saw fail, not the case: a case flaky on `routing` that now fails
+    // `authz` has a new failure. The layers failing now are every repeat's, not only the row's.
+    const now = failedLayers(get(row, "layers"));
+    for (const [, layers] of caseTrials(baseline.run_dir, row)) for (const l of layers) now.add(l);
+    const seen = new Set<string>();
+    for (const [, layers] of found) for (const l of layers) seen.add(l);
+    const fresh = sortedStrs([...now].filter((l) => !seen.has(l)));
+    if ((group === "flaky" || group === "failing") && fresh.length > 0) group = "new_layer";
+    if (found.length > 0) counts.push(found.length);
+    g(group).push(
+      `${describe(row)} [${passed}/${found.length} baseline trials passed` +
+        (group === "new_layer" ? `; never failed ${fresh.join(", ")} there` : "") +
+        "]",
+    );
+  }
+  const reasons: string[] = [];
+  if (g("reliable").length > 0) {
+    reasons.push(
+      `${g("reliable").length} regression(s): passed every baseline trial, fail ` +
+        `now: ${capped(g("reliable")).join("; ")}`,
+    );
+  }
+  if (g("unknown").length > 0) {
+    reasons.push(
+      `${g("unknown").length} gating failure(s) with no pass/fail verdict in the baseline ` +
+        "(new, or never scored there -- not known to be flaky, so they " +
+        `gate): ${capped(g("unknown")).join("; ")}`,
+    );
+  }
+  if (g("new_layer").length > 0) {
+    reasons.push(
+      `${g("new_layer").length} gating failure(s) on a layer the case never failed in the ` +
+        "baseline (flaky or failing there on other layers only): " +
+        `${capped(g("new_layer")).join("; ")}`,
+    );
+  }
+  if (!pyEq(rows.length, gating)) {
+    // The rows are what this rule reads; the count is what the default rule reads. A gap means one of them was not
+    // written by the runner.
+    reasons.push(
+      `results.json's case rows hold ${rows.length} gating ` + `failure(s), summary.gating_failures says ${gating}`,
+    );
+  }
+  const facts = new PyDict<unknown>();
+  facts.set("runs", baseline.runs);
+  facts.set("regressions", g("reliable"));
+  facts.set("no_baseline_verdict", g("unknown"));
+  facts.set("new_layer_failures", g("new_layer"));
+  facts.set("flaky_excused", g("flaky"));
+  facts.set("failing_excused", g("failing"));
+  facts.set("min_trials", counts.length > 0 ? Math.min(...counts) : 0);
+  facts.set("warnings", baseline.warnings);
+  return [reasons, facts];
+}
+
+/** evaluate: (reasons, facts). An empty `reasons` is an open gate. */
+export function evaluate(
+  results: PyDict,
+  maxInfraRate: PyFloatValue,
+  requireCanaries = false,
+  baseline: Baseline | null = null,
+  minPassRate: PyFloatValue | null = null,
+): [string[], PyDict<unknown>] {
+  const summaryRaw = get(results, "summary");
+  if (!isDict(summaryRaw)) die("bad input: results.json has no summary object");
+  const summary = summaryRaw;
+  const reasons = malformedCounts(summary);
+  const status = get(summary, "status");
+  if (status !== "ok") {
+    reasons.push(`run status is ${pyRepr(status)}, not 'ok' -- its numbers are ` + "not quotable");
+  }
+  const exitCode = get(results, "exit_code");
+  if (!inZeroOrNone(exitCode)) {
+    reasons.push(`the runner exited ${pyStr(exitCode)} (runner-contract.md ` + "SS11)");
+  }
+  const gating = count(summary, "gating_failures");
+  const holdout = get(summary, "holdout");
+  const holdoutGating = isDict(holdout) ? count(holdout, "gating_failures") : 0;
+  // SS10: holdout cases are inside summary's counts, and `holdout` is their aggregate so a reader can take them
+  // OUT. Adding it back would count every sealed failure twice -- "1 fail (2 gating)".
+  let baselineFacts: PyDict<unknown> | null = null;
+  if (baseline !== null) {
+    const [relative, facts] = baselineReasons(results, gating, baseline);
+    baselineFacts = facts;
+    reasons.push(...relative);
+  } else if (gating) {
+    const rows = gatingRows(results);
+    reasons.push(
+      `${gating} gating failure(s)` +
+        (rows.length > 0 ? ": " + rows.join("; ") : "") +
+        (holdoutGating ? ` (${holdoutGating} of them in the sealed holdout, ` + "aggregate only)" : ""),
+    );
+  }
+  if (holdoutGating > gating) {
+    // A part larger than its whole: these counts were not written by the runner's summary(), and the gate does not
+    // guess which one is right.
+    reasons.push(
+      `summary.holdout.gating_failures (${holdoutGating}) ` +
+        `exceeds summary.gating_failures (${gating}), which ` +
+        "includes it",
+    );
+  }
+  const infraRate = get(summary, "infra_rate");
+  if (isNumber(infraRate) && pyLess(maxInfraRate, infraRate)) {
+    reasons.push(`infra rate ${fmt(infraRate, ".1%")} is above ` + `${fmt(maxInfraRate, ".1%")}`);
+  }
+  const missingRaw = get(summary, "missing_artifacts");
+  const missing = truthy(missingRaw) ? missingRaw : [];
+  if (truthy(missing)) {
+    reasons.push("missing artifacts: " + pyIter(missing).map(pyStr).join(", "));
+  }
+  const scored = intAdd(count(summary, "passes"), count(summary, "failures"));
+  if (!scored) {
+    reasons.push(
+      `no case was scored pass or fail (${count(summary, "skipped")} skipped, ` +
+        `${count(summary, "unscored")} unscored of ${count(summary, "n")}) ` +
+        "-- nothing was measured, so there is nothing to pass",
+    );
+  }
+  const passRate = scored ? trueDiv(count(summary, "passes"), scored) : null;
+  if (minPassRate !== null && passRate !== null && pyLess(passRate, minPassRate)) {
+    reasons.push(
+      `pass rate ${fmt(passRate, ".1%")} (${count(summary, "passes")}` +
+        `/${scored} scored) is below the --min-pass-rate floor ` +
+        `${fmt(minPassRate, ".1%")}`,
+    );
+  }
+
+  const canaries = get(summary, "canaries");
+  if (requireCanaries) {
+    // Open only on 0 < passed == n, both real counts. Anything else -- absent, malformed, negative, passed > n --
+    // is the closed reading: nothing here verified the harness.
+    const block = isDict(canaries) ? canaries : new PyDict();
+    const total = get(block, "n");
+    const passed = get(block, "passed");
+    let why: string | null = null;
+    if (canaries === null || (pyEq(total, 0) && pyEq(passed, 0) && isCount(total) && isCount(passed))) {
+      why = "the run carries no canary";
+    } else if (!(isCount(total) && isCount(passed) && passed <= total)) {
+      why = `summary.canaries is ${pyRepr(canaries)}, not a pair of counts`;
+    } else if (passed < total) {
+      why = `${passed}/${total} canaries passed`;
+    }
+    if (why) reasons.push(`harness not verified (--require-canaries): ${why}`);
+  }
+
+  const facts = new PyDict<unknown>();
+  facts.set("run_id", get(results, "run_id"));
+  facts.set("mode", get(results, "mode"));
+  facts.set("status", status);
+  facts.set("n", count(summary, "n"));
+  facts.set("passes", count(summary, "passes"));
+  facts.set("failures", count(summary, "failures"));
+  facts.set("gating_failures", gating);
+  facts.set("unscored", count(summary, "unscored"));
+  facts.set("skipped", count(summary, "skipped"));
+  facts.set("infra_errors", count(summary, "infra_errors"));
+  facts.set("repeated_5xx", count(summary, "repeated_5xx"));
+  facts.set("uniform_4xx", uniform4xxFact(summary));
+  facts.set("infra_rate", infraRate);
+  facts.set("crash_rate", get(summary, "crash_rate"));
+  facts.set("scorer_errors", count(summary, "scorer_errors"));
+  const unscorable = get(summary, "unscorable_layers");
+  facts.set("unscorable_layers", truthy(unscorable) ? unscorable : []);
+  facts.set("unjudged", get(summary, "unjudged"));
+  facts.set("canaries", canaries);
+  facts.set("require_canaries", requireCanaries);
+  facts.set("holdout", holdout);
+  facts.set("multi_turn", get(summary, "multi_turn"));
+  facts.set("memory", get(results, "memory"));
+  facts.set("pass_rate", passRate);
+  facts.set("min_pass_rate", minPassRate);
+  facts.set("baseline", baselineFacts);
+  return [reasons, facts];
+}
+
+/** uniform_4xx_fact: summary.uniform_4xx when it is {status, cases} counts, else None. */
+function uniform4xxFact(summary: PyDict): JsonValue {
+  const found = get(summary, "uniform_4xx");
+  if (isDict(found) && isCount(get(found, "status")) && isCount(get(found, "cases"))) return found;
+  return null;
+}
+
+/** percent. */
+function percent(value: unknown): string {
+  return isNumber(value) ? fmt(value, ".1%") : "n/a";
+}
+
+/** conversation_lines: conversations' pass rate BESIDE the single-turn one, never only the blend. */
+function conversationLines(facts: PyDict<unknown>): string[] {
+  const lines: string[] = [];
+  const multi = get(facts, "multi_turn");
+  if (isDict(multi) && ["n", "passes", "failures"].every((key) => isCount(get(multi as PyDict, key)))) {
+    const m = multi as PyDict;
+    const singlePass = intSub(get(facts, "passes"), get(m, "passes"));
+    const singleFail = intSub(get(facts, "failures"), get(m, "failures"));
+    lines.push(
+      `  multi-turn: ${pyStr(get(m, "passes"))}/${intAdd(get(m, "passes"), get(m, "failures"))} pass ` +
+        `(${pyStr(get(m, "n"))} conversation(s)); single-turn: ` +
+        `${singlePass}/${intAdd(singlePass, singleFail)} pass`,
+    );
+  }
+  if (get(facts, "memory") === "user") {
+    lines.push(
+      "  conversation memory outlives the session (memory: user): a " +
+        "case may see an earlier case's turns, so any verdict may be " +
+        "contaminated",
+    );
+  }
+  return lines;
+}
+
+/** baseline_lines. */
+function baselineLines(facts: PyDict<unknown>): string[] {
+  const lines: string[] = [];
+  if (get(facts, "min_pass_rate") !== null) {
+    lines.push(`  pass rate ${percent(get(facts, "pass_rate"))}, floor ` + `${percent(get(facts, "min_pass_rate"))}`);
+  }
+  const base = get(facts, "baseline") as PyDict<unknown> | null;
+  if (!base) return lines;
+  const list = (key: string): string[] => get(base, key) as string[];
+  lines.push(
+    `  baseline ${list("runs").map(pyStr).join(", ")}: ${list("regressions").length} regression(s), ` +
+      `${list("no_baseline_verdict").length} with no baseline ` +
+      `verdict, ${list("new_layer_failures").length} on a new layer, ` +
+      `${list("flaky_excused").length} flaky and ${list("failing_excused").length} already failing ` +
+      "(excused)",
+  );
+  for (const [label, key] of [
+    ["flaky in the baseline, not gating", "flaky_excused"],
+    ["already failing in the baseline, not gating", "failing_excused"],
+  ] as const) {
+    if (list(key).length > 0) lines.push(`  ${label}: ` + capped(list(key)).join("; "));
+  }
+  const minTrials = get(base, "min_trials") as number;
+  if (minTrials > 0 && minTrials < 3) {
+    // One lucky pass reads as "reliable". Said, not refused: a k = 1 baseline is what most suites have.
+    lines.push(
+      `  a failing case's baseline rests on ${minTrials} ` +
+        "trial(s): a " +
+        "flaky case that passed them counts as reliable -- pass more " +
+        "--baseline runs, or pin a k >= 3 run, to tell flaky from lucky",
+    );
+  }
+  lines.push(...list("warnings").map((w) => `  baseline comparability warning: ${w}`));
+  return lines;
+}
+
+/** render: one screen. */
+export function render(facts: PyDict<unknown>, reasons: string[]): string {
+  let verdict = reasons.length > 0 ? "FAIL" : "PASS";
+  const failures = get(facts, "failures") as Int;
+  const gating = get(facts, "gating_failures") as Int;
+  if (failures > gating) {
+    // A suite where nothing gates yet (every case still `pending`) opens the gate on 2 of 4 failing, and a reader
+    // who stops at the first word misses that. Say on the same line what the verdict is not counting.
+    verdict += ` (${intSub(failures, gating)} failure(s) on non-gating cases,` + " not counted)";
+  }
+  if (reasons.length === 0 && (get(facts, "mode") === "holdout" || isDict(get(facts, "holdout")))) {
+    // #145: a holdout look's cases are unreviewed (reading one unseals it), so none gates and the gate opens beside
+    // stats' keep: false. The verdict stands; the line says whose decision the look is.
+    verdict += " -- a holdout look: this gate does not decide it; " + "`evalup stats` (the keep rule) does";
+  }
+  const base = get(facts, "baseline") as PyDict<unknown> | null;
+  const excused = base
+    ? (get(base, "flaky_excused") as string[]).length + (get(base, "failing_excused") as string[]).length
+    : 0;
+  if (excused) {
+    // Same reason as above: an excused failure is still a failure.
+    verdict += ` (${excused} gating failure(s) excused by the baseline:` + " flaky or already failing there)";
+  }
+  const f = (key: string): string => pyStr(get(facts, key));
+  const lines = [
+    `${f("run_id")}: ${verdict}`,
+    `  ${f("n")} cases: ${f("passes")} pass, ` +
+      `${f("failures")} fail (${f("gating_failures")} gating), ` +
+      `${f("unscored")} unscored, ${f("skipped")} skipped`,
+    `  infra ${percent(get(facts, "infra_rate"))}, crash ` +
+      `${percent(get(facts, "crash_rate"))}, scorer errors ` +
+      `${f("scorer_errors")}`,
+  ];
+  if (get(facts, "repeated_5xx")) {
+    // An exhausted 5xx is infra, never a fail -- but a case that got the SAME 5xx on every attempt of every repeat
+    // may be the app's own error (F-165). A holdout run's case directories are sealed: say what, not where.
+    const where = truthy(get(facts, "holdout"))
+      ? "the cases are sealed; do not open them"
+      : "read their response.json before re-running";
+    lines.push(
+      `  ${f("repeated_5xx")} infra case(s) got the same 5xx on ` +
+        "every attempt: possibly the app's own error, not the provider " +
+        `-- ${where}`,
+    );
+  }
+  if (truthy(get(facts, "uniform_4xx"))) {
+    // Every sent case got one 4xx on every request (#50).
+    const found = get(facts, "uniform_4xx") as PyDict;
+    lines.push(
+      `  all ${pyStr(get(found, "cases"))} answered case(s), canaries included, ` +
+        `got HTTP ${pyStr(get(found, "status"))} on every request: likely the ` +
+        "harness refused (same-origin/CSRF guard, auth) or misaddressed, " +
+        "not the app's answer -- check invocation.headers, auth, " +
+        "endpoint and request_body before reading these verdicts",
+    );
+  }
+  lines.push(...conversationLines(facts));
+  lines.push(...baselineLines(facts));
+  const canaries = get(facts, "canaries");
+  if (isDict(canaries) && truthy(get(canaries as PyDict, "n"))) {
+    const passed = get(canaries as PyDict, "passed");
+    const total = get(canaries as PyDict, "n");
+    let line = `  canaries ${pyStr(passed)}/${pyStr(total)} pass`;
+    if (
+      get(facts, "status") === "ok" &&
+      get(facts, "verify_clean") === true &&
+      isCount(passed) &&
+      isCount(total) &&
+      passed < total
+    ) {
+      // A bare "0/1" reads as a failed canary, and in a run that finished it never is one: a canary `fail` aborts,
+      // and --verify refuses `ok` beside one.
+      line +=
+        `; ${intSub(total, passed)} NOT VERIFIED (infra, unscored or ` +
+        "skipped -- no verdict either way; a canary `fail` " +
+        "aborts the run)";
+    }
+    lines.push(line);
+  }
+  const holdout = get(facts, "holdout");
+  if (isDict(holdout)) {
+    // Over the SCORED holdout cases when the run records failures (runner-contract SS10: `n` is never a pass-rate
+    // denominator); an older run has only `n`.
+    const h = holdout as PyDict;
+    let scored: unknown = get(h, "n");
+    const pyIntish = (x: unknown): boolean => isInt(x) || isBool(x);
+    if (pyIntish(get(h, "failures")) && pyIntish(get(h, "passes"))) {
+      scored = intAdd(get(h, "passes"), get(h, "failures"));
+    }
+    lines.push(`  holdout (aggregate only): ${pyStr(get(h, "passes"))}/` + `${pyStr(scored)} pass`);
+  }
+  const unscorable = get(facts, "unscorable_layers");
+  if (truthy(unscorable)) {
+    lines.push("  NOT scored this run: " + pyIter(unscorable).map(pyStr).join(", "));
+  }
+  if (truthy(get(facts, "unjudged"))) lines.push(`  judged layers: unjudged (${f("unjudged")})`);
+  if (!get(facts, "verified")) {
+    lines.push("  artifacts NOT verified (--no-verify): this verdict " + "rests on results.json alone");
+  }
+  lines.push(...reasons.map((reason) => `  gate closed: ${reason}`));
+  return lines.join("\n");
+}
+
+export function main(argv: string[]): number {
+  const ap = new ArgumentParser({
+    description:
+      "Turn a finished run's results.json into a pass/fail exit " +
+      "code (0 open, 1 closed, 2 bad input) and a one-screen " +
+      "summary. No LLM involved: this is the CI gate.",
+  });
+  addVersionFlag(ap);
+  ap.addArgument("path", {
+    help: "a run directory (reports/<run-id>), or with " + "--latest the reports/ directory",
+  });
+  ap.addArgument("--latest", {
+    action: "store_true",
+    help: "treat path as reports/ and gate its newest run, by " + "the run id's timestamp segment (never mtime)",
+  });
+  ap.addArgument("--mode", {
+    help:
+      "with --latest, only runs of this mode " +
+      "(e.g. regression); with a run directory, " +
+      "refuse a run of any other mode",
+  });
+  ap.addArgument("--max-infra-rate", {
+    type: "float",
+    default: float(0.05),
+    help: "close the gate above this infra_rate " + "(default: %(default)s)",
+  });
+  ap.addArgument("--require-canaries", {
+    action: "store_true",
+    help:
+      "also close the gate when the harness was not " +
+      "verified: a canary did not pass, or the run has " +
+      "none (for a release gate; not for a holdout run, " +
+      "whose split holds no canary)",
+  });
+  ap.addArgument("--baseline", {
+    action: "append",
+    metavar: "RUN",
+    help:
+      "gate relative to this run (a reports/<run-id> " +
+      "directory or the reports/baseline.json pointer; " +
+      "repeatable): a gating failure closes only if the " +
+      "case passed every baseline trial or has none -- " +
+      "one flaky or already failing there is reported, " +
+      "not gating",
+  });
+  ap.addArgument("--min-pass-rate", {
+    type: "float",
+    metavar: "R",
+    help: "also close the gate when passes / (passes + " + "failures) is below R (0-1): the absolute floor",
+  });
+  ap.addArgument("--no-verify", {
+    action: "store_true",
+    help:
+      "skip run_cases.py --verify over the run directory " +
+      "(for a results.json shipped without its cases/); " +
+      "the summary then says the artifacts were not " +
+      "checked",
+  });
+  ap.addArgument("--json", { action: "store_true", help: "print the summary as JSON instead of text" });
+  const a = ap.parseArgs(argv);
+  const maxInfraRate = a["max_infra_rate"] as PyFloatValue;
+  const minPassRate = (a["min_pass_rate"] as PyFloatValue | null) ?? null;
+  const mode = (a["mode"] as string | null) ?? null;
+  const latest = a["latest"] as boolean;
+  const noVerify = a["no_verify"] as boolean;
+  const baselines = (a["baseline"] as string[] | null) ?? null;
+  requireRange("--max-infra-rate", maxInfraRate, { lo: 0, hi: 1 });
+  if (minPassRate !== null) requireRange("--min-pass-rate", minPassRate, { lo: 0, hi: 1 });
+  const runDir = latest ? latestRun(a["path"] as string, mode) : (a["path"] as string);
+  const resultsPath = osPath.join(runDir, "results.json");
+  if (!osPath.isfile(resultsPath)) {
+    die(
+      `bad input: ${runDir}: holds no results.json -- a run directory is ` +
+        "reports/<run-id>; pass --latest to gate the newest run under a " +
+        "reports/ directory",
+    );
+  }
+  const results = loadObject(resultsPath);
+  if (mode && !latest && get(results, "mode") !== mode) {
+    die(
+      `bad input: --mode ${mode}, but ${runDir} is a ` +
+        `${pyRepr(get(results, "mode"))} run -- gate the run you meant, or drop ` +
+        "--mode",
+    );
+  }
+  const baseline = baselines && baselines.length > 0 ? loadBaselines(baselines, results, !noVerify, runDir) : null;
+  const [reasons, facts] = evaluate(results, maxInfraRate, a["require_canaries"] as boolean, baseline, minPassRate);
+  const problems = noVerify ? [] : verifyReasons(runDir);
+  reasons.push(...problems);
+  facts.set("verified", !noVerify);
+  facts.set("verify_clean", !noVerify && problems.length === 0);
+  if (a["json"]) {
+    facts.set("gate", reasons.length > 0 ? "closed" : "open");
+    facts.set("reasons", reasons);
+    printStdout(dumps(facts, { ensureAscii: false }));
+  } else {
+    printStdout(render(facts, reasons));
+  }
+  return reasons.length > 0 ? 1 : 0;
+}
+
+if (import.meta.main) process.exit(main(process.argv.slice(2)));

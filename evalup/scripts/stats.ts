@@ -1,0 +1,720 @@
+// Statistical gate for evalup comparisons: a 1:1 port of stats.py (docs/ts-port-handoff.md, stage 2b-B). The Python
+// module's docstring is the documentation (the exact posterior keep rule, the noise floor, the looks bound, the
+// planning modes); each function here names its Python twin.
+//
+// Where the port differs in form, not in result:
+//   - A Python float is a JS number inside the arithmetic and is wrapped (asFloat/float) only where it reaches the
+//     output, so `1.0` prints as `1.0`.
+//   - `int * float` converts the int first, correctly rounded (toNumber of a bigint), and raises OverflowError past
+//     the float range exactly where Python does; `float ** int` is _pynum.pyPow (the C library's pow, as CPython).
+import { ArgumentParser } from "./_argparse.ts";
+import { addVersionFlag, die, loadJsonl, requireRange, printStdout } from "./_common.ts";
+import { type JsonValue, PyDict, type PyKey, dumps, get, pyDict, pyEq, pySorted, truthy } from "./_pyjson.ts";
+import {
+  type PyFloat,
+  PyOverflowError,
+  PyValueError,
+  comb,
+  fmt,
+  intStr,
+  normalInvCdf,
+  pyPow,
+  roundF,
+  toNumber,
+  trueDiv,
+} from "./_pynum.ts";
+import { pyRepr, pyStr } from "./_pystr.ts";
+
+export const VERDICTS = ["pass", "fail"] as const;
+// Enough ids to start debugging the mismatch by hand, not so many that a run with two disjoint datasets buries the
+// statistics under a case list.
+export const MAX_REPORTED_IDS = 20;
+// Attrition above this fraction of either side is called out in the output.
+export const ATTRITION_WARN_FRACTION = 0.1;
+// The holdout keep bar (issue #36); 0.8 remains an explicit flag for exploratory loops only.
+export const DEFAULT_BAYES_THRESHOLD = 0.95;
+// Per-look false-keep rate for an UNCHANGED app at DEFAULT_BAYES_THRESHOLD or stricter, keyed by whether the noise
+// floor was applied (stats.py's comment says how it was simulated).
+export const PER_LOOK_FALSE_KEEP = { true: 0.03, false: 0.06 } as const;
+
+type Int = number | bigint;
+/** A Python float argument: a JS number, or a PyFloat when integral. */
+type Flt = number | PyFloat;
+
+/** A verdicts file, keyed by case id (any hashable JSON scalar, compared as Python compares keys). */
+export type Verdicts = PyDict<boolean, PyKey>;
+
+/** load(path) */
+export function load(path: string): Verdicts {
+  const rows = loadJsonl(path, "case_id", ["case_id", "verdict"]);
+  const out: Verdicts = new PyDict<boolean, PyKey>();
+  for (const r of rows) {
+    const verdict = r.get("verdict") as JsonValue;
+    if (!VERDICTS.some((v) => pyEq(v, verdict))) {
+      die(
+        `${path}: case ${pyRepr(r.get("case_id"))} has verdict ${pyRepr(verdict)}; ` +
+          "only 'pass'/'fail' are comparable. Infra verdicts " +
+          "(infra_error/infra_incomplete) and 'unscored' must be " +
+          "filtered out upstream — counting them as failures would " +
+          "bias the gate toward revert.",
+      );
+    }
+    out.set(r.get("case_id") as PyKey, verdict === "pass");
+  }
+  return out;
+}
+
+/** min(1.0, x) for a float x: Python's min keeps the first of two equal items. */
+function min1(x: number): number {
+  return x < 1.0 ? x : 1.0;
+}
+
+/** `sum(<ints>) * 0.5 ** n`: the int converted to float first (OverflowError past the range), as Python does. */
+function scaledHalfPow(total: bigint, n: number): number {
+  return toNumber(total) * toNumber(pyPow(0.5, n));
+}
+
+/** binom_one_sided_p(k, n): exact one-sided sign-test p-value, P(X >= k) for X ~ Binomial(n, 0.5). A float. */
+export function binomOneSidedP(k: number, n: number): number {
+  if (n === 0) return 1.0;
+  let total = 0n;
+  for (let i = k; i < n + 1; i++) total += comb(n, i);
+  return min1(scaledHalfPow(total, n));
+}
+
+/** mcnemar_exact_p_two_sided(b01, b10): McNemar's exact test, two-sided. A float. */
+export function mcnemarExactPTwoSided(b01: number, b10: number): number {
+  const n = b01 + b10;
+  const lo = Math.min(b01, b10);
+  return min1(2 * binomOneSidedP(n - lo, n));
+}
+
+/** posterior_prob_improvement(b01, b10): exact P(p > 0.5) for p ~ Beta(1+b01, 1+b10). A float. */
+export function posteriorProbImprovement(b01: number, b10: number): number {
+  const a = 1 + b01;
+  const b = 1 + b10;
+  const n = a + b - 1;
+  let total = 0n;
+  for (let k = 0; k < a; k++) total += comb(n, k);
+  return scaledHalfPow(total, n);
+}
+
+/** z_sum(alpha, power): the one-sided z budget. */
+export function zSum(alpha: Flt, power: Flt): number {
+  return toNumber(normalInvCdf(1 - toNumber(alpha))) + toNumber(normalInvCdf(toNumber(power)));
+}
+
+/** min_detectable_effect(n, p_disc, alpha=0.05, power=0.8): the APPROXIMATE MDE (a planning figure). */
+export function minDetectableEffect(n: number, pDisc: number, alpha: Flt = 0.05, power: Flt = 0.8): number {
+  if (n === 0) return 1.0;
+  const floor = 1.0 / n;
+  pDisc = floor > pDisc ? floor : pDisc;
+  return min1(zSum(alpha, power) * Math.sqrt(pDisc / n));
+}
+
+/** noise_floor(run_a, run_b, paired): (disagreements, cases_counted). */
+export function noiseFloor(runA: Verdicts, runB: Verdicts, paired: readonly PyKey[]): [number, number] {
+  const covered = paired.filter((c) => runA.has(c) && runB.has(c));
+  return [covered.filter((c) => runA.get(c) !== runB.get(c)).length, covered.length];
+}
+
+/** keep_decision(prob, delta, threshold, changed=None, noise=None, uncovered_changed=0): (keep, reason or null). */
+export function keepDecision(
+  prob: number,
+  delta: number,
+  threshold: Flt,
+  changed: number | null = null,
+  noise: number | null = null,
+  uncoveredChanged = 0,
+): [boolean, string | null] {
+  const keep = prob >= toNumber(threshold) && delta > 0;
+  if (keep && noise !== null && uncoveredChanged) {
+    return [
+      false,
+      `no evidence: the two champion runs do not cover ` +
+        `${uncoveredChanged} of the ${pyStr(changed)} case(s) the candidate ` +
+        "changed, so the noise floor was not measured where the " +
+        "candidate moved; this is not kept, whatever the posterior says. " +
+        "Re-run the champion noise pair only at a new seal; here, treat " +
+        "it as no evidence",
+    ];
+  }
+  if (keep && noise !== null && (changed as number) <= noise) {
+    return [
+      false,
+      `no evidence: the candidate changed ${pyStr(changed)} case(s) ` +
+        `(fixed + broken) and two runs of the unchanged champion ` +
+        `disagree on ${noise}; a re-run alone moves that many, so this ` +
+        "is not kept, whatever the posterior says",
+    ];
+  }
+  return [keep, null];
+}
+
+/** One smallest_keeps row. */
+export interface Keep {
+  fixed: number;
+  broken: number;
+  net: number;
+}
+
+function keepDict(k: Keep): PyDict<JsonValue> {
+  return pyDict<JsonValue>({ fixed: k.fixed, broken: k.broken, net: k.net });
+}
+
+/** smallest_keeps(n, threshold, noise=0) */
+export function smallestKeeps(n: number, threshold: Flt, noise = 0): Keep[] {
+  const out: Keep[] = [];
+  for (let b = 0; b < n + 1; b++) {
+    for (let f = b + 1; f < n - b + 1; f++) {
+      const prob = posteriorProbImprovement(f, b);
+      if (keepDecision(prob, toNumber(trueDiv(f - b, n)), threshold, f + b, noise)[0]) {
+        out.push({ fixed: f, broken: b, net: f - b });
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+export const BY_BROKEN = 2;
+
+/** by_broken(keeps) */
+export function byBroken(keeps: readonly Keep[]): Keep[] {
+  return keeps.filter((k) => k.broken <= BY_BROKEN);
+}
+
+/** fewest_fixed_clean(threshold, cap=10000) */
+export function fewestFixedClean(threshold: Flt, cap = 10000): number | null {
+  for (let f = 1; f < cap + 1; f++) {
+    if (keepDecision(posteriorProbImprovement(f, 0), 1.0, threshold)[0]) return f;
+  }
+  return null;
+}
+
+/** by_broken_note(keeps) */
+export function byBrokenNote(keeps: readonly Keep[]): string {
+  const rows = byBroken(keeps);
+  if (rows.length < 2) return "";
+  return (
+    "; the net alone does not decide a keep: " +
+    rows.map((k) => `${k.fixed} fixed with ${k.broken} broken`).join(", ") +
+    " (fewest_fixed_by_broken)"
+  );
+}
+
+/** headroom_note(keeps, headroom) */
+export function headroomNote(keeps: readonly Keep[], headroom: Flt): string | null {
+  let least: number | null = null;
+  for (const k of keeps) {
+    const v = k.fixed + k.broken;
+    if (least === null || v < least) least = v;
+  }
+  if (least === null || least <= toNumber(headroom)) return null;
+  return (
+    `Every keeping split changes at least ${least} case(s) (fixed + ` +
+    `broken), more than the headroom of ${fmt(headroom, "g")}. The headroom ` +
+    "counts only the target cluster's expected fixes, so a keep then " +
+    "needs fixes outside the cluster, or breaks: a split fixing no more " +
+    "than the headroom reaches that count only by breaking cases " +
+    "(fewest_fixed_by_broken); `powered` speaks to the minimum " +
+    "detectable effect alone"
+  );
+}
+
+/** min(keeps, key=...) with Python's tie rule (the first of equal keys), or null for none. */
+function minBy(keeps: readonly Keep[], key: (k: Keep) => [number, number]): Keep | null {
+  let best: Keep | null = null;
+  let bestKey: [number, number] | null = null;
+  for (const k of keeps) {
+    const kk = key(k);
+    if (bestKey === null || kk[0] < bestKey[0] || (kk[0] === bestKey[0] && kk[1] < bestKey[1])) {
+      best = k;
+      bestKey = kk;
+    }
+  }
+  return best;
+}
+
+/** math.ceil of a float: an exact int, a bigint past 2^53 (`--headroom 1e-300` reaches one), and Python's
+ * errors on inf (`--headroom 1e-320` overflows the division) and nan. */
+function ceil(x: number): number | bigint {
+  if (Number.isNaN(x)) throw new PyValueError("cannot convert float NaN to integer");
+  if (!Number.isFinite(x)) throw new PyOverflowError("cannot convert float infinity to integer");
+  const c = Math.ceil(x);
+  if (c === 0) return 0;
+  return Number.isSafeInteger(c) ? c : BigInt(c);
+}
+
+/** no_holdout_power(rate, alpha, threshold) */
+export function noHoldoutPower(rate: Flt, alpha: Flt, threshold: Flt): PyDict<JsonValue> {
+  const r = toNumber(rate);
+  const f0 = fewestFixedClean(threshold);
+  let needed: number | bigint | null = null;
+  if (r > 0 && f0 !== null) {
+    const x = ceil(f0 / r);
+    const y = ceil(toNumber(pyPow(zSum(alpha, 0.8), 2)) / r);
+    needed = y > x ? y : x;
+  }
+  const keeps = needed ? smallestKeeps(Number(needed), threshold) : [];
+  const fewest = minBy(keeps, (k) => [k.fixed, k.broken]);
+  const net = minBy(keeps, (k) => [k.net, k.broken]);
+  let verdict = "NO HOLDOUT: no case is sealed, so no look can keep anything";
+  if (needed) {
+    verdict +=
+      `; at this cluster's rate (${fmt(rate, ".0%")} of the gating training ` +
+      `cases) a holdout of ~${needed} case(s) would hold the fewest ` +
+      `fixed to keep (${pyStr(f0)}) and bring the minimum detectable effect ` +
+      `down to the expected ${fmt(rate, ".0%")} (fewest_fixed_to_keep and ` +
+      `smallest_net_to_keep are at that size)`;
+    verdict += byBrokenNote(keeps);
+  }
+  return pyDict<JsonValue>({
+    mode: "holdout_power",
+    holdout_cases: 0,
+    headroom: 0,
+    cluster_rate: rate,
+    noise_disagreements: 0,
+    threshold,
+    expected_effect: roundF(rate, 3),
+    min_detectable_effect: null,
+    fewest_fixed_to_keep: fewest === null ? null : keepDict(fewest),
+    smallest_net_to_keep: net === null ? null : keepDict(net),
+    fewest_fixed_by_broken: byBroken(keeps).map(keepDict),
+    can_keep: false,
+    powered: false,
+    holdout_cases_needed: needed,
+    headroom_note: null,
+    explained:
+      verdict +
+      ". Planning estimate: the MDE is a normal approximation and " +
+      "the rate an estimate from the training split; the keep rule is " +
+      "the exact one.",
+  });
+}
+
+/** holdout_power(n, headroom, noise, alpha, threshold) */
+export function holdoutPower(n: number, headroom: Flt, noise: Int, alpha: Flt, threshold: Flt): PyDict<JsonValue> {
+  const h = toNumber(headroom);
+  const keeps = smallestKeeps(n, threshold, toNumber(noise));
+  const fewest = minBy(keeps, (k) => [k.fixed, k.broken]);
+  const net = minBy(keeps, (k) => [k.net, k.broken]);
+  const pDisc = min1(h / n);
+  const mde = minDetectableEffect(n, pDisc, alpha);
+  const canKeep = fewest !== null && h >= fewest.fixed;
+  const powered = canKeep && pDisc >= mde;
+  let needed: number | bigint | null = null;
+  if (h > 0 && fewest !== null) {
+    // A holdout of m cases holds headroom * m / n cluster cases; it needs that to reach the fewest fixed, and
+    // m >= z^2 / p_disc for the MDE (the `advice` formula below with delta = p_disc).
+    const xs = [ceil(toNumber(fewest.fixed * n) / h), ceil(toNumber(pyPow(zSum(alpha, 0.8), 2)) / pDisc), n];
+    needed = xs.reduce<number | bigint>((m, x) => (x > m ? x : m), xs[0] as number | bigint);
+  }
+  let verdict: string;
+  if (!canKeep) {
+    const least = fewest ? String(fewest.fixed) : `more than ${n}`;
+    verdict =
+      `CANNOT KEEP: a candidate needs at least ${least} fixed holdout ` +
+      `case(s) to keep (fewest_fixed_to_keep), and this cluster's ` +
+      `plausible headroom is ${fmt(headroom, "g")} of ${n}`;
+  } else if (!powered) {
+    verdict =
+      `UNDERPOWERED: a keep is possible, but the expected effect ` +
+      `${fmt(pDisc, ".0%")} is below the ~${fmt(mde, ".0%")} minimum detectable effect ` +
+      `at n=${n}, so a real gain will usually not keep`;
+  } else {
+    verdict = `powered: the expected effect ${fmt(pDisc, ".0%")} is at or ` + `above the ~${fmt(mde, ".0%")} minimum detectable effect`;
+  }
+  const note = canKeep ? headroomNote(keeps, headroom) : null;
+  return pyDict<JsonValue>({
+    mode: "holdout_power",
+    holdout_cases: n,
+    headroom,
+    noise_disagreements: noise,
+    threshold,
+    expected_effect: roundF(pDisc, 3),
+    min_detectable_effect: roundF(mde, 3),
+    fewest_fixed_to_keep: fewest === null ? null : keepDict(fewest),
+    smallest_net_to_keep: net === null ? null : keepDict(net),
+    fewest_fixed_by_broken: byBroken(keeps).map(keepDict),
+    can_keep: canKeep,
+    powered,
+    holdout_cases_needed: needed,
+    headroom_note: note,
+    explained:
+      verdict +
+      (needed && !powered ? `; a holdout of ~${needed} case(s) would clear both` : "") +
+      byBrokenNote(keeps) +
+      (note ? `. ${note}` : "") +
+      ". Planning estimate: the MDE is a normal approximation and " +
+      "the headroom an estimate; the keep rule is the exact one.",
+  });
+}
+
+/** sorted() of case ids, Python's comparison (a TypeError on a mix of types, as Python raises). */
+function sortedIds(ids: PyKey[]): PyKey[] {
+  return pySorted(ids);
+}
+
+/** `set(a) & set(b)`, `set(a) - set(b)` over dict keys: a's keys, filtered (sorted afterwards, so order is moot). */
+function keysWhere(a: Verdicts, b: Verdicts, inB: boolean): PyKey[] {
+  return [...a.keys()].filter((c) => b.has(c) === inB);
+}
+
+export function main(argv: string[]): number {
+  const ap = new ArgumentParser({
+    description:
+      "Paired statistical gate for two evalup runs over " +
+      "the same cases (JSONL rows: case_id, verdict). Keeps " +
+      "on an exact Beta posterior at all n; reports an exact " +
+      "one-sided sign test alongside.",
+  });
+  addVersionFlag(ap);
+  ap.addArgument("baseline", { nargs: "?", help: "baseline verdicts JSONL" });
+  ap.addArgument("candidate", { nargs: "?", help: "candidate verdicts JSONL" });
+  ap.addArgument("--alpha", {
+    type: "float",
+    default: 0.05,
+    help:
+      "significance level for the REPORTED sign test, " +
+      "the REPORTED McNemar exact test, and the " +
+      "minimum-detectable-effect calc; does not gate " +
+      "keep (default: 0.05)",
+  });
+  ap.addArgument("--bayes-threshold", {
+    type: "float",
+    default: DEFAULT_BAYES_THRESHOLD,
+    help:
+      "posterior P(candidate better) required to keep " +
+      `(default: ${DEFAULT_BAYES_THRESHOLD}, the holdout ` +
+      "bar). 0.8 is for exploratory loops only: at 0.8 " +
+      "an unchanged app with flaky cases is kept 6-20% " +
+      "of the time per look",
+  });
+  ap.addArgument("--noise-floor", {
+    nargs: 2,
+    metavar: ["CHAMPION_A", "CHAMPION_B"],
+    help:
+      "two verdicts JSONL files from holdout runs of the " +
+      "SAME unchanged champion; when the candidate " +
+      "changed no more cases than they disagree on, keep " +
+      "is forced false ('no evidence')",
+  });
+  ap.addArgument("--candidate-looks", {
+    type: "int",
+    metavar: "N",
+    help:
+      "candidate comparisons made against this holdout " +
+      "seal, this one included; prints a multi-look " +
+      "false-keep bound",
+  });
+  ap.addArgument("--holdout-power", {
+    type: "int",
+    metavar: "H",
+    help:
+      "planning mode, no verdict files: for a sealed " +
+      "holdout of H cases, print the minimum detectable " +
+      "effect and the smallest fixed/broken split that " +
+      "could keep (optimize step 4, before the noise pair)",
+  });
+  ap.addArgument("--headroom", {
+    type: "float",
+    metavar: "C",
+    help:
+      "with --holdout-power: holdout cases a candidate " +
+      "fixing its whole cluster could turn to pass " +
+      "(an estimate; may be fractional)",
+  });
+  ap.addArgument("--noise-disagreements", {
+    type: "int",
+    default: 0,
+    metavar: "D",
+    help:
+      "with --holdout-power: the noise pair's " +
+      "disagreements once measured (default: 0, before " +
+      "the pair)",
+  });
+  ap.addArgument("--cluster-rate", {
+    type: "float",
+    metavar: "R",
+    help:
+      "with --holdout-power 0: the cluster's failing " +
+      "share of the gating, non-canary training cases " +
+      "(0-1), for a holdout that does not exist yet",
+  });
+  const a = ap.parseArgs(argv);
+  const alpha = a["alpha"] as Flt;
+  const bayesThreshold = a["bayes_threshold"] as Flt;
+  const baseline = a["baseline"] as string | null;
+  const candidate = a["candidate"] as string | null;
+  const noiseFloorArg = a["noise_floor"] as string[] | null;
+  const candidateLooks = a["candidate_looks"] as Int | null;
+  const holdoutPowerArg = a["holdout_power"] as Int | null;
+  const headroom = a["headroom"] as Flt | null;
+  const noiseDisagreements = a["noise_disagreements"] as Int;
+  const clusterRate = a["cluster_rate"] as Flt | null;
+  // Out of range, --alpha reached NormalDist().inv_cdf and exited with a StatisticsError traceback (see
+  // _common.require_range for why this is not an argparse `type=` callable).
+  requireRange("--alpha", alpha, { lo: 0, hi: 1, exclusive: true });
+  requireRange("--bayes-threshold", bayesThreshold, { lo: 0, hi: 1, note: " (it is a probability)" });
+
+  if (holdoutPowerArg !== null) {
+    if (truthy(baseline) || truthy(noiseFloorArg) || candidateLooks !== null) {
+      die("--holdout-power is a planning mode: it takes no verdict " + "files, --noise-floor or --candidate-looks");
+    }
+    if (holdoutPowerArg < 0) die(`--holdout-power must be >= 0 (got ${intStr(holdoutPowerArg)})`);
+    if (Number(holdoutPowerArg) === 0) {
+      if (headroom !== null || truthy(noiseDisagreements)) {
+        die(
+          "--holdout-power 0 has no sealed case, so no headroom " +
+            "and no noise pair: pass --cluster-rate R (the " +
+            "cluster's failing share of the gating training cases)",
+        );
+      }
+      if (clusterRate === null) die("--holdout-power 0 needs --cluster-rate R (optimize " + "step 4 says how to compute it)");
+      requireRange("--cluster-rate", clusterRate, { lo: 0, hi: 1, note: " (it is a share of cases)" });
+      printStdout(dumps(noHoldoutPower(clusterRate, alpha, bayesThreshold), { indent: 2 }));
+      return 0;
+    }
+    if (clusterRate !== null) {
+      die("--cluster-rate belongs to --holdout-power 0; with a holdout " + "of H cases pass --headroom H x R");
+    }
+    if (headroom === null) die("--holdout-power needs --headroom C (optimize step 4 says " + "how to estimate it)");
+    requireRange("--headroom", headroom, { lo: 0, hi: holdoutPowerArg, note: " (it is a count of holdout cases)" });
+    if (noiseDisagreements < 0) die("--noise-disagreements must be >= 0 (got " + `${intStr(noiseDisagreements)})`);
+    printStdout(
+      dumps(holdoutPower(Number(holdoutPowerArg), headroom, noiseDisagreements, alpha, bayesThreshold), { indent: 2 }),
+    );
+    return 0;
+  }
+  if (headroom !== null || truthy(noiseDisagreements) || clusterRate !== null) {
+    die("--headroom, --noise-disagreements and --cluster-rate belong to " + "--holdout-power");
+  }
+  if (!truthy(candidate)) {
+    die("two verdict files are required (baseline, candidate), or " + "--holdout-power H for the planning mode");
+  }
+
+  if (candidateLooks !== null && candidateLooks < 1) {
+    die(`--candidate-looks must be >= 1 (got ${intStr(candidateLooks)}): it ` + "counts this comparison too");
+  }
+
+  const base = load(baseline as string);
+  const cand = load(candidate as string);
+  const common = sortedIds(keysWhere(base, cand, true));
+  if (common.length === 0) die("no common case ids - runs not comparable (check dataset_version)");
+  // Attrition is REPORTED, never silently absorbed (stats.py says why).
+  const baseOnly = sortedIds(keysWhere(base, cand, false));
+  const candOnly = sortedIds(keysWhere(cand, base, false));
+
+  const b01 = common.filter((c) => !base.get(c) && cand.get(c)).length; // candidate fixed
+  const b10 = common.filter((c) => base.get(c) && !cand.get(c)).length; // candidate broke
+  const n = common.length;
+  const baseRate = toNumber(trueDiv(common.filter((c) => base.get(c)).length, n));
+  const candRate = toNumber(trueDiv(common.filter((c) => cand.get(c)).length, n));
+  const delta = candRate - baseRate;
+  const pDisc = toNumber(trueDiv(b01 + b10, n));
+  const mde = minDetectableEffect(n, pDisc, alpha);
+
+  const out = pyDict<JsonValue>({
+    n,
+    baseline_pass_rate: roundF(baseRate, 4),
+    candidate_pass_rate: roundF(candRate, 4),
+    delta: roundF(delta, 4),
+    fixed_by_candidate: b01,
+    broken_by_candidate: b10,
+    cases_only_in_baseline: baseOnly.length,
+    cases_only_in_candidate: candOnly.length,
+    cases_only_in_baseline_ids: baseOnly.slice(0, MAX_REPORTED_IDS) as JsonValue[],
+    cases_only_in_candidate_ids: candOnly.slice(0, MAX_REPORTED_IDS) as JsonValue[],
+    min_detectable_effect_at_this_n: roundF(mde, 3),
+    min_detectable_effect_explained:
+      `at n=${n} (alpha=${pyStr(alpha)}, 80% power) — a normal-approximation ` +
+      "planning estimate, not an exact bound like the tests below; " +
+      "only a true pass-rate " +
+      `swing of about ${fmt(mde, ".0%")} or larger is reliably distinguishable ` +
+      "from noise here; an observed delta smaller than that may be " +
+      "real but this dataset is too small to tell it apart from " +
+      "chance - treat a sub-MDE 'keep' as not proven, not as no " +
+      "effect.",
+  });
+
+  const baseDrop = toNumber(trueDiv(baseOnly.length, base.size));
+  const candDrop = toNumber(trueDiv(candOnly.length, cand.size));
+  if ((candDrop > baseDrop ? candDrop : baseDrop) > ATTRITION_WARN_FRACTION) {
+    out.set(
+      "case_attrition_warning",
+      `SELECTION BIAS RISK: ${baseOnly.length} of ${base.size} baseline ` +
+        `case(s) (${fmt(baseDrop, ".0%")}) and ${candOnly.length} of ${cand.size} ` +
+        `candidate case(s) (${fmt(candDrop, ".0%")}) are missing from the other ` +
+        `run, so this comparison covers only ${n} paired case(s). The ` +
+        "dropped cases are not a random sample: a case the candidate " +
+        "crashed or timed out on is filtered upstream as an infra " +
+        "verdict and disappears from the gate entirely, which grades the " +
+        "candidate on the subset it survived and biases the result toward " +
+        "keep. Reconcile the two case sets (check dataset_version and the " +
+        "upstream infra filter) before trusting this decision.",
+    );
+  }
+
+  const prob = posteriorProbImprovement(b01, b10);
+  const signP = binomOneSidedP(b01, b01 + b10);
+  const mcnemarP = mcnemarExactPTwoSided(b01, b10);
+  let changed: number | null = null;
+  let noise: number | null = null;
+  let covered = 0;
+  let uncovered: PyKey[] = [];
+  if (truthy(noiseFloorArg)) {
+    const nf = noiseFloorArg as string[];
+    const runA = load(nf[0] as string);
+    const runB = load(nf[1] as string);
+    [noise, covered] = noiseFloor(runA, runB, common);
+    if (!covered) {
+      die(
+        "--noise-floor: the two champion runs share no case id with " +
+          "the paired baseline/candidate cases - they are not runs of " +
+          "this holdout",
+      );
+    }
+    changed = b01 + b10;
+    uncovered = common.filter((c) => base.get(c) !== cand.get(c) && !(runA.has(c) && runB.has(c)));
+  }
+  const [keep, noEvidence] = keepDecision(prob, delta, bayesThreshold, changed, noise, uncovered.length);
+  const floorApplied = truthy(noiseFloorArg) && uncovered.length === 0;
+  let rule = `P(candidate better) >= ${pyStr(bayesThreshold)} and delta > 0`;
+  if (truthy(noiseFloorArg)) {
+    rule +=
+      " and every changed case is in both champion runs and " +
+      "cases changed (fixed + broken) > the champion's run-to-run " +
+      "disagreements";
+  }
+  out.set("method", "bayes-beta exact posterior (all n)");
+  out.set("decision_rule", rule);
+  out.set("p_candidate_better", roundF(prob, 3));
+  out.set("threshold", bayesThreshold);
+  out.set("sign_test_p_one_sided", roundF(signP, 5));
+  out.set("sign_test_significant_at_alpha", signP < toNumber(alpha));
+  out.set("mcnemar_exact_p_two_sided", roundF(mcnemarP, 5));
+  out.set("mcnemar_significant_at_alpha", mcnemarP < toNumber(alpha));
+  out.set(
+    "mcnemar_note",
+    "exact binomial McNemar test on the discordant pairs " +
+      `(b01=${b01}, b10=${b10}), not the chi-square approximation - ` +
+      "exact and reportable even though the discordant count is " +
+      `${b01 + b10 < 25 ? "below" : "at or above"} the 25-pair ` +
+      "threshold where that approximation would otherwise be " +
+      "unreliable.",
+  );
+  out.set("keep", keep);
+  if (truthy(noiseFloorArg)) {
+    const block = pyDict<JsonValue>({
+      champion_disagreements: noise,
+      cases_counted: covered,
+      candidate_changed: changed,
+      changed_cases_not_in_champion_runs: uncovered.length,
+      applied: floorApplied,
+    });
+    out.set("noise_floor", block);
+    if (uncovered.length > 0) {
+      block.set(
+        "coverage_warning",
+        `the champion runs miss ${uncovered.length} of the ${pyStr(changed)} ` +
+          "case(s) the candidate changed: the floor does not apply, so " +
+          "no keep",
+      );
+    } else if (covered < n) {
+      block.set(
+        "coverage_warning",
+        `the champion runs cover ${covered} of the ${n} paired ` +
+          "case(s), including every case the candidate changed; both " +
+          "counts are taken on those",
+      );
+    }
+  }
+  if (noEvidence) out.set("no_evidence", noEvidence);
+  if (candidateLooks !== null) {
+    if (toNumber(bayesThreshold) >= DEFAULT_BAYES_THRESHOLD) {
+      const perLook = floorApplied ? PER_LOOK_FALSE_KEEP.true : PER_LOOK_FALSE_KEEP.false;
+      const bound = min1(toNumber(candidateLooks) * perLook);
+      out.set("multi_look_false_keep_bound", roundF(bound, 4));
+      out.set(
+        "multi_look_explained",
+        `${intStr(candidateLooks)} candidate look(s) at this seal x a ` +
+          `simulated per-look false-keep rate of at most ${fmt(perLook, ".0%")} ` +
+          `(${floorApplied ? "with" : "without"} the noise floor): ` +
+          `an unchanged app is kept by at least one of these looks at ` +
+          `most ${fmt(bound, ".0%")} of the time (union bound), under the ` +
+          "simulation's assumptions (multi_look_assumptions).",
+      );
+      out.set(
+        "multi_look_assumptions",
+        "independent cases: flaky cases that fail together exceed " +
+          "the bound (6 of 20 cases flipping at once: 12.5% per look, " +
+          "21.9% over three); and the champion the noise pair " +
+          "measured: after a keep, the floor describes the previous " +
+          "app, so later looks are not covered.",
+      );
+    } else {
+      out.set("multi_look_false_keep_bound", null);
+      out.set(
+        "multi_look_explained",
+        `not bounded: the per-look rate was simulated at ` +
+          `--bayes-threshold ${DEFAULT_BAYES_THRESHOLD} or stricter; at ` +
+          `${pyStr(bayesThreshold)} an unchanged app with flaky cases can be ` +
+          "kept on 6-20% of looks.",
+      );
+    }
+  }
+  if (truthy(get(out, "keep")) && !truthy(get(out, "sign_test_significant_at_alpha"))) {
+    out.set(
+      "gate_note",
+      `kept on the posterior bar (P=${fmt(prob, ".3f")} >= ${pyStr(bayesThreshold)}) ` +
+        `while the one-sided sign test is not significant at ` +
+        `alpha=${pyStr(alpha)} (p=${fmt(signP, ".4f")}). The posterior is the ` +
+        "permissive bar; say 'posterior probability >= " +
+        `${pyStr(bayesThreshold)}', never 'statistically significant'.`,
+    );
+  }
+
+  // The gate's own MDE text ends "treat a sub-MDE 'keep' as not proven, not as no effect" — and this tells the
+  // caller which runs those are (stats.py says why the other two guards miss this shape). Emitted BESIDE keep,
+  // never instead of it.
+  if (truthy(get(out, "keep")) && Math.abs(delta) < mde) {
+    out.set(
+      "sub_mde_keep",
+      `KEPT BUT NOT PROVEN: the observed delta ${fmt(delta, "+.1%")} is smaller ` +
+        `than the ~${fmt(mde, ".0%")} minimum detectable effect at n=${n}, so this ` +
+        "dataset cannot distinguish it from noise. The posterior bar it " +
+        "was kept on is a real signal about DIRECTION " +
+        `(P(candidate better)=${fmt(prob, ".3f")}), not proof of SIZE: do not ` +
+        "quote the delta as a measured improvement, and grow the dataset " +
+        "(evalup:generate) before treating it as one.",
+    );
+  }
+
+  if (Math.abs(delta) < mde && !truthy(get(out, "keep"))) {
+    if (delta === 0) {
+      out.set(
+        "advice",
+        `no observed difference; at n=${n} only effects of ~${fmt(mde, ".0%")} ` +
+          "or larger are detectable - grow the dataset " +
+          "(evalup:generate) rather than re-rolling candidates",
+      );
+    } else {
+      const floor = 1.0 / n;
+      const need = ceil(
+        (toNumber(pyPow(zSum(alpha, 0.8), 2)) * (floor > pDisc ? floor : pDisc)) / toNumber(pyPow(Math.abs(delta), 2)),
+      );
+      out.set(
+        "advice",
+        `observed delta ${fmt(delta, "+.1%")} is below the ~${fmt(mde, ".0%")} ` +
+          `detectable at n=${n}; to detect ~${fmt(Math.abs(delta), ".1%")} reliably ` +
+          `you need ~${need} cases - grow the dataset ` +
+          "(evalup:generate) rather than re-rolling candidates",
+      );
+    }
+  }
+  printStdout(dumps(out, { indent: 2 }));
+  return 0;
+}
+
+if (import.meta.main) process.exit(main(process.argv.slice(2)));

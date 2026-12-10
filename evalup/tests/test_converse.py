@@ -964,11 +964,13 @@ class TestReviewFindings(ConverseCase):
         adapter["invocation"]["rate_limit"] = {"min_interval_s": 1.0}
         (self.state / "adapter.json").write_text(json.dumps(adapter),
                                                  encoding="utf-8")
+        # The interval counts from the opening's send, inside start, so
+        # the clock starts before start (as #202 did for the pacing tests).
+        begun = time.time()
         rc, out, _ = self.start()
         ledger = self.state / "simulations" / "app-calls.jsonl"
         with open(ledger, "a", encoding="utf-8") as fh:
             fh.write('{"finished": 12')       # a write cut short
-        begun = time.time()
         rc, out, _ = self.turn(out["dir"], say("when does it arrive?"))
         self.assertEqual(rc, 0)
         self.assertGreaterEqual(time.time() - begun, 0.9)

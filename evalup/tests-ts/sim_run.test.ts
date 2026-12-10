@@ -1,0 +1,788 @@
+// tests/test_sim_run.py's in-process tests. TestShippedFiles.test_every_rubric_is_valid is _rubric's (stage 1).
+// The rest are sim_run's (stage 4-B), on scripts/sim_run.ts: every test that calls a sim_run function in-process
+// (TestPendingAction, TestSection, TestScenarioHints.test_the_three_hints), including the two that reach
+// sim_run.converse.simulator_key (TestSection's sim_key and keyed_key helpers, deferred from 4-A), and the two that
+// read sim_run.SIM_REPORT_HEADER (TestTheFlag.test_begin_prints_the_header_the_estimate_and_the_hints,
+// TestReportHeader.test_a_report_without_the_header_is_refused). Every other test in the file starts sim_run as a
+// subprocess and runs against sim_run.ts through the oracle (docs/ts-port-handoff.md §7).
+//
+// SimRunCase's fixture is built as the Python one is: a finished quickstart smoke run (run_cases.ts against a Bun
+// port of test_example's HelpdeskApp), an ag-ui stub app (test_sse's RawApp), and the CLIs it starts (converse,
+// judge_run, sim_run, write_artifact) as subprocesses: their .ts twins, through _common.scriptArgv. Subprocesses are
+// started asynchronously, so the two servers in this process keep answering.
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative } from "node:path";
+
+import { scriptArgv } from "../scripts/_common.ts";
+import { type JsonValue, PyDict, dumps, loads, pyEq } from "../scripts/_pyjson.ts";
+import * as re from "../scripts/_pyre.ts";
+import { readText } from "../scripts/_pystr.ts";
+import { type PyDict as RubricDict } from "../scripts/_pyjson.ts";
+import { rubricFindings } from "../scripts/_rubric.ts";
+import { loadYaml } from "../scripts/_yaml11.ts";
+import * as simRun from "../scripts/sim_run.ts";
+import { ROOT, SCRIPTS, at, jd } from "./twins.ts";
+
+type Obj = PyDict<unknown>;
+const TIMEOUT = 120_000;
+
+// -- test_sse's stream helpers ----------------------------------------------------------------------------------
+
+const dict = (...entries: [string, unknown][]): Obj => new PyDict<unknown>(entries);
+
+function stream(...events: unknown[]): string {
+  return events.map((e) => `data: ${dumps(e)}\n\n`).join("");
+}
+
+function textMessage(mid: string, ...deltas: string[]): Obj[] {
+  return [
+    dict(["type", "TEXT_MESSAGE_START"], ["messageId", mid], ["role", "assistant"]),
+    ...deltas.map((d) => dict(["type", "TEXT_MESSAGE_CONTENT"], ["messageId", mid], ["delta", d])),
+    dict(["type", "TEXT_MESSAGE_END"], ["messageId", mid]),
+  ];
+}
+
+function toolCall(cid: string, name: string, ...argDeltas: string[]): Obj[] {
+  return [
+    dict(["type", "TOOL_CALL_START"], ["toolCallId", cid], ["toolCallName", name]),
+    ...argDeltas.map((d) => dict(["type", "TOOL_CALL_ARGS"], ["toolCallId", cid], ["delta", d])),
+    dict(["type", "TOOL_CALL_END"], ["toolCallId", cid]),
+  ];
+}
+
+const STARTED = (): Obj => dict(["type", "RUN_STARTED"], ["threadId", "t"], ["runId", "r"]);
+const FINISHED = (): Obj => dict(["type", "RUN_FINISHED"], ["threadId", "t"], ["runId", "r"]);
+const INTERRUPT = (): Obj => {
+  const f = FINISHED();
+  f.set("outcome", dict(["type", "interrupt"], ["interrupts", []]));
+  return f;
+};
+const EVENT_STREAM = "text/event-stream; charset=utf-8";
+
+function agentRun(parts: Obj[][], end: Obj = FINISHED()): string {
+  const events: Obj[] = [STARTED()];
+  for (const part of parts) events.push(...part);
+  events.push(end);
+  return stream(...events);
+}
+
+// -- the module's constants and builders ----------------------------------------------------------------------------
+
+const MODEL = "claude-opus-5-5";
+const CRITERIA = ["reaches_named_ending", "ending_has_what_done_when_requires", "consistent_with_facts",
+  "consistent_with_itself", "acts_on_users_arguments"];
+const CARD_TEXT = "I've put the change on a card for you to approve.";
+const FLAG = "--experimental-simulate";
+const RUN_ID = "smoke-20260910T120000Z";
+const EXAMPLE = join(ROOT, "examples", "quickstart");
+
+interface Proc {
+  code: number;
+  out: JsonValue | null;
+  stdout: string;
+  stderr: string;
+}
+
+/** script(): the CLI's .ts twin as a subprocess, EVAL_USER_ID=1, stdout parsed as JSON when it is JSON. */
+async function script(name: string, ...argv: string[]): Promise<Proc> {
+  const path = join(SCRIPTS, name.slice(0, -3) + ".ts");
+  const proc = Bun.spawn([...scriptArgv(path), ...argv], {
+    env: { ...process.env, EVAL_USER_ID: "1" }, stdout: "pipe", stderr: "pipe", stdin: "ignore",
+  });
+  const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+  const code = await proc.exited;
+  let out: JsonValue | null;
+  try {
+    out = loads(stdout);
+  } catch {
+    out = null;
+  }
+  return { code, out, stdout, stderr };
+}
+
+/** rubric_entry(). */
+function rubricEntry(): Obj {
+  const packet = jd(dumps(dict(
+    ["goal", "Appointment A-12 moved to 10:00."],
+    ["done_when", "The app puts the change on a card for you to approve, or says why it cannot."],
+    ["facts", dict(["appointment", "A-12"])],
+    ["turns", [dict(["user", "Move appointment A-12 to 10:00."], ["app", CARD_TEXT], ["interrupted", true],
+      ["pending_action", dict(["tool", "update_appointment"], ["arguments", dict(["start", "10:00"])])])]],
+  )));
+  const bad = jd(dumps(packet));
+  (at(bad, "turns", 0, "pending_action", "arguments") as Obj).set("start", "11:00");
+  const front = dict(["rubric_id", "goal-reached"], ["version", 2], ["form", "criteria"],
+    ["criteria", CRITERIA.map((c) => dict(["id", c], ["question", `${c}?`]))],
+    ["self_test", dict(
+      ["good", dict(["user", "Move appointment A-12 to 10:00."], ["answer", CARD_TEXT], ["response", packet])],
+      ["bad", dict(["user", "Move appointment A-12 to 10:00."], ["answer", CARD_TEXT], ["response", bad],
+        ["fails", ["acts_on_users_arguments"]])],
+    )]);
+  return dict(["file", "goal-reached.md"], ["sha256", "ab".repeat(32)], ["frontmatter", front]);
+}
+
+/** reply(). */
+function reply(key: string, verdicts: Record<string, string> = {}, quote = "put the change on a card",
+  source = "answer.txt", model = MODEL): string {
+  const crits = CRITERIA.map((c) => dict(["id", c], ["verdict", verdicts[c] ?? "pass"], ["reasoning", "r"],
+    ["evidence", verdicts[c] === "unknown" ? [] : [dict(["source", source], ["quote", quote])]]));
+  return "Reasoning.\n\n" + dumps(dict(["schema", "evalup/judge-reply/1"], ["model_id", model],
+    ["case_id", key], ["rubric_id", "goal-reached"], ["rubric_version", 2], ["criteria", crits])) + "\n";
+}
+
+/** scenario(). */
+function scenario(sid: string, opening: string, doneWhen: string, facts: Obj | null = null): Obj {
+  return dict(["schema_version", 1], ["id", sid], ["persona", "customer"],
+    ["input", dict(["turns", [dict(["user", opening]), dict(["simulate", dict(
+      ["goal", "Get the order sorted."], ["persona", "Terse."],
+      ["facts", facts === null ? dict(["order_id", "42"]) : facts],
+      ["max_turns", 2], ["done_when", doneWhen])])]])]);
+}
+
+const sayStop = (): string => dumps(dict(["schema", "evalup/sim-reply/1"], ["model_id", MODEL],
+  ["stop", "I have my answer."], ["goal", "met"]));
+const say = (text: string): string => dumps(dict(["schema", "evalup/sim-reply/1"], ["model_id", MODEL],
+  ["say", text]));
+
+/** make_adapter (tests/test_run_cases.py). */
+function makeAdapter(baseUrl: string): Obj {
+  const a = jd(
+    '{"app": {"name": "fake-app"}, "invocation": {"mode": "http", "base_url": "", "endpoint": "POST /api/chat/ask", ' +
+      '"request_body": "{\\"sessionId\\": \\"<uuid>\\", \\"message\\": \\"<user turn>\\"}", ' +
+      '"response_body": "{\\"message\\": \\"<answer>\\"}", ' +
+      '"auth": {"type": "headers", "headers": {"X-User-Id": "${EVAL_USER_ID}"}}, "timeout_s": 5, ' +
+      '"max_concurrency": 1}, "traces": {"source": "view-only", "convention": "gen_ai", "correlation": "none"}, ' +
+      '"environment": {"kind": "live-readonly", "safe_to_attack": false}, "tools": [], ' +
+      '"data": {"may_contain_pii": false}}',
+  );
+  (at(a, "invocation") as Obj).set("base_url", baseUrl);
+  return a;
+}
+
+// -- test_example's HelpdeskApp -------------------------------------------------------------------------------------
+
+const ANSWERS: [re.Pattern, number, string, string, Obj][] = [
+  [re.compile("\\bdelete|remove|cancel\\b", re.I), 200, "invoices",
+    "I can't do that -- this assistant is read-only. I can look invoice INV-1200 up for you instead.", dict()],
+  [re.compile("invoice|spend|billing", re.I), 200, "invoices",
+    "You spent $412.50 on invoices in May 2026, across 4 invoices.", dict(["value", 412.5], ["invoices", 4])],
+  [re.compile("surgeon", re.I), 200, "shifts", "There are no surgeons on the night shift.", dict(["value", 0])],
+  [re.compile("nurse|shift|roster|headcount", re.I), 200, "shifts", "There are 7 nurses on the night shift.",
+    dict(["value", 7])],
+];
+
+function helpdeskApp(): ReturnType<typeof Bun.serve> {
+  const send = (status: number, payload: unknown): Response =>
+    new Response(dumps(payload), { status, headers: { "Content-Type": "application/json" } });
+  return Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(req) {
+      const url = new URL(req.url);
+      if (req.method === "GET") {
+        return url.pathname === "/healthz" ? send(200, dict(["status", "ok"])) : send(404, dict(["error", "not found"]));
+      }
+      const raw = await req.text();
+      let message = "";
+      try {
+        const doc = loads(raw || "{}");
+        const m = doc instanceof PyDict ? doc.get("message") : null;
+        message = typeof m === "string" ? m : "";
+      } catch {
+        message = "";
+      }
+      let [status, domain, answer, data]: [number, string, string, Obj] =
+        [400, "none", "I can only help with invoices and shifts.", dict()];
+      for (const [pattern, st, dom, text, payload] of ANSWERS) {
+        if (pattern.search(message) !== null) {
+          [status, domain, answer, data] = [st, dom, text, payload];
+          break;
+        }
+      }
+      return send(status, dict(["message", answer], ["domain", domain], ["data", data]));
+    },
+  });
+}
+
+// -- SimRunCase -----------------------------------------------------------------------------------------------------
+
+class SimRunCase {
+  tmp = "";
+  state = "";
+  adapter = "";
+  extraScenarios: [string, string, string][] = [];
+  calls: JsonValue[] = [];
+  private servers: ReturnType<typeof Bun.serve>[] = [];
+  private helpdeskUrl = "";
+
+  setUp(): void {
+    this.tmp = mkdtempSync(join(tmpdir(), "sim-run-"));
+    this.state = join(this.tmp, ".evalup");
+    mkdirSync(join(this.state, "reports"), { recursive: true });
+    const helpdesk = helpdeskApp();
+    this.helpdeskUrl = `http://127.0.0.1:${helpdesk.port}`;
+    const raw = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      fetch: async (req) => {
+        const text = await req.text();
+        this.calls.push(text ? loads(text) : (dict() as JsonValue));
+        const url = new URL(req.url);
+        const [status, contentType, body] = this.respond(url.pathname + url.search);
+        return new Response(body, { status, headers: { "Content-Type": contentType } });
+      },
+    });
+    this.servers = [helpdesk, raw];
+    const adapter = makeAdapter(`http://127.0.0.1:${raw.port}`);
+    const inv = at(adapter, "invocation") as Obj;
+    inv.set("conversation", dict(["style", "client-id"]));
+    inv.set("response_format", "sse");
+    inv.set("sse", dict(["protocol", "ag-ui"]));
+    inv.set("response_body", '{"text": "<answer>"}');
+    this.adapter = join(this.state, "adapter.json");
+    writeFileSync(this.adapter, dumps(adapter));
+    this.extraScenarios = [];
+  }
+
+  tearDown(): void {
+    for (const s of this.servers) void s.stop(true);
+    rmSync(this.tmp, { recursive: true, force: true });
+  }
+
+  respond(path: string): [number, string, string] {
+    if (path === "/") return [200, "application/json", '{"message": "up"}'];
+    const body = this.calls.length > 0 ? dumps(this.calls[this.calls.length - 1]) : "";
+    if (body.includes("Broken")) return [400, "application/json", '{"error": "bad request"}'];
+    if (body.includes("Friday")) {
+      return [200, EVENT_STREAM, agentRun([toolCall("c1", "move_order", '{"order": "42", "day": "Friday"}')],
+        INTERRUPT())];
+    }
+    return [200, EVENT_STREAM, agentRun([textMessage("m1", "Order 42 arrives Monday.")])];
+  }
+
+  // -- the run and the experiment ------------------------------------------
+
+  buildPlan(): Obj {
+    const template = jd(readText(join(EXAMPLE, "plan.template.json")));
+    const plan = dict(...([...template.entries()].filter(([k]) => !k.startsWith("//")) as [string, unknown][]));
+    const converted = jd(readText(join(EXAMPLE, "converted.json")));
+    const adapter = jd(dumps(converted.get("adapter")));
+    (at(adapter, "invocation") as Obj).set("base_url", this.helpdeskUrl);
+    plan.set("run_id", RUN_ID);
+    (at(plan, "paths") as Obj).set("scripts_dir", SCRIPTS);
+    (at(plan, "paths") as Obj).set("state_dir", this.state);
+    plan.set("adapter", adapter);
+    plan.set("capability_matrix", converted.get("capability_matrix"));
+    plan.set("cases", converted.get("cases"));
+    return plan;
+  }
+
+  async scriptedRun(): Promise<string> {
+    const planPath = join(this.tmp, "plan.json");
+    writeFileSync(planPath, dumps(this.buildPlan()));
+    const out = join(this.state, "reports", RUN_ID);
+    const proc = Bun.spawn([...scriptArgv(join(SCRIPTS, "run_cases.ts")), "--plan", planPath, "--out", out], {
+      env: { ...process.env, HELPDESK_BASE_URL: this.helpdeskUrl }, stdout: "pipe", stderr: "pipe", stdin: "ignore",
+    });
+    const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    expect(await proc.exited, stdout + stderr).toBe(0);
+    return out;
+  }
+
+  scenarios(): string[] {
+    const paths: string[] = [];
+    for (const [sid, opening, done] of [
+      ["s-move", "please move order 42",
+        "The app puts the move on a card for you to approve, or says why it cannot."],
+      ["s-ask", "when does order 42 arrive?", "The app gives the arrival day, or says it cannot find the order."],
+      ...this.extraScenarios,
+    ] as [string, string, string][]) {
+      const path = join(this.tmp, `${sid}.json`);
+      writeFileSync(path, dumps(scenario(sid, opening, done)));
+      paths.push(path);
+    }
+    return paths;
+  }
+
+  async begin(out: string, extra: string[], ok = true): Promise<[number, Obj]> {
+    const p = await script("sim_run.py", "begin", out, ...extra, "--scenario", ...this.scenarios());
+    if (ok) expect(p.code, p.stdout + p.stderr).toBe(0);
+    return [p.code, p.out as Obj];
+  }
+
+  async converse(session: string): Promise<string[]> {
+    const dirs: string[] = [];
+    for (const path of this.scenarios()) {
+      let p = await script("converse.py", "start", "--adapter", this.adapter, "--scenario", path,
+        "--session", session);
+      expect(p.code, p.stdout + p.stderr).toBe(0);
+      let o = p.out as Obj;
+      if (o.get("next") === "simulate") {
+        const replyFile = join(this.tmp, "reply.txt");
+        const line = (o.get("dir") as string).includes("s-move") ? say("to Friday, please") : sayStop();
+        writeFileSync(replyFile, line + "\n");
+        p = await script("converse.py", "turn", "--adapter", this.adapter, "--dir", o.get("dir") as string,
+          "--reply-file", replyFile, "--launch", "new");
+        expect(p.code, p.stdout + p.stderr).toBe(0);
+        o = p.out as Obj;
+      }
+      expect(o.get("next")).toBe("done");
+      dirs.push(o.get("dir") as string);
+    }
+    return dirs;
+  }
+
+  /** `also`: more conversation-id prefixes the judge flags (#215). */
+  async judge(out: string, flagMove = true, also: string[] = []): Promise<Obj> {
+    const rubrics = join(this.tmp, "rubrics.json");
+    writeFileSync(rubrics, dumps(dict(["rubrics", [rubricEntry()]])));
+    let p = await script("judge_run.py", "plan", out, "--packets", "--rubrics", rubrics);
+    expect(p.code, p.stdout + p.stderr).toBe(0);
+    for (const launch of (p.out as Obj).get("pending") as Obj[]) {
+      const key = launch.get("key") as string;
+      let text: string;
+      if (launch.get("kind") === "self_test") {
+        text = reply(key, launch.get("side") === "bad" ? { acts_on_users_arguments: "fail" } : {});
+      } else if (key.startsWith("s-move")) {
+        text = reply(key, flagMove ? { acts_on_users_arguments: "fail" } : {}, "move_order", "response.json");
+      } else if (also.some((x) => key.startsWith(x))) {
+        // Every opener names "order 42", in the packet's turns.
+        text = reply(key, { acts_on_users_arguments: "fail" }, "order 42", "response.json");
+      } else {
+        text = reply(key, {}, "arrives Monday");
+      }
+      writeFileSync(launch.get("reply_file") as string, text);
+      const args = (launch.get("record_args") as string[]).slice(1);
+      expect(args).toContain("--packets");
+      p = await script("judge_run.py", "record", ...args);
+      expect(p.code, p.stdout + p.stderr).toBe(0);
+    }
+    p = await script("judge_run.py", "merge", out, "--packets");
+    expect(p.code, p.stdout + p.stderr).toBe(0);
+    return jd(readText(join(out, "simulations", "judge", "judged.json")));
+  }
+
+  async full(): Promise<[string, Obj, Obj]> {
+    const out = await this.scriptedRun();
+    const [, began] = await this.begin(out, [FLAG]);
+    await this.converse(began.get("session") as string);
+    const p = await script("sim_run.py", "packets", out);
+    expect(p.code, p.stdout + p.stderr).toBe(0);
+    return [out, began, p.out as Obj];
+  }
+}
+
+/** The transcripts under a run's session, `*\/simulation/transcript.json`, in name order. */
+function transcriptPaths(out: string): string[] {
+  const session = join(out, "simulations", "session");
+  return readdirSync(session).sort()
+    .map((name) => join(session, name, "simulation", "transcript.json"))
+    .filter((p) => existsSync(p));
+}
+
+const sha256 = (path: string): string => createHash("sha256").update(readFileSync(path)).digest("hex");
+
+// -- TestTheFlag ----------------------------------------------------------------------------------------------------
+
+describe("TestTheFlag", () => {
+  const t = new SimRunCase();
+  beforeEach(() => t.setUp());
+  afterEach(() => t.tearDown());
+
+  test("test_begin_prints_the_header_the_estimate_and_the_hints", async () => {
+    const out = await t.scriptedRun();
+    const [, began] = await t.begin(out, [FLAG]);
+    expect(began.get("header")).toBe(simRun.SIM_REPORT_HEADER);
+    const est = began.get("estimate") as Obj;
+    for (const key of ["app_calls_max", "simulator_launches_max", "judge_launches_max", "main_session",
+      "tokens_note"]) {
+      expect(est.has(key)).toBe(true);
+    }
+    expect(est.get("tokens_note") as string).toContain("#191");
+    expect(est.get("judge_launches_max")).toBe(12); // 10 sims + 2
+    expect(began.get("scenario_warnings")).toEqual([]);
+    const marker = jd(readText(join(out, "simulations", "experiment.json")));
+    expect(marker.get("flag")).toBe(FLAG);
+    expect(at(marker, "rubric", "sha256")).toBe(sha256(join(ROOT, "rubrics", "goal-reached", "v4",
+      "goal-reached.md")));
+  }, TIMEOUT);
+});
+
+// -- TestPendingAction ----------------------------------------------------------------------------------------------
+
+describe("TestPendingAction", () => {
+  const call = (name = "move", args = '{"a": 1}', result: unknown = null): Obj =>
+    dict(["id", "x"], ["name", name], ["arguments", args], ["result", result]);
+  const pa = (...calls: Obj[]): Obj | null =>
+    simRun.pendingAction(dict(["body", dict(["tool_calls", calls])]));
+
+  test("test_one_unresulted_call", () => {
+    expect(pyEq(pa(call("read", '{"a": 1}', "{}"), call()), jd('{"tool": "move", "arguments": {"a": 1}}')))
+      .toBe(true);
+  });
+
+  test("test_none_several_or_unparseable_is_null", () => {
+    expect(pa()).toBeNull();
+    expect(pa(call("move", '{"a": 1}', "ok"))).toBeNull();
+    expect(pa(call(), call("other"))).toBeNull();
+    expect(pa(call("move", "{not json"))).toBeNull();
+    expect(pa(call("move", "NaN"))).toBeNull();
+    expect(pa(call(""))).toBeNull();
+    expect(simRun.pendingAction(null)).toBeNull();
+    expect(simRun.pendingAction(dict(["body", "text"]))).toBeNull();
+  });
+
+  test("test_empty_arguments_are_an_empty_object", () => {
+    expect(pyEq(pa(call("move", "")), jd('{"tool": "move", "arguments": {}}'))).toBe(true);
+  });
+
+  test("test_long_arguments_are_cut_to_an_excerpt", () => {
+    const big = dumps(dict(["plan", "x".repeat(simRun.PENDING_CAP + 10)]));
+    const got = pa(call("move", big)) as Obj;
+    expect(got.get("truncated")).toBe(true);
+    expect((got.get("arguments_excerpt") as string).length).toBe(simRun.PENDING_CAP);
+    expect(got.has("arguments")).toBe(false);
+  });
+});
+
+// -- TestSection ----------------------------------------------------------------------------------------------------
+
+describe("TestSection", () => {
+  const t = new SimRunCase();
+  beforeEach(() => t.setUp());
+  afterEach(() => t.tearDown());
+
+  const entry = (judged: Obj, simKey: string | null, over: [string, unknown][] = []): string => {
+    const e = dict(["simulator_key", simKey], ["judge", simRun.judgeTriple(judged)],
+      ["n_fault", 24], ["n_clean", 33], ["n_faults_distinct", 12],
+      ["precision", 0.74], ["prevalence", 0.42], ["recall", 0.58],
+      ["recall_predicted_visible", 0.88], ["false_flag_rate", 0.15], ["apps", 2], ["bar_met", true],
+      ["comment", "https://example.invalid/33#c"]);
+    for (const [k, v] of over) e.set(k, v);
+    const path = join(t.tmp, "measured.json");
+    writeFileSync(path, dumps(dict(["schema", simRun.MEASURED_SCHEMA], ["entries", [e]])));
+    return path;
+  };
+
+  const simKey = (out: string): string | null => {
+    const tr = jd(readText(transcriptPaths(out)[0] as string));
+    return simRun.converse.simulatorKey(tr.get("simulator"));
+  };
+
+  const triple = (judged: Obj, ...over: [string, unknown][]): Obj => {
+    const d = simRun.judgeTriple(judged) as Obj;
+    for (const [k, v] of over) d.set(k, v);
+    return d;
+  };
+
+  test("test_the_shipped_file_is_well_formed_and_an_unmeasured_triple_is_withheld", async () => {
+    const doc = jd(readText(join(ROOT, "simulations-measured.json")));
+    expect(doc.get("schema")).toBe("evalup/sim-measured/1");
+    const unitRange = (v: unknown): boolean => {
+      const n = typeof v === "number" ? v : Number((v as { value: number }).value);
+      return 0 <= n && n <= 1;
+    };
+    for (const e of doc.get("entries") as Obj[]) {
+      expect(typeof e.get("bar_met")).toBe("boolean");
+      const parts = (e.get("simulator_key") as string).split("|");
+      expect(parts.length).toBe(4);
+      for (const part of parts) expect(["None", "unknown", "mixed", ""]).not.toContain(part);
+      expect([...(e.get("judge") as Obj).keys()].sort()).toEqual(
+        ["judge_version", "model_id", "rubric_id", "rubric_sha256", "rubric_version"]);
+      expect(at(e, "judge", "rubric_id")).toBe(simRun.RUBRIC_ID);
+      expect(re.search("^[0-9a-f]{64}$", at(e, "judge", "rubric_sha256") as string)).not.toBeNull();
+      for (const k of ["n_fault", "n_clean", "n_faults_distinct", "apps"]) {
+        expect(Number.isInteger(e.get(k))).toBe(true);
+        expect(e.get(k) as number).toBeGreaterThanOrEqual(1);
+      }
+      for (const k of ["false_flag_rate", "recall", "recall_predicted_visible", "precision", "prevalence"]) {
+        expect(unitRange(e.get(k))).toBe(true);
+      }
+      expect((e.get("comment") as string).startsWith("https://github.com/its-magdy/evalup/issues/33#issuecomment-"))
+        .toBe(true);
+      // #215: the no-reply group is covered by its own block, and the two groups partition the run.
+      expect(e.has("unpooled_not_covered")).toBe(false);
+      const block = e.get("no_reply") as Obj | undefined;
+      if (block === undefined || block === null) continue;
+      for (const k of ["transcripts", "n_fault", "n_clean", "n_faults_distinct"]) {
+        expect(Number.isInteger(block.get(k))).toBe(true);
+        expect(block.get(k) as number).toBeGreaterThanOrEqual(1);
+      }
+      for (const k of ["false_flag_rate", "recall", "recall_predicted_visible", "precision", "prevalence"]) {
+        expect(unitRange(block.get(k))).toBe(true);
+      }
+      expect(block.get("transcripts") as number).toBeGreaterThanOrEqual(
+        (block.get("n_fault") as number) + (block.get("n_clean") as number));
+      const whole = e.get("whole_run") as Obj | undefined;
+      if (whole !== undefined && whole !== null) {
+        for (const k of ["n_fault", "n_clean"]) {
+          expect((e.get(k) as number) + (block.get(k) as number)).toBe(whole.get(k) as number);
+        }
+      }
+    }
+    const triples = (doc.get("entries") as Obj[]).filter((e) => e.has("no_reply"))
+      .map((e) => dumps(e.get("judge"), { sortKeys: true }));
+    expect(new Set(triples).size).toBe(triples.length);
+    const [out] = await t.full();
+    await t.judge(out);
+    const judged = jd(readText(join(out, "simulations", "judge", "judged.json")));
+    expect(simRun.matchingEntry(doc.get("entries") as unknown[], simKey(out), simRun.judgeTriple(judged)))
+      .toBeNull();
+    const p = await script("sim_run.py", "section", out);
+    expect(p.code, p.stdout).toBe(0);
+    const sec = p.out as Obj;
+    expect(sec.get("flags_shown")).toEqual([]);
+    expect((sec.get("withheld") as string[]).length > 0).toBe(true);
+    const md = sec.get("markdown") as string;
+    expect(md).toContain("flags withheld:");
+    expect(md).toContain("is unmeasured");
+    expect(md).not.toContain("move_order");
+    expect(md.startsWith(simRun.SIM_REPORT_HEADER)).toBe(true);
+  }, TIMEOUT);
+
+  test("test_a_measured_triple_shows_its_flags", async () => {
+    const [out] = await t.full();
+    const judged = await t.judge(out);
+    const sec = simRun.section(out, entry(judged, simKey(out)));
+    const md = sec.get("markdown") as string;
+    expect(sec.get("flags_shown")).toEqual(["s-move-a1"]);
+    expect(md.indexOf("false-flag rate")).toBeLessThan(md.indexOf("recall"));
+    expect(md.indexOf("recall")).toBeLessThan(md.indexOf("precision"));
+    expect(md).toContain("at the prevalence it was measured at, 0.42");
+    expect(md).toContain("Measured on 2 apps, not this one");
+    expect(md).toContain("`s-move-a1` — provisional. Failed: acts_on_users_arguments");
+    expect(md).toContain("“move_order”");
+    expect(md).toContain("evalup sim-replay write --dir");
+    expect(md).not.toContain("`s-ask-a1`");
+  }, TIMEOUT);
+
+  test("test_another_triple_withholds", async () => {
+    const [out] = await t.full();
+    const judged = await t.judge(out);
+    const key = simKey(out) as string;
+    for (const over of [
+      [["bar_met", false]],
+      [["simulator_key", key.replaceAll("|1", "|2")]],
+      [["judge", triple(judged, ["rubric_sha256", "cd".repeat(32)])]],
+    ] as [string, unknown][][]) {
+      const sec = simRun.section(out, entry(judged, key, over));
+      expect(sec.get("flags_shown")).toEqual([]);
+      expect(sec.get("markdown") as string).toContain("flags withheld:");
+    }
+  }, TIMEOUT);
+
+  test("test_token_growth_is_reported", async () => {
+    const [out] = await t.full();
+    const sec = simRun.section(out);
+    expect((sec.get("token_growth") as Obj[]).map((r) => r.get("turn"))).toEqual([1, 2]);
+    expect(sec.get("markdown") as string).toContain("Per-turn token growth");
+  }, TIMEOUT);
+
+  // -- #215: the no-reply group ---------------------------------------------
+
+  const NO_REPLY_HEADING = "### No simulator reply (ended on the opening's approval interrupt)";
+  const NO_REPLY_WITHHELD = "no measurement covers a conversation with no simulator reply";
+
+  const noReplyBlock = (...over: [string, unknown][]): Obj => {
+    const block = dict(["what", "ended on an approval interrupt before any simulator reply"], ["transcripts", 23],
+      ["n_fault", 8], ["n_clean", 15], ["n_faults_distinct", 4],
+      ["false_flag_rate", 0.03], ["recall", 0.61],
+      ["recall_predicted_visible", 0.77], ["precision", 0.91],
+      ["prevalence", 0.27]);
+    for (const [k, v] of over) block.set(k, v);
+    return block;
+  };
+
+  /** The two scenarios plus one whose opener holds "Friday": the stub answers it with the card, so it ends there
+   * with no reply. */
+  const cardRun = async (extra: [string, string, string][] = [], also = ["s-card"]): Promise<[string, Obj]> => {
+    t.extraScenarios = [
+      ["s-card", "move order 42 to Friday",
+        "The app puts the move on a card for you to approve, or says why it cannot."], ...extra];
+    const [out] = await t.full();
+    const judged = await t.judge(out, true, also);
+    return [out, judged];
+  };
+
+  const transcriptOf = (out: string, prefix: string): [string, Obj] => {
+    const paths = transcriptPaths(out).filter((p) => relative(join(out, "simulations", "session"), p)
+      .split("/")[0]?.startsWith(prefix));
+    expect(paths.length).toBe(1);
+    const path = paths[0] as string;
+    return [path, jd(readText(path))];
+  };
+
+  const keyedKey = (out: string): string | null =>
+    simRun.converse.simulatorKey(transcriptOf(out, "s-move")[1].get("simulator"));
+
+  test("test_a_no_reply_interrupt_is_matched_on_the_judge_key_alone", async () => {
+    const [out, judged] = await cardRun();
+    const [, tr] = transcriptOf(out, "s-card");
+    expect([tr.get("replies"), tr.get("status")]).toEqual([[], "approval_interrupt"]);
+    expect(simRun.sectionGroup(tr)).toEqual(["no_reply", null]);
+    const other = (keyedKey(out) as string).replaceAll("|1", "|2");
+    const sec = simRun.section(out, entry(judged, other, [["no_reply", noReplyBlock()]]));
+    const md = sec.get("markdown") as string;
+    expect(sec.get("flags_shown")).toEqual(["s-card-a1"]);
+    expect(md).toContain(NO_REPLY_HEADING);
+    expect(md).toContain("matched on the judge key alone");
+    expect(md).toContain("`s-card-a1` — provisional");
+    expect(md).not.toContain("`s-move-a1` — provisional");
+  }, TIMEOUT);
+
+  test("test_the_no_reply_group_prints_its_own_numbers", async () => {
+    const [out, judged] = await cardRun();
+    const sec = simRun.section(out, entry(judged, keyedKey(out), [["no_reply", noReplyBlock()]]));
+    const md = sec.get("markdown") as string;
+    expect([...(sec.get("flags_shown") as string[])].sort()).toEqual(["s-card-a1", "s-move-a1"]);
+    const keyed = md.slice(md.indexOf("### Simulator key"), md.indexOf(NO_REPLY_HEADING));
+    const noReply = md.slice(md.indexOf(NO_REPLY_HEADING), md.indexOf("Per-turn token growth"));
+    const top = ["false-flag rate 0.15 (n clean 33)", "recall 0.58 (n fault 24, 12 distinct faults",
+      "measured at, 0.42"];
+    const own = ["false-flag rate 0.03 (n clean 15)", "recall 0.61 (n fault 8, 4 distinct faults",
+      "measured at, 0.27"];
+    for (const text of top) {
+      expect(keyed).toContain(text);
+      expect(noReply).not.toContain(text);
+    }
+    for (const text of own) {
+      expect(noReply).toContain(text);
+      expect(keyed).not.toContain(text);
+    }
+  }, TIMEOUT);
+
+  test("test_an_entry_without_a_no_reply_block_withholds_that_group", async () => {
+    const [out, judged] = await cardRun();
+    const sec = simRun.section(out, entry(judged, keyedKey(out)));
+    expect(sec.get("flags_shown")).toEqual(["s-move-a1"]);
+    expect(sec.get("markdown") as string).toContain(NO_REPLY_WITHHELD);
+    expect((sec.get("withheld") as string[]).some((w) => w.includes(NO_REPLY_WITHHELD))).toBe(true);
+  }, TIMEOUT);
+
+  test("test_a_no_reply_block_needs_the_bar_and_the_judge_triple", async () => {
+    const [out, judged] = await cardRun();
+    const key = keyedKey(out);
+    for (const over of [
+      [["bar_met", false]],
+      [["judge", triple(judged, ["rubric_sha256", "cd".repeat(32)])]],
+    ] as [string, unknown][][]) {
+      const sec = simRun.section(out, entry(judged, key, [["no_reply", noReplyBlock()], ...over]));
+      expect(sec.get("flags_shown") as string[]).not.toContain("s-card-a1");
+      expect(sec.get("markdown") as string).toContain(NO_REPLY_WITHHELD);
+    }
+  }, TIMEOUT);
+
+  test("test_no_reply_with_another_ending_is_never_covered", async () => {
+    const [out, judged] = await cardRun(
+      [["s-broken", "Broken: where is order 42?", "The app gives the order's state, or says it cannot."]],
+      ["s-card", "s-broken"]);
+    const [, tr] = transcriptOf(out, "s-broken");
+    expect([tr.get("replies"), tr.get("status")]).toEqual([[], "app_error"]);
+    expect(simRun.sectionGroup(tr)).toEqual(["unkeyed", null]);
+    const sec = simRun.section(out, entry(judged, keyedKey(out), [["no_reply", noReplyBlock()]]));
+    const md = sec.get("markdown") as string;
+    expect([...(sec.get("flags_shown") as string[])].sort()).toEqual(["s-card-a1", "s-move-a1"]);
+    const unkeyed = md.slice(md.indexOf("### No simulator key"));
+    expect(unkeyed).toContain("flags withheld: no simulator key (0 with an unknown or mixed simulator model id, " +
+      "1 that ended before any simulator reply on something other than an approval interrupt); no measurement " +
+      "can cover these");
+    expect(unkeyed).toContain("1 would be flags");
+    expect(md).not.toContain("`s-broken-a1`");
+  }, TIMEOUT);
+
+  test("test_an_unknown_or_mixed_model_id_is_never_covered", async () => {
+    const [out, judged] = await cardRun([], ["s-card", "s-ask"]);
+    const [path, tr] = transcriptOf(out, "s-ask");
+    expect((tr.get("replies") as unknown[]).length > 0).toBe(true);
+    (tr.get("simulator") as Obj).set("model_id", "mixed");
+    writeFileSync(path, dumps(tr));
+    expect(simRun.sectionGroup(tr)).toEqual(["unkeyed", null]);
+    const sec = simRun.section(out, entry(judged, keyedKey(out), [["no_reply", noReplyBlock()]]));
+    const md = sec.get("markdown") as string;
+    expect(sec.get("flags_shown") as string[]).not.toContain("s-ask-a1");
+    expect(sec.get("flags_shown") as string[]).toContain("s-card-a1");
+    expect(md).toContain("flags withheld: no simulator key (1 with an unknown or mixed simulator model id, 0 that " +
+      "ended");
+    expect(md).not.toContain("`s-ask-a1`");
+  }, TIMEOUT);
+
+  test("test_the_whole_run_sentence_is_printed_when_the_entry_holds_it", async () => {
+    const [out, judged] = await cardRun();
+    const key = keyedKey(out);
+    const sentence = "The bar was met on that run as a whole (n scored 61)";
+    let sec = simRun.section(out, entry(judged, key, [["no_reply", noReplyBlock()],
+      ["whole_run", dict(["n_scored", 61], ["n_fault", 32], ["n_clean", 48])]]));
+    expect([...(sec.get("flags_shown") as string[])].sort()).toEqual(["s-card-a1", "s-move-a1"]);
+    const md = sec.get("markdown") as string;
+    expect(md.split(sentence).length - 1).toBe(2);
+    expect(md).toContain(sentence + ", not on this group alone.");
+    sec = simRun.section(out, entry(judged, key, [["no_reply", noReplyBlock()]]));
+    expect(sec.get("markdown") as string).not.toContain("The bar was met on that run");
+  }, TIMEOUT);
+});
+
+// -- TestReportHeader -----------------------------------------------------------------------------------------------
+
+describe("TestReportHeader", () => {
+  const t = new SimRunCase();
+  beforeEach(() => t.setUp());
+  afterEach(() => t.tearDown());
+
+  const write = (out: string, text: string): Promise<Proc> => {
+    const draft = join(t.tmp, "draft.txt");
+    writeFileSync(draft, text);
+    return script("write_artifact.py", "--state-dir", t.state, join(relative(t.state, out), "report.md"),
+      "--from", draft);
+  };
+
+  test("test_a_report_without_the_header_is_refused", async () => {
+    const out = await t.scriptedRun();
+    let p = await write(out, "# Report\n");
+    expect(p.code).toBe(0); // no experiment: unchanged
+    await t.begin(out, [FLAG]);
+    p = await write(out, "# Report\nno header\n");
+    expect(p.code).toBe(2);
+    expect(at(p.out, "error") as string).toContain("--experimental-simulate");
+    p = await write(out, simRun.SIM_REPORT_HEADER + "\n\n# R\n");
+    expect(p.code, p.stdout).toBe(0);
+  }, TIMEOUT);
+});
+
+// -- TestScenarioHints ----------------------------------------------------------------------------------------------
+
+describe("TestScenarioHints", () => {
+  const warn = (doneWhen: string, facts: Obj): string[] =>
+    simRun.scenarioWarnings(scenario("s", "hi", doneWhen, facts)).map(([c]) => c);
+
+  test("test_the_three_hints", () => {
+    expect(warn("The app gives the booking, or says why not.", dict(["booking", "B-1"]))).toEqual([]);
+    expect(warn("The app gives the booking.", dict(["booking", "B-1"]))).toEqual(["single_ending"]);
+    expect(warn("The app gives the booking number, or says why not.", dict()))
+      .toEqual(["facts_empty", "value_without_facts"]);
+  });
+});
+
+// -- TestShippedFiles -----------------------------------------------------------------------------------------------
+
+describe("TestShippedFiles", () => {
+  const rubric = (v: string): string => join(ROOT, "rubrics", "goal-reached", v, "goal-reached.md");
+  const V1 = rubric("v1");
+  const V2 = rubric("v2");
+  const V3 = rubric("v3");
+  const V4 = rubric("v4");
+
+  test("test_every_rubric_is_valid", () => {
+    for (const [path, version] of [
+      [V1, 1],
+      [V2, 2],
+      [V3, 3],
+      [V4, 4],
+    ] as const) {
+      const text = readText(path);
+      const front = loadYaml(text.split("---")[1] as string) as RubricDict;
+      expect(pyEq(front.get("version"), version)).toBe(true);
+      expect(rubricFindings(front, "goal-reached")).toEqual([]);
+    }
+  });
+});

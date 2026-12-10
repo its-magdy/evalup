@@ -1,0 +1,30 @@
+# Bun settings for working IN this directory during the TypeScript port (docs/ts-port-handoff.md): bun install,
+# bun run <script>, bun test. Dev tooling only, like pyproject.toml beside it: nothing here is a runtime dependency.
+#
+# Bun reads the bunfig.toml of the directory it is STARTED in, not the one beside the script it runs. So in a
+# user's project a `bun <plugin script>` would read the user's bunfig.toml, `preload` included (measured
+# 2026-12-07, Bun 1.4.2 and 1.4.3). Every start of a plugin script therefore names this file: `bun --no-install
+# --no-env-file --config=<plugin root>/bunfig.toml <script>.ts` (docs/ts-port-handoff.md, "How a script is
+# started"). The `=` is required: `--config <path>` and `-c <path>` run nothing and exit 0.
+
+# Never read a .env file. Bun loads ./.env* into process.env by default; evalup takes its settings from the real
+# environment only, and a user's .env holds the app's secrets, which a scorer has no business seeing.
+env = false
+
+[install]
+# Mirrors Dependabot's 7-day cooldown (.github/dependabot.yml): a version published less than a week ago is not
+# picked by `bun install` / `bun update`, so a hijacked release has a week to be pulled or flagged. In seconds.
+minimumReleaseAge = 604800
+# Never auto-install. With no node_modules, `bun <file>` would otherwise fetch a missing import from the registry,
+# unpinned and outside bun.lock. Here a missing dependency is an error: run `bun install`.
+auto = "disable"
+
+[run]
+# `node` is this bun for every script bun runs here (tsc's and oxlint's bins start with `#!/usr/bin/env node`), so
+# the toolchain needs Bun alone and never an unrelated Node on PATH.
+bun = true
+
+[test]
+# `bun test` collects bun:test files from tests-ts/ only. tests/ is the Python suite (and its fake apps), and
+# scripts/ holds the CLIs: neither may ever be imported by a bare `bun test`.
+root = "tests-ts"

@@ -1,0 +1,509 @@
+// Make an optimize candidate's edit revertible, and save its decision (#143): a 1:1 port of candidate.py
+// (docs/ts-port-handoff.md, stage 2b-B). The Python module's docstring is the documentation (begin, diff, revert,
+// gate, and the path rules); each function here names its Python twin.
+//
+// Where the port differs in form, not in result:
+//   - tempfile.mkstemp is written out as write_artifact.ts writes it (the same prefix rule, flags
+//     O_EXCL|O_NOFOLLOW and mode 0600), and str(OSError) is _common.osErrorStr.
+//   - `gate` starts stats.ts with _common.scriptArgv (the subprocess edge candidate → stats stays a subprocess),
+//     and reads its output as `text=True, encoding="utf-8"` does: strict UTF-8, universal newlines.
+//   - difflib.unified_diff is _difflib.unifiedDiff; bytes.decode("utf-8", "replace") and str.splitlines(True) are
+//     _pystr's.
+import { createHash, randomInt } from "node:crypto";
+import {
+  chmodSync,
+  closeSync,
+  constants as fsConstants,
+  openSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeSync,
+} from "node:fs";
+import { constants as osConstants } from "node:os";
+
+import { ArgumentParser, REMAINDER } from "./_argparse.ts";
+import {
+  BadJSON,
+  type MakedirsError,
+  SCHEMA_VERSION,
+  addVersionFlag,
+  die,
+  loadObject,
+  loadsStrict,
+  makedirs,
+  osErrorStr,
+  osPath,
+  scriptArgv,
+  spawnEnv,
+  unsafeCaseId,
+  writeStderr,
+  printStdout,
+  writeStdout,
+} from "./_common.ts";
+import { unifiedDiff } from "./_difflib.ts";
+import { type JsonValue, type PyDict, PyValueError, dumps, get, isDict, isInt, pyDict } from "./_pyjson.ts";
+import { decodeTextFile, pyRepr, splitlines, strftime, utcNow, utf8Decode, utf8Encode } from "./_pystr.ts";
+
+export const RECORD = "before.json";
+export const GATE = "holdout-gate.json";
+export const STATS = osPath.join(import.meta.dir, "stats.ts");
+
+const DESCRIPTION =
+  "Make an optimize candidate's edit revertible, and save its decision (#143). " +
+  "See candidate.py's docstring for the full text.";
+
+type Dict = PyDict<JsonValue>;
+
+/** inside(root, path): true when `path` is strictly below `root` (both already realpath'd). */
+export function inside(root: string, path: string): boolean {
+  return path !== root && osPath.commonpath([root, path]) === root;
+}
+
+/** no_symlink(path): no existing component of the absolute `path` is a symlink. */
+export function noSymlink(path: string): boolean {
+  return osPath.realpath(path) === osPath.normpath(path);
+}
+
+/** str(OSError): with no filename, one, or two (`'a' -> 'b'`, as os.replace words it). */
+function osErrorText(e: unknown, filename: string | null, filename2: string | null = null): string {
+  if (filename === null) {
+    const marker = "\u0000";
+    const withName = osErrorStr(e, marker);
+    const suffix = `: ${pyRepr(marker)}`;
+    return withName.endsWith(suffix) ? withName.slice(0, -suffix.length) : withName;
+  }
+  const text = osErrorStr(e, filename);
+  return filename2 === null || !text.startsWith("[Errno ") ? text : `${text} -> ${pyRepr(filename2)}`;
+}
+
+/** read_bytes(path): bytes, not text: a prompt file is restored byte for byte. */
+export function readBytes(path: string): Uint8Array {
+  if (path.includes("\0")) throw new PyValueError("embedded null byte");
+  try {
+    return readFileSync(path);
+  } catch (e) {
+    die(`cannot read ${path}: ${osErrorText(e, path)}`);
+  }
+}
+
+function sha256(data: Uint8Array): string {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+/** sha256_file(path) */
+export function sha256File(path: string): string {
+  return sha256(readBytes(path));
+}
+
+/** now() */
+export function now(): string {
+  return strftime(utcNow(), "%Y-%m-%dT%H:%M:%SZ");
+}
+
+/** candidate_dir(state_dir, cid) */
+export function candidateDir(stateDir: string, cid: string): string {
+  if (!osPath.isdir(stateDir)) die(`bad input: --state-dir ${stateDir}: not a directory`);
+  const why = unsafeCaseId(cid);
+  if (why) die(`bad input: --id ${pyRepr(cid)} ` + why.replaceAll("cases/<id>/", "candidates/<id>/"));
+  const cdir = osPath.join(osPath.realpath(stateDir), "candidates", cid);
+  if (!noSymlink(cdir)) {
+    die(`refused: ${cdir} is or passes through a symlink; a candidate's ` + "files stay inside the state location");
+  }
+  return cdir;
+}
+
+/** snapshot_path(cdir, rel): <cdir>/before/<rel>, refused when any part of it is a symlink. */
+export function snapshotPath(cdir: string, rel: string): string {
+  const copy = osPath.normpath(osPath.join(cdir, "before", rel));
+  if (!inside(cdir, copy) || !noSymlink(copy)) {
+    die(`refused: the snapshot path ${copy} is or passes through a ` + "symlink, or leaves the candidate's directory");
+  }
+  return copy;
+}
+
+/** surface_paths(app, state_dir, paths): [app_root, [(relative path, real path) per surface file]], or die. */
+export function surfacePaths(app: string, stateDir: string, paths: readonly string[]): [string, [string, string][]] {
+  if (!osPath.isdir(app)) die(`bad input: --app ${app}: not a directory`);
+  const appRoot = osPath.realpath(app);
+  const stateRoot = osPath.realpath(stateDir);
+  const out: [string, string][] = [];
+  const seen = new Set<string>();
+  for (const p of paths) {
+    const real = osPath.realpath(osPath.isabs(p) ? p : osPath.join(appRoot, p));
+    if (!inside(appRoot, real)) die(`refused: ${p} resolves to ${real}, outside the app ${appRoot}`);
+    if (real === stateRoot || inside(stateRoot, real)) {
+      die(
+        `refused: ${p} resolves to ${real}, inside the state location ` +
+          `${stateRoot}: a candidate edits the app's prompts, never ` +
+          "evalup's own files (cases, runs, the seal)",
+      );
+    }
+    if (!osPath.isfile(real)) die(`refused: ${real} is not a regular file`);
+    if (statSync(real).nlink > 1) {
+      die(`refused: ${real} has more than one hard link, so it may be ` + "another file under a second name (a state file among them)");
+    }
+    const rel = osPath.relpath(real, appRoot);
+    if (seen.has(rel)) continue;
+    seen.add(rel);
+    out.push([rel, real]);
+  }
+  if (out.length === 0) die("bad input: name at least one surface file");
+  return [appRoot, out];
+}
+
+/** load_record(cdir, app) */
+export function loadRecord(cdir: string, app: string): Dict {
+  const path = osPath.join(cdir, RECORD);
+  if (osPath.islink(path) || !osPath.isfile(path)) {
+    die(`refused: ${path} does not exist -- run \`evalup candidate begin\` ` + "before the edit");
+  }
+  const doc = loadObject(path);
+  const files = get(doc, "files");
+  if (!Array.isArray(files) || typeof get(doc, "app") !== "string" || !files.every((e) => isDict(e))) {
+    die(`bad input: ${path} is not a candidate record`);
+  }
+  if (osPath.realpath(app) !== osPath.realpath(doc.get("app") as string)) {
+    die(`refused: --app ${app} is not the app this candidate was begun ` + `on (${doc.get("app") as string})`);
+  }
+  return doc;
+}
+
+/** default_mode() */
+export function defaultMode(): number {
+  return 0o666 & ~process.umask();
+}
+
+const TEMP_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_";
+
+/** tempfile.mkstemp(prefix=prefix, dir=dir): [fd, path]. Throws the fs error, with the path it was opening. */
+function mkstemp(prefix: string, dir: string): [number, string] {
+  const flags = fsConstants.O_RDWR | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW;
+  let last: unknown = null;
+  for (let attempt = 0; attempt < 10000; attempt++) {
+    let name = "";
+    for (let i = 0; i < 8; i++) name += TEMP_CHARS[randomInt(TEMP_CHARS.length)];
+    const file = osPath.join(dir, prefix + name);
+    try {
+      return [openSync(file, flags, 0o600), file];
+    } catch (e) {
+      (e as { pyFilename?: string }).pyFilename = file;
+      if ((e as { code?: unknown }).code === "EEXIST") {
+        last = e;
+        continue;
+      }
+      throw e;
+    }
+  }
+  throw last;
+}
+
+/** write_bytes_atomic(path, data, mode=None, context=""): replace `path` whole through a fresh temp file, with
+ * `mode` or the umask's default. */
+export function writeBytesAtomic(path: string, data: Uint8Array, mode: number | null = null, context = ""): void {
+  const parent = osPath.dirname(path);
+  let fd: number | null = null;
+  let tmp: string | null = null;
+  let failure: string | null = null;
+  try {
+    try {
+      makedirs(parent, true);
+    } catch (e) {
+      if (e instanceof PyValueError) throw e;
+      throw Object.assign(e as object, { pyText: osErrorText(e, (e as MakedirsError).pyFilename ?? parent) });
+    }
+    try {
+      [fd, tmp] = mkstemp(".candidate-", parent);
+    } catch (e) {
+      throw Object.assign(e as object, { pyText: osErrorText(e, (e as { pyFilename?: string }).pyFilename ?? parent) });
+    }
+    try {
+      let off = 0;
+      while (off < data.length) off += writeSync(fd, data, off);
+      const owned = fd;
+      fd = null;
+      closeSync(owned);
+    } catch (e) {
+      throw Object.assign(e as object, { pyText: osErrorText(e, null) });
+    }
+    try {
+      chmodSync(tmp, mode === null ? defaultMode() : mode);
+    } catch (e) {
+      throw Object.assign(e as object, { pyText: osErrorText(e, tmp) });
+    }
+    try {
+      renameSync(tmp, path);
+    } catch (e) {
+      throw Object.assign(e as object, { pyText: osErrorText(e, tmp, path) });
+    }
+    tmp = null;
+  } catch (e) {
+    const pyText = (e as { pyText?: unknown }).pyText;
+    if (typeof pyText !== "string") throw e;
+    failure = `cannot write ${path}: ${pyText}${context}`;
+  } finally {
+    if (fd !== null) closeSync(fd);
+    if (tmp !== null) {
+      try {
+        unlinkSync(tmp);
+      } catch {
+        // contextlib.suppress(OSError)
+      }
+    }
+  }
+  if (failure !== null) die(failure);
+}
+
+/** write_record(cdir, doc) */
+export function writeRecord(cdir: string, doc: Dict): void {
+  writeBytesAtomic(osPath.join(cdir, RECORD), utf8Encode(dumps(doc, { indent: 2 }) + "\n"));
+}
+
+/** target_of(doc, entry, state_dir): the live path of a recorded file. */
+export function targetOf(doc: Dict, entry: Dict, stateDir: string): string {
+  const appRoot = osPath.realpath(doc.get("app") as string);
+  const rel = get(entry, "path");
+  if (typeof rel !== "string" || osPath.isabs(rel)) {
+    die(`bad input: candidate record names ${pyRepr(rel)}, not a relative path`);
+  }
+  const path = osPath.normpath(osPath.join(appRoot, rel));
+  const stateRoot = osPath.realpath(stateDir);
+  if (!inside(appRoot, path) || path === stateRoot || inside(stateRoot, path)) {
+    die(`refused: recorded path ${rel} resolves to ${path}, outside the ` + "app or inside the state location");
+  }
+  if (!noSymlink(path)) {
+    die(`refused: ${path} is or passes through a symlink now, which ` + "begin did not record; nothing restored");
+  }
+  return path;
+}
+
+/** checked_snapshot(cdir, entry): the snapshot's bytes, refused unless they hash to the record. */
+export function checkedSnapshot(cdir: string, entry: Dict): Uint8Array {
+  const copy = snapshotPath(cdir, entry.get("path") as string);
+  if (!osPath.isfile(copy)) die(`refused: the snapshot ${copy} is missing; nothing restored`);
+  const data = readBytes(copy);
+  if (sha256(data) !== get(entry, "sha256")) {
+    die(`refused: the snapshot ${copy} does not match its recorded ` + "sha256; nothing restored");
+  }
+  return data;
+}
+
+interface Args {
+  state_dir: string;
+  id: string;
+  app: string;
+  paths: string[] | undefined;
+  force: boolean | undefined;
+  stats_args: string[] | undefined;
+}
+
+/** cmd_begin(a) */
+export function cmdBegin(a: Args): number {
+  const cdir = candidateDir(a.state_dir, a.id);
+  if (osPath.lexists(osPath.join(cdir, RECORD))) {
+    die(
+      `refused: ${osPath.join(cdir, RECORD)} already exists: this ` +
+        "candidate's originals are recorded, and a second snapshot would " +
+        "record the edit as the original. Use a new --id",
+    );
+  }
+  const [appRoot, files] = surfacePaths(a.app, a.state_dir, a.paths ?? []);
+  const entries: Dict[] = [];
+  for (const [rel, real] of files) {
+    const data = readBytes(real);
+    const mode = statSync(real).mode & 0o777;
+    writeBytesAtomic(snapshotPath(cdir, rel), data);
+    entries.push(pyDict<JsonValue>({ path: rel, sha256: sha256(data), mode }));
+  }
+  const doc = pyDict<JsonValue>({ schema_version: SCHEMA_VERSION, id: a.id, app: appRoot, began_at: now(), files: entries });
+  writeRecord(cdir, doc);
+  printStdout(
+    dumps(
+      pyDict<JsonValue>({
+        candidate: a.id,
+        record: osPath.join(cdir, RECORD),
+        snapshotted: entries.map((e) => e.get("path") as JsonValue),
+      }),
+      { indent: 2 },
+    ),
+  );
+  return 0;
+}
+
+/** cmd_diff(a) */
+export function cmdDiff(a: Args): number {
+  const cdir = candidateDir(a.state_dir, a.id);
+  const doc = loadRecord(cdir, a.app);
+  const chunks: string[] = [];
+  const changed: string[] = [];
+  for (const entry of doc.get("files") as Dict[]) {
+    const real = targetOf(doc, entry, a.state_dir);
+    const before = checkedSnapshot(cdir, entry);
+    if (!osPath.isfile(real)) die(`refused: ${real} no longer exists`);
+    const after = readBytes(real);
+    entry.set("after_sha256", sha256(after));
+    if (entry.get("after_sha256") === get(entry, "sha256")) continue;
+    const path = entry.get("path") as string;
+    changed.push(path);
+    const old = splitlines(utf8Decode(before, "replace"), true);
+    const neu = splitlines(utf8Decode(after, "replace"), true);
+    for (const line of unifiedDiff(old, neu, "a/" + path, "b/" + path)) {
+      chunks.push(line.endsWith("\n") ? line : line + "\n\\ No newline at end of file\n");
+    }
+  }
+  if (changed.length === 0) {
+    die("refused: no surface file differs from its snapshot -- apply the " + "edit first (nothing written)");
+  }
+  const patch = osPath.join(cdir, "diff.patch");
+  writeBytesAtomic(patch, utf8Encode(chunks.join("")));
+  doc.set("diffed_at", now());
+  writeRecord(cdir, doc);
+  printStdout(dumps(pyDict<JsonValue>({ candidate: a.id, diff: patch, changed }), { indent: 2 }));
+  return 0;
+}
+
+/** cmd_revert(a) */
+export function cmdRevert(a: Args): number {
+  const cdir = candidateDir(a.state_dir, a.id);
+  const doc = loadRecord(cdir, a.app);
+  const plan: [Dict, string, Uint8Array][] = [];
+  for (const entry of doc.get("files") as Dict[]) {
+    const real = targetOf(doc, entry, a.state_dir);
+    const data = checkedSnapshot(cdir, entry);
+    if (osPath.lexists(real) && !osPath.isfile(real)) {
+      die(`refused: ${real} is no longer a regular file; nothing ` + "restored");
+    }
+    const current = osPath.isfile(real) ? sha256File(real) : null;
+    if (current === get(entry, "sha256")) continue;
+    const after = get(entry, "after_sha256");
+    if (current !== null && after !== null && current !== after && !a.force) {
+      die(
+        `refused: ${real} changed since the candidate's edit was ` +
+          "diffed (it is neither the snapshot nor the diffed edit), " +
+          "so someone else edited it; nothing restored. --force " +
+          "restores the snapshot anyway, losing that change",
+      );
+    }
+    plan.push([entry, real, data]);
+  }
+  const restored: string[] = [];
+  for (const [entry, real, data] of plan) {
+    let mode = get(entry, "mode");
+    if (!isInt(mode) || !(0 <= mode && mode <= 0o777)) mode = null;
+    writeBytesAtomic(
+      real,
+      data,
+      mode === null ? null : Number(mode),
+      restored.length > 0 ? ` (already restored and verified: ${pyRepr(restored)})` : " (nothing restored)",
+    );
+    if (sha256File(real) !== get(entry, "sha256")) {
+      die(
+        `restored ${real}, but its sha256 does not match the ` +
+          `snapshot's: check it by hand (restored before it: ` +
+          `${pyRepr(restored)})`,
+      );
+    }
+    restored.push(entry.get("path") as string);
+  }
+  printStdout(
+    dumps(
+      pyDict<JsonValue>({
+        candidate: a.id,
+        restored,
+        already_original: (doc.get("files") as Dict[])
+          .map((e) => e.get("path") as JsonValue)
+          .filter((p) => !restored.some((r) => r === p)),
+        verified: true,
+      }),
+      { indent: 2 },
+    ),
+  );
+  return 0;
+}
+
+/** cmd_gate(a) */
+export function cmdGate(a: Args): number {
+  const cdir = candidateDir(a.state_dir, a.id);
+  loadRecord(cdir, a.app);
+  let args = [...(a.stats_args ?? [])];
+  if (args.length > 0 && args[0] === "--") args = args.slice(1);
+  if (!args.includes("--noise-floor")) {
+    die(
+      "refused: the holdout decision is `evalup stats <champion> " +
+        "<candidate> --noise-floor <noise-a> <noise-b> " +
+        "--candidate-looks <N>`; these arguments have no --noise-floor",
+    );
+  }
+  const proc = Bun.spawnSync([...scriptArgv(STATS), ...args], {
+    ...spawnEnv(),
+    stdin: "inherit",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  // text=True, encoding="utf-8": strict, universal newlines.
+  const stdout = decodeTextFile(proc.stdout);
+  const stderr = decodeTextFile(proc.stderr);
+  const signal = proc.signalCode;
+  const returncode = proc.exitCode ?? -(typeof signal === "string" ? signalNumber(signal) : (signal ?? 0));
+  if (returncode !== 0) {
+    writeStdout(stdout);
+    writeStderr(stderr);
+    return returncode;
+  }
+  let doc: JsonValue;
+  try {
+    doc = loadsStrict(stdout);
+  } catch (e) {
+    if (!(e instanceof BadJSON)) throw e;
+    die(`stats printed no JSON object (${e.message}); nothing saved`);
+  }
+  if (!isDict(doc)) die("stats printed no JSON object; nothing saved");
+  const path = osPath.join(cdir, GATE);
+  writeBytesAtomic(path, utf8Encode(stdout));
+  writeStdout(stdout);
+  return 0;
+}
+
+/** A signal's number, for Python's negative returncode of a child killed by one. */
+function signalNumber(name: string): number {
+  return (osConstants.signals as Record<string, number | undefined>)[name] ?? 0;
+}
+
+export function main(argv: string[]): number {
+  const ap = new ArgumentParser({ description: DESCRIPTION });
+  addVersionFlag(ap);
+  const sub = ap.addSubparsers({ dest: "command", required: true });
+  for (const [name, helptext] of [
+    ["begin", "snapshot the surface files, before " + "the edit"],
+    ["diff", "write diff.patch, after the edit"],
+    ["revert", "restore the snapshot and verify it"],
+    ["gate", "run the holdout decision and save it " + "as holdout-gate.json"],
+  ] as const) {
+    const p = sub.addParser(name, { help: helptext });
+    p.addArgument("--state-dir", { required: true, help: "the state location, e.g. <app>/.evalup" });
+    p.addArgument("--id", { required: true, help: "the candidate id: <state>/candidates/<id>/" });
+    p.addArgument("--app", { required: true, help: "the app's root" });
+    if (name === "begin") p.addArgument("paths", { nargs: "+", metavar: "path", help: "a surface file, relative to --app" });
+    if (name === "revert") {
+      p.addArgument("--force", { action: "store_true", help: "restore even a file someone else changed " + "since the edit" });
+    }
+    if (name === "gate") p.addArgument("stats_args", { nargs: REMAINDER, help: "the arguments for `evalup stats`" });
+  }
+  const ns = ap.parseArgs(argv);
+  const a: Args = {
+    state_dir: ns["state_dir"] as string,
+    id: ns["id"] as string,
+    app: ns["app"] as string,
+    paths: ns["paths"] as string[] | undefined,
+    force: ns["force"] as boolean | undefined,
+    stats_args: ns["stats_args"] as string[] | undefined,
+  };
+  const command = ns["command"] as string;
+  if (command === "begin") return cmdBegin(a);
+  if (command === "diff") return cmdDiff(a);
+  if (command === "revert") return cmdRevert(a);
+  return cmdGate(a);
+}
+
+if (import.meta.main) process.exit(main(process.argv.slice(2)));

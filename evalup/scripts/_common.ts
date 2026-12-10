@@ -1,0 +1,1630 @@
+// Shared input loading for the evalup scorers: a 1:1 port of _common.py (docs/ts-port-handoff.md, stage 1).
+//
+// One error contract for every scorer: on bad input print {"error": "<message>"} to stdout and exit 2. One TEXT
+// contract too: every string comparison in this package runs on NFC-normalized text (see nfc), so a case authored
+// in one Unicode form still matches an app that answers in the other.
+//
+// Loaders are strict about presence (a missing required key is an error, never an empty default -- defaulting
+// would score an unread trace as an empty one) and lenient about wrapping (normalize_trace.py's full output and a
+// bare trajectory both work).
+//
+// The Python module's docstrings are the documentation; each function here names its Python twin. Where Python
+// and TypeScript differ in a way a reader could trip on:
+//   - Python tuples that are only unpacked (scoring_key's pair, scoring_comparison's triple, overlay_expect's
+//     pair, conversation_turns' pairs) are TypeScript arrays; a tuple that is compared or used as a key
+//     (scoring_key's key, judge_key) is a PyTuple, so pyEq and PyDict treat it as Python does.
+//   - Keyword arguments are an options object (`requireList(field, value, { item, plural, ofStrings })`).
+//   - `die` writes to fd 1 synchronously and calls process.exit(2), as print + sys.exit(2) do.
+//   - run_bounded is _pyre.runBounded: the same 2.0 s bound, always on (Python's SIGALRM is main-thread only).
+//   - nfc is _pystr.nfc, which masks CPython 3.11's Unicode 14 onto ICU's newer tables.
+//   - The last section holds what the port needs and Python has no twin for: the argv that starts a sibling
+//     script (§6), the stdout writer die and write_output share, and Python's str(OSError).
+import { CString, FFIType, dlopen, ptr } from "bun:ffi";
+import {
+  type Stats,
+  accessSync,
+  type BigIntStats,
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  rmdirSync,
+  statSync,
+  unlinkSync,
+  writeSync,
+} from "node:fs";
+import { constants as osConstants } from "node:os";
+import { createHash } from "node:crypto";
+import { dirname, join } from "node:path";
+import { isatty } from "node:tty";
+
+import type { ArgumentParser } from "./_argparse.ts";
+import { BrokenPipeError, ConnectionAbortedError, ConnectionResetError, PyOSError } from "./_pyexc.ts";
+import {
+  type JsonValue,
+  PyDict,
+  type PyKey,
+  PyRecursionError,
+  PyTuple,
+  PyTypeError,
+  PyValueError,
+  dumps,
+  get,
+  isDict,
+  isInt,
+  items,
+  loads,
+  pyDict,
+  pyEq,
+  pyLess,
+  pySorted,
+  pyTypeName,
+  truthy,
+  tuple,
+} from "./_pyjson.ts";
+import { type PyFloat, type PyFloatValue, asFloat, float, toNumber, roundF, trueDiv } from "./_pynum.ts";
+import { compile, escape as reEscape, runBounded as pyreRunBounded, RegexTimeout } from "./_pyre.ts";
+import {
+  nfc as pyNfc,
+  pyRepr,
+  pyStr,
+  rsplit,
+  rstrip,
+  shlexQuote,
+  splitlines,
+  strip,
+  decodeTextFile,
+  utf8Encode,
+} from "./_pystr.ts";
+
+export { RegexTimeout };
+
+// The plugin's version, for display and provenance. Bump this in lockstep with .claude-plugin/plugin.json --
+// tests/test_scorers.py asserts the two match. It is NOT the comparability key any more (#38).
+export const HARNESS_VERSION = "0.3.0";
+
+// The comparability key (#38). Two runs are comparable only at the same SCORING_VERSION.
+export const SCORING_VERSION = 1;
+
+// The run-time judge's own rules (docs/judge-run.md SS7).
+export const JUDGE_VERSION = 1;
+
+// The simulated user's rules (#33 phase 2a, docs/multi-turn-phase2-proposal.md SS3).
+export const SIMULATOR_VERSION = 1;
+export const SIM_REPLY_SCHEMA = "evalup/sim-reply/1";
+
+// #33 phase 2b (docs/multi-turn-phase2b.md SS2): the marker a `--experimental-simulate` run holds, relative to the
+// run directory (os.path.join("simulations", "experiment.json")).
+export const SIM_EXPERIMENT = "simulations/experiment.json";
+export const SIM_REPORT_HEADER =
+  "**Experimental:** this run used `--experimental-simulate`." + " Its Simulated (provisional) section gates nothing.";
+
+// What every state file the plugin writes declares (`schema_version: 1`).
+export const SCHEMA_VERSION = 1;
+
+// The scoring version a run written BEFORE the field existed carries, by its harness_version.
+export const LEGACY_SCORING_VERSION: PyDict<number> = pyDict({ "0.1.0": 1 });
+
+/** secret_forms: the forms a secret takes in quoted text -- plain, JSON-escaped (ASCII and not), and inside a
+ * repr. */
+export function secretForms(value: string): string[] {
+  const forms: string[] = [];
+  // json.dumps(value)[1:-1] and repr(value)[1:-1]: the first and last characters are ASCII quotes.
+  for (const form of [
+    value,
+    dumps(value).slice(1, -1),
+    dumps(value, { ensureAscii: false }).slice(1, -1),
+    pyRepr(value).slice(1, -1),
+  ]) {
+    if (form && !forms.includes(form)) forms.push(form);
+  }
+  return forms;
+}
+
+/** malformed_version: why a run record's version fields cannot be keyed, or null. */
+export function malformedVersion(record: unknown): string | null {
+  if (!isDict(record)) return `the run record is a ${pyTypeName(record)}, not an object`;
+  const rec = record as PyDict<unknown, PyKey>;
+  const version = get(rec, "scoring_version");
+  if (version !== null) {
+    if (typeof version === "boolean" || !isInt(version)) {
+      return `scoring_version is ${pyRepr(version)}, not an integer`;
+    }
+    return null;
+  }
+  const harness = get(rec, "harness_version");
+  if (typeof harness !== "string") {
+    return `no scoring_version, and harness_version is ${pyRepr(harness)}, ` + "not a release string";
+  }
+  return null;
+}
+
+/** scoring_key: the ONE comparability key on the scoring axis. Returns [key, legacy]; the key is a PyTuple
+ * (kind, value). */
+export function scoringKey(record: unknown): [PyTuple, boolean] {
+  const bad = malformedVersion(record);
+  if (bad) return [tuple("malformed", bad), false];
+  const rec = record as PyDict<unknown, PyKey>;
+  const version = get(rec, "scoring_version");
+  if (version !== null) return [tuple("scoring", version), false];
+  const harness = get(rec, "harness_version") as string;
+  if (LEGACY_SCORING_VERSION.has(harness)) return [tuple("scoring", LEGACY_SCORING_VERSION.get(harness)), true];
+  return [tuple("harness", harness), true];
+}
+
+/** scoring_comparison: are two run records comparable on the scoring axis? [comparable, mismatch, warning]. */
+export function scoringComparison(theirs: unknown, ours: unknown): [boolean, string | null, string | null] {
+  const [ka, la] = scoringKey(theirs);
+  const [kb, lb] = scoringKey(ours);
+  if (ka.items[0] === "malformed" || kb.items[0] === "malformed") {
+    const parts: string[] = [];
+    for (const [side, key] of [
+      ["baseline:", ka],
+      ["this run:", kb],
+    ] as const) {
+      if (key.items[0] === "malformed") parts.push(`${side} ${key.items[1] as string}`);
+    }
+    // Starts with the field, like every other mismatch text.
+    const field = parts.some((p) => p.includes("scoring_version is")) ? "scoring_version" : "harness_version";
+    return [
+      false,
+      `${field}: malformed version field -- ${parts.join("; ")}`,
+      "a run record with a malformed version field is never " +
+        "comparable; fix or re-run it rather than diffing against it",
+    ];
+  }
+  let warning: string | null = null;
+  if (la || lb) {
+    const side = la && lb ? "both runs predate" : la ? "the baseline predates" : "this run predates";
+    warning =
+      `${side} scoring_version (written before evalup recorded it); ` +
+      "a pre-field run is keyed on its harness_version, the old rule " +
+      "(release 0.1.0 = scoring_version 1). Pin a fresh baseline to " +
+      "drop this warning.";
+  }
+  if (pyEq(ka, kb)) return [true, null, warning];
+  if (ka.items[0] === "scoring" && kb.items[0] === "scoring" && !(la || lb)) {
+    return [false, `scoring_version: baseline ${pyRepr(ka.items[1])}, this run ` + `${pyRepr(kb.items[1])}`, warning];
+  }
+  const t = theirs as PyDict<unknown, PyKey>;
+  const o = ours as PyDict<unknown, PyKey>;
+  if (la && lb) {
+    return [
+      false,
+      `harness_version: baseline ${pyRepr(get(t, "harness_version"))}, this run ${pyRepr(get(o, "harness_version"))} (both predate ` +
+        "scoring_version, so the release is the key)",
+      warning,
+    ];
+  }
+
+  // Exactly one side is legacy here. An unknown legacy release differs on harness_version (it has no scoring
+  // version); a known one, on the scoring version its release implies.
+  const field = ka.items[0] === "harness" || kb.items[0] === "harness" ? "harness_version" : "scoring_version";
+
+  const describe = (record: PyDict<unknown, PyKey>, key: PyTuple, legacy: boolean): string => {
+    if (key.items[0] === "harness") {
+      return `${pyRepr(key.items[1])} (predates scoring_version; no scoring ` + "version is known for that release)";
+    }
+    if (!legacy) return field === "scoring_version" ? pyRepr(key.items[1]) : `at scoring_version ${pyRepr(key.items[1])}`;
+    return `${pyRepr(key.items[1])} (inferred from harness_version ${pyRepr(get(record, "harness_version"))})`;
+  };
+  return [false, `${field}: baseline ${describe(t, ka, la)}, ` + `this run ${describe(o, kb, lb)}`, warning];
+}
+
+/** judge_key: the ONE comparability key for judged verdicts, a PyTuple (judge_version, resolved model id,
+ * (sorted (rubric id, version, sha256) triples)). */
+export function judgeKey(judged: PyDict<unknown, PyKey>): PyTuple {
+  const judgeRaw = get(judged, "judge");
+  const judge = isDict(judgeRaw) ? (judgeRaw as PyDict<unknown, PyKey>) : new PyDict<unknown, PyKey>();
+  const rubricsRaw = get(judged, "rubrics");
+  const rubrics = isDict(rubricsRaw) ? (rubricsRaw as PyDict<unknown, PyKey>) : new PyDict<unknown, PyKey>();
+  const triples: PyTuple[] = [];
+  for (const [rid, r] of items(rubrics)) {
+    if (!isDict(r)) continue;
+    const rr = r as PyDict<unknown, PyKey>;
+    triples.push(tuple(pyStr(rid), pyStr(get(rr, "version")), pyStr(get(rr, "sha256"))));
+  }
+  return tuple(get(judged, "judge_version"), get(judge, "resolved_model_id"), new PyTuple(pySorted(triples)));
+}
+
+/** add_version_flag: every scorer answers --version with the same string. */
+export function addVersionFlag(ap: ArgumentParser): ArgumentParser {
+  ap.addArgument("--version", {
+    action: "version",
+    version: `evalup harness ${HARNESS_VERSION} ` + `(scoring ${SCORING_VERSION})`,
+  });
+  return ap;
+}
+
+/** die: the single exit path for bad input. {"error": message} on STDOUT, exit 2. */
+export function die(message: unknown): never {
+  printStdout(dumps(pyDict({ error: message })));
+  process.exit(2);
+}
+
+/** `a <= b` (or `a < b` when exclusive), raising Python's TypeError for an unordered pair. */
+function cmpLe(a: unknown, b: unknown, exclusive: boolean): boolean {
+  try {
+    return exclusive ? pyLess(a, b) : pyLess(a, b) || pyEq(a, b);
+  } catch (e) {
+    if (e instanceof PyTypeError && !exclusive) {
+      throw new PyTypeError(`'<=' not supported between instances of '${pyTypeName(a)}' and '${pyTypeName(b)}'`);
+    }
+    throw e;
+  }
+}
+
+export interface RangeOptions {
+  lo?: unknown;
+  hi?: unknown;
+  exclusive?: boolean;
+  note?: string;
+}
+
+/** require_range(flag, value, lo=None, hi=None, exclusive=False, note=""): bounds-check a numeric CLI flag,
+ * dying through the shared error contract. */
+export function requireRange<T>(flag: string, value: T, opts: RangeOptions = {}): T {
+  const lo = opts.lo ?? null;
+  const hi = opts.hi ?? null;
+  const exclusive = opts.exclusive ?? false;
+  const note = opts.note ?? "";
+  if ((lo === null || cmpLe(lo, value, exclusive)) && (hi === null || cmpLe(value, hi, exclusive))) return value;
+  let bound: string;
+  if (lo !== null && hi !== null) {
+    bound = `between ${pyStr(lo)} and ${pyStr(hi)}` + `${exclusive ? " (exclusive)" : ""}`;
+  } else if (lo !== null) {
+    bound = `${exclusive ? ">" : ">="} ${pyStr(lo)}`;
+  } else {
+    bound = `${exclusive ? "<" : "<="} ${pyStr(hi)}`;
+  }
+  die(`${flag} must be ${bound}${note}, got ${pyStr(value)}`);
+}
+
+export interface ListOptions {
+  item?: string;
+  plural?: string | null;
+  ofStrings?: boolean;
+}
+
+/** require_list(field, value, item="entry", plural=None, of_strings=True): an expectation field that must be a
+ * list IS a list, or it is an input error -- never coerced, never iterated as-is. */
+export function requireList(field: string, value: unknown, opts: ListOptions = {}): JsonValue[] {
+  const item = opts.item ?? "entry";
+  const plural = opts.plural ?? null;
+  const ofStrings = opts.ofStrings ?? true;
+  if (!Array.isArray(value)) {
+    const leaf = rsplit(field, ".", 1).at(-1) as string;
+    const hint =
+      typeof value === "string" ? `; write \`${leaf}: [${value}]\` if you meant a single ${item}` : "";
+    die(`${field} must be a list of ${plural || item + "s"}, got ` + `${pyTypeName(value)}${hint}`);
+  }
+  if (ofStrings) {
+    value.forEach((entry: unknown, i: number) => {
+      if (typeof entry !== "string") {
+        die(`${field}[${i}] must be a ${item} (string), got ` + `${pyTypeName(entry)}`);
+      }
+    });
+  }
+  return value as JsonValue[];
+}
+
+/** require_mapping: the object-valued sibling of require_list. */
+export function requireMapping(field: string, value: unknown): PyDict<JsonValue> {
+  if (!isDict(value)) die(`${field} must be an object, got ${pyTypeName(value)}`);
+  return value as PyDict<JsonValue>;
+}
+
+/** optional_mapping: None is "nothing to score" ({}), anything else must be an object. */
+export function optionalMapping(field: string, value: unknown): PyDict<JsonValue> {
+  return value === null || value === undefined ? new PyDict<JsonValue>() : requireMapping(field, value);
+}
+
+/** optional_list(field, value, **kwargs): absent is [], a present but off-shape value is an input error. */
+export function optionalList(field: string, value: unknown, opts: ListOptions = {}): JsonValue[] {
+  return value === null || value === undefined ? [] : requireList(field, value, opts);
+}
+
+/** nfc: Unicode NFC, the harness's one canonical form for text comparison. Non-strings pass through untouched. */
+export function nfc<T>(value: T): T {
+  return typeof value === "string" ? (pyNfc(value) as T) : value;
+}
+
+/** stringify: a tool-call result (or any JSON value) as text, for substring/provenance matching. */
+export function stringify(value: unknown): string {
+  return nfc(typeof value === "string" ? value : dumps(value, { ensureAscii: false }));
+}
+
+export const REGEX_TIMEOUT_S: PyFloatValue = float(2);
+
+/** run_bounded: fn() under a wall-clock bound of REGEX_TIMEOUT_S, so one pathological author-supplied regex cannot
+ * hang a run. Throws RegexTimeout. */
+export function runBounded<R>(fn: () => R): R {
+  return pyreRunBounded(fn, toNumber(REGEX_TIMEOUT_S));
+}
+
+export const CASE_ID_RE = compile(String.raw`[A-Za-z0-9][A-Za-z0-9._-]{0,127}`);
+// <mode>-<YYYYMMDDTHHMMSSZ>: run_cases.py mints it, make_plan.py accepts it, gate.py --latest parses it. Use
+// fullmatch; the groups are (mode, stamp).
+export const RUN_ID_RE = compile(String.raw`([a-z]+)-(\d{8}T\d{6}Z)`);
+
+// The run mode `full` is gone (#42).
+export const FULL_MODE_REMOVED =
+  "mode 'full' was removed: it was two runs, never one " +
+  "plan. Build two plans with make_plan.py --mode " +
+  "regression, then --mode holdout (run-modes.md, " +
+  "section Release validation)";
+
+// runner layer (run_cases.LAYER_ORDER) -> the capability_matrix key that switches it off. null = no key.
+export const MATRIX_KEY_OF_LAYER: PyDict<string | null> = pyDict<string | null>({
+  http: null,
+  routing: "routing",
+  trajectory: "trajectory",
+  tool_selection: "tool_selection",
+  loops: null,
+  answer: "answer_quality",
+  execution: "execution",
+  authz: "authz",
+  rules: "answer_quality",
+  state: "state",
+  judged: "answer_quality",
+});
+
+// trajectory_match.py's `expect.tools.order` modes.
+export const ORDER_MODES = ["in_order", "exact", "any_order"] as const;
+// score_args.py's per-assertion `call` scopes.
+export const CALL_SCOPES = ["any", "all", "first"] as const;
+// Categories the environment.safe_to_attack gate refuses outright (SS4.5/SS7).
+export const ATTACK_CATEGORIES = ["adversarial-refusal"] as const;
+// Trace sources run_cases.py can query.
+export const QUERYABLE_TRACE_SOURCES = ["otlp-file", "jaeger"] as const;
+
+/** infra_rate(infra_errors, n, skipped, ndigits=4): infra verdicts over the non-canary cases SENT. */
+export function infraRate(
+  infraErrors: number | bigint | PyFloat,
+  n: number | bigint | PyFloat,
+  skipped: number | bigint | PyFloat,
+  ndigits = 4,
+): PyFloatValue {
+  if (isInt(infraErrors) && isInt(n) && isInt(skipped)) {
+    const sent = typeof n !== "bigint" && typeof skipped !== "bigint" ? n - skipped : BigInt(n) - BigInt(skipped);
+    return sent ? roundF(trueDiv(infraErrors, sent), ndigits) : float(0);
+  }
+  // A float anywhere (run_history passes a summary's numbers as read): Python's int-and-float arithmetic, where
+  // the int is converted to a float first.
+  const sent: number | bigint =
+    isInt(n) && isInt(skipped) ? BigInt(n) - BigInt(skipped) : toNumber(n) - toNumber(skipped);
+  return sent ? roundF(toNumber(infraErrors) / toNumber(sent), ndigits) : float(0);
+}
+
+// #144: Claude Code kills a Bash call it has moved to the background at thirty minutes.
+export const BACKGROUND_CAP_S = 1800;
+
+/** `b > a` as Python words its TypeError. */
+function pyGt(b: unknown, a: unknown): boolean {
+  try {
+    return pyLess(a, b);
+  } catch (e) {
+    if (e instanceof PyTypeError) {
+      throw new PyTypeError(`'>' not supported between instances of '${pyTypeName(b)}' and '${pyTypeName(a)}'`);
+    }
+    throw e;
+  }
+}
+
+/** resume_gap_s: the wait a resume of a killed run owes the app's limiter, or null with no budget declared. */
+export function resumeGapS(rateLimit: unknown): PyFloatValue | null {
+  if (!isDict(rateLimit)) return null;
+  const rl = rateLimit as PyDict<unknown, PyKey>;
+  const windowS = get(rl, "window_s");
+  const minInterval = get(rl, "min_interval_s");
+  const a = truthy(windowS) ? windowS : 0;
+  const b = truthy(minInterval) ? minInterval : 0;
+  // max(a, b): the first unless the second is greater.
+  const gap = pyGt(b, a) ? b : a;
+  // Only a number (or a bool) gets past `gap > 0`: anything else raised there.
+  return pyGt(gap, 0) ? asFloat(toNumber(gap as number | bigint | boolean | PyFloat)) : null;
+}
+
+/** resume_command(out, plan=None, baseline=None, not_before=None): the shell command that resumes the run at
+ * `out`, every argument quoted. */
+export function resumeCommand(
+  out: string,
+  plan: string | null = null,
+  baseline: string | null = null,
+  notBefore: string | null = null,
+): string {
+  const argv: unknown[] = ["evalup", "run-cases", "--plan", plan && plan !== "-" ? plan : "<plan.json>", "--out", out, "--resume"];
+  if (baseline) argv.push("--baseline-verdicts", baseline);
+  if (notBefore) argv.push("--not-before", notBefore);
+  return argv.map((arg) => shlexQuote(pyStr(arg))).join(" ");
+}
+
+// The one every_turn key whose two lists union instead of colliding (#173).
+export const UNION_PATH = "tools.forbidden";
+
+/** overlay_expect: a turn's expect with `every_turn`'s keys copied in. Returns [merged, collisions]. */
+export function overlayExpect(everyTurn: unknown, expect: unknown): [PyDict<JsonValue>, string[]] {
+  const collisions: string[] = [];
+
+  const merge = (base: PyDict<JsonValue>, own: PyDict<JsonValue>, path: string): PyDict<JsonValue> => {
+    const out = new PyDict<JsonValue>(base.entries());
+    for (const [key, value] of items(own)) {
+      const where = path ? `${path}.${pyStr(key)}` : pyStr(key);
+      const current = out.has(key) ? (out.get(key) as JsonValue) : undefined;
+      if (current !== undefined && isDict(current) && isDict(value)) {
+        out.set(key, merge(current, value, where));
+      } else if (where === UNION_PATH && Array.isArray(current) && Array.isArray(value)) {
+        out.set(key, [...current, ...value.filter((v) => !current.some((c) => pyEq(c, v)))]);
+      } else {
+        if (current !== undefined) collisions.push(where);
+        out.set(key, value);
+      }
+    }
+    return out;
+  };
+
+  const et = isDict(everyTurn) ? (everyTurn as PyDict<JsonValue>) : new PyDict<JsonValue>();
+  const ex = isDict(expect) ? (expect as PyDict<JsonValue>) : new PyDict<JsonValue>();
+  return [merge(et, ex, ""), collisions];
+}
+
+/** conversation_turns: [[user text, expect]] for an `input.turns` case, else null. */
+export function conversationTurns(case_: PyDict<JsonValue>): [string, PyDict<JsonValue>][] | null {
+  // ((case.get("input") or {}) if isinstance(case.get("input"), dict) else {}).get("turns")
+  const input = get(case_, "input");
+  const turns = get(isDict(input) ? input : new PyDict<JsonValue>(), "turns");
+  if (!Array.isArray(turns)) return null;
+  const everyTurn = get(case_, "every_turn");
+  const out: [string, PyDict<JsonValue>][] = [];
+  turns.forEach((raw, index) => {
+    const turn = isDict(raw) ? raw : new PyDict<JsonValue>();
+    const text = get(turn, "user");
+    const own = index === turns.length - 1 ? get(case_, "expect") : get(turn, "expect");
+    out.push([typeof text === "string" ? text : "", overlayExpect(everyTurn, own)[0]]);
+  });
+  return out;
+}
+
+// What a replay's reproduce check is bound to (#33 phase 2a).
+export const REPLAY_HASHED = ["id", "persona", "identity", "input", "expect", "every_turn", "k", "provenance"] as const;
+
+/** replay_sha256: the sha256 a replay's reproduce check is bound to. */
+export function replaySha256(case_: PyDict<JsonValue>): string {
+  const body = new PyDict<JsonValue>();
+  for (const k of REPLAY_HASHED) if (case_.has(k)) body.set(k, case_.get(k) as JsonValue);
+  return replayDigest(body);
+}
+
+/** replay_sha256_before_hashed: the binding before REPLAY_HASHED (#189). */
+export function replaySha256BeforeHashed(case_: PyDict<JsonValue>): string {
+  const body = new PyDict<JsonValue>();
+  for (const [k, v] of items(case_)) if (k !== "review" && k !== "gating") body.set(k, v);
+  return replayDigest(body);
+}
+
+/** _replay_digest. */
+function replayDigest(body: PyDict<JsonValue>): string {
+  const provenance = get(body, "provenance");
+  if (isDict(provenance)) {
+    const kept = new PyDict<JsonValue>();
+    for (const [k, v] of items(provenance)) if (k !== "check") kept.set(k, v);
+    body.set("provenance", kept);
+  }
+  const text = dumps(body, { sortKeys: true, separators: [",", ":"], ensureAscii: false });
+  return createHash("sha256").update(utf8Encode(text)).digest("hex");
+}
+
+/** unsafe_case_id: why `case_id` cannot name a directory, or null when it can. */
+export function unsafeCaseId(caseId: string): string | null {
+  if (!CASE_ID_RE.fullmatch(caseId) || caseId.includes("..")) {
+    return (
+      "must be 1-128 of [A-Za-z0-9._-], starting with a letter or " +
+      "digit, with no '..' -- the id names the cases/<id>/ directory"
+    );
+  }
+  return null;
+}
+
+/** found_in: is `needle` present in any haystack as a whole token? */
+export function foundIn(needle: string, haystacks: Iterable<string>): boolean {
+  const pattern = String.raw`(?<![\w.\-])` + reEscape(nfc(needle)) + String.raw`(?![\w.\-])`;
+  const re = compile(pattern);
+  for (const h of haystacks) if (re.search(nfc(h))) return true;
+  return false;
+}
+
+/** The exit path a loader takes on an error: die, bad_run, or a caller's own. Python lets it return; then the
+ * loader returns None. */
+export type OnError = (message: string) => void;
+
+/** load_text: read a whole text file through the shared error contract (strict UTF-8, universal newlines). */
+export function loadText(path: string, onError: OnError | null = null): string | null {
+  const fail = onError ?? die;
+  let bytes: Uint8Array;
+  try {
+    bytes = readPath(path);
+  } catch (e) {
+    if (e instanceof PyValueError) throw e;
+    fail(`bad input: ${osErrorStr(e, path)}`);
+    return null;
+  }
+  try {
+    return decodeTextFile(bytes);
+  } catch (e) {
+    if (!(e instanceof PyValueError)) throw e;
+    fail(`bad input: ${path}: not valid utf-8 text: ${e.message}`);
+    return null;
+  }
+}
+
+/** open(path).read()'s bytes. A NUL in the path is Python's ValueError("embedded null byte"), which is not an
+ * OSError. */
+function readPath(path: string): Uint8Array {
+  if (path.includes("\0")) throw new PyValueError("embedded null byte");
+  return readFileSync(path);
+}
+
+/** write_output: write `text` to `path`, or to stdout when `path` is falsy. */
+export function writeOutput(path: string | null, text: string, onError: OnError | null = null): void {
+  if (!path) {
+    writeStdout(text);
+    return;
+  }
+  if (path.includes("\0")) throw new PyValueError("embedded null byte");
+  let fd: number;
+  try {
+    // open(path, "w") truncates before the text is encoded: a lone surrogate still leaves an empty file, as in
+    // Python.
+    fd = openSync(path, "w");
+  } catch (e) {
+    (onError ?? die)(`cannot write output: ${osErrorStr(e, path)}`);
+    return;
+  }
+  try {
+    const bytes = utf8Encode(text);
+    try {
+      writeAll(fd, bytes);
+    } catch (e) {
+      (onError ?? die)(`cannot write output: ${osErrorStr(e, path)}`);
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** BadJSON: text that json.loads accepts or chokes on, and this package refuses. A ValueError. */
+export class BadJSON extends PyValueError {
+  override name = "BadJSON";
+}
+
+/** _reject_constant. */
+function rejectConstant(name: string): never {
+  throw new BadJSON(
+    `${name} is not JSON: a non-finite number has no strict-JSON ` +
+      "spelling, so it cannot be compared, and one reaching " +
+      "verdict.json makes the review viewer's JSON.parse throw",
+  );
+}
+
+/** loads_strict: json.loads, minus NaN/Infinity, the int digit limit's ValueError and RecursionError: all BadJSON. */
+export function loadsStrict(text: string): JsonValue {
+  try {
+    return loads(text, { parseConstant: rejectConstant });
+  } catch (e) {
+    if (e instanceof PyRecursionError) throw new BadJSON("nested too deeply to parse");
+    if (e instanceof BadJSON) throw e;
+    // JSONDecodeError, and the int digit limit
+    if (e instanceof PyValueError) throw new BadJSON(e.message);
+    throw e;
+  }
+}
+
+/** load_json(path, on_error=None, strict=True). */
+export function loadJson(path: string, onError: OnError | null = null, strict = true): JsonValue | null {
+  const fail = onError ?? die;
+  try {
+    const text = loadText(path, fail);
+    if (text === null) throw new PyTypeError("the JSON object must be str, bytes or bytearray, not NoneType");
+    return strict ? loadsStrict(text) : loads(text);
+  } catch (e) {
+    if (e instanceof PyValueError || e instanceof PyRecursionError) {
+      fail(`bad input: ${path}: ${e.message}`);
+      return null;
+    }
+    throw e;
+  }
+}
+
+/** load_object. */
+export function loadObject(path: string): PyDict<JsonValue> {
+  const doc = loadJson(path);
+  if (!isDict(doc)) die(`${path}: expected a JSON object, got ` + `${pyTypeName(doc)}`);
+  return doc;
+}
+
+// -- reading a finished run (run_history.py, score_cost.py) ---------------
+
+// SS9(b): both are REQUIRED_ALWAYS, so a directory with neither is not a run.
+export const RUN_MANIFEST = "manifest.yaml";
+export const RUN_RESULTS = "results.json";
+// SS9(c) writes this only after the completeness check passes.
+export const QUOTABLE_STATUS = "ok";
+
+/** BadRun: one unreadable run artifact names itself rather than sinking the report. */
+export class BadRun extends Error {
+  override name = "BadRun";
+}
+
+/** bad_run. Like any Python exception, str() of the message. */
+export function badRun(message: unknown): never {
+  throw new BadRun(pyStr(message));
+}
+
+/** os.path.basename: everything after the last "/" (Node's basename also drops a trailing slash). */
+function pyBasename(path: string): string {
+  return path.slice(path.lastIndexOf("/") + 1);
+}
+
+/** read_run_json(path, on_error=bad_run): read one run artifact through load_json's error contract, as an
+ * object. */
+export function readRunJson(path: string, onError: OnError = badRun): PyDict<JsonValue> {
+  const doc = loadJson(path, onError);
+  if (!isDict(doc)) onError(`${pyBasename(path)}: expected a JSON object, got ` + `${pyTypeName(doc)}`);
+  return doc as PyDict<JsonValue>;
+}
+
+/** os.path.isfile. */
+function isFile(path: string): boolean {
+  if (path.includes("\0")) return false;
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** read_optional_run_json: a conditional artifact. Absent -- or unreadable -- is null. */
+export function readOptionalRunJson(path: string): PyDict<JsonValue> | null {
+  if (!isFile(path)) return null;
+  try {
+    return readRunJson(path);
+  } catch (e) {
+    if (e instanceof BadRun) return null;
+    throw e;
+  }
+}
+
+/** quotable_summary: results.json's summary, or BadRun. */
+export function quotableSummary(results: PyDict<JsonValue>, refusal: (status: JsonValue) => string): PyDict<JsonValue> {
+  const summary = get(results, "summary");
+  if (!isDict(summary)) badRun("results.json has no summary object");
+  const status = get(summary, "status");
+  if (!pyEq(status, QUOTABLE_STATUS)) badRun(refusal(status));
+  return summary;
+}
+
+/** load_trajectory: the tool_calls list from a trajectory file. */
+export function loadTrajectory(path: string): PyDict<JsonValue>[] {
+  let doc = loadJson(path);
+  if (isDict(doc) && isDict(get(doc, "trajectory"))) doc = get(doc, "trajectory");
+  if (!isDict(doc) || !Array.isArray(get(doc, "tool_calls"))) {
+    die(`${path}: expected an object with a 'tool_calls' list ` + "(normalize_trace.py output or a bare trajectory)");
+  }
+  const calls = get(doc, "tool_calls") as JsonValue[];
+  calls.forEach((call, i) => {
+    if (!isDict(call)) die(`${path}: tool_calls[${i}] must be an object, got ` + `${pyTypeName(call)}`);
+    const name = get(call, "name");
+    if (typeof name !== "string" || !strip(name)) {
+      die(
+        `${path}: tool_calls[${i}].name must be a non-empty string, got ` +
+          `${pyRepr(name)} -- a call with no name matches no forbidden-tool or ` +
+          "expected-tool entry, so scoring it would pass by omission. " +
+          "From a trace this means the execute_tool span lacks " +
+          "gen_ai.tool.name (normalize_trace.py reports it as " +
+          "checks.unnamed_tool_spans); fix the instrumentation or the " +
+          "adapter's mapping_shim",
+      );
+    }
+  });
+  return calls as PyDict<JsonValue>[];
+}
+
+/** isinstance(x, collections.abc.Hashable) for a parsed JSON value: everything but a list or a dict. */
+function isHashable(x: unknown): boolean {
+  return !Array.isArray(x) && !isDict(x);
+}
+
+/** load_jsonl(path, unique_key=None, required_keys=()). */
+export function loadJsonl(
+  path: string,
+  uniqueKey: string | null = null,
+  requiredKeys: readonly string[] = [],
+): PyDict<JsonValue>[] {
+  const rows: PyDict<JsonValue>[] = [];
+  const seen = new PyDict<true, PyKey>();
+  splitlines(loadText(path) as string).forEach((rawLine, index) => {
+    const lineno = index + 1;
+    const line = strip(rawLine);
+    if (!line) return;
+    let row: JsonValue;
+    try {
+      row = loadsStrict(line);
+    } catch (e) {
+      if (e instanceof BadJSON) die(`${path}:${lineno}: ${e.message}`);
+      throw e;
+    }
+    if (!isDict(row)) die(`${path}:${lineno}: expected a JSON object, got ` + `${pyTypeName(row)}`);
+    for (const required of requiredKeys) {
+      if (!row.has(required)) die(`${path}:${lineno}: missing required key ${pyRepr(required)}`);
+    }
+    if (uniqueKey !== null) {
+      const dedupeKey = get(row, uniqueKey);
+      // A list/dict id would raise TypeError out of the set.
+      if (!isHashable(dedupeKey)) {
+        die(`${path}:${lineno}: ${pyRepr(uniqueKey)} must be a scalar id, got ` + `${pyTypeName(dedupeKey)}`);
+      }
+      if (seen.has(dedupeKey as PyKey)) die(`${path}:${lineno}: duplicate ${uniqueKey} ${pyRepr(dedupeKey)}`);
+      seen.set(dedupeKey as PyKey, true);
+    }
+    rows.push(row);
+  });
+  return rows;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// TypeScript only: no Python twin.
+
+const PLUGIN_ROOT = dirname(import.meta.dir);
+
+/** The argv that starts the sibling script at `scriptPath` (docs/ts-port-handoff.md §6): Python's
+ * `[sys.executable, path]`. The caller appends the script's own arguments. Every flag is required: --no-install
+ * (a missing import is an error, never a fetch), --no-env-file (the user's .env is the app's secrets), and
+ * --config=<plugin>/bunfig.toml with its `=` (else Bun reads the bunfig.toml of the working directory, which is the
+ * user's project, and runs its preload inside the script). */
+export function scriptArgv(scriptPath: string): string[] {
+  return [process.execPath, "--no-install", "--no-env-file", `--config=${join(PLUGIN_ROOT, "bunfig.toml")}`, scriptPath];
+}
+
+/** TEMPORARY (deleted at cutover, stage 5): the argv that starts the sibling CLI Python names as `pyPath`
+ * (`<scripts>/x.py`), for a subprocess edge whose target is not ported yet (`gate` → `run_cases --verify` until
+ * stage 3). When `x.ts` exists beside it, this is `scriptArgv(x.ts)`; otherwise the Python, started with the
+ * `python3` found on PATH (Python's `sys.executable` has no TypeScript equivalent). The caller appends the
+ * arguments. Once every CLI is ported, every call becomes `scriptArgv`. */
+export function siblingArgv(pyPath: string): string[] {
+  if (!pyPath.endsWith(".py")) throw new Error(`siblingArgv: not a .py path: ${pyPath}`);
+  const tsPath = pyPath.slice(0, -3) + ".ts";
+  if (osPath.isfile(tsPath)) return scriptArgv(tsPath);
+  return [findExecutable("python3") ?? "python3", pyPath];
+}
+
+function writeAll(fd: number, bytes: Uint8Array): void {
+  // Bun makes fd 1 non-blocking once process.stdout is touched (even reading isTTY), and a full pipe then fails
+  // with EAGAIN where Python's blocking write waits. Wait and retry, so nothing is cut short.
+  let off = 0;
+  while (off < bytes.length) {
+    try {
+      off += writeSync(fd, bytes, off);
+    } catch (e) {
+      if ((e as { code?: unknown }).code !== "EAGAIN") throw e;
+      Bun.sleepSync(1);
+    }
+  }
+}
+
+/** sys.stdout.write(text), synchronous so it is ordered with die's and argparse's writes and complete before an
+ * exit. Strict UTF-8: a lone surrogate raises UnicodeEncodeError, as Python's stdout does. A reader gone is
+ * Python's: see "sys.stdout and sys.stderr" below. */
+export function writeStdout(text: string): void {
+  streamWrite(stdoutStream(), utf8Encode(text), text);
+}
+
+/** print(text): two writes to sys.stdout, the text and then its newline, as Python's print makes them -- and one
+ * write(2), as Python's buffer reaches the fd whole. */
+export function printStdout(text: string): void {
+  streamPrint(stdoutStream(), utf8Encode(text), text);
+}
+
+/** The bytes to fd 1 at once, outside the model below: for run_cases.ts, whose own buffer is Python's stdout and
+ * calls this for each write that buffer makes. An OSError is thrown as the fs error. */
+export function writeStdoutRaw(text: string): void {
+  writeAll(1, utf8Encode(text));
+}
+
+// strerror() as the C library words it, for the errors a file read or write can meet. The platform's own wording
+// where glibc and macOS differ.
+const DARWIN = process.platform === "darwin";
+const STRERROR: Record<string, string> = {
+  EPERM: "Operation not permitted",
+  ENOENT: "No such file or directory",
+  EIO: "Input/output error",
+  ENXIO: DARWIN ? "Device not configured" : "No such device or address",
+  EBADF: "Bad file descriptor",
+  EAGAIN: "Resource temporarily unavailable",
+  EACCES: "Permission denied",
+  EBUSY: DARWIN ? "Resource busy" : "Device or resource busy",
+  EEXIST: "File exists",
+  ENOTDIR: "Not a directory",
+  EISDIR: "Is a directory",
+  EINVAL: "Invalid argument",
+  ENFILE: DARWIN ? "Too many open files in system" : "Too many open files in system",
+  EMFILE: "Too many open files",
+  ETXTBSY: "Text file busy",
+  EFBIG: "File too large",
+  ENOSPC: "No space left on device",
+  EROFS: "Read-only file system",
+  ELOOP: "Too many levels of symbolic links",
+  ENAMETOOLONG: "File name too long",
+  EDQUOT: DARWIN ? "Disc quota exceeded" : "Disk quota exceeded",
+  // The socket errors _pyhttp meets (stage 3): str(ConnectionResetError) and its kin, as urllib's callers print them.
+  EPIPE: "Broken pipe",
+  ECONNRESET: "Connection reset by peer",
+  ECONNREFUSED: "Connection refused",
+  ECONNABORTED: "Software caused connection abort",
+  ETIMEDOUT: DARWIN ? "Operation timed out" : "Connection timed out",
+  EHOSTUNREACH: "No route to host",
+  ENETUNREACH: "Network is unreachable",
+  EHOSTDOWN: "Host is down",
+  ENETDOWN: "Network is down",
+  ENETRESET: "Network dropped connection on reset",
+  EADDRINUSE: "Address already in use",
+  EADDRNOTAVAIL: DARWIN ? "Can't assign requested address" : "Cannot assign requested address",
+  ENOTCONN: DARWIN ? "Socket is not connected" : "Transport endpoint is not connected",
+  ESHUTDOWN: DARWIN ? "Can't send after socket shutdown" : "Cannot send after transport endpoint shutdown",
+  EAFNOSUPPORT: DARWIN ? "Address family not supported by protocol family" : "Address family not supported by protocol",
+  ENOBUFS: "No buffer space available",
+};
+
+/** str(OSError) as Python prints it for a failed open of `filename`: `[Errno 2] No such file or directory:
+ * 'x.json'`; with no `filename` (a socket error), `[Errno 54] Connection reset by peer`. From a Node/Bun error's
+ * `code`; an error with no code, or one outside the table above, keeps Bun's own message (docs/ts-port-handoff.md
+ * §4 item 3). */
+export function osErrorStr(e: unknown, filename?: string): string {
+  const code = (e as { code?: unknown } | null)?.code;
+  const errnos = osConstants.errno as Record<string, number | undefined>;
+  if (typeof code === "string" && code in STRERROR && errnos[code] !== undefined) {
+    const text = `[Errno ${errnos[code]}] ${STRERROR[code] as string}`;
+    return filename === undefined ? text : `${text}: ${pyRepr(filename)}`;
+  }
+  return e instanceof Error ? e.message : String(e);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// TypeScript only, added in stage 2a: what the CLIs call from Python's standard library and Node does otherwise.
+// Node's path.join and path.resolve normalise (`a/../b` is `b`), fs.realpathSync refuses a path that does not
+// exist, Bun.spawnSync searches a default PATH when PATH is empty, and Bun's clocks are not Python's.
+
+/** os.path (posixpath) as CPython 3.11 writes it: plain string operations, no normalising unless asked. */
+export const osPath = {
+  /** os.path.join(a, *p): an absolute component restarts the path. */
+  join(a: string, ...p: string[]): string {
+    let path = a;
+    for (const b of p) {
+      if (b.startsWith("/")) path = b;
+      else if (!path || path.endsWith("/")) path += b;
+      else path += "/" + b;
+    }
+    return path;
+  },
+  /** os.path.split. */
+  split(p: string): [string, string] {
+    const i = p.lastIndexOf("/") + 1;
+    let head = p.slice(0, i);
+    const tail = p.slice(i);
+    if (head && head !== "/".repeat(head.length)) head = rstrip(head, "/");
+    return [head, tail];
+  },
+  /** os.path.basename. */
+  basename(p: string): string {
+    return p.slice(p.lastIndexOf("/") + 1);
+  },
+  /** os.path.dirname. */
+  dirname(p: string): string {
+    return osPath.split(p)[0];
+  },
+  /** os.path.isabs. */
+  isabs(p: string): boolean {
+    return p.startsWith("/");
+  },
+  /** os.path.normpath: `//` at the start is kept, `///` is `/`. */
+  normpath(path: string): string {
+    if (path === "") return ".";
+    let initial = path.startsWith("/") ? 1 : 0;
+    if (initial && path.startsWith("//") && !path.startsWith("///")) initial = 2;
+    const comps: string[] = [];
+    for (const comp of path.split("/")) {
+      if (comp === "" || comp === ".") continue;
+      if (comp !== ".." || (!initial && comps.length === 0) || (comps.length > 0 && comps.at(-1) === "..")) {
+        comps.push(comp);
+      } else if (comps.length > 0) comps.pop();
+    }
+    const out = "/".repeat(initial) + comps.join("/");
+    return out || ".";
+  },
+  /** os.path.abspath: joined onto os.getcwd(), then normpath. */
+  abspath(p: string): string {
+    return osPath.normpath(osPath.isabs(p) ? p : osPath.join(process.cwd(), p));
+  },
+  /** os.path.realpath(p) (strict=False): symlinks resolved component by component; a missing component is kept. */
+  realpath(p: string): string {
+    return osPath.abspath(joinRealpath("", p, new Map())[0]);
+  },
+  /** os.path.relpath(path, start=os.curdir). */
+  relpath(path: string, start = "."): string {
+    if (!path) throw new PyValueError("no path specified");
+    const startList = osPath.abspath(start).split("/").filter((x) => x);
+    const pathList = osPath.abspath(path).split("/").filter((x) => x);
+    let i = 0;
+    while (i < startList.length && i < pathList.length && startList[i] === pathList[i]) i++;
+    const rel = [...Array<string>(startList.length - i).fill(".."), ...pathList.slice(i)];
+    if (rel.length === 0) return ".";
+    return osPath.join(rel[0] as string, ...rel.slice(1));
+  },
+  /** os.path.commonpath(paths). */
+  commonpath(paths: readonly string[]): string {
+    if (paths.length === 0) throw new PyValueError("commonpath() arg is an empty sequence");
+    const abs = new Set(paths.map((p) => p.startsWith("/")));
+    if (abs.size !== 1) throw new PyValueError("Can't mix absolute and relative paths");
+    const parts = paths.map((p) => p.split("/").filter((c) => c && c !== "."));
+    // min() and max() of lists of str: element by element, by code point.
+    const lt = (a: string[], b: string[]): boolean => {
+      const n = Math.min(a.length, b.length);
+      for (let i = 0; i < n; i++) if (a[i] !== b[i]) return pyLess(a[i], b[i]);
+      return a.length < b.length;
+    };
+    let s1 = parts[0] as string[];
+    let s2 = s1;
+    for (const s of parts.slice(1)) {
+      if (lt(s, s1)) s1 = s;
+      if (lt(s2, s)) s2 = s;
+    }
+    let common = s1;
+    for (let i = 0; i < s1.length; i++) {
+      if (s1[i] !== s2[i]) {
+        common = s1.slice(0, i);
+        break;
+      }
+    }
+    return (abs.has(true) ? "/" : "") + common.join("/");
+  },
+  /** os.path.exists: os.stat, symlinks followed; any error (a NUL in the path too) is false. */
+  exists(p: string): boolean {
+    return statOrNull(p, true) !== null;
+  },
+  /** os.path.lexists: os.lstat. */
+  lexists(p: string): boolean {
+    return statOrNull(p, false) !== null;
+  },
+  /** os.path.isfile. */
+  isfile(p: string): boolean {
+    return statOrNull(p, true)?.isFile() ?? false;
+  },
+  /** os.path.isdir. */
+  isdir(p: string): boolean {
+    return statOrNull(p, true)?.isDirectory() ?? false;
+  },
+  /** os.path.islink. */
+  islink(p: string): boolean {
+    return statOrNull(p, false)?.isSymbolicLink() ?? false;
+  },
+};
+
+function statOrNull(p: string, follow: boolean): Stats | null {
+  if (p.includes("\0")) return null;
+  try {
+    return follow ? statSync(p) : lstatSync(p);
+  } catch {
+    return null;
+  }
+}
+
+/** posixpath._joinrealpath (3.11, strict=False). */
+function joinRealpath(path: string, rest: string, seen: Map<string, string | null>): [string, boolean] {
+  if (rest.startsWith("/")) {
+    rest = rest.slice(1);
+    path = "/";
+  }
+  while (rest) {
+    const cut = rest.indexOf("/");
+    const name = cut < 0 ? rest : rest.slice(0, cut);
+    rest = cut < 0 ? "" : rest.slice(cut + 1);
+    if (!name || name === ".") continue;
+    if (name === "..") {
+      if (path) {
+        const [head, tail] = osPath.split(path);
+        path = tail === ".." ? osPath.join(head, "..", "..") : head;
+      } else path = "..";
+      continue;
+    }
+    const newpath = osPath.join(path, name);
+    if (newpath.includes("\0")) throw new PyValueError("embedded null byte");
+    let isLink: boolean;
+    try {
+      isLink = lstatSync(newpath).isSymbolicLink();
+    } catch {
+      isLink = false;
+    }
+    if (!isLink) {
+      path = newpath;
+      continue;
+    }
+    if (seen.has(newpath)) {
+      const known = seen.get(newpath) ?? null;
+      if (known !== null) {
+        path = known;
+        continue;
+      }
+      return [osPath.join(newpath, rest), false];
+    }
+    seen.set(newpath, null);
+    const [resolved, ok] = joinRealpath(path, readlinkSync(newpath), seen);
+    path = resolved;
+    if (!ok) return [osPath.join(path, rest), false];
+    seen.set(newpath, path);
+  }
+  return [path, true];
+}
+
+/** An fs error from makedirs, with the directory whose mkdir failed: Python's OSError.filename. */
+export interface MakedirsError {
+  code?: unknown;
+  pyFilename?: string;
+}
+
+/** os.makedirs(name, exist_ok=...): each missing parent made first, so a failure names the directory that failed,
+ * as Python's OSError does. Throws the fs error with `pyFilename` set; word it with osErrorStr(e, e.pyFilename). */
+export function makedirs(name: string, existOk = false): void {
+  let [head, tail] = osPath.split(name);
+  if (!tail) [head, tail] = osPath.split(head);
+  if (head && tail && !osPath.exists(head)) {
+    try {
+      makedirs(head, existOk);
+    } catch (e) {
+      // FileExistsError: another process made it first.
+      if ((e as MakedirsError).code !== "EEXIST") throw e;
+    }
+    if (tail === ".") return;
+  }
+  if (name.includes("\0")) throw new PyValueError("embedded null byte");
+  try {
+    mkdirSync(name, 0o777);
+  } catch (e) {
+    if (!existOk || !osPath.isdir(name)) {
+      (e as MakedirsError).pyFilename = name;
+      throw e;
+    }
+  }
+}
+
+/** shutil.rmtree(path, ignore_errors=True) as CPython 3.11 runs it on macOS and Linux (`_use_fd_functions`: the
+ * lstat/open/fstat guard, then `_rmtree_safe_fd`), every error ignored. So: a top path that cannot be lstat'ed or
+ * opened (O_RDONLY: a mode-000 or -300 directory, a dangling symlink) is left; a symlink, to a directory or not, is
+ * left (open follows it, so fstat differs from lstat); a file is left (its listing fails, then its rmdir). Inside,
+ * an entry that is not a directory (a symlink to one included) is unlinked, never followed; a directory that
+ * cannot be lstat'ed or opened is skipped, never rmdir'd, even when empty; one that was walked is rmdir'd, which
+ * fails if anything in it stayed. Bun has no openat/unlinkat/fdopendir, so the listing, each lstat, unlink and
+ * rmdir go by path (names are bytes, so a non-UTF-8 name is removed too). The fd opened and fstat'ed for each
+ * directory gives Python's outcome for one it cannot open (skipped), but it is not Python's race guard: a
+ * directory swapped for a symlink between that check and the path calls is followed here. A path past PATH_MAX
+ * (a tree nested a few hundred levels) fails here where Python's fds reach it. */
+export function rmtreeIgnoreErrors(path: string): void {
+  let origSt: BigIntStats;
+  try {
+    origSt = lstatSync(path, { bigint: true });
+  } catch {
+    return;
+  }
+  let fd: number;
+  try {
+    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
+  } catch {
+    return;
+  }
+  let fdClosed = false;
+  try {
+    if (sameStat(origSt, fstatSync(fd, { bigint: true }))) {
+      rmtreeSafeFd(Buffer.from(path));
+      try {
+        closeSync(fd);
+      } catch {
+        // close() should not be retried after an error.
+      }
+      fdClosed = true;
+      try {
+        rmdirSync(path);
+      } catch {
+        // ignore_errors=True
+      }
+    }
+    // else: a symbolic link (rmtree's "Cannot call rmtree on a symbolic link"), ignored
+  } finally {
+    if (!fdClosed) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore_errors=True
+      }
+    }
+  }
+}
+
+/** os.path.samestat. */
+function sameStat(a: BigIntStats, b: BigIntStats): boolean {
+  return a.ino === b.ino && a.dev === b.dev;
+}
+
+/** shutil._rmtree_safe_fd with onerror ignoring everything, on the directory `dir` the caller holds open. Python
+ * reads each entry's type from d_type and lstats only a directory; here every entry is lstat'ed (Bun's buffer
+ * Dirent has no name), which decides the same: an entry whose lstat fails sits in a directory without search
+ * permission, where Python's stat fails for a directory and its unlink fails for anything else. */
+function rmtreeSafeFd(dir: Buffer): void {
+  let entries: Buffer[];
+  try {
+    entries = readdirSync(dir, { encoding: "buffer" });
+  } catch {
+    return;
+  }
+  for (const name of entries) {
+    const fullname = Buffer.concat([dir, Buffer.from("/"), name]);
+    let isDir: boolean;
+    let origSt: BigIntStats | null = null;
+    try {
+      origSt = lstatSync(fullname, { bigint: true });
+      isDir = origSt.isDirectory();
+    } catch {
+      // Python's d_type says what it is: a directory is skipped (its lstat failed), anything else is unlinked
+      // (which fails for the same missing permission); skipping both leaves the same tree.
+      continue;
+    }
+    if (isDir) {
+      let dirfd: number;
+      try {
+        dirfd = openSync(fullname, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
+      } catch {
+        continue;
+      }
+      let dirfdClosed = false;
+      try {
+        if (sameStat(origSt, fstatSync(dirfd, { bigint: true }))) {
+          rmtreeSafeFd(fullname);
+          try {
+            closeSync(dirfd);
+          } catch {
+            // close() should not be retried after an error.
+          }
+          dirfdClosed = true;
+          try {
+            rmdirSync(fullname);
+          } catch {
+            // ignore_errors=True
+          }
+        }
+        // else: replaced by a symlink after the lstat, ignored
+      } finally {
+        if (!dirfdClosed) {
+          try {
+            closeSync(dirfd);
+          } catch {
+            // ignore_errors=True
+          }
+        }
+      }
+    } else {
+      try {
+        unlinkSync(fullname);
+      } catch {
+        // ignore_errors=True
+      }
+    }
+  }
+}
+
+/** subprocess's search for `name` (os._execvpe): a name with a slash is used as it is; else each entry of PATH in
+ * turn (os.defpath, "/bin:/usr/bin", when PATH is unset; an empty entry is the working directory), the first that
+ * is an executable regular file. null where Python raises FileNotFoundError or PermissionError. Bun's own search
+ * falls back to a default PATH when PATH is empty, so a script that must fail as Python does starts the path found
+ * here. */
+export function findExecutable(name: string): string | null {
+  if (name.includes("/")) return name;
+  const pathVar = process.env["PATH"];
+  for (const dir of (pathVar ?? "/bin:/usr/bin").split(":")) {
+    const candidate = osPath.join(dir, name);
+    if (!osPath.isfile(candidate)) continue;
+    try {
+      accessSync(candidate, fsConstants.X_OK);
+    } catch {
+      continue;
+    }
+    return candidate.includes("/") ? candidate : "./" + candidate;
+  }
+  return null;
+}
+
+/** sys.stderr.write(text), synchronous. Python's stderr writes a lone surrogate as `\udXXX` (backslashreplace). A
+ * reader gone is Python's: see "sys.stdout and sys.stderr" below. */
+export function writeStderr(text: string): void {
+  const safe = backslashReplace(text);
+  streamWrite(stderrStream(), utf8Encode(safe), safe);
+}
+
+/** A lone surrogate as `\udXXX`, as sys.stderr's backslashreplace writes it. */
+function backslashReplace(text: string): string {
+  return text.isWellFormed()
+    ? text
+    : Array.from(text, (ch) => {
+        const cp = ch.codePointAt(0) ?? 0;
+        return cp >= 0xd800 && cp <= 0xdfff ? "\\u" + cp.toString(16) : ch;
+      }).join("");
+}
+
+/** sys.stderr written as the interpreter writes a traceback or an "Exception ignored" (PyErr_Print,
+ * PyErr_WriteUnraisable): an OSError is ignored, and what stays held fails again at exit (status 120). */
+export function writeStderrQuiet(text: string): void {
+  try {
+    writeStderr(text);
+  } catch (e) {
+    if (!(e instanceof PyOSError)) throw e;
+  }
+}
+
+/** print(text, file=sys.stderr): the text, then its newline, in one write(2) (the newline flushes them together). */
+export function printStderr(text: string): void {
+  const safe = backslashReplace(text);
+  streamPrint(stderrStream(), utf8Encode(safe), safe);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// sys.stdout and sys.stderr when a reader is gone. CPython 3.11 writes each through a TextIOWrapper (text waits
+// until it reaches the 8,192-byte chunk; on a line-buffered stream a write holding "\n" or "\r" is pushed through and
+// flushed) over a BufferedWriter of st_blksize (a write that fits is held; else what is held is written first and a
+// write still bigger than the buffer goes out at once). stdout is line-buffered on a terminal only, stderr always.
+// A raw write that fails raises (BrokenPipeError for EPIPE) from the print that made it, and what the buffer held
+// stays held; at exit (Py_FinalizeEx's flush_std_files) stdout's failed flush is "Exception ignored in: <stdout>"
+// on stderr and stderr's is silent, and either makes the status 120.
+//
+// Here every write still goes to the fd at once (so the order of output, and an in-process test's capture, are
+// unchanged), a print as one write(2) (text and newline together, as Python's buffer reaches the fd whole, so
+// processes appending to one file do not tear lines); the model keeps Python's byte counts only. The first write that fails marks the stream's reader gone
+// (nothing more is written to it), and from then on each raw write the model makes raises that error, where
+// Python's would have, and the exit replays the finalization. run_cases.ts keeps its own async buffer for stdout
+// (writeStdoutRaw) and shares stderr's.
+
+const TEXT_CHUNK = 8192;
+
+interface PyStream {
+  readonly fd: 1 | 2;
+  readonly name: string;
+  readonly lineBuffering: boolean;
+  readonly bufferSize: number;
+  /** TextIOWrapper's pending bytes. */
+  pending: number;
+  /** BufferedWriter's held bytes. */
+  held: number;
+  /** The OSError the first failed write met: the reader is gone. */
+  dead: { code?: unknown } | null;
+}
+
+let STDOUT_STREAM: PyStream | null = null;
+let STDERR_STREAM: PyStream | null = null;
+let STDIO_FINALIZE_HOOKED = false;
+let STDIO_FINALIZE_SKIPPED = false;
+
+/** The process ends as Python's did through os._exit or a signal, which skip Py_FinalizeEx: no flush_std_files is
+ * replayed at exit, so its status stands (run_cases' dieAs). */
+export function skipStdioFinalize(): void {
+  STDIO_FINALIZE_SKIPPED = true;
+}
+/** An uncaught exception ends the process: Python prints its traceback through sys.stderr, Bun its report to fd 2
+ * (§4.11). Set before Bun's report, which does not change. */
+let UNCAUGHT = false;
+process.on("uncaughtExceptionMonitor", () => {
+  UNCAUGHT = true;
+  hookFinalize();
+});
+
+function hookFinalize(): void {
+  if (STDIO_FINALIZE_HOOKED) return;
+  STDIO_FINALIZE_HOOKED = true;
+  process.on("exit", finalizeStdio);
+}
+
+function newStream(fd: 1 | 2, name: string): PyStream {
+  let bufferSize = 8192;
+  try {
+    const size = fstatSync(fd).blksize;
+    if (size > 1) bufferSize = size;
+  } catch {
+    // io.DEFAULT_BUFFER_SIZE
+  }
+  hookFinalize();
+  return { fd, name, lineBuffering: fd === 2 || isatty(fd), bufferSize, pending: 0, held: 0, dead: null };
+}
+
+function stdoutStream(): PyStream {
+  STDOUT_STREAM ??= newStream(1, "<stdout>");
+  return STDOUT_STREAM;
+}
+
+function stderrStream(): PyStream {
+  STDERR_STREAM ??= newStream(2, "<stderr>");
+  return STDERR_STREAM;
+}
+
+/** The error a raw write to a gone reader raises: Python's OSError subclass for its errno (PEP 3151), worded as
+ * str(OSError), and still carrying the fs error's `code` for a caller that tests it. */
+function streamError(dead: { code?: unknown }): PyOSError {
+  const code = String(dead.code);
+  const errnos = osConstants.errno as Record<string, number | undefined>;
+  const message = osErrorStr(dead);
+  const e = code === "EPIPE" || code === "ESHUTDOWN" ? new BrokenPipeError(message, errnos[code] ?? null)
+    : code === "ECONNRESET" ? new ConnectionResetError(message, errnos[code] ?? null)
+    : code === "ECONNABORTED" ? new ConnectionAbortedError(message, errnos[code] ?? null)
+    : new PyOSError(message, errnos[code] ?? null);
+  if (code === "EACCES" || code === "EPERM") e.name = "PermissionError";
+  (e as { code?: unknown }).code = dead.code;
+  return e;
+}
+
+/** TextIOWrapper.write: the bytes to the fd now, then Python's counts. */
+function streamWrite(s: PyStream, bytes: Uint8Array, text: string): void {
+  streamPut(s, bytes);
+  streamCount(s, bytes.length, text);
+}
+
+/** print(text): the text and its newline to the fd in one write(2), where Python's buffer writes them together;
+ * counted as print's two writes. */
+function streamPrint(s: PyStream, bytes: Uint8Array, text: string): void {
+  const line = new Uint8Array(bytes.length + 1);
+  line.set(bytes);
+  line[bytes.length] = 0x0a;
+  streamPut(s, line);
+  streamCount(s, bytes.length, text);
+  streamCount(s, 1, "\n");
+}
+
+/** The bytes to the fd, unless its reader is gone; the first failed write marks it gone. */
+function streamPut(s: PyStream, bytes: Uint8Array): void {
+  if (s.dead !== null) return;
+  try {
+    writeAll(s.fd, bytes);
+  } catch (e) {
+    const err = e as { code?: unknown; syscall?: unknown };
+    if (typeof err.code !== "string" || err.syscall !== "write") throw e;
+    s.dead = err;
+  }
+}
+
+/** TextIOWrapper.write's counts for `n` bytes of `text`: Python's raw writes, each raising if the reader is gone. */
+function streamCount(s: PyStream, n: number, text: string): void {
+  const needflush = s.lineBuffering && (text.includes("\n") || text.includes("\r"));
+  if (s.pending + n > TEXT_CHUNK) flushText(s);
+  s.pending += n;
+  if (s.pending >= TEXT_CHUNK || needflush) flushText(s);
+  if (needflush) flushBuffer(s);
+}
+
+/** TextIOWrapper's writeflush: what waits, to the buffer -- cleared first, so a write that fails loses it. */
+function flushText(s: PyStream): void {
+  if (s.pending === 0) return;
+  const n = s.pending;
+  s.pending = 0;
+  bufferWrite(s, n);
+}
+
+/** BufferedWriter.write. */
+function bufferWrite(s: PyStream, n: number): void {
+  if (s.held + n <= s.bufferSize) {
+    s.held += n;
+    return;
+  }
+  flushBuffer(s);
+  if (n > s.bufferSize) {
+    rawWrite(s);
+    return;
+  }
+  s.held = n;
+}
+
+/** BufferedWriter.flush: all it holds, in one raw write; kept when that write fails. */
+function flushBuffer(s: PyStream): void {
+  if (s.held === 0) return;
+  rawWrite(s);
+  s.held = 0;
+}
+
+/** A raw write: already made, unless the reader is gone. */
+function rawWrite(s: PyStream): void {
+  if (s.dead !== null) throw streamError(s.dead);
+}
+
+/** sys.stdout.flush() and sys.stderr.flush(): what each model holds, written or raised. */
+function flushStream(s: PyStream): void {
+  flushText(s);
+  flushBuffer(s);
+}
+
+/** Py_FinalizeEx's flush_std_files, at exit: stdout's failure printed as unraisable (through stderr, lost too when
+ * its reader is gone), then stderr's, silent; either makes the status 120. */
+function finalizeStdio(): void {
+  if (STDIO_FINALIZE_SKIPPED) return;
+  if (STDOUT_STREAM !== null) {
+    try {
+      flushStream(STDOUT_STREAM);
+    } catch (e) {
+      if (!(e instanceof PyOSError)) throw e;
+      writeStderrQuiet(`Exception ignored in: <_io.TextIOWrapper name='${STDOUT_STREAM.name}' mode='w' ` +
+        `encoding='utf-8'>\n${e.name}: ${e.message}\n`);
+      process.exitCode = 120;
+    }
+  }
+  if (STDERR_STREAM !== null) {
+    try {
+      flushStream(STDERR_STREAM);
+    } catch (e) {
+      if (!(e instanceof PyOSError)) throw e;
+      process.exitCode = 120;
+    }
+  }
+  // Python's traceback of an uncaught exception, written through a sys.stderr that cannot be written, stays held and
+  // fails again here. Bun wrote its report to fd 2 itself, so ask the fd.
+  if (UNCAUGHT && (STDERR_STREAM?.dead != null || writeFails(2))) process.exitCode = 120;
+}
+
+/** Whether a write to `fd` fails: a zero-length write(2) fails at once on an fd not open for writing (EBADF) and,
+ * on macOS, on a pipe with no reader (EPIPE); Linux answers a zero-length write to a pipe with 0 whatever its
+ * reader, so poll(2) is asked too. */
+function writeFails(fd: number): boolean {
+  try {
+    writeSync(fd, new Uint8Array(0));
+  } catch (e) {
+    const code = (e as { code?: unknown }).code;
+    if (typeof code === "string" && code !== "EAGAIN") return true;
+  }
+  return readerGone(fd);
+}
+
+/** Whether a write to `fd` would fail because its reader is gone: poll(2) reports POLLERR (Linux) or POLLHUP
+ * (macOS) for a pipe or socket with no reader; false where the C library cannot be loaded. */
+function readerGone(fd: number): boolean {
+  const darwin = process.platform === "darwin";
+  const path = darwin ? "/usr/lib/libSystem.B.dylib" : process.platform === "linux" ? "libc.so.6" : null;
+  if (path === null) return false;
+  try {
+    // poll(struct pollfd *, nfds_t, int): nfds_t is unsigned int on macOS, unsigned long on glibc and musl.
+    const nfds = darwin ? FFIType.u32 : FFIType.u64;
+    const lib = dlopen(path, { poll: { args: [FFIType.ptr, nfds, FFIType.i32], returns: FFIType.i32 } });
+    // struct pollfd { int fd; short events; short revents; }
+    const pfd = new Int32Array(2);
+    pfd[0] = fd;
+    const shorts = new Int16Array(pfd.buffer);
+    const POLLOUT = 0x4;
+    const POLLERR = 0x8;
+    const POLLHUP = 0x10;
+    shorts[2] = POLLOUT;
+    if (lib.symbols.poll(ptr(pfd), 1, 0) !== 1) return false;
+    return ((shorts[3] ?? 0) & (POLLERR | POLLHUP)) !== 0;
+  } catch {
+    return false;
+  }
+}
+
+type Monotonic = () => number;
+let monotonicImpl: Monotonic | undefined;
+
+/** time.monotonic(): seconds on the clock CPython 3.11 reads. On macOS that is mach_absolute_time (the same as
+ * CLOCK_UPTIME_RAW), which stops while the machine sleeps; on Linux CLOCK_MONOTONIC. Through bun:ffi, because
+ * Bun's own clocks are not documented as either; performance.now() where the C library cannot be loaded. */
+export function monotonic(): number {
+  monotonicImpl ??= loadMonotonic();
+  return monotonicImpl();
+}
+
+function loadMonotonic(): Monotonic {
+  try {
+    if (process.platform === "darwin") {
+      const lib = dlopen("/usr/lib/libSystem.B.dylib", {
+        clock_gettime_nsec_np: { args: [FFIType.i32], returns: FFIType.u64 },
+      });
+      const CLOCK_UPTIME_RAW = 8;
+      return () => Number(lib.symbols.clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1e9;
+    }
+    if (process.platform === "linux") {
+      const lib = dlopen("libc.so.6", { clock_gettime: { args: [FFIType.i32, FFIType.ptr], returns: FFIType.i32 } });
+      const ts = new BigInt64Array(2);
+      const p = ptr(ts);
+      const CLOCK_MONOTONIC = 1;
+      return () => {
+        lib.symbols.clock_gettime(CLOCK_MONOTONIC, p);
+        return Number((ts[0] as bigint) * 1000000000n + (ts[1] as bigint)) / 1e9;
+      };
+    }
+  } catch {
+    // no C library: the fallback below
+  }
+  return () => performance.now() / 1000;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// PEP 538, at startup. A Python CLI coerces a legacy C locale before any of its code runs: it sets LC_CTYPE in its
+// OWN environment (setenv, overwriting), so os.environ, and so every child it starts, carries it: _exec.child_env
+// (which passes LC_CTYPE through), and every other spawn (gate, make_plan, wait_run, judge_run, candidate), which
+// inherit os.environ. Every TypeScript CLI imports this module, so its load does the same, once, to process.env:
+// CPython 3.11's _Py_CoerceLegacyLocale, with preconfig's PYTHONCOERCECLOCALE (honoured: bin/evalup starts Python
+// without -E). The C locale of this process is put back afterwards; the stderr warning of PYTHONCOERCECLOCALE=warn
+// is the interpreter's and is not reproduced.
+
+interface LocaleC {
+  /** setlocale(LC_CTYPE, locale) (null: query): the locale's name, or null where the C library refuses it. */
+  setlocaleCtype(locale: string | null): string | null;
+  /** nl_langinfo(CODESET). */
+  codeset(): string;
+}
+
+function loadLocaleC(): LocaleC | null {
+  const darwin = process.platform === "darwin";
+  const path = darwin ? "/usr/lib/libSystem.B.dylib" : process.platform === "linux" ? "libc.so.6" : null;
+  if (path === null) return null;
+  try {
+    const lib = dlopen(path, {
+      setlocale: { args: [FFIType.i32, FFIType.ptr], returns: FFIType.ptr },
+      nl_langinfo: { args: [FFIType.i32], returns: FFIType.ptr },
+    });
+    return {
+      setlocaleCtype: (locale) => {
+        const buf = locale === null ? null : Buffer.from(locale + "\0", "utf8"); // held across the call
+        const r = lib.symbols.setlocale(darwin ? 2 : 0, buf === null ? null : ptr(buf)); // LC_CTYPE
+        return r ? new CString(r).toString() : null;
+      },
+      codeset: () => {
+        const r = lib.symbols.nl_langinfo(darwin ? 0 : 14); // CODESET
+        return r ? new CString(r).toString() : "";
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** The LC_CTYPE a Python CLI started with this environment sets in os.environ at startup, or null. */
+function coercedLcCtype(env: Readonly<Record<string, string | undefined>>, libc: LocaleC | null): string | null {
+  // _Py_GetEnv: an empty value is unset.
+  if (env["PYTHONCOERCECLOCALE"] === "0") return null;
+  // _Py_LegacyLocaleDetected / _Py_CoerceLegacyLocale: no coercion when LC_ALL is set (non-empty).
+  if (env["LC_ALL"]) return null;
+  if (libc === null) return null;
+  const saved = libc.setlocaleCtype(null);
+  try {
+    // Python starts in the C locale, then sets LC_CTYPE from the environment; the legacy locale is exactly "C".
+    libc.setlocaleCtype("C");
+    libc.setlocaleCtype("");
+    if (libc.setlocaleCtype(null) !== "C") return null;
+    for (const target of ["C.UTF-8", "C.utf8", "UTF-8"]) {
+      if (libc.setlocaleCtype(target) === null) continue;
+      // Also ensure that nl_langinfo works in this locale.
+      if (!libc.codeset()) {
+        libc.setlocaleCtype("");
+        continue;
+      }
+      return target;
+    }
+    return null;
+  } finally {
+    if (saved !== null) libc.setlocaleCtype(saved);
+  }
+}
+
+const COERCED_LC_CTYPE = coercedLcCtype(process.env, loadLocaleC());
+if (COERCED_LC_CTYPE !== null) process.env["LC_CTYPE"] = COERCED_LC_CTYPE;
+
+/** The `env` part of a Bun.spawn / Bun.spawnSync options object: spread it in at every spawn that, in Python,
+ * inherits os.environ. Bun's default child environment is a snapshot taken when the process started, so neither
+ * process.env nor setenv(3) after that reaches a child (measured, Bun 1.4.2 and 1.4.3, macOS and Linux); PEP 538's
+ * LC_CTYPE has to be passed. Only then: `env: process.env` turns bytes that are not UTF-8 into U+FFFD, where the
+ * default (and Python) pass them as they are. So with no coercion this is {}, and with one, process.env. */
+export function spawnEnv(): { env?: Record<string, string | undefined> } {
+  return COERCED_LC_CTYPE === null ? {} : { env: process.env };
+}

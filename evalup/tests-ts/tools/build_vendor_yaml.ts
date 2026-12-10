@@ -1,0 +1,82 @@
+// Builds scripts/vendor/yaml.js: eemeli `yaml`, the one third-party runtime dependency (docs/ts-port-handoff.md
+// §1 item 2), as one self-contained ESM file. A dev tool, not a CLI: it lives in tests-ts/ so nothing in scripts/
+// can be mistaken for it. Run from evalup/:
+//
+//   bun run build:vendor-yaml            # rewrites scripts/vendor/yaml.js
+//
+// tests-ts/vendor_yaml.test.ts rebuilds into a temporary directory and byte-compares with the committed file, so a
+// bump of `yaml` or `esbuild` in bun.lock without a rebuild fails `bun test`.
+import { readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { build } from "esbuild";
+
+/** evalup/ (this file is evalup/tests-ts/tools/build_vendor_yaml.ts). */
+export const EVALUP_DIR = resolve(import.meta.dir, "..", "..");
+export const VENDORED = join(EVALUP_DIR, "scripts", "vendor", "yaml.js");
+
+/** The version bun.lock pins for `name`, read from the lockfile's package line. */
+export function lockedVersion(name: string): string {
+  const lock = readFileSync(join(EVALUP_DIR, "bun.lock"), "utf8");
+  const marker = `"${name}": ["${name}@`;
+  const at = lock.indexOf(marker);
+  if (at < 0) throw new Error(`${name} is not in bun.lock`);
+  const end = lock.indexOf('"', at + marker.length);
+  return lock.slice(at + marker.length, end);
+}
+
+/** The version actually installed in node_modules, which must be the locked one. */
+function installedVersion(name: string): string {
+  const pkg: unknown = JSON.parse(readFileSync(join(EVALUP_DIR, "node_modules", name, "package.json"), "utf8"));
+  if (typeof pkg !== "object" || pkg === null || !("version" in pkg) || typeof pkg.version !== "string") {
+    throw new Error(`node_modules/${name}/package.json has no version`);
+  }
+  return pkg.version;
+}
+
+/** The bundle's text: a generated-file header, then the esbuild output. Deterministic for one yaml + esbuild. */
+export async function buildVendorYaml(): Promise<string> {
+  const yamlVersion = lockedVersion("yaml");
+  const esbuildVersion = lockedVersion("esbuild");
+  for (const [name, locked] of [["yaml", yamlVersion], ["esbuild", esbuildVersion]] as const) {
+    const installed = installedVersion(name);
+    if (installed !== locked) {
+      throw new Error(`node_modules has ${name} ${installed} but bun.lock pins ${locked}: run bun install --frozen-lockfile`);
+    }
+  }
+  const licence = readFileSync(join(EVALUP_DIR, "node_modules", "yaml", "LICENSE"), "utf8")
+    .trimEnd()
+    .split("\n")
+    .map((line) => (line === "" ? "//" : `// ${line}`));
+  const banner = [
+    `// GENERATED FILE, do not edit. eemeli yaml ${yamlVersion}, bundled by esbuild ${esbuildVersion} from`,
+    "// node_modules/yaml/browser/dist/index.js (the package's ESM build), as bun.lock pins both.",
+    "// Rebuild from evalup/ with `bun run build:vendor-yaml`; tests-ts/vendor_yaml.test.ts byte-compares it.",
+    "// Only scripts/_yaml11.ts imports it (docs/ts-port-handoff.md §2).",
+    "//",
+    "// The package's LICENSE (ISC):",
+    "//",
+    ...licence,
+  ].join("\n");
+  const result = await build({
+    absWorkingDir: EVALUP_DIR,
+    entryPoints: ["node_modules/yaml/browser/dist/index.js"],
+    bundle: true,
+    format: "esm",
+    platform: "neutral",
+    target: "es2022",
+    minify: false,
+    legalComments: "inline",
+    charset: "utf8",
+    banner: { js: banner },
+    write: false,
+    logLevel: "silent",
+  });
+  const [file] = result.outputFiles;
+  if (file === undefined || result.outputFiles.length !== 1) throw new Error("esbuild wrote no single output file");
+  return file.text;
+}
+
+if (import.meta.main) {
+  writeFileSync(VENDORED, await buildVendorYaml());
+  console.log(`wrote ${VENDORED}`);
+}
