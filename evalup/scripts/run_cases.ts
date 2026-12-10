@@ -6454,7 +6454,7 @@ async function textWrite(text: string): Promise<void> {
 
 /** print(text): two writes, the text and then its newline. A write to a closed reader is BrokenPipeError here
  * when it reaches fd 1, as Python's. */
-async function pyPrint(text: string): Promise<void> {
+export async function pyPrint(text: string): Promise<void> {
   await textWrite(text);
   await textWrite("\n");
 }
