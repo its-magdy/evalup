@@ -55,9 +55,10 @@ MARK = "$evalup"
 # The runner parses the wire with a bounded recursion; a result nested deeper
 # than this has the rest replaced by a placeholder (see to_wire).
 MAX_WIRE_DEPTH = 8000
-TUPLE_OPEN = '{"' + MARK + '": "tuple", "items": '
-DICT_OPEN = '{"' + MARK + '": "dict", "items": ['
 DEEP_MARK = '{"' + MARK + '": "deep"}'
+# str() of an int this large raises ValueError (sys.int_info's 4300 digits);
+# hex() does not, so such an int crosses as hex.
+BIG_INT = 10 ** 4300
 
 
 def body_key(body):
@@ -77,19 +78,55 @@ def attempt(fn, *args):
         return {"error": [type(exc).__name__, str(exc)]}
 
 
-def opaque(x):
-    out = {MARK: "object", "type": type(x).__name__}
-    for name, fn in (("repr", repr), ("str", str), ("bool", bool)):
-        out[name] = attempt(fn, x)
-    return out
+# The objects JSON has no form for, by the id the runner asks about them by:
+# repr(), str() and bool() run only when the runner needs one, as in-process
+# code ran them. Cleared when the runner says a case is done.
+OBJECTS = {}
+NEXT_ID = [0]
+PROBE = [False]
+
+
+def new_id():
+    NEXT_ID[0] += 1
+    return NEXT_ID[0]
 
 
 def scalar(x):
     return x is None or isinstance(x, (bool, int, float, str))
 
 
+def ref_counts(root):
+    """How many references reach each container or object, by id(): one
+    reached twice (shared, or on a cycle) is sent once and referred back
+    to."""
+    counts = {}
+    stack = [root]
+    while stack:
+        x = stack.pop()
+        if scalar(x):
+            continue
+        i = id(x)
+        if i in counts:
+            counts[i] += 1
+            continue
+        counts[i] = 1
+        if isinstance(x, (list, tuple)):
+            stack.extend(x)
+        elif isinstance(x, dict):
+            for k, v in x.items():
+                stack.append(k)
+                stack.append(v)
+    return counts
+
+
 def to_wire(x):
-    """The typed wire text of `x`, built without recursion."""
+    """The typed wire text of `x`, built without recursion: plain JSON where
+    JSON keeps Python's type, a marked object where it does not (a tuple, a
+    dict with a key that is not a str, an int past str()'s 4300 digits,
+    another object by id), and an object reached twice sent once, then
+    referred back to, so a shared or cyclic result keeps its shape."""
+    counts = ref_counts(x)
+    sent = {}
     out = []
     stack = [("v", x, 1)]
     while stack:
@@ -104,39 +141,58 @@ def to_wire(x):
             # Python's write of the whole result did.
             out.append(DEEP_MARK)
             continue
-        if kind == "k" and not scalar(value) and not isinstance(value, tuple):
-            out.append(json.dumps(opaque(value)))
-        elif scalar(value):
+        if isinstance(value, int) and not isinstance(value, bool) \
+                and abs(value) >= BIG_INT:
+            out.append(json.dumps({MARK: "int", "hex": hex(value)}))
+            continue
+        if scalar(value):
             out.append(json.dumps(value))
-        elif isinstance(value, list):
-            push_seq(stack, out, value, depth)
-        elif isinstance(value, tuple):
-            out.append(TUPLE_OPEN)
+            continue
+        vid = id(value)
+        if vid in sent:
+            out.append(json.dumps({MARK: "ref", "id": sent[vid]}))
+            continue
+        shared = counts.get(vid, 1) > 1
+        ident = ""
+        if shared:
+            sent[vid] = new_id()
+            ident = ', "id": ' + str(sent[vid])
+        if isinstance(value, list) and not shared:
+            push_seq(stack, out, value, depth, kind)
+        elif isinstance(value, (list, tuple)):
+            tag = "tuple" if isinstance(value, tuple) else "list"
+            out.append('{"' + MARK + '": "' + tag + '"' + ident + ', "items": ')
             stack.append(("t", "}"))
             push_seq(stack, out, value, depth + 1, kind)
         elif isinstance(value, dict):
             pairs = list(value.items())
-            if MARK not in value and all(isinstance(k, str) for k, _ in pairs):
+            plain = not shared and MARK not in value \
+                and all(isinstance(k, str) for k, _ in pairs)
+            if plain:
                 out.append("{")
                 stack.append(("t", "}"))
-                for i in range(len(pairs) - 1, -1, -1):
-                    stack.append(("v", pairs[i][1], depth + 1))
-                    stack.append(("t", json.dumps(pairs[i][0]) + ": "))
-                    if i:
-                        stack.append(("t", ", "))
             else:
-                out.append(DICT_OPEN)
+                out.append('{"' + MARK + '": "dict"' + ident + ', "items": [')
                 stack.append(("t", "]}"))
-                for i in range(len(pairs) - 1, -1, -1):
+            for i in range(len(pairs) - 1, -1, -1):
+                k, v = pairs[i]
+                if plain:
+                    stack.append(("v", v, depth + 1))
+                    stack.append(("t", json.dumps(k) + ": "))
+                else:
                     stack.append(("t", "]"))
-                    stack.append(("v", pairs[i][1], depth + 2))
+                    stack.append(("v", v, depth + 2))
                     stack.append(("t", ", "))
-                    stack.append(("k", pairs[i][0], depth + 2))
+                    stack.append(("v", k, depth + 2))
                     stack.append(("t", "["))
-                    if i:
-                        stack.append(("t", ", "))
+                if i:
+                    stack.append(("t", ", "))
         else:
-            out.append(json.dumps(opaque(value)))
+            oid = sent.get(vid) or new_id()
+            sent[vid] = oid
+            OBJECTS[oid] = value
+            out.append(json.dumps({MARK: "object", "type": type(value).__name__,
+                                   "id": oid}))
     return "".join(out)
 
 
@@ -145,10 +201,19 @@ def push_seq(stack, out, seq, depth, kind="v"):
     stack.append(("t", "]"))
     items = list(seq)
     for i in range(len(items) - 1, -1, -1):
-        # A tuple key's items are keys too: hashable, each kept as its type.
-        stack.append(("k" if kind == "k" else "v", items[i], depth + 1))
+        stack.append((kind, items[i], depth + 1))
         if i:
             stack.append(("t", ", "))
+
+
+def op(name, oid):
+    """repr(), str() or bool() of a sent object, when the runner needs it:
+    the value, or the exception, as call() reports them."""
+    fn = {"repr": repr, "str": str, "bool": bool}[name]
+    try:
+        return {"value": fn(OBJECTS[oid])}
+    except Exception as exc:  # noqa: BLE001 - raised in the runner
+        return {"raise": [type(exc).__name__, str(exc)]}
 
 
 def base_exception(exc):
@@ -209,7 +274,9 @@ def call(target, request_body):
     body = attempt(to_wire, result)
     # body_key runs user code (default=repr), so only where run_cases.py
     # ran it: a 5xx it may retry.
-    key = attempt(body_key, result) if 500 <= status < 600 else None
+    # --probe also reads it for a guard's 403/419/422 (guard_refused).
+    keyed = 500 <= status < 600 or (PROBE[0] and status in (403, 419, 422))
+    key = attempt(body_key, result) if keyed else None
     return {"result": {"status": status, "latency_s": latency, "body": body,
                        "key": key}}
 
@@ -224,6 +291,13 @@ def high_fd(fd):
     return moved
 
 
+def ending(exc):
+    """The reply for a BaseException that ends the runner."""
+    if isinstance(exc, SystemExit):
+        return exit_reply(exc)
+    return base_exception(exc)
+
+
 def main():
     requests = os.fdopen(high_fd(REQUESTS_FD), "rb", buffering=0)
     replies = os.fdopen(high_fd(REPLIES_FD), "wb", buffering=0)
@@ -231,20 +305,20 @@ def main():
     def reply(obj):
         replies.write((json.dumps(obj) + "\n").encode("utf-8"))
 
+    # Before any app code: a death after this line is the app's.
+    reply({"started": sys.version.split()[0]})
     line = requests.readline()
     if not line:
         return 0
     hello = json.loads(line)
     sys.argv = list(hello["argv"])
     if hello.get("stdout_to_stderr"):
+        PROBE[0] = True
         sys.stdout = sys.stderr
     try:
         target, answer = load(hello)
-    except SystemExit as exc:
-        reply(exit_reply(exc))
-        return 0
     except BaseException as exc:  # noqa: BLE001 - re-raised by the runner
-        reply(base_exception(exc))
+        reply(ending(exc))
         return 0
     reply(answer)
     if target is None:
@@ -253,14 +327,17 @@ def main():
         line = requests.readline()
         if not line:
             return 0
-        body = json.loads(line)["body"]
+        message = json.loads(line)
         try:
-            answer = call(target, body)
-        except SystemExit as exc:
-            reply(exit_reply(exc))
-            return 0
+            if "body" in message:
+                answer = call(target, message["body"])
+            elif message.get("op") == "release":
+                OBJECTS.clear()
+                answer = {"value": None}
+            else:
+                answer = op(message["op"], message["id"])
         except BaseException as exc:  # noqa: BLE001 - re-raised by the runner
-            reply(base_exception(exc))
+            reply(ending(exc))
             return 0
         reply(answer)
 
