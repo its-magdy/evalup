@@ -163,6 +163,110 @@ describe("TestCookieStyle", () => {
   });
 });
 
+// Not a twin: main's `except Exception` over the cookie jar's load (stage 4-A). In Python LoadError is an OSError
+// subclass and _cookiejar.LoadError an Error; neither is caught before main, which words each by its Python class.
+// The expected texts are CPython 3.11's for the same files (.handoff/statecmp-4-A.py).
+describe("LoadError and OSError from the jar (stage 4-A)", () => {
+  let tmp = "";
+  let app: ReturnType<typeof orderApp>;
+  const savedUser = process.env.EVAL_USER_ID;
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), "converse-"));
+    mkdirSync(join(tmp, ".evalup", "simulations"), { recursive: true });
+    app = orderApp();
+    process.env.EVAL_USER_ID = "1";
+  });
+  afterEach(() => {
+    void app.server.stop(true);
+    rmSync(tmp, { recursive: true, force: true });
+    if (savedUser === undefined) delete process.env.EVAL_USER_ID;
+    else process.env.EVAL_USER_ID = savedUser;
+  });
+
+  /** A cookie conversation started, its jar then replaced by `spoil`, and the next turn's output. */
+  const spoiled = async (spoil: (jar: string) => void): Promise<[number, string, string]> => {
+    const adapter = makeAdapter(`http://127.0.0.1:${app.server.port}`);
+    (adapter.get("invocation") as Obj).set("conversation", new PyDict<unknown>([["style", "cookie"]]));
+    const adapterPath = join(tmp, ".evalup", "adapter.json");
+    writeFileSync(adapterPath, dumps(adapter));
+    const scenarioPath = join(tmp, "scenario.json");
+    writeFileSync(scenarioPath, dumps(scenario()));
+    const started = await captureMainAsync(() => converse.main(["start", "--scenario", scenarioPath, "--session",
+      join(tmp, ".evalup", "simulations", "runs", "t1"), "--adapter", adapterPath]));
+    expect(started.code).toBe(0);
+    const cdir = (loads(started.stdout) as Obj).get("dir") as string;
+    const jar = join(cdir, "simulation", "cookies.lwp");
+    spoil(jar);
+    const reply = join(tmp, "reply.txt");
+    writeFileSync(reply, say("when does it arrive?") + "\n");
+    const { code, stdout } = await captureMainAsync(() => converse.main(["turn", "--dir", cdir, "--reply-file", reply,
+      "--launch", "new", "--adapter", adapterPath]));
+    return [code, (loads(stdout) as Obj).get("error") as string, jar];
+  };
+
+  test("a jar that is not an LWP file is LoadError", async () => {
+    const [code, error, jar] = await spoiled((p) => writeFileSync(p, "nothing\n"));
+    expect(code).toBe(1);
+    expect(error).toBe(`internal error: LoadError: '${jar}' does not look like a Set-Cookie3 (LWP) format file`);
+  });
+
+  test("a line with no domain is LoadError", async () => {
+    const [code, error, jar] = await spoiled((p) =>
+      writeFileSync(p, '#LWP-Cookies-2.0\nSet-Cookie3: a=b; path="/"; version=0\n'));
+    expect(code).toBe(1);
+    expect(error).toBe(`internal error: LoadError: invalid Set-Cookie3 format file '${jar}': ` +
+      "'a=b; path=\"/\"; version=0'");
+  });
+
+  test("a jar that is a directory is IsADirectoryError", async () => {
+    const [code, error, jar] = await spoiled((p) => {
+      rmSync(p);
+      mkdirSync(p);
+    });
+    expect(code).toBe(1);
+    expect(error).toBe(`internal error: IsADirectoryError: [Errno 21] Is a directory: '${jar}'`);
+  });
+
+  test("an unreadable jar is PermissionError", async () => {
+    let path = "";
+    const [code, error, jar] = await spoiled((p) => {
+      path = p;
+      fs.chmodSync(p, 0);
+    });
+    fs.chmodSync(path, 0o600);
+    expect(code).toBe(1);
+    expect(error).toBe(`internal error: PermissionError: [Errno 13] Permission denied: '${jar}'`);
+  });
+});
+
+// Not a twin: private_files() (stage 4-A): umask 0o077 while the body runs, the caller's umask back after it.
+describe("private files (stage 4-A)", () => {
+  test("files made inside are 0600 from the start, and the umask is restored", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "converse-"));
+    const old = process.umask(0);
+    try {
+      const made = join(tmp, "made");
+      converse.privateFiles(() => fs.closeSync(fs.openSync(made, "w")));
+      expect(statSync(made).mode & 0o777).toBe(0o600);
+      expect(process.umask(0)).toBe(0);
+      const outside = join(tmp, "outside");
+      fs.closeSync(fs.openSync(outside, "w"));
+      expect(statSync(outside).mode & 0o777).toBe(0o666);
+      expect(() => converse.privateFiles(() => {
+        throw new Error("boom");
+      })).toThrow("boom");
+      expect(process.umask(0)).toBe(0);
+      const state = join(tmp, "state.json");
+      converse.writePrivate(state, new PyDict<unknown>([["session_id", "x"]]));
+      expect(statSync(state).mode & 0o777).toBe(0o600);
+      expect(readFileSync(state, "utf8")).toBe('{\n  "session_id": "x"\n}\n');
+    } finally {
+      process.umask(old);
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("TestReviewFindings", () => {
   let tmp = "";
   beforeEach(() => {
