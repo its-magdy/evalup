@@ -14,18 +14,18 @@
 //   - A Python dict or list operation that raises on an off-shape value (`.get` on a list, `x["k"]` missing) throws
 //     the same Python exception here (exit 1 with main's "internal error" payload), through the helpers below.
 import { type ChildProcess, spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   appendFileSync,
   copyFileSync,
-  mkdtempSync,
+  mkdirSync,
   readFileSync,
   readdirSync,
   renameSync,
   rmSync,
   statSync,
 } from "node:fs";
-import { constants as osConstants, tmpdir } from "node:os";
+import { constants as osConstants } from "node:os";
 import type { Readable, Writable } from "node:stream";
 
 import { ArgumentParser } from "./_argparse.ts";
@@ -641,9 +641,11 @@ export function validateRateLimit(block: unknown): void {
 export type Clock = () => number;
 export type Sleep = (seconds: number) => void | Promise<void>;
 
-/** time.sleep. */
+/** time.sleep: at least `seconds` on the monotonic clock, as Python's (a timer may fire a little early). */
 export async function sleepS(seconds: number): Promise<void> {
-  if (seconds > 0) await Bun.sleep(seconds * 1000);
+  if (!(seconds > 0)) return;
+  const end = monotonic() + seconds;
+  for (let left = seconds; left > 0; left = end - monotonic()) await Bun.sleep(left * 1000);
 }
 
 /** RateBudget (#76): the app's declared rate budget, paced against on every app call the runner makes. */
@@ -1350,7 +1352,7 @@ export class FunctionWorker {
     try {
       proc = spawn(python, [script], {
         ...spawnEnv(),
-        stdio: ["inherit", stdoutToStderr ? 2 : "inherit", "inherit", "pipe", "pipe"],
+        stdio: ["inherit", "inherit", "inherit", "pipe", "pipe"],
       });
     } catch (e) {
       preflightFail(`invocation.mode: function cannot start Python (${python}): ${osErrorStr(e, python)}`);
@@ -1358,7 +1360,9 @@ export class FunctionWorker {
     const spawnError = new Promise<Error>((resolve) => proc.once("error", resolve));
     const worker = new FunctionWorker(proc);
     const first = await Promise.race([
-      worker.exchange(new PyDict<unknown>([["entrypoint", spec], ["app_root", appRoot]])),
+      worker.exchange(new PyDict<unknown>([
+        ["entrypoint", spec], ["app_root", appRoot], ["stdout_to_stderr", stdoutToStderr],
+      ])),
       spawnError,
     ]);
     if (first instanceof Error) {
@@ -1710,6 +1714,36 @@ export function turnStopReason(turn: Obj): string {
   return `turn ${pyStr(sub(turn, "turn"))}: ${pyStr(sub(turn, "verdict"))}`;
 }
 
+
+/** tempfile.gettempdir(): $TMPDIR, $TEMP or $TMP (absolute), else /tmp. */
+function gettempdir(): string {
+  for (const name of ["TMPDIR", "TEMP", "TMP"]) {
+    const dir = process.env[name];
+    if (dir) return osPath.abspath(dir);
+  }
+  return "/tmp";
+}
+
+const TEMP_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_";
+
+/** tempfile.mkdtemp(prefix): `prefix` and 8 random characters of tempfile's alphabet, mode 0700. */
+function mkdtemp(prefix: string): string {
+  const dir = gettempdir();
+  for (let attempt = 0; attempt < 10000; attempt++) {
+    const bytes = randomBytes(8);
+    let name = prefix;
+    for (const b of bytes) name += TEMP_CHARS[b % TEMP_CHARS.length];
+    const path = osPath.join(dir, name);
+    try {
+      mkdirSync(path, 0o700);
+      return path;
+    } catch (e) {
+      if ((e as { code?: unknown }).code === "EEXIST") continue;
+      throw e;
+    }
+  }
+  throw new PyOSError("No usable temporary directory name found");
+}
 
 /** time.time(). */
 function timeTime(): number {
@@ -3177,7 +3211,7 @@ export class Runner {
   /** scratch_for: a fresh scratch dir outside the run tree holding the scorers' inputs. */
   async scratchFor(record: Obj, scratches: string[], wantsTrace: boolean, expect: Dict | null = null,
     settled: Obj | null = null): Promise<[string, boolean, string | null]> {
-    const scratch = mkdtempSync(osPath.join(tmpdir(), "evalup-run-"));
+    const scratch = mkdtemp("evalup-run-");
     scratches.push(scratch);
     if (expect !== null) atomicWriteJson(osPath.join(scratch, "expect.json"), expect);
     const response = sub(record, "response");

@@ -18,7 +18,9 @@ The channel is private: requests arrive on fd 3 and replies leave on fd 4,
 one JSON object per line. Fd 0, 1 and 2 are the runner's own, so whatever the
 callable reads or prints goes where it went when it ran inside the runner;
 stdout and stderr are flushed before each reply, so the callable's output
-lands before anything the runner writes after the call.
+lands before anything the runner writes after the call. Under --probe the
+runner asks for sys.stdout = sys.stderr, as run_cases.py's
+contextlib.redirect_stdout(sys.stderr) did.
 
 The result dict was used in memory by the Python runner. It crosses here as
 JSON (json.dumps, ensure_ascii=False), with three things computed in Python
@@ -132,8 +134,14 @@ def main():
     line = requests.readline()
     if not line:
         return 0
+    hello = json.loads(line)
+    if hello.get("stdout_to_stderr"):
+        # --probe: run_cases.py ran the import and the call under
+        # contextlib.redirect_stdout(sys.stderr), so stdout stays the one
+        # JSON report.
+        sys.stdout = sys.stderr
     try:
-        target, answer = load(json.loads(line))
+        target, answer = load(hello)
     except SystemExit as exc:
         reply({"exit": exc.code if isinstance(exc.code, (int, type(None)))
                else str(exc.code)})
