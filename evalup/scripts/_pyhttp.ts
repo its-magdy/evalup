@@ -1,7 +1,7 @@
 // _pyhttp.ts -- what `urllib.request.urlopen` and `http.client` do for evalup, on node:net / node:tls.
 //
 // A shared module of the TypeScript port (stage 3, lane B), with no .py twin: run_cases.send_http and
-// _jaeger.fetch call CPython 3.11's urllib, and this file is that urllib, ported from the 3.11.14 sources, in the
+// _jaeger.fetch call CPython 3.11's urllib, and this file is that urllib, ported from the 3.11.18 sources, in the
 // parts evalup reaches. Bun's node:http is not used (decided 2026-12-10): its llhttp parser is strict where
 // http.client is lenient, and twelve malformed replies changed the outcome kind (a Python 200 became an infra
 // error), which changes scoring. So the response reader here is http.client's own, line for line.
@@ -28,7 +28,6 @@
 import dns from "node:dns";
 import net from "node:net";
 import { Duplex } from "node:stream";
-import { readFileSync } from "node:fs";
 import { constants as osConstants } from "node:os";
 import tls from "node:tls";
 import { HARNESS_VERSION, monotonic, osErrorStr } from "./_common.ts";
@@ -163,6 +162,10 @@ export class BadStatusLine extends HTTPException {
 }
 const MAXLINE = 65536;
 const MAXHEADERS = 100;
+// 3.11.18: at most this many interim (1xx Continue) responses before the final one; a larger body is read in
+// chunks from this size up (_safe_read), not allocated whole.
+const MAXINTERIMRESPONSES = 100;
+const MIN_READ_BUF_SIZE = 1n << 20n;
 export class LineTooLong extends HTTPException {
   override name = "LineTooLong";
   constructor(lineType: string) {
@@ -241,7 +244,7 @@ function encodeNarrow(s: string, codec: "ascii" | "latin-1"): Buffer {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// 2. urllib.parse (3.11.14).
+// 2. urllib.parse (3.11.18; unchanged since 3.11.14).
 
 const USES_RELATIVE = new Set([
   "", "ftp", "http", "gopher", "nntp", "imap", "wais", "file", "https", "shttp", "mms", "prospero", "rtsp",
@@ -1259,37 +1262,6 @@ async function wrapSocket(raw: PySocket, context: SSLContext, serverHostname: st
 }
 
 const INT_MAX = 2n ** 31n - 1n;
-// The largest PyBytes_FromStringAndSize(NULL, n) can get (n + 33 bytes of malloc): see SocketFile.read.
-let mallocLimit: bigint | null = null;
-
-/** The size past which malloc cannot give one block (an approximation of Python's MemoryError: the true limit is
- * the largest free region, a little lower). macOS: its 64 TiB user address space (measured: 2**46). Linux: the
- * user address space, the highest mapped address in /proc/self/maps rounded up to a power of two (2**47 on
- * x86-64, 2**48 on arm64 with 48-bit addresses). That is Python's limit under overcommit mode 1 (Docker
- * Desktop, a kubelet's default; measured on arm64: 2**47 allocates, 2**48 is MemoryError). Under mode 0 or 2
- * Python fails sooner (RAM + swap, or the commit limit); that is not modelled, so a size in that band reads on
- * to IncompleteRead here where Python raises MemoryError, rather than a MemoryError on a reply Python reads. */
-function mallocLimitOf(): bigint {
-  if (mallocLimit !== null) return mallocLimit;
-  if (DARWIN) return (mallocLimit = 1n << 46n);
-  let top = 1n << 47n;
-  try {
-    for (const line of readFileSync("/proc/self/maps", "latin1").split("\n")) {
-      const end = line.split(" ")[0]?.split("-")[1];
-      if (end && BigInt("0x" + end) > top) top = BigInt("0x" + end);
-    }
-  } catch {
-    // no /proc: keep 2**47
-  }
-  let limit = 1n;
-  while (limit < top) limit <<= 1n;
-  return (mallocLimit = limit);
-}
-
-/** MemoryError: str() is "". */
-export class PyMemoryError extends Error {
-  override name = "MemoryError";
-}
 
 /** sock.makefile("rb"): io.BufferedReader's readline(limit) and read(n) over recv(). */
 class SocketFile {
@@ -1308,25 +1280,18 @@ class SocketFile {
     }
   }
 
-  /** read(n): n bytes, fewer only at EOF; read() or read(-1): everything to EOF. A hostile size (a chunk size
-   * or Content-Length that _safe_read passes on) fails as io.BufferedReader.read does, measured on 3.11:
-   * n >= 2**63 is OverflowError and n < -1 ValueError (neither caught by urllib's callers: exit 1, §4.11); n is
-   * allocated before it is read, so n > 2**63 - 34 is OverflowError ("byte string is too large") and one past
-   * what malloc gives is MemoryError (an approximation: macOS's limit
-   * is its 64 TiB address space less what is mapped, Linux's its address space: see mallocLimitOf); on
-   * macOS a plain socket's recv() of more than INT_MAX bytes is OSError EINVAL, while Linux reads on and TLS
-   * (SSL_read_ex) has no such limit, so those end in IncompleteRead. */
+  /** read(n): n bytes, fewer only at EOF; read() or read(-1): everything to EOF. As io.BufferedReader.read:
+   * n < -1 is ValueError (uncaught by urllib's callers: exit 1, §4.11), reached by a negative chunk size; and on
+   * macOS a plain socket's recv() of more than INT_MAX bytes is OSError EINVAL (Linux reads on; TLS's
+   * SSL_read_ex has no such limit), which 3.11.18's chunked _safe_read reaches only once more than 2 GiB of a
+   * body has arrived. 3.11.14's _safe_read passed a declared size here whole, so a hostile Content-Length also
+   * met MemoryError, "byte string is too large" and an OverflowError at 2**63; 3.11.18 cannot, and they are
+   * gone. */
   async read(n: bigint | number | null = null): Promise<Buffer> {
-    if (n !== null && BigInt(n) >= 1n << 63n) throw new PyOverflowError("cannot fit 'int' into an index-sized integer");
     if (n !== null && BigInt(n) < -1n) throw new PyValueError("read length must be non-negative or -1");
     const want = n === null || BigInt(n) < 0n ? null : BigInt(n);
-    if (want !== null && want > BigInt(this.sock.buffered)) {
-      // PyBytes_FromStringAndSize(NULL, n): past PY_SSIZE_T_MAX less its 33-byte header, OverflowError.
-      if (want > (1n << 63n) - 1n - 33n) throw new PyOverflowError("byte string is too large");
-      if (want + 33n > mallocLimitOf()) throw new PyMemoryError("");
-      if (DARWIN && !this.sock.secure && want - BigInt(this.sock.buffered) > INT_MAX) {
-        throw new PyOSError(osErrorStr({ code: "EINVAL" }), errnoOf("EINVAL"));
-      }
+    if (DARWIN && !this.sock.secure && want !== null && want - BigInt(this.sock.buffered) > INT_MAX) {
+      throw new PyOSError(osErrorStr({ code: "EINVAL" }), errnoOf("EINVAL"));
     }
     for (;;) {
       if (want !== null && BigInt(this.sock.buffered) >= want) return this.sock.take(Number(want));
@@ -1340,7 +1305,7 @@ class SocketFile {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// 4. http.client (3.11.14) and the header half of email.feedparser.
+// 4. http.client (3.11.18) and the header half of email.feedparser.
 
 const HTTP_PORT = 80;
 const HTTPS_PORT = 443;
@@ -1590,7 +1555,11 @@ export class HTTPResponse {
     let version: string;
     let status: number;
     let reason: string;
+    let interim = 0;
     for (;;) {
+      if (interim++ === MAXINTERIMRESPONSES) {
+        throw new HTTPException(`got more than ${MAXINTERIMRESPONSES} interim responses`);
+      }
       [version, status, reason] = await this.readStatus();
       if (status !== 100) break;
       await readHeaders(this.fp as SocketFile);
@@ -1703,11 +1672,15 @@ export class HTTPResponse {
   }
 
   private async readAndDiscardTrailer(): Promise<void> {
+    let trailersRead = 0;
     for (;;) {
       const line = await (this.fp as SocketFile).readline(MAXLINE + 1);
       if (line.length > MAXLINE) throw new LineTooLong("trailer line");
       if (!line.length) break;
       if (isBlankLine(line)) break;
+      // 3.11.18: trailers bounded as response headers are
+      trailersRead += 1;
+      if (trailersRead > MAXHEADERS) throw new HTTPException(`got more than ${MAXHEADERS} trailers`);
     }
   }
 
@@ -1754,12 +1727,29 @@ export class HTTPResponse {
     }
   }
 
-  /** _safe_read(amt): exactly `amt` bytes, or IncompleteRead(data, amt - len(data)). A chunk size of -1 reads
-   * to EOF (fp.read(-1)); any other negative one is fp.read's ValueError, uncaught (SocketFile.read). */
+  /** _safe_read(amt) as 3.11.18 has it: exactly `amt` bytes, read 1 MiB first and then in steps that at most
+   * double what is read, or IncompleteRead(data, amt - len(data)); a declared size is never allocated whole. A
+   * chunk size of -1 reads to EOF (fp.read(-1)); any other negative one is fp.read's ValueError, uncaught
+   * (SocketFile.read). */
   private async safeRead(amt: bigint): Promise<Buffer> {
-    const data = await (this.fp as SocketFile).read(amt);
-    if (BigInt(data.length) < amt) throw new IncompleteRead(data, amt - BigInt(data.length));
-    return data;
+    const fp = this.fp as SocketFile;
+    let cursize = amt < MIN_READ_BUF_SIZE ? amt : MIN_READ_BUF_SIZE;
+    const first = await fp.read(cursize);
+    if (BigInt(first.length) >= amt) return first;
+    if (BigInt(first.length) < cursize) throw new IncompleteRead(first, amt - BigInt(first.length));
+    const data = [first];
+    let told = BigInt(first.length);
+    for (;;) {
+      // a geometric increase in read size (never more than doubling the data read so far per step)
+      const rest = amt - cursize;
+      const delta = cursize < rest ? cursize : rest;
+      const piece = await fp.read(delta);
+      data.push(piece);
+      told += BigInt(piece.length);
+      if (told >= amt) return Buffer.concat(data);
+      cursize += delta;
+      if (told < cursize) throw new IncompleteRead(Buffer.concat(data), amt - told);
+    }
   }
 }
 
@@ -1843,11 +1833,22 @@ export class HTTPConnection {
   /** _tunnel(): CONNECT through the proxy, HTTP/1.0, no Host header (3.11). */
   protected async tunnel(): Promise<void> {
     const host = this.tunnelHost as string;
+    // 3.11.18: the tunnel host and headers are checked as a request's are (ValueError, uncaught by urllib)
+    const bad = firstDisallowed(host, 0x20);
+    if (bad !== null) throw new PyValueError(`Tunnel host can't contain control characters ${pyRepr(host)}`);
     const wrapped = host.includes(":") && host[0] !== "[" ? `[${host}]` : host;
-    const lines = [`CONNECT ${encodeNarrow(wrapped, "ascii").toString("latin1")}:${this.tunnelPort} HTTP/1.0\r\n`];
-    for (const [header, value] of this.tunnelHeaders) lines.push(`${header}: ${value}\r\n`);
-    lines.push("\r\n");
-    await this.send(encodeNarrow(lines.join(""), "latin-1"));
+    const lines = [
+      Buffer.from(`CONNECT ${encodeNarrow(wrapped, "ascii").toString("latin1")}:${this.tunnelPort} HTTP/1.0\r\n`),
+    ];
+    for (const [header, value] of this.tunnelHeaders) {
+      const headerBytes = encodeNarrow(header, "latin-1");
+      const valueBytes = encodeNarrow(value, "latin-1");
+      if (!isLegalHeaderName(headerBytes)) throw new PyValueError(`Invalid header name ${pyRepr(headerBytes)}`);
+      if (isIllegalHeaderValue(valueBytes)) throw new PyValueError(`Invalid header value ${pyRepr(valueBytes)}`);
+      lines.push(Buffer.concat([headerBytes, Buffer.from(": "), valueBytes, Buffer.from("\r\n")]));
+    }
+    lines.push(Buffer.from("\r\n"));
+    await this.send(Buffer.concat(lines));
     const response = new HTTPResponse(this.sock as PySocket, this.method);
     const [, code, message] = await response.readStatus();
     if (code !== 200) {
@@ -2031,7 +2032,8 @@ export class HTTPSConnection extends HTTPConnection {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// 5. urllib.request (3.11.14).
+// 5. urllib.request (3.11.18; its changes since 3.11.14 are in the auth password managers and DataHandler,
+// neither on this path).
 
 /** str.capitalize(): the first character upper-cased, the rest lower-cased. */
 function capitalize(s: string): string {

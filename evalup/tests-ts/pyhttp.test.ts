@@ -12,7 +12,6 @@ import {
   HTTPException,
   IncompleteRead,
   InvalidURL,
-  PyOSError,
   RemoteDisconnected,
   Request,
   SSLError,
@@ -58,6 +57,14 @@ const REPLIES: Record<string, Buffer | "stall" | "close"> = {
   "/chunk-minus-5": Buffer.from("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n-5\r\nabc"),
   "/cl-2-63": Buffer.from("HTTP/1.1 200 OK\r\nContent-Length: 9223372036854775808\r\n\r\nabc"),
   "/cl-2-32": Buffer.from("HTTP/1.1 200 OK\r\nContent-Length: 4294967296\r\n\r\nabc"),
+  "/interim-99": Buffer.from("HTTP/1.1 100 Continue\r\n\r\n".repeat(99) + "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"),
+  "/interim-100": Buffer.from("HTTP/1.1 100 Continue\r\n\r\n".repeat(100) + "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"),
+  "/trailers-100": Buffer.from(
+    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n" + "X-T: v\r\n".repeat(100) + "\r\n",
+  ),
+  "/trailers-101": Buffer.from(
+    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n" + "X-T: v\r\n".repeat(101) + "\r\n",
+  ),
   "/stall": "stall",
   "/close": "close",
 };
@@ -196,20 +203,23 @@ describe("the errors are Python's, worded as Python words them", () => {
     expect((gone as Error).message).toBe("Remote end closed connection without response");
   });
 
-  test("hostile sizes fail as io.BufferedReader.read does", async () => {
+  test("hostile sizes: a negative chunk is BufferedReader.read's ValueError; a huge declared size is IncompleteRead (3.11.18)", async () => {
     const minus = await failure("/chunk-minus-5");
     expect(minus).toBeInstanceOf(PyValueError);
     expect((minus as Error).message).toBe("read length must be non-negative or -1");
-    const huge = await failure("/cl-2-63");
-    expect((huge as Error).name).toBe("OverflowError");
-    expect((huge as Error).message).toBe("cannot fit 'int' into an index-sized integer");
-    const big = await failure("/cl-2-32");
-    if (process.platform === "darwin") {
-      expect(big).toBeInstanceOf(PyOSError);
-      expect((big as Error).message).toBe("[Errno 22] Invalid argument");
-    } else {
-      expect((big as Error).message).toBe("IncompleteRead(3 bytes read, 4294967293 more expected)");
-    }
+    expect(((await failure("/cl-2-63")) as Error).message).toBe(
+      "IncompleteRead(3 bytes read, 9223372036854775805 more expected)",
+    );
+    expect(((await failure("/cl-2-32")) as Error).message).toBe("IncompleteRead(3 bytes read, 4294967293 more expected)");
+  });
+
+  test("3.11.18's bounds: 100 interim responses, 100 trailer lines", async () => {
+    expect((await (await get("/interim-99")).read()).toString()).toBe("{}");
+    expect(((await failure("/interim-100")) as Error).message).toBe("got more than 100 interim responses");
+    expect((await (await get("/trailers-100")).read()).toString()).toBe("{}");
+    const trailers = await failure("/trailers-101");
+    expect(trailers).toBeInstanceOf(HTTPException);
+    expect((trailers as Error).message).toBe("got more than 100 trailers");
   });
 
   test("a read that waits past the timeout is socket.timeout, unwrapped", async () => {
