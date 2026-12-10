@@ -13,10 +13,12 @@ import {
   InvalidURL,
   RemoteDisconnected,
   Request,
+  SSLError,
   TimeoutError,
   URLError,
   UnknownProtocol,
   getproxiesEnvironment,
+  insecureContext,
   isHTTPException,
   proxyBypassEnvironment,
   quote,
@@ -204,6 +206,26 @@ describe("the errors are Python's, worded as Python words them", () => {
     const e = await failure("/ok\x01");
     expect(e).toBeInstanceOf(InvalidURL);
     expect((e as Error).message).toBe("URL can't contain control characters. '/ok\\x01' (found at least '\\x01')");
+  });
+});
+
+describe("TLS", () => {
+  test("a server that accepts and closes at once is SSLError (EOF during the handshake), not a reset", async () => {
+    const closer = net.createServer((conn) => conn.end());
+    await new Promise<void>((resolve) => closer.listen(0, "127.0.0.1", resolve));
+    const port = (closer.address() as net.AddressInfo).port;
+    try {
+      const e = await urlopen(`https://127.0.0.1:${port}/x`, { timeout: 2, context: insecureContext() }).catch(
+        (x: unknown) => x,
+      );
+      expect(e).toBeInstanceOf(URLError);
+      expect((e as URLError).reason).toBeInstanceOf(SSLError);
+      expect(((e as URLError).reason as Error).message).toBe(
+        "[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1016)",
+      );
+    } finally {
+      closer.close();
+    }
   });
 });
 

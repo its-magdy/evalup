@@ -27,9 +27,10 @@
 // connect, IDNA encoding of a non-ASCII host name.
 import dns from "node:dns";
 import net from "node:net";
+import { Duplex } from "node:stream";
 import { constants as osConstants } from "node:os";
 import tls from "node:tls";
-import { HARNESS_VERSION, osErrorStr } from "./_common.ts";
+import { HARNESS_VERSION, monotonic, osErrorStr } from "./_common.ts";
 import { PyValueError } from "./_pyjson.ts";
 import { pyIntFromStr } from "./_pynum.ts";
 import { PyUnicodeEncodeError, isDigit, lower, pyRepr, split, strip, utf8Decode, utf8Encode } from "./_pystr.ts";
@@ -742,12 +743,15 @@ class PySocket {
   readonly secure: boolean;
   timeout: Timeout;
   sock: net.Socket;
+  /** The TCP socket that holds the event loop: `sock` itself, or the one under a TLS relay. */
+  private handle: net.Socket;
 
-  constructor(sock: net.Socket, timeout: Timeout, secure: boolean) {
+  constructor(sock: net.Socket, timeout: Timeout, secure: boolean, handle: net.Socket = sock) {
     this.sock = sock;
+    this.handle = handle;
     this.timeout = timeout;
     this.secure = secure;
-    sock.unref();
+    handle.unref();
     sock.on("data", (chunk: Buffer) => {
       this.chunks.push(chunk);
       this.size += chunk.length;
@@ -775,7 +779,7 @@ class PySocket {
 
   /** Wait for a change (data, EOF, error, a write callback) or the timeout; true when it timed out. */
   private async waitEvent(ms: number | null): Promise<boolean> {
-    this.sock.ref();
+    this.handle.ref();
     try {
       return await new Promise<boolean>((resolve) => {
         const timer = ms === null ? null : setTimeout(() => resolve(true), Math.max(0, ms));
@@ -786,7 +790,7 @@ class PySocket {
       });
     } finally {
       this.wake = null;
-      this.sock.unref();
+      this.handle.unref();
     }
   }
 
@@ -798,7 +802,8 @@ class PySocket {
   /** One recv(): wait (with the timeout) for bytes beyond those buffered; false at EOF. Raises the socket's
    * error once the bytes that came before it are buffered. */
   async fill(): Promise<boolean> {
-    const deadline = this.timeout === null ? null : this.timeout * 1000;
+    // sock_call_ex: one deadline per recv(), the remaining time kept across a wake that brings nothing new.
+    const started = monotonic();
     const before = this.size;
     while (this.size === before) {
       if (this.error !== null) {
@@ -808,7 +813,8 @@ class PySocket {
         throw this.readError();
       }
       if (this.eof) return false;
-      if (await this.waitEvent(deadline)) {
+      const left = this.timeout === null ? null : (this.timeout - (monotonic() - started)) * 1000;
+      if ((left !== null && left <= 0) || (await this.waitEvent(left))) {
         throw new TimeoutError(this.secure ? "The read operation timed out" : "timed out");
       }
     }
@@ -817,6 +823,16 @@ class PySocket {
 
   get buffered(): number {
     return this.size;
+  }
+
+  /** The peer's FIN was read (and no error came before it). */
+  get sawEof(): boolean {
+    return this.eof && this.error === null;
+  }
+
+  /** The socket's error (a reset), as Python would raise it, or null. */
+  get failed(): PyOSError | null {
+    return this.error === null ? null : osError(this.error);
   }
 
   /** Take `n` buffered bytes (n <= buffered). */
@@ -845,8 +861,8 @@ class PySocket {
   /** socket.sendall(data): every byte handed to the kernel, under one total deadline (3.5+; SSL's write too). */
   async sendall(data: Buffer): Promise<void> {
     if (this.error !== null) throw this.readError();
-      if (this.sock.destroyed) throw new BrokenPipeError(osErrorStr({ code: "EPIPE" }), errnoOf("EPIPE"));
-    const started = Date.now();
+    if (this.sock.destroyed) throw new BrokenPipeError(osErrorStr({ code: "EPIPE" }), errnoOf("EPIPE"));
+    const started = monotonic();
     const CHUNK = 65536;
     let offset = 0;
     let pending = 0;
@@ -873,7 +889,7 @@ class PySocket {
         // takes a sendall that fits its buffer: waiting a loop turn for the callback would open a gap between
         // the head and the body that Python does not have (a server reading the head alone then resets).
         if (offset >= data.length && (pending === 0 || drained)) break;
-        const left = this.timeout === null ? null : this.timeout * 1000 - (Date.now() - started);
+        const left = this.timeout === null ? null : (this.timeout - (monotonic() - started)) * 1000;
         if (left !== null && left <= 0) {
           throw new TimeoutError(this.secure ? "The write operation timed out" : "timed out");
         }
@@ -986,19 +1002,67 @@ function sslError(err: unknown, host: string): PyOSError {
   return new SSLError(err instanceof Error ? err.message : String(err));
 }
 
-/** SSLContext.wrap_socket(sock, server_hostname=host): the handshake under the socket's timeout. */
-function wrapSocket(raw: PySocket, context: SSLContext, serverHostname: string): Promise<PySocket> {
+const UNEXPECTED_EOF = "[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1016)";
+
+/** SSLContext.wrap_socket(sock, server_hostname=host): the handshake under the socket's timeout.
+ *
+ * The TLS runs over a relay Duplex on the TCP socket, so this module sees the TCP socket's own events. That is
+ * how a peer that closes during the handshake is told apart, as OpenSSL tells it: Python writes the ClientHello
+ * and reads at once, so a FIN already on its way reads as EOF (SSLEOFError, transport), while a reset (the peer
+ * closed with the ClientHello unread) is ConnectionResetError. Bun's own TLS on the socket reads only after the
+ * RST that answers the ClientHello has arrived too, and reports ECONNRESET for both (measured on macOS: an
+ * HTTPS server that accepts and closes at once, and a CONNECT proxy that answers 200 and closes). */
+async function wrapSocket(raw: PySocket, context: SSLContext, serverHostname: string): Promise<PySocket> {
+  // One I/O turn first: Python builds its SSL object before it writes the ClientHello, and in that time a peer
+  // that closes on accept has closed (measured: without the turn Bun's ClientHello beats the close, and the
+  // close becomes a reset).
+  await new Promise((resolve) => setImmediate(resolve));
+  // SSLSocket._create's getpeername(): on a socket already reset (a CONNECT proxy that answered 200 and closed
+  // with the request unread) macOS answers EINVAL, raised as it is; Linux answers ENOTCONN, and the recv(1)
+  // that follows raises the reset.
+  const reset = raw.failed;
+  if (reset !== null) {
+    raw.close();
+    throw DARWIN ? new PyOSError(osErrorStr({ code: "EINVAL" }), errnoOf("EINVAL")) : reset;
+  }
   const plain = raw.sock;
+  // A FIN the tunnel's reader already took is a FIN before the handshake.
+  let fin = raw.sawEof;
   plain.removeAllListeners("data");
   plain.removeAllListeners("end");
   plain.removeAllListeners("error");
   plain.removeAllListeners("close");
+  const relay = new Duplex({
+    write(chunk: Buffer, _encoding, callback) {
+      plain.write(chunk, callback);
+    },
+    final(callback) {
+      plain.end();
+      callback();
+    },
+    read() {
+      plain.resume();
+    },
+    destroy(err, callback) {
+      plain.destroy();
+      callback(err);
+    },
+  });
+  plain.on("data", (chunk: Buffer) => {
+    if (!relay.push(chunk)) plain.pause();
+  });
+  plain.on("end", () => {
+    fin = true;
+    relay.push(null);
+  });
+  plain.on("error", (err) => relay.destroy(err));
+  if (fin) relay.push(null);
   return new Promise((resolve, reject) => {
     let done = false;
     // Python sends no SNI for an IP address, and Bun refuses an IP as servername.
     const sni = net.isIP(serverHostname) ? undefined : serverHostname;
     const options: tls.ConnectionOptions = {
-      socket: plain,
+      socket: relay,
       rejectUnauthorized: context.verifyMode !== "none",
       ...(sni === undefined ? {} : { servername: sni }),
       ...(context.alpn ? { ALPNProtocols: context.alpn } : {}),
@@ -1011,7 +1075,7 @@ function wrapSocket(raw: PySocket, context: SSLContext, serverHostname: string):
       if (timer !== null) clearTimeout(timer);
       secure.destroy();
       plain.destroy();
-      reject(err);
+      reject(fin ? new SSLError(UNEXPECTED_EOF, 8) : err);
     };
     const secure = tls.connect(options);
     plain.ref();
@@ -1025,10 +1089,10 @@ function wrapSocket(raw: PySocket, context: SSLContext, serverHostname: string):
       if (timer !== null) clearTimeout(timer);
       secure.removeAllListeners("error");
       plain.unref();
-      resolve(new PySocket(secure, raw.timeout, true));
+      resolve(new PySocket(secure, raw.timeout, true, plain));
     });
     secure.once("error", (err) => fail(sslError(err, serverHostname)));
-    secure.once("close", () => fail(new SSLError("[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1006)")));
+    secure.once("close", () => fail(new SSLError(UNEXPECTED_EOF, 8)));
   });
 }
 
