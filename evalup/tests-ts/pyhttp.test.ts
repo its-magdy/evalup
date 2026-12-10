@@ -255,6 +255,41 @@ describe("the errors are Python's, worded as Python words them", () => {
 });
 
 describe("TLS", () => {
+  /** A TCP server that answers the ClientHello with `reply`, then holds the connection open for `holdMs`. */
+  async function rawTls(reply: Buffer, holdMs: number): Promise<[net.Server, number]> {
+    const srv = net.createServer((conn) => {
+      conn.once("data", () => {
+        conn.write(reply);
+        setTimeout(() => conn.destroy(), holdMs);
+      });
+      conn.on("error", () => {});
+    });
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    return [srv, (srv.address() as net.AddressInfo).port];
+  }
+
+  test("a fatal alert in the clear is named as OpenSSL names it; a partial header that stalls times out", async () => {
+    const cases: [Buffer, string][] = [
+      [Buffer.from("15030300020228", "hex"), "[SSL: SSLV3_ALERT_HANDSHAKE_FAILURE] ssl/tls alert handshake failure (_ssl.c:1016)"],
+      [Buffer.from("15030300020270", "hex"), "[SSL: TLSV1_UNRECOGNIZED_NAME] tlsv1 unrecognized name (_ssl.c:1016)"],
+      [Buffer.from("160303ffff", "hex"), "[SSL] record layer failure (_ssl.c:1016)"],
+      [Buffer.from("HTTP/"), "[SSL] record layer failure (_ssl.c:1016)"],
+      [Buffer.from("30030300050000000000", "hex"), "[SSL: UNEXPECTED_MESSAGE] unexpected message (_ssl.c:1016)"],
+      [Buffer.from("HTTP"), "_ssl.c:999: The handshake operation timed out"],
+    ];
+    for (const [reply, message] of cases) {
+      const [srv, port] = await rawTls(reply, 1500);
+      try {
+        const e = (await urlopen(`https://127.0.0.1:${port}/x`, { timeout: 0.5, context: insecureContext() }).catch(
+          (x: unknown) => x,
+        )) as URLError;
+        expect((e.reason as Error).message).toBe(message);
+      } finally {
+        srv.close();
+      }
+    }
+  });
+
   test("a server that accepts and closes at once is SSLError (EOF during the handshake), not a reset", async () => {
     const closer = net.createServer((conn) => conn.end());
     await new Promise<void>((resolve) => closer.listen(0, "127.0.0.1", resolve));

@@ -1033,19 +1033,118 @@ function sslError(err: unknown, host: string): PyOSError {
 }
 
 const UNEXPECTED_EOF = "[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1016)";
+const RECORD_LAYER_FAILURE = "[SSL] record layer failure (_ssl.c:1016)";
+const UNEXPECTED_MESSAGE = "[SSL: UNEXPECTED_MESSAGE] unexpected message (_ssl.c:1016)";
+
+/** SSLZeroReturnError: a close_notify. An SSLError. */
+export class SSLZeroReturnError extends SSLError {
+  override name = "SSLZeroReturnError";
+}
+
+// How Python 3.11 (OpenSSL 3.5) names a fatal alert the server sends in the clear during the handshake,
+// measured for every description 0-255 (.handoff/alertgold.py); any other is "[SSL] unknown error".
+const FATAL_ALERT: Record<number, string> = {
+  10: "[SSL: SSLV3_ALERT_UNEXPECTED_MESSAGE] ssl/tls alert unexpected message",
+  20: "[SSL: SSLV3_ALERT_BAD_RECORD_MAC] ssl/tls alert bad record mac",
+  21: "[SSL: TLSV1_ALERT_DECRYPTION_FAILED] tlsv1 alert decryption failed",
+  22: "[SSL: TLSV1_ALERT_RECORD_OVERFLOW] tlsv1 alert record overflow",
+  30: "[SSL: SSLV3_ALERT_DECOMPRESSION_FAILURE] ssl/tls alert decompression failure",
+  40: "[SSL: SSLV3_ALERT_HANDSHAKE_FAILURE] ssl/tls alert handshake failure",
+  41: "[SSL: SSLV3_ALERT_NO_CERTIFICATE] ssl/tls alert no certificate",
+  42: "[SSL: SSLV3_ALERT_BAD_CERTIFICATE] ssl/tls alert bad certificate",
+  43: "[SSL: SSLV3_ALERT_UNSUPPORTED_CERTIFICATE] ssl/tls alert unsupported certificate",
+  44: "[SSL: SSLV3_ALERT_CERTIFICATE_REVOKED] ssl/tls alert certificate revoked",
+  45: "[SSL: SSLV3_ALERT_CERTIFICATE_EXPIRED] ssl/tls alert certificate expired",
+  46: "[SSL: SSLV3_ALERT_CERTIFICATE_UNKNOWN] ssl/tls alert certificate unknown",
+  47: "[SSL: SSLV3_ALERT_ILLEGAL_PARAMETER] ssl/tls alert illegal parameter",
+  48: "[SSL: TLSV1_ALERT_UNKNOWN_CA] tlsv1 alert unknown ca",
+  49: "[SSL: TLSV1_ALERT_ACCESS_DENIED] tlsv1 alert access denied",
+  50: "[SSL: TLSV1_ALERT_DECODE_ERROR] tlsv1 alert decode error",
+  51: "[SSL: TLSV1_ALERT_DECRYPT_ERROR] tlsv1 alert decrypt error",
+  60: "[SSL: TLSV1_ALERT_EXPORT_RESTRICTION] tlsv1 alert export restriction",
+  70: "[SSL: TLSV1_ALERT_PROTOCOL_VERSION] tlsv1 alert protocol version",
+  71: "[SSL: TLSV1_ALERT_INSUFFICIENT_SECURITY] tlsv1 alert insufficient security",
+  80: "[SSL: TLSV1_ALERT_INTERNAL_ERROR] tlsv1 alert internal error",
+  86: "[SSL: TLSV1_ALERT_INAPPROPRIATE_FALLBACK] tlsv1 alert inappropriate fallback",
+  90: "[SSL: TLSV1_ALERT_USER_CANCELLED] tlsv1 alert user cancelled",
+  100: "[SSL: TLSV1_ALERT_NO_RENEGOTIATION] tlsv1 alert no renegotiation",
+  109: "[SSL: TLSV13_ALERT_MISSING_EXTENSION] tlsv13 alert missing extension",
+  110: "[SSL: TLSV1_UNSUPPORTED_EXTENSION] tlsv1 unsupported extension",
+  111: "[SSL: TLSV1_CERTIFICATE_UNOBTAINABLE] tlsv1 certificate unobtainable",
+  112: "[SSL: TLSV1_UNRECOGNIZED_NAME] tlsv1 unrecognized name",
+  113: "[SSL: TLSV1_BAD_CERTIFICATE_STATUS_RESPONSE] tlsv1 bad certificate status response",
+  114: "[SSL: TLSV1_BAD_CERTIFICATE_HASH_VALUE] tlsv1 bad certificate hash value",
+  115: "[SSL] tlsv1 alert unknown psk identity",
+  116: "[SSL: TLSV13_ALERT_CERTIFICATE_REQUIRED] tlsv13 alert certificate required",
+  120: "[SSL] tlsv1 alert no application protocol",
+};
+
+/** OpenSSL's record layer on the server's records while they are still in the clear (until a
+ * ChangeCipherSpec, or an application-data record, after the first handshake record): the error the handshake
+ * fails with, or null to go on. Measured against Python 3.11 (OpenSSL 3.5):
+ *  - at a 5-byte header: a version whose major byte is not 3, or a length over 16384, is "record layer
+ *    failure" (only the version is judged, so "HTTP" or `30 03 03 00 05` then a stall is a handshake timeout);
+ *  - at a whole record: a type outside 20-23, or a ChangeCipherSpec or application data before any handshake
+ *    record, is "unexpected message"; an alert whose length is not 2 is "invalid alert"; a fatal alert is
+ *    named (FATAL_ALERT); a warning is ignored but for close_notify (SSLZeroReturnError) and
+ *    no_renegotiation.
+ * BoringSSL judges these differently, and over the relay reports none of them by name. */
+class RecordLayer {
+  private buf: Buffer = Buffer.alloc(0);
+  private clear = true;
+  private sawHandshake = false;
+
+  feed(chunk: Buffer): SSLError | null {
+    if (!this.clear) return null;
+    this.buf = this.buf.length ? Buffer.concat([this.buf, chunk]) : chunk;
+    while (this.clear && this.buf.length >= 5) {
+      const type = this.buf[0] ?? 0;
+      const length = ((this.buf[3] ?? 0) << 8) | (this.buf[4] ?? 0);
+      if (this.buf[1] !== 3 || length > 16384) return new SSLError(RECORD_LAYER_FAILURE, 1);
+      if (this.buf.length < 5 + length) return null;
+      const body = this.buf.subarray(5, 5 + length);
+      this.buf = this.buf.subarray(5 + length);
+      if (type < 20 || type > 23) return new SSLError(UNEXPECTED_MESSAGE, 1);
+      if (type === 22) {
+        this.sawHandshake = true;
+      } else if (type === 20 || type === 23) {
+        if (!this.sawHandshake) return new SSLError(UNEXPECTED_MESSAGE, 1);
+        this.clear = false; // the server's records are encrypted from here on
+      } else {
+        if (length !== 2) return new SSLError("[SSL: INVALID_ALERT] invalid alert (_ssl.c:1016)", 1);
+        const [level, desc] = [body[0] ?? 0, body[1] ?? 0];
+        if (level === 2) return new SSLError(`${FATAL_ALERT[desc] ?? "[SSL] unknown error"} (_ssl.c:1016)`, 1);
+        if (desc === 0) return new SSLZeroReturnError("TLS/SSL connection has been closed (EOF) (_ssl.c:1016)", 6);
+        if (desc === 100) return new SSLError("[SSL: NO_RENEGOTIATION] no renegotiation (_ssl.c:1016)", 1);
+      }
+    }
+    return null;
+  }
+}
+
+// CPython 3.11's default cipher string (_ssl.c PY_SSL_DEFAULT_CIPHER_STRING), less "@SECLEVEL=2", which
+// BoringSSL does not know; TLS 1.3's suites are not governed by it, in either.
+const DEFAULT_CIPHERS = "ECDH+AESGCM:ECDH+CHACHA20:ECDH+AES:DHE+AES:!aNULL:!eNULL:!aDSS:!SHA1:!AESCCM";
 
 /** SSLContext.wrap_socket(sock, server_hostname=host): the handshake under the socket's timeout.
  *
- * The TLS runs over a relay Duplex on the TCP socket, so this module sees the TCP socket's own events. That is
- * how a peer that closes during the handshake is told apart, as OpenSSL tells it: Python writes the ClientHello
- * and reads at once, so a FIN already on its way reads as EOF (SSLEOFError, transport), while a reset (the peer
- * closed with the ClientHello unread) is ConnectionResetError. Bun's own TLS on the socket reads only after the
- * RST that answers the ClientHello has arrived too, and reports ECONNRESET for both (measured on macOS: an
- * HTTPS server that accepts and closes at once, and a CONNECT proxy that answers 200 and closes). */
+ * The TLS runs over a relay Duplex on the TCP socket, so this module sees the TCP socket's own events and the
+ * server's bytes. That is how a peer that closes during the handshake is told apart, as OpenSSL tells it: Python
+ * writes the ClientHello and reads at once, so a FIN already on its way reads as EOF (SSLEOFError, transport),
+ * while a reset (the peer closed with the ClientHello unread) is ConnectionResetError. Bun's own TLS on the
+ * socket reads only after the RST that answers the ClientHello has arrived too, and reports ECONNRESET for both
+ * (measured on macOS: an HTTPS server that accepts and closes at once, and a CONNECT proxy that answers 200 and
+ * closes). Over the relay Bun is no witness either: on a failed handshake it may emit secureConnect (always on
+ * 1.4.2, on an alert on 1.4.3) with no cipher, or with one after a TLS 1.2 alert, and 1.4.2 never passes a
+ * reset of the TCP socket on to the TLS socket. So the outcome is decided here: the server's records
+ * (RecordLayer), the TCP socket's FIN and errors, and a secureConnect only when it names a cipher. */
 async function wrapSocket(raw: PySocket, context: SSLContext, serverHostname: string): Promise<PySocket> {
-  // One I/O turn first: Python builds its SSL object before it writes the ClientHello, and in that time a peer
-  // that closes on accept has closed (measured: without the turn Bun's ClientHello beats the close, and the
-  // close becomes a reset).
+  // One I/O turn first. This is a fit to measured timing, not a model of Python: Python builds its SSL object
+  // before it writes the ClientHello, and a peer that closes on accept has closed by then, so Python reads EOF;
+  // without the turn Bun's ClientHello beats the close and the close becomes a reset. Measured (the PR #234
+  // re-review's sweep of accept-then-close delays): Python's boundary is ~50 us, Bun's with the turn ~100-300 us
+  // idle, ~2 ms on a cold first request, and any delay while the event loop is busy; a server that closes inside
+  // that difference reads as EOF here and as a reset in Python.
   await new Promise((resolve) => setImmediate(resolve));
   // SSLSocket._create's getpeername(): on a socket already reset (a CONNECT proxy that answered 200 and closed
   // with the request unread) macOS answers EINVAL, raised as it is; Linux answers ENOTCONN, and the recv(1)
@@ -1058,6 +1157,7 @@ async function wrapSocket(raw: PySocket, context: SSLContext, serverHostname: st
   const plain = raw.sock;
   // A FIN the tunnel's reader already took is a FIN before the handshake.
   let fin = raw.sawEof;
+  let established = false;
   plain.removeAllListeners("data");
   plain.removeAllListeners("end");
   plain.removeAllListeners("error");
@@ -1078,18 +1178,13 @@ async function wrapSocket(raw: PySocket, context: SSLContext, serverHostname: st
       callback(err);
     },
   });
-  // OpenSSL judges a record by its header as soon as it has it: a first byte that is no TLS content type
-  // (20-23), or a version whose major byte is not 3, fails the handshake at once ("[SSL] record layer failure"
-  // in 3.11's OpenSSL 3.5). BoringSSL waits for the whole record first ("HTTP/" reads as a 20 KB one), so a
-  // plain-HTTP reply followed by a reset would surface as the reset (measured: an HTTP 400 then RST 0.1 s
-  // later). The header of the first record is checked here, as OpenSSL checks it.
-  let head = Buffer.alloc(0);
-  let onBadRecord: (() => void) | null = null;
+  relay.on("error", () => {}); // reported through the TLS socket or `fail`, never as an unhandled event
+  const records = new RecordLayer();
+  let onPlain: ((err: unknown, socketLevel: boolean) => void) | null = null;
   plain.on("data", (chunk: Buffer) => {
-    if (head.length < 2) {
-      head = Buffer.concat([head, chunk]).subarray(0, 2);
-      const type = head[0] ?? 20;
-      if (type < 20 || type > 23 || (head.length > 1 && head[1] !== 3)) onBadRecord?.();
+    if (!established) {
+      const bad = records.feed(chunk);
+      if (bad !== null) onPlain?.(bad, false);
     }
     if (!relay.push(chunk)) plain.pause();
   });
@@ -1097,7 +1192,17 @@ async function wrapSocket(raw: PySocket, context: SSLContext, serverHostname: st
     fin = true;
     relay.push(null);
   });
-  plain.on("error", (err) => relay.destroy(err));
+  plain.on("error", (err) => {
+    if (!established) {
+      onPlain?.(osError(err), true);
+    } else if (errCode(err) === "ECONNRESET") {
+      // Under TLS Python reads a reset as the end of the stream (PySocket.fill); ending the relay keeps the
+      // bytes before it in order, where destroying it could overtake them (and 1.4.2 drops the error anyway).
+      relay.push(null);
+    } else {
+      relay.destroy(err);
+    }
+  });
   if (fin) relay.push(null);
   return new Promise((resolve, reject) => {
     let done = false;
@@ -1106,6 +1211,7 @@ async function wrapSocket(raw: PySocket, context: SSLContext, serverHostname: st
     const options: tls.ConnectionOptions = {
       socket: relay,
       rejectUnauthorized: context.verifyMode !== "none",
+      ciphers: DEFAULT_CIPHERS,
       ...(sni === undefined ? {} : { servername: sni }),
       ...(context.alpn ? { ALPNProtocols: context.alpn } : {}),
       checkServerIdentity: (_name: string, cert: tls.PeerCertificate) =>
@@ -1122,7 +1228,7 @@ async function wrapSocket(raw: PySocket, context: SSLContext, serverHostname: st
       plain.destroy();
       reject(fin && socketLevel ? new SSLError(UNEXPECTED_EOF, 8) : err);
     };
-    onBadRecord = () => fail(new SSLError("[SSL] record layer failure (_ssl.c:1016)", 1), false);
+    onPlain = fail;
     const secure = tls.connect(options);
     plain.ref();
     const timer =
@@ -1133,14 +1239,18 @@ async function wrapSocket(raw: PySocket, context: SSLContext, serverHostname: st
             raw.timeout * 1000,
           );
     secure.once("secureConnect", () => {
-      if (done) return;
+      // A secureConnect with no cipher is a handshake that failed: what follows (a FIN, an error, the close)
+      // says how; the timer still runs.
+      if (done || !secure.getCipher()?.name) return;
       done = true;
+      established = true;
       if (timer !== null) clearTimeout(timer);
       secure.removeAllListeners("error");
+      secure.removeAllListeners("close");
       plain.unref();
       resolve(new PySocket(secure, raw.timeout, true, plain));
     });
-    secure.once("error", (err) => fail(sslError(err, serverHostname), (errCode(err) ?? "") in OS_ERROR_CLASS));
+    secure.on("error", (err) => fail(sslError(err, serverHostname), (errCode(err) ?? "") in OS_ERROR_CLASS));
     secure.once("close", () => fail(new SSLError(UNEXPECTED_EOF, 8), true));
   });
 }
