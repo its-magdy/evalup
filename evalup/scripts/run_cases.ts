@@ -5678,10 +5678,30 @@ export interface SubprocessResult {
   stderr: string;
 }
 
+/** What subprocess.run(timeout=t) does with `t` on CPython 3.11 (Popen.communicate, then a PollSelector's
+ * poll()): null (none), "expired" (TimeoutExpired before the child could answer: t <= 0), the milliseconds to wait
+ * (rounded up, as math.ceil(t * 1e3)), or the exception Python raises -- each measured. Python has started the
+ * child by then and kills it; a scorer writes nothing, so here it is not started. */
+export function subprocessTimeoutMs(timeout: unknown): number | null | "expired" {
+  if (timeout === null) return null;
+  const t = typeof timeout === "boolean" ? (timeout ? 1 : 0) : timeout;
+  if (!isNumber(t)) throw new PyTypeError(`unsupported operand type(s) for +: 'float' and '${pyTypeName(t)}'`);
+  const seconds = toNumber(t); // OverflowError: int too large to convert to float
+  if (seconds <= 0) return "expired";
+  if (Number.isNaN(seconds)) throw new PyValueError("cannot convert float NaN to integer");
+  if (seconds === Infinity) throw new PyOverflowError("cannot convert float infinity to integer");
+  const ms = Math.ceil(seconds * 1e3);
+  if (ms * 1e6 >= 2 ** 63) throw new PyOverflowError("timestamp too large to convert to C _PyTime_t");
+  if (ms > 2 ** 31 - 1) throw new PyOverflowError("timeout is too large");
+  return ms;
+}
+
 /** subprocess.run(argv, capture_output=True, text=True, timeout=timeout): the result, or null on TimeoutExpired.
  * stdin is the runner's own, as in Python; stdout and stderr are decoded strictly with universal newlines. */
 export function runSubprocess(argv: string[], timeout: unknown): SubprocessResult | null {
-  const timeoutMs = timeout === null ? undefined : toNumber(timeout as number) * 1000;
+  const limit = subprocessTimeoutMs(timeout);
+  if (limit === "expired") return null;
+  const timeoutMs = limit === null ? undefined : limit;
   const child = Bun.spawnSync(argv, {
     ...spawnEnv(),
     stdin: "inherit",
