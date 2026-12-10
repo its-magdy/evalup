@@ -780,9 +780,9 @@ class PySocket {
     this.handle.ref();
     try {
       return await new Promise<boolean>((resolve) => {
-        const timer = ms === null ? null : setTimeout(() => resolve(true), Math.max(0, ms));
+        const timer = ms === null ? null : longTimeout(() => resolve(true), Math.max(0, ms));
         this.wake = () => {
-          if (timer !== null) clearTimeout(timer);
+          if (timer !== null) timer.clear();
           resolve(false);
         };
       });
@@ -956,6 +956,26 @@ async function getaddrinfo(host: string, port: number | bigint): Promise<{ addre
   }
 }
 
+// setTimeout fires after 1 ms past 2^31 - 1 ms (with a TimeoutOverflowWarning); Python's socket waits as long as it
+// was asked (a timeout of 25 days is legal). A longer wait is re-armed in pieces, as _exec's timer does.
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/** setTimeout(fn, ms) for any ms: re-armed in pieces of at most 2^31 - 1 ms. An infinite ms never fires. */
+function longTimeout(fn: () => void, ms: number): { clear(): void } {
+  let handle: ReturnType<typeof setTimeout> | undefined;
+  let left = ms;
+  const step = (): void => {
+    if (left <= MAX_TIMER_MS) {
+      handle = setTimeout(fn, Math.max(0, left));
+      return;
+    }
+    left -= MAX_TIMER_MS;
+    handle = setTimeout(step, MAX_TIMER_MS);
+  };
+  step();
+  return { clear: () => clearTimeout(handle) };
+}
+
 /** One connect() with the socket's timeout. */
 function connectOne(address: string, family: number, port: number, timeout: Timeout): Promise<net.Socket> {
   return new Promise((resolve, reject) => {
@@ -963,17 +983,17 @@ function connectOne(address: string, family: number, port: number, timeout: Time
     const timer =
       timeout === null
         ? null
-        : setTimeout(() => {
+        : longTimeout(() => {
             sock.destroy();
             reject(new TimeoutError("timed out"));
           }, timeout * 1000);
     sock.once("connect", () => {
-      if (timer !== null) clearTimeout(timer);
+      if (timer !== null) timer.clear();
       sock.removeAllListeners("error");
       resolve(sock);
     });
     sock.once("error", (err) => {
-      if (timer !== null) clearTimeout(timer);
+      if (timer !== null) timer.clear();
       sock.destroy();
       reject(osError(err));
     });
@@ -1226,7 +1246,7 @@ async function wrapSocket(raw: PySocket, context: SSLContext, serverHostname: st
     const fail = (err: unknown, socketLevel: boolean): void => {
       if (done) return;
       done = true;
-      if (timer !== null) clearTimeout(timer);
+      if (timer !== null) timer.clear();
       secure.destroy();
       plain.destroy();
       reject(fin && socketLevel ? new SSLError(UNEXPECTED_EOF, 8) : err);
@@ -1237,7 +1257,7 @@ async function wrapSocket(raw: PySocket, context: SSLContext, serverHostname: st
     const timer =
       raw.timeout === null
         ? null
-        : setTimeout(
+        : longTimeout(
             () => fail(new TimeoutError("_ssl.c:999: The handshake operation timed out"), false),
             raw.timeout * 1000,
           );
@@ -1247,7 +1267,7 @@ async function wrapSocket(raw: PySocket, context: SSLContext, serverHostname: st
       if (done || !secure.getCipher()?.name) return;
       done = true;
       established = true;
-      if (timer !== null) clearTimeout(timer);
+      if (timer !== null) timer.clear();
       secure.removeAllListeners("error");
       secure.removeAllListeners("close");
       plain.unref();

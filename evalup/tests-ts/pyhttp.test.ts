@@ -364,3 +364,27 @@ describe("urllib's handlers", () => {
     expect(unquote("a%20b%e9%zz")).toBe("a b�%zz");
   });
 });
+
+describe("a timeout past setTimeout's range", () => {
+  test("a 25-day timeout waits for a slow reply instead of firing after 1 ms", async () => {
+    // Bun fires a timer longer than 2^31 - 1 ms after 1 ms; Python's socket waits the whole timeout.
+    const slow = net.createServer((conn) => {
+      conn.once("data", () => {
+        setTimeout(() => conn.end("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"), 300);
+      });
+      conn.on("error", () => undefined);
+    });
+    await new Promise<void>((resolve) => slow.listen(0, "127.0.0.1", resolve));
+    try {
+      const port = (slow.address() as net.AddressInfo).port;
+      for (const timeout of [2_200_000, 1e9]) {
+        const response = await urlopen(`http://127.0.0.1:${port}/`, { timeout });
+        expect(response.getcode()).toBe(200);
+        expect((await response.read()).toString()).toBe("ok");
+        response.close();
+      }
+    } finally {
+      slow.close();
+    }
+  });
+});
