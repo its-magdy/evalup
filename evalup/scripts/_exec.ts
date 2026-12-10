@@ -26,7 +26,7 @@ import { accessSync, closeSync, constants as fsConstants } from "node:fs";
 import { constants as osConstants } from "node:os";
 import { FFIType, type Pointer, dlopen, ptr, read as readMem } from "bun:ffi";
 
-import { monotonic, osErrorStr, osPath, secretForms } from "./_common.ts";
+import { monotonic, osErrorStr, osPath, secretForms, spawnEnv } from "./_common.ts";
 import {
   JSONDecodeError,
   type JsonValue,
@@ -755,7 +755,10 @@ async function runInner(
         detached: true,
       };
       if (cwd !== null) options.cwd = cwd;
+      // env=None inherits os.environ in Python, so a coerced LC_CTYPE (PEP 538) reaches the child: Bun's
+      // default is its startup snapshot, so pass process.env when it was coerced (_common.spawnEnv).
       if (env !== null) options.env = Object.fromEntries(envEntries);
+      else Object.assign(options, spawnEnv());
       proc = Bun.spawn([exe, ...argv.slice(1)], options);
     } catch (e) {
       if (pipes !== null) for (const fd of [pipes.inW, pipes.outR, pipes.errR]) closeQuietly(fd);

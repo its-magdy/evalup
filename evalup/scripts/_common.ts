@@ -1175,8 +1175,8 @@ function loadLocaleC(): LocaleC | null {
     });
     return {
       setlocaleCtype: (locale) => {
-        const arg = locale === null ? null : ptr(Buffer.from(locale + "\0", "utf8"));
-        const r = lib.symbols.setlocale(darwin ? 2 : 0, arg); // LC_CTYPE
+        const buf = locale === null ? null : Buffer.from(locale + "\0", "utf8"); // held across the call
+        const r = lib.symbols.setlocale(darwin ? 2 : 0, buf === null ? null : ptr(buf)); // LC_CTYPE
         return r ? new CString(r).toString() : null;
       },
       codeset: () => {

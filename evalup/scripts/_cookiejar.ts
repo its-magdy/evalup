@@ -209,7 +209,10 @@ function utcfromtimestamp(t: number): [number, number, number, number, number, n
   const m = mp < 10 ? mp + 3 : mp - 9;
   const y = yoe + era * 400 + (m <= 2 ? 1 : 0);
   if (y - 1900 > 2147483647 || y - 1900 < -2147483648) {
-    throw new PyOSError("[Errno 84] Value too large to be stored in data type");
+    // EOVERFLOW from time.gmtime, worded as the platform's strerror (84 on macOS, 75 on Linux).
+    throw process.platform === "darwin"
+      ? new PyOSError("[Errno 84] Value too large to be stored in data type", 84)
+      : new PyOSError("[Errno 75] Value too large for defined data type", 75);
   }
   if (y < 1 || y > MAXYEAR) throw new PyValueError(`year ${y} is out of range`);
   return [y, m, d, Math.floor(rem / 3600), Math.floor((rem % 3600) / 60), rem % 60];
