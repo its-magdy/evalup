@@ -33,6 +33,7 @@ import {
   PyDict,
   type PyKey,
   PyRecursionError,
+  PyTypeError,
   PyValueError,
   dumps,
   isDict,
@@ -136,7 +137,7 @@ export function checkConfig(block: unknown): string[] {
 /** `sep.join(xs)`: a TypeError on an item that is not a str. */
 function strJoin(sep: string, xs: readonly unknown[]): string {
   xs.forEach((x, i) => {
-    if (typeof x !== "string") throw new TypeError(`sequence item ${i}: expected str instance, ${pyTypeName(x)} found`);
+    if (typeof x !== "string") throw new PyTypeError(`sequence item ${i}: expected str instance, ${pyTypeName(x)} found`);
   });
   return xs.join(sep);
 }

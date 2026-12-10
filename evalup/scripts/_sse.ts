@@ -27,6 +27,7 @@ import {
   tuple,
   truthy,
 } from "./_pyjson.ts";
+import { PyAttributeError, PyKeyError } from "./_cookiejar.ts";
 import { pyIntFromStr } from "./_pynum.ts";
 import { isDigit, pyRepr, pyStr, strip } from "./_pystr.ts";
 
@@ -51,7 +52,7 @@ function dget(d: Dict | Obj | Map<unknown, unknown>, key: PyKey, dflt: JsonValue
 /** `v.get(key)`: an AttributeError on anything but a dict. */
 function pyGet(v: unknown, key: string): JsonValue {
   if (isDict(v)) return dget(v, key);
-  throw new PyTypeError(`'${pyTypeName(v)}' object has no attribute 'get'`);
+  throw new PyAttributeError(`'${pyTypeName(v)}' object has no attribute 'get'`);
 }
 
 /** `sep.join(xs)`: a TypeError on an item that is not a str. */
@@ -140,7 +141,7 @@ export function checkConfig(sse: unknown): string[] {
 export function decode(text: string, sse: Dict): Obj {
   const payloads = frames(text);
   if (dget(sse, "protocol") === "ag-ui") return agUi(payloads);
-  if (!sse.has("text_path")) throw new Error(`KeyError: ${pyRepr("text_path")}`);
+  if (!sse.has("text_path")) throw new PyKeyError(pyRepr("text_path"));
   return dataPath(payloads, sse.get("text_path") as JsonValue, dget(sse, "done"));
 }
 
@@ -156,7 +157,7 @@ function loadsFrame(payload: string): JsonValue | undefined {
 
 /** _at: the value at a dotted path, or None. */
 function at(node: JsonValue, path: JsonValue): JsonValue {
-  if (!isStr(path)) throw new PyTypeError(`'${pyTypeName(path)}' object has no attribute 'split'`);
+  if (!isStr(path)) throw new PyAttributeError(`'${pyTypeName(path)}' object has no attribute 'split'`);
   for (const key of path.split(".")) {
     if (isDict(node) && (node as Dict).has(key)) {
       node = (node as Dict).get(key) as JsonValue;
