@@ -142,6 +142,7 @@ and no Python; Python stays a dev-only requirement until stage 6.
 | `die()` raises SystemExit, so `finally` blocks run on the way out | `die()` calls `process.exit`: no `finally` runs | clean up first, then die (`write_artifact.writeAtomic`) (2a) |
 | — | `spyOn(module, "f")` does not reach the module's own calls to `f` | a twin of a `mock.patch.object(module, …)` test fakes one level down (`wait_run`'s twin puts a `ps` on PATH) (2a) |
 | `"\u00e9"` in source is one character | Bun escapes non-ASCII in a template literal, so `String.raw` keeps `\u00e9` as six characters | write the character itself, or a plain string literal (2b-E) |
+| 3.11.11 and 3.11.14 differ in `urlsplit`'s bracket checks (`http://a[::1]:8080/x` parses on .11, raises `Invalid IPv6 URL` on .14) | — | the port follows the newest 3.11, which `uv run --python 3.11` and CI's `setup-python "3.11"` both run (3.11.14 on 2026-12-10); `.tool-versions`' 3.11.11 is the dev pin, chosen for 3.12's `sum()`, not for a patch level (3) |
 
 Measured on Bun 1.4.3 (and 1.4.2 where named), 2026-12-07; the rows marked 2a on 2026-12-08, 2b on 2026-12-09. The
 `worker.terminate()` row is from the plan's own measurements; every other
@@ -182,6 +183,17 @@ row was re-run while this doc was written.
     POSIX locale Python reads it with `surrogateescape` and goes on (2b-D,
     `validate_cases --cases -`).
 
+13. The text of a `warnings.warn` on stderr. Python prints the source
+    location and, for `http.cookiejar`'s "bug!" warning, a traceback; the
+    TypeScript prints the warning's category and message and the
+    exception's name and message. Whether, when and how often it warns
+    match (3-C).
+14. A corrupt state file evalup wrote itself, past what §4.11 covers:
+    invalid UTF-8 in `cookies.lwp` beyond its first 8 KiB raises
+    `UnicodeDecodeError` where Python's chunked `readline` turns it into a
+    warning and `LoadError` (both exit 1 in `converse`). evalup writes that
+    file with mode 0600 (3-C).
+
 Anything else that differs is a bug. A porter who needs another line asks
 the coordinator; it is not added in a porting PR.
 
@@ -200,7 +212,10 @@ the coordinator; it is not added in a porting PR.
 | 2b-C | `gate`, `pin_baseline`, `seal_record` | lane | done (#230) |
 | 2b-D | `validate_cases`, `convert_suite`, `rule_report` | lane | done (#231) |
 | 2b-E | `build_review_viewer`, `judge_run` | lane | done (#228) |
-| 3 | `_sse`, `_jaeger`, `_exec` (with `exec_shim` and `test_exec`; a macOS leg), then `run_cases` in five commits: plan and validation; HTTP and SSE; exec mode; scoring; verify, resume, seal. First a spike: do Bun's `node:http` errors map 1:1 onto the `infra_error` taxonomy? | serial | not started |
+| 3-A | `_sse`, `_exec` (`exec_shim` stays Python: it is the fake app) | lane | in progress |
+| 3-B | new shared `_pyhttp` (http.client's reader and urllib's handlers on `node:net`/`node:tls`), `_jaeger` | lane | in progress |
+| 3-C | new shared `_cookiejar` (`http.cookiejar`, `LWPCookieJar` for `converse`) | lane | done (#233) |
+| 3 | `run_cases` in five commits: plan and validation; HTTP and SSE; exec mode (and function mode's Python worker); scoring; verify, resume, seal | serial, after 3-A–C | not started |
 | 4 | `converse` → `sim_run`; `sim_replay`, `prelook_fix`. `converse`'s `flock` becomes an `O_EXCL` lockfile holding pid and start time | two lanes | not started |
 | 5 | cutover, one PR | serial | not started |
 | 6 | the remaining Python tests and fake apps to `bun:test`, one file per PR; then Python leaves CI | parallel | not started |
@@ -480,6 +495,24 @@ The reviewer gets the diff and the Python source, not the porter's summary.
 - **`test_bin.test_finds_the_scripts_through_a_symlink`** asserts
   `usage: stats.py` in `--help`, which §4.1 lets differ: the test changes
   at cutover (§11); `_argparse` keeps printing the `.ts` name.
+
+### Decided for stage 3 (owner, 2026-12-10)
+
+- **No `node:http`.** The spike (132 cases against CPython 3.11) found
+  Bun's llhttp strict where `http.client` is lenient: 12 malformed replies
+  that Python scores as a 200 become an infra error, a scoring change. So
+  `_pyhttp.ts` ports `http.client`'s response reader and urllib's request
+  side, redirect and proxy handlers onto `node:net`/`node:tls`. Bun has no
+  blocking network or pipe I/O, so the transport, `_exec` and the runner
+  are `async`; `run_cases.ts`'s `main` returns a `Promise<number>`.
+- **`invocation.mode: function` keeps Python.** It imports the user's
+  Python module, which Bun cannot. A small Python worker, started once at
+  pre-flight (the import is its health check), takes one call per case
+  over stdin/stdout. It is the one `.py` that survives the cutover; a user
+  of function mode has a Python app, so has Python.
+- **`http.cookiejar` is `_cookiejar.ts`**, a shared module, since
+  `run_cases` and `converse` both use it. Its `urllib.parse` pieces merge
+  with `_pyhttp`'s into one `urlsplit` before `run_cases` is ported.
 
 ## 11. Open, for the stage named
 
