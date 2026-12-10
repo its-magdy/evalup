@@ -64,7 +64,7 @@ const FENCE_RE: Pattern = compile(String.raw`${"```"}(?:[A-Za-z0-9_+-]*)\s*\n(.*
 // plausible accident rather than an attack; search_bounded bounds it.
 
 /** normalize_entry: an unquoted YAML number coerces to its string form; a bool, None or container is None. */
-function normalizeEntry(entry: JsonValue): string | null {
+export function normalizeEntry(entry: JsonValue): string | null {
   if (isStr(entry)) return entry;
   if (isBool(entry) || entry === null) return null;
   if (isNumber(entry)) return pyStr(entry);
@@ -100,7 +100,7 @@ function searchBounded(pattern: string, text: string): Match | null {
 const FLAG_SUFFIX_RE: Pattern = compile(String.raw`^/(.*)/([aiLmsux]{1,4})$`, DOTALL);
 
 /** is_regex_entry: the /pattern/ marker, named once. */
-function isRegexEntry(entry: string): boolean {
+export function isRegexEntry(entry: string): boolean {
   return cpLen(entry) > 2 && entry.startsWith("/") && entry.endsWith("/");
 }
 
