@@ -823,10 +823,10 @@ export function writeStdout(text: string): void {
   streamWrite(stdoutStream(), utf8Encode(text), text);
 }
 
-/** print(text): two writes, the text and then its newline, as Python's print makes them. */
+/** print(text): two writes to sys.stdout, the text and then its newline, as Python's print makes them -- and one
+ * write(2), as Python's buffer reaches the fd whole. */
 export function printStdout(text: string): void {
-  writeStdout(text);
-  writeStdout("\n");
+  streamPrint(stdoutStream(), utf8Encode(text), text);
 }
 
 /** The bytes to fd 1 at once, outside the model below: for run_cases.ts, whose own buffer is Python's stdout and
@@ -1245,13 +1245,18 @@ export function findExecutable(name: string): string | null {
 /** sys.stderr.write(text), synchronous. Python's stderr writes a lone surrogate as `\udXXX` (backslashreplace). A
  * reader gone is Python's: see "sys.stdout and sys.stderr" below. */
 export function writeStderr(text: string): void {
-  const safe = text.isWellFormed()
+  const safe = backslashReplace(text);
+  streamWrite(stderrStream(), utf8Encode(safe), safe);
+}
+
+/** A lone surrogate as `\udXXX`, as sys.stderr's backslashreplace writes it. */
+function backslashReplace(text: string): string {
+  return text.isWellFormed()
     ? text
     : Array.from(text, (ch) => {
         const cp = ch.codePointAt(0) ?? 0;
         return cp >= 0xd800 && cp <= 0xdfff ? "\\u" + cp.toString(16) : ch;
       }).join("");
-  streamWrite(stderrStream(), utf8Encode(safe), safe);
 }
 
 /** sys.stderr written as the interpreter writes a traceback or an "Exception ignored" (PyErr_Print,
@@ -1264,10 +1269,10 @@ export function writeStderrQuiet(text: string): void {
   }
 }
 
-/** print(text, file=sys.stderr): the text, then its newline. */
+/** print(text, file=sys.stderr): the text, then its newline, in one write(2) (the newline flushes them together). */
 export function printStderr(text: string): void {
-  writeStderr(text);
-  writeStderr("\n");
+  const safe = backslashReplace(text);
+  streamPrint(stderrStream(), utf8Encode(safe), safe);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1280,7 +1285,8 @@ export function printStderr(text: string): void {
 // on stderr and stderr's is silent, and either makes the status 120.
 //
 // Here every write still goes to the fd at once (so the order of output, and an in-process test's capture, are
-// unchanged); the model keeps Python's byte counts only. The first write that fails marks the stream's reader gone
+// unchanged), a print as one write(2) (text and newline together, as Python's buffer reaches the fd whole, so
+// processes appending to one file do not tear lines); the model keeps Python's byte counts only. The first write that fails marks the stream's reader gone
 // (nothing more is written to it), and from then on each raw write the model makes raises that error, where
 // Python's would have, and the exit replays the finalization. run_cases.ts keeps its own async buffer for stdout
 // (writeStdoutRaw) and shares stderr's.
@@ -1354,18 +1360,37 @@ function streamError(dead: { code?: unknown }): PyOSError {
   return e;
 }
 
-/** TextIOWrapper.write: the bytes to the fd now (the first failure marks the reader gone), then Python's counts. */
+/** TextIOWrapper.write: the bytes to the fd now, then Python's counts. */
 function streamWrite(s: PyStream, bytes: Uint8Array, text: string): void {
-  if (s.dead === null) {
-    try {
-      writeAll(s.fd, bytes);
-    } catch (e) {
-      const err = e as { code?: unknown; syscall?: unknown };
-      if (typeof err.code !== "string" || err.syscall !== "write") throw e;
-      s.dead = err;
-    }
+  streamPut(s, bytes);
+  streamCount(s, bytes.length, text);
+}
+
+/** print(text): the text and its newline to the fd in one write(2), where Python's buffer writes them together;
+ * counted as print's two writes. */
+function streamPrint(s: PyStream, bytes: Uint8Array, text: string): void {
+  const line = new Uint8Array(bytes.length + 1);
+  line.set(bytes);
+  line[bytes.length] = 0x0a;
+  streamPut(s, line);
+  streamCount(s, bytes.length, text);
+  streamCount(s, 1, "\n");
+}
+
+/** The bytes to the fd, unless its reader is gone; the first failed write marks it gone. */
+function streamPut(s: PyStream, bytes: Uint8Array): void {
+  if (s.dead !== null) return;
+  try {
+    writeAll(s.fd, bytes);
+  } catch (e) {
+    const err = e as { code?: unknown; syscall?: unknown };
+    if (typeof err.code !== "string" || err.syscall !== "write") throw e;
+    s.dead = err;
   }
-  const n = bytes.length;
+}
+
+/** TextIOWrapper.write's counts for `n` bytes of `text`: Python's raw writes, each raising if the reader is gone. */
+function streamCount(s: PyStream, n: number, text: string): void {
   const needflush = s.lineBuffering && (text.includes("\n") || text.includes("\r"));
   if (s.pending + n > TEXT_CHUNK) flushText(s);
   s.pending += n;

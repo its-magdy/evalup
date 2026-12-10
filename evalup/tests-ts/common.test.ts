@@ -1,7 +1,8 @@
 // scripts/_common.ts, _rubric.ts and _history.ts against CPython 3.11: the committed goldens from
 // tests-ts/golden-gen/gen_common.py (zero differences), NFC over every code point, then the functions whose effect
 // is on the process (exit, stdout, files, argv), compared with Python run in a subprocess where they can be.
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import {
   chmodSync,
   existsSync,
@@ -32,6 +33,8 @@ import {
   overlayExpect,
   osErrorStr,
   osPath,
+  printStderr,
+  printStdout,
   rmtreeIgnoreErrors,
   runBounded,
   scriptArgv,
@@ -737,5 +740,25 @@ describe("stage 4-F: a CLI's ordinary output into a stream whose reader is gone,
     const crash = both("err", "build_review_viewer", [LONG]);
     expect(crash.ts[0]).toBe(120);
     if (PY311) expect(crash.py[0]).toBe(120);
+  });
+});
+
+describe("stage 4-F (review B): a print reaches the fd in one write(2), as Python's buffer flushes it whole", () => {
+  // Two write(2) calls per print split lines when many processes append to one file (300 parallel `stats >> f`:
+  // 8-10 torn lines; Python 0). The model still counts print's two writes.
+  test("printStdout and printStderr each make one write(2) holding the text and its newline", () => {
+    const calls: [number, string][] = [];
+    const w = spyOn(fs, "writeSync").mockImplementation(((fd: number, data: Uint8Array, off?: number) => {
+      const bytes = data.subarray(off ?? 0);
+      calls.push([fd, Buffer.from(bytes).toString("utf8")]);
+      return bytes.length;
+    }) as never);
+    try {
+      printStdout('{"a": 1}');
+      printStderr("note: x");
+    } finally {
+      w.mockRestore();
+    }
+    expect(calls).toEqual([[1, '{"a": 1}\n'], [2, "note: x\n"]]);
   });
 });
