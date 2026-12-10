@@ -225,6 +225,24 @@ row was re-run while this doc was written.
     within ~100 µs of the TLS ClientHello, EPIPE vs ECONNRESET on an
     upload), the TypeScript matches Python's usual outcome, not its
     distribution (3-B).
+18. Function mode's worker (stage 3, #238), each measured, none reachable
+    by a well-behaved app: (a) the app has no controlling terminal
+    (`/dev/tty` fails, `getpass` falls back to stdin, Ctrl-Z stops the
+    runner, not the app); (b) a SIGINT sent to the runner's pid alone also
+    reaches the app's own child processes; SIGKILL to the runner leaves the
+    worker running until its call returns; (c) an app that ends with
+    `os._exit(201)` at exit reads as a clean end (201 is the worker's
+    clean-exit status); (d) `__del__` runs at other times (the worker frees
+    a result after encoding it, opaque objects at the end of each case);
+    (e) a function result shaped like a decoded stream (an `sse` dict) with
+    opaque values is read with JS truthiness where Python calls
+    `bool()`/`str()`; `--probe`'s guard computes `body_key` once where
+    Python may three times; (f) an app that rebinds or closes `sys.stdout`
+    at import (the runner's own stdout is not the app's); (g) a scorer
+    killed by a SIGINT sent to it alone is read as the runner's Ctrl-C;
+    (h) nesting past 8,000 levels crosses as a placeholder (Python's writes
+    fail near 990, §4.7); (i) a leftover `.tmp.<pid>` name and a message
+    whose operand order follows Python's hash order differ by nature.
 
 Anything else that differs is a bug. A porter who needs another line asks
 the coordinator; it is not added in a porting PR.
@@ -248,7 +266,7 @@ the coordinator; it is not added in a porting PR.
 | 3-B | new shared `_pyhttp` (http.client's reader and urllib's handlers on `node:net`/`node:tls`), `_jaeger` | lane | done (#234) |
 | 3-C | new shared `_cookiejar` (`http.cookiejar`, `LWPCookieJar` for `converse`) | lane | done (#233) |
 | 3-D | shared clean-up before `run_cases` (§11) | lane | done (#236) |
-| 3 | `run_cases` in five commits: plan and validation; HTTP and SSE; exec mode (and function mode's Python worker); scoring; verify, resume, seal | serial, after 3-A–C | not started |
+| 3 | `run_cases` (one whole-file commit: its `Runner` spans every section), `_function_worker.py`, the in-process twins | serial, after 3-A–D | done (#238) |
 | 4 | `converse` → `sim_run`; `sim_replay`, `prelook_fix`. `converse`'s `flock` becomes an `O_EXCL` lockfile holding pid and start time | two lanes | not started |
 | 5 | cutover, one PR | serial | not started |
 | 6 | the remaining Python tests and fake apps to `bun:test`, one file per PR; then Python leaves CI | parallel | not started |
@@ -504,7 +522,9 @@ The reviewer gets the diff and the Python source, not the porter's summary.
   `x.ts` exists, else `python3 x.py` from PATH. It covers `gate` →
   `run_cases --verify` until stage 3, and `judge_run` → `convert_suite`
   until 2b-D lands. Messages keep Python's `x.py` wording. Stage 5 turns
-  every call into `scriptArgv` and deletes the helper.
+  every call into `scriptArgv` and deletes the helper. Since stage 3 (#238 and the wrap-up)
+  no TS CLI calls it: `gate` and `judge_run` use `scriptArgv`; only its own
+  tests do.
 - **`_difflib.ts`** is CPython 3.11's `SequenceMatcher` (no `isjunk`) and
   `unified_diff`, for `candidate` (2b-B) and `build_review_viewer` (2b-E),
   landed before the lanes: a 3,000-record golden, and 20,000 more on
@@ -539,10 +559,23 @@ The reviewer gets the diff and the Python source, not the porter's summary.
   blocking network or pipe I/O, so the transport, `_exec` and the runner
   are `async`; `run_cases.ts`'s `main` returns a `Promise<number>`.
 - **`invocation.mode: function` keeps Python.** It imports the user's
-  Python module, which Bun cannot. A small Python worker, started once at
-  pre-flight (the import is its health check), takes one call per case
-  over stdin/stdout. It is the one `.py` that survives the cutover; a user
-  of function mode has a Python app, so has Python.
+  Python module, which Bun cannot. `scripts/_function_worker.py` (stdlib,
+  3.9-compatible) is started once at pre-flight with `$EVALUP_PYTHON` or
+  `python3` on PATH (the import is its health check), in its own session,
+  and takes one call per case as JSON lines on two private close-on-exec
+  fds; its fds 0–2 are the runner's, so the app's prints reach the
+  terminal as before. Every Python-side conversion runs in Python, and a
+  result crosses in a typed encoding (tuples, non-str keys, shared and
+  cyclic structure, big ints; other objects stay in the worker and are
+  asked for `repr`/`str`/`bool` only when the runner needs them). When
+  the app would have killed Python's runner (a non-Exception
+  BaseException, `os._exit`, a signal, a status set at shutdown), the
+  runner ends with the same status or signal after the same writes; its
+  stdout is buffered as Python's (8,192 text layer over `st_blksize`,
+  line-buffered on a tty) and written where CPython flushes it. Signals
+  reach the worker's group as a terminal's would have. It is the one
+  `.py` that survives the cutover; a user of function mode has a Python
+  app, so has Python. Reviewed in six rounds (#238).
 - **`http.cookiejar` is `_cookiejar.ts`**, a shared module, since
   `run_cases` and `converse` both use it. Its `urllib.parse` pieces merge
   with `_pyhttp`'s into one `urlsplit` before `run_cases` is ported.
