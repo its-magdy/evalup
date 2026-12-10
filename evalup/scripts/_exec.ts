@@ -258,13 +258,16 @@ function loadLibc(): Libc | null {
   }
 }
 
-/** os.pipe(): [read, write], both close-on-exec (non-inheritable), as Python makes them. */
-function makePipe(c: Libc): [number, number] {
+/** os.pipe(): [read, write]. The end the runner keeps (`keep`, 0 or 1) is close-on-exec, as Python makes both,
+ * so no later child inherits it. The child's end is not: on Bun 1.4.3 a process's first Bun.spawn fails with
+ * EBADF when an fd given as stdio is close-on-exec. It is closed in the same synchronous step as the spawn, so no
+ * other spawn can inherit it, and the child gets it only as its 0, 1 or 2. */
+function makePipe(c: Libc, keep: 0 | 1): [number, number] {
   const fds = new Int32Array(2);
   if (c.pipe(fds) !== 0) throw Object.assign(new Error("pipe() failed"), { code: "EMFILE" });
-  const [r, w] = [fds[0] as number, fds[1] as number];
-  for (const fd of [r, w]) c.fcntl(fd, F_SETFD, c.fcntl(fd, F_GETFD, 0) | FD_CLOEXEC);
-  return [r, w];
+  const fd = fds[keep] as number;
+  c.fcntl(fd, F_SETFD, c.fcntl(fd, F_GETFD, 0) | FD_CLOEXEC);
+  return [fds[0] as number, fds[1] as number];
 }
 
 function setNonBlocking(c: Libc, fd: number): void {
@@ -561,9 +564,9 @@ async function runInner(
     let stdio: [number | "pipe", number | "pipe", number | "pipe"] = ["pipe", "pipe", "pipe"];
     let childEnds: number[] = [];
     if (c !== null) {
-      const [inR, inW] = makePipe(c);
-      const [outR, outW] = makePipe(c);
-      const [errR, errW] = makePipe(c);
+      const [inR, inW] = makePipe(c, 1);
+      const [outR, outW] = makePipe(c, 0);
+      const [errR, errW] = makePipe(c, 0);
       pipes = { inW, outR, errR };
       stdio = [inR, outW, errW];
       childEnds = [inR, outW, errW];
