@@ -8,10 +8,10 @@
 //     Unix socketpair, and a child can tell: bash, started with a socket on stdin, sources ~/.bashrc (its rshd
 //     heuristic), and `[ -p /dev/stdin ]` is false. Where the C library cannot be loaded (not macOS or Linux), Bun's
 //     own pipes are used.
-//   - Python's three threads (_Drain x2, _Feed) are async loops on the event loop over non-blocking fds. A drain
-//     nobody waits for any more keeps reading to EOF, as the daemon thread does, and does not keep the runner
-//     alive past its process.exit. The feed polls a full pipe (1 ms, doubling to 50 ms) where Python's thread
-//     blocks in write().
+//   - Python's three threads (_Drain x2, _Feed) are async loops on the event loop over non-blocking fds, read and
+//     written with read(2)/write(2) through bun:ffi. An fd with nothing to give (or no room) is tried again after
+//     1 ms, doubling to 10 ms, where Python's thread blocks in the call. A drain nobody waits for any more keeps
+//     reading to EOF, as the daemon thread does, and does not keep the runner alive past its process.exit.
 //   - Bun reaps the child as soon as it exits, so _wait_unreaped's WNOWAIT cannot be had: the group is killed after
 //     the reap. The group's id cannot be reused while any process is still in the group (POSIX), and killpg of an
 //     empty group is ESRCH, so only a new process that took the same id AND made itself a group leader in the
@@ -22,9 +22,9 @@
 //     SIGKILLed command to be reaped first; a process that dies leaves no zombie to wait for.
 //   - Constants Python's tests patch (STDOUT_CAP_BYTES, STDERR_KEEP_BYTES) are constants here; the twins reach the
 //     same paths with the real sizes.
-import { accessSync, closeSync, constants as fsConstants, writeSync } from "node:fs";
+import { accessSync, closeSync, constants as fsConstants } from "node:fs";
 import { constants as osConstants } from "node:os";
-import { FFIType, dlopen, ptr } from "bun:ffi";
+import { FFIType, type Pointer, dlopen, ptr, read as readMem } from "bun:ffi";
 
 import { monotonic, osErrorStr, osPath, secretForms } from "./_common.ts";
 import {
@@ -226,11 +226,19 @@ export function scrub(text: string, secrets: readonly Secret[]): string {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// TypeScript only: real pipes. pipe(2) and fcntl(2) from the C library; null where it cannot be loaded.
+// TypeScript only: real pipes and non-blocking I/O on them, from the C library through bun:ffi (pipe, fcntl, read,
+// write, errno); null where it cannot be loaded. Bun's own fd readers and writers are not used: fs.writeSync on a
+// full non-blocking pipe waits inside the call (the whole runner with it), and Bun.file(fd)'s reader and writer
+// deadlocked a `cat` that filled both pipes (measured, Bun 1.4.3).
 
 interface Libc {
   pipe(fds: Int32Array): number;
-  fcntl(fd: number, cmd: number, arg: number): number;
+  fcntl(fd: number, cmd: number, arg?: number): number;
+  /** read(2) into `buf`: bytes read, 0 at EOF, -1 with errno(). */
+  read(fd: number, buf: Uint8Array): number;
+  /** write(2) of `data` from `off`: bytes written, or -1 with errno(). */
+  write(fd: number, data: Uint8Array, off: number): number;
+  errno(): number;
 }
 
 const F_GETFD = 1;
@@ -238,40 +246,62 @@ const F_SETFD = 2;
 const F_GETFL = 3;
 const F_SETFL = 4;
 const FD_CLOEXEC = 1;
-const O_NONBLOCK = process.platform === "darwin" ? 0x4 : 0x800;
+const DARWIN = process.platform === "darwin";
+const O_NONBLOCK = DARWIN ? 0x4 : 0x800;
+const EAGAIN = DARWIN ? 35 : 11;
+const EINTR = 4;
 let libc: Libc | null | undefined;
 
 function loadLibc(): Libc | null {
-  const path = process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : process.platform === "linux" ? "libc.so.6" : null;
+  const path = DARWIN ? "/usr/lib/libSystem.B.dylib" : process.platform === "linux" ? "libc.so.6" : null;
   if (path === null) return null;
+  const T = FFIType;
+  // fcntl is variadic. On Apple arm64 a variadic argument is passed in the first stack slot, not a register, so it
+  // is declared with six dummy register arguments and the real one ninth (8 bytes, as a variadic slot is). Every
+  // other supported ABI passes it like a fixed third argument.
+  const appleArm64 = DARWIN && process.arch === "arm64";
+  const fcntlArgs = appleArm64 ? [T.i32, T.i32, T.i64, T.i64, T.i64, T.i64, T.i64, T.i64, T.i64] : [T.i32, T.i32, T.i64];
   try {
     const lib = dlopen(path, {
-      pipe: { args: [FFIType.ptr], returns: FFIType.i32 },
-      fcntl: { args: [FFIType.i32, FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+      pipe: { args: [T.ptr], returns: T.i32 },
+      fcntl: { args: fcntlArgs, returns: T.i32 },
+      read: { args: [T.i32, T.ptr, T.u64], returns: T.i64 },
+      write: { args: [T.i32, T.ptr, T.u64], returns: T.i64 },
+      [DARWIN ? "__error" : "__errno_location"]: { args: [], returns: T.ptr },
     });
+    const sym = lib.symbols as unknown as Record<string, (...a: unknown[]) => unknown>;
+    const errnoPtr = sym[DARWIN ? "__error" : "__errno_location"] as () => Pointer;
+    const fcntl = sym["fcntl"] as (...a: unknown[]) => number;
     return {
-      pipe: (fds) => lib.symbols.pipe(ptr(fds)),
-      fcntl: (fd, cmd, arg) => lib.symbols.fcntl(fd, cmd, arg),
+      pipe: (fds) => sym["pipe"]?.(ptr(fds)) as number,
+      fcntl: (fd, cmd, arg = 0) =>
+        appleArm64 ? fcntl(fd, cmd, 0n, 0n, 0n, 0n, 0n, 0n, BigInt(arg)) : fcntl(fd, cmd, BigInt(arg)),
+      read: (fd, buf) => Number(sym["read"]?.(fd, ptr(buf), buf.length)),
+      write: (fd, data, off) => Number(sym["write"]?.(fd, ptr(data, off), data.length - off)),
+      errno: () => readMem.i32(errnoPtr(), 0),
     };
   } catch {
     return null;
   }
 }
 
-/** os.pipe(): [read, write]. The end the runner keeps (`keep`, 0 or 1) is close-on-exec, as Python makes both,
- * so no later child inherits it. The child's end is not: on Bun 1.4.3 a process's first Bun.spawn fails with
- * EBADF when an fd given as stdio is close-on-exec. It is closed in the same synchronous step as the spawn, so no
- * other spawn can inherit it, and the child gets it only as its 0, 1 or 2. */
-function makePipe(c: Libc, keep: 0 | 1): [number, number] {
+/** os.pipe(): [read, write], both close-on-exec (non-inheritable), as Python makes them. Spawning dup2s the
+ * child's end onto its 0, 1 or 2, which clears the flag there. */
+function makePipe(c: Libc): [number, number] {
   const fds = new Int32Array(2);
-  if (c.pipe(fds) !== 0) throw Object.assign(new Error("pipe() failed"), { code: "EMFILE" });
-  const fd = fds[keep] as number;
-  c.fcntl(fd, F_SETFD, c.fcntl(fd, F_GETFD, 0) | FD_CLOEXEC);
-  return [fds[0] as number, fds[1] as number];
+  if (c.pipe(fds) !== 0) throw Object.assign(new Error("pipe() failed"), { code: errnoName(c.errno()) });
+  const [r, w] = [fds[0] as number, fds[1] as number];
+  for (const fd of [r, w]) c.fcntl(fd, F_SETFD, c.fcntl(fd, F_GETFD) | FD_CLOEXEC);
+  return [r, w];
 }
 
 function setNonBlocking(c: Libc, fd: number): void {
-  c.fcntl(fd, F_SETFL, c.fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+  c.fcntl(fd, F_SETFL, c.fcntl(fd, F_GETFL) | O_NONBLOCK);
+}
+
+function errnoName(n: number): string {
+  for (const [name, value] of Object.entries(osConstants.errno)) if (value === n) return name;
+  return "EIO";
 }
 
 function closeQuietly(fd: number): void {
@@ -286,6 +316,12 @@ function sleep(seconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, Math.max(0, seconds) * 1000));
 }
 
+// A non-blocking fd that has nothing to give (or no room) is polled again after 1 ms, doubling to 10 ms: the
+// granularity of _wait_unreaped's own poll.
+const POLL_FIRST_S = 0.001;
+const POLL_CAP_S = 0.01;
+const CHUNK = 65536;
+
 // ---------------------------------------------------------------------------------------------------------------
 
 /** _Drain: read one pipe to EOF, from a file descriptor this drain OWNS. `keep` bytes from the start, or (tail) the
@@ -297,41 +333,66 @@ class Drain {
   total = 0;
   private alive = true;
   private finished: Promise<void> | null = null;
-  private readonly source: ReadableStream<Uint8Array>;
-  private readonly fd: number | null;
   private readonly keep: number;
   private readonly tail: boolean;
-  constructor(source: ReadableStream<Uint8Array>, fd: number | null, keep: number, tail: boolean) {
-    this.source = source;
-    this.fd = fd;
+  constructor(keep: number, tail: boolean) {
     this.keep = keep;
     this.tail = tail;
   }
 
-  start(): void {
-    this.finished = this.run();
+  /** Start reading `fd` (non-blocking) through the C library. */
+  startFd(c: Libc, fd: number): void {
+    this.finished = (async () => {
+      const buf = new Uint8Array(CHUNK);
+      let pause = POLL_FIRST_S;
+      try {
+        for (;;) {
+          const n = c.read(fd, buf);
+          if (n > 0) {
+            this.add(buf.slice(0, n));
+            pause = POLL_FIRST_S;
+          } else if (n === 0) {
+            break;
+          } else {
+            const e = c.errno();
+            if (e !== EAGAIN && e !== EINTR) break; // except OSError: pass
+            await sleep(pause);
+            pause = Math.min(pause * 2, POLL_CAP_S);
+          }
+        }
+      } finally {
+        closeQuietly(fd);
+        this.alive = false;
+      }
+    })();
   }
 
-  private async run(): Promise<void> {
-    try {
-      for await (const chunk of this.source) {
-        if (chunk.length === 0) continue;
-        this.total += chunk.length;
-        if (this.tail) {
-          this.chunks.push(chunk);
-          this.kept += chunk.length;
-          while (this.kept - (this.chunks[0]?.length ?? 0) >= this.keep) this.kept -= (this.chunks.shift() as Uint8Array).length;
-        } else if (this.kept < this.keep) {
-          const piece = chunk.subarray(0, this.keep - this.kept);
-          this.chunks.push(piece);
-          this.kept += piece.length;
-        }
+  /** Start reading one of Bun's own pipes, where the C library is not to be had. */
+  startStream(source: ReadableStream<Uint8Array>): void {
+    this.finished = (async () => {
+      try {
+        for await (const chunk of source) this.add(chunk);
+      } catch {
+        // except OSError: pass
+      } finally {
+        this.alive = false;
       }
-    } catch {
-      // except OSError: pass
-    } finally {
-      if (this.fd !== null) closeQuietly(this.fd);
-      this.alive = false;
+    })();
+  }
+
+  private add(chunk: Uint8Array): void {
+    if (chunk.length === 0) return;
+    this.total += chunk.length;
+    if (this.tail) {
+      this.chunks.push(chunk);
+      this.kept += chunk.length;
+      while (this.kept - (this.chunks[0]?.length ?? 0) >= this.keep) {
+        this.kept -= (this.chunks.shift() as Uint8Array).length;
+      }
+    } else if (this.kept < this.keep) {
+      const piece = chunk.subarray(0, this.keep - this.kept);
+      this.chunks.push(piece);
+      this.kept += piece.length;
     }
   }
 
@@ -354,30 +415,30 @@ class Drain {
 /** _Feed: write stdin and close it, from an fd this feed owns. A command that never reads its stdin is not an
  * error here; its exit and its stdout decide the call. Never awaited: a write a detached grandchild blocks stays
  * in this loop, not in run(). */
-function feed(fd: number, data: Uint8Array): void {
+function feed(c: Libc, fd: number, data: Uint8Array): void {
   void (async () => {
     let off = 0;
-    let pause = 0.001;
+    let pause = POLL_FIRST_S;
     try {
       while (off < data.length) {
-        try {
-          off += writeSync(fd, data, off);
-          pause = 0.001;
-        } catch (e) {
-          if ((e as { code?: unknown }).code !== "EAGAIN") throw e;
-          await sleep(pause);
-          pause = Math.min(pause * 2, 0.05);
+        const n = c.write(fd, data, off);
+        if (n >= 0) {
+          off += n;
+          pause = POLL_FIRST_S;
+          continue;
         }
+        const e = c.errno();
+        if (e !== EAGAIN && e !== EINTR) break; // except OSError: pass (EPIPE: the reader is gone)
+        await sleep(pause);
+        pause = Math.min(pause * 2, POLL_CAP_S);
       }
-    } catch {
-      // except OSError: pass
     } finally {
       closeQuietly(fd);
     }
   })();
 }
 
-/** Bun's own pipes, where pipe(2) is not to be had: the stream and a writer for stdin. */
+/** _Feed over Bun's own pipe, where the C library is not to be had. */
 function feedSink(sink: { write(d: Uint8Array): unknown; end(): unknown }, data: Uint8Array): void {
   void (async () => {
     try {
@@ -564,9 +625,9 @@ async function runInner(
     let stdio: [number | "pipe", number | "pipe", number | "pipe"] = ["pipe", "pipe", "pipe"];
     let childEnds: number[] = [];
     if (c !== null) {
-      const [inR, inW] = makePipe(c, 1);
-      const [outR, outW] = makePipe(c, 0);
-      const [errR, errW] = makePipe(c, 0);
+      const [inR, inW] = makePipe(c);
+      const [outR, outW] = makePipe(c);
+      const [errR, errW] = makePipe(c);
       pipes = { inW, outR, errR };
       stdio = [inR, outW, errW];
       childEnds = [inR, outW, errW];
@@ -591,20 +652,16 @@ async function runInner(
     throw new ExecFailure("transport", `could not start ${argv[0] as string}: ${why}`);
   }
   call.proc = proc;
-  let out: Drain;
-  let err: Drain;
+  const out = new Drain(STDOUT_CAP_BYTES + 1, false);
+  const err = new Drain(STDERR_KEEP_BYTES, true);
   if (pipes !== null && c !== null) {
     for (const fd of [pipes.inW, pipes.outR, pipes.errR]) setNonBlocking(c, fd);
-    out = new Drain(Bun.file(pipes.outR).stream(), pipes.outR, STDOUT_CAP_BYTES + 1, false);
-    err = new Drain(Bun.file(pipes.errR).stream(), pipes.errR, STDERR_KEEP_BYTES, true);
-    out.start();
-    err.start();
-    feed(pipes.inW, payload);
+    out.startFd(c, pipes.outR);
+    err.startFd(c, pipes.errR);
+    feed(c, pipes.inW, payload);
   } else {
-    out = new Drain(proc.stdout as ReadableStream<Uint8Array>, null, STDOUT_CAP_BYTES + 1, false);
-    err = new Drain(proc.stderr as ReadableStream<Uint8Array>, null, STDERR_KEEP_BYTES, true);
-    out.start();
-    err.start();
+    out.startStream(proc.stdout as ReadableStream<Uint8Array>);
+    err.startStream(proc.stderr as ReadableStream<Uint8Array>);
     feedSink(proc.stdin as unknown as { write(d: Uint8Array): unknown; end(): unknown }, payload);
   }
   let exited = false;
