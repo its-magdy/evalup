@@ -419,3 +419,38 @@ describe("a KeyboardInterrupt with stdout's reader gone (stage 4-F)", () => {
     }
   });
 });
+
+// Not a twin (stage 4-F, review A): an app's os._exit in an atexit handler skips Python's flush_std_files, so its
+// status stands even when stderr's reader is gone (a held traceback would otherwise make it 120).
+describe("os._exit at the app's exit with stderr's reader gone (stage 4-F)", () => {
+  const deadStderr = (cwd: string, argv: string[]): number => {
+    const p = Bun.spawnSync([PYTHON, "-c", "import os, subprocess, sys\nr, w = os.pipe()\nos.close(r)\n" +
+      "p = subprocess.run(sys.argv[1:], stdout=subprocess.DEVNULL, stderr=w)\nprint(p.returncode)\n", ...argv],
+    { stdout: "pipe", stderr: "pipe", cwd, env: { ...process.env, EVALUP_PYTHON: PYTHON, EVAL_USER_ID: "1" } });
+    return Number(p.stdout.toString().trim());
+  };
+
+  for (const [name, body] of [["SystemExit('bye')", "raise SystemExit('bye')"], ["KeyboardInterrupt", "raise KeyboardInterrupt"],
+    ["ValueError", "raise ValueError('v')"]] as const) {
+    test(`--probe, the app raises ${name} and its atexit calls os._exit(3): status 3, as Python's`, () => {
+      const tmp = mkdtempSync(join(tmpdir(), "rc-osexit-"));
+      try {
+        writeFileSync(join(tmp, "exitapp.py"),
+          `import atexit, os\natexit.register(lambda: os._exit(3))\ndef handle(r):\n    ${body}\n`);
+        const adapter = makeAdapter("http://127.0.0.1:9");
+        adapter.set("app", jd(`{"name": "fake", "repo": ${JSON.stringify(tmp)}}`));
+        adapter.set("invocation", jd('{"mode": "function", "entrypoint": "exitapp:handle", ' +
+          '"request_body": "{\\"message\\": \\"<user turn>\\"}", "timeout_s": 5, "max_concurrency": 1}'));
+        writeFileSync(join(tmp, "adapter.json"), dumps(adapter));
+        const args = ["--probe", "--adapter", join(tmp, "adapter.json"), "--message", "x"];
+        const ts = deadStderr(tmp, [process.execPath, "--no-install", "--no-env-file",
+          `--config=${join(SCRIPTS, "..", "bunfig.toml")}`, join(SCRIPTS, "run_cases.ts"), ...args]);
+        const py = deadStderr(tmp, [PYTHON, join(SCRIPTS, "run_cases.py"), ...args]);
+        expect(py).toBe(3);
+        expect(ts).toBe(3);
+      } finally {
+        rmSync(tmp, { recursive: true, force: true });
+      }
+    });
+  }
+});

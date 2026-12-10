@@ -64,6 +64,7 @@ import {
   scoringComparison,
   scriptArgv,
   secretForms,
+  skipStdioFinalize,
   spawnEnv,
   unsafeCaseId,
   printStderr,
@@ -1698,6 +1699,8 @@ function functionPython(): string | null {
 
 /** End this process as a Python process that died the worker's death: its exit status, or its signal. */
 function dieAs(code: number | null, signal: NodeJS.Signals | null): never {
+  // os._exit and a signal skip the interpreter's end: no flush_std_files replayed, so the status stands.
+  skipStdioFinalize();
   for (const name of DEATH_SIGNALS) process.removeAllListeners(name);
   if (signal !== null) {
     process.removeAllListeners(signal);

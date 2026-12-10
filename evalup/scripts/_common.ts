@@ -1309,6 +1309,13 @@ interface PyStream {
 let STDOUT_STREAM: PyStream | null = null;
 let STDERR_STREAM: PyStream | null = null;
 let STDIO_FINALIZE_HOOKED = false;
+let STDIO_FINALIZE_SKIPPED = false;
+
+/** The process ends as Python's did through os._exit or a signal, which skip Py_FinalizeEx: no flush_std_files is
+ * replayed at exit, so its status stands (run_cases' dieAs). */
+export function skipStdioFinalize(): void {
+  STDIO_FINALIZE_SKIPPED = true;
+}
 /** An uncaught exception ends the process: Python prints its traceback through sys.stderr, Bun its report to fd 2
  * (§4.11). Set before Bun's report, which does not change. */
 let UNCAUGHT = false;
@@ -1441,6 +1448,7 @@ function flushStream(s: PyStream): void {
 /** Py_FinalizeEx's flush_std_files, at exit: stdout's failure printed as unraisable (through stderr, lost too when
  * its reader is gone), then stderr's, silent; either makes the status 120. */
 function finalizeStdio(): void {
+  if (STDIO_FINALIZE_SKIPPED) return;
   if (STDOUT_STREAM !== null) {
     try {
       flushStream(STDOUT_STREAM);
