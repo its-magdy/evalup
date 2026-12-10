@@ -1005,7 +1005,8 @@ const VERIFY_TEXT: Record<string, string> = {
   DEPTH_ZERO_SELF_SIGNED_CERT: "self-signed certificate",
   SELF_SIGNED_CERT_IN_CHAIN: "self-signed certificate in certificate chain",
   UNABLE_TO_GET_ISSUER_CERT_LOCALLY: "unable to get local issuer certificate",
-  UNABLE_TO_VERIFY_LEAF_SIGNATURE: "unable to verify the first certificate",
+  // BoringSSL names a leaf whose issuer is unknown so; OpenSSL 3 (Python) reports error 20 for it.
+  UNABLE_TO_VERIFY_LEAF_SIGNATURE: "unable to get local issuer certificate",
   CERT_HAS_EXPIRED: "certificate has expired",
   CERT_NOT_YET_VALID: "certificate is not yet valid",
 };
@@ -1098,20 +1099,26 @@ async function wrapSocket(raw: PySocket, context: SSLContext, serverHostname: st
       checkServerIdentity: (_name: string, cert: tls.PeerCertificate) =>
         context.checkHostname ? tls.checkServerIdentity(serverHostname, cert) : undefined,
     };
-    const fail = (err: unknown): void => {
+    // Only a socket-level failure (a reset, a close with no TLS error) is the EOF the FIN stands for; a TLS
+    // decision (a certificate that fails to verify, a reply that is not TLS) was made from bytes read before it,
+    // and the FIN that follows is the peer closing after our alert.
+    const fail = (err: unknown, socketLevel: boolean): void => {
       if (done) return;
       done = true;
       if (timer !== null) clearTimeout(timer);
       secure.destroy();
       plain.destroy();
-      reject(fin ? new SSLError(UNEXPECTED_EOF, 8) : err);
+      reject(fin && socketLevel ? new SSLError(UNEXPECTED_EOF, 8) : err);
     };
     const secure = tls.connect(options);
     plain.ref();
     const timer =
       raw.timeout === null
         ? null
-        : setTimeout(() => fail(new TimeoutError("_ssl.c:999: The handshake operation timed out")), raw.timeout * 1000);
+        : setTimeout(
+            () => fail(new TimeoutError("_ssl.c:999: The handshake operation timed out"), false),
+            raw.timeout * 1000,
+          );
     secure.once("secureConnect", () => {
       if (done) return;
       done = true;
@@ -1120,8 +1127,8 @@ async function wrapSocket(raw: PySocket, context: SSLContext, serverHostname: st
       plain.unref();
       resolve(new PySocket(secure, raw.timeout, true, plain));
     });
-    secure.once("error", (err) => fail(sslError(err, serverHostname)));
-    secure.once("close", () => fail(new SSLError(UNEXPECTED_EOF, 8)));
+    secure.once("error", (err) => fail(sslError(err, serverHostname), (errCode(err) ?? "") in OS_ERROR_CLASS));
+    secure.once("close", () => fail(new SSLError(UNEXPECTED_EOF, 8), true));
   });
 }
 
