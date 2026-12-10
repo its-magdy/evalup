@@ -91,6 +91,9 @@ function lastLogEvent(runDir: string): JsonValue {
   return null;
 }
 
+// The runner's script name in a process's command line: the Python's, and the TypeScript's since stage 3.
+const RUNNER_SCRIPTS = ["run_cases.py", "run_cases.ts"];
+
 /** runner_process: is a run_cases.py writing this run directory still alive? "alive", "gone" or "unknown". */
 export function runnerProcess(runDir: string): string {
   let out: string;
@@ -118,11 +121,11 @@ export function runnerProcess(runDir: string): string {
     const parts = split(strip(line), null, 1);
     if (parts.length !== 2 || parts[0] === me) continue;
     // Whole tokens, not substrings: a shell whose command line merely MENTIONS run_cases.py and this run id is
-    // not a runner.
+    // not a runner. Stage 3: the runner is run_cases.ts (`bun ... run_cases.ts`) as well as run_cases.py.
     const tokens = split(parts[1] as string).map((t) => rstrip(t, "/"));
     // An absolute token must be this directory; a relative one is matched on the run id.
     if (
-      tokens.some((t) => osPath.basename(t) === "run_cases.py") &&
+      tokens.some((t) => RUNNER_SCRIPTS.includes(osPath.basename(t))) &&
       tokens.some((t) => (osPath.isabs(t) ? t === target : osPath.basename(t) === runId))
     ) {
       return "alive";
