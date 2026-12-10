@@ -1599,8 +1599,6 @@ export class FunctionWorker {
   private ending = false;
   /** How the process ended, once it has. */
   status: WorkerStatus | null = null;
-  /** Whether it ended through the worker's own last atexit handler (close sets it). */
-  clean = false;
   private readonly exitedPromise: Promise<WorkerStatus>;
   private readonly onSigterm: () => void;
 
@@ -1809,20 +1807,20 @@ export class FunctionWorker {
     // Only now: a SIGTERM while the app's threads or atexit handlers run kills the worker with this process, as it
     // killed Python's one process.
     process.removeListener("SIGTERM", this.onSigterm);
-    // The worker's own atexit handler, which runs last, says `bye`: an end without it is the app's (os._exit in an
-    // atexit handler or a thread, a signal), and its status -- even 0 -- is how Python's process ended.
-    this.clean = this.lines.some((line) => line !== null && line.startsWith('{"bye"'));
     return status;
   }
 }
 
-/** Shut every function worker down (after finish): the first that did not end through its own last atexit
- * handler with status 0, or null. */
+/** _function_worker.py's CLEAN_EXIT: the status it exits with when it ends as it should. Any other is the app's
+ * (os._exit in an atexit handler or a thread, even 0; a signal; 120 for a stdout it could not flush). */
+const WORKER_CLEAN_EXIT = 201;
+
+/** Shut every function worker down (after finish): the first that did not end with WORKER_CLEAN_EXIT, or null. */
 export async function closeFunctionWorkers(): Promise<WorkerStatus | null> {
   let abnormal: WorkerStatus | null = null;
   for (const worker of [...LIVE_WORKERS]) {
     const status = await worker.close();
-    const ok = worker.clean && status.signal === null && status.code === 0;
+    const ok = status.signal === null && status.code === WORKER_CLEAN_EXIT;
     if (abnormal === null && !ok) abnormal = status;
   }
   return abnormal;

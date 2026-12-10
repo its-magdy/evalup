@@ -41,7 +41,6 @@ the traceback. A worker that dies (os._exit, a signal) ends the runner with
 the same status. Stdlib only, Python 3.9 compatible. This is the one .py that
 survives the cutover (stage 5).
 """
-import atexit
 import contextlib
 import fcntl
 import importlib
@@ -54,6 +53,14 @@ import traceback
 REQUESTS_FD = 3
 REPLIES_FD = 4
 MARK = "$evalup"
+# The worker's exit status when it ends as it should: its main returns this
+# and the interpreter shuts down (the app's threads, its atexit handlers) and
+# exits with it. Any other status -- os._exit(n) in an atexit handler or a
+# thread, even os._exit(0), a signal, 120 for a stdout it could not flush --
+# is the app's, and the runner ends with it, as Python's one process did. A
+# status, unlike a message, is out of the app's reach (atexit._clear(),
+# os.closerange()); an app that itself calls os._exit(201) is read as clean.
+CLEAN_EXIT = 201
 # The runner parses the wire with a bounded recursion; a result nested deeper
 # than this has the rest replaced by a placeholder (see to_wire).
 MAX_WIRE_DEPTH = 8000
@@ -326,13 +333,9 @@ def main():
 
     # Before any app code: a death after this line is the app's.
     reply({"started": sys.version.split()[0]})
-    # Registered before the app's own, so it runs after all of them: a
-    # shutdown that ends before it (os._exit in an atexit handler or a
-    # thread, even os._exit(0)) is the app ending the process.
-    atexit.register(reply, {"bye": True})
     line = requests.readline()
     if not line:
-        return 0
+        return CLEAN_EXIT
     hello = json.loads(line)
     sys.argv = list(hello["argv"])
     PROBE[0] = bool(hello.get("stdout_to_stderr"))
@@ -348,7 +351,7 @@ def main():
     while True:
         line = requests.readline()
         if not line:
-            return 0
+            return CLEAN_EXIT
         message = json.loads(line)
         if message.get("op") == "end":
             # The runner is done: what the app printed is flushed now, ahead
