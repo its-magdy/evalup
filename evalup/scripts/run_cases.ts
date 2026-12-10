@@ -6281,7 +6281,14 @@ export async function main(argv: string[]): Promise<number> {
       b("dry_run"), s("baseline_verdicts"), notBefore, s("cost_from"), s("plan")));
   } catch (e) {
     if (e instanceof RunnerExit) {
-      await pyPrint(dumps(e.payload(), { indent: 2, ensureAscii: false }));
+      try {
+        await pyPrint(dumps(e.payload(), { indent: 2, ensureAscii: false }));
+      } catch (printed) {
+        // The payload's write to a closed reader: BrokenPipeError raised while RunnerExit was handled, uncaught.
+        if (!(printed instanceof BrokenPipeError)) throw printed;
+        return await endWorkers(1, false, chainedTraceback(
+          `Traceback (most recent call last):\n  File "run_cases", in main\n${pyErrorText(e)}\n`, printed));
+      }
       return await endWorkers(e.code);
     }
     // Uncaught in Python's runner: stdout flushed, then the SystemExit message or the traceback (PyErr_Print),
@@ -6291,9 +6298,15 @@ export async function main(argv: string[]): Promise<number> {
       return endWorkers(code, false, message);
     }
     if (e instanceof PyBaseExit) return endWorkers(1, e.interrupt, e.traceback);
-    writeStderr(`Traceback (most recent call last):\n${e instanceof Error ? (e.stack ?? "") : ""}\n` +
-      `${pyErrorText(e)}\n`);
-    await pyPrint(dumps(new PyDict<unknown>([["error", `internal error: ${pyErrorText(e)}`]])));
+    const traceback = `Traceback (most recent call last):\n${e instanceof Error ? (e.stack ?? "") : ""}\n` +
+      `${pyErrorText(e)}\n`;
+    writeStderr(traceback);
+    try {
+      await pyPrint(dumps(new PyDict<unknown>([["error", `internal error: ${pyErrorText(e)}`]])));
+    } catch (printed) {
+      if (!(printed instanceof BrokenPipeError)) throw printed;
+      return await endWorkers(1, false, chainedTraceback(traceback, printed));
+    }
     return endWorkers(EXIT_INTERNAL);
   }
 }
@@ -6423,6 +6436,12 @@ async function endWorkers(code: number, interrupt = false, stderrAfter = ""): Pr
   }
   if (interrupt) dieAs(null, "SIGINT");
   return code;
+}
+
+/** Python's traceback for `second`, raised while the exception `first` (its traceback) was handled. */
+function chainedTraceback(first: string, second: Error): string {
+  return `${first}\nDuring handling of the above exception, another exception occurred:\n\n` +
+    `Traceback (most recent call last):\n  File "run_cases", in main\n${pyErrorText(second)}\n`;
 }
 
 /** The exit status sys.exit(code) gives, and what it prints on stderr: None 0, an int itself, anything else
