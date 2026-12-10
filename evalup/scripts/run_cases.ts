@@ -1594,7 +1594,8 @@ const SIGINT_IGNORED = SIGNAL_HANDLER_AT_START(osConstants.signals.SIGINT) === 1
 
 /** The signals whose default action ended Python's one process, the app with it. The function worker has a session
  * of its own (a Ctrl-C at the terminal reaches only this process, which forwards it one for one), so it gets none of
- * them from the terminal or a kill of this process group: while it lives, each kills it first and is then re-raised.
+ * them from the terminal or a kill of this process group: while it lives, each goes to the worker's process group
+ * (the processes the app started get it, as they did in Python's group), the worker is killed, and it is re-raised.
  * Not one ignored at start (nohup's SIGHUP): Python's runner kept it ignored. */
 const DEATH_SIGNALS = (["SIGTERM", "SIGHUP", "SIGQUIT"] as const)
   .filter((name) => SIGNAL_HANDLER_AT_START(osConstants.signals[name]) !== 1n);
@@ -1607,13 +1608,15 @@ let SIGINT_LISTENING = false;
 let INTERRUPT_WAKE = Promise.withResolvers<void>();
 
 function onSigint(): void {
+  let app = false;
   for (const worker of SIGINT_WORKERS) {
-    if (worker.phase !== "idle") {
-      worker.forwardSigint();
-      return;
-    }
+    // To the worker's whole group, wherever this process is: the processes the app started were in Python's process
+    // group, and a Ctrl-C reached them. The worker raises it in app code or its shutdown, and otherwise tells this
+    // process, which raises it in its own code anyway.
+    worker.forwardSigint();
+    if (worker.phase !== "idle") app = true;
   }
-  interruptRunner();
+  if (!app) interruptRunner();
 }
 
 /** A KeyboardInterrupt in the runner's own code: raised at its next checkpoint, a sleep woken at once. */
@@ -1753,6 +1756,7 @@ export class FunctionWorker {
     this.requests?.on("error", () => undefined);
     this.deathListeners = DEATH_SIGNALS.map((name) => {
       const listener = (): void => {
+        this.signalGroup(name);
         this.kill();
         this.removeDeathListeners();
         process.kill(process.pid, name);
@@ -1774,10 +1778,26 @@ export class FunctionWorker {
     for (const [name, listener] of this.deathListeners) process.removeListener(name, listener);
   }
 
-  /** A SIGINT to the app, raised where Python raised it: one for each this process got (the worker's own session
-   * keeps a Ctrl-C at the terminal from reaching it directly). */
+  /** A SIGINT to the app, one for each this process got (the worker's own session keeps a Ctrl-C at the terminal
+   * from reaching it directly): to its process group, the processes the app started with it. */
   forwardSigint(): void {
-    if (this.status === null) this.proc.kill("SIGINT");
+    this.signalGroup("SIGINT");
+  }
+
+  /** `name` to the worker's process group (it leads one: its own session), as a kill of Python's group reached the
+   * processes the app started; to the worker alone if that fails. Not once the worker is gone: its group id may then
+   * be another's. */
+  private signalGroup(name: NodeJS.Signals): void {
+    if (this.status !== null || this.proc.pid === undefined) return;
+    try {
+      process.kill(-this.proc.pid, name);
+    } catch {
+      try {
+        this.proc.kill(name);
+      } catch {
+        // gone already
+      }
+    }
   }
 
   /** An exchange during which app code runs. */
