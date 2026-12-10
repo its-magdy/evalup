@@ -7,8 +7,8 @@
 //     arithmetic on counts goes through intOf/intAdd/intSub, which follow Python's.
 //   - `map(str, x)` over a value that is not a list iterates it as Python would (a str by code point, a dict by
 //     key) and raises Python's TypeError for one that is not iterable, through pyIter.
-//   - TEMPORARY (stage 3): run_cases --verify is started with _common.siblingArgv(<scripts>/run_cases.py), which
-//     is the Python until run_cases.ts exists. Messages keep the run_cases.py wording.
+//   - run_cases --verify is started with _common.scriptArgv(<scripts>/run_cases.ts) (stage 3). Messages keep the
+//     run_cases.py wording.
 import { readdirSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
@@ -21,7 +21,7 @@ import {
   osPath,
   requireRange,
   scoringComparison,
-  siblingArgv,
+  scriptArgv,
   spawnEnv,
   unsafeCaseId,
   writeStdout,
@@ -155,11 +155,11 @@ class TimeoutExpired extends Error {
 
 /** verify_reasons: run_cases.py --verify, as a subprocess like every scorer call here. */
 export function verifyReasons(runDir: string): string[] {
-  const runner = osPath.join(osPath.dirname(osPath.abspath(import.meta.path)), "run_cases.py");
+  const runner = osPath.join(osPath.dirname(osPath.abspath(import.meta.path)), "run_cases.ts");
   let proc: { returncode: number; stdout: string };
   let payload: JsonValue;
   try {
-    const argv = [...siblingArgv(runner), "--verify", runDir];
+    const argv = [...scriptArgv(runner), "--verify", runDir];
     let child: ReturnType<typeof Bun.spawnSync>;
     try {
       child = Bun.spawnSync(argv, {

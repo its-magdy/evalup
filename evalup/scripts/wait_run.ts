@@ -6,12 +6,6 @@
 // (mach_absolute_time on macOS, so a machine asleep does not run the --timeout-s clock down), and each sleep is
 // min(--interval-s, what is left), as time.sleep is called.
 //
-// TEMPORARY: plan_of imports run_cases.plan_sha256_of in Python. run_cases is ported in stage 3; until then the
-// four definitions it needs (canonical_json, sha256_of, the two default blocks, validate_execution_block) are
-// copied below, verbatim in behaviour, and are to be replaced by that import. No CLI imports another CLI's main;
-// these are not mains.
-import { createHash } from "node:crypto";
-
 import { ArgumentParser } from "./_argparse.ts";
 import {
   addVersionFlag,
@@ -33,12 +27,8 @@ import {
   dumps,
   get,
   isDict,
-  isInt,
-  isNumber,
-  items,
   loads,
   pyDict,
-  pyTypeName,
   truthy,
 } from "./_pyjson.ts";
 import { type PyFloat, type PyFloatValue, float, roundF, toNumber } from "./_pynum.ts";
@@ -48,14 +38,13 @@ import {
   decodeTextFile,
   replaceMicrosecond,
   rstrip,
-  sortedStrs,
   split,
   splitlines,
   strftime,
   strip,
   utcNow,
-  utf8Encode,
 } from "./_pystr.ts";
+import { planSha256Of } from "./run_cases.ts";
 
 const STILL_RUNNING = 3;
 const RUNNER_GONE = 4;
@@ -141,80 +130,6 @@ export function runnerProcess(runDir: string): string {
   }
   return "gone";
 }
-
-// -- TEMPORARY copies from run_cases.py (stage 3 replaces them with an import) --------------------------------
-
-const SCORING_DEFAULTS = (): PyDict<JsonValue> =>
-  pyDict<JsonValue>({
-    oos_route: null,
-    id_pattern: null,
-    float_tolerance: float(0),
-    repeat_threshold: 3,
-    call_budget: 15,
-    fail_on_errored_calls: false,
-    scorer_timeout_s: 30,
-  });
-const EXECUTION_DEFAULTS = (): PyDict<JsonValue> =>
-  pyDict<JsonValue>({
-    timeout_s: null,
-    max_attempts: 3,
-    backoff_s: [1, 4],
-    infra_rate_abort: 0.25,
-    insecure_tls: false,
-    max_turns: 12,
-  });
-
-/** run_cases.RunnerExit, as far as plan_sha256_of can tell: a plan the runner would refuse. */
-class RunnerExit extends Error {}
-
-/** run_cases.validate_execution_block: the defaults filled in, or RunnerExit. */
-function validateExecutionBlock(plan: PyDict<JsonValue>): void {
-  for (const [name, defaults] of [
-    ["scoring", SCORING_DEFAULTS()],
-    ["execution", EXECUTION_DEFAULTS()],
-  ] as const) {
-    let block = get(plan, name);
-    if (block === null) block = new PyDict<JsonValue>();
-    if (!isDict(block)) throw new RunnerExit(`${name} must be an object, got ${pyTypeName(block)}`);
-    const own = block;
-    const unknown = sortedStrs([...own.keys()].filter((k) => !defaults.has(k)));
-    if (unknown.length > 0) throw new RunnerExit(`unknown key(s) in ${name}: ${unknown.join(", ")}`);
-    const merged = new PyDict<JsonValue>(defaults.entries());
-    for (const [k, v] of items(own)) merged.set(k, v);
-    plan.set(name, merged);
-  }
-  const execution = plan.get("execution") as PyDict<JsonValue>;
-  const attempts = execution.get("max_attempts");
-  if (!isInt(attempts) || attempts < 1) throw new RunnerExit("execution.max_attempts");
-  const backoff = execution.get("backoff_s");
-  if (!Array.isArray(backoff) || BigInt(backoff.length) !== BigInt(attempts) - 1n) {
-    throw new RunnerExit("execution.backoff_s");
-  }
-  const rate = execution.get("infra_rate_abort");
-  if (!isNumber(rate) || !(0 < toNumber(rate) && toNumber(rate) <= 1)) throw new RunnerExit("execution.infra_rate_abort");
-  const cap = execution.get("max_turns");
-  if (!isInt(cap) || cap < 2) throw new RunnerExit("execution.max_turns");
-}
-
-/** run_cases.plan_sha256_of: the `plan_sha256` the manifest records for this plan, or null for a plan the runner
- * would refuse. */
-function planSha256Of(plan: JsonValue): string | null {
-  if (!isDict(plan)) return null;
-  // copy.deepcopy in Python: validate_execution_block replaces two top-level values and mutates nothing nested,
-  // so a copy of the top level is the same.
-  const copy = new PyDict<JsonValue>((plan).entries());
-  try {
-    validateExecutionBlock(copy);
-  } catch (e) {
-    if (e instanceof RunnerExit) return null;
-    throw e;
-  }
-  return createHash("sha256")
-    .update(utf8Encode(dumps(copy, { sortKeys: true, separators: [",", ":"], ensureAscii: false })))
-    .digest("hex");
-}
-
-// -- end of the TEMPORARY copies ---------------------------------------------------------------------------------
 
 /** plan_of: #153, the plan file this run started from, or null. */
 function planOf(runDir: string, doc: PyDict<JsonValue>): string | null {

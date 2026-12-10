@@ -11,9 +11,6 @@
 //   - A file is read as Python's open().read() reads it (_common.loadText: strict UTF-8, universal newlines), then
 //     _yaml11.loadYaml; a rubric file as bytes, decoded strictly with no newline translation, as Python does.
 //
-// TEMPORARY: template_entries imports run_cases.sha256_of in Python. run_cases is ported in stage 3; until then
-// sha256_of and the canonical_json it calls are copied below, verbatim in behaviour, and are to be replaced by that
-// import.
 import { createHash } from "node:crypto";
 import { type Dirent, readFileSync, readdirSync, statSync } from "node:fs";
 
@@ -55,9 +52,9 @@ import {
   splitlines,
   strip,
   utf8Decode,
-  utf8Encode,
 } from "./_pystr.ts";
 import { YamlError, type YamlValue, loadYaml } from "./_yaml11.ts";
+import { sha256Of } from "./run_cases.ts";
 
 type Dict = PyDict<JsonValue>;
 
@@ -66,20 +63,6 @@ const SCORING_FIELDS = ["oos_handling", "record_id_pattern"] as const;
 // The profile keys the combined document carries under "profile": what make_plan.py and validate_cases.py
 // --profile read.
 const PROFILE_FIELDS = ["schema_version", "stage", "judge", "business_rules", "risks", "app_model"] as const;
-
-// -- TEMPORARY copies from run_cases.py (stage 3 replaces them with an import) ----------------------------------
-
-/** run_cases.canonical_json: sort_keys, tight separators, ensure_ascii=False, as UTF-8 bytes. */
-function canonicalJson(obj: unknown): Uint8Array {
-  return utf8Encode(dumps(obj, { sortKeys: true, separators: [",", ":"], ensureAscii: false }));
-}
-
-/** run_cases.sha256_of. */
-function sha256Of(obj: unknown): string {
-  return createHash("sha256").update(canonicalJson(obj)).digest("hex");
-}
-
-// -- end of the TEMPORARY copies ---------------------------------------------------------------------------------
 
 // -- Python's standard library, where Node differs ---------------------------------------------------------------
 
