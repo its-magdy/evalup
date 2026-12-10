@@ -143,6 +143,7 @@ and no Python; Python stays a dev-only requirement until stage 6.
 | — | `spyOn(module, "f")` does not reach the module's own calls to `f` | a twin of a `mock.patch.object(module, …)` test fakes one level down (`wait_run`'s twin puts a `ps` on PATH) (2a) |
 | `"\u00e9"` in source is one character | Bun escapes non-ASCII in a template literal, so `String.raw` keeps `\u00e9` as six characters | write the character itself, or a plain string literal (2b-E) |
 | 3.11.11 and 3.11.14 differ in `urlsplit`'s bracket checks (`http://a[::1]:8080/x` parses on .11, raises `Invalid IPv6 URL` on .14) | — | the port follows the newest 3.11, which `uv run --python 3.11` and CI's `setup-python "3.11"` both run (3.11.14 on 2026-12-10); `.tool-versions`' 3.11.11 is the dev pin, chosen for 3.12's `sum()`, not for a patch level (3) |
+| 3.11.14 → 3.11.18 are security releases: `http.client` bounds interim responses and trailers at 100 and reads a declared body in 1 MiB-and-doubling chunks; `http.cookiejar` refuses a negative `Version`. uv and CI's setup-python stop at 3.11.14 | — | **the port follows 3.11.18** for the stdlib it reimplements (`_pyhttp`, `_cookiejar`), proven against `python:3.11-slim` in Docker; for everything else 3.11.14 and 3.11.18 agree (3-B) |
 
 Measured on Bun 1.4.3 (and 1.4.2 where named), 2026-12-07; the rows marked 2a on 2026-12-08, 2b on 2026-12-09. The
 `worker.terminate()` row is from the plan's own measurements; every other
@@ -194,6 +195,36 @@ row was re-run while this doc was written.
     warning and `LoadError` (both exit 1 in `converse`). evalup writes that
     file with mode 0600 (3-C).
 
+15. TLS through Bun's BoringSSL, not OpenSSL (3-B), each measured:
+    (a) a TLS 1.3 server that requires a client certificate sends its
+    alert after the handshake; Bun reports no error, so the TypeScript
+    records `connection` ("Remote end closed connection without
+    response") where Python records `transport`. evalup sends no client
+    certificate, so such an app fails every call either way.
+    (b) BoringSSL offers no CBC-SHA2 suites and no X448, FFDHE or (by
+    default) P-521 group: a server offering only those fails the
+    handshake (`transport`) where Python gets a reply.
+    (c) Over TLS, a server that sends a large reply and then closes with
+    the request body unread (an RST): Bun has already read the reply, so
+    the TypeScript gets it whole; Python, reading lazily, loses the
+    unread rest (`connection`) or times out.
+    (d) The trust store: Bun's bundled roots plus `NODE_EXTRA_CA_CERTS`,
+    against OpenSSL's default paths; `SSL_CERT_FILE` and `SSL_CERT_DIR`
+    agree (cutover item, §11).
+    (e) Library text: `_ssl.c` line numbers are 3.11.14's, and OpenSSL's
+    wording varies by version (`record layer failure` in 3.5.4,
+    `WRONG_VERSION_NUMBER` in 3.5.9).
+16. Hosts and ports `_pyhttp` does not reproduce (3-B): a non-ASCII host
+    name is refused as `transport` by name (Python's IDNA 2003 nameprep
+    is not ported: `straße` is `strasse` there); macOS and Windows
+    system proxy settings are not read (the `*_proxy` variables are);
+    `file:`, `data:` and FTP past its connect are not ported (no evalup
+    URL reaches them).
+17. Timing: where Python's outcome depends on a race (a server closing
+    within ~100 µs of the TLS ClientHello, EPIPE vs ECONNRESET on an
+    upload), the TypeScript matches Python's usual outcome, not its
+    distribution (3-B).
+
 Anything else that differs is a bug. A porter who needs another line asks
 the coordinator; it is not added in a porting PR.
 
@@ -213,7 +244,7 @@ the coordinator; it is not added in a porting PR.
 | 2b-D | `validate_cases`, `convert_suite`, `rule_report` | lane | done (#231) |
 | 2b-E | `build_review_viewer`, `judge_run` | lane | done (#228) |
 | 3-A | `_sse`, `_exec` (`exec_shim` stays Python: it is the fake app) | lane | done (#235) |
-| 3-B | new shared `_pyhttp` (http.client's reader and urllib's handlers on `node:net`/`node:tls`), `_jaeger` | lane | in progress |
+| 3-B | new shared `_pyhttp` (http.client's reader and urllib's handlers on `node:net`/`node:tls`), `_jaeger` | lane | done (#234) |
 | 3-C | new shared `_cookiejar` (`http.cookiejar`, `LWPCookieJar` for `converse`) | lane | done (#233) |
 | 3 | `run_cases` in five commits: plan and validation; HTTP and SSE; exec mode (and function mode's Python worker); scoring; verify, resume, seal | serial, after 3-A–C | not started |
 | 4 | `converse` → `sim_run`; `sim_replay`, `prelook_fix`. `converse`'s `flock` becomes an `O_EXCL` lockfile holding pid and start time | two lanes | not started |
@@ -542,6 +573,12 @@ The reviewer gets the diff and the Python source, not the porter's summary.
   closed: Python's `sys.stdin` is None (a traceback, exit 1), the
   TypeScript reports `-: no cases (empty input)`, exit 2 (2b-D). Each is
   either added to §4 or closed at cutover.
+- 5 (owner), from 3-B: **the TLS trust store.** Python trusts OpenSSL's
+  default paths (on Linux, the system store a company CA is installed
+  into); Bun trusts its bundled roots and `NODE_EXTRA_CA_CERTS`, and its
+  `--use-system-ca` / `NODE_USE_SYSTEM_CA=1` showed no effect on macOS. An
+  app signed by an internal CA may work under Python and fail under Bun.
+  Not measured: the macOS keychain, and Linux's system store.
 - 5 (owner): floor 1.4.3 plus `--tsconfig-override`, or floor 1.4.2 and
   the `tsconfig.json` case in §6 left open. And `BUN_OPTIONS`.
 - 3, before `run_cases` (the shared clean-up), from 3-A's and 3-C's reviews:
@@ -561,6 +598,8 @@ The reviewer gets the diff and the Python source, not the porter's summary.
     it): CPython times out at once on macOS (no `os.waitid`) and waits for
     the command on Linux; `_exec.ts` waits on both, and Bun prints a
     `TimeoutNaNWarning`. Branch per platform in `waitExit`.
+  - **`_cookiejar` to 3.11.18**: refuse a cookie with a negative
+    `Version` (set_ok, return_ok, `_normalized_cookie_tuples`).
   - Bun, not fixed: after an EMFILE, `Bun.spawn` fails with EBADF even
     with 6–40 fds free again; Python starts the command once 8 are free.
 - 5 (cutover), from 2b:
