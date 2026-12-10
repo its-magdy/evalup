@@ -6,47 +6,58 @@ Python for this one job (docs/ts-port-handoff.md SS10). The runner starts this
 script once, at pre-flight, and it does what run_cases.py's load_entrypoint
 and send_function did in-process:
 
-  - load_entrypoint: sys.path gets the app root, the module is imported and
-    the attribute checked callable. Any failure is reported with run_cases.py's
-    exact pre-flight message, so it stays exit 3.
+  - load_entrypoint: sys.argv becomes the runner's own, sys.path gets the app
+    root, the module is imported and the attribute checked callable. Any
+    failure is reported with run_cases.py's exact pre-flight message, so it
+    stays exit 3.
   - send_function: one call per case, timed with time.time() around the call
     alone. An exception is `connection` "<Type>: <message>", a str becomes
     {"text": ...}, anything but a dict is `transport`, and int(status) is
     taken here -- every Python-side conversion happens in Python.
 
-The channel is private: requests arrive on fd 3 and replies leave on fd 4,
-one JSON object per line. Fd 0, 1 and 2 are the runner's own, so whatever the
-callable reads or prints goes where it went when it ran inside the runner;
-stdout and stderr are flushed before each reply, so the callable's output
-lands before anything the runner writes after the call. Under --probe the
-runner asks for sys.stdout = sys.stderr, as run_cases.py's
+THE CHANNEL is private: requests arrive on fd 3 and replies leave on fd 4, one
+JSON object per line; the worker moves both to high, close-on-exec fds at
+once, so the callable's own fd 3 and 4 are as unopened as they were in the
+runner. Fd 0, 1 and 2 are the runner's own, buffered as they were in the
+runner's process: the callable's prints land when Python would have flushed
+them (the runner ends the worker before it writes its own stdout). Under
+--probe the runner asks for sys.stdout = sys.stderr, as run_cases.py's
 contextlib.redirect_stdout(sys.stderr) did.
 
-The result dict was used in memory by the Python runner. It crosses here as
-JSON (json.dumps, ensure_ascii=False), with three things computed in Python
-so the runner never has to guess at a Python value:
-  key    -- run_cases.body_key(result) (json.dumps sort_keys, default=repr,
-            else repr), which repeated_5xx compares;
-  error  -- the TypeError/ValueError json.dumps raises on a result it cannot
-            write, first for the answer (result["text"]) and then for the
-            whole dict, in the order run_cases.py met them; the runner raises
-            it as the Python runner did (exit 1);
-  body   -- json.dumps(result) when it can be written, else null;
-  printable -- for such a result, json.dumps(result, default=str): what
-            --probe prints (probe_print's default=str), else null.
-SystemExit from the import or the call is reported as {"exit": code}, so the
-runner exits as the Python runner did. Stdlib only, Python 3.9 compatible.
-This is the one .py that survives the cutover (stage 5).
+THE RESULT keeps Python's types across the wire (the "typed encoding"): plain
+JSON for None, bool, int, float, str, list and str-keyed dicts; a marked
+object {"$evalup": "tuple" | "dict" | "object", ...} for a tuple, a dict with
+a key that is not a str (each key kept as its type), and any other object
+(its type name, repr(), str() and bool(), or the exception each raised). So
+every isinstance check the runner makes (dotted_get, response_tool_calls,
+route/result/session/trace-id/clarify, the writes) sees what in-process Python
+saw, and json.dumps fails where Python's did. Also computed here, in Python:
+body_key(result) (repeated_5xx's comparison), or the exception it raised.
+
+A BaseException that is not an Exception (KeyboardInterrupt, SystemExit, a
+custom one) from the import or the call is reported, and the runner ends as
+Python's runner ended: its exit code, SIGINT for KeyboardInterrupt, or 1 with
+the traceback. A worker that dies (os._exit, a signal) ends the runner with
+the same status. Stdlib only, Python 3.9 compatible. This is the one .py that
+survives the cutover (stage 5).
 """
-import contextlib
+import fcntl
 import importlib
 import json
 import os
 import sys
 import time
+import traceback
 
 REQUESTS_FD = 3
 REPLIES_FD = 4
+MARK = "$evalup"
+# The runner parses the wire with a bounded recursion; a result nested deeper
+# than this has the rest replaced by a placeholder (see to_wire).
+MAX_WIRE_DEPTH = 8000
+TUPLE_OPEN = '{"' + MARK + '": "tuple", "items": '
+DICT_OPEN = '{"' + MARK + '": "dict", "items": ['
+DEEP_MARK = '{"' + MARK + '": "deep"}'
 
 
 def body_key(body):
@@ -58,37 +69,103 @@ def body_key(body):
         return repr(body)
 
 
-def dump_error(result):
-    """The first error run_cases.py would meet writing this result: its
-    answer (response_record dumps a non-str `text`), then the dict itself
-    (response.json), as [where, type name, message]. None when both can be
-    written."""
-    answer = result.get("text") if "text" in result else None
-    if answer is not None and not isinstance(answer, str):
-        try:
-            json.dumps(answer, ensure_ascii=False)
-        except (TypeError, ValueError) as exc:
-            return ["answer", type(exc).__name__, str(exc)]
+def attempt(fn, *args):
+    """{"value": fn(*args)} or {"error": [type name, message]}."""
     try:
-        json.dumps(result, ensure_ascii=False)
-    except (TypeError, ValueError) as exc:
-        return ["body", type(exc).__name__, str(exc)]
-    return None
+        return {"value": fn(*args)}
+    except Exception as exc:  # noqa: BLE001 - raised later, where Python would
+        return {"error": [type(exc).__name__, str(exc)]}
 
 
-def printable(result):
-    """--probe's view of a body json.dumps cannot write: probe_print dumps it
-    with default=str. None when even that fails (probe_print's own except)."""
-    try:
-        return json.dumps(result, ensure_ascii=False, default=str)
-    except (TypeError, ValueError):
-        return None
+def opaque(x):
+    out = {MARK: "object", "type": type(x).__name__}
+    for name, fn in (("repr", repr), ("str", str), ("bool", bool)):
+        out[name] = attempt(fn, x)
+    return out
 
 
-def flush():
-    for stream in (sys.stdout, sys.stderr):
-        with contextlib.suppress(OSError, ValueError, AttributeError):
-            stream.flush()
+def scalar(x):
+    return x is None or isinstance(x, (bool, int, float, str))
+
+
+def to_wire(x):
+    """The typed wire text of `x`, built without recursion."""
+    out = []
+    stack = [("v", x, 1)]
+    while stack:
+        entry = stack.pop()
+        if entry[0] == "t":
+            out.append(entry[1])
+            continue
+        kind, value, depth = entry
+        if depth > MAX_WIRE_DEPTH:
+            # Past what the runner parses: a placeholder. Nothing reads that
+            # deep, and json.dumps fails long before it (~990 levels), as
+            # Python's write of the whole result did.
+            out.append(DEEP_MARK)
+            continue
+        if kind == "k" and not scalar(value) and not isinstance(value, tuple):
+            out.append(json.dumps(opaque(value)))
+        elif scalar(value):
+            out.append(json.dumps(value))
+        elif isinstance(value, list):
+            push_seq(stack, out, value, depth)
+        elif isinstance(value, tuple):
+            out.append(TUPLE_OPEN)
+            stack.append(("t", "}"))
+            push_seq(stack, out, value, depth + 1, kind)
+        elif isinstance(value, dict):
+            pairs = list(value.items())
+            if MARK not in value and all(isinstance(k, str) for k, _ in pairs):
+                out.append("{")
+                stack.append(("t", "}"))
+                for i in range(len(pairs) - 1, -1, -1):
+                    stack.append(("v", pairs[i][1], depth + 1))
+                    stack.append(("t", json.dumps(pairs[i][0]) + ": "))
+                    if i:
+                        stack.append(("t", ", "))
+            else:
+                out.append(DICT_OPEN)
+                stack.append(("t", "]}"))
+                for i in range(len(pairs) - 1, -1, -1):
+                    stack.append(("t", "]"))
+                    stack.append(("v", pairs[i][1], depth + 2))
+                    stack.append(("t", ", "))
+                    stack.append(("k", pairs[i][0], depth + 2))
+                    stack.append(("t", "["))
+                    if i:
+                        stack.append(("t", ", "))
+        else:
+            out.append(json.dumps(opaque(value)))
+    return "".join(out)
+
+
+def push_seq(stack, out, seq, depth, kind="v"):
+    out.append("[")
+    stack.append(("t", "]"))
+    items = list(seq)
+    for i in range(len(items) - 1, -1, -1):
+        # A tuple key's items are keys too: hashable, each kept as its type.
+        stack.append(("k" if kind == "k" else "v", items[i], depth + 1))
+        if i:
+            stack.append(("t", ", "))
+
+
+def base_exception(exc):
+    """A BaseException the runner re-raises as Python's runner died of it."""
+    return {"base": {
+        "last": "".join(
+            traceback.format_exception_only(type(exc), exc)).rstrip("\n"),
+        "traceback": "".join(traceback.format_exception(
+            type(exc), exc, exc.__traceback__)),
+        "interrupt": isinstance(exc, KeyboardInterrupt)}}
+
+
+def exit_reply(exc):
+    code = exc.code
+    if code is None or isinstance(code, (bool, int)):
+        return {"exit": code}
+    return {"exit": str(code)}
 
 
 def load(hello):
@@ -129,35 +206,45 @@ def call(target, request_body):
         status = int(result.get("status", 200))
     except Exception as exc:  # noqa: BLE001 - raised in the runner, as before
         return {"raise": [type(exc).__name__, str(exc)]}
-    error = dump_error(result)
-    return {"status": status, "latency_s": latency,
-            "body": None if error else json.dumps(result, ensure_ascii=False),
-            "printable": printable(result) if error else None,
-            "key": body_key(result), "error": error}
+    body = attempt(to_wire, result)
+    # body_key runs user code (default=repr), so only where run_cases.py
+    # ran it: a 5xx it may retry.
+    key = attempt(body_key, result) if 500 <= status < 600 else None
+    return {"result": {"status": status, "latency_s": latency, "body": body,
+                       "key": key}}
+
+
+def high_fd(fd):
+    """`fd` moved past the callable's reach: duplicated close-on-exec at
+    100 or above, the original closed."""
+    cmd = getattr(fcntl, "F_DUPFD_CLOEXEC", fcntl.F_DUPFD)
+    moved = fcntl.fcntl(fd, cmd, 100)
+    os.set_inheritable(moved, False)
+    os.close(fd)
+    return moved
 
 
 def main():
-    requests = os.fdopen(REQUESTS_FD, "rb", buffering=0)
-    replies = os.fdopen(REPLIES_FD, "wb", buffering=0)
+    requests = os.fdopen(high_fd(REQUESTS_FD), "rb", buffering=0)
+    replies = os.fdopen(high_fd(REPLIES_FD), "wb", buffering=0)
 
     def reply(obj):
-        flush()
         replies.write((json.dumps(obj) + "\n").encode("utf-8"))
 
     line = requests.readline()
     if not line:
         return 0
     hello = json.loads(line)
+    sys.argv = list(hello["argv"])
     if hello.get("stdout_to_stderr"):
-        # --probe: run_cases.py ran the import and the call under
-        # contextlib.redirect_stdout(sys.stderr), so stdout stays the one
-        # JSON report.
         sys.stdout = sys.stderr
     try:
         target, answer = load(hello)
     except SystemExit as exc:
-        reply({"exit": exc.code if isinstance(exc.code, (int, type(None)))
-               else str(exc.code)})
+        reply(exit_reply(exc))
+        return 0
+    except BaseException as exc:  # noqa: BLE001 - re-raised by the runner
+        reply(base_exception(exc))
         return 0
     reply(answer)
     if target is None:
@@ -170,9 +257,10 @@ def main():
         try:
             answer = call(target, body)
         except SystemExit as exc:
-            reply({"exit": exc.code
-                   if isinstance(exc.code, (int, type(None)))
-                   else str(exc.code)})
+            reply(exit_reply(exc))
+            return 0
+        except BaseException as exc:  # noqa: BLE001 - re-raised by the runner
+            reply(base_exception(exc))
             return 0
         reply(answer)
 
