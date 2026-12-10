@@ -634,6 +634,14 @@ interface Call {
 }
 
 const inFlight = new Set<Call>();
+/** Every call in flight, managed or not. */
+const live = new Set<Call>();
+
+/** A KeyboardInterrupt in the caller while calls run: each call's process group goes, as _run's `finally` killed it
+ * in Python before the exception went on. */
+export function killCalls(): void {
+  for (const call of live) if (call.proc !== null) killGroup(call.proc);
+}
 
 function onSigterm(): void {
   for (const call of inFlight) if (call.proc !== null) killGroup(call.proc);
@@ -655,16 +663,21 @@ export async function run(
   secrets: readonly Secret[] = [],
 ): Promise<ExecResult> {
   const call: Call = { proc: null };
-  // signal.getsignal(SIGTERM) is SIG_DFL: not ignored (inherited), and no listener but this one.
-  const managed = !SIGTERM_IGNORED && process.listeners("SIGTERM").every((l) => l === onSigterm);
-  if (!managed) return runInner(argv, executable, cwd, env, body, timeout, secrets, call);
-  if (process.listenerCount("SIGTERM") === 0) process.on("SIGTERM", onSigterm);
-  inFlight.add(call);
+  live.add(call);
   try {
-    return await runInner(argv, executable, cwd, env, body, timeout, secrets, call);
+    // signal.getsignal(SIGTERM) is SIG_DFL: not ignored (inherited), and no listener but this one.
+    const managed = !SIGTERM_IGNORED && process.listeners("SIGTERM").every((l) => l === onSigterm);
+    if (!managed) return await runInner(argv, executable, cwd, env, body, timeout, secrets, call);
+    if (process.listenerCount("SIGTERM") === 0) process.on("SIGTERM", onSigterm);
+    inFlight.add(call);
+    try {
+      return await runInner(argv, executable, cwd, env, body, timeout, secrets, call);
+    } finally {
+      inFlight.delete(call);
+      if (inFlight.size === 0) process.removeListener("SIGTERM", onSigterm);
+    }
   } finally {
-    inFlight.delete(call);
-    if (inFlight.size === 0) process.removeListener("SIGTERM", onSigterm);
+    live.delete(call);
   }
 }
 

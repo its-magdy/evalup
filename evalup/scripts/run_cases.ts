@@ -1293,10 +1293,10 @@ export async function sendHttp(url: string, method: string, headers: PyDict<unkn
     // socket.settimeout's checks happen inside urlopen (create_connection), and what they raise is not an OSError,
     // so it leaves send_http as it came.
     const seconds = pySocketTimeout(timeout);
-    const response = await urlopen(request, { timeout: seconds, context: sslContext(insecure) });
+    const response = await interruptible(urlopen(request, { timeout: seconds, context: sslContext(insecure) }));
     try {
       status = response.getcode();
-      raw = await response.read();
+      raw = await interruptible(response.read());
       for (const [k, v] of response.info().items()) responseHeaders.set(k, v);
       setCookies = response.info().getAll("Set-Cookie") ?? [];
     } finally {
@@ -1306,7 +1306,7 @@ export async function sendHttp(url: string, method: string, headers: PyDict<unkn
     if (e instanceof HTTPError) {
       status = e.code;
       try {
-        raw = await e.read();
+        raw = await interruptible(e.read());
       } catch (readExc) {
         if (isHTTPException(readExc) || readExc instanceof PyOSError) {
           throw new TransportError(...transportKind(readExc as Error));
@@ -1353,14 +1353,21 @@ export async function sendHttp(url: string, method: string, headers: PyDict<unkn
   ]);
 }
 
+/** _jaeger.fetch, as Python's socket read: cut short by a SIGINT. */
+function jaegerFetch(location: string, traceId: string): Promise<JsonValue[]> {
+  return interruptible(_jaeger.fetch(location, traceId));
+}
+
 /** send_exec: invocation.mode: exec, one process per call (scripts/_exec.ts). */
 export async function sendExec(spec: Obj, body: unknown, timeout: unknown): Promise<Obj> {
   let result: _exec.ExecResult;
   try {
-    result = await _exec.run(sub(spec, "argv") as string[], sub(spec, "executable") as string,
+    result = await interruptible(_exec.run(sub(spec, "argv") as string[], sub(spec, "executable") as string,
       sub(spec, "cwd") as string, sub(spec, "env") as _exec.Env, body, timeout as number,
-      sub(spec, "secrets") as _exec.Secret[]);
+      sub(spec, "secrets") as _exec.Secret[]));
   } catch (e) {
+    // KeyboardInterrupt: _exec.run's `finally` killed the call's process group in Python.
+    if (e instanceof PyBaseExit) _exec.killCalls();
     if (e instanceof _exec.ExecFailure) throw new TransportError(e.kind, e.message);
     throw e;
   }
@@ -1556,9 +1563,10 @@ const LIVE_WORKERS = new Set<FunctionWorker>();
 // KeyboardInterrupt, raised wherever that process was: in app code (the import, a call, a repr/str/bool asked
 // for) or in the interpreter's shutdown (the app's threads and atexit handlers, where Python prints "Exception
 // ignored" and keeps its exit code) -- both now in the worker, which this process forwards the signal to -- or in
-// the runner's own code, where this process raises it at its next checkpoint (sigintCheckpoint). In a run with no
-// function worker nothing is installed: Bun's default ends the process by SIGINT, as an uncaught KeyboardInterrupt
-// ended Python's (its traceback aside, §4.11).
+// the runner's own code, where this process raises it at its next checkpoint (sigintCheckpoint) or cuts short what
+// it awaits (interruptible: a sleep, an HTTP call, an exec call, a trace fetch), so it unwinds through the `finally`
+// blocks Python's did (the scorers' scratch dirs, an exec call's process group) and ends the run: traceback, stdout
+// flushed, SIGINT. Installed by main in every mode (unless SIGINT was ignored at start).
 
 /** sigaction(signo)'s current handler, through libc: read only at load, before any listener is added (as _exec
  * reads SIGTERM's), so an ignored signal is one inherited (nothing here ignores one). */
@@ -1621,11 +1629,33 @@ const SIGINT_WORKERS = new Set<FunctionWorker>();
 /** Where Python checks for signals in the runner's code that this port can: a KeyboardInterrupt raised there,
  * uncaught, ends the run (traceback, stdout flushed, SIGINT). */
 function sigintCheckpoint(): void {
-  if (!PENDING_INTERRUPT) return;
+  if (PENDING_INTERRUPT) raiseInterrupt();
+}
+
+/** The pending SIGINT, raised as KeyboardInterrupt in the runner's own code. */
+function raiseInterrupt(): never {
   PENDING_INTERRUPT = false;
   INTERRUPT_WAKE = Promise.withResolvers<void>();
   throw new PyBaseExit("KeyboardInterrupt", "Traceback (most recent call last):\n  File \"run_cases\", in main\n" +
     "KeyboardInterrupt\n", true);
+}
+
+const INTERRUPTED: unique symbol = Symbol("interrupted");
+
+/** `work` awaited as Python waited on a socket or a child: a SIGINT raises KeyboardInterrupt at once. What was
+ * awaited is abandoned (its rejection handled); the run ends soon after. */
+async function interruptible<T>(work: Promise<T>): Promise<T> {
+  sigintCheckpoint();
+  const done = await Promise.race([work, INTERRUPT_WAKE.promise.then((): typeof INTERRUPTED => INTERRUPTED)]);
+  if (done === INTERRUPTED) raiseInterrupt();
+  return done;
+}
+
+/** main's: a SIGINT is the runner's from the start (Python's default_int_handler), unless ignored at start. */
+function listenForSigint(): void {
+  if (SIGINT_IGNORED || SIGINT_LISTENING) return;
+  process.on("SIGINT", onSigint);
+  SIGINT_LISTENING = true;
 }
 
 
@@ -1729,8 +1759,7 @@ export class FunctionWorker {
     if (!SIGINT_IGNORED) {
       // Kept until this process ends: Bun dispatches a signal late, and a Ctrl-C the worker already took (and exited
       // after) must not then meet Bun's default action.
-      if (!SIGINT_LISTENING) process.on("SIGINT", onSigint);
-      SIGINT_LISTENING = true;
+      listenForSigint();
       SIGINT_WORKERS.add(this);
       void this.exitedPromise.then(() => SIGINT_WORKERS.delete(this));
     }
@@ -2792,7 +2821,7 @@ export class Runner {
     const traceId = health.get("trace_id") as string;
     if (pyEq(source, JAEGER_TRACE_SOURCE)) {
       try {
-        await _jaeger.fetch(location as string, traceId);
+        await jaegerFetch(location as string, traceId);
       } catch (e) {
         if (e instanceof _jaeger.JaegerError) {
           preflightFail(`traces.source: jaeger at ${pyStr(shown)}: ${e.message} -- docs/traces-jaeger.md SS1 feeds ` +
@@ -2967,7 +2996,7 @@ export class Runner {
     if (pyEq(this.traceState.get("source"), JAEGER_TRACE_SOURCE)) {
       let found: boolean;
       try {
-        found = _jaeger.spanCount(await _jaeger.fetch(location, traceId)) > 0;
+        found = _jaeger.spanCount(await jaegerFetch(location, traceId)) > 0;
       } catch (e) {
         if (e instanceof _jaeger.JaegerError) {
           this.storeError = e.message;
@@ -3021,7 +3050,7 @@ export class Runner {
     if (pyEq(this.traceState.get("source"), JAEGER_TRACE_SOURCE)) {
       const counts: number[] = [];
       try {
-        for (const tid of traceIds) counts.push(_jaeger.spanCount(await _jaeger.fetch(location, tid)));
+        for (const tid of traceIds) counts.push(_jaeger.spanCount(await jaegerFetch(location, tid)));
       } catch (e) {
         if (e instanceof _jaeger.JaegerError) {
           this.storeError = e.message;
@@ -3140,7 +3169,7 @@ export class Runner {
   ): Promise<[boolean, string | null]> {
     let spans: JsonValue[];
     try {
-      spans = await _jaeger.fetch(location, traceId);
+      spans = await jaegerFetch(location, traceId);
     } catch (e) {
       if (e instanceof _jaeger.JaegerError) return [false, `cannot read trace store: ${e.message}`];
       throw e;
@@ -5899,7 +5928,7 @@ export async function probeJaegerTrace(runner: Runner, traceId: unknown): Promis
   }
   let resourceSpans: JsonValue[];
   try {
-    resourceSpans = await _jaeger.fetch(location as string, tid);
+    resourceSpans = await jaegerFetch(location as string, tid);
   } catch (e) {
     if (e instanceof _jaeger.JaegerError) {
       return new PyDict<unknown>([["found", false], ["reason", `cannot read trace store: ${e.message}`]]);
@@ -6345,4 +6374,7 @@ function systemExit(code: unknown): [number, string] {
   return [1, pyStr(code) + "\n"];
 }
 
-if (import.meta.main) process.exit(await main(process.argv.slice(2)));
+if (import.meta.main) {
+  listenForSigint();
+  process.exit(await main(process.argv.slice(2)));
+}
