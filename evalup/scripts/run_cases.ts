@@ -17,13 +17,16 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   appendFileSync,
+  closeSync,
   copyFileSync,
   mkdirSync,
+  openSync,
   readFileSync,
   readdirSync,
   renameSync,
   rmSync,
   statSync,
+  writeSync,
 } from "node:fs";
 import { constants as osConstants } from "node:os";
 import { isatty } from "node:tty";
@@ -149,7 +152,6 @@ import {
   utcNow,
   utf8Decode,
   utf8Encode,
-  writeText,
 } from "./_pystr.ts";
 
 export type Dict = PyDict<JsonValue>;
@@ -457,7 +459,14 @@ export function deepcopy<T>(node: T): T {
 /** atomic_write: temp-then-rename (SS6). */
 export function atomicWrite(path: string, text: string): void {
   const tmp = `${path}.tmp.${process.pid}`;
-  writeText(tmp, text);
+  // open(tmp, "w") creates the file before the text is encoded: a text UTF-8 cannot encode (a lone surrogate)
+  // leaves it there, empty, as Python's does.
+  const fd = openSync(tmp, "w");
+  try {
+    writeSync(fd, utf8Encode(text));
+  } finally {
+    closeSync(fd);
+  }
   renameSync(tmp, path);
 }
 
