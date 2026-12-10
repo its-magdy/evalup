@@ -212,7 +212,7 @@ the coordinator; it is not added in a porting PR.
 | 2b-C | `gate`, `pin_baseline`, `seal_record` | lane | done (#230) |
 | 2b-D | `validate_cases`, `convert_suite`, `rule_report` | lane | done (#231) |
 | 2b-E | `build_review_viewer`, `judge_run` | lane | done (#228) |
-| 3-A | `_sse`, `_exec` (`exec_shim` stays Python: it is the fake app) | lane | in progress |
+| 3-A | `_sse`, `_exec` (`exec_shim` stays Python: it is the fake app) | lane | done (#235) |
 | 3-B | new shared `_pyhttp` (http.client's reader and urllib's handlers on `node:net`/`node:tls`), `_jaeger` | lane | in progress |
 | 3-C | new shared `_cookiejar` (`http.cookiejar`, `LWPCookieJar` for `converse`) | lane | done (#233) |
 | 3 | `run_cases` in five commits: plan and validation; HTTP and SSE; exec mode (and function mode's Python worker); scoring; verify, resume, seal | serial, after 3-A–C | not started |
@@ -544,6 +544,25 @@ The reviewer gets the diff and the Python source, not the porter's summary.
   either added to §4 or closed at cutover.
 - 5 (owner): floor 1.4.3 plus `--tsconfig-override`, or floor 1.4.2 and
   the `tsconfig.json` case in §6 left open. And `BUN_OPTIONS`.
+- 3, before `run_cases` (the shared clean-up), from 3-A's and 3-C's reviews:
+  - **One home for Python's exception classes**, `_pyexc.ts`, re-exported
+    from where they live now (`_pynum`, `_pystr`, `_pyjson`, `_cookiejar`);
+    `_sse` imports `PyKeyError` from `_cookiejar` meanwhile.
+  - **One `Request` and one `urllib.parse`**: `_cookiejar`'s move onto
+    `_pyhttp`'s (3-B).
+  - **PEP 538 belongs at the entry point.** Under a C locale CPython sets
+    `LC_CTYPE` in its own `os.environ` at startup, so every child sees it.
+    `_exec.ts` computes it once at load and only `childEnv` reads it; a
+    later change to `LC_CTYPE` is overridden there, and the other spawns
+    (`gate`, `make_plan`, `wait_run`, `judge_run`, `candidate`) do not get
+    it. Fix: set `process.env.LC_CTYPE` once at startup, in the dispatcher
+    or a shared prelude, and have `childEnv` read `process.env`.
+  - **A NaN `timeout_s`** (`make_plan --timeout-s nan`; nothing validates
+    it): CPython times out at once on macOS (no `os.waitid`) and waits for
+    the command on Linux; `_exec.ts` waits on both, and Bun prints a
+    `TimeoutNaNWarning`. Branch per platform in `waitExit`.
+  - Bun, not fixed: after an EMFILE, `Bun.spawn` fails with EBADF even
+    with 6–40 fds free again; Python starts the command once 8 are free.
 - 5 (cutover), from 2b:
   - **`convert_suite --self-check`** (2b-D): the TypeScript prints
     `{"ok": true, "pyyaml": "_yaml11", "python": <bun's execPath>}` always,
