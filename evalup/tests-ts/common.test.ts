@@ -291,6 +291,30 @@ describe("run_bounded and the exception classes", () => {
     expect(osErrorStr(new Error("boom"), "x")).toBe("boom");
     expect(osErrorStr({ code: "ENOENT" }, "café'")).toBe(`[Errno 2] No such file or directory: "café'"`);
   });
+
+  test("osErrorStr with no filename is str(OSError(errno, strerror)): the socket errors urllib reports", () => {
+    // CPython 3.11: str(ConnectionResetError(errno.ECONNRESET, os.strerror(errno.ECONNRESET))), and so on.
+    const darwin = process.platform === "darwin";
+    const cases: [string, string][] = darwin
+      ? [
+          ["ECONNRESET", "[Errno 54] Connection reset by peer"],
+          ["EPIPE", "[Errno 32] Broken pipe"],
+          ["ECONNREFUSED", "[Errno 61] Connection refused"],
+          ["ETIMEDOUT", "[Errno 60] Operation timed out"],
+          ["EADDRNOTAVAIL", "[Errno 49] Can't assign requested address"],
+          ["ENOENT", "[Errno 2] No such file or directory"],
+        ]
+      : [
+          ["ECONNRESET", "[Errno 104] Connection reset by peer"],
+          ["EPIPE", "[Errno 32] Broken pipe"],
+          ["ECONNREFUSED", "[Errno 111] Connection refused"],
+          ["ETIMEDOUT", "[Errno 110] Connection timed out"],
+          ["EADDRNOTAVAIL", "[Errno 99] Cannot assign requested address"],
+          ["ENOENT", "[Errno 2] No such file or directory"],
+        ];
+    for (const [code, text] of cases) expect(osErrorStr({ code })).toBe(text);
+    expect(osErrorStr({ code: "ECONNRESET" }, "f")).toBe(`${darwin ? "[Errno 54]" : "[Errno 104]"} Connection reset by peer: 'f'`);
+  });
 });
 
 // The stage-1 review's findings, each pinned to what CPython 3.11 (with PyYAML) gives for the same input.

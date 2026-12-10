@@ -840,16 +840,35 @@ const STRERROR: Record<string, string> = {
   ELOOP: "Too many levels of symbolic links",
   ENAMETOOLONG: "File name too long",
   EDQUOT: DARWIN ? "Disc quota exceeded" : "Disk quota exceeded",
+  // The socket errors _pyhttp meets (stage 3): str(ConnectionResetError) and its kin, as urllib's callers print them.
+  EPIPE: "Broken pipe",
+  ECONNRESET: "Connection reset by peer",
+  ECONNREFUSED: "Connection refused",
+  ECONNABORTED: "Software caused connection abort",
+  ETIMEDOUT: DARWIN ? "Operation timed out" : "Connection timed out",
+  EHOSTUNREACH: "No route to host",
+  ENETUNREACH: "Network is unreachable",
+  EHOSTDOWN: "Host is down",
+  ENETDOWN: "Network is down",
+  ENETRESET: "Network dropped connection on reset",
+  EADDRINUSE: "Address already in use",
+  EADDRNOTAVAIL: DARWIN ? "Can't assign requested address" : "Cannot assign requested address",
+  ENOTCONN: DARWIN ? "Socket is not connected" : "Transport endpoint is not connected",
+  ESHUTDOWN: DARWIN ? "Can't send after socket shutdown" : "Cannot send after transport endpoint shutdown",
+  EAFNOSUPPORT: DARWIN ? "Address family not supported by protocol family" : "Address family not supported by protocol",
+  ENOBUFS: "No buffer space available",
 };
 
 /** str(OSError) as Python prints it for a failed open of `filename`: `[Errno 2] No such file or directory:
- * 'x.json'`. From a Node/Bun fs error's `code`; an error with no code, or one outside the table above, keeps
- * Bun's own message (docs/ts-port-handoff.md §4 item 3). */
-export function osErrorStr(e: unknown, filename: string): string {
+ * 'x.json'`; with no `filename` (a socket error), `[Errno 54] Connection reset by peer`. From a Node/Bun error's
+ * `code`; an error with no code, or one outside the table above, keeps Bun's own message (docs/ts-port-handoff.md
+ * §4 item 3). */
+export function osErrorStr(e: unknown, filename?: string): string {
   const code = (e as { code?: unknown } | null)?.code;
   const errnos = osConstants.errno as Record<string, number | undefined>;
   if (typeof code === "string" && code in STRERROR && errnos[code] !== undefined) {
-    return `[Errno ${errnos[code]}] ${STRERROR[code] as string}: ${pyRepr(filename)}`;
+    const text = `[Errno ${errnos[code]}] ${STRERROR[code] as string}`;
+    return filename === undefined ? text : `${text}: ${pyRepr(filename)}`;
   }
   return e instanceof Error ? e.message : String(e);
 }
