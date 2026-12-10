@@ -69,7 +69,7 @@ import { CookieJar, Message } from "./_cookiejar.ts";
 import * as _exec from "./_exec.ts";
 import * as _history from "./_history.ts";
 import * as _jaeger from "./_jaeger.ts";
-import { PyAttributeError, PyIndexError, PyKeyError, PyOSError, PyOverflowError } from "./_pyexc.ts";
+import { BrokenPipeError, PyAttributeError, PyIndexError, PyKeyError, PyOSError, PyOverflowError } from "./_pyexc.ts";
 import {
   ConnectionError,
   HTTPError,
@@ -1794,6 +1794,13 @@ export class FunctionWorker {
     this.ending = true;
     if (this.status !== null) return;
     await this.exchange(new PyDict<unknown>([["op", "end"]]));
+  }
+
+  /** The app's prints flushed now (Python's one buffer overflowing): the worker flushes its stdout. */
+  async flushApp(): Promise<void> {
+    if (this.status !== null || this.ending) return;
+    const reply = await this.exchange(new PyDict<unknown>([["op", "flush"]]));
+    if (reply === null) await this.died();
   }
 
   /** Then the worker shuts down -- the app's non-daemon threads and atexit handlers run, as in Python's interpreter
@@ -5323,7 +5330,7 @@ export function validateBaseline(plan: Dict, path: string): string | null {
 }
 
 /** verify_command: SS1, the completeness check alone, over an existing run directory. */
-export function verifyCommand(outDir: string): number {
+export async function verifyCommand(outDir: string): Promise<number> {
   if (!osPath.isdir(outDir)) badInput(`--verify ${outDir} is not a directory`);
   const missing = verifyRunDir(outDir);
   if (missing.length > 0) {
@@ -5331,8 +5338,8 @@ export function verifyCommand(outDir: string): number {
       `run directory ${outDir} is incomplete: ${missing.length} required artifact(s) missing or inconsistent`,
       new PyDict<unknown>([["verified", outDir], ["missing_artifacts", missing]]));
   }
-  writeStdout(dumps(new PyDict<unknown>([["verified", outDir], ["status", "ok"], ["missing_artifacts", []]]),
-    { indent: 2 }) + "\n");
+  await pyPrint(dumps(new PyDict<unknown>([["verified", outDir], ["status", "ok"], ["missing_artifacts", []]]),
+    { indent: 2 }));
   return EXIT_OK;
 }
 
@@ -5361,7 +5368,7 @@ export async function run(plan: JsonValue, outDir: string, resume = false, dryRu
     }
     const start = earliestStart(runner, notBefore);
     if (start !== null) report.set("earliest_start", start);
-    pyPrint(dumps(report, { indent: 2, ensureAscii: false }));
+    await pyPrint(dumps(report, { indent: 2, ensureAscii: false }));
     return EXIT_OK;
   }
   if (costFrom !== null) badInput("--cost-from is a --dry-run flag: it prices the estimate");
@@ -5631,7 +5638,7 @@ export async function probePrint(reportIn: Obj, adapter: Dict): Promise<void> {
     text = dumps(new PyDict<unknown>([["probe", true], ["ok", false],
       ["error", `internal error while printing the probe report (${(e as Error).name})`]]));
   }
-  pyPrint(text);
+  await pyPrint(text);
 }
 
 /** probe_command: SS1.1. */
@@ -6096,7 +6103,7 @@ export async function main(argv: string[]): Promise<number> {
         badInput("--verify runs alone: it re-checks a finished run directory and takes no plan, no output " +
           "directory and no scoring flags");
       }
-      return verifyCommand(s("verify") as string);
+      return await endWorkers(await verifyCommand(s("verify") as string));
     }
     if (!s("plan") || !s("out")) badInput("--plan and --out are both required (or --verify DIR)");
     const notBefore = s("not_before") !== null ? parseNotBefore(s("not_before") as string) : null;
@@ -6104,7 +6111,7 @@ export async function main(argv: string[]): Promise<number> {
       b("dry_run"), s("baseline_verdicts"), notBefore, s("cost_from"), s("plan")));
   } catch (e) {
     if (e instanceof RunnerExit) {
-      pyPrint(dumps(e.payload(), { indent: 2, ensureAscii: false }));
+      await pyPrint(dumps(e.payload(), { indent: 2, ensureAscii: false }));
       return await endWorkers(e.code);
     }
     // Uncaught in Python's runner: stdout flushed, then the SystemExit message or the traceback (PyErr_Print),
@@ -6116,37 +6123,76 @@ export async function main(argv: string[]): Promise<number> {
     if (e instanceof PyBaseExit) return endWorkers(1, e.interrupt, e.traceback);
     writeStderr(`Traceback (most recent call last):\n${e instanceof Error ? (e.stack ?? "") : ""}\n` +
       `${pyErrorText(e)}\n`);
-    pyPrint(dumps(new PyDict<unknown>([["error", `internal error: ${pyErrorText(e)}`]])));
+    await pyPrint(dumps(new PyDict<unknown>([["error", `internal error: ${pyErrorText(e)}`]])));
     return endWorkers(EXIT_INTERNAL);
   }
 }
 
 /** Python's stdout buffer while a function worker lives: what this process prints waits until the worker has
  * flushed the app's prints (ahead of it in Python's one buffer) -- see endWorkers. */
-const PENDING_STDOUT: string[] = [];
+const PENDING_STDOUT: [text: string, bytes: number][] = [];
+let PENDING_BYTES = 0;
+// io.DEFAULT_BUFFER_SIZE: a print that would take the held bytes past it is written at once, as Python's buffer
+// overflows.
+const STDOUT_BUFFER = 8192;
 
-/** print(text): written now, or after the function worker ends. */
-function pyPrint(text: string): void {
-  if (LIVE_WORKERS.size === 0) {
-    writeStdout(text + "\n");
+/** os.write(1, ...) of `text`, as Python's buffer writes it: false on EPIPE (the reader is gone). */
+function writeOut(text: string): boolean {
+  try {
+    writeStdout(text);
+    return true;
+  } catch (e) {
+    if ((e as { code?: unknown }).code === "EPIPE") return false;
+    throw e;
+  }
+}
+
+/** Write what is held: false (kept) on EPIPE, as a buffer whose flush failed keeps its data. */
+function flushHeld(): boolean {
+  while (PENDING_STDOUT.length > 0) {
+    const [text, bytes] = PENDING_STDOUT[0] as [string, number];
+    if (!writeOut(text)) return false;
+    PENDING_STDOUT.shift();
+    PENDING_BYTES -= bytes;
+  }
+  return true;
+}
+
+/** print(text) to Python's stdout when it is a pipe or file: encoded at once (a lone surrogate is
+ * UnicodeEncodeError here), held in the buffer, written when it would overflow -- after the function worker has
+ * flushed the app's prints, which were ahead of it in Python's one buffer -- and otherwise at the interpreter's end
+ * (endWorkers). A write to a closed reader is BrokenPipeError at the print, as Python's. */
+async function pyPrint(text: string): Promise<void> {
+  const line = text + "\n";
+  const bytes = utf8Encode(line).length;
+  if (PENDING_BYTES + bytes <= STDOUT_BUFFER) {
+    PENDING_STDOUT.push([line, bytes]);
+    PENDING_BYTES += bytes;
     return;
   }
-  // print() encodes as it is called: a lone surrogate is UnicodeEncodeError here, not when the buffer is written.
-  utf8Encode(text);
-  PENDING_STDOUT.push(text + "\n");
+  for (const worker of [...LIVE_WORKERS]) await worker.flushApp();
+  if (!flushHeld() || !writeOut(line)) throw new BrokenPipeError("[Errno 32] Broken pipe", 32);
 }
 
 /** The interpreter's end, as Python's runner went through it once its main script returned or raised: stdout
- * flushed (the app's prints, then this process's held stdout), then the traceback or SystemExit message of an
- * uncaught exception (`stderrAfter`), then shutdown -- the app's threads and atexit handlers, in the worker -- and
- * the exit: `code`, or SIGINT for an uncaught KeyboardInterrupt, or the worker's own status when it ended
- * otherwise (os._exit in an atexit handler or a thread, a signal), as it ended Python's process. */
+ * flushed (the app's prints, then this process's held stdout; a failure ignored, as flush_io ignores it), then the
+ * traceback or SystemExit message of an uncaught exception (`stderrAfter`), then shutdown -- the app's threads and
+ * atexit handlers, in the worker -- and the exit: `code`, or SIGINT for an uncaught KeyboardInterrupt, or the
+ * worker's own status when it ended otherwise (os._exit in an atexit handler or a thread, a signal, 120 when it
+ * could not flush the app's prints), as it ended Python's process. Held stdout that still cannot be written (its
+ * reader closed) is the finalization's "Exception ignored" and status 120. */
 async function endWorkers(code: number, interrupt = false, stderrAfter = ""): Promise<number> {
   for (const worker of [...LIVE_WORKERS]) await worker.finish();
-  for (const text of PENDING_STDOUT.splice(0)) writeStdout(text);
+  flushHeld();
   if (stderrAfter) writeStderr(stderrAfter);
   const dead = await closeFunctionWorkers();
   if (dead !== null) dieAs(dead.code, dead.signal);
+  if (!flushHeld()) {
+    writeStderr("Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n" +
+      "BrokenPipeError: [Errno 32] Broken pipe\n");
+    if (interrupt) dieAs(null, "SIGINT");
+    return 120;
+  }
   if (interrupt) dieAs(null, "SIGINT");
   return code;
 }

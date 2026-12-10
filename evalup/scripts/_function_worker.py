@@ -365,6 +365,9 @@ def main():
             if "body" in message:
                 with probe_redirect():
                     answer = call(target, message["body"])
+            elif message.get("op") == "flush":
+                flush()
+                answer = {"value": None}
             elif message.get("op") == "release":
                 OBJECTS.clear()
                 answer = {"value": None}
