@@ -1560,23 +1560,34 @@ const LIVE_WORKERS = new Set<FunctionWorker>();
 // function worker nothing is installed: Bun's default ends the process by SIGINT, as an uncaught KeyboardInterrupt
 // ended Python's (its traceback aside, §4.11).
 
-/** SIGINT ignored when this process started (a background job): Python's runner keeps it ignored, and so does the
- * worker. Read once, before any listener is added, as _exec reads SIGTERM's. */
-const SIGINT_IGNORED = ((): boolean => {
+/** sigaction(signo)'s current handler, through libc: read only at load, before any listener is added (as _exec
+ * reads SIGTERM's), so an ignored signal is one inherited (nothing here ignores one). */
+const SIGNAL_HANDLER_AT_START = ((): ((signo: number) => bigint) => {
   const path = process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib"
     : process.platform === "linux" ? "libc.so.6" : null;
-  if (path === null) return false;
+  if (path === null) return () => 0n;
   try {
     const lib = dlopen(path, { sigaction: { args: [FFIType.i32, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 } });
-    // struct sigaction starts with the handler on macOS and glibc alike: SIG_IGN is 1.
-    const old = new BigUint64Array(32);
-    const ok = lib.symbols.sigaction(2, null, ptr(old)) === 0;
-    lib.close();
-    return ok && old[0] === 1n;
+    return (signo) => {
+      // struct sigaction starts with the handler on macOS and glibc alike: SIG_DFL is 0, SIG_IGN 1.
+      const old = new BigUint64Array(32);
+      return lib.symbols.sigaction(signo, null, ptr(old)) === 0 ? (old[0] as bigint) : 0n;
+    };
   } catch {
-    return false;
+    return () => 0n;
   }
 })();
+
+/** SIGINT ignored when this process started (a background job): Python's runner keeps it ignored, and so does the
+ * worker. */
+const SIGINT_IGNORED = SIGNAL_HANDLER_AT_START(osConstants.signals.SIGINT) === 1n;
+
+/** The signals whose default action ended Python's one process, the app with it. The function worker has a session
+ * of its own (a Ctrl-C at the terminal reaches only this process, which forwards it one for one), so it gets none of
+ * them from the terminal or a kill of this process group: while it lives, each kills it first and is then re-raised.
+ * Not one ignored at start (nohup's SIGHUP): Python's runner kept it ignored. */
+const DEATH_SIGNALS = (["SIGTERM", "SIGHUP", "SIGQUIT"] as const)
+  .filter((name) => SIGNAL_HANDLER_AT_START(osConstants.signals[name]) !== 1n);
 
 /** A SIGINT the runner's own code must raise as KeyboardInterrupt at its next checkpoint. */
 let PENDING_INTERRUPT = false;
@@ -1621,7 +1632,7 @@ function functionPython(): string | null {
 
 /** End this process as a Python process that died the worker's death: its exit status, or its signal. */
 function dieAs(code: number | null, signal: NodeJS.Signals | null): never {
-  for (const l of process.listeners("SIGTERM")) process.removeListener("SIGTERM", l);
+  for (const name of DEATH_SIGNALS) process.removeAllListeners(name);
   if (signal !== null) {
     process.removeAllListeners(signal);
     process.kill(process.pid, signal);
@@ -1663,7 +1674,8 @@ export class FunctionWorker {
   /** How the process ended, once it has. */
   status: WorkerStatus | null = null;
   private readonly exitedPromise: Promise<WorkerStatus>;
-  private readonly onSigterm: () => void;
+  /** Its listeners for DEATH_SIGNALS. */
+  private readonly deathListeners: [NodeJS.Signals, () => void][];
   /** What the worker is doing, for a SIGINT: running app code, shutting down, or idle (the runner's code runs). */
   phase: "idle" | "app" | "shutdown" = "idle";
 
@@ -1695,12 +1707,15 @@ export class FunctionWorker {
       });
     });
     this.requests?.on("error", () => undefined);
-    this.onSigterm = () => {
-      this.kill();
-      process.removeListener("SIGTERM", this.onSigterm);
-      process.kill(process.pid, "SIGTERM");
-    };
-    process.on("SIGTERM", this.onSigterm);
+    this.deathListeners = DEATH_SIGNALS.map((name) => {
+      const listener = (): void => {
+        this.kill();
+        this.removeDeathListeners();
+        process.kill(process.pid, name);
+      };
+      process.on(name, listener);
+      return [name, listener];
+    });
     LIVE_WORKERS.add(this);
     if (!SIGINT_IGNORED) {
       // Kept until this process ends: Bun dispatches a signal late, and a Ctrl-C the worker already took (and exited
@@ -1712,8 +1727,12 @@ export class FunctionWorker {
     }
   }
 
-  /** A SIGINT to the app, raised where Python raised it (the worker drops a second one within 0.5 s: a Ctrl-C to
-   * the process group reaches it too). */
+  removeDeathListeners(): void {
+    for (const [name, listener] of this.deathListeners) process.removeListener(name, listener);
+  }
+
+  /** A SIGINT to the app, raised where Python raised it: one for each this process got (the worker's own session
+   * keeps a Ctrl-C at the terminal from reaching it directly). */
   forwardSigint(): void {
     if (this.status === null) this.proc.kill("SIGINT");
   }
@@ -1791,7 +1810,10 @@ export class FunctionWorker {
     const script = osPath.join(osPath.dirname(import.meta.path), "_function_worker.py");
     let proc: ChildProcess;
     try {
-      proc = spawn(python, [script], { ...spawnEnv(), stdio: ["inherit", "inherit", "inherit", "pipe", "pipe"] });
+      // detached: a session of its own (setsid), so a Ctrl-C at the terminal reaches only this process, which forwards
+      // it one for one; its fd 0-2 are still the runner's (a tty it reads is not its controlling one: no SIGTTIN).
+      proc = spawn(python, [script], { ...spawnEnv(), stdio: ["inherit", "inherit", "inherit", "pipe", "pipe"],
+        detached: true });
     } catch (e) {
       preflightFail(`invocation.mode: function cannot start Python (${python}): ${osErrorStr(e, python)}`);
     }
@@ -1801,7 +1823,7 @@ export class FunctionWorker {
       worker.ending = true;
       worker.kill();
       LIVE_WORKERS.delete(worker);
-      process.removeListener("SIGTERM", worker.onSigterm);
+      worker.removeDeathListeners();
       return preflightFail(`invocation.mode: function cannot start Python (${python}): ${why}`);
     };
     const first = await Promise.race([worker.reply(), spawnError]);
@@ -1906,9 +1928,9 @@ export class FunctionWorker {
     // The app's threads and atexit handlers run now: a SIGINT is theirs, as it was in Python's shutdown.
     this.phase = "shutdown";
     const status = await this.exitedPromise;
-    // Only now: a SIGTERM while the app's threads or atexit handlers run kills the worker with this process, as it
-    // killed Python's one process.
-    process.removeListener("SIGTERM", this.onSigterm);
+    // Only now: a SIGTERM (SIGHUP, SIGQUIT) while the app's threads or atexit handlers run kills the worker with this
+    // process, as it killed Python's one process.
+    this.removeDeathListeners();
     return status;
   }
 }

@@ -43,10 +43,11 @@ the same status.
 SIGINT (Ctrl-C) is raised as KeyboardInterrupt only where Python's one
 process raised it in the app: in app code (the import, a call, a repr, str
 or bool) and in the interpreter's shutdown (the app's threads, its atexit
-handlers: "Exception ignored", the runner's code kept). The runner forwards
-the SIGINT it gets while either runs, and a Ctrl-C reaches this process too,
-so a second within 0.5 s is dropped; elsewhere the runner raises it. The
-handler's own frame is left out of the traceback, as Python's C handler has
+handlers: "Exception ignored", the runner's code kept). This process runs in
+a session of its own, so a Ctrl-C at the terminal reaches only the runner,
+which forwards each SIGINT it gets while either runs, one for one;
+elsewhere the runner raises it. The handler's own frame is left out of the
+traceback, as Python's C handler has
 none. Stdlib only, Python 3.9 compatible. This is the one .py that
 survives the cutover (stage 5).
 """
@@ -314,24 +315,15 @@ def high_fd(fd):
 # code (the import, a call, a repr/str/bool the runner asked for) and in the
 # interpreter's shutdown (the app's threads, its atexit handlers). Elsewhere
 # the runner's own code was running, and the runner raises it.
-SIGINT_STATE = {"app": 0, "shutdown": False, "last": None}
+SIGINT_STATE = {"app": 0, "shutdown": False}
 
 
 def on_sigint(signum, frame):
+    """A SIGINT, forwarded by the runner one for one (this process has a
+    session of its own): KeyboardInterrupt in app code or in the shutdown --
+    each one, as each Ctrl-C was in Python's one process."""
     if not (SIGINT_STATE["app"] or SIGINT_STATE["shutdown"]):
         return
-    now = time.monotonic()
-    last = SIGINT_STATE["last"]
-    # One Ctrl-C reaches this process twice: from the terminal (its process
-    # group) and forwarded by the runner, which got it too.
-    if last is not None and now - last < 0.5:
-        return
-    SIGINT_STATE["last"] = now
-    if SIGINT_STATE["shutdown"]:
-        # The runner's forward of this same Ctrl-C may arrive after the
-        # interpreter's finalization has put SIGINT back to its default,
-        # which would kill this process: from here on it is ignored.
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
     signal.default_int_handler(signum, frame)
 
 
