@@ -1596,8 +1596,9 @@ const SIGINT_IGNORED = SIGNAL_HANDLER_AT_START(osConstants.signals.SIGINT) === 1
  * of its own (a Ctrl-C at the terminal reaches only this process, which forwards it one for one), so it gets none of
  * them from the terminal or a kill of this process group: while it lives, each goes to the worker's process group
  * (the processes the app started get it, as they did in Python's group), the worker is killed, and it is re-raised.
- * Not one ignored at start (nohup's SIGHUP): Python's runner kept it ignored. */
-const DEATH_SIGNALS = (["SIGTERM", "SIGHUP", "SIGQUIT"] as const)
+ * Not one ignored at start (nohup's SIGHUP): Python's runner kept it ignored. SIGKILL cannot be caught: it leaves
+ * the worker. */
+const DEATH_SIGNALS = (["SIGTERM", "SIGHUP", "SIGQUIT", "SIGUSR1", "SIGUSR2", "SIGALRM"] as const)
   .filter((name) => SIGNAL_HANDLER_AT_START(osConstants.signals[name]) !== 1n);
 
 /** A SIGINT the runner's own code must raise as KeyboardInterrupt at its next checkpoint. */
