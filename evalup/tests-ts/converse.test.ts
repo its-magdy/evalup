@@ -227,7 +227,8 @@ describe("LoadError and OSError from the jar (stage 4-A)", () => {
     expect(error).toBe(`internal error: IsADirectoryError: [Errno 21] Is a directory: '${jar}'`);
   });
 
-  test("an unreadable jar is PermissionError", async () => {
+  // root reads a file whatever its mode (CI containers), as Python's root does.
+  test.skipIf(process.getuid?.() === 0)("an unreadable jar is PermissionError", async () => {
     let path = "";
     const [code, error, jar] = await spoiled((p) => {
       path = p;
