@@ -5509,20 +5509,25 @@ export function headerEnvNames(adapter: unknown, url = true): string[] {
   return sortedStrs(names);
 }
 
-const SCRUB_MAX_DEPTH = 985;
+// The Python frames probe_print's scrub may stack on CPython 3.11 before RecursionError, measured (2026-12-10, 3.11.14
+// --probe): each dict or list costs two (scrub, and its dict or list comprehension, a frame of its own before 3.12),
+// each str or other leaf one, and a body nested 493 lists under the report's three dicts passes (995) where 494 fails
+// -- as does an empty list at 494 (996). 3.12 inlines comprehensions, so this is 3.11's boundary, not 3.12's.
+const SCRUB_MAX_FRAMES = 995;
 
-/** scrub. */
-export function scrub(node: unknown, redactions: readonly [string, string][], depth = 0): unknown {
-  // Python's recursion limit: a cyclic or very deep function result raises RecursionError here.
-  if (depth > SCRUB_MAX_DEPTH) throw new PyRecursionError("maximum recursion depth exceeded");
+/** scrub. `frames` counts the Python frames this call would stand on (scrub, comprehensions). */
+export function scrub(node: unknown, redactions: readonly [string, string][], frames = 1): unknown {
+  const container = node instanceof PyDict || Array.isArray(node);
+  // A container's comprehension is a frame even when it iterates nothing.
+  if (frames + (container ? 1 : 0) > SCRUB_MAX_FRAMES) throw new PyRecursionError("maximum recursion depth exceeded");
   if (node instanceof PyDict) {
     const out = new PyDict<unknown, PyKey>();
     for (const [key, value] of (node as PyDict<unknown, PyKey>).entries()) {
-      out.set(scrub(key, redactions, depth + 1) as PyKey, scrub(value, redactions, depth + 1));
+      out.set(scrub(key, redactions, frames + 2) as PyKey, scrub(value, redactions, frames + 2));
     }
     return out;
   }
-  if (Array.isArray(node)) return node.map((value: unknown) => scrub(value, redactions, depth + 1));
+  if (Array.isArray(node)) return node.map((value: unknown) => scrub(value, redactions, frames + 2));
   if (!isStr(node)) return node;
   let text: string = node;
   for (const [value, name] of redactions) text = replaceAll(text, value, "${" + name + "}");
