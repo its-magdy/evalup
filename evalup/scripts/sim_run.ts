@@ -38,7 +38,7 @@ import * as converse from "./converse.ts";
 import * as runCases from "./run_cases.ts";
 import { PySet, aget, sub } from "./run_cases.ts";
 
-export { converse };
+export { SIM_REPORT_HEADER, converse };
 
 type Obj = PyDict<unknown>;
 type Int = number | bigint;
