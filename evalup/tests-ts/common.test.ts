@@ -741,6 +741,15 @@ describe("stage 4-F: a CLI's ordinary output into a stream whose reader is gone,
     expect(crash.ts[0]).toBe(120);
     if (PY311) expect(crash.py[0]).toBe(120);
   });
+
+  test("a crash with fd 2 open read-only: the traceback cannot be written, 120 (review)", () => {
+    // EBADF, not a gone reader: poll(2) reports nothing for a read-only file.
+    writeFileSync(join(dir, "ro"), "");
+    const run = (argv: string[]): number => Bun.spawnSync(["/bin/sh", "-c", '"$@" 2<"$0" >/dev/null', join(dir, "ro"),
+      ...argv], { stdout: "pipe", stderr: "pipe" }).exitCode ?? -1;
+    expect(run([...scriptArgv(join(SCRIPTS, "build_review_viewer.ts")), LONG])).toBe(120);
+    if (PY311) expect(run([PYTHON, join(SCRIPTS, "build_review_viewer.py"), LONG])).toBe(120);
+  });
 });
 
 describe("stage 4-F (review B): a print reaches the fd in one write(2), as Python's buffer flushes it whole", () => {

@@ -1469,9 +1469,22 @@ function finalizeStdio(): void {
       process.exitCode = 120;
     }
   }
-  // Python's traceback of an uncaught exception, written through sys.stderr whose reader is gone, stays held and
+  // Python's traceback of an uncaught exception, written through a sys.stderr that cannot be written, stays held and
   // fails again here. Bun wrote its report to fd 2 itself, so ask the fd.
-  if (UNCAUGHT && (STDERR_STREAM?.dead != null || readerGone(2))) process.exitCode = 120;
+  if (UNCAUGHT && (STDERR_STREAM?.dead != null || writeFails(2))) process.exitCode = 120;
+}
+
+/** Whether a write to `fd` fails: a zero-length write(2) fails at once on an fd not open for writing (EBADF) and,
+ * on macOS, on a pipe with no reader (EPIPE); Linux answers a zero-length write to a pipe with 0 whatever its
+ * reader, so poll(2) is asked too. */
+function writeFails(fd: number): boolean {
+  try {
+    writeSync(fd, new Uint8Array(0));
+  } catch (e) {
+    const code = (e as { code?: unknown }).code;
+    if (typeof code === "string" && code !== "EAGAIN") return true;
+  }
+  return readerGone(fd);
 }
 
 /** Whether a write to `fd` would fail because its reader is gone: poll(2) reports POLLERR (Linux) or POLLHUP
