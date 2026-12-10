@@ -29,7 +29,6 @@ import {
   writeSync,
 } from "node:fs";
 import { constants as osConstants } from "node:os";
-import { isatty } from "node:tty";
 import type { Readable, Writable } from "node:stream";
 
 import { ArgumentParser } from "./_argparse.ts";
@@ -1571,7 +1570,7 @@ function dieAs(code: number | null, signal: NodeJS.Signals | null): never {
 
 /** A reply's one key, checked against the protocol. */
 function replyKind(reply: unknown): string {
-  const kinds = ["started", "ready", "preflight", "exit", "base", "transport", "raise", "result", "value"];
+  const kinds = ["started", "ready", "preflight", "exit", "base", "transport", "raise", "result", "value", "flushed"];
   if (!isDict(reply) || (reply as Dict).size !== 1) {
     throw new FunctionWorkerError(`malformed reply from the function worker: ${cpSlice(dumps(reply), 0, 200)}`);
   }
@@ -1791,21 +1790,28 @@ export class FunctionWorker {
     if (this.proc.exitCode === null && this.proc.signalCode === null) this.proc.kill("SIGKILL");
   }
 
-  /** End the worker: close its request channel, and wait for it to exit (it flushes its stdout then, as Python's
-   * runner flushed it at its own exit). Its status: a non-zero one (an atexit handler or a thread that called
-   * os._exit) is the status Python's process ended with. */
+  /** The runner is done (its main script returned, in Python's terms): the worker flushes what the app printed --
+   * ahead of the runner's own stdout, as in Python's one buffer -- and says so. */
+  async finish(): Promise<void> {
+    this.ending = true;
+    if (this.status !== null) return;
+    await this.exchange(new PyDict<unknown>([["op", "end"]]));
+  }
+
+  /** Then the worker shuts down -- the app's non-daemon threads and atexit handlers run, as in Python's interpreter
+   * shutdown -- and its status is how Python's process would have ended: a non-zero code or a signal (os._exit in
+   * an atexit handler or a thread, a kill) is copied. */
   async close(): Promise<WorkerStatus> {
     this.ending = true;
     process.removeListener("SIGTERM", this.onSigterm);
     LIVE_WORKERS.delete(this);
-    if (this.status !== null) return this.status;
-    this.requests?.end();
+    if (this.status === null) this.requests?.end();
     return this.exitedPromise;
   }
 }
 
-/** End every function worker still running (run end, a pre-flight failure, an error): the first one that ended
- * abnormally (a non-zero status, a signal), or null. */
+/** Shut every function worker down (after finish): the first that ended abnormally (a non-zero code, a signal),
+ * or null. */
 export async function closeFunctionWorkers(): Promise<WorkerStatus | null> {
   let abnormal: WorkerStatus | null = null;
   for (const worker of [...LIVE_WORKERS]) {
@@ -6091,13 +6097,13 @@ export async function main(argv: string[]): Promise<number> {
       pyPrint(dumps(e.payload(), { indent: 2, ensureAscii: false }));
       return await endWorkers(e.code);
     }
-    if (e instanceof PySystemExit) return endWorkers(systemExitCode(e.code));
-    if (e instanceof PyBaseExit) {
-      // Uncaught in Python's runner: the traceback, then the interpreter's shutdown, then 1 -- or, for
-      // KeyboardInterrupt, SIGINT re-raised on the process itself.
-      writeStderr(e.traceback);
-      return endWorkers(1, e.interrupt);
+    // Uncaught in Python's runner: stdout flushed, then the SystemExit message or the traceback (PyErr_Print),
+    // then the interpreter's shutdown and the exit -- 1, or SIGINT re-raised for KeyboardInterrupt.
+    if (e instanceof PySystemExit) {
+      const [code, message] = systemExit(e.code);
+      return endWorkers(code, false, message);
     }
+    if (e instanceof PyBaseExit) return endWorkers(1, e.interrupt, e.traceback);
     writeStderr(`Traceback (most recent call last):\n${e instanceof Error ? (e.stack ?? "") : ""}\n` +
       `${pyErrorText(e)}\n`);
     pyPrint(dumps(new PyDict<unknown>([["error", `internal error: ${pyErrorText(e)}`]])));
@@ -6106,7 +6112,7 @@ export async function main(argv: string[]): Promise<number> {
 }
 
 /** Python's stdout buffer while a function worker lives: what this process prints waits until the worker has
- * ended (the callable's prints, flushed then, were ahead of it in Python's one buffer). */
+ * flushed the app's prints (ahead of it in Python's one buffer) -- see endWorkers. */
 const PENDING_STDOUT: string[] = [];
 
 /** print(text): written now, or after the function worker ends. */
@@ -6120,27 +6126,28 @@ function pyPrint(text: string): void {
   PENDING_STDOUT.push(text + "\n");
 }
 
-/** The interpreter's shutdown, as Python's runner went through it: the function worker ends (its stdout flushed,
- * its atexit handlers and non-daemon threads run), then this process's stdout is written and it exits with `code`
- * (SIGINT for an uncaught KeyboardInterrupt). A worker that ended with a status of its own (os._exit in an atexit
- * handler or a thread, a signal) ends this process with it, as it ended Python's -- whose stdout, a pipe's buffer,
- * was lost unflushed (a terminal's is line-buffered, so already written). */
-async function endWorkers(code: number, interrupt = false): Promise<number> {
-  const dead = await closeFunctionWorkers();
-  if (dead !== null && !isatty(1)) PENDING_STDOUT.length = 0;
+/** The interpreter's end, as Python's runner went through it once its main script returned or raised: stdout
+ * flushed (the app's prints, then this process's held stdout), then the traceback or SystemExit message of an
+ * uncaught exception (`stderrAfter`), then shutdown -- the app's threads and atexit handlers, in the worker -- and
+ * the exit: `code`, or SIGINT for an uncaught KeyboardInterrupt, or the worker's own status when it ended
+ * otherwise (os._exit in an atexit handler or a thread, a signal), as it ended Python's process. */
+async function endWorkers(code: number, interrupt = false, stderrAfter = ""): Promise<number> {
+  for (const worker of [...LIVE_WORKERS]) await worker.finish();
   for (const text of PENDING_STDOUT.splice(0)) writeStdout(text);
+  if (stderrAfter) writeStderr(stderrAfter);
+  const dead = await closeFunctionWorkers();
   if (dead !== null) dieAs(dead.code, dead.signal);
   if (interrupt) dieAs(null, "SIGINT");
   return code;
 }
 
-/** The exit status sys.exit(code) gives: None 0, an int itself, anything else printed to stderr and 1. */
-function systemExitCode(code: unknown): number {
-  if (code === null) return 0;
-  if (typeof code === "boolean") return code ? 1 : 0;
-  if (isInt(code)) return Number(BigInt.asUintN(8, BigInt(code)));
-  writeStderr(pyStr(code) + "\n");
-  return 1;
+/** The exit status sys.exit(code) gives, and what it prints on stderr: None 0, an int itself, anything else
+ * printed and 1. */
+function systemExit(code: unknown): [number, string] {
+  if (code === null) return [0, ""];
+  if (typeof code === "boolean") return [code ? 1 : 0, ""];
+  if (isInt(code)) return [Number(BigInt.asUintN(8, BigInt(code))), ""];
+  return [1, pyStr(code) + "\n"];
 }
 
 if (import.meta.main) process.exit(await main(process.argv.slice(2)));

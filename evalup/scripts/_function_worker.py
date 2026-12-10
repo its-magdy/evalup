@@ -41,6 +41,7 @@ the traceback. A worker that dies (os._exit, a signal) ends the runner with
 the same status. Stdlib only, Python 3.9 compatible. This is the one .py that
 survives the cutover (stage 5).
 """
+import contextlib
 import fcntl
 import importlib
 import json
@@ -298,6 +299,14 @@ def ending(exc):
     return base_exception(exc)
 
 
+def flush():
+    """CPython's flush_io() when the main script returns, before the
+    interpreter waits for threads and runs atexit handlers."""
+    for stream in (sys.stderr, sys.stdout):
+        with contextlib.suppress(Exception):
+            stream.flush()
+
+
 def main():
     requests = os.fdopen(high_fd(REQUESTS_FD), "rb", buffering=0)
     replies = os.fdopen(high_fd(REPLIES_FD), "wb", buffering=0)
@@ -315,19 +324,27 @@ def main():
     if hello.get("stdout_to_stderr"):
         PROBE[0] = True
         sys.stdout = sys.stderr
+    target = None
     try:
         target, answer = load(hello)
     except BaseException as exc:  # noqa: BLE001 - re-raised by the runner
-        reply(ending(exc))
-        return 0
+        answer = ending(exc)
     reply(answer)
-    if target is None:
-        return 0
+    # Served until the runner's channel closes: after an ending (a pre-flight
+    # failure, SystemExit, another BaseException) only `end` comes.
     while True:
         line = requests.readline()
         if not line:
             return 0
         message = json.loads(line)
+        if message.get("op") == "end":
+            # The runner is done: what the app printed is flushed now, ahead
+            # of the runner's own stdout (Python's one buffer, flushed when
+            # its main script returned); its threads and atexit handlers run
+            # after, when this process shuts down.
+            flush()
+            reply({"flushed": True})
+            continue
         try:
             if "body" in message:
                 answer = call(target, message["body"])
@@ -337,8 +354,7 @@ def main():
             else:
                 answer = op(message["op"], message["id"])
         except BaseException as exc:  # noqa: BLE001 - re-raised by the runner
-            reply(ending(exc))
-            return 0
+            answer = ending(exc)
         reply(answer)
 
 
