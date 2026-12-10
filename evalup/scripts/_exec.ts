@@ -240,6 +240,8 @@ interface Libc {
   /** write(2) of `data` from `off`: bytes written, or -1 with errno(). */
   write(fd: number, data: Uint8Array, off: number): number;
   errno(): number;
+  /** The handler address of SIGTERM's current disposition (sigaction with no new action): 0 SIG_DFL, 1 SIG_IGN. */
+  sigtermHandler(): bigint;
 }
 
 const F_GETFD = 1;
@@ -251,7 +253,6 @@ const DARWIN = process.platform === "darwin";
 const O_NONBLOCK = DARWIN ? 0x4 : 0x800;
 const EAGAIN = DARWIN ? 35 : 11;
 const EINTR = 4;
-let libc: Libc | null | undefined;
 
 function loadLibc(): Libc | null {
   const path = DARWIN ? "/usr/lib/libSystem.B.dylib" : process.platform === "linux" ? "libc.so.6" : null;
@@ -269,6 +270,7 @@ function loadLibc(): Libc | null {
       read: { args: [T.i32, T.ptr, T.u64], returns: T.i64 },
       write: { args: [T.i32, T.ptr, T.u64], returns: T.i64 },
       [DARWIN ? "__error" : "__errno_location"]: { args: [], returns: T.ptr },
+      sigaction: { args: [T.i32, T.ptr, T.ptr], returns: T.i32 },
     });
     const sym = lib.symbols as unknown as Record<string, (...a: unknown[]) => unknown>;
     const errnoPtr = sym[DARWIN ? "__error" : "__errno_location"] as () => Pointer;
@@ -280,24 +282,92 @@ function loadLibc(): Libc | null {
       read: (fd, buf) => Number(sym["read"]?.(fd, ptr(buf), buf.length)),
       write: (fd, data, off) => Number(sym["write"]?.(fd, ptr(data, off), data.length - off)),
       errno: () => readMem.i32(errnoPtr(), 0),
+      sigtermHandler: () => {
+        // struct sigaction starts with the handler on both macOS (16 bytes in all) and glibc (152): read only that,
+        // from a buffer larger than either.
+        const old = new BigUint64Array(32);
+        if (sym["sigaction"]?.(SIGTERM, null, ptr(old)) !== 0) return 0n;
+        return old[0] as bigint;
+      },
     };
   } catch {
     return null;
   }
 }
 
+const SIGTERM = 15;
+const SIG_IGN = 1n;
+const libc = loadLibc();
+// _sigterm_cleans_up asks signal.getsignal(SIGTERM) on every call; an ignored SIGTERM can only have been inherited
+// (nothing here ignores it), so it is read once, at load, before any listener is added.
+const SIGTERM_IGNORED = libc !== null && libc.sigtermHandler() === SIG_IGN;
+
+/** An OSError from a C call, as Python raises it from os.pipe or fcntl: no filename. */
+class CallError extends Error {
+  readonly code: string;
+  readonly errno: number;
+  constructor(errno: number) {
+    const code = errnoName(errno);
+    super(`[Errno ${errno}] ${STRERROR[code] ?? code}`);
+    this.code = code;
+    this.errno = errno;
+  }
+}
+
+// strerror() for what pipe(2) and fcntl(2) can fail with.
+const STRERROR: Record<string, string> = {
+  EMFILE: "Too many open files",
+  ENFILE: "Too many open files in system",
+  EBADF: "Bad file descriptor",
+  EINVAL: "Invalid argument",
+  EFAULT: "Bad address",
+};
+
+/** fcntl(2), raising on -1. */
+function fcntlChecked(c: Libc, fd: number, cmd: number, arg = 0): number {
+  const r = c.fcntl(fd, cmd, arg);
+  if (r === -1) throw new CallError(c.errno());
+  return r;
+}
+
 /** os.pipe(): [read, write], both close-on-exec (non-inheritable), as Python makes them. Spawning dup2s the
- * child's end onto its 0, 1 or 2, which clears the flag there. */
+ * child's end onto its 0, 1 or 2, which clears the flag there. Nothing is left open when it raises. */
 function makePipe(c: Libc): [number, number] {
   const fds = new Int32Array(2);
-  if (c.pipe(fds) !== 0) throw Object.assign(new Error("pipe() failed"), { code: errnoName(c.errno()) });
+  if (c.pipe(fds) !== 0) throw new CallError(c.errno());
   const [r, w] = [fds[0] as number, fds[1] as number];
-  for (const fd of [r, w]) c.fcntl(fd, F_SETFD, c.fcntl(fd, F_GETFD) | FD_CLOEXEC);
+  try {
+    for (const fd of [r, w]) fcntlChecked(c, fd, F_SETFD, fcntlChecked(c, fd, F_GETFD) | FD_CLOEXEC);
+  } catch (e) {
+    closeQuietly(r);
+    closeQuietly(w);
+    throw e;
+  }
   return [r, w];
 }
 
 function setNonBlocking(c: Libc, fd: number): void {
-  c.fcntl(fd, F_SETFL, c.fcntl(fd, F_GETFL) | O_NONBLOCK);
+  fcntlChecked(c, fd, F_SETFL, fcntlChecked(c, fd, F_GETFL) | O_NONBLOCK);
+}
+
+/** The three pipes of a call: stdin's, stdout's and stderr's, the runner's ends non-blocking. All or none: a
+ * failure closes every fd already made. */
+function makePipes(c: Libc): { inR: number; inW: number; outR: number; outW: number; errR: number; errW: number } {
+  const made: number[] = [];
+  try {
+    const [inR, inW] = makePipe(c);
+    made.push(inR, inW);
+    const [outR, outW] = makePipe(c);
+    made.push(outR, outW);
+    const [errR, errW] = makePipe(c);
+    made.push(errR, errW);
+    // The runner's ends only: each end of a pipe is its own open file description, so the child's stay blocking.
+    for (const fd of [inW, outR, errR]) setNonBlocking(c, fd);
+    return { inR, inW, outR, outW, errR, errW };
+  } catch (e) {
+    for (const fd of made) closeQuietly(fd);
+    throw e;
+  }
 }
 
 function errnoName(n: number): string {
@@ -313,8 +383,41 @@ function closeQuietly(fd: number): void {
   }
 }
 
+// setTimeout fires at once past 2^31 - 1 ms (with a TimeoutOverflowWarning): a longer wait is chained in pieces.
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/** A wait of `seconds`, and a cancel that clears its timer, so a wait that lost a race does not keep the event loop
+ * alive. A cancelled wait never resolves. */
+function timer(seconds: number): { done: Promise<void>; cancel(): void } {
+  let handle: ReturnType<typeof setTimeout> | undefined;
+  const done = new Promise<void>((resolve) => {
+    let left = Math.max(0, seconds) * 1000;
+    const step = (): void => {
+      if (left <= 0) {
+        resolve();
+        return;
+      }
+      const ms = Math.min(left, MAX_TIMER_MS);
+      left -= ms;
+      handle = setTimeout(step, ms);
+    };
+    step();
+  });
+  return { done, cancel: () => clearTimeout(handle) };
+}
+
 function sleep(seconds: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, Math.max(0, seconds) * 1000));
+  return timer(seconds).done;
+}
+
+/** `promise`, or `onTimeout` once `seconds` pass; the timer is cleared either way. */
+async function within<T>(promise: Promise<T>, seconds: number, onTimeout: T): Promise<T> {
+  const t = timer(seconds);
+  try {
+    return await Promise.race([promise, t.done.then(() => onTimeout)]);
+  } finally {
+    t.cancel();
+  }
 }
 
 // A non-blocking fd that has nothing to give (or no room) is polled again after 1 ms, doubling to 10 ms: the
@@ -403,7 +506,7 @@ class Drain {
 
   /** thread.join(timeout). */
   async join(timeout: number): Promise<void> {
-    await Promise.race([this.finished, sleep(timeout)]);
+    await within(this.finished ?? Promise.resolve(), timeout, undefined);
   }
 
   snapshot(): [Uint8Array, number] {
@@ -459,7 +562,7 @@ async function waitExit(proc: Proc, deadline: number): Promise<boolean> {
   const left = deadline - monotonic();
   if (proc.exitCode !== null || proc.signalCode !== null) return true;
   if (left <= 0) return false;
-  return Promise.race([proc.exited.then(() => true), sleep(left).then(() => false)]);
+  return within(proc.exited.then(() => true), left, false);
 }
 
 /** _kill_group: SIGKILL the call's whole process group. Windows has no groups here: only the process itself is
@@ -539,7 +642,8 @@ export async function run(
   secrets: readonly Secret[] = [],
 ): Promise<ExecResult> {
   const call: Call = { proc: null };
-  const managed = process.listeners("SIGTERM").every((l) => l === onSigterm);
+  // signal.getsignal(SIGTERM) is SIG_DFL: not ignored (inherited), and no listener but this one.
+  const managed = !SIGTERM_IGNORED && process.listeners("SIGTERM").every((l) => l === onSigterm);
   if (!managed) return runInner(argv, executable, cwd, env, body, timeout, secrets, call);
   if (process.listenerCount("SIGTERM") === 0) process.on("SIGTERM", onSigterm);
   inFlight.add(call);
@@ -586,6 +690,7 @@ const EXEC_STRERROR: Record<string, string> = {
 /** `f"{type(exc).__name__}: {exc}"` for a failed Popen. Python names the cwd when chdir failed, else the
  * executable. */
 function startError(e: unknown, executable: string, cwd: string | null): string {
+  if (e instanceof CallError) return `${OS_ERROR_CLASS[e.code] ?? "OSError"}: ${e.message}`;
   if (e instanceof PyValueError) return `${e.name === "UnicodeEncodeError" ? "UnicodeEncodeError" : "ValueError"}: ${e.message}`;
   const code = (e as { code?: unknown } | null)?.code;
   const cwdFailed = cwd !== null && !(osPath.isdir(cwd) && canExecute(cwd));
@@ -617,7 +722,6 @@ async function runInner(
   const envEntries: [string, string][] =
     env === null ? [] : env instanceof PyDict ? [...env.entries()] : Object.entries(env);
   const exe = executable ?? (argv[0] as string);
-  libc ??= loadLibc();
   const c = libc;
   let proc: Proc;
   let pipes: { inW: number; outR: number; errR: number } | null = null;
@@ -626,9 +730,7 @@ async function runInner(
     let stdio: [number | "pipe", number | "pipe", number | "pipe"] = ["pipe", "pipe", "pipe"];
     let childEnds: number[] = [];
     if (c !== null) {
-      const [inR, inW] = makePipe(c);
-      const [outR, outW] = makePipe(c);
-      const [errR, errW] = makePipe(c);
+      const { inR, inW, outR, outW, errR, errW } = makePipes(c);
       pipes = { inW, outR, errR };
       stdio = [inR, outW, errW];
       childEnds = [inR, outW, errW];
@@ -656,7 +758,6 @@ async function runInner(
   const out = new Drain(STDOUT_CAP_BYTES + 1, false);
   const err = new Drain(STDERR_KEEP_BYTES, true);
   if (pipes !== null && c !== null) {
-    for (const fd of [pipes.inW, pipes.outR, pipes.errR]) setNonBlocking(c, fd);
     out.startFd(c, pipes.outR);
     err.startFd(c, pipes.errR);
     feed(c, pipes.inW, payload);
