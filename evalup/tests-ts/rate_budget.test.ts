@@ -4,7 +4,7 @@
 // latencies are the ones the Python test drew.
 import { describe, expect, test } from "bun:test";
 
-import { PyDict, float } from "../scripts/_pyjson.ts";
+import { type PyDict, float } from "../scripts/_pyjson.ts";
 import * as run_cases from "../scripts/run_cases.ts";
 import { PyRandom } from "./pyrandom.ts";
 import { jd } from "./twins.ts";
