@@ -13,7 +13,7 @@ import { join } from "node:path";
 import * as converse from "../scripts/converse.ts";
 import { PyDict, dumps, loads } from "../scripts/_pyjson.ts";
 import type { Runner } from "../scripts/run_cases.ts";
-import { jd } from "./twins.ts";
+import { PYTHON, SCRIPTS, jd } from "./twins.ts";
 
 type Obj = PyDict<unknown>;
 
@@ -190,5 +190,101 @@ describe("TestReviewFindings", () => {
     }
     expect(calls.length).toBe(1);
     expect(calls[0] as number).toBeGreaterThan(290);
+  });
+});
+
+// -- Not a twin: fcntl.flock through bun:ffi (stage 4-A). The lock files are Python's, so a TypeScript and a Python
+// converse exclude each other; each side is checked against the other and against itself, in two processes.
+
+const HOLD_S = 1.0;
+
+/** A child that takes `lock` on `path` and says "held" on stdout, then holds it HOLD_S seconds. */
+async function holder(kind: "python" | "ts", path: string, dir: string): Promise<Bun.Subprocess<"ignore", "pipe", "pipe">> {
+  let argv: string[];
+  if (kind === "python") {
+    argv = [PYTHON, "-c", "import fcntl, sys, time\nfh = open(sys.argv[1], 'a', encoding='utf-8')\n" +
+      "fcntl.flock(fh.fileno(), fcntl.LOCK_EX)\nprint('held', flush=True)\ntime.sleep(float(sys.argv[2]))\n",
+      path, String(HOLD_S)];
+  } else {
+    const script = join(dir, "hold.ts");
+    // converse's own two locks: the conversation's turn.lock, or the ledger's (<state>/simulations/...lock).
+    writeFileSync(script, `import { Ledger, conversationLock } from ${JSON.stringify(join(SCRIPTS, "converse.ts"))};\n` +
+      `import { basename, dirname } from "node:path";\n` +
+      `const path = process.argv[2];\n` +
+      `const hold = async () => {\n  process.stdout.write("held\\n");\n  await Bun.sleep(${HOLD_S * 1000});\n};\n` +
+      `if (basename(path) === "turn.lock") await conversationLock(dirname(dirname(path)), hold);\n` +
+      `else await new Ledger(dirname(dirname(path))).locked(hold);\n`);
+    argv = [process.execPath, script, path];
+  }
+  const proc = Bun.spawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const reader = proc.stdout.getReader();
+  const { value } = await reader.read();
+  reader.releaseLock();
+  expect(new TextDecoder().decode(value)).toBe("held\n");
+  return proc;
+}
+
+describe("flock (stage 4-A)", () => {
+  let tmp = "";
+  let cdir = "";
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), "converse-lock-"));
+    cdir = join(tmp, "s-a1");
+    mkdirSync(join(cdir, "simulation"), { recursive: true });
+  });
+  afterEach(() => {
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  for (const kind of ["python", "ts"] as const) {
+    test(`the ledger's lock waits for one a ${kind} process holds`, async () => {
+      const ledger = new converse.Ledger(join(tmp, ".evalup"));
+      const proc = await holder(kind, ledger.lockPath, tmp);
+      const t0 = performance.now();
+      let inside = 0;
+      await ledger.locked(() => {
+        inside = performance.now();
+      });
+      expect((inside - t0) / 1000).toBeGreaterThan(HOLD_S * 0.8);
+      expect(await proc.exited).toBe(0);
+    });
+
+    test(`a turn is refused while a ${kind} process holds turn.lock`, async () => {
+      const lock = join(cdir, "simulation", "turn.lock");
+      const proc = await holder(kind, lock, tmp);
+      const { code, stdout } = await captureMainAsync(() => converse.main([
+        "turn", "--dir", cdir, "--reply-file", join(tmp, "none.txt"), "--launch", "new",
+        "--adapter", join(tmp, "adapter.json")]));
+      expect(code).toBe(2);
+      expect((loads(stdout) as Obj).get("error")).toBe(
+        `--dir ${cdir}: another converse call is on this conversation now; one turn at a time`);
+      expect(await proc.exited).toBe(0);
+    });
+  }
+
+  test("Python's converse is refused while this process holds turn.lock, and waits for the ledger's lock", async () => {
+    let refused: { code: number; stdout: string } | null = null;
+    await converse.conversationLock(cdir, async () => {
+      const p = Bun.spawn([PYTHON, join(SCRIPTS, "converse.py"), "turn", "--dir", cdir, "--reply-file",
+        join(tmp, "none.txt"), "--launch", "new", "--adapter", join(tmp, "adapter.json")],
+      { stdout: "pipe", stderr: "pipe" });
+      refused = { code: await p.exited, stdout: await new Response(p.stdout).text() };
+    });
+    const r = refused as unknown as { code: number; stdout: string };
+    expect(r.code).toBe(2);
+    expect((loads(r.stdout) as Obj).get("error")).toBe(
+      `--dir ${cdir}: another converse call is on this conversation now; one turn at a time`);
+
+    const ledger = new converse.Ledger(join(tmp, ".evalup"));
+    const child = await ledger.locked(async () => {
+      const p = Bun.spawn([PYTHON, "-c", "import fcntl, sys, time\nfh = open(sys.argv[1], 'a', encoding='utf-8')\n" +
+        "t = time.monotonic()\nfcntl.flock(fh.fileno(), fcntl.LOCK_EX)\nprint(time.monotonic() - t)\n",
+      ledger.lockPath], { stdout: "pipe", stderr: "pipe" });
+      await Bun.sleep(HOLD_S * 1000);
+      return p;
+    });
+    expect(await child.exited).toBe(0);
+    // The child blocked until this process let go.
+    expect(Number(await new Response(child.stdout).text())).toBeGreaterThan(HOLD_S * 0.7);
   });
 });
