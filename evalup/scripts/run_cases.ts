@@ -1704,7 +1704,8 @@ interface WorkerStatus {
 export class FunctionWorker {
   private readonly proc: ChildProcess;
   private readonly requests: Writable | null;
-  private buffer = "";
+  /** The reply line being read, in the chunks it came in. */
+  private partial: string[] = [];
   private readonly waiting: ((line: string | null) => void)[] = [];
   private readonly lines: (string | null)[] = [];
   /** Set once the worker said it started, before any app code ran: a death before it is pre-flight's. */
@@ -1727,14 +1728,16 @@ export class FunctionWorker {
     const replies = (proc.stdio[4] ?? null) as Readable | null;
     if (replies !== null) {
       replies.setEncoding("utf8");
+      // Linear in the reply's size: only the new chunk is scanned, and a line is joined once, when it ends.
       replies.on("data", (chunk: string) => {
-        this.buffer += chunk;
-        for (;;) {
-          const i = this.buffer.indexOf("\n");
-          if (i < 0) break;
-          this.push(this.buffer.slice(0, i));
-          this.buffer = this.buffer.slice(i + 1);
+        let start = 0;
+        for (let i = chunk.indexOf("\n"); i >= 0; i = chunk.indexOf("\n", start)) {
+          this.partial.push(chunk.slice(start, i));
+          this.push(this.partial.join(""));
+          this.partial = [];
+          start = i + 1;
         }
+        if (start < chunk.length) this.partial.push(chunk.slice(start));
       });
       replies.on("end", () => this.push(null));
     }
