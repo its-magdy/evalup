@@ -262,7 +262,7 @@ function cmp(op: "<" | "<=" | ">" | ">=", a: unknown, b: unknown): boolean {
 const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
 
 /** a + b (or a += b, `op`) as Python computes it here: int + int stays an exact int, a float makes a float, str + str
- * joins; anything else is Python's TypeError, worded for the operator. */
+ * joins, list += iterable extends in place; anything else is Python's TypeError, worded for the operator. */
 function add(a: unknown, b: unknown, op: "+" | "+=" = "+"): unknown {
   const ai = typeof a === "boolean" || isInt(a);
   const bi = typeof b === "boolean" || isInt(b);
@@ -274,6 +274,15 @@ function add(a: unknown, b: unknown, op: "+" | "+=" = "+"): unknown {
   if (isStr(a)) {
     if (isStr(b)) return a + b;
     throw new PyTypeError(`can only concatenate str (not "${pyTypeName(b)}") to str`);
+  }
+  if (Array.isArray(a)) {
+    // list += x is list.extend(x) (in place, any iterable); list + x needs a list.
+    if (op === "+=") {
+      (a as unknown[]).push(...list(b));
+      return a;
+    }
+    if (Array.isArray(b)) return [...(a as unknown[]), ...(b as unknown[])];
+    throw new PyTypeError(`can only concatenate list (not "${pyTypeName(b)}") to list`);
   }
   throw new PyTypeError(`unsupported operand type(s) for ${op}: '${pyTypeName(a)}' and '${pyTypeName(b)}'`);
 }
