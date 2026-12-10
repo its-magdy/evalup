@@ -1,10 +1,11 @@
-// tests/test_sent_history.py's in-process tests of _history (TestRender's two _history.render tests,
-// TestRepeatedIds), on scripts/_history.ts. TestRender's two run_cases.render_template tests move with run_cases
-// (stage 3).
+// tests/test_sent_history.py's in-process tests: of _history (TestRender's two _history.render tests,
+// TestRepeatedIds), on scripts/_history.ts, and TestRender's two run_cases.render_template tests, on
+// scripts/run_cases.ts (stage 3).
 import { describe, expect, test } from "bun:test";
 
 import { checkConfig, render, repeatedIds } from "../scripts/_history.ts";
-import { type JsonValue, type PyDict, pyEq } from "../scripts/_pyjson.ts";
+import { type JsonValue, PyDict, pyEq } from "../scripts/_pyjson.ts";
+import { renderTemplate } from "../scripts/run_cases.ts";
 import { j, jd } from "./twins.ts";
 
 describe("TestRender", () => {
@@ -19,6 +20,19 @@ describe("TestRender", () => {
   test("test_a_typed_value_stays_typed", () => {
     const out = render(jd('{"args": "<arguments>", "s": "a=<arguments>"}'), jd('{"<arguments>": {"q": 1}}'));
     expect(pyEq(out, jd('{"args": {"q": 1}, "s": "a={\\"q\\": 1}"}'))).toBe(true);
+  });
+
+  test("test_request_template_renders_history_as_a_typed_value", () => {
+    const body = renderTemplate(jd('{"messages": "<history>", "note": "<uuid>"}'),
+      new PyDict<unknown>([["<history>", j('[{"role": "user", "content": "<uuid>"}]')], ["<uuid>", "u-1"]]));
+    expect(pyEq(body, jd('{"messages": [{"role": "user", "content": "<uuid>"}], "note": "u-1"}'))).toBe(true);
+  });
+
+  test("test_inserted_user_text_is_not_scanned_again", () => {
+    const body = renderTemplate(jd('{"prompt": "<request id> User: <user turn>"}'),
+      new PyDict<unknown>([["<user turn>", "what is a <request id> or <case id>?"], ["<request id>", "r-1"],
+        ["<case id>", "c-1"]]));
+    expect(pyEq(body, jd('{"prompt": "r-1 User: what is a <request id> or <case id>?"}'))).toBe(true);
   });
 });
 

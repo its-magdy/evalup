@@ -2,13 +2,13 @@
 // half run through validate_cases.ts's main in-process) and TestExpectMapsToTheLayerTheRunnerScores (of
 // validate_cases.ts and _common.ts).
 //
-// test_the_map_agrees_with_run_cases_applicable_layers also calls run_cases.applicable_layers, which is ported in
-// stage 3: its validate_cases half is here; the run_cases half (each expect key's layer is applicable for a case
-// carrying only that key) is added to that test when run_cases.ts lands.
+// test_the_map_agrees_with_run_cases_applicable_layers also calls run_cases.applicable_layers: its run_cases half
+// (each expect key's layer is applicable for a case carrying only that key) joined it in stage 3.
 import { describe, expect, test } from "bun:test";
 
 import { MATRIX_KEY_OF_LAYER, conversationTurns, overlayExpect } from "../scripts/_common.ts";
 import { PyDict, dumps, items, loads, pyEq, values } from "../scripts/_pyjson.ts";
+import { applicableLayers } from "../scripts/run_cases.ts";
 import { LAYERS, LAYER_OF_EXPECT, main } from "../scripts/validate_cases.ts";
 import { at, captureMain, jd, withTempFile } from "./twins.ts";
 
@@ -87,11 +87,14 @@ describe("TestConversationCases", () => {
 
 describe("TestExpectMapsToTheLayerTheRunnerScores", () => {
   test("test_the_map_agrees_with_run_cases_applicable_layers", () => {
-    // The validate_cases half. Deferred to stage 3 (run_cases.ts): for each [key, layer] of LAYER_OF_EXPECT,
-    // `layer` is in {MATRIX_KEY_OF_LAYER[name] for name in run_cases.applicable_layers({"expect": {key: {}}},
-    // trace_collected=True)}. Until then: each layer is one MATRIX_KEY_OF_LAYER translates to.
+    // For each [key, layer] of LAYER_OF_EXPECT, `layer` is in {MATRIX_KEY_OF_LAYER[name] for name in
+    // run_cases.applicable_layers({"expect": {key: {}}}, trace_collected=True)}.
+    for (const [key, layer] of items(LAYER_OF_EXPECT)) {
+      const case_ = new PyDict([["expect", new PyDict([[key, new PyDict()]])]]);
+      const applicable = new Set(applicableLayers(case_, true).map((name) => MATRIX_KEY_OF_LAYER.get(name)));
+      expect([key, applicable.has(layer)]).toEqual([key, true]);
+    }
     const matrixKeys = new Set(values(MATRIX_KEY_OF_LAYER));
-    for (const [key, layer] of items(LAYER_OF_EXPECT)) expect([key, matrixKeys.has(layer)]).toEqual([key, true]);
     // Every layer the linter counts as graded is a key the runner honours: one it did not would be disabled in the
     // lint and scored in the run.
     for (const layer of LAYERS) expect(matrixKeys.has(layer)).toBe(true);

@@ -2,16 +2,16 @@
 // stats (and run_cases) in-process. Lane A's twins of the same Python file, for its own modules, live in
 // tests-ts/scorers.test.ts; this file is kept apart so the two lanes do not collide.
 //
-// Deferred to stage 3 (they also need run_cases.fold_repeats, and draw from Python's random.Random(36), whose
-// Mersenne Twister stream the twin would have to reproduce for the same trial outcomes):
-//   test_new_defaults_keep_a_no_op_at_most_5_percent_per_look
-//   test_the_bar_alone_stays_under_its_stated_bound
-//   test_old_defaults_keep_a_no_op_often_enough_to_tell_apart
-// test_correlated_flaky_cases_exceed_the_stated_bound is exact enumeration over stats alone, and is here.
+// The three sampling tests (stage 3) also need run_cases.fold_repeats, and draw from tests-ts/pyrandom.ts,
+// Python's random.Random(36), so each trial comes out as in the Python test (keep_rate's two values for
+// n=20/flaky=0.2/k=1 and n=50/flaky=0.3/k=3 were compared: equal). test_correlated_flaky_cases_exceed_the_stated_
+// bound is exact enumeration over stats alone.
 import { describe, expect, test } from "bun:test";
 
 import { DEFAULT_BAYES_THRESHOLD, PER_LOOK_FALSE_KEEP, keepDecision, noiseFloor, posteriorProbImprovement, type Verdicts } from "../scripts/stats.ts";
 import { PyDict, type PyKey } from "../scripts/_pyjson.ts";
+import { foldRepeats } from "../scripts/run_cases.ts";
+import { PyRandom } from "./pyrandom.ts";
 
 /** An exact fraction n/d over bigints, as Python's fractions.Fraction compares. */
 interface Frac {
@@ -34,6 +34,80 @@ const divInt = (x: Frac, k: bigint): Frac => frac(x.n, x.d * k);
 const gtFloat = (x: Frac, f: number): boolean => Number(x.n) / Number(x.d) > f;
 
 describe("TestNoOpKeepRate", () => {
+  const TRIALS = 3000;
+  const GRID_N = [20, 50, 200];
+  const GRID_FLAKY = [0.1, 0.3];
+  const WORST_P = 0.5 ** (1 / 3);
+
+  /** keep_rate: [per-look keep rate, any-look keep rate] of a no-op edit. */
+  const keepRate = (o: { n: number; flaky: number; p: number; k: number; threshold: number; floor: boolean;
+    looks?: number; seed?: number }): [number, number] => {
+    const looks = o.looks ?? 1;
+    const rng = new PyRandom(o.seed ?? 36);
+    let perLook = 0;
+    let anyLook = 0;
+    for (let t = 0; t < TRIALS; t++) {
+      const cases: (string | boolean)[] = [];
+      for (let i = 0; i < o.n; i++) cases.push(rng.random() < o.flaky ? "flaky" : rng.random() < 0.6);
+      const draw = (): Verdicts => {
+        const out = new PyDict<boolean, PyKey>();
+        cases.forEach((c, i) => {
+          if (c === "flaky") {
+            const vals: string[] = [];
+            for (let r = 0; r < o.k; r++) vals.push(rng.random() < o.p ? "pass" : "fail");
+            out.set(i, foldRepeats(vals) === "pass");
+          } else {
+            out.set(i, c as boolean);
+          }
+        });
+        return out;
+      };
+      const champ = draw();
+      const noise = o.floor ? noiseFloor(champ, draw(), [...champ.keys()])[0] : null;
+      let kept = false;
+      for (let l = 0; l < looks; l++) {
+        const cand = draw();
+        const ids = [...champ.keys()];
+        const b01 = ids.filter((i) => !champ.get(i) && cand.get(i)).length;
+        const b10 = ids.filter((i) => champ.get(i) && !cand.get(i)).length;
+        const [keep] = keepDecision(posteriorProbImprovement(b01, b10), (b01 - b10) / o.n, o.threshold,
+          o.floor ? b01 + b10 : null, noise);
+        perLook += keep ? 1 : 0;
+        kept = kept || keep;
+      }
+      anyLook += kept ? 1 : 0;
+    }
+    return [perLook / (TRIALS * looks), anyLook / TRIALS];
+  };
+
+  const grid = (): [number, number][] => GRID_N.flatMap((n) => GRID_FLAKY.map((f) => [n, f] as [number, number]));
+
+  test("test_new_defaults_keep_a_no_op_at_most_5_percent_per_look", () => {
+    const bar = DEFAULT_BAYES_THRESHOLD;
+    expect(bar).toBe(0.95);
+    const bound = PER_LOOK_FALSE_KEEP.true;
+    for (const [n, flaky] of grid()) {
+      const [rate, multi] = keepRate({ n, flaky, p: WORST_P, k: 3, threshold: bar, floor: true, looks: 3 });
+      expect(rate).toBeLessThanOrEqual(0.05);
+      expect(rate).toBeLessThanOrEqual(bound);
+      expect(multi).toBeLessThanOrEqual(3 * bound);
+    }
+  }, 120_000);
+
+  test("test_the_bar_alone_stays_under_its_stated_bound", () => {
+    const bound = PER_LOOK_FALSE_KEEP.false;
+    for (const [n, flaky] of grid()) {
+      const [rate] = keepRate({ n, flaky, p: WORST_P, k: 3, threshold: 0.95, floor: false });
+      expect(rate).toBeLessThanOrEqual(bound);
+    }
+  }, 120_000);
+
+  test("test_old_defaults_keep_a_no_op_often_enough_to_tell_apart", () => {
+    const [rate, multi] = keepRate({ n: 20, flaky: 0.2, p: 0.5, k: 1, threshold: 0.8, floor: false, looks: 5 });
+    expect(rate).toBeGreaterThanOrEqual(0.1);
+    expect(multi).toBeGreaterThanOrEqual(0.25);
+  }, 120_000);
+
   test("test_correlated_flaky_cases_exceed_the_stated_bound", () => {
     // The counter-example the bound's caveat names, by EXACT enumeration: 20 cases, 14 stable, 6 flaky that pass
     // or fail TOGETHER in a run, a fair coin per run. A keep needs the candidate to fix all six with A and B
