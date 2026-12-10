@@ -59,6 +59,7 @@ import {
   osPath,
   resumeCommand,
   resumeGapS,
+  rmtreeIgnoreErrors,
   runBounded,
   scoringComparison,
   scriptArgv,
@@ -3804,7 +3805,7 @@ export class Runner {
       this.recordRoutingRow(verdict);
       atomicWriteJson(osPath.join(caseDir, "verdict.json"), verdict);
     } finally {
-      for (const scratch of scratches) rmSync(scratch, { recursive: true, force: true });
+      for (const scratch of scratches) rmtreeIgnoreErrors(scratch);
       // The case is done: the worker lets go of the objects its results held (no Python twin: in-process, they
       // were garbage once the case's records were).
       if (this.entrypoint !== null) await this.entrypoint.release();

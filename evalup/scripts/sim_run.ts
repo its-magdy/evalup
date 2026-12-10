@@ -8,9 +8,9 @@
 //   - main catches what Python's catches (run_cases.RunnerExit). Anything else ends the process with Bun's error
 //     report and exit 1 where Python printed a traceback (§4.11): an AttributeError, KeyError or TypeError on odd
 //     JSON is raised by the same operation as in Python (run_cases' aget and sub, a local `for x in` and `x or {}`).
-//   - shutil.rmtree(..., ignore_errors=True) and statistics.median are local, as judge_run.ts keeps its rmtree.
+//   - statistics.median is local; shutil.rmtree(..., ignore_errors=True) is _common.rmtreeIgnoreErrors.
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, readdirSync, rmdirSync, statSync, unlinkSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
 import {
@@ -26,6 +26,7 @@ import {
   makedirs,
   osErrorStr,
   osPath,
+  rmtreeIgnoreErrors,
   writeStdout,
 } from "./_common.ts";
 import { PyTypeError, PyUnicodeDecodeError } from "./_pyexc.ts";
@@ -145,52 +146,6 @@ function intMedian(xs: readonly Int[]): Int {
   if (n % 2 === 1) return data[i] as Int;
   const half = toNumber(trueDiv(BigInt(data[i - 1] as Int) + BigInt(data[i] as Int), 2));
   return intOf(BigInt(Math.trunc(half)));
-}
-
-/** shutil.rmtree(path, ignore_errors=True): a real directory only (rmtree refuses a symlink, and leaves a file
- * where it is), then whatever can be removed: an entry that fails is skipped and the walk goes on, as rmtree's
- * ignored onerror does. Names are bytes, so a non-UTF-8 name is removed too. */
-function rmtreeIgnoreErrors(path: string): void {
-  let st;
-  try {
-    st = lstatSync(path);
-  } catch {
-    return;
-  }
-  if (!st.isDirectory()) return;
-  rmtreeWalk(Buffer.from(path));
-}
-
-function rmtreeWalk(dir: Buffer): void {
-  let names: Buffer[] = [];
-  try {
-    names = readdirSync(dir, { encoding: "buffer" });
-  } catch {
-    // ignore_errors=True
-  }
-  for (const name of names) {
-    const child = Buffer.concat([dir, Buffer.from("/"), name]);
-    let st;
-    try {
-      st = lstatSync(child);
-    } catch {
-      continue;
-    }
-    if (st.isDirectory()) {
-      rmtreeWalk(child);
-    } else {
-      try {
-        unlinkSync(child);
-      } catch {
-        // ignore_errors=True
-      }
-    }
-  }
-  try {
-    rmdirSync(dir);
-  } catch {
-    // ignore_errors=True
-  }
 }
 
 // -- shared -------------------------------------------------------------------

@@ -15,11 +15,9 @@ import { createHash, randomBytes } from "node:crypto";
 import {
   appendFileSync,
   closeSync,
-  lstatSync,
   openSync,
   readFileSync,
   readdirSync,
-  rmdirSync,
   statSync,
   unlinkSync,
   writeSync,
@@ -41,6 +39,7 @@ import {
   nfc,
   osErrorStr,
   osPath,
+  rmtreeIgnoreErrors,
   scoringKey,
   scriptArgv,
   spawnEnv,
@@ -785,52 +784,6 @@ function cmdPlan(a: Args): void {
   if (a.packets) [cases, holdout] = [packetCases(runDir, rubrics, a.rubrics), 0];
   else [cases, holdout] = caseRows(runDir, manifest, rubrics, a);
   planLaunches(runDir, jdir, planPath, manifest, rubrics, cases, holdout, a);
-}
-
-/** shutil.rmtree(path, ignore_errors=True): a real directory only (rmtree refuses a symlink, and leaves a file
- * where it is), then whatever can be removed: an entry that fails is skipped and the walk goes on, as rmtree's
- * ignored onerror does. Names are bytes, so a non-UTF-8 name is removed too. */
-function rmtreeIgnoreErrors(path: string): void {
-  let st;
-  try {
-    st = lstatSync(path);
-  } catch {
-    return;
-  }
-  if (!st.isDirectory()) return;
-  rmtreeWalk(Buffer.from(path));
-}
-
-function rmtreeWalk(dir: Buffer): void {
-  let names: Buffer[] = [];
-  try {
-    names = readdirSync(dir, { encoding: "buffer" });
-  } catch {
-    // ignore_errors=True
-  }
-  for (const name of names) {
-    const child = Buffer.concat([dir, Buffer.from("/"), name]);
-    let st;
-    try {
-      st = lstatSync(child);
-    } catch {
-      continue;
-    }
-    if (st.isDirectory()) {
-      rmtreeWalk(child);
-    } else {
-      try {
-        unlinkSync(child);
-      } catch {
-        // ignore_errors=True
-      }
-    }
-  }
-  try {
-    rmdirSync(dir);
-  } catch {
-    // ignore_errors=True
-  }
 }
 
 /** packet_cases: one row per packet `sim-run packets` wrote, every one selected, on the goal-reached rubric. */

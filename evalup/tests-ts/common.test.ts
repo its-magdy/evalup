@@ -2,7 +2,18 @@
 // tests-ts/golden-gen/gen_common.py (zero differences), NFC over every code point, then the functions whose effect
 // is on the process (exit, stdout, files, argv), compared with Python run in a subprocess where they can be.
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -21,6 +32,7 @@ import {
   overlayExpect,
   osErrorStr,
   osPath,
+  rmtreeIgnoreErrors,
   runBounded,
   scriptArgv,
   siblingArgv,
@@ -555,4 +567,97 @@ describe("stage 3-D: PEP 538 at startup, against Python in a subprocess", () => 
       expect(ts.stdout.toString()).toBe(py.stdout.toString());
     });
   }
+});
+
+describe("stage 4-F: rmtreeIgnoreErrors is CPython 3.11's fd-based shutil.rmtree(ignore_errors=True)", () => {
+  // The same tree twice: Python's shutil.rmtree(..., ignore_errors=True) on one, rmtreeIgnoreErrors on the other.
+  // Measured against 3.11 on 1,549 trees (.handoff/rmtree/cmp.py, 4-F); the old copies in judge_run.ts and
+  // sim_run.ts removed an empty directory they could not open (mode 000, 300), which Python skips.
+  const root = process.getuid?.() === 0; // root opens a mode-000 directory
+  const dir = mkdtempSync(join(tmpdir(), "evalup-rmtree-"));
+  afterAll(() => {
+    unlock(dir);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  function unlock(p: string): void {
+    const st = lstatSync(p);
+    if (!st.isDirectory()) return;
+    chmodSync(p, 0o700);
+    for (const n of readdirSync(p)) unlock(join(p, n));
+  }
+
+  function build(base: string): void {
+    mkdirSync(join(base, "outside", "d"), { recursive: true });
+    writeFileSync(join(base, "outside", "f"), "x");
+    const t = join(base, "t");
+    for (const d of ["e000", "e300", "e600", "e500", "f000", "f300", "f600", "ok/deep/er", "s"]) {
+      mkdirSync(join(t, d), { recursive: true });
+    }
+    for (const d of ["f000", "f300", "f600", "ok/deep", "s"]) writeFileSync(join(t, d, "x"), "x");
+    writeFileSync(join(t, "file"), "x");
+    symlinkSync("../outside", join(t, "to-dir"));
+    symlinkSync(join(base, "outside", "f"), join(t, "to-file"));
+    symlinkSync("nope", join(t, "dangling"));
+    for (const [d, m] of [["e000", 0o000], ["e300", 0o300], ["e600", 0o600], ["e500", 0o500], ["f000", 0o000],
+      ["f300", 0o300], ["f600", 0o600]] as const) chmodSync(join(t, d), m);
+    mkdirSync(join(base, "top000"));
+    chmodSync(join(base, "top000"), 0o000);
+    mkdirSync(join(base, "top300", "in"), { recursive: true });
+    chmodSync(join(base, "top300"), 0o300);
+    symlinkSync("outside", join(base, "toplink"));
+    writeFileSync(join(base, "topfile"), "x");
+  }
+
+  function snapshot(base: string): string[] {
+    unlock(base);
+    const out: string[] = [];
+    const walk = (p: string, rel: string): void => {
+      const st = lstatSync(p);
+      out.push(`${rel} ${st.isSymbolicLink() ? "link" : st.isDirectory() ? "dir" : "file"}`);
+      if (st.isDirectory() && !st.isSymbolicLink()) for (const n of readdirSync(p).sort()) walk(join(p, n), `${rel}/${n}`);
+    };
+    walk(base, "");
+    return out;
+  }
+
+  const TOPS = ["t", "top000", "top300", "toplink", "topfile", "missing"];
+
+  test.skipIf(root)("the same tree is left as Python leaves it", () => {
+    const py = join(dir, "py");
+    const ts = join(dir, "ts");
+    for (const base of [py, ts]) {
+      mkdirSync(base);
+      build(base);
+    }
+    const code = "import shutil, sys\nfor p in sys.argv[1:]: shutil.rmtree(p, ignore_errors=True)\n";
+    const p = Bun.spawnSync([PYTHON, "-c", code, ...TOPS.map((t) => join(py, t))], { stderr: "pipe" });
+    expect(p.exitCode).toBe(0);
+    for (const t of TOPS) rmtreeIgnoreErrors(join(ts, t));
+    const got = snapshot(ts);
+    expect(got).toEqual(snapshot(py));
+    // What Python leaves, spelled out: the directories it could not open (empty or not), the 600 one's file,
+    // the top directories it could not open, a top symlink and file, and everything a symlink pointed at.
+    expect(got).toEqual([
+      " dir",
+      "/outside dir",
+      "/outside/d dir",
+      "/outside/f file",
+      "/t dir",
+      "/t/e000 dir",
+      "/t/e300 dir",
+      "/t/f000 dir",
+      "/t/f000/x file",
+      "/t/f300 dir",
+      "/t/f300/x file",
+      "/t/f600 dir",
+      "/t/f600/x file",
+      "/top000 dir",
+      "/top300 dir",
+      "/top300/in dir",
+      "/topfile file",
+      "/toplink link",
+    ]);
+    expect(existsSync(join(ts, "t", "e600"))).toBe(false);
+  });
 });

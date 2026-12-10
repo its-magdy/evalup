@@ -23,14 +23,19 @@ import { CString, FFIType, dlopen, ptr } from "bun:ffi";
 import {
   type Stats,
   accessSync,
+  type BigIntStats,
   closeSync,
   constants as fsConstants,
+  fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
+  readdirSync,
   readlinkSync,
+  rmdirSync,
   statSync,
+  unlinkSync,
   writeSync,
 } from "node:fs";
 import { constants as osConstants } from "node:os";
@@ -1076,6 +1081,127 @@ export function makedirs(name: string, existOk = false): void {
     if (!existOk || !osPath.isdir(name)) {
       (e as MakedirsError).pyFilename = name;
       throw e;
+    }
+  }
+}
+
+/** shutil.rmtree(path, ignore_errors=True) as CPython 3.11 runs it on macOS and Linux (`_use_fd_functions`: the
+ * lstat/open/fstat guard, then `_rmtree_safe_fd`), every error ignored. So: a top path that cannot be lstat'ed or
+ * opened (O_RDONLY: a mode-000 or -300 directory, a dangling symlink) is left; a symlink, to a directory or not, is
+ * left (open follows it, so fstat differs from lstat); a file is left (its listing fails, then its rmdir). Inside,
+ * an entry that is not a directory (a symlink to one included) is unlinked, never followed; a directory that
+ * cannot be lstat'ed or opened is skipped, never rmdir'd, even when empty; one that was walked is rmdir'd, which
+ * fails if anything in it stayed. Bun has no openat/fdopendir, so the listing and each call go by path (names
+ * are bytes, so a non-UTF-8 name is removed too); the fd held open is the same race guard and permission check
+ * as Python's. A path past PATH_MAX (a tree nested a few hundred levels) fails here where Python's fds reach it. */
+export function rmtreeIgnoreErrors(path: string): void {
+  let origSt: BigIntStats;
+  try {
+    origSt = lstatSync(path, { bigint: true });
+  } catch {
+    return;
+  }
+  let fd: number;
+  try {
+    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
+  } catch {
+    return;
+  }
+  let fdClosed = false;
+  try {
+    if (sameStat(origSt, fstatSync(fd, { bigint: true }))) {
+      rmtreeSafeFd(Buffer.from(path));
+      try {
+        closeSync(fd);
+      } catch {
+        // close() should not be retried after an error.
+      }
+      fdClosed = true;
+      try {
+        rmdirSync(path);
+      } catch {
+        // ignore_errors=True
+      }
+    }
+    // else: a symbolic link (rmtree's "Cannot call rmtree on a symbolic link"), ignored
+  } finally {
+    if (!fdClosed) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore_errors=True
+      }
+    }
+  }
+}
+
+/** os.path.samestat. */
+function sameStat(a: BigIntStats, b: BigIntStats): boolean {
+  return a.ino === b.ino && a.dev === b.dev;
+}
+
+/** shutil._rmtree_safe_fd with onerror ignoring everything, on the directory `dir` the caller holds open. Python
+ * reads each entry's type from d_type and lstats only a directory; here every entry is lstat'ed (Bun's buffer
+ * Dirent has no name), which decides the same: an entry whose lstat fails sits in a directory without search
+ * permission, where Python's stat fails for a directory and its unlink fails for anything else. */
+function rmtreeSafeFd(dir: Buffer): void {
+  let entries: Buffer[];
+  try {
+    entries = readdirSync(dir, { encoding: "buffer" });
+  } catch {
+    return;
+  }
+  for (const name of entries) {
+    const fullname = Buffer.concat([dir, Buffer.from("/"), name]);
+    let isDir: boolean;
+    let origSt: BigIntStats | null = null;
+    try {
+      origSt = lstatSync(fullname, { bigint: true });
+      isDir = origSt.isDirectory();
+    } catch {
+      // Python's d_type says what it is: a directory is skipped (its lstat failed), anything else is unlinked
+      // (which fails for the same missing permission); skipping both leaves the same tree.
+      continue;
+    }
+    if (isDir) {
+      let dirfd: number;
+      try {
+        dirfd = openSync(fullname, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
+      } catch {
+        continue;
+      }
+      let dirfdClosed = false;
+      try {
+        if (sameStat(origSt, fstatSync(dirfd, { bigint: true }))) {
+          rmtreeSafeFd(fullname);
+          try {
+            closeSync(dirfd);
+          } catch {
+            // close() should not be retried after an error.
+          }
+          dirfdClosed = true;
+          try {
+            rmdirSync(fullname);
+          } catch {
+            // ignore_errors=True
+          }
+        }
+        // else: replaced by a symlink after the lstat, ignored
+      } finally {
+        if (!dirfdClosed) {
+          try {
+            closeSync(dirfd);
+          } catch {
+            // ignore_errors=True
+          }
+        }
+      }
+    } else {
+      try {
+        unlinkSync(fullname);
+      } catch {
+        // ignore_errors=True
+      }
     }
   }
 }
