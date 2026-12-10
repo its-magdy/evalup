@@ -1211,14 +1211,25 @@ export function isEventStream(headers: unknown): boolean {
   return false;
 }
 
+/** The headers as urllib's Request and http.client's putheader take them: a name that is not a str fails in
+ * Request.add_header (`key.capitalize()`), a value that is not a str or an int (bool included, as str()) fails in
+ * putheader, each with Python's exception. Both raise before any connection is made. */
+function headerPairs(headers: PyDict<unknown, PyKey>): [string, string][] {
+  for (const [k] of headers.entries()) {
+    if (!isStr(k)) throw new PyAttributeError(`'${pyTypeName(k)}' object has no attribute 'capitalize'`);
+  }
+  return [...headers.entries()].map(([k, v]) => {
+    if (isStr(v)) return [k as string, v];
+    if (isInt(v) || typeof v === "boolean") return [k as string, pyStr(v)];
+    throw new PyTypeError(`expected string or bytes-like object, got '${pyTypeName(v)}'`);
+  });
+}
+
 /** send_http: one HTTP call. `sse` is the adapter's invocation.sse block when it declares response_format: sse. */
 export async function sendHttp(url: string, method: string, headers: PyDict<unknown, PyKey>, body: unknown,
   timeout: unknown, insecure: unknown, sse: Dict | null = null): Promise<Obj> {
   const data = body !== null ? Buffer.from(utf8Encode(dumps(body, { ensureAscii: false }))) : null;
-  const request = new Request(url, {
-    data, headers: [...headers.entries()].map(([k, v]) => [k as string, isStr(v) ? v : pyStr(v)] as [string, string]),
-    method,
-  });
+  const request = new Request(url, { data, headers: headerPairs(headers), method });
   const started = timeTime();
   let status: number;
   let raw: Buffer;
