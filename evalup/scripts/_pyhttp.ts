@@ -1174,7 +1174,8 @@ class SocketFile {
   /** read(n): n bytes, fewer only at EOF; read() or read(-1): everything to EOF. A hostile size (a chunk size
    * or Content-Length that _safe_read passes on) fails as io.BufferedReader.read does, measured on 3.11:
    * n >= 2**63 is OverflowError and n < -1 ValueError (neither caught by urllib's callers: exit 1, §4.11); n is
-   * allocated before it is read, so one past what malloc gives is MemoryError (an approximation: macOS's limit
+   * allocated before it is read, so n > 2**63 - 34 is OverflowError ("byte string is too large") and one past
+   * what malloc gives is MemoryError (an approximation: macOS's limit
    * is its 64 TiB address space less what is mapped, Linux's here the physical memory overcommit allows); on
    * macOS a plain socket's recv() of more than INT_MAX bytes is OSError EINVAL, while Linux reads on and TLS
    * (SSL_read_ex) has no such limit, so those end in IncompleteRead. */
@@ -1183,6 +1184,8 @@ class SocketFile {
     if (n !== null && BigInt(n) < -1n) throw new PyValueError("read length must be non-negative or -1");
     const want = n === null || BigInt(n) < 0n ? null : BigInt(n);
     if (want !== null && want > BigInt(this.sock.buffered)) {
+      // PyBytes_FromStringAndSize(NULL, n): past PY_SSIZE_T_MAX less its 33-byte header, OverflowError.
+      if (want > (1n << 63n) - 1n - 33n) throw new PyOverflowError("byte string is too large");
       if (want + 33n > MALLOC_LIMIT) throw new PyMemoryError("");
       if (DARWIN && !this.sock.secure && want - BigInt(this.sock.buffered) > INT_MAX) {
         throw new PyOSError(osErrorStr({ code: "EINVAL" }), errnoOf("EINVAL"));
