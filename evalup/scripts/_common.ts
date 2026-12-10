@@ -19,7 +19,7 @@
 //   - nfc is _pystr.nfc, which masks CPython 3.11's Unicode 14 onto ICU's newer tables.
 //   - The last section holds what the port needs and Python has no twin for: the argv that starts a sibling
 //     script (§6), the stdout writer die and write_output share, and Python's str(OSError).
-import { FFIType, dlopen, ptr } from "bun:ffi";
+import { CString, FFIType, dlopen, ptr } from "bun:ffi";
 import {
   type Stats,
   accessSync,
@@ -1146,4 +1146,85 @@ function loadMonotonic(): Monotonic {
     // no C library: the fallback below
   }
   return () => performance.now() / 1000;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// PEP 538, at startup. A Python CLI coerces a legacy C locale before any of its code runs: it sets LC_CTYPE in its
+// OWN environment (setenv, overwriting), so os.environ, and so every child it starts, carries it: _exec.child_env
+// (which passes LC_CTYPE through), and every other spawn (gate, make_plan, wait_run, judge_run, candidate), which
+// inherit os.environ. Every TypeScript CLI imports this module, so its load does the same, once, to process.env:
+// CPython 3.11's _Py_CoerceLegacyLocale, with preconfig's PYTHONCOERCECLOCALE (honoured: bin/evalup starts Python
+// without -E). The C locale of this process is put back afterwards; the stderr warning of PYTHONCOERCECLOCALE=warn
+// is the interpreter's and is not reproduced.
+
+interface LocaleC {
+  /** setlocale(LC_CTYPE, locale) (null: query): the locale's name, or null where the C library refuses it. */
+  setlocaleCtype(locale: string | null): string | null;
+  /** nl_langinfo(CODESET). */
+  codeset(): string;
+}
+
+function loadLocaleC(): LocaleC | null {
+  const darwin = process.platform === "darwin";
+  const path = darwin ? "/usr/lib/libSystem.B.dylib" : process.platform === "linux" ? "libc.so.6" : null;
+  if (path === null) return null;
+  try {
+    const lib = dlopen(path, {
+      setlocale: { args: [FFIType.i32, FFIType.ptr], returns: FFIType.ptr },
+      nl_langinfo: { args: [FFIType.i32], returns: FFIType.ptr },
+    });
+    return {
+      setlocaleCtype: (locale) => {
+        const arg = locale === null ? null : ptr(Buffer.from(locale + "\0", "utf8"));
+        const r = lib.symbols.setlocale(darwin ? 2 : 0, arg); // LC_CTYPE
+        return r ? new CString(r).toString() : null;
+      },
+      codeset: () => {
+        const r = lib.symbols.nl_langinfo(darwin ? 0 : 14); // CODESET
+        return r ? new CString(r).toString() : "";
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** The LC_CTYPE a Python CLI started with this environment sets in os.environ at startup, or null. */
+function coercedLcCtype(env: Readonly<Record<string, string | undefined>>, libc: LocaleC | null): string | null {
+  // _Py_GetEnv: an empty value is unset.
+  if (env["PYTHONCOERCECLOCALE"] === "0") return null;
+  // _Py_LegacyLocaleDetected / _Py_CoerceLegacyLocale: no coercion when LC_ALL is set (non-empty).
+  if (env["LC_ALL"]) return null;
+  if (libc === null) return null;
+  const saved = libc.setlocaleCtype(null);
+  try {
+    // Python starts in the C locale, then sets LC_CTYPE from the environment; the legacy locale is exactly "C".
+    libc.setlocaleCtype("C");
+    libc.setlocaleCtype("");
+    if (libc.setlocaleCtype(null) !== "C") return null;
+    for (const target of ["C.UTF-8", "C.utf8", "UTF-8"]) {
+      if (libc.setlocaleCtype(target) === null) continue;
+      // Also ensure that nl_langinfo works in this locale.
+      if (!libc.codeset()) {
+        libc.setlocaleCtype("");
+        continue;
+      }
+      return target;
+    }
+    return null;
+  } finally {
+    if (saved !== null) libc.setlocaleCtype(saved);
+  }
+}
+
+const COERCED_LC_CTYPE = coercedLcCtype(process.env, loadLocaleC());
+if (COERCED_LC_CTYPE !== null) process.env["LC_CTYPE"] = COERCED_LC_CTYPE;
+
+/** The `env` part of a Bun.spawn / Bun.spawnSync options object: spread it in at every spawn that, in Python,
+ * inherits os.environ. Bun's default child environment is a snapshot taken when the process started, so neither
+ * process.env nor setenv(3) after that reaches a child (measured, Bun 1.4.2 and 1.4.3, macOS and Linux); PEP 538's
+ * LC_CTYPE has to be passed. Only then: `env: process.env` turns bytes that are not UTF-8 into U+FFFD, where the
+ * default (and Python) pass them as they are. So with no coercion this is {}, and with one, process.env. */
+export function spawnEnv(): { env?: Record<string, string | undefined> } {
+  return COERCED_LC_CTYPE === null ? {} : { env: process.env };
 }

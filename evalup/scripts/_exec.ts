@@ -24,7 +24,7 @@
 //     same paths with the real sizes.
 import { accessSync, closeSync, constants as fsConstants } from "node:fs";
 import { constants as osConstants } from "node:os";
-import { CString, FFIType, type Pointer, dlopen, ptr, read as readMem } from "bun:ffi";
+import { FFIType, type Pointer, dlopen, ptr, read as readMem } from "bun:ffi";
 
 import { monotonic, osErrorStr, osPath, secretForms } from "./_common.ts";
 import {
@@ -152,9 +152,10 @@ export function envNames(block: unknown): string[] {
 /** A process environment, as child_env returns it and run() takes it: name -> value, in order. */
 export type Env = PyDict<string>;
 
-/** child_env: the child's whole environment: BASE_ENV (those set) + `names`. `environ` defaults to the runner's. */
+/** child_env: the child's whole environment: BASE_ENV (those set) + `names`. `environ` defaults to the runner's
+ * (process.env, os.environ's twin: PEP 538's LC_CTYPE is set there at startup, by _common's load). */
 export function childEnv(names: readonly string[], environ: Readonly<Record<string, string | undefined>> | null = null): Env {
-  const source = environ ?? runnerEnviron();
+  const source = environ ?? process.env;
   const out = new PyDict<string>();
   for (const name of [...BASE_ENV, ...names]) {
     const value = Object.hasOwn(source, name) ? source[name] : undefined;
@@ -242,10 +243,6 @@ interface Libc {
   errno(): number;
   /** The handler address of SIGTERM's current disposition (sigaction with no new action): 0 SIG_DFL, 1 SIG_IGN. */
   sigtermHandler(): bigint;
-  /** setlocale(LC_CTYPE, locale) (null: query): the locale's name, or null where the C library refuses it. */
-  setlocaleCtype(locale: string | null): string | null;
-  /** nl_langinfo(CODESET). */
-  codeset(): string;
 }
 
 const F_GETFD = 1;
@@ -275,8 +272,6 @@ function loadLibc(): Libc | null {
       write: { args: [T.i32, T.ptr, T.u64], returns: T.i64 },
       [DARWIN ? "__error" : "__errno_location"]: { args: [], returns: T.ptr },
       sigaction: { args: [T.i32, T.ptr, T.ptr], returns: T.i32 },
-      setlocale: { args: [T.i32, T.ptr], returns: T.ptr },
-      nl_langinfo: { args: [T.i32], returns: T.ptr },
     });
     const sym = lib.symbols as unknown as Record<string, (...a: unknown[]) => unknown>;
     const errnoPtr = sym[DARWIN ? "__error" : "__errno_location"] as () => Pointer;
@@ -295,15 +290,6 @@ function loadLibc(): Libc | null {
         if (sym["sigaction"]?.(SIGTERM, null, ptr(old)) !== 0) return 0n;
         return old[0] as bigint;
       },
-      setlocaleCtype: (locale) => {
-        const arg = locale === null ? null : ptr(Buffer.from(locale + "\0", "utf8"));
-        const r = sym["setlocale"]?.(DARWIN ? 2 : 0, arg) as Pointer | null; // LC_CTYPE
-        return r ? new CString(r).toString() : null;
-      },
-      codeset: () => {
-        const r = sym["nl_langinfo"]?.(DARWIN ? 0 : 14) as Pointer | null; // CODESET
-        return r ? new CString(r).toString() : "";
-      },
     };
   } catch {
     return null;
@@ -316,48 +302,6 @@ const libc = loadLibc();
 // _sigterm_cleans_up asks signal.getsignal(SIGTERM) on every call; an ignored SIGTERM can only have been inherited
 // (nothing here ignores it), so it is read once, at load, before any listener is added.
 const SIGTERM_IGNORED = libc !== null && libc.sigtermHandler() === SIG_IGN;
-
-// PEP 538. A Python runner coerces a legacy C locale at startup: it sets LC_CTYPE in its OWN environment, so
-// os.environ -- and so child_env, which passes LC_CTYPE through (BASE_ENV) -- carries it to the app. The TypeScript
-// runner's environment is the one it was started with, so the coercion is applied here, where child_env reads the
-// runner's environment: CPython 3.11's _Py_CoerceLegacyLocale, with preconfig's PYTHONCOERCECLOCALE (honoured:
-// bin/evalup starts Python without -E). Computed once, as Python does at startup. Its stderr warning
-// (PYTHONCOERCECLOCALE=warn) is the interpreter's, not this module's, and is not reproduced.
-const COERCED_LC_CTYPE = coercedLcCtype();
-
-/** The LC_CTYPE a Python runner started with this environment would have set in os.environ, or null. */
-function coercedLcCtype(): string | null {
-  const env = process.env;
-  // _Py_GetEnv: an empty value is unset.
-  if (env["PYTHONCOERCECLOCALE"] === "0") return null;
-  // _Py_LegacyLocaleDetected / _Py_CoerceLegacyLocale: no coercion when LC_ALL is set (non-empty).
-  if (env["LC_ALL"]) return null;
-  if (libc === null) return null;
-  const saved = libc.setlocaleCtype(null);
-  try {
-    // Python starts in the C locale, then sets LC_CTYPE from the environment; the legacy locale is exactly "C".
-    libc.setlocaleCtype("C");
-    libc.setlocaleCtype("");
-    if (libc.setlocaleCtype(null) !== "C") return null;
-    for (const target of ["C.UTF-8", "C.utf8", "UTF-8"]) {
-      if (libc.setlocaleCtype(target) === null) continue;
-      // Also ensure that nl_langinfo works in this locale.
-      if (!libc.codeset()) {
-        libc.setlocaleCtype("");
-        continue;
-      }
-      return target;
-    }
-    return null;
-  } finally {
-    if (saved !== null) libc.setlocaleCtype(saved);
-  }
-}
-
-/** os.environ as a Python runner sees it: the process's environment, with PEP 538's LC_CTYPE when it fired. */
-function runnerEnviron(): Readonly<Record<string, string | undefined>> {
-  return COERCED_LC_CTYPE === null ? process.env : { ...process.env, LC_CTYPE: COERCED_LC_CTYPE };
-}
 
 /** An OSError from a C call, as Python raises it from os.pipe or fcntl: no filename. */
 class CallError extends Error {

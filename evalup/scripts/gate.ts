@@ -22,6 +22,7 @@ import {
   requireRange,
   scoringComparison,
   siblingArgv,
+  spawnEnv,
   unsafeCaseId,
   writeStdout,
 } from "./_common.ts";
@@ -162,6 +163,7 @@ export function verifyReasons(runDir: string): string[] {
     let child: ReturnType<typeof Bun.spawnSync>;
     try {
       child = Bun.spawnSync(argv, {
+        ...spawnEnv(),
         stdin: "inherit",
         stdout: "pipe",
         stderr: "pipe",

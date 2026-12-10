@@ -18,6 +18,7 @@ import {
   loadObject,
   osPath,
   scoringComparison,
+  spawnEnv,
   writeOutput,
   writeStderr,
   writeStdout,
@@ -148,6 +149,7 @@ export function gitState(repo: string, stateDir: string | null = null): [string 
     let proc: ReturnType<typeof Bun.spawnSync>;
     try {
       proc = Bun.spawnSync([exe, "-C", repo, ...argv], {
+        ...spawnEnv(),
         stdin: "inherit",
         stdout: "pipe",
         stderr: "pipe",

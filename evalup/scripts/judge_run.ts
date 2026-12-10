@@ -44,6 +44,7 @@ import {
   osPath,
   scoringKey,
   siblingArgv,
+  spawnEnv,
   unsafeCaseId,
   writeStdout,
 } from "./_common.ts";
@@ -399,6 +400,7 @@ function loadRubrics(source: string): JsonValue[] {
   if (osPath.isdir(source)) {
     const script = osPath.join(SCRIPTS_DIR, "convert_suite.py");
     const proc = Bun.spawnSync([...siblingArgv(script), "--rubrics-dir", source], {
+      ...spawnEnv(),
       stdin: "inherit",
       stdout: "pipe",
       stderr: "pipe",

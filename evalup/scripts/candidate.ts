@@ -36,6 +36,7 @@ import {
   osErrorStr,
   osPath,
   scriptArgv,
+  spawnEnv,
   unsafeCaseId,
   writeStderr,
   writeStdout,
@@ -433,7 +434,12 @@ export function cmdGate(a: Args): number {
         "--candidate-looks <N>`; these arguments have no --noise-floor",
     );
   }
-  const proc = Bun.spawnSync([...scriptArgv(STATS), ...args], { stdin: "inherit", stdout: "pipe", stderr: "pipe" });
+  const proc = Bun.spawnSync([...scriptArgv(STATS), ...args], {
+    ...spawnEnv(),
+    stdin: "inherit",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
   // text=True, encoding="utf-8": strict, universal newlines.
   const stdout = decodeTextFile(proc.stdout);
   const stderr = decodeTextFile(proc.stderr);

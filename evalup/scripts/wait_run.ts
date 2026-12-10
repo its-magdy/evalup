@@ -23,6 +23,7 @@ import {
   requireRange,
   resumeCommand,
   resumeGapS,
+  spawnEnv,
   writeStdout,
 } from "./_common.ts";
 import {
@@ -108,6 +109,7 @@ export function runnerProcess(runDir: string): string {
   if (ps === null) return "unknown";
   try {
     const proc = Bun.spawnSync([ps, "-axo", "pid=,command="], {
+      ...spawnEnv(),
       stdin: "inherit",
       stdout: "pipe",
       stderr: "pipe",

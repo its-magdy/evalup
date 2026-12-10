@@ -28,6 +28,7 @@ import {
 import { type JsonValue, type PyDict, PyValueError, dumps, get, loads, pyDict } from "../scripts/_pyjson.ts";
 import { float } from "../scripts/_pynum.ts";
 import { loadYaml } from "../scripts/_yaml11.ts";
+import { SCRIPTS } from "./twins.ts";
 import { RegexTimeout as PyreRegexTimeout, compile } from "../scripts/_pyre.ts";
 import { checkFileRecords, checkRecord, withCapture } from "./golden-gen/check_common.ts";
 import { readGolden } from "./golden-gen/golden.ts";
@@ -521,4 +522,37 @@ describe("stage 2a: os.path, makedirs, the PATH search, stderr and time.monotoni
     expect(theirs).toBeGreaterThanOrEqual(before);
     expect(theirs).toBeLessThanOrEqual(after);
   });
+});
+
+describe("stage 3-D: PEP 538 at startup, against Python in a subprocess", () => {
+  // A child started the way a CLI starts one (wait_run's ps, gate's runner, ...) sees the LC_CTYPE that PEP 538
+  // set at startup, exactly when Python's child does. Each side runs under a scrubbed environment (env -i).
+  const dir = mkdtempSync(join(tmpdir(), "evalup-pep538-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const SHOW = 'printf "LANG=%s LC_ALL=%s LC_CTYPE=%s" "${LANG-}" "${LC_ALL-}" "${LC_CTYPE-<unset>}"';
+  const tsScript = join(dir, "child.ts");
+  writeFileSync(
+    tsScript,
+    `import { spawnEnv } from ${JSON.stringify(join(SCRIPTS, "_common.ts"))};\n` +
+      `const p = Bun.spawnSync(["/bin/sh", "-c", ${JSON.stringify(SHOW)}], { ...spawnEnv(), stdout: "pipe" });\n` +
+      "process.stdout.write(p.stdout);\n",
+  );
+  const pyScript = `import subprocess, sys\nsys.stdout.write(subprocess.run(["/bin/sh", "-c", ${JSON.stringify(SHOW)}], capture_output=True, text=True).stdout)\n`;
+  const settings: Record<string, string>[] = [
+    {},
+    { LANG: "C" },
+    { LC_CTYPE: "C" },
+    { LC_ALL: "C" },
+    { LANG: "C", PYTHONCOERCECLOCALE: "0" },
+    { LANG: "C", LC_CTYPE: "en_US.UTF-8" },
+  ];
+  for (const extra of settings) {
+    test(`env -i ${Object.entries(extra).map(([k, v]) => `${k}=${v}`).join(" ")}`, () => {
+      const env = { PATH: "/usr/bin:/bin", ...extra };
+      const ts = Bun.spawnSync([process.execPath, tsScript], { env, stdout: "pipe", stderr: "pipe" });
+      const py = Bun.spawnSync([Bun.which(PYTHON) ?? PYTHON, "-c", pyScript], { env, stdout: "pipe", stderr: "pipe" });
+      expect(py.exitCode).toBe(0);
+      expect(ts.stdout.toString()).toBe(py.stdout.toString());
+    });
+  }
 });
