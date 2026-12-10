@@ -1,5 +1,6 @@
-// HTTP cookies for the cookie conversation style: the part of CPython 3.11's `http.cookiejar` that run_cases and
-// converse execute, ported function for function (docs/ts-port-handoff.md, stage 3, lane C).
+// HTTP cookies for the cookie conversation style: the part of CPython 3.11.18's `http.cookiejar` that run_cases and
+// converse execute, ported function for function (docs/ts-port-handoff.md, stage 3, lane C). 3.11.18 refuses a
+// negative `Version` (set_ok_version, return_ok_version, _cookie_from_cookie_tuple), which 3.11.14 accepted (3-D).
 //
 // Shared module, not a CLI, and new: Python has no `_cookiejar.py`, it imports the standard library. Who uses what:
 //
@@ -109,9 +110,9 @@ function intOf(text: string): bigint {
   return BigInt(pyIntFromStr(text));
 }
 
-/** A cookie's version where Python compares it with an int: None there is a TypeError. */
-function ver(cookie: Cookie): bigint {
-  if (cookie.version === null) throw new PyTypeError("'>' not supported between instances of 'NoneType' and 'int'");
+/** A cookie's version where Python compares it with an int: None there is a TypeError naming the first operator. */
+function ver(cookie: Cookie, op: "<" | ">" = ">"): bigint {
+  if (cookie.version === null) throw new PyTypeError(`'${op}' not supported between instances of 'NoneType' and 'int'`);
   return cookie.version;
 }
 
@@ -892,6 +893,12 @@ export class DefaultCookiePolicy {
       _debug("   Set-Cookie2 without version attribute (%s=%s)", cookie.name, cookie.value);
       return false;
     }
+    if (cookie.version < 0n) {
+      // Neither the Netscape (version 0) nor the RFC 2965 (version > 0)
+      // rules would apply, so the domain checks would all be skipped.
+      _debug("   negative version attribute (%s=%s)", cookie.name, cookie.value);
+      return false;
+    }
     if (cookie.version > 0n && !this.rfc2965) {
       _debug("   RFC 2965 cookies are switched off");
       return false;
@@ -1075,7 +1082,11 @@ export class DefaultCookiePolicy {
   }
 
   return_ok_version(cookie: Cookie, _request: Request): boolean {
-    const version = ver(cookie);
+    const version = ver(cookie, "<");
+    if (version < 0n) {
+      _debug("   negative version attribute");
+      return false;
+    }
     if (version > 0n && !this.rfc2965) {
       _debug("   RFC 2965 cookies are switched off");
       return false;
@@ -1454,6 +1465,7 @@ export class CookieJar {
         if (e instanceof PyValueError) return null; // invalid version, ignore cookie
         throw e;
       }
+      if (version < 0n) return null; // invalid version, ignore cookie
     }
     const secure = (standard.has("secure") ? standard.get("secure") : false) as Flag;
     // (discard is also set if expires is Absent)

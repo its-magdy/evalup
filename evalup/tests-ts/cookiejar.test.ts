@@ -1,6 +1,6 @@
 // scripts/_cookiejar.ts against CPython 3.11's http.cookiejar. No Python test calls the jar on its own (the cookie
 // tests in test_multi_turn and test_converse run run_cases and converse as subprocesses), so these are not twins:
-// every expected value below was printed by CPython 3.11.14 running the same calls, with time.time() fixed. The
+// every expected value below was printed by CPython 3.11.14 running the same calls (3.11.18 for the negative Version), with time.time() fixed. The
 // side-by-side harness (stage 3-C) compares far more cases; these pin the paths run_cases and converse take.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -160,6 +160,44 @@ describe("LWPCookieJar as converse uses it", () => {
     expect(() => jar.load(null, true, true)).toThrow(
       `invalid Set-Cookie3 format file '${p}': 'a=b; path="/"; version=0'`,
     );
+  });
+});
+
+describe("3.11.18 refuses a negative Version", () => {
+  // Printed by CPython 3.11.18 (python:3.11-slim) for the same calls (.handoff/negver/probe.py in stage 3-D);
+  // 3.11.14 kept a and e, sent n, and named '>' in the TypeError.
+  let dir = "";
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "cookiejar-"));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("a Set-Cookie with Version=-1 is ignored; -0 is 0", () => {
+    const jar = new CookieJar();
+    const u = "http://app.example.com/api/chat";
+    absorb(jar, u, ["a=1; Version=-1", "b=2", "c=3; Version=0", "d=4; version=-0", "e=5; Version=-1; Domain=.example.com"]);
+    expect([...jar].map((c) => c.name).sort()).toEqual(["b", "c", "d"]);
+    expect(header(jar, u)).toBe("b=2; c=3; d=4");
+  });
+
+  test("a loaded cookie with a negative version is kept but never sent; none at all is return_ok's TypeError", () => {
+    const p = join(dir, "c.lwp");
+    const u = "http://app.example.com/api/chat";
+    writeFileSync(
+      p,
+      '#LWP-Cookies-2.0\nSet-Cookie3: n=1; path="/"; domain=app.example.com; path_spec; discard; version=-2\n' +
+        'Set-Cookie3: m=2; path="/"; domain=app.example.com; path_spec; discard; version=0\n',
+    );
+    let jar = new LWPCookieJar(p);
+    jar.load(null, true, true);
+    expect([...jar].map((c) => c.name).sort()).toEqual(["m", "n"]);
+    expect(header(jar, u)).toBe("m=2");
+    writeFileSync(p, '#LWP-Cookies-2.0\nSet-Cookie3: v=1; path="/"; domain=app.example.com; path_spec; discard\n');
+    jar = new LWPCookieJar(p);
+    jar.load(null, true, true);
+    expect(() => header(jar, u)).toThrow("'<' not supported between instances of 'NoneType' and 'int'");
   });
 });
 
