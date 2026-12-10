@@ -141,6 +141,7 @@ and no Python; Python stays a dev-only requirement until stage 6.
 | `time.monotonic()` on macOS is `mach_absolute_time` (stops while asleep) | Bun documents no clock for its timers | `_common.monotonic` (`bun:ffi`) (2a) |
 | `die()` raises SystemExit, so `finally` blocks run on the way out | `die()` calls `process.exit`: no `finally` runs | clean up first, then die (`write_artifact.writeAtomic`) (2a) |
 | — | `spyOn(module, "f")` does not reach the module's own calls to `f` | a twin of a `mock.patch.object(module, …)` test fakes one level down (`wait_run`'s twin puts a `ps` on PATH) (2a) |
+| a child inherits `os.environ` as it is when the child starts | `Bun.spawn` with no `env` gives the child the environment as it was when Bun started: a later `process.env` change does not reach it (1.4.2, 1.4.3, macOS and Linux) | pass `env` explicitly; `_common.spawnEnv()` does when PEP 538 coerced `LC_CTYPE` (3-D) |
 | `"\u00e9"` in source is one character | Bun escapes non-ASCII in a template literal, so `String.raw` keeps `\u00e9` as six characters | write the character itself, or a plain string literal (2b-E) |
 | 3.11.11 and 3.11.14 differ in `urlsplit`'s bracket checks (`http://a[::1]:8080/x` parses on .11, raises `Invalid IPv6 URL` on .14) | — | the port follows the newest 3.11, which `uv run --python 3.11` and CI's `setup-python "3.11"` both run (3.11.14 on 2026-12-10); `.tool-versions`' 3.11.11 is the dev pin, chosen for 3.12's `sum()`, not for a patch level (3) |
 | 3.11.14 → 3.11.18 are security releases: `http.client` bounds interim responses and trailers at 100 and reads a declared body in 1 MiB-and-doubling chunks; `http.cookiejar` refuses a negative `Version`. uv and CI's setup-python stop at 3.11.14 | — | **the port follows 3.11.18** for the stdlib it reimplements (`_pyhttp`, `_cookiejar`), proven against `python:3.11-slim` in Docker; for everything else 3.11.14 and 3.11.18 agree (3-B) |
@@ -246,6 +247,7 @@ the coordinator; it is not added in a porting PR.
 | 3-A | `_sse`, `_exec` (`exec_shim` stays Python: it is the fake app) | lane | done (#235) |
 | 3-B | new shared `_pyhttp` (http.client's reader and urllib's handlers on `node:net`/`node:tls`), `_jaeger` | lane | done (#234) |
 | 3-C | new shared `_cookiejar` (`http.cookiejar`, `LWPCookieJar` for `converse`) | lane | done (#233) |
+| 3-D | shared clean-up before `run_cases` (§11) | lane | done (#236) |
 | 3 | `run_cases` in five commits: plan and validation; HTTP and SSE; exec mode (and function mode's Python worker); scoring; verify, resume, seal | serial, after 3-A–C | not started |
 | 4 | `converse` → `sim_run`; `sim_replay`, `prelook_fix`. `converse`'s `flock` becomes an `O_EXCL` lockfile holding pid and start time | two lanes | not started |
 | 5 | cutover, one PR | serial | not started |
@@ -581,25 +583,23 @@ The reviewer gets the diff and the Python source, not the porter's summary.
   Not measured: the macOS keychain, and Linux's system store.
 - 5 (owner): floor 1.4.3 plus `--tsconfig-override`, or floor 1.4.2 and
   the `tsconfig.json` case in §6 left open. And `BUN_OPTIONS`.
-- 3, before `run_cases` (the shared clean-up), from 3-A's and 3-C's reviews:
-  - **One home for Python's exception classes**, `_pyexc.ts`, re-exported
-    from where they live now (`_pynum`, `_pystr`, `_pyjson`, `_cookiejar`);
-    `_sse` imports `PyKeyError` from `_cookiejar` meanwhile.
-  - **One `Request` and one `urllib.parse`**: `_cookiejar`'s move onto
-    `_pyhttp`'s (3-B).
-  - **PEP 538 belongs at the entry point.** Under a C locale CPython sets
-    `LC_CTYPE` in its own `os.environ` at startup, so every child sees it.
-    `_exec.ts` computes it once at load and only `childEnv` reads it; a
-    later change to `LC_CTYPE` is overridden there, and the other spawns
-    (`gate`, `make_plan`, `wait_run`, `judge_run`, `candidate`) do not get
-    it. Fix: set `process.env.LC_CTYPE` once at startup, in the dispatcher
-    or a shared prelude, and have `childEnv` read `process.env`.
-  - **A NaN `timeout_s`** (`make_plan --timeout-s nan`; nothing validates
-    it): CPython times out at once on macOS (no `os.waitid`) and waits for
-    the command on Linux; `_exec.ts` waits on both, and Bun prints a
-    `TimeoutNaNWarning`. Branch per platform in `waitExit`.
-  - **`_cookiejar` to 3.11.18**: refuse a cookie with a negative
-    `Version` (set_ok, return_ok, `_normalized_cookie_tuples`).
+- 3, before `run_cases` (the shared clean-up): **done (#236)**: `_pyexc`,
+  one `Request`/`urllib.parse` (on `_pyhttp`), `_cookiejar` as 3.11.18,
+  PEP 538 at `_common`'s load (`spawnEnv()` for every spawn that inherits
+  `os.environ` in Python), a NaN timeout per platform. Left, reported:
+  - `_cookiejar.LoadError` extends `Error`, not `OSError` as in Python
+    (stage 4, `converse`, is the one caller that catches it).
+  - The Unicode errors are not `UnicodeError` subclasses, and
+    `OverflowError`/`ZeroDivisionError` not `ArithmeticError` ones
+    (`run_history.ts` keeps its own `ArithmeticError`).
+  - `_pyhttp`'s `capitalize()` of a non-ASCII header name a user
+    supplies differs from Python's (letters added after Unicode 14 and
+    title-case forms such as `ß`).
+  - Under a coerced C locale, an environment value that is not UTF-8
+    reaches a child as U+FFFD (Bun's `env` option takes strings); so does
+    one of `_exec`'s `BASE_ENV` variables in any locale.
+  - A `timeout_s` that is a huge integer raises OverflowError in Python;
+    `_exec` waits forever.
   - Bun, not fixed: after an EMFILE, `Bun.spawn` fails with EBADF even
     with 6–40 fds free again; Python starts the command once 8 are free.
 - 5 (cutover), from 2b:
