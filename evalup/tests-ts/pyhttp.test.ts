@@ -71,7 +71,13 @@ beforeAll(async () => {
       const [method, path] = head.split(" ") as [string, string];
       const length = Number(/content-length: (\d+)/i.exec(head)?.[1] ?? "0");
       if (data.length < end + 4 + length) return;
+      if (/transfer-encoding: chunked/i.test(head) && method === "POST" && !data.subarray(end).includes("0\r\n\r\n")) return;
       conn.removeAllListeners("data");
+      if (path === "/echo") {
+        const body = JSON.stringify(data.toString("latin1"));
+        conn.end(`HTTP/1.1 200 OK\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+        return;
+      }
       if (path === "/echo-method") {
         const body = `{"method": "${method}"}`;
         conn.end(`HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\n\r\n${body}`);
@@ -245,6 +251,16 @@ describe("urllib's handlers", () => {
     expect(e).toBeNull(); // a GET follows 307
     const post = await get("/307", { data: Buffer.from("{}") }).catch((x: unknown) => x);
     expect((post as HTTPError).code).toBe(307);
+  });
+
+  test("a Transfer-Encoding header from the caller makes urllib frame the body (encode_chunked)", async () => {
+    const req = new Request(base + "/echo", {
+      data: Buffer.from('{"q": "hi"}'),
+      headers: [["Transfer-Encoding", "chunked"]],
+    });
+    const echoed = JSON.parse((await (await urlopen(req, { timeout: 2 })).read()).toString()) as string;
+    expect(echoed.endsWith('Transfer-Encoding: chunked\r\nConnection: close\r\n\r\nB\r\n{"q": "hi"}\r\n0\r\n\r\n')).toBe(true);
+    expect(echoed).not.toContain("Content-Length");
   });
 
   test("the proxy environment: lower case wins, no_proxy suffixes and *", () => {

@@ -1674,7 +1674,7 @@ export class HTTPConnection {
     this.buffer.push(s);
   }
 
-  private async sendOutput(messageBody: Buffer | null): Promise<void> {
+  private async sendOutput(messageBody: Buffer | null, encodeChunked = false): Promise<void> {
     this.buffer.push(Buffer.alloc(0), Buffer.alloc(0));
     const parts: Buffer[] = [];
     this.buffer.forEach((b, i) => {
@@ -1687,7 +1687,17 @@ export class HTTPConnection {
     // flushes a second write a loop turn later, and that gap lets a server that reads the head with one recv()
     // and closes reset the connection, which drops the tail of its reply (measured on macOS: an 8 MiB reply
     // stalls, a read-to-EOF reply resets). A zero-length body is skipped, as Python skips it.
-    await this.send(messageBody !== null && messageBody.length ? Buffer.concat([msg, messageBody]) : msg);
+    const out: Buffer[] = [msg];
+    if (messageBody !== null) {
+      if (messageBody.length) {
+        // chunked encoding (HTTP/1.1): `<size in hex>\r\n<chunk>\r\n`, the body being one chunk
+        if (encodeChunked) out.push(Buffer.from(`${messageBody.length.toString(16).toUpperCase()}\r\n`));
+        out.push(messageBody);
+        if (encodeChunked) out.push(Buffer.from("\r\n"));
+      }
+      if (encodeChunked) out.push(Buffer.from("0\r\n\r\n")); // end chunked transfer
+    }
+    await this.send(out.length === 1 ? msg : Buffer.concat(out));
   }
 
   /** putrequest(method, url, skip_host, skip_accept_encoding). urllib always sends Host itself (skip_host). */
@@ -1737,24 +1747,36 @@ export class HTTPConnection {
     this.output(Buffer.concat([name, Buffer.from(": "), v]));
   }
 
-  async endheaders(messageBody: Buffer | null): Promise<void> {
+  async endheaders(messageBody: Buffer | null, encodeChunked = false): Promise<void> {
     if (this.state !== "Request-started") throw new HTTPException("CannotSendHeader");
     this.state = "Request-sent";
-    await this.sendOutput(messageBody);
+    await this.sendOutput(messageBody, encodeChunked);
   }
 
-  /** request(method, url, body, headers): `headers` in order. */
-  async request(method: string, url: string, body: Buffer | null, headers: [string, string][]): Promise<void> {
+  /** request(method, url, body, headers, encode_chunked): `headers` in order. */
+  async request(
+    method: string,
+    url: string,
+    body: Buffer | null,
+    headers: [string, string][],
+    encodeChunked = false,
+  ): Promise<void> {
     const names = new Set(headers.map(([k]) => lower(k)));
     this.putrequest(method, url, names.has("host"), names.has("accept-encoding"));
-    if (!names.has("content-length") && !names.has("transfer-encoding")) {
-      // _get_content_length: a bytes body's length; None with no body, except 0 for PATCH/POST/PUT.
-      const contentLength =
-        body === null ? (METHODS_EXPECTING_BODY.has(method.toUpperCase()) ? 0 : null) : body.length;
-      if (contentLength !== null) this.putheader("Content-Length", String(contentLength));
+    if (!names.has("content-length")) {
+      if (!names.has("transfer-encoding")) {
+        encodeChunked = false;
+        // _get_content_length: a bytes body's length; None with no body, except 0 for PATCH/POST/PUT. (A body
+        // of unknown length, which would get Transfer-Encoding: chunked here, is never a bytes body.)
+        const contentLength =
+          body === null ? (METHODS_EXPECTING_BODY.has(method.toUpperCase()) ? 0 : null) : body.length;
+        if (contentLength !== null) this.putheader("Content-Length", String(contentLength));
+      }
+    } else {
+      encodeChunked = false;
     }
     for (const [hdr, value] of headers) this.putheader(hdr, value);
-    await this.endheaders(body);
+    await this.endheaders(body, encodeChunked);
   }
 
   async getresponse(): Promise<HTTPResponse> {
@@ -2058,7 +2080,7 @@ async function doOpen(opener: Opener, secure: boolean, req: Request): Promise<HT
   let r: HTTPResponse;
   try {
     try {
-      await h.request(req.getMethod(), req.selector, req.data, [...headers]);
+      await h.request(req.getMethod(), req.selector, req.data, [...headers], req.hasHeader("Transfer-encoding"));
     } catch (err) {
       if (err instanceof PyOSError) throw new URLError(err);
       throw err;
