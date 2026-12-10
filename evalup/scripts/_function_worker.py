@@ -38,7 +38,16 @@ A BaseException that is not an Exception (KeyboardInterrupt, SystemExit, a
 custom one) from the import or the call is reported, and the runner ends as
 Python's runner ended: its exit code, SIGINT for KeyboardInterrupt, or 1 with
 the traceback. A worker that dies (os._exit, a signal) ends the runner with
-the same status. Stdlib only, Python 3.9 compatible. This is the one .py that
+the same status.
+
+SIGINT (Ctrl-C) is raised as KeyboardInterrupt only where Python's one
+process raised it in the app: in app code (the import, a call, a repr, str
+or bool) and in the interpreter's shutdown (the app's threads, its atexit
+handlers: "Exception ignored", the runner's code kept). The runner forwards
+the SIGINT it gets while either runs, and a Ctrl-C reaches this process too,
+so a second within 0.5 s is dropped; elsewhere the runner raises it. The
+handler's own frame is left out of the traceback, as Python's C handler has
+none. Stdlib only, Python 3.9 compatible. This is the one .py that
 survives the cutover (stage 5).
 """
 import contextlib
@@ -46,6 +55,7 @@ import fcntl
 import importlib
 import json
 import os
+import signal
 import sys
 import time
 import traceback
@@ -231,7 +241,7 @@ def base_exception(exc):
         "last": "".join(
             traceback.format_exception_only(type(exc), exc)).rstrip("\n"),
         "traceback": "".join(traceback.format_exception(
-            type(exc), exc, exc.__traceback__)),
+            type(exc), exc, without_handler(exc.__traceback__))),
         "interrupt": isinstance(exc, KeyboardInterrupt)}}
 
 
@@ -300,6 +310,65 @@ def high_fd(fd):
     return moved
 
 
+# Where Python's one process would have raised a KeyboardInterrupt: in app
+# code (the import, a call, a repr/str/bool the runner asked for) and in the
+# interpreter's shutdown (the app's threads, its atexit handlers). Elsewhere
+# the runner's own code was running, and the runner raises it.
+SIGINT_STATE = {"app": 0, "shutdown": False, "last": None}
+
+
+def on_sigint(signum, frame):
+    if not (SIGINT_STATE["app"] or SIGINT_STATE["shutdown"]):
+        return
+    now = time.monotonic()
+    last = SIGINT_STATE["last"]
+    # One Ctrl-C reaches this process twice: from the terminal (its process
+    # group) and forwarded by the runner, which got it too.
+    if last is not None and now - last < 0.5:
+        return
+    SIGINT_STATE["last"] = now
+    if SIGINT_STATE["shutdown"]:
+        # The runner's forward of this same Ctrl-C may arrive after the
+        # interpreter's finalization has put SIGINT back to its default,
+        # which would kill this process: from here on it is ignored.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.default_int_handler(signum, frame)
+
+
+def without_handler(tb):
+    """`tb` without on_sigint's frame, cut in place: Python's runner had the
+    C handler (signal.default_int_handler), so its KeyboardInterrupt's
+    traceback ends in the frame the signal interrupted."""
+    if tb is not None and tb.tb_frame.f_code is on_sigint.__code__:
+        return tb.tb_next
+    entry = tb
+    while entry is not None and entry.tb_next is not None:
+        if entry.tb_next.tb_frame.f_code is on_sigint.__code__:
+            entry.tb_next = entry.tb_next.tb_next
+        else:
+            entry = entry.tb_next
+    return tb
+
+
+def unraisable_without_handler(hook):
+    """sys.unraisablehook for the interpreter's shutdown: "Exception ignored"
+    for a KeyboardInterrupt in an atexit handler or in the wait for the app's
+    threads, printed by `hook` (the app's, or Python's) without on_sigint."""
+    def unraisable(args):
+        without_handler(args.exc_traceback)
+        hook(args)
+    return unraisable
+
+
+@contextlib.contextmanager
+def app_code():
+    SIGINT_STATE["app"] += 1
+    try:
+        yield
+    finally:
+        SIGINT_STATE["app"] -= 1
+
+
 def ending(exc):
     """The reply for a BaseException that ends the runner."""
     if isinstance(exc, SystemExit):
@@ -327,6 +396,7 @@ def flush():
 def main():
     requests = os.fdopen(high_fd(REQUESTS_FD), "rb", buffering=0)
     replies = os.fdopen(high_fd(REPLIES_FD), "wb", buffering=0)
+    signal.signal(signal.SIGINT, on_sigint)
 
     def reply(obj):
         replies.write((json.dumps(obj) + "\n").encode("utf-8"))
@@ -339,9 +409,12 @@ def main():
     hello = json.loads(line)
     sys.argv = list(hello["argv"])
     PROBE[0] = bool(hello.get("stdout_to_stderr"))
+    if hello.get("sigint_ignored"):
+        # Python's runner started with SIGINT ignored keeps it so.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
     target = None
     try:
-        with probe_redirect():
+        with probe_redirect(), app_code():
             target, answer = load(hello)
     except BaseException as exc:  # noqa: BLE001 - re-raised by the runner
         answer = ending(exc)
@@ -351,6 +424,9 @@ def main():
     while True:
         line = requests.readline()
         if not line:
+            # The interpreter's shutdown follows: a SIGINT there is the app's.
+            SIGINT_STATE["shutdown"] = True
+            sys.unraisablehook = unraisable_without_handler(sys.unraisablehook)
             return CLEAN_EXIT
         message = json.loads(line)
         if message.get("op") == "end":
@@ -363,7 +439,7 @@ def main():
             continue
         try:
             if "body" in message:
-                with probe_redirect():
+                with probe_redirect(), app_code():
                     answer = call(target, message["body"])
             elif message.get("op") == "flush":
                 flush()
@@ -372,7 +448,8 @@ def main():
                 OBJECTS.clear()
                 answer = {"value": None}
             else:
-                answer = op(message["op"], message["id"])
+                with app_code():
+                    answer = op(message["op"], message["id"])
         except BaseException as exc:  # noqa: BLE001 - re-raised by the runner
             answer = ending(exc)
         reply(answer)

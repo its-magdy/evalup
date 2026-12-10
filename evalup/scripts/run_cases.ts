@@ -13,6 +13,7 @@
 //     by scripts/_function_worker.py, started once at pre-flight; see FunctionWorker below.
 //   - A Python dict or list operation that raises on an off-shape value (`.get` on a list, `x["k"]` missing) throws
 //     the same Python exception here (exit 1 with main's "internal error" payload), through the helpers below.
+import { dlopen, FFIType, ptr } from "bun:ffi";
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
@@ -457,6 +458,7 @@ export function deepcopy<T>(node: T): T {
 
 /** atomic_write: temp-then-rename (SS6). */
 export function atomicWrite(path: string, text: string): void {
+  sigintCheckpoint();
   const tmp = `${path}.tmp.${process.pid}`;
   // open(tmp, "w") creates the file before the text is encoded: a text UTF-8 cannot encode (a lone surrogate)
   // leaves it there, empty, as Python's does.
@@ -681,12 +683,16 @@ export function pyTimeNs(x: unknown): number {
 /** time.sleep(x): Python's exceptions for an off-range or off-type duration, then at least that long on the
  * monotonic clock (a Bun timer may fire a little early, and fires at once past 2^31 - 1 ms). */
 export async function pySleep(x: unknown): Promise<void> {
+  sigintCheckpoint();
   const ns = pyTimeNs(x);
   if (ns < 0) throw new PyValueError("sleep length must be non-negative");
   const seconds = ns / 1e9;
   if (!(seconds > 0)) return;
   const end = monotonic() + seconds;
-  for (let left = seconds; left > 0; left = end - monotonic()) await Bun.sleep(Math.min(left * 1000, MAX_TIMER_MS));
+  for (let left = seconds; left > 0; left = end - monotonic()) {
+    await Promise.race([Bun.sleep(Math.min(left * 1000, MAX_TIMER_MS)), INTERRUPT_WAKE.promise]);
+    sigintCheckpoint();
+  }
 }
 
 /** time.sleep for a computed float. */
@@ -1546,6 +1552,63 @@ class FunctionWorkerError extends Error {
 
 const LIVE_WORKERS = new Set<FunctionWorker>();
 
+// -- SIGINT, while a function worker lives. Python's runner and the app were one process, so a Ctrl-C was one
+// KeyboardInterrupt, raised wherever that process was: in app code (the import, a call, a repr/str/bool asked
+// for) or in the interpreter's shutdown (the app's threads and atexit handlers, where Python prints "Exception
+// ignored" and keeps its exit code) -- both now in the worker, which this process forwards the signal to -- or in
+// the runner's own code, where this process raises it at its next checkpoint (sigintCheckpoint). In a run with no
+// function worker nothing is installed: Bun's default ends the process by SIGINT, as an uncaught KeyboardInterrupt
+// ended Python's (its traceback aside, §4.11).
+
+/** SIGINT ignored when this process started (a background job): Python's runner keeps it ignored, and so does the
+ * worker. Read once, before any listener is added, as _exec reads SIGTERM's. */
+const SIGINT_IGNORED = ((): boolean => {
+  const path = process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib"
+    : process.platform === "linux" ? "libc.so.6" : null;
+  if (path === null) return false;
+  try {
+    const lib = dlopen(path, { sigaction: { args: [FFIType.i32, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 } });
+    // struct sigaction starts with the handler on macOS and glibc alike: SIG_IGN is 1.
+    const old = new BigUint64Array(32);
+    const ok = lib.symbols.sigaction(2, null, ptr(old)) === 0;
+    lib.close();
+    return ok && old[0] === 1n;
+  } catch {
+    return false;
+  }
+})();
+
+/** A SIGINT the runner's own code must raise as KeyboardInterrupt at its next checkpoint. */
+let PENDING_INTERRUPT = false;
+/** Set once onSigint is installed (it stays so): a SIGINT no longer kills this process. */
+let SIGINT_LISTENING = false;
+/** Resolved by a pending SIGINT: a sleep (pacing, a backoff, a trace wait) ends at once, as time.sleep raised. */
+let INTERRUPT_WAKE = Promise.withResolvers<void>();
+
+function onSigint(): void {
+  for (const worker of SIGINT_WORKERS) {
+    if (worker.phase !== "idle") {
+      worker.forwardSigint();
+      return;
+    }
+  }
+  PENDING_INTERRUPT = true;
+  INTERRUPT_WAKE.resolve();
+}
+
+const SIGINT_WORKERS = new Set<FunctionWorker>();
+
+/** Where Python checks for signals in the runner's code that this port can: a KeyboardInterrupt raised there,
+ * uncaught, ends the run (traceback, stdout flushed, SIGINT). */
+function sigintCheckpoint(): void {
+  if (!PENDING_INTERRUPT) return;
+  PENDING_INTERRUPT = false;
+  INTERRUPT_WAKE = Promise.withResolvers<void>();
+  throw new PyBaseExit("KeyboardInterrupt", "Traceback (most recent call last):\n  File \"run_cases\", in main\n" +
+    "KeyboardInterrupt\n", true);
+}
+
+
 /** sys.argv as Python's runner had it, for the worker's import and calls: the script, then the runner's arguments. */
 let RUNNER_ARGV: string[] = [process.argv[1] ?? import.meta.path, ...process.argv.slice(2)];
 
@@ -1601,6 +1664,8 @@ export class FunctionWorker {
   status: WorkerStatus | null = null;
   private readonly exitedPromise: Promise<WorkerStatus>;
   private readonly onSigterm: () => void;
+  /** What the worker is doing, for a SIGINT: running app code, shutting down, or idle (the runner's code runs). */
+  phase: "idle" | "app" | "shutdown" = "idle";
 
   private constructor(proc: ChildProcess) {
     this.proc = proc;
@@ -1637,6 +1702,30 @@ export class FunctionWorker {
     };
     process.on("SIGTERM", this.onSigterm);
     LIVE_WORKERS.add(this);
+    if (!SIGINT_IGNORED) {
+      // Kept until this process ends: Bun dispatches a signal late, and a Ctrl-C the worker already took (and exited
+      // after) must not then meet Bun's default action.
+      if (!SIGINT_LISTENING) process.on("SIGINT", onSigint);
+      SIGINT_LISTENING = true;
+      SIGINT_WORKERS.add(this);
+      void this.exitedPromise.then(() => SIGINT_WORKERS.delete(this));
+    }
+  }
+
+  /** A SIGINT to the app, raised where Python raised it (the worker drops a second one within 0.5 s: a Ctrl-C to
+   * the process group reaches it too). */
+  forwardSigint(): void {
+    if (this.status === null) this.proc.kill("SIGINT");
+  }
+
+  /** An exchange during which app code runs. */
+  private async appExchange(message: unknown): Promise<[string, unknown] | null> {
+    this.phase = "app";
+    try {
+      return await this.exchange(message);
+    } finally {
+      this.phase = "idle";
+    }
   }
 
   private push(line: string | null): void {
@@ -1724,8 +1813,9 @@ export class FunctionWorker {
         : `it exited with status ${status.code ?? "?"} before the worker started`);
     }
     worker.started = true;
-    const loaded = await worker.exchange(new PyDict<unknown>([
+    const loaded = await worker.appExchange(new PyDict<unknown>([
       ["entrypoint", spec], ["app_root", appRoot], ["stdout_to_stderr", stdoutToStderr], ["argv", RUNNER_ARGV],
+      ["sigint_ignored", SIGINT_IGNORED],
     ]));
     if (loaded === null) return worker.died();
     const [kind, value] = loaded;
@@ -1737,7 +1827,8 @@ export class FunctionWorker {
 
   /** send_function's call: the result dict, or what run_cases.py raised. */
   async call(requestBody: unknown): Promise<Obj> {
-    const reply = await this.exchange(new PyDict<unknown>([["body", requestBody]]));
+    sigintCheckpoint();
+    const reply = await this.appExchange(new PyDict<unknown>([["body", requestBody]]));
     if (reply === null) return this.died();
     const [kind, value] = reply;
     FunctionWorker.raiseEnding(kind, value);
@@ -1767,7 +1858,8 @@ export class FunctionWorker {
 
   /** repr(), str() or bool() of an object a result held, run in the worker now. */
   async op(name: string, wireId: number): Promise<{ value?: unknown; error?: [string, string] }> {
-    const reply = await this.exchange(new PyDict<unknown>([["op", name], ["id", wireId]]));
+    sigintCheckpoint();
+    const reply = await this.appExchange(new PyDict<unknown>([["op", name], ["id", wireId]]));
     if (reply === null) return this.died();
     const [kind, value] = reply;
     FunctionWorker.raiseEnding(kind, value);
@@ -1778,6 +1870,7 @@ export class FunctionWorker {
 
   /** A case is done: the worker lets go of the objects its results held. */
   async release(): Promise<void> {
+    sigintCheckpoint();
     if (this.ending) return;
     const reply = await this.exchange(new PyDict<unknown>([["op", "release"]]));
     if (reply === null) await this.died();
@@ -1810,6 +1903,8 @@ export class FunctionWorker {
     this.ending = true;
     LIVE_WORKERS.delete(this);
     if (this.status === null) this.requests?.end();
+    // The app's threads and atexit handlers run now: a SIGINT is theirs, as it was in Python's shutdown.
+    this.phase = "shutdown";
     const status = await this.exitedPromise;
     // Only now: a SIGTERM while the app's threads or atexit handlers run kills the worker with this process, as it
     // killed Python's one process.
@@ -2297,6 +2392,7 @@ export class Runner {
   // -- logging (SS12) --
   /** log: append-only JSONL for post-hoc debugging. */
   log(event: string, fields: PyDict<unknown> = new PyDict<unknown>()): void {
+    sigintCheckpoint();
     if (this.dryRun) return;
     const row = new PyDict<unknown>(fields.entries());
     row.set("ts", utcNowStamp());
@@ -5996,6 +6092,7 @@ export function subprocessTimeoutMs(timeout: unknown): number | null | "expired"
 /** subprocess.run(argv, capture_output=True, text=True, timeout=timeout): the result, or null on TimeoutExpired.
  * stdin is the runner's own, as in Python; stdout and stderr are decoded strictly with universal newlines. */
 export function runSubprocess(argv: string[], timeout: unknown): SubprocessResult | null {
+  sigintCheckpoint();
   const limit = subprocessTimeoutMs(timeout);
   if (limit === "expired") return null;
   const timeoutMs = limit === null ? undefined : limit;
@@ -6006,6 +6103,11 @@ export function runSubprocess(argv: string[], timeout: unknown): SubprocessResul
     stderr: "pipe",
     ...(timeoutMs === undefined ? {} : { timeout: timeoutMs, killSignal: "SIGKILL" as const }),
   });
+  // A Ctrl-C to the process group reached the scorer too, and Python's subprocess.run re-raised it here. This
+  // process's own listener runs only once the event loop turns, so the scorer's death by SIGINT is that Ctrl-C
+  // (without a listener, this process died of it at once).
+  if (child.signalCode === "SIGINT" && SIGINT_LISTENING) PENDING_INTERRUPT = true;
+  sigintCheckpoint();
   if (child.exitedDueToTimeout) return null;
   const stdout = decodeTextFile(child.stdout);
   const stderr = decodeTextFile(child.stderr);
