@@ -268,6 +268,76 @@ describe("private files (stage 4-A)", () => {
   });
 });
 
+// Not a twin: function mode (stage 4-A, review F1). converse.py ran pre-flight and each send under
+// contextlib.redirect_stdout(sys.stderr), and its send_turn reached body_key only after response.json was written, so
+// the app's own __repr__ never ran for a 403 or a 5xx body. The expected outputs are CPython 3.11's (statecmp-4-A.py,
+// "function mode: a 5xx keyed as Python keys it").
+describe("function mode's prints (stage 4-A)", () => {
+  const APP = "import atexit\nprint('IMPORT-PRINT')\natexit.register(lambda: print('ATEXIT-PRINT'))\n" +
+    "class O:\n    def __repr__(self):\n        print('REPR-PRINT')\n        return 'O()'\n" +
+    "def handle(request):\n    print('CALL-PRINT')\n    t = request['messages'][-1]['content']\n" +
+    "    if '503' in t:\n        return {'status': 503, 'text': 'busy', 'extra': {1: 'a', 'b': (2, 3)}}\n" +
+    "    if '403' in t:\n        return {'status': 403, 'text': 'no', 'o': O()}\n" +
+    "    return 'ok ' + t\n";
+  let tmp = "";
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), "converse-fn-"));
+  });
+  afterEach(() => {
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const cli = (...argv: string[]): { code: number; stdout: string; stderr: string } => {
+    const p = Bun.spawnSync([process.execPath, "--no-install", "--no-env-file", `--config=${join(SCRIPTS, "..", "bunfig.toml")}`,
+      join(SCRIPTS, "converse.ts"), ...argv], { stdout: "pipe", stderr: "pipe", cwd: tmp,
+      env: { ...process.env, EVALUP_PYTHON: PYTHON, EVAL_USER_ID: "1" } });
+    return { code: p.exitCode ?? -1, stdout: p.stdout.toString(), stderr: p.stderr.toString() };
+  };
+
+  test("the app prints to stderr, its __repr__ is never called, its atexit prints after the JSON", () => {
+    const state = join(tmp, ".evalup");
+    mkdirSync(join(state, "simulations"), { recursive: true });
+    mkdirSync(join(tmp, "app"));
+    writeFileSync(join(tmp, "app", "fn5.py"), APP);
+    const adapter = makeAdapter("http://127.0.0.1:9");
+    const inv = adapter.get("invocation") as Obj;
+    inv.set("mode", "function");
+    inv.set("entrypoint", "fn5:handle");
+    inv.set("request_body", '{"messages": "<history>"}');
+    inv.set("conversation", jd('{"style": "none", "history": {"preset": "openai"}}'));
+    adapter.set("app", jd(`{"name": "fake", "repo": ${JSON.stringify(join(tmp, "app"))}}`));
+    const adapterPath = join(state, "adapter.json");
+    writeFileSync(adapterPath, dumps(adapter));
+    const session = join(state, "simulations", "runs", "t1");
+    const reply = join(tmp, "r.txt");
+    const turnIn = (sid: string, word: string): { code: number; stdout: string; stderr: string } => {
+      const scen = scenario();
+      scen.set("id", sid);
+      writeFileSync(join(tmp, `${sid}.json`), dumps(scen));
+      const started = cli("start", "--adapter", adapterPath, "--scenario", join(tmp, `${sid}.json`), "--session", session);
+      expect(started.code).toBe(0);
+      expect(started.stderr).toBe("IMPORT-PRINT\nCALL-PRINT\n");
+      expect(started.stdout.endsWith("}\nATEXIT-PRINT\n")).toBe(true);
+      writeFileSync(reply, say(`now ${word}`) + "\n");
+      return cli("turn", "--adapter", adapterPath, "--dir", join(session, `${sid}-a1`), "--reply-file", reply,
+        "--launch", "new");
+    };
+    const five = turnIn("s-five", "503");
+    expect(five.code).toBe(4);
+    expect(five.stderr).toBe("IMPORT-PRINT\nCALL-PRINT\n");
+    const t = loads(readFileSync(join(session, "s-five-a1", "simulation", "transcript.json"), "utf8")) as Obj;
+    // body_key fell back to repr(body) (sort_keys cannot order 1 and 'b'), as Python's did.
+    expect(dumps(t.get("five"))).toBe(
+      '[503, "' + new Bun.CryptoHasher("sha256").update(
+        "{'status': 503, 'text': 'busy', 'extra': {1: 'a', 'b': (2, 3)}}").digest("hex") + '", 2]');
+    const guard = turnIn("s-guard", "403");
+    expect(guard.code).toBe(1);
+    expect(guard.stderr).toBe("IMPORT-PRINT\nCALL-PRINT\n");
+    expect(guard.stdout).toBe('{\n  "error": "internal error: TypeError: Object of type O is not JSON serializable"\n}\n' +
+      "ATEXIT-PRINT\n");
+  });
+});
+
 describe("TestReviewFindings", () => {
   let tmp = "";
   beforeEach(() => {

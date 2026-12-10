@@ -450,7 +450,7 @@ export async function makeRunner(adapter: runCases.Dict, adapterPath: string, ti
   runCases.validateAdapterBlock(plan);
   const runner = new runCases.ProbeRunner(plan, "", false, true);
   // contextlib.redirect_stdout(sys.stderr): the app's prints, in function mode.
-  runner.functionStdoutToStderr = true;
+  runner.functionRedirectStdout = true;
   await runner.preflight();
   if (runner.conversation === null) {
     runCases.preflightFail("adapter.invocation.conversation is not declared: without it " +
