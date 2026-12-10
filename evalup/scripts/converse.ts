@@ -39,10 +39,9 @@ import {
   osPath,
   scriptArgv,
   unsafeCaseId,
-  writeStdout,
 } from "./_common.ts";
 import { type CookieJar, LWPCookieJar } from "./_cookiejar.ts";
-import { PyKeyError, PyOSError, PyOverflowError } from "./_pyexc.ts";
+import { BrokenPipeError, PyKeyError, PyOSError, PyOverflowError } from "./_pyexc.ts";
 import {
   type JsonValue,
   PyDict,
@@ -147,9 +146,11 @@ export function bad(message: string): never {
   throw new runCases.RunnerExit(runCases.EXIT_INPUT, message);
 }
 
-/** emit: print(json.dumps(obj, indent=2, ensure_ascii=False)). */
-export function emit(obj: unknown): void {
-  writeStdout(dumps(obj, { indent: 2, ensureAscii: false }) + "\n");
+/** emit: print(json.dumps(obj, indent=2, ensure_ascii=False)), into Python's buffered sys.stdout (run_cases'
+ * model): it reaches fd 1 when the buffer fills or at the end (endWorkers), and a reader gone is BrokenPipeError
+ * where Python's write met it. */
+export async function emit(obj: unknown): Promise<void> {
+  await runCases.pyPrint(dumps(obj, { indent: 2, ensureAscii: false }));
 }
 
 /** now. */
@@ -1150,11 +1151,12 @@ export async function cmdStart(a: Args): Promise<number> {
   const runner = await makeRunner(adapter, a.adapter, a.timeout_s, a.insecure_tls);
   const ledger = new Ledger(runner.stateDir);
   // Counted and created under the ledger's lock, so starts that overlap cannot both pass --max-sims.
-  const locked = await ledger.locked((): [number, null, null, null, null] | [null, Obj, string, Obj, number] => {
+  const locked = await ledger.locked(async (): Promise<[number, null, null, null, null] | [null, Obj, string, Obj,
+    number]> => {
     const settings = sessionSettings(sessionDir, a, ledger);
     const existing = conversationsIn(sessionDir);
     if (cmp(">=", existing.length, sub(settings, "max_sims"))) {
-      emit(dict(["error", `max_sims ${pyStr(sub(settings, "max_sims"))}: ` +
+      await emit(dict(["error", `max_sims ${pyStr(sub(settings, "max_sims"))}: ` +
         `${sessionDir} already holds ${existing.length} ` +
         "conversation(s), restarts included (proposal " +
         "SS6)"], ["capped", "max_sims"]));
@@ -1163,7 +1165,7 @@ export async function cmdStart(a: Args): Promise<number> {
     let replies: unknown = 0;
     for (const [, t] of existing) if (truthy(t)) replies = add(replies, pyLen(sub(t, "replies")));
     if (cmp(">=", replies, sub(settings, "max_launches"))) {
-      emit(dict(["error", `max_launches ${pyStr(sub(settings, "max_launches"))}: the ` +
+      await emit(dict(["error", `max_launches ${pyStr(sub(settings, "max_launches"))}: the ` +
         `session has used ${pyStr(replies)}`], ["capped", "max_launches"]));
       return [EXIT_CAPPED, null, null, null, null];
     }
@@ -1180,7 +1182,7 @@ export async function cmdStart(a: Args): Promise<number> {
       const distinct: unknown[] = [];
       for (const f of fives) if (!distinct.some((x) => pyEq(x, f))) distinct.push(f);
       const same = truthy(fives[0]) && distinct.length === 1 ? (fives[0] as unknown[]) : null;
-      emit(dict(
+      await emit(dict(
         ["error", `scenario ${pyRepr(sub(scenario, "id"))} restarted ` +
           `${restarts.length} time(s), the cap ` +
           `(max_attempts ${pyStr(sub(settings, "max_attempts"))})`],
@@ -1233,19 +1235,19 @@ export async function cmdStart(a: Args): Promise<number> {
     transcript.set("pending_turn", null);
     if (turn.has("retry")) {
       const wait = await restart(cdir, transcript, turn, ledger, priorRestarts, settings);
-      emit(summary(cdir, transcript, "restart", ["wait_s", wait]));
+      await emit(summary(cdir, transcript, "restart", ["wait_s", wait]));
       return EXIT_RESTART;
     }
     if (outcome) {
       finishOn(cdir, transcript, outcome);
-      emit(summary(cdir, transcript, "done"));
+      await emit(summary(cdir, transcript, "done"));
       return runCases.EXIT_OK;
     }
   }
   writeAssignment(cdir, scenario, transcript);
   writeTranscript(cdir, transcript);
   saveState(cdir, state);
-  emit(summary(cdir, transcript, "simulate"));
+  await emit(summary(cdir, transcript, "simulate"));
   return runCases.EXIT_OK;
 }
 
@@ -1259,7 +1261,7 @@ export function scenarioEstimate(scenario: Obj): Obj {
 }
 
 /** cmd_estimate: proposal SS6, printed before the first launch. Sends nothing. */
-export function cmdEstimate(a: Args): number {
+export async function cmdEstimate(a: Args): Promise<number> {
   const rows = (a.scenario as string[]).map((path) => scenarioEstimate(loadScenario(path)));
   const n = (truthy(a.max_sims) ? a.max_sims : DEFAULT_MAX_SIMS) as number;
   // The N conversations a session may hold, scenarios taken in turn.
@@ -1269,7 +1271,7 @@ export function cmdEstimate(a: Args): number {
   let replies: unknown = 0;
   for (const r of picked) calls = add(calls, sub(r, "app_calls_max"));
   for (const r of picked) replies = add(replies, sub(r, "replies_max"));
-  emit(dict(["conversations", n], ["scenarios", rows.length],
+  await emit(dict(["conversations", n], ["scenarios", rows.length],
     ["app_calls_max", calls], ["simulator_replies_max", replies],
     ["fresh_launch_tokens", [mul(replies, LAUNCH_TOKENS[0]), mul(replies, LAUNCH_TOKENS[1])]],
     ["continued_tokens", "the same as fresh: a continued reply " +
@@ -1408,7 +1410,7 @@ export async function turnLocked(a: Args): Promise<number> {
     // A crash between a send and the transcript's write: never resend into a history the app may already hold.
     const pending = aget(transcript, "pending_turn");
     end(cdir, transcript, ABANDONED, INTERRUPTED(truthy(pending) ? pending : pyLen(sub(transcript, "turns")) + 1));
-    emit(summary(cdir, transcript, "done"));
+    await emit(summary(cdir, transcript, "done"));
     return runCases.EXIT_OK;
   }
   const scenarioPath = osPath.join(cdir, "scenario.json");
@@ -1430,14 +1432,14 @@ export async function turnLocked(a: Args): Promise<number> {
     transcript.set("void", "reply");
     record.set("void", true);
     end(cdir, transcript, UNSCORED, why);
-    emit(summary(cdir, transcript, "done"));
+    await emit(summary(cdir, transcript, "done"));
     return runCases.EXIT_OK;
   }
   noteModel(transcript, sub(reply, "model_id"));
   if (reply.has("stop")) {
     transcript.set("stop", dict(["reason", sub(reply, "stop")], ["goal", sub(reply, "goal")]));
     end(cdir, transcript, STOPPED, "the simulator stopped");
-    emit(summary(cdir, transcript, "done"));
+    await emit(summary(cdir, transcript, "done"));
     return runCases.EXIT_OK;
   }
   const line = sub(reply, "say") as string;
@@ -1451,7 +1453,7 @@ export async function turnLocked(a: Args): Promise<number> {
     end(cdir, transcript, UNSCORED,
       `the simulator's line ${pyStr(sub(record, "n"))} held ${leaked.length} ` +
       "never_reveal string(s); it was not sent");
-    emit(summary(cdir, transcript, "done"));
+    await emit(summary(cdir, transcript, "done"));
     return runCases.EXIT_OK;
   }
   const simulated = simulatedCount(transcript);
@@ -1461,14 +1463,14 @@ export async function turnLocked(a: Args): Promise<number> {
     end(cdir, transcript, MAX_TURNS,
       `${simulated} simulated turn(s), the cap, and no stop; the ` +
       "line after the cap was not sent");
-    emit(summary(cdir, transcript, "done"));
+    await emit(summary(cdir, transcript, "done"));
     return runCases.EXIT_OK;
   }
   if (over) {
     end(cdir, transcript, CAPPED,
       `max_launches ${pyStr(sub(settings, "max_launches"))} reached; this line ` +
       "was not sent");
-    emit(summary(cdir, transcript, "done"));
+    await emit(summary(cdir, transcript, "done"));
     return runCases.EXIT_OK;
   }
   const adapter = runCases.loadProbeAdapter(a.adapter);
@@ -1489,12 +1491,12 @@ export async function turnLocked(a: Args): Promise<number> {
         pyEq(sub(t, "status"), RESTART)) prior += 1;
     }
     const wait = await restart(cdir, transcript, turn, ledger, prior, settings);
-    emit(summary(cdir, transcript, "restart", ["wait_s", wait]));
+    await emit(summary(cdir, transcript, "restart", ["wait_s", wait]));
     return EXIT_RESTART;
   }
   if (outcome) {
     finishOn(cdir, transcript, outcome);
-    emit(summary(cdir, transcript, "done"));
+    await emit(summary(cdir, transcript, "done"));
     return runCases.EXIT_OK;
   }
   // The transcript first, then the state (see the Python).
@@ -1502,22 +1504,22 @@ export async function turnLocked(a: Args): Promise<number> {
   writeAssignment(cdir, scenario, transcript);
   writeTranscript(cdir, transcript);
   saveState(cdir, state);
-  emit(summary(cdir, transcript, "simulate"));
+  await emit(summary(cdir, transcript, "simulate"));
   return runCases.EXIT_OK;
 }
 
 /** cmd_abandon: end an open conversation by hand. */
-export function cmdAbandon(a: Args): number {
+export async function cmdAbandon(a: Args): Promise<number> {
   const [cdir, transcript] = loadOpen(a);
   end(cdir, transcript, ABANDONED, truthy(a.reason) ? a.reason : "abandoned by hand");
-  emit(summary(cdir, transcript, "done"));
+  await emit(summary(cdir, transcript, "done"));
   return runCases.EXIT_OK;
 }
 
 // -- labels -------------------------------------------------------------------------------------------------------
 
 /** cmd_label: one reviewer's ruling on one transcript. */
-export function cmdLabel(a: Args): number {
+export async function cmdLabel(a: Args): Promise<number> {
   const cdir = osPath.abspath(a.dir as string);
   const transcript = readTranscript(cdir);
   if (!inSeq(sub(transcript, "status"), TRANSCRIPT_STATUSES)) {
@@ -1543,7 +1545,7 @@ export function cmdLabel(a: Args): number {
     ["flags", truthy(flags) ? flags : []],
     ["transcript_sha256", fileSha256(simPath(cdir, "transcript.json"))]);
   appendLine(simPath(cdir, "labels.jsonl"), row);
-  emit(dict(["dir", cdir], ["labelled", new PyDict<unknown>(items(row).filter(([k]) => k !== "transcript_sha256"))]));
+  await emit(dict(["dir", cdir], ["labelled", new PyDict<unknown>(items(row).filter(([k]) => k !== "transcript_sha256"))]));
   return runCases.EXIT_OK;
 }
 
@@ -1621,7 +1623,7 @@ export function tally(group: Obj, cdir: string, t: Obj): void {
 }
 
 /** cmd_status. */
-export function cmdStatus(a: Args): number {
+export async function cmdStatus(a: Args): Promise<number> {
   if (truthy(a.dir)) {
     const cdir = osPath.abspath(a.dir as string);
     const transcript = readTranscript(cdir);
@@ -1633,7 +1635,7 @@ export function cmdStatus(a: Args): number {
       labels.set(role, new PyDict<unknown>(items(row).filter(([k]) =>
         ["by", "simulator_error", "flag_ruling"].includes(k))));
     }
-    emit(summary(cdir, transcript, nxt,
+    await emit(summary(cdir, transcript, nxt,
       ["simulator", sub(transcript, "simulator")],
       ["simulator_key", simulatorKey(sub(transcript, "simulator"))],
       ["sim_tokens", sub(transcript, "sim_tokens")],
@@ -1667,7 +1669,7 @@ export function cmdStatus(a: Args): number {
   for (const g of values(groups)) simVoids = add(simVoids, sub(g, "simulator_voids"));
   let harnessVoids: unknown = 0;
   for (const g of values(groups)) harnessVoids = add(harnessVoids, sub(g, "harness_voids"));
-  emit(dict(["session", session], ["conversations", rows.length],
+  await emit(dict(["session", session], ["conversations", rows.length],
     ["unreadable", unreadable],
     ["abandoned", rows.filter((r) => inSeq(r.get("status"), [RESTART, ABANDONED, CAPPED])).length],
     ["open", rows.filter((r) => pyEq(r.get("status"), OPEN)).length],
@@ -1826,23 +1828,35 @@ export async function main(argv: string[]): Promise<number> {
       bad("--sim-tokens must be >= 0");
     }
     if (SIGINT_AT_ENTRY && (a.command === "start" || a.command === "turn")) runCases.listenForSigint();
+    let code: number;
     switch (a.command) {
       case "start":
-        return await runCases.endWorkers(await cmdStart(a));
+        code = await cmdStart(a);
+        break;
       case "turn":
-        return await runCases.endWorkers(await cmdTurn(a));
+        code = await cmdTurn(a);
+        break;
       case "estimate":
-        return cmdEstimate(a);
+        code = await cmdEstimate(a);
+        break;
       case "abandon":
-        return cmdAbandon(a);
+        code = await cmdAbandon(a);
+        break;
       case "label":
-        return cmdLabel(a);
+        code = await cmdLabel(a);
+        break;
       default:
-        return cmdStatus(a);
+        code = await cmdStatus(a);
     }
+    // sys.exit(main()): stdout flushed at the interpreter's end (120 and "Exception ignored" when its reader is gone).
+    return await runCases.endWorkers(code);
   } catch (exc) {
     if (exc instanceof runCases.RunnerExit) {
-      emit(exc.payload());
+      try {
+        await emit(exc.payload());
+      } catch (printed) {
+        return await uncaughtWhileHandling(exc, printed);
+      }
       return await runCases.endWorkers(exc.code);
     }
     // Not an Exception in Python: SystemExit and KeyboardInterrupt (or another BaseException) from a function-mode
@@ -1853,9 +1867,22 @@ export async function main(argv: string[]): Promise<number> {
     }
     if (exc instanceof runCases.PyBaseExit) return await runCases.endWorkers(1, exc.interrupt, exc.traceback);
     // never a traceback with a secret
-    emit(dict(["error", `internal error: ${pyErrorText(exc)}`]));
+    try {
+      await emit(dict(["error", `internal error: ${pyErrorText(exc)}`]));
+    } catch (printed) {
+      return await uncaughtWhileHandling(exc, printed);
+    }
     return await runCases.endWorkers(runCases.EXIT_INTERNAL);
   }
+}
+
+/** A BrokenPipeError raised by the print in one of main's handlers: uncaught in Python, so its traceback (the text
+ * is §4.11's) and then the interpreter's end, whose stdout flush fails again: 120. Anything else is rethrown. */
+async function uncaughtWhileHandling(first: unknown, printed: unknown): Promise<number> {
+  if (!(printed instanceof BrokenPipeError)) throw printed;
+  return await runCases.endWorkers(1, false, `Traceback (most recent call last):\n  File "converse", in main\n` +
+    `${pyErrorText(first)}\n\nDuring handling of the above exception, another exception occurred:\n\n` +
+    `Traceback (most recent call last):\n  File "converse", in main\n${pyErrorText(printed)}\n`);
 }
 
 if (import.meta.main) {

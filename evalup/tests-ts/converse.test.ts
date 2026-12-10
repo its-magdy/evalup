@@ -338,6 +338,43 @@ describe("function mode's prints (stage 4-A)", () => {
   });
 });
 
+// Not a twin: stdout whose reader is gone (stage 4-A, review F2). Python's print waits in sys.stdout's buffer and
+// the interpreter's end fails to flush it: "Exception ignored" and status 120, for a small output and for one big
+// enough to be written (and fail) mid-run. Printed by CPython 3.11 for the same calls.
+describe("a stdout whose reader is gone (stage 4-A)", () => {
+  const IGNORED = "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n" +
+    "BrokenPipeError: [Errno 32] Broken pipe\n";
+  /** argv run with fd 1 a pipe whose read end is closed (Python makes the pipe; Bun cannot). */
+  const brokenPipe = (...argv: string[]): { code: number; stderr: string } => {
+    const p = Bun.spawnSync([PYTHON, "-c", "import os, subprocess, sys\nr, w = os.pipe()\nos.close(r)\n" +
+      "p = subprocess.run(sys.argv[1:], stdout=w, stderr=subprocess.PIPE)\nprint(p.returncode)\n" +
+      "sys.stdout.write(p.stderr.decode())\n", process.execPath, "--no-install", "--no-env-file",
+      `--config=${join(SCRIPTS, "..", "bunfig.toml")}`, join(SCRIPTS, "converse.ts"), ...argv],
+    { stdout: "pipe", stderr: "pipe" });
+    const [code, ...rest] = p.stdout.toString().split("\n");
+    return { code: Number(code), stderr: rest.join("\n") };
+  };
+
+  test("a small output and a big one both end in 120", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "converse-pipe-"));
+    try {
+      expect(brokenPipe("status", "--session", join(tmp, "none"))).toEqual({ code: 120, stderr: IGNORED });
+      expect(brokenPipe("status", "--dir", join(tmp, "none"))).toEqual({ code: 120, stderr: IGNORED });
+      const session = join(tmp, "sess");
+      for (let i = 0; i < 150; i++) {
+        const dir = join(session, `s${String(i).padStart(3, "0")}-a1`, "simulation");
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, "transcript.json"), dumps(jd(
+          '{"scenario_id": "s", "attempt": 1, "status": "stopped", "simulator": {"model_id": "claude-opus-5-5"}, ' +
+          '"turns": [], "replies": [{"launch": "new", "sim_tokens": 5}], "sim_tokens": 5}')));
+      }
+      expect(brokenPipe("status", "--session", session)).toEqual({ code: 120, stderr: IGNORED });
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("TestReviewFindings", () => {
   let tmp = "";
   beforeEach(() => {
