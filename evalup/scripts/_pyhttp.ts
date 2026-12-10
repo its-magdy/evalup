@@ -28,7 +28,8 @@
 import dns from "node:dns";
 import net from "node:net";
 import { Duplex } from "node:stream";
-import { constants as osConstants, totalmem } from "node:os";
+import { readFileSync } from "node:fs";
+import { constants as osConstants } from "node:os";
 import tls from "node:tls";
 import { HARNESS_VERSION, monotonic, osErrorStr } from "./_common.ts";
 import { PyValueError } from "./_pyjson.ts";
@@ -1257,7 +1258,31 @@ async function wrapSocket(raw: PySocket, context: SSLContext, serverHostname: st
 
 const INT_MAX = 2n ** 31n - 1n;
 // The largest PyBytes_FromStringAndSize(NULL, n) can get (n + 33 bytes of malloc): see SocketFile.read.
-const MALLOC_LIMIT = DARWIN ? 1n << 46n : BigInt(totalmem());
+let mallocLimit: bigint | null = null;
+
+/** The size past which malloc cannot give one block (an approximation of Python's MemoryError: the true limit is
+ * the largest free region, a little lower). macOS: its 64 TiB user address space (measured: 2**46). Linux: the
+ * user address space, the highest mapped address in /proc/self/maps rounded up to a power of two (2**47 on
+ * x86-64, 2**48 on arm64 with 48-bit addresses). That is Python's limit under overcommit mode 1 (Docker
+ * Desktop, a kubelet's default; measured on arm64: 2**47 allocates, 2**48 is MemoryError). Under mode 0 or 2
+ * Python fails sooner (RAM + swap, or the commit limit); that is not modelled, so a size in that band reads on
+ * to IncompleteRead here where Python raises MemoryError, rather than a MemoryError on a reply Python reads. */
+function mallocLimitOf(): bigint {
+  if (mallocLimit !== null) return mallocLimit;
+  if (DARWIN) return (mallocLimit = 1n << 46n);
+  let top = 1n << 47n;
+  try {
+    for (const line of readFileSync("/proc/self/maps", "latin1").split("\n")) {
+      const end = line.split(" ")[0]?.split("-")[1];
+      if (end && BigInt("0x" + end) > top) top = BigInt("0x" + end);
+    }
+  } catch {
+    // no /proc: keep 2**47
+  }
+  let limit = 1n;
+  while (limit < top) limit <<= 1n;
+  return (mallocLimit = limit);
+}
 
 /** MemoryError: str() is "". */
 export class PyMemoryError extends Error {
@@ -1286,7 +1311,7 @@ class SocketFile {
    * n >= 2**63 is OverflowError and n < -1 ValueError (neither caught by urllib's callers: exit 1, §4.11); n is
    * allocated before it is read, so n > 2**63 - 34 is OverflowError ("byte string is too large") and one past
    * what malloc gives is MemoryError (an approximation: macOS's limit
-   * is its 64 TiB address space less what is mapped, Linux's here the physical memory overcommit allows); on
+   * is its 64 TiB address space less what is mapped, Linux's its address space: see mallocLimitOf); on
    * macOS a plain socket's recv() of more than INT_MAX bytes is OSError EINVAL, while Linux reads on and TLS
    * (SSL_read_ex) has no such limit, so those end in IncompleteRead. */
   async read(n: bigint | number | null = null): Promise<Buffer> {
@@ -1296,7 +1321,7 @@ class SocketFile {
     if (want !== null && want > BigInt(this.sock.buffered)) {
       // PyBytes_FromStringAndSize(NULL, n): past PY_SSIZE_T_MAX less its 33-byte header, OverflowError.
       if (want > (1n << 63n) - 1n - 33n) throw new PyOverflowError("byte string is too large");
-      if (want + 33n > MALLOC_LIMIT) throw new PyMemoryError("");
+      if (want + 33n > mallocLimitOf()) throw new PyMemoryError("");
       if (DARWIN && !this.sock.secure && want - BigInt(this.sock.buffered) > INT_MAX) {
         throw new PyOSError(osErrorStr({ code: "EINVAL" }), errnoOf("EINVAL"));
       }
