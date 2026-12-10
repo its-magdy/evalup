@@ -1,4 +1,5 @@
-// scripts/_pyexc.ts: one home for Python's built-in exception classes (stage 3-D). No Python twin. Pins what the
+// Stage 3-D, the shared clean-up. scripts/_pyexc.ts: one home for Python's built-in exception classes; and the jar's
+// urllib is _pyhttp's (TestOneUrllib). No Python twin. Pins what the
 // move must not change: each old home still exports the very same class, and every name and `instanceof` answers as
 // it did where the class was defined.
 import { describe, expect, test } from "bun:test";
@@ -80,5 +81,30 @@ describe("TestPyExc", () => {
     expect(new pynum.StatisticsError("x") instanceof pyexc.PyValueError).toBe(true);
     expect(new pyhttp.GaiError("x") instanceof pyexc.PyOSError).toBe(true);
     expect(new pyhttp.RemoteDisconnected("x") instanceof pyexc.ConnectionResetError).toBe(true);
+  });
+});
+
+// Not an exception, but the same clean-up: the jar's urllib is _pyhttp's (one Request, one urllib.parse).
+describe("TestOneUrllib", () => {
+  test("test_the_jar_uses_pyhttps_request_and_parse", () => {
+    expect(cookiejar.Request).toBe(pyhttp.Request);
+    expect(cookiejar.urlsplit).toBe(pyhttp.urlsplit);
+    expect(cookiejar.quote).toBe(pyhttp.quote);
+    expect(cookiejar.unquote).toBe(pyhttp.unquote);
+    expect(cookiejar.unwrap).toBe(pyhttp.unwrap);
+  });
+
+  test("test_a_secure_cookie_needs_an_https_request", () => {
+    const jar = new cookiejar.CookieJar();
+    const msg = new cookiejar.Message();
+    msg.setItem("Set-Cookie", "sid=1; Secure; Path=/");
+    jar.extractCookies({ info: () => msg }, new pyhttp.Request("https://h.example/"));
+    const probe = (url: string): string | null => {
+      const r = new pyhttp.Request(url);
+      jar.addCookieHeader(r);
+      return r.getHeader("Cookie");
+    };
+    expect(probe("https://h.example/x")).toBe("sid=1");
+    expect(probe("http://h.example/x")).toBe(null);
   });
 });

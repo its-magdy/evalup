@@ -10,11 +10,11 @@
 //   converse   `LWPCookieJar(path)`, `.save(ignore_discard=True, ignore_expires=True)`, `.load(...)` likewise,
 //              `.filename`.
 //
-// So this file holds, besides the jar: `Request` (the part of `urllib.request.Request` the jar reads), `Message`
-// (`email.message.Message` under the compat32 policy: `msg[name] = value` and `get_all`), and the `urllib.parse`
-// functions they call (`urlsplit`, `quote`, `unquote`, `unwrap`, `_splittype`, `_splithost`, `_splittag`), with the
-// `ipaddress` check `urlsplit` makes on a bracketed host. Only the default policy's settings are reachable, so
-// `DefaultCookiePolicy` takes no arguments; its attributes keep their names and the branches that read them stay.
+// So this file holds, besides the jar, `Message` (`email.message.Message` under the compat32 policy: `msg[name] =
+// value` and `get_all`). `urllib.request.Request` and the `urllib.parse` functions the jar calls (`urlparse`,
+// `urlsplit`, `quote`) are `_pyhttp`'s, the ones run_cases sends with, and are re-exported here with `unquote` and
+// `unwrap`. Only the default policy's settings are reachable, so `DefaultCookiePolicy` takes no arguments; its
+// attributes keep their names and the branches that read them stay.
 //
 // Python's `time.time()` is `hooks.time()`, so a test fixes the clock (CPython's tests patch `time.time`; so does
 // the side-by-side harness). It is also the clock `_str2time` reads for a two-digit year's century, through
@@ -26,9 +26,10 @@
 // exception instead, and by default writes `UserWarning: http.cookiejar bug!` and the exception's name and message
 // to stderr, once per distinct text, as Python's default warning filter shows a repeated warning once. The stderr
 // text is not Python's (it has no traceback).
-import { compile, A as RE_ASCII, I as RE_I, DOTALL as RE_S, X as RE_X } from "./_pyre.ts";
+import { compile, A as RE_ASCII, I as RE_I, X as RE_X } from "./_pyre.ts";
 import { writeStderr } from "./_common.ts";
 import { PyAttributeError, PyKeyError, PyOSError } from "./_pyexc.ts";
+import { Request, quote, unquote, unwrap, urlparse, urlsplit } from "./_pyhttp.ts";
 import { PyOverflowError, PyTypeError, PyValueError, pyIntFromStr } from "./_pynum.ts";
 import {
   cpLen,
@@ -42,7 +43,6 @@ import {
   sortedStrs,
   strip,
   upper,
-  utf8Decode,
   utf8Encode,
 } from "./_pystr.ts";
 import { closeSync, openSync, writeSync } from "node:fs";
@@ -52,6 +52,9 @@ import { closeSync, openSync, writeSync } from "node:fs";
 // AttributeError, KeyError and OSError (as utcfromtimestamp raises it when gmtime() fails) were first defined.
 
 export { PyAttributeError, PyKeyError, PyOSError };
+// urllib.request.Request and the urllib.parse functions the jar calls are _pyhttp's (stage 3-D: one Request, one
+// urllib.parse); re-exported here, where the jar's own copies were.
+export { Request, quote, unquote, unwrap, urlsplit };
 /** http.cookiejar.LoadError, an OSError. */
 export class LoadError extends Error {
   override name = "LoadError";
@@ -101,25 +104,9 @@ function endswith(s: string, suffix: string): boolean {
   return s.endsWith(suffix);
 }
 
-/** str.isascii(). */
-function isascii(s: string): boolean {
-  for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) > 0x7f) return false;
-  return true;
-}
-
 /** int(text) for a str: a bigint, ValueError as Python words it. */
 function intOf(text: string): bigint {
   return BigInt(pyIntFromStr(text));
-}
-
-/** str.isdigit() for an ASCII str: every character 0-9, and at least one. */
-function isDecimalAscii(s: string): boolean {
-  if (!s) return false;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c < 0x30 || c > 0x39) return false;
-  }
-  return true;
 }
 
 /** A cookie's version where Python compares it with an int: None there is a TypeError. */
@@ -143,13 +130,6 @@ function isIntStr(text: string): boolean {
 function partition(s: string, sep: string): [string, string, string] {
   const i = s.indexOf(sep);
   if (i < 0) return [s, "", ""];
-  return [s.slice(0, i), sep, s.slice(i + sep.length)];
-}
-
-/** str.rpartition(sep). */
-function rpartition(s: string, sep: string): [string, string, string] {
-  const i = s.lastIndexOf(sep);
-  if (i < 0) return ["", "", s];
   return [s.slice(0, i), sep, s.slice(i + sep.length)];
 }
 
@@ -661,7 +641,7 @@ const cut_port_re = compile(String.raw`:\d+$`, RE_ASCII);
 /** Return request-host, as defined by RFC 2965, lowercased. */
 export function requestHost(request: Request): string {
   const url = request.getFullUrl();
-  let host = urlparseNetloc(url);
+  let host = urlparse(url).netloc;
   if (host === "") host = request.getHeader("Host", "") ?? "";
 
   // remove port, if present
@@ -867,7 +847,7 @@ export class DefaultCookiePolicy {
   readonly strict_ns_domain: number = DefaultCookiePolicy.DomainLiberal;
   readonly strict_ns_set_initial_dollar = false;
   readonly strict_ns_set_path = false;
-  readonly secure_protocols: readonly string[] = ["https", "wss"];
+  readonly secure_protocols: readonly (string | null)[] = ["https", "wss"];
   private readonly _blocked_domains: readonly string[] = [];
   private readonly _allowed_domains: readonly string[] | null = null;
   _now = 0;
@@ -1947,354 +1927,4 @@ export class Message {
     if (!values.length) return failobj;
     return values;
   }
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// urllib.request.Request: the part the jar reads.
-
-/** str.capitalize() for an ASCII header name. */
-function capitalize(s: string): string {
-  return upper(cpSlice(s, 0, 1)) + lower(cpSlice(s, 1));
-}
-
-/** urllib.request.Request(url): its URL parts, its headers, and the origin request host. */
-export class Request {
-  _full_url = "";
-  fragment: string | null = null;
-  type = "";
-  host: string | null = null;
-  selector = "";
-  readonly headers = new Map<string, string>();
-  readonly unredirected_hdrs = new Map<string, string>();
-  readonly originReqHost: string;
-  readonly unverifiable: boolean;
-
-  constructor(url: string, originReqHost: string | null = null, unverifiable = false) {
-    this.fullUrl = url;
-    if (originReqHost === null) originReqHost = requestHost(this);
-    this.originReqHost = originReqHost;
-    this.unverifiable = unverifiable;
-  }
-
-  get fullUrl(): string {
-    if (this.fragment) return `${this._full_url}#${this.fragment}`;
-    return this._full_url;
-  }
-
-  set fullUrl(url: string) {
-    // unwrap('<URL:type://host/path>') --> 'type://host/path'
-    this._full_url = unwrap(url);
-    [this._full_url, this.fragment] = _splittag(this._full_url);
-    this._parse();
-  }
-
-  private _parse(): void {
-    const [type, rest] = _splittype(this._full_url);
-    if (type === null) throw new PyValueError(`unknown url type: ${pyRepr(this.fullUrl)}`);
-    this.type = type;
-    [this.host, this.selector] = _splithost(rest);
-    if (this.host) this.host = unquote(this.host);
-  }
-
-  getFullUrl(): string {
-    return this.fullUrl;
-  }
-
-  addHeader(key: string, val: string): void {
-    this.headers.set(capitalize(key), val);
-  }
-
-  addUnredirectedHeader(key: string, val: string): void {
-    this.unredirected_hdrs.set(capitalize(key), val);
-  }
-
-  hasHeader(header_name: string): boolean {
-    return this.headers.has(header_name) || this.unredirected_hdrs.has(header_name);
-  }
-
-  getHeader(header_name: string, defaultValue: string | null = null): string | null {
-    if (this.headers.has(header_name)) return this.headers.get(header_name) ?? null;
-    if (this.unredirected_hdrs.has(header_name)) return this.unredirected_hdrs.get(header_name) ?? null;
-    return defaultValue;
-  }
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// urllib.parse: the parts Request and the jar call.
-
-/** Transform a string like '<URL:scheme://host/path>' into 'scheme://host/path'. */
-export function unwrap(url: string): string {
-  url = strip(url);
-  if (url.slice(0, 1) === "<" && url.slice(-1) === ">") url = strip(url.slice(1, -1));
-  if (url.slice(0, 4) === "URL:") url = strip(url.slice(4));
-  return url;
-}
-
-const _typeprog = compile("([^/:]+):(.*)", RE_S);
-
-function _splittype(url: string): [string | null, string] {
-  const match = _typeprog.match(url);
-  if (match) {
-    const [scheme, data] = match.groups() as [string, string];
-    return [lower(scheme), data];
-  }
-  return [null, url];
-}
-
-const _hostprog = compile("//([^/#?]*)(.*)", RE_S);
-
-function _splithost(url: string): [string | null, string] {
-  const match = _hostprog.match(url);
-  if (match) {
-    const host_port = match.group(1) ?? "";
-    let path = match.group(2) ?? "";
-    if (path && path[0] !== "/") path = "/" + path;
-    return [host_port, path];
-  }
-  return [null, url];
-}
-
-function _splittag(url: string): [string, string | null] {
-  const [path, delim, tag] = rpartition(url, "#");
-  if (delim) return [path, tag];
-  return [url, null];
-}
-
-const _ALWAYS_SAFE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-~";
-
-/** urllib.parse.quote(string, safe): UTF-8 (strict: a lone surrogate raises), then %XX for each unsafe byte. */
-export function quote(string: string, safe = "/"): string {
-  if (!string) return string;
-  const bytes = utf8Encode(string);
-  let keep = _ALWAYS_SAFE;
-  for (const ch of safe) if (ch.charCodeAt(0) < 128) keep += ch;
-  let out = "";
-  for (const b of bytes) {
-    const ch = String.fromCharCode(b);
-    out += b < 128 && keep.includes(ch) ? ch : `%${b.toString(16).toUpperCase().padStart(2, "0")}`;
-  }
-  return out;
-}
-
-const HEXDIG = "0123456789ABCDEFabcdef";
-
-/** urllib.parse.unquote_to_bytes for a str. */
-function unquote_to_bytes(string: string): Uint8Array {
-  if (!string) return new Uint8Array(0);
-  const bytes = utf8Encode(string);
-  const out: number[] = [];
-  let i = 0;
-  while (i < bytes.length) {
-    const b = bytes[i] as number;
-    if (b === 0x25 && i + 2 < bytes.length) {
-      const h1 = String.fromCharCode(bytes[i + 1] as number);
-      const h2 = String.fromCharCode(bytes[i + 2] as number);
-      if (HEXDIG.includes(h1) && HEXDIG.includes(h2)) {
-        out.push(parseInt(h1 + h2, 16));
-        i += 3;
-        continue;
-      }
-    }
-    out.push(b);
-    i += 1;
-  }
-  return Uint8Array.from(out);
-}
-
-const _asciire = compile("([\x00-\x7f]+)");
-
-/** urllib.parse.unquote(string): %XX escapes decoded as UTF-8, an invalid sequence replaced. */
-export function unquote(string: string): string {
-  if (string.indexOf("%") < 0) return string;
-  const bits = _asciire.split(string);
-  const res: string[] = [bits[0] ?? ""];
-  for (let i = 1; i < bits.length; i += 2) {
-    res.push(utf8Decode(unquote_to_bytes(bits[i] ?? ""), "replace"));
-    res.push(bits[i + 1] ?? "");
-  }
-  return res.join("");
-}
-
-const scheme_chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+-.";
-const _WHATWG_C0_CONTROL_OR_SPACE = Array.from({ length: 0x21 }, (_, i) => String.fromCharCode(i)).join("");
-const _UNSAFE_URL_BYTES_TO_REMOVE = ["\t", "\r", "\n"];
-
-function _splitnetloc(url: string, start = 0): [string, string] {
-  let delim = url.length; // position of end of domain part of url, default is end
-  for (const c of "/?#") {
-    // look for delimiters; the order is NOT important
-    const wdelim = url.indexOf(c, start); // find first of this delim
-    if (wdelim >= 0) delim = Math.min(delim, wdelim); // use earliest delim position
-  }
-  return [url.slice(start, delim), url.slice(delim)]; // return (domain, rest)
-}
-
-function _checknetloc(netloc: string): void {
-  if (!netloc || isascii(netloc)) return;
-  // looking for characters like \u2100 that expand to 'a/c'
-  // IDNA uses NFKC equivalence, so normalize for this check
-  let n = netloc.split("@").join(""); // ignore characters already included
-  n = n.split(":").join(""); // but not the surrounding text
-  n = n.split("#").join("");
-  n = n.split("?").join("");
-  const netloc2 = n.normalize("NFKC");
-  if (n === netloc2) return;
-  for (const c of "/?#@:") {
-    if (netloc2.includes(c)) {
-      throw new PyValueError(`netloc '${netloc}' contains invalid characters under NFKC normalization`);
-    }
-  }
-}
-
-function _check_bracketed_netloc(netloc: string): void {
-  // Note that this function must mirror the splitting
-  // done in NetlocResultMixins._hostinfo().
-  const hostname_and_port = rpartition(netloc, "@")[2];
-  const [before_bracket, have_open_br, bracketed] = partition(hostname_and_port, "[");
-  let hostname: string;
-  if (have_open_br) {
-    // No data is allowed before a bracket.
-    if (before_bracket) throw new PyValueError("Invalid IPv6 URL");
-    let port: string;
-    [hostname, , port] = partition(bracketed, "]");
-    // No data is allowed after the bracket but before the port delimiter.
-    if (port && !startswith(port, ":")) throw new PyValueError("Invalid IPv6 URL");
-  } else {
-    hostname = partition(hostname_and_port, ":")[0];
-  }
-  _check_bracketed_host(hostname);
-}
-
-const IPVFUTURE_RE = compile(String.raw`\Av[a-fA-F0-9]+\..+\Z`);
-
-function _check_bracketed_host(hostname: string): void {
-  if (startswith(hostname, "v")) {
-    if (!IPVFUTURE_RE.match(hostname)) throw new PyValueError("IPvFuture address is invalid");
-  } else {
-    const kind = ipAddressKind(hostname); // Throws Value Error if not IPv6 or IPv4
-    if (kind === 4) throw new PyValueError("An IPv4 address cannot be in brackets");
-  }
-}
-
-/** ipaddress.IPv4Address(text) parses. */
-function isIPv4(ip_str: string): boolean {
-  if (ip_str.includes("/")) return false;
-  if (!ip_str) return false;
-  const octets = ip_str.split(".");
-  if (octets.length !== 4) return false;
-  for (const octet of octets) {
-    if (!octet) return false;
-    if (!isascii(octet) || !isDecimalAscii(octet)) return false;
-    if (octet.length > 3) return false;
-    if (octet !== "0" && octet[0] === "0") return false;
-    if (Number(octet) > 255) return false;
-  }
-  return true;
-}
-
-/** ipaddress.IPv6Address(text) parses. */
-function isIPv6(addr_str: string): boolean {
-  if (addr_str.includes("/")) return false;
-  const [addr, sep, scope_id] = partition(addr_str, "%");
-  if (sep && (!scope_id || scope_id.includes("%"))) return false;
-  const ip_str = addr;
-  if (!ip_str) return false;
-  const parts = ip_str.split(":");
-  if (parts.length < 3) return false;
-  if ((parts[parts.length - 1] ?? "").includes(".")) {
-    if (!isIPv4(parts.pop() ?? "")) return false;
-    parts.push("0", "0");
-  }
-  if (parts.length > 9) return false;
-  let skip_index: number | null = null;
-  for (let i = 1; i < parts.length - 1; i++) {
-    if (!parts[i]) {
-      if (skip_index !== null) return false;
-      skip_index = i;
-    }
-  }
-  let parts_hi: number;
-  let parts_lo: number;
-  if (skip_index !== null) {
-    parts_hi = skip_index;
-    parts_lo = parts.length - skip_index - 1;
-    if (!parts[0]) {
-      parts_hi -= 1;
-      if (parts_hi) return false;
-    }
-    if (!parts[parts.length - 1]) {
-      parts_lo -= 1;
-      if (parts_lo) return false;
-    }
-    if (8 - (parts_hi + parts_lo) < 1) return false;
-  } else {
-    if (parts.length !== 8) return false;
-    if (!parts[0]) return false;
-    if (!parts[parts.length - 1]) return false;
-    parts_hi = parts.length;
-    parts_lo = 0;
-  }
-  const hextet = (s: string): boolean => s.length >= 1 && s.length <= 4 && [...s].every((c) => HEXDIG.includes(c));
-  for (let i = 0; i < parts_hi; i++) if (!hextet(parts[i] ?? "")) return false;
-  for (let i = parts.length - parts_lo; i < parts.length; i++) if (!hextet(parts[i] ?? "")) return false;
-  return true;
-}
-
-/** ipaddress.ip_address(text): 4 or 6, ValueError as Python words it. */
-function ipAddressKind(address: string): 4 | 6 {
-  if (isIPv4(address)) return 4;
-  if (isIPv6(address)) return 6;
-  throw new PyValueError(`${pyRepr(address)} does not appear to be an IPv4 or IPv6 address`);
-}
-
-/** urllib.parse.urlsplit(url): scheme, netloc, path, query, fragment. */
-export function urlsplit(url: string): { scheme: string; netloc: string; path: string; query: string; fragment: string } {
-  // Only lstrip url as some applications rely on preserving trailing space.
-  url = lstrip(url, _WHATWG_C0_CONTROL_OR_SPACE);
-  let scheme = "";
-
-  for (const b of _UNSAFE_URL_BYTES_TO_REMOVE) url = url.split(b).join("");
-
-  let netloc = "";
-  let query = "";
-  let fragment = "";
-  const i = url.indexOf(":");
-  const first = url.charCodeAt(0);
-  if (i > 0 && ((first >= 0x41 && first <= 0x5a) || (first >= 0x61 && first <= 0x7a))) {
-    let ok = true;
-    for (const c of url.slice(0, i)) {
-      if (!scheme_chars.includes(c)) {
-        ok = false;
-        break;
-      }
-    }
-    if (ok) {
-      scheme = url.slice(0, i).toLowerCase();
-      url = url.slice(i + 1);
-    }
-  }
-  if (url.slice(0, 2) === "//") {
-    [netloc, url] = _splitnetloc(url, 2);
-    if ((netloc.includes("[") && !netloc.includes("]")) || (netloc.includes("]") && !netloc.includes("["))) {
-      throw new PyValueError("Invalid IPv6 URL");
-    }
-    if (netloc.includes("[") && netloc.includes("]")) _check_bracketed_netloc(netloc);
-  }
-  if (url.includes("#")) {
-    const [before, , after] = partition(url, "#");
-    url = before;
-    fragment = after;
-  }
-  if (url.includes("?")) {
-    const [before, , after] = partition(url, "?");
-    url = before;
-    query = after;
-  }
-  _checknetloc(netloc);
-  return { scheme, netloc, path: url, query, fragment };
-}
-
-/** urllib.parse.urlparse(url)[1]: the netloc, which urlparse takes from urlsplit unchanged. */
-function urlparseNetloc(url: string): string {
-  return urlsplit(url).netloc;
 }
