@@ -163,14 +163,14 @@ export type Obj = PyDict<unknown>;
 // -- Python's dict and list operations on parsed values ----------------------------------------------------------
 
 /** `node.get(key, dflt)`: AttributeError when `node` is not a dict, as in Python. */
-function aget(node: unknown, key: PyKey, dflt: unknown = null): unknown {
+export function aget(node: unknown, key: PyKey, dflt: unknown = null): unknown {
   if (node instanceof PyDict) return get(node as PyDict<unknown, PyKey>, key, dflt);
   if (node instanceof Map) return (node as Map<PyKey, unknown>).has(key) ? (node as Map<PyKey, unknown>).get(key) : dflt;
   throw new PyAttributeError(`'${pyTypeName(node)}' object has no attribute 'get'`);
 }
 
 /** `node[key]`: KeyError, IndexError or TypeError as Python raises them. */
-function sub(node: unknown, key: PyKey): unknown {
+export function sub(node: unknown, key: PyKey): unknown {
   if (node instanceof PyDict) {
     const d = node as PyDict<unknown, PyKey>;
     if (!d.has(key)) throw new PyKeyError(pyRepr(key));
@@ -1676,7 +1676,7 @@ function sigintFromHere(): void {
   if (SIGINT_AT_ENTRY) listenForSigint();
 }
 
-function listenForSigint(): void {
+export function listenForSigint(): void {
   if (SIGINT_IGNORED || SIGINT_LISTENING) return;
   process.on("SIGINT", onSigint);
   SIGINT_LISTENING = true;
@@ -6471,7 +6471,7 @@ async function flushStdout(): Promise<boolean> {
  * worker's own status when it ended otherwise (os._exit in an atexit handler or a thread, a signal, 120 when it
  * could not flush the app's prints), as it ended Python's process. Held stdout that still cannot be written (its
  * reader closed) is the finalization's "Exception ignored" and status 120. */
-async function endWorkers(code: number, interrupt = false, stderrAfter = ""): Promise<number> {
+export async function endWorkers(code: number, interrupt = false, stderrAfter = ""): Promise<number> {
   for (const worker of [...LIVE_WORKERS]) await worker.finish();
   await flushStdout();
   if (stderrAfter) writeStderr(stderrAfter);
@@ -6495,7 +6495,7 @@ function chainedTraceback(first: string, second: Error): string {
 
 /** The exit status sys.exit(code) gives, and what it prints on stderr: None 0, an int itself, anything else
  * printed and 1. */
-function systemExit(code: unknown): [number, string] {
+export function systemExit(code: unknown): [number, string] {
   if (code === null) return [0, ""];
   if (typeof code === "boolean") return [code ? 1 : 0, ""];
   if (isInt(code)) return [Number(BigInt.asUintN(8, BigInt(code))), ""];
