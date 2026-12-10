@@ -2033,6 +2033,9 @@ export class FunctionWorker {
  * (os._exit in an atexit handler or a thread, even 0; a signal; 120 for a stdout it could not flush). */
 const WORKER_CLEAN_EXIT = 201;
 
+/** The status CPython's shutdown gives a worker whose stdout could not be flushed (Py_FinalizeEx's 120). */
+const WORKER_FLUSH_FAILED = 120;
+
 /** Shut every function worker down (after finish): the first that did not end with WORKER_CLEAN_EXIT, or null. */
 export async function closeFunctionWorkers(): Promise<WorkerStatus | null> {
   let abnormal: WorkerStatus | null = null;
@@ -6477,13 +6480,19 @@ async function flushStdout(): Promise<boolean> {
  * traceback or SystemExit message of an uncaught exception (`stderrAfter`), then shutdown -- the app's threads and
  * atexit handlers, in the worker -- and the exit: `code`, or SIGINT for an uncaught KeyboardInterrupt, or the
  * worker's own status when it ended otherwise (os._exit in an atexit handler or a thread, a signal, 120 when it
- * could not flush the app's prints), as it ended Python's process. Held stdout that still cannot be written (its
+ * could not flush the app's prints -- SIGINT still, after an uncaught KeyboardInterrupt), as it ended Python's
+ * process. Held stdout that still cannot be written (its
  * reader closed) is the finalization's "Exception ignored" and status 120. */
 export async function endWorkers(code: number, interrupt = false, stderrAfter = ""): Promise<number> {
   for (const worker of [...LIVE_WORKERS]) await worker.finish();
   await flushStdout();
   if (stderrAfter) writeStderr(stderrAfter);
   const dead = await closeFunctionWorkers();
+  // A worker's 120 is its stdout failing to flush at shutdown, "Exception ignored" printed by it: Python's one
+  // buffer, so the runner's own flush is not tried again, and an uncaught KeyboardInterrupt still ends the process
+  // by SIGINT, as exit_sigint follows Py_FinalizeEx's 120. Any other death (os._exit in an atexit handler or a
+  // thread, a signal) ended Python's process before that, so it stands.
+  if (dead !== null && interrupt && dead.signal === null && dead.code === WORKER_FLUSH_FAILED) dieAs(null, "SIGINT");
   if (dead !== null) dieAs(dead.code, dead.signal);
   if (!(await flushStdout())) {
     writeStderr("Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n" +

@@ -375,6 +375,61 @@ describe("a stdout whose reader is gone (stage 4-A)", () => {
   });
 });
 
+// Not a twin (stage 4-F): a function-mode app's KeyboardInterrupt on the opening turn while stdout's reader is gone.
+// Python's one process prints the traceback, fails to flush stdout ("Exception ignored", Py_FinalizeEx's 120) and
+// dies by SIGINT (exit_sigint); the worker's own 120 used to be taken for converse's status first.
+describe("a KeyboardInterrupt with stdout's reader gone (stage 4-F)", () => {
+  const PY311 = Bun.spawnSync([PYTHON, "-c", "import sys; print(sys.version_info[:2] == (3, 11))"], { stdout: "pipe" })
+    .stdout.toString().trim() === "True";
+  const IGNORED = "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n" +
+    "BrokenPipeError: [Errno 32] Broken pipe\n";
+  const brokenPipe = (cwd: string, argv: string[]): { code: number; stderr: string } => {
+    const p = Bun.spawnSync([PYTHON, "-c", "import os, subprocess, sys\nr, w = os.pipe()\nos.close(r)\n" +
+      "p = subprocess.run(sys.argv[1:], stdout=w, stderr=subprocess.PIPE)\nprint(p.returncode)\n" +
+      "sys.stdout.write(p.stderr.decode())\n", ...argv],
+    { stdout: "pipe", stderr: "pipe", cwd, env: { ...process.env, EVALUP_PYTHON: PYTHON, EVAL_USER_ID: "1" } });
+    const [code, ...rest] = p.stdout.toString().split("\n");
+    return { code: Number(code), stderr: rest.join("\n") };
+  };
+
+  test("start dies by SIGINT after the Exception ignored, as Python's", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "converse-kbi-"));
+    try {
+      writeFileSync(join(tmp, "kbiapp.py"), "import sys\ndef handle(request):\n    sys.__stdout__.write('RAW\\n')\n" +
+        "    raise KeyboardInterrupt\n");
+      const adapter = makeAdapter("http://127.0.0.1:9");
+      const inv = adapter.get("invocation") as Obj;
+      inv.set("mode", "function");
+      inv.set("entrypoint", "kbiapp:handle");
+      inv.set("request_body", '{"messages": "<history>"}');
+      inv.set("conversation", jd('{"style": "none", "history": {"preset": "openai"}}'));
+      adapter.set("app", jd(`{"name": "fake", "repo": ${JSON.stringify(tmp)}}`));
+      const results: { code: number; stderr: string }[] = [];
+      for (const impl of ["py", "ts"]) {
+        const state = join(tmp, impl, ".evalup");
+        mkdirSync(join(state, "simulations"), { recursive: true });
+        writeFileSync(join(state, "adapter.json"), dumps(adapter));
+        writeFileSync(join(tmp, "s.json"), dumps(scenario()));
+        const args = ["start", "--adapter", join(state, "adapter.json"), "--scenario", join(tmp, "s.json"),
+          "--session", join(state, "simulations", "runs", "t1")];
+        results.push(brokenPipe(tmp, impl === "py" ? [PYTHON, join(SCRIPTS, "converse.py"), ...args]
+          : [process.execPath, "--no-install", "--no-env-file", `--config=${join(SCRIPTS, "..", "bunfig.toml")}`,
+            join(SCRIPTS, "converse.ts"), ...args]));
+      }
+      const [py, ts] = results as [{ code: number; stderr: string }, { code: number; stderr: string }];
+      expect(py.code).toBe(-2);
+      expect(ts.code).toBe(-2);
+      // The worker prints the unraisable line, in its Python's words (3.14: "while flushing sys.stdout:").
+      const tail = ts.stderr.slice(ts.stderr.lastIndexOf("KeyboardInterrupt\n"));
+      expect(tail.startsWith("KeyboardInterrupt\nException ignored ")).toBe(true);
+      expect(tail.endsWith("\nBrokenPipeError: [Errno 32] Broken pipe\n")).toBe(true);
+      if (PY311) expect(tail).toBe("KeyboardInterrupt\n" + IGNORED);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
 // Not a twin: `status --dir ""` (stage 4-A, review F3): an empty --dir is false, so Python reads --session, which is
 // None, and os.path.abspath(None) raises; its text is CPython 3.11's.
 describe("status --dir with an empty value (stage 4-A)", () => {
