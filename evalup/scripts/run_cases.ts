@@ -1568,7 +1568,7 @@ const LIVE_WORKERS = new Set<FunctionWorker>();
 // the runner's own code, where this process raises it at its next checkpoint (sigintCheckpoint) or cuts short what
 // it awaits (interruptible: a sleep, an HTTP call, an exec call, a trace fetch), so it unwinds through the `finally`
 // blocks Python's did (the scorers' scratch dirs, an exec call's process group) and ends the run: traceback, stdout
-// flushed, SIGINT. Installed by main in every mode (unless SIGINT was ignored at start).
+// flushed, SIGINT. Installed by main in every mode once the plan is read (unless SIGINT was ignored at start).
 
 /** sigaction(signo)'s current handler, through libc: read only at load, before any listener is added (as _exec
  * reads SIGTERM's), so an ignored signal is one inherited (nothing here ignores one). */
@@ -1657,7 +1657,18 @@ async function interruptible<T>(work: Promise<T>): Promise<T> {
   return done;
 }
 
-/** main's: a SIGINT is the runner's from the start (Python's default_int_handler), unless ignored at start. */
+/** Set at entry when this file is the program (not when a test imports main): main then takes SIGINT
+ * (sigintFromHere) once the plan is read. */
+let SIGINT_AT_ENTRY = false;
+
+/** From here a SIGINT is the runner's KeyboardInterrupt (Python's default_int_handler), unless ignored at start. Not
+ * before the plan is read: `--plan -` reads stdin synchronously, which a listener could not cut short, and until
+ * then nothing is written and nothing started -- Bun's default ends the process by SIGINT there, as Python's
+ * KeyboardInterrupt did (its traceback aside, §4.11). */
+function sigintFromHere(): void {
+  if (SIGINT_AT_ENTRY) listenForSigint();
+}
+
 function listenForSigint(): void {
   if (SIGINT_IGNORED || SIGINT_LISTENING) return;
   process.on("SIGINT", onSigint);
@@ -6286,6 +6297,7 @@ export async function main(argv: string[]): Promise<number> {
       if (timeout !== null && !(Number.isFinite(toNumber(timeout)) && toNumber(timeout) > 0)) {
         badInput(`--timeout must be > 0, got ${pyStr(timeout)}`);
       }
+      sigintFromHere();
       return await endWorkers(await probeCommand(s("adapter") as string, s("message"), b("insecure_tls"), timeout));
     }
     if (s("adapter") || s("message") !== null || b("insecure_tls") || (a["timeout"] ?? null) !== null) {
@@ -6297,11 +6309,14 @@ export async function main(argv: string[]): Promise<number> {
         badInput("--verify runs alone: it re-checks a finished run directory and takes no plan, no output " +
           "directory and no scoring flags");
       }
+      sigintFromHere();
       return await endWorkers(await verifyCommand(s("verify") as string));
     }
     if (!s("plan") || !s("out")) badInput("--plan and --out are both required (or --verify DIR)");
     const notBefore = s("not_before") !== null ? parseNotBefore(s("not_before") as string) : null;
-    return await endWorkers(await run(loadPlan(s("plan") as string), s("out") as string, b("resume"),
+    const plan = loadPlan(s("plan") as string);
+    sigintFromHere();
+    return await endWorkers(await run(plan, s("out") as string, b("resume"),
       b("dry_run"), s("baseline_verdicts"), notBefore, s("cost_from"), s("plan")));
   } catch (e) {
     if (e instanceof RunnerExit) {
@@ -6478,6 +6493,6 @@ function systemExit(code: unknown): [number, string] {
 }
 
 if (import.meta.main) {
-  listenForSigint();
+  SIGINT_AT_ENTRY = true;
   process.exit(await main(process.argv.slice(2)));
 }
