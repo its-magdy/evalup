@@ -179,7 +179,9 @@ row was re-run while this doc was written.
     (exit 1), the TypeScript throws the same exception's name and exits 1
     with Bun's error report on stderr; the exit code and stdout match. A
     `dual` run shows such a path as a stderr mismatch, so it is proven
-    under `ts` and side by side instead (2b).
+    under `ts` and side by side instead (2b). This includes a child's
+    crash text that a parent relays into its own stdout message
+    (`sim_replay`'s `convert_suite.py: …`, 4-C).
 12. Bad UTF-8 on stdin. The TypeScript decodes stdin strictly, as Python
     does under a UTF-8 locale (a traceback, exit 1 on both). Under the C or
     POSIX locale Python reads it with `surrogateescape` and goes on (2b-D,
@@ -224,7 +226,12 @@ row was re-run while this doc was written.
 17. Timing: where Python's outcome depends on a race (a server closing
     within ~100 µs of the TLS ClientHello, EPIPE vs ECONNRESET on an
     upload), the TypeScript matches Python's usual outcome, not its
-    distribution (3-B).
+    distribution (3-B). A Ctrl-C is taken at the TypeScript's next
+    checkpoint (a sleep, a lock wait, an app call, a child), so it can
+    land later than Python's would; every such outcome is one Python
+    gives for a slightly later Ctrl-C. `converse`'s subcommands other than
+    `start` and `turn` keep Bun's default SIGINT (both die by SIGINT; a
+    `.tmp` file of an atomic write may be left) (4-A).
 18. Function mode's worker (stage 3, #238), each measured, none reachable
     by a well-behaved app: (a) the app has no controlling terminal
     (`/dev/tty` fails, `getpass` falls back to stdin, Ctrl-Z stops the
@@ -237,12 +244,25 @@ row was re-run while this doc was written.
     (e) a function result shaped like a decoded stream (an `sse` dict) with
     opaque values is read with JS truthiness where Python calls
     `bool()`/`str()`; `--probe`'s guard computes `body_key` once where
-    Python may three times; (f) an app that rebinds or closes `sys.stdout`
+    Python may three times, and an opaque object's `__repr__` prints from
+    it reach stderr, not stdout (a 403/419 body; 4-A's verification); a
+    `dict` subclass with its own `items()` has it called twice; (f) an app that rebinds or closes `sys.stdout`
     at import (the runner's own stdout is not the app's); (g) a scorer
     killed by a SIGINT sent to it alone is read as the runner's Ctrl-C;
     (h) nesting past 8,000 levels crosses as a placeholder (Python's writes
     fail near 990, §4.7); (i) a leftover `.tmp.<pid>` name and a message
     whose operand order follows Python's hash order differ by nature.
+
+19. Command-line arguments that are not valid UTF-8 (stage 4). Python
+    decodes argv with `surrogateescape`, so a byte like `\xff` becomes
+    `\udcff` and the write or print that meets it fails
+    (UnicodeEncodeError, exit 1, often nothing written); Bun hands the
+    TypeScript U+FFFD in its place, so the value is written or printed as
+    `\ufffd` and the command succeeds. The raw bytes are not reachable
+    portably from Bun, and a real U+FFFD argument is valid in both.
+20. A size Python cannot hold in memory (stage 4, `sim_run --max-sims`
+    past 2^32): Python starts building the list and never returns; the
+    TypeScript fails at once (RangeError, exit 1) after the same writes.
 
 Anything else that differs is a bug. A porter who needs another line asks
 the coordinator; it is not added in a porting PR.
@@ -267,7 +287,10 @@ the coordinator; it is not added in a porting PR.
 | 3-C | new shared `_cookiejar` (`http.cookiejar`, `LWPCookieJar` for `converse`) | lane | done (#233) |
 | 3-D | shared clean-up before `run_cases` (§11) | lane | done (#236) |
 | 3 | `run_cases` (one whole-file commit: its `Runner` spans every section), `_function_worker.py`, the in-process twins | serial, after 3-A–D | done (#238) |
-| 4 | `converse` → `sim_run`; `sim_replay`, `prelook_fix`. `converse`'s `flock` becomes an `O_EXCL` lockfile holding pid and start time | two lanes | not started |
+| 4-A | `converse`. Its three `fcntl.flock` sites are `flock(2)` through `bun:ffi` on Python's own lock files (libSystem; glibc's `libc.so.6`, then musl's), no lock on Windows as Python's `fcntl = None`, an internal error if no libc loads elsewhere. Replaces the planned `O_EXCL` lockfile: same files on disk, released by the kernel, excludes a Python `converse` | lane | done (#242) |
+| 4-B | `sim_run` (after 4-A) | lane | done (#243) |
+| 4-C | `sim_replay` | lane | done (#241) |
+| 4-D | `prelook_fix` | lane | done (#240) |
 | 5 | cutover, one PR | serial | not started |
 | 6 | the remaining Python tests and fake apps to `bun:test`, one file per PR; then Python leaves CI | parallel | not started |
 
@@ -589,7 +612,7 @@ The reviewer gets the diff and the Python source, not the porter's summary.
   (2a: done), `test_validate_cases.TestExpectMapsToTheLayerTheRunnerScores.test_the_map_agrees_with_run_cases_applicable_layers`
   (2b-D, its `run_cases` half in 3), and
   `test_sim_replay.TestReproduce.test_a_plan_record_bound_to_the_old_hash_is_named`
-  (4).
+  (4: done, #241).
 - 2a (answered): an OS error string that reaches **stdout** (inside a
   JSON `error` field) is reproduced: `osErrorStr` matched Python for every
   one the pilot met (ENOENT, EISDIR, EACCES, ELOOP, EEXIST, and
@@ -647,3 +670,29 @@ The reviewer gets the diff and the Python source, not the porter's summary.
     TypeScript names `siblingArgv`'s. Either a §4 line (a library message,
     item 3) or an oracle normaliser.
   - **`test_bin`'s `usage: stats.py`** (2b-B, above).
+- After stage 4, a coordinator follow-up (each found by a stage-4
+  review, each pre-existing or shared):
+  - `shutil.rmtree(ignore_errors=True)`: `judge_run.ts` and `sim_run.ts`
+    each carry a copy that removes an empty directory it cannot open,
+    which CPython's fd-based rmtree skips. One helper in `_common`.
+  - `_argparse.ts`'s `exitWith` writes `--help`/`--version` straight to
+    fd 1: into a pipe whose reader is gone every TypeScript CLI exits 1
+    with a Bun stack, Python 120 with "Exception ignored".
+  - `run_cases.ts`'s `dieAs` takes the worker's 120 before the interrupt
+    check: an app's KeyboardInterrupt with stdout's reader gone exits
+    120, Python dies by SIGINT.
+  - `test_converse.TestReviewFindings.test_a_torn_ledger_line_keeps_the_rest`
+    starts its clock after `start`, so time spent there counts against
+    the 1 s interval (failed once on 3.9 CI at 0.67 s, 4-B): start it
+    before `start`, as #202 did for the pacing tests.
+- 5 (owner), from stage 4, Python bugs ported as they are:
+  `prelook_fix`'s `write_all` catches only OSError, so any other error
+  while writing `dataset.yaml` (written last) leaves a sealed case
+  changed with no record; its "every file was restored" also turns CRLF
+  into LF and the mode into 0644. `converse`'s `cmd_turn` reads any
+  BlockingIOError as another call's lock; a non-UTF-8 `transcript.json`
+  crashes `status`. `sim_run`'s `refusal` reads `results["summary"]`
+  before checking `results` is a dict.
+- 5 (cutover): `TestSealedTemplatesStayOutOfReaders` scans the readers'
+  `.py`; pointed at the `.ts` it would trip on `build_review_viewer.ts`'s
+  comment "page templates" (reword it then).
