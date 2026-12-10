@@ -165,6 +165,19 @@ describe("TestRun", () => {
     expect(body(result).get("cwd")).toBe(SHIM_DIR);
     expect(((body(result).get("tool_calls") as PyDict[])[0] as PyDict).get("name")).toBe("list_invoices");
     expect(dumps(result.get("headers"))).toBe("{}");
+    // Not in the Python test: the command's stdin, stdout and stderr are pipes (FIFOs), as Popen makes them, not
+    // the Unix socketpair Bun's own "pipe" stdio is. On macOS and Linux a fallback to Bun's pipes fails here.
+    if (process.platform === "darwin" || process.platform === "linux") {
+      const probe = await ex.run(
+        ["sh", "-c", 'if [ -p /dev/stdin ] && [ -p /dev/stdout ] && [ -p /dev/stderr ]; then echo \'{"fifo": true}\'; else echo \'{"fifo": false}\'; fi'],
+        "/bin/sh",
+        SHIM_DIR,
+        ex.childEnv([]),
+        loads("{}"),
+        10,
+      );
+      expect(body(probe).get("fifo")).toBe(true);
+    }
   }, 30_000);
 
   test("test_failures_map_to_transport_kinds", async () => {
@@ -258,11 +271,12 @@ describe("TestRun", () => {
 
   test("test_a_secret_cut_by_the_stderr_window_does_not_leak_its_tail", async () => {
     // Python patches STDERR_KEEP_BYTES to 40; here the real 64 KiB window starts 10 characters before the secret's
-    // end.
+    // end. What follows the secret is spaces, so strip() brings the cut piece to the end of the quote, where the
+    // QUOTE_CHARS cut cannot hide it: without the drop of the longest secret form, its tail would be quoted.
     const env = withEnv({ SHIM_PLANTED: SECRET });
     const after = ex.STDERR_KEEP_BYTES - 10;
     const caught = await failure(
-      runShim(["--misbehave", "raw", "--raw-stderr", `{pad:100}{planted}{pad:${after}}`, "--code", "1"], {
+      runShim(["--misbehave", "raw", "--raw-stderr", "{pad:100}{planted}" + " ".repeat(after), "--code", "1"], {
         env,
         secrets: [[SECRET, "SHIM_PLANTED"]],
       }),
