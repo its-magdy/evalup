@@ -1180,6 +1180,8 @@ async function wrapSocket(raw: PySocket, context: SSLContext, serverHostname: st
     },
   });
   relay.on("error", () => {}); // reported through the TLS socket or `fail`, never as an unhandled event
+  // The relay's cost is Bun's TLS reading a JS stream (measured on macOS: a 64 MiB TLS body ~80 ms against ~40 ms
+  // on the socket itself, and about 4x for a stream of tiny records); a larger relay buffer did not change it.
   const records = new RecordLayer();
   let onPlain: ((err: unknown, socketLevel: boolean) => void) | null = null;
   plain.on("data", (chunk: Buffer) => {
@@ -1861,6 +1863,9 @@ export class HTTPConnection {
   }
 
   async connect(): Promise<void> {
+    // Not ported: Python's setsockopt(TCP_NODELAY) right after connect raises EINVAL (transport) on macOS when
+    // the connection was reset in between (a full accept queue), a race in Python itself (the harness's
+    // backlog-full case is connection in most runs on both sides); here noDelay is a connect option.
     this.sock = await createConnection(this.host, this.port, this.timeout);
     if (this.tunnelHost) await this.tunnel();
   }
