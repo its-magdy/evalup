@@ -1106,9 +1106,11 @@ export function makedirs(name: string, existOk = false): void {
  * left (open follows it, so fstat differs from lstat); a file is left (its listing fails, then its rmdir). Inside,
  * an entry that is not a directory (a symlink to one included) is unlinked, never followed; a directory that
  * cannot be lstat'ed or opened is skipped, never rmdir'd, even when empty; one that was walked is rmdir'd, which
- * fails if anything in it stayed. Bun has no openat/fdopendir, so the listing and each call go by path (names
- * are bytes, so a non-UTF-8 name is removed too); the fd held open is the same race guard and permission check
- * as Python's. A path past PATH_MAX (a tree nested a few hundred levels) fails here where Python's fds reach it. */
+ * fails if anything in it stayed. Bun has no openat/unlinkat/fdopendir, so the listing, each lstat, unlink and
+ * rmdir go by path (names are bytes, so a non-UTF-8 name is removed too). The fd opened and fstat'ed for each
+ * directory gives Python's outcome for one it cannot open (skipped), but it is not Python's race guard: a
+ * directory swapped for a symlink between that check and the path calls is followed here. A path past PATH_MAX
+ * (a tree nested a few hundred levels) fails here where Python's fds reach it. */
 export function rmtreeIgnoreErrors(path: string): void {
   let origSt: BigIntStats;
   try {
@@ -1479,7 +1481,9 @@ function readerGone(fd: number): boolean {
   const path = darwin ? "/usr/lib/libSystem.B.dylib" : process.platform === "linux" ? "libc.so.6" : null;
   if (path === null) return false;
   try {
-    const lib = dlopen(path, { poll: { args: [FFIType.ptr, FFIType.u32, FFIType.i32], returns: FFIType.i32 } });
+    // poll(struct pollfd *, nfds_t, int): nfds_t is unsigned int on macOS, unsigned long on glibc and musl.
+    const nfds = darwin ? FFIType.u32 : FFIType.u64;
+    const lib = dlopen(path, { poll: { args: [FFIType.ptr, nfds, FFIType.i32], returns: FFIType.i32 } });
     // struct pollfd { int fd; short events; short revents; }
     const pfd = new Int32Array(2);
     pfd[0] = fd;
