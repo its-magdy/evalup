@@ -1890,7 +1890,8 @@ export class FunctionWorker {
   }
 
   /** Start the worker and import the entrypoint; a failure is pre-flight's (exit 3), worded as Python's. */
-  static async start(spec: string, appRoot: unknown, stdoutToStderr: boolean): Promise<FunctionWorker> {
+  static async start(spec: string, appRoot: unknown, stdoutToStderr: boolean, redirectStdout = false,
+  ): Promise<FunctionWorker> {
     const python = functionPython();
     if (python === null) {
       preflightFail("invocation.mode: function imports the app's Python module, so it needs Python: put python3 " +
@@ -1925,7 +1926,8 @@ export class FunctionWorker {
     }
     worker.started = true;
     const loaded = await worker.appExchange(new PyDict<unknown>([
-      ["entrypoint", spec], ["app_root", appRoot], ["stdout_to_stderr", stdoutToStderr], ["argv", RUNNER_ARGV],
+      ["entrypoint", spec], ["app_root", appRoot], ["stdout_to_stderr", stdoutToStderr],
+      ["redirect_stdout", redirectStdout], ["argv", RUNNER_ARGV],
       ["sigint_ignored", SIGINT_IGNORED],
     ]));
     if (loaded === null) return worker.died();
@@ -2043,13 +2045,13 @@ export async function closeFunctionWorkers(): Promise<WorkerStatus | null> {
 
 /** load_entrypoint: function mode, "module:callable" imported once, at pre-flight, by the worker. */
 export async function loadEntrypoint(invocation: Dict, appRoot: unknown, stdoutToStderr = false,
-): Promise<FunctionWorker> {
+  redirectStdout = false): Promise<FunctionWorker> {
   const spec = get(invocation, "entrypoint");
   if (!isStr(spec) || !spec.includes(":")) {
     preflightFail('adapter.invocation.entrypoint must be "module:callable" for invocation.mode: function, ' +
       `got ${pyRepr(spec)}`);
   }
-  return FunctionWorker.start(spec, appRoot, stdoutToStderr);
+  return FunctionWorker.start(spec, appRoot, stdoutToStderr, redirectStdout);
 }
 
 /** send_function: call the entrypoint with the rendered request body. */
@@ -2455,6 +2457,10 @@ export class Runner {
   baselineWarning: string | null = null;
   /** --probe: function mode's prints go to stderr (Python's contextlib.redirect_stdout(sys.stderr)). */
   functionStdoutToStderr = false;
+  /** converse: the app's prints at pre-flight, in each call and in each repr()/str()/bool() of a result's object go
+   * to stderr (converse.py's contextlib.redirect_stdout(sys.stderr) around pre-flight and send_turn), without
+   * --probe's guard-body check. */
+  functionRedirectStdout = false;
 
   constructor(plan: Dict, outDir: string, resume = false, dryRun = false, baselineVerdicts: string | null = null) {
     this.plan = plan;
@@ -2611,7 +2617,8 @@ export class Runner {
     if (truthy(appRoot) && !osPath.isabs(appRoot as string)) {
       appRoot = osPath.normpath(osPath.join(this.stateDir, appRoot as string));
     }
-    this.entrypoint = await loadEntrypoint(invocation, appRoot, this.functionStdoutToStderr);
+    this.entrypoint = await loadEntrypoint(invocation, appRoot, this.functionStdoutToStderr,
+      this.functionRedirectStdout);
     if (!pyEq(get(invocation, "response_format", "json"), "json")) {
       preflightFail("adapter.invocation.response_format applies to invocation.mode: http only; a function returns " +
         '{"text": ...}');

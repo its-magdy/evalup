@@ -107,6 +107,10 @@ def attempt(fn, *args):
 OBJECTS = {}
 NEXT_ID = [0]
 PROBE = [False]
+# converse: pre-flight, every call and every repr()/str()/bool() asked for
+# ran under contextlib.redirect_stdout(sys.stderr) (its send_turn holds the
+# whole exchange), with no --probe body check. atexit is not redirected.
+REDIRECT = [False]
 
 
 def new_id():
@@ -298,7 +302,11 @@ def call(target, request_body):
     # body_key runs user code (default=repr), so only where run_cases.py
     # ran it: a 5xx it may retry.
     # --probe also reads it for a guard's 403/419/422 (guard_refused).
-    keyed = 500 <= status < 600 or (PROBE[0] and status in (403, 419, 422))
+    # converse (REDIRECT) never: its send_turn reaches body_key only after
+    # response.json was written, which a body holding an object fails first,
+    # so body_key never ran user code there; the runner keys a plain body.
+    keyed = not REDIRECT[0] and (
+        500 <= status < 600 or (PROBE[0] and status in (403, 419, 422)))
     key = attempt(body_key, result) if keyed else None
     return {"result": {"status": status, "latency_s": latency, "body": body,
                        "key": key}}
@@ -399,7 +407,15 @@ def probe_redirect():
     """--probe ran pre-flight (the import) and the call under
     contextlib.redirect_stdout(sys.stderr), so its stdout stays the one JSON
     report; nothing else (a str() the report needs, atexit) is redirected."""
-    if PROBE[0]:
+    if PROBE[0] or REDIRECT[0]:
+        return contextlib.redirect_stdout(sys.stderr)
+    return contextlib.nullcontext()
+
+
+def op_redirect():
+    """The repr()/str()/bool() a result's object is asked for: redirected
+    for converse only (--probe asked for them outside its redirect)."""
+    if REDIRECT[0]:
         return contextlib.redirect_stdout(sys.stderr)
     return contextlib.nullcontext()
 
@@ -426,6 +442,7 @@ def main():
     hello = json.loads(line)
     sys.argv = list(hello["argv"])
     PROBE[0] = bool(hello.get("stdout_to_stderr"))
+    REDIRECT[0] = bool(hello.get("redirect_stdout"))
     if hello.get("sigint_ignored"):
         # Python's runner started with SIGINT ignored keeps it so.
         signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -465,7 +482,7 @@ def main():
                 OBJECTS.clear()
                 answer = {"value": None}
             else:
-                with app_code():
+                with op_redirect(), app_code():
                     answer = op(message["op"], message["id"])
         except BaseException as exc:  # noqa: BLE001 - re-raised by the runner
             answer = ending(exc)
