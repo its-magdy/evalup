@@ -46,22 +46,12 @@
 //                                 (JavaScript's `**` is several ulps off for large exponents)        -> pyPow
 
 import { FFIType, dlopen } from "bun:ffi";
+import { PyOverflowError, PyTypeError, PyValueError, PyZeroDivisionError } from "./_pyexc.ts";
 
 // ---------------------------------------------------------------------------------------------------------------
-// Python's exception types, as far as a caller needs to tell them apart. `message` is Python's str(exc).
+// Python's exception types live in _pyexc.ts; re-exported here, their first home. `message` is Python's str(exc).
 
-export class PyValueError extends Error {
-  override name = "ValueError";
-}
-export class PyTypeError extends Error {
-  override name = "TypeError";
-}
-export class PyOverflowError extends Error {
-  override name = "OverflowError";
-}
-export class PyZeroDivisionError extends Error {
-  override name = "ZeroDivisionError";
-}
+export { PyOverflowError, PyTypeError, PyValueError, PyZeroDivisionError };
 /** statistics.StatisticsError, a ValueError. */
 export class StatisticsError extends PyValueError {
   override name = "StatisticsError";

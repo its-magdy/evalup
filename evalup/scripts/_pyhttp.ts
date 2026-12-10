@@ -32,6 +32,16 @@ import { constants as osConstants } from "node:os";
 import tls from "node:tls";
 import { HARNESS_VERSION, monotonic, osErrorStr } from "./_common.ts";
 import { PyValueError } from "./_pyjson.ts";
+import {
+  BrokenPipeError,
+  ConnectionAbortedError,
+  ConnectionError,
+  ConnectionRefusedError,
+  ConnectionResetError,
+  PyOSError,
+  PyUnicodeError,
+  TimeoutError,
+} from "./_pyexc.ts";
 import { PyOverflowError, pyIntFromStr } from "./_pynum.ts";
 import { PyUnicodeEncodeError, isDigit, lower, pyRepr, split, strip, utf8Decode, utf8Encode } from "./_pystr.ts";
 
@@ -43,34 +53,18 @@ const DARWIN = process.platform === "darwin";
 // helper: RemoteDisconnected is a ConnectionResetError AND a BadStatusLine (isHTTPException), and
 // SSLCertVerificationError is an SSLError AND a ValueError (isValueError).
 
-/** OSError(errno, strerror): str() is `[Errno N] strerror`, or the one argument it was given. */
-export class PyOSError extends Error {
-  override name = "OSError";
-  errno: number | null;
-  constructor(message: string, errno: number | null = null) {
-    super(message);
-    this.errno = errno;
-  }
-}
-export class ConnectionError extends PyOSError {
-  override name = "ConnectionError";
-}
-export class BrokenPipeError extends ConnectionError {
-  override name = "BrokenPipeError";
-}
-export class ConnectionAbortedError extends ConnectionError {
-  override name = "ConnectionAbortedError";
-}
-export class ConnectionRefusedError extends ConnectionError {
-  override name = "ConnectionRefusedError";
-}
-export class ConnectionResetError extends ConnectionError {
-  override name = "ConnectionResetError";
-}
-/** socket.timeout, which is TimeoutError from 3.10 on. */
-export class TimeoutError extends PyOSError {
-  override name = "TimeoutError";
-}
+// The built-in ones (OSError, ConnectionError and its four subclasses, TimeoutError, UnicodeError) live in _pyexc.ts
+// and are re-exported here, where they were first defined.
+export {
+  BrokenPipeError,
+  ConnectionAbortedError,
+  ConnectionError,
+  ConnectionRefusedError,
+  ConnectionResetError,
+  PyOSError,
+  PyUnicodeError,
+  TimeoutError,
+};
 /** socket.gaierror: a failed getaddrinfo. */
 export class GaiError extends PyOSError {
   override name = "gaierror";
@@ -926,11 +920,6 @@ function gaiError(err: unknown): GaiError {
     return new GaiError("[Errno -2] Name or service not known", -2);
   }
   return new GaiError(err instanceof Error ? err.message : String(err));
-}
-
-/** UnicodeError: what the idna codec raises in getaddrinfo (a ValueError; urllib's callers do not catch it). */
-export class PyUnicodeError extends PyValueError {
-  override name = "UnicodeError";
 }
 
 /** host.encode("idna") as socket.getaddrinfo and gethostbyname do it, for an ASCII name (the codec's fast

@@ -28,6 +28,7 @@
 // text is not Python's (it has no traceback).
 import { compile, A as RE_ASCII, I as RE_I, DOTALL as RE_S, X as RE_X } from "./_pyre.ts";
 import { writeStderr } from "./_common.ts";
+import { PyAttributeError, PyKeyError, PyOSError } from "./_pyexc.ts";
 import { PyOverflowError, PyTypeError, PyValueError, pyIntFromStr } from "./_pynum.ts";
 import {
   cpLen,
@@ -47,21 +48,13 @@ import {
 import { closeSync, openSync, writeSync } from "node:fs";
 
 // ---------------------------------------------------------------------------------------------------------------
-// Python's exceptions that the module raises and the numeric modules do not define.
+// Python's exceptions that the module raises. The built-in ones live in _pyexc.ts and are re-exported here, where
+// AttributeError, KeyError and OSError (as utcfromtimestamp raises it when gmtime() fails) were first defined.
 
-export class PyAttributeError extends Error {
-  override name = "AttributeError";
-}
-export class PyKeyError extends Error {
-  override name = "KeyError";
-}
+export { PyAttributeError, PyKeyError, PyOSError };
 /** http.cookiejar.LoadError, an OSError. */
 export class LoadError extends Error {
   override name = "LoadError";
-}
-/** OSError with an errno, as utcfromtimestamp raises it when gmtime() fails. */
-export class PyOSError extends Error {
-  override name = "OSError";
 }
 
 // ---------------------------------------------------------------------------------------------------------------

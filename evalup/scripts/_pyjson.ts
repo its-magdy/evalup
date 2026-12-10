@@ -45,6 +45,7 @@
 //   json.dump(x, fh, ...)         sim_replay: the same text as dumps, no trailing newline. Every other file
 //                                 write is dumps(...) + "\n" by the caller; nothing here adds a newline.
 
+import { PyRecursionError } from "./_pyexc.ts";
 import {
   PyFloat,
   PyTypeError,
@@ -466,10 +467,8 @@ export class JSONDecodeError extends PyValueError {
   }
 }
 
-/** RecursionError from nesting past the limit (see `maxDepth`). */
-export class PyRecursionError extends Error {
-  override name = "RecursionError";
-}
+// RecursionError from nesting past the limit (see `maxDepth`): _pyexc's PyRecursionError, re-exported here.
+export { PyRecursionError };
 
 function codePointIndex(s: string, unitIndex: number): number {
   let n = unitIndex;

@@ -27,7 +27,7 @@ import {
   tuple,
   truthy,
 } from "./_pyjson.ts";
-import { PyAttributeError, PyKeyError } from "./_cookiejar.ts";
+import { PyAttributeError, PyKeyError } from "./_pyexc.ts";
 import { pyIntFromStr } from "./_pynum.ts";
 import { isDigit, pyRepr, pyStr, strip } from "./_pystr.ts";
 

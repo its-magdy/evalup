@@ -53,6 +53,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 
 import { PyDict, PyTuple, compareCodePoints, items, pyTypeName, tuple } from "./_pyjson.ts";
+import { PyIndexError, PyUnicodeDecodeError, PyUnicodeEncodeError } from "./_pyexc.ts";
 import {
   PyFloat,
   type PyFloatValue,
@@ -72,9 +73,8 @@ import {
 
 export { PyTuple, compareCodePoints, pyUnassigned, strRepr, tuple };
 
-export class PyIndexError extends Error {
-  override name = "IndexError";
-}
+// Python's exceptions live in _pyexc.ts; re-exported here, where they were first defined.
+export { PyIndexError, PyUnicodeDecodeError, PyUnicodeEncodeError };
 
 // ---------------------------------------------------------------------------------------------------------------
 // Generated tables.
@@ -1460,14 +1460,6 @@ export function dateFromisoformat(text: string): PyDate {
 // UTF-8 as Python's codec does it: strict by default, a BOM kept as U+FEFF (TextDecoder and Bun.file().text()
 // drop it, and json.loads then raises "Unexpected UTF-8 BOM" in Python and not in JavaScript), a lone surrogate
 // refused on encode (TextEncoder writes U+FFFD, so "\ud800" and "�" would hash alike).
-
-export class PyUnicodeDecodeError extends PyValueError {
-  override name = "UnicodeDecodeError";
-}
-
-export class PyUnicodeEncodeError extends PyValueError {
-  override name = "UnicodeEncodeError";
-}
 
 const isCont = (b: number | undefined): boolean => b !== undefined && b >= 0x80 && b <= 0xbf;
 
