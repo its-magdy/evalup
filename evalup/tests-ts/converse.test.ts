@@ -386,6 +386,58 @@ describe("status --dir with an empty value (stage 4-A)", () => {
   });
 });
 
+// Not a twin: a hand-edited transcript (stage 4-A, review F4): Python's TypeError for its `+=`, worded for the
+// operator and the operands (CPython 3.11's texts, the review's edit.py).
+describe("a hand-edited transcript's += (stage 4-A)", () => {
+  let tmp = "";
+  let app: ReturnType<typeof orderApp>;
+  const savedUser = process.env.EVAL_USER_ID;
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), "converse-"));
+    mkdirSync(join(tmp, ".evalup", "simulations"), { recursive: true });
+    app = orderApp();
+    process.env.EVAL_USER_ID = "1";
+  });
+  afterEach(() => {
+    void app.server.stop(true);
+    rmSync(tmp, { recursive: true, force: true });
+    if (savedUser === undefined) delete process.env.EVAL_USER_ID;
+    else process.env.EVAL_USER_ID = savedUser;
+  });
+
+  test("int += str and str += int", async () => {
+    const adapterPath = join(tmp, ".evalup", "adapter.json");
+    writeFileSync(adapterPath, dumps(makeAdapter(`http://127.0.0.1:${app.server.port}`)));
+    const adapter = loads(readFileSync(adapterPath, "utf8")) as Obj;
+    (adapter.get("invocation") as Obj).set("conversation", new PyDict<unknown>([["style", "client-id"]]));
+    writeFileSync(adapterPath, dumps(adapter));
+    const scenarioPath = join(tmp, "scenario.json");
+    writeFileSync(scenarioPath, dumps(scenario()));
+    const session = join(tmp, ".evalup", "simulations", "runs", "t1");
+    const started = await captureMainAsync(() => converse.main(["start", "--scenario", scenarioPath, "--session",
+      session, "--adapter", adapterPath]));
+    expect(started.code).toBe(0);
+    const cdir = (loads(started.stdout) as Obj).get("dir") as string;
+    const tpath = join(cdir, "simulation", "transcript.json");
+    const edit = (key: string, value: string): void => {
+      const t = loads(readFileSync(tpath, "utf8")) as Obj;
+      t.set(key, loads(value));
+      writeFileSync(tpath, dumps(t));
+    };
+    const error = (out: { stdout: string }): unknown => (loads(out.stdout) as Obj).get("error");
+    edit("replies", '[{"launch": "new", "sim_tokens": "x"}]');
+    expect(error(await captureMainAsync(() => converse.main(["status", "--session", session])))).toBe(
+      "internal error: TypeError: unsupported operand type(s) for +=: 'int' and 'str'");
+    edit("replies", "[]");
+    edit("sim_tokens", '"x"');
+    const reply = join(tmp, "reply.txt");
+    writeFileSync(reply, say("when does it arrive?") + "\n");
+    expect(error(await captureMainAsync(() => converse.main(["turn", "--dir", cdir, "--reply-file", reply, "--launch",
+      "new", "--sim-tokens", "5", "--adapter", adapterPath])))).toBe(
+      'internal error: TypeError: can only concatenate str (not "int") to str');
+  });
+});
+
 describe("TestReviewFindings", () => {
   let tmp = "";
   beforeEach(() => {

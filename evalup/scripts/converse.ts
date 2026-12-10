@@ -260,8 +260,9 @@ function cmp(op: "<" | "<=" | ">" | ">=", a: unknown, b: unknown): boolean {
 
 const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
 
-/** a + b for two Python numbers (int + int stays an exact int; a float makes a float). */
-function add(a: unknown, b: unknown): unknown {
+/** a + b (or a += b, `op`) as Python computes it here: int + int stays an exact int, a float makes a float, str + str
+ * joins; anything else is Python's TypeError, worded for the operator. */
+function add(a: unknown, b: unknown, op: "+" | "+=" = "+"): unknown {
   const ai = typeof a === "boolean" || isInt(a);
   const bi = typeof b === "boolean" || isInt(b);
   if (ai && bi) {
@@ -269,7 +270,11 @@ function add(a: unknown, b: unknown): unknown {
     return s <= MAX_SAFE && s >= -MAX_SAFE ? Number(s) : s;
   }
   if (isIntOrFloat(a) && isIntOrFloat(b)) return float(num(a) + num(b));
-  throw new PyTypeError(`unsupported operand type(s) for +: '${pyTypeName(a)}' and '${pyTypeName(b)}'`);
+  if (isStr(a)) {
+    if (isStr(b)) return a + b;
+    throw new PyTypeError(`can only concatenate str (not "${pyTypeName(b)}") to str`);
+  }
+  throw new PyTypeError(`unsupported operand type(s) for ${op}: '${pyTypeName(a)}' and '${pyTypeName(b)}'`);
 }
 
 /** len(x) for a list or dict. */
@@ -1431,7 +1436,7 @@ export async function turnLocked(a: Args): Promise<number> {
   const over = await ledger.locked(() => {
     const isOver = cmp(">", add(sessionReplies(sessionDir), 1), sub(settings, "max_launches"));
     (sub(transcript, "replies") as unknown[]).push(record);
-    transcript.set("sim_tokens", add(sub(transcript, "sim_tokens"), truthy(a.sim_tokens) ? a.sim_tokens : 0));
+    transcript.set("sim_tokens", add(sub(transcript, "sim_tokens"), truthy(a.sim_tokens) ? a.sim_tokens : 0, "+="));
     writeTranscript(cdir, transcript);
     return isOver;
   });
@@ -1593,7 +1598,7 @@ export function newGroup(): Obj {
 
 /** d[key] += n. */
 function bump(d: unknown, key: PyKey, n: unknown = 1): void {
-  (d as PyDict<unknown, PyKey>).set(key, add(sub(d, key), n));
+  (d as PyDict<unknown, PyKey>).set(key, add(sub(d, key), n, "+="));
 }
 
 /** tally. */
