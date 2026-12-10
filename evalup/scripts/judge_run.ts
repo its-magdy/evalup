@@ -6,8 +6,7 @@
 // three reaches a gate, stats.py or an optimize objective. judged.json is a file nothing on the decision path opens.
 //
 // Where the port differs in form, not in result:
-//   - `plan` starts convert_suite.py through _common.siblingArgv (TEMPORARY, docs/ts-port-handoff.md §10): its .ts
-//     once lane 2b-D lands, the Python until then. Every message still names `convert_suite.py`.
+//   - `plan` starts convert_suite.ts through _common.scriptArgv (§6). Every message still names `convert_suite.py`.
 //   - A Python dict or list operation that raises on an off-shape value (`plan["max_calls"]` missing, `.get` on a
 //     string) throws here too (exit 1), through the small helpers below.
 //   - quote_found works in code points, as Python's str.find and len do, so MAX_REDACTED_SPAN counts the same
@@ -43,7 +42,7 @@ import {
   osErrorStr,
   osPath,
   scoringKey,
-  siblingArgv,
+  scriptArgv,
   spawnEnv,
   unsafeCaseId,
   writeStdout,
@@ -398,8 +397,8 @@ function loadPlan(runDir: string): Dict {
 function loadRubrics(source: string): JsonValue[] {
   let text: string;
   if (osPath.isdir(source)) {
-    const script = osPath.join(SCRIPTS_DIR, "convert_suite.py");
-    const proc = Bun.spawnSync([...siblingArgv(script), "--rubrics-dir", source], {
+    const script = osPath.join(SCRIPTS_DIR, "convert_suite.ts");
+    const proc = Bun.spawnSync([...scriptArgv(script), "--rubrics-dir", source], {
       ...spawnEnv(),
       stdin: "inherit",
       stdout: "pipe",
