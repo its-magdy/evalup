@@ -31,7 +31,9 @@ so the runner never has to guess at a Python value:
             write, first for the answer (result["text"]) and then for the
             whole dict, in the order run_cases.py met them; the runner raises
             it as the Python runner did (exit 1);
-  body   -- json.dumps(result) when it can be written, else null.
+  body   -- json.dumps(result) when it can be written, else null;
+  printable -- for such a result, json.dumps(result, default=str): what
+            --probe prints (probe_print's default=str), else null.
 SystemExit from the import or the call is reported as {"exit": code}, so the
 runner exits as the Python runner did. Stdlib only, Python 3.9 compatible.
 This is the one .py that survives the cutover (stage 5).
@@ -59,18 +61,28 @@ def body_key(body):
 def dump_error(result):
     """The first error run_cases.py would meet writing this result: its
     answer (response_record dumps a non-str `text`), then the dict itself
-    (response.json). None when both can be written."""
+    (response.json), as [where, type name, message]. None when both can be
+    written."""
     answer = result.get("text") if "text" in result else None
     if answer is not None and not isinstance(answer, str):
         try:
             json.dumps(answer, ensure_ascii=False)
         except (TypeError, ValueError) as exc:
-            return [type(exc).__name__, str(exc)]
+            return ["answer", type(exc).__name__, str(exc)]
     try:
         json.dumps(result, ensure_ascii=False)
     except (TypeError, ValueError) as exc:
-        return [type(exc).__name__, str(exc)]
+        return ["body", type(exc).__name__, str(exc)]
     return None
+
+
+def printable(result):
+    """--probe's view of a body json.dumps cannot write: probe_print dumps it
+    with default=str. None when even that fails (probe_print's own except)."""
+    try:
+        return json.dumps(result, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        return None
 
 
 def flush():
@@ -120,6 +132,7 @@ def call(target, request_body):
     error = dump_error(result)
     return {"status": status, "latency_s": latency,
             "body": None if error else json.dumps(result, ensure_ascii=False),
+            "printable": printable(result) if error else None,
             "key": body_key(result), "error": error}
 
 

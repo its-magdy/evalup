@@ -1311,8 +1311,12 @@ export class FunctionWorker {
   private exited: string | null = null;
   private readonly onSigterm: () => void;
 
-  private constructor(proc: ChildProcess) {
+  /** --probe: the import and the calls print to stderr, and a body json.dumps cannot write is printed. */
+  private readonly probe: boolean;
+
+  private constructor(proc: ChildProcess, probe: boolean) {
     this.proc = proc;
+    this.probe = probe;
     this.requests = proc.stdio[3] as Writable;
     const replies = proc.stdio[4] as Readable;
     replies.setEncoding("utf8");
@@ -1379,7 +1383,7 @@ export class FunctionWorker {
       preflightFail(`invocation.mode: function cannot start Python (${python}): ${osErrorStr(e, python)}`);
     }
     const spawnError = new Promise<Error>((resolve) => proc.once("error", resolve));
-    const worker = new FunctionWorker(proc);
+    const worker = new FunctionWorker(proc, stdoutToStderr);
     const first = await Promise.race([
       worker.exchange(new PyDict<unknown>([
         ["entrypoint", spec], ["app_root", appRoot], ["stdout_to_stderr", stdoutToStderr],
@@ -1417,10 +1421,14 @@ export class FunctionWorker {
       throw new WorkerRaised(name, message);
     }
     const key = reply.get("key") as string;
-    const error = reply.get("error") as [string, string] | null;
+    const error = reply.get("error") as [string, string, string] | null;
     let body: unknown;
-    if (error !== null) {
-      body = new UnwritableBody(key, error);
+    if (error !== null && this.probe && error[0] === "body" && reply.get("printable") !== null) {
+      // --probe writes no response.json: its report prints the body with json.dumps(default=str).
+      body = loads(reply.get("printable") as string);
+      FUNCTION_BODY_KEYS.set(body as object, key);
+    } else if (error !== null) {
+      body = new UnwritableBody(key, [error[1], error[2]]);
     } else {
       body = loads(reply.get("body") as string);
       FUNCTION_BODY_KEYS.set(body as object, key);
