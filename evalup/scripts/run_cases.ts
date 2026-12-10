@@ -1803,10 +1803,13 @@ export class FunctionWorker {
    * an atexit handler or a thread, a kill) is copied. */
   async close(): Promise<WorkerStatus> {
     this.ending = true;
-    process.removeListener("SIGTERM", this.onSigterm);
     LIVE_WORKERS.delete(this);
     if (this.status === null) this.requests?.end();
-    return this.exitedPromise;
+    const status = await this.exitedPromise;
+    // Only now: a SIGTERM while the app's threads or atexit handlers run kills the worker with this process, as it
+    // killed Python's one process.
+    process.removeListener("SIGTERM", this.onSigterm);
+    return status;
   }
 }
 
