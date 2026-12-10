@@ -8,8 +8,9 @@
 //   - A Python dict or list operation that raises on an off-shape value (`transcript["turns"]` missing, `.get` on a
 //     list) throws here too (exit 1), through the small helpers below.
 //   - The wording check works in code points, as Python's str.find, slices and re spans do.
-//   - glob.glob's one fixed pattern (<state>/simulations/runs/*/<name>) is restated in runsMatching: the `*` matches
-//     the non-hidden directories (symlinks followed), the literal last component exists as anything (lexists).
+//   - glob.glob's one fixed pattern (glob.escape(<state>)/simulations/runs/*/glob.escape(<name>)) is restated in
+//     runsMatching, walked as CPython 3.11's glob does (an escaped component holding *?[ matches only its own name,
+//     case-sensitively; see there).
 //   - json.dump(obj, fh, ensure_ascii=False) of text holding a lone surrogate raises UnicodeEncodeError after the
 //     chunks before it were written; dumpFile writes the same prefix, then throws.
 import { createHash } from "node:crypto";
@@ -326,15 +327,17 @@ function dumpFile(path: string, obj: unknown, ensureAscii: boolean): void {
  * walks it. glob.escape makes a component holding `*`, `?` or `[` a pattern that matches only itself, so such a
  * component is found by listing its parent and comparing names exactly (case-sensitively, as fnmatch on POSIX),
  * where a plain component is only lexists()-checked (case-insensitive on APFS). Components before the first magic
- * one are not checked at all; a component that is not the last must be a directory (scandir's is_dir(), following
- * a symlink, an error false); `*` skips names starting with "."; a listing that fails matches nothing. */
+ * one are not checked at all and keep their text (abspath's leading "//" included); a listed (magic) component that
+ * is not the last must be a directory (scandir's is_dir(), following a symlink, an error false), a plain one only has
+ * to exist; `*` skips names starting with "."; a listing that fails matches nothing. */
 function runsMatching(root: string, name: string): string[] {
   const isMagic = (c: string): boolean => c.includes("*") || c.includes("?") || c.includes("[");
   const comps: [string, "literal" | "star"][] = [];
   for (const c of root.split("/")) if (c !== "") comps.push([c, "literal"]);
   comps.push(["simulations", "literal"], ["runs", "literal"], ["*", "star"], [name, "literal"]);
   const first = comps.findIndex(([c, kind]) => kind === "star" || isMagic(c));
-  const lead = (root.startsWith("/") ? "/" : "") + comps.slice(0, first).map(([c]) => c).join("/");
+  const slashes = root.startsWith("//") && !root.startsWith("///") ? "//" : root.startsWith("/") ? "/" : "";
+  const lead = slashes + comps.slice(0, first).map(([c]) => c).join("/");
   let paths = [lead];
   for (let i = first; i < comps.length; i++) {
     const [c, kind] = comps[i] as [string, "literal" | "star"];
