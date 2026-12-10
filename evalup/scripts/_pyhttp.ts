@@ -1104,6 +1104,14 @@ class RecordLayer {
     while (this.clear && this.buf.length >= 5) {
       const type = this.buf[0] ?? 0;
       const length = ((this.buf[3] ?? 0) << 8) | (this.buf[4] ?? 0);
+      // After the first handshake record, a ChangeCipherSpec or application-data header ends the clear text,
+      // decided at the header and before the length check: an encrypted TLS 1.3 record may be 16384 + 17
+      // bytes (a server without middlebox compatibility that packs EncryptedExtensions and a large
+      // Certificate into one record; review of #234, N1).
+      if (this.sawHandshake && this.buf[1] === 3 && (type === 20 || type === 23)) {
+        this.clear = false;
+        return null;
+      }
       if (this.buf[1] !== 3 || length > 16384) return new SSLError(RECORD_LAYER_FAILURE, 1);
       if (this.buf.length < 5 + length) return null;
       const body = this.buf.subarray(5, 5 + length);
