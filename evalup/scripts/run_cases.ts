@@ -4021,7 +4021,7 @@ export class Runner {
     const [rows, excluded] = this.repeatRows();
     const path = osPath.join(this.out, "reliability.json");
     if (rows.length === 0) {
-      atomicWriteJson(path, unscored("reliability", `no case has ${this.k} pass/fail repeats to reduce`));
+      atomicWriteJson(path, unscored("reliability", `no case has ${pyStr(sub(this.plan, "k"))} pass/fail repeats to reduce`));
       return;
     }
     let report = this.runScorer("reduce_repeats.py",
