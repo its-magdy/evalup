@@ -1078,7 +1078,19 @@ async function wrapSocket(raw: PySocket, context: SSLContext, serverHostname: st
       callback(err);
     },
   });
+  // OpenSSL judges a record by its header as soon as it has it: a first byte that is no TLS content type
+  // (20-23), or a version whose major byte is not 3, fails the handshake at once ("[SSL] record layer failure"
+  // in 3.11's OpenSSL 3.5). BoringSSL waits for the whole record first ("HTTP/" reads as a 20 KB one), so a
+  // plain-HTTP reply followed by a reset would surface as the reset (measured: an HTTP 400 then RST 0.1 s
+  // later). The header of the first record is checked here, as OpenSSL checks it.
+  let head = Buffer.alloc(0);
+  let onBadRecord: (() => void) | null = null;
   plain.on("data", (chunk: Buffer) => {
+    if (head.length < 2) {
+      head = Buffer.concat([head, chunk]).subarray(0, 2);
+      const type = head[0] ?? 20;
+      if (type < 20 || type > 23 || (head.length > 1 && head[1] !== 3)) onBadRecord?.();
+    }
     if (!relay.push(chunk)) plain.pause();
   });
   plain.on("end", () => {
@@ -1110,6 +1122,7 @@ async function wrapSocket(raw: PySocket, context: SSLContext, serverHostname: st
       plain.destroy();
       reject(fin && socketLevel ? new SSLError(UNEXPECTED_EOF, 8) : err);
     };
+    onBadRecord = () => fail(new SSLError("[SSL] record layer failure (_ssl.c:1016)", 1), false);
     const secure = tls.connect(options);
     plain.ref();
     const timer =
