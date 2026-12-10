@@ -1603,9 +1603,18 @@ function onSigint(): void {
       return;
     }
   }
+  interruptRunner();
+}
+
+/** A KeyboardInterrupt in the runner's own code: raised at its next checkpoint, a sleep woken at once. */
+function interruptRunner(): void {
   PENDING_INTERRUPT = true;
   INTERRUPT_WAKE.resolve();
 }
+
+/** The worker's line for a SIGINT it got outside app code (forwarded while it finished a reply, say): where Python
+ * interrupted the runner's own code. Not a reply. */
+const WORKER_INTERRUPT = '{"interrupt": true}';
 
 const SIGINT_WORKERS = new Set<FunctionWorker>();
 
@@ -1748,6 +1757,10 @@ export class FunctionWorker {
   }
 
   private push(line: string | null): void {
+    if (line === WORKER_INTERRUPT) {
+      interruptRunner();
+      return;
+    }
     const w = this.waiting.shift();
     if (w !== undefined) w(line);
     else this.lines.push(line);
@@ -1854,6 +1867,7 @@ export class FunctionWorker {
     if (reply === null) return this.died();
     const [kind, value] = reply;
     FunctionWorker.raiseEnding(kind, value);
+    sigintCheckpoint();
     if (kind === "transport") {
       const [k, message] = value as [string, string];
       throw new TransportError(k, message);
@@ -1885,6 +1899,7 @@ export class FunctionWorker {
     if (reply === null) return this.died();
     const [kind, value] = reply;
     FunctionWorker.raiseEnding(kind, value);
+    sigintCheckpoint();
     if (kind === "raise") return { error: value as [string, string] };
     if (kind !== "value") throw new FunctionWorkerError(`unexpected reply from the function worker: ${kind}`);
     return { value };

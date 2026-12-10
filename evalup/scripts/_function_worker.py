@@ -46,10 +46,13 @@ or bool) and in the interpreter's shutdown (the app's threads, its atexit
 handlers: "Exception ignored", the runner's code kept). This process runs in
 a session of its own, so a Ctrl-C at the terminal reaches only the runner,
 which forwards each SIGINT it gets while either runs, one for one;
-elsewhere the runner raises it. The handler's own frame is left out of the
-traceback, as Python's C handler has
-none. Stdlib only, Python 3.9 compatible. This is the one .py that
-survives the cutover (stage 5).
+elsewhere the runner raises it -- told by a line of its own,
+{"interrupt": true}, when one reached this process outside app code (the
+line it was writing is finished first, whole). The handler's own frame is
+left out of the traceback, as Python's C handler has none.
+
+Stdlib only, Python 3.9 compatible. This is the one .py that survives the
+cutover (stage 5).
 """
 import contextlib
 import fcntl
@@ -314,17 +317,41 @@ def high_fd(fd):
 # Where Python's one process would have raised a KeyboardInterrupt: in app
 # code (the import, a call, a repr/str/bool the runner asked for) and in the
 # interpreter's shutdown (the app's threads, its atexit handlers). Elsewhere
-# the runner's own code was running, and the runner raises it.
-SIGINT_STATE = {"app": 0, "shutdown": False}
+# the runner's own code was running, and the runner raises it: this process
+# tells it so (INTERRUPT), at once, or after the line it is writing.
+SIGINT_STATE = {"app": 0, "shutdown": False, "writing": False,
+                "pending": False}
+REPLIES = [None]
+INTERRUPT = {"interrupt": True}
+
+
+def send(obj):
+    """One line to the runner, written whole: a handled signal cuts a raw
+    write short, and a line cut short would leave the runner waiting."""
+    data = memoryview((json.dumps(obj) + "\n").encode("utf-8"))
+    SIGINT_STATE["writing"] = True
+    try:
+        while data:
+            data = data[REPLIES[0].write(data):]
+    finally:
+        SIGINT_STATE["writing"] = False
+    while SIGINT_STATE["pending"]:
+        SIGINT_STATE["pending"] = False
+        send(INTERRUPT)
 
 
 def on_sigint(signum, frame):
     """A SIGINT, forwarded by the runner one for one (this process has a
     session of its own): KeyboardInterrupt in app code or in the shutdown --
-    each one, as each Ctrl-C was in Python's one process."""
-    if not (SIGINT_STATE["app"] or SIGINT_STATE["shutdown"]):
-        return
-    signal.default_int_handler(signum, frame)
+    each one, as each Ctrl-C was in Python's one process. Anywhere else it
+    was the runner's own code that Python interrupted: the runner is told,
+    and raises it."""
+    if SIGINT_STATE["app"] or SIGINT_STATE["shutdown"]:
+        signal.default_int_handler(signum, frame)
+    elif SIGINT_STATE["writing"]:
+        SIGINT_STATE["pending"] = True
+    else:
+        send(INTERRUPT)
 
 
 def without_handler(tb):
@@ -387,11 +414,9 @@ def flush():
 
 def main():
     requests = os.fdopen(high_fd(REQUESTS_FD), "rb", buffering=0)
-    replies = os.fdopen(high_fd(REPLIES_FD), "wb", buffering=0)
+    REPLIES[0] = os.fdopen(high_fd(REPLIES_FD), "wb", buffering=0)
     signal.signal(signal.SIGINT, on_sigint)
-
-    def reply(obj):
-        replies.write((json.dumps(obj) + "\n").encode("utf-8"))
+    reply = send
 
     # Before any app code: a death after this line is the app's.
     reply({"started": sys.version.split()[0]})
