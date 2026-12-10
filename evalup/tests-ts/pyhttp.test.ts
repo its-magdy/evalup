@@ -229,6 +229,24 @@ describe("the errors are Python's, worded as Python words them", () => {
     expect(((e as URLError).reason as Error).message).toMatch(/^\[Errno \d+\] Connection refused$/);
   });
 
+  test("host names and ports getaddrinfo refuses: idna's UnicodeError, a C long's OverflowError, non-ASCII by name", async () => {
+    const err = async (url: string): Promise<Error> => (await urlopen(url, { timeout: 2 }).catch((x: unknown) => x)) as Error;
+    const empty = await err("http://a..b/x");
+    expect(empty.name).toBe("UnicodeError");
+    expect(empty.message).toBe("encoding with 'idna' codec failed (UnicodeError: label empty or too long)");
+    expect((await err(`http://${"a".repeat(64)}/x`)).message).toBe(
+      "encoding with 'idna' codec failed (UnicodeError: label too long)",
+    );
+    const port = await err("http://127.0.0.1:9223372036854775808/x");
+    expect(port.name).toBe("OverflowError");
+    expect(port.message).toBe("Python int too large to convert to C long");
+    const idn = await err("http://straße.localhost/x");
+    expect(idn).toBeInstanceOf(URLError);
+    expect(((idn as URLError).reason as Error).message).toBe(
+      "non-ASCII host name 'straße.localhost': IDNA 2003 (nameprep) is not ported to TypeScript",
+    );
+  });
+
   test("a control character in the path is InvalidURL, before any connection", async () => {
     const e = await failure("/ok\x01");
     expect(e).toBeInstanceOf(InvalidURL);

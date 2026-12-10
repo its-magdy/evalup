@@ -924,8 +924,37 @@ function gaiError(err: unknown): GaiError {
   return new GaiError(err instanceof Error ? err.message : String(err));
 }
 
-/** socket.getaddrinfo(host, port, 0, SOCK_STREAM)'s addresses, in the system's order. */
-async function getaddrinfo(host: string, port: number): Promise<{ address: string; family: number }[]> {
+/** UnicodeError: what the idna codec raises in getaddrinfo (a ValueError; urllib's callers do not catch it). */
+export class PyUnicodeError extends PyValueError {
+  override name = "UnicodeError";
+}
+
+/** host.encode("idna") as socket.getaddrinfo and gethostbyname do it, for an ASCII name (the codec's fast
+ * path): every label but the last 1-63 characters, the last under 64 ("localhost." is fine). A non-ASCII name
+ * goes through IDNA 2003's nameprep in Python (ß becomes ss), which is not ported: it is refused here by name,
+ * a transport error, where Bun's resolver would apply its own (UTS 46) mapping. */
+function idnaEncode(host: string): void {
+  if (!host) return;
+  if (!isAsciiStr(host)) {
+    throw new PyOSError(`non-ASCII host name ${pyRepr(host)}: IDNA 2003 (nameprep) is not ported to TypeScript`);
+  }
+  const labels = host.split(".");
+  const failed = (why: string): never => {
+    throw new PyUnicodeError(`encoding with 'idna' codec failed (UnicodeError: ${why})`);
+  };
+  for (const label of labels.slice(0, -1)) if (!(label.length > 0 && label.length < 64)) failed("label empty or too long");
+  if ((labels[labels.length - 1] ?? "").length >= 64) failed("label too long");
+}
+
+const LONG_MAX = (1n << 63n) - 1n;
+
+/** socket.getaddrinfo(host, port, 0, SOCK_STREAM)'s addresses, in the system's order. The host is encoded
+ * first, then the port is a C long (OverflowError past it); a long that is no port is the C library's error. */
+async function getaddrinfo(host: string, port: number | bigint): Promise<{ address: string; family: number }[]> {
+  idnaEncode(host);
+  if (BigInt(port) > LONG_MAX || BigInt(port) < -LONG_MAX - 1n) {
+    throw new PyOverflowError("Python int too large to convert to C long");
+  }
   if (!(port >= 0 && port <= 65535)) throw gaiError("port");
   try {
     return await dns.promises.lookup(host, { all: true, order: "verbatim" } as dns.LookupAllOptions);
@@ -959,11 +988,11 @@ function connectOne(address: string, family: number, port: number, timeout: Time
 }
 
 /** socket.create_connection((host, port), timeout): each address in turn; the last error if none connects. */
-async function createConnection(host: string, port: number, timeout: Timeout): Promise<PySocket> {
+async function createConnection(host: string, port: number | bigint, timeout: Timeout): Promise<PySocket> {
   let last: unknown = null;
   for (const { address, family } of await getaddrinfo(host, port)) {
     try {
-      return new PySocket(await connectOne(address, family, port, timeout), timeout, false);
+      return new PySocket(await connectOne(address, family, Number(port), timeout), timeout, false);
     } catch (err) {
       last = err;
     }
@@ -1605,13 +1634,13 @@ function firstDisallowed(s: string, upTo: number): string | null {
 /** http.client.HTTPConnection: the request writer. */
 export class HTTPConnection {
   host: string;
-  port: number;
+  port: number | bigint;
   timeout: Timeout;
   sock: PySocket | null = null;
   protected buffer: Buffer[] = [];
   protected method: string | null = null;
   protected tunnelHost: string | null = null;
-  protected tunnelPort: number | null = null;
+  protected tunnelPort: number | bigint | null = null;
   protected tunnelHeaders: [string, string][] = [];
   protected defaultPort = HTTP_PORT;
   private state: "Idle" | "Request-started" | "Request-sent" = "Idle";
@@ -1628,16 +1657,15 @@ export class HTTPConnection {
     this.tunnelHeaders = headers;
   }
 
-  /** _get_hostport(host, port). Python's int() takes " 80", "+80", "8_0"; a port no socket can use goes on to
-   * getaddrinfo, which refuses it. */
-  protected getHostport(host: string, port: number | null): [string, number] {
+  /** _get_hostport(host, port). Python's int() takes " 80", "+80", "8_0", and any size: a port no socket can use
+   * goes on to getaddrinfo, which refuses it (gaierror), or past a C long raises OverflowError. */
+  protected getHostport(host: string, port: number | bigint | null): [string, number | bigint] {
     if (port === null) {
       const i = host.lastIndexOf(":");
       const j = host.lastIndexOf("]");
       if (i > j) {
         try {
-          const value = pyIntFromStr(host.slice(i + 1));
-          port = typeof value === "bigint" ? -1 : value;
+          port = pyIntFromStr(host.slice(i + 1));
         } catch (e) {
           if (!(e instanceof PyValueError)) throw e;
           if (host.slice(i + 1) === "") port = this.defaultPort;
@@ -2209,9 +2237,11 @@ async function ftpOpen(req: Request): Promise<HTTPResponse> {
   host = unquote(splituser(h)[1]);
   let address: string;
   try {
+    idnaEncode(host); // gethostbyname's "et" with the idna codec
     address = (await dns.promises.lookup(host, { family: 4 })).address;
   } catch (err) {
-    throw new URLError(gaiError(err));
+    if (err instanceof PyUnicodeError) throw err;
+    throw new URLError(err instanceof PyOSError ? err : gaiError(err));
   }
   let sock: PySocket;
   try {
