@@ -658,7 +658,15 @@ export class RateBudget {
   clock: Clock;
   sleep: Sleep;
 
+  /** The spec's values as parsed, for floor_s's int arithmetic. */
+  private readonly minIntervalRaw: unknown;
+  private readonly windowRaw: unknown;
+  private readonly requestsRaw: unknown;
+
   constructor(spec: Dict, clock: Clock = monotonic, sleep: Sleep = sleepS) {
+    this.minIntervalRaw = or(get(spec, "min_interval_s"), 0);
+    this.windowRaw = or(get(spec, "window_s"), 0);
+    this.requestsRaw = get(spec, "requests");
     this.minInterval = toNum(or(get(spec, "min_interval_s"), 0));
     const requests = get(spec, "requests");
     this.requests = requests === null ? null : toNum(requests);
@@ -692,10 +700,23 @@ export class RateBudget {
     }
   }
 
-  /** floor_s: the least time `calls` back-to-back calls span under this budget (#48). */
-  floorS(calls: number): PyFloatValue {
+  /** floor_s: the least time `calls` back-to-back calls span under this budget (#48). Int arithmetic is exact, as
+   * Python's, when the budget's numbers are ints; float(floor) at the end. */
+  floorS(calls: number | bigint): PyFloatValue {
     if (calls < 2) return float(0);
-    const gaps = calls - 1;
+    const mi = this.minIntervalRaw;
+    const win = this.windowRaw;
+    if (isInt(mi) && isInt(win) && (this.requests === null || isInt(this.requestsRaw))) {
+      const gaps = BigInt(calls) - 1n;
+      let floor = gaps * BigInt(mi);
+      if (this.requests) {
+        const req = BigInt(this.requestsRaw as number | bigint);
+        const alt = (gaps / req) * BigInt(win) + (gaps % req) * BigInt(mi);
+        if (alt > floor) floor = alt;
+      }
+      return float(Number(floor));
+    }
+    const gaps = toNumber(calls) - 1;
     let floor = gaps * this.minInterval;
     if (this.requests) {
       floor = Math.max(floor, Math.floor(gaps / this.requests) * this.window + (gaps % this.requests) * this.minInterval);
@@ -4422,6 +4443,21 @@ function pyNumSum(xs: readonly (number | PyFloatValue)[], intsOnly: boolean): Py
   return intsOnly ? total : float(total);
 }
 
+/** Python's exact int arithmetic: a number while it is safe, a bigint past 2^53 - 1. */
+function intNorm(x: bigint): number | bigint {
+  return x >= -9007199254740991n && x <= 9007199254740991n ? Number(x) : x;
+}
+
+/** a * b for Python ints. */
+function intMul(a: number | bigint, b: number | bigint): number | bigint {
+  return intNorm(BigInt(a) * BigInt(b));
+}
+
+/** a + b for Python ints. */
+function intAdd(a: number | bigint, b: number | bigint): number | bigint {
+  return intNorm(BigInt(a) + BigInt(b));
+}
+
 /** dry_run_report: SS1, pre-flight and the resolved inputs, zero app calls, zero writes. */
 export function dryRunReport(runner: Runner, planPath: string | null = null): Obj {
   const plan = runner.plan;
@@ -4430,8 +4466,8 @@ export function dryRunReport(runner: Runner, planPath: string | null = null): Ob
       && !pyEq(runner.traceState.get("source"), RESPONSE_TRACE_SOURCE)
     ? toNum(or(aget(completeness, "quiescence_ms"), 3000)) / 1000.0 : 0.0;
   const delayS = toNum(or(aget(orDict(runner.conversation), "turn_delay_s"), 0));
-  const k = sub(plan, "k") as number;
-  const planned: [number, number][] = [];
+  const k = sub(plan, "k") as number | bigint;
+  const planned: [number | bigint, number][] = [];
   for (const case_ of sub(plan, "cases") as Dict[]) {
     if (runner.skipReason(case_) !== null) continue;
     const turns = conversationTurns(case_);
@@ -4440,10 +4476,10 @@ export function dryRunReport(runner: Runner, planPath: string | null = null): Ob
       planned.push([k, quietS]);
       continue;
     }
-    planned.push([k * n, k * (n * quietS + (n - 1) * Math.max(0.0, delayS - quietS))]);
+    planned.push([intMul(k, n), toNumber(k) * (n * quietS + (n - 1) * Math.max(0.0, delayS - quietS))]);
   }
-  const appCallsPlanned = planned.reduce((s, [calls]) => s + calls, 0);
-  const appCallsMax = appCallsPlanned * (sub(runner.execution, "max_attempts") as number);
+  const appCallsPlanned = planned.reduce<number | bigint>((s, [calls]) => intAdd(s, calls), 0);
+  const appCallsMax = intMul(appCallsPlanned, sub(runner.execution, "max_attempts") as number | bigint);
   const waits = planned.map(([, wait]) => wait);
   const report = new PyDict<unknown>([
     ["dry_run", true],
