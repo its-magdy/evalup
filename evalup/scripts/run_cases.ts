@@ -26,10 +26,12 @@ import {
   readdirSync,
   renameSync,
   rmSync,
+  fstatSync,
   statSync,
   writeSync,
 } from "node:fs";
 import { constants as osConstants } from "node:os";
+import { isatty } from "node:tty";
 import type { Readable, Writable } from "node:stream";
 
 import { ArgumentParser } from "./_argparse.ts";
@@ -6296,50 +6298,108 @@ export async function main(argv: string[]): Promise<number> {
   }
 }
 
-/** Python's stdout buffer while a function worker lives: what this process prints waits until the worker has
- * flushed the app's prints (ahead of it in Python's one buffer) -- see endWorkers. */
-const PENDING_STDOUT: [text: string, bytes: number][] = [];
-let PENDING_BYTES = 0;
-// io.DEFAULT_BUFFER_SIZE: a print that would take the held bytes past it is written at once, as Python's buffer
-// overflows.
-const STDOUT_BUFFER = 8192;
+// -- Python's sys.stdout. On a pipe or a file: a TextIOWrapper whose encoded text waits until it reaches 8192 bytes
+// (its chunk size; a write that would take it past sends what waits first), then goes to a BufferedWriter of
+// st_blksize bytes (fstat(1): 16,384 on a macOS pipe, 4096 on Linux's; io.DEFAULT_BUFFER_SIZE when 1 or less), which
+// writes to fd 1 only when a write does not fit: what it holds, then the write itself at once if still bigger than
+// the buffer. What waits is written at the interpreter's end (endWorkers). On a terminal it is line-buffered: a write
+// holding a newline goes out at once. While a function worker lives, the app's prints were ahead in Python's one
+// buffer: the worker flushes them before this process writes to fd 1 (their bytes are not counted here).
 
-/** os.write(1, ...) of `text`, as Python's buffer writes it: false on EPIPE (the reader is gone). */
-function writeOut(text: string): boolean {
+type Chunk = [text: string, bytes: number];
+const TEXT_CHUNK = 8192;
+const STDOUT_TTY = isatty(1);
+const STDOUT_BUFFER = ((): number => {
+  try {
+    const size = fstatSync(1).blksize;
+    return size > 1 ? size : 8192;
+  } catch {
+    return 8192;
+  }
+})();
+let TEXT_PENDING: Chunk[] = [];
+let TEXT_BYTES = 0;
+let HELD: Chunk[] = [];
+let HELD_BYTES = 0;
+
+/** The raw write to fd 1: BrokenPipeError when its reader is gone. */
+function rawWrite(text: string): void {
   try {
     writeStdout(text);
-    return true;
   } catch (e) {
-    if ((e as { code?: unknown }).code === "EPIPE") return false;
+    if ((e as { code?: unknown }).code === "EPIPE") throw new BrokenPipeError("[Errno 32] Broken pipe", 32);
     throw e;
   }
 }
 
-/** Write what is held: false (kept) on EPIPE, as a buffer whose flush failed keeps its data. */
-function flushHeld(): boolean {
-  while (PENDING_STDOUT.length > 0) {
-    const [text, bytes] = PENDING_STDOUT[0] as [string, number];
-    if (!writeOut(text)) return false;
-    PENDING_STDOUT.shift();
-    PENDING_BYTES -= bytes;
-  }
-  return true;
+/** Before this process writes to fd 1: the app's prints, ahead of it in Python's one buffer. */
+async function appPrintsFirst(): Promise<void> {
+  for (const worker of [...LIVE_WORKERS]) await worker.flushApp();
 }
 
-/** print(text) to Python's stdout when it is a pipe or file: encoded at once (a lone surrogate is
- * UnicodeEncodeError here), held in the buffer, written when it would overflow -- after the function worker has
- * flushed the app's prints, which were ahead of it in Python's one buffer -- and otherwise at the interpreter's end
- * (endWorkers). A write to a closed reader is BrokenPipeError at the print, as Python's. */
-async function pyPrint(text: string): Promise<void> {
-  const line = text + "\n";
-  const bytes = utf8Encode(line).length;
-  if (PENDING_BYTES + bytes <= STDOUT_BUFFER) {
-    PENDING_STDOUT.push([line, bytes]);
-    PENDING_BYTES += bytes;
-    return;
+/** BufferedWriter's flush: all it holds, in one write; kept when that write fails. */
+async function flushBuffer(): Promise<void> {
+  if (HELD.length === 0) return;
+  await appPrintsFirst();
+  rawWrite(HELD.map((c) => c[0]).join(""));
+  HELD = [];
+  HELD_BYTES = 0;
+}
+
+/** BufferedWriter.write: held when it fits, else what is held goes first and then, if still bigger than the
+ * buffer, the write itself. */
+async function bufferWrite(chunk: Chunk): Promise<void> {
+  if (HELD_BYTES + chunk[1] > STDOUT_BUFFER) {
+    await flushBuffer();
+    if (chunk[1] > STDOUT_BUFFER) {
+      await appPrintsFirst();
+      rawWrite(chunk[0]);
+      return;
+    }
   }
-  for (const worker of [...LIVE_WORKERS]) await worker.flushApp();
-  if (!flushHeld() || !writeOut(line)) throw new BrokenPipeError("[Errno 32] Broken pipe", 32);
+  HELD.push(chunk);
+  HELD_BYTES += chunk[1];
+}
+
+/** TextIOWrapper's writeflush: what waits, as one write to the buffer -- cleared first, so a write that fails
+ * loses it. */
+async function flushText(): Promise<void> {
+  if (TEXT_PENDING.length === 0) return;
+  const chunk: Chunk = [TEXT_PENDING.map((c) => c[0]).join(""), TEXT_BYTES];
+  TEXT_PENDING = [];
+  TEXT_BYTES = 0;
+  await bufferWrite(chunk);
+}
+
+/** TextIOWrapper.write(text): encoded at once (a lone surrogate is UnicodeEncodeError here, before anything
+ * waits). */
+async function textWrite(text: string): Promise<void> {
+  const bytes = utf8Encode(text).length;
+  if (TEXT_BYTES + bytes > TEXT_CHUNK) await flushText();
+  TEXT_PENDING.push([text, bytes]);
+  TEXT_BYTES += bytes;
+  const lineOut = STDOUT_TTY && text.includes("\n");
+  if (TEXT_BYTES >= TEXT_CHUNK || lineOut) await flushText();
+  if (lineOut) await flushBuffer();
+}
+
+/** print(text): two writes, the text and then its newline. A write to a closed reader is BrokenPipeError here
+ * when it reaches fd 1, as Python's. */
+async function pyPrint(text: string): Promise<void> {
+  await textWrite(text);
+  await textWrite("\n");
+}
+
+/** sys.stdout.flush(): false on BrokenPipeError (what the buffer held is kept, as Python's). */
+async function flushStdout(): Promise<boolean> {
+  try {
+    await flushText();
+    await flushBuffer();
+    return true;
+  } catch (e) {
+    if (e instanceof BrokenPipeError) return false;
+    throw e;
+  }
 }
 
 /** The interpreter's end, as Python's runner went through it once its main script returned or raised: stdout
@@ -6351,11 +6411,11 @@ async function pyPrint(text: string): Promise<void> {
  * reader closed) is the finalization's "Exception ignored" and status 120. */
 async function endWorkers(code: number, interrupt = false, stderrAfter = ""): Promise<number> {
   for (const worker of [...LIVE_WORKERS]) await worker.finish();
-  flushHeld();
+  await flushStdout();
   if (stderrAfter) writeStderr(stderrAfter);
   const dead = await closeFunctionWorkers();
   if (dead !== null) dieAs(dead.code, dead.signal);
-  if (!flushHeld()) {
+  if (!(await flushStdout())) {
     writeStderr("Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n" +
       "BrokenPipeError: [Errno 32] Broken pipe\n");
     if (interrupt) dieAs(null, "SIGINT");
