@@ -325,6 +325,12 @@ row was re-run while this doc was written.
 26. Running out of file descriptors (stage 3, a Bun bug, not fixed): after
     an EMFILE, `Bun.spawn` fails with EBADF even with 6-40 descriptors free
     again, where Python starts the command once 8 are free.
+27. `convert_suite --self-check` (2b-D, by design): the TypeScript needs
+    no PyYAML, so it prints `{"ok": true, "pyyaml": "_yaml11", "python":
+    <bun's execPath>}` every time, with no uv re-run, where Python names
+    its PyYAML version and interpreter (or re-runs under uv, or fails).
+    The six `TestConvertSuiteSelfCheck` tests take either answer by
+    implementation until 5-B (§11).
 
 Anything else that differs is a bug. A porter who needs another line asks
 the coordinator; it is not added in a porting PR.
