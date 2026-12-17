@@ -327,6 +327,17 @@ export function upper(s: string): string {
   return mapCase(s, (x) => x.toUpperCase());
 }
 
+/** The code points whose title case is not their upper case, in CPython 3.11's Unicode 14 tables (135), each with
+ * its title case: `ß` is `Ss`, `ﬁ` `Fi`, `ǆ` `ǅ`. JavaScript has no title case. */
+const TITLE_NOT_UPPER: ReadonlyMap<number, string> = new Map<number, string>([
+  [0xDF, "Ss"], [0x1C4, "\u01c5"], [0x1C5, "\u01c5"], [0x1C6, "\u01c5"], [0x1C7, "\u01c8"], [0x1C8, "\u01c8"], [0x1C9, "\u01c8"], [0x1CA, "\u01cb"], [0x1CB, "\u01cb"], [0x1CC, "\u01cb"], [0x1F1, "\u01f2"], [0x1F2, "\u01f2"], [0x1F3, "\u01f2"], [0x587, "\u0535\u0582"], [0x10D0, "\u10d0"], [0x10D1, "\u10d1"], [0x10D2, "\u10d2"], [0x10D3, "\u10d3"], [0x10D4, "\u10d4"], [0x10D5, "\u10d5"], [0x10D6, "\u10d6"], [0x10D7, "\u10d7"], [0x10D8, "\u10d8"], [0x10D9, "\u10d9"], [0x10DA, "\u10da"], [0x10DB, "\u10db"], [0x10DC, "\u10dc"], [0x10DD, "\u10dd"], [0x10DE, "\u10de"], [0x10DF, "\u10df"], [0x10E0, "\u10e0"], [0x10E1, "\u10e1"], [0x10E2, "\u10e2"], [0x10E3, "\u10e3"], [0x10E4, "\u10e4"], [0x10E5, "\u10e5"], [0x10E6, "\u10e6"], [0x10E7, "\u10e7"], [0x10E8, "\u10e8"], [0x10E9, "\u10e9"], [0x10EA, "\u10ea"], [0x10EB, "\u10eb"], [0x10EC, "\u10ec"], [0x10ED, "\u10ed"], [0x10EE, "\u10ee"], [0x10EF, "\u10ef"], [0x10F0, "\u10f0"], [0x10F1, "\u10f1"], [0x10F2, "\u10f2"], [0x10F3, "\u10f3"], [0x10F4, "\u10f4"], [0x10F5, "\u10f5"], [0x10F6, "\u10f6"], [0x10F7, "\u10f7"], [0x10F8, "\u10f8"], [0x10F9, "\u10f9"], [0x10FA, "\u10fa"], [0x10FD, "\u10fd"], [0x10FE, "\u10fe"], [0x10FF, "\u10ff"], [0x1F80, "\u1f88"], [0x1F81, "\u1f89"], [0x1F82, "\u1f8a"], [0x1F83, "\u1f8b"], [0x1F84, "\u1f8c"], [0x1F85, "\u1f8d"], [0x1F86, "\u1f8e"], [0x1F87, "\u1f8f"], [0x1F88, "\u1f88"], [0x1F89, "\u1f89"], [0x1F8A, "\u1f8a"], [0x1F8B, "\u1f8b"], [0x1F8C, "\u1f8c"], [0x1F8D, "\u1f8d"], [0x1F8E, "\u1f8e"], [0x1F8F, "\u1f8f"], [0x1F90, "\u1f98"], [0x1F91, "\u1f99"], [0x1F92, "\u1f9a"], [0x1F93, "\u1f9b"], [0x1F94, "\u1f9c"], [0x1F95, "\u1f9d"], [0x1F96, "\u1f9e"], [0x1F97, "\u1f9f"], [0x1F98, "\u1f98"], [0x1F99, "\u1f99"], [0x1F9A, "\u1f9a"], [0x1F9B, "\u1f9b"], [0x1F9C, "\u1f9c"], [0x1F9D, "\u1f9d"], [0x1F9E, "\u1f9e"], [0x1F9F, "\u1f9f"], [0x1FA0, "\u1fa8"], [0x1FA1, "\u1fa9"], [0x1FA2, "\u1faa"], [0x1FA3, "\u1fab"], [0x1FA4, "\u1fac"], [0x1FA5, "\u1fad"], [0x1FA6, "\u1fae"], [0x1FA7, "\u1faf"], [0x1FA8, "\u1fa8"], [0x1FA9, "\u1fa9"], [0x1FAA, "\u1faa"], [0x1FAB, "\u1fab"], [0x1FAC, "\u1fac"], [0x1FAD, "\u1fad"], [0x1FAE, "\u1fae"], [0x1FAF, "\u1faf"], [0x1FB2, "\u1fba\u0345"], [0x1FB3, "\u1fbc"], [0x1FB4, "\u0386\u0345"], [0x1FB7, "\u0391\u0342\u0345"], [0x1FBC, "\u1fbc"], [0x1FC2, "\u1fca\u0345"], [0x1FC3, "\u1fcc"], [0x1FC4, "\u0389\u0345"], [0x1FC7, "\u0397\u0342\u0345"], [0x1FCC, "\u1fcc"], [0x1FF2, "\u1ffa\u0345"], [0x1FF3, "\u1ffc"], [0x1FF4, "\u038f\u0345"], [0x1FF7, "\u03a9\u0342\u0345"], [0x1FFC, "\u1ffc"], [0xFB00, "Ff"], [0xFB01, "Fi"], [0xFB02, "Fl"], [0xFB03, "Ffi"], [0xFB04, "Ffl"], [0xFB05, "St"], [0xFB06, "St"], [0xFB13, "\u0544\u0576"], [0xFB14, "\u0544\u0565"], [0xFB15, "\u0544\u056b"], [0xFB16, "\u054e\u0576"], [0xFB17, "\u0544\u056d"],
+]);
+
+/** One character's title case, as str.title() and str.capitalize() give a first letter. */
+export function titleChar(ch: string): string {
+  return TITLE_NOT_UPPER.get(ch.codePointAt(0) ?? 0) ?? upper(ch);
+}
+
 /** str.casefold(): full case folding, per character (no final-sigma context, unlike lower()). */
 export function casefold(s: string): string {
   let out = "";

@@ -43,7 +43,7 @@ import {
   TimeoutError,
 } from "./_pyexc.ts";
 import { PyOverflowError, pyIntFromStr } from "./_pynum.ts";
-import { PyUnicodeEncodeError, isDigit, lower, pyRepr, split, strip, utf8Decode, utf8Encode } from "./_pystr.ts";
+import { PyUnicodeEncodeError, isDigit, lower, pyRepr, split, strip, titleChar, utf8Decode, utf8Encode } from "./_pystr.ts";
 
 const DARWIN = process.platform === "darwin";
 
@@ -2052,20 +2052,20 @@ export class HTTPSConnection extends HTTPConnection {
 // 5. urllib.request (3.11.18; its changes since 3.11.14 are in the auth password managers and DataHandler,
 // neither on this path).
 
-/** str.capitalize(): the first character upper-cased, the rest lower-cased. */
-function capitalize(s: string): string {
+/** str.capitalize(): the first character title-cased (not upper-cased: `ß` is `Ss`), the rest lower-cased. */
+export function capitalize(s: string): string {
   const cps = Array.from(s);
   if (!cps.length) return s;
-  return (cps[0] as string).toUpperCase() + lower(cps.slice(1).join(""));
+  return titleChar(cps[0] as string) + lower(cps.slice(1).join(""));
 }
 
-/** str.title() for a header name: a letter after a cased letter is lowered, any other letter upper-cased. */
-function title(s: string): string {
+/** str.title() for a header name: a letter after a cased letter is lowered, any other letter title-cased. */
+export function title(s: string): string {
   let out = "";
   let prevCased = false;
   for (const c of s) {
     const cased = c.toLowerCase() !== c.toUpperCase();
-    out += cased ? (prevCased ? c.toLowerCase() : c.toUpperCase()) : c;
+    out += cased ? (prevCased ? c.toLowerCase() : titleChar(c)) : c;
     prevCased = cased;
   }
   return out;
