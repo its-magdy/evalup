@@ -19,6 +19,7 @@ import { PyDateTime, addSeconds, epochMicros, fromEpochMicros, strftime, utcNow 
 import * as run_cases from "../scripts/run_cases.ts";
 import { ABSENT_MODEL } from "../scripts/score_cost.ts";
 import { PYTHON, SCRIPTS, jd } from "./twins.ts";
+import { scriptArgv } from "../scripts/_common.ts";
 
 type Obj = PyDict<unknown>;
 
@@ -403,8 +404,7 @@ describe("a KeyboardInterrupt with stdout's reader gone (stage 4-F)", () => {
         '"request_body": "{\\"message\\": \\"<user turn>\\"}", "timeout_s": 5, "max_concurrency": 1}'));
       writeFileSync(join(tmp, "adapter.json"), dumps(adapter));
       const args = ["--probe", "--adapter", join(tmp, "adapter.json"), "--message", "x"];
-      const ts = brokenPipe(tmp, [process.execPath, "--no-install", "--no-env-file",
-        `--config=${join(SCRIPTS, "..", "bunfig.toml")}`, join(SCRIPTS, "run_cases.ts"), ...args]);
+      const ts = brokenPipe(tmp, [...scriptArgv(join(SCRIPTS, "run_cases.ts")), ...args]);
       const py = brokenPipe(tmp, [PYTHON, join(SCRIPTS, "run_cases.py"), ...args]);
       expect(py.code).toBe(-2);
       expect(ts.code).toBe(-2);
@@ -443,8 +443,7 @@ describe("os._exit at the app's exit with stderr's reader gone (stage 4-F)", () 
           '"request_body": "{\\"message\\": \\"<user turn>\\"}", "timeout_s": 5, "max_concurrency": 1}'));
         writeFileSync(join(tmp, "adapter.json"), dumps(adapter));
         const args = ["--probe", "--adapter", join(tmp, "adapter.json"), "--message", "x"];
-        const ts = deadStderr(tmp, [process.execPath, "--no-install", "--no-env-file",
-          `--config=${join(SCRIPTS, "..", "bunfig.toml")}`, join(SCRIPTS, "run_cases.ts"), ...args]);
+        const ts = deadStderr(tmp, [...scriptArgv(join(SCRIPTS, "run_cases.ts")), ...args]);
         const py = deadStderr(tmp, [PYTHON, join(SCRIPTS, "run_cases.py"), ...args]);
         expect(py).toBe(3);
         expect(ts).toBe(3);

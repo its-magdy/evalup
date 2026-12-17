@@ -14,6 +14,7 @@ import * as converse from "../scripts/converse.ts";
 import { PyDict, dumps, loads } from "../scripts/_pyjson.ts";
 import type { Runner } from "../scripts/run_cases.ts";
 import { PYTHON, SCRIPTS, jd } from "./twins.ts";
+import { scriptArgv } from "../scripts/_common.ts";
 
 type Obj = PyDict<unknown>;
 
@@ -288,8 +289,7 @@ describe("function mode's prints (stage 4-A)", () => {
   });
 
   const cli = (...argv: string[]): { code: number; stdout: string; stderr: string } => {
-    const p = Bun.spawnSync([process.execPath, "--no-install", "--no-env-file", `--config=${join(SCRIPTS, "..", "bunfig.toml")}`,
-      join(SCRIPTS, "converse.ts"), ...argv], { stdout: "pipe", stderr: "pipe", cwd: tmp,
+    const p = Bun.spawnSync([...scriptArgv(join(SCRIPTS, "converse.ts")), ...argv], { stdout: "pipe", stderr: "pipe", cwd: tmp,
       env: { ...process.env, EVALUP_PYTHON: PYTHON, EVAL_USER_ID: "1" } });
     return { code: p.exitCode ?? -1, stdout: p.stdout.toString(), stderr: p.stderr.toString() };
   };
@@ -348,8 +348,7 @@ describe("a stdout whose reader is gone (stage 4-A)", () => {
   const brokenPipe = (...argv: string[]): { code: number; stderr: string } => {
     const p = Bun.spawnSync([PYTHON, "-c", "import os, subprocess, sys\nr, w = os.pipe()\nos.close(r)\n" +
       "p = subprocess.run(sys.argv[1:], stdout=w, stderr=subprocess.PIPE)\nprint(p.returncode)\n" +
-      "sys.stdout.write(p.stderr.decode())\n", process.execPath, "--no-install", "--no-env-file",
-      `--config=${join(SCRIPTS, "..", "bunfig.toml")}`, join(SCRIPTS, "converse.ts"), ...argv],
+      "sys.stdout.write(p.stderr.decode())\n", ...scriptArgv(join(SCRIPTS, "converse.ts")), ...argv],
     { stdout: "pipe", stderr: "pipe" });
     const [code, ...rest] = p.stdout.toString().split("\n");
     return { code: Number(code), stderr: rest.join("\n") };
@@ -413,8 +412,7 @@ describe("a KeyboardInterrupt with stdout's reader gone (stage 4-F)", () => {
         const args = ["start", "--adapter", join(state, "adapter.json"), "--scenario", join(tmp, "s.json"),
           "--session", join(state, "simulations", "runs", "t1")];
         results.push(brokenPipe(tmp, impl === "py" ? [PYTHON, join(SCRIPTS, "converse.py"), ...args]
-          : [process.execPath, "--no-install", "--no-env-file", `--config=${join(SCRIPTS, "..", "bunfig.toml")}`,
-            join(SCRIPTS, "converse.ts"), ...args]));
+          : [...scriptArgv(join(SCRIPTS, "converse.ts")), ...args]));
       }
       const [py, ts] = results as [{ code: number; stderr: string }, { code: number; stderr: string }];
       expect(py.code).toBe(-2);

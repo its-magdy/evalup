@@ -785,9 +785,18 @@ const PLUGIN_ROOT = dirname(import.meta.dir);
  * `[sys.executable, path]`. The caller appends the script's own arguments. Every flag is required: --no-install
  * (a missing import is an error, never a fetch), --no-env-file (the user's .env is the app's secrets), and
  * --config=<plugin>/bunfig.toml with its `=` (else Bun reads the bunfig.toml of the working directory, which is the
- * user's project, and runs its preload inside the script). */
+ * user's project, and runs its preload inside the script), and --tsconfig-override=<plugin>/tsconfig.json (else Bun
+ * reads the working directory's tsconfig.json, whose `"paths": {"*": ["./f.ts"]}` runs f.ts in the script's place,
+ * exit 0; on the 1.4.3 floor the flag prints nothing, where 1.4.2 printed an `Internal error` line every run). */
 export function scriptArgv(scriptPath: string): string[] {
-  return [process.execPath, "--no-install", "--no-env-file", `--config=${join(PLUGIN_ROOT, "bunfig.toml")}`, scriptPath];
+  return [
+    process.execPath,
+    "--no-install",
+    "--no-env-file",
+    `--config=${join(PLUGIN_ROOT, "bunfig.toml")}`,
+    `--tsconfig-override=${join(PLUGIN_ROOT, "tsconfig.json")}`,
+    scriptPath,
+  ];
 }
 
 /** TEMPORARY (deleted at cutover, stage 5): the argv that starts the sibling CLI Python names as `pyPath`

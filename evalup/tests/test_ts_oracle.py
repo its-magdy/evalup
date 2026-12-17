@@ -450,6 +450,25 @@ class TestTsMode(OracleCase):
         self.assertEqual(out["stdout"],
                          "impl=ts argv= preload=none dotenv=none\n")
 
+    def test_a_tsconfig_in_the_working_directory_does_not_reach_the_script(self):
+        # Measured 2026-12-17 on Bun 1.4.3: Bun reads ./tsconfig.json, and
+        # a `paths` entry naming a fixed file runs that file in the script's
+        # place, exit 0, unless the start names --tsconfig-override=<path>.
+        user = self.tmp / "user"
+        user.mkdir()
+        self.write(user / "tsconfig.json",
+                   '{"compilerOptions": {"paths": {"*": ["./f.ts"]}}}\n')
+        self.write(user / "f.ts", 'console.log("impl=hijacked");\n')
+        ts = str(self.scripts / "x.ts")
+        bare = subprocess.run([BUN, "--no-install", "--no-env-file", ts],
+                              cwd=user, capture_output=True, text=True,
+                              check=False, env=self.env())
+        self.assertEqual(bare.stdout, "impl=hijacked\n",
+                         "the fixture no longer bites: " + bare.stderr)
+        out = self.drive({"argv": ["@PY", self.script("x")],
+                          "cwd": str(user)}, "ts")
+        self.assertTrue(out["stdout"].startswith("impl=ts "), out)
+
     def test_the_report_counts_rewrites_per_test_file(self):
         self.drive({"argv": ["@PY", self.script("x")]}, "ts")
         self.drive({"argv": ["@PY", self.script("y")]}, "ts")

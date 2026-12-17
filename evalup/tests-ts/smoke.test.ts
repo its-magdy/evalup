@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 
 // The floor in package.json "engines" and, at cutover, hooks/check-bun.sh.
-const FLOOR = [1, 4, 2] as const;
+const FLOOR = [1, 4, 3] as const;
 
 function atLeast(version: string, floor: readonly [number, number, number]): boolean {
   const parts = (version.split(/[-+]/)[0] ?? "").split(".").map((part) => Number(part));
@@ -20,7 +20,8 @@ test("the running Bun is at or above the floor", () => {
 });
 
 test("the floor comparison is numeric, not lexical", () => {
-  expect(atLeast("1.4.2", FLOOR)).toBe(true);
+  expect(atLeast("1.4.3", FLOOR)).toBe(true);
+  expect(atLeast("1.4.2", FLOOR)).toBe(false);
   expect(atLeast("1.10.0", FLOOR)).toBe(true);
   expect(atLeast("1.4.1", FLOOR)).toBe(false);
   expect(atLeast("0.9.9", FLOOR)).toBe(false);

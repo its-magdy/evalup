@@ -20,7 +20,8 @@ and no Python; Python stays a dev-only requirement until stage 6.
    and position where `re.error` is reported today; never a fallback to a
    literal or to native `RegExp`. evalup's own ~70 patterns go through
    `_pyre` too, copied verbatim.
-2. **Runtime.** Bun ≥ 1.4.2 (`packageManager: bun@1.4.3`), Node unsupported.
+2. **Runtime.** Bun ≥ 1.4.3 (`packageManager: bun@1.4.3`; the floor was
+   1.4.2 until stage 5), Node unsupported.
    The `.ts` files ship and run as they are: no bundle of evalup's own code.
    The one third-party runtime dependency, eemeli `yaml`, is vendored as
    `scripts/vendor/yaml.js`, built by esbuild from the version in `bun.lock`
@@ -127,8 +128,8 @@ and no Python; Python stays a dev-only requirement until stage 6.
 | `strip()` and `split()` use Python's whitespace set: U+001C–U+001F and U+0085 are in it, U+FEFF is not | `trim()` leaves the first five and strips U+FEFF | `_pystr` |
 | `int` is unbounded; `isinstance(True, int)` is true | 2^53 limit; no int/float distinction | `_pyjson` gives `bigint` past 2^53−1; `isInt(x)` is Python's "int and not bool" |
 | a script reads no config from the caller's directory | Bun reads `./bunfig.toml` from the directory it is started in, and its `preload` runs inside the script | §6's argv |
-| — | Bun reads `./tsconfig.json` from there too: a `paths` entry `"*": ["./f.ts"]` runs `f.ts` instead of the script, exit 0 | not closed; §6 |
-| — | `--tsconfig-override=` works, and on Bun 1.4.2 also prints `Internal error: directory mismatch … this indicates a bug.` on stderr, every run, macOS and Linux | not used; §6 |
+| — | Bun reads `./tsconfig.json` from there too: a `paths` entry `"*": ["./f.ts"]` runs `f.ts` instead of the script, exit 0 | `--tsconfig-override=`, since stage 5; §6 |
+| — | `--tsconfig-override=` works, and on Bun 1.4.2 also prints `Internal error: directory mismatch … this indicates a bug.` on stderr, every run, macOS and Linux | floor 1.4.3, where it prints nothing; §6 |
 | — | `bun --config <path> x.ts` and `bun -c <path> x.ts` do not run the script and exit 0, but the cwd `bunfig.toml`'s `preload` still runs | `--config=<path>`, with the `=` |
 | `4/2`, `round(3/3, 4)`, `median([1,3])`, `(b-a).total_seconds()` are floats and dump as `2.0`, `1.0`, `2.0`, `5.0` | an integral result is just `2`, so it dumps as `2` | `_pynum`'s helpers return `PyFloatValue` (`number \| PyFloat`); wrap a computed float with `asFloat`/`float()`, read it with `toNumber`. A float literal that happens to be integral (`1.5e300`, `0.0`) is an int unless wrapped |
 | a `1.0` read from JSON is a float, `== 1`, and dedupes with `1` in a set | it is a `PyFloat` object: `typeof` is `"object"`, `=== 1` is false, a `Set` keeps both | test with `isNumber`/`isInt`/`isFloat`, compare with `pyEq`; `typeof x === "number"` is banned in `scripts/*.ts` (`tests-ts/pycompat-lint.test.ts`) |
@@ -334,7 +335,8 @@ this doc deleted, plugin 0.4.0.
 ## 6. How a script is started
 
 ```sh
-bun --no-install --no-env-file --config="$root/bunfig.toml" "$root/scripts/x.ts" …
+bun --no-install --no-env-file --config="$root/bunfig.toml" \
+  --tsconfig-override="$root/tsconfig.json" "$root/scripts/x.ts" …
 ```
 
 `$root` is the plugin directory. Each flag is there for a measured reason:
@@ -347,29 +349,33 @@ bun --no-install --no-env-file --config="$root/bunfig.toml" "$root/scripts/x.ts"
   inside the script. Only the `--config=<path>` spelling works: `--config
   <path>` and `-c <path>` do not run the script yet still run the cwd's
   `preload`, exit 0; and `-c=<path>` does not pin.
+- `--tsconfig-override=`: without it Bun reads the `tsconfig.json` of the
+  directory it is started in, and a `paths` entry whose pattern matches
+  the script's path and whose target is a fixed existing file
+  (`"*": ["./f.ts"]`) runs that file instead of the script, silently,
+  exit 0. The common `"*": ["./src/*"]` does not (no file at the mapped
+  path), and a relative import inside `scripts/` was not remapped by
+  `"./*"` or by an entry naming it (`"./helper.ts"`). On Bun 1.4.2 the flag
+  printed an `Internal error: directory mismatch` line on stderr on every
+  run, so the floor is 1.4.3 (owner, stage 5), where it prints nothing
+  (measured 2026-12-17, macOS and Linux).
 
-So `bunfig.toml` ships with the plugin and is read at runtime. A script
-that starts a sibling passes the three flags again with
+So `bunfig.toml` and `tsconfig.json` ship with the plugin and are read at
+runtime. A script that starts a sibling passes the four flags again with
 `process.execPath`: a child started without `--config=` reads the user's
-`bunfig.toml` even when its parent was pinned (measured). One helper builds
-that argv; it is written in stage 1 and no CLI spells the flags itself.
+`bunfig.toml` even when its parent was pinned (measured). One helper,
+`_common.scriptArgv`, builds that argv; no CLI spells the flags itself.
 
-Two things no flag in that argv closes:
-
-- **The user's `tsconfig.json`.** Bun reads the one in its working
-  directory, and a `paths` entry whose pattern matches the script's path
-  and whose target is a fixed existing file (`"*": ["./f.ts"]`) runs that
-  file instead of the script, silently, exit 0. The common
-  `"*": ["./src/*"]` does not (no file at the mapped path), and a relative
-  import inside `scripts/` was not remapped by `"./*"` or by an entry
-  naming it (`"./helper.ts"`).
-  `--tsconfig-override="$root/tsconfig.json"` closes it on 1.4.3, but on
-  the 1.4.2 floor the same flag prints an `Internal error: directory
-  mismatch` line on stderr on every run, so it is left out. Raising the
-  floor to 1.4.3 and adding the flag is the owner's call at cutover (§11).
-- **`BUN_OPTIONS`** in the user's environment
-  (`BUN_OPTIONS="--preload x"` still preloads). The cutover decides whether
-  `bin/evalup` unsets it.
+One thing no flag in that argv closes: **`BUN_OPTIONS`** in the user's
+environment (`BUN_OPTIONS="--preload x"` still preloads). Decided at
+cutover (owner, 2026-12-17): `bin/evalup` unsets it. The helper's children
+need nothing more (measured 2026-12-17, Bun 1.4.3, macOS): every spawn in
+`scripts/` passes `spawnEnv()`, which is the environment the process
+started with (or `process.env` under PEP 538's coercion), and no script
+sets `BUN_OPTIONS`. So with it set, the parent is preloaded before any
+evalup code runs and stripping it from a child would close nothing; with
+it unset by `bin/evalup`, no child has it. A direct `bun scripts/x.ts`
+with it set is preloaded; that start is the caller's own.
 
 ## 7. The oracle
 
@@ -450,7 +456,7 @@ bun test              # tests-ts/ only (bunfig.toml)
 ```
 
 and CONTRIBUTING.md's three Python checks, unchanged. CI's `ts` job runs
-the three above on the pinned Bun and on the 1.4.2 floor. Read the run
+the three above on the pinned Bun and on the 1.4.3 floor. Read the run
 before calling anything green.
 
 ## 9. Review checklist
@@ -498,10 +504,10 @@ The reviewer gets the diff and the Python source, not the porter's summary.
   decides what `_argparse.ts` prints there; if it prints `x.py`, drop the
   normaliser.
 - **`--config=<plugin>/bunfig.toml` is in the argv**, on the measurement
-  the plan asked for. **`--tsconfig-override` is not**, because of what it
+  the plan asked for. **`--tsconfig-override` was not**, because of what it
   prints on the 1.4.2 floor (§6). Alternative: raise the floor to 1.4.3 and
-  add it; not taken, the floor is the owner's and is shared with another
-  plugin's hook.
+  add it; not taken then, the floor is the owner's and is shared with
+  another plugin's hook. **Taken at stage 5** (owner, 2026-12-17).
 - **`yaml` and `esbuild` are pinned to exact versions** in `package.json`,
   because the vendored bundle is compared byte for byte.
 
@@ -653,7 +659,10 @@ The reviewer gets the diff and the Python source, not the porter's summary.
   app signed by an internal CA may work under Python and fail under Bun.
   Not measured: the macOS keychain, and Linux's system store.
 - 5 (owner): floor 1.4.3 plus `--tsconfig-override`, or floor 1.4.2 and
-  the `tsconfig.json` case in §6 left open. And `BUN_OPTIONS`.
+  the `tsconfig.json` case in §6 left open. And `BUN_OPTIONS`. **Decided
+  (2026-12-17), done (5-A):** floor 1.4.3 and the flag in `scriptArgv`;
+  `bin/evalup` unsets `BUN_OPTIONS` (5-B), the helper's children need
+  nothing more (§6).
 - 3, before `run_cases` (the shared clean-up): **done (#236)**: `_pyexc`,
   one `Request`/`urllib.parse` (on `_pyhttp`), `_cookiejar` as 3.11.18,
   PEP 538 at `_common`'s load (`spawnEnv()` for every spawn that inherits

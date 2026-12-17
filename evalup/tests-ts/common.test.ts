@@ -221,14 +221,31 @@ describe("the process, against Python in a subprocess", () => {
 });
 
 describe("scriptArgv (§6)", () => {
-  test("is Bun with the three flags, then the script", () => {
+  test("is Bun with the four flags, then the script", () => {
     expect(scriptArgv("/p/scripts/x.ts")).toEqual([
       process.execPath,
       "--no-install",
       "--no-env-file",
       `--config=${join(import.meta.dir, "..", "bunfig.toml")}`,
+      `--tsconfig-override=${join(import.meta.dir, "..", "tsconfig.json")}`,
       "/p/scripts/x.ts",
     ]);
+  });
+
+  test("a child started with it runs the script, not the file a cwd tsconfig.json's paths names, and says nothing", () => {
+    const dir = mkdtempSync(join(tmpdir(), "evalup-hostile-"));
+    try {
+      writeFileSync(join(dir, "tsconfig.json"), '{"compilerOptions": {"paths": {"*": ["./f.ts"]}}}\n');
+      writeFileSync(join(dir, "f.ts"), 'process.stdout.write("HIJACKED\\n");\n');
+      const pinned = Bun.spawnSync([...scriptArgv(`${DRIVER}.ts`), "env"], { cwd: dir });
+      expect([pinned.exitCode, pinned.stdout.toString(), pinned.stderr.toString()]).toEqual([0, "None\n", ""]);
+      // The control: without the override, the same start runs f.ts in the script's place, exit 0.
+      const bare = scriptArgv(`${DRIVER}.ts`).filter((arg) => !arg.startsWith("--tsconfig-override="));
+      const plain = Bun.spawnSync([...bare, "env"], { cwd: dir });
+      expect([plain.exitCode, plain.stdout.toString()]).toEqual([0, "HIJACKED\n"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("a child started with it runs neither the cwd's bunfig.toml preload nor reads its .env", () => {
