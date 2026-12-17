@@ -742,7 +742,6 @@ async function runInner(
   call: Call,
 ): Promise<ExecResult> {
   const payload = utf8Encode(dumps(body, { ensureAscii: false }) + "\n");
-  const timeoutS = toNumber(timeout);
   const grace = toNumber(DRAIN_GRACE_S);
   const started = monotonic();
   const envEntries: [string, string][] =
@@ -800,7 +799,9 @@ async function runInner(
   let reaped: boolean;
   let graceEnd: number;
   try {
-    exited = await waitExit(proc, started + timeoutS);
+    // `started + timeout` here, as Python adds them: an int past the float range is OverflowError only now, after
+    // the start, and the group is killed on the way out.
+    exited = await waitExit(proc, started + toNumber(timeout));
   } finally {
     // Measured when the command exited (or timed out), not after the kill and the drain grace.
     latency = roundF(monotonic() - started, 3);

@@ -403,3 +403,35 @@ describe.skipIf(!POSIX)("TestSigterm", () => {
     }
   }, 60_000);
 });
+
+// Not a twin (stage 5-A, a §11 stage-3 leftover): a timeout past the float range is OverflowError where Python's
+// `started + timeout` raises it, after the start. So a command that cannot start is still `transport`, and one that
+// starts is killed with its group and the call raises OverflowError (CPython 3.11, measured).
+describe("TestHugeTimeout", () => {
+  test("a command that cannot start is transport before the timeout is read", async () => {
+    let caught: unknown = null;
+    try {
+      await ex.run(["/nonexistent/evalup-app"], null, null, null, pyDict([]), 10n ** 400n);
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(ex.ExecFailure);
+    expect([(caught as ex.ExecFailure).kind, (caught as Error).message]).toEqual([
+      "transport",
+      "could not start /nonexistent/evalup-app: FileNotFoundError: [Errno 2] No such file or directory: " +
+        "'/nonexistent/evalup-app'",
+    ]);
+  });
+
+  test.skipIf(!POSIX)("a command that starts is killed and the call is OverflowError", async () => {
+    const t0 = performance.now();
+    let caught: unknown = null;
+    try {
+      await ex.run(["/bin/sleep", "30"], null, null, null, pyDict([]), 10n ** 400n);
+    } catch (e) {
+      caught = e;
+    }
+    expect([(caught as Error).name, (caught as Error).message]).toEqual(["OverflowError", "int too large to convert to float"]);
+    expect(performance.now() - t0).toBeLessThan(10_000);
+  });
+});
