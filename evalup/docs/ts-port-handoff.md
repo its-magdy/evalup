@@ -311,16 +311,12 @@ row was re-run while this doc was written.
     and `validate_cases --cases -` reports `-: no cases (empty input)`,
     exit 2, where Python's `sys.stdin` is None (a traceback, exit 1)
     (2a, 2b-D; re-measured 2026-12-17).
-24. A header name with a letter whose title case is not its upper case
-    (stage 3, decided at stage 5). urllib capitalizes a header name with
-    `str.capitalize()`, whose first letter is title-cased; `_pyhttp`
-    upper-cases it. Of CPython 3.11's tables, 135 code points differ (`ß`
-    is `Ss` there and `SS` here, `ﬁ` `Fi` and `FI`, `ǆ` `ǅ` and `Ǆ`, the
-    Georgian Mkhedruli letters stay as they are there, Greek with
-    ypogegrammeni); letters added after Unicode 14 are §4.5's drift. Only
-    a header name the user writes with such a letter reaches it; http.client
-    sends names as ASCII, so most of them fail on both sides, with a
-    different character named.
+24. Closed at stage 5-A's review: a header name with a letter whose title
+    case is not its upper case (`ß`, `ﬁ`, `ǆ`, 135 code points) is now
+    title-cased as CPython's `capitalize()` and `title()` do
+    (`_pystr.titleChar`, golden `tests-ts/golden/header_case.json`), so
+    `x-ß` goes out as `X-Ss` on both sides. The number is kept so the
+    lines after it keep theirs.
 25. An environment value that is not UTF-8 (stage 3). Bun's `env` option
     takes strings, so where the TypeScript passes an environment
     explicitly (under a coerced C locale, `_common.spawnEnv()`; and
@@ -420,10 +416,12 @@ runtime. A script that starts a sibling passes the four flags again with
 One thing no flag in that argv closes: **`BUN_OPTIONS`** in the user's
 environment (`BUN_OPTIONS="--preload x"` still preloads). Decided at
 cutover (owner, 2026-12-17): `bin/evalup` unsets it. The helper's children
-need nothing more (measured 2026-12-17, Bun 1.4.3, macOS): every spawn in
-`scripts/` passes `spawnEnv()`, which is the environment the process
-started with (or `process.env` under PEP 538's coercion), and no script
-sets `BUN_OPTIONS`. So with it set, the parent is preloaded before any
+need nothing more (measured 2026-12-17, Bun 1.4.3, macOS): every script
+start in `scripts/` passes `spawnEnv()`, which is the environment the
+process started with (or `process.env` under PEP 538's coercion); `_exec`'s
+call of the user's app passes `childEnv`'s map instead (`BASE_ENV` plus the
+names the plan lists), which carries `BUN_OPTIONS` only if the plan names
+it, as Python's does; and no script sets `BUN_OPTIONS`. So with it set, the parent is preloaded before any
 evalup code runs and stripping it from a child would close nothing; with
 it unset by `bin/evalup`, no child has it. A direct `bun scripts/x.ts`
 with it set is preloaded; that start is the caller's own.
@@ -744,8 +742,9 @@ The reviewer gets the diff and the Python source, not the porter's summary.
     `timeout_s` (it no longer waited forever: 3-D's `toNumber` already
     raised OverflowError, but before the start, so a command that could
     not start read as OverflowError, not `transport`; now after it, as
-    Python). §4 lines: `capitalize()` (24), the non-UTF-8 environment
-    (25), EMFILE (26).
+    Python); and, at 5-A's review, a header name's title case (24, closed:
+    `_pystr.titleChar`). §4 lines: the non-UTF-8 environment (25), EMFILE
+    (26).
 - 5 (cutover), from 2b:
   - **`convert_suite --self-check`** (2b-D): the TypeScript prints
     `{"ok": true, "pyyaml": "_yaml11", "python": <bun's execPath>}` always,

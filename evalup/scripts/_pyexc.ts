@@ -7,8 +7,9 @@
 // KeyError, OSError) and `_pyhttp` (OSError and its connection subclasses, TimeoutError, UnicodeError).
 //
 // `name` is Python's type(exc).__name__ and `message` is str(exc), so f"{type(exc).__name__}: {exc}" reads the
-// same. Each class extends exactly what it extended where it was defined, so every `instanceof` answers as before.
-// Where that is not Python's own hierarchy it is named on the class. A module's own exceptions (StatisticsError,
+// same. Each class extends its CPython 3.11 base (stage 5-A moved the Unicode errors under UnicodeError and
+// OverflowError/ZeroDivisionError under ArithmeticError; tests-ts/pyexc.test.ts holds every pair to issubclass).
+// Where a class still is not Python's own hierarchy it is named on the class. A module's own exceptions (StatisticsError,
 // JSONDecodeError, LoadError, the urllib, http.client, socket and ssl ones, re's Re*Error) stay in their modules.
 // Imports nothing, so any module can import it without a cycle.
 

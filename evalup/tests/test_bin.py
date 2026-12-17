@@ -125,9 +125,13 @@ class TestDispatcher(unittest.TestCase):
                if k != "CLAUDE_PLUGIN_ROOT"}
         proc = run(["stats", "--help"], exe=link, env=env, cwd=str(tmp))
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        # stats.ts under the port's oracle (handoff doc §4.1); only the
-        # .ts from the cutover's switch (stage 5-B).
-        self.assertRegex(proc.stdout, r"usage: stats\.(py|ts) ")
+        # stats.ts when the port's oracle starts it (handoff doc §4.1),
+        # stats.py otherwise; only the .ts from the cutover's switch (5-B).
+        only = os.environ.get("EVALUP_TS_ONLY")
+        ts = os.environ.get("EVALUP_IMPL") == "ts" and (
+            not only or "stats" in only.replace(" ", "").split(","))
+        self.assertIn("usage: stats.ts " if ts else "usage: stats.py ",
+                      proc.stdout)
 
 
 if __name__ == "__main__":

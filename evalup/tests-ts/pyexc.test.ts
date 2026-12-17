@@ -1,7 +1,7 @@
 // Stage 3-D, the shared clean-up. scripts/_pyexc.ts: one home for Python's built-in exception classes; and the jar's
 // urllib is _pyhttp's (TestOneUrllib). No Python twin. Pins what the
-// move must not change: each old home still exports the very same class, and every name and `instanceof` answers as
-// it did where the class was defined.
+// move must not change: each old home still exports the very same class and name; the bases are CPython 3.11's
+// (stage 5-A), held pair by pair to issubclass below.
 import { describe, expect, test } from "bun:test";
 
 import * as pyexc from "../scripts/_pyexc.ts";
