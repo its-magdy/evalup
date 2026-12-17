@@ -16,6 +16,14 @@ SCRIPTS = ROOT / "scripts"
 BUN = os.environ.get("EVALUP_BUN") or shutil.which("bun") or "bun"
 
 
+def bun_argv(path):
+    """The argv that starts the TypeScript file at `path` with the plugin's
+    pinned flags (examples/quickstart/demo.ts, say)."""
+    return [BUN, "--no-install", "--no-env-file",
+            f"--config={ROOT / 'bunfig.toml'}",
+            f"--tsconfig-override={ROOT / 'tsconfig.json'}", str(path)]
+
+
 def cli(name):
     """The argv that starts the CLI `name` (`run_cases`; `run_cases.py`, the
     name the tests have always spelled, is the same CLI). The caller appends
@@ -24,7 +32,4 @@ def cli(name):
     for suffix in (".py", ".ts"):
         if stem.endswith(suffix):
             stem = stem[:-len(suffix)]
-    return [BUN, "--no-install", "--no-env-file",
-            f"--config={ROOT / 'bunfig.toml'}",
-            f"--tsconfig-override={ROOT / 'tsconfig.json'}",
-            str(SCRIPTS / f"{stem}.ts")]
+    return bun_argv(SCRIPTS / f"{stem}.ts")

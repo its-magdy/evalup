@@ -19,7 +19,7 @@ import sys
 import tempfile
 import unittest
 
-from _cli import cli  # noqa: E402
+from _cli import bun_argv, cli  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
@@ -265,7 +265,7 @@ class RunFixture(unittest.TestCase):
     def setUpClass(cls):
         super().setUpClass()
         proc = subprocess.run(
-            [sys.executable, str(QUICKSTART / "demo.py"), "--keep"],
+            [*bun_argv(QUICKSTART / "demo.ts"), "--keep"],
             capture_output=True, text=True, timeout=120)
         assert proc.returncode == 0, proc.stdout + proc.stderr
         line = next(ln for ln in proc.stdout.splitlines()

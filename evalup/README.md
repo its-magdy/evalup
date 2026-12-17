@@ -229,9 +229,9 @@ does not end the session.
 From the plugin directory:
 
 ```bash
-python3 examples/quickstart/demo.py            # a passing run
-python3 examples/quickstart/demo.py --break    # a failing run and a closed gate
-python3 examples/quickstart/demo.py --keep     # keep the run dir and its HTML review page
+bun examples/quickstart/demo.ts                # a passing run
+bun examples/quickstart/demo.ts --break        # a failing run and a closed gate
+bun examples/quickstart/demo.ts --keep         # keep the run dir and its HTML review page
 ```
 
 It starts a two-domain demo app on a local port and runs six cases through the

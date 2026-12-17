@@ -80,7 +80,7 @@ holdout run (exit 2: its cases have no per-case row). `--json` prints the
 same facts for a dashboard. Deterministic-only CI needs no
 `claude -p` at all: `convert_suite.py` → `validate_cases.py` →
 `make_plan.py` → `run_cases.py` → `gate.py` is five plain commands
-(`${CLAUDE_PLUGIN_ROOT}/examples/quickstart/demo.py` is that pipeline,
+(`${CLAUDE_PLUGIN_ROOT}/examples/quickstart/demo.ts` is that pipeline,
 runnable, and `${CLAUDE_PLUGIN_ROOT}/ci/github-actions.yml` is it as a
 GitHub Actions workflow to copy into the app's repository, plugin pinned by
 `EVALUP_REF` (the release tag `v0.1.0`; a commit SHA also works), `--baseline` used when `reports/baseline.json` is committed with

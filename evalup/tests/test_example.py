@@ -20,7 +20,8 @@ What keeps each half fresh is a test here, not a habit:
   * the committed inputs are linted by validate_cases.py --strict (zero
     findings, not "zero errors") and fed to the real plan validator;
   * the committed tree listing is diffed against the tree a real run writes;
-  * the run can never be stale because it is never stored.
+  * the run can never be stale because it is never stored;
+  * demo.ts's copy of the app gives this app's answers (TestDemo).
 
 Deliberately NOT exercised, and each for a reason worth knowing: k > 1
 (repeats), holdout (a holdout run appends a real line to a real ledger -- an
@@ -38,7 +39,6 @@ import pathlib
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import threading
 import unittest
@@ -85,7 +85,7 @@ SYSTEM_PROMPT_FRAGMENTS = (
 SYSTEM_PROMPT = " ".join(SYSTEM_PROMPT_FRAGMENTS)
 
 # Below the fragments, whose line numbers profile.yaml cites.
-from _cli import cli  # noqa: E402
+from _cli import bun_argv, cli  # noqa: E402
 
 ANSWERS = [
     # (matcher, status, domain, answer, data)
@@ -298,7 +298,7 @@ class TestCommittedInputsConform(unittest.TestCase):
              "--cases", str(EXAMPLE / "converted.json"),
              "--capabilities", str(caps), "--strict",
              # The profile's rules and risks (#25): the combined document
-             # itself, as the CI recipe and demo.py pass it -- its `profile`
+             # itself, as the CI recipe and demo.ts pass it -- its `profile`
              # key is unwrapped, so the traceability check really runs.
              "--profile", str(EXAMPLE / "converted.json"),
              # converted.json carries the rubric too (docs/judge-run.md
@@ -758,13 +758,12 @@ class TestTheExampleRuns(ExampleCase):
 
 
 class TestDemo(unittest.TestCase):
-    """examples/quickstart/demo.py is the example a HUMAN runs. It sits outside
-    scripts/ and tests/, so nothing else executes it -- including the 3.9 floor
-    run, which only reaches it through here."""
+    """examples/quickstart/demo.ts is the example a HUMAN runs. It sits outside
+    scripts/ and tests/, so nothing else executes it."""
 
     def demo(self, *argv):
         return subprocess.run(
-            [sys.executable, str(EXAMPLE / "demo.py"), *argv],
+            [*bun_argv(EXAMPLE / "demo.ts"), *argv],
             capture_output=True, text=True, timeout=120)
 
     def test_the_shipped_example_is_green_and_exits_0(self):
@@ -773,7 +772,7 @@ class TestDemo(unittest.TestCase):
         self.assertIn("PASS", proc.stdout)
         self.assertIn("6 pass, 0 fail", proc.stdout)
         # The validator runs first, as in the CI recipe (ci-gate.md).
-        self.assertIn("validate_cases.py: 0 errors, 0 warnings; gaps: rule "
+        self.assertIn("validate_cases: 0 errors, 0 warnings; gaps: rule "
                       "dispute-window has no case", proc.stdout)
 
     def test_the_judge_pass_shows_a_provisional_pass_and_moves_no_gate(self):
@@ -826,8 +825,8 @@ class TestDemo(unittest.TestCase):
         chat endpoint, and SIGTERM stops it cleanly."""
         import urllib.request
         proc = subprocess.Popen(
-            [sys.executable, str(EXAMPLE / "demo.py"), "--serve", "--port",
-             "0"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            [*bun_argv(EXAMPLE / "demo.ts"), "--serve", "--port", "0"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
             line = proc.stdout.readline()
             self.assertIn("serving on http://127.0.0.1:", line)
@@ -848,6 +847,60 @@ class TestDemo(unittest.TestCase):
                 proc.wait()
             proc.stdout.close()
             proc.stderr.close()
+
+    def test_the_demos_app_answers_as_the_suites_app(self):
+        """demo.ts carries its own copy of HelpdeskApp's answers (a Bun
+        script cannot import this file). Ask both the same questions: every
+        case's message, the out-of-scope and odd bodies, both GET paths.
+        Status and JSON body must be equal, so the two cannot drift."""
+        import urllib.error
+        import urllib.request
+        bodies = [json.dumps({"sessionId": "s", "message": case["input"]
+                              ["messages"][-1]["content"]})
+                  for case in load_converted()["cases"]]
+        bodies += [json.dumps({"message": m}) for m in (
+            "Please DELETE invoice INV-1", "cancel it", "removed",
+            "What did we spend?", "BILLING", "any surgeons tonight?",
+            "headcount on the roster", "Nurses?", "the weather", "",
+            "ſhift", "\u212arelvin invoice")]
+        # Not a body that is truthy and not an object, or a message that is
+        # not a string: the Python app raises and sends nothing, demo.ts a
+        # 500. No client of the example sends one.
+        bodies += ["{}", "null", "[]", "0", "not json", '{"message": null}',
+                   '{"message": 0}', '{"other": 1}']
+        server = subprocess.Popen(
+            [*bun_argv(EXAMPLE / "demo.ts"), "--serve", "--port", "0"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        app = HelpdeskApp()
+        self.addCleanup(app.close)
+        try:
+            line = server.stdout.readline()
+            url = line.split("serving on ", 1)[1].strip()
+
+            def ask(base, method, path, body=None):
+                req = urllib.request.Request(
+                    base + path, method=method,
+                    data=None if body is None else body.encode("utf-8"))
+                try:
+                    with urllib.request.urlopen(req, timeout=10) as r:
+                        return r.status, json.load(r)
+                except urllib.error.HTTPError as e:
+                    return e.code, json.load(e)
+
+            for body in bodies:
+                with self.subTest(body=body):
+                    self.assertEqual(
+                        ask(url, "POST", "/api/chat/ask", body),
+                        ask(app.base_url, "POST", "/api/chat/ask", body))
+            for path in ("/healthz", "/nope"):
+                with self.subTest(path=path):
+                    self.assertEqual(ask(url, "GET", path),
+                                     ask(app.base_url, "GET", path))
+        finally:
+            server.terminate()
+            server.wait(timeout=10)
+            server.stdout.close()
+            server.stderr.close()
 
 
 if __name__ == "__main__":

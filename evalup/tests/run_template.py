@@ -15,7 +15,7 @@ What it overrides, and nothing else:
   - the env values a real app's copy edits: the plugin URL and ref (the
     checkout under test, at HEAD, fetched exactly as the template fetches a
     pin), the health URL, and the adapter's ${HELPDESK_BASE_URL};
-  - the step with id `start-app`, which starts examples/quickstart/demo.py
+  - the step with id `start-app`, which starts examples/quickstart/demo.ts
     --serve from the fetched plugin instead of `your_app`.
 `uses:` steps are the job's to provide: ci.yml's `ci-template` job checks out
 and sets up the same Python itself (tests/test_ci_template.py pins the two
@@ -199,8 +199,8 @@ def main():
                  "APP_HEALTH_URL": f"{url}/healthz",
                  "HELPDESK_BASE_URL": url}
     replace = {"start-app": (
-        'nohup python "$EVALUP_SCRIPTS/../examples/quickstart/demo.py" '
-        f'--serve --port {port} > "$RUNNER_TEMP/app.log" 2>&1 &\n')}
+        '(cd "$EVALUP_SCRIPTS/.." && nohup bun examples/quickstart/demo.ts '
+        f'--serve --port {port}) > "$RUNNER_TEMP/app.log" 2>&1 &\n')}
     # Under RUNNER_TEMP in CI, so the job can upload what --keep leaves.
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="evalup-template-",
                                         dir=os.environ.get("RUNNER_TEMP")))

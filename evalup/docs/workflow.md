@@ -19,7 +19,7 @@ HTML.
 ## Day 1 — first contact (a result in the first sitting)
 
 To see the shape of all of it before pointing it at anything:
-`python3 ${CLAUDE_PLUGIN_ROOT}/examples/quickstart/demo.py` runs a complete,
+`(cd ${CLAUDE_PLUGIN_ROOT} && bun examples/quickstart/demo.ts)` runs a complete,
 validated example — one profile, one adapter, six cases, the plan — against a
 small trace-less demo app, in seconds.
 

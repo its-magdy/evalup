@@ -523,7 +523,7 @@ The quickstart's `profile.yaml` lists `grounded-only` as the rule that
   `unjudged (mode: smoke)` as it would for any smoke run.
 - `examples/quickstart/README.md`'s rules table: `grounded-only` → covered
   by `c-4f2a91c7`, judged, provisional.
-- `demo.py --judge-replies <dir>` feeds committed fixture replies through
+- `demo.ts --judge-replies <dir>` feeds committed fixture replies through
   `record` and `merge`, so `tests/test_example.py` shows a provisional
   `pass` with its quote end to end without Claude. The live half — the
   same run headless in one turn with a real judge — is checked by hand once

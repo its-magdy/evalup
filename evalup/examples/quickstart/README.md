@@ -17,8 +17,9 @@ conforming, that test fails.
 
 `helpdesk-demo` answers questions about **invoices** and **shifts**, refuses
 anything else with HTTP 400, and mutates nothing. It is a rule-based fixture
-living in `tests/test_example.py` — deterministic, so the example never fails
-for reasons that have nothing to do with the harness.
+living in `tests/test_example.py`, with a copy in `demo.ts` that the suite asks
+the same questions and holds to the same answers — deterministic, so the
+example never fails for reasons that have nothing to do with the harness.
 
 It is **trace-less**: no collector, no queryable span store. That is the most
 common position a real app starts from, and it is the honest setting for an
@@ -35,7 +36,7 @@ layers can this app actually support?*
 | `.evalup/adapter.yaml` | the only thing the harness knows about the app | `discover` |
 | `.evalup/datasets/c-*.yaml` | six cases, one file each | `generate` |
 | `.evalup/rubrics/grounded-answer.md` | the one rubric, in the criteria form, with its self-test | `generate` / you |
-| `judge-replies/` | fixture judge replies for `demo.py --judge-replies` | committed by hand |
+| `judge-replies/` | fixture judge replies for `demo.ts --judge-replies` | committed by hand |
 | `converted.json` | those three, as the JSON the scripts read | `run`, mechanically |
 | `plan.template.json` | the plan the runner executes | `run` §1 |
 | `expected-run-tree.txt` | every file the run writes | `run_cases.py` |
@@ -61,20 +62,20 @@ the runner and scorers never do.
 ## Run it
 
 ```bash
-python3 examples/quickstart/demo.py            # from evalup/ — six cases, a verdict each, the gate line
-python3 examples/quickstart/demo.py --break    # the same run with one wrong expectation: exit 1
-python3 examples/quickstart/demo.py --keep     # leave the run directory + viewer.html to open
-python3 examples/quickstart/demo.py --judge-replies examples/quickstart/judge-replies
+bun examples/quickstart/demo.ts                # from evalup/ — six cases, a verdict each, the gate line
+bun examples/quickstart/demo.ts --break        # the same run with one wrong expectation: exit 1
+bun examples/quickstart/demo.ts --keep         # leave the run directory + viewer.html to open
+bun examples/quickstart/demo.ts --judge-replies examples/quickstart/judge-replies
                                                # + the judge pass, on fixture replies: a PROVISIONAL pass with quotes
-python3 examples/quickstart/demo.py --break-rule   # the app answers in bullets: plain-text FAILS by id, with its source
-python3 examples/quickstart/demo.py --serve    # only the app, on 127.0.0.1:8765, until Ctrl-C
+bun examples/quickstart/demo.ts --break-rule       # the app answers in bullets: plain-text FAILS by id, with its source
+bun examples/quickstart/demo.ts --serve        # only the app, on 127.0.0.1:8765, until Ctrl-C
 python3 -m unittest tests.test_example         # the same example, as the suite checks it
 ```
 
 `--serve` is the app a CI job starts: the repository's CI runs the workflow
 template `ci/github-actions.yml` against it (`tests/run_template.py`).
 
-`demo.py` starts the demo app on a local port, builds the plan from
+`demo.ts` starts the demo app on a local port, builds the plan from
 `plan.template.json` + `converted.json`, runs `run_cases.py`, then `gate.py`
 and the review viewer — the pipeline `/evalup:run` drives, with nothing else.
 It writes to a temp directory: the run directory is still **not** committed —
@@ -114,7 +115,7 @@ a `check:`: the entries each listing case copies. After the run,
 `rule_report.py` (the demo's last block) reports the run **by rule id**:
 `plain-text` pass on six cases, `read-only` on one, `grounded-only` through
 the judge (its criterion `no_unsupported_claim` says `rule: grounded-only`),
-`dispute-window` not checked. `demo.py --break-rule` plants the violation:
+`dispute-window` not checked. `demo.ts --break-rule` plants the violation:
 `plain-text` comes out `FAIL` with its source, `tests/test_example.py:82`,
 its quote and the six failing cases; the gate closes through those cases,
 as it would without the report, which decides nothing. The rules:
