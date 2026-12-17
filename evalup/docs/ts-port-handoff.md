@@ -157,7 +157,10 @@ row was re-run while this doc was written.
 2. argparse abbreviations (`--out` for `--output`): not supported.
    `_argparse.ts` keeps `usage:` and `error:` on stderr and exit code 2.
 3. OS and library error strings embedded in a message (`[Errno 2] No such
-   file or directory: …`, an `http.client` message).
+   file or directory: …`, an `http.client` message). This includes the
+   argv inside `gate`'s `Command '[…]' timed out after 120 seconds`
+   (`subprocess.TimeoutExpired`'s wording, kept): the TypeScript names the
+   Bun argv it started (2b-C; decided at stage 5).
 4. The default User-Agent: set `evalup/<version>` explicitly.
 5. Unicode-table drift between CPython's tables and ICU's.
 6. Regex constructs `_pyre` refuses: flag `L`, `\N{NAME}`, atomic groups,
@@ -722,12 +725,20 @@ The reviewer gets the diff and the Python source, not the porter's summary.
     with no uv re-run, since no PyYAML is needed. Six
     `test_gate_and_convert.TestConvertSuiteSelfCheck` tests expect
     Python's answer and change at cutover, as does
-    `skills/start/SKILL.md`'s PyYAML step (line 131).
+    `skills/start/SKILL.md`'s PyYAML step (line 131). **5-A:** the six
+    tests take the TypeScript's answer when the oracle starts
+    `convert_suite.ts` (`ts_convert_suite()`), the Python's otherwise;
+    5-B deletes the Python branches and the helper, and changes the
+    `start` skill.
   - **`gate`'s TimeoutExpired message** (2b-C): Python's names the
     child's argv (`Command '[…]' timed out after 120 seconds`), so the
     TypeScript names `siblingArgv`'s. Either a §4 line (a library message,
-    item 3) or an oracle normaliser.
-  - **`test_bin`'s `usage: stats.py`** (2b-B, above).
+    item 3) or an oracle normaliser. **5-A: a §4.3 line.** No test
+    reaches the 120 s timeout, `gate` is not a `dual` CLI (it writes
+    state), so a normaliser would never run, and the oracle is deleted in
+    5-B; after it the argv is Bun's by construction.
+  - **`test_bin`'s `usage: stats.py`** (2b-B, above). **5-A:** the test
+    accepts `stats.py` or `stats.ts`; 5-B narrows it to `.ts`.
 - After stage 4, a coordinator follow-up (each found by a stage-4
   review, each pre-existing or shared): **done (#244)**, plus every
   synchronous CLI's stdout/stderr meeting a gone reader as Python's:
@@ -751,7 +762,11 @@ The reviewer gets the diff and the Python source, not the porter's summary.
   into LF and the mode into 0644. `converse`'s `cmd_turn` reads any
   BlockingIOError as another call's lock; a non-UTF-8 `transcript.json`
   crashes `status`. `sim_run`'s `refusal` reads `results["summary"]`
-  before checking `results` is a dict.
+  before checking `results` is a dict. **5-A:** code left alone; an
+  issue drafted for the coordinator to file, with a reproducer for each
+  (the `write_all` one reached end to end by a `--approved-by` that is
+  not UTF-8).
 - 5 (cutover): `TestSealedTemplatesStayOutOfReaders` scans the readers'
   `.py`; pointed at the `.ts` it would trip on `build_review_viewer.ts`'s
-  comment "page templates" (reword it then).
+  comment "page templates" (reword it then). **5-A:** reworded, and the
+  test scans the `.py` and the `.ts`; 5-B drops the `.py`.

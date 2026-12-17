@@ -1401,7 +1401,7 @@ build_review_viewer.py once the run has produced cases.</p>
 </body></html>
 `;
 
-/** str.format for the page templates: `{name}` from `values`, `{{` and `}}` as single braces. */
+/** str.format for PAGE and EMPTY_PAGE: `{name}` from `values`, `{{` and `}}` as single braces. */
 function format(template: string, values: Record<string, string>): string {
   let out = "";
   let i = 0;

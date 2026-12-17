@@ -505,11 +505,13 @@ class TestSealedTemplatesStayOutOfReaders(unittest.TestCase):
     cannot reach a page, a judge prompt or a report through them."""
 
     def test_no_reader_opens_a_templates_dir(self):
-        for name in ("build_review_viewer.py", "judge_run.py",
-                     "rule_report.py"):
-            with self.subTest(script=name):
-                text = (SCRIPTS / name).read_text(encoding="utf-8")
-                self.assertNotIn("templates", text)
+        # The .ts twins too, until the cutover deletes the .py (stage 5-B).
+        for name in ("build_review_viewer", "judge_run", "rule_report"):
+            for ext in (".py", ".ts"):
+                with self.subTest(script=name + ext):
+                    text = (SCRIPTS / (name + ext)).read_text(
+                        encoding="utf-8")
+                    self.assertNotIn("templates", text)
 
 
 if __name__ == "__main__":
