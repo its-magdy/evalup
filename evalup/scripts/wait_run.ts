@@ -94,6 +94,25 @@ function lastLogEvent(runDir: string): JsonValue {
 
 // The runner's script name in a process's command line: the Python's, and the TypeScript's since stage 3.
 const RUNNER_SCRIPTS = ["run_cases.py", "run_cases.ts"];
+// Started through bin/evalup, the process is `bun ... <plugin>/scripts/evalup.ts run-cases ...`: the dispatcher,
+// then the subcommand in any form it accepts (`run-cases`, `run_cases`, `run-cases.py`; scripts/evalup.ts lookup).
+const DISPATCHER = "evalup.ts";
+
+/** Does the token name the runner as a subcommand of the dispatcher? (no Python twin; stage 5-C) */
+function runnerSubcommand(token: string): boolean {
+  let name = token.replaceAll("_", "-");
+  if (name.endsWith(".py")) name = name.slice(0, -3);
+  return name === "run-cases";
+}
+
+/** Is this command line's program the runner: run_cases.py/.ts, or the dispatcher starting run-cases? */
+function isRunner(tokens: readonly string[]): boolean {
+  return tokens.some(
+    (t, i) =>
+      RUNNER_SCRIPTS.includes(osPath.basename(t)) ||
+      (osPath.basename(t) === DISPATCHER && i + 1 < tokens.length && runnerSubcommand(tokens[i + 1] as string)),
+  );
+}
 
 /** runner_process: is a run_cases.py writing this run directory still alive? "alive", "gone" or "unknown". */
 export function runnerProcess(runDir: string): string {
@@ -125,10 +144,7 @@ export function runnerProcess(runDir: string): string {
     // not a runner. Stage 3: the runner is run_cases.ts (`bun ... run_cases.ts`) as well as run_cases.py.
     const tokens = split(parts[1] as string).map((t) => rstrip(t, "/"));
     // An absolute token must be this directory; a relative one is matched on the run id.
-    if (
-      tokens.some((t) => RUNNER_SCRIPTS.includes(osPath.basename(t))) &&
-      tokens.some((t) => (osPath.isabs(t) ? t === target : osPath.basename(t) === runId))
-    ) {
+    if (isRunner(tokens) && tokens.some((t) => (osPath.isabs(t) ? t === target : osPath.basename(t) === runId))) {
       return "alive";
     }
   }

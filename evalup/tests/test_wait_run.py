@@ -220,6 +220,66 @@ class WaitRunTest(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("relaunch", out["error"])
 
+    def test_a_runner_started_through_bin_evalup_is_seen(self):
+        """Stage 5-C (Sol's finding 3): bin/evalup execs `bun ...
+        scripts/evalup.ts run-cases ...`, so no run_cases.ts token is in the
+        process table. A real runner started that way, waiting on
+        --not-before (it writes nothing yet), is alive: exit 3, not 2."""
+        from test_run_cases import make_case, make_plan
+        state = pathlib.Path(self._tmp.name) / "state"
+        state.mkdir()
+        plan = make_plan(state, "http://127.0.0.1:9", cases=[
+            make_case("c-0001")])
+        plan_path = state / "plan.json"
+        plan_path.write_text(json.dumps(plan), encoding="utf-8")
+        pending = self.run_dir.parent / plan["run_id"]
+        when = (datetime.now(timezone.utc) + timedelta(minutes=10)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ")
+        runner = subprocess.Popen(
+            [str(SCRIPTS.parent / "bin" / "evalup"), "run-cases",
+             "--plan", str(plan_path), "--out", str(pending),
+             "--not-before", when],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=dict(os.environ, EVAL_USER_ID="1"))
+        self.reap_later(runner)
+        # Its plan is validated and its wait begun once ps shows it; poll
+        # wait-run itself, through the dispatcher too, as `run` does.
+        evalup = str(SCRIPTS.parent / "bin" / "evalup")
+        deadline = time.monotonic() + 20
+        while True:
+            proc = subprocess.run(
+                [evalup, "wait-run", str(pending), "--timeout-s", "0.2",
+                 "--interval-s", "0.1"], capture_output=True, text=True)
+            if proc.returncode == 3 or time.monotonic() > deadline:
+                break
+            time.sleep(0.2)
+        self.assertEqual(proc.returncode, 3, proc.stdout + proc.stderr)
+        out = json.loads(proc.stdout)
+        self.assertEqual((out["status"], out["runner_process"]),
+                         ("not_started", "alive"))
+        self.assertIsNone(runner.poll())
+        self.assertFalse(pending.exists())
+
+    def test_every_dispatcher_form_of_the_runner_is_seen(self):
+        # scripts/evalup.ts accepts run-cases, run_cases and run-cases.py;
+        # another subcommand naming the run is not a runner.
+        for i, form in enumerate(("run-cases", "run_cases", "run-cases.py",
+                                  "run_cases.py", "gate")):
+            with self.subTest(form=form):
+                pending = (self.run_dir.parent
+                           / f"regression-20260924T1{i}0000Z")
+                fake = subprocess.Popen(
+                    [sys.executable, "-c", "import time; time.sleep(30)",
+                     "/x/scripts/evalup.ts", form, "--out", str(pending)])
+                self.reap_later(fake)
+                rc, out, proc = wait_run(pending, "--timeout-s", "0.3",
+                                         "--interval-s", "0.1")
+                if form == "gate":
+                    self.assertEqual(rc, 2, proc.stdout + proc.stderr)
+                else:
+                    self.assertEqual(rc, 3, proc.stdout + proc.stderr)
+                    self.assertEqual(out["runner_process"], "alive")
+
     def test_without_ps_a_run_not_started_is_still_waited_on(self):
         # Review of #111: "unknown" (no ps) is not "gone" -- an exit 2 there
         # would invite a second launch beside a runner still waiting.
