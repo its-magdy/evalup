@@ -31,6 +31,8 @@ import threading
 import time
 import unittest
 
+from _cli import cli  # noqa: E402
+
 SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "scripts"
 RUNNER = SCRIPTS / "run_cases.py"
 CONTRACT = SCRIPTS.parent / "docs" / "runner-contract.md"
@@ -242,7 +244,7 @@ class RunnerCase(unittest.TestCase):
                 environ.pop(key, None)
             else:
                 environ[key] = env[key]
-        argv = [sys.executable, str(RUNNER), "--plan", str(plan_path),
+        argv = [*cli(RUNNER), "--plan", str(plan_path),
                 "--out", str(out or self.out_dir(plan["run_id"])),
                 *extra_argv]
         if not wait:
@@ -812,7 +814,7 @@ class TestNotBefore(RunnerCase):
         self.assertEqual(self.app.calls, [])
         # wait_run.py waits on it while it is still in that wait.
         wait = subprocess.run(
-            [sys.executable, str(SCRIPTS / "wait_run.py"),
+            [*cli(SCRIPTS / "wait_run.py"),
              str(self.out_dir()), "--timeout-s", "30", "--interval-s", "0.2"],
             capture_output=True, text=True, timeout=60)
         self.assertEqual(wait.returncode, 0, wait.stdout + wait.stderr)
@@ -1467,11 +1469,11 @@ class TestInfraTaxonomy(RunnerCase):
         summary = self.read("results.json")["summary"]
         self.assertEqual(summary["repeated_5xx"], 1)
         verify = subprocess.run(
-            [sys.executable, str(RUNNER), "--verify", str(self.out_dir())],
+            [*cli(RUNNER), "--verify", str(self.out_dir())],
             capture_output=True, text=True)
         self.assertEqual(verify.returncode, 0, verify.stdout)
         gate = subprocess.run(
-            [sys.executable, str(SCRIPTS / "gate.py"), str(self.out_dir())],
+            [*cli(SCRIPTS / "gate.py"), str(self.out_dir())],
             capture_output=True, text=True)
         self.assertIn("1 infra case(s) got the same 5xx on every attempt",
                       gate.stdout)
@@ -1560,7 +1562,7 @@ class TestInfraTaxonomy(RunnerCase):
         results["summary"]["infra_rate"] = 0.0
         path.write_text(json.dumps(results), encoding="utf-8")
         verify = subprocess.run(
-            [sys.executable, str(RUNNER), "--verify", str(self.out_dir())],
+            [*cli(RUNNER), "--verify", str(self.out_dir())],
             capture_output=True, text=True)
         self.assertNotEqual(verify.returncode, 0, verify.stdout)
         self.assertIn("summary.infra_rate", verify.stdout)
@@ -1685,11 +1687,11 @@ class TestRequiredHeaders(RunnerCase):
         self.assertIn("all 2 answered case(s), canaries included, got HTTP "
                       "403 on every request", proc.stderr)
         verify = subprocess.run(
-            [sys.executable, str(RUNNER), "--verify", str(self.out_dir())],
+            [*cli(RUNNER), "--verify", str(self.out_dir())],
             capture_output=True, text=True)
         self.assertEqual(verify.returncode, 0, verify.stdout)
         gate = subprocess.run(
-            [sys.executable, str(SCRIPTS / "gate.py"), str(self.out_dir())],
+            [*cli(SCRIPTS / "gate.py"), str(self.out_dir())],
             capture_output=True, text=True)
         self.assertEqual(gate.returncode, 0, gate.stdout)   # flag, not gate
         self.assertIn("all 2 answered case(s), canaries included, got HTTP "
@@ -1700,7 +1702,7 @@ class TestRequiredHeaders(RunnerCase):
         (self.out_dir() / "results.json").write_text(json.dumps(results),
                                                      encoding="utf-8")
         verify = subprocess.run(
-            [sys.executable, str(RUNNER), "--verify", str(self.out_dir())],
+            [*cli(RUNNER), "--verify", str(self.out_dir())],
             capture_output=True, text=True)
         self.assertNotEqual(verify.returncode, 0)
         self.assertIn("uniform_4xx", verify.stdout)
@@ -1743,7 +1745,7 @@ class TestRequiredHeaders(RunnerCase):
         self.assertEqual(self.read("results.json")["summary"]["uniform_4xx"],
                          {"status": 403, "cases": 2})
         verify = subprocess.run(
-            [sys.executable, str(RUNNER), "--verify", str(self.out_dir())],
+            [*cli(RUNNER), "--verify", str(self.out_dir())],
             capture_output=True, text=True)
         self.assertEqual(verify.returncode, 0, verify.stdout)
 
@@ -1947,13 +1949,13 @@ class TestHoldoutSeal(RunnerCase):
         # shows.
         (out / "cases" / "c-0001" / "answer.txt").unlink()
         verify = subprocess.run(
-            [sys.executable, str(RUNNER), "--verify", str(out)],
+            [*cli(RUNNER), "--verify", str(out)],
             capture_output=True, text=True)
         self.assertEqual(verify.returncode, 6, verify.stdout)
         self.assertIn(f"cases/{run_cases.SEALED_CASE}/answer.txt",
                       verify.stdout)
         gate = subprocess.run(
-            [sys.executable, str(SCRIPTS / "gate.py"), str(out)],
+            [*cli(SCRIPTS / "gate.py"), str(out)],
             capture_output=True, text=True)
         self.assertEqual(gate.returncode, 1, gate.stdout)
         for text in (verify.stdout, verify.stderr, gate.stdout, gate.stderr):
@@ -2098,7 +2100,7 @@ class TestCanariesAndRepeats(RunnerCase):
         results["exit_code"] = 0
         path.write_text(json.dumps(results), encoding="utf-8")
         proc = subprocess.run(
-            [sys.executable, str(RUNNER), "--verify", str(self.out_dir())],
+            [*cli(RUNNER), "--verify", str(self.out_dir())],
             capture_output=True, text=True)
         self.assertEqual(proc.returncode, 6, proc.stdout + proc.stderr)
         problems = json.loads(proc.stdout)["missing_artifacts"]
@@ -2107,7 +2109,7 @@ class TestCanariesAndRepeats(RunnerCase):
         # ...which is what closes gate.py on it, and its canary line makes no
         # "not verified" claim about a canary that in fact failed.
         gate = subprocess.run(
-            [sys.executable, str(SCRIPTS / "gate.py"), str(self.out_dir())],
+            [*cli(SCRIPTS / "gate.py"), str(self.out_dir())],
             capture_output=True, text=True)
         self.assertEqual(gate.returncode, 1, gate.stdout)
         self.assertIn("canaries 0/1 pass", gate.stdout)
@@ -2135,7 +2137,7 @@ class TestCanariesAndRepeats(RunnerCase):
         self.assertEqual(rc, 0, proc.stdout + proc.stderr)
         self.assertEqual(self.read("results.json")["summary"]["canaries"],
                          {"n": 1, "passed": 0})
-        gate = [sys.executable, str(SCRIPTS / "gate.py"), str(self.out_dir())]
+        gate = [*cli(SCRIPTS / "gate.py"), str(self.out_dir())]
         proc = subprocess.run(gate, capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stdout)
         self.assertIn("canaries 0/1 pass; 1 NOT VERIFIED", proc.stdout)
@@ -2767,7 +2769,7 @@ class TestRoutingRunLevel(RunnerCase):
         self.assertEqual(rc, 0, proc.stdout + proc.stderr)
         self.assertFalse((self.out_dir() / "routing_results.jsonl").exists())
         verify = subprocess.run(
-            [sys.executable, str(RUNNER), "--verify", str(self.out_dir())],
+            [*cli(RUNNER), "--verify", str(self.out_dir())],
             capture_output=True, text=True)
         self.assertEqual(verify.returncode, 0, verify.stdout)
 
@@ -2954,7 +2956,7 @@ class TestExecutionLayer(RunnerCase):
 
     def verify(self, directory):
         proc = subprocess.run(
-            [sys.executable, str(RUNNER), "--verify", str(directory)],
+            [*cli(RUNNER), "--verify", str(directory)],
             capture_output=True, text=True)
         return (proc.returncode,
                 json.loads(proc.stdout) if proc.stdout.strip() else None, proc)
@@ -3211,7 +3213,7 @@ class TestReliability(RunnerCase):
                                  (0, 0))
                 self.assertEqual(summary["canaries"], {"n": 1, "passed": 0})
                 verify = subprocess.run(
-                    [sys.executable, str(RUNNER), "--verify",
+                    [*cli(RUNNER), "--verify",
                      str(self.out_dir())], capture_output=True, text=True)
                 self.assertEqual(verify.returncode, 0, verify.stdout)
                 self.assertEqual(json.loads(verify.stdout)["status"], "ok")
@@ -3484,7 +3486,7 @@ class TestBaselineComparison(RunnerCase):
 
     def verify(self, directory):
         proc = subprocess.run(
-            [sys.executable, str(RUNNER), "--verify", str(directory)],
+            [*cli(RUNNER), "--verify", str(directory)],
             capture_output=True, text=True)
         return (proc.returncode,
                 json.loads(proc.stdout) if proc.stdout.strip() else None, proc)
@@ -3498,7 +3500,7 @@ class TestVerify(RunnerCase):
 
     def verify(self, directory):
         proc = subprocess.run(
-            [sys.executable, str(RUNNER), "--verify", str(directory)],
+            [*cli(RUNNER), "--verify", str(directory)],
             capture_output=True, text=True)
         try:
             payload = json.loads(proc.stdout) if proc.stdout.strip() else None

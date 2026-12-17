@@ -22,6 +22,8 @@ import threading
 import time
 import unittest
 
+from _cli import cli  # noqa: E402
+
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_run_cases import SCRIPTS, FakeApp, make_adapter  # noqa: E402
 from test_sse import (  # noqa: E402 - the ag-ui stream fixtures
@@ -123,7 +125,7 @@ class ConverseCase(unittest.TestCase):
         return path
 
     def converse(self, *argv, adapter=None):
-        args = [sys.executable, str(CONVERSE), *argv]
+        args = [*cli(CONVERSE), *argv]
         if argv[0] in ("start", "turn"):
             args += ["--adapter", str(adapter or self.state / "adapter.json")]
         proc = subprocess.run(args, capture_output=True, text=True,
@@ -640,7 +642,7 @@ class TestApprovalInterrupt(ConverseCase):
         out, _ = self.converse_to_turn_two()
         draft = self.tmp / "replays" / "r.yaml"
         proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / "sim_replay.py"), "write",
+            [*cli(SCRIPTS / "sim_replay.py"), "write",
              "--dir", out["dir"], "--out", str(draft)],
             capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -934,10 +936,6 @@ class TestPreflightAndScenario(ConverseCase):
         self.assertEqual(self.chat_calls(), [])
 
     def test_a_yaml_scenario_is_read_through_convert_suite(self):
-        try:
-            import yaml  # noqa: F401
-        except ImportError:
-            self.skipTest("needs PyYAML")
         self.adapter()
         path = self.tmp / "s.yaml"
         path.write_text(
@@ -986,7 +984,7 @@ class TestReviewFindings(ConverseCase):
             reply.write_text(say("when does it arrive?") + "\n",
                              encoding="utf-8")
             procs.append(subprocess.Popen(
-                [sys.executable, str(CONVERSE), "turn", "--adapter",
+                [*cli(CONVERSE), "turn", "--adapter",
                  str(self.state / "adapter.json"), "--dir", cdir,
                  "--reply-file", str(reply), "--launch", "new"],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,

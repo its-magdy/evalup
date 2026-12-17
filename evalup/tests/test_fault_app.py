@@ -36,6 +36,7 @@ sys.path.insert(0, str(SCRIPTS))
 
 import converse  # noqa: E402
 import faultdesk as fd  # noqa: E402
+from _cli import cli  # noqa: E402
 
 CATALOGUE = json.loads((FIXTURE / "faults.json").read_text("utf-8"))
 SIMULATIONS = FIXTURE / ".evalup" / "simulations"
@@ -338,7 +339,11 @@ class TestHttp(unittest.TestCase):
 
 
 def run(*argv, env=None):
-    proc = subprocess.run([sys.executable, *map(str, argv)],
+    """A start of argv[0]: the CLI of that name in scripts/ through cli(), a
+    Python file (the fixture's own CLI) with this interpreter."""
+    head = (cli(argv[0]) if pathlib.Path(argv[0]).parent == SCRIPTS
+            else [sys.executable, str(argv[0])])
+    proc = subprocess.run([*head, *map(str, argv[1:])],
                           capture_output=True, text=True, env=env)
     return proc.returncode, proc.stdout, proc.stderr
 

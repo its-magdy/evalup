@@ -19,12 +19,14 @@ import time
 import unittest
 from datetime import datetime, timedelta, timezone
 
+from _cli import cli  # noqa: E402
+
 SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "scripts"
 SCRIPT = SCRIPTS / "wait_run.py"
 
 
 def wait_run(*argv):
-    proc = subprocess.run([sys.executable, str(SCRIPT), *[str(a) for a in argv]],
+    proc = subprocess.run([*cli(SCRIPT), *[str(a) for a in argv]],
                           capture_output=True, text=True)
     try:
         payload = json.loads(proc.stdout)
@@ -316,7 +318,7 @@ class WaitRunTest(unittest.TestCase):
         # would invite a second launch beside a runner still waiting.
         pending = self.run_dir.parent / "regression-20260924T170000Z"
         proc = subprocess.run(
-            [sys.executable, str(SCRIPT), str(pending), "--timeout-s", "1",
+            [*cli(SCRIPT), str(pending), "--timeout-s", "1",
              "--interval-s", "0.2"], capture_output=True, text=True,
             env=dict(os.environ, PATH=""))
         self.assertEqual(proc.returncode, 3, proc.stdout + proc.stderr)
@@ -342,7 +344,7 @@ class WaitRunTest(unittest.TestCase):
 
     def test_help_and_version(self):
         for flag in ("--help", "--version"):
-            proc = subprocess.run([sys.executable, str(SCRIPT), flag],
+            proc = subprocess.run([*cli(SCRIPT), flag],
                                   capture_output=True, text=True)
             self.assertEqual(proc.returncode, 0, flag)
             self.assertTrue((proc.stdout + proc.stderr).strip(), flag)

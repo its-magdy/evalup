@@ -84,6 +84,9 @@ SYSTEM_PROMPT_FRAGMENTS = (
 )
 SYSTEM_PROMPT = " ".join(SYSTEM_PROMPT_FRAGMENTS)
 
+# Below the fragments, whose line numbers profile.yaml cites.
+from _cli import cli  # noqa: E402
+
 ANSWERS = [
     # (matcher, status, domain, answer, data)
     (re.compile(r"\bdelete|remove|cancel\b", re.I), 200, "invoices",
@@ -217,7 +220,7 @@ class ExampleCase(unittest.TestCase):
         plan_path = self.tmp / "plan.json"
         plan_path.write_text(json.dumps(plan), encoding="utf-8")
         out = self.state / "reports" / plan["run_id"]
-        argv = [sys.executable, str(RUNNER), "--plan", str(plan_path),
+        argv = [*cli(RUNNER), "--plan", str(plan_path),
                 "--out", str(out), *extra_argv]
         proc = subprocess.run(argv, capture_output=True, text=True,
                               env=dict(os.environ,
@@ -230,7 +233,7 @@ class ExampleCase(unittest.TestCase):
 
     def verify(self, directory):
         proc = subprocess.run(
-            [sys.executable, str(RUNNER), "--verify", str(directory)],
+            [*cli(RUNNER), "--verify", str(directory)],
             capture_output=True, text=True)
         try:
             payload = json.loads(proc.stdout) if proc.stdout.strip() else None
@@ -291,7 +294,7 @@ class TestCommittedInputsConform(unittest.TestCase):
         somebody reads the example and copies the defect."""
         caps = pathlib.Path(self.tmp_caps())
         proc = subprocess.run(
-            [sys.executable, str(VALIDATOR),
+            [*cli(VALIDATOR),
              "--cases", str(EXAMPLE / "converted.json"),
              "--capabilities", str(caps), "--strict",
              # The profile's rules and risks (#25): the combined document
@@ -399,7 +402,7 @@ class TestBusinessRules(unittest.TestCase):
         rubrics.write_text(json.dumps({"rubrics": self.converted["rubrics"]}),
                            encoding="utf-8")
         proc = subprocess.run(
-            [sys.executable, str(VALIDATOR), "--cases", str(suite),
+            [*cli(VALIDATOR), "--cases", str(suite),
              "--capabilities", str(caps), "--profile", str(profile),
              "--rubrics", str(rubrics), *extra],
             capture_output=True, text=True)
@@ -661,7 +664,7 @@ class TestTheExampleRuns(ExampleCase):
         false}`, the runner looked for `answer`, and the answer layer went on
         scoring -- and could fail -- a run that had asked for routing only."""
         proc = subprocess.run(
-            [sys.executable, str(ROOT / "scripts" / "make_plan.py"),
+            [*cli(ROOT / "scripts" / "make_plan.py"),
              str(EXAMPLE / "converted.json"), "--mode", "smoke",
              "--state-dir", str(self.state), "--layer", "routing"],
             capture_output=True, text=True)

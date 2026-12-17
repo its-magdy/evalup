@@ -15,6 +15,8 @@ import tempfile
 import threading
 import unittest
 
+from _cli import cli  # noqa: E402
+
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_run_cases import (  # noqa: E402 - the shared fixtures
     SCRIPTS,
@@ -275,7 +277,7 @@ class TestSpans(unittest.TestCase):
         path = tmp / "trace.json"
         path.write_text(json.dumps(doc), encoding="utf-8")
         proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / "normalize_trace.py"), str(path),
+            [*cli(SCRIPTS / "normalize_trace.py"), str(path),
              "--trace-id", "ab" * 16], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         out = json.loads(proc.stdout)
@@ -328,7 +330,7 @@ class TestSpans(unittest.TestCase):
         path = tmp / "trace.json"
         path.write_text(json.dumps(doc), encoding="utf-8")
         proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / "normalize_trace.py"), str(path),
+            [*cli(SCRIPTS / "normalize_trace.py"), str(path),
              "--trace-id", "ab" * 16], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         out = json.loads(proc.stdout)["trajectory"]
@@ -479,7 +481,7 @@ class TestRunnerSumsEveryModelCall(SSERunnerCase):
                              "cache_write_per_mtok": "2.5"}}}),
             encoding="utf-8")
         proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / "score_cost.py"),
+            [*cli(SCRIPTS / "score_cost.py"),
              str(self.out_dir()), "--prices", str(table)],
             capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -531,7 +533,7 @@ class TestEveryRepeatIsPriced(SSERunnerCase):
             encoding="utf-8")
         cost_json = self.tmp / "cost.json"
         proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / "score_cost.py"),
+            [*cli(SCRIPTS / "score_cost.py"),
              str(self.out_dir()), "--prices", str(table),
              "-o", str(cost_json)],
             capture_output=True, text=True)

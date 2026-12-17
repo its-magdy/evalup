@@ -20,6 +20,8 @@ import threading
 import time
 import unittest
 
+from _cli import cli  # noqa: E402
+
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_run_cases import (  # noqa: E402 - the shared fixtures
     RUNNER,
@@ -798,7 +800,7 @@ class TestTurnTree(ConversationCase):
     """SS7: every sent turn on disk, and --verify holding the tree to it."""
 
     def verify(self):
-        proc = subprocess.run([sys.executable, str(RUNNER), "--verify",
+        proc = subprocess.run([*cli(RUNNER), "--verify",
                                str(self.out_dir())],
                               capture_output=True, text=True)
         return proc.returncode, json.loads(proc.stdout)
@@ -1000,14 +1002,14 @@ class TestOneConversationOneRow(ConversationCase):
         results = json.loads(path.read_text(encoding="utf-8"))
         results["summary"]["multi_turn"]["failures"] = 0
         path.write_text(json.dumps(results), encoding="utf-8")
-        proc = subprocess.run([sys.executable, str(RUNNER), "--verify",
+        proc = subprocess.run([*cli(RUNNER), "--verify",
                                str(self.out_dir())],
                               capture_output=True, text=True)
         self.assertEqual(proc.returncode, 6)
         self.assertIn("summary.multi_turn", proc.stdout)
 
     def gate(self):
-        proc = subprocess.run([sys.executable, str(SCRIPTS / "gate.py"),
+        proc = subprocess.run([*cli(SCRIPTS / "gate.py"),
                                str(self.out_dir())],
                               capture_output=True, text=True)
         return proc.stdout + proc.stderr
@@ -1197,7 +1199,7 @@ class TestCostOfAConversation(unittest.TestCase):
         prices = self.tmp / "prices.json"
         self.write_json(prices, self.PRICES)
         proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / "score_cost.py"),
+            [*cli(SCRIPTS / "score_cost.py"),
              *[str(a) for a in argv], "--prices", str(prices)],
             capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)

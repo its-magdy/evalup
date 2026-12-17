@@ -19,6 +19,8 @@ import sys
 import tempfile
 import unittest
 
+from _cli import cli  # noqa: E402
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
 QUICKSTART = ROOT / "examples" / "quickstart"
@@ -26,7 +28,7 @@ QUICKSTART = ROOT / "examples" / "quickstart"
 
 def run(script, *argv):
     proc = subprocess.run(
-        [sys.executable, str(SCRIPTS / script), *map(str, argv)],
+        [*cli(SCRIPTS / script), *map(str, argv)],
         capture_output=True, text=True, timeout=120)
     return proc.returncode, proc.stdout, proc.stderr
 

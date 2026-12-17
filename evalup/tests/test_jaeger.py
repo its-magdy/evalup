@@ -20,6 +20,8 @@ import threading
 import time
 import unittest
 
+from _cli import cli  # noqa: E402
+
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_run_cases import (  # noqa: E402 - the shared fixtures
     SCRIPTS,
@@ -272,7 +274,7 @@ class TestJaegerProbe(JaegerCase):
         path = self.tmp / "adapter.json"
         path.write_text(json.dumps(adapter), encoding="utf-8")
         proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / "run_cases.py"), "--probe",
+            [*cli(SCRIPTS / "run_cases.py"), "--probe",
              "--adapter", str(path), "--message", "hello"],
             # Not "1": the probe masks env values in its output.
             env=dict(os.environ, EVAL_USER_ID="probe-user"),
@@ -344,7 +346,7 @@ class TestJaegerReadErrors(JaegerCase):
         path = self.tmp / "adapter.json"
         path.write_text(json.dumps(adapter), encoding="utf-8")
         proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / "run_cases.py"), "--probe",
+            [*cli(SCRIPTS / "run_cases.py"), "--probe",
              "--adapter", str(path), "--message", "hello"],
             env=dict(os.environ, EVAL_USER_ID="probe-user"),
             capture_output=True, text=True, check=False)

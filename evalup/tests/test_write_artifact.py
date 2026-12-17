@@ -8,10 +8,11 @@ these tests pin the containment, both input paths and the replace semantics.
 import json
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+from _cli import cli  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "write_artifact.py"
@@ -19,7 +20,7 @@ BIN = ROOT / "bin" / "evalup"
 
 
 def run(argv, stdin=None, exe=None):
-    cmd = [sys.executable, str(exe or SCRIPT), *argv]
+    cmd = [str(exe), *argv] if exe else [*cli(SCRIPT), *argv]
     return subprocess.run(cmd, input=stdin, capture_output=True, text=True,
                           check=False, encoding="utf-8")
 

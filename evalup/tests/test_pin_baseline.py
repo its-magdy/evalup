@@ -11,6 +11,8 @@ import sys
 import tempfile
 import unittest
 
+from _cli import cli  # noqa: E402
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
 QUICKSTART = ROOT / "examples" / "quickstart"
@@ -21,7 +23,7 @@ import pin_baseline  # noqa: E402
 
 def pin(*argv):
     proc = subprocess.run(
-        [sys.executable, str(SCRIPTS / "pin_baseline.py"), *map(str, argv)],
+        [*cli(SCRIPTS / "pin_baseline.py"), *map(str, argv)],
         capture_output=True, text=True, timeout=120)
     return proc.returncode, proc.stdout, proc.stderr
 
@@ -113,7 +115,7 @@ class TestPinBaseline(unittest.TestCase):
 
     def test_dot_from_inside_the_run_directory(self):
         proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / "pin_baseline.py"), "."],
+            [*cli(SCRIPTS / "pin_baseline.py"), "."],
             capture_output=True, text=True, timeout=120, cwd=self.run_dir)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertTrue(self.pointer.exists())

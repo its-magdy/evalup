@@ -14,6 +14,8 @@ import sys
 import tempfile
 import unittest
 
+from _cli import cli  # noqa: E402
+
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_example import ROOT, ExampleCase  # noqa: E402
 
@@ -27,7 +29,7 @@ MODEL = "claude-opus-5-5"
 
 
 def script(name, *argv):
-    proc = subprocess.run([sys.executable, str(SCRIPTS / name), *map(str, argv)],
+    proc = subprocess.run([*cli(SCRIPTS / name), *map(str, argv)],
                           capture_output=True, text=True, timeout=60)
     try:
         out = json.loads(proc.stdout)
@@ -971,13 +973,13 @@ class TestTheWall(ExampleCase):
                   "verdicts_for_stats.jsonl", "manifest.yaml")}
         files.update({p.relative_to(out).as_posix(): p.read_bytes()
                       for p in (out / "cases").rglob("verdict.json")})
-        gate = subprocess.run([sys.executable, str(SCRIPTS / "gate.py"),
+        gate = subprocess.run([*cli(SCRIPTS / "gate.py"),
                                str(out)], capture_output=True, text=True)
         verify = subprocess.run(
-            [sys.executable, str(SCRIPTS / "run_cases.py"), "--verify",
+            [*cli(SCRIPTS / "run_cases.py"), "--verify",
              str(out)], capture_output=True, text=True)
         vfs = str(out / "verdicts_for_stats.jsonl")
-        stats = subprocess.run([sys.executable, str(SCRIPTS / "stats.py"),
+        stats = subprocess.run([*cli(SCRIPTS / "stats.py"),
                                 vfs, vfs], capture_output=True, text=True)
         return files, (gate.returncode, gate.stdout), \
             (verify.returncode, verify.stdout), (stats.returncode, stats.stdout)

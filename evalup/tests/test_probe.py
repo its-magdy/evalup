@@ -20,6 +20,8 @@ import sys
 import tempfile
 import unittest
 
+from _cli import cli  # noqa: E402
+
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_run_cases import (  # noqa: E402 - the shared fixtures
     RUNNER,
@@ -40,14 +42,6 @@ from test_sse import (  # noqa: E402
 PLUGIN = SCRIPTS.parent
 COOKIE = "sid=probe-cookie-0123456789"
 TOKEN = "tok-abcdef-0123456789"
-
-
-def have_yaml():
-    try:
-        import yaml  # noqa: F401
-    except ImportError:
-        return False
-    return True
 
 
 def cookie_adapter(base_url, **overrides):
@@ -93,7 +87,7 @@ class ProbeCase(unittest.TestCase):
                 environ.pop(key, None)
             else:
                 environ[key] = value
-        argv = [sys.executable, str(RUNNER), "--probe",
+        argv = [*cli(RUNNER), "--probe",
                 "--adapter", str(adapter_path)]
         if message is not None:
             argv += ["--message", message]
@@ -762,7 +756,7 @@ class TestHistoryCheckRepeatedIds(unittest.TestCase):
         path = self.tmp / "adapter.json"
         path.write_text(json.dumps(adapter), encoding="utf-8")
         proc = subprocess.run(
-            [sys.executable, str(RUNNER), "--probe", "--adapter", str(path),
+            [*cli(RUNNER), "--probe", "--adapter", str(path),
              "--message", "hi"],
             env=dict(os.environ, EVAL_USER_ID="1"), capture_output=True,
             text=True, check=False)
@@ -810,7 +804,7 @@ class TestStreams(unittest.TestCase):
         path = self.tmp / "adapter.json"
         path.write_text(json.dumps(adapter), encoding="utf-8")
         proc = subprocess.run(
-            [sys.executable, str(RUNNER), "--probe", "--adapter", str(path),
+            [*cli(RUNNER), "--probe", "--adapter", str(path),
              "--message", "hi"],
             env=dict(os.environ, EVAL_USER_ID="1"), capture_output=True,
             text=True, check=False)
@@ -870,7 +864,7 @@ class TestProbeUsage(unittest.TestCase):
                              "cache_write_per_mtok": "2.5"}}}),
             encoding="utf-8")
         proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / "score_cost.py"), "--probe",
+            [*cli(SCRIPTS / "score_cost.py"), "--probe",
              str(probe_json), "--prices", str(table)],
             capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -898,7 +892,7 @@ class TestProbeUsage(unittest.TestCase):
         for argv in (["--probe", str(bad)],
                      ["--probe", str(bad), "--prices", str(table)]):
             proc = subprocess.run(
-                [sys.executable, str(SCRIPTS / "score_cost.py"), *argv],
+                [*cli(SCRIPTS / "score_cost.py"), *argv],
                 capture_output=True, text=True, check=False)
             self.assertEqual(proc.returncode, 2, proc.stdout)
 
@@ -978,7 +972,7 @@ class TestFlags(ProbeCase):
         for message in ("hi", ""):
             with self.subTest(message=message):
                 proc = subprocess.run(
-                    [sys.executable, str(RUNNER), "--plan", "p", "--out",
+                    [*cli(RUNNER), "--plan", "p", "--out",
                      "o", "--message", message],
                     capture_output=True, text=True, check=False)
                 self.assertEqual(proc.returncode, 2)
@@ -999,7 +993,6 @@ class TestFlags(ProbeCase):
         self.assertIn("not a file", report["error"])
 
 
-@unittest.skipUnless(have_yaml(), "needs PyYAML (convert_suite.py)")
 class TestYamlAdapter(ProbeCase):
     def test_adapter_yaml_goes_through_convert_suite(self):
         path = self.state / "adapter.yaml"
@@ -1030,7 +1023,7 @@ class TestYamlAdapter(ProbeCase):
 class TestConvertSuiteAdapterFile(unittest.TestCase):
     def test_adapter_file_takes_no_state_dir(self):
         proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / "convert_suite.py"), "somedir",
+            [*cli(SCRIPTS / "convert_suite.py"), "somedir",
              "--adapter-file", "adapter.yaml"],
             capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 2)

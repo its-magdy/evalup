@@ -10,15 +10,16 @@ import pathlib
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
+
+from _cli import cli  # noqa: E402
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "scripts"
 
 
 def run(script, *argv):
-    proc = subprocess.run([sys.executable, str(SCRIPTS / script), *argv],
+    proc = subprocess.run([*cli(SCRIPTS / script), *argv],
                           capture_output=True, text=True, timeout=60)
     return proc.returncode, proc.stdout, proc.stderr
 

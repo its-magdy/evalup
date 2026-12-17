@@ -14,6 +14,8 @@ import sys
 import tempfile
 import unittest
 
+from _cli import cli  # noqa: E402
+
 SCRIPT = (pathlib.Path(__file__).resolve().parent.parent / "scripts"
           / "validate_cases.py")
 sys.path.insert(0, str(SCRIPT.parent))
@@ -21,7 +23,7 @@ from _common import conversation_turns, overlay_expect  # noqa: E402
 
 
 def run_validate(*argv, stdin=None):
-    proc = subprocess.run([sys.executable, str(SCRIPT), *[str(a) for a in argv]],
+    proc = subprocess.run([*cli(SCRIPT), *[str(a) for a in argv]],
                           input=stdin, capture_output=True, text=True)
     try:
         payload = json.loads(proc.stdout)
@@ -207,7 +209,7 @@ class TestCleanSuite(ValidateTest):
         self.assertEqual(out["summary"]["cases"], 1)
 
     def test_version_flag(self):
-        proc = subprocess.run([sys.executable, str(SCRIPT), "--version"],
+        proc = subprocess.run([*cli(SCRIPT), "--version"],
                               capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0)
         self.assertIn("evalup harness", proc.stdout)

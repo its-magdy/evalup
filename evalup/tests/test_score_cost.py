@@ -36,6 +36,8 @@ import sys
 import tempfile
 import unittest
 
+from _cli import cli  # noqa: E402
+
 SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "scripts"
 SCRIPT = SCRIPTS / "score_cost.py"
 
@@ -45,7 +47,7 @@ import score_cost  # noqa: E402  - imported for the exact statistics
 
 def run_script(*argv):
     proc = subprocess.run(
-        [sys.executable, str(SCRIPT), *[str(a) for a in argv]],
+        [*cli(SCRIPT), *[str(a) for a in argv]],
         capture_output=True, text=True)
     try:
         payload = json.loads(proc.stdout)
@@ -1440,7 +1442,7 @@ class TestAgainstTheRealRunner(unittest.TestCase):
         plan_path.write_text(json.dumps(plan), encoding="utf-8")
         import os
         proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / "run_cases.py"),
+            [*cli(SCRIPTS / "run_cases.py"),
              "--plan", str(plan_path),
              "--out", str(state / "reports" / run_id)],
             capture_output=True, text=True,
@@ -1497,7 +1499,7 @@ class TestAgainstTheRealRunner(unittest.TestCase):
         plan_path.write_text(json.dumps(plan), encoding="utf-8")
         import os
         proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / "run_cases.py"),
+            [*cli(SCRIPTS / "run_cases.py"),
              "--plan", str(plan_path),
              "--out", str(state / "reports" / run_id)],
             capture_output=True, text=True,

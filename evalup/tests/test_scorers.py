@@ -18,6 +18,8 @@ import sys
 import tempfile
 import unittest
 
+from _cli import cli  # noqa: E402
+
 SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "scripts"
 
 # The Python floor README.md advertises. 3.9 is past upstream end-of-life
@@ -30,7 +32,7 @@ PY_FLOOR = (3, 9)
 
 def run_script(name, *argv):
     proc = subprocess.run(
-        [sys.executable, str(SCRIPTS / name), *[str(a) for a in argv]],
+        [*cli(SCRIPTS / name), *[str(a) for a in argv]],
         capture_output=True, text=True)
     try:
         payload = json.loads(proc.stdout)
@@ -2003,7 +2005,7 @@ class TestHarnessVersion(ScorerTest):
         seen = set()
         for name in CLI_SCRIPTS:
             proc = subprocess.run(
-                [sys.executable, str(SCRIPTS / name), "--version"],
+                [*cli(SCRIPTS / name), "--version"],
                 capture_output=True, text=True)
             self.assertEqual(proc.returncode, 0, f"{name}: {proc.stderr}")
             seen.add((proc.stdout + proc.stderr).strip())
@@ -2014,7 +2016,7 @@ class TestHarnessVersion(ScorerTest):
             (SCRIPTS.parent / ".claude-plugin" / "plugin.json")
             .read_text(encoding="utf-8"))
         proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / "stats.py"), "--version"],
+            [*cli(SCRIPTS / "stats.py"), "--version"],
             capture_output=True, text=True)
         self.assertIn(manifest["version"], proc.stdout + proc.stderr,
                       "HARNESS_VERSION drifted from plugin.json")
@@ -2785,7 +2787,7 @@ class TestEncodingContract(ScorerTest):
     def run_in_locale(self, env_overrides, script, *argv):
         env = dict(os.environ, **env_overrides)
         proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / script), *[str(x) for x in argv]],
+            [*cli(SCRIPTS / script), *[str(x) for x in argv]],
             capture_output=True, text=True, env=env)
         return proc
 

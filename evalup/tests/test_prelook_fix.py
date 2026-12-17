@@ -9,20 +9,13 @@ import sys
 import tempfile
 import unittest
 
+from _cli import cli  # noqa: E402
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 from run_cases import sha256_of  # noqa: E402
-
-
-def have_yaml():
-    try:
-        import yaml  # noqa: F401
-    except ImportError:
-        return False
-    return True
-
 
 # Text a sealed case holds that must never reach the script's output.
 SEALED_INPUT = "SEALED-QUESTION-about-the-quarterly-roster"
@@ -53,8 +46,6 @@ notes: ""
 """
 
 
-@unittest.skipUnless(have_yaml(), "PyYAML not installed; prelook_fix.py "
-                     "reads the suite through convert_suite.py")
 class TestPrelookFix(unittest.TestCase):
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
@@ -99,7 +90,7 @@ class TestPrelookFix(unittest.TestCase):
 
     def run_fix(self, *argv, fix=None):
         env = dict(os.environ, EVALUP_NO_UV="1")
-        args = [sys.executable, str(SCRIPTS / "prelook_fix.py"),
+        args = [*cli(SCRIPTS / "prelook_fix.py"),
                 str(self.state), *argv]
         if fix is not False:
             args += ["--transformation", json.dumps(fix or self.fix),
@@ -110,7 +101,7 @@ class TestPrelookFix(unittest.TestCase):
 
     def converted(self):
         proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / "convert_suite.py"),
+            [*cli(SCRIPTS / "convert_suite.py"),
              str(self.state)], capture_output=True, text=True, timeout=60,
             check=True)
         doc = json.loads(proc.stdout)
@@ -303,7 +294,7 @@ class TestPrelookFix(unittest.TestCase):
                     "statement": "s", "op": "delete",
                     "path": "expect.args.search", "from": {"q": "x"}}
                 proc = subprocess.run(
-                    [sys.executable, str(SCRIPTS / "prelook_fix.py"),
+                    [*cli(SCRIPTS / "prelook_fix.py"),
                      str(self.state), "--transformation",
                      json.dumps(fix), "--motivated-by", case_id],
                     capture_output=True, text=True, timeout=120,
@@ -447,7 +438,7 @@ class TestPrelookFix(unittest.TestCase):
         self.assertEqual([t["template_id"] for t in doc["sealed_templates"]],
                          ["ho_shifts"])
         proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / "convert_suite.py"),
+            [*cli(SCRIPTS / "convert_suite.py"),
              str(self.state), "--templates"], capture_output=True, text=True,
             timeout=60, check=True)
         files = {t["template_id"]: t["file"]
@@ -463,7 +454,7 @@ class TestPrelookFix(unittest.TestCase):
         (nested / "ho_nested.yaml").write_text(
             f"oracle: {{fact: {SEALED_ORACLE}}}\n", encoding="utf-8")
         proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / "convert_suite.py"),
+            [*cli(SCRIPTS / "convert_suite.py"),
              str(self.state), "--templates"], capture_output=True, text=True,
             timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stdout)
@@ -474,7 +465,7 @@ class TestPrelookFix(unittest.TestCase):
         (nested / "ho_nested.yaml").write_text(
             f"oracle: {{fact: {SEALED_ORACLE}\n", encoding="utf-8")
         proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / "convert_suite.py"),
+            [*cli(SCRIPTS / "convert_suite.py"),
              str(self.state), "--templates"], capture_output=True, text=True,
             timeout=60)
         self.assertEqual(proc.returncode, 2)
@@ -505,13 +496,10 @@ class TestSealedTemplatesStayOutOfReaders(unittest.TestCase):
     cannot reach a page, a judge prompt or a report through them."""
 
     def test_no_reader_opens_a_templates_dir(self):
-        # The .ts twins too, until the cutover deletes the .py (stage 5-B).
         for name in ("build_review_viewer", "judge_run", "rule_report"):
-            for ext in (".py", ".ts"):
-                with self.subTest(script=name + ext):
-                    text = (SCRIPTS / (name + ext)).read_text(
-                        encoding="utf-8")
-                    self.assertNotIn("templates", text)
+            with self.subTest(script=name + ".ts"):
+                text = (SCRIPTS / (name + ".ts")).read_text(encoding="utf-8")
+                self.assertNotIn("templates", text)
 
 
 if __name__ == "__main__":

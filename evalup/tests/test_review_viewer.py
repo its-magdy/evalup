@@ -31,9 +31,10 @@ import json
 import pathlib
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
+
+from _cli import cli  # noqa: E402
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "scripts"
 
@@ -44,7 +45,7 @@ IMG = '<img src=x onerror=alert(1)>'
 
 def run_viewer(*argv):
     proc = subprocess.run(
-        [sys.executable, str(SCRIPTS / "build_review_viewer.py"),
+        [*cli(SCRIPTS / "build_review_viewer.py"),
          *[str(a) for a in argv]],
         capture_output=True, text=True)
     return proc.returncode, proc.stdout, proc.stderr

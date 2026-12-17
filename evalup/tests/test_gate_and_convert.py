@@ -16,13 +16,15 @@ import sys
 import tempfile
 import unittest
 
+from _cli import cli  # noqa: E402
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
 QUICKSTART = ROOT / "examples" / "quickstart"
 
 
 def run(script, *argv):
-    proc = subprocess.run([sys.executable, str(SCRIPTS / script), *argv],
+    proc = subprocess.run([*cli(SCRIPTS / script), *argv],
                           capture_output=True, text=True, timeout=60)
     return proc.returncode, proc.stdout, proc.stderr
 
@@ -660,7 +662,7 @@ class TestMakePlan(TempDirTest):
         plan_path = self.tmp / "plan.json"
         plan_path.write_text(json.dumps(plan), encoding="utf-8")
         proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / "run_cases.py"), "--plan",
+            [*cli(SCRIPTS / "run_cases.py"), "--plan",
              str(plan_path), "--out",
              str(self.state / "reports" / plan["run_id"]), "--dry-run"],
             capture_output=True, text=True, timeout=60,
@@ -688,7 +690,7 @@ class TestMakePlan(TempDirTest):
         plan_path = self.tmp / "plan.json"
         plan_path.write_text(json.dumps(plan), encoding="utf-8")
         proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / "run_cases.py"), "--plan",
+            [*cli(SCRIPTS / "run_cases.py"), "--plan",
              str(plan_path), "--out",
              str(self.state / "reports" / plan["run_id"]), "--dry-run"],
             capture_output=True, text=True, timeout=60,
@@ -769,7 +771,7 @@ class TestMakePlan(TempDirTest):
         plan_path = self.tmp / "plan.json"
         plan_path.write_text(json.dumps(plan), encoding="utf-8")
         proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / "run_cases.py"), "--plan",
+            [*cli(SCRIPTS / "run_cases.py"), "--plan",
              str(plan_path), "--out",
              str(self.state / "reports" / plan["run_id"]), "--dry-run"],
             capture_output=True, text=True, timeout=60,
@@ -1113,167 +1115,52 @@ class TestMakePlan(TempDirTest):
                 self.assertIn(needle, payload["error"])
 
 
-def have_yaml():
-    try:
-        import yaml  # noqa: F401
-    except ImportError:
-        return False
-    return True
-
-
-def ts_convert_suite():
-    """True when the port's oracle (tests/ts_oracle, EVALUP_IMPL=ts) starts
-    convert_suite.ts in the .py's place. Until the cutover's switch (stage
-    5-B), when the TypeScript is the only answer and the Python branches
-    below go (handoff doc §11)."""
-    if os.environ.get("EVALUP_IMPL") != "ts":
-        return False
-    only = os.environ.get("EVALUP_TS_ONLY")
-    return not only or "convert_suite" in only.replace(" ", "").split(",")
-
-
 class TestConvertSuiteSelfCheck(TempDirTest):
-    """#11: /evalup:start and the README's install check run --self-check so
-    a missing PyYAML shows in minute one, not at generate's conversion."""
+    """#11: /evalup:start and the README's install check run --self-check.
+    convert_suite reads YAML with its own reader (scripts/_yaml11.ts), so
+    since 0.4.0 the answer needs no PyYAML and never starts uv: it says ok
+    and names the Bun it runs on (docs/python-differences.md)."""
 
-    def assert_ts_answer(self, rc, out, err, log=None):
-        """The TypeScript's answer: it reads YAML with its own _yaml11, so
-        --self-check always succeeds, names Bun, and never starts uv."""
-        self.assertEqual(rc, 0, out + err)
-        doc = json.loads(out)
-        self.assertEqual(sorted(doc), ["ok", "python", "pyyaml"])
-        self.assertEqual((doc["ok"], doc["pyyaml"]), (True, "_yaml11"))
-        self.assertTrue(os.path.isabs(doc["python"]), doc)
-        self.assertTrue(os.access(doc["python"], os.X_OK), doc)
-        if log is not None:
-            self.assertEqual(self.calls(log), [])
-
-    def self_check(self, hide_yaml, path=None, **extra_env):
+    def self_check(self, path, **extra_env):
         env = dict(os.environ)
-        # No uv on PATH unless a test puts its fake there: the real one
-        # would fetch PyYAML from the network.
-        env["PATH"] = path if path is not None else str(self.tmp / "no-bin")
-        env.pop("EVALUP_NO_UV", None)
-        env.pop("EVALUP_PYYAML_VIA_UV", None)
+        env["PATH"] = path
         env.update(extra_env)
-        if hide_yaml:
-            # A `yaml` package ahead of site-packages whose import fails is
-            # what a Python without PyYAML looks like to the script.
-            shadow = self.tmp / "shadow" / "yaml"
-            shadow.mkdir(parents=True)
-            (shadow / "__init__.py").write_text(
-                "raise ImportError('PyYAML hidden by the test')\n",
-                encoding="utf-8")
-            env["PYTHONPATH"] = str(shadow.parent)
         proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / "convert_suite.py"), "--self-check"],
+            [*cli("convert_suite"), "--self-check"],
             capture_output=True, text=True, timeout=60, env=env)
         return proc.returncode, proc.stdout, proc.stderr
 
-    def test_without_pyyaml_it_fails_with_the_install_hint(self):
-        rc, out, err = self.self_check(hide_yaml=True)
-        if ts_convert_suite():
-            return self.assert_ts_answer(rc, out, err)
-        self.assertEqual(rc, 2, out + err)
-        message = json.loads(out)["error"]
-        self.assertIn("needs PyYAML", message)
-        self.assertIn("pip install --user pyyaml", message)
-        self.assertNotIn("Traceback", err)
-
-    @unittest.skipUnless(have_yaml(), "PyYAML not installed")
-    def test_with_pyyaml_it_reports_the_version_and_reads_nothing(self):
-        rc, out, err = self.self_check(hide_yaml=False)
-        if ts_convert_suite():
-            return self.assert_ts_answer(rc, out, err)
-        self.assertEqual(rc, 0, out + err)
-        doc = json.loads(out)
-        self.assertIs(doc["ok"], True)
-        self.assertTrue(doc["pyyaml"])
-        self.assertEqual(doc["python"], sys.executable)
-
-    def fake_uv(self, probe_fails=False, rerun_has_yaml=True):
-        """A `uv` on PATH that logs its argv and runs `python ...` on this
-        interpreter. "Providing PyYAML" is a stub `yaml` put ahead of the
-        test's shadow, so no test needs the network or a real PyYAML."""
+    def fake_uv(self):
+        """A `uv` on PATH that logs its argv: the Python's fallback started
+        it to fetch PyYAML."""
         bin_dir = self.tmp / "bin"
-        stub = self.tmp / "stub"
-        (stub / "yaml").mkdir(parents=True, exist_ok=True)
-        (stub / "yaml" / "__init__.py").write_text("__version__ = 'stub'\n",
-                                                   encoding="utf-8")
         bin_dir.mkdir(exist_ok=True)
         log = self.tmp / "uv.log"
         uv = bin_dir / "uv"
-        # A /bin/sh wrapper, because a shebang cannot hold a path with a
-        # space in it (a checkout under "Open Source/", say).
-        uv.write_text(f'#!/bin/sh\nexec "{sys.executable}" '
-                      f'"{bin_dir / "fake_uv.py"}" "$@"\n', encoding="utf-8")
-        (bin_dir / "fake_uv.py").write_text(
-            "import json, os, sys\n"
-            f"with open({str(log)!r}, 'a') as fh:\n"
-            "    fh.write(json.dumps(sys.argv[1:]) + '\\n')\n"
-            "args = sys.argv[1:]\n"
-            "rest = args[args.index('python') + 1:]\n"
-            "probe = rest[:1] == ['-c']\n"
-            f"if probe and {probe_fails!r}:\n"
-            "    sys.stderr.write('error: no network\\n'); sys.exit(1)\n"
-            f"if probe or {rerun_has_yaml!r}:\n"
-            f"    os.environ['PYTHONPATH'] = {str(stub)!r}\n"
-            f"os.execv({sys.executable!r}, [{sys.executable!r}] + rest)\n",
-            encoding="utf-8")
+        uv.write_text(f'#!/bin/sh\necho "$@" >> "{log}"\nexit 1\n',
+                      encoding="utf-8")
         uv.chmod(0o755)
         return str(bin_dir), log
 
-    def calls(self, log):
-        if not log.exists():
-            return []
-        return [json.loads(line) for line in
-                log.read_text(encoding="utf-8").splitlines()]
-
-    def test_without_pyyaml_it_reruns_itself_under_uv(self):
-        path, log = self.fake_uv()
-        rc, out, err = self.self_check(hide_yaml=True, path=path)
-        if ts_convert_suite():
-            return self.assert_ts_answer(rc, out, err, log)
+    def assert_answer(self, rc, out, err):
         self.assertEqual(rc, 0, out + err)
         doc = json.loads(out)
-        self.assertEqual((doc["ok"], doc["pyyaml"], doc["via"]),
-                         (True, "stub", "uv"))
-        probe, rerun = self.calls(log)
-        script = str(SCRIPTS / "convert_suite.py")
-        head = ["run", "--no-project", "--quiet", "--python", sys.executable,
-                "--with", "pyyaml", "python"]
-        self.assertEqual(probe, head + ["-c", "import yaml"])
-        self.assertEqual(rerun, head + [script, "--self-check"])
+        self.assertEqual(list(doc), ["ok", "pyyaml", "python"])
+        self.assertEqual((doc["ok"], doc["pyyaml"]), (True, "_yaml11"))
+        self.assertTrue(os.path.isabs(doc["python"]), doc)
+        self.assertTrue(os.access(doc["python"], os.X_OK), doc)
+        self.assertEqual(err, "")
 
-    def test_a_uv_that_cannot_provide_pyyaml_is_the_hint_plus_its_error(self):
-        path, log = self.fake_uv(probe_fails=True)
-        rc, out, err = self.self_check(hide_yaml=True, path=path)
-        if ts_convert_suite():
-            return self.assert_ts_answer(rc, out, err, log)
-        self.assertEqual(rc, 2, out + err)
-        message = json.loads(out)["error"]
-        self.assertIn("pip install --user pyyaml", message)
-        self.assertIn("could not provide PyYAML: error: no network", message)
-        self.assertEqual(len(self.calls(log)), 1)
+    def test_it_says_ok_and_names_the_bun_it_runs_on(self):
+        self.assert_answer(*self.self_check(str(self.tmp / "no-bin")))
 
-    def test_a_rerun_that_still_lacks_pyyaml_stops_instead_of_looping(self):
-        path, log = self.fake_uv(rerun_has_yaml=False)
-        rc, out, err = self.self_check(hide_yaml=True, path=path)
-        if ts_convert_suite():
-            return self.assert_ts_answer(rc, out, err, log)
-        self.assertEqual(rc, 2, out + err)
-        self.assertIn("Already re-run under uv", json.loads(out)["error"])
-        self.assertEqual(len(self.calls(log)), 2)  # one probe, one re-run
-
-    def test_evalup_no_uv_turns_the_fallback_off(self):
-        path, log = self.fake_uv()
-        rc, out, err = self.self_check(hide_yaml=True, path=path,
-                                       EVALUP_NO_UV="1")
-        if ts_convert_suite():
-            return self.assert_ts_answer(rc, out, err, log)
-        self.assertEqual(rc, 2, out + err)
-        self.assertIn("needs PyYAML", json.loads(out)["error"])
-        self.assertEqual(self.calls(log), [])
+    def test_it_never_starts_uv(self):
+        for extra in ({}, {"EVALUP_NO_UV": "1"},
+                      {"EVALUP_PYYAML_VIA_UV": "1"}):
+            with self.subTest(env=extra):
+                path, log = self.fake_uv()
+                self.assert_answer(*self.self_check(path, **extra))
+                self.assertFalse(log.exists())
 
     def test_no_state_dir_and_no_self_check_is_a_usage_error(self):
         rc, _, err = run("convert_suite.py")
@@ -1281,8 +1168,6 @@ class TestConvertSuiteSelfCheck(TempDirTest):
         self.assertIn("--self-check", err)
 
 
-@unittest.skipUnless(have_yaml(), "PyYAML not installed; convert_suite.py is "
-                                  "the one script that needs it")
 class TestConvertSuite(TempDirTest):
     def state(self):
         state = self.tmp / "state"

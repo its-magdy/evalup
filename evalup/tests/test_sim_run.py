@@ -20,6 +20,8 @@ import sys
 import tempfile
 import unittest
 
+from _cli import cli  # noqa: E402
+
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_example import ROOT, ExampleCase  # noqa: E402
 from test_judge_run import JudgeRunTest  # noqa: E402
@@ -53,7 +55,7 @@ FLAG = "--experimental-simulate"
 
 
 def script(name, *argv):
-    proc = subprocess.run([sys.executable, str(SCRIPTS / name),
+    proc = subprocess.run([*cli(SCRIPTS / name),
                            *map(str, argv)], capture_output=True, text=True,
                           timeout=120, env=dict(os.environ, EVAL_USER_ID="1"))
     try:
@@ -855,7 +857,7 @@ class TestACasePassIsUnchanged(JudgeRunTest):
 
     def test_rubrics_stay_required_without_packets(self):
         self.write_run()
-        proc = subprocess.run([sys.executable, str(SCRIPTS / "judge_run.py"),
+        proc = subprocess.run([*cli(SCRIPTS / "judge_run.py"),
                                "plan", str(self.run_dir)],
                               capture_output=True, text=True)
         self.assertEqual(proc.returncode, 2)

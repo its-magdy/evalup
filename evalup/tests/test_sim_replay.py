@@ -18,6 +18,8 @@ import sys
 import tempfile
 import unittest
 
+from _cli import cli  # noqa: E402
+
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_converse import ConverseCase, say, scenario, stop  # noqa: E402
 from test_run_cases import RUNNER, SCRIPTS  # noqa: E402
@@ -31,7 +33,7 @@ VALIDATE = SCRIPTS / "validate_cases.py"
 
 
 def lint_argv(path):
-    return [sys.executable, str(VALIDATE), "--cases", str(path),
+    return [*cli(VALIDATE), "--cases", str(path),
             "--no-capabilities"]
 
 
@@ -49,7 +51,7 @@ class ReplayCase(ConverseCase):
         self.adapter()
 
     def replay(self, *argv):
-        proc = subprocess.run([sys.executable, str(REPLAY), *argv],
+        proc = subprocess.run([*cli(REPLAY), *argv],
                               capture_output=True, text=True,
                               env=dict(os.environ, EVAL_USER_ID="1"))
         try:
@@ -85,8 +87,7 @@ class ReplayCase(ConverseCase):
         return path
 
     def as_json(self, draft):
-        proc = subprocess.run([sys.executable,
-                               str(SCRIPTS / "convert_suite.py"),
+        proc = subprocess.run([*cli(SCRIPTS / "convert_suite.py"),
                                "--replay-file", str(draft)],
                               capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stdout)
@@ -167,7 +168,7 @@ class TestReproduce(ReplayCase):
         self.assertIn(str(self.state / "simulations" / "checks"),
                       plan["run_dir"])
         proc = subprocess.run(
-            [sys.executable, str(RUNNER), "--plan", plan["plan"], "--out",
+            [*cli(RUNNER), "--plan", plan["plan"], "--out",
              plan["run_dir"]], capture_output=True, text=True,
             env=dict(os.environ, EVAL_USER_ID="1"))
         self.assertIn(proc.returncode, (0, 1, 6), proc.stdout + proc.stderr)

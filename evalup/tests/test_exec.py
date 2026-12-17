@@ -15,6 +15,8 @@ import time
 import unittest
 from unittest import mock
 
+from _cli import cli  # noqa: E402
+
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_multi_turn import conversation_case  # noqa: E402
 from test_run_cases import (  # noqa: E402 - the shared fixtures
@@ -672,7 +674,7 @@ class TestProbe(ExecRunnerCase):
         path = self.state / "adapter.json"
         path.write_text(json.dumps(plan["adapter"]), encoding="utf-8")
         proc = subprocess.run(
-            [sys.executable, str(RUNNER), "--probe", "--adapter", str(path),
+            [*cli(RUNNER), "--probe", "--adapter", str(path),
              "--message", "hi"],
             env=dict(os.environ, **(env or {})), capture_output=True,
             text=True, check=False)

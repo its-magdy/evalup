@@ -28,6 +28,8 @@ import sys
 import tempfile
 import unittest
 
+from _cli import cli  # noqa: E402
+
 SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "scripts"
 SCRIPT = SCRIPTS / "run_history.py"
 
@@ -37,7 +39,7 @@ import run_history  # noqa: E402  - imported for the exact-null arithmetic
 
 def run_script(*argv):
     proc = subprocess.run(
-        [sys.executable, str(SCRIPT), *[str(a) for a in argv]],
+        [*cli(SCRIPT), *[str(a) for a in argv]],
         capture_output=True, text=True)
     try:
         payload = json.loads(proc.stdout)
@@ -836,10 +838,10 @@ class TestOutputAndErrors(HistoryCase):
 
     def test_it_answers_help_and_version_like_every_other_script(self):
         for flag in ("--help", "--version"):
-            proc = subprocess.run([sys.executable, str(SCRIPT), flag],
+            proc = subprocess.run([*cli(SCRIPT), flag],
                                   capture_output=True, text=True)
             self.assertEqual(proc.returncode, 0, flag)
-        proc = subprocess.run([sys.executable, str(SCRIPT), "--version"],
+        proc = subprocess.run([*cli(SCRIPT), "--version"],
                               capture_output=True, text=True)
         self.assertIn(run_history.HARNESS_VERSION, proc.stdout + proc.stderr)
 
@@ -870,7 +872,7 @@ class TestAgainstTheRealRunner(unittest.TestCase):
             plan_path = tmp / "plan.json"
             plan_path.write_text(json.dumps(plan), encoding="utf-8")
             proc = subprocess.run(
-                [sys.executable, str(SCRIPTS / "run_cases.py"),
+                [*cli(SCRIPTS / "run_cases.py"),
                  "--plan", str(plan_path), "--out", str(reports / run_id)],
                 capture_output=True, text=True,
                 env=dict(**{k: v for k, v in __import__("os").environ.items()},

@@ -21,6 +21,8 @@ import sys
 import tempfile
 import unittest
 
+from _cli import cli  # noqa: E402
+
 SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "scripts"
 SCORER = SCRIPTS / "score_agreement.py"
 
@@ -30,7 +32,7 @@ import run_cases  # noqa: E402  - constructed directly for its gate method
 
 def run_scorer(*argv):
     proc = subprocess.run(
-        [sys.executable, str(SCORER), *[str(a) for a in argv]],
+        [*cli(SCORER), *[str(a) for a in argv]],
         capture_output=True, text=True)
     try:
         payload = json.loads(proc.stdout)

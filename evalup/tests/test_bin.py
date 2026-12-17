@@ -133,7 +133,6 @@ class TestDispatcher(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("usage: stats.ts ", proc.stdout)
 
-
     def test_the_working_directory_and_bun_options_change_nothing(self):
         # Bun reads the bunfig.toml (its preload) and tsconfig.json (its
         # paths) of the directory it starts in, which is the user's project,
@@ -178,9 +177,10 @@ class TestDispatcher(unittest.TestCase):
                             ("2.0.0-canary.1", True)):
             with self.subTest(version=version):
                 bun = tools / "bun"
-                bun.write_text("#!/bin/sh\n"
-                               f'[ "$1" = --version ] && {{ echo "{version}"; exit 0; }}\n'
-                               'echo RAN; exit 0\n')
+                bun.write_text(
+                    "#!/bin/sh\n"
+                    f'[ "$1" = --version ] && {{ echo "{version}"; exit 0; }}\n'
+                    "echo RAN; exit 0\n")
                 bun.chmod(0o755)
                 proc = run(["stats", "--help"], env=env)
                 if ok:
@@ -191,6 +191,7 @@ class TestDispatcher(unittest.TestCase):
                     self.assertIn("needs Bun 1.4.3 or newer; `bun --version` "
                                   f"says {version or 'nothing'}.",
                                   proc.stderr)
+
 
 class TestCheckBunHook(unittest.TestCase):
     """hooks/check-bun.sh, the SessionStart hook: silent when Bun is fine, one

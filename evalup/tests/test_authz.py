@@ -12,17 +12,18 @@ Run: python3 -m unittest discover -s tests -v   (from the plugin root)
 import json
 import pathlib
 import subprocess
-import sys
 import tempfile
 import time
 import unittest
+
+from _cli import cli  # noqa: E402
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "scripts"
 
 
 def run_script(name, *argv):
     proc = subprocess.run(
-        [sys.executable, str(SCRIPTS / name), *[str(a) for a in argv]],
+        [*cli(SCRIPTS / name), *[str(a) for a in argv]],
         capture_output=True, text=True)
     try:
         payload = json.loads(proc.stdout)
@@ -275,14 +276,14 @@ class TestScoreAuthz(ScorerTest):
 
     def test_version_flag(self):
         proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / "score_authz.py"), "--version"],
+            [*cli(SCRIPTS / "score_authz.py"), "--version"],
             capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("evalup harness", proc.stdout + proc.stderr)
 
     def test_help_does_not_crash(self):
         proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / "score_authz.py"), "--help"],
+            [*cli(SCRIPTS / "score_authz.py"), "--help"],
             capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0)
         self.assertNotIn("Traceback", proc.stderr)
