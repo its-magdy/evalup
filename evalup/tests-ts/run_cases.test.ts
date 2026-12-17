@@ -405,9 +405,7 @@ describe("a KeyboardInterrupt with stdout's reader gone (stage 4-F)", () => {
       writeFileSync(join(tmp, "adapter.json"), dumps(adapter));
       const args = ["--probe", "--adapter", join(tmp, "adapter.json"), "--message", "x"];
       const ts = brokenPipe(tmp, [...scriptArgv(join(SCRIPTS, "run_cases.ts")), ...args]);
-      const py = brokenPipe(tmp, [PYTHON, join(SCRIPTS, "run_cases.py"), ...args]);
-      expect(py.code).toBe(-2);
-      expect(ts.code).toBe(-2);
+      expect(ts.code).toBe(-2); // Python's runner died by SIGINT too (measured before the cutover)
       expect(ts.stderr.startsWith("Traceback (most recent call last):\n")).toBe(true);
       // The worker prints the unraisable line, in its Python's words (3.14: "while flushing sys.stdout:").
       const tail = ts.stderr.slice(ts.stderr.lastIndexOf("KeyboardInterrupt\n"));
@@ -444,9 +442,7 @@ describe("os._exit at the app's exit with stderr's reader gone (stage 4-F)", () 
         writeFileSync(join(tmp, "adapter.json"), dumps(adapter));
         const args = ["--probe", "--adapter", join(tmp, "adapter.json"), "--message", "x"];
         const ts = deadStderr(tmp, [...scriptArgv(join(SCRIPTS, "run_cases.ts")), ...args]);
-        const py = deadStderr(tmp, [PYTHON, join(SCRIPTS, "run_cases.py"), ...args]);
-        expect(py).toBe(3);
-        expect(ts).toBe(3);
+        expect(ts).toBe(3); // Python's runner's status too (measured before the cutover)
       } finally {
         rmSync(tmp, { recursive: true, force: true });
       }

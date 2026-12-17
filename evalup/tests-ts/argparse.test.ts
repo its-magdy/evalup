@@ -18,7 +18,7 @@ import {
   type TypeFunc,
 } from "../scripts/_argparse.ts";
 import { floatRepr, PyFloat, pyFloatFromStr, pyIntFromStr, toNumber } from "../scripts/_pynum.ts";
-import { scriptArgv } from "../scripts/_common.ts";
+import { HARNESS_VERSION, SCORING_VERSION, scriptArgv } from "../scripts/_common.ts";
 import { PYTHON, SCRIPTS } from "./twins.ts";
 
 type Tagged =
@@ -279,8 +279,8 @@ describe("the API", () => {
 
 describe("stage 4-F: an argparse exit into a stream whose reader is gone, as CPython 3.11", () => {
   // Each CLI started with stdout, stderr or both a pipe whose read end was closed before it started (a Python
-  // harness, as Bun has no os.pipe); the other stream captured. Python's own CLI beside it, compared on exit status
-  // and the captured stream. Measured on every CLI and subcommand (373 cases, .handoff/epipe/cmp.py, 4-F).
+  // harness, as Bun has no os.pipe); the other stream captured. The expected status and stream are CPython 3.11's,
+  // measured on every CLI and subcommand against the Python CLIs before the cutover (373 cases, 4-F).
   const HARNESS = [
     "import os, subprocess, sys",
     "closed = sys.argv[1]",
@@ -294,10 +294,6 @@ describe("stage 4-F: an argparse exit into a stream whose reader is gone, as CPy
   const IGNORED = "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n" +
     "BrokenPipeError: [Errno 32] Broken pipe\n";
 
-  // 3.14 words the unraisable line otherwise ("Exception ignored while flushing sys.stdout:"); the TypeScript
-  // follows 3.11, so another Python's text is not compared, only its status.
-  const PY311 = Bun.spawnSync([PYTHON, "-c", "import sys; print(sys.version_info[:2] == (3, 11))"], { stdout: "pipe" })
-    .stdout.toString().trim() === "True";
 
   function run(closed: string, argv: string[]): { code: number; captured: string } {
     const p = Bun.spawnSync([PYTHON, "-c", HARNESS, closed, ...argv], { stdout: "pipe", stderr: "inherit" });
@@ -320,21 +316,14 @@ describe("stage 4-F: an argparse exit into a stream whose reader is gone, as CPy
     ["stats", "both", ["--help"], 120, "|"],
     ["converse", "both", ["--no-such-flag"], 120, "|"],
     ["run_cases", "err", ["--help"], 0, "<help>"],
-    ["score_cost", "err", ["--version"], 0, "evalup harness 0.3.0 (scoring 1)\n|"],
+    ["score_cost", "err", ["--version"], 0, `evalup harness ${HARNESS_VERSION} (scoring ${SCORING_VERSION})\n|`],
   ];
   for (const [cli, closed, args, code, captured] of cases) {
     test(`${cli} ${args.join(" ") || "(no command)"}, ${closed} closed: status ${code}`, () => {
       const ts = run(closed, [...scriptArgv(join(SCRIPTS, `${cli}.ts`)), ...args]);
-      const py = run(closed, [PYTHON, join(SCRIPTS, `${cli}.py`), ...args]);
       expect(ts.code).toBe(code);
-      expect(py.code).toBe(code);
-      if (captured === "<help>") {
-        expect(ts.captured.startsWith("usage: ")).toBe(true);
-        expect(py.captured.startsWith("usage: ")).toBe(true);
-      } else {
-        expect(ts.captured).toBe(captured);
-        if (PY311) expect(py.captured).toBe(captured);
-      }
+      if (captured === "<help>") expect(ts.captured.startsWith("usage: ")).toBe(true);
+      else expect(ts.captured).toBe(captured);
     });
   }
 });

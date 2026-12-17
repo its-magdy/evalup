@@ -8,7 +8,7 @@ from `.github/workflows/ci.yml`'s SHARD_* env, so the two cannot drift, and
 like CI it refuses to run unless every test file matches exactly one glob.
 
 Not pytest-xdist: its workers pickle subTest parameters, and one test passes a
-pathlib.Path (ci.yml says so above the floor-3-9 job).
+pathlib.Path.
 
 Usage, from evalup/:  python3 tests/run_shards.py
 Exit 0 every shard passed; 1 a shard failed (its full output is printed);

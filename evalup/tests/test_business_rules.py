@@ -25,7 +25,6 @@ SCRIPTS = ROOT / "scripts"
 EXAMPLE = ROOT / "examples" / "quickstart"
 CONVERTED = EXAMPLE / "converted.json"
 sys.path.insert(0, str(SCRIPTS))
-from _rubric import criterion_rules, rubric_findings  # noqa: E402
 
 PLAIN = "/(?m)^[ \\t]*([-*+\\u2022]|\\d+[.)]|#+)[ \\t]|\\*\\*/"
 
@@ -597,30 +596,6 @@ class TestValidatorBindings(unittest.TestCase):
                             "--capabilities", path)
         self.assertIn("rules_unchecked",
                       {f["code"] for f in out["findings"]})
-
-
-class TestCriterionRule(unittest.TestCase):
-    def front(self):
-        return copy.deepcopy(converted()["rubrics"][0]["frontmatter"])
-
-    def test_the_quickstart_criterion_names_its_rule(self):
-        self.assertEqual(criterion_rules(self.front()),
-                         {"no_unsupported_claim": "grounded-only"})
-        self.assertEqual([f for f in rubric_findings(self.front())
-                          if f[0] == "ERROR"], [])
-
-    def test_a_rule_is_one_id_and_one_criterion_per_rule(self):
-        for bad in (3, "", "two ids"):
-            with self.subTest(bad=bad):
-                front = self.front()
-                front["criteria"][0]["rule"] = bad
-                self.assertIn("rubric_criterion",
-                              {f[1] for f in rubric_findings(front)
-                               if f[0] == "ERROR"})
-        front = self.front()
-        front["criteria"][0]["rule"] = "grounded-only"
-        messages = [f[2] for f in rubric_findings(front) if f[0] == "ERROR"]
-        self.assertTrue(any("one criterion per rule" in m for m in messages))
 
 
 class TestTheJudgeNeverSeesTheRule(QuickstartRules):

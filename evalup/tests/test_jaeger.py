@@ -34,7 +34,6 @@ from test_run_cases import (  # noqa: E402 - the shared fixtures
 )
 
 sys.path.insert(0, str(SCRIPTS))
-import _jaeger  # noqa: E402
 
 PREFIX = "/api/v3/traces/"
 
@@ -367,55 +366,6 @@ class TestJaegerReadErrors(JaegerCase):
             if path.is_file():
                 with self.subTest(path=path.name):
                     self.assertNotIn(secret, path.read_text(errors="replace"))
-
-
-class TestJaegerParse(unittest.TestCase):
-    """api_v3's GetTrace body, as the grpc-gateway sends it."""
-
-    SPAN = {"traceId": "ab" * 16, "spanId": "cd" * 8, "name": "x"}
-
-    def chunk(self, n):
-        return json.dumps({"result": {"resourceSpans": [
-            {"scopeSpans": [{"spans": [self.SPAN] * n}]}]}})
-
-    def test_one_object(self):
-        self.assertEqual(_jaeger.span_count(_jaeger.parse(self.chunk(2))), 2)
-
-    def test_streamed_chunks_are_all_kept(self):
-        body = self.chunk(1) + "\n" + self.chunk(2) + "\n"
-        self.assertEqual(_jaeger.span_count(_jaeger.parse(body)), 3)
-
-    def test_not_found_is_no_spans_not_an_error(self):
-        for body in ('{"error": {"httpCode": 404, "message": "No traces found"}}',
-                     '{"error": {"grpcCode": 5, "message": "trace not found"}}',
-                     '{"error": {"code": 5, "message": "trace not found"}}'):
-            with self.subTest(body=body):
-                self.assertEqual(_jaeger.parse(body), [])
-
-    def test_any_other_error_or_shape_raises(self):
-        for body in ('{"error": {"httpCode": 500, "message": "storage down"}}',
-                     '{"result": {"resourceSpans": 3}}', "not json", "[1]"):
-            with self.subTest(body=body), \
-                    self.assertRaises(_jaeger.JaegerError):
-                _jaeger.parse(body)
-
-    def test_malformed_shapes_count_as_no_spans(self):
-        self.assertEqual(_jaeger.span_count(
-            [1, {"scopeSpans": 3}, {"scopeSpans": [{"spans": 4}, 5]}]), 0)
-        self.assertEqual(_jaeger.span_count("x"), 0)
-
-    def test_location_checks(self):
-        self.assertIsNone(_jaeger.location_error("http://localhost:16686"))
-        self.assertIsNone(_jaeger.location_error("https://jaeger.example/q/"))
-        for bad in (None, "", "file:///tmp/x", "localhost:16686",
-                    "http://h:1/?a=b", "http://localhost:1668x",
-                    "http://[::1:16686"):
-            with self.subTest(location=bad):
-                self.assertIsNotNone(_jaeger.location_error(bad))
-
-    def test_the_id_is_quoted_into_the_path(self):
-        self.assertEqual(_jaeger.trace_url("http://h:1/", "a/b"),
-                         "http://h:1/api/v3/traces/a%2Fb")
 
 
 if __name__ == "__main__":

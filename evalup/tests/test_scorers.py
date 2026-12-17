@@ -14,7 +14,6 @@ import os
 import pathlib
 import re
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -254,43 +253,6 @@ class TestTrajectoryAnyOf(ScorerTest):
             rc, out, _ = self.run_any_of(["a"], tools)
             self.assertEqual(rc, 2, tools)
             self.assertIn("error", out, tools)
-
-    def test_without_any_of_output_is_byte_identical(self):
-        """Every case WITHOUT any_of prints exactly what it printed before
-        any_of existed. trajectory_golden.json holds main's stdout and exit
-        code (as of 2026-11-21, before #51) over a matrix of trajectories x
-        expectations: every mode, forbidden, NFC, errored calls with and
-        without --fail-on-errored-calls, and each malformed shape."""
-        import contextlib
-        import io
-        import unittest.mock
-        golden = json.loads(
-            (pathlib.Path(__file__).parent / "trajectory_golden.json")
-            .read_text(encoding="utf-8"))
-        self.assertGreater(len(golden), 200)
-        sys.path.insert(0, str(SCRIPTS))
-        try:
-            import trajectory_match
-        finally:
-            sys.path.remove(str(SCRIPTS))
-        t = self.tmp / "t.json"
-        e = self.tmp / "e.json"
-        for row in golden:
-            t.write_text(json.dumps({"tool_calls": row["tool_calls"]}),
-                         encoding="utf-8")
-            e.write_text(json.dumps(row["expect"]), encoding="utf-8")
-            buf, rc = io.StringIO(), 0
-            argv = ["trajectory_match.py", str(t), str(e), *row["flags"]]
-            with contextlib.redirect_stdout(buf), \
-                    unittest.mock.patch.object(sys, "argv", argv):
-                try:
-                    trajectory_match.main()
-                except SystemExit as exc:
-                    rc = exc.code
-            with self.subTest(expect=row["expect"], flags=row["flags"],
-                              calls=row["tool_calls"]):
-                self.assertEqual((rc, buf.getvalue()),
-                                 (row["rc"], row["stdout"]))
 
 
 class TestDetectLoops(ScorerTest):
@@ -815,7 +777,7 @@ class TestOptimizeReadsWhatExists(ScorerTest):
         self.assertIn('"schema_version": 1', analyze)
         self.assertNotIn("`analyze --cluster`\n   output", optimize)
         # The fallback's fields are verdicts.jsonl's own row keys.
-        runner = (SCRIPTS / "run_cases.py").read_text(encoding="utf-8")
+        runner = (SCRIPTS / "run_cases.ts").read_text(encoding="utf-8")
         for field in ("verdict", "gating", "canary", "layers", "category",
                       "failed_turn"):
             with self.subTest(field=field):
@@ -937,170 +899,8 @@ class TestOptimizeReadsWhatExists(ScorerTest):
         self.assertIn("Only once the power check has not refused", optimize)
         self.assertIn("one more regression run in the unlock's cost",
                       optimize)
-        gate = (SCRIPTS / "gate.py").read_text(encoding="utf-8")
+        gate = (SCRIPTS / "gate.ts").read_text(encoding="utf-8")
         self.assertIn("dataset_version: baseline", gate)
-
-
-class TestNoOpKeepRate(unittest.TestCase):
-    """Issue #36's acceptance test: how often does the keep rule keep an edit
-    that changed NOTHING? Seeded simulation over stats.py's own functions
-    (posterior_prob_improvement, noise_floor, keep_decision -- imported, not
-    re-derived) and the runner's own pass^k fold (run_cases.fold_repeats).
-
-    Model: n holdout cases (a 100-case suite holds out ~20, suite-sizing.md;
-    the grid runs n = 20, 50 and 200). Each case is stable (passes or fails
-    every time; 60% pass) or flaky; 10% or 30% are flaky. A flaky case passes
-    each attempt with p = 0.5 ** (1/3), the WORST case for k = 3: pass^3
-    makes the folded case verdict a coin flip (any other p folds to a less
-    noisy verdict). Champion and candidate are the same app, so every run is
-    an independent draw. The noise pair is the champion run plus one more.
-
-    What this grid measures at TRIALS = 3000, seed 36 (per look; "3 looks"
-    is three candidate looks, the most a seal allows after the two champion
-    runs):
-      new, floor    -- k=3, bar 0.95: 0.07-2.9% per look (max at n=200, 30%
-                       flaky), 0.2-7.2% across three looks.
-      new, no floor -- k=3, bar 0.95: 0.2-5.3% per look (max at n=200, 30%):
-                       a 0.95 posterior bar alone is about a one-sided 5%
-                       test, and sampling noise puts a cell above 5%.
-      old           -- k=1, bar 0.8, no floor, n=20, 20% flaky, p=0.5: 13.5%
-                       per look, 35% across the five looks the ledger allows.
-    The same grid at 20000 trials (n = 20/50/100/200 x 10/20/30% flaky)
-    gives maxima of 2.4% with the floor and 4.9% without; stats.py's
-    PER_LOOK_FALSE_KEEP (3% and 6%) sits above both, and these tests pin it
-    above every cell they run. The issue's own bar, <= 5% per look at the new
-    defaults, is asserted too; the old-default test proves the simulation can
-    tell the two rules apart. Every bound here assumes INDEPENDENT flaky
-    cases and one fixed champion; the correlated test below is the pinned
-    counter-example."""
-
-    TRIALS = 3000
-    GRID_N = (20, 50, 200)
-    GRID_FLAKY = (0.10, 0.30)
-    WORST_P = 0.5 ** (1 / 3)
-
-    @classmethod
-    def setUpClass(cls):
-        sys.path.insert(0, str(SCRIPTS))
-        try:
-            import run_cases
-            import stats
-        finally:
-            sys.path.remove(str(SCRIPTS))
-        cls.stats, cls.fold = stats, staticmethod(run_cases.fold_repeats)
-
-    def keep_rate(self, *, n, flaky, p, k, threshold, floor, looks=1,
-                  seed=36):
-        import random
-        rng = random.Random(seed)
-        st = self.stats
-        per_look = any_look = 0
-        for _ in range(self.TRIALS):
-            cases = [("flaky" if rng.random() < flaky else
-                      rng.random() < 0.6) for _ in range(n)]
-
-            def draw(cases=cases):
-                out = {}
-                for i, c in enumerate(cases):
-                    if c == "flaky":
-                        out[i] = self.fold(
-                            ["pass" if rng.random() < p else "fail"
-                             for _ in range(k)]) == "pass"
-                    else:
-                        out[i] = c
-                return out
-            champ = draw()
-            noise = (st.noise_floor(champ, draw(), list(champ))[0]
-                     if floor else None)
-            kept = False
-            for _ in range(looks):
-                cand = draw()
-                b01 = sum(1 for i in champ if not champ[i] and cand[i])
-                b10 = sum(1 for i in champ if champ[i] and not cand[i])
-                delta = (b01 - b10) / n
-                keep, _ = st.keep_decision(
-                    st.posterior_prob_improvement(b01, b10), delta,
-                    threshold, b01 + b10 if floor else None, noise)
-                per_look += keep
-                kept = kept or keep
-            any_look += kept
-        return per_look / (self.TRIALS * looks), any_look / self.TRIALS
-
-    def grid(self):
-        for n in self.GRID_N:
-            for flaky in self.GRID_FLAKY:
-                yield n, flaky
-
-    def test_new_defaults_keep_a_no_op_at_most_5_percent_per_look(self):
-        bar = self.stats.DEFAULT_BAYES_THRESHOLD
-        self.assertEqual(bar, 0.95)
-        bound = self.stats.PER_LOOK_FALSE_KEEP[True]
-        for n, flaky in self.grid():
-            with self.subTest(n=n, flaky=flaky):
-                rate, multi = self.keep_rate(
-                    n=n, flaky=flaky, p=self.WORST_P, k=3, threshold=bar,
-                    floor=True, looks=3)
-                self.assertLessEqual(rate, 0.05)
-                self.assertLessEqual(rate, bound)
-                self.assertLessEqual(multi, 3 * bound)
-
-    def test_the_bar_alone_stays_under_its_stated_bound(self):
-        bound = self.stats.PER_LOOK_FALSE_KEEP[False]
-        for n, flaky in self.grid():
-            with self.subTest(n=n, flaky=flaky):
-                rate, _ = self.keep_rate(
-                    n=n, flaky=flaky, p=self.WORST_P, k=3, threshold=0.95,
-                    floor=False)
-                self.assertLessEqual(rate, bound)
-
-    def test_correlated_flaky_cases_exceed_the_stated_bound(self):
-        """The counter-example the bound's caveat names (stats.py, THE BOUND
-        IS A MODEL'S), by EXACT enumeration -- no sampling. 20 cases: 14
-        stable, 6 flaky that pass or fail TOGETHER in a run, a fair coin per
-        run (one shared dependency, say). Noise runs A, B and each candidate
-        are independent coin flips; A is the champion. A keep needs the
-        candidate to fix all six (b01=6, b10=0) with A and B agreeing (floor
-        0): 1/8 per look, 7/32 across three. The independence model's 3% and
-        9% do not hold here, which is why every statement of them carries
-        the assumption."""
-        from fractions import Fraction
-        from itertools import product
-        st = self.stats
-        stable = {i: i < 8 for i in range(14)}      # 8 pass, 6 fail, fixed
-
-        def run(flaky_pass):
-            out = dict(stable)
-            out.update({14 + j: flaky_pass for j in range(6)})
-            return out
-        looks = 3
-        per_look = any_look = Fraction(0)
-        weight = Fraction(1, 2 ** (2 + looks))
-        for a, b, *cands in product((True, False), repeat=2 + looks):
-            champ, other = run(a), run(b)
-            noise = st.noise_floor(champ, other, list(champ))[0]
-            kept_any = False
-            for c in cands:
-                cand = run(c)
-                b01 = sum(1 for i in champ if not champ[i] and cand[i])
-                b10 = sum(1 for i in champ if champ[i] and not cand[i])
-                keep, _ = st.keep_decision(
-                    st.posterior_prob_improvement(b01, b10),
-                    (b01 - b10) / len(champ), st.DEFAULT_BAYES_THRESHOLD,
-                    b01 + b10, noise)
-                per_look += weight * keep / looks
-                kept_any = kept_any or keep
-            any_look += weight * kept_any
-        self.assertEqual(per_look, Fraction(1, 8))
-        self.assertEqual(any_look, Fraction(7, 32))
-        self.assertGreater(per_look, st.PER_LOOK_FALSE_KEEP[True])
-        self.assertGreater(any_look, looks * st.PER_LOOK_FALSE_KEEP[True])
-
-    def test_old_defaults_keep_a_no_op_often_enough_to_tell_apart(self):
-        # The pre-#36 rule: k=1 holdout, bar 0.8, no floor.
-        rate, multi = self.keep_rate(n=20, flaky=0.20, p=0.5, k=1,
-                                     threshold=0.8, floor=False, looks=5)
-        self.assertGreaterEqual(rate, 0.10)
-        self.assertGreaterEqual(multi, 0.25)
 
 
 class TestNormalizeTrace(ScorerTest):

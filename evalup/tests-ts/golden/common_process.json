@@ -1,0 +1,94 @@
+{
+ "generator": "CPython 3.11.14, tests-ts/golden-gen/common_driver.py on scripts/_common.py at d1d5f10 (before the cutover deleted it)",
+ "cases": {
+  "die: ASCII-escaped JSON on stdout, exit 2": {
+   "code": 2,
+   "stdout": "{\"error\": \"caf\\u00e9 \\ud83d\\ude00\"}\n",
+   "stderr": ""
+  },
+  "die: a lone surrogate is escaped too": {
+   "code": 2,
+   "stdout": "{\"error\": \"\\ud800\"}\n",
+   "stderr": ""
+  },
+  "die: a non-string message": {
+   "code": 2,
+   "stdout": "{\"error\": null}\n",
+   "stderr": ""
+  },
+  "write_output to stdout": {
+   "code": 0,
+   "stdout": "caf\u00e9\nline\r\n",
+   "stderr": ""
+  },
+  "write_output: a lone surrogate on stdout is UnicodeEncodeError, exit 1": {
+   "code": 1,
+   "stdout": "",
+   "stderr": null
+  },
+  "write_output into a directory": {
+   "code": 2,
+   "stdout": "{\"error\": \"cannot write output: [Errno 21] Is a directory: 'adir'\"}\n",
+   "stderr": ""
+  },
+  "write_output into a missing directory": {
+   "code": 2,
+   "stdout": "{\"error\": \"cannot write output: [Errno 2] No such file or directory: 'nodir/out.txt'\"}\n",
+   "stderr": ""
+  },
+  "load_text of a missing file": {
+   "code": 2,
+   "stdout": "{\"error\": \"bad input: [Errno 2] No such file or directory: 'missing.json'\"}\n",
+   "stderr": ""
+  },
+  "load_text of a directory": {
+   "code": 2,
+   "stdout": "{\"error\": \"bad input: [Errno 21] Is a directory: 'adir'\"}\n",
+   "stderr": ""
+  },
+  "load_text through a file": {
+   "code": 2,
+   "stdout": "{\"error\": \"bad input: [Errno 20] Not a directory: 'obj.json/x'\"}\n",
+   "stderr": ""
+  },
+  "load_text of the empty path": {
+   "code": 2,
+   "stdout": "{\"error\": \"bad input: [Errno 2] No such file or directory: ''\"}\n",
+   "stderr": ""
+  },
+  "load_text with a NUL in the path is ValueError, exit 1": {
+   "code": 1,
+   "stdout": "",
+   "stderr": null
+  },
+  "load_json of bad JSON": {
+   "code": 2,
+   "stdout": "{\"error\": \"bad input: bad.json: Expecting value: line 1 column 7 (char 6)\"}\n",
+   "stderr": ""
+  },
+  "load_json with a NUL in the path": {
+   "code": 2,
+   "stdout": "{\"error\": \"bad input: a\\u0000b: embedded null byte\"}\n",
+   "stderr": ""
+  },
+  "require_range": {
+   "code": 2,
+   "stdout": "{\"error\": \"--alpha must be between 0.0 and 1.0, got 1.5\"}\n",
+   "stderr": ""
+  },
+  "add_version_flag answers --version on stdout, exit 0": {
+   "code": 0,
+   "stdout": "evalup harness <HARNESS_VERSION> (scoring 1)\n",
+   "stderr": ""
+  },
+  "load_text without read permission": {
+   "code": 2,
+   "stdout": "{\"error\": \"bad input: [Errno 13] Permission denied: 'locked.json'\"}\n",
+   "stderr": ""
+  },
+  "write_output truncates the file before a lone surrogate stops it": {
+   "code": 1,
+   "file": ""
+  }
+ }
+}

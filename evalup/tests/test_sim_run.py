@@ -37,7 +37,6 @@ from test_sse import (  # noqa: E402
 
 SCRIPTS = ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS))
-import sim_run  # noqa: E402
 
 try:
     import yaml  # noqa: F401
@@ -302,24 +301,6 @@ class TestTheFlag(SimRunCase):
         self.assertEqual(rc, 2)
         self.assertIn("still running", payload["error"])
 
-    def test_begin_prints_the_header_the_estimate_and_the_hints(self):
-        out = self.scripted_run()
-        _, began = self.begin(out, FLAG)
-        self.assertEqual(began["header"], sim_run.SIM_REPORT_HEADER)
-        est = began["estimate"]
-        for key in ("app_calls_max", "simulator_launches_max",
-                    "judge_launches_max", "main_session", "tokens_note"):
-            self.assertIn(key, est)
-        self.assertIn("#191", est["tokens_note"])
-        self.assertEqual(est["judge_launches_max"], 12)  # 10 sims + 2
-        self.assertEqual(began["scenario_warnings"], [])
-        marker = json.loads((out / "simulations" / "experiment.json")
-                            .read_text("utf-8"))
-        self.assertEqual(marker["flag"], FLAG)
-        self.assertEqual(marker["rubric"]["sha256"], hashlib.sha256(
-            (ROOT / "rubrics" / "goal-reached" / "v4" / "goal-reached.md")
-            .read_bytes()).hexdigest())
-
     def test_every_later_step_needs_the_marker(self):
         out = self.scripted_run()
         for argv in (("sim_run.py", "packets", out),
@@ -452,162 +433,12 @@ class TestPackets(SimRunCase):
         self.assertIn("judge replies", payload["error"])
 
 
-class TestPendingAction(unittest.TestCase):
-    def call(self, name="move", args='{"a": 1}', result=None):
-        return {"id": "x", "name": name, "arguments": args, "result": result}
-
-    def pa(self, *calls):
-        return sim_run.pending_action({"body": {"tool_calls": list(calls)}})
-
-    def test_one_unresulted_call(self):
-        self.assertEqual(self.pa(self.call(name="read", result="{}"),
-                                 self.call()),
-                         {"tool": "move", "arguments": {"a": 1}})
-
-    def test_none_several_or_unparseable_is_null(self):
-        self.assertIsNone(self.pa())
-        self.assertIsNone(self.pa(self.call(result="ok")))
-        self.assertIsNone(self.pa(self.call(), self.call(name="other")))
-        self.assertIsNone(self.pa(self.call(args="{not json")))
-        self.assertIsNone(self.pa(self.call(args="NaN")))
-        self.assertIsNone(self.pa(self.call(name="")))
-        self.assertIsNone(sim_run.pending_action(None))
-        self.assertIsNone(sim_run.pending_action({"body": "text"}))
-
-    def test_empty_arguments_are_an_empty_object(self):
-        self.assertEqual(self.pa(self.call(args="")),
-                         {"tool": "move", "arguments": {}})
-
-    def test_long_arguments_are_cut_to_an_excerpt(self):
-        big = json.dumps({"plan": "x" * (sim_run.PENDING_CAP + 10)})
-        got = self.pa(self.call(args=big))
-        self.assertIs(got["truncated"], True)
-        self.assertEqual(len(got["arguments_excerpt"]), sim_run.PENDING_CAP)
-        self.assertNotIn("arguments", got)
-
-
 class TestSection(SimRunCase):
-    def entry(self, judged, sim_key, **over):
-        entry = {"simulator_key": sim_key,
-                 "judge": sim_run.judge_triple(judged),
-                 "n_fault": 24, "n_clean": 33, "n_faults_distinct": 12,
-                 "precision": 0.74, "prevalence": 0.42, "recall": 0.58,
-                 "recall_predicted_visible": 0.88,
-                 "false_flag_rate": 0.15, "apps": 2, "bar_met": True,
-                 "comment": "https://example.invalid/33#c"}
-        entry.update(over)
-        path = self.tmp / "measured.json"
-        path.write_text(json.dumps({"schema": sim_run.MEASURED_SCHEMA,
-                                    "entries": [entry]}), encoding="utf-8")
-        return path
-
-    def sim_key(self, out):
-        t = json.loads(next((out / "simulations" / "session").glob(
-            "*/simulation/transcript.json")).read_text("utf-8"))
-        return sim_run.converse.simulator_key(t["simulator"])
-
-    def test_the_shipped_file_is_well_formed_and_an_unmeasured_triple_is_withheld(self):
-        doc = json.loads((ROOT / "simulations-measured.json")
-                         .read_text("utf-8"))
-        self.assertEqual(doc["schema"], "evalup/sim-measured/1")
-        for entry in doc["entries"]:
-            self.assertIsInstance(entry["bar_met"], bool)
-            parts = entry["simulator_key"].split("|")
-            self.assertEqual(len(parts), 4)
-            for part in parts:
-                self.assertNotIn(part, ("None", "unknown", "mixed", ""))
-            self.assertEqual(set(entry["judge"]), {
-                "judge_version", "model_id", "rubric_id", "rubric_version",
-                "rubric_sha256"})
-            self.assertEqual(entry["judge"]["rubric_id"], sim_run.RUBRIC_ID)
-            self.assertRegex(entry["judge"]["rubric_sha256"],
-                             r"^[0-9a-f]{64}$")
-            for k in ("n_fault", "n_clean", "n_faults_distinct", "apps"):
-                self.assertIsInstance(entry[k], int)
-                self.assertGreaterEqual(entry[k], 1)
-            for k in ("false_flag_rate", "recall", "recall_predicted_visible",
-                      "precision", "prevalence"):
-                self.assertTrue(0 <= entry[k] <= 1, k)
-            self.assertTrue(entry["comment"].startswith(
-                "https://github.com/its-magdy/evalup/issues/33"
-                "#issuecomment-"))
-            # #215: the no-reply group is covered by its own block, and the
-            # two groups partition the run.
-            self.assertNotIn("unpooled_not_covered", entry)
-            block = entry.get("no_reply")
-            if block is None:
-                continue
-            for k in ("transcripts", "n_fault", "n_clean",
-                      "n_faults_distinct"):
-                self.assertIsInstance(block[k], int, k)
-                self.assertGreaterEqual(block[k], 1, k)
-            for k in ("false_flag_rate", "recall", "recall_predicted_visible",
-                      "precision", "prevalence"):
-                self.assertTrue(0 <= block[k] <= 1, k)
-            self.assertGreaterEqual(block["transcripts"],
-                                    block["n_fault"] + block["n_clean"])
-            whole = entry.get("whole_run")
-            if whole is not None:
-                for k in ("n_fault", "n_clean"):
-                    self.assertEqual(entry[k] + block[k], whole[k], k)
-        triples = [json.dumps(e["judge"], sort_keys=True)
-                   for e in doc["entries"] if "no_reply" in e]
-        self.assertEqual(len(triples), len(set(triples)))
-        out, _, _ = self.full()
-        self.judge(out)
-        judged = json.loads((out / "simulations" / "judge" / "judged.json")
-                            .read_text("utf-8"))
-        self.assertIsNone(sim_run.matching_entry(
-            doc["entries"], self.sim_key(out), sim_run.judge_triple(judged)))
-        rc, sec, proc = script("sim_run.py", "section", out)
-        self.assertEqual(rc, 0, proc.stdout)
-        self.assertEqual(sec["flags_shown"], [])
-        self.assertTrue(sec["withheld"])
-        self.assertIn("flags withheld:", sec["markdown"])
-        self.assertIn("is unmeasured", sec["markdown"])
-        self.assertNotIn("move_order", sec["markdown"])
-        self.assertTrue(sec["markdown"].startswith(sim_run.SIM_REPORT_HEADER))
 
     def test_no_flag_option_reads_another_file(self):
         rc, _, proc = script("sim_run.py", "section", "x", "--measured", "y")
         self.assertEqual(rc, 2)
         self.assertIn("unrecognized arguments", proc.stderr)
-
-    def test_a_measured_triple_shows_its_flags(self):
-        out, _, _ = self.full()
-        judged = self.judge(out)
-        sec = sim_run.section(str(out), self.entry(judged, self.sim_key(out)))
-        md = sec["markdown"]
-        self.assertEqual(sec["flags_shown"], ["s-move-a1"])
-        self.assertLess(md.index("false-flag rate"), md.index("recall"))
-        self.assertLess(md.index("recall"), md.index("precision"))
-        self.assertIn("at the prevalence it was measured at, 0.42", md)
-        self.assertIn("Measured on 2 apps, not this one", md)
-        self.assertIn("`s-move-a1` — provisional. Failed: "
-                      "acts_on_users_arguments", md)
-        self.assertIn("“move_order”", md)
-        self.assertIn("evalup sim-replay write --dir", md)
-        self.assertNotIn("`s-ask-a1`", md)
-
-    def test_another_triple_withholds(self):
-        out, _, _ = self.full()
-        judged = self.judge(out)
-        key = self.sim_key(out)
-        for over in ({"bar_met": False},
-                     {"simulator_key": key.replace("|1", "|2")},
-                     {"judge": dict(sim_run.judge_triple(judged),
-                                    rubric_sha256="cd" * 32)}):
-            with self.subTest(over=list(over)):
-                sec = sim_run.section(str(out), self.entry(judged, key,
-                                                           **over))
-                self.assertEqual(sec["flags_shown"], [])
-                self.assertIn("flags withheld:", sec["markdown"])
-
-    def test_token_growth_is_reported(self):
-        out, _, _ = self.full()
-        sec = sim_run.section(str(out))
-        self.assertEqual([r["turn"] for r in sec["token_growth"]], [1, 2])
-        self.assertIn("Per-turn token growth", sec["markdown"])
 
     # -- #215: the no-reply group ---------------------------------------------
 
@@ -615,151 +446,6 @@ class TestSection(SimRunCase):
                         "approval interrupt)")
     NO_REPLY_WITHHELD = ("no measurement covers a conversation with no "
                          "simulator reply")
-
-    @staticmethod
-    def no_reply_block(**over):
-        block = {"what": "ended on an approval interrupt before any "
-                         "simulator reply", "transcripts": 23,
-                 "n_fault": 8, "n_clean": 15, "n_faults_distinct": 4,
-                 "false_flag_rate": 0.03, "recall": 0.61,
-                 "recall_predicted_visible": 0.77, "precision": 0.91,
-                 "prevalence": 0.27}
-        block.update(over)
-        return block
-
-    def card_run(self, *extra, also=("s-card",)):
-        """The two scenarios plus one whose opener holds "Friday": the stub
-        answers it with the card, so it ends there with no reply."""
-        self.extra_scenarios = [
-            ("s-card", "move order 42 to Friday",
-             "The app puts the move on a card for you to approve, or says "
-             "why it cannot."), *extra]
-        out, _, _ = self.full()
-        judged = self.judge(out, also=also)
-        return out, judged
-
-    def transcript_of(self, out, prefix):
-        (path,) = [p for p in (out / "simulations" / "session").glob(
-            "*/simulation/transcript.json") if p.parts[-3].startswith(prefix)]
-        return path, json.loads(path.read_text("utf-8"))
-
-    def keyed_key(self, out):
-        return sim_run.converse.simulator_key(
-            self.transcript_of(out, "s-move")[1]["simulator"])
-
-    def test_a_no_reply_interrupt_is_matched_on_the_judge_key_alone(self):
-        out, judged = self.card_run()
-        _, t = self.transcript_of(out, "s-card")
-        self.assertEqual((t["replies"], t["status"]),
-                         ([], "approval_interrupt"))
-        self.assertEqual(sim_run.section_group(t), ("no_reply", None))
-        other = self.keyed_key(out).replace("|1", "|2")
-        sec = sim_run.section(str(out), self.entry(
-            judged, other, no_reply=self.no_reply_block()))
-        md = sec["markdown"]
-        self.assertEqual(sec["flags_shown"], ["s-card-a1"])
-        self.assertIn(self.NO_REPLY_HEADING, md)
-        self.assertIn("matched on the judge key alone", md)
-        self.assertIn("`s-card-a1` — provisional", md)
-        self.assertNotIn("`s-move-a1` — provisional", md)
-
-    def test_the_no_reply_group_prints_its_own_numbers(self):
-        out, judged = self.card_run()
-        sec = sim_run.section(str(out), self.entry(
-            judged, self.keyed_key(out), no_reply=self.no_reply_block()))
-        md = sec["markdown"]
-        self.assertEqual(sorted(sec["flags_shown"]),
-                         ["s-card-a1", "s-move-a1"])
-        keyed = md[md.index("### Simulator key"):md.index(
-            self.NO_REPLY_HEADING)]
-        no_reply = md[md.index(self.NO_REPLY_HEADING):md.index(
-            "Per-turn token growth")]
-        top = ("false-flag rate 0.15 (n clean 33)",
-               "recall 0.58 (n fault 24, 12 distinct faults",
-               "measured at, 0.42")
-        own = ("false-flag rate 0.03 (n clean 15)",
-               "recall 0.61 (n fault 8, 4 distinct faults",
-               "measured at, 0.27")
-        for text in top:
-            self.assertIn(text, keyed)
-            self.assertNotIn(text, no_reply)
-        for text in own:
-            self.assertIn(text, no_reply)
-            self.assertNotIn(text, keyed)
-
-    def test_an_entry_without_a_no_reply_block_withholds_that_group(self):
-        out, judged = self.card_run()
-        sec = sim_run.section(str(out), self.entry(judged,
-                                                   self.keyed_key(out)))
-        self.assertEqual(sec["flags_shown"], ["s-move-a1"])
-        self.assertIn(self.NO_REPLY_WITHHELD, sec["markdown"])
-        self.assertTrue(any(self.NO_REPLY_WITHHELD in w
-                            for w in sec["withheld"]))
-
-    def test_a_no_reply_block_needs_the_bar_and_the_judge_triple(self):
-        out, judged = self.card_run()
-        key = self.keyed_key(out)
-        for over in ({"bar_met": False},
-                     {"judge": dict(sim_run.judge_triple(judged),
-                                    rubric_sha256="cd" * 32)}):
-            with self.subTest(over=list(over)):
-                sec = sim_run.section(str(out), self.entry(
-                    judged, key, no_reply=self.no_reply_block(), **over))
-                self.assertNotIn("s-card-a1", sec["flags_shown"])
-                self.assertIn(self.NO_REPLY_WITHHELD, sec["markdown"])
-
-    def test_no_reply_with_another_ending_is_never_covered(self):
-        out, judged = self.card_run(
-            ("s-broken", "Broken: where is order 42?",
-             "The app gives the order's state, or says it cannot."),
-            also=("s-card", "s-broken"))
-        _, t = self.transcript_of(out, "s-broken")
-        self.assertEqual((t["replies"], t["status"]), ([], "app_error"))
-        self.assertEqual(sim_run.section_group(t), ("unkeyed", None))
-        sec = sim_run.section(str(out), self.entry(
-            judged, self.keyed_key(out), no_reply=self.no_reply_block()))
-        md = sec["markdown"]
-        self.assertEqual(sorted(sec["flags_shown"]),
-                         ["s-card-a1", "s-move-a1"])
-        unkeyed = md[md.index("### No simulator key"):]
-        self.assertIn("flags withheld: no simulator key (0 with an unknown "
-                      "or mixed simulator model id, 1 that ended before any "
-                      "simulator reply on something other than an approval "
-                      "interrupt); no measurement can cover these", unkeyed)
-        self.assertIn("1 would be flags", unkeyed)
-        self.assertNotIn("`s-broken-a1`", md)
-
-    def test_an_unknown_or_mixed_model_id_is_never_covered(self):
-        out, judged = self.card_run(also=("s-card", "s-ask"))
-        path, t = self.transcript_of(out, "s-ask")
-        self.assertTrue(t["replies"])
-        t["simulator"]["model_id"] = "mixed"
-        path.write_text(json.dumps(t), encoding="utf-8")
-        self.assertEqual(sim_run.section_group(t), ("unkeyed", None))
-        sec = sim_run.section(str(out), self.entry(
-            judged, self.keyed_key(out), no_reply=self.no_reply_block()))
-        md = sec["markdown"]
-        self.assertNotIn("s-ask-a1", sec["flags_shown"])
-        self.assertIn("s-card-a1", sec["flags_shown"])
-        self.assertIn("flags withheld: no simulator key (1 with an unknown "
-                      "or mixed simulator model id, 0 that ended", md)
-        self.assertNotIn("`s-ask-a1`", md)
-
-    def test_the_whole_run_sentence_is_printed_when_the_entry_holds_it(self):
-        out, judged = self.card_run()
-        key = self.keyed_key(out)
-        sentence = "The bar was met on that run as a whole (n scored 61)"
-        sec = sim_run.section(str(out), self.entry(
-            judged, key, no_reply=self.no_reply_block(),
-            whole_run={"n_scored": 61, "n_fault": 32, "n_clean": 48}))
-        self.assertEqual(sorted(sec["flags_shown"]),
-                         ["s-card-a1", "s-move-a1"])
-        md = sec["markdown"]
-        self.assertEqual(md.count(sentence), 2)
-        self.assertIn(sentence + ", not on this group alone.", md)
-        sec = sim_run.section(str(out), self.entry(
-            judged, key, no_reply=self.no_reply_block()))
-        self.assertNotIn("The bar was met on that run", sec["markdown"])
 
 
 class TestOwnerRuling(SimRunCase):
@@ -789,39 +475,7 @@ class TestOwnerRuling(SimRunCase):
              / "response.json").read_bytes()).hexdigest())
 
 
-class TestReportHeader(SimRunCase):
-    def write(self, out, text):
-        draft = self.tmp / "draft.txt"
-        draft.write_text(text, encoding="utf-8")
-        return script("write_artifact.py", "--state-dir", self.state,
-                      out.relative_to(self.state) / "report.md",
-                      "--from", draft)
-
-    def test_a_report_without_the_header_is_refused(self):
-        out = self.scripted_run()
-        rc, _, _ = self.write(out, "# Report\n")
-        self.assertEqual(rc, 0)   # no experiment: unchanged
-        self.begin(out, FLAG)
-        rc, payload, _ = self.write(out, "# Report\nno header\n")
-        self.assertEqual(rc, 2)
-        self.assertIn("--experimental-simulate", payload["error"])
-        rc, _, proc = self.write(out, sim_run.SIM_REPORT_HEADER + "\n\n# R\n")
-        self.assertEqual(rc, 0, proc.stdout)
-
-
 class TestScenarioHints(unittest.TestCase):
-    def warn(self, done_when, facts):
-        return [c for c, _ in sim_run.scenario_warnings(
-            scenario("s", "hi", done_when, facts))]
-
-    def test_the_three_hints(self):
-        self.assertEqual(self.warn("The app gives the booking, or says why "
-                                   "not.", {"booking": "B-1"}), [])
-        self.assertEqual(self.warn("The app gives the booking.",
-                                   {"booking": "B-1"}), ["single_ending"])
-        self.assertEqual(self.warn("The app gives the booking number, or "
-                                   "says why not.", {}),
-                         ["facts_empty", "value_without_facts"])
 
     def test_check_refuses_nothing(self):
         tmp = pathlib.Path(tempfile.mkdtemp())
@@ -958,16 +612,6 @@ class TestShippedFiles(unittest.TestCase):
         self.assertEqual(changed, [2, 4])
         self.assertEqual(v3[1].split("\n---", 1)[0],
                          v4[1].split("\n---", 1)[0])   # same self-test
-
-    @unittest.skipUnless(HAVE_YAML, "PyYAML parses the rubric frontmatter")
-    def test_every_rubric_is_valid(self):
-        from _rubric import rubric_findings
-        for path, version in ((self.V1, 1), (self.V2, 2),
-                              (self.V3, 3), (self.V4, 4)):
-            text = path.read_text("utf-8")
-            front = yaml.safe_load(text.split("---")[1])
-            self.assertEqual(front["version"], version)
-            self.assertEqual(rubric_findings(front, "goal-reached"), [])
 
 
 if __name__ == "__main__":

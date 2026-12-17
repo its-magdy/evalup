@@ -20,7 +20,7 @@ import threading
 import time
 import unittest
 
-from _cli import cli  # noqa: E402
+from _cli import cli, ts_const  # noqa: E402
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_run_cases import (  # noqa: E402 - the shared fixtures
@@ -35,7 +35,6 @@ from test_run_cases import (  # noqa: E402 - the shared fixtures
 )
 
 sys.path.insert(0, str(SCRIPTS))
-import run_cases  # noqa: E402
 
 
 def conversation_case(case_id="c-convo-01", turns=None, **overrides):
@@ -154,27 +153,6 @@ class TestConversationPreflight(RunnerCase):
                               turn_delay_s=-1)
         self.assert_preflight("memory must be one of", style="client-id",
                               memory="forever")
-
-
-class TestSessionPlaceholder(unittest.TestCase):
-    """SS2: an unset <session> is OMITTED, not sent as null."""
-
-    template = {"conversationId": "<session>", "message": "<user turn>",
-                "note": "sid=<session>", "list": ["<session>"]}
-
-    def test_unset_session_drops_the_key(self):
-        body = run_cases.render_template(
-            self.template, {"<user turn>": "hi", "<session>": None})
-        self.assertNotIn("conversationId", body)
-        self.assertEqual(body["note"], "sid=")
-        self.assertEqual(body["message"], "hi")
-
-    def test_set_session_is_rendered(self):
-        body = run_cases.render_template(
-            self.template, {"<user turn>": "hi", "<session>": "abc"})
-        self.assertEqual(body["conversationId"], "abc")
-        self.assertEqual(body["note"], "sid=abc")
-        self.assertEqual(body["list"], ["abc"])
 
 
 # -- stub apps (SS11) -------------------------------------------------------
@@ -815,7 +793,7 @@ class TestTurnTree(ConversationCase):
     def test_every_sent_turn_has_its_five_files(self):
         case_dir = self.run_licences()
         for turn in ("1", "2"):
-            for name in run_cases.TURN_FILES:
+            for name in ts_const("TURN_FILES"):
                 self.assertTrue((case_dir / "turns" / turn / name).is_file(),
                                 f"turns/{turn}/{name}")
         turn_one = json.loads((case_dir / "turns" / "1" / "verdict.json")
@@ -880,7 +858,7 @@ class TestTurnTree(ConversationCase):
         case_dir = self.run_licences(k=2)
         for n in ("1", "2"):
             for turn in ("1", "2"):
-                for name in run_cases.TURN_FILES:
+                for name in ts_const("TURN_FILES"):
                     self.assertTrue(
                         (case_dir / "repeats" / n / "turns" / turn / name)
                         .is_file(), f"repeats/{n}/turns/{turn}/{name}")
@@ -895,7 +873,7 @@ class TestTurnTree(ConversationCase):
         self.run_ok(self.traced([TRACE, OTHER]))
         case_dir = self.out_dir() / "cases" / "c-convo-01"
         for turn in ("1", "2"):
-            for name in run_cases.TURN_TRACE_FILES:
+            for name in ts_const("TURN_TRACE_FILES"):
                 self.assertTrue((case_dir / "turns" / turn / name).is_file())
         (case_dir / "turns" / "1" / "trace.json").unlink()
         rc, payload = self.verify()
@@ -1240,30 +1218,6 @@ class TestCostOfAConversation(unittest.TestCase):
         paired = self.cost(cand, "--baseline", base)["paired"]
         self.assertNotIn("turns_sent_mismatch", paired)
         self.assertEqual(paired["latency"]["n_paired"], 2)
-
-
-class TestRollUpUnion(unittest.TestCase):
-    """SS3: the rollup strips t<n>. before RUN_TRIGGERED, so http and loops
-    still cannot carry a conversation to pass on their own."""
-
-    def v(self, verdict):
-        return {"verdict": verdict}
-
-    def test_http_alone_on_every_turn_is_a_pass(self):
-        self.assertEqual(run_cases.roll_up(
-            {"t1.http": self.v("pass"), "t2.http": self.v("pass")}, None),
-            "pass")
-
-    def test_loops_and_http_do_not_carry_an_unscored_turn(self):
-        self.assertEqual(run_cases.roll_up(
-            {"t1.http": self.v("pass"), "t1.loops": self.v("pass"),
-             "t2.http": self.v("pass"), "t2.answer": self.v("unscored")},
-            None), "unscored")
-
-    def test_a_checkpoint_fail_fails_the_union(self):
-        self.assertEqual(run_cases.roll_up(
-            {"t1.routing": self.v("fail"), "t2.answer": self.v("pass")},
-            None), "fail")
 
 
 if __name__ == "__main__":

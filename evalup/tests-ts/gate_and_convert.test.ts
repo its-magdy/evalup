@@ -20,9 +20,9 @@ describe("TestMakePlan", () => {
 
   test("test_every_recorded_extra_key_is_one_the_runner_reads", () => {
     // RECORDED_EXTRA is make_plan's copy of the runner's manifest builder: a key the runner stops reading must
-    // leave the list. The runner is still run_cases.py until stage 3.
-    const source = readFileSync(join(SCRIPTS, "run_cases.py"), "utf8");
-    for (const key of RECORDED_EXTRA) expect([key, source.includes(`extra.get("${key}")`)]).toEqual([key, true]);
+    // leave the list.
+    const source = readFileSync(join(SCRIPTS, "run_cases.ts"), "utf8");
+    for (const key of RECORDED_EXTRA) expect([key, source.includes(`aget(extra, "${key}")`)]).toEqual([key, true]);
   });
 
   test.skipIf(!HAS_GIT)("test_git_tree_ignores_evalups_own_state", () => {

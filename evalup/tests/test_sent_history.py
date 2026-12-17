@@ -36,8 +36,6 @@ from test_sse import (  # noqa: E402
 )
 
 sys.path.insert(0, str(SCRIPTS))
-import _history  # noqa: E402
-import run_cases  # noqa: E402
 
 JSON = "application/json"
 
@@ -823,70 +821,6 @@ class TestHistoryPreflight(HistoryCase):
                     '"k": "${EVAL_USER_ID}"}',
             "assistant": '{"role": "assistant", "content": "<text>"}'})
         self.assert_refused("holds a ${REF}", plan)
-
-
-class TestRender(unittest.TestCase):
-    """The message templates render in one pass (SS3.1)."""
-
-    def test_inserted_text_is_never_scanned(self):
-        out = _history.render({"t": "said: <text> (<message id>)",
-                               "whole": "<text>"},
-                              {"<text>": "<message id> <uuid>",
-                               "<message id>": "m1"})
-        self.assertEqual(out, {"t": "said: <message id> <uuid> (m1)",
-                               "whole": "<message id> <uuid>"})
-
-    def test_a_typed_value_stays_typed(self):
-        out = _history.render({"args": "<arguments>", "s": "a=<arguments>"},
-                              {"<arguments>": {"q": 1}})
-        self.assertEqual(out, {"args": {"q": 1}, "s": 'a={"q": 1}'})
-
-    def test_request_template_renders_history_as_a_typed_value(self):
-        body = run_cases.render_template(
-            {"messages": "<history>", "note": "<uuid>"},
-            {"<history>": [{"role": "user", "content": "<uuid>"}],
-             "<uuid>": "u-1"})
-        self.assertEqual(body, {"messages": [{"role": "user",
-                                              "content": "<uuid>"}],
-                                "note": "u-1"})
-
-    def test_inserted_user_text_is_not_scanned_again(self):
-        # One pass: a user turn that mentions a placeholder is sent as
-        # written, even beside <request id> in the same string.
-        body = run_cases.render_template(
-            {"prompt": "<request id> User: <user turn>"},
-            {"<user turn>": "what is a <request id> or <case id>?",
-             "<request id>": "r-1", "<case id>": "c-1"})
-        self.assertEqual(body, {"prompt": "r-1 User: what is a "
-                                          "<request id> or <case id>?"})
-
-
-class TestRepeatedIds(unittest.TestCase):
-    """#173: _history.repeated_ids reads ids where the templates put
-    <message id>, whatever the key path, and changes nothing."""
-
-    def config(self, history):
-        config, problems = _history.check_config(history, history, None,
-                                                 True)
-        self.assertEqual(problems, [])
-        return config
-
-    def test_a_nested_id_path_and_its_positions(self):
-        config = self.config({
-            "user": '{"meta": {"key": "<message id>"}, "text": "<text>"}',
-            "assistant": '{"meta": {"key": "<message id>"}, '
-                         '"text": "<text>"}'})
-        entries = [{"meta": {"key": "u"}}, {"meta": {"key": "a"}},
-                   {"meta": {"key": "a"}}, {"meta": {"key": "u"}},
-                   {"meta": {}}]
-        self.assertEqual(_history.repeated_ids(config, entries),
-                         [{"id": "u", "entries": [0, 3]},
-                          {"id": "a", "entries": [1, 2]}])
-
-    def test_a_template_with_no_message_id_has_none(self):
-        config = self.config({"preset": "openai"})
-        self.assertEqual(_history.repeated_ids(
-            config, [{"role": "user", "content": "x"}] * 2), [])
 
 
 if __name__ == "__main__":

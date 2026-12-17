@@ -34,7 +34,6 @@ SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "scripts"
 SCRIPT = SCRIPTS / "run_history.py"
 
 sys.path.insert(0, str(SCRIPTS))
-import run_history  # noqa: E402  - imported for the exact-null arithmetic
 
 
 def run_script(*argv):
@@ -158,114 +157,6 @@ class HistoryCase(unittest.TestCase):
                 started_at=f"2026-09-0{i}T12:00:00Z", **kwargs)
 
 
-class TestExactNull(unittest.TestCase):
-    """The drift test is exact at every n. stats.py's standard, and 9a's
-    precedent (kappa got Fisher's exact p, never an asymptotic interval)."""
-
-    def test_the_null_for_distinct_values_is_the_mahonian_row(self):
-        # Permutations of 5 by inversion count. Textbook, checkable by hand.
-        self.assertEqual(run_history.inversion_distribution([1] * 5),
-                         [1, 4, 9, 15, 20, 22, 20, 15, 9, 4, 1])
-
-    def test_the_null_sums_to_the_number_of_orderings(self):
-        for sizes, total in (([1, 1, 1], 6), ([2, 1], 3), ([2, 2], 6),
-                             ([3, 1, 1], 20), ([1] * 6, 720)):
-            self.assertEqual(sum(run_history.inversion_distribution(sizes)),
-                             total, sizes)
-
-    def test_ties_shrink_the_null_instead_of_being_corrected_for(self):
-        # aab/aba/baa -- three orderings, one each at 0, 1 and 2 inversions.
-        # A tie-corrected VARIANCE would be the approximate route; this is the
-        # exact conditional one, the same move score_agreement.py makes when it
-        # conditions Fisher's test on both margins.
-        self.assertEqual(run_history.inversion_distribution([2, 1]), [1, 1, 1])
-
-    def test_the_division_is_asserted_exact_not_rounded(self):
-        with self.assertRaises(ArithmeticError):
-            run_history.poly_divide_exact([1, 0, 1], [1, 1])
-
-    def drift(self, values, alpha=0.05, **kw):
-        return run_history.mann_kendall_exact(values, alpha, **kw)
-
-    def test_a_perfect_increase_gets_the_exact_two_over_n_factorial(self):
-        block = self.drift([0.1, 0.2, 0.3, 0.4, 0.5])
-        self.assertEqual(block["direction"], "increasing")
-        self.assertEqual(block["discordant_pairs"], 0)
-        self.assertEqual(block["s"], 10)
-        self.assertAlmostEqual(block["p_increasing_one_sided"], 1 / 120, 6)
-        self.assertAlmostEqual(block["p_two_sided"], 2 / 120, 6)
-        self.assertTrue(block["flagged"])
-
-    def test_the_test_is_symmetric_under_reversing_time(self):
-        up = self.drift([0.1, 0.3, 0.35, 0.4, 0.9])
-        down = self.drift([0.9, 0.4, 0.35, 0.3, 0.1])
-        self.assertEqual(up["p_two_sided"], down["p_two_sided"])
-        self.assertEqual(up["direction"], "increasing")
-        self.assertEqual(down["direction"], "decreasing")
-        self.assertEqual(up["s"], -down["s"])
-
-    def test_the_erosion_review_4_9_describes_is_what_this_catches(self):
-        # "five consecutive -2% within-noise diffs hide a 10-point erosion":
-        # every pairwise diff is tiny, the sequence is monotone, and no
-        # pairwise gate would ever have said anything.
-        block = self.drift([0.90, 0.88, 0.86, 0.84, 0.82, 0.80])
-        self.assertEqual(block["direction"], "decreasing")
-        self.assertTrue(block["flagged"])
-        self.assertAlmostEqual(block["p_two_sided"], 2 / 720, 6)
-
-    def test_cox_stuart_could_not_have_flagged_that_series_at_all(self):
-        # The reason for the choice, as a check rather than a claim. At n=6
-        # Cox-Stuart sign-tests floor(n/2)=3 paired comparisons, so its
-        # smallest attainable two-sided p is 2*(1/2)**3 = 0.25 -- above any
-        # conventional alpha, whatever the data does. Mann-Kendall uses all 15
-        # pairs and reaches 2/720.
-        cox_stuart_floor = 2 * 0.5 ** 3
-        self.assertGreater(cox_stuart_floor, 0.05)
-        block = self.drift([0.90, 0.88, 0.86, 0.84, 0.82, 0.80])
-        self.assertLess(block["p_floor"], 0.05)
-        self.assertLess(block["p_floor"], cox_stuart_floor)
-
-    def test_a_flat_series_is_not_tested_rather_than_scored_p_one(self):
-        block = self.drift([0.5, 0.5, 0.5, 0.5])
-        self.assertFalse(block["tested"])
-        self.assertIn("same value", block["reason"])
-
-    def test_two_runs_report_that_rejection_was_impossible(self):
-        block = self.drift([0.9, 0.1])
-        self.assertTrue(block["tested"])
-        self.assertEqual(block["p_two_sided"], 1.0)
-        self.assertEqual(block["p_floor"], 1.0)
-        self.assertTrue(block["underpowered"])
-        self.assertFalse(block["flagged"])
-
-    def test_underpowered_marks_the_n_where_no_flag_is_reachable(self):
-        # n=4 distinct: floor is 2/24 = 0.083 > 0.05, so a perfectly monotone
-        # four-run slide CANNOT flag. Saying so is the difference between "no
-        # drift" and "this dataset cannot show drift".
-        block = self.drift([0.4, 0.3, 0.2, 0.1])
-        self.assertTrue(block["underpowered"])
-        self.assertFalse(block["flagged"])
-        self.assertAlmostEqual(block["p_floor"], 2 / 24, 6)
-        # And n=5 is where it becomes reachable.
-        self.assertFalse(self.drift([0.5, 0.4, 0.3, 0.2, 0.1])["underpowered"])
-
-    def test_one_run_is_not_a_trend(self):
-        self.assertFalse(self.drift([0.5])["tested"])
-
-    def test_the_cap_refuses_rather_than_approximating(self):
-        block = self.drift([i / 100 for i in range(10)], max_runs=5)
-        self.assertFalse(block["tested"])
-        self.assertIn("substitutes no approximation", block["reason"])
-
-    def test_no_normal_approximation_appears_in_the_source(self):
-        # The house rule, mechanically. NormalDist is how an asymptotic
-        # Mann-Kendall would be written, and it is what this file refuses.
-        source = (SCRIPTS / "run_history.py").read_text(encoding="utf-8")
-        for banned in ("NormalDist", "inv_cdf", "sqrt"):
-            self.assertNotIn(banned, source.split('"""', 2)[2],
-                             f"{banned} outside the docstring")
-
-
 class TestSeries(HistoryCase):
     """What counts as ONE series -- SS5.6's rules extended from a pair to N."""
 
@@ -331,63 +222,6 @@ class TestSeries(HistoryCase):
         self.assertIn("smoke-20260901T120000Z", warnings)
         self.assertNotIn("smoke-20260902T120000Z", warnings)
 
-    def test_a_malformed_version_field_excludes_that_run_only(self):
-        # #38: `harness_version: []` used to raise TypeError and abort the
-        # whole report; `scoring_version: true` compared equal to 1.
-        for i, extra in enumerate((
-                {"scoring_version": None, "harness_version": []},
-                {"scoring_version": None, "harness_version": {}},
-                {"scoring_version": True},
-                {"scoring_version": "1"}), start=1):
-            self.write_run(f"smoke-2026090{i}T120000Z",
-                           cases=[("c-1", "pass")],
-                           started_at=f"2026-09-0{i}T12:00:00Z", **extra)
-        self.write_run("smoke-20260908T120000Z", cases=[("c-1", "pass")],
-                       started_at="2026-09-08T12:00:00Z")
-        out = self.history()
-        self.assertEqual(out["runs_used"], 1)
-        self.assertEqual(out["series_count"], 1)
-        self.assertEqual(len(out["excluded_runs"]), 4)
-        for row in out["excluded_runs"]:
-            self.assertIn("malformed version field", row["reason"])
-        # The shared rule: never comparable, not even to itself; never a
-        # crash, whatever the shape.
-        import _common
-        good = {"scoring_version": 1, "harness_version": "0.1.0"}
-        for bad in ({"harness_version": []}, {"harness_version": None},
-                    {"scoring_version": True}, {"scoring_version": 1.0},
-                    {"scoring_version": [1]}, [], "x"):
-            with self.subTest(bad=bad):
-                for a, b in ((bad, bad), (bad, good), (good, bad)):
-                    comparable, mismatch, warning = \
-                        _common.scoring_comparison(a, b)
-                    self.assertFalse(comparable)
-                    self.assertIn("malformed version field", mismatch)
-                    self.assertTrue(warning)
-
-    def test_the_series_rule_is_the_pairwise_rule(self):
-        # One rule (_common.scoring_key): two records share a series key on
-        # the scoring axis exactly when scoring_comparison calls them
-        # comparable -- including the pre-field fallbacks.
-        import _common
-        records = [
-            {"scoring_version": 1, "harness_version": "0.1.0"},
-            {"scoring_version": 1, "harness_version": "0.2.0"},
-            {"scoring_version": 2, "harness_version": "0.1.0"},
-            {"harness_version": "0.1.0"},
-            {"harness_version": "0.0.9"},
-            {"harness_version": "0.0.8"},
-        ]
-        for a in records:
-            for b in records:
-                with self.subTest(a=a, b=b):
-                    ka = run_history.series_key(a)
-                    kb = run_history.series_key(b)
-                    self.assertEqual(
-                        _common.scoring_comparison(a, b)[0],
-                        (ka["scoring_version"], ka["harness_version"]) ==
-                        (kb["scoring_version"], kb["harness_version"]))
-
     def test_a_different_selecting_split_splits_the_series(self):
         # The key SS5.6's PAIR rule does not have. stats.py survives a split
         # mismatch by intersecting case ids and warning about attrition; a mean
@@ -449,15 +283,6 @@ class TestSeries(HistoryCase):
         series = self.only_series()
         self.assertEqual([r["run_id"] for r in series["runs"]],
                          ["smoke-20260902T120000Z", "smoke-20260901T120000Z"])
-
-    def test_the_run_id_stamp_is_the_fallback_ordering(self):
-        self.assertEqual(run_history.run_id_time("smoke-20260818T183920Z"),
-                         "20260818T183920Z")
-        self.assertEqual(run_history.run_id_time("nonsense"), "")
-        # Lexicographic run-id order is wrong ACROSS modes, which is why the
-        # stamp is pulled out rather than the id sorted directly.
-        self.assertLess(run_history.run_id_time("smoke-20251201T000000Z"),
-                        run_history.run_id_time("full-20260101T000000Z"))
 
 
 class TestRunSelection(HistoryCase):
@@ -601,10 +426,6 @@ class TestMetrics(HistoryCase):
         for banned in ('"keep"', "improved", "regressed", "worsened"):
             self.assertNotIn(banned, blob)
 
-    def test_a_boolean_is_never_plotted_as_a_number(self):
-        self.assertIsNone(run_history.number(True))
-        self.assertEqual(run_history.number(0), 0)
-
     def test_a_flagged_drift_is_listed_at_series_level(self):
         self.ramp([["pass"] * 9 + ["fail"] * 1,
                    ["pass"] * 8 + ["fail"] * 2,
@@ -701,8 +522,7 @@ class TestHoldoutSeal(HistoryCase):
         self.assertIn("summary.holdout has no `failures`", reason)
 
     def test_the_ledger_and_the_holdout_verdicts_file_are_never_read(self):
-        source = (SCRIPTS / "run_history.py").read_text(encoding="utf-8")
-        body = source.split('"""', 2)[2]
+        body = (SCRIPTS / "run_history.ts").read_text(encoding="utf-8")
         # verdicts.jsonl is the run's durable per-case record and it DOES
         # carry holdout ids; results.json is the shareable one and does not.
         self.assertNotIn("verdicts.jsonl", body)
@@ -835,15 +655,6 @@ class TestOutputAndErrors(HistoryCase):
             self.assertEqual(rc, 2, argv)
             self.assertIn("error", payload or {}, argv)
             self.assertNotIn("Traceback", err, argv)
-
-    def test_it_answers_help_and_version_like_every_other_script(self):
-        for flag in ("--help", "--version"):
-            proc = subprocess.run([*cli(SCRIPT), flag],
-                                  capture_output=True, text=True)
-            self.assertEqual(proc.returncode, 0, flag)
-        proc = subprocess.run([*cli(SCRIPT), "--version"],
-                              capture_output=True, text=True)
-        self.assertIn(run_history.HARNESS_VERSION, proc.stdout + proc.stderr)
 
 
 class TestAgainstTheRealRunner(unittest.TestCase):

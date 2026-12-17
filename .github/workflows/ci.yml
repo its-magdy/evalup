@@ -1,6 +1,6 @@
-# The executable form of README.md "Requirements": the local command set in
-# evalup/CONTRIBUTING.md on a real 3.9/3.11/3.13 matrix, so the floor policy
-# lives somewhere a machine acts on rather than only in prose.
+# The executable form of evalup/CONTRIBUTING.md's checks: the TypeScript on the
+# pinned Bun and the 1.4.3 floor, and the Python suite (which drives the
+# TypeScript CLIs until it moves to bun:test) on a 3.9/3.11/3.13 matrix.
 #
 # Written 2026-09-10 as a specification, with no remote to run on. It first
 # ran on the 2026-09-30 push to github.com/its-magdy/evalup: every job passed
@@ -51,21 +51,12 @@ env:
   SHARD_4: "test_[n-qt-z]*.py test_r[!u]*.py"
 
 jobs:
-  # The real interpreter matrix. This is the check that does not exist locally
-  # in any cheap form: PY_FLOOR in tests/test_scorers.py compiles the scripts
-  # against 3.9's *grammar* via ast.parse(feature_version=...), which passes on
-  # a stdlib API that only 3.10 has. Running the suite on an actual 3.9 is the
-  # only thing that catches that, and it is why 3.9 leads the matrix.
-  #
-  # 3.9 is DELIBERATE and must not be raised to make this pass. It is past
-  # upstream EOL (October 2025) and kept anyway because RHEL 9 ships it with
-  # vendor-backported fixes, and long-lived enterprise environments are the
-  # target. If a change breaks 3.9, change the change.
-  #
-  # ubuntu-24.04, not ubuntu-latest, for the same reason: ubuntu-latest moves
-  # to 26.04 from 2026-10-19, and actions/python-versions has no 3.9 build
-  # for 26.04 (its newest 3.9, 3.9.25, is built for 22.04 and 24.04 only).
-  # Every job is pinned alike so the legs do not drift apart.
+  # The Python suite, which starts the TypeScript CLIs through tests/_cli.py
+  # (stage 5-B), on an interpreter matrix. 3.9 stays because
+  # scripts/_function_worker.py, the one Python that ships, runs on the
+  # user's own interpreter (README: 3.9 or newer); the suite's function-mode
+  # tests run it there. ubuntu-24.04, not ubuntu-latest: actions/python-versions
+  # has no 3.9 build for 26.04, and every job is pinned alike.
   tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -83,6 +74,10 @@ jobs:
           - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
             with:
               python-version: ${{ matrix.python-version }}
+          # The CLIs under test, at package.json's packageManager pin.
+          - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+            with:
+              bun-version-file: evalup/package.json
           # node is NOT a dependency of the harness: eleven review-viewer
           # tests boot the generated page's JS to prove the
           # prototype-pollution fixes, and they are skipUnless(node). Without
@@ -109,9 +104,9 @@ jobs:
               sys.exit("fix SHARD_* in ci.yml:\n  " + "\n  ".join(bad))
           print(f"{len(shards)} shards cover every test file once")
           EOF
-      # No install step, and that is the assertion: the harness is stdlib-only
-      # at runtime. If this ever needs a `pip install`, something under
-      # scripts/ grew a third-party import and the rule is broken.
+      # No install step, and that is the assertion: the CLIs run on Bun alone
+      # (no `bun install`: nothing in node_modules is imported at run time),
+      # and the tests need nothing outside the stdlib.
       #
       # set -f: the globs are for unittest, not for the shell.
       - parallel:
@@ -141,54 +136,10 @@ jobs:
       # command in evalup/CONTRIBUTING.md verbatim.
       - run: uv run --group dev ruff check --config ruff.toml .
 
-  # The conclusive floor check from evalup/CONTRIBUTING.md / README.md
-  # "Requirements", sharded like `tests`. It overlaps the 3.9 leg of `tests`
-  # on purpose: that leg runs the unittest path, this runs the pytest path
-  # with pytest-subtests, so a subtest that silently collapses to one opaque
-  # pass shows up here.
-  #
-  # Sharded by parallel steps, not pytest-xdist: under xdist pytest-subtests
-  # has to pickle each subTest's parameters across processes, and one test
-  # passes a pathlib.Path (execnet: "can't serialize PosixPath").
-  floor-3-9:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    env:
-      FLOOR: uv run --python 3.9 --with pytest --with pytest-subtests --with pyyaml python -m pytest -q
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          enable-cache: false
-      # Build the environment once, so four shards do not race to.
-      - run: $FLOOR --version
-      # pytest takes paths, not globs: the shell expands tests/<glob> here.
-      - parallel:
-          - name: floor, shard 1
-            run: $FLOOR $(printf 'tests/%s ' $SHARD_1)
-          - name: floor, shard 2
-            run: $FLOOR $(printf 'tests/%s ' $SHARD_2)
-          - name: floor, shard 3
-            run: $FLOOR $(printf 'tests/%s ' $SHARD_3)
-          - name: floor, shard 4
-            run: $FLOOR $(printf 'tests/%s ' $SHARD_4)
-
-  # Every CLI answers --help with rc=0.
-  #
-  # TRAP, and the reason this does not just loop over scripts/*.py: there are
-  # 37 files in scripts/ but only 31 CLIs. scripts/_common.py, _rubric.py,
-  # _sse.py, _exec.py, _history.py and _jaeger.py are shared modules with no
-  # argparse and no __main__ block, so `python _common.py --help` exits 0
-  # having printed NOTHING -- a naive loop passes on it for entirely the
-  # wrong reason, and would keep passing if a real CLI regressed into
-  # printing nothing too.
-  #
-  # So two guards, not one: skip underscore-prefixed modules, and require
-  # actual output. The count assertion is the third -- if someone adds a
-  # thirty-second CLI, this fails and forces a decision about which set it
-  # joins rather than silently widening or narrowing the check.
+  # Every CLI answers --help with rc=0 and non-empty output, through
+  # bin/evalup as a user starts it. The list is bin/evalup's own (its static
+  # table, scripts/evalup.ts); the count is the third guard: a thirty-second
+  # CLI fails here until this count says why.
   cli-help:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -196,40 +147,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      # The floor users are told: what bin/evalup itself checks for.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          python-version: "3.9"
+          bun-version: "1.4.3"
       - name: every CLI answers --help with rc=0 and non-empty output
         run: |
           set -euo pipefail
           n=0
-          for f in scripts/*.py; do
-            case "$(basename "$f")" in
-              _*) echo "skip (shared module, not a CLI): $f"; continue ;;
-            esac
-            out="$(python "$f" --help)"
+          for name in $(bin/evalup --help | sed -n '/^commands:$/,$p' | tail -n +2); do
+            out="$(bin/evalup "$name" --help)"
             if [ -z "$out" ]; then
-              echo "FAIL: $f --help exited 0 but printed nothing" >&2
+              echo "FAIL: evalup $name --help exited 0 but printed nothing" >&2
               exit 1
             fi
             n=$((n + 1))
           done
           echo "checked $n CLIs"
-          # 21: wait_run.py joined on 2026-09-25 (field test fix C1);
-          # md_to_html.py left on 2026-11-21 (#21, report.html dropped);
-          # pin_baseline.py joined on 2026-11-21 (#53); judge_run.py on
-          # 2026-11-21 (#23, the run-time judge pass); rule_report.py on
-          # 2026-11-22 (#26, the run reported by business rule);
-          # write_artifact.py on 2026-11-22 (#106, findings.md/report.md
-          # from a subagent);
-          # prelook_fix.py on 2026-11-22 (#99, the holdout's pre-look fix).
-          # candidate.py, seal_record.py and cluster_failures.py on
-          # 2026-11-23 (#143, optimize's snapshot/revert, seal record and
-          # clusters.json without hand edits).
-          # converse.py and sim_replay.py on 2026-11-29 (#33 phase 2a, the
-          # simulated user writes cases and an ordinary replay gates them).
-          # sim_run.py on 2026-12-01 (#33 phase 2b, judged simulated
-          # transcripts behind --experimental-simulate, report-only).
+          # 31 since 2026-12-01 (sim_run.py, #33 phase 2b); the history of
+          # the count is in this job's git log.
           [ "$n" -eq 31 ] || {
             echo "expected 31 CLIs, found $n -- update this count and say why" >&2
             exit 1
@@ -329,7 +265,7 @@ jobs:
   # as skipped, and a required check that is skipped counts as passed.
   ci-ok:
     if: always()
-    needs: [tests, lint, floor-3-9, cli-help, ci-template, ts]
+    needs: [tests, lint, cli-help, ci-template, ts]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     defaults:

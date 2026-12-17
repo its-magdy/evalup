@@ -18,8 +18,6 @@ SCRIPTS = ROOT / "scripts"
 QUICKSTART = ROOT / "examples" / "quickstart"
 sys.path.insert(0, str(SCRIPTS))
 
-import pin_baseline  # noqa: E402
-
 
 def pin(*argv):
     proc = subprocess.run(
@@ -188,34 +186,6 @@ class TestPinBaseline(unittest.TestCase):
         rc, out, _ = pin(self.tmp)
         self.assertEqual(rc, 2, out)
         self.assertIn("manifest.yaml", json.loads(out)["error"])
-
-
-class TestPinNotes(unittest.TestCase):
-    """The notes, without a run on disk: a red run pins, and says so."""
-
-    RESULTS = {"exit_code": 0, "cases": [{"case_id": "c-1", "gating": True,
-                                          "verdict": "fail",
-                                          "layers": {"answer": "fail"}}],
-               "summary": {"status": "ok", "n": 1, "passes": 0,
-                           "failures": 1, "gating_failures": 1}}
-
-    def test_a_closed_gate_is_named(self):
-        notes = pin_baseline.notes_for(
-            {"run_id": "regression-20261120T000000Z", "k": 3,
-             "mode": "regression", "dataset_version": 4},
-            self.RESULTS, None, False)
-        self.assertTrue(any("gate is CLOSED" in n and "c-1" in n
-                            for n in notes), notes)
-        self.assertIn("later diffs against this baseline need k=3", notes)
-        self.assertFalse(any("--k 1" in n for n in notes))
-
-    def test_an_older_dataset_than_the_replaced_pointer_is_named(self):
-        notes = pin_baseline.notes_for(
-            {"run_id": "regression-20261120T000000Z", "k": 3,
-             "mode": "regression", "dataset_version": 2},
-            self.RESULTS, {"run_id": "regression-20261121T000000Z",
-                           "dataset_version": 3}, False)
-        self.assertTrue(any("OLDER" in n for n in notes), notes)
 
 
 if __name__ == "__main__":

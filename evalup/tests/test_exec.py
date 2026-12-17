@@ -2,18 +2,14 @@
 the runner -- a run, a conversation, the dry run, pacing and --probe --
 against tests/exec_shim.py, a stdlib stand-in for an app's own shim.
 """
-import contextlib
 import json
 import os
 import pathlib
 import shutil
-import signal
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
-from unittest import mock
 
 from _cli import cli  # noqa: E402
 
@@ -28,28 +24,10 @@ from test_run_cases import (  # noqa: E402 - the shared fixtures
 )
 
 sys.path.insert(0, str(SCRIPTS))
-import _exec  # noqa: E402
 
 SHIM = pathlib.Path(__file__).resolve().parent / "exec_shim.py"
 SECRET = "s3cret-value-0123456789"
 POSIX = os.name == "posix"
-
-
-def shim_argv(*flags):
-    return [sys.executable, str(SHIM), *flags]
-
-
-def run_shim(*flags, body=None, timeout=10, secrets=(), env=None):
-    return _exec.run(shim_argv(*flags), sys.executable, str(SHIM.parent),
-                     env if env is not None else _exec.child_env([]),
-                     body if body is not None else {"message": "hi"},
-                     timeout, secrets)
-
-
-def tempdir(test):
-    path = tempfile.mkdtemp()
-    test.addCleanup(shutil.rmtree, path, True)
-    return path
 
 
 def gone(pid, within_s=5.0):
@@ -64,277 +42,6 @@ def gone(pid, within_s=5.0):
             return False
         time.sleep(0.05)
     return False
-
-
-class TestCheckConfig(unittest.TestCase):
-    def test_a_sound_block(self):
-        self.assertEqual(_exec.check_config(
-            {"argv": ["node", "shim.js"], "cwd": "app", "env": ["API_KEY"]}),
-            [])
-        self.assertEqual(_exec.check_config({"argv": ["./shim"],
-                                             "cwd": ".."}), [])
-
-    def test_defects(self):
-        cases = [
-            (None, "must be an object"),
-            ({"argv": "node shim.js"}, "never a shell string"),
-            ({"argv": []}, "non-empty list"),
-            ({"argv": [""]}, "non-empty list"),
-            ({"argv": ["node"]}, "cwd is required"),
-            ({"argv": ["node", 3]}, "non-empty list"),
-            ({"argv": ["node", "--key=${API_KEY}"]}, "holds a ${REF}"),
-            ({"argv": ["node", "a\x00b"]}, "NUL"),
-            ({"argv": ["node"], "cwd": "${APP_DIR}"}, "cwd holds a ${REF}"),
-            ({"argv": ["node"], "cwd": ""}, "non-empty path"),
-            ({"argv": ["node"], "env": "API_KEY"}, "list of env var NAMES"),
-            ({"argv": ["node"], "env": ["API_KEY=abc"]}, "never a value"),
-            ({"argv": ["node"], "shell": True}, "unknown key(s)"),
-        ]
-        for block, fragment in cases:
-            with self.subTest(block=block):
-                problems = _exec.check_config(block)
-                self.assertTrue(any(fragment in p for p in problems),
-                                problems)
-
-
-class TestEnvAndCommand(unittest.TestCase):
-    def test_the_child_env_is_an_allowlist(self):
-        environ = {"PATH": "/bin", "HOME": "/h", "API_KEY": "k",
-                   "AWS_SECRET_ACCESS_KEY": "nope", "EMPTY": ""}
-        self.assertEqual(_exec.child_env(["API_KEY", "EMPTY", "UNSET"],
-                                         environ),
-                         {"PATH": "/bin", "HOME": "/h", "API_KEY": "k"})
-
-    def test_cwd_is_absolute_even_from_a_relative_base(self):
-        self.assertEqual(_exec.resolve_cwd("sub", "rel/state"),
-                         os.path.abspath("rel/state/sub"))
-        self.assertEqual(_exec.resolve_cwd(None, "."), os.getcwd())
-
-    def test_cwd_resolves_against_its_base(self):
-        self.assertEqual(_exec.resolve_cwd(None, "/app"),
-                         os.path.abspath("/app"))
-        self.assertEqual(_exec.resolve_cwd("tools/../shim", "/app"),
-                         os.path.abspath("/app/shim"))
-        self.assertEqual(_exec.resolve_cwd("/elsewhere", "/app"),
-                         os.path.abspath("/elsewhere"))
-
-    @unittest.skipUnless(POSIX, "executable bits and PATH lookup")
-    def test_the_command_resolves_on_the_childs_path_or_cwd(self):
-        tmp = pathlib.Path(tempdir(self))
-        tool = tmp / "bin" / "shimtool"
-        tool.parent.mkdir()
-        tool.write_text("#!/bin/sh\n", encoding="utf-8")
-        tool.chmod(0o755)
-        env = {"PATH": str(tool.parent)}
-        self.assertEqual(_exec.resolve_command("shimtool", "/", env),
-                         str(tool))
-        self.assertIsNone(_exec.resolve_command("shimtool", "/",
-                                                {"PATH": "/nowhere"}))
-        self.assertEqual(_exec.resolve_command("bin/shimtool", str(tmp), {}),
-                         str(tool))
-        (tmp / "plain").write_text("x", encoding="utf-8")
-        self.assertIsNone(_exec.resolve_command("./plain", str(tmp), {}))
-
-
-class TestRun(unittest.TestCase):
-    """_exec.run: one process per call, every failure a transport kind."""
-
-    def test_stdin_in_json_out(self):
-        result = run_shim("--tools", body={"message": "hello"})
-        self.assertEqual(result["status"], 200)
-        self.assertEqual(result["body"]["text"], "ok: hello")
-        self.assertEqual(result["body"]["cwd"], str(SHIM.parent))
-        self.assertEqual(result["body"]["tool_calls"][0]["name"],
-                         "list_invoices")
-        self.assertEqual(result["headers"], {})
-
-    def test_failures_map_to_transport_kinds(self):
-        cases = [
-            ("exit", "connection", "exited 3; stderr: Traceback: boom"),
-            ("badjson", "transport", "not one JSON document"),
-            ("notobject", "transport", "not an object (got list)"),
-            ("empty", "transport", "printed nothing"),
-        ]
-        for flag, kind, fragment in cases:
-            with self.subTest(flag):
-                with self.assertRaises(_exec.ExecFailure) as caught:
-                    run_shim("--misbehave", flag)
-                self.assertEqual(caught.exception.kind, kind)
-                self.assertIn(fragment, caught.exception.message)
-
-    def test_a_command_that_cannot_start(self):
-        with self.assertRaises(_exec.ExecFailure) as caught:
-            _exec.run(["missing-cmd"], "/nonexistent/missing-cmd", "/",
-                      {}, {}, 5)
-        self.assertEqual(caught.exception.kind, "transport")
-        self.assertIn("could not start missing-cmd", caught.exception.message)
-
-    @unittest.skipUnless(POSIX, "process groups")
-    def test_a_timeout_kills_the_whole_process_group(self):
-        pidfile = pathlib.Path(tempdir(self)) / "pid"
-        started = time.monotonic()
-        with self.assertRaises(_exec.ExecFailure) as caught:
-            run_shim("--misbehave", "sleep", "--pidfile", str(pidfile),
-                     timeout=1.5)
-        # Generous on purpose: a loaded CI runner is slow, and the hang
-        # this guards against was 60 s, not 2.
-        self.assertLess(time.monotonic() - started, 30)
-        self.assertEqual(caught.exception.kind, "timeout")
-        self.assertIn("timed out after 1.5s", caught.exception.message)
-        # The grandchild the shim started in its group is dead too.
-        self.assertTrue(gone(int(pidfile.read_text(encoding="utf-8")),
-                             within_s=20))
-
-    def test_huge_stderr_neither_blocks_nor_floods(self):
-        result = run_shim("--misbehave", "stderr")
-        self.assertEqual(result["body"]["text"], "ok: hi")
-        with self.assertRaises(_exec.ExecFailure) as caught:
-            run_shim("--misbehave", "stderr-exit")
-        message = caught.exception.message
-        # The END of stderr, cut to QUOTE_CHARS.
-        self.assertIn("the end of stderr", message)
-        self.assertLess(len(message), _exec.QUOTE_CHARS + 200)
-
-    def test_stdout_over_the_cap_is_no_answer(self):
-        with mock.patch.object(_exec, "STDOUT_CAP_BYTES", 64), \
-                self.assertRaises(_exec.ExecFailure) as caught:
-            run_shim()
-        self.assertEqual(caught.exception.kind, "transport")
-        self.assertIn("stdout exceeded 64 bytes", caught.exception.message)
-
-    def test_scrub_catches_every_quoted_form_whatever_the_length(self):
-        value = 'ab"c\\d\u00e9'
-        text = " | ".join(["plain " + value,
-                           "json " + json.dumps(value),
-                           "json8 " + json.dumps(value, ensure_ascii=False),
-                           "repr " + repr(value), "short 42"])
-        out = _exec.scrub(text, [(value, "K"), ("42", "TENANT")])
-        self.assertNotIn("ab", out)
-        self.assertEqual(out.count("${K}"), 4, out)
-        self.assertIn("short ${TENANT}", out)
-
-    def test_a_bad_stdout_is_scrubbed_before_it_is_cut(self):
-        # The secret straddles character 200, where the quote is cut. No
-        # dictionary words in it, so no 5 characters of it occur by chance.
-        secret = "Q7zK9wX2vB8nM4pL5rT1"
-        env = dict(_exec.child_env([]), SHIM_PLANTED=secret)
-        with self.assertRaises(_exec.ExecFailure) as caught:
-            run_shim("--misbehave", "raw", "--raw-stdout",
-                     "{pad:190}{planted} not json", env=env,
-                     secrets=[(secret, "SHIM_PLANTED")])
-        message = caught.exception.message
-        self.assertIn("not one JSON document", message)
-        for i in range(len(secret) - 4):
-            self.assertNotIn(secret[i:i + 5], message)
-
-    def test_a_secret_cut_by_the_stderr_window_does_not_leak_its_tail(self):
-        env = dict(_exec.child_env([]), SHIM_PLANTED=SECRET)
-        with mock.patch.object(_exec, "STDERR_KEEP_BYTES", 40), \
-                self.assertRaises(_exec.ExecFailure) as caught:
-            # The 40-byte window starts 10 characters before the
-            # secret's end.
-            run_shim("--misbehave", "raw", "--raw-stderr",
-                     "{pad:100}{planted}{pad:30}", "--code", "1", env=env,
-                     secrets=[(SECRET, "SHIM_PLANTED")])
-        message = caught.exception.message
-        self.assertIn("exited 1", message)
-        self.assertNotIn(SECRET[-6:], message)
-
-    @unittest.skipUnless(hasattr(sys, "set_int_max_str_digits"),
-                         "the int-digit limit is 3.11+")
-    def test_an_integer_past_the_digit_limit_is_transport(self):
-        with self.assertRaises(_exec.ExecFailure) as caught:
-            run_shim("--misbehave", "raw", "--raw-stdout",
-                     '{"text": "x", "n": 1' + "0" * 5000 + "}")
-        self.assertEqual(caught.exception.kind, "transport")
-        self.assertIn("not one JSON document", caught.exception.message)
-
-    def test_a_secret_in_stderr_is_scrubbed(self):
-        env = dict(_exec.child_env([]), SHIM_PLANTED=SECRET)
-        with self.assertRaises(_exec.ExecFailure) as caught:
-            run_shim("--misbehave", "echo-secret", env=env,
-                     secrets=[(SECRET, "SHIM_PLANTED")])
-        self.assertIn("auth failed for ${SHIM_PLANTED}",
-                      caught.exception.message)
-        self.assertNotIn(SECRET, caught.exception.message)
-
-
-@unittest.skipUnless(POSIX, "setsid and process groups")
-class TestDetachedGrandchild(unittest.TestCase):
-    """A process that left the call's group (setsid) and holds its pipes
-    may outlive the call, but must never hang it: run() is bounded by
-    timeout + DRAIN_GRACE_S on every path (review of #39)."""
-
-    def setUp(self):
-        self.pidfile = pathlib.Path(tempdir(self)) / "pid"
-        self.addCleanup(self.kill_grandchild)
-
-    def kill_grandchild(self):
-        if self.pidfile.exists():
-            with contextlib.suppress(ProcessLookupError, ValueError):
-                os.kill(int(self.pidfile.read_text(encoding="utf-8")),
-                        signal.SIGKILL)
-
-    def timed(self, *flags, timeout=10):
-        started = time.monotonic()
-        try:
-            return run_shim("--pidfile", str(self.pidfile), *flags,
-                            timeout=timeout), time.monotonic() - started
-        except _exec.ExecFailure as exc:
-            return exc, time.monotonic() - started
-
-    def test_exit_with_stdout_held_is_bounded_and_no_answer(self):
-        outcome, wall = self.timed("--detach", "both")
-        # The grandchild holds the pipes for 30 s: anything well under
-        # that is the bound working, with room for a loaded runner.
-        self.assertLess(wall, _exec.DRAIN_GRACE_S + 12, wall)
-        self.assertIsInstance(outcome, _exec.ExecFailure)
-        self.assertEqual(outcome.kind, "transport")
-        self.assertIn("stdout was still open", outcome.message)
-
-    def test_timeout_with_pipes_held_is_bounded(self):
-        outcome, wall = self.timed("--detach", "both", "--hang", timeout=1)
-        self.assertLess(wall, 1 + _exec.DRAIN_GRACE_S + 12, wall)
-        self.assertIsInstance(outcome, _exec.ExecFailure)
-        self.assertEqual(outcome.kind, "timeout")
-
-    def test_stderr_held_still_answers_with_latency_at_exit(self):
-        outcome, wall = self.timed("--detach", "stderr")
-        self.assertLess(wall, _exec.DRAIN_GRACE_S + 12, wall)
-        self.assertIsInstance(outcome, dict, outcome)
-        self.assertEqual(outcome["body"]["text"], "ok: hi")
-        # Measured at exit, not after the grace the held stderr cost.
-        self.assertLess(outcome["latency_s"], _exec.DRAIN_GRACE_S)
-
-
-@unittest.skipUnless(POSIX, "signals and process groups")
-class TestSigterm(unittest.TestCase):
-    """A SIGTERM to the runner mid-call kills the call's group first, then
-    still ends the runner by SIGTERM (#39 review)."""
-
-    def test_the_call_is_killed_and_the_runner_dies_by_sigterm(self):
-        pidfile = pathlib.Path(tempdir(self)) / "pid"
-        code = (
-            "import sys; sys.path.insert(0, {scripts!r}); import _exec; "
-            "_exec.run({argv!r}, sys.executable, {cwd!r}, "
-            "_exec.child_env([]), {{'message': 'hi'}}, 60)").format(
-                scripts=str(SCRIPTS),
-                argv=shim_argv("--misbehave", "sleep", "--pidfile",
-                               str(pidfile)),
-                cwd=str(SHIM.parent))
-        runner = subprocess.Popen([sys.executable, "-c", code])
-        self.addCleanup(runner.kill)
-        deadline = time.monotonic() + 30
-        while not pidfile.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        self.assertTrue(pidfile.exists(), "the shim never started")
-        grandchild = int(pidfile.read_text(encoding="utf-8"))
-        runner.send_signal(signal.SIGTERM)
-        self.assertEqual(runner.wait(timeout=30), -signal.SIGTERM)
-        # The shim's own child, in the call's group, went with it.
-        self.assertTrue(gone(grandchild, within_s=20))
-        with contextlib.suppress(ProcessLookupError):
-            os.kill(grandchild, signal.SIGKILL)
 
 
 class ExecRunnerCase(RunnerCase):

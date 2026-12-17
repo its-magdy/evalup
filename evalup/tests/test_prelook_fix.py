@@ -15,7 +15,6 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-from run_cases import sha256_of  # noqa: E402
 
 # Text a sealed case holds that must never reach the script's output.
 SEALED_INPUT = "SEALED-QUESTION-about-the-quarterly-roster"
@@ -114,45 +113,6 @@ class TestPrelookFix(unittest.TestCase):
     def assert_no_case_text(self, out):
         for sealed_text in (SEALED_INPUT, SEALED_ORACLE, "quarterly"):
             self.assertNotIn(sealed_text, out)
-
-    def test_apply_fixes_every_split_and_records_hashes(self):
-        before, _ = self.converted()
-        rc, out, err = self.run_fix("--apply", "--approved-by", "the owner")
-        self.assertEqual(rc, 0, out + err)
-        self.assert_no_case_text(out + err)
-        doc = json.loads(out)
-        self.assertTrue(doc["applied"])
-        self.assertEqual([r["id"] for r in doc["changed"]],
-                         ["c-ho1", "c-train2"])
-        self.assertEqual(doc["sealed_changed"], 1)
-        self.assertEqual(doc["dataset_version"], {"from": 3, "to": 4})
-        after, manifest = self.converted()
-        self.assertEqual(after["c-ho1"]["expect"]["answer"]["must_contain"],
-                         [NEW_PATTERN])
-        self.assertEqual(after["c-train2"]["expect"]["answer"]["must_contain"],
-                         [NEW_PATTERN])
-        for cid in ("c-train", "c-pending", "c-ho2"):
-            self.assertEqual(sha256_of(after[cid]), sha256_of(before[cid]))
-        # input and everything outside expect are untouched.
-        for cid in ("c-ho1", "c-train2"):
-            strip = {k: v for k, v in before[cid].items() if k != "expect"}
-            self.assertEqual(
-                {k: v for k, v in after[cid].items() if k != "expect"}, strip)
-        self.assertEqual(manifest["dataset_version"], 4)
-        self.assertEqual(manifest["cases"], 5)
-        entries = manifest["prelook_fixes"]
-        self.assertEqual([e["case_id"] for e in entries],
-                         ["c-ho1", "c-train2"])
-        e = entries[0]
-        self.assertEqual(e["old_sha256"], sha256_of(before["c-ho1"]))
-        self.assertEqual(e["new_sha256"], sha256_of(after["c-ho1"]))
-        self.assertEqual(e["approved_by"], "the owner")
-        self.assertEqual(e["motivated_by"], "c-train")
-        self.assertEqual(e["transformation"], self.fix)
-        self.assertEqual(e["dataset_version"], 4)
-        self.assertRegex(e["date"], r"^\d{4}-\d{2}-\d{2}$")
-        self.assertIn("# bumped on review", (self.state / "datasets" /
-                      "dataset.yaml").read_text(encoding="utf-8"))
 
     def test_only_the_expect_block_of_a_case_file_is_rewritten(self):
         # A diff of a sealed file must show the check, never the input.
@@ -368,11 +328,6 @@ class TestPrelookFix(unittest.TestCase):
         # The dry run lists the same seal.
         self.assertEqual(self.sealed_and_mixed(),
                          (["decline", "ho-5e1d0c2a"], ["shared"]))
-
-    def test_the_opaque_rubric_id_is_a_legal_one(self):
-        from _rubric import rubric_findings
-        self.assertEqual(rubric_findings({"rubric_id": "ho-5e1d0c2a", "version": 1},
-                                         "ho-5e1d0c2a"), [])
 
     def test_an_opaque_rubric_a_training_case_pins_is_mixed_not_sealed(self):
         self.write_rubric("ho-77aa01ff")

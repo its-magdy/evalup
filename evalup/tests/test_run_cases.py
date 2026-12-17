@@ -23,7 +23,6 @@ import os
 import pathlib
 import re
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -31,7 +30,7 @@ import threading
 import time
 import unittest
 
-from _cli import cli  # noqa: E402
+from _cli import cli, ts_const  # noqa: E402
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "scripts"
 RUNNER = SCRIPTS / "run_cases.py"
@@ -39,8 +38,6 @@ CONTRACT = SCRIPTS.parent / "docs" / "runner-contract.md"
 RUN_ID = "smoke-20260908T120000Z"
 
 sys.path.insert(0, str(SCRIPTS))
-import run_cases  # noqa: E402  - imported for its declared constants only
-import score_cost  # noqa: E402  - its ABSENT_MODEL, pinned against ours
 
 
 def contract_block(after, fence="```"):
@@ -354,7 +351,7 @@ class TestPlanValidation(RunnerCase):
         plan = make_plan(self.state, self.app.base_url)
         plan["paths"]["scripts_dir"] = str(empty)
         payload = self.assert_rejected(plan, "missing scorer script(s)")
-        self.assertIn("score_routing.py", payload["error"])
+        self.assertIn("score_routing.ts", payload["error"])
 
     def test_holdout_mode_without_ledger(self):
         # An uncounted holdout run makes the N=5 reseal trigger a number
@@ -589,7 +586,7 @@ class TestOutputTree(RunnerCase):
         # SS5: every layer in the table gets a row on every case. An absent
         # row and an `n/a` row are not the same statement.
         self.assertEqual(sorted(verdict["layers"]),
-                         sorted(run_cases.LAYER_ORDER))
+                         sorted(ts_const("LAYER_ORDER")))
         self.assertEqual(verdict["layers"]["http"],
                          {"layer": "http", "verdict": "pass", "status": 200,
                           "expected": 200})
@@ -846,16 +843,6 @@ class TestNotBefore(RunnerCase):
                 self.assertFalse(
                     self.out_dir("smoke-20260101T000001Z").exists())
 
-    def test_the_iso_forms_other_tools_write_are_accepted(self):
-        # 3.9's fromisoformat takes none of these; Date.toISOString() and
-        # isoformat() with microseconds write the first two.
-        base = self.at(-60)[:-1]
-        for value in (base + ".123Z", base + ".123456+00:00",
-                      base + "+0000", base + "z"):
-            with self.subTest(value=value):
-                when = run_cases.parse_not_before(value)
-                self.assertIsNotNone(when.tzinfo)
-
     def test_a_dry_run_reports_the_wait_without_waiting(self):
         plan = make_plan(self.state, self.app.base_url)
         started = time.monotonic()
@@ -994,21 +981,6 @@ class TestEarliestStart(RunnerCase):
         self.assertEqual(rc, 0, proc.stdout + proc.stderr)
         return payload
 
-    def test_a_run_that_finished_a_minute_ago_names_the_start(self):
-        ago = datetime.timedelta(seconds=60)
-        done = self.now() - ago
-        self.prior("smoke-a", ("preflight", done - ago), ("finalize", done))
-        self.prior("smoke-b", ("preflight", done - 2 * ago),
-                   ("finalize", done - ago))
-        start = self.dry_run()["earliest_start"]
-        # One window after the later finalize, its ts a second late.
-        self.assertEqual(start["not_before"], self.stamp(
-            done + datetime.timedelta(seconds=601)))
-        self.assertEqual((start["after"], start["gap_s"]), ("smoke-a", 600))
-        self.assertIn("--not-before " + start["not_before"], start["note"])
-        # Usable as given: --not-before takes it.
-        run_cases.parse_not_before(start["not_before"])
-
     def test_nothing_is_said_without_a_budget_or_a_recent_call(self):
         done = self.now() - datetime.timedelta(seconds=60)
         self.prior("smoke-a", ("preflight", done), ("finalize", done))
@@ -1036,13 +1008,6 @@ class TestEarliestStart(RunnerCase):
                 self.assertEqual(start["gap_s"], gap)
                 self.assertEqual(start["not_before"], self.stamp(
                     done + datetime.timedelta(seconds=gap + 1)))
-
-    def test_a_day_long_window_prints_a_time_not_before_accepts(self):
-        # A day plus the rounding: the runner takes what it prints.
-        stamp = run_cases.stamp_up(
-            datetime.datetime.now(datetime.timezone.utc)
-            + datetime.timedelta(seconds=86400 + 1.5))
-        self.assertIsNotNone(run_cases.parse_not_before(stamp))
 
     def test_an_unfinished_run_names_no_time(self):
         done = self.now() - datetime.timedelta(seconds=3000)
@@ -1267,7 +1232,7 @@ class TestDryRunEstimate(RunnerCase):
         """A `traces.source: response` run's calls name no model, so
         score_cost.py keys them `<model attribute absent>`: nothing a user
         could price. The declared app.model stays (quickstart e2e)."""
-        cost = self.priced_run(0.90, models=(run_cases.ABSENT_MODEL_KEY,))
+        cost = self.priced_run(0.90, models=(ts_const("ABSENT_MODEL_KEY"),))
         plan = make_plan(self.state, self.app.base_url,
                          cases=[make_case("c-0001")])
         plan["manifest_extra"]["app"] = {"model": "gpt-x"}
@@ -1277,9 +1242,6 @@ class TestDryRunEstimate(RunnerCase):
         est = payload["estimate"]
         self.assertEqual(est["models"], ["gpt-x"])
         self.assertIsNotNone(est["usd"])
-
-    def test_the_absent_model_key_is_score_costs(self):
-        self.assertEqual(run_cases.ABSENT_MODEL_KEY, score_cost.ABSENT_MODEL)
 
     def test_cost_from_is_a_dry_run_flag_and_must_be_cost_output(self):
         plan = make_plan(self.state, self.app.base_url)
@@ -1835,15 +1797,6 @@ class TestRequiredHeaders(RunnerCase):
                       self.refused({"Origin": "http://app.test"},
                                    mode="function"))
 
-    def test_same_4xx_reads_every_turn_of_a_conversation(self):
-        def attempt(*statuses):
-            return {"multi_turn": True, "record": None, "turns": [
-                {"record": {"response": {"status": s}}} for s in statuses]}
-        self.assertEqual(run_cases.same_4xx([attempt(403, 403)]), 403)
-        self.assertIsNone(run_cases.same_4xx([attempt(200, 403)]))
-        self.assertIsNone(run_cases.same_4xx([attempt(429)]))
-        self.assertIsNone(run_cases.same_4xx([attempt(403), attempt(401)]))
-
     def test_a_credential_named_header_from_an_env_ref_is_sent(self):
         adapter = cookie_origin_adapter(
             self.app.base_url, Origin="http://app.test",
@@ -1952,7 +1905,7 @@ class TestHoldoutSeal(RunnerCase):
             [*cli(RUNNER), "--verify", str(out)],
             capture_output=True, text=True)
         self.assertEqual(verify.returncode, 6, verify.stdout)
-        self.assertIn(f"cases/{run_cases.SEALED_CASE}/answer.txt",
+        self.assertIn(f"cases/{ts_const('SEALED_CASE')}/answer.txt",
                       verify.stdout)
         gate = subprocess.run(
             [*cli(SCRIPTS / "gate.py"), str(out)],
@@ -2357,7 +2310,7 @@ class TestResume(RunnerCase):
         self.kill_mid_run(plan)
         done = sorted(p.parent.name for p in
                       (self.out_dir() / "cases").glob("*/verdict.json"))
-        ours = run_cases.SCORING_VERSION
+        ours = ts_const("SCORING_VERSION")
         for bad in (ours + 1, True, "1"):
             with self.subTest(scoring_version=bad):
                 self.edit_manifest(scoring_version=bad)
@@ -2380,7 +2333,7 @@ class TestResume(RunnerCase):
         self.assertEqual(rc, 0, proc.stdout + proc.stderr)
         self.assertIn("predates scoring_version", proc.stderr)
         self.assertEqual(self.read("manifest.yaml")["scoring_version"],
-                         run_cases.SCORING_VERSION)
+                         ts_const("SCORING_VERSION"))
 
     def test_resume_of_a_pre_field_run_at_an_unknown_release_is_refused(self):
         plan = make_plan(self.state, self.app.base_url, cases=self.cases())
@@ -2449,15 +2402,16 @@ class TestCompleteness(RunnerCase):
         """
         declared = exec_contract_block(
             "**(b) A declared required-artifact table.**")
-        self.assertEqual(run_cases.REQUIRED_ALWAYS, declared["REQUIRED_ALWAYS"])
-        self.assertEqual(run_cases.REQUIRED_PER_CASE,
-                         declared["REQUIRED_PER_CASE"])
-        self.assertEqual(run_cases.REQUIRED_IF, declared["REQUIRED_IF"])
+        self.assertEqual(tuple(ts_const("REQUIRED_ALWAYS")),
+                         tuple(declared["REQUIRED_ALWAYS"]))
+        self.assertEqual(tuple(ts_const("REQUIRED_PER_CASE")),
+                         tuple(declared["REQUIRED_PER_CASE"]))
+        self.assertEqual(ts_const("REQUIRED_IF"), declared["REQUIRED_IF"])
         # report.md is deliberately NOT required: the skill writes it
         # (SS13), and a required file the runner does not produce would fail
         # every run.
-        self.assertNotIn("report.md", run_cases.REQUIRED_ALWAYS)
-        self.assertNotIn("report.md", run_cases.REQUIRED_IF)
+        self.assertNotIn("report.md", ts_const("REQUIRED_ALWAYS"))
+        self.assertNotIn("report.md", ts_const("REQUIRED_IF"))
 
     def test_required_if_matches_the_output_tree(self):
         """SS6: every conditional file in the tree is in REQUIRED_IF, with the
@@ -2467,7 +2421,7 @@ class TestCompleteness(RunnerCase):
         # reports/.gitignore is the one conditional file OUTSIDE the run dir,
         # so it is not part of the tree the completeness check walks.
         tree.pop(".gitignore", None)
-        self.assertEqual(tree, dict(run_cases.REQUIRED_IF))
+        self.assertEqual(tree, dict(ts_const("REQUIRED_IF")))
 
 
 def span(trace_id, span_id, op, name, start=1, end=2, **attrs):
@@ -2555,8 +2509,8 @@ class TestLayerTable(RunnerCase):
         neither is a capability a profile declares, so an entry under either
         name switches nothing off -- and every other row names its key.
         (TestTrajectoryLayers has the `loops` half: it needs a trace.)"""
-        keys = run_cases.MATRIX_KEY_OF_LAYER
-        self.assertEqual(set(keys), set(run_cases.LAYER_ORDER))
+        keys = ts_const("MATRIX_KEY_OF_LAYER")
+        self.assertEqual(set(keys), set(ts_const("LAYER_ORDER")))
         self.assertEqual({name for name, key in keys.items() if key is None},
                          {"http", "loops"})
         layers = self.layers_of(make_case("c-0001"), capability_matrix={
@@ -3246,25 +3200,6 @@ class TestReliability(RunnerCase):
         self.assertEqual(self.read("cases", "c-0001", "response.json")
                          ["status"], 200)
 
-    def test_the_fold_over_every_repeat_pair(self):
-        """SS5.5's fold, pinned per pair and in both orders -- including
-        [pass, unscored], which rolled up to `pass` before F-158's fix."""
-        P, F, U = run_cases.PASS, run_cases.FAIL, run_cases.UNSCORED
-        E, C = run_cases.INFRA_ERROR, run_cases.INFRA_INCOMPLETE
-        expected = {(P, P): P, (P, F): F, (P, E): E, (P, C): C, (P, U): U,
-                    (F, E): F, (F, U): F, (E, C): E, (E, U): E, (C, U): C,
-                    (U, U): U}
-        for (a, b), want in expected.items():
-            for pair in ((a, b), (b, a)):
-                with self.subTest(pair=pair):
-                    self.assertEqual(run_cases.fold_repeats(list(pair)), want)
-
-    def test_body_key_never_raises(self):
-        self.assertEqual(run_cases.body_key({"x": 1}), '{"x": 1}')
-        # Mixed key types cannot be sorted; the fallback still compares.
-        self.assertEqual(run_cases.body_key({1: "a", "b": 2}),
-                         run_cases.body_key({1: "a", "b": 2}))
-
     def test_nothing_to_reduce_is_not_a_scorer_error(self):
         self.app.server.responder = health_only(
             lambda p, b, h: (500, {"message": "boom"}, {}))
@@ -3292,8 +3227,8 @@ class TestBaselineComparison(RunnerCase):
         directory = self.state / "reports" / run_id
         directory.mkdir(parents=True)
         manifest = {"run_id": run_id, "k": 1, "dataset_version": 1,
-                    "harness_version": run_cases.HARNESS_VERSION,
-                    "scoring_version": run_cases.SCORING_VERSION}
+                    "harness_version": ts_const("HARNESS_VERSION"),
+                    "scoring_version": ts_const("SCORING_VERSION")}
         manifest.update(manifest_kw)
         for key in drop:
             manifest.pop(key)
@@ -3367,21 +3302,21 @@ class TestBaselineComparison(RunnerCase):
         self.assertIn("not the optimizer", comparison["decision_scope"])
         manifest = self.read("manifest.yaml")
         self.assertEqual(manifest["scoring_version"],
-                         run_cases.SCORING_VERSION)
+                         ts_const("SCORING_VERSION"))
         self.assertEqual(manifest["harness_version"],
-                         run_cases.HARNESS_VERSION)
+                         ts_const("HARNESS_VERSION"))
         self.assertEqual(self.read("results.json")["scoring_version"],
-                         run_cases.SCORING_VERSION)
+                         ts_const("SCORING_VERSION"))
 
     def test_a_different_scoring_version_is_refused_before_any_spend(self):
         """#38 (b): a scoring change alters what a verdict means."""
         baseline = self.a_baseline(
-            scoring_version=run_cases.SCORING_VERSION + 1)
+            scoring_version=ts_const("SCORING_VERSION") + 1)
         plan = make_plan(self.state, self.app.base_url)
         rc, payload, _ = self.invoke(
             plan, extra_argv=["--baseline-verdicts", str(baseline)])
         self.assertEqual(rc, 2)
-        ours = run_cases.SCORING_VERSION
+        ours = ts_const("SCORING_VERSION")
         self.assertIn(f"scoring_version: baseline {ours + 1}, this run {ours}",
                       payload["error"])
         self.assertFalse(self.out_dir().exists())
@@ -3573,39 +3508,6 @@ class TestVerify(RunnerCase):
         rc, payload, _ = self.verify(self.tmp / "nope")
         self.assertEqual(rc, 2)
         self.assertIn("not a directory", payload["error"])
-
-
-class TestRetryWait(unittest.TestCase):
-    """retry_wait is pure, so it is tested as a function: sleeping a real
-    Retry-After in a subprocess run would cost the suite the seconds it
-    asserts on. `run_cases` is imported at the top for exactly this."""
-
-    def test_a_longer_retry_after_wins_on_429_and_503(self):
-        for status in (429, 503):
-            result = {"status": status, "headers": {"Retry-After": "7"}}
-            self.assertEqual(run_cases.retry_wait(1, result), 7)
-
-    def test_the_header_name_is_case_insensitive(self):
-        result = {"status": 429, "headers": {"retry-after": " 7 "}}
-        self.assertEqual(run_cases.retry_wait(1, result), 7)
-
-    def test_the_declared_backoff_is_a_floor(self):
-        result = {"status": 429, "headers": {"Retry-After": "1"}}
-        self.assertEqual(run_cases.retry_wait(4, result), 4)
-
-    def test_it_is_capped(self):
-        result = {"status": 429, "headers": {"Retry-After": "86400"}}
-        self.assertEqual(run_cases.retry_wait(1, result),
-                         run_cases.RETRY_AFTER_CAP_S)
-
-    def test_everything_else_keeps_the_declared_backoff(self):
-        for result in (None, {"status": 500, "headers": {"Retry-After": "9"}},
-                       {"status": 429, "headers": {}},
-                       {"status": 429, "headers": {
-                           "Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}},
-                       {"status": 429, "headers": {"Retry-After": "-5"}}):
-            with self.subTest(result=result):
-                self.assertEqual(run_cases.retry_wait(2, result), 2)
 
 
 class TestUnscorableLayersNameOnlyKeys(RunnerCase):
@@ -3875,158 +3777,6 @@ class TestOneWaitPerCase(RunnerCase):
         self.assertEqual(rc, 0, proc.stdout + proc.stderr)
         self.assertEqual(payload["app_calls_planned"], 3)
         self.assertEqual(payload["wait_floor_s"], self.QUIET_MS / 1000.0)
-
-
-class TestSettleStore(unittest.TestCase):
-    """settle_store in process (#17 review): what the shared wait hands
-    each repeat's collect_trace, with the store under the runner's feet."""
-
-    A, B = "a" * 32, "b" * 32
-
-    def setUp(self):
-        self.tmp = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.spans = self.tmp / "spans.jsonl"
-        plan = make_plan(self.tmp / ".evalup", "http://unused.invalid")
-        plan["adapter"]["traces"] = {
-            "source": "otlp-file", "location": str(self.spans),
-            "completeness": {"quiescence_ms": 50, "max_wait_s": 2}}
-        self.runner = run_cases.Runner(plan, str(self.tmp / "out"))
-        # Pre-flight would load it; this test never runs pre-flight.
-        self.runner.adapter = plan["adapter"]
-        self.runner.store_location = str(self.spans)
-        self.runner.trace_state.update({
-            "collected": True, "source": "otlp-file",
-            "location": str(self.spans), "correlation": "traceparent-echo"})
-
-    def write(self, *trace_ids):
-        self.spans.write_text("".join(
-            json.dumps(otlp([span(t, "aaaaaaaaaaaaaaa1", "invoke_agent",
-                                  "units")])) + "\n" for t in trace_ids),
-            encoding="utf-8")
-
-    @staticmethod
-    def record(trace_id, error=None):
-        return {"response": {"trace_id": trace_id}, "error": error}
-
-    def collect(self, trace_id, settled):
-        case_dir = self.tmp / trace_id[:4]
-        case_dir.mkdir(exist_ok=True)
-        joined, reason = self.runner.collect_trace(str(case_dir), trace_id,
-                                                   settled=settled)
-        text = (case_dir / "trace.json").read_text() if joined else None
-        return joined, reason, text
-
-    def test_every_repeat_is_collected_from_one_snapshot(self):
-        """A write landing while repeat 1 is scored (another writer's half
-        line) never reaches repeat 2's trace.json."""
-        self.write(self.A, self.B)
-        settled = self.runner.settle_store([self.record(self.A),
-                                            self.record(self.B)])
-        before = self.spans.read_text()
-        self.assertTrue(settled["quiet"])
-        with open(self.spans, "a", encoding="utf-8") as fh:
-            fh.write('{"resourceSpans": [')
-        for trace_id in (self.A, self.B):
-            with self.subTest(trace_id=trace_id):
-                joined, _, text = self.collect(trace_id, settled)
-                self.assertTrue(joined)
-                self.assertEqual(text, before)
-
-    def test_a_failed_call_is_not_waited_for(self):
-        """Its trace layers are infra_error whatever arrives, so it does not
-        hold the case for max_wait_s."""
-        self.write(self.A)
-        started = time.time()
-        settled = self.runner.settle_store(
-            [self.record(self.A), self.record(self.B, error="HTTP 503")])
-        self.assertLess(time.time() - started, 1.5)
-        self.assertTrue(settled["quiet"])
-
-    def test_k1_is_left_to_collect_trace(self):
-        self.write(self.A)
-        self.assertIsNone(self.runner.settle_store([self.record(self.A)]))
-
-
-class TestRollUpRunTriggeredRows(unittest.TestCase):
-    """SS10 rules 5-6 over `loops`, the row a collected trace adds to every
-    case."""
-
-    @staticmethod
-    def roll(**verdicts):
-        return run_cases.roll_up(
-            {name: {"verdict": v} for name, v in verdicts.items()}, None)
-
-    def test_loops_pass_beside_nothing_scored_is_unscored(self):
-        self.assertEqual(self.roll(http="pass", judged="unscored",
-                                   state="unscored", loops="pass"),
-                         "unscored")
-
-    def test_http_only_is_a_pass_whatever_loops_says(self):
-        for loops in ("pass", "unscored", "unscorable", "n/a"):
-            with self.subTest(loops=loops):
-                self.assertEqual(self.roll(http="pass", answer="n/a",
-                                           loops=loops), "pass")
-
-    def test_a_loops_infra_verdict_is_still_infra(self):
-        # Rules 1-2 come first: a trace that never arrived is not a pass.
-        self.assertEqual(self.roll(http="pass", answer="n/a",
-                                   loops="infra_incomplete"),
-                         "infra_incomplete")
-
-    def test_a_loops_fail_still_fails_the_case(self):
-        self.assertEqual(self.roll(http="pass", answer="pass", loops="fail"),
-                         "fail")
-
-
-class TestMalformedReplies(unittest.TestCase):
-    """urllib wraps only OSError: http.client's own exceptions arrive bare,
-    and one used to escape send_http to main() -- exit 1, the whole run lost
-    over one reply. Each is a TransportError now."""
-
-    def serve(self, payload):
-        listener = socket.socket()
-        listener.bind(("127.0.0.1", 0))
-        listener.listen(1)
-        self.addCleanup(listener.close)
-
-        def answer():
-            conn, _ = listener.accept()
-            with conn:
-                conn.recv(65536)
-                conn.sendall(payload)
-                conn.shutdown(socket.SHUT_WR)
-                # Hold the socket open until the client is done, so a body
-                # cut short is IncompleteRead rather than a racing reset.
-                conn.settimeout(5)
-                with contextlib.suppress(OSError):
-                    conn.recv(1)
-
-        thread = threading.Thread(target=answer, daemon=True)
-        thread.start()
-        return f"http://127.0.0.1:{listener.getsockname()[1]}/"
-
-    def kind_of(self, payload):
-        url = self.serve(payload)
-        with self.assertRaises(run_cases.TransportError) as caught:
-            run_cases.send_http(url, "POST", {}, {"x": 1}, 5, False)
-        return caught.exception.kind
-
-    def test_a_body_cut_short_is_the_app_dropping_the_connection(self):
-        self.assertEqual(self.kind_of(
-            b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"a\":"),
-            "connection")
-
-    def test_an_error_body_cut_short_is_caught_too(self):
-        # Read inside the HTTPError handler, where the sibling excepts
-        # never see it.
-        self.assertEqual(self.kind_of(
-            b"HTTP/1.1 500 Oops\r\nContent-Length: 100\r\n\r\n{\"a\":"),
-            "connection")
-
-    def test_a_reply_that_is_not_http_is_transport(self):
-        self.assertEqual(self.kind_of(b"SSH-2.0-OpenSSH_9.0\r\n"),
-                         "transport")
 
 
 if __name__ == "__main__":

@@ -7,10 +7,8 @@ declared, nothing the runner sends or writes changes.
 
 Run: python3 -m unittest discover -s tests -v   (from the plugin root)
 """
-import contextlib
 import json
 import pathlib
-import random
 import shlex
 import sys
 import threading
@@ -27,7 +25,6 @@ from test_run_cases import (  # noqa: E402 - the shared fixtures
 )
 
 sys.path.insert(0, str(SCRIPTS))
-import run_cases  # noqa: E402
 
 
 class FakeClock:
@@ -52,135 +49,6 @@ def most_in_any_window(times, window):
     times = sorted(times)
     return max((sum(1 for u in times if t <= u < t + window) for t in times),
                default=0)
-
-
-class TestRateBudgetUnit(unittest.TestCase):
-    def drive(self, spec, calls, seed):
-        """`calls` calls with random latencies through one budget. Returns
-        (start, finish) per call: the app receives each call somewhere in
-        between, so both ends are the worst cases for a window count."""
-        clock, rng = FakeClock(), random.Random(seed)
-        budget = run_cases.RateBudget(spec, clock=clock, sleep=clock.sleep)
-        spans = []
-
-        def send():
-            start = clock.now
-            clock.now += rng.choice([0.0, 0.01, 0.3, 2.0, 7.5])
-            spans.append((start, clock.now))
-            if rng.random() < 0.3:      # a failed call counts too
-                raise run_cases.TransportError("timeout", "timed out")
-            return "ok"
-        for _ in range(calls):
-            with contextlib.suppress(run_cases.TransportError):
-                budget.call(send)
-            clock.now += rng.choice([0.0, 0.0, 0.5, 3.0])   # scoring, waits
-        return spans
-
-    def test_no_window_receives_more_than_n(self):
-        for seed in range(25):
-            with self.subTest(seed=seed):
-                spans = self.drive({"requests": 4, "window_s": 10}, 60, seed)
-                self.assertEqual(len(spans), 60)
-                # Whenever in its span each call reached the app.
-                for pick in (0, 1):
-                    seen = [span[pick] for span in spans]
-                    self.assertLessEqual(most_in_any_window(seen, 10), 4)
-                # The rule itself: call i+N starts a whole window after
-                # call i FINISHED, so latency cannot squeeze the gap.
-                for i in range(len(spans) - 4):
-                    self.assertGreaterEqual(spans[i + 4][0] - spans[i][1],
-                                            10 - 1e-9)
-
-    def test_min_interval_runs_from_the_previous_finish(self):
-        for seed in range(10):
-            with self.subTest(seed=seed):
-                spans = self.drive({"min_interval_s": 3}, 30, seed)
-                for before, after in zip(spans, spans[1:]):
-                    self.assertGreaterEqual(after[0] - before[1], 3 - 1e-9)
-
-    def test_both_forms_hold_at_once(self):
-        spans = self.drive({"min_interval_s": 1, "requests": 3,
-                            "window_s": 20}, 40, seed=7)
-        self.assertLessEqual(most_in_any_window([s for s, _ in spans], 20), 3)
-        for before, after in zip(spans, spans[1:]):
-            self.assertGreaterEqual(after[0] - before[1], 1 - 1e-9)
-
-    def test_the_first_call_never_waits(self):
-        clock = FakeClock()
-        budget = run_cases.RateBudget({"requests": 1, "window_s": 600},
-                                      clock=clock, sleep=clock.sleep)
-        self.assertEqual(budget.call(lambda: "x"), "x")
-        self.assertEqual(clock.now, 1000.0)
-        self.assertEqual(budget.wait_s(), 600)
-
-    def test_floor(self):
-        budget = run_cases.RateBudget({"requests": 20, "window_s": 600})
-        # 20 fit in the first window; call 21 waits one window.
-        self.assertEqual(budget.floor_s(20), 0)
-        self.assertEqual(budget.floor_s(21), 600)
-        self.assertEqual(budget.floor_s(60), 1200)
-        self.assertEqual(budget.floor_s(61), 1800)
-        both = run_cases.RateBudget({"min_interval_s": 40, "requests": 20,
-                                     "window_s": 600})
-        self.assertEqual(both.floor_s(21), 800)     # 20 gaps of 40 s
-        self.assertEqual(both.floor_s(1), 0)
-        # A window, then 4 gaps of 2 s inside the next one.
-        short = {"min_interval_s": 2, "requests": 20, "window_s": 600}
-        self.assertEqual(run_cases.RateBudget(short).floor_s(25), 608)
-
-    def test_floor_is_what_the_budget_does(self):
-        """floor_s is the zero-latency schedule the budget itself keeps."""
-        for spec in ({"min_interval_s": 2, "requests": 20, "window_s": 600},
-                     {"min_interval_s": 40, "requests": 20, "window_s": 600},
-                     {"requests": 3, "window_s": 10},
-                     {"min_interval_s": 1.5}):
-            for calls in (1, 2, 3, 4, 7, 21, 25, 41):
-                with self.subTest(spec=spec, calls=calls):
-                    clock = FakeClock()
-                    budget = run_cases.RateBudget(spec, clock=clock,
-                                                  sleep=clock.sleep)
-                    starts = []
-                    for _ in range(calls):
-                        budget.call(lambda s=starts, c=clock:
-                                    s.append(c.now))
-                    self.assertAlmostEqual(starts[-1] - starts[0],
-                                           budget.floor_s(calls))
-
-
-class TestRateLimitValidation(unittest.TestCase):
-    def assert_refused(self, block, fragment):
-        with self.assertRaises(run_cases.RunnerExit) as ctx:
-            run_cases.validate_rate_limit(block)
-        self.assertEqual(ctx.exception.code, run_cases.EXIT_INPUT)
-        self.assertIn(fragment, ctx.exception.message)
-
-    def test_accepted(self):
-        for block in (None, {"min_interval_s": 2},
-                      {"requests": 20, "window_s": 600},
-                      {"min_interval_s": 0.5, "requests": 1, "window_s": 1}):
-            with self.subTest(block=block):
-                run_cases.validate_rate_limit(block)
-
-    def test_refused(self):
-        cases = [
-            ("20/10m", "must be an object"),
-            ({}, "declares no budget"),
-            ({"requests": None}, "declares no budget"),
-            ({"per_minute": 5}, "unknown key(s)"),
-            ({"min_interval_s": 0}, "min_interval_s must be"),
-            ({"min_interval_s": -1}, "min_interval_s must be"),
-            ({"min_interval_s": True}, "min_interval_s must be"),
-            ({"min_interval_s": float("inf")}, "min_interval_s must be"),
-            ({"requests": 1, "window_s": 1e9}, "window_s must be"),
-            ({"requests": 20}, "go together"),
-            ({"window_s": 600}, "go together"),
-            ({"requests": 0, "window_s": 600}, "requests must be"),
-            ({"requests": 2.5, "window_s": 600}, "requests must be"),
-            ({"requests": 20, "window_s": "600"}, "window_s must be"),
-        ]
-        for block, fragment in cases:
-            with self.subTest(block=block):
-                self.assert_refused(block, fragment)
 
 
 class ArrivalLog:

@@ -21,13 +21,12 @@ import sys
 import tempfile
 import unittest
 
-from _cli import cli  # noqa: E402
+from _cli import cli, ts_const  # noqa: E402
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "scripts"
 SCORER = SCRIPTS / "score_agreement.py"
 
 sys.path.insert(0, str(SCRIPTS))
-import run_cases  # noqa: E402  - constructed directly for its gate method
 
 
 def run_scorer(*argv):
@@ -375,10 +374,10 @@ class TestSidecar(ScorerCase):
         self.assertEqual(rc, 0)
         self.assertEqual(out["written"], str(path))
         sidecar = json.loads(path.read_text(encoding="utf-8"))
-        self.assertEqual(sidecar["schema"], run_cases.JUDGE_CALIBRATION_SCHEMA)
+        self.assertEqual(sidecar["schema"], ts_const("JUDGE_CALIBRATION_SCHEMA"))
         self.assertEqual(sidecar["status"], "calibrated")
         self.assertEqual(sidecar["rubrics_measured"], ["billing_answer"])
-        self.assertEqual(sidecar["harness_version"], run_cases.HARNESS_VERSION)
+        self.assertEqual(sidecar["harness_version"], ts_const("HARNESS_VERSION"))
 
     def test_an_uncalibrated_pass_still_writes_its_sidecar(self):
         """Exit 0 either way: 'uncalibrated' is a measurement, not a failure --
@@ -464,111 +463,6 @@ class TestSidecarV2(ScorerCase):
                 rc, out, _ = self.score(rows)
                 self.assertEqual(rc, 2)
                 self.assertIn(field, out["error"])
-
-
-class TestJudgedGate(unittest.TestCase):
-    """run_cases.py's half: `judge.status: calibrated` is necessary, not
-    sufficient. Before this, the harness's central credibility gate opened on
-    a word a model typed into profile.yaml."""
-
-    def setUp(self):
-        self.tmp = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.tmp, True)
-
-    def runner(self, sidecar=None, ledger_name="judge/calibration.json",
-               rubric="billing_answer-v2", declared=...):
-        if sidecar is not None:
-            path = self.tmp / ledger_name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(sidecar), encoding="utf-8")
-        paths = {"scripts_dir": str(SCRIPTS), "state_dir": str(self.tmp),
-                 "holdout_ledger": "datasets/holdout-looks.jsonl"}
-        if declared is not ...:
-            if declared is not None:
-                paths["judge_calibration"] = declared
-        else:
-            paths["judge_calibration"] = ledger_name
-        plan = {
-            "plan_version": 1, "run_id": "r", "mode": "regression", "k": 1,
-            "gate": "soft", "selecting_split": "regression", "paths": paths,
-            "cases": [{"id": "c1", "expect": {"answer": {"rubric": rubric}}}],
-            "execution": {}, "adapter": {}, "capability_matrix": {},
-            "manifest_extra": {"judge": {"model": None,
-                                         "status": "calibrated"}},
-        }
-        return run_cases.Runner(plan, str(self.tmp / "out"))
-
-    def good_sidecar(self, **overrides):
-        sidecar = {"schema": run_cases.JUDGE_CALIBRATION_SCHEMA,
-                   "status": "calibrated",
-                   "rubrics_measured": ["billing_answer"]}
-        sidecar.update(overrides)
-        return sidecar
-
-    def test_a_hand_set_flag_no_longer_opens_the_gate(self):
-        reason = self.runner(declared=None).unjudged_reason()
-        self.assertIn("judge calibration not recorded", reason)
-        self.assertIn("score_agreement.py", reason)
-
-    def test_a_backed_flag_defers_to_the_skill(self):
-        self.assertEqual(self.runner(self.good_sidecar()).unjudged_reason(),
-                         "deferred to skill")
-
-    def test_a_missing_sidecar_file_is_a_reason_not_an_exception(self):
-        reason = self.runner().unjudged_reason()
-        self.assertIn("unreadable", reason)
-
-    def test_a_sidecar_that_says_uncalibrated_keeps_the_gate_shut(self):
-        reason = self.runner(
-            self.good_sidecar(status="uncalibrated")).unjudged_reason()
-        self.assertIn("judge not calibrated per", reason)
-
-    def test_a_v1_sidecar_still_serves_the_runner(self):
-        """/2 keeps the keys this check reads, and /1 files written before
-        it are not stranded."""
-        sidecar = self.good_sidecar(schema="evalup/judge-calibration/1")
-        self.assertEqual(self.runner(sidecar).unjudged_reason(),
-                         "deferred to skill")
-
-    def test_a_foreign_schema_is_refused(self):
-        reason = self.runner(
-            self.good_sidecar(schema="something/else")).unjudged_reason()
-        self.assertIn("schema", reason)
-
-    def test_a_rubric_this_run_uses_but_nobody_measured_is_refused(self):
-        """The half score_agreement.py cannot do: it sees the rubrics in its
-        own input and cannot know which are ACTIVE."""
-        reason = self.runner(self.good_sidecar(),
-                             rubric="refund_policy-v1").unjudged_reason()
-        self.assertIn("measured no rubric", reason)
-        self.assertIn("refund_policy-v1", reason)
-
-    def test_the_version_pin_does_not_break_the_match(self):
-        """A case pins `<rubric_id>-v<version>`; an annotation may carry
-        either form."""
-        for measured in (["billing_answer"], ["billing_answer-v2"]):
-            with self.subTest(measured=measured):
-                runner = self.runner(
-                    self.good_sidecar(rubrics_measured=measured))
-                self.assertEqual(runner.unjudged_reason(), "deferred to skill")
-
-    def test_smoke_mode_still_short_circuits_before_any_of_this(self):
-        runner = self.runner(self.good_sidecar())
-        runner.plan["mode"] = "smoke"
-        runner._judge_gate = None
-        self.assertEqual(runner.unjudged_reason(), "mode: smoke")
-
-    def test_an_uncalibrated_profile_is_unchanged(self):
-        runner = self.runner(self.good_sidecar())
-        runner.plan["manifest_extra"]["judge"]["status"] = "uncalibrated"
-        self.assertEqual(runner.unjudged_reason(), "judge not calibrated")
-
-    def test_the_gate_is_computed_once_per_run(self):
-        runner = self.runner(self.good_sidecar())
-        self.assertEqual(runner.unjudged_reason(), "deferred to skill")
-        (self.tmp / "judge" / "calibration.json").unlink()
-        # A mid-run edit must not make case 40's reason differ from case 1's.
-        self.assertEqual(runner.unjudged_reason(), "deferred to skill")
 
 
 if __name__ == "__main__":

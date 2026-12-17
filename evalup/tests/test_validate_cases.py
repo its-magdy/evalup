@@ -19,7 +19,6 @@ from _cli import cli  # noqa: E402
 SCRIPT = (pathlib.Path(__file__).resolve().parent.parent / "scripts"
           / "validate_cases.py")
 sys.path.insert(0, str(SCRIPT.parent))
-from _common import conversation_turns, overlay_expect  # noqa: E402
 
 
 def run_validate(*argv, stdin=None):
@@ -528,33 +527,6 @@ class TestExpectMapsToTheLayerTheRunnerScores(ValidateTest):
                               self.caps(trajectory=True))
         self.assertIn("tool_selection", f["message"])
 
-    def test_the_map_agrees_with_run_cases_applicable_layers(self):
-        """Structural, so the two cannot drift again: every expect key the
-        linter maps must land on the layer the RUNNER makes applicable for a
-        case carrying only that key. Imported for its declared behaviour, the
-        way test_run_cases.py imports it for its constants."""
-        sys.path.insert(0, str(SCRIPT.parent))
-        try:
-            import _common
-            import run_cases
-            import validate_cases
-        finally:
-            sys.path.pop(0)
-        for key, layer in validate_cases.LAYER_OF_EXPECT.items():
-            with self.subTest(expect_key=key):
-                case = {"expect": {key: {}}}
-                applicable = run_cases.applicable_layers(
-                    case, trace_collected=True)
-                # The linter speaks the capability matrix's names and the
-                # runner its own rows'; MATRIX_KEY_OF_LAYER is the one
-                # translation, and the runner's own lookup goes through it.
-                self.assertIn(layer, {_common.MATRIX_KEY_OF_LAYER[name]
-                                      for name in applicable})
-        # Every layer the linter counts as graded is a key the runner honours:
-        # one it did not would be disabled in the lint and scored in the run.
-        self.assertLessEqual(set(validate_cases.LAYERS),
-                             set(_common.MATRIX_KEY_OF_LAYER.values()))
-
 
 class TestWarnFindings(ValidateTest):
     def test_no_op_pass(self):
@@ -881,33 +853,6 @@ class TestConversationCases(ValidateTest):
         case["expect"]["tools"] = {"forbidden": ["update"]}
         self.assertNotIn("every_turn_collision",
                          self.codes(self.validate([case])[1]))
-
-    def test_every_turn_forbidden_unions_with_a_turns_own(self):
-        """#173: a turn may forbid one more tool beside every_turn's; the
-        lists union (a stricter check), and only forbidden does."""
-        case = conversation(
-            every_turn={"tools": {"forbidden": ["delete"]}},
-            expect={"answer": {"must_contain": ["invoice"]},
-                    "tools": {"forbidden": ["update", "delete"]}})
-        self.assertNotIn("every_turn_collision",
-                         self.codes(self.validate([case])[1]))
-        final = overlay_expect(case["every_turn"], case["expect"])
-        self.assertEqual(final, ({"answer": {"must_contain": ["invoice"]},
-                                  "tools": {"forbidden": ["delete",
-                                                          "update"]}}, []))
-        # What the runner scores: every turn's expect, the union on the last.
-        self.assertEqual(
-            [e["tools"]["forbidden"] for _, e in conversation_turns(case)],
-            [["delete"], ["delete", "update"]])
-        # Not a list on one side: still a collision, never a guess.
-        self.assertEqual(overlay_expect(
-            {"tools": {"forbidden": ["delete"]}},
-            {"tools": {"forbidden": "update"}})[1], ["tools.forbidden"])
-        # Another forbidden-named key elsewhere keeps the collision rule.
-        self.assertEqual(overlay_expect(
-            {"authz": {"forbidden_record_ids": ["a"]}},
-            {"authz": {"forbidden_record_ids": ["b"]}})[1],
-            ["authz.forbidden_record_ids"])
 
     def test_every_turn_needs_turns(self):
         self.assert_finds("every_turn_without_turns", [good_case(

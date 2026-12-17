@@ -404,19 +404,17 @@ describe("a KeyboardInterrupt with stdout's reader gone (stage 4-F)", () => {
       inv.set("conversation", jd('{"style": "none", "history": {"preset": "openai"}}'));
       adapter.set("app", jd(`{"name": "fake", "repo": ${JSON.stringify(tmp)}}`));
       const results: { code: number; stderr: string }[] = [];
-      for (const impl of ["py", "ts"]) {
+      for (const impl of ["ts"]) {
         const state = join(tmp, impl, ".evalup");
         mkdirSync(join(state, "simulations"), { recursive: true });
         writeFileSync(join(state, "adapter.json"), dumps(adapter));
         writeFileSync(join(tmp, "s.json"), dumps(scenario()));
         const args = ["start", "--adapter", join(state, "adapter.json"), "--scenario", join(tmp, "s.json"),
           "--session", join(state, "simulations", "runs", "t1")];
-        results.push(brokenPipe(tmp, impl === "py" ? [PYTHON, join(SCRIPTS, "converse.py"), ...args]
-          : [...scriptArgv(join(SCRIPTS, "converse.ts")), ...args]));
+        results.push(brokenPipe(tmp, [...scriptArgv(join(SCRIPTS, "converse.ts")), ...args]));
       }
-      const [py, ts] = results as [{ code: number; stderr: string }, { code: number; stderr: string }];
-      expect(py.code).toBe(-2);
-      expect(ts.code).toBe(-2);
+      const [ts] = results as [{ code: number; stderr: string }];
+      expect(ts.code).toBe(-2); // Python's converse died by SIGINT too (measured before the cutover)
       // The worker prints the unraisable line, in its Python's words (3.14: "while flushing sys.stdout:").
       const tail = ts.stderr.slice(ts.stderr.lastIndexOf("KeyboardInterrupt\n"));
       expect(tail.startsWith("KeyboardInterrupt\nException ignored ")).toBe(true);
@@ -619,19 +617,8 @@ describe("flock (stage 4-A)", () => {
     });
   }
 
-  test("Python's converse is refused while this process holds turn.lock, and waits for the ledger's lock", async () => {
-    let refused: { code: number; stdout: string } | null = null;
-    await converse.conversationLock(cdir, async () => {
-      const p = Bun.spawn([PYTHON, join(SCRIPTS, "converse.py"), "turn", "--dir", cdir, "--reply-file",
-        join(tmp, "none.txt"), "--launch", "new", "--adapter", join(tmp, "adapter.json")],
-      { stdout: "pipe", stderr: "pipe" });
-      refused = { code: await p.exited, stdout: await new Response(p.stdout).text() };
-    });
-    const r = refused as unknown as { code: number; stdout: string };
-    expect(r.code).toBe(2);
-    expect((loads(r.stdout) as Obj).get("error")).toBe(
-      `--dir ${cdir}: another converse call is on this conversation now; one turn at a time`);
-
+  // Python's converse was also refused while this process held turn.lock (checked until the cutover deleted it).
+  test("another process's flock(2) waits for the ledger's lock", async () => {
     const ledger = new converse.Ledger(join(tmp, ".evalup"));
     const child = await ledger.locked(async () => {
       const p = Bun.spawn([PYTHON, "-c", "import fcntl, sys, time\nfh = open(sys.argv[1], 'a', encoding='utf-8')\n" +

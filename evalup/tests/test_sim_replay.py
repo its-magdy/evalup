@@ -12,7 +12,6 @@ import hashlib
 import json
 import os
 import pathlib
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,8 +24,6 @@ from test_converse import ConverseCase, say, scenario, stop  # noqa: E402
 from test_run_cases import RUNNER, SCRIPTS  # noqa: E402
 
 sys.path.insert(0, str(SCRIPTS))
-import sim_replay  # noqa: E402
-from _common import replay_sha256, replay_sha256_before_hashed  # noqa: E402
 
 REPLAY = SCRIPTS / "sim_replay.py"
 VALIDATE = SCRIPTS / "validate_cases.py"
@@ -35,14 +32,6 @@ VALIDATE = SCRIPTS / "validate_cases.py"
 def lint_argv(path):
     return [*cli(VALIDATE), "--cases", str(path),
             "--no-capabilities"]
-
-
-def needs_yaml(test):
-    try:
-        import yaml  # noqa: F401
-    except ImportError:
-        return unittest.skip("needs PyYAML: drafts are YAML")(test)
-    return test
 
 
 class ReplayCase(ConverseCase):
@@ -105,7 +94,6 @@ class ReplayCase(ConverseCase):
         draft.write_text(text, encoding="utf-8")
 
 
-@needs_yaml
 class TestWrite(ReplayCase):
     def test_the_draft_is_a_phase_one_case_of_the_recorded_lines(self):
         cdir = self.transcript_dir()
@@ -158,7 +146,6 @@ class TestWrite(ReplayCase):
         self.assertIn("exists", payload["error"])
 
 
-@needs_yaml
 class TestReproduce(ReplayCase):
     def run_check(self, draft):
         rc, plan, proc = self.replay(
@@ -269,27 +256,6 @@ class TestReproduce(ReplayCase):
         self.assertEqual(rc, 2)
         self.assertIn("changed since", check["error"])
 
-    def test_a_plan_record_bound_to_the_old_hash_is_named(self):
-        """#189: a plan record made before REPLAY_HASHED, of a draft that
-        has not changed since, is named as such with the current hash; the
-        draft is still refused until the record is migrated."""
-        cdir = self.transcript_dir()
-        draft, _ = self.draft(cdir)
-        self.review(draft, '{answer: {must_contain: ["Friday"]}}')
-        rc, plan, _ = self.replay(
-            "plan", "--draft", str(draft), "--converted",
-            str(self.converted()), "--state-dir", str(self.state))
-        record = pathlib.Path(plan["plan"]).parent / "draft.json"
-        planned = json.loads(record.read_text(encoding="utf-8"))
-        case = sim_replay.load_draft(str(draft))
-        planned["case_sha256"] = replay_sha256_before_hashed(case)
-        record.write_text(json.dumps(planned), encoding="utf-8")
-        rc, check, _ = self.replay("check", "--draft", str(draft), "--run",
-                                   plan["run_dir"])
-        self.assertEqual(rc, 2)
-        self.assertIn("before REPLAY_HASHED", check["error"])
-        self.assertIn(replay_sha256(case), check["error"])
-
     def test_yield(self):
         cdir = self.transcript_dir()
         draft, _ = self.draft(cdir)
@@ -373,7 +339,6 @@ class TestReproduce(ReplayCase):
         return proc.stdout + proc.stderr
 
 
-@needs_yaml
 class TestReplayReviewFindings(ReplayCase):
     def test_an_edit_after_the_check_leaves_the_yield(self):
         cdir = self.transcript_dir()
@@ -412,7 +377,6 @@ class TestReplayReviewFindings(ReplayCase):
         self.assertIn("did not finish", " ".join(check["reasons"]))
 
 
-@needs_yaml
 class TestWordingWarnings(ReplayCase):
     """#188: plan warns, never refuses, when a check the review wrote
     matched the app's own wording, or digits inside a longer token, in the
@@ -565,179 +529,6 @@ class TestWordingWarnings(ReplayCase):
                          ["app_wording"])
 
 
-class TestWordingHeuristic(unittest.TestCase):
-    """wording_warnings in-process (no YAML): the shapes #188's warning
-    must see, and the ones it must leave alone."""
-
-    def setUp(self):
-        self.cdir = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.cdir, True)
-        self.replies = {}
-
-    def reply(self, n, text):
-        path = self.cdir / "turns" / str(n) / "answer.txt"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-        self.replies[n] = text
-
-    def transcript(self, case):
-        turns = (case.get("input") or {}).get("turns")
-        lines = [t["user"] for t in turns] if turns else ["hi"]
-        return {"turns": [
-            {"turn": n, "user": lines[n - 1] if n <= len(lines) else None,
-             "answer_sha256": hashlib.sha256(
-                 (self.cdir / "turns" / str(n) / "answer.txt")
-                 .read_bytes()).hexdigest()} for n in sorted(self.replies)]}
-
-    def warn(self, case, full=False):
-        out, unread, missed = sim_replay.wording_warnings(
-            case, str(self.cdir), self.transcript(case))
-        if full:
-            return out, unread, missed
-        return [(w["turn"], w["check"], w["code"]) for w in out], unread
-
-    @staticmethod
-    def final(*entries, turns=None):
-        case = {"expect": {"answer": {"must_contain": list(entries)}}}
-        case["input"] = {"turns": turns} if turns else {"messages": [
-            {"role": "user", "content": "hi"}]}
-        return case
-
-    def test_a_pattern_that_matches_more_than_the_phrase_is_seen(self):
-        self.reply(1, "We noted order #42 today.")
-        for entry in ("/(?i)NOTED order.*/", "noted order #42",
-                      "/noted order #\\d+/"):
-            self.assertEqual(self.warn(self.final(entry)),
-                             ([(1, "final", "app_wording")], []), entry)
-
-    def test_facts_are_left_alone(self):
-        self.reply(1, "Seat 35 is free; order #42 arrives on December 10.")
-        for entry in ("/(?i)seat 35\\b/", "December 10", "/\\b42\\b/",
-                      "35"):
-            self.assertEqual(self.warn(self.final(entry))[0], [], entry)
-
-    def test_digits_inside_a_token_with_an_underscore_are_seen(self):
-        self.reply(1, "Ask user_35 or id-35, or the guest 035.")
-        self.assertEqual(self.warn(self.final("35"))[0],
-                         [(1, "final", "digits_in_token")])
-        self.reply(1, "Ask id-35.")
-        self.assertEqual(self.warn(self.final("35"))[0], [])
-
-    def test_a_last_turns_own_expect_is_not_a_checkpoint(self):
-        """The runner reads the case's expect on the last turn
-        (final_turn_expect): the turn's own is not a check that runs."""
-        self.reply(1, "Which one do you mean?")
-        self.reply(2, "Which one do you mean?")
-        own = {"answer": {"must_contain": ["Which one"]}}
-        case = self.final("/(?i)\\bone\\b/", turns=[
-            {"user": "a", "expect": dict(own)},
-            {"user": "b", "expect": dict(own)}])
-        self.assertEqual(self.warn(case),
-                         ([(1, "checkpoint", "app_wording")], []))
-
-    def test_a_check_that_misses_the_reply_is_said(self):
-        self.reply(1, "Which one do you mean?")
-        self.reply(2, "It is free.")
-        case = self.final("busy", turns=[
-            {"user": "a", "expect": {"answer": {"must_contain": ["two"]}}},
-            {"user": "b"}])
-        out, unread, missed = self.warn(case, full=True)
-        self.assertEqual([(w["turn"], w["check"], w["code"]) for w in out],
-                         [(1, "checkpoint", "not_in_reply")])
-        self.assertIn("will not reproduce", out[0]["message"])
-        # A final miss is how a failure replay looks: listed, not warned.
-        self.assertEqual([(m["turn"], m["entry"]) for m in missed],
-                         [(2, "busy")])
-
-    def test_an_approval_interrupt_turn_is_said_unscored_not_a_failure(
-            self):
-        """#186 with #188: an interrupted turn's answer.txt is empty, but
-        the replay leaves its answer unscored, so the case is unscored:
-        not the failure not_in_reply would predict."""
-        self.reply(1, "Which one do you mean?")
-        self.reply(2, "")
-        case = self.final("approved", turns=[{"user": "a"}, {"user": "b"}])
-        transcript = self.transcript(case)
-        transcript["turns"][1]["interrupted"] = True
-        out, unread, missed = sim_replay.wording_warnings(
-            case, str(self.cdir), transcript)
-        self.assertEqual([(w["turn"], w["check"], w["code"]) for w in out],
-                         [(2, "final", "approval_interrupt")])
-        # Unscored, not a failure: no final miss either.
-        self.assertEqual((unread, missed), ([], []))
-        self.assertIn("--through 1", out[0]["message"])
-        self.assertNotIn("as a failure", out[0]["message"])
-
-    def test_an_interrupt_after_text_is_checked_as_any_reply(self):
-        """#212: the runner scores the text before an interrupt as the
-        answer, so the wording check reads that turn as any reply."""
-        self.reply(1, "Which one do you mean?")
-        self.reply(2, "Moved to Friday? Approve the card.")
-        case = self.final("approved", turns=[{"user": "a"}, {"user": "b"}])
-        transcript = self.transcript(case)
-        transcript["turns"][1].update(interrupted=True, answered=True)
-        out, unread, missed = sim_replay.wording_warnings(
-            case, str(self.cdir), transcript)
-        self.assertEqual(out, [])
-        self.assertEqual([(m["turn"], m["entry"]) for m in missed],
-                         [(2, "approved")])
-
-    def test_an_interrupted_checkpoint_is_said_unscored_not_a_miss(self):
-        self.reply(1, "")
-        self.reply(2, "It is free.")
-        case = self.final("free", turns=[
-            {"user": "a", "expect": {"answer": {"must_contain": ["two"]}}},
-            {"user": "b"}])
-        transcript = self.transcript(case)
-        transcript["turns"][0]["interrupted"] = True
-        out, unread, missed = sim_replay.wording_warnings(
-            case, str(self.cdir), transcript)
-        self.assertEqual([(w["turn"], w["check"], w["code"]) for w in out],
-                         [(1, "checkpoint", "approval_interrupt")])
-        self.assertEqual((unread, missed), ([], []))
-
-    def test_digits_joined_to_a_unit_are_not_told_to_take_a_word_boundary(
-            self):
-        """A word boundary matches nothing in "35kg": the advice names the
-        unit instead."""
-        self.reply(1, "The box weighs 35kg.")
-        out, _, _ = self.warn(self.final("35"), full=True)
-        self.assertEqual([w["code"] for w in out], ["digits_in_token"])
-        self.assertIn("unit", out[0]["message"])
-        self.assertNotIn("b35", out[0]["message"])
-
-    def test_an_edited_line_is_not_paired_with_another_reply(self):
-        self.reply(1, "We noted order #42.")
-        self.reply(2, "Which one do you mean?")
-        case = self.final("Which one", turns=[{"user": "a"}, {"user": "b"}])
-        transcript = self.transcript(case)
-        transcript["turns"][1]["user"] = "something else"
-        out, unread, _ = sim_replay.wording_warnings(case, str(self.cdir),
-                                                  transcript)
-        self.assertEqual(out, [])
-        self.assertIn("not the transcript's", unread[0])
-
-    def test_a_pattern_the_engine_refuses_warns_nothing_and_does_not_crash(
-            self):
-        self.reply(1, "x")
-        for entry in ("/a{99999999999}/", "/(?a)(?u)x/", "/(/"):
-            out, unread, missed = self.warn(self.final(entry), full=True)
-            self.assertEqual((out, unread, len(missed)), ([], [], 1), entry)
-
-    def test_a_reply_changed_since_it_was_recorded_is_not_read(self):
-        self.reply(1, "We noted order #42.")
-        transcript = {"turns": [{"turn": 1, "user": "hi",
-                                 "answer_sha256": "0" * 64}]}
-        out, unread, _ = sim_replay.wording_warnings(
-            self.final("noted order"), str(self.cdir), transcript)
-        self.assertEqual(out, [])
-        self.assertEqual(len(unread), 1)
-        self.assertIn("changed", unread[0])
-        out, unread, _ = sim_replay.wording_warnings(
-            self.final("noted order"), str(self.cdir), {"turns": []})
-        self.assertIn("no recorded reply", unread[0])
-
-
 def case_id(draft):
     for line in draft.read_text(encoding="utf-8").splitlines():
         if line.startswith("id: "):
@@ -747,7 +538,6 @@ def case_id(draft):
 
 class TestValidatorRules(unittest.TestCase):
     def lint(self, case):
-        import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / "suite.json"
             path.write_text(json.dumps({"cases": [case]}), encoding="utf-8")
@@ -769,42 +559,6 @@ class TestValidatorRules(unittest.TestCase):
         out = self.lint(self.base(split=["holdout"]))
         self.assertIn("replay_sealed", out)
         self.assertNotIn("replay_sealed", self.lint(self.base()))
-
-    def test_the_check_is_bound_to_the_case(self):
-        case = self.base(review={"status": "accepted", "by": "Pat"})
-        self.assertIn("replay_unchecked", self.lint(case))
-        case["provenance"]["check"] = {"reproduced": True,
-                                       "case_sha256": replay_sha256(case)}
-        self.assertNotIn("replay_unchecked", self.lint(case))
-        # The acceptance edit itself (review, gating) and a label do not
-        # break it: the check is bound to what the run executed.
-        case["gating"] = True
-        case["category"] = "ambiguous"
-        case["notes"] = "edited after the check"
-        self.assertNotIn("replay_unchecked", self.lint(case))
-        case["expect"] = {"answer": {"must_contain": ["y"]}}
-        self.assertIn("replay_unchecked", self.lint(case))
-        del case["expect"]["answer"]
-        case["expect"] = {"answer": {"must_contain": ["x"]}}
-        case["input"]["turns"][1]["user"] = "c"
-        self.assertIn("replay_unchecked", self.lint(case))
-
-    def test_a_check_bound_to_the_old_hash_is_named(self):
-        """#189: still replay_unchecked, but the message names the old
-        binding and the current hash; a changed case gets the old one."""
-        case = self.base(review={"status": "accepted", "by": "Pat"})
-        case["provenance"]["check"] = {
-            "reproduced": True,
-            "case_sha256": replay_sha256_before_hashed(case)}
-        out = self.lint(case)
-        self.assertIn("replay_unchecked", out)
-        self.assertIn("before REPLAY_HASHED", out)
-        self.assertIn(replay_sha256(case), out)
-        case["input"]["turns"][1]["user"] = "c"
-        out = self.lint(case)
-        self.assertIn("replay_unchecked", out)
-        self.assertNotIn("before REPLAY_HASHED", out)
-        self.assertIn("changed after its reproduce check", out)
 
     def test_a_case_that_is_not_a_replay_is_untouched(self):
         case = self.base(review={"status": "accepted", "by": "Pat"})

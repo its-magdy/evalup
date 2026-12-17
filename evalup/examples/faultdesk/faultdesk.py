@@ -66,9 +66,12 @@ import datetime
 import hashlib
 import http.server
 import json
+import os
 import pathlib
 import re
+import shutil
 import signal
+import subprocess
 import sys
 import threading
 
@@ -759,13 +762,27 @@ def cmd_truth(a):
 
 
 def sim_packet(cdir, transcript, scenario):
-    """The packet the plugin builds (scripts/sim_run.py, #33 2b): moved
-    there from here, so the fixture and a run judge the same input."""
-    scripts = str(HERE.parent.parent / "scripts")
-    if scripts not in sys.path:
-        sys.path.insert(0, scripts)
-    import sim_run
-    return sim_run.build_packet(cdir, transcript, scenario)
+    """The packet the plugin builds (scripts/sim_run.ts's buildPacket, #33
+    2b): moved there from here, so the fixture and a run judge the same
+    input. Asked of the TypeScript on Bun, with the plugin's pinned flags,
+    the arguments as JSON on stdin and the packet as JSON on stdout."""
+    root = HERE.parent.parent
+    sim_run = json.dumps(str(root / "scripts" / "sim_run.ts"))
+    pyjson = json.dumps(str(root / "scripts" / "_pyjson.ts"))
+    code = (
+        f"import {{ buildPacket }} from {sim_run};"
+        f"import {{ dumps, loads }} from {pyjson};"
+        "const [cdir, transcript, scenario] = loads(await Bun.stdin.text());"
+        "process.stdout.write(dumps(buildPacket(cdir, transcript, scenario)));")
+    proc = subprocess.run(
+        [os.environ.get("EVALUP_BUN") or shutil.which("bun") or "bun",
+         "--no-install", "--no-env-file", f"--config={root / 'bunfig.toml'}",
+         f"--tsconfig-override={root / 'tsconfig.json'}", "-e", code],
+        input=json.dumps([str(cdir), transcript, scenario]),
+        capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise SystemExit(f"sim_run.ts buildPacket failed: {proc.stderr}")
+    return json.loads(proc.stdout)
 
 
 def cmd_packet(a):

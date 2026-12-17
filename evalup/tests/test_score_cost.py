@@ -26,23 +26,21 @@ Five groups carry the weight:
 
 Run: python3 -m unittest discover -s tests -v   (from the plugin root)
 """
-import itertools
 import json
-import math
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 
-from _cli import cli  # noqa: E402
+from _cli import cli, ts_const  # noqa: E402
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "scripts"
 SCRIPT = SCRIPTS / "score_cost.py"
 
 sys.path.insert(0, str(SCRIPTS))
-import score_cost  # noqa: E402  - imported for the exact statistics
 
 
 def run_script(*argv):
@@ -137,149 +135,6 @@ class CostCase(unittest.TestCase):
 
 
 # -- the statistics --------------------------------------------------------
-
-class TestExactStatistics(unittest.TestCase):
-    """SS4.3 names a BOOTSTRAP; stats.py's standing rule forbids an
-    approximation inside a decision or a reported test. These are the tests
-    that make the substitution honest rather than merely asserted."""
-
-    def test_the_permutation_null_matches_literal_enumeration(self):
-        """The DP is a shortcut for enumerating 2^m sign vectors. At m small
-        enough to enumerate, the two must agree EXACTLY -- this is the test
-        that would catch a DP that quietly became an approximation."""
-        for diffs in ([3, -1, 4, 1, -5], [2, 2, 2], [7, -7, 1, 1],
-                      [10, -3, -3, -3, 1, 9]):
-            observed = sum(diffs)
-            values = [abs(d) for d in diffs if d]
-            brute = sum(
-                1 for signs in itertools.product((1, -1), repeat=len(values))
-                if abs(sum(s * a for s, a in zip(signs, values)))
-                >= abs(observed))
-            expected = brute / 2 ** len(values)
-            got = score_cost.permutation_test_exact(diffs)["p_two_sided"]
-            self.assertAlmostEqual(got, expected, places=12, msg=diffs)
-
-    def test_the_permutation_test_weights_magnitude_and_the_sign_test_does_not(self):
-        """The reason BOTH are reported. Here the candidate is CHEAPER on
-        three cases and dearer on five, which the sign test can barely
-        distinguish from a coin -- but the five it loses it loses by ten
-        times as much, and SS4.3's "3x more expensive" is a magnitude claim."""
-        diffs = [-1, -1, -1, 10, 10, 10, 10, 10]
-        sign = score_cost.sign_test_two_sided(diffs)
-        perm = score_cost.permutation_test_exact(diffs)
-        self.assertEqual((sign["candidate_higher"], sign["candidate_lower"]),
-                         (5, 3))
-        self.assertGreater(sign["p_two_sided"], 0.7)
-        self.assertLess(perm["p_two_sided"], 0.07)
-
-    def test_one_dominating_case_makes_the_permutation_test_powerless(self):
-        """The other side of weighting magnitude, and a real limit rather than
-        a bug: when a single |difference| exceeds the sum of all the others,
-        EVERY sign vector puts |S| at or above the observed total, so the exact
-        p is 1.0 no matter how lopsided the data looks. The sign test is
-        unaffected, which is the second reason both are reported."""
-        diffs = [-1] * 7 + [300]
-        self.assertEqual(sum(diffs), 293)
-        self.assertEqual(
-            score_cost.permutation_test_exact(diffs)["p_two_sided"], 1.0)
-        self.assertLess(
-            score_cost.sign_test_two_sided(diffs)["p_two_sided"], 0.08)
-
-    def test_the_sign_test_is_the_same_tail_stats_py_computes(self):
-        """Imported from stats.py rather than re-derived, so the package
-        cannot end up with two exact binomials that disagree."""
-        import stats
-        diffs = [1] * 9 + [-1] * 3
-        got = score_cost.sign_test_two_sided(diffs)["p_two_sided"]
-        self.assertAlmostEqual(got, stats.mcnemar_exact_p_two_sided(9, 3), 12)
-        self.assertAlmostEqual(
-            got, 2 * sum(math.comb(12, i) for i in range(4)) / 2 ** 12, 12)
-
-    def test_zero_differences_are_dropped_from_the_sign_test_and_counted(self):
-        """The sign test's standard conditioning. Counting a pair that did not
-        move as half a vote each way is an approximation, which is the thing
-        this file does not do."""
-        block = score_cost.sign_test_two_sided([0, 0, 5, -5, 5])
-        self.assertEqual((block["n_zero"], block["n_nonzero"]), (2, 3))
-
-    def test_the_median_interval_delivers_the_coverage_it_claims(self):
-        """The interval is the sign test INVERTED, so its stated coverage must
-        equal the exact binomial probability that the true median falls
-        inside. Checked against the binomial directly, not against itself."""
-        for m in (6, 7, 12, 24, 41):
-            block = score_cost.median_diff_ci(list(range(1, m + 1)), 0.05)
-            lo = block["interval"][0]
-            k = lo - 1                      # values are 1..m, so lo == d_(k+1)
-            exact = 1 - 2 * sum(math.comb(m, i)
-                                for i in range(k)) / 2 ** m
-            self.assertAlmostEqual(block["coverage"], exact, places=12)
-            self.assertGreaterEqual(block["coverage"], 0.95, m)
-
-    def test_below_six_pairs_no_interval_attains_the_coverage(self):
-        """A statement about n, not about the data: the WIDEST possible
-        interval at m=5 covers with probability 1 - 2^-4 = 0.9375. Reporting a
-        narrower one under a 95% label is the failure this guards."""
-        for m in (1, 2, 3, 4, 5):
-            block = score_cost.median_diff_ci(list(range(m)), 0.05)
-            self.assertIsNone(block["interval"], m)
-            self.assertTrue(block["coverage_unattainable"], m)
-            self.assertIn("statement about n", block["reason"])
-        self.assertIsNotNone(
-            score_cost.median_diff_ci([1, 2, 3, 4, 5, 6], 0.05)["interval"])
-
-    def test_the_exact_test_is_declined_past_the_cap_not_approximated(self):
-        """run_history.py's rule. When the exact null is too big, the answer is
-        'not tested', never a normal approximation and never a bootstrap."""
-        block = score_cost.permutation_test_exact(
-            [10 ** 6 + i for i in range(40)], max_states=500)
-        self.assertFalse(block["tested"])
-        self.assertIn("declines the test", block["reason"])
-        self.assertNotIn("p_two_sided", block)
-
-    def test_the_cap_binds_on_spread_not_on_m(self):
-        """The state space is min(2^m, span/gcd + 1), so 200 identical
-        differences are cheap to test exactly and 30 wildly different ones are
-        not. A cap on m alone would refuse the first and accept the second."""
-        wide = score_cost.permutation_test_exact([2 ** i for i in range(20)],
-                                                 max_states=5000)
-        narrow = score_cost.permutation_test_exact([400] * 200,
-                                                   max_states=5000)
-        self.assertFalse(wide["tested"])
-        self.assertTrue(narrow["tested"])
-        self.assertEqual(narrow["null_states"], 201)
-
-    def test_no_sampling_and_no_normal_approximation_anywhere(self):
-        """Read as an AST, not as a substring scan: the docstring DECLINES a
-        bootstrap by name, so the word is supposed to appear. What must not
-        appear is an import of a random source or a call into the normal
-        distribution -- the two ways an approximation gets in."""
-        import ast
-        tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
-        imported, names = set(), set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                imported.update(a.name.split(".")[0] for a in node.names)
-            elif isinstance(node, ast.ImportFrom):
-                imported.add((node.module or "").split(".")[0])
-                names.update(a.name for a in node.names)
-            elif isinstance(node, ast.Attribute):
-                names.add(node.attr)
-            elif isinstance(node, ast.Name):
-                names.add(node.id)
-        for module in ("random", "statistics", "secrets", "numpy"):
-            self.assertNotIn(module, imported, module)
-        for name in ("NormalDist", "inv_cdf", "sqrt", "erf", "gauss",
-                     "sample", "choices", "shuffle"):
-            self.assertNotIn(name, names, name)
-
-    def test_pricing_is_integer_arithmetic_so_a_no_change_pair_is_exactly_zero(self):
-        """Why the price table is decimal STRINGS. 2.5e-6 USD per token is not
-        representable in binary; priced through floats, differencing a run
-        against itself leaves a residue that reads as a real cost change."""
-        rate = score_cost.pico_per_token("input_per_mtok", "m", "2.50")
-        self.assertEqual(rate, 2_500_000)
-        per_case = [n * rate for n in (1013, 7717, 90011)]
-        self.assertEqual(sum(a - b for a, b in zip(per_case, per_case)), 0)
 
 
 # -- the price table -------------------------------------------------------
@@ -628,19 +483,19 @@ class TestHoldoutSeal(CostCase):
         """#141 reads verdicts.jsonl for the sealed aggregate, and only
         there: sealed_rows() alone opens it, sealed_cost() alone calls that,
         and nothing lists a directory."""
-        source = SCRIPT.read_text(encoding="utf-8")
-        body = source.split('"""', 2)[2]
+        body = (SCRIPTS / "score_cost.ts").read_text(encoding="utf-8")
         for name in ("verdicts_for_stats.jsonl", "holdout-looks", "listdir",
-                     "scandir", "glob", "os.walk"):
+                     "scandir", "readdir", "opendir", "glob", "Glob",
+                     "walk("):
             self.assertNotIn(name, body, name)
         self.assertEqual(body.count('"verdicts.jsonl"'), 1)
-        functions = body.split("\ndef ")
+        functions = re.split(r"\n(?:export )?(?:async )?function ", body)
         readers = [f.split("(", 1)[0] for f in functions[1:]
                    if "VERDICTS)" in f]
-        self.assertEqual(readers, ["sealed_rows"])
+        self.assertEqual(readers, ["sealedRows"])
         callers = [f.split("(", 1)[0] for f in functions[1:]
-                   if "sealed_rows(" in f.split(":", 1)[1]]
-        self.assertEqual(callers, ["sealed_cost"])
+                   if "sealedRows(" in f.split("{", 1)[1]]
+        self.assertEqual(callers, ["sealedCost"])
 
 
 class TestHoldoutAggregate(CostCase):
@@ -726,27 +581,6 @@ class TestHoldoutAggregate(CostCase):
         self.assertEqual(
             payload["cost"]["holdout_aggregate"]["tokens"]["total"], 15500)
         self.assertNotIn("reason", payload["cost"])
-
-    def test_a_total_over_too_few_cases_is_withheld(self):
-        """A one-case total IS that case's usage; below the floor nothing
-        but the count is said, tokens included."""
-        for sealed in ([("sealed-only", 123457, 89)],
-                       self.five()[:4],
-                       self.five()[:4] + [("sealed-untraced", None, None)]):
-            with self.subTest(n=len(sealed)):
-                shutil.rmtree(self.reports / self.HOLDOUT_RUN, True)
-                rc, payload, err = run_script(self.sealed_run(sealed),
-                                              "--prices", self.prices())
-                self.assertEqual(rc, 0, err)
-                agg = payload["cost"]["holdout_aggregate"]
-                self.assertEqual(agg["status"], "withheld")
-                self.assertEqual(set(agg), {"n", "floor", "status",
-                                            "reason", "cases_with_usage",
-                                            "note"})
-                self.assertEqual(agg["floor"],
-                                 score_cost.HOLDOUT_AGGREGATE_FLOOR)
-                self.assert_no_sealed_id(payload, sealed)
-                self.assertNotIn("123457", json.dumps(payload))
 
     def test_the_floor_counts_only_cases_that_spent_something(self):
         """Five sealed traces, four empty, zero or unusable: the "total"
@@ -920,29 +754,6 @@ class TestHoldoutAggregate(CostCase):
 class TestNotADecision(CostCase):
     """`stats.py` owns the only definition of "better" in this package. SS4.3's
     fix implies a second one; this file reports beside it instead."""
-
-    def test_the_output_carries_no_verdict_word_and_no_threshold(self):
-        base = self.write_run("smoke-20260901T120000Z",
-                              [("c-1", "pass", 1.0, 1000, 100)])
-        cand = self.write_run("smoke-20260902T120000Z",
-                              [("c-1", "pass", 9.0, 90000, 100)])
-        rc, payload, err = run_script(cand, "--baseline", base,
-                                      "--prices", self.prices())
-        self.assertEqual(rc, 0, err)
-        keys = set()
-
-        def walk(node):
-            if isinstance(node, dict):
-                keys.update(node)
-                for v in node.values():
-                    walk(v)
-            elif isinstance(node, list):
-                for v in node:
-                    walk(v)
-        walk(payload)
-        for word in score_cost.FORBIDDEN_VERDICT_WORDS:
-            self.assertNotIn(word, keys, word)
-        self.assertIn("stats.py", payload["not_a_decision"])
 
     def test_the_bootstrap_is_declined_by_name_in_the_payload(self):
         """SS4.3 is the only SS4 item that names a METHOD, and the method it
@@ -1527,9 +1338,8 @@ class TestAgainstTheRealRunner(unittest.TestCase):
         LAYER_ORDER -- deliberately, because a per-case cost VERDICT would need
         a per-case budget and the case format has no such field. It is
         run-level, like score_routing.py (SS5.2)."""
-        import run_cases
-        self.assertIn("cost_latency", run_cases.TRACE_DEPENDENT_LAYERS)
-        self.assertNotIn("cost_latency", run_cases.LAYER_ORDER)
+        self.assertIn("cost_latency", ts_const("TRACE_DEPENDENT_LAYERS"))
+        self.assertNotIn("cost_latency", ts_const("LAYER_ORDER"))
         contract = (SCRIPTS.parent / "docs" / "runner-contract.md").read_text(
             encoding="utf-8")
         self.assertIn("### 5.7", contract)

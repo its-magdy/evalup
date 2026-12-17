@@ -15,12 +15,12 @@ import { join } from "node:path";
 import { replaySha256, replaySha256BeforeHashed } from "../scripts/_common.ts";
 import { type JsonValue, type PyDict, dumps, isDict, loads, pyDict } from "../scripts/_pyjson.ts";
 import { loadDraft, main, wordingWarnings } from "../scripts/sim_replay.ts";
-import { at, captureMain, j, jd, runPython, withTempFile } from "./twins.ts";
+import { at, captureMain, j, jd, runCli, withTempFile } from "./twins.ts";
 
 describe("TestValidatorRules", () => {
   const lint = (c: PyDict): string =>
     withTempFile("suite.json", dumps(pyDict({ cases: [c] })), (path) => {
-      const { stdout, stderr } = runPython("validate_cases.py", ["--cases", path, "--no-capabilities"]);
+      const { stdout, stderr } = runCli("validate_cases", ["--cases", path, "--no-capabilities"]);
       return stdout + stderr;
     });
 

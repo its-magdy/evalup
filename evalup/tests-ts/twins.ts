@@ -7,6 +7,7 @@ import * as fs from "node:fs";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { scriptArgv } from "../scripts/_common.ts";
 
 import { type JsonValue, PyDict, dumps, loads } from "../scripts/_pyjson.ts";
 
@@ -38,9 +39,9 @@ export function at(d: unknown, ...path: (string | number)[]): JsonValue {
   return node;
 }
 
-/** Python's subprocess.run([python, script, *argv]) with captured text. */
-export function runPython(script: string, argv: string[]): { code: number; stdout: string; stderr: string } {
-  const p = Bun.spawnSync([PYTHON, join(SCRIPTS, script), ...argv], { stdout: "pipe", stderr: "pipe" });
+/** The CLI `name` (scripts/<name>.ts) run as a subprocess, as Python's tests start it. */
+export function runCli(name: string, argv: string[]): { code: number; stdout: string; stderr: string } {
+  const p = Bun.spawnSync([...scriptArgv(join(SCRIPTS, `${name}.ts`)), ...argv], { stdout: "pipe", stderr: "pipe" });
   return { code: p.exitCode, stdout: p.stdout.toString(), stderr: p.stderr.toString() };
 }
 

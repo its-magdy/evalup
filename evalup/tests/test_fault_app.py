@@ -34,7 +34,6 @@ SCRIPTS = ROOT / "scripts"
 sys.path.insert(0, str(FIXTURE))
 sys.path.insert(0, str(SCRIPTS))
 
-import converse  # noqa: E402
 import faultdesk as fd  # noqa: E402
 from _cli import cli  # noqa: E402
 
@@ -94,12 +93,6 @@ class TestCatalogue(unittest.TestCase):
 
 
 class TestScenarios(unittest.TestCase):
-    def test_converse_accepts_each_one(self):
-        for path in sorted(SIMULATIONS.glob("s-*.json")):
-            with self.subTest(scenario=path.name):
-                doc = json.loads(path.read_text("utf-8"))
-                self.assertEqual(converse.scenario_problems(doc), [])
-                self.assertEqual(doc["id"], path.stem)
 
     def test_ids_and_text_give_nothing_away(self):
         """The conversation directory is named after the scenario id, and the

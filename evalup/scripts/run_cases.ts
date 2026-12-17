@@ -279,7 +279,8 @@ export const EXIT_SCORER = 7;
 // --probe only (SS1.1, #124).
 export const EXIT_PROBE_APP_4XX = 8;
 
-// SS2: checked under paths.scripts_dir before any spend. Python's names: each is started as its `.ts` twin.
+// SS2: checked under paths.scripts_dir before any spend. Python's names, as the verdict rows record them: each is
+// started as its `.ts` twin (tsTwin), and that is the file checked for and named when it is missing (0.4.0).
 export const REQUIRED_SCORERS = [
   "detect_loops.py", "normalize_trace.py", "reduce_repeats.py",
   "score_answer.py", "score_args.py", "score_authz.py",
@@ -535,7 +536,7 @@ export function validatePlan(plan: unknown, outDir: string): Dict {
     if (!isStr(v) || !v) badInput(`paths.${key} is required and must be a path`);
   }
   const scriptsDir = pd.get("scripts_dir") as string;
-  const absent = REQUIRED_SCORERS.filter((name) => !osPath.isfile(osPath.join(scriptsDir, name)));
+  const absent = REQUIRED_SCORERS.map((name) => tsTwin(name)).filter((name) => !osPath.isfile(osPath.join(scriptsDir, name)));
   if (absent.length > 0) {
     badInput(`paths.scripts_dir ${pyRepr(scriptsDir)} is missing scorer script(s): ${absent.join(", ")}`);
   }
@@ -5511,8 +5512,8 @@ export function usableTrajectory(path: string): boolean {
 export function validateBaseline(plan: Dict, path: string): string | null {
   if (!osPath.isfile(path)) badInput(`--baseline-verdicts ${path} is not a readable file`);
   const scriptsDir = sub(sub(plan, "paths"), "scripts_dir") as string;
-  const stats = osPath.join(scriptsDir, "stats.py");
-  if (!osPath.isfile(stats)) badInput(`--baseline-verdicts needs stats.py, which is not in ${scriptsDir}`);
+  const stats = osPath.join(scriptsDir, "stats.ts");
+  if (!osPath.isfile(stats)) badInput(`--baseline-verdicts needs stats.ts, which is not in ${scriptsDir}`);
   const manifestPath = osPath.join(osPath.dirname(osPath.abspath(path)), "manifest.yaml");
   let manifest: JsonValue;
   try {

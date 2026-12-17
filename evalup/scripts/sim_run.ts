@@ -45,7 +45,7 @@ export { SIM_REPORT_HEADER, converse };
 type Obj = PyDict<unknown>;
 type Int = number | bigint;
 
-const DESCRIPTION = "sim_run.py -- simulated transcripts at run time, judged, report-only (#33 2b).";
+const DESCRIPTION = "sim_run.ts -- simulated transcripts at run time, judged, report-only (#33 2b).";
 
 export const PLUGIN_ROOT = osPath.dirname(osPath.dirname(osPath.abspath(import.meta.path)));
 // Read, never written: an entry lands by PR, citing its #33 comment (SS3).
@@ -885,7 +885,7 @@ export function cmdRule(a: Args): number {
 
 export function main(argv: string[]): number {
   const ap = new ArgumentParser({
-    prog: "sim_run.py", description: DESCRIPTION,
+    prog: "sim_run.ts", description: DESCRIPTION,
     epilog: "EXPERIMENTAL (#33 phase 2b). Full text: the module doc and " + "docs/multi-turn-phase2b.md.",
   });
   addVersionFlag(ap);

@@ -886,17 +886,6 @@ class TestReviewFixes(JudgeRunTest):
             }), answer=far)
         self.assertEqual(case["state"], "unjudged")
 
-    def test_a_long_rule_does_not_make_the_match_explode(self):
-        import time
-        sys.path.insert(0, str(SCRIPTS))
-        import judge_run
-        hay = [judge_run.normalise("-" * 3000)]
-        quote = " [REDACTED x] ".join(["--9"] * 6) + " [REDACTED x] zzz"
-        hay = [judge_run.normalise("--9" * 1000)]
-        t0 = time.monotonic()
-        self.assertFalse(judge_run.quote_found(quote, hay))
-        self.assertLess(time.monotonic() - t0, 5)
-
     def test_self_test_labels_are_not_ordered_by_side(self):
         orders = set()
         for _ in range(12):

@@ -37,8 +37,8 @@ import {
   printStdout,
   rmtreeIgnoreErrors,
   runBounded,
+  HARNESS_VERSION,
   scriptArgv,
-  siblingArgv,
 } from "../scripts/_common.ts";
 import { type JsonValue, type PyDict, PyValueError, dumps, get, loads, pyDict } from "../scripts/_pyjson.ts";
 import { float } from "../scripts/_pynum.ts";
@@ -152,14 +152,19 @@ function run(argv: string[], cwd: string): Ran {
   return { code: p.exitCode, stdout: p.stdout.toString(), stderr: p.stderr.toString() };
 }
 
-function both(fn: string, args: string, cwd: string): { ts: Ran; py: Ran } {
-  return {
-    ts: run([...scriptArgv(`${DRIVER}.ts`), fn, args], cwd),
-    py: run([PYTHON, `${DRIVER}.py`, fn, args], cwd),
-  };
+/** CPython 3.11's answers, recorded from tests-ts/golden-gen/common_driver.py on scripts/_common.py before the
+ * cutover deleted it (golden/common_process.json): exit status, stdout, and stderr unless the status is 1. */
+interface Recorded {
+  code: number;
+  stdout?: string;
+  stderr?: string | null;
+  file?: string;
 }
+const RECORDED = (JSON.parse(readFileSync(join(import.meta.dir, "golden", "common_process.json"), "utf8")) as {
+  cases: Record<string, Recorded>;
+}).cases;
 
-describe("the process, against Python in a subprocess", () => {
+describe("the process, against Python's recorded answers", () => {
   const dir = mkdtempSync(join(tmpdir(), "evalup-driver-"));
   writeFileSync(join(dir, "obj.json"), "{}");
   writeFileSync(join(dir, "bad.json"), '{"a": ');
@@ -194,17 +199,18 @@ describe("the process, against Python in a subprocess", () => {
 
   for (const [name, fn, args] of cases) {
     test(name, () => {
-      const { ts, py } = both(fn, args, dir);
+      const ts = run([...scriptArgv(`${DRIVER}.ts`), fn, args], dir);
+      const py = RECORDED[name] as Recorded;
+      const version = (text: string): string => text.replaceAll("<HARNESS_VERSION>", HARNESS_VERSION);
       expect(ts.code).toBe(py.code);
-      expect(ts.stdout).toBe(py.stdout);
+      expect(ts.stdout).toBe(version(py.stdout as string));
       // A Python traceback and Bun's uncaught-error report differ by design; only a clean exit is compared whole.
-      if (py.code !== 1) expect(ts.stderr).toBe(py.stderr);
+      if (py.code !== 1) expect(ts.stderr).toBe(py.stderr as string);
     });
   }
 
   test("an uncaught error carries Python's message", () => {
-    const { ts, py } = both("write_output", '[null, "\\ud800"]', dir);
-    expect(py.stderr).toContain("UnicodeEncodeError: 'utf-8' codec can't encode character '\\ud800' in position 0");
+    const ts = run([...scriptArgv(`${DRIVER}.ts`), "write_output", '[null, "\\ud800"]'], dir);
     expect(ts.stderr).toContain("'utf-8' codec can't encode character '\\ud800' in position 0: surrogates not allowed");
   });
 
@@ -212,10 +218,8 @@ describe("the process, against Python in a subprocess", () => {
     writeFileSync(join(dir, "out.txt"), "old");
     const ts = run([...scriptArgv(`${DRIVER}.ts`), "write_output", '["out.txt", "\\ud800"]'], dir);
     const tsAfter = readFileSync(join(dir, "out.txt"), "utf8");
-    writeFileSync(join(dir, "out.txt"), "old");
-    const py = run([PYTHON, `${DRIVER}.py`, "write_output", '["out.txt", "\\ud800"]'], dir);
-    const pyAfter = readFileSync(join(dir, "out.txt"), "utf8");
-    expect([ts.code, tsAfter]).toEqual([py.code, pyAfter]);
+    const py = RECORDED["write_output truncates the file before a lone surrogate stops it"] as Recorded;
+    expect([ts.code, tsAfter]).toEqual([py.code, py.file as string]);
     expect(tsAfter).toBe("");
   });
 });
@@ -266,36 +270,6 @@ describe("scriptArgv (§6)", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
-});
-
-describe("siblingArgv (TEMPORARY, until every CLI is ported)", () => {
-  test("is scriptArgv when the .ts exists beside the .py", () => {
-    const dir = mkdtempSync(join(tmpdir(), "evalup-sibling-"));
-    try {
-      writeFileSync(join(dir, "x.py"), "");
-      writeFileSync(join(dir, "x.ts"), "");
-      expect(siblingArgv(join(dir, "x.py"))).toEqual(scriptArgv(join(dir, "x.ts")));
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  test("is python3 on the .py when there is no .ts", () => {
-    const dir = mkdtempSync(join(tmpdir(), "evalup-sibling-"));
-    try {
-      writeFileSync(join(dir, "y.py"), "");
-      const argv = siblingArgv(join(dir, "y.py"));
-      expect(argv.length).toBe(2);
-      expect(argv[0]?.endsWith("python3")).toBe(true);
-      expect(argv[1]).toBe(join(dir, "y.py"));
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  test("refuses a path that is not a .py", () => {
-    expect(() => siblingArgv("/p/scripts/x.ts")).toThrow();
   });
 });
 
@@ -689,8 +663,6 @@ describe("stage 4-F: a CLI's ordinary output into a stream whose reader is gone,
   // is 120. Measured on all 31 CLIs (207 cases, .handoff/epipe/out_cmp.py, 4-F). Each case runs the Python CLI
   // beside the TypeScript one; Python's side is held to 3.11's answers only when it is 3.11 (3.14 words the
   // unraisable line otherwise, and its pathlib and shutdown differ on two of these cases).
-  const PY311 = Bun.spawnSync([PYTHON, "-c", "import sys; print(sys.version_info[:2] == (3, 11))"], { stdout: "pipe" })
-    .stdout.toString().trim() === "True";
   const IGNORED = "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n" +
     "BrokenPipeError: [Errno 32] Broken pipe\n";
   const HARNESS = [
@@ -711,15 +683,15 @@ describe("stage 4-F: a CLI's ordinary output into a stream whose reader is gone,
     must_contain: Array.from({ length: 3000 }, (_, i) => `word${i}`) }) })));
   const LONG = "/nonexistent-4f/" + "a".repeat(20000);
 
-  function both(closed: string, cli: string, args: string[]): { ts: [number, string]; py: [number, string] } {
+  // CPython 3.11's answer for `stats --holdout-power 20` with stderr's reader gone, recorded before the cutover.
+  const FINE_PY: [number, string] = [2, "{\"error\": \"--holdout-power needs --headroom C (optimize step 4 says how to estimate it)\"}\n|"];
+
+  function both(closed: string, cli: string, args: string[]): { ts: [number, string] } {
     const run = (argv: string[]): [number, string] => {
       const p = Bun.spawnSync([PYTHON, "-c", HARNESS, closed, ...argv], { stdout: "pipe", stderr: "inherit" });
       return [p.exitCode ?? -1, p.stdout.toString()];
     };
-    return {
-      ts: run([...scriptArgv(join(SCRIPTS, `${cli}.ts`)), ...args]),
-      py: run([PYTHON, join(SCRIPTS, `${cli}.py`), ...args]),
-    };
+    return { ts: run([...scriptArgv(join(SCRIPTS, `${cli}.ts`)), ...args]) };
   }
 
   test("a small output is held and fails at exit: Exception ignored, 120", () => {
@@ -728,10 +700,9 @@ describe("stage 4-F: a CLI's ordinary output into a stream whose reader is gone,
       ["score_answer", [join(dir, "answer.txt"), join(dir, "small.json")]],
       ["validate_cases", ["--cases", join(dir, "missing.yaml")]],
     ] as [string, string[]][]) {
-      const { ts, py } = both("out", cli, args);
+      const { ts } = both("out", cli, args);
       expect([cli, ts[0]]).toEqual([cli, 120]);
       expect(ts[1]).toBe("|" + IGNORED);
-      if (PY311) expect([cli, py[0], py[1]]).toEqual([cli, 120, "|" + IGNORED]);
     }
   });
 
@@ -740,23 +711,18 @@ describe("stage 4-F: a CLI's ordinary output into a stream whose reader is gone,
       ["score_answer", [join(dir, "answer.txt"), join(dir, "big.json")]],
       ["stats", [LONG, LONG]],
     ] as [string, string[]][]) {
-      const { ts, py } = both("out", cli, args);
+      const { ts } = both("out", cli, args);
       expect([cli, ts[0]]).toEqual([cli, 1]);
-      if (PY311) expect([cli, py[0]]).toEqual([cli, 1]);
-      for (const side of PY311 ? [ts[1], py[1]] : [ts[1]]) {
-        expect(side.includes("BrokenPipeError: [Errno 32] Broken pipe")).toBe(true);
-        expect(side.includes("Exception ignored")).toBe(false);
-      }
+      expect(ts[1].includes("BrokenPipeError: [Errno 32] Broken pipe")).toBe(true);
+      expect(ts[1].includes("Exception ignored")).toBe(false);
     }
   });
 
   test("stderr's reader gone: the output stands, and a crash's traceback that cannot be written is 120", () => {
     const fine = both("err", "stats", ["--holdout-power", "20"]);
-    expect(fine.ts[0]).toBe(2);
-    if (PY311) expect(fine.ts).toEqual(fine.py);
+    expect(fine.ts).toEqual(FINE_PY);
     const crash = both("err", "build_review_viewer", [LONG]);
     expect(crash.ts[0]).toBe(120);
-    if (PY311) expect(crash.py[0]).toBe(120);
   });
 
   test("a crash with fd 2 open read-only: the traceback cannot be written, 120 (review)", () => {
@@ -765,7 +731,6 @@ describe("stage 4-F: a CLI's ordinary output into a stream whose reader is gone,
     const run = (argv: string[]): number => Bun.spawnSync(["/bin/sh", "-c", '"$@" 2<"$0" >/dev/null', join(dir, "ro"),
       ...argv], { stdout: "pipe", stderr: "pipe" }).exitCode ?? -1;
     expect(run([...scriptArgv(join(SCRIPTS, "build_review_viewer.ts")), LONG])).toBe(120);
-    if (PY311) expect(run([PYTHON, join(SCRIPTS, "build_review_viewer.py"), LONG])).toBe(120);
   });
 });
 

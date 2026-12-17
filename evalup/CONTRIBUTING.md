@@ -42,8 +42,8 @@ python3 tests/run_shards.py
 It reads the shard globs from `.github/workflows/ci.yml`'s `SHARD_*` env, so
 it cannot drift from CI, and refuses to run when a test file is in no shard or
 two. It is **not** conclusive: before you call a change done, run the serial
-command above. pytest-xdist stays out (`ci.yml` says why: it cannot pickle a
-subTest's `PosixPath`).
+command above. pytest-xdist stays out: it pickles a subTest's parameters, and one test
+passes a `PosixPath`, which it cannot.
 
 ```sh
 ruff check --config ruff.toml .

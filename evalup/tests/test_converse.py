@@ -994,21 +994,6 @@ class TestReviewFindings(ConverseCase):
         self.assertEqual(statuses, ["capped", "capped", "open"])
         self.assertEqual(len(self.chat_calls()), 3 + 1)   # 3 openings + 1
 
-    def test_a_long_backoff_is_waited_in_full(self):
-        sys.path.insert(0, str(SCRIPTS))
-        from unittest import mock
-
-        import converse
-        ledger = converse.Ledger(str(self.state))
-        with ledger.locked():
-            ledger.add(not_before=time.time() + 300)
-        runner = mock.Mock(rate_limit=None)
-        with mock.patch.object(converse.time, "sleep") as sleep, \
-                ledger.locked():
-            converse.arm_budget(runner, ledger)
-        (wait,), _ = sleep.call_args
-        self.assertGreater(wait, 290)
-
     def test_never_reveal_wins_over_the_cap(self):
         rc, out, _ = self.start(scenario(max_turns=1))
         cdir = out["dir"]
