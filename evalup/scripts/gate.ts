@@ -763,7 +763,7 @@ export function main(argv: string[]): number {
   ap.addArgument("--max-infra-rate", {
     type: "float",
     default: float(0.05),
-    help: "close the gate above this infra_rate " + "(default: %(default)s)",
+    help: "close the gate above this infra_rate " + "(default: 0.05)",
   });
   ap.addArgument("--require-canaries", {
     action: "store_true",

@@ -120,7 +120,8 @@ class Action {
     this.type = opts.type ?? null;
     this.choices = opts.choices ?? null;
     this.required = opts.required ?? false;
-    this.help = opts.help ?? null;
+    // _VersionAction's own default help, as Python's argparse gives it.
+    this.help = opts.help ?? (kind === "version" ? "show program's version number and exit" : null);
     this.metavar = opts.metavar ?? null;
     this.version = opts.version ?? null;
     switch (kind) {

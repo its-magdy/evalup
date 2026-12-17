@@ -16,8 +16,10 @@ What can differ, and only this:
 
 ## Text on stderr, and the help
 
-1. **`--help`**, the `usage:` block included: line wrapping, and the program
-   name (`usage: stats.ts`, not `stats.py`). Argument abbreviations
+1. **`--help`**, the `usage:` block included: line wrapping, the program
+   name (`usage: stats.ts`, not `stats.py`), the order of the usage
+   synopsis (positionals may come before the options), and a command with
+   subcommands lists their names without Python's one-line blurbs. Argument abbreviations
    (`--out` for `--output`) are not accepted. Errors stay `usage:` and
    `error:` on stderr with exit 2.
 2. **Library and OS wording inside a message**: `[Errno 2] No such file or
@@ -50,7 +52,8 @@ What can differ, and only this:
     U+FFFD; a corrupt `cookies.lwp` past its first 8 KiB is an error, not a
     warning.
 11. **fd 0 closed**: read as an empty stdin. `write_artifact` says "the text
-    is empty" (both exit 2); `validate_cases --cases -` says `-: no cases
+    is empty; nothing was written" where Python said "no --from and no text
+    on stdin" (both exit 2); `validate_cases --cases -` says `-: no cases
     (empty input)`, exit 2, where Python crashed (exit 1).
 12. **A plugin path through a symlink**, started directly (`bun
     <link>/scripts/x.ts`): the real path is recorded in `paths.scripts_dir`
