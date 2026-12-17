@@ -62,11 +62,14 @@ persists, hashes or prints on stdout, and no exit code.
   with `goal-reached` v4 (v3 until 2026-12-02; v4 compares a card's
   title or label by what it refers to, not word for word). The section withholds every flag unless
   `simulations-measured.json` holds a measurement for the run's simulator
-  and judge key; it ships one entry, from #33's live check of v4 (opus
-  simulator and judge, one app), with one set of numbers for keyed
-  transcripts and one for conversations that ended on an approval
-  interrupt before any simulator reply, matched on the judge key alone
-  (#215). Nothing simulated reaches a pass rate,
+  and judge key. From #33's live check of v4 (opus simulator and judge,
+  one app) it shipped one set of numbers for keyed transcripts and one
+  for conversations that ended on an approval interrupt before any
+  simulator reply, matched on the judge key alone (#215). The multi-turn
+  follow-up of 2026-12-08 missed its bar (2 flags on 17 clean approval
+  cards after a simulator line), so the keyed numbers
+  are a record with `bar_met: false` and only the no-reply group's flags
+  are shown. Nothing simulated reaches a pass rate,
   the gate, stats, the seal, optimize or the exit code. `sim-run rule`
   records the owner's ruling on a judge flag, and `sim-run check` prints
   the scenario hints. The plugin ships `rubrics/goal-reached/` v1 (the
@@ -99,6 +102,20 @@ persists, hashes or prints on stdout, and no exit code.
 
 ### Fixed
 
+- **A trace id returned twice is attributed to no request (#195).** A
+  single-turn case whose response returns a trace id already returned
+  earlier in the run, by another of its repeats or by an earlier case,
+  now gets `unscorable` on every trace-dependent layer (`loops`
+  included), naming the id, and reads no trace for routing or
+  `result_from_tool`: the conversations' rule (contract §7). Since #184
+  sends the k repeats before one wait, every repeat holding the id is
+  marked, the first too; an earlier case keeps its verdict, since it read
+  the store before the later case was sent. An app with distinct trace
+  ids gets byte-identical verdicts, so `SCORING_VERSION` did not move.
+  **An app that shares trace ids: re-pin its baseline** (`evalup
+  pin-baseline`) on a run with this version. A case that failed on a
+  trace layer can now pass on the layers left, and a paired comparison
+  against the old baseline would read that as an improvement.
 - **`converse` reads an approval interrupt after text as an interrupt
   (#212).** An `ag-ui` turn that streamed text and then stopped on an
   approval interrupt was recorded as a plain reply, so the conversation

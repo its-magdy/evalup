@@ -17,6 +17,7 @@ import { dlopen, FFIType, ptr } from "bun:ffi";
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
+  type Dirent,
   appendFileSync,
   closeSync,
   copyFileSync,
@@ -2464,6 +2465,9 @@ export class Runner {
   holdoutLooks: number | null = null;
   status = "running";
   routingRows: Obj[] = [];
+  /** SS7 (#195): each trace id a case's response returned, to the first case that returned it, so a later case
+   * reusing one is caught. */
+  traceIdsSeen = new Map<string, string>();
   baselineVerdicts: string | null;
   baselineWarning: string | null = null;
   /** --probe: function mode's prints go to stderr (Python's contextlib.redirect_stdout(sys.stderr)). */
@@ -3781,11 +3785,16 @@ export class Runner {
           const records: Obj[] = [];
           for (let n = 1; n <= this.k; n++) records.push(await this.invokeOnce(case_, n));
           const settled = await this.settleStore(records);
+          const shared = this.sharedTraceReasons(records);
           attempts = [];
-          for (const record of records) {
-            attempts.push(await this.scoredAttempt(case_, record, expectPath, null, scratches, settled));
+          for (const [i, record] of records.entries()) {
+            attempts.push(await this.scoredAttempt(case_, record, expectPath, null, scratches, settled,
+              shared[i] ?? null));
           }
         }
+        this.noteTraceIds(caseId, attempts.flatMap((attempt) =>
+          ((get(attempt, "turns") ?? [attempt]) as Obj[]).map((turn) =>
+            sub(sub(sub(turn, "record"), "response"), "trace_id"))));
         if (attempts.some((a) => truthy(sub(sub(a, "record"), "crashed")))
             && inSeq(get(case_, "category"), CRASH_RATE_CATEGORIES)) {
           this.crashes += 1;
@@ -3861,15 +3870,60 @@ export class Runner {
     return [scratch, traceCollected, traceReason];
   }
 
-  /** scored_attempt: one repeat: materialize its scorer inputs, then score it (SS5). */
+  /** scored_attempt: one repeat: materialize its scorer inputs, then score it (SS5). `shared` is the reason its
+   * trace id is not its own (SS7); then it reads no trace, as a conversation turn sharing one does. */
   async scoredAttempt(case_: Dict, record: Obj, expectPath: string, skip: string | null, scratches: string[],
-    settled: Obj | null = null): Promise<Obj> {
-    const [scratch, traceCollected, traceReason] = await this.scratchFor(record, scratches, !skip, null, settled);
-    const layers = await this.scoreLayers(case_, record, skip, scratch, expectPath, traceCollected, traceReason);
-    return new PyDict<unknown>([
+    settled: Obj | null = null, shared: string | null = null): Promise<Obj> {
+    const [scratch, traceCollected, traceReason] = await this.scratchFor(
+      record, scratches, !skip && !shared, null, settled);
+    const layers = await this.scoreLayers(case_, record, skip, scratch, expectPath, traceCollected,
+      traceReason || shared);
+    const attempt = new PyDict<unknown>([
       ["n", sub(sub(record, "response"), "repeat")], ["record", record], ["scratch", scratch], ["layers", layers],
       ["verdict", rollUp(layers, skip)], ["trace_collected", traceCollected], ["trace_reason", traceReason],
     ]);
+    if (shared) {
+      attempt.set("trace_reason", shared);
+      Runner.unscorableTraceLayers(attempt, shared);
+    }
+    return attempt;
+  }
+
+  /** shared_trace_reasons: SS7 (#195): per repeat, why its trace id is not its own, or null.
+   *
+   * An id an earlier case returned, or one two of this case's repeats returned, holds spans no reader can attribute
+   * to one request. Every repeat holding a repeated id is marked, the first too: the k repeats are sent before the
+   * one wait (#17), so each reads them all. An earlier case is never re-scored: it read the store before this case
+   * was sent. A repeat whose call failed keeps its infra_error. */
+  sharedTraceReasons(records: readonly Obj[]): (string | null)[] {
+    if (!truthy(this.traceState.get("collected"))) return records.map(() => null);
+    const ids = records.map((record) => sub(sub(record, "response"), "trace_id"));
+    return records.map((record, i) => {
+      const traceId = ids[i];
+      const holders: number[] = [];
+      ids.forEach((other, j) => {
+        if (truthy(traceId) && pyEq(other, traceId)) holders.push(j + 1);
+      });
+      const earlier = truthy(traceId) && typeof traceId === "string" ? this.traceIdsSeen.get(traceId) : undefined;
+      if (truthy(sub(record, "error")) || !(truthy(earlier) || holders.length > 1)) return null;
+      if (truthy(earlier)) {
+        return `case ${pyStr(earlier)} returned the same trace id ${pyStr(traceId)} earlier in this run, so no ` +
+          "span in it can be attributed to this case (docs/runner-contract.md SS7)";
+      }
+      return `repeats ${holders.join(", ")} returned the same trace id ${pyStr(traceId)}, so no span in it can be ` +
+        "attributed to one repeat (docs/runner-contract.md SS7)";
+    });
+  }
+
+  /** note_trace_ids: remember each trace id `caseId` returned, for sharedTraceReasons; the first case to return
+   * one keeps it. */
+  noteTraceIds(caseId: string, traceIds: Iterable<unknown>): void {
+    if (!truthy(this.traceState.get("collected"))) return;
+    for (const traceId of traceIds) {
+      if (truthy(traceId) && typeof traceId === "string" && !this.traceIdsSeen.has(traceId)) {
+        this.traceIdsSeen.set(traceId, caseId);
+      }
+    }
   }
 
   /** publish: copy the representative repeat's artifacts into the case dir. */
@@ -4528,6 +4582,32 @@ export class Runner {
     return null;
   }
 
+  /** trace_ids_on_disk: every trace id an adopted case's response.json files recorded: the case's, each repeat's
+   * and each turn's. */
+  traceIdsOnDisk(case_: Dict): string[] {
+    if (!truthy(this.traceState.get("collected"))) return [];
+    const ids: unknown[] = [];
+    const visit = (root: string): void => {
+      let entries: Dirent[];
+      try {
+        entries = readdirSync(root, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      if (entries.some((e) => e.name === "response.json" && !e.isDirectory())) {
+        try {
+          ids.push(aget(readJson(osPath.join(root, "response.json")), "trace_id"));
+        } catch (e) {
+          if (!(isOSError(e) || e instanceof PyValueError || e instanceof PyAttributeError)) throw e;
+        }
+      }
+      const dirs = entries.filter((e) => e.isDirectory()).map((e) => e.name).sort();
+      for (const name of dirs) visit(osPath.join(root, name));
+    };
+    visit(osPath.join(this.casesDir, sub(case_, "id") as string));
+    return ids.filter((id): id is string => typeof id === "string");
+  }
+
   /** crashed_on_disk: execute_case's rule, read back: a crash on any repeat counts. */
   crashedOnDisk(case_: Dict): boolean {
     if (!inSeq(get(case_, "category"), CRASH_RATE_CATEGORIES)) return false;
@@ -4551,7 +4631,12 @@ export class Runner {
   /** execute. */
   async execute(alreadyDone: Set<string>): Promise<[string, number, string] | null> {
     for (const case_ of this.orderedCases()) {
-      if (alreadyDone.has(sub(case_, "id") as string)) continue;
+      if (alreadyDone.has(sub(case_, "id") as string)) {
+        // Read here, after pre-flight said whether traces are collected: a resumed run catches a shared id as a
+        // straight-through one does (SS7).
+        this.noteTraceIds(sub(case_, "id") as string, this.traceIdsOnDisk(case_));
+        continue;
+      }
       const verdict = await this.executeCase(case_);
       this.refreshDerived();
       this.writeResults();

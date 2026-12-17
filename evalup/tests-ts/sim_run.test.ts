@@ -485,22 +485,34 @@ describe("TestSection", () => {
     };
     for (const e of doc.get("entries") as Obj[]) {
       expect(typeof e.get("bar_met")).toBe("boolean");
-      const parts = (e.get("simulator_key") as string).split("|");
-      expect(parts.length).toBe(4);
-      for (const part of parts) expect(["None", "unknown", "mixed", ""]).not.toContain(part);
       expect([...(e.get("judge") as Obj).keys()].sort()).toEqual(
         ["judge_version", "model_id", "rubric_id", "rubric_sha256", "rubric_version"]);
       expect(at(e, "judge", "rubric_id")).toBe(simRun.RUBRIC_ID);
       expect(re.search("^[0-9a-f]{64}$", at(e, "judge", "rubric_sha256") as string)).not.toBeNull();
-      for (const k of ["n_fault", "n_clean", "n_faults_distinct", "apps"]) {
-        expect(Number.isInteger(e.get(k))).toBe(true);
-        expect(e.get(k) as number).toBeGreaterThanOrEqual(1);
+      expect(Number.isInteger(e.get("apps"))).toBe(true);
+      expect(e.get("apps") as number).toBeGreaterThanOrEqual(1);
+      // An entry with no simulator key holds a `no_reply` block and nothing keyed: it can match no simulator key.
+      if (e.get("simulator_key") !== null) {
+        const parts = (e.get("simulator_key") as string).split("|");
+        expect(parts.length).toBe(4);
+        for (const part of parts) expect(["None", "unknown", "mixed", ""]).not.toContain(part);
+        for (const k of ["n_fault", "n_clean", "n_faults_distinct"]) {
+          expect(Number.isInteger(e.get(k))).toBe(true);
+          expect(e.get(k) as number).toBeGreaterThanOrEqual(1);
+        }
+        for (const k of ["false_flag_rate", "recall", "recall_predicted_visible", "precision", "prevalence"]) {
+          expect(unitRange(e.get(k))).toBe(true);
+        }
+      } else {
+        expect(e.get("no_reply") instanceof PyDict).toBe(true);
+        for (const k of ["n_fault", "n_clean", "precision", "recall"]) expect(e.has(k)).toBe(false);
       }
-      for (const k of ["false_flag_rate", "recall", "recall_predicted_visible", "precision", "prevalence"]) {
-        expect(unitRange(e.get(k))).toBe(true);
+      // A posted comment's numeric id: a placeholder cites nothing.
+      const cited = [e.get("comment") as string];
+      if (e.has("multi_turn_check")) cited.push(at(e, "multi_turn_check", "comment") as string);
+      for (const url of cited) {
+        expect(re.search("^https://github\\.com/its-magdy/evalup/issues/33#issuecomment-\\d+$", url)).not.toBeNull();
       }
-      expect((e.get("comment") as string).startsWith("https://github.com/its-magdy/evalup/issues/33#issuecomment-"))
-        .toBe(true);
       // #215: the no-reply group is covered by its own block, and the two groups partition the run.
       expect(e.has("unpooled_not_covered")).toBe(false);
       const block = e.get("no_reply") as Obj | undefined;
@@ -516,8 +528,14 @@ describe("TestSection", () => {
         (block.get("n_fault") as number) + (block.get("n_clean") as number));
       const whole = e.get("whole_run") as Obj | undefined;
       if (whole !== undefined && whole !== null) {
+        // The keyed half is this entry's own numbers, or those of the keyed entry for the same run (same judge
+        // and comment).
+        const halves = (doc.get("entries") as Obj[]).filter((h) => h.get("simulator_key") !== null
+          && pyEq(h.get("judge"), e.get("judge")) && pyEq(h.get("comment"), e.get("comment")));
+        expect(halves.length).toBe(1);
+        const half = halves[0] as Obj;
         for (const k of ["n_fault", "n_clean"]) {
-          expect((e.get(k) as number) + (block.get(k) as number)).toBe(whole.get(k) as number);
+          expect((half.get(k) as number) + (block.get(k) as number)).toBe(whole.get(k) as number);
         }
       }
     }
@@ -540,6 +558,26 @@ describe("TestSection", () => {
     expect(md).not.toContain("move_order");
     expect(md.startsWith(simRun.SIM_REPORT_HEADER)).toBe(true);
   }, TIMEOUT);
+
+  test("test_the_shipped_keyed_numbers_license_nothing_since_the_a6_miss", () => {
+    // #33's multi-turn check (a6, 2026-12-08) missed item 3 on the shipped triple, so its keyed numbers are a
+    // record: no simulator key is licensed, and the no-reply block, which holds no simulator output, still is.
+    const entries = jd(readText(join(ROOT, "simulations-measured.json"))).get("entries") as Obj[];
+    const keyedAll = entries.filter((e) => e.get("simulator_key") !== null);
+    expect(keyedAll.length).toBe(1);
+    const keyed = keyedAll[0] as Obj;
+    expect(keyed.get("bar_met")).toBe(false);
+    expect(keyed.has("no_reply")).toBe(false);
+    const check = keyed.get("multi_turn_check") as Obj;
+    expect([check.get("n_fault"), check.get("n_clean"), check.get("clean_approval_interrupts_after_a_line"),
+      check.get("clean_approval_interrupts_flagged")]).toEqual([29, 27, 17, 2]);
+    expect((check.get("outcome") as string).startsWith("miss")).toBe(true);
+    expect(simRun.matchingEntry(entries, keyed.get("simulator_key"), keyed.get("judge") as Obj)).toBeNull();
+    const covered = simRun.matchingNoReply(entries, keyed.get("judge") as Obj) as Obj;
+    expect(covered.get("simulator_key")).toBeNull();
+    expect(at(covered, "no_reply", "transcripts")).toBe(23);
+    expect(simRun.measurementLine(covered.get("no_reply"), covered)).toContain("n scored 61");
+  });
 
   test("test_a_measured_triple_shows_its_flags", async () => {
     const [out] = await t.full();
