@@ -37,10 +37,11 @@
 //                     The slash form is tested inline in three scripts (`entry[1:-1]`); none parses flags after
 //                     the closing slash (score_answer refuses `/x/i`), so there is no parseUserRegex here.
 //
-// --- Refused (docs/ts-port-handoff.md §4.6); each throws PyReUnsupportedError, a PyReError ---
-//   possessive quantifiers `*+ ++ ?+ {m,n}+` and atomic groups `(?>...)`: Python 3.11 syntax, an error on the
-//       3.9 floor ("multiple repeat", "unknown extension ?>").
-//   `\N{NAME}`: needs the Unicode name table.
+// --- Refused; each throws PyReUnsupportedError, a PyReError (refusedConstruct names it) ---
+//   `\N{NAME}`: needs the Unicode name table. validate_cases rejects a case entry using it and the runner refuses
+//       the plan (docs/python-differences.md). Possessive quantifiers `*+ ++ ?+ {m,n}+` and atomic groups `(?>...)`
+//       are built, as 3.11 has them (stage 5-C; refused before it, and a must_not_contain check using one read
+//       "invalid regex" where Python failed the case).
 //   Not refused, because CPython already refuses them and the message is CPython's: a global flag not at the
 //       start (3.11's error; 3.9 warned), inline `(?L)`, variable-width lookbehind. `flags=LOCALE` is a
 //       ReValueError, as in Python.
@@ -249,6 +250,16 @@ function pyTypeName(value: unknown): string {
       return "str";
     case "undefined":
       return "NoneType";
+  }
+}
+
+/** Where Python's `re` raises SystemError: a match whose capture group's start is past its end, which CPython 3.11
+ *  reaches on a possessive repeat or atomic group whose body is a branch holding a group (re.match('(?:(a)|b)*+',
+ *  'aabb'): a failed alternative's start mark is kept). Not re.error, so no `except re.error` catches it. */
+export class ReSystemError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ReSystemError";
   }
 }
 
@@ -558,7 +569,13 @@ type Node =
       readonly delFlags: number;
       readonly p: SubPattern;
     }
-  | { readonly op: "max_repeat" | "min_repeat"; readonly min: number; readonly max: number; readonly p: SubPattern }
+  | {
+      readonly op: "max_repeat" | "min_repeat" | "possessive_repeat";
+      readonly min: number;
+      readonly max: number;
+      readonly p: SubPattern;
+    }
+  | { readonly op: "atomic_group"; readonly p: SubPattern }
   | { readonly op: "groupref"; readonly group: number }
   | {
       readonly op: "groupref_exists";
@@ -641,6 +658,7 @@ class SubPattern {
           hi += j;
           break;
         }
+        case "atomic_group":
         case "subpattern": {
           const [i, j] = node.p.getwidth();
           lo += i;
@@ -648,7 +666,8 @@ class SubPattern {
           break;
         }
         case "max_repeat":
-        case "min_repeat": {
+        case "min_repeat":
+        case "possessive_repeat": {
           const [i, j] = node.p.getwidth();
           lo += i * node.min;
           if (node.max === MAXREPEAT && j) hi = MAXWIDTH;
@@ -1006,6 +1025,8 @@ function nodeEq(a: Node, b: Node): boolean {
     case "subpattern":
     case "max_repeat":
     case "min_repeat":
+    case "possessive_repeat":
+    case "atomic_group":
     case "groupref_exists":
     case "assert":
     case "assert_not":
@@ -1206,7 +1227,7 @@ function parse(source: Tokenizer, state: ParseState, verboseIn: boolean, nested:
       if (last === undefined || last.op === "at") {
         throw source.error("nothing to repeat", source.tell() - here + 1);
       }
-      if (last.op === "max_repeat" || last.op === "min_repeat") {
+      if (last.op === "max_repeat" || last.op === "min_repeat" || last.op === "possessive_repeat") {
         throw source.error("multiple repeat", source.tell() - here + 1);
       }
       let item: SubPattern;
@@ -1215,9 +1236,9 @@ function parse(source: Tokenizer, state: ParseState, verboseIn: boolean, nested:
       if (source.match("?")) {
         // Non-Greedy Match
         data[data.length - 1] = { op: "min_repeat", min, max, p: item };
-      } else if (source.next === "+") {
-        // Possessive Match: Python 3.11 syntax, refused (on 3.9 this is "multiple repeat")
-        throw source.unsupported("possessive quantifier");
+      } else if (source.match("+")) {
+        // Possessive Match (Always Greedy)
+        data[data.length - 1] = { op: "possessive_repeat", min, max, p: item };
       } else {
         // Greedy Match
         data[data.length - 1] = { op: "max_repeat", min, max, p: item };
@@ -1227,6 +1248,7 @@ function parse(source: Tokenizer, state: ParseState, verboseIn: boolean, nested:
     } else if (current === "(") {
       const start = source.tell() - 1;
       let capture = true;
+      let atomic = false;
       let name: string | null = null;
       let addFlags = 0;
       let delFlags = 0;
@@ -1342,8 +1364,9 @@ function parse(source: Tokenizer, state: ParseState, verboseIn: boolean, nested:
           data.push({ op: "groupref_exists", group: condgroup, yes: itemYes, no: itemNo });
           continue;
         } else if (char === ">") {
-          // atomic group: Python 3.11 syntax, refused (on 3.9 this is "unknown extension ?>")
-          throw new PyReUnsupportedError("atomic group (?>...)", source.string, start);
+          // non-capturing, atomic group
+          capture = false;
+          atomic = true;
         } else if (FLAGS.has(char) || char === "-") {
           // flags
           const flags = parseFlags(source, state, char);
@@ -1376,7 +1399,8 @@ function parse(source: Tokenizer, state: ParseState, verboseIn: boolean, nested:
         throw source.error("missing ), unterminated subpattern", source.tell() - start);
       }
       if (group !== null) state.closegroup(group, p);
-      data.push({ op: "subpattern", group, addFlags, delFlags, p });
+      if (atomic) data.push({ op: "atomic_group", p });
+      else data.push({ op: "subpattern", group, addFlags, delFlags, p });
     } else if (current === "^") {
       data.push({ op: "at", at: AT_BEGINNING });
     } else if (current === "$") {
@@ -1498,6 +1522,9 @@ const OP_GROUPREF_UNI_IGNORE = 24;
 const OP_IN_UNI_IGNORE = 25;
 const OP_LITERAL_UNI_IGNORE = 26;
 const OP_NOT_LITERAL_UNI_IGNORE = 27;
+const OP_ATOMIC_GROUP = 28;
+const OP_POSSESSIVE_REPEAT = 29;
+const OP_POSSESSIVE_REPEAT_ONE = 30;
 
 const TAIL_LITERAL = 0;
 const TAIL_RANGE = 1;
@@ -1723,27 +1750,44 @@ function compileNodes(code: number[], sets: Charset[], pattern: readonly Node[],
         code.push(flags & DOTALL ? OP_ANY_ALL : OP_ANY);
         break;
       case "max_repeat":
-      case "min_repeat": {
+      case "min_repeat":
+      case "possessive_repeat": {
         if (flags & TEMPLATE) {
-          throw new PyReError(
-            `internal: unsupported template operator ${node.op === "max_repeat" ? "MAX_REPEAT" : "MIN_REPEAT"}`,
-          );
+          throw new PyReError(`internal: unsupported template operator ${node.op.toUpperCase()}`);
         }
+        // _REPEATING_CODES: (the repeat, its UNTIL, the single-character form)
+        const [repeat, until, one] =
+          node.op === "max_repeat"
+            ? [OP_REPEAT, OP_MAX_UNTIL, OP_REPEAT_ONE]
+            : node.op === "min_repeat"
+              ? [OP_REPEAT, OP_MIN_UNTIL, OP_MIN_REPEAT_ONE]
+              : [OP_POSSESSIVE_REPEAT, OP_SUCCESS, OP_POSSESSIVE_REPEAT_ONE];
         if (isSimple(node.p)) {
-          code.push(node.op === "max_repeat" ? OP_REPEAT_ONE : OP_MIN_REPEAT_ONE);
+          code.push(one);
           const skip = code.length;
           code.push(0, node.min, node.max);
           compileNodes(code, sets, node.p.data, flags);
           code.push(OP_SUCCESS);
           code[skip] = code.length - skip;
         } else {
-          code.push(OP_REPEAT);
+          code.push(repeat);
           const skip = code.length;
           code.push(0, node.min, node.max);
           compileNodes(code, sets, node.p.data, flags);
           code[skip] = code.length - skip;
-          code.push(node.op === "max_repeat" ? OP_MAX_UNTIL : OP_MIN_UNTIL);
+          code.push(until);
         }
+        break;
+      }
+      case "atomic_group": {
+        // <ATOMIC_GROUP> <skip> pattern <SUCCESS> tail: the SUCCESS tells the repeats inside to stop eating and
+        // pop their stack if they reach it
+        code.push(OP_ATOMIC_GROUP);
+        const skip = code.length;
+        code.push(0);
+        compileNodes(code, sets, node.p.data, flags);
+        code.push(OP_SUCCESS);
+        code[skip] = code.length - skip;
         break;
       }
       case "subpattern": {
@@ -2344,6 +2388,9 @@ const JUMP_MIN_REPEAT_ONE = 10;
 const JUMP_BRANCH = 11;
 const JUMP_ASSERT = 12;
 const JUMP_ASSERT_NOT = 13;
+const JUMP_POSS_REPEAT_1 = 14;
+const JUMP_POSS_REPEAT_2 = 15;
+const JUMP_ATOMIC_GROUP = 16;
 
 // Where the main loop goes next. sre_lib.h does this with goto; the labels are the same places.
 const L_ENTER = 0; // `entrance:` after a DO_JUMP
@@ -2355,6 +2402,9 @@ const L_REPEAT_ONE_2 = 5; // REPEAT_ONE, general case
 const L_MIN_REPEAT_ONE = 6;
 const L_MAX_UNTIL_MORE = 7; // MAX_UNTIL once the minimum is met
 const L_MAX_UNTIL_TAIL = 8;
+const L_POSS_REPEAT_MIN = 9; // POSSESSIVE_REPEAT, the required matches
+const L_POSS_REPEAT_MORE = 10; // POSSESSIVE_REPEAT, the matches after them; `ptr` is the last one's start
+const L_POSS_REPEAT_TAIL = 11;
 
 /** SRE(match): does the program match from st.ptr? On success st.ptr is the end of the match. */
 function sreMatch(st: State, startPattern: number, toplevel: boolean): boolean {
@@ -2806,6 +2856,64 @@ function sreMatch(st: State, startPattern: number, toplevel: boolean): boolean {
             pattern += code[pattern] as number;
             continue dispatch;
           }
+          case OP_ATOMIC_GROUP:
+            // atomic group sub pattern
+            // <ATOMIC_GROUP> <skip> pattern <SUCCESS> tail
+            st.ptr = ptr;
+            // DO_JUMP0(JUMP_ATOMIC_GROUP, pattern + 1): the group runs in a new context and ends at its SUCCESS;
+            // returning from it drops every backtracking point inside
+            cPattern[ctx] = pattern;
+            cPtr[ctx] = ptr;
+            if (++ctx >= ctxCap) growCtx();
+            cJump[ctx] = JUMP_ATOMIC_GROUP;
+            cTop[ctx] = 0;
+            pattern += 1;
+            label = L_ENTER;
+            break dispatch;
+          case OP_POSSESSIVE_REPEAT:
+            // create possessive repeat contexts
+            // <POSSESSIVE_REPEAT> <skip> <1=min> <2=max> pattern <SUCCESS> tail
+            st.ptr = ptr;
+            cCount[ctx] = 0;
+            label = L_POSS_REPEAT_MIN;
+            break dispatch;
+          case OP_POSSESSIVE_REPEAT_ONE: {
+            // match repeated sequence (maximizing regexp) without backtracking. the repeated item is exactly one
+            // character wide
+            // <POSSESSIVE_REPEAT_ONE> <skip> <1=min> <2=max> item <SUCCESS> tail
+            const min = code[pattern + 1] as number;
+            if (min > end - ptr) {
+              ret = false; // cannot match
+              label = L_EXIT;
+              break dispatch;
+            }
+            st.ptr = ptr;
+            st.steps = steps;
+            st.nextCheck = nextCheck;
+            const n = count(st, pattern + 3, code[pattern + 2] as number);
+            steps = st.steps;
+            nextCheck = st.nextCheck;
+            ptr += n;
+            // not enough repetitions
+            if (n < min) {
+              ret = false;
+              label = L_EXIT;
+              break dispatch;
+            }
+            pattern += code[pattern] as number;
+            if (
+              code[pattern] === OP_SUCCESS &&
+              ptr === end &&
+              !(cTop[ctx] === 1 && st.mustAdvance && ptr === st.start)
+            ) {
+              // tail is empty. we're finished
+              st.ptr = ptr;
+              ret = true;
+              label = L_EXIT;
+              break dispatch;
+            }
+            continue dispatch;
+          }
           case OP_FAILURE:
             // immediate failure
             ret = false;
@@ -2956,6 +3064,52 @@ function sreMatch(st: State, startPattern: number, toplevel: boolean): boolean {
         label = L_ENTER;
         break;
       }
+      case L_POSS_REPEAT_MIN: {
+        if ((cCount[ctx] as number) < (code[pattern + 1] as number)) {
+          // not enough matches. DO_JUMP0(JUMP_POSS_REPEAT_1, pattern + 3)
+          cPattern[ctx] = pattern;
+          cPtr[ctx] = ptr;
+          if (++ctx >= ctxCap) growCtx();
+          cJump[ctx] = JUMP_POSS_REPEAT_1;
+          cTop[ctx] = 0;
+          pattern += 3;
+          label = L_ENTER;
+          break;
+        }
+        // no last match yet, so the loop below is entered
+        ptr = -1;
+        label = L_POSS_REPEAT_MORE;
+        break;
+      }
+      case L_POSS_REPEAT_MORE: {
+        const n = cCount[ctx] as number;
+        const max = code[pattern + 2] as number;
+        if ((n < max || max === MAXREPEAT) && st.ptr !== ptr) {
+          // save the marks; zero-width match protection: `ptr` is where this match starts, and a match that
+          // ends there ends the loop
+          cLastmark[ctx] = st.lastmark;
+          cLastindex[ctx] = st.lastindex;
+          dtop = markPush(marks, st.lastmark, dtop);
+          ptr = st.ptr;
+          // DO_JUMP0(JUMP_POSS_REPEAT_2, pattern + 3)
+          cPattern[ctx] = pattern;
+          cPtr[ctx] = ptr;
+          if (++ctx >= ctxCap) growCtx();
+          cJump[ctx] = JUMP_POSS_REPEAT_2;
+          cTop[ctx] = 0;
+          pattern += 3;
+          label = L_ENTER;
+          break;
+        }
+        label = L_POSS_REPEAT_TAIL;
+        break;
+      }
+      case L_POSS_REPEAT_TAIL:
+        // evaluate the tail: past the pattern and its SUCCESS
+        pattern += (code[pattern] as number) + 1;
+        ptr = st.ptr;
+        label = L_DISPATCH;
+        break;
       case L_EXIT: {
         if (ctx === 0) {
           st.steps = steps;
@@ -3089,6 +3243,43 @@ function sreMatch(st: State, startPattern: number, toplevel: boolean): boolean {
             st.ptr = ptr;
             break;
           }
+          case JUMP_ATOMIC_GROUP:
+            if (!ret) {
+              st.ptr = ptr;
+              break; // RETURN_FAILURE
+            }
+            // evaluate the tail
+            pattern += code[pattern] as number;
+            ptr = st.ptr;
+            label = L_DISPATCH;
+            break;
+          case JUMP_POSS_REPEAT_1:
+            if (!ret) {
+              st.ptr = ptr;
+              break; // RETURN_FAILURE
+            }
+            cCount[ctx] = (cCount[ctx] as number) + 1;
+            label = L_POSS_REPEAT_MIN;
+            break;
+          case JUMP_POSS_REPEAT_2:
+            if (ret) {
+              // drop the saved marks and keep the new ones
+              if (lastmark >= 0) dtop -= lastmark + 1;
+              cCount[ctx] = (cCount[ctx] as number) + 1;
+              label = L_POSS_REPEAT_MORE;
+              break;
+            }
+            // the last match failed: restore the marks and the position before it, and stop
+            if (lastmark >= 0) {
+              markRestore(marks, lastmark, dtop);
+              dtop -= lastmark + 1;
+            }
+            st.lastmark = lastmark;
+            st.lastindex = cLastindex[ctx] as number;
+            st.ptr = ptr;
+            ret = false;
+            label = L_POSS_REPEAT_TAIL;
+            break;
           case JUMP_ASSERT:
             if (!ret) break; // RETURN_ON_FAILURE
             pattern += code[pattern] as number;
@@ -3293,7 +3484,9 @@ export class Match {
       const a = marks[j] as number;
       const b = marks[j + 1] as number;
       if (j + 1 <= st.lastmark && a >= 0 && b >= 0) {
-        if (a > b) throw new Error("The span of capturing group is wrong, please report a bug for the re module.");
+        if (a > b) {
+          throw new ReSystemError("The span of capturing group is wrong, please report a bug for the re module.");
+        }
         regs[j + 2] = a;
         regs[j + 3] = b;
       } else {
@@ -3690,7 +3883,7 @@ function stateSlice(st: State, group: number): string | null {
   const a = st.marks[index] as number;
   const b = st.marks[index + 1] as number;
   if (index >= st.lastmark || a < 0 || b < 0) return null;
-  if (a > b) throw new Error("The span of capturing group is wrong, please report a bug for the re module.");
+  if (a > b) throw new ReSystemError("The span of capturing group is wrong, please report a bug for the re module.");
   return st.subject.slice(a, b);
 }
 
@@ -3699,6 +3892,21 @@ function stateSlice(st: State, group: number): string | null {
 
 const MAXCACHE = 512;
 const cache = new Map<string, Pattern>();
+
+/** What CPython 3.11's `re` compiles and this engine refuses, by name, or null (the pattern compiles here, or
+ *  is invalid for CPython too). Two things: `\N{NAME}` (PyReUnsupportedError's construct) and group nesting past
+ *  MAX_NESTING (CPython's own limit depends on its stack, about 490 in a scorer). validate_cases reports a case
+ *  entry that uses one, and the runner refuses the plan, so a check never reads "invalid regex" where Python
+ *  scored it (docs/python-differences.md). */
+export function refusedConstruct(pattern: string, flags = 0): string | null {
+  try {
+    compile(pattern, flags);
+  } catch (exc) {
+    if (exc instanceof PyReUnsupportedError) return exc.construct;
+    if (exc instanceof ReRecursionError) return `groups nested more than ${MAX_NESTING} deep`;
+  }
+  return null;
+}
 
 /** `re.compile`. Throws PyReError (Python's re.error) on an invalid pattern, with CPython's message and
  *  position. */

@@ -35,6 +35,7 @@ import {
   osPath,
   printStderr,
   printStdout,
+  refusedRegexEntries,
   rmtreeIgnoreErrors,
   runBounded,
   HARNESS_VERSION,
@@ -751,5 +752,21 @@ describe("stage 4-F (review B): a print reaches the fd in one write(2), as Pytho
       w.mockRestore();
     }
     expect(calls).toEqual([[1, '{"a": 1}\n'], [2, "note: x\n"]]);
+  });
+});
+
+describe("refusedRegexEntries (stage 5-C)", () => {
+  test("finds a refused /regex/ in expect, every_turn and a turn's checkpoint, and nothing else", () => {
+    const c = loads(JSON.stringify({
+      id: "c-1",
+      expect: { answer: { must_contain: ["ok", "/(?>ok)/"], must_not_contain: ["x", "/\\N{EM DASH}/"] } },
+      every_turn: { answer: { must_not_contain: ["/\\N{DIGIT ONE}/"] } },
+      input: { turns: [{ user: "a", expect: { answer: { must_contain: ["/a\\N{X}/", "\\N{X}"] } } }, { user: "b" }] },
+    })) as PyDict<JsonValue>;
+    expect(refusedRegexEntries(c)).toEqual([
+      ["expect.answer.must_not_contain[1]", "named character escape \\N{...}"],
+      ["every_turn.answer.must_not_contain[0]", "named character escape \\N{...}"],
+      ["input.turns[0].expect.answer.must_contain[0]", "named character escape \\N{...}"],
+    ]);
   });
 });

@@ -55,7 +55,7 @@ import {
   values,
 } from "./_pyjson.ts";
 import { fmt, toNumber, trueDiv } from "./_pynum.ts";
-import { IGNORECASE, PyReError, compile, search as reSearch } from "./_pyre.ts";
+import { IGNORECASE, PyReError, ReRecursionError, compile, refusedConstruct, search as reSearch } from "./_pyre.ts";
 import { casefold, compareCodePoints, cpArray, cpLen, cpSlice, decodeTextFile, pyRepr, pyStr, rsplit, sortedStrs, splitlines, strip } from "./_pystr.ts";
 import { criterionRules, rubricFindings, splitPin } from "./_rubric.ts";
 
@@ -745,7 +745,23 @@ export function checkAnswerEntries(rep: Reporter, caseId: CaseId, expect: Dict, 
       continue;
     }
     entries.forEach((entry, i) => {
-      if (typeof entry === "string") return;
+      if (typeof entry === "string") {
+        // No Python twin (stage 5-C): a construct CPython's re compiles and evalup's engine refuses.
+        if (cpLen(entry) > 2 && entry.startsWith("/") && entry.endsWith("/")) {
+          const construct = refusedConstruct(cpSlice(entry, 1, -1));
+          if (construct !== null) {
+            rep.error(
+              caseId,
+              "unsupported_regex",
+              `expect.answer.${field}[${i}] (${sealed ? withheld(entry) : pyRepr(entry)}) uses ${construct}, ` +
+                "which CPython's re accepts and evalup's regex engine does not " +
+                "(docs/python-differences.md); the check would read 'invalid regex' instead of being scored, " +
+                "and the runner refuses the plan -- rewrite the entry without it",
+            );
+          }
+        }
+        return;
+      }
       if (isBool(entry) || isInt(entry) || isFloat(entry)) {
         rep.error(
           caseId,
@@ -806,7 +822,9 @@ export function checkEchoAssertions(rep: Reporter, caseId: CaseId, case_: Dict, 
       try {
         return runBounded(() => reSearch(p, haystack, IGNORECASE)) !== null;
       } catch (e) {
-        if (e instanceof PyReError || e instanceof RegexTimeout) return false;
+        // ReRecursionError too (no Python twin): nesting CPython compiles and the engine refuses is reported as
+        // unsupported_regex, not a crash here
+        if (e instanceof PyReError || e instanceof RegexTimeout || e instanceof ReRecursionError) return false;
         throw e;
       }
     }

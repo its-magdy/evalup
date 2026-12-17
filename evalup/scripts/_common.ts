@@ -68,7 +68,7 @@ import {
   tuple,
 } from "./_pyjson.ts";
 import { type PyFloat, type PyFloatValue, asFloat, float, toNumber, roundF, trueDiv } from "./_pynum.ts";
-import { compile, escape as reEscape, runBounded as pyreRunBounded, RegexTimeout } from "./_pyre.ts";
+import { compile, escape as reEscape, refusedConstruct, runBounded as pyreRunBounded, RegexTimeout } from "./_pyre.ts";
 import {
   nfc as pyNfc,
   pyRepr,
@@ -471,6 +471,40 @@ export function overlayExpect(everyTurn: unknown, expect: unknown): [PyDict<Json
   const et = isDict(everyTurn) ? (everyTurn as PyDict<JsonValue>) : new PyDict<JsonValue>();
   const ex = isDict(expect) ? (expect as PyDict<JsonValue>) : new PyDict<JsonValue>();
   return [merge(et, ex, ""), collisions];
+}
+
+/** The /regex/ entries in a case's expect.answer.must_contain and must_not_contain -- its `expect`, its
+ * `every_turn` and each `input.turns[i].expect` -- that use a construct evalup's regex engine refuses where
+ * CPython 3.11's `re` accepts it: [where, construct] (no Python twin; stage 5-C). The runner refuses a plan holding
+ * one, and validate_cases names it, so the check never reads "invalid regex" where Python scored it. */
+export function refusedRegexEntries(case_: PyDict<JsonValue>): [string, string][] {
+  const out: [string, string][] = [];
+  const scan = (where: string, expect: JsonValue | undefined): void => {
+    if (!isDict(expect)) return;
+    const answer = expect.get("answer");
+    if (!isDict(answer)) return;
+    for (const field of ["must_contain", "must_not_contain"]) {
+      const entries = answer.get(field);
+      if (!Array.isArray(entries)) continue;
+      entries.forEach((entry, i) => {
+        if (typeof entry !== "string" || [...entry].length <= 2 || !entry.startsWith("/") || !entry.endsWith("/")) {
+          return;
+        }
+        const construct = refusedConstruct([...entry].slice(1, -1).join(""));
+        if (construct !== null) out.push([`${where}.answer.${field}[${i}]`, construct]);
+      });
+    }
+  };
+  scan("expect", case_.get("expect"));
+  scan("every_turn", case_.get("every_turn"));
+  const input = case_.get("input");
+  const turns = isDict(input) ? input.get("turns") : undefined;
+  if (Array.isArray(turns)) {
+    turns.forEach((turn, i) => {
+      if (isDict(turn)) scan(`input.turns[${i}].expect`, turn.get("expect"));
+    });
+  }
+  return out;
 }
 
 /** conversation_turns: [[user text, expect]] for an `input.turns` case, else null. */

@@ -250,11 +250,6 @@ describe("the step clock", () => {
 
 describe("refused constructs", () => {
   const refused: [string, string, number][] = [
-    ["a*+", "possessive quantifier", 2],
-    ["a++b", "possessive quantifier", 2],
-    ["a?+", "possessive quantifier", 2],
-    ["a{1,2}+", "possessive quantifier", 6],
-    ["x(?>a|ab)c", "atomic group (?>...)", 1],
     ["\\N{EM DASH}", "named character escape \\N{...}", 0],
     ["a[\\N{EM DASH}]", "named character escape \\N{...}", 2],
   ];
@@ -277,8 +272,8 @@ describe("refused constructs", () => {
   }
 
   test("refused through every entry point, never matched some other way", () => {
-    expect(() => re.search("a*+", "aaa")).toThrow(re.PyReUnsupportedError);
-    expect(() => re.sub("(?>a)", "", "aaa")).toThrow(re.PyReUnsupportedError);
+    expect(() => re.search("\\N{DIGIT ONE}", "1")).toThrow(re.PyReUnsupportedError);
+    expect(() => re.sub("a\\N{DIGIT ONE}", "", "a1")).toThrow(re.PyReUnsupportedError);
     expect(() => re.findall("\\N{DIGIT ONE}", "1")).toThrow(re.PyReUnsupportedError);
   });
 
@@ -527,5 +522,61 @@ describe("the re API", () => {
   test("the tables are the oracle's", () => {
     expect(re.CPYTHON_VERSION.startsWith("3.11.")).toBe(true);
     expect(re.UNICODE_VERSION).toBe("14.0.0");
+  });
+});
+
+describe("atomic groups and possessive quantifiers (3.11; stage 5-C)", () => {
+  const span = (m: re.Match | null): [number, number] | null => (m === null ? null : m.span());
+
+  test("an atomic group gives back nothing it matched", () => {
+    expect(span(re.search("x(?>a|ab)c", "xabc"))).toBeNull();
+    expect(span(re.search("x(?:a|ab)c", "xabc"))).toEqual([0, 4]);
+    expect(span(re.match("(?>a+)b", "aaab"))).toEqual([0, 4]);
+    expect(span(re.match("(?>a+)a", "aaa"))).toBeNull();
+  });
+
+  test("a possessive quantifier is greedy and never backtracks", () => {
+    expect(span(re.match("a*+a", "aaa"))).toBeNull();
+    expect(span(re.match("a*+b", "aab"))).toEqual([0, 3]);
+    expect(span(re.match("(?:ab)*+ab", "abab"))).toBeNull();
+    expect(span(re.match("a{1,2}+a", "aaa"))).toEqual([0, 3]);
+    expect(span(re.fullmatch("a?+", ""))).toEqual([0, 0]);
+  });
+
+  test("CPython's captures: a failed alternative's start mark is kept outside a repeat", () => {
+    // CPython 3.11.14: re.match('(?:(a)|b)*+', 'abab').groups() == ('',)
+    expect(re.match("(?:(a)|b)*+", "abab")?.groups()).toEqual([""]);
+    expect(re.match("(?:(a)|(b))++", "ab")?.groups()).toEqual(["", "b"]);
+    expect(re.match("(?>(a)|b)*", "ab")?.groups()).toEqual(["a"]);
+  });
+
+  test("a body that matches empty ends the loop", () => {
+    expect(span(re.match("(?:a|)*+", "aab"))).toEqual([0, 2]);
+    expect(span(re.match("(?:)++", "a"))).toEqual([0, 0]);
+  });
+
+  test("the syntax errors are CPython's", () => {
+    expect(() => re.compile("a*+*")).toThrow("multiple repeat at position 3");
+    expect(() => re.compile("a**+")).toThrow("multiple repeat at position 2");
+    expect(() => re.compile("(?>a")).toThrow("missing ), unterminated subpattern at position 0");
+    expect(() => re.compile("(?<=a++)b")).toThrow("look-behind requires fixed-width pattern");
+    expect(() => re.compile("a*+", re.TEMPLATE)).toThrow("internal: unsupported template operator POSSESSIVE_REPEAT");
+  });
+
+  test("a runaway pattern still times out, never a wrong answer", () => {
+    expect(() => re.search("(?>(a+)+$)", `${"a".repeat(40)}b`, 0, { timeout: 0.05 })).toThrow(re.RegexTimeout);
+  });
+});
+
+describe("refusedConstruct: what CPython 3.11 compiles and the engine refuses (stage 5-C)", () => {
+  test("names \\N{...} and nesting past MAX_NESTING, and nothing else", () => {
+    expect(re.refusedConstruct("a\\N{EM DASH}")).toBe("named character escape \\N{...}");
+    expect(re.refusedConstruct(`${"(".repeat(485)}a${")".repeat(485)}`)).toBe(
+      `groups nested more than ${re.MAX_NESTING} deep`,
+    );
+    for (const ok of ["(?>a|ab)c", "a*+", "a{1,2}+", "plain", "(a)\\1"]) expect(re.refusedConstruct(ok)).toBeNull();
+    // invalid for CPython too: not this function's business
+    expect(re.refusedConstruct("a**")).toBeNull();
+    expect(re.refusedConstruct("(")).toBeNull();
   });
 });

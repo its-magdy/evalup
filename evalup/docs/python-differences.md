@@ -34,11 +34,18 @@ What can differ, and only this:
 
 ## Inputs evalup reads differently
 
-6. **Regex constructs** evalup's engine (Python's `re` syntax, with the same
-   2 s bound) refuses by name: the `L` flag, `\N{NAME}`, atomic groups,
-   possessive quantifiers, a global flag not at the start, and a character
-   whose case folding differs under Unicode `i`. A suite that uses one is
-   unscorable with a named error.
+6. **Regex**: evalup's engine is CPython 3.11's `re` (the same syntax,
+   errors and match results, atomic groups and possessive quantifiers
+   included; the same 2 s bound). It refuses two things CPython compiles:
+   `\N{NAME}` (it has no Unicode name table) and groups nested more than
+   480 deep (CPython's limit depended on its stack, about 490). A
+   `must_contain`/`must_not_contain` `/regex/` using either is a
+   `validate_cases` error (`unsupported_regex`), and the runner refuses a
+   plan holding one, or an `invocation.result_pattern` using one (exit 2,
+   naming the case and the construct), so such a check is never left
+   unscored where Python scored it. Elsewhere (`record_id_pattern`, a
+   replay's patterns) it reads as an invalid regex, as each already
+   reports.
 7. **Unicode tables**: a character assigned after Unicode 14 may normalise
    or case-fold differently.
 8. **Nesting limits**: JSON nested past ~990 levels is refused where

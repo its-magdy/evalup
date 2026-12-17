@@ -42,8 +42,10 @@ persists, hashes or prints on stdout, and no exit code.
   `invocation.mode: function` imports the module through
   `scripts/_function_worker.py` on `$EVALUP_PYTHON` or `python3` (3.9 or
   newer). What a user can see differ is listed in
-  `docs/python-differences.md`: help text, library wording on stderr, a
-  few regex constructs refused by name, TLS through BoringSSL (set
+  `docs/python-differences.md`: help text, library wording on stderr,
+  `\N{NAME}` in a regex refused by name (a case using it is a
+  `validate-cases` error and its plan is refused; atomic groups and
+  possessive quantifiers work, as on Python 3.11), TLS through BoringSSL (set
   `NODE_EXTRA_CA_CERTS` for a company CA on macOS), and edge cases no
   well-behaved input reaches.
 - **The CI template** sets up Bun and calls `"$EVALUP" <command>`; it

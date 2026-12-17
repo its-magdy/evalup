@@ -122,6 +122,12 @@ def observe(pattern, flags, text, repl):
         out["cb"] = rx.sub(
             lambda m: f"[{m.start()}:{m.end()}:{m.lastindex}:{m.group(0)}]", text)
         return out
+    except SystemError as exc:
+        # CPython 3.11's bad-span check (a possessive repeat or atomic group
+        # over a branch holding a group): what was observed before it is
+        # dropped, and the engine must raise the same at some call
+        return {"g": out["g"], "gi": out["gi"], "fl": out["fl"],
+                "se": str(exc)}
     except Timeout:
         return None
     finally:
@@ -249,7 +255,9 @@ class PatternGen:
         if self.clean:
             q = self.rng.choice(["*", "+", "?", "*", "+", "?", "{2}", "{1,2}",
                                  "{,2}", "{1,}", "{0,1}", "{2,3}", "{0}"])
-            return q + "?" if self.rng.random() < 0.35 else q
+            r = self.rng.random()
+            # lazy, or possessive (3.11's `*+ ++ ?+ {m,n}+`, stage 5-C)
+            return q + "?" if r < 0.35 else q + "+" if r < 0.5 else q
         q = self.pick([
             (16, "*"), (16, "+"), (16, "?"), (6, "{2}"), (6, "{1,2}"), (6, "{,2}"),
             (6, "{1,}"), (3, "{0}"), (2, "{0,0}"), (2, "{,}"), (1, "{2,1}"),
@@ -262,9 +270,9 @@ class PatternGen:
         r = self.rng.random()
         if r < 0.3:
             return q + "?"
-        if r < 0.31:
+        if r < 0.38:
             return q + "+"
-        if r < 0.32:
+        if r < 0.39:
             return q + "*"
         return q
 
@@ -272,10 +280,11 @@ class PatternGen:
         kind = self.pick([
             (14, "cap"), (6, "non"), (3, "named"), (1, "cleanflags"), (4, "ahead"),
             (3, "nahead"), (3, "behind"), (2, "nbehind"), (6, "cond"),
+            (4, "atomic"),
         ] if self.clean else [
             (8, "cap"), (5, "non"), (3, "named"), (3, "flags"), (2, "ahead"),
             (2, "nahead"), (3, "behind"), (3, "nbehind"), (3, "cond"),
-            (1, "comment"), (0.7, "odd"),
+            (1, "comment"), (0.7, "odd"), (2, "atomic"),
         ])
         if kind == "cleanflags":
             flags = self.rng.choice(["i", "s", "m", "-i", "i-s", "a"])
@@ -288,6 +297,8 @@ class PatternGen:
             return f"({body})"
         if kind == "non":
             return f"(?:{self.alt(depth + 1)})"
+        if kind == "atomic":
+            return f"(?>{self.alt(depth + 1)})"
         if kind == "named":
             self.groups += 1
             mine = self.groups
@@ -986,6 +997,47 @@ def targeted_cases(seed):
             add(p, t, r="-")
     for f in [re.A | re.U, re.L, re.T, re.I | re.A, re.X | re.I]:
         add("a", "a", f, "-")
+    # atomic groups and possessive quantifiers (3.11; stage 5-C): deep
+    # stacks, captures in branches (CPython keeps a failed alternative's
+    # start mark), zero-width bodies, the required count, inside repeats
+    add(r"(?:a|b)*+c", "ab" * 40000 + "c")
+    add(r"(?>(?:a|b)*)c", "ab" * 40000 + "c")
+    add(r"((a)|(b))*+c", "ab" * 30000 + "c", r="\1\2\3")
+    add(r"(?:(a)|b)++", "ab" * 50000, r="\1")
+    add(r"(?>x+x+)+y", "x" * 18)
+    add(r"(x++x+)+y", "x" * 18)
+    add(r"(?:a|)*+", "a" * 5000 + "b")
+    add(r"^(?>\w+\s?)*$", "word " * 5000)
+    for p in [r"a*+", r"a++b", r"a?+a", r"a{1,2}+a", r"a{2}+", r"(?:ab)*+",
+              r"(?:ab)*+ab", r"(?:a|ab)++b", r"(?:a|ab){1,3}+b",
+              r"(?:ab){2,3}+ab", r"(?>a|ab)c", r"x(?>a|ab)c", r"(?>a+)b",
+              r"(?>a*?)", r"(?>a*?)b", r"(?>(a)|b)*", r"(?>(a)|b)(?(1)x|y)",
+              r"(?>(a+))\1", r"(?:(a)|b)*+", r"(?:(a)|(b))++",
+              r"(?:x|(a)|b)++c", r"(?:(a)|b){3}+", r"(?:(a)|b){2,}+c",
+              r"(?:(?>(a)|b)c)*", r"(?:x(?>(a)|(b))*+)+", r"(?:(?:ab|a)++b)*c",
+              r"(?:(a|ab)++)*", r"(?:)++", r"(?:\b)*+a", r"(?:$)*+",
+              r"(?:(?=a))++a", r"(?:a?){3,}+b", r"(?:a??)*+", r"(\b|a)*+",
+              r"(?:a?)*+x", r"(?:a|)*+b", r"(?:|a)*+", r"(?<=(?>ab))c",
+              r"(?<=a{2}+)b", r"(?<!(?>a|b))c", r"(?=(?>a+))a", r"(?!(?>a+)b)",
+              r"(?i)[a-z]++\d", r"(?i)ſ*+s", r"(?i)(?>K|k)+", r"(?s)(?>.*)x",
+              r"(?m)(?>^a$\n?)++", r"(?x) (?> a | b ) ++ c", r"\d++\.?+\d*+",
+              r"(?>(?P<n>a))(?P=n)", r"(?>a)*+", r"(?>(?>a|b)+)c",
+              r"(?:(?>a*)|b)*c", r"(a*+)*", r"(?:(a)*+b)*", r"((?:a|b)*+)\1",
+              r"(?>(a)(b)?)+", r"(?>[^\n]*+\n)*+$"]:
+        for t in ["", "a", "aa", "aab", "ab", "abab", "aaab", "abc", "abx",
+                  "ababc", "abababababc", "xaabc", "xabc", "aaa", "b",
+                  "bac", "kKk", "ſss", "12.5", "1.", "a\na\nb", "a\na\n",
+                  "aabb abab", "ac", "abcd"]:
+            add(p, t, r=r"\g<0>")
+    # errors and positions around the new syntax
+    for p in [r"a*+*", r"a**+", r"a*?+", r"a++?", r"a+++", r"(?>", r"(?>a",
+              r"(?>)", r"(?>a)+?+", r"a{2,1}+", r"a{,}+", r"{1}+", r"^*+",
+              r"(?<=a++)b", r"(?<=(?>a|bc))d", r"(?>a))", r"x{2}++",
+              r"(?>(?P<n>a)(?P=n))", r"(?>(a)\2)", r"(?P<n>(?>(?P=n)))"]:
+        add(p, "aab", r="-")
+    for f in [re.T, re.T | re.I]:
+        for p in [r"a*+", r"(?:ab)++", r"(?>a)", r"(?>a)b"]:
+            add(p, "aab", f, "-")
     return out
 
 

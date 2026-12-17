@@ -315,6 +315,36 @@ class TestPlanValidation(RunnerCase):
                          cases=[make_case("c-0001"), make_case("c-0001")])
         self.assert_rejected(plan, "duplicate case id 'c-0001'")
 
+    def test_a_regex_the_engine_refuses_is_refused_before_any_call(self):
+        """Stage 5-C: CPython's re compiles \\N{...}; evalup's engine does
+        not, so the check would read 'invalid regex' where Python scored it
+        (a must_not_contain could never fail). The plan is refused, naming
+        the case and the construct, never the entry (it may be sealed)."""
+        for where, case in (
+                ("expect.answer.must_not_contain[1]", make_case(
+                    "c-0001", expect={"answer": {"must_not_contain": [
+                        "x", "/\\N{EM DASH}/"]}})),
+                ("input.turns[0].expect.answer.must_contain[0]", make_case(
+                    "c-0001", input={"turns": [
+                        {"user": "a", "expect": {"answer": {
+                            "must_contain": ["/" + "(" * 485 + "a"
+                                             + ")" * 485 + "/"]}}},
+                        {"user": "b"}]}))):
+            with self.subTest(where=where):
+                plan = make_plan(self.state, self.app.base_url, cases=[case])
+                self.assert_rejected(plan, f"cases[0] (c-0001) {where} uses ")
+        plan = make_plan(self.state, self.app.base_url,
+                         cases=[make_case("c-0001")])
+        plan["adapter"]["invocation"]["result_pattern"] = "n=(\\N{DIGIT ONE})"
+        self.assert_rejected(plan, "adapter.invocation.result_pattern uses "
+                                   "named character escape")
+        # Atomic groups and possessive quantifiers are built, so not refused
+        plan = make_plan(self.state, self.app.base_url, cases=[make_case(
+            "c-0001", expect={"answer": {"must_not_contain": [
+                "/(?>invoice)/", "/x*+/"]}})])
+        rc, payload, proc = self.invoke(plan, extra_argv=["--dry-run"])
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+
     def test_case_id_that_is_not_a_directory_name(self):
         # The id becomes cases/<id>/. `../..` and an absolute path (which
         # os.path.join lets replace the whole prefix) both wrote six files

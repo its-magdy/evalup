@@ -51,6 +51,7 @@ import {
   SCORING_VERSION,
   addVersionFlag,
   conversationTurns,
+  refusedRegexEntries,
   findExecutable,
   infraRate,
   loadsStrict,
@@ -569,6 +570,15 @@ export function validateCasesBlock(plan: Dict): void {
       badInput(`cases[${index}] (${caseId}) has split ${pyRepr(splits)}, which does not contain ` +
         `selecting_split ${pyRepr(selecting)} -- the skill selected wrong`);
     }
+    // No Python twin (stage 5-C): a check the Python scored must not read "invalid regex" here. The entry itself
+    // is not printed: it may be a sealed case's.
+    const refused = refusedRegexEntries(case_);
+    if (refused.length > 0) {
+      const [where, construct] = refused[0] as [string, string];
+      badInput(`cases[${index}] (${caseId}) ${where} uses ${construct}, which CPython's re accepts and ` +
+        "evalup's regex engine does not (docs/python-differences.md); the check would read 'invalid regex' " +
+        "instead of being scored -- rewrite the entry without it (validate-cases names every one)");
+    }
   });
 
   const ledger = aget(sub(plan, "paths"), "holdout_ledger");
@@ -621,6 +631,17 @@ export function validateAdapterBlock(plan: Dict): void {
   if (!isDict(invocation)) badInput("adapter.invocation is required and must be an object");
 
   validateRateLimit(get(invocation, "rate_limit"));
+
+  // No Python twin (stage 5-C): result_pattern using a construct CPython compiles and the engine refuses would
+  // leave every case's result unread where the Python read it.
+  const resultPattern = get(invocation, "result_pattern");
+  if (isStr(resultPattern)) {
+    const construct = re.refusedConstruct(resultPattern);
+    if (construct !== null) {
+      badInput(`adapter.invocation.result_pattern uses ${construct}, which CPython's re accepts and evalup's ` +
+        "regex engine does not (docs/python-differences.md) -- rewrite it without that construct");
+    }
+  }
 
   const concurrency = get(invocation, "max_concurrency", 1);
   if (isInt(concurrency) && concurrency > 1) {

@@ -528,6 +528,38 @@ class TestExpectMapsToTheLayerTheRunnerScores(ValidateTest):
         self.assertIn("tool_selection", f["message"])
 
 
+class TestUnsupportedRegex(ValidateTest):
+    """Stage 5-C: a /regex/ entry using a construct CPython's re accepts and
+    evalup's engine refuses is an error, by name, so it can never read
+    'invalid regex' (and a must_not_contain never fail) in a scored run."""
+
+    def test_named_escape_is_an_error_naming_the_construct(self):
+        f = self.assert_finds("unsupported_regex", [good_case(expect={
+            "answer": {"must_not_contain": ["/\\N{EM DASH}/"]}})])
+        self.assertIn("named character escape \\N{...}", f["message"])
+        self.assertIn("must_not_contain[0]", f["message"])
+
+    def test_deep_nesting_is_an_error(self):
+        deep = "/" + "(" * 485 + "a" + ")" * 485 + "/"
+        f = self.assert_finds("unsupported_regex", [good_case(expect={
+            "answer": {"must_contain": ["invoice", deep]}})])
+        self.assertIn("groups nested more than 480 deep", f["message"])
+
+    def test_a_turn_checkpoint_is_checked_too(self):
+        f = self.assert_finds("unsupported_regex", [conversation(turns=[
+            {"user": "a", "expect": {"answer": {
+                "must_contain": ["/\\N{DIGIT ONE}/"]}}},
+            {"user": "b"}])])
+        self.assertTrue(f["message"].startswith("input.turns[0].expect"),
+                        f["message"])
+
+    def test_atomic_and_possessive_are_accepted(self):
+        _, out, err = self.validate([good_case(expect={"answer": {
+            "must_contain": ["invoice"],
+            "must_not_contain": ["/(?>a|ab)c/", "/a*+b/", "/x{1,2}+/"]}})])
+        self.assertNotIn("unsupported_regex", self.codes(out), err)
+
+
 class TestWarnFindings(ValidateTest):
     def test_no_op_pass(self):
         f = self.assert_finds("no_op_pass", [good_case(no_op_expectation="pass")],

@@ -4,8 +4,9 @@
 //
 // The regex sites, as in Python: FENCE_RE and FLAG_SUFFIX_RE are evalup's own, compiled once and matched unbounded;
 // a `/pattern/` entry is the user's, compiled and searched under runBounded in search_bounded, the one §3 site in
-// this file. A pattern _pyre refuses (docs/ts-port-handoff.md §4.6) is a PyReError and reads "invalid regex",
-// exactly where Python's re.error does.
+// this file. A pattern _pyre refuses (`\N{NAME}`; docs/python-differences.md) is a PyReError and reads "invalid
+// regex"; validate_cases reports such an entry (unsupported_regex) and the runner refuses its plan, so a scored run
+// never meets one.
 //
 // Where the port differs in form, not in result:
 //   - parse_json_answer's (parsed, note, error) triple is an array; a parsed JSON `null` is told from a failure by

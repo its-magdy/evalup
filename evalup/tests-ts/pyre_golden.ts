@@ -33,6 +33,8 @@ interface Seen {
   sub1?: [string, number];
   /** sub with the callable `[start:end:lastindex:group(0)]` */
   cb?: string;
+  /** CPython raised SystemError (a group's start past its end) at one of the calls; nothing else was kept */
+  se?: string;
 }
 
 export interface TripleRecord {
@@ -46,7 +48,7 @@ export interface TripleRecord {
 
 export interface Tally {
   records: number;
-  /** Triples whose pattern the engine refuses by name (possessive, atomic, \N{...}). Not compared further. */
+  /** Triples whose pattern the engine refuses by name (`\N{...}`). Not compared further. */
   refused: number;
   differences: string[];
 }
@@ -74,11 +76,8 @@ function same(a: unknown, b: unknown): boolean {
 }
 
 function looksRefused(pattern: string): boolean {
-  if (pattern.includes("(?>") || pattern.includes("\\N")) return true;
-  for (let i = 1; i < pattern.length; i++) {
-    if (pattern[i] === "+" && "*+?}".includes(pattern[i - 1] as string)) return true;
-  }
-  return false;
+  // the one construct the engine refuses by name: atomic groups and possessive quantifiers are built (stage 5-C)
+  return pattern.includes("\\N");
 }
 
 /** The differences between the engine and CPython on one triple; empty when they agree. */
@@ -112,7 +111,28 @@ export function checkTriple(rec: TripleRecord, tally: Tally): string[] {
   differ("groups", rx.groups, want.g);
   differ("groupindex", Object.fromEntries(rx.groupindex), want.gi);
   differ("flags", rx.flags, want.fl);
+  if (want.se !== undefined) {
+    let raised: string | null = null;
+    try {
+      compareCalls(rx, rec, want, () => undefined);
+    } catch (exc) {
+      if (!(exc instanceof re.ReSystemError)) throw exc;
+      raised = exc.message;
+    }
+    differ("SystemError", raised, want.se);
+    return out;
+  }
+  compareCalls(rx, rec, want, differ);
+  return out;
+}
 
+/** Every call observe() makes, in its order, each result handed to `differ`. */
+function compareCalls(
+  rx: re.Pattern,
+  rec: TripleRecord,
+  want: Seen,
+  differ: (what: string, got: unknown, expected: unknown) => void,
+): void {
   const found = rx.search(rec.t, FUZZ_TIMEOUT);
   differ("search", seenMatch(found), want.s);
   if (found !== null && want.s !== null) {
@@ -147,7 +167,7 @@ export function checkTriple(rec: TripleRecord, tally: Tally): string[] {
   }
   differ("subn", subbed, want.sub);
   differ("subn count=1", subbedOnce, want.sub1);
-  if (want.cb !== undefined) {
+  if (want.cb !== undefined || want.se !== undefined) {
     const viaCallable = rx.sub(
       (m) => `[${m.start()}:${m.end()}:${m.lastindex ?? "None"}:${m.group()}]`,
       rec.t,
@@ -156,7 +176,6 @@ export function checkTriple(rec: TripleRecord, tally: Tally): string[] {
     );
     differ("sub with a callable", viaCallable, want.cb);
   }
-  return out;
 }
 
 let allChars: string | null = null;
