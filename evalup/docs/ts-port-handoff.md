@@ -212,9 +212,24 @@ row was re-run while this doc was written.
     the request body unread (an RST): Bun has already read the reply, so
     the TypeScript gets it whole; Python, reading lazily, loses the
     unread rest (`connection`) or times out.
-    (d) The trust store: Bun's bundled roots plus `NODE_EXTRA_CA_CERTS`,
-    against OpenSSL's default paths; `SSL_CERT_FILE` and `SSL_CERT_DIR`
-    agree (cutover item, §11).
+    (d) The trust store (owner, stage 5: Bun's behaviour is kept). Bun
+    trusts its bundled roots, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and
+    `SSL_CERT_DIR`, and on Linux the system store; Python trusts
+    OpenSSL's default paths and the two `SSL_CERT_*` variables. Measured
+    2026-12-17 (Bun 1.4.3 through `_pyhttp` and `fetch`; a private CA, a
+    loopback server signed by it). Debian 13 (python:3.11-slim, 3.11.18,
+    OpenSSL 3.5.9): with the CA nowhere both fail; installed into the
+    system store (`update-ca-certificates`) both succeed, with or without
+    `NODE_USE_SYSTEM_CA=1` or `--use-system-ca`; only in `SSL_CERT_FILE`
+    or a hashed `SSL_CERT_DIR` both succeed; only in `NODE_EXTRA_CA_CERTS`
+    Bun succeeds and Python fails. macOS (uv's 3.11.14, whose OpenSSL
+    reads `/private/etc/ssl/cert.pem`): the same for none, the two
+    `SSL_CERT_*` and `NODE_EXTRA_CA_CERTS`; `--use-system-ca` showed no
+    effect (3-B). Not measured: the macOS keychain (where an MDM installs
+    a company CA; neither side is known to read it) and a CA added to
+    `/private/etc/ssl/cert.pem`, which Python reads and Bun may not. So a
+    CA only Python trusted is one in macOS's `/private/etc/ssl/cert.pem`;
+    the README tells such users to set `NODE_EXTRA_CA_CERTS`.
     (e) Library text: `_ssl.c` line numbers are 3.11.14's, and OpenSSL's
     wording varies by version (`record layer failure` in 3.5.4,
     `WRONG_VERSION_NUMBER` in 3.5.9).
@@ -657,7 +672,10 @@ The reviewer gets the diff and the Python source, not the porter's summary.
   into); Bun trusts its bundled roots and `NODE_EXTRA_CA_CERTS`, and its
   `--use-system-ca` / `NODE_USE_SYSTEM_CA=1` showed no effect on macOS. An
   app signed by an internal CA may work under Python and fail under Bun.
-  Not measured: the macOS keychain, and Linux's system store.
+  Not measured: the macOS keychain, and Linux's system store. **Decided
+  (2026-12-17), done (5-A):** Bun's behaviour is kept; Linux's system
+  store measured (Bun reads it too), §4.15(d), and a README note on
+  `NODE_EXTRA_CA_CERTS`.
 - 5 (owner): floor 1.4.3 plus `--tsconfig-override`, or floor 1.4.2 and
   the `tsconfig.json` case in §6 left open. And `BUN_OPTIONS`. **Decided
   (2026-12-17), done (5-A):** floor 1.4.3 and the flag in `scriptArgv`;

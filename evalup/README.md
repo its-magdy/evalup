@@ -74,6 +74,14 @@ evidence; no judged verdict reaches a pass rate, the gate or the optimizer
 (`docs/judge-run.md`). CI can gate without Claude: it gates on the scripted
 layers only.
 
+**An app behind an internal certificate authority.** If your app's HTTPS
+certificate is signed by a company CA, point `NODE_EXTRA_CA_CERTS` at that
+CA's PEM file (`export NODE_EXTRA_CA_CERTS=/path/to/company-ca.pem`).
+`SSL_CERT_FILE` and `SSL_CERT_DIR` work too, and on Linux a CA installed in
+the system store is trusted as it is. On macOS, set the variable for a CA
+that is only in the keychain or only in `/etc/ssl/cert.pem`: from 0.4.0
+evalup runs on Bun, which is not known to read either.
+
 Python 3.9 is past upstream end-of-life and is the floor on purpose: RHEL 9
 ships it with backported fixes, and long-lived enterprise environments are
 where this harness is meant to run.
