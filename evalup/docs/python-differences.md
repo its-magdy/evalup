@@ -54,8 +54,8 @@ What can differ, and only this:
 6. **Regex**: evalup's engine is CPython 3.11's `re` (the same syntax,
    errors and match results, atomic groups and possessive quantifiers
    included; the same 2 s bound). It refuses two things CPython compiles:
-   `\N{NAME}` (it has no Unicode name table) and groups nested more than
-   480 deep (CPython's limit depended on its stack, about 490). A
+   `\N{NAME}` (it has no Unicode name table) and groups nested 480 or more
+   deep (CPython's limit depended on its stack, about 490). A
    `must_contain`/`must_not_contain` `/regex/` using either is a
    `validate_cases` error (`unsupported_regex`), and the runner refuses a
    plan holding one, or an `invocation.result_pattern` using one (exit 2,

@@ -50,7 +50,7 @@
 //
 // --- Not reproducible, so not compared ---
 //   RecursionError depends on the caller's stack depth in CPython (496 nested groups at top level on 3.11.14).
-//       Here nesting deeper than MAX_NESTING throws ReRecursionError.
+//       Here nesting MAX_NESTING deep or more throws ReRecursionError.
 //   A DeprecationWarning or FutureWarning (a non-ASCII group number, "possible nested set") has no counterpart.
 //   re.DEBUG is accepted and prints nothing. `pos` and `endpos` arguments are not implemented (no caller).
 //   bytes patterns are not implemented (no caller).
@@ -3903,7 +3903,7 @@ export function refusedConstruct(pattern: string, flags = 0): string | null {
     compile(pattern, flags);
   } catch (exc) {
     if (exc instanceof PyReUnsupportedError) return exc.construct;
-    if (exc instanceof ReRecursionError) return `groups nested more than ${MAX_NESTING} deep`;
+    if (exc instanceof ReRecursionError) return `groups nested ${MAX_NESTING} or more deep`;
   }
   return null;
 }

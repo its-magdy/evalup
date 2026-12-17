@@ -543,7 +543,7 @@ class TestUnsupportedRegex(ValidateTest):
         deep = "/" + "(" * 485 + "a" + ")" * 485 + "/"
         f = self.assert_finds("unsupported_regex", [good_case(expect={
             "answer": {"must_contain": ["invoice", deep]}})])
-        self.assertIn("groups nested more than 480 deep", f["message"])
+        self.assertIn("groups nested 480 or more deep", f["message"])
 
     def test_a_turn_checkpoint_is_checked_too(self):
         f = self.assert_finds("unsupported_regex", [conversation(turns=[

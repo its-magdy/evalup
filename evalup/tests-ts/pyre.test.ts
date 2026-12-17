@@ -572,7 +572,7 @@ describe("refusedConstruct: what CPython 3.11 compiles and the engine refuses (s
   test("names \\N{...} and nesting past MAX_NESTING, and nothing else", () => {
     expect(re.refusedConstruct("a\\N{EM DASH}")).toBe("named character escape \\N{...}");
     expect(re.refusedConstruct(`${"(".repeat(485)}a${")".repeat(485)}`)).toBe(
-      `groups nested more than ${re.MAX_NESTING} deep`,
+      `groups nested ${re.MAX_NESTING} or more deep`,
     );
     for (const ok of ["(?>a|ab)c", "a*+", "a{1,2}+", "plain", "(a)\\1"]) expect(re.refusedConstruct(ok)).toBeNull();
     // invalid for CPython too: not this function's business
