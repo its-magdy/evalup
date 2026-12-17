@@ -153,6 +153,21 @@ class TestDispatcher(unittest.TestCase):
                          (want.returncode, want.stdout, want.stderr))
         self.assertIn("usage: stats.ts ", got.stdout)
 
+    def test_a_relative_start_with_cdpath_set_finds_the_plugin(self):
+        # Stage 5-C (Sol's finding 4): `CDPATH=. bin/evalup` from evalup/
+        # made `cd bin/..` print the directory into the root it computed.
+        rel = os.path.relpath(BIN, ROOT)
+        want = direct("stats", ["--version"])
+        for cdpath in (".", str(ROOT), f"{ROOT.parent}:."):
+            with self.subTest(CDPATH=cdpath):
+                got = subprocess.run(
+                    [rel, "stats", "--version"], capture_output=True,
+                    text=True, check=False, cwd=str(ROOT),
+                    env=dict(os.environ, CDPATH=cdpath))
+                self.assertEqual(
+                    (got.returncode, got.stdout, got.stderr),
+                    (want.returncode, want.stdout, want.stderr))
+
     def test_no_bun_or_an_old_bun_is_named_exit_127(self):
         if os.name != "posix":
             self.skipTest("POSIX sh")
