@@ -8,7 +8,7 @@
 //   - Floats are computed as JavaScript numbers (the same IEEE arithmetic, left to right) and wrapped as Python
 //     floats where they are output.
 import { ArgumentParser } from "./_argparse.ts";
-import { addVersionFlag, die, loadJsonl, nfc, requireList, printStdout } from "./_common.ts";
+import { isMain, addVersionFlag, die, loadJsonl, nfc, requireList, printStdout } from "./_common.ts";
 import {
   type JsonValue,
   PyDict,
@@ -290,4 +290,4 @@ export function main(argv: string[]): number {
   return 0;
 }
 
-if (import.meta.main) process.exit(main(process.argv.slice(2)));
+if (isMain(import.meta)) process.exit(main(process.argv.slice(2)));

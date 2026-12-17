@@ -799,6 +799,17 @@ export function scriptArgv(scriptPath: string): string[] {
   ];
 }
 
+/** The key scripts/evalup.ts sets on globalThis to the path of the CLI it dispatches to, before importing it. */
+export const DISPATCHED = Symbol.for("evalup.dispatched");
+
+/** Whether the module whose `import.meta` this is runs as the program: started directly (`bun x.ts`, Bun's
+ * `import.meta.main`), or imported by scripts/evalup.ts (bin/evalup) as the subcommand it runs, the start Python's
+ * dispatcher made by exec. Every CLI's entry block is `if (isMain(import.meta))`, so both starts run the same code,
+ * SIGINT handling included. */
+export function isMain(meta: ImportMeta): boolean {
+  return meta.main || (globalThis as Record<symbol, unknown>)[DISPATCHED] === meta.path;
+}
+
 /** TEMPORARY (deleted at cutover, stage 5): the argv that starts the sibling CLI Python names as `pyPath`
  * (`<scripts>/x.py`), for a subprocess edge whose target is not ported yet (`gate` → `run_cases --verify` until
  * stage 3). When `x.ts` exists beside it, this is `scriptArgv(x.ts)`; otherwise the Python, started with the

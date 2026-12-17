@@ -13,6 +13,7 @@ import { readdirSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
 import {
+  isMain,
   RUN_ID_RE,
   addVersionFlag,
   die,
@@ -839,4 +840,4 @@ export function main(argv: string[]): number {
   return reasons.length > 0 ? 1 : 0;
 }
 
-if (import.meta.main) process.exit(main(process.argv.slice(2)));
+if (isMain(import.meta)) process.exit(main(process.argv.slice(2)));

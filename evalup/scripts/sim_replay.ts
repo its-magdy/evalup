@@ -18,6 +18,7 @@ import { closeSync, fstatSync, openSync, readFileSync, readdirSync, statSync, un
 
 import { ArgumentParser } from "./_argparse.ts";
 import {
+  isMain,
   BadJSON,
   SCHEMA_VERSION,
   addVersionFlag,
@@ -1277,4 +1278,4 @@ export function main(argv: string[]): number {
   return (commands[a.command] as (args: Args) => number)(a);
 }
 
-if (import.meta.main) process.exit(main(process.argv.slice(2)));
+if (isMain(import.meta)) process.exit(main(process.argv.slice(2)));

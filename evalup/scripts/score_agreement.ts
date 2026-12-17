@@ -7,7 +7,7 @@
 // wrapped (asFloat, roundF) where it reaches the output; `int * float` converts the int first, correctly rounded,
 // and `float ** int` is _pynum.pyPow (the C library's pow, as CPython).
 import { ArgumentParser } from "./_argparse.ts";
-import { HARNESS_VERSION, addVersionFlag, die, loadJsonl, nfc, requireRange, writeOutput, printStdout } from "./_common.ts";
+import { isMain, HARNESS_VERSION, addVersionFlag, die, loadJsonl, nfc, requireRange, writeOutput, printStdout } from "./_common.ts";
 import { type JsonValue, PyDict, type PyTuple, dumps, get, isInt, pyDict, pyEq, pyTypeName, tuple } from "./_pyjson.ts";
 import {
   type PyFloat,
@@ -505,4 +505,4 @@ export function main(argv: string[]): number {
   return 0;
 }
 
-if (import.meta.main) process.exit(main(process.argv.slice(2)));
+if (isMain(import.meta)) process.exit(main(process.argv.slice(2)));

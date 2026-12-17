@@ -24,6 +24,7 @@ import { isatty } from "node:tty";
 
 import { ArgumentParser } from "./_argparse.ts";
 import {
+  isMain,
   type MakedirsError,
   SIM_EXPERIMENT,
   SIM_REPORT_HEADER,
@@ -259,4 +260,4 @@ export function main(argv: string[]): number {
   return 0;
 }
 
-if (import.meta.main) process.exit(main(process.argv.slice(2)));
+if (isMain(import.meta)) process.exit(main(process.argv.slice(2)));

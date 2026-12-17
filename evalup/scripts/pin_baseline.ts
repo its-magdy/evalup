@@ -8,7 +8,7 @@
 import { closeSync, openSync, renameSync, unlinkSync, writeSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
-import { SCHEMA_VERSION, addVersionFlag, die, loadObject, osErrorStr, osPath, printStdout } from "./_common.ts";
+import { isMain, SCHEMA_VERSION, addVersionFlag, die, loadObject, osErrorStr, osPath, printStdout } from "./_common.ts";
 import { type JsonValue, PyDict, PyValueError, dumps, get, isDict, isInt, loads, pyEq, pyLess, truthy } from "./_pyjson.ts";
 import { pyRepr, pyStr, readText, strftime, utcNow, utf8Encode } from "./_pystr.ts";
 import { evaluate, verifyReasons } from "./gate.ts";
@@ -267,4 +267,4 @@ export function main(argv: string[]): number {
   return 0;
 }
 
-if (import.meta.main) process.exit(main(process.argv.slice(2)));
+if (isMain(import.meta)) process.exit(main(process.argv.slice(2)));

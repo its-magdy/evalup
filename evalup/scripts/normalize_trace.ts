@@ -14,7 +14,7 @@
 //   - A set of span ids is a PyDict used as a set: 1, 1.0 and True are one key, and a list id raises Python's
 //     "unhashable type" TypeError.
 import { ArgumentParser } from "./_argparse.ts";
-import { BadJSON, addVersionFlag, loadText, loadsStrict, printStdout } from "./_common.ts";
+import { isMain, BadJSON, addVersionFlag, loadText, loadsStrict, printStdout } from "./_common.ts";
 import {
   JSONDecodeError,
   type JsonValue,
@@ -473,4 +473,4 @@ export function main(argv: string[]): number {
   return 0;
 }
 
-if (import.meta.main) process.exit(main(process.argv.slice(2)));
+if (isMain(import.meta)) process.exit(main(process.argv.slice(2)));

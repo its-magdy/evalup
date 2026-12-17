@@ -14,6 +14,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
 import {
+  isMain,
   BadJSON,
   HARNESS_VERSION,
   JUDGE_VERSION,
@@ -937,4 +938,4 @@ export function main(argv: string[]): number {
   }
 }
 
-if (import.meta.main) process.exit(main(process.argv.slice(2)));
+if (isMain(import.meta)) process.exit(main(process.argv.slice(2)));

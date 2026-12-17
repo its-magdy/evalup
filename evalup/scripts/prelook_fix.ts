@@ -13,6 +13,7 @@ import { constants as osConstants } from "node:os";
 
 import { ArgumentParser } from "./_argparse.ts";
 import {
+  isMain,
   BadJSON,
   addVersionFlag,
   die,
@@ -841,4 +842,4 @@ export function main(argv: string[]): number {
   return 0;
 }
 
-if (import.meta.main) process.exit(main(process.argv.slice(2)));
+if (isMain(import.meta)) process.exit(main(process.argv.slice(2)));

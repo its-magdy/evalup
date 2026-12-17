@@ -8,7 +8,7 @@
 import { createHash } from "node:crypto";
 
 import { ArgumentParser } from "./_argparse.ts";
-import { addVersionFlag, loadTrajectory, requireRange, printStdout } from "./_common.ts";
+import { isMain, addVersionFlag, loadTrajectory, requireRange, printStdout } from "./_common.ts";
 import { type JsonValue, PyDict, dumps, get, pyDict, pyLess, truthy } from "./_pyjson.ts";
 import { utf8Encode } from "./_pystr.ts";
 
@@ -114,4 +114,4 @@ export function main(argv: string[]): number {
   return 0;
 }
 
-if (import.meta.main) process.exit(main(process.argv.slice(2)));
+if (isMain(import.meta)) process.exit(main(process.argv.slice(2)));

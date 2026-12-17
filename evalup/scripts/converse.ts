@@ -29,6 +29,7 @@ import { constants as osConstants } from "node:os";
 
 import { ArgumentParser, ArgumentTypeError } from "./_argparse.ts";
 import {
+  isMain,
   BadJSON,
   SCHEMA_VERSION,
   SIMULATOR_VERSION,
@@ -1931,7 +1932,7 @@ async function uncaughtWhileHandling(first: unknown, printed: unknown): Promise<
     `Traceback (most recent call last):\n  File "converse", in main\n${pyErrorText(printed)}\n`);
 }
 
-if (import.meta.main) {
+if (isMain(import.meta)) {
   SIGINT_AT_ENTRY = true;
   process.exit(await main(process.argv.slice(2)));
 }

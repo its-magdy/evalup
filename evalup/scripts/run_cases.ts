@@ -36,6 +36,7 @@ import type { Readable, Writable } from "node:stream";
 
 import { ArgumentParser } from "./_argparse.ts";
 import {
+  isMain,
   ATTACK_CATEGORIES,
   BACKGROUND_CAP_S,
   BadJSON,
@@ -6531,7 +6532,7 @@ export function systemExit(code: unknown): [number, string] {
   return [1, pyStr(code) + "\n"];
 }
 
-if (import.meta.main) {
+if (isMain(import.meta)) {
   SIGINT_AT_ENTRY = true;
   process.exit(await main(process.argv.slice(2)));
 }

@@ -6,6 +6,7 @@
 //     unpacked; prefix[i] is a [captured_count, prior_errors] pair.
 import { ArgumentParser } from "./_argparse.ts";
 import {
+  isMain,
   CALL_SCOPES,
   addVersionFlag,
   die,
@@ -266,4 +267,4 @@ export function main(argv: string[]): number {
   return 0;
 }
 
-if (import.meta.main) process.exit(main(process.argv.slice(2)));
+if (isMain(import.meta)) process.exit(main(process.argv.slice(2)));

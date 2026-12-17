@@ -8,7 +8,7 @@
 //   - `int * float` converts the int first, correctly rounded (toNumber of a bigint), and raises OverflowError past
 //     the float range exactly where Python does; `float ** int` is _pynum.pyPow (the C library's pow, as CPython).
 import { ArgumentParser } from "./_argparse.ts";
-import { addVersionFlag, die, loadJsonl, requireRange, printStdout } from "./_common.ts";
+import { isMain, addVersionFlag, die, loadJsonl, requireRange, printStdout } from "./_common.ts";
 import { type JsonValue, PyDict, type PyKey, dumps, get, pyDict, pyEq, pySorted, truthy } from "./_pyjson.ts";
 import {
   type PyFloat,
@@ -717,4 +717,4 @@ export function main(argv: string[]): number {
   return 0;
 }
 
-if (import.meta.main) process.exit(main(process.argv.slice(2)));
+if (isMain(import.meta)) process.exit(main(process.argv.slice(2)));

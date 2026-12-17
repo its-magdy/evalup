@@ -14,7 +14,7 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
-import { addVersionFlag, die, loadJson, loadJsonl, osPath, writeOutput, printStderr } from "./_common.ts";
+import { isMain, addVersionFlag, die, loadJson, loadJsonl, osPath, writeOutput, printStderr } from "./_common.ts";
 import { SequenceMatcher } from "./_difflib.ts";
 import {
   type JsonValue,
@@ -1527,5 +1527,5 @@ export function main(argv: string[]): number {
   return 0;
 }
 
-if (import.meta.main) process.exit(main(process.argv.slice(2)));
+if (isMain(import.meta)) process.exit(main(process.argv.slice(2)));
 

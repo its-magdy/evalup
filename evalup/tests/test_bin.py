@@ -1,5 +1,8 @@
 """bin/evalup (#41): one command on PATH for every script, no behaviour change.
 
+Since the cutover (0.4.0) bin/evalup is POSIX sh: it checks Bun and starts
+scripts/evalup.ts with the pinned flags, which runs the CLI in its process.
+
 Claude Code puts a plugin's bin/ on the Bash tool's PATH while the plugin is
 enabled, so `Bash(evalup *)` can cover every script. That only holds while
 the dispatcher is a pass-through: these tests pin that each subcommand is
@@ -9,36 +12,38 @@ code reach the caller unchanged.
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+from _cli import cli
+
 ROOT = Path(__file__).resolve().parent.parent
 BIN = ROOT / "bin" / "evalup"
 SCRIPTS = ROOT / "scripts"
-CLIS = sorted(p for p in SCRIPTS.glob("*.py") if not p.name.startswith("_"))
+CLIS = sorted(p for p in SCRIPTS.glob("*.ts")
+              if not p.name.startswith("_") and p.name != "evalup.ts")
 
 
 def run(argv, exe=BIN, **kwargs):
-    return subprocess.run([sys.executable, str(exe), *argv],
+    return subprocess.run([str(exe), *argv],
                           capture_output=True, text=True, check=False,
                           **kwargs)
 
 
 def direct(script, argv, **kwargs):
-    return subprocess.run([sys.executable, str(script), *argv],
+    return subprocess.run([*cli(script), *argv],
                           capture_output=True, text=True, check=False,
                           **kwargs)
 
 
 class TestDispatcher(unittest.TestCase):
-    def test_is_an_executable_file_with_a_python3_shebang(self):
+    def test_is_an_executable_file_with_a_posix_sh_shebang(self):
         self.assertTrue(BIN.is_file())
         if os.name == "posix":
             self.assertTrue(os.access(BIN, os.X_OK), "chmod +x bin/evalup")
         first = BIN.read_text(encoding="utf-8").split("\n", 1)[0]
-        self.assertEqual(first, "#!/usr/bin/env python3")
+        self.assertEqual(first, "#!/bin/sh")
 
     def test_help_lists_every_cli_and_nothing_else(self):
         proc = run(["--help"])
@@ -81,7 +86,7 @@ class TestDispatcher(unittest.TestCase):
 
     def test_a_scripts_error_and_exit_code_pass_through(self):
         got = run(["gate"])
-        want = direct(SCRIPTS / "gate.py", [])
+        want = direct("gate", [])
         self.assertEqual(got.returncode, 2)
         self.assertEqual((got.returncode, got.stdout, got.stderr),
                          (want.returncode, want.stdout, want.stderr))
@@ -94,14 +99,14 @@ class TestDispatcher(unittest.TestCase):
         got = run(["validate-cases", *argv])
         self.assertEqual(got.returncode, 2)
         self.assertIn(odd, got.stdout)
-        want = direct(SCRIPTS / "validate_cases.py", argv)
+        want = direct("validate_cases", argv)
         self.assertEqual((got.returncode, got.stdout, got.stderr),
                          (want.returncode, want.stdout, want.stderr))
         # stdin reaches the script: `--cases -` lints what is piped in.
         suite = '{"cases": [{"category": "happy"}]}'
         got = run(["validate-cases", "--no-capabilities", "--cases", "-"],
                   input=suite)
-        want = direct(SCRIPTS / "validate_cases.py",
+        want = direct("validate_cases",
                       ["--no-capabilities", "--cases", "-"], input=suite)
         self.assertEqual(got.returncode, 1)
         self.assertIn('"missing_id"', got.stdout)
@@ -125,14 +130,66 @@ class TestDispatcher(unittest.TestCase):
                if k != "CLAUDE_PLUGIN_ROOT"}
         proc = run(["stats", "--help"], exe=link, env=env, cwd=str(tmp))
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        # stats.ts when the port's oracle starts it (handoff doc §4.1),
-        # stats.py otherwise; only the .ts from the cutover's switch (5-B).
-        only = os.environ.get("EVALUP_TS_ONLY")
-        ts = os.environ.get("EVALUP_IMPL") == "ts" and (
-            not only or "stats" in only.replace(" ", "").split(","))
-        self.assertIn("usage: stats.ts " if ts else "usage: stats.py ",
-                      proc.stdout)
+        self.assertIn("usage: stats.ts ", proc.stdout)
 
+
+    def test_the_working_directory_and_bun_options_change_nothing(self):
+        # Bun reads the bunfig.toml (its preload) and tsconfig.json (its
+        # paths) of the directory it starts in, which is the user's project,
+        # and BUN_OPTIONS from the environment; bin/evalup pins the first two
+        # to the plugin's own files and unsets the third.
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "pre.ts").write_text('console.log("PRELOADED"); process.exit(9)\n')
+        (tmp / "bunfig.toml").write_text('preload = ["./pre.ts"]\n')
+        (tmp / "f.ts").write_text('console.log("HIJACKED"); process.exit(8)\n')
+        (tmp / "tsconfig.json").write_text(
+            '{"compilerOptions": {"paths": {"*": ["./f.ts"]}}}\n')
+        (tmp / ".env").write_text("EVALUP_SEEN_DOTENV=1\n")
+        env = dict(os.environ, BUN_OPTIONS=f"--preload {tmp / 'pre.ts'}")
+        got = run(["stats", "--help"], env=env, cwd=str(tmp))
+        want = direct("stats", ["--help"])
+        self.assertEqual((got.returncode, got.stdout, got.stderr),
+                         (want.returncode, want.stdout, want.stderr))
+        self.assertIn("usage: stats.ts ", got.stdout)
+
+    def test_no_bun_or_an_old_bun_is_named_exit_127(self):
+        if os.name != "posix":
+            self.skipTest("POSIX sh")
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        # PATH with the tools bin/evalup needs and no bun.
+        tools = tmp / "tools"
+        tools.mkdir()
+        for tool in ("readlink", "dirname", "awk"):
+            found = shutil.which(tool)
+            self.assertIsNotNone(found, tool)
+            os.symlink(found, tools / tool)
+        env = dict(os.environ, PATH=str(tools))
+        proc = run(["stats", "--help"], env=env)
+        self.assertEqual(proc.returncode, 127)
+        self.assertEqual(proc.stdout, "")
+        self.assertIn("needs Bun 1.4.3 or newer, and `bun` is not on PATH",
+                      proc.stderr)
+        for version, ok in (("1.4.2", False), ("1.3.99", False),
+                            ("0.9.9", False), ("", False),
+                            ("1.4.3", True), ("1.5.0", True),
+                            ("2.0.0-canary.1", True)):
+            with self.subTest(version=version):
+                bun = tools / "bun"
+                bun.write_text("#!/bin/sh\n"
+                               f'[ "$1" = --version ] && {{ echo "{version}"; exit 0; }}\n'
+                               'echo RAN; exit 0\n')
+                bun.chmod(0o755)
+                proc = run(["stats", "--help"], env=env)
+                if ok:
+                    self.assertEqual((proc.returncode, proc.stdout),
+                                     (0, "RAN\n"), proc.stderr)
+                else:
+                    self.assertEqual(proc.returncode, 127)
+                    self.assertIn("needs Bun 1.4.3 or newer; `bun --version` "
+                                  f"says {version or 'nothing'}.",
+                                  proc.stderr)
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
-import { addVersionFlag, die, loadJson, osPath, unsafeCaseId, writeOutput, printStdout } from "./_common.ts";
+import { isMain, addVersionFlag, die, loadJson, osPath, unsafeCaseId, writeOutput, printStdout } from "./_common.ts";
 import {
   type JsonValue,
   PyDict,
@@ -568,4 +568,4 @@ export function main(argv: string[]): number {
   return 0;
 }
 
-if (import.meta.main) process.exit(main(process.argv.slice(2)));
+if (isMain(import.meta)) process.exit(main(process.argv.slice(2)));

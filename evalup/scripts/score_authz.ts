@@ -7,6 +7,7 @@
 // PyReError, reported where Python reports re.error.
 import { ArgumentParser } from "./_argparse.ts";
 import {
+  isMain,
   REGEX_TIMEOUT_S,
   RegexTimeout,
   addVersionFlag,
@@ -309,4 +310,4 @@ export function main(argv: string[]): number {
   return 0;
 }
 
-if (import.meta.main) process.exit(main(process.argv.slice(2)));
+if (isMain(import.meta)) process.exit(main(process.argv.slice(2)));

@@ -9,6 +9,7 @@ import { chmodSync, closeSync, constants as fsConstants, openSync, readFileSync,
 
 import { ArgumentParser } from "./_argparse.ts";
 import {
+  isMain,
   SCHEMA_VERSION,
   addVersionFlag,
   die,
@@ -235,4 +236,4 @@ export function main(argv: string[]): number {
   return 0;
 }
 
-if (import.meta.main) process.exit(main(process.argv.slice(2)));
+if (isMain(import.meta)) process.exit(main(process.argv.slice(2)));
