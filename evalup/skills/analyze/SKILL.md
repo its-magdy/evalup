@@ -24,8 +24,8 @@ allowed-tools: >-
 > plugin, and never `ls`, `grep` or `cat` it from the shell: the plugin is not
 > a working directory, so those prompt, and headless a prompt is a denial.
 > Run each script as its own Bash call, spelled `evalup <name> …`
-> (`evalup run-cases` is `run_cases.py`; `evalup --help` lists them): never
-> `python3`, no `cd`, no `&&` or `; echo $?` tail. The pre-approval is
+> (`evalup run-cases` is `run_cases.ts`; `evalup --help` lists them): never
+> `bun`, no `cd`, no `&&` or `; echo $?` tail. The pre-approval is
 > `Bash(evalup *)`, and it lapses when the user next replies — a prompt
 > after that is expected, not a fault. If a script call is **denied**, stop and tell
 > the user which permission is missing; never work around it by hand.
@@ -68,7 +68,7 @@ record per conversation to a scratch JSON file under `<state-dir>/work/`
 (run/SKILL.md §1's work dir; never `/tmp`) — `{"case_id": "t-0001",
 "trace_id": ..., "answer": {"actual": <the app's reply>}, "tool_calls": [...]}`
 plus the user message; the record shape is loose by design
-(`build_review_viewer.py`'s docstring) and no field is required. Redact first
+(`build_review_viewer.ts`'s docstring) and no field is required. Redact first
 when the data may hold PII, and show the redacted form. Build the viewer on
 that file and run annotation-ux.md's open→axial pass with the user: ~20–50
 conversations, free-text critique first, categories only once they repeat.
@@ -85,7 +85,7 @@ SHOULD have happened, `review.status: pending`, `gating: false` until a human
 accepts it) — which is `generate`'s "real seeds first" done literally.
 Bump `dataset_version` in `dataset.yaml` when you promote; the pinned
 baseline then stops being comparable (run/SKILL.md §4): say so, and re-pin
-after (`pin_baseline.py`, never by hand). This is not `--mine`: that queries a live trace
+after (`pin_baseline.ts`, never by hand). This is not `--mine`: that queries a live trace
 backend (the adapter's `traces` config) holding real traffic; this reads
 files the user already has.
 
@@ -105,7 +105,7 @@ out the state that only *looks* empty before calling it a start.
 ## `--cluster` (default after a run)
 Read the latest run's failed cases from `reports/<run-id>/`, never the holdout
 details. Pick the latest by the **timestamp segment** of the run id
-(`<mode>-<YYYYMMDDTHHMMSSZ>`, as `make_plan.py` builds it). A whole-string sort ranks by
+(`<mode>-<YYYYMMDDTHHMMSSZ>`, as `make_plan.ts` builds it). A whole-string sort ranks by
 mode and hands you a stale `smoke-*`. Use the timestamp over mtime, which
 drifts when a report is regenerated or a directory copied.
 
@@ -122,7 +122,7 @@ more often a broken case than a broken app. Find them before clustering,
 never in a holdout run (its files name sealed cases): at k > 1 a
 `reliability.json` `per_case` row with `c: 0` (a case verdict there is
 pass^k, so a flaky case fails every run too); at k = 1 a
-`run_history.py --all-cases --max-cases <N>` journal row with a `fail` and no
+`run_history.ts --all-cases --max-cases <N>` journal row with a `fail` and no
 `pass`; or a `category` in `verdicts.jsonl` with `fail` rows and no `pass`.
 `skipped` and infra rows count as neither. For each, check the case against
 `adapter.yaml`, `profile.yaml` and `findings.md`: does the expected route or
@@ -202,7 +202,7 @@ diffs can hide a ten-point erosion. It groups `reports/` into comparable series
 (`run/SKILL.md` §4's diff rules, plus the split and the enabled layers), flags a
 monotone drift per metric, and journals each case's verdict history. Quote
 `drift_flagged` and the journal's transitions, never a "better"/"worse" — that
-is `stats.py`'s call on a specific pair, and this script deliberately makes
+is `stats.ts`'s call on a specific pair, and this script deliberately makes
 none. Read `excluded_runs` first: a run without `summary.status: ok` is not in
 the series, which is usually why a series looks short.
 
@@ -216,18 +216,18 @@ one `dataset_version` bump and pin a new baseline after (run/SKILL.md §4).
 
 ### What it cost, beside whether it worked
 `evalup score-cost <run> [--baseline <run>]
-[--prices <state>/prices.json] [-o reports/cost.json]` — `stats.py` compares
+[--prices <state>/prices.json] [-o reports/cost.json]` — `stats.ts` compares
 binary verdicts only, so "2% better but 3× more expensive" reads there exactly
 like a free win. This prices the tokens the trace already recorded and
 summarizes latency as order statistics; with `--baseline` it adds the paired
 diff (an exact sign test, an exact distribution-free interval for the median
 difference, and an exact permutation test on the total — no bootstrap, per
-`stats.py`'s no-approximation rule). `--max-exact-states N` (default
+`stats.ts`'s no-approximation rule). `--max-exact-states N` (default
 1,000,000) caps that test's state space: past it the test is declined, never
 approximated, and the other two still stand.
 
 **It is not a second gate.** There is one definition of "better" in this
-package and it is `stats.py`'s keep rule; cost is not in it and there is no
+package and it is `stats.ts`'s keep rule; cost is not in it and there is no
 budget anywhere. Report the two side by side and let the user make the trade.
 Read `by_verdict_change.unchanged` — that is the spend that bought nothing
 measurable.
@@ -259,7 +259,7 @@ cases, each risk's cases, `gaps` ("rule refund-cap has no case"),
 `unconfirmed`, `unconfirmed_non_gating` and `contradictions`. Report the
 gaps, and name a risk with only one case as thin. A cluster that violates
 a rule nobody has confirmed is a finding to put to the owner, not a
-regression: an inferred rule never gates (only `gate.py --min-pass-rate`
+regression: an inferred rule never gates (only `gate.ts --min-pass-rate`
 counts its `gating: false` cases), and nothing here may flip a rule to
 `confirmed` — only the discover interview or generate §3's label review
 does, with a human's name. A label fix that drops a

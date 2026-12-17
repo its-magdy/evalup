@@ -28,7 +28,7 @@ claude_rc=$?
 # ("Not logged in"), after one turn and no run. Check the exit code and that
 # flag -- not `subtype`, which reads "success" on that event. Without this
 # step the plugin-load guard below passes (nothing loaded wrongly) and
-# gate.py then reports "no regression run directory", which is true and
+# gate.ts then reports "no regression run directory", which is true and
 # blames the wrong thing.
 if [ "$claude_rc" -ne 0 ] || \
    jq -e 'select(.type=="result") | .is_error == true' run-output.jsonl >/dev/null; then
@@ -55,13 +55,13 @@ jq -e 'select(.type=="system" and .subtype=="init")
 # plan's infra_rate_abort (0.25) on purpose: a run may finish and still close
 # here. Raise it for one job on a throttled provider; never lower the abort
 # (run/SKILL.md SS3).
-python3 "$EVALUP_ROOT/scripts/gate.py" reports/ --latest --mode regression \
+"$EVALUP_ROOT/bin/evalup" gate reports/ --latest --mode regression \
   --max-infra-rate 0.05
 ```
 
-`gate.py` lists **every** reason it closed; the docstring at the top of
-`${CLAUDE_PLUGIN_ROOT}/scripts/gate.py` owns the list of closing conditions (a gating failure is one; so are an aborted run, a run that
-scored nothing, and a run directory that fails `run_cases.py --verify`).
+`gate.ts` lists **every** reason it closed; the docstring at the top of
+`${CLAUDE_PLUGIN_ROOT}/scripts/gate.ts` owns the list of closing conditions (a gating failure is one; so are an aborted run, a run that
+scored nothing, and a run directory that fails `run_cases.ts --verify`).
 Canaries close nothing by default — a canary `fail` already aborted the run,
 and one that reached no verdict is printed as NOT VERIFIED — so a release
 pipeline that wants "no verified canary, no pass" adds `--require-canaries`
@@ -78,8 +78,8 @@ then gate: pass several `--baseline` runs to see it as flaky. `--min-pass-rate R
 closes below an absolute floor, in either mode. `--baseline` refuses a
 holdout run (exit 2: its cases have no per-case row). `--json` prints the
 same facts for a dashboard. Deterministic-only CI needs no
-`claude -p` at all: `convert_suite.py` → `validate_cases.py` →
-`make_plan.py` → `run_cases.py` → `gate.py` is five plain commands
+`claude -p` at all: `convert_suite.ts` → `validate_cases.ts` →
+`make_plan.ts` → `run_cases.ts` → `gate.ts` is five plain commands
 (`${CLAUDE_PLUGIN_ROOT}/examples/quickstart/demo.ts` is that pipeline,
 runnable, and `${CLAUDE_PLUGIN_ROOT}/ci/github-actions.yml` is it as a
 GitHub Actions workflow to copy into the app's repository, plugin pinned by
@@ -93,15 +93,15 @@ or script (not pasted into a terminal, which `set -e` would close):
 
 ```bash
 set -e   # stop at the first command that fails
-python3 "$EVALUP_ROOT/scripts/convert_suite.py" .evalup -o converted.json
-python3 "$EVALUP_ROOT/scripts/validate_cases.py" --cases converted.json \
+"$EVALUP_ROOT/bin/evalup" convert-suite .evalup -o converted.json
+"$EVALUP_ROOT/bin/evalup" validate-cases --cases converted.json \
   --capabilities converted.json --profile converted.json
 ```
 
-`gate.py --min-pass-rate` counts every scored non-canary case, `gating:
+`gate.ts --min-pass-rate` counts every scored non-canary case, `gating:
 false` ones included, so a capability case on an unconfirmed rule moves
 that floor; the validator lists those cases under
-`summary.traceability.unconfirmed_non_gating`. A pipeline may want `make_plan.py`'s overrides:
+`summary.traceability.unconfirmed_non_gating`. A pipeline may want `make_plan.ts`'s overrides:
 `--run-id <mode>-<YYYYMMDDTHHMMSSZ>` names the run directory (default: the mode
 and UTC now; any other shape is refused), `--dataset-version N` labels the run
 (default: `dataset.yaml`'s), and `--holdout-ledger` / `--judge-calibration`,
@@ -128,7 +128,7 @@ relative to `--state-dir`, move the two sidecars from
 - Permissions: headless, a prompt nobody answers is a denial, and
   `--permission-prompts none` makes that explicit — anything that would
   prompt is denied and Claude is told not to retry it. The skill
-  pre-approves its own scripts for this one turn (`pin_baseline.py` writes
+  pre-approves its own scripts for this one turn (`pin_baseline.ts` writes
   `baseline.json`), and `acceptEdits` covers `report.md`, the file the skill
   writes itself. Add
   `--allowedTools` only for what your adapter needs beyond that (README
@@ -136,7 +136,7 @@ relative to `--state-dir`, move the two sidecars from
   every call that would prompt, the report write included, so the run stops
   there. SKILL.md §2's cost/time confirmation is skipped under `-p` — there
   is no human on the other end to answer it.
-- The two checks before `gate.py` are in that order for a reason. The exit
+- The two checks before `gate.ts` are in that order for a reason. The exit
   code and `result.is_error` say whether a session happened at all; the
   `system/init` check says whether the plugin it ran under loaded clean. A
   run launched under a broken plugin load can produce a clean-looking
@@ -148,9 +148,9 @@ relative to `--state-dir`, move the two sidecars from
   mode may refuse to spawn the nested `claude -p` (README §Permissions).
 - `--latest` assumes this CI job is the only writer of that mode at that
   moment — a shared `reports/` directory with concurrent runs needs the run
-  directory passed explicitly (`gate.py reports/<run-id>`) rather than
+  directory passed explicitly (`gate.ts reports/<run-id>`) rather than
   inferred by recency.
 - Note the zero-failure branch (SKILL.md §5) surfaces here as
   `gating_failures == 0` — a legitimate, common, good outcome. The one
-  special case is `gate.py`'s own: zero failures over zero scored cases is an
+  special case is `gate.ts`'s own: zero failures over zero scored cases is an
   absence, not a pass, and closes the gate.

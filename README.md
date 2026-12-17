@@ -9,8 +9,8 @@
 evalup is a Claude Code plugin for LLM chat and agent apps. It reads your
 app's code, writes test cases, runs them against the app, and scores each
 answer in layers, so a failure points at one prompt or tool description, not
-at "the model". Claude does the judgment work; stdlib-only Python scripts do
-the scoring, so CI can gate on the numbers without Claude.
+at "the model". Claude does the judgment work; dependency-free TypeScript
+CLIs on Bun do the scoring, so CI can gate on the numbers without Claude.
 
 What it is built around:
 
@@ -56,11 +56,10 @@ deepeval, promptfoo, RELAI and evals-skills is [below](#neighbours).
 ## Prerequisites
 
 - **Claude Code**
-- **Python 3.9+ with PyYAML**: `scripts/convert_suite.py` converts the YAML
-  suite before every run and needs it (`python3 -m pip install --user pyyaml`);
-  everything else imports only the stdlib.
+- **[Bun](https://bun.sh) 1.4.3+** on `PATH`: every evalup command runs on
+  it, with nothing else to install (no Python since 0.4.0).
 - **An app you can call**: an HTTP endpoint that returns one JSON body, or a
-  Python `module:callable`.
+  Python `module:callable` (that one runs on your app's own Python 3.9+).
 - **Optional:** OpenTelemetry GenAI traces exported to a file. Without them,
   routing and answer checks still score; tool use, trajectory and cost need them.
 
@@ -95,7 +94,7 @@ claude --plugin-dir ./evalup-repo/evalup
 Check a clone without starting a session:
 
 ```bash
-python3 evalup-repo/evalup/scripts/stats.py --version
+evalup-repo/evalup/bin/evalup stats --version
 ```
 
 ```
@@ -113,7 +112,7 @@ rules a headless run needs are in [`evalup/README.md`](evalup/README.md#configur
 
 ```bash
 cd evalup-repo/evalup
-python3 examples/quickstart/demo.py --break
+bun examples/quickstart/demo.ts --break
 ```
 
 It starts a two-domain demo app on a local port and runs six cases through the
@@ -164,7 +163,7 @@ more cases than re-running the unchanged app does. You approve every kept edit.
 ### In CI, without Claude
 
 ```bash
-python3 scripts/gate.py your-app/.evalup/reports --latest --mode regression
+bin/evalup gate your-app/.evalup/reports --latest --mode regression
 ```
 
 Exits `0` open, `1` closed, `2` bad input. The four-script recipe that builds
@@ -222,13 +221,13 @@ diffs, and a stated Bayesian keep rule over a measured noise floor.
 From `evalup/`:
 
 ```bash
-python3 -m unittest discover -s tests                    # 993 tests, ~2.5 min
+bun install --frozen-lockfile && bun run typecheck && bun run lint:ts
+bun test                                                 # tests-ts/
+python3 -m unittest discover -s tests                    # the Python suite, driving the CLIs
 ruff check --config ruff.toml .                          # --config is required
-uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests -q
 ```
 
-The third command is the only conclusive check of the Python 3.9 floor.
-CI runs the same checks on Linux (3.9, 3.11, 3.13) on every push.
+CI runs the same checks on Linux on every push.
 
 ---
 

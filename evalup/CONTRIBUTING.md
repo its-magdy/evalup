@@ -9,109 +9,141 @@ the part that outlived it. The full bodies are in the git history
 (`git log --oneline` around Steps 0-10); each finding had a copy-pasteable
 repro, so re-run one rather than re-deriving it.
 
-## The three checks
+## The checks
 
-Run all three from this directory. There is no fourth, and CI is not one of
+Run them from this directory, after `bun install --frozen-lockfile` (the dev
+tools only: `tsc`, `oxlint`, and the `yaml` package the vendored bundle is
+compared against; nothing installed is imported at run time). CI is not one of
 them — see the bottom of this file.
+
+```sh
+bun run typecheck     # tsc -p tsconfig.json
+bun run lint:ts       # oxlint --type-aware scripts tests-ts examples
+bun test              # tests-ts/ only (bunfig.toml)
+```
 
 ```sh
 python3 -m unittest discover -s tests
 ```
-1804 tests, ~7 min (410 s measured 2026-11-30, at 1770), the blessed command.
-`test_run_cases.py` is most of that: a real HTTP server per test, and one test
-kills a runner mid-run.
-
-For a faster loop while you work, run CI's four shards side by side (~50 s):
+The Python suite from before the TypeScript port, ~8 min, the conclusive run of
+it. It drives the TypeScript CLIs: every start goes through
+`tests/_cli.py`'s `cli("x")`, which is `bin/evalup`'s argv without the
+dispatcher. Its files move to `bun:test` one at a time, and once none is left
+Python leaves the development tools too. Until then it needs Python 3.9 or
+newer (the dev pin is `.tool-versions`; CI keeps a 3.9 leg because
+`_function_worker.py` runs on the user's own interpreter), Bun on `PATH`, and
+`node` for eleven
+review-viewer tests that boot the page's JS (they skip without it: check the
+skip count). For a faster loop, CI's four shards side by side:
 
 ```sh
 python3 tests/run_shards.py
 ```
 It reads the shard globs from `.github/workflows/ci.yml`'s `SHARD_*` env, so
 it cannot drift from CI, and refuses to run when a test file is in no shard or
-two. It is **not** a fourth check: before you call a change done, run the
-serial command above, which is the conclusive one. pytest-xdist stays out
-(`ci.yml` says why: it cannot pickle a subTest's `PosixPath`).
+two. It is **not** conclusive: before you call a change done, run the serial
+command above. pytest-xdist stays out (`ci.yml` says why: it cannot pickle a
+subTest's `PosixPath`).
 
 ```sh
 ruff check --config ruff.toml .
 ```
-`--config` is not decoration. `pyproject.toml` is a sibling, and when both
-exist **`ruff.toml` wins and a `[tool.ruff]` table in `pyproject.toml` is
-ignored silently.**
+For the Python that remains: the tests, their fake apps, and
+`scripts/_function_worker.py`. `--config` is not decoration. `pyproject.toml`
+is a sibling, and when both exist **`ruff.toml` wins and a `[tool.ruff]` table
+in `pyproject.toml` is ignored silently.**
+
+There are **31** CLIs in `scripts/` (every `.ts` not underscore-prefixed,
+besides `evalup.ts`, the dispatcher) and each must answer `--help` with rc=0
+*and* non-empty output; `evalup.ts` lists them in a static table, and
+`tests/test_bin.py` diffs the table against the directory.
+
+## The runtime, and why it looks like this
+
+**Bun ≥ 1.4.3, nothing else.** `package.json` pins the Bun CI uses
+(`packageManager`) and the floor users are told (`engines`); CI runs both.
+Node is unsupported. The `.ts` files ship and run as they are: no build of
+evalup's own code. The one third-party runtime dependency, eemeli `yaml`, is
+vendored as `scripts/vendor/yaml.js`, built by esbuild from the version in
+`bun.lock` and byte-compared by a test; nothing else is imported from
+`node_modules` at run time. `scripts/_function_worker.py` is the one Python
+that ships: `invocation.mode: function` imports the user's Python module, which
+Bun cannot, so the runner starts it with `$EVALUP_PYTHON` or `python3` (stdlib
+only, 3.9-compatible).
+
+**Byte-identical to 0.3.0's Python** for everything persisted, hashed or
+printed on stdout, with the same exit codes: the sealed holdout, replay checks,
+`plan_sha256` and the history series key are hashes over `json.dumps` output.
+That is why the CLIs reach Python's semantics through evalup's own modules,
+never through JavaScript's: JSON through `_pyjson` (no `JSON.parse` or
+`JSON.stringify` on anything persisted, hashed or printed, and no
+`Object.keys`/`entries`/`values` or `for…in` on parsed data, which move
+integer-like keys to the front), numbers through `_pynum` (`1.0` stays `1.0`),
+strings through `_pystr` (code points, Python's whitespace), YAML through
+`_yaml11` (YAML 1.1, as PyYAML read it), every regex through `_pyre` (Python's
+`re` syntax and semantics, with the wall-clock bound on user patterns; never a
+native `RegExp` on a user pattern). `tests-ts/pycompat-lint.test.ts` and
+`tests-ts/no-native-regexp.test.ts` enforce part of this. What a user can see
+differ from 0.3.0 is `docs/python-differences.md`; add to it rather than
+letting a difference in silently.
+
+### How a script is started
 
 ```sh
-uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests -q
-```
-The only conclusive 3.9 floor check — the blessed `unittest` command runs on
-whatever `python3` happens to be. Expect 1726 passed, 78 skipped, 10310 subtests
-(measured 2026-12-01). All seventy-eight skips need PyYAML (seventeen are
-`convert_suite.py`'s, rubric files included, twenty-four `prelook_fix.py`'s,
-twenty-eight `sim_replay.py`'s, whose drafts are YAML, two are the probe's
-`adapter.yaml` path, one is the example's fidelity check, four read the CI
-workflow template, one is `converse`'s, one is `sim_run`'s rubric check); add `--with pyyaml` and they run
-(1804 passed, none skipped) — do that before a release too, since it is the only floor check those
-scripts get. Eleven review-viewer tests also skip when `node` is absent: they
-boot the page's JS, so check the skip count on a machine without it.
-**Run it before any release.**
-
-There are **31** CLIs in `scripts/` (everything not underscore-prefixed) and
-each must answer `--help` with rc=0 *and* non-empty output. `scripts/_common.py`,
-`_rubric.py`, `_sse.py`, `_exec.py`, `_history.py` and `_jaeger.py` are shared modules, not CLIs: they have
-no argparse, so `python _common.py --help` exits 0 having printed nothing,
-which is why the check tests for output and not just the exit code.
-
-## The toolchain, and why it looks like this
-
-The floor is checked at three depths, weakest to strongest:
-
-```sh
-python3 -m unittest discover -s tests   # grammar, on whatever interpreter you have
-ruff check --config ruff.toml .         # target-version = py39 bounds every UP fix
-uv run --python 3.9 --with pytest --with pytest-subtests \
-    python -m pytest tests -q           # the real thing: stdlib APIs + runtime typing
+bun --no-install --no-env-file --config="$root/bunfig.toml" \
+  --tsconfig-override="$root/tsconfig.json" "$root/scripts/x.ts" …
 ```
 
-Only the third is conclusive. `PY_FLOOR` in `tests/test_scorers.py` compiles the
-scripts against the floor's *grammar*, and ruff's `target-version` stops `UP`
-from proposing a 3.10+ form — but neither rejects a newer stdlib API or a typing
-construct that only fails at runtime. `uv` fetches a real 3.9 in seconds, so
-there is no reason to skip it before a release.
+`$root` is the plugin directory. `bin/evalup` (POSIX `sh`) execs exactly this
+on `scripts/evalup.ts`, which imports the one CLI asked for, and
+`_common.scriptArgv` builds it for every CLI that starts another (a subprocess
+edge stays a subprocess, so timeouts and isolation do not change). Each flag is
+there for a measured reason:
 
-`ruff` and `uv` are development tools only — nothing the harness ships at
-runtime imports outside the stdlib. `ruff.toml` keeps a deliberately small rule
-set, and each entry carries a comment saying which defect class it catches or
-which comment in the code already argues for it; read it there before adding to
-it. `pyproject.toml` declares those dev tools and nothing else: it has no
-`[project]` table, because this plugin is installed by copy from
-`.claude-plugin/plugin.json`, never pip-installed, and the absent
-`[project.dependencies]` list is the one slot a runtime dependency could
-arrive through. Ruff's config deliberately stays in `ruff.toml` — note that
-when both files sit side by side, `ruff.toml` wins and a `[tool.ruff]` table
-in `pyproject.toml` is ignored silently.
+- `--no-install`: a missing import is an error, never a fetch from the
+  registry.
+- `--no-env-file`: the user's `.env` holds the app's secrets.
+- `--config=`: without it Bun reads the `bunfig.toml` of the directory it is
+  started in, which is the user's project, and runs its `preload` inside the
+  script. Only the `--config=<path>` spelling works: `--config <path>` and
+  `-c <path>` do not run the script yet still run the cwd's `preload`, exit 0.
+- `--tsconfig-override=`: without it a `paths` entry in the working
+  directory's `tsconfig.json` that maps the script to a fixed file
+  (`"*": ["./f.ts"]`) runs that file instead, silently, exit 0. On Bun 1.4.2
+  the flag printed an `Internal error` line on every run, hence the 1.4.3
+  floor.
 
-`.tool-versions` pins **3.11.11**, above the 3.9 floor, on purpose: you edit on
-a supported interpreter and check the floor with `uv`, which fetches a real 3.9
-without making you install an end-of-life one. The file says so in a comment.
+No flag closes **`BUN_OPTIONS`** (`BUN_OPTIONS="--preload x"` still preloads),
+so `bin/evalup` unsets it; every child is started with the environment the
+process began with, so none has it either. A direct `bun scripts/x.ts` with it
+set is preloaded: that start is the caller's own. `tests/test_bin.py` starts
+every path above from a directory with a hostile `bunfig.toml` and
+`tsconfig.json` and with `BUN_OPTIONS` set. `hooks/check-bun.sh` (SessionStart)
+warns once when Bun is missing or too old; it never blocks.
 
-`.github/workflows/ci.yml` runs all three depths plus a `--help` check on a
-real 3.9/3.11/3.13 matrix on every push to github.com/its-magdy/evalup (first
-run 2026-09-30). Run the commands above anyway: CI checks what was pushed, and
+`ruff` and `uv` are development tools only, for the Python that remains.
+`pyproject.toml` declares them and nothing else: it has no `[project]` table,
+because this plugin is installed by copy from `.claude-plugin/plugin.json`,
+never pip-installed.
+
+`.github/workflows/ci.yml` runs the checks above on every push to
+github.com/its-magdy/evalup. Run them anyway: CI checks what was pushed, and
 it is Linux-only.
 
 ## Rules that look arbitrary and are not
 
-- **`validate_cases.py` and `run_cases.py` take JSON, not YAML**, deliberately —
+- **`validate_cases.ts` and `run_cases.ts` take JSON, not YAML**, deliberately —
   the YAML→JSON conversion *is* the run's parse, not a second opinion. Read the
-  docstrings before "fixing" that. And `convert_suite.py` does the converting,
+  docstrings before "fixing" that. And `convert_suite.ts` does the converting,
   never the model — a suite re-typed by an LLM is the silent misparse those
   docstrings refuse, relocated.
-- **`plan.json` is built by `make_plan.py`, never by the model.** Same rule,
+- **`plan.json` is built by `make_plan.ts`, never by the model.** Same rule,
   one step later: a plan assembled by hand cost the first live session half
   its tool calls. One plan carries one `selecting_split`, so a
   release check is two plans (`regression`, then `holdout`); the removed
   `--mode full` is refused with that hint (`_common.FULL_MODE_REMOVED`), by
-  `make_plan.py` and by the runner reading an old `plan.json`.
-- **`gate.py` fails closed.** Zero scored cases, a count that is not an int, or
+  `make_plan.ts` and by the runner reading an old `plan.json`.
+- **`gate.ts` fails closed.** Zero scored cases, a count that is not an int, or
   a run directory that fails `--verify` closes the gate. `results.json` is the
   file under audit; never let the gate take its word for its own integrity.
   **Canaries are the one thing it does not close on by default**, and that is
@@ -124,7 +156,7 @@ it is Linux-only.
   (`run_cases.touches_seal`). The split named `full` is the unsealed set.
 - **Skills invoke scripts as `evalup <name>` and pre-approve
   `Bash(evalup *)` in `allowed-tools`.** `bin/evalup` is on the Bash tool's
-  PATH while the plugin is enabled. It runs `scripts/<name>.py`, with `-`
+  PATH while the plugin is enabled. It runs `scripts/<name>.ts`, with `-`
   for `_`, and passes everything through. A headless spike (#41, 2026-11-22)
   showed the rule approves it, both as a user rule and from a skill. It
   replaced two `python3 <path>` rules (quoted and unquoted) that matched one
@@ -134,8 +166,9 @@ it is Linux-only.
   Claude Code cannot check, so the preamble forbids both. The grant lapses at
   the user's next message (documented behaviour, confirmed live). `bin/`
   is only on PATH inside Claude Code: a README or CI command outside it
-  keeps `python3 scripts/<name>.py`. `CLAUDE_PLUGIN_ROOT` is not set for the
-  Bash tool, so the dispatcher finds `scripts/` from its own path.
+  spells `bin/evalup <name>` from the plugin directory. `CLAUDE_PLUGIN_ROOT`
+  is not set for the Bash tool, so the dispatcher finds `scripts/` from its
+  own path.
 - **`findings.md` and a run's `report.md` are created through
   `evalup write-artifact`, never Write** (#106). In a Claude Code subagent
   the harness refuses Write on those two names ("Subagents should return
@@ -160,13 +193,9 @@ it is Linux-only.
   `allowed-tools` — loading a skill that has its own `allowed-tools` needs
   approval, and headless a prompt is a silent denial. Pinned by the same test.
   `optimize` is never listed; only the user launches it.
-- **`convert_suite.py` is the only script that may import outside the stdlib**
-  (PyYAML, lazily; when absent it re-runs itself under `uv run --no-project
-  --with pyyaml` if `uv` is on PATH, else an exit-2 message). The re-run sits
-  in the script, not in `bin/evalup`, because `run_cases.py --probe` and
-  `judge_run.py plan` call it with `sys.executable` directly. It is an authoring
-  step; the runner and every scorer still import nothing. Do not let a second
-  script follow it.
+- **No script imports anything outside the plugin** but `node:` and `bun:`
+  modules and the vendored `scripts/vendor/yaml.js` (through `_yaml11` only).
+  `convert_suite` reads YAML itself: since 0.4.0 no PyYAML and no `uv`.
 - **A resolved env value never reaches disk — headers *or* body.** Headers are
   redacted by name; `request_body`/`base_url`/`endpoint` refs are put back as
   `${NAME}` in the recorded template *before* placeholders render
@@ -189,7 +218,7 @@ it is Linux-only.
   before the #42 trim — so read that before reopening one. **Four tests read that file at
   run time** — they exec §9(b)'s python block, parse §6's `# only when:`
   markers, pin `--oos-route`'s precondition, and assert §5.7 still names
-  `score_cost.py` — so editing those passages fails the suite until the code
+  `score_cost.ts` — so editing those passages fails the suite until the code
   follows. Prose elsewhere in the file is free to change. Deliberate, not
   brittle.
 - **The holdout ledger is a `.jsonl` sidecar** (`paths.holdout_ledger`), never
@@ -200,13 +229,13 @@ it is Linux-only.
   archive` after a grow; nothing else resets it.
 - **The matrix says `answer_quality`; the runner's rows are `answer`, `rules`
   and `judged`.** `_common.MATRIX_KEY_OF_LAYER` is the one translation, used
-  by the runner's lookup and by `make_plan.py --layer`. `http` and `loops`
+  by the runner's lookup and by `make_plan.ts --layer`. `http` and `loops`
   map to `None`: no matrix key switches them off. A new layer row owes an
   entry there (a test diffs the map against `LAYER_ORDER`).
 - **`actual.json` is written for every sent case carrying `expect.result`**,
   live `execution` layer or not — contract §9(b) requires it on exactly that
   condition, and a path that skips it ends the run with exit 6.
-- **`__oos__` is `score_routing.py`'s internal label**, never a data value;
+- **`__oos__` is `score_routing.ts`'s internal label**, never a data value;
   `--oos-route` maps a profile's route onto it.
 - **The scorers' error contract puts errors on STDOUT** as JSON with exit 2
   (`_common.die()`), not stderr.
@@ -214,7 +243,7 @@ it is Linux-only.
   `HARNESS_VERSION` follows `plugin.json` on every release (a test pins it)
   and is provenance only. Bump `_common.SCORING_VERSION` by one, in the same
   commit, whenever a change alters what a recorded verdict MEANS: a scorer's
-  meaning, a default threshold a verdict or a keep depends on (`stats.py`'s
+  meaning, a default threshold a verdict or a keep depends on (`stats.ts`'s
   `--bayes-threshold`, a mode's default `k`), or the runner's verdict rules
   (roll-up, the pass^k fold, what counts as infra). Never bump it for prose,
   skills, transport, new flags or a refactor that leaves every verdict
@@ -247,7 +276,7 @@ it is Linux-only.
 `evalup sim-run` and `judge-run --packets` write only under a run's
 `simulations/` directory, and only after `sim-run begin
 --experimental-simulate` wrote `simulations/experiment.json`. Nothing on
-the decision path (the runner, `gate.py`, `stats.py`, `run_history.py`,
+the decision path (the runner, `gate.ts`, `stats.ts`, `run_history.ts`,
 the seal, optimize) reads that directory, and `tests/test_sim_run.py`
 pins it byte for byte. The flag is never a plan key or a profile default.
 `simulations-measured.json` ships with the plugin and `sim-run` only
@@ -260,7 +289,7 @@ simulator key: editing it restarts the evidence.
 ## Path convention
 
 Skills, references, and agents run with the CWD set to the **user's app**, not
-to the plugin, so a bare `scripts/x.py` or `docs/x.md` inside them resolves to
+to the plugin, so a bare `scripts/x.ts` or `docs/x.md` inside them resolves to
 the wrong place. One rule, applied throughout:
 
 - Anything executed, or read across skills — a script, a `docs/` page, an
@@ -286,7 +315,7 @@ Do not reopen one without reading that commit.
 2. **`http` or `loops` alone never carries a case to `pass`.** Rollup rules
    5-6 leave out both (the run triggers them, not the case), so an
    all-`unscored` case rolls up `unscored`, never `fail`.
-3. **A series is not a pair.** `run_history.py` keys on `mode` +
+3. **A series is not a pair.** `run_history.ts` keys on `mode` +
    `selecting_split` + the enabled-layer set, and **not** on the app `git_sha`;
    only `status: "ok"` runs join, and it never says "better".
 4. **Cost NEVER gates, and its price table is a SIDECAR.** `cost_latency` is a
@@ -299,7 +328,7 @@ Do not reopen one without reading that commit.
 ## Business rules are reported by id, never scored anew
 
 A case's `covers` (#25) names profile.yaml `business_rules` / `risks` ids,
-and `validate_cases.py --profile` resolves them, refuses a gating case or a
+and `validate_cases.ts --profile` resolves them, refuses a gating case or a
 canary covering a rule that is not `confirmed` with a human's
 `confirmed_by`, and reports the gaps. `expect.answer.rules` (#26) names the
 rules a case's answer is **checked** against, and counts as covers for that
@@ -313,17 +342,17 @@ refusal. Each listed rule is bound to a check on the case, script first:
   case's pinned rubric, graded by the judge pass and provisional like every
   judged verdict. The tag never reaches the judge's prompt.
 
-`scripts/rule_report.py` reads the finished run (and `judge/judged.json`)
+`scripts/rule_report.ts` reads the finished run (and `judge/judged.json`)
 and attributes those existing verdicts to rule ids in `rules.json`. Keep it
 an attribution: **the runner's `rules` row stays `unscored`**, no rule's
-`status` ever decides a verdict, and nothing on the decision path (`gate.py`,
-`stats.py`, `run_history.py`, the runner, optimize) reads `rules.json`. A
+`status` ever decides a verdict, and nothing on the decision path (`gate.ts`,
+`stats.ts`, `run_history.ts`, the runner, optimize) reads `rules.json`. A
 scripted rule reaches a gate only through its case's own verdict; a judged
 one never does in v1. `SCORING_VERSION` and `JUDGE_VERSION` did not move.
 The quickstart's rule quotes are checked against the `file:line` their
 source names, so moving the fixture's `SYSTEM_PROMPT_FRAGMENTS` in
 `tests/test_example.py` means updating `profile.yaml` (and regenerating
-`converted.json`). "Never gates" has one exception, by design of `gate.py`
+`converted.json`). "Never gates" has one exception, by design of `gate.ts`
 (not to be changed for this): `--min-pass-rate` counts every scored
 non-canary case, so a `gating: false` case on an unconfirmed rule moves
 that floor; `summary.traceability.unconfirmed_non_gating` lists them.
@@ -331,7 +360,7 @@ that floor; `summary.traceability.unconfirmed_non_gating` lists them.
 ## Five fields are RESERVED
 
 `expect.state`, `seed_state`, `available_tools`, `excluded_tools` (plus
-`difficulty`, doc-only). The validator WARNs on each. `run_cases.py` calls
+`difficulty`, doc-only). The validator WARNs on each. `run_cases.ts` calls
 `environment.seed` / `.reset` / `.snapshot_state` **nowhere** — seed out of
 band. **Do not wire one up without a scorer that reads it.**
 
@@ -340,7 +369,7 @@ band. **Do not wire one up without a scorer that reads it.**
 `examples/quickstart/`, driven by `tests/test_example.py`. Its inputs are
 committed and its run is NOT: edit any YAML there and you must regenerate
 `converted.json` (the one-liner is in its README) or a test fails.
-`validate_cases.py --strict` over it must stay at **0 errors and 0 warnings**.
+`validate_cases.ts --strict` over it must stay at **0 errors and 0 warnings**.
 
 ## CI
 

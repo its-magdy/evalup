@@ -10,7 +10,7 @@ suggest it to a user who did not ask.
 user plays 2a's scenarios against the app, the judge reads each transcript
 with the `goal-reached` rubric, and `report.md` gets a **Simulated
 (provisional)** section. A simulated transcript gets **no case verdict**.
-Nothing here is in a pass rate, the gate, a baseline, `stats.py`, the seal
+Nothing here is in a pass rate, the gate, a baseline, `stats.ts`, the seal
 or an optimize objective, and the run's exit code does not depend on it.
 A flag is a finding with one next step, `evalup sim-replay write`: it gates
 only as an accepted replay. Never compare two runs' simulated sections.

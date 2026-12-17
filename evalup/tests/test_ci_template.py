@@ -16,7 +16,7 @@ import run_template  # noqa: E402
 
 try:
     import yaml
-except ImportError:  # PyYAML is optional on the floor run, as for convert_suite
+except ImportError:  # PyYAML is optional: only this test reads YAML
     yaml = None
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -81,17 +81,17 @@ class TestTemplateLoads(unittest.TestCase):
         for name in ("EVALUP_REPO_URL", "EVALUP_REF", "APP_HEALTH_URL"):
             self.assertIn(name, env)
         runs = [s["run"] for s in steps if "run" in s]
-        self.assertTrue(any("gate.py" in r and "--baseline" in r
+        self.assertTrue(any('"$EVALUP" gate' in r and "--baseline" in r
                             for r in runs))
 
     def test_the_suite_is_validated_before_it_is_planned(self):
-        """#25: validate_cases.py is what refuses a gating case on a rule
+        """#25: validate-cases is what refuses a gating case on a rule
         no human confirmed; a step that plans first lets it gate. It runs
         under `bash -e`, so its exit 1 stops the step."""
         _, steps = run_template.load(TEMPLATE.read_text(encoding="utf-8"))
-        run = next(s["run"] for s in steps if "make_plan.py" in s.get("run", ""))
-        order = [run.find(name) for name in
-                 ("convert_suite.py", "validate_cases.py", "make_plan.py")]
+        run = next(s["run"] for s in steps if "make-plan" in s.get("run", ""))
+        order = [run.find(f'"$EVALUP" {name}') for name in
+                 ("convert-suite", "validate-cases", "make-plan")]
         self.assertTrue(all(i >= 0 for i in order), order)
         self.assertEqual(order, sorted(order))
         call = run[order[1]:order[2]]

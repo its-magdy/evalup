@@ -49,7 +49,7 @@ ones, and synthetic data cannot tell you how common a failure is.
 3. `/evalup:generate` → ~30 cases, with a sealed holdout. Review the ~15 it
    flags (15 minutes).
 4. `/evalup:run --regression` after the review, pinned with
-   `pin_baseline.py` → the baseline. The routing confusion
+   `pin_baseline.ts` → the baseline. The routing confusion
    matrix is usually the first "I didn't know that" moment.
 
 ## Steady state — the loop you actually live in
@@ -95,17 +95,17 @@ for your backlog instead of being silently attempted.
 - Release habit worth copying from industry: a launch is validated by a
   monitoring window on real traffic (days–weeks), not by the merge-time run.
 - CI: run the deterministic layers on PRs with plain scripts, no Claude
-  needed — `convert_suite.py` → `make_plan.py` → `run_cases.py` → `gate.py` (exit 0 open / 1
+  needed — `convert_suite.ts` → `make_plan.ts` → `run_cases.ts` → `gate.ts` (exit 0 open / 1
   closed; `skills/run/references/ci-gate.md`; `ci/github-actions.yml` is
   the four as a GitHub Actions workflow to copy). Judged verdicts never gate.
   By default any gating failure closes the gate, which a non-deterministic
-  app rarely passes at k = 3; `gate.py --baseline reports/baseline.json`
+  app rarely passes at k = 3; `gate.ts --baseline reports/baseline.json`
   closes only on a regression — a case that passed every baseline trial now
   failing, a failing case the baseline never scored, or one failing a layer
   it never failed there — and names the
   flaky and already-failing ones without gating on them. `--min-pass-rate`
   adds an absolute floor. There is no statistical delta in the gate: that
-  test is `stats.py`'s, on optimize's sealed holdout.
+  test is `stats.ts`'s, on optimize's sealed holdout.
 
 ## Failure modes this workflow prevents (why the rules exist)
 

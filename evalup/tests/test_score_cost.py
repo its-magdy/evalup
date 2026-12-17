@@ -1533,7 +1533,7 @@ class TestAgainstTheRealRunner(unittest.TestCase):
         contract = (SCRIPTS.parent / "docs" / "runner-contract.md").read_text(
             encoding="utf-8")
         self.assertIn("### 5.7", contract)
-        self.assertIn("score_cost.py", contract)
+        self.assertIn("score_cost.ts", contract)
 
 
 if __name__ == "__main__":

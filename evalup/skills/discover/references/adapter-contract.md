@@ -11,7 +11,7 @@ never resolve against the plugin's own `${CLAUDE_PLUGIN_ROOT}/scripts/` —
 those are the harness's files, not the app's.
 
 ```yaml
-schema_version: 1              # evalup state-file layout; validate_cases.py warns without it
+schema_version: 1              # evalup state-file layout; validate_cases.ts warns without it
 app:
   name: my-chat-app
   repo: .                      # relative to this file, or absolute; omit for endpoint-only
@@ -31,7 +31,7 @@ invocation:
   # http mode
   base_url: ${APP_BASE_URL}
   # No TLS field. An https base_url with a self-signed LOCAL dev certificate
-  # needs `make_plan.py --insecure-tls` (plan execution.insecure_tls,
+  # needs `make_plan.ts --insecure-tls` (plan execution.insecure_tls,
   # runner-contract §2); the adapter never turns verification off.
   # auth — one of these shapes (env refs only, never literals):
   auth: { type: bearer, token_env: APP_TEST_TOKEN }
@@ -99,7 +99,7 @@ invocation:
     200: "<answered>"                     # it a trace-less run scores no routing layer.
     400: "__oos__"                        # Values are LITERAL labels the runner observes
     403: "denied"                         # verbatim: "<answered>" is that string, angle
-                                          # brackets and all; "__oos__" is score_routing.py's
+                                          # brackets and all; "__oos__" is score_routing.ts's
                                           # out-of-scope label. Map only statuses that carry
                                           # app behaviour (2xx/4xx), never a 5xx: an
                                           # exhausted 5xx is infra_error before routing is
@@ -185,7 +185,7 @@ traces:
   convention: gen_ai | openinference | openllmetry-legacy   # declared, not guessed
   mapping_shim: null           # REQUIRED when convention != gen_ai: path (relative
                                # to the state location) of the script that rewrites
-                               # spans to gen_ai.* keys, run before normalize_trace.py.
+                               # spans to gen_ai.* keys, run before normalize_trace.ts.
                                # No shim declared -> trajectory layers stay off; raw
                                # non-gen_ai spans are never fed to the normalizer.
   correlation: traceparent-echo | response-field:<name> | none
@@ -210,10 +210,10 @@ tools:                          # side-effect classification — from discover, 
   - { name: send_email,     side_effects: never-live }
 
 environment:
-  kind: seeded-staging | mocked | live-readonly   # READ by run_cases.py (hard rule 2)
-  # The three below are RESERVED: run_cases.py invokes none of them. Record
+  kind: seeded-staging | mocked | live-readonly   # READ by run_cases.ts (hard rule 2)
+  # The three below are RESERVED: run_cases.ts invokes none of them. Record
   # them if they exist, but drive them yourself, out of band, before the run
-  # (validate_cases.py WARNs seed_state_not_loaded).
+  # (validate_cases.ts WARNs seed_state_not_loaded).
   seed: "tools/seed_test_db.py"            # RESERVED: per-case seeding, not called
   reset: "tools/reset_test_db.py"          # RESERVED: between cases, not called
   snapshot_state: "tools/dump_state.py"    # RESERVED: end-state assertions, not compared
@@ -251,7 +251,7 @@ data:
 4. Env-var refs unresolved at runtime → pre-flight failure before any spend.
 5. `traces.convention` other than `gen_ai` with no `traces.mapping_shim` →
    trajectory layers disabled for the run (raw spans must never reach
-   `normalize_trace.py`, which would silently produce empty trajectories).
+   `normalize_trace.ts`, which would silently produce empty trajectories).
 
 ---
 

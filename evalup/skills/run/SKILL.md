@@ -1,7 +1,7 @@
 ---
 name: run
 description: >-
-  Resolve a run mode into a plan, execute it with run_cases.py, and turn the
+  Resolve a run mode into a plan, execute it with run_cases.ts, and turn the
   result into a report. The runner owns pre-flight, every app call, every
   scorer, the artifacts and the baseline diff; this skill decides what to run
   and what the numbers mean. Four modes — smoke, regression, targeted, holdout
@@ -22,12 +22,13 @@ allowed-tools: >-
 > plugin, and never `ls`, `grep` or `cat` it from the shell: the plugin is not
 > a working directory, so those prompt, and headless a prompt is a denial.
 > Run each script as its own Bash call, spelled `evalup <name> …`
-> (`evalup run-cases` is `run_cases.py`; `evalup --help` lists them): never
-> `python3`, no `cd`, no `&&` or `; echo $?` tail. The pre-approval is
+> (`evalup run-cases` is `run_cases.ts`; `evalup --help` lists them): never
+> `bun`, no `cd`, no `&&` or `; echo $?` tail. The pre-approval is
 > `Bash(evalup *)`, and it lapses when the user next replies — a prompt
 > after that is expected, not a fault. On `evalup: command not found`, stop:
-> README §Permissions has the fallback. If a script call is **denied**, stop and tell
-> the user which permission is missing; never work around it by hand.
+> README §Permissions has the fallback; on `evalup: needs Bun`, stop and
+> quote it. If a script call is **denied**, stop and tell the user which
+> permission is missing; never work around it by hand.
 >
 > **Every shell call, not only script calls.** One plain command per Bash
 > call — no `cd`, `&&`, `|`, heredoc, `$( )` or `/tmp` — so an allow rule can
@@ -53,7 +54,7 @@ Arguments, the mode flag among them (blank if none): $ARGUMENTS
 
 ## 0. Run modes
 
-Each mode's mechanics and every `make_plan.py` flag:
+Each mode's mechanics and every `make_plan.ts` flag:
 [references/run-modes.md](references/run-modes.md); read its section before
 any mode but `smoke`.
 
@@ -87,17 +88,16 @@ the split JSON, `plan.json`), rebuilt every run and never committed. Never
 inside the app's repo, tell the user once to add `<state-dir>/work/` — that
 folder only; the rest of the state is versioned — to their `.gitignore`.
 
-- **`convert_suite.py`** is the run's parse of the YAML: never re-type it. It leaves `${VAR}` refs unresolved (the
-  runner resolves them, so no secret reaches a file). It needs PyYAML; with `uv` on PATH it fetches it itself, else the error
-  names the fix.
-- **`validate_cases.py`** owns what a valid case is; the runner does not
+- **`convert_suite.ts`** is the run's parse of the YAML: never re-type it. It leaves `${VAR}` refs unresolved (the
+  runner resolves them, so no secret reaches a file).
+- **`validate_cases.ts`** owns what a valid case is; the runner does not
   re-lint. Fix errors in the YAML and re-convert — never in the JSON.
   `--capabilities` is required (`--no-capabilities` only with genuinely no
   profile); `--adapter` catches a label the runner could never observe; pass
   `--manifest` and `--rubrics` only when convert wrote them — a missing path
   is exit 2. Name each `label_fixes_open` entry: a label fix
   awaiting the owner.
-- **`make_plan.py`** resolves the mode via §0 into `cases`, `selecting_split`,
+- **`make_plan.ts`** resolves the mode via §0 into `cases`, `selecting_split`,
   `k` and `gate`, fills every required key, and prints the `run_id`, the
   `--out` directory and a runner command for outside Claude Code: here, run
   `evalup run-cases` with its `--plan` and `--out`. Its other flags are the
@@ -148,7 +148,7 @@ ones at k=3 with a trace store ≈ an hour; `app_calls_planned` counts
 turns).
 
 **Wait for the runner; never end the turn on a `running` run.** Launch
-`run_cases.py` in the **foreground** of one Bash call with `timeout` at its
+`run_cases.ts` in the **foreground** of one Bash call with `timeout` at its
 600000 ms maximum. An estimate over 10 minutes will reach that cap: say
 so first, as normal. Past it the harness moves the call to the background and
 stops it 30 minutes later (`run_in_background` may set up to 7200000 ms).
@@ -179,12 +179,12 @@ code, not to "non-zero".
 
 Two infra thresholds, over two denominators: the plan aborts at
 `infra_rate_abort` (0.25) of every case attempted so far, canaries included,
-so a degraded service does not burn the budget; `gate.py` closes on a
+so a degraded service does not burn the budget; `gate.ts` closes on a
 *finished* run whose `summary.infra_rate` (the non-canary cases sent) is
 above `--max-infra-rate` (0.05). On a throttled provider (429/503 walls; an exhausted
 5xx is `infra_error` whatever the case expects) fix or wait it out, or raise
 `--max-infra-rate` for that one job and say so in the report. **First read
-`gate.py`'s "same 5xx on every attempt" line** (`summary.repeated_5xx`; the
+`gate.ts`'s "same 5xx on every attempt" line** (`summary.repeated_5xx`; the
 case's `verdict.json` names the status): it may be the app's own error — a
 guard that throws looks exactly like this — which a re-run or a raised
 threshold would hide. Open its `response.json` (never on a holdout run: those
@@ -223,7 +223,7 @@ endpoint: fix `invocation.headers`, auth or endpoint, re-run before quoting.
 
 The runner always leaves `manifest.yaml`, `results.json`, `verdicts.jsonl` (the
 durable per-case record) and `verdicts_for_stats.jsonl` (its `pass`/`fail`
-subset, what `stats.py` pairs), and, when they apply,
+subset, what `stats.ts` pairs), and, when they apply,
 `routing_report.json` (a non-canary case's routing was scored),
 `reliability.json` (k > 1, never `smoke`) and `comparison.json` (`--baseline-verdicts` was given). Every
 number you quote comes from those. You add `report.md`

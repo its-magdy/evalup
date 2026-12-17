@@ -18,27 +18,25 @@ What it overrides, and nothing else:
   - the step with id `start-app`, which starts examples/quickstart/demo.ts
     --serve from the fetched plugin instead of `your_app`.
 `uses:` steps are the job's to provide: ci.yml's `ci-template` job checks out
-and sets up the same Python itself (tests/test_ci_template.py pins the two
+and sets up the same Bun itself (tests/test_ci_template.py pins the two
 jobs' actions to the same SHAs), and the app checkout is the temp repository
 built below. The loader refuses what it cannot run faithfully: a `run:` step
 holding `${{ }}`, an `if:` on one, a shell other than bash.
 
 The scenario, three passes, each on a fresh RUNNER_TEMP:
   1. no baseline yet: the regression run gates absolutely, and opens;
-  2. that run pinned (pin_baseline.py) and committed, the app repository
+  2. that run pinned (evalup pin-baseline) and committed, the app repository
      cloned fresh -- so only committed files reach the run -- and gated
      --baseline: opens, and the gate names the baseline;
   3. one case's expectation broken in that clone: the gate closes on a
      regression and the job fails;
   4. a gating case made to cover the quickstart's inferred rule
-     (dispute-window): validate_cases.py refuses it, so the job fails
+     (dispute-window): validate-cases refuses it, so the job fails
      before any run and the gate never writes its summary.
 
-Steps call `python`, which setup-python provides; here it is this
-interpreter, whose directory leads PATH. The template's own step pip-installs
-PyYAML into it, so run this from an interpreter that has pip (a venv, or the
-setup-python one in CI), and with PyYAML already present to read the
-template. Needs git and curl.
+Steps call "$EVALUP" (the fetched plugin's bin/evalup), which needs `bun`
+>= 1.4.3 on PATH, as setup-bun provides it. This runner itself needs PyYAML
+to read the template, and git and curl.
 
 Usage, from evalup/:  python3 tests/run_template.py [--keep]
 Exit 0 every pass behaved; 1 one did not; 2 the template could not be loaded.
@@ -51,7 +49,6 @@ import shutil
 import signal
 import socket
 import subprocess
-import sys
 import tempfile
 
 TESTS = pathlib.Path(__file__).resolve().parent
@@ -125,7 +122,6 @@ def run_steps(env, steps, workdir, runner_temp, overrides, replace):
         if "${{" in value:
             raise TemplateError(f"env {name} needs an override: {value}")
     base = dict(os.environ, **declared, RUNNER_TEMP=str(runner_temp))
-    base["PATH"] = os.path.dirname(sys.executable) + os.pathsep + base["PATH"]
     summary = runner_temp / "step-summary.md"
     carried, groups = {}, []
     try:
@@ -199,7 +195,7 @@ def main():
                  "APP_HEALTH_URL": f"{url}/healthz",
                  "HELPDESK_BASE_URL": url}
     replace = {"start-app": (
-        '(cd "$EVALUP_SCRIPTS/.." && nohup bun examples/quickstart/demo.ts '
+        '(cd "$(dirname "$EVALUP")/.." && nohup bun examples/quickstart/demo.ts '
         f'--serve --port {port}) > "$RUNNER_TEMP/app.log" 2>&1 &\n')}
     # Under RUNNER_TEMP in CI, so the job can upload what --keep leaves.
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="evalup-template-",
@@ -239,11 +235,10 @@ def main():
             failures.append(f"pass 1 left {len(runs)} run directories")
             return 1
         baseline = runs[0].name
-        pin = subprocess.run([sys.executable, str(ROOT / "scripts" /
-                                                  "pin_baseline.py"),
+        pin = subprocess.run([str(ROOT / "bin" / "evalup"), "pin-baseline",
                               str(runs[0])], capture_output=True, text=True)
         if pin.returncode != 0:
-            failures.append(f"pin_baseline.py exited {pin.returncode}: "
+            failures.append(f"pin-baseline exited {pin.returncode}: "
                             f"{pin.stdout}{pin.stderr}")
             return 1
         git(dev, "add", "-A")

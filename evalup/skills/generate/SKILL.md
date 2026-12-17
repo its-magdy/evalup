@@ -22,8 +22,8 @@ allowed-tools: >-
 > plugin, and never `ls`, `grep` or `cat` it from the shell: the plugin is not
 > a working directory, so those prompt, and headless a prompt is a denial.
 > Run each script as its own Bash call, spelled `evalup <name> …`
-> (`evalup run-cases` is `run_cases.py`; `evalup --help` lists them): never
-> `python3`, no `cd`, no `&&` or `; echo $?` tail. The pre-approval is
+> (`evalup run-cases` is `run_cases.ts`; `evalup --help` lists them): never
+> `bun`, no `cd`, no `&&` or `; echo $?` tail. The pre-approval is
 > `Bash(evalup *)`, and it lapses when the user next replies — a prompt
 > after that is expected, not a fault. If a script call is **denied**, stop and tell
 > the user which permission is missing; never work around it by hand.
@@ -58,7 +58,7 @@ old ones, and none changes.
 `--simulate N`: [references/simulate.md](references/simulate.md).
 
 Four documents own what they name; this file never restates them:
-[case-format.md](references/case-format.md) (schema + `validate_cases.py`'s
+[case-format.md](references/case-format.md) (schema + `validate_cases.ts`'s
 error/warning line), [suite-sizing.md](references/suite-sizing.md) (quotas, and
 what a suite this size may claim),
 [generation-method.md](references/generation-method.md) (§0–§3's evidence:
@@ -97,7 +97,7 @@ The grid maps risk, not a quota: cover every UNIT at least once, then give
 costly or frequent paths depth and rare ones one case or none. Show the grid with counts before generating, headless too, naming
 each uncovered unit, so the user can rebalance; list uncovered cells in the metadata as known gaps. Report
 coverage BY COLUMN too: a suite can cover every unit and still be 40%
-happy-path MFT with no INV (`validate_cases.py` warns above 40% in a category).
+happy-path MFT with no INV (`validate_cases.ts` warns above 40% in a category).
 
 **Design findings are the grid's third input.** Read `findings.md` from the
 state location (discover writes it beside the profile). Every numbered design
@@ -300,8 +300,8 @@ catches a stale `dataset.yaml`.
 scripts read all but `rules` and check each count against the case files:
 
 ```yaml
-schema_version: 1           # every state file declares it; validate_cases.py warns without it
-dataset_version: 1          # int; make_plan.py pins it into the run manifest
+schema_version: 1           # every state file declares it; validate_cases.ts warns without it
+dataset_version: 1          # int; make_plan.ts pins it into the run manifest
 label_fixes: []             # fixes awaiting the owner (label-lifecycle.md)
 prelook_fixes: []           # written by prelook-fix only
 cases: 12                   # total case files

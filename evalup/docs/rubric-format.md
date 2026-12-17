@@ -51,7 +51,7 @@ not an optional extra.
 
 An `unknown` verdict is the judge saying the criterion, or its inputs, could
 not decide this case (`agents/judge.md` rules 2, 3, 4 and 9). It gets no score,
-and `scripts/score_agreement.py` (`score_group`) drops it from the
+and `scripts/score_agreement.ts` (`score_group`) drops it from the
 2x2 before computing TPR, TNR and kappa, reporting it as a separate count and
 warning above 10% of a rubric's verdicts. Treat a high `unknown` rate as a
 finding about the criterion, not noise to filter.
@@ -133,7 +133,7 @@ total") — those belong in `profile.yaml`'s business-rule oracles and
 per-case label at all. Such a rule carries a `check:` in profile.yaml
 (`must_contain` / `must_not_contain` entries), and a case lists it in
 `answer.rules` and copies the entries; the answer layer scores them and
-`rule_report.py` reports them under the rule's id (#26). A rule that does
+`rule_report.ts` reports them under the rule's id (#26). A rule that does
 need interpretation is a `form: criteria` criterion tagged `rule: <id>`:
 its verdict is reported under that id too, provisional like every judged
 verdict, and the tag never reaches the judge's prompt. A rubric DAG node
@@ -158,7 +158,7 @@ body can carry the longer story).
 **Ids.** Use lowercase words joined by hyphens: `rubric_id: billing-answer`,
 file `rubrics/billing-answer.md`. A case pins a revision as
 `<rubric_id>-v<version>` (`billing-answer-v2`, case-format.md's convention).
-`run_cases.py` strips a trailing `-v<digits>` from the reference before
+`run_cases.ts` strips a trailing `-v<digits>` from the reference before
 comparing it with the calibration sidecar's `rubrics_measured` (`RUBRIC_PIN`, and the
 calibration check beside it), so: never end a `rubric_id` in `-v<digits>`,
 and write the same `rubric_id` byte for byte in the file, the case pins and
@@ -177,7 +177,7 @@ so the numbers are for whoever reads the DAG walk's result.
 put few-shot examples in the node's `criterion` text, or in the body.
 
 A complete, valid DAG rubric using every field (the judge reads the nodes; the
-header and `status:` are record-keeping — `convert_suite.py` parses the
+header and `status:` are record-keeping — `convert_suite.ts` parses the
 frontmatter, and only the criteria form's fields are read at run time):
 
 ```yaml
@@ -197,7 +197,7 @@ status:                            # per-rubric calibration state — ALL active
   tnr: 0.93                        # judge.calibration block records the
   kappa: 0.84                      # aggregate; this block is the per-rubric
   last_checked: 2026-07-15         # detail feeding it). Every number in this
-                                   # block is COPIED FROM score_agreement.py's
+                                   # block is COPIED FROM score_agreement.ts's
                                    # per-rubric output, never estimated by hand
                                    # or by a model reading its own labels.
 
@@ -266,7 +266,7 @@ self_test:                         # graded before any case; both must come out 
 ---
 ```
 
-What `validate_cases.py --rubrics` checks: 1–12 criteria, snake_case ids,
+What `validate_cases.ts --rubrics` checks: 1–12 criteria, snake_case ids,
 unique; each `question` a non-empty string (one question — a criterion that
 can fail for either of two reasons is the double-barreled node above: split
 it); `self_test.good` and `.bad` both present, each with `user`, `answer` and
@@ -277,7 +277,7 @@ below). `canary_guard: true` keeps rule 6's meaning on a case whose
 
 How a case's verdict follows from its criteria: any checked `fail` →
 `fail`; every criterion a checked `pass` → `pass`; otherwise the case is
-`unjudged`. A verdict is `provisional` until `score_agreement.py`'s sidecar
+`unjudged`. A verdict is `provisional` until `score_agreement.ts`'s sidecar
 holds a calibration for **this `rubric_id`, this file's `version` and the
 judge's resolved model id** — so a version bump, or a new model behind the
 alias, sends a rubric back to provisional until it is recalibrated. No judged
@@ -298,7 +298,7 @@ before the edit with one after (judge-run.md §7), and a pass already
 planned keeps its snapshot: the edit takes effect at the next `plan` (or
 `--restart`). The same holds for the frontmatter's record-keeping fields
 and the body. A criterion's `rule:` tag never reaches the judge's prompt,
-so moving it changes `rule_report.py`'s attribution, never a verdict: no
+so moving it changes `rule_report.ts`'s attribution, never a verdict: no
 bump either.
 
 The quickstart ships one: `examples/quickstart/.evalup/rubrics/grounded-answer.md`.
@@ -345,7 +345,7 @@ applied per rubric:
    was calibrated against last quarter's traffic mix is not calibrated
    against this quarter's. Recalibration cadence: every 2–4 weeks, or
    immediately if a canary case starts failing.
-   `${CLAUDE_PLUGIN_ROOT}/scripts/score_agreement.py` computes all three from
+   `${CLAUDE_PLUGIN_ROOT}/scripts/score_agreement.ts` computes all three from
    the labelled lines and applies the floors: TPR and TNR ≥ 0.90 (this doc's
    number), κ ≥ 0.60 (Landis & Koch's "substantial" boundary — the docs set no
    κ floor, so it is deliberately the weakest of the three), ≥ 100 labelled
@@ -438,7 +438,7 @@ friends:
 
 - `${CLAUDE_PLUGIN_ROOT}/docs/judge-run.md` — the run-time judge's design:
   the criteria form with a self-test, graded in one call per case by
-  `scripts/judge_run.py` and the run skill, and the three states `unjudged`
+  `scripts/judge_run.ts` and the run skill, and the three states `unjudged`
   / `provisional` / `calibrated`.
 - `${CLAUDE_PLUGIN_ROOT}/agents/judge.md` — executes one node at a time; owns
   the runtime contract (reasoning-before-verdict, evidence quoting, unknown,

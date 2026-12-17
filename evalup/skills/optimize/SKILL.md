@@ -24,8 +24,8 @@ allowed-tools: >-
 > plugin, and never `ls`, `grep` or `cat` it from the shell: the plugin is not
 > a working directory, so those prompt, and headless a prompt is a denial.
 > Run each script as its own Bash call, spelled `evalup <name> …`
-> (`evalup run-cases` is `run_cases.py`; `evalup --help` lists them): never
-> `python3`, no `cd`, no `&&` or `; echo $?` tail. The pre-approval is
+> (`evalup run-cases` is `run_cases.ts`; `evalup --help` lists them): never
+> `bun`, no `cd`, no `&&` or `; echo $?` tail. The pre-approval is
 > `Bash(evalup *)`, and it lapses when the user next replies — a prompt
 > after that is expected, not a fault. If a script call is **denied**, stop and tell
 > the user which permission is missing; never work around it by hand.
@@ -70,7 +70,7 @@ Two terms, used exactly:
   included (`docs/judge-run.md` §8). Until a run scores `judged`, rows 1
   and 2's ~100 bar therefore never apply; every objective is deterministic.
 - **Usable case count**: `summary.usable_by_split.full` +
-  `summary.by_split.holdout`, both from what `validate_cases.py` prints
+  `summary.by_split.holdout`, both from what `validate_cases.ts` prints
   (convert and validate as `${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md` §1
   does). A usable training case is human-accepted (`review.status:
   accepted`, a human `review.by`), has `gating` true, and is not a canary
@@ -82,9 +82,9 @@ Each refusal names its unlock, as a command:
 
 | # | Precondition | Unmet → unlock |
 |---|---|---|
-| 1 | `judge.status: calibrated` when any objective dimension is judge-scored. Check the evidence, not the flag: `paths.judge_calibration`'s sidecar (`score_agreement.py --write`) derives it; a `calibrated` profile without one is hand-set, and the runner refuses it. An uncalibrated judge as a target yields a confidently worse app. | `/evalup:analyze --label` until the sidecar backs it |
+| 1 | `judge.status: calibrated` when any objective dimension is judge-scored. Check the evidence, not the flag: `paths.judge_calibration`'s sidecar (`score_agreement.ts --write`) derives it; a `calibrated` profile without one is hand-set, and the runner refuses it. An uncalibrated judge as a target yields a confidently worse app. | `/evalup:analyze --label` until the sidecar backs it |
 | 2 | Usable case count ≥ ~100 with any judge-scored objective, ≥ ~50 when every objective is deterministic (Bayesian gating). | `/evalup:generate --layer <layer> --count <N>` (adds beside the existing cases, changes none), then its §3 review: a human accepts each training case and flips `gating` in the same edit — never a holdout case, which reading unseals |
-| 3 | A sealed holdout exists: `by_split.holdout` ≥ 20% of the usable count (generate §4's share; 10 at the 50-case floor). Generate skips the holdout below 25 cases, so a suite that grew past 50 may still have none. A seal with fewer looks left than step 4 needs counts as none. | `/evalup:generate --layer <layer> --count <N>` on a layer the suite is thin on. §4 seals ⌈0.2 × (E + N)⌉ − H₀ of the N fresh, unread cases (E = the suite's cases now, H₀ = its holdout now), so any N ≥ ⌈(E − 5H₀)/4⌉ (⌈E/4⌉ with no holdout) with E + N ≥ 25 reaches the bar — e.g. 11 usable training cases, no holdout, N = 50: 13 sealed against a bar of 12.2 (20% of the 50 alone, 10, would miss it). Step 4's power check may ask for more. The addition bumps `dataset_version` (so does the reseal below), so `gate.py` refuses the pinned baseline until a new `/evalup:run --regression` is pinned (run §4): one more regression run in the unlock's cost. With no holdout, run step 4's H = 0 form before refusing here (once loop step 1 has picked a cluster; both only read), so the refusal states the n needed; looks spent → `/evalup:analyze --unseal`; a check fix before any look → `evalup prelook-fix` (generate §4) |
+| 3 | A sealed holdout exists: `by_split.holdout` ≥ 20% of the usable count (generate §4's share; 10 at the 50-case floor). Generate skips the holdout below 25 cases, so a suite that grew past 50 may still have none. A seal with fewer looks left than step 4 needs counts as none. | `/evalup:generate --layer <layer> --count <N>` on a layer the suite is thin on. §4 seals ⌈0.2 × (E + N)⌉ − H₀ of the N fresh, unread cases (E = the suite's cases now, H₀ = its holdout now), so any N ≥ ⌈(E − 5H₀)/4⌉ (⌈E/4⌉ with no holdout) with E + N ≥ 25 reaches the bar — e.g. 11 usable training cases, no holdout, N = 50: 13 sealed against a bar of 12.2 (20% of the 50 alone, 10, would miss it). Step 4's power check may ask for more. The addition bumps `dataset_version` (so does the reseal below), so `gate.ts` refuses the pinned baseline until a new `/evalup:run --regression` is pinned (run §4): one more regression run in the unlock's cost. With no holdout, run step 4's H = 0 form before refusing here (once loop step 1 has picked a cluster; both only read), so the refusal states the n needed; looks spent → `/evalup:analyze --unseal`; a check fix before any look → `evalup prelook-fix` (generate §4) |
 | 4 | `stage: stable` (a pre-#42 `traffic`/`production` counts as stable). At `early`, route-target and tool boundaries still move, so a gain is indistinguishable from drift. | `/evalup:discover` — its §6 sets `stage` once the user confirms the boundaries hold |
 | 5 | A budget, and its meter (below). | `/evalup:optimize --budget $N`, or ask |
 | 6 | White-box prompt access, and an edit that reaches the running app (below). | none: gray-box or `repo_access: read-only` → recommendations only, written to findings |
@@ -100,7 +100,7 @@ rebuild or restart (compiled-in, embedded, or read once at startup — e.g.
 No adapter field records this; if neither file says, ask before the first
 edit.
 
-**What `--budget $N` meters**: dollars, from `score_cost.py`'s `cost.usd` for
+**What `--budget $N` meters**: dollars, from `score_cost.ts`'s `cost.usd` for
 each run (analyze §What it cost): `cost.all_repeats.usd` when it is priced
 (every repeat), else `cost.usd` × the run's `k` — one representative
 repeat times k, which overstates a cached app. A holdout run's cases are
@@ -124,7 +124,7 @@ gate.
 time, printed, then "Proceed?" (skipped under a pre-approved budget). Build
 the regression plan (`--single-turn` as step 4 runs it), the plain
 regression plan (step 5's pin run after a keep) and the holdout plan (k = 3)
-as run §1 does, and `run_cases.py --dry-run` each: no app call, no look.
+as run §1 does, and `run_cases.ts --dry-run` each: no app call, no look.
 Against a dollar budget, give each dry run `--cost-from <the latest priced
 regression run's cost.json>` (by run id; not the pinned baseline) and sum the runs' `estimate.usd` (`usd_max`
 worst case) as the messages sum below; judge calls are not in it.
@@ -359,7 +359,7 @@ With R, P and H their `app_calls_planned`:
    previous champion and later looks of this seal are outside the bound:
    say so in their reports), then pin the **regression run** —
    never a holdout run: a later regression diff against a holdout run pairs
-   zero case ids and `stats.py` dies. It is step 4's run when that was a plain `/evalup:run --regression`
+   zero case ids and `stats.ts` dies. It is step 4's run when that was a plain `/evalup:run --regression`
    of this edit (no `--targeted`, no `--single-turn`); otherwise run one now.
    Pin it with
    `evalup pin-baseline reports/<run-id>`,

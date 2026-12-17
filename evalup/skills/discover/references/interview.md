@@ -33,11 +33,11 @@ that signature in `confirmed_by_human.answered_by` (who gave the answers);
 it confirms no rule and accepts no case, so ask the owner in person for
 those (an owner who is not in this session signs per
 `${CLAUDE_PLUGIN_ROOT}/skills/generate/references/label-lifecycle.md`
-§The owner is not in this session), and `validate_cases.py` refuses a delegate's signature in
+§The owner is not in this session), and `validate_cases.ts` refuses a delegate's signature in
 `confirmed_by` or a case's `review.by`. An unconfirmed rule never gates:
-`validate_cases.py --profile` refuses a `gating` case or a canary (whose
+`validate_cases.ts --profile` refuses a `gating` case or a canary (whose
 fail aborts the run) that `covers` one (`unconfirmed_rule_gates`). One
-exception: `gate.py --min-pass-rate` counts every scored non-canary case,
+exception: `gate.ts --min-pass-rate` counts every scored non-canary case,
 `gating: false` included; `summary.traceability.unconfirmed_non_gating`
 lists those. For a rule with a `contradiction:`, ask which side is right;
 the answer is a design finding (a bug in the code, or a stale doc) and,

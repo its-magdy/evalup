@@ -18,11 +18,11 @@ at run time (`runner-contract.md` §5.4). This note is the shape of the pass
 that judges after a run, the files it writes, and the walls that keep its
 verdicts out of every number a decision is made on.
 
-**What does not change.** `run_cases.py` stays deterministic and Claude-free:
+**What does not change.** `run_cases.ts` stays deterministic and Claude-free:
 it does not call the judge, its `judged` row and reason strings stay as they
 are, `verdict.json` is never rewritten, and `verdicts_for_stats.jsonl` is
 still built from the runner's own case verdicts only. No scorer changes, and
-`SCORING_VERSION` stays 1. `gate.py`, `stats.py` and `run_history.py` do not
+`SCORING_VERSION` stays 1. `gate.ts`, `stats.ts` and `run_history.ts` do not
 read anything this pass writes in v1. The README's "CI can gate without
 Claude" stays true.
 
@@ -31,7 +31,7 @@ Claude" stays true.
 Every case that pins a rubric (`expect.answer.rubric`) ends the pass in
 exactly one state:
 
-| State | When | Shown | Counts in `stats.py`, `gate.py`, optimize |
+| State | When | Shown | Counts in `stats.ts`, `gate.ts`, optimize |
 |---|---|---|---|
 | `unjudged` | no judge pass ran; the case was not selected (§5); the rubric failed its self-test (§3); the judge said `unknown`, refused, or returned output that fails §4's checks; the model id could not be resolved (§7) | the reason, one line | never |
 | `provisional` | judged, every check in §4 held, but §6's calibration conditions do not all hold | the verdict, per-criterion verdicts and the quoted evidence, under a PROVISIONAL banner | never |
@@ -101,7 +101,7 @@ self_test:                         # §3: graded before any case is
 ---
 ```
 
-Rules the code PR's linter (`validate_cases.py`, rubric files) enforces:
+Rules the code PR's linter (`validate_cases.ts`, rubric files) enforces:
 
 - `criteria` is 1–12 entries; ids are snake_case and unique; a `question`
   is one question (a criterion that can fail for either of two reasons is
@@ -127,7 +127,7 @@ checks against the self-test's own inputs.
 
 **A missing or unchecked self-test reply is a failed self-test**, and the
 skill launches no case call on a rubric until both of its self-test replies
-are recorded and `judge_run.py record` has reported them passing, so a
+are recorded and `judge_run.ts record` has reported them passing, so a
 failed self-test spends no case calls. `plan` materialises each answer as
 `selftest/<rubric_id>/<good|bad>/` holding `request.json`, `answer.txt`,
 `response.json` and `expect.json` (reference only), the same file names a
@@ -184,7 +184,7 @@ writes `"unknown"` (§7).
     "reasoning": "...", "evidence": []}]}
 ```
 
-`judge_run.py record` (§5) checks each reply before it counts. **A
+`judge_run.ts record` (§5) checks each reply before it counts. **A
 criterion verdict survives only if every check holds**, and a failed check
 turns that criterion into `unknown` with the check's name as its reason:
 
@@ -210,10 +210,10 @@ skill never edits a verdict or composes one.
 ## 5. The pass, step by step, and where it lives on disk
 
 The pass runs **after** the run, in the run skill, in the same turn (headless
-one-turn, §10). One new CLI, `scripts/judge_run.py`, stdlib-only, does every
+one-turn, §10). One new CLI, `scripts/judge_run.ts`, stdlib-only, does every
 deterministic step; the skill does only the launches.
 
-1. **`judge_run.py plan reports/<run-id> --rubrics <state>/rubrics`**
+1. **`judge_run.ts plan reports/<run-id> --rubrics <state>/rubrics`**
    selects the cases, snapshots each rubric (id, version, sha256 of the
    file bytes), checks the self-test blocks, prints the estimate (§11) and
    writes `judge/plan.json`, creating `judge/inbox/` for the replies.
@@ -224,11 +224,11 @@ deterministic step; the skill does only the launches.
 3. The skill writes each judge message, verbatim, to
    `judge/inbox/<case-id>.txt` (a self-test's as
    `selftest-<rubric_id>-<good|bad>.txt`) with the Write tool, then runs
-   **`judge_run.py record reports/<run-id> --case <id>|--self-test <rubric>:<good|bad> --reply-file <that path>`**,
+   **`judge_run.ts record reports/<run-id> --case <id>|--self-test <rubric>:<good|bad> --reply-file <that path>`**,
    which extracts and checks the reply (§4), stamps it with the plan's
    rubric sha256, and writes it under `judge/replies/`. A re-record of the
    same case replaces its file (last wins, as a resumed pass needs).
-4. **`judge_run.py merge reports/<run-id> [--calibration <sidecar>]`**
+4. **`judge_run.ts merge reports/<run-id> [--calibration <sidecar>]`**
    applies §3, the fold in §1 and §6, and writes `judge/judged.json`.
    It is rerunnable and derived from `plan.json` + `replies/` only, like
    `verdicts.jsonl` from the case dirs (contract §9(a)). A reply whose
@@ -241,7 +241,7 @@ it pins a rubric, has an answer, and none of its layer rows is `fail`,
 `error`, `infra_error` or `infra_incomplete`: its scripted layers passed or
 could not check the answer, so a judge verdict is new information. Reading
 the rollup is not enough: a layer `error` rolls the case up `unscored` above
-a sibling `fail` (`run_cases.py`'s rollup), and a scorer error is a number
+a sibling `fail` (`run_cases.ts`'s rollup), and a scorer error is a number
 nobody should quote. A `fail` case is already failing; `infra_*` and
 `skipped` cases have no answer to judge. The others are listed in
 `plan.json` as `unjudged` with that reason.
@@ -254,13 +254,13 @@ The files, all under the run directory, none of them the runner's:
 ```
 reports/<run-id>/
   judge/
-    plan.json                     # judge_run.py plan: selection, rubric snapshots, estimate
+    plan.json                     # judge_run.ts plan: selection, rubric snapshots, estimate
     selftest/<rubric_id>/good/    # the self-test's inputs, materialised as files
     selftest/<rubric_id>/bad/     #   so the judge reads paths and §4 can check quotes
     inbox/<case-id>.txt           # the judge's message, verbatim, as the skill wrote it
     replies/<case-id>.json        # one checked reply per judged case
     replies/selftest-<rubric_id>-<good|bad>.json
-    judged.json                   # judge_run.py merge: the pass's one result file
+    judged.json                   # judge_run.ts merge: the pass's one result file
 ```
 
 `judged.json`, schema `evalup/judged/1`:
@@ -289,7 +289,7 @@ reports/<run-id>/
 `judge/` is outside the runner's tree on purpose: contract §6 lists the
 files the runner writes and `--verify` checks those, the same way
 `report.md` sits beside them unlisted. The code PR adds a test that
-`--verify` and `gate.py` pass byte-identically with a `judge/` directory
+`--verify` and `gate.ts` pass byte-identically with a `judge/` directory
 present.
 
 ## 6. When a verdict is `calibrated`
@@ -311,7 +311,7 @@ that fails is written as `not_calibrated_because`:
    with `app model undeclared`: a Claude app whose model never reached the
    manifest must not skip the check.
 
-**The sidecar grows two keys** (`score_agreement.py --write`, schema `/2`):
+**The sidecar grows two keys** (`score_agreement.ts --write`, schema `/2`):
 annotation rows gain `rubric_version` and `judge_model_id`, and both join
 **the dedupe key** (today `(rubric_id, node_id, case_id or trace_id)`,
 latest wins) **and the group key** (today `rubric_id` alone). Without the
@@ -350,7 +350,7 @@ question 1 says why it is still the v1 choice and how #27 checks it.
 **The key.** `_common.judge_key(judged)` is the one comparability rule for
 judged verdicts, like `scoring_key` for the runner's:
 `(judge_version, resolved_model_id, sorted (rubric_id, version, sha256))`.
-`judge_run.py diff <judged A> <judged B>` compares two passes: it refuses
+`judge_run.ts diff <judged A> <judged B>` compares two passes: it refuses
 (exit 2, `{"error": …}`, naming the field) when the judge keys differ, when
 the two runs' `scoring_key`s or `dataset_version`s differ, or when either
 side is not `evalup/judged/1`. When it is legal it reports, per state, the
@@ -366,28 +366,28 @@ do not move when the judge's rules do.
 
 ## 8. The walls: no judged verdict reaches a decision in v1
 
-`provisional` must never gate, feed `stats.py` or feed an optimize
+`provisional` must never gate, feed `stats.ts` or feed an optimize
 objective. In v1 the same holds for `calibrated`, because no live
 calibration has been measured yet (issue item 5). The walls are structural,
 not a flag someone could flip:
 
-- **`stats.py`** reads `verdicts_for_stats.jsonl`, which the runner
+- **`stats.ts`** reads `verdicts_for_stats.jsonl`, which the runner
   regenerates from the case directories (contract §9(a)). The judge pass
   writes nothing the runner reads and never touches that file, `verdicts.jsonl`,
   `results.json` or any `verdict.json`. The runner's `comparison.json` is
   computed before the pass exists.
-- **`gate.py`** reads `results.json` and `--verify`. It does not open
+- **`gate.ts`** reads `results.json` and `--verify`. It does not open
   `judge/`. Its "judged layers: unjudged (…)" line keeps reading the
   runner's reason.
 - **optimize** keeps precondition #1 and its refusal of judged objectives
   (`optimize/SKILL.md`). The code PR adds one sentence there: `judged.json`
   is never an objective, a keep signal or a reason to revert. Its holdout
-  gate is `stats.py --noise-floor`, which the first wall already covers.
-- **`run_history.py`** keys and counts on manifests and `results.json`; it
+  gate is `stats.ts --noise-floor`, which the first wall already covers.
+- **`run_history.ts`** keys and counts on manifests and `results.json`; it
   does not read `judge/`.
 - **CI** never runs the pass: it needs Claude. CI's gate is unchanged.
 
-The later, opt-in gate (not v1): `gate.py --judged <judged.json>` closing
+The later, opt-in gate (not v1): `gate.ts --judged <judged.json>` closing
 on a `calibrated` `fail` of a `gating: true` case, once #27 has measured a
 live calibration and the owner has decided its bar. Nothing in v1 reads a
 `calibrated` verdict to decide anything; it is a label on a report.
@@ -408,7 +408,7 @@ live calibration and the owner has decided its bar. Nothing in v1 reads a
   counted apart. A canary judged `fail` sends every case on its rubric to
   `unjudged ("judge canary <case-id> failed")`, naming the canary so its
   reply can be found. Unlike the runner's exit 4 it voids only that
-  rubric's judged verdicts: the runner's exit, `gate.py` and the scripted
+  rubric's judged verdicts: the runner's exit, `gate.ts` and the scripted
   counts stay as the runner wrote them. The self-test is the canary that
   always runs.
 - **Holdout.** Never selected: `unjudged ("sealed holdout")`. Judging a
@@ -423,7 +423,7 @@ live calibration and the owner has decided its bar. Nothing in v1 reads a
 ## 10. Headless: one turn
 
 The run skill does the whole pass in the turn that ran the suite: run
-(or `wait_run.py`), `judge_run.py plan`, the launches, `record` per reply,
+(or `wait_run.ts`), `judge_run.ts plan`, the launches, `record` per reply,
 `merge`, then the report. Every script call is a pre-approved
 `evalup *` command, one plain command per
 call: the run skill forbids a heredoc or a pipe, so the reply reaches
@@ -436,7 +436,7 @@ the run: every case is `unjudged ("judge launch denied")`, `merge` still
 writes `judged.json`, and the report says so.
 
 `--no-judge` skips the pass; a run with no rubric case prints nothing about
-it. A run that outlives its turn and comes back through `wait_run.py` is
+it. A run that outlives its turn and comes back through `wait_run.ts` is
 judged in the turn that sees it finish.
 
 ## 11. Cost, printed before the first call
@@ -531,13 +531,13 @@ The quickstart's `profile.yaml` lists `grounded-only` as the rule that
 
 ## 15. What the code PR changes
 
-- `scripts/judge_run.py` (new CLI: `plan`, `record`, `merge`, `diff`), so 22
+- `scripts/judge_run.ts` (new CLI: `plan`, `record`, `merge`, `diff`), so 22
   CLIs; `_common.JUDGE_VERSION` and `_common.judge_key`.
-- `scripts/score_agreement.py`: sidecar `/2` (§6); reads `rubric_version`
+- `scripts/score_agreement.ts`: sidecar `/2` (§6); reads `rubric_version`
   and `judge_model_id` from rows.
-- `scripts/run_cases.py`: `check_judge_calibration` accepts `/2`. Nothing
+- `scripts/run_cases.ts`: `check_judge_calibration` accepts `/2`. Nothing
   else in the runner.
-- `scripts/validate_cases.py`: rubric files of `form: criteria` (§2).
+- `scripts/validate_cases.ts`: rubric files of `form: criteria` (§2).
 - `agents/judge.md`: the criteria form and the reply contract (§4); its
   "a run never launches it" becomes true of the runner only.
 - `skills/run/SKILL.md`: the pass (§10) in as few lines as it takes,
@@ -572,12 +572,12 @@ From #23, plus the ones this design's walls owe:
 2. **No judged verdict moves a decision.** The same run directory, with and
    without a `judge/` holding a `fail` on a `gating: true` case, run twice —
    once with `state: "provisional"`, once with `state: "calibrated"`:
-   `gate.py`'s exit code and output, `verdicts_for_stats.jsonl`,
-   `results.json`, `--verify` and `stats.py`'s output on the runner's
+   `gate.ts`'s exit code and output, `verdicts_for_stats.jsonl`,
+   `results.json`, `--verify` and `stats.ts`'s output on the runner's
    `verdicts_for_stats.jsonl` are byte-identical. The same for a judge
    canary `fail`.
 3. **A model-id change refuses the diff.** Two `judged.json` alike but for
-   `resolved_model_id`: `judge_run.py diff` exits 2 naming
+   `resolved_model_id`: `judge_run.ts diff` exits 2 naming
    `resolved_model_id`. The same for a rubric's `version` and its `sha256`.
 4. **The self-test blocks a judge that passes its known-bad answer.** A
    fixture reply grading `bad` `pass` on a `fails` criterion: every case on
@@ -601,7 +601,7 @@ From #23, plus the ones this design's walls owe:
 10. **`--max-calls`**: over the cap, the extra cases are `unjudged` with the
     budget reason, in plan order; self-test calls and retries count.
 11. **Quickstart end to end without Claude** (§14), plus the existing
-    `validate_cases.py --strict` 0/0 over the example with the rubric file.
+    `validate_cases.ts --strict` 0/0 over the example with the rubric file.
 12. **Plugin layout:** run's `allowed-tools` lists `Agent(evalup:judge)`;
     the first-session budget test still passes.
 13. **Live, by hand, once:** the quickstart headless in one turn shows a
@@ -639,10 +639,10 @@ unless the owner says otherwise.
    `unscored`, and a judged rule is a criterion tagged `rule: <id>` in the
    case's one call, so the budget holds. `judged.json` carries each
    rubric's `criterion_rules` from the plan's snapshot, and
-   `rule_report.py` reports the criterion's verdict under the rule's id.
-5. **How `gate.py` treats judged layers at first.** **Recommended: not at
+   `rule_report.ts` reports the criterion's verdict under the rule's id.
+5. **How `gate.ts` treats judged layers at first.** **Recommended: not at
    all in v1** (§8), including `calibrated`. After #27 measures a live
-   calibration, `gate.py --judged` as an opt-in, decided then with its
+   calibration, `gate.ts --judged` as an opt-in, decided then with its
    numbers in hand.
 6. **Judge the `fail` cases by default?** They are what a calibration sample
    needs most, but they cost calls and cannot change a verdict that already
@@ -667,18 +667,18 @@ unless the owner says otherwise.
 - Judging the DAG form at run time; `GEvalNode` scores at run time.
 - Judge disagreement across repeats; per-repeat judging.
 - A cross-family judge (a Claude Code subagent cannot leave the family).
-- `run_history.py` series over judged verdicts.
+- `run_history.ts` series over judged verdicts.
 - Judging holdout cases.
 
 ## 19. As built: details the design left open
 
 - **Rubric files reach the pass as JSON.** Every script but
-  `convert_suite.py` is stdlib-only, so it parses the frontmatter
+  `convert_suite.ts` is stdlib-only, so it parses the frontmatter
   (`--rubrics-dir`; a state dir with `rubrics/` also gets a `rubrics` key and,
   under `--split-dir`, `rubrics.json`). `plan --rubrics` takes a directory
-  (it runs `convert_suite.py --rubrics-dir`, as `--probe` does with the
+  (it runs `convert_suite.ts --rubrics-dir`, as `--probe` does with the
   adapter) or that JSON; the run skill passes `<work-dir>/rubrics.json`, the
-  run's own parse. The rules of §2 live in `scripts/_rubric.py`, shared by
+  run's own parse. The rules of §2 live in `scripts/_rubric.ts`, shared by
   the linter and `plan`.
 - **The judge never reads the rubric file.** `plan.json` carries each
   launch's prompt, with the criteria inline and the case's files listed.

@@ -22,8 +22,8 @@ paired tests; "no keep" without saying that reads as "the
 tool doesn't work." Always translate: what effect size is detectable at this
 n, and what n the user needs for the effect they care about (with the generate
 command to get there) — before the noise pair, not after a refused look:
-`stats.py --holdout-power` (optimize step 4; with no holdout yet,
-`--holdout-power 0 --cluster-rate R` still gives the n). `stats.py` applies one rule at every n — exact
+`stats.ts --holdout-power` (optimize step 4; with no holdout yet,
+`--holdout-power 0 --cluster-rate R` still gives the n). `stats.ts` applies one rule at every n — exact
 Bayesian P(improvement) against the stated threshold, with an exact one-sided
 sign test alongside — rather than switching methods at some n. That is
 deliberate: CLT-based intervals are unreliable at small n, and a gate that
@@ -37,17 +37,17 @@ an *unchanged* app with 10–30% flaky cases was kept on 6–20% of holdout look
 flag for an exploratory loop that is not spending the holdout), the holdout
 runs at k = 3, and the champion is run on the holdout twice before the first
 candidate: a candidate that changed no more cases than those two runs
-disagree on is "no evidence" (`stats.py --noise-floor`, a count, not a
-judgment). Simulated with `stats.py`'s own functions (holdouts of 20–200
+disagree on is "no evidence" (`stats.ts --noise-floor`, a count, not a
+judgment). Simulated with `stats.ts`'s own functions (holdouts of 20–200
 cases, 10–30% of them flaky at the worst case), that keeps a no-op on at most
 2.4% of looks (20 000 trials; 2.9% in the test's own 3 000-trial cells);
-`stats.py` states 3% per look as its bound, 6% for the bar alone. **Both
+`stats.ts` states 3% per look as its bound, 6% for the bar alone. **Both
 are the model's numbers, not guarantees.** The model has independent flaky
-cases (as `stats.py` treats every case) and a fixed champion. Six of twenty
+cases (as `stats.ts` treats every case) and a fixed champion. Six of twenty
 cases that flip *together* — one shared dependency — give 12.5% per look and
 21.9% over three, by exact enumeration (a pinned test); and after a keep the
 noise pair describes the previous champion, so later looks are outside the
-bound. Say so wherever the bound is quoted (`stats.py` prints it as
+bound. Say so wherever the bound is quoted (`stats.ts` prints it as
 `multi_look_assumptions`).
 
 **Multiple-comparisons honesty.** Every holdout look spends validity (garden

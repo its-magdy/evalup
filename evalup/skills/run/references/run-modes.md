@@ -1,6 +1,6 @@
 # Run Modes
 
-One execution engine — `${CLAUDE_PLUGIN_ROOT}/scripts/run_cases.py`, spec in
+One execution engine — `${CLAUDE_PLUGIN_ROOT}/scripts/run_cases.ts`, spec in
 `${CLAUDE_PLUGIN_ROOT}/docs/runner-contract.md`. These four modes are named
 selections + gate policies the skill resolves into that runner's `plan.json`
 (SKILL.md §1); nothing else about the engine changes per mode.
@@ -28,7 +28,7 @@ No mode flag behaves as `regression` (full suite, hard gate). There is no
   moving target and the run non-diffable across edits; the whole point of a
   fixed tag is that "smoke got worse" means the app changed, not that the
   sample changed.
-- **k**: fixed at 1. `--k` is refused under `--smoke` (`make_plan.py` exits 2:
+- **k**: fixed at 1. `--k` is refused under `--smoke` (`make_plan.ts` exits 2:
   reliability isn't what this cadence buys you — speed is); pass
   `--regression --k N` instead if you want repeats.
 - **Gate**: soft. The caller (a human, or the debounced PostToolUse hook —
@@ -54,14 +54,14 @@ No mode flag behaves as `regression` (full suite, hard gate). There is no
   `${CLAUDE_PLUGIN_ROOT}/skills/generate/SKILL.md` §4).
 - **k**: ≥3 by default so `pass^k` (all k repeats succeed — the reliability
   number; a single-run pass rate hides flakiness) is meaningful; computed by
-  `${CLAUDE_PLUGIN_ROOT}/scripts/reduce_repeats.py` over the per-case repeated
+  `${CLAUDE_PLUGIN_ROOT}/scripts/reduce_repeats.ts` over the per-case repeated
   verdicts (also emits pass@k and the pass@k−pass^k flakiness gap). `--k` may
   override with any k ≥ 1 and nothing warns; below 3, pass^k loses meaning,
   so say so in the report.
 - **A pass is not an answer checked.** Each repeat rolls up on its own
   (runner-contract §10's rollup, rule 5): a repeat that ended on approval
   cards with no text has its `answer` row `unscored` (#103) and still passes
-  on its tools, so the case counts as a pass in pass^k. `gate.py`'s `unscored`
+  on its tools, so the case counts as a pass in pass^k. `gate.ts`'s `unscored`
   counts cases whose verdict is `unscored`, never layer rows, so it can read 0
   beside such a repeat. Read `verdict.json`'s `repeats[].layers` and say in
   the report how many passing cases had an `unscored` `answer` row in any
@@ -121,7 +121,7 @@ No mode flag behaves as `regression` (full suite, hard gate). There is no
   call reads these folded verdicts, and at k=1 one flaky retry could decide
   a keep.
 - **Gate**: **decision**, not pass/fail against a fixed floor. The
-  keep/revert call is the `stats.py --noise-floor` run that
+  keep/revert call is the `stats.ts --noise-floor` run that
   `${CLAUDE_PLUGIN_ROOT}/skills/optimize/SKILL.md` step 5 ("Gate on holdout")
   makes itself (exact Bayesian P(improvement) ≥ 0.95 + the champion noise
   floor, exact one-sided sign test reported) — **not** the runner's
@@ -156,7 +156,7 @@ No mode flag behaves as `regression` (full suite, hard gate). There is no
 ## Release validation: `regression`, then `holdout`
 
 Not a mode — two runs, in this order. (A `--full` mode used to stand for this
-pair; it was removed because one plan cannot hold both, and `make_plan.py
+pair; it was removed because one plan cannot hold both, and `make_plan.ts
 --mode full` now exits 2 with this hint. A hand-kept `plan.json` with `mode:
 full` is refused the same way.)
 
@@ -178,10 +178,10 @@ full` is refused the same way.)
   (`${CLAUDE_PLUGIN_ROOT}/docs/workflow.md` "Production era").
 
 ---
-## `make_plan.py` flags
+## `make_plan.ts` flags
 
 Every flag fills the plan; never hand-edit `plan.json` to change one
-(`make_plan.py --help` is the full list).
+(`make_plan.ts --help` is the full list).
 
 - `--tag <unit-or-route>` and `--failing-in <run-dir>` select for
   `targeted`; `--filter-failing` is `--failing-in reports/<last comparable
@@ -192,7 +192,7 @@ Every flag fills the plan; never hand-edit `plan.json` to change one
   key or a report row's name — `answer`, `rules` and `judged` all mean
   `answer_quality` — and `http` and `loops` have no matrix key, so they
   still run. A canary that asserts only a disabled layer reads `unscored`:
-  `make_plan.py` names each in `notes`, and the gate line counts it NOT
+  `make_plan.ts` names each in `notes`, and the gate line counts it NOT
   VERIFIED, which is not a failure.
 - `scoring.oos_route` comes from the profile's `oos_handling:
   route:<name>`; pass `--oos-route <name>` when the app's out-of-scope route
@@ -217,5 +217,5 @@ Every flag fills the plan; never hand-edit `plan.json` to change one
 - For a pipeline, `--run-id`, `--dataset-version`, `--holdout-ledger` and
   `--judge-calibration`: [ci-gate.md](ci-gate.md).
 
-The headless/CI gate — the `claude -p` recipe and `gate.py` — is
+The headless/CI gate — the `claude -p` recipe and `gate.ts` — is
 [ci-gate.md](ci-gate.md).

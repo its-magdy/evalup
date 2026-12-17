@@ -93,8 +93,8 @@ otherwise. The `goal-reached` result is a judged verdict, so the judge
 pass's walls (`judge-run.md` §8) hold as built, and these are added:
 
 - **Nothing simulated reaches a decision.** Transcripts and their judged
-  results live under the run's `simulations/` directory. `stats.py`,
-  `gate.py`, `verdicts_for_stats.jsonl`, `results.json`, the sealed
+  results live under the run's `simulations/` directory. `stats.ts`,
+  `gate.ts`, `verdicts_for_stats.jsonl`, `results.json`, the sealed
   holdout, the keep rule and optimize's objectives never read them. The
   run's exit code does not depend on them.
 - **A flag is a finding with one next step.** Each flagged transcript is
@@ -368,7 +368,7 @@ A recording path for the owner's ruling on a judge flag (§7). simulate.md's
 scenario rules (§6) and the scenario WARNs. Docs, plus stub-app tests for each wall in §3.
 
 **Does not touch:** any scorer, the runner's verdict rules,
-`final_turn_certifies`, `stats.py`, `gate.py`, the seal, optimize,
+`final_turn_certifies`, `stats.ts`, `gate.ts`, the seal, optimize,
 `SCORING_VERSION`, any `schema_version` of an existing file, or
 `agents/simulated-user.md`. The rubric adds a judge key (§3), not a
 `JUDGE_VERSION` change, because `judge-run.md` §1, §4 and §6 are not
@@ -485,5 +485,5 @@ the design left open, decided by the Fable delegate:
   appended to `simulations/judge/rulings.jsonl` and bound to the packet's
   sha256. The skill never runs it.
 - **Hints.** `facts_empty`, `single_ending` (no "or" in `done_when`; an
-  English-only heuristic) and `value_without_facts`. `converse.py` is
+  English-only heuristic) and `value_without_facts`. `converse.ts` is
   unchanged; the hints are in `sim-run check` and `begin`.

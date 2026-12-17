@@ -6,7 +6,7 @@ you point the harness at anything of your own.
 
 Everything here conforms to the rules the skills enforce *today*. That claim is
 not a promise in prose — `tests/test_example.py` lints this directory with
-`validate_cases.py --strict` and gets **zero errors and zero warnings**, then
+`validate_cases.ts --strict` and gets **zero errors and zero warnings**, then
 runs it for real against a live HTTP server and re-checks the output with the
 runner's own completeness check. If a rule changes and this example stops
 conforming, that test fails.
@@ -39,25 +39,23 @@ layers can this app actually support?*
 | `judge-replies/` | fixture judge replies for `demo.ts --judge-replies` | committed by hand |
 | `converted.json` | those three, as the JSON the scripts read | `run`, mechanically |
 | `plan.template.json` | the plan the runner executes | `run` §1 |
-| `expected-run-tree.txt` | every file the run writes | `run_cases.py` |
+| `expected-run-tree.txt` | every file the run writes | `run_cases.ts` |
 
-`converted.json` exists because **`validate_cases.py` and `run_cases.py` take
+`converted.json` exists because **`validate_cases.ts` and `run_cases.ts` take
 JSON, not YAML** — deliberately: the skill's YAML→JSON conversion *is* the
 run's parse, not a second opinion. The YAML stays the single source of truth.
 Regenerate the JSON after editing any YAML here:
 
 ```bash
-python3 scripts/convert_suite.py examples/quickstart/.evalup > /tmp/c.json   # from evalup/
+bin/evalup convert-suite examples/quickstart/.evalup > /tmp/c.json   # from evalup/
 ```
 
 and copy its `adapter`, `capability_matrix`, `profile`, `cases` and `rubrics` into `converted.json`
 (the committed file also carries a `//` comment block the script does not
 write). `tests/test_gate_and_convert.py` asserts the script reproduces the
 committed file exactly, and `TestConversionIsFaithful` checks the file against
-the YAML, so forgetting fails wherever PyYAML is installed; on a bare
-interpreter the stdlib pairing guard still catches a case added to one side and
-not the other. `convert_suite.py` is the **only** script that imports PyYAML —
-the runner and scorers never do.
+the YAML (where the test's Python has PyYAML; without it the stdlib pairing
+guard still catches a case added to one side and not the other).
 
 ## Run it
 
@@ -76,7 +74,7 @@ python3 -m unittest tests.test_example         # the same example, as the suite 
 template `ci/github-actions.yml` against it (`tests/run_template.py`).
 
 `demo.ts` starts the demo app on a local port, builds the plan from
-`plan.template.json` + `converted.json`, runs `run_cases.py`, then `gate.py`
+`plan.template.json` + `converted.json`, runs `run_cases.ts`, then `gate.ts`
 and the review viewer — the pipeline `/evalup:run` drives, with nothing else.
 It writes to a temp directory: the run directory is still **not** committed —
 see "Why nothing here is a stored run" below.
@@ -112,7 +110,7 @@ alone (`tests/test_example.py`).
 Every case also lists the rules its answer is checked against in
 `expect.answer.rules`, and `profile.yaml` gives `plain-text` and `read-only`
 a `check:`: the entries each listing case copies. After the run,
-`rule_report.py` (the demo's last block) reports the run **by rule id**:
+`rule_report.ts` (the demo's last block) reports the run **by rule id**:
 `plain-text` pass on six cases, `read-only` on one, `grounded-only` through
 the judge (its criterion `no_unsupported_claim` says `rule: grounded-only`),
 `dispute-window` not checked. `demo.ts --break-rule` plants the violation:
@@ -129,7 +127,7 @@ as it would without the report, which decides nothing. The rules:
 
 Every case names what it is for in `covers`: rule ids, or the ids of the
 three `risks` in `profile.yaml` (out-of-scope answered, a real zero, a
-paraphrase that reroutes). `validate_cases.py --profile` resolves each link
+paraphrase that reroutes). `validate_cases.ts --profile` resolves each link
 and prints `summary.traceability`: every rule's and risk's cases, and the
 gaps.
 
@@ -164,7 +162,7 @@ On a trace-less app the layer table still produces real verdicts:
 - **`execution`** — from `result_from_response: "data.value"`. This grades the
   **data**, which is what catches a stub returning nothing while the assistant
   confidently answers "0".
-- **`answer`** — `score_answer.py`, string and regex assertions. No judge, no
+- **`answer`** — `score_answer.ts`, string and regex assertions. No judge, no
   rubric, no calibration needed.
 
 The other layers are off, each with a `blocked_by` in `profile.yaml` naming the
@@ -201,9 +199,9 @@ maintains. These are omitted, each for a reason:
 |---|---|
 | `k > 1` (repeats, reliability) | the fixture is deterministic; repeats would measure nothing |
 | holdout | a holdout run appends a real line to a real ledger, and the total is a **line count**. An example must not spend a look. |
-| judge calibration (`score_agreement.py`) | needs a judge and a real human-label set; the judged gate is *derived*, so `calibrated` alone would not open it anyway |
-| run history (`run_history.py`) | needs two comparable runs, and a trend is not a golden path |
-| cost (`score_cost.py`) | a trace-less run cannot be priced **at all** — no `trajectory.json`, no tokens |
+| judge calibration (`score_agreement.ts`) | needs a judge and a real human-label set; the judged gate is *derived*, so `calibrated` alone would not open it anyway |
+| run history (`run_history.ts`) | needs two comparable runs, and a trend is not a golden path |
+| cost (`score_cost.ts`) | a trace-less run cannot be priced **at all** — no `trajectory.json`, no tokens |
 | `tool_selection`, `trajectory`, `authz` | all three read the trace's tool-call log, and there is no trace |
 | conversations (`input.turns`) | the demo app keeps no conversation, so its adapter declares no `invocation.conversation`; `tests/test_multi_turn.py` drives the stub apps that do |
 | `expect.state`, `seed_state`, `available_tools`, `excluded_tools` | RESERVED: declared in the case format, scored by nothing |
@@ -232,5 +230,5 @@ adds is **which of those conditions actually fired**.
 
 This is `run --smoke` and stops there. The rest of the loop —
 `analyze` over the verdicts, `optimize` with a posterior-probability keep/revert gate,
-`stats.py`'s one and only keep rule — needs a real app with real failures.
+`stats.ts`'s one and only keep rule — needs a real app with real failures.
 `docs/workflow.md` is the map.

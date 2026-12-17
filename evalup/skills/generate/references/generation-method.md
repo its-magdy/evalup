@@ -67,7 +67,7 @@ Every check the row uses already scores: `must_not_contain` regexes,
 `must_contain`, `expect.tools`, `expect.result`. Nothing here adds a scoring
 semantic. A rule whose symptom is a string or a regex gets a `check:` in
 profile.yaml, and each case for it lists the id in `expect.answer.rules`
-and copies the entries: `rule_report.py` then reports the run by that
+and copies the entries: `rule_report.ts` then reports the run by that
 rule's id (#26). A rule only a judge can read is a rubric criterion tagged
 `rule: <id>`, or listed as uncovered — never forced into a regex that would
 pass on a paraphrase.
@@ -188,5 +188,5 @@ The most expensive failure mode in this skill is authoring
 disabled in the profile. That produces a suite of `gating: true` cases whose
 only live assertion is that the app returned 200. Such a suite looks thorough,
 passes reliably, and detects nothing. If a layer is disabled, either assert
-something else or do not author the case yet. `validate_cases.py`'s
+something else or do not author the case yet. `validate_cases.ts`'s
 `no_graded_layer` error is the enforcement; case-format.md owns its definition.

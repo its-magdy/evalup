@@ -9,13 +9,13 @@ session (a relay, headless) or canaries are to be chosen. Review *before* accept
 ## What the hash and `dataset_version` cover
 
 - **The case hash** (`manifest.yaml`'s `cases[].sha256`) is the SHA-256 of
-  the whole case as `convert_suite.py` read it: **every field, `notes` and
+  the whole case as `convert_suite.ts` read it: **every field, `notes` and
   `review` included**. Nothing is left out, so a note-only edit changes it.
 - **`dataset_version`** is the integer in `datasets/dataset.yaml`. No script
-  derives it from the hashes: `make_plan.py` copies it into the plan, and
+  derives it from the hashes: `make_plan.ts` copies it into the plan, and
   the baseline diff refuses a pair whose two values differ. It never refuses
   on a hash.
-- **`run_history.py`** is the one reader of the hashes: the same case id with
+- **`run_history.ts`** is the one reader of the hashes: the same case id with
   a different hash inside one `dataset_version` is reported as
   `content_changed_at`.
 
@@ -24,7 +24,7 @@ field except `notes` and `review` (`input`, `expect`, `split`, `gating`,
 `unit`, …), and for adding or deleting a case. Accepting a case flips
 `gating`, so it bumps. An edit to **`notes` or `review` alone** (recording
 an owner's confirmation, a reviewer's name) does not bump: the verdict means
-the same thing. `run_history.py` still reports that case once, as
+the same thing. `run_history.ts` still reports that case once, as
 `content_changed_at` with a `content_changed_warning` that says to bump.
 For a note-only edit that warning does not apply: say it was a note.
 
@@ -45,7 +45,7 @@ label_fixes:
     applied_in: 4              # the dataset_version that carries it
 ```
 
-`validate_cases.py --manifest` checks each entry (a known `case`, a legal
+`validate_cases.ts --manifest` checks each entry (a known `case`, a legal
 `status`, `applied_in` on an applied fix) and lists the open ones (pending or
 approved) as `label_fixes_open` in its summary. Read that list at the start
 of a session and say what waits. The arbiter is the owner. Never apply a
@@ -236,6 +236,6 @@ its `notes`. It cannot see `dataset.yaml`: pin a run made on the current
   health. Pin it when the user chooses to, and say the baseline is red. The
   script's note names the gate's reasons.
 - **k carries over.** The pointer's `k` is every later diff's `k`: pass
-  `--k <its k>` to `make_plan.py`, or the runner refuses the pair. A pin at
+  `--k <its k>` to `make_plan.ts`, or the runner refuses the pair. A pin at
   `--k 1` (an app whose rate limit cannot take k=3) means every regression
   diff runs at `--k 1` until a k=3 run is pinned.

@@ -95,16 +95,16 @@ class TestPluginLayout(unittest.TestCase):
 
     # --- how a skill reaches a script (2026-09-21 audit + live test) ---------
 
-    def test_every_cli_is_executable(self):
-        # Git stores the mode, so a 644 script ships as 644 to every install;
-        # 17 of 19 did, while the skills invoked them as bare paths.
-        for path in sorted((ROOT / "scripts").glob("*.py")):
-            if path.name.startswith("_"):
-                continue
-            with self.subTest(script=path.name):
+    def test_the_entry_points_are_executable(self):
+        # Git stores the mode, so a 644 file ships as 644 to every install;
+        # 17 of 19 scripts once did, while the skills invoked them as bare
+        # paths. Since 0.4.0 the CLIs are started by bun, through these two.
+        for rel in ("bin/evalup", "hooks/check-bun.sh"):
+            path = ROOT / rel
+            with self.subTest(path=rel):
                 self.assertTrue(os.access(path, os.X_OK), "not executable")
                 self.assertTrue(path.read_text(encoding="utf-8").startswith(
-                    "#!/usr/bin/env python3"))
+                    "#!/bin/sh\n"))
 
     def test_skills_invoke_scripts_through_the_evalup_command(self):
         # bin/evalup is on the Bash tool's PATH while the plugin is enabled,
@@ -116,8 +116,8 @@ class TestPluginLayout(unittest.TestCase):
         python_call = re.compile(r"python3 \"?\$\{CLAUDE_PLUGIN_ROOT\}/scripts/")
         named = re.compile(r"`evalup ([a-z][a-z-]*)")
         commands = {p.stem.replace("_", "-")
-                    for p in (ROOT / "scripts").glob("*.py")
-                    if not p.name.startswith("_")}
+                    for p in (ROOT / "scripts").glob("*.ts")
+                    if not p.name.startswith("_") and p.name != "evalup.ts"}
         docs = [*(ROOT / "skills").rglob("*.md"), *(ROOT / "agents").glob("*.md")]
         seen = set()
         for path in docs:
@@ -134,7 +134,7 @@ class TestPluginLayout(unittest.TestCase):
         # #106: in a Claude Code subagent the harness refuses Write on
         # findings.md and report.md by name (probed 2026-11-22; a draft,
         # other .md files and an Edit are allowed). The two steps that
-        # create them go through write_artifact.py, whose --help holds the
+        # create them go through write_artifact.ts, whose --help holds the
         # draft-then-write steps and the fallback.
         for skill, artifact in (("discover", "`findings.md`"),
                                 ("run", "`report.md`")):
@@ -149,7 +149,7 @@ class TestPluginLayout(unittest.TestCase):
             encoding="utf-8")
         self.assertLess(discover.index("`evalup write-artifact`"),
                         discover.index("## Procedure"))
-        helptext = (ROOT / "scripts" / "write_artifact.py").read_text(
+        helptext = (ROOT / "scripts" / "write_artifact.ts").read_text(
             encoding="utf-8")
         for phrase in ("Subagents", "drafts/", "--move", "final message"):
             self.assertIn(phrase, helptext)
@@ -294,13 +294,13 @@ class TestPluginLayout(unittest.TestCase):
                       read("agents", "test-generator.md"))
         # #25 review: the exceptions and the CI step are said where they bite.
         self.assertIn("and never a canary", read("agents", "test-generator.md"))
-        for phrase in ("`gate.py --min-pass-rate`", "`contradiction:` is deleted",
+        for phrase in ("`gate.ts --min-pass-rate`", "`contradiction:` is deleted",
                        "`covers_contradicted_rule`"):
             self.assertIn(phrase, interview)
         ci = read("skills", "run", "references", "ci-gate.md")
-        self.assertIn("`convert_suite.py` → `validate_cases.py` → "
-                      "`make_plan.py`", ci)
-        self.assertIn("scripts/validate_cases.py --cases converted.json",
+        self.assertIn("`convert_suite.ts` → `validate_cases.ts` → "
+                      "`make_plan.ts`", ci)
+        self.assertIn("bin/evalup validate-cases --cases converted.json",
                       readme)
         analyze = read("skills", "analyze", "SKILL.md")
         rules = analyze.index("### Rules and risks with no case")
@@ -389,8 +389,8 @@ class TestPluginLayout(unittest.TestCase):
         # Review of #58: a sealed case is never read, so never accepted;
         # counting only accepted holdout cases made row 3 unreachable.
         self.assertIn("Holdout cases count by being sealed", flat)
-        self.assertIn('"usable_by_split"', (ROOT / "scripts" /
-                      "validate_cases.py").read_text(encoding="utf-8"))
+        self.assertIn("usable_by_split:", (ROOT / "scripts" /
+                      "validate_cases.ts").read_text(encoding="utf-8"))
         rows = re.findall(r"^\| (\d) \| (.+) \| (.+) \|$", optimize,
                           re.MULTILINE)
         self.assertEqual([n for n, _, _ in rows], list("123456"))
@@ -425,7 +425,7 @@ class TestPluginLayout(unittest.TestCase):
         flat = " ".join(optimize.split())
         for phrase in ("messages = R + 3H on a seal's first iteration",
                        "`app_calls_max`", "`app_calls_planned`",
-                       "`wait_floor_s`", "`run_cases.py --dry-run` each", "no look",
+                       "`wait_floor_s`", "`run_cases.ts --dry-run` each", "no look",
                        "the runner does not pace to", "any such run → refuse",
                        "W ÷ the per-request latency > L", "+ P when the "
                        "candidate is kept", "R + 2H when the seal record",
@@ -443,9 +443,9 @@ class TestPluginLayout(unittest.TestCase):
                        "`estimate.usd`", "`cache_warning`"):
             self.assertIn(phrase, flat)
         # The keys the text names are the ones the scripts write.
-        runner = (ROOT / "scripts" / "run_cases.py").read_text(
+        runner = (ROOT / "scripts" / "run_cases.ts").read_text(
             encoding="utf-8")
-        cost = (ROOT / "scripts" / "score_cost.py").read_text(
+        cost = (ROOT / "scripts" / "score_cost.ts").read_text(
             encoding="utf-8")
         for key in ('"app_calls_planned"', '"app_calls_max"', '"wait_floor_s"',
                     '"max_attempts"', "RETRY_AFTER_CAP_S = 60"):

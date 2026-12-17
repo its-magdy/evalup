@@ -951,7 +951,11 @@ class TestMakePlan(TempDirTest):
         rc, summary = self.plan("--mode", "regression", "-o", str(out_path))
         self.assertEqual(rc, 0)
         self.assertEqual((summary["k"], summary["gate"]), (3, "hard"))
-        self.assertIn("run_cases.py", summary["run"])
+        evalup = str(pathlib.Path(__file__).resolve().parent.parent / "bin"
+                     / "evalup")
+        self.assertTrue(summary["run"].startswith(f'"{evalup}" run-cases '
+                                                  '--plan "'),
+                        summary["run"])
         self.assertTrue(summary["out"].endswith(summary["run_id"]))
         self.assertEqual(json.loads(out_path.read_text("utf-8"))["run_id"],
                          summary["run_id"])

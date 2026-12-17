@@ -7,10 +7,10 @@ rule below, is `${CLAUDE_PLUGIN_ROOT}/docs/judge-run.md`.
 **What it is.** The runner never calls a judge: its `judged` row still reads
 `unjudged (<reason>)`, and that stays true. After the run, this pass launches
 the `evalup:judge` subagent once per selected case (plus two self-test calls
-per rubric) and `judge_run.py` checks and folds what comes back into
+per rubric) and `judge_run.ts` checks and folds what comes back into
 `reports/<run-id>/judge/judged.json`. Each case ends `unjudged`,
 `provisional` or `calibrated`. **None of the three is in a pass rate, the
-gate, a baseline, `stats.py` or an optimize objective** — `gate.py` and
+gate, a baseline, `stats.ts` or an optimize objective** — `gate.ts` and
 `results.json` do not change, and you never blend a judged count into the
 scripted numbers.
 
@@ -21,7 +21,7 @@ run skill: one plain command per call, the script path written out.
 ## Steps
 
 1. **Plan.** `evalup judge-run plan reports/<run-id> --rubrics <work-dir>/rubrics.json`
-   (`convert_suite.py --split-dir` wrote that file in §1). **It skips every
+   (`convert_suite.ts --split-dir` wrote that file in §1). **It skips every
    case with a `fail` layer row** (reason `already failing (<layer>: fail);
    --include-failed judges it`), as it skips an `error` or infra row and a
    skipped case: a scripted fail already decides the case's verdict. Add
@@ -102,7 +102,7 @@ after the scripted results, headed
   case also shows the sidecar's TPR/TNR — nothing else.
 - Each `unjudged` case, one line with its `reason`. Holdout cases are a
   count only (`holdout_not_judged`); never name one.
-- A criterion with `rule: <id>` judges that business rule: `rule_report.py`
+- A criterion with `rule: <id>` judges that business rule: `rule_report.ts`
   (run SKILL.md §5) reports its verdict under the rule's id, provisional
   like the rest of this section.
 

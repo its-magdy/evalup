@@ -10,7 +10,7 @@ what was answered). OTel GenAI spans feed it, read from an OTLP file export
 (`traces.source: response`: an AG-UI stream's tool-call events, or a list in
 the JSON body), or a Jaeger query service read by trace id (`traces.source:
 jaeger`); a Tempo backend alone is not queried (the adapter contract's
-`traces:` block); `normalize_trace.py` converts
+`traces:` block); `normalize_trace.ts` converts
 spans to the internal form and refuses to score transport-lossy traces —
 missing spans or orphaned parents (`INFRA_INCOMPLETE`) — because a partial
 trace scored as "missing tool call" is a manufactured failure. Missing result
@@ -85,7 +85,7 @@ You cannot judge your way to factual correctness; ground truth is
    derivable. Also the only safe way to eval side-effectful tools. **The
    end-state half is RESERVED in this harness**: seeding and snapshotting are
    yours to drive out of band, `expect.state` is compared by no scorer, and
-   `run_cases.py` never calls `environment.seed/.reset/.snapshot_state`. What
+   `run_cases.ts` never calls `environment.seed/.reset/.snapshot_state`. What
    a seeded environment buys you today is a trustworthy `expect.result`
    (execution layer), not a state diff.
 2. **Mocked/recorded tools**: scripted returns make answers computable and
@@ -97,7 +97,7 @@ You cannot judge your way to factual correctness; ground truth is
    check carries a `check:` in profile.yaml (`must_contain` /
    `must_not_contain` entries the case copies), and one that needs
    interpretation is a rubric criterion tagged `rule: <id>` (see "The
-   judge", below). `rule_report.py` reports the run by rule id.
+   judge", below). `rule_report.ts` reports the run by rule id.
 4. **Golden labels** for the rest.
 
 The boundary: whether the *backend* returns correct data is backend-test
@@ -113,7 +113,7 @@ matching fails correct agents and teaches people to ignore the suite.
 
 ## The judge
 
-**What a run scores, and what it only shows.** `run_cases.py` has no scorer
+**What a run scores, and what it only shows.** `run_cases.ts` has no scorer
 for the **judged** layer (`expect.answer.rubric`) or for **business rules**
 (`expect.answer.rules`): it records them as `unjudged (…)` and `unscored` (or
 `unscorable`, like `answer`, when the matrix disables `answer_quality`). After
@@ -124,9 +124,9 @@ states: `unjudged` (no rubric, an `unknown`, a refusal, a reply that failed a
 check), `provisional` (judged, every quote found in the file it names, not yet
 calibrated) or `calibrated` (a human-label calibration for the same rubric
 version on the same judge model backs it). **None of the three reaches a pass
-rate, `gate.py`, `stats.py` or an optimize objective in v1**: they are shown,
+rate, `gate.ts`, `stats.ts` or an optimize objective in v1**: they are shown,
 with their evidence, in their own report section. A business rule that
-needs a judge is a criterion with `rule: <id>`; `rule_report.py` reports
+needs a judge is a criterion with `rule: <id>`; `rule_report.ts` reports
 its verdict under the rule's id, provisional like the rest.
 
 - One strong judge, one rubric dimension per call, binary verdicts,

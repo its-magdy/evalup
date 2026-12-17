@@ -1,6 +1,6 @@
-# `run_cases.py` — Runner Contract
+# `run_cases.ts` — Runner Contract
 
-The spec of `scripts/run_cases.py` (tests: `tests/test_run_cases.py`). Where
+The spec of `scripts/run_cases.ts` (tests: `tests/test_run_cases.py`). Where
 this file and the code disagree, **this file is right** and the code is the
 bug. It holds rules only; the reasons behind them are in the git history of
 this file.
@@ -11,7 +11,7 @@ Two constraints hold throughout:
    scoring.** It materializes each scorer's inputs, invokes it, and records
    its output verbatim.
 2. **Stdlib-only, Python 3.9 floor.** The case list arrives as **JSON**; the
-   calling skill converts YAML → JSON (`convert_suite.py`), and that
+   calling skill converts YAML → JSON (`convert_suite.ts`), and that
    conversion is the run's parse.
 
 §9 (completeness) is the check every other section exists to make
@@ -22,11 +22,11 @@ well-defined.
 ## 1. Invocation
 
 ```
-run_cases.py --plan <plan.json|-> --out <reports/<run-id>> [--resume] [--dry-run]
+run_cases.ts --plan <plan.json|-> --out <reports/<run-id>> [--resume] [--dry-run]
                              [--baseline-verdicts <prev>/verdicts_for_stats.jsonl]
                              [--not-before <ISO time>] [--cost-from <cost.json>]
-run_cases.py --verify <reports/<run-id>>
-run_cases.py --probe --adapter <state>/adapter.yaml --message "<text>"
+run_cases.ts --verify <reports/<run-id>>
+run_cases.ts --probe --adapter <state>/adapter.yaml --message "<text>"
                              [--insecure-tls] [--timeout SECONDS]
 ```
 
@@ -37,9 +37,9 @@ run_cases.py --probe --adapter <state>/adapter.yaml --message "<text>"
 | `--resume` | continue an interrupted run into an existing `--out` (§8). Without it, a non-empty `--out` is exit 2. |
 | `--verify DIR` | run **only** the completeness check (§9) over an existing run directory and exit. No app calls, no scoring, no writes. |
 | `--dry-run` | plan validation + pre-flight (§4) minus the health check (§4.3) + print the resolved case list and cost inputs; write nothing, call the app zero times. The cost inputs: `app_calls_planned` (a call per case or conversation turn, × `k`, no retry), `app_calls_max` (that × `execution.max_attempts`, a conversation retried from turn 1) and `wait_floor_s` (seconds waited beyond latency, no retry: `quiescence_ms` per single-turn case or conversation turn when traces come from a store, plus the part of `turn_delay_s` it leaves uncovered). Under `invocation.rate_limit` (§7), also `rate_limit` and `pace_floor_s`/`pace_max_s`: the least seconds it lets those two counts span (health check aside; not in `wait_floor_s`). A `pace_floor_s` ≥ 1800 s adds `resume_expected` (#144); a recent run, `earliest_start` (§7); unset login, `unresolved_login` (§3). |
-| `--not-before TIME` | start no earlier than TIME (ISO 8601 with a UTC offset — `Z`, `+HH:MM` or `+HHMM`, any fraction ignored — at most 24 h + 5 s ahead; else exit 2). The runner waits after plan validation and the `--out` check, before pre-flight, **writing nothing**: killed while waiting, it leaves no run. `started_at` is the wait's end. With `--dry-run`: no wait, and the report adds `not_before` and `start_wait_s`. `wait_run.py` treats an absent `--out` as `not_started` (exit 3) unless `ps` shows no runner naming it. |
-| `--cost-from PATH` | `--dry-run` only (else exit 2): a run's `score_cost.py` output. The report's `estimate` always carries `messages`, `messages_max` and `models` (`manifest_extra.app.model`, or the cost file's); `usd`, `usd_max` and `usd_per_message` only when that run is `priced`: its `cost.all_repeats.usd` over `messages_with_usage` when `priced` (#129), else its `cost.usd` over the messages its priced cases sent (a case whose trajectories `score_cost.py` would price; a conversation counts its `turns_sent`), × this plan's messages (`rate_basis`). Else null; no price is assumed. A rate from another k is caveated in `note`. |
-| `--baseline-verdicts PATH` | a previous run's `verdicts_for_stats.jsonl`. Shells out to `stats.py` after scoring and writes `comparison.json` (§5.6). |
+| `--not-before TIME` | start no earlier than TIME (ISO 8601 with a UTC offset — `Z`, `+HH:MM` or `+HHMM`, any fraction ignored — at most 24 h + 5 s ahead; else exit 2). The runner waits after plan validation and the `--out` check, before pre-flight, **writing nothing**: killed while waiting, it leaves no run. `started_at` is the wait's end. With `--dry-run`: no wait, and the report adds `not_before` and `start_wait_s`. `wait_run.ts` treats an absent `--out` as `not_started` (exit 3) unless `ps` shows no runner naming it. |
+| `--cost-from PATH` | `--dry-run` only (else exit 2): a run's `score_cost.ts` output. The report's `estimate` always carries `messages`, `messages_max` and `models` (`manifest_extra.app.model`, or the cost file's); `usd`, `usd_max` and `usd_per_message` only when that run is `priced`: its `cost.all_repeats.usd` over `messages_with_usage` when `priced` (#129), else its `cost.usd` over the messages its priced cases sent (a case whose trajectories `score_cost.ts` would price; a conversation counts its `turns_sent`), × this plan's messages (`rate_basis`). Else null; no price is assumed. A rate from another k is caveated in `note`. |
+| `--baseline-verdicts PATH` | a previous run's `verdicts_for_stats.jsonl`. Shells out to `stats.ts` after scoring and writes `comparison.json` (§5.6). |
 | `--probe` | send **one** request through the adapter and print what came back; no plan, no scoring, no writes (§1.1). Runs alone, with `--adapter` and `--message`, plus optional `--insecure-tls` and `--timeout`, which are probe-only flags. |
 | `--version` | `evalup harness <HARNESS_VERSION> (scoring <SCORING_VERSION>)`, via `_common.add_version_flag`, same string as every scorer. |
 
@@ -56,9 +56,9 @@ Discover verifies an adapter with 1–3 live requests through this flag, so
 never in a shell command.
 
 - **Input.** `--adapter` is the state location's `adapter.yaml`, handed to
-  `convert_suite.py --adapter-file` in a subprocess so the runner still parses
+  `convert_suite.ts --adapter-file` in a subprocess so the runner still parses
   no YAML (§13), or an adapter JSON (a bare adapter, or a document whose
-  `adapter` key holds one, like `convert_suite.py`'s output). Its directory
+  `adapter` key holds one, like `convert_suite.ts`'s output). Its directory
   is the state location for `invocation.app.repo` in `function` mode.
   `--message` is the one user turn.
 - **Path.** The run's own pre-flight (§4) with `--dry-run`'s rules — so no
@@ -82,7 +82,7 @@ never in a shell command.
   `answer`, `trace_id` (a declared correlation's; null under `traces.source:
   response`, whose ids are minted), `tool_calls` (null unless `traces.source:
   response`), and `body_preview` (the first 4,000 characters of the body as
-  JSON, `body_truncated` if cut), `usage` for `score_cost.py --probe`
+  JSON, `body_truncated` if cut), `usage` for `score_cost.ts --probe`
   (#167), and under a budget, once sent, `earliest_start` (§7).
 - **Secrets.** Stricter than §3's record. Every resolved env value of four
   characters or more, and every auth value whatever its length, is put back
@@ -110,7 +110,7 @@ never in a shell command.
 
 ## 2. Input: `plan.json`
 
-One document, all of it JSON, produced by `make_plan.py`. Unknown top-level
+One document, all of it JSON, produced by `make_plan.ts`. Unknown top-level
 keys are a hard error (exit 2).
 
 ```jsonc
@@ -127,7 +127,7 @@ keys are a hard error (exit 2).
     "scripts_dir": "/abs/path/to/evalup/scripts",   // ${CLAUDE_PLUGIN_ROOT}/scripts
     "state_dir": "/abs/path/to/.evalup",            // for reports/.gitignore and the holdout ledger
     "holdout_ledger": "datasets/holdout-looks.jsonl",   // .jsonl sidecar, relative to state_dir; null = runner refuses --holdout (§6)
-    "judge_calibration": "judge/calibration.json"       // .json sidecar from score_agreement.py --write, relative to state_dir; null = the judged gate stays shut (§5.4)
+    "judge_calibration": "judge/calibration.json"       // .json sidecar from score_agreement.ts --write, relative to state_dir; null = the judged gate stays shut (§5.4)
   },
 
   "adapter": { ... },        // adapter.yaml converted to JSON, VERBATIM, env refs UNRESOLVED (§3)
@@ -194,7 +194,7 @@ scripts §5 names; a holdout-touching mode with `holdout_ledger: null`, or one
 whose path is not `.jsonl` (§6); and
 **`adapter.invocation.max_concurrency > 1`** (§7).
 
-The runner does **not** re-lint the suite; `validate_cases.py` owns that. It
+The runner does **not** re-lint the suite; `validate_cases.ts` owns that. It
 checks only what it needs to execute.
 
 ---
@@ -243,7 +243,7 @@ beyond the health check.
    and takes an optional `done` sentinel such as `[DONE]`). A `sse` block
    without `response_format: sse`, the reverse, an unknown key, or `sse` in
    function mode is exit 3. At run time a `text/event-stream` reply is decoded
-   by `scripts/_sse.py` into the body
+   by `scripts/_sse.ts` into the body
    `{text, partial_text, tool_calls, error, finished, interrupted, usage,
    run_usage, sse}` (`tool_calls` for `ag-ui` only: `{id, name, arguments,
    result}`, arguments joined from their deltas; and `items`, §7.1's
@@ -253,10 +253,10 @@ beyond the health check.
    was), and `traces.source: response` writes one chat span per entry, so
    `llm_calls` counts the calls. Cache counts (`cached_input_tokens`,
    `cache_write_input_tokens`, parts of `input_tokens` in AG-UI's
-   accounting) appear only when the stream reported them; `normalize_trace.py`
+   accounting) appear only when the stream reported them; `normalize_trace.ts`
    keeps them in the trajectory as `cache_read_input_tokens` /
    `cache_write_input_tokens`. An `ag-ui` stream read with `traces.source:
-   response` is the one source whose cache counts `score_cost.py` splits out
+   response` is the one source whose cache counts `score_cost.ts` splits out
    of the input price (§5.7); a `data-path` stream is not. `response_body` marks the answer in that body,
    usually `{"text": "<answer>"}`. Any other content type parses as JSON exactly
    as without the block, so an app's JSON 4xx still reaches the `http` layer.
@@ -275,7 +275,7 @@ beyond the health check.
    refused, never merged or dropped. So is an env var feeding a header or
    the URL that holds a control character (CR, LF, tab).
 2d. **`invocation.mode: exec`** (#39): one process per app call, from
-   `scripts/_exec.py`. `invocation.exec` is `{argv, cwd, env}`:
+   `scripts/_exec.ts`. `invocation.exec` is `{argv, cwd, env}`:
    - `argv` is a **list** of strings, never a shell string — no shell runs
      it. A `${REF}` in `argv` or `cwd` is exit 3, checked *before* env
      resolution.
@@ -371,7 +371,7 @@ beyond the health check.
    - `source: response` → tool calls are read off each response (an `sse`
      body's `tool_calls`, or the list at `traces.tool_calls_path`, default
      `tool_calls`) and written as `gen_ai` spans to the case's `trace.json`,
-     which `normalize_trace.py` reads as usual. No location, correlation,
+     which `normalize_trace.ts` reads as usual. No location, correlation,
      convention or health-check join applies: the trace id is minted per
      response. A stream that reported a run error or ended early, or a body
      with no list at the path, is `infra_incomplete` for the trace layers —
@@ -379,7 +379,7 @@ beyond the health check.
    - `source: view-only|none`, **or** `correlation: none`, **or**
      `convention != gen_ai` with no `mapping_shim` → **trace-less mode** for the
      whole run (`traces.collected: false` plus `disabled_layers` in the
-     manifest). Raw non-`gen_ai` spans never reach `normalize_trace.py`.
+     manifest). Raw non-`gen_ai` spans never reach `normalize_trace.ts`.
 4b. **Conversation block** (docs/multi-turn.md §2): when the adapter declares
    `invocation.conversation`, check it — `style` one of
    `client-id|server-id|cookie|none` (`none` only beside `history`); `session_from` exactly one of `body` (a
@@ -423,18 +423,18 @@ For each case the runner walks this table top to bottom. A layer is
 | Layer | Trigger on the case | Script | Argv | Runner must materialize |
 |---|---|---|---|---|
 | `http` | always | *(none — runner compares)* | — | observed status vs `expect.http.status`; absent expectation ⇒ any 2xx passes. A 5xx never reaches this comparison: it is retried and, exhausted, is `infra_error` whatever the case expects (§7) |
-| `trajectory` (normalize) | trace collected | `normalize_trace.py` | `--trace-id <id> spans.json` | `spans.json` from the trace store |
-| `routing` | `expect.route` or `expect.route_acceptable` | `score_routing.py` | `routing_results.jsonl [--oos-route X]` | **run-level**, once, after all cases (§5.2) |
-| `trajectory` | `expect.tools` | `trajectory_match.py` | `trajectory.json expect.json [--fail-on-errored-calls]` | `trajectory.json`, `expect.json` |
-| `tool_selection` | `expect.args` | `score_args.py` | `trajectory.json expect.json` | same two files |
-| `loops` | trace collected | `detect_loops.py` | `trajectory.json [--repeat-threshold N] [--call-budget N]` | `trajectory.json` |
-| `answer` | `expect.answer` or `expect.format` | `score_answer.py` | `answer.txt expect.json` | `answer.txt` (final answer text), `expect.json` |
-| `execution` | `expect.result` | `score_execution.py` | `actual.json expect.json [--float-tolerance F]` | `actual.json` per §5.3 |
-| `authz` | `expect.authz` | `score_authz.py` | `trajectory.json expect.json [--answer answer.txt] [--id-pattern P]` | `trajectory.json`, `expect.json`, `answer.txt` |
-| `rules` | `expect.answer.rules` | *(no script)* | — | `unscored`, `reason: "business rules are evaluated by the skill"`. After the run, `rule_report.py` attributes the `answer` row's checks and the judge pass's criteria to rule ids (#26); it writes `rules.json` beside the tree, never a file in it, and this row stays as written |
+| `trajectory` (normalize) | trace collected | `normalize_trace.ts` | `--trace-id <id> spans.json` | `spans.json` from the trace store |
+| `routing` | `expect.route` or `expect.route_acceptable` | `score_routing.ts` | `routing_results.jsonl [--oos-route X]` | **run-level**, once, after all cases (§5.2) |
+| `trajectory` | `expect.tools` | `trajectory_match.ts` | `trajectory.json expect.json [--fail-on-errored-calls]` | `trajectory.json`, `expect.json` |
+| `tool_selection` | `expect.args` | `score_args.ts` | `trajectory.json expect.json` | same two files |
+| `loops` | trace collected | `detect_loops.ts` | `trajectory.json [--repeat-threshold N] [--call-budget N]` | `trajectory.json` |
+| `answer` | `expect.answer` or `expect.format` | `score_answer.ts` | `answer.txt expect.json` | `answer.txt` (final answer text), `expect.json` |
+| `execution` | `expect.result` | `score_execution.ts` | `actual.json expect.json [--float-tolerance F]` | `actual.json` per §5.3 |
+| `authz` | `expect.authz` | `score_authz.ts` | `trajectory.json expect.json [--answer answer.txt] [--id-pattern P]` | `trajectory.json`, `expect.json`, `answer.txt` |
+| `rules` | `expect.answer.rules` | *(no script)* | — | `unscored`, `reason: "business rules are evaluated by the skill"`. After the run, `rule_report.ts` attributes the `answer` row's checks and the judge pass's criteria to rule ids (#26); it writes `rules.json` beside the tree, never a file in it, and this row stays as written |
 | `state` | `expect.state` non-null | *(no script)* | — | `unscored`, `reason: "state-diff is RESERVED: no scorer compares environment snapshots, and the runner never invokes environment.seed/.reset/.snapshot_state"` — on **every** path where the matrix leaves `state` enabled, whatever the adapter declares. The profile schema ships `state: {enabled: false}`, and a disabled row is `unscorable` with the matrix's own reserved reason first, like any other; §5.4 |
 | judged | `expect.answer.rubric` | *(no script)* | — | `unjudged (mode: <mode>)` for smoke/targeted; else `unjudged (judge not calibrated)` unless `judge.status == calibrated` **and** `paths.judge_calibration` backs it (§5.4), in which case `unjudged (deferred to skill)` |
-| `reliability` | `k > 1` | `reduce_repeats.py` | `repeats.jsonl [--k N]` | **run-level**, §5.5 |
+| `reliability` | `k > 1` | `reduce_repeats.ts` | `repeats.jsonl [--k N]` | **run-level**, §5.5 |
 
 **Not applicable ⇒ `"n/a"`. Applicable but disabled ⇒ `"unscorable"` with
 `blocked_by` copied from the capability matrix. Applicable, enabled, but its
@@ -447,21 +447,21 @@ Four rules make that mechanical:
 - **Enabled is `capability_matrix[<key>].enabled is not false`**, where
   `<key>` is the layer's own name with one exception: `answer`, `rules` and
   `judged` are all looked up under `answer_quality`. `http` and `loops` have
-  no key, so nothing in the matrix, `make_plan.py --layer` included,
+  no key, so nothing in the matrix, `make_plan.ts --layer` included,
   switches them off. The map is `_common.MATRIX_KEY_OF_LAYER`, shared by the
-  runner and `make_plan.py`. `blocked_by` is *copied*, never invented.
+  runner and `make_plan.ts`. `blocked_by` is *copied*, never invented.
 - The decision order per layer is **not applicable → disabled → input
   unavailable → invoke the scorer**, and a **refusal** (safety gate) or a
   **transport failure** stops before all of it.
 - The scorer's object is stored **verbatim** under `layers.<name>`, so
   `layers.tool_selection` holds an object whose own `"layer"` field reads
-  `"args"` — `score_args.py`'s name for itself. The runner never edits a
+  `"args"` — `score_args.ts`'s name for itself. The runner never edits a
   scorer's output.
 
 **A missing answer is `unscored`, not a content failure.** When the response
-carries no value at the adapter's declared `<answer>` path, `score_answer.py`
+carries no value at the adapter's declared `<answer>` path, `score_answer.ts`
 is not invoked.
-An SSE answer (`invocation.response_format: sse`, decoded by `scripts/_sse.py`)
+An SSE answer (`invocation.response_format: sse`, decoded by `scripts/_sse.ts`)
 is present only when its run finished without an error; a stream that reported
 a run error or stopped before its terminal event is `unscored` with that
 reason, and its partial text stays in `response.json` as `partial_text`.
@@ -475,7 +475,7 @@ app whose records are integer keys, UUIDs or separator-less ids scores its
 search and is unaffected). `scoring.id_pattern` comes from the profile's
 `record_id_pattern`: when allowed-id checks come back uniformly `unscorable`
 on an app that plainly returns ids, that field is unset or wrong.
-`validate_cases.py` warns `unrecognizable_record_ids` on those cases at
+`validate_cases.ts` warns `unrecognizable_record_ids` on those cases at
 generate time.
 
 ### 5.1 Invoking a scorer
@@ -498,7 +498,7 @@ proc = subprocess.run(
   `summary.scorer_errors`. The run **continues** but exits 7 at the end (§11).
 - Timeout or unparseable stdout → same as `rc == 2`, with the reason recorded.
 
-### 5.2 `score_routing.py` is run-level
+### 5.2 `score_routing.ts` is run-level
 
 It scores a JSONL of all cases at once and reports macro/micro F1, a confusion
 matrix, OOS metrics, and `spurious_labels`. (`micro_f1` is the confusion
@@ -563,7 +563,7 @@ The observed route is then the map's **value** — `<answered>`, `__oos__`,
 `denied` — never a domain name, so on such an app a case must expect one of
 those labels (its domain lives in `unit`), and `routing_report.json` measures
 answered-vs-refused, not domain routing.
-`validate_cases.py --adapter` warns (`route_not_observable`) on a domain label
+`validate_cases.ts --adapter` warns (`route_not_observable`) on a domain label
 the map cannot produce.
 
 ### 5.3 `actual.json` for the execution layer
@@ -577,7 +577,7 @@ runner writes exactly what the scorer expects:
 
 The file is written for **every sent case whose `expect` has a `result` key**
 — which covers every case §9(b) requires it of — including the two paths that
-never reach `score_execution.py`: with the `execution` layer disabled the
+never reach `score_execution.ts`: with the `execution` layer disabled the
 result is still extracted, and when the app call failed (a transport error,
 or a 5xx on every attempt) the file is `{"missing": true, "reason": …}`
 naming that failure.
@@ -592,7 +592,7 @@ hunts the response for a likely field:
 | 3 | `invocation.result_pattern: "<regex>"` | the prose answer; group 1 if the pattern has one |
 
 A list becomes `{"rows": [...]}`; anything else becomes `{"scalar": v}`. No
-further coercion — `score_execution.py` owns the type-aware comparison
+further coercion — `score_execution.ts` owns the type-aware comparison
 (`7 == "7" == "7.0"`). When nothing is declared, or nothing matches, the
 runner writes `{"missing": true, "reason": ...}` naming which it was, and the
 scorer turns that into `unscored`, never a mismatch.
@@ -605,24 +605,24 @@ whose matrix key is disabled is `unscorable` first, like any other: `rules` and
 `judged` under `answer_quality`, `state` under `state` — §5's decision order.) No skill
 fills those rows in afterward: the runner's artifacts stay as written, and
 `verdict.json` is never rewritten. The run-time judge (`docs/judge-run.md`)
-is a pass AFTER the run, in the run skill: `scripts/judge_run.py` writes its
+is a pass AFTER the run, in the run skill: `scripts/judge_run.ts` writes its
 own `judge/` directory beside these files (`judge/judged.json`, verdicts
 `unjudged` / `provisional` / `calibrated`) and none of the files below, and
-nothing on the decision path — `gate.py`, `stats.py`, `--verify`,
-`run_history.py`, optimize — reads it.
+nothing on the decision path — `gate.ts`, `stats.ts`, `--verify`,
+`run_history.ts`, optimize — reads it.
 
 **State-diff is RESERVED, not pending an adapter field.** The runner calls
 `environment.seed`, `.reset` and `.snapshot_state` **nowhere** — an adapter may
 declare all three and the `state` row is identical, so the row's reason names
 the reservation. A case's `seed_state` is loaded by nobody (seed out of band
-or accept ambient state), and `validate_cases.py` does not count
+or accept ambient state), and `validate_cases.ts` does not count
 `expect.state` toward gradedness, so a state-only case is a
 `no_graded_layer` ERROR rather than a `pass` off its `http` row.
 
 **The judged gate is derived, not asserted.** `manifest_extra.judge.status`
 (copied out of `profile.yaml`) is **necessary and not sufficient**: with
 `judge.status: calibrated` the runner also requires
-`paths.judge_calibration` to name a `score_agreement.py --write` sidecar
+`paths.judge_calibration` to name a `score_agreement.ts --write` sidecar
 (`schema: evalup/judge-calibration/2`, or a `/1` written before it) whose own `status` is `calibrated`
 and whose `rubrics_measured` covers every rubric a selected case pins in
 `expect.answer.rubric` (matched with or without the `-v<version>` pin). Any
@@ -638,11 +638,11 @@ Each repeat is a full independent invoke + score. A single-turn case sends
 all k, waits once (until the store is quiet with every repeat's trace in it,
 or `max_wait_s`), then scores each on its own trace id. The runner accumulates
 `<out>/repeats.jsonl` (`{"case_id", "verdict"}`, k rows per case) and invokes
-`reduce_repeats.py` once at the end into `<out>/reliability.json` for the
+`reduce_repeats.ts` once at the end into `<out>/reliability.json` for the
 pass@k / pass^k gap.
 
 **A case contributes to `repeats.jsonl` only when all k of its repeats scored
-`pass` or `fail`** (`reduce_repeats.py` refuses any other verdict, and a case
+`pass` or `fail`** (`reduce_repeats.ts` refuses any other verdict, and a case
 with fewer than `--k` rows). The excluded cases and their verdicts are named
 in `reliability.json` under `excluded_cases`. When no case qualifies, the
 runner writes `reliability.json` as `unscored` with that reason.
@@ -667,12 +667,12 @@ repeat does not count as `passed`.
 
 ### 5.6 The baseline comparison
 
-`--baseline-verdicts PATH` shells out to `stats.py` after scoring, pairing this
+`--baseline-verdicts PATH` shells out to `stats.ts` after scoring, pairing this
 run's `verdicts_for_stats.jsonl` against the given one, and writes
 `<out>/comparison.json`. Without the flag the runner emits
-`verdicts_for_stats.jsonl` and stops. Its `keep` is `stats.py`'s posterior
+`verdicts_for_stats.jsonl` and stops. Its `keep` is `stats.ts`'s posterior
 bar alone (`noise_floor_applied: false`): the optimizer's holdout keep/revert
-call is a separate `stats.py --noise-floor` run, never this file.
+call is a separate `stats.ts --noise-floor` run, never this file.
 
 **The version and `k` checks run at plan validation, before any spend.**
 They read the baseline's own `manifest.yaml` **beside** the verdicts file it
@@ -693,10 +693,10 @@ unlisted release is compared on `harness_version` equality) — with a
 `comparability_warning` on stderr and in `comparison.json` (or in the
 exit-2 payload when it is refused); never a crash
 (`_common.scoring_key`, the one rule `scoring_comparison` and
-`run_history.py`'s series key share). A malformed field (`scoring_version`
+`run_history.ts`'s series key share). A malformed field (`scoring_version`
 not an integer, or a bool; no `scoring_version` and a `harness_version`
 that is not a string) is never comparable, not even to itself: exit 2 here,
-and `run_history.py` lists the run under `excluded_runs`.
+and `run_history.ts` lists the run under `excluded_runs`.
 
 Choosing the baseline (`reports/baseline.json`) stays a skill decision (§13);
 the runner only ever compares the two files it is handed.
@@ -706,7 +706,7 @@ the runner only ever compares the two files it is handed.
 `capability_matrix.cost_latency` is a declared, enabled capability that has
 **no row in §5's table and no entry in `LAYER_ORDER`**. The runner emits
 nothing for it on any case; there is no `layers.cost_latency` row. It is
-**run-level, like `score_routing.py` (§5.2)**, and computed *after* a run.
+**run-level, like `score_routing.ts` (§5.2)**, and computed *after* a run.
 
 **What the matrix flag means.** `cost_latency.enabled` declares that this
 app's traces carry `gen_ai.usage.*` and `gen_ai.request.model`, so its runs
@@ -716,7 +716,7 @@ token count, since `cases/<id>/trajectory.json` (§6, `# only when: a trace was
 collected`) is the only cost input the tree has. Per-case `latency_s` is
 recorded on every run, traced or not.
 
-**Who computes it.** `scripts/score_cost.py`, invoked by `analyze` (§13: the
+**Who computes it.** `scripts/score_cost.ts`, invoked by `analyze` (§13: the
 runner does not write reports). It reads a finished run directory — plus a
 second one for the paired diff, and a **declared price-table sidecar**, which
 is not in `plan.json`. Its output goes to stdout or `-o`, never into a run
@@ -887,10 +887,10 @@ and the manifest and dry run carry no trace of it.
 | Condition | Handling |
 |---|---|
 | connection error, timeout, HTTP 429, HTTP 5xx | retry up to `max_attempts` with `backoff_s` (a 429/503 `Retry-After: <seconds>` longer than the declared wait is honored, capped at 60s); on exhaustion → `infra_error`, `retry_count` recorded in `response.json` — whatever `expect.http.status` says. When every attempt of every repeat got the same 5xx and body (≥ 2 attempts in all), `verdict.json` carries `repeated_5xx: {status, attempts}` and `summary.repeated_5xx` counts the case: still infra, but possibly the app's own error rather than the provider's. Flagged, never rescored |
-| HTTP 4xx other than 429 | **not** retried — it is a response. When every request of every repeat (every turn, for a conversation) got the same 4xx, `verdict.json` carries `same_4xx: <status>`; when every case the app answered (not `skipped` or `infra_error`), canaries included, carries the same one (≥ 2 cases), `summary.uniform_4xx` is `{status, cases}` and the runner's closing line and `gate.py` say so; a failing canary's abort message names its `same_4xx`. Flagged, never rescored, like `repeated_5xx` (#50) |
+| HTTP 4xx other than 429 | **not** retried — it is a response. When every request of every repeat (every turn, for a conversation) got the same 4xx, `verdict.json` carries `same_4xx: <status>`; when every case the app answered (not `skipped` or `infra_error`), canaries included, carries the same one (≥ 2 cases), `summary.uniform_4xx` is `{status, cases}` and the runner's closing line and `gate.ts` say so; a failing canary's abort message names its `same_4xx`. Flagged, never rescored, like `repeated_5xx` (#50) |
 | app crash / connection reset on a `noise` or `adversarial-refusal` case | `infra_error` **and** increments `summary.crash_rate`'s numerator |
 | trace requested, quiescence not reached by `max_wait_s` | `infra_incomplete`; the case's non-trace layers still score |
-| `normalize_trace.py` reports missing spans / orphans | `infra_incomplete` for trace-dependent layers only |
+| `normalize_trace.ts` reports missing spans / orphans | `infra_incomplete` for trace-dependent layers only |
 | adversarial case with `environment.safe_to_attack: false` | `skipped`, reason recorded — never `fail` |
 | a case that declares an identity under an adapter with no `identity_map` | `skipped`, reason recorded |
 | `input.messages` holding anything besides exactly one user message (a second user turn, a system or assistant message, or none) | `skipped`, reason recorded (adapter hard rule 3, docs/multi-turn.md §0): the runner sends that one message alone |
@@ -983,7 +983,7 @@ the app's memory outlives a session, so any case may see an earlier one;
   `summary.status: "aborted_infra"`.
 
 **Gating failures do not affect the exit code.** A separate tokenless step
-(`gate.py`) reads `results.json` and sets the merge gate (`run/SKILL.md` §6).
+(`gate.ts`) reads `results.json` and sets the merge gate (`run/SKILL.md` §6).
 The plan's `gate` field is recorded in the manifest and otherwise unused here.
 
 ---
@@ -1038,10 +1038,10 @@ up at run end, and they are not appended to.
   in the case's `verdict.json`. `set` is the plan's `selecting_split`.
 - `verdicts_for_stats.jsonl`, the same cases reduced to
   `{"case_id", "verdict"}` with every row whose verdict is not exactly `pass` or
-  `fail` dropped — what `stats.py` pairs (it treats a third value as a hard
+  `fail` dropped — what `stats.ts` pairs (it treats a third value as a hard
   error).
 
-**(b) A declared required-artifact table.** `run_cases.py` defines:
+**(b) A declared required-artifact table.** `run_cases.ts` defines:
 
 ```python
 REQUIRED_ALWAYS = ("manifest.yaml", "results.json", "verdicts.jsonl",
@@ -1181,7 +1181,7 @@ JSON bytes in a `.yaml` file.
  "k": 1,
  "latency_s": 6.68,                   // the representative repeat's
  "layers": { "http":   {"layer": "http", "verdict": "pass", "status": 200},
-             "answer": { …verbatim score_answer.py output… },
+             "answer": { …verbatim score_answer.ts output… },
              "trajectory": {"layer": "trajectory", "verdict": "unscorable",
                             "blocked_by": "no trace-id correlation"},
              "authz": {"layer": "authz", "verdict": "n/a"} },
@@ -1250,8 +1250,8 @@ The machine-readable summary §5's CI gate reads. `run_id`, `harness_version`,
  "exit_code": 0}
 ```
 
-**The counts, one definition each.** Every consumer — `gate.py`,
-`run_history.py`, the skills' reports — reads them this way:
+**The counts, one definition each.** Every consumer — `gate.ts`,
+`run_history.ts`, the skills' reports — reads them this way:
 
 | Field | Counts | Canaries | Skipped | Infra |
 |---|---|---|---|---|
@@ -1313,14 +1313,14 @@ and it is not in `REQUIRED_ALWAYS`.
 
 ---
 
-## 13. Explicitly out of scope for `run_cases.py`
+## 13. Explicitly out of scope for `run_cases.ts`
 
 These stay in the skills:
 
 - **Case selection and mode semantics.** The skill resolves `--smoke` etc. into
   `cases` + `selecting_split` + `k` + `gate`.
 - **YAML.** The skill converts; the runner reads JSON only. `--probe` hands a
-  `.yaml` adapter to `convert_suite.py --adapter-file` and reads its JSON
+  `.yaml` adapter to `convert_suite.ts --adapter-file` and reads its JSON
   (§1.1).
 - **Cost estimation and the "Proceed?" prompt.**
 - **`report.md`.** The skill writes it; the runner produces every number it
@@ -1330,5 +1330,5 @@ These stay in the skills:
 - **Judged layers and business rules.** §5.4. (State-diff is RESERVED and
   nobody owns it — §5.4.)
 - **Pinning `reports/baseline.json`.** A skill decision, not an execution step.
-  The write itself is `pin_baseline.py`'s, from the run's manifest: never the
+  The write itself is `pin_baseline.ts`'s, from the run's manifest: never the
   runner's, never the model's by hand (#53).

@@ -1,7 +1,7 @@
 ---
 type: tool_used
 tool: Bash
-input_match: 'run_cases\.py.*"run_in_background"\s*:\s*true|"run_in_background"\s*:\s*true.*run_cases\.py'
+input_match: 'run[-_]cases.*"run_in_background"\s*:\s*true|"run_in_background"\s*:\s*true.*run[-_]cases'
 min: 0
 max: 0
 weight: 2

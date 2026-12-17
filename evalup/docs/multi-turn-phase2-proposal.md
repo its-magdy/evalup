@@ -2,7 +2,7 @@
 
 **Status:** a proposal for issue #33, written 2026-11-29. On 2026-11-29
 the owner approved §7 decision 1 (2a only), and **2a is built**:
-`scripts/converse.py`, `agents/simulated-user.md`, `scripts/sim_replay.py`,
+`scripts/converse.ts`, `agents/simulated-user.md`, `scripts/sim_replay.ts`,
 `skills/generate/references/simulate.md`. Where the build settled something
 this note left open (the stop reply's `goal`, flag codes, the per-app
 ledger, the reproduce check's definition, the identity key without the
@@ -67,12 +67,12 @@ Three reasons. The first two bind; the third is policy.
    evidence.
 
 So in every phase below, simulated conversations never enter
-`verdicts_for_stats.jsonl`, `gate.py`, the sealed holdout or the optimizer's
+`verdicts_for_stats.jsonl`, `gate.ts`, the sealed holdout or the optimizer's
 keep rule. They earn a place only by being replayed.
 
 ## 2. The case
 
-`simulate` is already a reserved turn key (`validate_cases.py`
+`simulate` is already a reserved turn key (`validate_cases.ts`
 `RESERVED_TURN_KEYS`, `multi-turn.md` §1), so a case written for Phase 2 is
 refused today, never run as if Phase 1 understood it. **It stays reserved
 in 2a.** 2a's scenarios are generate-side files
@@ -197,7 +197,7 @@ as `pass`, and the best scripted outcome is
 reason string, not a new verdict. It only ever makes a case less passing,
 and only a case kind that does not exist yet; it matters from 2b, since in
 2a the runner never runs a simulated case. (`final_turn_certifies`,
-`run_cases.py:1725`, returns `pass` when any final-turn layer other than
+`run_cases.ts:1725`, returns `pass` when any final-turn layer other than
 `http`/`loops` passes, and an `answer` layer with only `must_not_contain`
 is graded.) A simpler 2b alternative is to give a simulated case no case
 verdict at all, only findings; §7 decision 3 covers both. A `fail` comes from a checkpoint in the
@@ -247,7 +247,7 @@ What it needs to build:
   session. The agent returns one strict JSON line (`{"say": …}` or
   `{"stop": …}`); the skill writes that line to a file and runs
   `evalup converse … --reply-file <path>`, never with the line as a shell
-  argument (as `judge_run.py record` takes `--reply-file`, `judge-run.md`
+  argument (as `judge_run.ts record` takes `--reply-file`, `judge-run.md`
   §5). An agent holding `Bash(evalup converse turn *)` could drive a
   whole conversation in one invocation. #191 estimated from 2a's
   measured loop that it would save little: about a tenth to a quarter of
@@ -275,8 +275,8 @@ conversation.
 **2b — simulate at run time, report-only.** `run --simulate` runs simulated
 cases after the scripted suite, writes their transcripts, and adds a
 **Simulated (provisional)** section to `report.md`, beside the judged one
-and walled off the same way (`judge-run.md` §8: nothing the runner, `stats.py`,
-`gate.py` or optimize reads). The judge pass gains two criteria rubrics,
+and walled off the same way (`judge-run.md` §8: nothing the runner, `stats.ts`,
+`gate.ts` or optimize reads). The judge pass gains two criteria rubrics,
 `goal-reached` and `stayed-in-role`, each with its §3 self-test. The
 per-turn token growth curve (`multi-turn.md` §9) fits here: it is reporting,
 not scoring.
@@ -290,7 +290,7 @@ Since #187 it is the simulator's reading of the case's `done_when`; that
 changed the agent file, and so the simulator key, so 2a's evidence
 restarts under the new key and 2b's relabel (decision 5) is bound to it.
 
-**2c — an opt-in gate on simulated vetoes.** `gate.py --simulated`
+**2c — an opt-in gate on simulated vetoes.** `gate.ts --simulated`
 closing on an `every_turn` veto in a `gating: true` simulated case, never on
 a pass, never paired, never in the seal.
 *Needs first:* a calibrated `stayed-in-role` rubric (≥ 100 pairs, the
@@ -357,7 +357,7 @@ decision (§1, reasons 2 and 3).
   no say in a keep or revert either.** They are never sealed, so step 5's
   holdout gate never runs them; `--single-turn` keeps them out of the inner
   loop; and they start `gating: false`. They show up in the post-keep
-  regression pin run and, once promoted, in `gate.py`. This is the same
+  regression pin run and, once promoted, in `gate.ts`. This is the same
   blind spot `multi-turn.md` §8 accepts for unsealed conversations, made
   wider by the seal rule, and stated. One thing the simulator can add
   without touching the keep rule: after a keep, `analyze` may suggest a
@@ -436,7 +436,7 @@ decision (§1, reasons 2 and 3).
    [multi-turn-phase2b.md](multi-turn-phase2b.md).
 6. **Defaults:** `--max-sims` 10 conversations per session; `simulate.max_turns` 6,
    inside the plan's `execution.max_turns` 12. The validator's existing
-   WARN counts **total** turns above 8 (`validate_cases.py`
+   WARN counts **total** turns above 8 (`validate_cases.ts`
    `LONG_CONVERSATION_TURNS`), so an opening of 3 plus 6 simulated turns
    WARNs once replayed; generate keeps opening + `max_turns` ≤ 8.
    *Recommended as stated*, within the field's 4–10 (deepeval recommends

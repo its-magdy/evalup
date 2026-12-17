@@ -2,7 +2,7 @@
 
 This is **one adapter implementing the contract in `../adapter-contract.md`** —
 the first one built, for an ASP.NET Core / EF Core app (RefApp). Nothing
-here is special-cased into core: every scorer, the judge, `stats.py`, and the
+here is special-cased into core: every scorer, the judge, `stats.ts`, and the
 skills consume only the normalized capability values the contract defines
 (invoke, traces, content-capture, optimizable surfaces, seed/reset/snapshot,
 oracle, tool-catalog+side-effects, access-level+safe-to-attack). A Python
@@ -38,7 +38,7 @@ scope creep in the tool itself.
   http` shape, no adapter-code difference — only how the test host is started.
 - **The `dotnet dev-certs https` certificate is self-signed**, so a local
   `https://localhost:<port>` base_url fails pre-flight with
-  `CERTIFICATE_VERIFY_FAILED` (exit 3). Build the plan with `make_plan.py
+  `CERTIFICATE_VERIFY_FAILED` (exit 3). Build the plan with `make_plan.ts
   --insecure-tls` for that host, or point `base_url` at the app's http
   binding; the adapter has no TLS field and the plan is never hand-edited.
 - **adapter.yaml mapping:**
@@ -172,7 +172,7 @@ each behaviour arrived, so an app pinned to an older package reads differently.
   environment:
     kind: seeded-staging
     # RESERVED: recorded here, invoked by nothing (adapter-contract.md). Run
-    # the seed/reset yourself before the suite -- run_cases.py will not.
+    # the seed/reset yourself before the suite -- run_cases.ts will not.
     seed: "Fixtures/SeedCase.cs"        # a small CLI runner, or a dotnet test category
     reset: "Fixtures/RespawnReset.cs"
     snapshot_state: "Fixtures/DumpState.cs"
@@ -307,6 +307,6 @@ app would set `invocation.entrypoint: "app.chat:handle_message"`,
 `traces.convention: gen_ai` via OTel SDK auto-instrumentation (env-var content
 capture, unlike .NET), `oracle.connection_env` to a read-only Postgres DSN via
 `testcontainers-python`, and `prompts:` to `.py`/`.jinja` file paths — and
-every scorer, the judge, `stats.py`, and every skill in this plugin would run
+every scorer, the judge, `stats.ts`, and every skill in this plugin would run
 against it completely unchanged. That is the whole point of the seam: .NET
 knowledge lives here and in discover's stack-detection step, nowhere else.

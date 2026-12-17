@@ -9,8 +9,8 @@ anything it can call: a single chat endpoint, a router→executor, a
 multi-agent orchestrator.
 
 Claude Code does the judgment work: profiling the app, writing cases,
-diagnosing failures, proposing edits. Stdlib-only Python scripts do the
-scoring, so every number is cheap, fast and reproducible, and CI can gate on
+diagnosing failures, proposing edits. Dependency-free TypeScript CLIs on
+Bun do the scoring, so every number is cheap, fast and reproducible, and CI can gate on
 it without Claude.
 
 On top of the layered scores: business rules scored by id against their
@@ -41,18 +41,19 @@ evals-skills is in the [repository README](../README.md#neighbours).
 - **Claude Code.** evalup installs as a Claude Code plugin only: claude.ai
   and Cowork don't install a plugin that ships a `bin/` directory, and the
   skills call the scripts through `bin/evalup`.
-- **Python 3.9+, and PyYAML or `uv`.** `scripts/convert_suite.py` turns your
-  YAML test suite into JSON before every run, and it needs PyYAML. A stock
-  macOS `python3` does not have it. With [`uv`](https://docs.astral.sh/uv/)
-  on `PATH` you need nothing more: the script re-runs itself under
-  `uv run --no-project --with pyyaml` (set `EVALUP_NO_UV=1` to stop that).
-  Otherwise `python3 -m pip install --user pyyaml`, or a venv with PyYAML
-  first on your `PATH` if pip refuses (Homebrew Python). Everything else
-  imports only the stdlib.
+- **[Bun](https://bun.sh) 1.4.3 or newer**, as `bun` on `PATH`
+  (`curl -fsSL https://bun.sh/install | bash`; `bun upgrade` for an older
+  one). Every evalup command runs on it, and nothing else is installed: no
+  Python, no PyYAML, no `npm install`. A session that starts without it
+  says so once, and `bin/evalup` refuses to start (exit 127) with the same
+  message. Node is not supported.
 - **An app you can call**: an HTTP endpoint that returns one JSON body or a
   server-sent event stream (AG-UI, or any JSON-frame stream with a declared
   text path: `invocation.response_format: sse`), a Python
-  `module:callable`, or a command the runner starts per call with the
+  `module:callable` (the one case that needs Python: your app's own
+  interpreter, 3.9 or newer, as `$EVALUP_PYTHON` or `python3` on `PATH`;
+  `scripts/_function_worker.py` imports the module there and uses only the
+  standard library), or a command the runner starts per call with the
   request as JSON on stdin and a JSON reply on stdout
   (`invocation.mode: exec` — a CLI, or a small shim in the app's own
   language for an app behind auth or not reachable over HTTP).
@@ -82,9 +83,10 @@ the system store is trusted as it is. On macOS, set the variable for a CA
 that is only in the keychain or only in `/etc/ssl/cert.pem`: from 0.4.0
 evalup runs on Bun, which is not known to read either.
 
-Python 3.9 is past upstream end-of-life and is the floor on purpose: RHEL 9
-ships it with backported fixes, and long-lived enterprise environments are
-where this harness is meant to run.
+Up to 0.3.0 evalup ran on Python 3.9+. 0.4.0 is the same harness in
+TypeScript: same files, same hashes, same verdicts and exit codes, so a
+baseline or a sealed holdout from 0.3.0 still compares. What a user can see
+differ is listed in `docs/python-differences.md`.
 
 ---
 
@@ -111,14 +113,12 @@ claude plugin install evalup@evalup
 Check the install without starting a session:
 
 ```bash
-python3 evalup-repo/evalup/scripts/stats.py --version
-python3 evalup-repo/evalup/scripts/convert_suite.py --self-check
+evalup-repo/evalup/bin/evalup stats --version
+evalup-repo/evalup/bin/evalup convert-suite --self-check
 ```
 
-The second line fails with exit 2 and an install hint when that `python3`
-cannot import PyYAML and no `uv` can supply it (through `uv` it prints
-`"via": "uv"`); `/evalup:start` runs the same check before it reads your
-app.
+The second line prints `{"ok": true, ...}` and the Bun it runs on. Without
+Bun 1.4.3 or newer on `PATH`, both say so and exit 127.
 
 ---
 
@@ -165,9 +165,9 @@ request to your app, editing a prompt.
 
 - `evalup` is on PATH only where Claude Code puts the plugin's `bin/`
   there; a subagent's shell or a `--plugin-dir` session has been seen
-  without it. On `evalup: command not found`, the same script is
-  `python3 <plugin root>/scripts/<name>.py …` (`_` for `-`), which
-  `Bash(evalup *)` does not pre-approve: allow it, or answer its prompt.
+  without it. On `evalup: command not found`, the same command is
+  `<plugin root>/bin/evalup <name> …`, which `Bash(evalup *)` does not
+  pre-approve: allow it, or answer its prompt.
 - A pre-approval lasts until your next message. After you answer a question,
   the next script run may prompt once; "Yes, and don't ask again" settles it
   for the project.
@@ -293,7 +293,7 @@ It reads failing traces, names the cause, proposes one change at a time, and
 keeps it only if, on the sealed holdout, the posterior probability that it is
 better is at least 0.95 and it changed more cases than re-running the
 unchanged app does (a keep is not "statistically significant" unless the sign
-test `stats.py` reports beside it also passes). You approve every kept edit; nothing is committed or merged for you. It runs
+test `stats.ts` reports beside it also passes). You approve every kept edit; nothing is committed or merged for you. It runs
 only when you type it, and stays locked until its preconditions hold: a
 calibrated judge (when any objective is judged), about 100 usable cases (50
 for deterministic-only objectives), `stage: stable`, white-box prompt
@@ -311,18 +311,18 @@ would close on the first failure):
 ```bash
 #!/usr/bin/env bash
 set -e   # stop at the first command that fails
-python3 scripts/convert_suite.py your-app/.evalup -o converted.json
-python3 scripts/validate_cases.py --cases converted.json \
+bin/evalup convert-suite your-app/.evalup -o converted.json
+bin/evalup validate-cases --cases converted.json \
   --capabilities converted.json --profile converted.json
 run_id="regression-$(date -u +%Y%m%dT%H%M%SZ)"
-python3 scripts/make_plan.py converted.json --mode regression --run-id "$run_id" \
+bin/evalup make-plan converted.json --mode regression --run-id "$run_id" \
   --state-dir your-app/.evalup -o plan.json
-python3 scripts/run_cases.py --plan plan.json --out your-app/.evalup/reports/"$run_id"
-python3 scripts/gate.py your-app/.evalup/reports --latest --mode regression
+bin/evalup run-cases --plan plan.json --out your-app/.evalup/reports/"$run_id"
+bin/evalup gate your-app/.evalup/reports --latest --mode regression
 ```
 
-`validate_cases.py` stops the job on an error, among them a gating case or
-canary covering a business rule no human confirmed. `gate.py` exits `0`
+`validate_cases.ts` stops the job on an error, among them a gating case or
+canary covering a business rule no human confirmed. `gate.ts` exits `0`
 open, `1` closed, `2` bad input, and prints a one-screen
 summary naming what failed. For a release pipeline add `--require-canaries`:
 the gate then also closes when a canary did not pass or the run has none.
@@ -348,14 +348,13 @@ and edit the lines marked `EDIT`:
   what the next step polls until the app answers (`APP_READY_TIMEOUT_S`).
 - **The job's `env:`**: one line for every `${NAME}` in `adapter.yaml`, with
   secrets from the repository's Actions secrets (`${{ secrets.NAME }}`).
-  `run_cases.py` resolves them from the environment and never writes a
+  `run_cases.ts` resolves them from the environment and never writes a
   resolved value to disk. evalup itself needs no model key: this runs the
   deterministic layers only, and judged verdicts never gate.
 
 It checks out your app, fetches the plugin at **`EVALUP_REF`**, a release
 tag (`v0.3.0`; an immutable release keeps its tag on one commit; a commit SHA also works),
-installs PyYAML for `convert_suite.py` alone (everything else is stdlib, on
-Python 3.9 or later), validates the suite, runs a `regression` run at `EVALUP_K` (default 3),
+sets up Bun (nothing else is installed), validates the suite, runs a `regression` run at `EVALUP_K` (default 3),
 gates it, and uploads the run directory as the `evalup-run` artifact. Under
 `data.may_contain_pii` that artifact holds raw prompts and answers: shorten
 its retention or drop the step.
@@ -371,7 +370,7 @@ failure, a run that scored nothing or fails `--verify`, an infra rate above
 `EVALUP_BASELINE: auto` and a `reports/baseline.json` in the repository it
 gates `--baseline`: only a regression closes, and flaky or already-failing
 cases are listed. That needs the pinned run on the runner, so commit
-`reports/baseline.json` **and** the run directory it names (`pin_baseline.py`
+`reports/baseline.json` **and** the run directory it names (`pin_baseline.ts`
 writes the pointer). Without one, every gating failure closes (a notice
 says so). A baseline of another dataset or scoring version is exit 2:
 re-pin after bumping either. Under `data.may_contain_pii`, `reports/*/cases/`
@@ -415,7 +414,7 @@ The steps `start` runs for you, callable directly:
 A release check is two runs: `--regression`, then `--holdout`.
 
 Other `run` flags: `--tag <component>`, `--filter-failing`, `--layer X`,
-`--k N`, `--single-turn`. `scripts/pin_baseline.py` pins a finished run as
+`--k N`, `--single-turn`. `scripts/pin_baseline.ts` pins a finished run as
 `reports/baseline.json`.
 
 ---
@@ -474,29 +473,29 @@ versions. Diffs between incomparable runs are refused.
   `traces.source: response`), or `turn_delay_s` from the reply when that
   is longer.
   20 conversations × 5 turns at `k=3` take about an hour, so a headless run
-  needs several `wait_run.py` waits of 540 s each. pass^k over every turn
+  needs several `wait_run.ts` waits of 540 s each. pass^k over every turn
   makes a conversation look worse by construction (four turns at 0.9 pass
   about 0.66 of the time), so `generate` writes conversations
-  `gating: false` until a baseline exists, and `gate.py` prints the
+  `gating: false` until a baseline exists, and `gate.ts` prints the
   multi-turn pass rate beside the single-turn one.
 - **Judged verdicts never gate (v1).** The judge pass after a run shows
   `provisional` verdicts with their quotes, or `calibrated` ones once
   `/evalup:analyze --label` has measured the rubric on the same judge model,
-  but none of them is in a pass rate, `gate.py` or an optimize objective
+  but none of them is in a pass rate, `gate.ts` or an optimize objective
   until a live calibration has been measured (#27).
 - **Business rules are reported by id, script first.** discover records
   each rule with its quote, source, date and status; a case lists the
   rules its answer is checked against in `expect.answer.rules`. A rule a
   script can check carries a `check:` (string or regex entries the case
   copies, scored by the ordinary answer layer); one that needs a judge is a
-  rubric criterion tagged `rule: <id>`. After the run, `rule_report.py`
+  rubric criterion tagged `rule: <id>`. After the run, `rule_report.ts`
   says which rules were checked and which passed or failed, with each
   rule's source. A scripted rule's failure is its case's failure, so it
   gates only through a `gating: true` case; a judged rule is provisional
   and gates nothing; an `inferred` rule is reported, never gated (a gating
   case or canary on a rule no human confirmed is a validator error, and
-  `gate.py --min-pass-rate` still counts a `gating: false` case on one).
-  `validate_cases.py --profile` reports a rule with no case as a gap.
+  `gate.ts --min-pass-rate` still counts a `gating: false` case on one).
+  `validate_cases.ts --profile` reports a rule with no case as a gap.
 - **Tool expectations are whole-app.** In a multi-agent app, a call made by the
   wrong sub-agent still satisfies `expect.tools`.
 - **No retrieval/RAG scoring.**
@@ -512,7 +511,7 @@ versions. Diffs between incomparable runs are refused.
   (`quiescence_ms`, 3 s by default). `traces.source: response` has no
   store, so no wait.
 - **Trace conventions move.** The OpenTelemetry `gen_ai.*` conventions are
-  still Development status upstream, so `scripts/normalize_trace.py` tracks a
+  still Development status upstream, so `scripts/normalize_trace.ts` tracks a
   moving spec.
 
 ---
@@ -522,19 +521,20 @@ versions. Diffs between incomparable runs are refused.
 From the plugin directory:
 
 ```bash
-python3 -m unittest discover -s tests       # 1229 tests, ~4 min
+bun install --frozen-lockfile               # the dev tools: tsc, oxlint
+bun run typecheck && bun run lint:ts
+bun test                                    # tests-ts/
+python3 -m unittest discover -s tests       # the Python suite, driving the CLIs
 ruff check --config ruff.toml .             # --config is required
-uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests -q
 ```
 
-The third command is the only conclusive check of the Python 3.9 floor. Expect
-1394 passed and 36 skipped; add `--with pyyaml` to run the skipped 36.
+The Python suite is the one from before 0.4.0, now starting the TypeScript
+CLIs; it moves to `bun test` file by file, and Python then leaves the
+development tools too. `python3 tests/run_shards.py` runs it as CI's four
+shards side by side for a faster loop; the serial command stays the
+conclusive one. CONTRIBUTING.md has the details.
 
-`python3 tests/run_shards.py` runs the first one as CI's four shards side by
-side (~50 s) for a faster loop; the serial command stays the conclusive one.
-
-`.github/workflows/ci.yml` runs the same checks on Linux (3.9/3.11/3.13) on
-every push.
+`.github/workflows/ci.yml` runs the same checks on Linux on every push.
 
 ---
 
@@ -546,7 +546,7 @@ every push.
 | `docs/workflow.md` | Day 1 → steady state → production, and who does what |
 | `docs/concepts.md` | Eval layers, staged rigor, ground truth, the judge |
 | `skills/discover/references/adapter-contract.md` | The language-agnostic adapter spec (its `oracle:` block and result extraction are `oracle.md` beside it); `skills/discover/references/adapters/dotnet.md` is the first reference adapter (.NET) |
-| `docs/runner-contract.md` | The plan and run-directory format `run_cases.py` reads and writes |
+| `docs/runner-contract.md` | The plan and run-directory format `run_cases.ts` reads and writes |
 | `docs/rubric-format.md` | The decomposed-binary judge rubric and calibration |
 | `docs/traces-jaeger.md` | `traces.source: jaeger`, feeding `otlp-file` from a Tempo (or older Jaeger) setup, and the design note for header-based correlation |
 | `docs/multi-turn.md` | Multi-turn conversations (Phase 1 built): the scripted-turn driver, how app sessions are kept, and why a conversation counts as one case |

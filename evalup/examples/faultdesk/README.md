@@ -156,7 +156,7 @@ W=$(mktemp -d)/faultdesk && mkdir -p "$W" && cp -R examples/faultdesk/.evalup "$
 S="$W/.evalup/simulations/runs/$(date -u +%Y%m%dT%H%M%SZ)"
 
 # 2. The maxima before the first launch (sends nothing).
-python3 scripts/converse.py estimate --scenario "$W"/.evalup/simulations/s-*.json --max-sims 60
+bin/evalup converse estimate --scenario "$W"/.evalup/simulations/s-*.json --max-sims 60
 
 # 3. The simulated session: skills/generate/references/simulate.md §2,
 #    every scenario twice (the second start is attempt a2), one session.

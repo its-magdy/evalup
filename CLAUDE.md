@@ -12,9 +12,11 @@ documents named below, not here.
 
 - **`evalup/`** — the plugin (v0.3.0). 7 skills (`start`, `discover`,
   `generate`, `run`, `analyze`, `optimize`, `help`), 4 agents (`judge`,
-  `simulated-user`, `test-generator`, `trace-analyzer`), 31 CLIs in
-  `scripts/` (each an `evalup <name>` subcommand; `_*.py` are shared
-  modules), specs in `docs/`, the worked example in `examples/quickstart/`,
+  `simulated-user`, `test-generator`, `trace-analyzer`), 31 TypeScript CLIs
+  on Bun ≥ 1.4.3 in `scripts/` (each an `evalup <name>` subcommand through
+  `bin/evalup` → `scripts/evalup.ts`; `_*.ts` are shared modules;
+  `_function_worker.py` is the one Python left, for function mode), a
+  SessionStart hook (`hooks/check-bun.sh`), specs in `docs/`, the worked example in `examples/quickstart/`,
   five `claude plugin eval` cases in `evals/`.
 - **`EVAL-DESIGN-RECOMMENDATION.md`** + **`research/`** — why the plugin works
   the way it does. Authoritative for *direction*, not for current state.
@@ -28,15 +30,16 @@ documents named below, not here.
 ## Working on the plugin
 
 **Read `evalup/CONTRIBUTING.md` before changing anything under `evalup/`.** It
-has the three blessed checks and the rules that look arbitrary until you break
-one. The short version:
+has the checks and the rules that look arbitrary until you break one. The
+short version:
 
 ```sh
 cd evalup
-python3 -m unittest discover -s tests                    # 1743 tests, ~8 min
-python3 tests/run_shards.py      # CI's 4 shards in parallel, ~50 s; not conclusive
+bun install --frozen-lockfile && bun run typecheck && bun run lint:ts
+bun test                                                 # tests-ts/
+python3 -m unittest discover -s tests                    # the Python suite, driving the TS CLIs
+python3 tests/run_shards.py      # CI's 4 shards in parallel; not conclusive
 ruff check --config ruff.toml .                          # --config is required
-uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests -q
 ```
 
 ## State
@@ -130,7 +133,7 @@ uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests 
   (trace-less, Gemma on Google's free tier). **Known limit, by platform
   design:** a skill's pre-approvals last one turn, so a headless `--resume`
   turn is denied — put the whole request in one prompt (README §Permissions).
-  A headless `run` that outlives its turn comes back through `wait_run.py`.
+  A headless `run` that outlives its turn comes back through `wait_run.ts`.
   The 2026-11-22 re-proof (#27), every step a subagent following the skills,
   on a real TypeScript/Cloudflare app with a streaming tool agent: trace
   layers scored live from the stream; the judge gave provisional verdicts
@@ -190,14 +193,14 @@ uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests 
     probe script (F-103), scorer-side routing notes (F-123/F-140/F-141).
   - The capability matrix keeps the key `answer_quality`; the runner
     translates (`_common.MATRIX_KEY_OF_LAYER`). Renaming it to `answer` would
-    break every profile and split `run_history.py`'s series key.
+    break every profile and split `run_history.ts`'s series key.
   - `--verify` recounts from disk with its own code; only the `infra_rate`
     definition is shared (`_common.infra_rate`).
-  - `gate.py` does not close on a canary that reached no verdict (infra, or
+  - `gate.ts` does not close on a canary that reached no verdict (infra, or
     a layer `--layer` disabled): that is provider noise, not drift, and a
     canary `fail` already aborts. It prints NOT VERIFIED;
     `--require-canaries` is the opt-in strict form. Not split by gate kind —
-    `gate.py` never reads it, and `--layer` is legal under `regression`.
+    `gate.ts` never reads it, and `--layer` is legal under `regression`.
   - F-166 (`wait_run.py` overran the 600 s cap) was not changed: a reviewer's
     reading, not the tester's, is that the script cannot overrun on its own
     and macOS sleep stops its clock.

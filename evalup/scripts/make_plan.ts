@@ -2,8 +2,8 @@
 // (docs/ts-port-handoff.md, stage 2a). The Python module's docstring is the documentation; each function here names
 // its Python twin.
 //
-// The plan and the summary still name `run_cases.py` (paths.scripts_dir + the `run` command), as the Python does:
-// the cutover changes both together.
+// The summary's `run` command is `<plugin>/bin/evalup run-cases ...` since the cutover (0.4.0); the Python's was
+// `python3 <scripts>/run_cases.py ...`.
 import { ArgumentParser } from "./_argparse.ts";
 import {
   isMain,
@@ -688,7 +688,7 @@ export function main(argv: string[]): number {
   }
   writeOutput(output, text);
   const outDir = osPath.join(stateDir, "reports", runId);
-  const runner = osPath.join(scriptsDir, "run_cases.py");
+  const evalup = osPath.join(osPath.dirname(scriptsDir), "bin", "evalup");
   const planPath = osPath.abspath(output);
   printStdout(
     dumps(
@@ -702,7 +702,7 @@ export function main(argv: string[]): number {
         cases: cases.length,
         out: outDir,
         notes,
-        run: `python3 "${runner}" --plan "${planPath}" ` + `--out "${outDir}"`,
+        run: `"${evalup}" run-cases --plan "${planPath}" ` + `--out "${outDir}"`,
       }),
       { indent: 2, ensureAscii: false },
     ),

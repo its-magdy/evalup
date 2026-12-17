@@ -12,7 +12,7 @@ found that the runner read `otlp-file` only (findings F-007, F-009, F-040).
 
 The runner reads one growing file of OTLP/JSON spans (`traces.location`),
 copies it into each case's `trace.json` once the case's trace id appears in
-it, and `normalize_trace.py` filters by trace id. Any app
+it, and `normalize_trace.ts` filters by trace id. Any app
 that already exports OTLP can feed that file by putting an OpenTelemetry
 Collector in front of the backend it has and fanning out:
 
@@ -27,7 +27,7 @@ exporters:
   file:                                  # contrib `fileexporter`
     path: /var/tmp/evalup-spans.jsonl
     format: json                         # one OTLP ExportTraceServiceRequest per line;
-                                         # normalize_trace.py reads that JSON Lines shape
+                                         # normalize_trace.ts reads that JSON Lines shape
     rotation: { max_megabytes: 100, max_backups: 3 }   # size it above one run:
                                          # a rotation mid-case can drop a repeat's trace
   otlp/jaeger:                           # keep the dashboard you have
@@ -67,9 +67,9 @@ invocation:
 ```
 
 - **API.** api_v3's HTTP gateway, `GET <location>/api/v3/traces/<trace id>`
-  (`scripts/_jaeger.py`). It answers OTLP/JSON under `result` —
+  (`scripts/_jaeger.ts`). It answers OTLP/JSON under `result` —
   `{"result": {"resourceSpans": [...]}}`, confirmed live on Jaeger v2.12 —
-  which is what `normalize_trace.py` reads; GetTrace streams, so several
+  which is what `normalize_trace.ts` reads; GetTrace streams, so several
   newline-delimited `{"result": …}` chunks are all kept. api_v3's own
   not-found envelope (`httpCode` 404, or gRPC NOT_FOUND under `grpcCode`)
   is "not there yet"; any other 404 (a host without api_v3, another
@@ -131,5 +131,5 @@ change) and "Distributed tracing concepts" (inbound header adoption).
 Trace-less scoring stays honest as it is: routing and answer checks score,
 the trace-dependent layers report `unscorable` with the `blocked_by` reason
 copied from the capability matrix, and
-`score_cost.py` reports a trace-less run as `status: "unpriced"` with the reason. None of the above makes a
+`score_cost.ts` reports a trace-less run as `status: "unpriced"` with the reason. None of the above makes a
 number mean something different; it only makes more runs have the number.

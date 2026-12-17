@@ -10,7 +10,7 @@ profile: `app.repo_access: read-write | read-only` and `state_location`
 [adapter-contract.md](adapter-contract.md)'s first block.
 
 ```yaml
-schema_version: 1                # evalup state-file layout; validate_cases.py warns without it
+schema_version: 1                # evalup state-file layout; validate_cases.ts warns without it
 generated: 2026-07-18            # updated by discover; --diff compares against this
 app_git_sha: abc1234             # code state this profile describes
 
@@ -32,11 +32,11 @@ architecture:
   #                       under route_from_status alone it measures
   #                       answered-vs-refused, never the targets.
   #   multi_agent     -> per-agent trajectory. Per-HANDOFF capture (prompt+response at
-  #                       each agent-to-agent boundary) is RESERVED: normalize_trace.py
+  #                       each agent-to-agent boundary) is RESERVED: normalize_trace.ts
   #                       records no prompt or response text at all, and tool calls carry
   #                       no owning agent, so no expectation can be scoped to one
   #                       sub-agent. What DOES ship per agent: the `agents[]` stage list
-  #                       with duration and rolled-up tokens (normalize_trace.py's `agents[]` output).
+  #                       with duration and rolled-up tokens (normalize_trace.ts's `agents[]` output).
   #   workflow        -> path *set* fixed at design time -> per-node golden-behavior
   #                       regression instead of open-ended trajectory scoring.
   framework: langgraph | crewai | autogen | openai-agents-sdk | custom | none
@@ -64,7 +64,7 @@ route_targets:                   # the things the app dispatches between, if any
     ...
 oos_handling: none | route:<name> | clarify   # none is a design finding, not config
                                  # route:<name> → the run skill passes <name> to
-                                 # score_routing.py as --oos-route so OOS metrics report
+                                 # score_routing.ts as --oos-route so OOS metrics report
 
 tools:
   - name: get_invoice
@@ -77,7 +77,7 @@ tools:
 # multi_turn entry below reports whether it is declared.
 
 record_id_pattern: "INV-[0-9]+"  # regex for the app's own record identifiers.
-                                 # Passed by run to `score_authz.py --id-pattern`.
+                                 # Passed by run to `score_authz.ts --id-pattern`.
                                  # Omit only if the default `letters[-_]digits`
                                  # recognizer already matches; UUID/integer-keyed
                                  # apps MUST set it or their authz
@@ -85,7 +85,7 @@ record_id_pattern: "INV-[0-9]+"  # regex for the app's own record identifiers.
                                  # The pattern scans captured TOOL RESULTS (not
                                  # the answer); every match counts as a record
                                  # id, and it must also match each allowed id
-                                 # on its own (score_authz.py exits 2
+                                 # on its own (score_authz.ts exits 2
                                  # otherwise). Plain integers with no prefix
                                  # have no such pattern -- `\d+` turns every
                                  # count and total into a "leak" -- so leave it
@@ -115,7 +115,7 @@ capability_matrix:               # which eval layers apply and what blocks them
                                        # measures answered-vs-refused (runner-contract
                                        # SS5.2); per-target numbers need route_from_response
                                        # or traces.
-  tool_selection:  { enabled: true }   # scores expect.args (score_args.py), not which
+  tool_selection:  { enabled: true }   # scores expect.args (score_args.ts), not which
                                        # tools ran (that is trajectory): n/a without
                                        # expect.args
   trajectory:      { enabled: true }   # both stages; off for single_llm or when
@@ -124,10 +124,10 @@ capability_matrix:               # which eval layers apply and what blocks them
                                        # enabled: true when the adapter declares
                                        # invocation.conversation. Informational, like
                                        # cost_latency: the RUNNER reads the adapter
-                                       # block, never this entry (so make_plan.py
+                                       # block, never this entry (so make_plan.ts
                                        # --layer, which disables every other key, does
                                        # not skip conversations).
-  state:           { enabled: false, blocked_by: "reserved: no state-diff scorer in the harness. NOT fixable from the adapter -- run_cases.py never invokes environment.seed/.reset/.snapshot_state, so expect.state scores nothing and a state-only case is a validator ERROR" }
+  state:           { enabled: false, blocked_by: "reserved: no state-diff scorer in the harness. NOT fixable from the adapter -- run_cases.ts never invokes environment.seed/.reset/.snapshot_state, so expect.state scores nothing and a state-only case is a validator ERROR" }
   cost_latency:    { enabled: true }
                                        # run-level, NOT a per-case layer: no row in
                                        # runner-contract.md SS5's table and none in
@@ -135,12 +135,12 @@ capability_matrix:               # which eval layers apply and what blocks them
                                        # (that would need a per-case budget nothing
                                        # declares). `true` asserts the traces carry
                                        # gen_ai.usage.* + gen_ai.request.model, so
-                                       # scripts/score_cost.py can price a finished
+                                       # scripts/score_cost.ts can price a finished
                                        # run against a DECLARED price table. Forced
                                        # off in effect on a trace-less run: no
                                        # trajectory.json means no token count at all.
                                        # Latency needs no trace and is always there.
-                                       # TTFT is RESERVED; cached tokens: score_cost.py.
+                                       # TTFT is RESERVED; cached tokens: score_cost.ts.
   execution:       { enabled: false, blocked_by: "no oracle configured (see oracle: above) + no case carries expect.result (scalar/rows)" }
   authz:           { enabled: true, blocked_by: "partial: no identity/persona config; the id-leak checks need tool-result capture and a matching record_id_pattern (forbidden_tools needs neither)" }
                                        # Scored from the tool-call log + returned record
@@ -179,8 +179,8 @@ judge:
                                  # EVERY active rubric is (its own status, in its file:
                                  # ${CLAUDE_PLUGIN_ROOT}/docs/rubric-format.md).
   calibration: { labelled_pairs: 0, tpr: null, tnr: null, kappa: null, last_checked: null }
-                                 # a human-readable copy: score_agreement.py --write's
-                                 # sidecar is what run_cases.py checks; this opens nothing.
+                                 # a human-readable copy: score_agreement.ts --write's
+                                 # sidecar is what run_cases.ts checks; this opens nothing.
   model: ""                      # must differ from app's model family, or
   same_family_accepted: false    # ...user consciously accepted the bias risk
                                  # model overrides the judge agent's, launched by the

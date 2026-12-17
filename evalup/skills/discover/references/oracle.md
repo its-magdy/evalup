@@ -8,7 +8,7 @@ case asserts `expect.result`.
 ## Oracle capability — read-only ground truth, never the write path
 
 The oracle is how the case author computes `expected` for the execution
-layer (`score_execution.py`, `expect.result` — see `case-format.md`)
+layer (`score_execution.ts`, `expect.result` — see `case-format.md`)
 **offline**, before the run, from a reference query against a seeded fixture
 or a read-only data connection — never by asking the app under test what it
 thinks the answer is (that would grade the app against itself). The runner
@@ -70,7 +70,7 @@ the seed changes, and regenerate every `expected` built from it (below).
 
 ## Result-extraction contract — how `actual` reaches the scorer
 
-`score_execution.py` is pure comparison; it never talks to the app or the
+`score_execution.ts` is pure comparison; it never talks to the app or the
 oracle. Producing its two inputs is the runner's job, and this is the exact
 handoff:
 
@@ -93,7 +93,7 @@ handoff:
   The runner reaches each of the three through the `invocation` declaration
   that names it — `result_from_tool`, `result_from_response`, `result_pattern`
   (adapter-contract.md's `invocation:` block) — and tries them in that order. The result is written as the tiny
-  JSON file `score_execution.py` expects: a list becomes `{"rows": [...]}`,
+  JSON file `score_execution.ts` expects: a list becomes `{"rows": [...]}`,
   anything else `{"scalar": <v>}`. No further coercion: the scorer owns the
   type-aware comparison, and a second normalization in the runner would be a
   second answer to what equality means.

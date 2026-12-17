@@ -186,7 +186,7 @@ The code PR edits these; this PR does not.
   D5 row (L1465) says the same. §7's budget paragraph adds the in-flight
   count and the shared pause; §12 adds `pause`; §10's manifest gains
   `invocation.max_concurrency`, only when `> 1`, like `rate_limit`
-  (`run_cases.py` L2248-2249).
+  (`run_cases.ts` L2248-2249).
 - **`skills/discover/references/adapter-contract.md` L175-176:** the comment
   is rewritten and points at `runner-contract.md` §7, not at this doc
   (a first-session file; a pointer here would need a conditional entry).
@@ -199,7 +199,7 @@ The code PR edits these; this PR does not.
   word-neutral or offset elsewhere, and the code PR runs
   `test_context_budget`.
 - `examples/quickstart/.evalup/adapter.yaml` L45, README L421 ("Runs are
-  serial."), and `score_cost.py` if open question 3 changes it.
+  serial."), and `score_cost.ts` if open question 3 changes it.
 
 ## 5. No new scoring semantics
 
@@ -305,7 +305,7 @@ The code PR follows each recommendation unless the owner says otherwise.
    user leaves `w = 1` for an app discover found one-in-flight-per-user. A
    per-repeat identity would need `identity_map` to grow, out of Phase 1.
 3. **Latency diff across differing `max_concurrency`.** Recommended: warn
-   in `score_cost.py`, not refuse; latency never gates.
+   in `score_cost.ts`, not refuse; latency never gates.
 4. **Where `w` comes from.** Recommended: the adapter field only, no
    `--concurrency` flag; `plan_sha256` covers it, so a `--resume` keeps it.
 5. **The cap, and `min_interval_s`.** Recommended: §1.1's.

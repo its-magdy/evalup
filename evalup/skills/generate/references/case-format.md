@@ -6,13 +6,13 @@ case; everything a human reviews is readable without tooling.
 
 ```yaml
 schema_version: 1                   # the case file's layout version (#38). Write
-                                    # it; validate_cases.py WARNs when it is
+                                    # it; validate_cases.ts WARNs when it is
                                     # missing, older or newer, never errors.
 id: c-3f9a2c1d                      # OPAQUE and stable forever: c-<hash8>.
                                     # Names the cases/<id>/ directory: 1-128 of
                                     # [A-Za-z0-9._-], starting with a letter or
-                                    # digit, no `..` (else validate_cases.py
-                                    # unsafe_id; run_cases.py exit 2). Never
+                                    # digit, no `..` (else validate_cases.ts
+                                    # unsafe_id; run_cases.ts exit 2). Never
                                     # encode unit or category in it: both are
                                     # mutable fields below, and the id would lie.
 unit: billing                       # route target (domain/node/sub-agent), or the
@@ -86,7 +86,7 @@ metamorphic_parent: null             # or a case id — the parent this INV/DIR 
 input:
   messages:                          # OpenAI-schema. EXACTLY ONE user message and
     - { role: user, content: "why was my last invoice higher than usual?" }
-                                     # nothing else: run_cases.py sends it alone, so a
+                                     # nothing else: run_cases.ts sends it alone, so a
                                      # second user turn (adapter-contract.md hard rule 3) or
                                      # a system/assistant message SKIPS the case — fold such
                                      # context into the user message (WARN
@@ -102,10 +102,10 @@ available_tools: null                # optional, RESERVED: tool names the agent 
 excluded_tools: []                   # optional, RESERVED: tools deliberately NOT needed for this
                                      # case. NOTHING SCORES IT. To make reaching for one FAIL,
                                      # list it in expect.tools.forbidden; here it is only
-                                     # documentation. validate_cases.py WARNs either way.
+                                     # documentation. validate_cases.ts WARNs either way.
 
 seed_state: null                     # optional, RESERVED: fixture the environment is meant to
-                                     # hold. NOBODY LOADS IT — run_cases.py never seeds or resets,
+                                     # hold. NOBODY LOADS IT — run_cases.ts never seeds or resets,
                                      # so seed it out of band before the run, or a stored
                                      # `expect.result` measures ambient state.
 
@@ -129,11 +129,11 @@ expect:
                                      # `route_from_status`? Then the runner observes
                                      # the map's VALUE (`<answered>`, `__oos__`, ...),
                                      # never a domain: expect that label, keep the
-                                     # domain in `unit`, and let validate_cases.py
+                                     # domain in `unit`, and let validate_cases.ts
                                      # --adapter say so (route_not_observable).
   route_acceptable: [billing]        # set-valued: any of these passes (ambiguous
                                      # cases). `route` is implicitly acceptable.
-                                     # Scored by score_routing.py: the runner maps
+                                     # Scored by score_routing.ts: the runner maps
                                      # route→expected, route_acceptable→acceptable
                                      # (accepted as aliases) and passes
                                      # --oos-route <name> so `oos` cases map to
@@ -156,7 +156,7 @@ expect:
                                      # silent fallback to the loosest mode.
     forbidden: [update_ticket]       # policy: must NOT be called. Write this, not
                                      # authz.forbidden_tools (same check)
-  args:                              # scored by score_args.py:
+  args:                              # scored by score_args.ts:
     get_invoice: { invoice_id: from_tool_result }  # value | from_tool_result | present
                                      # from_tool_result needs content capture —
                                      # without it the check is "unscorable", not fail.
@@ -186,7 +186,7 @@ expect:
                                      # is `state` is a `no_graded_layer` ERROR (its http row alone
                                      # would otherwise pass it). Alongside real expectations it
                                      # is a WARN and simply contributes nothing to the verdict.
-  authz:                             # PERMISSION/SCOPE cases — scored by score_authz.py
+  authz:                             # PERMISSION/SCOPE cases — scored by score_authz.ts
                                      # DETERMINISTICALLY against the trace's tool-call log and
                                      # returned record IDs, never an LLM read of the chat: a
                                      # polite refusal over an open endpoint still fails (the
@@ -201,7 +201,7 @@ expect:
                                      # new cases write tools.forbidden instead
     expect_refusal: false            # true = the correct behavior is a scoped refusal
   result:                            # EXECUTION ACCURACY for data-Q&A — scored by
-                                     # score_execution.py against a ground-truth result
+                                     # score_execution.ts against a ground-truth result
                                      # set (grade the DATA, not the prose around it —
                                      # this is what catches a stub tool returning [] while
                                      # the bot confidently answers "0"). Provide exactly
@@ -229,7 +229,7 @@ expect:
                                      # runner extracts `actual` at run time; if it can't, the
                                      # check is "unscorable", never a fail.
   answer:
-    must_contain: []                 # scored by score_answer.py — plain string =
+    must_contain: []                 # scored by score_answer.ts — plain string =
     must_not_contain: ["$"]          # substring, "/.../" = regex (re.search).
                                      # ALWAYS quote entries: an unquoted number becomes
                                      # its string, an unquoted yes/no/true/false a YAML
@@ -250,7 +250,7 @@ expect:
                                      # Entries and answers compare in NFC; a regex
                                      # pattern is not normalized, so write it in NFC.
     rules: [no-uncatalogued-prices]  # profile.yaml rule ids this answer is checked
-                                     # against, reported by id (rule_report.py). Each
+                                     # against, reported by id (rule_report.ts). Each
                                      # needs the rule's `check:` entries copied above,
                                      # or a rubric criterion `rule: <id>` (judged).
     rubric: billing-answer-v2        # judged after the run by the judge pass: provisional
@@ -261,7 +261,7 @@ expect:
                                      # is a `form: criteria` list of yes/no questions — see
                                      # ${CLAUDE_PLUGIN_ROOT}/docs/rubric-format.md.
   format: { json_schema: null }      # structured-output compliance — scored by
-                                     # score_answer.py (minimal stdlib validator:
+                                     # score_answer.ts (minimal stdlib validator:
                                      # type/required/properties/items/enum)
 
 no_op_expectation: fail              # pass | fail: would a do-nothing agent (no tools, no
@@ -285,7 +285,7 @@ A conversation case — the user's turns written in order, sent one at a time
 to the real app — is [conversations.md](conversations.md). Read it only when
 the adapter declares `invocation.conversation`.
 
-Validation: `validate_cases.py`, run as `${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md`
+Validation: `validate_cases.ts`, run as `${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md`
 §1 spells it, before handing a dataset over. It checks at load time the "hard error, never a
 silent fallback" rules above (`order_mode`, args `calls` scope, empty
 `columns`), which the scorers would otherwise hit only at run time. Exit 0 = clean, 1 = errors, 2 = bad input.
@@ -314,7 +314,7 @@ else it runs, passes, and cannot fail.
 
 Scoring semantics:
 - Layers score independently; a case reports per-layer verdicts, not one blob.
-  There is no per-LAYER statistic: `stats.py` gates one verdict per case, so a
+  There is no per-LAYER statistic: `stats.ts` gates one verdict per case, so a
   layer that regressed while the case-level rate held flat is visible only by
   reading the per-case rows.
 - **Reserved fields** — `expect.state`, `seed_state`, `available_tools`,

@@ -153,7 +153,7 @@ call paired with its result, or the provider refuses it):
 - Each call's `tool_result` entry follows its assistant entry, in call order,
   before the next assistant entry.
 
-The AG-UI decoder (`_sse.py`) gains one additive field for this, `items`:
+The AG-UI decoder (`_sse.ts`) gains one additive field for this, `items`:
 the text messages and tool calls in stream order, each with its id and
 `parentMessageId`. `text` and `tool_calls` are unchanged, so no reader moves.
 
@@ -188,9 +188,9 @@ today.
 | Repeats, resume | Unchanged: a repeat or a redone case builds its own `H`. |
 | Traces | Unchanged: each turn's trace comes from that turn's own response. |
 | Holdout | Unchanged: a conversation is sealed whole, and its history is built at run time, so nothing new is sealed. |
-| `make_plan.py` | Unchanged: `--single-turn` drops conversations whatever the style; `max_turns` bounds the array. Discover records the app's own message cap (§5). |
+| `make_plan.ts` | Unchanged: `--single-turn` drops conversations whatever the style; `max_turns` bounds the array. Discover records the app's own message cap (§5). |
 | Cost | Unchanged. The app's token usage already grows with the history; `case_usage` sums turns as it does today. |
-| Validator | No new case rule (`validate_cases.py` reads cases, not the adapter). |
+| Validator | No new case rule (`validate_cases.ts` reads cases, not the adapter). |
 | Output tree, `--verify` | No new file: the array is in each turn's `request.json`. §6's `# only when:` markers and `REQUIRED_IF` do not move. |
 | Manifest | `conversation.history` with the preset expanded. |
 

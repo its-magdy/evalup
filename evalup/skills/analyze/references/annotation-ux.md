@@ -6,7 +6,7 @@ taxonomy before any judge or CI exists; teams that build infra first get a
 pipeline nobody trusts. What makes that session ~10x faster (Hamel Husain):
 everything on one screen, one-keystroke binary pass/fail with a free-text
 critique box right beside it, hotkey navigation, and domain-specific
-rendering instead of raw JSON. `build_review_viewer.py` is that screen. This
+rendering instead of raw JSON. `build_review_viewer.ts` is that screen. This
 doc is the workflow it exists to serve.
 
 ## The tool
@@ -27,7 +27,7 @@ exact record shape it reads.
 level and keeps only files carrying at least one case-record field, so a run
 root's `results.json` and canary artifacts are skipped — the skip is reported
 on stderr, never silently (`manifest.yaml` is not matched by the scan at all).
-A `run_cases.py` run directory (one holding `manifest.yaml` and `cases/`) is
+A `run_cases.ts` run directory (one holding `manifest.yaml` and `cases/`) is
 recognized without a flag: its records are read from
 `cases/<case-id>/verdict.json`, **each joined with its sibling `request.json`,
 `answer.txt`, `expect.json`, `actual.json` and `trajectory.json`** so the page
@@ -61,7 +61,7 @@ have flagged the empty result as suspicious rather than reporting it as 0.",
 ```
 
 **The calibration fields.** A line written during a calibration pass carries
-three more (five when the verdict came from a run's judge pass), and `${CLAUDE_PLUGIN_ROOT}/scripts/score_agreement.py` counts only
+three more (five when the verdict came from a run's judge pass), and `${CLAUDE_PLUGIN_ROOT}/scripts/score_agreement.ts` counts only
 lines that have the first of them:
 
 ```jsonc
@@ -76,12 +76,12 @@ lines that have the first of them:
 ```
 
 `rubric_version` and `judge_model_id` are what let a calibration back a
-run-time verdict (`docs/judge-run.md` §6): `score_agreement.py` groups on
+run-time verdict (`docs/judge-run.md` §6): `score_agreement.ts` groups on
 `(rubric_id, rubric_version, judge_model_id)`, and a group without both
 counts as before but calibrates nothing at run time.
 
 `judge_label` is recorded **at labeling time, on the same line as the human
-label**. `run_cases.py`'s judged layer is always `unjudged (<reason>)` — it
+label**. `run_cases.ts`'s judged layer is always `unjudged (<reason>)` — it
 has no script (`runner-contract.md` §5.4) — and the one artifact that holds
 a judge verdict is a run's `judge/judged.json`, written by the judge pass
 after the run. `analyze --label` copies from it: each criterion's checked
@@ -196,7 +196,7 @@ traces has told you what it has to tell you.
 When the judge has a provisional rubric, use the same viewer (or
 `analyze --label`'s one-at-a-time flow, which walks the identical steps
 conversationally) to run the calibration passes (rubric-format.md: a ~30-case
-discovery pass, then a ~100–200 validation pass — `score_agreement.py` requires
+discovery pass, then a ~100–200 validation pass — `score_agreement.ts` requires
 ≥100 labelled pairs per rubric): the judge's provisional per-node verdict sits
 beside a blank human column; the
 reviewer marks agree / disagree / edit-rubric, with a critique on every
