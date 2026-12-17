@@ -57,7 +57,7 @@ export { PyAttributeError, PyKeyError, PyOSError };
 // urllib.parse); re-exported here, where the jar's own copies were.
 export { Request, quote, unquote, unwrap, urlsplit };
 /** http.cookiejar.LoadError, an OSError. */
-export class LoadError extends Error {
+export class LoadError extends PyOSError {
   override name = "LoadError";
 }
 

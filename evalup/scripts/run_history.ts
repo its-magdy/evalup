@@ -8,6 +8,7 @@
 import { readdirSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
+import { PyArithmeticError as ArithmeticError } from "./_pyexc.ts";
 import {
   BadRun,
   HARNESS_VERSION,
@@ -63,10 +64,8 @@ export const MAX_EXACT_RUNS = 100;
 
 export { HARNESS_VERSION };
 
-/** ArithmeticError: the q-multinomial division left a remainder. */
-export class ArithmeticError extends Error {
-  override name = "ArithmeticError";
-}
+// ArithmeticError, Python's built-in (the q-multinomial division left a remainder).
+export { ArithmeticError };
 
 type Num = number | bigint | PyFloat;
 

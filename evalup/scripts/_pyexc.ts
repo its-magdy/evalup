@@ -18,12 +18,14 @@ export class PyValueError extends Error {
 export class PyTypeError extends Error {
   override name = "TypeError";
 }
-/** Not an ArithmeticError here (run_history.ts has its own, unrelated, class of that name). */
-export class PyOverflowError extends Error {
+/** ArithmeticError, raised as it is by run_history (which re-exports it) and the base of the two below. */
+export class PyArithmeticError extends Error {
+  override name = "ArithmeticError";
+}
+export class PyOverflowError extends PyArithmeticError {
   override name = "OverflowError";
 }
-/** Not an ArithmeticError here, as PyOverflowError. */
-export class PyZeroDivisionError extends Error {
+export class PyZeroDivisionError extends PyArithmeticError {
   override name = "ZeroDivisionError";
 }
 /** Not a LookupError here (nothing catches LookupError). */
@@ -46,12 +48,10 @@ export class PyRecursionError extends Error {
 export class PyUnicodeError extends PyValueError {
   override name = "UnicodeError";
 }
-/** A ValueError; in Python also a UnicodeError, which nothing here tells apart. */
-export class PyUnicodeDecodeError extends PyValueError {
+export class PyUnicodeDecodeError extends PyUnicodeError {
   override name = "UnicodeDecodeError";
 }
-/** A ValueError; in Python also a UnicodeError, as PyUnicodeDecodeError. */
-export class PyUnicodeEncodeError extends PyValueError {
+export class PyUnicodeEncodeError extends PyUnicodeError {
   override name = "UnicodeEncodeError";
 }
 

@@ -18,7 +18,7 @@
 //     prints to stderr (ProbeRunner.functionStdoutToStderr); nothing else here prints while they run.
 //   - main catches what Python's `except Exception` catches and words it `f"{type(exc).__name__}: {exc}"`: an OS
 //     error by its Python class (FileExistsError, PermissionError, ...) and str(); _cookiejar.LoadError (an
-//     OSError in Python, an Error here) by its own name. SystemExit and KeyboardInterrupt from a function-mode app
+//     OSError, as in Python, with no errno code) by its own name. SystemExit and KeyboardInterrupt from a function-mode app
 //     end the process as Python's did, through run_cases' endWorkers.
 //   - convert_suite is started as a subprocess, its `.ts` twin through _common.scriptArgv (§6); messages keep the
 //     name `convert_suite.py`.

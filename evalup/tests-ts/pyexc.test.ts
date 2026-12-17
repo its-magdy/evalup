@@ -10,6 +10,8 @@ import * as pystr from "../scripts/_pystr.ts";
 import * as pyjson from "../scripts/_pyjson.ts";
 import * as cookiejar from "../scripts/_cookiejar.ts";
 import * as pyhttp from "../scripts/_pyhttp.ts";
+import * as runHistory from "../scripts/run_history.ts";
+import { PYTHON } from "./twins.ts";
 
 type Cls = new (message: string) => Error;
 
@@ -17,15 +19,16 @@ type Cls = new (message: string) => Error;
 const TABLE: [Cls, string, Cls[]][] = [
   [pyexc.PyValueError, "ValueError", []],
   [pyexc.PyTypeError, "TypeError", []],
-  [pyexc.PyOverflowError, "OverflowError", []],
-  [pyexc.PyZeroDivisionError, "ZeroDivisionError", []],
+  [pyexc.PyArithmeticError, "ArithmeticError", []],
+  [pyexc.PyOverflowError, "OverflowError", [pyexc.PyArithmeticError]],
+  [pyexc.PyZeroDivisionError, "ZeroDivisionError", [pyexc.PyArithmeticError]],
   [pyexc.PyIndexError, "IndexError", []],
   [pyexc.PyKeyError, "KeyError", []],
   [pyexc.PyAttributeError, "AttributeError", []],
   [pyexc.PyRecursionError, "RecursionError", []],
   [pyexc.PyUnicodeError, "UnicodeError", [pyexc.PyValueError]],
-  [pyexc.PyUnicodeDecodeError, "UnicodeDecodeError", [pyexc.PyValueError]],
-  [pyexc.PyUnicodeEncodeError, "UnicodeEncodeError", [pyexc.PyValueError]],
+  [pyexc.PyUnicodeDecodeError, "UnicodeDecodeError", [pyexc.PyUnicodeError, pyexc.PyValueError]],
+  [pyexc.PyUnicodeEncodeError, "UnicodeEncodeError", [pyexc.PyUnicodeError, pyexc.PyValueError]],
   [pyexc.PyOSError, "OSError", []],
   [pyexc.ConnectionError, "ConnectionError", [pyexc.PyOSError]],
   [pyexc.BrokenPipeError, "BrokenPipeError", [pyexc.ConnectionError, pyexc.PyOSError]],
@@ -77,7 +80,21 @@ describe("TestPyExc", () => {
     expect(new pyexc.ConnectionResetError("[Errno 54] Connection reset by peer", 54).errno).toBe(54);
   });
 
+  test("test_the_hierarchy_is_cpythons", () => {
+    // issubclass for every pair, from the Python the twins run (3.11 in CI), against `instanceof` here.
+    const names = TABLE.map(([, name]) => name);
+    const script = "import builtins, json, sys\nn = json.loads(sys.argv[1])\n" +
+      "print(json.dumps([[issubclass(getattr(builtins, a), getattr(builtins, b)) for b in n] for a in n]))";
+    const p = Bun.spawnSync([PYTHON, "-c", script, JSON.stringify(names)]);
+    expect(p.exitCode).toBe(0);
+    const want = JSON.parse(p.stdout.toString()) as boolean[][];
+    const have = TABLE.map(([a]) => TABLE.map(([b]) => new a("x") instanceof b));
+    expect(have).toEqual(want);
+  });
+
   test("test_the_module_specific_ones_stay_where_they_are", () => {
+    expect(new cookiejar.LoadError("x") instanceof pyexc.PyOSError).toBe(true);
+    expect(runHistory.ArithmeticError).toBe(pyexc.PyArithmeticError);
     expect(new pynum.StatisticsError("x") instanceof pyexc.PyValueError).toBe(true);
     expect(new pyhttp.GaiError("x") instanceof pyexc.PyOSError).toBe(true);
     expect(new pyhttp.RemoteDisconnected("x") instanceof pyexc.ConnectionResetError).toBe(true);
