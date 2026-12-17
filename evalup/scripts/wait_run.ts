@@ -37,6 +37,7 @@ import {
   type PyDateTime,
   addSeconds,
   decodeTextFile,
+  lstrip,
   replaceMicrosecond,
   rstrip,
   split,
@@ -143,12 +144,35 @@ export function runnerProcess(runDir: string): string {
     // Whole tokens, not substrings: a shell whose command line merely MENTIONS run_cases.py and this run id is
     // not a runner. Stage 3: the runner is run_cases.ts (`bun ... run_cases.ts`) as well as run_cases.py.
     const tokens = split(parts[1] as string).map((t) => rstrip(t, "/"));
-    // An absolute token must be this directory; a relative one is matched on the run id.
-    if (isRunner(tokens) && tokens.some((t) => (osPath.isabs(t) ? t === target : osPath.basename(t) === runId))) {
-      return "alive";
+    if (!isRunner(tokens)) continue;
+    // The runner's own --out names the directory it writes. An absolute one must be this directory (a sibling run
+    // with the same id, or a path with a space, is not); a relative one, resolved against a cwd ps does not show, is
+    // matched on the run id. Without a readable --out, the old whole-token rule.
+    const outArg = runnerOut(parts[1] as string);
+    if (outArg !== null) {
+      if (osPath.isabs(outArg) ? rstrip(osPath.normpath(outArg), "/") === target : osPath.basename(outArg) === runId) {
+        return "alive";
+      }
+      continue;
     }
+    if (tokens.some((t) => (osPath.isabs(t) ? t === target : osPath.basename(t) === runId))) return "alive";
   }
   return "gone";
+}
+
+/** The value of the runner's last --out in a ps command line (`--out X` or `--out=X`), up to the next ` --` option,
+ * so a path with a space survives; trailing slashes dropped. null when there is none. */
+export function runnerOut(command: string): string | null {
+  const padded = ` ${command}`;
+  const at = padded.lastIndexOf(" --out");
+  if (at < 0) return null;
+  let rest = padded.slice(at + " --out".length);
+  if (rest.startsWith("=")) rest = rest.slice(1);
+  else if (rest.startsWith(" ")) rest = lstrip(rest, " ");
+  else return null;
+  const next = rest.indexOf(" --");
+  const value = rstrip(next < 0 ? rest : rest.slice(0, next), " /");
+  return value === "" ? null : value;
 }
 
 /** plan_of: #153, the plan file this run started from, or null. */

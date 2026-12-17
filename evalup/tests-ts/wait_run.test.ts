@@ -163,4 +163,38 @@ describe("WaitRunTest", () => {
     expect(argv[argv.indexOf("--plan") + 1]).toBe("<plan.json>");
     expect(out.get("plan_note") as string).toContain("plan_sha256");
   });
+
+  test("a runner writing a sibling directory with the same run id is not this run's", () => {
+    // Sol's 2026-12-17 re-review: the runner's own --out names its directory, so an absolute one elsewhere (spelled
+    // --out X, --out=X, or holding a space) is another run, and only a relative one falls back to the run id.
+    const id = "regression-20261217T120000Z";
+    const mine = join(tmp, "reports", id);
+    const other = join(tmp, "other project", id);
+    const bin = join(tmp, "bin");
+    mkdirSync(bin);
+    const savedPath = process.env["PATH"];
+    const probe = (command: string): string => {
+      writeFileSync(join(bin, "ps"), `#!/bin/sh\nprintf '%s\\n' '4242 ${command}'\n`, { mode: 0o755 });
+      process.env["PATH"] = bin;
+      try {
+        return module.runnerProcess(mine);
+      } finally {
+        process.env["PATH"] = savedPath;
+      }
+    };
+    const start = "bun /p/scripts/evalup.ts run-cases --plan /p/plan.json";
+    expect(probe(`${start} --out ${other} --not-before 2099-01-01T00:00:00Z`)).toBe("gone");
+    expect(probe(`${start} --out=${other}`)).toBe("gone");
+    expect(probe(`${start} --out ${mine}/ --not-before 2099-01-01T00:00:00Z`)).toBe("alive");
+    expect(probe(`${start} --out=${mine}`)).toBe("alive");
+    expect(probe(`${start} --out reports/${id}`)).toBe("alive");
+    expect(probe(`bun /p/scripts/evalup.ts gate ${mine}`)).toBe("gone");
+  });
+
+  test("runnerOut reads --out X and --out=X up to the next option, spaces kept", () => {
+    expect(module.runnerOut("bun x.ts --plan p --out /a b/c --not-before t")).toBe("/a b/c");
+    expect(module.runnerOut("bun x.ts --out=/a/c/")).toBe("/a/c");
+    expect(module.runnerOut("bun x.ts --plan p")).toBeNull();
+    expect(module.runnerOut("bun x.ts --outdir /a")).toBeNull();
+  });
 });
