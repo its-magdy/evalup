@@ -8,6 +8,10 @@ compares. Each CLI and the quickstart were run against the Python on the same
 inputs (the suite, a differential oracle, recorded runs replayed, and a live
 k = 1 run re-scored offline by both) with no difference outside this list.
 
+The release itself moves two version strings, as any release does: `harness_version` in a run's
+manifest, `results.json` and the other provenance fields, and `evalup stats --version`, read
+`0.4.0`. Neither is part of comparability (`scoring_version` is).
+
 What can differ, and only this:
 
 ## Text on stderr, and the help

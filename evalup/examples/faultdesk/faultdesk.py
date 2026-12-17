@@ -774,12 +774,15 @@ def sim_packet(cdir, transcript, scenario):
         f"import {{ dumps, loads }} from {pyjson};"
         "const [cdir, transcript, scenario] = loads(await Bun.stdin.text());"
         "process.stdout.write(dumps(buildPacket(cdir, transcript, scenario)));")
+    # bin/evalup unsets BUN_OPTIONS; this start does too, so a preload in
+    # the caller's environment never runs inside the packet builder.
+    env = {k: v for k, v in os.environ.items() if k != "BUN_OPTIONS"}
     proc = subprocess.run(
         [os.environ.get("EVALUP_BUN") or shutil.which("bun") or "bun",
          "--no-install", "--no-env-file", f"--config={root / 'bunfig.toml'}",
          f"--tsconfig-override={root / 'tsconfig.json'}", "-e", code],
         input=json.dumps([str(cdir), transcript, scenario]),
-        capture_output=True, text=True, check=False)
+        capture_output=True, text=True, check=False, env=env)
     if proc.returncode != 0:
         raise SystemExit(f"sim_run.ts buildPacket failed: {proc.stderr}")
     return json.loads(proc.stdout)

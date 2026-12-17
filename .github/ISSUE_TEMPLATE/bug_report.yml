@@ -41,8 +41,8 @@ body:
     id: evalup-version
     attributes:
       label: evalup version
-      description: "`python3 evalup/scripts/stats.py --version`, plus the commit if you run from a clone."
-      placeholder: evalup harness 0.1.0 (990d18f)
+      description: "`evalup/bin/evalup stats --version`, plus the commit if you run from a clone."
+      placeholder: evalup harness 0.4.0 (scoring 1), 990d18f
     validations:
       required: true
   - type: input
@@ -53,9 +53,9 @@ body:
   - type: input
     id: environment
     attributes:
-      label: Python and OS
-      description: "`python3 --version` and your OS."
-      placeholder: Python 3.11.9, macOS 15.4
+      label: Bun and OS
+      description: "`bun --version` and your OS; add `python3 --version` if your app runs in function mode."
+      placeholder: Bun 1.4.3, macOS 15.4
     validations:
       required: true
   - type: textarea
