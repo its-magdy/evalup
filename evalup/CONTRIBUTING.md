@@ -71,8 +71,9 @@ that ships: `invocation.mode: function` imports the user's Python module, which
 Bun cannot, so the runner starts it with `$EVALUP_PYTHON` or `python3` (stdlib
 only, 3.9-compatible).
 
-**Byte-identical to 0.3.0's Python** for everything persisted, hashed or
-printed on stdout, with the same exit codes: the sealed holdout, replay checks,
+**Byte-identical to the Python it replaced** (commit `d1d5f10`; what differs,
+and what differs from 0.3.0, is in `docs/python-differences.md`) for
+everything persisted, hashed or printed on stdout, with the same exit codes: the sealed holdout, replay checks,
 `plan_sha256` and the history series key are hashes over `json.dumps` output.
 That is why the CLIs reach Python's semantics through evalup's own modules,
 never through JavaScript's: JSON through `_pyjson` (no `JSON.parse` or

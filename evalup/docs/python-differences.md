@@ -4,8 +4,10 @@ From 0.4.0 evalup's CLIs are TypeScript on Bun (≥ 1.4.3) instead of Python
 3.9+.
 
 **Against the Python it replaced.** The port was checked against the Python
-as it stood just before the cutover (commit `d1d5f10`, which already held
-what the CHANGELOG lists under 0.4.0 besides the port): each CLI and the
+as it stood just before the cutover (commit `d1d5f10`, which held what the
+CHANGELOG lists under 0.4.0 besides the port, except #219 and #226: those
+reached `main` later and were merged in afterwards, each checked by its own
+tests against the TypeScript): each CLI and the
 quickstart were run against it on the same inputs (the suite, a
 differential oracle, recorded runs replayed, and a live k = 1 run re-scored
 offline by both). Everything a run persists, hashes or prints on stdout, and
