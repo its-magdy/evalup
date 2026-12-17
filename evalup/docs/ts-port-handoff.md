@@ -311,6 +311,24 @@ row was re-run while this doc was written.
     and `validate_cases --cases -` reports `-: no cases (empty input)`,
     exit 2, where Python's `sys.stdin` is None (a traceback, exit 1)
     (2a, 2b-D; re-measured 2026-12-17).
+24. A header name with a letter whose title case is not its upper case
+    (stage 3, decided at stage 5). urllib capitalizes a header name with
+    `str.capitalize()`, whose first letter is title-cased; `_pyhttp`
+    upper-cases it. Of CPython 3.11's tables, 135 code points differ (`ß`
+    is `Ss` there and `SS` here, `ﬁ` `Fi` and `FI`, `ǆ` `ǅ` and `Ǆ`, the
+    Georgian Mkhedruli letters stay as they are there, Greek with
+    ypogegrammeni); letters added after Unicode 14 are §4.5's drift. Only
+    a header name the user writes with such a letter reaches it; http.client
+    sends names as ASCII, so most of them fail on both sides, with a
+    different character named.
+25. An environment value that is not UTF-8 (stage 3). Bun's `env` option
+    takes strings, so where the TypeScript passes an environment
+    explicitly (under a coerced C locale, `_common.spawnEnv()`; and
+    `_exec`'s `BASE_ENV` variables in any locale) such a value reaches the
+    child as U+FFFD where Python passes the bytes.
+26. Running out of file descriptors (stage 3, a Bun bug, not fixed): after
+    an EMFILE, `Bun.spawn` fails with EBADF even with 6-40 descriptors free
+    again, where Python starts the command once 8 are free.
 
 Anything else that differs is a bug. A porter who needs another line asks
 the coordinator; it is not added in a porting PR.
@@ -719,6 +737,15 @@ The reviewer gets the diff and the Python source, not the porter's summary.
     `_exec` waits forever.
   - Bun, not fixed: after an EMFILE, `Bun.spawn` fails with EBADF even
     with 6–40 fds free again; Python starts the command once 8 are free.
+  - **5-A, where each went:** fixed, in `shared:` commits with tests
+    against CPython: `LoadError` is a `PyOSError`, the Unicode errors are
+    `PyUnicodeError`s, `OverflowError`/`ZeroDivisionError` are
+    `PyArithmeticError`s (`run_history`'s is that class); the huge
+    `timeout_s` (it no longer waited forever: 3-D's `toNumber` already
+    raised OverflowError, but before the start, so a command that could
+    not start read as OverflowError, not `transport`; now after it, as
+    Python). §4 lines: `capitalize()` (24), the non-UTF-8 environment
+    (25), EMFILE (26).
 - 5 (cutover), from 2b:
   - **`convert_suite --self-check`** (2b-D): the TypeScript prints
     `{"ok": true, "pyyaml": "_yaml11", "python": <bun's execPath>}` always,
