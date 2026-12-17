@@ -38,9 +38,47 @@ import {
 import { PyValueError, dumps, pyDict } from "./_pyjson.ts";
 import { pyRepr, strip, utf8Decode, utf8Encode } from "./_pystr.ts";
 
-const DESCRIPTION =
-  "Write a Markdown artifact into the state location, from a draft or stdin (#106). " +
-  "See write_artifact.py's docstring for the full text.";
+// The Python's module docstring, which its --help printed whole (RawDescriptionHelpFormatter).
+const DESCRIPTION = [
+  "Write a Markdown artifact into the state location, from a draft or stdin.",
+  "",
+  "Why this exists (#106): when a skill runs inside a Claude Code subagent, the",
+  "harness refuses the Write tool on `findings.md` and `report.md` (\"Subagents",
+  "should return findings as text, not write report files\"). It goes by the",
+  "file's name: a draft such as `drafts/findings.txt` and other `.md` files",
+  "(rubrics) are allowed, and so is an Edit to a file that already exists. So",
+  "creating or replacing one of those two goes through this script:",
+  "",
+  "  1. Write the full text to a draft, <draft> = `<state>/drafts/<name>.txt`.",
+  "  2. Run this, as ONE command on one line (`reports/<run-id>/report.md` in",
+  "     place of `findings.md` for a run's report):",
+  "",
+  "  evalup write-artifact --state-dir <state> findings.md --from <draft> --move",
+  "",
+  "Later changes to the file are Edits. If this call is denied too, put the",
+  "file's full text in the final message, so the parent session can save it.",
+  "",
+  "The destination is relative to --state-dir (an absolute one is allowed) and",
+  "must resolve, symlinks followed, to a `.md` file inside that directory: this",
+  "writes prose artifacts only, never a run's records, a case file or a file",
+  "outside the state. Missing parent directories inside it are created. An",
+  "existing file is replaced whole and atomically (never appended to); the",
+  "output says `\"replaced\": true` when it was. Without --from the text is read",
+  "from stdin. Empty text is refused, since a blank findings.md is never meant.",
+  "--move deletes the draft once the artifact is written, and only a draft:",
+  "a regular file (not a symlink) inside `<state>/drafts/`.",
+  "",
+  "A run's report.md beside `simulations/experiment.json` (the run used",
+  "--experimental-simulate, #33 2b) must carry _common.SIM_REPORT_HEADER, the",
+  "line `evalup sim-run section` prints, or nothing is written.",
+  "",
+  "Prints one JSON object on stdout: {\"wrote\", \"bytes\", \"replaced\", \"moved\"}.",
+  "Exit 0 on success, 2 on bad input ({\"error\": ...} on stdout, like every",
+  "script here).",
+  "",
+  "Usage:",
+  "  write_artifact.py --state-dir <state> <dest.md> [--from <draft>] [--move]",
+].join("\n");
 
 /** str(OSError) with no filename, or with two (`'a' -> 'b'`, as os.replace words it). */
 function osErrorText(e: unknown, filename: string | null, filename2: string | null = null): string {

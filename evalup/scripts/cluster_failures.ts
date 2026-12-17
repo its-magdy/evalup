@@ -27,8 +27,48 @@ import { decodeTextFile, pyRepr, pyStr, sortedStrs, split, utf8Encode } from "./
 export const SOURCE = "cluster-failures";
 export const HOLDOUT = "holdout";
 
-const DESCRIPTION =
-  "Write a run's clusters.json from its verdicts.jsonl (#143). " + "See cluster_failures.py's docstring for the full text.";
+// The Python's module docstring, which its --help printed whole (RawDescriptionHelpFormatter).
+const DESCRIPTION = [
+  "Write a run's clusters.json from its verdicts.jsonl (#143).",
+  "",
+  "optimize starts from `reports/<run-id>/clusters.json`, which analyze",
+  "`--cluster` writes after reading traces with the trace-analyzer. Straight",
+  "after a run, no analyze session has written it, and optimize used to group",
+  "the failures itself, in its head. This is that grouping, mechanical and",
+  "written down, so the cluster optimize picks and the rate its power check",
+  "uses come from one file:",
+  "",
+  "  evalup cluster-failures reports/<run-id>",
+  "",
+  "Population: the rows of verdicts.jsonl with `gating` true, `canary` false",
+  "and `verdict` pass or fail (the denominator of a cluster's rate R in",
+  "optimize step 4). Clusters: its `fail` rows, grouped by which `layers` rows",
+  "are `fail`, then by `category`, then by `failed_turn`; largest first, ties",
+  "in first-seen order. Each cluster is {\"id\", \"failure_mode\", \"case_ids\",",
+  "\"layers\", \"category\", \"failed_turn\", \"rate\", \"surface\", \"effort\",",
+  "\"status\"}, with `surface` and `effort` null (no trace was read: naming the",
+  "surface is optimize's step 1, reading the traces) and `status`",
+  "\"unconfirmed\". The file carries \"source\": \"cluster-failures\", so a reader",
+  "knows no trace and no human stood behind it. No verdict changes.",
+  "",
+  "Refused (exit 2, nothing written):",
+  "  - a holdout run (mode `holdout`, selecting_split `holdout` or any row in",
+  "    the `holdout` set): its rows name sealed cases, and nothing reads them",
+  "    to cluster (analyze/SKILL.md). Only verdicts.jsonl, manifest.yaml and",
+  "    results.json's summary are read, never cases/;",
+  "  - a run whose results.json status is not \"ok\" (still running, cut off or",
+  "    aborted): its rows are partial;",
+  "  - an existing clusters.json that analyze wrote (no \"source\":",
+  "    \"cluster-failures\"): it holds trace-read failure modes and the user's",
+  "    answers. --force replaces it. One this script wrote is replaced.",
+  "",
+  "Prints one JSON object on stdout: {\"wrote\", \"population\", \"clusters\"}.",
+  "Exit 0 on success (zero failures writes an empty \"clusters\" list), 2 on bad",
+  "input or a refusal ({\"error\": ...} on stdout, like every script here).",
+  "",
+  "Usage:",
+  "  cluster_failures.py <reports/<run-id>> [--force]",
+].join("\n");
 
 type Dict = PyDict<JsonValue>;
 
