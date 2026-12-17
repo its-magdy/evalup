@@ -10,6 +10,7 @@ exactly one script, and that arguments, stdin, stdout, stderr and the exit
 code reach the caller unchanged.
 """
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -190,6 +191,68 @@ class TestDispatcher(unittest.TestCase):
                     self.assertIn("needs Bun 1.4.3 or newer; `bun --version` "
                                   f"says {version or 'nothing'}.",
                                   proc.stderr)
+
+class TestCheckBunHook(unittest.TestCase):
+    """hooks/check-bun.sh, the SessionStart hook: silent when Bun is fine, one
+    plain warning as hook JSON when it is missing or old, never a block."""
+
+    HOOK = ROOT / "hooks" / "check-bun.sh"
+
+    def test_is_registered_for_session_start(self):
+        import json
+        doc = json.loads((ROOT / "hooks" / "hooks.json").read_text(
+            encoding="utf-8"))
+        [entry] = doc["hooks"]["SessionStart"]
+        [hook] = entry["hooks"]
+        self.assertEqual(hook["type"], "command")
+        self.assertIn("${CLAUDE_PLUGIN_ROOT}/hooks/check-bun.sh",
+                      hook["command"])
+        self.assertEqual(list(doc["hooks"]), ["SessionStart"])
+        if os.name == "posix":
+            self.assertTrue(os.access(self.HOOK, os.X_OK))
+
+    def hook(self, version):
+        """The hook's run with a PATH whose bun says `version` (None: no bun)."""
+        import json
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        for tool in ("head", "tr", "awk"):
+            os.symlink(shutil.which(tool), tmp / tool)
+        if version is not None:
+            bun = tmp / "bun"
+            bun.write_text(f"#!/bin/sh\nprintf '%s\\n' {shlex.quote(version)}\n")
+            bun.chmod(0o755)
+        proc = subprocess.run([str(self.HOOK)], capture_output=True,
+                              text=True, env={"PATH": str(tmp)},
+                              stdin=subprocess.DEVNULL, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stderr, "")
+        return json.loads(proc.stdout) if proc.stdout else None
+
+    def test_silent_when_bun_is_new_enough(self):
+        if os.name != "posix":
+            self.skipTest("POSIX sh")
+        for version in ("1.4.3", "1.4.10", "2.0.0-canary.3+abc"):
+            with self.subTest(version=version):
+                self.assertIsNone(self.hook(version))
+
+    def test_warns_once_and_never_blocks_when_bun_is_missing_or_old(self):
+        if os.name != "posix":
+            self.skipTest("POSIX sh")
+        for version, says in ((None, "bun is not on PATH"),
+                              ("1.4.2", "bun --version says 1.4.2"),
+                              ("", "bun --version says nothing"),
+                              ('1.0"\\x', "bun --version says 1.0x")):
+            with self.subTest(version=version):
+                out = self.hook(version)
+                self.assertNotIn("decision", out)
+                self.assertNotIn("continue", out)
+                self.assertIn(says, out["systemMessage"])
+                self.assertIn("Bun 1.4.3 or newer", out["systemMessage"])
+                self.assertEqual(out["hookSpecificOutput"], {
+                    "hookEventName": "SessionStart",
+                    "additionalContext": out["systemMessage"]})
+
 
 if __name__ == "__main__":
     unittest.main()

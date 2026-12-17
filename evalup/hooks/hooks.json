@@ -1,0 +1,17 @@
+{
+  "description": "Warn once at session start when Bun (>= 1.4.3), which every evalup command runs on, is missing or too old. Never blocks.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/check-bun.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
