@@ -261,7 +261,7 @@ expect:
                                      # is a `form: criteria` list of yes/no questions — see
                                      # ${CLAUDE_PLUGIN_ROOT}/docs/rubric-format.md.
   format: { json_schema: null }      # structured-output compliance — scored by
-                                     # score_answer.ts (minimal stdlib validator:
+                                     # score_answer.ts (minimal built-in validator:
                                      # type/required/properties/items/enum)
 
 no_op_expectation: fail              # pass | fail: would a do-nothing agent (no tools, no

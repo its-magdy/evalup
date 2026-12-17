@@ -25,8 +25,11 @@ says when a release bumps it.
 
 Pin it in CI with `EVALUP_REF: v0.4.0`. `SCORING_VERSION`, `JUDGE_VERSION`
 and every `schema_version` are still 1, so 0.3.0 baselines, sealed holdouts
-and history series stay comparable: the port changes no byte a run
-persists, hashes or prints on stdout, and no exit code.
+and history series stay comparable. The port itself, checked against the
+Python it replaced, changes no byte a run persists, hashes or prints on
+stdout, and no exit code (`docs/python-differences.md` lists what a user
+can see differ); the verdict change in this release is #195's, under
+Fixed.
 
 ### Changed
 

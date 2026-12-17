@@ -1,12 +1,27 @@
-# What 0.4.0 changed from the Python (0.3.0)
+# What 0.4.0 changed from the Python
 
 From 0.4.0 evalup's CLIs are TypeScript on Bun (≥ 1.4.3) instead of Python
-3.9+. Everything a run persists, hashes or prints on stdout is byte-identical
-to 0.3.0's, and every exit code is the same: `scoring_version` did not move,
-so a 0.3.0 baseline, sealed holdout, replay record or history series still
-compares. Each CLI and the quickstart were run against the Python on the same
-inputs (the suite, a differential oracle, recorded runs replayed, and a live
-k = 1 run re-scored offline by both) with no difference outside this list.
+3.9+.
+
+**Against the Python it replaced.** The port was checked against the Python
+as it stood just before the cutover (commit `d1d5f10`, which already held
+what the CHANGELOG lists under 0.4.0 besides the port): each CLI and the
+quickstart were run against it on the same inputs (the suite, a
+differential oracle, recorded runs replayed, and a live k = 1 run re-scored
+offline by both). Everything a run persists, hashes or prints on stdout, and
+every exit code, matched, outside this list. The regex engine is held to
+CPython 3.11's `re`.
+
+**Against 0.3.0.** `scoring_version`, `judge_version` and every
+`schema_version` are still 1, so a 0.3.0 baseline, sealed holdout, replay
+record or history series still compares: a 0.3.0 run verifies and gates
+under 0.4.0, and a 0.4.0 run gated against a 0.3.0 baseline gets what the
+Python gives. What 0.4.0 changed on purpose since 0.3.0 is in the
+CHANGELOG, not here: new commands (`sim-run` was not one, so
+`evalup sim-run --help` exits 2 on 0.3.0 and 0 now), and one verdict rule
+(#195): a single-turn trace id returned twice is attributed to no request,
+so an app that shares trace ids gets `unscorable` trace layers where 0.3.0
+scored them, and should re-pin its baseline.
 
 The release itself moves two version strings, as any release does: `harness_version` in a run's
 manifest, `results.json` and the other provenance fields, and `evalup stats --version`, read
@@ -26,7 +41,9 @@ What can differ, and only this:
    directory: …`, an HTTP library's message, and the argv `gate` names in
    `Command '[…]' timed out after 120 seconds` (Bun's, not Python's).
 3. **An uncaught error** (exit 1 on both): Bun's error report where Python
-   printed a traceback. The exit code and stdout match.
+   printed a traceback. The exit code and stdout match, except where a
+   script relays a child's crash text into its own stdout message
+   (`sim-replay`'s `convert_suite.py: …`): that text is Bun's report.
 4. **A warning's text** (the cookie jar's): its category and message, not
    Python's source location and traceback. When and how often it warns
    match.
@@ -80,20 +97,26 @@ What can differ, and only this:
     that demands a client certificate reads as `connection`, not
     `transport` (evalup sends none, so every call fails either way). A
     large reply followed by a reset is read whole.
-15. **Hosts and proxies**: a non-ASCII host name is refused as `transport`
-    by name; macOS and Windows system proxy settings are not read (the
-    `*_proxy` variables are).
+15. **Hosts, proxies and schemes**: a non-ASCII host name is refused as
+    `transport` by name; macOS and Windows system proxy settings are not
+    read (the `*_proxy` variables are). An app that redirects a request to
+    an `ftp:` URL reads as `transport` where Python followed the redirect
+    and fetched the file over FTP.
 16. **Timing**: where the outcome depended on a race (a close within
     ~100 µs of the TLS hello, EPIPE against ECONNRESET), evalup gives
     Python's usual outcome. A Ctrl-C is taken at the next wait, so it can
-    land slightly later. Output to a pipe reaches it at once rather than at
-    exit.
+    land slightly later; `converse`'s subcommands other than `start` and
+    `turn` die by it at once, which can leave an atomic write's `.tmp`
+    file. Output to a pipe reaches it at once rather than at exit.
 17. **File descriptors**: after running out (EMFILE), Bun cannot start a
     command again even with descriptors free (a Bun bug); a crash with fd 2
-    a full non-blocking pipe exits 1, not 120; a tree nested past PATH_MAX
+    a full non-blocking pipe exits 1, not 120; with fd 2 a datagram socket,
+    the exit check sends it one empty datagram; a tree nested past PATH_MAX
     is left behind by a clean-up.
 18. **A size no machine can hold** (`sim_run --max-sims` past 2^32) fails at
-    once instead of never returning.
+    once instead of never returning. A year below 1000 in a date evalup
+    prints is padded to four digits (Python's depended on the platform; no
+    evalup input reaches one).
 
 ## Function mode (`invocation.mode: function`)
 
@@ -106,9 +129,13 @@ What can differ, and only this:
     exit read as the worker's own statuses; `__del__` runs at other times;
     an app that rebinds `sys.stdout` at import does not rebind the
     runner's; a result shaped like a decoded stream with opaque values is
-    read with JavaScript truthiness; nesting past 8,000 levels crosses as
-    a placeholder; a scorer killed by a SIGINT sent to it alone reads as
-    the runner's Ctrl-C.
+    read with JavaScript truthiness; `--probe` reads a guard body's key
+    once (Python could three times), and an opaque object's `__repr__`
+    prints reach stderr; a `dict` subclass with its own `items()` has it
+    called twice; nesting past 8,000 levels crosses as a placeholder; a
+    scorer killed by a SIGINT sent to it alone reads as the runner's
+    Ctrl-C; a leftover `.tmp.<pid>` name, and a message whose order
+    followed Python's hash order, differ by nature.
 
 ## Changed on purpose at the cutover
 

@@ -51,7 +51,7 @@ jq -e 'select(.type=="system" and .subtype=="init")
 # (never mtime, which drifts when a directory is copied or a report
 # regenerated), reads that run's results.json -- the durable file that
 # survives past this one CI invocation -- and exits 0 open / 1 closed / 2 bad
-# input. Stdlib Python: no jq, no yq. --max-infra-rate is stricter than the
+# input. Bun only (bin/evalup): no jq, no yq. --max-infra-rate is stricter than the
 # plan's infra_rate_abort (0.25) on purpose: a run may finish and still close
 # here. Raise it for one job on a throttled provider; never lower the abort
 # (run/SKILL.md SS3).
@@ -83,7 +83,7 @@ same facts for a dashboard. Deterministic-only CI needs no
 (`${CLAUDE_PLUGIN_ROOT}/examples/quickstart/demo.ts` is that pipeline,
 runnable, and `${CLAUDE_PLUGIN_ROOT}/ci/github-actions.yml` is it as a
 GitHub Actions workflow to copy into the app's repository, plugin pinned by
-`EVALUP_REF` (the release tag `v0.1.0`; a commit SHA also works), `--baseline` used when `reports/baseline.json` is committed with
+`EVALUP_REF` (the release tag `v0.4.0`; a commit SHA also works), `--baseline` used when `reports/baseline.json` is committed with
 its run directory; README "CI workflow template" lists what to edit). The
 validate step stops the job on a non-zero exit; it is what
 refuses a gating case or canary covering a business rule no human

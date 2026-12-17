@@ -10,7 +10,7 @@ Two constraints hold throughout:
 1. **The runner shells out to the existing scorers and reimplements no
    scoring.** It materializes each scorer's inputs, invokes it, and records
    its output verbatim.
-2. **Stdlib-only, Python 3.9 floor.** The case list arrives as **JSON**; the
+2. **Dependency-free, Bun ≥ 1.4.3.** The case list arrives as **JSON**; the
    calling skill converts YAML → JSON (`convert_suite.ts`), and that
    conversion is the run's parse.
 

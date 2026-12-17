@@ -133,7 +133,7 @@ splits.
 There are two write paths for a git-native, file-based plugin: a tiny localhost sidecar process, or a documented manual-edit flow.
 This build takes **manual-edit**: the viewer is a single static HTML file
 that opens with no server, no port, no process to manage, and no dependency
-beyond a browser — matching the plugin's stdlib-only, zero-install posture
+beyond a browser — matching the plugin's dependency-free, zero-install posture
 (`${CLAUDE_PLUGIN_ROOT}/docs/workflow.md` §Who does what: "QA and the arbiter
 never need Claude Code: datasets are YAML, reports are Markdown, the review
 page is HTML").
