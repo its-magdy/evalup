@@ -293,6 +293,21 @@ row was re-run while this doc was written.
     near 1,000 levels anyway); a crash with fd 2 a full non-blocking pipe
     exits 1 (Bun's report waits; Python 120); with fd 2 a datagram socket
     the exit check sends one empty datagram.
+22. A script started through a symlinked plugin path (owner, stage 5).
+    Bun resolves symlinks in `import.meta.path` where Python's `__file__`
+    keeps them, so `make_plan`'s `paths.scripts_dir` (and with it
+    `plan_sha256`) and `judge_run`'s `rubrics_source` in
+    `simulations/judge/plan.json` name the real path. `bin/evalup`
+    realpaths its root, so only a direct call through the link differs
+    (measured 2026-12-17: `<link>/scripts/make_plan.py` writes
+    `<link>/scripts`, the TypeScript the target's `scripts`).
+23. fd 0 closed (owner, stage 5). Bun reopens it on `/dev/null`, so the
+    TypeScript reads an empty stdin where Python has none:
+    `write_artifact` reports "the text is empty; nothing was written"
+    where Python reports "no --from and no text on stdin" (both exit 2),
+    and `validate_cases --cases -` reports `-: no cases (empty input)`,
+    exit 2, where Python's `sys.stdin` is None (a traceback, exit 1)
+    (2a, 2b-D; re-measured 2026-12-17).
 
 Anything else that differs is a bug. A porter who needs another line asks
 the coordinator; it is not added in a porting PR.
@@ -666,7 +681,8 @@ The reviewer gets the diff and the Python source, not the porter's summary.
   stdin" (both exit 2). Likewise `validate_cases --cases -` with fd 0
   closed: Python's `sys.stdin` is None (a traceback, exit 1), the
   TypeScript reports `-: no cases (empty input)`, exit 2 (2b-D). Each is
-  either added to §4 or closed at cutover.
+  either added to §4 or closed at cutover. **Decided (2026-12-17), done
+  (5-A):** both added to §4 (items 22 and 23).
 - 5 (owner), from 3-B: **the TLS trust store.** Python trusts OpenSSL's
   default paths (on Linux, the system store a company CA is installed
   into); Bun trusts its bundled roots and `NODE_EXTRA_CA_CERTS`, and its
