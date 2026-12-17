@@ -3,7 +3,7 @@
 > Point it at an AI feature and, in one session, see which answers are wrong, with evidence you can check, and which prompt to fix.
 
 [![ci](https://github.com/its-magdy/evalup/actions/workflows/ci.yml/badge.svg)](https://github.com/its-magdy/evalup/actions/workflows/ci.yml)
-![version](https://img.shields.io/badge/version-0.3.0-blue)
+![version](https://img.shields.io/badge/version-0.4.0-blue)
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 evalup is a Claude Code plugin for LLM chat and agent apps. It reads your
@@ -70,11 +70,11 @@ subagents; runs report judged layers as not measured.
 
 ## Installation
 
-Clone the latest release, **v0.3.0** (leave out `--branch v0.3.0` to track
+Clone the latest release, **v0.4.0** (leave out `--branch v0.4.0` to track
 `main` instead):
 
 ```bash
-git clone --branch v0.3.0 https://github.com/its-magdy/evalup.git evalup-repo
+git clone --branch v0.4.0 https://github.com/its-magdy/evalup.git evalup-repo
 ```
 
 Then install it through the clone's marketplace, so every session has the
@@ -98,7 +98,7 @@ evalup-repo/evalup/bin/evalup stats --version
 ```
 
 ```
-evalup harness 0.3.0
+evalup harness 0.4.0 (scoring 1)
 ```
 
 Configuration, where state lives (`your-app/.evalup/`), and the permission

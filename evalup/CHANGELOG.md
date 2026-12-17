@@ -14,11 +14,43 @@ says when a release bumps it.
 
 [kac]: https://keepachangelog.com/en/1.1.0/
 [semver]: https://semver.org/spec/v2.0.0.html
+[0.4.0]: https://github.com/its-magdy/evalup/releases/tag/v0.4.0
 [0.3.0]: https://github.com/its-magdy/evalup/releases/tag/v0.3.0
 [0.2.0]: https://github.com/its-magdy/evalup/releases/tag/v0.2.0
 [0.1.0]: https://github.com/its-magdy/evalup/releases/tag/v0.1.0
 
 ## [Unreleased]
+
+## [0.4.0] — 2026-12-17
+
+Pin it in CI with `EVALUP_REF: v0.4.0`. `SCORING_VERSION`, `JUDGE_VERSION`
+and every `schema_version` are still 1, so 0.3.0 baselines, sealed holdouts
+and history series stay comparable: the port changes no byte a run
+persists, hashes or prints on stdout, and no exit code.
+
+### Changed
+
+- **evalup runs on Bun, not Python (#220).** The 31 CLIs are TypeScript on
+  Bun ≥ 1.4.3, with nothing else to install: no Python, no PyYAML, no
+  `uv`, no `npm install`. `bin/evalup` is POSIX `sh`: it resolves its own
+  path, unsets `BUN_OPTIONS`, refuses a missing or older Bun (exit 127,
+  with the fix), and starts `scripts/evalup.ts` with the plugin's own
+  `bunfig.toml` and `tsconfig.json` pinned, so a project's `preload`,
+  `paths` or `.env` never reaches a script. A SessionStart hook
+  (`hooks/check-bun.sh`) says once when Bun is missing or too old; it
+  never blocks. Python is left only where the app is Python:
+  `invocation.mode: function` imports the module through
+  `scripts/_function_worker.py` on `$EVALUP_PYTHON` or `python3` (3.9 or
+  newer). What a user can see differ is listed in
+  `docs/python-differences.md`: help text, library wording on stderr, a
+  few regex constructs refused by name, TLS through BoringSSL (set
+  `NODE_EXTRA_CA_CERTS` for a company CA on macOS), and edge cases no
+  well-behaved input reaches.
+- **The CI template** sets up Bun and calls `"$EVALUP" <command>`; it
+  installs no PyYAML. `make-plan -o` prints its next step as
+  `"<plugin>/bin/evalup" run-cases …`. The quickstart is
+  `bun examples/quickstart/demo.ts`. `/evalup:start` no longer checks for
+  PyYAML.
 
 ### Added
 

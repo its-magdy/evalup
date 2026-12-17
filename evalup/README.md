@@ -92,14 +92,14 @@ differ is listed in `docs/python-differences.md`.
 
 ## Installation
 
-The latest release is **v0.3.0**. It is not listed in a public plugin
+The latest release is **v0.4.0**. It is not listed in a public plugin
 marketplace yet, so install it from a clone of the tag. Leave out
-`--branch v0.3.0` to track `main` instead.
+`--branch v0.4.0` to track `main` instead.
 
 **Load it for one session:**
 
 ```bash
-git clone --branch v0.3.0 https://github.com/its-magdy/evalup.git evalup-repo
+git clone --branch v0.4.0 https://github.com/its-magdy/evalup.git evalup-repo
 claude --plugin-dir ./evalup-repo/evalup
 ```
 
@@ -353,7 +353,7 @@ and edit the lines marked `EDIT`:
   deterministic layers only, and judged verdicts never gate.
 
 It checks out your app, fetches the plugin at **`EVALUP_REF`**, a release
-tag (`v0.3.0`; an immutable release keeps its tag on one commit; a commit SHA also works),
+tag (`v0.4.0`; an immutable release keeps its tag on one commit; a commit SHA also works),
 sets up Bun (nothing else is installed), validates the suite, runs a `regression` run at `EVALUP_K` (default 3),
 gates it, and uploads the run directory as the `evalup-run` artifact. Under
 `data.may_contain_pii` that artifact holds raw prompts and answers: shorten

@@ -10,7 +10,7 @@ documents named below, not here.
 
 ## Layout
 
-- **`evalup/`** — the plugin (v0.3.0). 7 skills (`start`, `discover`,
+- **`evalup/`** — the plugin (v0.4.0). 7 skills (`start`, `discover`,
   `generate`, `run`, `analyze`, `optimize`, `help`), 4 agents (`judge`,
   `simulated-user`, `test-generator`, `trace-analyzer`), 31 TypeScript CLIs
   on Bun ≥ 1.4.3 in `scripts/` (each an `evalup <name>` subcommand through
@@ -120,7 +120,16 @@ ruff check --config ruff.toml .                          # --config is required
   (#191); #202 (`e9dbb21`) the converse pacing tests' 3.9 flake fixed;
   #203 (`274ebaf`) `judge-run plan`'s token range labelled an undercount
   (#191); then the **v0.3.0** release commit (#195 decided: no bump, not built).
-- **Health** (2026-11-30, the v0.3.0 release commit on `274ebaf`): 1743
+- **The TypeScript cutover** (2026-12-17, stage 5-B of the port, umbrella
+  #220): the CLIs are TypeScript on Bun ≥ 1.4.3 and `scripts/*.py` is gone
+  but `_function_worker.py`; `bin/evalup` is POSIX `sh` → `scripts/evalup.ts`;
+  the Python tests drive the TS through `tests/_cli.py` (stage 6 moves them
+  to `bun:test`); user-visible differences in
+  `evalup/docs/python-differences.md`; v0.4.0, `scoring_version` still 1.
+  Health on the cutover branch: `bun test` 527 pass, typecheck and oxlint
+  clean, the Python suite 1636 pass serially on 3.14, ruff clean, all 31
+  CLIs answer `--help` through `bin/evalup` from a hostile directory.
+- **Health before the cutover** (2026-11-30, the v0.3.0 release commit on `274ebaf`): 1743
   tests pass on 3.14 (serial, 431 s), the 4
   shards pass, ruff clean, all 30 CLIs answer `--help`, `claude plugin
   validate` passes for the plugin (one warning: no icon) and the root

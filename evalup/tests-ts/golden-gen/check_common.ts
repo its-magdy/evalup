@@ -246,6 +246,8 @@ export function checkRecord(rec: Record<string, unknown>): string[] {
     let value = mod[tsName(name)];
     if (value instanceof Pattern) value = value.pattern;
     if (TUPLE_CONSTANTS.has(name)) value = asTuple(value as unknown[]);
+    // The plugin's version moves with each release (0.3.0 when the golden was recorded); the golden holds its type.
+    if (name === "HARNESS_VERSION") return typeof value === "string" ? [] : [`const ${name}: not a string`];
     return compare(`const ${name}`, rec["value"], encode(value));
   }
   if (t === "call") {
