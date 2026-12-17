@@ -1121,9 +1121,32 @@ def have_yaml():
     return True
 
 
+def ts_convert_suite():
+    """True when the port's oracle (tests/ts_oracle, EVALUP_IMPL=ts) starts
+    convert_suite.ts in the .py's place. Until the cutover's switch (stage
+    5-B), when the TypeScript is the only answer and the Python branches
+    below go (handoff doc §11)."""
+    if os.environ.get("EVALUP_IMPL") != "ts":
+        return False
+    only = os.environ.get("EVALUP_TS_ONLY")
+    return not only or "convert_suite" in only.replace(" ", "").split(",")
+
+
 class TestConvertSuiteSelfCheck(TempDirTest):
     """#11: /evalup:start and the README's install check run --self-check so
     a missing PyYAML shows in minute one, not at generate's conversion."""
+
+    def assert_ts_answer(self, rc, out, err, log=None):
+        """The TypeScript's answer: it reads YAML with its own _yaml11, so
+        --self-check always succeeds, names Bun, and never starts uv."""
+        self.assertEqual(rc, 0, out + err)
+        doc = json.loads(out)
+        self.assertEqual(sorted(doc), ["ok", "python", "pyyaml"])
+        self.assertEqual((doc["ok"], doc["pyyaml"]), (True, "_yaml11"))
+        self.assertTrue(os.path.isabs(doc["python"]), doc)
+        self.assertTrue(os.access(doc["python"], os.X_OK), doc)
+        if log is not None:
+            self.assertEqual(self.calls(log), [])
 
     def self_check(self, hide_yaml, path=None, **extra_env):
         env = dict(os.environ)
@@ -1149,6 +1172,8 @@ class TestConvertSuiteSelfCheck(TempDirTest):
 
     def test_without_pyyaml_it_fails_with_the_install_hint(self):
         rc, out, err = self.self_check(hide_yaml=True)
+        if ts_convert_suite():
+            return self.assert_ts_answer(rc, out, err)
         self.assertEqual(rc, 2, out + err)
         message = json.loads(out)["error"]
         self.assertIn("needs PyYAML", message)
@@ -1158,6 +1183,8 @@ class TestConvertSuiteSelfCheck(TempDirTest):
     @unittest.skipUnless(have_yaml(), "PyYAML not installed")
     def test_with_pyyaml_it_reports_the_version_and_reads_nothing(self):
         rc, out, err = self.self_check(hide_yaml=False)
+        if ts_convert_suite():
+            return self.assert_ts_answer(rc, out, err)
         self.assertEqual(rc, 0, out + err)
         doc = json.loads(out)
         self.assertIs(doc["ok"], True)
@@ -1205,6 +1232,8 @@ class TestConvertSuiteSelfCheck(TempDirTest):
     def test_without_pyyaml_it_reruns_itself_under_uv(self):
         path, log = self.fake_uv()
         rc, out, err = self.self_check(hide_yaml=True, path=path)
+        if ts_convert_suite():
+            return self.assert_ts_answer(rc, out, err, log)
         self.assertEqual(rc, 0, out + err)
         doc = json.loads(out)
         self.assertEqual((doc["ok"], doc["pyyaml"], doc["via"]),
@@ -1219,6 +1248,8 @@ class TestConvertSuiteSelfCheck(TempDirTest):
     def test_a_uv_that_cannot_provide_pyyaml_is_the_hint_plus_its_error(self):
         path, log = self.fake_uv(probe_fails=True)
         rc, out, err = self.self_check(hide_yaml=True, path=path)
+        if ts_convert_suite():
+            return self.assert_ts_answer(rc, out, err, log)
         self.assertEqual(rc, 2, out + err)
         message = json.loads(out)["error"]
         self.assertIn("pip install --user pyyaml", message)
@@ -1228,6 +1259,8 @@ class TestConvertSuiteSelfCheck(TempDirTest):
     def test_a_rerun_that_still_lacks_pyyaml_stops_instead_of_looping(self):
         path, log = self.fake_uv(rerun_has_yaml=False)
         rc, out, err = self.self_check(hide_yaml=True, path=path)
+        if ts_convert_suite():
+            return self.assert_ts_answer(rc, out, err, log)
         self.assertEqual(rc, 2, out + err)
         self.assertIn("Already re-run under uv", json.loads(out)["error"])
         self.assertEqual(len(self.calls(log)), 2)  # one probe, one re-run
@@ -1236,6 +1269,8 @@ class TestConvertSuiteSelfCheck(TempDirTest):
         path, log = self.fake_uv()
         rc, out, err = self.self_check(hide_yaml=True, path=path,
                                        EVALUP_NO_UV="1")
+        if ts_convert_suite():
+            return self.assert_ts_answer(rc, out, err, log)
         self.assertEqual(rc, 2, out + err)
         self.assertIn("needs PyYAML", json.loads(out)["error"])
         self.assertEqual(self.calls(log), [])
