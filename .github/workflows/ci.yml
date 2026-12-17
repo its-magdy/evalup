@@ -209,11 +209,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # The TypeScript port (evalup/docs/ts-port-handoff.md): the scripts are
-  # being ported to TypeScript on Bun, beside the Python, which stays the
-  # shipped implementation until one cutover PR. This job is everything that
-  # checks the TypeScript: tsc, type-aware oxlint, and `bun test`, which
-  # collects evalup/tests-ts/ only (evalup/bunfig.toml).
+  # The TypeScript, the shipped implementation since 0.4.0: tsc, type-aware
+  # oxlint, and `bun test`, which collects evalup/tests-ts/ only
+  # (evalup/bunfig.toml).
   #
   # Two legs: the Bun that package.json's "packageManager" pins, and the
   # oldest one its "engines" allows, which is the floor users are told.
@@ -235,9 +233,9 @@ jobs:
         with:
           bun-version: ${{ matrix.bun }}
           bun-version-file: evalup/package.json
-      # 3.11 is the oracle's interpreter (evalup/.tool-versions): from 3.12
-      # on, sum() of floats is compensated and no longer what the port must
-      # reproduce.
+      # Some bun:test files start Python: function mode's worker, and the
+      # harnesses that close a pipe's reader (os.pipe). 3.11, the dev pin
+      # (evalup/.tool-versions), whose wording the recorded answers hold.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
@@ -248,13 +246,6 @@ jobs:
       - run: bun run typecheck
       - run: bun run lint:ts
       - run: bun test
-      # The oracle that runs the Python suite against the TypeScript CLIs
-      # (tests/ts_oracle/) has a Python test of its own. The other jobs have
-      # no Bun, so most of it skips there; here a missing Bun is a failure.
-      - name: the oracle's own tests, with Bun present
-        env:
-          EVALUP_REQUIRE_BUN: "1"
-        run: python -m unittest discover -s tests -p "test_ts_oracle.py" -v
 
   # The one check main-guard requires. Requiring each job by name breaks the
   # day a job or matrix leg is renamed: the old name never reports again and

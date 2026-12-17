@@ -1,6 +1,7 @@
 {
-  // The TypeScript port's one project (docs/ts-port-handoff.md): the CLIs and shared modules in scripts/, and the
-  // bun:test files in tests-ts/. Bun runs the .ts as is, so nothing is emitted; `bun run typecheck` is `tsc -p` here.
+  // evalup's one TypeScript project: the CLIs and shared modules in scripts/, the bun:test files in tests-ts/ and
+  // the quickstart's demo.ts. It ships with the plugin: every start names it with --tsconfig-override=
+  // (CONTRIBUTING.md, "How a script is started"). Bun runs the .ts as is, so nothing is emitted; `bun run typecheck` is `tsc -p` here.
   "compilerOptions": {
     "module": "nodenext",
     "target": "es2024",

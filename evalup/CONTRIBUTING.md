@@ -87,6 +87,13 @@ native `RegExp` on a user pattern). `tests-ts/pycompat-lint.test.ts` and
 differ from 0.3.0 is `docs/python-differences.md`; add to it rather than
 letting a difference in silently.
 
+Each CLI and shared module was ported function for function from the Python,
+whose module docstring is still the long documentation of most CLIs, and its
+comments cite the port's working doc (`docs/ts-port-handoff.md §N`). Both
+were deleted at the cutover; read them at the last commit that had them:
+`git show d1d5f10:evalup/scripts/<name>.py`,
+`git show d1d5f10:evalup/docs/ts-port-handoff.md`.
+
 ### How a script is started
 
 ```sh
