@@ -409,6 +409,25 @@ describe("TestTheFlag", () => {
   }, TIMEOUT);
 });
 
+// #246: results.json valid JSON but not an object, or with a summary that is not one, crashed before the refusal.
+describe("refusal on an off-shape results.json (#246)", () => {
+  const manifest = jd('{"mode": "smoke", "selecting_split": "smoke", "gate": "soft"}');
+  const noResults = "no results.json: run the scripted suite first";
+
+  test("results that is not an object is no results.json", () => {
+    for (const results of ["[1]", '"x"', "1", "null"]) expect(simRun.refusal(manifest, loads(results))).toBe(noResults);
+    expect(simRun.refusal(manifest, null)).toBe(noResults);
+  });
+
+  test("a summary that is not an object is none", () => {
+    for (const results of ['{"summary": [1]}', '{"summary": "x"}', '{"summary": null}', "{}"]) {
+      expect(simRun.refusal(manifest, jd(results))).toBeNull();
+    }
+    expect(simRun.refusal(manifest, jd('{"summary": {"status": "running"}}'))).toBe(
+      "the run is still running: wait for it (evalup wait-run)");
+  });
+});
+
 // -- TestPendingAction ----------------------------------------------------------------------------------------------
 
 describe("TestPendingAction", () => {

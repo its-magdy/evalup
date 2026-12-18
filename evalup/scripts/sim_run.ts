@@ -308,8 +308,11 @@ export function refusal(manifest: Obj, results: unknown): string | null {
   }
   if (pyEq(aget(manifest, "selecting_split"), "holdout")) return "the run selected the sealed holdout split";
   if (!pyEq(aget(manifest, "gate"), "soft")) return `the run's gate is ${pyRepr(aget(manifest, "gate"))}, not soft`;
-  const status = aget(orDict(aget(orDict(results), "summary")), "status");
+  // results is checked before its summary is read, and a summary that is not an object is none (#246: `[1]` or a
+  // string summary crashed before the refusal meant for it).
   if (!isDict(results)) return "no results.json: run the scripted suite first";
+  const summary = aget(results, "summary");
+  const status = isDict(summary) ? aget(summary, "status") : null;
   if (pyEq(status, "running")) return "the run is still running: wait for it (evalup wait-run)";
   return null;
 }
