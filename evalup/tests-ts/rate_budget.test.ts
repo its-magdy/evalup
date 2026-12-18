@@ -1,12 +1,23 @@
-// tests/test_rate_budget.py's in-process tests, on scripts/run_cases.ts (stage 3): TestRateBudgetUnit and
-// TestRateLimitValidation. The rest of the file starts the runner as a subprocess and runs against run_cases.ts
-// through the oracle. drive() draws from tests-ts/pyrandom.ts, Python's random.Random, so each seed's calls and
-// latencies are the ones the Python test drew.
+// The declared rate budget, adapter.invocation.rate_limit (#76). The budget paces every app call the runner makes,
+// retries included, so a rate-limited app never sees more than N calls in a window. With no budget declared,
+// nothing the runner sends or writes changes.
+//
+// TestRateBudgetUnit and TestRateLimitValidation are in-process, on scripts/run_cases.ts (stage 3). drive() draws
+// from tests-ts/pyrandom.ts, Python's random.Random, so each seed's calls and latencies are the ones the Python test
+// drew. TestPacedRun starts the runner as a subprocess against a real HTTP server (stage 6, lane 1: ported from
+// tests/test_rate_budget.py, deleted).
 import { describe, expect, test } from "bun:test";
 
-import { type PyDict, float } from "../scripts/_pyjson.ts";
+import { join } from "node:path";
+import { type JsonValue, type PyDict, float, loads } from "../scripts/_pyjson.ts";
+import { readText, splitlines } from "../scripts/_pystr.ts";
 import * as run_cases from "../scripts/run_cases.ts";
+import { getIn, monotonic, setIn, shlexSplit, sortedKeys } from "./fixtures/lane1-util.ts";
 import { PyRandom } from "./pyrandom.ts";
+import {
+  assertEqual, assertFalse, assertGreaterEqual, assertIn, assertLessEqual, assertNotIn, assertTrue,
+} from "./support/assert.ts";
+import { FakeApp, type FakeReply, makeCase, makePlan, pd, runnerFixture } from "./support/runner.ts";
 import { jd } from "./twins.ts";
 
 /** FakeClock: a clock that moves only when the budget sleeps or a call takes time. */
@@ -157,5 +168,160 @@ describe("TestRateLimitValidation", () => {
       [jd('{"requests": 20, "window_s": "600"}'), "window_s must be"],
     ];
     for (const [block, fragment] of cases) assertRefused(block, fragment);
+  });
+});
+
+/** ArrivalLog: a responder that records when each request arrived and answers 429 to every third chat request, so
+ * retries are part of the traffic. */
+class ArrivalLog {
+  readonly arrivals: number[] = [];
+  asks = 0;
+  readonly every: number;
+  constructor(every = 3) {
+    this.every = every;
+  }
+  readonly respond = (path: string): FakeReply => {
+    this.arrivals.push(monotonic());
+    if (path === "/") return [200, pd({ message: "up" }), {}];
+    this.asks += 1;
+    if (this.every && this.asks % this.every === 0) return [429, pd({ error: "slow down" }), {}];
+    return [200, pd({ message: "ok" }), {}];
+  };
+}
+
+/** The events of run.log, one JSON object per line. */
+const events = (rows: JsonValue[]): JsonValue[] => rows.map((r) => getIn(r, "event"));
+
+describe("TestPacedRun", () => {
+  const fx = runnerFixture();
+
+  const runWith = async (responder: ArrivalLog, rateLimit: unknown, opts: { cases?: number;
+    extraArgv?: string[]; declareNull?: boolean } = {}): Promise<JsonValue> => {
+    const app = await FakeApp.start(responder.respond);
+    fx.addCleanup(() => app.close());
+    const n = opts.cases ?? 4;
+    const plan = makePlan(fx.state, app.baseUrl,
+      Array.from({ length: n }, (_, i) => makeCase(`c-${String(i).padStart(4, "0")}`)));
+    setIn(plan, "execution", "max_attempts", 3);
+    setIn(plan, "execution", "backoff_s", [0, 0]);
+    if (rateLimit !== null || opts.declareNull) setIn(plan, "adapter", "invocation", "rate_limit", rateLimit);
+    const [rc, payload, proc] = await fx.invoke(plan, { extraArgv: opts.extraArgv ?? [] });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    return payload;
+  };
+
+  // Every line a JSON object, as run_log() read it (no blank line skipped).
+  const runLog = (): JsonValue[] => splitlines(readText(join(fx.outDir(), "run.log"))).map((l) => loads(l));
+
+  test("test_no_window_receives_more_than_n_retries_included", async () => {
+    const app = new ArrivalLog();
+    await runWith(app, { requests: 2, window_s: 0.5 }, { cases: 5 });
+    // Health check + 5 cases, asks 3 and 6 a 429 retried: 8 calls.
+    assertEqual(app.arrivals.length, 1 + 5 + 2);
+    assertLessEqual(mostInAnyWindow(app.arrivals, 0.5), 2);
+    const retries = runLog().filter((r) => getIn(r, "event") === "retry");
+    assertEqual(retries.length, 2);
+    assertTrue(events(runLog()).some((e) => e === "pace"));
+    const manifest = fx.read("manifest.yaml");
+    assertEqual(getIn(manifest, "invocation", "rate_limit"), { requests: 2, window_s: 0.5 });
+    // Pacing is transport: the verdicts are the unpaced run's.
+    assertEqual(new Set(fx.jsonl("verdicts_for_stats.jsonl").map((v) => getIn(v, "verdict"))), new Set(["pass"]));
+  });
+
+  test("test_a_conversation_restart_is_paced", async () => {
+    // A 429 on a turn restarts the whole conversation (multi-turn.md §3); every resent turn is an attempt the
+    // budget counts.
+    const app = new ArrivalLog();
+    const server = await FakeApp.start(app.respond);
+    fx.addCleanup(() => server.close());
+    const cases = [];
+    for (let i = 0; i < 2; i++) {
+      const c = makeCase(`c-convo-${String(i).padStart(2, "0")}`);
+      setIn(c, "input", { turns: [{ user: "first" }, { user: "second" }] });
+      cases.push(c);
+    }
+    const plan = makePlan(fx.state, server.baseUrl, cases);
+    setIn(plan, "execution", "max_attempts", 3);
+    setIn(plan, "execution", "backoff_s", [0, 0]);
+    setIn(plan, "adapter", "invocation", "conversation", { style: "client-id" });
+    setIn(plan, "adapter", "invocation", "rate_limit", { requests: 2, window_s: 0.5 });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    // Health check, 2 turns, then a 429 on turn 1 and both turns again.
+    assertEqual(app.arrivals.length, 1 + 2 + 1 + 2);
+    assertLessEqual(mostInAnyWindow(app.arrivals, 0.5), 2);
+    assertTrue(runLog().some((r) => getIn(r, "event") === "retry"
+      && (r as PyDict).get("restart") === "conversation"));
+  });
+
+  test("test_min_interval", async () => {
+    const app = new ArrivalLog(0);
+    await runWith(app, { min_interval_s: 0.2 }, { cases: 3 });
+    const gaps = app.arrivals.slice(1).map((b, i) => b - (app.arrivals[i] as number));
+    assertEqual(gaps.length, 3);
+    assertGreaterEqual(Math.min(...gaps), 0.2);
+  });
+
+  test("test_no_budget_writes_what_it_always_did", async () => {
+    const app = new ArrivalLog();
+    await runWith(app, null, { cases: 5 });
+    assertEqual(app.arrivals.length, 8);
+    assertFalse(events(runLog()).some((e) => e === "pace"));
+    const manifest = fx.read("manifest.yaml");
+    assertEqual(sortedKeys(getIn(manifest, "invocation")),
+      ["mode", "response_format", "sse", "timeout_enforced", "timeout_s", "url"]);
+  });
+
+  test("test_a_null_block_is_no_budget", async () => {
+    const app = new ArrivalLog();
+    await runWith(app, null, { cases: 5, declareNull: true });
+    assertEqual(app.arrivals.length, 8);
+    assertNotIn("rate_limit", getIn(fx.read("manifest.yaml"), "invocation"));
+  });
+
+  test("test_dry_run_states_the_pace", async () => {
+    const payload = await runWith(new ArrivalLog(), { requests: 2, window_s: 600 },
+      { cases: 5, extraArgv: ["--dry-run"] });
+    assertEqual(getIn(payload, "app_calls_planned"), 5);
+    assertEqual(getIn(payload, "app_calls_max"), 15);
+    assertEqual(getIn(payload, "pace_floor_s"), 1200); // calls 3 and 5
+    assertEqual(getIn(payload, "pace_max_s"), 7 * 600);
+    assertEqual(getIn(payload, "rate_limit"), { requests: 2, window_s: 600 });
+    assertIn("retries included", getIn(payload, "pace_note"));
+    // #144: 1200 s fits under the 30-minute background cap.
+    assertNotIn("resume_expected", payload);
+  });
+
+  test("test_a_pace_at_the_background_cap_says_a_resume_is_coming", async () => {
+    // #144: 7 calls at 2 per 600 s is a 1800 s floor -- the cap itself, and latency adds to it.
+    const payload = await runWith(new ArrivalLog(), { requests: 2, window_s: 600 },
+      { cases: 7, extraArgv: ["--dry-run"] });
+    assertEqual(getIn(payload, "pace_floor_s"), 1800);
+    const block = getIn(payload, "resume_expected");
+    assertEqual(getIn(block, "gap_s"), 600);
+    const argv = shlexSplit(getIn(block, "command") as string);
+    assertEqual(argv.slice(0, 4), ["evalup", "run-cases", "--plan", join(fx.tmp, "plan.json")]);
+    assertEqual(argv.slice(4, 7), ["--out", getIn(payload, "out"), "--resume"]);
+    assertEqual(argv[7], "--not-before");
+    assertNotIn("--baseline-verdicts", argv);
+    assertIn("no new holdout look", getIn(block, "note"));
+    assertIn("600 s", getIn(block, "note"));
+  });
+
+  test("test_dry_run_without_a_budget_is_unchanged", async () => {
+    const payload = await runWith(new ArrivalLog(), null, { extraArgv: ["--dry-run"] });
+    for (const key of ["rate_limit", "pace_floor_s", "pace_max_s", "pace_note"]) assertNotIn(key, payload);
+  });
+
+  test("test_a_malformed_budget_is_exit_2_before_any_call", async () => {
+    const app = new ArrivalLog();
+    const server = await FakeApp.start(app.respond);
+    fx.addCleanup(() => server.close());
+    const plan = makePlan(fx.state, server.baseUrl);
+    setIn(plan, "adapter", "invocation", "rate_limit", { requests: 20 });
+    const [rc, payload, proc] = await fx.invoke(plan);
+    assertEqual(rc, 2, proc.stdout + proc.stderr);
+    assertIn("go together", getIn(payload, "error"));
+    assertEqual(app.arrivals, []);
   });
 });
