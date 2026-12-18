@@ -132,7 +132,10 @@ describe("the stage 6 ledger", () => {
       const entries = JSON.parse(readFileSync(file, "utf8")) as unknown;
       expect(Array.isArray(entries)).toBe(true);
       for (const e of entries as Record<string, unknown>[]) {
-        const ok = ["id", "reason", "approved_by"].every((k) => typeof e[k] === "string" && (e[k] as string).trim() !== "");
+        const ok = ["id", "reason", "approved_by"].every((k) => {
+          const v = e[k];
+          return typeof v === "string" && v.trim() !== "";
+        });
         if (!ok) badEntries.push(`L${n}: ${JSON.stringify(e)} needs id, reason and approved_by`);
         else if (excluded.has(e["id"] as string)) badEntries.push(`L${n}: ${String(e["id"])} is excluded twice`);
         else excluded.set(e["id"] as string, `L${n}`);
