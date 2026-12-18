@@ -53,6 +53,12 @@ def check_cover(groups):
 def run_shard(globs):
     out, rc = [], 0
     for pattern in globs:
+        # As CI: a glob that matches no file is skipped (stage 6 deletes
+        # files as it ports them; unittest exits 5 on 3.12+ when no test ran).
+        if not any(fnmatch.fnmatchcase(f.name, pattern)
+                   for f in TESTS.glob("*.py")):
+            out.append(f"no file matches {pattern}: skipped\n")
+            continue
         proc = subprocess.run(
             [sys.executable, "-m", "unittest", "discover", "-s", str(TESTS),
              "-p", pattern],

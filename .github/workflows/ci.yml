@@ -108,16 +108,19 @@ jobs:
       # (no `bun install`: nothing in node_modules is imported at run time),
       # and the tests need nothing outside the stdlib.
       #
-      # set -f: the globs are for unittest, not for the shell.
+      # set -f: the globs are for unittest, not for the shell. A glob that
+      # matches no file is skipped, not run: stage 6 deletes test files as
+      # it ports them, and unittest exits 5 on 3.12+ when no test ran
+      # (docs/stage-6-plan.md, R6). `find -name` matches as fnmatch does.
       - parallel:
           - name: tests, shard 1
-            run: set -f; for p in $SHARD_1; do python -m unittest discover -s tests -p "$p"; done
+            run: set -f; for p in $SHARD_1; do [ -n "$(find tests -maxdepth 1 -name "$p" -print -quit)" ] || { echo "no file matches $p: skipped"; continue; }; python -m unittest discover -s tests -p "$p"; done
           - name: tests, shard 2
-            run: set -f; for p in $SHARD_2; do python -m unittest discover -s tests -p "$p"; done
+            run: set -f; for p in $SHARD_2; do [ -n "$(find tests -maxdepth 1 -name "$p" -print -quit)" ] || { echo "no file matches $p: skipped"; continue; }; python -m unittest discover -s tests -p "$p"; done
           - name: tests, shard 3
-            run: set -f; for p in $SHARD_3; do python -m unittest discover -s tests -p "$p"; done
+            run: set -f; for p in $SHARD_3; do [ -n "$(find tests -maxdepth 1 -name "$p" -print -quit)" ] || { echo "no file matches $p: skipped"; continue; }; python -m unittest discover -s tests -p "$p"; done
           - name: tests, shard 4
-            run: set -f; for p in $SHARD_4; do python -m unittest discover -s tests -p "$p"; done
+            run: set -f; for p in $SHARD_4; do [ -n "$(find tests -maxdepth 1 -name "$p" -print -quit)" ] || { echo "no file matches $p: skipped"; continue; }; python -m unittest discover -s tests -p "$p"; done
 
   lint:
     runs-on: ubuntu-24.04
@@ -218,7 +221,7 @@ jobs:
   # Dependabot bumps neither: move them by hand.
   ts:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -245,7 +248,10 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run lint:ts
-      - run: bun test
+      # --timeout as a flag: Bun 1.4.3 ignores bunfig.toml's [test] timeout.
+      # 30 s is a floor for the tests that start CLIs; a test that waits on
+      # purpose sets its own. --parallel runs files in isolated workers.
+      - run: bun test --parallel --timeout=30000
 
   # The one check main-guard requires. Requiring each job by name breaks the
   # day a job or matrix leg is renamed: the old name never reports again and

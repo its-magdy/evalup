@@ -19,8 +19,13 @@ them — see the bottom of this file.
 ```sh
 bun run typecheck     # tsc -p tsconfig.json
 bun run lint:ts       # oxlint --type-aware scripts tests-ts examples
-bun test              # tests-ts/ only (bunfig.toml)
+bun run test          # bun test --parallel --timeout=30000: tests-ts/ only (bunfig.toml)
 ```
+
+`bun run test`, not a bare `bun test`: Bun 1.4.3 ignores bunfig.toml's
+`[test] timeout`, so the 30 s floor the subprocess-heavy tests need is a flag
+in package.json's `test` script, the same one CI passes. A test that waits on
+purpose sets its own limit.
 
 ```sh
 python3 -m unittest discover -s tests
