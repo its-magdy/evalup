@@ -1,7 +1,17 @@
 // tests/test_prelook_fix.py's in-process tests (TestPrelookFix): the one of _rubric, and the one that calls
 // run_cases.sha256_of on what scripts/prelook_fix.ts wrote (its prelook_fix half run in-process through main()).
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -213,6 +223,30 @@ describe("TestPrelookFix", () => {
     });
     expect(p.stdout.toString()).toBe("held\n");
     expect(p.exitCode).toBe(0);
+  });
+
+  // #246: the restore rewrote the text it had read, so CRLF became LF and the umask set the mode.
+  test("test_a_failed_write_restores_bytes_and_mode", () => {
+    // Cases in a subdirectory, dataset.yaml's directory read-only: the case files are written, then dataset.yaml
+    // fails.
+    const d = join(state, "datasets");
+    mkdirSync(join(d, "cases"));
+    for (const name of readdirSync(d)) if (name.startsWith("c-")) renameSync(join(d, name), join(d, "cases", name));
+    const sealed = join(d, "cases", "c-ho1.yaml");
+    writeFileSync(sealed, readFileSync(sealed, "utf8").replaceAll("\n", "\r\n"));
+    chmodSync(sealed, 0o600);
+    const before = snapshot();
+    chmodSync(d, 0o555);
+    let out: { code: number; stdout: string };
+    try {
+      out = runFix("--apply", "--approved-by", "o");
+    } finally {
+      chmodSync(d, 0o755);
+    }
+    expect(out.code).toBe(2);
+    expect(out.stdout).toContain("every file was restored");
+    expect(snapshot()).toEqual(before);
+    expect(statSync(sealed).mode & 0o7777).toBe(0o600);
   });
 
   test("test_the_opaque_rubric_id_is_a_legal_one", () => {

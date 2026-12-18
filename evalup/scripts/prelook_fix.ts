@@ -8,7 +8,7 @@
 //   - A Python dict or list operation that raises on an off-shape value (`.get` on a list, `x["k"]` missing, an
 //     unhashable set member) throws the same exception here (exit 1, §4.11), through the small helpers below.
 //   - `exc.strerror` is the C library's wording, read from _common.osErrorStr.
-import { readdirSync, unlinkSync } from "node:fs";
+import { closeSync, fchmodSync, openSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { constants as osConstants } from "node:os";
 
 import { ArgumentParser } from "./_argparse.ts";
@@ -593,18 +593,41 @@ export function holdSignals(): () => void {
   };
 }
 
-/** write_all: write every (path, text); return the old text (None = new file). Anything that goes wrong in the
+/** A file as it was before the write: its bytes and its permission bits (null: there was none). */
+export type SavedFile = { bytes: Uint8Array; mode: number } | null;
+
+/** The file at `full` as it is now. */
+function saveFile(full: string): SavedFile {
+  if (!osPath.exists(full)) return null;
+  return { bytes: readFileSync(full), mode: statSync(full).mode & 0o7777 };
+}
+
+/** Put `full` back byte for byte with its mode (#246: re-serialised text lost CRLF, and the umask set the mode),
+ * through a temporary file and a rename, as atomic_write. */
+function putBack(full: string, saved: { bytes: Uint8Array; mode: number }): void {
+  const tmp = `${full}.tmp.${process.pid}`;
+  const fd = openSync(tmp, "w", 0o600);
+  try {
+    fchmodSync(fd, saved.mode);
+    writeSync(fd, saved.bytes);
+  } finally {
+    closeSync(fd);
+  }
+  renameSync(tmp, full);
+}
+
+/** write_all: write every (path, text); return each file as it was (null = new file). Anything that goes wrong in the
  * window restores what was written before it (#246): an OSError exits 2, anything else is raised again after the
  * restore. A sealed case must never be left changed without its record. Signals are held meanwhile. */
-export function writeAll(stateDir: string, writes: Iterable<readonly [string, string]>): Map<string, string | null> {
-  const saved = new Map<string, string | null>();
+export function writeAll(stateDir: string, writes: Iterable<readonly [string, string]>): Map<string, SavedFile> {
+  const saved = new Map<string, SavedFile>();
   const release = holdSignals();
   let current: string | null = null;
   try {
     for (const [path, text] of writes) {
       current = path;
       const full = osPath.join(stateDir, path);
-      const old = osPath.exists(full) ? (loadText(full) as string) : null;
+      const old = saveFile(full);
       atomicWrite(full, text);
       saved.set(full, old);
       current = null;
@@ -634,17 +657,17 @@ export function writeAll(stateDir: string, writes: Iterable<readonly [string, st
   return saved;
 }
 
-/** restore: put back every saved file; the paths that could not be restored. Signals are held meanwhile. */
-export function restore(saved: Map<string, string | null>): string[] {
+/** restore: put back every saved file, bytes and mode; the paths that could not be restored. Signals are held meanwhile. */
+export function restore(saved: Map<string, SavedFile>): string[] {
   const problems: string[] = [];
   const release = holdSignals();
   try {
-    for (const [full, text] of saved) {
+    for (const [full, old] of saved) {
       try {
-        if (text === null) {
+        if (old === null) {
           if (osPath.exists(full)) unlinkSync(full);
         } else {
-          atomicWrite(full, text);
+          putBack(full, old);
         }
       } catch (e) {
         if (!isOsError(e)) throw e;
