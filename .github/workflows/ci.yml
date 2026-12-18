@@ -114,13 +114,13 @@ jobs:
       # (docs/stage-6-plan.md, R6). `find -name` matches as fnmatch does.
       - parallel:
           - name: tests, shard 1
-            run: set -f; for p in $SHARD_1; do [ -n "$(find tests -maxdepth 1 -name "$p" -print -quit)" ] || { echo "no file matches $p: skipped"; continue; }; python -m unittest discover -s tests -p "$p"; done
+            run: set -f; for p in $SHARD_1; do [ -n "$(find tests -maxdepth 1 -name "$p" -print -quit)" ] || { echo "no file matches $p, skipped"; continue; }; python -m unittest discover -s tests -p "$p"; done
           - name: tests, shard 2
-            run: set -f; for p in $SHARD_2; do [ -n "$(find tests -maxdepth 1 -name "$p" -print -quit)" ] || { echo "no file matches $p: skipped"; continue; }; python -m unittest discover -s tests -p "$p"; done
+            run: set -f; for p in $SHARD_2; do [ -n "$(find tests -maxdepth 1 -name "$p" -print -quit)" ] || { echo "no file matches $p, skipped"; continue; }; python -m unittest discover -s tests -p "$p"; done
           - name: tests, shard 3
-            run: set -f; for p in $SHARD_3; do [ -n "$(find tests -maxdepth 1 -name "$p" -print -quit)" ] || { echo "no file matches $p: skipped"; continue; }; python -m unittest discover -s tests -p "$p"; done
+            run: set -f; for p in $SHARD_3; do [ -n "$(find tests -maxdepth 1 -name "$p" -print -quit)" ] || { echo "no file matches $p, skipped"; continue; }; python -m unittest discover -s tests -p "$p"; done
           - name: tests, shard 4
-            run: set -f; for p in $SHARD_4; do [ -n "$(find tests -maxdepth 1 -name "$p" -print -quit)" ] || { echo "no file matches $p: skipped"; continue; }; python -m unittest discover -s tests -p "$p"; done
+            run: set -f; for p in $SHARD_4; do [ -n "$(find tests -maxdepth 1 -name "$p" -print -quit)" ] || { echo "no file matches $p, skipped"; continue; }; python -m unittest discover -s tests -p "$p"; done
 
   lint:
     runs-on: ubuntu-24.04
