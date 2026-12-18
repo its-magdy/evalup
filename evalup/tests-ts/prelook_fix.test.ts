@@ -249,6 +249,28 @@ describe("TestPrelookFix", () => {
     expect(statSync(sealed).mode & 0o7777).toBe(0o600);
   });
 
+  // The #252 verify: the mode was set before the bytes were written, and the write cleared setuid (04644 came back
+  // 0644).
+  test("test_a_failed_write_restores_the_setuid_bit", () => {
+    const d = join(state, "datasets");
+    mkdirSync(join(d, "cases"));
+    for (const name of readdirSync(d)) if (name.startsWith("c-")) renameSync(join(d, name), join(d, "cases", name));
+    const sealed = join(d, "cases", "c-ho1.yaml");
+    chmodSync(sealed, 0o4644);
+    if ((statSync(sealed).mode & 0o7777) !== 0o4644) return; // a filesystem that refuses setuid has nothing to lose
+    const before = snapshot();
+    chmodSync(d, 0o555);
+    let out: { code: number; stdout: string };
+    try {
+      out = runFix("--apply", "--approved-by", "o");
+    } finally {
+      chmodSync(d, 0o755);
+    }
+    expect(out.code).toBe(2);
+    expect(snapshot()).toEqual(before);
+    expect(statSync(sealed).mode & 0o7777).toBe(0o4644);
+  });
+
   test("test_the_opaque_rubric_id_is_a_legal_one", () => {
     expect(rubricFindings(jd('{"rubric_id": "ho-5e1d0c2a", "version": 1}'), "ho-5e1d0c2a")).toEqual([]);
   });

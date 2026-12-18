@@ -613,13 +613,14 @@ function saveFile(full: string): SavedFile {
 }
 
 /** Put `full` back byte for byte with its mode (#246: re-serialised text lost CRLF, and the umask set the mode),
- * through a temporary file and a rename, as atomic_write. */
+ * through a temporary file and a rename, as atomic_write. The mode is set after the write: a write by a non-root
+ * user clears the setuid bit, so a chmod before it lost 04644 (the #252 verify). */
 function putBack(full: string, saved: { bytes: Uint8Array; mode: number }): void {
   const tmp = `${full}.tmp.${process.pid}`;
   const fd = openSync(tmp, "w", 0o600);
   try {
-    fchmodSync(fd, saved.mode);
     writeSync(fd, saved.bytes);
+    fchmodSync(fd, saved.mode);
   } finally {
     closeSync(fd);
   }
