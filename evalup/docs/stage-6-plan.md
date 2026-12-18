@@ -343,6 +343,73 @@ in-process twins.
 - The ledger test passes, with 1,651 *python* and 1 *ts*.
 - Review is done.
 
+### 2.1 Lane 0 as built: decisions beyond the text above
+
+Recorded by the lane 0 PR, where §2 was silent or did not fit.
+
+- **`test_example.py` keeps `SYSTEM_PROMPT_FRAGMENTS` on lines 80–83.** The
+  quickstart cites those lines, so the fragments could not move to
+  `_fx_example.py`. Everything after them that other files use moved:
+  `HelpdeskApp`, `ANSWERS`, `OUT_OF_SCOPE`, `ExampleCase`,
+  `load_converted`, `strip_comments`. A comment above the fragments was
+  reworded and padded so the line numbers hold. Until lane 6 re-points
+  them, three prose citations name `tests/test_example.py` for things now in
+  `_fx_example.py` (profile.yaml's `risk-real-zero` "ANSWERS", demo.ts's and
+  the quickstart README's "HelpdeskApp").
+- **What each `_fx_*` module took beyond §1.3's names:** `_fx_multi_turn`
+  also has `LicenceApp`, `licence_case`, `TRACE` and `OTHER`, because
+  `ConversationCase` uses them. `_fx_converse` has `OrderApp`, the default app
+  of `ConverseCase`, plus `CONVERSE` and `FORBIDDEN`. `_fx_judge` has
+  `script`, `rubric_entry` and the constants. `_fx_sse` has `INTERRUPT`.
+  `_fx_budget` has `TOKENS_PER_WORD`.
+- **The no-cross-import check is in `stage6-ledger.test.ts`, not in Python.**
+  A Python test would change the frozen 1,652, and the ledger refuses a new
+  Python id. The same `PYTHON` run reads every `tests/*.py` with `ast` and
+  fails on any import of a `test_*` module, `_fx_*` included.
+- **The ledger's ids** were generated from an archive of `origin/stage-6`
+  at `74f4d83`, with Appendix A unchanged: 1,652 ids, 1 twinned, as in
+  §1.1. The *ts* state does not count `test.skip` or `test.todo`, because
+  neither runs.
+- **`package.json` had no `test` script.** It has one now, and `test:ts` is
+  the same: `bun test --parallel --timeout=30000`. CONTRIBUTING.md's check
+  line says `bun run test`. `bunfig.toml`'s `[test]` comment says why there
+  is no `timeout` key. `tests/run_shards.py` skips an empty glob as CI does.
+- **The core emulates CPython 3.11**, the dev pin and `ts`'s Python: its
+  status phrases (3.13 renamed 413, 414, 416 and 422) and its `send_error`
+  page (3.13 added a `<style>` block). `Server:` says `BaseHTTP/0.6
+  Python/3.11`. The parity test leaves those four codes out and removes the
+  `<style>` block before comparing. It passes on 3.11 and 3.14. It also
+  covers `HelpdeskApp`, because that is the one HTTP/1.1 (keep-alive) app.
+- **The apps start asynchronously** (`await FakeApp.start(responder)`),
+  because `listen` is asynchronous. `close()` also cuts open connections. A
+  Python daemon thread outlived its test, but R8 wants nothing left over.
+- **`runSync`'s own tests are in `support/proc-sync.test.ts`**, because the
+  lint refuses `runSync` in a file that starts an app, and
+  `proc.test.ts` starts one. The lint also refuses `execSync`,
+  `execFileSync`, `runSync` and `twins.ts`'s `runCli`. It follows imports, so a
+  lane fixture that imports `runner.ts` counts as reaching `http.ts`.
+- **`assert.ts` refuses `undefined`.** It usually means a missing key read
+  with `.get(k)`, where Python's `d[k]` would have raised. Read keys with
+  `at()` (throws) or `get()` (returns null). An object-literal key that looks
+  like an integer is refused too, because JavaScript reorders it. Write that
+  dict as `new PyDict([...])`.
+- **Bun kills a timed-out test's children** ("killed 1 dangling process"). A
+  fixture that shares a Python child across tests (`beforeAll`) loses it
+  when one test times out, and every later test in the file then fails.
+
+**The API lanes 1–6 use.** It is frozen, and a change needs a 0-b PR.
+
+| module | exports |
+| --- | --- |
+| `proc.ts` | `cli`, `bunArgv`, `BUN`, `PYTHON`, `ROOT`, `SCRIPTS`. `run(argv, {env, cleanEnv, cwd, input, timeoutS})` resolves to `{code, stdout, stderr, stdoutBytes, stderrBytes}`. `start()` returns a `Child` with `pid`, `readline`, `poll`, `wait`, `communicate`, `kill`, `terminate` and `sendSignal`. Also `runSync`, `TimeoutExpired`, `decodeText`, `useCleanups().add` and `reapAll` |
+| `http.ts` | `HttpApp(handler, {protocol, methods, port})`, where a handler maps `{method, path, version, headers, body}` to `{status, reason, headers, body}`. `FakeApp.start(responder)` (`calls`, `baseUrl`, `close`), `RawApp.start`, `StubApp.start`, `RequestHeaders`, `closeAllApps` |
+| `runner.ts` | `RUN_ID`, `RUNNER`, `makeCase(id, overrides)`, `makeAdapter(url, overrides)`, `makePlan(state, url, cases, overrides)`, `span(t, s, op, name, {start, end, attrs})`, `otlp`, `okResponder`, `pd`, `update`, `stdoutJson`. `runnerFixture(responder)` gives `tmp`, `state`, `app`, `invoke`, `invokeNoWait`, `outDir`, `read`, `jsonl` and `addCleanup` |
+| `sse.ts` | `stream(events, {terminate})`, `textMessage`, `toolCall(cid, name, ...deltas, {result})`, `agentRun(...parts, {end})`, `STARTED`, `FINISHED`, `INTERRUPT`, `EVENT_STREAM`, `RawApp` |
+| `example.ts` | `ROOT`, `EXAMPLE`, `STATE`, `RUNNER`, `RUN_ID`, `loadConverted`, `stripComments`. `exampleFixture()` gives `tmp`, `state`, `app`, `converted`, `buildPlan`, `invoke`, `verify`, `outDir` and `read` |
+| `helpdesk.ts` | `SYSTEM_PROMPT_FRAGMENTS` (lines 5–8), `SYSTEM_PROMPT`, `ANSWERS`, `OUT_OF_SCOPE`, `HelpdeskApp.start({port})` (`seen`, `render`) |
+| `assert.ts` | `assertEqual`, `assertNotEqual`, `assertTrue`, `assertFalse`, `assertIsNone`, `assertIsNotNone`, `assertIs`, `assertIsNot`, `assertIn`, `assertNotIn`, `assertAlmostEqual(a, b, {places, delta, msg})`, `assertNotAlmostEqual`, `assertRegex`, `assertNotRegex`, `assertCountEqual`, `assertGreater`, `assertGreaterEqual`, `assertLess`, `assertLessEqual`, `assertIsInstance(x, "float")`, `assertRaises` (async), `failTest`, `subTests(label, cases, fn)`, `withSubTests`, `pyEqual`, `toPy` |
+| `py.ts` | `pyEval(expr, {path, setup, env})`, `pyRun(args, opts)` |
+
 ## 3. Lanes 1–6
 
 ### 3.1 Rules every lane follows
