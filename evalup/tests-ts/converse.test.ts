@@ -7,7 +7,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { constants as osConstants, tmpdir } from "node:os";
 import { join } from "node:path";
 
 import * as converse from "../scripts/converse.ts";
@@ -616,6 +616,24 @@ describe("flock (stage 4-A)", () => {
       expect(await proc.exited).toBe(0);
     });
   }
+
+  // #246: only taking turn.lock words an EAGAIN as another call's; one from anywhere in the turn is not.
+  test("an EAGAIN inside the turn is not worded as another call's lock", async () => {
+    const eagain = new converse.FlockError(osConstants.errno.EAGAIN, "Resource temporarily unavailable");
+    expect(eagain.name).toBe("BlockingIOError");
+    const s = spyOn(converse, "loadOpen").mockImplementation(() => {
+      throw eagain;
+    });
+    let got: unknown = null;
+    try {
+      await converse.cmdTurn({ dir: cdir } as unknown as Parameters<typeof converse.cmdTurn>[0]);
+    } catch (e) {
+      got = e;
+    } finally {
+      s.mockRestore();
+    }
+    expect(got).toBe(eagain);
+  });
 
   // Python's converse was also refused while this process held turn.lock (checked until the cutover deleted it).
   test("another process's flock(2) waits for the ledger's lock", async () => {

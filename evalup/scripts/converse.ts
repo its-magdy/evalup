@@ -9,8 +9,8 @@
 //     and a Python converse exclude each other. append_line takes LOCK_EX blocking (held for one write). The ledger's
 //     lock, held across an app call, is LOCK_EX|LOCK_NB retried every 10 ms on an interruptible sleep, so the event
 //     loop stays live for signals while another process holds it. conversation_lock is LOCK_NB, as in Python: a
-//     lock held elsewhere is BlockingIOError, which cmd_turn words. The C library is glibc's libc.so.6, else musl's
-//     (Alpine), else libSystem on macOS. On Windows there is no lock, as Python's `fcntl = None` there; on any other
+//     lock held elsewhere is ConversationBusyError, which cmd_turn words (that only: #246). The C library is glibc's
+//     libc.so.6, else musl's (Alpine), else libSystem on macOS. On Windows there is no lock, as Python's `fcntl = None` there; on any other
 //     platform where no C library loads, a lock is an internal error, never a silent run without one.
 //   - `time` is an object this module calls through, so a test can replace `time.sleep` as the Python test patches
 //     converse.time.sleep.
@@ -1415,11 +1415,24 @@ export function loadOpen(a: Args): [string, Obj] {
   return [cdir, transcript];
 }
 
-/** conversation_lock: one turn at a time per conversation (LOCK_NB: BlockingIOError when held). */
+/** turn.lock held by another call: conversation_lock's LOCK_NB taking it, and nothing else, says so (#246: an EAGAIN
+ * from anywhere in the turn was worded as the lock). */
+export class ConversationBusyError extends Error {
+  override name = "BlockingIOError";
+}
+
+/** conversation_lock: one turn at a time per conversation (LOCK_NB: ConversationBusyError when held). */
 export async function conversationLock<T>(cdir: string, body: () => Promise<T>): Promise<T> {
   const fd = openAppend(simPath(cdir, "turn.lock"));
   try {
-    if (lockLibc() !== null) flock(fd, LOCK_EX | LOCK_NB);
+    if (lockLibc() !== null) {
+      try {
+        flock(fd, LOCK_EX | LOCK_NB);
+      } catch (e) {
+        if (e instanceof FlockError && e.errno === EWOULDBLOCK) throw new ConversationBusyError(e.message);
+        throw e;
+      }
+    }
     try {
       return await body();
     } finally {
@@ -1441,7 +1454,7 @@ export async function cmdTurn(a: Args): Promise<number> {
   try {
     return await conversationLock(cdir, () => turnLocked(a));
   } catch (e) {
-    if (e instanceof Error && e.name === "BlockingIOError") {
+    if (e instanceof ConversationBusyError) {
       bad(`--dir ${cdir}: another converse call is on this conversation now; one turn at a time`);
     }
     throw e;
