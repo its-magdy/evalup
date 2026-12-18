@@ -21,27 +21,7 @@ says when a release bumps it.
 
 ## [Unreleased]
 
-### Fixed
-
-- **Error paths in `prelook-fix`, `converse` and `sim-run` (#246).** None
-  of these changes a score. `prelook-fix --apply` restores every file it
-  wrote when anything goes wrong during the writes or the re-read after
-  them, not only an OS error. It holds SIGINT, SIGTERM and SIGHUP from the
-  first write until the re-read or the restore is done, checks that every
-  write put down all its bytes, and refuses text UTF-8 cannot encode
-  before the first write. Its restore puts back bytes and file mode, so
-  CRLF and 0600 survive, and names a file it cannot put back whole. Not
-  covered: SIGQUIT, SIGKILL, and two applies at once on one dataset (#253).
-  `converse turn` says "another converse call is on this conversation now"
-  only when `turn.lock` is held. A `transcript.json` that is not UTF-8 is
-  unreadable, not an internal error: `converse status --dir` exits 2 "no
-  readable simulation/transcript.json", and a session-wide read counts it.
-  `sim-run begin` refuses a `results.json` that is not an object, and reads
-  a `summary` that is not an object as none; a non-empty one of either
-  crashed before.
-  `docs/python-differences.md` §24–27.
-
-## [0.4.0] — 2026-12-17
+## [0.4.0] — 2026-12-18
 
 Pin it in CI with `EVALUP_REF: v0.4.0`. `SCORING_VERSION`, `JUDGE_VERSION`
 and every `schema_version` are still 1, so 0.3.0 baselines, sealed holdouts
@@ -127,6 +107,23 @@ Fixed.
 
 ### Fixed
 
+- **Error paths in `prelook-fix`, `converse` and `sim-run` (#246).** None
+  of these changes a score. `prelook-fix --apply` restores every file it
+  wrote when anything goes wrong during the writes or the re-read after
+  them, not only an OS error. It holds SIGINT, SIGTERM and SIGHUP from the
+  first write until the re-read or the restore is done, checks that every
+  write put down all its bytes, and refuses text UTF-8 cannot encode
+  before the first write. Its restore puts back bytes and file mode, so
+  CRLF and 0600 survive, and names a file it cannot put back whole. Not
+  covered: SIGQUIT, SIGKILL, and two applies at once on one dataset (#253).
+  `converse turn` says "another converse call is on this conversation now"
+  only when `turn.lock` is held. A `transcript.json` that is not UTF-8 is
+  unreadable, not an internal error: `converse status --dir` exits 2 "no
+  readable simulation/transcript.json", and a session-wide read counts it.
+  `sim-run begin` refuses a `results.json` that is not an object, and reads
+  a `summary` that is not an object as none; a non-empty one of either
+  crashed before.
+  `docs/python-differences.md` §24–27.
 - **A trace id returned twice is attributed to no request (#195).** A
   single-turn case whose response returns a trace id already returned
   earlier in the run, by another of its repeats or by an earlier case,
