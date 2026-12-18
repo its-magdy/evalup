@@ -3,8 +3,8 @@
 // (TestPendingAction, TestSection, TestScenarioHints.test_the_three_hints), including the two that reach
 // sim_run.converse.simulator_key (TestSection's sim_key and keyed_key helpers, deferred from 4-A), and the two that
 // read sim_run.SIM_REPORT_HEADER (TestTheFlag.test_begin_prints_the_header_the_estimate_and_the_hints,
-// TestReportHeader.test_a_report_without_the_header_is_refused). Every other test in the file starts sim_run as a
-// subprocess and runs against sim_run.ts through the oracle (docs/ts-port-handoff.md §7).
+// TestReportHeader.test_a_report_without_the_header_is_refused). Every other test in the Python file started sim_run
+// as a subprocess; stage 6 ported those to sim_run_b.test.ts, on the shared fixtures.
 //
 // SimRunCase's fixture is built as the Python one is: a finished quickstart smoke run (run_cases.ts against a Bun
 // port of test_example's HelpdeskApp), an ag-ui stub app (test_sse's RawApp), and the CLIs it starts (converse,
