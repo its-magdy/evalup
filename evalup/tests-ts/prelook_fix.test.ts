@@ -1,5 +1,6 @@
-// tests/test_prelook_fix.py's in-process tests (TestPrelookFix): the one of _rubric, and the one that calls
-// run_cases.sha256_of on what scripts/prelook_fix.ts wrote (its prelook_fix half run in-process through main()).
+// prelook_fix's tests, ported from the Python suite (stage 6): a recorded fix to a sealed holdout before its first
+// look, and the seal's templates listed by id and hash only (#99). Some call scripts/prelook_fix.ts in-process
+// through main() (and run_cases.sha256_of on what it wrote, and _rubric); the rest start it as a subprocess.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   chmodSync,
@@ -10,17 +11,33 @@ import {
   renameSync,
   rmSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { scriptArgv } from "../scripts/_common.ts";
-import { type JsonValue, PyDict, dumps, items, loads, pyEq } from "../scripts/_pyjson.ts";
+import { type JsonValue, PyDict, type PyTuple, dumps, items, keys, loads, pyEq, tuple } from "../scripts/_pyjson.ts";
+import { pyRepr, readText, splitlines } from "../scripts/_pystr.ts";
 import { rubricFindings } from "../scripts/_rubric.ts";
 import { main, writeAll } from "../scripts/prelook_fix.ts";
 import { sha256Of } from "../scripts/run_cases.ts";
+import {
+  assertEqual,
+  assertFalse,
+  assertIn,
+  assertNotIn,
+  assertRegex,
+  assertTrue,
+  failTest,
+  subTests,
+} from "./support/assert.ts";
+import { cli, run } from "./support/proc.ts";
 import { SCRIPTS, at, captureMain, jd } from "./twins.ts";
+
+/** Root ignores directory permissions (the Python test's skipIf). */
+const IS_ROOT = typeof process.geteuid === "function" && process.geteuid() === 0;
 
 const OLD_PATTERN = "/\\d{4}-\\d{2}-\\d{2}/";
 const NEW_PATTERN = "/\\d{4}-\\d{2}-\\d{2}( ?[-–] ?\\d{4}-\\d{2}-\\d{2})?/";
@@ -342,5 +359,364 @@ describe("TestPrelookFix", () => {
 
   test("test_the_opaque_rubric_id_is_a_legal_one", () => {
     expect(rubricFindings(jd('{"rubric_id": "ho-5e1d0c2a", "version": 1}'), "ho-5e1d0c2a")).toEqual([]);
+  });
+
+  // The rest of TestPrelookFix starts prelook_fix (and convert_suite) as a subprocess.
+  async function runFixCli(argv: string[] = [], fixArg: PyDict | false | null = null): Promise<[number, string, string]> {
+    const args = [...cli(join(SCRIPTS, "prelook_fix.py")), state, ...argv];
+    if (fixArg !== false) args.push("--transformation", dumps(fixArg ?? fix), "--motivated-by", "c-train");
+    const proc = await run(args, { timeoutS: 120, env: { EVALUP_NO_UV: "1" } });
+    return [proc.code, proc.stdout, proc.stderr];
+  }
+
+  /** Every file under the state directory, path to bytes. */
+  function snapshotState(): Map<string, string> {
+    const out = new Map<string, string>();
+    for (const name of readdirSync(state, { recursive: true }) as string[]) {
+      const full = join(state, name);
+      if (statSync(full).isFile()) out.set(full, readFileSync(full).toString("hex"));
+    }
+    return out;
+  }
+
+  function assertNoCaseText(out: string): void {
+    for (const sealedText of [SEALED_INPUT, SEALED_ORACLE, "quarterly"]) assertNotIn(sealedText, out);
+  }
+
+  /** `dict(self.fix, **changes)`: a key already there keeps its place. */
+  function fixWith(changes: [string, JsonValue][]): PyDict {
+    const d = new PyDict<JsonValue>([...fix]);
+    for (const [k, v] of changes) d.set(k, v);
+    return d;
+  }
+
+  /** list.index(x), which raises when x is absent. */
+  function index(xs: string[], x: string): number {
+    const i = xs.indexOf(x);
+    if (i < 0) throw new Error(`${pyRepr(x)} is not in list`);
+    return i;
+  }
+
+  const errorOf = (out: string): JsonValue => at(loads(out), "error");
+
+  test("test_only_the_expect_block_of_a_case_file_is_rewritten", async () => {
+    // A diff of a sealed file must show the check, never the input.
+    const path = join(state, "datasets", "c-ho1.yaml");
+    const old = splitlines(readText(path));
+    const [rc, out] = await runFixCli(["--apply", "--approved-by", "o"]);
+    assertEqual(rc, 0, out);
+    const neu = splitlines(readText(path));
+    const start = index(old, "expect:");
+    const end = index(old, "gating: true");
+    assertEqual(neu.slice(0, start), old.slice(0, start));
+    assertEqual(neu.slice(start + 1), old.slice(end));
+    assertTrue((neu[start] ?? "").startsWith("expect: {"));
+    assertIn(SEALED_INPUT, neu.slice(0, start).join("\n"));
+    assertNotIn(SEALED_INPUT, neu[start] ?? failTest("list index out of range"));
+  });
+
+  test("test_a_second_fix_appends_and_bumps_again", async () => {
+    let [rc, out] = await runFixCli(["--apply", "--approved-by", "owner"]);
+    assertEqual(rc, 0, out);
+    // The tool requirement a correct answer does not need; c-train lacks `search`, so it already carries the fix.
+    const second = jd('{"statement": "a correct answer needs no search call", "op": "remove_item", ' +
+      '"path": "expect.tools.subset", "value": "search"}');
+    [rc, out] = await runFixCli(["--apply", "--approved-by", "owner"], second);
+    assertEqual(rc, 0, out);
+    const [after, manifest] = converted();
+    assertEqual(at(after, "c-ho1", "expect", "tools", "subset"), ["get_shifts"]);
+    assertEqual(at(manifest, "dataset_version"), 5);
+    assertEqual((at(manifest, "prelook_fixes") as JsonValue[]).map((e) => at(e, "dataset_version")), [4, 4, 5, 5]);
+  });
+
+  test("test_refused_once_the_ledger_has_a_line", async () => {
+    const ledger = join(state, "datasets", "holdout-looks.jsonl");
+    await subTests("row", ['{"run_id": "holdout-20261122T100000Z", "reason": "run"}', "not even json"], async (row) => {
+      writeFileSync(ledger, row + "\n");
+      const before = snapshotState();
+      for (const argv of [[], ["--apply", "--approved-by", "owner"]]) {
+        const [rc, out, err] = await runFixCli(argv);
+        assertEqual(rc, 2, out + err);
+        assertIn("ledger", errorOf(out));
+        assertIn("1 line", errorOf(out));
+      }
+      assertEqual(snapshotState(), before);
+    });
+  });
+
+  test("test_an_override_ledger_cannot_hide_the_default_one", async () => {
+    writeFileSync(join(state, "datasets", "holdout-looks.jsonl"), '{"run_id": "holdout-20261122T100000Z"}\n');
+    let [rc, out] = await runFixCli(["--holdout-ledger", "datasets/other.jsonl"]);
+    assertEqual(rc, 2, out);
+    assertIn("1 line", errorOf(out));
+    unlinkSync(join(state, "datasets", "holdout-looks.jsonl"));
+    writeFileSync(join(state, "datasets", "other.jsonl"), '{"run_id": "holdout-20261122T100000Z"}\n');
+    [rc, out] = await runFixCli(["--holdout-ledger", "datasets/other.jsonl"]);
+    assertEqual(rc, 2, out);
+  });
+
+  test("test_a_holdout_run_at_this_version_is_a_look_without_a_ledger", async () => {
+    const runDir = join(state, "reports", "holdout-20261122T100000Z");
+    mkdirSync(runDir, { recursive: true });
+    const manifest = jd('{"mode": "holdout", "selecting_split": "holdout", "dataset_version": 3}');
+    writeFileSync(join(runDir, "manifest.yaml"), dumps(manifest));
+    let [rc, out] = await runFixCli();
+    assertEqual(rc, 2, out);
+    assertIn("holdout-20261122T100000Z", errorOf(out));
+    // A holdout run on an earlier seal (before the reseal's bump) is not.
+    manifest.set("dataset_version", 2);
+    writeFileSync(join(runDir, "manifest.yaml"), dumps(manifest));
+    [rc, out] = await runFixCli();
+    assertEqual(rc, 0, out);
+  });
+
+  // "root ignores directory permissions"
+  test.skipIf(IS_ROOT)("test_a_failed_write_restores_every_case_file", async () => {
+    // Cases in a subdirectory, dataset.yaml's directory read-only: the case file is written first, then dataset.yaml
+    // fails.
+    const d = join(state, "datasets");
+    mkdirSync(join(d, "cases"));
+    for (const name of readdirSync(d)) {
+      if (name.startsWith("c-") && name.endsWith(".yaml")) renameSync(join(d, name), join(d, "cases", name));
+    }
+    const before = snapshotState();
+    chmodSync(d, 0o555);
+    let result: [number, string, string];
+    try {
+      result = await runFixCli(["--apply", "--approved-by", "o"]);
+    } finally {
+      chmodSync(d, 0o755);
+    }
+    const [rc, out, err] = result;
+    assertEqual(rc, 2, out + err);
+    assertNotIn("Traceback", err);
+    assertIn("every file was restored", errorOf(out));
+    assertEqual(snapshotState(), before);
+  });
+
+  test("test_an_empty_or_blank_ledger_is_zero_looks", async () => {
+    writeFileSync(join(state, "datasets", "holdout-looks.jsonl"), "\n  \n");
+    const [rc, out] = await runFixCli();
+    assertEqual(rc, 0, out);
+  });
+
+  test("test_refused_for_a_change_outside_expect", async () => {
+    const before = snapshotState();
+    await subTests("path", ["input.message", "split", "expect", "notes", ["input", "message"]] as JsonValue[],
+      async (path) => {
+        const changed = fixWith([["path", path], ["op", "set"], ["from", "x"], ["to", "y"]]);
+        const [rc, out] = await runFixCli(["--apply", "--approved-by", "o"], changed);
+        assertEqual(rc, 2, out);
+        assertIn("outside expect", errorOf(out));
+      });
+    assertEqual(snapshotState(), before);
+  });
+
+  test("test_dry_run_writes_nothing_and_shows_ids_and_hashes_only", async () => {
+    const before = snapshotState();
+    const [rc, out, err] = await runFixCli();
+    assertEqual(rc, 0, out + err);
+    assertEqual(snapshotState(), before);
+    const doc = loads(out);
+    assertFalse(at(doc, "applied"));
+    assertEqual(at(doc, "dataset_version"), { from: 3, to: 4 });
+    assertNoCaseText(out + err);
+    for (const row of at(doc, "changed") as PyDict[]) {
+      assertEqual(new Set(keys(row)), new Set(["id", "sealed", "old_sha256", "new_sha256"]));
+    }
+  });
+
+  test("test_motivation_must_be_an_accepted_training_case_with_the_fix", async () => {
+    const cases: [string, string][] = [
+      ["c-ho1", "sealed"],
+      ["c-pending", "not accepted"],
+      ["c-train2", "does not already carry"],
+      ["c-train", "does not already carry"],
+      ["c-nope", "not a case"],
+    ];
+    await subTests(([caseId]) => `case_id=${pyRepr(caseId)}`, cases, async ([caseId, needle]) => {
+      // c-train has no expect.args at all: "the key is absent" is not evidence that it was ever deleted there.
+      const f = caseId !== "c-train" ? fix
+        : jd('{"statement": "s", "op": "delete", "path": "expect.args.search", "from": {"q": "x"}}');
+      const proc = await run([...cli(join(SCRIPTS, "prelook_fix.py")), state, "--transformation", dumps(f),
+        "--motivated-by", caseId], { timeoutS: 120, env: { EVALUP_NO_UV: "1" } });
+      assertEqual(proc.code, 2, proc.stdout);
+      assertIn(needle, errorOf(proc.stdout));
+      assertNoCaseText(proc.stdout + proc.stderr);
+    });
+  });
+
+  test("test_apply_needs_an_approver_and_a_statement", async () => {
+    let [rc, out, err] = await runFixCli(["--apply"]);
+    assertEqual(rc, 2);
+    assertIn("--approved-by", err);
+    [rc, out] = await runFixCli([], new PyDict<JsonValue>([...fix].filter(([k]) => k !== "statement")));
+    assertEqual(rc, 2);
+    assertIn("statement", errorOf(out));
+  });
+
+  test("test_list_names_sealed_cases_and_templates_by_id_and_hash", async () => {
+    const [rc, out, err] = await runFixCli(["--list"], false);
+    assertEqual(rc, 0, out + err);
+    assertNoCaseText(out + err);
+    const doc = loads(out);
+    assertEqual(at(doc, "ledger_lines"), 0);
+    assertEqual((at(doc, "sealed_cases") as JsonValue[]).map((c) => at(c, "id")), ["c-ho1", "c-ho2"]);
+    assertEqual((at(doc, "sealed_templates") as JsonValue[]).map((t) => at(t, "template_id")), ["ho_shifts"]);
+    assertRegex(at(doc, "sealed_templates", 0, "sha256") as string, "^[0-9a-f]{64}$");
+    assertEqual(at(doc, "mixed_templates"), []);
+    assertEqual(at(doc, "missing_templates"), []);
+    assertNotIn("error", doc);
+  });
+
+  function pinRubric(caseId: string, rubricId: string): void {
+    const path = join(state, "datasets", `${caseId}.yaml`);
+    const text = readText(path);
+    writeFileSync(path, text.replace("  answer:\n", `  answer:\n    rubric: ${rubricId}\n`));
+  }
+
+  function writeRubric(rid: string | null, stem: string | null = null): void {
+    const rubrics = join(state, "rubrics");
+    mkdirSync(rubrics, { recursive: true });
+    const front = rid ? `rubric_id: ${rid}\n` : "";
+    writeFileSync(join(rubrics, `${stem || rid}.md`), `---\n${front}version: 1\n---\n${SEALED_ORACLE}\n`);
+  }
+
+  async function sealedAndMixed(argv: string[] = [], fixArg: PyDict | false | null = null): Promise<PyTuple> {
+    const [rc, out, err] = await runFixCli(argv, fixArg);
+    assertEqual(rc, 0, out + err);
+    assertNoCaseText(out + err);
+    const doc = loads(out);
+    for (const r of at(doc, "sealed_rubrics") as JsonValue[]) assertRegex(at(r, "sha256") as string, "^[0-9a-f]{64}$");
+    return tuple((at(doc, "sealed_rubrics") as JsonValue[]).map((r) => at(r, "rubric_id")), at(doc, "mixed_rubrics"));
+  }
+
+  test("test_list_seals_rubrics_only_sealed_cases_pin", async () => {
+    // #145: a rubric only a holdout case pins says what that case tests; it is sealed like its template. One a
+    // training case pins too is read in the training review, so it is named, not sealed.
+    for (const rid of ["decline", "shared", "ho-5e1d0c2a", "train-only"]) writeRubric(rid);
+    pinRubric("c-ho1", "decline-v1");
+    pinRubric("c-ho2", "shared");
+    pinRubric("c-train2", "shared");
+    pinRubric("c-pending", "train-only");
+    assertEqual(await sealedAndMixed(["--list"], false), tuple(["decline", "ho-5e1d0c2a"], ["shared"]));
+    // The dry run lists the same seal.
+    assertEqual(await sealedAndMixed(), tuple(["decline", "ho-5e1d0c2a"], ["shared"]));
+  });
+
+  test("test_an_opaque_rubric_a_training_case_pins_is_mixed_not_sealed", async () => {
+    writeRubric("ho-77aa01ff");
+    pinRubric("c-train2", "ho-77aa01ff");
+    assertEqual(await sealedAndMixed(["--list"], false), tuple([], ["ho-77aa01ff"]));
+  });
+
+  test("test_a_conversation_pin_is_seen_on_every_turn", async () => {
+    // every_turn and a checkpoint's expect are judged as the case's.
+    writeRubric("decline");
+    writeRubric("trap");
+    const path = join(state, "datasets", "c-ho2.yaml");
+    const text = readText(path).replaceAll(`input:\n  message: "${SEALED_INPUT}"\n`,
+      "input:\n  turns:\n    - user: hi\n      expect: {answer: {rubric: trap-v1}}\n    - user: again\n");
+    writeFileSync(path, text + "every_turn: {answer: {rubric: decline}}\n");
+    assertEqual(await sealedAndMixed(["--list"], false), tuple(["decline", "trap"], []));
+  });
+
+  test("test_a_rubric_file_is_matched_by_its_stem_or_its_id", async () => {
+    // No rubric_id, or a stem the pin names with a version suffix.
+    writeRubric(null, "decline");
+    writeRubric("trap-v1");
+    pinRubric("c-ho1", "decline-v1");
+    pinRubric("c-ho2", "trap");
+    assertEqual(await sealedAndMixed(["--list"], false), tuple(["decline", "trap-v1"], []));
+  });
+
+  test("test_list_without_rubrics_lists_none", async () => {
+    const [rc, out, err] = await runFixCli(["--list"], false);
+    assertEqual(rc, 0, out + err);
+    const doc = loads(out);
+    assertEqual(at(doc, "sealed_rubrics"), []);
+    assertEqual(at(doc, "mixed_rubrics"), []);
+  });
+
+  test("test_list_fails_on_a_sealed_case_whose_template_has_no_file", async () => {
+    // #133: a sealed case's template the listing never saw is outside the seal; --list says so and exits 2, the
+    // listing still printed.
+    unlinkSync(join(state, "datasets", "templates", "ho_shifts.yaml"));
+    const [rc, out, err] = await runFixCli(["--list"], false);
+    assertEqual(rc, 2, out + err);
+    assertNoCaseText(out + err);
+    const doc = loads(out);
+    assertEqual(at(doc, "missing_templates"), ["ho_shifts"]);
+    assertEqual(at(doc, "sealed_templates"), []);
+    assertIn("datasets/templates/", at(doc, "error"));
+    assertEqual((at(doc, "sealed_cases") as JsonValue[]).length, 2);
+  });
+
+  test("test_templates_at_the_state_root_are_listed_too", async () => {
+    // #133: a first session wrote <state>/templates/; it is listed (so sealed) rather than missed.
+    const root = join(state, "templates");
+    mkdirSync(root);
+    renameSync(join(state, "datasets", "templates", "ho_shifts.yaml"), join(root, "ho_shifts.yaml"));
+    const [rc, out, err] = await runFixCli(["--list"], false);
+    assertEqual(rc, 0, out + err);
+    assertNoCaseText(out + err);
+    const doc = loads(out);
+    assertEqual(at(doc, "missing_templates"), []);
+    assertEqual((at(doc, "sealed_templates") as JsonValue[]).map((t) => at(t, "template_id")), ["ho_shifts"]);
+    const proc = await run([...cli(join(SCRIPTS, "convert_suite.py")), state, "--templates"], { timeoutS: 60 });
+    if (proc.code !== 0) throw new Error(`convert_suite exited ${proc.code}: ${proc.stdout}${proc.stderr}`); // check=True
+    const files = new PyDict<JsonValue>();
+    for (const t of at(loads(proc.stdout), "templates") as JsonValue[]) {
+      files.set(at(t, "template_id") as string, at(t, "file"));
+    }
+    assertEqual(at(files, "ho_shifts"), join("templates", "ho_shifts.yaml"));
+    assertEqual(at(files, "t_shifts"), join("datasets", "templates", "t_shifts.yaml"));
+  });
+
+  test("test_templates_mode_prints_hashes_never_content", async () => {
+    const nested = join(state, "datasets", "templates", "deep");
+    mkdirSync(nested);
+    writeFileSync(join(nested, "ho_nested.yaml"), `oracle: {fact: ${SEALED_ORACLE}}\n`);
+    let proc = await run([...cli(join(SCRIPTS, "convert_suite.py")), state, "--templates"], { timeoutS: 60 });
+    assertEqual(proc.code, 0, proc.stdout);
+    assertNoCaseText(proc.stdout + proc.stderr);
+    const ids = (at(loads(proc.stdout), "templates") as JsonValue[]).map((t) => at(t, "template_id"));
+    assertEqual(ids, ["ho_nested", "ho_shifts", "t_shifts"]);
+    // A broken sealed template: the parser's message quotes the line.
+    writeFileSync(join(nested, "ho_nested.yaml"), `oracle: {fact: ${SEALED_ORACLE}\n`);
+    proc = await run([...cli(join(SCRIPTS, "convert_suite.py")), state, "--templates"], { timeoutS: 60 });
+    assertEqual(proc.code, 2);
+    assertIn("withheld", errorOf(proc.stdout));
+    assertNoCaseText(proc.stdout + proc.stderr);
+  });
+
+  test("test_a_convert_error_is_not_relayed", async () => {
+    // A YAML error message quotes the line; that line can be sealed.
+    writeFileSync(join(state, "datasets", "c-ho2.yaml"), `id: c-ho2\ninput: {message: ${SEALED_INPUT}\n`);
+    const [rc, out, err] = await runFixCli();
+    assertEqual(rc, 2, out);
+    assertIn("withheld", errorOf(out));
+    assertNoCaseText(out + err);
+  });
+
+  test("test_no_match_changes_nothing", async () => {
+    const changed = fixWith([["from", "/never-used/"]]);
+    const before = snapshotState();
+    const [rc, out] = await runFixCli(["--apply", "--approved-by", "o"], changed);
+    assertEqual(rc, 0, out);
+    assertEqual(at(loads(out), "changed"), []);
+    assertEqual(snapshotState(), before);
+  });
+});
+
+describe("TestSealedTemplatesStayOutOfReaders", () => {
+  // The review viewer, the judge and the rule report read run trees and rubrics, never generation templates; pin
+  // that, so a sealed template cannot reach a page, a judge prompt or a report through them.
+  test("test_no_reader_opens_a_templates_dir", async () => {
+    await subTests((name) => `script=${pyRepr(name + ".ts")}`, ["build_review_viewer", "judge_run", "rule_report"],
+      (name) => {
+        const text = readText(join(SCRIPTS, name + ".ts"));
+        assertNotIn("templates", text);
+      });
   });
 });
