@@ -462,6 +462,24 @@ describe("status on an unreadable transcript (#246)", () => {
   }
 });
 
+// #246 (the #252 review): the session-wide read counts a transcript that is not UTF-8 as unreadable, as a cut-short
+// one, instead of throwing.
+test("conversationsIn reads a transcript that is not UTF-8 as unreadable (#246)", () => {
+  const session = mkdtempSync(join(tmpdir(), "converse-"));
+  try {
+    for (const [name, bytes] of [
+      ["a-bad", Buffer.from('{"status": "\xff"}', "latin1")],
+      ["b-cut", Buffer.from('{"status": ')],
+    ] as const) {
+      mkdirSync(join(session, name, "simulation"), { recursive: true });
+      writeFileSync(join(session, name, "simulation", "transcript.json"), bytes);
+    }
+    expect(converse.conversationsIn(session)).toEqual([["a-bad", null], ["b-cut", null]]);
+  } finally {
+    rmSync(session, { recursive: true, force: true });
+  }
+});
+
 // Not a twin: a hand-edited transcript (stage 4-A, review F4): Python's TypeError for its `+=`, worded for the
 // operator and the operands (CPython 3.11's texts, the review's edit.py).
 describe("a hand-edited transcript's += (stage 4-A)", () => {

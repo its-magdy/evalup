@@ -849,8 +849,10 @@ export function conversationsIn(sessionDir: string): [string, Obj | null][] {
       try {
         out.push([name, loadsStrict(readText(path)) as Obj]);
       } catch (e) {
-        if (isOSError(e) || e instanceof BadJSON) out.push([name, null]);
-        else throw e;
+        // #246 (the #252 review): a transcript that is not UTF-8 is as unreadable as a truncated one.
+        if (isOSError(e) || e instanceof BadJSON || (e instanceof Error && e.name === "UnicodeDecodeError")) {
+          out.push([name, null]);
+        } else throw e;
       }
     }
   }
