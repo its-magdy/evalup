@@ -2,8 +2,9 @@
 // (the three exact tests and the integer pricing), and the in-process halves of
 // TestHoldoutAggregate.test_a_total_over_too_few_cases_is_withheld (score_cost.HOLDOUT_AGGREGATE_FLOOR) and
 // TestNotADecision.test_the_output_carries_no_verdict_word_and_no_threshold (score_cost.FORBIDDEN_VERDICT_WORDS),
-// which run main() in-process here on the same fixtures. The rest of the file starts score_cost as a subprocess
-// and runs against score_cost.ts through the oracle (docs/ts-port-handoff.md §7).
+// which run main() in-process here on the same fixtures. The rest of tests/test_score_cost.py, which starts
+// score_cost as a subprocess, is score_cost_b.test.ts (stage 6): it starts a FakeApp, and this file spawns CPython
+// synchronously, so the two cannot share a file (support/no-spawnsync.test.ts).
 //
 // TestDecimalAgainstCPython is this port's own: the price parser (Decimal(str(raw)) * 10**6) against CPython's
 // decimal module on a generated set of strings.
