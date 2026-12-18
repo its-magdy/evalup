@@ -77,7 +77,7 @@ function ledgerId(unittestId: string): string {
  * silently stops its siblings. `.skipIf`/`.if` count: a platform guard is legitimate, and the review of the lane
  * reads its condition (`conditionalTests` lists them, and a literal `true`/`false` condition is refused). */
 export function literalTests(source: string): [string, string][] {
-  const pat = /^(\s*)(describe|test|it)((?:\.(?:skipIf|if|each|skip|todo|serial|only|failing)\([^)]*\))?(?:\.\w+)?)\(\s*(["'`])(.+?)\4/;
+  const pat = /^(\s*)(describe|test|it)((?:\.(?:skipIf|if|each|skip|todo|serial|only|failing)\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?(?:\.\w+)?)\(\s*(["'`])(.+?)\4/;
   const out: [string, string][] = [];
   const stack: [number, string, boolean][] = [];
   for (const line of blankBlockComments(source).split("\n")) {
@@ -95,9 +95,41 @@ export function literalTests(source: string): [string, string][] {
   return out;
 }
 
-/** The source with each block comment replaced by as many newlines as it spanned (line numbers kept). */
+/** The source with each block comment replaced by as many newlines as it spanned (line numbers kept). A `/*`
+ * inside a `//` comment or a string literal is not a comment (lane 3 found a glob `cases/<star>/verdict.json` in a `//` line
+ * hiding the describes after it). Template literals are scanned as strings; `${...}` nesting is not followed. */
 export function blankBlockComments(source: string): string {
-  return source.replace(/\/\*[\s\S]*?\*\//g, (c) => "\n".repeat(c.split("\n").length - 1));
+  let out = "";
+  let i = 0;
+  const n = source.length;
+  while (i < n) {
+    const c = source[i] ?? "";
+    const next = source[i + 1] ?? "";
+    if (c === "/" && next === "/") {
+      const end = source.indexOf("\n", i);
+      const stop = end < 0 ? n : end;
+      out += source.slice(i, stop);
+      i = stop;
+    } else if (c === "/" && next === "*") {
+      const end = source.indexOf("*/", i + 2);
+      const stop = end < 0 ? n : end + 2;
+      out += "\n".repeat(source.slice(i, stop).split("\n").length - 1);
+      i = stop;
+    } else if (c === '"' || c === "'" || c === "`") {
+      let k = i + 1;
+      while (k < n && source[k] !== c) {
+        if (source[k] === "\\") k++;
+        else if (c !== "`" && source[k] === "\n") break;
+        k++;
+      }
+      out += source.slice(i, Math.min(k + 1, n));
+      i = k + 1;
+    } else {
+      out += c;
+      i++;
+    }
+  }
+  return out;
 }
 
 /** Lines that use `.only` (describe.only, test.only, it.only), outside block comments. */
@@ -173,6 +205,23 @@ describe("the stage 6 ledger", () => {
     expect(onlyUses('describe("A", () => {\n  test.only("x", () => {});\n});\n/* test.only("y") */')).toEqual([2]);
     expect(literalConditions('test.skipIf(true)("a", () => {});\ntest.if(false)("b", () => {});\n' +
       'test.skipIf(process.platform === "win32")("c", () => {});')).toEqual([1, 2]);
+  });
+
+  test("a /* in a // comment or a string is not a comment, and a condition may hold parens (lane 3)", () => {
+    const src = [
+      'describe("TestA", () => {',
+      "  // reads cases/*/verdict.json",
+      '  const glob = "runs/*/x";',
+      '  test("test_one", () => {});',
+      '  test.skipIf(process.getuid?.() === 0)("test_two", () => {});',
+      '  test.skipIf(f(g(1)))("test_three", () => {});',
+      "});",
+      'describe("TestB", () => {',
+      '  test("test_four", () => {});',
+      "});",
+    ].join("\n");
+    expect(literalTests(src)).toEqual([["TestA", "test_one"], ["TestA", "test_two"], ["TestA", "test_three"],
+      ["TestB", "test_four"]]);
   });
 
   test("no bun:test file uses .only or a literal skipIf/if condition", () => {
