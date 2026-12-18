@@ -249,6 +249,49 @@ describe("TestPrelookFix", () => {
     expect(statSync(sealed).mode & 0o7777).toBe(0o600);
   });
 
+  // The #252 final review: the restore's one unchecked write came back short under a file-size limit (SIGXFSZ
+  // ignored), put back 1024 of 4300 bytes and said "every file was restored". Now a put-back writes every byte or
+  // fails, and a failed one is named (COULD NOT RESTORE) with no temporary file left.
+  test.skipIf(process.platform === "win32")("a short write in the restore is not called restored", () => {
+    const d = join(state, "datasets");
+    mkdirSync(join(d, "cases"));
+    for (const name of readdirSync(d)) if (name.startsWith("c-")) renameSync(join(d, name), join(d, "cases", name));
+    const sealed = join(d, "cases", "c-ho1.yaml");
+    // A comment the rewrite drops: the fixed case fits under the limit, the original does not.
+    writeFileSync(sealed, `# ${"x".repeat(8192)}\n${readFileSync(sealed, "utf8")}`);
+    chmodSync(d, 0o555);
+    let p: ReturnType<typeof Bun.spawnSync>;
+    try {
+      p = Bun.spawnSync(
+        [
+          "sh",
+          "-c",
+          "trap '' XFSZ; ulimit -f 4; exec \"$@\"",
+          "sh",
+          ...scriptArgv(join(SCRIPTS, "prelook_fix.ts")),
+          state,
+          "--apply",
+          "--approved-by",
+          "o",
+          "--transformation",
+          dumps(fix),
+          "--motivated-by",
+          "c-train",
+        ],
+        { stdout: "pipe", stderr: "pipe" },
+      );
+    } finally {
+      chmodSync(d, 0o755);
+    }
+    const stdout = String(p.stdout);
+    expect(p.exitCode).toBe(2);
+    expect(stdout).not.toContain("every file was restored");
+    expect(stdout).toContain("COULD NOT RESTORE");
+    expect(stdout).toContain("c-ho1.yaml");
+    const left = (readdirSync(d, { recursive: true }) as string[]).filter((n) => n.includes(".tmp."));
+    expect(left).toEqual([]);
+  });
+
   // The #252 verify: the mode was set before the bytes were written, and the write cleared setuid (04644 came back
   // 0644).
   test("test_a_failed_write_restores_the_setuid_bit", () => {

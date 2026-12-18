@@ -614,17 +614,29 @@ function saveFile(full: string): SavedFile {
 
 /** Put `full` back byte for byte with its mode (#246: re-serialised text lost CRLF, and the umask set the mode),
  * through a temporary file and a rename, as atomic_write. The mode is set after the write: a write by a non-root
- * user clears the setuid bit, so a chmod before it lost 04644 (the #252 verify). */
+ * user clears the setuid bit, so a chmod before it lost 04644 (the #252 verify). A short write is written on until
+ * every byte is down or the write fails (the #252 final review: under a file-size limit one unchecked write put back
+ * 1024 of 4300 bytes and said "restored"); a failed put-back removes its temporary file and leaves `full` as it was. */
 function putBack(full: string, saved: { bytes: Uint8Array; mode: number }): void {
   const tmp = `${full}.tmp.${process.pid}`;
   const fd = openSync(tmp, "w", 0o600);
   try {
-    writeSync(fd, saved.bytes);
-    fchmodSync(fd, saved.mode);
-  } finally {
-    closeSync(fd);
+    try {
+      let off = 0;
+      while (off < saved.bytes.length) off += writeSync(fd, saved.bytes, off, saved.bytes.length - off);
+      fchmodSync(fd, saved.mode);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmp, full);
+  } catch (e) {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      // already gone, or as unwritable as the write that failed; the caller reports `full`
+    }
+    throw e;
   }
-  renameSync(tmp, full);
 }
 
 /** write_all: write every (path, text); return each file as it was (null = new file). Anything that goes wrong in the
