@@ -200,8 +200,11 @@ describe("the step clock", () => {
   });
 
   test("a pattern that finishes is not disturbed by the clock", () => {
+    // A megabyte scan that finishes, under a bound it never nears: the clock's checks must not change the answer.
+    // Not QUICK: the scan alone outran 0.25 s on a loaded machine (stage 6, three lanes' full runs), which tested
+    // the machine, not the clock.
     const text = `${"word ".repeat(200000)}end`;
-    expect(re.findall("\\bend\\b", text, 0, QUICK)).toEqual(["end"]);
+    expect(re.findall("\\bend\\b", text, 0, { timeout: 10 })).toEqual(["end"]);
   });
 
   test("runBounded shares one deadline across calls, as _common.run_bounded does", () => {
