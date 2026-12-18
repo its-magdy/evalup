@@ -157,17 +157,21 @@ What can differ, and only this:
 ## Fixed after the port (#246)
 
 The Python had these five bugs and the port kept them at first, so 0.3.0
-still behaves the old way. None of them changes a score.
+still behaves the old way (`sim-run` came after 0.3.0; its line is against
+the Python it was ported from). None of them changes a score.
 
 24. **`prelook-fix --apply`, a failed write.** Before this fix, only an OS
     error during the writes restored the files already written. Now
     anything that goes wrong there, or in the re-read after them, restores
-    them: an OS error or a failed re-read check still exits 2, and any
-    other error is raised again after the restore (exit 1). The
+    them: an OS error during the writes or a failed re-read check exits 2,
+    and any other error (one starting the re-read, too) is raised again
+    after the restore (exit 1). The
     `.tmp.<pid>` file is removed, and every write checks that all its bytes
-    went down. SIGINT, SIGTERM and SIGHUP are held (and dropped) from the
-    first write until the re-read and any restore are done, unless one was
-    ignored at start; the Python's Ctrl-C there left a sealed case changed
+    went down. In `prelook-fix` itself, SIGINT, SIGTERM and SIGHUP are held
+    (and dropped) from the first write until the re-read and any restore
+    are done, unless one was ignored at start (a signal to the process
+    group still stops the re-read's child, which is a failed check: the
+    files are restored, exit 2); the Python's Ctrl-C there left a sealed case changed
     with no record. SIGQUIT and SIGKILL are not held, and two applies at
     once on one dataset are not locked out (#253). Text UTF-8 cannot
     encode (a lone surrogate in the transformation, `--approved-by` or

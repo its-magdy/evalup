@@ -34,7 +34,8 @@ says when a release bumps it.
   covered: SIGQUIT, SIGKILL, and two applies at once on one dataset (#253).
   `converse turn` says "another converse call is on this conversation now"
   only when `turn.lock` is held. A `transcript.json` that is not UTF-8 is
-  exit 2 "no readable simulation/transcript.json", not an internal error.
+  unreadable, not an internal error: `converse status --dir` exits 2 "no
+  readable simulation/transcript.json", and a session-wide read counts it.
   `sim-run begin` refuses a `results.json` that is not an object, and reads
   a `summary` that is not an object as none; a non-empty one of either
   crashed before.
