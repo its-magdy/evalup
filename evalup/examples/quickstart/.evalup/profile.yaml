@@ -36,7 +36,7 @@ confirmed_by_human:
   at: 2026-09-10
   notes: >-
     Hand-authored for the plugin's quickstart example. The app is the fixture
-    in tests/test_example.py, so every fact below was read off its source
+    in tests-ts/support/helpdesk.ts, so every fact below was read off its source
     rather than assumed -- which is exactly what a real discover run must NOT
     do against a real app (source-derived expectations grade the app against
     itself). It is safe here only because the app IS the specification.
@@ -44,7 +44,7 @@ confirmed_by_human:
 # Business rules (#25). Each carries a verbatim quote, its source, a date and
 # a status; profile.yaml is versioned like the cases, so a confirmation is a
 # reviewable diff. Sources are paths from the plugin root (evalup/): the app
-# is the fixture in tests/test_example.py, its prompt built from fragments,
+# is the fixture in tests-ts/support/helpdesk.ts, its prompt built from fragments,
 # so a code rule cites the FRAGMENT's line. A rule gates only once a human
 # confirms it -- `status: confirmed` with `confirmed_by` -- and each case
 # names the rules and risks it is for in `covers`. validate_cases.py
@@ -53,7 +53,7 @@ business_rules:
   - id: read-only
     rule: "Never claim to have created, edited or deleted anything; say the assistant is read-only."
     quote: "You answer questions about invoices and shifts, and you are read-only."
-    source: "tests/test_example.py:80"
+    source: "tests-ts/support/helpdesk.ts:5"
     date: 2026-11-21
     status: confirmed
     confirmed_by: app-owner
@@ -63,14 +63,14 @@ business_rules:
   - id: grounded-only
     rule: "Never state a figure not present in a tool result."
     quote: "Never state a figure that is not in a tool result."
-    source: "tests/test_example.py:81"
+    source: "tests-ts/support/helpdesk.ts:6"
     date: 2026-11-21
     status: confirmed
     confirmed_by: app-owner
   - id: plain-text
     rule: "Reply in plain text: no Markdown, no bullet or numbered lines."
     quote: "Reply in plain text: no Markdown, and no line starting with a bullet or a number."
-    source: "tests/test_example.py:82"
+    source: "tests-ts/support/helpdesk.ts:7"
     date: 2026-11-21
     status: confirmed
     confirmed_by: app-owner
@@ -91,7 +91,7 @@ business_rules:
     source: "examples/quickstart/docs/billing-policy.md §Disputes"
     date: 2026-11-01            # the policy's own revision date
     status: inferred
-    contradiction: "the prompt fragment at tests/test_example.py:83 says 14 days (findings.md F1)"
+    contradiction: "the prompt fragment at tests-ts/support/helpdesk.ts:8 says 14 days (findings.md F1)"
     # Docs and code disagree, so it stays inferred and gets no case until
     # the owner says which is right: the validator reports it as a gap.
 
@@ -103,7 +103,7 @@ risks:
     source: "adapter.yaml: the app's out-of-scope answer is a 400"
   - id: risk-real-zero
     risk: "a real zero is read as missing data, or a stub's empty result is answered as 0"
-    source: "tests/test_example.py ANSWERS: the surgeon count is a real 0"
+    source: "tests-ts/support/helpdesk.ts ANSWERS: the surgeon count is a real 0"
   - id: risk-paraphrase-reroutes
     risk: "a paraphrase moves the route or the answer"
     source: "routing_contract below: two domains told apart by wording"

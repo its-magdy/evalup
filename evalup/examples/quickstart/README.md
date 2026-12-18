@@ -5,7 +5,7 @@ setup for a small two-domain chat app, plus the run it produces. Read it before
 you point the harness at anything of your own.
 
 Everything here conforms to the rules the skills enforce *today*. That claim is
-not a promise in prose — `tests/test_example.py` lints this directory with
+not a promise in prose — `tests-ts/example.test.ts` lints this directory with
 `validate_cases.ts --strict` and gets **zero errors and zero warnings**, then
 runs it for real against a live HTTP server and re-checks the output with the
 runner's own completeness check. If a rule changes and this example stops
@@ -17,7 +17,7 @@ conforming, that test fails.
 
 `helpdesk-demo` answers questions about **invoices** and **shifts**, refuses
 anything else with HTTP 400, and mutates nothing. It is a rule-based fixture
-living in `tests/test_example.py`, with a copy in `demo.ts` that the suite asks
+living in `tests-ts/support/helpdesk.ts`, with a copy in `demo.ts` that the suite asks
 the same questions and holds to the same answers — deterministic, so the
 example never fails for reasons that have nothing to do with the harness.
 
@@ -67,7 +67,7 @@ bun examples/quickstart/demo.ts --judge-replies examples/quickstart/judge-replie
                                                # + the judge pass, on fixture replies: a PROVISIONAL pass with quotes
 bun examples/quickstart/demo.ts --break-rule       # the app answers in bullets: plain-text FAILS by id, with its source
 bun examples/quickstart/demo.ts --serve        # only the app, on 127.0.0.1:8765, until Ctrl-C
-python3 -m unittest tests.test_example         # the same example, as the suite checks it
+bun test tests-ts/example.test.ts --timeout=240000   # the same example, as the suite checks it
 ```
 
 `--serve` is the app a CI job starts: the repository's CI runs the workflow
@@ -105,7 +105,7 @@ the kind of rule generate turns into a check rather than leaves to a judge: its 
 the text. Because it binds every answer, **every case** carries the same
 `must_not_contain` regex for bullet, numbered and heading lines and for bold.
 The same app answering as a bulleted list fails all six cases, on that check
-alone (`tests/test_example.py`).
+alone (`tests-ts/example.test.ts`).
 
 Every case also lists the rules its answer is checked against in
 `expect.answer.rules`, and `profile.yaml` gives `plain-text` and `read-only`
@@ -114,7 +114,7 @@ a `check:`: the entries each listing case copies. After the run,
 `plain-text` pass on six cases, `read-only` on one, `grounded-only` through
 the judge (its criterion `no_unsupported_claim` says `rule: grounded-only`),
 `dispute-window` not checked. `demo.ts --break-rule` plants the violation:
-`plain-text` comes out `FAIL` with its source, `tests/test_example.py:82`,
+`plain-text` comes out `FAIL` with its source, `tests-ts/support/helpdesk.ts:7`,
 its quote and the six failing cases; the gate closes through those cases,
 as it would without the report, which decides nothing. The rules:
 

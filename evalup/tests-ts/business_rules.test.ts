@@ -139,7 +139,8 @@ describe("TestPlantedViolation", () => {
     const plain = rules.get("plain-text");
     assertEqual(at(plain, "verdict"), "fail");
     assertEqual(at(plain, "status"), "confirmed");
-    assertEqual(at(plain, "source"), "tests/test_example.py:82");
+    // The fragment moved with the app (stage 6, lane 6): tests/test_example.py:82 -> tests-ts/support/helpdesk.ts:7.
+    assertEqual(at(plain, "source"), "tests-ts/support/helpdesk.ts:7");
     assertEqual(at(plain, "scripted", "fail"), 6);
     assertEqual((at(plain, "gating_failures") as unknown[]).length, 6);
     for (const entry of at(plain, "scripted", "cases") as Dict[]) {
@@ -149,7 +150,7 @@ describe("TestPlantedViolation", () => {
     assertEqual(at(rules.get("read-only"), "verdict"), "pass");
     const line = next(at(out, "summary") as string[], (x) => x.includes("plain-text"));
     assertIn("FAIL", line);
-    assertIn("source: tests/test_example.py:82", line);
+    assertIn("source: tests-ts/support/helpdesk.ts:7", line);
     assertIn("1 failing", at(out, "summary", 0));
   });
 

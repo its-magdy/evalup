@@ -9,7 +9,7 @@
     "The five <ANGLE_BRACKET> values are the ones that cannot be committed:",
     "three are absolute paths that differ per machine, one is a timestamp, and",
     "one is the case list, whose single source of truth is the YAML beside it.",
-    "tests/test_example.py substitutes all five and runs this for real."
+    "tests-ts/example.test.ts substitutes all five and runs this for real."
   ],
 
   "plan_version": 1,
@@ -53,7 +53,7 @@
     "dataset_version": 1,
     "app": {
       "name": "helpdesk-demo",
-      "repo": "tests/test_example.py",
+      "repo": "tests-ts/support/helpdesk.ts",
       "git_sha": null,
       "git_tree": "n/a",
       "model": {"classifier": "none (rule-based fixture)", "executor": "none (rule-based fixture)"}

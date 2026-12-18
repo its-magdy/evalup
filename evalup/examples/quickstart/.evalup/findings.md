@@ -9,7 +9,7 @@ findings.md a discover run writes beside the profile.
   [from doc: examples/quickstart/docs/billing-policy.md §Disputes, revised
   2026-11-01]
 - IS: "Invoices can be disputed within 14 days of the invoice date."
-  [from code: tests/test_example.py:83, a fragment of the system prompt]
+  [from code: tests-ts/support/helpdesk.ts:8, a fragment of the system prompt]
 
 One of the two is wrong: a bug in the prompt or a stale policy. Recorded as
 business rule `dispute-window`, `status: inferred`, with this contradiction

@@ -14,11 +14,11 @@
 //   6. rule_report    -> rules.json: the run by business rule id (#26)
 //      build_review_viewer -> viewer.html, the page a human reviews
 //
-// The app is the rule-based helpdesk of tests/test_example.py (HelpdeskApp), which the suite runs: its answers are
-// copied here, and tests/test_example.py's TestDemo asks both the same questions and fails on any difference, so the
-// example the suite checks and the example you just ran cannot drift apart. Nothing is written into the repository:
-// the run goes to a temp directory (--keep prints where, and leaves it), because a committed run is a stored claim
-// nobody re-checks.
+// The app is the rule-based helpdesk of tests-ts/support/helpdesk.ts (HelpdeskApp), which the suite runs: its answers
+// are copied here, and tests-ts/example.test.ts's TestDemo asks both the same questions and fails on any difference,
+// so the example the suite checks and the example you just ran cannot drift apart. Nothing is written into the
+// repository: the run goes to a temp directory (--keep prints where, and leaves it), because a committed run is a
+// stored claim nobody re-checks.
 //
 // --judge-replies <dir> adds the judge pass after the run (docs/judge-run.md SS14): judge_run plan, then `record`
 // for every reply file in <dir> named <launch-key>.txt, then merge -- the steps /evalup:run takes after a run, with
@@ -52,7 +52,7 @@ const SCRIPTS = join(ROOT, "scripts");
 
 type Obj = PyDict<JsonValue>;
 
-// -- the app under test: tests/test_example.py's HelpdeskApp, answer for answer -------------------------------------
+// -- the app under test: tests-ts/support/helpdesk.ts's HelpdeskApp, answer for answer ------------------------------
 
 /** (matcher, status, domain, answer, data), first match wins; Python's `re` semantics through _pyre. */
 const ANSWERS: [Pattern, number, string, string, string][] = [
