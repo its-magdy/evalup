@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { type PyDict, dumps, loads } from "../../scripts/_pyjson.ts";
 import { assertEqual } from "./assert.ts";
 import { EXAMPLE, RUN_ID, exampleFixture, loadConverted, stripComments } from "./example.ts";
-import { ANSWERS, OUT_OF_SCOPE, SYSTEM_PROMPT, SYSTEM_PROMPT_FRAGMENTS } from "./helpdesk.ts";
+import { ANSWERS, OUT_OF_SCOPE, SYSTEM_PROMPT_FRAGMENTS } from "./helpdesk.ts";
 import { ROOT } from "./proc.ts";
 import { pyEval } from "./py.ts";
 
@@ -62,12 +62,12 @@ describe("the committed inputs", () => {
 });
 
 describe("helpdesk.ts", () => {
-  test("the fragments and answers are _fx_example.py's and test_example.py's", async () => {
-    const py = (await pyEval(
-      "[list(SYSTEM_PROMPT_FRAGMENTS), SYSTEM_PROMPT, [[p.pattern, s, d, a, x] for p, s, d, a, x in ANSWERS], list(OUT_OF_SCOPE)]",
-      { path: TESTS, setup: "from test_example import SYSTEM_PROMPT_FRAGMENTS, SYSTEM_PROMPT\nfrom _fx_example import ANSWERS, OUT_OF_SCOPE" },
-    ));
-    assertEqual([SYSTEM_PROMPT_FRAGMENTS, SYSTEM_PROMPT, ANSWERS.map(([p, ...rest]) => [p.pattern, ...rest]), OUT_OF_SCOPE], py);
+  // The fragments were compared with test_example.py's until lane 6 deleted it; they are pinned now by the test below
+  // and by example.test.ts (each cited helpdesk.ts line holds one, and demo.ts answers as the suite's app does).
+  test("the answers are _fx_example.py's", async () => {
+    const py = await pyEval("[[[p.pattern, s, d, a, x] for p, s, d, a, x in ANSWERS], list(OUT_OF_SCOPE)]",
+      { path: TESTS, setup: "from _fx_example import ANSWERS, OUT_OF_SCOPE" });
+    assertEqual([ANSWERS.map(([p, ...rest]) => [p.pattern, ...rest]), OUT_OF_SCOPE], py);
   });
 
   test("each fragment is alone on its line near the top, where lane 6 will cite it", () => {
