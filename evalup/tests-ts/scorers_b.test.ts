@@ -1,6 +1,6 @@
-// tests/test_scorers.py's in-process tests of lane B's modules (stage 2b-B): TestNoOpKeepRate, which imports
-// stats (and run_cases) in-process. Lane A's twins of the same Python file, for its own modules, live in
-// tests-ts/scorers.test.ts; this file is kept apart so the two lanes do not collide.
+// TestNoOpKeepRate from tests/test_scorers.py, the in-process twin made in stage 2b-B: it imports stats (and
+// run_cases) in-process. The rest of that Python file, deleted in stage 6 (lane 2), is in scorers.test.ts and
+// scorers_c/_d/_e.test.ts.
 //
 // The three sampling tests (stage 3) also need run_cases.fold_repeats, and draw from tests-ts/pyrandom.ts,
 // Python's random.Random(36), so each trial comes out as in the Python test (keep_rate's two values for

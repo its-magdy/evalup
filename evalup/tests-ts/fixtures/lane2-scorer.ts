@@ -3,11 +3,12 @@
 // actual contract with the run skill. Fixtures are written with _pyjson.dumps, as json.dumps wrote them; a plain
 // object goes through toPy first, so a key JavaScript would reorder is refused rather than written out of order.
 import { afterEach, beforeEach } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
-import { type JsonValue, type PyDict, dumps, loads } from "../../scripts/_pyjson.ts";
+import { type JsonValue, type PyDict, compareCodePoints, dumps, loads } from "../../scripts/_pyjson.ts";
+import { PyFloat } from "../../scripts/_pynum.ts";
 import { assertEqual, assertIn, assertIsNotNone, assertNotIn, toPy } from "../support/assert.ts";
 import { type RunOptions, SCRIPTS, cli, run } from "../support/proc.ts";
 
@@ -89,4 +90,62 @@ export function checkNamed(out: Payload, name: string): PyDict {
   const c = checks.find((x) => (x as PyDict).get("check") === name);
   if (c === undefined) throw new Error(`StopIteration: no check ${name}`);
   return c as PyDict;
+}
+
+/** `[x] * n`. */
+export function rep<T>(x: T, n: number): T[] {
+  return Array.from({ length: n }, () => x);
+}
+
+/** A Python float literal written into a fixture (`1.0`, `float(i)`): json.dumps writes it as `1.0`, which a JS
+ * number would not. */
+export function F(x: number): PyFloat {
+  return new PyFloat(x);
+}
+
+/** `s.index(sub)`: raises (ValueError) where indexOf would return -1. */
+export function pyIndex(s: string, sub: string): number {
+  const i = s.indexOf(sub);
+  if (i < 0) throw new Error(`ValueError: substring not found: ${JSON.stringify(sub)}`);
+  return i;
+}
+
+/** test_scorers.py's `TestNormalizeTrace.span`: one OTLP span as the trace store holds it, in the Python dict's
+ * key order. A plain object, so a test can delete or replace a key before writing it. */
+export function otelSpan(traceId: string, spanId: string, op: string,
+  opts: { parent?: string; extraAttrs?: unknown[]; start?: number } = {}): Record<string, unknown> {
+  const start = opts.start ?? 1;
+  const s: Record<string, unknown> = {
+    traceId,
+    spanId,
+    startTimeUnixNano: String(start * 1_000_000),
+    endTimeUnixNano: String(start * 1_000_000 + 500_000),
+    attributes: [{ key: "gen_ai.operation.name", value: { stringValue: op } }, ...(opts.extraAttrs ?? [])],
+  };
+  if (opts.parent) s["parentSpanId"] = opts.parent;
+  return s;
+}
+
+/** The Python floor README.md advertises. 3.9 is past upstream end-of-life (October 2025), so the floor is a
+ * deliberate compatibility choice rather than a default: RHEL 9 ships 3.9 and Red Hat backports fixes for that
+ * distro's lifetime, and this harness is aimed at exactly those long-lived enterprise environments. Raise it here
+ * and in README.md together, never separately. */
+export const PY_FLOOR = [3, 9] as const;
+
+/** Every Python file in the package. The two whole-source guards (the floor's grammar, the blank-line run) must
+ * agree on what "every source" means, or one of them silently stops covering a file the other checks.
+ *
+ * Stage 6: in the Python test suite this was scripts/*.py and tests/*.py. tests/ empties lane by lane and lane Z
+ * deletes it, so the set is the Python that stays (plan §4.2: the function worker, faultdesk, the eval fixture
+ * app and the golden generators) plus whatever is left of tests/. A superset of the old glob, never less. */
+export function allSources(): string[] {
+  const root = dirname(SCRIPTS);
+  const out: string[] = [];
+  const glob = (dir: string): void => {
+    if (!existsSync(dir)) return;
+    for (const n of readdirSync(dir)) if (n.endsWith(".py")) out.push(join(dir, n));
+  };
+  for (const d of [SCRIPTS, join(root, "tests"), join(root, "tests-ts", "golden-gen"),
+    join(root, "examples", "faultdesk"), join(root, "evals", "fixtures")]) glob(d);
+  return out.sort(compareCodePoints);
 }
