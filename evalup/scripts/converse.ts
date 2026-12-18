@@ -696,7 +696,10 @@ export function readTranscript(cdir: string): Obj {
     return loadsStrict(readText(path)) as Obj;
   } catch (e) {
     if (isOSError(e)) bad(`--dir ${cdir}: no readable simulation/transcript.json (${osErrorStr(e, path)})`);
-    if (e instanceof BadJSON) bad(`--dir ${cdir}: no readable simulation/transcript.json (${e.message})`);
+    // Not UTF-8 is as unreadable as cut short (#246; sim_run.optional_json catches it too).
+    if (e instanceof BadJSON || (e instanceof Error && e.name === "UnicodeDecodeError")) {
+      bad(`--dir ${cdir}: no readable simulation/transcript.json (${e.message})`);
+    }
     throw e;
   }
 }

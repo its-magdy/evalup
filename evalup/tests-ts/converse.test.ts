@@ -437,6 +437,31 @@ describe("status --dir with an empty value (stage 4-A)", () => {
   });
 });
 
+// #246: a transcript that is not UTF-8 is as unreadable as one cut short: exit 2, not an internal error.
+describe("status on an unreadable transcript (#246)", () => {
+  let tmp = "";
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), "converse-"));
+    mkdirSync(join(tmp, "simulation"));
+  });
+  afterEach(() => {
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  for (const [what, bytes, why] of [
+    ["not UTF-8", Buffer.from('{"status": "\xff"}', "latin1"),
+      "'utf-8' codec can't decode byte 0xff in position 12: invalid start byte"],
+    ["cut short", Buffer.from('{"status": '), "Expecting value: line 1 column 12 (char 11)"],
+  ] as const) {
+    test(`a transcript ${what} is exit 2`, async () => {
+      writeFileSync(join(tmp, "simulation", "transcript.json"), bytes);
+      const { code, stdout } = await captureMainAsync(() => converse.main(["status", "--dir", tmp]));
+      expect(code).toBe(2);
+      expect((loads(stdout) as Obj).get("error")).toBe(`--dir ${tmp}: no readable simulation/transcript.json (${why})`);
+    });
+  }
+});
+
 // Not a twin: a hand-edited transcript (stage 4-A, review F4): Python's TypeError for its `+=`, worded for the
 // operator and the operands (CPython 3.11's texts, the review's edit.py).
 describe("a hand-edited transcript's += (stage 4-A)", () => {
