@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { type JsonValue, PyDict, dumps, get, loads, pyEq } from "../scripts/_pyjson.ts";
-import { pyRound, pySum } from "../scripts/_pynum.ts";
+import { type PyFloat, float, pyRound, pySum } from "../scripts/_pynum.ts";
 import * as run_cases from "../scripts/run_cases.ts";
 import { jd } from "./twins.ts";
 import { assertEqual, assertFalse, assertGreaterEqual, assertIn, assertIsInstance, assertIsNone, assertLess,
@@ -1035,7 +1035,7 @@ describe("TestCostOfAConversation", () => {
   });
 
   /** One run with a single conversation, c-convo, that sent turnUsage.length turns. */
-  const writeRun = (runId: string, turnUsage: [number, number][], latency: number, verdict = "pass",
+  const writeRun = (runId: string, turnUsage: [number, number][], latency: number | PyFloat, verdict = "pass",
     dropTurn: number | null = null): string => {
     const out = join(tmp, runId);
     writeJsonFile(join(out, "manifest.yaml"), {
@@ -1059,7 +1059,7 @@ describe("TestCostOfAConversation", () => {
       },
       {
         case_id: "c-plain", verdict: "pass", gating: true,
-        layers: {}, latency_s: 1.0, multi_turn: false,
+        layers: {}, latency_s: float(1.0), multi_turn: false,
         turns_sent: 1, failed_turn: null,
       },
     ];
@@ -1080,14 +1080,14 @@ describe("TestCostOfAConversation", () => {
   };
 
   test("test_a_conversation_is_the_sum_of_its_turns", async () => {
-    const r = writeRun("smoke-20261006T000000Z", [[100, 10], [200, 20], [300, 30]], 3.0);
+    const r = writeRun("smoke-20261006T000000Z", [[100, 10], [200, 20], [300, 30]], float(3.0));
     const out = await cost(r);
     assertEqual(at(out, "cost", "tokens", "input"), 600);
     assertEqual(at(out, "cost", "cases_with_trace"), 1);
   });
 
   test("test_one_turn_without_a_trace_withholds_the_case", async () => {
-    const r = writeRun("smoke-20261006T000000Z", [[100, 10], [200, 20]], 2.0, "pass", 1);
+    const r = writeRun("smoke-20261006T000000Z", [[100, 10], [200, 20]], float(2.0), "pass", 1);
     const out = await cost(r);
     assertEqual(at(out, "cost", "cases_without_trace"), 2);
   });
@@ -1107,8 +1107,8 @@ describe("TestCostOfAConversation", () => {
 
   test("test_pairs_that_sent_the_same_turns_are_paired", async () => {
     const two = (): [number, number][] => [[100, 10], [100, 10]];
-    const base = writeRun("smoke-20261006T000000Z", two(), 2.0);
-    const cand = writeRun("smoke-20261006T000001Z", two(), 3.0);
+    const base = writeRun("smoke-20261006T000000Z", two(), float(2.0));
+    const cand = writeRun("smoke-20261006T000001Z", two(), float(3.0));
     const paired = at(await cost(cand, "--baseline", base), "paired");
     assertNotIn("turns_sent_mismatch", paired);
     assertEqual(at(paired, "latency", "n_paired"), 2);
