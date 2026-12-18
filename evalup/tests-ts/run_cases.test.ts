@@ -1,12 +1,8 @@
-// tests/test_run_cases.py's in-process tests, on scripts/run_cases.ts (stage 3). The rest of the file starts the
-// runner as a subprocess and runs against run_cases.ts through the oracle (docs/ts-port-handoff.md §7).
-//
-// Tests that import run_cases for a constant alone (no call) have no twin; the oracle runs them against the TS
-// runner: TestOutputTree.test_verdict_json_shape (LAYER_ORDER), TestDryRunEstimate.test_an_unnamed_model_keeps_the_
-// declared_one (ABSENT_MODEL_KEY), TestHoldoutSeal.test_holdout_ids_appear_nowhere_in_results_json (SEALED_CASE),
-// TestResume's two scoring-version tests (SCORING_VERSION), TestCompleteness's two contract tests (the REQUIRED_*
-// tables against docs/runner-contract.md), TestLayerTable.test_http_has_no_matrix_key (MATRIX_KEY_OF_LAYER,
-// LAYER_ORDER) and TestBaselineComparison (HARNESS_VERSION, SCORING_VERSION).
+// scripts/run_cases.ts in-process (stage 3): the tests of the Python suite's test_run_cases that called the runner's
+// functions directly. The runner driven as a subprocess against a fake app is in run_cases_b/c/d.test.ts (stage 6,
+// lane 1), including the tests that read a constant alone through ts_const (LAYER_ORDER, ABSENT_MODEL_KEY,
+// SEALED_CASE, SCORING_VERSION, the REQUIRED_* tables, MATRIX_KEY_OF_LAYER, HARNESS_VERSION). This file uses
+// spawnSync, so the tests with a fake app (support/http.ts) cannot live here.
 import { describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";

@@ -81,7 +81,7 @@ function shlexSplit(text: string): string[] {
   return out;
 }
 
-/** test_run_cases.make_plan(state_dir, base_url, run_id=..., scoring=...), as test_wait_run builds it. */
+/** The runner fixtures' make_plan(state_dir, base_url, run_id=..., scoring=...), as the #153 plan tests build it. */
 function makePlan(stateDir: string, baseUrl: string, runId: string): PyDict {
   const p = jd(
     '{"plan_version": 1, "run_id": "", "mode": "smoke", "k": 1, "gate": "soft", "selecting_split": "smoke", ' +
