@@ -46,13 +46,14 @@ if tests.is_dir():
             names = []
             if isinstance(node, ast.Import):
                 names = [a.name for a in node.names]
-            elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-                names = [node.module]
+            elif isinstance(node, ast.ImportFrom):
+                # relative too, and "from tests import test_x" (the lane 0 review)
+                names = [node.module or ""] + [f"{node.module or ''}.{a.name}" for a in node.names]
             elif (isinstance(node, ast.Call) and getattr(node.func, "attr", getattr(node.func, "id", "")) in ("import_module", "__import__")
                   and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)):
                 names = [node.args[0].value]
             for n in names:
-                if n.split(".")[0].startswith("test_"):
+                if any(part.startswith("test_") for part in n.split(".")):
                     out["cross"].append(f"{f.name}:{node.lineno} imports {n}")
 sys.stdout.write(json.dumps(out))
 `;
@@ -70,12 +71,16 @@ function ledgerId(unittestId: string): string {
 }
 
 /** (describe, test) pairs written literally in a bun:test file, by indentation: a test belongs to the nearest
- * describe above it at a smaller indent (the plan's Appendix A reads tests-ts the same way). */
+ * describe above it at a smaller indent (the plan's Appendix A reads tests-ts the same way). Only what runs counts
+ * (the lane 0 review): block comments are blanked first; a `.skip`/`.todo` describe hides everything inside it; a
+ * `.skip`, `.todo` or `.failing` test is not counted; and `.only` anywhere is refused by `onlyUses`, because it
+ * silently stops its siblings. `.skipIf`/`.if` count: a platform guard is legitimate, and the review of the lane
+ * reads its condition (`conditionalTests` lists them, and a literal `true`/`false` condition is refused). */
 export function literalTests(source: string): [string, string][] {
-  const pat = /^(\s*)(describe|test|it)((?:\.(?:skipIf|if|each|skip|todo|serial|only)\([^)]*\))?(?:\.\w+)?)\(\s*(["'`])(.+?)\4/;
+  const pat = /^(\s*)(describe|test|it)((?:\.(?:skipIf|if|each|skip|todo|serial|only|failing)\([^)]*\))?(?:\.\w+)?)\(\s*(["'`])(.+?)\4/;
   const out: [string, string][] = [];
-  const stack: [number, string][] = [];
-  for (const line of source.split("\n")) {
+  const stack: [number, string, boolean][] = [];
+  for (const line of blankBlockComments(source).split("\n")) {
     const m = pat.exec(line);
     if (m === null) continue;
     const indent = (m[1] ?? "").length;
@@ -83,9 +88,33 @@ export function literalTests(source: string): [string, string][] {
     const modifier = m[3] ?? "";
     const name = m[5] ?? "";
     while (stack.length > 0 && (stack[stack.length - 1]?.[0] ?? -1) >= indent) stack.pop();
-    if (kind === "describe") stack.push([indent, name]);
-    else if (!/^\.(skip|todo)\b/.test(modifier)) out.push([stack[stack.length - 1]?.[1] ?? "", name]);
+    const dead = /^\.(skip|todo|failing)(?![A-Za-z])/.test(modifier) || (stack[stack.length - 1]?.[2] ?? false);
+    if (kind === "describe") stack.push([indent, name, dead]);
+    else if (!dead) out.push([stack[stack.length - 1]?.[1] ?? "", name]);
   }
+  return out;
+}
+
+/** The source with each block comment replaced by as many newlines as it spanned (line numbers kept). */
+export function blankBlockComments(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\//g, (c) => "\n".repeat(c.split("\n").length - 1));
+}
+
+/** Lines that use `.only` (describe.only, test.only, it.only), outside block comments. */
+export function onlyUses(source: string): number[] {
+  const out: number[] = [];
+  blankBlockComments(source).split("\n").forEach((l, i) => {
+    if (/^\s*(describe|test|it)\.only\b/.test(l)) out.push(i + 1);
+  });
+  return out;
+}
+
+/** Lines whose `.skipIf(...)`/`.if(...)` condition is a literal true or false (always or never skipped). */
+export function literalConditions(source: string): number[] {
+  const out: number[] = [];
+  blankBlockComments(source).split("\n").forEach((l, i) => {
+    if (/^\s*(describe|test|it)\.(skipIf|if)\(\s*!?\s*(true|false|0|1)\s*\)/.test(l)) out.push(i + 1);
+  });
   return out;
 }
 
@@ -120,6 +149,47 @@ describe("the stage 6 ledger", () => {
       'test("loose", () => {});',
     ].join("\n");
     expect(literalTests(src)).toEqual([["TestA", "test_one"], ["TestA", "test_two"], ["TestB", "test_three"], ["", "loose"]]);
+  });
+
+  test("literalTests counts nothing that never runs (the lane 0 review)", () => {
+    const src = [
+      'describe.skip("TestDead", () => {',
+      '  test("test_in_dead", () => {});',
+      '  describe("TestInner", () => {',
+      '    test("test_in_inner", () => {});',
+      "  });",
+      "});",
+      'describe("TestLive", () => {',
+      '  test.failing("test_failing", () => {});',
+      '  test.skipIf(process.platform === "win32")("test_guarded", () => {});',
+      "  /*",
+      '  test("test_commented", () => {});',
+      "  */",
+      '  /* test("test_inline_comment", () => {}); */',
+      '  test("test_live", () => {});',
+      "});",
+    ].join("\n");
+    expect(literalTests(src)).toEqual([["TestLive", "test_guarded"], ["TestLive", "test_live"]]);
+    expect(onlyUses('describe("A", () => {\n  test.only("x", () => {});\n});\n/* test.only("y") */')).toEqual([2]);
+    expect(literalConditions('test.skipIf(true)("a", () => {});\ntest.if(false)("b", () => {});\n' +
+      'test.skipIf(process.platform === "win32")("c", () => {});')).toEqual([1, 2]);
+  });
+
+  test("no bun:test file uses .only or a literal skipIf/if condition", () => {
+    const bad: string[] = [];
+    const walk = (dir: string): void => {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, e.name);
+        if (e.isDirectory()) walk(full);
+        else if (e.name.endsWith(".test.ts")) {
+          const src = readFileSync(full, "utf8");
+          for (const n of onlyUses(src)) bad.push(`${full}:${n} uses .only`);
+          for (const n of literalConditions(src)) bad.push(`${full}:${n} has a literal skipIf/if condition`);
+        }
+      }
+    };
+    walk(import.meta.dir);
+    expect(bad).toEqual([]);
   });
 
   test("every listed test is in exactly one state: python, ts or excluded", async () => {

@@ -42,7 +42,12 @@ export function toPy(x: unknown): unknown {
   }
   if (Array.isArray(x)) return x.map(toPy);
   if (x instanceof PyTuple) return new PyTuple(x.items.map(toPy));
-  if (x instanceof Set) return new Set([...x].map(toPy));
+  if (x instanceof Set) {
+    // A Python set collapses members that are == ({1, True, 1.0} is {1}); a JS Set keeps 1 and true apart.
+    const members: unknown[] = [];
+    for (const m of [...x].map(toPy)) if (!members.some((y) => eq(m, y))) members.push(m);
+    return new Set(members);
+  }
   if (x instanceof PyDict || x instanceof Map) {
     const d = new PyDict<unknown, never>();
     for (const [k, v] of x as Map<never, unknown>) d.set(k, toPy(v));
@@ -167,6 +172,10 @@ export function assertIsNotNone(x: unknown, msg?: string): void {
 export function assertIs(first: unknown, second: unknown, msg?: string): void {
   toPy(first);
   toPy(second);
+  // JS has one number type, so `===` cannot fail Python's `assertIs(1, 1.0)`: compare numbers with assertEqual.
+  if (typeof first === "number" && typeof second === "number") {
+    throw new TypeError("assertIs on a number cannot tell 1 from 1.0: use assertEqual (or assertIs on a bool/None)");
+  }
   if (first !== second) fail(`${show(first)} is not ${show(second)}`, msg);
 }
 
@@ -178,6 +187,14 @@ function contains(member: unknown, container: unknown): boolean {
   if (typeof container === "string") {
     if (typeof member !== "string") {
       throw new TypeError(`'in <string>' requires string as left operand, not ${pyTypeName(member)}`);
+    }
+    // By code point, as Python's str: a lone surrogate is not inside an astral character.
+    if (!member.isWellFormed() || !container.isWellFormed()) {
+      const m = Array.from(member);
+      const c = Array.from(container);
+      if (m.length === 0) return true;
+      for (let i = 0; i + m.length <= c.length; i++) if (m.every((ch, j) => ch === c[i + j])) return true;
+      return false;
     }
     return container.includes(member);
   }
@@ -235,6 +252,7 @@ export function roundIsZero(x: number, places: number): boolean {
  * toBeCloseTo's. */
 export function assertAlmostEqual(first: unknown, second: unknown,
   opts: { places?: number; delta?: number; msg?: string } = {}): void {
+  if (opts.delta !== undefined && opts.places !== undefined) throw new TypeError("specify delta or places not both");
   if (eq(toPy(first), toPy(second))) return;
   const diff = Math.abs(num(first) - num(second));
   if (opts.delta !== undefined) {
@@ -248,6 +266,7 @@ export function assertAlmostEqual(first: unknown, second: unknown,
 
 export function assertNotAlmostEqual(first: unknown, second: unknown,
   opts: { places?: number; delta?: number; msg?: string } = {}): void {
+  if (opts.delta !== undefined && opts.places !== undefined) throw new TypeError("specify delta or places not both");
   const diff = Math.abs(num(first) - num(second));
   if (opts.delta !== undefined) {
     if (!eq(toPy(first), toPy(second)) && diff > opts.delta) return;
@@ -260,6 +279,7 @@ export function assertNotAlmostEqual(first: unknown, second: unknown,
 
 /** `re.search(pattern, text)` through _pyre: the pattern is Python's. */
 export function assertRegex(text: string, pattern: string, msg?: string): void {
+  if (pattern === "") fail("expected_regex must not be empty.", msg);
   if (search(pattern, text) === null) fail(`Regex didn't match: ${show(pattern)} not found in ${show(text)}`, msg);
 }
 
@@ -292,8 +312,9 @@ export function assertGreater(a: unknown, b: unknown, msg?: string): void {
   if (!less(b, a)) fail(`${show(a)} not greater than ${show(b)}`, msg);
 }
 
+// `>=` is `less(b, a) or a == b`, not `not less(a, b)`: a NaN is neither, and Python fails it.
 export function assertGreaterEqual(a: unknown, b: unknown, msg?: string): void {
-  if (less(a, b)) fail(`${show(a)} not greater than or equal to ${show(b)}`, msg);
+  if (!(less(b, a) || pyEqual(a, b))) fail(`${show(a)} not greater than or equal to ${show(b)}`, msg);
 }
 
 export function assertLess(a: unknown, b: unknown, msg?: string): void {
@@ -301,7 +322,7 @@ export function assertLess(a: unknown, b: unknown, msg?: string): void {
 }
 
 export function assertLessEqual(a: unknown, b: unknown, msg?: string): void {
-  if (less(b, a)) fail(`${show(a)} not less than or equal to ${show(b)}`, msg);
+  if (!(less(a, b) || pyEqual(a, b))) fail(`${show(a)} not less than or equal to ${show(b)}`, msg);
 }
 
 export type PyType = "str" | "int" | "float" | "bool" | "dict" | "list" | "NoneType";

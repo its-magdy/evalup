@@ -3,7 +3,8 @@
 // TS ones in support/http.ts and support/helpdesk.ts; the response bytes must be the same, but for the `Date` and
 // `Server` lines. Temporary: lane Z deletes it with the Python fakes.
 //
-// Not compared: a status whose phrase CPython 3.13 renamed (413, 414, 416, 422; the core keeps 3.11's), and the
+// Not compared: a status whose phrase CPython 3.13 renamed (413, 416, 422; the core keeps 3.11's; 414 is compared
+// in 3.11's words), and the
 // <style> block 3.13 added to send_error's page (normal() below takes it out).
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import net from "node:net";
@@ -82,7 +83,11 @@ function exchange(port: number, request: string | Uint8Array, ms = 5000): Promis
 /** The response with its Date and Server lines taken out. A send_error page also loses the <style> block CPython
  * 3.13 added to it, and so its Content-Length: the core writes 3.11's page. */
 function normal(bytes: Buffer): string {
-  let text = bytes.toString("latin1").replace(/^(Date|Server): [^\r\n]*\r\n/gm, "");
+  // Date and Server only in a head (the lane 0 review: a body line of that shape must still be compared).
+  // 414's phrase is the one 3.13 renamed that a parity case sends: both sides are compared in 3.11's words.
+  let text = bytes.toString("latin1").replaceAll("414 URI Too Long", "414 Request-URI Too Long")
+    .replaceAll("Message: URI Too Long.", "Message: Request-URI Too Long.").replace(/(^|\r\n)((?:[^\r\n]+\r\n)*?)\r\n/g, (head: string) =>
+    head.replace(/(^|\r\n)(Date|Server): [^\r\n]*(?=\r\n)/g, ""));
   if (text.includes("<title>Error response</title>")) {
     text = text.replace(/ {8}<style type="text\/css">\n[^]*? {8}<\/style>\n/, "")
       .replace(/^Content-Length: \d+\r\n/m, "Content-Length: <n>\r\n");
@@ -137,6 +142,12 @@ describe("FakeApp parity with tests/_fx_runner.py", () => {
     ["an HTTP/0.9 request (no version: no status line, no headers)", "GET /p\r\n\r\n"],
     ["an unknown version", "GET / HTTP/x.1\r\n\r\n"],
     ["a request line of four words", "GET / HTTP/1.1 extra\r\n\r\n"],
+    // The lane 0 review: 414, the header cap at its edge, an over-long header line.
+    ["a request line over 65536 bytes (414)", `GET /${"a".repeat(65540)} HTTP/1.1\r\n\r\n`],
+    ["99 headers", `GET / HTTP/1.1\r\n${Array.from({ length: 99 }, (_, i) => `X-H${i}: v\r\n`).join("")}\r\n`],
+    ["100 headers (431)", `GET / HTTP/1.1\r\n${Array.from({ length: 100 }, (_, i) => `X-H${i}: v\r\n`).join("")}\r\n`],
+    ["101 headers (431)", `GET / HTTP/1.1\r\n${Array.from({ length: 101 }, (_, i) => `X-H${i}: v\r\n`).join("")}\r\n`],
+    ["a header line over 65536 bytes (431)", `GET / HTTP/1.1\r\nX-Long: ${"b".repeat(65540)}\r\n\r\n`],
   ];
   for (const [name, request] of cases) {
     test(name, async () => {
@@ -200,5 +211,10 @@ describe("HelpdeskApp parity with tests/_fx_example.py (HTTP/1.1)", () => {
 
   test("a JSON body that is truthy but not a dict drops the connection", async () => {
     await same(post("/api/chat/ask", "[1]", close));
+  });
+
+  // The lane 0 review: an HTTP/1.1 app answers Expect: 100-continue before it reads the body.
+  test("Expect: 100-continue gets its 100 before the answer", async () => {
+    await same(post("/api/chat/ask", '{"message": "invoice"}', "Expect: 100-continue\r\n" + close));
   });
 });

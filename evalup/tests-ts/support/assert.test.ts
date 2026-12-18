@@ -193,6 +193,46 @@ describe("the others", () => {
   });
 });
 
+// The lane 0 review and verify: places unittest fails and the first cut of assert.ts passed.
+describe("the lane 0 review's widenings", () => {
+  test("assertGreaterEqual and assertLessEqual fail on a NaN", () => {
+    fails(() => assertGreaterEqual(Number.NaN, 0));
+    fails(() => assertLessEqual(1, Number.NaN));
+    assertGreaterEqual(1, 1.0);
+    assertLessEqual(2, 2);
+    assertGreaterEqual(2, 1);
+  });
+
+  test("assertRegex refuses an empty pattern", () => {
+    fails(() => assertRegex("abc", ""), "expected_regex must not be empty.");
+  });
+
+  test("a set collapses members that are == ({1, True} == {1})", () => {
+    assertEqual(new Set([1, true]), new Set([1]));
+    assertEqual(new Set([1, 1.0, true]), new Set([1]));
+    assertNotEqual(new Set([1, 2]), new Set([1]));
+  });
+
+  test("assertIs refuses a number: === cannot fail assertIs(1, 1.0)", () => {
+    expect(() => assertIs(1, 1.0)).toThrow(TypeError);
+    fails(() => assertIs(1, true));
+    assertIs(true, true);
+    assertIs(null, null);
+    fails(() => assertIs(true, false));
+  });
+
+  test("assertIn compares by code point: a lone surrogate is not inside an astral character", () => {
+    fails(() => assertIn("\ud83d", "\u{1f600}"));
+    assertIn("\ud83d", "a\ud83db");
+    assertIn("\u{1f600}", "x\u{1f600}y");
+  });
+
+  test("assertAlmostEqual refuses places and delta together", () => {
+    expect(() => assertAlmostEqual(1, 1, { places: 2, delta: 0.1 })).toThrow("specify delta or places not both");
+    expect(() => assertNotAlmostEqual(1, 2, { places: 2, delta: 0.1 })).toThrow("specify delta or places not both");
+  });
+});
+
 describe("subTests", () => {
   test("every case runs, the failures are reported together with their parameters", async () => {
     const ran: number[] = [];

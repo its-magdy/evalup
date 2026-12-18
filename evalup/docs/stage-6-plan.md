@@ -400,6 +400,29 @@ Recorded by the lane 0 PR, where §2 was silent or did not fit.
   fixture that shares a Python child across tests (`beforeAll`) loses it
   when one test times out, and every later test in the file then fails.
 
+**After lane 0's review and verify** (both by a second model):
+
+- **The ledger counts only what runs.** Block comments are blanked first. A
+  `describe.skip`/`.todo` hides everything inside it. A `.skip`, `.todo` or
+  `.failing` test is not counted. `.only` in any test file fails the ledger,
+  because it silently stops its siblings. `.skipIf`/`.if` count, because a
+  platform guard is legitimate and the lane's reviewer reads the condition.
+  A literal `true`/`false` condition fails the ledger.
+- **`assert.ts` no longer passes what unittest fails** in five places:
+  `assertGreaterEqual`/`assertLessEqual` on a NaN, `assertRegex` with an
+  empty pattern, a set holding both `1` and `true`, `assertIs` on two
+  numbers (refused: JS cannot tell `1` from `1.0`, so use `assertEqual`),
+  and `assertIn` with a lone surrogate (now by code point).
+  `assertAlmostEqual` refuses `places` and `delta` together.
+- **Still different, on the safe side or documented:** a NaN compared with
+  itself in a list (Python's identity shortcut) fails here; Python passes it.
+  A plain object key like `"1"` is refused; write a `PyDict`.
+- **`http.ts`:** a request line over 65,536 bytes is a 414 with its status
+  line; the 100-header cap counts the blank line, as CPython's
+  `_read_headers` does, and the 431 page carries CPython's explain text;
+  an HTTP/1.1 app answers `Expect: 100-continue` before reading the body.
+  Each has a parity case.
+
 **The API lanes 1–6 use.** It is frozen, and a change needs a 0-b PR.
 
 | module | exports |

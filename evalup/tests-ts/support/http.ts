@@ -301,16 +301,20 @@ export class HttpApp {
     let close = true;
     let version = "HTTP/0.9";
     let method = "";
-    const sendError = async (code: number, message: string): Promise<boolean> => {
+    const sendError = async (code: number, message: string, explain?: string): Promise<boolean> => {
       const page = Buffer.from(ERROR_PAGE(code, htmlEscape(message, false),
-        htmlEscape(EXPLAIN.get(code) ?? "???", false)), "utf8");
+        htmlEscape(explain ?? EXPLAIN.get(code) ?? "???", false)), "utf8");
       const head = version === "HTTP/0.9" ? "" : this.head(code, message) + "Connection: close\r\n" +
         `Content-Type: text/html;charset=utf-8\r\nContent-Length: ${page.length}\r\n\r\n`;
       await this.write(sock, latin1(head));
       if (method !== "HEAD") await this.write(sock, page);
       return true;
     };
-    if (raw.length > 65536) return sendError(414, "Request-URI Too Long");
+    if (raw.length > 65536) {
+      // handle_one_request sets request_version = '' first, so the 414 has its status line and headers.
+      version = "";
+      return sendError(414, "Request-URI Too Long");
+    }
     const line = raw.toString("latin1").replace(/[\r\n]+$/, "");
     const words = split(line);
     if (words.length === 0) return true;
@@ -335,20 +339,26 @@ export class HttpApp {
     }
     let path = words[1] ?? "";
     if (path.startsWith("//")) path = "/" + path.replace(/^\/+/, "");
-    // http.client.parse_headers
+    // http.client._read_headers: the blank line counts toward the 100, and parse_request passes str(err) as explain.
     const lines: string[] = [];
     for (;;) {
       const h = await rfile.readline(65537);
-      if (h.length > 65536) return sendError(431, "Line too long");
+      if (h.length > 65536) return sendError(431, "Line too long", "got more than 65536 bytes when reading header line");
       const text = h.toString("latin1");
-      if (text === "\r\n" || text === "\n" || text === "") break;
+      const blank = text === "\r\n" || text === "\n" || text === "";
+      if (lines.length + 1 > 100) return sendError(431, "Too many headers", "got more than 100 headers");
+      if (blank) break;
       lines.push(text);
-      if (lines.length > 100) return sendError(431, "Too many headers");
     }
     const headers = new RequestHeaders(parseHeaderLines(lines));
     const conntype = (headers.get("Connection") ?? "").toLowerCase();
     if (conntype === "close") close = true;
     else if (conntype === "keep-alive" && this.protocol >= "HTTP/1.1") close = false;
+    // handle_expect_100: send_response_only(100) and end_headers(), before the method is looked up.
+    const expectHdr = (headers.get("Expect") ?? "").toLowerCase();
+    if (expectHdr === "100-continue" && this.protocol >= "HTTP/1.1" && version >= "HTTP/1.1") {
+      await this.write(sock, latin1(`${this.protocol} 100 Continue\r\n\r\n`));
+    }
     if (!this.methods.has(method)) {
       await sendError(501, `Unsupported method (${reprStr(method)})`);
       return true;
