@@ -1,14 +1,14 @@
 // tests/test_prelook_fix.py's in-process tests (TestPrelookFix): the one of _rubric, and the one that calls
 // run_cases.sha256_of on what scripts/prelook_fix.ts wrote (its prelook_fix half run in-process through main()).
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { scriptArgv } from "../scripts/_common.ts";
 import { type JsonValue, PyDict, dumps, items, loads, pyEq } from "../scripts/_pyjson.ts";
 import { rubricFindings } from "../scripts/_rubric.ts";
-import { main } from "../scripts/prelook_fix.ts";
+import { main, writeAll } from "../scripts/prelook_fix.ts";
 import { sha256Of } from "../scripts/run_cases.ts";
 import { SCRIPTS, at, captureMain, jd } from "./twins.ts";
 
@@ -154,6 +154,65 @@ describe("TestPrelookFix", () => {
     expect(e.get("dataset_version")).toBe(4);
     expect(String(e.get("date"))).toMatch(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/);
     expect(readFileSync(join(state, "datasets", "dataset.yaml"), "utf8")).toContain("# bumped on review");
+  });
+
+  /** Every file under datasets/, path to bytes (so a left-behind .tmp.<pid> shows as a new key). */
+  function snapshot(): Map<string, string> {
+    const out = new Map<string, string>();
+    const d = join(state, "datasets");
+    for (const name of readdirSync(d, { recursive: true }) as string[]) {
+      const full = join(d, name);
+      if (statSync(full).isFile()) out.set(name, readFileSync(full).toString("hex"));
+    }
+    return out;
+  }
+
+  // #246: a record text UTF-8 cannot encode reached dataset.yaml's write, last, after the case files were rewritten.
+  test("test_a_record_text_utf8_cannot_encode_is_refused_before_any_write", () => {
+    const before = snapshot();
+    fix.set("statement", "accept a range \udcff");
+    const { code, stdout } = runFix("--apply", "--approved-by", "the owner");
+    expect(code).toBe(2);
+    expect(stdout).toContain("nothing was written");
+    expect(snapshot()).toEqual(before);
+  });
+
+  test("test_an_approver_that_is_not_valid_text_is_refused_before_any_write", () => {
+    const before = snapshot();
+    const { code } = runFix("--apply", "--approved-by", "own\udcffer");
+    expect(code).toBe(2);
+    expect(snapshot()).toEqual(before);
+  });
+
+  // #246: anything but an OSError in the write window (a Ctrl-C was Python's) restores, then is raised again.
+  test("test_anything_thrown_in_the_write_window_restores_every_file", () => {
+    const before = snapshot();
+    function* writes(): Generator<[string, string]> {
+      yield [join("datasets", "c-ho1.yaml"), "rewritten\n"];
+      yield [join("datasets", "c-train2.yaml"), "rewritten\n"];
+      throw new Error("interrupted");
+    }
+    expect(() => writeAll(state, writes())).toThrow("interrupted");
+    expect(snapshot()).toEqual(before);
+  });
+
+  // #246: Bun ends the process at a signal with no exception to restore on, so the window holds them; one ignored
+  // at start stays ignored after the release.
+  test("test_the_write_window_holds_signals_and_keeps_an_inherited_ignore", () => {
+    const script = join(tmp, "hold.ts");
+    writeFileSync(
+      script,
+      `import { holdSignals } from ${JSON.stringify(join(SCRIPTS, "prelook_fix.ts"))};\n` +
+        "const release = holdSignals();\n" +
+        'process.kill(process.pid, "SIGINT"); process.kill(process.pid, "SIGTERM");\n' +
+        'release(); process.kill(process.pid, "SIGHUP"); console.log("held");\n',
+    );
+    const p = Bun.spawnSync(["sh", "-c", `trap '' HUP; exec "$0" "$1"`, process.execPath, script], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(p.stdout.toString()).toBe("held\n");
+    expect(p.exitCode).toBe(0);
   });
 
   test("test_the_opaque_rubric_id_is_a_legal_one", () => {

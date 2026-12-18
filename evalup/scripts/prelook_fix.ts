@@ -23,6 +23,7 @@ import {
   osPath,
   scriptArgv,
   spawnEnv,
+  printStderr,
   printStdout,
 } from "./_common.ts";
 import { PyAttributeError, PyKeyError } from "./_pyexc.ts";
@@ -60,7 +61,7 @@ import {
   utcNow,
 } from "./_pystr.ts";
 import { splitPin } from "./_rubric.ts";
-import { atomicWrite, deepcopy, sha256Of } from "./run_cases.ts";
+import { SIGNALS_CAUGHT_AT_START, atomicWrite, deepcopy, sha256Of } from "./run_cases.ts";
 
 type Dict = PyDict<JsonValue>;
 
@@ -581,46 +582,77 @@ export function caseFileText(text: string, fixed: Dict): string | null {
   return cpSlice(text, 0, m.start()) + line + tail + cpSlice(text, m.end());
 }
 
-/** write_all: write every (path, text); return the old text (None = new file). A write that fails restores what was
- * written before it and exits 2: a sealed case must never be left changed without its record. */
-export function writeAll(stateDir: string, writes: readonly [string, string][]): Map<string, string | null> {
+/** Hold SIGINT, SIGTERM and SIGHUP (those not ignored at start) until the returned release is called. With no
+ * listener Bun ends the process at a signal, between two writes, with no exception to restore on (#246). A held one
+ * is dropped: this script is synchronous, so a listener never runs before it exits. */
+export function holdSignals(): () => void {
+  const held = (): void => undefined;
+  for (const name of SIGNALS_CAUGHT_AT_START) process.on(name, held);
+  return () => {
+    for (const name of SIGNALS_CAUGHT_AT_START) process.off(name, held);
+  };
+}
+
+/** write_all: write every (path, text); return the old text (None = new file). Anything that goes wrong in the
+ * window restores what was written before it (#246): an OSError exits 2, anything else is raised again after the
+ * restore. A sealed case must never be left changed without its record. Signals are held meanwhile. */
+export function writeAll(stateDir: string, writes: Iterable<readonly [string, string]>): Map<string, string | null> {
   const saved = new Map<string, string | null>();
-  for (const [path, text] of writes) {
-    const full = osPath.join(stateDir, path);
-    const old = osPath.exists(full) ? (loadText(full) as string) : null;
-    try {
+  const release = holdSignals();
+  let current: string | null = null;
+  try {
+    for (const [path, text] of writes) {
+      current = path;
+      const full = osPath.join(stateDir, path);
+      const old = osPath.exists(full) ? (loadText(full) as string) : null;
       atomicWrite(full, text);
-    } catch (e) {
-      if (!isOsError(e)) throw e;
-      const withTmp = `${full}.tmp.${process.pid}`;
-      if (osPath.exists(withTmp)) unlinkSync(withTmp);
-      const problems = restore(saved);
-      die(
-        `refused: cannot write ${path} (${strerrorOf(e)}); ` +
-          (problems.length === 0
-            ? "every file was restored"
-            : "COULD NOT RESTORE " + problems.join(", ") + " -- restore them from git before anything else"),
-      );
+      saved.set(full, old);
+      current = null;
     }
-    saved.set(full, old);
+  } catch (e) {
+    if (current !== null) {
+      const withTmp = `${osPath.join(stateDir, current)}.tmp.${process.pid}`;
+      try {
+        if (osPath.exists(withTmp)) unlinkSync(withTmp);
+      } catch (e2) {
+        if (!isOsError(e2)) throw e2;
+      }
+    }
+    const problems = restore(saved);
+    const restored =
+      problems.length === 0
+        ? "every file was restored"
+        : "COULD NOT RESTORE " + problems.join(", ") + " -- restore them from git before anything else";
+    if (current === null || !isOsError(e)) {
+      printStderr(`prelook_fix: the write was interrupted; ${restored}`);
+      throw e;
+    }
+    die(`refused: cannot write ${current} (${strerrorOf(e)}); ${restored}`);
+  } finally {
+    release();
   }
   return saved;
 }
 
-/** restore: put back every saved file; the paths that could not be restored. */
+/** restore: put back every saved file; the paths that could not be restored. Signals are held meanwhile. */
 export function restore(saved: Map<string, string | null>): string[] {
   const problems: string[] = [];
-  for (const [full, text] of saved) {
-    try {
-      if (text === null) {
-        if (osPath.exists(full)) unlinkSync(full);
-      } else {
-        atomicWrite(full, text);
+  const release = holdSignals();
+  try {
+    for (const [full, text] of saved) {
+      try {
+        if (text === null) {
+          if (osPath.exists(full)) unlinkSync(full);
+        } else {
+          atomicWrite(full, text);
+        }
+      } catch (e) {
+        if (!isOsError(e)) throw e;
+        problems.push(full);
       }
-    } catch (e) {
-      if (!isOsError(e)) throw e;
-      problems.push(full);
     }
+  } finally {
+    release();
   }
   return problems;
 }
@@ -709,6 +741,9 @@ export function main(argv: string[]): number {
   if (doApply && !strip(approvedBy ?? "")) {
     ap.error("--apply needs --approved-by: the human who approved the fix");
   }
+  // Both reach dataset.yaml's record, written last: text UTF-8 cannot encode is refused before the first write.
+  if (!motivatedBy.isWellFormed()) ap.error("--motivated-by is not valid text (a lone surrogate)");
+  if (doApply && !(approvedBy as string).isWellFormed()) ap.error("--approved-by is not valid text (a lone surrogate)");
   const [spec, keys] = loadTransformation(transformation);
   if (looks) {
     die(
@@ -809,6 +844,11 @@ export function main(argv: string[]): number {
   for (const c of cases) expected.set(at(c, "id") as string, sha256Of(c));
   for (const r of rows) expected.set(r.get("id") as string, r.get("new_sha256") as string);
   const prior = orList(dget(manifest, "prelook_fixes"));
+  for (const [path, text] of writes) {
+    if (!text.isWellFormed()) {
+      die(`refused: the text for ${path} has a lone surrogate UTF-8 cannot encode; nothing was written`);
+    }
+  }
   const saved = writeAll(stateDir, writes);
   const proc = runConvertSuite([stateDir]);
   let problem: string | null = null;

@@ -1627,6 +1627,12 @@ const SIGNAL_HANDLER_AT_START = SIGACTION.handler;
  * worker. */
 const SIGINT_IGNORED = SIGNAL_HANDLER_AT_START(osConstants.signals.SIGINT) === 1n;
 
+/** Of SIGINT, SIGTERM and SIGHUP, the ones not ignored when this process started (read at load, before any listener
+ * is added): the ones prelook_fix may hold across its write window. Removing Bun's last listener for a signal sets
+ * it to SIG_DFL, so a signal ignored at start (nohup's SIGHUP) must never get one. */
+export const SIGNALS_CAUGHT_AT_START: readonly NodeJS.Signals[] = (["SIGINT", "SIGTERM", "SIGHUP"] as const)
+  .filter((name) => SIGNAL_HANDLER_AT_START(osConstants.signals[name]) !== 1n);
+
 /** The signals whose default action ended Python's one process, the app with it. The function worker has a session
  * of its own (a Ctrl-C at the terminal reaches only this process, which forwards it one for one), so it gets none of
  * them from the terminal or a kill of this process group: while it lives, each goes to the worker's process group
