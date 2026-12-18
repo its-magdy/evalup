@@ -524,7 +524,7 @@ The quickstart's `profile.yaml` lists `grounded-only` as the rule that
 - `examples/quickstart/README.md`'s rules table: `grounded-only` → covered
   by `c-4f2a91c7`, judged, provisional.
 - `demo.ts --judge-replies <dir>` feeds committed fixture replies through
-  `record` and `merge`, so `tests/test_example.py` shows a provisional
+  `record` and `merge`, so `tests-ts/example.test.ts` shows a provisional
   `pass` with its quote end to end without Claude. The live half — the
   same run headless in one turn with a real judge — is checked by hand once
   and recorded in CHANGELOG.
@@ -542,7 +542,7 @@ The quickstart's `profile.yaml` lists `grounded-only` as the rule that
   "a run never launches it" becomes true of the runner only.
 - `skills/run/SKILL.md`: the pass (§10) in as few lines as it takes,
   with the detail in a reference read only when a selected case pins a
-  rubric (the first-session budget, `tests/test_context_budget.py`).
+  rubric (the first-session budget, `tests-ts/context_budget.test.ts`).
   `allowed-tools` gains `Agent(evalup:judge)`.
 - `skills/analyze/SKILL.md` `--label`: pre-fill from `judged.json` (§13);
   `skills/analyze/references/annotation-ux.md`, whose "no artifact holds a

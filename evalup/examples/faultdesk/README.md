@@ -26,7 +26,7 @@ reaches evalup through **client-sent history**: the `openai` preset,
   lines in the request, so the app is deterministic, and a transcript's
   ground truth can be recomputed offline from its user lines.
 - **It proves nothing about the `openai` preset live.** A loopback fixture
-  is stub-class evidence, like `tests/test_sent_history.py`.
+  is stub-class evidence, like `tests-ts/sent_history.test.ts`.
 - **A fixture's faults are crisp; a real LLM app's are fuzzy.** Whether a
   pass here meets bar (ii), or only licenses the paid run on a copy of a
   real app, is the owner's call.
@@ -35,7 +35,7 @@ reaches evalup through **client-sent history**: the `openai` preset,
 python3 examples/faultdesk/faultdesk.py serve --port 8766          # from evalup/
 python3 examples/faultdesk/faultdesk.py serve --faults none        # the same app, fault-free
 python3 examples/faultdesk/faultdesk.py reply "Where is my order 1005?"   # one answer + what fired
-python3 -m unittest tests.test_fault_app
+bun test --timeout=30000 tests-ts/fault_app.test.ts                # its tests, which drive this CLI
 ```
 
 ## Files
@@ -125,7 +125,7 @@ fallback answer, so `truth` could not see them:
 - a new address keeping the trailing "please".
 
 All five are fixed, and the run's own lines are pinned in
-`tests/test_fault_app.py` (`LIVE_MISREADS`). The fixes change answers, so a
+`tests-ts/fault_app.test.ts` (`LIVE_MISREADS`). The fixes change answers, so a
 session recorded on the old build reads as `drift` under `truth` on this one.
 Score an old session with the build it ran on (`truth` records the sha256 of
 each file).

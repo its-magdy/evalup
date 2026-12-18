@@ -25,8 +25,8 @@ auto = "disable"
 bun = true
 
 [test]
-# No `timeout` here: Bun 1.4.3 ignores it (measured 2026-12-18, docs/stage-6-plan.md §1.4). The limit is a flag,
-# in package.json's `test` script (`bun run test`) and in CI.
-# `bun test` collects bun:test files from tests-ts/ only. tests/ is the Python suite (and its fake apps), and
-# scripts/ holds the CLIs: neither may ever be imported by a bare `bun test`.
+# No `timeout` here: Bun 1.4.3 ignores it (measured 2026-12-18: a 300 ms test passed with `timeout = 100` here and
+# failed with `--timeout 100`). The limit is a flag, in package.json's `test` script (`bun run test`) and in CI.
+# `bun test` collects bun:test files from tests-ts/ only. scripts/ holds the CLIs, which a bare `bun test` must
+# never import.
 root = "tests-ts"

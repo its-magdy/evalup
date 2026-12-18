@@ -5,12 +5,12 @@
 
 ## Checks
 
-<!-- evalup/CONTRIBUTING.md, "The three checks". CI runs them too; tick what
+<!-- evalup/CONTRIBUTING.md, "The checks". CI runs them too; tick what
      you ran locally. -->
 
-- [ ] `python3 -m unittest discover -s tests` (from `evalup/`)
+- [ ] `bun run typecheck && bun run lint:ts && bun run test` (from `evalup/`)
 - [ ] `ruff check --config ruff.toml .`
-- [ ] The 3.9 floor: `uv run --python 3.9 --with pytest --with pytest-subtests python -m pytest tests -q`
+- [ ] If function mode's worker changed, the 3.9 floor: `bun test --timeout=30000 -t '[Ff]unction[ _]?[Mm]ode'` with a 3.9 `python3` first on `PATH`
 
 ## Scope
 

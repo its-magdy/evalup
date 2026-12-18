@@ -18,8 +18,8 @@
 // and never blocks the process. That is also why a test with an app up must start its CLI with proc.run, never
 // spawnSync (support/no-spawnsync.test.ts).
 //
-// FakeApp (tests/_fx_runner.py), StubApp (test_sent_history) and RawApp (tests/_fx_sse.py) are the thin wrappers
-// below; support/helpdesk.ts has HelpdeskApp. A lane builds its file-local apps (StubJaeger, OrderApp, LicenceApp,
+// FakeApp (the Python suite's _fx_runner.py), StubApp (test_sent_history) and RawApp (_fx_sse.py) are the thin
+// wrappers below; support/helpdesk.ts has HelpdeskApp. A lane builds its file-local apps (StubJaeger, OrderApp, LicenceApp,
 // ...) on `HttpApp` the same way.
 import net from "node:net";
 import { type JsonValue, PyDict, dumps, loads } from "../../scripts/_pyjson.ts";

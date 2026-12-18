@@ -1,6 +1,6 @@
 # `run_cases.ts` — Runner Contract
 
-The spec of `scripts/run_cases.ts` (tests: `tests/test_run_cases.py`). Where
+The spec of `scripts/run_cases.ts` (tests: `tests-ts/run_cases*.test.ts`). Where
 this file and the code disagree, **this file is right** and the code is the
 bug. It holds rules only; the reasons behind them are in the git history of
 this file.

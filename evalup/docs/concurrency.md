@@ -229,8 +229,9 @@ checks each against a `w = 1` noise floor.
 
 ## 6. Test plan
 
-The fake app is the suite's `ThreadingHTTPServer` (`tests/test_run_cases.py`
-L117), plus an in-flight counter.
+The fake app is the suite's `FakeApp` (`tests-ts/support/http.ts`; a
+`ThreadingHTTPServer` in the Python suite this was written against), plus an
+in-flight counter.
 
 1. **Byte-compatibility (§5):** single-turn and conversation plans, k=3,
    one answer per case (pass, fail, 4xx, 5xx, 429 across cases), trace-less
@@ -274,12 +275,13 @@ L117), plus an in-flight counter.
    `null` and an absent field match golden normalized trees of §6.1's plans
    made at `1e16839` and committed, including a last-attempt
    `Retry-After`. `test_max_concurrency_is_refused_not_downgraded`
-   (`tests/test_run_cases.py` L374) becomes the no-budget case.
+   (`tests-ts/run_cases_b.test.ts`) becomes the no-budget case.
 10. **Turn order:** at `w = 3`, the gap from each reply to the next turn's
-   arrival, measured on the app side by extending the helper at
-   `tests/test_multi_turn.py` L1030-1045, keyed per session `<uuid>`, is at
+   arrival, measured on the app side by extending `TestTurnDelayFromReply`'s
+   `timed` helper (`tests-ts/multi_turn.test.ts`), keyed per session `<uuid>`, is at
    least `turn_delay_s`.
-11. The three blessed checks, and `uv run --python 3.9`.
+11. The checks in CONTRIBUTING.md, and function mode on Python 3.9 (CI's
+   `worker` job).
 
 ## 7. Live evidence before it ships
 

@@ -380,7 +380,7 @@ is git-ignored, so a committed baseline cannot verify: set
 `EVALUP_BASELINE: off`.
 
 This repository's CI runs the template's own steps against
-`examples/quickstart` on every push (`tests/run_template.py`): no baseline,
+`examples/quickstart` on every push (`tests-ts/tools/run_template.ts`): no baseline,
 then a pinned one, then a broken case that must close the gate.
 
 ---
@@ -528,16 +528,13 @@ From the plugin directory:
 ```bash
 bun install --frozen-lockfile               # the dev tools: tsc, oxlint
 bun run typecheck && bun run lint:ts
-bun test                                    # tests-ts/
-python3 -m unittest discover -s tests       # the Python suite, driving the CLIs
+bun run test                                # tests-ts/, in parallel
 ruff check --config ruff.toml .             # --config is required
 ```
 
-The Python suite is the one from before 0.4.0, now starting the TypeScript
-CLIs; it moves to `bun test` file by file, and Python then leaves the
-development tools too. `python3 tests/run_shards.py` runs it as CI's four
-shards side by side for a faster loop; the serial command stays the
-conclusive one. CONTRIBUTING.md has the details.
+The tests whose subject is Python (function mode's worker, faultdesk) start
+`python3`, 3.9 or newer; ruff lints the Python that remains. CONTRIBUTING.md
+has the details.
 
 `.github/workflows/ci.yml` runs the same checks on Linux on every push.
 
@@ -564,7 +561,7 @@ conclusive one. CONTRIBUTING.md has the details.
 ## Contributing
 
 Read [`CONTRIBUTING.md`](CONTRIBUTING.md) before changing the plugin. It has
-the three checks, how the 3.9 floor is verified, the path convention for
+the checks, how the 3.9 floor is verified, the path convention for
 skills, and the rules that look arbitrary until you break one.
 
 ---

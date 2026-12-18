@@ -85,7 +85,7 @@ import {
 export { RegexTimeout };
 
 // The plugin's version, for display and provenance. Bump this in lockstep with .claude-plugin/plugin.json --
-// tests/test_scorers.py asserts the two match. It is NOT the comparability key any more (#38).
+// tests-ts/scorers_d.test.ts asserts the two match. It is NOT the comparability key any more (#38).
 export const HARNESS_VERSION = "0.4.0";
 
 // The comparability key (#38). Two runs are comparable only at the same SCORING_VERSION.

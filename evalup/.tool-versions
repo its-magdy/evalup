@@ -1,21 +1,25 @@
 # The DEV pin, deliberately above the runtime floor. Not a contradiction --
 # read both numbers together:
 #
-#   floor  = 3.9   (README.md "Requirements"; PY_FLOOR in tests/test_scorers.py;
-#                   target-version in ruff.toml; the 3.9 leg of ../.github/
-#                   workflows/ci.yml). This is what the harness must RUN on,
-#                   and it is deliberate: 3.9 is past upstream EOL but RHEL 9
-#                   ships it with vendor-backported fixes, and long-lived
-#                   enterprise environments are the target. Do not raise it.
+#   floor  = 3.9   (README.md "Prerequisites"; PY_FLOOR in tests-ts/fixtures/
+#                   lane2-scorer.ts; target-version in ruff.toml; the 3.9 leg
+#                   of the `worker` job in ../.github/workflows/ci.yml). This
+#                   is what scripts/_function_worker.py, the one Python that
+#                   ships, must RUN on, and it is deliberate: 3.9 is past
+#                   upstream EOL but RHEL 9 ships it with vendor-backported
+#                   fixes, and long-lived enterprise environments are the
+#                   target. Do not raise it.
 #
-#   dev    = 3.11  (this file). This is what you EDIT on.
+#   dev    = 3.11  (this file). The Python the bun:test suite starts when it
+#                   needs one (function mode, faultdesk, the 3.9 parse check),
+#                   the one CI's `ts` job uses, and the oracle the goldens in
+#                   tests-ts/golden/ were recorded from (tests-ts/golden-gen/,
+#                   `uv run --python 3.11`).
 #
 # Pinning this file to 3.9 would force every contributor to install an
 # end-of-life interpreter for daily work in order to check a property that a
-# throwaway environment checks better: `uv run --python 3.9 ...` fetches a
-# real 3.9 in seconds without touching what asdf has installed, and that
-# command -- not this file -- is the conclusive floor check (CONTRIBUTING.md,
-# README.md "Requirements").
+# throwaway interpreter checks better: put `uv python find 3.9` first on PATH
+# and run function mode's tests, as the `worker` job does (CONTRIBUTING.md).
 #
-# The harness is stdlib-only, so nothing is installed for either number.
+# The worker is stdlib-only, so nothing is installed for either number.
 python 3.11.11

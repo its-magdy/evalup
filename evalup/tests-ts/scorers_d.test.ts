@@ -720,12 +720,11 @@ const JSON_CLI_SCRIPTS = [...SCORERS, "build_review_viewer.py", "score_agreement
 // Every script with a CLI owes --version/--help: both non-scorers stamp the harness version into artifacts that runs
 // get compared against, so a silent drift there is a comparability bug. convert_suite is only in THIS set: its input
 // is a directory of YAML, not JSON, so malformed JSON is not malformed input to it. judge_run takes a subcommand
-// first, so a bare garbage path is a usage error, not malformed JSON; tests/test_judge_run.py owns its error
-// contract. rule_report takes a run DIRECTORY and a required --profile; tests/test_business_rules.py owns its error
-// contract. write_artifact reads Markdown, not JSON; tests/test_write_artifact.py owns its error contract.
-// prelook_fix takes a state directory; tests/test_prelook_fix.py owns it. candidate, seal_record and
-// cluster_failures (#143) take subcommands or directories; tests/test_optimize_tools.py owns their error contracts.
-// (Those files move to tests-ts/ in their own lanes of stage 6, under the same names.)
+// first, so a bare garbage path is a usage error, not malformed JSON; judge_run.test.ts owns its error contract.
+// rule_report takes a run DIRECTORY and a required --profile; business_rules.test.ts owns its error contract.
+// write_artifact reads Markdown, not JSON; write_artifact.test.ts owns its error contract. prelook_fix takes a
+// state directory; prelook_fix.test.ts owns it. candidate, seal_record and cluster_failures (#143) take
+// subcommands or directories; optimize_tools.test.ts owns their error contracts.
 const CLI_SCRIPTS = [...JSON_CLI_SCRIPTS, "convert_suite.py", "judge_run.py", "rule_report.py", "write_artifact.py",
   "prelook_fix.py", "candidate.py", "seal_record.py", "cluster_failures.py"];
 

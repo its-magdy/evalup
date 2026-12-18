@@ -13,7 +13,7 @@
 # a baseline every gating failure closes the gate.
 #
 # This file is also the plugin repository's own acceptance test:
-# tests/run_template.py runs every `run:` step below verbatim (all but
+# tests-ts/tools/run_template.ts runs every `run:` step below verbatim (all but
 # start-app, which it swaps for the quickstart's server) against
 # examples/quickstart, in that repository's CI; the `uses:` steps it does not
 # run. So keep shell in `run:` steps

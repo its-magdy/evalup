@@ -5,7 +5,7 @@
 # cooldown.
 #
 # No Python ecosystem is listed on purpose: the harness is stdlib-only at
-# runtime, and the dev tools (ruff, pytest) are resolved fresh by uv on every
+# runtime, and the dev tool (ruff) is resolved fresh by uv on every
 # run.
 version: 2
 updates:

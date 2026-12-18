@@ -52,10 +52,9 @@ bin/evalup convert-suite examples/quickstart/.evalup > /tmp/c.json   # from eval
 
 and copy its `adapter`, `capability_matrix`, `profile`, `cases` and `rubrics` into `converted.json`
 (the committed file also carries a `//` comment block the script does not
-write). `tests/test_gate_and_convert.py` asserts the script reproduces the
-committed file exactly, and `TestConversionIsFaithful` checks the file against
-the YAML (where the test's Python has PyYAML; without it the stdlib pairing
-guard still catches a case added to one side and not the other).
+write). `tests-ts/gate_and_convert.test.ts` asserts the script reproduces the
+committed file exactly, and `TestConversionIsFaithful` (`tests-ts/example.test.ts`)
+checks the file against the YAML, read as PyYAML read it.
 
 ## Run it
 
@@ -71,7 +70,7 @@ bun test tests-ts/example.test.ts --timeout=240000   # the same example, as the 
 ```
 
 `--serve` is the app a CI job starts: the repository's CI runs the workflow
-template `ci/github-actions.yml` against it (`tests/run_template.py`).
+template `ci/github-actions.yml` against it (`tests-ts/tools/run_template.ts`).
 
 `demo.ts` starts the demo app on a local port, builds the plan from
 `plan.template.json` + `converted.json`, runs `run_cases.ts`, then `gate.ts`
@@ -203,7 +202,7 @@ maintains. These are omitted, each for a reason:
 | run history (`run_history.ts`) | needs two comparable runs, and a trend is not a golden path |
 | cost (`score_cost.ts`) | a trace-less run cannot be priced **at all** — no `trajectory.json`, no tokens |
 | `tool_selection`, `trajectory`, `authz` | all three read the trace's tool-call log, and there is no trace |
-| conversations (`input.turns`) | the demo app keeps no conversation, so its adapter declares no `invocation.conversation`; `tests/test_multi_turn.py` drives the stub apps that do |
+| conversations (`input.turns`) | the demo app keeps no conversation, so its adapter declares no `invocation.conversation`; `tests-ts/multi_turn.test.ts` drives the stub apps that do |
 | `expect.state`, `seed_state`, `available_tools`, `excluded_tools` | RESERVED: declared in the case format, scored by nothing |
 
 ## Why nothing here is a stored run

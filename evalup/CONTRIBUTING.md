@@ -25,43 +25,38 @@ bun run test          # bun test --parallel --timeout=30000: tests-ts/ only (bun
 `bun run test`, not a bare `bun test`: Bun 1.4.3 ignores bunfig.toml's
 `[test] timeout`, so the 30 s floor the subprocess-heavy tests need is a flag
 in package.json's `test` script, the same one CI passes. A test that waits on
-purpose sets its own limit.
+purpose sets its own limit. It is both the fast loop and the conclusive run:
+CI's `ts` job runs the same command.
 
-```sh
-python3 -m unittest discover -s tests
-```
-The Python suite from before the TypeScript port, ~8 min, the conclusive run of
-it. It drives the TypeScript CLIs: every start goes through
-`tests/_cli.py`'s `cli("x")`, which is `bin/evalup`'s argv without the
-dispatcher. Its files move to `bun:test` one at a time, and once none is left
-Python leaves the development tools too. Until then it needs Python 3.9 or
-newer (the dev pin is `.tool-versions`; CI keeps a 3.9 leg because
-`_function_worker.py` runs on the user's own interpreter), Bun on `PATH`, and
-`node` for eleven
-review-viewer tests that boot the page's JS (they skip without it: check the
-skip count). For a faster loop, CI's four shards side by side:
+Some tests start Python, because their subject is Python: function mode's
+worker (`scripts/_function_worker.py`), faultdesk (`examples/faultdesk/`), the
+harnesses that close a pipe's reader, and the check that the remaining Python
+parses under the 3.9 floor. They run `python3`, or `$EVALUP_TEST_PYTHON` when
+it is set, 3.9 or newer; the dev pin is `.tool-versions`. CI's `worker` job
+runs function mode's tests on 3.9 and 3.13 (`bun test --timeout=30000 -t
+'[Ff]unction[ _]?[Mm]ode'`); to run them on the floor locally, put a 3.9
+`python3` first on `PATH` (`uv python find 3.9` gives one).
 
-```sh
-python3 tests/run_shards.py
-```
-It reads the shard globs from `.github/workflows/ci.yml`'s `SHARD_*` env, so
-it cannot drift from CI, and refuses to run when a test file is in no shard or
-two. It is **not** conclusive: before you call a change done, run the serial
-command above. pytest-xdist stays out: it pickles a subTest's parameters, and one test
-passes a `PosixPath`, which it cannot.
+The tests were ported from a Python suite in stage 6 (umbrella #220), with
+the same class and test names. Comments in `tests-ts/` cite its files
+(`tests/test_x.py`) and the stage's plan (`docs/stage-6-plan.md §N`, "plan
+§N"). Both were deleted when the stage closed; read them at the last commits
+that had them: `git show 52550cd:evalup/tests/test_x.py`, `git show
+a47da38:evalup/docs/stage-6-plan.md`.
 
 ```sh
 ruff check --config ruff.toml .
 ```
-For the Python that remains: the tests, their fake apps, and
-`scripts/_function_worker.py`. `--config` is not decoration. `pyproject.toml`
-is a sibling, and when both exist **`ruff.toml` wins and a `[tool.ruff]` table
-in `pyproject.toml` is ignored silently.**
+For the Python that remains: `scripts/_function_worker.py` (it ships),
+`examples/faultdesk/faultdesk.py`, `evals/fixtures/helpdesk_server.py` and the
+golden generators in `tests-ts/golden-gen/`. `--config` is not decoration.
+`pyproject.toml` is a sibling, and when both exist **`ruff.toml` wins and a
+`[tool.ruff]` table in `pyproject.toml` is ignored silently.**
 
 There are **31** CLIs in `scripts/` (every `.ts` not underscore-prefixed,
 besides `evalup.ts`, the dispatcher) and each must answer `--help` with rc=0
 *and* non-empty output; `evalup.ts` lists them in a static table, and
-`tests/test_bin.py` diffs the table against the directory.
+`tests-ts/bin.test.ts` diffs the table against the directory.
 
 ## The runtime, and why it looks like this
 
@@ -129,7 +124,7 @@ there for a measured reason:
 No flag closes **`BUN_OPTIONS`** (`BUN_OPTIONS="--preload x"` still preloads),
 so `bin/evalup` unsets it; every child is started with the environment the
 process began with, so none has it either. A direct `bun scripts/x.ts` with it
-set is preloaded: that start is the caller's own. `tests/test_bin.py` starts
+set is preloaded: that start is the caller's own. `tests-ts/bin.test.ts` starts
 every path above from a directory with a hostile `bunfig.toml` and
 `tsconfig.json` and with `BUN_OPTIONS` set. `hooks/check-bun.sh` (SessionStart)
 warns once when Bun is missing or too old; it never blocks.
@@ -173,7 +168,7 @@ it is Linux-only.
   for `_`, and passes everything through. A headless spike (#41, 2026-11-22)
   showed the rule approves it, both as a user rule and from a skill. It
   replaced two `python3 <path>` rules (quoted and unquoted) that matched one
-  literal command only. `tests/test_plugin_layout.py` pins the rule and
+  literal command only. `tests-ts/plugin_layout.test.ts` pins the rule and
   refuses a `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/…` call in a skill. A
   `cd … &&` prefix still falls outside any rule, and so does a variable
   Claude Code cannot check, so the preamble forbids both. The grant lapses at
@@ -192,7 +187,7 @@ it is Linux-only.
   in the final message) are written; later changes are Edits. It writes
   `.md` files inside `--state-dir` only, and `--move` deletes only a
   regular file under `<state>/drafts/`, so a pre-approved call cannot touch
-  a run's records or anything outside the state. `tests/test_plugin_layout.py` pins both call sites.
+  a run's records or anything outside the state. `tests-ts/plugin_layout.test.ts` pins both call sites.
 - **optimize's bookkeeping goes through scripts, never git or hand edits**
   (#143): `evalup candidate begin|diff|revert` snapshots and restores the
   surface files by copy and sha256 (no git), `candidate gate` saves the
@@ -201,7 +196,7 @@ it is Linux-only.
   `evalup cluster-failures` writes `clusters.json` for a non-holdout run.
   None of them reads a file under a holdout run's `cases/`, and `candidate`
   refuses any path inside the state location. The prompt edit itself stays
-  an Edit that asks. `tests/test_optimize_tools.py` pins the calls.
+  an Edit that asks. `tests-ts/optimize_tools.test.ts` pins the calls.
 - **A skill that loads another lists it as `Skill(evalup:<name>)`** in its
   `allowed-tools` — loading a skill that has its own `allowed-tools` needs
   approval, and headless a prompt is a silent denial. Pinned by the same test.
@@ -219,14 +214,14 @@ it is Linux-only.
   blow-ups and the int-digit limit are all exit 2. Only the review viewer loads
   leniently, because its job is to show whatever a run holds.
 - **The first session's plugin text has a budget: 25,000 tokens**, counted
-  as words × 1.33 by `tests/test_context_budget.py` over the four SKILL.md
+  as words × 1.33 by `tests-ts/context_budget.test.ts` over the four SKILL.md
   files on the start → discover → generate → run path and the references
   they read unconditionally. A new pointer from that path to a plugin file
   fails the test until the file is counted or given the condition under
   which it is read; prose that is not needed on a first session goes into
   a reference read on that condition, not into the skills.
 - **`docs/runner-contract.md` is the runner's spec and it WINS** over any skill
-  prose. It holds rules only (≤ 15,000 tokens, `tests/test_prose_budget.py`); the reasons (its nine 2026-09-08 decisions
+  prose. It holds rules only (≤ 15,000 tokens, `tests-ts/prose_budget.test.ts`); the reasons (its nine 2026-09-08 decisions
   among them) are in its git history — `git log -p docs/runner-contract.md`,
   before the #42 trim — so read that before reopening one. **Four tests read that file at
   run time** — they exec §9(b)'s python block, parse §6's `# only when:`
@@ -266,9 +261,9 @@ it is Linux-only.
   `plugin.json` and `_common.HARNESS_VERSION`, renames the CHANGELOG's
   `[Unreleased]` section to the dated version (leaving a fresh, empty
   `[Unreleased]` above it) and condenses it to what the release contains
-  (≤ 2,000 tokens, `tests/test_prose_budget.py`; the long form stays in
+  (≤ 2,000 tokens, `tests-ts/prose_budget.test.ts`; the long form stays in
   git history), and moves `ci/github-actions.yml`'s `EVALUP_REF`
-  to `v<version>` (`test_ci_template` refuses anything else). Once it is on
+  to `v<version>` (`tests-ts/ci_template.test.ts` refuses anything else). Once it is on
   `main`, publish a GitHub release `v<version>` on that commit, in the same
   sitting: until then, a template copied from `main` fails at `git fetch`.
   Releases are immutable here, so the tag cannot be redone: check the commit
@@ -290,7 +285,7 @@ it is Linux-only.
 `simulations/` directory, and only after `sim-run begin
 --experimental-simulate` wrote `simulations/experiment.json`. Nothing on
 the decision path (the runner, `gate.ts`, `stats.ts`, `run_history.ts`,
-the seal, optimize) reads that directory, and `tests/test_sim_run.py`
+the seal, optimize) reads that directory, and `tests-ts/sim_run_b.test.ts`
 pins it byte for byte. The flag is never a plan key or a profile default.
 `simulations-measured.json` ships with the plugin and `sim-run` only
 reads it: an entry lands by PR, citing the #33 comment that holds its
@@ -364,7 +359,7 @@ scripted rule reaches a gate only through its case's own verdict; a judged
 one never does in v1. `SCORING_VERSION` and `JUDGE_VERSION` did not move.
 The quickstart's rule quotes are checked against the `file:line` their
 source names, so moving the fixture's `SYSTEM_PROMPT_FRAGMENTS` in
-`tests/test_example.py` means updating `profile.yaml` (and regenerating
+`tests-ts/support/helpdesk.ts` means updating `profile.yaml` (and regenerating
 `converted.json`). "Never gates" has one exception, by design of `gate.ts`
 (not to be changed for this): `--min-pass-rate` counts every scored
 non-canary case, so a `gating: false` case on an unconfirmed rule moves
@@ -379,7 +374,7 @@ band. **Do not wire one up without a scorer that reads it.**
 
 ## The worked example
 
-`examples/quickstart/`, driven by `tests/test_example.py`. Its inputs are
+`examples/quickstart/`, driven by `tests-ts/example.test.ts`. Its inputs are
 committed and its run is NOT: edit any YAML there and you must regenerate
 `converted.json` (the one-liner is in its README) or a test fails.
 `validate_cases.ts --strict` over it must stay at **0 errors and 0 warnings**.

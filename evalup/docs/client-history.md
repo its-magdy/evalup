@@ -1,7 +1,7 @@
 # Client-sent history — design
 
 **Status:** **built** (2026-11-25) to this design, with §10's decisions;
-proven by stub apps (`tests/test_sent_history.py`) and live (§8):
+proven by stub apps (`tests-ts/sent_history.test.ts`) and live (§8):
 `text-only` on 2026-11-27, `carried` on 2026-11-29 on a copy of the same
 app patched to read tool parts. The `openai` preset is proven by stubs only. The rules are in `runner-contract.md` §1.1/§4/§7.1 and
 `adapter-contract.md`; §11 says what the code settled that this left open.
@@ -246,8 +246,8 @@ every case.
 
 ## 7. Tests
 
-Stub apps, each a few lines beside `tests/test_multi_turn.py`'s
-`LicenceApp`:
+Stub apps, each a few lines beside the multi-turn tests' `LicenceApp`
+(`tests-ts/fixtures/lane4-multi_turn.ts`):
 
 - **Remembers only from the history:** stateless; answers a turn-2 question
   from a fact found in the posted array, "which one?" otherwise. It signs
@@ -273,11 +273,11 @@ Stub apps, each a few lines beside `tests/test_multi_turn.py`'s
   containing `<uuid>` is carried unchanged.
 
 Pre-flight: one test per refusal in §2. **Tests that move:**
-`TestConversationPreflight` (the new keys and `style: none`), `test_sse.py`
-(the `items` field), `test_probe.py` (the history check). No contract-reading
+`TestConversationPreflight` (the new keys and `style: none`), `sse.test.ts`
+(the `items` field), `probe.test.ts` (the history check). No contract-reading
 test moves, since no file joins the tree. `adapter-contract.md` is read on a
 first session, so its new lines count against the 25,000-token budget
-(`test_context_budget.py`), and discover's pointer to this file needs a
+(`context_budget.test.ts`), and discover's pointer to this file needs a
 condition ("client-sent history only").
 
 ## 8. A live proof

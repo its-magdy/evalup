@@ -222,8 +222,7 @@ From `evalup/`:
 
 ```bash
 bun install --frozen-lockfile && bun run typecheck && bun run lint:ts
-bun test                                                 # tests-ts/
-python3 -m unittest discover -s tests                    # the Python suite, driving the CLIs
+bun run test                                             # tests-ts/, in parallel
 ruff check --config ruff.toml .                          # --config is required
 ```
 

@@ -341,7 +341,7 @@ cases/<case-id>/
 - `REQUIRED_IF` is keyed by bare filename today, so `turns/<t>/trajectory.json`
   cannot carry its own condition. It becomes keyed by path pattern
   (`turns/*/trajectory.json`), and the test's regex
-  (`tests/test_run_cases.py:64`, which today matches one bare filename per
+  (in `tests-ts/run_cases_d.test.ts`, which matches one bare filename per
   line) learns those paths. The `repeats/` line keeps today's colon-less
   form on purpose, as `repeats/<n>/` does now.
 - `--verify` learns the `turns/` rule: present iff the case is multi-turn,

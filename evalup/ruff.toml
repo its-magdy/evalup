@@ -1,10 +1,12 @@
 # Lint config for the evalup plugin.
 #
-# Since 0.4.0 the CLIs are TypeScript; what is linted here is the Python that
-# remains: the tests and their fake apps until they move to bun:test, and
-# scripts/_function_worker.py, which ships. target-version is the load-bearing
-# line: the worker runs on the user's own interpreter, 3.9 or newer, so a 3.10+
-# idiom there breaks function mode. Pinning py39 makes that a checked claim.
+# Since 0.4.0 the CLIs are TypeScript, and since stage 6 the tests are bun:test.
+# What is linted here is the Python that remains: scripts/_function_worker.py,
+# which ships; examples/faultdesk/faultdesk.py, #33 2b's measured fixture;
+# evals/fixtures/helpdesk_server.py, the plugin evals' app; and the golden
+# generators in tests-ts/golden-gen/. target-version is the load-bearing line:
+# the worker runs on the user's own interpreter, 3.9 or newer, so a 3.10+ idiom
+# there breaks function mode. Pinning py39 makes that a checked claim.
 target-version = "py39"
 line-length = 88
 
@@ -24,9 +26,3 @@ preview = true
 #   SIM     - the simplifications reviews keep flagging by hand
 #   PLW1514 - see the preview note above
 select = ["E", "W", "F", "I", "UP", "B", "SIM", "PLW1514"]
-
-[lint.per-file-ignores]
-# Tests: the explicit .encode("utf-8") in the locale tests is the subject under
-# test, not redundancy (UP012), and a lambda fixture builder reads better inline
-# than a nested def (E731).
-"tests/*.py" = ["UP012", "E731"]

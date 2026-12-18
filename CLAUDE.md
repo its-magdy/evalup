@@ -15,14 +15,18 @@ documents named below, not here.
   `simulated-user`, `test-generator`, `trace-analyzer`), 31 TypeScript CLIs
   on Bun ≥ 1.4.3 in `scripts/` (each an `evalup <name>` subcommand through
   `bin/evalup` → `scripts/evalup.ts`; `_*.ts` are shared modules;
-  `_function_worker.py` is the one Python left, for function mode), a
+  `_function_worker.py` is the one Python that ships, for function mode), a
   SessionStart hook (`hooks/check-bun.sh`), specs in `docs/`, the worked example in `examples/quickstart/`,
-  five `claude plugin eval` cases in `evals/`.
+  five `claude plugin eval` cases in `evals/`, the `bun:test` suite in
+  `tests-ts/`. Python left besides the worker: faultdesk
+  (`examples/faultdesk/`, #33 2b's fixture), the evals' app, and the golden
+  generators (`tests-ts/golden-gen/`).
 - **`EVAL-DESIGN-RECOMMENDATION.md`** + **`research/`** — why the plugin works
   the way it does. Authoritative for *direction*, not for current state.
-- **`.github/workflows/ci.yml`** — ~1 min since 2026-10-09 (was ~4): the
-  suite runs as four shards in `parallel:` steps, guarded so a test file in no
-  shard fails the job. Actions SHA-pinned (the repo requires it), Dependabot
+- **`.github/workflows/ci.yml`** — jobs `worker` (function mode's tests on
+  Python 3.9 and 3.13, asserting 10 ran), `lint` (ruff), `cli-help`,
+  `ci-template`, `ts` (tsc, oxlint, `bun test --parallel` on two Bun legs),
+  gathered by `ci-ok`. Actions SHA-pinned (the repo requires it), Dependabot
   bumps them monthly, every job on `ubuntu-24.04` (26.04 has no 3.9 build).
   actionlint cannot parse `parallel:` yet (rhysd/actionlint#693). **Never
   report CI as green without reading the run** (`gh run list`).
@@ -36,9 +40,7 @@ short version:
 ```sh
 cd evalup
 bun install --frozen-lockfile && bun run typecheck && bun run lint:ts
-bun test                                                 # tests-ts/
-python3 -m unittest discover -s tests                    # the Python suite, driving the TS CLIs
-python3 tests/run_shards.py      # CI's 4 shards in parallel; not conclusive
+bun run test                                             # tests-ts/, --parallel: the conclusive run
 ruff check --config ruff.toml .                          # --config is required
 ```
 
@@ -123,8 +125,8 @@ ruff check --config ruff.toml .                          # --config is required
 - **The TypeScript cutover** (2026-12-17, stage 5-B of the port, umbrella
   #220): the CLIs are TypeScript on Bun ≥ 1.4.3 and `scripts/*.py` is gone
   but `_function_worker.py`; `bin/evalup` is POSIX `sh` → `scripts/evalup.ts`;
-  the Python tests drive the TS through `tests/_cli.py` (stage 6 moves them
-  to `bun:test`); user-visible differences in
+  the Python tests drove the TS through `tests/_cli.py` until stage 6 moved
+  them to `bun:test`; user-visible differences in
   `evalup/docs/python-differences.md`; v0.4.0, `scoring_version` still 1.
   Health on the cutover branch: `bun test` 527 pass, typecheck and oxlint
   clean, the Python suite 1636 pass serially on 3.14, ruff clean, all 31
