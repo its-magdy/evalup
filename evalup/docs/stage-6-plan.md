@@ -393,6 +393,9 @@ Recorded by the lane 0 PR, where §2 was silent or did not fit.
   `at()` (throws) or `get()` (returns null). An object-literal key that looks
   like an integer is refused too, because JavaScript reorders it. Write that
   dict as `new PyDict([...])`.
+- **Lane branches are `stage-6-lane-<n>`, not `stage-6/lane-<n>`.** A ref
+  `refs/heads/stage-6/…` cannot exist next to the branch `stage-6`, and
+  the push is refused.
 - **Bun kills a timed-out test's children** ("killed 1 dangling process"). A
   fixture that shares a Python child across tests (`beforeAll`) loses it
   when one test times out, and every later test in the file then fails.
