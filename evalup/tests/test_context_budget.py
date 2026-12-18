@@ -35,9 +35,10 @@ import re
 import unittest
 from pathlib import Path
 
+from _fx_budget import tokens  # stage 6, lane 0
+
 ROOT = Path(__file__).resolve().parent.parent
 BUDGET_TOKENS = 25_000
-TOKENS_PER_WORD = 1.33
 
 SKILLS = tuple(f"skills/{name}/SKILL.md"
                for name in ("start", "discover", "generate", "run"))
@@ -140,11 +141,6 @@ def mentioned(rel, known):
         elif name not in APP_FILES:
             unresolved.add(name)
     return found, unresolved
-
-
-def tokens(rel):
-    return len((ROOT / rel).read_text(encoding="utf-8").split()) \
-        * TOKENS_PER_WORD
 
 
 class TestFirstSessionBudget(unittest.TestCase):

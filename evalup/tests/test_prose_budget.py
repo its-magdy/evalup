@@ -16,7 +16,7 @@ import re
 import unittest
 from pathlib import Path
 
-from test_context_budget import tokens
+from _fx_budget import tokens  # stage 6, lane 0
 
 ROOT = Path(__file__).resolve().parent.parent
 

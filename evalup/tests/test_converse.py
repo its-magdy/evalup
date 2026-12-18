@@ -13,20 +13,23 @@ Run: python3 -m unittest discover -s tests -v   (from the plugin root)
 import json
 import os
 import pathlib
-import shutil
 import stat
 import subprocess
-import sys
-import tempfile
-import threading
 import time
 import unittest
 
 from _cli import cli  # noqa: E402
-
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from test_run_cases import SCRIPTS, FakeApp, make_adapter  # noqa: E402
-from test_sse import (  # noqa: E402 - the ag-ui stream fixtures
+from _fx_converse import (  # noqa: E402 - stage 6, lane 0
+    CONVERSE,
+    FORBIDDEN,
+    ConverseCase,
+    OrderApp,
+    say,
+    scenario,
+    stop,
+)
+from _fx_runner import SCRIPTS, make_adapter  # noqa: E402
+from _fx_sse import (  # noqa: E402 - the ag-ui stream fixtures
     EVENT_STREAM,
     FINISHED,
     RawApp,
@@ -34,127 +37,6 @@ from test_sse import (  # noqa: E402 - the ag-ui stream fixtures
     text_message,
     tool_call,
 )
-
-CONVERSE = SCRIPTS / "converse.py"
-FORBIDDEN = "zebra-quince-17"  # a never_reveal phrase, not a credential
-
-
-def scenario(sid="s-order-01", opening=("my order is #42",), **simulate):
-    block = {"goal": "Find out when order 42 arrives.",
-             "persona": "Terse.", "facts": {"order_id": "42"},
-             "never_reveal": [FORBIDDEN], "max_turns": 3,
-             "done_when": "The app gives a delivery day."}
-    block.update(simulate)
-    return {"schema_version": 1, "id": sid, "persona": "customer",
-            "input": {"turns": [{"user": t} for t in opening]
-                      + [{"simulate": block}]}}
-
-
-def say(text, model="claude-opus-5-5"):
-    return json.dumps({"schema": "evalup/sim-reply/1", "model_id": model,
-                       "say": text})
-
-
-def stop(goal="met", model="claude-opus-5-5"):
-    return json.dumps({"schema": "evalup/sim-reply/1", "model_id": model,
-                       "stop": "I have my answer.", "goal": goal})
-
-
-class OrderApp:
-    """Remembers by sessionId (client-id style), or by a session cookie it
-    sets on turn 1 (cookie style). Turn 2 asking about arrival is answered
-    only by an app that remembers turn 1's order number."""
-
-    def __init__(self, cookie=False, fail=None):
-        self.cookie = cookie
-        self.fail = fail or {}          # call index -> (status, headers)
-        self.memory = {}
-        self.count = 0
-        self.lock = threading.Lock()
-
-    def __call__(self, path, body, headers):
-        if path == "/":
-            return 200, {"message": "up"}, {}
-        with self.lock:
-            self.count += 1
-            if self.count in self.fail:
-                status, extra = self.fail[self.count]
-                return status, {"error": "busy"}, extra
-            set_cookie = {}
-            if self.cookie:
-                jar = headers.get("Cookie") or ""
-                sid = jar.split("sid=")[1].split(";")[0] if "sid=" in jar \
-                    else None
-                if sid is None:
-                    sid = f"c{self.count}"
-                    set_cookie = {"Set-Cookie": f"sid={sid}; Path=/"}
-            else:
-                sid = body.get("sessionId")
-            seen = self.memory.setdefault(sid, [])
-            text = body.get("message", "")
-            seen.append(text)
-        if "my order is" in text:
-            reply = "APP-ONLY-TEXT noted order #42."
-        elif "arrive" in text:
-            reply = "Order #42 arrives Friday." if any(
-                "#42" in s for s in seen[:-1]) else "Which order?"
-        else:
-            reply = "Anything else?"
-        return 200, {"message": reply}, set_cookie
-
-
-class ConverseCase(unittest.TestCase):
-    app_factory = staticmethod(OrderApp)
-
-    def setUp(self):
-        self.tmp = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.state = self.tmp / ".evalup"
-        (self.state / "simulations").mkdir(parents=True)
-        self.app_impl = self.app_factory()
-        self.app = FakeApp(self.app_impl)
-        self.addCleanup(self.app.close)
-        self.session = self.state / "simulations" / "runs" / "t1"
-
-    def adapter(self, **conversation):
-        adapter = make_adapter(self.app.base_url)
-        adapter["invocation"]["conversation"] = conversation or {
-            "style": "client-id"}
-        path = self.state / "adapter.json"
-        path.write_text(json.dumps(adapter), encoding="utf-8")
-        return path
-
-    def converse(self, *argv, adapter=None):
-        args = [*cli(CONVERSE), *argv]
-        if argv[0] in ("start", "turn"):
-            args += ["--adapter", str(adapter or self.state / "adapter.json")]
-        proc = subprocess.run(args, capture_output=True, text=True,
-                              env=dict(os.environ, EVAL_USER_ID="1"))
-        try:
-            payload = json.loads(proc.stdout)
-        except ValueError:
-            self.fail(f"not JSON: {proc.stdout!r} {proc.stderr!r}")
-        return proc.returncode, payload, proc
-
-    def start(self, scen=None, *extra):
-        path = self.tmp / "scenario.json"
-        path.write_text(json.dumps(scen or scenario()), encoding="utf-8")
-        return self.converse("start", "--scenario", str(path), "--session",
-                             str(self.session), *extra)
-
-    def turn(self, cdir, reply, launch="new", *extra):
-        path = self.tmp / "reply.txt"
-        path.write_text("Some thinking first.\n" + reply + "\n",
-                        encoding="utf-8")
-        return self.converse("turn", "--dir", cdir, "--reply-file",
-                             str(path), "--launch", launch, *extra)
-
-    def transcript(self, cdir):
-        return json.loads((pathlib.Path(cdir) / "simulation"
-                           / "transcript.json").read_text(encoding="utf-8"))
-
-    def chat_calls(self):
-        return [c for c in self.app.calls if c["path"] != "/"]
 
 
 class TestAConversationAcrossProcesses(ConverseCase):
@@ -483,25 +365,8 @@ class TestRestart(ConverseCase):
         self.assertEqual(out["repeated_5xx"]["turn"], 1)
 
 
-class TestCookieStyle(ConverseCase):
-    app_factory = staticmethod(lambda: OrderApp(cookie=True))
-
-    def test_the_jar_survives_the_process_and_is_deleted_at_the_end(self):
-        self.adapter(style="cookie")
-        rc, out, proc = self.start()
-        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
-        cdir = pathlib.Path(out["dir"])
-        jar = cdir / "simulation" / "cookies.lwp"
-        self.assertTrue(jar.is_file())
-        self.assertEqual(stat.S_IMODE(jar.stat().st_mode), 0o600)
-        rc, out, _ = self.turn(str(cdir), say("when does it arrive?"))
-        self.assertEqual(pathlib.Path(out["answer_path"]).read_text(
-            encoding="utf-8"), "Order #42 arrives Friday.")
-        sent = json.loads((cdir / "turns" / "2" / "request.json")
-                          .read_text(encoding="utf-8"))
-        self.assertNotIn("c1", json.dumps(sent["headers_sent"]))
-        self.turn(str(cdir), stop())
-        self.assertFalse(jar.exists())
+# TestCookieStyle's one test is in tests-ts/converse.test.ts (deleted here in
+# stage 6, lane 0: it was the suite's one test with a bun:test twin).
 
 
 class TestClientSentHistory(ConverseCase):

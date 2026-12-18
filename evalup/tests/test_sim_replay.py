@@ -20,8 +20,8 @@ import unittest
 from _cli import cli  # noqa: E402
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from test_converse import ConverseCase, say, scenario, stop  # noqa: E402
-from test_run_cases import RUNNER, SCRIPTS  # noqa: E402
+from _fx_converse import ConverseCase, say, scenario, stop  # noqa: E402
+from _fx_runner import RUNNER, SCRIPTS  # noqa: E402
 
 sys.path.insert(0, str(SCRIPTS))
 

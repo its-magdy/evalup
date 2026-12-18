@@ -19,13 +19,13 @@ import threading
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from test_multi_turn import ConversationCase, with_conversation  # noqa: E402
-from test_run_cases import (  # noqa: E402 - the shared fixtures
+from _fx_multi_turn import ConversationCase, with_conversation  # noqa: E402
+from _fx_runner import (  # noqa: E402 - the shared fixtures
     SCRIPTS,
     make_case,
     make_plan,
 )
-from test_sse import (  # noqa: E402
+from _fx_sse import (  # noqa: E402
     EVENT_STREAM,
     FINISHED,
     INTERRUPT,

@@ -19,7 +19,7 @@ import unittest
 from _cli import cli  # noqa: E402
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from test_example import ROOT, ExampleCase  # noqa: E402
+from _fx_example import ROOT, ExampleCase  # noqa: E402 - stage 6, lane 0
 
 SCRIPTS = ROOT / "scripts"
 EXAMPLE = ROOT / "examples" / "quickstart"

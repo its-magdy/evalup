@@ -23,10 +23,10 @@ import unittest
 from _cli import cli  # noqa: E402
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from test_example import ROOT, ExampleCase  # noqa: E402
-from test_judge_run import JudgeRunTest  # noqa: E402
-from test_run_cases import make_adapter  # noqa: E402
-from test_sse import (  # noqa: E402
+from _fx_example import ROOT, ExampleCase  # noqa: E402 - stage 6, lane 0
+from _fx_judge import JudgeRunTest  # noqa: E402
+from _fx_runner import make_adapter  # noqa: E402
+from _fx_sse import (  # noqa: E402
     EVENT_STREAM,
     FINISHED,
     RawApp,

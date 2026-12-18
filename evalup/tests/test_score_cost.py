@@ -1219,7 +1219,7 @@ class TestAgainstTheRealRunner(unittest.TestCase):
     would keep passing if the normalizer renamed `llm_calls[].usage`."""
 
     def test_a_real_traced_run_is_priced_from_its_own_artifacts(self):
-        from test_run_cases import FakeApp, make_case, make_plan, otlp, span
+        from _fx_runner import FakeApp, make_case, make_plan, otlp, span
 
         trace_id = "4bf92f3577b34da6a3ce929d0e0e4736"
         tmp = pathlib.Path(tempfile.mkdtemp())
@@ -1274,7 +1274,7 @@ class TestAgainstTheRealRunner(unittest.TestCase):
     def test_a_real_holdout_run_is_priced_in_aggregate_only(self):
         """#141 on the runner's own artifacts: the sealed ids come from
         verdicts.jsonl, are confirmed by verdict.json, and stay unsaid."""
-        from test_run_cases import FakeApp, make_case, make_plan, otlp, span
+        from _fx_runner import FakeApp, make_case, make_plan, otlp, span
 
         # One trace id per request (the health check's first): a case that
         # reused an earlier case's id would read no trace (#195).

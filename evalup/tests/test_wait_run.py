@@ -225,7 +225,7 @@ class WaitRunTest(unittest.TestCase):
         scripts/evalup.ts run-cases ...`, so no run_cases.ts token is in the
         process table. A real runner started that way, waiting on
         --not-before (it writes nothing yet), is alive: exit 3, not 2."""
-        from test_run_cases import make_case, make_plan
+        from _fx_runner import make_case, make_plan
         state = pathlib.Path(self._tmp.name) / "state"
         state.mkdir()
         plan = make_plan(state, "http://127.0.0.1:9", cases=[

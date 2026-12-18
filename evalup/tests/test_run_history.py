@@ -668,7 +668,7 @@ class TestAgainstTheRealRunner(unittest.TestCase):
     """
 
     def test_two_real_runs_form_one_series_with_a_pass_rate(self):
-        from test_run_cases import FakeApp, make_plan, ok_responder
+        from _fx_runner import FakeApp, make_plan, ok_responder
 
         tmp = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, True)

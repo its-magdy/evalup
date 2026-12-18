@@ -23,7 +23,7 @@ import unittest
 from _cli import cli  # noqa: E402
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from test_run_cases import (  # noqa: E402 - the shared fixtures
+from _fx_runner import (  # noqa: E402 - the shared fixtures
     SCRIPTS,
     FakeApp,
     RunnerCase,
