@@ -1,33 +1,37 @@
-// tests/test_exec.py's in-process tests, on scripts/_exec.ts: TestCheckConfig, TestEnvAndCommand, TestRun,
-// TestDetachedGrandchild and TestSigterm, same names and count. The rest of the file (the ExecRunnerCase classes)
-// starts run_cases and stays Python until run_cases is ported.
+// tests/test_exec.py, all of it. The in-process tests on scripts/_exec.ts (TestCheckConfig, TestEnvAndCommand,
+// TestRun, TestDetachedGrandchild, TestSigterm) came first; the ExecRunnerCase classes, which start run_cases with an
+// exec app, followed in stage 6 (lane 4), same class and test names, same assertions through support/assert.ts.
 //
-// tests/exec_shim.py stays Python: it is the app the calls start, with the interpreter twins.ts names (Python 3.11
-// in CI's ts job). Two Python tests patch a module constant (mock.patch.object STDOUT_CAP_BYTES = 64,
-// STDERR_KEEP_BYTES = 40); an ES module's constants cannot be patched, so their twins reach the same paths with the
-// real sizes: a stdout one byte over 16 MiB, and a 64 KiB stderr window that starts 10 characters before the
-// secret's end. run() is async here, so the TestRun twins await it.
+// The stand-in app is tests-ts/fixtures/lane4-exec_shim.ts, a Bun script started with the plugin's flags (bunArgv),
+// ported from tests/exec_shim.py: exec mode is language-agnostic. Two Python tests patch a module constant
+// (mock.patch.object STDOUT_CAP_BYTES = 64, STDERR_KEEP_BYTES = 40); an ES module's constants cannot be patched, so
+// their twins reach the same paths with the real sizes: a stdout one byte over 16 MiB, and a 64 KiB stderr window
+// that starts 10 characters before the secret's end. run() is async here, so the TestRun twins await it. This file
+// serves fake apps (runnerFixture), so nothing in it may block in spawnSync (support/no-spawnsync.test.ts).
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import * as ex from "../scripts/_exec.ts";
-import { findExecutable, osPath } from "../scripts/_common.ts";
-import { type JsonValue, type PyDict, dumps, loads, pyDict } from "../scripts/_pyjson.ts";
+import { osPath } from "../scripts/_common.ts";
+import { type JsonValue, PyDict, dumps, loads, pyDict } from "../scripts/_pyjson.ts";
 import { toNumber } from "../scripts/_pynum.ts";
 import { pyRepr } from "../scripts/_pystr.ts";
-import { PYTHON, ROOT } from "./twins.ts";
+import { assertEqual, assertFalse, assertGreaterEqual, assertIn, assertNotIn, assertTrue, subTests } from "./support/assert.ts";
+import { BUN, ROOT, bunArgv, cli, run } from "./support/proc.ts";
+import { RUNNER, makeCase, makePlan, pd, runnerFixture } from "./support/runner.ts";
+import { conversationCase } from "./fixtures/lane4-multi_turn.ts";
+import { at, dict, jsonLines, put } from "./fixtures/lane4-util.ts";
 
-const SHIM_DIR = join(ROOT, "tests");
-const SHIM = join(SHIM_DIR, "exec_shim.py");
+const SHIM_DIR = join(ROOT, "tests-ts", "fixtures");
+const SHIM = join(SHIM_DIR, "lane4-exec_shim.ts");
 const SECRET = "s3cret-value-0123456789";
 const POSIX = process.platform !== "win32";
-const PY = findExecutable(PYTHON) ?? PYTHON;
 const GRACE = toNumber(ex.DRAIN_GRACE_S);
 
 function shimArgv(...flags: string[]): string[] {
-  return [PY, SHIM, ...flags];
+  return [...bunArgv(SHIM), ...flags];
 }
 
 interface ShimOptions {
@@ -40,7 +44,7 @@ interface ShimOptions {
 function runShim(flags: string[], opts: ShimOptions = {}): Promise<ex.ExecResult> {
   return ex.run(
     shimArgv(...flags),
-    PY,
+    BUN,
     SHIM_DIR,
     opts.env ?? ex.childEnv([]),
     opts.body ?? loads('{"message": "hi"}'),
@@ -377,7 +381,7 @@ describe.skipIf(!POSIX)("TestSigterm", () => {
         script,
         `import * as ex from ${JSON.stringify(join(ROOT, "scripts", "_exec.ts"))};\n` +
           `await ex.run(${JSON.stringify(shimArgv("--misbehave", "sleep", "--pidfile", pidfile))}, ` +
-          `${JSON.stringify(PY)}, ${JSON.stringify(SHIM_DIR)}, ex.childEnv([]), {message: "hi"}, 60);\n`,
+          `${JSON.stringify(BUN)}, ${JSON.stringify(SHIM_DIR)}, ex.childEnv([]), {message: "hi"}, 60);\n`,
       );
       const runner = Bun.spawn([process.execPath, script], { cwd: dir, stdout: "inherit", stderr: "inherit" });
       try {
@@ -433,5 +437,393 @@ describe("TestHugeTimeout", () => {
     }
     expect([(caught as Error).name, (caught as Error).message]).toEqual(["OverflowError", "int too large to convert to float"]);
     expect(performance.now() - t0).toBeLessThan(10_000);
+  });
+});
+
+// -- through the runner ---------------------------------------------------
+
+/** ExecRunnerCase: a run whose app is the exec shim, put into an app root. The root's `exec_shim.ts` is one line
+ * importing the fixture (the Python copied exec_shim.py; a copy here would lose the fixture's relative imports). */
+function execRunnerCase() {
+  const fx = runnerFixture();
+  const paths = { appRoot: "", log: "" };
+  beforeEach(() => {
+    paths.appRoot = join(fx.tmp, "app");
+    mkdirSync(paths.appRoot);
+    writeFileSync(join(paths.appRoot, "exec_shim.ts"), `import ${JSON.stringify(SHIM)};\n`);
+    paths.log = join(fx.tmp, "calls.jsonl");
+  });
+
+  const execPlan = (flags: string[] = [],
+    opts: { cases?: unknown[] | null; tools?: boolean; env?: string[] | null; invocation?: Record<string, unknown> } = {}) => {
+    const plan = makePlan(fx.state, "http://unused.invalid", opts.cases ?? [makeCase("c-0001")]);
+    put(dict(plan, "adapter"), "app", { name: "shim", repo: paths.appRoot });
+    const invocation = pd({
+      mode: "exec",
+      // Relative to the state location (tmp/.evalup), as discover writes it: the app root is a sibling here, `..`
+      // in-tree.
+      exec: { argv: [...bunArgv("exec_shim.ts"), "--log", paths.log, ...flags], cwd: "../app", env: opts.env ?? [] },
+      request_body: '{"message": "<user turn>", ' + '"session_id": "<uuid>"}',
+      response_body: '{"text": "<answer>"}',
+      timeout_s: 5, max_concurrency: 1,
+    });
+    for (const [k, v] of Object.entries(opts.invocation ?? {})) put(invocation, k, v);
+    put(dict(plan, "adapter"), "invocation", invocation);
+    if (opts.tools === true) {
+      put(dict(plan, "adapter"), "traces", { source: "response" });
+      put(plan, "capability_matrix", {
+        routing: { enabled: true },
+        trajectory: { enabled: true },
+        tool_selection: { enabled: true },
+        answer_quality: { enabled: true, judged: "provisional" },
+      });
+    }
+    return plan;
+  };
+
+  const calls = (): JsonValue[] => (existsSync(paths.log) ? jsonLines(readFileSync(paths.log, "utf8")) : []);
+
+  const refused = async (plan: PyDict<unknown>, fragment: string, env?: Record<string, string | null>) => {
+    const [rc, payload, proc] = await fx.invoke(plan, env === undefined ? {} : { env });
+    assertEqual(rc, 3, proc.stdout + proc.stderr);
+    assertIn(fragment, at(payload, "error"));
+    assertEqual(calls(), [], "pre-flight must call nothing");
+    return payload;
+  };
+
+  return { fx, paths, execPlan, calls, refused };
+}
+
+describe("TestEndToEnd", () => {
+  const { fx, paths, execPlan, calls } = execRunnerCase();
+
+  test("test_answer_and_tool_layers_score_through_exec", async () => {
+    const c = makeCase("c-0001");
+    put(dict(c, "expect"), "answer", { must_contain: ["ok: how many?"] });
+    put(dict(c, "expect"), "tools", { subset: ["list_invoices"] });
+    put(dict(c, "expect"), "args", { list_invoices: { unit_id: "U-1" } });
+    const [rc, , proc] = await fx.invoke(execPlan(["--tools"], { cases: [c], tools: true }));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    for (const name of ["http", "answer", "trajectory", "tool_selection"]) {
+      assertEqual(at(verdict, "layers", name, "verdict"), "pass", dumps([name, at(verdict, "layers", name)]));
+    }
+    assertEqual(at(verdict, "verdict"), "pass");
+    const trajectory = fx.read("cases", "c-0001", "trajectory.json");
+    assertEqual(at(trajectory, "trajectory", "tool_calls", 0, "args"), { unit_id: "U-1" });
+    const request = fx.read("cases", "c-0001", "request.json");
+    assertEqual(at(request, "method"), "EXEC");
+    assertEqual(at(request, "headers_sent"), {});
+    assertTrue((at(request, "url") as string).startsWith("exec:"));
+    assertEqual(at(request, "body", "message"), "how many?");
+    // What the command read on stdin is the rendered request body.
+    const all = calls();
+    assertEqual(all.length, 1, "(sent,) = self.calls()");
+    const sent = all[0];
+    assertEqual(at(sent, "message"), "how many?");
+    assertEqual((at(sent, "session_id") as string).length, 36);
+    const manifest = fx.read("manifest.yaml");
+    assertEqual(at(manifest, "invocation", "mode"), "exec");
+    assertTrue(at(manifest, "invocation", "timeout_enforced"));
+    assertEqual(at(manifest, "invocation", "exec", "cwd"), paths.appRoot);
+    assertEqual(at(manifest, "traces", "source"), "response");
+  });
+
+  test("test_a_wrong_tool_fails_and_a_wrong_answer_fails", async () => {
+    const c = makeCase("c-0001");
+    put(dict(c, "expect"), "answer", { must_contain: ["nowhere"] });
+    put(dict(c, "expect"), "tools", { subset: ["get_rooms"] });
+    const [rc, , proc] = await fx.invoke(execPlan(["--tools"], { cases: [c], tools: true }));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const layers = at(fx.read("cases", "c-0001", "verdict.json"), "layers");
+    assertEqual(at(layers, "answer", "verdict"), "fail");
+    assertEqual(at(layers, "trajectory", "verdict"), "fail");
+  });
+});
+
+describe("TestEnvPassthrough", () => {
+  const { fx, execPlan, calls, refused } = execRunnerCase();
+
+  test("test_only_listed_names_reach_the_command", async () => {
+    const [rc, , proc] = await fx.invoke(execPlan([], { env: ["SHIM_TOKEN"] }),
+      { env: { SHIM_TOKEN: "t-123", SHOULD_NOT_LEAK: "x" } });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const seen = at(fx.read("cases", "c-0001", "response.json"), "body", "env");
+    assertIn("SHIM_TOKEN", seen);
+    assertNotIn("SHOULD_NOT_LEAK", seen);
+    assertNotIn("EVAL_USER_ID", seen);
+    const manifest = fx.read("manifest.yaml");
+    assertEqual(at(manifest, "invocation", "exec", "env"), ["SHIM_TOKEN"]);
+    assertNotIn("t-123", dumps(manifest));
+  });
+
+  test("test_an_unset_listed_name_is_exit_3_naming_it", async () => {
+    const payload = await refused(execPlan([], { env: ["SHIM_TOKEN"] }), "unresolved env var(s)", { SHIM_TOKEN: null });
+    assertEqual(at(payload, "missing_env"), ["SHIM_TOKEN"]);
+  });
+
+  test("test_a_dry_run_reports_an_unset_listed_name", async () => {
+    // #168: exec.env is how an exec command gets its credential, and a dry run starts no command.
+    const [rc, payload, proc] = await fx.invoke(execPlan([], { env: ["SHIM_TOKEN"] }),
+      { env: { SHIM_TOKEN: null }, extraArgv: ["--dry-run"] });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(at(payload, "unresolved_login", "env"), ["SHIM_TOKEN"]);
+    assertEqual(calls(), []);
+  });
+
+  test("test_a_body_secret_goes_by_stdin_and_is_recorded_as_its_name", async () => {
+    const plan = execPlan([], { invocation: { request_body: '{"message": "<user turn>", ' + '"key": "${SHIM_PLANTED}"}' } });
+    const [rc, , proc] = await fx.invoke(plan, { env: { SHIM_PLANTED: SECRET } });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(at(calls(), 0, "key"), SECRET);
+    const request = fx.read("cases", "c-0001", "request.json");
+    assertEqual(at(request, "body", "key"), "${SHIM_PLANTED}");
+  });
+
+  test("test_stderr_quoted_in_an_error_is_scrubbed", async () => {
+    const plan = execPlan(["--misbehave", "echo-secret"], { env: ["SHIM_PLANTED"] });
+    const [rc, , proc] = await fx.invoke(plan, { env: { SHIM_PLANTED: SECRET } });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const text = readFileSync(join(fx.outDir(), "cases", "c-0001", "response.json"), "utf8");
+    assertIn("auth failed for ${SHIM_PLANTED}", text);
+    assertNotIn(SECRET, text);
+  });
+});
+
+describe("TestFailuresAreInfra", () => {
+  const { fx, execPlan } = execRunnerCase();
+
+  const one = async (flags: string[], execution: Record<string, unknown> = {}) => {
+    const plan = execPlan(flags);
+    for (const [k, v] of Object.entries(execution)) put(dict(plan, "execution"), k, v);
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    const response = fx.read("cases", "c-0001", "response.json");
+    return [verdict, response] as const;
+  };
+
+  test("test_a_non_zero_exit_is_infra_error_and_a_crash", async () => {
+    const [verdict, response] = await one(["--misbehave", "exit"]);
+    assertEqual(at(verdict, "verdict"), "infra_error");
+    assertIn("exited 3", at(response, "error"));
+    assertIn("boom", at(response, "error"));
+    assertTrue(at(response, "crashed"));
+    assertEqual(at(response, "attempts"), 2); // retried like any infra
+  });
+
+  test("test_bad_json_is_infra_error_not_a_crash", async () => {
+    const [verdict, response] = await one(["--misbehave", "badjson"]);
+    assertEqual(at(verdict, "verdict"), "infra_error");
+    assertIn("not one JSON document", at(response, "error"));
+    assertFalse(at(response, "crashed"));
+  });
+
+  // skipUnless(POSIX, "process groups")
+  test.skipIf(!POSIX)("test_a_timeout_is_infra_error", async () => {
+    const [verdict, response] = await one(["--misbehave", "sleep"], { timeout_s: 1, max_attempts: 1, backoff_s: [] });
+    assertEqual(at(verdict, "verdict"), "infra_error");
+    assertIn("timed out after 1s", at(response, "error"));
+  });
+});
+
+describe("TestPreflight", () => {
+  const { fx, paths, execPlan, calls, refused } = execRunnerCase();
+
+  test("test_refusals", async () => {
+    const argv = bunArgv("exec_shim.ts");
+    const cases: [Record<string, unknown>, string][] = [
+      [{ exec: { argv: argv.join(" "), cwd: "../app" } }, "never a shell string"],
+      [{ exec: { argv: [...argv, "--k", "${SHIM_PLANTED}"], cwd: "../app" } }, "holds a ${REF}"],
+      [{ exec: { argv } }, "exec.cwd is required"],
+      [{ exec: { argv, cwd: "missing" } }, "is not a directory"],
+      [{ exec: { argv: ["./no-such-shim"], cwd: "../app" } }, "is not an executable file"],
+      [{ exec: { argv: ["no-such-command-39"], cwd: "../app" } }, "is not an executable file"],
+      [{ auth: { type: "bearer", token_env: "SHIM_PLANTED" } },
+        "list the credential's env var in exec.env (exec.env: " + "[SHIM_PLANTED])"],
+      [{ headers: { Origin: "http://x" } }, "needs invocation.mode: http"],
+      [{ identity_map: { role: "X-Role" } }, "identity_map maps to"],
+      [{ health_check: { path: "/" } }, "health_check needs"],
+      [{ route_from_status: new PyDict([["403", "denied"]]) }, "route_from_status needs invocation.mode: http"],
+      [{ response_format: "sse", sse: { protocol: "ag-ui" } }, "response_format applies to invocation.mode: http only"],
+      [{ response_body: '{"text": "x"}' }, "must mark the answer"],
+      [{ conversation: { style: "cookie" } }, "style: cookie needs"],
+    ];
+    await subTests(([, fragment]) => fragment, cases, async ([invocation, fragment]) => {
+      await refused(execPlan([], { invocation }), fragment, { SHIM_PLANTED: SECRET });
+    });
+  });
+
+  test("test_a_status_exec_cannot_report_skips_the_case", async () => {
+    const refusedCase = makeCase("c-0001", { expect: { http: { status: 403 } } });
+    const answered = makeCase("c-0002"); // expect.http.status 200
+    const [rc, , proc] = await fx.invoke(execPlan([], { cases: [refusedCase, answered] }));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual(at(verdict, "verdict"), "skipped");
+    assertIn("expect.http.status 403 cannot be observed", dumps(verdict));
+    assertEqual(at(fx.read("cases", "c-0002", "verdict.json"), "verdict"), "pass");
+    assertEqual(calls().length, 1);
+  });
+
+  test("test_a_trace_store_is_refused_with_one_message", async () => {
+    const plan = execPlan();
+    put(dict(plan, "adapter"), "traces", {
+      source: "otlp-file", location: "x.jsonl", correlation: "traceparent-echo", convention: "gen_ai",
+    });
+    const payload = await refused(plan, "traces.source 'otlp-file' cannot be " + "joined in invocation.mode: exec");
+    assertIn("traces.source: response", at(payload, "error"));
+  });
+
+  test("test_jaeger_is_a_store_and_refused_in_exec_mode", async () => {
+    const plan = execPlan();
+    put(dict(plan, "adapter"), "traces", {
+      source: "jaeger", location: "http://127.0.0.1:16686", correlation: "traceparent-echo", convention: "gen_ai",
+    });
+    await refused(plan, "traces.source 'jaeger' cannot be joined in " + "invocation.mode: exec");
+  });
+
+  test("test_an_unknown_trace_source_is_named_not_called_a_store", async () => {
+    // #181: refused by trace_branch, which names the allowed values, rather than by the exec check as if it were a
+    // store.
+    const plan = execPlan();
+    put(dict(plan, "adapter"), "traces", { source: "otlp", correlation: "traceparent-echo", convention: "gen_ai" });
+    const payload = await refused(plan, "traces.source must be one of " +
+      "otlp-file | jaeger | response | view-only | " + "none (got: 'otlp')");
+    assertNotIn("cannot be joined", at(payload, "error"));
+  });
+
+  test("test_cwd_is_relative_to_the_state_location_not_app_repo", async () => {
+    // app.repo is `.` (the state dir) here, as the templates write it; exec.cwd still resolves against the state
+    // location alone.
+    mkdirSync(join(paths.appRoot, "sub"));
+    renameSync(join(paths.appRoot, "exec_shim.ts"), join(paths.appRoot, "sub", "exec_shim.ts"));
+    const plan = execPlan();
+    put(dict(plan, "adapter", "app"), "repo", ".");
+    put(dict(plan, "adapter", "invocation", "exec"), "cwd", "../app/sub");
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const responseBody = at(fx.read("cases", "c-0001", "response.json"), "body");
+    // realpath: a macOS temp dir is reached through a symlink.
+    assertEqual(realpathSync(at(responseBody, "cwd") as string), realpathSync(join(paths.appRoot, "sub")));
+  });
+});
+
+describe("TestConversation", () => {
+  const { fx, execPlan, calls } = execRunnerCase();
+
+  test("test_client_id_keeps_one_session_id", async () => {
+    const plan = execPlan([], { cases: [conversationCase()] });
+    put(dict(plan, "adapter", "invocation"), "conversation", { style: "client-id" });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-convo-01", "verdict.json");
+    assertEqual(at(verdict, "verdict"), "pass");
+    assertEqual(at(verdict, "turns_sent"), 2);
+    const sids = calls().map((call) => at(call, "session_id"));
+    assertEqual(sids.length, 2);
+    assertEqual(sids[0], sids[1]);
+  });
+
+  test("test_server_id_reads_the_session_off_stdout", async () => {
+    const plan = execPlan([], {
+      cases: [conversationCase()],
+      invocation: {
+        request_body: '{"message": "<user turn>", ' + '"conversation": "<session>"}',
+        conversation: { style: "server-id", session_from: { body: "conversationId" } },
+      },
+    });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const all = calls();
+    assertEqual(all.length, 2, "first, second = self.calls()");
+    const [first, second] = all;
+    assertNotIn("conversation", first);
+    assertEqual(at(second, "conversation"), "conv-1");
+  });
+});
+
+describe("TestPacingAndDryRun", () => {
+  const { fx, execPlan, calls } = execRunnerCase();
+
+  test("test_every_call_is_paced", async () => {
+    const plan = execPlan([], {
+      cases: [1, 2, 3].map((i) => makeCase(`c-000${i}`)),
+      invocation: { rate_limit: { min_interval_s: 0.4 } },
+    });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const times = calls().map((call) => toNumber(at(call, "_t") as number));
+    assertEqual(times.length, 3);
+    for (let i = 0; i + 1 < times.length; i++) {
+      assertGreaterEqual((times[i + 1] as number) - (times[i] as number), 0.4);
+    }
+  });
+
+  test("test_a_dry_run_starts_nothing_and_counts_calls", async () => {
+    const plan = execPlan([], {
+      cases: [makeCase("c-0001"), conversationCase()],
+      invocation: { conversation: { style: "client-id" } },
+    });
+    const [rc, payload, proc] = await fx.invoke(plan, { extraArgv: ["--dry-run"] });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(calls(), []);
+    assertEqual(at(payload, "invocation", "mode"), "exec");
+    assertTrue((at(payload, "invocation", "url") as string).startsWith("exec:"));
+    assertEqual(at(payload, "app_calls_planned"), 3);
+    assertEqual(at(payload, "app_calls_max"), 6);
+  });
+
+  test("test_a_dry_run_still_resolves_the_command", async () => {
+    const plan = execPlan();
+    put(dict(plan, "adapter", "invocation", "exec"), "argv", ["no-such-cmd-39"]);
+    const [rc, payload] = await fx.invoke(plan, { extraArgv: ["--dry-run"] });
+    assertEqual(rc, 3);
+    assertIn("is not an executable file", at(payload, "error"));
+  });
+});
+
+describe("TestProbe", () => {
+  const { fx, paths, execPlan, calls } = execRunnerCase();
+
+  const probe = async (plan: PyDict<unknown>, env: Record<string, string> = {}) => {
+    // In the state location, as discover writes it: exec.cwd is relative to this file's directory.
+    const path = join(fx.state, "adapter.json");
+    writeFileSync(path, dumps(at(plan, "adapter")));
+    const proc = await run([...cli(RUNNER), "--probe", "--adapter", path, "--message", "hi"], { env });
+    return [proc.code, loads(proc.stdout), proc] as const;
+  };
+
+  test("test_one_call_answer_tool_calls_and_scrubbed_env", async () => {
+    const plan = execPlan(["--tools", "--misbehave", "leak"], { tools: true, env: ["SHIM_PLANTED"] });
+    const [rc, report, proc] = await probe(plan, { SHIM_PLANTED: SECRET });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertTrue(at(report, "ok"), dumps(report));
+    assertEqual(at(report, "response", "answer"), "ok: hi (token ${SHIM_PLANTED})");
+    assertEqual(at(report, "response", "tool_calls", 0, "name"), "list_invoices");
+    assertIn("SHIM_PLANTED", at(report, "env_vars"));
+    assertEqual(at(report, "request", "method"), "EXEC");
+    // Where the command ran, resolved, so a wrong cwd is obvious.
+    assertEqual(realpathSync(at(report, "request", "cwd") as string), realpathSync(paths.appRoot));
+    assertNotIn(SECRET, proc.stdout + proc.stderr);
+    assertEqual(calls().length, 1);
+    assertFalse(existsSync(join(fx.state, "reports", "probe")));
+  });
+
+  test("test_a_short_plain_setting_is_not_scrubbed", async () => {
+    // exec.env carries settings too: a "1" scrubbed at any length would rewrite the report's own keys and numbers.
+    const plan = execPlan(["--misbehave", "exit"], { env: ["DEBUG"] });
+    const [rc, report, proc] = await probe(plan, { DEBUG: "3" });
+    assertEqual(rc, 3, proc.stdout);
+    assertIn("ok", report);
+    assertIn("exited 3", at(report, "error"));
+    assertIn("DEBUG", at(report, "env_vars"));
+  });
+
+  test("test_a_failing_command_is_a_named_problem", async () => {
+    const [rc, report] = await probe(execPlan(["--misbehave", "exit"]));
+    assertEqual(rc, 3);
+    assertFalse(at(report, "ok"));
+    assertIn("exited 3", at(report, "error"));
   });
 });
