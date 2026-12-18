@@ -1,4 +1,4 @@
-// The quickstart example's fixtures (stage 6, docs/stage-6-plan.md §2, 0.3), ported from tests/_fx_example.py:
+// The quickstart example's fixtures (stage 6), ported from the Python suite's ExampleCase (tests/_fx_example.py):
 // `exampleFixture` gives a `describe` what ExampleCase gave a class: a temp state directory, the HelpdeskApp up,
 // the committed converted.json, and the plan run/SKILL.md SS1 builds from plan.template.json.
 import { beforeEach } from "bun:test";
@@ -33,6 +33,24 @@ export function stripComments(doc: Dict): Dict {
 /** A deep copy, as `json.loads(json.dumps(x))`. */
 function copy<T>(x: T): T {
   return loads(dumps(x)) as T;
+}
+
+/** ExampleCase.build_plan's substitution on given inputs: the parsed plan.template.json, the parsed converted.json,
+ * and the three values a checkout decides. `exampleFixture().buildPlan` is this on the committed files;
+ * support/example.test.ts runs it on the inputs the Python's answer was recorded on. */
+export function planFrom(template: Dict, converted: Dict, at: { baseUrl: string; state: string; scriptsDir: string },
+  overrides: Overrides = {}): Dict {
+  const plan = stripComments(template);
+  const adapter = copy(converted.get("adapter")) as Dict;
+  (adapter.get("invocation") as Dict).set("base_url", at.baseUrl);
+  plan.set("run_id", RUN_ID);
+  const paths = plan.get("paths") as Dict;
+  paths.set("scripts_dir", at.scriptsDir);
+  paths.set("state_dir", at.state);
+  plan.set("adapter", adapter);
+  plan.set("capability_matrix", converted.get("capability_matrix"));
+  plan.set("cases", converted.get("cases"));
+  return update(plan, overrides);
 }
 
 export interface ExampleFixture {
@@ -75,17 +93,8 @@ export function exampleFixture(): ExampleFixture {
     },
     addCleanup: (fn) => cleanups.add(fn),
     buildPlan(overrides = {}) {
-      const plan = stripComments(loads(readText(join(EXAMPLE, "plan.template.json"))) as Dict);
-      const adapter = copy(fx.converted.get("adapter")) as Dict;
-      (adapter.get("invocation") as Dict).set("base_url", fx.app.baseUrl);
-      plan.set("run_id", RUN_ID);
-      const paths = plan.get("paths") as Dict;
-      paths.set("scripts_dir", join(ROOT, "scripts"));
-      paths.set("state_dir", fx.state);
-      plan.set("adapter", adapter);
-      plan.set("capability_matrix", fx.converted.get("capability_matrix"));
-      plan.set("cases", fx.converted.get("cases"));
-      return update(plan, overrides);
+      return planFrom(loads(readText(join(EXAMPLE, "plan.template.json"))) as Dict, fx.converted,
+        { baseUrl: fx.app.baseUrl, state: fx.state, scriptsDir: join(ROOT, "scripts") }, overrides);
     },
     async invoke(plan, extraArgv = []) {
       const planPath = join(tmp, "plan.json");

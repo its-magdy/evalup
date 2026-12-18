@@ -1,13 +1,20 @@
-// support/sse.ts: the stream builders write what tests/_fx_sse.py's write, byte for byte.
+// support/sse.ts: the stream builders write what the Python suite's _fx_sse.py wrote, byte for byte. The Python's
+// answers were recorded in golden/fx_python.json before stage 6 deleted tests/; until then each was computed live.
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { dumps } from "../../scripts/_pyjson.ts";
-import { ROOT, run, BUN } from "./proc.ts";
-import { pyEval } from "./py.ts";
+import { run, BUN } from "./proc.ts";
 import { EVENT_STREAM, FINISHED, INTERRUPT, RawApp, STARTED, agentRun, stream, textMessage, toolCall } from "./sse.ts";
 
-const py = async (expr: string): Promise<string> =>
-  (await pyEval(expr, { path: join(ROOT, "tests"), setup: "from _fx_sse import *" })) as string;
+const RECORDED = (JSON.parse(readFileSync(join(import.meta.dir, "..", "golden", "fx_python.json"), "utf8")) as
+  { sse: Record<string, string> }).sse;
+/** A Python expression over _fx_sse's names, as recorded. */
+const py = async (expr: string): Promise<string> => {
+  const v = RECORDED[expr];
+  if (v === undefined) throw new Error(`no recorded answer for ${expr}`);
+  return v;
+};
 
 describe("the builders match _fx_sse.py", () => {
   test("agent_run with a text message and a tool call", async () => {

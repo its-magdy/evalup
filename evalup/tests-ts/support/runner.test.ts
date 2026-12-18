@@ -1,18 +1,23 @@
-// support/runner.ts: the builders write what tests/_fx_runner.py's write, byte for byte (key order included), and
-// runnerFixture runs the real runner against its FakeApp.
+// support/runner.ts: the builders write what the Python suite's _fx_runner.py wrote, byte for byte (key order
+// included), and runnerFixture runs the real runner against its FakeApp. The Python's answers were recorded in
+// golden/fx_python.json before stage 6 deleted tests/; until then each was computed live.
 import { describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PyDict, dumps } from "../../scripts/_pyjson.ts";
 import { assertEqual, assertIsNone } from "./assert.ts";
-import { ROOT } from "./proc.ts";
-import { pyEval } from "./py.ts";
-import { RUN_ID, makeAdapter, makeCase, makePlan, okResponder, otlp, pd, runnerFixture, span, update } from "./runner.ts";
+import { RUN_ID, SCRIPTS, makeAdapter, makeCase, makePlan, okResponder, otlp, pd, runnerFixture, span, update }
+  from "./runner.ts";
 
-const TESTS = join(ROOT, "tests");
-/** json.dumps of a Python expression over _fx_runner's names. */
-const py = async (expr: string): Promise<string> =>
-  (await pyEval(`json.dumps(${expr})`, { path: TESTS, setup: "from _fx_runner import *" })) as string;
+const RECORDED = (JSON.parse(readFileSync(join(import.meta.dir, "..", "golden", "fx_python.json"), "utf8")) as
+  { runner: Record<string, string> }).runner;
+/** json.dumps of a Python expression over _fx_runner's names, as recorded. make_plan's scripts_dir was the
+ *  recording checkout's absolute path; the file holds <SCRIPTS> there, and this checkout's path goes back in. */
+const py = async (expr: string): Promise<string> => {
+  const v = RECORDED[expr];
+  if (v === undefined) throw new Error(`no recorded answer for ${expr}`);
+  return v.split("<SCRIPTS>").join(dumps(SCRIPTS).slice(1, -1));
+};
 
 describe("the builders match _fx_runner.py", () => {
   test("make_case, with and without overrides", async () => {
