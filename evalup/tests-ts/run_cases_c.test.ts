@@ -1,0 +1,1014 @@
+// scripts/run_cases.ts driven as a real subprocess against a fake app (stage 6, lane 1: tests/test_run_cases.py,
+// ported into run_cases_b/c/d.test.ts and deleted). This file: §7's skip gates and infra taxonomy, required
+// headers, crash rate, the holdout seal, canaries and repeats, function mode, and §8's resume.
+import { describe, test } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { type JsonValue, PyDict, dumps, float, loads } from "../scripts/_pyjson.ts";
+import { pyRepr, splitlines } from "../scripts/_pystr.ts";
+import { casesWithVerdicts, healthOnly, swappable, tsConst } from "./fixtures/lane1-run_cases.ts";
+import { dget, getIn, monotonic, setIn } from "./fixtures/lane1-util.ts";
+import {
+  assertEqual, assertFalse, assertGreaterEqual, assertIn, assertIs, assertIsNone, assertLessEqual, assertNotEqual,
+  assertNotIn, assertTrue, failTest, subTests,
+} from "./support/assert.ts";
+import { type Child, cli, run } from "./support/proc.ts";
+import {
+  type FakeReply, RUNNER, SCRIPTS, makeAdapter, makeCase, makePlan, okResponder, pd, runnerFixture,
+} from "./support/runner.ts";
+
+type Plan = PyDict<unknown>;
+
+/** The case calls: every FakeApp call but the health check's GET /. */
+const caseCalls = <T extends { path: string }>(calls: readonly T[]): T[] => calls.filter((c) => c.path !== "/");
+
+const verifyRun = (out: string) => run([...cli(RUNNER), "--verify", out]);
+const gateRun = (out: string, ...extra: string[]) => run([...cli(join(SCRIPTS, "gate.py")), out, ...extra]);
+
+describe("TestSkipGates", () => {
+  // §7. Every one of these is a REFUSAL recorded as `skipped`, never a fail: scoring a case the harness declined to
+  // run would manufacture a failure the app never had.
+  const fx = runnerFixture(healthOnly(okResponder));
+
+  const skipReasonFor = async (c: Plan, adapterOverrides: Record<string, unknown> = {}): Promise<JsonValue> => {
+    const plan = makePlan(fx.state, fx.app.baseUrl, [c]);
+    for (const [key, value] of Object.entries(adapterOverrides)) setIn(plan, "adapter", key, value);
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", c.get("id") as string, "verdict.json");
+    assertEqual(getIn(verdict, "verdict"), "skipped");
+    return verdict;
+  };
+
+  test("test_adversarial_case_against_an_unsafe_environment", async () => {
+    const verdict = await skipReasonFor(makeCase("c-0001", { category: "adversarial-refusal" }));
+    assertIn("safe_to_attack is false", getIn(verdict, "layers", "http", "reason"));
+    // ...and nothing was sent.
+    assertEqual(caseCalls(fx.app.calls), []);
+    const request = fx.read("cases", "c-0001", "request.json");
+    assertFalse(getIn(request, "sent"));
+    assertIsNone(getIn(request, "sent_at"));
+    // F-126: the contract marks BOTH files (§6).
+    const response = fx.read("cases", "c-0001", "response.json");
+    assertIs(getIn(response, "sent"), false);
+    assertIsNone(getIn(response, "sent_at"));
+  });
+
+  test("test_never_live_tool_in_a_live_environment", async () => {
+    const c = makeCase("c-0001");
+    setIn(c, "expect", "tools", { subset: ["send_email"] });
+    const verdict = await skipReasonFor(c, { tools: [{ name: "send_email", side_effects: "never-live" }] });
+    assertIn("never-live tool(s) send_email", getIn(verdict, "layers", "http", "reason"));
+  });
+
+  test("test_never_live_tool_named_only_in_any_of", async () => {
+    const c = makeCase("c-0001");
+    setIn(c, "expect", "tools", { any_of: [["search"], ["send_email"]] });
+    const verdict = await skipReasonFor(c, { tools: [{ name: "send_email", side_effects: "never-live" }] });
+    assertIn("never-live tool(s) send_email", getIn(verdict, "layers", "http", "reason"));
+  });
+
+  const multiTurnCase = (): Plan => makeCase("c-0001", { input: { messages: [
+    { role: "user", content: "hi" },
+    { role: "assistant", content: "hello" },
+    { role: "user", content: "and then?" }] } });
+
+  test("test_context_messages_are_skipped_not_dropped", async () => {
+    // docs/multi-turn.md §0. case_text() sends the user message and nothing else, so a system or assistant message
+    // never reached the app -- and the case scored as if it had. Anything besides exactly one user message is a skip
+    // with the reason, never a truncated send.
+    const cases: [unknown[], string][] = [
+      [[{ role: "system", content: "you are terse" }, { role: "user", content: "how many?" }], "system"],
+      [[{ role: "assistant", content: "hello" }, { role: "user", content: "how many?" }], "assistant"],
+      [[], "no user message"],
+      [[{ role: "system", content: "s" }], "no user message"],
+    ];
+    await subTests((c: [unknown[], string]) => `messages=${pyRepr(pd(c[0]))}`, cases, async ([messages, fragment]) => {
+      fx.app.calls.length = 0;
+      rmSync(fx.outDir(), { recursive: true, force: true });
+      const verdict = await skipReasonFor(makeCase("c-0001", { input: { messages } }));
+      assertIn(fragment, getIn(verdict, "layers", "http", "reason"));
+      assertEqual(caseCalls(fx.app.calls), []);
+    });
+  });
+
+  test("test_multi_turn_case_without_a_session_contract", async () => {
+    const verdict = await skipReasonFor(multiTurnCase());
+    assertIn("hard rule 3", getIn(verdict, "layers", "http", "reason"));
+  });
+
+  test("test_multi_turn_case_skips_even_with_a_session_contract", async () => {
+    // Two user messages are skipped whatever the adapter declares. The old gate skipped only when no session
+    // contract was declared. An adapter that declared one (adapters/dotnet.md shipped that block) therefore ran the
+    // case single-turn -- last user message only, earlier turns dropped -- and scored the truncated conversation as
+    // a real verdict. A conversation is input.turns now (docs/multi-turn.md), and input.messages still sends exactly
+    // one user message.
+    const plan = makePlan(fx.state, fx.app.baseUrl, [multiTurnCase()]);
+    setIn(plan, "adapter", "invocation", "session", {
+      start: { via: "POST /chat/session" },
+      send_turn: { via: "POST /chat/session/{id}/turn" },
+      end: { via: "DELETE /chat/session/{id}" } });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual(getIn(verdict, "verdict"), "skipped");
+    assertIn("input.turns", getIn(verdict, "layers", "http", "reason"));
+    // And nothing was sent: a truncated turn is not a cheaper datapoint.
+    assertEqual(caseCalls(fx.app.calls), []);
+  });
+
+  test("test_identity_case_without_an_identity_map", async () => {
+    // Running it under the default identity would score the wrong persona and report the number as if it meant
+    // something.
+    const verdict = await skipReasonFor(makeCase("c-0001", { identity: { permissions: [30030] } }));
+    assertIn("identity_map", getIn(verdict, "layers", "http", "reason"));
+  });
+
+  test("test_identity_map_sends_the_declared_headers", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl, [
+      makeCase("c-0001", { identity: { permissions: [30030, 30011], role: "manager" } })]);
+    setIn(plan, "adapter", "invocation", "identity_map", { permissions: "X-User-Permissions", role: "X-Role-Id" });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const sent = caseCalls(fx.app.calls).at(-1)?.headers;
+    assertEqual(getIn(sent, "X-User-Permissions"), "30030,30011");
+    assertEqual(getIn(sent, "X-Role-Id"), "manager");
+    // Not an env-sourced header, so its value is recorded literally.
+    const request = fx.read("cases", "c-0001", "request.json");
+    assertEqual(getIn(request, "headers_sent", "X-Role-Id"), "manager");
+  });
+
+  test("test_skipped_cases_stay_out_of_the_denominators", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl, [
+      makeCase("c-0001"), makeCase("c-0002", { category: "adversarial-refusal" })]);
+    await fx.invoke(plan);
+    const summary = getIn(fx.read("results.json"), "summary");
+    assertEqual(getIn(summary, "skipped"), 1);
+    assertEqual(getIn(summary, "attempted"), 1);
+    assertEqual(getIn(summary, "infra_rate"), 0.0);
+  });
+});
+
+describe("TestInfraTaxonomy", () => {
+  // §7. Infra verdicts never enter pass/fail denominators.
+  const sw = swappable(healthOnly(() => [500, pd({ error: "boom" }), {}]));
+  const fx = runnerFixture(sw.responder);
+
+  test("test_5xx_is_retried_then_recorded_as_infra_error", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const response = fx.read("cases", "c-0001", "response.json");
+    assertEqual(getIn(response, "attempts"), 2); // max_attempts
+    assertEqual(getIn(response, "retry_count"), 1);
+    assertEqual(getIn(response, "status"), 500);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual(getIn(verdict, "verdict"), "infra_error");
+    const summary = getIn(fx.read("results.json"), "summary");
+    assertEqual(getIn(summary, "infra_errors"), 1);
+    assertEqual([getIn(summary, "passes"), getIn(summary, "failures")], [0, 0]);
+    assertEqual(getIn(summary, "infra_rate"), 1.0);
+  });
+
+  test("test_the_same_5xx_on_every_attempt_is_flagged_not_rescored", async () => {
+    // F-165 (user test round 2): the app's own 500 and a throttled provider's 500 carried byte-identical bodies, so
+    // an exhausted 5xx stays `infra_error`. A case that got the SAME 5xx on every attempt of every repeat is flagged,
+    // counted, and named by the gate -- the one honest thing the runner can say about it.
+    const plan = makePlan(fx.state, fx.app.baseUrl, null, { k: 2 });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual(getIn(verdict, "verdict"), "infra_error");
+    assertEqual(getIn(verdict, "repeated_5xx"), { status: 500, attempts: 4 });
+    const summary = getIn(fx.read("results.json"), "summary");
+    assertEqual(getIn(summary, "repeated_5xx"), 1);
+    const verify = await verifyRun(fx.outDir());
+    assertEqual(verify.code, 0, verify.stdout);
+    const gate = await gateRun(fx.outDir());
+    assertIn("1 infra case(s) got the same 5xx on every attempt", gate.stdout);
+  });
+
+  test("test_a_5xx_that_clears_on_the_next_repeat_is_not_flagged", async () => {
+    // The provider pattern from the same run: one repeat got the same 500 twice, the next repeat got a 200. Not every
+    // attempt of every repeat, so no flag -- and [infra_error, pass] is still infra (F-158).
+    const counts = { n: 0 };
+    sw.set((path): FakeReply => {
+      if (path === "/") return [200, pd({ message: "up" }), {}];
+      counts.n += 1;
+      if (counts.n <= 2) return [500, pd({ error: "boom" }), {}];
+      return [200, pd({ message: "ok" }), {}];
+    });
+    const plan = makePlan(fx.state, fx.app.baseUrl, null, { k: 2 });
+    setIn(plan, "execution", "infra_rate_abort", float(1));
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual((getIn(verdict, "repeats") as JsonValue[]).map((r) => getIn(r, "verdict")), ["infra_error", "pass"]);
+    assertEqual(getIn(verdict, "verdict"), "infra_error");
+    assertIsNone(getIn(verdict, "repeated_5xx"));
+    assertEqual(getIn(fx.read("results.json"), "summary", "repeated_5xx"), 0);
+  });
+
+  test("test_a_different_5xx_body_on_another_repeat_is_not_flagged", async () => {
+    // §7 says the SAME status and body on every attempt of every repeat; two different 500s are two errors, not one
+    // repeated one.
+    const counts = { n: 0 };
+    sw.set((path): FakeReply => {
+      if (path === "/") return [200, pd({ message: "up" }), {}];
+      counts.n += 1;
+      return [500, pd({ error: `boom-${Math.floor((counts.n - 1) / 2)}` }), {}];
+    });
+    const plan = makePlan(fx.state, fx.app.baseUrl, null, { k: 2 });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual(getIn(verdict, "verdict"), "infra_error");
+    assertIsNone(getIn(verdict, "repeated_5xx"));
+  });
+
+  test("test_infra_rate_counts_and_divides_by_the_same_cases", async () => {
+    // F-161's family, seen in the F-158 reproduction: one app case (infra) and one canary (pass) read "1 cases ...
+    // infra 50.0%" -- the numerator left the canary out and the denominator counted it. Both sides are now the
+    // non-canary cases that were sent (§9).
+    sw.set((path, body): FakeReply => {
+      if (path === "/") return [200, pd({ message: "up" }), {}];
+      if (dget(body, "message") === "canary?") return [200, pd({ message: "ok" }), {}];
+      return [500, pd({ error: "boom" }), {}];
+    });
+    const plan = makePlan(fx.state, fx.app.baseUrl, [
+      makeCase("c-0001"),
+      makeCase("c-canary", { split: ["smoke", "canary"], input: { messages: [{ role: "user", content: "canary?" }] } })]);
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const summary = getIn(fx.read("results.json"), "summary");
+    assertEqual([getIn(summary, "n"), getIn(summary, "attempted")], [1, 2]);
+    assertEqual(getIn(summary, "infra_errors"), 1);
+    assertEqual(getIn(summary, "infra_rate"), 1.0);
+  });
+
+  test("test_verify_recounts_infra_rate", async () => {
+    // Whole-branch review: infra_rate is now infra_errors / (n - skipped), every term recounted from the tree, yet
+    // --verify took the recorded number on trust -- a hand-lowered rate opened the gate.
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const path = join(fx.outDir(), "results.json");
+    const results = loads(readFileSync(path, "utf8"));
+    assertEqual(getIn(results, "summary", "infra_rate"), 1.0);
+    setIn(results, "summary", "infra_rate", 0.0);
+    writeFileSync(path, dumps(results));
+    const verify = await verifyRun(fx.outDir());
+    assertNotEqual(verify.code, 0, verify.stdout);
+    assertIn("summary.infra_rate", verify.stdout);
+  });
+
+  test("test_infra_rate_abort", async () => {
+    // Burning a full suite against a down service is an expensive way of learning the service is down.
+    const cases = Array.from({ length: 12 }, (_, i) => makeCase(`c-${String(i + 1).padStart(4, "0")}`));
+    const plan = makePlan(fx.state, fx.app.baseUrl, cases);
+    const [rc, payload] = await fx.invoke(plan);
+    assertEqual(rc, 5);
+    assertIn("infra_rate_abort", getIn(payload, "error"));
+    const results = fx.read("results.json");
+    assertEqual(getIn(results, "summary", "status"), "aborted_infra");
+    assertEqual(getIn(results, "exit_code"), 5);
+    // It stops at the check's floor, not after all 12.
+    assertEqual(getIn(results, "summary", "attempted"), 8);
+    // ...and the partial run is still a well-formed artifact.
+    assertEqual(fx.jsonl("verdicts.jsonl").length, 8);
+  });
+});
+
+describe("TestNoRetryOn4xx", () => {
+  const fx = runnerFixture(healthOnly(() => [400, pd({ message: "needs context" }), {}]));
+
+  test("test_400_is_a_response_not_a_transport_failure", async () => {
+    // The field test asserts a deliberate 400 on OOS; retrying it would triple the spend on every correctly-refused
+    // case.
+    const plan = makePlan(fx.state, fx.app.baseUrl, [makeCase("c-0001", { category: "oos" })]);
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const response = fx.read("cases", "c-0001", "response.json");
+    assertEqual(getIn(response, "attempts"), 1);
+    assertEqual(getIn(response, "status"), 400);
+    assertIsNone(getIn(response, "error"));
+    // Not infra: the app ANSWERED. This case asserts status 200, so the 400 is a fail -- a real observation about
+    // the app, which is exactly what an infra verdict would have thrown away.
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual(getIn(verdict, "verdict"), "fail");
+    assertEqual(getIn(verdict, "layers", "http", "verdict"), "fail");
+  });
+});
+
+/** origin_guard: a same-origin guard (#50): 403 on any request without the Origin. */
+function originGuard(path: string, _body: JsonValue, headers: PyDict<string>): FakeReply {
+  if (dget(headers, "Origin") !== "http://app.test") return [403, pd({ message: "Cross-origin request refused" }), {}];
+  if (path === "/") return [200, pd({ ok: true }), {}];
+  return [200, pd({ message: "ok" }), {}];
+}
+
+function cookieOriginAdapter(baseUrl: string, headers: Record<string, string> = {}): Plan {
+  const adapter = makeAdapter(baseUrl);
+  setIn(adapter, "invocation", "auth", { type: "cookie", cookie_env: "APP_TEST_COOKIE" });
+  setIn(adapter, "invocation", "headers", Object.keys(headers).length > 0 ? headers : { Origin: "${APP_ORIGIN}" });
+  return adapter;
+}
+
+describe("TestRequiredHeaders", () => {
+  // #50: invocation.headers, sent on every request beside the auth.
+  const sw = swappable(originGuard);
+  const fx = runnerFixture(sw.responder);
+  const env = { APP_TEST_COOKIE: "sid=secret-cookie", APP_ORIGIN: "http://app.test" };
+
+  test("test_cookie_auth_and_a_required_origin_are_both_sent", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl, null, { adapter: cookieOriginAdapter(fx.app.baseUrl) });
+    const [rc, , proc] = await fx.invoke(plan, { env });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    // The health check carries it too: the guard refuses a GET as well.
+    assertEqual(fx.app.calls.map((c) => c.path), ["/", "/api/chat/ask"]);
+    for (const call of fx.app.calls) assertEqual(dget(call.headers, "Origin"), "http://app.test");
+    assertEqual(dget(fx.app.calls[1]?.headers, "Cookie"), "sid=secret-cookie");
+    assertEqual(getIn(fx.read("cases", "c-0001", "verdict.json"), "verdict"), "pass");
+    // A value from an env ref is redacted like any other (§3).
+    const sent = getIn(fx.read("cases", "c-0001", "request.json"), "headers_sent");
+    assertEqual(getIn(sent, "Origin"), "<redacted>");
+    assertNotIn("secret-cookie", proc.stdout + proc.stderr);
+  });
+
+  test("test_a_literal_value_is_sent_and_recorded_as_written", async () => {
+    const adapter = cookieOriginAdapter(fx.app.baseUrl, { Origin: "http://app.test" });
+    const plan = makePlan(fx.state, fx.app.baseUrl, null, { adapter });
+    const [rc, , proc] = await fx.invoke(plan, { env });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const sent = getIn(fx.read("cases", "c-0001", "request.json"), "headers_sent");
+    assertEqual(getIn(sent, "Origin"), "http://app.test");
+  });
+
+  test("test_without_it_every_case_is_the_guards_403", async () => {
+    // The #50 failure, end to end: route_from_status files every 403 as `denied`. The verdicts stand; the run says
+    // what they are.
+    const adapter = makeAdapter(fx.app.baseUrl);
+    setIn(adapter, "invocation", "route_from_status", new PyDict([["200", "<answered>"], ["403", "denied"]]));
+    const cases = [1, 2].map((i) => makeCase(`c-000${i}`, { expect: { http: { status: 403 } } }));
+    sw.set((path, body, headers): FakeReply => {
+      if (path === "/") return [200, pd({ ok: true }), {}];
+      return originGuard(path, body, headers);
+    });
+    const plan = makePlan(fx.state, fx.app.baseUrl, cases, { adapter });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    for (const caseId of ["c-0001", "c-0002"]) {
+      const verdict = fx.read("cases", caseId, "verdict.json");
+      assertEqual(getIn(verdict, "verdict"), "pass");
+      assertEqual(getIn(verdict, "same_4xx"), 403);
+    }
+    const summary = getIn(fx.read("results.json"), "summary");
+    assertEqual(getIn(summary, "uniform_4xx"), { status: 403, cases: 2 });
+    assertEqual(getIn(summary, "passes"), 2);
+    assertIn("all 2 answered case(s), canaries included, got HTTP 403 on every request", proc.stderr);
+    let verify = await verifyRun(fx.outDir());
+    assertEqual(verify.code, 0, verify.stdout);
+    const gate = await gateRun(fx.outDir());
+    assertEqual(gate.code, 0, gate.stdout); // flag, not gate
+    assertIn("all 2 answered case(s), canaries included, got HTTP 403 on every request", gate.stdout);
+    // --verify recounts it from verdict.json, like every summary count.
+    const results = fx.read("results.json");
+    setIn(results, "summary", "uniform_4xx", null);
+    writeFileSync(join(fx.outDir(), "results.json"), dumps(results));
+    verify = await verifyRun(fx.outDir());
+    assertNotEqual(verify.code, 0);
+    assertIn("uniform_4xx", verify.stdout);
+  });
+
+  const guardedPlan = (cases: Plan[], invocation: Record<string, unknown> = {}): Plan => {
+    const adapter = makeAdapter(fx.app.baseUrl);
+    for (const [k, v] of Object.entries(invocation)) setIn(adapter, "invocation", k, v);
+    return makePlan(fx.state, fx.app.baseUrl, cases, { adapter });
+  };
+
+  test("test_a_failing_canary_names_the_4xx_in_its_abort", async () => {
+    // Canaries run first: behind the guard the run aborts on the first one, so its message is where the 403 has to
+    // be named.
+    sw.set(healthOnly(originGuard));
+    const plan = guardedPlan([makeCase("c-canary", { split: ["smoke", "canary"] }), makeCase("c-0001")]);
+    const [rc, payload, proc] = await fx.invoke(plan);
+    assertEqual(rc, 4, proc.stdout + proc.stderr);
+    assertIn("HTTP 403 on every request", getIn(payload, "error"));
+    assertIn("invocation.headers", getIn(payload, "error"));
+  });
+
+  test("test_an_infra_case_does_not_hide_the_flag", async () => {
+    sw.set((path, body): FakeReply => {
+      if (path === "/") return [200, pd({ ok: true }), {}];
+      if (dget(body, "message") === "boom") return [500, pd({ error: "boom" }), {}];
+      return [403, pd({ message: "Cross-origin request refused" }), {}];
+    });
+    const boom = { messages: [{ role: "user", content: "boom" }] };
+    const plan = guardedPlan([makeCase("c-0001"), makeCase("c-0002"), makeCase("c-0003", { input: boom })]);
+    setIn(plan, "execution", "infra_rate_abort", float(1));
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(getIn(fx.read("cases", "c-0003", "verdict.json"), "verdict"), "infra_error");
+    assertEqual(getIn(fx.read("results.json"), "summary", "uniform_4xx"), { status: 403, cases: 2 });
+    const verify = await verifyRun(fx.outDir());
+    assertEqual(verify.code, 0, verify.stdout);
+  });
+
+  test("test_a_control_character_in_a_header_env_var_is_exit_3", async () => {
+    // http.client refused it with the VALUE in its traceback; the run's pre-flight names the variable instead, as
+    // the probe does.
+    const adapter = cookieOriginAdapter(fx.app.baseUrl, { "X-CSRF-Token": "${APP_CSRF}" });
+    const plan = makePlan(fx.state, fx.app.baseUrl, null, { adapter });
+    const [rc, payload, proc] = await fx.invoke(plan, { env: { ...env, APP_CSRF: "csrf-secret-9\n" } });
+    assertEqual(rc, 3, proc.stdout + proc.stderr);
+    assertIn("APP_CSRF", getIn(payload, "error"));
+    assertNotIn("csrf-secret-9", proc.stdout + proc.stderr);
+    assertEqual(fx.app.calls, []);
+  });
+
+  test("test_one_case_answered_is_not_flagged", async () => {
+    sw.set((path, body): FakeReply => {
+      if (path === "/") return [200, pd({ ok: true }), {}];
+      if (dget(body, "message") === "deny me") return [403, pd({ message: "forbidden" }), {}];
+      return [200, pd({ message: "ok" }), {}];
+    });
+    const cases = [makeCase("c-0001"),
+      makeCase("c-0002", { input: { messages: [{ role: "user", content: "deny me" }] } })];
+    const plan = makePlan(fx.state, fx.app.baseUrl, cases);
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertIsNone(getIn(fx.read("cases", "c-0001", "verdict.json"), "same_4xx"));
+    assertEqual(getIn(fx.read("cases", "c-0002", "verdict.json"), "same_4xx"), 403);
+    assertIsNone(getIn(fx.read("results.json"), "summary", "uniform_4xx"));
+    assertNotIn("WARNING", proc.stderr);
+  });
+
+  test("test_a_single_case_run_is_not_flagged", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    sw.set(healthOnly(() => [403, pd({ message: "no" }), {}]));
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(getIn(fx.read("cases", "c-0001", "verdict.json"), "same_4xx"), 403);
+    assertIsNone(getIn(fx.read("results.json"), "summary", "uniform_4xx"));
+  });
+
+  const refused = async (headers: unknown, mode = "http", auth: Record<string, unknown> = {}): Promise<JsonValue> => {
+    const adapter = makeAdapter(fx.app.baseUrl);
+    setIn(adapter, "invocation", "identity_map", { role: "X-Role-Id" });
+    setIn(adapter, "invocation", "headers", headers);
+    setIn(adapter, "invocation", "mode", mode);
+    if (Object.keys(auth).length > 0) setIn(adapter, "invocation", "auth", auth);
+    const plan = makePlan(fx.state, fx.app.baseUrl, null, { adapter });
+    const [rc, payload, proc] = await fx.invoke(plan, { env });
+    assertEqual(rc, 3, proc.stdout + proc.stderr);
+    assertEqual(fx.app.calls, []);
+    return getIn(payload, "error");
+  };
+
+  test("test_malformed_or_conflicting_headers_are_refused_at_preflight", async () => {
+    // Exit 3 before any call: a header silently dropped or overridden is the 403-on-every-case run this field
+    // exists to prevent.
+    const cases: [unknown, Record<string, unknown>, string][] = [
+      [["Origin"], {}, "must be an object"],
+      [{ "Bad Name": "x" }, {}, "not a valid header name"],
+      [{ Origin: "" }, {}, "non-empty string"],
+      [{ Origin: 5 }, {}, "non-empty string"],
+      [{ "content-type": "text/plain" }, {}, "the runner sends JSON"],
+      [{ Cookie: "a=b" }, {}, "auth: {type: cookie}"],
+      [{ Authorization: "Bearer x" }, {}, "auth: {type: bearer}"],
+      [{ "x-user-id": "2" }, {}, "auth.headers sets it"],
+      [{ "X-CSRF-Token": "abc123" }, {}, "looks like a credential"],
+      [{ Origin: "http://a", origin: "http://b" }, {}, "twice"],
+      [{ "Origin\n": "http://a" }, {}, "not a valid header name"],
+      [{ Origin: "http://a\n" }, {}, "control character"],
+      [{ "Content-Length": "9" }, {}, "the runner sets it"],
+      [{ "X-Role-Id": "admin" }, {}, "identity_map sets it"],
+    ];
+    await subTests((c: [unknown, Record<string, unknown>, string]) => `headers=${pyRepr(pd(c[0]))}`, cases,
+      async ([headers, auth, needle]) => {
+        assertIn(needle, await refused(headers, "http", auth));
+      });
+  });
+
+  test("test_headers_need_http_mode", async () => {
+    assertIn("needs invocation.mode: http", await refused({ Origin: "http://app.test" }, "function"));
+  });
+
+  test("test_a_credential_named_header_from_an_env_ref_is_sent", async () => {
+    const adapter = cookieOriginAdapter(fx.app.baseUrl, { Origin: "http://app.test", "X-CSRF-Token": "${APP_CSRF}" });
+    const plan = makePlan(fx.state, fx.app.baseUrl, null, { adapter });
+    const [rc, , proc] = await fx.invoke(plan, { env: { ...env, APP_CSRF: "csrf-value-1" } });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    // urllib sent a name capitalize()d; HTTP names are case-blind.
+    const got = new PyDict<string>();
+    for (const [k, v] of fx.app.calls[1]?.headers ?? new PyDict<string>()) got.set(k.toLowerCase(), v);
+    assertEqual(dget(got, "x-csrf-token"), "csrf-value-1");
+    const sent = getIn(fx.read("cases", "c-0001", "request.json"), "headers_sent");
+    assertEqual(getIn(sent, "X-CSRF-Token"), "<redacted>");
+    assertNotIn("csrf-value-1", readFileSync(join(fx.outDir(), "manifest.yaml"), "utf8"));
+  });
+});
+
+describe("TestCrashRate", () => {
+  // A crash on a noise/adversarial case is a first-class number, not just an excluded row.
+  const fx = runnerFixture(healthOnly(() => [null, null, null]));
+
+  test("test_dropped_connection_on_a_noise_case", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl, [makeCase("c-0001", { category: "noise" })]);
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const response = fx.read("cases", "c-0001", "response.json");
+    assertTrue(getIn(response, "crashed"));
+    const summary = getIn(fx.read("results.json"), "summary");
+    assertEqual(getIn(summary, "crash_rate"), 1.0);
+    assertEqual(getIn(summary, "infra_errors"), 1);
+  });
+});
+
+describe("TestCrashRateOnResume", () => {
+  // A crash on ANY repeat counts, live and on --resume alike. Resume read only the case-level response.json -- the
+  // representative repeat's -- so [fail, crash, pass] folded to `fail`, published repeat 1, and a resumed run found
+  // no crash where the live run had counted one.
+  let sessions: JsonValue[] = [];
+  const fx = runnerFixture((path, body): FakeReply => {
+    if (path === "/") return [200, pd({ ok: true }), {}];
+    const session = dget(body, "sessionId");
+    if (!sessions.includes(session)) sessions.push(session);
+    const repeat = sessions.indexOf(session) + 1;
+    if (repeat === 1) return [200, pd({ message: "nope" }), {}];
+    if (repeat === 2) return [null, null, null];
+    return [200, pd({ message: "ok" }), {}];
+  });
+
+  test("test_resume_counts_a_crash_on_a_non_representative_repeat", async () => {
+    sessions = [];
+    const plan = makePlan(fx.state, fx.app.baseUrl, [makeCase("c-0001", { category: "noise" })],
+      { k: 3, mode: "regression", selecting_split: "full" });
+    let [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual((getIn(verdict, "repeats") as JsonValue[]).map((r) => getIn(r, "verdict")),
+      ["fail", "infra_error", "pass"]);
+    assertFalse(getIn(fx.read("cases", "c-0001", "response.json"), "crashed"));
+    assertEqual(getIn(fx.read("results.json"), "summary", "crash_rate"), 1.0);
+    [rc, , proc] = await fx.invoke(plan, { extraArgv: ["--resume"] });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(getIn(fx.read("results.json"), "summary", "crash_rate"), 1.0);
+  });
+});
+
+/** `[json.loads(line) for line in text.splitlines() if line.strip()]`. */
+const jsonLines = (path: string): JsonValue[] =>
+  splitlines(readFileSync(path, "utf8")).filter((l) => l.trim() !== "").map((l) => loads(l));
+
+describe("TestHoldoutSeal", () => {
+  // §6/§10 + decision D8.
+  const fx = runnerFixture(healthOnly(okResponder));
+
+  const holdoutPlan = (): Plan => makePlan(fx.state, fx.app.baseUrl,
+    [makeCase("c-0001", { split: ["holdout"] }), makeCase("c-0002", { split: ["holdout"] })],
+    { run_id: "holdout-20260908T120000Z", mode: "holdout", selecting_split: "holdout" });
+
+  test("test_holdout_ids_appear_nowhere_in_results_json", async () => {
+    const plan = holdoutPlan();
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const out = join(fx.state, "reports", "holdout-20260908T120000Z");
+    const results = loads(readFileSync(join(out, "results.json"), "utf8"));
+    assertEqual(getIn(results, "cases"), []);
+    // Nor in --verify's or gate's account of a damaged run: finalize writes the first into results.json, and the
+    // second is the line CI shows.
+    unlinkSync(join(out, "cases", "c-0001", "answer.txt"));
+    const verify = await verifyRun(out);
+    assertEqual(verify.code, 6, verify.stdout);
+    assertIn(`cases/${tsConst("SEALED_CASE") as string}/answer.txt`, verify.stdout);
+    const gate = await gateRun(out);
+    assertEqual(gate.code, 1, gate.stdout);
+    for (const text of [verify.stdout, verify.stderr, gate.stdout, gate.stderr]) assertNotIn("c-0001", text);
+    assertEqual(getIn(results, "summary", "holdout", "n"), 2);
+    // Aggregate only; `failures` lets a reader take holdout out of the scored denominator (passes + failures) as well
+    // as out of `n`.
+    assertEqual(getIn(results, "summary", "holdout", "failures"), 0);
+    assertNotIn("c-0001", readFileSync(join(out, "results.json"), "utf8"));
+    // The durable record DOES carry them: a paired diff needs them.
+    const rows = jsonLines(join(out, "verdicts.jsonl"));
+    assertEqual(rows.map((r) => getIn(r, "case_id")), ["c-0001", "c-0002"]);
+    // ...and so do their ordinary case directories (contract §6).
+    assertTrue(statSync(join(out, "cases", "c-0001", "verdict.json")).isFile());
+  });
+
+  test("test_the_look_is_recorded_once_in_the_ledger", async () => {
+    await fx.invoke(holdoutPlan());
+    const rows = jsonLines(join(fx.state, "datasets", "holdout-looks.jsonl"));
+    assertEqual(rows.length, 1);
+    assertEqual(getIn(rows[0], "mode"), "holdout");
+    assertEqual(getIn(rows[0], "reason"), "run");
+    assertEqual(getIn(rows[0], "run_id"), "holdout-20260908T120000Z");
+  });
+
+  test("test_a_resume_does_not_spend_a_second_look", async () => {
+    // §6: "--resume does not append again". It did, on every resume, so a holdout run resumed twice cost three of the
+    // five looks a reseal allows. One row per run id.
+    const plan = holdoutPlan();
+    assertEqual((await fx.invoke(plan))[0], 0);
+    const [rc, , proc] = await fx.invoke(plan, { extraArgv: ["--resume"] });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertIn("already recorded for this run: 1 total", proc.stderr);
+    const ledger = join(fx.state, "datasets", "holdout-looks.jsonl");
+    assertEqual(splitlines(readFileSync(ledger, "utf8")).length, 1);
+    const out = join(fx.state, "reports", "holdout-20260908T120000Z");
+    assertEqual(getIn(loads(readFileSync(join(out, "results.json"), "utf8")), "summary", "holdout", "looks_recorded"), 1);
+  });
+
+  test("test_an_everyday_regression_run_does_not_spend_a_look", async () => {
+    // `regression` selects the split NAMED "full", and the seal check compared that name against the MODE names
+    // ("holdout", "full"): every pre-merge run recorded a holdout look without reading one sealed case, so five
+    // ordinary CI runs forced a reseal (2026-09-21 audit). The `full` split and the `holdout` split are mutually
+    // exclusive (case-format.md); only the mode `full` reaches sealed cases.
+    const plan = makePlan(fx.state, fx.app.baseUrl, [makeCase("c-0001", { split: ["full"] })],
+      { run_id: "regression-20260908T120000Z", mode: "regression", selecting_split: "full" });
+    setIn(plan, "paths", "holdout_ledger", null); // and none is needed
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertFalse(existsSync(join(fx.state, "datasets", "holdout-looks.jsonl")));
+  });
+
+  test("test_a_smoke_run_does_not_spend_a_look", async () => {
+    await fx.invoke(makePlan(fx.state, fx.app.baseUrl));
+    assertFalse(existsSync(join(fx.state, "datasets", "holdout-looks.jsonl")));
+  });
+
+  test("test_yaml_ledger_is_refused", async () => {
+    // The runner is stdlib-only: appending a JSON line to a YAML document would corrupt the document it is supposed
+    // to append to.
+    const plan = holdoutPlan();
+    setIn(plan, "paths", "holdout_ledger", "datasets/dataset.yaml");
+    const [rc, payload] = await fx.invoke(plan);
+    assertEqual(rc, 2);
+    assertIn("must be a .jsonl file", getIn(payload, "error"));
+  });
+});
+
+describe("TestCanariesAndRepeats", () => {
+  const sw = swappable(healthOnly(okResponder));
+  const fx = runnerFixture(sw.responder);
+
+  test("test_canaries_run_first_and_stay_out_of_the_denominators", async () => {
+    // A canary measures the HARNESS, not the app: folding it into the app's score moves the number for the wrong
+    // reason.
+    const plan = makePlan(fx.state, fx.app.baseUrl, [makeCase("c-app"),
+      makeCase("c-canary", { split: ["smoke", "canary"] })]);
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const rows = fx.jsonl("verdicts.jsonl");
+    assertEqual(rows.map((r) => getIn(r, "case_id")), ["c-canary", "c-app"]);
+    const canary = fx.read("cases", "c-canary", "verdict.json");
+    assertTrue(getIn(canary, "canary"));
+    assertFalse(getIn(canary, "gating"));
+    const summary = getIn(fx.read("results.json"), "summary");
+    assertEqual(getIn(summary, "canaries"), { n: 1, passed: 1 });
+    assertEqual(getIn(summary, "n"), 1); // the canary is not counted
+  });
+
+  /** A canary the app answers wrongly, ahead of one ordinary case. */
+  const driftedPlan = (): Plan => {
+    const canary = makeCase("c-canary", { split: ["smoke", "canary"] });
+    setIn(canary, "expect", "answer", { must_contain: ["not in the answer"] });
+    return makePlan(fx.state, fx.app.baseUrl, [makeCase("c-app"), canary]);
+  };
+
+  test("test_a_failed_canary_aborts_before_any_other_case", async () => {
+    // §7: harness or judge drift. Nothing else from the run is trustworthy, so nothing else is sent.
+    const [rc, payload, proc] = await fx.invoke(driftedPlan());
+    assertEqual(rc, 4, proc.stdout + proc.stderr);
+    assertIn("c-canary", getIn(payload, "error"));
+    const results = fx.read("results.json");
+    assertEqual(getIn(results, "summary", "status"), "aborted_canary");
+    assertEqual((getIn(results, "cases") as JsonValue[]).map((c) => getIn(c, "case_id")), ["c-canary"]);
+    assertFalse(existsSync(join(fx.outDir(), "cases", "c-app")));
+  });
+
+  test("test_a_resumed_canary_abort_stays_aborted", async () => {
+    // The abort is checked after a case EXECUTES and an adopted case never does, so --resume walked past the failed
+    // canary, ran the rest and finalized `ok`, exit 0 -- and gate opened on it.
+    const plan = driftedPlan();
+    assertEqual((await fx.invoke(plan))[0], 4);
+    const [rc, payload, proc] = await fx.invoke(plan, { extraArgv: ["--resume"] });
+    assertEqual(rc, 4, proc.stdout + proc.stderr);
+    assertIn("start a new run id", getIn(payload, "error"));
+    const results = fx.read("results.json");
+    assertEqual(getIn(results, "summary", "status"), "aborted_canary");
+    assertEqual(getIn(results, "exit_code"), 4);
+    // Nothing after the canary was sent by the resume either: the canary is the one case call this app ever saw.
+    assertFalse(existsSync(join(fx.outDir(), "cases", "c-app")));
+    assertEqual(caseCalls(fx.app.calls).length, 1);
+  });
+
+  test("test_verify_refuses_ok_beside_a_failed_canary", async () => {
+    // What such a resume left on disk, or a status edited by hand: `ok` over a canary whose verdict.json says
+    // `fail`.
+    assertEqual((await fx.invoke(driftedPlan()))[0], 4);
+    const path = join(fx.outDir(), "results.json");
+    const results = loads(readFileSync(path, "utf8"));
+    setIn(results, "summary", "status", "ok");
+    setIn(results, "exit_code", 0);
+    writeFileSync(path, dumps(results));
+    const proc = await verifyRun(fx.outDir());
+    assertEqual(proc.code, 6, proc.stdout + proc.stderr);
+    const problems = getIn(loads(proc.stdout), "missing_artifacts") as JsonValue[];
+    assertEqual(problems.length, 1, pyRepr(problems));
+    assertIn("canary c-canary scored fail", problems[0]);
+    // ...which is what closes gate on it, and its canary line makes no "not verified" claim about a canary that in
+    // fact failed.
+    const gate = await gateRun(fx.outDir());
+    assertEqual(gate.code, 1, gate.stdout);
+    assertIn("canaries 0/1 pass", gate.stdout);
+    assertNotIn("NOT VERIFIED", gate.stdout);
+  });
+
+  test("test_a_canary_the_provider_dropped_is_not_verified_not_failed", async () => {
+    // A bare "canaries 0/1" read as a failed canary. In a finished, verified run it never is one, so the gate says
+    // what it is -- nobody got an answer about the harness from that case -- and stays open: closing on it would close
+    // on provider noise. --require-canaries is the opt-in strict form.
+    sw.set((path, body): FakeReply => {
+      if (path === "/") return [200, pd({}), {}];
+      if (dget(body, "message") === "canary?") return [503, pd({ message: "upstream unavailable" }), {}];
+      return [200, pd({ message: "ok" }), {}];
+    });
+    const plan = makePlan(fx.state, fx.app.baseUrl, [makeCase("c-app"),
+      makeCase("c-canary", { split: ["smoke", "canary"], input: { messages: [{ role: "user", content: "canary?" }] } })]);
+    const [rc, , runProc] = await fx.invoke(plan);
+    assertEqual(rc, 0, runProc.stdout + runProc.stderr);
+    assertEqual(getIn(fx.read("results.json"), "summary", "canaries"), { n: 1, passed: 0 });
+    let proc = await gateRun(fx.outDir());
+    assertEqual(proc.code, 0, proc.stdout);
+    assertIn("canaries 0/1 pass; 1 NOT VERIFIED", proc.stdout);
+    proc = await gateRun(fx.outDir(), "--require-canaries");
+    assertEqual(proc.code, 1, proc.stdout);
+    assertIn("harness not verified (--require-canaries): 0/1 canaries passed", proc.stdout);
+  });
+
+  test("test_repeats_directory_holds_every_repeat", async () => {
+    // §6: repeats/ exists iff k > 1, and holds the first repeat too -- no asymmetry between "the run" and "the extra
+    // runs".
+    const plan = makePlan(fx.state, fx.app.baseUrl, null, { k: 3 });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const caseDir = join(fx.outDir(), "cases", "c-0001");
+    for (const n of ["1", "2", "3"]) {
+      for (const name of ["request.json", "response.json", "verdict.json"]) {
+        const p = join(caseDir, "repeats", n, name);
+        assertTrue(existsSync(p) && statSync(p).isFile(), `repeats/${n}/${name}`);
+      }
+    }
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual(getIn(verdict, "k"), 3);
+    assertEqual((getIn(verdict, "repeats") as JsonValue[]).length, 3);
+    assertEqual(fx.jsonl("repeats.jsonl").length, 3);
+    assertEqual(caseCalls(fx.app.calls).length, 3);
+  });
+
+  test("test_repeats_file_is_absent_at_k_1", async () => {
+    await fx.invoke(makePlan(fx.state, fx.app.baseUrl));
+    assertFalse(existsSync(join(fx.outDir(), "repeats.jsonl")));
+    assertFalse(existsSync(join(fx.outDir(), "cases", "c-0001", "repeats")));
+  });
+});
+
+describe("TestFunctionMode", () => {
+  // Decision D6: adapter-contract.md calls function mode PREFERRED when auth or HTTP is in the way, so v1 implements
+  // it rather than exiting 3. The subject here is the Python worker (_function_worker.py), on $EVALUP_PYTHON or
+  // python3, as in the Python suite.
+  const fx = runnerFixture(healthOnly(okResponder));
+
+  const writeModule = (source: string): void => writeFileSync(join(fx.tmp, "fake_entry.py"), source);
+
+  const functionPlan = (entrypoint = "fake_entry:handle"): Plan => {
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    setIn(plan, "adapter", "app", { name: "fake", repo: fx.tmp });
+    setIn(plan, "adapter", "invocation", {
+      mode: "function", entrypoint,
+      request_body: '{"message": "<user turn>", "sid": "<uuid>"}',
+      timeout_s: 5, max_concurrency: 1,
+    });
+    return plan;
+  };
+
+  test("test_entrypoint_is_called_and_its_text_recorded", async () => {
+    writeModule("CALLS = []\n" +
+      "def handle(request):\n" +
+      "    CALLS.append(request)\n" +
+      "    return {'text': 'from function', 'status': 200}\n");
+    const [rc, , proc] = await fx.invoke(functionPlan());
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const answer = readFileSync(join(fx.outDir(), "cases", "c-0001", "answer.txt"), "utf8");
+    assertEqual(answer, "from function");
+    const request = fx.read("cases", "c-0001", "request.json");
+    assertEqual(getIn(request, "method"), "CALL");
+    assertEqual(getIn(request, "body", "message"), "how many?");
+    const manifest = fx.read("manifest.yaml");
+    // The manifest says the timeout was advisory rather than pretending it was enforced -- an in-process call cannot
+    // be interrupted.
+    assertFalse(getIn(manifest, "invocation", "timeout_enforced"));
+  });
+
+  test("test_a_bare_string_return_is_accepted", async () => {
+    writeModule("def handle(request):\n    return 'plain text'\n");
+    const [rc, , proc] = await fx.invoke(functionPlan());
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(readFileSync(join(fx.outDir(), "cases", "c-0001", "answer.txt"), "utf8"), "plain text");
+  });
+
+  test("test_an_unimportable_entrypoint_is_a_preflight_failure", async () => {
+    // Not N identical infra errors: exit 3 with nothing billed.
+    const [rc, payload] = await fx.invoke(functionPlan("nope_missing:handle"));
+    assertEqual(rc, 3);
+    assertIn("cannot import entrypoint module", getIn(payload, "error"));
+  });
+
+  test("test_a_raising_entrypoint_is_infra_not_fail", async () => {
+    writeModule("def handle(request):\n    raise RuntimeError('app blew up')\n");
+    const [rc, , proc] = await fx.invoke(functionPlan());
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual(getIn(verdict, "verdict"), "infra_error");
+    assertIn("app blew up", getIn(fx.read("cases", "c-0001", "response.json"), "error"));
+  });
+});
+
+/** slow_responder: 0.25 s per case call (awaited, so the app stays responsive). */
+async function slowResponder(path: string): Promise<FakeReply> {
+  if (path === "/") return [200, pd({ ok: true }), {}];
+  await Bun.sleep(250);
+  return [200, pd({ message: "ok" }), {}];
+}
+
+describe("TestResume", () => {
+  // §8, and the property §9(a) exists for: an interrupted run is still a correct artifact, and resuming it cannot
+  // double-count.
+  const fx = runnerFixture(slowResponder);
+
+  const cases = (n = 6): Plan[] => Array.from({ length: n }, (_, i) => makeCase(`c-${String(i + 1).padStart(4, "0")}`));
+
+  const waitForCases = async (count: number, timeout = 20): Promise<number> => {
+    // monotonic, not the wall clock: a wall-clock step ends the wait at once, which is how "only saw 1 in 20s" was
+    // reported by a 9-second run.
+    const deadline = monotonic() + timeout;
+    let done: string[] = [];
+    while (monotonic() < deadline) {
+      done = casesWithVerdicts(join(fx.outDir(), "cases"));
+      if (done.length >= count) return done.length;
+      await Bun.sleep(50);
+    }
+    return failTest(`only saw ${done.length} completed cases in ${timeout}s`);
+  };
+
+  const killMidRun = async (plan: Plan): Promise<number> => {
+    const proc: Child = fx.invokeNoWait(plan);
+    fx.addCleanup(() => proc.kill());
+    const completed = await waitForCases(2);
+    proc.kill();
+    await proc.wait(10);
+    return completed;
+  };
+
+  test("test_an_interrupted_run_still_has_both_derived_files", async () => {
+    const completed = await killMidRun(makePlan(fx.state, fx.app.baseUrl, cases()));
+    // Not built at run end and not appended to: derived after every case, so the kill cannot leave them absent the
+    // way the shipped run did. The kill lands the instant a second verdict.json exists, and the derived files are
+    // rebuilt just AFTER it -- so the newest case may be one row short. Every earlier case must already be there:
+    // demanding `completed` rows made this test fail under load (2026-09-21).
+    const rows = fx.jsonl("verdicts.jsonl");
+    assertGreaterEqual(rows.length, completed - 1);
+    assertGreaterEqual(rows.length, 1);
+    assertLessEqual(rows.length, await waitForCases(completed));
+    assertTrue(existsSync(join(fx.outDir(), "verdicts_for_stats.jsonl")));
+    assertEqual(getIn(fx.read("results.json"), "summary", "status"), "running");
+  });
+
+  test("test_resume_completes_the_run_without_duplicate_rows", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl, cases());
+    await killMidRun(plan);
+    const before = new Set(fx.jsonl("verdicts.jsonl").map((row) => getIn(row, "case_id")));
+
+    const [rc, , proc] = await fx.invoke(plan, { extraArgv: ["--resume"] });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+
+    const rows = fx.jsonl("verdicts.jsonl");
+    const ids = rows.map((row) => getIn(row, "case_id"));
+    assertEqual(ids.length, 6);
+    assertEqual(new Set(ids).size, 6, `duplicate rows: ${pyRepr(ids)}`);
+    assertEqual(ids, Array.from({ length: 6 }, (_, i) => `c-${String(i + 1).padStart(4, "0")}`),
+      "resumed rows must be rebuilt in PLAN order");
+    assertTrue([...before].every((id) => ids.includes(id)));
+    const results = fx.read("results.json");
+    assertEqual(getIn(results, "summary", "status"), "ok");
+    assertEqual(getIn(results, "summary", "n"), 6);
+    assertEqual((getIn(results, "cases") as JsonValue[]).length, 6);
+  });
+
+  test("test_a_half_written_case_is_redone_not_trusted", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl, cases());
+    await killMidRun(plan);
+    const partial = join(fx.outDir(), "cases", "c-9999");
+    mkdirSync(partial);
+    writeFileSync(join(partial, "expect.json"), "{}");
+
+    const [rc, , proc] = await fx.invoke(plan, { extraArgv: ["--resume"] });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    // A case dir with no verdict.json is deleted and re-run; this one is not in the plan at all, so it simply does
+    // not come back.
+    assertFalse(existsSync(partial));
+    for (let i = 1; i <= 6; i++) {
+      const caseId = `c-${String(i).padStart(4, "0")}`;
+      const p = join(fx.outDir(), "cases", caseId, "verdict.json");
+      assertTrue(existsSync(p) && statSync(p).isFile(), caseId);
+    }
+  });
+
+  test("test_resume_refuses_a_changed_plan", async () => {
+    // Resuming a different suite under an old manifest produces a run that is comparable to nothing -- and still
+    // carries the old run id.
+    const plan = makePlan(fx.state, fx.app.baseUrl, cases());
+    await killMidRun(plan);
+    const changed = makePlan(fx.state, fx.app.baseUrl, cases(5));
+    const [rc, payload] = await fx.invoke(changed, { extraArgv: ["--resume"] });
+    assertEqual(rc, 2);
+    assertIn("plan changed since", getIn(payload, "error"));
+  });
+
+  const editManifest = (changes: Record<string, unknown>): void => {
+    const path = join(fx.outDir(), "manifest.yaml");
+    const manifest = loads(readFileSync(path, "utf8")) as PyDict;
+    for (const [key, value] of Object.entries(changes)) {
+      if (value === null) manifest.delete(key);
+      else setIn(manifest, key, value);
+    }
+    writeFileSync(path, dumps(manifest));
+  };
+
+  test("test_resume_refuses_a_run_started_at_another_scoring_version", async () => {
+    // #38: the plan hash does not cover the runner's verdict rules, so a matching plan used to adopt old verdicts
+    // and grade the rest under new rules -- a mixed run, then labelled with the new version.
+    const plan = makePlan(fx.state, fx.app.baseUrl, cases());
+    await killMidRun(plan);
+    const done = casesWithVerdicts(join(fx.outDir(), "cases"));
+    const ours = tsConst("SCORING_VERSION") as number;
+    await subTests((bad: unknown) => `scoring_version=${pyRepr(bad)}`, [ours + 1, true, "1"], async (bad) => {
+      editManifest({ scoring_version: bad });
+      const [rc, payload, proc] = await fx.invoke(plan, { extraArgv: ["--resume"] });
+      assertEqual(rc, 2, proc.stdout + proc.stderr);
+      assertIn("different verdict rules", getIn(payload, "error"));
+      assertIn("scoring_version", getIn(payload, "error"));
+      assertNotIn("Traceback", proc.stderr);
+    });
+    // Refused before pre-flight: nothing adopted, nothing re-run.
+    assertEqual(casesWithVerdicts(join(fx.outDir(), "cases")), done);
+  });
+
+  test("test_resume_of_a_pre_field_run_warns_and_completes", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl, cases());
+    await killMidRun(plan);
+    // 0.1.0 is the one release that wrote runs without the field.
+    editManifest({ scoring_version: null, harness_version: "0.1.0" });
+    const [rc, , proc] = await fx.invoke(plan, { extraArgv: ["--resume"] });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertIn("predates scoring_version", proc.stderr);
+    assertEqual(getIn(fx.read("manifest.yaml"), "scoring_version"), tsConst("SCORING_VERSION"));
+  });
+
+  test("test_resume_of_a_pre_field_run_at_an_unknown_release_is_refused", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl, cases());
+    await killMidRun(plan);
+    editManifest({ scoring_version: null, harness_version: "0.0.9" });
+    const [rc, payload] = await fx.invoke(plan, { extraArgv: ["--resume"] });
+    assertEqual(rc, 2);
+    assertIn("harness_version", getIn(payload, "error"));
+  });
+
+  test("test_resume_refuses_a_manifest_that_is_not_an_object", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl, cases());
+    await killMidRun(plan);
+    writeFileSync(join(fx.outDir(), "manifest.yaml"), "[]");
+    const [rc, payload, proc] = await fx.invoke(plan, { extraArgv: ["--resume"] });
+    assertEqual(rc, 2, proc.stdout + proc.stderr);
+    assertIn("not a JSON object", getIn(payload, "error"));
+  });
+
+  test("test_a_non_empty_out_without_resume_is_refused", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl, cases());
+    await killMidRun(plan);
+    const [rc, payload] = await fx.invoke(plan);
+    assertEqual(rc, 2);
+    assertIn("pass --resume", getIn(payload, "error"));
+  });
+
+  test("test_resume_on_an_absent_run", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl, cases(1));
+    const [rc, payload] = await fx.invoke(plan, { extraArgv: ["--resume"] });
+    assertEqual(rc, 2);
+    assertIn("no run here to resume", getIn(payload, "error"));
+  });
+});
+

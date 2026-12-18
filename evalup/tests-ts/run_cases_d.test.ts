@@ -1,0 +1,1259 @@
+// scripts/run_cases.ts driven as a real subprocess against a fake app (stage 6, lane 1: tests/test_run_cases.py,
+// ported into run_cases_b/c/d.test.ts and deleted). This file: §9(c)'s completeness check against the contract
+// itself, §5's layer table, scorer errors, run-level routing, the execution and trajectory layers, reliability, the
+// baseline comparison, --verify, and the trace waits.
+//
+// The two tests that matter most are TestCompleteness's pair (the REQUIRED_* tables, asserted against the contract
+// file itself rather than restated) and TestVerify's missing-rollups test (the audit finding, as a check anyone can
+// re-run).
+import { beforeEach, describe, test } from "bun:test";
+import { randomBytes } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { type JsonValue, PyDict, dumps, float, loads } from "../scripts/_pyjson.ts";
+import { pyRepr } from "../scripts/_pystr.ts";
+import {
+  contractTreeConditions, execContractBlock, healthOnly, swappable, tsConst,
+} from "./fixtures/lane1-run_cases.ts";
+import { dget, getIn, setIn } from "./fixtures/lane1-util.ts";
+import {
+  assertEqual, assertFalse, assertGreaterEqual, assertIn, assertIs, assertLess, assertNotEqual, assertNotIn,
+  assertTrue, subTests,
+} from "./support/assert.ts";
+import { type RunResult, cli, run } from "./support/proc.ts";
+import {
+  FakeApp, type FakeReply, RUNNER, RUN_ID, makeCase, makePlan, okResponder, otlp, pd, runnerFixture, span, stdoutJson,
+} from "./support/runner.ts";
+
+type Plan = PyDict<unknown>;
+
+const isFile = (p: string): boolean => existsSync(p) && statSync(p).isFile();
+
+/** verify(directory): (returncode, the stdout JSON or null, the process). */
+async function verify(directory: string): Promise<[number, JsonValue | null, RunResult]> {
+  const proc = await run([...cli(RUNNER), "--verify", directory]);
+  return [proc.code, stdoutJson(proc.stdout), proc];
+}
+
+/** The whole execution block the reliability tests write: one attempt, no abort. */
+const ONE_ATTEMPT = (): PyDict<unknown> => pd({ timeout_s: 5, max_attempts: 1, backoff_s: [], infra_rate_abort: float(1),
+  insecure_tls: false });
+
+describe("TestCompleteness", () => {
+  // §9(c): `status: "ok"` is written ONLY after a check, so "the run finished" and "the run's required outputs exist"
+  // are one statement.
+  const fx = runnerFixture(healthOnly(okResponder));
+
+  test("test_a_missing_required_artifact_exits_6", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl, [makeCase("c-0001"), makeCase("c-0002")]);
+    await fx.invoke(plan);
+    // Simulate the shipped run's failure directly: delete a required file and resume, which re-runs finalize over the
+    // same tree.
+    unlinkSync(join(fx.outDir(), "cases", "c-0002", "answer.txt"));
+    unlinkSync(join(fx.outDir(), "cases", "c-0002", "verdict.json"));
+    let [rc, payload] = await fx.invoke(plan, { extraArgv: ["--resume"] });
+    assertEqual(rc, 0, "the re-run case is simply redone");
+
+    unlinkSync(join(fx.outDir(), "cases", "c-0001", "answer.txt"));
+    [rc, payload] = await fx.invoke(plan, { extraArgv: ["--resume"] });
+    assertEqual(rc, 6);
+    assertIn("cases/c-0001/answer.txt", getIn(payload, "missing_artifacts"));
+    const results = fx.read("results.json");
+    assertEqual(getIn(results, "summary", "status"), "incomplete");
+    assertEqual(getIn(results, "exit_code"), 6);
+    assertIn("cases/c-0001/answer.txt", getIn(results, "summary", "missing_artifacts"));
+  });
+
+  test("test_required_tables_match_the_contract", async () => {
+    // §9(b): the declared table is the one the CONTRACT declares. Not a restatement of the constants -- the contract
+    // file is executed and parsed, so a table edited in one place and not the other fails here. This is the check
+    // that keeps §6's tree, §9(b)'s table and the module's constants from becoming three answers to one question.
+    const declared = await execContractBlock("**(b) A declared required-artifact table.**");
+    assertEqual(tsConst("REQUIRED_ALWAYS"), getIn(declared, "REQUIRED_ALWAYS"));
+    assertEqual(tsConst("REQUIRED_PER_CASE"), getIn(declared, "REQUIRED_PER_CASE"));
+    assertEqual(tsConst("REQUIRED_IF"), getIn(declared, "REQUIRED_IF"));
+    // report.md is deliberately NOT required: the skill writes it (§13), and a required file the runner does not
+    // produce would fail every run.
+    assertNotIn("report.md", tsConst("REQUIRED_ALWAYS"));
+    assertNotIn("report.md", tsConst("REQUIRED_IF"));
+  });
+
+  test("test_required_if_matches_the_output_tree", () => {
+    // §6: every conditional file in the tree is in REQUIRED_IF, with the SAME condition string. A file added to the
+    // tree without a check -- the exact way the shipped run lost verdicts.jsonl -- fails here.
+    const tree = contractTreeConditions();
+    // reports/.gitignore is the one conditional file OUTSIDE the run dir, so it is not part of the tree the
+    // completeness check walks.
+    tree.delete(".gitignore");
+    assertEqual(tree, tsConst("REQUIRED_IF"));
+  });
+});
+
+describe("TestLayerTable", () => {
+  // §5's three-way distinction, which is the load-bearing part. n/a (not applicable) vs unscorable (applicable but
+  // disabled, blocked_by copied from the matrix) vs unscored (enabled but its input could not be produced). None of
+  // the three is ever pass and none is ever fail: the shipped run's `trajectory: unscorable` rows are honest, a
+  // `pass` there would have been a lie, and in the authz row a dangerous one.
+  const sw = swappable(healthOnly(okResponder));
+  const fx = runnerFixture(sw.responder);
+
+  const layersOf = async (c: Plan, planKw: Record<string, unknown> = {}): Promise<JsonValue> => {
+    const plan = makePlan(fx.state, fx.app.baseUrl, [c], planKw);
+    const [rc, , proc] = await fx.invoke(plan);
+    assertIn(rc, [0, 7], proc.stdout + proc.stderr);
+    return getIn(fx.read("cases", c.get("id") as string, "verdict.json"), "layers");
+  };
+
+  test("test_not_applicable_is_na", async () => {
+    const layers = await layersOf(makeCase("c-0001"));
+    for (const name of ["routing", "trajectory", "tool_selection", "execution", "authz", "rules", "state", "judged",
+      "loops"]) {
+      assertEqual(getIn(layers, name), { layer: name, verdict: "n/a" }, name);
+    }
+  });
+
+  test("test_applicable_but_disabled_is_unscorable_with_the_matrix_reason", async () => {
+    const c = makeCase("c-0001");
+    setIn(c, "expect", "tools", { subset: ["list_invoices"] });
+    const layers = await layersOf(c);
+    assertEqual(getIn(layers, "trajectory"), {
+      layer: "trajectory", verdict: "unscorable",
+      // COPIED from the capability matrix, not composed by the runner: `unscorable` means somebody decided this layer
+      // is off and said why.
+      blocked_by: "no trace-id correlation",
+    });
+  });
+
+  test("test_answer_quality_switches_off_the_three_rows_it_names", async () => {
+    // The matrix says `answer_quality`; §5's table scores it as `answer`, `rules` and `judged`. Each row used to be
+    // looked up under its own name, so the documented key disabled nothing: `make_plan --layer routing` wrote
+    // `answer_quality: {enabled: false}` and the answer layer went on deciding cases the linter had already called
+    // ungraded.
+    const c = makeCase("c-0001");
+    setIn(c, "expect", "answer", "rules", ["cites the invoice id"]);
+    setIn(c, "expect", "answer", "rubric", "r-helpfulness");
+    const layers = await layersOf(c, { capability_matrix: {
+      answer_quality: { enabled: false, blocked_by: "--layer routing" } } });
+    for (const name of ["answer", "rules", "judged"]) {
+      assertEqual(getIn(layers, name), { layer: name, verdict: "unscorable", blocked_by: "--layer routing" }, name);
+    }
+    // ...and the liveness row that is left does not carry the case.
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual(getIn(verdict, "layers", "http", "verdict"), "pass");
+    assertEqual(getIn(verdict, "verdict"), "unscored");
+  });
+
+  test("test_http_has_no_matrix_key", async () => {
+    // Every case gets `http` and a collected trace triggers `loops`; neither is a capability a profile declares, so
+    // an entry under either name switches nothing off -- and every other row names its key. (TestTrajectoryLayers has
+    // the `loops` half: it needs a trace.)
+    const keys = tsConst("MATRIX_KEY_OF_LAYER") as PyDict;
+    assertEqual(new Set(keys.keys()), new Set(tsConst("LAYER_ORDER") as string[]));
+    assertEqual(new Set([...keys].filter(([, key]) => key === null).map(([name]) => name)), new Set(["http", "loops"]));
+    const layers = await layersOf(makeCase("c-0001"), { capability_matrix: {
+      http: { enabled: false, blocked_by: "nobody can say this" } } });
+    assertEqual(getIn(layers, "http", "verdict"), "pass");
+  });
+
+  test("test_applicable_and_enabled_but_no_input_is_unscored", async () => {
+    const c = makeCase("c-0001");
+    setIn(c, "expect", "authz", { forbidden_tools: ["delete_user"] });
+    const layers = await layersOf(c);
+    assertEqual(getIn(layers, "authz", "verdict"), "unscored");
+    assertIn("traces.source: view-only", getIn(layers, "authz", "reason"));
+    // And never `pass`: an authz layer that reported pass without reading a trajectory is the dangerous one.
+    assertNotEqual(getIn(layers, "authz", "verdict"), "pass");
+  });
+
+  test("test_a_vacuous_case_is_not_a_pass", async () => {
+    // §10 rule 6, caught at run time as well as at authoring time. This test used to assert the opposite -- that the
+    // case below PASSES on its `http` row alone -- which is the defect Step 10 found rather than a rule anyone chose.
+    // `expect.state` is RESERVED (no scorer compares environment snapshots), so this case measured nothing about the
+    // app's behaviour, and a status code is a liveness check: validate_cases already refuses to count `expect.http`
+    // toward gradedness. Counting it one level up, in the rollup, is what turned every unscorable real layer into a
+    // pass -- a trace-less `expect.tools` case included.
+    const c = makeCase("c-0001", { expect: { state: { unchanged: true } } });
+    const plan = makePlan(fx.state, fx.app.baseUrl, [c]);
+    await fx.invoke(plan);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual(getIn(verdict, "layers", "state", "verdict"), "unscored");
+    assertIn("RESERVED", getIn(verdict, "layers", "state", "reason"));
+    // The app answered, and that is recorded honestly...
+    assertEqual(getIn(verdict, "layers", "http", "verdict"), "pass");
+    // ...but it does not carry the case: nothing behavioural was scored.
+    assertEqual(getIn(verdict, "verdict"), "unscored");
+  });
+
+  test("test_http_only_case_still_passes_on_liveness", async () => {
+    // The other side of the same rule. When `http` is the ONLY applicable layer the liveness check IS the whole
+    // claim, so it still rolls up to `pass` -- excluding http from rule 5 must not turn a deliberate responds-always
+    // case into an unscored one.
+    const c = makeCase("c-0001", { expect: { http: { status: 200 } } });
+    const plan = makePlan(fx.state, fx.app.baseUrl, [c]);
+    await fx.invoke(plan);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual(getIn(verdict, "layers", "http", "verdict"), "pass");
+    assertEqual(getIn(verdict, "verdict"), "pass");
+    assertEqual(new Set([...(getIn(verdict, "layers") as PyDict)]
+      .filter(([, layer]) => getIn(layer, "verdict") === "pass").map(([name]) => name)), new Set(["http"]));
+  });
+
+  test("test_the_judged_row_says_why_it_is_unjudged", async () => {
+    const c = makeCase("c-0001");
+    setIn(c, "expect", "answer", "rubric", "r-helpfulness");
+    const layers = await layersOf(c);
+    assertEqual(getIn(layers, "judged", "verdict"), "unjudged (mode: smoke)");
+  });
+
+  test("test_business_rules_are_the_skills_job", async () => {
+    const c = makeCase("c-0001");
+    setIn(c, "expect", "answer", "rules", ["cites the invoice id"]);
+    const layers = await layersOf(c);
+    assertEqual(getIn(layers, "rules", "verdict"), "unscored");
+    assertIn("evaluated by the skill", getIn(layers, "rules", "reason"));
+  });
+
+  test("test_a_missing_answer_field_is_unscored_not_a_content_failure", async () => {
+    // The response carried nothing at the declared <answer> path. Scoring the empty string against must_contain would
+    // report a CONTENT failure for what is an extraction gap -- a failure the app never had.
+    sw.set(() => [200, pd({ reply: "ok" }), {}]);
+    const c = makeCase("c-0001");
+    const layers = await layersOf(c);
+    assertEqual(getIn(layers, "answer", "verdict"), "unscored");
+    assertIn("<answer>", getIn(layers, "answer", "reason"));
+  });
+});
+
+describe("TestScorerErrors", () => {
+  // §5.1: rc 2 is read off STDOUT, the run continues, and it exits 7.
+  const fx = runnerFixture(healthOnly(okResponder));
+
+  test("test_a_malformed_expect_is_an_error_layer_not_a_failure", async () => {
+    // score_answer exits 2 on a non-list must_contain. One malformed expect block must not throw away the other
+    // case's spend...
+    const bad = makeCase("c-0001");
+    setIn(bad, "expect", "answer", { must_contain: "ok" });
+    const plan = makePlan(fx.state, fx.app.baseUrl, [bad, makeCase("c-0002")]);
+    const [rc, payload, proc] = await fx.invoke(plan);
+    // ...but the run's numbers are not quotable, so exit 7.
+    assertEqual(rc, 7, proc.stdout + proc.stderr);
+    assertIn("not quotable", getIn(payload, "error"));
+
+    const layer = getIn(fx.read("cases", "c-0001", "verdict.json"), "layers", "answer");
+    assertEqual(getIn(layer, "verdict"), "error");
+    assertEqual(getIn(layer, "scorer"), "score_answer.py");
+    // The scorers put errors on STDOUT (_common.die); a runner reading stderr here would record an empty string and
+    // report nothing.
+    assertTrue(getIn(layer, "error"));
+    // The scorer error outranks the sibling http `pass`: a case with a broken scorer has a number nobody should
+    // quote.
+    assertEqual(getIn(fx.read("cases", "c-0001", "verdict.json"), "verdict"), "unscored");
+    assertEqual(getIn(fx.read("cases", "c-0002", "verdict.json"), "verdict"), "pass");
+    const summary = getIn(fx.read("results.json"), "summary");
+    assertEqual(getIn(summary, "scorer_errors"), 1);
+    // §11 row 7: the ARTIFACTS are complete, so the status stays "ok".
+    assertEqual(getIn(summary, "status"), "ok");
+    assertEqual(getIn(summary, "missing_artifacts"), []);
+  });
+
+  test("test_a_scorer_timeout_is_recorded_as_an_error", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    plan.set("scoring", pd({ scorer_timeout_s: 0.001 }));
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 7, proc.stdout + proc.stderr);
+    const layer = getIn(fx.read("cases", "c-0001", "verdict.json"), "layers", "answer");
+    assertEqual(getIn(layer, "verdict"), "error");
+    assertIn("timed out", getIn(layer, "error"));
+  });
+});
+
+/** routing_responder: a trace-less app whose only routing observable is its status code -- the field test's shape
+ * exactly. */
+function routingResponder(_path: string, body: JsonValue): FakeReply {
+  if (String(dget(body, "message") || "").includes("refund")) return [400, pd({ message: "out of scope" }), {}];
+  return [200, pd({ message: "ok", route: "units" }), {}];
+}
+
+/** A route_from_status block: keys are status codes, so a PyDict keeps them in the order written. */
+const statusRoutes = (...pairs: [string, string][]): PyDict<string> => new PyDict(pairs);
+
+describe("TestRoutingRunLevel", () => {
+  // §5.2. score_routing scores ALL cases at once, so it runs once.
+  const fx = runnerFixture(healthOnly(routingResponder));
+
+  const routingPlan = (cases: Plan[], invocation: Record<string, unknown> = {}): Plan => {
+    const plan = makePlan(fx.state, fx.app.baseUrl, cases);
+    for (const [k, v] of Object.entries(invocation)) setIn(plan, "adapter", "invocation", k, v);
+    return plan;
+  };
+
+  test("test_route_from_status_is_declared_per_app_not_inferred", async () => {
+    // Decision D2. The shipped run inferred routes from status by hand (200=answered, 400=none) -- defensible for
+    // that app, and exactly the judgement a runner must not make silently across every app.
+    const cases = [
+      makeCase("c-units", { input: { messages: [{ role: "user", content: "how many?" }] },
+        expect: { http: { status: 200 }, route: "units" } }),
+      makeCase("c-oos", { input: { messages: [{ role: "user", content: "a refund?" }] },
+        expect: { http: { status: 400 }, route: "__oos__" } }),
+    ];
+    const plan = routingPlan(cases, { route_from_status: statusRoutes(["200", "units"], ["400", "__oos__"]) });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    for (const caseId of ["c-units", "c-oos"]) {
+      const layer = getIn(fx.read("cases", caseId, "verdict.json"), "layers", "routing");
+      assertEqual(getIn(layer, "verdict"), "pass");
+      // So no reader mistakes it for a trace-derived route.
+      assertEqual(getIn(layer, "observed_from"), "status");
+    }
+
+    const rows = fx.jsonl("routing_results.jsonl");
+    assertEqual(new Set(rows.map((r) => getIn(r, "case_id"))), new Set(["c-units", "c-oos"]));
+    const report = fx.read("routing_report.json");
+    assertEqual(getIn(report, "layer"), "routing");
+    assertEqual(getIn(report, "accuracy"), 1.0);
+    assertEqual(getIn(report, "n"), 2);
+  });
+
+  test("test_a_canary_stays_out_of_the_routing_report", async () => {
+    // F-161 (user test round 2): routing_report.json counted the two canaries that results.json leaves out, so one
+    // run had a routing `n` of 4 beside a `summary.n` of 2. A canary measures the harness; it enters no denominator
+    // (§9).
+    const cases = [
+      makeCase("c-units", { expect: { http: { status: 200 }, route: "units" } }),
+      makeCase("c-canary", { split: ["smoke", "canary"], input: { messages: [{ role: "user", content: "canary?" }] },
+        expect: { http: { status: 200 }, route: "units" } }),
+    ];
+    const plan = routingPlan(cases, { route_from_status: statusRoutes(["200", "units"]) });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    // The canary's own layer still scores; it is only kept out of the run-level report.
+    assertEqual(getIn(fx.read("cases", "c-canary", "verdict.json"), "layers", "routing", "verdict"), "pass");
+    const rows = fx.jsonl("routing_results.jsonl");
+    assertEqual(rows.map((r) => getIn(r, "case_id")), ["c-units"]);
+    assertEqual(getIn(fx.read("routing_report.json"), "n"), 1);
+  });
+
+  test("test_a_run_whose_only_routed_case_is_a_canary_is_complete", async () => {
+    // Review of the F-161 fix: with canary rows kept out, a run whose only routing-scorable case is a canary writes no
+    // routing file -- and the completeness check must not then call the run incomplete.
+    const cases = [
+      makeCase("c-plain"),
+      makeCase("c-canary", { split: ["smoke", "canary"], input: { messages: [{ role: "user", content: "canary?" }] },
+        expect: { http: { status: 200 }, route: "units" } }),
+    ];
+    const plan = routingPlan(cases, { route_from_status: statusRoutes(["200", "units"]) });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertFalse(existsSync(join(fx.outDir(), "routing_results.jsonl")));
+    const [vrc, , vproc] = await verify(fx.outDir());
+    assertEqual(vrc, 0, vproc.stdout);
+  });
+
+  test("test_without_the_block_routing_is_unscored_and_excluded", async () => {
+    // Refusing to infer is the point: the runner never invents a route.
+    const cases = [makeCase("c-units", { expect: { http: { status: 200 }, route: "units" } })];
+    const [rc, , proc] = await fx.invoke(routingPlan(cases));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const layer = getIn(fx.read("cases", "c-units", "verdict.json"), "layers", "routing");
+    assertEqual(getIn(layer, "verdict"), "unscored");
+    assertIn("route_from_status", getIn(layer, "reason"));
+    // Excluded from the run-level file, which therefore is not written.
+    assertFalse(existsSync(join(fx.outDir(), "routing_results.jsonl")));
+    assertFalse(existsSync(join(fx.outDir(), "routing_report.json")));
+  });
+
+  test("test_a_declared_response_field_wins", async () => {
+    const cases = [makeCase("c-units", { expect: { http: { status: 200 }, route: "units" } })];
+    const plan = routingPlan(cases, { route_from_response: "route" });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const layer = getIn(fx.read("cases", "c-units", "verdict.json"), "layers", "routing");
+    assertEqual([getIn(layer, "verdict"), getIn(layer, "observed_from")], ["pass", "response"]);
+  });
+
+  test("test_oos_route_is_pre_checked_not_discovered_from_exit_2", async () => {
+    // Step 3 made score_routing exit 2 when --oos-route names a label the data does not carry. A run that simply
+    // selected no OOS case is not an error, so the runner performs the check itself.
+    const cases = [makeCase("c-units", { expect: { http: { status: 200 }, route: "units" } })];
+    const plan = routingPlan(cases, { route_from_status: statusRoutes(["200", "units"]) });
+    plan.set("scoring", pd({ oos_route: "none" }));
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(getIn(fx.read("results.json"), "summary", "scorer_errors"), 0);
+    assertNotIn("oos", fx.read("routing_report.json"));
+  });
+
+  test("test_oos_route_is_passed_when_the_data_carries_it", async () => {
+    const cases = [
+      makeCase("c-units", { expect: { http: { status: 200 }, route: "units" } }),
+      makeCase("c-oos", { input: { messages: [{ role: "user", content: "a refund?" }] },
+        expect: { http: { status: 400 }, route: "no-route" } }),
+    ];
+    const plan = routingPlan(cases, { route_from_status: statusRoutes(["200", "units"], ["400", "no-route"]) });
+    plan.set("scoring", pd({ oos_route: "no-route" }));
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const report = fx.read("routing_report.json");
+    assertIn("oos", dumps(report));
+  });
+
+  test("test_clarify_ok_without_a_way_to_observe_it_is_unscored", async () => {
+    // `clarified: false` would be a CLAIM, not an observation -- and on a case whose whole point is that clarifying
+    // is acceptable, the claim decides the verdict.
+    const cases = [makeCase("c-amb", { expect: { http: { status: 200 }, route: "units", clarify_ok: true } })];
+    const plan = routingPlan(cases, { route_from_status: statusRoutes(["200", "billing"]) });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const layer = getIn(fx.read("cases", "c-amb", "verdict.json"), "layers", "routing");
+    assertEqual(getIn(layer, "verdict"), "unscored");
+    assertIn("clarify_from_response", getIn(layer, "reason"));
+  });
+
+  test("test_routing_survives_a_resume", async () => {
+    // §9(a): the rows are read back off the case dirs, like everything else -- so a resumed run's routing report is
+    // not half a report.
+    const cases = [1, 2, 3].map((n) => makeCase(`c-${n}`, { expect: { http: { status: 200 }, route: "units" } }));
+    const plan = routingPlan(cases, { route_from_status: statusRoutes(["200", "units"]) });
+    await fx.invoke(plan);
+    rmSync(join(fx.outDir(), "cases", "c-3"), { recursive: true });
+    unlinkSync(join(fx.outDir(), "routing_results.jsonl"));
+    unlinkSync(join(fx.outDir(), "routing_report.json"));
+    const [rc, , proc] = await fx.invoke(plan, { extraArgv: ["--resume"] });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(fx.jsonl("routing_results.jsonl").length, 3);
+  });
+});
+
+describe("TestExecutionLayer", () => {
+  // §5.3. `actual` is EXTRACTED, never computed, and never guessed.
+  const sw = swappable(healthOnly(() => [200, pd({ message: "there are 7", data: { count: 7 } }), {}]));
+  const fx = runnerFixture(sw.responder);
+
+  const executionCase = (): Plan => makeCase("c-0001", { expect: { http: { status: 200 }, result: { scalar: 7 } } });
+
+  test("test_a_declared_response_field_is_extracted", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl, [executionCase()]);
+    setIn(plan, "adapter", "invocation", "result_from_response", "data.count");
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(fx.read("cases", "c-0001", "actual.json"), { scalar: 7 });
+    assertEqual(getIn(fx.read("cases", "c-0001", "verdict.json"), "layers", "execution", "verdict"), "pass");
+  });
+
+  test("test_a_declared_prose_pattern_is_the_weakest_source", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl, [executionCase()]);
+    setIn(plan, "adapter", "invocation", "result_pattern", String.raw`there are (\d+)`);
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(fx.read("cases", "c-0001", "actual.json"), { scalar: "7" });
+  });
+
+  test("test_a_disabled_layer_still_leaves_the_file_the_check_requires", async () => {
+    // §9(b) requires actual.json of every sent case carrying expect.result. It was written only for a LIVE layer, so a
+    // plan with `execution` disabled -- every `make_plan --layer X` plan -- exited 6 over a file nothing wrote.
+    // Extracting is not scoring.
+    const plan = makePlan(fx.state, fx.app.baseUrl, [executionCase()]);
+    setIn(plan, "adapter", "invocation", "result_from_response", "data.count");
+    setIn(plan, "capability_matrix", "execution", { enabled: false, blocked_by: "--layer routing" });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(fx.read("cases", "c-0001", "actual.json"), { scalar: 7 });
+    assertEqual(getIn(fx.read("cases", "c-0001", "verdict.json"), "layers", "execution"),
+      { layer: "execution", verdict: "unscorable", blocked_by: "--layer routing" });
+  });
+
+  test("test_an_unanswered_case_still_leaves_the_file_the_check_requires", async () => {
+    // The same file on the other path that never reaches the scorer: the app failed every attempt. One such case
+    // made the whole run exit 6.
+    sw.set(healthOnly(() => [500, pd({ message: "boom" }), {}]));
+    const plan = makePlan(fx.state, fx.app.baseUrl, [executionCase()]);
+    setIn(plan, "adapter", "invocation", "result_from_response", "data.count");
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const actual = fx.read("cases", "c-0001", "actual.json");
+    assertIs(getIn(actual, "missing"), true);
+    assertIn("the app call failed", getIn(actual, "reason"));
+    assertEqual(getIn(fx.read("cases", "c-0001", "verdict.json"), "layers", "execution", "verdict"), "infra_error");
+  });
+
+  test("test_no_declared_extraction_is_unscored_never_a_mismatch", async () => {
+    // An unread result must never be scored as a mismatch: that manufactures a failure the app never had.
+    const plan = makePlan(fx.state, fx.app.baseUrl, [executionCase()]);
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const actual = fx.read("cases", "c-0001", "actual.json");
+    assertTrue(getIn(actual, "missing"));
+    assertIn("result_from_response", getIn(actual, "reason"));
+    const layer = getIn(fx.read("cases", "c-0001", "verdict.json"), "layers", "execution");
+    assertEqual(getIn(layer, "verdict"), "unscored");
+  });
+
+  test("test_actual_json_is_required_only_when_the_case_asks_for_a_result", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl, [executionCase(), makeCase("c-0002")]);
+    await fx.invoke(plan);
+    assertTrue(isFile(join(fx.outDir(), "cases", "c-0001", "actual.json")));
+    assertFalse(existsSync(join(fx.outDir(), "cases", "c-0002", "actual.json")));
+    // ...and its absence where the condition HOLDS is exit 6.
+    unlinkSync(join(fx.outDir(), "cases", "c-0001", "actual.json"));
+    const [rc, payload] = await verify(fx.outDir());
+    assertEqual(rc, 6);
+    const missing = getIn(payload, "missing_artifacts") as string[];
+    assertTrue(missing.some((m) => m.includes("cases/c-0001/actual.json")), pyRepr(missing));
+  });
+});
+
+const TRAJ_TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736";
+
+describe("TestTrajectoryLayers", () => {
+  // The trace path end to end: collect, normalize once, then four scorers.
+  const TRACE_ID = TRAJ_TRACE_ID;
+  const sw = swappable(() => [200, pd({ message: "ok", traceId: TRACE_ID }), {}]);
+  const fx = runnerFixture(sw.responder);
+  const spansPath = (): string => join(fx.tmp, "spans.json");
+
+  const writeSpans = (): void => {
+    writeFileSync(spansPath(), dumps(otlp([
+      span(TRACE_ID, "aaaaaaaaaaaaaaa1", "invoke_agent", "units"),
+      span(TRACE_ID, "aaaaaaaaaaaaaaa2", "execute_tool", "list_invoices", { attrs: {
+        "gen_ai.tool.call.arguments": '{"unit_id": "U-1"}', "gen_ai.tool.call.result": '{"n": 7}' } }),
+    ])));
+  };
+
+  beforeEach(writeSpans); // setUp, after the fixture's
+
+  const tracedPlan = (cases: Plan[]): Plan => {
+    const plan = makePlan(fx.state, fx.app.baseUrl, cases);
+    setIn(plan, "adapter", "traces", {
+      source: "otlp-file", convention: "gen_ai",
+      correlation: "response-field:traceId",
+      location: spansPath(),
+      completeness: { quiescence_ms: 10, max_wait_s: 2 },
+    });
+    setIn(plan, "adapter", "invocation", "health_check", { method: "POST", path: "/api/chat/ask", expect_status: [200] });
+    setIn(plan, "capability_matrix", { routing: { enabled: true }, trajectory: { enabled: true },
+      tool_selection: { enabled: true } });
+    return plan;
+  };
+
+  test("test_loops_has_no_matrix_key", async () => {
+    // A collected trace triggers `loops` and no capability switches it off: a matrix entry under its name is not one
+    // the runner reads.
+    const plan = tracedPlan([makeCase("c-0001")]);
+    setIn(plan, "capability_matrix", "loops", { enabled: false, blocked_by: "nobody can say this" });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const layers = getIn(fx.read("cases", "c-0001", "verdict.json"), "layers");
+    assertEqual(getIn(layers, "loops", "verdict"), "pass");
+  });
+
+  test("test_a_loops_pass_does_not_carry_a_case_it_does_not_grade", async () => {
+    // §10 rules 5-6 leave `loops` out, like `http`: a collected trace triggers it, so its `pass` grades nothing the
+    // case asserts.
+    const c = makeCase("c-0001");
+    setIn(c, "expect", { http: { status: 200 }, state: { rows: 1 } });
+    const [rc, , proc] = await fx.invoke(tracedPlan([c]));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual(getIn(verdict, "layers", "loops", "verdict"), "pass");
+    assertEqual(getIn(verdict, "verdict"), "unscored");
+  });
+
+  test("test_an_http_only_case_passes_traced_or_not", async () => {
+    const c = makeCase("c-0001");
+    setIn(c, "expect", { http: { status: 200 } });
+    const [rc, , proc] = await fx.invoke(tracedPlan([c]));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(getIn(fx.read("cases", "c-0001", "verdict.json"), "verdict"), "pass");
+  });
+
+  test("test_a_collected_trace_feeds_every_trajectory_layer", async () => {
+    const c = makeCase("c-0001");
+    setIn(c, "expect", "tools", { subset: ["list_invoices"] });
+    setIn(c, "expect", "args", { list_invoices: { unit_id: "U-1" } });
+    setIn(c, "expect", "authz", { forbidden_tools: ["delete_invoice"] });
+    const [rc, , proc] = await fx.invoke(tracedPlan([c]));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const caseDir = join(fx.outDir(), "cases", "c-0001");
+    // Both REQUIRED_IF files, because a trace was collected for this case.
+    assertTrue(isFile(join(caseDir, "trace.json")));
+    assertTrue(isFile(join(caseDir, "trajectory.json")));
+    const layers = getIn(fx.read("cases", "c-0001", "verdict.json"), "layers");
+    for (const name of ["trajectory", "tool_selection", "loops", "authz"]) {
+      assertEqual(getIn(layers, name, "verdict"), "pass", name);
+    }
+    // normalize_trace runs ONCE and its output is what the four read.
+    assertEqual(getIn(fx.read("cases", "c-0001", "trajectory.json"), "status"), "ok");
+  });
+
+  test("test_the_route_comes_from_the_gen_ai_agent_name", async () => {
+    const c = makeCase("c-0001", { expect: { http: { status: 200 }, route: "units" } });
+    const [rc, , proc] = await fx.invoke(tracedPlan([c]));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const layer = getIn(fx.read("cases", "c-0001", "verdict.json"), "layers", "routing");
+    assertEqual([getIn(layer, "verdict"), getIn(layer, "observed_from")], ["pass", "trace"]);
+  });
+
+  test("test_a_result_from_a_tool_span_is_the_strongest_source", async () => {
+    const c = makeCase("c-0001", { expect: { http: { status: 200 }, result: { scalar: 7 } } });
+    const plan = tracedPlan([c]);
+    setIn(plan, "adapter", "invocation", "result_from_tool", { tool: "list_invoices", field: "n" });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(fx.read("cases", "c-0001", "actual.json"), { scalar: 7 });
+  });
+
+  test("test_a_trace_that_never_arrives_is_infra_not_unscored", async () => {
+    // The difference between "this run never had traces" and "this run has traces and lost this one" is the
+    // difference between a known limitation and a thing to go fix. Only the second is infra.
+    const c = makeCase("c-0001");
+    setIn(c, "expect", "tools", { subset: ["list_invoices"] });
+    const plan = tracedPlan([c]);
+    // The health check joins (pre-flight passes), then the app stops echoing a trace id, so the case's own trace
+    // never arrives.
+    const calls = { n: 0 };
+    sw.set((): FakeReply => {
+      calls.n += 1;
+      if (calls.n === 1) return [200, pd({ message: "ok", traceId: TRACE_ID }), {}];
+      return [200, pd({ message: "ok" }), {}];
+    });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual(getIn(verdict, "layers", "trajectory", "verdict"), "infra_incomplete");
+    assertEqual(getIn(verdict, "verdict"), "infra_incomplete");
+    assertFalse(getIn(verdict, "trace", "collected"));
+    assertIn("no trace id", getIn(verdict, "trace", "reason"));
+    // ...and the two REQUIRED_IF files are correctly absent, which §9 must not then demand.
+    const caseDir = join(fx.outDir(), "cases", "c-0001");
+    assertFalse(existsSync(join(caseDir, "trace.json")));
+    assertFalse(existsSync(join(caseDir, "trajectory.json")));
+  });
+
+  test("test_an_empty_trace_is_infra_incomplete_never_a_fail", async () => {
+    // §7: missing spans are infra. The app's behaviour was not observed, so nothing about it was measured -- least of
+    // all a failure. A span whose declared parent is not in the trace: normalize_trace reports it under
+    // orphaned_parents and returns status "incomplete". The trace id still has to be PRESENT, or pre-flight's join
+    // check would refuse the run before any of this (§4.4).
+    const orphan = span(TRACE_ID, "bbbbbbbbbbbbbbb1", "execute_tool", "list_invoices");
+    orphan.set("parentSpanId", "cccccccccccccccc");
+    writeFileSync(spansPath(), dumps(otlp([orphan])));
+    const c = makeCase("c-0001");
+    setIn(c, "expect", "tools", { subset: ["list_invoices"] });
+    const [rc, , proc] = await fx.invoke(tracedPlan([c]));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual(getIn(verdict, "layers", "trajectory", "verdict"), "infra_incomplete");
+    assertEqual(getIn(verdict, "verdict"), "infra_incomplete");
+  });
+});
+
+describe("TestReliability", () => {
+  // §5.5. pass@k vs pass^k, reduced once at the end.
+  const sw = swappable(healthOnly(okResponder));
+  const fx = runnerFixture(sw.responder);
+
+  test("test_reliability_json_is_written_at_k_above_1", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl, null, { k: 3 });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const report = fx.read("reliability.json");
+    assertEqual(getIn(report, "pass_hat_k"), 1.0);
+    assertEqual(fx.jsonl("repeats.jsonl").length, 3);
+  });
+
+  test("test_a_case_with_an_infra_repeat_is_excluded_and_named", async () => {
+    // reduce_repeats refuses a non-pass/fail verdict outright, because counting an infra verdict as a failure biases
+    // the estimate. A partial case would poison the reducer or silently lower k for every other case -- so it is
+    // excluded, and SAID to be excluded.
+    const state = { n: 0 };
+    sw.set((path): FakeReply => {
+      if (path === "/") return [200, pd({ message: "up" }), {}];
+      state.n += 1;
+      if (state.n === 2) return [500, pd({ message: "boom" }), {}];
+      return [200, pd({ message: "ok" }), {}];
+    });
+    const plan = makePlan(fx.state, fx.app.baseUrl, [makeCase("c-0001"), makeCase("c-0002")], { k: 3 });
+    plan.set("execution", ONE_ATTEMPT());
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const report = fx.read("reliability.json");
+    assertEqual((getIn(report, "excluded_cases") as JsonValue[]).map((e) => getIn(e, "case_id")), ["c-0001"]);
+    assertIn("bias the estimate", getIn(report, "excluded_note"));
+    assertEqual(fx.jsonl("repeats.jsonl").length, 3); // c-0002 only
+  });
+
+  test("test_an_infra_repeat_decides_the_case_in_either_order", async () => {
+    // F-158 (user test round 2, `run/repro-f139`): repeats [pass, infra_error] rolled up to `pass` and [infra_error,
+    // pass] to `infra_error` -- the same evidence, two verdicts, and a canary that missed a repeat still read
+    // "passed". pass^k cannot be claimed for a repeat that was never observed, so infra wins over pass whatever the
+    // order, and the representative repeat is the one that decided it.
+    //
+    // Python re-ran setUp() for each subTest: a fresh state directory and a fresh app, which this does by hand.
+    const cases: [number, number, string][] = [[200, 503, "pass-then-infra"], [503, 200, "infra-then-pass"]];
+    await subTests((c: [number, number, string]) => c[2], cases, async ([first, later, label]) => {
+      const tmp = mkdtempSync(join(fx.tmp, `${label}-`));
+      const state = join(tmp, ".evalup");
+      mkdirSync(join(state, "reports"), { recursive: true });
+      const counts = new Map<JsonValue, number>();
+      const app = await FakeApp.start((path, body): FakeReply => {
+        if (path === "/") return [200, pd({ message: "up" }), {}];
+        const message = dget(body, "message");
+        counts.set(message, (counts.get(message) ?? 0) + 1);
+        const status = counts.get(message) === 1 ? first : later;
+        if (status === 200) return [200, pd({ message: "ok" }), {}];
+        return [status, pd({ error: "service unavailable" }), {}];
+      });
+      fx.addCleanup(() => app.close());
+      const canary = makeCase("c-canary", { split: ["smoke", "canary"],
+        input: { messages: [{ role: "user", content: "canary question" }] } });
+      const plan = makePlan(state, app.baseUrl, [makeCase("c-0001"), canary], { k: 2 });
+      plan.set("execution", ONE_ATTEMPT());
+      const out = join(state, "reports", RUN_ID);
+      const [rc, , proc] = await fx.invoke(plan, { out });
+      assertEqual(rc, 0, proc.stdout + proc.stderr);
+      const read = (...parts: string[]): JsonValue => loads(readFileSync(join(out, ...parts), "utf8"));
+      for (const caseId of ["c-0001", "c-canary"]) {
+        const verdict = read("cases", caseId, "verdict.json");
+        assertEqual(getIn(verdict, "verdict"), "infra_error", caseId);
+        assertEqual((getIn(verdict, "repeats") as JsonValue[]).map((r) => getIn(r, "verdict") as string).sort(),
+          ["infra_error", "pass"]);
+        // The case-level files are the repeat that decided it.
+        assertEqual(getIn(read("cases", caseId, "response.json"), "status"), 503);
+      }
+      const summary = getIn(read("results.json"), "summary");
+      assertEqual(getIn(summary, "infra_errors"), 1);
+      assertEqual([getIn(summary, "passes"), getIn(summary, "failures")], [0, 0]);
+      assertEqual(getIn(summary, "canaries"), { n: 1, passed: 0 });
+      const [vrc, vpayload, vproc] = await verify(out);
+      assertEqual(vrc, 0, vproc.stdout);
+      assertEqual(getIn(vpayload, "status"), "ok");
+    });
+  });
+
+  test("test_an_observed_failure_outranks_an_infra_repeat", async () => {
+    // [fail, infra_error] is a `fail`: one observed failure already makes "every repeat passed" false, and hiding it
+    // behind provider noise would lose the one thing the run did see.
+    const counts = { n: 0 };
+    sw.set((path): FakeReply => {
+      if (path === "/") return [200, pd({ message: "up" }), {}];
+      counts.n += 1;
+      if (counts.n === 1) return [200, pd({ message: "wrong" }), {}];
+      return [503, pd({ error: "service unavailable" }), {}];
+    });
+    const plan = makePlan(fx.state, fx.app.baseUrl, null, { k: 2 });
+    plan.set("execution", ONE_ATTEMPT());
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual((getIn(verdict, "repeats") as JsonValue[]).map((r) => getIn(r, "verdict")), ["fail", "infra_error"]);
+    assertEqual(getIn(verdict, "verdict"), "fail");
+    assertEqual(getIn(fx.read("cases", "c-0001", "response.json"), "status"), 200);
+  });
+
+  test("test_nothing_to_reduce_is_not_a_scorer_error", async () => {
+    sw.set(healthOnly(() => [500, pd({ message: "boom" }), {}]));
+    const plan = makePlan(fx.state, fx.app.baseUrl, null, { k: 2 });
+    plan.set("execution", ONE_ATTEMPT());
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const report = fx.read("reliability.json");
+    assertEqual(getIn(report, "verdict"), "unscored");
+    assertEqual(getIn(fx.read("results.json"), "summary", "scorer_errors"), 0);
+  });
+});
+
+describe("TestBaselineComparison", () => {
+  // §5.6 / D3. The diff has RULES, and rules that decide whether a change ships are the category of thing this step
+  // exists to take out of LLM hands.
+  const fx = runnerFixture(healthOnly(okResponder));
+
+  /** a_baseline(run_id, drop, **manifest_kw), in `state` (fx.state unless a test made a fresh one). */
+  const aBaseline = (opts: { runId?: string; drop?: string[]; manifest?: Record<string, unknown>; state?: string } = {}):
+    string => {
+    const runId = opts.runId ?? "smoke-20260907T120000Z";
+    const directory = join(opts.state ?? fx.state, "reports", runId);
+    mkdirSync(directory); // parents exist; an existing directory raises, as Path.mkdir(parents=True) did
+    const manifest = pd({ run_id: runId, k: 1, dataset_version: 1,
+      harness_version: tsConst("HARNESS_VERSION"), scoring_version: tsConst("SCORING_VERSION") });
+    for (const [k, v] of Object.entries(opts.manifest ?? {})) manifest.set(k, pd(v));
+    for (const key of opts.drop ?? []) {
+      if (!manifest.has(key)) throw new Error(`KeyError: ${key}`);
+      manifest.delete(key);
+    }
+    writeFileSync(join(directory, "manifest.yaml"), dumps(manifest));
+    writeFileSync(join(directory, "verdicts_for_stats.jsonl"),
+      [1, 2].map((n) => dumps(pd({ case_id: `c-${String(n).padStart(4, "0")}`, verdict: "fail" }))).join("\n") + "\n");
+    return join(directory, "verdicts_for_stats.jsonl");
+  };
+
+  /** What a second setUp() gave: a fresh state directory (reports/ made) under the test's tmp. */
+  const freshState = (label: string): string => {
+    const state = join(mkdtempSync(join(fx.tmp, `${label}-`)), ".evalup");
+    mkdirSync(join(state, "reports"), { recursive: true });
+    return state;
+  };
+
+  test("test_comparison_json_pairs_the_two_runs", async () => {
+    const baseline = aBaseline();
+    const plan = makePlan(fx.state, fx.app.baseUrl, [makeCase("c-0001"), makeCase("c-0002")]);
+    let [rc, , proc] = await fx.invoke(plan, { extraArgv: ["--baseline-verdicts", baseline] });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const comparison = fx.read("comparison.json");
+    assertEqual(getIn(comparison, "n"), 2);
+    assertEqual(getIn(comparison, "baseline_pass_rate"), 0.0);
+    assertEqual(getIn(comparison, "candidate_pass_rate"), 1.0);
+    assertEqual(getIn(comparison, "candidate_run_id"), RUN_ID);
+    // Recorded in the manifest so --verify can evaluate the REQUIRED_IF condition later, with no plan and no argv in
+    // hand.
+    assertEqual(getIn(fx.read("manifest.yaml"), "baseline_verdicts"), baseline);
+    let payload;
+    [rc, payload, proc] = await verify(fx.outDir());
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    unlinkSync(join(fx.outDir(), "comparison.json"));
+    [rc, payload] = await verify(fx.outDir());
+    assertEqual(rc, 6);
+    assertTrue((getIn(payload, "missing_artifacts") as string[]).some((m) => m.includes("comparison.json")));
+  });
+
+  test("test_a_k_mismatch_is_refused_before_any_spend", async () => {
+    // Decision D7: a baseline at k=1 and a candidate at k=3 pair pass^k verdicts computed over different numbers of
+    // trials.
+    const baseline = aBaseline();
+    const plan = makePlan(fx.state, fx.app.baseUrl, null, { k: 3 });
+    const [rc, payload] = await fx.invoke(plan, { extraArgv: ["--baseline-verdicts", baseline] });
+    assertEqual(rc, 2);
+    assertIn("k: baseline 1, this run 3", getIn(payload, "error"));
+    // §11's exit-2 row promises "none written", and it holds: the check runs at plan validation, so the suite is not
+    // spent to learn this.
+    assertFalse(existsSync(fx.outDir()));
+    assertEqual([...fx.app.calls], []);
+  });
+
+  test("test_a_dataset_version_mismatch_is_refused", async () => {
+    const baseline = aBaseline({ manifest: { dataset_version: 2 } });
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    const [rc, payload] = await fx.invoke(plan, { extraArgv: ["--baseline-verdicts", baseline] });
+    assertEqual(rc, 2);
+    assertIn("dataset_version", getIn(payload, "error"));
+  });
+
+  test("test_a_plugin_release_alone_leaves_the_baseline_comparable", async () => {
+    // #38 (a): the plugin version is provenance. A baseline pinned under another release, at the same scoring
+    // version, still diffs.
+    const baseline = aBaseline({ manifest: { harness_version: "0.0.1" } });
+    const plan = makePlan(fx.state, fx.app.baseUrl, [makeCase("c-0001"), makeCase("c-0002")]);
+    const [rc, , proc] = await fx.invoke(plan, { extraArgv: ["--baseline-verdicts", baseline] });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const comparison = fx.read("comparison.json");
+    assertEqual(getIn(comparison, "n"), 2);
+    assertNotIn("comparability_warning", comparison);
+    // Never optimize's holdout decision: the runner has no noise pair.
+    assertIs(getIn(comparison, "noise_floor_applied"), false);
+    assertIn("not the optimizer", getIn(comparison, "decision_scope"));
+    const manifest = fx.read("manifest.yaml");
+    assertEqual(getIn(manifest, "scoring_version"), tsConst("SCORING_VERSION"));
+    assertEqual(getIn(manifest, "harness_version"), tsConst("HARNESS_VERSION"));
+    assertEqual(getIn(fx.read("results.json"), "scoring_version"), tsConst("SCORING_VERSION"));
+  });
+
+  test("test_a_different_scoring_version_is_refused_before_any_spend", async () => {
+    // #38 (b): a scoring change alters what a verdict means.
+    const baseline = aBaseline({ manifest: { scoring_version: (tsConst("SCORING_VERSION") as number) + 1 } });
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    const [rc, payload] = await fx.invoke(plan, { extraArgv: ["--baseline-verdicts", baseline] });
+    assertEqual(rc, 2);
+    const ours = tsConst("SCORING_VERSION") as number;
+    assertIn(`scoring_version: baseline ${ours + 1}, this run ${ours}`, getIn(payload, "error"));
+    assertFalse(existsSync(fx.outDir()));
+    assertEqual([...fx.app.calls], []);
+  });
+
+  test("test_a_baseline_older_than_scoring_version_warns_not_crashes", async () => {
+    // #38 (c): a manifest written before the field existed is compared on harness_version, the old rule, and says so
+    // on stderr and in comparison.json. 0.1.0 is the one release that wrote runs without the field.
+    const baseline = aBaseline({ drop: ["scoring_version"], manifest: { harness_version: "0.1.0" } });
+    const plan = makePlan(fx.state, fx.app.baseUrl, [makeCase("c-0001"), makeCase("c-0002")]);
+    const [rc, , proc] = await fx.invoke(plan, { extraArgv: ["--baseline-verdicts", baseline] });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertNotIn("Traceback", proc.stderr);
+    assertIn("predates scoring_version", proc.stderr);
+    assertIn("predates scoring_version", getIn(fx.read("comparison.json"), "comparability_warning"));
+  });
+
+  test("test_an_old_baseline_at_another_release_is_still_refused", async () => {
+    // The fallback is the OLD rule, not no rule.
+    const baseline = aBaseline({ drop: ["scoring_version"], manifest: { harness_version: "0.0.1" } });
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    const [rc, payload] = await fx.invoke(plan, { extraArgv: ["--baseline-verdicts", baseline] });
+    assertEqual(rc, 2);
+    assertIn("harness_version: baseline '0.0.1'", getIn(payload, "error"));
+    assertIn("predates scoring_version", getIn(payload, "comparability_warning"));
+  });
+
+  test("test_a_malformed_baseline_version_is_refused_not_crashed", async () => {
+    // #38: `true == 1` used to make a bool scoring_version comparable to scoring 1, and an unhashable
+    // harness_version raised TypeError. Python re-ran setUp() for each subTest: a fresh state directory each time.
+    const kws: { drop?: string[]; manifest: Record<string, unknown>; label: string }[] = [
+      { manifest: { scoring_version: true }, label: "scoring_version='True'" },
+      { manifest: { scoring_version: "1" }, label: `scoring_version="'1'"` },
+      { drop: ["scoring_version"], manifest: { harness_version: [] }, label: "drop=\"('scoring_version',)\", harness_version='[]'" },
+      { drop: ["scoring_version"], manifest: { harness_version: {} }, label: "drop=\"('scoring_version',)\", harness_version='{}'" },
+    ];
+    await subTests((kw: (typeof kws)[number]) => kw.label, kws, async (kw) => {
+      const state = freshState("kw");
+      const baseline = aBaseline({ state, manifest: kw.manifest, ...(kw.drop ? { drop: kw.drop } : {}) });
+      const plan = makePlan(state, fx.app.baseUrl);
+      const out = join(state, "reports", RUN_ID);
+      const [rc, payload, proc] = await fx.invoke(plan, { out, extraArgv: ["--baseline-verdicts", baseline] });
+      assertEqual(rc, 2, proc.stdout + proc.stderr);
+      assertNotIn("Traceback", proc.stderr);
+      assertIn("malformed version field", getIn(payload, "error"));
+      assertFalse(existsSync(out));
+    });
+  });
+
+  test("test_a_holdout_run_against_a_non_holdout_baseline_is_refused", async () => {
+    // The holdout split shares no case with any other selection, so the pair has zero common ids -- refused before
+    // the look is spent.
+    const ledger = join(fx.state, "datasets", "holdout-looks.jsonl");
+    let baseline = aBaseline({ manifest: { selecting_split: "full" } });
+    let plan = makePlan(fx.state, fx.app.baseUrl, [makeCase("c-0001", { split: ["holdout"] })],
+      { run_id: "holdout-20260908T120000Z", mode: "holdout", selecting_split: "holdout" });
+    let [rc, payload] = await fx.invoke(plan, { out: fx.outDir("holdout-20260908T120000Z"),
+      extraArgv: ["--baseline-verdicts", baseline] });
+    assertEqual(rc, 2);
+    assertIn("selecting_split: baseline 'full', this run 'holdout'", getIn(payload, "error"));
+    assertFalse(existsSync(ledger), "no look may be spent");
+    assertEqual([...fx.app.calls], []);
+    // And the reverse: a regression-style run against a holdout run (a fresh state, as Python's second setUp()).
+    const state = freshState("reverse");
+    baseline = aBaseline({ state, manifest: { selecting_split: "holdout" } });
+    plan = makePlan(state, fx.app.baseUrl);
+    [rc, payload] = await fx.invoke(plan, { out: join(state, "reports", RUN_ID),
+      extraArgv: ["--baseline-verdicts", baseline] });
+    assertEqual(rc, 2);
+    assertIn("selecting_split: baseline 'holdout'", getIn(payload, "error"));
+  });
+
+  test("test_a_smoke_run_against_a_full_baseline_is_still_paired", async () => {
+    // Only the holdout boundary is refused: smoke vs a regression baseline intersects case ids, as it always has.
+    const baseline = aBaseline({ manifest: { selecting_split: "full" } });
+    const plan = makePlan(fx.state, fx.app.baseUrl, [makeCase("c-0001"), makeCase("c-0002")]);
+    const [rc, , proc] = await fx.invoke(plan, { extraArgv: ["--baseline-verdicts", baseline] });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+  });
+
+  test("test_a_baseline_without_its_manifest_is_refused", async () => {
+    // Version equality and the k-match are the comparison's rules, and there is nowhere else to read them from.
+    const loose = join(fx.tmp, "verdicts_for_stats.jsonl");
+    writeFileSync(loose, '{"case_id": "c-0001", "verdict": "pass"}\n');
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    const [rc, payload] = await fx.invoke(plan, { extraArgv: ["--baseline-verdicts", loose] });
+    assertEqual(rc, 2);
+    assertIn("must sit beside its run's manifest.yaml", getIn(payload, "error"));
+  });
+});
+
+describe("TestVerify", () => {
+  // §1/§9: --verify re-asserts completeness over an existing run dir, with no plan, no app calls, no scoring and no
+  // writes.
+  const fx = runnerFixture(healthOnly(okResponder));
+
+  test("test_a_run_missing_its_verdict_rollups_is_incomplete", async () => {
+    // THE audit finding, as a test. The hand-orchestrated runs this engine replaced looked finished and had no
+    // verdicts.jsonl and no verdicts_for_stats.jsonl -- so stats had nothing to pair and they could never be a
+    // baseline. Nothing failed and nothing warned at the time. --verify must exit 6 and name both files, and name ONLY
+    // those two: everything else is complete, which is exactly why the gap stayed invisible.
+    const plan = makePlan(fx.state, fx.app.baseUrl, [makeCase("c-0001"), makeCase("c-0002")]);
+    let [rc, payload, proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    for (const name of ["verdicts.jsonl", "verdicts_for_stats.jsonl"]) unlinkSync(join(fx.outDir(), name));
+
+    [rc, payload, proc] = await verify(fx.outDir());
+    assertEqual(rc, 6, proc.stdout + proc.stderr);
+    assertEqual([...(getIn(payload, "missing_artifacts") as string[])].sort(),
+      ["verdicts.jsonl", "verdicts_for_stats.jsonl"]);
+  });
+
+  test("test_verify_passes_a_complete_run", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl, [makeCase("c-0001"), makeCase("c-0002")]);
+    let [rc, payload, proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    [rc, payload, proc] = await verify(fx.outDir());
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(getIn(payload, "missing_artifacts"), []);
+  });
+
+  test("test_verify_names_a_deleted_per_case_artifact", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    await fx.invoke(plan);
+    unlinkSync(join(fx.outDir(), "cases", "c-0001", "expect.json"));
+    const [rc, payload] = await verify(fx.outDir());
+    assertEqual(rc, 6);
+    assertIn("cases/c-0001/expect.json", getIn(payload, "missing_artifacts"));
+  });
+
+  test("test_verify_catches_a_doctored_verdicts_file", async () => {
+    // §9(c) check 3: the derived file must agree with the case dirs.
+    const plan = makePlan(fx.state, fx.app.baseUrl, [makeCase("c-0001"), makeCase("c-0002")]);
+    await fx.invoke(plan);
+    const rows = fx.jsonl("verdicts.jsonl");
+    writeFileSync(join(fx.outDir(), "verdicts.jsonl"), dumps(rows[0]) + "\n");
+    const [rc, payload] = await verify(fx.outDir());
+    assertEqual(rc, 6);
+    const missing = getIn(payload, "missing_artifacts") as string[];
+    assertTrue(missing.some((item) => item.includes("c-0002")), pyRepr(missing));
+  });
+
+  test("test_verify_needs_a_directory", async () => {
+    const [rc, payload] = await verify(join(fx.tmp, "nope"));
+    assertEqual(rc, 2);
+    assertIn("not a directory", getIn(payload, "error"));
+  });
+});
+
+describe("TestUnscorableLayersNameOnlyKeys", () => {
+  // A row's name used as a matrix key switches nothing -- the linter warns not_a_matrix_key -- so the row still scores
+  // and must not be reported as NOT scored beside the very verdicts it produced.
+  const fx = runnerFixture(healthOnly(okResponder));
+
+  test("test_a_row_name_in_the_matrix_is_not_listed", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    setIn(plan, "capability_matrix", "answer", { enabled: false, blocked_by: "meant answer_quality" });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const layers = getIn(fx.read("cases", "c-0001", "verdict.json"), "layers");
+    assertEqual(getIn(layers, "answer", "verdict"), "pass");
+    const summary = getIn(fx.read("results.json"), "summary");
+    assertNotIn("answer", getIn(summary, "unscorable_layers"));
+    assertIn("trajectory", getIn(summary, "unscorable_layers"));
+  });
+});
+
+describe("TestResultPatternIsBounded", () => {
+  // invocation.result_pattern is the author's regex over the model's text, run in the runner's own process: `(a+)+$`
+  // against a near-miss hung the whole run. It gets the scorers' watchdog, and a timeout is a missing actual, not a
+  // hang.
+  const fx = runnerFixture(healthOnly(() => [200, pd({ message: "a".repeat(40) + "!" }), {}]));
+
+  test("test_a_backtracking_pattern_times_out_as_missing", async () => {
+    const c = makeCase("c-0001", { expect: { http: { status: 200 }, result: { scalar: 7 } } });
+    const plan = makePlan(fx.state, fx.app.baseUrl, [c]);
+    setIn(plan, "adapter", "invocation", "result_pattern", String.raw`(a+)+$`);
+    const started = Date.now() / 1000;
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertLess(Date.now() / 1000 - started, 30);
+    const actual = fx.read("cases", "c-0001", "actual.json");
+    assertTrue(getIn(actual, "missing"));
+    assertIn("did not finish", getIn(actual, "reason"));
+  }, 60_000);
+});
+
+describe("TestTraceIdShape", () => {
+  // The trace id as the app hands it back: any header case, and only a string.
+  const TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736";
+  let traceField: JsonValue = TRACE_ID;
+  const fx = runnerFixture((): FakeReply =>
+    // Go's net/http canonicalises the name to `Traceparent`.
+    [200, pd({ message: "ok", traceId: traceField }), { Traceparent: `00-${TRACE_ID}-00f067aa0ba902b7-01` }]);
+  const spansPath = (): string => join(fx.tmp, "spans.json");
+
+  beforeEach(() => {
+    writeFileSync(spansPath(), dumps(otlp([span(TRACE_ID, "aaaaaaaaaaaaaaa1", "invoke_agent", "units")])));
+  });
+
+  const tracedPlan = (correlation: string): Plan => {
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    setIn(plan, "adapter", "traces", {
+      source: "otlp-file", convention: "gen_ai",
+      correlation, location: spansPath(),
+      completeness: { quiescence_ms: 10, max_wait_s: 2 } });
+    setIn(plan, "adapter", "invocation", "health_check", { method: "POST", path: "/api/chat/ask", expect_status: [200] });
+    return plan;
+  };
+
+  test("test_a_capitalised_traceparent_echo_joins", async () => {
+    // RFC 9110 §5.1: field names are case-insensitive, and W3C Trace Context says a receiver MUST accept any case.
+    const [rc, , proc] = await fx.invoke(tracedPlan("traceparent-echo"));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertTrue(getIn(fx.read("manifest.yaml"), "traces", "collected"));
+    assertTrue(isFile(join(fx.outDir(), "cases", "c-0001", "trace.json")));
+  });
+
+  test("test_a_numeric_trace_id_is_no_trace_id_not_a_crash", async () => {
+    traceField = 12345;
+    fx.addCleanup(() => {
+      traceField = TRACE_ID;
+    });
+    const [rc, payload, proc] = await fx.invoke(tracedPlan("response-field:traceId"));
+    assertEqual(rc, 3, proc.stdout + proc.stderr);
+    assertIn("a non-empty string", getIn(payload, "error"));
+  });
+});
+
+/** Append one line to `target` after `delayS`; a late timer may fire after the test removed its tmp dir. */
+function exportLater(target: string, line: string, delayS: number): void {
+  setTimeout(() => {
+    try {
+      appendFileSync(target, line + "\n");
+    } catch {
+      // the test is over and its tmp dir gone
+    }
+  }, delayS * 1000);
+}
+
+describe("TestPreflightJoinWaits", () => {
+  // §4.4's join on a real exporter: the health check's span reaches the store AFTER the response (#17/#39 live proof,
+  // 2026-11-29). Checked at once, every asynchronous exporter failed pre-flight with exit 3.
+  const TRACE_ID = "5bf92f3577b34da6a3ce929d0e0e4737";
+  let delayS: number | null = 0.6;
+  let spansPath = "";
+  const fx = runnerFixture((): FakeReply => {
+    if (delayS !== null) {
+      exportLater(spansPath, dumps(otlp([span(TRACE_ID, "aaaaaaaaaaaaaaa1", "invoke_agent", "units")])), delayS);
+    }
+    return [200, pd({ message: "ok" }), { traceparent: `00-${TRACE_ID}-00f067aa0ba902b7-01` }];
+  });
+
+  beforeEach(() => {
+    spansPath = join(fx.tmp, "spans.jsonl");
+    writeFileSync(spansPath, "");
+  });
+
+  const tracedPlan = (maxWaitS: number): Plan => {
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    setIn(plan, "adapter", "traces", {
+      source: "otlp-file", convention: "gen_ai",
+      correlation: "traceparent-echo", location: spansPath,
+      completeness: { quiescence_ms: 10, max_wait_s: maxWaitS } });
+    setIn(plan, "adapter", "invocation", "health_check", { method: "POST", path: "/api/chat/ask", expect_status: [200] });
+    return plan;
+  };
+
+  test("test_a_trace_that_lands_after_the_response_joins", async () => {
+    const [rc, , proc] = await fx.invoke(tracedPlan(5));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertTrue(getIn(fx.read("manifest.yaml"), "traces", "collected"));
+  });
+
+  test("test_a_trace_that_never_lands_exits_3_after_max_wait", async () => {
+    delayS = null;
+    fx.addCleanup(() => {
+      delayS = 0.6;
+    });
+    const started = Date.now() / 1000;
+    const [rc, payload, proc] = await fx.invoke(tracedPlan(2));
+    assertEqual(rc, 3, proc.stdout + proc.stderr);
+    // The runner starts in well under 2 s: an exit 3 on the first check would come back long before this.
+    assertGreaterEqual(Date.now() / 1000 - started, 2);
+    assertIn("max_wait_s (2 s)", getIn(payload, "error"));
+  });
+});
+
+describe("TestOneWaitPerCase", () => {
+  // #17 item 1: a single-turn case sends its k repeats back to back, waits for the store ONCE, then scores each repeat
+  // on its own trace id. Each send exports its spans late (as a real exporter does) and names a different tool, so a
+  // repeat scored on another's trace would show.
+  const TOOLS = ["list_invoices", "delete_invoice", "list_invoices"];
+  const DEFAULTS = { QUIET_MS: 1500, exportDelayS: 0.2, loseCaseTraces: false };
+  const cls = { ...DEFAULTS };
+  let sent: [number, string, string][] = [];
+  let spansPath = "";
+  const fx = runnerFixture((path): FakeReply => {
+    const traceId = randomBytes(16).toString("hex");
+    const spans = [span(traceId, "aaaaaaaaaaaaaaa1", "invoke_agent", "units")];
+    if (path !== "/health") {
+      const tool = TOOLS[sent.length % TOOLS.length] as string;
+      sent.push([Date.now() / 1000, traceId, tool]);
+      spans.push(span(traceId, "aaaaaaaaaaaaaaa2", "execute_tool", tool));
+    }
+    if (path === "/health" || !cls.loseCaseTraces) exportLater(spansPath, dumps(otlp(spans)), cls.exportDelayS);
+    return [200, pd({ message: "ok" }), { traceparent: `00-${traceId}-00f067aa0ba902b7-01` }];
+  });
+
+  /** set_class: change the class's values for this test only. */
+  const setClass = (values: Partial<typeof DEFAULTS>): void => {
+    Object.assign(cls, values);
+    fx.addCleanup(() => Object.assign(cls, DEFAULTS));
+  };
+
+  beforeEach(() => {
+    spansPath = join(fx.tmp, "spans.jsonl");
+    writeFileSync(spansPath, "");
+    sent = [];
+  });
+
+  const tracedPlan = (k = 3, maxWaitS = 10): Plan => {
+    const c = makeCase("c-0001");
+    setIn(c, "expect", "tools", { subset: ["list_invoices"], forbidden: ["delete_invoice"] });
+    const plan = makePlan(fx.state, fx.app.baseUrl, [c], { k });
+    setIn(plan, "adapter", "traces", {
+      source: "otlp-file", convention: "gen_ai",
+      correlation: "traceparent-echo", location: spansPath,
+      completeness: { quiescence_ms: cls.QUIET_MS, max_wait_s: maxWaitS } });
+    setIn(plan, "adapter", "invocation", "health_check", { method: "POST", path: "/health", expect_status: [200] });
+    setIn(plan, "capability_matrix", "trajectory", { enabled: true });
+    return plan;
+  };
+
+  test("test_each_repeat_is_scored_on_its_own_trace", async () => {
+    const [rc, , proc] = await fx.invoke(tracedPlan());
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(sent.length, 3);
+    await subTests((c: [number, [number, string, string]]) => `repeat=${c[0]}`,
+      sent.map((s, i): [number, [number, string, string]] => [i + 1, s]), ([n, [, traceId, tool]]) => {
+        const repeat = join(fx.outDir(), "cases", "c-0001", "repeats", String(n));
+        const response = loads(readFileSync(join(repeat, "response.json"), "utf8"));
+        assertEqual(getIn(response, "trace_id"), traceId);
+        const layers = getIn(loads(readFileSync(join(repeat, "verdict.json"), "utf8")), "layers");
+        const trajectory = getIn(layers, "trajectory");
+        assertEqual(getIn(trajectory, "detail", "observed"), [tool]);
+        assertEqual(getIn(trajectory, "verdict"), tool === "delete_invoice" ? "fail" : "pass");
+      });
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual((getIn(verdict, "repeats") as JsonValue[]).map((r) => getIn(r, "verdict")), ["pass", "fail", "pass"]);
+  });
+
+  test("test_the_repeats_are_sent_before_the_one_wait", async () => {
+    // Waiting per repeat put >= QUIET_MS (here 3 s) between sends; back to back they are milliseconds apart, so 2 s is
+    // load headroom.
+    setClass({ QUIET_MS: 3000 });
+    const [rc, , proc] = await fx.invoke(tracedPlan());
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const times = sent.map(([at]) => at);
+    const gaps = times.slice(1).map((later, i) => later - (times[i] as number));
+    assertLess(Math.max(...gaps), 2.0, pyRepr(gaps));
+  });
+
+  test("test_a_batch_later_than_the_quiet_window_still_scores", async () => {
+    // A batch exporter flushing after quiescence_ms: a store quiet at nothing must not end the shared wait, or every
+    // repeat would be infra_incomplete where k waits of their own scored repeats 2..k.
+    setClass({ QUIET_MS: 300, exportDelayS: 1.5 });
+    const [rc, , proc] = await fx.invoke(tracedPlan());
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual((getIn(verdict, "repeats") as JsonValue[]).map((r) => getIn(r, "verdict")), ["pass", "fail", "pass"]);
+  });
+
+  test("test_lost_traces_are_infra_after_max_wait_on_every_repeat", async () => {
+    setClass({ QUIET_MS: 200, loseCaseTraces: true });
+    const [rc, , proc] = await fx.invoke(tracedPlan(2, 2));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    await subTests((n: number) => `repeat=${n}`, [1, 2], (n) => {
+      const repeat = join(fx.outDir(), "cases", "c-0001", "repeats", String(n));
+      const layer = getIn(loads(readFileSync(join(repeat, "verdict.json"), "utf8")), "layers", "trajectory");
+      assertEqual(getIn(layer, "verdict"), "infra_incomplete");
+      assertIn("after max_wait_s", dumps(layer));
+    });
+  });
+
+  test("test_dry_run_counts_one_wait_per_single_turn_case", async () => {
+    const [rc, payload, proc] = await fx.invoke(tracedPlan(3), { extraArgv: ["--dry-run"] });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(getIn(payload, "app_calls_planned"), 3);
+    assertEqual(getIn(payload, "wait_floor_s"), cls.QUIET_MS / 1000.0);
+  });
+});
+
