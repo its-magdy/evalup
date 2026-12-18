@@ -135,9 +135,8 @@ export const PY_FLOOR = [3, 9] as const;
 /** Every Python file in the package. The two whole-source guards (the floor's grammar, the blank-line run) must
  * agree on what "every source" means, or one of them silently stops covering a file the other checks.
  *
- * Stage 6: in the Python test suite this was scripts/*.py and tests/*.py. tests/ empties lane by lane and lane Z
- * deletes it, so the set is the Python that stays (plan §4.2: the function worker, faultdesk, the eval fixture
- * app and the golden generators) plus whatever is left of tests/. A superset of the old glob, never less. */
+ * In the Python test suite this was scripts/*.py and tests/*.py. Stage 6 deleted tests/, so the set is the
+ * Python that stays: the function worker, faultdesk, the eval fixture app and the golden generators. */
 export function allSources(): string[] {
   const root = dirname(SCRIPTS);
   const out: string[] = [];
@@ -145,7 +144,7 @@ export function allSources(): string[] {
     if (!existsSync(dir)) return;
     for (const n of readdirSync(dir)) if (n.endsWith(".py")) out.push(join(dir, n));
   };
-  for (const d of [SCRIPTS, join(root, "tests"), join(root, "tests-ts", "golden-gen"),
+  for (const d of [SCRIPTS, join(root, "tests-ts", "golden-gen"),
     join(root, "examples", "faultdesk"), join(root, "evals", "fixtures")]) glob(d);
   return out.sort(compareCodePoints);
 }

@@ -12,7 +12,7 @@
 // Patterns are Python `re` through scripts/_pyre.ts, never a native RegExp (§3.1 rule 5).
 //
 // `subTests` is unittest's subTest loop: every case runs, the failures are collected with their parameters, and
-// the test fails once at the end. One bun:test test per Python test, so the ledger's counts hold.
+// the test fails once at the end. One bun:test test per Python test, as stage 6's ledger counted them.
 import { PyDict, PyTuple, dumps, isDict, pyEq, pyLess, pyTypeName, truthy } from "../../scripts/_pyjson.ts";
 import { PyFloat } from "../../scripts/_pynum.ts";
 import { search } from "../../scripts/_pyre.ts";

@@ -42,8 +42,8 @@ const SCRIPTS = join(ROOT, "scripts");
 // A payload that is live in an HTML body, and its telltale in each context.
 const XSS = "<script>alert(1)</script>";
 
-// The --glob patterns, spelled so that no slash-star sits in this file's source: the stage 6 ledger reads a slash-star as
-// the start of a block comment, even inside a string, and would stop seeing the tests after it.
+// The --glob patterns, spelled so that no slash-star sits in this file's source: stage 6's ledger (deleted when the
+// stage closed) read a slash-star as the start of a block comment, even inside a string.
 const CASES_GLOB = ["cases", "*", "verdict.json"].join("/");
 const ABS_GLOB = ["", "abs", "*.json"].join("/");
 const IMG = "<img src=x onerror=alert(1)>";

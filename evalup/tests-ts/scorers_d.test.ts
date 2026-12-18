@@ -763,8 +763,9 @@ describe("TestDeclaredPythonFloor", () => {
   // itertools.pairwise, math.nextafter) and annotations that parse everywhere but only evaluate on newer runtimes
   // (`int | None`). Those need a real interpreter of the floor version: CI's 3.9 leg.
   //
-  // Stage 6: Python's own parser stays the judge (plan §3.3, lane 2), started as `$EVALUP_TEST_PYTHON` through
-  // support/py.ts. allSources() is the Python that remains (plan §4.2) plus whatever is left of tests/.
+  // Since stage 6, Python's own parser is still the judge, started as `$EVALUP_TEST_PYTHON` through support/py.ts.
+  // allSources() is the Python that remains: the function worker, faultdesk, the eval fixture app, the golden
+  // generators.
 
   test("test_every_source_parses_under_the_declared_floor", async () => {
     const paths = allSources();

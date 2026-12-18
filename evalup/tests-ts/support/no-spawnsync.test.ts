@@ -80,7 +80,7 @@ describe("no blocking child beside support/http.ts", () => {
   test("the import walk follows a module that imports http.ts", () => {
     const files = tsFiles(TESTS_TS);
     const reach = reachingHttp(files);
-    for (const m of ["runner.ts", "sse.ts", "example.ts", "helpdesk.ts", "parity.test.ts"]) {
+    for (const m of ["runner.ts", "sse.ts", "example.ts", "helpdesk.ts"]) {
       expect(reach.has(join(import.meta.dir, m))).toBe(true);
     }
     expect(reach.has(join(import.meta.dir, "proc.ts"))).toBe(false);
