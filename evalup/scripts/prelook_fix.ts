@@ -896,30 +896,47 @@ export function main(argv: string[]): number {
       die(`refused: the text for ${path} has a lone surrogate UTF-8 cannot encode; nothing was written`);
     }
   }
-  const saved = writeAll(stateDir, writes);
-  const proc = runConvertSuite([stateDir]);
-  let problem: string | null = null;
-  if (proc.returncode !== 0) {
-    problem = "convert_suite.py refused the rewritten files";
-  } else {
-    const after = loadsStrict(proc.stdout);
-    const got = new PyDict<JsonValue, PyKey>();
-    for (const c of pyList(at(after, "cases"))) got.set(dget(c, "id") as PyKey, sha256Of(c));
-    const meta = orDict(dget(after, "manifest"));
-    if (!pyEq(got, expected)) {
-      problem = "a re-read case hash differs from the computed one";
-    } else if (!pyEq(dget(meta, "dataset_version"), plusOne(oldVersion))) {
-      problem = "dataset.yaml's dataset_version did not re-read";
-    } else if (!pyEq(dget(meta, "prelook_fixes"), [...pyList(prior), ...entries])) {
-      problem = "dataset.yaml's prelook_fixes did not re-read";
+  // Signals stay held from the first write through the re-read and any restore (the #252 final review: a SIGTERM
+  // between writeAll's return and the re-read left a sealed case changed with an unreadable record), and anything the
+  // re-read raises restores first.
+  const releaseAll = holdSignals();
+  try {
+    const saved = writeAll(stateDir, writes);
+    let problem: string | null = null;
+    try {
+      const proc = runConvertSuite([stateDir]);
+      if (proc.returncode !== 0) {
+        problem = "convert_suite.py refused the rewritten files";
+      } else {
+        const after = loadsStrict(proc.stdout);
+        const got = new PyDict<JsonValue, PyKey>();
+        for (const c of pyList(at(after, "cases"))) got.set(dget(c, "id") as PyKey, sha256Of(c));
+        const meta = orDict(dget(after, "manifest"));
+        if (!pyEq(got, expected)) {
+          problem = "a re-read case hash differs from the computed one";
+        } else if (!pyEq(dget(meta, "dataset_version"), plusOne(oldVersion))) {
+          problem = "dataset.yaml's dataset_version did not re-read";
+        } else if (!pyEq(dget(meta, "prelook_fixes"), [...pyList(prior), ...entries])) {
+          problem = "dataset.yaml's prelook_fixes did not re-read";
+        }
+      }
+    } catch (e) {
+      const failed = restore(saved);
+      printStderr(
+        "prelook_fix: the re-read failed; " +
+          (failed.length === 0 ? "every file was restored" : "COULD NOT RESTORE " + failed.join(", ")),
+      );
+      throw e;
     }
-  }
-  if (problem) {
-    const failed = restore(saved);
-    die(
-      `refused: ${problem}; ` +
-        (failed.length === 0 ? "every file was restored" : "COULD NOT RESTORE " + failed.join(", ")),
-    );
+    if (problem) {
+      const failed = restore(saved);
+      die(
+        `refused: ${problem}; ` +
+          (failed.length === 0 ? "every file was restored" : "COULD NOT RESTORE " + failed.join(", ")),
+      );
+    }
+  } finally {
+    releaseAll();
   }
   out.set("applied", true);
   out.set("approved_by", approver);

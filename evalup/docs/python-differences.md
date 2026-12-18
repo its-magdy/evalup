@@ -161,25 +161,32 @@ still behaves the old way. None of them changes a score.
 
 24. **`prelook-fix --apply`, a failed write.** Before this fix, only an OS
     error during the writes restored the files already written. Now
-    anything that goes wrong there restores them: an OS error still exits 2,
-    and any other error is raised again after the restore (exit 1). The
-    `.tmp.<pid>` file is removed. SIGINT, SIGTERM and SIGHUP are held
-    (and dropped) until the writes and any restore are done, unless one
-    was ignored at start; the Python's Ctrl-C there left a sealed case
-    changed with no record. Text UTF-8 cannot encode (a lone surrogate in
-    the transformation, `--approved-by` or `--motivated-by`) is refused
-    before the first write, exit 2. Python exited 1 with the case files
-    rewritten and no `prelook_fixes` record.
+    anything that goes wrong there, or in the re-read after them, restores
+    them: an OS error or a failed re-read check still exits 2, and any
+    other error is raised again after the restore (exit 1). The
+    `.tmp.<pid>` file is removed, and every write checks that all its bytes
+    went down. SIGINT, SIGTERM and SIGHUP are held (and dropped) from the
+    first write until the re-read and any restore are done, unless one was
+    ignored at start; the Python's Ctrl-C there left a sealed case changed
+    with no record. SIGQUIT and SIGKILL are not held, and two applies at
+    once on one dataset are not locked out (#253). Text UTF-8 cannot
+    encode (a lone surrogate in the transformation, `--approved-by` or
+    `--motivated-by`) is refused before the first write, exit 2. Python
+    exited 1 with the case files rewritten and no `prelook_fixes` record.
 25. **`prelook-fix`, "every file was restored"** puts back each file's
     bytes and permission bits. Python rewrote the text it had read, so a
     CRLF file came back LF and a 0600 file came back with the umask's mode.
+    A file it cannot put back whole (a file-size limit, a full disk) is
+    named after "COULD NOT RESTORE", never called restored.
 26. **`converse turn`** says "another converse call is on this conversation
     now" (exit 2) only when it cannot take `turn.lock`. An EAGAIN from
     anywhere else in the turn is that error (exit 1). **`converse`** treats
-    a `transcript.json` that is not UTF-8 like a truncated one: exit 2,
-    "no readable simulation/transcript.json (…)", where Python exited 1
+    a `transcript.json` that is not UTF-8 like a truncated one: `converse
+    status --dir` exits 2, "no readable simulation/transcript.json (…)",
+    and a session-wide read counts it as unreadable, where Python exited 1
     with an internal error.
 27. **`sim-run begin`** refuses a `results.json` that is valid JSON but not
     an object (`[1]`, `"x"`): exit 2, "no results.json: run the scripted
     suite first". It reads a `summary` that is not an object as none.
-    Python crashed with exit 1 on both.
+    Python crashed with exit 1 on a non-empty one of either (`[]` was
+    already refused, and `{"summary": []}` already read as none).

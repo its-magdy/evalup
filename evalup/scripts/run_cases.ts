@@ -474,7 +474,11 @@ export function atomicWrite(path: string, text: string): void {
   // leaves it there, empty, as Python's does.
   const fd = openSync(tmp, "w");
   try {
-    writeSync(fd, utf8Encode(text));
+    // Every byte or an error, as Python's f.write (the #252 final review: one unchecked write under a file-size
+    // limit renamed a truncated file into place).
+    const bytes = utf8Encode(text);
+    let off = 0;
+    while (off < bytes.length) off += writeSync(fd, bytes, off, bytes.length - off);
   } finally {
     closeSync(fd);
   }

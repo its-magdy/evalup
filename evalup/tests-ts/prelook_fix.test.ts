@@ -249,20 +249,14 @@ describe("TestPrelookFix", () => {
     expect(statSync(sealed).mode & 0o7777).toBe(0o600);
   });
 
-  // The #252 final review: the restore's one unchecked write came back short under a file-size limit (SIGXFSZ
-  // ignored), put back 1024 of 4300 bytes and said "every file was restored". Now a put-back writes every byte or
-  // fails, and a failed one is named (COULD NOT RESTORE) with no temporary file left.
-  test.skipIf(process.platform === "win32")("a short write in the restore is not called restored", () => {
+  /** prelook-fix --apply under `ulimit -f 4` (2 KiB in sh's 512-byte blocks) with SIGXFSZ ignored, so a write past
+   * the limit comes back short and the next one fails; `readOnly` makes datasets/ (dataset.yaml, written last)
+   * unwritable. */
+  function runLimited(readOnly: boolean): { code: number | null; stdout: string } {
     const d = join(state, "datasets");
-    mkdirSync(join(d, "cases"));
-    for (const name of readdirSync(d)) if (name.startsWith("c-")) renameSync(join(d, name), join(d, "cases", name));
-    const sealed = join(d, "cases", "c-ho1.yaml");
-    // A comment the rewrite drops: the fixed case fits under the limit, the original does not.
-    writeFileSync(sealed, `# ${"x".repeat(8192)}\n${readFileSync(sealed, "utf8")}`);
-    chmodSync(d, 0o555);
-    let p: ReturnType<typeof Bun.spawnSync>;
+    if (readOnly) chmodSync(d, 0o555);
     try {
-      p = Bun.spawnSync(
+      const p = Bun.spawnSync(
         [
           "sh",
           "-c",
@@ -280,16 +274,48 @@ describe("TestPrelookFix", () => {
         ],
         { stdout: "pipe", stderr: "pipe" },
       );
+      return { code: p.exitCode, stdout: String(p.stdout) };
     } finally {
-      chmodSync(d, 0o755);
+      if (readOnly) chmodSync(d, 0o755);
     }
-    const stdout = String(p.stdout);
-    expect(p.exitCode).toBe(2);
-    expect(stdout).not.toContain("every file was restored");
-    expect(stdout).toContain("COULD NOT RESTORE");
-    expect(stdout).toContain("c-ho1.yaml");
-    const left = (readdirSync(d, { recursive: true }) as string[]).filter((n) => n.includes(".tmp."));
-    expect(left).toEqual([]);
+  }
+
+  function tmpFilesLeft(): string[] {
+    const d = join(state, "datasets");
+    return (readdirSync(d, { recursive: true }) as string[]).filter((n) => n.includes(".tmp."));
+  }
+
+  // The #252 final review: the restore's one unchecked write came back short under a file-size limit, put back 1024
+  // of 4300 bytes and said "every file was restored". Now a put-back writes every byte or fails, and a failed one is
+  // named (COULD NOT RESTORE) with no temporary file left.
+  test.skipIf(process.platform === "win32")("a short write in the restore is not called restored", () => {
+    const d = join(state, "datasets");
+    mkdirSync(join(d, "cases"));
+    for (const name of readdirSync(d)) if (name.startsWith("c-")) renameSync(join(d, name), join(d, "cases", name));
+    const sealed = join(d, "cases", "c-ho1.yaml");
+    // A comment inside `expect:`, which the rewrite replaces: the fixed case fits under the limit, the original not.
+    writeFileSync(sealed, readFileSync(sealed, "utf8").replace("expect:\n", `expect:\n  # ${"x".repeat(8192)}\n`));
+    const out = runLimited(true);
+    expect(out.code).toBe(2);
+    expect(out.stdout).toContain("cannot write datasets/dataset.yaml");
+    expect(out.stdout).not.toContain("every file was restored");
+    expect(out.stdout).toContain("COULD NOT RESTORE");
+    expect(out.stdout).toContain("c-ho1.yaml");
+    expect(tmpFilesLeft()).toEqual([]);
+  });
+
+  // The #252 final review: the forward write (run_cases.atomicWrite) had the same unchecked write, so a case that
+  // outgrew the limit was renamed into place cut short. Now it fails before the rename and the original stays.
+  test.skipIf(process.platform === "win32")("a short forward write leaves the sealed case as it was", () => {
+    const sealed = join(state, "datasets", "c-ho1.yaml");
+    // A comment above `expect:`, which the rewrite keeps: the fixed case is as large as the original.
+    writeFileSync(sealed, `# ${"x".repeat(8192)}\n${readFileSync(sealed, "utf8")}`);
+    const before = snapshot();
+    const out = runLimited(false);
+    expect(out.code).toBe(2);
+    expect(out.stdout).toContain("cannot write datasets/c-ho1.yaml (File too large); every file was restored");
+    expect(snapshot()).toEqual(before);
+    expect(tmpFilesLeft()).toEqual([]);
   });
 
   // The #252 verify: the mode was set before the bytes were written, and the write cleared setuid (04644 came back
