@@ -1,20 +1,658 @@
-// tests/test_gate_and_convert.py's in-process tests of make_plan (TestMakePlan), on scripts/make_plan.ts. The rest
-// of the file starts make_plan, gate and convert_suite as subprocesses; make_plan's starts run against
-// make_plan.ts through the oracle (docs/ts-port-handoff.md §7).
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+// gate, convert_suite and make_plan's tests, ported from the Python suite (stage 6): the steps that used to be the
+// model's. Both exist because of the same finding (2026-09 audit): a mechanical step left to prose. The CI gate was
+// a bash snippet needing jq and yq, so at the shell a red suite and a green one were both rc 0 with nothing printed;
+// and the YAML -> JSON conversion was the model re-typing the suite on every run.
+//
+// TestMakePlan's first two tests call scripts/make_plan.ts in-process; everything else starts the CLIs as
+// subprocesses.
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import {
+  accessSync,
+  constants as fsConstants,
+  chmodSync,
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 
+import { type JsonValue, PyDict, dumps, get, items, keys, loads, tuple } from "../scripts/_pyjson.ts";
+import { float } from "../scripts/_pynum.ts";
+import { pyRepr, readText, sortedStrs, split, splitlines } from "../scripts/_pystr.ts";
 import { RECORDED_EXTRA, gitState } from "../scripts/make_plan.ts";
-import { SCRIPTS } from "./twins.ts";
+import {
+  assertEqual,
+  assertFalse,
+  assertIn,
+  assertIs,
+  assertIsNone,
+  assertNotIn,
+  assertTrue,
+  subTests,
+} from "./support/assert.ts";
+import { ROOT, bunArgv, cli, run } from "./support/proc.ts";
+import { pd, update } from "./support/runner.ts";
+import { SCRIPTS, at } from "./twins.ts";
 
 const HAS_GIT = Bun.which("git") !== null;
+const QUICKSTART = join(ROOT, "examples", "quickstart");
+
+/** The Python file's `run(script, *argv)`: (returncode, stdout, stderr), with its 60 s timeout. */
+async function runScript(script: string, ...argv: string[]): Promise<[number, string, string]> {
+  const proc = await run([...cli(join(SCRIPTS, script)), ...argv], { timeoutS: 60 });
+  return [proc.code, proc.stdout, proc.stderr];
+}
+
+/** TempDirTest: a temp directory per test. */
+function tempDir(): { readonly tmp: string } {
+  const fx = { tmp: "" };
+  beforeEach(() => {
+    fx.tmp = mkdtempSync(join(tmpdir(), "evalup-gate-"));
+  });
+  afterEach(() => rmSync(fx.tmp, { recursive: true, force: true }));
+  return fx;
+}
+
+/** `out.splitlines()[0]`, which raises on empty output. */
+function firstLine(out: string): string {
+  const first = splitlines(out)[0];
+  if (first === undefined) throw new Error("list index out of range");
+  return first;
+}
+
+const errorOf = (out: string): JsonValue => at(loads(out), "error");
+const reasonsOf = (doc: JsonValue): string[] => at(doc, "reasons") as string[];
+
+/** The demo's run directory, made once for a describe (setUpClass); its tree is removed afterwards. */
+function demoRun(): { readonly runDir: string } {
+  const fx = { runDir: "" };
+  beforeAll(async () => {
+    const proc = await run([...bunArgv(join(QUICKSTART, "demo.ts")), "--keep"], { timeoutS: 120 });
+    if (proc.code !== 0) throw new Error(proc.stdout + proc.stderr);
+    const line = splitlines(proc.stdout).find((ln) => ln.startsWith("run directory:"));
+    if (line === undefined) throw new Error(`no run directory in ${proc.stdout}`);
+    fx.runDir = line.slice(line.indexOf(":") + 1).trim();
+  }, 120_000);
+  afterAll(() => {
+    if (fx.runDir !== "") rmSync(dirname(dirname(dirname(fx.runDir))), { recursive: true, force: true });
+  });
+  return fx;
+}
+
+describe("TestGate", () => {
+  const fx = tempDir();
+
+  function writeRun(runId = "regression-20260901T120000Z", exitCode = 0, summary: Record<string, unknown> = {}): string {
+    const base = pd({
+      status: "ok", n: 6, attempted: 6, passes: 6, failures: 0, gating_failures: 0, unscored: 0, skipped: 0,
+      infra_errors: 0, infra_rate: float(0), crash_rate: float(0), scorer_errors: 0,
+      unscorable_layers: ["trajectory"], unjudged: "mode: smoke", canaries: { n: 2, passed: 2 }, holdout: null,
+      missing_artifacts: [],
+    });
+    update(base, summary);
+    const out = join(fx.tmp, "reports", runId);
+    mkdirSync(out, { recursive: true }); // subtests rewrite one run
+    writeFileSync(join(out, "results.json"), dumps(pd({
+      run_id: runId, mode: split(runId, "-")[0], cases: [], summary: base, exit_code: exitCode,
+    })));
+    return out;
+  }
+
+  // writeRun() fabricates a results.json with no run directory around it, so these tests gate it with --no-verify;
+  // TestGateVerifiesTheRunDirectory below covers the default.
+  test("test_a_green_run_is_0_and_says_what_it_could_not_see", async () => {
+    const [rc, out, err] = await runScript("gate.py", "--no-verify", writeRun());
+    assertEqual(rc, 0, out + err);
+    assertIn("PASS", out);
+    assertIn("NOT scored this run: trajectory", out);
+  });
+
+  test("test_non_gating_failures_are_named_on_the_verdict_line", async () => {
+    // F-024 (field test 2026-09-25): "PASS" over 2 of 4 failing, because none gated, was read as green. Still 0 --
+    // nothing gating failed -- but the first line says what it did not count.
+    let [rc, out] = await runScript("gate.py", "--no-verify", writeRun(undefined, 0,
+      { n: 4, passes: 2, failures: 2, gating_failures: 0 }));
+    assertEqual(rc, 0);
+    const first = firstLine(out);
+    assertIn("PASS (2 failure(s) on non-gating cases", first);
+    [rc, out] = await runScript("gate.py", "--no-verify", writeRun());
+    assertEqual(split(firstLine(out), ": ", 1)[1], "PASS");
+  });
+
+  test("test_a_red_run_is_1", async () => {
+    // The whole point: run_cases exits 0 on this, by design.
+    const [rc, out] = await runScript("gate.py", "--no-verify", writeRun(undefined, 0,
+      { passes: 0, failures: 6, gating_failures: 6 }));
+    assertEqual(rc, 1);
+    assertIn("6 gating failure(s)", out);
+  });
+
+  test("test_every_closing_reason_is_listed_not_the_first", async () => {
+    const [rc, out] = await runScript("gate.py", "--json", "--no-verify", writeRun(undefined, 7, {
+      status: "incomplete", gating_failures: 1, infra_rate: 0.5, missing_artifacts: ["verdicts.jsonl"],
+      holdout: { n: 2, passes: 1, gating_failures: 1 },
+    }));
+    assertEqual(rc, 1);
+    const payload = loads(out);
+    assertEqual(at(payload, "gate"), "closed");
+    assertEqual(reasonsOf(payload).length, 5);
+    assertEqual(at(payload, "gating_failures"), 1);
+  });
+
+  test("test_a_sealed_gating_failure_is_counted_once", async () => {
+    // SS10: holdout cases are inside summary.gating_failures, and summary.holdout is their aggregate. The gate added
+    // the two, so one sealed failure read "1 fail (2 gating)" with two reasons.
+    const [rc, out] = await runScript("gate.py", "--no-verify", writeRun(undefined, 0, {
+      passes: 1, failures: 1, gating_failures: 1, holdout: { n: 2, passes: 1, failures: 1, gating_failures: 1 },
+    }));
+    assertEqual(rc, 1);
+    assertIn("1 fail (1 gating)", out);
+    assertIn("1 gating failure(s) (1 of them in the sealed holdout", out);
+    assertEqual(out.split("gating failure(s)").length - 1, 1);
+  });
+
+  test("test_a_holdout_count_above_its_total_closes", async () => {
+    const [rc, out] = await runScript("gate.py", "--json", "--no-verify", writeRun(undefined, 0, {
+      passes: 1, failures: 0, gating_failures: 0, holdout: { n: 1, passes: 0, failures: 1, gating_failures: 1 },
+    }));
+    assertEqual(rc, 1);
+    assertIn("exceeds summary.gating_failures", reasonsOf(loads(out)).join(" "));
+  });
+
+  test("test_a_holdout_look_says_the_gate_does_not_decide_it", async () => {
+    // #145: "PASS" with "3 fail (0 gating)" beside stats' keep: false. Exit code and verdict unchanged; the first
+    // line says whose call the look is.
+    let [rc, out] = await runScript("gate.py", "--no-verify", writeRun("holdout-20260901T120000Z", 0, {
+      n: 3, passes: 0, failures: 3, gating_failures: 0, canaries: null,
+      holdout: { n: 3, passes: 0, failures: 3, gating_failures: 0 },
+    }));
+    assertEqual(rc, 0, out);
+    const first = firstLine(out);
+    assertTrue(first.startsWith("holdout-20260901T120000Z: PASS (3 failure(s)"), first);
+    assertIn("this gate does not decide it", first);
+    assertIn("evalup stats", first);
+    [rc, out] = await runScript("gate.py", "--json", "--no-verify", writeRun("holdout-20260901T120000Z", 0, {
+      canaries: null, holdout: { n: 6, passes: 6, failures: 0, gating_failures: 0 },
+    }));
+    assertEqual(tuple(rc, at(loads(out), "gate")), tuple(0, "open"));
+    // Not on a closed gate, and never on a run outside the seal.
+    [rc, out] = await runScript("gate.py", "--no-verify", writeRun(undefined, 0, {
+      passes: 1, failures: 1, gating_failures: 1, holdout: { n: 2, passes: 1, failures: 1, gating_failures: 1 },
+    }));
+    assertEqual(rc, 1);
+    assertNotIn("does not decide it", out);
+    [rc, out] = await runScript("gate.py", "--no-verify", writeRun());
+    assertNotIn("holdout look", out);
+  });
+
+  test("test_zero_failures_from_an_aborted_run_is_not_a_pass", async () => {
+    const [rc] = await runScript("gate.py", "--no-verify", writeRun(undefined, 5, { status: "aborted_infra" }));
+    assertEqual(rc, 1);
+  });
+
+  test("test_unverified_counts_make_no_claim_about_a_canary", async () => {
+    // A canary short of a pass does not close the gate: with no verdict it is provider noise or a disabled layer,
+    // not drift. But "NOT VERIFIED" is a claim that it did not FAIL, and that rests on --verify having refused `ok`
+    // beside a failed canary -- so under --no-verify, and on an aborted run, the counts stand alone. (The verified
+    // half is run_cases' TestCanariesAndRepeats: it needs a real run.)
+    let [rc, out] = await runScript("gate.py", "--no-verify", writeRun(undefined, 0, { canaries: { n: 2, passed: 1 } }));
+    assertEqual(rc, 0, out);
+    assertIn("canaries 1/2 pass", out);
+    assertNotIn("NOT VERIFIED", out);
+    [rc, out] = await runScript("gate.py", "--no-verify", writeRun(undefined, 4, {
+      status: "aborted_canary", canaries: { n: 1, passed: 0 },
+    }));
+    assertEqual(rc, 1);
+    assertIn("canaries 0/1 pass", out);
+    assertNotIn("NOT VERIFIED", out);
+  });
+
+  test("test_require_canaries_is_the_strict_form", async () => {
+    // No verified canary, no pass -- opt-in, because a suite may legitimately have none and a holdout run never does.
+    const cases: [string, unknown, number][] = [
+      ["all passed", { n: 2, passed: 2 }, 0],
+      ["one without a verdict", { n: 2, passed: 1 }, 1],
+      ["none in the run", { n: 0, passed: 0 }, 1],
+      ["no block at all", null, 1],
+      ["a count that is not one", { n: "2", passed: "2" }, 1],
+      ["a flag that is not one", { n: true, passed: true }, 1],
+      ["negative counts", { n: -1, passed: -1 }, 1],
+      ["more passed than ran", { n: 1, passed: 2 }, 1],
+    ];
+    await subTests(([label]) => `[${label}]`, cases, async ([, canaries, want]) => {
+      const path = writeRun(undefined, 0, { canaries });
+      let [rc, out, err] = await runScript("gate.py", "--no-verify", path);
+      assertEqual(rc, 0, out);
+      assertNotIn("Traceback", err);
+      [rc, out, err] = await runScript("gate.py", "--no-verify", "--require-canaries", path);
+      assertEqual(rc, want, out);
+      assertNotIn("Traceback", err);
+      if (want) assertIn("gate closed: harness not verified", out);
+    });
+    // --json says whether the strict form was applied: an open gate reads differently with and without it.
+    const [, out] = await runScript("gate.py", "--no-verify", "--json", "--require-canaries", writeRun());
+    assertIs(at(loads(out), "require_canaries"), true);
+  });
+
+  test("test_the_infra_threshold_is_a_flag", async () => {
+    const path = writeRun(undefined, 0, { infra_rate: 0.2 });
+    assertEqual((await runScript("gate.py", "--no-verify", path))[0], 1);
+    assertEqual((await runScript("gate.py", "--no-verify", path, "--max-infra-rate", "0.25"))[0], 0);
+  });
+
+  test("test_latest_is_by_the_run_ids_timestamp_never_mtime", async () => {
+    writeRun("regression-20260902T120000Z", 0, { gating_failures: 3 });
+    const older = writeRun("regression-20260901T120000Z");
+    writeRun("smoke-20260903T120000Z");
+    // Touch the OLDER run last: an mtime pick would choose it and pass.
+    const now = new Date();
+    utimesSync(join(older, "results.json"), now, now);
+    const reports = join(fx.tmp, "reports");
+    let [rc, out] = await runScript("gate.py", "--no-verify", reports, "--latest", "--mode", "regression");
+    assertEqual(rc, 1);
+    assertIn("regression-20260902T120000Z", out);
+    [rc, out] = await runScript("gate.py", "--no-verify", reports, "--latest");
+    assertIn("smoke-20260903T120000Z", out);
+  });
+
+  test("test_mode_with_a_run_directory_checks_the_runs_mode", async () => {
+    // F-133: a matching --mode is a check that passes, not a refusal.
+    const path = writeRun();
+    let [rc, out, err] = await runScript("gate.py", "--no-verify", path, "--mode", "regression");
+    assertEqual(rc, 0, out + err);
+    [rc, out] = await runScript("gate.py", "--no-verify", path, "--mode", "smoke");
+    assertEqual(rc, 2);
+    assertIn("'regression' run", errorOf(out));
+  });
+
+  test("test_bad_input_is_the_shared_error_contract", async () => {
+    const argvs = [[fx.tmp], [fx.tmp, "--latest"], [writeRun(), "--mode", "smoke"],
+      [writeRun("smoke-20260901T120000Z"), "--max-infra-rate", "7"]];
+    await subTests((argv) => `argv=${pyRepr(argv.slice(1))}`, argvs, async (argv) => {
+      const [rc, out, err] = await runScript("gate.py", ...argv);
+      assertEqual(rc, 2, out + err);
+      assertIn("error", loads(out));
+      assertNotIn("Traceback", err);
+    });
+  });
+
+  test("test_nothing_measured_is_not_a_pass", async () => {
+    // 2026-09-21 audit: a suite of multi-turn cases is skipped whole, by design, and gated green forever.
+    // skipped/unscored are never a failure -- which is why only they cannot be a pass either.
+    const cases: [string, Record<string, unknown>][] = [
+      ["all skipped", { passes: 0, skipped: 6 }],
+      ["all unscored", { passes: 0, unscored: 6 }],
+      ["no cases", { n: 0, passes: 0 }],
+    ];
+    await subTests(([label]) => `[${label}]`, cases, async ([, summary]) => {
+      const [rc, out] = await runScript("gate.py", "--no-verify", writeRun(undefined, 0, summary));
+      assertEqual(rc, 1, out);
+      assertIn("nothing was measured", out);
+    });
+  });
+
+  test("test_a_count_that_is_not_an_int_closes_the_gate", async () => {
+    // `"gating_failures": "10"` used to read as 0: ten failures, PASS.
+    await subTests((v) => `value=${pyRepr(v)}`, ["10", float(10), null, true, -1] as unknown[], async (value) => {
+      const [rc, out] = await runScript("gate.py", "--no-verify", writeRun(undefined, 0,
+        { passes: 0, failures: 10, gating_failures: value }));
+      assertEqual(rc, 1, out);
+      assertIn("summary.gating_failures", out);
+    });
+  });
+
+  test("test_a_two_key_results_json_is_not_a_pass", async () => {
+    const outDir = join(fx.tmp, "reports", "regression-20260901T120000Z");
+    mkdirSync(outDir, { recursive: true });
+    writeFileSync(join(outDir, "results.json"), dumps(pd({ run_id: basename(outDir), summary: { status: "ok" } })));
+    assertEqual((await runScript("gate.py", "--no-verify", outDir))[0], 1);
+  });
+
+  test("test_a_closed_gate_names_the_failing_cases", async () => {
+    const path = writeRun(undefined, 0, { passes: 5, failures: 1, gating_failures: 1 });
+    const results = loads(readText(join(path, "results.json"))) as PyDict;
+    results.set("cases", pd([
+      { case_id: "c-aaaaaaaa", verdict: "pass", gating: true, layers: { answer: "pass" } },
+      { case_id: "c-bbbbbbbb", verdict: "fail", gating: true, layers: { routing: "pass", answer: "fail" } },
+      { case_id: "c-cccccccc", verdict: "fail", gating: false, layers: { answer: "fail" } },
+    ]) as JsonValue[]);
+    writeFileSync(join(path, "results.json"), dumps(results));
+    const [rc, out] = await runScript("gate.py", "--no-verify", path);
+    assertEqual(rc, 1);
+    assertIn("c-bbbbbbbb (answer)", out);
+    assertNotIn("c-cccccccc", out);
+  });
+
+  test("test_no_verify_says_so", async () => {
+    const [, out] = await runScript("gate.py", "--no-verify", writeRun());
+    assertIn("artifacts NOT verified", out);
+  });
+});
+
+describe("TestBaselineGate", () => {
+  // #40: `--baseline` gates on regressions, not on every pass^k failure. The seeded fixture is a k = 3 baseline
+  // holding one case of each standing: `steady` passed 3/3 (reliable), `flaky` passed 2/3, `broken` passed 0/3.
+  const fx = tempDir();
+  const BASELINE = "regression-20260901T120000Z";
+  const CURRENT = "regression-20260902T120000Z";
+  type Seed = [caseId: string, repeats: string[]][];
+  const rep = (v: string, n: number): string[] => Array<string>(n).fill(v);
+  const SEEDED: Seed = [["steady", rep("pass", 3)], ["flaky", ["pass", "fail", "pass"]], ["broken", rep("fail", 3)]];
+
+  /** `dict(SEEDED, **changes)`: a key already there keeps its place, a new one is appended. */
+  function seededWith(changes: Seed): Seed {
+    const out: Seed = SEEDED.map(([c, r]) => [c, r]);
+    for (const [c, r] of changes) {
+      const i = out.findIndex(([x]) => x === c);
+      if (i >= 0) out[i] = [c, r];
+      else out.push([c, r]);
+    }
+    return out;
+  }
+
+  /** A fabricated run directory: results.json plus, at k > 1, each case's verdict.json with its repeats. `verdicts`
+   * maps a case id to a list of repeat verdicts -- "pass", "infra_error", "fail" (on `answer`) or "fail:<layer>" --
+   * and the case verdict is their pass^k fold. `extra` is laid over results.json; its `summary` over the summary. */
+  function writeRun(runId: string, verdicts: [unknown, string[]][], k = 3, extra: Record<string, unknown> = {}): string {
+    const out = join(fx.tmp, "reports", runId);
+    mkdirSync(out, { recursive: true });
+    const rows: PyDict<unknown>[] = [];
+    const plain = (value: string): string => (value === "pass" || value === "infra_error" ? value : "fail");
+    const layersOf = (value: string): PyDict<unknown> => {
+      const layer = value.includes(":") ? (split(value, ":", 1)[1] as string) : "answer";
+      const d = pd({ answer: "pass", routing: "pass", http: "pass" });
+      if (plain(value) === "fail") d.set(layer, "fail");
+      return d;
+    };
+    for (const [caseId, repeats] of verdicts) {
+      const folded = repeats.map(plain);
+      const verdict = folded.includes("fail") ? "fail" : folded.every((v) => v === "pass") ? "pass" : "infra_error";
+      const chosen = repeats.find((v) => plain(v) === verdict) ?? "pass";
+      rows.push(pd({ case_id: caseId, verdict, gating: true, layers: layersOf(chosen) }));
+      const caseDir = join(out, "cases", String(caseId));
+      mkdirSync(caseDir, { recursive: true });
+      writeFileSync(join(caseDir, "verdict.json"), dumps(pd({
+        case_id: caseId, verdict, k,
+        repeats: k > 1
+          ? repeats.map((v, i) => ({
+            n: i + 1, verdict: plain(v),
+            layers: new PyDict<unknown>(items(layersOf(v)).map(([name, value]) => [name, pd({ verdict: value })])),
+          }))
+          : null,
+      })));
+    }
+    const passes = rows.filter((r) => r.get("verdict") === "pass").length;
+    const failures = rows.filter((r) => r.get("verdict") === "fail").length;
+    const summary = pd({
+      status: "ok", n: rows.length, attempted: rows.length, passes, failures, gating_failures: failures, unscored: 0,
+      skipped: 0, infra_errors: 0, infra_rate: float(0), crash_rate: float(0), scorer_errors: 0,
+      unscorable_layers: [], unjudged: null, canaries: null, holdout: null, missing_artifacts: [],
+    });
+    const { summary: summaryExtra, ...rest } = extra;
+    update(summary, (summaryExtra ?? {}) as Record<string, unknown>);
+    const doc = pd({
+      run_id: runId, mode: split(runId, "-")[0], scoring_version: 3, harness_version: "0.1.0", dataset_version: 1,
+      cases: rows, summary, exit_code: 0,
+    });
+    update(doc, rest);
+    writeFileSync(join(out, "results.json"), dumps(doc));
+    return out;
+  }
+
+  async function gate(current: string, baselines: string[] = [], extra: string[] = []):
+    Promise<[number, JsonValue, string]> {
+    const argv = ["--no-verify", "--json", current, ...extra];
+    for (const baseline of baselines) argv.push("--baseline", baseline);
+    const [rc, out, err] = await runScript("gate.py", ...argv);
+    return [rc, out.startsWith("{") ? loads(out) : out, err];
+  }
+
+  const seeded = (): string => writeRun(BASELINE, SEEDED);
+  const show = (x: JsonValue): string => (typeof x === "string" ? x : dumps(x));
+
+  test("test_green_on_the_seeded_flaky_fixture_when_nothing_regressed", async () => {
+    const baseline = seeded();
+    // The flaky case fails this time and the broken one still fails: the default rule closes on both, the relative
+    // rule on neither.
+    const current = writeRun(CURRENT, [["steady", rep("pass", 3)], ["flaky", ["pass", "pass", "fail"]],
+      ["broken", rep("fail", 3)]]);
+    assertEqual((await gate(current))[0], 1);
+    const [rc, payload, err] = await gate(current, [baseline]);
+    assertEqual(rc, 0, `${show(payload)} ${err}`);
+    assertEqual(at(payload, "gate"), "open");
+    assertEqual(at(payload, "gating_failures"), 2);
+    const facts = at(payload, "baseline");
+    assertEqual(at(facts, "runs"), [BASELINE]);
+    assertEqual(at(facts, "regressions"), []);
+    assertEqual((at(facts, "flaky_excused") as JsonValue[]).length, 1);
+    assertIn("flaky (answer) [2/3 baseline trials passed]", at(facts, "flaky_excused", 0));
+    assertIn("broken", at(facts, "failing_excused", 0));
+    // Excused is not hidden: the text verdict line says it.
+    const [, out] = await runScript("gate.py", "--no-verify", current, "--baseline", baseline);
+    assertIn("PASS (2 gating failure(s) excused by the baseline", firstLine(out));
+    assertIn("flaky in the baseline, not gating: flaky", out);
+  });
+
+  test("test_red_on_a_real_regression", async () => {
+    const baseline = seeded();
+    const current = writeRun(CURRENT, [["steady", ["pass", "fail", "pass"]], ["flaky", rep("pass", 3)],
+      ["broken", rep("fail", 3)]]);
+    const [rc, payload] = await gate(current, [baseline]);
+    assertEqual(rc, 1);
+    assertEqual(reasonsOf(payload).length, 1);
+    assertIn("1 regression(s)", at(payload, "reasons", 0));
+    assertIn("steady (answer) [3/3 baseline trials passed]", at(payload, "reasons", 0));
+  });
+
+  test("test_a_failing_case_the_baseline_never_saw_closes", async () => {
+    // No evidence it is flaky is not evidence that it is: fail closed.
+    const baseline = seeded();
+    const current = writeRun(CURRENT, seededWith([["steady", rep("pass", 3)], ["fresh", rep("fail", 3)]]));
+    const [rc, payload] = await gate(current, [baseline]);
+    assertEqual(rc, 1);
+    assertEqual((at(payload, "baseline", "no_baseline_verdict") as JsonValue[]).length, 1);
+    assertIn("fresh (answer) [0/0", at(payload, "reasons", 0));
+  });
+
+  test("test_trials_add_up_across_k1_baselines", async () => {
+    // Two k = 1 runs that disagree make a case flaky; one alone made it look reliable, and the output says how thin
+    // that is.
+    const one = writeRun("regression-20260901T120000Z", [["c", ["pass"]]], 1);
+    const two = writeRun("regression-20260901T130000Z", [["c", ["fail"]]], 1);
+    const current = writeRun(CURRENT, [["c", ["fail"]]], 1);
+    let [rc, payload] = await gate(current, [one]);
+    assertEqual(rc, 1);
+    assertEqual(at(payload, "baseline", "min_trials"), 1);
+    const [, out] = await runScript("gate.py", "--no-verify", current, "--baseline", one);
+    assertIn("baseline rests on 1 trial(s)", out);
+    [rc, payload] = await gate(current, [one, two]);
+    assertEqual(rc, 0, show(payload));
+    assertEqual((at(payload, "baseline", "flaky_excused") as JsonValue[]).length, 1);
+  });
+
+  test("test_a_flaky_case_failing_a_new_layer_closes", async () => {
+    // Flaky on `answer` in the baseline excuses `answer`, not `authz`. The new layer may fail on a repeat other than
+    // the row's.
+    const baseline = seeded();
+    const current = writeRun(CURRENT, seededWith([["flaky", ["fail", "pass", "fail:authz"]]]));
+    const [rc, payload] = await gate(current, [baseline]);
+    assertEqual(rc, 1, show(payload));
+    assertEqual(reasonsOf(payload).length, 1);
+    assertIn("never failed authz there", at(payload, "reasons", 0));
+    assertEqual((at(payload, "baseline", "flaky_excused") as JsonValue[]).length, 0);
+  });
+
+  test("test_k3_baselines_add_up_and_infra_repeats_are_no_trial", async () => {
+    const one = seeded();
+    const two = writeRun("regression-20260901T130000Z", [["steady", ["pass", "fail", "pass"]],
+      ["flaky", rep("pass", 3)], ["broken", rep("fail", 3)], ["dark", rep("infra_error", 3)]]);
+    let current = writeRun(CURRENT, [["steady", rep("fail", 3)], ["flaky", rep("fail", 3)],
+      ["broken", rep("fail", 3)]]);
+    let [rc, payload] = await gate(current, [one, two]);
+    assertEqual(rc, 0, show(payload)); // steady: 5/6 is flaky
+    assertIn("steady (answer) [5/6", (at(payload, "baseline", "flaky_excused") as string[]).join(" "));
+    // A case whose every baseline repeat was infra has no trial: closes.
+    current = writeRun(CURRENT, seededWith([["flaky", rep("pass", 3)], ["dark", rep("fail", 3)]]));
+    [rc, payload] = await gate(current, [two]);
+    assertEqual(rc, 1);
+    assertIn("dark (answer) [0/0", reasonsOf(payload).join(" "));
+  });
+
+  test("test_a_malformed_case_id_is_unknown_not_a_crash", async () => {
+    const baseline = seeded();
+    const current = writeRun(CURRENT, SEEDED);
+    const doc = loads(readText(join(current, "results.json"))) as PyDict;
+    (at(doc, "cases", 1) as PyDict).set("case_id", ["flaky"]);
+    writeFileSync(join(current, "results.json"), dumps(doc));
+    const [rc, payload, err] = await gate(current, [baseline]);
+    assertEqual(rc, 1, err);
+    assertEqual((at(payload, "baseline", "no_baseline_verdict") as JsonValue[]).length, 1);
+  });
+
+  test("test_every_other_closing_rule_still_applies", async () => {
+    const baseline = seeded();
+    const current = writeRun(CURRENT, SEEDED, 3, { summary: { infra_rate: 0.5 } });
+    const [rc, payload] = await gate(current, [baseline]);
+    assertEqual(rc, 1);
+    assertEqual(reasonsOf(payload).length, 1);
+    assertIn("infra rate", at(payload, "reasons", 0));
+  });
+
+  test("test_rows_that_disagree_with_the_count_close", async () => {
+    const baseline = seeded();
+    const current = writeRun(CURRENT, SEEDED, 3, { summary: { gating_failures: 5 } });
+    const [rc, payload] = await gate(current, [baseline]);
+    assertEqual(rc, 1);
+    assertIn("summary.gating_failures says 5", reasonsOf(payload).join(" "));
+  });
+
+  test("test_the_baseline_json_pointer_resolves_to_its_run", async () => {
+    seeded();
+    const pointer = join(fx.tmp, "reports", "baseline.json");
+    writeFileSync(pointer, dumps(pd({ run_id: BASELINE })));
+    const current = writeRun(CURRENT, SEEDED);
+    const [rc, payload] = await gate(current, [pointer]);
+    assertEqual(rc, 0, show(payload));
+    assertEqual(at(payload, "baseline", "runs"), [BASELINE]);
+  });
+
+  test("test_the_absolute_floor", async () => {
+    const current = writeRun(CURRENT, SEEDED); // 1/3 pass
+    const baseline = seeded();
+    let [rc, payload] = await gate(current, [baseline], ["--min-pass-rate", "0.5"]);
+    assertEqual(rc, 1);
+    assertIn("below the --min-pass-rate floor 50.0%", at(payload, "reasons", 0));
+    [rc, payload] = await gate(current, [baseline], ["--min-pass-rate", "0.3"]);
+    assertEqual(rc, 0, show(payload));
+    assertEqual((await runScript("gate.py", "--no-verify", current, "--min-pass-rate", "1.5"))[0], 2);
+    // Without --baseline too: the floor is in either mode.
+    const green = writeRun("regression-20260903T120000Z", [["a", ["pass"]], ["b", ["pass"]]], 1);
+    assertEqual((await gate(green, [], ["--min-pass-rate", "1"]))[0], 0);
+    [rc, payload] = await gate(green, [], ["--min-pass-rate", "1", "--max-infra-rate", "0"]);
+    assertEqual(rc, 0, show(payload));
+  });
+
+  test("test_a_baseline_that_cannot_be_one_is_bad_input", async () => {
+    const current = writeRun(CURRENT, SEEDED);
+    const cases: [string, Record<string, unknown>][] = [
+      ["not ok", { summary: { status: "incomplete" } }],
+      ["scoring version", { scoring_version: 99 }],
+      ["dataset version", { dataset_version: 2 }],
+      ["sealed", { summary: { holdout: { n: 1, passes: 1, failures: 0, gating_failures: 0 } } }],
+    ];
+    await subTests(([label]) => `[${label}]`, cases, async ([, extra]) => {
+      const baseline = writeRun(BASELINE, SEEDED, 3, extra);
+      const [rc, out] = await gate(current, [baseline]);
+      assertEqual(rc, 2, show(out));
+      assertIn("--baseline", at(out, "error"));
+    });
+    assertEqual((await gate(current, [current]))[0], 2);
+    const pointer = join(fx.tmp, "reports", "baseline.json");
+    writeFileSync(pointer, dumps(pd({ run_id: "../elsewhere" })));
+    assertEqual((await gate(current, [pointer]))[0], 2);
+    const missing = join(fx.tmp, "nowhere");
+    assertEqual((await gate(current, [missing]))[0], 2);
+  });
+
+  test("test_a_sealed_run_cannot_be_gated_relatively", async () => {
+    const baseline = seeded();
+    const current = writeRun(CURRENT, SEEDED, 3, { summary: {
+      holdout: { n: 1, passes: 0, failures: 1, gating_failures: 1 } } });
+    const [rc, out] = await gate(current, [baseline]);
+    assertEqual(rc, 2);
+    assertIn("sealed holdout", at(out, "error"));
+  });
+
+  test("test_the_baseline_directory_is_verified", async () => {
+    // Without --no-verify a fabricated baseline is refused before the gate reads a trial from it.
+    const baseline = seeded();
+    const current = writeRun(CURRENT, SEEDED);
+    const [rc, out] = await runScript("gate.py", current, "--baseline", baseline);
+    assertEqual(rc, 2, out);
+    assertIn("fails run_cases.py --verify", out);
+  });
+});
+
+describe("TestGateVerifiesTheRunDirectory", () => {
+  // results.json is the file under audit, so its own `missing_artifacts: []` is not evidence. The gate recounts from
+  // cases/<id>/verdict.json by calling run_cases --verify (2026-09-21 audit: --verify caught a doctored run and gate
+  // said PASS over the same directory). One demo run serves the describe (it is a whole quickstart run); the test
+  // that doctors it works on a copy.
+  const demo = demoRun();
+  const fx = tempDir();
+
+  test("test_a_real_run_gates_green_with_verification_on", async () => {
+    const [rc, out, err] = await runScript("gate.py", demo.runDir);
+    assertEqual(rc, 0, out + err);
+    assertNotIn("NOT verified", out);
+  });
+
+  test("test_a_verdict_that_disagrees_with_results_json_closes_the_gate", async () => {
+    const runDir = join(fx.tmp, basename(demo.runDir));
+    cpSync(demo.runDir, runDir, { recursive: true });
+    const firstCase = readdirSync(join(runDir, "cases"))[0];
+    if (firstCase === undefined) throw new Error("StopIteration: no case directory");
+    const verdictPath = join(runDir, "cases", firstCase, "verdict.json");
+    const verdict = loads(readText(verdictPath)) as PyDict;
+    verdict.set("verdict", "fail");
+    writeFileSync(verdictPath, dumps(verdict));
+    const [rc, out] = await runScript("gate.py", runDir);
+    assertEqual(rc, 1, out);
+    assertIn("fails run_cases.py --verify", out);
+  });
+
+  test("test_a_fabricated_results_json_does_not_verify", async () => {
+    const outDir = join(fx.tmp, "reports", "regression-20260901T120000Z");
+    mkdirSync(outDir, { recursive: true });
+    writeFileSync(join(outDir, "results.json"), dumps(pd({
+      run_id: basename(outDir), mode: "regression", cases: [], exit_code: 0,
+      summary: { status: "ok", n: 6, passes: 6, failures: 0, gating_failures: 0, missing_artifacts: [] },
+    })));
+    assertEqual((await runScript("gate.py", outDir))[0], 1);
+  });
+});
 
 describe("TestMakePlan", () => {
+  // The plan was the last artifact a model assembled by hand: in the first live session (2026-09-21) about half of
+  // 75 tool calls were ad-hoc scripts and failed runner starts on plan.json. Runs off the committed converted.json,
+  // so it needs no PyYAML.
   let tmp = "";
+  let state = "";
+  const CONVERTED = join(QUICKSTART, "converted.json");
   beforeEach(() => {
     tmp = mkdtempSync(join(tmpdir(), "evalup-make-plan-"));
+    state = join(tmp, ".evalup");
+    mkdirSync(state);
   });
   afterEach(() => rmSync(tmp, { recursive: true, force: true }));
 
@@ -25,34 +663,699 @@ describe("TestMakePlan", () => {
     for (const key of RECORDED_EXTRA) expect([key, source.includes(`aget(extra, "${key}")`)]).toEqual([key, true]);
   });
 
-  test.skipIf(!HAS_GIT)("test_git_tree_ignores_evalups_own_state", () => {
+  // git starts through `run` (async), not spawnSync: this file imports support/runner.ts, which reaches
+  // support/http.ts, and support/no-spawnsync.test.ts refuses a spawnSync there.
+  test.skipIf(!HAS_GIT)("test_git_tree_ignores_evalups_own_state", async () => {
     // #101: the manifest's git_tree leaves `.evalup/` out of the dirty check, as discover's edit gate does.
     const repo = join(tmp, "app");
     mkdirSync(join(repo, "src"), { recursive: true });
-    const git = (...argv: string[]): void => {
-      const p = Bun.spawnSync(["git", "-C", repo, ...argv], { stdout: "pipe", stderr: "pipe" });
-      if (p.exitCode !== 0) throw new Error(p.stderr.toString());
+    const git = async (...argv: string[]): Promise<void> => {
+      const p = await run(["git", "-C", repo, ...argv]);
+      if (p.code !== 0) throw new Error(p.stderr);
     };
-    git("init", "-q");
+    await git("init", "-q");
     writeFileSync(join(repo, "src", "app.py"), "x = 1\n");
-    git("add", ".");
-    git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "init");
-    const state = join(repo, ".evalup");
-    mkdirSync(join(state, "reports"), { recursive: true });
-    writeFileSync(join(state, "profile.yaml"), "x: 1\n");
+    await git("add", ".");
+    await git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "init");
+    const evalupState = join(repo, ".evalup");
+    mkdirSync(join(evalupState, "reports"), { recursive: true });
+    writeFileSync(join(evalupState, "profile.yaml"), "x: 1\n");
     // The adapter's repo may be a subdirectory: the check still spans the whole checkout, as before.
     for (const where of [repo, join(repo, "src")]) {
-      expect([where, gitState(where, state)[1]]).toEqual([where, "clean"]);
+      expect([where, gitState(where, evalupState)[1]]).toEqual([where, "clean"]);
       // Without the state dir it is the old, whole-tree check.
       expect([where, gitState(where)[1]]).toEqual([where, "dirty"]);
     }
     writeFileSync(join(repo, "src", "app.py"), "x = 2\n");
     for (const where of [repo, join(repo, "src")]) {
-      expect([where, gitState(where, state)[1]]).toEqual([where, "dirty"]);
+      expect([where, gitState(where, evalupState)[1]]).toEqual([where, "dirty"]);
     }
     // A state dir outside the checkout excludes nothing.
     const outside = join(tmp, "elsewhere");
     mkdirSync(outside);
     expect(gitState(repo, outside)[1]).toBe("dirty");
+  });
+
+  async function plan(argv: string[], converted: string | null = null): Promise<[number, JsonValue]> {
+    const [rc, out, err] = await runScript("make_plan.py", converted ?? CONVERTED, "--state-dir", state, ...argv);
+    assertNotIn("Traceback", err);
+    return [rc, loads(out)];
+  }
+
+  function withCases(mutate: (cases: PyDict[]) => void): string {
+    const doc = loads(readText(CONVERTED)) as PyDict;
+    doc.delete("//");
+    mutate(doc.get("cases") as PyDict[]);
+    const path = join(tmp, "converted.json");
+    writeFileSync(path, dumps(doc));
+    return path;
+  }
+
+  async function dryRun(p: JsonValue): Promise<{ code: number; stdout: string; stderr: string }> {
+    const planPath = join(tmp, "plan.json");
+    writeFileSync(planPath, dumps(p));
+    return run([...cli(join(SCRIPTS, "run_cases.py")), "--plan", planPath, "--out",
+      join(state, "reports", at(p, "run_id") as string), "--dry-run"],
+    { timeoutS: 60, env: { HELPDESK_BASE_URL: "http://127.0.0.1:9" } });
+  }
+
+  const SMOKE = ["--mode", "smoke", "--oos-route", "none"];
+
+  test("test_the_smoke_plan_is_one_the_runner_accepts", async () => {
+    const [rc, p] = await plan(SMOKE);
+    assertEqual(rc, 0);
+    assertEqual(tuple(at(p, "mode"), at(p, "k"), at(p, "gate"), at(p, "selecting_split")),
+      tuple("smoke", 1, "soft", "smoke"));
+    assertEqual((at(p, "cases") as JsonValue[]).length, 6);
+    assertEqual(at(p, "paths", "scripts_dir"), SCRIPTS);
+    assertIsNone(at(p, "paths", "holdout_ledger"));
+    // A secret must not reach the plan file: refs stay as written.
+    assertEqual(at(p, "adapter", "invocation", "base_url"), "${HELPDESK_BASE_URL}");
+    const proc = await dryRun(p);
+    assertEqual(proc.code, 0, proc.stdout + proc.stderr);
+  });
+
+  test("test_insecure_tls_is_a_flag_not_a_hand_edit", async () => {
+    // The field test (2026-09-24) hit a self-signed dev host, saw exit 3 CERTIFICATE_VERIFY_FAILED, and hand-edited
+    // plan.json twice because the flag did not exist. Absent -> no execution block at all, so the runner's defaults
+    // (insecure_tls false) apply untouched.
+    let [rc, p] = await plan(SMOKE);
+    assertEqual(rc, 0);
+    assertNotIn("execution", p);
+    [rc, p] = await plan([...SMOKE, "--insecure-tls"]);
+    assertEqual(rc, 0);
+    assertEqual(at(p, "execution"), { insecure_tls: true });
+    [rc, p] = await plan([...SMOKE, "--insecure-tls", "--timeout-s", "150"]);
+    assertEqual(at(p, "execution"), { timeout_s: float(150), insecure_tls: true });
+    // The runner accepts the plan and reports the field back on --dry-run.
+    const proc = await dryRun(p);
+    assertEqual(proc.code, 0, proc.stdout + proc.stderr);
+    assertIs(at(loads(proc.stdout), "execution", "insecure_tls"), true);
+  });
+
+  test("test_max_turns_is_written_only_for_a_conversation", async () => {
+    // docs/multi-turn.md SS3: the plan carries the conversation cap it runs under, and a single-turn plan is
+    // unchanged by the feature.
+    let [rc, p] = await plan(SMOKE);
+    assertNotIn("execution", p);
+    const converted = withCases((cases) => {
+      for (const c of cases) {
+        if ((c.get("split") as string[]).includes("smoke")) {
+          c.set("input", pd({ turns: [{ user: "a" }, { user: "b" }] }) as JsonValue);
+          break;
+        }
+      }
+    });
+    [rc, p] = await plan(SMOKE, converted);
+    assertEqual(rc, 0);
+    assertEqual(at(p, "execution"), { max_turns: 12 });
+    [rc, p] = await plan([...SMOKE, "--max-turns", "6"], converted);
+    assertEqual(at(p, "execution"), { max_turns: 6 });
+    [rc] = await plan([...SMOKE, "--max-turns", "1"], converted);
+    assertEqual(rc, 2);
+  });
+
+  test("test_single_turn_leaves_conversations_out", async () => {
+    // docs/multi-turn.md SS8: optimize's inner loop runs single-turn cases unless told otherwise; the holdout gate
+    // always runs them.
+    const converted = withCases((cases) => {
+      for (const c of cases) {
+        if ((c.get("split") as string[]).includes("full")) {
+          c.set("input", pd({ turns: [{ user: "a" }, { user: "b" }] }) as JsonValue);
+          break;
+        }
+      }
+    });
+    let [rc, everything] = await plan(["--mode", "regression", "--oos-route", "none"], converted);
+    assertEqual(rc, 0);
+    let p: JsonValue;
+    [rc, p] = await plan(["--mode", "regression", "--oos-route", "none", "--single-turn"], converted);
+    assertEqual(rc, 0);
+    assertEqual((at(p, "cases") as JsonValue[]).length, (at(everything, "cases") as JsonValue[]).length - 1);
+    assertFalse((at(p, "cases") as PyDict[]).some((c) => {
+      const input = get(c, "input");
+      return input instanceof PyDict && input.has("turns");
+    }));
+    const execution = get(p as PyDict, "execution");
+    assertNotIn("max_turns", execution instanceof PyDict && execution.size > 0 ? execution : {});
+    let refused: JsonValue;
+    [rc, refused] = await plan(["--mode", "holdout", "--oos-route", "none", "--single-turn"], converted);
+    assertEqual(rc, 2);
+    assertIn("always runs conversations", at(refused, "error"));
+    void everything;
+  });
+
+  test("test_retry_schedule_is_a_flag_not_a_hand_edit", async () => {
+    // F-027 (field test 2026-09-25): a throttled provider behind an app that already retries wanted fewer, longer
+    // waits, and the only way was to edit plan.json. The runner wants max_attempts-1 waits, so each flag implies the
+    // other and both together must agree.
+    let [rc, p] = await plan([...SMOKE, "--max-attempts", "2", "--backoff-s", "30"]);
+    assertEqual(rc, 0);
+    assertEqual(at(p, "execution"), { max_attempts: 2, backoff_s: [30] });
+    [rc, p] = await plan([...SMOKE, "--backoff-s", "5,30.5"]);
+    assertEqual(at(p, "execution"), { max_attempts: 3, backoff_s: [5, 30.5] });
+    [rc, p] = await plan([...SMOKE, "--max-attempts", "4"]);
+    assertEqual(at(p, "execution"), { max_attempts: 4, backoff_s: [1, 4, 16] });
+    [rc, p] = await plan([...SMOKE, "--max-attempts", "1"]);
+    assertEqual(at(p, "execution"), { max_attempts: 1, backoff_s: [] });
+    const proc = await dryRun(p);
+    assertEqual(proc.code, 0, proc.stdout + proc.stderr);
+    const cases: [string[], string][] = [
+      [["--max-attempts", "3", "--backoff-s", "5"], "exactly"],
+      [["--max-attempts", "0"], ">= 1"],
+      [["--backoff-s", "5,x"], "seconds"],
+      [["--backoff-s", "-1"], ">= 0"],
+      [["--backoff-s", "nan"], "finite"],
+      [["--backoff-s", "5,inf"], "finite"],
+    ];
+    await subTests(([argv]) => `argv=${pyRepr(tuple(...argv))}`, cases, async ([argv, fragment]) => {
+      const [code, err] = await plan([...SMOKE, ...argv]);
+      assertEqual(code, 2);
+      assertIn(fragment, at(err, "error"));
+    });
+  });
+
+  test("test_manifest_extra_merges_under_the_computed_provenance", async () => {
+    // F-032 (field test 2026-09-25): `app: {model: ...}` -- the shape the runner contract SS2 shows -- replaced the
+    // whole computed `app` block, and the pinned baseline recorded no git SHA.
+    const extra = join(tmp, "extra.json");
+    writeFileSync(extra, dumps(pd({ app: { model: { classifier: "m1" }, git_sha: "deadbeef" }, dataset_version: 99,
+      prompt_hash: "abc" })));
+    let [rc, p] = await plan([...SMOKE, "--manifest-extra", extra]);
+    assertEqual(rc, 0);
+    const app = at(p, "manifest_extra", "app");
+    assertEqual(at(app, "model"), { classifier: "m1" });
+    assertEqual(tuple(at(app, "name"), at(app, "repo"), at(app, "git_tree")), tuple("helpdesk-demo", ".", "n/a"));
+    // The computed provenance wins over a caller value, both levels.
+    assertIsNone(at(app, "git_sha"));
+    assertEqual(at(p, "manifest_extra", "dataset_version"), 1);
+    assertEqual(at(p, "manifest_extra", "prompt_hash"), "abc");
+    const outPath = join(tmp, "plan.json");
+    let summary: JsonValue;
+    [rc, summary] = await plan([...SMOKE, "--manifest-extra", extra, "-o", outPath]);
+    assertEqual(rc, 0);
+    assertTrue((at(summary, "notes") as string[]).some((n) => n.includes("app.git_sha")));
+    assertTrue((at(summary, "notes") as string[]).some((n) => n.includes("dataset_version")));
+    // A scalar where the computed block is an object cannot merge.
+    writeFileSync(extra, dumps(pd({ app: 3 })));
+    let err: JsonValue;
+    [rc, err] = await plan([...SMOKE, "--manifest-extra", extra]);
+    assertEqual(rc, 2);
+    assertIn("'app' must be an object", at(err, "error"));
+    void p;
+  });
+
+  test("test_the_profile_app_model_reaches_the_manifest", async () => {
+    // #104: judge_run's same-family check reads manifest app.model, which only a hand-written --manifest-extra
+    // filled, though discover had already recorded the model. profile app_model now carries it; --manifest-extra
+    // still overrides it.
+    const withModel = (model: unknown): string => {
+      const doc = loads(readText(CONVERTED)) as PyDict;
+      doc.delete("//");
+      if (!doc.has("profile")) doc.set("profile", new PyDict());
+      (doc.get("profile") as PyDict).set("app_model", pd(model) as JsonValue);
+      const path = join(tmp, "converted-model.json");
+      writeFileSync(path, dumps(doc));
+      return path;
+    };
+    let [rc, p] = await plan(SMOKE);
+    assertEqual(rc, 0);
+    assertNotIn("model", at(p, "manifest_extra", "app"));
+    await subTests((m) => `model=${pyRepr(pd(m))}`,
+      ["claude-sonnet-5-5", { router: "gpt-x-mini", agent: "claude-sonnet-5-5" }] as unknown[], async (model) => {
+        const [code, planned] = await plan(SMOKE, withModel(model));
+        assertEqual(code, 0);
+        const app = at(planned, "manifest_extra", "app");
+        assertEqual(at(app, "model"), model);
+        assertEqual(at(app, "name"), "helpdesk-demo");
+      });
+    const extra = join(tmp, "extra.json");
+    writeFileSync(extra, dumps(pd({ app: { model: "gpt-y" } })));
+    [rc, p] = await plan([...SMOKE, "--manifest-extra", extra], withModel("claude-sonnet-5-5"));
+    assertEqual(at(p, "manifest_extra", "app", "model"), "gpt-y");
+    // A malformed value is left out and said, never passed on.
+    const outPath = join(tmp, "plan.json");
+    let summary: JsonValue;
+    [rc, summary] = await plan([...SMOKE, "-o", outPath], withModel(["claude"]));
+    assertEqual(rc, 0);
+    assertTrue((at(summary, "notes") as string[]).some((n) => n.includes("app_model")));
+    p = loads(readText(outPath));
+    assertNotIn("model", at(p, "manifest_extra", "app"));
+  });
+
+  test("test_manifest_extra_warns_on_a_key_the_runner_drops", async () => {
+    // #111: the runner records seven manifest_extra keys; anything else vanished silently, and a run's manifest
+    // ended with a null prompt hash. Each is now named on stderr and in notes, with a hint.
+    const extra = join(tmp, "extra.json");
+    writeFileSync(extra, dumps(pd({
+      prompt_snapshot_hash: { sys: "ab12" }, app_model: "m", app: { modle: "claude-x" }, environment_kind: "live",
+      temperature: 0, prompt_snapshot_hashes: { sys: "ab12" },
+    })));
+    const outPath = join(tmp, "plan.json");
+    const [rc, out, err] = await runScript("make_plan.py", CONVERTED, "--state-dir", state, "--mode", "smoke",
+      "--oos-route", "none", "--manifest-extra", extra, "-o", outPath);
+    assertEqual(rc, 0, out + err);
+    const notes = at(loads(out), "notes") as string[];
+    assertTrue(notes.some((n) => n.includes("app.modle") && n.includes("did you mean app.model")), dumps(notes));
+    assertIn("app.modle", err);
+    const flagged = notes.filter((n) => n.includes("not a key run_cases.py records"));
+    assertEqual(flagged.length, 3, dumps(notes));
+    const joined = flagged.join("\n");
+    assertIn("did you mean 'prompt_snapshot_hashes'", joined);
+    assertIn("app.model", joined);
+    assertIn("environment.kind", joined);
+    assertNotIn("'temperature'", joined);
+    for (const note of flagged) assertIn(note, err);
+  });
+
+  test("test_dash_o_prints_the_command_to_run_next", async () => {
+    const outPath = join(tmp, "plan.json");
+    const [rc, summary] = await plan(["--mode", "regression", "-o", outPath]);
+    assertEqual(rc, 0);
+    assertEqual(tuple(at(summary, "k"), at(summary, "gate")), tuple(3, "hard"));
+    const evalup = join(ROOT, "bin", "evalup");
+    assertTrue((at(summary, "run") as string).startsWith(`"${evalup}" run-cases --plan "`), at(summary, "run") as string);
+    assertTrue((at(summary, "out") as string).endsWith(at(summary, "run_id") as string));
+    assertEqual(at(loads(readText(outPath)), "run_id"), at(summary, "run_id"));
+  });
+
+  test("test_targeted_selects_on_unit_or_route_never_on_id", async () => {
+    let [rc, p] = await plan(["--mode", "targeted", "--tag", "shifts"]);
+    assertEqual(rc, 0);
+    assertTrue(at(p, "cases"));
+    for (const c of at(p, "cases") as PyDict[]) {
+      assertIn("shifts", tuple(get(c, "unit"), get(c.get("expect") as PyDict, "route")));
+    }
+    [rc, p] = await plan(["--mode", "targeted"]);
+    assertEqual(rc, 2);
+    assertIn("--tag", at(p, "error"));
+  });
+
+  test("test_holdout_gets_the_ledger_and_regression_does_not", async () => {
+    const converted = withCases((cases) => {
+      (cases[0] as PyDict).set("split", ["holdout"]);
+    });
+    let [rc, p] = await plan(["--mode", "holdout"], converted);
+    assertEqual(rc, 0);
+    assertEqual((at(p, "cases") as JsonValue[]).length, 1);
+    assertEqual(at(p, "gate"), "decision");
+    assertEqual(at(p, "paths", "holdout_ledger"), "datasets/holdout-looks.jsonl");
+    [rc, p] = await plan(["--mode", "regression"], converted);
+    assertEqual((at(p, "cases") as JsonValue[]).length, 5); // the sealed one is out
+    assertIsNone(at(p, "paths", "holdout_ledger"));
+    // --holdout-ledger overrides the default path (#20).
+    [rc, p] = await plan(["--mode", "holdout", "--holdout-ledger", "elsewhere/looks.jsonl"], converted);
+    assertEqual(rc, 0);
+    assertEqual(at(p, "paths", "holdout_ledger"), "elsewhere/looks.jsonl");
+  });
+
+  test("test_run_id_is_taken_as_given_and_its_shape_is_checked", async () => {
+    // #20: --run-id names the run directory; a malformed one would break run_history's timestamp ordering, so it is
+    // refused.
+    let [rc, p] = await plan(["--mode", "smoke", "--run-id", "smoke-20261119T120000Z"]);
+    assertEqual(rc, 0);
+    assertEqual(at(p, "run_id"), "smoke-20261119T120000Z");
+    let payload: JsonValue;
+    [rc, payload] = await plan(["--mode", "smoke", "--run-id", "my-run"]);
+    assertEqual(rc, 2);
+    assertIn("--run-id must match", at(payload, "error"));
+    // #173: kept strict, and the error says why.
+    for (const reader of ["run_cases.py", "gate.py --latest", "judge_run.py"]) assertIn(reader, at(payload, "error"));
+    void p;
+  });
+
+  test("test_judge_calibration_defaults_to_the_sidecar_when_it_exists", async () => {
+    // #20: the judged gate's sidecar path (runner-contract SS5.4).
+    let [rc, p] = await plan(["--mode", "regression"]);
+    assertIsNone(at(p, "paths", "judge_calibration"));
+    mkdirSync(join(state, "judge"));
+    writeFileSync(join(state, "judge", "calibration.json"), "{}");
+    [rc, p] = await plan(["--mode", "regression"]);
+    assertEqual(at(p, "paths", "judge_calibration"), "judge/calibration.json");
+    [rc, p] = await plan(["--mode", "regression", "--judge-calibration", "judge/other.json"]);
+    assertEqual(rc, 0);
+    assertEqual(at(p, "paths", "judge_calibration"), "judge/other.json");
+  });
+
+  test("test_dataset_version_overrides_the_manifest", async () => {
+    // #20: the version the run is labelled with, which baselines and --failing-in compare against.
+    let [rc, p] = await plan(["--mode", "smoke"]);
+    assertEqual(at(p, "manifest_extra", "dataset_version"), 1);
+    [rc, p] = await plan(["--mode", "smoke", "--dataset-version", "7"]);
+    assertEqual(rc, 0);
+    assertEqual(at(p, "manifest_extra", "dataset_version"), 7);
+  });
+
+  test("test_layer_disables_the_others_with_a_reason", async () => {
+    const [rc, p] = await plan(["--mode", "smoke", "--layer", "routing"]);
+    assertEqual(rc, 0);
+    for (const [name, body] of items(at(p, "capability_matrix") as PyDict)) {
+      if (name !== "routing") assertEqual(body, { enabled: false, blocked_by: "--layer routing" });
+    }
+  });
+
+  test("test_layer_takes_the_runners_name_for_a_matrix_key", async () => {
+    // A report row reads `answer`; the profile spells its capability `answer_quality`. `--layer answer` used to die
+    // on the difference.
+    await subTests((s) => `[${s}]`, ["answer", "rules", "judged", "answer_quality"], async (spelling) => {
+      const [rc, p] = await plan(["--mode", "smoke", "--layer", spelling]);
+      assertEqual(rc, 0, dumps(p));
+      const matrix = at(p, "capability_matrix") as PyDict;
+      assertIs(at(matrix, "answer_quality", "enabled"), true);
+      for (const [name, body] of items(matrix)) {
+        if (name !== "answer_quality") assertEqual(body, { enabled: false, blocked_by: `--layer ${spelling}` });
+      }
+    });
+  });
+
+  test("test_layer_names_the_canary_it_leaves_unscored", async () => {
+    // A canary that asserts only a layer --layer just disabled rolls up `unscored`, and gate then reports the
+    // harness as not verified. It is a fact about the plan, so the plan step says it.
+    const oneCanary = (cases: PyDict[]): void => {
+      const c = cases[0] as PyDict;
+      c.set("split", ["smoke", "full", "canary"]);
+      c.set("expect", pd({ http: { status: 200 }, answer: { must_contain: ["x"] } }) as JsonValue);
+    };
+    const converted = withCases(oneCanary);
+    const canaryId = at(loads(readText(converted)), "cases", 0, "id") as string;
+    const planPath = join(tmp, "plan.json");
+    let [rc, out, err] = await runScript("make_plan.py", converted, "--state-dir", state, "--mode", "smoke",
+      "--layer", "routing", "-o", planPath);
+    assertEqual(rc, 0, out + err);
+    const notes = at(loads(out), "notes") as string[];
+    assertEqual(notes.length, 1, dumps(notes));
+    assertIn(`leaves canary ${canaryId} with no enabled layer`, notes[0]);
+    assertIn(notes[0], err);
+    // Kept: the canary's own layer is the one that stays on.
+    [rc, out, err] = await runScript("make_plan.py", converted, "--state-dir", state, "--mode", "smoke",
+      "--layer", "answer", "-o", planPath);
+    assertEqual(tuple(rc, at(loads(out), "notes"), err), tuple(0, [], ""));
+
+    // "Asserts" is the linter's notion: an empty `answer: {}` asserts nothing, so this canary rests on routing alone.
+    const emptyAnswer = (cases: PyDict[]): void => {
+      oneCanary(cases);
+      (cases[0] as PyDict).set("expect", pd({ route: "billing", answer: {} }) as JsonValue);
+    };
+    [rc, out, err] = await runScript("make_plan.py", withCases(emptyAnswer), "--state-dir", state, "--mode", "smoke",
+      "--layer", "answer", "-o", planPath);
+    assertEqual(rc, 0, out + err);
+    assertEqual((at(loads(out), "notes") as JsonValue[]).length, 1, out);
+  });
+
+  test("test_what_it_refuses", async () => {
+    const noSmoke = (cases: PyDict[]): void => {
+      for (const c of cases) c.set("split", ["full"]);
+    };
+    const cases: [string, string[], string, string | null][] = [
+      ["full is removed", ["--mode", "full"], "regression, then --mode holdout", null],
+      ["unknown mode", ["--mode", "nightly"], "--mode", null],
+      ["k under smoke", ["--mode", "smoke", "--k", "3"], "--k", null],
+      ["unknown layer", ["--mode", "smoke", "--layer", "vibes"], "capability matrix", null],
+      ["a row no matrix key switches", ["--mode", "smoke", "--layer", "http"], "not a capability", null],
+      ["the other one", ["--mode", "smoke", "--layer", "loops"], "whenever a trace is collected", null],
+      ["tag outside targeted", ["--mode", "smoke", "--tag", "x"], "targeted", null],
+      ["nothing selected", ["--mode", "smoke"], "no case selected", withCases(noSmoke)],
+      ["not a converted document", ["--mode", "smoke"], "cases", join(QUICKSTART, "plan.template.json")],
+    ];
+    await subTests(([label]) => `[${label}]`, cases, async ([, argv, needle, converted]) => {
+      const [rc, payload] = await plan(argv, converted);
+      assertEqual(rc, 2, dumps(payload));
+      assertIn(needle, at(payload, "error"));
+    });
+  });
+});
+
+describe("TestConvertSuiteSelfCheck", () => {
+  // #11: /evalup:start and the README's install check run --self-check. convert_suite reads YAML with its own reader
+  // (scripts/_yaml11.ts), so since 0.4.0 the answer needs no PyYAML and never starts uv: it says ok and names the Bun
+  // it runs on (docs/python-differences.md).
+  const fx = tempDir();
+
+  async function selfCheck(path: string, extraEnv: Record<string, string> = {}): Promise<[number, string, string]> {
+    const proc = await run([...cli("convert_suite"), "--self-check"],
+      { timeoutS: 60, env: { PATH: path, ...extraEnv } });
+    return [proc.code, proc.stdout, proc.stderr];
+  }
+
+  /** A `uv` on PATH that logs its argv: the Python's fallback started it to fetch PyYAML. */
+  function fakeUv(): [string, string] {
+    const binDir = join(fx.tmp, "bin");
+    mkdirSync(binDir, { recursive: true });
+    const log = join(fx.tmp, "uv.log");
+    const uv = join(binDir, "uv");
+    writeFileSync(uv, `#!/bin/sh\necho "$@" >> "${log}"\nexit 1\n`);
+    chmodSync(uv, 0o755);
+    return [binDir, log];
+  }
+
+  function isExecutable(path: string): boolean {
+    try {
+      accessSync(path, fsConstants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function assertAnswer([rc, out, err]: [number, string, string]): void {
+    assertEqual(rc, 0, out + err);
+    const doc = loads(out) as PyDict;
+    assertEqual(keys(doc), ["ok", "pyyaml", "python"]);
+    assertEqual(tuple(at(doc, "ok"), at(doc, "pyyaml")), tuple(true, "_yaml11"));
+    assertTrue(isAbsolute(at(doc, "python") as string), dumps(doc));
+    assertTrue(isExecutable(at(doc, "python") as string), dumps(doc));
+    assertEqual(err, "");
+  }
+
+  test("test_it_says_ok_and_names_the_bun_it_runs_on", async () => {
+    assertAnswer(await selfCheck(join(fx.tmp, "no-bin")));
+  });
+
+  test("test_it_never_starts_uv", async () => {
+    const envs: Record<string, string>[] = [{}, { EVALUP_NO_UV: "1" }, { EVALUP_PYYAML_VIA_UV: "1" }];
+    await subTests((e) => `env=${pyRepr(pd(e))}`, envs, async (extra) => {
+      const [path, log] = fakeUv();
+      assertAnswer(await selfCheck(path, extra));
+      assertFalse(existsSync(log));
+    });
+  });
+
+  test("test_no_state_dir_and_no_self_check_is_a_usage_error", async () => {
+    const [rc, , err] = await runScript("convert_suite.py");
+    assertEqual(rc, 2);
+    assertIn("--self-check", err);
+  });
+});
+
+describe("TestConvertSuite", () => {
+  const fx = tempDir();
+
+  function state(): string {
+    const s = join(fx.tmp, "state");
+    cpSync(join(QUICKSTART, ".evalup"), s, { recursive: true, errorOnExist: true, force: false });
+    return s;
+  }
+
+  const SPLIT_ARGS = (split: string): string[] => [
+    "--cases", join(split, "suite.json"), "--capabilities", join(split, "capabilities.json"),
+  ];
+
+  test("test_it_reproduces_the_committed_conversion_exactly", async () => {
+    // converted.json was maintained by a README one-liner; this script is that step, owned. Same cases, same order,
+    // same adapter, same matrix.
+    const [rc, out, err] = await runScript("convert_suite.py", state());
+    assertEqual(rc, 0, err);
+    const neu = loads(out);
+    const committed = loads(readText(join(QUICKSTART, "converted.json")));
+    for (const key of ["adapter", "capability_matrix", "profile", "cases", "rubrics"]) {
+      assertEqual(at(neu, key), at(committed, key), key);
+    }
+    assertEqual(sortedStrs(keys(at(neu, "sources") as PyDict)),
+      (at(committed, "cases") as JsonValue[]).map((c) => at(c, "id")));
+  });
+
+  test("test_the_split_dir_feeds_the_linter_clean", async () => {
+    const split = join(fx.tmp, "split");
+    let [rc, out, err] = await runScript("convert_suite.py", state(), "-o", join(fx.tmp, "c.json"),
+      "--split-dir", split);
+    assertEqual(rc, 0, err);
+    [rc, out, err] = await runScript("validate_cases.py", "--strict", ...SPLIT_ARGS(split),
+      "--adapter", join(split, "adapter.json"), "--profile", join(split, "profile.json"),
+      "--rubrics", join(split, "rubrics.json"));
+    assertEqual(rc, 0, out + err);
+    // Zero findings includes #38's schema_version on every state file.
+    assertEqual(at(loads(out), "findings"), []);
+  });
+
+  test("test_rubrics_convert_with_their_sha256_and_lint_clean", async () => {
+    // docs/judge-run.md SS2/SS5: rubric frontmatter goes through this script, the one with a YAML parser, for the
+    // linter and the pass.
+    const s = state();
+    const split = join(fx.tmp, "split");
+    let [rc, out, err] = await runScript("convert_suite.py", s, "-o", join(fx.tmp, "c.json"), "--split-dir", split);
+    assertEqual(rc, 0, err);
+    const rubrics = loads(readText(join(split, "rubrics.json")));
+    const entry = at(rubrics, "rubrics", 0);
+    const raw = readFileSync(join(s, "rubrics", "grounded-answer.md"));
+    assertEqual(at(entry, "file"), "rubrics/grounded-answer.md");
+    assertEqual(at(entry, "sha256"), createHash("sha256").update(raw).digest("hex"));
+    assertEqual(at(entry, "frontmatter", "form"), "criteria");
+    [rc, out, err] = await runScript("convert_suite.py", "--rubrics-dir", join(s, "rubrics"));
+    assertEqual(tuple(rc, loads(out)), tuple(0, rubrics), err);
+    [rc, out, err] = await runScript("validate_cases.py", "--strict", ...SPLIT_ARGS(split),
+      "--profile", join(split, "profile.json"), "--rubrics", join(split, "rubrics.json"));
+    assertEqual(rc, 0, out + err);
+    assertEqual(at(loads(out), "findings"), []);
+  });
+
+  test("test_a_rubric_without_frontmatter_is_exit_2", async () => {
+    const s = state();
+    writeFileSync(join(s, "rubrics", "broken.md"), "no frontmatter\n");
+    const [rc, out] = await runScript("convert_suite.py", "--rubrics-dir", join(s, "rubrics"));
+    assertEqual(rc, 2);
+    assertIn("no frontmatter", errorOf(out));
+  });
+
+  test("test_no_rubrics_folder_adds_no_key", async () => {
+    const s = state();
+    rmSync(join(s, "rubrics"), { recursive: true });
+    const [rc, out, err] = await runScript("convert_suite.py", s, "--split-dir", join(fx.tmp, "split"));
+    assertEqual(rc, 0, err);
+    assertNotIn("rubrics", loads(out));
+    assertFalse(existsSync(join(fx.tmp, "split", "rubrics.json")));
+  });
+
+  test("test_a_state_with_no_case_file_is_refused", async () => {
+    const s = state();
+    rmSync(join(s, "datasets"), { recursive: true });
+    const [rc, out] = await runScript("convert_suite.py", s);
+    assertEqual(rc, 2);
+    assertIn("no case files", errorOf(out));
+  });
+
+  test("test_a_state_with_only_simulations_converts_with_no_cases", async () => {
+    // #192: a first session that only simulated has no datasets/; sim_replay plan reads this document. Its empty
+    // suite still runs nothing: make_plan selects no case.
+    const s = state();
+    rmSync(join(s, "datasets"), { recursive: true });
+    mkdirSync(join(s, "simulations"));
+    let [rc, out, err] = await runScript("convert_suite.py", s, "--split-dir", join(fx.tmp, "split"));
+    assertEqual(rc, 0, out + err);
+    assertIn("only simulations/", err);
+    assertIn("generate writes them", err);
+    const doc = loads(out);
+    assertEqual(tuple(at(doc, "cases"), at(doc, "sources"), at(doc, "manifest")), tuple([], {}, null));
+    const full = loads((await runScript("convert_suite.py", join(QUICKSTART, ".evalup")))[1]);
+    for (const key of ["adapter", "capability_matrix", "scoring", "profile"]) {
+      assertEqual(at(doc, key), at(full, key), key);
+    }
+    assertEqual(loads(readText(join(fx.tmp, "split", "suite.json"))), []);
+    const path = join(fx.tmp, "c.json");
+    writeFileSync(path, out);
+    [rc, out, err] = await runScript("make_plan.py", path, "--mode", "smoke", "--state-dir", s,
+      "-o", join(fx.tmp, "plan.json"));
+    assertEqual(rc, 2, out + err);
+    assertIn("no case selected", out + err);
+  });
+
+  test("test_templates_alone_beside_simulations_are_no_cases", async () => {
+    const s = state();
+    rmSync(join(s, "datasets"), { recursive: true });
+    mkdirSync(join(s, "datasets", "templates"), { recursive: true });
+    writeFileSync(join(s, "datasets", "templates", "t-1.yaml"), "id: t-1\n");
+    let [rc, out, err] = await runScript("convert_suite.py", s);
+    assertEqual(rc, 2);
+    mkdirSync(join(s, "simulations"));
+    [rc, out, err] = await runScript("convert_suite.py", s);
+    assertEqual(tuple(rc, at(loads(out), "cases")), tuple(0, []), err);
+  });
+
+  test("test_judge_run_plan_reads_a_rubrics_directory", async () => {
+    const s = state();
+    const runDir = join(fx.tmp, "reports", "smoke-20261121T100000Z");
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(runDir, "manifest.yaml"), dumps(pd({ run_id: basename(runDir), mode: "smoke", cases: [] })));
+    const [rc, out, err] = await runScript("judge_run.py", "plan", runDir, "--rubrics", join(s, "rubrics"));
+    assertEqual(rc, 0, out + err);
+  });
+
+  test("test_output_parent_is_created_like_split_dir", async () => {
+    // F-161 (user test round 2): `-o <dir>/converted.json` exited 2 on a missing <dir> while `--split-dir` creates
+    // its own.
+    const out = join(fx.tmp, "new", "deeper", "converted.json");
+    const [rc, , err] = await runScript("convert_suite.py", state(), "-o", out);
+    assertEqual(rc, 0, err);
+    assertTrue(existsSync(out) && statSync(out).isFile());
+  });
+
+  test("test_env_refs_are_left_unresolved", async () => {
+    const s = state();
+    const adapter = join(s, "adapter.yaml");
+    writeFileSync(adapter, readText(adapter) + '\nnote: "${CONVERT_SUITE_SECRET}"\n');
+    const [rc, out, err] = await runScript("convert_suite.py", s);
+    assertEqual(rc, 0, err);
+    assertEqual(at(loads(out), "adapter", "note"), "${CONVERT_SUITE_SECRET}");
+  });
+
+  test("test_a_duplicate_key_is_an_error_not_the_last_value", async () => {
+    const s = state();
+    writeFileSync(join(s, "datasets", "dup.yaml"), "id: c-aaaa0001\nsplit: [full]\nid: c-aaaa0002\n");
+    const [rc, out, err] = await runScript("convert_suite.py", s);
+    assertEqual(rc, 2, err);
+    const error = errorOf(out);
+    assertIn("dup.yaml: a duplicate key at line 3", error);
+    assertNotIn("c-aaaa000", error);
+  });
+
+  test("test_a_case_files_parse_error_withholds_its_text", async () => {
+    // A case can be sealed, and the parser quotes the line: the error names the file and the place only (as
+    // --templates does).
+    const s = state();
+    writeFileSync(join(s, "datasets", "broken.yaml"), 'id: c-aaaa0001\nnotes: "SEALED-MARKER\n');
+    let [rc, out] = await runScript("convert_suite.py", s);
+    assertEqual(rc, 2);
+    const error = errorOf(out);
+    assertIn("broken.yaml: not valid YAML at line", error);
+    assertNotIn("SEALED-MARKER", error);
+    writeFileSync(join(s, "adapter.yaml"), 'a: "ADAPTER-TEXT\n');
+    [rc, out] = await runScript("convert_suite.py", s);
+    assertIn("ADAPTER-TEXT", errorOf(out));
+  });
+
+  test("test_one_id_in_two_files_is_an_error", async () => {
+    const s = state();
+    const first = sortedStrs(readdirSync(join(s, "datasets")).filter((n) => n.startsWith("c-") && n.endsWith(".yaml")))[0];
+    if (first === undefined) throw new Error("list index out of range");
+    mkdirSync(join(s, "datasets", "nested"));
+    copyFileSync(join(s, "datasets", first), join(s, "datasets", "nested", "copy.yaml"));
+    const [rc, out] = await runScript("convert_suite.py", s);
+    assertEqual(rc, 2);
+    assertIn("is in both", errorOf(out));
+  });
+
+  test("test_the_manifest_and_templates_are_not_cases", async () => {
+    const s = state();
+    writeFileSync(join(s, "datasets", "dataset.yaml"), "dataset_version: 3\nas_of: 2026-09-01\n");
+    mkdirSync(join(s, "datasets", "templates"));
+    writeFileSync(join(s, "datasets", "templates", "t.yaml"), "dimensions: [a]\n");
+    const [rc, out, err] = await runScript("convert_suite.py", s);
+    assertEqual(rc, 0, err);
+    const doc = loads(out);
+    assertEqual((at(doc, "cases") as JsonValue[]).length, 6);
+    // A YAML date is written as the ISO string the file spelled.
+    assertEqual(at(doc, "manifest"), { dataset_version: 3, as_of: "2026-09-01" });
+  });
+
+  test("test_bad_input_is_the_shared_error_contract", async () => {
+    const empty = join(fx.tmp, "empty");
+    mkdirSync(empty);
+    const broken = state();
+    writeFileSync(join(broken, "adapter.yaml"), "a: [unclosed\n");
+    await subTests((p) => `path=${pyRepr(basename(p))}`, [join(fx.tmp, "missing"), empty, broken], async (path) => {
+      const [rc, out, err] = await runScript("convert_suite.py", path);
+      assertEqual(rc, 2, out + err);
+      assertIn("error", loads(out));
+      assertNotIn("Traceback", err);
+    });
   });
 });
