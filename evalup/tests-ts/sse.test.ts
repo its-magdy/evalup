@@ -1,17 +1,22 @@
-// tests/test_sse.py's in-process tests, on scripts/_sse.ts: TestFrames, TestAgUi, TestDataPath, TestConfig and
-// TestSpans, same names and count. TestSpans starts normalize_trace as a subprocess, as the Python does; here that is
-// normalize_trace.ts through scriptArgv. The rest of the file (the SSERunnerCase classes) starts run_cases and stays
-// Python until run_cases is ported.
-import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+// tests/test_sse.py, all of it. The in-process tests on scripts/_sse.ts (TestFrames, TestAgUi, TestDataPath,
+// TestConfig, TestSpans) came first; the SSERunnerCase classes, which start run_cases against a RawApp, followed in
+// stage 6 (lane 4), same class and test names, same assertions through support/assert.ts. TestSpans starts
+// normalize_trace as a subprocess, as the Python does, through proc.run: this file serves fake apps, so nothing in
+// it may block in spawnSync (support/no-spawnsync.test.ts).
+import { beforeEach, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import * as sse from "../scripts/_sse.ts";
-import { scriptArgv } from "../scripts/_common.ts";
-import { type JsonValue, PyDict, dumps, loads } from "../scripts/_pyjson.ts";
+import { type JsonValue, PyDict, dumps, loads, pyEq } from "../scripts/_pyjson.ts";
 import { rstrip } from "../scripts/_pystr.ts";
-import { SCRIPTS } from "./twins.ts";
+import { pyRound } from "../scripts/_pynum.ts";
+import { assertAlmostEqual, assertEqual, assertIn, assertNotEqual, assertNotIn, assertTrue } from "./support/assert.ts";
+import { cli, run } from "./support/proc.ts";
+import { makeCase, makePlan, pd, runnerFixture } from "./support/runner.ts";
+import * as S from "./support/sse.ts";
+import { at, dict, list, pop, put, withItems, writeJson } from "./fixtures/lane4-util.ts";
 
 type Obj = PyDict<JsonValue>;
 type Ev = Record<string, unknown>;
@@ -315,17 +320,15 @@ describe("TestSpans", () => {
   const TRACE = "ab".repeat(16);
 
   /** normalize_trace over `doc`, its parsed stdout (status ok). */
-  function normalize(doc: JsonValue): Obj {
+  async function normalize(doc: JsonValue): Promise<Obj> {
     const tmp = mkdtempSync(join(tmpdir(), "sse-"));
     try {
       const path = join(tmp, "trace.json");
       writeFileSync(path, dumps(doc));
-      const proc = Bun.spawnSync([...scriptArgv(join(SCRIPTS, "normalize_trace.ts")), path, "--trace-id", TRACE], {
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      expect(proc.exitCode, proc.stderr.toString()).toBe(0);
-      const out = loads(proc.stdout.toString()) as Obj;
+      // Started with proc.run, never spawnSync: this file also serves fake apps (support/no-spawnsync.test.ts).
+      const proc = await run([...cli("normalize_trace"), path, "--trace-id", TRACE]);
+      expect(proc.code, proc.stderr).toBe(0);
+      const out = loads(proc.stdout) as Obj;
       expect(out.get("status")).toBe("ok");
       return out;
     } finally {
@@ -333,13 +336,13 @@ describe("TestSpans", () => {
     }
   }
 
-  test("test_normalize_trace_reads_the_spans_in_response_order", () => {
+  test("test_normalize_trace_reads_the_spans_in_response_order", async () => {
     const calls = py([
       { id: "c1", name: "b_tool", arguments: '{"k": 1}', result: "r" },
       { id: "c2", name: "a_tool", arguments: { k: 2 }, result: null },
     ]) as JsonValue[];
     const doc = sse.toolCallsToOtlp(calls, TRACE, py({ input_tokens: 5, output_tokens: 2 }));
-    const out = normalize(doc);
+    const out = await normalize(doc);
     const trajectory = out.get("trajectory") as Obj;
     const tools = trajectory.get("tool_calls") as Obj[];
     expect(tools.map((t) => t.get("name"))).toEqual(["b_tool", "a_tool"]);
@@ -349,7 +352,7 @@ describe("TestSpans", () => {
     expect((tools[0] as Obj).get("duration_ms")).toBeNull();
   });
 
-  test("test_one_llm_call_per_run_usage_entry", () => {
+  test("test_one_llm_call_per_run_usage_entry", async () => {
     // #46: three RUN_FINISHED frames with usage are three llm_calls whose tokens sum; cache counts ride on the chat
     // span as attributes.
     const body = sse.decode(
@@ -382,7 +385,7 @@ describe("TestSpans", () => {
     expect(chat[0]?.get("gen_ai.usage.cache_read.input_tokens")).toBe(80);
     expect(chat[2]?.get("gen_ai.usage.cache_creation.input_tokens")).toBe(5);
     expect(chat[1]?.has("gen_ai.usage.cache_read.input_tokens")).toBe(false);
-    const out = normalize(doc).get("trajectory") as Obj;
+    const out = (await normalize(doc)).get("trajectory") as Obj;
     // #105: the cache counts survive into the trajectory, per call.
     expect(d((out.get("llm_calls") as Obj[]).map((c) => c.get("usage")))).toBe(
       d(
@@ -399,15 +402,389 @@ describe("TestSpans", () => {
     expect((out.get("tool_calls") as Obj[]).map((t) => t.get("name"))).toEqual(["lookup", "lookup"]);
   });
 
-  test("test_a_zero_argument_call_has_empty_args", () => {
+  test("test_a_zero_argument_call_has_empty_args", async () => {
     // #47: a call with no arguments sends no TOOL_CALL_ARGS, so its argument string is empty. That is "no
     // arguments" ({}), not an unparseable one; malformed JSON still is.
     const body = agentRun([toolCall("c1", "no_args_tool"), toolCall("c2", "blank_tool", ["  "]), toolCall("c3", "bad_tool", ['{"k":'])]);
     const calls = sse.decode(body, AG_UI).get("tool_calls") as Obj[];
     expect(calls.map((c) => c.get("arguments"))).toEqual(["", "  ", '{"k":']);
-    const out = normalize(sse.toolCallsToOtlp(calls, TRACE));
+    const out = await normalize(sse.toolCallsToOtlp(calls, TRACE));
     expect(d(((out.get("trajectory") as Obj).get("tool_calls") as Obj[]).map((t) => t.get("args")))).toBe(
       d(py([{}, {}, { _unparsed: true }])),
     );
+  });
+});
+
+// -- through the runner ---------------------------------------------------
+
+type RawReply = readonly [number, string, string];
+
+const SSE_BODY = S.agentRun(S.textMessage("m1", "ok, ", "done"),
+  S.toolCall("c1", "list_invoices", '{"unit_id": "U-1"}', { result: '{"n": 7}' }));
+
+interface SseClass {
+  body?: string;
+  status?: number;
+  contentType?: string;
+}
+
+/** SSERunnerCase: RunnerCase with an app that answers raw bodies. `cls` holds the class attributes a subclass
+ * overrode; a test may set `body` (Python's `self.body = ...`) or `responder` (`self.raw.server.responder = ...`). */
+function sseRunnerCase(cls: SseClass = {}) {
+  const fx = runnerFixture();
+  const s = {
+    body: "",
+    status: 0,
+    contentType: "",
+    responder: null as ((path: string) => RawReply) | null,
+    raw: null as S.RawApp | null,
+  };
+  beforeEach(async () => {
+    s.body = cls.body ?? SSE_BODY;
+    s.status = cls.status ?? 200;
+    s.contentType = cls.contentType ?? S.EVENT_STREAM;
+    s.responder = null;
+    const raw = await S.RawApp.start((path) => (s.responder === null ? [s.status, s.contentType, s.body] : s.responder(path)));
+    s.raw = raw;
+    fx.addCleanup(() => raw.close());
+  });
+  const ssePlan = (cases: unknown[] | null = null, traces = true) => {
+    const plan = makePlan(fx.state, raw().baseUrl, cases ?? [makeCase("c-0001")]);
+    const invocation = dict(plan, "adapter", "invocation");
+    put(invocation, "response_format", "sse");
+    put(invocation, "sse", { protocol: "ag-ui" });
+    put(invocation, "response_body", '{"text": "<answer>"}');
+    if (traces) {
+      put(dict(plan, "adapter"), "traces", { source: "response" });
+      put(plan, "capability_matrix", {
+        routing: { enabled: true },
+        trajectory: { enabled: true },
+        tool_selection: { enabled: true },
+      });
+    }
+    return plan;
+  };
+  const raw = (): S.RawApp => {
+    if (s.raw === null) throw new Error("no RawApp outside a test");
+    return s.raw;
+  };
+  return { fx, s, ssePlan, raw };
+}
+
+const PRICES = {
+  schema: "evalup/price-table/1", as_of: "2026-09-01",
+  source: "test", aliases: { "<model attribute absent>": "m" },
+  models: { m: { input_per_mtok: "2", output_per_mtok: "10", cache_read_per_mtok: "0.2", cache_write_per_mtok: "2.5" } },
+};
+
+describe("TestRunnerSumsEveryModelCall", () => {
+  // #46 through the runner: one RUN_FINISHED per model call.
+  const { fx, ssePlan } = sseRunnerCase({
+    body: S.stream([
+      S.STARTED,
+      ...S.toolCall("c1", "list_invoices", '{"unit_id": "U-1"}'),
+      withItems(S.FINISHED, { usage: [{ inputTokens: 100, outputTokens: 10 }] }),
+      ...S.toolCall("c2", "list_invoices", '{"unit_id": "U-2"}'),
+      withItems(S.FINISHED, { usage: [{ inputTokens: 200, outputTokens: 20 }] }),
+      ...S.textMessage("m1", "ok, ", "done"),
+      withItems(S.FINISHED, { usage: [{ inputTokens: 300, outputTokens: 30, cachedInputTokens: 250 }] }),
+    ]),
+  });
+
+  test("test_the_trajectory_has_every_call_and_their_sum", async () => {
+    const [rc, , proc] = await fx.invoke(ssePlan());
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const response = fx.read("cases", "c-0001", "response.json");
+    assertEqual(at(response, "body", "usage"), {
+      input_tokens: 600, output_tokens: 60,
+      cached_input_tokens: 250,
+    });
+    const trajectory = at(fx.read("cases", "c-0001", "trajectory.json"), "trajectory");
+    assertEqual(list(trajectory, "llm_calls").length, 3);
+    assertEqual(at(trajectory, "usage"), { input_tokens: 600, output_tokens: 60, cache_read_input_tokens: 250 });
+  });
+
+  test("test_score_cost_splits_the_cache_off_this_runs_own_tree", async () => {
+    // #105 end to end: stream -> manifest -> normalize_trace -> score_cost. The manifest is the runner's, so the
+    // split is made on what the run actually recorded about its source.
+    const [rc, , first] = await fx.invoke(ssePlan());
+    assertEqual(rc, 0, first.stdout + first.stderr);
+    const table = join(fx.tmp, "prices.json");
+    writeJson(table, PRICES);
+    const proc = await run([...cli("score_cost"), fx.outDir(), "--prices", table]);
+    assertEqual(proc.code, 0, proc.stdout + proc.stderr);
+    const cost = at(loads(proc.stdout), "cost");
+    assertEqual(at(cost, "cache_accounting"), "priced");
+    // 350 uncached x 2 + 250 x 0.2 + 60 x 10, per million tokens.
+    assertEqual(at(cost, "usd"), pyRound((700 + 50 + 600) / 1e6, 6));
+  });
+});
+
+describe("TestEveryRepeatIsPriced", () => {
+  // #129 end to end: a k=3 run of a caching app, its first repeat a cache write and the next two cache reads,
+  // priced off the runner's own tree. The representative repeat's figure is unchanged; all_repeats is the spend,
+  // and the dry-run estimate takes its rate from it.
+  const USAGES = [
+    { inputTokens: 1000, outputTokens: 100, cacheWriteInputTokens: 800 },
+    { inputTokens: 1000, outputTokens: 100, cachedInputTokens: 800 },
+    { inputTokens: 1000, outputTokens: 50, cachedInputTokens: 900 },
+  ];
+  const { fx, s, ssePlan } = sseRunnerCase();
+  beforeEach(() => {
+    const sent: string[] = [];
+    s.responder = (path) => {
+      if (!path.endsWith("/api/chat/ask")) return [200, "application/json", "{}"];
+      sent.push(path);
+      const usage = USAGES[Math.min(sent.length, 3) - 1];
+      return [200, S.EVENT_STREAM, S.agentRun(S.textMessage("m1", "ok"), { end: withItems(S.FINISHED, { usage: [usage] }) })];
+    };
+  });
+
+  test("test_all_three_repeats_are_priced_from_their_responses", async () => {
+    const plan = ssePlan();
+    put(plan, "k", 3);
+    put(dict(plan, "capability_matrix"), "cost_latency", { enabled: true });
+    let [rc, payload, proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const table = join(fx.tmp, "prices.json");
+    writeJson(table, PRICES);
+    const costJson = join(fx.tmp, "cost.json");
+    const scored = await run([...cli("score_cost"), fx.outDir(), "--prices", table, "-o", costJson]);
+    assertEqual(scored.code, 0, scored.stdout + scored.stderr);
+    const cost = at(loads(readFileSync(costJson, "utf8")), "cost");
+    // Per million tokens:
+    //   1: 200 x 2 + 800 x 2.5 + 100 x 10 = 3400
+    //   2: 200 x 2 + 800 x 0.2 + 100 x 10 = 1560
+    //   3: 100 x 2 + 900 x 0.2 +  50 x 10 =  880
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    const rep = list(verdict, "repeats").find((r) => pyEq(at(r, "verdict"), at(verdict, "verdict")));
+    if (rep === undefined) throw new Error("StopIteration");
+    const n = at(rep, "n") as number;
+    assertEqual(at(cost, "usd"), pyRound(([3400, 1560, 880][n - 1] as number) / 1e6, 6));
+    const every = at(cost, "all_repeats");
+    assertEqual(at(every, "cache_accounting"), "priced");
+    assertEqual(at(every, "usd"), pyRound((3400 + 1560 + 880) / 1e6, 6));
+    assertEqual([at(every, "repeats_with_usage"), at(every, "messages_with_usage")], [3, 3]);
+    // The estimate for the same plan takes the all-repeats rate.
+    put(plan, "run_id", "smoke-20260909T120000Z");
+    [rc, payload, proc] = await fx.invoke(plan, {
+      out: fx.outDir(at(plan, "run_id") as string),
+      extraArgv: ["--dry-run", "--cost-from", costJson],
+    });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const est = at(payload, "estimate");
+    assertEqual(at(est, "rate_basis"), "all_repeats");
+    assertAlmostEqual(at(est, "usd"), at(every, "usd"), { places: 4 });
+    assertNotIn("overstates", at(est, "note"));
+  });
+});
+
+describe("TestRunnerReadsStreams", () => {
+  const { fx, ssePlan } = sseRunnerCase();
+
+  test("test_the_answer_is_the_joined_text", async () => {
+    const [rc, , proc] = await fx.invoke(ssePlan(null, false));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual(at(verdict, "layers", "answer", "verdict"), "pass");
+    const response = fx.read("cases", "c-0001", "response.json");
+    assertEqual(at(response, "answer"), "ok, done");
+    assertEqual(at(response, "body", "sse", "protocol"), "ag-ui");
+    const manifest = fx.read("manifest.yaml");
+    assertEqual(at(manifest, "invocation", "response_format"), "sse");
+    assertEqual(at(manifest, "invocation", "sse"), { protocol: "ag-ui" });
+  });
+
+  test("test_tool_calls_from_the_stream_feed_the_trace_layers", async () => {
+    const c = makeCase("c-0001");
+    put(dict(c, "expect"), "tools", { subset: ["list_invoices"] });
+    put(dict(c, "expect"), "args", { list_invoices: { unit_id: "U-1" } });
+    put(dict(c, "expect"), "authz", { forbidden_tools: ["delete_invoice"] });
+    const [rc, , proc] = await fx.invoke(ssePlan([c]));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const layers = at(fx.read("cases", "c-0001", "verdict.json"), "layers");
+    for (const name of ["trajectory", "tool_selection", "loops", "authz"]) {
+      assertEqual(at(layers, name, "verdict"), "pass", name);
+    }
+    const trajectory = fx.read("cases", "c-0001", "trajectory.json");
+    assertEqual(at(trajectory, "status"), "ok");
+    assertEqual(at(trajectory, "trajectory", "tool_calls", 0, "args"), { unit_id: "U-1" });
+    const manifest = fx.read("manifest.yaml");
+    assertEqual(at(manifest, "traces", "source"), "response");
+    assertTrue(at(manifest, "traces", "collected"));
+  });
+
+  test("test_a_wrong_tool_is_a_fail", async () => {
+    const c = makeCase("c-0001");
+    put(dict(c, "expect"), "tools", { subset: ["get_rooms"] });
+    const [rc, , proc] = await fx.invoke(ssePlan([c]));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const layers = at(fx.read("cases", "c-0001", "verdict.json"), "layers");
+    assertEqual(at(layers, "trajectory", "verdict"), "fail");
+  });
+
+  test("test_an_expected_route_is_never_failed_on_a_nameless_agent", async () => {
+    // The spans name no agent, so a route assertion has no observed route from the trace -- that must not read as
+    // the wrong route.
+    const c = makeCase("c-0001");
+    put(dict(c, "expect"), "route", "billing");
+    const [rc, , proc] = await fx.invoke(ssePlan([c]));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const layer = at(fx.read("cases", "c-0001", "verdict.json"), "layers", "routing");
+    assertNotEqual(at(layer, "verdict"), "fail", dumps(layer));
+  });
+});
+
+describe("TestRunError", () => {
+  const { fx, ssePlan } = sseRunnerCase({
+    body: S.agentRun(S.textMessage("m1", "ok, half"), S.toolCall("c1", "list_invoices", "{}"),
+      { end: { type: "RUN_ERROR", message: "x", code: "assistant_unavailable" } }),
+  });
+
+  test("test_no_answer_fail_and_no_trajectory_from_a_failed_run", async () => {
+    const c = makeCase("c-0001");
+    put(dict(c, "expect"), "tools", { subset: ["list_invoices"] });
+    const [rc, , proc] = await fx.invoke(ssePlan([c]));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const layers = at(fx.read("cases", "c-0001", "verdict.json"), "layers");
+    assertEqual(at(layers, "answer", "verdict"), "unscored");
+    assertIn("run error (assistant_unavailable)", at(layers, "answer", "reason"));
+    assertEqual(at(layers, "trajectory", "verdict"), "infra_incomplete");
+    assertIn("assistant_unavailable", at(layers, "trajectory", "reason"));
+    const body = at(fx.read("cases", "c-0001", "response.json"), "body");
+    assertEqual(at(body, "partial_text"), "ok, half");
+  });
+});
+
+describe("TestApprovalInterrupt", () => {
+  // #103: a proposal that ends the run on an approval interrupt. Only the answer layer's reason names the
+  // interrupt; no verdict moves.
+  const CLASS_BODY = S.agentRun(S.toolCall("c1", "commit_edits", "{}"), { end: S.INTERRUPT });
+  const { fx, s, ssePlan } = sseRunnerCase({ body: CLASS_BODY });
+
+  const theCase = () => {
+    const c = makeCase("c-0001");
+    put(dict(c, "expect"), "tools", { subset: ["commit_edits"] });
+    return c;
+  };
+
+  const verdictFor = async (body: string, outParent: string) => {
+    s.body = body;
+    const plan = ssePlan([theCase()]);
+    const out = join(outParent, at(plan, "run_id") as string);
+    mkdirSync(outParent);
+    const [rc, , proc] = await fx.invoke(plan, { out });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    return loads(readFileSync(join(out, "cases", "c-0001", "verdict.json"), "utf8"));
+  };
+
+  test("test_no_text_is_unscored_and_says_why", async () => {
+    const [rc, , proc] = await fx.invoke(ssePlan([theCase()]));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const layers = at(fx.read("cases", "c-0001", "verdict.json"), "layers");
+    assertEqual(at(layers, "answer", "verdict"), "unscored");
+    assertEqual(at(layers, "answer", "reason"),
+      "the run ended on an approval interrupt with no " +
+      "text; no answer to score");
+    assertEqual(at(layers, "trajectory", "verdict"), "pass");
+  });
+
+  test("test_the_verdict_is_what_a_plain_finish_gets", async () => {
+    // The interrupt run against the same run without the interrupt, which the runner scored before #103:
+    // byte-identical but the reason.
+    const noText = S.agentRun(S.toolCall("c1", "commit_edits", "{}"));
+    const plain = await verdictFor(noText, join(fx.tmp, "plain"));
+    const interrupted = await verdictFor(CLASS_BODY, join(fx.tmp, "interrupted"));
+    assertNotEqual(at(plain, "layers", "answer", "reason"), at(interrupted, "layers", "answer", "reason"));
+    for (const verdict of [plain, interrupted]) {
+      pop(dict(verdict, "layers", "answer"), "reason");
+      pop(dict(verdict), "latency_s");
+    }
+    assertEqual(plain, interrupted);
+    assertEqual(at(interrupted, "layers", "answer", "verdict"), "unscored");
+  });
+
+  test("test_text_before_the_interrupt_is_scored", async () => {
+    const verdict = await verdictFor(S.agentRun(
+      S.textMessage("m1", "ok, I propose this change."),
+      S.toolCall("c1", "commit_edits", "{}"), { end: S.INTERRUPT }),
+    join(fx.tmp, "with-text"));
+    assertEqual(at(verdict, "layers", "answer", "verdict"), "pass");
+    assertEqual(at(verdict, "layers", "trajectory", "verdict"), "pass");
+  });
+});
+
+describe("TestJsonErrorUnderSse", () => {
+  const { fx, ssePlan } = sseRunnerCase({
+    status: 403, contentType: "application/json", body: dumps(new PyDict([["error", "editors_only"]])),
+  });
+
+  test("test_a_json_error_parses_as_json", async () => {
+    const c = makeCase("c-0001", { expect: { http: { status: 403 } } });
+    const [rc, , proc] = await fx.invoke(ssePlan([c]));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const response = fx.read("cases", "c-0001", "response.json");
+    assertEqual(at(response, "body"), { error: "editors_only" });
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual(at(verdict, "layers", "http", "verdict"), "pass");
+  });
+});
+
+describe("TestJsonToolCalls", () => {
+  // traces.source: response on a plain JSON body (#39 option 1).
+  const { fx, ssePlan } = sseRunnerCase({
+    contentType: "application/json",
+    body: dumps(pd({ reply: "ok", debug: { calls: [{ name: "list_invoices", arguments: { unit_id: "U-1" } }] } })),
+  });
+
+  test("test_a_declared_list_in_a_json_body", async () => {
+    const c = makeCase("c-0001");
+    put(dict(c, "expect"), "tools", { subset: ["list_invoices"] });
+    const plan = ssePlan([c]);
+    const invocation = dict(plan, "adapter", "invocation");
+    pop(invocation, "response_format");
+    pop(invocation, "sse");
+    put(invocation, "response_body", '{"reply": "<answer>"}');
+    put(dict(plan, "adapter"), "traces", { source: "response", tool_calls_path: "debug.calls" });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const layers = at(fx.read("cases", "c-0001", "verdict.json"), "layers");
+    assertEqual(at(layers, "trajectory", "verdict"), "pass");
+    assertEqual(at(layers, "answer", "verdict"), "pass");
+  });
+
+  test("test_a_missing_list_is_infra_incomplete", async () => {
+    const c = makeCase("c-0001");
+    put(dict(c, "expect"), "tools", { subset: ["list_invoices"] });
+    const plan = ssePlan([c]);
+    const invocation = dict(plan, "adapter", "invocation");
+    pop(invocation, "response_format");
+    pop(invocation, "sse");
+    put(invocation, "response_body", '{"reply": "<answer>"}');
+    put(dict(plan, "adapter"), "traces", { source: "response", tool_calls_path: "nowhere" });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const layer = at(fx.read("cases", "c-0001", "verdict.json"), "layers", "trajectory");
+    assertEqual(at(layer, "verdict"), "infra_incomplete");
+    assertIn("nowhere", at(layer, "reason"));
+  });
+});
+
+describe("TestPreflight", () => {
+  const { fx, ssePlan, raw } = sseRunnerCase();
+
+  const refused = async (mutate: (inv: PyDict<unknown>) => void) => {
+    const plan = ssePlan(null, false);
+    mutate(dict(plan, "adapter", "invocation"));
+    const [rc, payload, proc] = await fx.invoke(plan);
+    assertEqual(rc, 3, proc.stdout + proc.stderr);
+    assertEqual(raw().calls, []);
+    return at(payload, "error");
+  };
+
+  test("test_half_declared_and_malformed_blocks_exit_3", async () => {
+    assertIn("response_format is not sse", await refused((inv) => void pop(inv, "response_format")));
+    assertIn("must be json or sse", await refused((inv) => void put(inv, "response_format", "ndjson")));
+    assertIn("protocol must be one of", await refused((inv) => void put(inv, "sse", { protocol: "openai" })));
   });
 });
