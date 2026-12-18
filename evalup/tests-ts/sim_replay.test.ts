@@ -2,7 +2,7 @@
 // replay_sha256_before_hashed (TestValidatorRules, on scripts/_common.ts; the hash is checked by validate_cases.py,
 // so these also prove the TypeScript hash is the one Python accepts), and sim_replay itself (TestWordingHeuristic,
 // and TestReproduce.test_a_plan_record_bound_to_the_old_hash_is_named, which calls load_draft in-process; stage 4).
-// The rest of the file starts sim_replay as a subprocess and stays Python until stage 6.
+// The rest of the file starts sim_replay as a subprocess: sim_replay_b.test.ts since stage 6 (lane 4).
 //
 // TestReproduce's twin needs no app: the check it asserts is refused on the plan record, before any run is read,
 // so its transcript is written here in converse.py's shape rather than recorded against a fake app.

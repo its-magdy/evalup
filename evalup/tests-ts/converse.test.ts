@@ -2,8 +2,8 @@
 // test_a_long_backoff_is_waited_in_full (it imports converse and calls arm_budget), and
 // TestCookieStyle.test_the_jar_survives_the_process_and_is_deleted_at_the_end, deferred from stage 3-C to here
 // (the jar's save and load as converse does them), run as two in-process main() calls against a Bun server that
-// keeps OrderApp's cookie session. Every other test in the file starts converse as a subprocess and runs against
-// converse.ts through the oracle (docs/ts-port-handoff.md §7).
+// keeps OrderApp's cookie session. Every other test in the file starts converse as a subprocess; they moved to
+// converse_b.test.ts in stage 6 (lane 4), which serves a fake app and so may not sit beside this file's spawnSync.
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
