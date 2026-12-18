@@ -166,15 +166,17 @@ describe("the step clock", () => {
       }
     };
     const text = `${"x".repeat(100)}1`.repeat(5);
+    // Spins of 600 ms under a 1 s deadline: two matches fit and a third does not. At 60 ms under 0.1 s a loaded
+    // machine's 40 ms of delay made it one (stage 6, lane 5's verify); the margin is now 400 ms.
     let seen = 0;
     expect(() =>
       re.runBounded(() => {
         for (const _ of re.finditer("\\d", text)) {
           seen += 1;
-          busy(60);
+          busy(600);
         }
-      }, 0.1),
-    ).toThrow("regex did not finish within 0.1s");
+      }, 1.0),
+    ).toThrow("regex did not finish within 1s");
     expect(seen).toBe(2);
     let calls = 0;
     expect(() =>
@@ -184,12 +186,12 @@ describe("the step clock", () => {
             "\\d",
             () => {
               calls += 1;
-              busy(60);
+              busy(600);
               return "-";
             },
             text,
           ),
-        0.1,
+        1.0,
       ),
     ).toThrow(re.RegexTimeout);
     expect(calls).toBe(2);
