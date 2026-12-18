@@ -1,10 +1,26 @@
-// tests/test_jaeger.py's in-process tests, on scripts/_jaeger.ts: TestJaegerParse, the seven tests that import
-// _jaeger and call it directly. Every other class there drives run_cases as a subprocess (TestJaegerRun, Wait,
-// Preflight, Probe, ReadErrors) and moves with run_cases' stage-3 commits through the oracle.
-import { describe, expect, test } from "bun:test";
+// traces.source: jaeger (#39) -- the runner reads each case's trace from a Jaeger query service, by the trace id
+// the app's response declared.
+//
+// TestJaegerParse is in-process, on scripts/_jaeger.ts. The other classes drive the runner as a real subprocess
+// (stage 6, lane 1: ported from tests/test_jaeger.py, deleted): a stub Jaeger serves api_v3's
+// `GET /api/v3/traces/<id>` from what the stub app "exported", and only after a delay, as a real exporter ->
+// collector -> Jaeger path does.
+import { beforeEach, describe, expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
+import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import net from "node:net";
+import { basename, join } from "node:path";
 
 import { JaegerError, locationError, parse, spanCount, traceUrl } from "../scripts/_jaeger.ts";
-import { type JsonValue, dumps, loads } from "../scripts/_pyjson.ts";
+import { type JsonValue, PyDict, dumps, loads } from "../scripts/_pyjson.ts";
+import { getIn, setIn } from "./fixtures/lane1-util.ts";
+import {
+  assertEqual, assertFalse, assertIn, assertLess, assertNotIn, assertTrue, subTests,
+} from "./support/assert.ts";
+import { type RunResult, cli, run } from "./support/proc.ts";
+import {
+  FakeApp, type FakeReply, type RunnerFixture, makeCase, makePlan, otlp, pd, runnerFixture, span,
+} from "./support/runner.ts";
 
 describe("TestJaegerParse", () => {
   const SPAN = loads(`{"traceId": "${"ab".repeat(16)}", "spanId": "${"cd".repeat(8)}", "name": "x"}`);
@@ -65,5 +81,398 @@ describe("TestJaegerParse", () => {
 
   test("test_the_id_is_quoted_into_the_path", () => {
     expect(traceUrl("http://h:1/", "a/b")).toBe("http://h:1/api/v3/traces/a%2Fb");
+  });
+});
+
+const PREFIX = "/api/v3/traces/";
+
+/** time.time(). */
+const now = (): number => Date.now() / 1000;
+
+type Spans = PyDict<unknown>[];
+type JResponder = (path: string, body: JsonValue, headers: PyDict<string>) => FakeReply;
+
+/** StubJaeger: traces by id, visible `delayS` after the app answered. `export` and `responder` are fields a test
+ * may replace, as the Python tests replaced `jaeger.export` and `jaeger.server.server.responder`. */
+class StubJaeger {
+  readonly delayS: number;
+  readonly traces = new Map<string, [number, unknown]>(); // trace id -> (visible_at, resourceSpans)
+  requests = 0;
+  server!: FakeApp;
+  export: (traceId: string, spans: Spans) => void = (traceId, spans) => this.realExport(traceId, spans);
+  responder: JResponder = (path, body, headers) => this.respond(path, body, headers);
+
+  constructor(delayS = 0.3) {
+    this.delayS = delayS;
+  }
+
+  static async start(delayS = 0.3): Promise<StubJaeger> {
+    const j = new StubJaeger(delayS);
+    j.server = await FakeApp.start((path, body, headers) => j.responder(path, body, headers));
+    return j;
+  }
+
+  /** StubJaeger.export, the class's own. */
+  realExport(traceId: string, spans: Spans): void {
+    this.traces.set(traceId, [now() + this.delayS, getIn(otlp(spans), "resourceSpans")]);
+  }
+
+  respond(path: string, _body: JsonValue, _headers: PyDict<string>): FakeReply {
+    this.requests += 1;
+    if (!path.includes(PREFIX)) { // a location may carry a path prefix
+      return [404, pd({ error: { httpCode: 404, message: "no route" } }), {}];
+    }
+    const traceId = path.slice(path.indexOf(PREFIX) + PREFIX.length);
+    const [visibleAt, spans] = this.traces.get(traceId) ?? [null, null];
+    if (visibleAt === null || now() < visibleAt) {
+      return [404, pd({ error: { httpCode: 404, message: "No traces found" } }), {}];
+    }
+    return [200, pd({ result: { resourceSpans: spans } }), {}];
+  }
+
+  get url(): string {
+    return this.server.baseUrl;
+  }
+
+  close(): Promise<void> {
+    return this.server.close();
+  }
+}
+
+const TOOLS = ["list_invoices", "delete_invoice", "list_invoices"];
+
+/** JaegerCase: RunnerCase whose app answers with a traceparent and exports the call's trace to a StubJaeger made
+ * fresh for each test. `sent` holds (trace id, tool) per case call. */
+interface JaegerCase {
+  fx: RunnerFixture;
+  readonly jaeger: StubJaeger;
+  readonly sent: [string, string][];
+  jaegerPlan(opts?: { k?: number; location?: string | null; maxWaitS?: number }): PyDict<unknown>;
+}
+
+function jaegerCase(): JaegerCase {
+  let jaeger: StubJaeger | null = null;
+  let sent: [string, string][] = [];
+  const responder = (path: string): FakeReply => {
+    const traceId = randomBytes(16).toString("hex");
+    const spans = [span(traceId, "aaaaaaaaaaaaaaa1", "invoke_agent", "units")];
+    if (path !== "/health") {
+      const tool = TOOLS[sent.length % TOOLS.length] as string;
+      sent.push([traceId, tool]);
+      spans.push(span(traceId, "aaaaaaaaaaaaaaa2", "execute_tool", tool));
+    }
+    (jaeger as StubJaeger).export(traceId, spans);
+    return [200, pd({ message: "ok" }), { traceparent: `00-${traceId}-00f067aa0ba902b7-01` }];
+  };
+  const fx = runnerFixture(responder);
+  const jc: JaegerCase = {
+    fx,
+    get jaeger() {
+      if (jaeger === null) throw new Error("no jaeger outside a test");
+      return jaeger;
+    },
+    get sent() {
+      return sent;
+    },
+    jaegerPlan({ k = 1, location = null, maxWaitS = 5 } = {}) {
+      const c = makeCase("c-0001");
+      setIn(c, "expect", "tools", { subset: ["list_invoices"], forbidden: ["delete_invoice"] });
+      const plan = makePlan(fx.state, fx.app.baseUrl, [c], { k });
+      setIn(plan, "adapter", "traces", {
+        source: "jaeger", convention: "gen_ai",
+        correlation: "traceparent-echo",
+        location: location || jc.jaeger.url,
+        completeness: { quiescence_ms: 300, max_wait_s: maxWaitS },
+      });
+      setIn(plan, "adapter", "invocation", "health_check", { method: "POST", path: "/health", expect_status: [200] });
+      setIn(plan, "capability_matrix", "trajectory", { enabled: true });
+      return plan;
+    },
+  };
+  // The app's beforeEach (registered by runnerFixture above) runs first; the stub is up before any call.
+  beforeEach(async () => {
+    const j = await StubJaeger.start();
+    jaeger = j;
+    sent = [];
+    fx.addCleanup(() => j.close());
+  });
+  return jc;
+}
+
+/** Every regular file under `dir`, recursively (Path.rglob("*") filtered by is_file). */
+function filesUnder(dir: string): string[] {
+  return (readdirSync(dir, { recursive: true }) as string[])
+    .map((rel) => join(dir, rel))
+    .filter((p) => statSync(p).isFile());
+}
+
+const LENIENT_UTF8 = new TextDecoder("utf-8");
+
+describe("TestJaegerRun", () => {
+  const jc = jaegerCase();
+  const fx = jc.fx;
+
+  test("test_each_repeat_is_read_from_jaeger_by_its_own_id", async () => {
+    const [rc, , proc] = await fx.invoke(jc.jaegerPlan({ k: 3 }));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertTrue(getIn(fx.read("manifest.yaml"), "traces", "collected"));
+    await subTests((c: [number, [string, string]]) => `repeat=${c[0]}`,
+      jc.sent.map((s, i): [number, [string, string]] => [i + 1, s]), ([n, [traceId, tool]]) => {
+        const repeat = join(fx.outDir(), "cases", "c-0001", "repeats", String(n));
+        const response = loads(readFileSync(join(repeat, "response.json"), "utf8"));
+        assertEqual(getIn(response, "trace_id"), traceId);
+        const trajectory = getIn(loads(readFileSync(join(repeat, "verdict.json"), "utf8")), "layers", "trajectory");
+        assertEqual(getIn(trajectory, "detail", "observed"), [tool]);
+      });
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual((getIn(verdict, "repeats") as JsonValue[]).map((r) => getIn(r, "verdict")), ["pass", "fail", "pass"]);
+  });
+
+  test("test_the_case_trace_holds_only_its_own_trace", async () => {
+    const [rc, , proc] = await fx.invoke(jc.jaegerPlan({ k: 1 }));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const trace = fx.read("cases", "c-0001", "trace.json");
+    const ids = new Set<JsonValue>();
+    for (const rs of getIn(trace, "resourceSpans") as JsonValue[]) {
+      for (const ss of getIn(rs, "scopeSpans") as JsonValue[]) {
+        for (const s of getIn(ss, "spans") as JsonValue[]) ids.add(getIn(s, "traceId"));
+      }
+    }
+    assertEqual(ids, new Set([(jc.sent[0] as [string, string])[0]]));
+    assertEqual(getIn(fx.read("cases", "c-0001", "trajectory.json"), "trajectory", "tool_calls", 0, "name"),
+      "list_invoices");
+  });
+
+  test("test_a_trace_that_never_arrives_is_infra_incomplete", async () => {
+    const jaeger = jc.jaeger;
+    jaeger.export = (traceId, spans) => {
+      if (spans.some((s) => s.get("name") !== "units")) return; // the case's trace is never exported
+      jaeger.realExport(traceId, spans);
+    };
+    const [rc, , proc] = await fx.invoke(jc.jaegerPlan({ k: 1, maxWaitS: 1 }));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const layers = getIn(fx.read("cases", "c-0001", "verdict.json"), "layers");
+    assertEqual(getIn(layers, "trajectory", "verdict"), "infra_incomplete");
+    assertIn("after max_wait_s", dumps(getIn(layers, "trajectory")));
+  });
+});
+
+describe("TestJaegerWait", () => {
+  // The quiescence wait against a store that is not settled yet.
+  const jc = jaegerCase();
+  const fx = jc.fx;
+
+  test("test_a_span_that_lands_inside_the_window_restarts_it", async () => {
+    // The root span is visible first, the tool span 0.4 s later, inside the 1 s window: the span count changed, so
+    // the window restarts and the trace is read whole. Quiet on first presence would miss it.
+    const jaeger = jc.jaeger;
+    jaeger.export = (traceId, spans) => {
+      jaeger.realExport(traceId, spans.slice(0, 1));
+      if (spans.length > 1) setTimeout(() => jaeger.realExport(traceId, spans), 400);
+    };
+    const plan = jc.jaegerPlan({ k: 1 });
+    setIn(plan, "adapter", "traces", "completeness", "quiescence_ms", 1000);
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const trajectory = getIn(fx.read("cases", "c-0001", "verdict.json"), "layers", "trajectory");
+    assertEqual(getIn(trajectory, "verdict"), "pass");
+    assertEqual(getIn(trajectory, "detail", "observed"), ["list_invoices"]);
+  });
+
+  test("test_a_query_error_mid_wait_does_not_end_or_restart_it", async () => {
+    // One 500 among the polls is no observation: the trace still scores, from the reads either side of it.
+    const jaeger = jc.jaeger;
+    const state = { n: 0 };
+    jaeger.responder = (path, body, headers) => {
+      state.n += 1;
+      if (state.n === 4) return [500, pd({ error: { httpCode: 500 } }), {}];
+      return jaeger.respond(path, body, headers);
+    };
+    const [rc, , proc] = await fx.invoke(jc.jaegerPlan({ k: 3 }));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual((getIn(verdict, "repeats") as JsonValue[]).map((r) => getIn(r, "verdict")), ["pass", "fail", "pass"]);
+  });
+});
+
+/** A port bound and closed again, so a connection to it is refused. */
+async function closedPort(): Promise<number> {
+  const server = net.createServer();
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as net.AddressInfo).port;
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  return port;
+}
+
+describe("TestJaegerPreflight", () => {
+  const jc = jaegerCase();
+  const fx = jc.fx;
+
+  test("test_a_location_that_is_not_a_url_exits_3", async () => {
+    const [rc, payload] = await fx.invoke(jc.jaegerPlan({ location: "/var/tmp/x" }));
+    assertEqual(rc, 3);
+    assertIn("not an http(s) URL", getIn(payload, "error"));
+  });
+
+  test("test_an_unreachable_query_service_exits_3_and_says_so", async () => {
+    // A closed port can be bound again by another test under --parallel (plan §5, R5): a port that answered is
+    // tried again with a fresh one, at most three times; the assertions are on the last try.
+    let rc = 0;
+    let payload: JsonValue = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const port = await closedPort();
+      [rc, payload] = await fx.invoke(jc.jaegerPlan({ location: `http://127.0.0.1:${port}` }));
+      if (rc === 3 && payload instanceof PyDict && String(payload.get("error")).includes("unreachable")) break;
+    }
+    assertEqual(rc, 3);
+    assertIn("unreachable", getIn(payload, "error"));
+  });
+
+  test("test_a_query_service_without_api_v3_is_refused_at_once", async () => {
+    // A v1-only host (or another service) 404s the api_v3 path without api_v3's not-found envelope: refused on the
+    // first fetch, not after waiting out max_wait_s as a trace that "did not arrive".
+    const v1 = await FakeApp.start(() => [404, pd({ errors: [{ code: 404, msg: "not found" }] }), {}]);
+    fx.addCleanup(() => v1.close());
+    const started = now();
+    const [rc, payload] = await fx.invoke(jc.jaegerPlan({ location: v1.baseUrl, maxWaitS: 20 }));
+    assertEqual(rc, 3);
+    assertLess(now() - started, 10);
+    assertIn("no /api/v3 at this location", getIn(payload, "error"));
+    assertIn("docs/traces-jaeger.md", getIn(payload, "error"));
+  });
+
+  test("test_an_api_v3_not_found_that_never_ends_still_names_the_fallback", async () => {
+    // A real api_v3 that never gets the trace (spans exported elsewhere): the refusal after max_wait_s says what
+    // that can mean.
+    const empty = await FakeApp.start(() =>
+      [404, pd({ error: { grpcCode: 5, httpCode: 404, message: "trace not found" } }), {}]);
+    fx.addCleanup(() => empty.close());
+    const [rc, payload] = await fx.invoke(jc.jaegerPlan({ location: empty.baseUrl, maxWaitS: 1 }));
+    assertEqual(rc, 3);
+    assertIn("did not arrive", getIn(payload, "error"));
+    assertIn("docs/traces-jaeger.md", getIn(payload, "error"));
+  });
+
+  test("test_a_query_error_while_waiting_is_named", async () => {
+    // A 503 after the first fetch: the refusal names it, not only "did not arrive".
+    const calls: string[] = [];
+    const down = await FakeApp.start((path) => {
+      calls.push(path);
+      if (calls.length === 1) return [404, pd({ error: { httpCode: 404 } }), {}];
+      return [503, pd({ error: { httpCode: 503, message: "storage down" } }), {}];
+    });
+    fx.addCleanup(() => down.close());
+    const [rc, payload] = await fx.invoke(jc.jaegerPlan({ location: down.baseUrl, maxWaitS: 1 }));
+    assertEqual(rc, 3);
+    assertIn("last query error", getIn(payload, "error"));
+    assertIn("HTTP 503", getIn(payload, "error"));
+  });
+
+  test("test_a_dry_run_queries_no_store", async () => {
+    const [rc, , proc] = await fx.invoke(jc.jaegerPlan(), { extraArgv: ["--dry-run"] });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(jc.jaeger.requests, 0);
+  });
+});
+
+/** `run_cases --probe` on `adapter`, written to <tmp>/adapter.json. EVAL_USER_ID is not "1": the probe masks env
+ * values in its output. */
+async function probeWith(fx: RunnerFixture, adapter: unknown): Promise<RunResult> {
+  const path = join(fx.tmp, "adapter.json");
+  writeFileSync(path, dumps(adapter));
+  return run([...cli("run_cases"), "--probe", "--adapter", path, "--message", "hello"],
+    { env: { EVAL_USER_ID: "probe-user" } });
+}
+
+describe("TestJaegerProbe", () => {
+  // `run_cases --probe` under jaeger: the probed call's own trace, waited for and read once, shown as span names
+  // and attribute keys.
+  const jc = jaegerCase();
+  const fx = jc.fx;
+
+  const probe = async (maxWaitS = 3): Promise<[number, JsonValue, RunResult]> => {
+    const proc = await probeWith(fx, getIn(jc.jaegerPlan({ maxWaitS }), "adapter"));
+    return [proc.code, loads(proc.stdout), proc];
+  };
+
+  test("test_the_probed_trace_is_read_and_shown", async () => {
+    const [rc, report, proc] = await probe();
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const trace = getIn(report, "traces", "trace");
+    assertTrue(getIn(trace, "found"));
+    assertEqual(getIn(trace, "trace_id"), (jc.sent[0] as [string, string])[0]);
+    assertEqual(getIn(trace, "spans"), 2);
+    const byName = new Map<JsonValue, JsonValue>();
+    for (const n of getIn(trace, "names") as JsonValue[]) byName.set(getIn(n, "name"), n);
+    assertIn("gen_ai.tool.name", getIn(byName.get("list_invoices"), "attribute_keys"));
+  });
+
+  test("test_a_trace_that_never_lands_is_reported_not_failed", async () => {
+    jc.jaeger.export = () => undefined;
+    const [rc, report, proc] = await probe(1);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const trace = getIn(report, "traces", "trace");
+    assertFalse(getIn(trace, "found"));
+    assertIn("within max_wait_s (1 s)", getIn(trace, "reason"));
+  });
+
+  test("test_a_query_error_is_named", async () => {
+    jc.jaeger.responder = () => [503, pd({ error: { httpCode: 503 } }), {}];
+    const [rc, report, proc] = await probe(1);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertIn("HTTP 503", getIn(report, "traces", "trace", "reason"));
+  });
+});
+
+/** not_http_server: a port that answers with bytes that are not HTTP (a gRPC port, say): the client reads a status
+ * line that is not one. Closed in the test's clean-up. */
+async function notHttpServer(fx: RunnerFixture): Promise<string> {
+  const sockets = new Set<net.Socket>();
+  const listener = net.createServer((conn) => {
+    sockets.add(conn);
+    conn.on("error", () => undefined);
+    conn.on("close", () => sockets.delete(conn));
+    conn.once("data", () => conn.end(Buffer.from("\x00\x00\x00\x04\x08 not http\r\n\r\n", "latin1")));
+  });
+  await new Promise<void>((resolve) => listener.listen({ port: 0, host: "127.0.0.1", backlog: 8 }, resolve));
+  fx.addCleanup(() => new Promise<void>((resolve) => {
+    for (const s of sockets) s.destroy();
+    listener.close(() => resolve());
+  }));
+  return `http://127.0.0.1:${(listener.address() as net.AddressInfo).port}`;
+}
+
+describe("TestJaegerReadErrors", () => {
+  // A store that is not HTTP, a bad URL, a malformed body, a secret in the location: an exit 3 or a reason, never a
+  // traceback (#185 review).
+  const jc = jaegerCase();
+  const fx = jc.fx;
+
+  test("test_a_port_that_is_not_http_exits_3_at_preflight", async () => {
+    const [rc, payload, proc] = await fx.invoke(jc.jaegerPlan({ location: await notHttpServer(fx) }));
+    assertEqual(rc, 3, proc.stdout + proc.stderr);
+    assertIn("not HTTP", getIn(payload, "error"));
+    assertNotIn("Traceback", proc.stderr);
+  });
+
+  test("test_the_probe_on_a_port_that_is_not_http_still_reports_the_app", async () => {
+    const adapter = getIn(jc.jaegerPlan({ location: await notHttpServer(fx), maxWaitS: 1 }), "adapter");
+    const proc = await probeWith(fx, adapter);
+    assertEqual(proc.code, 0, proc.stdout + proc.stderr);
+    const report = loads(proc.stdout);
+    assertEqual(getIn(report, "response", "status"), 200);
+    assertFalse(getIn(report, "traces", "trace", "found"));
+  });
+
+  test("test_a_secret_in_the_location_never_reaches_disk_or_stdout", async () => {
+    const secret = "jaeger-token-4c1d";
+    const plan = jc.jaegerPlan({ location: jc.jaeger.url + "/${JTOK}" });
+    const [rc, , proc] = await fx.invoke(plan, { env: { JTOK: secret } });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(getIn(fx.read("manifest.yaml"), "traces", "location"), jc.jaeger.url + "/${JTOK}");
+    assertNotIn(secret, proc.stdout + proc.stderr);
+    await subTests((p: string) => `path=${basename(p)}`, filesUnder(fx.outDir()), (path) => {
+      assertNotIn(secret, LENIENT_UTF8.decode(readFileSync(path)));
+    });
   });
 });
