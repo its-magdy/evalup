@@ -1,6 +1,7 @@
-# The executable form of evalup/CONTRIBUTING.md's checks: the TypeScript on the
-# pinned Bun and the 1.4.3 floor, and the Python suite (which drives the
-# TypeScript CLIs until it moves to bun:test) on a 3.9/3.11/3.13 matrix.
+# The executable form of evalup/CONTRIBUTING.md's checks: the TypeScript and its
+# bun:test suite on the pinned Bun and the 1.4.3 floor, function mode's Python
+# worker on the 3.9 floor and a current release, ruff over the Python that
+# remains, and the workflow template users copy.
 #
 # Written 2026-09-10 as a specification, with no remote to run on. It first
 # ran on the 2026-09-30 push to github.com/its-magdy/evalup: every job passed
@@ -36,36 +37,21 @@ defaults:
     # recommendation, research notes and the marketplace manifest, not code.
     working-directory: evalup
 
-env:
-  # The suite in four shards, run as parallel steps (2026-06-25 changelog,
-  # "Actions steps can now be run in parallel") on the runner's four vCPUs.
-  # Each is a list of `unittest discover -p` globs, balanced by measured time:
-  # test_run_cases.py alone is a third of the suite. Every test file must
-  # match exactly one glob -- the `shards` step below fails the job if a new
-  # file matches none (it would silently never run) or two (it would run
-  # twice). Safe to run side by side: every test writes under its own temp
-  # dir and every stub server binds port 0.
-  SHARD_1: "test_run_*.py"
-  SHARD_2: "test_s*.py"
-  SHARD_3: "test_[a-m]*.py"
-  SHARD_4: "test_[n-qt-z]*.py test_r[!u]*.py"
-
 jobs:
-  # The Python suite, which starts the TypeScript CLIs through tests/_cli.py
-  # (stage 5-B), on an interpreter matrix. 3.9 stays because
-  # scripts/_function_worker.py, the one Python that ships, runs on the
-  # user's own interpreter (README: 3.9 or newer); the suite's function-mode
-  # tests run it there. ubuntu-24.04, not ubuntu-latest: actions/python-versions
+  # scripts/_function_worker.py, the one Python that ships, runs on the user's
+  # own interpreter (README: 3.9 or newer). This job runs the bun:test tests
+  # that start it, with no EVALUP_PYTHON set, so the worker runs on this leg's
+  # python3: the floor and a current release (3.11, the dev pin, runs in `ts`).
+  # The filter is the tests' names; the count stops a renamed test from
+  # leaving it silently. ubuntu-24.04, not ubuntu-latest: actions/python-versions
   # has no 3.9 build for 26.04, and every job is pinned alike.
-  tests:
+  worker:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        # floor, dev pin (see evalup/.tool-versions), and a current
-        # release so the harness is not quietly pinned to old behaviour either.
-        python-version: ["3.9", "3.11", "3.13"]
+        python-version: ["3.9", "3.13"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,53 +60,24 @@ jobs:
           - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
             with:
               python-version: ${{ matrix.python-version }}
-          # The CLIs under test, at package.json's packageManager pin.
           - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
             with:
               bun-version-file: evalup/package.json
-          # node is NOT a dependency of the harness: eleven review-viewer
-          # tests boot the generated page's JS to prove the
-          # prototype-pollution fixes, and they are skipUnless(node). Without
-          # this step they skip silently and the suite still reports success
-          # (2026-09-21 audit).
-          - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-            with:
-              node-version: "24"
-      - name: every test file is in exactly one shard
+      # bun test loads every file before it filters, and one of them imports a
+      # dev tool (esbuild), so the dev tools are installed here as in `ts`.
+      - run: bun install --frozen-lockfile
+      - name: function mode's tests, on this leg's python3
         run: |
-          python - <<'EOF'
-          import fnmatch, os, pathlib, sys
-          shards = {k: v.split() for k, v in os.environ.items()
-                    if k.startswith("SHARD_")}
-          bad = []
-          for f in sorted(pathlib.Path("tests").glob("test*.py")):
-              # One entry per matching glob: two globs of one shard would
-              # run the file twice.
-              owners = [k for k, globs in sorted(shards.items())
-                        for g in globs if fnmatch.fnmatchcase(f.name, g)]
-              if len(owners) != 1:
-                  bad.append(f"{f.name}: {', '.join(owners) or 'no shard'}")
-          if bad:
-              sys.exit("fix SHARD_* in ci.yml:\n  " + "\n  ".join(bad))
-          print(f"{len(shards)} shards cover every test file once")
-          EOF
-      # No install step, and that is the assertion: the CLIs run on Bun alone
-      # (no `bun install`: nothing in node_modules is imported at run time),
-      # and the tests need nothing outside the stdlib.
-      #
-      # set -f: the globs are for unittest, not for the shell. A glob that
-      # matches no file is skipped, not run: stage 6 deletes test files as
-      # it ports them, and unittest exits 5 on 3.12+ when no test ran
-      # (docs/stage-6-plan.md, R6). `find -name` matches as fnmatch does.
-      - parallel:
-          - name: tests, shard 1
-            run: set -f; for p in $SHARD_1; do [ -n "$(find tests -maxdepth 1 -name "$p" -print -quit)" ] || { echo "no file matches $p, skipped"; continue; }; python -m unittest discover -s tests -p "$p"; done
-          - name: tests, shard 2
-            run: set -f; for p in $SHARD_2; do [ -n "$(find tests -maxdepth 1 -name "$p" -print -quit)" ] || { echo "no file matches $p, skipped"; continue; }; python -m unittest discover -s tests -p "$p"; done
-          - name: tests, shard 3
-            run: set -f; for p in $SHARD_3; do [ -n "$(find tests -maxdepth 1 -name "$p" -print -quit)" ] || { echo "no file matches $p, skipped"; continue; }; python -m unittest discover -s tests -p "$p"; done
-          - name: tests, shard 4
-            run: set -f; for p in $SHARD_4; do [ -n "$(find tests -maxdepth 1 -name "$p" -print -quit)" ] || { echo "no file matches $p, skipped"; continue; }; python -m unittest discover -s tests -p "$p"; done
+          set -euo pipefail
+          python3 --version
+          bun test --timeout=30000 -t '[Ff]unction[ _]?[Mm]ode' 2>&1 | tee "$RUNNER_TEMP/worker.log"
+          n="$(sed -nE 's/^ *([0-9]+) pass$/\1/p' "$RUNNER_TEMP/worker.log")"
+          # 10 since stage 6 closed (2026-12-18): the 9 ported from the Python
+          # suite and converse.test.ts's "function mode's prints".
+          [ "$n" = 10 ] || {
+            echo "expected 10 function-mode tests to pass, ${n:-none} did -- update this count and say why" >&2
+            exit 1
+          }
 
   lint:
     runs-on: ubuntu-24.04
@@ -260,7 +217,7 @@ jobs:
   # as skipped, and a required check that is skipped counts as passed.
   ci-ok:
     if: always()
-    needs: [tests, lint, cli-help, ci-template, ts]
+    needs: [worker, lint, cli-help, ci-template, ts]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     defaults:
