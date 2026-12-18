@@ -21,6 +21,22 @@ says when a release bumps it.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Error paths in `prelook-fix`, `converse` and `sim-run` (#246).** None
+  of these changes a score. `prelook-fix --apply` restores every file it
+  wrote when anything goes wrong during the writes, not only an OS error.
+  It holds SIGINT, SIGTERM and SIGHUP until the writes or the restore are
+  done, and refuses text UTF-8 cannot encode before the first write. So a
+  sealed case is never left changed without its `prelook_fixes` record.
+  Its restore puts back bytes and file mode, so CRLF and 0600 survive.
+  `converse turn` says "another converse call is on this conversation now"
+  only when `turn.lock` is held. A `transcript.json` that is not UTF-8 is
+  exit 2 "no readable simulation/transcript.json", not an internal error.
+  `sim-run begin` refuses a `results.json` that is not an object, and reads
+  a `summary` that is not an object as none; both crashed before.
+  `docs/python-differences.md` §24–27.
+
 ## [0.4.0] — 2026-12-17
 
 Pin it in CI with `EVALUP_REF: v0.4.0`. `SCORING_VERSION`, `JUDGE_VERSION`

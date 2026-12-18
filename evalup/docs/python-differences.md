@@ -153,3 +153,33 @@ What can differ, and only this:
     stdout text, kept byte for byte.
 23. **The quickstart** is `bun examples/quickstart/demo.ts`; its first line
     says `validate_cases: …`, not `validate_cases.py: …`.
+
+## Fixed after the port (#246)
+
+The Python had these five bugs and the port kept them at first, so 0.3.0
+still behaves the old way. None of them changes a score.
+
+24. **`prelook-fix --apply`, a failed write.** Before this fix, only an OS
+    error during the writes restored the files already written. Now
+    anything that goes wrong there restores them: an OS error still exits 2,
+    and any other error is raised again after the restore (exit 1). The
+    `.tmp.<pid>` file is removed. SIGINT, SIGTERM and SIGHUP are held
+    (and dropped) until the writes and any restore are done, unless one
+    was ignored at start; the Python's Ctrl-C there left a sealed case
+    changed with no record. Text UTF-8 cannot encode (a lone surrogate in
+    the transformation, `--approved-by` or `--motivated-by`) is refused
+    before the first write, exit 2. Python exited 1 with the case files
+    rewritten and no `prelook_fixes` record.
+25. **`prelook-fix`, "every file was restored"** puts back each file's
+    bytes and permission bits. Python rewrote the text it had read, so a
+    CRLF file came back LF and a 0600 file came back with the umask's mode.
+26. **`converse turn`** says "another converse call is on this conversation
+    now" (exit 2) only when it cannot take `turn.lock`. An EAGAIN from
+    anywhere else in the turn is that error (exit 1). **`converse`** treats
+    a `transcript.json` that is not UTF-8 like a truncated one: exit 2,
+    "no readable simulation/transcript.json (…)", where Python exited 1
+    with an internal error.
+27. **`sim-run begin`** refuses a `results.json` that is valid JSON but not
+    an object (`[1]`, `"x"`): exit 2, "no results.json: run the scripted
+    suite first". It reads a `summary` that is not an object as none.
+    Python crashed with exit 1 on both.
