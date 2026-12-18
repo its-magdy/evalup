@@ -10,8 +10,9 @@
 //     lock, held across an app call, is LOCK_EX|LOCK_NB retried every 10 ms on an interruptible sleep, so the event
 //     loop stays live for signals while another process holds it. conversation_lock is LOCK_NB, as in Python: a
 //     lock held elsewhere is ConversationBusyError, which cmd_turn words (that only: #246). The C library is glibc's
-//     libc.so.6, else musl's (Alpine), else libSystem on macOS. On Windows there is no lock, as Python's `fcntl = None` there; on any other
-//     platform where no C library loads, a lock is an internal error, never a silent run without one.
+//     libc.so.6, else musl's (Alpine), else libSystem on macOS. On Windows there is no lock, as Python's
+//     `fcntl = None` there; on any other platform where no C library loads, a lock is an internal error, never a
+//     silent run without one.
 //   - `time` is an object this module calls through, so a test can replace `time.sleep` as the Python test patches
 //     converse.time.sleep.
 //   - contextlib.redirect_stdout(sys.stderr) around pre-flight and each send: function mode's worker sends the app's

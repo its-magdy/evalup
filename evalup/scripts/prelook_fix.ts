@@ -8,7 +8,17 @@
 //   - A Python dict or list operation that raises on an off-shape value (`.get` on a list, `x["k"]` missing, an
 //     unhashable set member) throws the same exception here (exit 1, §4.11), through the small helpers below.
 //   - `exc.strerror` is the C library's wording, read from _common.osErrorStr.
-import { closeSync, fchmodSync, openSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
+import {
+  closeSync,
+  fchmodSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeSync,
+} from "node:fs";
 import { constants as osConstants } from "node:os";
 
 import { ArgumentParser } from "./_argparse.ts";
@@ -657,7 +667,8 @@ export function writeAll(stateDir: string, writes: Iterable<readonly [string, st
   return saved;
 }
 
-/** restore: put back every saved file, bytes and mode; the paths that could not be restored. Signals are held meanwhile. */
+/** restore: put back every saved file, bytes and mode; the paths that could not be restored. Signals are held
+ * meanwhile. */
 export function restore(saved: Map<string, SavedFile>): string[] {
   const problems: string[] = [];
   const release = holdSignals();
