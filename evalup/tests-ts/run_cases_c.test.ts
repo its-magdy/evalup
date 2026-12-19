@@ -820,6 +820,49 @@ describe("TestFunctionMode", () => {
     assertEqual(readFileSync(join(fx.outDir(), "cases", "c-0001", "answer.txt"), "utf8"), "plain text");
   });
 
+  // Not a twin (stage 6 lane Z, Grok's verification of #265): three things the worker decides that no ported test
+  // pinned -- a reply with no status is 200, latency is rounded to 3 places, and repeated_5xx's key sorts the keys.
+  test("test_a_reply_with_no_status_is_200", async () => {
+    writeModule("def handle(request):\n    return 'ok'\n");
+    const [rc, , proc] = await fx.invoke(functionPlan());
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(getIn(fx.read("cases", "c-0001", "response.json"), "status"), 200);
+    assertEqual(getIn(fx.read("cases", "c-0001", "verdict.json"), "verdict"), "pass");
+  });
+
+  test("test_latency_is_rounded_to_3_places", async () => {
+    // The app swaps time.time for one call, so the worker's end reading is 0.01151 s past the app's own reading,
+    // which follows the worker's start by microseconds: 0.012 at 3 places (0.013 if that gap passes ~1 ms under
+    // load), 0.01 at 2, and many digits unrounded.
+    writeModule("import time\n" +
+      "def handle(request):\n" +
+      "    real = time.time\n" +
+      "    t0 = real()\n" +
+      "    time.time = lambda: (setattr(time, 'time', real), t0 + 0.01151)[1]\n" +
+      "    return 'ok'\n");
+    const [rc, , proc] = await fx.invoke(functionPlan());
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const latency = getIn(fx.read("cases", "c-0001", "response.json"), "latency_s");
+    assertTrue(latency === 0.012 || latency === 0.013, `latency_s ${String(latency)}`);
+  });
+
+  test("test_the_same_5xx_in_another_key_order_is_flagged", async () => {
+    // body_key is json.dumps(sort_keys=True): two attempts whose bodies differ only in key order are the same 5xx.
+    writeModule("N = [0]\n" +
+      "def handle(request):\n" +
+      "    N[0] += 1\n" +
+      "    if N[0] == 1:\n" +
+      "        return {'status': 500, 'error': 'boom', 'code': 7}\n" +
+      "    return {'code': 7, 'error': 'boom', 'status': 500}\n");
+    const plan = functionPlan();
+    setIn(plan, "execution", "infra_rate_abort", float(1));
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual(getIn(verdict, "verdict"), "infra_error");
+    assertEqual(getIn(verdict, "repeated_5xx"), { status: 500, attempts: 2 });
+  });
+
   test("test_an_unimportable_entrypoint_is_a_preflight_failure", async () => {
     // Not N identical infra errors: exit 3 with nothing billed.
     const [rc, payload] = await fx.invoke(functionPlan("nope_missing:handle"));

@@ -36,6 +36,13 @@ A record holds everything `re` returns for the triple: the compile error
 lastindex and lastgroup, the first finditer matches, findall, split, subn with
 a template, expand. A triple CPython itself does not finish in TRIPLE_SECONDS
 is dropped and counted in the summary line: it is no oracle for anything.
+
+The corpus mode reads Python sources that are gone: scripts/*.py went at the
+TypeScript cutover (stage 5-B) and tests/ when stage 6 closed. Run it from a
+checkout that still has them, the commit that recorded today's corpus
+(`git worktree add /tmp/pyre-src db39775`, then the corpus command at the top from
+/tmp/pyre-src/evalup), so the corpus is the one that was recorded; from
+today's tree it would silently shrink.
 """
 import argparse
 import ast

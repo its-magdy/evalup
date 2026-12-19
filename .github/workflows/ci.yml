@@ -73,11 +73,12 @@ jobs:
           python3 --version
           bun test --timeout=30000 -t '[Ff]unction[ _]?[Mm]ode' 2>&1 | tee "$RUNNER_TEMP/worker.log"
           n="$(sed -nE 's/^ *([0-9]+) pass$/\1/p' "$RUNNER_TEMP/worker.log")"
-          # 15 since stage 6 closed (2026-12-19): the 9 ported from the Python
+          # 18 since stage 6 closed (2026-12-19): the 9 ported from the Python
           # suite, converse.test.ts's "function mode's prints" and its SIGINT
-          # test, run_cases.test.ts's SIGINT test and its three os._exit tests.
-          [ "$n" = 15 ] || {
-            echo "expected 15 function-mode tests to pass, ${n:-none} did -- update this count and say why" >&2
+          # test, run_cases.test.ts's SIGINT test and its three os._exit tests,
+          # and run_cases_c.test.ts's status, latency and 5xx-key tests.
+          [ "$n" = 18 ] || {
+            echo "expected 18 function-mode tests to pass, ${n:-none} did -- update this count and say why" >&2
             exit 1
           }
 
