@@ -111,7 +111,12 @@ pass's walls (`judge-run.md` §8) hold as built, and these are added:
   triple has no measurement that met the bar still writes its transcripts,
   but **withholds the flags**. The section then says
   `flags withheld: <simulator key / rubric sha> is unmeasured` and counts
-  the transcripts. Editing the rubric, changing the simulator's agent file
+  the transcripts. When an entry matches the simulator key and the judge
+  triple but its `bar_met` is not `true`, the line says instead
+  `flags withheld: <simulator key / rubric sha> was measured and did not
+  meet its bar (<why>)`, where `<why>` is the entry's `bar_met_why`, else
+  its `comment` (#227). That is wording only: the same flags are withheld
+  either way, and such an entry licenses nothing. Editing the rubric, changing the simulator's agent file
   or changing the model behind either alias therefore hides the flags
   until the new triple has its own measurement.
   A transcript is in the **no-reply group** when its `replies` list is
@@ -481,7 +486,8 @@ the design left open, decided by the Fable delegate:
   alone. Entries also carry `n_fault`, `n_clean`,
   `n_faults_distinct`, `precision`, `prevalence`, `recall`,
   `recall_predicted_visible`, `false_flag_rate`, `apps` and `comment`,
-  and may carry `no_reply` with the same numbers for that group plus
+  may carry `bar_met_why` (why `bar_met` is not `true`, printed in the
+  withheld line), and may carry `no_reply` with the same numbers for that group plus
   `transcripts`.
 - **The shipped file since the 2026-12-08 miss.** Two entries, both from attempt 4
   (2026-12-02). The first holds the opus simulator key with `bar_met:
