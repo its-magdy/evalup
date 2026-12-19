@@ -24,15 +24,15 @@
 # it fails outright: the lists are one name per line.
 set -eu
 junit=${1:?usage: check-test-files.sh <junit.xml>}
-[ -s "$junit" ] || { echo "check-test-files: $junit is missing or empty" >&2; exit 1; }
+[ -s "$junit" ] || { printf 'check-test-files: %s is missing or empty\n' "$junit" >&2; exit 1; }
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export LC_ALL=C
 CODE='\.(js|jsx|ts|tsx|mjs|cjs|mts|cts)$'
 COLLECTED='(\.test|_test|\.spec|_spec)\.(js|jsx|ts|tsx|mjs|cjs|mts|cts)$'
-SOH=$(printf '\001')
+CR=$(printf '\r')
 
-list() { grep -v '^#' "$1" | tr -d '\r' | sed '/^$/d' | sort -u; }
+list() { grep -v '^#' "$1" | sed "s/$CR\$//" | sed '/^$/d' | sort -u; } # a CRLF file's CR only
 list tests-ts/test-files.txt > "$tmp/tests"
 list tests-ts/test-helpers.txt > "$tmp/helpers"
 sort -u "$tmp/tests" "$tmp/helpers" > "$tmp/listed"
@@ -70,12 +70,14 @@ sort -u "$tmp/tests" "$tmp/helpers" > "$tmp/listed"
     print out s
   }' | sort -u > "$tmp/ran"
 
-# Every tracked file, NUL-delimited. A newline inside a name becomes SOH, so those names can be told apart.
+# Every tracked file, NUL-delimited. A name with a newline in it is found in Git's own quoted listing, where it is
+# the only way to get an unescaped \n (a backslash is \\ there), and fails; in the NUL-delimited one it splits into
+# pieces, which can only add failures.
 top=$(git rev-parse --show-toplevel)
-git -C "$top" ls-files -z | tr '\n\000' '\001\n' > "$tmp/all"
-{ grep "$SOH" "$tmp/all" || true; } | sed "s/$SOH/\\\\n/g" > "$tmp/x0"
+git -C "$top" -c core.quotePath=true ls-files | { grep -E '^"([^\\"]|\\[^n])*\\n' || true; } > "$tmp/x0"
+git -C "$top" ls-files -z | tr '\000' '\n' > "$tmp/all"
 # Every tracked code file, as a path relative to evalup/ (one outside it starts with ../).
-{ grep -v "$SOH" "$tmp/all" || true; } | { grep -iE "$CODE" || true; } | while IFS= read -r f; do
+{ grep -iE "$CODE" "$tmp/all" || true; } | while IFS= read -r f; do
   case $f in
     evalup/*) printf '%s\n' "${f#evalup/}" ;;
     *) printf '../%s\n' "$f" ;;
@@ -84,12 +86,12 @@ done | sort -u > "$tmp/tracked"
 # The ones that must be listed: under tests-ts/, named as bun test collects, or importing bun:test.
 while IFS= read -r rel; do
   case $rel in
-    tests-ts/*) echo "$rel"; continue ;;
+    tests-ts/*) printf '%s\n' "$rel"; continue ;;
     ../*) full=${rel#../} ;;
     *) full=evalup/$rel ;;
   esac
   if printf '%s\n' "$rel" | grep -qiE "$COLLECTED" || { [ -f "$top/$full" ] && grep -qE "[\"'\`]bun:test[\"'\`]" "$top/$full"; }; then
-    echo "$rel"
+    printf '%s\n' "$rel"
   fi
 done < "$tmp/tracked" | sort -u > "$tmp/must"
 
@@ -101,7 +103,7 @@ done < "$tmp/tracked" | sort -u > "$tmp/must"
 : > "$tmp/x7"
 while IFS= read -r h; do
   [ -f "$h" ] || continue
-  tr '\n\r\t' '   ' < "$h" | awk -v file="$h" '
+  tr '\n\r\t' '\036  ' < "$h" | awk -v file="$h" '
     BEGIN {
       split("expect expectTypeOf beforeAll beforeEach afterAll afterEach onTestFinished spyOn mock " \
         "setSystemTime setDefaultTimeout", a, " ")
@@ -112,10 +114,12 @@ while IFS= read -r h; do
       t = s
       while (match(t, /["\047`]bun:test["\047`]/)) { refs++; t = substr(t, RSTART + RLENGTH) }
       t = s
-      while (match(t, /(^|[^A-Za-z0-9_$.])(import|export)[ ]*(type[ ]*)?\{[^}]*\}[ ]*from[ ]*["\047]bun:test["\047]/)) {
+      while (match(t, /(^|[^A-Za-z0-9_$.])(import|export)[ \036]*(type[ \036]*)?\{[^}]*\}[ \036]*from[ \036]*["\047]bun:test["\047]/)) {
         stmt = substr(t, RSTART, RLENGTH); t = substr(t, RSTART + RLENGTH)
-        typeonly = stmt ~ /(import|export)[ ]*type[ ]*\{/
+        typeonly = stmt ~ /(import|export)[ \036]*type[ \036]*\{/
         body = stmt; sub(/^[^{]*\{/, "", body); sub(/\}.*$/, "", body)
+        # comments in the clause are not names: // to the end of its line (\036), and /* */
+        gsub(/\/\/[^\036]*/, "", body); gsub(/\/\*([^*]|\*+[^*\/])*\*+\//, " ", body); gsub(/\036/, " ", body)
         n = split(body, names, ",")
         clean = 1
         for (j = 1; j <= n; j++) {
@@ -141,7 +145,7 @@ report() { # report <title> <file>: print the file's lines under the title, if a
     status=1
   fi
 }
-report "tracked with a newline in the name (shown as \\n); rename them" "$tmp/x0"
+report "tracked with a newline in the name (as Git quotes it); rename them" "$tmp/x0"
 comm -23 "$tmp/tests" "$tmp/ran" > "$tmp/x1"; report "listed in test-files.txt but bun test did not run them" "$tmp/x1"
 comm -13 "$tmp/tests" "$tmp/ran" > "$tmp/x2"; report "bun test ran them but test-files.txt does not list them" "$tmp/x2"
 comm -23 "$tmp/must" "$tmp/listed" > "$tmp/x3"
