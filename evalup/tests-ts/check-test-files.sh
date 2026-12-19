@@ -18,6 +18,7 @@
 #      import or `export *`, which could. A helper no suite imports would otherwise hold tests that never run
 #      (#267). A bare global test() in a helper is a type error, because `bun run typecheck` covers every .ts under
 #      tests-ts/; a helper must therefore be .ts.
+# It guards against accidents, not evasion: a specifier built at run time (`"bun:" + "test"`) is not seen.
 # Names are compared as bytes, extensions and suffixes without regard to case (Bun collects x.TEST.TS), and read
 # NUL-delimited, so a name Git would quote (non-ASCII, a tab) is seen as it is. A tracked name with a newline in
 # it fails outright: the lists are one name per line.
