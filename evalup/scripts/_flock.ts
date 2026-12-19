@@ -106,9 +106,11 @@ export class LockUnavailableError extends Error {
 export class FlockError extends Error {
   code: string;
   errno: number;
+  strerror: string;
   constructor(errno: number, strerror: string) {
     super(`[Errno ${errno}] ${strerror}`);
     this.errno = errno;
+    this.strerror = strerror;
     const names = osConstants.errno as Record<string, number>;
     this.code = Object.keys(names).find((k) => names[k] === errno) ?? "EUNKNOWN";
     this.name = errno === EWOULDBLOCK ? "BlockingIOError" : (OS_ERROR_CLASS[this.code] ?? "OSError");

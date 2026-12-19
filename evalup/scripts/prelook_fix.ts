@@ -731,7 +731,7 @@ export function lockDataset(stateDir: string): number | null {
   } catch (e) {
     closeSync(fd);
     if (e instanceof FlockError && e.errno === EWOULDBLOCK) die(BUSY);
-    if (e instanceof FlockError) die(`refused: cannot lock ${dir} (${e.message}); nothing was written`);
+    if (e instanceof FlockError) die(`refused: cannot lock ${dir} (${e.strerror}); nothing was written`);
     throw e;
   }
   return fd;
