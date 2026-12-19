@@ -837,6 +837,16 @@ describe("TestPrelookFix", () => {
     assertEqual(recordIds(), ["c-ho2"]);
   });
 
+  test("test_a_dataset_that_cannot_be_locked_is_refused_before_any_write", () => {
+    renameSync(join(state, "datasets"), join(state, "elsewhere"));
+    writeFileSync(join(state, "datasets"), "not a directory\n");
+    const { code, stdout } = runFix("--apply", "--approved-by", "o");
+    expect(code).toBe(2);
+    expect(String(errorOf(stdout))).toStartWith(`refused: cannot lock ${join(state, "datasets")} (`);
+    expect(String(errorOf(stdout))).toEndWith("); nothing was written");
+    expect(readFileSync(join(state, "datasets"), "utf8")).toBe("not a directory\n");
+  });
+
   for (const signal of ["SIGKILL", "SIGTERM"] as const) {
     test(`test_the_lock_is_released_after_${signal}`, async () => {
       // SIGKILL ends A in its write window (its writes stand, its record last among them); a SIGTERM there is held
