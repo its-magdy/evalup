@@ -28,6 +28,17 @@ says when a release bumps it.
   neither), instead of `is unmeasured`.
   Wording only: the same flags are shown and withheld (#227, part 1).
 
+### Fixed
+
+- **Two `prelook-fix --apply` at once on one dataset (#253).** An apply now
+  holds an exclusive lock on `datasets/` from before it reads the suite
+  until its re-read or restore is done, so a second apply exits 2
+  ("another prelook-fix is applying to this dataset") and writes nothing.
+  Before, the first apply's restore could put back a `dataset.yaml` saved
+  before the second ran, leaving the second's sealed case changed with no
+  `prelook_fixes` record. A dry run and `--list` take no lock. Not a
+  scoring change. `docs/python-differences.md` §28.
+
 ## [0.4.0] — 2026-12-18
 
 Pin it in CI with `EVALUP_REF: v0.4.0`. `SCORING_VERSION`, `JUDGE_VERSION`
