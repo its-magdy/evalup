@@ -19,7 +19,8 @@
 #      mocks), imported or re-exported by name: no describe/test/it, and no namespace, default, require, dynamic
 #      import or `export *`, which could. A helper no suite imports would otherwise hold tests that never run
 #      (#267). A bare global test() in a helper is a type error, so every helper must be in the program
-#      `bun run typecheck` checks (tsc --listFilesOnly; it needs bun install), and not a .d.ts. A helper takes
+#      `bun run typecheck` checks (tsc --listFilesOnly; it needs bun install), and not a .d.ts, and Bun's test
+#      globals (bun-types/test-globals.d.ts) must stay out of that program. A helper takes
 #      nothing from node:test, bun:node:test, @jest/globals, vitest or any other :test specifier.
 # It guards against accidents, not evasion: a specifier built at run time (`"bun:" + "test"`) is not seen.
 # Names are compared as bytes, extensions and suffixes without regard to case (Bun collects x.TEST.TS), and read
@@ -175,7 +176,7 @@ report "tracked with a newline in the name (as Git quotes it); rename them" "$tm
 comm -23 "$tmp/tests" "$tmp/ran" > "$tmp/x1"; report "listed in test-files.txt but bun test did not run them" "$tmp/x1"
 comm -13 "$tmp/tests" "$tmp/ran" > "$tmp/x2"; report "bun test ran them but test-files.txt does not list them" "$tmp/x2"
 comm -23 "$tmp/must" "$tmp/listed" > "$tmp/x3"
-report "under tests-ts/, importing bun:test or named as a test, but in neither test-files.txt nor test-helpers.txt" "$tmp/x3"
+report "under tests-ts/, quoting a test-runner specifier (\"bun:test\", any \"...:test\", \"@jest/globals\", \"vitest\") or named as a test, but in neither test-files.txt nor test-helpers.txt" "$tmp/x3"
 comm -23 "$tmp/listed" "$tmp/tracked" > "$tmp/x4"; report "listed but not a tracked code file" "$tmp/x4"
 while IFS= read -r f; do [ -f "$f" ] || printf '%s\n' "$f"; done < "$tmp/listed" > "$tmp/x8"
 report "listed but missing from the working tree" "$tmp/x8"
@@ -194,10 +195,13 @@ if bun run --silent typecheck --listFilesOnly > "$tmp/tsc" 2> "$tmp/tsc.err"; th
     if printf '%s\n' "$h" | grep -qiE '\.d\.([^/]*\.)?[cm]?ts$'; then printf '%s\n' "$h"; continue; fi
     grep -qxF -e "$here/$h" -e "$logical/$h" "$tmp/tsc" || printf '%s\n' "$h"
   done < "$tmp/helpers" > "$tmp/x9"
+  # and the type error must stay one: Bun's ambient test globals (bun-types/test-globals.d.ts, the Jest
+  # migration's /// <reference>) would type a bare test() anywhere in the program (Sol, re-checking #271)
+  { grep -iE '(^|/)test-globals\.d\.ts$' "$tmp/tsc" || true; } | sed 's/^/bun test globals in the typecheck program: /' >> "$tmp/x9"
 else
   { echo "bun run typecheck --listFilesOnly failed (run bun install first):"; cat "$tmp/tsc.err"; } > "$tmp/x9"
 fi
-report "helpers bun run typecheck does not check, so a global test() in them would not be refused" "$tmp/x9"
+report "helpers bun run typecheck does not check, or a program that types a global test(), so one in a helper would not be refused" "$tmp/x9"
 comm -12 "$tmp/tests" "$tmp/helpers" > "$tmp/x6"; report "in both lists" "$tmp/x6"
 report "helpers that could register tests, which run only if a suite imports them; move them to a test file" "$tmp/x7"
 [ "$status" -ne 0 ] ||
