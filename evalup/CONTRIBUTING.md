@@ -36,11 +36,12 @@ imports `bun:test` or has a name Bun collects to be in one of the two. It
 reads names and imports, never code, so a test file renamed, moved or hidden
 where Bun does not collect it fails CI instead of silently never running. A
 helper is a `.ts` file that takes from `bun:test` only names that cannot
-register a test, imported or re-exported by name (`expect`, `expectTypeOf`, the hooks, `onTestFinished`,
-`spyOn`, `mock`, `setSystemTime`, `setDefaultTimeout`; the list is in the
-script): a `describe`/`test`/`it` (or a namespace import) in a helper no suite
-imports would never run. Every listed
-file must also exist in the working tree. To run the check locally:
+register a test, imported or re-exported by name with no comment inside the
+braces (`expect`, `expectTypeOf`, the hooks, `onTestFinished`, `spyOn`,
+`mock`, `setSystemTime`, `setDefaultTimeout`; the list is in the script): a
+`describe`/`test`/`it` (or a namespace import) in a helper no suite imports
+would never run. Every listed file must also exist in the working tree. To run
+the check locally:
 `bun run test --reporter=junit --reporter-outfile=/tmp/junit.xml && sh tests-ts/check-test-files.sh /tmp/junit.xml`.
 
 Some tests start Python, because their subject is Python: function mode's

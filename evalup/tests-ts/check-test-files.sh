@@ -97,31 +97,32 @@ done < "$tmp/tracked" | sort -u > "$tmp/must"
 
 # A helper's bun:test imports: every quoted "bun:test" in it must be the specifier of `import {...} from` or
 # `export {...} from` (either may be `type`-only) whose names are all in the allowlist below (a `type X` entry is
-# erased, so it is allowed too). A comment or string quoting "bun:test" counts as well, on purpose: so does
+# erased, so it is allowed too), with no comment inside the braces. A comment or string quoting "bun:test" counts as well, on purpose: so does
 # `const m = "bun:test"; await import(m)`. Write it unquoted in prose. Read from the working tree; a helper missing
 # there is reported below.
 : > "$tmp/x7"
 while IFS= read -r h; do
   [ -f "$h" ] || continue
-  tr '\n\r\t' '\036  ' < "$h" | awk -v file="$h" '
+  tr '\n\r\t' '   ' < "$h" | awk -v file="$h" '
     BEGIN {
       split("expect expectTypeOf beforeAll beforeEach afterAll afterEach onTestFinished spyOn mock " \
         "setSystemTime setDefaultTimeout", a, " ")
       for (k in a) ok[a[k]] = 1
     }
     {
-      s = $0; refs = 0; good = 0; bad = ""
+      s = $0; refs = 0; good = 0; bad = ""; comment = 0
       t = s
       while (match(t, /["\047`]bun:test["\047`]/)) { refs++; t = substr(t, RSTART + RLENGTH) }
       t = s
-      while (match(t, /(^|[^A-Za-z0-9_$.])(import|export)[ \036]*(type[ \036]*)?\{[^}]*\}[ \036]*from[ \036]*["\047]bun:test["\047]/)) {
+      while (match(t, /(^|[^A-Za-z0-9_$.])(import|export)[ ]*(type[ ]*)?\{[^}]*\}[ ]*from[ ]*["\047]bun:test["\047]/)) {
         stmt = substr(t, RSTART, RLENGTH); t = substr(t, RSTART + RLENGTH)
-        typeonly = stmt ~ /(import|export)[ \036]*type[ \036]*\{/
+        typeonly = stmt ~ /(import|export)[ ]*type[ ]*\{/
         body = stmt; sub(/^[^{]*\{/, "", body); sub(/\}.*$/, "", body)
-        # comments in the clause are not names: // to the end of its line (\036), and /* */
-        gsub(/\/\/[^\036]*/, "", body); gsub(/\/\*([^*]|\*+[^*\/])*\*+\//, " ", body); gsub(/\036/, " ", body)
-        n = split(body, names, ",")
-        clean = 1
+        # A comment in the clause is refused, not parsed: where one ends (a // in a URL inside /* */, a lone CR,
+        # U+2028, a } in it) is for Bun to decide, and a wrong guess could hide a name (Sol, re-checking #271).
+        if (body ~ /\/\/|\/\*/) { comment = 1; good_skip = 1 } else good_skip = 0
+        n = good_skip ? 0 : split(body, names, ",")
+        clean = !good_skip
         for (j = 1; j <= n; j++) {
           name = names[j]; gsub(/^ +| +$/, "", name)
           if (name == "" || typeonly || name ~ /^type /) continue
@@ -132,6 +133,7 @@ while IFS= read -r h; do
       }
       if (refs != good) {
         if (bad != "") print file ": imports" bad " from bun:test"
+        else if (comment) print file ": a comment inside the braces of a bun:test import or export; move it out"
         else print file ": takes bun:test other than by named imports (namespace, default, require, dynamic import, export *, or quoted in a comment)"
       }
     }' >> "$tmp/x7"
