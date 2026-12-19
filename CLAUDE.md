@@ -131,6 +131,14 @@ ruff check --config ruff.toml .                          # --config is required
   Health on the cutover branch: `bun test` 527 pass, typecheck and oxlint
   clean, the Python suite 1636 pass serially on 3.14, ruff clean, all 31
   CLIs answer `--help` through `bin/evalup` from a hostile directory.
+- **Stage 6** (2026-12-18/19, umbrella #255): the 1,652 Python tests moved
+  to `bun:test` (the ledger's last count: 0 Python, 1,652 TS, 0 excluded),
+  then `tests/`, the parity test and the ledger were deleted. Health on
+  lane Z: `bun run test` 2285 pass, 10 runs of 10 green (61–65 s each,
+  macOS, 10 cores); serial 2285 pass in 329 s; the same 2285 pass on Linux
+  under Python 3.9 as a non-root user; the worker filter runs 10 tests on
+  3.9 and 3.13; typecheck, oxlint and ruff clean; all 31 CLIs answer
+  `--help` from a hostile directory.
 - **Health before the cutover** (2026-11-30, the v0.3.0 release commit on `274ebaf`): 1743
   tests pass on 3.14 (serial, 431 s), the 4
   shards pass, ruff clean, all 30 CLIs answer `--help`, `claude plugin
