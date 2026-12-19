@@ -25,7 +25,8 @@ documents named below, not here.
   the way it does. Authoritative for *direction*, not for current state.
 - **`.github/workflows/ci.yml`** — jobs `worker` (function mode's tests on
   Python 3.9 and 3.13, asserting 19 ran), `lint` (ruff), `cli-help`,
-  `ci-template`, `ts` (tsc, oxlint, `bun test --parallel` on two Bun legs),
+  `ci-template`, `ts` (tsc, oxlint, `bun test --parallel` on two Bun legs,
+  then `check-test-files.sh`: every test file listed ran),
   gathered by `ci-ok`. Actions SHA-pinned (the repo requires it), Dependabot
   bumps them monthly, every job on `ubuntu-24.04` (26.04 has no 3.9 build).
   actionlint cannot parse `parallel:` yet (rhysd/actionlint#693). **Never
@@ -136,8 +137,9 @@ ruff check --config ruff.toml .                          # --config is required
   then `tests/`, the parity test and the ledger were deleted. Health on
   lane Z: `bun run test` 2285 pass, 10 runs of 10 green (61–65 s each,
   macOS, 10 cores); serial 2285 pass in 329 s; the same 2285 pass on Linux
-  under Python 3.9 as a non-root user; after the reviews' new tests, 2291
-  pass across 77 files; the worker filter runs 19 tests on
+  under Python 3.9 as a non-root user; after the reviews' fixes, 2289 pass
+  across 76 files, every one listed in `tests-ts/test-files.txt` and checked
+  by CI against the files that ran; the worker filter runs 19 tests on
   3.9 and 3.13; typecheck, oxlint and ruff clean; all 31 CLIs answer
   `--help` from a hostile directory.
 - **Health before the cutover** (2026-11-30, the v0.3.0 release commit on `274ebaf`): 1743
