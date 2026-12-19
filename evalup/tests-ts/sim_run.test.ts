@@ -763,6 +763,19 @@ describe("TestSection", () => {
     expect(simRun.missedWhy(e([["bar_met_why", "w"], ["comment", "c"]]))).toBe("w");
     expect(simRun.missedWhy(e([["comment", "c"]]))).toBe("c");
     expect(simRun.missedWhy(e([]))).toBeNull();
+    expect(simRun.missedWhy(e([["bar_met_why", "  padded  "]]))).toBe("padded");
+    for (const bm of [null, "true", 1, undefined]) {
+      const d = e([]);
+      if (bm === undefined) d.delete("bar_met");
+      else d.set("bar_met", bm);
+      expect(simRun.missedEntry([d], "k", judge)).toBe(d);
+    }
+    for (const [k, v] of [["judge_version", 2], ["model_id", "n"], ["rubric_id", "other"], ["rubric_version", 3],
+      ["rubric_sha256", "cd".repeat(32)]] as [string, string | number][]) {
+      const j = jd(dumps(judge));
+      j.set(k, v);
+      expect(simRun.missedEntry([e([["judge", j]])], "k", judge)).toBeNull();
+    }
   });
 
   test("test_the_shipped_missed_triple_reads_measured", () => {
@@ -775,6 +788,26 @@ describe("TestSection", () => {
     expect(simRun.missedWhy(keyed)).toBe(keyed.get("bar_met_why") as string);
     expect(simRun.missedWhy(keyed)).toContain("multi-turn check");
   });
+
+  test("test_the_shipped_missed_entry_prints_through_section", async () => {
+    // The shipped opus entry, rekeyed onto the fixture's triple (the fixture cannot carry the opus key), printed by
+    // section(): its own bar_met_why, and no flag.
+    const [out] = await t.full();
+    const judged = await t.judge(out);
+    const key = simKey(out) as string;
+    const shipped = (jd(readText(join(ROOT, "simulations-measured.json"))).get("entries") as Obj[])
+      .find((x) => x.get("simulator_key") !== null) as Obj;
+    shipped.set("simulator_key", key);
+    shipped.set("judge", simRun.judgeTriple(judged));
+    const path = join(t.tmp, "measured.json");
+    writeFileSync(path, dumps(dict(["schema", simRun.MEASURED_SCHEMA], ["entries", [shipped]])));
+    const sec = simRun.section(out, path);
+    const sha = ((simRun.judgeTriple(judged) as Obj).get("rubric_sha256") as string).slice(0, 12);
+    expect(sec.get("withheld")).toEqual([`flags withheld: ${key} / rubric sha256 ${sha}… was measured and did not ` +
+      `meet its bar (${shipped.get("bar_met_why") as string})`]);
+    expect(sec.get("flags_shown")).toEqual([]);
+    expect(sec.get("markdown") as string).not.toContain("Measurement: false-flag rate");
+  }, TIMEOUT);
 
   test("test_token_growth_is_reported", async () => {
     const [out] = await t.full();
