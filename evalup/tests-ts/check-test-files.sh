@@ -5,14 +5,23 @@
 # collect it must be a CI failure, not a test that silently never runs. Runs as its own CI step, outside test
 # discovery, so nothing a test file does can switch it off (Sol's review of #255).
 #
-# It reads no code, only names and imports, because no pattern can tell every way of declaring a test (a namespace
+# It reads names and imports, not code, because no pattern can tell every way of declaring a test (a namespace
 # import, an alias, a test() mid-line). Two lists say what every file is: tests-ts/test-files.txt (the test files)
 # and tests-ts/test-helpers.txt (the rest of tests-ts/'s code). Then:
 #   1. the files bun test ran (its JUnit report, `--reporter=junit`) are exactly test-files.txt;
 #   2. every tracked code file in the repository that sits under evalup/tests-ts/, imports bun:test in any form
 #      (a quoted "bun:test" specifier), or has a name bun test collects is in one of the two lists, and every
-#      listed file exists;
-#   3. a file whose name bun test collects is in test-files.txt, and the two lists do not overlap.
+#      listed file is tracked and present in the working tree (a local deletion not yet staged fails here too);
+#   3. a file whose name bun test collects is in test-files.txt, and the two lists do not overlap;
+#   4. a helper takes from bun:test only named imports that cannot register a test (expect, the hooks, spies and
+#      mocks), imported or re-exported by name: no describe/test/it, and no namespace, default, require, dynamic
+#      import or `export *`, which could. A helper no suite imports would otherwise hold tests that never run
+#      (#267). A bare global test() in a helper is a type error, because `bun run typecheck` covers every .ts under
+#      tests-ts/; a helper must therefore be .ts.
+# It guards against accidents, not evasion: a specifier built at run time (`"bun:" + "test"`) is not seen.
+# Names are compared as bytes, extensions and suffixes without regard to case (Bun collects x.TEST.TS), and read
+# NUL-delimited, so a name Git would quote (non-ASCII, a tab) is seen as it is. A tracked name with a newline in
+# it fails outright: the lists are one name per line.
 set -eu
 junit=${1:?usage: check-test-files.sh <junit.xml>}
 [ -s "$junit" ] || { echo "check-test-files: $junit is missing or empty" >&2; exit 1; }
@@ -21,50 +30,131 @@ trap 'rm -rf "$tmp"' EXIT
 export LC_ALL=C
 CODE='\.(js|jsx|ts|tsx|mjs|cjs|mts|cts)$'
 COLLECTED='(\.test|_test|\.spec|_spec)\.(js|jsx|ts|tsx|mjs|cjs|mts|cts)$'
+SOH=$(printf '\001')
 
 list() { grep -v '^#' "$1" | tr -d '\r' | sed '/^$/d' | sort -u; }
 list tests-ts/test-files.txt > "$tmp/tests"
 list tests-ts/test-helpers.txt > "$tmp/helpers"
 sort -u "$tmp/tests" "$tmp/helpers" > "$tmp/listed"
 
-# What bun test ran: each file's suite carries file="tests-ts/x.test.ts".
-{ grep -oE 'file="[^"]+"' "$junit" || true; } | sed -E 's/^file="(.*)"$/\1/' | sort -u > "$tmp/ran"
+# What bun test ran: each file's suite carries file="tests-ts/x.test.ts", XML-escaped (& is &amp;, a tab &#9;;
+# other bytes, UTF-8 included, as they are). Decoded left to right, so &amp;#9; stays the text &#9;.
+{ grep -oE '[[:space:]]file="[^"]*"' "$junit" || true; } | sed -E 's/^[[:space:]]file="(.*)"$/\1/' | awk '
+  function utf8(c) { # c as UTF-8 bytes (LC_ALL=C: printf "%c" writes one byte)
+    if (c < 128) return sprintf("%c", c)
+    if (c < 2048) return sprintf("%c%c", 192 + int(c / 64), 128 + c % 64)
+    if (c < 65536) return sprintf("%c%c%c", 224 + int(c / 4096), 128 + int(c / 64) % 64, 128 + c % 64)
+    return sprintf("%c%c%c%c", 240 + int(c / 262144), 128 + int(c / 4096) % 64, 128 + int(c / 64) % 64, 128 + c % 64)
+  }
+  function hexval(h,   i, v) {
+    v = 0
+    for (i = 1; i <= length(h); i++) v = v * 16 + index("0123456789abcdef", tolower(substr(h, i, 1))) - 1
+    return v
+  }
+  {
+    out = ""; s = $0
+    while ((i = index(s, "&")) > 0) {
+      out = out substr(s, 1, i - 1); s = substr(s, i)
+      if (match(s, /^&(amp|lt|gt|quot|apos);/)) {
+        e = substr(s, 2, RLENGTH - 2)
+        out = out (e == "amp" ? "&" : e == "lt" ? "<" : e == "gt" ? ">" : e == "quot" ? "\"" : "\047")
+      } else if (match(s, /^&#[0-9]+;/)) {
+        out = out utf8(substr(s, 3, RLENGTH - 3) + 0)
+      } else if (match(s, /^&#[xX][0-9A-Fa-f]+;/)) {
+        out = out utf8(hexval(substr(s, 4, RLENGTH - 4)))
+      } else {
+        RLENGTH = 1; out = out "&"
+      }
+      s = substr(s, RLENGTH + 1)
+    }
+    print out s
+  }' | sort -u > "$tmp/ran"
 
-# Every tracked code file, as a path relative to evalup/ (one outside it starts with ../).
+# Every tracked file, NUL-delimited. A newline inside a name becomes SOH, so those names can be told apart.
 top=$(git rev-parse --show-toplevel)
-git -C "$top" ls-files | { grep -E "$CODE" || true; } | while IFS= read -r f; do
+git -C "$top" ls-files -z | tr '\n\000' '\001\n' > "$tmp/all"
+{ grep "$SOH" "$tmp/all" || true; } | sed "s/$SOH/\\\\n/g" > "$tmp/x0"
+# Every tracked code file, as a path relative to evalup/ (one outside it starts with ../).
+{ grep -v "$SOH" "$tmp/all" || true; } | { grep -iE "$CODE" || true; } | while IFS= read -r f; do
   case $f in
-    evalup/*) printf '%s\t%s\n' "${f#evalup/}" "$f" ;;
-    *) printf '../%s\t%s\n' "$f" "$f" ;;
+    evalup/*) printf '%s\n' "${f#evalup/}" ;;
+    *) printf '../%s\n' "$f" ;;
   esac
-done > "$tmp/code"
+done | sort -u > "$tmp/tracked"
 # The ones that must be listed: under tests-ts/, named as bun test collects, or importing bun:test.
-while IFS="$(printf '\t')" read -r rel full; do
+while IFS= read -r rel; do
   case $rel in
     tests-ts/*) echo "$rel"; continue ;;
+    ../*) full=${rel#../} ;;
+    *) full=evalup/$rel ;;
   esac
-  if printf '%s\n' "$rel" | grep -qE "$COLLECTED" || grep -qE "[\"'\`]bun:test[\"'\`]" "$top/$full"; then
+  if printf '%s\n' "$rel" | grep -qiE "$COLLECTED" || { [ -f "$top/$full" ] && grep -qE "[\"'\`]bun:test[\"'\`]" "$top/$full"; }; then
     echo "$rel"
   fi
-done < "$tmp/code" | sort -u > "$tmp/must"
-cut -f1 "$tmp/code" | sort -u > "$tmp/tracked"
+done < "$tmp/tracked" | sort -u > "$tmp/must"
+
+# A helper's bun:test imports: every quoted "bun:test" in it must be the specifier of `import {...} from` or
+# `export {...} from` (either may be `type`-only) whose names are all in the allowlist below (a `type X` entry is
+# erased, so it is allowed too). A comment or string quoting "bun:test" counts as well, on purpose: so does
+# `const m = "bun:test"; await import(m)`. Write it unquoted in prose. Read from the working tree; a helper missing
+# there is reported below.
+: > "$tmp/x7"
+while IFS= read -r h; do
+  [ -f "$h" ] || continue
+  tr '\n\r\t' '   ' < "$h" | awk -v file="$h" '
+    BEGIN {
+      split("expect expectTypeOf beforeAll beforeEach afterAll afterEach onTestFinished spyOn mock " \
+        "setSystemTime setDefaultTimeout", a, " ")
+      for (k in a) ok[a[k]] = 1
+    }
+    {
+      s = $0; refs = 0; good = 0; bad = ""
+      t = s
+      while (match(t, /["\047`]bun:test["\047`]/)) { refs++; t = substr(t, RSTART + RLENGTH) }
+      t = s
+      while (match(t, /(^|[^A-Za-z0-9_$.])(import|export)[ ]+(type[ ]+)?\{[^}]*\}[ ]*from[ ]*["\047]bun:test["\047]/)) {
+        stmt = substr(t, RSTART, RLENGTH); t = substr(t, RSTART + RLENGTH)
+        typeonly = stmt ~ /(import|export)[ ]+type[ ]+\{/
+        body = stmt; sub(/^[^{]*\{/, "", body); sub(/\}.*$/, "", body)
+        n = split(body, names, ",")
+        clean = 1
+        for (j = 1; j <= n; j++) {
+          name = names[j]; gsub(/^ +| +$/, "", name)
+          if (name == "" || typeonly || name ~ /^type /) continue
+          sub(/ .*$/, "", name)
+          if (!(name in ok)) { clean = 0; bad = bad " " name }
+        }
+        if (clean) good++
+      }
+      if (refs != good) {
+        if (bad != "") print file ": imports" bad " from bun:test"
+        else print file ": takes bun:test other than by named imports (namespace, default, require, dynamic import, export *, or quoted in a comment)"
+      }
+    }' >> "$tmp/x7"
+done < "$tmp/helpers"
 
 status=0
 report() { # report <title> <file>: print the file's lines under the title, if any, and fail
   if [ -s "$2" ]; then
-    echo "check-test-files: $1:" >&2
+    printf '%s\n' "check-test-files: $1:" >&2
     sed 's/^/  /' "$2" >&2
     status=1
   fi
 }
+report "tracked with a newline in the name (shown as \\n); rename them" "$tmp/x0"
 comm -23 "$tmp/tests" "$tmp/ran" > "$tmp/x1"; report "listed in test-files.txt but bun test did not run them" "$tmp/x1"
 comm -13 "$tmp/tests" "$tmp/ran" > "$tmp/x2"; report "bun test ran them but test-files.txt does not list them" "$tmp/x2"
 comm -23 "$tmp/must" "$tmp/listed" > "$tmp/x3"
 report "under tests-ts/, importing bun:test or named as a test, but in neither test-files.txt nor test-helpers.txt" "$tmp/x3"
-comm -23 "$tmp/listed" "$tmp/tracked" > "$tmp/x4"; report "listed but not a tracked file" "$tmp/x4"
-grep -E "$COLLECTED" "$tmp/helpers" > "$tmp/x5" || true
+comm -23 "$tmp/listed" "$tmp/tracked" > "$tmp/x4"; report "listed but not a tracked code file" "$tmp/x4"
+while IFS= read -r f; do [ -f "$f" ] || printf '%s\n' "$f"; done < "$tmp/listed" > "$tmp/x8"
+report "listed but missing from the working tree" "$tmp/x8"
+grep -iE "$COLLECTED" "$tmp/helpers" > "$tmp/x5" || true
 report "named as bun test collects, so they belong in test-files.txt, not test-helpers.txt" "$tmp/x5"
+grep -vE '\.ts$' "$tmp/helpers" > "$tmp/x9" || true
+report "helpers must be .ts, so bun run typecheck refuses a global test() in them" "$tmp/x9"
 comm -12 "$tmp/tests" "$tmp/helpers" > "$tmp/x6"; report "in both lists" "$tmp/x6"
+report "helpers that could register tests, which run only if a suite imports them; move them to a test file" "$tmp/x7"
 [ "$status" -ne 0 ] ||
   echo "check-test-files: $(wc -l < "$tmp/tests" | tr -d ' ') test files, all run and all listed; $(wc -l < "$tmp/helpers" | tr -d ' ') helpers"
 exit "$status"
