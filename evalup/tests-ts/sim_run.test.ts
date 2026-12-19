@@ -668,6 +668,8 @@ describe("TestSection", () => {
     for (const [over, tail] of [
       [[["bar_met", false]], " (https://example.invalid/33#c)"],
       [[["bar_met", false], ["bar_met_why", "  "]], " (https://example.invalid/33#c)"],
+      // One bold line: a multi-line explanation is collapsed, never split into paragraphs.
+      [[["bar_met", false], ["bar_met_why", "first\n\nsecond"]], " (first second)"],
       [[["bar_met", false], ["comment", " \t "]], ""],
       [[["bar_met", false], ["bar_met_why", ""], ["comment", ""]], ""],
       // `bar_met` missing or not a boolean is not `true`: measured, not licensed.
@@ -795,6 +797,7 @@ describe("TestSection", () => {
     expect(simRun.missedWhy(e([["comment", "c"]]))).toBe("c");
     expect(simRun.missedWhy(e([]))).toBeNull();
     expect(simRun.missedWhy(e([["bar_met_why", "  padded  "]]))).toBe("padded");
+    expect(simRun.missedWhy(e([["bar_met_why", "first\n\n  second\tthird"]]))).toBe("first second third");
     for (const bm of [null, "true", 1, undefined]) {
       const d = e([]);
       if (bm === undefined) d.delete("bar_met");
