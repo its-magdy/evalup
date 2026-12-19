@@ -32,17 +32,20 @@ A new test file goes in `tests-ts/test-files.txt`, and a new helper (any other
 code under `tests-ts/`) in `tests-ts/test-helpers.txt`. CI's
 `tests-ts/check-test-files.sh` needs the first list to be exactly the files
 `bun test` ran, and every tracked code file that sits under `tests-ts/`,
-imports `bun:test` or has a name Bun collects to be in one of the two. It
+imports `bun:test` (or `node:test`, `@jest/globals`, `vitest`) or has a name
+Bun collects to be in one of the two. It
 reads names and imports, never code, so a test file renamed, moved or hidden
 where Bun does not collect it fails CI instead of silently never running. A
-helper is a file `bun run typecheck` checks (so a global `test()` in it is a
-type error) that takes from `bun:test` only names that cannot register a test,
-imported or re-exported by name with no comment in the clause (`expect`,
-`expectTypeOf`, the hooks, `onTestFinished`, `spyOn`, `mock`, `setSystemTime`,
-`setDefaultTimeout`; the list is in the script), plus type-only Capitalized
-names like `type Mock`: a `describe`/`test`/`it` (or a namespace import) in a
-helper no suite imports would never run. Every listed file must also exist in
-the working tree. To run the check locally:
+helper is a file `bun run typecheck` checks, not a `.d.ts` (so a global
+`test()` in it is a type error), that takes nothing from `node:test`,
+`@jest/globals` or `vitest` (Bun runs those as `bun:test`) and from `bun:test`
+only names that cannot register a test, imported or re-exported by name with
+no comment in the clause (`expect`, `expectTypeOf`, the hooks,
+`onTestFinished`, `spyOn`, `mock`, `setSystemTime`, `setDefaultTimeout`; the
+list is in the script), plus type-only Capitalized names like `type Mock`: a
+`describe`/`test`/`it` (or a namespace import) in a helper no suite imports
+would never run. Every listed file must also exist in the working tree. To run
+the check locally:
 `bun run test --reporter=junit --reporter-outfile=/tmp/junit.xml && sh tests-ts/check-test-files.sh /tmp/junit.xml`.
 
 Some tests start Python, because their subject is Python: function mode's

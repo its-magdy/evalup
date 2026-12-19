@@ -9,15 +9,17 @@
 # import, an alias, a test() mid-line). Two lists say what every file is: tests-ts/test-files.txt (the test files)
 # and tests-ts/test-helpers.txt (the rest of tests-ts/'s code). Then:
 #   1. the files bun test ran (its JUnit report, `--reporter=junit`) are exactly test-files.txt;
-#   2. every tracked code file in the repository that sits under evalup/tests-ts/, imports bun:test in any form
-#      (a quoted "bun:test" specifier), or has a name bun test collects is in one of the two lists, and every
+#   2. every tracked code file in the repository that sits under evalup/tests-ts/, imports a test runner Bun runs
+#      in any form (a quoted "bun:test", "node:test", "@jest/globals" or "vitest" specifier: Bun maps all four to
+#      its own), or has a name bun test collects is in one of the two lists, and every
 #      listed file is tracked and present in the working tree (a local deletion not yet staged fails here too);
 #   3. a file whose name bun test collects is in test-files.txt, and the two lists do not overlap;
 #   4. a helper takes from bun:test only named imports that cannot register a test (expect, the hooks, spies and
 #      mocks), imported or re-exported by name: no describe/test/it, and no namespace, default, require, dynamic
 #      import or `export *`, which could. A helper no suite imports would otherwise hold tests that never run
 #      (#267). A bare global test() in a helper is a type error, so every helper must be in the program
-#      `bun run typecheck` checks (tsc --listFilesOnly; it needs bun install).
+#      `bun run typecheck` checks (tsc --listFilesOnly; it needs bun install), and not a .d.ts. A helper takes
+#      nothing from node:test, @jest/globals or vitest.
 # It guards against accidents, not evasion: a specifier built at run time (`"bun:" + "test"`) is not seen.
 # Names are compared as bytes, extensions and suffixes without regard to case (Bun collects x.TEST.TS), and read
 # NUL-delimited, so a name Git would quote (non-ASCII, a tab) is seen as it is. A tracked name with a newline in
@@ -90,7 +92,7 @@ while IFS= read -r rel; do
     ../*) full=${rel#../} ;;
     *) full=evalup/$rel ;;
   esac
-  if printf '%s\n' "$rel" | grep -qiE "$COLLECTED" || { [ -f "$top/$full" ] && grep -qE "[\"'\`]bun:test[\"'\`]" "$top/$full"; }; then
+  if printf '%s\n' "$rel" | grep -qiE "$COLLECTED" || { [ -f "$top/$full" ] && grep -qE "[\"'\`](bun:test|node:test|@jest/globals|vitest)[\"'\`]" "$top/$full"; }; then
     printf '%s\n' "$rel"
   fi
 done < "$tmp/tracked" | sort -u > "$tmp/must"
@@ -114,6 +116,11 @@ while IFS= read -r h; do
     }
     {
       s = $0; refs = 0; good = 0; bad = ""; comment = 0
+      # the other runners Bun maps to bun:test have no allowlist: a helper takes nothing from them
+      if (match(s, /["\047`](node:test|@jest\/globals|vitest)["\047`]/)) {
+        print file ": takes " substr(s, RSTART + 1, RLENGTH - 2) ", which Bun runs as bun:test; a helper uses bun:test"
+        next
+      }
       t = s
       while (match(t, /["\047`]bun:test["\047`]/)) { refs++; t = substr(t, RSTART + RLENGTH) }
       t = s
@@ -168,16 +175,19 @@ report "listed but missing from the working tree" "$tmp/x8"
 grep -iE "$COLLECTED" "$tmp/helpers" > "$tmp/x5" || true
 report "named as bun test collects, so they belong in test-files.txt, not test-helpers.txt" "$tmp/x5"
 # Every helper must be a file tsc checks, where a bare global test() is a type error (TS2593): not .js, not
-# outside tsconfig.json's include unless a checked file imports it. tsc prints the path as it was reached, which
+# outside tsconfig.json's include unless a checked file imports it, and not a declaration file (.d.ts), which is
+# in the program but skipLibCheck leaves unchecked. tsc is started as bun run typecheck starts it, so Bun is its
+# node (bunfig.toml), and no Node is needed. tsc prints the path as it was reached, which
 # may be the logical one (/tmp/x) or the physical one (/private/tmp/x), so either is accepted.
 here=$(pwd -P); logical=$(pwd -L)
-if ./node_modules/.bin/tsc -p tsconfig.json --listFilesOnly > "$tmp/tsc" 2> "$tmp/tsc.err"; then
+if bun run --silent typecheck --listFilesOnly > "$tmp/tsc" 2> "$tmp/tsc.err"; then
   while IFS= read -r h; do
     [ -f "$h" ] || continue
+    if printf '%s\n' "$h" | grep -qiE '\.d\.[cm]?ts$'; then printf '%s\n' "$h"; continue; fi
     grep -qxF -e "$here/$h" -e "$logical/$h" "$tmp/tsc" || printf '%s\n' "$h"
   done < "$tmp/helpers" > "$tmp/x9"
 else
-  { echo "tsc -p tsconfig.json --listFilesOnly failed (run bun install first):"; cat "$tmp/tsc.err"; } > "$tmp/x9"
+  { echo "bun run typecheck --listFilesOnly failed (run bun install first):"; cat "$tmp/tsc.err"; } > "$tmp/x9"
 fi
 report "helpers bun run typecheck does not check, so a global test() in them would not be refused" "$tmp/x9"
 comm -12 "$tmp/tests" "$tmp/helpers" > "$tmp/x6"; report "in both lists" "$tmp/x6"
