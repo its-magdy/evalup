@@ -44,10 +44,11 @@ no comment in the clause (`expect`, `expectTypeOf`, the hooks,
 `onTestFinished`, `spyOn`, `mock`, `setSystemTime`, `setDefaultTimeout`; the
 list is in the script), plus type-only Capitalized names like `type Mock`: a
 `describe`/`test`/`it` (or a namespace import) in a helper no suite imports
-would never run. No test globals (`bun-types/test-globals`, `@types/jest`) may
-enter the typecheck program, so a bare `test()` stays a type error;
-`tests-ts/support/no-test-globals.ts` fails typecheck if one does. Every
-listed file must also exist in the working tree. To run the check locally:
+would never run. No test globals (`bun-types/test-globals`, `@types/jest`,
+`vitest/globals`) may enter the typecheck program, so a bare `test()` stays a
+type error; `tests-ts/support/no-test-globals.ts` fails typecheck if one does.
+Every listed file must also exist in the working tree. To run the check
+locally:
 `bun run test --reporter=junit --reporter-outfile=/tmp/junit.xml && sh tests-ts/check-test-files.sh /tmp/junit.xml`.
 
 Some tests start Python, because their subject is Python: function mode's
