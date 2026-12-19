@@ -132,6 +132,30 @@ describe("start", () => {
     expect(await child.readline()).toBe("");
   });
 
+  test("communicate's timeout covers the pipes: a grandchild holding them open does not outlast it", async () => {
+    // Sol's review of #255: the deadline stopped when the direct child exited, and a 0.5 s timeout returned after
+    // the grandchild's 2 s. The shell prints its grandchild's pid, exits at once, and leaves it holding both pipes.
+    const child = start(["/bin/sh", "-c", "sleep 5 & echo $!"]);
+    const grandchild = Number((await child.readline("stdout", 5)).trim());
+    try {
+      const started = performance.now();
+      let caught: unknown;
+      try {
+        await child.communicate(0.5);
+      } catch (e) {
+        caught = e;
+      }
+      expect(caught).toBeInstanceOf(TimeoutExpired);
+      expect(performance.now() - started).toBeLessThan(4000); // the grandchild sleeps 5 s
+    } finally {
+      try {
+        process.kill(grandchild, "SIGKILL");
+      } catch {
+        // already gone
+      }
+    }
+  });
+
   test("a last line without a newline, then the end", async () => {
     const child = start(js("process.stdout.write('tail')"));
     expect(await child.readline()).toBe("tail");

@@ -822,4 +822,3 @@ describe("TestConversationCases", () => {
     assertNotIn("echo_assertion", fx.codes((await fx.validate([c]))[1]));
   });
 });
-

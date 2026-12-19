@@ -831,19 +831,20 @@ describe("TestFunctionMode", () => {
   });
 
   test("test_latency_is_rounded_to_3_places", async () => {
-    // The app swaps time.time for one call, so the worker's end reading is 0.01151 s past the app's own reading,
-    // which follows the worker's start by microseconds: 0.012 at 3 places (0.013 if that gap passes ~1 ms under
-    // load), 0.01 at 2, and many digits unrounded.
+    // Both clock readings are the app's: time.time is frozen at T from the module's import (before the worker's
+    // start reading), and the call makes the next reading T + 0.0123456 and puts the real clock back. So latency is
+    // 0.012 exactly at 3 places, 0.01 at 2, and many digits unrounded, whatever the scheduler does (Sol's review of
+    // #255: one real reading between the two left a pause in the result).
     writeModule("import time\n" +
+      "_real = time.time\n" +
+      "_T = _real()\n" +
+      "time.time = lambda: _T\n" +
       "def handle(request):\n" +
-      "    real = time.time\n" +
-      "    t0 = real()\n" +
-      "    time.time = lambda: (setattr(time, 'time', real), t0 + 0.01151)[1]\n" +
+      "    time.time = lambda: (setattr(time, 'time', _real), _T + 0.0123456)[1]\n" +
       "    return 'ok'\n");
     const [rc, , proc] = await fx.invoke(functionPlan());
     assertEqual(rc, 0, proc.stdout + proc.stderr);
-    const latency = getIn(fx.read("cases", "c-0001", "response.json"), "latency_s");
-    assertTrue(latency === 0.012 || latency === 0.013, `latency_s ${String(latency)}`);
+    assertEqual(getIn(fx.read("cases", "c-0001", "response.json"), "latency_s"), 0.012);
   });
 
   test("test_the_same_5xx_in_another_key_order_is_flagged", async () => {
@@ -1054,4 +1055,3 @@ describe("TestResume", () => {
     assertIn("no run here to resume", getIn(payload, "error"));
   });
 });
-

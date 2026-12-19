@@ -209,7 +209,9 @@ jobs:
       - run: bun run lint:ts
       # --timeout as a flag: Bun 1.4.3 ignores bunfig.toml's [test] timeout.
       # 30 s is a floor for the tests that start CLIs; a test that waits on
-      # purpose sets its own. --parallel runs files in isolated workers.
+      # purpose sets its own. --parallel runs files in isolated workers. A
+      # file Bun would not collect never runs here, so test_files.test.ts
+      # fails when a file that declares tests has a name Bun skips.
       - run: bun test --parallel --timeout=30000
 
   # The one check main-guard requires. Requiring each job by name breaks the

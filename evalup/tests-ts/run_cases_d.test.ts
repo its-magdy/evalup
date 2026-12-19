@@ -1256,4 +1256,3 @@ describe("TestOneWaitPerCase", () => {
     assertEqual(getIn(payload, "wait_floor_s"), cls.QUIET_MS / 1000.0);
   });
 });
-

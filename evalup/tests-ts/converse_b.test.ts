@@ -874,4 +874,3 @@ describe("TestReviewFindings", () => {
     assertEqual(at(s, "labels", "owner", "by"), "Pat Owner");
   });
 });
-

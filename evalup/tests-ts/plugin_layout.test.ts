@@ -623,4 +623,3 @@ describe("TestFirstSessionFlow", () => {
     assertIn("main.py", await status(), "user work was hidden");
   });
 });
-

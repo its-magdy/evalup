@@ -85,18 +85,33 @@ describe("HttpApp", () => {
   });
 
   test("a slow handler does not hold up another request", async () => {
+    // By order, not the clock (Sol's review of #255): /slow is inside its handler and held there until /fast has
+    // been answered, so /fast can only finish if the server serves it while /slow is in flight.
+    let entered: () => void = () => undefined;
+    const slowIn = new Promise<void>((r) => (entered = r));
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((r) => (release = r));
     const app = await new HttpApp(async (req) => {
-      if (req.path === "/slow") await Bun.sleep(1500);
+      if (req.path === "/slow") {
+        entered();
+        await held;
+      }
       return { status: 200, headers: [["Content-Length", "2"]], body: "ok" };
     }).start();
     try {
-      const slow = exchange(app.port, "GET /slow HTTP/1.0\r\n\r\n");
-      const t0 = Date.now();
+      let slowDone = false;
+      const slow = exchange(app.port, "GET /slow HTTP/1.0\r\n\r\n").then((got) => {
+        slowDone = true;
+        return got;
+      });
+      await slowIn;
       const fast = await exchange(app.port, "GET /fast HTTP/1.0\r\n\r\n");
-      expect(Date.now() - t0).toBeLessThan(1000);
       expect(fast).toEndWith("ok");
+      expect(slowDone).toBe(false);
+      release();
       expect(await slow).toEndWith("ok");
     } finally {
+      release();
       await app.close();
     }
   });

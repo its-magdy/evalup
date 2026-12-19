@@ -114,6 +114,7 @@ export class Child {
   private readonly offsets = { stdout: 0, stderr: 0 };
   private readonly eof = { stdout: false, stderr: false };
   private readonly drained: Promise<void>;
+  private readonly readers: { cancel(): Promise<void> }[] = [];
   private waiters: (() => void)[] = [];
 
   constructor(argv: string[], opts: RunOptions = {}) {
@@ -138,6 +139,7 @@ export class Child {
 
   private async drain(which: "stdout" | "stderr"): Promise<void> {
     const reader = this.proc[which].getReader();
+    this.readers.push(reader);
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -180,13 +182,29 @@ export class Child {
   }
 
   /** Popen.communicate(timeout): waits for the child and its pipes to close, and returns what was not read yet.
-   * On a timeout the child is killed (as subprocess.run does) and the promise rejects with TimeoutExpired. */
+   * One deadline covers both, as Python's does: a child that exits while a grandchild holds its pipes open still
+   * times out. On a timeout the child is killed (as subprocess.run does), the pending reads are cancelled, and the
+   * promise rejects with TimeoutExpired. */
   async communicate(timeoutS?: number): Promise<RunResult> {
+    const deadline = timeoutS === undefined ? undefined : performance.now() + timeoutS * 1000;
     try {
       await this.wait(timeoutS);
+      if (deadline !== undefined) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeout = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new TimeoutExpired(this.argv, timeoutS ?? 0)),
+            Math.max(0, deadline - performance.now()));
+        });
+        try {
+          await Promise.race([this.drained, timeout]);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
     } catch (err) {
       this.kill("SIGKILL");
       await this.proc.exited;
+      if (err instanceof TimeoutExpired) for (const r of this.readers) void r.cancel().catch(() => undefined);
       throw err;
     }
     await this.drained;
