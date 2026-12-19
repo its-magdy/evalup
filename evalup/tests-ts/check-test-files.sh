@@ -86,7 +86,7 @@ while IFS= read -r rel; do
     ../*) full=${rel#../} ;;
     *) full=evalup/$rel ;;
   esac
-  if printf '%s\n' "$rel" | grep -qiE "$COLLECTED" || grep -qE "[\"'\`]bun:test[\"'\`]" "$top/$full"; then
+  if printf '%s\n' "$rel" | grep -qiE "$COLLECTED" || { [ -f "$top/$full" ] && grep -qE "[\"'\`]bun:test[\"'\`]" "$top/$full"; }; then
     echo "$rel"
   fi
 done < "$tmp/tracked" | sort -u > "$tmp/must"
