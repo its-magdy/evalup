@@ -599,7 +599,8 @@ describe("TestCookieStyle", () => {
     assertEqual(at(fx.read("cases", "c-convo-01", "verdict.json"), "verdict"), "pass");
   });
 
-  test("test_cookie_style_needs_http", async () => {
+  // Function mode in the name: pre-flight starts the worker before it refuses the style, so CI's worker job runs it.
+  test("test_cookie_style_needs_http_not_function_mode", async () => {
     const plan = withConversation(makePlan(fx.state, fx.app.baseUrl), { style: "cookie" });
     writeFileSync(join(fx.tmp, "cookie_entry.py"), "def handle(request):\n    return 'hi'\n");
     put(dict(plan, "adapter"), "app", { name: "fake", repo: fx.tmp });

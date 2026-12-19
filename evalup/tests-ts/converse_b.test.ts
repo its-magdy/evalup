@@ -748,7 +748,9 @@ describe("TestPreflightAndScenario", () => {
     writeJson(join(fx.state, "adapter.json"), adapter);
     const [rc, out] = await fx.start();
     assertEqual(rc, 3, dumps(out));
-    assertIn("mode: function", at(out, "error"));
+    // The history refusal itself, not just any message naming the mode: a worker that cannot start says
+    // "invocation.mode: function cannot start Python", which also names it.
+    assertIn("keeps the conversation inside this process", at(out, "error"));
   });
 
   test("test_scenario_shape", async () => {
