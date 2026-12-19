@@ -116,8 +116,9 @@ pass's walls (`judge-run.md` §8) hold as built, and these are added:
   `flags withheld: <simulator key / rubric sha> was measured and did not
   meet its bar (<why>)`, where `<why>` is the entry's `bar_met_why`, else
   its `comment`, with no parenthesis when it has neither (#227). That is wording only: the same flags are withheld
-  either way, and such an entry licenses nothing. Editing the rubric, changing the simulator's agent file
-  or changing the model behind either alias therefore hides the flags
+  either way, and such an entry licenses nothing. Editing the rubric,
+  changing the simulator's agent file or changing the model behind either
+  alias therefore hides the flags
   until the new triple has its own measurement.
   A transcript is in the **no-reply group** when its `replies` list is
   empty and its status is `approval_interrupt` (#215). No simulator output
@@ -487,8 +488,8 @@ the design left open, decided by the Fable delegate:
   `n_faults_distinct`, `precision`, `prevalence`, `recall`,
   `recall_predicted_visible`, `false_flag_rate`, `apps` and `comment`,
   may carry `bar_met_why` (why `bar_met` is not `true`, printed in the
-  withheld line), and may carry `no_reply` with the same numbers for that group plus
-  `transcripts`.
+  withheld line), and may carry `no_reply` with the same numbers for
+  that group plus `transcripts`.
 - **The shipped file since the 2026-12-08 miss.** Two entries, both from attempt 4
   (2026-12-02). The first holds the opus simulator key with `bar_met:
   false`: its top-level numbers are attempt 4's keyed group, kept as a

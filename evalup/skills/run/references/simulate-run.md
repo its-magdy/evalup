@@ -55,8 +55,9 @@ only as an accepted replay. Never compare two runs' simulated sections.
   judge with `goal-reached` v4 (2026-12-08) missed its bar, so every
   transcript a simulator replied in is withheld. The section says
   `flags withheld: <key> / rubric sha256 <sha> was measured and did not
-  meet its bar (<why>)` for a triple whose entry has `bar_met` not
-  `true`, and `... is unmeasured` for one with no entry. Say which, plainly. Never list, describe or hint at the withheld flags, and never
+  meet its bar (<why>)` for a triple whose matching entry has `bar_met`
+  not `true` (`<why>` is its `bar_met_why`, else its `comment`), and
+  `... is unmeasured` for one with no matching entry. Say which, plainly. Never list, describe or hint at the withheld flags, and never
   read them out of `judged.json` yourself: a withheld flag is not a
   finding. The transcripts are still there to read as 2a's.
 - A conversation that ended on an approval interrupt before any
