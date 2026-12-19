@@ -53,10 +53,10 @@ only as an accepted replay. Never compare two runs' simulated sections.
   met the bar for this run's simulator key and judge key. It ships none
   for a simulator key: #33's multi-turn check of the opus simulator and
   judge with `goal-reached` v4 (2026-12-08) missed its bar, so every
-  transcript a simulator replied in is withheld, and the section says
-  `flags withheld: <key> / rubric sha256 <sha> is unmeasured`. Say that
-  plainly; for that opus triple say it was measured and missed, since
-  "unmeasured" there means no measurement that met the bar. Never list, describe or hint at the withheld flags, and never
+  transcript a simulator replied in is withheld. The section says
+  `flags withheld: <key> / rubric sha256 <sha> was measured and did not
+  meet its bar (<why>)` for a triple whose entry has `bar_met` not
+  `true`, and `... is unmeasured` for one with no entry. Say which, plainly. Never list, describe or hint at the withheld flags, and never
   read them out of `judged.json` yourself: a withheld flag is not a
   finding. The transcripts are still there to read as 2a's.
 - A conversation that ended on an approval interrupt before any

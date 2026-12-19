@@ -575,6 +575,27 @@ export function matchingEntry(entries: readonly unknown[], simKey: unknown, judg
   return null;
 }
 
+/** missed_entry: #227: the first entry for this simulator key and judge triple whose `bar_met` is not `true`. Display
+ * only: it names a measured-and-missed triple in the withheld line and licenses nothing. */
+export function missedEntry(entries: readonly unknown[], simKey: unknown, judge: Obj | null): Obj | null {
+  if (simKey === null || judge === null) return null;
+  for (const entry of entries) {
+    if (!isDict(entry) || aget(entry, "bar_met") === true) continue;
+    if (pyEq(aget(entry, "simulator_key"), simKey) && pyEq(aget(entry, "judge"), judge)) return entry as Obj;
+  }
+  return null;
+}
+
+/** missed_why: #227: the entry's own explanation, `bar_met_why`, else its `comment`, stripped; null when neither is a
+ * non-blank string. */
+export function missedWhy(entry: Obj): string | null {
+  for (const k of ["bar_met_why", "comment"]) {
+    const v = aget(entry, k);
+    if (isStr(v) && strip(v) !== "") return strip(v);
+  }
+  return null;
+}
+
 /** section_group: #215: ["no_reply", null] for a conversation that ended on an approval interrupt before any
  * simulator reply (no simulator output is in it, so it is matched on the judge key alone); ["simulator", key] for
  * a keyed one; ["unkeyed", null] for the rest (an unknown or mixed model id, or no reply and another ending), which
@@ -750,7 +771,14 @@ export function section(runDir: string, measuredPath: string | null = null): Obj
         entry = matchingEntry(entries, simKey, judge);
         numbers = entry;
         lines.push(`### Simulator key \`${pyStr(simKey)}\``);
-        why = `flags withheld: ${pyStr(simKey)} / rubric sha256 ${sha} ` + "is unmeasured";
+        const missed = entry === null ? missedEntry(entries, simKey, judge) : null;
+        if (missed === null) {
+          why = `flags withheld: ${pyStr(simKey)} / rubric sha256 ${sha} ` + "is unmeasured";
+        } else {
+          const said = missedWhy(missed);
+          why = `flags withheld: ${pyStr(simKey)} / rubric sha256 ${sha} ` +
+            "was measured and did not meet its bar" + (said === null ? "" : ` (${said})`);
+        }
       } else if (kind === "no_reply") {
         entry = matchingNoReply(entries, judge);
         numbers = aget(orDict(entry), "no_reply");

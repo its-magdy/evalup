@@ -629,6 +629,217 @@ describe("TestSection", () => {
     }
   }, TIMEOUT);
 
+  // -- #227: a measured-and-missed triple says so, and nothing else changes ---------------------------------------
+
+  // The section with the wording of the withheld line taken out: what remains must be identical across the
+  // unmeasured and the missed cases, so only the words differ.
+  const wordingFree = (sec: Obj): string => {
+    const strip227 = (s: string): string => s
+      .replace(/ was measured and did not meet its bar( \([^\n]*?\))?(?=\.\*\*|$)/g, " WITHHELD")
+      .replace(/ is unmeasured(?=\.\*\*|$)/g, " WITHHELD");
+    return dumps(dict(["flags_shown", sec.get("flags_shown")],
+      ["withheld", (sec.get("withheld") as string[]).map(strip227)],
+      ["markdown", strip227(sec.get("markdown") as string)],
+      ["rest", dict(...[...sec.entries()].filter(([k]) => !["flags_shown", "withheld", "markdown"].includes(k))
+        .map(([k, v]) => [k, v] as [string, unknown]))]), { sortKeys: true });
+  };
+
+  test("test_a_missed_triple_says_measured_with_its_explanation", async () => {
+    const [out] = await t.full();
+    const judged = await t.judge(out);
+    const key = simKey(out) as string;
+    const why = "withdrawn after the multi-turn check: missed item 3";
+    const sec = simRun.section(out, entry(judged, key, [["bar_met", false], ["bar_met_why", why]]));
+    const md = sec.get("markdown") as string;
+    const sha = `${(simRun.judgeTriple(judged) as Obj).get("rubric_sha256") as string}`.slice(0, 12);
+    const line = `flags withheld: ${key} / rubric sha256 ${sha}… was measured and did not meet its bar (${why})`;
+    expect(sec.get("withheld")).toEqual([line]);
+    expect(md).toContain(`**${line}.**`);
+    expect(md).not.toContain("is unmeasured");
+    expect(sec.get("flags_shown")).toEqual([]);
+    expect(md).not.toContain("Measurement: false-flag rate");
+    expect(md).not.toContain("`s-move-a1` — provisional");
+  }, TIMEOUT);
+
+  test("test_a_missed_triple_falls_back_to_its_comment", async () => {
+    const [out] = await t.full();
+    const judged = await t.judge(out);
+    const key = simKey(out) as string;
+    for (const [over, tail] of [
+      [[["bar_met", false]], " (https://example.invalid/33#c)"],
+      [[["bar_met", false], ["bar_met_why", "  "]], " (https://example.invalid/33#c)"],
+      [[["bar_met", false], ["comment", " \t "]], ""],
+      [[["bar_met", false], ["bar_met_why", ""], ["comment", ""]], ""],
+      // `bar_met` missing or not a boolean is not `true`: measured, not licensed.
+      [[["bar_met", null], ["comment", null]], ""],
+      [[["bar_met", "true"], ["comment", 7]], ""],
+    ] as [[string, unknown][], string][]) {
+      const sec = simRun.section(out, entry(judged, key, over));
+      const w = sec.get("withheld") as string[];
+      expect(w.length).toBe(1);
+      expect(w[0]?.endsWith(`was measured and did not meet its bar${tail}`)).toBe(true);
+      expect(sec.get("flags_shown")).toEqual([]);
+    }
+    const path = entry(judged, key, [["bar_met", false]]);
+    const doc = jd(readText(path));
+    for (const e of doc.get("entries") as Obj[]) e.delete("bar_met");
+    writeFileSync(path, dumps(doc));
+    const sec = simRun.section(out, path);
+    expect((sec.get("withheld") as string[])[0]).toContain("was measured and did not meet its bar");
+    expect(sec.get("flags_shown")).toEqual([]);
+  }, TIMEOUT);
+
+  test("test_the_first_missed_entry_for_a_triple_is_the_one_printed", async () => {
+    const [out] = await t.full();
+    const judged = await t.judge(out);
+    const key = simKey(out) as string;
+    const path = entry(judged, key, [["bar_met", false], ["bar_met_why", "first"]]);
+    const first = ((jd(readText(path)).get("entries") as Obj[])[0]) as Obj;
+    const second = jd(dumps(first));
+    second.set("bar_met_why", "second");
+    writeFileSync(path, dumps(dict(["schema", simRun.MEASURED_SCHEMA], ["entries", [first, second]])));
+    const w = simRun.section(out, path).get("withheld") as string[];
+    expect(w.length).toBe(1);
+    expect(w[0]?.endsWith("did not meet its bar (first)")).toBe(true);
+  }, TIMEOUT);
+
+  test("test_an_unresolved_judge_overrides_the_missed_wording", async () => {
+    const [out] = await t.full();
+    const judged = await t.judge(out);
+    const key = simKey(out) as string;
+    const measured = entry(judged, key, [["bar_met", false], ["bar_met_why", "why"]]);
+    const jpath = join(out, "simulations", "judge", "judged.json");
+    const doc = jd(readText(jpath));
+    (doc.get("judge") as Obj).delete("resolved_model_id");
+    writeFileSync(jpath, dumps(doc));
+    const sec = simRun.section(out, measured);
+    expect(sec.get("withheld")).toEqual(["flags withheld: the judge model is unresolved, so the triple is unknown"]);
+    expect(sec.get("flags_shown")).toEqual([]);
+    expect(sec.get("markdown") as string).not.toContain("was measured");
+  }, TIMEOUT);
+
+  test("test_no_entry_for_the_triple_still_says_unmeasured", async () => {
+    const [out] = await t.full();
+    const judged = await t.judge(out);
+    const key = simKey(out) as string;
+    // A missed entry for another simulator key or another rubric sha is not this triple's.
+    for (const over of [
+      [["bar_met", false], ["simulator_key", key.replaceAll("|1", "|2")]],
+      [["bar_met", false], ["judge", triple(judged, ["rubric_sha256", "cd".repeat(32)])]],
+      [["bar_met", false], ["judge", triple(judged, ["model_id", "other-model"])]],
+      [["bar_met", false], ["simulator_key", null]],
+    ] as [string, unknown][][]) {
+      const sec = simRun.section(out, entry(judged, key, over));
+      const w = sec.get("withheld") as string[];
+      expect(w.length).toBe(1);
+      expect(w[0]?.endsWith("is unmeasured")).toBe(true);
+      expect(sec.get("markdown") as string).not.toContain("was measured");
+      expect(sec.get("flags_shown")).toEqual([]);
+    }
+  }, TIMEOUT);
+
+  test("test_a_licensed_triple_shows_flags_even_beside_a_missed_entry", async () => {
+    const [out] = await t.full();
+    const judged = await t.judge(out);
+    const key = simKey(out) as string;
+    const licensed = simRun.section(out, entry(judged, key));
+    expect(licensed.get("flags_shown")).toEqual(["s-move-a1"]);
+    expect(licensed.get("withheld")).toEqual([]);
+    // A missed entry listed before the licensed one changes nothing: the licence wins, in either order.
+    const path = entry(judged, key);
+    const doc = jd(readText(path));
+    const good = (doc.get("entries") as Obj[])[0] as Obj;
+    const bad = jd(dumps(good));
+    bad.set("bar_met", false);
+    for (const order of [[bad, good], [good, bad]]) {
+      writeFileSync(path, dumps(dict(["schema", simRun.MEASURED_SCHEMA], ["entries", order])));
+      const sec = simRun.section(out, path);
+      expect(sec.get("flags_shown")).toEqual(["s-move-a1"]);
+      expect(sec.get("withheld")).toEqual([]);
+      expect(sec.get("markdown") as string).toBe(licensed.get("markdown") as string);
+    }
+  }, TIMEOUT);
+
+  test("test_missed_and_unmeasured_differ_only_in_wording", async () => {
+    const [out] = await t.full();
+    const judged = await t.judge(out);
+    const key = simKey(out) as string;
+    const unmeasured = simRun.section(out, entry(judged, key.replaceAll("|1", "|2"), [["bar_met", false]]));
+    const missed = simRun.section(out, entry(judged, key, [["bar_met", false], ["bar_met_why", "a (b) c"]]));
+    expect(unmeasured.get("markdown")).not.toBe(missed.get("markdown"));
+    expect(wordingFree(missed)).toBe(wordingFree(unmeasured));
+    // The fixture is one keyed group, so each withheld line is that group's.
+    for (const sec of [unmeasured, missed]) {
+      for (const w of sec.get("withheld") as string[]) {
+        expect(w.startsWith(`flags withheld: ${key} /`)).toBe(true);
+      }
+    }
+  }, TIMEOUT);
+
+  test("test_missed_entry_helpers", () => {
+    const judge = dict(["judge_version", 1], ["model_id", "m"], ["rubric_id", simRun.RUBRIC_ID],
+      ["rubric_version", 4], ["rubric_sha256", "ab".repeat(32)]);
+    const e = (over: [string, unknown][]): Obj => {
+      const d = dict(["simulator_key", "k"], ["judge", jd(dumps(judge))], ["bar_met", false]);
+      for (const [k, v] of over) d.set(k, v);
+      return d;
+    };
+    const missed = e([["comment", "c"]]);
+    expect(simRun.missedEntry([missed], "k", judge)).toBe(missed);
+    expect(simRun.missedEntry([e([["bar_met", true]])], "k", judge)).toBeNull();
+    expect(simRun.missedEntry([missed], "other", judge)).toBeNull();
+    expect(simRun.missedEntry([missed], null, judge)).toBeNull();
+    expect(simRun.missedEntry([missed], "k", null)).toBeNull();
+    expect(simRun.missedEntry(["x", null, missed], "k", judge)).toBe(missed);
+    expect(simRun.missedWhy(e([["bar_met_why", "w"], ["comment", "c"]]))).toBe("w");
+    expect(simRun.missedWhy(e([["comment", "c"]]))).toBe("c");
+    expect(simRun.missedWhy(e([]))).toBeNull();
+    expect(simRun.missedWhy(e([["bar_met_why", "  padded  "]]))).toBe("padded");
+    for (const bm of [null, "true", 1, undefined]) {
+      const d = e([]);
+      if (bm === undefined) d.delete("bar_met");
+      else d.set("bar_met", bm);
+      expect(simRun.missedEntry([d], "k", judge)).toBe(d);
+    }
+    for (const [k, v] of [["judge_version", 2], ["model_id", "n"], ["rubric_id", "other"], ["rubric_version", 3],
+      ["rubric_sha256", "cd".repeat(32)]] as [string, string | number][]) {
+      const j = jd(dumps(judge));
+      j.set(k, v);
+      expect(simRun.missedEntry([e([["judge", j]])], "k", judge)).toBeNull();
+    }
+  });
+
+  test("test_the_shipped_missed_triple_reads_measured", () => {
+    // The shipped opus entry, the case #227 was opened for: its own triple reads as measured, with its reason.
+    const entries = jd(readText(join(ROOT, "simulations-measured.json"))).get("entries") as Obj[];
+    const keyed = entries.find((x) => x.get("simulator_key") !== null) as Obj;
+    expect(simRun.matchingEntry(entries, keyed.get("simulator_key"), keyed.get("judge") as Obj)).toBeNull();
+    const missed = simRun.missedEntry(entries, keyed.get("simulator_key"), keyed.get("judge") as Obj);
+    expect(missed).toBe(keyed);
+    expect(simRun.missedWhy(keyed)).toBe(keyed.get("bar_met_why") as string);
+    expect(simRun.missedWhy(keyed)).toContain("multi-turn check");
+  });
+
+  test("test_the_shipped_missed_entry_prints_through_section", async () => {
+    // The shipped opus entry, rekeyed onto the fixture's triple (the fixture cannot carry the opus key), printed by
+    // section(): its own bar_met_why, and no flag.
+    const [out] = await t.full();
+    const judged = await t.judge(out);
+    const key = simKey(out) as string;
+    const shipped = (jd(readText(join(ROOT, "simulations-measured.json"))).get("entries") as Obj[])
+      .find((x) => x.get("simulator_key") !== null) as Obj;
+    shipped.set("simulator_key", key);
+    shipped.set("judge", simRun.judgeTriple(judged));
+    const path = join(t.tmp, "measured.json");
+    writeFileSync(path, dumps(dict(["schema", simRun.MEASURED_SCHEMA], ["entries", [shipped]])));
+    const sec = simRun.section(out, path);
+    const sha = ((simRun.judgeTriple(judged) as Obj).get("rubric_sha256") as string).slice(0, 12);
+    expect(sec.get("withheld")).toEqual([`flags withheld: ${key} / rubric sha256 ${sha}… was measured and did not ` +
+      `meet its bar (${shipped.get("bar_met_why") as string})`]);
+    expect(sec.get("flags_shown")).toEqual([]);
+    expect(sec.get("markdown") as string).not.toContain("Measurement: false-flag rate");
+  }, TIMEOUT);
+
   test("test_token_growth_is_reported", async () => {
     const [out] = await t.full();
     const sec = simRun.section(out);
@@ -727,6 +938,10 @@ describe("TestSection", () => {
       const sec = simRun.section(out, entry(judged, key, [["no_reply", noReplyBlock()], ...over]));
       expect(sec.get("flags_shown") as string[]).not.toContain("s-card-a1");
       expect(sec.get("markdown") as string).toContain(NO_REPLY_WITHHELD);
+      // #227 rewords only the simulator group: the no-reply group's line still says unmeasured.
+      const noReply = (sec.get("withheld") as string[]).filter((w) => w.includes(NO_REPLY_WITHHELD));
+      expect(noReply.length).toBe(1);
+      expect(noReply[0]?.endsWith("is unmeasured")).toBe(true);
     }
   }, TIMEOUT);
 
