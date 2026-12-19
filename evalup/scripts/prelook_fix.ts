@@ -712,8 +712,8 @@ export function restore(saved: Map<string, SavedFile>): string[] {
 /** One --apply at a time per dataset (#253): two at once interleaved, and the first one's restore put back the
  * dataset.yaml it had saved before the second ran, leaving the second's sealed case changed without its record. An
  * exclusive flock(2) on the datasets/ directory itself (no lock file is left in the app's tree, and a read-only
- * datasets/ still locks), LOCK_NB: held elsewhere is a refusal, exit 2, before anything is read or written. The fd is
- * returned for main to close; null on Windows, where Python's fcntl takes no lock either. */
+ * datasets/ still locks), LOCK_NB: held elsewhere is a refusal, exit 2, before the suite is read or anything is
+ * written. The fd is returned for main to close; null on Windows, where Python's fcntl takes no lock either. */
 export function lockDataset(stateDir: string): number | null {
   const libc = lockLibc("prelook_fix");
   if (libc === null) return null;

@@ -853,6 +853,7 @@ describe("TestPrelookFix", () => {
     expect(code).toBe(2);
     expect(String(errorOf(stdout))).toStartWith(`refused: cannot lock ${join(state, "datasets")} (`);
     expect(String(errorOf(stdout))).toEndWith("); nothing was written");
+    expect(String(errorOf(stdout))).not.toContain("[Errno");
     expect(readFileSync(join(state, "datasets"), "utf8")).toBe("not a directory\n");
   });
 
