@@ -35,8 +35,8 @@ code under `tests-ts/`) in `tests-ts/test-helpers.txt`. CI's
 imports `bun:test` or has a name Bun collects to be in one of the two. It
 reads names and imports, never code, so a test file renamed, moved or hidden
 where Bun does not collect it fails CI instead of silently never running. A
-helper is a `.ts` file that takes from `bun:test` only named imports that
-cannot register a test (`expect`, `expectTypeOf`, the hooks, `onTestFinished`,
+helper is a `.ts` file that takes from `bun:test` only names that cannot
+register a test, imported or re-exported by name (`expect`, `expectTypeOf`, the hooks, `onTestFinished`,
 `spyOn`, `mock`, `setSystemTime`, `setDefaultTimeout`; the list is in the
 script): a `describe`/`test`/`it` (or a namespace import) in a helper no suite
 imports would never run. Every listed

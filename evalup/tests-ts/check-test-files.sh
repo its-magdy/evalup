@@ -112,9 +112,9 @@ while IFS= read -r h; do
       t = s
       while (match(t, /["\047`]bun:test["\047`]/)) { refs++; t = substr(t, RSTART + RLENGTH) }
       t = s
-      while (match(t, /(^|[^A-Za-z0-9_$.])(import|export)[ ]+(type[ ]+)?\{[^}]*\}[ ]*from[ ]*["\047]bun:test["\047]/)) {
+      while (match(t, /(^|[^A-Za-z0-9_$.])(import|export)[ ]*(type[ ]*)?\{[^}]*\}[ ]*from[ ]*["\047]bun:test["\047]/)) {
         stmt = substr(t, RSTART, RLENGTH); t = substr(t, RSTART + RLENGTH)
-        typeonly = stmt ~ /(import|export)[ ]+type[ ]+\{/
+        typeonly = stmt ~ /(import|export)[ ]*type[ ]*\{/
         body = stmt; sub(/^[^{]*\{/, "", body); sub(/\}.*$/, "", body)
         n = split(body, names, ",")
         clean = 1
