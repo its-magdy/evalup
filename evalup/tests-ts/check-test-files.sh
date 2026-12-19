@@ -16,8 +16,8 @@
 #   4. a helper takes from bun:test only named imports that cannot register a test (expect, the hooks, spies and
 #      mocks), imported or re-exported by name: no describe/test/it, and no namespace, default, require, dynamic
 #      import or `export *`, which could. A helper no suite imports would otherwise hold tests that never run
-#      (#267). A bare global test() in a helper is a type error, because `bun run typecheck` covers every .ts under
-#      tests-ts/; a helper must therefore be .ts.
+#      (#267). A bare global test() in a helper is a type error, so every helper must be in the program
+#      `bun run typecheck` checks (tsc --listFilesOnly; it needs bun install).
 # It guards against accidents, not evasion: a specifier built at run time (`"bun:" + "test"`) is not seen.
 # Names are compared as bytes, extensions and suffixes without regard to case (Bun collects x.TEST.TS), and read
 # NUL-delimited, so a name Git would quote (non-ASCII, a tab) is seen as it is. A tracked name with a newline in
@@ -96,8 +96,9 @@ while IFS= read -r rel; do
 done < "$tmp/tracked" | sort -u > "$tmp/must"
 
 # A helper's bun:test imports: every quoted "bun:test" in it must be the specifier of `import {...} from` or
-# `export {...} from` (either may be `type`-only) whose names are all in the allowlist below (a `type X` entry is
-# erased, so it is allowed too), with no comment anywhere in the clause.
+# `export {...} from` whose names are all in the allowlist below (a type-only Capitalized name, `type Mock` or
+# `import type { Mock }`, is erased, so it is allowed too), with no comment anywhere in the clause and no brace
+# inside it (a { from a comment cannot open it).
 # Each such clause explains its own specifier and no other, so a clean clause quoted in a comment passes (it
 # imports nothing) but can never cover another reference. Any other quoted "bun:test" fails, on purpose, even
 # in a comment: so does `const m = "bun:test"; await import(m)`. Write it unquoted in prose. Read from the
@@ -116,7 +117,7 @@ while IFS= read -r h; do
       t = s
       while (match(t, /["\047`]bun:test["\047`]/)) { refs++; t = substr(t, RSTART + RLENGTH) }
       t = s
-      while (match(t, /(^|[^A-Za-z0-9_$.])(import|export)[ ]*(type[ ]*)?\{[^}]*\}[ ]*from[ ]*["\047]bun:test["\047]/)) {
+      while (match(t, /(^|[^A-Za-z0-9_$.])(import|export)[ ]*(type[ ]*)?\{[^{}]*\}[ ]*from[ ]*["\047]bun:test["\047]/)) {
         stmt = substr(t, RSTART, RLENGTH); t = substr(t, RSTART + RLENGTH)
         typeonly = stmt ~ /^[^A-Za-z0-9_$.]?(import|export)[ ]*type[ ]*\{/
         body = stmt; sub(/^[^{]*\{/, "", body); sub(/\}.*$/, "", body)
@@ -130,7 +131,11 @@ while IFS= read -r h; do
         clean = !good_skip
         for (j = 1; j <= n; j++) {
           name = names[j]; gsub(/^ +| +$/, "", name)
-          if (name == "" || typeonly || name ~ /^type /) continue
+          if (name == "") continue
+          # `type` (the clause or the entry) exempts only a Capitalized name: every value bun:test exports, and so
+          # every one that registers a test, is lowercase, so a `type` taken from a comment exempts nothing that
+          # matters (Sol, re-checking #271 a fourth time)
+          if (name ~ /^type [A-Z]/ || (typeonly && name ~ /^[A-Z]/)) continue
           sub(/ .*$/, "", name)
           if (!(name in ok)) { clean = 0; bad = bad " " name }
         }
@@ -162,8 +167,19 @@ while IFS= read -r f; do [ -f "$f" ] || printf '%s\n' "$f"; done < "$tmp/listed"
 report "listed but missing from the working tree" "$tmp/x8"
 grep -iE "$COLLECTED" "$tmp/helpers" > "$tmp/x5" || true
 report "named as bun test collects, so they belong in test-files.txt, not test-helpers.txt" "$tmp/x5"
-grep -vE '\.ts$' "$tmp/helpers" > "$tmp/x9" || true
-report "helpers must be .ts, so bun run typecheck refuses a global test() in them" "$tmp/x9"
+# Every helper must be a file tsc checks, where a bare global test() is a type error (TS2593): not .js, not
+# outside tsconfig.json's include unless a checked file imports it. tsc prints the path as it was reached, which
+# may be the logical one (/tmp/x) or the physical one (/private/tmp/x), so either is accepted.
+here=$(pwd -P); logical=$(pwd -L)
+if ./node_modules/.bin/tsc -p tsconfig.json --listFilesOnly > "$tmp/tsc" 2> "$tmp/tsc.err"; then
+  while IFS= read -r h; do
+    [ -f "$h" ] || continue
+    grep -qxF -e "$here/$h" -e "$logical/$h" "$tmp/tsc" || printf '%s\n' "$h"
+  done < "$tmp/helpers" > "$tmp/x9"
+else
+  { echo "tsc -p tsconfig.json --listFilesOnly failed (run bun install first):"; cat "$tmp/tsc.err"; } > "$tmp/x9"
+fi
+report "helpers bun run typecheck does not check, so a global test() in them would not be refused" "$tmp/x9"
 comm -12 "$tmp/tests" "$tmp/helpers" > "$tmp/x6"; report "in both lists" "$tmp/x6"
 report "helpers that could register tests, which run only if a suite imports them; move them to a test file" "$tmp/x7"
 [ "$status" -ne 0 ] ||
