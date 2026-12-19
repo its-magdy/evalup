@@ -28,11 +28,13 @@ in package.json's `test` script, the same one CI passes. A test that waits on
 purpose sets its own limit. It is both the fast loop and the conclusive run:
 CI's `ts` job runs the same command.
 
-A new test file goes in `tests-ts/test-files.txt` too. CI checks that list
-against the files `bun test` ran and against every tracked file that imports
-`bun:test` and declares tests (`tests-ts/check-test-files.sh`), so a file
-renamed, moved or hidden where Bun does not collect it fails CI instead of
-silently never running. To run the check locally:
+A new test file goes in `tests-ts/test-files.txt`, and a new helper (any other
+code under `tests-ts/`) in `tests-ts/test-helpers.txt`. CI's
+`tests-ts/check-test-files.sh` needs the first list to be exactly the files
+`bun test` ran, and every tracked code file that sits under `tests-ts/`,
+imports `bun:test` or has a name Bun collects to be in one of the two. It
+reads names and imports, never code, so a test file renamed, moved or hidden
+where Bun does not collect it fails CI instead of silently never running. To run the check locally:
 `bun run test --reporter=junit --reporter-outfile=/tmp/junit.xml && sh tests-ts/check-test-files.sh /tmp/junit.xml`.
 
 Some tests start Python, because their subject is Python: function mode's

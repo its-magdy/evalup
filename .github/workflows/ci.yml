@@ -213,9 +213,10 @@ jobs:
       # JUnit report names every file that ran, for the next step.
       - run: bun test --parallel --timeout=30000 --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit.xml"
       # A test file Bun does not collect (renamed, moved, in a hidden
-      # directory) would silently never run: the files that ran, the list in
-      # tests-ts/test-files.txt, and every tracked bun:test file must agree.
-      # Its own step, so no test file can switch it off.
+      # directory) would silently never run: the files that ran must be
+      # tests-ts/test-files.txt, and every tracked code file under tests-ts/,
+      # importing bun:test or named as a test must be in it or in
+      # test-helpers.txt. Its own step, so no test file can switch it off.
       - name: every test file ran
         run: sh tests-ts/check-test-files.sh "$RUNNER_TEMP/junit.xml"
 

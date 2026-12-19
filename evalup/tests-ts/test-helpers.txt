@@ -1,0 +1,38 @@
+# Every code file under tests-ts/ that is not a test file (helpers, fixtures, golden generators, tools), relative
+# to evalup/, sorted (LC_ALL=C). tests-ts/check-test-files.sh needs every tracked code file that sits under
+# tests-ts/, imports bun:test, or has a name bun test collects to be in test-files.txt or here, so a test file
+# cannot hide as a helper by accident. Add a new helper here.
+tests-ts/fixtures/lane1-run_cases.ts
+tests-ts/fixtures/lane1-util.ts
+tests-ts/fixtures/lane2-scorer.ts
+tests-ts/fixtures/lane3-validate.ts
+tests-ts/fixtures/lane4-converse.ts
+tests-ts/fixtures/lane4-exec_shim.ts
+tests-ts/fixtures/lane4-multi_turn.ts
+tests-ts/fixtures/lane4-util.ts
+tests-ts/fixtures/lane5-judge.ts
+tests-ts/fixtures/lane6-budget.ts
+tests-ts/fixtures/lane6-faultdesk.ts
+tests-ts/fixtures/lane6-util.ts
+tests-ts/golden-gen/check.ts
+tests-ts/golden-gen/check_common.ts
+tests-ts/golden-gen/check_pyjson.ts
+tests-ts/golden-gen/check_pynum.ts
+tests-ts/golden-gen/check_pystr.ts
+tests-ts/golden-gen/common_driver.ts
+tests-ts/golden-gen/golden.ts
+tests-ts/golden/yaml11_encode.ts
+tests-ts/pyrandom.ts
+tests-ts/pyre_fuzz.ts
+tests-ts/pyre_golden.ts
+tests-ts/support/assert.ts
+tests-ts/support/example.ts
+tests-ts/support/helpdesk.ts
+tests-ts/support/http.ts
+tests-ts/support/proc.ts
+tests-ts/support/py.ts
+tests-ts/support/runner.ts
+tests-ts/support/sse.ts
+tests-ts/tools/build_vendor_yaml.ts
+tests-ts/tools/run_template.ts
+tests-ts/twins.ts
