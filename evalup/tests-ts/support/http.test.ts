@@ -86,7 +86,12 @@ describe("HttpApp", () => {
 
   test("a slow handler does not hold up another request", async () => {
     // By order, not the clock (Sol's review of #255): /slow is inside its handler and held there until /fast has
-    // been answered, so /fast can only finish if the server serves it while /slow is in flight.
+    // been answered, so /fast can only finish if the server serves it while /slow is in flight. Each exchange is an
+    // outcome that never rejects, observed from its start, so a broken server fails an assertion here rather than
+    // leaving a rejection outside the test's own awaits.
+    type Outcome = { ok: true; got: string } | { ok: false; err: unknown };
+    const outcome = (p: Promise<string>): Promise<Outcome> =>
+      p.then((got) => ({ ok: true as const, got }), (err: unknown) => ({ ok: false as const, err }));
     let entered: () => void = () => undefined;
     const slowIn = new Promise<void>((r) => (entered = r));
     let release: () => void = () => undefined;
@@ -98,20 +103,26 @@ describe("HttpApp", () => {
       }
       return { status: 200, headers: [["Content-Length", "2"]], body: "ok" };
     }).start();
+    const pending: Promise<Outcome>[] = [];
     try {
-      let slowDone = false;
-      const slow = exchange(app.port, "GET /slow HTTP/1.0\r\n\r\n").then((got) => {
-        slowDone = true;
-        return got;
-      });
-      await slowIn;
-      const fast = await exchange(app.port, "GET /fast HTTP/1.0\r\n\r\n");
-      expect(fast).toEndWith("ok");
-      expect(slowDone).toBe(false);
+      let slowSettled = false;
+      const slow = outcome(exchange(app.port, "GET /slow HTTP/1.0\r\n\r\n"));
+      pending.push(slow);
+      void slow.then(() => (slowSettled = true));
+      // /slow must reach its handler, not finish (or fail) before it does.
+      const first = await Promise.race([slowIn.then(() => "entered"), slow.then(() => "settled")]);
+      expect(first).toBe("entered");
+      const fastP = outcome(exchange(app.port, "GET /fast HTTP/1.0\r\n\r\n"));
+      pending.push(fastP);
+      const fast = await fastP;
+      expect(fast.ok && fast.got.endsWith("ok")).toBe(true);
+      expect(slowSettled).toBe(false);
       release();
-      expect(await slow).toEndWith("ok");
+      const slowGot = await slow;
+      expect(slowGot.ok && slowGot.got.endsWith("ok")).toBe(true);
     } finally {
       release();
+      await Promise.all(pending);
       await app.close();
     }
   });

@@ -209,10 +209,15 @@ jobs:
       - run: bun run lint:ts
       # --timeout as a flag: Bun 1.4.3 ignores bunfig.toml's [test] timeout.
       # 30 s is a floor for the tests that start CLIs; a test that waits on
-      # purpose sets its own. --parallel runs files in isolated workers. A
-      # file Bun would not collect never runs here, so test_files.test.ts
-      # fails when a file that declares tests has a name Bun skips.
-      - run: bun test --parallel --timeout=30000
+      # purpose sets its own. --parallel runs files in isolated workers. The
+      # JUnit report names every file that ran, for the next step.
+      - run: bun test --parallel --timeout=30000 --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit.xml"
+      # A test file Bun does not collect (renamed, moved, in a hidden
+      # directory) would silently never run: the files that ran, the list in
+      # tests-ts/test-files.txt, and every tracked bun:test file must agree.
+      # Its own step, so no test file can switch it off.
+      - name: every test file ran
+        run: sh tests-ts/check-test-files.sh "$RUNNER_TEMP/junit.xml"
 
   # The one check main-guard requires. Requiring each job by name breaks the
   # day a job or matrix leg is renamed: the old name never reports again and
