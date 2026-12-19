@@ -96,8 +96,8 @@ while IFS= read -r rel; do
 done < "$tmp/tracked" | sort -u > "$tmp/must"
 
 # A helper's bun:test imports: every quoted "bun:test" in it must be the specifier of `import {...} from` or
-# `export {...} from` (either may be `type`-only; block comments may sit outside the braces) whose names are all
-# in the allowlist below (a `type X` entry is erased, so it is allowed too), with no comment inside the braces.
+# `export {...} from` (either may be `type`-only) whose names are all in the allowlist below (a `type X` entry is
+# erased, so it is allowed too), with no comment anywhere in the clause.
 # Each such clause explains its own specifier and no other, so a clean clause quoted in a comment passes (it
 # imports nothing) but can never cover another reference. Any other quoted "bun:test" fails, on purpose, even
 # in a comment: so does `const m = "bun:test"; await import(m)`. Write it unquoted in prose. Read from the
@@ -116,14 +116,15 @@ while IFS= read -r h; do
       t = s
       while (match(t, /["\047`]bun:test["\047`]/)) { refs++; t = substr(t, RSTART + RLENGTH) }
       t = s
-      while (match(t, /(^|[^A-Za-z0-9_$.])(import|export)([ ]|(\/\*([^*]|\*+[^*\/])*\*+\/))*(type([ ]|(\/\*([^*]|\*+[^*\/])*\*+\/))*)?\{[^}]*\}([ ]|(\/\*([^*]|\*+[^*\/])*\*+\/))*from([ ]|(\/\*([^*]|\*+[^*\/])*\*+\/))*["\047]bun:test["\047]/)) {
+      while (match(t, /(^|[^A-Za-z0-9_$.])(import|export)[ ]*(type[ ]*)?\{[^}]*\}[ ]*from[ ]*["\047]bun:test["\047]/)) {
         stmt = substr(t, RSTART, RLENGTH); t = substr(t, RSTART + RLENGTH)
-        typeonly = stmt ~ /(import|export)([ ]|(\/\*([^*]|\*+[^*\/])*\*+\/))*type([ ]|(\/\*([^*]|\*+[^*\/])*\*+\/))*\{/
+        typeonly = stmt ~ /^[^A-Za-z0-9_$.]?(import|export)[ ]*type[ ]*\{/
         body = stmt; sub(/^[^{]*\{/, "", body); sub(/\}.*$/, "", body)
-        # A comment in the clause is refused, not parsed: where one ends (a // in a URL inside /* */, a lone CR,
-        # U+2028, a } in it) is for Bun to decide, and a wrong guess could hide a name (Sol, re-checking #271).
-        # an alias after `as` may be a string (`expect as "https://docs"`); only the imported name is checked
-        gsub(/[ ]as[ ]*"[^"]*"/, " as x", body); gsub(/[ ]as[ ]*\047[^\047]*\047/, " as x", body)
+        # Nothing in the clause is parsed: a comment in it is refused (where one ends, a // in a URL inside /* */,
+        # a lone CR, U+2028, is for Bun to decide, and every guess so far hid a name), and so is one between its
+        # tokens (the regex above allows none). Splitting on every comma, string aliases included, can only cut an
+        # entry into more pieces, so each real entry still starts a piece and its imported name is checked
+        # (Sol, re-checking #271 three times).
         if (body ~ /\/\/|\/\*/) { comment = 1; good_skip = 1 } else good_skip = 0
         n = good_skip ? 0 : split(body, names, ",")
         clean = !good_skip
@@ -138,7 +139,7 @@ while IFS= read -r h; do
       if (refs != good) {
         if (bad != "") print file ": imports" bad " from bun:test"
         else if (comment) print file ": a comment inside the braces of a bun:test import or export; move it out"
-        else print file ": takes bun:test other than by named imports (namespace, default, require, dynamic import, export *, a // comment beside the clause, or quoted in a comment)"
+        else print file ": takes bun:test other than by named imports (namespace, default, require, dynamic import, export *, a comment between the clause words, or quoted in a comment)"
       }
     }' >> "$tmp/x7"
 done < "$tmp/helpers"
