@@ -21,6 +21,12 @@ says when a release bumps it.
 
 ## [Unreleased]
 
+- `sim-run section`: a simulator group whose triple has an entry with
+  `bar_met` not `true` now says `flags withheld: <key> / rubric sha256
+  <sha> was measured and did not meet its bar (<why>)`, `<why>` being the
+  entry's `bar_met_why`, else its `comment`, instead of `is unmeasured`.
+  Wording only: the same flags are shown and withheld (#227, part 1).
+
 ## [0.4.0] — 2026-12-18
 
 Pin it in CI with `EVALUP_REF: v0.4.0`. `SCORING_VERSION`, `JUDGE_VERSION`
