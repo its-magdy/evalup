@@ -154,9 +154,9 @@ What can differ, and only this:
 23. **The quickstart** is `bun examples/quickstart/demo.ts`; its first line
     says `validate_cases: …`, not `validate_cases.py: …`.
 
-## Fixed after the port (#246)
+## Fixed after the port (#246, #253)
 
-The Python had these five bugs and the port kept them at first, so 0.3.0
+The Python had these six bugs and the port kept them at first, so 0.3.0
 still behaves the old way (`sim-run` came after 0.3.0; its line is against
 the Python it was ported from). None of them changes a score.
 
@@ -172,8 +172,8 @@ the Python it was ported from). None of them changes a score.
     are done, unless one was ignored at start (a signal to the process
     group still stops the re-read's child, which is a failed check: the
     files are restored, exit 2); the Python's Ctrl-C there left a sealed case changed
-    with no record. SIGQUIT and SIGKILL are not held, and two applies at
-    once on one dataset are not locked out (#253). Text UTF-8 cannot
+    with no record. SIGQUIT and SIGKILL are not held. Two applies at once
+    on one dataset are locked out since #253 (§28). Text UTF-8 cannot
     encode (a lone surrogate in the transformation, `--approved-by` or
     `--motivated-by`) is refused before the first write, exit 2. Python
     exited 1 with the case files rewritten and no `prelook_fixes` record.
@@ -194,3 +194,19 @@ the Python it was ported from). None of them changes a score.
     suite first". It reads a `summary` that is not an object as none.
     Python crashed with exit 1 on a non-empty one of either (`[]` was
     already refused, and `{"summary": []}` already read as none).
+28. **`prelook-fix --apply`, one at a time per dataset (#253).** An apply
+    holds an exclusive `flock(2)` on the `datasets/` directory itself from
+    before it reads the suite until its re-read or restore is done. A
+    second apply on the same dataset meanwhile exits 2, "refused: another
+    prelook-fix is applying to this dataset; nothing was written", after
+    its argument checks and before it reads the suite or writes anything.
+    Python took no lock: two applies at once
+    could interleave, and the first one's restore put back the
+    `dataset.yaml` it saved before the second ran, so the second's sealed
+    case stayed changed and its `prelook_fixes` record was lost. The lock
+    goes with the process (any exit, a signal, SIGKILL included); no lock
+    file is left behind. A dry run and `--list` take no lock. A `datasets/`
+    that cannot be opened, or a filesystem that refuses the lock, is exit 2
+    "refused: cannot lock …". It is the local `flock(2)` `converse` uses:
+    two hosts sharing the state directory over NFS are not covered, and on
+    Windows there is no lock, as in `converse`.

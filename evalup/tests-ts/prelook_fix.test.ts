@@ -1,9 +1,15 @@
 // prelook_fix's tests, ported from the Python suite (stage 6): a recorded fix to a sealed holdout before its first
 // look, and the seal's templates listed by id and hash only (#99). Some call scripts/prelook_fix.ts in-process
 // through main() (and run_cases.sha256_of on what it wrote, and _rubric); the rest start it as a subprocess.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import {
   chmodSync,
+  closeSync,
+  constants as fsConstants,
+  cpSync,
+  openSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -19,6 +25,7 @@ import { join } from "node:path";
 
 import { scriptArgv } from "../scripts/_common.ts";
 import { type JsonValue, PyDict, type PyTuple, dumps, items, keys, loads, pyEq, tuple } from "../scripts/_pyjson.ts";
+import { LOCK_EX, LOCK_NB, type Libc, flock, lockLibc } from "../scripts/_flock.ts";
 import { pyRepr, readText, splitlines } from "../scripts/_pystr.ts";
 import { rubricFindings } from "../scripts/_rubric.ts";
 import { main, writeAll } from "../scripts/prelook_fix.ts";
@@ -33,7 +40,7 @@ import {
   failTest,
   subTests,
 } from "./support/assert.ts";
-import { cli, run } from "./support/proc.ts";
+import { type Child, cli, run, start } from "./support/proc.ts";
 import { SCRIPTS, at, captureMain, jd } from "./twins.ts";
 
 /** Root ignores directory permissions (the Python test's skipIf). */
@@ -264,6 +271,11 @@ describe("TestPrelookFix", () => {
     expect(out.stdout).toContain("every file was restored");
     expect(snapshot()).toEqual(before);
     expect(statSync(sealed).mode & 0o7777).toBe(0o600);
+    // #253: the failed apply let go of the dataset's lock. In-process, so a lock main left held (an fd it never
+    // closed) would refuse this one: flock(2) conflicts between two opens in one process as between two processes.
+    const again = runFix("--apply", "--approved-by", "o");
+    expect(again.code).toBe(0);
+    expect(again.stdout).toContain('"applied": true');
   });
 
   /** prelook-fix --apply under `ulimit -f 4` (2 KiB in sh's 512-byte blocks) with SIGXFSZ ignored, so a write past
@@ -707,6 +719,237 @@ describe("TestPrelookFix", () => {
     assertEqual(at(loads(out), "changed"), []);
     assertEqual(snapshotState(), before);
   });
+
+  // -- #253: one apply at a time per dataset ----------------------------------------------------------------------
+  // Two applies on one dataset interleaved: A paused before its re-read, B ran to the end, then A's restore put back
+  // the dataset.yaml it saved before B, so B's sealed case stayed changed and B's record was gone. An apply now holds
+  // an exclusive flock on datasets/ from before it reads the suite until its re-read or restore is over; a second
+  // apply is refused, exit 2, and changes nothing.
+
+  /** Each lock test starts two to four applies as subprocesses: its own limit, not bare `bun test`'s 5 s. */
+  const LOCK_TEST_TIMEOUT_MS = 120_000;
+
+  const BUSY = "refused: another prelook-fix is applying to this dataset; nothing was written. Wait for it to " +
+    "finish, then run this one again";
+
+  /** A fix to c-ho2 only (c-train already shows NEW_PATTERN and has no "unrelated"), disjoint from `fix`'s cases. */
+  function fixB(): PyDict {
+    return jd(dumps(new PyDict<JsonValue>([
+      ["statement", "the check wants a word a correct answer need not use; accept the date form instead"],
+      ["op", "replace_item"],
+      ["path", "expect.answer.must_contain"],
+      ["from", "unrelated"],
+      ["to", NEW_PATTERN],
+    ])));
+  }
+
+  /** An apply of `fix` started as a subprocess that stops at its `at`-th convert_suite (3: the re-read, after every
+   * write) until go() is called (tests-ts/support/prelook_pause.ts). Resolves once it has stopped there. */
+  async function pausedApply(at = 3): Promise<{ child: Child; go: () => void }> {
+    const pauseDir = mkdtempSync(join(tmp, "pause-"));
+    const argv = cli(join(SCRIPTS, "prelook_fix.py"));
+    const script = argv.pop() as string;
+    argv.push("--preload", join(import.meta.dir, "support", "prelook_pause.ts"), script, state,
+      "--apply", "--approved-by", "owner A", "--transformation", dumps(fix), "--motivated-by", "c-train");
+    const child = start(argv, {
+      env: { EVALUP_NO_UV: "1", EVALUP_TEST_PAUSE_DIR: pauseDir, EVALUP_TEST_PAUSE_AT: String(at) },
+    });
+    const deadline = Date.now() + 60_000;
+    while (!existsSync(join(pauseDir, "paused"))) {
+      if (child.poll() !== null) failTest(`the paused apply ended first: ${(await child.communicate()).stdout}`);
+      if (Date.now() > deadline) failTest("the paused apply never reached its pause");
+      await Bun.sleep(10);
+    }
+    return { child, go: () => writeFileSync(join(pauseDir, "go"), "") };
+  }
+
+  function recordIds(): JsonValue[] {
+    const [, manifest] = converted();
+    return ((manifest.get("prelook_fixes") ?? []) as PyDict[]).map((e) => e.get("case_id") as JsonValue);
+  }
+
+  test("test_a_second_apply_on_the_dataset_is_refused_while_one_is_applying", async () => {
+    const a = await pausedApply();
+    let b: [number, string, string];
+    try {
+      b = await runFixCli(["--apply", "--approved-by", "owner B"], fixB());
+    } finally {
+      a.go();
+    }
+    assertEqual(b[0], 2, b[1] + b[2]);
+    assertEqual(errorOf(b[1]), BUSY);
+    const ra = await a.child.communicate(120);
+    assertEqual(ra.code, 0, ra.stdout + ra.stderr);
+    assertEqual(at(loads(ra.stdout), "applied"), true);
+    // A's apply is whole and B's wrote nothing; B, run again, now applies on top of it.
+    let [after] = converted();
+    assertEqual(at(after, "c-ho1", "expect", "answer", "must_contain"), [NEW_PATTERN]);
+    assertEqual(at(after, "c-ho2", "expect", "answer", "must_contain"), ["unrelated"]);
+    assertEqual(recordIds(), ["c-ho1", "c-train2"]);
+    b = await runFixCli(["--apply", "--approved-by", "owner B"], fixB());
+    assertEqual(b[0], 0, b[1] + b[2]);
+    [after] = converted();
+    assertEqual(at(after, "c-ho1", "expect", "answer", "must_contain"), [NEW_PATTERN]);
+    assertEqual(at(after, "c-ho2", "expect", "answer", "must_contain"), [NEW_PATTERN]);
+    assertEqual(recordIds(), ["c-ho1", "c-train2", "c-ho2"]);
+    const [, manifest] = converted();
+    assertEqual(at(manifest, "dataset_version"), 5);
+    assertEqual((at(manifest, "prelook_fixes") as JsonValue[]).map((e) => at(e, "approved_by")),
+      ["owner A", "owner A", "owner B"]);
+  }, LOCK_TEST_TIMEOUT_MS);
+
+  test("test_the_lock_is_taken_before_the_suite_is_read", async () => {
+    // Stopped at its first convert_suite, before it has read anything: a second apply is already refused.
+    const a = await pausedApply(1);
+    let b: [number, string, string];
+    try {
+      b = await runFixCli(["--apply", "--approved-by", "owner B"], fixB());
+    } finally {
+      a.go();
+    }
+    assertEqual(b[0], 2, b[1] + b[2]);
+    assertEqual(errorOf(b[1]), BUSY);
+    assertEqual((await a.child.communicate(120)).code, 0);
+    assertEqual(recordIds(), ["c-ho1", "c-train2"]);
+  }, LOCK_TEST_TIMEOUT_MS);
+
+  test("test_a_dry_run_and_a_list_take_no_lock", async () => {
+    const a = await pausedApply();
+    let dry: [number, string, string];
+    let list: [number, string, string];
+    try {
+      dry = await runFixCli([], fixB());
+      list = await runFixCli(["--list"], false);
+    } finally {
+      a.go();
+    }
+    assertEqual(dry[0], 0, dry[1] + dry[2]);
+    assertEqual(at(loads(dry[1]), "applied"), false);
+    assertEqual(list[0], 0, list[1] + list[2]);
+    assertEqual((await a.child.communicate(120)).code, 0);
+  }, LOCK_TEST_TIMEOUT_MS);
+
+  test("test_the_lock_is_released_after_a_restore", async () => {
+    // A's re-read finds a case it did not write changed (by hand, while it was stopped): it restores and refuses.
+    const a = await pausedApply();
+    try {
+      const other = join(state, "datasets", "c-pending.yaml");
+      writeFileSync(other, readFileSync(other, "utf8").replace("How many shifts", "How many shifts now"));
+    } finally {
+      a.go();
+    }
+    const ra = await a.child.communicate(120);
+    assertEqual(ra.code, 2, ra.stdout + ra.stderr);
+    assertIn("every file was restored", errorOf(ra.stdout));
+    const [rc, out, err] = await runFixCli(["--apply", "--approved-by", "owner B"], fixB());
+    assertEqual(rc, 0, out + err);
+    assertEqual(recordIds(), ["c-ho2"]);
+  }, LOCK_TEST_TIMEOUT_MS);
+
+  test("test_a_dataset_that_cannot_be_locked_is_refused_before_any_write", () => {
+    renameSync(join(state, "datasets"), join(state, "elsewhere"));
+    writeFileSync(join(state, "datasets"), "not a directory\n");
+    const { code, stdout } = runFix("--apply", "--approved-by", "o");
+    expect(code).toBe(2);
+    expect(String(errorOf(stdout))).toStartWith(`refused: cannot lock ${join(state, "datasets")} (`);
+    expect(String(errorOf(stdout))).toEndWith("); nothing was written");
+    expect(readFileSync(join(state, "datasets"), "utf8")).toBe("not a directory\n");
+  });
+
+
+  test("test_the_lock_is_on_datasets_and_another_dataset_applies_meanwhile", async () => {
+    // A copy of the state directory is another dataset: its apply runs while A holds this one's lock.
+    const other = join(tmp, "other-state");
+    cpSync(state, other, { recursive: true });
+    const a = await pausedApply();
+    let rc: number;
+    let out: string;
+    try {
+      const p = await run([...cli(join(SCRIPTS, "prelook_fix.py")), other, "--apply", "--approved-by", "owner B",
+        "--transformation", dumps(fixB()), "--motivated-by", "c-train"], { timeoutS: 120, env: { EVALUP_NO_UV: "1" } });
+      [rc, out] = [p.code, p.stdout + p.stderr];
+    } finally {
+      a.go();
+    }
+    assertEqual(rc, 0, out);
+    assertEqual((await a.child.communicate(120)).code, 0);
+    assertEqual(recordIds(), ["c-ho1", "c-train2"]);
+  }, LOCK_TEST_TIMEOUT_MS);
+
+  test("test_a_flock_held_on_datasets_by_anyone_refuses_an_apply_and_leaks_nothing", async () => {
+    // The lock is datasets/ itself: held here (another open file description, as another process's would be), an
+    // apply in a subprocess and one in this process are both refused; the refused in-process one leaves no fd open,
+    // and once it is let go both kinds apply.
+    const libc = lockLibc("test") as Libc;
+    const fd = openSync(join(state, "datasets"), fsConstants.O_RDONLY | fsConstants.O_DIRECTORY);
+    try {
+      flock(libc, fd, LOCK_EX | LOCK_NB);
+      const [rc, out, err] = await runFixCli(["--apply", "--approved-by", "o"]);
+      assertEqual(rc, 2, out + err);
+      assertEqual(errorOf(out), BUSY);
+      // Counted around refusals two to five (the first may open what Bun opens once), so a leak shows as +3.
+      const refuse = (): void => {
+        const inProc = runFix("--apply", "--approved-by", "o");
+        assertEqual(inProc.code, 2, inProc.stdout);
+        assertEqual(errorOf(inProc.stdout), BUSY);
+      };
+      refuse();
+      const fds = readdirSync("/dev/fd").length;
+      for (let i = 0; i < 3; i++) refuse();
+      assertEqual(readdirSync("/dev/fd").length, fds);
+    } finally {
+      closeSync(fd);
+    }
+    const first = runFix("--apply", "--approved-by", "o");
+    assertEqual(first.code, 0, first.stdout);
+    // A successful in-process apply let go too: a second one, in this process, applies.
+    const second = captureMain(() =>
+      main([state, "--apply", "--approved-by", "o", "--transformation", dumps(fixB()), "--motivated-by", "c-train"]));
+    assertEqual(second.code, 0, second.stdout);
+    assertEqual(recordIds(), ["c-ho1", "c-train2", "c-ho2"]);
+  }, LOCK_TEST_TIMEOUT_MS);
+
+  test("test_the_ledger_is_read_again_under_the_lock", () => {
+    // A look recorded while this apply waited to lock (here: in the instant before its lock is taken) is seen: the
+    // apply refuses on the ledger, though it read none before the lock.
+    const ledger = join(state, "datasets", "holdout-looks.jsonl");
+    const datasets = join(state, "datasets");
+    const realOpen = fs.openSync;
+    const spy = spyOn(fs, "openSync").mockImplementation((path: fs.PathLike, ...rest: unknown[]) => {
+      if (path === datasets && !existsSync(ledger)) writeFileSync(ledger, '{"run_id": "holdout-x", "reason": "run"}\n');
+      return (realOpen as (...a: unknown[]) => number)(path, ...rest);
+    });
+    let res: { code: number; stdout: string };
+    try {
+      res = runFix("--apply", "--approved-by", "o");
+    } finally {
+      spy.mockRestore();
+    }
+    assertTrue(existsSync(ledger), "the lock was never taken through openSync(datasets/)");
+    assertEqual(res.code, 2, res.stdout);
+    assertIn("1 line", errorOf(res.stdout));
+    assertEqual(recordIds(), []);
+  });
+
+  for (const signal of ["SIGKILL", "SIGTERM"] as const) {
+    test(`test_the_lock_is_released_after_${signal}`, async () => {
+      // SIGKILL ends A in its write window (its writes stand, its record last among them); a SIGTERM there is held
+      // and dropped, so A finishes. Either way the lock goes with the process and the next apply runs.
+      const a = await pausedApply();
+      a.child.sendSignal(signal);
+      if (signal === "SIGKILL") {
+        assertEqual(await a.child.wait(60), -9);
+        a.go();
+      } else {
+        await Bun.sleep(200);
+        a.go();
+        assertEqual(await a.child.wait(120), 0);
+      }
+      const [rc, out, err] = await runFixCli(["--apply", "--approved-by", "owner B"], fixB());
+      assertEqual(rc, 0, out + err);
+      assertEqual(recordIds(), ["c-ho1", "c-train2", "c-ho2"]);
+    }, LOCK_TEST_TIMEOUT_MS);
+  }
 });
 
 describe("TestSealedTemplatesStayOutOfReaders", () => {

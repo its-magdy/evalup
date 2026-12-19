@@ -199,7 +199,10 @@ that, it is `analyze --unseal` and a reseal. Never edit a sealed case by hand.
    `--apply --approved-by <owner>`. It applies the fix to every case it
    matches, in every split, and refuses once the ledger has a line or
    `reports/` holds a holdout run at this `dataset_version`. It rewrites
-   only each case's `expect:` block, so a diff never shows an input.
+   only each case's `expect:` block, so a diff never shows an input. One
+   apply at a time per dataset: a second one meanwhile exits 2, "another
+   prelook-fix is applying to this dataset", and writes nothing; run it
+   again when the first is done.
 3. It prints ids and hashes, never case text, and records each changed case
    in `dataset.yaml`'s `prelook_fixes:` (id, old and new hash, date,
    approver, transformation, motivating case) with one `dataset_version`

@@ -10,6 +10,7 @@
 //   - `exc.strerror` is the C library's wording, read from _common.osErrorStr.
 import {
   closeSync,
+  constants as fsConstants,
   fchmodSync,
   openSync,
   readFileSync,
@@ -22,6 +23,7 @@ import {
 import { constants as osConstants } from "node:os";
 
 import { ArgumentParser } from "./_argparse.ts";
+import { EWOULDBLOCK, FlockError, LOCK_EX, LOCK_NB, flock, lockLibc } from "./_flock.ts";
 import {
   isMain,
   BadJSON,
@@ -77,6 +79,9 @@ type Dict = PyDict<JsonValue>;
 
 const DEFAULT_LEDGER = "datasets/holdout-looks.jsonl";
 const MANIFEST = osPath.join("datasets", "dataset.yaml");
+const BUSY =
+  "refused: another prelook-fix is applying to this dataset; nothing was written. Wait for it to finish, then run " +
+  "this one again";
 const OPERANDS: ReadonlyMap<string, readonly string[]> = new Map([
   ["replace_item", ["from", "to"]],
   ["remove_item", ["value"]],
@@ -704,6 +709,34 @@ export function restore(saved: Map<string, SavedFile>): string[] {
   return problems;
 }
 
+/** One --apply at a time per dataset (#253): two at once interleaved, and the first one's restore put back the
+ * dataset.yaml it had saved before the second ran, leaving the second's sealed case changed without its record. An
+ * exclusive flock(2) on the datasets/ directory itself (no lock file is left in the app's tree, and a read-only
+ * datasets/ still locks), LOCK_NB: held elsewhere is a refusal, exit 2, before anything is read or written. The fd is
+ * returned for main to close; null on Windows, where Python's fcntl takes no lock either. */
+export function lockDataset(stateDir: string): number | null {
+  const libc = lockLibc("prelook_fix");
+  if (libc === null) return null;
+  const dir = osPath.join(stateDir, "datasets");
+  let fd: number;
+  try {
+    // O_DIRECTORY: a datasets/ that is not a directory (a FIFO would block the open) is ENOTDIR, refused.
+    fd = openSync(dir, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY);
+  } catch (e) {
+    if (isOsError(e)) die(`refused: cannot lock ${dir} (${strerrorOf(e)}); nothing was written`);
+    throw e;
+  }
+  try {
+    flock(libc, fd, LOCK_EX | LOCK_NB);
+  } catch (e) {
+    closeSync(fd);
+    if (e instanceof FlockError && e.errno === EWOULDBLOCK) die(BUSY);
+    if (e instanceof FlockError) die(`refused: cannot lock ${dir} (${e.strerror}); nothing was written`);
+    throw e;
+  }
+  return fd;
+}
+
 /** A dict without its `expect` key (a comprehension over items(), in order). */
 function withoutExpect(d: Dict): Dict {
   return new PyDict(items(d).filter(([k]) => k !== "expect"));
@@ -755,7 +788,8 @@ export function main(argv: string[]): number {
   const holdoutLedger = a["holdout_ledger"] as string;
 
   if (!osPath.isdir(stateDir)) die(`bad input: ${stateDir}: not a directory`);
-  const [ledgerPaths, looks] = ledgerLines(stateDir, [DEFAULT_LEDGER, holdoutLedger]);
+  const ledgers = [DEFAULT_LEDGER, holdoutLedger];
+  const [ledgerPaths, looks] = ledgerLines(stateDir, ledgers);
   if (list) {
     if (transformation || doApply) {
       ap.error("--list changes nothing: it takes no --transformation " + "or --apply");
@@ -792,6 +826,30 @@ export function main(argv: string[]): number {
   if (!motivatedBy.isWellFormed()) ap.error("--motivated-by is not valid text (a lone surrogate)");
   if (doApply && !(approvedBy as string).isWellFormed()) ap.error("--approved-by is not valid text (a lone surrogate)");
   const [spec, keys] = loadTransformation(transformation);
+  // #253: an apply holds the dataset's lock from before it reads the suite until its re-read or restore is over (the
+  // process's exit lets go of it on any path main does not return by: die, a raise, a signal). A dry run writes
+  // nothing and takes none.
+  const lock = doApply ? lockDataset(stateDir) : null;
+  try {
+    // The ledger is read again under the lock, so everything the apply decides on is read while it is held.
+    const [lockedPaths, lockedLooks] = doApply ? ledgerLines(stateDir, ledgers) : [ledgerPaths, looks];
+    return fixSuite(stateDir, spec, keys, motivatedBy, doApply, approvedBy, lockedPaths, lockedLooks);
+  } finally {
+    if (lock !== null) closeSync(lock);
+  }
+}
+
+/** The rest of main for a fix (dry run or --apply), under the dataset's lock when applying. */
+function fixSuite(
+  stateDir: string,
+  spec: Dict,
+  keys: string[],
+  motivatedBy: string,
+  doApply: boolean,
+  approvedBy: string | null,
+  ledgerPaths: string[],
+  looks: number,
+): number {
   if (looks) {
     die(
       `refused: the holdout ledger (${ledgerPaths.join(", ")}) has ` +
