@@ -115,7 +115,7 @@ pass's walls (`judge-run.md` §8) hold as built, and these are added:
   triple but its `bar_met` is not `true`, the line says instead
   `flags withheld: <simulator key / rubric sha> was measured and did not
   meet its bar (<why>)`, where `<why>` is the entry's `bar_met_why`, else
-  its `comment` (#227). That is wording only: the same flags are withheld
+  its `comment`, with no parenthesis when it has neither (#227). That is wording only: the same flags are withheld
   either way, and such an entry licenses nothing. Editing the rubric, changing the simulator's agent file
   or changing the model behind either alias therefore hides the flags
   until the new triple has its own measurement.

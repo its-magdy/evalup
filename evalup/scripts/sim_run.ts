@@ -586,11 +586,12 @@ export function missedEntry(entries: readonly unknown[], simKey: unknown, judge:
   return null;
 }
 
-/** missed_why: #227: the entry's own explanation, `bar_met_why`, else its `comment`; null when it has neither. */
+/** missed_why: #227: the entry's own explanation, `bar_met_why`, else its `comment`, stripped; null when neither is a
+ * non-blank string. */
 export function missedWhy(entry: Obj): string | null {
   for (const k of ["bar_met_why", "comment"]) {
     const v = aget(entry, k);
-    if (isStr(v) && strip(v) !== "") return v;
+    if (isStr(v) && strip(v) !== "") return strip(v);
   }
   return null;
 }
