@@ -668,6 +668,8 @@ describe("TestSection", () => {
     for (const [over, tail] of [
       [[["bar_met", false]], " (https://example.invalid/33#c)"],
       [[["bar_met", false], ["bar_met_why", "  "]], " (https://example.invalid/33#c)"],
+      [[["bar_met", false], ["comment", " \t "]], ""],
+      [[["bar_met", false], ["bar_met_why", ""], ["comment", ""]], ""],
       // `bar_met` missing or not a boolean is not `true`: measured, not licensed.
       [[["bar_met", null], ["comment", null]], ""],
       [[["bar_met", "true"], ["comment", 7]], ""],
@@ -685,6 +687,35 @@ describe("TestSection", () => {
     const sec = simRun.section(out, path);
     expect((sec.get("withheld") as string[])[0]).toContain("was measured and did not meet its bar");
     expect(sec.get("flags_shown")).toEqual([]);
+  }, TIMEOUT);
+
+  test("test_the_first_missed_entry_for_a_triple_is_the_one_printed", async () => {
+    const [out] = await t.full();
+    const judged = await t.judge(out);
+    const key = simKey(out) as string;
+    const path = entry(judged, key, [["bar_met", false], ["bar_met_why", "first"]]);
+    const first = ((jd(readText(path)).get("entries") as Obj[])[0]) as Obj;
+    const second = jd(dumps(first));
+    second.set("bar_met_why", "second");
+    writeFileSync(path, dumps(dict(["schema", simRun.MEASURED_SCHEMA], ["entries", [first, second]])));
+    const w = simRun.section(out, path).get("withheld") as string[];
+    expect(w.length).toBe(1);
+    expect(w[0]?.endsWith("did not meet its bar (first)")).toBe(true);
+  }, TIMEOUT);
+
+  test("test_an_unresolved_judge_overrides_the_missed_wording", async () => {
+    const [out] = await t.full();
+    const judged = await t.judge(out);
+    const key = simKey(out) as string;
+    const measured = entry(judged, key, [["bar_met", false], ["bar_met_why", "why"]]);
+    const jpath = join(out, "simulations", "judge", "judged.json");
+    const doc = jd(readText(jpath));
+    (doc.get("judge") as Obj).delete("resolved_model_id");
+    writeFileSync(jpath, dumps(doc));
+    const sec = simRun.section(out, measured);
+    expect(sec.get("withheld")).toEqual(["flags withheld: the judge model is unresolved, so the triple is unknown"]);
+    expect(sec.get("flags_shown")).toEqual([]);
+    expect(sec.get("markdown") as string).not.toContain("was measured");
   }, TIMEOUT);
 
   test("test_no_entry_for_the_triple_still_says_unmeasured", async () => {
@@ -907,6 +938,10 @@ describe("TestSection", () => {
       const sec = simRun.section(out, entry(judged, key, [["no_reply", noReplyBlock()], ...over]));
       expect(sec.get("flags_shown") as string[]).not.toContain("s-card-a1");
       expect(sec.get("markdown") as string).toContain(NO_REPLY_WITHHELD);
+      // #227 rewords only the simulator group: the no-reply group's line still says unmeasured.
+      const noReply = (sec.get("withheld") as string[]).filter((w) => w.includes(NO_REPLY_WITHHELD));
+      expect(noReply.length).toBe(1);
+      expect(noReply[0]?.endsWith("is unmeasured")).toBe(true);
     }
   }, TIMEOUT);
 
