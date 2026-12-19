@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -33,7 +34,7 @@ import {
   failTest,
   subTests,
 } from "./support/assert.ts";
-import { cli, run } from "./support/proc.ts";
+import { type Child, cli, run, start } from "./support/proc.ts";
 import { SCRIPTS, at, captureMain, jd } from "./twins.ts";
 
 /** Root ignores directory permissions (the Python test's skipIf). */
@@ -264,6 +265,11 @@ describe("TestPrelookFix", () => {
     expect(out.stdout).toContain("every file was restored");
     expect(snapshot()).toEqual(before);
     expect(statSync(sealed).mode & 0o7777).toBe(0o600);
+    // #253: the failed apply let go of the dataset's lock. In-process, so a lock main left held (an fd it never
+    // closed) would refuse this one: flock(2) conflicts between two opens in one process as between two processes.
+    const again = runFix("--apply", "--approved-by", "o");
+    expect(again.code).toBe(0);
+    expect(again.stdout).toContain('"applied": true');
   });
 
   /** prelook-fix --apply under `ulimit -f 4` (2 KiB in sh's 512-byte blocks) with SIGXFSZ ignored, so a write past
@@ -707,6 +713,149 @@ describe("TestPrelookFix", () => {
     assertEqual(at(loads(out), "changed"), []);
     assertEqual(snapshotState(), before);
   });
+
+  // -- #253: one apply at a time per dataset ----------------------------------------------------------------------
+  // Two applies on one dataset interleaved: A paused before its re-read, B ran to the end, then A's restore put back
+  // the dataset.yaml it saved before B, so B's sealed case stayed changed and B's record was gone. An apply now holds
+  // an exclusive flock on datasets/ from before it reads the suite until its re-read or restore is over; a second
+  // apply is refused, exit 2, and changes nothing.
+
+  const BUSY = "refused: another prelook-fix is applying to this dataset; nothing was written. Wait for it to " +
+    "finish, then run this one again";
+
+  /** A fix to c-ho2 only (c-train already shows NEW_PATTERN and has no "unrelated"), disjoint from `fix`'s cases. */
+  function fixB(): PyDict {
+    return jd(dumps(new PyDict<JsonValue>([
+      ["statement", "the check wants a word a correct answer need not use; accept the date form instead"],
+      ["op", "replace_item"],
+      ["path", "expect.answer.must_contain"],
+      ["from", "unrelated"],
+      ["to", NEW_PATTERN],
+    ])));
+  }
+
+  /** An apply of `fix` started as a subprocess that stops at its `at`-th convert_suite (3: the re-read, after every
+   * write) until go() is called (tests-ts/support/prelook_pause.ts). Resolves once it has stopped there. */
+  async function pausedApply(at = 3): Promise<{ child: Child; go: () => void }> {
+    const pauseDir = mkdtempSync(join(tmp, "pause-"));
+    const argv = cli(join(SCRIPTS, "prelook_fix.py"));
+    const script = argv.pop() as string;
+    argv.push("--preload", join(import.meta.dir, "support", "prelook_pause.ts"), script, state,
+      "--apply", "--approved-by", "owner A", "--transformation", dumps(fix), "--motivated-by", "c-train");
+    const child = start(argv, {
+      env: { EVALUP_NO_UV: "1", EVALUP_TEST_PAUSE_DIR: pauseDir, EVALUP_TEST_PAUSE_AT: String(at) },
+    });
+    const deadline = Date.now() + 60_000;
+    while (!existsSync(join(pauseDir, "paused"))) {
+      if (child.poll() !== null) failTest(`the paused apply ended first: ${(await child.communicate()).stdout}`);
+      if (Date.now() > deadline) failTest("the paused apply never reached its pause");
+      await Bun.sleep(10);
+    }
+    return { child, go: () => writeFileSync(join(pauseDir, "go"), "") };
+  }
+
+  function recordIds(): JsonValue[] {
+    const [, manifest] = converted();
+    return ((manifest.get("prelook_fixes") ?? []) as PyDict[]).map((e) => e.get("case_id") as JsonValue);
+  }
+
+  test("test_a_second_apply_on_the_dataset_is_refused_while_one_is_applying", async () => {
+    const a = await pausedApply();
+    let b: [number, string, string];
+    try {
+      b = await runFixCli(["--apply", "--approved-by", "owner B"], fixB());
+    } finally {
+      a.go();
+    }
+    assertEqual(b[0], 2, b[1] + b[2]);
+    assertEqual(errorOf(b[1]), BUSY);
+    const ra = await a.child.communicate(120);
+    assertEqual(ra.code, 0, ra.stdout + ra.stderr);
+    assertEqual(at(loads(ra.stdout), "applied"), true);
+    // A's apply is whole and B's wrote nothing; B, run again, now applies on top of it.
+    let [after] = converted();
+    assertEqual(at(after, "c-ho1", "expect", "answer", "must_contain"), [NEW_PATTERN]);
+    assertEqual(at(after, "c-ho2", "expect", "answer", "must_contain"), ["unrelated"]);
+    assertEqual(recordIds(), ["c-ho1", "c-train2"]);
+    b = await runFixCli(["--apply", "--approved-by", "owner B"], fixB());
+    assertEqual(b[0], 0, b[1] + b[2]);
+    [after] = converted();
+    assertEqual(at(after, "c-ho1", "expect", "answer", "must_contain"), [NEW_PATTERN]);
+    assertEqual(at(after, "c-ho2", "expect", "answer", "must_contain"), [NEW_PATTERN]);
+    assertEqual(recordIds(), ["c-ho1", "c-train2", "c-ho2"]);
+    const [, manifest] = converted();
+    assertEqual(at(manifest, "dataset_version"), 5);
+    assertEqual((at(manifest, "prelook_fixes") as JsonValue[]).map((e) => at(e, "approved_by")),
+      ["owner A", "owner A", "owner B"]);
+  });
+
+  test("test_the_lock_is_taken_before_the_suite_is_read", async () => {
+    // Stopped at its first convert_suite, before it has read anything: a second apply is already refused.
+    const a = await pausedApply(1);
+    let b: [number, string, string];
+    try {
+      b = await runFixCli(["--apply", "--approved-by", "owner B"], fixB());
+    } finally {
+      a.go();
+    }
+    assertEqual(b[0], 2, b[1] + b[2]);
+    assertEqual(errorOf(b[1]), BUSY);
+    assertEqual((await a.child.communicate(120)).code, 0);
+    assertEqual(recordIds(), ["c-ho1", "c-train2"]);
+  });
+
+  test("test_a_dry_run_and_a_list_take_no_lock", async () => {
+    const a = await pausedApply();
+    let dry: [number, string, string];
+    let list: [number, string, string];
+    try {
+      dry = await runFixCli([], fixB());
+      list = await runFixCli(["--list"], false);
+    } finally {
+      a.go();
+    }
+    assertEqual(dry[0], 0, dry[1] + dry[2]);
+    assertEqual(at(loads(dry[1]), "applied"), false);
+    assertEqual(list[0], 0, list[1] + list[2]);
+    assertEqual((await a.child.communicate(120)).code, 0);
+  });
+
+  test("test_the_lock_is_released_after_a_restore", async () => {
+    // A's re-read finds a case it did not write changed (by hand, while it was stopped): it restores and refuses.
+    const a = await pausedApply();
+    try {
+      const other = join(state, "datasets", "c-pending.yaml");
+      writeFileSync(other, readFileSync(other, "utf8").replace("How many shifts", "How many shifts now"));
+    } finally {
+      a.go();
+    }
+    const ra = await a.child.communicate(120);
+    assertEqual(ra.code, 2, ra.stdout + ra.stderr);
+    assertIn("every file was restored", errorOf(ra.stdout));
+    const [rc, out, err] = await runFixCli(["--apply", "--approved-by", "owner B"], fixB());
+    assertEqual(rc, 0, out + err);
+    assertEqual(recordIds(), ["c-ho2"]);
+  });
+
+  for (const signal of ["SIGKILL", "SIGTERM"] as const) {
+    test(`test_the_lock_is_released_after_${signal}`, async () => {
+      // SIGKILL ends A in its write window (its writes stand, its record last among them); a SIGTERM there is held
+      // and dropped, so A finishes. Either way the lock goes with the process and the next apply runs.
+      const a = await pausedApply();
+      a.child.sendSignal(signal);
+      if (signal === "SIGKILL") {
+        assertEqual(await a.child.wait(60), -9);
+        a.go();
+      } else {
+        await Bun.sleep(200);
+        a.go();
+        assertEqual(await a.child.wait(120), 0);
+      }
+      const [rc, out, err] = await runFixCli(["--apply", "--approved-by", "owner B"], fixB());
+      assertEqual(rc, 0, out + err);
+      assertEqual(recordIds(), ["c-ho1", "c-train2", "c-ho2"]);
+    });
+  }
 });
 
 describe("TestSealedTemplatesStayOutOfReaders", () => {
