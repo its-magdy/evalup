@@ -1,7 +1,8 @@
 # Every bun:test file, relative to evalup/, sorted (LC_ALL=C). CI's ts job checks this list against the files
-# bun test ran (its JUnit report) and against every tracked file in the repository that imports bun:test and
-# declares tests (tests-ts/check-test-files.sh). Add a new test file here; a file renamed, moved or hidden where
-# bun test would not collect it then fails CI instead of silently never running.
+# bun test ran (its JUnit report), and every tracked code file in the repository that sits under tests-ts/,
+# imports bun:test or has a name bun test collects must be here or in test-helpers.txt (tests-ts/check-test-files.sh).
+# Add a new test file here; a file renamed, moved or hidden where bun test would not collect it then fails CI
+# instead of silently never running.
 tests-ts/agreement.test.ts
 tests-ts/argparse.test.ts
 tests-ts/authz.test.ts

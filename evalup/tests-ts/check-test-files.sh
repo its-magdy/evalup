@@ -14,9 +14,10 @@
 #      listed file is tracked and present in the working tree (a local deletion not yet staged fails here too);
 #   3. a file whose name bun test collects is in test-files.txt, and the two lists do not overlap;
 #   4. a helper takes from bun:test only named imports that cannot register a test (expect, the hooks, spies and
-#      mocks): no describe/test/it, and no namespace, default, require or re-export, which could. A helper no
-#      suite imports would otherwise hold tests that never run (#267). A bare global test() in a helper is a
-#      type error, because `bun run typecheck` covers every .ts under tests-ts/; a helper must therefore be .ts.
+#      mocks), imported or re-exported by name: no describe/test/it, and no namespace, default, require, dynamic
+#      import or `export *`, which could. A helper no suite imports would otherwise hold tests that never run
+#      (#267). A bare global test() in a helper is a type error, because `bun run typecheck` covers every .ts under
+#      tests-ts/; a helper must therefore be .ts.
 # Names are compared as bytes, extensions and suffixes without regard to case (Bun collects x.TEST.TS), and read
 # NUL-delimited, so a name Git would quote (non-ASCII, a tab) is seen as it is. A tracked name with a newline in
 # it fails outright: the lists are one name per line.
@@ -91,9 +92,11 @@ while IFS= read -r rel; do
   fi
 done < "$tmp/tracked" | sort -u > "$tmp/must"
 
-# A helper's bun:test imports: every quoted "bun:test" in it must be the specifier of `import {...} from` (or
-# `import type {...} from`) whose names are all in ALLOWED (a `type X` entry is erased, so it is allowed too).
-# Read from the working tree; a helper missing there is reported below.
+# A helper's bun:test imports: every quoted "bun:test" in it must be the specifier of `import {...} from` or
+# `export {...} from` (either may be `type`-only) whose names are all in the allowlist below (a `type X` entry is
+# erased, so it is allowed too). A comment or string quoting "bun:test" counts as well, on purpose: so does
+# `const m = "bun:test"; await import(m)`. Write it unquoted in prose. Read from the working tree; a helper missing
+# there is reported below.
 : > "$tmp/x7"
 while IFS= read -r h; do
   [ -f "$h" ] || continue
@@ -108,9 +111,9 @@ while IFS= read -r h; do
       t = s
       while (match(t, /["\047`]bun:test["\047`]/)) { refs++; t = substr(t, RSTART + RLENGTH) }
       t = s
-      while (match(t, /(^|[^A-Za-z0-9_$.])import[ ]+(type[ ]+)?\{[^}]*\}[ ]*from[ ]*["\047]bun:test["\047]/)) {
+      while (match(t, /(^|[^A-Za-z0-9_$.])(import|export)[ ]+(type[ ]+)?\{[^}]*\}[ ]*from[ ]*["\047]bun:test["\047]/)) {
         stmt = substr(t, RSTART, RLENGTH); t = substr(t, RSTART + RLENGTH)
-        typeonly = stmt ~ /import[ ]+type[ ]+\{/
+        typeonly = stmt ~ /(import|export)[ ]+type[ ]+\{/
         body = stmt; sub(/^[^{]*\{/, "", body); sub(/\}.*$/, "", body)
         n = split(body, names, ",")
         clean = 1
@@ -124,7 +127,7 @@ while IFS= read -r h; do
       }
       if (refs != good) {
         if (bad != "") print file ": imports" bad " from bun:test"
-        else print file ": takes bun:test other than by a named import (namespace, default, require, re-export)"
+        else print file ": takes bun:test other than by named imports (namespace, default, require, dynamic import, export *, or quoted in a comment)"
       }
     }' >> "$tmp/x7"
 done < "$tmp/helpers"
