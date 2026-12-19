@@ -879,6 +879,22 @@ describe("TestPrelookFix", () => {
     assertEqual(recordIds(), ["c-ho1", "c-train2"]);
   }, LOCK_TEST_TIMEOUT_MS);
 
+  /** This process's open descriptors on the file at `path` (same device and inode), by /dev/fd. */
+  function fdsOn(path: string): number[] {
+    const want = statSync(path);
+    const out: number[] = [];
+    for (const name of readdirSync("/dev/fd")) {
+      const n = Number(name);
+      try {
+        const st = fs.fstatSync(n);
+        if (st.dev === want.dev && st.ino === want.ino) out.push(n);
+      } catch {
+        // closed since the listing (the listing's own descriptor, for one)
+      }
+    }
+    return out;
+  }
+
   test("test_a_flock_held_on_datasets_by_anyone_refuses_an_apply_and_leaks_nothing", async () => {
     // The lock is datasets/ itself: held here (another open file description, as another process's would be), an
     // apply in a subprocess and one in this process are both refused; the refused in-process one leaves no fd open,
@@ -890,16 +906,15 @@ describe("TestPrelookFix", () => {
       const [rc, out, err] = await runFixCli(["--apply", "--approved-by", "o"]);
       assertEqual(rc, 2, out + err);
       assertEqual(errorOf(out), BUSY);
-      // Counted around refusals two to five (the first may open what Bun opens once), so a leak shows as +3.
+      // Only descriptors open on datasets/ itself are counted: the process's others come and go (Bun's own, a
+      // finished child's pipes; a whole-process count flaked on Linux CI). This test's own `fd` is the one expected.
       const refuse = (): void => {
         const inProc = runFix("--apply", "--approved-by", "o");
         assertEqual(inProc.code, 2, inProc.stdout);
         assertEqual(errorOf(inProc.stdout), BUSY);
       };
-      refuse();
-      const fds = readdirSync("/dev/fd").length;
       for (let i = 0; i < 3; i++) refuse();
-      assertEqual(readdirSync("/dev/fd").length, fds);
+      assertEqual(fdsOn(join(state, "datasets")), [fd]);
     } finally {
       closeSync(fd);
     }
