@@ -29,6 +29,7 @@ tests-ts/support/assert.ts
 tests-ts/support/example.ts
 tests-ts/support/helpdesk.ts
 tests-ts/support/http.ts
+tests-ts/support/no-test-globals.ts
 tests-ts/support/prelook_pause.ts
 tests-ts/support/proc.ts
 tests-ts/support/py.ts

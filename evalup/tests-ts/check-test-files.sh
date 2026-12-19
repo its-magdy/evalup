@@ -195,8 +195,9 @@ if bun run --silent typecheck --listFilesOnly > "$tmp/tsc" 2> "$tmp/tsc.err"; th
     if printf '%s\n' "$h" | grep -qiE '\.d\.([^/]*\.)?[cm]?ts$'; then printf '%s\n' "$h"; continue; fi
     grep -qxF -e "$here/$h" -e "$logical/$h" "$tmp/tsc" || printf '%s\n' "$h"
   done < "$tmp/helpers" > "$tmp/x9"
-  # and the type error must stay one: Bun's ambient test globals (bun-types/test-globals.d.ts, the Jest
-  # migration's /// <reference>) would type a bare test() anywhere in the program (Sol, re-checking #271)
+  # and the type error must stay one. tests-ts/support/no-test-globals.ts fails typecheck if any declaration
+  # (Bun's test globals, @types/jest, ...) makes test/it/describe a global; Bun's own file is also named here
+  # (bun-types/test-globals.d.ts, the Jest migration's /// <reference>), for a clearer message
   { grep -iE '(^|/)test-globals\.d\.ts$' "$tmp/tsc" || true; } | sed 's/^/bun test globals in the typecheck program: /' >> "$tmp/x9"
 else
   { echo "bun run typecheck --listFilesOnly failed (run bun install first):"; cat "$tmp/tsc.err"; } > "$tmp/x9"
