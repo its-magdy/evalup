@@ -34,7 +34,11 @@ code under `tests-ts/`) in `tests-ts/test-helpers.txt`. CI's
 `bun test` ran, and every tracked code file that sits under `tests-ts/`,
 imports `bun:test` or has a name Bun collects to be in one of the two. It
 reads names and imports, never code, so a test file renamed, moved or hidden
-where Bun does not collect it fails CI instead of silently never running. To run the check locally:
+where Bun does not collect it fails CI instead of silently never running. A
+helper is a `.ts` file that takes from `bun:test` only named imports of
+`expect`, the hooks, `spyOn` and `mock`: a `describe`/`test`/`it` (or a
+namespace import) in a helper no suite imports would never run. Every listed
+file must also exist in the working tree. To run the check locally:
 `bun run test --reporter=junit --reporter-outfile=/tmp/junit.xml && sh tests-ts/check-test-files.sh /tmp/junit.xml`.
 
 Some tests start Python, because their subject is Python: function mode's

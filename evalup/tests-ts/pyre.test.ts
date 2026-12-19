@@ -130,11 +130,14 @@ describe("the step clock", () => {
       }
     };
     const text = `${"x".repeat(10000)}1`.repeat(3);
-    const bound = { timeout: 0.1 } as const;
+    // A 0.5 s bound, and 400 ms of the caller's work after each match: counted, the first two alone pass the bound
+    // by 300 ms before the third scan, while the engine's own three scans have the whole 500 ms. At 0.1 s and 150 ms
+    // a loaded machine's scans outran the bound (#267), as the other timing tests' did before #264.
+    const bound = { timeout: 0.5 } as const;
     const seen: number[] = [];
     for (const m of re.finditer("\\d", text, 0, bound)) {
       seen.push(m.start());
-      busy(150);
+      busy(400);
     }
     expect(seen).toEqual([10000, 20001, 30002]);
     let calls = 0;
@@ -142,7 +145,7 @@ describe("the step clock", () => {
       "\\d",
       () => {
         calls += 1;
-        busy(150);
+        busy(400);
         return "-";
       },
       text,
@@ -154,7 +157,7 @@ describe("the step clock", () => {
     expect(replaced.length).toBe(text.length);
     // an iterator left idle before its first match is not timed either
     const idle = re.finditer("\\d", text, 0, bound);
-    busy(150);
+    busy(700);
     expect(Array.from(idle).length).toBe(3);
   });
 
