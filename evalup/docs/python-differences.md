@@ -198,13 +198,15 @@ the Python it was ported from). None of them changes a score.
     holds an exclusive `flock(2)` on the `datasets/` directory itself from
     before it reads the suite until its re-read or restore is done. A
     second apply on the same dataset meanwhile exits 2, "refused: another
-    prelook-fix is applying to this dataset; nothing was written", before
-    it reads or writes anything. Python took no lock: two applies at once
+    prelook-fix is applying to this dataset; nothing was written", after
+    its argument checks and before it reads the suite or writes anything.
+    Python took no lock: two applies at once
     could interleave, and the first one's restore put back the
     `dataset.yaml` it saved before the second ran, so the second's sealed
     case stayed changed and its `prelook_fixes` record was lost. The lock
     goes with the process (any exit, a signal, SIGKILL included); no lock
     file is left behind. A dry run and `--list` take no lock. A `datasets/`
     that cannot be opened, or a filesystem that refuses the lock, is exit 2
-    "refused: cannot lock …". On Windows there is no lock, as in
-    `converse`.
+    "refused: cannot lock …". It is the local `flock(2)` `converse` uses:
+    two hosts sharing the state directory over NFS are not covered, and on
+    Windows there is no lock, as in `converse`.
