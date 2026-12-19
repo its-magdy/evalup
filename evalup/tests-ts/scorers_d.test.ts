@@ -760,7 +760,8 @@ describe("TestDeclaredPythonFloor", () => {
   //
   // What it does NOT catch, stated so the guarantee is not overread: newer STDLIB APIs (str.removeprefix,
   // itertools.pairwise, math.nextafter) and annotations that parse everywhere but only evaluate on newer runtimes
-  // (`int | None`). Those need a real interpreter of the floor version: CI's 3.9 leg.
+  // (`int | None`). Those need a real interpreter of the floor version: CI's `worker` job runs the function
+  // worker's tests on 3.9; faultdesk, the eval fixture app and the golden generators have no 3.9 run.
   //
   // Since stage 6, Python's own parser is still the judge, started as `$EVALUP_TEST_PYTHON` through support/py.ts.
   // allSources() is the Python that remains: the function worker, faultdesk, the eval fixture app, the golden

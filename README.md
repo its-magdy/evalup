@@ -209,7 +209,7 @@ diffs, and a stated Bayesian keep rule over a measured noise floor.
 
 | Path | Contents |
 |---|---|
-| `evalup/` | The plugin: 7 skills, 4 agents, 30 CLI scripts, specs in `docs/`, the worked example in `examples/quickstart/` |
+| `evalup/` | The plugin: 7 skills, 4 agents, 31 CLI scripts, specs in `docs/`, the worked example in `examples/quickstart/` |
 | `evalup/evals/` | `claude plugin eval` cases |
 | `.claude-plugin/marketplace.json` | The marketplace that `claude plugin marketplace add` reads |
 | `EVAL-DESIGN-RECOMMENDATION.md`, `research/` | Why the plugin works the way it does |
@@ -233,7 +233,7 @@ CI runs the same checks on Linux on every push.
 ## Contributing
 
 Read [`evalup/CONTRIBUTING.md`](evalup/CONTRIBUTING.md) before changing the
-plugin. It has the three checks and the rules that look arbitrary until you
+plugin. It has the checks and the rules that look arbitrary until you
 break one.
 
 ---

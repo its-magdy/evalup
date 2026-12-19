@@ -389,7 +389,7 @@ describe("a KeyboardInterrupt with stdout's reader gone (stage 4-F)", () => {
     return { code: Number(code), stderr: rest.join("\n") };
   };
 
-  test("--probe dies by SIGINT after the Exception ignored, as Python's", () => {
+  test("function mode: --probe dies by SIGINT after the Exception ignored, as Python's", () => {
     const tmp = mkdtempSync(join(tmpdir(), "rc-kbi-"));
     try {
       writeFileSync(join(tmp, "kbiapp.py"),
@@ -426,7 +426,7 @@ describe("os._exit at the app's exit with stderr's reader gone (stage 4-F)", () 
 
   for (const [name, body] of [["SystemExit('bye')", "raise SystemExit('bye')"], ["KeyboardInterrupt", "raise KeyboardInterrupt"],
     ["ValueError", "raise ValueError('v')"]] as const) {
-    test(`--probe, the app raises ${name} and its atexit calls os._exit(3): status 3, as Python's`, () => {
+    test(`function mode: --probe, the app raises ${name} and its atexit calls os._exit(3): status 3, as Python's`, () => {
       const tmp = mkdtempSync(join(tmpdir(), "rc-osexit-"));
       try {
         writeFileSync(join(tmp, "exitapp.py"),

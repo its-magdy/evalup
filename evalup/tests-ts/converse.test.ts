@@ -391,7 +391,7 @@ describe("a KeyboardInterrupt with stdout's reader gone (stage 4-F)", () => {
     return { code: Number(code), stderr: rest.join("\n") };
   };
 
-  test("start dies by SIGINT after the Exception ignored, as Python's", () => {
+  test("function mode: start dies by SIGINT after the Exception ignored, as Python's", () => {
     const tmp = mkdtempSync(join(tmpdir(), "converse-kbi-"));
     try {
       writeFileSync(join(tmp, "kbiapp.py"), "import sys\ndef handle(request):\n    sys.__stdout__.write('RAW\\n')\n" +

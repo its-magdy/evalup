@@ -34,10 +34,12 @@ harnesses that close a pipe's reader, and the check that the remaining Python
 parses under the 3.9 floor. They run `python3`, or `$EVALUP_TEST_PYTHON` when
 it is set, 3.9 or newer; the dev pin is `.tool-versions`. CI's `worker` job
 runs function mode's tests on 3.9 and 3.13 (`bun test --timeout=30000 -t
-'[Ff]unction[ _]?[Mm]ode'`); to run them on the floor locally, put a 3.9
-`python3` first on `PATH` (`uv python find 3.9` gives one).
+'[Ff]unction[ _]?[Mm]ode'`), selected by name: a test that starts the worker
+says "function mode" in its name, and the job's count of them goes up by
+one. To run them on the floor locally, put a 3.9 `python3` first on `PATH`
+(`uv python find 3.9` gives one).
 
-The tests were ported from a Python suite in stage 6 (umbrella #220), with
+The tests were ported from a Python suite in stage 6 (umbrella #255), with
 the same class and test names. Comments in `tests-ts/` cite its files
 (`tests/test_x.py`) and the stage's plan (`docs/stage-6-plan.md §N`, "plan
 §N"). Both were deleted when the stage closed; read them at the last commits

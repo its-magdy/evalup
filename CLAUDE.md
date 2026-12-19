@@ -24,7 +24,7 @@ documents named below, not here.
 - **`EVAL-DESIGN-RECOMMENDATION.md`** + **`research/`** — why the plugin works
   the way it does. Authoritative for *direction*, not for current state.
 - **`.github/workflows/ci.yml`** — jobs `worker` (function mode's tests on
-  Python 3.9 and 3.13, asserting 10 ran), `lint` (ruff), `cli-help`,
+  Python 3.9 and 3.13, asserting 15 ran), `lint` (ruff), `cli-help`,
   `ci-template`, `ts` (tsc, oxlint, `bun test --parallel` on two Bun legs),
   gathered by `ci-ok`. Actions SHA-pinned (the repo requires it), Dependabot
   bumps them monthly, every job on `ubuntu-24.04` (26.04 has no 3.9 build).
@@ -136,7 +136,7 @@ ruff check --config ruff.toml .                          # --config is required
   then `tests/`, the parity test and the ledger were deleted. Health on
   lane Z: `bun run test` 2285 pass, 10 runs of 10 green (61–65 s each,
   macOS, 10 cores); serial 2285 pass in 329 s; the same 2285 pass on Linux
-  under Python 3.9 as a non-root user; the worker filter runs 10 tests on
+  under Python 3.9 as a non-root user; the worker filter runs 15 tests on
   3.9 and 3.13; typecheck, oxlint and ruff clean; all 31 CLIs answer
   `--help` from a hostile directory.
 - **Health before the cutover** (2026-11-30, the v0.3.0 release commit on `274ebaf`): 1743
