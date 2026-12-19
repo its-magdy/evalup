@@ -40,7 +40,7 @@ import {
   failTest,
   subTests,
 } from "./support/assert.ts";
-import { type Child, cli, run, start } from "./support/proc.ts";
+import { type Child, cli, reapAll, run, start } from "./support/proc.ts";
 import { SCRIPTS, at, captureMain, jd } from "./twins.ts";
 
 /** Root ignores directory permissions (the Python test's skipIf). */
@@ -129,7 +129,9 @@ describe("TestPrelookFix", () => {
     );
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    // A lock test that failed can leave its paused apply waiting for `go`: reap it before its fixture goes (#253).
+    await reapAll();
     rmSync(tmp, { recursive: true, force: true });
   });
 

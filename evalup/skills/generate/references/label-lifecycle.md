@@ -202,7 +202,7 @@ that, it is `analyze --unseal` and a reseal. Never edit a sealed case by hand.
    only each case's `expect:` block, so a diff never shows an input. One
    apply at a time per dataset: a second one meanwhile exits 2, "another
    prelook-fix is applying to this dataset", and writes nothing; run it
-   again when the first is done.
+   again when the first is done (macOS and Linux; Windows has no lock).
 3. It prints ids and hashes, never case text, and records each changed case
    in `dataset.yaml`'s `prelook_fixes:` (id, old and new hash, date,
    approver, transformation, motivating case) with one `dataset_version`

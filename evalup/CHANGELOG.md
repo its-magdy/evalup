@@ -34,6 +34,7 @@ says when a release bumps it.
   holds an exclusive lock on `datasets/` from before it reads the suite
   until its re-read or restore is done, so a second apply exits 2
   ("another prelook-fix is applying to this dataset") and writes nothing.
+  On macOS and Linux; on Windows there is no lock, as in `converse`.
   Before, the first apply's restore could put back a `dataset.yaml` saved
   before the second ran, leaving the second's sealed case changed with no
   `prelook_fixes` record. A dry run and `--list` take no lock. Not a
