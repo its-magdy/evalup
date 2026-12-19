@@ -142,6 +142,13 @@ ruff check --config ruff.toml .                          # --config is required
   by CI against the files that ran; the worker filter runs 19 tests on
   3.9 and 3.13; typecheck, oxlint and ruff clean; all 31 CLIs answer
   `--help` from a hostile directory.
+- **#253** (2026-12-19, PR #270, `1f7ef41`): `prelook-fix --apply` holds
+  an exclusive non-blocking `flock(2)` on `datasets/` itself (no lock file)
+  from before it reads the ledger and suite until its re-read or restore is
+  done; a second apply exits 2 "another prelook-fix is applying to this
+  dataset". A dry run and `--list` take no lock; Windows has none, and NFS
+  across hosts is not covered. converse's flock helper is now the shared
+  `scripts/_flock.ts`. 2309 tests pass after rebasing onto #227.
 - **Health before the cutover** (2026-11-30, the v0.3.0 release commit on `274ebaf`): 1743
   tests pass on 3.14 (serial, 431 s), the 4
   shards pass, ruff clean, all 30 CLIs answer `--help`, `claude plugin
