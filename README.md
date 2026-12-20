@@ -86,12 +86,12 @@ marketplace remove evalup`, which also uninstalls the plugin. Then start a new s
 
 - **Claude Code** and **Git** (for the GitHub install)
 - **[Bun](https://bun.sh) 1.4.3+** on `PATH`: every evalup command runs on
-  it, with nothing else to install (no Python since 0.4.0, except for
-  function mode below).
+  it, with nothing else to install (no Python: since 0.5.0 evalup ships
+  none).
 - **An app you can call**: an HTTP endpoint that returns one JSON body or a
-  server-sent event stream, a command that takes JSON on stdin and replies
-  on stdout, or a Python `module:callable` (the one case that needs Python:
-  your app's own, 3.9+).
+  server-sent event stream, or a command that takes JSON on stdin and
+  replies on stdout (a CLI, or a short shim in your app's own language,
+  Python included).
 - **Optional:** tool calls the reply itself carries (an AG-UI stream, or a
   list in the JSON body), or OpenTelemetry GenAI traces in a file or in
   Jaeger. Without them, answer checks still score on the reply's text, and

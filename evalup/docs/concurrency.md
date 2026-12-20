@@ -5,8 +5,9 @@ It follows the decision recorded on #30 that day: concurrency comes after
 pacing (#76, PR #79), applies to **response-sourced or trace-less runs behind
 a declared rate budget**, and reverses decision D5, so it is specified before
 any code. #17 item 2 (PR #77) has landed. Two departures from #30: its body
-said "serialize function mode", and this spec refuses it (§1.1); its decision
-said concurrent repeats replace #17 item 1, and Phase 1 does not (Q8).
+said "serialize function mode", and this spec refused it (§1.1; that mode
+was removed in 0.5.0, so the row is gone); its decision said concurrent
+repeats replace #17 item 1, and Phase 1 does not (Q8).
 
 **What does not change.** No scorer, verdict rule, fold, denominator or
 `SCORING_VERSION`. Every new pacer path (§2.1) runs only when `w > 1`; with
@@ -33,7 +34,6 @@ every configuration Phase 1 does not cover. `null` is absent, as today
 | no `rate_limit.requests` + `window_s` | #30's decision: concurrency only behind a declared budget. A loose budget is how an app with headroom says so |
 | `rate_limit.min_interval_s` is set | the interval runs from the previous call's *finish* (`RateBudget`, L601-610), so no two calls may overlap |
 | `traces.source` is anything but `response`, `view-only`, `none` or absent (L280, L282; absent is `not source`, L2065) | an allow-list: `otlp-file`'s quiescence wait watches the whole store (§1.2), `jaeger` re-reads each awaited trace while it waits (#39, 2026-11-29), and `tempo`/`clickhouse` fail pre-flight anyway (L2059-2063). Keyed on the declared `source` alone; declare `view-only` to run a store trace-less |
-| `invocation.mode: function` | an in-process callable of unknown thread safety (`send_function`, L1278), whose `timeout_s` is not enforced (L2238) |
 | `invocation.conversation.memory: user` | memory outlives a session (`multi-turn.md` §6), so concurrent repeats would contaminate each other in an order no one controls |
 | any `w` outside the integers `[1, 8]` (exit 2 at every `w`; `w > 1` also needs every row above) | a bound against a typo. A small behaviour change: today a non-integer or 0 passes silently (L551-552) |
 
@@ -177,8 +177,8 @@ The code PR edits these; this PR does not.
 
 - **`docs/runner-contract.md`:** §2's refusal list (L227) becomes "`max_concurrency`
   not an integer in `[1, 8]`, or `> 1` without `rate_limit.requests`/`window_s`,
-  with `min_interval_s`, a trace source outside the allow-list, `mode:
-  function` or `memory: user` (D5, revised 2026-11-21)". §7's "Serial."
+  with `min_interval_s`, a trace source outside the allow-list, or
+  `memory: user` (D5, revised 2026-11-21)". §7's "Serial."
   paragraph (L912-916) becomes: cases are serial, a case's k repeats run up
   to `max_concurrency` at once, gathered in repeat order, all taking slots
   from the one declared budget, a 429 pausing all; unsupported
@@ -280,8 +280,7 @@ in-flight counter.
    arrival, measured on the app side by extending `TestTurnDelayFromReply`'s
    `timed` helper (`tests-ts/multi_turn.test.ts`), keyed per session `<uuid>`, is at
    least `turn_delay_s`.
-11. The checks in CONTRIBUTING.md, and function mode on Python 3.9 (CI's
-   `worker` job).
+11. The checks in CONTRIBUTING.md.
 
 ## 7. Live evidence before it ships
 
@@ -323,5 +322,5 @@ The code PR follows each recommendation unless the owner says otherwise.
 
 ## 9. Not in Phase 1
 
-N cases at once; store-traced apps and per-trace-id quiescence; function
-mode; a budget shared across processes; adaptive worker counts.
+N cases at once; store-traced apps and per-trace-id quiescence; a budget
+shared across processes; adaptive worker counts.

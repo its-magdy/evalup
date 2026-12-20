@@ -14,26 +14,27 @@ documents named below, not here.
   `generate`, `run`, `analyze`, `optimize`, `help`), 4 agents (`judge`,
   `simulated-user`, `test-generator`, `trace-analyzer`), 31 TypeScript CLIs
   on Bun ≥ 1.4.3 in `scripts/` (each an `evalup <name>` subcommand through
-  `bin/evalup` → `scripts/evalup.ts`; `_*.ts` are shared modules;
-  `_function_worker.py` is the one Python that ships, for function mode), a
+  `bin/evalup` → `scripts/evalup.ts`; `_*.ts` are shared modules; no
+  Python ships since `invocation.mode: function` was removed for 0.5.0), a
   SessionStart hook (`hooks/check-bun.sh`), specs in `docs/`, the worked example in `examples/quickstart/`,
   five `claude plugin eval` cases in `evals/`, the `bun:test` suite in
   `tests-ts/`. The dev tools' `package.json`, `bun.lock` and `bunfig.toml`
   sit at the repo root, outside the plugin, so a user's install gets no
-  `node_modules` (#276). Python left besides the worker: the golden generators
-  (`tests-ts/golden-gen/`). faultdesk (`examples/faultdesk/`, #33 2b's
+  `node_modules` (#276). The only Python left is dev-only: the golden
+  generators (`tests-ts/golden-gen/`, CPython 3.11). faultdesk (`examples/faultdesk/`, #33 2b's
   fixture) and the evals' demo app became TypeScript on 2026-12-20.
 - **`EVAL-DESIGN-RECOMMENDATION.md`** + **`research/`** — why the plugin works
   the way it does. Authoritative for *direction*, not for current state.
 - **`.github/workflows/ci.yml`** — on pushes to `main`, PRs and weekly.
-  Jobs `worker` (function mode's tests on Python 3.9 and 3.15, asserting 19
-  ran), `lint` (ruff, pinned), `cli-help`, `ci-template`, `ts` (tsc, oxlint,
+  Jobs `lint` (ruff, pinned), `cli-help`, `ci-template`, `ts` (tsc, oxlint,
   `bun test --parallel` on the Bun pin and 1.4.3 floor on Linux and the pin
   on macOS, then `check-test-files.sh`: every test file listed ran),
   gathered by `ci-ok`; `bun-latest` (weekly, not gating). Actions SHA-pinned
   (the repo requires it), Dependabot bumps them monthly, Linux jobs on
-  `ubuntu-24.04` (26.04 has no 3.9 build).
-  actionlint cannot parse `parallel:` yet (rhysd/actionlint#693). **Never
+  `ubuntu-24.04` (pinned alike; the 3.9 build 26.04 lacked mattered only to
+  the `worker` job, gone with function mode in 0.5.0). actionlint passes
+  since then: the `parallel:` step it could not parse (rhysd/actionlint#693)
+  was the worker job's. **Never
   report CI as green without reading the run** (`gh run list`).
 
 ## Working on the plugin

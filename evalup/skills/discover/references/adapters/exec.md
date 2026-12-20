@@ -9,12 +9,12 @@ are `docs/runner-contract.md` §4 item 2d; this page is what discover writes.
   reply. One that takes the message as an argument, or prints plain text,
   needs a shim too: `argv` is fixed, and stdout must be a JSON object.
 - The app has no HTTP route the runner can call cleanly (an auth wall, a
-  local-only process, a desktop or worker app), and it is not Python, so a
-  `function` entrypoint cannot import it. A shim of about 20 lines in the
-  app's own language calls its chat code in-process instead.
+  local-only process, a desktop or worker app). A shim of about 20 lines in
+  the app's own language, Python included, calls its chat code in-process
+  instead.
 
-Prefer `http` when a JSON route works, and `function` for Python: exec
-starts one process per call, so the app's start-up time is paid every call.
+Prefer `http` when a JSON route works: exec starts one process per call, so
+the app's start-up time is paid every call.
 
 ## The block
 
@@ -89,6 +89,53 @@ const req = JSON.parse(input);
 const out = await answer(req.message, { sessionId: req.session_id });
 process.stdout.write(JSON.stringify({ text: out.text, tool_calls: out.toolCalls }));
 ```
+
+A Python app, the same way. `argv: ["python3", "scripts/eval_shim.py"]`
+(or the app's own `.venv/bin/python`), `cwd: ..`:
+
+```python
+# scripts/eval_shim.py -- call the app's own chat function once per process.
+import json
+import os
+import sys
+
+sys.path.insert(0, os.getcwd())  # exec.cwd is the app root, so `app` imports
+from app.chat import handle_message  # noqa: E402
+
+
+def main() -> int:
+    request = json.load(sys.stdin)  # the rendered request_body
+    stdout, sys.stdout = sys.stdout, sys.stderr  # the app's prints: stderr
+    try:
+        result = handle_message(request)
+    finally:
+        sys.stdout = stdout
+    if isinstance(result, str):
+        result = {"text": result}
+    json.dump(result, sys.stdout, default=str)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+```
+
+### Coming from `invocation.mode: function` (removed in 0.5.0)
+
+The shim above is that mode's import, run per call. In adapter.yaml set
+`mode: exec`, add the `exec:` block, delete `entrypoint`, keep
+`request_body`, and declare `response_body: '{"text": "<answer>"}'`. Pass
+the variables the app reads in `exec.env`. Three things change:
+
+- **A `status` in the returned dict was the HTTP status; here it is body
+  data.** A refusal the app signalled with a 4xx becomes a `route` field and
+  `route_from_response` (above).
+- **Memory does not outlive a call.** A conversation the app kept in a
+  module-level dict is gone by turn 2: declare a client-sent history
+  (`${CLAUDE_PLUGIN_ROOT}/docs/client-history.md`), or keep the session in
+  a file or database keyed by `session_id`.
+- **`timeout_s` is enforced** (the process group is killed); the import cost
+  is paid on every call.
 
 Writing the shim is a code patch: discover step 5's rules apply (clean
 tree, the full diff, a yes per file). Verify it with `--probe` as any

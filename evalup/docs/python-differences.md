@@ -123,22 +123,14 @@ What can differ, and only this:
 
 ## Function mode (`invocation.mode: function`)
 
-19. The app's module is imported by `scripts/_function_worker.py` on the
-    app's own Python (`$EVALUP_PYTHON`, else `python3`; 3.9 or newer), not
-    inside the runner. An app that is well behaved sees no difference.
-    What can: the app has no controlling terminal; a SIGINT sent to the
-    runner alone also reaches the app's children, and a SIGKILL leaves the
-    worker until its call returns; `os._exit(201)` or `os._exit(120)` at
-    exit read as the worker's own statuses; `__del__` runs at other times;
-    an app that rebinds `sys.stdout` at import does not rebind the
-    runner's; a result shaped like a decoded stream with opaque values is
-    read with JavaScript truthiness; `--probe` reads a guard body's key
-    once (Python could three times), and an opaque object's `__repr__`
-    prints reach stderr; a `dict` subclass with its own `items()` has it
-    called twice; nesting past 8,000 levels crosses as a placeholder; a
-    scorer killed by a SIGINT sent to it alone reads as the runner's
-    Ctrl-C; a leftover `.tmp.<pid>` name, and a message whose order
-    followed Python's hash order, differ by nature.
+19. **Removed in 0.5.0.** In 0.4.x the app's module was imported by a Python
+    worker on the app's own interpreter, not inside the runner; that worker
+    was the last Python evalup shipped. An adapter that still says
+    `mode: function`, or carries `entrypoint`, fails pre-flight (exit 3)
+    with the way over: `invocation.mode: exec` and a short shim in the
+    app's own language (`skills/discover/references/adapters/exec.md` has a
+    Python one). What the worker did differently from Python's in-process
+    call is in this file's history (`git log -p docs/python-differences.md`).
 
 ## Changed on purpose at the cutover
 

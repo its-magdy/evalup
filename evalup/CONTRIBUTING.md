@@ -67,16 +67,14 @@ Every listed file must also exist in the working tree. To run the check
 locally:
 `bun run test --reporter=junit --reporter-outfile=/tmp/junit.xml && sh tests-ts/check-test-files.sh /tmp/junit.xml`.
 
-Some tests start Python, because their subject is Python: function mode's
-worker (`scripts/_function_worker.py`), the
-harnesses that close a pipe's reader, and the check that the remaining Python
-parses under the 3.9 floor. They run `python3`, or `$EVALUP_TEST_PYTHON` when
-it is set, 3.9 or newer; the dev pin is `.tool-versions`. CI's `worker` job
-runs function mode's tests on 3.9 and 3.15 (`bun test --timeout=30000 -t
-'[Ff]unction[ _]?[Mm]ode'`), selected by name: a test that starts the worker
-says "function mode" in its name, and the job's count of them goes up by
-one. To run them on the floor locally, put a 3.9 `python3` first on `PATH`
-(`uv python find 3.9` gives one).
+Some tests start Python, for what Bun cannot do or whose subject is
+Python: the harnesses that close a pipe's reader (`os.pipe`), and the
+runner contract's §9(b) python block, executed as written. They run
+`python3`, or `$EVALUP_TEST_PYTHON` when it is set; the dev pin is 3.11
+(`.tool-versions`), the one CI's `ts` job sets up. Nothing a user runs
+needs Python: since 0.5.0 (`invocation.mode: function` removed) the plugin
+ships none, and `tests-ts/root_layout.test.ts` fails on a Python file
+anywhere outside `tests-ts/golden-gen/`.
 
 The tests were ported from a Python suite in stage 6 (umbrella #255), with
 the same class and test names. Comments in `tests-ts/` cite its files
@@ -90,8 +88,8 @@ uv run --group dev ruff check --config ruff.toml .
 ```
 The ruff `pyproject.toml` pins, which CI runs: preview rules change between
 ruff releases, so a `ruff` from `PATH` can disagree with CI.
-For the Python that remains: `scripts/_function_worker.py` (it ships) and the
-golden generators in `tests-ts/golden-gen/`. faultdesk and the evals' demo
+For the Python that remains: the golden generators in `tests-ts/golden-gen/`,
+dev-only oracles run on CPython 3.11 (ruff's target). faultdesk and the evals' demo
 server were ported to TypeScript on 2026-12-20 (`examples/faultdesk/faultdesk.ts`,
 `evals/fixtures/helpdesk_server.ts`). `--config` is not decoration.
 `pyproject.toml` is a sibling, and when both exist **`ruff.toml` wins and a
@@ -112,10 +110,9 @@ Node is unsupported. The `.ts` files ship and run as they are: no build of
 evalup's own code. The one third-party runtime dependency, eemeli `yaml`, is
 vendored as `scripts/vendor/yaml.js`, built by esbuild from the version in
 `bun.lock` and byte-compared by a test; nothing else is imported from
-`node_modules` at run time. `scripts/_function_worker.py` is the one Python
-that ships: `invocation.mode: function` imports the user's Python module, which
-Bun cannot, so the runner starts it with `$EVALUP_PYTHON` or `python3` (stdlib
-only, 3.9-compatible).
+`node_modules` at run time. No Python ships: `invocation.mode: function`
+(a Python module the runner imported through a worker) was removed in 0.5.0,
+and a Python app is reached over http or through an exec shim.
 
 **Byte-identical to the Python it replaced** (commit `d1d5f10`; what differs,
 and what differs from 0.3.0, is in `docs/python-differences.md`) for

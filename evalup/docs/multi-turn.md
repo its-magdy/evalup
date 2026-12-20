@@ -143,9 +143,12 @@ contains it gets `""`. There is no second, first-turn template.
 3. `sendHttp` calls `urlopen` directly; the jar needs its own handling per
    conversation attempt. That is new plumbing, counted in §11.
 
-Function mode: the callable is called once per turn with the rendered body;
-`<uuid>`/`<session>` work the same way (`session_from.body` reads the
-returned object).
+Exec mode: the command is started once per turn with the rendered body on
+stdin; `<uuid>`/`<session>` work the same way (`session_from.body` reads
+the printed object). Nothing in the process outlives a turn, so the app
+keeps a conversation by id in storage of its own, or takes a client-sent
+history. (Function mode, an in-process Python callable, was removed in
+0.5.0.)
 
 **Client-sent history (OpenAI-style, the whole history in each request) is
 not Phase 1.** Every app wants a different shape (`role/content`, `parts`,

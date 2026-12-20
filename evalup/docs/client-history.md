@@ -269,7 +269,7 @@ Stub apps, each a few lines beside the multi-turn tests' `LicenceApp`
 - **History beside the turn** (`question` + `chat_history`): `<history>`
   holds earlier turns only.
 - **Regressions:** a single-turn case under a history adapter scores as it
-  does without one; function and exec mode receive the array; a reply
+  does without one; exec mode receives the array; a reply
   containing `<uuid>` is carried unchanged.
 
 Pre-flight: one test per refusal in §2. **Tests that move:**

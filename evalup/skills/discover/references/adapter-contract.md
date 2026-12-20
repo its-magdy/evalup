@@ -27,7 +27,8 @@ state_location: .evalup/   # where all eval state lives. Default: `.evalup/`
 access_level: white | gray | black
 
 invocation:
-  mode: http | function | exec   # `cli` is refused (exit 3): use exec
+  mode: http | exec   # `cli` is refused (exit 3): use exec. `function` was
+                      # removed in 0.5.0 (exit 3): a Python app gets an exec shim
   # http mode
   base_url: ${APP_BASE_URL}
   # No TLS field. An https base_url with a self-signed LOCAL dev certificate
@@ -120,14 +121,8 @@ invocation:
   result_pattern: "there are (\\d+)"       # 3. weakest: a regex over the prose answer,
                                           # group 1 if it has one. Use sparingly.
 
-  # function mode (preferred when auth/HTTP is in the way)
-  entrypoint: "app.chat:handle_message"   # module:callable, importable from app.repo.
-                                          # Called with the rendered request_body;
-                                          # returns the answer string, or
-                                          # {text, status, trace_id, ...}.
-                                          # NOTE: timeout_s is NOT enforced in this mode:
-                                          # the callable owns its timeout.
-  # exec mode (a command per call): [adapters/exec.md](adapters/exec.md)
+  # exec mode (a command per call, a shim in the app's own language when
+  # auth/HTTP is in the way): [adapters/exec.md](adapters/exec.md)
   conversation:                           # optional: how the app keeps a conversation
     style: client-id                      # (hard rule 3). none: the app keeps no state
                                           # (legal only beside `history`).
