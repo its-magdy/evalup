@@ -52,7 +52,7 @@ describe("the builders match _fx_runner.py", () => {
   });
 
   test("ok_responder, pd and update", async () => {
-    expect(dumps(okResponder())).toBe(await py("ok_responder(None, None, None)").then((s) => s.replace(/^\[/, "[")));
+    expect(dumps(okResponder())).toBe(await py("ok_responder(None, None, None)"));
     const d = pd({ a: 1, b: { c: [{ d: 2 }] } });
     expect(d).toBeInstanceOf(PyDict);
     expect(((d.get("b") as PyDict<unknown>).get("c") as PyDict<unknown>[])[0]).toBeInstanceOf(PyDict);

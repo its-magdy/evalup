@@ -15,7 +15,7 @@
 //     the same Python exception here (exit 1 with main's "internal error" payload), through the helpers below.
 import { dlopen, FFIType, ptr } from "bun:ffi";
 import { type ChildProcess, spawn } from "node:child_process";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomInt, randomUUID } from "node:crypto";
 import {
   type Dirent,
   appendFileSync,
@@ -2389,9 +2389,9 @@ const TEMP_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_";
 function mkdtemp(prefix: string): string {
   const dir = gettempdir();
   for (let attempt = 0; attempt < 10000; attempt++) {
-    const bytes = randomBytes(8);
+    // randomInt draws without modulo bias (CodeQL js/biased-cryptographic-random).
     let name = prefix;
-    for (const b of bytes) name += TEMP_CHARS[b % TEMP_CHARS.length];
+    for (let i = 0; i < 8; i++) name += TEMP_CHARS[randomInt(TEMP_CHARS.length)];
     const path = osPath.join(dir, name);
     try {
       mkdirSync(path, 0o700);
