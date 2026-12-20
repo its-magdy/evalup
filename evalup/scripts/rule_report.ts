@@ -265,7 +265,8 @@ function normTool(name: string): string {
 }
 
 /** One trajectory layer row (a dict, or a repeat's bare verdict): its status, what failed, why it is unscored, and
- * the tools its failure detail names (detail.missing and forbidden_violations), normalised. */
+ * the tools its failure detail names (detail.missing, an order mode's expected tools never observed, and
+ * forbidden_violations), normalised. */
 interface ToolsAttempt { status: string; what: string | null; reason: string | null; names: Set<string> }
 function toolsAttempt(layer: JsonValue): ToolsAttempt {
   const verdict = isDict(layer) ? get(layer, "verdict") : layer;
@@ -280,6 +281,18 @@ function toolsAttempt(layer: JsonValue): ToolsAttempt {
   if (Array.isArray(missing) && missing.length > 0) {
     bits.push(`missing ${missing.map((m) => pyStr(m)).join(", ")}`);
     for (const m of missing) if (typeof m === "string") names.add(normTool(m));
+  }
+  // An order-mode failure (exact, any_order, in_order) records expected/observed and no `missing`: a tool it expected
+  // and never saw is one the failure names. One seen out of order names none -- which rule broke is not recorded.
+  const expected = isDict(detail) ? get(detail, "expected") : null;
+  const observed = isDict(detail) ? get(detail, "observed") : null;
+  if (!Array.isArray(missing) && Array.isArray(expected) && Array.isArray(observed)) {
+    const seen = new Set(observed.filter((o): o is string => typeof o === "string").map(normTool));
+    const absent = expected.filter((e): e is string => typeof e === "string" && !seen.has(normTool(e)));
+    if (absent.length > 0) {
+      bits.push(`never called ${absent.map((m) => pyStr(m)).join(", ")}`);
+      for (const m of absent) names.add(normTool(m));
+    }
   }
   const forbidden = isDict(layer) ? get(layer, "forbidden_violations") : null;
   if (Array.isArray(forbidden) && forbidden.length > 0) {

@@ -696,6 +696,23 @@ describe("TestToolsThroughCovers", () => {
     }
   });
 
+  test("test_an_order_fail_names_the_expected_tools_it_never_saw", async () => {
+    // Grok's verify pass: an order-mode fail records expected/observed and no `missing`. A tool expected and never
+    // observed is one the failure names, so its rule takes the fail; one seen out of order names none.
+    const expectDoc = pd({ tools: { order: ["lookup_order", "send_reply"] } });
+    const orderFail = (observed: string[]): Dict => pd({ layer: "trajectory", verdict: "fail", forbidden_violations: [],
+      detail: { expected: ["lookup_order", "send_reply"], observed } });
+    caseDir("c-1", { trajectory: orderFail([]) }, expectDoc, { verdict: "fail" });
+    caseDir("c-2", { trajectory: orderFail(["send_reply", "lookup_order"]) }, expectDoc, { verdict: "fail" });
+    const more = [rule("first", { extra: { rule: "call lookup_order first", quote: "" } })];
+    const [rules, , out] = await reportWith(more, "--cases", plan([planCase("c-1", ["first"], expectDoc),
+      planCase("c-2", ["first"], expectDoc)]));
+    const row = rules.get("first") as Dict;
+    assertEqual([at(row, "verdict"), at(row, "gating_failures")], ["fail", ["c-1"]]);
+    assertIn("never called lookup_order, send_reply", out);
+    assertEqual((at(row, "tools_evidence") as Dict[]).map((e) => at(e, "case_id")), ["c-2"]);
+  });
+
   test("test_a_canary_closes_no_gate_as_gate_counts_it", async () => {
     // gate.ts's predicate (_common.closesGate): gating and recorded fail. The runner writes a canary gating: false.
     caseDir("c-1", { trajectory: trajectory("fail", ["request_refund"]) }, TOOLS_EXPECT(),
