@@ -79,7 +79,7 @@ uv run --group dev ruff check --config ruff.toml .       # pinned ruff; --config
   Since then (roadmap #32, PRs #44–#93): the keep rule and schema versions
   (#36–#38), the run-time judge, provisional only (#23), business rules
   (#25, #26), reach — `traces.source: response`, SSE, `invocation.mode:
-  exec` (#39; exec never run live), pacing (#76, #30), the **v0.1.0 tag**
+  exec` (#39; first run live 2026-12-20, on a sandbox app), pacing (#76, #30), the **v0.1.0 tag**
   (#40), `bin/evalup` (#41), two stages (#42), the prose budget (#92).
   #96: `convert_suite` re-runs under uv without PyYAML (#95 stays open).
   On 2026-11-22, fixes for the #27 re-proof's issues (#97–#112):
@@ -159,6 +159,16 @@ uv run --group dev ruff check --config ruff.toml .       # pinned ruff; --config
   (#276), install from GitHub in the READMEs (#275), #253, #274; scoring,
   judge and schema versions still 1. #279 (`e586064`) then made messages
   name the `evalup` command, not a source file.
+- **Function mode removed** (2026-12-20, branch `m4/remove-function-mode`,
+  for 0.5.0, breaking; decided by the owner): `invocation.mode: function`
+  and `scripts/_function_worker.py` are gone, so the plugin ships no
+  Python. An old adapter (`mode: function` or an `entrypoint` key) fails
+  pre-flight, exit 3, pointing at exec; `adapters/exec.md` has the Python
+  shim and the migration. CI's `worker` job and the 3.9 parse check went
+  with it; ruff targets 3.11. Exec's first live run: a sandbox Python app
+  on Claude Haiku (`claude -p`) through that shim, 8 cases at k = 3 all
+  pass, a planted flaw caught (gate closed), a TypeScript twin 3/3, under
+  $0.01. 2295 tests pass across 77 files.
 - **Health before the cutover** (2026-11-30, the v0.3.0 release commit on `274ebaf`): 1743
   tests pass on 3.14 (serial, 431 s), the 4
   shards pass, ruff clean, all 30 CLIs answer `--help`, `claude plugin

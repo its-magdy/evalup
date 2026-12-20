@@ -44,6 +44,10 @@ says when a release bumps it.
   conversation needs a client-sent history or storage keyed by session id;
   and `timeout_s` is enforced. `manifest.invocation.timeout_enforced` is now
   always `true`. No scoring semantics change; `scoring_version` stays 1.
+  Exec, until now proven by tests and a stub shim only, was run live for
+  this change on a sandbox app: a Python app calling Claude Haiku through
+  that shim (8 cases at k = 3, all pass; a planted flaw fails its case and
+  closes the gate) and a TypeScript twin through the JS shim.
 - **For contributors:** CI's `worker` job (function mode on Python 3.9 and
   3.13) is gone, and so is the 3.9 parse check. The Python left is the
   dev-only golden generators, linted with ruff's target at 3.11, and a few

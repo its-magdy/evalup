@@ -498,8 +498,12 @@ repeat counts is refused, as is a diff of judge passes by different judges.
   --resume` re-runs unfinished cases whole), and whole-conversation end-state checks
   (`docs/multi-turn.md` §9). A suite made only of skipped cases closes the
   gate. WebSocket apps are not driven, and a CLI only through
-  `invocation.mode: exec` (JSON in, JSON out), which is proven by tests and
-  a stub shim only, never against a live app; streaming (SSE) answers are
+  `invocation.mode: exec` (JSON in, JSON out). Exec has run live once, on
+  a sandbox app built for the check rather than a user's (2026-12-20): a
+  Python app calling Claude Haiku through `exec.md`'s Python shim, 8 cases
+  at k = 3 all passing and a planted flaw failing its case and closing the
+  gate, and a TypeScript twin through the JS shim (3 cases at k = 3);
+  streaming (SSE) answers are
   read (`invocation.response_format: sse`), but no time-to-first-token is
   recorded.
 - **Conversations are slow and look worse.** Every turn waits for trace
