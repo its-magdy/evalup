@@ -22,6 +22,16 @@ says when a release bumps it.
 
 ## [Unreleased]
 
+### Changed
+
+- **Messages name the command you type.** Errors, warnings, help and
+  report text said `gate.py`, `run_cases.py --verify`, `convert_suite.py`
+  and the like, Python scripts a user does not have since 0.4.0; they now
+  say `evalup gate`, `evalup run-cases --verify`, `evalup convert-suite`.
+  Recorded data is unchanged (a verdict row still says
+  `"scorer": "score_routing.py"`), so old runs still verify and compare.
+  `evalup convert-suite --help` no longer says it needs PyYAML.
+
 ## [0.4.1] — 2026-12-20
 
 Pin it in CI with `EVALUP_REF: v0.4.1`. `SCORING_VERSION`, `JUDGE_VERSION`

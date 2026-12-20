@@ -209,7 +209,7 @@ function loadPoint(runDir: string): Point {
       "only after the completeness check passes, and run/SKILL.md SS3 calls " +
       "anything else not quotable and not a baseline" +
       (status === null
-        ? " (a run directory written before run_cases.py existed has no " + "status at all)"
+        ? " (a run directory written before evalup run-cases existed has no " + "status at all)"
         : ""),
   );
   const runId = get(manifest, "run_id");
@@ -402,7 +402,7 @@ export function mannKendallExact(
     flagged: toNumber(twoSided) < toNumber(alpha),
     note:
       "a monotone TENDENCY, not a magnitude and not a change point; " +
-      "read `change` beside it, and see stats.py for whether a " +
+      "read `change` beside it, and see evalup stats for whether a " +
       "specific pair of runs is a keep",
   });
 }
@@ -631,8 +631,8 @@ function caseJournal(points: readonly Point[], allCases: boolean, maxCases: numb
         "aggregate metrics above are not computed over one fixed case " +
         "set. The dropped cases are not a random sample -- a case the app " +
         "crashed on is filtered upstream as an infra verdict and " +
-        "disappears from the denominator -- which is stats.py's attrition " +
-        "warning applied over N runs instead of two.",
+        "disappears from the denominator -- which is the attrition warning of " +
+        "evalup stats applied over N runs instead of two.",
     );
   }
   if (changedContent.length > 0) {
@@ -815,12 +815,12 @@ export function main(argv: string[]): number {
       "git_sha is the independent variable and is deliberately not a " +
       "key.",
     not_a_decision:
-      "stats.py owns the one definition of `better` in this package. " +
+      "evalup stats owns the one definition of `better` in this package. " +
       "The drift flag is two-sided and describes a sequence; it says " +
       "nothing about whether a change should ship.",
     not_measured:
       "per-case latency_s and cost_usd are not plotted here. Both are " +
-      "owned by score_cost.py, which prices a run against a DECLARED " +
+      "owned by evalup score-cost, which prices a run against a DECLARED " +
       "price table and reports latency as order statistics: a MEAN " +
       "latency on this line would be the weakest possible summary of a " +
       "heavy-tailed retry-contaminated distribution, and cost cannot be " +

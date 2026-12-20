@@ -355,7 +355,7 @@ export const RUN_ID_RE = compile(String.raw`([a-z]+)-(\d{8}T\d{6}Z)`);
 // The run mode `full` is gone (#42).
 export const FULL_MODE_REMOVED =
   "mode 'full' was removed: it was two runs, never one " +
-  "plan. Build two plans with make_plan.py --mode " +
+  "plan. Build two plans with evalup make-plan --mode " +
   "regression, then --mode holdout (run-modes.md, " +
   "section Release validation)";
 
@@ -747,7 +747,7 @@ export function loadTrajectory(path: string): PyDict<JsonValue>[] {
   let doc = loadJson(path);
   if (isDict(doc) && isDict(get(doc, "trajectory"))) doc = get(doc, "trajectory");
   if (!isDict(doc) || !Array.isArray(get(doc, "tool_calls"))) {
-    die(`${path}: expected an object with a 'tool_calls' list ` + "(normalize_trace.py output or a bare trajectory)");
+    die(`${path}: expected an object with a 'tool_calls' list ` + "(evalup normalize-trace output or a bare trajectory)");
   }
   const calls = get(doc, "tool_calls") as JsonValue[];
   calls.forEach((call, i) => {
@@ -759,7 +759,7 @@ export function loadTrajectory(path: string): PyDict<JsonValue>[] {
           `${pyRepr(name)} -- a call with no name matches no forbidden-tool or ` +
           "expected-tool entry, so scoring it would pass by omission. " +
           "From a trace this means the execute_tool span lacks " +
-          "gen_ai.tool.name (normalize_trace.py reports it as " +
+          "gen_ai.tool.name (evalup normalize-trace reports it as " +
           "checks.unnamed_tool_spans); fix the instrumentation or the " +
           "adapter's mapping_shim",
       );

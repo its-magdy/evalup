@@ -327,7 +327,7 @@ export function loadScenario(path: string): Obj {
         if (!(e instanceof PyValueError || e instanceof PyKeyError || e instanceof PyTypeError)) throw e;
         message = strip(proc.stdout || proc.stderr) || `exit ${proc.returncode}`;
       }
-      bad(`--scenario ${path}: convert_suite.py: ${pyStr(message)}`);
+      bad(`--scenario ${path}: evalup convert-suite: ${pyStr(message)}`);
     }
     text = proc.stdout;
   } else {

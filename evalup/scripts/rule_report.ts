@@ -424,7 +424,7 @@ function summaryLines(rows: Dict[], runId: JsonValue): string[] {
     if (r.get("status") === "inferred" && (r.get("gating_failures") as string[]).length > 0) {
       lines.push(
         "    WARNING: a gating case failed on this inferred " +
-          "rule; validate_cases.py --profile refuses that " +
+          "rule; evalup validate-cases --profile refuses that " +
           "suite (unconfirmed_rule_gates)",
       );
     }
@@ -445,7 +445,7 @@ export function main(argv: string[]): number {
   ap.addArgument("run_dir", { help: "reports/<run-id>" });
   ap.addArgument("--profile", {
     required: true,
-    help: "JSON profile (convert_suite.py --split-dir writes " + "profile.json; a converted.json works too)",
+    help: "JSON profile (evalup convert-suite --split-dir writes " + "profile.json; a converted.json works too)",
   });
   ap.addArgument("--judged", {
     help: "the judge pass's judged.json (default: " + "<run-dir>/judge/judged.json when present)",
@@ -527,7 +527,7 @@ export function main(argv: string[]): number {
     lines.push(
       "  cases list rules profile.yaml does not have: " +
         sortedStrs(unknown).join(", ") +
-        " (validate_cases.py --profile: dangling_cover)",
+        " (evalup validate-cases --profile: dangling_cover)",
     );
   }
   const count = (pred: (r: Dict) => boolean): number => rows.filter(pred).length;

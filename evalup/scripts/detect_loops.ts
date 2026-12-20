@@ -28,7 +28,7 @@ export function main(argv: string[]): number {
       "arg sets on one tool), and call-budget overrun.",
   });
   addVersionFlag(ap);
-  ap.addArgument("trajectory", { help: "normalize_trace.py output, or {'tool_calls': [...]}" });
+  ap.addArgument("trajectory", { help: "evalup normalize-trace output, or {'tool_calls': [...]}" });
   ap.addArgument("--repeat-threshold", {
     type: "int",
     default: 3,

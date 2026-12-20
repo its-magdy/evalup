@@ -567,7 +567,7 @@ export function loadDraft(path: string): Dict {
   const proc = runCaptured([...scriptArgv(osPath.join(HERE, "convert_suite.ts")), "--replay-file", path]);
   if (proc.returncode !== 0) {
     const message = childMessage(proc.stdout, proc.stderr);
-    die(`bad input: --draft ${path}: convert_suite.py: ${pyStr(message)}`);
+    die(`bad input: --draft ${path}: evalup convert-suite: ${pyStr(message)}`);
   }
   let case_: JsonValue;
   try {
@@ -600,7 +600,7 @@ function stateDocument(stateDir: string): JsonValue {
   if (proc.returncode !== 0) {
     const message = childMessage(proc.stdout, proc.stderr);
     die(
-      `bad input: --state-dir ${stateDir}: convert_suite.py: ` +
+      `bad input: --state-dir ${stateDir}: evalup convert-suite: ` +
         `${pyStr(message)} (a run's conversion stops on it too: fix the ` +
         "file)",
     );
@@ -883,7 +883,7 @@ function cmdPlan(a: Args): number {
   const stateDir = a.state_dir as string;
   const converted = a.converted ? readJson(a.converted, "--converted") : stateDocument(stateDir);
   if (!isDict(converted) || !(converted as AnyDict).has("adapter")) {
-    die("bad input: --converted: not convert_suite.py's combined " + "document");
+    die("bad input: --converted: not evalup convert-suite's combined " + "document");
   }
   const caseId = get(case_, "id") as string;
   const where = checksDir(stateDir, caseId);
@@ -920,7 +920,7 @@ function cmdPlan(a: Args): number {
     if (value !== null && value !== undefined) argv.push(flag, pyStr(value));
   }
   const proc = runCaptured(argv);
-  if (proc.returncode !== 0) die(`make_plan.py: ${strip(proc.stdout || proc.stderr)}`);
+  if (proc.returncode !== 0) die(`evalup make-plan: ${strip(proc.stdout || proc.stderr)}`);
   const sha = replaySha256(case_);
   const planSha = planSha256Of(readJson(planPath, "the plan"));
   dumpFile(
@@ -1240,8 +1240,8 @@ export function main(argv: string[]): number {
   p.addArgument("--converted", {
     default: null,
     help:
-      "convert_suite.py's combined document for the state " +
-      "(default: convert_suite.py <state>, which takes a " +
+      "evalup convert-suite's combined document for the state " +
+      "(default: evalup convert-suite <state>, which takes a " +
       "state with only simulations/ too)",
   });
   p.addArgument("--state-dir", { required: true });

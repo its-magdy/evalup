@@ -45,7 +45,7 @@ What can differ, and only this:
 3. **An uncaught error** (exit 1 on both): Bun's error report where Python
    printed a traceback. The exit code and stdout match, except where a
    script relays a child's crash text into its own stdout message
-   (`sim-replay`'s `convert_suite.py: …`): that text is Bun's report.
+   (`sim-replay`'s `evalup convert-suite: …`): that text is Bun's report.
 4. **A warning's text** (the cookie jar's): its category and message, not
    Python's source location and traceback. When and how often it warns
    match.
@@ -148,9 +148,11 @@ What can differ, and only this:
     (`missing scorer script(s): score_routing.ts`), and
     `--baseline-verdicts` needs `stats.ts`. A verdict row still names a
     scorer as it always did (`"scorer": "score_routing.py"`).
-22. **Messages that name a script** still say `x.py` where the 0.3.0
-    message did (`run_cases.py --verify`, `convert_suite.py: …`): they are
-    stdout text, kept byte for byte.
+22. **Messages that name a script** name the command a user types:
+    `evalup run-cases --verify`, `evalup convert-suite: …`, `evalup gate`,
+    where 0.3.0 and 0.4.0–0.4.1 said `run_cases.py --verify` (changed after
+    0.4.1, once the parity test was gone). Recorded data keeps the Python
+    names: a verdict row's `scorer` (item 21) is unchanged.
 23. **The quickstart** is `bun examples/quickstart/demo.ts`; its first line
     says `validate_cases: …`, not `validate_cases.py: …`.
 

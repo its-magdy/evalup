@@ -3335,7 +3335,7 @@ export class Runner {
           || pyIn("expect", raw.at(-1)) || pyIn("messages", orDict(get(case_, "input")))) {
         return "input.turns is malformed (fewer than two turns, a turn that is not an object or has no `user` " +
           "text, an `expect` on the final turn instead of the top-level one, or input.messages beside it); " +
-          "validate_cases.py names the defect";
+          "evalup validate-cases names the defect";
       }
       if (pyLess(sub(this.execution, "max_turns"), turns.length)) {
         return `multi-turn case (${turns.length} turns) is above execution.max_turns ` +
@@ -4126,7 +4126,7 @@ export class Runner {
         atomicWriteJson(trajectoryPath, result);
         if (!pyEq(aget(result, "status"), "ok")) {
           const checks = orDict(aget(result, "checks"));
-          trajectoryGap = `normalize_trace.py reports status ${pyRepr(aget(result, "status"))} ` +
+          trajectoryGap = `evalup normalize-trace reports status ${pyRepr(aget(result, "status"))} ` +
             `(spans_for_trace=${pyStr(aget(checks, "spans_for_trace"))}, ` +
             `orphaned_parents=${pyLen(or(aget(checks, "orphaned_parents"), []))})`;
           for (const name of TRAJECTORY_LAYERS) {
@@ -4264,7 +4264,7 @@ export class Runner {
       ["acceptable", aget(expect, "route_acceptable")], ["clarify_ok", clarifyOk], ["clarified", clarified],
     ]);
     if (row.get("expected") === null) {
-      return unscored("routing", "expect.route is absent, so there is no expected label; score_routing.py requires one");
+      return unscored("routing", "expect.route is absent, so there is no expected label; evalup score-routing requires one");
     }
     const acceptable = [...pyIter(or(row.get("acceptable"), [])).filter((v) => isStr(v)).map((v) => nfc(v)),
       nfc(row.get("expected"))];
@@ -4475,7 +4475,7 @@ export class Runner {
     const declared = aget(orDict(sub(this.plan, "paths")), "judge_calibration");
     if (!truthy(declared)) {
       return "judge calibration not recorded -- paths.judge_calibration is unset, and a hand-set judge.status " +
-        "does not open this gate on its own (score_agreement.py --write)";
+        "does not open this gate on its own (evalup score-agreement --write)";
     }
     const d = declared as string;
     const path = osPath.isabs(d) ? d : osPath.join(this.stateDir, d);
@@ -4753,7 +4753,7 @@ export class Runner {
       const r = dictOf(report);
       r.set("excluded_cases", excluded);
       r.set("excluded_note", "excluded from pass@k/pass^k: a case contributes only when all k repeats scored pass " +
-        "or fail (reduce_repeats.py refuses infra/unscored verdicts, and counting them as failures would bias the " +
+        "or fail (evalup reduce-repeats refuses infra/unscored verdicts, and counting them as failures would bias the " +
         "estimate)");
       report = r as Obj;
     }
@@ -4808,7 +4808,7 @@ export class Runner {
         "before reading any verdict\n");
     }
     writeStderr(`run ${pyStr(sub(this.plan, "run_id"))} complete: ${(sub(this.plan, "cases") as unknown[]).length} ` +
-      `case(s) in ${this.out} -- exit 0 means the RUN finished, not that it passed; gate.py ${this.out} gives the ` +
+      `case(s) in ${this.out} -- exit 0 means the RUN finished, not that it passed; evalup gate ${this.out} gives the ` +
       "verdict\n");
     return EXIT_OK;
   }
@@ -5462,7 +5462,7 @@ export function estimateBlock(runner: Runner, report: Obj, costFrom: string | nu
     ["models", declaredModels(declared)], ["from_run", null],
   ]);
   if (costFrom === null) {
-    block.set("note", "no priced run given (--cost-from <score_cost.py output>; before any run, `score-cost " +
+    block.set("note", "no priced run given (--cost-from <evalup score-cost output>; before any run, `score-cost " +
       "--probe <saved probe report> --prices <table>` gives a cold-cache upper bound): estimate messages and " +
       "minutes only, name the models above, and ask the user for their prices. Judge calls are not counted");
     return block;
@@ -5478,7 +5478,7 @@ export function estimateBlock(runner: Runner, report: Obj, costFrom: string | nu
   const cost = isDict(doc) ? get(doc, "cost") : null;
   const runMeta = isDict(doc) ? get(doc, "run") : null;
   if (!isDict(cost) || !isDict(runMeta)) {
-    badInput(`--cost-from ${costFrom}: not score_cost.py's output (no \`run\` and \`cost\` objects)`);
+    badInput(`--cost-from ${costFrom}: not the output of evalup score-cost (no \`run\` and \`cost\` objects)`);
   }
   const c = cost;
   const meta = runMeta;
@@ -5781,7 +5781,7 @@ export function loadProbeAdapter(path: string): Dict {
         if (!(e instanceof PyValueError || e instanceof PyKeyError || e instanceof PyTypeError)) throw e;
         message = strip(proc.stdout || proc.stderr) || `exit ${proc.returncode}`;
       }
-      badInput(`--adapter ${path}: convert_suite.py: ${pyStr(message)}`);
+      badInput(`--adapter ${path}: evalup convert-suite: ${pyStr(message)}`);
     }
     text = proc.stdout;
   } else {
@@ -6389,16 +6389,16 @@ export async function main(argv: string[]): Promise<number> {
     metavar: "ISO_TIME",
     help: "start no earlier than this time (ISO 8601 with a UTC offset, e.g. 2026-11-22T14:05:00Z; at most 24 h " +
       "ahead): the runner waits first, writing nothing, so runs a rate-limit window apart need no sleep. " +
-      "wait_run.py waits on a runner still in this wait",
+      "evalup wait-run waits on a runner still in this wait",
   });
   ap.addArgument("--cost-from", {
     metavar: "COST_JSON",
-    help: "with --dry-run: a priced run's score_cost.py output; the estimate block then carries dollars at that " +
+    help: "with --dry-run: a priced run's evalup score-cost output; the estimate block then carries dollars at that " +
       "run's measured cost per app message",
   });
   ap.addArgument("--baseline-verdicts", {
     metavar: "PATH",
-    help: "a previous run's verdicts_for_stats.jsonl; pairs it against this run's with stats.py and writes " +
+    help: "a previous run's verdicts_for_stats.jsonl; pairs it against this run's with evalup stats and writes " +
       "comparison.json. Must sit beside its own manifest.yaml, and refused up front when the dataset version, " +
       "scoring version or k differ, or when exactly one side is a holdout run",
   });

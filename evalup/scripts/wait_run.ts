@@ -245,7 +245,7 @@ function waited(started: number): PyFloatValue {
 export function main(argv: string[]): number {
   const ap = new ArgumentParser({
     description:
-      "Wait, in one bounded slice, for run_cases.py to finalize " +
+      "Wait, in one bounded slice, for evalup run-cases to finalize " +
       "a run directory. Exit 0 finalized, 3 still running " +
       "(call again), 4 the runner is gone (--resume it).",
   });
@@ -286,12 +286,12 @@ export function main(argv: string[]): number {
       if (!osPath.isdir(runDir)) {
         die(
           `bad input: ${runDir}: not a directory, and no ` +
-            "run_cases.py process names it (a --not-before runner " +
+            "evalup run-cases process names it (a --not-before runner " +
             "killed while it waited leaves nothing: relaunch it " +
             "with the SAME --not-before, so it keeps its window)",
         );
       }
-      die(`bad input: ${runDir}: no results.json or manifest.yaml; ` + "this is not a run directory run_cases.py has started");
+      die(`bad input: ${runDir}: no results.json or manifest.yaml; ` + "this is not a run directory evalup run-cases has started");
     }
     if (monotonic() - started >= timeoutS) {
       printStdout(

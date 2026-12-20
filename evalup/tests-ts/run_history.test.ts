@@ -527,7 +527,7 @@ describe("TestRunSelection", () => {
     fx.writeRun("smoke-20260901T120000Z", { cases: [["c-1", "pass"]], status: null });
     const payload = await fx.history();
     assertEqual(at(payload, "runs_used"), 0);
-    assertIn("before run_cases.py existed", at(payload, "excluded_runs", 0, "reason"));
+    assertIn("before evalup run-cases existed", at(payload, "excluded_runs", 0, "reason"));
   });
 
   test("test_all_runs_excluded_is_a_report_not_an_error", async () => {
@@ -634,7 +634,7 @@ describe("TestMetrics", () => {
     // Declared, not silently omitted: the reader is told where the line is.
     assertIn("latency_s", at(payload, "not_measured"));
     assertIn("cost_usd", at(payload, "not_measured"));
-    assertIn("score_cost.py", at(payload, "not_measured"));
+    assertIn("evalup score-cost", at(payload, "not_measured"));
   });
 
   test("test_it_states_no_second_definition_of_better", async () => {

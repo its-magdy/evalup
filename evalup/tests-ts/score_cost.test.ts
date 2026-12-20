@@ -325,7 +325,7 @@ describe("TestNotADecision", () => {
       };
       walk(payload);
       for (const word of FORBIDDEN_VERDICT_WORDS) expect(keys.has(word)).toBe(false);
-      expect(payload.get("not_a_decision")).toContain("stats.py");
+      expect(payload.get("not_a_decision")).toContain("evalup stats");
     } finally {
       c.cleanup();
     }

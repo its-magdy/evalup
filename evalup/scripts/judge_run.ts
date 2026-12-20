@@ -112,8 +112,8 @@ const DESCRIPTION =
   "The run-time judge pass (docs/judge-run.md): plan the " +
   "judge launches for a finished run, record and check " +
   "each reply, merge them into judge/judged.json, and diff " +
-  "two passes. Never touches a file the runner, gate.py " +
-  "or stats.py reads.";
+  "two passes. Never touches a file the runner, evalup gate " +
+  "or evalup stats reads.";
 
 const PLAN_SCHEMA = "evalup/judge-plan/1";
 const RECORD_SCHEMA = "evalup/judge-record/1";
@@ -376,7 +376,7 @@ function loadRun(runDir: string): Dict {
   if (!osPath.isdir(runDir)) die(`bad input: ${runDir}: not a run directory`);
   const manifest = readOptional(osPath.join(runDir, "manifest.yaml"));
   if (manifest === null) {
-    die(`bad input: ${runDir}: no manifest.yaml (is this a run ` + "directory run_cases.py wrote?)");
+    die(`bad input: ${runDir}: no manifest.yaml (is this a run ` + "directory evalup run-cases wrote?)");
   }
   return manifest;
 }
@@ -386,7 +386,7 @@ function loadPlan(runDir: string): Dict {
   const path = osPath.join(judgeDir(runDir), "plan.json");
   const plan = readOptional(path);
   if (plan === null || !pyEq(get(plan, "schema"), PLAN_SCHEMA)) {
-    die(`bad input: ${path}: no judge plan -- run \`judge_run.py plan\` ` + "first");
+    die(`bad input: ${path}: no judge plan -- run \`evalup judge-run plan\` ` + "first");
   }
   return plan;
 }
@@ -417,7 +417,7 @@ function loadRubrics(source: string): JsonValue[] {
         if (e instanceof PyRecursionError) throw e;
         message = strip(stdout || stderr) || `exit ${returncode}`;
       }
-      die(`--rubrics ${source}: convert_suite.py: ${pyStr(message)}`);
+      die(`--rubrics ${source}: evalup convert-suite: ${pyStr(message)}`);
     }
     text = stdout;
   } else if (osPath.isfile(source)) {
@@ -444,7 +444,7 @@ function loadRubrics(source: string): JsonValue[] {
   }
   const entries = isDict(doc) ? get(doc, "rubrics") : null;
   if (!Array.isArray(entries)) {
-    die(`bad input: --rubrics ${source}: no \`rubrics\` list (convert_` + "suite.py --rubrics-dir writes one)");
+    die(`bad input: --rubrics ${source}: no \`rubrics\` list (evalup ` + "convert-suite --rubrics-dir writes one)");
   }
   return entries;
 }
@@ -1867,7 +1867,7 @@ function cmdMerge(a: Args): void {
       ]),
     ],
     ["notes", notes],
-    ["wall", "No judged verdict here is in a pass rate, a gate, " + "stats.py or an optimize objective (docs/judge-run.md SS8)."],
+    ["wall", "No judged verdict here is in a pass rate, a gate, " + "evalup stats or an optimize objective (docs/judge-run.md SS8)."],
   ]);
   if (family === "unknown") notes.push("the app's model is undeclared in the " + "manifest, so same-family is unknown");
   if (passReason) judgeOut.set("unresolved_because", passReason);
@@ -2028,7 +2028,7 @@ export function main(argv: string[]): number {
   p.addArgument("run_dir");
   p.addArgument("--rubrics", {
     help:
-      "<state>/rubrics, or a JSON file convert_suite.py " +
+      "<state>/rubrics, or a JSON file evalup convert-suite " +
       "wrote (rubrics.json, or a converted.json); " +
       "required, except under --packets (default: the " +
       "plugin's rubrics/goal-reached/v4)",

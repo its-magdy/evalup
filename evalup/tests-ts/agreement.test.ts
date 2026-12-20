@@ -67,7 +67,7 @@ describe("TestJudgedGate", () => {
   test("test_a_hand_set_flag_no_longer_opens_the_gate", () => {
     const reason = runner(null, undefined, undefined, null).unjudgedReason() as string;
     expect(reason).toContain("judge calibration not recorded");
-    expect(reason).toContain("score_agreement.py");
+    expect(reason).toContain("evalup score-agreement");
   });
 
   test("test_a_backed_flag_defers_to_the_skill", () => {

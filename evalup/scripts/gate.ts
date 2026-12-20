@@ -189,7 +189,7 @@ export function verifyReasons(runDir: string): string[] {
     if (typeof pyText === "string") text = pyText;
     else if (e instanceof PyValueError || e instanceof TimeoutExpired) text = e.message;
     else throw e;
-    return [`run_cases.py --verify could not check ${runDir}: ${text}`];
+    return [`evalup run-cases --verify could not check ${runDir}: ${text}`];
   }
   if (proc.returncode === 0) return [];
   const obj = isDict(payload) ? payload : new PyDict();
@@ -197,7 +197,7 @@ export function verifyReasons(runDir: string): string[] {
   const detail = truthy(itemsFound)
     ? pyIter(itemsFound).map(pyStr).join("; ")
     : pyStr(truthy(obj) ? get(obj, "error") : payload);
-  return [`the run directory fails run_cases.py --verify: ${detail}`];
+  return [`the run directory fails evalup run-cases --verify: ${detail}`];
 }
 
 /** describe: "<case id> (<failed layers>)", the form every named failure takes. */
@@ -792,7 +792,7 @@ export function main(argv: string[]): number {
   ap.addArgument("--no-verify", {
     action: "store_true",
     help:
-      "skip run_cases.py --verify over the run directory " +
+      "skip evalup run-cases --verify over the run directory " +
       "(for a results.json shipped without its cases/); " +
       "the summary then says the artifacts were not " +
       "checked",

@@ -67,7 +67,7 @@ const DESCRIPTION = [
   "input or a refusal ({\"error\": ...} on stdout, like every script here).",
   "",
   "Usage:",
-  "  cluster_failures.py <reports/<run-id>> [--force]",
+  "  evalup cluster-failures <reports/<run-id>> [--force]",
 ].join("\n");
 
 type Dict = PyDict<JsonValue>;

@@ -373,7 +373,7 @@ export function sidecar(out: Dict): Dict {
     groups: groupList,
     note:
       "Attests only to the rubrics in this file's annotations. It " +
-      "cannot know which rubrics are ACTIVE; run_cases.py refuses " +
+      "cannot know which rubrics are ACTIVE; evalup run-cases refuses " +
       "the judged gate when a case in the run references a rubric " +
       "absent from rubrics_measured.",
   });

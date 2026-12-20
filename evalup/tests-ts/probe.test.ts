@@ -989,7 +989,7 @@ describe("TestYamlAdapter", () => {
     writeFileSync(path, "invocation: [unclosed\n");
     const [rc, report] = await fx.probe(path);
     assertEqual(rc, 2);
-    assertIn("convert_suite.py", at(report, "error"));
+    assertIn("evalup convert-suite", at(report, "error"));
   });
 });
 
