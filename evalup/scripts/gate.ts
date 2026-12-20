@@ -16,6 +16,7 @@ import * as re from "./_pyre.ts";
 import {
   isMain,
   RUN_ID_RE,
+  closesGate,
   addVersionFlag,
   die,
   loadObject,
@@ -214,7 +215,7 @@ function describe(row: PyDict): string {
 function gatingFailRows(results: PyDict): PyDict[] {
   const rows = get(results, "cases");
   return (Array.isArray(rows) ? rows : []).filter(
-    (row): row is PyDict => isDict(row) && get(row, "verdict") === FAIL && truthy(get(row, "gating")),
+    (row): row is PyDict => isDict(row) && closesGate(row),
   );
 }
 

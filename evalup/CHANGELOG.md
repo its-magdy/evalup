@@ -123,6 +123,26 @@ says when a release bumps it.
   is `infra_error` (and a crash); exit 0 with `{"error": ...}` and no answer
   is a 200 left `unscored`, which the gate does not quote. A test runs both
   through the runner and the gate.
+- **The rule report credits a "call X" rule from its case's tools.** A
+  rule asserted through `expect.tools` and named only in `covers` read "not
+  checked", even when its case failed on exactly that tool. `evalup
+  rule-report --cases <plan.json>` now credits such a rule (no `check:`,
+  listed by no case's `expect.answer.rules`) with the `trajectory` verdict
+  of each case that covers it and asserts `expect.tools`, under a `tools`
+  count, when the rule's own text (`rule` or `quote`) names one of those
+  tools (`request_refund`, `RequestRefund` and `request-refund` match). A
+  pass is credited; a fail only when the failure names one of that rule's
+  tools (a rule on `delete_order` gets nothing from a missing
+  `lookup_order`), and is otherwise shown as `possibly related`, as is any
+  case for a rule that says only "tool": evidence, no verdict, no gate. A
+  rule the case covers but whose text names nothing stays "not checked"
+  and says which case covered it. The summary counts such rules apart (`6 listed …, 1 via tools`). Only
+  cases whose sha256 the run's manifest records are read. A scripted pass
+  on a case that failed another layer now says so, and a failure on a case
+  whose recorded verdict is not `fail` (a scorer error beside it) is no
+  longer reported as closing the gate: the report uses `gate.ts`'s own
+  predicate. Reporting
+  only: no verdict, pass rate or gate moves; run's report passes the plan.
 ## [0.4.1] — 2026-12-20
 
 Pin it in CI with `EVALUP_REF: v0.4.1`. `SCORING_VERSION`, `JUDGE_VERSION`

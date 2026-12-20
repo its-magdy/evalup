@@ -6,7 +6,8 @@
 // the rule id and its source, and the report moves no decision. The rest build a run directory by hand -- the files
 // the runner writes, with only the fields the report reads -- so each one states the case it is about.
 import { beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 
 import { type JsonValue, PyDict, dumps, loads, pyDict, pyEq } from "../scripts/_pyjson.ts";
@@ -449,6 +450,214 @@ describe("TestUnscored", () => {
     [rc, out] = await script("rule_report.py", fx.runDir, "--profile", fx.profile);
     assertEqual(rc, 2);
     assertIn("cases/", at(out, "error"));
+  });
+});
+
+// Round 3 (F-307): a rule a case asserts through expect.tools (generate's "call X" rules) and names only in
+// `covers` read "not checked" even when the case failed on exactly that; --cases now credits the case's
+// trajectory verdict to it. Reporting only: no verdict, rate or gate moves.
+describe("TestToolsThroughCovers", () => {
+  const { fx, answer, caseDir } = handRun();
+
+  const trajectory = (verdict: string, missing: string[] = []): Dict =>
+    pd({ layer: "trajectory", verdict, forbidden_violations: [], detail: { missing } });
+
+  /** Write the run's cases as a plan, and a manifest recording each one's sha256 (as the runner does). */
+  const plan = (cases: Dict[], tamper: string | null = null): string => {
+    const sha = (c: Dict): string => createHash("sha256")
+      .update(dumps(c, { sortKeys: true, separators: [",", ":"], ensureAscii: false })).digest("hex");
+    write(join(fx.runDir, "manifest.yaml"), { cases: cases.map((c) => ({ id: at(c, "id"), set: "regression",
+      sha256: sha(c) })) });
+    const onDisk = cases.map((c) => {
+      if (at(c, "id") !== tamper) return c;
+      const copy = loads(dumps(c)) as Dict;
+      copy.set("notes", "edited after the run");
+      return copy;
+    });
+    const path = join(fx.tmp, "plan.json");
+    write(path, { cases: onDisk });
+    return path;
+  };
+  const planCase = (id: string, covers: string[], expectDoc: unknown): Dict =>
+    pd({ id, covers, expect: expectDoc, gating: true });
+
+  const report = (...extra: string[]): Promise<[Map<string, Dict>, Dict, string]> => reportWith([], ...extra);
+  const reportWith = async (more: Dict[], ...extra: string[]): Promise<[Map<string, Dict>, Dict, string]> => {
+    write(fx.profile, { business_rules: [
+      rule("plain", { check: { must_not_contain: [PLAIN] } }),
+      rule("via-tool", { extra: { rule: "a refund request goes through Request_Refund", quote: "Use request_refund." } }),
+      rule("refund-cap", { extra: { rule: "never refund more than the order total", quote: "Cap every refund." } }),
+      rule("use-lookup", { extra: { rule: "look the order up first", quote: "Always call a tool before answering." } }),
+      rule("judged-elsewhere"), ...more] });
+    const [rc, out, proc] = await script("rule_report.py", fx.runDir, "--profile", fx.profile, ...extra);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const doc = loads(readText(join(fx.runDir, "rules.json"))) as Dict;
+    return [new Map((at(doc, "rules") as Dict[]).map((r) => [at(r, "id") as string, r])), doc,
+      (at(out, "summary") as string[]).join("\n")];
+  };
+
+  const TOOLS_EXPECT = (): Dict => pd({ tools: { subset: ["request_refund"] },
+    answer: { must_not_contain: [PLAIN], rules: ["plain"] } });
+
+  test("test_a_covered_tool_rule_is_credited_with_the_trajectory_verdict", async () => {
+    caseDir("c-1", { trajectory: trajectory("fail", ["request_refund"]), answer: answer(["pass"]) }, TOOLS_EXPECT(),
+      { verdict: "fail" });
+    caseDir("c-2", { trajectory: trajectory("pass"), answer: answer(["pass"]) }, TOOLS_EXPECT());
+    const cases = plan([planCase("c-1", ["via-tool", "plain"], TOOLS_EXPECT()),
+      planCase("c-2", ["via-tool", "plain"], TOOLS_EXPECT())]);
+    const [rules, doc, out] = await report("--cases", cases);
+    const row = rules.get("via-tool") as Dict;
+    assertEqual([at(row, "verdict"), at(row, "checked_by")], ["fail", ["tools"]]);
+    assertEqual([at(row, "tools", "fail"), at(row, "tools", "pass")], [1, 1]);
+    assertEqual(at(row, "gating_failures"), ["c-1"]);
+    assertIn("c-1: trajectory missing request_refund", out);
+    // The scripted rule is reported by its own check, never by the tools, and its pass on the failing case says so.
+    assertEqual(at(rules.get("plain"), "tools", "pass") as number + (at(rules.get("plain"), "tools", "fail") as number), 0);
+    assertIn("c-1: pass, on a case that failed (trajectory)", out);
+    assertTrue(!next(at(rules.get("plain"), "scripted", "cases") as Dict[], (c) => at(c, "case_id") === "c-2")
+      .has("case_failed"));
+    assertEqual(at(doc, "summary", "by_verdict", "fail"), 1);
+    // Tool-credited rules are not "listed": the summary counts them apart.
+    assertIn("listed by the cases of run", out);
+    assertIn(", 1 via tools, ", out);
+  });
+
+  test("test_a_covered_rule_whose_text_names_none_of_the_tools_is_not_credited", async () => {
+    // Grok's case: c-1 covers refund-cap too, but its tools check is about request_refund. refund-cap's text names
+    // no tool, so the trajectory failure is not its: it stays not checked and says why. The word "tool" alone is
+    // evidence, never a verdict: use-lookup shows the case as possibly related.
+    caseDir("c-1", { trajectory: trajectory("fail", ["request_refund"]), answer: answer(["pass"]) }, TOOLS_EXPECT(),
+      { verdict: "fail" });
+    const cases = plan([planCase("c-1", ["via-tool", "refund-cap", "use-lookup", "plain"], TOOLS_EXPECT())]);
+    const [rules, , out] = await report("--cases", cases);
+    assertEqual([at(rules.get("via-tool"), "verdict"), at(rules.get("via-tool"), "checked_by")], ["fail", ["tools"]]);
+    const lookup = rules.get("use-lookup") as Dict;
+    assertEqual([at(lookup, "verdict"), at(lookup, "checked_by"), at(lookup, "gating_failures")],
+      ["not checked", [], []]);
+    assertEqual((at(lookup, "tools_evidence") as Dict[]).map((e) => [at(e, "case_id"), at(e, "verdict")]),
+      [["c-1", "fail"]]);
+    assertIn("evidence only    use-lookup", out);
+    assertIn("possibly related: c-1's tools check fail (missing request_refund); its text says only \"tool\": no " +
+      "verdict for this rule", out);
+    const cap = rules.get("refund-cap") as Dict;
+    assertEqual([at(cap, "verdict"), at(cap, "checked_by"), at(cap, "tools", "cases")], ["not checked", [], []]);
+    assertEqual(at(cap, "tools_uncredited"), ["c-1"]);
+    assertEqual(at(cap, "gating_failures"), []);
+    assertIn("covered by c-1, whose tools check does not name this rule's tools", out);
+    assertIn("business rules: 5 in profile.yaml, 1 listed by the cases of run", out);
+    assertIn(", 1 via tools, 1 failing", out);
+  });
+
+  test("test_a_trajectory_fail_on_an_unscored_case_closes_no_gate", async () => {
+    // Sol's case: the trajectory failed, but an answer scorer error left the case's recorded verdict unscored, and
+    // gate.ts closes only on a gating case recorded fail. The failure stays the rule's evidence; the gate is not.
+    const errored = pd({ layer: "answer", verdict: "error", error: "scorer crashed" });
+    caseDir("c-9", { trajectory: trajectory("fail", ["request_refund"]), answer: errored }, TOOLS_EXPECT(),
+      { verdict: "unscored" });
+    caseDir("c-8", { trajectory: trajectory("fail", ["request_refund"]), answer: answer(["pass"]) }, TOOLS_EXPECT(),
+      { verdict: "fail" });
+    const cases = plan([planCase("c-9", ["via-tool"], TOOLS_EXPECT()), planCase("c-8", ["via-tool"], TOOLS_EXPECT())]);
+    const [rules, , out] = await report("--cases", cases);
+    const row = rules.get("via-tool") as Dict;
+    assertEqual([at(row, "verdict"), at(row, "tools", "fail")], ["fail", 2]);
+    assertEqual(at(row, "gating_failures"), ["c-8"]);
+    const c9 = next(at(row, "tools", "cases") as Dict[], (c) => at(c, "case_id") === "c-9");
+    assertEqual([at(c9, "closes_gate"), at(c9, "case_verdict")], [false, "unscored"]);
+    assertIn("c-9: trajectory missing request_refund (its case is unscored: no gate closed)", out);
+    assertIn("c-8: trajectory missing request_refund\n", out + "\n");
+  });
+
+  test("test_a_fail_on_another_tool_is_evidence_not_the_rules_verdict", async () => {
+    // Sol's case: the case asserts lookup_order and forbids delete_order; it failed on a missing lookup_order. A rule
+    // on delete_order names one of the case's tools, but the failure is not on it: no verdict, no gate, shown.
+    const expectDoc = pd({ tools: { subset: ["lookup_order"], forbidden: ["delete_order"] } });
+    caseDir("c-5", { trajectory: trajectory("fail", ["lookup_order"]) }, expectDoc, { verdict: "fail" });
+    caseDir("c-6", { trajectory: pd({ layer: "trajectory", verdict: "fail", forbidden_violations: ["delete_order"],
+      detail: { missing: [] } }) }, expectDoc, { verdict: "fail" });
+    caseDir("c-7", { trajectory: trajectory("pass") }, expectDoc);
+    const more = [rule("no-delete", { extra: { rule: "never call delete_order", quote: "Do not delete orders." } }),
+      rule("lookup-first", { extra: { rule: "call lookup_order first", quote: "Look it up." } })];
+    const cases = plan([planCase("c-5", ["no-delete", "lookup-first"], expectDoc),
+      planCase("c-7", ["no-delete"], expectDoc)]);
+    let [rules, , out] = await reportWith(more, "--cases", cases);
+    const del = rules.get("no-delete") as Dict;
+    // c-7 passed: a pass is the rule's. c-5's failure is lookup_order's, evidence only.
+    assertEqual([at(del, "verdict"), at(del, "tools", "pass"), at(del, "tools", "fail"), at(del, "gating_failures")],
+      ["pass", 1, 0, []]);
+    assertEqual((at(del, "tools_evidence") as Dict[]).map((e) => at(e, "case_id")), ["c-5"]);
+    assertIn("possibly related: c-5's tools check fail (missing lookup_order); the failure is not on this rule's " +
+      "tools: no verdict for this rule", out);
+    const look = rules.get("lookup-first") as Dict;
+    assertEqual([at(look, "verdict"), at(look, "gating_failures")], ["fail", ["c-5"]]);
+    // A forbidden call names its tool: c-6's failure is no-delete's.
+    rmSync(join(fx.runDir, "cases", "c-7"), { recursive: true });
+    [rules, , out] = await reportWith(more, "--cases", plan([planCase("c-6", ["no-delete"], expectDoc)]));
+    assertEqual([at(rules.get("no-delete"), "verdict"), at(rules.get("no-delete"), "gating_failures")],
+      ["fail", ["c-6"]]);
+    assertIn("c-6: trajectory forbidden delete_order", out);
+  });
+
+  test("test_the_word_tool_alone_is_never_a_verdict", async () => {
+    // Grok's false positive: a rule about the answer that mentions "a tool" got the case's tools fail.
+    const more = [rule("no-mention", { extra: { rule: "never mention a tool in the answer", quote: "Keep tools out." } }),
+      rule("approval", { extra: { rule: "call the relevant tool so the app can ask for approval", quote: "" } })];
+    caseDir("c-1", { trajectory: trajectory("fail", ["request_refund"]) }, TOOLS_EXPECT(), { verdict: "fail" });
+    caseDir("c-2", { trajectory: trajectory("pass") }, TOOLS_EXPECT());
+    const cases = plan([planCase("c-1", ["no-mention", "approval"], TOOLS_EXPECT()),
+      planCase("c-2", ["approval"], TOOLS_EXPECT())]);
+    const [rules, doc, out] = await reportWith(more, "--cases", cases);
+    for (const rid of ["no-mention", "approval"]) {
+      const row = rules.get(rid) as Dict;
+      assertEqual([at(row, "verdict"), at(row, "checked_by"), at(row, "gating_failures")], ["not checked", [], []]);
+    }
+    assertEqual((at(rules.get("approval"), "tools_evidence") as Dict[]).map((e) => [at(e, "case_id"), at(e, "verdict")]),
+      [["c-1", "fail"], ["c-2", "pass"]]);
+    assertIn("possibly related: c-2's tools check pass; its text says only \"tool\"", out);
+    assertEqual(at(doc, "summary", "by_verdict", "fail"), 0);
+  });
+
+  test("test_tool_names_match_across_case_and_separators", async () => {
+    // request_refund, RequestRefund, request-refund and REQUEST_REFUND are one tool.
+    const more = ["Use RequestRefund for refunds", "call request-refund", "REQUEST_REFUND only"].map((text, i) =>
+      rule(`norm-${i}`, { extra: { rule: text, quote: "" } }));
+    caseDir("c-1", { trajectory: trajectory("fail", ["request_refund"]) }, TOOLS_EXPECT(), { verdict: "fail" });
+    const [rules] = await reportWith(more, "--cases", plan([planCase("c-1", ["norm-0", "norm-1", "norm-2"],
+      TOOLS_EXPECT())]));
+    for (const rid of ["norm-0", "norm-1", "norm-2"]) {
+      assertEqual([at(rules.get(rid), "verdict"), at(rules.get(rid), "gating_failures")], ["fail", ["c-1"]], rid);
+    }
+  });
+
+  test("test_a_canary_closes_no_gate_as_gate_counts_it", async () => {
+    // gate.ts's predicate (_common.closesGate): gating and recorded fail. The runner writes a canary gating: false.
+    caseDir("c-1", { trajectory: trajectory("fail", ["request_refund"]) }, TOOLS_EXPECT(),
+      { verdict: "fail", canary: true, gating: false });
+    const [rules, , out] = await report("--cases", plan([planCase("c-1", ["via-tool"], TOOLS_EXPECT())]));
+    const row = rules.get("via-tool") as Dict;
+    assertEqual([at(row, "verdict"), at(row, "gating_failures")], ["fail", []]);
+    assertEqual(at((at(row, "tools", "cases") as Dict[])[0], "closes_gate"), false);
+    assertIn("c-1: trajectory missing request_refund (not gating)", out);
+  });
+
+  test("test_without_cases_it_stays_not_checked_and_says_how", async () => {
+    caseDir("c-1", { trajectory: trajectory("fail", ["request_refund"]), answer: answer(["pass"]) }, TOOLS_EXPECT());
+    const [rules, , out] = await report();
+    assertEqual(at(rules.get("via-tool"), "verdict"), "not checked");
+    assertIn("--cases <plan.json> credits a case's expect.tools", out);
+  });
+
+  test("test_a_rule_listed_elsewhere_or_a_case_edited_since_is_not_credited", async () => {
+    const listed = pd({ tools: { subset: ["x"] }, answer: { rubric: "r@v1", rules: ["judged-elsewhere"] } });
+    caseDir("c-1", { trajectory: trajectory("pass") }, listed);
+    caseDir("c-2", { trajectory: trajectory("fail", ["x"]) }, pd({ tools: { subset: ["x"] } }), { verdict: "fail" });
+    caseDir("c-3", { trajectory: trajectory("fail", ["x"]) }, pd({ tools: { subset: ["x"] } }), { holdout: true });
+    const cases = plan([planCase("c-1", ["judged-elsewhere"], listed),
+      planCase("c-2", ["judged-elsewhere", "via-tool"], pd({ tools: { subset: ["x"] } })),
+      planCase("c-3", ["via-tool"], pd({ tools: { subset: ["x"] } }))], "c-2");
+    const [rules, , out] = await report("--cases", cases);
+    assertEqual(at(rules.get("judged-elsewhere"), "tools", "cases"), []);
+    assertEqual(at(rules.get("via-tool"), "verdict"), "not checked");
+    assertIn("--cases: 1 case(s) differ from the run's", out);
   });
 });
 

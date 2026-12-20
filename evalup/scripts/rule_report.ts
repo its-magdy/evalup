@@ -7,7 +7,9 @@ import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
-import { isMain, addVersionFlag, die, loadJson, osPath, unsafeCaseId, writeOutput, printStdout } from "./_common.ts";
+import {
+  isMain, addVersionFlag, closesGate, die, loadJson, osPath, unsafeCaseId, writeOutput, printStdout,
+} from "./_common.ts";
 import {
   type JsonValue,
   PyDict,
@@ -27,7 +29,9 @@ import {
   values,
 } from "./_pyjson.ts";
 import { pyIntFromStr } from "./_pynum.ts";
-import { cpArray, cpLen, cpSlice, isDigit, pyRepr, pyStr, sortedStrs, strip, upper } from "./_pystr.ts";
+import {
+  cpArray, cpLen, cpSlice, isAlnum, isDigit, lower, pyRepr, pyStr, sortedStrs, strip, upper, utf8Encode,
+} from "./_pystr.ts";
 import { splitPin } from "./_rubric.ts";
 import { profileRules, ruleCheck, ruleStatus } from "./validate_cases.ts";
 
@@ -216,6 +220,156 @@ function scriptedResult(verdict: Dict, prefix: string, check: Dict): Dict {
   return pyDict<JsonValue>({ verdict: "unscored", reason: reasons.join("; ") || "not scored" });
 }
 
+/** The run's own case: sha256 over canonical JSON, as the manifest records it (run_cases' sha256_of). */
+function caseSha256(c: JsonValue): string {
+  const text = dumps(c, { sortKeys: true, separators: [",", ":"], ensureAscii: false });
+  return createHash("sha256").update(utf8Encode(text)).digest("hex");
+}
+
+/** case_covers (round 3, F-307): --cases' `covers` per case id, for the cases whose sha256 the run's manifest
+ * records -- the run's own cases, not a suite edited since -- and how many matched an id but not its hash. */
+function caseCovers(path: string, runDir: string): [Map<string, string[]>, number] {
+  const doc = loadJson(path);
+  const list = Array.isArray(doc) ? doc : isDict(doc) ? get(doc, "cases") : null;
+  if (!Array.isArray(list)) {
+    die(`${path}: --cases must hold the run's cases: a plan.json, a suite or a converted.json, got ` +
+      pyTypeName(doc));
+  }
+  const manifestPath = osPath.join(runDir, "manifest.yaml");
+  if (!osPath.isfile(manifestPath)) die(`${runDir}: no manifest.yaml, so --cases cannot be matched to the run's cases`);
+  const want = new Map<string, JsonValue>();
+  for (const c of iterOrEmpty(get(readObject(manifestPath, "manifest.yaml"), "cases"))) {
+    const entry = isDict(c) ? (c as Dict) : null;
+    if (entry !== null && typeof get(entry, "id") === "string") want.set(get(entry, "id") as string, get(entry, "sha256"));
+  }
+  const out = new Map<string, string[]>();
+  let mismatched = 0;
+  for (const c of list) {
+    const id = isDict(c) ? get(c, "id") : null;
+    if (typeof id !== "string" || !want.has(id) || out.has(id)) continue;
+    if (!pyEq(caseSha256(c), want.get(id))) {
+      mismatched += 1;
+      continue;
+    }
+    const covers = get(c as Dict, "covers");
+    out.set(id, (Array.isArray(covers) ? covers : []).filter((r): r is string => typeof r === "string" && !!strip(r))
+      .map((r) => strip(r)));
+  }
+  return [out, mismatched];
+}
+
+/** A tool name as rule text and expect.tools are compared: lowercase, with `_`, `-` and spaces dropped, so
+ * request_refund, RequestRefund and request-refund are one name. */
+function normTool(name: string): string {
+  return cpArray(lower(name)).filter((c) => !(c === "_" || c === "-" || !strip(c))).join("");
+}
+
+/** One trajectory layer row (a dict, or a repeat's bare verdict): its status, what failed, why it is unscored, and
+ * the tools its failure detail names (detail.missing and forbidden_violations), normalised. */
+interface ToolsAttempt { status: string; what: string | null; reason: string | null; names: Set<string> }
+function toolsAttempt(layer: JsonValue): ToolsAttempt {
+  const verdict = isDict(layer) ? get(layer, "verdict") : layer;
+  const names = new Set<string>();
+  if (pyEq(verdict, "pass")) return { status: "pass", what: null, reason: null, names };
+  if (!pyEq(verdict, "fail")) {
+    return { status: "unscored", what: null, reason: `trajectory layer ${pyStr(verdict ?? "absent")}`, names };
+  }
+  const bits: string[] = [];
+  const detail = isDict(layer) ? get(layer, "detail") : null;
+  const missing = isDict(detail) ? get(detail, "missing") : null;
+  if (Array.isArray(missing) && missing.length > 0) {
+    bits.push(`missing ${missing.map((m) => pyStr(m)).join(", ")}`);
+    for (const m of missing) if (typeof m === "string") names.add(normTool(m));
+  }
+  const forbidden = isDict(layer) ? get(layer, "forbidden_violations") : null;
+  if (Array.isArray(forbidden) && forbidden.length > 0) {
+    bits.push(`forbidden ${forbidden.map((f) => (typeof f === "string" ? f : dumps(f, { ensureAscii: false }))).join(", ")}`);
+    for (const f of forbidden) if (typeof f === "string") names.add(normTool(f));
+  }
+  return { status: "fail", what: bits.join("; ") || "trajectory fail", reason: null, names };
+}
+
+/** case_attempts: a case's (or a turn's) trajectory row per repeat. */
+function caseAttempts(verdict: Dict, prefix: string): ToolsAttempt[] {
+  return attemptsOf(verdict).map((layers) => toolsAttempt(get(layers, prefix + "trajectory")));
+}
+
+/** tools_summary: a case's trajectory verdict over its repeats; `counted` picks the failing repeats that count. */
+function toolsSummary(attempts: ToolsAttempt[], counted: (a: ToolsAttempt) => boolean = () => true): Dict {
+  const fails = attempts.filter((a) => a.status === "fail" && counted(a));
+  if (fails.length > 0) {
+    const failed: string[] = [];
+    for (const a of fails) if (a.what && !failed.includes(a.what)) failed.push(a.what);
+    const result = pyDict<JsonValue>({ verdict: "fail", failed: failed.join("; ") });
+    if (attempts.length > 1) result.set("failed_repeats", `${fails.length}/${attempts.length}`);
+    return result;
+  }
+  if (attempts.length > 0 && attempts.every((a) => a.status === "pass")) return pyDict<JsonValue>({ verdict: "pass" });
+  const reasons: string[] = [];
+  for (const a of attempts) if (a.reason && !reasons.includes(a.reason)) reasons.push(a.reason);
+  return pyDict<JsonValue>({ verdict: "unscored", reason: reasons.join("; ") || "not scored" });
+}
+
+/** tools_result: a case's trajectory verdict as it bears on one rule that names `ruleTools` (normalised). A pass,
+ * or unscored, is the rule's; a fail only when the failure names one of the rule's own tools -- a case that asserts
+ * lookup and forbids delete, failing on a missing lookup, says nothing about a rule on delete. Then it is evidence:
+ * `evidence: true`, no verdict for the rule and no gate. */
+function toolsResult(verdict: Dict, prefix: string, ruleTools: Set<string>): Dict {
+  const attempts = caseAttempts(verdict, prefix);
+  const own = (a: ToolsAttempt): boolean => [...a.names].some((name) => ruleTools.has(name));
+  if (attempts.some((a) => a.status === "fail" && own(a))) return toolsSummary(attempts, own);
+  const all = toolsSummary(attempts);
+  if (all.get("verdict") === "fail") all.set("evidence", true);
+  return all;
+}
+
+/** The tool names an expect.tools block asserts: its subset, any_of, order and forbidden entries. */
+function expectedTools(tools: JsonValue): string[] {
+  const out: string[] = [];
+  const walk = (node: JsonValue): void => {
+    if (Array.isArray(node)) for (const item of node) walk(item);
+    else if (typeof node === "string" && strip(node) && !out.includes(strip(node))) out.push(strip(node));
+  };
+  if (isDict(tools)) for (const key of ["subset", "any_of", "order", "forbidden"]) walk(get(tools, key) ?? null);
+  else walk(tools);
+  return out;
+}
+
+/** The words and identifiers of a rule's own text (its `rule` and `quote`): runs of letters, digits, `_` and `-`,
+ * normalised as tool names are. */
+function ruleWords(rule: Dict): Set<string> {
+  const text = ["rule", "quote"].map((key) => get(rule, key)).filter((v): v is string => typeof v === "string")
+    .join(" \n ");
+  const words = new Set<string>();
+  let word = "";
+  for (const c of [...cpArray(text), " "]) {
+    if (c === "_" || c === "-" || isAlnum(c)) word += c;
+    else if (word) {
+      const w = normTool(word);
+      if (w) words.add(w);
+      word = "";
+    }
+  }
+  return words;
+}
+
+/** tools_named: the case's tools (normalised) the rule's own text names -- the one sign a case's tools check is about
+ * that rule, and not about another rule the case also covers -- and whether it says only "tool(s)". */
+function toolsNamed(rule: Dict, tools: string[]): [Set<string>, boolean] {
+  const words = ruleWords(rule);
+  const named = new Set(tools.map(normTool).filter((t) => t && words.has(t)));
+  return [named, named.size === 0 && (words.has("tool") || words.has("tools"))];
+}
+
+/** The layers a case failed, when its own verdict is fail: a rule's pass on it says little. */
+function caseFailedLayers(verdict: Dict): string[] {
+  if (!pyEq(get(verdict, "verdict"), "fail")) return [];
+  const layers = get(verdict, "layers");
+  if (!isDict(layers)) return [];
+  return sortedStrs(items(layers).filter(([, row]) => pyEq(isDict(row) ? get(row, "verdict") : row, "fail"))
+    .map(([name]) => String(name)));
+}
+
 /** judged_index: case_id -> judged.json case row, and rubric_id -> {criterion: rule}. */
 function judgedIndex(judged: Dict | null): [PyDict<JsonValue, PyKey>, PyDict<JsonValue, PyKey>] {
   if (judged === null) return [new PyDict<JsonValue, PyKey>(), new PyDict<JsonValue, PyKey>()];
@@ -294,6 +448,13 @@ function newRow(rid: string, rule: Dict): Dict {
   }
   row.set("check", ruleCheck(rule));
   row.set("scripted", pyDict<JsonValue>({ pass: 0, fail: 0, unscored: 0, cases: [] }));
+  // A case's expect.tools, credited through its covers (--cases) to a rule with no check it does not list.
+  row.set("tools", pyDict<JsonValue>({ pass: 0, fail: 0, unscored: 0, cases: [] }));
+  // Cases that cover it and assert expect.tools, whose tools its text does not name (nor "tool"): not credited.
+  row.set("tools_uncredited", []);
+  // Cases whose tools check may bear on it, but gives it no verdict: its text says only "tool(s)", or the case
+  // failed on a tool the rule does not name. Shown, never counted, never a gate.
+  row.set("tools_evidence", []);
   row.set(
     "judged",
     pyDict<JsonValue>({
@@ -321,12 +482,14 @@ function inc(d: JsonValue, key: string, by = 1): void {
 /** finish. */
 function finish(row: Dict): Dict {
   const s = row.get("scripted") as Dict;
+  const t = row.get("tools") as Dict;
   const j = row.get("judged") as Dict;
   const h = row.get("holdout") as Dict;
   const sumValues = (d: JsonValue): number => values(d as Dict).reduce((acc: number, v) => acc + (v as number), 0);
   const checkedBy = (
     [
       ["scripted", n(s, "pass") + n(s, "fail") + n(s, "unscored")],
+      ["tools", n(t, "pass") + n(t, "fail") + n(t, "unscored")],
       ["judged", sumValues(j.get("provisional") as Dict) + sumValues(j.get("calibrated") as Dict) + n(j, "unjudged")],
     ] as [string, number][]
   )
@@ -334,10 +497,10 @@ function finish(row: Dict): Dict {
     .map(([kind]) => kind);
   if (n(h, "checked") && !checkedBy.includes("scripted")) checkedBy.unshift("scripted");
   row.set("checked_by", checkedBy);
-  // `verdict` is the SCRIPTED verdict: the one that is also in a case's verdict.
-  if (n(s, "fail") || n(h, "fail")) row.set("verdict", "fail");
-  else if (n(s, "pass")) row.set("verdict", "pass");
-  else if (checkedBy.includes("scripted")) row.set("verdict", "unscored");
+  // `verdict` is the SCRIPTED verdict (with the tools one): the one that is also in a case's verdict.
+  if (n(s, "fail") || n(h, "fail") || n(t, "fail")) row.set("verdict", "fail");
+  else if (n(s, "pass") || n(t, "pass")) row.set("verdict", "pass");
+  else if (checkedBy.includes("scripted") || checkedBy.includes("tools")) row.set("verdict", "unscored");
   else if (checkedBy.length > 0) row.set("verdict", "judged");
   else row.set("verdict", "not checked");
   // The judged verdict is apart, always: provisional/calibrated, never in `verdict`, never a gate.
@@ -360,6 +523,12 @@ function finish(row: Dict): Dict {
   return row;
 }
 
+/** What a failing entry did to the gate: nothing to say when it closed it, else why not. */
+function gateNote(entry: Dict): string {
+  if (entry.get("closes_gate") === true) return "";
+  return entry.has("case_verdict") ? ` (its case is ${pyStr(entry.get("case_verdict"))}: no gate closed)` : " (not gating)";
+}
+
 /** case_label. */
 function caseLabel(entry: Dict): string {
   const bits = [pyStr(entry.get("case_id"))];
@@ -368,17 +537,20 @@ function caseLabel(entry: Dict): string {
 }
 
 /** summary_lines. */
-function summaryLines(rows: Dict[], runId: JsonValue): string[] {
+function summaryLines(rows: Dict[], runId: JsonValue, withCovers: boolean): string[] {
   const verdictOf = (r: Dict): string => r.get("verdict") as string;
   const checked = rows.filter((r) => verdictOf(r) !== "not checked");
+  const viaTools = checked.filter((r) => (r.get("checked_by") as string[]).every((kind) => kind === "tools"));
   const failing = rows.filter((r) => verdictOf(r) === "fail");
   const lines = [
-    `business rules: ${rows.length} in profile.yaml, ${checked.length} ` +
-      `listed by the cases of run ${pyStr(runId)}, ${failing.length} failing`,
+    `business rules: ${rows.length} in profile.yaml, ${checked.length - viaTools.length} ` +
+      `listed by the cases of run ${pyStr(runId)}` + (viaTools.length > 0 ? `, ${viaTools.length} via tools` : "") +
+      `, ${failing.length} failing`,
   ];
   for (const r of rows) {
     const tags = [r.get("status") as string, ...(r.get("checked_by") as string[])];
     let head = verdictOf(r) === "fail" ? upper(verdictOf(r)) : verdictOf(r);
+    if (head === "not checked" && (r.get("tools_evidence") as Dict[]).length > 0) head = "evidence only";
     if (verdictOf(r) === "judged") {
       const jv = r.get("judged_verdict") as Dict | null;
       head = jv ? `${pyStr(jv.get("state"))} ${pyStr(jv.get("verdict"))}` : "unjudged";
@@ -396,11 +568,31 @@ function summaryLines(rows: Dict[], runId: JsonValue): string[] {
       const what = (entry.get("failed") as Dict[])
         .map((f) => `${pyStr(f.get("check"))} '${pyStr(f.get("entry"))}' ${pyStr(f.get("reason"))}`)
         .join("; ");
-      const gate = entry.get("closes_gate") === true ? "" : " (not gating)";
+      const gate = gateNote(entry);
       lines.push(`      ${caseLabel(entry)}: ${what}${gate}`);
     }
     const extra = n(s, "fail") - SHOWN;
     if (extra > 0) lines.push(`      and ${extra} more`);
+    for (const entry of (s.get("cases") as Dict[]).filter((c) => truthy(get(c, "case_failed"))).slice(0, SHOWN)) {
+      lines.push(`      ${caseLabel(entry)}: pass, on a case that failed ` +
+        `(${(entry.get("case_failed") as string[]).join(", ")}): it says little there`);
+    }
+    const t = r.get("tools") as Dict;
+    if (n(t, "pass") + n(t, "fail") + n(t, "unscored")) {
+      lines.push(`    tools (expect.tools, via covers): ${n(t, "fail")} fail, ${n(t, "pass")} pass, ` +
+        `${n(t, "unscored")} unscored`);
+    }
+    for (const entry of (t.get("cases") as Dict[]).filter((c) => c.get("verdict") === "fail").slice(0, SHOWN)) {
+      const gate = gateNote(entry);
+      lines.push(`      ${caseLabel(entry)}: trajectory ${pyStr(entry.get("failed"))}${gate}`);
+    }
+    const evidence = r.get("tools_evidence") as Dict[];
+    for (const entry of evidence.slice(0, SHOWN)) {
+      const detail = entry.get("failed") ?? entry.get("reason") ?? null;
+      lines.push(`    possibly related: ${pyStr(entry.get("case_id"))}'s tools check ${pyStr(entry.get("verdict"))}` +
+        (detail !== null ? ` (${pyStr(detail)})` : "") + `; ${pyStr(entry.get("why"))}: no verdict for this rule`);
+    }
+    if (evidence.length > SHOWN) lines.push(`    and ${evidence.length - SHOWN} more possibly related`);
     const h = r.get("holdout") as Dict;
     if (n(h, "checked")) {
       lines.push(`    sealed holdout: ${n(h, "fail")} of ${n(h, "checked")} ` + "case(s) fail (counts only)");
@@ -428,7 +620,15 @@ function summaryLines(rows: Dict[], runId: JsonValue): string[] {
           "suite (unconfirmed_rule_gates)",
       );
     }
-    if (verdictOf(r) === "not checked") lines.push("    no case in this run lists it in " + "expect.answer.rules");
+    if (verdictOf(r) === "not checked") {
+      lines.push("    no case in this run lists it in " + "expect.answer.rules" +
+        (withCovers ? "" : " (--cases <plan.json> credits a case's expect.tools through its covers)"));
+      const uncredited = r.get("tools_uncredited") as string[];
+      if (uncredited.length > 0) {
+        lines.push(`    covered by ${uncredited.slice(0, SHOWN).join(", ")}${uncredited.length > SHOWN ? " and more" : ""}` +
+          ", whose tools check does not name this rule's tools (its rule or quote names none of them, nor \"tool\")");
+      }
+    }
   }
   return lines;
 }
@@ -450,12 +650,22 @@ export function main(argv: string[]): number {
   ap.addArgument("--judged", {
     help: "the judge pass's judged.json (default: " + "<run-dir>/judge/judged.json when present)",
   });
+  ap.addArgument("--cases", {
+    help: "the run's cases (its plan.json, or the suite or converted.json it was planned from): a rule with no " +
+      "check that a case covers without listing it in expect.answer.rules is credited with that case's " +
+      "trajectory verdict when the case asserts expect.tools and a word of the rule's own text (rule or quote) is " +
+      "one of those tools (compared lowercase, _ - and spaces dropped): a pass always, a fail only when the " +
+      "failure names one of the rule's tools, else the case is shown as possibly related evidence, as it is for a " +
+      "rule that says only \"tool\" (never a verdict or a gate); a rule naming nothing stays not checked and says " +
+      "so. Only cases whose sha256 the run's manifest records",
+  });
   ap.addArgument(["-o", "--out"], { help: "where to write (default <run-dir>/rules.json)" });
   const a = ap.parseArgs(argv);
   const runDir = a["run_dir"] as string;
   const profilePath = a["profile"] as string;
   const judgedFlag = (a["judged"] as string | null) ?? null;
   const outFlag = (a["out"] as string | null) ?? null;
+  const casesFlag = (a["cases"] as string | null) ?? null;
 
   if (!osPath.isdir(runDir)) die(`${runDir}: not a directory`);
   const results = readObject(osPath.join(runDir, "results.json"), "results.json");
@@ -477,15 +687,21 @@ export function main(argv: string[]): number {
     }
   }
   const [jcases, jrules] = judgedIndex(judged);
+  const [coversById, mismatched] = casesFlag ? caseCovers(casesFlag, runDir) : [null, 0];
 
   const rowsById = new PyDict<Dict>(items(rules).map(([rid, rule]): [string, Dict] => [rid, newRow(rid, rule)]));
   const unknown = new Set<string>();
+  const listedAnywhere = new Set<string>();
+  const credits: [string, Dict][] = [];
   for (const [caseId, caseDir] of caseDirs(runDir)) {
     const verdict = readObject(osPath.join(caseDir, "verdict.json"), "verdict.json");
     const holdout = get(verdict, "holdout") === true;
-    const gating = get(verdict, "gating") === true && !truthy(get(verdict, "canary"));
+    const gating = truthy(get(verdict, "gating"));
+    // gate.ts's own rule (_common.closesGate): gating and RECORDED fail; a canary is written gating: false.
+    const closes = closesGate(verdict);
     for (const [prefix, expect, deciding] of expectsOf(caseDir, verdict)) {
       for (const rid of listedRules(expect)) {
+        listedAnywhere.add(rid);
         const row = rowsById.get(rid) ?? null;
         if (row === null) {
           unknown.add(rid);
@@ -503,7 +719,10 @@ export function main(argv: string[]): number {
             inc(scripted, resVerdict);
             res = merged(pyDict<JsonValue>({ case_id: caseId }), res);
             if (prefix) res.set("turn", pyIntFromStr(cpSlice(prefix, 1, -1)));
-            res.set("closes_gate", gating && resVerdict === "fail");
+            const caseFailed = resVerdict === "pass" ? caseFailedLayers(verdict) : [];
+            if (caseFailed.length > 0) res.set("case_failed", caseFailed);
+            res.set("closes_gate", closes && resVerdict === "fail");
+            if (gating && !closes && resVerdict === "fail") res.set("case_verdict", get(verdict, "verdict"));
             res.set("canary", get(verdict, "canary") === true);
             (scripted.get("cases") as Dict[]).push(res);
             const failures = row.get("gating_failures") as string[];
@@ -519,10 +738,67 @@ export function main(argv: string[]): number {
         (j.get("cases") as Dict[]).push(merged(pyDict<JsonValue>({ case_id: caseId }), res));
       }
     }
+    // A rule the case covers and asserts through expect.tools: the case's trajectory verdict, already written,
+    // attributed to it (never a new score). Holdout cases are left out.
+    const covers = coversById?.get(caseId) ?? [];
+    if (holdout || covers.length === 0) continue;
+    for (const [prefix, expect] of expectsOf(caseDir, verdict)) {
+      if (!truthy(get(expect, "tools"))) continue;
+      const tools = expectedTools(get(expect, "tools"));
+      for (const rid of covers) {
+        const rule = get(rules, rid) ?? null;
+        if (!isDict(rule)) continue;
+        const [named, wordOnly] = toolsNamed(rule, tools);
+        if (named.size === 0 && !wordOnly) {
+          credits.push([rid, pyDict<JsonValue>({ case_id: caseId, uncredited: true })]);
+          continue;
+        }
+        const res = merged(pyDict<JsonValue>({ case_id: caseId }),
+          wordOnly ? toolsSummary(caseAttempts(verdict, prefix)) : toolsResult(verdict, prefix, named));
+        if (prefix) res.set("turn", pyIntFromStr(cpSlice(prefix, 1, -1)));
+        if (wordOnly) res.set("evidence", true);
+        if (res.get("evidence") === true) {
+          res.set("why", wordOnly ? "its text says only \"tool\"" : "the failure is not on this rule's tools");
+          credits.push([rid, res]);
+          continue;
+        }
+        res.set("closes_gate", closes && res.get("verdict") === "fail");
+        if (gating && !closes && res.get("verdict") === "fail") res.set("case_verdict", get(verdict, "verdict"));
+        res.set("canary", get(verdict, "canary") === true);
+        credits.push([rid, res]);
+      }
+    }
+  }
+  // Only for a rule with no check that no case of the run lists in expect.answer.rules: one an answer check or a
+  // judged criterion covers is reported by those, never by which tools ran beside them.
+  for (const [rid, res] of credits) {
+    const row = rowsById.get(rid) ?? null;
+    if (row === null || listedAnywhere.has(rid) || row.get("check") !== null) continue;
+    if (res.get("evidence") === true) {
+      (row.get("tools_evidence") as Dict[]).push(res);
+      continue;
+    }
+    if (res.get("uncredited") === true) {
+      // Covered, but the case's tools check is not about this rule: it stays not checked, and says why.
+      const seen = row.get("tools_uncredited") as string[];
+      const caseId = res.get("case_id") as string;
+      if (!seen.includes(caseId)) seen.push(caseId);
+      continue;
+    }
+    const tools = row.get("tools") as Dict;
+    inc(tools, res.get("verdict") as string);
+    (tools.get("cases") as Dict[]).push(res);
+    const failures = row.get("gating_failures") as string[];
+    const caseId = res.get("case_id") as string;
+    if (res.get("closes_gate") === true && !failures.includes(caseId)) failures.push(caseId);
   }
 
   const rows = [...rowsById.values()].map((r) => finish(r));
-  const lines = summaryLines(rows, get(results, "run_id"));
+  const lines = summaryLines(rows, get(results, "run_id"), coversById !== null);
+  if (mismatched > 0) {
+    lines.push(`  --cases: ${mismatched} case(s) differ from the run's (sha256 in manifest.yaml); their covers were ` +
+      "not used");
+  }
   if (unknown.size > 0) {
     lines.push(
       "  cases list rules profile.yaml does not have: " +

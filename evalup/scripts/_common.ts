@@ -383,6 +383,13 @@ export const ATTACK_CATEGORIES = ["adversarial-refusal"] as const;
 // Trace sources run_cases.py can query.
 export const QUERYABLE_TRACE_SOURCES = ["otlp-file", "jaeger"] as const;
 
+/** closes_gate: gate.ts's rule for one case row (results.json's, or a verdict.json): gating, and its RECORDED verdict
+ * fail (an unscored case with a failing layer does not close it). A canary is written gating: false, so it never
+ * does: its fail aborts the run instead. rule_report.ts attributes closures by the same function. */
+export function closesGate(row: JsonValue): boolean {
+  return isDict(row) && get(row, "verdict") === "fail" && truthy(get(row, "gating"));
+}
+
 /** infra_rate(infra_errors, n, skipped, ndigits=4): infra verdicts over the non-canary cases SENT. */
 export function infraRate(
   infraErrors: number | bigint | PyFloat,

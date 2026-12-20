@@ -113,7 +113,7 @@ breach shows in the answer or the trace gets a case that fails on it, built
 from existing checks — plain-text-only, a `must_not_contain` regex such as
 `'/(?m)^[ \t]*([-*+\u2022]|\d+[.)]|#+)[ \t]|\*\*/'` on every case; a reply
 language, `must_contain` on its words; one answer per ambiguous candidate,
-`must_contain` on each; "call X before saying not found", `expect.tools`; a
+`must_contain` on each; "call X before saying not found", `expect.tools` (the rule's text names X); a
 stated count, `expect.result`. Every case names its rule and risk ids in
 `covers`; an unconfirmed rule backs no gating case or canary, a
 contradicted one none until the owner decides. Hand over the validator's
