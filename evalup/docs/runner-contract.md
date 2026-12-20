@@ -235,8 +235,8 @@ beyond the health check.
    exec. `manifest.invocation.timeout_enforced` is always `true`.
 2b. **`invocation.response_format`**: `json` (default) or `sse`, http mode
    only. With `sse`, `invocation.sse.protocol` is `ag-ui` or `data-path`
-   (which needs `text_path`, the dotted path of the text delta in each frame,
-   and takes an optional `done` sentinel such as `[DONE]`). A `sse` block
+   (which needs `text_path`, each frame's text delta, and takes an optional
+   `done` sentinel such as `[DONE]`). A `sse` block
    without `response_format: sse`, the reverse, an unknown key, or `sse` in
    exec mode is exit 3. At run time a `text/event-stream` reply is decoded
    by `scripts/_sse.ts` into the body
@@ -276,8 +276,8 @@ beyond the health check.
      it. A `${REF}` in `argv` or `cwd` is exit 3, checked *before* env
      resolution.
    - `cwd` is **required** and resolves against the state location
-     (adapter.yaml's directory), never `app.repo`: with `repo: .` and state in
-     `<app>/.evalup/`, the app root is `cwd: ..`. It is made absolute; the
+     (adapter.yaml's directory), never `app.repo`: with state in
+     `<app>/.evalup/`, the app root is `cwd: ..`, as it is `repo: ..`. It is made absolute; the
      probe reports it as `request.cwd`, and the health detail names it.
      `argv[0]` with a path separator is a file relative to `cwd`; a bare name
      is looked up on the PATH the child gets. Either must resolve to an
@@ -305,17 +305,16 @@ beyond the health check.
      **skipped** with that reason, as a case with an identity and no
      `identity_map` is (§7). A 200 check still runs — it means the
      command answered.
-   - The answer is recorded as the command printed it: a secret the command
-     echoes on stdout lands in `response.json` and `answer.txt`, as a secret
-     an http app echoes in its body does. Only what the runner quotes
-     itself (stderr, a bad stdout's start) is scrubbed.
+   - The answer is recorded as printed: a secret echoed on stdout lands in
+     `response.json` and `answer.txt`, as in an http body. Only what the
+     runner quotes itself (stderr, a bad stdout's start) is scrubbed.
    - `execution.timeout_s` is enforced (`timeout_enforced: true`): the call
      runs in its own process group (session), and the group is killed
      (SIGKILL) at the timeout and after the command exits. A process that
      left the group (`setsid`, a daemon) is out of reach and may outlive the
      call. Each pipe has its own reader, which owns its descriptor, and
-     the runner gives the pipes 2 s past the command's exit (or the kill) to
-     close, so a call takes at most `timeout_s` + 2 s. A stdout still open
+     the pipes get 2 s past the exit (or the kill) to close: a call takes
+     at most `timeout_s` + 2 s. A stdout still open
      then is a failed call; a held stderr is ignored. The wait after SIGKILL
      is bounded by the same grace; a process that still has not died is
      abandoned and the call fails. `latency_s` is measured at the command's
@@ -403,8 +402,7 @@ beyond the health check.
 8. Write `<out>/results.json` with `summary.status: "running"` and an empty
    `cases` list. A run directory never exists without a results.json.
 
-The cost/time estimate and the "Proceed?" prompt stay in the **skill**; the
-runner never prompts.
+The runner never prompts: the estimate and "Proceed?" are the **skill's**.
 
 ---
 
@@ -1165,7 +1163,7 @@ JSON bytes in a `.yaml` file.
 {"case_id": "…", "repeat": 1, "status": 200, "latency_s": 6.68,
  "attempts": 1, "retry_count": 0, "crashed": false,   // a DROPPED connection, not a timeout
  "body": { … },                       // raw parsed body, or {"raw": "<text>"} if not JSON
- "answer": "…",                       // the extracted final answer text (also written to answer.txt)
+ "answer": "…",                       // the extracted answer (also answer.txt)
  "trace_id": null}
 ```
 
@@ -1193,7 +1191,7 @@ JSON bytes in a `.yaml` file.
  "repeated_5xx": null,                // or {"status": 500, "attempts": 4}: the same 5xx on every attempt (§7);
                                       // a conversation's adds "turn"
  "same_4xx": null,                    // or 403: the one 4xx every request of the case got (§7)
- "notes": ""}                         // free text for investigation context; runner writes "", humans may edit
+ "notes": ""}                         // free text; runner writes "", humans may edit
 ```
 
 **Case verdict rollup, in this order — the first match wins:**

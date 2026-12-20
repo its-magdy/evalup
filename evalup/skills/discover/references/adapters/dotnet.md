@@ -238,7 +238,7 @@ tooling.
 schema_version: 1
 app:
   name: refapp
-  repo: .
+  repo: ..
   repo_access: read-write
   git_pinned: true
 

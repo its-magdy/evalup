@@ -55,10 +55,10 @@ session sent you here: do steps 1–4 and 8 (plus step 5's one sentence on the
 state location before the first write), set `stage: early`, and list
 steps 5 and 7, step 6's maturity question and step 3's side-effect
 confirmation under `deferred:` in findings.md
-with what each unlocks — step 7 includes `environment.safe_to_attack`, which
-stays false until asked, so attack cases are skipped until then. Do not
-offer a patch to the user's source and do not interview them before they
-have seen a result. Everything below is the full procedure; a later
+with what each unlocks (step 7's `environment.safe_to_attack` stays false
+until asked, so attack cases are skipped). Do not
+offer a patch to the user's source (step 3's `<state>/shim/` shim is not
+one) and do not interview them before they have seen a result. Everything below is the full procedure; a later
 `/evalup:discover` runs the deferred steps.
 
 **A later discover** — an existing `profile.yaml`, or `--diff` after the
@@ -93,13 +93,12 @@ router_executor | multi_agent | workflow`, underscores included. This enum
 mechanically drives the capability matrix below; profile-schema.md's
 `architecture.kind` block says what each spelling turns on.
 
-Detect from three independent signals and cross-check them against each other:
+Cross-check three independent signals:
 1. **Code fingerprints** (white-box).
 2. **Prompt language** — orchestrator, router, or narrow single-role.
 3. **OTel span shape**, from the 1–3 live requests step 4 sends anyway.
 
-The catalogue for all three, plus the framework-signature grep that speeds them
-up, is [references/topology-detection.md](references/topology-detection.md).
+The catalogue for all three, with a framework-signature grep, is [references/topology-detection.md](references/topology-detection.md).
 Record each signal's evidence under `architecture.detected_from`, so a human can
 audit why you said `router_executor` and not `multi_agent`. Disagreement between
 signals is itself a finding.
@@ -130,17 +129,17 @@ tools, not a shell `grep`. Record as you go:
 - `record_id_pattern` — the regex matching the app's own record identifiers
   (order ids, invoice ids, primary keys).
 - The **data-access layer** → `oracle.db`: DB and ORM, where schema/migrations
-  live, and whether a seeded staging environment or read replica already exists.
-  You cannot offer a fixture in step 5 without knowing what there is to seed.
+  live, and whether a seeded staging environment or read replica already exists
+  (step 5's fixture offer needs it).
 - The **app's own turn log** — where it persists what a turn did (route,
   tool calls and arguments, tokens, a trace id). Record in findings.md where
-  it lives and how a response joins to it. The runner
-  cannot read it, but on a trace-less app it is how a person checks per-route
-  or per-tool behaviour, and the capability statement should say it is one
-  join away.
-- **A CLI, or no callable route** (a Python app too: there is no
-  import mode) →
-  [`mode: exec`](references/adapters/exec.md).
+  it lives and how a response joins to it: the runner cannot read it, but on
+  a trace-less app a person checks per-route or per-tool behaviour there, so
+  the capability statement says it is one join away.
+- **A CLI, or no callable route** (Python too) →
+  [`mode: exec`](references/adapters/exec.md); its shim builds the agent
+  the app's way, runs one turn, and goes in `<state>/shim/` before step 4's
+  probe, lean mode too (in the user's tree it waits for step 5).
 - **How the answer comes back.** A streaming route (`text/event-stream`, an
   AG-UI helper) → `invocation.response_format: sse` + `sse.protocol`; tool
   calls in the stream or body → `traces.source: response` (adapter-contract.md).
@@ -156,9 +155,9 @@ tools, not a shell `grep`. Record as you go:
   see a user-keyed memory store (else `session`). A client posting the whole
   conversation each turn adds `history` (`style: none` if the app keeps no
   state; [client-history.md](${CLAUDE_PLUGIN_ROOT}/docs/client-history.md)
-  §5, client-sent history only). Never declare it on a guess,
-  but an app whose history is a no-op still gets the block saying how the id is
-  passed: the live run is what proves memory works. Set
+  §5, client-sent history only). Never declare it on a guess;
+  an app whose history is a no-op still gets the block saying how the id is
+  passed (the live run proves memory). Set
   `capability_matrix.multi_turn` to match (`enabled: true`, or `enabled: false`
   with `blocked_by`); without the block `generate`'s conversations are skipped.
 

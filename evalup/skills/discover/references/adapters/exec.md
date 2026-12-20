@@ -22,7 +22,7 @@ the app's start-up time is paid every call.
 invocation:
   mode: exec
   exec:
-    argv: ["node", "scripts/eval-shim.mjs"]   # a LIST: no shell runs it
+    argv: ["node", ".evalup/shim/eval-shim.mjs"]   # a LIST: no shell runs it
     cwd: ..                   # REQUIRED; relative to THIS file's directory:
                               # `..` is the app root for state in <app>/.evalup/
     env: [OPENAI_API_KEY, DATABASE_URL]       # NAMES passed through
@@ -42,7 +42,7 @@ invocation:
   it — a runtime's own (`NODE_OPTIONS`, `PYTHONPATH`, `JAVA_HOME`) too.
 - `cwd` is relative to the state location, not to `app.repo`. Check it in
   the probe's `request.cwd`: the command's own relative paths
-  (`scripts/eval-shim.mjs`) resolve from there.
+  (`.evalup/shim/eval-shim.mjs`) resolve from there.
 - `argv[0]` with a `/` is relative to `cwd`; a bare name is found on `PATH`.
 - No `auth`, `headers`, `identity_map` or `health_check` (exit 3). An
   `auth: {type: bearer, token_env: APP_TOKEN}` becomes `env: [APP_TOKEN]`,
@@ -52,7 +52,10 @@ invocation:
 - Tool calls: print them in the stdout object (`{"text": ..., "tool_calls":
   [{"name": ..., "arguments": {...}}]}`) and declare `traces.source:
   response`; a different path is `traces.tool_calls_path`. A trace store
-  (`otlp-file`, `jaeger`) is refused in exec mode.
+  (`otlp-file`, `jaeger`) is refused in exec mode. Each call may also
+  carry `id` and `result` (the tool's output: the authz layer reads ids in
+  it), and the object a top-level `usage` (`{"input_tokens": ...,
+  "output_tokens": ...}`) for the cost layer.
 
 ## The shim's contract
 
@@ -79,10 +82,17 @@ process group is killed) or more than 16 MiB on stdout.
   Never print one.
 - Do not leave a process running that keeps stdout open: the call waits
   2 s past the shim's exit for stdout to close, then fails.
+- **Stop at an approval interrupt; never approve or reject.** Print the
+  text so far and the tool calls, the pending one included, and exit 0.
+  With no text, leave the answer field out (not `""`): the answer layer is
+  then `unscored` and the case is scored on its tools. The outcome matches
+  an `ag-ui` run ending on an interrupt (#103), but the reason recorded is
+  the generic no-answer one, and `answer_after_interrupt` warns on `ag-ui`
+  only.
 
 ```js
-// scripts/eval-shim.mjs -- a sketch; call the app's own chat function.
-import { answer } from "../src/chat.js";
+// .evalup/shim/eval-shim.mjs -- a sketch; call the app's own chat function.
+import { answer } from "../../src/chat.js";
 let input = "";
 for await (const chunk of process.stdin) input += chunk;
 const req = JSON.parse(input);
@@ -90,11 +100,12 @@ const out = await answer(req.message, { sessionId: req.session_id });
 process.stdout.write(JSON.stringify({ text: out.text, tool_calls: out.toolCalls }));
 ```
 
-A Python app, the same way. `argv: ["python3", "scripts/eval_shim.py"]`
-(or the app's own `.venv/bin/python`), `cwd: ..`:
+A Python app, the same way. `argv: ["python3", ".evalup/shim/eval_shim.py"]`
+(or the app's own `.venv/bin/python`), `cwd: ..`. An agent the app builds
+with a factory: call that factory and run one turn.
 
 ```python
-# scripts/eval_shim.py -- call the app's own chat function once per process.
+# .evalup/shim/eval_shim.py -- call the app's own chat function once per process.
 import json
 import os
 import sys
@@ -122,9 +133,28 @@ if __name__ == "__main__":
     sys.exit(main())
 ```
 
+**State out of the tree** (`state_location` elsewhere): make `cwd` the app
+root, absolute (`cwd: /path/to/app`), name the shim by its absolute path
+(`argv: ["node", "/path/to/state/shim/eval-shim.mjs"]`), and import the app
+from the cwd, not from the shim's own directory
+(`await import(pathToFileURL(process.cwd() + "/src/chat.js").href)`; the
+Python shim already does).
+
+Where the shim lives decides whether it is a patch. **In the state
+location** (`<state>/shim/`, beside adapter.yaml) it is evalup's own file,
+not a change to the user's source, so a lean first session may write it:
+say in adapter.yaml what it is and what it calls (a comment on `argv`), and
+name it in findings.md. **In the user's tree** it is a code patch: discover
+step 5's rules apply (clean tree, the full diff, a yes per file), and a lean
+session lists it under `deferred:` instead. Either way, verify it with
+`--probe` as any adapter, with a message that cannot trigger an approval:
+the probe needs an answer, so a text-less interrupt fails it (`no answer at
+the response_body template's <answer> field`). Write a state-location shim
+before discover's step 4 probe, lean mode included.
+
 ### Coming from `invocation.mode: function` (removed in 0.5.0)
 
-The shim above is that mode's import, run per call. In adapter.yaml set
+The Python shim above is that mode's import, run per call. In adapter.yaml set
 `mode: exec`, add the `exec:` block, delete `entrypoint`, and declare
 `response_body: '{"text": "<answer>"}'`. Keep `request_body`; an adapter
 that had none got function mode's default, so declare it:
@@ -140,7 +170,3 @@ the variables the app reads in `exec.env`. Three things change:
   a file or database keyed by `session_id`.
 - **`timeout_s` is enforced** (the process group is killed); the import cost
   is paid on every call.
-
-Writing the shim is a code patch: discover step 5's rules apply (clean
-tree, the full diff, a yes per file). Verify it with `--probe` as any
-adapter.

@@ -16,7 +16,7 @@
     "schema_version": 1,
     "app": {
       "name": "helpdesk-demo",
-      "repo": ".",
+      "repo": "..",
       "repo_access": "read-only",
       "git_pinned": false
     },

@@ -845,7 +845,7 @@ describe("TestMakePlan", () => {
     assertEqual(rc, 0);
     const app = at(p, "manifest_extra", "app");
     assertEqual(at(app, "model"), { classifier: "m1" });
-    assertEqual(tuple(at(app, "name"), at(app, "repo"), at(app, "git_tree")), tuple("helpdesk-demo", ".", "n/a"));
+    assertEqual(tuple(at(app, "name"), at(app, "repo"), at(app, "git_tree")), tuple("helpdesk-demo", "..", "n/a"));
     // The computed provenance wins over a caller value, both levels.
     assertIsNone(at(app, "git_sha"));
     assertEqual(at(p, "manifest_extra", "dataset_version"), 1);

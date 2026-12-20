@@ -14,7 +14,7 @@ those are the harness's files, not the app's.
 schema_version: 1              # evalup state-file layout; validate_cases.ts warns without it
 app:
   name: my-chat-app
-  repo: .                      # relative to this file, or absolute; omit for endpoint-only
+  repo: ..                     # relative to this file (`..`: state in <app>/.evalup/), or absolute; omit for endpoint-only
   repo_access: read-write | read-only   # read-only: no code patches; discover records
                                # each declined patch + its cost in findings.md,
                                # and optimize writes recommendations only

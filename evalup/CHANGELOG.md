@@ -78,7 +78,29 @@ says when a release bumps it.
   ~12 cases and runs `--smoke`, which runs only the `smoke`-tagged third
   (at least 5), so most cases never ran and the report did not say so. It
   now says how many ran, and that `run --regression` runs them all.
-
+- **A server-less app can be reached on a first session.** exec.md called
+  any shim a code patch, and a lean discover offers none, so an app with no
+  HTTP route could not be reached before the interview. A shim evalup
+  writes into its own state location (`<state>/shim/`) is now evalup's
+  file, not the user's source: a lean session may write it, says what it is
+  in adapter.yaml and names it in findings.md. A shim in the user's tree is
+  still a patch. discover's step 3 sends any app with no callable route to
+  exec, a Python app included, with a shim that builds the agent the app's
+  own way (its factory) and runs one turn, written before the probe, lean
+  mode included; discover had left the shim to a deferred step. exec.md's
+  Python shim lives in `.evalup/shim/`, and the page shows the out-of-tree
+  form (an absolute `cwd` at the app root, the shim's absolute path in
+  `argv`, the app imported from the cwd). The adapter contract's example
+  said `repo: .`, which from the default `<app>/.evalup/adapter.yaml`
+  names the state directory; it says `repo: ..`, as do the quickstart and
+  .NET examples.
+- **A shim stops at an approval interrupt.** exec.md now says a shim
+  reports a pending approval (its text, its tool calls) and never approves
+  or rejects it; with no text it leaves the answer out, so the answer layer
+  is `unscored`, the outcome of an `ag-ui` interrupt (#103), though the
+  runner records its generic no-answer reason, not #103's. A probe uses a
+  message that cannot trigger an approval: it needs an answer. No scoring
+  change.
 ## [0.4.1] — 2026-12-20
 
 Pin it in CI with `EVALUP_REF: v0.4.1`. `SCORING_VERSION`, `JUDGE_VERSION`
