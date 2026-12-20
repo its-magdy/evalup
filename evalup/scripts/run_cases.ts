@@ -1888,6 +1888,8 @@ export class Runner {
   out: string;
   casesDir: string;
   resume: boolean;
+  /** The resumed run's manifest's data_may_contain_pii (true, false, or null for none); undefined on a new run. */
+  priorPii: boolean | null | undefined = undefined;
   dryRun: boolean;
   stateDir: string;
   k: number;
@@ -2370,6 +2372,18 @@ export class Runner {
     }
   }
 
+  /** may_contain_pii: the adapter's data.may_contain_pii as the manifest records it (SS10) -- true, false only when
+   * declared false, else null. gate.ts prints an infra case's error text only on false. On --resume the adopted
+   * cases were written under the previous manifest's value: false only if that one recorded false too, true if
+   * either says true, else null. Metadata, not scoring. */
+  mayContainPii(): boolean | null {
+    const value = aget(orDict(get(this.adapter, "data")), "may_contain_pii");
+    const declared = value === false ? false : truthy(value) ? true : null;
+    if (this.priorPii === undefined) return declared;
+    if (declared === true || this.priorPii === true) return true;
+    return declared === false && this.priorPii === false ? false : null;
+  }
+
   /** write_gitignore: SS4.6. */
   writeGitignore(): void {
     if (!truthy(aget(orDict(get(this.adapter, "data")), "may_contain_pii"))) return;
@@ -2455,6 +2469,7 @@ export class Runner {
       ["rubric_versions", aget(extra, "rubric_versions")],
       ["environment_kind", aget(environment, "kind")],
       ["safe_to_attack", truthy(aget(environment, "safe_to_attack"))],
+      ["data_may_contain_pii", this.mayContainPii()],
       ["temperature", aget(extra, "temperature")],
       ["identity_headers", new PyDict<unknown>([["names", pySorted([...this.secretNames])], ["source", "env"]])],
       ["invocation", inv],
@@ -3951,6 +3966,8 @@ export class Runner {
       throw e;
     }
     if (!isDict(manifest)) badInput(`--resume: ${manifestPath} is not a JSON object; start a new run id`);
+    const prior = get(manifest, "data_may_contain_pii");
+    this.priorPii = prior === false || truthy(prior) ? truthy(prior) : null;
     if (!pyEq(get(manifest, "plan_sha256"), this.planSha256)) {
       badInput(`plan changed since ${pyStr(sub(this.plan, "run_id"))} started; start a new run id`);
     }

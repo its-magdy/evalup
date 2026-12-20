@@ -68,15 +68,24 @@ process group is killed) or more than 16 MiB on stdout.
   says so (`{"text": ..., "route": "denied"}`) and declare
   `route_from_response: route`. There is no status code: a non-zero exit is
   always a crash, and a `status` field is just body data.
-- **Do not exit non-zero because the backend is down.** A non-zero exit
-  that lasts through the retries is `infra_error` marked `crashed`, and on
-  `noise` and `adversarial-refusal` cases it counts toward `crash_rate`. For an
-  unreachable backend, exit 0 with an error object and no answer field
-  (the answer layer is then `unscored`, never a crash), or let the call
-  time out. So
-  `route_from_status` is refused, and a case expecting any
-  `expect.http.status` but 200 is skipped — generate asserts the route
-  instead.
+- **An app exception: one line on stderr, then a non-zero exit.** Write
+  `<Type>: <message>` without the traceback (`evalup gate` shows the first
+  160 characters of `the command exited 1; stderr: ...`) and exit 1; an
+  unreachable backend too. After the retries the case is `infra_error`
+  marked `crashed` (on `noise` and `adversarial-refusal` cases that counts
+  toward `crash_rate`), `response.json`'s `error` holds the line, and
+  `evalup gate` prints it beside the infra rate. Only when the adapter
+  declares `data.may_contain_pii: false`: otherwise (undeclared included)
+  the gate shows just the runner's part, `the command exited 1`, and a
+  hint to declare it. Declare `false` only if the app's errors never carry
+  user data, since the gate's output lands in CI logs.
+- **Exit 0 with `{"error": ...}` and no answer is not seen as a failure.**
+  It is a 200 response: the answer layer is `unscored`, the case usually
+  `unscored` too, and the error stays in `response.json`'s body. Not infra,
+  so `evalup gate` quotes nothing.
+- There is no status code, so `route_from_status` is refused, and a case
+  expecting any `expect.http.status` but 200 is skipped: generate asserts
+  the route instead.
 - **The answer is recorded as printed.** A secret the shim echoes on
   stdout lands in `response.json` and `answer.txt`, as with an http body.
   Never print one.

@@ -627,6 +627,44 @@ describe("TestFailuresAreInfra", () => {
   });
 });
 
+// exec.md's two ways a shim reports the app's own exception, end to end through the runner and `evalup gate`, so
+// the page tracks what they are recorded as (round 3, F-306; no classification changed here).
+describe("TestTheExceptionRecipe", () => {
+  const { fx, execPlan } = execRunnerCase();
+
+  const runAndGate = async (flags: string[]) => {
+    const plan = execPlan(["--misbehave", "raw", ...flags]);
+    for (const [k, v] of Object.entries({ max_attempts: 1, backoff_s: [] })) put(dict(plan, "execution"), k, v);
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const gate = await run([...cli("gate"), fx.outDir()]);
+    return [fx.read("cases", "c-0001", "verdict.json"), fx.read("cases", "c-0001", "response.json"), gate.stdout] as const;
+  };
+
+  test("test_one_line_on_stderr_and_a_non_zero_exit_is_infra_and_the_gate_quotes_it", async () => {
+    // The recipe: the exception's one line, no traceback (the gate cuts at 160 characters), then exit 1.
+    const [verdict, response, gate] = await runAndGate(["--raw-stderr",
+      "GraphRecursionError: Recursion limit of 40 reached\n", "--code", "1"]);
+    assertEqual(at(verdict, "verdict"), "infra_error");
+    assertTrue(at(response, "crashed"));
+    assertEqual(at(response, "error"), "the command exited 1; stderr: GraphRecursionError: Recursion limit of 40 reached");
+    assertIn("  infra: c-0001 \u2014 error: the command exited 1; stderr: GraphRecursionError: Recursion limit of 40 " +
+      "reached\n", gate);
+  });
+
+  test("test_exit_0_with_an_error_object_and_no_answer_is_a_200_left_unscored_and_unquoted", async () => {
+    const [verdict, response, gate] = await runAndGate(["--raw-stdout",
+      '{"error": "GraphRecursionError: Recursion limit of 40 reached"}']);
+    assertEqual(at(verdict, "verdict"), "unscored");
+    assertEqual(at(verdict, "layers", "http", "verdict"), "pass");
+    assertEqual(at(verdict, "layers", "answer", "verdict"), "unscored");
+    assertEqual(at(response, "status"), 200);
+    assertEqual(at(response, "body", "error"), "GraphRecursionError: Recursion limit of 40 reached");
+    assertNotIn("infra: ", gate);
+    assertNotIn("GraphRecursionError", gate);
+  });
+});
+
 describe("TestPreflight", () => {
   const { fx, paths, execPlan, calls, refused } = execRunnerCase();
 

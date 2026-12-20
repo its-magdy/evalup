@@ -101,6 +101,28 @@ says when a release bumps it.
   runner records its generic no-answer reason, not #103's. A probe uses a
   message that cannot trigger an approval: it needs an answer. No scoring
   change.
+- **`evalup gate` shows why a case was infra.** It printed only "infra
+  20%", and an app's own exception under exec (a recursion limit) read as a
+  flaky provider; the error was only in that case's `response.json`. The
+  human output now adds an `infra: <case> — error: … ; app error: …` line for
+  up to three infra cases: the runner's recorded `error` (an HTTP status, a
+  crash, an exec command's exit and stderr) and the body's `error` (an exec shim's,
+  an http error body's), control characters stripped and cut at 160
+  characters, `::` and `##[` broken so a CI log cannot read them as
+  workflow commands. Nothing for a holdout run, whose cases are sealed. The
+  text shows only when the run's `manifest.yaml` records the new
+  `data_may_contain_pii: false` (the adapter's `data.may_contain_pii`,
+  `null` when undeclared; a `--resume` keeps `false` only if the resumed
+  run had recorded `false` too). Otherwise a CI log gets only the case id
+  and what the runner itself recorded (`HTTP 502`, `the command exited 1`,
+  `timed out after 30s`, `crashed`), plus, unless `true` was declared, one
+  hint: set `data.may_contain_pii: false` to see the app's text. Display
+  only: verdicts, `infra_rate`, the gate decision and `--json` are
+  unchanged. run's report quotes these lines. exec.md says how a shim makes an app's
+  exception show there: its one line on stderr and a non-zero exit, which
+  is `infra_error` (and a crash); exit 0 with `{"error": ...}` and no answer
+  is a 200 left `unscored`, which the gate does not quote. A test runs both
+  through the runner and the gate.
 ## [0.4.1] — 2026-12-20
 
 Pin it in CI with `EVALUP_REF: v0.4.1`. `SCORING_VERSION`, `JUDGE_VERSION`

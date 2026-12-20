@@ -17,7 +17,7 @@ import {
 } from "./fixtures/lane1-run_cases.ts";
 import { delIn, getIn, monotonic, setIn, sortedKeys } from "./fixtures/lane1-util.ts";
 import {
-  assertAlmostEqual, assertEqual, assertFalse, assertGreater, assertGreaterEqual, assertIn, assertIsInstance,
+  assertAlmostEqual, assertEqual, assertFalse, assertGreater, assertGreaterEqual, assertIn, assertIs, assertIsInstance,
   assertIsNone, assertIsNotNone, assertLess, assertLessEqual, assertNotIn, assertTrue, subTests,
 } from "./support/assert.ts";
 import { cli, run } from "./support/proc.ts";
@@ -513,6 +513,40 @@ describe("TestPreflight", () => {
     const [rc, , proc] = await fx.invoke(plan);
     assertEqual(rc, 0, proc.stdout + proc.stderr);
     assertEqual(readFileSync(join(fx.state, "reports", ".gitignore"), "utf8"), "*/cases/\n");
+    assertIs(getIn(fx.read("manifest.yaml"), "data_may_contain_pii"), true);
+  });
+
+  test("test_the_manifest_records_may_contain_pii_false_only_when_declared", async () => {
+    // §10: gate.ts prints an infra case's error text only on an explicit false, so an undeclared flag is null.
+    for (const [data, recorded] of [[{ may_contain_pii: false }, false], [{}, null]] as const) {
+      rmSync(fx.outDir(), { recursive: true, force: true });
+      const plan = makePlan(fx.state, fx.app.baseUrl);
+      setIn(plan, "adapter", "data", data);
+      const [rc, , proc] = await fx.invoke(plan);
+      assertEqual(rc, 0, proc.stdout + proc.stderr);
+      assertIs(getIn(fx.read("manifest.yaml"), "data_may_contain_pii"), recorded);
+    }
+  });
+
+  test("test_a_resume_clears_error_text_only_if_the_resumed_run_had_cleared_it_too", async () => {
+    // §10: an adopted case was written under the previous manifest. A run from before the key (or one that recorded
+    // null) resumed under an adapter that now declares false stays null, so gate.ts keeps withholding its text;
+    // false survives a resume only when both say false.
+    for (const [prior, recorded] of [["absent", null], [null, null], [false, false]] as const) {
+      rmSync(fx.outDir(), { recursive: true, force: true });
+      const plan = makePlan(fx.state, fx.app.baseUrl);
+      setIn(plan, "adapter", "data", { may_contain_pii: false });
+      const [rc, , proc] = await fx.invoke(plan);
+      assertEqual(rc, 0, proc.stdout + proc.stderr);
+      const path = join(fx.outDir(), "manifest.yaml");
+      const manifest = loads(readFileSync(path, "utf8")) as PyDict;
+      if (prior === "absent") manifest.delete("data_may_contain_pii");
+      else manifest.set("data_may_contain_pii", prior);
+      writeFileSync(path, dumps(manifest));
+      const [rc2, , proc2] = await fx.invoke(plan, { extraArgv: ["--resume"] });
+      assertEqual(rc2, 0, proc2.stdout + proc2.stderr);
+      assertIs(getIn(fx.read("manifest.yaml"), "data_may_contain_pii"), recorded, String(prior));
+    }
   });
 
   test("test_dry_run_writes_nothing_and_calls_nothing", async () => {

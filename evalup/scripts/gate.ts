@@ -9,9 +9,10 @@
 //     key) and raises Python's TypeError for one that is not iterable, through pyIter.
 //   - run_cases --verify is started with _common.scriptArgv(<scripts>/run_cases.ts) (stage 3). Messages keep the
 //     run_cases.py wording.
-import { readdirSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
+import * as re from "./_pyre.ts";
 import {
   isMain,
   RUN_ID_RE,
@@ -48,7 +49,7 @@ import {
   truthy,
 } from "./_pyjson.ts";
 import { type PyFloatValue, fmt, float, trueDiv } from "./_pynum.ts";
-import { cpArray, decodeTextFile, pyRepr, pyStr, sortedStrs } from "./_pystr.ts";
+import { cpArray, cpLen, cpSlice, decodeTextFile, pyRepr, pyStr, sortedStrs } from "./_pystr.ts";
 
 const PASS = "pass";
 const FAIL = "fail";
@@ -286,6 +287,120 @@ function sealed(results: PyDict): boolean {
   const summary = get(results, "summary");
   const holdout = isDict(summary) ? get((truthy(summary) ? summary : new PyDict()), "holdout") : null;
   return get(results, "mode") === "holdout" || isDict(holdout);
+}
+
+// -- infra cases' recorded error, for the reader (round 3, F-306) -------------
+
+const INFRA_VERDICTS = ["infra_error", "infra_incomplete"];
+const EXCERPT_CASES = 3;
+const EXCERPT_CHARS = 160;
+
+/** as_data: untrusted app text made one inert line -- every control character (C0, DEL, C1), line or paragraph
+ * separator and bidi control becomes a space, runs of spaces one, `##[` becomes `# #[` and `::` `: :` (CI workflow
+ * commands), cut at `limit` code points. Never interpreted. */
+export function asData(text: string, limit = EXCERPT_CHARS): string {
+  const chars = cpArray(text).map((c) => {
+    const cp = c.codePointAt(0) as number;
+    const control = cp < 0x20 || (cp >= 0x7f && cp <= 0x9f) || cp === 0x2028 || cp === 0x2029 ||
+      cp === 0x200e || cp === 0x200f || (cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2066 && cp <= 0x2069);
+    return control ? " " : c;
+  });
+  const out: string[] = [];
+  for (const c of chars) if (!(c === " " && (out.length === 0 || out.at(-1) === " "))) out.push(c);
+  // GitHub Actions reads `::command::` at a line's start and the legacy `##[command]` anywhere in it: break both.
+  let line = out.join("").trimEnd().split("##[").join("# #[");
+  while (line.includes("::")) line = line.split("::").join(": :");
+  return cpLen(line) > limit ? cpSlice(line, 0, limit - 1) + "\u2026" : line;
+}
+
+/** The response.json an infra case's error is in: the failed turn's for a conversation, else the case's. */
+function infraResponse(runDir: string, row: PyDict): JsonValue {
+  const caseId = get(row, "case_id") as string;
+  const turn = get(row, "failed_turn");
+  const paths = isInt(turn) && !isBool(turn) ? [osPath.join(runDir, "cases", caseId, "turns", String(turn), "response.json")]
+    : [];
+  paths.push(osPath.join(runDir, "cases", caseId, "response.json"));
+  for (const path of paths) {
+    if (!osPath.isfile(path)) continue;
+    try {
+      return loads(decodeTextFile(readFileSync(path)));
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/** What a response.json says went wrong: the runner's `error` (an HTTP status, a crash, an exception's text) and
+ * the app's own body `error` (an exec shim's or an http error body's), labelled, as data. */
+function errorText(response: JsonValue): string {
+  if (!isDict(response)) return "no readable response.json";
+  const parts: string[] = [];
+  const error = get(response, "error");
+  if (typeof error === "string" && error) parts.push(`error: ${error}`);
+  const body = get(response, "body");
+  let app: JsonValue = isDict(body) ? get(body, "error") : null;
+  if (isDict(app)) app = get(app, "message") ?? dumps(app, { ensureAscii: false });
+  if (typeof app === "string" && app) parts.push(`app error: ${app}`);
+  return parts.length > 0 ? parts.join("; ") : "no error text in response.json";
+}
+
+/** What the run's manifest.yaml records as `data_may_contain_pii` (runner contract SS10): false, true, or null for
+ * null, an old run without the key, or no readable manifest. Only false lets an infra case's error text reach stdout
+ * (a CI log). */
+function piiRecorded(runDir: string): boolean | null {
+  const path = osPath.join(runDir, "manifest.yaml");
+  if (!osPath.isfile(path)) return null;
+  try {
+    const manifest = loads(decodeTextFile(readFileSync(path)));
+    const value = isDict(manifest) ? get(manifest, "data_may_contain_pii") : null;
+    return value === false || value === true ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The runner-authored head of a response.json `error`: what follows it may be the app's. */
+const RUNNER_ERROR_HEAD = re.compile(String.raw`HTTP \d{3}$|the command (?:exited -?\d+|killed by signal \d+)|` +
+  String.raw`timed out after [0-9.]+s`);
+
+/** What the runner itself recorded about an infra case, with no app text: the runner-authored head of `error` (an
+ * HTTP status, "the command exited N", "timed out after Ns"), else the recorded status, and whether it crashed. The
+ * rest of `error` (a stderr tail, an exception's message) and the body are the app's and stay withheld. */
+export function runnerDiagnostic(response: JsonValue): string {
+  if (!isDict(response)) return "no readable response.json";
+  const parts: string[] = [];
+  const error = get(response, "error");
+  const head = typeof error === "string" ? RUNNER_ERROR_HEAD.match(error) : null;
+  const status = get(response, "status");
+  if (head) parts.push(head.group());
+  else if (isInt(status) && !isBool(status)) parts.push(`HTTP ${String(status)}`);
+  if (get(response, "crashed") === true) parts.push("crashed");
+  return parts.length > 0 ? parts.join(", ") : "no runner diagnostic";
+}
+
+export const PII_HINT = "set data.may_contain_pii: false in adapter.yaml to see the app's error text";
+
+/** infra_excerpts: "<case id> -- <what its response.json says>" for the first few infra cases, display only (the
+ * verdicts, rates and the gate are untouched). Unless the manifest records `data_may_contain_pii: false`, only the
+ * runner's own diagnostic is shown, and once, a hint to declare it when it is undeclared. None for a sealed run: its
+ * case directories stay closed. */
+export function infraExcerpts(runDir: string, results: PyDict): string[] {
+  if (sealed(results)) return [];
+  const rows = get(results, "cases");
+  const infra = (Array.isArray(rows) ? rows : []).filter((row): row is PyDict => isDict(row) &&
+    INFRA_VERDICTS.includes(get(row, "verdict") as string) && typeof get(row, "case_id") === "string" &&
+    unsafeCaseId(get(row, "case_id") as string) === null);
+  if (infra.length === 0) return [];
+  const pii = piiRecorded(runDir);
+  const lines = infra.slice(0, EXCERPT_CASES).map((row) => {
+    const response = infraResponse(runDir, row);
+    return `${pyStr(get(row, "case_id"))} \u2014 ` + (pii === false ? asData(errorText(response))
+      : `${asData(runnerDiagnostic(response))}; app error text withheld (data.may_contain_pii is not false)`);
+  });
+  if (infra.length > EXCERPT_CASES) lines.push(`and ${infra.length - EXCERPT_CASES} more case(s)`);
+  if (pii === null) lines.push(PII_HINT);
+  return lines;
 }
 
 export interface Baseline {
@@ -637,7 +752,7 @@ function baselineLines(facts: PyDict<unknown>): string[] {
 }
 
 /** render: one screen. */
-export function render(facts: PyDict<unknown>, reasons: string[]): string {
+export function render(facts: PyDict<unknown>, reasons: string[], excerpts: string[] = []): string {
   let verdict = reasons.length > 0 ? "FAIL" : "PASS";
   const failures = get(facts, "failures") as Int;
   const gating = get(facts, "gating_failures") as Int;
@@ -669,6 +784,9 @@ export function render(facts: PyDict<unknown>, reasons: string[]): string {
       `${percent(get(facts, "crash_rate"))}, scorer errors ` +
       `${f("scorer_errors")}`,
   ];
+  // An infra case is never a fail, and its cause may be the app's own (an exception under exec): show what was
+  // recorded, as data, beside the rate.
+  lines.push(...excerpts.map((line) => `  infra: ${line}`));
   if (get(facts, "repeated_5xx")) {
     // An exhausted 5xx is infra, never a fail -- but a case that got the SAME 5xx on every attempt of every repeat
     // may be the app's own error (F-165). A holdout run's case directories are sealed: say what, not where.
@@ -835,7 +953,7 @@ export function main(argv: string[]): number {
     facts.set("reasons", reasons);
     printStdout(dumps(facts, { ensureAscii: false }));
   } else {
-    printStdout(render(facts, reasons));
+    printStdout(render(facts, reasons, infraExcerpts(runDir, results)));
   }
   return reasons.length > 0 ? 1 : 0;
 }

@@ -20,6 +20,7 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -29,6 +30,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { type JsonValue, PyDict, dumps, get, items, keys, loads, tuple } from "../scripts/_pyjson.ts";
 import { float } from "../scripts/_pynum.ts";
 import { pyRepr, readText, sortedStrs, split, splitlines } from "../scripts/_pystr.ts";
+import { asData } from "../scripts/gate.ts";
 import { RECORDED_EXTRA, gitState } from "../scripts/make_plan.ts";
 import {
   assertEqual,
@@ -336,6 +338,144 @@ describe("TestGate", () => {
   test("test_no_verify_says_so", async () => {
     const [, out] = await runScript("gate.py", "--no-verify", writeRun());
     assertIn("artifacts NOT verified", out);
+  });
+
+  // Round 3 (F-306): an app's own exception under exec is infra, and the gate printed only the rate. It now shows
+  // each infra case's recorded error, as data -- display only: the verdict, the rate and --json's keys stay.
+  // pii: the manifest's data_may_contain_pii (runner contract SS10); "none" writes no manifest at all.
+  function infraRun(responses: [string, unknown][], mode = "regression", pii: boolean | null | "none" = false,
+    runId = `${mode}-20260901T120000Z`): string {
+    const path = writeRun(runId, 0,
+      { n: 6, passes: 6 - responses.length, infra_errors: responses.length, infra_rate: float(responses.length / 6) });
+    const results = loads(readText(join(path, "results.json"))) as PyDict;
+    results.set("cases", pd(responses.map(([caseId]) =>
+      ({ case_id: caseId, verdict: "infra_incomplete", gating: false, layers: {}, failed_turn: null }))) as JsonValue[]);
+    writeFileSync(join(path, "results.json"), dumps(results));
+    for (const [caseId, response] of responses) {
+      mkdirSync(join(path, "cases", caseId), { recursive: true });
+      if (response !== undefined) writeFileSync(join(path, "cases", caseId, "response.json"), dumps(pd(response)));
+    }
+    rmSync(join(path, "manifest.yaml"), { force: true });
+    if (pii !== "none") {
+      writeFileSync(join(path, "manifest.yaml"), dumps(pd({ schema_version: 1, run_id: runId, data_may_contain_pii: pii })));
+    }
+    return path;
+  }
+
+  test("test_an_infra_case_shows_its_recorded_error_as_data", async () => {
+    const long = "GraphRecursionError: Recursion limit of 40 reached\nwithout \u001b[31mhitting\u202e a stop " +
+      "condition. " + "x".repeat(300);
+    const path = infraRun([
+      ["c-11111111", { status: 200, body: { error: long }, error: null }],
+      ["c-22222222", { status: 503, body: { error: { message: "upstream down" } }, error: "HTTP 503" }],
+      ["c-33333333", { status: null, body: null, error: "connection: RuntimeError: app blew up" }],
+      ["c-44444444", { status: 200, body: { text: null }, error: null }],
+    ]);
+    const [rc, out] = await runScript("gate.py", "--no-verify", path);
+    assertEqual(rc, 1);
+    const lines = splitlines(out).filter((ln) => ln.startsWith("  infra: "));
+    assertEqual(lines.length, 4, out);
+    const first = lines[0] as string;
+    assertTrue(first.startsWith("  infra: c-11111111 \u2014 app error: GraphRecursionError: Recursion limit of 40 " +
+      "reached without [31mhitting a stop condition."), first);
+    assertTrue(first.endsWith("\u2026"));
+    assertEqual([...("c-11111111 \u2014 ")].length + 160, [...first.slice("  infra: ".length)].length);
+    for (const ln of lines) for (const c of ln) assertTrue(c >= " " && c !== "\u007f" && c !== "\u202e", pyRepr(ln));
+    assertEqual(lines[1], "  infra: c-22222222 \u2014 error: HTTP 503; app error: upstream down");
+    assertEqual(lines[2], "  infra: c-33333333 \u2014 error: connection: RuntimeError: app blew up");
+    assertEqual(lines[3], "  infra: and 1 more case(s)");
+    // --json keeps its keys.
+    const [, json] = await runScript("gate.py", "--no-verify", "--json", path);
+    assertFalse(json.includes("GraphRecursionError"));
+  });
+
+  test("test_an_infra_case_with_no_error_text_says_so", async () => {
+    const path = infraRun([["c-55555555", { status: 200, body: { text: null }, error: null }], ["c-66666666", undefined]]);
+    const [, out] = await runScript("gate.py", "--no-verify", path);
+    assertIn("  infra: c-55555555 \u2014 no error text in response.json", out);
+    assertIn("  infra: c-66666666 \u2014 no readable response.json", out);
+  });
+
+  test("test_a_sealed_runs_infra_cases_stay_closed", async () => {
+    const path = infraRun([["c-77777777", { status: 200, body: { error: "secret-ish" }, error: null }]], "holdout");
+    const [, out] = await runScript("gate.py", "--no-verify", path);
+    assertNotIn("infra: ", out);
+    assertNotIn("secret-ish", out);
+  });
+
+  test("test_a_pii_runs_infra_error_text_stays_out_of_the_log", async () => {
+    // The manifest's data_may_contain_pii is the one switch: text only on an explicit false, so a CI log gets no case
+    // text from a PII run, an old run that does not record it, or a run with no readable manifest -- only what the
+    // runner itself recorded (the status, the exit code, a crash), and once, unless declared true, how to see more.
+    const response = { status: 502, body: { error: "jane@example.com not found" }, error: "HTTP 502" };
+    const crash = { status: null, body: null, crashed: true,
+      error: "the command exited 3: stderr: ValueError: jane@example.com\n" };
+    const timeout = { status: null, body: null, error: "timed out after 30s: jane@example.com", crashed: false };
+    for (const pii of [true, null, "none", "old"] as const) {
+      const path = infraRun([["c-88888888", response], ["c-88888889", crash], ["c-8888888a", timeout]],
+        "regression", pii === "old" ? false : pii);
+      if (pii === "old") {
+        // An old run's manifest: no key at all.
+        writeFileSync(join(path, "manifest.yaml"), dumps(pd({ schema_version: 1, run_id: "x" })));
+      }
+      const [, out] = await runScript("gate.py", "--no-verify", path);
+      const withheld = "; app error text withheld (data.may_contain_pii is not false)";
+      assertIn(`  infra: c-88888888 \u2014 HTTP 502${withheld}`, out);
+      assertIn(`  infra: c-88888889 \u2014 the command exited 3, crashed${withheld}`, out);
+      assertIn(`  infra: c-8888888a \u2014 timed out after 30s${withheld}`, out);
+      assertNotIn("jane@example.com", out);
+      assertNotIn("ValueError", out);
+      const hints = splitlines(out).filter((ln) => ln.includes("set data.may_contain_pii: false in adapter.yaml"));
+      assertEqual(hints, pii === true ? [] : ["  infra: set data.may_contain_pii: false in adapter.yaml to see the " +
+        "app's error text"], out);
+    }
+  });
+
+  test("test_a_withheld_infra_case_with_only_app_text_shows_the_runner_facts_alone", async () => {
+    // An error the runner cannot split from app text (a connection error quoting the app) is never echoed: the status
+    // field and the crash flag are all that is shown.
+    const path = infraRun([["c-12121212", { status: null, body: null, error: "connection: KeyError: 'jane'",
+      crashed: true }], ["c-13131313", { status: 200, body: { error: "jane" }, error: null }],
+      ["c-14141414", undefined]], "regression", null);
+    const [, out] = await runScript("gate.py", "--no-verify", path);
+    assertIn("  infra: c-12121212 \u2014 crashed; app error text withheld", out);
+    assertIn("  infra: c-13131313 \u2014 HTTP 200; app error text withheld", out);
+    assertIn("  infra: c-14141414 \u2014 no readable response.json; app error text withheld", out);
+    assertNotIn("jane", out);
+    assertNotIn("KeyError", out);
+  });
+
+  test("test_a_run_outside_reports_shows_text_only_on_its_own_explicit_false", async () => {
+    // A custom --out, an archived copy or a symlink: the flag travels with the run, not with a sibling .gitignore.
+    const response = { status: 200, body: { error: "app blew up" }, error: null };
+    for (const [pii, shown] of [[false, true], [true, false]] as const) {
+      const src = infraRun([["c-99999999", response]], "regression", pii);
+      const elsewhere = join(fx.tmp, `archive-${String(pii)}`, "my-run");
+      mkdirSync(dirname(elsewhere), { recursive: true });
+      cpSync(src, elsewhere, { recursive: true });
+      const link = join(fx.tmp, `link-${String(pii)}`);
+      symlinkSync(elsewhere, link);
+      for (const path of [elsewhere, link]) {
+        const [, out] = await runScript("gate.py", "--no-verify", path);
+        if (shown) assertIn("  infra: c-99999999 \u2014 app error: app blew up", out);
+        else assertNotIn("app blew up", out);
+      }
+    }
+  });
+
+  test("test_printed_app_text_cannot_issue_a_ci_workflow_command", async () => {
+    // GitHub Actions parses `::command::` at a line's start and the legacy `##[command]` anywhere in a line.
+    assertEqual(asData("##[error]x"), "# #[error]x");
+    assertEqual(asData("::warning::x"), ": :warning: :x");
+    assertEqual(asData("a ::add-mask::secret :::"), "a : :add-mask: :secret : : :");
+    const path = infraRun([["c-12121212", { status: 200, body: { error: "\n::add-mask::x ##[error]boom" }, error: null }]]);
+    const [, out] = await runScript("gate.py", "--no-verify", path);
+    assertIn("  infra: c-12121212 \u2014 app error: : :add-mask: :x # #[error]boom", out);
+    for (const ln of splitlines(out)) {
+      assertNotIn("##[", ln);
+      assertFalse(ln.trimStart().startsWith("::"), ln);
+      assertNotIn("::", ln);
+    }
   });
 });
 
