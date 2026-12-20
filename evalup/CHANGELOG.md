@@ -14,6 +14,7 @@ says when a release bumps it.
 
 [kac]: https://keepachangelog.com/en/1.1.0/
 [semver]: https://semver.org/spec/v2.0.0.html
+[0.4.1]: https://github.com/its-magdy/evalup/releases/tag/v0.4.1
 [0.4.0]: https://github.com/its-magdy/evalup/releases/tag/v0.4.0
 [0.3.0]: https://github.com/its-magdy/evalup/releases/tag/v0.3.0
 [0.2.0]: https://github.com/its-magdy/evalup/releases/tag/v0.2.0
@@ -21,57 +22,45 @@ says when a release bumps it.
 
 ## [Unreleased]
 
-- A new install no longer gets the dev tools. `package.json` and
-  `bun.lock` moved from `evalup/` to the repo root: Claude Code runs a
-  dependency install in an installed plugin whose root holds both, so every
-  install carried ~91 MB of `typescript`, `oxlint` and `esbuild` in
-  `node_modules` (a 107 MB install, measured on Claude Code 2.1.352; 15 MB
-  now). An existing install keeps its copy until the plugin's version
-  changes: `claude plugin update` keys on it. No CLI changes; the CLIs never
-  imported anything installed. Contributors run the same commands from
-  `evalup/` (CONTRIBUTING.md); a checkout from before this must delete
-  `evalup/node_modules` once.
-- Docs: both READMEs install from GitHub first (`claude plugin
-  marketplace add its-magdy/evalup#v0.4.0`, then `claude plugin install
-  evalup@evalup`), with Claude Code, Git and Bun as the prerequisites and
-  `/evalup:start` as the first command; a clone stays the route for the
-  demo, `--plugin-dir` and work on the plugin.
-- Docs: the READMEs no longer say #27 is running or that no optimize loop
-  ran live (#27 closed 2026-11-27; one edit was kept on 2026-11-24); a
-  rejected optimize edit is restored from evalup's saved copies, not by
-  git; the root README's prerequisites list SSE, `exec` and the
-  `response`/Jaeger trace sources, and say judged verdicts show as
-  provisional; its CI recipe is five scripts, not four. Sol's review:
-  routing without traces needs the route in the reply; authz also reads
-  the final answer for forbidden record IDs; optimize's preconditions are
-  today's (a holdout and ~50 cases, every objective deterministic);
-  `--resume` exists at case level; echoed secrets stay in response files;
-  a judge-pass diff, not a baseline diff, is refused across judges.
-- The last two Python fixtures are TypeScript on Bun: `examples/faultdesk/faultdesk.ts`
-  (#33 2b's measured fixture; diffed against the Python on 122,187
-  conversations and every subcommand before the Python went, so a session
-  recorded on the Python reads with no drift) and the plugin evals' demo
-  server, `evals/fixtures/helpdesk_server.ts` (copied in as `app/server.ts`
-  and started with `bun`). Python left: the function-mode worker, which
-  ships, and the golden generators.
-- `sim-run section`: a simulator group whose triple has an entry with
-  `bar_met` not `true` now says `flags withheld: <key> / rubric sha256
-  <sha> was measured and did not meet its bar (<why>)`, `<why>` being the
-  entry's `bar_met_why`, else its `comment` (no parenthesis with
-  neither), instead of `is unmeasured`.
-  Wording only: the same flags are shown and withheld (#227, part 1).
+## [0.4.1] — 2026-12-20
+
+Pin it in CI with `EVALUP_REF: v0.4.1`. `SCORING_VERSION`, `JUDGE_VERSION`
+and every `schema_version` are still 1: 0.4.0 baselines, sealed holdouts
+and history series stay comparable, and no verdict changed.
+
+### Changed
+
+- **An install no longer carries the dev tools.** `package.json` and
+  `bun.lock` moved from `evalup/` to the repo root, because Claude Code
+  runs a dependency install in a plugin whose root holds both: a 0.4.0
+  install carried ~91 MB of `typescript`, `oxlint` and `esbuild` (107 MB
+  in all; 15 MB now). An existing install sheds them when it updates to
+  this version. Contributors run the same commands from `evalup/`; a
+  checkout from before this deletes `evalup/node_modules` once (#276).
+- **Install from GitHub.** Both READMEs lead with `claude plugin
+  marketplace add its-magdy/evalup#v0.4.1` and `claude plugin install
+  evalup@evalup` (Claude Code, Git and Bun needed), then `/evalup:start`.
+  They no longer call #27 running (it closed 2026-11-27, with one
+  optimize edit kept on a live app), and a dozen claims were corrected
+  against the code, among them trace-less routing, the optimizer's
+  current preconditions, authz's evidence and what `--resume` does (#275).
+- `sim-run section` says a measured simulator/rubric whose entry missed
+  its bar `was measured and did not meet its bar (<why>)`, not `is
+  unmeasured`. Wording only (#227, part 1).
+- The last Python fixtures are TypeScript: `examples/faultdesk/faultdesk.ts`
+  and the plugin evals' demo server (#274), and the test suite is
+  `bun:test` only (stage 6, #255). Python left: the function-mode worker,
+  which ships, and the golden generators.
 
 ### Fixed
 
-- **Two `prelook-fix --apply` at once on one dataset (#253).** An apply now
-  holds an exclusive lock on `datasets/` from before it reads the suite
-  until its re-read or restore is done, so a second apply exits 2
-  ("another prelook-fix is applying to this dataset") and writes nothing.
-  On macOS and Linux; on Windows there is no lock, as in `converse`.
-  Before, the first apply's restore could put back a `dataset.yaml` saved
-  before the second ran, leaving the second's sealed case changed with no
-  `prelook_fixes` record. A dry run and `--list` take no lock. Not a
-  scoring change. `docs/python-differences.md` §28.
+- **Two `prelook-fix --apply` at once on one dataset (#253).** An apply
+  holds an exclusive lock on `datasets/` until its re-read or restore is
+  done; a second exits 2 and writes nothing (no lock on Windows). Before,
+  one apply's restore could undo the other's sealed-case change and leave
+  no `prelook_fixes` record. `docs/python-differences.md` §28.
+- The runner's temporary directory names are drawn without modulo bias
+  (CodeQL). No file a run keeps changes.
 
 ## [0.4.0] — 2026-12-18
 
