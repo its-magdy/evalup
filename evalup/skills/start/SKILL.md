@@ -113,7 +113,7 @@ session, without stopping between them:
    interview's other rules). Then tracing (tool/trajectory/cost layers), a
    full suite with a sealed holdout (regression gating), judge calibration
    (judged verdicts stay provisional until then; then `optimize`). One line each. Be
-   straight about the distance to `optimize`: it needs ~100 cases, a sealed
+   straight about the distance to `optimize`: it needs ~50 usable cases, a sealed
    holdout and a stable app — several sessions away from a 12-case first run.
 
 Vocabulary rule for this session: say "test cases", "a quick run", "checks that

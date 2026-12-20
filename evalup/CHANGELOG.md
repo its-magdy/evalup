@@ -143,6 +143,22 @@ says when a release bumps it.
   longer reported as closing the gate: the report uses `gate.ts`'s own
   predicate. Reporting
   only: no verdict, pass rate or gate moves; run's report passes the plan.
+- **Smaller fixes from the same first-user test.** generate pre-approves
+  the `test-generator` agent it delegates to, and analyze the
+  `trace-analyzer` and `judge` it launches (headless, an unlisted launch is
+  denied). `validate-cases` warns (`regex_flag_suffix`) on a `/pattern/i`
+  entry in a case or a rule's `check:`, which the scorer reads as
+  unscorable and so never fails; profile-schema's `check:` example says a
+  flag goes inline. It is a warning `--strict` promotes, so an existing
+  suite holding one now fails a `--strict` job until the flag is written
+  inline. A literal path ending in one of those letters (`/tmp/a`) warns
+  too: the scorer reads it the same way, and the warning says so. start's distance to `optimize` says ~50 usable cases,
+  as the README and optimize's own bar do (~100 only once a judge scores).
+  `run.log`'s scorer events name the `.ts` file that ran; verdict rows keep
+  their recorded `.py` name. exec.md documents a tool call's `id` and
+  `result` and a top-level `usage`. case-format says `covers: []` is an
+  error (a missing `covers` is the warning).
+
 ## [0.4.1] — 2026-12-20
 
 Pin it in CI with `EVALUP_REF: v0.4.1`. `SCORING_VERSION`, `JUDGE_VERSION`

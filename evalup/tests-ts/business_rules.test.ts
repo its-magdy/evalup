@@ -768,6 +768,33 @@ describe("TestValidatorBindings", () => {
     });
   });
 
+  test("test_a_trailing_regex_flag_warns_in_a_rule_check_and_a_case", async () => {
+    // Round 3 (F-308): "/pattern/i" is scored unscorable and so never fails; nothing said so before a run.
+    profileRule("read-only").set("check", pd({ must_not_contain: ["/\\bdone\\b/i"] }));
+    answerOf("c-8b13d0e5").set("must_contain", ["/refund/iu", "/usr/local/bin", "/(?i:fine)/"]);
+    const [codes, out] = await lint();
+    assertIn("regex_flag_suffix", codes);
+    const messages = (at(out, "findings") as Dict[]).filter((f) => at(f, "code") === "regex_flag_suffix")
+      .map((f) => at(f, "message") as string);
+    assertEqual(messages.length, 2, messages.join("\n"));
+    assertTrue(messages.some((m) => m.includes("business_rules 'read-only': check.must_not_contain[0]")));
+    assertTrue(messages.some((m) => m.includes("expect.answer.must_contain[0] ('/refund/iu')")));
+  });
+
+  test("test_a_trailing_regex_flag_fails_strict", async () => {
+    // A warn --strict promotes (not a migration), so an existing suite holding "/pattern/i" -- or a literal path such
+    // as "/tmp/a", which the scorer reads the same way -- now fails a --strict job until it is rewritten.
+    answerOf("c-8b13d0e5").set("must_contain", ["/tmp/a"]);
+    const path = join(tmp, "c.json");
+    write(path, doc);
+    const argv = ["--cases", path, "--capabilities", path, "--profile", path, "--rubrics", path];
+    const [rc, out, proc] = await script("validate_cases.py", ...argv);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertIn("regex_flag_suffix", (at(out, "findings") as Dict[]).map((f) => at(f, "code")));
+    const [strictRc, , strictProc] = await script("validate_cases.py", ...argv, "--strict");
+    assertEqual(strictRc, 1, strictProc.stdout + strictProc.stderr);
+  });
+
   test("test_a_judged_rule_the_case_does_not_list_warns", async () => {
     answerOf("c-4f2a91c7").set("rules", ["plain-text"]);
     const [codes] = await lint();

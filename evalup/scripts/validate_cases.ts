@@ -55,7 +55,7 @@ import {
   values,
 } from "./_pyjson.ts";
 import { fmt, toNumber, trueDiv } from "./_pynum.ts";
-import { IGNORECASE, PyReError, ReRecursionError, compile, refusedConstruct, search as reSearch } from "./_pyre.ts";
+import { DOTALL, IGNORECASE, PyReError, ReRecursionError, compile, refusedConstruct, search as reSearch } from "./_pyre.ts";
 import { casefold, compareCodePoints, cpArray, cpLen, cpSlice, decodeTextFile, pyRepr, pyStr, rsplit, sortedStrs, splitlines, strip } from "./_pystr.ts";
 import { criterionRules, rubricFindings, splitPin } from "./_rubric.ts";
 
@@ -712,6 +712,16 @@ export function checkResult(rep: Reporter, caseId: CaseId, expect: Dict): void {
   }
 }
 
+// score_answer's FLAG_SUFFIX_RE: "/pattern/i" is scored `unscorable`, the flag never applied (round 3, F-308).
+export const FLAG_SUFFIX = compile(String.raw`^/(.*)/([aiLmsux]{1,4})$`, DOTALL);
+
+/** The flag-suffix WARN's advice, shared by a case's entries and a rule's check. */
+function flagSuffixAdvice(where: string): string {
+  return `${where} ends in a /flag suffix, which the scorer does not apply: every check on it is unscorable and ` +
+    "never fails -- write the flag inline, /(?i:pattern)/ (a literal path ending in one of aiLmsux, such as /tmp/a, " +
+    "is read the same way: check it without its leading slash)";
+}
+
 /** check_answer_entries: must_contain/must_not_contain must be LISTS OF STRINGS. */
 export function checkAnswerEntries(rep: Reporter, caseId: CaseId, expect: Dict, sealed = false): void {
   const answer = mapping(get(expect, "answer"));
@@ -746,6 +756,10 @@ export function checkAnswerEntries(rep: Reporter, caseId: CaseId, expect: Dict, 
     }
     entries.forEach((entry, i) => {
       if (typeof entry === "string") {
+        if (FLAG_SUFFIX.match(entry)) {
+          rep.warn(caseId, "regex_flag_suffix",
+            flagSuffixAdvice(`expect.answer.${field}[${i}] (${sealed ? withheld(entry) : pyRepr(entry)})`));
+        }
         // No Python twin (stage 5-C): a construct CPython's re compiles and evalup's engine refuses.
         if (cpLen(entry) > 2 && entry.startsWith("/") && entry.endsWith("/")) {
           const construct = refusedConstruct(cpSlice(entry, 1, -1));
@@ -2439,6 +2453,14 @@ export function checkRuleBindings(
           "of strings (evalup score-answer's entries), got " +
           `${pyRepr(rule.get("check"))}; no case can be scored on it`,
       );
+    }
+    for (const [kind, entries] of items(ruleCheck(rule) ?? new PyDict<JsonValue>())) {
+      (entries as JsonValue[]).forEach((entry, i) => {
+        if (typeof entry === "string" && FLAG_SUFFIX.match(entry)) {
+          rep.warn(null, "regex_flag_suffix",
+            flagSuffixAdvice(`profile.yaml business_rules ${pyRepr(rid)}: check.${String(kind)}[${i}] (${pyRepr(entry)})`));
+        }
+      });
     }
   }
   const knownJudged = new Set<string>();

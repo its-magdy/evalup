@@ -8,7 +8,7 @@ description: >-
   for a specific layer or domain.
 argument-hint: "[--layer routing|tools|answer] [--count N] [--simulate N]"
 allowed-tools: >-
-  Read Grep Glob Agent(evalup:simulated-user) Bash(evalup *)
+  Read Grep Glob Agent(evalup:test-generator) Agent(evalup:simulated-user) Bash(evalup *)
 ---
 
 # Generate — Build the Dataset

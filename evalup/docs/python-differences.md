@@ -145,7 +145,9 @@ What can differ, and only this:
     `evalup run-cases --verify`, `evalup convert-suite: …`, `evalup gate`,
     where 0.3.0 and 0.4.0–0.4.1 said `run_cases.py --verify` (changed after
     0.4.1, once the parity test was gone). Recorded data keeps the Python
-    names: a verdict row's `scorer` (item 21) is unchanged.
+    names: a verdict row's `scorer` (item 21) is unchanged. `run.log`'s
+    `scorer` events name the file that ran (`score_answer.ts`) since
+    round 3.
 23. **The quickstart** is `bun examples/quickstart/demo.ts`; its first line
     says `validate_cases: …`, not `validate_cases.py: …`.
 

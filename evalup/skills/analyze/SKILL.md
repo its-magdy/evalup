@@ -10,7 +10,7 @@ description: >-
   judge, or to promote real conversations into the dataset.
 argument-hint: "[--cluster] [--transcripts <path>] [--label] [--mine] [--unseal]"
 allowed-tools: >-
-  Read Grep Glob Bash(evalup *)
+  Read Grep Glob Agent(evalup:trace-analyzer) Agent(evalup:judge) Bash(evalup *)
 ---
 
 # Analyze — Failures, Labels, and the Living Dataset

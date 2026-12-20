@@ -3442,7 +3442,8 @@ export class Runner {
       return this.scorerError(layer, script, argv,
         `scorer exited ${proc.returncode} and its stdout is not JSON: ${pyRepr(noise)}`);
     }
-    this.log("scorer", new PyDict<unknown>([["layer", layer], ["scorer", script], ["rc", proc.returncode]]));
+    // run.log names the file that ran (round 3, F-311); the verdict rows keep the recorded `.py` name.
+    this.log("scorer", new PyDict<unknown>([["layer", layer], ["scorer", tsTwin(script)], ["rc", proc.returncode]]));
     if (proc.returncode !== 0) {
       return this.scorerError(layer, script, argv,
         isDict(payload) ? get(payload, "error") : pyStr(payload), proc.returncode);
@@ -3454,7 +3455,7 @@ export class Runner {
   scorerError(layer: string, script: string, argv: readonly unknown[], message: unknown, rc = 2): Obj {
     this.scorerErrors += 1;
     this.log("scorer", new PyDict<unknown>([
-      ["layer", layer], ["scorer", script], ["rc", rc], ["error", message],
+      ["layer", layer], ["scorer", tsTwin(script)], ["rc", rc], ["error", message],
     ]));
     return new PyDict<unknown>([
       ["layer", layer], ["verdict", LAYER_ERROR], ["scorer", script], ["argv", argv.map((x) => pyStr(x))],
@@ -4139,7 +4140,7 @@ export class Runner {
         argv.push("--oos-route", oos);
       } else {
         this.log("scorer", new PyDict<unknown>([
-          ["layer", "routing"], ["scorer", "score_routing.py"], ["skipped_flag", "--oos-route"],
+          ["layer", "routing"], ["scorer", "score_routing.ts"], ["skipped_flag", "--oos-route"],
           ["reason", `no selected case carries route ${pyRepr(oos)}`],
         ]));
       }

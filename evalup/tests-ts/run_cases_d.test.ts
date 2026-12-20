@@ -243,6 +243,10 @@ describe("TestScorerErrors", () => {
     const layer = getIn(fx.read("cases", "c-0001", "verdict.json"), "layers", "answer");
     assertEqual(getIn(layer, "verdict"), "error");
     assertEqual(getIn(layer, "scorer"), "score_answer.py");
+    // Round 3 (F-311): run.log names the file that ran; the verdict row above keeps the recorded name.
+    const logged = readFileSync(join(fx.outDir(), "run.log"), "utf8");
+    assertIn('"scorer": "score_answer.ts"', logged);
+    assertFalse(logged.includes('"scorer": "score_answer.py"'));
     // The scorers put errors on STDOUT (_common.die); a runner reading stderr here would record an empty string and
     // report nothing.
     assertTrue(getIn(layer, "error"));

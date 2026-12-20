@@ -232,7 +232,10 @@ describe("TestPluginLayout", () => {
     // the judge, never a bare `Agent`, and no other skill launches it at run time. #33: generate --simulate launches
     // the simulated user, and so does run under --experimental-simulate (#33 2b), after the judge.
     const granted = new Map([["run", ["Agent(evalup:judge)", "Agent(evalup:simulated-user)"]],
-      ["generate", ["Agent(evalup:simulated-user)"]]]);
+      ["generate", ["Agent(evalup:test-generator)", "Agent(evalup:simulated-user)"]],
+      // Round 3 (F-310): generate delegates bulk cases to the test-generator, and analyze launches the
+      // trace-analyzer (--transcripts) and the judge (labelling), each a prompt -- headless a denial -- unlisted.
+      ["analyze", ["Agent(evalup:trace-analyzer)", "Agent(evalup:judge)"]]]);
     await subTests((p) => `skill=${parentName(p)}`, skillFiles(), (path) => {
       const block = blockOf(path);
       const agents = findall(String.raw`\bAgent\b(?:\([^)]*\))?`, block);
