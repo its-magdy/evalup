@@ -130,13 +130,18 @@ says when a release bumps it.
   listed by no case's `expect.answer.rules`) with the `trajectory` verdict
   of each case that covers it and asserts `expect.tools`, under a `tools`
   count, when the rule's own text (`rule` or `quote`) names one of those
-  tools (`request_refund`, `RequestRefund` and `request-refund` match). A
-  pass is credited; a fail only when the failure names one of that rule's
-  tools (a rule on `delete_order` gets nothing from a missing
-  `lookup_order`), and is otherwise shown as `possibly related`, as is any
-  case for a rule that says only "tool": evidence, no verdict, no gate. A
-  rule the case covers but whose text names nothing stays "not checked"
-  and says which case covered it. The summary counts such rules apart (`6 listed …, 1 via tools`). Only
+  tools, in one word or up to four (`request_refund`, `RequestRefund`,
+  `request-refund` and "request refund" match; "reorder" never names
+  `order`). A pass is credited only when the check asserted each tool the
+  rule names: not through another `any_of` alternative than the one it
+  recorded as matched, nor through a `subset` that `order` overrode. A fail
+  is credited only when the failure names one of that rule's tools (a rule
+  on `delete_order` gets nothing from a missing `lookup_order`). Anything
+  else is shown as `possibly related`, as is any case for a rule that says
+  only "tool": evidence, no verdict, no gate. A rule the case covers but
+  whose text names nothing stays "not checked" and says which case covered
+  it. The summary counts such rules apart (`6 listed …, 1 via tools`, and
+  `listed` / `via_tools` in `rules.json`). Only
   cases whose sha256 the run's manifest records are read. A scripted pass
   on a case that failed another layer now says so, and a failure on a case
   whose recorded verdict is not `fail` (a scorer error beside it) is no

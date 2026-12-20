@@ -310,16 +310,50 @@ function toolsSummary(attempts: ToolsAttempt[], counted: (a: ToolsAttempt) => bo
   return pyDict<JsonValue>({ verdict: "unscored", reason: reasons.join("; ") || "not scored" });
 }
 
-/** tools_result: a case's trajectory verdict as it bears on one rule that names `ruleTools` (normalised). A pass,
- * or unscored, is the rule's; a fail only when the failure names one of the rule's own tools -- a case that asserts
- * lookup and forbids delete, failing on a missing lookup, says nothing about a rule on delete. Then it is evidence:
- * `evidence: true`, no verdict for the rule and no gate. */
-function toolsResult(verdict: Dict, prefix: string, ruleTools: Set<string>): Dict {
+/** checked_tools: the tools (normalised) one trajectory row's check asserted, as trajectory_match reads
+ * expect.tools: forbidden always; with any_of, subset and the alternative the row records as `detail.matched` (none
+ * when it records none); else order, which takes precedence over a subset it then ignores; else subset. */
+function checkedTools(tools: JsonValue, layer: JsonValue): Set<string> {
+  const out = new Set<string>();
+  const add = (list: JsonValue): void => {
+    if (Array.isArray(list)) for (const t of list) if (typeof t === "string" && normTool(t)) out.add(normTool(t));
+  };
+  if (!isDict(tools)) return out;
+  add(get(tools, "forbidden") ?? null);
+  const anyOf = get(tools, "any_of") ?? null;
+  if (anyOf !== null) {
+    add(get(tools, "subset") ?? null);
+    const detail = isDict(layer) ? get(layer, "detail") : null;
+    const matched = isDict(detail) ? get(detail, "matched") : null;
+    if (Array.isArray(anyOf) && isInt(matched) && !isBool(matched)) add(anyOf[Number(matched)] ?? null);
+  } else if ((get(tools, "order") ?? null) !== null) {
+    add(get(tools, "order") ?? null);
+  } else {
+    add(get(tools, "subset") ?? null);
+  }
+  return out;
+}
+
+/** tools_result: a case's trajectory verdict as it bears on one rule that names `ruleTools` (normalised). A pass is
+ * the rule's only when every repeat's check asserted each of those tools: a pass through another any_of alternative,
+ * or with a subset that order overrode, never checked them. Unscored is the rule's; a fail only when the failure
+ * names one of the rule's own tools -- a case that asserts lookup and forbids delete, failing on a missing lookup,
+ * says nothing about a rule on delete. Otherwise it is evidence: `evidence: true`, no verdict for the rule and no
+ * gate. */
+function toolsResult(verdict: Dict, prefix: string, ruleTools: Set<string>, tools: JsonValue): Dict {
   const attempts = caseAttempts(verdict, prefix);
   const own = (a: ToolsAttempt): boolean => [...a.names].some((name) => ruleTools.has(name));
   if (attempts.some((a) => a.status === "fail" && own(a))) return toolsSummary(attempts, own);
   const all = toolsSummary(attempts);
   if (all.get("verdict") === "fail") all.set("evidence", true);
+  if (all.get("verdict") === "pass") {
+    const rows = attemptsOf(verdict).map((layers) => get(layers, prefix + "trajectory"));
+    const unchecked = [...ruleTools].filter((t) => rows.some((row) => !checkedTools(tools, row).has(t)));
+    if (unchecked.length > 0) {
+      all.set("evidence", true);
+      all.set("unchecked", expectedTools(tools).filter((t) => unchecked.includes(normTool(t))));
+    }
+  }
   return all;
 }
 
@@ -335,29 +369,44 @@ function expectedTools(tools: JsonValue): string[] {
   return out;
 }
 
-/** The words and identifiers of a rule's own text (its `rule` and `quote`): runs of letters, digits, `_` and `-`,
- * normalised as tool names are. */
-function ruleWords(rule: Dict): Set<string> {
-  const text = ["rule", "quote"].map((key) => get(rule, key)).filter((v): v is string => typeof v === "string")
-    .join(" \n ");
+/** The longest run of words a rule's text may spell a tool name in ("look the order up" is not one). */
+const MAX_NAME_WORDS = 4;
+
+/** The words of a rule's own text (its `rule` and `quote`), runs of letters, digits, `_` and `-`, normalised as tool
+ * names are; and its phrases: every run of 1 to MAX_NAME_WORDS words that only spaces separate, joined and normalised
+ * the same way, so "lookup order" names lookup_order. Whole words only: "reorder" never names `order`. */
+function ruleWords(rule: Dict): [Set<string>, Set<string>] {
   const words = new Set<string>();
-  let word = "";
-  for (const c of [...cpArray(text), " "]) {
-    if (c === "_" || c === "-" || isAlnum(c)) word += c;
-    else if (word) {
+  const phrases = new Set<string>();
+  for (const key of ["rule", "quote"]) {
+    const text = get(rule, key);
+    if (typeof text !== "string") continue;
+    let run: string[] = [];
+    let word = "";
+    const endWord = (): void => {
       const w = normTool(word);
-      if (w) words.add(w);
       word = "";
+      if (!w) return;
+      words.add(w);
+      run.push(w);
+      for (let i = Math.max(0, run.length - MAX_NAME_WORDS); i < run.length; i++) phrases.add(run.slice(i).join(""));
+    };
+    for (const c of [...cpArray(text), "."]) {
+      if (c === "_" || c === "-" || isAlnum(c)) word += c;
+      else {
+        endWord();
+        if (strip(c)) run = [];  // punctuation ends a phrase; a space only a word
+      }
     }
   }
-  return words;
+  return [words, phrases];
 }
 
 /** tools_named: the case's tools (normalised) the rule's own text names -- the one sign a case's tools check is about
  * that rule, and not about another rule the case also covers -- and whether it says only "tool(s)". */
 function toolsNamed(rule: Dict, tools: string[]): [Set<string>, boolean] {
-  const words = ruleWords(rule);
-  const named = new Set(tools.map(normTool).filter((t) => t && words.has(t)));
+  const [words, phrases] = ruleWords(rule);
+  const named = new Set(tools.map(normTool).filter((t) => t && phrases.has(t)));
   return [named, named.size === 0 && (words.has("tool") || words.has("tools"))];
 }
 
@@ -536,11 +585,17 @@ function caseLabel(entry: Dict): string {
   return bits.join(" ");
 }
 
+/** A rule checked only through its cases' tools (--cases), not listed by any case. */
+function viaToolsOnly(r: Dict): boolean {
+  const by = r.get("checked_by") as string[];
+  return by.length > 0 && by.every((kind) => kind === "tools");
+}
+
 /** summary_lines. */
 function summaryLines(rows: Dict[], runId: JsonValue, withCovers: boolean): string[] {
   const verdictOf = (r: Dict): string => r.get("verdict") as string;
   const checked = rows.filter((r) => verdictOf(r) !== "not checked");
-  const viaTools = checked.filter((r) => (r.get("checked_by") as string[]).every((kind) => kind === "tools"));
+  const viaTools = checked.filter(viaToolsOnly);
   const failing = rows.filter((r) => verdictOf(r) === "fail");
   const lines = [
     `business rules: ${rows.length} in profile.yaml, ${checked.length - viaTools.length} ` +
@@ -754,11 +809,13 @@ export function main(argv: string[]): number {
           continue;
         }
         const res = merged(pyDict<JsonValue>({ case_id: caseId }),
-          wordOnly ? toolsSummary(caseAttempts(verdict, prefix)) : toolsResult(verdict, prefix, named));
+          wordOnly ? toolsSummary(caseAttempts(verdict, prefix)) : toolsResult(verdict, prefix, named, get(expect, "tools")));
         if (prefix) res.set("turn", pyIntFromStr(cpSlice(prefix, 1, -1)));
         if (wordOnly) res.set("evidence", true);
         if (res.get("evidence") === true) {
-          res.set("why", wordOnly ? "its text says only \"tool\"" : "the failure is not on this rule's tools");
+          res.set("why", wordOnly ? "its text says only \"tool\""
+            : res.get("verdict") === "pass" ? `the check passed without asserting ${(res.get("unchecked") as string[]).join(", ")}`
+            : "the failure is not on this rule's tools");
           credits.push([rid, res]);
           continue;
         }
@@ -817,7 +874,9 @@ export function main(argv: string[]): number {
     unknown_rules: sortedStrs(unknown),
     summary: pyDict<JsonValue>({
       rules: rows.length,
-      listed: count((r) => r.get("verdict") !== "not checked"),
+      // As the human summary counts them: a rule credited only through its cases' tools is via_tools, not listed.
+      listed: count((r) => r.get("verdict") !== "not checked" && !viaToolsOnly(r)),
+      via_tools: count((r) => r.get("verdict") !== "not checked" && viaToolsOnly(r)),
       by_verdict: new PyDict<JsonValue>(
         ["fail", "pass", "unscored", "judged", "not checked"].map((v): [string, JsonValue] => [
           v,

@@ -399,10 +399,12 @@ and attributes those existing verdicts to rule ids in `rules.json`. With
 `--cases` (the run's plan, matched by the manifest's per-case sha256) it
 also credits a rule with no `check:`, which no case lists, with the
 `trajectory` verdict of each case that covers it and asserts
-`expect.tools` (generate's "call X" rules), when a word of the rule's own
-`rule` or `quote` is one of those tools, compared lowercase with `_`, `-`
-and spaces dropped. A pass is credited; a fail only when the failure
-(`missing`, `forbidden_violations`) names one of the rule's tools, else the
+`expect.tools` (generate's "call X" rules), when the rule's own `rule` or
+`quote` names one of those tools: a run of 1–4 whole words, compared
+lowercase with `_`, `-` and spaces dropped. A pass is credited only when the
+check asserted each tool the rule names (the matched `any_of` alternative,
+`order` over the `subset` it ignores); a fail only when the failure
+(`missing`, `forbidden_violations`) names one of the rule's tools; else the
 case is shown as evidence. A rule that says only "tool" gets evidence, never
 a verdict; one that names nothing is listed, not credited. A gate closure
 is attributed by `gate.ts`'s own predicate (`_common.closesGate`). Keep it an attribution: **the runner's `rules` row stays `unscored`**, no rule's

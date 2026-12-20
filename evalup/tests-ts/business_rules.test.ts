@@ -520,6 +520,8 @@ describe("TestToolsThroughCovers", () => {
     // Tool-credited rules are not "listed": the summary counts them apart.
     assertIn("listed by the cases of run", out);
     assertIn(", 1 via tools, ", out);
+    // rules.json's summary counts them as the human one does.
+    assertEqual([at(doc, "summary", "listed"), at(doc, "summary", "via_tools")], [1, 1]);
   });
 
   test("test_a_covered_rule_whose_text_names_none_of_the_tools_is_not_credited", async () => {
@@ -626,6 +628,65 @@ describe("TestToolsThroughCovers", () => {
     for (const rid of ["norm-0", "norm-1", "norm-2"]) {
       assertEqual([at(rules.get(rid), "verdict"), at(rules.get(rid), "gating_failures")], ["fail", ["c-1"]], rid);
     }
+  });
+
+  test("test_a_pass_through_another_any_of_alternative_credits_no_rule_on_the_unused_one", async () => {
+    // Sol's case: any_of [[lookup_order], [delete_order]] passed through lookup_order (trajectory_match records
+    // detail.matched: 0). delete_order was never asserted, so a rule on it gets evidence, not a pass; the rule on the
+    // alternative that matched is credited. With no matched index recorded, every alternative is evidence.
+    const expectDoc = pd({ tools: { any_of: [["lookup_order"], ["delete_order"]] } });
+    const anyOfRow = (matched: number | null): Dict => pd({ layer: "trajectory", mode: "any_of", verdict: "pass",
+      forbidden_violations: [], detail: { any_of: [["lookup_order"], ["delete_order"]], matched,
+        scored_against: matched ?? 0, missing: [] } });
+    const more = [rule("del", { extra: { rule: "deleting goes through delete_order", quote: "" } }),
+      rule("look", { extra: { rule: "call lookup_order first", quote: "" } })];
+    caseDir("c-1", { trajectory: anyOfRow(0) }, expectDoc);
+    let [rules, , out] = await reportWith(more, "--cases", plan([planCase("c-1", ["del", "look"], expectDoc)]));
+    const del = rules.get("del") as Dict;
+    assertEqual([at(del, "verdict"), at(del, "checked_by"), at(del, "tools", "pass")], ["not checked", [], 0]);
+    assertEqual((at(del, "tools_evidence") as Dict[]).map((e) => [at(e, "case_id"), at(e, "verdict")]),
+      [["c-1", "pass"]]);
+    assertIn("possibly related: c-1's tools check pass; the check passed without asserting delete_order: no " +
+      "verdict for this rule", out);
+    assertEqual([at(rules.get("look"), "verdict"), at(rules.get("look"), "tools", "pass")], ["pass", 1]);
+    caseDir("c-1", { trajectory: anyOfRow(null) }, expectDoc);
+    [rules, , out] = await reportWith(more, "--cases", plan([planCase("c-1", ["del", "look"], expectDoc)]));
+    for (const rid of ["del", "look"]) assertEqual(at(rules.get(rid), "verdict"), "not checked", rid);
+  });
+
+  test("test_a_subset_that_order_overrode_credits_no_rule_on_its_tools", async () => {
+    // Sol's case: with both, trajectory_match checks order and ignores subset, so a pass says nothing of delete_order.
+    const expectDoc = pd({ tools: { order: ["lookup_order"], subset: ["delete_order"] } });
+    caseDir("c-1", { trajectory: pd({ layer: "trajectory", mode: "in_order", verdict: "pass", forbidden_violations: [],
+      detail: { expected: ["lookup_order"], observed: ["lookup_order"],
+        warning: "both 'order' and 'subset' present; 'order' takes precedence, 'subset' ignored" } }) }, expectDoc);
+    const more = [rule("del", { extra: { rule: "deleting goes through delete_order", quote: "" } }),
+      rule("look", { extra: { rule: "call lookup_order first", quote: "" } })];
+    const [rules, , out] = await reportWith(more, "--cases", plan([planCase("c-1", ["del", "look"], expectDoc)]));
+    assertEqual([at(rules.get("del"), "verdict"), at(rules.get("del"), "gating_failures")], ["not checked", []]);
+    assertIn("the check passed without asserting delete_order", out);
+    assertEqual(at(rules.get("look"), "verdict"), "pass");
+  });
+
+  test("test_a_tool_name_spelled_in_words_matches_but_never_inside_a_word", async () => {
+    // "lookup order" is lookup_order (a phrase of whole words); "reorder" is not `order`; punctuation ends a phrase,
+    // so "lookup. Order" names `order` alone, and c-2's failure on lookup_order is not that rule's.
+    const expectDoc = pd({ tools: { subset: ["lookup_order", "order"] } });
+    caseDir("c-1", { trajectory: trajectory("pass") }, expectDoc);
+    caseDir("c-2", { trajectory: trajectory("fail", ["lookup_order"]) }, expectDoc, { verdict: "fail" });
+    const more = [rule("spaced", { extra: { rule: "Call lookup order before answering", quote: "" } }),
+      rule("inside", { extra: { rule: "never reorder the items", quote: "" } }),
+      rule("split", { extra: { rule: "check the lookup. Order matters", quote: "" } })];
+    const covers = ["spaced", "inside", "split"];
+    const [rules] = await reportWith(more, "--cases", plan([planCase("c-1", covers, expectDoc),
+      planCase("c-2", covers, expectDoc)]));
+    assertEqual([at(rules.get("spaced"), "verdict"), at(rules.get("spaced"), "tools", "pass"),
+      at(rules.get("spaced"), "gating_failures")], ["fail", 1, ["c-2"]]);
+    assertEqual([at(rules.get("inside"), "verdict"), at(rules.get("inside"), "tools_uncredited")],
+      ["not checked", ["c-1", "c-2"]]);
+    const split = rules.get("split") as Dict;
+    assertEqual([at(split, "verdict"), at(split, "gating_failures")], ["pass", []]);
+    assertEqual((at(split, "tools_evidence") as Dict[]).map((e) => at(e, "case_id")), ["c-2"]);
   });
 
   test("test_a_canary_closes_no_gate_as_gate_counts_it", async () => {
