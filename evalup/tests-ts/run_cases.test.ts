@@ -14,8 +14,7 @@ import { type JsonValue, PyDict, dumps, loads, pyEq } from "../scripts/_pyjson.t
 import { PyDateTime, addSeconds, epochMicros, fromEpochMicros, strftime, utcNow } from "../scripts/_pystr.ts";
 import * as run_cases from "../scripts/run_cases.ts";
 import { ABSENT_MODEL } from "../scripts/score_cost.ts";
-import { PYTHON, SCRIPTS, jd } from "./twins.ts";
-import { scriptArgv } from "../scripts/_common.ts";
+import { SCRIPTS, jd } from "./twins.ts";
 
 type Obj = PyDict<unknown>;
 
@@ -368,80 +367,4 @@ describe("TestMalformedReplies", () => {
   test("test_a_reply_that_is_not_http_is_transport", async () => {
     expect(await kindOf("SSH-2.0-OpenSSH_9.0\r\n")).toBe("transport");
   });
-});
-
-
-// Not a twin (stage 4-F): a function-mode app's KeyboardInterrupt while stdout's reader is gone. Python's one process
-// prints the traceback, fails to flush stdout ("Exception ignored", Py_FinalizeEx's 120) and then dies by SIGINT
-// (exit_sigint); the worker's own 120 was taken for the runner's status before the interrupt was checked.
-describe("a KeyboardInterrupt with stdout's reader gone (stage 4-F)", () => {
-  const IGNORED = "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n" +
-    "BrokenPipeError: [Errno 32] Broken pipe\n";
-  const PY311 = Bun.spawnSync([PYTHON, "-c", "import sys; print(sys.version_info[:2] == (3, 11))"], { stdout: "pipe" })
-    .stdout.toString().trim() === "True";
-  /** argv run with fd 1 a pipe whose read end is closed (Python makes the pipe; Bun cannot): status, stderr. */
-  const brokenPipe = (cwd: string, argv: string[]): { code: number; stderr: string } => {
-    const p = Bun.spawnSync([PYTHON, "-c", "import os, subprocess, sys\nr, w = os.pipe()\nos.close(r)\n" +
-      "p = subprocess.run(sys.argv[1:], stdout=w, stderr=subprocess.PIPE)\nprint(p.returncode)\n" +
-      "sys.stdout.write(p.stderr.decode())\n", ...argv],
-    { stdout: "pipe", stderr: "pipe", cwd, env: { ...process.env, EVALUP_PYTHON: PYTHON, EVAL_USER_ID: "1" } });
-    const [code, ...rest] = p.stdout.toString().split("\n");
-    return { code: Number(code), stderr: rest.join("\n") };
-  };
-
-  test("function mode: --probe dies by SIGINT after the Exception ignored, as Python's", () => {
-    const tmp = mkdtempSync(join(tmpdir(), "rc-kbi-"));
-    try {
-      writeFileSync(join(tmp, "kbiapp.py"),
-        "import sys\ndef handle(r):\n    sys.__stdout__.write('RAW\\n')\n    raise KeyboardInterrupt\n");
-      const adapter = makeAdapter("http://127.0.0.1:9");
-      adapter.set("app", jd(`{"name": "fake", "repo": ${JSON.stringify(tmp)}}`));
-      adapter.set("invocation", jd('{"mode": "function", "entrypoint": "kbiapp:handle", ' +
-        '"request_body": "{\\"message\\": \\"<user turn>\\"}", "timeout_s": 5, "max_concurrency": 1}'));
-      writeFileSync(join(tmp, "adapter.json"), dumps(adapter));
-      const args = ["--probe", "--adapter", join(tmp, "adapter.json"), "--message", "x"];
-      const ts = brokenPipe(tmp, [...scriptArgv(join(SCRIPTS, "run_cases.ts")), ...args]);
-      expect(ts.code).toBe(-2); // Python's runner died by SIGINT too (measured before the cutover)
-      expect(ts.stderr.startsWith("Traceback (most recent call last):\n")).toBe(true);
-      // The worker prints the unraisable line, in its Python's words (3.14: "while flushing sys.stdout:").
-      const tail = ts.stderr.slice(ts.stderr.lastIndexOf("KeyboardInterrupt\n"));
-      expect(tail.startsWith("KeyboardInterrupt\nException ignored ")).toBe(true);
-      expect(tail.endsWith("\nBrokenPipeError: [Errno 32] Broken pipe\n")).toBe(true);
-      if (PY311) expect(tail).toBe("KeyboardInterrupt\n" + IGNORED);
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-});
-
-// Not a twin (stage 4-F, review A): an app's os._exit in an atexit handler skips Python's flush_std_files, so its
-// status stands even when stderr's reader is gone (a held traceback would otherwise make it 120).
-describe("os._exit at the app's exit with stderr's reader gone (stage 4-F)", () => {
-  const deadStderr = (cwd: string, argv: string[]): number => {
-    const p = Bun.spawnSync([PYTHON, "-c", "import os, subprocess, sys\nr, w = os.pipe()\nos.close(r)\n" +
-      "p = subprocess.run(sys.argv[1:], stdout=subprocess.DEVNULL, stderr=w)\nprint(p.returncode)\n", ...argv],
-    { stdout: "pipe", stderr: "pipe", cwd, env: { ...process.env, EVALUP_PYTHON: PYTHON, EVAL_USER_ID: "1" } });
-    return Number(p.stdout.toString().trim());
-  };
-
-  for (const [name, body] of [["SystemExit('bye')", "raise SystemExit('bye')"], ["KeyboardInterrupt", "raise KeyboardInterrupt"],
-    ["ValueError", "raise ValueError('v')"]] as const) {
-    test(`function mode: --probe, the app raises ${name} and its atexit calls os._exit(3): status 3, as Python's`, () => {
-      const tmp = mkdtempSync(join(tmpdir(), "rc-osexit-"));
-      try {
-        writeFileSync(join(tmp, "exitapp.py"),
-          `import atexit, os\natexit.register(lambda: os._exit(3))\ndef handle(r):\n    ${body}\n`);
-        const adapter = makeAdapter("http://127.0.0.1:9");
-        adapter.set("app", jd(`{"name": "fake", "repo": ${JSON.stringify(tmp)}}`));
-        adapter.set("invocation", jd('{"mode": "function", "entrypoint": "exitapp:handle", ' +
-          '"request_body": "{\\"message\\": \\"<user turn>\\"}", "timeout_s": 5, "max_concurrency": 1}'));
-        writeFileSync(join(tmp, "adapter.json"), dumps(adapter));
-        const args = ["--probe", "--adapter", join(tmp, "adapter.json"), "--message", "x"];
-        const ts = deadStderr(tmp, [...scriptArgv(join(SCRIPTS, "run_cases.ts")), ...args]);
-        expect(ts).toBe(3); // Python's runner's status too (measured before the cutover)
-      } finally {
-        rmSync(tmp, { recursive: true, force: true });
-      }
-    });
-  }
 });

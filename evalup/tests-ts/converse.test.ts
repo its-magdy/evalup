@@ -269,75 +269,6 @@ describe("private files (stage 4-A)", () => {
   });
 });
 
-// Not a twin: function mode (stage 4-A, review F1). converse.py ran pre-flight and each send under
-// contextlib.redirect_stdout(sys.stderr), and its send_turn reached body_key only after response.json was written, so
-// the app's own __repr__ never ran for a 403 or a 5xx body. The expected outputs are CPython 3.11's (statecmp-4-A.py,
-// "function mode: a 5xx keyed as Python keys it").
-describe("function mode's prints (stage 4-A)", () => {
-  const APP = "import atexit\nprint('IMPORT-PRINT')\natexit.register(lambda: print('ATEXIT-PRINT'))\n" +
-    "class O:\n    def __repr__(self):\n        print('REPR-PRINT')\n        return 'O()'\n" +
-    "def handle(request):\n    print('CALL-PRINT')\n    t = request['messages'][-1]['content']\n" +
-    "    if '503' in t:\n        return {'status': 503, 'text': 'busy', 'extra': {1: 'a', 'b': (2, 3)}}\n" +
-    "    if '403' in t:\n        return {'status': 403, 'text': 'no', 'o': O()}\n" +
-    "    return 'ok ' + t\n";
-  let tmp = "";
-  beforeEach(() => {
-    tmp = mkdtempSync(join(tmpdir(), "converse-fn-"));
-  });
-  afterEach(() => {
-    rmSync(tmp, { recursive: true, force: true });
-  });
-
-  const cli = (...argv: string[]): { code: number; stdout: string; stderr: string } => {
-    const p = Bun.spawnSync([...scriptArgv(join(SCRIPTS, "converse.ts")), ...argv], { stdout: "pipe", stderr: "pipe", cwd: tmp,
-      env: { ...process.env, EVALUP_PYTHON: PYTHON, EVAL_USER_ID: "1" } });
-    return { code: p.exitCode ?? -1, stdout: p.stdout.toString(), stderr: p.stderr.toString() };
-  };
-
-  test("the app prints to stderr, its __repr__ is never called, its atexit prints after the JSON", () => {
-    const state = join(tmp, ".evalup");
-    mkdirSync(join(state, "simulations"), { recursive: true });
-    mkdirSync(join(tmp, "app"));
-    writeFileSync(join(tmp, "app", "fn5.py"), APP);
-    const adapter = makeAdapter("http://127.0.0.1:9");
-    const inv = adapter.get("invocation") as Obj;
-    inv.set("mode", "function");
-    inv.set("entrypoint", "fn5:handle");
-    inv.set("request_body", '{"messages": "<history>"}');
-    inv.set("conversation", jd('{"style": "none", "history": {"preset": "openai"}}'));
-    adapter.set("app", jd(`{"name": "fake", "repo": ${JSON.stringify(join(tmp, "app"))}}`));
-    const adapterPath = join(state, "adapter.json");
-    writeFileSync(adapterPath, dumps(adapter));
-    const session = join(state, "simulations", "runs", "t1");
-    const reply = join(tmp, "r.txt");
-    const turnIn = (sid: string, word: string): { code: number; stdout: string; stderr: string } => {
-      const scen = scenario();
-      scen.set("id", sid);
-      writeFileSync(join(tmp, `${sid}.json`), dumps(scen));
-      const started = cli("start", "--adapter", adapterPath, "--scenario", join(tmp, `${sid}.json`), "--session", session);
-      expect(started.code).toBe(0);
-      expect(started.stderr).toBe("IMPORT-PRINT\nCALL-PRINT\n");
-      expect(started.stdout.endsWith("}\nATEXIT-PRINT\n")).toBe(true);
-      writeFileSync(reply, say(`now ${word}`) + "\n");
-      return cli("turn", "--adapter", adapterPath, "--dir", join(session, `${sid}-a1`), "--reply-file", reply,
-        "--launch", "new");
-    };
-    const five = turnIn("s-five", "503");
-    expect(five.code).toBe(4);
-    expect(five.stderr).toBe("IMPORT-PRINT\nCALL-PRINT\n");
-    const t = loads(readFileSync(join(session, "s-five-a1", "simulation", "transcript.json"), "utf8")) as Obj;
-    // body_key fell back to repr(body) (sort_keys cannot order 1 and 'b'), as Python's did.
-    expect(dumps(t.get("five"))).toBe(
-      '[503, "' + new Bun.CryptoHasher("sha256").update(
-        "{'status': 503, 'text': 'busy', 'extra': {1: 'a', 'b': (2, 3)}}").digest("hex") + '", 2]');
-    const guard = turnIn("s-guard", "403");
-    expect(guard.code).toBe(1);
-    expect(guard.stderr).toBe("IMPORT-PRINT\nCALL-PRINT\n");
-    expect(guard.stdout).toBe('{\n  "error": "internal error: TypeError: Object of type O is not JSON serializable"\n}\n' +
-      "ATEXIT-PRINT\n");
-  });
-});
-
 // Not a twin: stdout whose reader is gone (stage 4-A, review F2). Python's print waits in sys.stdout's buffer and
 // the interpreter's end fails to flush it: "Exception ignored" and status 120, for a small output and for one big
 // enough to be written (and fail) mid-run. Printed by CPython 3.11 for the same calls.
@@ -368,58 +299,6 @@ describe("a stdout whose reader is gone (stage 4-A)", () => {
           '"turns": [], "replies": [{"launch": "new", "sim_tokens": 5}], "sim_tokens": 5}')));
       }
       expect(brokenPipe("status", "--session", session)).toEqual({ code: 120, stderr: IGNORED });
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-});
-
-// Not a twin (stage 4-F): a function-mode app's KeyboardInterrupt on the opening turn while stdout's reader is gone.
-// Python's one process prints the traceback, fails to flush stdout ("Exception ignored", Py_FinalizeEx's 120) and
-// dies by SIGINT (exit_sigint); the worker's own 120 used to be taken for converse's status first.
-describe("a KeyboardInterrupt with stdout's reader gone (stage 4-F)", () => {
-  const PY311 = Bun.spawnSync([PYTHON, "-c", "import sys; print(sys.version_info[:2] == (3, 11))"], { stdout: "pipe" })
-    .stdout.toString().trim() === "True";
-  const IGNORED = "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n" +
-    "BrokenPipeError: [Errno 32] Broken pipe\n";
-  const brokenPipe = (cwd: string, argv: string[]): { code: number; stderr: string } => {
-    const p = Bun.spawnSync([PYTHON, "-c", "import os, subprocess, sys\nr, w = os.pipe()\nos.close(r)\n" +
-      "p = subprocess.run(sys.argv[1:], stdout=w, stderr=subprocess.PIPE)\nprint(p.returncode)\n" +
-      "sys.stdout.write(p.stderr.decode())\n", ...argv],
-    { stdout: "pipe", stderr: "pipe", cwd, env: { ...process.env, EVALUP_PYTHON: PYTHON, EVAL_USER_ID: "1" } });
-    const [code, ...rest] = p.stdout.toString().split("\n");
-    return { code: Number(code), stderr: rest.join("\n") };
-  };
-
-  test("function mode: start dies by SIGINT after the Exception ignored, as Python's", () => {
-    const tmp = mkdtempSync(join(tmpdir(), "converse-kbi-"));
-    try {
-      writeFileSync(join(tmp, "kbiapp.py"), "import sys\ndef handle(request):\n    sys.__stdout__.write('RAW\\n')\n" +
-        "    raise KeyboardInterrupt\n");
-      const adapter = makeAdapter("http://127.0.0.1:9");
-      const inv = adapter.get("invocation") as Obj;
-      inv.set("mode", "function");
-      inv.set("entrypoint", "kbiapp:handle");
-      inv.set("request_body", '{"messages": "<history>"}');
-      inv.set("conversation", jd('{"style": "none", "history": {"preset": "openai"}}'));
-      adapter.set("app", jd(`{"name": "fake", "repo": ${JSON.stringify(tmp)}}`));
-      const results: { code: number; stderr: string }[] = [];
-      for (const impl of ["ts"]) {
-        const state = join(tmp, impl, ".evalup");
-        mkdirSync(join(state, "simulations"), { recursive: true });
-        writeFileSync(join(state, "adapter.json"), dumps(adapter));
-        writeFileSync(join(tmp, "s.json"), dumps(scenario()));
-        const args = ["start", "--adapter", join(state, "adapter.json"), "--scenario", join(tmp, "s.json"),
-          "--session", join(state, "simulations", "runs", "t1")];
-        results.push(brokenPipe(tmp, [...scriptArgv(join(SCRIPTS, "converse.ts")), ...args]));
-      }
-      const [ts] = results as [{ code: number; stderr: string }];
-      expect(ts.code).toBe(-2); // Python's converse died by SIGINT too (measured before the cutover)
-      // The worker prints the unraisable line, in its Python's words (3.14: "while flushing sys.stdout:").
-      const tail = ts.stderr.slice(ts.stderr.lastIndexOf("KeyboardInterrupt\n"));
-      expect(tail.startsWith("KeyboardInterrupt\nException ignored ")).toBe(true);
-      expect(tail.endsWith("\nBrokenPipeError: [Errno 32] Broken pipe\n")).toBe(true);
-      if (PY311) expect(tail).toBe("KeyboardInterrupt\n" + IGNORED);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

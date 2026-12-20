@@ -735,22 +735,25 @@ describe("TestPreflightAndScenario", () => {
     assertEqual(fx.chatCalls(), []);
   });
 
-  test("test_function_mode_without_a_history_is_refused", async () => {
-    writeFileSync(join(fx.tmp, "fnapp.py"), "def handle(body):\n    return {'message': 'hi'}\n");
-    const adapter = makeAdapter(fx.app.baseUrl);
-    put(adapter, "app", { name: "fn", repo: fx.tmp });
-    put(adapter, "invocation", {
-      mode: "function", entrypoint: "fnapp:handle",
-      request_body: '{"sessionId": "<uuid>", "message": ' + '"<user turn>"}',
-      response_body: '{"message": "<answer>"}',
-      conversation: { style: "client-id" },
+  // invocation.mode: function was removed in 0.5.0: an old adapter is refused at pre-flight (exit 3), where any
+  // other mode the runner does not implement is, naming the removal and exec mode, and nothing is sent.
+  test("test_removed_function_mode_is_refused_at_preflight", async () => {
+    const cases: [string, Record<string, string>][] = [
+      ["mode", { mode: "function", entrypoint: "fnapp:handle" }],
+      ["entrypoint", { entrypoint: "fnapp:handle" }],
+    ];
+    await subTests(([name]) => `key=${name}`, cases, async ([name, extra]) => {
+      const adapter = makeAdapter(fx.app.baseUrl, { invocation: { ...extra, conversation: { style: "client-id" } } });
+      writeJson(join(fx.state, "adapter.json"), adapter);
+      const [rc, out] = await fx.start();
+      assertEqual(rc, 3, dumps(out));
+      const error = at(out, "error") as string;
+      assertIn("invocation.mode: function was removed in evalup 0.5.0", error);
+      assertIn("invocation.mode: exec", error);
+      assertIn("adapters/exec.md", error);
+      if (name === "entrypoint") assertIn("adapter.invocation.entrypoint", error);
+      assertEqual(fx.chatCalls(), []);
     });
-    writeJson(join(fx.state, "adapter.json"), adapter);
-    const [rc, out] = await fx.start();
-    assertEqual(rc, 3, dumps(out));
-    // The history refusal itself, not just any message naming the mode: a worker that cannot start says
-    // "invocation.mode: function cannot start Python", which also names it.
-    assertIn("keeps the conversation inside this process", at(out, "error"));
   });
 
   test("test_scenario_shape", async () => {

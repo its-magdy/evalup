@@ -4,8 +4,8 @@
 // directory. With them in evalup/, a user's install got ~91 MB of typescript, oxlint and esbuild (measured
 // 2026-12-20, Claude Code 2.1.352). The CLIs import nothing from node_modules at run time (vendor_yaml.test.ts).
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
 
 const EVALUP_DIR = resolve(import.meta.dir, "..");
 const REPO_DIR = resolve(EVALUP_DIR, "..");
@@ -37,4 +37,23 @@ test("the root bunfig.toml's [install] and [run] equal evalup/bunfig.toml's", ()
   expect(root["install"]).toEqual(plugin["install"]);
   expect(root["run"]).toEqual(plugin["run"]);
   expect(Object.keys(root).sort()).toEqual(["install", "run"]);
+});
+
+test("the plugin ships no Python: only tests-ts/golden-gen, the dev-time oracles, holds any", () => {
+  // invocation.mode: function's worker was the last Python a user's install ran; it went in 0.5.0, so Bun is the one
+  // runtime. The golden generators stay, run by hand on CPython 3.11 to regenerate tests-ts/golden/.
+  const found: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!["node_modules", "__pycache__", ".git"].includes(entry.name)) walk(path);
+      } else if (/\.(py|pyc|pyi)$/.test(entry.name)) {
+        found.push(relative(EVALUP_DIR, path));
+      }
+    }
+  };
+  walk(EVALUP_DIR);
+  expect(found.filter((path) => !path.startsWith(join("tests-ts", "golden-gen") + "/"))).toEqual([]);
+  expect(found.length).toBeGreaterThan(0);
 });

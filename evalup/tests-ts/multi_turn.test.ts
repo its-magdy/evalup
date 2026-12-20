@@ -2,7 +2,6 @@
 // scripts/run_cases.ts: TestSessionPlaceholder (render_template) and TestRollUpUnion (roll_up). The rest drive the
 // runner as a subprocess against SS11's stub apps on support/http.ts, and followed in stage 6 (lane 4), same class
 // and test names, same assertions through support/assert.ts. `ts_const("TURN_FILES")` is the import itself here.
-// TestFunctionModeConversation stays on the Python worker, its subject.
 import { beforeEach, describe, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync,
   writeFileSync } from "node:fs";
@@ -598,18 +597,6 @@ describe("TestCookieStyle", () => {
     assertIn("sid=s2", cookies[3]);
     assertEqual(at(fx.read("cases", "c-convo-01", "verdict.json"), "verdict"), "pass");
   });
-
-  // Function mode in the name: pre-flight starts the worker before it refuses the style, so CI's worker job runs it.
-  test("test_cookie_style_needs_http_not_function_mode", async () => {
-    const plan = withConversation(makePlan(fx.state, fx.app.baseUrl), { style: "cookie" });
-    writeFileSync(join(fx.tmp, "cookie_entry.py"), "def handle(request):\n    return 'hi'\n");
-    put(dict(plan, "adapter"), "app", { name: "fake", repo: fx.tmp });
-    put(dict(plan, "adapter", "invocation"), "mode", "function");
-    put(dict(plan, "adapter", "invocation"), "entrypoint", "cookie_entry:handle");
-    const [rc, payload] = await fx.invoke(plan);
-    assertEqual(rc, 3);
-    assertIn("style: cookie needs invocation.mode: http", at(payload, "error"));
-  });
 });
 
 describe("TestSharedTraceId", () => {
@@ -635,33 +622,6 @@ describe("TestSharedTraceId", () => {
     const layers = at(fx.read("cases", "c-convo-01", "verdict.json"), "layers");
     assertEqual(at(layers, "t2.trajectory", "verdict"), "pass");
     assertEqual(at(layers, "t1.loops", "verdict"), "pass");
-  });
-});
-
-describe("TestFunctionModeConversation", () => {
-  const { fx, runOk } = conversationFixture();
-
-  test("test_client_id_in_function_mode", async () => {
-    writeFileSync(join(fx.tmp, "convo_entry.py"),
-      "HISTORY = {}\n" +
-      "def handle(request):\n" +
-      "    seen = HISTORY.setdefault(request['sid'], [])\n" +
-      "    seen.append(request['message'])\n" +
-      "    if 'expired' in request['message'] and len(seen) > 1:\n" +
-      "        return 'Cairo team expired licences: A'\n" +
-      "    if 'expired' in request['message']:\n" +
-      "        return 'which team do you mean?'\n" +
-      "    return 'Cairo team licences'\n");
-    const plan = makePlan(fx.state, fx.app.baseUrl, [licenceCase()]);
-    put(dict(plan, "adapter"), "app", { name: "fake", repo: fx.tmp });
-    put(dict(plan, "adapter"), "invocation", {
-      mode: "function", entrypoint: "convo_entry:handle",
-      request_body: '{"message": "<user turn>", "sid": "<uuid>"}',
-      conversation: { style: "client-id" },
-      timeout_s: 5, max_concurrency: 1,
-    });
-    await runOk(plan);
-    assertEqual(at(fx.read("cases", "c-convo-01", "verdict.json"), "verdict"), "pass");
   });
 });
 

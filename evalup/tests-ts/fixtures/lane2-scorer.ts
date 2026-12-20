@@ -126,18 +126,12 @@ export function otelSpan(traceId: string, spanId: string, op: string,
   return s;
 }
 
-/** The Python floor README.md advertises. 3.9 is past upstream end-of-life (October 2025), so the floor is a
- * deliberate compatibility choice rather than a default: RHEL 9 ships 3.9 and Red Hat backports fixes for that
- * distro's lifetime, and this harness is aimed at exactly those long-lived enterprise environments. Raise it here
- * and in README.md together, never separately. */
-export const PY_FLOOR = [3, 9] as const;
-
-/** Every Python file in the package. The two whole-source guards (the floor's grammar, the blank-line run) must
- * agree on what "every source" means, or one of them silently stops covering a file the other checks.
+/** Every Python file in the package, for the whole-source blank-line guard.
  *
  * In the Python test suite this was scripts/*.py and tests/*.py. Stage 6 deleted tests/, so the set is the
- * Python that stays: the function worker and the golden generators (faultdesk and the eval fixture app were
- * ported to TypeScript on 2026-12-20). */
+ * Python that stays: the golden generators (faultdesk and the eval fixture app were ported to TypeScript on
+ * 2026-12-20, and function mode's worker went with function mode in 0.5.0). scripts/ is still globbed, so a
+ * Python file that lands there again is checked too. */
 export function allSources(): string[] {
   const root = dirname(SCRIPTS);
   const out: string[] = [];
