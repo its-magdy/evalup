@@ -21,9 +21,13 @@
 // float's repr), lower() and strip() are Python's (scripts/_pystr.ts), and the CLI is argparse's
 // (scripts/_argparse.ts). The answers, `truth`, `packet` and `score` were diffed against the Python before it was
 // deleted (the PR that made this file). What differs: `truth` records this file's sha256 under "faultdesk.ts";
-// `packet` calls sim_run.ts's buildPacket in-process instead of starting Bun for it; over HTTP, a 400's error text
-// follows Python's for a missing key and a wrong type but is not promised byte for byte, and a message that is not
-// an object, which made Python's handler raise and send nothing, is a 400 here.
+// `packet` calls sim_run.ts's buildPacket in-process instead of starting Bun for it; the CLI refuses an abbreviated
+// option (`--fa` for `--faults`), as every evalup CLI does (docs/python-differences.md), and its --help is
+// _argparse's layout. Over HTTP: a body's bytes are decoded as json.loads decodes them (UTF-8, -16 or -32 by BOM
+// or NUL pattern), but a UTF-8 lone surrogate, which surrogatepass let through, is a 400 here; a 400's error text
+// follows Python's for a missing key, a wrong type and bad JSON, but is not promised byte for byte; a message that
+// is not an object, which made Python's handler raise and send nothing, is a 400; a method other than GET and POST
+// is a 501 with no body, where Python sent its HTML error page.
 //
 // Subcommands:
 //
@@ -60,8 +64,9 @@
 //
 // Every subcommand prints one JSON object. Exit 0, or 2 on bad input.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, writeFileSync }
+  from "node:fs";
+import { dirname, join } from "node:path";
 
 import { ArgumentParser, type Namespace } from "../../scripts/_argparse.ts";
 import { isMain, printStdout } from "../../scripts/_common.ts";
@@ -691,9 +696,54 @@ function send(status: number, payload: Obj): Response {
   return new Response(dumps(payload), { status, headers: { "Content-Type": "application/json" } });
 }
 
+/** json.detect_encoding: the encoding json.loads gives a bytes document, from its BOM or its NUL pattern. */
+function detectEncoding(b: Uint8Array): string {
+  const starts = (...xs: number[]): boolean => xs.every((x, i) => b[i] === x);
+  if (starts(0x00, 0x00, 0xfe, 0xff) || starts(0xff, 0xfe, 0x00, 0x00)) return "utf-32";
+  if (starts(0xfe, 0xff) || starts(0xff, 0xfe)) return "utf-16";
+  if (starts(0xef, 0xbb, 0xbf)) return "utf-8-sig";
+  if (b.length >= 4) {
+    if (!b[0]) return b[1] ? "utf-16-be" : "utf-32-be";
+    if (!b[1]) return b[2] || b[3] ? "utf-16-le" : "utf-32-le";
+  } else if (b.length === 2) {
+    if (!b[0]) return "utf-16-be";
+    if (!b[1]) return "utf-16-le";
+  }
+  return "utf-8";
+}
+
+/** bytes.decode(encoding, "surrogatepass") for the encodings detectEncoding names (a UTF-16 lone surrogate kept; a
+ * UTF-8 one is refused here, where surrogatepass let it through). A bad sequence throws, as UnicodeDecodeError. */
+function decodeJsonBytes(b: Uint8Array): string {
+  let enc = detectEncoding(b);
+  if (enc === "utf-8" || enc === "utf-8-sig") {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: enc === "utf-8" }).decode(b);
+  }
+  const width = enc.startsWith("utf-32") ? 4 : 2;
+  let start = 0;
+  if (enc === "utf-16" || enc === "utf-32") {
+    enc += b[0] === 0xff ? "-le" : "-be";
+    start = width;
+  }
+  if ((b.length - start) % width !== 0) throw new Error(`'${enc}' codec can't decode: truncated data`);
+  const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const le = enc.endsWith("-le");
+  let out = "";
+  for (let i = start; i < b.length; i += width) {
+    if (width === 2) {
+      out += String.fromCharCode(view.getUint16(i, le));
+    } else {
+      const cp = view.getUint32(i, le);
+      if (cp > 0x10ffff) throw new Error(`'${enc}' codec can't decode: code point not in range(0x110000)`);
+      out += String.fromCodePoint(cp);
+    }
+  }
+  return out;
+}
+
 /** The user lines of a POST body, or the text of Python's exception for a body its handler turned away. */
 function userLines(raw: Uint8Array): string[] {
-  const body = loads(raw.length === 0 ? "{}" : new TextDecoder("utf-8", { fatal: true }).decode(raw));
+  const body = loads(raw.length === 0 ? "{}" : decodeJsonBytes(raw));
   const messages = at(body, "messages");
   if (!Array.isArray(messages)) throw new PyTypeError(`'${pyTypeName(messages)}' object is not iterable`);
   const lines: JsonValue[] = [];
@@ -762,15 +812,40 @@ function pyPath(p: string): string {
   return lead + parts.join("/") || ".";
 }
 
-/** pathlib.Path.resolve(): absolute, every symlink of the part that exists resolved, the rest as given. */
-function pyResolve(p: string): string {
-  let head = resolve(p);
-  const rest: string[] = [];
-  while (!existsSync(head) && dirname(head) !== head) {
-    rest.unshift(head.slice(dirname(head).length).replace(/^\//, ""));
-    head = dirname(head);
+/** pathlib.Path.resolve(), which is posixpath.realpath(strict=False): the parts are walked left to right, each
+ * symlink replaced by its target as it is met, so `link/..` is the parent of the link's TARGET (node's
+ * path.resolve would drop `link/..` as text first). A part that does not exist is kept as written, and a ".."
+ * after it removes it. */
+function pyResolve(p: string, depth = 0): string {
+  if (depth > 40) throw new Error(`${p}: too many levels of symbolic links`);
+  let path = "/";
+  const abs = p.startsWith("/") ? p : `${process.cwd()}/${p}`;
+  for (const part of abs.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      path = dirname(path);
+      continue;
+    }
+    const next = path === "/" ? `/${part}` : `${path}/${part}`;
+    let link: string | null = null;
+    try {
+      if (lstatSync(next).isSymbolicLink()) link = readlinkSync(next);
+    } catch {
+      // Missing (or unreadable): kept as written.
+    }
+    path = link === null ? next : pyResolve(link.startsWith("/") ? link : `${path}/${link}`, depth + 1);
   }
-  return join(realpathSync(head), ...rest);
+  return path;
+}
+
+/** os.path.lexists: the path itself is there, a dangling symlink included. */
+function lexists(p: string): boolean {
+  try {
+    lstatSync(p);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 const isDir = (p: string): boolean => {
@@ -781,10 +856,13 @@ const isDir = (p: string): boolean => {
   }
 };
 
-/** sorted(session.glob("*\/simulation/transcript.json")): pathlib's `*` matches dot-names too. */
+/** sorted(session.glob("*\/simulation/transcript.json")): pathlib's `*` matches dot-names too, and since Python
+ * 3.13 the last part matches a dangling symlink (which then fails to read, as it did). The paths are joined as
+ * text, never normalised: `link/../session` must reach the OS as written, which follows the link before the "..". */
 function transcriptPaths(session: string): string[] {
-  return sortedStrs(readdirSync(session)).map((name) => join(session, name, "simulation", "transcript.json"))
-    .filter((p) => existsSync(p));
+  const base = session.endsWith("/") ? session : `${session}/`;
+  return sortedStrs(readdirSync(session)).map((name) => `${base}${name}/simulation/transcript.json`)
+    .filter((p) => lexists(p));
 }
 
 /** One transcript's ground truth (see `truth` in the header). */
@@ -873,11 +951,11 @@ function cmdPacket(a: Namespace): number {
   for (const path of transcriptPaths(session)) {
     const transcript = loads(readText(path)) as Obj;
     if (!isScored(opt(transcript, "status"))) continue;
-    const cdir = dirname(dirname(path));
-    const scenario = loads(readText(join(cdir, "scenario.json")));
+    const cdir = path.slice(0, -"/simulation/transcript.json".length);
+    const scenario = loads(readText(`${cdir}/scenario.json`));
     const packet = buildPacket(cdir, transcript, scenario) as Obj;
     if (a["with_seed"] === true) packet.set("reference", new PyDict<JsonValue>([...SEED].filter(([k]) => k !== "//")));
-    const target = join(outDir, `${s(at(transcript, "dir_name"))}.json`);
+    const target = `${outDir === "/" ? "" : outDir}/${s(at(transcript, "dir_name"))}.json`;
     writeFileSync(target, dumps(packet, { indent: 2 }) + "\n", "utf8");
     written.push(target);
   }

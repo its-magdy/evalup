@@ -6,17 +6,26 @@
 // evalup module, no package. It answers as helpdesk_server.py did (the Python it replaced; `git log` has it):
 //
 // - The matchers are Python `re` patterns under re.IGNORECASE. Python's \b is Unicode-aware (a word character is
-//   str.isalnum() or "_"); JavaScript's is ASCII-only, so \b is spelled out below over \p{L}\p{N}_, and the `iu`
-//   flags give Python's case folding (ſ matches s, K matches k).
-// - The reply is json.dumps's text: ", " and ": " separators, non-ASCII escaped.
+//   str.isalnum() or "_"); JavaScript's is ASCII-only, so \b is spelled out below over \p{L}\p{N}_ (the same set
+//   for every code point Python's Unicode tables know). The `iu` flags give most of Python's case folding (ſ
+//   matches s); Python also matches i with İ and ı, which simple case folding does not, so i is spelled out.
+// - The body is read as Python read it: strict UTF-8 with no BOM stripped (a BOM fails the parse, so the message is
+//   empty), and JSON with Python's NaN, Infinity and -Infinity (each a truthy non-string, so as a message or as the
+//   whole body it is the crash below). The reply is json.dumps's text: ", " and ": " separators, non-ASCII escaped.
 // - A body that is not UTF-8, a truthy JSON body that is not an object, or a truthy "message" that is not a string
 //   made Python's handler raise, and the request got no answer; here it gets a 500. A falsy body or message ({},
 //   [], 0, null, "") is the empty message, as `or {}` / `or ""` made it.
+// - GET compares the request target as sent, so /healthz? is a 404 as it was; but Bun removes dot segments before
+//   the handler sees them, so /a/../healthz is a 200 here where Python said 404. A method other than GET and POST
+//   is a 501 with no body, where Python sent its HTML error page.
+// - The port is read as Python's int() reads it: surrounding whitespace, a sign, underscores between digits, any
+//   script's decimal digits; anything else, or a port outside 0-65535, exits 1.
 
 const W = String.raw`[\p{L}\p{N}_]`;
 /** Python's \b: between a word character and a non-word one (or an end). */
 const B = String.raw`(?:(?<=${W})(?!${W})|(?<!${W})(?=${W}))`;
-const rx = (pattern: string): RegExp => new RegExp(pattern.replaceAll(String.raw`\b`, B), "iu");
+const rx = (pattern: string): RegExp =>
+  new RegExp(pattern.replaceAll("i", "[iIİı]").replaceAll(String.raw`\b`, B), "iu");
 
 type Data = Record<string, number>;
 /** (matcher, status, domain, answer, data), first match wins. */
@@ -54,17 +63,23 @@ function truthy(x: unknown): boolean {
 
 class Unanswered extends Error {}
 
+/** Python's json also reads NaN, Infinity and -Infinity. Outside strings, each such token becomes `1 `: like it, a
+ * truthy non-string, and the space keeps a token glued to what follows ("NaN1") as invalid as Python found it. */
+function pythonConstants(raw: string): string {
+  return raw.replace(/"(?:[^"\\]|\\.)*"|(?<![-\w.])(?:-Infinity|Infinity|NaN)/g, (m) => (m.startsWith('"') ? m : "1 "));
+}
+
 /** The "message" of a POST body, as `(json.loads(raw) or {}).get("message") or ""` read it. */
 function messageOf(body: Uint8Array): string {
   let raw: string;
   try {
-    raw = body.length ? new TextDecoder("utf-8", { fatal: true }).decode(body) : "{}";
+    raw = body.length ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body) : "{}";
   } catch {
     throw new Unanswered("the body is not UTF-8");
   }
   let doc: unknown;
   try {
-    doc = JSON.parse(raw);
+    doc = JSON.parse(pythonConstants(raw));
   } catch {
     return "";
   }
@@ -77,9 +92,12 @@ function messageOf(body: Uint8Array): string {
 }
 
 async function handle(req: Request): Promise<Response> {
-  const url = new URL(req.url);
   if (req.method === "GET") {
-    return url.pathname + url.search === "/healthz" ? send(200, { status: "ok" }) : send(404, { error: "not found" });
+    // The target as sent (Python's self.path): req.url less its scheme and host.
+    let target = req.url.slice(req.url.indexOf("/", req.url.indexOf("//") + 2));
+    // http.server (3.11.4 and later) folds a leading run of slashes into one, so //healthz is the health check.
+    if (target.startsWith("//")) target = "/" + target.replace(/^\/+/, "");
+    return target === "/healthz" ? send(200, { status: "ok" }) : send(404, { error: "not found" });
   }
   if (req.method !== "POST") return new Response(null, { status: 501 });
   let message: string;
@@ -99,8 +117,24 @@ async function handle(req: Request): Promise<Response> {
   return send(status, { message: answer, domain, data });
 }
 
+/** int(text), as Python reads a base-10 int: surrounding whitespace, a sign, digits of any script with single
+ * underscores between them. NaN when Python would raise ValueError. */
+function pyInt(text: string): number {
+  const t = text.trim();
+  if (!/^[+-]?\p{Nd}+(?:_\p{Nd}+)*$/u.test(t)) return Number.NaN;
+  let n = 0;
+  for (const ch of t.replace(/^[+-]/, "").replaceAll("_", "")) {
+    // A digit's value: its distance from the zero that starts its run of decimal digits (every run starts at 0).
+    let cp = ch.codePointAt(0) as number;
+    const at = cp;
+    while (/\p{Nd}/u.test(String.fromCodePoint(cp - 1))) cp -= 1;
+    n = n * 10 + ((at - cp) % 10);
+  }
+  return t.startsWith("-") ? -n : n;
+}
+
 const arg = process.argv[2];
-const port = arg === undefined ? 18731 : Number(arg.trim());
+const port = arg === undefined ? 18731 : pyInt(arg);
 if (!Number.isInteger(port) || port < 0 || port > 65535) {
   process.stderr.write(`server.ts: not a port: ${arg}\n`);
   process.exit(1);
