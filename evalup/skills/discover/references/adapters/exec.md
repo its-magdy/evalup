@@ -74,9 +74,11 @@ process group is killed) or more than 16 MiB on stdout.
   unreachable backend too. After the retries the case is `infra_error`
   marked `crashed` (on `noise` and `adversarial-refusal` cases that counts
   toward `crash_rate`), `response.json`'s `error` holds the line, and
-  `evalup gate` prints it beside the infra rate. Only when the adapter
-  declares `data.may_contain_pii: false`: otherwise (undeclared included)
-  the gate shows just the runner's part, `the command exited 1`, and a
+  `evalup gate` prints it beside the infra rate, but only when the run's
+  `manifest.yaml` records `data_may_contain_pii: false` (the adapter
+  declared `data.may_contain_pii: false`; on `--resume`, the resumed run
+  had too). Otherwise the gate shows just the runner's part, `the command
+  exited 1`, plus, only when the declaration is unknown (undeclared), a
   hint to declare it. Declare `false` only if the app's errors never carry
   user data, since the gate's output lands in CI logs.
 - **Exit 0 with `{"error": ...}` and no answer is not seen as a failure.**
@@ -145,9 +147,9 @@ if __name__ == "__main__":
 **State out of the tree** (`state_location` elsewhere): make `cwd` the app
 root, absolute (`cwd: /path/to/app`), name the shim by its absolute path
 (`argv: ["node", "/path/to/state/shim/eval-shim.mjs"]`), and import the app
-from the cwd, not from the shim's own directory
-(`await import(pathToFileURL(process.cwd() + "/src/chat.js").href)`; the
-Python shim already does).
+from the cwd, not from the shim's own directory (`import { pathToFileURL }
+from "node:url"`, then `await import(pathToFileURL(process.cwd() +
+"/src/chat.js").href)`; the Python shim already does).
 
 Where the shim lives decides whether it is a patch. **In the state
 location** (`<state>/shim/`, beside adapter.yaml) it is evalup's own file,
