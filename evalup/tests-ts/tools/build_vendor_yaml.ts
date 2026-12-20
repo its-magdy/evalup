@@ -13,10 +13,13 @@ import { build } from "esbuild";
 /** evalup/ (this file is evalup/tests-ts/tools/build_vendor_yaml.ts). */
 export const EVALUP_DIR = resolve(import.meta.dir, "..", "..");
 export const VENDORED = join(EVALUP_DIR, "scripts", "vendor", "yaml.js");
+/** The repository root, which holds package.json, bun.lock and node_modules: outside evalup/, the plugin directory
+ * Claude Code copies into a user's install, so a user's install never gets the dev tools (CONTRIBUTING.md). */
+export const REPO_DIR = resolve(EVALUP_DIR, "..");
 
 /** The version bun.lock pins for `name`, read from the lockfile's package line. */
 export function lockedVersion(name: string): string {
-  const lock = readFileSync(join(EVALUP_DIR, "bun.lock"), "utf8");
+  const lock = readFileSync(join(REPO_DIR, "bun.lock"), "utf8");
   const marker = `"${name}": ["${name}@`;
   const at = lock.indexOf(marker);
   if (at < 0) throw new Error(`${name} is not in bun.lock`);
@@ -26,7 +29,7 @@ export function lockedVersion(name: string): string {
 
 /** The version actually installed in node_modules, which must be the locked one. */
 function installedVersion(name: string): string {
-  const pkg: unknown = JSON.parse(readFileSync(join(EVALUP_DIR, "node_modules", name, "package.json"), "utf8"));
+  const pkg: unknown = JSON.parse(readFileSync(join(REPO_DIR, "node_modules", name, "package.json"), "utf8"));
   if (typeof pkg !== "object" || pkg === null || !("version" in pkg) || typeof pkg.version !== "string") {
     throw new Error(`node_modules/${name}/package.json has no version`);
   }
@@ -43,7 +46,7 @@ export async function buildVendorYaml(): Promise<string> {
       throw new Error(`node_modules has ${name} ${installed} but bun.lock pins ${locked}: run bun install --frozen-lockfile`);
     }
   }
-  const licence = readFileSync(join(EVALUP_DIR, "node_modules", "yaml", "LICENSE"), "utf8")
+  const licence = readFileSync(join(REPO_DIR, "node_modules", "yaml", "LICENSE"), "utf8")
     .trimEnd()
     .split("\n")
     .map((line) => (line === "" ? "//" : `// ${line}`));
@@ -58,7 +61,7 @@ export async function buildVendorYaml(): Promise<string> {
     ...licence,
   ].join("\n");
   const result = await build({
-    absWorkingDir: EVALUP_DIR,
+    absWorkingDir: REPO_DIR,
     entryPoints: ["node_modules/yaml/browser/dist/index.js"],
     bundle: true,
     format: "esm",

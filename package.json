@@ -7,11 +7,11 @@
     "bun": ">=1.4.3"
   },
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json",
-    "lint:ts": "oxlint --type-aware scripts tests-ts examples evals",
-    "test": "bun test --parallel --timeout=30000",
-    "test:ts": "bun test --parallel --timeout=30000",
-    "build:vendor-yaml": "bun tests-ts/tools/build_vendor_yaml.ts"
+    "typecheck": "cd evalup && tsc -p tsconfig.json",
+    "lint:ts": "cd evalup && oxlint --type-aware scripts tests-ts examples evals",
+    "test": "cd evalup && bun test --parallel --timeout=30000",
+    "test:ts": "cd evalup && bun test --parallel --timeout=30000",
+    "build:vendor-yaml": "cd evalup && bun tests-ts/tools/build_vendor_yaml.ts"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",

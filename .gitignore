@@ -11,3 +11,8 @@ __pycache__/
 .handoff/
 research_notes/
 /reports/
+
+# The dev tools `bun install` puts here (package.json and bun.lock sit at the
+# repo root, outside the plugin directory evalup/, so a user's install of the
+# plugin never gets them). bun.lock IS tracked.
+/node_modules/

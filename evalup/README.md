@@ -526,7 +526,7 @@ versions. Diffs between incomparable runs are refused.
 From the plugin directory:
 
 ```bash
-bun install --frozen-lockfile               # the dev tools: tsc, oxlint
+bun install --frozen-lockfile               # the dev tools, into ../node_modules
 bun run typecheck && bun run lint:ts
 bun run test                                # tests-ts/, in parallel
 ruff check --config ruff.toml .             # --config is required

@@ -14,5 +14,6 @@ uv.lock
 # claude plugin eval writes its reports here
 evals/results/
 
-# The TypeScript port's dev tools (bun install). bun.lock IS tracked.
+# The dev tools live in ../node_modules (package.json and bun.lock are at the repo
+# root, outside the plugin). Ignored here too in case a bun install runs in evalup/.
 node_modules/

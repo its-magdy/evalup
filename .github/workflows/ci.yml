@@ -34,7 +34,11 @@ concurrency:
 defaults:
   run:
     # Everything lives in the plugin directory; the repo root holds the design
-    # recommendation, research notes and the marketplace manifest, not code.
+    # recommendation, research notes and the marketplace manifest, not code --
+    # and the dev tools' package.json, bun.lock and bunfig.toml, which stay out
+    # of evalup/ so a user's install gets no node_modules (Claude Code installs
+    # a plugin's dependencies when its root has package.json and a lockfile).
+    # bun install and bun run started in evalup/ find them by walking up.
     working-directory: evalup
 
 jobs:
@@ -63,7 +67,7 @@ jobs:
               python-version: ${{ matrix.python-version }}
           - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
             with:
-              bun-version-file: evalup/package.json
+              bun-version-file: package.json
       # bun test loads every file before it filters, and one of them imports a
       # dev tool (esbuild), so the dev tools are installed here as in `ts`.
       - run: bun install --frozen-lockfile
@@ -103,7 +107,11 @@ jobs:
   # Every CLI answers --help with rc=0 and non-empty output, through
   # bin/evalup as a user starts it. The list is bin/evalup's own (its static
   # table, scripts/evalup.ts); the count is the third guard: a thirty-second
-  # CLI fails here until this count says why.
+  # CLI fails here until this count says why. It runs on a copy of evalup/
+  # alone, as Claude Code copies the plugin directory into a user's install,
+  # with no bun install and from an unrelated directory: the copy must hold no
+  # package.json or lockfile (they would make Claude Code install the dev
+  # tools) and must need nothing outside itself.
   cli-help:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -118,9 +126,20 @@ jobs:
       - name: every CLI answers --help with rc=0 and non-empty output
         run: |
           set -euo pipefail
+          plugin="$RUNNER_TEMP/installed/evalup"
+          mkdir -p "$plugin" "$RUNNER_TEMP/elsewhere"
+          cp -R . "$plugin"
+          for f in package.json bun.lock bun.lockb npm-shrinkwrap.json package-lock.json; do
+            if [ -e "$plugin/$f" ]; then
+              echo "FAIL: the plugin directory holds $f; an install would get node_modules" >&2
+              exit 1
+            fi
+          done
+          [ ! -e "$plugin/node_modules" ] || { echo "FAIL: node_modules in the plugin copy" >&2; exit 1; }
+          cd "$RUNNER_TEMP/elsewhere"
           n=0
-          for name in $(bin/evalup --help | sed -n '/^commands:$/,$p' | tail -n +2); do
-            out="$(bin/evalup "$name" --help)"
+          for name in $("$plugin/bin/evalup" --help | sed -n '/^commands:$/,$p' | tail -n +2); do
+            out="$("$plugin/bin/evalup" "$name" --help)"
             if [ -z "$out" ]; then
               echo "FAIL: evalup $name --help exited 0 but printed nothing" >&2
               exit 1
@@ -175,7 +194,7 @@ jobs:
   # oxlint, and `bun test`, which collects evalup/tests-ts/ only
   # (evalup/bunfig.toml).
   #
-  # Two legs: the Bun that package.json's "packageManager" pins, and the
+  # Two legs: the Bun that the root package.json's "packageManager" pins, and the
   # oldest one its "engines" allows, which is the floor users are told.
   # Dependabot bumps neither: move them by hand.
   ts:
@@ -194,7 +213,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ matrix.bun }}
-          bun-version-file: evalup/package.json
+          bun-version-file: package.json
       # Some bun:test files start Python: function mode's worker, and the
       # harnesses that close a pipe's reader (os.pipe). 3.11, the dev pin
       # (evalup/.tool-versions), whose wording the recorded answers hold.

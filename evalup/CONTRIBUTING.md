@@ -16,6 +16,18 @@ tools only: `tsc`, `oxlint`, and the `yaml` package the vendored bundle is
 compared against; nothing installed is imported at run time). CI is not one of
 them — see the bottom of this file.
 
+The dev tools' `package.json` and `bun.lock` sit at the repo root, one level
+up, and `node_modules/` lands there; `bun install` and `bun run` started here
+find them by walking up, and each script `cd`s back into `evalup/`. They stay
+out of this directory on purpose: Claude Code runs a dependency install in a
+user's copy of a plugin whose root holds a `package.json` and a lockfile, and
+copies only the plugin directory, so with them here every install got ~91 MB
+of `typescript`, `oxlint` and `esbuild` (measured 2026-12-20, Claude Code
+2.1.352). `tests-ts/root_layout.test.ts` and CI's `cli-help` job, which runs
+every CLI's `--help` from a copy of `evalup/` alone, hold that line. The root
+`bunfig.toml` repeats this directory's `[install]` and `[run]` for a `bun
+install` or `bun run` started at the root; the test keeps the two equal.
+
 ```sh
 bun run typecheck     # tsc -p tsconfig.json
 bun run lint:ts       # oxlint --type-aware scripts tests-ts examples
@@ -86,7 +98,7 @@ besides `evalup.ts`, the dispatcher) and each must answer `--help` with rc=0
 
 ## The runtime, and why it looks like this
 
-**Bun ≥ 1.4.3, nothing else.** `package.json` pins the Bun CI uses
+**Bun ≥ 1.4.3, nothing else.** `package.json` (repo root) pins the Bun CI uses
 (`packageManager`) and the floor users are told (`engines`); CI runs both.
 Node is unsupported. The `.ts` files ship and run as they are: no build of
 evalup's own code. The one third-party runtime dependency, eemeli `yaml`, is
