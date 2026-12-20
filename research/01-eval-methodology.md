@@ -21,7 +21,7 @@ Focus: router → domain-agent architectures, generalized to any agent app.
 - **Google ADK** — most formal: EXACT / IN_ORDER / ANY_ORDER match + trajectory_precision, trajectory_recall. https://google.github.io/adk-docs/evaluate/criteria
 - **LangSmith agentevals** — strict / unordered / subset / superset matchers + LLM-judge trajectory eval. https://github.com/langchain-ai/agentevals
 - **Ragas** ToolCallAccuracy (order-strict by default) and ToolCallF1 (set-based). https://docs.ragas.io/en/stable/concepts/metrics/available_metrics/agents/
-- **promptfoo** `trajectory:tool-sequence` (exact/in-order/any-order) **over OpenTelemetry spans**. https://www.promptfoo.dev/docs/tracing/
+- **promptfoo** `trajectory:tool-sequence` (exact/in-order/any-order) **over OpenTelemetry spans** (not found in 06 #9c: treat as inaccurate). https://www.promptfoo.dev/docs/tracing/
 - **BFCL V3** multi-turn: compare backend END-STATE, not call sequence (multiple valid paths). https://gorilla.cs.berkeley.edu/blogs/13_bfcl_v3_multi_turn.html
 - AgentBench failure taxonomy: Invalid Format / Invalid Action / Task Limit Exceeded — diagnose *why* trajectories diverge.
 
@@ -51,7 +51,7 @@ Focus: router → domain-agent architectures, generalized to any agent app.
 ## 3. Framework comparison (condensed)
 | Framework | Trajectory assertions | Judge built-in | Standalone? |
 |---|---|---|---|
-| promptfoo | Yes, over OTel spans | Yes (llm-rubric) | Yes, OSS. **OpenAI acquired promptfoo Mar 2026, staying open source** (verified) |
+| promptfoo | Claimed; not found in 06 #9c | Yes (llm-rubric) | Yes, OSS. **OpenAI acquired promptfoo Mar 2026, staying open source** (verified) |
 | DeepEval | Yes (Tool Correctness) | Yes (G-Eval) | Yes, Apache 2.0 |
 | Ragas | Yes (ToolCallAccuracy/F1) | Yes | Yes |
 | LangSmith agentevals | Yes (4 match modes) | Yes | Lib is OSS; platform proprietary |

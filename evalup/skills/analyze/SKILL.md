@@ -68,7 +68,7 @@ record per conversation to a scratch JSON file under `<state-dir>/work/`
 (run/SKILL.md §1's work dir; never `/tmp`) — `{"case_id": "t-0001",
 "trace_id": ..., "answer": {"actual": <the app's reply>}, "tool_calls": [...]}`
 plus the user message; the record shape is loose by design
-(`build_review_viewer.ts`'s docstring) and no field is required. Redact first
+(`evalup build-review-viewer --help`) and no field is required. Redact first
 when the data may hold PII, and show the redacted form. Build the viewer on
 that file and run annotation-ux.md's open→axial pass with the user: ~20–50
 conversations, free-text critique first, categories only once they repeat.
@@ -233,8 +233,12 @@ Read `by_verdict_change.unchanged` — that is the spend that bought nothing
 measurable.
 
 **The price table is declared, never guessed.** Prices go stale silently, so
-nothing is bundled: write `<state>/prices.json` (shape in the script's
-docstring; `as_of` and `source` are required) and match `gen_ai.request.model`
+nothing is bundled: write `<state>/prices.json` (shape: `{"schema": "evalup/price-table/1", "as_of": "YYYY-MM-DD",
+"currency": "USD", "source", "models": {"<gen_ai.request.model>":
+{"input_per_mtok": "2.50", "output_per_mtok": "10.00"}}, "aliases":
+{"<seen>": "<declared>"}}`, prices as decimal strings; `cache_read_per_mtok`
+and `cache_write_per_mtok` come as a pair or not at all; `as_of` and `source`
+are required) and match `gen_ai.request.model`
 exactly, adding an `aliases` entry rather than hoping a prefix matches. A model
 the table does not name withholds the **dollars** and keeps the **tokens**.
 A **trace-less app cannot be priced at all** — `cases/<id>/trajectory.json` is
@@ -274,7 +278,7 @@ Cohen's κ, never raw accuracy, ≥90% on a slice the judge prompt never saw.
 Launch the `judge` agent (`evalup:judge` when installed; with no such type,
 the stand-in in `${CLAUDE_PLUGIN_ROOT}/skills/run/references/judge-pass.md`
 step 2) with profile.yaml's
-`judge.model` as the model override (agents/judge.md), and record that model
+`judge.model` as the model override (`${CLAUDE_PLUGIN_ROOT}/agents/judge.md`), and record that model
 in the calibration notes: calibration must measure the model a judged run would
 use, not the agent's default.
 
@@ -326,7 +330,8 @@ holds the whole harness at `uncalibrated`
 (`${CLAUDE_PLUGIN_ROOT}/skills/discover/references/profile-schema.md`
 §`judge:`). Same-family judging is accepted consciously or not at all
 (`judge.same_family_accepted: true`). When you record that flag, say that the
-required cross-family spot-check audit comes with it (agents/judge.md). It is
+required cross-family spot-check audit comes with it
+(`${CLAUDE_PLUGIN_ROOT}/docs/rubric-format.md` §Why decomposed, not holistic). It is
 not a surprise obligation to discover later.
 
 Canaries run in every batch, and one scoring wrong voids that batch's numbers

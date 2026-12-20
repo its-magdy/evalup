@@ -54,14 +54,18 @@ jq -e 'select(.type=="system" and .subtype=="init")
 # input. Bun only (bin/evalup): no jq, no yq. --max-infra-rate is stricter than the
 # plan's infra_rate_abort (0.25) on purpose: a run may finish and still close
 # here. Raise it for one job on a throttled provider; never lower the abort
-# (run/SKILL.md SS3).
+# (run/SKILL.md §3).
 "$EVALUP_ROOT/bin/evalup" gate reports/ --latest --mode regression \
   --max-infra-rate 0.05
 ```
 
-`gate.ts` lists **every** reason it closed; the docstring at the top of
-`${CLAUDE_PLUGIN_ROOT}/scripts/gate.ts` owns the list of closing conditions (a gating failure is one; so are an aborted run, a run that
-scored nothing, and a run directory that fails `run_cases.ts --verify`).
+`gate.ts` lists **every** reason it closed (`evaluate()` in
+`${CLAUDE_PLUGIN_ROOT}/scripts/gate.ts`). It closes on a gating failure
+(holdout cases included), a run whose status is not `ok` or whose runner
+exit code is not 0, an infra rate above `--max-infra-rate` (default 0.05),
+a run that scored no case pass or fail, a count missing or not an integer,
+and a run directory that fails `evalup run-cases --verify` (`--no-verify`
+skips that for a `results.json` shipped alone).
 Canaries close nothing by default — a canary `fail` already aborted the run,
 and one that reached no verdict is printed as NOT VERIFIED — so a release
 pipeline that wants "no verified canary, no pass" adds `--require-canaries`

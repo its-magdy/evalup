@@ -8,8 +8,9 @@ built to [multi-turn-phase2-proposal.md](multi-turn-phase2-proposal.md)
 runner drives scripted conversations, and the validator, `make_plan.ts`,
 `score_cost.ts`, `gate.ts` and the skills follow this note. Written
 2026-10-06, revised the same day after an independent review whose code
-claims were re-checked line by line. The runner is feature-frozen
-(CLAUDE.md); the owner lifted the freeze for this one feature on 2026-10-06.
+claims were re-checked line by line. The runner was feature-frozen then
+(CLAUDE.md; replaced on 2026-11-19 by "no new scoring semantics without
+evidence from a live app"); the owner lifted the freeze for this one feature on 2026-10-06.
 Nothing here changes what an existing number means: a single-turn case
 scores exactly as it does today, and no scorer is rewritten. Where the code
 had to settle something this note left open, `runner-contract.md` §7.1 and
@@ -27,7 +28,7 @@ and what Phase 1 leaves out.
 
 `case-format.md` says prior assistant/system messages are "fine as fixed
 context" in a single-user-turn case. They are not sent: `case_text()`
-(`run_cases.ts:1178`) sends the last user message and drops everything else,
+(`run_cases.ts`) sends the last user message and drops everything else,
 and the case scores as if the context had reached the app. That is the
 truncated-conversation verdict hard rule 3 exists to refuse, one door over.
 `validate_cases.count_turns` counts only user turns, so nothing warns today.
@@ -78,7 +79,7 @@ expect:                                # the FINAL turn's checks, as today
   says "put a graded check on the final turn".
 - An earlier turn's `expect` is a **checkpoint**, using the same keys and the
   same scorers. A turn without one still has the implicit HTTP check every
-  case has today (`score_http`, `run_cases.ts:2237`): a 2xx passes, a 3xx or a
+  case has today (`score_http`, `run_cases.ts`): a 2xx passes, a 3xx or a
   4xx other than 429 fails, and a 5xx is `infra_error`.
 - **`every_turn`** copies its keys into every turn's expect, the final one
   included. Without it, `expect.tools.forbidden` checks only the turn it sits
@@ -114,7 +115,7 @@ invocation:
 
 | Style | The app | The runner |
 |---|---|---|
-| `client-id` | takes a session id the client invents (RefApp's `sessionId`) | renders `<uuid>` once per conversation attempt and reuses it on every turn; today it is already once per repeat (`invoke_once`, `run_cases.ts:1749`) |
+| `client-id` | takes a session id the client invents (RefApp's `sessionId`) | renders `<uuid>` once per conversation attempt and reuses it on every turn; today it is already once per repeat (`invoke_once`, `run_cases.ts`) |
 | `server-id` | mints the id and returns it in turn 1's reply, in the body or a header | reads `session_from` off turn 1's response and renders it into a new `<session>` placeholder on turns 2+ (see below for turn 1). Turn 1 without the field ⇒ the case is `unscored` with that reason, never a turn 2 sent without a session |
 | `cookie` | keeps state in a session cookie | keeps one cookie jar per conversation attempt and composes the `Cookie` header itself (see below) |
 
@@ -129,13 +130,13 @@ contains it gets `""`. There is no second, first-turn template.
 **Cookies are merged by hand, for three reasons found in the code:**
 
 1. `build_headers` sets `headers["Cookie"]` for `auth: {type: cookie}`
-   (`run_cases.ts:783`), and the stdlib's `CookieJar.add_cookie_header` adds
+   (`run_cases.ts`), and the cookie jar's `add_cookie_header` (`_cookiejar.ts`) adds
    nothing when a `Cookie` header is already present. Used as-is, the app's
    session cookie would never reach turn 2, and every cookie-style app with
    cookie auth would score "forgot the context". So the runner builds one
    `Cookie` header from the static auth cookie plus the jar's cookies.
 2. `send_http` keeps response headers as `dict(response.headers.items())`
-   (`run_cases.ts:860`), which keeps only the last of several `Set-Cookie`
+   (`run_cases.ts`), which keeps only the last of several `Set-Cookie`
    headers. The driver reads the full list (`response.headers.get_all`).
 3. `send_http` calls `urlopen` directly; the jar needs its own handling per
    conversation attempt. That is new plumbing, counted in §11.
@@ -163,7 +164,7 @@ One conversation attempt:
 1. Fresh `<uuid>`, empty cookie jar, no `<session>`.
 2. For each turn: render, send, read the answer and trace id with the
    adapter's existing paths, score the turn with the existing layers, and
-   `roll_up()` the turn (unchanged, `run_cases.ts:1064`).
+   `roll_up()` the turn (unchanged, `run_cases.ts`).
 3. **Stop at the first turn that rolls up `fail` or `infra_*`. Continue past
    `unscored`.** A `fail` means the app went off script, and anything sent
    after it is a turn built on a derailed conversation. `unscored` means the
@@ -192,7 +193,7 @@ written, this paragraph called the plain union "a strict generalisation"; the
 `unscored` to `pass`.)
 
 **Retries restart the whole conversation.** Today a timeout, 429 or 5xx is
-retried by re-sending the same request (`invoke_once`, `run_cases.ts:1764`).
+retried by re-sending the same request (`invoke_once`, `run_cases.ts`).
 Inside a server-side conversation that is unsafe: the app may already have
 stored the turn it timed out on, and a re-send makes it see the turn twice,
 so everything after it is scored on a corrupted history. So any retryable
@@ -234,11 +235,11 @@ under a cluster-robust correction, §12). So:
 - **Routing's run-level report** (contract §5.2) keeps meaning single-turn
   routing. Two changes, made together, or every run with a multi-turn case
   ends `incomplete`:
-  - `record_routing_row` (`run_cases.ts:2417`) appends no row for a
+  - `record_routing_row` (`run_cases.ts`) appends no row for a
     multi-turn case. Today it reads the row off the case verdict, so the
     deciding turn's row would land in the confusion matrix.
   - `REQUIRED_IF["routing_results.jsonl"]` and `verify_run_dir`'s condition
-    (`run_cases.ts:3070`) become "any non-canary **single-turn** case is
+    (`run_cases.ts`) become "any non-canary **single-turn** case is
     routing-scorable". Otherwise a suite of route-less single-turn cases plus
     multi-turn cases with a final `expect.route` demands a file nobody wrote,
     exits 6, and closes the gate.
@@ -248,7 +249,7 @@ under a cluster-robust correction, §12). So:
   re-running it.
 - **pass^k makes conversations look worse, and that is decided, not fixed.**
   Four turns at 0.9 each pass about 0.66 of the time; at the regression
-  mode's `k=3` with a hard gate (`make_plan.ts:20`) that is about 0.28. Ten
+  mode's `k=3` with a hard gate (`make_plan.ts`) that is about 0.28. Ten
   healthy multi-turn cases would close the gate on the first regression run.
   The fold (D7) stays. Instead:
   - `generate` writes multi-turn cases `gating: false` (an existing field,
@@ -288,7 +289,7 @@ under a cluster-robust correction, §12). So:
   `analyze` reads the gaps before calling a failure a memory bug.
 - **Cost grows faster than turns:** each turn re-sends a longer context.
   `score_cost.ts`'s `case_usage` reads only `cases/<id>/trajectory.json`
-  today (`score_cost.ts:351`); it learns to sum `turns/<t>/trajectory.json`,
+  today (`score_cost.ts`); it learns to sum `turns/<t>/trajectory.json`,
   so a conversation is priced as one case. The per-turn token growth curve is
   later (§9).
 - **Run time.** 20 conversations × 5 turns × (model latency + at least 3 s

@@ -93,7 +93,7 @@ input:
                                      # not_one_user_message). A conversation is `input.turns`
                                      # (Conversations below); the two are mutually exclusive.
   session: fresh                     # `fresh` only. A named seeded conversation
-                                     # state is reserved (docs/multi-turn.md SS9).
+                                     # state is reserved (docs/multi-turn.md §9).
 
 available_tools: null                # optional, RESERVED: tool names the agent was meant to see.
                                      # THIS HARNESS CANNOT SCOPE THE CATALOG: the app exposes
@@ -271,7 +271,7 @@ no_op_expectation: fail              # pass | fail: would a do-nothing agent (no
 no_op_justification: null            # Expected with `pass` (else WARN no_op_pass): one line
                                      # on why this case is the exception. Writing it down is
                                      # the whole gate — the author notices the exemption.
-k: 1                                 # repeats; smoke=1, reliability runs=3+ (reports pass^k)
+k: 1                                 # read by nothing: repeats are the plan's (make-plan --k)
 covers: [refund-cap, risk-oos]       # profile.yaml business_rules/risks ids. Absent: WARN.
                                      # Unknown id, or a gating case or canary on an
                                      # unconfirmed rule: ERROR. `answer.rules` ids count.
@@ -326,9 +326,10 @@ Scoring semantics:
   wording there (`must_not_contain` a claim it is done). Else the case
   passes on its tools (WARN `answer_after_interrupt`, never promoted;
   sealed cases as one count, ids withheld).
-- Judged dimensions are always reported as `unjudged`: the runner has no
-  judge yet. The reason says why (mode, uncalibrated judge, or deferred) —
-  never silently included.
+- The runner reports a judged dimension as `unjudged` with its reason (mode,
+  uncalibrated judge, or deferred) — never silently included. The judge pass
+  after the run (`evalup judge-run`) may record a `provisional` verdict, never
+  counted in a pass rate.
 - A layer with zero failing checks but some `unscorable` ones reports
   `verdict: pass` **plus** `partially_unscored: true`: report the flag, since
   such a pass is not fully evidenced.

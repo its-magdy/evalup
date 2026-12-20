@@ -16,13 +16,14 @@ scope creep in the tool itself.
 ## Invoke
 
 - **Test host:** the harness's `function` mode imports a Python callable, so
-  a .NET app is always `invocation.mode: http` against something listening on
-  a port — real Kestrel, or a test host started from
+  a .NET app is `invocation.mode: http` against something listening on a
+  port — real Kestrel, or a test host started from
   `WebApplicationFactory<Program>` (`Microsoft.AspNetCore.Mvc.Testing`) with
   a bound URL. The latter needs `public partial class Program {}` if top-level
   statements left `Program` internal (a no-op for the app). In-process
   `WebApplicationFactory` without a port is for the team's own .NET tests, not
-  for the harness.
+  for the harness. With no clean route, `invocation.mode: exec` runs a small
+  shim in the app's language instead ([exec.md](exec.md)).
 - **Per-persona auth without minting real JWTs:** register a
   `TestAuthHandler : AuthenticationHandler<AuthenticationSchemeOptions>` via
   `builder.ConfigureTestServices(...)` so each authz case (§ `expect.authz`)
@@ -31,9 +32,8 @@ scope creep in the tool itself.
   `expect.authz` run through.
 - **Freeze-clock requirement:** pin `TimeProvider` (or the app's `IClock`
   abstraction) via DI substitution in the test factory, so
-  `reference_query`/`snapshot_timestamp` date-window cases ("expiring this
-  month") are reproducible — see `case-format.md`'s absolute-date-range
-  normalization.
+  date-window cases ("expiring this month") are reproducible: a stored
+  `expect.result` computed for one date must still hold on the run's date.
 - **Staging/e2e path:** real Kestrel + `HttpClient`, same `invocation.mode:
   http` shape, no adapter-code difference — only how the test host is started.
 - **The `dotnet dev-certs https` certificate is self-signed**, so a local
@@ -45,8 +45,8 @@ scope creep in the tool itself.
   ```yaml
   invocation:
     mode: http                # the harness's `function` mode imports a Python
-                              # callable, so a .NET app is always http: real
-                              # Kestrel, or a test host listening on a port
+                              # callable, so a .NET app is http (real Kestrel,
+                              # or a test host on a port) or exec (exec.md)
     base_url: ${APP_BASE_URL}
     endpoint: "POST /api/chat/ask"
     request_body: '{"sessionId": "<uuid>", "message": "<user turn>"}'
@@ -253,10 +253,9 @@ invocation:
   request_body: '{"sessionId": "<uuid>", "message": "<user turn>"}'
   response_body: '{"message": "<answer>"}'
   auth: { type: headers, headers: { X-Test-Persona: ${TEST_PERSONA} } }
-  # No `streaming:`. The app streams SSE to its real UI; the harness reads a
-  # complete response and measures no TTFT, so declaring it here would teach a
-  # key nothing reads (adapter-contract.md). Point `invocation` at the
-  # non-streaming route the tests already use.
+  # No `streaming:` key: nothing reads it and TTFT is not measured. The
+  # non-streaming route the tests use is simplest; the SSE route works too
+  # with `response_format: sse` and `sse: {protocol: ...}` (adapter-contract.md).
   conversation: { style: client-id }   # the client invents sessionId (<uuid>,
   # one per conversation). Declare it from what the controller BINDS, not from
   # whether history works: a no-op history store still takes the id, and the

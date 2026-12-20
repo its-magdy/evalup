@@ -210,7 +210,7 @@ skill never edits a verdict or composes one.
 ## 5. The pass, step by step, and where it lives on disk
 
 The pass runs **after** the run, in the run skill, in the same turn (headless
-one-turn, §10). One new CLI, `scripts/judge_run.ts`, stdlib-only, does every
+one-turn, §10). One new CLI, `scripts/judge_run.ts`, dependency-free, does every
 deterministic step; the skill does only the launches.
 
 1. **`judge_run.ts plan reports/<run-id> --rubrics <state>/rubrics`**
@@ -672,8 +672,8 @@ unless the owner says otherwise.
 
 ## 19. As built: details the design left open
 
-- **Rubric files reach the pass as JSON.** Every script but
-  `convert_suite.ts` is stdlib-only, so it parses the frontmatter
+- **Rubric files reach the pass as JSON.** Only
+  `convert_suite.ts` parses YAML (the run's one parse), so it parses the frontmatter
   (`--rubrics-dir`; a state dir with `rubrics/` also gets a `rubrics` key and,
   under `--split-dir`, `rubrics.json`). `plan --rubrics` takes a directory
   (it runs `convert_suite.ts --rubrics-dir`, as `--probe` does with the

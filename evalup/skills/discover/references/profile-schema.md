@@ -57,7 +57,7 @@ route_targets:                   # the things the app dispatches between, if any
                                  # (multi_agent). OMIT entirely for single_llm and
                                  # tool_agent — no dispatch step, routing is N/A.
   - name: billing               # e.g. a domain, for a router_executor app
-    description: "...",
+    description: "..."
     tools: [get_invoice, list_invoices]
     verified: true
   - name: support
@@ -113,7 +113,7 @@ capability_matrix:               # which eval layers apply and what blocks them
                                        # single_llm/tool_agent: no dispatch step -> N/A.
                                        # Trace-less + route_from_status: enabled, but it
                                        # measures answered-vs-refused (runner-contract
-                                       # SS5.2); per-target numbers need route_from_response
+                                       # §5.2); per-target numbers need route_from_response
                                        # or traces.
   tool_selection:  { enabled: true }   # scores expect.args (score_args.ts), not which
                                        # tools ran (that is trajectory): n/a without
@@ -130,7 +130,7 @@ capability_matrix:               # which eval layers apply and what blocks them
   state:           { enabled: false, blocked_by: "reserved: no state-diff scorer in the harness. NOT fixable from the adapter -- run_cases.ts never invokes environment.seed/.reset/.snapshot_state, so expect.state scores nothing and a state-only case is a validator ERROR" }
   cost_latency:    { enabled: true }
                                        # run-level, NOT a per-case layer: no row in
-                                       # runner-contract.md SS5's table and none in
+                                       # runner-contract.md §5's table and none in
                                        # LAYER_ORDER, so no case gets a cost verdict
                                        # (that would need a per-case budget nothing
                                        # declares). `true` asserts the traces carry

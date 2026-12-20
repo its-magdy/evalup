@@ -1,6 +1,9 @@
 # Synthesis: General-Purpose Agent Eval & Optimization Harness (Claude Code plugin)
 
-Date: 2026-07-18. Sources: research/01–04.
+> **Direction, not current state.** Written 2026-07-18, before the plugin was built. For
+> the plugin as it is, read [`evalup/README.md`](../evalup/README.md).
+
+Date: 2026-07-18. Sources: research/01–04; the revisions below draw on 06–14.
 
 ## Vision
 A Claude Code plugin that can evaluate and optimize ANY LLM chat/agent application (simple chat, router→executor, graphs, orchestrators). Claude Code is the brain (discovery, generation, analysis, optimization); open-source runners/scorers are the muscle; OTel is the universal trace transport.
@@ -79,7 +82,7 @@ Changed from wave 1:
 
 Prior art to read before building (research/08): Quorum superpowers-evals (isolation: throwaway $HOME, static-vs-live safety split), Galileo eval-engineer (ground-before-edit 7-step loop), Caliper (baseline arm; expect:+assert: mixed YAML). No official Anthropic eval plugin exists; niche open but moving fast.
 
-## DESIGN REVISION v2 (2026-07-18, after 3 independent critiques + wave 3 — see 09–13)
+## DESIGN REVISION v2 (2026-07-18, after 3 independent critiques + wave 3 — see 09–14)
 The critiques (09 practitioner, 10 first-user, 11 systematic) converge; these override earlier sections where they conflict.
 
 **Reframing:**

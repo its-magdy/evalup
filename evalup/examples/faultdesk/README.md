@@ -46,7 +46,7 @@ bun test --timeout=30000 tests-ts/fault_app.test.ts                # its tests, 
 | `seed.json` | orders, products, stock, policy; today is fixed at 2026-11-30 |
 | `faults.json` | the catalogue: 14 faults and 16 matched controls, each with a scripted trigger; the scenario map; the label rule; the pre-registered judge config |
 | `.evalup/adapter.json` | what `evalup converse` reads |
-| `.evalup/simulations/s-NN.json` | 30 scenarios with neutral, shuffled ids (YAML is the skill's documented form; `converse` reads JSON too, and the tests stay stdlib-only) |
+| `.evalup/simulations/s-NN.json` | 30 scenarios with neutral, shuffled ids (YAML is the skill's documented form; `converse` reads JSON too) |
 
 ## The faults
 

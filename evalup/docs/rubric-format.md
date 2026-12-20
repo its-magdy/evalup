@@ -36,10 +36,11 @@ phenomenon. It is substantially reduced — not eliminated — in this pointwise
 decomposed, reference-guided mode (arXiv:2506.02592, arXiv:2604.22891), which
 is *why* same-family judging (Claude judging Claude) is an accepted degraded
 mode here rather than a disqualifier, subject to
-`judge.same_family_accepted: true` being set consciously *and* to the periodic
-cross-family spot-check audit described in
-`${CLAUDE_PLUGIN_ROOT}/agents/judge.md` — a required part of same-family mode,
-not an optional extra.
+`judge.same_family_accepted: true` being set consciously *and* to a periodic
+cross-family spot-check audit — a required part of same-family mode, not an
+optional extra. The operator runs it with a judge outside the Claude family
+(a Claude Code subagent cannot leave it, `${CLAUDE_PLUGIN_ROOT}/agents/judge.md`);
+no plugin doc fixes its cadence or sample yet.
 
 ## The three node kinds
 
@@ -357,8 +358,8 @@ applied per rubric:
 
 ## Worked template: license-expiry DAG
 
-The concrete example tying execution-accuracy ground truth (§4/§18) to the
-judge (§9) together — "how many licenses expire this month?":
+The concrete example tying execution-accuracy ground truth (§4/§18 of the repo's
+`EVAL-DESIGN-RECOMMENDATION.md`) to the judge (§9) together — "how many licenses expire this month?":
 
 ```yaml
 ---
@@ -441,8 +442,8 @@ friends:
   `scripts/judge_run.ts` and the run skill, and the three states `unjudged`
   / `provisional` / `calibrated`.
 - `${CLAUDE_PLUGIN_ROOT}/agents/judge.md` — executes one node at a time; owns
-  the runtime contract (reasoning-before-verdict, evidence quoting, unknown,
-  temperature 0).
+  the runtime contract (reasoning-before-verdict, evidence quoting, unknown;
+  no sampling temperature is set).
 - `${CLAUDE_PLUGIN_ROOT}/skills/generate/references/case-format.md` — the
   case's `answer.rubric` field and the `answer.rules` split this doc's
   "business-rule vs judged" section refers to. (Not owned here — reference by

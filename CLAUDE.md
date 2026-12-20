@@ -71,7 +71,7 @@ ruff check --config ruff.toml .                          # --config is required
   Multi-turn was merged before any live run; it was proven live on
   2026-11-27, client-sent history (#165) on the #27 app. Decided 2026-10-06 (after a second opinion): a
   checkpoint can veto a conversation but never certify it — a union `pass`
-  needs a graded `pass` on the final turn (`run_cases.final_turn_certifies`).
+  needs a graded `pass` on the final turn (`run_cases.finalTurnCertifies`).
   Since then (roadmap #32, PRs #44–#93): the keep rule and schema versions
   (#36–#38), the run-time judge, provisional only (#23), business rules
   (#25, #26), reach — `traces.source: response`, SSE, `invocation.mode:
@@ -151,6 +151,10 @@ ruff check --config ruff.toml .                          # --config is required
   dataset". A dry run and `--list` take no lock; Windows has none, and NFS
   across hosts is not covered. converse's flock helper is now the shared
   `scripts/_flock.ts`. 2309 tests pass after rebasing onto #227.
+- **v0.4.1** (2026-12-20, `9c8d003`): an install carries no dev tools
+  (#276), install from GitHub in the READMEs (#275), #253, #274; scoring,
+  judge and schema versions still 1. #279 (`e586064`) then made messages
+  name the `evalup` command, not a source file.
 - **Health before the cutover** (2026-11-30, the v0.3.0 release commit on `274ebaf`): 1743
   tests pass on 3.14 (serial, 431 s), the 4
   shards pass, ruff clean, all 30 CLIs answer `--help`, `claude plugin
@@ -231,7 +235,7 @@ ruff check --config ruff.toml .                          # --config is required
     translates (`_common.MATRIX_KEY_OF_LAYER`). Renaming it to `answer` would
     break every profile and split `run_history.ts`'s series key.
   - `--verify` recounts from disk with its own code; only the `infra_rate`
-    definition is shared (`_common.infra_rate`).
+    definition is shared (`_common.infraRate`).
   - `gate.ts` does not close on a canary that reached no verdict (infra, or
     a layer `--layer` disabled): that is provider noise, not drift, and a
     canary `fail` already aborts. It prints NOT VERIFIED;
@@ -302,7 +306,7 @@ ruff check --config ruff.toml .                          # --config is required
 
 The audit, the review, the build plan and the session handoff were deleted
 2026-09-20 once their work was closed — as was `field-test-qa/`, a 2026-07-18
-QA archive. It was then purged from history (below); only the local bundle
+QA archive. It was then purged from history (above); only the local bundle
 `../evalup-backup-2026-09-30.bundle` still has it. Code comments refer to "the 2026-09
 audit" or "the 2026-08 review"; those are the commit history, not files. Don't
 recreate them as files. When a doc's job ends, delete it and let the commit

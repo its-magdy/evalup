@@ -38,7 +38,7 @@ read your last reply):
 label_fixes:
   - case: c-3f9a2c1d
     status: pending            # pending | approved | applied | rejected
-    change: "drop answer.must_not_match ^I can't: it matches the app's correct refusal"
+    change: "drop answer.must_not_contain /^I can't/: it matches the app's correct refusal"
     evidence: reports/regression-20261120T101500Z/cases/c-3f9a2c1d/
     proposed: { by: trace-analyzer, at: 2026-11-20 }
     decided: { by: <owner>, at: 2026-11-20 }   # once approved or rejected

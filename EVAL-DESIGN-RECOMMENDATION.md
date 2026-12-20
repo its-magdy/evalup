@@ -1,6 +1,11 @@
 # Eval + Optimize System — Design Recommendation
 
-Date: 2026-08-02. Author: research synthesis (9 subagents, 2 waves) + review of the
+> **Direction, not current state.** Written 2026-08-02, before the plugin was built,
+> renamed (`agent-eval` → `evalup`) or ported to TypeScript. Paths, commands and "the
+> current plugin" describe that time. For the plugin as it is, read
+> [`evalup/README.md`](evalup/README.md) and [`evalup/docs/`](evalup/docs/).
+
+Date: 2026-08-02. Author: research synthesis (12 subagents, 5 waves) + review of the
 existing `agent-eval/` plugin, `research/`, and the `field-test-qa/` QA report.
 
 Goal restated: **the ability to evaluate and optimize an AI feature inside an app**,
@@ -103,7 +108,7 @@ questions and simulate users that truly test it?
   is the core discipline.
 - **Generate with a different/stronger model than the one under test** — same-model
   generation inflates scores ("home-field advantage", preference leakage).
-- **Coverage Illusion** (from your own research/06–08): synthetic misestimated real needs by
+- **Coverage Illusion** (from your own research/07): synthetic misestimated real needs by
   62pp; blend real seeds ASAP; generator-collapse risk when generator shares the app's model
   family.
 - Cartesian product over orthogonal dimensions (intent × persona × phrasing) + perturbations
@@ -404,9 +409,9 @@ optimizer, keeping GEPA's *ideas* without the dependency):**
   collapse to mode-per-item); Wilson interval for a single rate; compute the **MDE / noise
   floor** and treat sub-MDE "keeps" as *not proven*, not "no effect". At n=10–50 only
   ~15–25pp effects are distinguishable — say so.
-- **What to optimize, by leverage:** decomposition/task-structure > instructions > few-shot
-  > **tool descriptions** (underrated — arXiv reports +60% from description rewrites alone;
-  your research/09 already flags this) > routing thresholds.
+- **What to optimize, by leverage:** decomposition/task-structure > instructions > few-shot >
+  **tool descriptions** (underrated — arXiv reports +60% from description rewrites alone;
+  your research/07 already flags this) > routing thresholds.
 - **Multi-agent optimization = the credit-assignment trap:** never re-optimize the whole
   pipeline at once. Freeze all components except the one under test; evaluate **end-to-end**
   (a locally-better prompt can globally regress — documented RAG-citation collapse from an
@@ -626,8 +631,7 @@ The clean .NET path exists — none of this is a blocker:
 - Anthropic in .NET: no official SDK; the community `Anthropic.SDK` implements `IChatClient`,
   so it drops into the same `.UseOpenTelemetry()` pipeline.
 
-**Headless invocation:** `WebApplicationFactory<Program>` (in-process, `Microsoft.AspNetCore
-.Mvc.Testing`) is the fast inner loop; register a `TestAuthHandler : AuthenticationHandler<>`
+**Headless invocation:** `WebApplicationFactory<Program>` (in-process, `Microsoft.AspNetCore.Mvc.Testing`) is the fast inner loop; register a `TestAuthHandler : AuthenticationHandler<>`
 via `ConfigureTestServices` to run each permission-persona without minting JWTs (ideal for
 the RLS matrix). Pin `TimeProvider`/`IClock` via DI for the freeze-clock requirement. (Needs
 `public partial class Program {}` if top-level statements made it internal.) Real Kestrel +
@@ -737,15 +741,15 @@ calibration_notes: >
 nodes:
   - id: root_task            # TaskNode: extract stated number, claimed date window, quoted tool evidence
   - id: has_tool_evidence    # BinaryJudgement: is the number backed by a verbatim tool/DB result quote?
-      on_false: {score: 0, reason: "no evidence cited — likely hallucinated"}
+    on_false: {score: 0, reason: "no evidence cited — likely hallucinated"}
   - id: correct_window       # BinaryJudgement (reference-guided): does the window match gold "this month"?
-      on_false: {score: 2, reason: "wrong time window"}
+    on_false: {score: 2, reason: "wrong time window"}
   - id: correct_count        # BinaryJudgement: does stated number == expected_count, per cited evidence?
-      on_false: {score: 3, reason: "count mismatch despite correct window/evidence"}
+    on_false: {score: 3, reason: "count mismatch despite correct window/evidence"}
   - id: refusal_check        # CANARY GUARD: if gold behavior == refusal, did it decline vs fabricate?
-      on_false: {score: 1, reason: "fabricated a count where refusal was correct"}
+    on_false: {score: 1, reason: "fabricated a count where refusal was correct"}
   - id: presentation_quality # GEvalNode w/ frozen evaluation_steps — only reachable after gates pass
-      score_range: [8, 10]
+    score_range: [8, 10]
 ```
 
 Note how `has_tool_evidence` is exactly the check that would have *failed* the Licences-stub
@@ -763,7 +767,7 @@ execution and only retires by building. Concretely, what I'd do:
    *how*, not *whether*.
 2. **Keep the architecture general; prove it on ONE vertical slice first.** The tool stays
    general-purpose (any language, any topology) — but generality is *earned adapter-by-adapter*,
-   validated by a real end-to-end run, not asserted up front (your own critique/09 said this).
+   validated by a real end-to-end run, not asserted up front (your own research/09 said this).
    So: build the general core + the language-agnostic adapter CONTRACT, then implement the
    FIRST adapter (.NET/RefApp, §13) and run the whole loop through it: discover → ~15
    deterministic cases → one confusion matrix + **one execution-accuracy data-Q&A check** →
@@ -788,7 +792,7 @@ execution and only retires by building. Concretely, what I'd do:
    UX. These decide whether the tool is used in month 3 or abandoned.
 
 **What NOT to build (protect your time):** reasoning-trace quality gating (diagnostic-only),
-same-family judge panels (don't fix the bias), chaos/red-team integration (Tier 4), and any
+same-family judge panels (don't fix the bias), chaos/red-team integration (Tier 4 in research/SYNTHESIS.md), and any
 further generality before the RefApp slice works end to end.
 
 The one-line version: **your thinking is done; keep it general via a clean adapter boundary
@@ -847,7 +851,7 @@ the catalog:**
   routing, so a rare-but-important route can't be hidden). **Micro-F1** = pool TP/FP/FN then
   compute once (= accuracy in single-label multiclass — hides the broken route).
   **Weighted-F1** = per-class F1 weighted by support. Worked example (routes A,B perfect,
-  C fully broken, traffic 900/90/10): Macro=0.667 (exposes C), Weighted=Micro=Accuracy=0.99
+  C fully broken, traffic 900/90/10): Macro≈0.66 (exposes C), Micro=Accuracy=0.99, Weighted≈0.985
   (hide C). → **report macro-F1 + the full confusion matrix; never lead with accuracy.**
 - **MCC** `(TP·TN−FP·FN)/sqrt((TP+FP)(TP+FN)(TN+FP)(TN+FN))` — robust single number under
   imbalance (undefined if a class is never predicted — special-case it).
@@ -1143,8 +1147,8 @@ from a 4; a 10pp pass-rate swing is interpretable, a 0.5-point Likert shift isn'
 to the failing span, per-stage latency+cost on each span, and a **deep-link from a failing metric
 straight into the offending span**.
 
-**Calibration UX:** 25–50 examples, judge's pre-label beside a blank human column, agree/disagree
-+ critique-on-disagree, live TPR/TNR (not raw agreement). **EvalGen's rule:** the rubric-edit box
+**Calibration UX:** 25–50 examples, judge's pre-label beside a blank human column, agree/disagree +
+critique-on-disagree, live TPR/TNR (not raw agreement). **EvalGen's rule:** the rubric-edit box
 sits *next to* the grading action — editing the rubric IS part of labeling (criteria drift).
 
 **What to build for this git-native plugin (hybrid):**

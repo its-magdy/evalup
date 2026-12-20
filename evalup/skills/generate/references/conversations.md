@@ -24,7 +24,7 @@ every_turn:                            # optional: copied into each turn's expec
 expect:                                # the FINAL turn's checks, as for any case
   route: licences
   answer: { must_not_contain: ["which team"] }
-gating: false                          # until a baseline exists (generate SS3)
+gating: false                          # until a baseline exists (generate §3)
 ```
 
 - **Word turns so they do not depend on the reply's exact wording**, and put

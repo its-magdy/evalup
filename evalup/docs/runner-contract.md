@@ -314,7 +314,7 @@ beyond the health check.
      runs in its own process group (session), and the group is killed
      (SIGKILL) at the timeout and after the command exits. A process that
      left the group (`setsid`, a daemon) is out of reach and may outlive the
-     call. Each pipe is drained by a thread that owns its descriptor, and
+     call. Each pipe has its own reader, which owns its descriptor, and
      the runner gives the pipes 2 s past the command's exit (or the kill) to
      close, so a call takes at most `timeout_s` + 2 s. A stdout still open
      then is a failed call; a held stderr is ignored. The wait after SIGKILL
@@ -476,12 +476,8 @@ generate time.
 
 ### 5.1 Invoking a scorer
 
-```python
-proc = subprocess.run(
-    [sys.executable, str(scripts_dir / script), *argv],
-    capture_output=True, text=True, timeout=plan["scoring"]["scorer_timeout_s"],
-)
-```
+Each scorer is a subprocess (`_common.scriptArgv`: Bun on
+`scripts/<scorer>.ts`), output captured, timeout `scoring.scorer_timeout_s`.
 
 - **Parse `proc.stdout` as JSON on every return code, including 2.** The
   scorers' error contract puts errors on **stdout** as `{"error": "..."}` and
@@ -1127,10 +1123,10 @@ JSON bytes in a `.yaml` file.
 ```jsonc
 {
   "schema_version": 1,                    // _common.SCHEMA_VERSION: this file's own layout (#38)
-  "run_id": "smoke-20260818T183920Z",     // top-level key, not just the directory name (§5 CI gate reads it here)
+  "run_id": "smoke-20260818T183920Z",     // top-level key, not just the directory name (run §6's CI gate reads it)
   "mode": "smoke", "k": 1, "gate": "soft", "selecting_split": "smoke",
   "started_at": "2026-08-18T18:39:20Z",
-  "harness_version": "0.1.0",             // from _common.HARNESS_VERSION, never invented by the caller; provenance
+  "harness_version": "0.4.1",             // from _common.HARNESS_VERSION, never invented by the caller; provenance
   "scoring_version": 1,                   // from _common.SCORING_VERSION: the comparability key (§5.6)
   "plan_sha256": "…",                     // canonical JSON of the plan; resume compares this
   "runner_version": 1,
@@ -1225,11 +1221,11 @@ close the gate. `summary.gating_failures` counts cases with `gating: true` and
 
 ### `results.json`
 
-The machine-readable summary §5's CI gate reads. `run_id`, `harness_version`,
+The machine-readable summary run §6's CI gate reads. `run_id`, `harness_version`,
 `scoring_version` and `dataset_version` are echoed from the manifest.
 
 ```jsonc
-{"run_id": "…", "harness_version": "0.1.0", "scoring_version": 1, "dataset_version": 1, "mode": "smoke",
+{"run_id": "…", "harness_version": "0.4.1", "scoring_version": 1, "dataset_version": 1, "mode": "smoke",
  "cases": [{"case_id": "…", "verdict": "pass", "gating": true,
             "layers": {"http": "pass", "answer": "pass", "trajectory": "unscorable"},
             "latency_s": 6.68,

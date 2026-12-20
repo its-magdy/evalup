@@ -20,8 +20,7 @@ existing annotations JSONL into one self-contained static HTML file: a trace
 list + live taxonomy sidebar on the left, the selected trace's span tree
 (router decision → tool call+args → result → final answer), expected-vs-actual
 word diff, and per-stage latency/cost on the right, and a pass/fail +
-critique bar pinned at the bottom. See the script's own docstring for the
-exact record shape it reads.
+critique bar pinned at the bottom.
 
 **Which files it reads.** A directory scan defaults to `*.json` at the top
 level and keeps only files carrying at least one case-record field, so a run
@@ -37,11 +36,11 @@ never stage a filtered copy by hand. For any other nested layout pass `--glob`.
 The glob is explicit rather than
 recursive-by-default because `cases/<case-id>/` also holds `response.json`,
 which carries the same `case_id` and would otherwise double every case. This
-paragraph and the script's docstring are the contract: if `run` changes where
+paragraph is the contract: if `run` changes where
 it writes records, change it here too.
 
 **The seal.** A sealed holdout case's `request.json`/`response.json` are exactly
-the content `run/SKILL.md` §4 keeps out of the report and out of
+the content `run/SKILL.md` §5 keeps out of the report and out of
 `results.json`'s rows, and putting one on a review page spends a look against
 the N=5 reseal budget without going through `analyze --unseal`. Pointed at a run
 directory the viewer drops every case whose `verdict.json` says `holdout: true`
@@ -76,7 +75,7 @@ lines that have the first of them:
 ```
 
 `rubric_version` and `judge_model_id` are what let a calibration back a
-run-time verdict (`docs/judge-run.md` §6): `score_agreement.ts` groups on
+run-time verdict (`${CLAUDE_PLUGIN_ROOT}/docs/judge-run.md` §6): `score_agreement.ts` groups on
 `(rubric_id, rubric_version, judge_model_id)`, and a group without both
 counts as before but calibrates nothing at run time.
 
@@ -149,7 +148,7 @@ The tradeoff: annotations are lost if the tab closes before exporting (no
 autosave), and two reviewers can't see each other's labels live. Both are
 acceptable for a solo/small-team file-based workflow; if a team outgrows this
 (concurrent reviewers, needs autosave), the natural upgrade is the sidecar
-option — a `python3 -m http.server`-adjacent tiny script that appends POSTed
+option — a tiny local HTTP script that appends POSTed
 annotations straight to the JSONL — deliberately not built yet because
 nothing in the field-tested workflow has needed it.
 
@@ -205,7 +204,7 @@ disagreement. Score the pass with
 <state>/judge/calibration.json` — it computes each rubric's TPR/TNR/κ from
 these lines and writes the sidecar the runner reads, which is what makes
 `judge.status` a derived fact instead of a flag someone typed. Its bars are
-flags (its docstring says where each default comes from): `--tpr-floor` /
+flags (`evalup score-agreement --help`): `--tpr-floor` /
 `--tnr-floor` 0.90, `--kappa-floor` 0.60, `--min-labeled` 100,
 `--min-per-class` 10 (human PASS and human FAIL each); `--confidence` 0.95
 sets the reported exact intervals and gates nothing. Change a bar only with
@@ -228,7 +227,7 @@ spend the critique:
 
 1. **Judge few-shots.** A critique detailed enough to explain *why* a verdict
    was right or wrong, spliced as an `<input><output><critique>` example into
-   the judge prompt, is the single measured lever for judge-human agreement
+   the judge prompt, is the single measured lever for judge-human agreement.
    Write critiques as if they'll be read by the judge, not
    just by you.
 2. **New regression cases.** Every axial category that gets a name should

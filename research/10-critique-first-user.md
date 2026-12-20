@@ -21,7 +21,7 @@ Persona: mid-level dev, half-finished router+domain app (FastAPI, prompts as Pyt
 8. **User will not review 100 cases (9pm, skims 15, accepts all → ~10-15% wrong labels = permanent noise floor).** → disagreement sampling: surface only ~20 suspicious cases (generator uncertain OR app's answer disagrees with label); 15-minute review users actually do.
 9. Expected trajectories are a spec the user doesn't possess; generator inferring them from code = grading app against itself. → default multistep cases to end-state/answer + policy assertions; exact trajectories only where human-specified.
 10. Adversarial cases 500-crash the half-built app → sea of red, demoralizing. → "crash rate" as its own metric (valuable pre-launch!); categories markable "tracked, not gating."
-11. No pre-run cost/time estimate. → 3-case probe → "$~14, ~25min, proceed?"; --smoke as everyday default.
+11. No pre-run cost/time estimate. → 3-case probe → "~$14, ~25 min, proceed?"; --smoke as everyday default.
 12. Timestamp-based trace matching = plausible wrong numbers. → HARD-FAIL on heuristic correlation; offer to patch app to echo traceparent.
 13. "Trajectory precision 0.72" is decoration without threshold/comparison/exemplars + which matcher produced it.
 14. **Judge calibration will be deferred indefinitely; nothing visibly changes when skipped.** → watermark every judge number PROVISIONAL until calibrated; `/optimize` REFUSES uncalibrated judge objectives; labeling = 15-min flow (judge pre-sorts, shows reasoning, agree/disagree/edit-rubric per case). Rubric-editing-while-grading must be discoverable, not homework.

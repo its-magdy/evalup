@@ -6,8 +6,8 @@ the owner approved §7 decision 1 (2a only), and **2a is built**:
 `skills/generate/references/simulate.md`. Where the build settled something
 this note left open (the stop reply's `goal`, flag codes, the per-app
 ledger, the reproduce check's definition, the identity key without the
-scenario hash), those scripts' docstrings say what it does. 2b–2d are not
-built, and 2a ran live on 2026-11-29 (PR #183: 32 transcripts, 9
+scenario hash), those scripts' docstrings say what it does. 2b is built, report-only, behind `--experimental-simulate`
+(`multi-turn-phase2b.md`); 2c–2d are not built, and 2a ran live on 2026-11-29 (PR #183: 32 transcripts, 9
 replays reproduced at k = 3, flags 0 of 5 real; decision 5's bar (ii)
 not met). Bar (ii) as amended was met on 2026-11-30 (decision 5), and
 2b is reopened for design only: see
@@ -197,7 +197,7 @@ as `pass`, and the best scripted outcome is
 reason string, not a new verdict. It only ever makes a case less passing,
 and only a case kind that does not exist yet; it matters from 2b, since in
 2a the runner never runs a simulated case. (`final_turn_certifies`,
-`run_cases.ts:1725`, returns `pass` when any final-turn layer other than
+`run_cases.ts`, returns `pass` when any final-turn layer other than
 `http`/`loops` passes, and an `answer` layer with only `must_not_contain`
 is graded.) A simpler 2b alternative is to give a simulated case no case
 verdict at all, only findings; §7 decision 3 covers both. A `fail` comes from a checkpoint in the
