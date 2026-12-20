@@ -836,6 +836,10 @@ export function scriptArgv(scriptPath: string): string[] {
 /** The key scripts/evalup.ts sets on globalThis to the path of the CLI it dispatches to, before importing it. */
 export const DISPATCHED = Symbol.for("evalup.dispatched");
 
+/** The key scripts/evalup.ts sets beside DISPATCHED to the command a user typed (`evalup gate`), so the CLI's usage
+ * and error lines name that command rather than its file (_argparse's default prog). */
+export const DISPATCHED_PROG = Symbol.for("evalup.dispatched-prog");
+
 /** Whether the module whose `import.meta` this is runs as the program: started directly (`bun x.ts`, Bun's
  * `import.meta.main`), or imported by scripts/evalup.ts (bin/evalup) as the subcommand it runs, the start Python's
  * dispatcher made by exec. Every CLI's entry block is `if (isMain(import.meta))`, so both starts run the same code,

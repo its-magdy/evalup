@@ -48,6 +48,16 @@ function triple(p: RunResult): [number, string, string] {
   return [p.code, p.stdout, p.stderr];
 }
 
+/** A direct start's triple as bin/evalup gives it: the usage and error lines name the command typed (`evalup gate`),
+ * not the file (`gate.ts`); nothing else differs. */
+function asCommand(p: RunResult, script: string): [number, string, string] {
+  const file = `${stem(script)}.ts`;
+  const command = `evalup ${stem(script).replaceAll("_", "-")}`;
+  const fix = (text: string): string =>
+    text.replaceAll(`usage: ${file} `, `usage: ${command} `).replaceAll(`\n${file}: error: `, `\n${command}: error: `);
+  return [p.code, fix(p.stdout), fix(p.stderr)];
+}
+
 function isExecutable(path: string): boolean {
   try {
     accessSync(path, constants.X_OK);
@@ -110,7 +120,7 @@ describe("TestDispatcher", () => {
       const want = await direct(script, ["--help"]);
       assertEqual(got.code, 0, got.stderr);
       assertTrue(strip(got.stdout));
-      assertEqual(triple(got), triple(want));
+      assertEqual(triple(got), asCommand(want, script));
     });
   });
 
@@ -125,7 +135,8 @@ describe("TestDispatcher", () => {
     const got = await runBin(["gate"]);
     const want = await direct("gate", []);
     assertEqual(got.code, 2);
-    assertEqual(triple(got), triple(want));
+    assertEqual(triple(got), asCommand(want, "gate"));
+    assertIn("evalup gate: error: ", got.stderr);
   });
 
   test("test_arguments_and_stdin_reach_the_script_untouched", async () => {
@@ -137,14 +148,14 @@ describe("TestDispatcher", () => {
     assertEqual(got.code, 2);
     assertIn(odd, got.stdout);
     let want = await direct("validate_cases", argv);
-    assertEqual(triple(got), triple(want));
+    assertEqual(triple(got), asCommand(want, "validate_cases"));
     // stdin reaches the script: `--cases -` lints what is piped in.
     const suite = '{"cases": [{"category": "happy"}]}';
     got = await runBin(["validate-cases", "--no-capabilities", "--cases", "-"], BIN, { input: suite });
     want = await direct("validate_cases", ["--no-capabilities", "--cases", "-"], { input: suite });
     assertEqual(got.code, 1);
     assertIn('"missing_id"', got.stdout);
-    assertEqual(triple(got), triple(want));
+    assertEqual(triple(got), asCommand(want, "validate_cases"));
   });
 
   test("test_finds_the_scripts_through_a_symlink", async () => {
@@ -155,7 +166,7 @@ describe("TestDispatcher", () => {
     symlinkSync(BIN, link);
     const proc = await runBin(["stats", "--help"], link, { env: { CLAUDE_PLUGIN_ROOT: null }, cwd: tmp });
     assertEqual(proc.code, 0, proc.stderr);
-    assertIn("usage: stats.ts ", proc.stdout);
+    assertIn("usage: evalup stats ", proc.stdout);
   });
 
   test("test_the_working_directory_and_bun_options_change_nothing", async () => {
@@ -170,8 +181,8 @@ describe("TestDispatcher", () => {
     writeFileSync(join(tmp, ".env"), "EVALUP_SEEN_DOTENV=1\n");
     const got = await runBin(["stats", "--help"], BIN, { env: { BUN_OPTIONS: `--preload ${join(tmp, "pre.ts")}` }, cwd: tmp });
     const want = await direct("stats", ["--help"]);
-    assertEqual(triple(got), triple(want));
-    assertIn("usage: stats.ts ", got.stdout);
+    assertEqual(triple(got), asCommand(want, "stats"));
+    assertIn("usage: evalup stats ", got.stdout);
   });
 
   test("test_a_relative_start_with_cdpath_set_finds_the_plugin", async () => {

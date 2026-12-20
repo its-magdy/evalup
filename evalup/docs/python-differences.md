@@ -34,7 +34,8 @@ What can differ, and only this:
 ## Text on stderr, and the help
 
 1. **`--help`**, the `usage:` block included: line wrapping, the program
-   name (`usage: stats.ts`, not `stats.py`), the order of the usage
+   name (`usage: evalup stats` through `bin/evalup`, `usage: stats.ts`
+   started directly; never `stats.py`), the order of the usage
    synopsis (positionals may come before the options), and a command with
    subcommands lists their names without Python's one-line blurbs. Argument abbreviations
    (`--out` for `--output`) are not accepted. Errors stay `usage:` and

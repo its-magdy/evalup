@@ -30,7 +30,9 @@ says when a release bumps it.
   say `evalup gate`, `evalup run-cases --verify`, `evalup convert-suite`.
   Recorded data is unchanged (a verdict row still says
   `"scorer": "score_routing.py"`), so old runs still verify and compare.
-  `evalup convert-suite --help` no longer says it needs PyYAML.
+  `evalup convert-suite --help` no longer says it needs PyYAML. The
+  `usage:` and `error:` lines name the command too (`usage: evalup gate`,
+  `evalup gate: error: …`), not the file (`gate.ts`).
 - **`judge-run merge` says what its counts count.** Its `summary` read
   "selected: 1, unjudged: 1, provisional: 1" when the unjudged case was one
   never selected (already failing). `summary` is unchanged; merge's stdout
