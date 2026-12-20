@@ -16,8 +16,8 @@ it without Claude.
 On top of the layered scores: business rules scored by id against their
 sources, canaries that abort a drifting run, refused diffs between runs that
 cannot be compared, and an optimizer that edits prompts in your app's own
-source behind a keep/revert gate on a sealed holdout (not yet proven on a
-live app, #27). How that sits beside deepeval, promptfoo, RELAI and
+source behind a keep/revert gate on a sealed holdout (one edit kept on a
+live app so far, #27). How that sits beside deepeval, promptfoo, RELAI and
 evals-skills is in the [repository README](../README.md#neighbours).
 
 ---
@@ -94,25 +94,37 @@ can see differ is listed in `docs/python-differences.md`.
 
 ## Installation
 
-The latest release is **v0.4.0**. It is not listed in a public plugin
-marketplace yet, so install it from a clone of the tag. Leave out
-`--branch v0.4.0` to track `main` instead.
+The latest release is **v0.4.0**. This repository is its own plugin
+marketplace, so Claude Code installs it straight from GitHub. Leave out
+`#v0.4.0` (or `--branch v0.4.0` below) to track `main` instead.
 
-**Load it for one session:**
+**Install from GitHub**, so every session has it:
+
+```bash
+claude plugin marketplace add its-magdy/evalup#v0.4.0
+claude plugin install evalup@evalup
+```
+
+In a session, the same steps are `/plugin marketplace add
+its-magdy/evalup#v0.4.0` and `/plugin install evalup@evalup`; then start a
+new session or run `/reload-plugins`, and type `/evalup:start
+path/to/your/app`.
+
+**Or load a clone for one session:**
 
 ```bash
 git clone --branch v0.4.0 https://github.com/its-magdy/evalup.git evalup-repo
 claude --plugin-dir ./evalup-repo/evalup
 ```
 
-**Or install it through the repo's marketplace**, so every session has it:
+**Or install a clone through its marketplace:**
 
 ```bash
 claude plugin marketplace add ./evalup-repo
 claude plugin install evalup@evalup
 ```
 
-Check the install without starting a session:
+Check a clone without starting a session:
 
 ```bash
 evalup-repo/evalup/bin/evalup stats --version
@@ -487,7 +499,9 @@ versions. Diffs between incomparable runs are refused.
   `provisional` verdicts with their quotes, or `calibrated` ones once
   `/evalup:analyze --label` has measured the rubric on the same judge model,
   but none of them is in a pass rate, `gate.ts` or an optimize objective
-  until a live calibration has been measured (#27).
+  until a live calibration (at least 100 labelled pairs, `docs/judge-run.md`
+  §6) has been measured and its bar decided (§8). #27's live check stopped
+  at 20 model labels.
 - **Business rules are reported by id, script first.** discover records
   each rule with its quote, source, date and status; a case lists the
   rules its answer is checked against in `expect.answer.rules`. A rule a

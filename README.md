@@ -29,18 +29,41 @@ What it is built around:
   prompt at a time in your app's own source and keeps the edit only if, on a
   holdout it never tuned on, the posterior probability that it is better is
   at least 0.95 and it moved more cases than re-running the unchanged app
-  does. Otherwise git reverts it. You approve every kept edit.
+  does. Otherwise evalup restores the files it saved before the edit. You
+  approve every kept edit.
 
-**Not proven yet:** the live proof
-([#27](https://github.com/its-magdy/evalup/issues/27)) is still running. The
-tool-use layers have produced their first verdicts on a live app; the
-run-time judge and a full optimize loop have not. Judged verdicts are
-provisional and never gate. Known gaps are in
+**What a live app has shown:** the live proof
+([#27](https://github.com/its-magdy/evalup/issues/27), closed 2026-11-27)
+scored the tool-use layers from a real app's stream, kept one optimize edit
+on a 45-case sealed holdout (P = 0.994; its training run was not positive),
+and ran scripted conversations. The judge agreed with model labels on 19 of
+20 cases; judged verdicts never gate in this version, and a gate on them
+waits for a live calibration of at least 100 labelled pairs. Known gaps are in
 [`evalup/README.md`](evalup/README.md#limits); how evalup sits beside
 deepeval, promptfoo, RELAI and evals-skills is [below](#neighbours).
 
+## Quick start
+
+You need Claude Code and [Bun](https://bun.sh) 1.4.3 or newer on `PATH`
+(`curl -fsSL https://bun.sh/install | bash`). Install the plugin from GitHub:
+
+```bash
+claude plugin marketplace add its-magdy/evalup#v0.4.0
+claude plugin install evalup@evalup
+```
+
+Inside a session the same two steps are `/plugin marketplace add
+its-magdy/evalup#v0.4.0` and `/plugin install evalup@evalup`. Leave out
+`#v0.4.0` to track `main`. Then start a new session (or run
+`/reload-plugins`) and point it at your app:
+
+```
+> /evalup:start path/to/your/app
+```
+
 ---
 
+- [Quick start](#quick-start)
 - [Prerequisites](#prerequisites)
 - [Installation](#installation)
 - [Usage](#usage)
@@ -58,20 +81,25 @@ deepeval, promptfoo, RELAI and evals-skills is [below](#neighbours).
 - **Claude Code**
 - **[Bun](https://bun.sh) 1.4.3+** on `PATH`: every evalup command runs on
   it, with nothing else to install (no Python since 0.4.0).
-- **An app you can call**: an HTTP endpoint that returns one JSON body, or a
-  Python `module:callable` (that one runs on your app's own Python 3.9+).
-- **Optional:** OpenTelemetry GenAI traces exported to a file. Without them,
-  routing and answer checks still score; tool use, trajectory and cost need them.
+- **An app you can call**: an HTTP endpoint that returns one JSON body or a
+  server-sent event stream, a command that takes JSON on stdin and replies
+  on stdout, or a Python `module:callable` (the one case that needs Python:
+  your app's own, 3.9+).
+- **Optional:** tool calls the reply itself carries (an AG-UI stream, or a
+  list in the JSON body), or OpenTelemetry GenAI traces in a file or in
+  Jaeger. Without them, routing and answer checks still score; tool use,
+  trajectory and cost need them.
 
 No judge API key is needed. Judging and judge calibration use Claude Code
-subagents; runs report judged layers as not measured.
+subagents; judged verdicts are shown as provisional and never gate.
 
 ---
 
 ## Installation
 
-Clone the latest release, **v0.4.0** (leave out `--branch v0.4.0` to track
-`main` instead):
+The [Quick start](#quick-start) installs from GitHub. To install from a
+clone instead (for the demo below, CI, or one session), clone the latest
+release, **v0.4.0** (leave out `--branch v0.4.0` to track `main` instead):
 
 ```bash
 git clone --branch v0.4.0 https://github.com/its-magdy/evalup.git evalup-repo
