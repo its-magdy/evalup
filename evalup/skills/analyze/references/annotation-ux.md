@@ -204,7 +204,7 @@ disagreement. Score the pass with
 <state>/judge/calibration.json` — it computes each rubric's TPR/TNR/κ from
 these lines and writes the sidecar the runner reads, which is what makes
 `judge.status` a derived fact instead of a flag someone typed. Its bars are
-flags (`evalup score-agreement --help`): `--tpr-floor` /
+flags (defaults in `scripts/score_agreement.ts`): `--tpr-floor` /
 `--tnr-floor` 0.90, `--kappa-floor` 0.60, `--min-labeled` 100,
 `--min-per-class` 10 (human PASS and human FAIL each); `--confidence` 0.95
 sets the reported exact intervals and gates nothing. Change a bar only with

@@ -183,7 +183,7 @@ today.
 | Case format, `every_turn`, checkpoints | Unchanged. No new case key; `assistant:` stays reserved. |
 | Single-turn cases | `<history>` holds the one user entry, so the body has today's shape and the verdict is the same. |
 | §0's skip | Unchanged: `input.messages` with a system or assistant entry is still `skipped`. Sending it would be a seeded history (§6). |
-| Stop rule, union, `final_turn_certifies` | Unchanged, plus §3.4's stop, which forces `unscored` the way `session_missing` does. |
+| Stop rule, union, `finalTurnCertifies` | Unchanged, plus §3.4's stop, which forces `unscored` the way `session_missing` does. |
 | Retries | Unchanged: any retryable outcome restarts from turn 1. `H` is per attempt, so a reply from an abandoned attempt is never carried, and every id is fresh. Re-sending only the failed turn would be safe for a truly stateless app, but `style: none` does not prove the app stores nothing (`memory: user`), and one rule is easier to trust. |
 | Repeats, resume | Unchanged: a repeat or a redone case builds its own `H`. |
 | Traces | Unchanged: each turn's trace comes from that turn's own response. |

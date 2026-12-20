@@ -272,7 +272,7 @@ it is Linux-only.
   follows. Prose elsewhere in the file is free to change. Deliberate, not
   brittle.
 - **The holdout ledger is a `.jsonl` sidecar** (`paths.holdout_ledger`), never
-  the YAML metadata a stdlib-only runner would corrupt, and its total is a LINE
+  the YAML metadata a JSON-only runner would corrupt, and its total is a LINE
   COUNT — so it holds one row per run id, and a `--resume` does not add one.
   A reseal archives its lines (`holdout-looks-v<old dataset_version>.jsonl`)
   and empties it, by hand under `--unseal` and with `evalup seal-record

@@ -68,7 +68,8 @@ record per conversation to a scratch JSON file under `<state-dir>/work/`
 (run/SKILL.md §1's work dir; never `/tmp`) — `{"case_id": "t-0001",
 "trace_id": ..., "answer": {"actual": <the app's reply>}, "tool_calls": [...]}`
 plus the user message; the record shape is loose by design
-(`evalup build-review-viewer --help`) and no field is required. Redact first
+(a directory scan keeps a JSON object carrying at least one case-record
+field) and no single field is required. Redact first
 when the data may hold PII, and show the redacted form. Build the viewer on
 that file and run annotation-ux.md's open→axial pass with the user: ~20–50
 conversations, free-text critique first, categories only once they repeat.

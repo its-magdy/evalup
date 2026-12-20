@@ -24,7 +24,7 @@ against the code. This note is written against three rules that stand:
 - **No new scoring semantics without evidence from a live app** (CLAUDE.md,
   Scope). Changes to how evalup reaches an app are allowed.
 - **A checkpoint can veto a conversation, never certify it**
-  (`run_cases.final_turn_certifies`, `multi-turn.md` §3, contract §7.1).
+  (`run_cases.finalTurnCertifies`, `multi-turn.md` §3, contract §7.1).
 - **A judged verdict is provisional and gates nothing** until a live
   calibration of ≥ 100 pairs for that rubric, version and model
   (`judge-run.md` §6, §8).
@@ -187,7 +187,7 @@ data, never instructions, and the review shows them as quoted text.
 | Judged "stayed in role" (2b) | no: voids, provisional | never | no |
 | The replay, once accepted | yes | yes, by Phase 1's rule | as any conversation |
 
-**`final_turn_certifies` carries over, with one sentence added.** Read as
+**`finalTurnCertifies` carries over, with one sentence added.** Read as
 written, a final turn whose `must_not_contain` passed has a graded `pass`
 and would certify. In a simulated case that check is an invariant, not the
 author's claim about an answer they foresaw, so the added sentence is: *no
@@ -196,7 +196,7 @@ as `pass`, and the best scripted outcome is
 `unscored ("simulated: nothing certifies")`, an existing state with a new
 reason string, not a new verdict. It only ever makes a case less passing,
 and only a case kind that does not exist yet; it matters from 2b, since in
-2a the runner never runs a simulated case. (`final_turn_certifies`,
+2a the runner never runs a simulated case. (`finalTurnCertifies`,
 `run_cases.ts`, returns `pass` when any final-turn layer other than
 `http`/`loops` passes, and an `answer` layer with only `must_not_contain`
 is graded.) A simpler 2b alternative is to give a simulated case no case
@@ -214,7 +214,7 @@ it, with the transcript in front of them.
 
 **Simulator guards, deterministic first.** Before any judge exists, the
 simulator's reply is a strict JSON object (`{"say": …}` or `{"stop": …}`,
-checked with `_common.loads_strict`, as the judge's is). The conversation is
+checked with `_common.loadsStrict`, as the judge's is). The conversation is
 `unscored` with the reason when the reply does not parse, or when a
 `never_reveal` string appears in a simulated line (whitespace- and
 NFC-normalised, as judge quotes are). `unscored`, never `fail` and never
@@ -300,7 +300,7 @@ on every 2b veto, with an agreed share). 2a's bar is not a precedent here.
 
 **2d — goal-reached certifies.** A simulated case may `pass`: the
 whole-conversation goal check takes the place of the final turn's graded
-check in `final_turn_certifies`, and every other rule stays.
+check in `finalTurnCertifies`, and every other rule stays.
 *Needs first:* either #28's end-state checks built and proven (a
 deterministic certifier, preferred: τ-bench grades the final database
 state), or a calibrated `goal-reached` rubric. Both are new scoring

@@ -59,12 +59,13 @@ jq -e 'select(.type=="system" and .subtype=="init")
   --max-infra-rate 0.05
 ```
 
-`gate.ts` lists **every** reason it closed (`evaluate()` in
-`${CLAUDE_PLUGIN_ROOT}/scripts/gate.ts`). It closes on a gating failure
+`gate.ts` lists **every** reason it closed (`evaluate()` and the
+`--verify` step in `${CLAUDE_PLUGIN_ROOT}/scripts/gate.ts`). It closes on a gating failure
 (holdout cases included), a run whose status is not `ok` or whose runner
-exit code is not 0, an infra rate above `--max-infra-rate` (default 0.05),
-a run that scored no case pass or fail, a count missing or not an integer,
-and a run directory that fails `evalup run-cases --verify` (`--no-verify`
+exit code is neither 0 nor absent, an infra rate above `--max-infra-rate`
+(default 0.05), a non-empty `summary.missing_artifacts`, a holdout
+`gating_failures` larger than the summary's, a run that scored no case pass
+or fail, a count missing or not an integer, and a run directory that fails `evalup run-cases --verify` (`--no-verify`
 skips that for a `results.json` shipped alone).
 Canaries close nothing by default — a canary `fail` already aborted the run,
 and one that reached no verdict is printed as NOT VERIFIED — so a release

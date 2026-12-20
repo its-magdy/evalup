@@ -479,16 +479,16 @@ generate time.
 Each scorer is a subprocess (`_common.scriptArgv`: Bun on
 `scripts/<scorer>.ts`), output captured, timeout `scoring.scorer_timeout_s`.
 
-- **Parse `proc.stdout` as JSON on every return code, including 2.** The
+- **Parse its stdout as JSON on every return code, including 2.** The
   scorers' error contract puts errors on **stdout** as `{"error": "..."}` and
   signals failure with exit 2 (`_common.die`).
-- `rc == 0` → store the parsed object verbatim as that layer's value in
+- Exit 0 → store the parsed object verbatim as that layer's value in
   `verdict.json` under `layers.<name>`. The runner reads only `verdict` out of
   it for rollup; it invents no fields and drops none.
-- `rc == 2` → layer verdict `error`, with `scorer`, `argv`, and the scorer's
+- Exit 2 → layer verdict `error`, with `scorer`, `argv`, and the scorer's
   `error` string recorded. The case rolls up to `unscored`. Increment
   `summary.scorer_errors`. The run **continues** but exits 7 at the end (§11).
-- Timeout or unparseable stdout → same as `rc == 2`, with the reason recorded.
+- Timeout or unparseable stdout → same as exit 2, with the reason recorded.
 
 ### 5.2 `score_routing.ts` is run-level
 
@@ -922,7 +922,7 @@ layers**, keyed `t<n>.<layer>`. The rollup strips the prefix before checking
 **A checkpoint can veto, never certify:** a union `pass` stands only when the
 final turn has a `pass` on a layer other than `http`/`loops`, or when no layer
 but those is applicable on any turn; otherwise the case is `unscored`
-(`final_turn_certifies`). A scorer error on any sent turn makes the case
+(`finalTurnCertifies`). A scorer error on any sent turn makes the case
 `unscored` even beside a later turn's `fail`, by rule 4's order.
 
 **Retries restart the whole conversation.** Any retryable outcome on any turn

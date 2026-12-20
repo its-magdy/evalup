@@ -295,8 +295,8 @@ ruff check --config ruff.toml .                          # --config is required
   2026-11-19; it replaced the blanket runner/scorer freeze of 2026-09).
   Changes to how evalup reaches an app (transport, intake) are allowed —
   that is what lets the run-time judge (#23) and reach (#39) proceed.
-  Multi-turn Phase 1 and phase 2a are built; 2b–2d and the rest of §9 are
-  not. The roadmap is issue #32, worked in step order.
+  Multi-turn Phase 1, 2a and 2b (report-only, `--experimental-simulate`)
+  are built; 2c–2d and the rest of §9 are not. The roadmap is issue #32, worked in step order.
 - **Out of plan by decision:** RAG/retrieval scoring, and the five "ideas worth
   stealing" from the 2026-08 review. Those are a greenfield wave, not
   remediation. Five reserved case fields wait for a scorer that reads them —

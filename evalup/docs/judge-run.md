@@ -166,7 +166,7 @@ one verdict per criterion instead of one node) and the reply contract
 below. Its rule 0 already restricts it to the named paths. Rule 1 keeps
 reasoning first, so the message is prose followed by one JSON object, and
 `record` extracts **the last JSON object in the message** (a top-level
-`{…}` that parses strictly with `_common.loads_strict`); a message with no
+`{…}` that parses strictly with `_common.loadsStrict`); a message with no
 such object is `unjudged ("no structured output")`. `model_id` is copied
 from the judge's own environment, the line Claude Code's system prompt
 gives a subagent stating its exact model id; a judge that has no such line
@@ -398,7 +398,7 @@ live calibration and the owner has decided its bar. Nothing in v1 reads a
   `answer.txt`. Criteria apply to the case-level `answer.txt`, which is the
   deciding turn (contract §6) and for a selected conversation the last one,
   unless a question names an earlier turn. The runner's
-  `final_turn_certifies` is a rollup rule and plays no part in the judge's
+  `finalTurnCertifies` is a rollup rule and plays no part in the judge's
   fold. A conversation that stopped early has a `fail` or `infra_*` row and
   is not selected by default.
 - **Repeats (`k > 1`).** The case-level files are the representative
