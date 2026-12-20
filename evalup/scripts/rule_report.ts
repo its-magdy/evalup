@@ -385,8 +385,12 @@ function ruleWords(rule: Dict): [Set<string>, Set<string>] {
     let word = "";
     const endWord = (): void => {
       const w = normTool(word);
+      const raw = word;
       word = "";
-      if (!w) return;
+      if (!w) {
+        if (raw) run = [];  // a standalone - or _ ("lookup - order") ends a phrase, as punctuation does
+        return;
+      }
       words.add(w);
       run.push(w);
       for (let i = Math.max(0, run.length - MAX_NAME_WORDS); i < run.length; i++) phrases.add(run.slice(i).join(""));
@@ -708,9 +712,10 @@ export function main(argv: string[]): number {
   ap.addArgument("--cases", {
     help: "the run's cases (its plan.json, or the suite or converted.json it was planned from): a rule with no " +
       "check that a case covers without listing it in expect.answer.rules is credited with that case's " +
-      "trajectory verdict when the case asserts expect.tools and a word of the rule's own text (rule or quote) is " +
-      "one of those tools (compared lowercase, _ - and spaces dropped): a pass always, a fail only when the " +
-      "failure names one of the rule's tools, else the case is shown as possibly related evidence, as it is for a " +
+      "trajectory verdict when the case asserts expect.tools and a run of 1-4 words of the rule's own text (rule or " +
+      "quote) spells one of those tools (compared lowercase, _ - and spaces dropped; punctuation, or a standalone _ " +
+      "or -, ends a run): a pass only when every repeat's check asserted each tool the rule names, a fail only " +
+      "when the failure names one of the rule's tools, else the case is shown as possibly related evidence, as it is for a " +
       "rule that says only \"tool\" (never a verdict or a gate); a rule naming nothing stays not checked and says " +
       "so. Only cases whose sha256 the run's manifest records",
   });

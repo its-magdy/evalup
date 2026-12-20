@@ -676,8 +676,10 @@ describe("TestToolsThroughCovers", () => {
     caseDir("c-2", { trajectory: trajectory("fail", ["lookup_order"]) }, expectDoc, { verdict: "fail" });
     const more = [rule("spaced", { extra: { rule: "Call lookup order before answering", quote: "" } }),
       rule("inside", { extra: { rule: "never reorder the items", quote: "" } }),
-      rule("split", { extra: { rule: "check the lookup. Order matters", quote: "" } })];
-    const covers = ["spaced", "inside", "split"];
+      rule("split", { extra: { rule: "check the lookup. Order matters", quote: "" } }),
+      rule("dash", { extra: { rule: "check the lookup - order matters", quote: "" } }),
+      rule("under", { extra: { rule: "check the lookup _ order matters", quote: "" } })];
+    const covers = ["spaced", "inside", "split", "dash", "under"];
     const [rules] = await reportWith(more, "--cases", plan([planCase("c-1", covers, expectDoc),
       planCase("c-2", covers, expectDoc)]));
     assertEqual([at(rules.get("spaced"), "verdict"), at(rules.get("spaced"), "tools", "pass"),
@@ -687,6 +689,11 @@ describe("TestToolsThroughCovers", () => {
     const split = rules.get("split") as Dict;
     assertEqual([at(split, "verdict"), at(split, "gating_failures")], ["pass", []]);
     assertEqual((at(split, "tools_evidence") as Dict[]).map((e) => at(e, "case_id")), ["c-2"]);
+    // A standalone - or _ ends a phrase too (Sol's confirm pass): c-2's lookup_order failure is not theirs.
+    for (const id of ["dash", "under"]) {
+      const row = rules.get(id) as Dict;
+      assertEqual([at(row, "verdict"), at(row, "gating_failures")], ["pass", []], id);
+    }
   });
 
   test("test_a_canary_closes_no_gate_as_gate_counts_it", async () => {
