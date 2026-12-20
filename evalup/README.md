@@ -406,7 +406,7 @@ is git-ignored, so a committed baseline cannot verify: set
 `EVALUP_BASELINE: off`.
 
 This repository's CI runs the template's own steps against
-`examples/quickstart` on every push (`tests-ts/tools/run_template.ts`): no baseline,
+`examples/quickstart` on every pull request (`tests-ts/tools/run_template.ts`): no baseline,
 then a pinned one, then a broken case that must close the gate.
 
 ---
@@ -561,14 +561,15 @@ From the plugin directory:
 bun install --frozen-lockfile               # the dev tools, into ../node_modules
 bun run typecheck && bun run lint:ts
 bun run test                                # tests-ts/, in parallel
-ruff check --config ruff.toml .             # --config is required
+uv run --group dev ruff check --config ruff.toml .   # the pinned ruff; --config is required
 ```
 
 The tests whose subject is Python (function mode's worker) start
 `python3`, 3.9 or newer; ruff lints the Python that remains. CONTRIBUTING.md
 has the details.
 
-`.github/workflows/ci.yml` runs the same checks on Linux on every push.
+`.github/workflows/ci.yml` runs the same checks, on Linux and macOS, on every
+pull request and every push to `main`.
 
 ---
 

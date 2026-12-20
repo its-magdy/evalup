@@ -1,7 +1,8 @@
 # The executable form of evalup/CONTRIBUTING.md's checks: the TypeScript and its
-# bun:test suite on the pinned Bun and the 1.4.3 floor, function mode's Python
-# worker on the 3.9 floor and a current release, ruff over the Python that
-# remains, and the workflow template users copy.
+# bun:test suite on the pinned Bun and the 1.4.3 floor (and the pin on macOS),
+# function mode's Python worker on the 3.9 floor and the newest release, ruff
+# (pinned) over the Python that remains, and the workflow template users copy;
+# weekly, the newest Bun too.
 #
 # Written 2026-09-10 as a specification, with no remote to run on. It first
 # ran on the 2026-09-30 push to github.com/its-magdy/evalup: every job passed
@@ -14,21 +15,38 @@
 
 name: ci
 
+# Pushes to main, and pull requests. Not a push to every branch: a branch with
+# a PR then ran twice per commit (push and pull_request), the same jobs on the
+# same tree. A pull_request run reports its checks on the PR's head commit, so
+# fast-forwarding that commit onto main finds ci-ok on it, as main-guard
+# requires. A branch with no PR runs nothing until one is opened. A run by
+# hand (workflow_dispatch) is for trying a branch or bun-latest: its checks
+# never satisfy main-guard's required ci-ok (GitHub counts push and
+# pull_request runs, not dispatch), so open a PR to land.
+#
+# Weekly, everything again on main, so drift outside this repo (a runner image,
+# a Python patch release) shows within a week instead of on an unrelated PR;
+# the scheduled run also adds the `bun-latest` job below.
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 1"
 
 # Nothing here writes to the repo. The repo default is already read-only;
 # saying so here keeps it true if that setting ever changes.
 permissions:
   contents: read
 
-# A newer push to the same branch makes the older run moot -- except on main,
-# where every commit keeps its own verdict.
+# A newer push to a PR makes the older run moot. On main every commit keeps
+# its own verdict: the group there is the commit, not the branch, because a
+# group holds one pending run and a third arrival replaces it even without
+# cancel-in-progress. The event is in the group too, so a push and the weekly
+# or a manual run on the same commit never displace each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 defaults:
@@ -45,18 +63,19 @@ jobs:
   # scripts/_function_worker.py, the one Python that ships, runs on the user's
   # own interpreter (README: 3.9 or newer). This job runs the bun:test tests
   # that start it, with no EVALUP_PYTHON set, so the worker runs on this leg's
-  # python3: the floor and a current release (3.11, the dev pin, runs in `ts`).
+  # python3: the floor and the newest release, moved by hand when CPython
+  # ships one (3.11, the dev pin, runs in `ts`).
   # The filter is the tests' names, so a test that starts the worker says
   # "function mode" in its name; the count stops a renamed test from leaving
   # it silently. ubuntu-24.04, not ubuntu-latest: actions/python-versions
-  # has no 3.9 build for 26.04, and every job is pinned alike.
+  # has no 3.9 build for 26.04, and every Linux job is pinned alike.
   worker:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.9", "3.13"]
+        python-version: ["3.9", "3.15"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -201,17 +220,26 @@ jobs:
   # oxlint, and `bun test`, which collects evalup/tests-ts/ only
   # (evalup/bunfig.toml).
   #
-  # Two legs: the Bun that the root package.json's "packageManager" pins, and the
-  # oldest one its "engines" allows, which is the floor users are told.
-  # Dependabot bumps neither: move them by hand.
+  # Three legs: the Bun that the root package.json's "packageManager" pins and
+  # the oldest one its "engines" allows (the floor users are told), on Linux;
+  # and the pin on macOS, where most Claude Code users run the plugin (BSD
+  # userland, flock(2) and process groups as Darwin has them). The pin must
+  # stay above the floor, or the first two legs are one Bun run twice; move it
+  # by hand to a release at least 7 days old (bunfig.toml's minimumReleaseAge).
+  # Dependabot bumps neither. Bun releases newer than the pin get the weekly
+  # `bun-latest` job.
   ts:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    name: ts (${{ matrix.os }}, bun ${{ matrix.bun || 'pin' }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         # "" is the packageManager pin, read from bun-version-file.
-        bun: ["", "1.4.3"]
+        include:
+          - { os: ubuntu-24.04, bun: "" }
+          - { os: ubuntu-24.04, bun: "1.4.3" }
+          - { os: macos-15, bun: "" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -243,6 +271,37 @@ jobs:
       # tests-ts/test-files.txt, and every tracked code file under tests-ts/,
       # importing bun:test or named as a test must be in it or in
       # test-helpers.txt. Its own step, so no test file can switch it off.
+      - name: every test file ran
+        run: sh tests-ts/check-test-files.sh "$RUNNER_TEMP/junit.xml"
+
+  # The newest Bun release, weekly and by hand, on Linux and macOS: the
+  # runtime users install today is often newer than the pin, and this shows a
+  # break before they hit it. Not in ci-ok's needs: a Bun released yesterday
+  # must not block main. It runs the suite on the new runtime and installs
+  # only bun.lock's tools.
+  bun-latest:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: latest
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - run: bun --version
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run lint:ts
+      - run: bun test --parallel --timeout=30000 --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit.xml"
       - name: every test file ran
         run: sh tests-ts/check-test-files.sh "$RUNNER_TEMP/junit.xml"
 

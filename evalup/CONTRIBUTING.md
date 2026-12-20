@@ -72,7 +72,7 @@ worker (`scripts/_function_worker.py`), the
 harnesses that close a pipe's reader, and the check that the remaining Python
 parses under the 3.9 floor. They run `python3`, or `$EVALUP_TEST_PYTHON` when
 it is set, 3.9 or newer; the dev pin is `.tool-versions`. CI's `worker` job
-runs function mode's tests on 3.9 and 3.13 (`bun test --timeout=30000 -t
+runs function mode's tests on 3.9 and 3.15 (`bun test --timeout=30000 -t
 '[Ff]unction[ _]?[Mm]ode'`), selected by name: a test that starts the worker
 says "function mode" in its name, and the job's count of them goes up by
 one. To run them on the floor locally, put a 3.9 `python3` first on `PATH`
@@ -86,8 +86,10 @@ that had them: `git show 52550cd:evalup/tests/test_x.py`, `git show
 a47da38:evalup/docs/stage-6-plan.md`.
 
 ```sh
-ruff check --config ruff.toml .
+uv run --group dev ruff check --config ruff.toml .
 ```
+The ruff `pyproject.toml` pins, which CI runs: preview rules change between
+ruff releases, so a `ruff` from `PATH` can disagree with CI.
 For the Python that remains: `scripts/_function_worker.py` (it ships) and the
 golden generators in `tests-ts/golden-gen/`. faultdesk and the evals' demo
 server were ported to TypeScript on 2026-12-20 (`examples/faultdesk/faultdesk.ts`,
@@ -103,7 +105,9 @@ besides `evalup.ts`, the dispatcher) and each must answer `--help` with rc=0
 ## The runtime, and why it looks like this
 
 **Bun ≥ 1.4.3, nothing else.** `package.json` (repo root) pins the Bun CI uses
-(`packageManager`) and the floor users are told (`engines`); CI runs both.
+(`packageManager`, kept above the floor and at least 7 days old) and the
+floor users are told (`engines`); CI runs both on Linux, the pin on macOS
+too, and the newest Bun release weekly.
 Node is unsupported. The `.ts` files ship and run as they are: no build of
 evalup's own code. The one third-party runtime dependency, eemeli `yaml`, is
 vendored as `scripts/vendor/yaml.js`, built by esbuild from the version in
@@ -176,9 +180,9 @@ warns once when Bun is missing or too old; it never blocks.
 because this plugin is installed by copy from `.claude-plugin/plugin.json`,
 never pip-installed.
 
-`.github/workflows/ci.yml` runs the checks above on every push to
-github.com/its-magdy/evalup. Run them anyway: CI checks what was pushed, and
-it is Linux-only.
+`.github/workflows/ci.yml` runs the checks above on every pull request to
+github.com/its-magdy/evalup and every push to `main`, on Linux and macOS.
+Run them anyway: CI checks only what a PR has pushed.
 
 ## Rules that look arbitrary and are not
 
@@ -423,6 +427,9 @@ committed and its run is NOT: edit any YAML there and you must regenerate
 
 ## CI
 
-`.github/workflows/ci.yml` (repo root) runs on every push since 2026-09-30.
+`.github/workflows/ci.yml` (repo root) runs on pull requests, pushes to
+`main`, weekly and by hand. A branch with no PR gets no run, and a run started
+by hand (`workflow_dispatch`) does not count as the `ci-ok` that `main`
+requires: only a `pull_request` or `push` run does.
 **Never report CI as green without reading the run** (`gh run list`,
 `gh run view`) for the commit in question.

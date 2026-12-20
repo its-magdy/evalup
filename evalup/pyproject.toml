@@ -29,8 +29,8 @@
 # PEP 735. Installed on demand rather than into a venv you have to remember:
 #   uv run --group dev ruff check --config ruff.toml .
 #
-# This group is a convenience, not the blessed check. The authoritative
-# commands are in CONTRIBUTING.md.
+# This is the blessed check: CONTRIBUTING.md, README.md and CI's `lint` job
+# all run this command, so everyone gets the pinned ruff below.
 #
 # Known cosmetic wart: because there is no [project], uv prints "No
 # `requires-python` value found in the workspace. Defaulting to ..." on some
@@ -40,9 +40,13 @@
 # in three places that do run -- PY_FLOOR in tests-ts/fixtures/lane2-scorer.ts
 # (the 3.9 parse check), target-version in ruff.toml, and the 3.9 leg of CI's
 # `worker` job. Do not add a [project] table to silence it.
+# Pinned exactly: ruff.toml turns on preview, and a new ruff can add preview
+# rules under the selected prefixes, which would fail CI on a PR that changed
+# no Python. uv.lock is not tracked (evalup/.gitignore says why), and
+# Dependabot does not bump it: move it by hand, run the check, commit both.
 [dependency-groups]
 dev = [
-    "ruff>=0.6",
+    "ruff==0.17.8",
 ]
 
 # ruff's config is NOT here, on purpose: it stays in ruff.toml.

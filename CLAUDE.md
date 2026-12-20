@@ -25,12 +25,14 @@ documents named below, not here.
   fixture) and the evals' demo app became TypeScript on 2026-12-20.
 - **`EVAL-DESIGN-RECOMMENDATION.md`** + **`research/`** — why the plugin works
   the way it does. Authoritative for *direction*, not for current state.
-- **`.github/workflows/ci.yml`** — jobs `worker` (function mode's tests on
-  Python 3.9 and 3.13, asserting 19 ran), `lint` (ruff), `cli-help`,
-  `ci-template`, `ts` (tsc, oxlint, `bun test --parallel` on two Bun legs,
-  then `check-test-files.sh`: every test file listed ran),
-  gathered by `ci-ok`. Actions SHA-pinned (the repo requires it), Dependabot
-  bumps them monthly, every job on `ubuntu-24.04` (26.04 has no 3.9 build).
+- **`.github/workflows/ci.yml`** — on pushes to `main`, PRs and weekly.
+  Jobs `worker` (function mode's tests on Python 3.9 and 3.15, asserting 19
+  ran), `lint` (ruff, pinned), `cli-help`, `ci-template`, `ts` (tsc, oxlint,
+  `bun test --parallel` on the Bun pin and 1.4.3 floor on Linux and the pin
+  on macOS, then `check-test-files.sh`: every test file listed ran),
+  gathered by `ci-ok`; `bun-latest` (weekly, not gating). Actions SHA-pinned
+  (the repo requires it), Dependabot bumps them monthly, Linux jobs on
+  `ubuntu-24.04` (26.04 has no 3.9 build).
   actionlint cannot parse `parallel:` yet (rhysd/actionlint#693). **Never
   report CI as green without reading the run** (`gh run list`).
 
@@ -44,7 +46,7 @@ short version:
 cd evalup
 bun install --frozen-lockfile && bun run typecheck && bun run lint:ts
 bun run test                                             # tests-ts/, --parallel: the conclusive run
-ruff check --config ruff.toml .                          # --config is required
+uv run --group dev ruff check --config ruff.toml .       # pinned ruff; --config is required
 ```
 
 ## State
@@ -55,11 +57,12 @@ ruff check --config ruff.toml .                          # --config is required
 - **Repo settings** (2026-10-09): ruleset `main-guard` blocks deleting or
   force-pushing `main` — **a history rewrite like the two below needs it
   disabled first** — and requires the `ci-ok` check, so a commit reaches
-  `main` only after CI passed on it on a branch: push the branch, wait, then
-  fast-forward. `ci-ok` gathers the other jobs; a new job goes in its
+  `main` only after CI passed on it in a PR: open the PR, wait for `ci-ok` on
+  its head (rebased onto `main`), then fast-forward. A `workflow_dispatch`
+  run's checks do not count. `ci-ok` gathers the other jobs; a new job goes in its
   `needs`, never into the ruleset. Also on: private vulnerability reporting
   (`.github/SECURITY.md`), secret scanning with push protection, Dependabot
-  alerts and security updates, CodeQL default setup (Python + Actions),
+  alerts and security updates, CodeQL default setup (Python, JS/TS, Actions),
   required SHA pinning, immutable releases, delete-branch-on-merge. Secret
   scanning's generic patterns and validity checks need a paid plan; a
   personal account's PATCH is accepted and ignored. Community files
