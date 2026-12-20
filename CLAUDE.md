@@ -61,7 +61,7 @@ ruff check --config ruff.toml .                          # --config is required
   fast-forward. `ci-ok` gathers the other jobs; a new job goes in its
   `needs`, never into the ruleset. Also on: private vulnerability reporting
   (`.github/SECURITY.md`), secret scanning with push protection, Dependabot
-  alerts and security updates, CodeQL default setup (Python + Actions),
+  alerts and security updates, CodeQL default setup (Python, JS/TS, Actions),
   required SHA pinning, immutable releases, delete-branch-on-merge. Secret
   scanning's generic patterns and validity checks need a paid plan; a
   personal account's PATCH is accepted and ignored. Community files
