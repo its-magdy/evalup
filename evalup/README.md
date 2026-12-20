@@ -38,6 +38,7 @@ evals-skills is in the [repository README](../README.md#neighbours).
 
 ## Prerequisites
 
+- **Git**, which Claude Code uses to fetch the plugin from GitHub.
 - **Claude Code.** evalup installs as a Claude Code plugin only: claude.ai
   and Cowork don't install a plugin that ships a `bin/` directory, and the
   skills call the scripts through `bin/evalup`.
@@ -65,7 +66,9 @@ evals-skills is in the [repository README](../README.md#neighbours).
   backend alone is not read: put a collector with a file exporter in front
   of it (the fan-out recipe is in `docs/traces-jaeger.md`).
   `/evalup:discover` records what you declared — it installs nothing.
-  Without traces, routing and answer checks still score; the tool-use,
+  Without traces, answer checks still score on the reply's text, and
+  routing does when the reply names the route
+  (`invocation.route_from_response` or `route_from_status`); the tool-use,
   trajectory and cost layers need them.
 
 No existing tests and no judge API key are needed. Judging and judge
@@ -108,7 +111,9 @@ claude plugin install evalup@evalup
 In a session, the same steps are `/plugin marketplace add
 its-magdy/evalup#v0.4.0` and `/plugin install evalup@evalup`; then start a
 new session or run `/reload-plugins`, and type `/evalup:start
-path/to/your/app`.
+path/to/your/app`. A marketplace named `evalup` you added before (from a
+clone, or another ref) must be removed first: `claude plugin marketplace
+remove evalup`, which also uninstalls the plugin.
 
 A clone is only needed for the demo below, `--plugin-dir`, or working on
 the plugin; a CI job fetches the plugin itself (`ci/github-actions.yml`).
@@ -283,6 +288,9 @@ The first session ends in a scored run, not a to-do list. It:
 3. writes about a dozen test cases
 4. runs them and shows what failed and where
 
+Those cases are unreviewed and gate nothing yet, so a failure can be a
+wrong label; the session offers a short label review before any case gates.
+
 It does not interview you or ask you to change your source first. Every later
 step — tracing, a fuller suite with a sealed holdout, judge calibration, the
 optimizer — is one you ask for. `/evalup:start` always says what is unlocked,
@@ -312,8 +320,9 @@ better is at least 0.95 and it changed more cases than re-running the
 unchanged app does (a keep is not "statistically significant" unless the sign
 test `stats.ts` reports beside it also passes). You approve every kept edit; nothing is committed or merged for you. It runs
 only when you type it, and stays locked until its preconditions hold: a
-calibrated judge (when any objective is judged), about 100 usable cases (50
-for deterministic-only objectives), `stage: stable`, white-box prompt
+sealed holdout and about 50 usable cases (every objective is deterministic
+today: no run scores a judged layer, so the rows for a calibrated judge and
+~100 cases do not apply yet), `stage: stable`, white-box prompt
 access, a budget, and an edit that can reach the running app (a read-only
 repo gets recommendations only; a prompt compiled into the build waits for
 you to rebuild). A first session is several sessions away from that;
@@ -321,7 +330,8 @@ you to rebuild). A first session is several sessions away from that;
 
 ### Without Claude (CI)
 
-Five scripts run a suite with no LLM involved: a script, run from the
+Five scripts run a suite with no Claude involved (your app may still call
+its own model): a script, run from the
 plugin directory (`bash ci.sh`, not pasted into a terminal, which `set -e`
 would close on the first failure):
 
@@ -366,7 +376,8 @@ and edit the lines marked `EDIT`:
 - **The job's `env:`**: one line for every `${NAME}` in `adapter.yaml`, with
   secrets from the repository's Actions secrets (`${{ secrets.NAME }}`).
   `run_cases.ts` resolves them from the environment and never writes a
-  resolved value to disk. evalup itself needs no model key: this runs the
+  resolved value into the request it records; what the app echoes back is
+  kept as returned in the run's response files. evalup itself needs no model key: this runs the
   deterministic layers only, and judged verdicts never gate.
 
 It checks out your app, fetches the plugin at **`EVALUP_REF`**, a release
@@ -446,17 +457,19 @@ Each layer isolates one part of the app, so a failure names the prompt to fix.
 | **Tool use** | Selection precision/recall, argument correctness, trajectory subset/any-of/order match, forbidden tools, loop detection | Script (needs traces) |
 | **Answer** | Must-contain, regex, JSON format | Script |
 | **Execution accuracy** | Result-set comparison (order-insensitive, float-tolerant) and scalar quasi-exact match against a read-only oracle — catches the confident-but-wrong answer | Script |
-| **Authorization / scope** | Forbidden tools, out-of-scope record IDs, scoped refusal — read from the tool-call log, never the chat text | Script |
+| **Authorization / scope** | Forbidden tools, out-of-scope record IDs, scoped refusal — read from the tool-call log; a forbidden record ID is also looked for in the final answer | Script |
 | **Reliability & ops** | pass@k vs pass^k (the gap is flakiness), crash rate, latency and token cost per stage | Script (cost needs traces) |
 
-Every run records a manifest — dataset version, app git SHA, model and judge
-versions. Diffs between incomparable runs are refused.
+Every run records a manifest: dataset and scoring versions and, where
+known, the app's git SHA and model; a judge pass records its judge in
+`judge/judged.json`. A baseline diff across datasets, scoring versions or
+repeat counts is refused, as is a diff of judge passes by different judges.
 
 ---
 
 ## Limits
 
-- **Conversations are scripted; a simulated user only writes them.** A case can be a live
+- **Conversations are scripted; a simulated user writes them, and is judged report-only.** A case can be a live
   conversation (`input.turns`): the user's turns are scripted, the app's real
   replies are the history, and the run stops at the first failed turn. It runs
   only when the adapter declares `invocation.conversation`, and is skipped
@@ -481,7 +494,8 @@ versions. Diffs between incomparable runs are refused.
   conversation that ended on an approval interrupt before any simulator
   reply. Not built: simulated cases
   that gate (2c–2d), pre-written assistant turns, resuming
-  an interrupted run, and whole-conversation end-state checks
+  an interrupted conversation from its last finished turn (`run-cases
+  --resume` re-runs unfinished cases whole), and whole-conversation end-state checks
   (`docs/multi-turn.md` §9). A suite made only of skipped cases closes the
   gate. WebSocket apps are not driven, and a CLI only through
   `invocation.mode: exec` (JSON in, JSON out), which is proven by tests and
@@ -501,10 +515,11 @@ versions. Diffs between incomparable runs are refused.
 - **Judged verdicts never gate (v1).** The judge pass after a run shows
   `provisional` verdicts with their quotes, or `calibrated` ones once
   `/evalup:analyze --label` has measured the rubric on the same judge model,
-  but none of them is in a pass rate, `gate.ts` or an optimize objective
-  until a live calibration (at least 100 labelled pairs, `docs/judge-run.md`
-  §6) has been measured and its bar decided (§8). #27's live check stopped
-  at 20 model labels.
+  but none of them is in a pass rate, `gate.ts` or an optimize objective.
+  `calibrated` changes the report only. A judged gate is not built
+  (`docs/judge-run.md` §8); it would wait for a live calibration (at least
+  100 labelled pairs, §6) and a bar the owner decides. #27's live check
+  stopped at 20 model labels.
 - **Business rules are reported by id, script first.** discover records
   each rule with its quote, source, date and status; a case lists the
   rules its answer is checked against in `expect.answer.rules`. A rule a

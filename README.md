@@ -23,30 +23,32 @@ What it is built around:
   checked by script where a script can check them.
 - **Runs it can compare.** Canaries, a fixed subset with versioned answers,
   abort a run when one fails, so drift stops the run instead of skewing it.
-  A diff against a baseline with another dataset, scoring version, repeat
-  count or judge is refused.
+  A diff against a baseline with another dataset, scoring version or repeat
+  count is refused, and so is a diff of two judge passes by different judges.
 - **A keep/revert gate on a sealed holdout.** `/evalup:optimize` edits one
   prompt at a time in your app's own source and keeps the edit only if, on a
   holdout it never tuned on, the posterior probability that it is better is
   at least 0.95 and it moved more cases than re-running the unchanged app
-  does. Otherwise evalup restores the files it saved before the edit. You
-  approve every kept edit.
+  does. Otherwise evalup restores the files it saved before the edit (if
+  someone changed them since, it stops and says so). You approve every kept
+  edit.
 
 **What a live app has shown:** the live proof
 ([#27](https://github.com/its-magdy/evalup/issues/27), closed 2026-11-27)
 scored the tool-use layers from a real app's stream, kept one optimize edit
 on a 45-case sealed holdout (P = 0.994; its training run was not positive),
 and ran scripted conversations. The judge agreed with model labels on 19 of
-20 criteria (8 cases); judged verdicts never gate in this version, and a
-gate on them waits for a live calibration of at least 100 labelled pairs
-and a bar the owner has decided. Known gaps are in
+20 criteria (8 cases). Judged verdicts never gate in this version; a gate
+on them is not built, and would wait for a live calibration of at least 100
+labelled pairs and a bar the owner decides. Known gaps are in
 [`evalup/README.md`](evalup/README.md#limits); how evalup sits beside
 deepeval, promptfoo, RELAI and evals-skills is [below](#neighbours).
 
 ## Quick start
 
-You need Claude Code and [Bun](https://bun.sh) 1.4.3 or newer on `PATH`
-(`curl -fsSL https://bun.sh/install | bash`). Install the plugin from GitHub:
+You need Claude Code, Git (Claude Code clones the plugin with it) and
+[Bun](https://bun.sh) 1.4.3 or newer on `PATH` (`curl -fsSL
+https://bun.sh/install | bash`). Install the plugin from GitHub:
 
 ```bash
 claude plugin marketplace add its-magdy/evalup#v0.4.0
@@ -55,7 +57,9 @@ claude plugin install evalup@evalup
 
 Inside a session the same two steps are `/plugin marketplace add
 its-magdy/evalup#v0.4.0` and `/plugin install evalup@evalup`. Leave out
-`#v0.4.0` to track `main`. Then start a new session (or run
+`#v0.4.0` to track `main`. A marketplace named `evalup` that you added
+before (from a clone, or another ref) must go first: `claude plugin
+marketplace remove evalup`, which also uninstalls the plugin. Then start a new session (or run
 `/reload-plugins`) and point it at your app:
 
 ```
@@ -89,8 +93,9 @@ its-magdy/evalup#v0.4.0` and `/plugin install evalup@evalup`. Leave out
   your app's own, 3.9+).
 - **Optional:** tool calls the reply itself carries (an AG-UI stream, or a
   list in the JSON body), or OpenTelemetry GenAI traces in a file or in
-  Jaeger. Without them, routing and answer checks still score; tool use,
-  trajectory and cost need them.
+  Jaeger. Without them, answer checks still score on the reply's text, and
+  routing does when the reply names the route (a response field or an HTTP
+  status); tool use, trajectory and cost need them.
 
 No judge API key is needed. Judging and judge calibration use Claude Code
 subagents; judged verdicts are shown as provisional and never gate.
@@ -101,7 +106,8 @@ subagents; judged verdicts are shown as provisional and never gate.
 
 The [Quick start](#quick-start) installs from GitHub. To install from a
 clone instead (for the 30-second demo below, `--plugin-dir`, or working on
-the plugin), clone the latest release, **v0.4.0** (leave out `--branch v0.4.0` to track `main` instead):
+the plugin; for that, clone `main`, whose test commands are the ones
+below), clone the latest release, **v0.4.0** (leave out `--branch v0.4.0` to track `main` instead):
 
 ```bash
 git clone --branch v0.4.0 https://github.com/its-magdy/evalup.git evalup-repo
@@ -194,6 +200,10 @@ the posterior probability that it is better is at least 0.95 and it changed
 more cases than re-running the unchanged app does. You approve every kept edit.
 
 ### In CI, without Claude
+
+[`evalup/ci/github-actions.yml`](evalup/ci/github-actions.yml) is a workflow
+to copy into your app's repository; it fetches the plugin itself. By hand,
+from the plugin directory of a clone, the last step is:
 
 ```bash
 bin/evalup gate your-app/.evalup/reports --latest --mode regression
