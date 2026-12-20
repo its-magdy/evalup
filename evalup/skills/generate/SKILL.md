@@ -275,7 +275,7 @@ on that.
   answer, and `http: 200` comes back either way (suite-sizing.md).
   **Every canary also carries `smoke`**: a run selects on its mode's split alone, so a canary tagged only
   `[full, canary]` never runs under `--smoke` (the validator warns,
-  `canary_not_in_smoke`). Canaries sit outside every denominator; a canary
+  `canary_not_in_smoke`). Canaries sit outside every pass-rate denominator; a canary
   scoring wrong aborts any run (exit 4). The owner tags them from
   §3's candidates.
 

@@ -328,8 +328,8 @@ Scoring semantics:
   sealed cases as one count, ids withheld).
 - The runner reports a judged dimension as `unjudged` with its reason (mode,
   uncalibrated judge, or deferred) — never silently included. The judge pass
-  after the run (`evalup judge-run`) may record a `provisional` verdict, never
-  counted in a pass rate.
+  after the run (`evalup judge-run`) may record a `provisional` or `calibrated`
+  verdict, never counted in a pass rate.
 - A layer with zero failing checks but some `unscorable` ones reports
   `verdict: pass` **plus** `partially_unscored: true`: report the flag, since
   such a pass is not fully evidenced.

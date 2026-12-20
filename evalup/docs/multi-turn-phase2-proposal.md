@@ -9,8 +9,8 @@ ledger, the reproduce check's definition, the identity key without the
 scenario hash), those scripts' docstrings say what it does. 2b is built, report-only, behind `--experimental-simulate`
 (`multi-turn-phase2b.md`); 2c–2d are not built, and 2a ran live on 2026-11-29 (PR #183: 32 transcripts, 9
 replays reproduced at k = 3, flags 0 of 5 real; decision 5's bar (ii)
-not met). Bar (ii) as amended was met on 2026-11-30 (decision 5), and
-2b is reopened for design only: see
+not met). Bar (ii) as amended was met on 2026-11-30 (decision 5), which
+reopened 2b for design; it is built as documented in
 [multi-turn-phase2b.md](multi-turn-phase2b.md), which supersedes §5's 2b
 paragraph where they differ. When this note was
 written, #33 was parked (`later`) until Phase 1 was proven, which it was

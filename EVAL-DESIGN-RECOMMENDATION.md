@@ -1,7 +1,7 @@
 # Eval + Optimize System — Design Recommendation
 
-> **Direction, not current state.** Written 2026-08-02, before the plugin was built,
-> renamed (`agent-eval` → `evalup`) or ported to TypeScript. Paths, commands and "the
+> **Direction, not current state.** Written 2026-08-02 about the original `agent-eval` plugin,
+> before its rename to `evalup` and its TypeScript port. Paths, commands and "the
 > current plugin" describe that time. For the plugin as it is, read
 > [`evalup/README.md`](evalup/README.md) and [`evalup/docs/`](evalup/docs/).
 
@@ -851,7 +851,7 @@ the catalog:**
   routing, so a rare-but-important route can't be hidden). **Micro-F1** = pool TP/FP/FN then
   compute once (= accuracy in single-label multiclass — hides the broken route).
   **Weighted-F1** = per-class F1 weighted by support. Worked example (routes A,B perfect,
-  C fully broken, traffic 900/90/10): Macro≈0.66 (exposes C), Micro=Accuracy=0.99, Weighted≈0.985
+  all 10 C examples misrouted to A or B, traffic 900/90/10): Macro≈0.66 (exposes C), Micro=Accuracy=0.99, Weighted≈0.985
   (hide C). → **report macro-F1 + the full confusion matrix; never lead with accuracy.**
 - **MCC** `(TP·TN−FP·FN)/sqrt((TP+FP)(TP+FN)(TN+FP)(TN+FN))` — robust single number under
   imbalance (undefined if a class is never predicted — special-case it).

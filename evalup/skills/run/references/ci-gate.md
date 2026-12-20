@@ -61,12 +61,13 @@ jq -e 'select(.type=="system" and .subtype=="init")
 
 `gate.ts` lists **every** reason it closed (`evaluate()` and the
 `--verify` step in `${CLAUDE_PLUGIN_ROOT}/scripts/gate.ts`). It closes on a gating failure
-(holdout cases included), a run whose status is not `ok` or whose runner
-exit code is neither 0 nor absent, an infra rate above `--max-infra-rate`
-(default 0.05), a non-empty `summary.missing_artifacts`, a holdout
-`gating_failures` larger than the summary's, a run that scored no case pass
-or fail, a count missing or not an integer, and a run directory that fails `evalup run-cases --verify` (`--no-verify`
-skips that for a `results.json` shipped alone).
+(holdout cases included), a status other than `ok`, a recorded nonzero
+runner exit code, an infra rate above `--max-infra-rate` (default 0.05), a
+run that scored no case pass or fail, a required count missing, a count that
+is malformed or negative, a holdout `gating_failures` above the total,
+non-empty `summary.missing_artifacts`, and a run directory that fails
+`evalup run-cases --verify` (`--no-verify` skips only that last check, for a
+`results.json` shipped alone).
 Canaries close nothing by default — a canary `fail` already aborted the run,
 and one that reached no verdict is printed as NOT VERIFIED — so a release
 pipeline that wants "no verified canary, no pass" adds `--require-canaries`

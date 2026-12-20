@@ -234,16 +234,18 @@ Read `by_verdict_change.unchanged` — that is the spend that bought nothing
 measurable.
 
 **The price table is declared, never guessed.** Prices go stale silently, so
-nothing is bundled: write `<state>/prices.json` (shape: `{"schema": "evalup/price-table/1", "as_of": "YYYY-MM-DD",
-"currency": "USD", "source", "models": {"<gen_ai.request.model>":
-{"input_per_mtok": "2.50", "output_per_mtok": "10.00"}}, "aliases":
-{"<seen>": "<declared>"}}`, prices as decimal strings; `cache_read_per_mtok`
-and `cache_write_per_mtok` come as a pair or not at all; `as_of` and `source`
+nothing is bundled: write `<state>/prices.json` (shape: `{"schema": "evalup/price-table/1", "as_of": "2026-12-20",
+"source": "provider pricing page", "currency": "USD", "models":
+{"declared-model": {"input_per_mtok": "2.50", "output_per_mtok": "10.00"}},
+"aliases": {"model-name-seen-in-trace": "declared-model"}}`; prices are
+decimal strings, `aliases` is optional, `cache_read_per_mtok` and
+`cache_write_per_mtok` come as a pair or not at all, and `as_of` and `source`
 are required) and match `gen_ai.request.model`
 exactly, adding an `aliases` entry rather than hoping a prefix matches. A model
 the table does not name withholds the **dollars** and keeps the **tokens**.
-A **trace-less app cannot be priced at all** — `cases/<id>/trajectory.json` is
-the only token source — and its latency block is still complete. Quote
+A **trace-less app cannot be priced at all** — tokens come only from the
+trajectories (the case's for a single turn, each sent turn's for a
+conversation) — and its latency block is still complete. Quote
 `declared_limits` with any figure: cached tokens are split out only when
 `cost.cache_accounting` is `priced`, TTFT is not measured, and at `k > 1`
 `cost.usd` is one representative repeat's: the run's spend is

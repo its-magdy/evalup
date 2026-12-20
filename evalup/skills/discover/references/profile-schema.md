@@ -61,7 +61,7 @@ route_targets:                   # the things the app dispatches between, if any
     tools: [get_invoice, list_invoices]
     verified: true
   - name: support
-    ...
+    # … additional support fields
 oos_handling: none | route:<name> | clarify   # none is a design finding, not config
                                  # route:<name> → the run skill passes <name> to
                                  # score_routing.ts as --oos-route so OOS metrics report

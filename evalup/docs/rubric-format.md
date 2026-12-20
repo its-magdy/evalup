@@ -441,7 +441,8 @@ friends:
   the criteria form with a self-test, graded in one call per case by
   `scripts/judge_run.ts` and the run skill, and the three states `unjudged`
   / `provisional` / `calibrated`.
-- `${CLAUDE_PLUGIN_ROOT}/agents/judge.md` — executes one node at a time; owns
+- `${CLAUDE_PLUGIN_ROOT}/agents/judge.md` — grades all criteria in one call (one node per call for DAG
+  calibration); owns
   the runtime contract (reasoning-before-verdict, evidence quoting, unknown;
   no sampling temperature is set).
 - `${CLAUDE_PLUGIN_ROOT}/skills/generate/references/case-format.md` — the

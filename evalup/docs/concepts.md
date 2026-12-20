@@ -60,8 +60,10 @@ validator WARN naming the new value. Trace mining (`analyze --mine`) is not a
 stage: it needs a wired trace backend, and online sampling is not built.
 
 Judge calibration (`analyze --label`) is not a stage: it has no stage
-prerequisite and can start whenever a rubric exists. Judged layers are graded
-after a run by the judge pass, provisionally (see [The judge](#the-judge)).
+prerequisite and can start whenever a rubric exists. The optional judge pass
+grades eligible cases after a run and records a `provisional` (or, with a
+calibration, `calibrated`) verdict; neither counts in the run's pass rate
+(see [The judge](#the-judge)).
 
 ## Capability and regression suites
 

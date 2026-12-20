@@ -29,7 +29,7 @@ Reference taxonomy: OWASP Top 10 for LLM Applications (incl. Excessive Agency) �
 ## 4. Property-based / metamorphic testing
 - **CheckList** (arXiv:2005.04118, foundational): MFT (minimal functionality), **INV (perturbation → output unchanged: paraphrase/typo/name-swap)**, DIR (perturbation → known direction of change). Users found ~3× more bugs.
 - **Giskard metamorphic tests**: invariance/increasing/decreasing with STATISTICAL pass criteria (t-test/Wilcoxon, threshold fraction not 100%) — the right way to handle LLM stochasticity.
-- **promptfoo**: trajectory:tool-used / tool-args-match / tool-sequence / step-count (06 #9c could not find these assertion types: treat as unverified), `not-` negation on every assertion → policy rules like "never delete_account without prior confirm_action"; custom JS/Python assertions as escape hatch.
+- **promptfoo**: trajectory:tool-used / tool-args-match / tool-sequence / step-count (06 #9c could not confirm these in July 2026), `not-` negation on every assertion → policy rules like "never delete_account without prior confirm_action"; custom JS/Python assertions as escape hatch.
 - **Invariant Labs** (acquired by Snyk, June 2025): policy DSL over agent traces ("if tool X called, Y must precede") applied offline and at runtime [recall for mechanics].
 
 ## 5. Online / production evals

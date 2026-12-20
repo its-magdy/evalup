@@ -51,7 +51,7 @@ scope creep in the tool itself.
     endpoint: "POST /api/chat/ask"
     request_body: '{"sessionId": "<uuid>", "message": "<user turn>"}'
     response_body: '{"message": "<answer>"}'
-    auth: { type: headers, headers: { X-Test-Persona: ${TEST_PERSONA} } }
+    auth: { type: headers, headers: { X-Test-Persona: "${TEST_PERSONA}" } }
     # TestAuthHandler reads X-Test-Persona and swaps claims accordingly
   ```
 
@@ -93,8 +93,8 @@ each behaviour arrived, so an app pinned to an older package reads differently.
   `Microsoft.SemanticKernel.Experimental.GenAI.EnableOTelDiagnosticsSensitive`
   AppContext switch — different knobs, same concept.)
 - **Trace-id echo:** middleware setting
-  `Response.Headers["X-Trace-Id"] = Activity.Current?.TraceId.ToString()` in
-  `OnStarting`. Do **not** use `HttpContext.TraceIdentifier` — it is an
+  `Response.Headers["traceparent"] = Activity.Current?.Id` (W3C format) in
+  `OnStarting`, read by `correlation: traceparent-echo`. Do **not** use `HttpContext.TraceIdentifier` — it is an
   ASP.NET request id, not the OTel trace id, and using it silently breaks
   `correlation`. Incoming W3C `traceparent` is auto-parsed into
   `Activity.Current` since .NET 5, so multi-hop correlation needs no extra
@@ -108,7 +108,7 @@ each behaviour arrived, so an app pinned to an older package reads differently.
     source: otlp-file            # the export file; or jaeger (its query URL); tempo exits 3
     location: ${TRACE_URL_OR_PATH}
     convention: gen_ai            # native: MEAI >= 9.5.0 emits execute_tool spans
-    correlation: response-field:trace_id   # the X-Trace-Id echo above
+    correlation: traceparent-echo   # the traceparent echo above
     completeness: { quiescence_ms: 6000, max_wait_s: 30 }   # default batch; below
   ```
 - **Quiescence:** `AddOtlpExporter` batches by default, flushing every
@@ -252,7 +252,7 @@ invocation:
   endpoint: "POST /api/chat/ask"
   request_body: '{"sessionId": "<uuid>", "message": "<user turn>"}'
   response_body: '{"message": "<answer>"}'
-  auth: { type: headers, headers: { X-Test-Persona: ${TEST_PERSONA} } }
+  auth: { type: headers, headers: { X-Test-Persona: "${TEST_PERSONA}" } }
   # No `streaming:` key: nothing reads it and TTFT is not measured. The
   # non-streaming route the tests use is simplest; the SSE route works too
   # with `response_format: sse` and `sse: {protocol: ...}` (adapter-contract.md).
@@ -267,7 +267,7 @@ traces:
   source: otlp-file
   location: ${TRACE_URL_OR_PATH}
   convention: gen_ai
-  correlation: response-field:trace_id   # X-Trace-Id echo middleware
+  correlation: traceparent-echo   # traceparent echo middleware
   completeness: { quiescence_ms: 6000, max_wait_s: 30 }   # default batch exporter (Quiescence above)
   eval_sampling_override: always_on
 
