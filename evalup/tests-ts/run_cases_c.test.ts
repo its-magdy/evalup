@@ -1,6 +1,6 @@
 // scripts/run_cases.ts driven as a real subprocess against a fake app (stage 6, lane 1: tests/test_run_cases.py,
 // ported into run_cases_b/c/d.test.ts and deleted). This file: §7's skip gates and infra taxonomy, required
-// headers, crash rate, the holdout seal, canaries and repeats, function mode, and §8's resume.
+// headers, crash rate, the holdout seal, canaries and repeats, function mode's removal, and §8's resume.
 import { describe, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -491,10 +491,6 @@ describe("TestRequiredHeaders", () => {
       });
   });
 
-  test("test_headers_need_http_mode", async () => {
-    assertIn("needs invocation.mode: http", await refused({ Origin: "http://app.test" }, "function"));
-  });
-
   test("test_a_credential_named_header_from_an_env_ref_is_sent", async () => {
     const adapter = cookieOriginAdapter(fx.app.baseUrl, { Origin: "http://app.test", "X-CSRF-Token": "${APP_CSRF}" });
     const plan = makePlan(fx.state, fx.app.baseUrl, null, { adapter });
@@ -776,108 +772,42 @@ describe("TestCanariesAndRepeats", () => {
   });
 });
 
-describe("TestFunctionMode", () => {
-  // Decision D6: adapter-contract.md calls function mode PREFERRED when auth or HTTP is in the way, so v1 implements
-  // it rather than exiting 3. The subject here is the Python worker (_function_worker.py), on $EVALUP_PYTHON or
-  // python3, as in the Python suite.
+describe("TestFunctionModeRemoved", () => {
+  // invocation.mode: function was removed in 0.5.0. An old adapter fails pre-flight (exit 3, nothing sent), where a
+  // mode the runner does not implement fails, and the message names the removal and the way over to exec -- before
+  // any other check of the invocation (a header block on a function adapter used to be refused for the mode).
   const fx = runnerFixture(healthOnly(okResponder));
 
-  const writeModule = (source: string): void => writeFileSync(join(fx.tmp, "fake_entry.py"), source);
-
-  const functionPlan = (entrypoint = "fake_entry:handle"): Plan => {
+  const oldPlan = (invocation: Record<string, unknown>): Plan => {
     const plan = makePlan(fx.state, fx.app.baseUrl);
     setIn(plan, "adapter", "app", { name: "fake", repo: fx.tmp });
     setIn(plan, "adapter", "invocation", {
-      mode: "function", entrypoint,
-      request_body: '{"message": "<user turn>", "sid": "<uuid>"}',
-      timeout_s: 5, max_concurrency: 1,
+      request_body: '{"message": "<user turn>", "sid": "<uuid>"}', timeout_s: 5, max_concurrency: 1, ...invocation,
     });
     return plan;
   };
 
-  test("test_entrypoint_is_called_and_its_text_recorded", async () => {
-    writeModule("CALLS = []\n" +
-      "def handle(request):\n" +
-      "    CALLS.append(request)\n" +
-      "    return {'text': 'from function', 'status': 200}\n");
-    const [rc, , proc] = await fx.invoke(functionPlan());
-    assertEqual(rc, 0, proc.stdout + proc.stderr);
-    const answer = readFileSync(join(fx.outDir(), "cases", "c-0001", "answer.txt"), "utf8");
-    assertEqual(answer, "from function");
-    const request = fx.read("cases", "c-0001", "request.json");
-    assertEqual(getIn(request, "method"), "CALL");
-    assertEqual(getIn(request, "body", "message"), "how many?");
-    const manifest = fx.read("manifest.yaml");
-    // The manifest says the timeout was advisory rather than pretending it was enforced -- an in-process call cannot
-    // be interrupted.
-    assertFalse(getIn(manifest, "invocation", "timeout_enforced"));
-  });
+  const cases: [string, Record<string, unknown>, boolean][] = [
+    ["mode and entrypoint", { mode: "function", entrypoint: "fake_entry:handle" }, false],
+    ["mode alone", { mode: "function" }, false],
+    ["mode with headers", { mode: "function", entrypoint: "fake_entry:handle", headers: { Origin: "http://a" } }, false],
+    ["entrypoint on http", { mode: "http", base_url: "http://127.0.0.1:9", endpoint: "POST /chat",
+      response_body: '{"message": "<answer>"}', entrypoint: "fake_entry:handle" }, true],
+  ];
 
-  test("test_a_bare_string_return_is_accepted", async () => {
-    writeModule("def handle(request):\n    return 'plain text'\n");
-    const [rc, , proc] = await fx.invoke(functionPlan());
-    assertEqual(rc, 0, proc.stdout + proc.stderr);
-    assertEqual(readFileSync(join(fx.outDir(), "cases", "c-0001", "answer.txt"), "utf8"), "plain text");
-  });
-
-  // Not a twin (stage 6 lane Z, Grok's verification of #265): three things the worker decides that no ported test
-  // pinned -- a reply with no status is 200, latency is rounded to 3 places, and repeated_5xx's key sorts the keys.
-  test("test_a_reply_with_no_status_is_200", async () => {
-    writeModule("def handle(request):\n    return 'ok'\n");
-    const [rc, , proc] = await fx.invoke(functionPlan());
-    assertEqual(rc, 0, proc.stdout + proc.stderr);
-    assertEqual(getIn(fx.read("cases", "c-0001", "response.json"), "status"), 200);
-    assertEqual(getIn(fx.read("cases", "c-0001", "verdict.json"), "verdict"), "pass");
-  });
-
-  test("test_latency_is_rounded_to_3_places", async () => {
-    // Both clock readings are the app's: time.time is frozen at T from the module's import (before the worker's
-    // start reading), and the call makes the next reading T + 0.0123456 and puts the real clock back. So latency is
-    // 0.012 exactly at 3 places, 0.01 at 2, and many digits unrounded, whatever the scheduler does (Sol's review of
-    // #255: one real reading between the two left a pause in the result).
-    writeModule("import time\n" +
-      "_real = time.time\n" +
-      "_T = _real()\n" +
-      "time.time = lambda: _T\n" +
-      "def handle(request):\n" +
-      "    time.time = lambda: (setattr(time, 'time', _real), _T + 0.0123456)[1]\n" +
-      "    return 'ok'\n");
-    const [rc, , proc] = await fx.invoke(functionPlan());
-    assertEqual(rc, 0, proc.stdout + proc.stderr);
-    assertEqual(getIn(fx.read("cases", "c-0001", "response.json"), "latency_s"), 0.012);
-  });
-
-  test("test_the_same_5xx_in_another_key_order_is_flagged", async () => {
-    // body_key is json.dumps(sort_keys=True): two attempts whose bodies differ only in key order are the same 5xx.
-    writeModule("N = [0]\n" +
-      "def handle(request):\n" +
-      "    N[0] += 1\n" +
-      "    if N[0] == 1:\n" +
-      "        return {'status': 500, 'error': 'boom', 'code': 7}\n" +
-      "    return {'code': 7, 'error': 'boom', 'status': 500}\n");
-    const plan = functionPlan();
-    setIn(plan, "execution", "infra_rate_abort", float(1));
-    const [rc, , proc] = await fx.invoke(plan);
-    assertEqual(rc, 0, proc.stdout + proc.stderr);
-    const verdict = fx.read("cases", "c-0001", "verdict.json");
-    assertEqual(getIn(verdict, "verdict"), "infra_error");
-    assertEqual(getIn(verdict, "repeated_5xx"), { status: 500, attempts: 2 });
-  });
-
-  test("test_an_unimportable_entrypoint_is_a_preflight_failure", async () => {
-    // Not N identical infra errors: exit 3 with nothing billed.
-    const [rc, payload] = await fx.invoke(functionPlan("nope_missing:handle"));
-    assertEqual(rc, 3);
-    assertIn("cannot import entrypoint module", getIn(payload, "error"));
-  });
-
-  test("test_a_raising_entrypoint_is_infra_not_fail", async () => {
-    writeModule("def handle(request):\n    raise RuntimeError('app blew up')\n");
-    const [rc, , proc] = await fx.invoke(functionPlan());
-    assertEqual(rc, 0, proc.stdout + proc.stderr);
-    const verdict = fx.read("cases", "c-0001", "verdict.json");
-    assertEqual(getIn(verdict, "verdict"), "infra_error");
-    assertIn("app blew up", getIn(fx.read("cases", "c-0001", "response.json"), "error"));
+  test("test_an_old_function_adapter_is_refused_at_preflight", async () => {
+    await subTests((c: [string, Record<string, unknown>, boolean]) => c[0], cases, async ([, invocation, key]) => {
+      for (const dryRun of [false, true]) {
+        const [rc, payload, proc] = await fx.invoke(oldPlan(invocation), dryRun ? { extraArgv: ["--dry-run"] } : {});
+        assertEqual(rc, 3, proc.stdout + proc.stderr);
+        const error = getIn(payload, "error") as string;
+        assertIn("invocation.mode: function was removed in evalup 0.5.0", error);
+        assertIn("invocation.mode: exec", error);
+        assertIn("skills/discover/references/adapters/exec.md", error);
+        if (key) assertIn("adapter.invocation.entrypoint", error);
+        assertEqual(fx.app.calls, []);
+      }
+    });
   });
 });
 

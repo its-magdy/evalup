@@ -15,12 +15,10 @@
 //     silent run without one. The C library and flock(2) are _flock.ts's, shared with prelook_fix (#253).
 //   - `time` is an object this module calls through, so a test can replace `time.sleep` as the Python test patches
 //     converse.time.sleep.
-//   - contextlib.redirect_stdout(sys.stderr) around pre-flight and each send: function mode's worker sends the app's
-//     prints to stderr (ProbeRunner.functionStdoutToStderr); nothing else here prints while they run.
 //   - main catches what Python's `except Exception` catches and words it `f"{type(exc).__name__}: {exc}"`: an OS
 //     error by its Python class (FileExistsError, PermissionError, ...) and str(); _cookiejar.LoadError (an
-//     OSError, as in Python, with no errno code) by its own name. SystemExit and KeyboardInterrupt from a function-mode app
-//     end the process as Python's did, through run_cases' endWorkers.
+//     OSError, as in Python, with no errno code) by its own name. A KeyboardInterrupt ends the process as Python's
+//     did, through run_cases' endProcess.
 //   - convert_suite is started as a subprocess, its `.ts` twin through _common.scriptArgv (§6); messages keep the
 //     name `convert_suite.py`.
 import { createHash } from "node:crypto";
@@ -160,7 +158,7 @@ export function bad(message: string): never {
 }
 
 /** emit: print(json.dumps(obj, indent=2, ensure_ascii=False)), into Python's buffered sys.stdout (run_cases'
- * model): it reaches fd 1 when the buffer fills or at the end (endWorkers), and a reader gone is BrokenPipeError
+ * model): it reaches fd 1 when the buffer fills or at the end (endProcess), and a reader gone is BrokenPipeError
  * where Python's write met it. */
 export async function emit(obj: unknown): Promise<void> {
   await runCases.pyPrint(dumps(obj, { indent: 2, ensureAscii: false }));
@@ -461,19 +459,11 @@ export async function makeRunner(adapter: runCases.Dict, adapterPath: string, ti
     ["paths", dict(["state_dir", osPath.dirname(osPath.abspath(adapterPath))])]) as runCases.Dict;
   runCases.validateAdapterBlock(plan);
   const runner = new runCases.ProbeRunner(plan, "", false, true);
-  // contextlib.redirect_stdout(sys.stderr): the app's prints, in function mode.
-  runner.functionRedirectStdout = true;
   await runner.preflight();
   if (runner.conversation === null) {
     runCases.preflightFail("adapter.invocation.conversation is not declared: without it " +
       "nothing carries a conversation from turn to turn " +
       "(docs/multi-turn.md SS2)");
-  }
-  if (runner.entrypoint !== null && runner.history === null) {
-    runCases.preflightFail("invocation.mode: function keeps the conversation inside this " +
-      "process, and every converse call is a new one: the app would " +
-      "forget turn 1 by turn 2. Declare a client-sent history " +
-      "(docs/client-history.md) or use mode http");
   }
   return runner;
 }
@@ -1690,8 +1680,8 @@ export function backoffList(text: string): unknown[] {
 // -- main ---------------------------------------------------------------------------------------------------------
 
 /** Set at entry when this file is the program (not when a test imports main): `start` and `turn`, the two that reach
- * the app, then take SIGINT as Python's KeyboardInterrupt (default_int_handler): it reaches a function-mode app as
- * Python's did, and a send's `finally` (the ledger's row) runs on the way out. The other subcommands keep Bun's
+ * the app, then take SIGINT as Python's KeyboardInterrupt (default_int_handler): a send's `finally` (the ledger's row)
+ * runs on the way out. The other subcommands keep Bun's
  * default, which ends the process by SIGINT at once, as Python's uncaught KeyboardInterrupt did (its traceback
  * aside, §4.11). */
 let SIGINT_AT_ENTRY = false;
@@ -1820,7 +1810,7 @@ export async function main(argv: string[]): Promise<number> {
         code = await cmdStatus(a);
     }
     // sys.exit(main()): stdout flushed at the interpreter's end (120 and "Exception ignored" when its reader is gone).
-    return await runCases.endWorkers(code);
+    return await runCases.endProcess(code);
   } catch (exc) {
     if (exc instanceof runCases.RunnerExit) {
       try {
@@ -1828,22 +1818,17 @@ export async function main(argv: string[]): Promise<number> {
       } catch (printed) {
         return await uncaughtWhileHandling(exc, printed);
       }
-      return await runCases.endWorkers(exc.code);
+      return await runCases.endProcess(exc.code);
     }
-    // Not an Exception in Python: SystemExit and KeyboardInterrupt (or another BaseException) from a function-mode
-    // app end the process as they ended Python's.
-    if (exc instanceof runCases.PySystemExit) {
-      const [code, message] = runCases.systemExit(exc.code);
-      return await runCases.endWorkers(code, false, message);
-    }
-    if (exc instanceof runCases.PyBaseExit) return await runCases.endWorkers(1, exc.interrupt, exc.traceback);
+    // Not an Exception in Python: a KeyboardInterrupt ends the process as it ended Python's.
+    if (exc instanceof runCases.PyBaseExit) return await runCases.endProcess(1, exc.interrupt, exc.traceback);
     // never a traceback with a secret
     try {
       await emit(dict(["error", `internal error: ${pyErrorText(exc)}`]));
     } catch (printed) {
       return await uncaughtWhileHandling(exc, printed);
     }
-    return await runCases.endWorkers(runCases.EXIT_INTERNAL);
+    return await runCases.endProcess(runCases.EXIT_INTERNAL);
   }
 }
 
@@ -1851,7 +1836,7 @@ export async function main(argv: string[]): Promise<number> {
  * is §4.11's) and then the interpreter's end, whose stdout flush fails again: 120. Anything else is rethrown. */
 async function uncaughtWhileHandling(first: unknown, printed: unknown): Promise<number> {
   if (!(printed instanceof BrokenPipeError)) throw printed;
-  return await runCases.endWorkers(1, false, `Traceback (most recent call last):\n  File "converse", in main\n` +
+  return await runCases.endProcess(1, false, `Traceback (most recent call last):\n  File "converse", in main\n` +
     `${pyErrorText(first)}\n\nDuring handling of the above exception, another exception occurred:\n\n` +
     `Traceback (most recent call last):\n  File "converse", in main\n${pyErrorText(printed)}\n`);
 }

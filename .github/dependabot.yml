@@ -4,8 +4,8 @@
 # release time to be noticed before it lands here. Security updates skip the
 # cooldown.
 #
-# No Python ecosystem is listed on purpose: the worker is stdlib-only at
-# runtime, and the dev tool (ruff) is pinned exactly in evalup/pyproject.toml,
+# No Python ecosystem is listed on purpose: nothing a user runs is Python since
+# 0.5.0, and the dev tool (ruff) is pinned exactly in evalup/pyproject.toml,
 # with no lockfile for an ecosystem to update; it is moved by hand.
 version: 2
 updates:

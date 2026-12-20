@@ -3,7 +3,7 @@
 // tests, on scripts/run_cases.ts (stage 3). The HistoryCase classes, which drive the runner as a subprocess against
 // SS7's stub apps on support/http.ts's StubApp, followed in stage 6 (lane 4), same class and test names, same
 // assertions through support/assert.ts. test_exec_mode's app is a Bun script now (exec mode is language-agnostic);
-// test_function_mode stays on the Python worker, its subject.
+// test_function_mode went with function mode (0.5.0).
 import { describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -634,26 +634,6 @@ describe("TestPhaseOneRequestId", () => {
 
 describe("TestOtherModesReceiveTheArray", () => {
   const { fx, runOk } = historyCase();
-
-  test("test_function_mode", async () => {
-    writeFileSync(join(fx.tmp, "hist_entry.py"),
-      "def handle(request):\n" +
-      "    texts = [m['content'] for m in request['messages']]\n" +
-      "    if 'arrive' in texts[-1] and any('#42' in t for t in " +
-      "texts[:-1]):\n" +
-      "        return 'Order #42 arrives Friday.'\n" +
-      "    return 'Noted: order #42.' if '#42' in texts[-1] else '?'\n");
-    const plan = makePlan(fx.state, "http://127.0.0.1:9", [orderCase()]);
-    put(dict(plan, "adapter"), "app", { name: "fake", repo: fx.tmp });
-    put(dict(plan, "adapter"), "invocation", {
-      mode: "function", entrypoint: "hist_entry:handle",
-      request_body: '{"messages": "<history>"}',
-      conversation: { style: "none", history: { preset: "openai" } },
-      timeout_s: 5, max_concurrency: 1,
-    });
-    await runOk(plan);
-    assertEqual(at(fx.read("cases", "c-hist-01", "verdict.json"), "verdict"), "pass");
-  });
 
   test("test_exec_mode", async () => {
     // The exec app was a Python script; exec mode is language-agnostic, so it is a Bun script here, started with the

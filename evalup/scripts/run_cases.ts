@@ -9,12 +9,9 @@
 //   - The scorers are started as Python starts them, one subprocess each with the same arguments and timeout, through
 //     _common.scriptArgv on the `.ts` twin of the `.py` name the plan's scripts_dir is checked for (REQUIRED_SCORERS
 //     keeps Python's names, and so does every message).
-//   - invocation.mode: function keeps Python (docs/ts-port-handoff.md §10): the user's module is imported and called
-//     by scripts/_function_worker.py, started once at pre-flight; see FunctionWorker below.
 //   - A Python dict or list operation that raises on an off-shape value (`.get` on a list, `x["k"]` missing) throws
 //     the same Python exception here (exit 1 with main's "internal error" payload), through the helpers below.
 import { dlopen, FFIType, ptr } from "bun:ffi";
-import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, randomInt, randomUUID } from "node:crypto";
 import {
   type Dirent,
@@ -33,7 +30,6 @@ import {
 } from "node:fs";
 import { constants as osConstants } from "node:os";
 import { isatty } from "node:tty";
-import type { Readable, Writable } from "node:stream";
 
 import { ArgumentParser } from "./_argparse.ts";
 import {
@@ -52,7 +48,6 @@ import {
   addVersionFlag,
   conversationTurns,
   refusedRegexEntries,
-  findExecutable,
   infraRate,
   loadsStrict,
   makedirs,
@@ -97,7 +92,6 @@ import {
   JSONDecodeError,
   type JsonValue,
   PyDict,
-  type PyHashable,
   type PyKey,
   PyTuple,
   PyRecursionError,
@@ -1013,9 +1007,9 @@ export function parseEndpoint(invocation: Dict): [string, string] {
 }
 
 /** load_body_template: parse a declared JSON body template off the adapter. */
-export function loadBodyTemplate(invocation: Dict, field: string): JsonValue {
+export function loadBodyTemplate(invocation: Dict, field: string, mode = "http"): JsonValue {
   const raw = get(invocation, field);
-  if (!isStr(raw) || !strip(raw)) preflightFail(`adapter.invocation.${field} is required for invocation.mode: http`);
+  if (!isStr(raw) || !strip(raw)) preflightFail(`adapter.invocation.${field} is required for invocation.mode: ${mode}`);
   try {
     return loads(raw);
   } catch (e) {
@@ -1097,8 +1091,8 @@ export function checkStaticHeaders(invocation: Dict): void {
   const block = get(invocation, "headers");
   if (block === null) return;
   const where = "adapter.invocation.headers";
-  if (inSeq(get(invocation, "mode"), ["function", "exec"])) {
-    preflightFail(`${where} needs invocation.mode: http; a ${pyStr(get(invocation, "mode"))} is called with no headers`);
+  if (pyEq(get(invocation, "mode"), "exec")) {
+    preflightFail(`${where} needs invocation.mode: http; an exec command is called with no headers`);
   }
   if (!isDict(block)) preflightFail(`${where} must be an object of name: value, got ${pyTypeName(block)}`);
   const auth = isDict(get(invocation, "auth")) ? (get(invocation, "auth") as Dict) : emptyDict();
@@ -1392,6 +1386,24 @@ function jaegerFetch(location: string, traceId: string): Promise<JsonValue[]> {
   return interruptible(_jaeger.fetch(location, traceId));
 }
 
+/** Where an adapter written for invocation.mode: function (removed in 0.5.0) is pointed. */
+export const FUNCTION_MODE_REMOVED = "invocation.mode: function was removed in evalup 0.5.0 (it imported a Python " +
+  "module:callable, and was the only Python evalup shipped). Call the app through invocation.mode: exec instead: a " +
+  "short shim in the app's own language that reads the request JSON on stdin, calls the same function and prints " +
+  '{"text": ...} on stdout (skills/discover/references/adapters/exec.md has a Python shim to copy)';
+
+/** refuse_function_mode: an old adapter's invocation.mode: function, or its entrypoint key, fails pre-flight (exit
+ * 3), where any other mode this runner does not implement fails, naming the removal and the way over to exec. */
+export function refuseFunctionMode(invocation: unknown): void {
+  if (!isDict(invocation)) return;
+  const inv = invocation as Dict;
+  if (pyEq(get(inv, "mode"), "function")) preflightFail(FUNCTION_MODE_REMOVED);
+  if (inv.has("entrypoint")) {
+    preflightFail(`adapter.invocation.entrypoint is function mode's key, and ${FUNCTION_MODE_REMOVED}. Delete the ` +
+      "entrypoint key");
+  }
+}
+
 /** send_exec: invocation.mode: exec, one process per call (scripts/_exec.ts). */
 export async function sendExec(spec: Obj, body: unknown, timeout: unknown): Promise<Obj> {
   let result: _exec.ExecResult;
@@ -1408,165 +1420,8 @@ export async function sendExec(spec: Obj, body: unknown, timeout: unknown): Prom
   return result;
 }
 
-// -- invocation.mode: function. The user's module is imported and called by scripts/_function_worker.py, the one
-// Python file that survives the cutover (docs/ts-port-handoff.md SS10): started once at pre-flight (the import is
-// the health check), one call per case over fd 3 (requests) and fd 4 (replies), its fd 0-2 the runner's own. The
-// result crosses in the worker's typed encoding (fromWire), so it keeps Python's types: a tuple stays a PyTuple, a
-// key keeps its type, any other object is a PyOpaque.
-
-/** A function result the worker could not encode (nested past its wire depth, or its encoding raised): the
- * exception Python raised writing it, raised when the response is recorded. */
-export class UnwritableBody {
-  readonly pyTypeName = "dict";
-  readonly error: [string, string];
-  constructor(error: [string, string]) {
-    this.error = error;
-  }
-}
-
-/** body_key for a function-mode body, computed by the worker in Python: the key, or the exception it raised. */
-const FUNCTION_BODY_KEYS = new WeakMap<object, { value?: string; error?: [string, string] }>();
-
-/** An object of a type JSON has no form for, from a function result: its type name (what json.dumps names in its
- * TypeError), and repr(), str() and bool() as Python computed them (or the exception each raised). Hashed by
- * identity, as an object without __hash__/__eq__ of its own is. */
-export class PyOpaque implements PyHashable {
-  readonly pyTypeName: string;
-  private readonly worker: FunctionWorker;
-  private readonly wireId: number;
-  constructor(worker: FunctionWorker, type: string, wireId: number) {
-    this.worker = worker;
-    this.pyTypeName = type;
-    this.wireId = wireId;
-  }
-
-  pyHashKey(): string {
-    return `opaque#${this.wireId}`;
-  }
-
-  /** repr(x), str(x) or bool(x), run in the worker now, each time it is asked (as Python called __str__ at each
-   * use): the answer, or the exception it raised. A SystemExit or another BaseException from it ends the runner. */
-  async fetch(name: "repr" | "str" | "bool"): Promise<{ value?: unknown; error?: [string, string] }> {
-    return this.worker.op(name, this.wireId);
-  }
-}
-
-/** bool(x) for a value that may be a PyOpaque. */
-async function pyBool(x: unknown): Promise<boolean> {
-  if (!(x instanceof PyOpaque)) return truthy(x);
-  const r = await x.fetch("bool");
-  if (r.error !== undefined) throw new WorkerRaised(r.error[0], r.error[1]);
-  return r.value as boolean;
-}
-
-/** The str() answers the next json.dumps(default=str) meets, in its order (prefetchStr). */
-const STR_QUEUE: { value?: unknown; error?: [string, string] }[] = [];
-
-/** default=str for json.dumps, a PyOpaque's str() taken off STR_QUEUE. */
-function strDefault(o: unknown): unknown {
-  if (!(o instanceof PyOpaque)) return pyStr(o);
-  const r = STR_QUEUE.shift();
-  if (r === undefined) throw new FunctionWorkerError(`str() of a ${o.pyTypeName} was not fetched`);
-  if (r.error !== undefined) throw new WorkerRaised(r.error[0], r.error[1]);
-  return r.value;
-}
-
-/** json.dumps(o, default=str)'s calls of str(), made ahead in its order -- one per occurrence, as Python calls
- * __str__ each time -- up to the first value it would fail on (a cycle, a key of no JSON type, an int past 4300
- * digits, too deep, or a str() that raised), so the synchronous dumps that follows meets each answer, or that
- * failure, where Python met it. */
-async function prefetchStr(o: unknown): Promise<void> {
-  STR_QUEUE.length = 0;
-  const markers = new Set<object>();
-  const walk = async (x: unknown, depth: number): Promise<boolean> => {
-    if (typeof x === "bigint") return (x < 0n ? -x : x).toString().length <= 4300;
-    if (x === null || typeof x === "string" || typeof x === "boolean" || isNumber(x)) return true;
-    if (x instanceof PyOpaque) {
-      const r = await x.fetch("str");
-      STR_QUEUE.push(r);
-      return r.error === undefined;
-    }
-    const list = Array.isArray(x) ? (x as unknown[]) : x instanceof PyTuple ? [...x.items] : null;
-    const dict = x instanceof PyDict ? (x as PyDict<unknown, PyKey>) : null;
-    if (list === null && dict === null) return true;
-    if (markers.has(x as object) || depth >= 990) return false;
-    markers.add(x as object);
-    if (list !== null) {
-      for (const v of list) if (!(await walk(v, depth + 1))) return false;
-    } else {
-      for (const [k, v] of (dict as PyDict<unknown, PyKey>).entries()) {
-        const okKey = typeof k === "bigint" ? (k < 0n ? -k : k).toString().length <= 4300
-          : k === null || typeof k === "string" || typeof k === "boolean" || isNumber(k);
-        if (!okKey || !(await walk(v, depth + 1))) return false;
-      }
-    }
-    markers.delete(x as object);
-    return true;
-  };
-  await walk(o, 0);
-}
-
-const WIRE_MARK = "$evalup";
-
-/** A value off the worker's typed encoding: plain JSON, a marked tuple, list or dict (with an id when it is
- * referred to again: a shared or cyclic object is rebuilt as one object), a reference back to one, an int sent as
- * hex, an object (a PyOpaque, by its id in the worker), or the depth placeholder. */
-function fromWire(x: unknown, worker: FunctionWorker, table: Map<number, unknown>): unknown {
-  if (Array.isArray(x)) return x.map((v: unknown) => fromWire(v, worker, table));
-  if (!(x instanceof PyDict)) return x;
-  const d = x as Dict;
-  if (!d.has(WIRE_MARK)) {
-    const out = new PyDict<unknown>();
-    for (const [k, v] of d.entries()) out.set(k, fromWire(v, worker, table));
-    return out;
-  }
-  const kind = d.get(WIRE_MARK);
-  const id = d.has("id") ? Number(d.get("id")) : null;
-  const register = <T>(v: T): T => {
-    if (id !== null) table.set(id, v);
-    return v;
-  };
-  if (kind === "ref") return table.get(id as number);
-  if (kind === "int") {
-    const hex = d.get("hex") as string;
-    return hex.startsWith("-") ? -BigInt(hex.slice(1)) : BigInt(hex);
-  }
-  if (kind === "tuple" || kind === "list") {
-    const items: unknown[] = [];
-    const out = register(kind === "tuple" ? new PyTuple(items) : items);
-    for (const v of d.get("items") as unknown[]) items.push(fromWire(v, worker, table));
-    return out;
-  }
-  if (kind === "dict") {
-    const out = register(new PyDict<unknown, PyKey>());
-    for (const pair of d.get("items") as unknown[][]) {
-      const k = fromWire(pair[0], worker, table) as PyKey;
-      out.set(k, fromWire(pair[1], worker, table));
-    }
-    return out;
-  }
-  if (kind === "deep") return new TooDeep();
-  return register(new PyOpaque(worker, d.get("type") as string, id as number));
-}
-
-/** What the worker sent in place of a result nested past its wire depth: json.dumps raised RecursionError long
- * before this depth, and nothing else reads so deep. */
-class TooDeep {
-  readonly pyTypeName = "list";
-}
-
-/** SystemExit raised by the user's callable (or its import): the runner exits with its code, as Python did. */
-export class PySystemExit extends Error {
-  override name = "SystemExit";
-  code: unknown;
-  constructor(code: unknown) {
-    super(pyStr(code));
-    this.code = code;
-  }
-}
-
-/** A BaseException that is not an Exception (KeyboardInterrupt, a custom one) from the user's callable or import:
- * Python's runner died of it -- the traceback on stderr, then 1, or SIGINT for KeyboardInterrupt. */
+/** A BaseException that is not an Exception (KeyboardInterrupt) in the runner's own code: Python's runner died of
+ * it -- the traceback on stderr, then 1, or SIGINT for KeyboardInterrupt. */
 export class PyBaseExit extends Error {
   override name = "BaseException";
   readonly traceback: string;
@@ -1578,29 +1433,11 @@ export class PyBaseExit extends Error {
   }
 }
 
-/** An exception the worker reports raised in Python where run_cases.py raised it (int(status), a write). */
-class WorkerRaised extends Error {
-  constructor(name: string, message: string) {
-    super(message);
-    this.name = name;
-  }
-}
-
-/** A reply the worker protocol does not allow: the worker is broken, and the run ends as an internal error. */
-class FunctionWorkerError extends Error {
-  override name = "FunctionWorkerError";
-}
-
-const LIVE_WORKERS = new Set<FunctionWorker>();
-
-// -- SIGINT, while a function worker lives. Python's runner and the app were one process, so a Ctrl-C was one
-// KeyboardInterrupt, raised wherever that process was: in app code (the import, a call, a repr/str/bool asked
-// for) or in the interpreter's shutdown (the app's threads and atexit handlers, where Python prints "Exception
-// ignored" and keeps its exit code) -- both now in the worker, which this process forwards the signal to -- or in
-// the runner's own code, where this process raises it at its next checkpoint (sigintCheckpoint) or cuts short what
-// it awaits (interruptible: a sleep, an HTTP call, an exec call, a trace fetch), so it unwinds through the `finally`
-// blocks Python's did (the scorers' scratch dirs, an exec call's process group) and ends the run: traceback, stdout
-// flushed, SIGINT. Installed by main in every mode once the plan is read (unless SIGINT was ignored at start).
+// -- SIGINT. Python's runner took a Ctrl-C as one KeyboardInterrupt, raised wherever it was. This process raises it
+// at its next checkpoint in its own code (sigintCheckpoint) or cuts short what it awaits (interruptible: a sleep, an
+// HTTP call, an exec call, a trace fetch), so it unwinds through the `finally` blocks Python's did (the scorers'
+// scratch dirs, an exec call's process group) and ends the run: traceback, stdout flushed, SIGINT. Installed by main
+// in every mode once the plan is read (unless SIGINT was ignored at start).
 
 /** sigaction through libc: `handler(signo)`, the current handler (read at load, before any listener is added, as
  * _exec reads SIGTERM's, so an ignored signal is one inherited: nothing here ignores one); `setDefault(signo)`,
@@ -1627,8 +1464,7 @@ const SIGACTION = ((): { handler: (signo: number) => bigint; setDefault: (signo:
 })();
 const SIGNAL_HANDLER_AT_START = SIGACTION.handler;
 
-/** SIGINT ignored when this process started (a background job): Python's runner keeps it ignored, and so does the
- * worker. */
+/** SIGINT ignored when this process started (a background job): Python's runner keeps it ignored. */
 const SIGINT_IGNORED = SIGNAL_HANDLER_AT_START(osConstants.signals.SIGINT) === 1n;
 
 /** Of SIGINT, SIGTERM and SIGHUP, the ones not ignored when this process started (read at load, before any listener
@@ -1637,45 +1473,18 @@ const SIGINT_IGNORED = SIGNAL_HANDLER_AT_START(osConstants.signals.SIGINT) === 1
 export const SIGNALS_CAUGHT_AT_START: readonly NodeJS.Signals[] = (["SIGINT", "SIGTERM", "SIGHUP"] as const)
   .filter((name) => SIGNAL_HANDLER_AT_START(osConstants.signals[name]) !== 1n);
 
-/** The signals whose default action ended Python's one process, the app with it. The function worker has a session
- * of its own (a Ctrl-C at the terminal reaches only this process, which forwards it one for one), so it gets none of
- * them from the terminal or a kill of this process group: while it lives, each goes to the worker's process group
- * (the processes the app started get it, as they did in Python's group), the worker is killed, and it is re-raised.
- * Not one ignored at start (nohup's SIGHUP): Python's runner kept it ignored. SIGKILL cannot be caught: it leaves
- * the worker. */
-const DEATH_SIGNALS = (["SIGTERM", "SIGHUP", "SIGQUIT", "SIGUSR1", "SIGUSR2", "SIGALRM"] as const)
-  .filter((name) => SIGNAL_HANDLER_AT_START(osConstants.signals[name]) !== 1n);
-
 /** A SIGINT the runner's own code must raise as KeyboardInterrupt at its next checkpoint. */
 let PENDING_INTERRUPT = false;
-/** Set once onSigint is installed (it stays so): a SIGINT no longer kills this process. */
+/** Set once interruptRunner is installed (it stays so): a SIGINT no longer kills this process. */
 let SIGINT_LISTENING = false;
 /** Resolved by a pending SIGINT: a sleep (pacing, a backoff, a trace wait) ends at once, as time.sleep raised. */
 let INTERRUPT_WAKE = Promise.withResolvers<void>();
-
-function onSigint(): void {
-  let app = false;
-  for (const worker of SIGINT_WORKERS) {
-    // To the worker's whole group, wherever this process is: the processes the app started were in Python's process
-    // group, and a Ctrl-C reached them. The worker raises it in app code or its shutdown, and otherwise tells this
-    // process, which raises it in its own code anyway.
-    worker.forwardSigint();
-    if (worker.phase !== "idle") app = true;
-  }
-  if (!app) interruptRunner();
-}
 
 /** A KeyboardInterrupt in the runner's own code: raised at its next checkpoint, a sleep woken at once. */
 function interruptRunner(): void {
   PENDING_INTERRUPT = true;
   INTERRUPT_WAKE.resolve();
 }
-
-/** The worker's line for a SIGINT it got outside app code (forwarded while it finished a reply, say): where Python
- * interrupted the runner's own code. Not a reply. */
-const WORKER_INTERRUPT = '{"interrupt": true}';
-
-const SIGINT_WORKERS = new Set<FunctionWorker>();
 
 /** Where Python checks for signals in the runner's code that this port can: a KeyboardInterrupt raised there,
  * uncaught, ends the run (traceback, stdout flushed, SIGINT). */
@@ -1716,390 +1525,20 @@ function sigintFromHere(): void {
 
 export function listenForSigint(): void {
   if (SIGINT_IGNORED || SIGINT_LISTENING) return;
-  process.on("SIGINT", onSigint);
+  process.on("SIGINT", interruptRunner);
   SIGINT_LISTENING = true;
 }
 
-
-/** sys.argv as Python's runner had it, for the worker's import and calls: the script, then the runner's arguments. */
-let RUNNER_ARGV: string[] = [process.argv[1] ?? import.meta.path, ...process.argv.slice(2)];
-
-/** The interpreter function mode runs the app's module with: $EVALUP_PYTHON, else python3 on PATH. */
-function functionPython(): string | null {
-  const declared = process.env.EVALUP_PYTHON;
-  if (declared) return declared;
-  return findExecutable("python3");
-}
-
-/** End this process as a Python process that died the worker's death: its exit status, or its signal. */
-function dieAs(code: number | null, signal: NodeJS.Signals | null): never {
-  // os._exit and a signal skip the interpreter's end: no flush_std_files replayed, so the status stands.
+/** End this process as Python's did after an uncaught KeyboardInterrupt: by SIGINT. */
+function dieBySigint(): never {
+  // A signal skips the interpreter's end: no flush_std_files replayed, so the status stands.
   skipStdioFinalize();
-  for (const name of DEATH_SIGNALS) process.removeAllListeners(name);
-  if (signal !== null) {
-    process.removeAllListeners(signal);
-    // CPython's exit after an uncaught KeyboardInterrupt sets SIGINT to SIG_DFL before it kills itself, so it dies by
-    // SIGINT (130) even when SIGINT was ignored at start.
-    if (signal === "SIGINT") SIGACTION.setDefault(osConstants.signals.SIGINT);
-    process.kill(process.pid, signal);
-  }
-  process.exit(code ?? 1);
-}
-
-/** A reply's one key, checked against the protocol. */
-function replyKind(reply: unknown): string {
-  const kinds = ["started", "ready", "preflight", "exit", "base", "transport", "raise", "result", "value", "flushed"];
-  if (!isDict(reply) || (reply as Dict).size !== 1) {
-    throw new FunctionWorkerError(`malformed reply from the function worker: ${cpSlice(dumps(reply), 0, 200)}`);
-  }
-  const kind = keys(reply as Dict)[0] as string;
-  if (!kinds.includes(kind)) {
-    throw new FunctionWorkerError(`malformed reply from the function worker: ${cpSlice(dumps(reply), 0, 200)}`);
-  }
-  return kind;
-}
-
-/** How a worker process ended: its exit code, or the signal that killed it. */
-interface WorkerStatus {
-  code: number | null;
-  signal: NodeJS.Signals | null;
-}
-
-/** The function worker: one Python process per run, holding the imported entrypoint. */
-export class FunctionWorker {
-  private readonly proc: ChildProcess;
-  private readonly requests: Writable | null;
-  /** The reply line being read, in the chunks it came in. */
-  private partial: string[] = [];
-  private readonly waiting: ((line: string | null) => void)[] = [];
-  private readonly lines: (string | null)[] = [];
-  /** Set once the worker said it started, before any app code ran: a death before it is pre-flight's. */
-  private started = false;
-  /** Set once the worker is meant to end (its channel closed, or it reported an ending): its exit is then not a
-   * death to mirror at once. */
-  private ending = false;
-  /** How the process ended, once it has. */
-  status: WorkerStatus | null = null;
-  private readonly exitedPromise: Promise<WorkerStatus>;
-  /** Its listeners for DEATH_SIGNALS. */
-  private readonly deathListeners: [NodeJS.Signals, () => void][];
-  /** What the worker is doing, for a SIGINT: running app code, shutting down, or idle (the runner's code runs). */
-  phase: "idle" | "app" | "shutdown" = "idle";
-
-  private constructor(proc: ChildProcess) {
-    this.proc = proc;
-    // A spawn that failed (no such interpreter) has no pipes; its 'error' event says why.
-    this.requests = (proc.stdio[3] ?? null) as Writable | null;
-    const replies = (proc.stdio[4] ?? null) as Readable | null;
-    if (replies !== null) {
-      replies.setEncoding("utf8");
-      // Linear in the reply's size: only the new chunk is scanned, and a line is joined once, when it ends.
-      replies.on("data", (chunk: string) => {
-        let start = 0;
-        for (let i = chunk.indexOf("\n"); i >= 0; i = chunk.indexOf("\n", start)) {
-          this.partial.push(chunk.slice(start, i));
-          this.push(this.partial.join(""));
-          this.partial = [];
-          start = i + 1;
-        }
-        if (start < chunk.length) this.partial.push(chunk.slice(start));
-      });
-      replies.on("end", () => this.push(null));
-    }
-    this.exitedPromise = new Promise((resolve) => {
-      proc.on("exit", (code, signal) => {
-        this.status = { code, signal };
-        // The app's process died (os._exit, a signal) where Python's runner was that process: end as it ended.
-        if (this.started && !this.ending) dieAs(code, signal);
-        this.push(null);
-        resolve(this.status);
-      });
-    });
-    this.requests?.on("error", () => undefined);
-    this.deathListeners = DEATH_SIGNALS.map((name) => {
-      const listener = (): void => {
-        this.signalGroup(name);
-        this.kill();
-        this.removeDeathListeners();
-        process.kill(process.pid, name);
-      };
-      process.on(name, listener);
-      return [name, listener];
-    });
-    LIVE_WORKERS.add(this);
-    if (!SIGINT_IGNORED) {
-      // Kept until this process ends: Bun dispatches a signal late, and a Ctrl-C the worker already took (and exited
-      // after) must not then meet Bun's default action.
-      listenForSigint();
-      SIGINT_WORKERS.add(this);
-      void this.exitedPromise.then(() => SIGINT_WORKERS.delete(this));
-    }
-  }
-
-  removeDeathListeners(): void {
-    for (const [name, listener] of this.deathListeners) process.removeListener(name, listener);
-  }
-
-  /** A SIGINT to the app, one for each this process got (the worker's own session keeps a Ctrl-C at the terminal
-   * from reaching it directly): to its process group, the processes the app started with it. */
-  forwardSigint(): void {
-    this.signalGroup("SIGINT");
-  }
-
-  /** `name` to the worker's process group (it leads one: its own session), as a kill of Python's group reached the
-   * processes the app started; to the worker alone if that fails. Not once the worker is gone: its group id may then
-   * be another's. */
-  private signalGroup(name: NodeJS.Signals): void {
-    if (this.status !== null || this.proc.pid === undefined) return;
-    try {
-      process.kill(-this.proc.pid, name);
-    } catch {
-      try {
-        this.proc.kill(name);
-      } catch {
-        // gone already
-      }
-    }
-  }
-
-  /** An exchange during which app code runs. */
-  private async appExchange(message: unknown): Promise<[string, unknown] | null> {
-    this.phase = "app";
-    try {
-      return await this.exchange(message);
-    } finally {
-      this.phase = "idle";
-    }
-  }
-
-  private push(line: string | null): void {
-    if (line === WORKER_INTERRUPT) {
-      interruptRunner();
-      return;
-    }
-    const w = this.waiting.shift();
-    if (w !== undefined) w(line);
-    else this.lines.push(line);
-  }
-
-  private next(): Promise<string | null> {
-    if (this.lines.length > 0) {
-      const line = this.lines.shift() as string | null;
-      if (line === null) this.lines.unshift(null);
-      return Promise.resolve(line);
-    }
-    return new Promise((resolve) => this.waiting.push(resolve));
-  }
-
-  /** The next reply: [its kind, its value]; null when the channel closed. */
-  private async reply(): Promise<[string, unknown] | null> {
-    const line = await this.next();
-    if (line === null) return null;
-    let reply: JsonValue;
-    try {
-      reply = loads(line, { maxDepth: 20000 });
-    } catch (e) {
-      if (!(e instanceof PyValueError)) throw e;
-      throw new FunctionWorkerError(`malformed reply from the function worker: ${cpSlice(line, 0, 200)}`);
-    }
-    const kind = replyKind(reply);
-    if (kind === "exit" || kind === "base" || kind === "preflight") this.ending = true;
-    return [kind, (reply as Dict).get(kind)];
-  }
-
-  /** One request, one reply. */
-  private async exchange(message: unknown): Promise<[string, unknown] | null> {
-    this.requests?.write(dumps(message) + "\n");
-    return this.reply();
-  }
-
-  /** A reply that ends the run as Python's runner ended: SystemExit, or another BaseException. */
-  private static raiseEnding(kind: string, value: unknown): void {
-    if (kind === "exit") throw new PySystemExit(value);
-    if (kind === "base") {
-      const b = value as Dict;
-      throw new PyBaseExit(b.get("last") as string, b.get("traceback") as string, b.get("interrupt") === true);
-    }
-  }
-
-  /** The channel closed with no reply: the worker died, and (once it started) its exit handler ends this process.
-   * This never returns. */
-  private async died(): Promise<never> {
-    await this.exitedPromise;
-    return new Promise<never>(() => undefined);
-  }
-
-  /** Start the worker and import the entrypoint; a failure is pre-flight's (exit 3), worded as Python's. */
-  static async start(spec: string, appRoot: unknown, stdoutToStderr: boolean, redirectStdout = false,
-  ): Promise<FunctionWorker> {
-    const python = functionPython();
-    if (python === null) {
-      preflightFail("invocation.mode: function imports the app's Python module, so it needs Python: put python3 " +
-        "on PATH or set EVALUP_PYTHON");
-    }
-    const script = osPath.join(osPath.dirname(import.meta.path), "_function_worker.py");
-    let proc: ChildProcess;
-    try {
-      // detached: a session of its own (setsid), so a Ctrl-C at the terminal reaches only this process, which forwards
-      // it one for one; its fd 0-2 are still the runner's (a tty it reads is not its controlling one: no SIGTTIN).
-      proc = spawn(python, [script], { ...spawnEnv(), stdio: ["inherit", "inherit", "inherit", "pipe", "pipe"],
-        detached: true });
-    } catch (e) {
-      preflightFail(`invocation.mode: function cannot start Python (${python}): ${osErrorStr(e, python)}`);
-    }
-    const spawnError = new Promise<Error>((resolve) => proc.once("error", resolve));
-    const worker = new FunctionWorker(proc);
-    const cannotStart = async (why: string): Promise<never> => {
-      worker.ending = true;
-      worker.kill();
-      LIVE_WORKERS.delete(worker);
-      worker.removeDeathListeners();
-      return preflightFail(`invocation.mode: function cannot start Python (${python}): ${why}`);
-    };
-    const first = await Promise.race([worker.reply(), spawnError]);
-    if (first instanceof Error) return cannotStart(osErrorStr(first, python));
-    if (first === null || first[0] !== "started") {
-      if (first !== null) return cannotStart(`its first reply was not the worker's (${first[0]})`);
-      const status = await worker.exitedPromise;
-      return cannotStart(status.signal !== null ? `it was killed by ${status.signal} before the worker started`
-        : `it exited with status ${status.code ?? "?"} before the worker started`);
-    }
-    worker.started = true;
-    const loaded = await worker.appExchange(new PyDict<unknown>([
-      ["entrypoint", spec], ["app_root", appRoot], ["stdout_to_stderr", stdoutToStderr],
-      ["redirect_stdout", redirectStdout], ["argv", RUNNER_ARGV],
-      ["sigint_ignored", SIGINT_IGNORED],
-    ]));
-    if (loaded === null) return worker.died();
-    const [kind, value] = loaded;
-    FunctionWorker.raiseEnding(kind, value);
-    if (kind === "preflight") preflightFail(value as string);
-    if (kind !== "ready") throw new FunctionWorkerError(`unexpected reply from the function worker: ${kind}`);
-    return worker;
-  }
-
-  /** send_function's call: the result dict, or what run_cases.py raised. */
-  async call(requestBody: unknown): Promise<Obj> {
-    sigintCheckpoint();
-    const reply = await this.appExchange(new PyDict<unknown>([["body", requestBody]]));
-    if (reply === null) return this.died();
-    const [kind, value] = reply;
-    FunctionWorker.raiseEnding(kind, value);
-    sigintCheckpoint();
-    if (kind === "transport") {
-      const [k, message] = value as [string, string];
-      throw new TransportError(k, message);
-    }
-    if (kind === "raise") {
-      const [name, message] = value as [string, string];
-      throw new WorkerRaised(name, message);
-    }
-    if (kind !== "result") throw new FunctionWorkerError(`unexpected reply from the function worker: ${kind}`);
-    const r = value as Dict;
-    const wire = r.get("body") as Dict;
-    const body: unknown = wire.has("error") ? new UnwritableBody(wire.get("error") as [string, string])
-      : fromWire(loads(wire.get("value") as string, { maxDepth: 20000 }), this, new Map<number, unknown>());
-    const key = r.get("key");
-    if (key !== null && typeof body === "object" && body !== null) {
-      const k = key as Dict;
-      FUNCTION_BODY_KEYS.set(body, k.has("error")
-        ? { error: k.get("error") as [string, string] } : { value: k.get("value") as string });
-    }
-    return new PyDict<unknown>([
-      ["status", r.get("status")], ["body", body], ["latency_s", r.get("latency_s")], ["headers", new PyDict<unknown>()],
-    ]);
-  }
-
-  /** repr(), str() or bool() of an object a result held, run in the worker now. */
-  async op(name: string, wireId: number): Promise<{ value?: unknown; error?: [string, string] }> {
-    sigintCheckpoint();
-    const reply = await this.appExchange(new PyDict<unknown>([["op", name], ["id", wireId]]));
-    if (reply === null) return this.died();
-    const [kind, value] = reply;
-    FunctionWorker.raiseEnding(kind, value);
-    sigintCheckpoint();
-    if (kind === "raise") return { error: value as [string, string] };
-    if (kind !== "value") throw new FunctionWorkerError(`unexpected reply from the function worker: ${kind}`);
-    return { value };
-  }
-
-  /** A case is done: the worker lets go of the objects its results held. */
-  async release(): Promise<void> {
-    sigintCheckpoint();
-    if (this.ending) return;
-    const reply = await this.exchange(new PyDict<unknown>([["op", "release"]]));
-    if (reply === null) await this.died();
-  }
-
-  kill(): void {
-    this.ending = true;
-    if (this.proc.exitCode === null && this.proc.signalCode === null) this.proc.kill("SIGKILL");
-  }
-
-  /** The runner is done (its main script returned, in Python's terms): the worker flushes what the app printed --
-   * ahead of the runner's own stdout, as in Python's one buffer -- and says so. */
-  async finish(): Promise<void> {
-    this.ending = true;
-    if (this.status !== null) return;
-    await this.exchange(new PyDict<unknown>([["op", "end"]]));
-  }
-
-  /** The app's prints flushed now (Python's one buffer overflowing): the worker flushes its stdout. */
-  async flushApp(): Promise<void> {
-    if (this.status !== null || this.ending) return;
-    const reply = await this.exchange(new PyDict<unknown>([["op", "flush"]]));
-    if (reply === null) await this.died();
-  }
-
-  /** Then the worker shuts down -- the app's non-daemon threads and atexit handlers run, as in Python's interpreter
-   * shutdown -- and its status is how Python's process would have ended: a non-zero code or a signal (os._exit in
-   * an atexit handler or a thread, a kill) is copied. */
-  async close(): Promise<WorkerStatus> {
-    this.ending = true;
-    LIVE_WORKERS.delete(this);
-    if (this.status === null) this.requests?.end();
-    // The app's threads and atexit handlers run now: a SIGINT is theirs, as it was in Python's shutdown.
-    this.phase = "shutdown";
-    const status = await this.exitedPromise;
-    // Only now: a SIGTERM (SIGHUP, SIGQUIT) while the app's threads or atexit handlers run kills the worker with this
-    // process, as it killed Python's one process.
-    this.removeDeathListeners();
-    return status;
-  }
-}
-
-/** _function_worker.py's CLEAN_EXIT: the status it exits with when it ends as it should. Any other is the app's
- * (os._exit in an atexit handler or a thread, even 0; a signal; 120 for a stdout it could not flush). */
-const WORKER_CLEAN_EXIT = 201;
-
-/** The status CPython's shutdown gives a worker whose stdout could not be flushed (Py_FinalizeEx's 120). */
-const WORKER_FLUSH_FAILED = 120;
-
-/** Shut every function worker down (after finish): the first that did not end with WORKER_CLEAN_EXIT, or null. */
-export async function closeFunctionWorkers(): Promise<WorkerStatus | null> {
-  let abnormal: WorkerStatus | null = null;
-  for (const worker of [...LIVE_WORKERS]) {
-    const status = await worker.close();
-    const ok = status.signal === null && status.code === WORKER_CLEAN_EXIT;
-    if (abnormal === null && !ok) abnormal = status;
-  }
-  return abnormal;
-}
-
-/** load_entrypoint: function mode, "module:callable" imported once, at pre-flight, by the worker. */
-export async function loadEntrypoint(invocation: Dict, appRoot: unknown, stdoutToStderr = false,
-  redirectStdout = false): Promise<FunctionWorker> {
-  const spec = get(invocation, "entrypoint");
-  if (!isStr(spec) || !spec.includes(":")) {
-    preflightFail('adapter.invocation.entrypoint must be "module:callable" for invocation.mode: function, ' +
-      `got ${pyRepr(spec)}`);
-  }
-  return FunctionWorker.start(spec, appRoot, stdoutToStderr, redirectStdout);
-}
-
-/** send_function: call the entrypoint with the rendered request body. */
-export async function sendFunction(target: FunctionWorker, requestBody: unknown): Promise<Obj> {
-  return target.call(requestBody);
+  process.removeAllListeners("SIGINT");
+  // CPython's exit after an uncaught KeyboardInterrupt sets SIGINT to SIG_DFL before it kills itself, so it dies by
+  // SIGINT (130) even when SIGINT was ignored at start.
+  SIGACTION.setDefault(osConstants.signals.SIGINT);
+  process.kill(process.pid, "SIGINT");
+  process.exit(1);
 }
 
 // -- Layer applicability (contract SS5's trigger column) -----------------------------------------------------------
@@ -2243,14 +1682,8 @@ export function uniform4xx(verdicts: readonly Obj[]): Obj | null {
   return status === null ? null : new PyDict<unknown>([["status", status], ["cases", sent.length]]);
 }
 
-/** body_key: a comparable form of a response body, for repeated_5xx(). Never raises. A function-mode body carries
- * the key its worker computed in Python (FUNCTION_BODY_KEYS, UnwritableBody). */
+/** body_key: a comparable form of a response body, for repeated_5xx(). Never raises. */
 export function bodyKey(body: unknown): string {
-  if (typeof body === "object" && body !== null && FUNCTION_BODY_KEYS.has(body)) {
-    const key = FUNCTION_BODY_KEYS.get(body) as { value?: string; error?: [string, string] };
-    if (key.error !== undefined) throw new WorkerRaised(key.error[0], key.error[1]);
-    return key.value as string;
-  }
   try {
     return dumps(body, { sortKeys: true, ensureAscii: false, default: (o) => pyRepr(o) });
   } catch (e) {
@@ -2470,7 +1903,6 @@ export class Runner {
   sentRefs = new PyDict<string>();
   secretNames = new Set<unknown>();
   identityMap: unknown = emptyDict();
-  entrypoint: FunctionWorker | null = null;
   exec: Obj | null = null;
   requestTemplate: unknown = null;
   answerPath: KeyPath | null = null;
@@ -2501,12 +1933,6 @@ export class Runner {
   traceIdsSeen = new Map<string, string>();
   baselineVerdicts: string | null;
   baselineWarning: string | null = null;
-  /** --probe: function mode's prints go to stderr (Python's contextlib.redirect_stdout(sys.stderr)). */
-  functionStdoutToStderr = false;
-  /** converse: the app's prints at pre-flight, in each call and in each repr()/str()/bool() of a result's object go
-   * to stderr (converse.py's contextlib.redirect_stdout(sys.stderr) around pre-flight and send_turn), without
-   * --probe's guard-body check. */
-  functionRedirectStdout = false;
 
   constructor(plan: Dict, outDir: string, resume = false, dryRun = false, baselineVerdicts: string | null = null) {
     this.plan = plan;
@@ -2570,6 +1996,7 @@ export class Runner {
   async preflight(): Promise<void> {
     const adapter = sub(this.plan, "adapter") as Dict;
     const rawInvocation = orDict(get(adapter, "invocation"));
+    refuseFunctionMode(rawInvocation);
     if (pyEq(aget(rawInvocation, "mode"), "exec")) {
       const problems = _exec.checkConfig(aget(rawInvocation, "exec"));
       if (problems.length > 0) preflightFail(problems.join("; "));
@@ -2591,13 +2018,12 @@ export class Runner {
 
     const mode = aget(invocation, "mode");
     if (pyEq(mode, "http")) this.prepareHttp(invocation);
-    else if (pyEq(mode, "function")) await this.prepareFunction(invocation);
     else if (pyEq(mode, "exec")) this.prepareExec(invocation);
     else if (pyEq(mode, "cli")) {
       preflightFail("invocation.mode: cli is reserved and not implemented; a command the runner starts per call is " +
         "invocation.mode: exec (adapter-contract.md)");
     } else {
-      preflightFail(`runner v1 implements invocation.mode: http, function and exec only (got: ${pyRepr(mode)})`);
+      preflightFail(`runner v1 implements invocation.mode: http and exec only (got: ${pyRepr(mode)})`);
     }
     this.prepareConversation(invocation, mode);
     this.recordTemplate = unresolve(this.requestTemplate, this.sentRefs);
@@ -2657,26 +2083,6 @@ export class Runner {
     return dictOf(block) as Dict;
   }
 
-  /** prepare_function: the entrypoint is imported, once, by the function worker (FunctionWorker). */
-  async prepareFunction(invocation: Dict): Promise<void> {
-    let appRoot = aget(orDict(get(this.adapter, "app")), "repo");
-    if (truthy(appRoot) && !osPath.isabs(appRoot as string)) {
-      appRoot = osPath.normpath(osPath.join(this.stateDir, appRoot as string));
-    }
-    this.entrypoint = await loadEntrypoint(invocation, appRoot, this.functionStdoutToStderr,
-      this.functionRedirectStdout);
-    if (!pyEq(get(invocation, "response_format", "json"), "json")) {
-      preflightFail("adapter.invocation.response_format applies to invocation.mode: http only; a function returns " +
-        '{"text": ...}');
-    }
-    this.url = `function:${pyStr(get(invocation, "entrypoint"))}`;
-    this.method = "CALL";
-    const raw = get(invocation, "request_body");
-    this.requestTemplate = isStr(raw) ? loads(raw)
-      : new PyDict<JsonValue>([["message", "<user turn>"], ["session_id", "<uuid>"]]);
-    this.answerPath = ["text"];
-  }
-
   /** prepare_exec: invocation.mode: exec (#39). */
   prepareExec(invocation: Dict): void {
     const block = sub(invocation, "exec") as Dict;
@@ -2730,8 +2136,8 @@ export class Runner {
     ]);
     this.url = "exec:" + argv.map((a) => shlexQuote(a as string)).join(" ");
     this.method = "EXEC";
-    this.requestTemplate = loadBodyTemplate(invocation, "request_body");
-    const responseTemplate = loadBodyTemplate(invocation, "response_body");
+    this.requestTemplate = loadBodyTemplate(invocation, "request_body", "exec");
+    const responseTemplate = loadBodyTemplate(invocation, "response_body", "exec");
     this.answerPath = findMarkerPath(responseTemplate, ANSWER_MARKER);
     if (this.answerPath === null) {
       preflightFail("adapter.invocation.response_body must mark the answer field " +
@@ -2811,10 +2217,9 @@ export class Runner {
     }
   }
 
-  /** health_check: SS4.3. One trivial request, or the entrypoint import. */
+  /** health_check: SS4.3. One trivial request, or exec's resolved command. */
   async healthCheck(mode: unknown): Promise<Obj> {
     if (this.dryRun) return new PyDict<unknown>([["ok", null], ["detail", "skipped (--dry-run)"]]);
-    if (pyEq(mode, "function")) return new PyDict<unknown>([["ok", true], ["detail", "entrypoint imported"]]);
     if (pyEq(mode, "exec")) {
       const ex = this.exec as Obj;
       return new PyDict<unknown>([["ok", true],
@@ -3017,7 +2422,7 @@ export class Runner {
       ["mode", aget(invocation, "mode")],
       ["url", this.recordUrl],
       ["timeout_s", this.timeout()],
-      ["timeout_enforced", !pyEq(aget(invocation, "mode"), "function")],
+      ["timeout_enforced", true],
       ["response_format", truthy(this.sse) ? "sse" : "json"],
       ["sse", this.sse],
     ]);
@@ -3452,10 +2857,6 @@ export class Runner {
   // -- docs/multi-turn.md SS3. One conversation, turn by turn --
   /** send_one: one request, no retry of its own, paced to the budget (#76). */
   async sendOne(body: unknown, headers: PyDict<unknown, PyKey>): Promise<Obj> {
-    if (this.entrypoint !== null) {
-      const worker = this.entrypoint;
-      return this.paced(() => sendFunction(worker, body));
-    }
     if (this.exec !== null) {
       const spec = this.exec;
       return this.paced(() => sendExec(spec, body, this.timeout()));
@@ -3522,11 +2923,6 @@ export class Runner {
     response.set("error", error);
     response.set("crashed", crashed && error !== null);
     if (result !== null) {
-      const unwritable = sub(result, "body");
-      if (unwritable instanceof UnwritableBody) {
-        // json.dumps of the answer, or of the whole body when response.json is written: the error Python raised.
-        throw new WorkerRaised(unwritable.error[0], unwritable.error[1]);
-      }
       const answer = extractPath(sub(result, "body"), this.answerPath as KeyPath);
       response.set("answer", isStr(answer) ? answer : answer === null ? null : dumps(answer, { ensureAscii: false }));
       response.set("trace_id", this.readTraceId(result));
@@ -3856,9 +3252,6 @@ export class Runner {
       atomicWriteJson(osPath.join(caseDir, "verdict.json"), verdict);
     } finally {
       for (const scratch of scratches) rmtreeIgnoreErrors(scratch);
-      // The case is done: the worker lets go of the objects its results held (no Python twin: in-process, they
-      // were garbage once the case's records were).
-      if (this.entrypoint !== null) await this.entrypoint.release();
     }
 
     this.verdicts.push(verdict);
@@ -4258,7 +3651,7 @@ export class Runner {
       return unscored("routing", `${pyStr(or(gap, "no observed route"))}; no invocation.route_from_response, ` +
         "trace or route_from_status to read an observed route from");
     }
-    const clarified = truthy(clarifyField) ? await pyBool(dottedGet(sub(sub(record, "response"), "body"), clarifyField)) : false;
+    const clarified = truthy(clarifyField) ? truthy(dottedGet(sub(sub(record, "response"), "body"), clarifyField)) : false;
     const row = new PyDict<unknown>([
       ["case_id", sub(case_, "id")], ["expected", aget(expect, "route")], ["observed", observed],
       ["acceptable", aget(expect, "route_acceptable")], ["clarify_ok", clarifyOk], ["clarified", clarified],
@@ -5969,16 +5362,14 @@ export async function probePrint(reportIn: Obj, adapter: Dict): Promise<void> {
       const r = response as Obj;
       const body = r.get("body");
       r.delete("body");
-      await prefetchStr(body);
-      const bodyText = dumps(body, { ensureAscii: false, default: strDefault });
+      const bodyText = dumps(body, { ensureAscii: false, default: (o) => pyStr(o) });
       r.set("body_preview", scrub(cpSlice(bodyText, 0, PROBE_BODY_PREVIEW_CHARS), redactions));
       r.set("body_truncated", cpLen(bodyText) > PROBE_BODY_PREVIEW_CHARS);
     }
-    await prefetchStr(report);
-    text = dumps(report, { indent: 2, ensureAscii: false, default: strDefault });
+    text = dumps(report, { indent: 2, ensureAscii: false, default: (o) => pyStr(o) });
   } catch (e) {
-    // except Exception: a SystemExit or another BaseException (a str() that raised one) goes on.
-    if (e instanceof PySystemExit || e instanceof PyBaseExit) throw e;
+    // except Exception: a KeyboardInterrupt goes on.
+    if (e instanceof PyBaseExit) throw e;
     text = dumps(new PyDict<unknown>([["probe", true], ["ok", false],
       ["error", `internal error while printing the probe report (${(e as Error).name})`]]));
   }
@@ -5998,8 +5389,8 @@ export async function probeCommand(adapterPath: string, message: unknown, insecu
   try {
     return await probeSend(adapter, adapterPath, message, insecureTls, timeoutS, held);
   } catch (e) {
-    // SystemExit is not an Exception: probe_command's `except Exception` lets it through.
-    if (e instanceof PySystemExit || e instanceof PyBaseExit) throw e;
+    // KeyboardInterrupt is not an Exception: probe_command's `except Exception` lets it through.
+    if (e instanceof PyBaseExit) throw e;
     if (e instanceof RunnerExit) {
       const payload = e.payload();
       const problems = [payload.get("error") as string];
@@ -6027,7 +5418,6 @@ export async function probeSend(adapter: Dict, adapterPath: string, message: str
   ]);
   validateAdapterBlock(plan);
   const runner = new ProbeRunner(plan, "", false, true);
-  runner.functionStdoutToStderr = true;
   if (held !== null) held.set("runner", runner);
   await runner.preflight();
   const case_ = new PyDict<JsonValue>([
@@ -6371,7 +5761,6 @@ const DESCRIPTION = "Execute a resolved evalup plan against the app: invoke ever
 
 /** main. */
 export async function main(argv: string[]): Promise<number> {
-  RUNNER_ARGV = [process.argv[1] ?? import.meta.path, ...argv];
   const ap = new ArgumentParser({ description: DESCRIPTION });
   addVersionFlag(ap);
   ap.addArgument("--plan", {
@@ -6443,7 +5832,7 @@ export async function main(argv: string[]): Promise<number> {
         badInput(`--timeout must be > 0, got ${pyStr(timeout)}`);
       }
       sigintFromHere();
-      return await endWorkers(await probeCommand(s("adapter") as string, s("message"), b("insecure_tls"), timeout));
+      return await endProcess(await probeCommand(s("adapter") as string, s("message"), b("insecure_tls"), timeout));
     }
     if (s("adapter") || s("message") !== null || b("insecure_tls") || (a["timeout"] ?? null) !== null) {
       badInput("--adapter, --message, --insecure-tls and --timeout are --probe flags");
@@ -6455,13 +5844,13 @@ export async function main(argv: string[]): Promise<number> {
           "directory and no scoring flags");
       }
       sigintFromHere();
-      return await endWorkers(await verifyCommand(s("verify") as string));
+      return await endProcess(await verifyCommand(s("verify") as string));
     }
     if (!s("plan") || !s("out")) badInput("--plan and --out are both required (or --verify DIR)");
     const notBefore = s("not_before") !== null ? parseNotBefore(s("not_before") as string) : null;
     const plan = loadPlan(s("plan") as string);
     sigintFromHere();
-    return await endWorkers(await run(plan, s("out") as string, b("resume"),
+    return await endProcess(await run(plan, s("out") as string, b("resume"),
       b("dry_run"), s("baseline_verdicts"), notBefore, s("cost_from"), s("plan")));
   } catch (e) {
     if (e instanceof RunnerExit) {
@@ -6470,18 +5859,14 @@ export async function main(argv: string[]): Promise<number> {
       } catch (printed) {
         // The payload's write to a closed reader: BrokenPipeError raised while RunnerExit was handled, uncaught.
         if (!(printed instanceof BrokenPipeError)) throw printed;
-        return await endWorkers(1, false, chainedTraceback(
+        return await endProcess(1, false, chainedTraceback(
           `Traceback (most recent call last):\n  File "run_cases", in main\n${pyErrorText(e)}\n`, printed));
       }
-      return await endWorkers(e.code);
+      return await endProcess(e.code);
     }
-    // Uncaught in Python's runner: stdout flushed, then the SystemExit message or the traceback (PyErr_Print),
-    // then the interpreter's shutdown and the exit -- 1, or SIGINT re-raised for KeyboardInterrupt.
-    if (e instanceof PySystemExit) {
-      const [code, message] = systemExit(e.code);
-      return endWorkers(code, false, message);
-    }
-    if (e instanceof PyBaseExit) return endWorkers(1, e.interrupt, e.traceback);
+    // Uncaught in Python's runner: stdout flushed, then the traceback (PyErr_Print), then the interpreter's shutdown
+    // and the exit -- 1, or SIGINT re-raised for KeyboardInterrupt.
+    if (e instanceof PyBaseExit) return endProcess(1, e.interrupt, e.traceback);
     const traceback = `Traceback (most recent call last):\n${e instanceof Error ? (e.stack ?? "") : ""}\n` +
       `${pyErrorText(e)}\n`;
     try {
@@ -6489,15 +5874,15 @@ export async function main(argv: string[]): Promise<number> {
       writeStderr(traceback);
     } catch (printed) {
       if (!(printed instanceof PyOSError)) throw printed;
-      return await endWorkers(1, false, chainedTraceback(traceback, printed));
+      return await endProcess(1, false, chainedTraceback(traceback, printed));
     }
     try {
       await pyPrint(dumps(new PyDict<unknown>([["error", `internal error: ${pyErrorText(e)}`]])));
     } catch (printed) {
       if (!(printed instanceof BrokenPipeError)) throw printed;
-      return await endWorkers(1, false, chainedTraceback(traceback, printed));
+      return await endProcess(1, false, chainedTraceback(traceback, printed));
     }
-    return endWorkers(EXIT_INTERNAL);
+    return endProcess(EXIT_INTERNAL);
   }
 }
 
@@ -6505,9 +5890,8 @@ export async function main(argv: string[]): Promise<number> {
 // (its chunk size; a write that would take it past sends what waits first), then goes to a BufferedWriter of
 // st_blksize bytes (fstat(1): 16,384 on a macOS pipe, 4096 on Linux's; io.DEFAULT_BUFFER_SIZE when 1 or less), which
 // writes to fd 1 only when a write does not fit: what it holds, then the write itself at once if still bigger than
-// the buffer. What waits is written at the interpreter's end (endWorkers). On a terminal it is line-buffered: a write
-// holding a newline goes out at once. While a function worker lives, the app's prints were ahead in Python's one
-// buffer: the worker flushes them before this process writes to fd 1 (their bytes are not counted here).
+// the buffer. What waits is written at the interpreter's end (endProcess). On a terminal it is line-buffered: a write
+// holding a newline goes out at once.
 
 type Chunk = [text: string, bytes: number];
 const TEXT_CHUNK = 8192;
@@ -6535,15 +5919,9 @@ function rawWrite(text: string): void {
   }
 }
 
-/** Before this process writes to fd 1: the app's prints, ahead of it in Python's one buffer. */
-async function appPrintsFirst(): Promise<void> {
-  for (const worker of [...LIVE_WORKERS]) await worker.flushApp();
-}
-
 /** BufferedWriter's flush: all it holds, in one write; kept when that write fails. */
 async function flushBuffer(): Promise<void> {
   if (HELD.length === 0) return;
-  await appPrintsFirst();
   rawWrite(HELD.map((c) => c[0]).join(""));
   HELD = [];
   HELD_BYTES = 0;
@@ -6555,7 +5933,6 @@ async function bufferWrite(chunk: Chunk): Promise<void> {
   if (HELD_BYTES + chunk[1] > STDOUT_BUFFER) {
     await flushBuffer();
     if (chunk[1] > STDOUT_BUFFER) {
-      await appPrintsFirst();
       rawWrite(chunk[0]);
       return;
     }
@@ -6606,31 +5983,19 @@ async function flushStdout(): Promise<boolean> {
 }
 
 /** The interpreter's end, as Python's runner went through it once its main script returned or raised: stdout
- * flushed (the app's prints, then this process's held stdout; a failure ignored, as flush_io ignores it), then the
- * traceback or SystemExit message of an uncaught exception (`stderrAfter`), then shutdown -- the app's threads and
- * atexit handlers, in the worker -- and the exit: `code`, or SIGINT for an uncaught KeyboardInterrupt, or the
- * worker's own status when it ended otherwise (os._exit in an atexit handler or a thread, a signal, 120 when it
- * could not flush the app's prints -- SIGINT still, after an uncaught KeyboardInterrupt), as it ended Python's
- * process. Held stdout that still cannot be written (its
+ * flushed (a failure ignored, as flush_io ignores it), then the traceback of an uncaught exception (`stderrAfter`),
+ * then the exit: `code`, or SIGINT for an uncaught KeyboardInterrupt. Held stdout that still cannot be written (its
  * reader closed) is the finalization's "Exception ignored" and status 120. */
-export async function endWorkers(code: number, interrupt = false, stderrAfter = ""): Promise<number> {
-  for (const worker of [...LIVE_WORKERS]) await worker.finish();
+export async function endProcess(code: number, interrupt = false, stderrAfter = ""): Promise<number> {
   await flushStdout();
   if (stderrAfter) writeStderrQuiet(stderrAfter);
-  const dead = await closeFunctionWorkers();
-  // A worker's 120 is its stdout failing to flush at shutdown, "Exception ignored" printed by it: Python's one
-  // buffer, so the runner's own flush is not tried again, and an uncaught KeyboardInterrupt still ends the process
-  // by SIGINT, as exit_sigint follows Py_FinalizeEx's 120. Any other death (os._exit in an atexit handler or a
-  // thread, a signal) ended Python's process before that, so it stands.
-  if (dead !== null && interrupt && dead.signal === null && dead.code === WORKER_FLUSH_FAILED) dieAs(null, "SIGINT");
-  if (dead !== null) dieAs(dead.code, dead.signal);
   if (!(await flushStdout())) {
     writeStderrQuiet("Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n" +
       "BrokenPipeError: [Errno 32] Broken pipe\n");
-    if (interrupt) dieAs(null, "SIGINT");
+    if (interrupt) dieBySigint();
     return 120;
   }
-  if (interrupt) dieAs(null, "SIGINT");
+  if (interrupt) dieBySigint();
   return code;
 }
 
@@ -6638,15 +6003,6 @@ export async function endWorkers(code: number, interrupt = false, stderrAfter = 
 function chainedTraceback(first: string, second: Error): string {
   return `${first}\nDuring handling of the above exception, another exception occurred:\n\n` +
     `Traceback (most recent call last):\n  File "run_cases", in main\n${pyErrorText(second)}\n`;
-}
-
-/** The exit status sys.exit(code) gives, and what it prints on stderr: None 0, an int itself, anything else
- * printed and 1. */
-export function systemExit(code: unknown): [number, string] {
-  if (code === null) return [0, ""];
-  if (typeof code === "boolean") return [code ? 1 : 0, ""];
-  if (isInt(code)) return [Number(BigInt.asUintN(8, BigInt(code))), ""];
-  return [1, pyStr(code) + "\n"];
 }
 
 if (isMain(import.meta)) {

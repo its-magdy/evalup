@@ -724,7 +724,7 @@ def fuzz_cases():
     inserts or deletions each, seed 7), every 20th variant: what a
     hand-edited case file looks like when it goes wrong."""
     out = []
-    for b, (base, count) in enumerate(zip(FUZZ_BASES, (6000, 5000))):
+    for b, (base, count) in enumerate(zip(FUZZ_BASES, (6000, 5000), strict=False)):
         rng = random.Random(7)
         for n in range(count):
             text = base

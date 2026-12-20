@@ -50,14 +50,13 @@ evals-skills is in the [repository README](../README.md#neighbours).
   message. Node is not supported.
 - **An app you can call**: an HTTP endpoint that returns one JSON body or a
   server-sent event stream (AG-UI, or any JSON-frame stream with a declared
-  text path: `invocation.response_format: sse`), a Python
-  `module:callable` (the one case that needs Python: your app's own
-  interpreter, 3.9 or newer, as `$EVALUP_PYTHON` or `python3` on `PATH`;
-  `scripts/_function_worker.py` imports the module there and uses only the
-  standard library), or a command the runner starts per call with the
-  request as JSON on stdin and a JSON reply on stdout
-  (`invocation.mode: exec` — a CLI, or a small shim in the app's own
-  language for an app behind auth or not reachable over HTTP).
+  text path: `invocation.response_format: sse`), or a command the runner
+  starts per call with the request as JSON on stdin and a JSON reply on
+  stdout (`invocation.mode: exec` — a CLI, or a small shim in the app's own
+  language, Python included, for an app behind auth or not reachable over
+  HTTP). `invocation.mode: function`, a Python `module:callable` imported
+  in-process, was removed in 0.5.0; `skills/discover/references/adapters/exec.md`
+  has the Python shim that replaces it.
 - **Optional:** tool calls the response itself carries — an AG-UI stream's
   tool-call events, or a list in the JSON body (`traces.source: response`,
   no collector needed) — or OpenTelemetry GenAI traces exported to a file
@@ -88,7 +87,8 @@ evalup runs on Bun, which is not known to read either.
 
 Up to 0.3.0 evalup ran on Python 3.9+. 0.4.0 is the same harness in
 TypeScript, checked against the Python it replaced: same files, same
-hashes, same verdicts and exit codes. `scoring_version` is still 1, so a
+hashes, same verdicts and exit codes. Since 0.5.0 nothing it runs is
+Python. `scoring_version` is still 1, so a
 baseline or a sealed holdout from 0.3.0 still compares (an app that returns
 one trace id for two requests should re-pin; CHANGELOG, #195). What a user
 can see differ is listed in `docs/python-differences.md`.
@@ -498,8 +498,12 @@ repeat counts is refused, as is a diff of judge passes by different judges.
   --resume` re-runs unfinished cases whole), and whole-conversation end-state checks
   (`docs/multi-turn.md` §9). A suite made only of skipped cases closes the
   gate. WebSocket apps are not driven, and a CLI only through
-  `invocation.mode: exec` (JSON in, JSON out), which is proven by tests and
-  a stub shim only, never against a live app; streaming (SSE) answers are
+  `invocation.mode: exec` (JSON in, JSON out). Exec has run live once, on
+  a sandbox app built for the check rather than a user's (2026-12-20): a
+  Python app calling Claude Haiku through `exec.md`'s Python shim, 8 cases
+  at k = 3 all passing and a planted flaw failing its case and closing the
+  gate, and a TypeScript twin through the JS shim (3 cases at k = 3);
+  streaming (SSE) answers are
   read (`invocation.response_format: sse`), but no time-to-first-token is
   recorded.
 - **Conversations are slow and look worse.** Every turn waits for trace
@@ -564,9 +568,10 @@ bun run test                                # tests-ts/, in parallel
 uv run --group dev ruff check --config ruff.toml .   # the pinned ruff; --config is required
 ```
 
-The tests whose subject is Python (function mode's worker) start
-`python3`, 3.9 or newer; ruff lints the Python that remains. CONTRIBUTING.md
-has the details.
+A few tests start `python3` (3.11, `.tool-versions`) for what Bun cannot
+do or whose subject is Python: closing a pipe's reader, and the runner
+contract's python block. ruff lints the golden generators, the dev-only
+Python that remains. CONTRIBUTING.md has the details.
 
 `.github/workflows/ci.yml` runs the same checks, on Linux and macOS, on every
 pull request and every push to `main`.
@@ -594,8 +599,8 @@ pull request and every push to `main`.
 ## Contributing
 
 Read [`CONTRIBUTING.md`](CONTRIBUTING.md) before changing the plugin. It has
-the checks, how the 3.9 floor is verified, the path convention for
-skills, and the rules that look arbitrary until you break one.
+the checks, the path convention for skills, and the rules that look
+arbitrary until you break one.
 
 ---
 

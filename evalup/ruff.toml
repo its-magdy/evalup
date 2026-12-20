@@ -1,12 +1,12 @@
 # Lint config for the evalup plugin.
 #
 # Since 0.4.0 the CLIs are TypeScript, and since stage 6 the tests are bun:test.
-# What is linted here is the Python that remains: scripts/_function_worker.py,
-# which ships, and the golden generators in tests-ts/golden-gen/. (faultdesk and
-# the plugin evals' demo server were Python until 2026-12-20.) target-version is the load-bearing line:
-# the worker runs on the user's own interpreter, 3.9 or newer, so a 3.10+ idiom
-# there breaks function mode. Pinning py39 makes that a checked claim.
-target-version = "py39"
+# Since 0.5.0 nothing the plugin runs is Python. What is linted here is the Python that
+# remains, the golden generators in tests-ts/golden-gen/: dev-only
+# oracles, run on CPython 3.11 (`uv run --python 3.11`) to record tests-ts/golden/.
+# (faultdesk and the plugin evals' demo server were Python until 2026-12-20.)
+# target-version follows that one interpreter.
+target-version = "py311"
 line-length = 88
 
 # PLW1514 (explicit encoding=) is preview-gated. It is cited BY NAME in

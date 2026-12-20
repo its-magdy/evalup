@@ -56,7 +56,7 @@ never in a shell command.
   `convert_suite.ts --adapter-file` in a subprocess so the runner still parses
   no YAML (§13), or an adapter JSON (a bare adapter, or a document whose
   `adapter` key holds one, like `convert_suite.ts`'s output). Its directory
-  is the state location for `invocation.app.repo` in `function` mode.
+  is the state location `exec.cwd` resolves from.
   `--message` is the one user turn.
 - **Path.** The run's own pre-flight (§4) with `--dry-run`'s rules — so no
   health-check call and nothing written — then one `invoke_once` with
@@ -89,8 +89,8 @@ never in a shell command.
   A value bound for a header or the URL holding a control character (CR,
   LF, tab, NUL…) is exit 3 naming the variable, before any send. The scrub also matches each value's JSON-escaped and `repr`
   forms; an auth value is any `${NAME}` under `invocation.auth` plus
-  `token_env`/`cookie_env`. Function mode's own prints go to stderr, so
-  stdout stays one report, and no outcome prints a traceback.
+  `token_env`/`cookie_env`. stdout stays one report, and no outcome prints
+  a traceback.
 - **Exit.** 0 verified: a 2xx, a non-empty answer at the `<answer>` field, a
   whole stream when `response_format: sse`, a readable tool-call list when
   `traces.source: response`. 3 with the same report plus `error` when any of
@@ -227,19 +227,18 @@ In order. Any failure here is exit 3 and **zero app calls have been billed**
 beyond the health check.
 
 1. Plan validation (§2) and env resolution (§3).
-2. `invocation.mode`: `http`, `function` and `exec` are implemented (`exec`
-   per item 2d). The reserved name `cli` exits 3 pointing at `exec`;
-   any other name exits 3 with `runner v1 implements invocation.mode: http,
-   function and exec only (got: …)`.
-   **`function` mode does not enforce `execution.timeout_s`**: the callable
-   owns its own timeout, and `manifest.invocation.timeout_enforced` records
-   `false`.
+2. `invocation.mode`: `http` and `exec` are implemented (`exec` per item
+   2d). The reserved name `cli` exits 3 pointing at `exec`; any other name
+   exits 3 with `runner v1 implements invocation.mode: http and exec only
+   (got: …)`. **`function` was removed in 0.5.0**: `mode: function`, or an
+   `entrypoint` key, exits 3 before any other invocation check, pointing at
+   exec. `manifest.invocation.timeout_enforced` is always `true`.
 2b. **`invocation.response_format`**: `json` (default) or `sse`, http mode
    only. With `sse`, `invocation.sse.protocol` is `ag-ui` or `data-path`
    (which needs `text_path`, the dotted path of the text delta in each frame,
    and takes an optional `done` sentinel such as `[DONE]`). A `sse` block
    without `response_format: sse`, the reverse, an unknown key, or `sse` in
-   function mode is exit 3. At run time a `text/event-stream` reply is decoded
+   exec mode is exit 3. At run time a `text/event-stream` reply is decoded
    by `scripts/_sse.ts` into the body
    `{text, partial_text, tool_calls, error, finished, interrupted, usage,
    run_usage, sse}` (`tool_calls` for `ag-ui` only: `{id, name, arguments,
@@ -351,9 +350,8 @@ beyond the health check.
    counts as reachable — including a 404. A transport failure or timeout
    is exit 3. An adapter that wants a real check declares
    `invocation.health_check: {method, path, expect_status: [...]}`, and a
-   status outside `expect_status` is exit 3. In `function` mode the health
-   check is the entrypoint import, so an unimportable entrypoint is exit 3
-   with nothing billed.
+   status outside `expect_status` is exit 3. In `exec` mode the health
+   check is that `exec.cwd` and the command resolve, with nothing billed.
 4. **Trace branch**, off `adapter.traces`. The queryable set is
    **`otlp-file` and `jaeger`**; `tempo` and `clickhouse` exit 3, never
    "no trace".
@@ -1141,7 +1139,7 @@ JSON bytes in a `.yaml` file.
   "temperature": "…",
   "identity_headers": {"names": ["X-User-Id", "X-Role-Id"], "source": "env"},  // names only, never values
   "invocation": {"mode": "http", "url": "https://…/api/chat/ask",
-                 "timeout_s": 120, "timeout_enforced": true,    // false in function mode (§4.2); exec adds "exec": {argv, cwd, env}
+                 "timeout_s": 120, "timeout_enforced": true,    // always true since 0.5.0; exec adds "exec": {argv, cwd, env}
                  "rate_limit": {"requests": 20, "window_s": 600}},  // only when declared (§7)
   "traces": {"source": "otlp-file", "correlation": "none", "collected": false,
              "disabled_layers": ["trajectory", "tool_selection", "loops", "cost_latency"]},
@@ -1283,7 +1281,7 @@ inside `summary.holdout` as counts. `verdicts.jsonl` does carry it.
 | 0 | Ran to completion; §9's completeness check passed. Says **nothing** about pass/fail. | complete |
 | 1 | Unhandled internal error. Traceback to stderr, `{"error": …}` to stdout. | whatever completed |
 | 2 | Bad input or usage: malformed plan, unknown key, duplicate case id, non-empty `--out` without `--resume`, plan/manifest or scoring-version mismatch on resume. | none written |
-| 3 | Pre-flight abort: unresolved env vars, health check failed, trace declared-but-not-joining or an unimplemented trace store, unimplemented `invocation.mode`, unimportable `function` entrypoint, malformed body template, malformed `invocation.conversation`. | manifest only, or nothing. The run directory is created **inside** pre-flight, so a pre-flight failure normally leaves nothing at all. |
+| 3 | Pre-flight abort: unresolved env vars, health check failed, trace declared-but-not-joining or an unimplemented trace store, unimplemented or removed `invocation.mode` (`function`, or an `entrypoint` key), malformed body template, malformed `invocation.conversation`. | manifest only, or nothing. The run directory is created **inside** pre-flight, so a pre-flight failure normally leaves nothing at all. |
 | 4 | Canary failed — harness/judge drift; run stopped. | complete for cases finished |
 | 5 | Infra rate exceeded `infra_rate_abort`; run stopped. | complete for cases finished |
 | 6 | **Completeness check failed** — a required artifact is missing or inconsistent. `summary.missing_artifacts` names them. | incomplete, by definition |

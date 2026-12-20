@@ -10,11 +10,10 @@ import { type JsonValue, PyDict, PyTuple, dumps, get, loads } from "../scripts/_
 import { strip } from "../scripts/_pystr.ts";
 import {
   assertAlmostEqual, assertEqual, assertFalse, assertGreater, assertIn, assertIsNone, assertLess, assertNotIn,
-  assertTrue, failTest, show, subTests, toPy,
+  assertTrue, show, subTests, toPy,
 } from "./support/assert.ts";
 import { SCRIPTS, cli, run } from "./support/proc.ts";
-import { pyEval } from "./support/py.ts";
-import { F, PY_FLOOR, type Payload, ScorerFixture, allSources, otelSpan, rep, runScript } from "./fixtures/lane2-scorer.ts";
+import { F, type Payload, ScorerFixture, otelSpan, rep, runScript } from "./fixtures/lane2-scorer.ts";
 import { at } from "./twins.ts";
 
 describe("TestScoreArgs", () => {
@@ -747,60 +746,6 @@ describe("TestHarnessVersion", () => {
     const manifest = loads(readFileSync(join(dirname(SCRIPTS), ".claude-plugin", "plugin.json"), "utf8"));
     const proc = await run([...cli(join(SCRIPTS, "stats.py")), "--version"]);
     assertIn(at(manifest, "version"), proc.stdout + proc.stderr, "HARNESS_VERSION drifted from plugin.json");
-  });
-});
-
-describe("TestDeclaredPythonFloor", () => {
-  // README.md advertises a minimum Python; nothing checked it, so the claim could only ever be discovered wrong by
-  // a user on that version.
-  //
-  // ast.parse(feature_version=...) compiles under the floor's grammar on ANY interpreter, so this holds even where
-  // no old interpreter is installed. It catches syntax that silently arrives with a newer Python: match statements
-  // (3.10), except* (3.11), and so on.
-  //
-  // What it does NOT catch, stated so the guarantee is not overread: newer STDLIB APIs (str.removeprefix,
-  // itertools.pairwise, math.nextafter) and annotations that parse everywhere but only evaluate on newer runtimes
-  // (`int | None`). Those need a real interpreter of the floor version: CI's `worker` job runs the function
-  // worker's tests on 3.9; the golden generators have no 3.9 run.
-  //
-  // Since stage 6, Python's own parser is still the judge, started as `$EVALUP_TEST_PYTHON` through support/py.ts.
-  // allSources() is the Python that remains: the function worker and the golden generators.
-
-  test("test_every_source_parses_under_the_declared_floor", async () => {
-    const paths = allSources();
-    const result = await pyEval("out", { setup: [
-      "import ast",
-      `PY_FLOOR = (${PY_FLOOR.join(", ")})`,
-      `paths = json.loads(${JSON.stringify(JSON.stringify(paths))})`,
-      "out = {'failures': [], 'checked': 0}",
-      "for path in paths:",
-      "    src = open(path, encoding='utf-8').read()",
-      "    try:",
-      "        ast.parse(src, filename=path, feature_version=PY_FLOOR)",
-      "    except SyntaxError as e:",
-      "        out['failures'].append([path.rsplit('/', 1)[-1], e.msg, e.lineno])",
-      "    out['checked'] += 1",
-    ].join("\n") });
-    for (const f of at(result, "failures") as JsonValue[]) {
-      const [name, msg, lineno] = f as [string, string, number];
-      failTest(`${name} needs newer than Python ${PY_FLOOR.join(".")}: ${msg} (line ${lineno}). Either keep the ` +
-        "floor and rewrite this, or raise PY_FLOOR and README.md together.");
-    }
-    assertGreater(at(result, "checked"), 10, "source glob matched almost nothing: the test would pass vacuously");
-  });
-
-  test("test_the_floor_check_actually_rejects_newer_syntax", async () => {
-    // Guard against a vacuous guard: if feature_version ever stopped being enforced, the test above would pass on
-    // anything.
-    const raised = await pyEval("raised", { setup: [
-      "import ast",
-      "raised = None",
-      "try:",
-      `    ast.parse("match x:\\n    case 1: pass", feature_version=(${PY_FLOOR.join(", ")}))`,
-      "except SyntaxError as e:",
-      "    raised = type(e).__name__",
-    ].join("\n") });
-    if (raised === null) failTest("SyntaxError not raised");
   });
 });
 

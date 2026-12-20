@@ -20,7 +20,42 @@ says when a release bumps it.
 [0.2.0]: https://github.com/its-magdy/evalup/releases/tag/v0.2.0
 [0.1.0]: https://github.com/its-magdy/evalup/releases/tag/v0.1.0
 
-## [Unreleased]
+## [Unreleased] (0.5.0)
+
+### Breaking
+
+- **`invocation.mode: function` is removed.** It imported a Python
+  `module:callable` through `scripts/_function_worker.py`, which was the
+  only reason the plugin shipped Python; it served Python apps alone (a
+  TypeScript or JavaScript app never had an import mode), and no live run
+  ever used it. Nothing evalup runs is Python now, and Bun is all a user
+  installs.
+  An adapter that still says `mode: function`, or carries an `entrypoint`
+  key, fails pre-flight (exit 3, nothing sent) in `run-cases`, `--dry-run`,
+  `--probe` and `converse`, with a message that names the removal and points
+  at exec mode. **To migrate**, use `invocation.mode: exec`: a short shim in
+  the app's own language reads the request JSON on stdin, calls the function
+  the adapter named, and prints `{"text": ...}` on stdout.
+  `skills/discover/references/adapters/exec.md` has a 20-line Python shim
+  and the adapter change (`mode: exec`, an `exec:` block, delete
+  `entrypoint`, declare `response_body`, and keep `request_body`, or, where
+  there was none, declare function mode's default
+  `{"message": "<user turn>", "session_id": "<uuid>"}`). Three things
+  behave differently: a `status` the callable returned was the HTTP status
+  and is now body data (signal a refusal with a `route` and
+  `route_from_response`); module-level memory does not outlive a call, so a
+  conversation needs a client-sent history or storage keyed by session id;
+  and `timeout_s` is enforced. `manifest.invocation.timeout_enforced` is now
+  always `true`. No scoring semantics change; `scoring_version` stays 1.
+  Exec, until now proven by tests and a stub shim only, was run live for
+  this change on a sandbox app: a Python app calling Claude Haiku through
+  that shim (8 cases at k = 3, all pass; a planted flaw fails its case and
+  closes the gate) and a TypeScript twin through the JS shim.
+- **For contributors:** CI's `worker` job (function mode on Python 3.9 and
+  3.13) is gone, and so is the 3.9 parse check. The Python left is the
+  dev-only golden generators, linted with ruff's target at 3.11, and a few
+  tests still start `python3` (3.11) for `os.pipe` and the runner
+  contract's python block.
 
 ### Changed
 

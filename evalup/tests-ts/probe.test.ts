@@ -286,12 +286,6 @@ describe("TestScrubEdges", () => {
   });
 });
 
-/** A function-mode adapter for the entrypoint `entry` under `repo`. */
-const functionAdapter = (repo: string, entry: string): Dict => pd({
-  app: { name: "f", repo },
-  invocation: { mode: "function", entrypoint: entry, request_body: '{"message": "<user turn>"}' },
-});
-
 // Findings of the second review of PR #60.
 describe("TestSecondReview", () => {
   const fx = probeFixture((_p, _b, h) => {
@@ -376,28 +370,16 @@ describe("TestSecondReview", () => {
     assertIn("--timeout", at(report, "error"));
   });
 
-  test("test_function_mode_keeps_stdout_one_report", async () => {
-    writeFileSync(join(fx.tmp, "probe_entry.py"),
-      "print('import noise')\n" +
-      "def handle(request):\n" +
-      "    print('call noise')\n" +
-      "    return {'text': 'from function', 'status': 200}\n");
-    const adapter = functionAdapter(fx.tmp, "probe_entry:handle");
+  // invocation.mode: function was removed in 0.5.0: discover's live check on an old adapter fails pre-flight (exit 3)
+  // with the way over to exec, and sends nothing.
+  test("test_removed_function_mode_is_refused", async () => {
+    const adapter = pd({ app: { name: "f", repo: fx.tmp },
+      invocation: { mode: "function", entrypoint: "probe_entry:handle", request_body: '{"message": "<user turn>"}' } });
     const [rc, report, proc] = await fx.probe(fx.writeAdapter(adapter));
-    assertEqual(rc, 0, proc.stdout + proc.stderr);
-    assertEqual(at(report, "response", "answer"), "from function");
-    assertIn("noise", proc.stderr);
-  });
-
-  test("test_function_mode_refusing_with_a_400_is_exit_8", async () => {
-    writeFileSync(join(fx.tmp, "probe_refuse.py"),
-      "def handle(request):\n" +
-      "    return {'text': 'only invoices', 'status': 400}\n");
-    const adapter = functionAdapter(fx.tmp, "probe_refuse:handle");
-    const [rc, report, proc] = await fx.probe(fx.writeAdapter(adapter));
-    assertEqual(rc, 8, proc.stdout + proc.stderr);
-    assertEqual(at(report, "problems"), []);
-    assertEqual(at(report, "response", "answer"), "only invoices");
+    assertEqual(rc, 3, proc.stdout + proc.stderr);
+    assertIn("invocation.mode: function was removed in evalup 0.5.0", at(report, "error"));
+    assertIn("invocation.mode: exec", at(report, "error"));
+    assertEqual(fx.app.calls, []);
   });
 });
 

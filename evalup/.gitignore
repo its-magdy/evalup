@@ -4,8 +4,9 @@ __pycache__/
 .venv/
 
 # uv.lock is NOT tracked. It only ever locks the `dev` group in
-# pyproject.toml (ruff), and the harness's Python (the function worker) is
-# stdlib-only, so nothing shipped is pinned by it. Worse, with no
+# pyproject.toml (ruff), and the only Python left (tests-ts/golden-gen) is
+# stdlib-only and never runs in a user's install, so nothing a user runs is
+# pinned by it. Worse, with no
 # [project] table uv infers `requires-python` from whichever interpreter
 # resolved first, so a regenerated lock can silently claim a floor nobody
 # chose. Fewer moving parts than a lock that lies.

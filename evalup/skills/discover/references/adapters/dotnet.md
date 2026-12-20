@@ -15,15 +15,15 @@ scope creep in the tool itself.
 
 ## Invoke
 
-- **Test host:** the harness's `function` mode imports a Python callable, so
-  a .NET app is `invocation.mode: http` against something listening on a
-  port — real Kestrel, or a test host started from
+- **Test host:** a .NET app is `invocation.mode: http` against something
+  listening on a port — real Kestrel, or a test host started from
   `WebApplicationFactory<Program>` (`Microsoft.AspNetCore.Mvc.Testing`) with
   a bound URL. The latter needs `public partial class Program {}` if top-level
   statements left `Program` internal (a no-op for the app). In-process
   `WebApplicationFactory` without a port is for the team's own .NET tests, not
   for the harness. With no clean route, `invocation.mode: exec` runs a small
-  shim in the app's language instead ([exec.md](exec.md)).
+  shim in the app's language instead ([exec.md](exec.md)), at the cost of a
+  process start per call.
 - **Per-persona auth without minting real JWTs:** register a
   `TestAuthHandler : AuthenticationHandler<AuthenticationSchemeOptions>` via
   `builder.ConfigureTestServices(...)` so each authz case (§ `expect.authz`)
@@ -44,9 +44,8 @@ scope creep in the tool itself.
 - **adapter.yaml mapping:**
   ```yaml
   invocation:
-    mode: http                # the harness's `function` mode imports a Python
-                              # callable, so a .NET app is http (real Kestrel,
-                              # or a test host on a port) or exec (exec.md)
+    mode: http                # real Kestrel, or a test host on a port;
+                              # exec (exec.md) when no route is reachable
     base_url: ${APP_BASE_URL}
     endpoint: "POST /api/chat/ask"
     request_body: '{"sessionId": "<uuid>", "message": "<user turn>"}'
@@ -302,7 +301,8 @@ data:
 
 Every field above is just this adapter's filling of the capability table in
 `../adapter-contract.md`. A Python adapter for an equivalent FastAPI/LangGraph
-app would set `invocation.entrypoint: "app.chat:handle_message"`,
+app would set `invocation.mode: http` against its route (or `exec` with a
+Python shim calling `app.chat.handle_message`, `exec.md`),
 `traces.convention: gen_ai` via OTel SDK auto-instrumentation (env-var content
 capture, unlike .NET), `oracle.connection_env` to a read-only Postgres DSN via
 `testcontainers-python`, and `prompts:` to `.py`/`.jinja` file paths — and

@@ -394,7 +394,7 @@ describe("TestPreflight", () => {
 
   test("test_unimplemented_invocation_mode", async () => {
     // `cli` stays reserved (#39) and points at exec, its implemented form; any other name lists the three modes.
-    for (const [mode, fragment] of [["cli", "is invocation.mode: exec"], ["grpc", "http, function and exec only"]]) {
+    for (const [mode, fragment] of [["cli", "is invocation.mode: exec"], ["grpc", "http and exec only"]]) {
       const plan = makePlan(fx.state, fx.app.baseUrl);
       setIn(plan, "adapter", "invocation", "mode", mode);
       const [rc, payload] = await fx.invoke(plan);
