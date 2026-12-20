@@ -37,6 +37,10 @@ says when a release bumps it.
   adds a `counts` line that splits them: `selected: 1 (1 provisional, 0
   calibrated, 0 unjudged); not selected: 1 (1 already failing)`.
   `judged.json` is unchanged.
+- **A first session says its smoke run was a subset.** `start` generates
+  ~12 cases and runs `--smoke`, which runs only the `smoke`-tagged third
+  (at least 5), so most cases never ran and the report did not say so. It
+  now says how many ran, and that `run --regression` runs them all.
 
 ## [0.4.1] — 2026-12-20
 
