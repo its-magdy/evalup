@@ -1,5 +1,5 @@
-# The DEV pin, and the only Python evalup has any use for. Since 0.5.0 the
-# plugin ships no Python, so there is no runtime floor: users need Bun alone.
+# The DEV pin, and the only Python evalup has any use for. Since 0.5.0 nothing
+# the plugin runs starts Python, so there is no runtime floor: users need Bun alone.
 #
 # 3.11 is the Python the bun:test suite starts when it needs one (the harnesses
 # that close a pipe's reader, and the runner contract's §9(b) python block),

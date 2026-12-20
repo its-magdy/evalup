@@ -3,7 +3,7 @@
 # ruff (pinned) over the Python that remains (the dev-only golden generators),
 # and the workflow template users copy; weekly, the newest Bun too. The
 # `worker` job, function mode's Python on 3.9 and the newest release, went
-# with function mode in 0.5.0: the plugin ships no Python.
+# with function mode in 0.5.0: nothing the plugin runs starts Python.
 #
 # Written 2026-09-10 as a specification, with no remote to run on. It first
 # ran on the 2026-09-30 push to github.com/its-magdy/evalup: every job passed

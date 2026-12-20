@@ -86,8 +86,8 @@ marketplace remove evalup`, which also uninstalls the plugin. Then start a new s
 
 - **Claude Code** and **Git** (for the GitHub install)
 - **[Bun](https://bun.sh) 1.4.3+** on `PATH`: every evalup command runs on
-  it, with nothing else to install (no Python: since 0.5.0 evalup ships
-  none).
+  it, with nothing else to install (no Python: since 0.5.0 nothing evalup
+  runs needs it).
 - **An app you can call**: an HTTP endpoint that returns one JSON body or a
   server-sent event stream, or a command that takes JSON on stdin and
   replies on stdout (a CLI, or a short shim in your app's own language,

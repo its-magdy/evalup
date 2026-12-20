@@ -99,14 +99,16 @@ import json
 import os
 import sys
 
-sys.path.insert(0, os.getcwd())  # exec.cwd is the app root, so `app` imports
-from app.chat import handle_message  # noqa: E402
-
 
 def main() -> int:
     request = json.load(sys.stdin)  # the rendered request_body
-    stdout, sys.stdout = sys.stdout, sys.stderr  # the app's prints: stderr
+    # Everything the app prints, at import too, goes to stderr: stdout is the
+    # one JSON reply.
+    stdout, sys.stdout = sys.stdout, sys.stderr
     try:
+        sys.path.insert(0, os.getcwd())  # exec.cwd is the app root
+        from app.chat import handle_message
+
         result = handle_message(request)
     finally:
         sys.stdout = stdout
@@ -123,8 +125,10 @@ if __name__ == "__main__":
 ### Coming from `invocation.mode: function` (removed in 0.5.0)
 
 The shim above is that mode's import, run per call. In adapter.yaml set
-`mode: exec`, add the `exec:` block, delete `entrypoint`, keep
-`request_body`, and declare `response_body: '{"text": "<answer>"}'`. Pass
+`mode: exec`, add the `exec:` block, delete `entrypoint`, and declare
+`response_body: '{"text": "<answer>"}'`. Keep `request_body`; an adapter
+that had none got function mode's default, so declare it:
+`request_body: '{"message": "<user turn>", "session_id": "<uuid>"}'`. Pass
 the variables the app reads in `exec.env`. Three things change:
 
 - **A `status` in the returned dict was the HTTP status; here it is body

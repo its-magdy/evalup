@@ -15,7 +15,7 @@ documents named below, not here.
   `simulated-user`, `test-generator`, `trace-analyzer`), 31 TypeScript CLIs
   on Bun ≥ 1.4.3 in `scripts/` (each an `evalup <name>` subcommand through
   `bin/evalup` → `scripts/evalup.ts`; `_*.ts` are shared modules; no
-  Python ships since `invocation.mode: function` was removed for 0.5.0), a
+  Python runs since `invocation.mode: function` was removed for 0.5.0), a
   SessionStart hook (`hooks/check-bun.sh`), specs in `docs/`, the worked example in `examples/quickstart/`,
   five `claude plugin eval` cases in `evals/`, the `bun:test` suite in
   `tests-ts/`. The dev tools' `package.json`, `bun.lock` and `bunfig.toml`
@@ -161,8 +161,8 @@ uv run --group dev ruff check --config ruff.toml .       # pinned ruff; --config
   name the `evalup` command, not a source file.
 - **Function mode removed** (2026-12-20, branch `m4/remove-function-mode`,
   for 0.5.0, breaking; decided by the owner): `invocation.mode: function`
-  and `scripts/_function_worker.py` are gone, so the plugin ships no
-  Python. An old adapter (`mode: function` or an `entrypoint` key) fails
+  and `scripts/_function_worker.py` are gone, so nothing the plugin runs
+  starts Python (the dev-only golden generators still sit in `tests-ts/`). An old adapter (`mode: function` or an `entrypoint` key) fails
   pre-flight, exit 3, pointing at exec; `adapters/exec.md` has the Python
   shim and the migration. CI's `worker` job and the 3.9 parse check went
   with it; ruff targets 3.11. Exec's first live run: a sandbox Python app

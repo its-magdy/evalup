@@ -28,7 +28,8 @@ says when a release bumps it.
   `module:callable` through `scripts/_function_worker.py`, which was the
   only reason the plugin shipped Python; it served Python apps alone (a
   TypeScript or JavaScript app never had an import mode), and no live run
-  ever used it. evalup now ships no Python, and Bun is all a user installs.
+  ever used it. Nothing evalup runs is Python now, and Bun is all a user
+  installs.
   An adapter that still says `mode: function`, or carries an `entrypoint`
   key, fails pre-flight (exit 3, nothing sent) in `run-cases`, `--dry-run`,
   `--probe` and `converse`, with a message that names the removal and points
@@ -37,7 +38,9 @@ says when a release bumps it.
   the adapter named, and prints `{"text": ...}` on stdout.
   `skills/discover/references/adapters/exec.md` has a 20-line Python shim
   and the adapter change (`mode: exec`, an `exec:` block, delete
-  `entrypoint`, keep `request_body`, declare `response_body`). Three things
+  `entrypoint`, declare `response_body`, and keep `request_body`, or, where
+  there was none, declare function mode's default
+  `{"message": "<user turn>", "session_id": "<uuid>"}`). Three things
   behave differently: a `status` the callable returned was the HTTP status
   and is now body data (signal a refusal with a `route` and
   `route_from_response`); module-level memory does not outlive a call, so a

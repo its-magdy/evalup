@@ -14,7 +14,7 @@
 # empty wheel named after the directory. So the absence of [project] is not a
 # lock. It removes the temptation, not the possibility.)
 #
-# Since 0.5.0 the plugin ships no Python at all: Bun is the one runtime. A [project.dependencies] list would be the one place a Python
+# Since 0.5.0 nothing the plugin runs is Python: Bun is the one runtime. A [project.dependencies] list would be the one place a Python
 # runtime import could arrive looking legitimate. Leaving the table out
 # removes the slot.
 #

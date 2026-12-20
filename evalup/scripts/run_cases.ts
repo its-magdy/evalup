@@ -1007,9 +1007,9 @@ export function parseEndpoint(invocation: Dict): [string, string] {
 }
 
 /** load_body_template: parse a declared JSON body template off the adapter. */
-export function loadBodyTemplate(invocation: Dict, field: string): JsonValue {
+export function loadBodyTemplate(invocation: Dict, field: string, mode = "http"): JsonValue {
   const raw = get(invocation, field);
-  if (!isStr(raw) || !strip(raw)) preflightFail(`adapter.invocation.${field} is required for invocation.mode: http`);
+  if (!isStr(raw) || !strip(raw)) preflightFail(`adapter.invocation.${field} is required for invocation.mode: ${mode}`);
   try {
     return loads(raw);
   } catch (e) {
@@ -2136,8 +2136,8 @@ export class Runner {
     ]);
     this.url = "exec:" + argv.map((a) => shlexQuote(a as string)).join(" ");
     this.method = "EXEC";
-    this.requestTemplate = loadBodyTemplate(invocation, "request_body");
-    const responseTemplate = loadBodyTemplate(invocation, "response_body");
+    this.requestTemplate = loadBodyTemplate(invocation, "request_body", "exec");
+    const responseTemplate = loadBodyTemplate(invocation, "response_body", "exec");
     this.answerPath = findMarkerPath(responseTemplate, ANSWER_MARKER);
     if (this.answerPath === null) {
       preflightFail("adapter.invocation.response_body must mark the answer field " +

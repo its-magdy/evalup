@@ -87,8 +87,8 @@ evalup runs on Bun, which is not known to read either.
 
 Up to 0.3.0 evalup ran on Python 3.9+. 0.4.0 is the same harness in
 TypeScript, checked against the Python it replaced: same files, same
-hashes, same verdicts and exit codes. Since 0.5.0 it ships no Python at
-all. `scoring_version` is still 1, so a
+hashes, same verdicts and exit codes. Since 0.5.0 nothing it runs is
+Python. `scoring_version` is still 1, so a
 baseline or a sealed holdout from 0.3.0 still compares (an app that returns
 one trace id for two requests should re-pin; CHANGELOG, #195). What a user
 can see differ is listed in `docs/python-differences.md`.

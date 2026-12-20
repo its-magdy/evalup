@@ -39,7 +39,7 @@ test("the root bunfig.toml's [install] and [run] equal evalup/bunfig.toml's", ()
   expect(Object.keys(root).sort()).toEqual(["install", "run"]);
 });
 
-test("the plugin ships no Python: only tests-ts/golden-gen, the dev-time oracles, holds any", () => {
+test("nothing the plugin runs is Python: only tests-ts/golden-gen, the dev-time oracles, holds any", () => {
   // invocation.mode: function's worker was the last Python a user's install ran; it went in 0.5.0, so Bun is the one
   // runtime. The golden generators stay, run by hand on CPython 3.11 to regenerate tests-ts/golden/.
   const found: string[] = [];

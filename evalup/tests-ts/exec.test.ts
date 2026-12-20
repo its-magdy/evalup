@@ -647,6 +647,7 @@ describe("TestPreflight", () => {
       [{ route_from_status: new PyDict([["403", "denied"]]) }, "route_from_status needs invocation.mode: http"],
       [{ response_format: "sse", sse: { protocol: "ag-ui" } }, "response_format applies to invocation.mode: http only"],
       [{ response_body: '{"text": "x"}' }, "must mark the answer"],
+      [{ request_body: "" }, "request_body is required for invocation.mode: exec"],
       [{ conversation: { style: "cookie" } }, "style: cookie needs"],
     ];
     await subTests(([, fragment]) => fragment, cases, async ([invocation, fragment]) => {

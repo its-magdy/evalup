@@ -72,9 +72,10 @@ Python: the harnesses that close a pipe's reader (`os.pipe`), and the
 runner contract's §9(b) python block, executed as written. They run
 `python3`, or `$EVALUP_TEST_PYTHON` when it is set; the dev pin is 3.11
 (`.tool-versions`), the one CI's `ts` job sets up. Nothing a user runs
-needs Python: since 0.5.0 (`invocation.mode: function` removed) the plugin
-ships none, and `tests-ts/root_layout.test.ts` fails on a Python file
-anywhere outside `tests-ts/golden-gen/`.
+needs Python: since 0.5.0 (`invocation.mode: function` removed) nothing the
+plugin runs starts it, and `tests-ts/root_layout.test.ts` fails on a Python
+file anywhere outside `tests-ts/golden-gen/` (dev-only generators; they sit
+in an install's copy of `tests-ts/` but never run there).
 
 The tests were ported from a Python suite in stage 6 (umbrella #255), with
 the same class and test names. Comments in `tests-ts/` cite its files
@@ -110,7 +111,7 @@ Node is unsupported. The `.ts` files ship and run as they are: no build of
 evalup's own code. The one third-party runtime dependency, eemeli `yaml`, is
 vendored as `scripts/vendor/yaml.js`, built by esbuild from the version in
 `bun.lock` and byte-compared by a test; nothing else is imported from
-`node_modules` at run time. No Python ships: `invocation.mode: function`
+`node_modules` at run time. Nothing a user runs is Python: `invocation.mode: function`
 (a Python module the runner imported through a worker) was removed in 0.5.0,
 and a Python app is reached over http or through an exec shim.
 
