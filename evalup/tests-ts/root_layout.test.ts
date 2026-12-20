@@ -47,7 +47,7 @@ test("the plugin ships no Python: only tests-ts/golden-gen, the dev-time oracles
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const path = join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (!["node_modules", "__pycache__", ".git"].includes(entry.name)) walk(path);
+        if (!["node_modules", "__pycache__", ".git", ".venv", ".ruff_cache"].includes(entry.name)) walk(path);
       } else if (/\.(py|pyc|pyi)$/.test(entry.name)) {
         found.push(relative(EVALUP_DIR, path));
       }
