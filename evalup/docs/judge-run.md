@@ -710,6 +710,11 @@ unless the owner says otherwise.
 - **`cost.wall_s`** is the time from `plan` to the last recorded launch.
 - **Canaries are counted apart**: `summary.canaries` holds their own state
   counts, and `summary`'s other counts are the non-canary cases only.
+- **`summary.unjudged` includes the cases never selected** (already
+  failing, no answer): `selected` is not `provisional + calibrated +
+  unjudged`. `merge` also prints, on stdout only, a `counts` line that
+  splits them: `selected: 1 (1 provisional, 0 calibrated, 0 unjudged); not
+  selected: 1 (1 already failing); summary.unjudged (1) counts both`.
 - **Sealed holdout cases' rubric pins are not read**: `holdout_not_judged`
   counts every holdout case of the run, whether it pins a rubric or not.
 - **The quickstart's fixture app** returns `invoices: 4` beside the total,

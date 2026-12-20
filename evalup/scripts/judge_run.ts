@@ -1887,9 +1887,44 @@ function cmdMerge(a: Args): void {
       ["judged", osPath.join(jdir, "judged.json")],
       ["judge", judgeOut],
       ["summary", summary],
+      ["counts", countsLine(iterate(at(plan, "cases")), outCases)],
       ["notes", notes],
     ]),
     false,
+  );
+}
+
+/**
+ * counts_line: merge's summary in words, on stdout only (judged.json keeps `summary` as it is). `summary.unjudged`
+ * counts every non-canary case left unjudged, the ones never selected (already failing, no answer, …) included, so
+ * this line splits them: selected = provisional + calibrated + unjudged among the selected.
+ */
+export function countsLine(planCases: readonly JsonValue[], outCases: readonly Dict[]): string {
+  const tally = { selected: 0, provisional: 0, calibrated: 0, unjudged: 0, notSelected: 0 };
+  const reasons = new PyDict<number>();
+  planCases.forEach((row, i) => {
+    if (truthy(at(row, "canary"))) return;
+    if (!truthy(at(row, "selected"))) {
+      tally.notSelected += 1;
+      const reason = at(row, "reason");
+      const key = typeof reason === "string" ? ((reason.split(":")[0] as string).split(" (")[0] as string) : "no reason";
+      reasons.set(key, (reasons.get(key) ?? 0) + 1);
+      return;
+    }
+    tally.selected += 1;
+    const state = (outCases[i] as Dict).get("state");
+    if (pyEq(state, "provisional")) tally.provisional += 1;
+    else if (pyEq(state, "calibrated")) tally.calibrated += 1;
+    else tally.unjudged += 1;
+  });
+  const why = sortedStrs(keys(reasons))
+    .map((k) => `${reasons.get(k) as number} ${k}`)
+    .join(", ");
+  return (
+    `selected: ${tally.selected} (${tally.provisional} provisional, ${tally.calibrated} calibrated, ` +
+    `${tally.unjudged} unjudged); not selected: ${tally.notSelected}` +
+    (why ? ` (${why})` : "") +
+    `; summary.unjudged (${tally.unjudged + tally.notSelected}) counts both`
   );
 }
 

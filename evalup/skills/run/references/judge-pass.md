@@ -92,7 +92,8 @@ after the scripted results, headed
   yet calibrated against human labels." When `notes` has the same-family
   warning, put it on the next line, word for word.
 - Counts per state (`summary`), and the runner's own `judged` reason beside
-  them, so the two never read as a contradiction.
+  them, so the two never read as a contradiction. `unjudged` includes the
+  cases never selected: split them as merge's `counts` line does.
 - At k > 1, say that each judged verdict covers the representative repeat
   only (the case-level files; judge-run.md §9): the other repeats
   were not judged, so a judged `pass` says nothing about them.

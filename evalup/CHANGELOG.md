@@ -31,6 +31,12 @@ says when a release bumps it.
   Recorded data is unchanged (a verdict row still says
   `"scorer": "score_routing.py"`), so old runs still verify and compare.
   `evalup convert-suite --help` no longer says it needs PyYAML.
+- **`judge-run merge` says what its counts count.** Its `summary` read
+  "selected: 1, unjudged: 1, provisional: 1" when the unjudged case was one
+  never selected (already failing). `summary` is unchanged; merge's stdout
+  adds a `counts` line that splits them: `selected: 1 (1 provisional, 0
+  calibrated, 0 unjudged); not selected: 1 (1 already failing)`.
+  `judged.json` is unchanged.
 
 ## [0.4.1] — 2026-12-20
 
