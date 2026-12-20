@@ -19,6 +19,14 @@ test("the plugin directory has no package.json or lockfile, so an install gets n
   expect(existsSync(join(REPO_DIR, "bun.lock"))).toBe(true);
 });
 
+test("no stale evalup/node_modules shadows the root one", () => {
+  // A checkout from before #276 keeps its ignored evalup/node_modules through `bun install`, which now fills the
+  // root's. Node resolution walks up from evalup/, so tsc, oxlint and imports would take the old one first.
+  const stale = join(EVALUP_DIR, "node_modules");
+  expect({ stale, present: existsSync(stale), fix: "rm -rf evalup/node_modules, then bun install --frozen-lockfile" })
+    .toEqual({ stale, present: false, fix: "rm -rf evalup/node_modules, then bun install --frozen-lockfile" });
+});
+
 function bunfig(path: string): Record<string, unknown> {
   return Bun.TOML.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
 }

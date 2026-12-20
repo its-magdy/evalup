@@ -21,13 +21,16 @@ says when a release bumps it.
 
 ## [Unreleased]
 
-- A user's install no longer gets the dev tools. `package.json` and
+- A new install no longer gets the dev tools. `package.json` and
   `bun.lock` moved from `evalup/` to the repo root: Claude Code runs a
   dependency install in an installed plugin whose root holds both, so every
   install carried ~91 MB of `typescript`, `oxlint` and `esbuild` in
-  `node_modules` (a 107 MB install, measured on Claude Code 2.1.352). No CLI
-  changes; the CLIs never imported anything installed. Contributors run the
-  same commands from `evalup/` (CONTRIBUTING.md).
+  `node_modules` (a 107 MB install, measured on Claude Code 2.1.352; 15 MB
+  now). An existing install keeps its copy until the plugin's version
+  changes: `claude plugin update` keys on it. No CLI changes; the CLIs never
+  imported anything installed. Contributors run the same commands from
+  `evalup/` (CONTRIBUTING.md); a checkout from before this must delete
+  `evalup/node_modules` once.
 - The last two Python fixtures are TypeScript on Bun: `examples/faultdesk/faultdesk.ts`
   (#33 2b's measured fixture; diffed against the Python on 122,187
   conversations and every subcommand before the Python went, so a session

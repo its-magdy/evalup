@@ -23,7 +23,9 @@ out of this directory on purpose: Claude Code runs a dependency install in a
 user's copy of a plugin whose root holds a `package.json` and a lockfile, and
 copies only the plugin directory, so with them here every install got ~91 MB
 of `typescript`, `oxlint` and `esbuild` (measured 2026-12-20, Claude Code
-2.1.352). `tests-ts/root_layout.test.ts` and CI's `cli-help` job, which runs
+2.1.352). A checkout from before that keeps an ignored `evalup/node_modules`
+that would shadow the root one: delete it once (the layout test fails until
+you do). `tests-ts/root_layout.test.ts` and CI's `cli-help` job, which runs
 every CLI's `--help` from a copy of `evalup/` alone, hold that line. The root
 `bunfig.toml` repeats this directory's `[install]` and `[run]`, and the test
 keeps the two equal: `bun install` reads the root one wherever it starts (it

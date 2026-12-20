@@ -140,8 +140,12 @@ jobs:
           done
           [ ! -e "$plugin/node_modules" ] || { echo "FAIL: node_modules in the plugin copy" >&2; exit 1; }
           cd "$RUNNER_TEMP/elsewhere"
+          # A standalone assignment, so set -e sees the dispatcher's exit
+          # status (a for loop's word list discards it).
+          top="$("$plugin/bin/evalup" --help)"
+          names="$(printf '%s\n' "$top" | sed -n '/^commands:$/,$p' | tail -n +2)"
           n=0
-          for name in $("$plugin/bin/evalup" --help | sed -n '/^commands:$/,$p' | tail -n +2); do
+          for name in $names; do
             out="$("$plugin/bin/evalup" "$name" --help)"
             if [ -z "$out" ]; then
               echo "FAIL: evalup $name --help exited 0 but printed nothing" >&2

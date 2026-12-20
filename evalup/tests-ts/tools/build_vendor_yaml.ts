@@ -8,7 +8,7 @@
 // bump of `yaml` or `esbuild` in bun.lock without a rebuild fails `bun test`.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { build } from "esbuild";
+import type * as Esbuild from "esbuild";
 
 /** evalup/ (this file is evalup/tests-ts/tools/build_vendor_yaml.ts). */
 export const EVALUP_DIR = resolve(import.meta.dir, "..", "..");
@@ -60,6 +60,10 @@ export async function buildVendorYaml(): Promise<string> {
     "//",
     ...licence,
   ].join("\n");
+  // esbuild from REPO_DIR's node_modules, the installation whose version was just checked: a plain import resolves
+  // from this file upward and would take a stale evalup/node_modules first, left by a checkout from before the dev
+  // tools moved to the repo root (#276).
+  const { build } = (await import(Bun.resolveSync("esbuild", REPO_DIR))) as typeof Esbuild;
   const result = await build({
     absWorkingDir: REPO_DIR,
     entryPoints: ["node_modules/yaml/browser/dist/index.js"],
