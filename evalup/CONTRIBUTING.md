@@ -52,7 +52,7 @@ locally:
 `bun run test --reporter=junit --reporter-outfile=/tmp/junit.xml && sh tests-ts/check-test-files.sh /tmp/junit.xml`.
 
 Some tests start Python, because their subject is Python: function mode's
-worker (`scripts/_function_worker.py`), faultdesk (`examples/faultdesk/`), the
+worker (`scripts/_function_worker.py`), the
 harnesses that close a pipe's reader, and the check that the remaining Python
 parses under the 3.9 floor. They run `python3`, or `$EVALUP_TEST_PYTHON` when
 it is set, 3.9 or newer; the dev pin is `.tool-versions`. CI's `worker` job
@@ -72,9 +72,10 @@ a47da38:evalup/docs/stage-6-plan.md`.
 ```sh
 ruff check --config ruff.toml .
 ```
-For the Python that remains: `scripts/_function_worker.py` (it ships),
-`examples/faultdesk/faultdesk.py`, `evals/fixtures/helpdesk_server.py` and the
-golden generators in `tests-ts/golden-gen/`. `--config` is not decoration.
+For the Python that remains: `scripts/_function_worker.py` (it ships) and the
+golden generators in `tests-ts/golden-gen/`. faultdesk and the evals' demo
+server were ported to TypeScript on 2026-12-20 (`examples/faultdesk/faultdesk.ts`,
+`evals/fixtures/helpdesk_server.ts`). `--config` is not decoration.
 `pyproject.toml` is a sibling, and when both exist **`ruff.toml` wins and a
 `[tool.ruff]` table in `pyproject.toml` is ignored silently.**
 

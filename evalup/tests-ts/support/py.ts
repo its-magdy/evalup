@@ -1,6 +1,6 @@
-// Python as a child, only for tests whose SUBJECT is Python (stage 6, docs/stage-6-plan.md §2, 0.3 and §4.2):
-// faultdesk's constants (examples/faultdesk/faultdesk.py stays Python) and the 3.9 parse check over the Python that
-// remains. Everything else a test needs from Python's behaviour is in scripts/_py*.ts or support/assert.ts.
+// Python as a child, only for tests whose SUBJECT is Python (stage 6, docs/stage-6-plan.md §2, 0.3 and §4.2): the
+// 3.9 parse check over the Python that remains. (faultdesk's constants came through here until faultdesk.py became
+// faultdesk.ts on 2026-12-20.) Everything else a test needs from Python's behaviour is in scripts/_py*.ts or support/assert.ts.
 import { type JsonValue, loads } from "../../scripts/_pyjson.ts";
 import { PYTHON, ROOT, type RunOptions, type RunResult, run } from "./proc.ts";
 

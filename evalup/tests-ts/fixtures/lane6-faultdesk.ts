@@ -1,15 +1,18 @@
-// examples/faultdesk (Python, the measured fixture of #33 2b; plan §4.2) driven from bun:test (stage 6, lane 6).
-// Nothing imports faultdesk: `respond` is its own `reply` CLI, the app is its `serve` CLI, and the constants the
-// Python tests read off the module come from support/py.ts's pyEval.
+// examples/faultdesk (the measured fixture of #33 2b) driven from bun:test (stage 6, lane 6). faultdesk.ts was
+// faultdesk.py until 2026-12-20; the tests kept their shape: `respond` and the constants come from the module itself
+// (respond is pure, so in-process is the same answer), and every CLI test, the app included, starts faultdesk.ts
+// with Bun as a user would.
 import { join } from "node:path";
-import { type JsonValue, type PyDict, loads } from "../../scripts/_pyjson.ts";
-import { pyEval } from "../support/py.ts";
-import { type Child, PYTHON, ROOT, type RunOptions, run, start } from "../support/proc.ts";
+import { ALL_FAULTS, FALLBACK, ORDERS, SEED, parseFaults, respond as fdRespond } from
+  "../../examples/faultdesk/faultdesk.ts";
+import { type JsonValue, PyDict, loads } from "../../scripts/_pyjson.ts";
+import { sortedStrs } from "../../scripts/_pystr.ts";
+import { type Child, ROOT, type RunOptions, bunArgv, run, start } from "../support/proc.ts";
 
 export const FIXTURE = join(ROOT, "examples", "faultdesk");
-export const FAULTDESK = join(FIXTURE, "faultdesk.py");
+export const FAULTDESK = join(FIXTURE, "faultdesk.ts");
 
-/** The fault set `respond` gets: `"all"` (its default, ALL_FAULTS), `"none"` (frozenset()), or fault ids. */
+/** The fault set `respond` gets: `"all"` (its default, ALL_FAULTS), `"none"` (no fault), or fault ids. */
 export type Faults = "all" | "none" | readonly string[];
 
 function spec(faults: Faults): string {
@@ -18,50 +21,29 @@ function spec(faults: Faults): string {
   return faults.join(",");
 }
 
-/** (returncode, stdout, stderr) of `PYTHON faultdesk.py argv...`. */
+/** (returncode, stdout, stderr) of `bun faultdesk.ts argv...`, with the plugin's pinned flags. */
 export async function faultdesk(argv: (string | number)[], opts: RunOptions = {}): Promise<[number, string, string]> {
-  const p = await run([PYTHON, FAULTDESK, ...argv.map(String)], opts);
+  const p = await run([...bunArgv(FAULTDESK), ...argv.map(String)], opts);
   return [p.code, p.stdout, p.stderr];
 }
 
-const memo = new Map<string, Promise<PyDict<unknown>>>();
-
-/** `fd.respond(lines, faults)`, through `faultdesk.py reply --faults <spec> -- <lines>`: respond is a pure function
- * of its arguments, so a call is made once per (lines, faults) and its answer reused. */
+/** `fd.respond(lines, faults)`, in-process. Async, as it was when each answer was a `reply` process. */
 export function respond(lines: readonly string[], faults: Faults = "all"): Promise<PyDict<unknown>> {
-  const key = JSON.stringify([lines, spec(faults)]);
-  let p = memo.get(key);
-  if (p === undefined) {
-    p = (async () => {
-      const [rc, out, err] = await faultdesk(["reply", "--faults", spec(faults), "--", ...lines]);
-      if (rc !== 0) throw new Error(`faultdesk reply exited ${rc}: ${out}${err}`);
-      return loads(out) as PyDict<unknown>;
-    })();
-    memo.set(key, p);
-  }
-  return p;
+  return Promise.resolve(fdRespond(lines, parseFaults(spec(faults))) as PyDict<unknown>);
 }
 
-/** Start every call, at most `width` processes at a time, so a test's assertions then read answers already made. */
-export async function prefetch(calls: [readonly string[], Faults?][], width = 8): Promise<void> {
-  let next = 0;
-  const worker = async (): Promise<void> => {
-    while (next < calls.length) {
-      const [lines, faults] = calls[next++] as [readonly string[], Faults?];
-      await respond(lines, faults ?? "all");
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(width, calls.length) }, worker));
+/** Every call made before a test asserts. In-process each answer is made on demand, so this only checks the calls. */
+export async function prefetch(calls: [readonly string[], Faults?][]): Promise<void> {
+  for (const [lines, faults] of calls) await respond(lines, faults ?? "all");
 }
 
-/** The module constants the Python tests read: ALL_FAULTS (sorted), SEED, ORDERS and FALLBACK. */
-export async function constants(): Promise<PyDict<JsonValue>> {
-  return (await pyEval(
-    '{"ALL_FAULTS": sorted(fd.ALL_FAULTS), "SEED": fd.SEED, "ORDERS": fd.ORDERS, "FALLBACK": fd.FALLBACK}',
-    { path: FIXTURE, setup: "import faultdesk as fd" })) as PyDict<JsonValue>;
+/** The module constants the tests read: ALL_FAULTS (sorted), SEED, ORDERS and FALLBACK. */
+export function constants(): Promise<PyDict<JsonValue>> {
+  return Promise.resolve(new PyDict<JsonValue>([["ALL_FAULTS", sortedStrs(ALL_FAULTS)], ["SEED", SEED],
+    ["ORDERS", ORDERS], ["FALLBACK", FALLBACK]]));
 }
 
-/** fd.FaultdeskApp(): `faultdesk.py serve --port 0`, up once it prints the URL it serves. */
+/** fd.FaultdeskApp(): `faultdesk.ts serve --port 0`, up once it prints the URL it serves. */
 export class FaultdeskApp {
   readonly child: Child;
   readonly baseUrl: string;
@@ -72,7 +54,7 @@ export class FaultdeskApp {
   }
 
   static async start(): Promise<FaultdeskApp> {
-    const child = start([PYTHON, FAULTDESK, "serve", "--port", "0"]);
+    const child = start([...bunArgv(FAULTDESK), "serve", "--port", "0"]);
     const line = await child.readline("stdout", 30);
     if (!line) {
       const rest = await child.communicate(5);

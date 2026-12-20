@@ -12,7 +12,7 @@ claude plugin eval ./evalup --ablation none --runs 1 --case run-ci-gate-auth-che
 # demo server on 127.0.0.1:18731 from their fixture.sh (--scaffold runs it as
 # you); they need Bash, Write and Edit granted on the command line
 claude plugin eval ./evalup --ablation none --runs 1 --scaffold \
-  --allow-tools 'Bash(python3 *)' 'Bash(git -C *)' 'Bash(curl *)' Write Edit \
+  --allow-tools 'Bash(bun *)' 'Bash(git -C *)' 'Bash(curl *)' Write Edit \
   --case 'start-headless-completes'          # or discover-stays-in-app-path, generate-no-self-review
 ```
 

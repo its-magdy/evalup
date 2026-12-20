@@ -1,9 +1,10 @@
 // support/py.ts: Python as a child, for tests whose subject is Python.
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PyDict } from "../../scripts/_pyjson.ts";
 import { assertEqual } from "./assert.ts";
-import { ROOT } from "./proc.ts";
 import { pyEval, pyRun } from "./py.ts";
 
 test("pyEval returns the expression's value as _pyjson reads it", async () => {
@@ -15,8 +16,13 @@ test("pyEval returns the expression's value as _pyjson reads it", async () => {
 });
 
 test("setup and path: a module beside the tests imports", async () => {
-  const faults = await pyEval("len(fd.ALL_FAULTS) > 0", { path: join(ROOT, "examples", "faultdesk"), setup: "import faultdesk as fd" });
-  expect(faults).toBe(true);
+  const dir = mkdtempSync(join(tmpdir(), "evalup-pyeval-"));
+  try {
+    writeFileSync(join(dir, "probe_mod.py"), "VALUE = (1, 2)\n", "utf8");
+    assertEqual(await pyEval("list(m.VALUE)", { path: dir, setup: "import probe_mod as m" }), [1, 2]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("a Python error throws with its stderr; pyRun gives the process", async () => {

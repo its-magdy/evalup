@@ -136,7 +136,8 @@ export const PY_FLOOR = [3, 9] as const;
  * agree on what "every source" means, or one of them silently stops covering a file the other checks.
  *
  * In the Python test suite this was scripts/*.py and tests/*.py. Stage 6 deleted tests/, so the set is the
- * Python that stays: the function worker, faultdesk, the eval fixture app and the golden generators. */
+ * Python that stays: the function worker and the golden generators (faultdesk and the eval fixture app were
+ * ported to TypeScript on 2026-12-20). */
 export function allSources(): string[] {
   const root = dirname(SCRIPTS);
   const out: string[] = [];
@@ -144,7 +145,6 @@ export function allSources(): string[] {
     if (!existsSync(dir)) return;
     for (const n of readdirSync(dir)) if (n.endsWith(".py")) out.push(join(dir, n));
   };
-  for (const d of [SCRIPTS, join(root, "tests-ts", "golden-gen"),
-    join(root, "examples", "faultdesk"), join(root, "evals", "fixtures")]) glob(d);
+  for (const d of [SCRIPTS, join(root, "tests-ts", "golden-gen")]) glob(d);
   return out.sort(compareCodePoints);
 }

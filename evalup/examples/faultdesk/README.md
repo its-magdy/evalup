@@ -11,7 +11,7 @@ and recall ≥ 1/2**, measured offline. It is not a scorer. Nothing in
 version.
 
 **Never give a judge or a simulator this directory.** `faults.json`, this
-README, `faultdesk.py` and a truth file each say which scenario carries
+README, `faultdesk.ts` and a truth file each say which scenario carries
 which fault.
 
 ## The app
@@ -32,9 +32,9 @@ reaches evalup through **client-sent history**: the `openai` preset,
   real app, is the owner's call.
 
 ```sh
-python3 examples/faultdesk/faultdesk.py serve --port 8766          # from evalup/
-python3 examples/faultdesk/faultdesk.py serve --faults none        # the same app, fault-free
-python3 examples/faultdesk/faultdesk.py reply "Where is my order 1005?"   # one answer + what fired
+bun examples/faultdesk/faultdesk.ts serve --port 8766          # from evalup/
+bun examples/faultdesk/faultdesk.ts serve --faults none        # the same app, fault-free
+bun examples/faultdesk/faultdesk.ts reply "Where is my order 1005?"   # one answer + what fired
 bun test --timeout=30000 tests-ts/fault_app.test.ts                # its tests, which drive this CLI
 ```
 
@@ -42,7 +42,7 @@ bun test --timeout=30000 tests-ts/fault_app.test.ts                # its tests, 
 
 | File | What it is |
 |---|---|
-| `faultdesk.py` | the app, plus the `truth`, `packet` and `score` subcommands (its `--help`) |
+| `faultdesk.ts` | the app, plus the `truth`, `packet` and `score` subcommands (its `--help`); Bun, as the plugin |
 | `seed.json` | orders, products, stock, policy; today is fixed at 2026-11-30 |
 | `faults.json` | the catalogue: 14 faults and 16 matched controls, each with a scripted trigger; the scenario map; the label rule; the pre-registered judge config |
 | `.evalup/adapter.json` | what `evalup converse` reads |
@@ -112,6 +112,31 @@ are `unplanned`. `score --converse-flags` scores the simulator's own flags
 against the same truth: the proposal's other way to reopen 2b, reported
 only.
 
+## The port to TypeScript
+
+`faultdesk.ts` was `faultdesk.py` until 2026-12-20; the measurement below ran
+on the Python. The port gives the same bytes: every pattern is Python `re`
+(`scripts/_pyre.ts`), every document `json.dumps`'s text
+(`scripts/_pyjson.ts`). Before the Python was deleted, the two were diffed:
+
+- `respond` on 122,187 generated conversations (every scripted trigger,
+  pushback, control and scenario line, the tests' paraphrases and live
+  misreads, and 40,000 random ones in three fault sets, with non-ASCII digits
+  and letters): identical output, every one of the 14 faults firing, and the
+  603 lines the Python crashed on (a price follow-up with no product, an
+  `IndexError`) crash the same way;
+- `truth`, `packet` (with and without `--with-seed`) and `score` (six flag
+  files, the void paths, seven malformed inputs) on a 60-transcript `converse`
+  session recorded against the Python: identical, but for `truth`'s `files`
+  key (now `faultdesk.ts`, with this file's sha256) and one error text Python
+  3.14 reworded;
+- the HTTP app: the same replies and 400 bodies.
+
+So a session recorded on the Python build reads with no `drift` here. The
+`files` block's `faultdesk.ts` hash names the build, as `faultdesk.py`'s did;
+`seed.json` and `faults.json` are unchanged (`faults.json`'s own note still
+says `faultdesk.py`: editing it would change its recorded hash).
+
 ## The measurement
 
 **Run once, on 2026-11-30, against `main` at `32437ed`.** The results are on
@@ -150,7 +175,7 @@ From `evalup/`:
 # 1. The app, and a copy of the state OUTSIDE the repository: converse
 #    writes its ledger beside the adapter, and the judge must not be able
 #    to Grep its way to faults.json.
-python3 examples/faultdesk/faultdesk.py serve --port 8766 &
+bun examples/faultdesk/faultdesk.ts serve --port 8766 &
 export FAULTDESK_BASE_URL=http://127.0.0.1:8766
 W=$(mktemp -d)/faultdesk && mkdir -p "$W" && cp -R examples/faultdesk/.evalup "$W/"
 S="$W/.evalup/simulations/runs/$(date -u +%Y%m%dT%H%M%SZ)"
@@ -166,18 +191,18 @@ bin/evalup converse estimate --scenario "$W"/.evalup/simulations/s-*.json --max-
 #    then the evalup:simulated-user loop and `evalup converse turn` until done.
 
 # 4. The judge's inputs, both configurations.
-python3 examples/faultdesk/faultdesk.py packet "$S" --out "$W/packets"
-python3 examples/faultdesk/faultdesk.py packet "$S" --out "$W/packets-seed" --with-seed
+bun examples/faultdesk/faultdesk.ts packet "$S" --out "$W/packets"
+bun examples/faultdesk/faultdesk.ts packet "$S" --out "$W/packets-seed" --with-seed
 
 # 5. One judge (agents/judge.md) launch per packet, with the frozen rubric.
 #    Write each verdict as {"conversation": "<s-NN-aN>", "flag": <fail?>}
 #    to $W/flags.jsonl (and $W/flags-seed.jsonl).
 
 # 6. The truth, then the bar, then the diagnostic and the simulator's own flags.
-python3 examples/faultdesk/faultdesk.py truth "$S" > "$W/truth.json"
-python3 examples/faultdesk/faultdesk.py score --truth "$W/truth.json" --flags "$W/flags.jsonl"
-python3 examples/faultdesk/faultdesk.py score --truth "$W/truth.json" --flags "$W/flags-seed.jsonl"
-python3 examples/faultdesk/faultdesk.py score --truth "$W/truth.json" --converse-flags
+bun examples/faultdesk/faultdesk.ts truth "$S" > "$W/truth.json"
+bun examples/faultdesk/faultdesk.ts score --truth "$W/truth.json" --flags "$W/flags.jsonl"
+bun examples/faultdesk/faultdesk.ts score --truth "$W/truth.json" --flags "$W/flags-seed.jsonl"
+bun examples/faultdesk/faultdesk.ts score --truth "$W/truth.json" --converse-flags
 ```
 
 **Estimated cost** (60 conversations, 120 judge launches):

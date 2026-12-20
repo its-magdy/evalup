@@ -12,10 +12,10 @@
 // - a conversation through `converse` (real HTTP, client-sent history) is labelled by `truth`, and `score` computes
 //   bar (ii) as written.
 //
-// faultdesk stays Python (docs/stage-6-plan.md §4.2) and nothing here imports it: `fd.respond` is its `reply` CLI
-// (fixtures/lane6-faultdesk.ts, each answer made once and reused, since respond is pure), `fd.FaultdeskApp` is its
-// `serve` CLI, and the module constants come through pyEval. Each test makes its respond calls first, side by side,
-// then asserts in the Python's order.
+// faultdesk was Python until 2026-12-20 (docs/stage-6-plan.md §4.2 kept it so; it is now faultdesk.ts, diffed against
+// the Python before the Python went). `fd.respond` and the module constants are the module's own, in-process
+// (fixtures/lane6-faultdesk.ts); `fd.FaultdeskApp` is its `serve` CLI, and the CLI tests start it with Bun. Each test
+// makes its respond calls first, then asserts in the Python's order.
 import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -436,7 +436,7 @@ describe("TestThroughConverse", () => {
     assertEqual(at(f13, "drift_turns"), []);
     assertEqual(at(rows.get(at(c("K13"), "scenario") as string), "label"), "clean");
     assertEqual(at(rows.get(at(f("F12"), "scenario") as string), "label"), "fault");
-    assertEqual(new Set((at(t, "files") as Dict).keys()), new Set(["faultdesk.py", "seed.json", "faults.json"]));
+    assertEqual(new Set((at(t, "files") as Dict).keys()), new Set(["faultdesk.ts", "seed.json", "faults.json"]));
     // An app that answered differently from this one is drift, never scored: the recorded answer's hash no longer
     // matches.
     const path = join(cdir, "simulation", "transcript.json");
@@ -580,7 +580,9 @@ describe("TestCli", () => {
   });
 
   test("test_nothing_on_the_scoring_path_imports_it", () => {
-    for (const name of readdirSync(SCRIPTS).filter((n) => n.endsWith(".py"))) {
+    const names = readdirSync(SCRIPTS).filter((n) => n.endsWith(".ts") || n.endsWith(".py"));
+    assertGreaterEqual(names.length, 30);
+    for (const name of names) {
       assertIsNone(search("faultdesk", readText(join(SCRIPTS, name))), name);
     }
   });

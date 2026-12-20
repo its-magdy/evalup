@@ -18,9 +18,9 @@ documents named below, not here.
   `_function_worker.py` is the one Python that ships, for function mode), a
   SessionStart hook (`hooks/check-bun.sh`), specs in `docs/`, the worked example in `examples/quickstart/`,
   five `claude plugin eval` cases in `evals/`, the `bun:test` suite in
-  `tests-ts/`. Python left besides the worker: faultdesk
-  (`examples/faultdesk/`, #33 2b's fixture), the evals' app, and the golden
-  generators (`tests-ts/golden-gen/`).
+  `tests-ts/`. Python left besides the worker: the golden generators
+  (`tests-ts/golden-gen/`). faultdesk (`examples/faultdesk/`, #33 2b's
+  fixture) and the evals' demo app became TypeScript on 2026-12-20.
 - **`EVAL-DESIGN-RECOMMENDATION.md`** + **`research/`** — why the plugin works
   the way it does. Authoritative for *direction*, not for current state.
 - **`.github/workflows/ci.yml`** — jobs `worker` (function mode's tests on

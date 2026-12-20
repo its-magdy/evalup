@@ -532,7 +532,7 @@ bun run test                                # tests-ts/, in parallel
 ruff check --config ruff.toml .             # --config is required
 ```
 
-The tests whose subject is Python (function mode's worker, faultdesk) start
+The tests whose subject is Python (function mode's worker) start
 `python3`, 3.9 or newer; ruff lints the Python that remains. CONTRIBUTING.md
 has the details.
 

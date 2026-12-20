@@ -83,7 +83,7 @@ section to `report.md`. The 2026-11-30 runs fix three details.
 - **The judge reads a packet, not a case.** A packet holds `goal`,
   `done_when`, `facts`, and `turns` of user and app text, built from the
   transcript and its scenario, as both measurements built it.
-  `faultdesk.py packet` is the prototype; the build moves it into
+  faultdesk's `packet` subcommand is the prototype; the build moves it into
   `scripts/`, and it gains §4's pending action. The judge never sees the
   simulator's `stop`, its `goal` reading or its flags. The 2026-11-30
   rulings were blind to them, and a judge that sees a flag anchors on it.

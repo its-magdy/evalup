@@ -21,6 +21,13 @@ says when a release bumps it.
 
 ## [Unreleased]
 
+- The last two Python fixtures are TypeScript on Bun: `examples/faultdesk/faultdesk.ts`
+  (#33 2b's measured fixture; diffed against the Python on 122,187
+  conversations and every subcommand before the Python went, so a session
+  recorded on the Python reads with no drift) and the plugin evals' demo
+  server, `evals/fixtures/helpdesk_server.ts` (copied in as `app/server.ts`
+  and started with `bun`). Python left: the function-mode worker, which
+  ships, and the golden generators.
 - `sim-run section`: a simulator group whose triple has an entry with
   `bar_met` not `true` now says `flags withheld: <key> / rubric sha256
   <sha> was measured and did not meet its bar (<why>)`, `<why>` being the

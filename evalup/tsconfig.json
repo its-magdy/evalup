@@ -1,6 +1,6 @@
 {
-  // evalup's one TypeScript project: the CLIs and shared modules in scripts/, the bun:test files in tests-ts/ and
-  // the quickstart's demo.ts. It ships with the plugin: every start names it with --tsconfig-override=
+  // evalup's one TypeScript project: the CLIs and shared modules in scripts/, the bun:test files in tests-ts/, the
+  // examples (the quickstart's demo.ts, faultdesk.ts) and the plugin evals' demo server (evals/fixtures/). It ships with the plugin: every start names it with --tsconfig-override=
   // (CONTRIBUTING.md, "How a script is started"). Bun runs the .ts as is, so nothing is emitted; `bun run typecheck` is `tsc -p` here.
   "compilerOptions": {
     "module": "nodenext",
@@ -29,5 +29,5 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true
   },
-  "include": ["scripts/**/*.ts", "tests-ts/**/*.ts", "examples/**/*.ts"]
+  "include": ["scripts/**/*.ts", "tests-ts/**/*.ts", "examples/**/*.ts", "evals/**/*.ts"]
 }

@@ -2,9 +2,8 @@
 #
 # Since 0.4.0 the CLIs are TypeScript, and since stage 6 the tests are bun:test.
 # What is linted here is the Python that remains: scripts/_function_worker.py,
-# which ships; examples/faultdesk/faultdesk.py, #33 2b's measured fixture;
-# evals/fixtures/helpdesk_server.py, the plugin evals' app; and the golden
-# generators in tests-ts/golden-gen/. target-version is the load-bearing line:
+# which ships, and the golden generators in tests-ts/golden-gen/. (faultdesk and
+# the plugin evals' demo server were Python until 2026-12-20.) target-version is the load-bearing line:
 # the worker runs on the user's own interpreter, 3.9 or newer, so a 3.10+ idiom
 # there breaks function mode. Pinning py39 makes that a checked claim.
 target-version = "py39"
