@@ -2,8 +2,8 @@
 // Eval fixture: the quickstart helpdesk demo as a standalone server.
 // Usage: bun server.ts <port>  (POST anything -> JSON; GET /healthz).
 //
-// scaffold-common.sh copies this one file into the run's workspace as app/server.ts, so it imports nothing: no
-// evalup module, no package. It answers as helpdesk_server.py did (the Python it replaced; `git log` has it):
+// scaffold-common.sh copies this one file into the run's workspace as app/server.ts, so it imports no evalup module
+// and no package, only node:http (Bun's), whose socket can be closed unanswered as Python's was. It answers as helpdesk_server.py did (the Python it replaced; `git log` has it):
 //
 // - The matchers are Python `re` patterns under re.IGNORECASE. Python's \b is Unicode-aware (a word character is
 //   str.isalnum() or "_"); JavaScript's is ASCII-only, so \b is spelled out below over \p{L}\p{N}_ (the same set
@@ -13,13 +13,14 @@
 //   empty), and JSON with Python's NaN, Infinity and -Infinity (each a truthy non-string, so as a message or as the
 //   whole body it is the crash below). The reply is json.dumps's text: ", " and ": " separators, non-ASCII escaped.
 // - A body that is not UTF-8, a truthy JSON body that is not an object, or a truthy "message" that is not a string
-//   made Python's handler raise, and the request got no answer; here it gets a 500. A falsy body or message ({},
-//   [], 0, null, "") is the empty message, as `or {}` / `or ""` made it.
-// - GET compares the request target as sent, so /healthz? is a 404 as it was; but Bun removes dot segments before
-//   the handler sees them, so /a/../healthz is a 200 here where Python said 404. A method other than GET and POST
-//   is a 501 with no body, where Python sent its HTML error page.
+//   made Python's handler raise, and the request got no answer; here too the socket is closed with nothing
+//   written. A falsy body or message ({}, [], 0, null, "") is the empty message, as `or {}` / `or ""` made it.
+// - GET compares the request target as sent, so /healthz? and /a/../healthz are 404s as they were. A method other
+//   than GET and POST is a 501 with no body, where Python sent its HTML error page.
 // - The port is read as Python's int() reads it: surrounding whitespace, a sign, underscores between digits, any
 //   script's decimal digits; anything else, or a port outside 0-65535, exits 1.
+
+import { type IncomingMessage, type ServerResponse, createServer } from "node:http";
 
 const W = String.raw`[\p{L}\p{N}_]`;
 /** Python's \b: between a word character and a non-word one (or an end). */
@@ -51,8 +52,10 @@ function dumps(obj: Record<string, string | number | Data>): string {
   return `{${Object.entries(obj).map(([k, v]) => `${str(k)}: ${value(v)}`).join(", ")}}`;
 }
 
-function send(status: number, payload: Record<string, string | number | Data>): Response {
-  return new Response(dumps(payload), { status, headers: { "Content-Type": "application/json" } });
+function send(res: ServerResponse, status: number, payload: Record<string, string | number | Data>): void {
+  const body = Buffer.from(dumps(payload), "utf8");
+  res.writeHead(status, { "Content-Type": "application/json", "Content-Length": String(body.length) });
+  res.end(body);
 }
 
 function truthy(x: unknown): boolean {
@@ -91,21 +94,29 @@ function messageOf(body: Uint8Array): string {
   return message;
 }
 
-async function handle(req: Request): Promise<Response> {
+/** One request. A body Python's handler raised on gets no answer at all: the socket is closed with nothing written,
+ * as http.server closed it (a client reads "empty reply", not an HTTP status). */
+function handle(req: IncomingMessage, res: ServerResponse, body: Uint8Array): void {
   if (req.method === "GET") {
-    // The target as sent (Python's self.path): req.url less its scheme and host.
-    let target = req.url.slice(req.url.indexOf("/", req.url.indexOf("//") + 2));
-    // http.server (3.11.4 and later) folds a leading run of slashes into one, so //healthz is the health check.
+    // The target as sent (Python's self.path); http.server (3.11.4 and later) folds a leading run of slashes into
+    // one, so //healthz is the health check.
+    let target = req.url ?? "";
     if (target.startsWith("//")) target = "/" + target.replace(/^\/+/, "");
-    return target === "/healthz" ? send(200, { status: "ok" }) : send(404, { error: "not found" });
+    send(res, target === "/healthz" ? 200 : 404, target === "/healthz" ? { status: "ok" } : { error: "not found" });
+    return;
   }
-  if (req.method !== "POST") return new Response(null, { status: 501 });
+  if (req.method !== "POST") {
+    res.writeHead(501, { "Content-Length": "0" });
+    res.end();
+    return;
+  }
   let message: string;
   try {
-    message = messageOf(new Uint8Array(await req.arrayBuffer()));
+    message = messageOf(body);
   } catch (e) {
     if (!(e instanceof Unanswered)) throw e;
-    return new Response(null, { status: 500 });
+    req.socket.destroy();
+    return;
   }
   let [status, domain, answer, data] = OUT_OF_SCOPE;
   for (const [pattern, st, dom, text, payload] of ANSWERS) {
@@ -114,7 +125,7 @@ async function handle(req: Request): Promise<Response> {
       break;
     }
   }
-  return send(status, { message: answer, domain, data });
+  send(res, status, { message: answer, domain, data });
 }
 
 /** int(text), as Python reads a base-10 int: surrounding whitespace, a sign, digits of any script with single
@@ -139,4 +150,8 @@ if (!Number.isInteger(port) || port < 0 || port > 65535) {
   process.stderr.write(`server.ts: not a port: ${arg}\n`);
   process.exit(1);
 }
-Bun.serve({ hostname: "127.0.0.1", port, fetch: handle });
+createServer((req, res) => {
+  const chunks: Buffer[] = [];
+  req.on("data", (c: Buffer) => chunks.push(c));
+  req.on("end", () => handle(req, res, Buffer.concat(chunks)));
+}).listen(port, "127.0.0.1");

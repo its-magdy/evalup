@@ -130,7 +130,10 @@ on the Python. The port gives the same bytes: every pattern is Python `re`
   session recorded against the Python: identical, but for `truth`'s `files`
   key (now `faultdesk.ts`, with this file's sha256) and one error text Python
   3.14 reworded;
-- the HTTP app: the same replies and 400 bodies.
+- the HTTP app: the same replies, the same 400 bodies for the malformed
+  requests tried (a UTF-16 or UTF-32 decode error is worded differently),
+  and the same silence where the Python's handler crashed (the socket
+  closed with no answer).
 
 So a session recorded on the Python build reads with no `drift` here. The
 `files` block's `faultdesk.ts` hash names the build, as `faultdesk.py`'s did;

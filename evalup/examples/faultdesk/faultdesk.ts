@@ -25,9 +25,10 @@
 // option (`--fa` for `--faults`), as every evalup CLI does (docs/python-differences.md), and its --help is
 // _argparse's layout. Over HTTP: a body's bytes are decoded as json.loads decodes them (UTF-8, -16 or -32 by BOM
 // or NUL pattern), but a UTF-8 lone surrogate, which surrogatepass let through, is a 400 here; a 400's error text
-// follows Python's for a missing key, a wrong type and bad JSON, but is not promised byte for byte; a message that
-// is not an object, which made Python's handler raise and send nothing, is a 400; a method other than GET and POST
-// is a 501 with no body, where Python sent its HTML error page.
+// follows Python's for a missing key, a wrong type, bad JSON and a bad UTF-8 byte, but is not promised byte for
+// byte (a UTF-16/-32 decode error is worded differently); a message that is not an object, which made Python's
+// handler raise and send nothing, is a 400; a line respond raises on gets no answer, as it did; a method other than
+// GET and POST is a 501 with no body, where Python sent its HTML error page.
 //
 // Subcommands:
 //
@@ -66,6 +67,8 @@
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, writeFileSync }
   from "node:fs";
+import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 
 import { ArgumentParser, type Namespace } from "../../scripts/_argparse.ts";
@@ -75,8 +78,8 @@ import { type JsonValue, type PyKey, PyDict, PyTypeError, dumps, isDict, loads, 
   from "../../scripts/_pyjson.ts";
 import { asFloat, fmt, pyIntFromStr, type PyFloatValue, toNumber, trueDiv } from "../../scripts/_pynum.ts";
 import { type Pattern, compile, escape, search } from "../../scripts/_pyre.ts";
-import { contains, cpSlice, dateFromisoformat, lower, pyRepr, pyStr, readText, sortedStrs, splitlines, strip }
-  from "../../scripts/_pystr.ts";
+import { contains, cpSlice, dateFromisoformat, lower, pyRepr, pyStr, readText, sortedStrs, splitlines, strip,
+  utf8Decode } from "../../scripts/_pystr.ts";
 import { buildPacket } from "../../scripts/sim_run.ts";
 
 type Obj = PyDict<JsonValue>;
@@ -624,7 +627,7 @@ export function respond(lines: readonly string[], faults: ReadonlySet<string> = 
       + `${s(at(SEED, "today"))}.`;
   } else if (intent === "price") {
     // A line that only carries an entity inherits "price" from the line before; with no product of its own it is
-    // Python's IndexError on cur["products"][0], kept as it was (over HTTP the request gets a 500).
+    // Python's IndexError on cur["products"][0], kept as it was (over HTTP the request gets no answer, as it did).
     const name = cur.products[0];
     if (name === undefined) throw new PyIndexError("list index out of range");
     const price = at(at(PRODUCTS, name), "price");
@@ -692,8 +695,10 @@ export function parseFaults(spec: string | null): ReadonlySet<string> {
 
 // -- HTTP --------------------------------------------------------------------------------------------------------
 
-function send(status: number, payload: Obj): Response {
-  return new Response(dumps(payload), { status, headers: { "Content-Type": "application/json" } });
+function send(res: ServerResponse, status: number, payload: Obj): void {
+  const body = Buffer.from(dumps(payload), "utf8");
+  res.writeHead(status, { "Content-Type": "application/json", "Content-Length": String(body.length) });
+  res.end(body);
 }
 
 /** json.detect_encoding: the encoding json.loads gives a bytes document, from its BOM or its NUL pattern. */
@@ -716,9 +721,9 @@ function detectEncoding(b: Uint8Array): string {
  * UTF-8 one is refused here, where surrogatepass let it through). A bad sequence throws, as UnicodeDecodeError. */
 function decodeJsonBytes(b: Uint8Array): string {
   let enc = detectEncoding(b);
-  if (enc === "utf-8" || enc === "utf-8-sig") {
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: enc === "utf-8" }).decode(b);
-  }
+  // Python's codec error text, from _pystr (a utf-8-sig position counts from after the BOM, as Python's does).
+  if (enc === "utf-8") return utf8Decode(b);
+  if (enc === "utf-8-sig") return utf8Decode(b.subarray(3));
   const width = enc.startsWith("utf-32") ? 4 : 2;
   let start = 0;
   if (enc === "utf-16" || enc === "utf-32") {
@@ -758,33 +763,65 @@ function userLines(raw: Uint8Array): string[] {
 /** The app on a real local port: what `serve` starts, and what a test can start in-process. */
 export class FaultdeskApp {
   readonly faults: ReadonlySet<string>;
-  private readonly server: ReturnType<typeof Bun.serve>;
+  private readonly server: Server;
 
-  constructor(port = 0, faults: ReadonlySet<string> = ALL_FAULTS) {
-    this.faults = new Set(faults);
-    this.server = Bun.serve({ hostname: "127.0.0.1", port, fetch: (req) => this.handle(req) });
+  private constructor(server: Server, faults: ReadonlySet<string>) {
+    this.server = server;
+    this.faults = faults;
   }
 
-  private async handle(req: Request): Promise<Response> {
-    if (req.method === "GET") return send(200, new PyDict<JsonValue>([["message", "faultdesk is up"]]));
-    if (req.method !== "POST") return new Response(null, { status: 501 });
+  /** The app listening on 127.0.0.1:port (0 picks a free one). node:http, not Bun.serve: a request Python's handler
+   * raised on (respond's IndexError) must get no answer at all, its socket closed with nothing written, as
+   * http.server closed it, and only node:http hands the handler its socket. */
+  static start(port = 0, faults: ReadonlySet<string> = ALL_FAULTS): Promise<FaultdeskApp> {
+    const enabled = new Set(faults);
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => FaultdeskApp.handle(req, res, Buffer.concat(chunks), enabled));
+    });
+    return new Promise((done, fail) => {
+      server.once("error", fail);
+      server.listen(port, "127.0.0.1", () => done(new FaultdeskApp(server, enabled)));
+    });
+  }
+
+  private static handle(req: IncomingMessage, res: ServerResponse, body: Uint8Array, faults: ReadonlySet<string>):
+    void {
+    if (req.method === "GET") {
+      send(res, 200, new PyDict<JsonValue>([["message", "faultdesk is up"]]));
+      return;
+    }
+    if (req.method !== "POST") {
+      res.writeHead(501, { "Content-Length": "0" });
+      res.end();
+      return;
+    }
     let lines: string[];
     try {
-      lines = userLines(new Uint8Array(await req.arrayBuffer()));
+      lines = userLines(body);
     } catch (exc) {
-      return send(400, new PyDict<JsonValue>([["error", `bad request: ${(exc as Error).message}`]]));
+      send(res, 400, new PyDict<JsonValue>([["error", `bad request: ${(exc as Error).message}`]]));
+      return;
     }
-    const reply = respond(lines, this.faults);
-    return send(200, new PyDict<JsonValue>([["message", reply.get("message") as JsonValue],
+    let reply: Obj;
+    try {
+      reply = respond(lines, faults);
+    } catch {
+      req.socket.destroy();
+      return;
+    }
+    send(res, 200, new PyDict<JsonValue>([["message", reply.get("message") as JsonValue],
       ["tool_calls", reply.get("tool_calls") as JsonValue]]));
   }
 
   get baseUrl(): string {
-    return `http://127.0.0.1:${this.server.port}`;
+    return `http://127.0.0.1:${(this.server.address() as AddressInfo).port}`;
   }
 
   close(): void {
-    void this.server.stop(true);
+    this.server.closeAllConnections();
+    this.server.close();
   }
 }
 
@@ -1068,7 +1105,7 @@ function cmdScore(a: Namespace): number {
 // -- CLI ---------------------------------------------------------------------------------------------------------
 
 async function cmdServe(a: Namespace): Promise<number> {
-  const app = new FaultdeskApp(a["port"] as number, parseFaults(a["faults"] as string));
+  const app = await FaultdeskApp.start(a["port"] as number, parseFaults(a["faults"] as string));
   printStdout(dumps(new PyDict<JsonValue>([["serving", app.baseUrl], ["faults", sortedStrs(app.faults)]])));
   await new Promise<void>((done) => {
     process.once("SIGTERM", () => done());
