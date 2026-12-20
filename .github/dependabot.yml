@@ -4,9 +4,9 @@
 # release time to be noticed before it lands here. Security updates skip the
 # cooldown.
 #
-# No Python ecosystem is listed on purpose: the harness is stdlib-only at
-# runtime, and the dev tool (ruff) is resolved fresh by uv on every
-# run.
+# No Python ecosystem is listed on purpose: the worker is stdlib-only at
+# runtime, and the dev tool (ruff) is pinned exactly in evalup/pyproject.toml,
+# with no lockfile for an ecosystem to update; it is moved by hand.
 version: 2
 updates:
   - package-ecosystem: "github-actions"

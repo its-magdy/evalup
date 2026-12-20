@@ -40,9 +40,14 @@
 # in three places that do run -- PY_FLOOR in tests-ts/fixtures/lane2-scorer.ts
 # (the 3.9 parse check), target-version in ruff.toml, and the 3.9 leg of CI's
 # `worker` job. Do not add a [project] table to silence it.
+# Pinned exactly: ruff.toml turns on preview, and a new ruff can add preview
+# rules under the selected prefixes, which would fail CI on a PR that changed
+# no Python. No lockfile can hold it (uv locks only a [project], which this
+# file must not have), and Dependabot does not bump it: move it by hand, run
+# the check, commit both.
 [dependency-groups]
 dev = [
-    "ruff>=0.6",
+    "ruff==0.17.8",
 ]
 
 # ruff's config is NOT here, on purpose: it stays in ruff.toml.

@@ -72,7 +72,7 @@ worker (`scripts/_function_worker.py`), the
 harnesses that close a pipe's reader, and the check that the remaining Python
 parses under the 3.9 floor. They run `python3`, or `$EVALUP_TEST_PYTHON` when
 it is set, 3.9 or newer; the dev pin is `.tool-versions`. CI's `worker` job
-runs function mode's tests on 3.9 and 3.13 (`bun test --timeout=30000 -t
+runs function mode's tests on 3.9 and 3.15 (`bun test --timeout=30000 -t
 '[Ff]unction[ _]?[Mm]ode'`), selected by name: a test that starts the worker
 says "function mode" in its name, and the job's count of them goes up by
 one. To run them on the floor locally, put a 3.9 `python3` first on `PATH`
@@ -103,7 +103,9 @@ besides `evalup.ts`, the dispatcher) and each must answer `--help` with rc=0
 ## The runtime, and why it looks like this
 
 **Bun ≥ 1.4.3, nothing else.** `package.json` (repo root) pins the Bun CI uses
-(`packageManager`) and the floor users are told (`engines`); CI runs both.
+(`packageManager`, kept above the floor and at least 7 days old) and the
+floor users are told (`engines`); CI runs both on Linux, the pin on macOS
+too, and the newest Bun release weekly.
 Node is unsupported. The `.ts` files ship and run as they are: no build of
 evalup's own code. The one third-party runtime dependency, eemeli `yaml`, is
 vendored as `scripts/vendor/yaml.js`, built by esbuild from the version in
