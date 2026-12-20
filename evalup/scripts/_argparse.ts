@@ -22,10 +22,11 @@
 // exit, so a pipe whose reader is gone ends with "Exception ignored" and status 120; a usage error whose stderr
 // reader is gone ends with 120 and nothing printed.
 //
-// The program name is the running script's basename (`x.ts`), as Python's is `x.py`, unless `prog` is given; a
+// The program name is the command typed (`evalup gate`) under bin/evalup, else the running script's basename
+// (`x.ts`), as Python's is `x.py`, unless `prog` is given; a
 // subparser's is `<parent prog> <name>`. The oracle normalises `.py`/`.ts` in the error line (§10).
 import { basename } from "node:path";
-import { writeStderr, writeStdout } from "./_common.ts";
+import { DISPATCHED, DISPATCHED_PROG, writeStderr, writeStdout } from "./_common.ts";
 import { PyOSError } from "./_pyexc.ts";
 import { pyEq } from "./_pyjson.ts";
 import { isInt, pyFloatFromStr, pyIntFromStr, unicodeDigitValue } from "./_pynum.ts";
@@ -222,7 +223,7 @@ export class ArgumentParser {
   private readonly defaults = new Map<string, unknown>();
 
   constructor(opts: ParserOptions = {}) {
-    this.prog = opts.prog ?? basename(process.argv[1] ?? "");
+    this.prog = opts.prog ?? defaultProg();
     this.description = opts.description ?? null;
     this.epilog = opts.epilog ?? null;
     if (opts.addHelp !== false) {
@@ -828,4 +829,13 @@ function isNegativeNumber(arg: string): boolean {
   if (dot < 0) return cps.length > 0 && cps.every(isDigit);
   const after = cps.slice(dot + 1);
   return cps.slice(0, dot).every(isDigit) && after.length > 0 && after.every(isDigit);
+}
+
+/** The program name when none is given: the command typed (`evalup gate`) when bin/evalup dispatched to the script
+ * that is running, else the script's basename (`gate.ts`), as Python's is `x.py`. */
+function defaultProg(): string {
+  const g = globalThis as Record<symbol, unknown>;
+  const script = process.argv[1] ?? "";
+  const prog = g[DISPATCHED_PROG];
+  return typeof prog === "string" && g[DISPATCHED] === script ? prog : basename(script);
 }

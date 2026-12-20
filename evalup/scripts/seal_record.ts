@@ -693,7 +693,7 @@ const DESCRIPTION = [
   "  evalup seal-record candidate reports/<run-id>",
   "      After a candidate's holdout run. Refused before the pair is whole.",
   "      Appends to candidate_runs and prints `candidate_looks` (that list's",
-  "      length): stats.py's --candidate-looks.",
+  "      length): evalup stats --candidate-looks.",
   "  evalup seal-record keep reports/<run-id>",
   "      After a keep: champion_run becomes that candidate run.",
   "  evalup seal-record show reports",
@@ -743,9 +743,9 @@ const DESCRIPTION = [
   "refusal ({\"error\": ...} on stdout, like every script here).",
   "",
   "Usage:",
-  "  seal_record.py {noise,candidate,keep} <reports/<run-id>>",
-  "  seal_record.py show <reports>",
-  "  seal_record.py archive <state-dir> [--holdout-ledger <path>]",
+  "  evalup seal-record {noise,candidate,keep} <reports/<run-id>>",
+  "  evalup seal-record show <reports>",
+  "  evalup seal-record archive <state-dir> [--holdout-ledger <path>]",
   "                 [--from-version <N>]",
 ].join("\n");
 

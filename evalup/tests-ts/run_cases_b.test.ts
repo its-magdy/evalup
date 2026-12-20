@@ -164,7 +164,7 @@ describe("TestPlanValidation", () => {
     // #42: a plan.json kept from before the removal says how to migrate, rather than listing the four modes left.
     const plan = makePlan(fx.state, fx.app.baseUrl, null, { mode: "full" });
     const payload = await assertRejected(plan, "mode 'full' was removed");
-    assertIn("make_plan.py --mode regression, then --mode holdout", getIn(payload, "error"));
+    assertIn("evalup make-plan --mode regression, then --mode holdout", getIn(payload, "error"));
     assertEqual(fx.app.calls, []);
   });
 
@@ -962,6 +962,6 @@ describe("TestDryRunEstimate", () => {
     writeFileSync(bogus, "{}");
     [rc, payload] = await fx.invoke(plan, { extraArgv: ["--dry-run", "--cost-from", bogus] });
     assertEqual(rc, 2);
-    assertIn("not score_cost.py's output", getIn(payload, "error"));
+    assertIn("not the output of evalup score-cost", getIn(payload, "error"));
   });
 });

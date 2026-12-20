@@ -82,7 +82,7 @@ export const LAYER_OF_EXPECT: PyDict<string> = pyDict<string>({
 // case-format.md, scored by nothing. The value is the sentence the per-case WARN explains itself with.
 export const RESERVED_EXPECT: PyDict<string> = pyDict<string>({
   state:
-    "no state-diff scorer exists in the harness; run_cases.py " +
+    "no state-diff scorer exists in the harness; evalup run-cases " +
     "never compares environment snapshots, so the state layer is " +
     "never scored (`unscored`, or `unscorable` when the matrix " +
     "disables `state`)",
@@ -454,7 +454,7 @@ export function checkReservedFields(rep: Reporter, caseId: CaseId, case_: Dict, 
       caseId,
       "seed_state_not_loaded",
       `seed_state ${pyRepr(case_.get("seed_state"))} is not loaded by ` +
-        "anything: run_cases.py never invokes environment.seed, " +
+        "anything: evalup run-cases never invokes environment.seed, " +
         ".reset or .snapshot_state, so this case runs against " +
         "whatever state the environment is already in. Seed it " +
         "out of band before the run, or the expectation is only as " +
@@ -723,7 +723,7 @@ export function checkAnswerEntries(rep: Reporter, caseId: CaseId, expect: Dict, 
       "expect.answer.rules must be a non-empty list of " +
         "business_rules ids from profile.yaml, got " +
         `${sealed ? withheld(rules) : pyRepr(rules)}; ` +
-        "rule_report.py would report no rule for this case",
+        "evalup rule-report would report no rule for this case",
     );
   }
   for (const field of ["must_contain", "must_not_contain"]) {
@@ -1176,7 +1176,7 @@ export function checkCase(
     );
   } else {
     const unsafe = unsafeCaseId(caseId);
-    if (unsafe) rep.error(label, "unsafe_id", `id ${unsafe}; run_cases.py refuses the whole plan ` + "over it (exit 2)");
+    if (unsafe) rep.error(label, "unsafe_id", `id ${unsafe}; evalup run-cases refuses the whole plan ` + "over it (exit 2)");
   }
 
   const splits = get(case_, "split");
@@ -1339,7 +1339,7 @@ export function checkCase(
         "template it came from can never be grouped with its " +
         "siblings afterwards -- the provenance is unrecoverable, " +
         "which is why this is an ERROR while the clustered error " +
-        "bars it enables are still unbuilt (stats.py treats cases " +
+        "bars it enables are still unbuilt (evalup stats treats cases " +
         "as independent today, and says so)",
     );
   }
@@ -1633,7 +1633,7 @@ export function checkSuite(rep: Report, cases: readonly Dict[], records: readonl
       rep.warn(
         record.id || `<no id: cases[${i}]>`,
         "multi_turn_in_messages",
-        `input.messages holds ${turns} user turns; run_cases.py ` +
+        `input.messages holds ${turns} user turns; evalup run-cases ` +
           "sends exactly one user message, so it will SKIP this " +
           "case and it will score nothing. Write the conversation " +
           "as input.turns (case-format.md), or split it into " +
@@ -1644,7 +1644,7 @@ export function checkSuite(rep: Report, cases: readonly Dict[], records: readonl
         record.id || `<no id: cases[${i}]>`,
         "not_one_user_message",
         `input.messages holds ${contextMessages(case_) as string}; ` +
-          "run_cases.py sends exactly one user message and " +
+          "evalup run-cases sends exactly one user message and " +
           "nothing else, so it will SKIP this case rather than " +
           "score it as if the rest had reached the app. Fold the " +
           "context into the one user message, or write a " +
@@ -1702,7 +1702,7 @@ export function checkSuite(rep: Report, cases: readonly Dict[], records: readonl
       "nothing_gates",
       `none of the ${gradedCases.length} non-canary cases has ` +
         "gating: true, so a run of this suite cannot close a gate: " +
-        "gate.py reports 0 gating failures whatever the app does. " +
+        "evalup gate reports 0 gating failures whatever the app does. " +
         "Expected for a suite nobody has reviewed yet -- say so " +
         "where the suite is handed over (generate/SKILL.md SS3) and " +
         "flip gating as a human accepts cases",
@@ -2350,7 +2350,7 @@ export function checkRubrics(rep: Report, cases: readonly Dict[], path: string):
   }
   const entries = isDict(doc) ? get(doc, "rubrics") : null;
   if (!Array.isArray(entries)) {
-    die(`${path}: expected {"rubrics": [...]} (convert_suite.py ` + "--split-dir writes rubrics.json)");
+    die(`${path}: expected {"rubrics": [...]} (evalup convert-suite ` + "--split-dir writes rubrics.json)");
   }
   const versions = new PyDict<JsonValue>();
   const judgedRules = new PyDict<PyDict<string>>();
@@ -2436,7 +2436,7 @@ export function checkRuleBindings(
         "bad_rule_check",
         `profile.yaml business_rules ${pyRepr(rid)}: check must map ` +
           `${RULE_CHECK_KEYS.join(" and/or ")} to non-empty lists ` +
-          "of strings (score_answer.py's entries), got " +
+          "of strings (evalup score-answer's entries), got " +
           `${pyRepr(rule.get("check"))}; no case can be scored on it`,
       );
     }
@@ -2448,7 +2448,7 @@ export function checkRuleBindings(
       null,
       "criterion_rule_unknown",
       `a rubric criterion judges rule ${pyRepr(rid)}, which is no id in ` +
-        "profile.yaml's business_rules; rule_report.py reports it " +
+        "profile.yaml's business_rules; evalup rule-report reports it " +
         "under no rule",
     );
   }
@@ -2578,7 +2578,7 @@ export function main(argv: string[]): number {
   ap.addArgument("--strict", { action: "store_true", help: "promote every WARN to ERROR (a gating CI job)" });
   ap.addArgument("--adapter", {
     help:
-      "JSON adapter (convert_suite.py --split-dir writes " +
+      "JSON adapter (evalup convert-suite --split-dir writes " +
       "adapter.json; its combined document also serves, " +
       "read through its `adapter` key); cross-checks " +
       "each case's labels against what the adapter lets " +
@@ -2589,7 +2589,7 @@ export function main(argv: string[]): number {
   });
   ap.addArgument("--profile", {
     help:
-      "JSON profile (convert_suite.py --split-dir writes " +
+      "JSON profile (evalup convert-suite --split-dir writes " +
       "profile.json); checked for its schema_version, " +
       "its stage refuses expect.tools.order before " +
       "stage: stable, and its business_rules and risks " +
@@ -2606,7 +2606,7 @@ export function main(argv: string[]): number {
   });
   ap.addArgument("--rubrics", {
     help:
-      "JSON rubric files (convert_suite.py --split-dir " +
+      "JSON rubric files (evalup convert-suite --split-dir " +
       "writes rubrics.json): lints the criteria form and " +
       "each case's rubric pin",
   });
@@ -2679,7 +2679,7 @@ export function main(argv: string[]): number {
       "covers_unchecked",
       "cases carry `covers` but no --profile was given, so no " +
         "link was resolved and nothing checked that an unconfirmed " +
-        "rule does not gate; pass the profile (convert_suite.py " +
+        "rule does not gate; pass the profile (evalup convert-suite " +
         "--split-dir writes profile.json)",
     );
   }
@@ -2693,7 +2693,7 @@ export function main(argv: string[]): number {
       die(
         `bad input: ${adapterFlag}: a document with \`cases\` but no ` +
           "`adapter` object is not an adapter; pass the adapter.json " +
-          "convert_suite.py --split-dir writes",
+          "evalup convert-suite --split-dir writes",
       );
     }
     checkSchemaVersion(rep, adapter, "adapter");

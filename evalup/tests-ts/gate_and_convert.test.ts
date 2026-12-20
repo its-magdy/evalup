@@ -599,7 +599,7 @@ describe("TestBaselineGate", () => {
     const current = writeRun(CURRENT, SEEDED);
     const [rc, out] = await runScript("gate.py", current, "--baseline", baseline);
     assertEqual(rc, 2, out);
-    assertIn("fails run_cases.py --verify", out);
+    assertIn("fails evalup run-cases --verify", out);
   });
 });
 
@@ -628,7 +628,7 @@ describe("TestGateVerifiesTheRunDirectory", () => {
     writeFileSync(verdictPath, dumps(verdict));
     const [rc, out] = await runScript("gate.py", runDir);
     assertEqual(rc, 1, out);
-    assertIn("fails run_cases.py --verify", out);
+    assertIn("fails evalup run-cases --verify", out);
   });
 
   test("test_a_fabricated_results_json_does_not_verify", async () => {
@@ -918,7 +918,7 @@ describe("TestMakePlan", () => {
     const notes = at(loads(out), "notes") as string[];
     assertTrue(notes.some((n) => n.includes("app.modle") && n.includes("did you mean app.model")), dumps(notes));
     assertIn("app.modle", err);
-    const flagged = notes.filter((n) => n.includes("not a key run_cases.py records"));
+    const flagged = notes.filter((n) => n.includes("not a key evalup run-cases records"));
     assertEqual(flagged.length, 3, dumps(notes));
     const joined = flagged.join("\n");
     assertIn("did you mean 'prompt_snapshot_hashes'", joined);
@@ -980,7 +980,7 @@ describe("TestMakePlan", () => {
     assertEqual(rc, 2);
     assertIn("--run-id must match", at(payload, "error"));
     // #173: kept strict, and the error says why.
-    for (const reader of ["run_cases.py", "gate.py --latest", "judge_run.py"]) assertIn(reader, at(payload, "error"));
+    for (const reader of ["evalup run-cases", "evalup gate --latest", "evalup judge-run"]) assertIn(reader, at(payload, "error"));
     void p;
   });
 

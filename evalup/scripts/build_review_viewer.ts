@@ -1397,7 +1397,7 @@ margin:4em auto;text-align:center;color:#555}}</style></head>
 <h1>Nothing to review</h1>
 <p>{source} contained zero case records. That is a valid outcome (e.g. a
 fresh run before any case executed) ${"—"} this is not an error. Re-run
-build_review_viewer.py once the run has produced cases.</p>
+evalup build-review-viewer once the run has produced cases.</p>
 </body></html>
 `;
 
@@ -1507,7 +1507,7 @@ export function main(argv: string[]): number {
     help:
       "when run_path is a directory, which files hold case " +
       "records. Default: 'cases/*/verdict.json' for a " +
-      "run_cases.py run directory (one holding " +
+      "evalup run-cases run directory (one holding " +
       "manifest.yaml and cases/), otherwise a flat " +
       "'*.json' scan",
   });

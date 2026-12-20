@@ -7,11 +7,11 @@
 // Each subcommand is one script in this directory, named with `-` for `_` (`run-cases` is run_cases.ts; `run_cases`
 // and `run_cases.py` are accepted too, as before the TypeScript port). Everything after the subcommand goes to the
 // script untouched: same arguments, stdin, stdout, stderr and exit code. Nothing here parses a script's arguments.
-// The CLI runs as if started directly: process.argv is the script's, so its usage line names it (`usage: stats.ts`),
-// and its entry block (`if (isMain(import.meta))`, _common.ts) runs and exits, as Python's exec of the script did.
+// The CLI runs as if started directly: process.argv is the script's (its usage line says `usage: evalup stats`, the
+// command typed, through DISPATCHED_PROG; started directly it says `usage: stats.ts`), and its entry block (`if (isMain(import.meta))`, _common.ts) runs and exits, as Python's exec of the script did.
 //
 // The table is static, and each CLI is imported only when it is the one asked for, so a start loads one CLI.
-import { DISPATCHED, writeStderr, writeStdout } from "./_common.ts";
+import { DISPATCHED, DISPATCHED_PROG, writeStderr, writeStdout } from "./_common.ts";
 import { pyRepr } from "./_pystr.ts";
 
 /** Subcommand name, the script's file name in this directory, and its import. */
@@ -89,6 +89,7 @@ async function main(argv: string[]): Promise<number> {
   // The script's argv, as a direct `bun <script> args...` has it: its _argparse names it, run_cases passes it on.
   process.argv.splice(1, process.argv.length - 1, script, ...argv.slice(1));
   (globalThis as Record<symbol, unknown>)[DISPATCHED] = script;
+  (globalThis as Record<symbol, unknown>)[DISPATCHED_PROG] = `evalup ${command[0]}`;
   await command[2]();
   // Every CLI's entry block exits; reaching here means the script did not run as the program.
   writeStderr(`evalup: ${command[1]} did not run (its entry block is not isMain(import.meta))\n`);

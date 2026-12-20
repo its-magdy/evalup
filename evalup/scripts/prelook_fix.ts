@@ -208,7 +208,7 @@ export function convert(stateDir: string, ...flags: string[]): JsonValue {
   if (proc.returncode !== 0) {
     // Withheld on purpose: a YAML error quotes the offending line, and that line can be a sealed case's.
     die(
-      `convert_suite.py refused ${stateDir} (exit ${proc.returncode}); ` +
+      `evalup convert-suite refused ${stateDir} (exit ${proc.returncode}); ` +
         "its message is withheld because it can quote a sealed case " +
         "file or template. Fix the suite first: `evalup convert-suite` " +
         "on it (with --templates for a template) shows why -- read it " +
@@ -219,7 +219,7 @@ export function convert(stateDir: string, ...flags: string[]): JsonValue {
     return loadsStrict(proc.stdout);
   } catch (e) {
     if (!(e instanceof BadJSON)) throw e;
-    die("convert_suite.py wrote no JSON");
+    die("evalup convert-suite wrote no JSON");
   }
 }
 
@@ -964,7 +964,7 @@ function fixSuite(
     try {
       const proc = runConvertSuite([stateDir]);
       if (proc.returncode !== 0) {
-        problem = "convert_suite.py refused the rewritten files";
+        problem = "evalup convert-suite refused the rewritten files";
       } else {
         const after = loadsStrict(proc.stdout);
         const got = new PyDict<JsonValue, PyKey>();

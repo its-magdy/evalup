@@ -22,6 +22,28 @@ says when a release bumps it.
 
 ## [Unreleased]
 
+### Changed
+
+- **Messages name the command you type.** Errors, warnings, help and
+  report text said `gate.py`, `run_cases.py --verify`, `convert_suite.py`
+  and the like, Python scripts a user does not have since 0.4.0; they now
+  say `evalup gate`, `evalup run-cases --verify`, `evalup convert-suite`.
+  Recorded data is unchanged (a verdict row still says
+  `"scorer": "score_routing.py"`), so old runs still verify and compare.
+  `evalup convert-suite --help` no longer says it needs PyYAML. The
+  `usage:` and `error:` lines name the command too (`usage: evalup gate`,
+  `evalup gate: error: …`), not the file (`gate.ts`).
+- **`judge-run merge` says what its counts count.** Its `summary` read
+  "selected: 1, unjudged: 1, provisional: 1" when the unjudged case was one
+  never selected (already failing). `summary` is unchanged; merge's stdout
+  adds a `counts` line that splits them: `selected: 1 (1 provisional, 0
+  calibrated, 0 unjudged); not selected: 1 (1 already failing)`.
+  `judged.json` is unchanged.
+- **A first session says its smoke run was a subset.** `start` generates
+  ~12 cases and runs `--smoke`, which runs only the `smoke`-tagged third
+  (at least 5), so most cases never ran and the report did not say so. It
+  now says how many ran, and that `run --regression` runs them all.
+
 ## [0.4.1] — 2026-12-20
 
 Pin it in CI with `EVALUP_REF: v0.4.1`. `SCORING_VERSION`, `JUDGE_VERSION`

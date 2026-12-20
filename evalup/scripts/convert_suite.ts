@@ -278,8 +278,8 @@ export function main(argv: string[]): number {
   const ap = new ArgumentParser({
     description:
       "Convert <state-dir>'s adapter.yaml, profile.yaml and " +
-      "datasets/**/*.yaml into the JSON validate_cases.py and " +
-      "run_cases.py read. Needs PyYAML; nothing else here does.",
+      "datasets/**/*.yaml into the JSON evalup validate-cases and " +
+      "evalup run-cases read.",
   });
   addVersionFlag(ap);
   ap.addArgument("state_dir", { nargs: "?", help: "the state location, e.g. <app>/.evalup" });
@@ -289,26 +289,26 @@ export function main(argv: string[]): number {
   });
   ap.addArgument("--adapter-file", {
     metavar: "PATH",
-    help: "convert only this adapter.yaml (no profile, no " + "datasets) -- what run_cases.py --probe reads",
+    help: "convert only this adapter.yaml (no profile, no " + "datasets) -- what evalup run-cases --probe reads",
   });
   ap.addArgument("--scenario-file", {
     metavar: "PATH",
-    help: "convert only this simulation scenario (#33) -- " + "what converse.py start reads",
+    help: "convert only this simulation scenario (#33) -- " + "what evalup converse start reads",
   });
   ap.addArgument("--replay-file", {
     metavar: "PATH",
-    help: "convert only this replay draft (#33) -- what " + "sim_replay.py plan and check read",
+    help: "convert only this replay draft (#33) -- what " + "evalup sim-replay plan and check read",
   });
   ap.addArgument("--rubrics-dir", {
     metavar: "DIR",
-    help: "convert only the rubric files in DIR (their " + "frontmatter and sha256) -- what judge_run.py plan " + "reads",
+    help: "convert only the rubric files in DIR (their " + "frontmatter and sha256) -- what evalup judge-run plan " + "reads",
   });
   ap.addArgument("--templates", {
     action: "store_true",
     help:
       "with a state_dir, list only the generation " +
       "templates under datasets/ by id and sha256 (never " +
-      "their content) -- what prelook_fix.py reads",
+      "their content) -- what evalup prelook-fix reads",
   });
   ap.addArgument(["-o", "--output"], { help: "write the combined document here " + "(default: stdout)" });
   ap.addArgument("--split-dir", {

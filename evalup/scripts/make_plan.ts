@@ -218,7 +218,7 @@ function unrecordedKeys(caller: Dict): string[] {
       hint = close.length > 0 ? `did you mean ${pyRepr(close[0])}?` : null;
     }
     out.push(
-      `--manifest-extra ${pyRepr(key)} is not a key run_cases.py ` +
+      `--manifest-extra ${pyRepr(key)} is not a key evalup run-cases ` +
         "records, so it will not reach manifest.yaml" +
         (hint ? ` (${hint})` : "") +
         `; the recorded keys are ${RECORDED_EXTRA.join(", ")}`,
@@ -356,12 +356,12 @@ function oosRoute(converted: Dict, flag: string | null): string | null {
 export function main(argv: string[]): number {
   const ap = new ArgumentParser({
     description:
-      "Build run_cases.py's plan.json from convert_suite.py's " +
-      "combined document: select the mode's cases, fill the " +
+      "Build the plan.json evalup run-cases reads from evalup " +
+      "convert-suite's combined document: select the mode's cases, fill the " +
       "required keys, leave ${VAR} refs unresolved.",
   });
   addVersionFlag(ap);
-  ap.addArgument("converted", { help: "convert_suite.py's combined document " + "(its -o file)" });
+  ap.addArgument("converted", { help: "evalup convert-suite's combined document " + "(its -o file)" });
   ap.addArgument("--mode", { required: true, help: "smoke | regression | targeted | holdout" });
   ap.addArgument("--state-dir", {
     required: true,
@@ -469,9 +469,9 @@ export function main(argv: string[]): number {
     // #173: kept strict. A custom name would be refused by every reader that parses it.
     die(
       "--run-id must match <mode>-<YYYYMMDDTHHMMSSZ>, got " +
-        `${pyRepr(runIdFlag)}: the id names the run directory, run_cases.py ` +
-        "refuses a plan whose run_id has another shape, and gate.py " +
-        "--latest and judge_run.py find runs by its mode and timestamp. " +
+        `${pyRepr(runIdFlag)}: the id names the run directory, evalup run-cases ` +
+        "refuses a plan whose run_id has another shape, and evalup gate " +
+        "--latest and evalup judge-run find runs by its mode and timestamp. " +
         "Omit --run-id for <mode>-<UTC now>",
     );
   }
@@ -483,7 +483,7 @@ export function main(argv: string[]): number {
   const converted = loadObject(convertedPath);
   for (const key of ["adapter", "capability_matrix", "cases"]) {
     if (!converted.has(key)) {
-      die(`bad input: ${convertedPath}: no ${pyRepr(key)} -- this is not ` + "convert_suite.py's combined document (its -o file)");
+      die(`bad input: ${convertedPath}: no ${pyRepr(key)} -- this is not ` + "evalup convert-suite's combined document (its -o file)");
     }
   }
   const casesRaw = converted.get("cases");
@@ -591,7 +591,7 @@ export function main(argv: string[]): number {
     if (sortedUnverified.length > 0) {
       const note =
         `--layer ${layer} leaves canary ${sortedUnverified.join(", ")} with no enabled layer: ` +
-        "unscored on this run, so gate.py will report the harness " +
+        "unscored on this run, so evalup gate will report the harness " +
         `as not verified by ${sortedUnverified.length === 1 ? "it" : "them"}`;
       printStderr(note);
       notes.push(note);

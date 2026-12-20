@@ -107,10 +107,10 @@ const DESCRIPTION = [
   "refusal ({\"error\": ...} on stdout, like every script here).",
   "",
   "Usage:",
-  "  candidate.py begin  --state-dir <state> --app <app> --id <id> <path>...",
-  "  candidate.py diff   --state-dir <state> --app <app> --id <id>",
-  "  candidate.py revert --state-dir <state> --app <app> --id <id> [--force]",
-  "  candidate.py gate   --state-dir <state> --app <app> --id <id> <stats args>",
+  "  evalup candidate begin  --state-dir <state> --app <app> --id <id> <path>...",
+  "  evalup candidate diff   --state-dir <state> --app <app> --id <id>",
+  "  evalup candidate revert --state-dir <state> --app <app> --id <id> [--force]",
+  "  evalup candidate gate   --state-dir <state> --app <app> --id <id> <stats args>",
 ].join("\n");
 
 type Dict = PyDict<JsonValue>;

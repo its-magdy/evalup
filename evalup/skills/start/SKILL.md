@@ -101,7 +101,8 @@ session, without stopping between them:
    run/SKILL.md §5: what failed, where, and what the suite could not see. Say
    the labels are unreviewed: a failure may be a wrong label, not a wrong
    answer, none of them can close a gate yet, and this run is not pinned as the
-   baseline.
+   baseline. Smoke runs only the cases tagged `smoke` (about a third, at least
+   5): say how many of the suite ran, and that `run --regression` runs them all.
 6. **Close with the menu, not a lecture**: what unlocks next and what each
    costs — first the stops this session skipped: the targeted label review
    (accept/fix/delete, ~15 min, plus confirming the rules those cases cover —

@@ -77,7 +77,7 @@ const DESCRIPTION = [
   "script here).",
   "",
   "Usage:",
-  "  write_artifact.py --state-dir <state> <dest.md> [--from <draft>] [--move]",
+  "  evalup write-artifact --state-dir <state> <dest.md> [--from <draft>] [--move]",
 ].join("\n");
 
 /** str(OSError) with no filename, or with two (`'a' -> 'b'`, as os.replace words it). */

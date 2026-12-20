@@ -906,7 +906,7 @@ export function permutationTestExact(diffs: readonly bigint[], maxStates: Int = 
         `subset sums at m=${m}; this script declines the ` +
         "test rather than substituting a normal " +
         "approximation or a bootstrap for it (see " +
-        "run_history.py's --max-exact-runs). Raise " +
+        "evalup run-history --max-exact-runs). Raise " +
         "--max-exact-states to spend the memory, or " +
         "read the sign test and median interval above, " +
         "which are exact at every n.",
@@ -1301,7 +1301,7 @@ export function byVerdictChange(
     "note",
     "a verdict that did not change is the case where extra " +
       "spend bought nothing measurable. This is a partition, not " +
-      "a rate: stats.py owns the pairing that would turn it into " +
+      "a rate: evalup stats owns the pairing that would turn it into " +
       "one.",
   );
   return out;
@@ -1679,16 +1679,16 @@ export function main(argv: string[]): number {
   out.set("declared_limits", declaredLimits(runs));
   out.set(
     "not_a_decision",
-    "stats.py owns the one definition of `better` in this package and " +
+    "evalup stats owns the one definition of `better` in this package and " +
       "cost is not in it. Nothing here is a gate, a threshold or a budget; " +
-      "read these numbers beside stats.py's verdict and make the trade " +
+      "read these numbers beside the verdict of evalup stats and make the trade " +
       "yourself.",
   );
   out.set(
     "declined",
     "The 2026-08 review SS4.3 recommends a bootstrap. A bootstrap is a " +
       "Monte Carlo approximation whose answer moves with B and the seed, " +
-      "and stats.py's standing rule is that no approximation appears in a " +
+      "and the standing rule of evalup stats is that no approximation appears in a " +
       "decision or a reported test. The exact sign test, the exact " +
       "distribution-free median interval and the exact paired permutation " +
       "test above replace it, and the interval it was wanted for exists in " +

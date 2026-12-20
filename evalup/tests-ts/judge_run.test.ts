@@ -860,6 +860,26 @@ describe("TestReviewFixes", () => {
     assertEqual(at(summary, "by_verdict", "provisional", "pass"), 1);
   });
 
+  test("test_merge_counts_line_splits_the_never_selected_from_the_unjudged", async () => {
+    // A live session read "selected: 1, unjudged: 1, provisional: 1" off the summary: the unjudged case was never
+    // selected (already failing). summary keeps that count; stdout's `counts` line says which is which.
+    fx.case("c-fail", { verdict: "fail", layers: { answer: "fail" } });
+    fx.case("c-1");
+    await fx.plan();
+    await fx.selfTest();
+    await fx.record("c-1", fx.reply("c-1"));
+    const [rc, out, proc] = await script("judge_run.ts", "merge", fx.runDir);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(at(out, "summary", "selected"), 1);
+    assertEqual(at(out, "summary", "unjudged"), 1);
+    assertEqual(
+      at(out, "counts"),
+      "selected: 1 (1 provisional, 0 calibrated, 0 unjudged); not selected: 1 (1 already failing); " +
+        "summary.unjudged (1) counts both",
+    );
+    assertNotIn("counts", readText(join(fx.runDir, "judge", "judged.json")));
+  });
+
   test("test_resume_refuses_a_different_cap", async () => {
     fx.case("c-1");
     await fx.plan();

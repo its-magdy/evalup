@@ -226,8 +226,12 @@ const show = (x: unknown): string => {
   return s.length > 600 ? s.slice(0, 600) + "…" : s;
 };
 
+// The golden was recorded from 0.3.0's Python, whose messages named the scripts `x.py`; they now name the
+// command a user types (`evalup x-y`, docs/python-differences.md item 22). Only _common's two such messages differ.
+const RENAMED_IN_MESSAGES = /\b(normalize_trace|make_plan)\.py\b/g;
+
 function compare(label: string, want: unknown, got: unknown): string[] {
-  const a = JSON.stringify(want);
+  const a = JSON.stringify(want).replace(RENAMED_IN_MESSAGES, (_m, n: string) => `evalup ${n.replace("_", "-")}`);
   const b = JSON.stringify(got);
   return a === b ? [] : [`${label}\n    python: ${show(want)}\n    ts:     ${show(got)}`];
 }
