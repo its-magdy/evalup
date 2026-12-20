@@ -696,7 +696,7 @@ def python_patterns(path):
                         and items[i + 1] is not None:
                     yield items[i + 1], 0, None, f"{rel}:{node.lineno}"
         elif isinstance(node, ast.Dict):
-            for key, value in zip(node.keys, node.values):
+            for key, value in zip(node.keys, node.values, strict=False):
                 name = const_str(key) if key is not None else None
                 text = const_str(value)
                 if text is not None and name in (

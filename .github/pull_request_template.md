@@ -10,7 +10,6 @@
 
 - [ ] `bun run typecheck && bun run lint:ts && bun run test` (from `evalup/`)
 - [ ] `uv run --group dev ruff check --config ruff.toml .` (from `evalup/`; the pinned ruff)
-- [ ] If function mode's worker changed, the 3.9 floor: `bun test --timeout=30000 -t '[Ff]unction[ _]?[Mm]ode'` with a 3.9 `python3` first on `PATH`
 
 ## Scope
 

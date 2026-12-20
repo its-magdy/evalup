@@ -1,8 +1,9 @@
 # The executable form of evalup/CONTRIBUTING.md's checks: the TypeScript and its
 # bun:test suite on the pinned Bun and the 1.4.3 floor (and the pin on macOS),
-# function mode's Python worker on the 3.9 floor and the newest release, ruff
-# (pinned) over the Python that remains, and the workflow template users copy;
-# weekly, the newest Bun too.
+# ruff (pinned) over the Python that remains (the dev-only golden generators),
+# and the workflow template users copy; weekly, the newest Bun too. The
+# `worker` job, function mode's Python on 3.9 and the newest release, went
+# with function mode in 0.5.0: the plugin ships no Python.
 #
 # Written 2026-09-10 as a specification, with no remote to run on. It first
 # ran on the 2026-09-30 push to github.com/its-magdy/evalup: every job passed
@@ -60,52 +61,8 @@ defaults:
     working-directory: evalup
 
 jobs:
-  # scripts/_function_worker.py, the one Python that ships, runs on the user's
-  # own interpreter (README: 3.9 or newer). This job runs the bun:test tests
-  # that start it, with no EVALUP_PYTHON set, so the worker runs on this leg's
-  # python3: the floor and the newest release, moved by hand when CPython
-  # ships one (3.11, the dev pin, runs in `ts`).
-  # The filter is the tests' names, so a test that starts the worker says
-  # "function mode" in its name; the count stops a renamed test from leaving
-  # it silently. ubuntu-24.04, not ubuntu-latest: actions/python-versions
-  # has no 3.9 build for 26.04, and every Linux job is pinned alike.
-  worker:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.9", "3.15"]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - parallel:
-          - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-            with:
-              python-version: ${{ matrix.python-version }}
-          - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-            with:
-              bun-version-file: package.json
-      # bun test loads every file before it filters, and one of them imports a
-      # dev tool (esbuild), so the dev tools are installed here as in `ts`.
-      - run: bun install --frozen-lockfile
-      - name: function mode's tests, on this leg's python3
-        run: |
-          set -euo pipefail
-          python3 --version
-          bun test --timeout=30000 -t '[Ff]unction[ _]?[Mm]ode' 2>&1 | tee "$RUNNER_TEMP/worker.log"
-          n="$(sed -nE 's/^ *([0-9]+) pass$/\1/p' "$RUNNER_TEMP/worker.log")"
-          # 19 since stage 6 closed (2026-12-19): the 9 ported from the Python
-          # suite, converse.test.ts's "function mode's prints" and its SIGINT
-          # test, run_cases.test.ts's SIGINT test and its three os._exit tests,
-          # run_cases_c.test.ts's status, latency and 5xx-key tests, and
-          # multi_turn.test.ts's cookie-style refusal (it starts the worker).
-          [ "$n" = 19 ] || {
-            echo "expected 19 function-mode tests to pass, ${n:-none} did -- update this count and say why" >&2
-            exit 1
-          }
-
+  # ruff over the Python that remains: tests-ts/golden-gen/, the dev-only
+  # CPython 3.11 oracles the goldens were recorded from. None of it ships.
   lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -249,9 +206,10 @@ jobs:
         with:
           bun-version: ${{ matrix.bun }}
           bun-version-file: package.json
-      # Some bun:test files start Python: function mode's worker, and the
-      # harnesses that close a pipe's reader (os.pipe). 3.11, the dev pin
-      # (evalup/.tool-versions), whose wording the recorded answers hold.
+      # Some bun:test files start Python: the harnesses that close a pipe's
+      # reader (os.pipe), and the runner contract's §9(b) python block, run as
+      # written. 3.11, the dev pin (evalup/.tool-versions), whose wording the
+      # recorded answers hold. Nothing a user runs needs Python.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
@@ -314,7 +272,7 @@ jobs:
   # as skipped, and a required check that is skipped counts as passed.
   ci-ok:
     if: always()
-    needs: [worker, lint, cli-help, ci-template, ts]
+    needs: [lint, cli-help, ci-template, ts]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     defaults:

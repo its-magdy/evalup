@@ -14,17 +14,14 @@
 # empty wheel named after the directory. So the absence of [project] is not a
 # lock. It removes the temptation, not the possibility.)
 #
-# It matters more than tidiness: the one Python that ships,
-# scripts/_function_worker.py, is stdlib-only, and that rule is load-bearing
-# (function mode must work on whatever interpreter an enterprise box already
-# has, with nothing to install). A [project.dependencies] list is the one
-# place a runtime import could arrive looking legitimate. Leaving the table
-# out removes the slot.
+# Since 0.5.0 the plugin ships no Python at all: Bun is the one runtime. A [project.dependencies] list would be the one place a Python
+# runtime import could arrive looking legitimate. Leaving the table out
+# removes the slot.
 #
 # So this file holds one thing and no other: the DEV dependency, ruff, which
-# nothing under scripts/ imports. The tests are bun:test since stage 6, so
-# pytest and its configuration are gone. Adding a runtime dependency here is
-# a defect, not a feature.
+# lints the golden generators (tests-ts/golden-gen/, dev-only). The tests are
+# bun:test since stage 6, so pytest and its configuration are gone. Adding a
+# runtime dependency here is a defect, not a feature.
 
 # PEP 735. Installed on demand rather than into a venv you have to remember:
 #   uv run --group dev ruff check --config ruff.toml .
@@ -36,10 +33,9 @@
 # `requires-python` value found in the workspace. Defaulting to ..." on some
 # invocations. `requires-python` cannot be declared outside [project] --
 # putting it under [tool.uv] is silently ignored (verified against uv 0.9.24).
-# It is noise only: nothing here runs on the floor, and the floor is asserted
-# in three places that do run -- PY_FLOOR in tests-ts/fixtures/lane2-scorer.ts
-# (the 3.9 parse check), target-version in ruff.toml, and the 3.9 leg of CI's
-# `worker` job. Do not add a [project] table to silence it.
+# It is noise only: the one interpreter the remaining Python runs on is the
+# dev pin in .tool-versions (3.11), which ruff.toml's target-version follows.
+# Do not add a [project] table to silence it.
 # Pinned exactly: ruff.toml turns on preview, and a new ruff can add preview
 # rules under the selected prefixes, which would fail CI on a PR that changed
 # no Python. uv.lock is not tracked (evalup/.gitignore says why), and

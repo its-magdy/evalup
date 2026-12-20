@@ -30,7 +30,7 @@ import unicodedata
 
 from _genlib import canon, cli, rand_char, rand_str, rand_value, rng, write
 
-UTC = dt.timezone.utc
+UTC = dt.UTC
 EPOCH = dt.datetime(1970, 1, 1, tzinfo=UTC)
 
 
