@@ -3,7 +3,7 @@ __pycache__/
 .ruff_cache/
 .venv/
 
-# uv.lock is NOT tracked. It only ever locks the `dev` convenience group in
+# uv.lock is NOT tracked. It only ever locks the `dev` group in
 # pyproject.toml (ruff), and the harness's Python (the function worker) is
 # stdlib-only, so nothing shipped is pinned by it. Worse, with no
 # [project] table uv infers `requires-python` from whichever interpreter

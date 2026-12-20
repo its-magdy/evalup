@@ -46,7 +46,7 @@ short version:
 cd evalup
 bun install --frozen-lockfile && bun run typecheck && bun run lint:ts
 bun run test                                             # tests-ts/, --parallel: the conclusive run
-ruff check --config ruff.toml .                          # --config is required
+uv run --group dev ruff check --config ruff.toml .       # pinned ruff; --config is required
 ```
 
 ## State
@@ -57,8 +57,9 @@ ruff check --config ruff.toml .                          # --config is required
 - **Repo settings** (2026-10-09): ruleset `main-guard` blocks deleting or
   force-pushing `main` — **a history rewrite like the two below needs it
   disabled first** — and requires the `ci-ok` check, so a commit reaches
-  `main` only after CI passed on it on a branch: push the branch, wait, then
-  fast-forward. `ci-ok` gathers the other jobs; a new job goes in its
+  `main` only after CI passed on it in a PR: open the PR, wait for `ci-ok` on
+  its head (rebased onto `main`), then fast-forward. A `workflow_dispatch`
+  run's checks do not count. `ci-ok` gathers the other jobs; a new job goes in its
   `needs`, never into the ruleset. Also on: private vulnerability reporting
   (`.github/SECURITY.md`), secret scanning with push protection, Dependabot
   alerts and security updates, CodeQL default setup (Python, JS/TS, Actions),

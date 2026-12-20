@@ -267,10 +267,11 @@ From `evalup/`:
 ```bash
 bun install --frozen-lockfile && bun run typecheck && bun run lint:ts
 bun run test                                             # tests-ts/, in parallel
-ruff check --config ruff.toml .                          # --config is required
+uv run --group dev ruff check --config ruff.toml .       # pinned ruff; --config is required
 ```
 
-CI runs the same checks on Linux on every push.
+CI runs the same checks, on Linux and macOS, on every pull request and every
+push to `main`.
 
 ---
 

@@ -1,7 +1,8 @@
 # The executable form of evalup/CONTRIBUTING.md's checks: the TypeScript and its
-# bun:test suite on the pinned Bun and the 1.4.3 floor, function mode's Python
-# worker on the 3.9 floor and a current release, ruff over the Python that
-# remains, and the workflow template users copy.
+# bun:test suite on the pinned Bun and the 1.4.3 floor (and the pin on macOS),
+# function mode's Python worker on the 3.9 floor and the newest release, ruff
+# (pinned) over the Python that remains, and the workflow template users copy;
+# weekly, the newest Bun too.
 #
 # Written 2026-09-10 as a specification, with no remote to run on. It first
 # ran on the 2026-09-30 push to github.com/its-magdy/evalup: every job passed
@@ -18,8 +19,10 @@ name: ci
 # a PR then ran twice per commit (push and pull_request), the same jobs on the
 # same tree. A pull_request run reports its checks on the PR's head commit, so
 # fast-forwarding that commit onto main finds ci-ok on it, as main-guard
-# requires. A branch with no PR runs nothing until one is opened, or by hand
-# (workflow_dispatch).
+# requires. A branch with no PR runs nothing until one is opened. A run by
+# hand (workflow_dispatch) is for trying a branch or bun-latest: its checks
+# never satisfy main-guard's required ci-ok (GitHub counts push and
+# pull_request runs, not dispatch), so open a PR to land.
 #
 # Weekly, everything again on main, so drift outside this repo (a runner image,
 # a Python patch release) shows within a week instead of on an unrelated PR;
@@ -37,10 +40,13 @@ on:
 permissions:
   contents: read
 
-# A newer push to the same branch makes the older run moot -- except on main,
-# where every commit keeps its own verdict.
+# A newer push to a PR makes the older run moot. On main every commit keeps
+# its own verdict: the group there is the commit, not the branch, because a
+# group holds one pending run and a third arrival replaces it even without
+# cancel-in-progress. The event is in the group too, so a push and the weekly
+# or a manual run on the same commit never displace each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 defaults:
@@ -268,14 +274,20 @@ jobs:
       - name: every test file ran
         run: sh tests-ts/check-test-files.sh "$RUNNER_TEMP/junit.xml"
 
-  # The newest Bun release, weekly and by hand: the runtime users install
-  # today is often newer than the pin, and this shows a break before they hit
-  # it. Not in ci-ok's needs: a Bun released yesterday must not block main.
-  # It runs the suite on the new runtime and installs only bun.lock's tools.
+  # The newest Bun release, weekly and by hand, on Linux and macOS: the
+  # runtime users install today is often newer than the pin, and this shows a
+  # break before they hit it. Not in ci-ok's needs: a Bun released yesterday
+  # must not block main. It runs the suite on the new runtime and installs
+  # only bun.lock's tools.
   bun-latest:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    name: bun-latest (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -289,6 +301,7 @@ jobs:
       - run: bun --version
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
+      - run: bun run lint:ts
       - run: bun test --parallel --timeout=30000 --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit.xml"
       - name: every test file ran
         run: sh tests-ts/check-test-files.sh "$RUNNER_TEMP/junit.xml"
