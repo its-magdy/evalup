@@ -26,9 +26,9 @@
 // _argparse's layout. Over HTTP: a body's bytes are decoded as json.loads decodes them (UTF-8, -16 or -32 by BOM
 // or NUL pattern), but a UTF-8 lone surrogate, which surrogatepass let through, is a 400 here; a 400's error text
 // follows Python's for a missing key, a wrong type, bad JSON and a bad UTF-8 byte, but is not promised byte for
-// byte (a UTF-16/-32 decode error is worded differently); a message that is not an object, which made Python's
-// handler raise and send nothing, is a 400; a line respond raises on gets no answer, as it did; a method other than
-// GET and POST is a 501 with no body, where Python sent its HTML error page.
+// byte (a UTF-16/-32 decode error is worded differently); a message entry that is not an object and a line respond
+// raises on get no answer, as they did; each reply closes its connection, as HTTP/1.0 did, though the status line
+// says HTTP/1.1; a method other than GET and POST is a 501 with no body, where Python sent its HTML error page.
 //
 // Subcommands:
 //
@@ -695,9 +695,11 @@ export function parseFaults(spec: string | null): ReadonlySet<string> {
 
 // -- HTTP --------------------------------------------------------------------------------------------------------
 
+/** One reply, then the connection closes: BaseHTTPRequestHandler spoke HTTP/1.0, one request per connection. */
 function send(res: ServerResponse, status: number, payload: Obj): void {
   const body = Buffer.from(dumps(payload), "utf8");
-  res.writeHead(status, { "Content-Type": "application/json", "Content-Length": String(body.length) });
+  res.writeHead(status, { "Content-Type": "application/json", "Content-Length": String(body.length),
+    Connection: "close" });
   res.end(body);
 }
 
@@ -747,13 +749,23 @@ function decodeJsonBytes(b: Uint8Array): string {
 }
 
 /** The user lines of a POST body, or the text of Python's exception for a body its handler turned away. */
+/** A body Python's handler raised on outside its `except`: the request gets no answer at all. */
+class Unanswered extends Error {}
+
 function userLines(raw: Uint8Array): string[] {
   const body = loads(raw.length === 0 ? "{}" : decodeJsonBytes(raw));
   const messages = at(body, "messages");
-  if (!Array.isArray(messages)) throw new PyTypeError(`'${pyTypeName(messages)}' object is not iterable`);
+  // `for m in body["messages"]` iterates a list's items, a dict's keys and a str's characters; anything else is a
+  // TypeError, a 400.
+  let entries: unknown[];
+  if (Array.isArray(messages)) entries = messages;
+  else if (messages instanceof PyDict) entries = [...messages.keys()];
+  else if (typeof messages === "string") entries = [...messages];
+  else throw new PyTypeError(`'${pyTypeName(messages)}' object is not iterable`);
   const lines: JsonValue[] = [];
-  for (const m of messages) {
-    if (!isDict(m)) throw new PyTypeError(`'${pyTypeName(m)}' object has no attribute 'get'`);
+  for (const m of entries) {
+    // m.get on a non-dict is an AttributeError, which the handler did not catch: no answer.
+    if (!isDict(m)) throw new Unanswered(`'${pyTypeName(m)}' object has no attribute 'get'`);
     if (m.get("role") === "user") lines.push(at(m, "content"));
   }
   if (lines.length === 0 || !lines.every((x) => typeof x === "string")) throw new Error("no user message");
@@ -793,7 +805,7 @@ export class FaultdeskApp {
       return;
     }
     if (req.method !== "POST") {
-      res.writeHead(501, { "Content-Length": "0" });
+      res.writeHead(501, { "Content-Length": "0", Connection: "close" });
       res.end();
       return;
     }
@@ -801,6 +813,10 @@ export class FaultdeskApp {
     try {
       lines = userLines(body);
     } catch (exc) {
+      if (exc instanceof Unanswered) {
+        req.socket.destroy();
+        return;
+      }
       send(res, 400, new PyDict<JsonValue>([["error", `bad request: ${(exc as Error).message}`]]));
       return;
     }
