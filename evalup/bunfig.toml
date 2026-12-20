@@ -1,5 +1,7 @@
-# Bun settings for evalup: read at run time by every start of a plugin script, and by bun install, bun run and
-# bun test when working in this directory.
+# Bun settings for evalup: read at run time by every start of a plugin script, and by bun run and bun test when
+# working in this directory. Not by bun install: it walks up to package.json at the repo root and reads the
+# bunfig.toml there (measured, Bun 1.4.3), which repeats this file's [install] and [run]
+# (tests-ts/root_layout.test.ts keeps them equal). [install] still matters here: `auto` holds every script start.
 #
 # Bun reads the bunfig.toml of the directory it is STARTED in, not the one beside the script it runs. So in a
 # user's project a `bun <plugin script>` would read the user's bunfig.toml, `preload` included (measured

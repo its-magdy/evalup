@@ -1,9 +1,10 @@
 # Bun settings for working from the repository root, which holds package.json and bun.lock (they sit outside the
 # plugin directory evalup/ so that a user's install of the plugin never gets the dev tools: Claude Code runs a
-# dependency install in an installed plugin whose root has a package.json and a lockfile). Bun reads the
-# bunfig.toml of the directory it is started in, so `bun install` or `bun run <script>` started here reads this
-# file, and started in evalup/ reads evalup/bunfig.toml. These keys must equal that file's [install] and [run];
-# tests-ts/root_layout.test.ts checks it. Their reasons are in evalup/bunfig.toml.
+# dependency install in an installed plugin whose root has a package.json and a lockfile). Every `bun install`
+# reads this file, wherever it is started: Bun walks up to package.json and reads the bunfig.toml beside it
+# (measured, Bun 1.4.3). `bun run` and `bun test` read the bunfig.toml of the directory they are started in: this
+# one at the root, evalup/bunfig.toml in evalup/. These keys must equal that file's [install] and [run];
+# evalup/tests-ts/root_layout.test.ts checks it. Their reasons are in evalup/bunfig.toml.
 
 [install]
 minimumReleaseAge = 604800

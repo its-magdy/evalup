@@ -110,7 +110,7 @@ jobs:
   # CLI fails here until this count says why. It runs on a copy of evalup/
   # alone, as Claude Code copies the plugin directory into a user's install,
   # with no bun install and from an unrelated directory: the copy must hold no
-  # package.json or lockfile (they would make Claude Code install the dev
+  # package.json or lockfile (together they make Claude Code install the dev
   # tools) and must need nothing outside itself.
   cli-help:
     runs-on: ubuntu-24.04
@@ -129,9 +129,12 @@ jobs:
           plugin="$RUNNER_TEMP/installed/evalup"
           mkdir -p "$plugin" "$RUNNER_TEMP/elsewhere"
           cp -R . "$plugin"
-          for f in package.json bun.lock bun.lockb npm-shrinkwrap.json package-lock.json; do
+          # The same list as tests-ts/root_layout.test.ts. Claude Code installs
+          # on package.json plus bun.lock, npm-shrinkwrap.json or
+          # package-lock.json; the rest are kept out so none of them comes back.
+          for f in package.json bun.lock bun.lockb npm-shrinkwrap.json package-lock.json yarn.lock pnpm-lock.yaml; do
             if [ -e "$plugin/$f" ]; then
-              echo "FAIL: the plugin directory holds $f; an install would get node_modules" >&2
+              echo "FAIL: the plugin directory holds $f; dev manifests and lockfiles stay at the repo root (Claude Code installs node_modules from them)" >&2
               exit 1
             fi
           done

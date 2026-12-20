@@ -25,8 +25,10 @@ copies only the plugin directory, so with them here every install got ~91 MB
 of `typescript`, `oxlint` and `esbuild` (measured 2026-12-20, Claude Code
 2.1.352). `tests-ts/root_layout.test.ts` and CI's `cli-help` job, which runs
 every CLI's `--help` from a copy of `evalup/` alone, hold that line. The root
-`bunfig.toml` repeats this directory's `[install]` and `[run]` for a `bun
-install` or `bun run` started at the root; the test keeps the two equal.
+`bunfig.toml` repeats this directory's `[install]` and `[run]`, and the test
+keeps the two equal: `bun install` reads the root one wherever it starts (it
+walks up to `package.json`), while `bun run` and `bun test` read the one where
+they start.
 
 ```sh
 bun run typecheck     # tsc -p tsconfig.json
