@@ -60,8 +60,10 @@ validator WARN naming the new value. Trace mining (`analyze --mine`) is not a
 stage: it needs a wired trace backend, and online sampling is not built.
 
 Judge calibration (`analyze --label`) is not a stage: it has no stage
-prerequisite and can start whenever a rubric exists. Judged layers are not
-scored at run time yet.
+prerequisite and can start whenever a rubric exists. The optional judge pass
+grades eligible cases after a run and records a `provisional` (or, with a
+calibration, `calibrated`) verdict; neither counts in the run's pass rate
+(see [The judge](#the-judge)).
 
 ## Capability and regression suites
 
@@ -129,7 +131,8 @@ with their evidence, in their own report section. A business rule that
 needs a judge is a criterion with `rule: <id>`; `rule_report.ts` reports
 its verdict under the rule's id, provisional like the rest.
 
-- One strong judge, one rubric dimension per call, binary verdicts,
+- One strong judge, all of a rubric's criteria in one call per case (one node
+  per call for a DAG rubric under `analyze --label`), binary verdicts,
   reasoning first, "unknown" allowed.
 - **Calibrated against a human** in two passes: ~30 labeled cases to discover
   the rubric's criteria, then ~100–200 stratified cases (oversampling the rare

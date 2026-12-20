@@ -141,7 +141,8 @@ Fixed.
   the gate, stats, the seal, optimize or the exit code. `sim-run rule`
   records the owner's ruling on a judge flag, and `sim-run check` prints
   the scenario hints. The plugin ships `rubrics/goal-reached/` v1 (the
-  measured file), v2, v3 and v4 (v4 the default; v3, its predecessor: in
+  file bar (ii) measured), v2, v3 and v4 (v4 the default and the version
+  both measured entries name; v3, its predecessor: in
   `consistent_with_facts`, a value `facts` states, the user's own copy of
   a record included, is the reference, and a mismatch fails). No
   `SCORING_VERSION`, `JUDGE_VERSION` or `schema_version` moved.

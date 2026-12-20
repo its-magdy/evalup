@@ -37,7 +37,7 @@ layers can this app actually support?*
 | `.evalup/datasets/c-*.yaml` | six cases, one file each | `generate` |
 | `.evalup/rubrics/grounded-answer.md` | the one rubric, in the criteria form, with its self-test | `generate` / you |
 | `judge-replies/` | fixture judge replies for `demo.ts --judge-replies` | committed by hand |
-| `converted.json` | those three, as the JSON the scripts read | `run`, mechanically |
+| `converted.json` | the adapter, profile, cases and rubric, as the JSON the scripts read | `run`, mechanically |
 | `plan.template.json` | the plan the runner executes | `run` §1 |
 | `expected-run-tree.txt` | every file the run writes | `run_cases.ts` |
 

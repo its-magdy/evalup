@@ -13,7 +13,8 @@ process, reproducible against the public papers:
 Selected load-bearing citations: τ-bench (arXiv:2406.12045) for state-diff
 ground truth and pass^k; **agentevals** (LangChain) for the NAMED four-mode
 trajectory-match matrix (strict/unordered/subset/superset) that
-`expect.tools.order_mode` mirrors. BFCL also supports subset matching, but be
+`expect.tools.order_mode` (`in_order`/`exact`/`any_order`) and the
+subset/forbidden checks draw on. BFCL also supports subset matching, but be
 precise about WHICH BFCL: its **V3 multi-turn** response checker is explicitly
 subset-with-extras ("The model result is considered correct if it contains the
 ground truth as a subset, even if it contains additional function calls or

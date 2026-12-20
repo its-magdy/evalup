@@ -14,6 +14,6 @@
 
 ## Scope
 
-- [ ] Does not change what a scorer's number means, and adds no layer (the
-      runner and scorers take bugfixes only)
+- [ ] Does not change what a scorer's number means or add a layer without
+      evidence from a live app (changes to how evalup reaches an app are fine)
 - [ ] `evalup/CHANGELOG.md` updated if users would notice the change

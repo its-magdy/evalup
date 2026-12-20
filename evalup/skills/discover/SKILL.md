@@ -284,7 +284,8 @@ work down it and check each precondition against what steps 1–7 found.
 Three calls that block leaves to you:
 - The step 2 enum drives routing and trajectory mechanically, not by convention:
   `single_llm` forces both off whatever else you found.
-- Answer quality is always on; cost/latency follows purely from traces existing.
+- Answer quality is always on. Latency comes from run results; pricing needs
+  model and token usage in the trajectories and a declared price table.
 - `authz` enables *partly* when the id-leak preconditions or a persona config
   are missing (`forbidden_tools` needs neither) — enable it and name the
   degradation in `blocked_by`, rather than calling the layer off.

@@ -67,7 +67,7 @@ Two terms, used exactly:
   that fails on `judged` alone: refuse it, and name the deterministic
   assertion that would make it visible. A run's `judge/judged.json` is never
   an objective, a keep signal or a reason to revert, `calibrated` verdicts
-  included (`docs/judge-run.md` §8). Until a run scores `judged`, rows 1
+  included (`${CLAUDE_PLUGIN_ROOT}/docs/judge-run.md` §8). Until a run scores `judged`, rows 1
   and 2's ~100 bar therefore never apply; every objective is deterministic.
 - **Usable case count**: `summary.usable_by_split.full` +
   `summary.by_split.holdout`, both from what `validate_cases.ts` prints
@@ -82,7 +82,7 @@ Each refusal names its unlock, as a command:
 
 | # | Precondition | Unmet → unlock |
 |---|---|---|
-| 1 | `judge.status: calibrated` when any objective dimension is judge-scored. Check the evidence, not the flag: `paths.judge_calibration`'s sidecar (`score_agreement.ts --write`) derives it; a `calibrated` profile without one is hand-set, and the runner refuses it. An uncalibrated judge as a target yields a confidently worse app. | `/evalup:analyze --label` until the sidecar backs it |
+| 1 | `judge.status: calibrated` when any objective dimension is judge-scored. Check the evidence, not the flag: `paths.judge_calibration`'s sidecar (`score_agreement.ts --write`) derives it; a `calibrated` profile without one is hand-set, and the runner does not honour it (the judged row stays `unjudged`). An uncalibrated judge as a target yields a confidently worse app. | `/evalup:analyze --label` until the sidecar backs it |
 | 2 | Usable case count ≥ ~100 with any judge-scored objective, ≥ ~50 when every objective is deterministic (Bayesian gating). | `/evalup:generate --layer <layer> --count <N>` (adds beside the existing cases, changes none), then its §3 review: a human accepts each training case and flips `gating` in the same edit — never a holdout case, which reading unseals |
 | 3 | A sealed holdout exists: `by_split.holdout` ≥ 20% of the usable count (generate §4's share; 10 at the 50-case floor). Generate skips the holdout below 25 cases, so a suite that grew past 50 may still have none. A seal with fewer looks left than step 4 needs counts as none. | `/evalup:generate --layer <layer> --count <N>` on a layer the suite is thin on. §4 seals ⌈0.2 × (E + N)⌉ − H₀ of the N fresh, unread cases (E = the suite's cases now, H₀ = its holdout now), so any N ≥ ⌈(E − 5H₀)/4⌉ (⌈E/4⌉ with no holdout) with E + N ≥ 25 reaches the bar — e.g. 11 usable training cases, no holdout, N = 50: 13 sealed against a bar of 12.2 (20% of the 50 alone, 10, would miss it). Step 4's power check may ask for more. The addition bumps `dataset_version` (so does the reseal below), so `gate.ts` refuses the pinned baseline until a new `/evalup:run --regression` is pinned (run §4): one more regression run in the unlock's cost. With no holdout, run step 4's H = 0 form before refusing here (once loop step 1 has picked a cluster; both only read), so the refusal states the n needed; looks spent → `/evalup:analyze --unseal`; a check fix before any look → `evalup prelook-fix` (generate §4) |
 | 4 | `stage: stable` (a pre-#42 `traffic`/`production` counts as stable). At `early`, route-target and tool boundaries still move, so a gain is indistinguishable from drift. | `/evalup:discover` — its §6 sets `stage` once the user confirms the boundaries hold |

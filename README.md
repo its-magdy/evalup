@@ -106,9 +106,9 @@ subagents; judged verdicts are shown as provisional and never gate.
 ## Installation
 
 The [Quick start](#quick-start) installs from GitHub. To install from a
-clone instead (for the 30-second demo below, `--plugin-dir`, or working on
-the plugin; for that, clone `main`, whose test commands are the ones
-below), clone the latest release, **v0.4.1** (leave out `--branch v0.4.1` to track `main` instead):
+clone instead (for the 30-second demo below or `--plugin-dir`), clone the
+latest release, **v0.4.1**. To work on the plugin, clone `main` (leave out
+`--branch v0.4.1`); its test commands are the ones below.
 
 ```bash
 git clone --branch v0.4.1 https://github.com/its-magdy/evalup.git evalup-repo

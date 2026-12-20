@@ -34,7 +34,7 @@ they start.
 
 ```sh
 bun run typecheck     # tsc -p tsconfig.json
-bun run lint:ts       # oxlint --type-aware scripts tests-ts examples
+bun run lint:ts       # oxlint --type-aware scripts tests-ts examples evals
 bun run test          # bun test --parallel --timeout=30000: tests-ts/ only (bunfig.toml)
 ```
 
@@ -201,9 +201,9 @@ it is Linux-only.
   while one with no verdict is provider noise or a disabled layer — it prints
   NOT VERIFIED, and `--require-canaries` is the opt-in strict form.
 - **A tool call the harness cannot name is never evidence of absence.**
-  `_common.load_trajectory` refuses it, for every consumer at once.
+  `_common.loadTrajectory` refuses it, for every consumer at once.
 - **Only the MODE `holdout` and the SPLIT `holdout` touch the seal**
-  (`run_cases.touches_seal`). The split named `full` is the unsealed set.
+  (`run_cases.touchesSeal`). The split named `full` is the unsealed set.
 - **Skills invoke scripts as `evalup <name>` and pre-approve
   `Bash(evalup *)` in `allowed-tools`.** `bin/evalup` is on the Bash tool's
   PATH while the plugin is enabled. It runs `scripts/<name>.ts`, with `-`
@@ -250,9 +250,9 @@ it is Linux-only.
   redacted by name; `request_body`/`base_url`/`endpoint` refs are put back as
   `${NAME}` in the recorded template *before* placeholders render
   (`run_cases.unresolve`). A new place that records a request owes the same.
-- **A case id is a directory name.** `_common.unsafe_case_id` is the one rule,
+- **A case id is a directory name.** `_common.unsafeCaseId` is the one rule,
   enforced by both the linter and the runner; keep them on it.
-- **JSON in is strict** (`_common.loads_strict`): `NaN`/`Infinity`, recursion
+- **JSON in is strict** (`_common.loadsStrict`): `NaN`/`Infinity`, recursion
   blow-ups and the int-digit limit are all exit 2. Only the review viewer loads
   leniently, because its job is to show whatever a run holds.
 - **The first session's plugin text has a budget: 25,000 tokens**, counted
@@ -272,7 +272,7 @@ it is Linux-only.
   follows. Prose elsewhere in the file is free to change. Deliberate, not
   brittle.
 - **The holdout ledger is a `.jsonl` sidecar** (`paths.holdout_ledger`), never
-  the YAML metadata a stdlib-only runner would corrupt, and its total is a LINE
+  the YAML metadata a JSON-only runner would corrupt, and its total is a LINE
   COUNT — so it holds one row per run id, and a `--resume` does not add one.
   A reseal archives its lines (`holdout-looks-v<old dataset_version>.jsonl`)
   and empties it, by hand under `--unseal` and with `evalup seal-record
@@ -280,7 +280,7 @@ it is Linux-only.
 - **The matrix says `answer_quality`; the runner's rows are `answer`, `rules`
   and `judged`.** `_common.MATRIX_KEY_OF_LAYER` is the one translation, used
   by the runner's lookup and by `make_plan.ts --layer`. `http` and `loops`
-  map to `None`: no matrix key switches them off. A new layer row owes an
+  map to `null`: no matrix key switches them off. A new layer row owes an
   entry there (a test diffs the map against `LAYER_ORDER`).
 - **`actual.json` is written for every sent case carrying `expect.result`**,
   live `execution` layer or not — contract §9(b) requires it on exactly that
@@ -314,7 +314,7 @@ it is Linux-only.
   case files, `adapter.yaml`, `profile.yaml`, `datasets/dataset.yaml`, the run
   manifest, `reports/baseline.json`, `reports/holdout-seal.json` (optimize's
   per-seal noise pair). Bump it when a file's layout changes,
-  and teach `validate_cases.check_schema_version` the migration it names.
+  and teach `validate_cases.checkSchemaVersion` the migration it names.
   Its findings, and `stage_renamed` (a pre-#42 stage name, read as the
   new one), are the WARNs `--strict` does not promote: both are migrations.
   So is `answer_after_interrupt` (#103), which may describe a case written
@@ -331,9 +331,9 @@ the seal, optimize) reads that directory, and `tests-ts/sim_run_b.test.ts`
 pins it byte for byte. The flag is never a plan key or a profile default.
 `simulations-measured.json` ships with the plugin and `sim-run` only
 reads it: an entry lands by PR, citing the #33 comment that holds its
-run, and no option names another file. `rubrics/goal-reached/v1/` is the
-measured rubric, byte for byte; edit neither rubric file in place, since
-its sha256 is in the judge key. `agents/simulated-user.md` is in the
+run, and no option names another file. `rubrics/goal-reached/v4/` (`sim-run`'s
+default) is the rubric both entries measured, byte for byte; edit no
+rubric file in place, since its sha256 is in the judge key. `agents/simulated-user.md` is in the
 simulator key: editing it restarts the evidence.
 
 ## Path convention

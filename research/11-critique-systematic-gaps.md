@@ -1,6 +1,6 @@
 # Design Critique 3: Systematic Gap Enumeration (2026-07-18)
 
-⚠ = ten most consequential. Condensed; organized by dimension.
+⚠ = eleven most consequential. Condensed; organized by dimension.
 
 ## Lifecycle
 - No dependency/venv story for scorer scripts; no `doctor` command; no version pinning of adopted OSS libs.

@@ -440,8 +440,9 @@ the design left open, decided by the Fable delegate:
   not, beside `interrupted: true`; no other turn gets either key.
   Arguments past 4,000 serialized characters become `arguments_excerpt`
   with `truncated: true`. An empty argument string is `{}`.
-- **Rubrics.** `rubrics/goal-reached/v1/` is the measured file, byte for
-  byte (sha256 `6602ba9c…`). `rubrics/goal-reached/v2/` (sha256
+- **Rubrics.** `rubrics/goal-reached/v1/` is the file the 2026-11-30 run
+  measured, byte for byte (sha256 `6602ba9c…`); v4 (below) is now the
+  default and the version `simulations-measured.json` names. `rubrics/goal-reached/v2/` (sha256
   `58a5d310…`) was the candidate and the default, with three rules beyond §4: a truncated action is
   checked only on its excerpt, the tool's name alone is no evidence of a
   wrong target, and the pending-action ending applies only when

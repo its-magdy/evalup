@@ -144,8 +144,8 @@ invocation:
                                           # cookie: the app keeps a session cookie; the runner
                                           #   keeps one jar per conversation attempt and merges
                                           #   it with auth: {type: cookie} into ONE Cookie
-                                          #   header (http mode only). The jar keeps the
-                                          #   stdlib's rules: a `Secure` cookie is not sent
+                                          #   header (http mode only). The jar keeps Python
+                                          #   http.cookiejar's rules (_cookiejar.ts): a `Secure` cookie is not sent
                                           #   over http://, and a redirect's Set-Cookie is
                                           #   not kept -- point base_url at the final https
                                           #   URL, or turn 2 opens a new session.
@@ -159,7 +159,7 @@ invocation:
                                           # and report say verdicts may be contaminated.
     # history: {preset: ag-ui, tools: text-only}  # client-sent history only: the
     #   body marks '"messages": "<history>"', built from the turns and the app's
-    #   scored replies. Presets, templates: docs/client-history.md SS2.
+    #   scored replies. Presets, templates: docs/client-history.md §2.
   response_format: json        # | sse: a text/event-stream reply becomes {text,
   # tool_calls, error, finished, usage}; mark '{"text": "<answer>"}'. A failed
   # stream is `unscored`, as is `answer` after an approval interrupt with no
