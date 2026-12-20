@@ -35,7 +35,7 @@ says when a release bumps it.
   marketplace add its-magdy/evalup#v0.4.0`, then `claude plugin install
   evalup@evalup`), with Claude Code, Git and Bun as the prerequisites and
   `/evalup:start` as the first command; a clone stays the route for the
-  demo and `--plugin-dir`.
+  demo, `--plugin-dir` and work on the plugin.
 - Docs: the READMEs no longer say #27 is running or that no optimize loop
   ran live (#27 closed 2026-11-27; one edit was kept on 2026-11-24); a
   rejected optimize edit is restored from evalup's saved copies, not by

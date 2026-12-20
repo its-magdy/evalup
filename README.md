@@ -16,8 +16,9 @@ What it is built around:
 
 - **Deterministic, layered scores.** Routing F1 with a confusion matrix, tool
   and trajectory matching, answer checks, execution accuracy against a
-  read-only oracle, authorization read from the tool-call log. Scripts
-  produce every gated number, so the same replies always score the same.
+  read-only oracle, authorization read from the tool-call log (and the final
+  answer, for forbidden record IDs). Scripts produce every gated number, so
+  the same replies always score the same.
 - **Business rules with their sources.** `discover` records each rule with a
   quote, source and date; a run reports by rule id which rules passed,
   checked by script where a script can check them.
@@ -83,7 +84,7 @@ marketplace remove evalup`, which also uninstalls the plugin. Then start a new s
 
 ## Prerequisites
 
-- **Claude Code**
+- **Claude Code** and **Git** (for the GitHub install)
 - **[Bun](https://bun.sh) 1.4.3+** on `PATH`: every evalup command runs on
   it, with nothing else to install (no Python since 0.4.0, except for
   function mode below).
