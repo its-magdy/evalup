@@ -281,7 +281,6 @@ jobs:
   # only bun.lock's tools.
   bun-latest:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    name: bun-latest (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
