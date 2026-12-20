@@ -599,8 +599,8 @@ pull request and every push to `main`.
 ## Contributing
 
 Read [`CONTRIBUTING.md`](CONTRIBUTING.md) before changing the plugin. It has
-the checks, how the 3.9 floor is verified, the path convention for
-skills, and the rules that look arbitrary until you break one.
+the checks, the path convention for skills, and the rules that look
+arbitrary until you break one.
 
 ---
 
