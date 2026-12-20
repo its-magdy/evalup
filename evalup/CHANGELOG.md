@@ -33,15 +33,15 @@ says when a release bumps it.
   `evalup/node_modules` once.
 - Docs: both READMEs install from GitHub first (`claude plugin
   marketplace add its-magdy/evalup#v0.4.0`, then `claude plugin install
-  evalup@evalup`), with Bun as the one prerequisite and `/evalup:start`
-  as the first command; a clone stays the route for the demo, CI and
-  `--plugin-dir`.
+  evalup@evalup`), with Claude Code and Bun as the prerequisites and
+  `/evalup:start` as the first command; a clone stays the route for the
+  demo and `--plugin-dir`.
 - Docs: the READMEs no longer say #27 is running or that no optimize loop
   ran live (#27 closed 2026-11-27; one edit was kept on 2026-11-24); a
   rejected optimize edit is restored from evalup's saved copies, not by
   git; the root README's prerequisites list SSE, `exec` and the
   `response`/Jaeger trace sources, and say judged verdicts show as
-  provisional.
+  provisional; its CI recipe is five scripts, not four.
 - The last two Python fixtures are TypeScript on Bun: `examples/faultdesk/faultdesk.ts`
   (#33 2b's measured fixture; diffed against the Python on 122,187
   conversations and every subcommand before the Python went, so a session

@@ -110,6 +110,9 @@ its-magdy/evalup#v0.4.0` and `/plugin install evalup@evalup`; then start a
 new session or run `/reload-plugins`, and type `/evalup:start
 path/to/your/app`.
 
+A clone is only needed for the demo below, `--plugin-dir`, or working on
+the plugin; a CI job fetches the plugin itself (`ci/github-actions.yml`).
+
 **Or load a clone for one session:**
 
 ```bash
@@ -240,7 +243,7 @@ does not end the session.
 
 ### See a run in 30 seconds (no app, no Claude)
 
-From the plugin directory:
+From the plugin directory of a clone (above):
 
 ```bash
 bun examples/quickstart/demo.ts                # a passing run

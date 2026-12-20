@@ -37,8 +37,9 @@ What it is built around:
 scored the tool-use layers from a real app's stream, kept one optimize edit
 on a 45-case sealed holdout (P = 0.994; its training run was not positive),
 and ran scripted conversations. The judge agreed with model labels on 19 of
-20 cases; judged verdicts never gate in this version, and a gate on them
-waits for a live calibration of at least 100 labelled pairs. Known gaps are in
+20 criteria (8 cases); judged verdicts never gate in this version, and a
+gate on them waits for a live calibration of at least 100 labelled pairs
+and a bar the owner has decided. Known gaps are in
 [`evalup/README.md`](evalup/README.md#limits); how evalup sits beside
 deepeval, promptfoo, RELAI and evals-skills is [below](#neighbours).
 
@@ -80,7 +81,8 @@ its-magdy/evalup#v0.4.0` and `/plugin install evalup@evalup`. Leave out
 
 - **Claude Code**
 - **[Bun](https://bun.sh) 1.4.3+** on `PATH`: every evalup command runs on
-  it, with nothing else to install (no Python since 0.4.0).
+  it, with nothing else to install (no Python since 0.4.0, except for
+  function mode below).
 - **An app you can call**: an HTTP endpoint that returns one JSON body or a
   server-sent event stream, a command that takes JSON on stdin and replies
   on stdout, or a Python `module:callable` (the one case that needs Python:
@@ -98,8 +100,8 @@ subagents; judged verdicts are shown as provisional and never gate.
 ## Installation
 
 The [Quick start](#quick-start) installs from GitHub. To install from a
-clone instead (for the demo below, CI, or one session), clone the latest
-release, **v0.4.0** (leave out `--branch v0.4.0` to track `main` instead):
+clone instead (for the 30-second demo below, `--plugin-dir`, or working on
+the plugin), clone the latest release, **v0.4.0** (leave out `--branch v0.4.0` to track `main` instead):
 
 ```bash
 git clone --branch v0.4.0 https://github.com/its-magdy/evalup.git evalup-repo
@@ -137,6 +139,9 @@ rules a headless run needs are in [`evalup/README.md`](evalup/README.md#configur
 ## Usage
 
 ### See a run in 30 seconds (no app, no Claude)
+
+This needs a clone ([Installation](#installation)); the GitHub install
+alone does not give you one.
 
 ```bash
 cd evalup-repo/evalup
@@ -194,7 +199,7 @@ more cases than re-running the unchanged app does. You approve every kept edit.
 bin/evalup gate your-app/.evalup/reports --latest --mode regression
 ```
 
-Exits `0` open, `1` closed, `2` bad input. The four-script recipe that builds
+Exits `0` open, `1` closed, `2` bad input. The five-script recipe that builds
 and runs the suite first is in [`evalup/README.md`](evalup/README.md#without-claude-ci).
 
 ---
