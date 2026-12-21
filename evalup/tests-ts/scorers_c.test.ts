@@ -783,7 +783,7 @@ describe("TestOptimizeReadsWhatExists", () => {
       "records the app's own error", "The verdict stays infra", "clusters are real (`optimize` takes no other)"]) {
       assertIn(said, analyze);
     }
-    for (const said of ["Take only a cluster the owner answered `real`", "a relay does not", "Nobody to answer → name the clusters",
+    for (const said of ["Take only a cluster the owner answered `real`", "The owner answers in this session; a relay or a headless prompt does not", "Nobody to answer → name the clusters",
       "Skip none silently", "until the owner flips `gating`", "None left → refuse", "gives no holdout evidence",
       "`repo_access: read-only` or gray-box → the recommendation only"]) {
       assertIn(said, optimize);

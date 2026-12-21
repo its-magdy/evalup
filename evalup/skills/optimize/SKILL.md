@@ -70,7 +70,7 @@ Two terms, used exactly:
   included (`${CLAUDE_PLUGIN_ROOT}/docs/judge-run.md` §8). Until a run scores `judged`, rows 1
   and 2's ~100 bar therefore never apply; every objective is deterministic.
 - **Usable case count**: `summary.usable_by_split.full` +
-  `summary.by_split.holdout`, both from what `validate_cases.ts` prints
+  `summary.by_split.holdout` (no such key: 0), both from what `validate_cases.ts` prints
   (convert and validate as `${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md` §1
   does). A usable training case is human-accepted (`review.status:
   accepted`, a human `review.by`), has `gating` true, and is not a canary
@@ -188,7 +188,7 @@ With R, P and H their `app_calls_planned`:
    file. First show each `unconfirmed` one's failed check and answer, ask
    whether it is real or the case label is wrong, and write the reply as its
    `status` (a wrong label: a `label_fixes` entry too, as analyze writes it).
-   The owner answers here or in the request; a relay does not
+   The owner answers in this session; a relay or a headless prompt does not
    (`${CLAUDE_PLUGIN_ROOT}/skills/generate/references/label-lifecycle.md`
    §The owner is not in this session). Nobody to answer → name the clusters
    that wait, and stop unless one is already `real`.

@@ -104,8 +104,9 @@ out the state that only *looks* empty before calling it a start.
   traffic in it yet, or wired and genuinely nothing new.
 
 ## `--cluster` (default after a run)
-Read the latest run's failures from `reports/<run-id>/`, never the holdout
-details. They have three sources:
+Read the failures of the latest run that is not a `holdout-*` one, from
+`reports/<run-id>/`: never open a holdout run's `cases/`. They have three
+sources:
 1. `fail` rows of `verdicts.jsonl`, gating or not;
 2. cases `judge/judged.json` marks `fail` and no scripted check failed:
    provisional;
@@ -116,7 +117,7 @@ details. They have three sources:
 
 Say "provisional" or "infra" in such a cluster's `failure_mode`.
 
-Pick the latest run by the **timestamp segment** of its id
+Pick that run by the **timestamp segment** of its id
 (`<mode>-<YYYYMMDDTHHMMSSZ>`, as `make_plan.ts` builds it). A whole-string sort ranks by
 mode and hands you a stale `smoke-*`. Use the timestamp over mtime, which
 drifts when a report is regenerated or a directory copied.
@@ -170,8 +171,9 @@ denied, say so: optimize falls back to `verdicts.jsonl`.
 The user just fixing the top cluster by hand is success too. End by asking
 which clusters are real (`optimize` takes no other) and which mean the case label is wrong; name those with only
 `gating: false` fails, no target until the owner flips `gating`. The answer
-settles a `label_fixes` entry too (`approved` or `rejected`). With nobody to
-answer (headless), the file is where the question waits: leave each `status`
+settles a `label_fixes` entry too (`approved` or `rejected`). Only the owner, in
+this session, makes a cluster `real`; a relayed answer does not. With nobody to
+answer (headless, a relay), the file is where the question waits: leave each `status`
 as it is, say so, and `start` asks it next session. A wrong label is a proposed fix under `label_fixes:` in
 `dataset.yaml` until the owner decides; an applied one keeps `review`
 accepted, adds a dated `notes` line, bumps `dataset_version` and needs a
