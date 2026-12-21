@@ -99,14 +99,13 @@ answer (below).
   user data, since the gate's output lands in CI logs.
 - **Never report an exception as exit 0 with `{"error": ...}`.** Since 0.5.0
   the runner reads that as the crash it is: a non-empty top-level `error`,
-  nothing at the `<answer>` path and nothing at a declared
+  nothing but blank text at the `<answer>` path or at a declared
   `route_from_response` is retried, then `infra_error` marked `crashed`, and
   never passes a case. `response.json` keeps the object, tool calls included,
   in `body`, and `evalup gate` prints `the command exited 0 with an error and
   no answer`, then the app's text under the same declaration. Exit non-zero
   all the same. The rule cannot see every crash: an `error` beside partial
-  text, an empty string (`"text": ""` is an answer) or a declared route is
-  scored as a reply, and can pass. And stdout is recorded as printed, while a
+  text or a declared route is scored as a reply, and can pass. And stdout is recorded as printed, while a
   quoted stderr is scrubbed of the `exec.env` values. An `error` of `null`,
   `false`, `0`, `""`, `{}` or `[]` is no error.
 - There is no status code, so `route_from_status` is refused, and a case

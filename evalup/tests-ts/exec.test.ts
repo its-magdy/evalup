@@ -808,6 +808,10 @@ describe("TestTheExceptionRecipe", () => {
     ["no_tool_list_and_a_tool_check", QUOTA, TOOLS_EXPECTED, {}],
     ["a_trace_less_run", { ...QUOTA, ...TOOL_CALLS }, { http: { status: 200 } }, { tools: false }],
     ["a_null_at_the_answer_path", { ...QUOTA, text: null }, undefined, {}],
+    ["an_empty_answer", { ...QUOTA, text: "" }, undefined, {}],
+    ["a_blank_answer_beside_a_tool_list", { ...QUOTA, ...TOOL_CALLS, text: " \n" }, TOOLS_EXPECTED, {}],
+    ["a_blank_declared_route", { ...QUOTA, route: "" }, { route: "billing" },
+      { invocation: { route_from_response: "route" } }],
     ["an_error_object", { error: { message: "daily quota spent" } }, undefined, {}],
     ["an_error_that_is_true", { error: true }, { http: { status: 200 } }, {}],
     ["a_declared_route_with_no_value", { ...QUOTA, route: null }, { route: "billing" },
@@ -824,7 +828,9 @@ describe("TestTheExceptionRecipe", () => {
       assertEqual(at(response, "body"), pd(body));
       assertEqual(at(response, "error"), EXIT_0_ERROR);
       assertTrue(at(response, "crashed"));
-      assertEqual([at(response, "status"), at(response, "answer")], [null, null]);
+      assertEqual(at(response, "status"), null);
+      const text = (body as { text?: string | null }).text ?? null;
+      assertEqual(at(response, "answer"), text);
       const summary = at(fx.read("results.json"), "summary");
       assertEqual([at(summary, "n"), at(summary, "passes"), at(summary, "infra_errors"), at(summary, "repeated_5xx")],
         [1, 0, 1, 0]);
@@ -835,7 +841,7 @@ describe("TestTheExceptionRecipe", () => {
   // What is not that event is scored as before.
   for (const [name, body, expect, verdict, opts] of [
     ["an_answer_beside_the_error", { ...QUOTA, text: "ok: partial" }, undefined, "pass", {}],
-    ["an_answer_that_is_an_empty_string", { ...QUOTA, text: "" }, undefined, "fail", {}],
+    ["an_empty_answer_with_no_error", { text: "" }, undefined, "fail", {}],
     ["a_declared_route_beside_the_error", { ...QUOTA, route: "denied" }, { route: "denied" }, "pass",
       { invocation: { route_from_response: "route" } }],
     ["a_declared_nested_route_beside_the_error", { ...QUOTA, meta: { route: "denied" } }, { route: "billing" }, "fail",

@@ -177,9 +177,14 @@ uv run --group dev ruff check --config ruff.toml .       # pinned ruff; --config
   optimize takes only a cluster the owner answered `real`, never by a relay
   (#286); a business rule's `check:` is tried on its `self_test` samples by
   `validate-cases --profile`. A regex check without samples warns, which
-  `--strict` makes an error. **Known, the owner's call:** a shim that reports
-  an exception as exit 0 with `{"error": ...}` can still pass a case
-  (`exec.md` warns); catching it would change scoring.
+  `--strict` makes an error.
+- **`scoring_version` 2** (2026-12-21, for 0.5.0, breaking; decided by the
+  owner): in exec mode only, a reply with a non-empty top-level `error`, no
+  answer (blank text is none) and no declared route is `infra_error` marked
+  `crashed`, as a non-zero exit is, so a crash reported as exit 0 cannot pass
+  a case. Every baseline needs a new regression run and a re-pin, http apps
+  included; a sealed holdout needs a new noise pair. An `error` beside partial
+  text or a declared route is still scored as a reply.
 - **Health before the cutover** (2026-11-30, the v0.3.0 release commit on `274ebaf`): 1743
   tests pass on 3.14 (serial, 431 s), the 4
   shards pass, ruff clean, all 30 CLIs answer `--help`, `claude plugin

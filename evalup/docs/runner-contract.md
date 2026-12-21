@@ -306,10 +306,10 @@ beyond the health check.
      answered).
    - **Exit 0 with an error and no answer is a failed call**, like a non-zero
      exit: a non-empty top-level `error` (not `null`, `false`, `0`, `""`, `{}`
-     or `[]`) with nothing (absent or `null`) at the `<answer>` path and at a
+     or `[]`) with nothing (absent, `null` or blank) at the `<answer>` path and at a
      declared `route_from_response`. `response.json` has `status: null`,
      `crashed: true`, the runner's words in `error` and the object in `body`;
-     no trace is read from it. With an answer (`""` is one) or a declared
+     no trace is read from it. With an answer or a declared
      route, it is scored.
    - The answer is recorded as printed: a secret echoed on stdout lands in
      `response.json` and `answer.txt`, as in an http body. Only what the

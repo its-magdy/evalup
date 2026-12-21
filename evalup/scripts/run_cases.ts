@@ -2892,9 +2892,11 @@ export class Runner {
     if (pyEq(status, 429) || (500 <= status && status < 600)) return `HTTP ${pyStr(status)}`;
     if (this.exec === null) return null;
     const body = sub(result, "body") as Dict;
-    if (!truthy(get(body, "error")) || extractPath(body, this.answerPath as KeyPath) !== null) return null;
+    // A blank text says nothing: `{"text": "", "error": ...}` is the exception too.
+    const said = (value: unknown): boolean => value !== null && !(isStr(value) && !strip(value));
+    if (!truthy(get(body, "error")) || said(extractPath(body, this.answerPath as KeyPath))) return null;
     const route = aget(orDict(get(this.adapter, "invocation")), "route_from_response");
-    return truthy(route) && dottedGet(body, route) !== null ? null : EXEC_ERROR_REPLY;
+    return truthy(route) && said(dottedGet(body, route)) ? null : EXEC_ERROR_REPLY;
   }
 
   /** read_session: a server-id app's session id, off turn 1's response, or null. */

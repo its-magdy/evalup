@@ -29,8 +29,8 @@ says when a release bumps it.
   exception as exit 0 with `{"error": "..."}` and no answer was recorded as
   a 200, so its case could pass: when it checked only the HTTP status, or
   when a `tool_calls` list beside the error satisfied the tool checks. Such
-  a reply (a non-empty top-level `error`, nothing at the `<answer>` path,
-  nothing at a declared `route_from_response`) is now what a non-zero exit
+  a reply (a non-empty top-level `error`, nothing but blank text at the
+  `<answer>` path or at a declared `route_from_response`) is now what a non-zero exit
   is: retried, then `infra_error`, marked `crashed` (it counts in
   `crash_rate` on `noise` and `adversarial-refusal` cases), and a failed
   turn in a conversation. `response.json` keeps the object in `body`, with
@@ -41,7 +41,7 @@ says when a release bumps it.
     with no answer: a pass, an `unscored`, an `infra_incomplete` or a fail
     becomes `infra_error`. A refusal printed that way needs a text, or a
     route declared in `route_from_response`. An `error` beside an answer
-    (an empty string counts as one) or a declared route is scored as before,
+    or a declared route is scored as before,
     as is an `error` of `null`, `false`, `0`, `""`, `{}` or `[]`. No http,
     SSE or ag-ui verdict changes.
   - **Who must act: everyone with a pinned baseline**, http apps included,
