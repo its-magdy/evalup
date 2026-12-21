@@ -94,9 +94,10 @@ process group is killed) or more than 16 MiB on stdout.
   `unscored`. With `traces.source: response` and no tool-call list, a case
   that asserts `expect.tools`, `args` or `authz` is `infra_incomplete`, and
   `evalup gate` quotes the body's `error` under the same declaration (else
-  just `HTTP 200`). Any other case is usually `unscored`, and the gate quotes
-  nothing. With a `tool_calls` list beside the error, the tool checks score
-  it, and the crash can pass.
+  `HTTP 200; app error text withheld`). Otherwise the gate quotes nothing, and
+  the crash can even pass: a case that expects an answer is `unscored`, but one
+  that checks only the HTTP status passes, and with a `tool_calls` list beside
+  the error the tool checks score it.
 - There is no status code, so `route_from_status` is refused, and a case
   expecting any `expect.http.status` but 200 is skipped: generate asserts
   the route instead.
@@ -119,7 +120,13 @@ import { answer } from "../../src/chat.js";
 let input = "";
 for await (const chunk of process.stdin) input += chunk;
 const req = JSON.parse(input);
-const out = await answer(req.message, { sessionId: req.session_id });
+let out;
+try {
+  out = await answer(req.message, { sessionId: req.session_id });
+} catch (e) { // one line; add " after <tools called so far>" when the app exposes them
+  console.error(`${e.name}: ${e.message}`.replace(/\s+/g, " "));
+  process.exit(1);
+}
 process.stdout.write(JSON.stringify({ text: out.text, tool_calls: out.toolCalls }));
 ```
 
@@ -144,6 +151,10 @@ def main() -> int:
         from app.chat import handle_message
 
         result = handle_message(request)
+    except Exception as e:
+        # One line; add " after <tools called so far>" when the app exposes them.
+        print(" ".join(f"{type(e).__name__}: {e}".split()), file=sys.stderr)
+        return 1
     finally:
         sys.stdout = stdout
     if isinstance(result, str):

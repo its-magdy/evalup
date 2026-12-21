@@ -632,8 +632,9 @@ describe("TestFailuresAreInfra", () => {
 describe("TestTheExceptionRecipe", () => {
   const { fx, execPlan } = execRunnerCase();
 
-  const runAndGate = async (flags: string[], opts: Parameters<typeof execPlan>[1] = {}) => {
+  const runAndGate = async (flags: string[], opts: Parameters<typeof execPlan>[1] = {}, pii = false) => {
     const plan = execPlan(["--misbehave", "raw", ...flags], opts);
+    if (pii) put(dict(plan, "adapter"), "data", { may_contain_pii: true });
     for (const [k, v] of Object.entries({ max_attempts: 1, backoff_s: [] })) put(dict(plan, "execution"), k, v);
     const [rc, , proc] = await fx.invoke(plan);
     assertEqual(rc, 0, proc.stdout + proc.stderr);
@@ -665,10 +666,32 @@ describe("TestTheExceptionRecipe", () => {
   });
 
   test("test_the_tools_named_before_the_message_survive_the_gates_cut", async () => {
-    const [, , gate] = await runAndGate(["--raw-stderr", "QuotaError after lookup_order, send_reply: {pad:200}\n",
+    const [recorded, response, gate] = await runAndGate(["--raw-stderr", "QuotaError after lookup_order, send_reply: {pad:200}\n",
       "--code", "1"]);
     assertIn("stderr: QuotaError after lookup_order, send_reply: xxx", gate);
-    assertIn("\u2026\n", gate);
+    assertEqual(at(recorded, "verdict"), "infra_error");
+    assertTrue(at(response, "crashed"));
+    const quoted = gate.split("\n").find((line) => line.startsWith("  infra: c-0001 \u2014 ")) ?? "";
+    assertTrue(quoted.endsWith("\u2026"));
+    assertEqual([...quoted.slice("  infra: c-0001 \u2014 ".length)].length, 160);
+  });
+
+  test("test_exit_0_with_an_error_passes_a_case_that_checks_only_the_http_status", async () => {
+    const c = makeCase("c-0001");
+    put(c, "expect", { http: { status: 200 } });
+    const [recorded, , gate] = await runAndGate(["--raw-stdout", JSON.stringify(ERROR)], { cases: [c], tools: true });
+    assertEqual(at(recorded, "verdict"), "pass");
+    assertNotIn("infra: ", gate);
+  });
+
+  test("test_the_gate_withholds_an_exit_0_errors_text_unless_pii_is_declared_false", async () => {
+    const c = makeCase("c-0001");
+    put(dict(c, "expect"), "tools", { subset: ["lookup_order"] });
+    const [recorded, , gate] = await runAndGate(["--raw-stdout", JSON.stringify(ERROR)],
+      { cases: [c], tools: true }, true);
+    assertEqual(at(recorded, "verdict"), "infra_incomplete");
+    assertIn("infra: c-0001 \u2014 HTTP 200; app error text withheld", gate);
+    assertNotIn("QuotaError", gate);
   });
 
   // The same exit-0 error under traces.source: response: what it is recorded as turns on the tool-call list and on
