@@ -8,7 +8,19 @@
 //   - `int * float` converts the int first, correctly rounded (toNumber of a bigint), and raises OverflowError past
 //     the float range exactly where Python does; `float ** int` is _pynum.pyPow (the C library's pow, as CPython).
 import { ArgumentParser } from "./_argparse.ts";
-import { isMain, addVersionFlag, die, loadJsonl, requireRange, printStdout } from "./_common.ts";
+import {
+  isMain,
+  addVersionFlag,
+  die,
+  loadJsonl,
+  osPath,
+  printStdout,
+  requireRange,
+  runManifest,
+  scoredAt,
+  scoringKey,
+  writeStderr,
+} from "./_common.ts";
 import { type JsonValue, PyDict, type PyKey, dumps, get, pyDict, pyEq, pySorted, truthy } from "./_pyjson.ts";
 import {
   type PyFloat,
@@ -361,8 +373,25 @@ function keysWhere(a: Verdicts, b: Verdicts, inB: boolean): PyKey[] {
   return [...a.keys()].filter((c) => b.has(c) === inB);
 }
 
-export function main(argv: string[]): number {
+/** One warning on stderr when the verdict files are of runs scored at different versions, by the manifest.yaml beside
+ * each. A file with none (stats reads any JSONL) is not judged, and stdout and the decision do not change. */
+function warnMixedScoring(files: readonly string[]): void {
+  const seen = new PyDict<string, PyKey>();
+  for (const file of files) {
+    const manifest = runManifest(osPath.dirname(osPath.realpath(file)));
+    if (manifest === null) continue;
+    const [key] = scoringKey(manifest);
+    if (!seen.has(key)) seen.set(key, `${file}: ${scoredAt(manifest)}`);
+  }
+  if (seen.size < 2) return;
+  writeStderr(`warning: these runs were scored under different verdict rules (${[...seen.values()].join("; ")}), so a ` +
+    "changed verdict may be evalup's doing, not the app's: run the older one again with this evalup first\n");
+}
+
+/** stats' arguments. candidate.ts reads the decision call's files through it, so the two never disagree. */
+export function argumentParser(prog?: string): ArgumentParser {
   const ap = new ArgumentParser({
+    ...(prog === undefined ? {} : { prog }),
     description:
       "Paired statistical gate for two evalup runs over " +
       "the same cases (JSONL rows: case_id, verdict). Keeps " +
@@ -442,7 +471,11 @@ export function main(argv: string[]): number {
       "share of the gating, non-canary training cases " +
       "(0-1), for a holdout that does not exist yet",
   });
-  const a = ap.parseArgs(argv);
+  return ap;
+}
+
+export function main(argv: string[]): number {
+  const a = argumentParser().parseArgs(argv);
   const alpha = a["alpha"] as Flt;
   const bayesThreshold = a["bayes_threshold"] as Flt;
   const baseline = a["baseline"] as string | null;
@@ -500,6 +533,7 @@ export function main(argv: string[]): number {
 
   const base = load(baseline as string);
   const cand = load(candidate as string);
+  warnMixedScoring([baseline as string, candidate as string, ...(noiseFloorArg ?? [])]);
   const common = sortedIds(keysWhere(base, cand, true));
   if (common.length === 0) die("no common case ids - runs not comparable (check dataset_version)");
   // Attrition is REPORTED, never silently absorbed (stats.py says why).

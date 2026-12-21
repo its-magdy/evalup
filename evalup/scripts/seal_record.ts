@@ -31,15 +31,19 @@ import {
   isMain,
   BadJSON,
   SCHEMA_VERSION,
+  RESEAL_HINT,
   SCORING_VERSION,
   addVersionFlag,
+  cannotResume,
   die,
   loadObject,
   loadText,
   loadsStrict,
+  runManifest,
   osErrorStr,
   osPath,
   printStdout,
+  scoringAge,
 } from "./_common.ts";
 import {
   type JsonValue,
@@ -102,7 +106,8 @@ function versionsOf(d: PyDict): PyDict {
   return new PyDict<JsonValue>(VERSIONS.map((key) => [key, get(d, key)]));
 }
 
-/** holdout_run: (run_id, versions) of a finished holdout run, or die saying why. */
+/** holdout_run: (run_id, versions) of a finished holdout run at this evalup's scoring version, or die saying why.
+ * Every write to the record starts here, so a run of another scoring version never reaches it. */
 function holdoutRun(runDir: string): [string, PyDict] {
   if (!osPath.isdir(runDir)) die(`bad input: ${runDir}: not a directory`);
   const manifestPath = osPath.join(runDir, "manifest.yaml");
@@ -128,14 +133,24 @@ function holdoutRun(runDir: string): [string, PyDict] {
   }
   const summary = get(loadObject(resultsPath), "summary");
   const status = isDict(summary) ? get(summary, "status") : null;
+  const stuck = status === "running" ? cannotResume(manifest) : null;
   if (status !== "ok") {
     problems.push(
       `results.json status is ${pyRepr(status)}, not 'ok'` +
-        (status === "running"
-          ? ": the run is still going or was cut off -- " +
-            "resume it under the same id (no new look), then " +
-            "record it"
-          : ""),
+        (stuck !== null
+          ? `: the run ${stuck}`
+          : status === "running"
+            ? ": the run is still going or was cut off -- " +
+              "resume it under the same id (no new look), then " +
+              "record it"
+            : ""),
+    );
+  }
+  const scoring = get(manifest, "scoring_version");
+  if (stuck === null && isIntValue(scoring) && !pyEq(scoring, SCORING_VERSION)) {
+    problems.push(
+      `the run is at scoring_version ${pyStr(scoring)} and this evalup scores at ${SCORING_VERSION}. ` +
+        (scoringAge(manifest) === "newer" ? "Update evalup, then record it" : `Its look stays spent. ${RESEAL_HINT}`),
     );
   }
   if (problems.length > 0) die("not recorded: " + problems.join(" | "));
@@ -254,6 +269,43 @@ function writeAtomic(path: string, doc: PyDict | Uint8Array, newName = false): v
     }
   }
   if (failure !== null) die(failure);
+}
+
+/** Refuse the holdout decision unless every verdict file sits in a run directory whose versions are the seal
+ * record's, and that record is at this evalup's scoring version. `files` is [what the file is, its path] pairs. */
+export function requireOneSeal(reports: string, files: readonly (readonly [string, string])[]): void {
+  const path = osPath.join(reports, NAME);
+  const record = readRecord(path);
+  if (record === null) {
+    die(`refused: ${path} does not exist, so nothing says which seal these runs measured: record them with ` +
+      "`evalup seal-record noise` and `evalup seal-record candidate` first. Nothing saved");
+  }
+  const problems: string[] = [];
+  let rescored = !pyEq(get(record, "scoring_version"), SCORING_VERSION);
+  let newer = rescored && scoringAge(record) === "newer";
+  if (rescored) {
+    problems.push(`${path}: scoring_version ${pyRepr(get(record, "scoring_version"))}, this evalup's is ${SCORING_VERSION}`);
+  }
+  for (const [what, file] of files) {
+    const manifest = runManifest(osPath.dirname(osPath.realpath(file)));
+    if (manifest === null) {
+      die(`refused: ${file} (${what}) has no readable manifest.yaml beside it, so its versions are unknown: pass ` +
+        "reports/<run-id>/verdicts_for_stats.jsonl. Nothing saved");
+    }
+    for (const key of VERSIONS) {
+      if (isIntValue(get(manifest, key)) && pyEq(get(manifest, key), get(record, key))) continue;
+      problems.push(`${file} (${what}): ${key} ${pyRepr(get(manifest, key))}, the seal record's is ${pyRepr(get(record, key))}`);
+      if (key === "scoring_version") {
+        rescored = true;
+        newer = newer || scoringAge(manifest) === "newer";
+      }
+    }
+  }
+  if (problems.length === 0) return;
+  die(`refused: these are not runs of one seal, so nothing was decided or saved -- ${problems.join(" | ")}. ` +
+    (newer ? "Some are from a newer evalup than this one: update evalup, then try again."
+      : rescored ? RESEAL_HINT
+        : "Pass the runs the seal record names (evalup seal-record show reports)."));
 }
 
 /** same_seal. */
@@ -729,8 +781,10 @@ const DESCRIPTION = [
   "Each write refuses (exit 2, nothing written) a run that is not a finished",
   "holdout run: no manifest.yaml, a run_id that does not match its directory,",
   "a mode that is not `holdout`, a results.json status other than \"ok\" (a run",
-  "cut off at `running` is resumed under its id first), non-integer versions,",
-  "or versions that differ from the record's. A run already in the record is a",
+  "cut off at `running` is resumed under its id first), non-integer versions, a",
+  "scoring_version that is not this evalup's (`show` and `archive` still read an",
+  "older record), or a candidate whose versions differ from the record's. A run",
+  "already in the record is a",
   "no-op that says so. The record always sits at the run's parent directory's",
   "holdout-seal.json, i.e. reports/holdout-seal.json.",
   "",

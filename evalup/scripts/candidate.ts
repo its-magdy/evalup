@@ -46,6 +46,8 @@ import {
 import { unifiedDiff } from "./_difflib.ts";
 import { type JsonValue, type PyDict, PyValueError, dumps, get, isDict, isInt, pyDict } from "./_pyjson.ts";
 import { decodeTextFile, pyRepr, splitlines, strftime, utcNow, utf8Decode, utf8Encode } from "./_pystr.ts";
+import { requireOneSeal } from "./seal_record.ts";
+import { argumentParser } from "./stats.ts";
 
 export const RECORD = "before.json";
 export const GATE = "holdout-gate.json";
@@ -87,7 +89,10 @@ const DESCRIPTION = [
   "      Runs `evalup stats` with the arguments given (the holdout decision:",
   "      they must include --noise-floor) and saves its JSON output, verbatim,",
   "      to <state>/candidates/<id>/holdout-gate.json, then prints it. Nothing",
-  "      is saved when stats fails.",
+  "      is saved when stats fails. Refused first unless the four files sit in",
+  "      run directories whose dataset_version, scoring_version and k are the",
+  "      seal record's (reports/holdout-seal.json), at this evalup's",
+  "      scoring_version.",
   "",
   "Restoring from the copy rather than `git checkout` means a surface file with",
   "uncommitted changes of the user's own is restored to exactly what it held,",
@@ -487,13 +492,23 @@ export function cmdGate(a: Args): number {
   loadRecord(cdir, a.app);
   let args = [...(a.stats_args ?? [])];
   if (args.length > 0 && args[0] === "--") args = args.slice(1);
-  if (!args.includes("--noise-floor")) {
+  // stats' own parser, so a file is what stats takes it for whatever the order.
+  const parsed = argumentParser("evalup stats").parseArgs(args);
+  const [champion, candidate] = [parsed["baseline"] as string | null, parsed["candidate"] as string | null];
+  const noise = parsed["noise_floor"] as string[] | null;
+  if (noise === null || champion === null || candidate === null) {
     die(
       "refused: the holdout decision is `evalup stats <champion> " +
         "<candidate> --noise-floor <noise-a> <noise-b> " +
-        "--candidate-looks <N>`; these arguments have no --noise-floor",
+        `--candidate-looks <N>\`; these arguments have no ${noise === null ? "--noise-floor" : "candidate file"}`,
     );
   }
+  requireOneSeal(osPath.join(osPath.realpath(a.state_dir), "reports"), [
+    ["champion", champion],
+    ["candidate", candidate],
+    ["noise run", noise[0] as string],
+    ["noise run", noise[1] as string],
+  ]);
   const proc = Bun.spawnSync([...scriptArgv(STATS), ...args], {
     ...spawnEnv(),
     stdin: "inherit",

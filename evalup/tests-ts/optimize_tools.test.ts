@@ -11,6 +11,7 @@ import { afterAll, beforeAll, beforeEach, describe, test } from "bun:test";
 import { appendFileSync, chmodSync, cpSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync,
   renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { SCORING_VERSION } from "../scripts/_common.ts";
 import { type JsonValue, type PyDict, dumps, loads } from "../scripts/_pyjson.ts";
 import { readText, sortedStrs, splitlines, strip } from "../scripts/_pystr.ts";
 import { bytesText, dictWith, isFile, tempDir } from "./fixtures/lane6-util.ts";
@@ -249,11 +250,17 @@ describe("TestCandidate", () => {
     await cand("begin", "--id", "c1", "prompts/system.md");
     const runs = new Map<string, string>();
     for (const [name, verdicts] of [["champ", "pfpf"], ["cand", "pppf"], ["na", "pfpf"], ["nb", "pfpf"]] as const) {
-      const path = join(dirname(app), `${name}.jsonl`);
+      const path = join(state, "reports", `holdout-${name}`, "verdicts_for_stats.jsonl");
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(join(dirname(path), "manifest.yaml"), dumps(pd({ run_id: `holdout-${name}`, mode: "holdout",
+        dataset_version: 1, scoring_version: SCORING_VERSION, k: 3 })));
       writeFileSync(path, [...verdicts].map((v, i) =>
         dumps(pd({ case_id: `h${i}`, verdict: v === "p" ? "pass" : "fail" })) + "\n").join(""), "utf8");
       runs.set(name, path);
     }
+    writeFileSync(join(state, "reports", "holdout-seal.json"), dumps(pd({ schema_version: 1, dataset_version: 1,
+      scoring_version: SCORING_VERSION, k: 3, noise_runs: ["holdout-na", "holdout-nb"], champion_run: "holdout-champ",
+      candidate_runs: ["holdout-cand"] })));
     const r = (name: string): string => runs.get(name) as string;
     let [rc, out] = await cand("gate", "--id", "c1", r("champ"), r("cand"), "--noise-floor", r("na"), r("nb"),
       "--candidate-looks", 1);
