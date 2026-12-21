@@ -56,8 +56,9 @@ invocation:
   carry `id` and `result` (the tool's output: the authz layer reads ids in
   it), and the object a top-level `usage` (`{"input_tokens": ...,
   "output_tokens": ...}`) for the cost layer. No model is read from the
-  reply, so `evalup score-cost` withholds the dollars until `prices.json`
-  has `"aliases": {"<model attribute absent>": "your-model"}` (the key is
+  reply, so `evalup score-cost <run-dir> --prices prices.json` withholds the
+  dollars until that file prices `your-model` under `models` and has
+  `"aliases": {"<model attribute absent>": "your-model"}` (the key is
   literal). That alias prices every call, so it suits a one-model app only.
 
 ## The shim's contract
@@ -79,7 +80,9 @@ process group is killed) or more than 16 MiB on stdout.
   exit 1; an unreachable backend too. The tools come before the message
   because `evalup gate` shows only the first 160 characters of `error: the
   command exited 1; stderr: ...`. Give each name once, without arguments,
-  and leave out a name that carries user data. After the retries the case is
+  and leave out a name that carries user data. Cut the line at 1,000
+  characters: past 2,000 the runner keeps only the end. The message is stored
+  in the run's files as the app wrote it, so strip what must not be there. After the retries the case is
   `infra_error` marked `crashed` (on `noise` and `adversarial-refusal` cases
   that counts toward `crash_rate`), `response.json`'s `error` holds the line, and
   `evalup gate` prints it beside the infra rate, but only when the run's
@@ -95,9 +98,9 @@ process group is killed) or more than 16 MiB on stdout.
   that asserts `expect.tools`, `args` or `authz` is `infra_incomplete`, and
   `evalup gate` quotes the body's `error` under the same declaration (else
   `HTTP 200; app error text withheld`). Otherwise the gate quotes nothing, and
-  the crash can even pass: a case that expects an answer is `unscored`, but one
-  that checks only the HTTP status passes, and with a `tool_calls` list beside
-  the error the tool checks score it.
+  the crash can even pass: a case that expects only an answer is `unscored`,
+  but one that checks only the HTTP status passes, and with a `tool_calls`
+  list beside the error the tool checks decide the case, answer or not.
 - There is no status code, so `route_from_status` is refused, and a case
   expecting any `expect.http.status` but 200 is skipped: generate asserts
   the route instead.
@@ -124,7 +127,7 @@ try {
   const { answer } = await import("../../src/chat.js"); // inside, so a failed import is reported too
   out = await answer(req.message, { sessionId: req.session_id });
 } catch (e) { // one line; add " after <tools called so far>" when the app exposes them
-  console.error(`${e?.name ?? "Error"}: ${e?.message ?? e}`.replace(/\s+/g, " "));
+  console.error(`${e?.name ?? "Error"}: ${e?.message ?? String(e)}`.replace(/\s+/g, " ").slice(0, 1000));
   process.exit(1);
 }
 process.stdout.write(JSON.stringify({ text: out.text, tool_calls: out.toolCalls }));
@@ -153,7 +156,7 @@ def main() -> int:
         result = handle_message(request)
     except Exception as e:
         # One line; add " after <tools called so far>" when the app exposes them.
-        print(" ".join(f"{type(e).__name__}: {e}".split()), file=sys.stderr)
+        print(" ".join(f"{type(e).__name__}: {e}".split())[:1000], file=sys.stderr)
         return 1
     finally:
         sys.stdout = stdout

@@ -121,8 +121,8 @@ says when a release bumps it.
   unchanged. run's report quotes these lines. exec.md says how a shim makes an app's
   exception show there: its one line on stderr and a non-zero exit, which
   is `infra_error` (and a crash); exit 0 with `{"error": ...}` and no answer
-  is a 200 left `unscored`, which the gate does not quote (unless
-  `traces.source: response` is set and the case asserts tools: F-317 below). A test runs both
+  is a 200 whose answer is left `unscored`, which the gate does not quote
+  (F-317 below has the exceptions). A test runs both
   through the runner and the gate.
 - **The rule report credits a "call X" rule from its case's tools.** A
   rule asserted through `expect.tools` and named only in `covers` read "not
@@ -154,8 +154,10 @@ says when a release bumps it.
   them, or a fix in the app does not show in evalup (F-320); name the tools
   called so far before the exception's message, so the gate's 160-character
   cut keeps them (F-322); never report an exception as exit 0 with
-  `{"error": ...}`, since such a case can pass (F-317); and dollars need an
-  `aliases` entry for `<model attribute absent>` (F-324). Both sketches
+  `{"error": ...}`: a case that asserts tools is then `infra_incomplete`
+  under `traces.source: response`, and one that checks only the HTTP status,
+  or whose tool calls are listed beside the error, can pass (F-317); and an
+  `aliases` entry for `<model attribute absent>` prices the calls (F-324). Both sketches
   catch an exception as the page asks. Docs and tests only.
 - **Smaller fixes from the same first-user test.** generate pre-approves
   the `test-generator` agent it delegates to, and analyze the

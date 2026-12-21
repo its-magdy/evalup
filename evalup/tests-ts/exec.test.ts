@@ -711,7 +711,8 @@ describe("TestTheExceptionRecipe", () => {
       assertEqual(at(recorded, "verdict"), verdict);
       assertEqual(at(recorded, "layers", "answer", "verdict"), "unscored");
       assertFalse(at(response, "crashed"));
-      (quoted ? assertIn : assertNotIn)("  infra: c-0001 \u2014 app error: QuotaError: daily quota spent\n", gate);
+      if (quoted) assertIn("  infra: c-0001 \u2014 app error: QuotaError: daily quota spent\n", gate);
+      else assertNotIn("QuotaError", gate);
     });
   }
 });
