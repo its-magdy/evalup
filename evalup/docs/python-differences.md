@@ -62,7 +62,7 @@ What can differ, and only this:
    `must_contain`/`must_not_contain` `/regex/` using either, in a case or a
    profile rule's `check:`, is a
    `validate_cases` error (`unsupported_regex`), and the runner refuses a
-   plan holding one, or an `invocation.result_pattern` using one (exit 2,
+   plan whose case holds one, or an `invocation.result_pattern` using one (exit 2,
    naming the case and the construct), so such a check is never left
    unscored where Python scored it. Elsewhere (`record_id_pattern`, a
    replay's patterns) it reads as an invalid regex, as each already

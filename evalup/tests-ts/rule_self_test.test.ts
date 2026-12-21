@@ -102,6 +102,7 @@ describe("TestRuleSelfTest", () => {
       [{ good, bad: [] }, "self_test.bad is an empty list, not a list of replies"],
       [{ good: [{ Total: 3 }], bad: [CLAIM] }, "self_test.good[0] is dict ({'Total': 3}), not a string: quote it"],
       [{ good, bad: [CLAIM, " "] }, "self_test.bad[1] is empty"],
+      [{ good: ["\ud800"], bad: [CLAIM] }, "self_test.good[0] holds a lone surrogate, which no answer.txt can hold"],
       [{ good, bad: [CLAIM], violating: ["x"] }, "self_test has keys nothing reads: ['violating']"],
     ];
     await subTests("shape", shapes, async ([block, says]) => {
@@ -131,6 +132,7 @@ describe("TestRuleSelfTest", () => {
         const message = only(findings, "unsupported_regex", "ERROR");
         assertIn("business_rules 'parcel': check.must_not_contain[1] (", message);
         assertIn(construct, message);
+        assertIn("the runner refuses a plan whose case copies it", message);
         const [bareRc, bare] = await lint({ check });
         assertEqual([bareRc, bare.map((f) => f.code)], [1, ["unsupported_regex", "rule_self_test_missing"]]);
       });

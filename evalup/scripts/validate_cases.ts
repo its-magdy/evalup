@@ -740,11 +740,11 @@ function entryRefused(entry: string): string | null {
 }
 
 /** The unsupported_regex ERROR, shared by a case's entries and a rule's check. */
-function refusedAdvice(where: string, construct: string): string {
+function refusedAdvice(where: string, construct: string, inCase = true): string {
   return `${where} uses ${construct}, ` +
     "which CPython's re accepts and evalup's regex engine does not " +
     "(docs/python-differences.md); the check would read 'invalid regex' instead of being scored, " +
-    "and the runner refuses the plan -- rewrite the entry without it";
+    `and the runner refuses ${inCase ? "the plan" : "a plan whose case copies it"} -- rewrite the entry without it`;
 }
 
 /** check_answer_entries: must_contain/must_not_contain must be LISTS OF STRINGS. */
@@ -2471,6 +2471,9 @@ function selfTestFaults(block: JsonValue): string[] {
       if (typeof reply !== "string") {
         faults.push(`self_test.${side}[${i}] is ${pyTypeName(reply)} (${pyRepr(reply)}), not a string: quote it in the YAML`);
       } else if (!isNonemptyStr(reply)) faults.push(`self_test.${side}[${i}] is empty`);
+      else if (!reply.isWellFormed()) {
+        faults.push(`self_test.${side}[${i}] holds a lone surrogate, which no answer.txt can hold`);
+      }
     });
   }
   const extra = keys(block).filter((k) => !inTuple(k, SELF_TEST_SIDES));
@@ -2581,7 +2584,7 @@ export function checkRuleBindings(
         const where = `${name}: check.${String(kind)}[${i}] (${pyRepr(entry)})`;
         if (FLAG_SUFFIX.match(entry)) rep.warn(null, "regex_flag_suffix", flagSuffixAdvice(where));
         const construct = entryRefused(entry);
-        if (construct !== null) rep.error(null, "unsupported_regex", refusedAdvice(where, construct));
+        if (construct !== null) rep.error(null, "unsupported_regex", refusedAdvice(where, construct, false));
       });
     }
     checkRuleSelfTest(rep, name, rule);
