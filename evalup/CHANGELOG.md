@@ -186,6 +186,21 @@ says when a release bumps it.
     cases included. A refusal gives a number for `--count` even with no
     cluster rate, and offers the short way: a hand fix and a regression run,
     without holdout evidence (F-319, F-323, F-325, F-326).
+- **A business rule's check is tried on sample replies.** A rule's `check:`
+  can carry `self_test: { good: [...], bad: [...] }` beside it, and
+  `evalup validate-cases --profile` tries the check on them with the
+  scorer's own matching: every good reply must pass every entry, every bad
+  one fail at least one. A miss, or an entry that cannot be scored, is an
+  error. A drafted regex had failed the honest reply and passed the false
+  claim, and nothing said so before it gated (F-313).
+  - **May fail a `--strict` job:** a rule whose `check:` has a `/regex/`
+    entry and no `self_test` now warns (`rule_self_test_missing`), and
+    `--strict` makes that an error. Plain strings do not warn.
+  - `unsupported_regex` covers a profile rule's `check:` entries too, not
+    only a case's.
+  - Docs: a rule about what a reply claims needs a tool check or a judged
+    criterion; an "every name is in the tool results" criterion must say
+    what is exempt (F-318).
 - **Smaller fixes from the same first-user test.** generate pre-approves
   the `test-generator` agent it delegates to, and analyze the
   `trace-analyzer` and `judge` it launches (headless, an unlisted launch is
