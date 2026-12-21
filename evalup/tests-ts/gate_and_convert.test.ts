@@ -454,6 +454,9 @@ describe("TestGate", () => {
       `timed out after 30s; killed its process group${note}`);
     assertEqual(of("timed out after 30s; killed its process group; stderr: jane"), "timed out after 30s");
     assertEqual(of(`the command exited 1; stderr: jane${note}`), "the command exited 1");
+    // An app's own text that imitates the sentence and holds parentheses is not taken for it.
+    assertEqual(of("the command exited 1; evalup failed to read its stdout (x) jane (y), so this may not be its own failure"),
+      "the command exited 1");
     // The gate prints the sentence whole, `crashed` included, inside its 160 characters.
     assertTrue([...`the command exited 120${note}, crashed`].length < 160);
   });
