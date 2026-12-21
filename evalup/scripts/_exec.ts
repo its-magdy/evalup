@@ -623,8 +623,7 @@ function longestForm(secrets: readonly Secret[]): number {
 function readFailures(out: Drain, err: Drain): string {
   return ([["stdout", out.error], ["stderr", err.error]] as const)
     .filter(([, why]) => why !== null)
-    .map(([name, why]) => `; evalup's read of its ${name} failed (${why}) and closed the pipe, so this may not be the ` +
-      "command's own failure")
+    .map(([name, why]) => `; evalup failed to read its ${name} (${why}), so this may not be its own failure`)
     .join("");
 }
 

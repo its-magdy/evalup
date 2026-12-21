@@ -447,14 +447,15 @@ describe("TestGate", () => {
 
   test("a withheld infra case keeps evalup's own failed read, and none of the app's text", () => {
     // F-314 (round 3): with the app's text withheld, "the command exited 120, crashed" alone would blame the app.
-    const note = "; evalup's read of its stdout failed ([Errno 5] Input/output error) and closed the pipe, so this " +
-      "may not be the command's own failure";
+    const note = "; evalup failed to read its stdout ([Errno 5] Input/output error), so this may not be its own failure";
     const of = (error: string): string => runnerDiagnostic(pd({ status: null, body: null, error, crashed: false }) as PyDict);
     assertEqual(of(`the command exited 120${note}; stderr: jane`), `the command exited 120${note}`);
     assertEqual(of(`timed out after 30s; killed its process group${note}; stderr: jane`),
       `timed out after 30s; killed its process group${note}`);
     assertEqual(of("timed out after 30s; killed its process group; stderr: jane"), "timed out after 30s");
     assertEqual(of(`the command exited 1; stderr: jane${note}`), "the command exited 1");
+    // The gate prints the sentence whole, `crashed` included, inside its 160 characters.
+    assertTrue([...`the command exited 120${note}, crashed`].length < 160);
   });
 
   test("test_a_run_outside_reports_shows_text_only_on_its_own_explicit_false", async () => {
@@ -503,8 +504,8 @@ describe("TestAnswerUnchecked", () => {
   const INTERRUPT = { layer: "answer", verdict: "unscored", reason: GAP };
   const OFF = { layer: "answer", verdict: "unscorable", blocked_by: "--layer routing" };
   const NONE = { layer: "answer", verdict: "n/a" };
-  const CAUSES = "left unscored (only the judge pass grades a rubric; a reply may hold no text, as on an approval " +
-    "interrupt; or the layer is off)";
+  const UNSCORED = "with an answer or rubric expectation left unscored";
+  const OTHER = "checked only another way (tools, route, result or HTTP status)";
 
   type Answer = Record<string, unknown>;
   interface Case {
@@ -569,8 +570,8 @@ describe("TestAnswerUnchecked", () => {
     assertEqual(splitlines(out).slice(0, 3), [
       `${RUN_ID}: PASS`,
       "  5 cases: 5 pass, 0 fail (0 gating), 0 unscored, 0 skipped",
-      "  4 of 5 passing case(s) had no answer check scored (canaries not counted): 3 with an expected answer or " +
-        `rubric ${CAUSES}; 1 with no answer expected`,
+      "  4 of 5 passing case(s) had no answer check scored (canaries not counted): 3 " +
+        `${UNSCORED}; 1 ${OTHER}`,
     ]);
     const [, json] = await runScript("gate.py", "--no-verify", "--json", path);
     assertNotIn("answer check", json);
@@ -578,7 +579,7 @@ describe("TestAnswerUnchecked", () => {
 
   test("a case that expects no answer is named apart, with no cause", () => {
     assertEqual(lineOf(writeRun([{ id: "c-1", answers: [NONE] }, { id: "c-2", answers: [PASSED] }])),
-      "1 of 2 passing case(s) had no answer check scored (canaries not counted): 1 with no answer expected");
+      `1 of 2 passing case(s) had no answer check scored (canaries not counted): 1 ${OTHER}`);
   });
 
   test("a failing, unscored or infra case is not a pass, so not counted", () => {
@@ -597,15 +598,15 @@ describe("TestAnswerUnchecked", () => {
     const line = lineOf(writeRun([{ id: "c-1", answers: [PASSED, INTERRUPT, INTERRUPT] },
       { id: "c-2", answers: [RUBRIC, RUBRIC, RUBRIC] }, { id: "c-3", answers: [PASSED, PASSED, PASSED] }]));
     assertEqual(line, "2 of 3 passing case(s) had no answer check scored, 1 of them only in some repeats (canaries " +
-      `not counted): 2 with an expected answer or rubric ${CAUSES}`);
+      `not counted): 2 ${UNSCORED}`);
   });
 
   test("a conversation counts only when no turn's answer was scored", () => {
     const turns = (a: Answer, b: Answer): Record<string, unknown> =>
       ({ "t1.http": { verdict: "pass" }, "t1.answer": a, "t2.answer": b, "t2.trajectory": { verdict: "pass" } });
     assertIsNone(lineOf(writeRun([{ id: "c-1", answers: [NONE], layers: turns(PASSED, INTERRUPT) }])));
-    assertIn("1 with an expected answer", lineOf(writeRun([{ id: "c-1", answers: [NONE], layers: turns(NONE, INTERRUPT) }])));
-    assertIn("1 with no answer expected", lineOf(writeRun([{ id: "c-1", answers: [NONE], layers: turns(NONE, NONE) }])));
+    assertIn(`1 ${UNSCORED}`, lineOf(writeRun([{ id: "c-1", answers: [NONE], layers: turns(NONE, INTERRUPT) }])));
+    assertIn(`1 ${OTHER}`, lineOf(writeRun([{ id: "c-1", answers: [NONE], layers: turns(NONE, NONE) }])));
   });
 
   test("without the case directories the count is a floor, and a row that may be a canary's is left out", () => {
@@ -617,6 +618,15 @@ describe("TestAnswerUnchecked", () => {
     const path = writeRun(cases);
     writeFileSync(join(path, "cases", "c-1", "verdict.json"), "{not json");
     assertTrue(lineOf(path)?.startsWith("at least 2 of 2 passing case(s)"));
+  });
+
+  test("no line means none: a pass that may be a canary's, with no verdict.json, is said when it is all there is", () => {
+    const noDir = ["c-1", "c-2"];
+    const line = lineOf(writeRun([{ id: "c-1", answers: [RUBRIC], gating: false }, { id: "c-2", answers: [PASSED] }],
+      { noDir, canaries: 1 }));
+    assertEqual(line, "cannot tell whether 1 passing case(s) had an answer check scored: no readable verdict.json " +
+      "(canaries may be among them)");
+    assertIsNone(lineOf(writeRun([{ id: "c-1", answers: [PASSED], gating: false }], { noDir, canaries: 1 })));
   });
 
   test("a sealed run's case directories stay closed", () => {

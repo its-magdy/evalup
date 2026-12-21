@@ -447,7 +447,7 @@ describe("TestHugeTimeout", () => {
 describe.skipIf(ex.libc === null)("TestAFailedReadIsNamed", () => {
   const EIO = 5;
   const note = (pipe: string, why = "[Errno 5] Input/output error"): string =>
-    `; evalup's read of its ${pipe} failed (${why}) and closed the pipe, so this may not be the command's own failure`;
+    `; evalup failed to read its ${pipe} (${why}), so this may not be its own failure`;
 
   function failing(pipe: "stdout" | "stderr", errno = EIO, reads = 0): ex.Libc {
     const real = ex.libc as ex.Libc;
@@ -625,8 +625,8 @@ describe("TestEndToEnd", () => {
     const gate = await run([...cli("gate"), fx.outDir("regression-20260901T120000Z")]);
     assertEqual(gate.code, 0, gate.stdout + gate.stderr);
     assertIn("  3 cases: 3 pass, 0 fail (0 gating), 0 unscored, 0 skipped\n  2 of 3 passing case(s) had no answer " +
-      "check scored (canaries not counted): 1 with an expected answer or rubric left unscored", gate.stdout);
-    assertIn("; 1 with no answer expected\n", gate.stdout);
+      "check scored (canaries not counted): 1 with an answer or rubric expectation left unscored", gate.stdout);
+    assertIn("; 1 checked only another way (tools, route, result or HTTP status)\n", gate.stdout);
   });
 
   test("test_a_wrong_tool_fails_and_a_wrong_answer_fails", async () => {

@@ -364,10 +364,9 @@ function piiRecorded(runDir: string): boolean | null {
 /** The runner-authored head of a response.json `error`: what follows it may be the app's. */
 const RUNNER_ERROR_HEAD = re.compile(
   String.raw`HTTP \d{3}$|(?:the command (?:exited -?\d+|killed by signal \d+)|timed out after [0-9.]+s` +
-    String.raw`(?:; killed its process group(?=; evalup's read of its ))?)` +
+    String.raw`(?:; killed its process group(?=; evalup failed to read its ))?)` +
     // evalup's own failed read of the command's output (_exec.ts readFailures), right after: no app text in it.
-    String.raw`(?:; evalup's read of its (?:stdout|stderr) failed \([^()]*\) and closed the pipe, so this may not ` +
-    String.raw`be the command's own failure)*`,
+    String.raw`(?:; evalup failed to read its (?:stdout|stderr) \([^()]*\), so this may not be its own failure)*`,
 );
 
 /** What the runner itself recorded about an infra case, with no app text: the runner-authored head of `error` (an
@@ -449,13 +448,17 @@ export function answerUnchecked(runDir: string, results: PyDict): string | null 
   let none = 0;
   let someRepeats = 0;
   let floor = false;
+  let unread = 0;
   for (const row of Array.isArray(rows) ? rows : []) {
     if (!isDict(row) || get(row, "verdict") !== PASS) continue;
     const caseId = get(row, "case_id");
     const doc = typeof caseId === "string" && unsafeCaseId(caseId) === null ? caseVerdict(runDir, caseId) : null;
     if (doc === null) {
       floor = true;
-      if (!noCanary && !truthy(get(row, "gating"))) continue;
+      if (!noCanary && !truthy(get(row, "gating"))) {
+        if (!answerState(get(row, "layers")).scored) unread += 1;
+        continue;
+      }
     } else if (truthy(get(doc, "canary"))) continue;
     const repeats = doc === null ? null : get(doc, "repeats");
     const states = Array.isArray(repeats) && repeats.length > 0
@@ -467,15 +470,15 @@ export function answerUnchecked(runDir: string, results: PyDict): string | null 
     else none += 1;
   }
   const n = expected + none;
-  if (n === 0) return null;
+  if (n === 0) {
+    return unread === 0 ? null : `cannot tell whether ${unread} passing case(s) had an answer check scored: no readable ` +
+      "verdict.json (canaries may be among them)";
+  }
   const parts: string[] = [];
   if (expected) {
-    parts.push(
-      `${expected} with an expected answer or rubric left unscored (only the judge pass grades a rubric; a reply ` +
-        "may hold no text, as on an approval interrupt; or the layer is off)",
-    );
+    parts.push(`${expected} with an answer or rubric expectation left unscored`);
   }
-  if (none) parts.push(`${none} with no answer expected`);
+  if (none) parts.push(`${none} checked only another way (tools, route, result or HTTP status)`);
   return `${floor ? "at least " : ""}${n} of ${pyStr(isDict(summary) ? get(summary, "passes") : null)} passing ` +
     `case(s) had no answer check scored${someRepeats ? `, ${someRepeats} of them only in some repeats` : ""} ` +
     `(canaries not counted): ${parts.join("; ")}`;

@@ -159,6 +159,19 @@ says when a release bumps it.
   or whose tool calls are listed beside the error, can pass (F-317); and an
   `aliases` entry for `<model attribute absent>` prices the calls (F-324). Both sketches
   catch an exception as the page asks. Docs and tests only.
+- **Messages that say what a number leaves out.** No verdict, rate, exit
+  code or `results.json` field changes.
+  - `evalup gate` says how many passing cases had no answer check scored,
+    when any did, and names apart those checked only another way (tools,
+    route, result or HTTP status). Canaries are not counted; at k > 1 any
+    repeat counts (F-316).
+  - `evalup pin-baseline` names the cases with no pass or fail verdict in
+    the pinned run, which a later diff cannot show improving (F-315).
+  - An exec call's error says when evalup itself failed to read the
+    command's stdout or stderr, with the errno, so it is not taken for the
+    app's crash. A diagnostic: why such a read failed is unproven (F-314).
+  - `evalup make-plan --mode targeted` names the canaries its selection
+    leaves out (F-161).
 - **Smaller fixes from the same first-user test.** generate pre-approves
   the `test-generator` agent it delegates to, and analyze the
   `trace-analyzer` and `judge` it launches (headless, an unlisted launch is
