@@ -55,7 +55,10 @@ invocation:
   (`otlp-file`, `jaeger`) is refused in exec mode. Each call may also
   carry `id` and `result` (the tool's output: the authz layer reads ids in
   it), and the object a top-level `usage` (`{"input_tokens": ...,
-  "output_tokens": ...}`) for the cost layer.
+  "output_tokens": ...}`) for the cost layer. No model is read from the
+  reply, so `evalup score-cost` withholds the dollars until `prices.json`
+  has `"aliases": {"<model attribute absent>": "your-model"}` (the key is
+  literal). That alias prices every call, so it suits a one-model app only.
 
 ## The shim's contract
 
@@ -68,12 +71,17 @@ process group is killed) or more than 16 MiB on stdout.
   says so (`{"text": ..., "route": "denied"}`) and declare
   `route_from_response: route`. There is no status code: a non-zero exit is
   always a crash, and a `status` field is just body data.
+- **Import the app's own run config and limits; never copy their values**
+  (a step limit, a timeout, a model name), or a fix in the app will not show
+  in evalup.
 - **An app exception: one line on stderr, then a non-zero exit.** Write
-  `<Type>: <message>` without the traceback (`evalup gate` shows the first
-  160 characters of `the command exited 1; stderr: ...`) and exit 1; an
-  unreachable backend too. After the retries the case is `infra_error`
-  marked `crashed` (on `noise` and `adversarial-refusal` cases that counts
-  toward `crash_rate`), `response.json`'s `error` holds the line, and
+  `<Type> after <tools called so far>: <message>` without the traceback and
+  exit 1; an unreachable backend too. The tools come before the message
+  because `evalup gate` shows only the first 160 characters of `error: the
+  command exited 1; stderr: ...`. Give each name once, without arguments,
+  and leave out a name that carries user data. After the retries the case is
+  `infra_error` marked `crashed` (on `noise` and `adversarial-refusal` cases
+  that counts toward `crash_rate`), `response.json`'s `error` holds the line, and
   `evalup gate` prints it beside the infra rate, but only when the run's
   `manifest.yaml` records `data_may_contain_pii: false` (the adapter
   declared `data.may_contain_pii: false`; on `--resume`, the resumed run
@@ -81,10 +89,14 @@ process group is killed) or more than 16 MiB on stdout.
   exited 1`, plus, only when the declaration is unknown (undeclared), a
   hint to declare it. Declare `false` only if the app's errors never carry
   user data, since the gate's output lands in CI logs.
-- **Exit 0 with `{"error": ...}` and no answer is not seen as a failure.**
-  It is a 200 response: the answer layer is `unscored`, the case usually
-  `unscored` too, and the error stays in `response.json`'s body. Not infra,
-  so `evalup gate` quotes nothing.
+- **Never report an exception as exit 0 with `{"error": ...}`.** It is a 200
+  response, so it is not retried or marked `crashed`, and the answer layer is
+  `unscored`. With `traces.source: response` and no tool-call list, a case
+  that asserts `expect.tools`, `args` or `authz` is `infra_incomplete`, and
+  `evalup gate` quotes the body's `error` under the same declaration (else
+  just `HTTP 200`). Any other case is usually `unscored`, and the gate quotes
+  nothing. With a `tool_calls` list beside the error, the tool checks score
+  it, and the crash can pass.
 - There is no status code, so `route_from_status` is refused, and a case
   expecting any `expect.http.status` but 200 is skipped: generate asserts
   the route instead.

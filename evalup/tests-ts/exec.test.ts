@@ -628,12 +628,12 @@ describe("TestFailuresAreInfra", () => {
 });
 
 // exec.md's two ways a shim reports the app's own exception, end to end through the runner and `evalup gate`, so
-// the page tracks what they are recorded as (round 3, F-306; no classification changed here).
+// the page tracks what they are recorded as (round 3, F-306, F-317, F-322; no classification changed here).
 describe("TestTheExceptionRecipe", () => {
   const { fx, execPlan } = execRunnerCase();
 
-  const runAndGate = async (flags: string[]) => {
-    const plan = execPlan(["--misbehave", "raw", ...flags]);
+  const runAndGate = async (flags: string[], opts: Parameters<typeof execPlan>[1] = {}) => {
+    const plan = execPlan(["--misbehave", "raw", ...flags], opts);
     for (const [k, v] of Object.entries({ max_attempts: 1, backoff_s: [] })) put(dict(plan, "execution"), k, v);
     const [rc, , proc] = await fx.invoke(plan);
     assertEqual(rc, 0, proc.stdout + proc.stderr);
@@ -663,6 +663,34 @@ describe("TestTheExceptionRecipe", () => {
     assertNotIn("infra: ", gate);
     assertNotIn("GraphRecursionError", gate);
   });
+
+  test("test_the_tools_named_before_the_message_survive_the_gates_cut", async () => {
+    const [, , gate] = await runAndGate(["--raw-stderr", "QuotaError after lookup_order, send_reply: {pad:200}\n",
+      "--code", "1"]);
+    assertIn("stderr: QuotaError after lookup_order, send_reply: xxx", gate);
+    assertIn("\u2026\n", gate);
+  });
+
+  // The same exit-0 error under traces.source: response: what it is recorded as turns on the tool-call list and on
+  // whether the case asserts tools. The last row is why the page says never to do it.
+  const ERROR = { error: "QuotaError: daily quota spent" };
+  const CALLS = { tool_calls: [{ name: "lookup_order", arguments: {} }] };
+  for (const [name, body, assertsTools, verdict, quoted] of [
+    ["no_list_and_a_tool_check_is_infra_incomplete_and_quoted", ERROR, true, "infra_incomplete", true],
+    ["no_list_and_no_tool_check_is_unscored_and_unquoted", ERROR, false, "unscored", false],
+    ["a_list_beside_the_error_passes_the_case", { ...ERROR, ...CALLS }, true, "pass", false],
+  ] as const) {
+    test(`test_exit_0_with_an_error_under_source_response_${name}`, async () => {
+      const c = makeCase("c-0001");
+      if (assertsTools) put(dict(c, "expect"), "tools", { subset: ["lookup_order"] });
+      const [recorded, response, gate] = await runAndGate(["--raw-stdout", JSON.stringify(body)],
+        { cases: [c], tools: true });
+      assertEqual(at(recorded, "verdict"), verdict);
+      assertEqual(at(recorded, "layers", "answer", "verdict"), "unscored");
+      assertFalse(at(response, "crashed"));
+      (quoted ? assertIn : assertNotIn)("  infra: c-0001 \u2014 app error: QuotaError: daily quota spent\n", gate);
+    });
+  }
 });
 
 describe("TestPreflight", () => {
