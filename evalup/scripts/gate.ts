@@ -456,7 +456,7 @@ export function answerUnchecked(runDir: string, results: PyDict): string | null 
     if (doc === null) {
       floor = true;
       if (!noCanary && !truthy(get(row, "gating"))) {
-        if (!answerState(get(row, "layers")).scored) unread += 1;
+        unread += 1;
         continue;
       }
     } else if (truthy(get(doc, "canary"))) continue;
@@ -464,7 +464,10 @@ export function answerUnchecked(runDir: string, results: PyDict): string | null 
     const states = Array.isArray(repeats) && repeats.length > 0
       ? repeats.map((r) => answerState(isDict(r) ? get(r, "layers") : null))
       : [answerState(get(doc ?? row, "layers"))];
-    if (states.every((s) => s.scored)) continue;
+    if (states.every((s) => s.scored)) {
+      if (doc === null) unread += 1; // the row is the first repeat's alone
+      continue;
+    }
     if (states.some((s) => s.scored)) someRepeats += 1;
     if (states.some((s) => s.declared)) expected += 1;
     else none += 1;

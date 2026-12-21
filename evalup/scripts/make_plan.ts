@@ -115,11 +115,12 @@ function select(cases: readonly Dict[], split: string, tag: string | null): Dict
   return chosen;
 }
 
-/** The note naming the suite's canaries a targeted selection leaves out, or null when it leaves none. */
+/** The note naming the suite's canaries a targeted selection leaves out, or null when it leaves none. A case also
+ * tagged `holdout` (a suite the validator refuses) is sealed, so its id is never read here. */
 function droppedCanaries(all: Dict[], chosen: Dict[], tag: string, split: string, failingIn: string | null): string | null {
   const isCanary = (c: Dict): boolean => {
     const s = get(c, "split");
-    return Array.isArray(s) && inList("canary", s);
+    return Array.isArray(s) && inList("canary", s) && !inList("holdout", s);
   };
   const canaries = all.filter(isCanary);
   const kept = chosen.filter(isCanary).length;
@@ -129,7 +130,7 @@ function droppedCanaries(all: Dict[], chosen: Dict[], tag: string, split: string
   return `this targeted selection (split ${pyRepr(split)}, tag ${pyRepr(tag)}${failingIn ? ", --failing-in" : ""}) ` +
     `leaves out ${dropped.length} of the suite's ${canaries.length} canary case(s): ` +
     [...dropped.slice(0, 5), ...(more > 0 ? [`and ${more} more`] : [])].join(", ") +
-    (kept > 0 ? `; ${kept} still check(s) the harness` : "; no canary checks the harness on this run");
+    (kept > 0 ? `; ${kept} selected` : "; no canary checks the harness on this run");
 }
 
 /** failing_ids(run_dir, dataset_version, notes=None): ids that run scored `fail`, or null when it is not

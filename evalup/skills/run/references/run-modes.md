@@ -68,8 +68,8 @@ No mode flag behaves as `regression` (full suite, hard gate). There is no
   defect. The gate line's `unscored` counts cases whose verdict is
   `unscored`, never layer rows, so it can read 0 beside such passes;
   `evalup gate` says how many in a line of its own, "N of P passing case(s)
-  had no answer check scored" (any repeat counts; canaries do not; no line
-  means none; a holdout run prints none). Quote it in the report as "passed
+  had no answer check scored" (any repeat counts; canaries do not; "cannot tell"
+  when case files are missing; no line means none; a holdout run prints none). Quote it in the report as "passed
   with the answer unchecked", with the reason from `verdict.json`'s `answer`
   row (`repeats[].layers` at k > 1).
 - **Gate**: hard. The CI step exits nonzero on gating failures — this is the
@@ -95,7 +95,8 @@ No mode flag behaves as `regression` (full suite, hard gate). There is no
   this mode; it has no default "everything" behavior (that is what
   `regression` is for).
 - **Canaries are filtered like any case**: one that does not match the tag
-  (or, under `--failing-in`, did not fail) is not run. `make_plan.ts` names
+  (or that `--failing-in` drops, when that run is comparable and a tagged case
+  failed in it) is not run. `make_plan.ts` names
   the ones left out in `notes`; with none left, `evalup gate` prints no
   canary line, so say in the report that no canary checked the harness.
 - **`--filter-failing`**: add this to further restrict the (already

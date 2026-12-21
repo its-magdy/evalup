@@ -82,7 +82,10 @@ process group is killed) or more than 16 MiB on stdout.
   command exited 1; stderr: ...`. Give each name once, without arguments,
   and leave out a name that carries user data. Cut the line at 1,000
   characters: past 2,000 the runner keeps only the end. The message is stored
-  in the run's files as the app wrote it, so strip what must not be there. After the retries the case is
+  in the run's files as the app wrote it, so strip what must not be there. When evalup itself failed to read the
+  command's output, it says so between the two (`exited 1; evalup failed to
+  read its stdout ([Errno 5] ...)`), withheld text or not: that is no proof of
+  why the command exited. After the retries the case is
   `infra_error` marked `crashed` (on `noise` and `adversarial-refusal` cases
   that counts toward `crash_rate`), `response.json`'s `error` holds the line, and
   `evalup gate` prints it beside the infra rate, but only when the run's

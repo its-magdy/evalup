@@ -896,7 +896,7 @@ async function runInner(
   if (!isDict(parsed)) {
     throw new ExecFailure(
       "transport",
-      `stdout is JSON but not an object (got ${pyTypeName(parsed)}); print {"text": ...}`,
+      `stdout is JSON but not an object (got ${pyTypeName(parsed)}); print {"text": ...}${readFailed}`,
     );
   }
   return pyDict<JsonValue>({ status: 200, body: parsed, latency_s: latency, headers: pyDict<JsonValue>({}), set_cookies: [] });

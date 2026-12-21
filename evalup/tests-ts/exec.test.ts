@@ -498,6 +498,9 @@ describe.skipIf(ex.libc === null)("TestAFailedReadIsNamed", () => {
     expect(half.kind).toBe("transport");
     expect(half.message).toContain("stdout is not one JSON document");
     expect(half.message.endsWith(`Logs go to stderr${note("stdout")}`)).toBe(true);
+    const list = await failure(sh("printf '[]'", failing("stdout", EIO, 1)));
+    expect(list.kind).toBe("transport");
+    expect(list.message.endsWith(`(got list); print {"text": ...}${note("stdout")}`)).toBe(true);
     const late = await failure(sh("sleep 30", failing("stdout"), 0.5));
     expect([late.kind, late.message]).toEqual(["timeout",
       `timed out after 0.5s; killed its process group${note("stdout")}`]);

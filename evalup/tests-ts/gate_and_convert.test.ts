@@ -627,9 +627,11 @@ describe("TestAnswerUnchecked", () => {
     const noDir = ["c-1", "c-2"];
     const line = lineOf(writeRun([{ id: "c-1", answers: [RUBRIC], gating: false }, { id: "c-2", answers: [PASSED] }],
       { noDir, canaries: 1 }));
-    assertEqual(line, "cannot tell whether 1 passing case(s) had an answer check scored: no readable verdict.json " +
+    assertEqual(line, "cannot tell whether 2 passing case(s) had an answer check scored: no readable verdict.json " +
       "(canaries may be among them)");
-    assertIsNone(lineOf(writeRun([{ id: "c-1", answers: [PASSED], gating: false }], { noDir, canaries: 1 })));
+    // results.json's row is the first repeat's: with no verdict.json the other two may be unchecked.
+    assertTrue(lineOf(writeRun([{ id: "c-1", answers: [PASSED, INTERRUPT, INTERRUPT] }], { noDir }))
+      ?.startsWith("cannot tell whether 1 passing case(s)"));
   });
 
   test("a sealed run's case directories stay closed", () => {
@@ -1277,10 +1279,29 @@ describe("TestMakePlan", () => {
     mkdirSync(prior, { recursive: true });
     const version = at(loads(readText(planPath)), "manifest_extra", "dataset_version");
     writeFileSync(join(prior, "manifest.yaml"), dumps(pd({ dataset_version: version, scoring_version: 1 })));
-    writeFileSync(join(prior, "verdicts.jsonl"), dumps(pd({ case_id: a, verdict: "fail" })) + "\n");
+    writeFileSync(join(prior, "verdicts.jsonl"), dumps(pd({ case_id: a, verdict: "fail" })) + "\n" +
+      dumps(pd({ case_id: b, verdict: "pass" })) + "\n");
     [notes] = await make("--mode", "targeted", "--tag", "shifts", "--failing-in", prior);
     assertEqual(notes, ["this targeted selection (split 'full', tag 'shifts', --failing-in) leaves out 1 of the " +
-      `suite's 2 canary case(s): ${b}; 1 still check(s) the harness`]);
+      `suite's 2 canary case(s): ${b}; 1 selected`]);
+    // The plan's bytes do not know of the canaries left out: the same suite without the tag gives the same plan.
+    const runId = ["--run-id", "targeted-20260901T120000Z"];
+    await make("--mode", "targeted", "--tag", "invoices", ...runId);
+    const tagged = readText(planPath);
+    const plain = withCases((all) => {
+      for (const c of all.slice(0, 2)) c.set("split", ["smoke", "full"]);
+    });
+    const [rc, out] = await runScript("make_plan.py", plain, "--state-dir", state, "--mode", "targeted", "--tag",
+      "invoices", ...runId, "-o", planPath);
+    assertEqual([rc, at(loads(out), "notes")], [0, []]);
+    assertEqual(readText(planPath), tagged);
+    // A case tagged both canary and holdout is sealed: its id is not named.
+    const sealedToo = withCases((all) => {
+      (all[0] as PyDict).set("split", ["full", "canary", "holdout"]);
+    });
+    const [, sealedOut, sealedErr] = await runScript("make_plan.py", sealedToo, "--state-dir", state, "--mode", "targeted",
+      "--tag", "invoices", ...runId, "-o", planPath);
+    assertNotIn(a, sealedOut + sealedErr);
   });
 
   test("test_holdout_gets_the_ledger_and_regression_does_not", async () => {
