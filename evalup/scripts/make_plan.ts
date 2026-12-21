@@ -115,6 +115,23 @@ function select(cases: readonly Dict[], split: string, tag: string | null): Dict
   return chosen;
 }
 
+/** The note naming the suite's canaries a targeted selection leaves out, or null when it leaves none. */
+function droppedCanaries(all: Dict[], chosen: Dict[], tag: string, split: string, failingIn: string | null): string | null {
+  const isCanary = (c: Dict): boolean => {
+    const s = get(c, "split");
+    return Array.isArray(s) && inList("canary", s);
+  };
+  const canaries = all.filter(isCanary);
+  const kept = chosen.filter(isCanary).length;
+  const dropped = canaries.filter((c) => !chosen.includes(c)).map((c) => pyStr(get(c, "id")));
+  if (dropped.length === 0) return null;
+  const more = dropped.length - 5;
+  return `this targeted selection (split ${pyRepr(split)}, tag ${pyRepr(tag)}${failingIn ? ", --failing-in" : ""}) ` +
+    `leaves out ${dropped.length} of the suite's ${canaries.length} canary case(s): ` +
+    [...dropped.slice(0, 5), ...(more > 0 ? [`and ${more} more`] : [])].join(", ") +
+    (kept > 0 ? `; ${kept} still check(s) the harness` : "; no canary checks the harness on this run");
+}
+
 /** failing_ids(run_dir, dataset_version, notes=None): ids that run scored `fail`, or null when it is not
  * comparable. */
 function failingIds(runDir: string, datasetVersion: JsonValue, notes: string[] | null = null): PyDict<true, PyKey> | null {
@@ -540,6 +557,15 @@ export function main(argv: string[]): number {
         (tag ? ` and tag ${pyRepr(tag)}` : "") +
         `; the suite's splits are ${sorted.length > 0 ? pyRepr(sorted) : "absent"}`,
     );
+  }
+  if (mode === "targeted") {
+    // F-161: a canary is a case like any other to the filters, so a targeted run may check the harness with none, and
+    // evalup gate then prints no canary line at all. Said here, on stdout and stderr only: never in the plan.
+    const note = droppedCanaries(allCases, cases, tag as string, split, failingIn);
+    if (note !== null) {
+      printStderr(note);
+      notes.push(note);
+    }
   }
 
   let matrix = converted.get("capability_matrix") as JsonValue;

@@ -1236,6 +1236,40 @@ describe("TestMakePlan", () => {
     assertIn("--tag", at(p, "error"));
   });
 
+  test("a targeted plan names the canaries it leaves out", async () => {
+    // F-161: --tag dropped the canaries with `notes: []`. A note only: the plan's bytes are the same but for its id.
+    const converted = withCases((cases) => {
+      for (const c of cases.slice(0, 2)) c.set("split", ["smoke", "full", "canary"]); // both of unit `shifts`
+    });
+    const cases = at(loads(readText(converted)), "cases") as PyDict[];
+    const [a, b] = cases.map((c) => get(c, "id") as string);
+    const planPath = join(tmp, "plan.json");
+    const make = async (...argv: string[]): Promise<[string[], string]> => {
+      const [rc, out, err] = await runScript("make_plan.py", converted, "--state-dir", state, ...argv, "-o", planPath);
+      assertEqual(rc, 0, out + err);
+      assertNotIn("leaves out", readText(planPath));
+      return [at(loads(out), "notes") as string[], err];
+    };
+    let [notes, err] = await make("--mode", "targeted", "--tag", "invoices");
+    assertEqual(notes, ["this targeted selection (split 'full', tag 'invoices') leaves out 2 of the suite's 2 canary " +
+      `case(s): ${a}, ${b}; no canary checks the harness on this run`]);
+    assertIn(notes[0], err);
+    // Selected with the tag, or a mode that selects by split alone: nothing to say.
+    for (const argv of [["--mode", "targeted", "--tag", "shifts"], ["--mode", "smoke"], ["--mode", "regression"]]) {
+      [notes, err] = await make(...argv);
+      assertEqual(tuple(notes, err), tuple([], ""));
+    }
+    // --failing-in drops the canary that passed.
+    const prior = join(state, "reports", "regression-20260901T120000Z");
+    mkdirSync(prior, { recursive: true });
+    const version = at(loads(readText(planPath)), "manifest_extra", "dataset_version");
+    writeFileSync(join(prior, "manifest.yaml"), dumps(pd({ dataset_version: version, scoring_version: 1 })));
+    writeFileSync(join(prior, "verdicts.jsonl"), dumps(pd({ case_id: a, verdict: "fail" })) + "\n");
+    [notes] = await make("--mode", "targeted", "--tag", "shifts", "--failing-in", prior);
+    assertEqual(notes, ["this targeted selection (split 'full', tag 'shifts', --failing-in) leaves out 1 of the " +
+      `suite's 2 canary case(s): ${b}; 1 still check(s) the harness`]);
+  });
+
   test("test_holdout_gets_the_ledger_and_regression_does_not", async () => {
     const converted = withCases((cases) => {
       (cases[0] as PyDict).set("split", ["holdout"]);

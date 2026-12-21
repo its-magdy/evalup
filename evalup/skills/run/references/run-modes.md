@@ -94,6 +94,10 @@ No mode flag behaves as `regression` (full suite, hard gate). There is no
   nothing the day a case is reclassified. `--tag <component>` is required for
   this mode; it has no default "everything" behavior (that is what
   `regression` is for).
+- **Canaries are filtered like any case**: one that does not match the tag
+  (or, under `--failing-in`, did not fail) is not run. `make_plan.ts` names
+  the ones left out in `notes`; with none left, `evalup gate` prints no
+  canary line, so say in the report that no canary checked the harness.
 - **`--filter-failing`**: add this to further restrict the (already
   tag-filtered) set to cases that scored `fail` on the most recent
   *comparable* prior run for that tag (same `dataset_version` AND same
