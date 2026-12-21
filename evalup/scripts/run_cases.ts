@@ -44,10 +44,11 @@ import {
   REGEX_TIMEOUT_S,
   RUN_ID_RE,
   SCHEMA_VERSION,
-  REPIN_HINT,
-  RESEAL_HINT,
   SCORING_VERSION,
+  THIS_EVALUP,
   addVersionFlag,
+  cannotResumeDir,
+  cannotResume,
   conversationTurns,
   refusedRegexEntries,
   infraRate,
@@ -62,6 +63,7 @@ import {
   rmtreeIgnoreErrors,
   runBounded,
   scoringComparison,
+  scoringHint,
   scriptArgv,
   secretForms,
   skipStdioFinalize,
@@ -3997,14 +3999,8 @@ export class Runner {
     if (!pyEq(get(manifest, "plan_sha256"), this.planSha256)) {
       badInput(`plan changed since ${pyStr(sub(this.plan, "run_id"))} started; start a new run id`);
     }
-    const [comparable, mismatch] = scoringComparison(manifest, new PyDict<JsonValue>([
-      ["scoring_version", SCORING_VERSION], ["harness_version", HARNESS_VERSION],
-    ]));
-    if (!comparable) {
-      badInput(`--resume: ${pyStr(sub(this.plan, "run_id"))} was started under different verdict rules ` +
-        `(${(mismatch as string).replace("baseline", "started at")}); resuming would mix verdicts graded under two ` +
-        "scoring versions in one run. Start a new run id");
-    }
+    const why = cannotResume(manifest);
+    if (why !== null) badInput(`--resume: ${pyStr(sub(this.plan, "run_id"))} ${why}`);
 
     const done = new PyDict<JsonValue>();
     const listing = osPath.isdir(this.casesDir) ? sortedStrs(readdirSync(this.casesDir)) : [];
@@ -5077,9 +5073,7 @@ export function validateBaseline(plan: Dict, path: string): string | null {
   }
   const m = manifest;
   const mismatches: string[] = [];
-  const [, scoringMismatch, warning] = scoringComparison(m, new PyDict<JsonValue>([
-    ["scoring_version", SCORING_VERSION], ["harness_version", HARNESS_VERSION],
-  ]));
+  const [, scoringMismatch, warning] = scoringComparison(m, THIS_EVALUP);
   for (const [key, ours] of [
     ["dataset_version", aget(orDict(get(plan, "manifest_extra")), "dataset_version")],
     ["k", sub(plan, "k")],
@@ -5099,7 +5093,7 @@ export function validateBaseline(plan: Dict, path: string): string | null {
     badInput(`baseline run ${pyRepr(get(m, "run_id"))} is not comparable to this one -- ${mismatches.join("; ")}. A ` +
       "different dataset or scoring version changes what a verdict MEANS, and a different k pairs pass^k " +
       "verdicts computed over different numbers of trials." + (scoringMismatch === null ? ""
-        : pyEq(sub(plan, "selecting_split"), HOLDOUT_SPLIT) ? ` ${RESEAL_HINT}` : ` ${REPIN_HINT}`), extra);
+        : ` ${scoringHint(m, THIS_EVALUP, pyEq(sub(plan, "selecting_split"), HOLDOUT_SPLIT))}`), extra);
   }
   if (warning) writeStderr(`baseline comparability warning: ${warning}\n`);
   return warning;
@@ -5154,7 +5148,9 @@ export async function run(plan: JsonValue, outDir: string, resume = false, dryRu
   if (resume) {
     if (!existing) badInput(`--resume: ${outDir} is empty or absent; there is no run here to resume`);
   } else if (existing) {
-    badInput(`--out ${outDir} is not empty; pass --resume to continue that run, or choose a new run id`);
+    const why = cannotResumeDir(outDir);
+    badInput(`--out ${outDir} is not empty; ` + (why === null
+      ? "pass --resume to continue that run, or choose a new run id" : `the run there ${why}`));
   }
 
   if (notBefore !== null) {

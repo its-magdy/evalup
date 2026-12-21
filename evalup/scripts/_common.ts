@@ -91,13 +91,14 @@ export const HARNESS_VERSION = "0.4.1";
 // The comparability key (#38). Two runs are comparable only at the same SCORING_VERSION.
 export const SCORING_VERSION = 2;
 
-// What a refused pair owes its reader: the way back to a comparable one.
+// What a refused pair owes its reader: the way back to a comparable one (scoringHint picks the one that applies).
 export const REPIN_HINT =
   "Runs of two scoring versions never compare: run `regression` again with this evalup, without a baseline, then " +
   "pin it (evalup pin-baseline reports/<run-id>).";
 export const RESEAL_HINT =
   "Holdout runs of two scoring versions never compare: measure a new noise pair on the unedited app with this evalup " +
-  "(evalup seal-record noise reports/<run-id>); its first run is the new champion run.";
+  "(evalup seal-record noise reports/<run-id>); its first run is the new champion run. The pair and a candidate take " +
+  "3 of the seal's 5 looks; with fewer left, reseal first (/evalup:analyze --unseal).";
 
 // The run-time judge's own rules (docs/judge-run.md SS7).
 export const JUDGE_VERSION = 1;
@@ -222,6 +223,80 @@ export function scoringComparison(theirs: unknown, ours: unknown): [boolean, str
     return `${pyRepr(key.items[1])} (inferred from harness_version ${pyRepr(get(record, "harness_version"))})`;
   };
   return [false, `${field}: baseline ${describe(t, ka, la)}, ` + `this run ${describe(o, kb, lb)}`, warning];
+}
+
+/** What this evalup records on every run it makes, for scoringComparison and scoringKey. */
+export const THIS_EVALUP: PyDict<JsonValue> = pyDict({
+  scoring_version: SCORING_VERSION,
+  harness_version: HARNESS_VERSION,
+});
+
+/** Which side of SCORING_VERSION a run record is on. One keyed on its release alone, or malformed, is "older": like
+ * an old run, only a new one replaces it. */
+export function scoringAge(record: unknown): "older" | "current" | "newer" {
+  const [key] = scoringKey(record);
+  if (key.items[0] !== "scoring") return "older";
+  const version = key.items[1] as number | bigint;
+  return version > SCORING_VERSION ? "newer" : version < SCORING_VERSION ? "older" : "current";
+}
+
+/** What a run record was scored at, in words. */
+export function scoredAt(record: unknown): string {
+  const [key, legacy] = scoringKey(record);
+  if (key.items[0] === "malformed") return `no readable scoring version: ${key.items[1] as string}`;
+  if (key.items[0] === "harness") return `harness_version ${pyRepr(key.items[1])}, whose scoring version is unknown`;
+  const from = legacy ? ` (inferred from harness_version ${pyRepr(get(record as PyDict<unknown, PyKey>, "harness_version"))})` : "";
+  return `scoring_version ${pyStr(key.items[1])}${from}`;
+}
+
+/** What to do about a baseline and a run scored at two versions: which side is the old one decides it. */
+export function scoringHint(baseline: unknown, run: unknown, holdout = false): string {
+  const [theirs, ours] = [scoringAge(baseline), scoringAge(run)];
+  if (theirs === "newer" || ours === "newer") {
+    return `Runs of two scoring versions never compare: the ${theirs === "newer" ? "baseline" : "run being gated"} is ` +
+      "from a newer evalup than this one, so update evalup, then try again.";
+  }
+  if (holdout) return RESEAL_HINT;
+  if (theirs === "current") {
+    return "Runs of two scoring versions never compare, and the run being gated is the old one: run it again with this " +
+      "evalup (a new run id), or pass a baseline of its own scoring version.";
+  }
+  return (ours === "current" && malformedVersion(baseline) === null ? "The baseline is the old one. " : "") + REPIN_HINT;
+}
+
+/** Why this evalup cannot resume the run `manifest` belongs to, and the way on ("<the run> was started ..."), or
+ * null when its scoring version is this one's. Every place that recommends --resume asks this first. */
+export function cannotResume(manifest: unknown): string | null {
+  const age = scoringAge(manifest);
+  if (age === "current") return null;
+  const rec = isDict(manifest) ? (manifest as PyDict<unknown, PyKey>) : new PyDict<unknown, PyKey>();
+  const sealed = pyEq(get(rec, "mode"), "holdout") || pyEq(get(rec, "selecting_split"), "holdout");
+  return `was started under different verdict rules (${scoredAt(manifest)}; this evalup scores at scoring_version ` +
+    `${SCORING_VERSION}), so it cannot be resumed: one run never mixes two. Start a new run id with this evalup` +
+    (age === "newer" ? ", or update evalup to finish it." : ".") +
+    (sealed
+      ? " Its holdout look stays spent, and a new holdout run spends another of the seal's 5 (optimize needs 3: a new " +
+        "noise pair and a candidate); with too few left, reseal first (/evalup:analyze --unseal)."
+      : "");
+}
+
+/** A run directory's manifest.yaml, or null when there is none to read (its reader decides what that means). */
+export function runManifest(runDir: string): PyDict<JsonValue> | null {
+  const text = loadText(osPath.join(runDir, "manifest.yaml"), () => undefined);
+  if (text === null) return null;
+  try {
+    const doc = loads(text);
+    return isDict(doc) ? doc : null;
+  } catch (e) {
+    if (e instanceof PyValueError) return null;
+    throw e;
+  }
+}
+
+/** cannotResume for the run at `runDir`. With no manifest to read, null: the version is not what stops it. */
+export function cannotResumeDir(runDir: string): string | null {
+  const manifest = runManifest(runDir);
+  return manifest === null ? null : cannotResume(manifest);
 }
 
 /** judge_key: the ONE comparability key for judged verdicts, a PyTuple (judge_version, resolved model id,

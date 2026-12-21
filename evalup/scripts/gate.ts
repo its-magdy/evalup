@@ -23,8 +23,8 @@ import {
   osErrorStr,
   osPath,
   requireRange,
-  REPIN_HINT,
   scoringComparison,
+  scoringHint,
   scriptArgv,
   spawnEnv,
   unsafeCaseId,
@@ -538,7 +538,7 @@ export function loadBaselines(paths: string[], results: PyDict, verify: boolean,
     }
     const [comparable, mismatch, warning] = scoringComparison(base, results);
     if (!comparable) {
-      die(`bad input: --baseline ${pyRepr(runId)} is not comparable to this ` + `run -- ${pyStr(mismatch)}. ${REPIN_HINT}`);
+      die(`bad input: --baseline ${pyRepr(runId)} is not comparable to this ` + `run -- ${pyStr(mismatch)}. ${scoringHint(base, results)}`);
     }
     if (!pyEq(get(base, "dataset_version"), get(results, "dataset_version"))) {
       die(

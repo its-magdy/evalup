@@ -15,6 +15,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
+import { SCORING_VERSION } from "../scripts/_common.ts";
 import { type JsonValue, PyDict, dumps, loads } from "../scripts/_pyjson.ts";
 import { PyDateTime, split } from "../scripts/_pystr.ts";
 import { Runner, deepcopy, sha256Of, validatePlan } from "../scripts/run_cases.ts";
@@ -112,7 +113,11 @@ describe("WaitRunTest", () => {
   let tmp = "";
   const runId = "smoke-20260924T143704Z";
   let runDir = "";
-  const write = (name: string, obj: unknown): void => writeFileSync(join(runDir, name), dumps(obj));
+  /** A manifest carries the scoring version, as every run of this evalup does: without one it cannot be resumed. */
+  const write = (name: string, obj: unknown): void => {
+    if (name === "manifest.yaml") (obj as PyDict).set("scoring_version", SCORING_VERSION);
+    writeFileSync(join(runDir, name), dumps(obj));
+  };
 
   beforeEach(() => {
     tmp = mkdtempSync(join(tmpdir(), "evalup-wait-run-"));

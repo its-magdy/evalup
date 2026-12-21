@@ -10,6 +10,7 @@ import { ArgumentParser } from "./_argparse.ts";
 import {
   isMain,
   addVersionFlag,
+  cannotResumeDir,
   die,
   findExecutable,
   loadText,
@@ -247,7 +248,8 @@ export function main(argv: string[]): number {
     description:
       "Wait, in one bounded slice, for evalup run-cases to finalize " +
       "a run directory. Exit 0 finalized, 3 still running " +
-      "(call again), 4 the runner is gone (--resume it).",
+      "(call again), 4 the runner is gone (it prints `resume`, " +
+      "or `cannot_resume` for a run of another scoring version).",
   });
   addVersionFlag(ap);
   ap.addArgument("run_dir", { help: "the run directory (reports/<run-id>)" });
@@ -341,11 +343,16 @@ export function main(argv: string[]): number {
         runner_process: "gone",
         last_event: lastLogEvent(runDir),
         waited_s: waited(started),
-        resume: command,
       });
+      // A new run owes the limiter the same wait as a resume, so not_before is printed either way.
+      const why = cannotResumeDir(runDir);
+      if (why === null) out.set("resume", command);
+      else out.set("cannot_resume", `this run ${why}`);
       if (notBefore) out.set("not_before", notBefore);
-      if (!plan) out.set("plan_note", PLAN_NOTE);
-      out.set("holdout_look", "a resume spends no new one: the ledger " + "holds one row per run id");
+      if (why === null) {
+        if (!plan) out.set("plan_note", PLAN_NOTE);
+        out.set("holdout_look", "a resume spends no new one: the ledger " + "holds one row per run id");
+      }
       printStdout(dumps(out, { ensureAscii: false }));
       return RUNNER_GONE;
     }

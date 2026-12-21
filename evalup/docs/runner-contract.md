@@ -994,8 +994,7 @@ The plan's `gate` field is recorded in the manifest and otherwise unused here.
    the current plan's canonical JSON, exit 2: `plan changed since <run-id>
    started; start a new run id`. The manifest's scoring key
    (`_common.scoring_key`, §5.6's rule) must also equal this runner's, else
-   exit 2. A pre-field manifest whose release maps to
-   the current version resumes, with a stderr line saying so.
+   exit 2: a new run id, and a holdout run's look stays spent.
 2. Walk `<out>/cases/`. A case with a parseable `verdict.json` is **done** and is
    not re-invoked. A case directory without one is deleted and re-run. A
    conversation is one unit: an unfinished one is redone from turn 1.

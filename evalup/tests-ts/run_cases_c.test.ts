@@ -949,8 +949,8 @@ describe("TestResume", () => {
     editManifest({ scoring_version: null, harness_version: "0.1.0" });
     const [rc, payload] = await fx.invoke(plan, { extraArgv: ["--resume"] });
     assertEqual(rc, 2);
-    assertIn(`scoring_version: started at 1 (inferred from harness_version '0.1.0'), this run ` +
-      `${tsConst("SCORING_VERSION") as number}`, getIn(payload, "error"));
+    assertIn(`(scoring_version 1 (inferred from harness_version '0.1.0'); this evalup scores at scoring_version ` +
+      `${tsConst("SCORING_VERSION") as number})`, getIn(payload, "error"));
   });
 
   test("test_resume_of_a_pre_field_run_at_an_unknown_release_is_refused", async () => {

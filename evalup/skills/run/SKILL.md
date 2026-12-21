@@ -158,8 +158,8 @@ cases half paid for — so call `evalup wait-run reports/<run-id>` (same
 timeout; `--timeout-s` stops at 600) and repeat it while it exits 3. It
 exits 0 once the run is finalized (read §3 from the runner exit code it
 prints); 4 when no runner process exists — launch its printed `resume`
-likewise (offer it unless foretold; fill `<plan.json>` per its `plan_note`): it carries any needed `--not-before`, and spends no new
-holdout look. Report nothing from a run whose status is `running`.
+likewise (offer it unless foretold; fill `<plan.json>` per its `plan_note`): it carries any `--not-before`, and spends no new
+holdout look. A printed `cannot_resume`: quote it. Report nothing from a `running` run.
 
 ## 3. Read the exit code
 

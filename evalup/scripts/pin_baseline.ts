@@ -47,7 +47,7 @@ export function refusals(runDir: string, manifest: PyDict, results: PyDict, allo
     out.push(
       "results.json says status 'running': the run is still in " +
         "progress or its runner was killed (evalup wait-run tells " +
-        "which; resume it with evalup run-cases --resume)",
+        "which, and whether it can be resumed)",
     );
   } else if (status !== "ok") {
     out.push(`run status is ${pyRepr(status)}, not 'ok': not quotable, not a ` + "baseline");

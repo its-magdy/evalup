@@ -702,7 +702,7 @@ describe("TestBaselineGate", () => {
     const { summary: summaryExtra, ...rest } = extra;
     update(summary, (summaryExtra ?? {}) as Record<string, unknown>);
     const doc = pd({
-      run_id: runId, mode: split(runId, "-")[0], scoring_version: 3, harness_version: "0.1.0", dataset_version: 1,
+      run_id: runId, mode: split(runId, "-")[0], scoring_version: SCORING_VERSION, harness_version: "0.1.0", dataset_version: 1,
       cases: rows, summary, exit_code: 0,
     });
     update(doc, rest);
@@ -878,9 +878,13 @@ describe("TestBaselineGate", () => {
       assertEqual(rc, 2, show(out));
       assertIn("--baseline", at(out, "error"));
       if ("scoring_version" in extra) {
-        assertIn(`is not comparable to this run -- scoring_version: baseline ${pyStr(extra["scoring_version"])}, this run 3. ` +
-          "Runs of two scoring versions never compare: run `regression` again with this evalup, without a baseline, " +
-          "then pin it (evalup pin-baseline reports/<run-id>).", at(out, "error"));
+        const old = extra["scoring_version"] === 1;
+        assertIn(`is not comparable to this run -- scoring_version: baseline ${pyStr(extra["scoring_version"])}, this ` +
+          `run ${SCORING_VERSION}. ` + (old
+          ? "The baseline is the old one. Runs of two scoring versions never compare: run `regression` again with " +
+            "this evalup, without a baseline, then pin it (evalup pin-baseline reports/<run-id>)."
+          : "Runs of two scoring versions never compare: the baseline is from a newer evalup than this one, so " +
+            "update evalup, then try again."), at(out, "error"));
       }
     });
     assertEqual((await gate(current, [current]))[0], 2);
