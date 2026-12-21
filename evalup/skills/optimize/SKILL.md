@@ -137,6 +137,21 @@ figure guessed from tokens. A `priced` run with a `cache_warning` priced
 cached tokens at the input rate: quote it beside the figure. The budget is a stop condition (step 6), never a
 gate.
 
+**First, has evalup's scoring version changed?** Runs of two never compare.
+Before the estimate and before any look or edit, check the seal record
+(`evalup seal-record show reports`: `scoring_version_current`) and
+`reports/baseline.json`'s `scoring_version`, against the `(scoring N)` that
+`evalup seal-record --version` prints.
+- **The seal record is older** → its noise pair and champion run are void,
+  and the looks spent stay spent. This is a seal's first
+  iteration again: the estimate takes 3H, and step 4 needs 3 looks left for
+  the new pair and a candidate, else a reseal.
+- **The baseline is older** → before step 1, on the unchanged champion:
+  `/evalup:run --regression` without `--baseline-verdicts`, then
+  `evalup pin-baseline reports/<run-id>`. Add P to the estimate, and take
+  step 1's clusters and R from that run, not an older one.
+- Either is newer → stop: update evalup first.
+
 **Estimate an iteration before its first app call** — messages and wall
 time, printed, then "Proceed?" (skipped under a pre-approved budget). Build
 the regression plan (`--single-turn` as step 4 runs it), the plain
@@ -148,7 +163,8 @@ worst case) as the messages sum below; judge calls are not in it.
 With R, P and H their `app_calls_planned`:
 - messages = R + 3H on a seal's first iteration (step 4's noise pair plus
   the candidate's look; R + 2H when the seal record holds one noise run),
-  R + H after; + P when the candidate is kept. Worst case: the same sum
+  R + H after; + P when the candidate is kept, and + P for a re-pin after a
+  scoring change (above). Worst case: the same sum
   over each plan's `app_calls_max` (every call retried, `max_attempts`
   times).
 - time = messages × discover §4's per-request latency + every run's
@@ -318,7 +334,10 @@ With R, P and H their `app_calls_planned`:
      then the same for `<noise-b>`. A record with one noise run is a pair
      half done: run only the second. A holdout run id in the ledger but not in the record, whose
      `results.json` is still `running`, is a noise run cut off before its
-     entry: `--resume` it under that id (no new look), never start another.
+     entry: `evalup wait-run reports/<run-id>` prints its `resume` (that id,
+     no new look; never start another), or `cannot_resume` when an older
+     evalup started it. Then its look stays spent: start a fresh noise run
+     if the looks above are left, else a reseal is due.
    That is two looks per seal, spent before any candidate exists and even
    if none reaches the holdout — the price of never restoring and
    rebuilding the champion mid-loop.
@@ -356,8 +375,7 @@ With R, P and H their `app_calls_planned`:
      Read it first, with `evalup seal-record show reports`. It is **this seal's** when its `dataset_version`,
      `scoring_version` and `k` equal what the next holdout run's manifest
      will carry (a reseal bumps `dataset_version`, an evalup upgrade can bump
-     `scoring_version`: then the old pair is void and a new one costs two
-     looks) and every run it names has a `reports/` directory. It is not the ledger — the looks are still
+     `scoring_version`: Preconditions) and every run it names has a `reports/` directory. It is not the ledger — the looks are still
      the ledger's line count. **No record for this seal here, or one with a
      single noise run, means step 4's noise pair was not finished.** Never
      measure it with the edit applied — that measures the candidate: revert
@@ -374,6 +392,7 @@ With R, P and H their `app_calls_planned`:
      — not the runner's `comparison.json`, which has no noise floor:
      `evalup candidate gate --state-dir <state> --app <app> --id <id> reports/<champion>/verdicts_for_stats.jsonl reports/<candidate>/verdicts_for_stats.jsonl --noise-floor reports/<noise-a>/verdicts_for_stats.jsonl reports/<noise-b>/verdicts_for_stats.jsonl --candidate-looks <N>`,
      N = the length of `candidate_runs`, this one included.
+     It refuses runs of another seal, `k` or scoring version.
      It keeps on exact posterior P(improvement) ≥ 0.95 (the default; never
      pass a lower `--bayes-threshold` on the holdout) and delta > 0, and only
      when the noise pair covers every case the candidate changed and the

@@ -12,7 +12,7 @@ import { HARNESS_VERSION, SCORING_VERSION, THIS_EVALUP, cannotResume, scoredAt, 
 import { type JsonValue, type PyDict, dumps, loads } from "../scripts/_pyjson.ts";
 import { readText } from "../scripts/_pystr.ts";
 import { assertEqual, assertFalse, assertIn, assertNotIn, assertTrue, subTests } from "./support/assert.ts";
-import { type RunResult, SCRIPTS, cli, run, useCleanups } from "./support/proc.ts";
+import { ROOT, type RunResult, SCRIPTS, cli, run, useCleanups } from "./support/proc.ts";
 import { makeCase, makePlan, pd, runnerFixture } from "./support/runner.ts";
 import { tempDir } from "./fixtures/lane6-util.ts";
 import { at } from "./twins.ts";
@@ -195,6 +195,101 @@ describe("OldStateNewEvalup", () => {
     assertIn("Start a new run id with this evalup, or update evalup to finish it.", at(out, "cannot_resume"));
     assertIn("not_before", out);
   });
+
+  test("a whole upgrade: every old step refuses or guides, and the way it names works", async () => {
+    // The state an older evalup left: a pinned baseline, a whole noise pair, one candidate look, one cut-off holdout run.
+    writeFileSync(join(fx.tmp, "prompt.md"), "Be brief.\n");
+    const oldPin = await made("regression-20260901T120000Z");
+    const [noiseA, noiseB, oldCandidate, cut] = [
+      await made("holdout-20260901T130000Z"), await made("holdout-20260901T140000Z"),
+      await made("holdout-20260901T150000Z"), cutOff(await made("holdout-20260901T160000Z")),
+    ] as [string, string, string, string];
+    const ok = async (name: string, ...argv: (string | number)[]): Promise<JsonValue> => {
+      const [rc, out, proc] = await tool(name, ...argv);
+      assertEqual(rc, 0, proc.stdout + proc.stderr);
+      return out;
+    };
+    const refused = async (says: string, name: string, ...argv: (string | number)[]): Promise<void> => {
+      const [rc, out, proc] = await tool(name, ...argv);
+      assertEqual(rc, 2, `${name} ${argv.join(" ")}: ${proc.stdout}${proc.stderr}`);
+      assertIn(says, errorOf(out));
+    };
+    await ok("pin_baseline", oldPin, "--allow-ungated");
+    for (const [command, runDir] of [["noise", noiseA], ["noise", noiseB], ["candidate", oldCandidate]] as const) {
+      await ok("seal_record", command, runDir);
+    }
+    const oldRuns = [oldPin, noiseA, noiseB, oldCandidate, cut];
+    for (const runDir of oldRuns) scoredAtVersion(runDir, OLD);
+    edit(reports("baseline.json"), { scoring_version: OLD });
+    edit(reports("holdout-seal.json"), { scoring_version: OLD });
+    writeFileSync(join(fx.state, "datasets", "dataset.yaml"), "schema_version: 1\ndataset_version: 1\n");
+    assertEqual(looks(), 4);
+    const old = tree(fx.state);
+    const stats = (runDir: string): string => join(runDir, "verdicts_for_stats.jsonl");
+    const about = ["--state-dir", fx.state, "--app", fx.tmp, "--id"];
+    const decide = (id: string, champion: string, candidate: string, a: string, b: string): (string | number)[] =>
+      ["gate", ...about, id, stats(champion), stats(candidate), "--noise-floor", stats(a), stats(b), "--candidate-looks", 1];
+
+    // What optimize checks first: both are old, and the record still opens.
+    const show = await ok("seal_record", "show", reports());
+    assertEqual([at(show, "scoring_version_current"), at(show, "pair_whole")], [false, true]);
+    assertEqual(at(loads(readText(reports("baseline.json"))), "scoring_version"), OLD);
+    // Old runs still verify, and gate against their own.
+    await ok("run_cases", "--verify", oldPin);
+    await ok("gate", oldPin);
+    // The cut-off run: never resumed, by either road.
+    const [rc4, waited] = await tool("wait_run", cut, "--timeout-s", 5);
+    assertEqual(rc4, 4);
+    assertIn("Its holdout look stays spent", at(waited, "cannot_resume"));
+    const attempt = async (says: string, runId: string, ...extraArgv: string[]): Promise<void> => {
+      const [rc, payload, proc] = await fx.invoke(planOf(runId), { extraArgv });
+      assertEqual(rc, 2, proc.stdout + proc.stderr);
+      assertIn(says, errorOf(payload));
+    };
+    await attempt("cannot be resumed", "holdout-20260901T160000Z", "--resume");
+    // A diff against the old pin, and a candidate's look against the old champion, before any spend.
+    await attempt("The baseline is the old one. ", "regression-20260902T120000Z", "--baseline-verdicts", stats(oldPin));
+    await attempt("measure a new noise pair on the unedited app", "holdout-20260902T120000Z", "--baseline-verdicts",
+      stats(noiseA));
+    await refused("so no later run could be diffed against it", "pin_baseline", oldPin, "--allow-ungated");
+    for (const [command, runDir] of [["noise", noiseA], ["candidate", oldCandidate], ["keep", oldCandidate]] as const) {
+      await refused("Its look stays spent", "seal_record", command, runDir);
+    }
+    await refused("cannot be resumed", "seal_record", "noise", cut);
+    assertEqual(tree(fx.state), old, "a refusal wrote something");
+    await ok("candidate", "begin", ...about, "c1", "prompt.md");
+    await refused(`this evalup's is ${NEW}`, "candidate", ...decide("c1", noiseA, oldCandidate, noiseA, noiseB));
+    assertFalse(existsSync(join(fx.state, "candidates", "c1", "holdout-gate.json")));
+
+    // The way on. Four of five looks are spent, so it is the reseal: a new dataset_version, and the archive.
+    const oldLedger = readText(ledger());
+    const oldRecord = readText(reports("holdout-seal.json"));
+    writeFileSync(join(fx.state, "datasets", "dataset.yaml"), "schema_version: 1\ndataset_version: 2\n");
+    await ok("seal_record", "archive", fx.state);
+    assertEqual(readText(join(fx.state, "datasets", "holdout-looks-v1.jsonl")), oldLedger);
+    assertEqual(readText(reports("holdout-seal-v1.json")), oldRecord);
+    assertEqual(looks(), 0);
+    // A new pin on the unchanged champion, then the new pair, a candidate and the decision.
+    const newPin = await made("regression-20260903T120000Z", 2);
+    const pinned = await ok("pin_baseline", newPin, "--allow-ungated");
+    assertIn("regression-20260901T120000Z", dumps(pinned), "the pin it replaced is named");
+    await made("regression-20260904T120000Z", 2, "--baseline-verdicts", stats(newPin));
+    const [a, b] = [await made("holdout-20260903T130000Z", 2), await made("holdout-20260903T140000Z", 2)] as const;
+    await ok("seal_record", "noise", a);
+    await ok("seal_record", "noise", b);
+    const c = await made("holdout-20260903T150000Z", 2, "--baseline-verdicts", stats(a));
+    await ok("seal_record", "candidate", c);
+    // One old run among the new ones is still refused; the new four decide.
+    await refused(`(noise run): scoring_version ${OLD}`, "candidate", ...decide("c1", a, c, noiseA, b));
+    await ok("candidate", ...decide("c1", a, c, a, b));
+    assertIn("keep", loads(readText(join(fx.state, "candidates", "c1", "holdout-gate.json"))));
+    assertEqual(looks(), 3);
+
+    // Every file of every old run is what it was.
+    const now = new Set(tree(fx.state));
+    const names = oldRuns.map((runDir) => `reports/${runDir.split("/").at(-1) as string}/`);
+    for (const line of old) if (names.some((name) => line.startsWith(name))) assertTrue(now.has(line), line);
+  });
 });
 
 // Synthetic holdout runs: ten sealed cases, a candidate that fixes nine of them.
@@ -334,5 +429,35 @@ describe("OneSealAtOneVersion", () => {
     [rc, out] = await tool("seal_record", "noise", reports("holdout-cut"));
     assertEqual(rc, 2);
     assertIn("resume it under the same id (no new look), then record it", errorOf(out));
+  });
+});
+
+describe("SkillsAtAnUpgrade", () => {
+  const doc = (...parts: string[]): string => readText(join(ROOT, ...parts)).replaceAll(/\s+/g, " ");
+  const before = (text: string, first: string, then: string): void => {
+    assertIn(first, text);
+    assertIn(then, text);
+    assertTrue(text.indexOf(first) < text.indexOf(then), `${first} comes before ${then}`);
+  };
+
+  test("optimize checks both versions before it estimates, spends a look or edits", () => {
+    const optimize = doc("skills", "optimize", "SKILL.md");
+    const check = "**First, has evalup's scoring version changed?**";
+    for (const later of ["**Estimate an iteration before its first app call**", "**Ground first, edit never-first**",
+      "**Before the first edit of a seal, measure its noise pair", "**Then measure**: apply the edit"]) {
+      before(optimize, check, later);
+    }
+    for (const text of ["`scoring_version_current`", "`reports/baseline.json`'s `scoring_version`", "the estimate takes 3H",
+      "`/evalup:run --regression` without `--baseline-verdicts`, then `evalup pin-baseline reports/<run-id>`",
+      "+ P for a re-pin after a scoring change"]) assertIn(text, optimize);
+  });
+
+  test("no skill resumes a cut-off run without asking wait-run", () => {
+    for (const name of ["optimize", "run", "start"]) {
+      before(doc("skills", name, "SKILL.md"), "evalup wait-run", "`cannot_resume`");
+    }
+    assertNotIn("`--resume` it under that id", doc("skills", "optimize", "SKILL.md"));
+    // The warning that scoring 2 made unreachable is no longer described.
+    assertNotIn("with a stderr line saying so", doc("docs", "runner-contract.md"));
   });
 });

@@ -52,11 +52,19 @@ says when a release bumps it.
     commit the new pointer and run together. `pin-baseline` refuses a run of
     another scoring version, since nothing could be diffed against it.
   - **A sealed holdout** keeps its cases and its look count, but its noise
-    pair and champion run are void: optimize measures a new pair, two of the
-    five looks (with fewer than three left, a reseal is due).
-  - Old runs still open, `--verify` and gate by themselves; run history
+    pair and champion run are void: optimize checks the seal record and the
+    baseline before it estimates or edits, and measures a new pair, two of
+    the five looks (with fewer than three left, a reseal is due).
+    `seal-record noise`, `candidate` and `keep` refuse a run of another
+    scoring version, and `candidate gate` refuses files that are not in run
+    directories of the recorded seal (`dataset_version`, `scoring_version`,
+    `k`), so no decision mixes two. `evalup stats` by itself only warns, on
+    stderr.
+  - Old runs still open, `--verify` and gate by themselves (an old run is
+    gated against a baseline of its own version, or run again); run history
     starts a new series. A run interrupted under an earlier release cannot
-    be resumed: start a new run id.
+    be resumed: `wait-run` prints `cannot_resume` in place of `resume`.
+    Start a new run id; a holdout run's look stays spent.
 - **`invocation.mode: function` is removed.** It imported a Python
   `module:callable` through `scripts/_function_worker.py`, which was the
   only reason the plugin shipped Python; it served Python apps alone (a
