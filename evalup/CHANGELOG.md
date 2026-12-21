@@ -121,7 +121,8 @@ says when a release bumps it.
   unchanged. run's report quotes these lines. exec.md says how a shim makes an app's
   exception show there: its one line on stderr and a non-zero exit, which
   is `infra_error` (and a crash); exit 0 with `{"error": ...}` and no answer
-  is a 200 left `unscored`, which the gate does not quote. A test runs both
+  is a 200 left `unscored`, which the gate does not quote (unless
+  `traces.source: response` is set and the case asserts tools: F-317 below). A test runs both
   through the runner and the gate.
 - **The rule report credits a "call X" rule from its case's tools.** A
   rule asserted through `expect.tools` and named only in `covers` read "not
@@ -148,6 +149,14 @@ says when a release bumps it.
   longer reported as closing the gate: the report uses `gate.ts`'s own
   predicate. Reporting
   only: no verdict, pass rate or gate moves; run's report passes the plan.
+- **What an exec shim takes from the app, and how it reports a crash.**
+  exec.md now says: import the app's run config and limits, never copy
+  them, or a fix in the app does not show in evalup (F-320); name the tools
+  called so far before the exception's message, so the gate's 160-character
+  cut keeps them (F-322); never report an exception as exit 0 with
+  `{"error": ...}`, since such a case can pass (F-317); and dollars need an
+  `aliases` entry for `<model attribute absent>` (F-324). Both sketches
+  catch an exception as the page asks. Docs and tests only.
 - **Smaller fixes from the same first-user test.** generate pre-approves
   the `test-generator` agent it delegates to, and analyze the
   `trace-analyzer` and `judge` it launches (headless, an unlisted launch is

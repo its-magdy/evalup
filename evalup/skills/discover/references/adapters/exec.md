@@ -116,15 +116,15 @@ process group is killed) or more than 16 MiB on stdout.
 
 ```js
 // .evalup/shim/eval-shim.mjs -- a sketch; call the app's own chat function.
-import { answer } from "../../src/chat.js";
 let input = "";
 for await (const chunk of process.stdin) input += chunk;
 const req = JSON.parse(input);
 let out;
 try {
+  const { answer } = await import("../../src/chat.js"); // inside, so a failed import is reported too
   out = await answer(req.message, { sessionId: req.session_id });
 } catch (e) { // one line; add " after <tools called so far>" when the app exposes them
-  console.error(`${e.name}: ${e.message}`.replace(/\s+/g, " "));
+  console.error(`${e?.name ?? "Error"}: ${e?.message ?? e}`.replace(/\s+/g, " "));
   process.exit(1);
 }
 process.stdout.write(JSON.stringify({ text: out.text, tool_calls: out.toolCalls }));
