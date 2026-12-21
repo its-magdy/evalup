@@ -226,13 +226,15 @@ never by hand. It copies `run_id`, `dataset_version`, `scoring_version` and
 `k` from the run's manifest into `baseline.json` beside the run, and refuses
 (exit 2, nothing written) a run whose status is not `ok` (`running`
 included), that has scorer errors, fails `--verify`, is not a `regression`
-run, or in which no case gates (`--allow-ungated` only on the user's word).
+run, was scored at another scoring version than this evalup's, or in which
+no case gates (`--allow-ungated` only on the user's word).
 A gating case is not proof of review, since the run does not record
 `review.status`, so check for an accepted case yourself. Quote every line of
 its `notes`. It cannot see `dataset.yaml`: pin a run made on the current
 `dataset_version`.
 
-- **After a bump**: run `regression` *without* `--baseline-verdicts` (a diff
+- **After a bump**, of `dataset_version` or of evalup's scoring version (the
+  CHANGELOG says when an upgrade bumps it): run `regression` *without* `--baseline-verdicts` (a diff
   across versions is refused), then pin that run. It replaces the old pointer,
   and the script names the one it replaced.
 - **A red run** (gate closed) can be pinned: a diff measures change, not

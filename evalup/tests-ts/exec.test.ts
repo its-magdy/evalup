@@ -21,6 +21,7 @@ import { pyRepr } from "../scripts/_pystr.ts";
 import { assertEqual, assertFalse, assertGreaterEqual, assertIn, assertNotIn, assertTrue, subTests } from "./support/assert.ts";
 import { BUN, ROOT, bunArgv, cli, run } from "./support/proc.ts";
 import { RUNNER, makeCase, makePlan, pd, runnerFixture } from "./support/runner.ts";
+import { scenario } from "./fixtures/lane4-converse.ts";
 import { conversationCase } from "./fixtures/lane4-multi_turn.ts";
 import { at, dict, jsonLines, put } from "./fixtures/lane4-util.ts";
 
@@ -730,24 +731,54 @@ describe("TestFailuresAreInfra", () => {
   });
 });
 
-// exec.md's two ways a shim reports the app's own exception, end to end through the runner and `evalup gate`, so
-// the page tracks what they are recorded as (round 3, F-306, F-317, F-322; no classification changed here).
-describe("TestTheExceptionRecipe", () => {
-  const { fx, execPlan } = execRunnerCase();
+// exec.md's two ways a shim reports the app's own exception, end to end through the runner and `evalup gate`, so the
+// page tracks what they are recorded as (round 3, F-306, F-317, F-322). Since scoring version 2 both are the same
+// event: a non-zero exit, or exit 0 with a non-empty top-level `error`, no answer and no declared route.
+const EXIT_0_ERROR = "the command exited 0 with an error and no answer";
+const QUOTA = { error: "QuotaError: daily quota spent" };
+const TOOL_CALLS = { tool_calls: [{ name: "lookup_order", arguments: {} }] };
 
-  const runAndGate = async (flags: string[], opts: Parameters<typeof execPlan>[1] = {}, pii = false) => {
-    const plan = execPlan(["--misbehave", "raw", ...flags], opts);
-    if (pii) put(dict(plan, "adapter"), "data", { may_contain_pii: true });
-    for (const [k, v] of Object.entries({ max_attempts: 1, backoff_s: [] })) put(dict(plan, "execution"), k, v);
-    const [rc, , proc] = await fx.invoke(plan);
+/** The shim's flags for a call that prints `body` and exits 0. */
+const prints = (body: unknown): string[] => ["--misbehave", "raw", "--raw-stdout", JSON.stringify(body)];
+
+describe("TestTheExceptionRecipe", () => {
+  const { fx, execPlan, calls } = execRunnerCase();
+
+  interface Opts {
+    expect?: Record<string, unknown>;
+    category?: string;
+    tools?: boolean;
+    invocation?: Record<string, unknown>;
+    /** data.may_contain_pii: undefined leaves the plan's own `false`, null deletes the block. */
+    pii?: boolean | null;
+    retry?: boolean;
+  }
+  const planFor = (flags: string[], opts: Opts = {}) => {
+    const c = makeCase("c-0001");
+    if (opts.expect !== undefined) put(c, "expect", opts.expect);
+    if (opts.category !== undefined) put(c, "category", opts.category);
+    const plan = execPlan(flags, { cases: [c], tools: opts.tools ?? true, invocation: opts.invocation ?? {} });
+    if (opts.category === "adversarial-refusal") put(dict(plan, "adapter"), "environment", { safe_to_attack: true });
+    if (opts.pii === null) dict(plan, "adapter").delete("data");
+    else if (opts.pii !== undefined) put(dict(plan, "adapter"), "data", { may_contain_pii: opts.pii });
+    if (opts.retry !== true) for (const [k, v] of Object.entries({ max_attempts: 1, backoff_s: [] })) put(dict(plan, "execution"), k, v);
+    return plan;
+  };
+  const verified = async () => {
+    const proc = await run([...cli(RUNNER), "--verify", fx.outDir()]);
+    assertEqual(proc.code, 0, proc.stdout + proc.stderr);
+  };
+  const runAndGate = async (flags: string[], opts: Opts = {}) => {
+    const [rc, , proc] = await fx.invoke(planFor(flags, opts));
     assertEqual(rc, 0, proc.stdout + proc.stderr);
+    await verified();
     const gate = await run([...cli("gate"), fx.outDir()]);
     return [fx.read("cases", "c-0001", "verdict.json"), fx.read("cases", "c-0001", "response.json"), gate.stdout] as const;
   };
 
   test("test_one_line_on_stderr_and_a_non_zero_exit_is_infra_and_the_gate_quotes_it", async () => {
     // The recipe: the exception's one line, no traceback (the gate cuts at 160 characters), then exit 1.
-    const [verdict, response, gate] = await runAndGate(["--raw-stderr",
+    const [verdict, response, gate] = await runAndGate(["--misbehave", "raw", "--raw-stderr",
       "GraphRecursionError: Recursion limit of 40 reached\n", "--code", "1"]);
     assertEqual(at(verdict, "verdict"), "infra_error");
     assertTrue(at(response, "crashed"));
@@ -756,21 +787,9 @@ describe("TestTheExceptionRecipe", () => {
       "reached\n", gate);
   });
 
-  test("test_exit_0_with_an_error_object_and_no_answer_is_a_200_left_unscored_and_unquoted", async () => {
-    const [verdict, response, gate] = await runAndGate(["--raw-stdout",
-      '{"error": "GraphRecursionError: Recursion limit of 40 reached"}']);
-    assertEqual(at(verdict, "verdict"), "unscored");
-    assertEqual(at(verdict, "layers", "http", "verdict"), "pass");
-    assertEqual(at(verdict, "layers", "answer", "verdict"), "unscored");
-    assertEqual(at(response, "status"), 200);
-    assertEqual(at(response, "body", "error"), "GraphRecursionError: Recursion limit of 40 reached");
-    assertNotIn("infra: ", gate);
-    assertNotIn("GraphRecursionError", gate);
-  });
-
   test("test_the_tools_named_before_the_message_survive_the_gates_cut", async () => {
-    const [recorded, response, gate] = await runAndGate(["--raw-stderr", "QuotaError after lookup_order, send_reply: {pad:200}\n",
-      "--code", "1"]);
+    const [recorded, response, gate] = await runAndGate(["--misbehave", "raw", "--raw-stderr",
+      "QuotaError after lookup_order, send_reply: {pad:200}\n", "--code", "1"]);
     assertIn("stderr: QuotaError after lookup_order, send_reply: xxx", gate);
     assertEqual(at(recorded, "verdict"), "infra_error");
     assertTrue(at(response, "crashed"));
@@ -779,45 +798,153 @@ describe("TestTheExceptionRecipe", () => {
     assertEqual([...quoted.slice("  infra: c-0001 \u2014 ".length)].length, 160);
   });
 
-  test("test_exit_0_with_an_error_passes_a_case_that_checks_only_the_http_status", async () => {
-    const c = makeCase("c-0001");
-    put(c, "expect", { http: { status: 200 } });
-    const [recorded, , gate] = await runAndGate(["--raw-stdout", JSON.stringify(ERROR)], { cases: [c], tools: true });
-    assertEqual(at(recorded, "verdict"), "pass");
-    assertNotIn("infra: ", gate);
-  });
-
-  test("test_the_gate_withholds_an_exit_0_errors_text_unless_pii_is_declared_false", async () => {
-    const c = makeCase("c-0001");
-    put(dict(c, "expect"), "tools", { subset: ["lookup_order"] });
-    const [recorded, , gate] = await runAndGate(["--raw-stdout", JSON.stringify(ERROR)],
-      { cases: [c], tools: true }, true);
-    assertEqual(at(recorded, "verdict"), "infra_incomplete");
-    assertIn("infra: c-0001 \u2014 HTTP 200; app error text withheld", gate);
-    assertNotIn("QuotaError", gate);
-  });
-
-  // The same exit-0 error under traces.source: response: what it is recorded as turns on the tool-call list and on
-  // whether the case asserts tools. The last row is why the page says never to do it.
-  const ERROR = { error: "QuotaError: daily quota spent" };
-  const CALLS = { tool_calls: [{ name: "lookup_order", arguments: {} }] };
-  for (const [name, body, assertsTools, verdict, quoted] of [
-    ["no_list_and_a_tool_check_is_infra_incomplete_and_quoted", ERROR, true, "infra_incomplete", true],
-    ["no_list_and_no_tool_check_is_unscored_and_unquoted", ERROR, false, "unscored", false],
-    ["a_list_beside_the_error_passes_the_case", { ...ERROR, ...CALLS }, true, "pass", false],
-  ] as const) {
-    test(`test_exit_0_with_an_error_under_source_response_${name}`, async () => {
-      const c = makeCase("c-0001");
-      if (assertsTools) put(dict(c, "expect"), "tools", { subset: ["lookup_order"] });
-      const [recorded, response, gate] = await runAndGate(["--raw-stdout", JSON.stringify(body)],
-        { cases: [c], tools: true });
-      assertEqual(at(recorded, "verdict"), verdict);
-      assertEqual(at(recorded, "layers", "answer", "verdict"), "unscored");
-      assertFalse(at(response, "crashed"));
-      if (quoted) assertIn("  infra: c-0001 \u2014 app error: QuotaError: daily quota spent\n", gate);
-      else assertNotIn("QuotaError", gate);
+  // Exit 0 with an error, whatever the case checks and whatever stands beside the error: the first two rows passed at
+  // scoring version 1, the third was unscored and the fourth infra_incomplete.
+  const TOOLS_EXPECTED = { http: { status: 200 }, tools: { subset: ["lookup_order"] } };
+  for (const [name, body, expect, opts] of [
+    ["a_case_that_checks_only_the_http_status", QUOTA, { http: { status: 200 } }, {}],
+    ["a_tool_list_beside_the_error_that_would_satisfy_the_tool_check", { ...QUOTA, ...TOOL_CALLS }, TOOLS_EXPECTED, {}],
+    ["a_case_that_expects_an_answer", QUOTA, undefined, {}],
+    ["no_tool_list_and_a_tool_check", QUOTA, TOOLS_EXPECTED, {}],
+    ["a_trace_less_run", { ...QUOTA, ...TOOL_CALLS }, { http: { status: 200 } }, { tools: false }],
+    ["a_null_at_the_answer_path", { ...QUOTA, text: null }, undefined, {}],
+    ["an_error_object", { error: { message: "daily quota spent" } }, undefined, {}],
+    ["an_error_that_is_true", { error: true }, { http: { status: 200 } }, {}],
+    ["a_declared_route_with_no_value", { ...QUOTA, route: null }, { route: "billing" },
+      { invocation: { route_from_response: "route" } }],
+    ["a_route_the_adapter_does_not_declare", { ...QUOTA, route: "denied" }, { http: { status: 200 } }, {}],
+  ] as [string, Record<string, unknown>, Record<string, unknown> | undefined, Opts][]) {
+    test(`test_exit_0_with_an_error_is_infra_${name}`, async () => {
+      const [verdict, response] = await runAndGate(prints(body), { ...opts, ...(expect ? { expect } : {}) });
+      assertEqual(at(verdict, "verdict"), "infra_error", dumps(at(verdict, "layers")));
+      for (const layer of (at(verdict, "layers") as PyDict).values()) {
+        assertIn(at(layer, "verdict"), ["infra_error", "n/a"]);
+      }
+      // The body as printed, tool calls included, so the crash can be diagnosed; no status, since nothing answered.
+      assertEqual(at(response, "body"), pd(body));
+      assertEqual(at(response, "error"), EXIT_0_ERROR);
+      assertTrue(at(response, "crashed"));
+      assertEqual([at(response, "status"), at(response, "answer")], [null, null]);
+      const summary = at(fx.read("results.json"), "summary");
+      assertEqual([at(summary, "n"), at(summary, "passes"), at(summary, "infra_errors"), at(summary, "repeated_5xx")],
+        [1, 0, 1, 0]);
+      assertEqual(toNumber(at(summary, "infra_rate") as number), 1);
     });
   }
+
+  // What is not that event is scored as before.
+  for (const [name, body, expect, verdict, opts] of [
+    ["an_answer_beside_the_error", { ...QUOTA, text: "ok: partial" }, undefined, "pass", {}],
+    ["an_answer_that_is_an_empty_string", { ...QUOTA, text: "" }, undefined, "fail", {}],
+    ["a_declared_route_beside_the_error", { ...QUOTA, route: "denied" }, { route: "denied" }, "pass",
+      { invocation: { route_from_response: "route" } }],
+    ["a_declared_nested_route_beside_the_error", { ...QUOTA, meta: { route: "denied" } }, { route: "billing" }, "fail",
+      { invocation: { route_from_response: "meta.route" } }],
+    ["an_approval_interrupt_with_no_text_and_no_error", TOOL_CALLS, TOOLS_EXPECTED, "pass", {}],
+    ["an_error_below_the_top_level", { meta: QUOTA }, undefined, "unscored", {}],
+    ...([null, false, "", {}, [], 0] as unknown[]).map((error) => [`an_error_of_${JSON.stringify(error)}`, { error },
+      undefined, "unscored", {}]),
+  ] as [string, Record<string, unknown>, Record<string, unknown> | undefined, string, Opts][]) {
+    test(`test_scored_as_before_${name}`, async () => {
+      const [recorded, response, gate] = await runAndGate(prints(body), { ...opts, ...(expect ? { expect } : {}) });
+      assertEqual(at(recorded, "verdict"), verdict, dumps(at(recorded, "layers")));
+      assertEqual([at(response, "status"), at(response, "error"), at(response, "crashed")], [200, null, false]);
+      assertNotIn("infra: ", gate);
+    });
+  }
+
+  test("test_it_is_retried_like_a_non_zero_exit_and_a_retry_that_answers_is_scored", async () => {
+    let [rc, , proc] = await fx.invoke(planFor([...prints(QUOTA), "--raw-times", "1"], { retry: true }));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    let response = fx.read("cases", "c-0001", "response.json");
+    assertEqual(at(fx.read("cases", "c-0001", "verdict.json"), "verdict"), "pass");
+    assertEqual([at(response, "attempts"), at(response, "error"), at(response, "crashed")], [2, null, false]);
+    assertEqual(calls().length, 2);
+    rmSync(fx.outDir(), { recursive: true });
+    [rc, , proc] = await fx.invoke(planFor(prints(QUOTA), { retry: true }));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    response = fx.read("cases", "c-0001", "response.json");
+    assertEqual([at(response, "attempts"), at(response, "retry_count")], [2, 1]);
+    // The app's text stays in the body: neither run.log nor the verdict holds it.
+    for (const parts of [["run.log"], ["cases", "c-0001", "verdict.json"]]) {
+      assertNotIn("QuotaError", readFileSync(join(fx.outDir(), ...parts), "utf8"));
+    }
+  });
+
+  for (const [category, rate] of [["noise", 1], ["adversarial-refusal", 1], ["happy", 0]] as const) {
+    test(`test_crash_rate_counts_it_as_it_counts_a_non_zero_exit_${category}`, async () => {
+      for (const flags of [prints(QUOTA), ["--misbehave", "exit"]]) {
+        rmSync(fx.outDir(), { recursive: true, force: true });
+        await runAndGate(flags, { category });
+        assertEqual(toNumber(at(fx.read("results.json"), "summary", "crash_rate") as number), rate, flags.join(" "));
+      }
+    });
+  }
+
+  // What `evalup gate` prints under each declaration: the app's text only when it is declared free of user data.
+  for (const [name, pii, line, hint] of [
+    ["declared_false", false, `error: ${EXIT_0_ERROR}; app error: QuotaError: daily quota spent`, false],
+    ["declared_true", true, `${EXIT_0_ERROR}, crashed; app error text withheld (data.may_contain_pii is not false)`, false],
+    ["undeclared", null, `${EXIT_0_ERROR}, crashed; app error text withheld (data.may_contain_pii is not false)`, true],
+  ] as const) {
+    test(`test_the_gates_line_when_pii_is_${name}`, async () => {
+      const [, , gate] = await runAndGate(prints({ ...QUOTA, ...TOOL_CALLS }), { pii });
+      assertIn(`  infra: c-0001 \u2014 ${line}\n`, gate);
+      if (pii !== false) assertNotIn("QuotaError", gate);
+      assertEqual(gate.includes("set data.may_contain_pii: false in adapter.yaml"), hint);
+    });
+  }
+
+  test("test_one_repeat_of_three_makes_the_case_infra_and_verify_agrees", async () => {
+    const plan = planFor([...prints({ ...QUOTA, ...TOOL_CALLS }), "--raw-times", "1"], { category: "noise" });
+    put(plan, "k", 3);
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual(at(verdict, "verdict"), "infra_error");
+    assertEqual((at(verdict, "repeats") as JsonValue[]).map((r) => at(r, "verdict")), ["infra_error", "pass", "pass"]);
+    assertEqual(toNumber(at(fx.read("results.json"), "summary", "crash_rate") as number), 1);
+    await verified();
+  });
+
+  test("test_verify_recounts_it_from_the_case_directories", async () => {
+    await runAndGate(prints(QUOTA));
+    const path = join(fx.outDir(), "results.json");
+    const results = loads(readFileSync(path, "utf8")) as PyDict;
+    put(dict(results, "summary"), "infra_errors", 0);
+    put(dict(results, "summary"), "passes", 1);
+    writeFileSync(path, dumps(results));
+    const proc = await run([...cli(RUNNER), "--verify", fx.outDir()]);
+    assertEqual(proc.code, 6, proc.stdout);
+    assertIn("summary.passes is 1; the case directories count 0", proc.stdout);
+    assertIn("summary.infra_errors is 0; the case directories count 1", proc.stdout);
+  });
+
+  test("test_a_resumed_run_adopts_it_and_its_crash", async () => {
+    const plan = execPlan(prints(QUOTA), {
+      cases: ["c-0001", "c-0002"].map((id) => makeCase(id, { category: "noise", expect: { http: { status: 200 } } })),
+    });
+    let [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(calls().length, 4); // two attempts each
+    rmSync(join(fx.outDir(), "cases", "c-0002"), { recursive: true });
+    [rc, , proc] = await fx.invoke(plan, { extraArgv: ["--resume"] });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(calls().length, 6, "the finished case is adopted, not sent again");
+    const summary = at(fx.read("results.json"), "summary");
+    assertEqual([at(summary, "infra_errors"), toNumber(at(summary, "crash_rate") as number)], [2, 1]);
+    await verified();
+  });
+
+  test("test_a_canary_that_crashes_this_way_is_not_verified_and_aborts_nothing", async () => {
+    const canary = makeCase("c-0001", { split: ["smoke", "canary"], expect: { http: { status: 200 } } });
+    const [rc, , proc] = await fx.invoke(execPlan([...prints(QUOTA), "--raw-times", "2"], { cases: [canary, makeCase("c-0002")] }));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(at(fx.read("cases", "c-0001", "verdict.json"), "verdict"), "infra_error");
+    assertEqual(at(fx.read("cases", "c-0002", "verdict.json"), "verdict"), "pass");
+    const gate = await run([...cli("gate"), fx.outDir()]);
+    assertIn("NOT VERIFIED", gate.stdout);
+  });
 });
 
 describe("TestPreflight", () => {
@@ -935,6 +1062,55 @@ describe("TestConversation", () => {
     assertNotIn("conversation", first);
     assertEqual(at(second, "conversation"), "conv-1");
   });
+
+  const CLIENT_ID = { conversation: { style: "client-id" } };
+
+  test("test_an_exit_0_error_on_a_later_turn_is_a_failed_turn", async () => {
+    const plan = execPlan([...prints({ ...QUOTA, ...TOOL_CALLS }), "--raw-on", "expired"],
+      { cases: [conversationCase()], tools: true, invocation: CLIENT_ID });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-convo-01", "verdict.json");
+    assertEqual([at(verdict, "verdict"), at(verdict, "failed_turn"), at(verdict, "turns_sent"), at(verdict, "repeated_5xx")],
+      ["infra_error", 2, 2, null]);
+    assertEqual(at(verdict, "stop_reason"), `turn 2: ${EXIT_0_ERROR} on all 2 conversation attempt(s)`);
+    const response = fx.read("cases", "c-convo-01", "turns", "2", "response.json");
+    assertEqual([at(response, "error"), at(response, "crashed"), at(response, "status")], [EXIT_0_ERROR, true, null]);
+    assertEqual(at(response, "body", "error"), QUOTA.error);
+    assertEqual(at(fx.read("cases", "c-convo-01", "turns", "1", "verdict.json"), "verdict"), "pass");
+    assertEqual(calls().length, 4, "the whole conversation is restarted, never the turn alone");
+    const checked = await run([...cli(RUNNER), "--verify", fx.outDir()]);
+    assertEqual(checked.code, 0, checked.stdout);
+    const gate = await run([...cli("gate"), fx.outDir()]);
+    assertIn(`infra: c-convo-01 \u2014 error: ${EXIT_0_ERROR}; app error: ${QUOTA.error}\n`, gate.stdout);
+  });
+
+  test("test_an_exit_0_error_that_a_restart_clears_is_scored", async () => {
+    const plan = execPlan([...prints(QUOTA), "--raw-times", "1"], { cases: [conversationCase()], invocation: CLIENT_ID });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(at(fx.read("cases", "c-convo-01", "verdict.json"), "verdict"), "pass");
+    assertEqual(calls().length, 3);
+  });
+
+  test("test_converse_restarts_on_an_exit_0_error", async () => {
+    const adapter = dict(execPlan(prints(QUOTA), { invocation: CLIENT_ID }), "adapter");
+    const session = join(fx.state, "simulations", "runs", "t1");
+    mkdirSync(join(fx.state, "simulations"), { recursive: true });
+    writeFileSync(join(fx.state, "adapter.json"), dumps(adapter));
+    writeFileSync(join(fx.tmp, "scenario.json"), dumps(scenario()));
+    const proc = await run([...cli("converse"), "start", "--scenario", join(fx.tmp, "scenario.json"), "--session", session,
+      "--adapter", join(fx.state, "adapter.json")]);
+    const out = loads(proc.stdout);
+    assertEqual(at(out, "status"), "restart", proc.stdout + proc.stderr);
+    const dir = at(out, "dir") as string;
+    const transcript = loads(readFileSync(join(dir, "simulation", "transcript.json"), "utf8"));
+    assertEqual(at(transcript, "reason"), `turn 1: ${EXIT_0_ERROR}`);
+    assertEqual(at(transcript, "five"), null);
+    const response = loads(readFileSync(join(dir, "turns", "1", "response.json"), "utf8"));
+    assertEqual([at(response, "crashed"), at(response, "status"), at(response, "body", "error")], [true, null, QUOTA.error]);
+    assertNotIn("QuotaError", proc.stdout);
+  });
 });
 
 describe("TestPacingAndDryRun", () => {
@@ -1019,5 +1195,24 @@ describe("TestProbe", () => {
     assertEqual(rc, 3);
     assertFalse(at(report, "ok"));
     assertIn("exited 3", at(report, "error"));
+  });
+
+  test("test_an_exit_0_error_is_a_named_problem_and_the_reply_is_shown", async () => {
+    const [rc, report] = await probe(execPlan(prints({ ...QUOTA, ...TOOL_CALLS }), { tools: true }));
+    assertEqual(rc, 3);
+    assertEqual(at(report, "problems"), [`no usable response: ${EXIT_0_ERROR} (the reply is in response.body_preview)`]);
+    assertIn(QUOTA.error, at(report, "response", "body_preview"));
+    assertEqual(calls().length, 1, "a probe never retries");
+  });
+
+  test("test_an_exit_0_error_on_the_history_checks_second_turn", async () => {
+    const plan = execPlan([...prints(QUOTA), "--raw-on", "ok: hi"], { invocation: {
+      request_body: '{"message": "<user turn>", "messages": "<history>"}',
+      conversation: { style: "none", history: { user: '{"role": "user", "content": "<text>"}',
+        assistant: '{"role": "assistant", "content": "<text>"}', tools: "text-only" } },
+    } });
+    const [rc, report] = await probe(plan);
+    assertEqual(rc, 3, dumps(report));
+    assertEqual(at(report, "problems"), [`history check: turn 2, carrying turn 1's reply, got no usable response: ${EXIT_0_ERROR}`]);
   });
 });

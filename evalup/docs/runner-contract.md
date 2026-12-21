@@ -302,9 +302,15 @@ beyond the health check.
      `clarify_from_response`); a non-zero exit is always a crash. So
      `route_from_status` is exit 3 in exec mode, and a case whose
      `expect.http.status` (top-level or on any turn) is anything but 200 is
-     **skipped** with that reason, as a case with an identity and no
-     `identity_map` is (§7). A 200 check still runs — it means the
-     command answered.
+     **skipped** with that reason. A 200 check still runs (the command
+     answered).
+   - **Exit 0 with an error and no answer is a failed call**, like a non-zero
+     exit: a non-empty top-level `error` (not `null`, `false`, `0`, `""`, `{}`
+     or `[]`) with nothing (absent or `null`) at the `<answer>` path and at a
+     declared `route_from_response`. `response.json` has `status: null`,
+     `crashed: true`, the runner's words in `error` and the object in `body`;
+     no trace is read from it. With an answer (`""` is one) or a declared
+     route, it is scored.
    - The answer is recorded as printed: a secret echoed on stdout lands in
      `response.json` and `answer.txt`, as in an http body. Only what the
      runner quotes itself (stderr, a bad stdout's start) is scrubbed.
@@ -312,26 +318,23 @@ beyond the health check.
      runs in its own process group (session), and the group is killed
      (SIGKILL) at the timeout and after the command exits. A process that
      left the group (`setsid`, a daemon) is out of reach and may outlive the
-     call. Each pipe has its own reader, which owns its descriptor, and
-     the pipes get 2 s past the exit (or the kill) to close: a call takes
+     call. The pipes get 2 s past the exit (or the kill) to close: a call takes
      at most `timeout_s` + 2 s. A stdout still open
-     then is a failed call; a held stderr is ignored. The wait after SIGKILL
-     is bounded by the same grace; a process that still has not died is
-     abandoned and the call fails. `latency_s` is measured at the command's
+     then is a failed call; a held stderr is ignored. A process that survives
+     SIGKILL is abandoned and the call fails. `latency_s` is measured at the command's
      exit. On Windows only the command itself is killed (untested there).
    - A **SIGTERM** to the runner during a call unwinds through the same
      cleanup (the group is killed), then is re-delivered, so the runner
      still dies by SIGTERM; only when SIGTERM is at its default action. A
      **SIGKILL** to the runner orphans the call's group, which runs until it
-     exits on its own (`timeout_s` no longer applies) — kill it by hand.
+     exits on its own — kill it by hand.
    - stdout over 16 MiB is a failed call; stderr's last 64 KiB are kept and
      only its last 2,000 characters are quoted in an error, scrubbed — in
      plain, JSON-escaped and `repr` form — of every `exec.env` value and
      resolved `request_body` ref of 4 characters or more. The text is
-     scrubbed before it is cut, and a stderr window that started
-     mid-secret first loses as many characters as the longest secret.
+     scrubbed before it is cut.
    - Failures are transport errors (§7's infra, retried like any): a timeout
-     is `timeout`; a non-zero exit or a signal is a `connection` error and
+     is `timeout`; a non-zero exit, a signal or an exit-0 error (above) is a crash and
      feeds `crash_rate`; a command that cannot start, or stdout that is empty,
      oversized, not JSON, or JSON but not an object, is `transport`.
    - Refused in exec mode (exit 3): `auth` other than `none` (a `token_env`
@@ -673,13 +676,13 @@ baseline manifest without `selecting_split` is not judged): the pair would
 have zero common case ids.
 
 The version key is `scoring_version` (`_common.SCORING_VERSION`, #38), bumped
-only when a verdict's meaning changes; `harness_version` is the plugin's
+only when a verdict's meaning changes (2 since 0.5.0: §4 item 2d's exit-0
+error); `harness_version` is the plugin's
 release and is provenance only. A baseline manifest written before
 `scoring_version` existed takes the scoring version its release implies
 (0.1.0, the only release that wrote such runs, = `scoring_version` 1; an
-unlisted release is compared on `harness_version` equality) — with a
-`comparability_warning` on stderr and in `comparison.json` (or in the
-exit-2 payload when it is refused); never a crash
+unlisted release is compared on `harness_version` equality), with a
+`comparability_warning` in the exit-2 payload
 (`_common.scoring_key`, the one rule `scoring_comparison` and
 `run_history.ts`'s series key share). A malformed field (`scoring_version`
 not an integer, or a bool; no `scoring_version` and a `harness_version`
@@ -874,8 +877,8 @@ shows it.
 
 | Condition | Handling |
 |---|---|
-| connection error, timeout, HTTP 429, HTTP 5xx | retry up to `max_attempts` with `backoff_s` (a 429/503 `Retry-After: <seconds>` longer than the declared wait is honored, capped at 60s); on exhaustion → `infra_error`, `retry_count` recorded in `response.json` — whatever `expect.http.status` says. When every attempt of every repeat got the same 5xx and body (≥ 2 attempts in all), `verdict.json` carries `repeated_5xx: {status, attempts}` and `summary.repeated_5xx` counts the case: still infra, but possibly the app's own error rather than the provider's. Flagged, never rescored |
-| HTTP 4xx other than 429 | **not** retried — it is a response. When every request of every repeat (every turn, for a conversation) got the same 4xx, `verdict.json` carries `same_4xx: <status>`; when every case the app answered (not `skipped` or `infra_error`), canaries included, carries the same one (≥ 2 cases), `summary.uniform_4xx` is `{status, cases}` and the runner's closing line and `gate.ts` say so; a failing canary's abort message names its `same_4xx`. Flagged, never rescored, like `repeated_5xx` (#50) |
+| connection error, timeout, HTTP 429, HTTP 5xx, a crashed command | retry up to `max_attempts` with `backoff_s` (a 429/503 `Retry-After: <seconds>` longer than the declared wait is honored, capped at 60s); on exhaustion → `infra_error`, `retry_count` recorded in `response.json` — whatever `expect.http.status` says. When every attempt of every repeat got the same 5xx and body (≥ 2 attempts in all), `verdict.json` carries `repeated_5xx: {status, attempts}` and `summary.repeated_5xx` counts the case: still infra, but possibly the app's own error. Flagged, never rescored |
+| HTTP 4xx other than 429 | **not** retried — it is a response. When every request of every repeat (every turn, for a conversation) got the same 4xx, `verdict.json` carries `same_4xx: <status>`; when every case the app answered (not `skipped` or `infra_error`), canaries included, carries the same one (≥ 2 cases), `summary.uniform_4xx` is `{status, cases}` and the runner's closing line and `gate.ts` say so; a failing canary's abort message names its `same_4xx`. Flagged, never rescored (#50) |
 | app crash / connection reset on a `noise` or `adversarial-refusal` case | `infra_error` **and** increments `summary.crash_rate`'s numerator |
 | trace requested, quiescence not reached by `max_wait_s` | `infra_incomplete`; the case's non-trace layers still score |
 | `normalize_trace.ts` reports missing spans / orphans | `infra_incomplete` for trace-dependent layers only |
@@ -922,7 +925,7 @@ but those is applicable on any turn; otherwise the case is `unscored`
 `unscored` even beside a later turn's `fail`, by rule 4's order.
 
 **Retries restart the whole conversation.** Any retryable outcome on any turn
-(connection error, timeout, 429, 5xx) abandons the attempt and starts a new
+abandons the attempt and starts a new
 one from turn 1, after `backoff_s`; the failed turn is never re-sent alone.
 `max_attempts` counts conversation attempts; on
 exhaustion the case is `infra_error`, the deciding turn is the one that kept
@@ -1123,7 +1126,7 @@ JSON bytes in a `.yaml` file.
   "mode": "smoke", "k": 1, "gate": "soft", "selecting_split": "smoke",
   "started_at": "2026-08-18T18:39:20Z",
   "harness_version": "0.4.1",             // from _common.HARNESS_VERSION, never invented by the caller; provenance
-  "scoring_version": 1,                   // from _common.SCORING_VERSION: the comparability key (§5.6)
+  "scoring_version": 2,                   // from _common.SCORING_VERSION: the comparability key (§5.6)
   "plan_sha256": "…",                     // canonical JSON of the plan; resume compares this
   "runner_version": 1,
   "baseline_verdicts": null,              // or the --baseline-verdicts path (§9)
@@ -1162,7 +1165,7 @@ JSON bytes in a `.yaml` file.
 
 ```jsonc
 {"case_id": "…", "repeat": 1, "status": 200, "latency_s": 6.68,
- "attempts": 1, "retry_count": 0, "crashed": false,   // a DROPPED connection, not a timeout
+ "attempts": 1, "retry_count": 0, "crashed": false,   // a DROPPED connection or a crashed command, not a timeout
  "body": { … },                       // raw parsed body, or {"raw": "<text>"} if not JSON
  "answer": "…",                       // the extracted answer (also answer.txt)
  "trace_id": null}
@@ -1222,7 +1225,7 @@ The machine-readable summary run §6's CI gate reads. `run_id`, `harness_version
 `scoring_version` and `dataset_version` are echoed from the manifest.
 
 ```jsonc
-{"run_id": "…", "harness_version": "0.4.1", "scoring_version": 1, "dataset_version": 1, "mode": "smoke",
+{"run_id": "…", "harness_version": "0.4.1", "scoring_version": 2, "dataset_version": 1, "mode": "smoke",
  "cases": [{"case_id": "…", "verdict": "pass", "gating": true,
             "layers": {"http": "pass", "answer": "pass", "trajectory": "unscorable"},
             "latency_s": 6.68,

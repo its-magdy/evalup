@@ -881,11 +881,10 @@ export async function sendTurn(runner: runCases.Runner, state: Obj, case_: Obj, 
   if (res !== null) {
     const jar = sub(state, "jar") as CookieJar | null;
     if (jar !== null) runCases.absorbCookies(jar, runner.url as string, aget(res, "set_cookies"));
-    const status = sub(res, "status");
-    if (pyEq(status, 429) || (cmp("<=", 500, status) && cmp("<", status, 600))) error = `HTTP ${pyStr(status)}`;
+    error = runner.replyFailure(res);
   }
-  const response = runner.responseRecord(case_ as runCases.Dict, 1, res, error, error !== null && res === null, 1,
-    index);
+  const crashed = error !== null && (res === null || error === runCases.EXEC_ERROR_REPLY);
+  const response = runner.responseRecord(case_ as runCases.Dict, 1, res, error, crashed, 1, index);
   runCases.atomicWriteJson(osPath.join(tdir, "request.json"), request);
   runCases.atomicWriteJson(osPath.join(tdir, "response.json"), response);
   const answer = aget(response, "answer");
@@ -900,7 +899,7 @@ export async function sendTurn(runner: runCases.Runner, state: Obj, case_: Obj, 
   if (error !== null) {
     let waitFrom: Obj | null = null;
     let five: unknown = null;
-    if (res !== null) {
+    if (res !== null && error !== runCases.EXEC_ERROR_REPLY) {
       const lowered = new PyDict<unknown>();
       const headers = aget(res, "headers");
       for (const [k, v] of items((truthy(headers) ? headers : new PyDict<unknown>()) as Obj)) lowered.set(lower(k), v);

@@ -8,7 +8,18 @@
 import { closeSync, openSync, renameSync, unlinkSync, writeSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
-import { isMain, SCHEMA_VERSION, addVersionFlag, die, loadObject, osErrorStr, osPath, printStdout } from "./_common.ts";
+import {
+  isMain,
+  REPIN_HINT,
+  SCHEMA_VERSION,
+  SCORING_VERSION,
+  addVersionFlag,
+  die,
+  loadObject,
+  osErrorStr,
+  osPath,
+  printStdout,
+} from "./_common.ts";
 import { type JsonValue, PyDict, PyValueError, dumps, get, isDict, isInt, loads, pyEq, pyLess, truthy } from "./_pyjson.ts";
 import { pyRepr, pyStr, readText, strftime, utcNow, utf8Encode } from "./_pystr.ts";
 import { capped, evaluate, verifyReasons } from "./gate.ts";
@@ -66,6 +77,13 @@ export function refusals(runDir: string, manifest: PyDict, results: PyDict, allo
           "manifest): pin a fresh run",
       );
     }
+  }
+  const scoring = get(manifest, "scoring_version");
+  if (isIntValue(scoring) && !pyEq(scoring, SCORING_VERSION)) {
+    out.push(
+      `the run is at scoring_version ${pyStr(scoring)} and this evalup scores at ${pyStr(SCORING_VERSION)}, so no ` +
+        `later run could be diffed against it. ${REPIN_HINT}`,
+    );
   }
   if (pyEq(get(manifest, "mode"), "holdout") || pyEq(get(manifest, "selecting_split"), "holdout")) {
     out.push(

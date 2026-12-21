@@ -29,7 +29,8 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 
 import { type JsonValue, PyDict, dumps, get, items, keys, loads, tuple } from "../scripts/_pyjson.ts";
 import { float } from "../scripts/_pynum.ts";
-import { pyRepr, readText, sortedStrs, split, splitlines } from "../scripts/_pystr.ts";
+import { pyRepr, pyStr, readText, sortedStrs, split, splitlines } from "../scripts/_pystr.ts";
+import { SCORING_VERSION } from "../scripts/_common.ts";
 import { answerUnchecked, asData, runnerDiagnostic } from "../scripts/gate.ts";
 import { RECORDED_EXTRA, gitState } from "../scripts/make_plan.ts";
 import {
@@ -867,6 +868,7 @@ describe("TestBaselineGate", () => {
     const cases: [string, Record<string, unknown>][] = [
       ["not ok", { summary: { status: "incomplete" } }],
       ["scoring version", { scoring_version: 99 }],
+      ["an older scoring version", { scoring_version: 1 }],
       ["dataset version", { dataset_version: 2 }],
       ["sealed", { summary: { holdout: { n: 1, passes: 1, failures: 0, gating_failures: 0 } } }],
     ];
@@ -875,8 +877,16 @@ describe("TestBaselineGate", () => {
       const [rc, out] = await gate(current, [baseline]);
       assertEqual(rc, 2, show(out));
       assertIn("--baseline", at(out, "error"));
+      if ("scoring_version" in extra) {
+        assertIn(`is not comparable to this run -- scoring_version: baseline ${pyStr(extra["scoring_version"])}, this run 3. ` +
+          "Runs of two scoring versions never compare: run `regression` again with this evalup, without a baseline, " +
+          "then pin it (evalup pin-baseline reports/<run-id>).", at(out, "error"));
+      }
     });
     assertEqual((await gate(current, [current]))[0], 2);
+    // An older run by itself still reads and gates.
+    const old = writeRun("regression-20260904T120000Z", [["a", ["pass"]]], 1, { scoring_version: 1 });
+    assertEqual((await gate(old))[0], 0);
     const pointer = join(fx.tmp, "reports", "baseline.json");
     writeFileSync(pointer, dumps(pd({ run_id: "../elsewhere" })));
     assertEqual((await gate(current, [pointer]))[0], 2);
@@ -1278,7 +1288,7 @@ describe("TestMakePlan", () => {
     const prior = join(state, "reports", "regression-20260901T120000Z");
     mkdirSync(prior, { recursive: true });
     const version = at(loads(readText(planPath)), "manifest_extra", "dataset_version");
-    writeFileSync(join(prior, "manifest.yaml"), dumps(pd({ dataset_version: version, scoring_version: 1 })));
+    writeFileSync(join(prior, "manifest.yaml"), dumps(pd({ dataset_version: version, scoring_version: SCORING_VERSION })));
     writeFileSync(join(prior, "verdicts.jsonl"), dumps(pd({ case_id: a, verdict: "fail" })) + "\n" +
       dumps(pd({ case_id: b, verdict: "pass" })) + "\n");
     [notes] = await make("--mode", "targeted", "--tag", "shifts", "--failing-in", prior);

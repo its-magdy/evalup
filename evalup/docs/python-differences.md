@@ -14,10 +14,12 @@ offline by both). Everything a run persists, hashes or prints on stdout, and
 every exit code, matched, outside this list. The regex engine is held to
 CPython 3.11's `re`.
 
-**Against 0.3.0.** `scoring_version`, `judge_version` and every
+**Against 0.3.0.** In 0.4.x `scoring_version`, `judge_version` and every
 `schema_version` are still 1, so a 0.3.0 baseline, sealed holdout, replay
-record or history series still compares: a 0.3.0 run verifies and gates
-under 0.4.0, and a 0.4.0 run gated against a 0.3.0 baseline gets what the
+record or history series still compares there. (0.5.0 moves `scoring_version`
+to 2 on purpose, for an exec app's exit-0 error: older runs still verify and
+gate by themselves, and a comparison with one is refused; CHANGELOG.) A 0.3.0
+run verifies and gates under 0.4.0, and a 0.4.0 run gated against a 0.3.0 baseline gets what the
 Python gives. What 0.4.0 changed on purpose since 0.3.0 is in the
 CHANGELOG, not here: new commands (`sim-run` was not one, so
 `evalup sim-run --help` exits 2 on 0.3.0 and 0 now), and one verdict rule

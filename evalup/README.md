@@ -88,10 +88,11 @@ evalup runs on Bun, which is not known to read either.
 Up to 0.3.0 evalup ran on Python 3.9+. 0.4.0 is the same harness in
 TypeScript, checked against the Python it replaced: same files, same
 hashes, same verdicts and exit codes. Since 0.5.0 nothing it runs is
-Python. `scoring_version` is still 1, so a
-baseline or a sealed holdout from 0.3.0 still compares (an app that returns
-one trace id for two requests should re-pin; CHANGELOG, #195). What a user
-can see differ is listed in `docs/python-differences.md`.
+Python. 0.5.0 also moves `scoring_version` to 2 (an exec app's error reply
+with no answer is now a crash), so a baseline from an earlier release no
+longer compares, whatever the app: run `regression` again and pin it with
+`evalup pin-baseline`. What a user can see differ from the Python is listed in
+`docs/python-differences.md`.
 
 ---
 

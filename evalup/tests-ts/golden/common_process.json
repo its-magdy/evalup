@@ -78,7 +78,7 @@
   },
   "add_version_flag answers --version on stdout, exit 0": {
    "code": 0,
-   "stdout": "evalup harness <HARNESS_VERSION> (scoring 1)\n",
+   "stdout": "evalup harness <HARNESS_VERSION> (scoring <SCORING_VERSION>)\n",
    "stderr": ""
   },
   "load_text without read permission": {

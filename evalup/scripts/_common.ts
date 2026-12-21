@@ -89,7 +89,15 @@ export { RegexTimeout };
 export const HARNESS_VERSION = "0.4.1";
 
 // The comparability key (#38). Two runs are comparable only at the same SCORING_VERSION.
-export const SCORING_VERSION = 1;
+export const SCORING_VERSION = 2;
+
+// What a refused pair owes its reader: the way back to a comparable one.
+export const REPIN_HINT =
+  "Runs of two scoring versions never compare: run `regression` again with this evalup, without a baseline, then " +
+  "pin it (evalup pin-baseline reports/<run-id>).";
+export const RESEAL_HINT =
+  "Holdout runs of two scoring versions never compare: measure a new noise pair on the unedited app with this evalup " +
+  "(evalup seal-record noise reports/<run-id>); its first run is the new champion run.";
 
 // The run-time judge's own rules (docs/judge-run.md SS7).
 export const JUDGE_VERSION = 1;

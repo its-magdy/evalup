@@ -185,6 +185,16 @@ describe("TestPinBaseline", () => {
     assertIn("manifest k is '3'", errorOf(out));
   });
 
+  test("test_a_run_of_another_scoring_version_is_refused_and_told_how_to_re_pin", async () => {
+    edit("manifest.yaml", (m) => m.set("scoring_version", 1));
+    const [rc, out] = await pin(runDir);
+    assertEqual(rc, 2, out);
+    assertEqual(errorOf(out), "not pinned: the run is at scoring_version 1 and this evalup scores at 2, so no later run " +
+      "could be diffed against it. Runs of two scoring versions never compare: run `regression` again with this evalup, " +
+      "without a baseline, then pin it (evalup pin-baseline reports/<run-id>).");
+    assertFalse(existsSync(pointer));
+  });
+
   test("test_dot_from_inside_the_run_directory", async () => {
     const proc = await run([...cli(join(SCRIPTS, "pin_baseline.py")), "."], { timeoutS: 120, cwd: runDir });
     assertEqual(proc.code, 0, proc.stdout + proc.stderr);

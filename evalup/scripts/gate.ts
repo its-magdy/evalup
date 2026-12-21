@@ -23,6 +23,7 @@ import {
   osErrorStr,
   osPath,
   requireRange,
+  REPIN_HINT,
   scoringComparison,
   scriptArgv,
   spawnEnv,
@@ -363,7 +364,9 @@ function piiRecorded(runDir: string): boolean | null {
 
 /** The runner-authored head of a response.json `error`: what follows it may be the app's. */
 const RUNNER_ERROR_HEAD = re.compile(
-  String.raw`HTTP \d{3}$|(?:the command (?:exited -?\d+|killed by signal \d+)|timed out after [0-9.]+s` +
+  // run_cases.ts's EXEC_ERROR_REPLY is whole: the app's text is in the body, never in it.
+  String.raw`HTTP \d{3}$|the command exited 0 with an error and no answer$|` +
+    String.raw`(?:the command (?:exited -?\d+|killed by signal \d+)|timed out after [0-9.]+s` +
     String.raw`(?:; killed its process group(?=; evalup failed to read its ))?)` +
     // evalup's own failed read of the command's output (_exec.ts readFailures), right after: no app text in it.
     String.raw`(?:; evalup failed to read its (?:stdout|stderr) \([^()]*\), so this may not be its own failure)*`,
@@ -535,7 +538,7 @@ export function loadBaselines(paths: string[], results: PyDict, verify: boolean,
     }
     const [comparable, mismatch, warning] = scoringComparison(base, results);
     if (!comparable) {
-      die(`bad input: --baseline ${pyRepr(runId)} is not comparable to this ` + `run -- ${pyStr(mismatch)}`);
+      die(`bad input: --baseline ${pyRepr(runId)} is not comparable to this ` + `run -- ${pyStr(mismatch)}. ${REPIN_HINT}`);
     }
     if (!pyEq(get(base, "dataset_version"), get(results, "dataset_version"))) {
       die(

@@ -355,8 +355,9 @@ With R, P and H their `app_calls_planned`:
      <noise-b>], "champion_run": <champion>, "candidate_runs": [...]}`.
      Read it first, with `evalup seal-record show reports`. It is **this seal's** when its `dataset_version`,
      `scoring_version` and `k` equal what the next holdout run's manifest
-     will carry (a reseal bumps `dataset_version`) and every run it names
-     has a `reports/` directory. It is not the ledger — the looks are still
+     will carry (a reseal bumps `dataset_version`, an evalup upgrade can bump
+     `scoring_version`: then the old pair is void and a new one costs two
+     looks) and every run it names has a `reports/` directory. It is not the ledger — the looks are still
      the ledger's line count. **No record for this seal here, or one with a
      single noise run, means step 4's noise pair was not finished.** Never
      measure it with the edit applied — that measures the candidate: revert

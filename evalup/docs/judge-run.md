@@ -22,7 +22,7 @@ verdicts out of every number a decision is made on.
 it does not call the judge, its `judged` row and reason strings stay as they
 are, `verdict.json` is never rewritten, and `verdicts_for_stats.jsonl` is
 still built from the runner's own case verdicts only. No scorer changes, and
-`SCORING_VERSION` stays 1. `gate.ts`, `stats.ts` and `run_history.ts` do not
+`SCORING_VERSION` does not move. `gate.ts`, `stats.ts` and `run_history.ts` do not
 read anything this pass writes in v1. The README's "CI can gate without
 Claude" stays true.
 
@@ -553,7 +553,7 @@ The quickstart's `profile.yaml` lists `grounded-only` as the rule that
   `rubric-format.md` (the criteria form), `case-format.md`'s `rubric:`
   comment, the README's judged lines, `profile-schema.md`'s `judge.model`
   comment.
-- The quickstart (§14); CHANGELOG. `SCORING_VERSION` stays 1.
+- The quickstart (§14); CHANGELOG. `SCORING_VERSION` does not move.
 
 ## 16. Acceptance tests the code PR needs
 

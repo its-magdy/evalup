@@ -39,6 +39,7 @@ import {
   rmtreeIgnoreErrors,
   runBounded,
   HARNESS_VERSION,
+  SCORING_VERSION,
   scriptArgv,
 } from "../scripts/_common.ts";
 import { type JsonValue, type PyDict, PyValueError, dumps, get, loads, pyDict } from "../scripts/_pyjson.ts";
@@ -202,7 +203,8 @@ describe("the process, against Python's recorded answers", () => {
     test(name, () => {
       const ts = run([...scriptArgv(`${DRIVER}.ts`), fn, args], dir);
       const py = RECORDED[name] as Recorded;
-      const version = (text: string): string => text.replaceAll("<HARNESS_VERSION>", HARNESS_VERSION);
+      const version = (text: string): string => text.replaceAll("<HARNESS_VERSION>", HARNESS_VERSION)
+        .replaceAll("<SCORING_VERSION>", String(SCORING_VERSION));
       expect(ts.code).toBe(py.code);
       expect(ts.stdout).toBe(version(py.stdout as string));
       // A Python traceback and Bun's uncaught-error report differ by design; only a clean exit is compared whole.

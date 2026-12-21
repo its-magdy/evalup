@@ -929,27 +929,28 @@ describe("TestResume", () => {
     await killMidRun(plan);
     const done = casesWithVerdicts(join(fx.outDir(), "cases"));
     const ours = tsConst("SCORING_VERSION") as number;
-    await subTests((bad: unknown) => `scoring_version=${pyRepr(bad)}`, [ours + 1, true, "1"], async (bad) => {
+    await subTests((bad: unknown) => `scoring_version=${pyRepr(bad)}`, [ours - 1, ours + 1, true, "1"], async (bad) => {
       editManifest({ scoring_version: bad });
       const [rc, payload, proc] = await fx.invoke(plan, { extraArgv: ["--resume"] });
       assertEqual(rc, 2, proc.stdout + proc.stderr);
       assertIn("different verdict rules", getIn(payload, "error"));
       assertIn("scoring_version", getIn(payload, "error"));
+      assertIn("Start a new run id", getIn(payload, "error"));
       assertNotIn("Traceback", proc.stderr);
     });
     // Refused before pre-flight: nothing adopted, nothing re-run.
     assertEqual(casesWithVerdicts(join(fx.outDir(), "cases")), done);
   });
 
-  test("test_resume_of_a_pre_field_run_warns_and_completes", async () => {
+  test("test_resume_of_a_pre_field_run_is_refused_since_scoring_2", async () => {
     const plan = makePlan(fx.state, fx.app.baseUrl, cases());
     await killMidRun(plan);
-    // 0.1.0 is the one release that wrote runs without the field.
+    // 0.1.0 is the one release that wrote runs without the field, and it scored at 1.
     editManifest({ scoring_version: null, harness_version: "0.1.0" });
-    const [rc, , proc] = await fx.invoke(plan, { extraArgv: ["--resume"] });
-    assertEqual(rc, 0, proc.stdout + proc.stderr);
-    assertIn("predates scoring_version", proc.stderr);
-    assertEqual(getIn(fx.read("manifest.yaml"), "scoring_version"), tsConst("SCORING_VERSION"));
+    const [rc, payload] = await fx.invoke(plan, { extraArgv: ["--resume"] });
+    assertEqual(rc, 2);
+    assertIn(`scoring_version: started at 1 (inferred from harness_version '0.1.0'), this run ` +
+      `${tsConst("SCORING_VERSION") as number}`, getIn(payload, "error"));
   });
 
   test("test_resume_of_a_pre_field_run_at_an_unknown_release_is_refused", async () => {

@@ -44,6 +44,8 @@ import {
   REGEX_TIMEOUT_S,
   RUN_ID_RE,
   SCHEMA_VERSION,
+  REPIN_HINT,
+  RESEAL_HINT,
   SCORING_VERSION,
   addVersionFlag,
   conversationTurns,
@@ -1419,6 +1421,11 @@ export async function sendExec(spec: Obj, body: unknown, timeout: unknown): Prom
   }
   return result;
 }
+
+/** response.json's `error` for an exec reply that is the app's exception: exit 0, a non-empty top-level `error`, no
+ * answer, no declared route (docs/runner-contract.md SS4 item 2d). The runner's words only: the app's text stays in
+ * `body`, so gate.ts can show this line whatever the PII declaration. */
+export const EXEC_ERROR_REPLY = "the command exited 0 with an error and no answer";
 
 /** A BaseException that is not an Exception (KeyboardInterrupt) in the runner's own code: Python's runner died of
  * it -- the traceback on stderr, then 1, or SIGINT for KeyboardInterrupt. */
@@ -2843,13 +2850,11 @@ export class Runner {
         sent = false;
       }
       if (sent) {
+        error = this.replyFailure(result as Obj);
+        if (error === null) break;
         const status = (result as Obj).get("status") as number;
-        if (!pyEq(status, 429) && !(500 <= status && status < 600)) {
-          error = null;
-          break;
-        }
-        error = `HTTP ${pyStr(status)}`;
-        if (!pyEq(status, 429)) answers5xx.push(tuple(status, bodyKey((result as Obj).get("body"))));
+        if (error === EXEC_ERROR_REPLY) crashed = true;
+        else if (!pyEq(status, 429)) answers5xx.push(tuple(status, bodyKey((result as Obj).get("body"))));
       }
       if (attempts < maxAttempts) {
         const wait = retryWait(sub(backoff, attempts - 1), result);
@@ -2878,6 +2883,18 @@ export class Runner {
     }
     return this.paced(() => sendHttp(this.url as string, this.method, headers, body, this.timeout(),
       get(this.execution, "insecure_tls"), this.sse));
+  }
+
+  /** Why a reply that arrived is a failed call (retried, then `infra_error`), or null: HTTP 429 or 5xx, or an exec
+   * reply that is the app's exception. The one rule of every sender: a run, the probe and converse. */
+  replyFailure(result: Obj): string | null {
+    const status = sub(result, "status") as number;
+    if (pyEq(status, 429) || (500 <= status && status < 600)) return `HTTP ${pyStr(status)}`;
+    if (this.exec === null) return null;
+    const body = sub(result, "body") as Dict;
+    if (!truthy(get(body, "error")) || extractPath(body, this.answerPath as KeyPath) !== null) return null;
+    const route = aget(orDict(get(this.adapter, "invocation")), "route_from_response");
+    return truthy(route) && dottedGet(body, route) !== null ? null : EXEC_ERROR_REPLY;
   }
 
   /** read_session: a server-id app's session id, off turn 1's response, or null. */
@@ -2928,7 +2945,8 @@ export class Runner {
     const response = new PyDict<unknown>([["case_id", sub(case_, "id")], ["repeat", repeat]]);
     if (turn !== null) response.set("turn", turn);
     const r = truthy(result) ? (result as Obj) : null;
-    response.set("status", r !== null ? sub(r, "status") : null);
+    // An exec reply that is an exception is no 200: exec's 200 means "it answered", and there is no other status.
+    response.set("status", r !== null && error !== EXEC_ERROR_REPLY ? sub(r, "status") : null);
     response.set("latency_s", r !== null ? sub(r, "latency_s") : null);
     response.set("attempts", attempts);
     response.set("retry_count", attempts - 1);
@@ -3080,12 +3098,13 @@ export class Runner {
       }
       repliedAt = monotonic();
       if (jar !== null) absorbCookies(jar, this.url as string, get(result, "set_cookies"));
-      const status = sub(result, "status") as number;
-      if (pyEq(status, 429) || (500 <= status && status < 600)) {
+      const failure = this.replyFailure(result);
+      if (failure !== null) {
+        const status = sub(result, "status") as number;
+        const crashed = failure === EXEC_ERROR_REPLY;
         out.set("retry", new PyDict<unknown>([
-          ["turn", index], ["request", request], ["result", result], ["error", `HTTP ${pyStr(status)}`],
-          ["crashed", false],
-          ["five", pyEq(status, 429) ? null : tuple(status, bodyKey(sub(result, "body")), index)],
+          ["turn", index], ["request", request], ["result", result], ["error", failure], ["crashed", crashed],
+          ["five", crashed || pyEq(status, 429) ? null : tuple(status, bodyKey(sub(result, "body")), index)],
         ]));
         return out;
       }
@@ -3313,8 +3332,12 @@ export class Runner {
    * trace id is not its own (SS7); then it reads no trace, as a conversation turn sharing one does. */
   async scoredAttempt(case_: Dict, record: Obj, expectPath: string, skip: string | null, scratches: string[],
     settled: Obj | null = null, shared: string | null = null): Promise<Obj> {
-    const [scratch, traceCollected, traceReason] = await this.scratchFor(
-      record, scratches, !skip && !shared, null, settled);
+    // A failed call's tool calls are not a trace: no layer reads them, and a collected trace owes a trajectory.json.
+    const failed = sub(record, "error") === EXEC_ERROR_REPLY;
+    const [scratch, traceCollected, reason] = await this.scratchFor(
+      record, scratches, !skip && !shared && !failed, null, settled);
+    const traceReason = failed && truthy(this.traceState.get("collected"))
+      ? `${EXEC_ERROR_REPLY}; any tool calls it listed are in response.json's body` : reason;
     const layers = await this.scoreLayers(case_, record, skip, scratch, expectPath, traceCollected,
       traceReason || shared);
     const attempt = new PyDict<unknown>([
@@ -3972,17 +3995,13 @@ export class Runner {
     if (!pyEq(get(manifest, "plan_sha256"), this.planSha256)) {
       badInput(`plan changed since ${pyStr(sub(this.plan, "run_id"))} started; start a new run id`);
     }
-    const [comparable, mismatch, warning] = scoringComparison(manifest, new PyDict<JsonValue>([
+    const [comparable, mismatch] = scoringComparison(manifest, new PyDict<JsonValue>([
       ["scoring_version", SCORING_VERSION], ["harness_version", HARNESS_VERSION],
     ]));
     if (!comparable) {
       badInput(`--resume: ${pyStr(sub(this.plan, "run_id"))} was started under different verdict rules ` +
         `(${(mismatch as string).replace("baseline", "started at")}); resuming would mix verdicts graded under two ` +
         "scoring versions in one run. Start a new run id");
-    }
-    if (warning) {
-      writeStderr(`--resume: ${pyStr(sub(this.plan, "run_id"))} predates scoring_version; its release maps to ` +
-        `scoring_version ${pyStr(SCORING_VERSION)}, so it resumes, and the manifest is rewritten with the field\n`);
     }
 
     const done = new PyDict<JsonValue>();
@@ -5077,7 +5096,8 @@ export function validateBaseline(plan: Dict, path: string): string | null {
     if (warning) extra.set("comparability_warning", warning);
     badInput(`baseline run ${pyRepr(get(m, "run_id"))} is not comparable to this one -- ${mismatches.join("; ")}. A ` +
       "different dataset or scoring version changes what a verdict MEANS, and a different k pairs pass^k " +
-      "verdicts computed over different numbers of trials.", extra);
+      "verdicts computed over different numbers of trials." + (scoringMismatch === null ? ""
+        : pyEq(sub(plan, "selecting_split"), HOLDOUT_SPLIT) ? ` ${RESEAL_HINT}` : ` ${REPIN_HINT}`), extra);
   }
   if (warning) writeStderr(`baseline comparability warning: ${warning}\n`);
   return warning;
@@ -5300,7 +5320,8 @@ export function scrub(node: unknown, redactions: readonly [string, string][], fr
 export function probeProblems(response: Obj, toolCallsError: string | null, sse: unknown): string[] {
   const problems: string[] = [];
   if (sub(response, "error") !== null) {
-    problems.push(`no usable response: ${pyStr(sub(response, "error"))}`);
+    problems.push(`no usable response: ${pyStr(sub(response, "error"))}` +
+      (sub(response, "error") === EXEC_ERROR_REPLY ? " (the reply is in response.body_preview)" : ""));
     return problems;
   }
   const status = sub(response, "status");
@@ -5573,8 +5594,8 @@ export async function probeHistory(runner: Runner, message: string): Promise<[Ob
     let result: Obj | null;
     try {
       result = await runner.sendOne(body, headers);
-      const status = sub(result, "status") as number;
-      if (pyEq(status, 429) || (500 <= status && status < 600)) error = `HTTP ${pyStr(status)}`;
+      error = runner.replyFailure(result);
+      crashed = error === EXEC_ERROR_REPLY;
       if (state.get("jar") !== null) absorbCookies(state.get("jar") as CookieJar, runner.url as string, get(result, "set_cookies"));
     } catch (e) {
       if (!(e instanceof TransportError)) throw e;

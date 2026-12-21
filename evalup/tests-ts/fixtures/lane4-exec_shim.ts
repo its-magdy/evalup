@@ -13,7 +13,8 @@
 //   echo-secret writes $SHIM_PLANTED to stderr, then exits 2
 //   leak        answers normally, with $SHIM_PLANTED in the text
 //   raw         writes --raw-stdout and --raw-stderr as given ({planted} is $SHIM_PLANTED, {pad:N} N x's), then
-//               exits --code
+//               exits --code. With --raw-on TEXT only for a request holding TEXT, and with --raw-times N (it needs
+//               --log) only on the first N calls: every other call answers normally
 //
 // $SHIM_PLANTED is a fake value the tests plant to check scrubbing; printing it is the point. It is not named
 // *SECRET* so code scanning does not read the deliberate leak as a real credential being logged.
@@ -30,7 +31,7 @@
 // Started directly only (it runs on import, like the Python's `if __name__ == "__main__"` body); exec.test.ts's
 // ExecRunnerCase puts a one-line `exec_shim.ts` in the app root that imports this file.
 import { type ChildProcess, spawn } from "node:child_process";
-import { appendFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { PyDict, dumps, get, loads, truthy } from "../../scripts/_pyjson.ts";
 import { float } from "../../scripts/_pynum.ts";
 import { pyStr } from "../../scripts/_pystr.ts";
@@ -67,13 +68,15 @@ interface Args {
   rawStdout: string;
   rawStderr: string;
   code: number;
+  rawOn: string | null;
+  rawTimes: number | null;
 }
 
 /** The Python shim's argparse, for the spellings the tests use: `--flag value` and `--flag=value`. */
 function parseArgs(argv: string[]): Args {
   const a: Args = {
     misbehave: "none", tools: false, log: null, pidfile: null, detach: null, hang: false,
-    rawStdout: "", rawStderr: "", code: 0,
+    rawStdout: "", rawStderr: "", code: 0, rawOn: null, rawTimes: null,
   };
   const usage = (msg: string): never => {
     process.stderr.write(`exec_shim: error: ${msg}\n`);
@@ -103,6 +106,8 @@ function parseArgs(argv: string[]): Args {
       case "--hang": a.hang = true; break;
       case "--raw-stdout": a.rawStdout = value(); break;
       case "--raw-stderr": a.rawStderr = value(); break;
+      case "--raw-on": a.rawOn = value(); break;
+      case "--raw-times": a.rawTimes = parseIntStrict(value()); break;
       case "--code": a.code = parseIntStrict(value()); break;
       default: usage(`unrecognized arguments: ${arg}`);
     }
@@ -147,7 +152,10 @@ async function main(): Promise<number> {
     }
   }
 
-  if (a.misbehave === "raw") {
+  const raw = a.misbehave === "raw" &&
+    (a.rawOn === null || dumps(request).includes(a.rawOn)) &&
+    (a.rawTimes === null || readFileSync(a.log as string, "utf8").trimEnd().split("\n").length <= a.rawTimes);
+  if (raw) {
     await write("stdout", expand(a.rawStdout));
     await write("stderr", expand(a.rawStderr));
     return a.code;

@@ -873,16 +873,42 @@ describe("TestBaselineComparison", () => {
     assertEqual([...fx.app.calls], []);
   });
 
-  test("test_a_baseline_older_than_scoring_version_warns_not_crashes", async () => {
-    // #38 (c): a manifest written before the field existed is compared on harness_version, the old rule, and says so
-    // on stderr and in comparison.json. 0.1.0 is the one release that wrote runs without the field.
+  test("test_a_scoring_1_baseline_is_refused_and_told_how_to_re_pin", async () => {
+    // 0.5.0 moved SCORING_VERSION to 2 (an exec app's exit-0 error is infra): what a user with an older baseline sees.
+    const baseline = aBaseline({ manifest: { scoring_version: 1, harness_version: "0.4.1" } });
+    const repin = "Runs of two scoring versions never compare: run `regression` again with this evalup, without a " +
+      "baseline, then pin it (evalup pin-baseline reports/<run-id>).";
+    let [rc, payload] = await fx.invoke(makePlan(fx.state, fx.app.baseUrl), { extraArgv: ["--baseline-verdicts", baseline] });
+    assertEqual(rc, 2);
+    assertIn("scoring_version: baseline 1, this run 2. ", getIn(payload, "error"));
+    assertTrue((getIn(payload, "error") as string).endsWith(repin), dumps(payload));
+    // A k or dataset mismatch alone says nothing about re-scoring.
+    [rc, payload] = await fx.invoke(makePlan(fx.state, fx.app.baseUrl, null, { k: 3 }),
+      { extraArgv: ["--baseline-verdicts", aBaseline({ runId: "smoke-20260907T130000Z" })] });
+    assertEqual(rc, 2);
+    assertNotIn("Runs of two scoring versions", getIn(payload, "error"));
+    // The holdout has its own way back: a new noise pair, not a pin.
+    const champion = aBaseline({ runId: "holdout-20260907T120000Z", manifest: { scoring_version: 1, selecting_split: "holdout" } });
+    [rc, payload] = await fx.invoke(makePlan(fx.state, fx.app.baseUrl, [makeCase("c-0001", { split: ["holdout"] })],
+      { mode: "holdout", selecting_split: "holdout", run_id: "holdout-20260908T120000Z" }),
+      { extraArgv: ["--baseline-verdicts", champion] });
+    assertEqual(rc, 2);
+    assertIn("measure a new noise pair on the unedited app", getIn(payload, "error"));
+    assertNotIn("pin-baseline", getIn(payload, "error"));
+    assertEqual([...fx.app.calls], []);
+  });
+
+  test("test_a_baseline_older_than_scoring_version_is_refused_not_crashed", async () => {
+    // #38 (c): a manifest written before the field existed is keyed on the scoring version its release implies.
+    // 0.1.0 is the one release that wrote runs without the field, and it scored at 1.
     const baseline = aBaseline({ drop: ["scoring_version"], manifest: { harness_version: "0.1.0" } });
     const plan = makePlan(fx.state, fx.app.baseUrl, [makeCase("c-0001"), makeCase("c-0002")]);
-    const [rc, , proc] = await fx.invoke(plan, { extraArgv: ["--baseline-verdicts", baseline] });
-    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const [rc, payload, proc] = await fx.invoke(plan, { extraArgv: ["--baseline-verdicts", baseline] });
+    assertEqual(rc, 2, proc.stdout + proc.stderr);
     assertNotIn("Traceback", proc.stderr);
-    assertIn("predates scoring_version", proc.stderr);
-    assertIn("predates scoring_version", getIn(fx.read("comparison.json"), "comparability_warning"));
+    assertIn("scoring_version: baseline 1 (inferred from harness_version '0.1.0'), this run 2", getIn(payload, "error"));
+    assertIn("evalup pin-baseline", getIn(payload, "error"));
+    assertIn("predates scoring_version", getIn(payload, "comparability_warning"));
   });
 
   test("test_an_old_baseline_at_another_release_is_still_refused", async () => {

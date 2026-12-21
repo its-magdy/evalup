@@ -24,6 +24,39 @@ says when a release bumps it.
 
 ### Breaking
 
+- **`scoring_version` is 2: re-pin every baseline.** One verdict rule
+  changed, for `invocation.mode: exec` only. A shim that reported the app's
+  exception as exit 0 with `{"error": "..."}` and no answer was recorded as
+  a 200, so its case could pass: when it checked only the HTTP status, or
+  when a `tool_calls` list beside the error satisfied the tool checks. Such
+  a reply (a non-empty top-level `error`, nothing at the `<answer>` path,
+  nothing at a declared `route_from_response`) is now what a non-zero exit
+  is: retried, then `infra_error`, marked `crashed` (it counts in
+  `crash_rate` on `noise` and `adversarial-refusal` cases), and a failed
+  turn in a conversation. `response.json` keeps the object in `body`, with
+  `status: null`; `evalup gate` prints `the command exited 0 with an error
+  and no answer`, and the app's text only under
+  `data.may_contain_pii: false`; `--probe` exits 3 as before and names it.
+  - **Whose verdicts can change:** exec apps whose shim prints an `error`
+    with no answer: a pass, an `unscored`, an `infra_incomplete` or a fail
+    becomes `infra_error`. A refusal printed that way needs a text, or a
+    route declared in `route_from_response`. An `error` beside an answer
+    (an empty string counts as one) or a declared route is scored as before,
+    as is an `error` of `null`, `false`, `0`, `""`, `{}` or `[]`. No http,
+    SSE or ag-ui verdict changes.
+  - **Who must act: everyone with a pinned baseline**, http apps included,
+    because runs of two scoring versions are never compared.
+    `--baseline-verdicts` and `gate --baseline` refuse the old one (exit 2)
+    and say what to do: run `regression` again without a baseline, then
+    `evalup pin-baseline reports/<run-id>`. In CI, bump `EVALUP_REF` and
+    commit the new pointer and run together. `pin-baseline` refuses a run of
+    another scoring version, since nothing could be diffed against it.
+  - **A sealed holdout** keeps its cases and its look count, but its noise
+    pair and champion run are void: optimize measures a new pair, two of the
+    five looks (with fewer than three left, a reseal is due).
+  - Old runs still open, `--verify` and gate by themselves; run history
+    starts a new series. A run interrupted under an earlier release cannot
+    be resumed: start a new run id.
 - **`invocation.mode: function` is removed.** It imported a Python
   `module:callable` through `scripts/_function_worker.py`, which was the
   only reason the plugin shipped Python; it served Python apps alone (a
@@ -46,7 +79,7 @@ says when a release bumps it.
   `route_from_response`); module-level memory does not outlive a call, so a
   conversation needs a client-sent history or storage keyed by session id;
   and `timeout_s` is enforced. `manifest.invocation.timeout_enforced` is now
-  always `true`. No scoring semantics change; `scoring_version` stays 1.
+  always `true`. The removal changes no scoring semantics.
   Exec, until now proven by tests and a stub shim only, was run live for
   this change on a sandbox app: a Python app calling Claude Haiku through
   that shim (8 cases at k = 3, all pass; a planted flaw fails its case and
@@ -120,9 +153,8 @@ says when a release bumps it.
   only: verdicts, `infra_rate`, the gate decision and `--json` are
   unchanged. run's report quotes these lines. exec.md says how a shim makes an app's
   exception show there: its one line on stderr and a non-zero exit, which
-  is `infra_error` (and a crash); exit 0 with `{"error": ...}` and no answer
-  is a 200 whose answer is left `unscored`, which the gate does not quote
-  (F-317 below has the exceptions). A test runs both
+  is `infra_error` (and a crash). Exit 0 with `{"error": ...}` and no answer
+  is that same crash (Breaking, above). A test runs both
   through the runner and the gate.
 - **The rule report credits a "call X" rule from its case's tools.** A
   rule asserted through `expect.tools` and named only in `covers` read "not
@@ -154,9 +186,8 @@ says when a release bumps it.
   them, or a fix in the app does not show in evalup (F-320); name the tools
   called so far before the exception's message, so the gate's 160-character
   cut keeps them (F-322); never report an exception as exit 0 with
-  `{"error": ...}`: a case that asserts tools is then `infra_incomplete`
-  under `traces.source: response`, and one that checks only the HTTP status,
-  or whose tool calls are listed beside the error, can pass (F-317); and an
+  `{"error": ...}` (F-317), though with no answer and no declared route that
+  is now a crash too (Breaking, above); and an
   `aliases` entry for `<model attribute absent>` prices the calls (F-324). Both sketches
   catch an exception as the page asks. Docs and tests only.
 - **Messages that say what a number leaves out.** No verdict, rate, exit
