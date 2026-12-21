@@ -105,7 +105,8 @@ edit.
   (`holdout_cases_needed` is null), drop its T:
   N = max(⌈(E − 5H)/4⌉, F − U), F = 50. E.g. 20 cases, 14 usable, no holdout:
   N = max(5, 36) = 36, so 56 cases: 12 sealed, and 50 usable once a human
-  accepts the other 24. N ≤ 0 → rows 2 and 3 need no new case. Step 4 may ask
+  accepts the other 24. N ≤ 0 → rows 2 and 3 need no new case (a seal
+  with its looks spent still needs row 3's reseal). Step 4 may ask
   for more once there is a rate. A `trajectory` or `tool_selection` row's
   `<layer>` is `tools`.
 - **Offer the short way too.** Read the traces of the top cluster that is not
@@ -183,7 +184,8 @@ With R, P and H their `app_calls_planned`:
    `layers` rows are `fail`, then by `category` (and `failed_turn`), with
    `surface` null and its `population` (step 4's denominator); read each
    group's `verdict.json` for the failed check, and tell the user its `note`
-   (what it left out).
+   (what it left out). A file it wrote (`source: cluster-failures`) with no
+   answer yet: run it again, since the `note` is not in the file.
 
    **Take only a cluster the owner answered `real`**, whichever wrote the
    file. First show each `unconfirmed` one's failed check and answer, ask
@@ -192,7 +194,8 @@ With R, P and H their `app_calls_planned`:
    The owner answers in this session; a relay or a headless prompt does not
    (`${CLAUDE_PLUGIN_ROOT}/skills/generate/references/label-lifecycle.md`
    §The owner is not in this session). Nobody to answer → name the clusters
-   that wait, and stop unless one is already `real`.
+   that wait, and stop unless one is already `real`: a saved `real` is the
+   owner's earlier answer and stands.
    **Skip none silently**: name each and why. `label_suspect`: its fault. No
    `fail` row to gate on: `judged` alone, or an app error scored infra. Only
    `gating: false` fails: not a target, nor in R, until the owner flips

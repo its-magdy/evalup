@@ -104,9 +104,9 @@ out the state that only *looks* empty before calling it a start.
   traffic in it yet, or wired and genuinely nothing new.
 
 ## `--cluster` (default after a run)
-Read the failures of the latest run that is not a `holdout-*` one, from
-`reports/<run-id>/`: never open a holdout run's `cases/`. They have three
-sources:
+Read the failures of the latest run that is not a holdout one, from
+`reports/<run-id>/`. Check `manifest.yaml` first, not the id: `mode` or
+`selecting_split` `holdout` → never open its `cases/`. They have three sources:
 1. `fail` rows of `verdicts.jsonl`, gating or not;
 2. cases `judge/judged.json` marks `fail` and no scripted check failed:
    provisional;
@@ -123,10 +123,11 @@ mode and hands you a stale `smoke-*`. Use the timestamp over mtime, which
 drifts when a report is regenerated or a directory copied.
 
 **Trace-less run** (`manifest.yaml` `traces.collected: false`): there is no
-trajectory to read, so cluster mechanically first — by (expected status,
+trajectory to read, so cluster the scripted fails mechanically first — by (expected status,
 observed status, the routing or answer check that failed), all of which
-`verdict.json` states — and launch the agent only for answer-layer failures,
-where the response text needs reading. A pure status mismatch (expected 200,
+`verdict.json` states — and launch the agent only where the response text needs
+reading: answer-layer fails, judged fails (`judged.json` names the criteria)
+and app errors (`response.json`). A pure status mismatch (expected 200,
 got 400) is already diagnosed by its verdict row; two agent launches to
 re-read it is what the first field test spent.
 

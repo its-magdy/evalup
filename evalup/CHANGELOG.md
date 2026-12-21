@@ -181,7 +181,7 @@ says when a release bumps it.
     infra cases whose recorded error is the app's own (still infra). A case
     that never passed is checked, not presumed wrong: `label_suspect` only
     when the check names a fault (F-319, F-321).
-  - `optimize` takes only a cluster the owner answered `real` in the session,
+  - `optimize` takes only a cluster the owner answered `real`, in person and
     never by a relay, and names each one it skips and why, failing non-gating
     cases included. A refusal gives a number for `--count` even with no
     cluster rate, and offers the short way: a hand fix and a regression run,

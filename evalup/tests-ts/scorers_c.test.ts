@@ -781,14 +781,15 @@ describe("TestOptimizeReadsWhatExists", () => {
     assertNotIn("is `label_suspect` from the start", analyze);
     for (const said of ["What the check finds, not the count of fails, sets the status", "`judge/judged.json` marks `fail`",
       "records the app's own error", "The verdict stays infra", "clusters are real (`optimize` takes no other)",
-      "the latest run that is not a `holdout-*` one", "never open a holdout run's `cases/`",
+      "`mode` or `selecting_split` `holdout` → never open its `cases/`", "answer-layer fails, judged fails",
       "Only the owner, in this session, makes a cluster `real`; a relayed answer does not"]) {
       assertIn(said, analyze);
     }
     for (const said of ["Take only a cluster the owner answered `real`", "The owner answers in this session; a relay or a headless prompt does not", "Nobody to answer → name the clusters",
       "Skip none silently", "until the owner flips `gating`", "None left → refuse", "gives no holdout evidence",
       "`repo_access: read-only` or gray-box → the recommendation only", "`summary.by_split.holdout` (no such key: 0)",
-      "H = `by_split.holdout`, 0 when the key is absent"]) {
+      "H = `by_split.holdout`, 0 when the key is absent", "looks spent still needs row 3's reseal",
+      "run it again, since the `note` is not in the file", "a saved `real` is the owner's earlier answer and stands"]) {
       assertIn(said, optimize);
     }
     assertIn("marks no failure cluster `real`", flat("skills/generate/references/label-lifecycle.md"));
