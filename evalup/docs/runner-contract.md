@@ -302,8 +302,7 @@ beyond the health check.
      `clarify_from_response`); a non-zero exit is always a crash. So
      `route_from_status` is exit 3 in exec mode, and a case whose
      `expect.http.status` (top-level or on any turn) is anything but 200 is
-     **skipped** with that reason. A 200 check still runs (the command
-     answered).
+     **skipped** with that reason. A 200 check still runs.
    - **Exit 0 with an error and no answer is a failed call**, like a non-zero
      exit: a non-empty top-level `error` (not `null`, `false`, `0`, `""`, `{}`
      or `[]`) with nothing (absent, `null` or blank) at the `<answer>` path and at a
@@ -315,7 +314,7 @@ beyond the health check.
      `response.json` and `answer.txt`, as in an http body. Only what the
      runner quotes itself (stderr, a bad stdout's start) is scrubbed.
    - `execution.timeout_s` is enforced (`timeout_enforced: true`): the call
-     runs in its own process group (session), and the group is killed
+     runs in its own process group, and the group is killed
      (SIGKILL) at the timeout and after the command exits. A process that
      left the group (`setsid`, a daemon) is out of reach and may outlive the
      call. The pipes get 2 s past the exit (or the kill) to close: a call takes
@@ -327,12 +326,13 @@ beyond the health check.
      cleanup (the group is killed), then is re-delivered, so the runner
      still dies by SIGTERM; only when SIGTERM is at its default action. A
      **SIGKILL** to the runner orphans the call's group, which runs until it
-     exits on its own — kill it by hand.
+     exits; kill it by hand.
    - stdout over 16 MiB is a failed call; stderr's last 64 KiB are kept and
      only its last 2,000 characters are quoted in an error, scrubbed — in
      plain, JSON-escaped and `repr` form — of every `exec.env` value and
      resolved `request_body` ref of 4 characters or more. The text is
-     scrubbed before it is cut.
+     scrubbed before it is cut, and a window that starts mid-secret first
+     loses the longest secret's length.
    - Failures are transport errors (§7's infra, retried like any): a timeout
      is `timeout`; a non-zero exit, a signal or an exit-0 error (above) is a crash and
      feeds `crash_rate`; a command that cannot start, or stdout that is empty,
