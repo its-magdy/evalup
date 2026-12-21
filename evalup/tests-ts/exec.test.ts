@@ -813,6 +813,7 @@ describe("TestTheExceptionRecipe", () => {
     ["a_blank_declared_route", { ...QUOTA, route: "" }, { route: "billing" },
       { invocation: { route_from_response: "route" } }],
     ["an_error_object", { error: { message: "daily quota spent" } }, undefined, {}],
+    ["an_error_of_blank_text", { error: "  ", text: "" }, undefined, {}],
     ["an_error_that_is_true", { error: true }, { http: { status: 200 } }, {}],
     ["a_declared_route_with_no_value", { ...QUOTA, route: null }, { route: "billing" },
       { invocation: { route_from_response: "route" } }],
@@ -842,6 +843,8 @@ describe("TestTheExceptionRecipe", () => {
   for (const [name, body, expect, verdict, opts] of [
     ["an_answer_beside_the_error", { ...QUOTA, text: "ok: partial" }, undefined, "pass", {}],
     ["an_empty_answer_with_no_error", { text: "" }, undefined, "fail", {}],
+    ["an_answer_at_a_nested_path_beside_the_error", { ...QUOTA, wrap: { msg: "ok: partial" } }, undefined, "pass",
+      { invocation: { response_body: '{"wrap": {"msg": "<answer>"}}' } }],
     ["a_declared_route_beside_the_error", { ...QUOTA, route: "denied" }, { route: "denied" }, "pass",
       { invocation: { route_from_response: "route" } }],
     ["a_declared_nested_route_beside_the_error", { ...QUOTA, meta: { route: "denied" } }, { route: "billing" }, "fail",
