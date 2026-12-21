@@ -655,12 +655,14 @@ describe("TestClusterFailures", () => {
   test("test_an_answered_file_of_its_own_is_kept", async () => {
     // optimize records the owner's `real` in the fallback's file (F-319); a second call must not lose it.
     const reg = makeRun("regression-a", "regression");
-    const answered = pd({ schema_version: 1, run_id: "regression-a", source: "cluster-failures",
-      clusters: [{ id: "c1", status: "real" }] });
-    writeFileSync(join(reg, "clusters.json"), dumps(answered), "utf8");
-    const [rc, out] = await runScript("cluster_failures.py", reg);
-    assertEqual(rc, 2, out);
-    assertEqual(loads(readText(join(reg, "clusters.json"))), answered);
+    for (const status of ["real", "label_suspect"]) {
+      const answered = pd({ schema_version: 1, run_id: "regression-a", source: "cluster-failures",
+        clusters: [{ id: "c1", status }] });
+      writeFileSync(join(reg, "clusters.json"), dumps(answered), "utf8");
+      const [rc, out] = await runScript("cluster_failures.py", reg);
+      assertEqual(rc, 2, out);
+      assertEqual(loads(readText(join(reg, "clusters.json"))), answered);
+    }
   });
 
   test("test_refuses_a_holdout_run_and_an_analyze_file", async () => {

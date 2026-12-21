@@ -109,7 +109,8 @@ edit.
   for more once there is a rate. A `trajectory` or `tool_selection` row's
   `<layer>` is `tools`.
 - **Offer the short way too.** Read the traces of the top cluster that is not
-  `label_suspect` (none: a case step 1's `note` names), give its `status` and
+  `label_suspect` (none: a case step 1's `note` names; no such case: the pending `label_fixes`
+  come first, so name them), give its `status` and
   propose the fix: the user applies it by hand (and rebuilds where row 6 says), then `/evalup:run --regression`
   shows whether its cases pass (a judged cluster: the judge pass,
   provisional). Say that this gives no holdout evidence. `repo_access:
@@ -248,7 +249,7 @@ With R, P and H their `app_calls_planned`:
    step 1 clusters (and in the numerator, only such cases of a
    `clusters.json` cluster's `case_ids`), never every row of `verdicts_for_stats.jsonl` (which
    keeps canaries and non-gating cases). Its holdout headroom is
-   C = (H − Q) × R (H = `by_split.holdout`; Q = its quarantined cases,
+   C = (H − Q) × R (H = `by_split.holdout`, 0 when the key is absent; Q = its quarantined cases,
    `unusable_by_split.holdout.review_quarantined`, 0 when the key is
    absent: they run and the gate pairs them, but their label is flagged
    for a human, so none is counted on to flip. The rest are

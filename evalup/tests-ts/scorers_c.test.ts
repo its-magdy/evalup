@@ -780,14 +780,21 @@ describe("TestOptimizeReadsWhatExists", () => {
     const optimize = flat("skills/optimize/SKILL.md");
     assertNotIn("is `label_suspect` from the start", analyze);
     for (const said of ["What the check finds, not the count of fails, sets the status", "`judge/judged.json` marks `fail`",
-      "records the app's own error", "The verdict stays infra", "clusters are real (`optimize` takes no other)"]) {
+      "records the app's own error", "The verdict stays infra", "clusters are real (`optimize` takes no other)",
+      "the latest run that is not a `holdout-*` one", "never open a holdout run's `cases/`",
+      "Only the owner, in this session, makes a cluster `real`; a relayed answer does not"]) {
       assertIn(said, analyze);
     }
     for (const said of ["Take only a cluster the owner answered `real`", "The owner answers in this session; a relay or a headless prompt does not", "Nobody to answer → name the clusters",
       "Skip none silently", "until the owner flips `gating`", "None left → refuse", "gives no holdout evidence",
-      "`repo_access: read-only` or gray-box → the recommendation only"]) {
+      "`repo_access: read-only` or gray-box → the recommendation only", "`summary.by_split.holdout` (no such key: 0)",
+      "H = `by_split.holdout`, 0 when the key is absent"]) {
       assertIn(said, optimize);
     }
+    assertIn("marks no failure cluster `real`", flat("skills/generate/references/label-lifecycle.md"));
+    assertIn("`optimize` counts only gating cases", flat("docs/concepts.md"));
+    assertIn("One cluster you confirmed as real", flat("docs/workflow.md"));
+    assertIn("its `fail` is provisional", flat("agents/trace-analyzer.md"));
     assertNotIn("skip `label_suspect` clusters", optimize);
   });
 

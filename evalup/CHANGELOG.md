@@ -172,6 +172,20 @@ says when a release bumps it.
     app's crash. A diagnostic: why such a read failed is unproven (F-314).
   - `evalup make-plan --mode targeted` names the canaries its selection
     leaves out (F-161).
+- **analyze and optimize follow the app's real failures.**
+  - `cluster-failures`' `note` counts and names what its population leaves
+    out: failing non-gating cases, infra cases, canaries. The clusters are
+    unchanged. Its own `clusters.json` is no longer replaced once a cluster
+    was answered; `--force` still replaces it (F-321).
+  - `analyze --cluster` also clusters judged fails (marked provisional) and
+    infra cases whose recorded error is the app's own (still infra). A case
+    that never passed is checked, not presumed wrong: `label_suspect` only
+    when the check names a fault (F-319, F-321).
+  - `optimize` takes only a cluster the owner answered `real` in the session,
+    never by a relay, and names each one it skips and why, failing non-gating
+    cases included. A refusal gives a number for `--count` even with no
+    cluster rate, and offers the short way: a hand fix and a regression run,
+    without holdout evidence (F-319, F-323, F-325, F-326).
 - **Smaller fixes from the same first-user test.** generate pre-approves
   the `test-generator` agent it delegates to, and analyze the
   `trace-analyzer` and `judge` it launches (headless, an unlisted launch is

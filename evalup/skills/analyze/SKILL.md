@@ -174,7 +174,7 @@ which clusters are real (`optimize` takes no other) and which mean the case labe
 settles a `label_fixes` entry too (`approved` or `rejected`). Only the owner, in
 this session, makes a cluster `real`; a relayed answer does not. With nobody to
 answer (headless, a relay), the file is where the question waits: leave each `status`
-as it is, say so, and `start` asks it next session. A wrong label is a proposed fix under `label_fixes:` in
+as it is, say so, and `start` names it next session. A wrong label is a proposed fix under `label_fixes:` in
 `dataset.yaml` until the owner decides; an applied one keeps `review`
 accepted, adds a dated `notes` line, bumps `dataset_version` and needs a
 re-pin — `${CLAUDE_PLUGIN_ROOT}/skills/generate/references/label-lifecycle.md`.
