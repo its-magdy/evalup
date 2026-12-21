@@ -169,6 +169,17 @@ uv run --group dev ruff check --config ruff.toml .       # pinned ruff; --config
   on Claude Haiku (`claude -p`) through that shim, 8 cases at k = 3 all
   pass, a planted flaw caught (gate closed), a TypeScript twin 3/3, under
   $0.01. 2295 tests pass across 77 files.
+- **Third first-user test, fixes** (2026-12-21, F-313 to F-326; F-327 left
+  alone; no scoring change): exec shim guidance (#284); messages that say
+  what a number leaves out, in `gate`, `pin-baseline`, `make-plan` and exec
+  errors (#285); analyze clusters judged fails and app errors too, a
+  never-passed case is checked rather than presumed a bad label, and
+  optimize takes only a cluster the owner answered `real`, never by a relay
+  (#286); a business rule's `check:` is tried on its `self_test` samples by
+  `validate-cases --profile`. A regex check without samples warns, which
+  `--strict` makes an error. **Known, the owner's call:** a shim that reports
+  an exception as exit 0 with `{"error": ...}` can still pass a case
+  (`exec.md` warns); catching it would change scoring.
 - **Health before the cutover** (2026-11-30, the v0.3.0 release commit on `274ebaf`): 1743
   tests pass on 3.14 (serial, 431 s), the 4
   shards pass, ruff clean, all 30 CLIs answer `--help`, `claude plugin
@@ -266,10 +277,10 @@ uv run --group dev ruff check --config ruff.toml .       # pinned ruff; --config
     from the user's `prices.json`.
   - The out-of-tree state statement appears in the closing summary, never
     before the first write; headless that is the same information.
-  - Left open: F-001 (`$ARGUMENTS` backticks, all seven skills), F-037
-    (headless open questions have no home), F-014/F-020/F-030, F-106, F-125
-    (friction), F-129 (the bench's agents), F-133, F-144, F-147, F-149
-    (nits). Deferred: the validator's profile-name check (F-155).
+  - The first two user tests' friction items were worked down in #205
+    (F-001 to F-149). Left open: F-030, and one nit of F-115 (a trace-less
+    run lists `loops` in `summary.unscorable_layers`; a results field, so
+    not a message fix). Deferred: the validator's profile-name check (F-155).
 - **Known gaps, stated in the README, not bugs:** conversations are scripted;
   a simulated user only writes them (#33 phase 2a: a replay gates, nothing
   simulated is scored; 2b is report-only behind `--experimental-simulate`, 2c–2d not built); judged verdicts (and
