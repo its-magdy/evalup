@@ -16,9 +16,11 @@ import { pyRepr, readText } from "../scripts/_pystr.ts";
 import { assertEqual, assertFalse, assertIn, assertNotIn, assertTrue, subTests } from "./support/assert.ts";
 import { ROOT, type RunResult, SCRIPTS, cli, run, useCleanups } from "./support/proc.ts";
 import { makeCase, makePlan, pd, runnerFixture } from "./support/runner.ts";
+import { shlexSplit } from "./fixtures/lane1-util.ts";
 import { tempDir } from "./fixtures/lane6-util.ts";
 import { at } from "./twins.ts";
 
+const EVALUP = join(ROOT, "bin", "evalup");
 const OLD = SCORING_VERSION - 1;
 const NEW = SCORING_VERSION;
 
@@ -80,6 +82,8 @@ describe("ScoringSides", () => {
     assertTrue(scoringHint(unknown, old).startsWith("Runs of two scoring versions never compare: run `regression`"));
     assertIn("measure a new noise pair", scoringHint(old, now, true));
     assertIn("3 of the seal's 5 looks", scoringHint(old, now, true));
+    // A seal record already at this version has a champion run to pass; its whole pair takes no new one.
+    assertIn("says scoring_version_current, pass the champion_run it names; otherwise measure", scoringHint(old, now, true));
     assertIn("update evalup", scoringHint(later, now, true));
   });
 });
@@ -347,6 +351,96 @@ describe("OldStateNewEvalup", () => {
   });
 });
 
+describe("ALoopAcrossInterruptedNoiseRuns", () => {
+  let fixed = false;
+  const fx = runnerFixture(() => [200, pd({ message: fixed ? "ok" : "no" }), {}]);
+  const reports = (...parts: string[]): string => join(fx.state, "reports", ...parts);
+  const looks = (): number => readText(join(fx.state, "datasets", "holdout-looks.jsonl")).split("\n").filter(Boolean).length;
+  const stats = (id: string): string => reports(id, "verdicts_for_stats.jsonl");
+  const cases = (prefix: string, split: string): Dict[] =>
+    Array.from({ length: 8 }, (_, i) => makeCase(`${prefix}-${i}`, { split: [split] }));
+
+  /** A run through bin/evalup, from the plan where make-plan leaves it, so wait-run can name it. */
+  const evalup = async (...argv: string[]): Promise<[number, JsonValue]> => {
+    const proc = await run([EVALUP, ...argv], { env: { EVAL_USER_ID: "1" }, timeoutS: 60 });
+    return [proc.code, /^\s*\{/.test(proc.stdout) ? loads(proc.stdout) : proc.stdout + proc.stderr];
+  };
+  const ok = async (...argv: string[]): Promise<JsonValue> => {
+    const [rc, out] = await evalup(...argv);
+    assertEqual(rc, 0, `${argv.join(" ")}: ${dumps(out)}`);
+    return out;
+  };
+  const made = async (id: string, ...argv: string[]): Promise<void> => {
+    const sealed = id.startsWith("holdout");
+    const plan = makePlan(fx.state, fx.app.baseUrl, cases(sealed ? "h" : "c", sealed ? "holdout" : "full"), {
+      run_id: id, mode: sealed ? "holdout" : "regression", selecting_split: sealed ? "holdout" : "full" });
+    mkdirSync(join(fx.state, "work"), { recursive: true });
+    writeFileSync(join(fx.state, "work", "plan.json"), dumps(plan));
+    await ok("run-cases", "--plan", join(fx.state, "work", "plan.json"), "--out", reports(id), ...argv);
+  };
+  /** Killed after its fifth case. */
+  const cutOff = (id: string): void => {
+    edit(reports(id, "results.json"), { status: "running" }, "summary");
+    edit(reports(id, "results.json"), { exit_code: null });
+    for (const n of [5, 6, 7]) rmSync(reports(id, "cases", `h-${n}`), { recursive: true });
+  };
+  /** Runs the `resume` wait-run prints, word for word. */
+  const resume = async (id: string): Promise<void> => {
+    const [rc, out] = await evalup("wait-run", reports(id), "--timeout-s", "5");
+    assertEqual(rc, 4, dumps(out));
+    const [name, ...argv] = shlexSplit(at(out, "resume") as string);
+    assertEqual(name, "evalup");
+    await ok(...argv);
+  };
+
+  test("three looks spent and a cut-off noise run, then four and another: both finish, and the fifth look keeps", async () => {
+    fixed = false;
+    writeFileSync(join(fx.tmp, "prompt.md"), "Be brief.\n");
+    // An older evalup spent two looks, on a pair that is void now.
+    for (const id of ["holdout-20260901T120000Z", "holdout-20260901T130000Z"]) {
+      await made(id);
+      await ok("seal-record", "noise", reports(id));
+      for (const name of ["manifest.yaml", "results.json"]) edit(reports(id, name), { scoring_version: OLD });
+    }
+    edit(reports("holdout-seal.json"), { scoring_version: OLD });
+    const [pin, a, b, c, trained] = ["regression-20260902T110000Z", "holdout-20260902T120000Z", "holdout-20260902T130000Z",
+      "holdout-20260902T150000Z", "regression-20260902T140000Z"] as const;
+    await made(pin);
+    await ok("pin-baseline", reports(pin), "--allow-ungated");
+
+    // Three spent, no noise run recorded, one that can finish.
+    await made(a);
+    cutOff(a);
+    assertEqual(looks(), 3);
+    await resume(a);
+    assertEqual(looks(), 3);
+    assertIn("replaced the record of another seal", at(await ok("seal-record", "noise", reports(a)), "notes", 0));
+    // Four spent, one recorded, the second cut off.
+    await made(b);
+    cutOff(b);
+    assertEqual(looks(), 4);
+    await resume(b);
+    assertEqual(looks(), 4);
+    assertTrue(at(await ok("seal-record", "noise", reports(b)), "pair_whole"));
+
+    // The candidate, on the fifth look: measured, decided, kept, pinned. Nothing about a version stops it.
+    const about = ["--state-dir", fx.state, "--app", fx.tmp, "--id", "c1"];
+    await ok("candidate", "begin", ...about, "prompt.md");
+    writeFileSync(join(fx.tmp, "prompt.md"), "Say ok.\n");
+    fixed = true;
+    await ok("candidate", "diff", ...about);
+    await made(trained, "--baseline-verdicts", stats(pin));
+    await made(c, "--baseline-verdicts", stats(a));
+    assertEqual(looks(), 5);
+    assertEqual(at(await ok("seal-record", "candidate", reports(c)), "candidate_looks"), 1);
+    const decision = await ok("candidate", "gate", ...about, stats(a), stats(c), "--noise-floor", stats(a), stats(b),
+      "--candidate-looks", "1");
+    assertEqual(at(decision, "keep"), true, dumps(decision));
+    assertEqual(at(await ok("seal-record", "keep", reports(c)), "seal", "champion_run"), c);
+    await ok("pin-baseline", reports(trained), "--allow-ungated");
+  });
+});
+
 // Synthetic holdout runs: ten sealed cases, a candidate that fixes nine of them.
 describe("OneSealAtOneVersion", () => {
   const cleanups = useCleanups();
@@ -446,6 +540,11 @@ describe("OneSealAtOneVersion", () => {
     const [rc, mixed, proc] = await tool("stats", stats("holdout-a"), stats("holdout-c"));
     assertEqual([rc, mixed], [0, same]);
     assertIn(`(${stats("holdout-a")}: scoring_version ${OLD}; ${stats("holdout-c")}: scoring_version ${NEW})`, proc.stderr);
+    assertIn(`run every one not at scoring_version ${NEW} again with this evalup first`, proc.stderr);
+    // Beside a newer run, this evalup's own is the older one: running it again here would change nothing.
+    holdout("holdout-a", 1, { scoring_version: NEW + 1 });
+    assertIn("update evalup, then run the older one again with it first",
+      (await tool("stats", stats("holdout-a"), stats("holdout-c")))[2].stderr);
     // A file with no run around it is not judged.
     const loose = join(app, "loose.jsonl");
     writeFileSync(loose, readText(stats("holdout-c")));
@@ -657,9 +756,63 @@ describe("SkillsAtAnUpgrade", () => {
       "**Before the first edit of a seal, measure its noise pair", "**Then measure**: apply the edit"]) {
       before(optimize, check, later);
     }
-    for (const text of ["`scoring_version_current`", "`reports/baseline.json`'s `scoring_version`", "the estimate takes 3H",
-      "`/evalup:run --regression` without `--baseline-verdicts`, then `evalup pin-baseline reports/<run-id>`",
-      "+ P for a re-pin after a scoring change"]) assertIn(text, optimize);
+    for (const text of ["`scoring_version_current`", "`reports/baseline.json`'s `scoring_version`", "a seal's first iteration again (M = 0)"]) {
+      assertIn(text, optimize);
+    }
+    // A cut-off run is asked about before the looks are counted, both before the estimate; the re-pin is paid for
+    // only once that is approved, and gives step 1 its clusters.
+    const flow = ["evalup wait-run reports/<run-id> --timeout-s 5", "Fewer left (5 − the ledger's lines", "then \"Proceed?\"",
+      "once the estimate is approved, before step 1", "`/evalup:run --regression` without `--baseline-verdicts`, then " +
+      "`evalup pin-baseline reports/<run-id>`", "1. **Ground first, edit never-first**"];
+    flow.slice(1).forEach((then, i) => before(optimize, flow[i] as string, then));
+    assertEqual(optimize.split("evalup pin-baseline").length - 1, 2, "the re-pin and step 5's keep");
+    before(doc("skills", "analyze", "SKILL.md"), "Require a reseal after 5 recorded looks, or sooner",
+      "when a scoring change (or a run that cannot be resumed) leaves too few for a noise pair and a candidate");
+  });
+
+  test("optimize's looks and its estimate, computed from the formulas and numbers the text gives", () => {
+    const optimize = doc("skills", "optimize", "SKILL.md");
+    const only = (pattern: RegExp): string[] => {
+      const all = [...optimize.matchAll(pattern)];
+      assertEqual(all.length, 1, String(pattern));
+      return (all[0] as RegExpMatchArray).slice(1);
+    };
+    const [whole] = only(/`looks = (\d+) − M − I`/g).map(Number) as [number];
+    const [makes] = only(/`messages = R \+ \((\d+) − M\)H`/g).map(Number) as [number];
+    const [cap] = only(/Fewer left \((\d+) − the ledger's lines/g).map(Number) as [number];
+    const looksNeeded = (m: number, i: number): number => whole - m - i;
+    // The runs behind the formulas, one by one: noise runs until there are two, a resumed one costing messages and no
+    // look, then the candidate.
+    for (const m of [0, 1, 2]) {
+      for (let i = 0; i <= 2 - m; i++) {
+        const runs = [...Array<string>(i).fill("resumed"), ...Array<string>(2 - m - i).fill("noise"), "candidate"];
+        assertEqual(looksNeeded(m, i), runs.filter((run) => run !== "resumed").length, `M=${m} I=${i}`);
+        assertEqual(makes - m, runs.length, `M=${m} I=${i}`);
+      }
+    }
+    // The text's own cases: what is needed, what is left, and which of them asks for a reseal.
+    const cases = [...optimize.matchAll(/(\d) spent, M = (\d), I = (\d): (\d) needed, (\d) left(, reseal)?/g)];
+    assertEqual(cases.map((c) => c.slice(1, 4).join()), ["3,0,1", "4,1,1", "3,0,0"]);
+    for (const [text, spent, m, i, needed, left, reseal] of cases as unknown as string[][]) {
+      assertEqual(looksNeeded(Number(m), Number(i)), Number(needed), text);
+      assertEqual(cap - Number(spent), Number(left), text);
+      assertEqual(Number(left) < Number(needed), reseal !== undefined, text);
+    }
+    // The estimate's: a first iteration, and what a keep adds. One pin run after a scoring change is one more P.
+    const [r, h, first, worst, p] = only(new RegExp("R = (\\d+), H = (\\d+), so (\\d+) messages on the first iteration " +
+      "\\((\\d+) worst case\\), and P = (\\d+) more for a keep, step 4's run being `--single-turn`", "g")).map(Number) as
+      [number, number, number, number, number];
+    const messages = (m: number, kept: boolean, plain: boolean, repin: boolean): number =>
+      r + (makes - m) * h + (kept && !plain ? p : 0) + (repin ? p : 0);
+    assertEqual(messages(0, false, false, false), first);
+    assertEqual(first * 3, worst); // max_attempts 3, the default
+    assertEqual(p, r); // every case in the example is single-turn
+    assertEqual([messages(0, true, false, false), messages(0, true, true, false)], [first + p, first]);
+    assertEqual([messages(1, false, false, false), messages(2, false, false, true)], [r + 2 * h, r + h + p]);
+    // Step 5 pins step 4's run on the same condition the estimate leaves P out.
+    assertIn("+ P when the candidate is kept, unless step 4's run is the plain one step 5 pins", optimize);
+    assertIn("It is step 4's run when that was a plain `/evalup:run --regression` of this edit (no `--targeted`, no " +
+      "`--single-turn`); otherwise run one now", optimize);
   });
 
   test("no skill resumes a cut-off run without asking wait-run", () => {

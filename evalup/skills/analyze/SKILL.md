@@ -353,8 +353,7 @@ holds the whole harness at `uncalibrated`
 §`judge:`). Same-family judging is accepted consciously or not at all
 (`judge.same_family_accepted: true`). When you record that flag, say that the
 required cross-family spot-check audit comes with it
-(`${CLAUDE_PLUGIN_ROOT}/docs/rubric-format.md` §Why decomposed, not holistic). It is
-not a surprise obligation to discover later.
+(`${CLAUDE_PLUGIN_ROOT}/docs/rubric-format.md` §Why decomposed, not holistic).
 
 Canaries run in every batch, and one scoring wrong voids that batch's numbers
 (rubric-format.md §"The canary guard"). Recalibrate on that doc's cadence, with
@@ -378,11 +377,13 @@ this review already done — reuse it (annotation-ux.md, "the flywheel").
 ## `--unseal` — holdout access, deliberately inconvenient
 Warn that looking spends the holdout's validity, append one JSON line —
 `{"date", "mode": "unseal", "reason": "<why you looked>"}` — to the ledger,
-then show what was asked. After 5 recorded looks, require a reseal. Rewrite
+then show what was asked. Require a reseal after 5 recorded looks, or sooner
+when a scoring change (or a run that cannot be resumed) leaves too few for a
+noise pair and a candidate, as optimize's Preconditions count them. Rewrite
 each viewed case's `split` from `holdout` to `full`, flip fresh unviewed cases
 the other way, and bump `dataset_version`. Then archive the ledger: the count
 is its line count and nothing resets it, so a bump alone leaves the new seal
-with all 5 looks spent. Write its lines unchanged to
+no look. Write its lines unchanged to
 `datasets/holdout-looks-v<old dataset_version>.jsonl`, then write the ledger
 empty — an archive, never a deletion. A grown seal (generate §4) archives
 with `evalup seal-record archive`, no unseal line. A check fix before the seal's first look needs no
@@ -399,11 +400,10 @@ or the optimizer's repeated holdout gates spend the seal invisibly.
 
 ## Re-validate after any case edit
 All three branches edit case files. `--cluster` ends in label corrections,
-`--mine` writes new cases, and `--unseal` rewrites `split` on both the cases it
-reseals and the ones it flips in. Those are exactly the edits `generate` §4
-validates before handing a dataset over — done here later, by hand, with no
-validation step in sight. So run the same check, after the edit and before the
-next run: convert, then validate, exactly as
+`--mine` writes new cases, and `--unseal` rewrites `split` on the cases it
+reseals and flips in. `generate` §4 validates such edits
+before handing a dataset over. So run the same check after the edit, before
+the next run: convert, then validate, exactly as
 `${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md` §1 spells the two commands —
 never transcribe the YAML into JSON yourself. `--manifest` matters most
 here: it catches the `dataset.yaml` counts that a reclassification, a

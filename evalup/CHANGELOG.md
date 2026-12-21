@@ -54,16 +54,19 @@ says when a release bumps it.
   - **A sealed holdout** keeps its cases and its look count, but its noise
     pair and champion run are void: optimize checks the seal record and the
     baseline before it estimates or edits, and measures a new pair, two of
-    the five looks (with fewer than three left, a reseal is due).
+    the five looks (with fewer than three left, a reseal is due; a cut-off
+    noise run of this version is resumed at no new look).
     `seal-record noise`, `candidate` and `keep` refuse a run of another
-    scoring version, and `candidate gate` refuses files that are not in run
+    scoring version, and a record from a newer evalup or whose versions are
+    not integers. `candidate gate` refuses files that are not in run
     directories of the recorded seal (`dataset_version`, `scoring_version`,
     `k`), so no decision mixes two. `evalup stats` by itself only warns, on
     stderr.
   - Old runs still open, `--verify` and gate by themselves (an old run is
     gated against a baseline of its own version, or run again); run history
     starts a new series. A run interrupted under an earlier release cannot
-    be resumed: `wait-run` prints `cannot_resume` in place of `resume`.
+    be resumed: `wait-run` prints `cannot_resume` in place of `resume`, as it
+    now does for a run whose `manifest.yaml` is absent or cannot be read.
     Start a new run id; a holdout run's look stays spent.
 - **`invocation.mode: function` is removed.** It imported a Python
   `module:callable` through `scripts/_function_worker.py`, which was the

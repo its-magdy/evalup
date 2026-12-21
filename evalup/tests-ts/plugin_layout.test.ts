@@ -395,7 +395,7 @@ describe("TestPluginLayout", () => {
     const pair = strIndex(optimize, "measure its noise pair — on the\n   unedited app");
     assertLess(pair, strIndex(optimize, "**Then measure**: apply the edit"));
     assertIn("Write the record after EACH run", optimize);
-    assertIn("Fewer than 3 of the 5 looks left", optimize);
+    assertIn("`looks = 3 − M − I`", optimize);
   });
 
   test("test_optimize_preconditions_are_defined_and_each_names_its_unlock", async () => {
@@ -439,10 +439,10 @@ describe("TestPluginLayout", () => {
     // when cost is off.
     const optimize = read("skills", "optimize", "SKILL.md");
     const flat = flatten(optimize);
-    for (const phrase of ["messages = R + 3H on a seal's first iteration", "`app_calls_max`", "`app_calls_planned`",
+    for (const phrase of ["`messages = R + (3 − M)H`", "`app_calls_max`", "`app_calls_planned`",
       "`wait_floor_s`", "`run_cases.ts --dry-run` each", "no look", "the runner does not pace to",
       "any such run → refuse", "W ÷ the per-request latency > L", "+ P when the candidate is kept",
-      "R + 2H when the seal record", "time ≥ runs × W", "never assume one", "**What `--budget $N` meters**",
+      "unless step 4's run is the plain one step 5 pins", "time ≥ runs × W", "never assume one", "**What `--budget $N` meters**",
       '`status: "unpriced"`', "never a gate",
       // #141: a holdout run's sealed total, else the estimate, from a named run
       "`cost.holdout_aggregate`", "`withheld`", "`estimate.from_run`", "`all_repeats.usd / messages_with_usage`",
@@ -463,7 +463,7 @@ describe("TestPluginLayout", () => {
     // The worked example's arithmetic holds.
     const m: Match | null = search(String.raw`(\d+) single-turn training cases and (\d+) sealed, ` +
       String.raw`k = (\d): R = (\d+), H = (\d+), so (\d+) messages ` +
-      String.raw`on the first iteration \((\d+) worst case\)\. ` +
+      String.raw`on the first iteration \((\d+) worst case\), and P = \d+ more for a keep, [^.]+\. ` +
       String.raw`Against (\d+) per (\d+) minutes at a few seconds a ` +
       String.raw`call, every one of those four runs \(five with a ` +
       String.raw`keep\) outpaces L`, flat);

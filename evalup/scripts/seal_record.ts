@@ -107,6 +107,11 @@ function versionsOf(d: PyDict): PyDict {
   return new PyDict<JsonValue>(VERSIONS.map((key) => [key, get(d, key)]));
 }
 
+/** The sentence `text` starts, with a capital. */
+function capital(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 /** What is left to do for the step `command` was for, beside a `record` whose seal stands: only what that record
  * would take. `usable`: this run is at the record's scoring version, so it need not be made again. */
 function sealStep(command: string, record: PyDict, usable: boolean, evalup: string): string {
@@ -115,11 +120,11 @@ function sealStep(command: string, record: PyDict, usable: boolean, evalup: stri
   if (command === "noise" && whole) {
     return `The seal's noise pair is whole (${pyStr(get(record, "noise_runs"))}), so it needs no other run`;
   }
-  const what = usable ? "ecord this run"
-    : `un ${command === "noise" ? "the unedited app" : "that candidate"} again with ${evalup} (one more look), then ` +
+  const what = usable ? "record this run"
+    : `run ${command === "noise" ? "the unedited app" : "that candidate"} again with ${evalup} (one more look), then ` +
       `record it: evalup seal-record ${step} reports/<run-id>`;
   return step === "candidate" && !whole
-    ? `Finish the noise pair first (evalup seal-record noise reports/<run-id>), then r${what}` : `R${what}`;
+    ? `Finish the noise pair first (evalup seal-record noise reports/<run-id>), then ${what}` : capital(what);
 }
 
 /** holdout_run: (run_id, versions) of a finished holdout run at this evalup's scoring version, or die saying why.
@@ -356,7 +361,7 @@ function currentSealAdvice(path: string, record: PyDict, wrong: readonly WrongFi
   const [noise, champion] = [get(record, "noise_runs") as JsonValue[], get(record, "champion_run")];
   const pair = wrong.filter((w) => w.what !== "candidate");
   if (pair.some((w) => pyEq(w.run, champion) || inList(w.run, noise))) {
-    return `The seal record names a run that is not of its seal: move ${path} aside, then ${NEW_PAIR}`;
+    return `The seal record names a run that cannot be used: move ${path} aside, then ${NEW_PAIR}`;
   }
   const out = ["The seal record is current."];
   if (pair.length > 0) {
@@ -373,7 +378,7 @@ function currentSealAdvice(path: string, record: PyDict, wrong: readonly WrongFi
       : `run that candidate again with this evalup (one more look) at k = ${pyStr(get(record, "k"))} and record it ` +
         "(evalup seal-record candidate reports/<run-id>)";
     out.push(others.length > 0 ? `Pass a candidate run it names (${pyStr(others)}), or ${again}.`
-      : `${again.charAt(0).toUpperCase()}${again.slice(1)}.`);
+      : `${capital(again)}.`);
   }
   return out.join(" ");
 }
