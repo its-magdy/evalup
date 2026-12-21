@@ -207,3 +207,9 @@ the Python it was ported from). None of them changes a score.
     "refused: cannot lock …". It is the local `flock(2)` `converse` uses:
     two hosts sharing the state directory over NFS are not covered, and on
     Windows there is no lock, as in `converse`.
+29. **`cluster-failures`' `note`** also counts and names what the population
+    leaves out though it did not pass: failing non-gating cases, infra cases
+    and canaries, at most five ids each. Python's was null on any non-empty
+    population. A `clusters.json` it wrote itself is refused, as analyze's
+    is, once a cluster's `status` is not `unconfirmed`. The population and
+    the clusters are the same.

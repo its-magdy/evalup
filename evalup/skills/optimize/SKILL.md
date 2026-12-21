@@ -83,7 +83,7 @@ Each refusal names its unlock, as a command:
 | # | Precondition | Unmet → unlock |
 |---|---|---|
 | 1 | `judge.status: calibrated` when any objective dimension is judge-scored. Check the evidence, not the flag: `paths.judge_calibration`'s sidecar (`score_agreement.ts --write`) derives it; a `calibrated` profile without one is hand-set, and the runner does not honour it (the judged row stays `unjudged`). An uncalibrated judge as a target yields a confidently worse app. | `/evalup:analyze --label` until the sidecar backs it |
-| 2 | Usable case count ≥ ~100 with any judge-scored objective, ≥ ~50 when every objective is deterministic (Bayesian gating). | `/evalup:generate --layer <layer> --count <N>` (adds beside the existing cases, changes none), then its §3 review: a human accepts each training case and flips `gating` in the same edit — never a holdout case, which reading unseals |
+| 2 | Usable case count ≥ ~100 with any judge-scored objective, ≥ ~50 when every objective is deterministic (Bayesian gating). | `/evalup:generate --layer <layer> --count <N>`, N from **When you refuse** below (adds beside the existing cases, changes none), then its §3 review: a human accepts each training case and flips `gating` in the same edit — never a holdout case, which reading unseals |
 | 3 | A sealed holdout exists: `by_split.holdout` ≥ 20% of the usable count (generate §4's share; 10 at the 50-case floor). Generate skips the holdout below 25 cases, so a suite that grew past 50 may still have none. A seal with fewer looks left than step 4 needs counts as none. | `/evalup:generate --layer <layer> --count <N>` on a layer the suite is thin on. §4 seals ⌈0.2 × (E + N)⌉ − H₀ of the N fresh, unread cases (E = the suite's cases now, H₀ = its holdout now), so any N ≥ ⌈(E − 5H₀)/4⌉ (⌈E/4⌉ with no holdout) with E + N ≥ 25 reaches the bar — e.g. 11 usable training cases, no holdout, N = 50: 13 sealed against a bar of 12.2 (20% of the 50 alone, 10, would miss it). Step 4's power check may ask for more. The addition bumps `dataset_version` (so does the reseal below), so `gate.ts` refuses the pinned baseline until a new `/evalup:run --regression` is pinned (run §4): one more regression run in the unlock's cost. With no holdout, run step 4's H = 0 form before refusing here (once loop step 1 has picked a cluster; both only read), so the refusal states the n needed; looks spent → `/evalup:analyze --unseal`; a check fix before any look → `evalup prelook-fix` (generate §4) |
 | 4 | `stage: stable` (a pre-#42 `traffic`/`production` counts as stable). At `early`, route-target and tool boundaries still move, so a gain is indistinguishable from drift. | `/evalup:discover` — its §6 sets `stage` once the user confirms the boundaries hold |
 | 5 | A budget, and its meter (below). | `/evalup:optimize --budget $N`, or ask |
@@ -99,6 +99,21 @@ rebuild or restart (compiled-in, embedded, or read once at startup — e.g.
 §Optimizable surfaces) is allowed, but step 4's measure waits on the user.
 No adapter field records this; if neither file says, ask before the first
 edit.
+
+**When you refuse**, on any row above or with no cluster left (loop step 1):
+- **Give `--count` a number.** N is step 4's; with no cluster rate, or R = 0
+  (`holdout_cases_needed` is null), drop its T:
+  N = max(⌈(E − 5H)/4⌉, F − U), F = 50. E.g. 20 cases, 14 usable, no holdout:
+  N = max(5, 36) = 36, so 56 cases: 12 sealed, and 50 usable once a human
+  accepts the other 24. N ≤ 0 → rows 2 and 3 need no new case. Step 4 may ask
+  for more once there is a rate. A `trajectory` or `tool_selection` row's
+  `<layer>` is `tools`.
+- **Offer the short way too.** Read the traces of the top cluster that is not
+  `label_suspect` (none: a case step 1's `note` names), give its `status` and
+  propose the fix: the user applies it by hand (and rebuilds where row 6 says), then `/evalup:run --regression`
+  shows whether its cases pass (a judged cluster: the judge pass,
+  provisional). Say that this gives no holdout evidence. `repo_access:
+  read-only` or gray-box → the recommendation only.
 
 **What `--budget $N` meters**: dollars, from `score_cost.ts`'s `cost.usd` for
 each run (analyze §What it cost): `cost.all_repeats.usd` when it is priced
@@ -161,13 +176,28 @@ With R, P and H their `app_calls_planned`:
 
 ## The loop (one iteration per session unless told otherwise)
 1. **Ground first, edit never-first**: read the latest regression run's
-   `reports/<run-id>/clusters.json` (analyze `--cluster` writes it; skip
-   `label_suspect` clusters). None there → `evalup cluster-failures
-   reports/<run-id>` writes it from that run's `verdicts.jsonl`: rows with
-   `verdict: fail`, `gating: true`, `canary: false`, grouped by which
+   `reports/<run-id>/clusters.json` (analyze `--cluster` writes it).
+   None there → `evalup cluster-failures reports/<run-id>` writes it from
+   that run's `verdicts.jsonl`: rows with `verdict: fail`, `gating: true`, `canary: false`, grouped by which
    `layers` rows are `fail`, then by `category` (and `failed_turn`), with
    `surface` null and its `population` (step 4's denominator); read each
-   group's `verdict.json` for the failed check. Pick ONE cluster. Read its actual traces. Name the metric
+   group's `verdict.json` for the failed check, and tell the user its `note`
+   (what it left out).
+
+   **Take only a cluster the owner answered `real`**, whichever wrote the
+   file. First show each `unconfirmed` one's failed check and answer, ask
+   whether it is real or the case label is wrong, and write the reply as its
+   `status` (a wrong label: a `label_fixes` entry too, as analyze writes it).
+   The owner answers here or in the request; a relay does not
+   (`${CLAUDE_PLUGIN_ROOT}/skills/generate/references/label-lifecycle.md`
+   §The owner is not in this session). Nobody to answer → name the clusters
+   that wait, and stop unless one is already `real`.
+   **Skip none silently**: name each and why. `label_suspect`: its fault. No
+   `fail` row to gate on: `judged` alone, or an app error scored infra. Only
+   `gating: false` fails: not a target, nor in R, until the owner flips
+   `gating` (which closes the gate until fixed). None left → refuse with
+   that list (**When you refuse** above).
+   Pick ONE `real` cluster. Read its actual traces. Name the metric
    contract being violated and the surface implicated. If evidence is
    ambiguous between surfaces, say so and stop — more cases beat guessed
    edits.

@@ -95,8 +95,8 @@ Check before clustering, labeling or mining an empty set, and name which empty
 state you found. Same discipline as `run/SKILL.md` §4's first-run branch. Rule
 out the state that only *looks* empty before calling it a start.
 - **No completed run** — no `reports/<run-id>/`, or the latest is all
-  `infra_error`. Point at `/evalup:run`, or `/evalup:start` when you
-  can't tell which of discover/generate/run is missing.
+  `infra_error` with no app error to cluster (below). Point at `/evalup:run`,
+  or `/evalup:start` when you can't tell which of discover/generate/run is missing.
 - **No rubric or judge** — `judge.status` absent, no case carries `rubric:`.
   `--label` has nothing to calibrate; point at rubric-format.md rather than
   launching the judge on zero cases.
@@ -104,8 +104,19 @@ out the state that only *looks* empty before calling it a start.
   traffic in it yet, or wired and genuinely nothing new.
 
 ## `--cluster` (default after a run)
-Read the latest run's failed cases from `reports/<run-id>/`, never the holdout
-details. Pick the latest by the **timestamp segment** of the run id
+Read the latest run's failures from `reports/<run-id>/`, never the holdout
+details. They have three sources:
+1. `fail` rows of `verdicts.jsonl`, gating or not;
+2. cases `judge/judged.json` marks `fail` and no scripted check failed:
+   provisional;
+3. `infra_*` rows whose `response.json` (a conversation's failed turn's)
+   records the app's own error: an exception's text, an error body; not a
+   timeout, a 429, missing spans, or a 5xx that may be the provider's. The
+   verdict stays infra.
+
+Say "provisional" or "infra" in such a cluster's `failure_mode`.
+
+Pick the latest run by the **timestamp segment** of its id
 (`<mode>-<YYYYMMDDTHHMMSSZ>`, as `make_plan.ts` builds it). A whole-string sort ranks by
 mode and hands you a stale `smoke-*`. Use the timestamp over mtime, which
 drifts when a report is regenerated or a directory copied.
@@ -118,9 +129,9 @@ where the response text needs reading. A pure status mismatch (expected 200,
 got 400) is already diagnosed by its verdict row; two agent launches to
 re-read it is what the first field test spent.
 
-**Never passed → suspect the case first.** A case that fails every trial is
-more often a broken case than a broken app. Find them before clustering,
-never in a holdout run (its files name sealed cases): at k > 1 a
+**Never passed → check the case first.** A case that fails every trial may
+be a broken case. Find them before clustering, never in a holdout run (its
+files name sealed cases): at k > 1 a
 `reliability.json` `per_case` row with `c: 0` (a case verdict there is
 pass^k, so a flaky case fails every run too); at k = 1 a
 `run_history.ts --all-cases --max-cases <N>` journal row with a `fail` and no
@@ -128,14 +139,16 @@ pass^k, so a flaky case fails every run too); at k = 1 a
 `skipped` and infra rows count as neither. For each, check the case against
 `adapter.yaml`, `profile.yaml` and `findings.md`: does the expected route or
 tool exist under that name, could any correct answer satisfy the check, does
-the answer read right while the check fails? Report them as their own group,
-asked in the closing question below, and keep them out of what `optimize`
-gets until answered. This flags a question; no verdict changes.
+the answer read right while the check fails? What the check finds, not the
+count of fails, sets the status: a named fault → its own `label_suspect`
+cluster and a `pending` `label_fixes:` entry (below); none → `unconfirmed`,
+with "case check clean" in `failure_mode`. No verdict changes.
 
 Launch the `trace-analyzer` agent (registered as `evalup:trace-analyzer` when
 the plugin is installed; with no such type, the stand-in in
 `${CLAUDE_PLUGIN_ROOT}/skills/run/references/judge-pass.md` step 2) per failed case, on its normalized trajectory
-(raw spans when that view is insufficient) and its violated expectations.
+(raw spans when that view is insufficient) and its violated expectations
+(a judged fail's are its failed criteria in `judged.json`).
 Name every file by absolute path in the assignment: the case directory
 `reports/<run-id>/cases/<id>/`, and the state dir's `adapter.yaml`,
 `profile.yaml` and `findings.md` — the agent may not guess an answer path or
@@ -148,15 +161,18 @@ confusion, same rule violation, same missing clarification. Per cluster: count,
 `optimize` consumes this output: write it to `reports/<run-id>/clusters.json`
 (never for a holdout run) as `{"schema_version": 1, "run_id", "clusters":
 [{"id", "failure_mode", "case_ids", "layers", "surface", "effort",
-"status"}]}`, in the order above. `layers` names the failing
-`verdicts.jsonl` rows; `status` is `unconfirmed` until the closing question
-below answers `real` or `label_suspect`, then rewrite the file (the
-never-passed group is `label_suspect` from the start). If the write is
+"status"}]}`, in the order above. `layers` names the
+`fail` rows (source 2: `judged`; source 3: the `infra_*` rows). `status` is
+`unconfirmed`, or `label_suspect` where the case check or the agent named a
+fault in the case or its rubric, until the closing question below answers
+`real` or `label_suspect`: then rewrite the file. If the write is
 denied, say so: optimize falls back to `verdicts.jsonl`.
-The user just fixing the top cluster by hand is success too. End by asking which clusters are real and which mean the case
-label is wrong. With nobody to answer (headless), the file is where the
-question waits: leave each cluster `unconfirmed`, say so, and `start` asks
-it next session. A wrong label is a proposed fix under `label_fixes:` in
+The user just fixing the top cluster by hand is success too. End by asking
+which clusters are real (`optimize` takes no other) and which mean the case label is wrong; name those with only
+`gating: false` fails, no target until the owner flips `gating`. The answer
+settles a `label_fixes` entry too (`approved` or `rejected`). With nobody to
+answer (headless), the file is where the question waits: leave each `status`
+as it is, say so, and `start` asks it next session. A wrong label is a proposed fix under `label_fixes:` in
 `dataset.yaml` until the owner decides; an applied one keeps `review`
 accepted, adds a dated `notes` line, bumps `dataset_version` and needs a
 re-pin — `${CLAUDE_PLUGIN_ROOT}/skills/generate/references/label-lifecycle.md`.

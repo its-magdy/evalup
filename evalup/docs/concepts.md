@@ -75,7 +75,9 @@ cannot yet do reliably, tracked and reported, never gating, so a low pass rate
 there is expected. Cases still `pending` (or `quarantined`) are `gating:
 false` too but belong to neither: nobody has accepted them. A capability case
 that passes reliably **graduates**: `analyze` suggests it, and the user flips
-`gating` to true. Nothing graduates a case automatically.
+`gating` to true. Nothing graduates a case automatically. `optimize` counts
+only gating cases, so a failing capability case is not its target until the
+user flips `gating`, which closes the gate until the case passes.
 
 ## Ground truth — how correctness is actually graded
 

@@ -10,6 +10,7 @@ import { dirname, join } from "node:path";
 
 import { type JsonValue, PyDict, dumps } from "../scripts/_pyjson.ts";
 import { floatRepr, pyRound } from "../scripts/_pynum.ts";
+import { split } from "../scripts/_pystr.ts";
 import {
   assertAlmostEqual, assertEqual, assertFalse, assertGreater, assertGreaterEqual, assertIn, assertIsNone, assertLess,
   assertLessEqual, assertNotIn, assertTrue, pyTruthy, show, subTests, withSubTests,
@@ -600,6 +601,8 @@ describe("TestOptimizeReadsWhatExists", () => {
   const PLUGIN = dirname(SCRIPTS);
   const text = (rel: string): string => readFileSync(join(PLUGIN, rel), "utf8");
   const ceil = Math.ceil;
+  /** The text with each run of whitespace as one space, so a phrase matches across a line wrap. */
+  const flat = (rel: string): string => split(text(rel)).join(" ");
 
   test("test_power_keys_optimize_names_are_printed", async () => {
     const skill = text("skills/optimize/SKILL.md");
@@ -739,6 +742,53 @@ describe("TestOptimizeReadsWhatExists", () => {
       assertIn(`N = max(${t}, ${third}, ${floor - u}) = ${n}`.replaceAll("-", "−"), optimize);
       assertGreaterEqual(h0 + t, 0.2 * (u + n));
     }
+  });
+
+  test("test_a_refusal_with_no_cluster_rate_still_gives_a_count", async () => {
+    // F-325: with no cluster, or a rate of 0, step 4's T is null; its other two terms still fill `--count <N>`.
+    const optimize = text("skills/optimize/SKILL.md");
+    assertIn("N = max(⌈(E − 5H)/4⌉, F − U), F = 50", optimize);
+    const [rc, out, err] = await runScript("stats.py", "--holdout-power", 0, "--cluster-rate", 0);
+    assertEqual(rc, 0, err);
+    assertIsNone(at(out, "holdout_cases_needed"));
+    const floor = 50;
+    for (let u = 0; u < 80; u++) {
+      for (let e = u; e < 100; e += 3) {
+        for (let h0 = 0; h0 <= u; h0 += 2) {
+          const n = Math.max(ceil((e - 5 * h0) / 4), floor - u);
+          const added = Math.max(0, n);
+          const sealed = h0 + Math.max(0, ceil(0.2 * (e + added)) - h0);
+          // Rows 2 and 3, every new case sealed or accepted, in no more seals than there are new cases.
+          assertGreaterEqual(u + added, floor);
+          assertGreaterEqual(sealed, 0.2 * (u + added));
+          assertLessEqual(sealed - h0, added);
+          assertGreaterEqual(e + added, 25);
+        }
+      }
+    }
+    // The worked example: 20 cases, 14 usable, no holdout.
+    const [e, u] = [20, 14];
+    const n = Math.max(ceil(e / 4), floor - u);
+    const sealed = ceil(0.2 * (e + n));
+    assertIn(`N = max(${ceil(e / 4)}, ${floor - u}) = ${n}, so ${e + n} cases: ${sealed} sealed, and ${u + n} usable ` +
+      `once a human accepts the other ${n - sealed}`, flat("skills/optimize/SKILL.md"));
+  });
+
+  test("test_only_a_cluster_answered_real_is_a_target", () => {
+    // F-319, F-321, F-323: the case check sets the status, analyze reads three sources, optimize takes `real` only.
+    const analyze = flat("skills/analyze/SKILL.md");
+    const optimize = flat("skills/optimize/SKILL.md");
+    assertNotIn("is `label_suspect` from the start", analyze);
+    for (const said of ["What the check finds, not the count of fails, sets the status", "`judge/judged.json` marks `fail`",
+      "records the app's own error", "The verdict stays infra", "clusters are real (`optimize` takes no other)"]) {
+      assertIn(said, analyze);
+    }
+    for (const said of ["Take only a cluster the owner answered `real`", "a relay does not", "Nobody to answer → name the clusters",
+      "Skip none silently", "until the owner flips `gating`", "None left → refuse", "gives no holdout evidence",
+      "`repo_access: read-only` or gray-box → the recommendation only"]) {
+      assertIn(said, optimize);
+    }
+    assertNotIn("skip `label_suspect` clusters", optimize);
   });
 
   test("test_the_power_check_comes_before_the_draft_and_costs_a_rebaseline", () => {
