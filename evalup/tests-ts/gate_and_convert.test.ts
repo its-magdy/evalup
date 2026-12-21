@@ -30,7 +30,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { type JsonValue, PyDict, dumps, get, items, keys, loads, tuple } from "../scripts/_pyjson.ts";
 import { float } from "../scripts/_pynum.ts";
 import { pyRepr, readText, sortedStrs, split, splitlines } from "../scripts/_pystr.ts";
-import { answerUnchecked, asData } from "../scripts/gate.ts";
+import { answerUnchecked, asData, runnerDiagnostic } from "../scripts/gate.ts";
 import { RECORDED_EXTRA, gitState } from "../scripts/make_plan.ts";
 import {
   assertEqual,
@@ -443,6 +443,18 @@ describe("TestGate", () => {
     assertIn("  infra: c-14141414 \u2014 no readable response.json; app error text withheld", out);
     assertNotIn("jane", out);
     assertNotIn("KeyError", out);
+  });
+
+  test("a withheld infra case keeps evalup's own failed read, and none of the app's text", () => {
+    // F-314 (round 3): with the app's text withheld, "the command exited 120, crashed" alone would blame the app.
+    const note = "; evalup's read of its stdout failed ([Errno 5] Input/output error) and closed the pipe, so this " +
+      "may not be the command's own failure";
+    const of = (error: string): string => runnerDiagnostic(pd({ status: null, body: null, error, crashed: false }) as PyDict);
+    assertEqual(of(`the command exited 120${note}; stderr: jane`), `the command exited 120${note}`);
+    assertEqual(of(`timed out after 30s; killed its process group${note}; stderr: jane`),
+      `timed out after 30s; killed its process group${note}`);
+    assertEqual(of("timed out after 30s; killed its process group; stderr: jane"), "timed out after 30s");
+    assertEqual(of(`the command exited 1; stderr: jane${note}`), "the command exited 1");
   });
 
   test("test_a_run_outside_reports_shows_text_only_on_its_own_explicit_false", async () => {

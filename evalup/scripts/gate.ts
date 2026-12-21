@@ -362,8 +362,13 @@ function piiRecorded(runDir: string): boolean | null {
 }
 
 /** The runner-authored head of a response.json `error`: what follows it may be the app's. */
-const RUNNER_ERROR_HEAD = re.compile(String.raw`HTTP \d{3}$|the command (?:exited -?\d+|killed by signal \d+)|` +
-  String.raw`timed out after [0-9.]+s`);
+const RUNNER_ERROR_HEAD = re.compile(
+  String.raw`HTTP \d{3}$|(?:the command (?:exited -?\d+|killed by signal \d+)|timed out after [0-9.]+s` +
+    String.raw`(?:; killed its process group(?=; evalup's read of its ))?)` +
+    // evalup's own failed read of the command's output (_exec.ts readFailures), right after: no app text in it.
+    String.raw`(?:; evalup's read of its (?:stdout|stderr) failed \([^()]*\) and closed the pipe, so this may not ` +
+    String.raw`be the command's own failure)*`,
+);
 
 /** What the runner itself recorded about an infra case, with no app text: the runner-authored head of `error` (an
  * HTTP status, "the command exited N", "timed out after Ns"), else the recorded status, and whether it crashed. The

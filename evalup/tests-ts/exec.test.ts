@@ -440,6 +440,80 @@ describe("TestHugeTimeout", () => {
   });
 });
 
+// F-314 (round 3): a read(2) of the command's output that fails closes evalup's end of the pipe, and a command that
+// writes again dies of it. The errno was dropped, so the call read as the app's crash. A diagnostic only: the kind of
+// each failure (so its retries and its infra verdict) is what it was. The fake C library fails the read of one pipe,
+// after what `reads` real reads returned.
+describe.skipIf(ex.libc === null)("TestAFailedReadIsNamed", () => {
+  const EIO = 5;
+  const note = (pipe: string, why = "[Errno 5] Input/output error"): string =>
+    `; evalup's read of its ${pipe} failed (${why}) and closed the pipe, so this may not be the command's own failure`;
+
+  function failing(pipe: "stdout" | "stderr", errno = EIO, reads = 0): ex.Libc {
+    const real = ex.libc as ex.Libc;
+    const made: number[] = [];
+    let left = reads;
+    let failed = false;
+    return {
+      ...real,
+      pipe: (fds) => {
+        const rc = real.pipe(fds);
+        made.push(fds[0] as number); // stdin's pipe, stdout's, stderr's: the read ends
+        return rc;
+      },
+      read: (fd, buf) => {
+        failed = fd === made[pipe === "stdout" ? 1 : 2] && left <= 0;
+        if (failed) return -1;
+        const n = real.read(fd, buf);
+        if (n > 0 && fd === made[pipe === "stdout" ? 1 : 2]) left -= 1;
+        return n;
+      },
+      errno: () => (failed ? errno : real.errno()),
+    };
+  }
+
+  const sh = (script: string, c?: ex.Libc, timeout = 10): Promise<ex.ExecResult> =>
+    ex.run(["sh", "-c", script], "/bin/sh", SHIM_DIR, ex.childEnv([]), loads("{}"), timeout, [], ...(c ? [c] : []));
+
+  test("a non-zero exit names the failed read before stderr, and its kind does not change", async () => {
+    const script = "echo 'BrokenPipeError: Broken pipe' >&2; exit 120";
+    const stderr = "; stderr: BrokenPipeError: Broken pipe";
+    const caught = await failure(sh(script, failing("stdout")));
+    expect([caught.kind, caught.message]).toEqual(["connection", `the command exited 120${note("stdout")}${stderr}`]);
+    // The control: read to EOF, the message is what it always was.
+    const plain = await failure(sh(script));
+    expect([plain.kind, plain.message]).toEqual(["connection", `the command exited 120${stderr}`]);
+  }, 30_000);
+
+  test("a failed read of stderr is named too", async () => {
+    const caught = await failure(sh("exit 3", failing("stderr")));
+    expect([caught.kind, caught.message]).toEqual(["connection", `the command exited 3${note("stderr")}`]);
+  }, 30_000);
+
+  test("an exit 0 with no whole object, and a timeout, name it", async () => {
+    const empty = await failure(sh("cat >/dev/null", failing("stdout")));
+    expect(empty.kind).toBe("transport");
+    expect(empty.message).toBe(`the command printed nothing on stdout; it must print one JSON object${note("stdout")}`);
+    const half = await failure(sh("printf '{\"text\": '", failing("stdout", EIO, 1)));
+    expect(half.kind).toBe("transport");
+    expect(half.message).toContain("stdout is not one JSON document");
+    expect(half.message.endsWith(`Logs go to stderr${note("stdout")}`)).toBe(true);
+    const late = await failure(sh("sleep 30", failing("stdout"), 0.5));
+    expect([late.kind, late.message]).toEqual(["timeout",
+      `timed out after 0.5s; killed its process group${note("stdout")}`]);
+  }, 30_000);
+
+  test("a whole object already read is still the answer", async () => {
+    const result = await sh("printf '{\"text\": \"ok\"}'", failing("stdout", EIO, 1));
+    expect(body(result).get("text")).toBe("ok");
+  }, 30_000);
+
+  test("an errno with no name is shown as its number", async () => {
+    const caught = await failure(sh("exit 3", failing("stdout", 0)));
+    expect(caught.message).toBe(`the command exited 3${note("stdout", "[Errno 0]")}`);
+  }, 30_000);
+});
+
 // -- through the runner ---------------------------------------------------
 
 /** ExecRunnerCase: a run whose app is the exec shim, put into an app root. The root's `exec_shim.ts` is one line

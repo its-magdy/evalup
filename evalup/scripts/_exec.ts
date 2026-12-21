@@ -233,7 +233,7 @@ export function scrub(text: string, secrets: readonly Secret[]): string {
 // full non-blocking pipe waits inside the call (the whole runner with it), and Bun.file(fd)'s reader and writer
 // deadlocked a `cat` that filled both pipes (measured, Bun 1.4.3).
 
-interface Libc {
+export interface Libc {
   pipe(fds: Int32Array): number;
   fcntl(fd: number, cmd: number, arg?: number): number;
   /** read(2) into `buf`: bytes read, 0 at EOF, -1 with errno(). */
@@ -298,7 +298,7 @@ function loadLibc(): Libc | null {
 
 const SIGTERM = 15;
 const SIG_IGN = 1n;
-const libc = loadLibc();
+export const libc = loadLibc();
 // _sigterm_cleans_up asks signal.getsignal(SIGTERM) on every call; an ignored SIGTERM can only have been inherited
 // (nothing here ignores it), so it is read once, at load, before any listener is added.
 const SIGTERM_IGNORED = libc !== null && libc.sigtermHandler() === SIG_IGN;
@@ -376,6 +376,12 @@ function errnoName(n: number): string {
   return "EIO";
 }
 
+/** Why a read(2) of the command's pipe failed, by its errno: `[Errno 5] Input/output error`. */
+function readErrorStr(errno: number): string {
+  const known = Object.values(osConstants.errno).includes(errno);
+  return known ? osErrorStr(new CallError(errno)) : `[Errno ${errno}]`;
+}
+
 function closeQuietly(fd: number): void {
   try {
     closeSync(fd);
@@ -437,6 +443,8 @@ class Drain {
   private kept = 0;
   total = 0;
   private alive = true;
+  /** Why the read ended before EOF, or null: the runner's own failure, never the command's. */
+  error: string | null = null;
   private finished: Promise<void> | null = null;
   private readonly keep: number;
   private readonly tail: boolean;
@@ -460,7 +468,11 @@ class Drain {
             break;
           } else {
             const e = c.errno();
-            if (e !== EAGAIN && e !== EINTR) break; // except OSError: pass
+            if (e !== EAGAIN && e !== EINTR) {
+              // except OSError: pass -- but kept (round 3, F-314): closing the fd gives the command EPIPE or SIGPIPE.
+              this.error = readErrorStr(e);
+              break;
+            }
             await sleep(pause);
             pause = Math.min(pause * 2, POLL_CAP_S);
           }
@@ -477,8 +489,8 @@ class Drain {
     this.finished = (async () => {
       try {
         for await (const chunk of source) this.add(chunk);
-      } catch {
-        // except OSError: pass
+      } catch (e) {
+        this.error = osErrorStr(e); // except OSError: pass
       } finally {
         this.alive = false;
       }
@@ -605,6 +617,17 @@ function longestForm(secrets: readonly Secret[]): number {
   return longest;
 }
 
+/** What an error says when evalup's own read of the command's stdout or stderr failed, so a command that then died
+ * of the closed pipe is not read as the app's crash; "" when both were read to EOF. gate.ts's RUNNER_ERROR_HEAD
+ * matches it. The kind of the failure, and so its retries and its verdict, do not depend on it. */
+function readFailures(out: Drain, err: Drain): string {
+  return ([["stdout", out.error], ["stderr", err.error]] as const)
+    .filter(([, why]) => why !== null)
+    .map(([name, why]) => `; evalup's read of its ${name} failed (${why}) and closed the pipe, so this may not be the ` +
+      "command's own failure")
+    .join("");
+}
+
 /** _stderr_tail. */
 function stderrTail(drain: Drain, secrets: readonly Secret[]): string {
   const [data, total] = drain.snapshot();
@@ -661,17 +684,19 @@ export async function run(
   body: unknown,
   timeout: number | bigint | PyFloat,
   secrets: readonly Secret[] = [],
+  /** The C library the pipes are made and read with; a test passes a fake. */
+  c: Libc | null = libc,
 ): Promise<ExecResult> {
   const call: Call = { proc: null };
   live.add(call);
   try {
     // signal.getsignal(SIGTERM) is SIG_DFL: not ignored (inherited), and no listener but this one.
     const managed = !SIGTERM_IGNORED && process.listeners("SIGTERM").every((l) => l === onSigterm);
-    if (!managed) return await runInner(argv, executable, cwd, env, body, timeout, secrets, call);
+    if (!managed) return await runInner(argv, executable, cwd, env, body, timeout, secrets, call, c);
     if (process.listenerCount("SIGTERM") === 0) process.on("SIGTERM", onSigterm);
     inFlight.add(call);
     try {
-      return await runInner(argv, executable, cwd, env, body, timeout, secrets, call);
+      return await runInner(argv, executable, cwd, env, body, timeout, secrets, call, c);
     } finally {
       inFlight.delete(call);
       if (inFlight.size === 0) process.removeListener("SIGTERM", onSigterm);
@@ -740,6 +765,7 @@ async function runInner(
   timeout: number | bigint | PyFloat,
   secrets: readonly Secret[],
   call: Call,
+  c: Libc | null,
 ): Promise<ExecResult> {
   const payload = utf8Encode(dumps(body, { ensureAscii: false }) + "\n");
   const grace = toNumber(DRAIN_GRACE_S);
@@ -747,7 +773,6 @@ async function runInner(
   const envEntries: [string, string][] =
     env === null ? [] : env instanceof PyDict ? [...env.entries()] : Object.entries(env);
   const exe = executable ?? (argv[0] as string);
-  const c = libc;
   let proc: Proc;
   let pipes: { inW: number; outR: number; errR: number } | null = null;
   try {
@@ -823,14 +848,15 @@ async function runInner(
     );
   }
   for (const drain of [out, err]) await drain.join(graceEnd - monotonic());
+  const readFailed = readFailures(out, err);
   if (!exited) {
-    const tail = stderrTail(err, secrets);
+    const tail = readFailed + stderrTail(err, secrets);
     throw new ExecFailure("timeout", `timed out after ${numStr(timeout)}s; killed its process group${tail}`);
   }
   const code = proc.exitCode ?? -signalNumber(proc.signalCode);
   if (code !== 0) {
     const how = code < 0 ? `killed by signal ${-code}` : `exited ${code}`;
-    const tail = stderrTail(err, secrets);
+    const tail = readFailed + stderrTail(err, secrets);
     throw new ExecFailure("connection", `the command ${how}${tail}`);
   }
   if (out.isAlive()) {
@@ -850,7 +876,7 @@ async function runInner(
   if (!strip(text)) {
     throw new ExecFailure(
       "transport",
-      "the command printed nothing on stdout; it must print one JSON object" + stderrTail(err, secrets),
+      "the command printed nothing on stdout; it must print one JSON object" + readFailed + stderrTail(err, secrets),
     );
   }
   let parsed: JsonValue;
@@ -865,7 +891,7 @@ async function runInner(
     const start = cpSlice(scrub(strip(text), secrets), 0, 200);
     throw new ExecFailure(
       "transport",
-      `stdout is not one JSON document (${cls}: ${e.message}); it starts: ${pyRepr(start)}. Logs go to stderr`,
+      `stdout is not one JSON document (${cls}: ${e.message}); it starts: ${pyRepr(start)}. Logs go to stderr${readFailed}`,
     );
   }
   if (!isDict(parsed)) {
