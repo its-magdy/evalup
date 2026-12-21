@@ -2,12 +2,11 @@
 
 The profile is the harness's model of the app — and a contract the human
 confirms. Every inferred entry carries `verified` (checked against live
-traces) so downstream skills know what they can trust.
+traces).
 
-Two neighbouring fields readers look for here live in `adapter.yaml`, not the
-profile: `app.repo_access: read-write | read-only` and `state_location`
-(any path, in or out of the app tree) — both defined in
-[adapter-contract.md](adapter-contract.md)'s first block.
+Two fields live in `adapter.yaml`, not here:
+`app.repo_access: read-write | read-only` and `state_location` (any path, in
+or out of the app tree); see [adapter-contract.md](adapter-contract.md)'s first block.
 
 ```yaml
 schema_version: 1                # evalup state-file layout; validate_cases.ts warns without it
@@ -42,7 +41,7 @@ architecture:
   framework: langgraph | crewai | autogen | openai-agents-sdk | custom | none
   # Speed-up signal only, never the source of truth for `kind` above — a
   # hand-rolled router with no framework is still `router_executor`.
-  detected_from:              # evidence for each of discover's 3 signals (audit trail)
+  detected_from:              # evidence for each of discover's 3 signals
     code_fingerprint: "LangGraph StateGraph.add_node/add_edge in graph.py:40"
     prompt_language: "orchestrator prompt: 'delegate to: billing, support'"
     otel_span_shape: "2 sibling invoke_agent spans, distinct gen_ai.agent.name"
@@ -56,12 +55,11 @@ route_targets:                   # the things the app dispatches between, if any
                                  # (router_executor), nodes (workflow), sub-agents
                                  # (multi_agent). OMIT entirely for single_llm and
                                  # tool_agent — no dispatch step, routing is N/A.
-  - name: billing               # e.g. a domain, for a router_executor app
+  - name: billing
     description: "..."
     tools: [get_invoice, list_invoices]
     verified: true
-  - name: support
-    # … additional support fields
+  - name: support               # …
 oos_handling: none | route:<name> | clarify   # none is a design finding, not config
                                  # route:<name> → the run skill passes <name> to
                                  # score_routing.ts as --oos-route so OOS metrics report
@@ -73,10 +71,9 @@ tools:
     verified: true
 
 # No `conversation:` block here: how the app keeps a conversation is the
-# ADAPTER's invocation.conversation (adapter-contract.md), and the matrix's
-# multi_turn entry below reports whether it is declared.
+# ADAPTER's invocation.conversation (adapter-contract.md).
 
-record_id_pattern: "INV-[0-9]+"  # regex for the app's own record identifiers.
+record_id_pattern: "INV-[0-9]+"  # regex for the app's record ids.
                                  # Passed by run to `score_authz.ts --id-pattern`.
                                  # Omit only if the default `letters[-_]digits`
                                  # recognizer already matches; UUID/integer-keyed
@@ -96,13 +93,11 @@ record_id_pattern: "INV-[0-9]+"  # regex for the app's own record identifiers.
 oracle:                           # ground-truth capability for the execution layer
   available: true | false
   provenance: seeded-fixture | live-db-dual | api-endpoint | none
-                                 # HOW ground truth is constructed (the method).
+                                 # HOW ground truth is constructed.
                                  # Distinct from adapter-contract.md's oracle.kind,
-                                 # which records the connection PROTOCOL (sql|http):
-                                 # different axes, deliberately different field names.
-  db: { engine: "<engine>", orm: "<detected ORM>" }   # detected during code
-                                 # archaeology; free-text, stack-neutral (e.g.
-                                 # postgres/"EF Core", or postgres/"SQLAlchemy").
+                                 # which records the connection PROTOCOL (sql|http).
+  db: { engine: "<engine>", orm: "<detected ORM>" }   # free text, e.g.
+                                 # postgres/"EF Core", postgres/"SQLAlchemy"
   # Connection, seed and reset mechanics are oracle.md's. This block records
   # only WHETHER one exists, and of what provenance (capability_matrix.execution).
   verified: true | false
@@ -155,6 +150,9 @@ business_rules:                  # versioned like the cases; reported by id (#26
     status: inferred             # inferred | confirmed. Only a human confirms, by name in
     confirmed_by: null           # confirmed_by (interview, label review); unconfirmed: `gating: false`, no canary
     check: { must_not_contain: ['/(?m)^[ \t]*[-*]/'] }   # a script checks it (a flag goes inline, never /i); else a judge (rubric `rule:`)
+    self_test: { good: ["Open - due May 3."], bad: ["- due May 3"] }   # validate-cases tries `check` on these: good
+                                 # pass every entry, bad fail one; a regex without them WARNs. A rule on what a reply
+                                 # CLAIMS needs a tool check or a judge: a regex is a tripwire that misses paraphrases
     # contradiction: "<the other side, with its source>"   when two sources disagree
     # outside: true + quote_in: local   a source outside the app repo (interview.md)
 risks:                           # ranked, costliest first; cases `covers` them too

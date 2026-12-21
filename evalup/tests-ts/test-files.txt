@@ -43,6 +43,7 @@ tests-ts/pystr.test.ts
 tests-ts/rate_budget.test.ts
 tests-ts/review_viewer.test.ts
 tests-ts/root_layout.test.ts
+tests-ts/rule_self_test.test.ts
 tests-ts/run_cases.test.ts
 tests-ts/run_cases_b.test.ts
 tests-ts/run_cases_c.test.ts

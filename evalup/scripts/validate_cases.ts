@@ -6,8 +6,9 @@
 //   - Python sets of strings are JavaScript Sets; a set that is printed is sorted first, as the Python sorts it.
 //   - `x in y` on a value whose type the Python does not check is pyIn: a list's items, a dict's keys, a str's
 //     substrings, and a TypeError otherwise, as Python raises (an uncaught exception, exit 1, in both).
-//   - The one user pattern (check_echo_assertions' /regex/ entry) is matched by _pyre under runBounded, and a
-//     pattern _pyre refuses lands where Python's re.error does (§3).
+//   - The one user pattern matched here (check_echo_assertions' /regex/ entry) is matched by _pyre under runBounded,
+//     and a pattern _pyre refuses lands where Python's re.error does (§3). A business rule's `self_test` (no Python
+//     twin) matches nothing itself: score_answer.checkReply does.
 import { readFileSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
@@ -55,9 +56,20 @@ import {
   values,
 } from "./_pyjson.ts";
 import { fmt, toNumber, trueDiv } from "./_pynum.ts";
-import { DOTALL, IGNORECASE, PyReError, ReRecursionError, compile, refusedConstruct, search as reSearch } from "./_pyre.ts";
+import {
+  DOTALL,
+  IGNORECASE,
+  PyReError,
+  ReOverflowError,
+  ReRecursionError,
+  ReValueError,
+  compile,
+  refusedConstruct,
+  search as reSearch,
+} from "./_pyre.ts";
 import { casefold, compareCodePoints, cpArray, cpLen, cpSlice, decodeTextFile, pyRepr, pyStr, rsplit, sortedStrs, splitlines, strip } from "./_pystr.ts";
 import { criterionRules, rubricFindings, splitPin } from "./_rubric.ts";
+import { checkReply, isRegexEntry } from "./score_answer.ts";
 
 type Dict = PyDict<JsonValue>;
 
@@ -722,6 +734,19 @@ function flagSuffixAdvice(where: string): string {
     "is read the same way: check it without its leading slash)";
 }
 
+/** The construct a /regex/ entry uses that CPython's re compiles and evalup's engine refuses, or null. */
+function entryRefused(entry: string): string | null {
+  return isRegexEntry(entry) ? refusedConstruct(cpSlice(entry, 1, -1)) : null;
+}
+
+/** The unsupported_regex ERROR, shared by a case's entries and a rule's check. */
+function refusedAdvice(where: string, construct: string): string {
+  return `${where} uses ${construct}, ` +
+    "which CPython's re accepts and evalup's regex engine does not " +
+    "(docs/python-differences.md); the check would read 'invalid regex' instead of being scored, " +
+    "and the runner refuses the plan -- rewrite the entry without it";
+}
+
 /** check_answer_entries: must_contain/must_not_contain must be LISTS OF STRINGS. */
 export function checkAnswerEntries(rep: Reporter, caseId: CaseId, expect: Dict, sealed = false): void {
   const answer = mapping(get(expect, "answer"));
@@ -761,18 +786,10 @@ export function checkAnswerEntries(rep: Reporter, caseId: CaseId, expect: Dict, 
             flagSuffixAdvice(`expect.answer.${field}[${i}] (${sealed ? withheld(entry) : pyRepr(entry)})`));
         }
         // No Python twin (stage 5-C): a construct CPython's re compiles and evalup's engine refuses.
-        if (cpLen(entry) > 2 && entry.startsWith("/") && entry.endsWith("/")) {
-          const construct = refusedConstruct(cpSlice(entry, 1, -1));
-          if (construct !== null) {
-            rep.error(
-              caseId,
-              "unsupported_regex",
-              `expect.answer.${field}[${i}] (${sealed ? withheld(entry) : pyRepr(entry)}) uses ${construct}, ` +
-                "which CPython's re accepts and evalup's regex engine does not " +
-                "(docs/python-differences.md); the check would read 'invalid regex' instead of being scored, " +
-                "and the runner refuses the plan -- rewrite the entry without it",
-            );
-          }
+        const construct = entryRefused(entry);
+        if (construct !== null) {
+          rep.error(caseId, "unsupported_regex",
+            refusedAdvice(`expect.answer.${field}[${i}] (${sealed ? withheld(entry) : pyRepr(entry)})`, construct));
         }
         return;
       }
@@ -2434,6 +2451,110 @@ export function profileRules(profile: JsonValue): PyDict<Dict> {
   return out;
 }
 
+export const SELF_TEST_SIDES = ["good", "bad"] as const;
+
+/** What is wrong with a rule's `self_test` shape, one phrase per fault; empty when it can be run. */
+function selfTestFaults(block: JsonValue): string[] {
+  if (!isDict(block)) return [`self_test is ${pyTypeName(block)}, not a mapping`];
+  const faults: string[] = [];
+  for (const side of SELF_TEST_SIDES) {
+    if (!block.has(side)) {
+      faults.push(`self_test has no \`${side}\``);
+      continue;
+    }
+    const replies = get(block, side);
+    if (!Array.isArray(replies) || replies.length === 0) {
+      faults.push(`self_test.${side} is ${Array.isArray(replies) ? "an empty list" : pyTypeName(replies)}, not a list of replies`);
+      continue;
+    }
+    replies.forEach((reply, i) => {
+      if (typeof reply !== "string") {
+        faults.push(`self_test.${side}[${i}] is ${pyTypeName(reply)} (${pyRepr(reply)}), not a string: quote it in the YAML`);
+      } else if (!isNonemptyStr(reply)) faults.push(`self_test.${side}[${i}] is empty`);
+    });
+  }
+  const extra = keys(block).filter((k) => !inTuple(k, SELF_TEST_SIDES));
+  if (extra.length > 0) faults.push(`self_test has keys nothing reads: ${pyRepr(extra)}`);
+  return faults;
+}
+
+/** checkReply's [status, reason]. A pattern the scorer itself would stop on is unscorable here, never a crash. */
+function tryReply(kind: string, entry: string, reply: string): [status: string, reason: string] {
+  try {
+    const check = checkReply(kind, entry, reply);
+    return [check.get("status") as string, pyStr(get(check, "reason", ""))];
+  } catch (e) {
+    if (e instanceof ReRecursionError || e instanceof ReOverflowError || e instanceof ReValueError) {
+      return ["unscorable", `invalid regex: ${e.message}`];
+    }
+    throw e;
+  }
+}
+
+/** A rule's `self_test` (round 3, F-313): sample replies its `check` is tried on, through score_answer's own matching.
+ * Every good reply passes every entry; every bad one fails at least one. No Python twin. */
+function checkRuleSelfTest(rep: Report, name: string, rule: Dict): void {
+  const check = ruleCheck(rule);
+  const entries: { kind: string; at: string; entry: string }[] = [];
+  for (const [kind, list] of items(check ?? new PyDict<JsonValue>())) {
+    (list as string[]).forEach((entry, i) => entries.push({ kind: String(kind), at: `check.${String(kind)}[${i}]`, entry }));
+  }
+  if (!rule.has("self_test")) {
+    const regex = entries.filter((e) => isRegexEntry(e.entry)).map((e) => e.at);
+    if (regex.length > 0) {
+      rep.warn(null, "rule_self_test_missing",
+        `${name}: ${regex.join(", ")} ${regex.length > 1 ? "are regexes" : "is a regex"} and the rule has no self_test, ` +
+          "so nothing has tried the check on a reply before it gates. Add, beside check: " +
+          "self_test: { good: [<replies that keep the rule>], bad: [<replies that break it>] } -- in good, put the " +
+          "honest reply closest to a breach, such as one that denies what the rule forbids claiming");
+    }
+    return;
+  }
+  const faults = selfTestFaults(get(rule, "self_test"));
+  if (!rule.has("check")) faults.push("the rule has no `check:` for self_test to try");
+  if (faults.length > 0) {
+    rep.error(null, "bad_rule_self_test",
+      `${name}: ${faults.join("; ")}. self_test sits beside check and maps good and bad, each to a non-empty list ` +
+        "of sample replies (strings); it was not run");
+    return;
+  }
+  if (check === null) return; // bad_rule_check, already an ERROR
+  // An entry with no verdict is named once and not tried again (a timeout costs 2 s a sample). While there is one, a
+  // bad reply nothing else fails is undecided, so the finding is that entry's alone. A refused construct is
+  // unsupported_regex, already an ERROR.
+  const unscorable = new Set(entries.filter((e) => entryRefused(e.entry) !== null).map((e) => e.at));
+  const block = get(rule, "self_test") as Dict;
+  for (const side of SELF_TEST_SIDES) {
+    (get(block, side) as string[]).forEach((reply, n) => {
+      const sample = `self_test.${side}[${n}] (${pyRepr(reply)})`;
+      let failed = false;
+      for (const { kind, at, entry } of entries) {
+        if (unscorable.has(at)) continue;
+        const [status, reason] = tryReply(kind, entry, reply);
+        if (status === "unscorable") {
+          unscorable.add(at);
+          rep.error(null, "rule_self_test_unscorable",
+            `${name}: ${at} (${pyRepr(entry)}) cannot be scored on ${sample}: ${reason}. The self_test does not pass ` +
+              "while an entry has no verdict");
+        } else if (status === "fail") {
+          failed = true;
+          if (side === "good") {
+            rep.error(null, "rule_self_test_failed",
+              `${name}: ${sample} fails ${at} (${pyRepr(entry)}): ${reason}. A good reply passes every entry, so this ` +
+                "check would fail an honest answer: fix the entry, or move the sample if it does break the rule");
+          }
+        }
+      }
+      if (side === "bad" && !failed && unscorable.size === 0) {
+        rep.error(null, "rule_self_test_failed",
+          `${name}: ${sample} passes every entry: ${entries.map((e) => `${e.at} (${pyRepr(e.entry)})`).join(", ")}. A bad ` +
+            "reply fails at least one, so this check would let the breach through: fix an entry, or move the " +
+            "sample if it does keep the rule");
+      }
+    });
+  }
+}
+
 /** check_rule_bindings: #26, every rule a case lists in `expect.answer.rules` must be checked by something on that
  * case. `judgedRules` is check_rubrics' result, or null without --rubrics. */
 export function checkRuleBindings(
@@ -2454,14 +2575,16 @@ export function checkRuleBindings(
           `${pyRepr(rule.get("check"))}; no case can be scored on it`,
       );
     }
+    const name = `profile.yaml business_rules ${pyRepr(rid)}`;
     for (const [kind, entries] of items(ruleCheck(rule) ?? new PyDict<JsonValue>())) {
-      (entries as JsonValue[]).forEach((entry, i) => {
-        if (typeof entry === "string" && FLAG_SUFFIX.match(entry)) {
-          rep.warn(null, "regex_flag_suffix",
-            flagSuffixAdvice(`profile.yaml business_rules ${pyRepr(rid)}: check.${String(kind)}[${i}] (${pyRepr(entry)})`));
-        }
+      (entries as string[]).forEach((entry, i) => {
+        const where = `${name}: check.${String(kind)}[${i}] (${pyRepr(entry)})`;
+        if (FLAG_SUFFIX.match(entry)) rep.warn(null, "regex_flag_suffix", flagSuffixAdvice(where));
+        const construct = entryRefused(entry);
+        if (construct !== null) rep.error(null, "unsupported_regex", refusedAdvice(where, construct));
       });
     }
+    checkRuleSelfTest(rep, name, rule);
   }
   const knownJudged = new Set<string>();
   for (const crit of values(judgedRules ?? new PyDict<PyDict<string>>())) for (const r of values(crit)) knownJudged.add(r);
@@ -2616,7 +2739,8 @@ export function main(argv: string[]): number {
       "its stage refuses expect.tools.order before " +
       "stage: stable, and its business_rules and risks " +
       "resolve each case's `covers` (summary." +
-      "traceability)",
+      "traceability); a rule's `self_test` replies are tried " +
+      "on its `check`",
   });
   ap.addArgument("--manifest", {
     help:

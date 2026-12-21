@@ -59,7 +59,8 @@ What can differ, and only this:
    included; the same 2 s bound). It refuses two things CPython compiles:
    `\N{NAME}` (it has no Unicode name table) and groups nested 480 or more
    deep (CPython's limit depended on its stack, about 490). A
-   `must_contain`/`must_not_contain` `/regex/` using either is a
+   `must_contain`/`must_not_contain` `/regex/` using either, in a case or a
+   profile rule's `check:`, is a
    `validate_cases` error (`unsupported_regex`), and the runner refuses a
    plan holding one, or an `invocation.result_pattern` using one (exit 2,
    naming the case and the construct), so such a check is never left

@@ -389,7 +389,11 @@ refusal. Each listed rule is bound to a check on the case, script first:
 - **scripted:** the rule's `check:` in profile.yaml, `must_contain` /
   `must_not_contain` entries the case carries verbatim (the validator
   ERRORs `rule_check_missing` otherwise). The runner's answer layer scores
-  them as it scores any entry; nothing new scores anything.
+  them as it scores any entry; nothing new scores anything. The rule's
+  optional `self_test:` (`good` / `bad` sample replies, beside `check:`) is
+  run by the validator only, through `score_answer.checkReply`, so a sample
+  gets the verdict a run would give it. A miss, or an entry with no verdict,
+  is an ERROR; a regex entry with no `self_test` is a WARN.
 - **judged:** a `form: criteria` rubric criterion with `rule: <id>` on the
   case's pinned rubric, graded by the judge pass and provisional like every
   judged verdict. The tag never reaches the judge's prompt.

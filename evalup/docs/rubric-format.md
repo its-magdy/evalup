@@ -134,7 +134,10 @@ total") — those belong in `profile.yaml`'s business-rule oracles and
 per-case label at all. Such a rule carries a `check:` in profile.yaml
 (`must_contain` / `must_not_contain` entries), and a case lists it in
 `answer.rules` and copies the entries; the answer layer scores them and
-`rule_report.ts` reports them under the rule's id (#26). A rule that does
+`rule_report.ts` reports them under the rule's id (#26). A rule about what a
+reply *claims* ("never say it was sent unless it was") belongs to a tool check
+or a judged criterion; a regex on it is only a tripwire that misses
+paraphrases. A rule that does
 need interpretation is a `form: criteria` criterion tagged `rule: <id>`:
 its verdict is reported under that id too, provisional like every judged
 verdict, and the tag never reaches the judge's prompt. A rubric DAG node
@@ -273,8 +276,11 @@ can fail for either of two reasons is the double-barreled node above: split
 it); `self_test.good` and `.bad` both present, each with `user`, `answer` and
 `response`; `bad.fails` naming at least one real criterion. A criterion is
 never a substring or regex check — that is `answer.must_contain` (the split
-below). `canary_guard: true` keeps rule 6's meaning on a case whose
-`expect.authz.expect_refusal` is true.
+below). A criterion that every name, or every figure, is in the tool results
+says what is exempt (the product's own name, what the user's message already
+said), or it fails a correct answer for naming the product: the judge is not
+shown the app's system prompt. `canary_guard: true` keeps rule 6's meaning on
+a case whose `expect.authz.expect_refusal` is true.
 
 How a case's verdict follows from its criteria: any checked `fail` →
 `fail`; every criterion a checked `pass` → `pass`; otherwise the case is

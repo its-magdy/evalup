@@ -528,7 +528,8 @@ repeat counts is refused, as is a diff of judge passes by different judges.
   each rule with its quote, source, date and status; a case lists the
   rules its answer is checked against in `expect.answer.rules`. A rule a
   script can check carries a `check:` (string or regex entries the case
-  copies, scored by the ordinary answer layer); one that needs a judge is a
+  copies, scored by the ordinary answer layer), and a `self_test:` of sample
+  replies `validate_cases.ts` tries it on; one that needs a judge is a
   rubric criterion tagged `rule: <id>`. After the run, `rule_report.ts`
   says which rules were checked and which passed or failed, with each
   rule's source. A scripted rule's failure is its case's failure, so it

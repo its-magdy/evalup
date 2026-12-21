@@ -276,6 +276,13 @@ function scoredEntry(kind: string, entry: JsonValue, normalized: string, answer:
   });
 }
 
+/** One entry scored on one reply, as main scores it. No Python twin: validate_cases tries a business rule's
+ * `self_test` replies through it, so a sample's result is the run's result. */
+export function checkReply(kind: string, entry: JsonValue, reply: string): PyDict<JsonValue> {
+  const answer = nfc(reply);
+  return contentCheck(kind, entry, answer, answer !== reply);
+}
+
 export function main(argv: string[]): number {
   const ap = new ArgumentParser({
     description:

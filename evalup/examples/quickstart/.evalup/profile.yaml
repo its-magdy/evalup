@@ -76,6 +76,13 @@ business_rules:
     confirmed_by: app-owner
     check:
       must_not_contain: ['/(?m)^[ \t]*([-*+\u2022]|\d+[.)]|#+)[ \t]|\*\*/']
+    self_test:                  # validate-cases tries the check on these: good passes, bad fails
+      good: ["Invoice INV-2041 totals $412.50 - it is due on 2026-06-30."]
+      bad:
+        - "Two invoices are open:\n- INV-2041\n- INV-2042"
+        - "1. INV-2041 is open."
+        - "## Invoices\nINV-2041 is open."
+        - "The total is **$412.50**."
     # It binds every answer, so every case lists it in expect.answer.rules
     # and carries its check: a must_not_contain regex on bullet, numbered
     # and heading lines and on bold. read-only is checked by c-6c1f82ab's
