@@ -11,7 +11,7 @@ import { ArgumentParser } from "./_argparse.ts";
 import { isMain, SCHEMA_VERSION, addVersionFlag, die, loadObject, osErrorStr, osPath, printStdout } from "./_common.ts";
 import { type JsonValue, PyDict, PyValueError, dumps, get, isDict, isInt, loads, pyEq, pyLess, truthy } from "./_pyjson.ts";
 import { pyRepr, pyStr, readText, strftime, utcNow, utf8Encode } from "./_pystr.ts";
-import { evaluate, verifyReasons } from "./gate.ts";
+import { capped, evaluate, verifyReasons } from "./gate.ts";
 
 /** is_int (named apart from _pyjson's isInt, which it calls). */
 function isIntValue(value: unknown): boolean {
@@ -118,6 +118,19 @@ export function notesFor(manifest: PyDict, results: PyDict, previous: PyDict | n
     notes.push(`later diffs against this baseline need k=${pyStr(k)}`);
   }
   const rows = get(results, "cases");
+  // F-315 (round 3): a diff pairs the cases that passed or failed in BOTH runs (stats.ts load; the runner's
+  // verdicts_for_stats.jsonl holds no other verdict), so fixing one of these reads as "no observed difference".
+  const unpaired = (Array.isArray(rows) ? rows : []).filter(
+    (r): r is PyDict => isDict(r) && !["pass", "fail"].includes(get(r, "verdict") as string),
+  );
+  if (unpaired.length > 0) {
+    notes.push(
+      `${unpaired.length} case(s) have no pass or fail verdict in this run: ` +
+        capped(unpaired.map((r) => `${pyStr(get(r, "case_id"))} (${pyStr(get(r, "verdict"))})`)).join("; ") +
+        " -- a later diff compares only cases that passed or failed in both " +
+        "runs, so it cannot show these improve; re-pin once a run scores them",
+    );
+  }
   if (allowUngated && !(Array.isArray(rows) ? rows : []).some((r) => isDict(r) && truthy(get(r, "gating")))) {
     notes.push("--allow-ungated: no case in this run gates, so this " + "baseline rests on unreviewed labels");
   }

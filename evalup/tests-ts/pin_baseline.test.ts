@@ -10,7 +10,7 @@ import { basename, dirname, join } from "node:path";
 import { type JsonValue, type PyDict, dumps, loads } from "../scripts/_pyjson.ts";
 import { readText, sortedStrs, splitlines } from "../scripts/_pystr.ts";
 import { notesFor } from "../scripts/pin_baseline.ts";
-import { assertEqual, assertFalse, assertIn, assertIsNone, assertTrue } from "./support/assert.ts";
+import { assertEqual, assertFalse, assertIn, assertIsNone, assertNotIn, assertTrue } from "./support/assert.ts";
 import { ROOT, SCRIPTS, bunArgv, cli, run } from "./support/proc.ts";
 import { pd } from "./support/runner.ts";
 import { at, jd } from "./twins.ts";
@@ -42,6 +42,35 @@ describe("TestPinNotes", () => {
       false,
     );
     expect(notes.some((n) => n.includes("OLDER"))).toBe(true);
+  });
+
+  // F-315 (round 3): a case with no pass/fail verdict in the pinned run is in no later diff, so fixing it reads as
+  // "no observed difference".
+  const MANIFEST = jd('{"run_id": "regression-20261120T000000Z", "k": 3, "mode": "regression", "dataset_version": 4}');
+  const unpaired = (verdicts: string[]): string[] =>
+    notesFor(MANIFEST, pd({
+      exit_code: 0,
+      cases: verdicts.map((verdict, i) => ({ case_id: `c-${i + 1}`, gating: true, verdict, layers: {} })),
+      summary: { status: "ok", n: verdicts.length, passes: 1, failures: 0, gating_failures: 0 },
+    }) as PyDict, null, false).filter((n) => n.includes("no pass or fail verdict"));
+
+  test("test_cases_with_no_verdict_are_named", () => {
+    expect(unpaired(["pass", "infra_error", "fail", "infra_incomplete", "unscored", "skipped"])).toEqual([
+      "4 case(s) have no pass or fail verdict in this run: c-2 (infra_error); c-4 (infra_incomplete); " +
+        "c-5 (unscored); c-6 (skipped) -- a later diff compares only cases that passed or failed in both runs, so " +
+        "it cannot show these improve; re-pin once a run scores them",
+    ]);
+  });
+
+  test("test_no_note_when_every_case_passed_or_failed", () => {
+    expect(unpaired(["pass", "fail", "pass"])).toEqual([]);
+  });
+
+  test("test_a_long_list_of_cases_with_no_verdict_is_capped", () => {
+    const [note] = unpaired(["pass", ...Array.from({ length: 7 }, () => "infra_error")]);
+    expect(note).toContain("7 case(s) have no pass or fail verdict in this run: c-2 (infra_error); ");
+    expect(note).toContain("; c-6 (infra_error); and 2 more -- a later diff");
+    expect(note).not.toContain("c-7");
   });
 });
 
@@ -117,6 +146,7 @@ describe("TestPinBaseline", () => {
     assertEqual(at(doc, "schema_version"), 1);
     const notes = notesOf(out);
     assertIn("--k 1", notes);
+    assertNotIn("no pass or fail verdict", notes);
     // The umask's mode, not mkstemp's 0600, and no temp file left over.
     const umask = process.umask();
     assertEqual(statSync(pointer).mode & 0o777, 0o666 & ~umask);

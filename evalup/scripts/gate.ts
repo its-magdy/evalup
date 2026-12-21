@@ -220,7 +220,7 @@ function gatingFailRows(results: PyDict): PyDict[] {
 }
 
 /** capped. */
-function capped(named: string[], limit = 5): string[] {
+export function capped(named: string[], limit = 5): string[] {
   const more = named.length - limit;
   return [...named.slice(0, limit), ...(more > 0 ? [`and ${more} more`] : [])];
 }
