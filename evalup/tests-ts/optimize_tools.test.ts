@@ -607,6 +607,60 @@ describe("TestClusterFailures", () => {
     assertEqual([at(first, "status"), at(first, "surface")], ["unconfirmed", null]);
     // Its own file is replaced on a second call.
     assertEqual((await runScript("cluster_failures.py", runDir))[0], 0);
+    // F-321: what the population leaves out is said on stdout, and only there.
+    assertEqual(at(loads(out), "note"), "left out of the population: 1 failing non-gating case(s) (ungated); " +
+      "1 infra case(s) (infra); 1 canary case(s) that failed or hit infra (canary)");
+    assertFalse(readText(join(runDir, "clusters.json")).includes("left out"));
+  });
+
+  /** The note and the written document for a run whose rows are `[case_id, verdict, gating?, canary?]`. */
+  async function noteFor(name: string, cases: [string, string, boolean?, boolean?][]): Promise<[JsonValue, JsonValue]> {
+    const runDir = makeRun(name, "regression");
+    const base = loads(splitlines(readText(join(runDir, "verdicts.jsonl")))[0] as string);
+    const made = cases.map(([id, verdict, gating = true, canary = false]) => dictWith(base, {
+      case_id: id, verdict, gating, canary, set: "full", failed_turn: null,
+      layers: dictWith(at(base, "layers"), { answer: verdict === "fail" ? "fail" : "pass" }),
+    }));
+    writeFileSync(join(runDir, "verdicts.jsonl"), made.map((r) => dumps(r) + "\n").join(""), "utf8");
+    const [rc, out] = await runScript("cluster_failures.py", runDir);
+    assertEqual(rc, 0, out);
+    return [at(loads(out), "note"), loads(readText(join(runDir, "clusters.json")))];
+  }
+
+  test("test_the_note_is_null_when_nothing_was_left_out", async () => {
+    // A passing non-gating case or canary, and an unscored or skipped one, is no failure left out.
+    const [note, doc] = await noteFor("regression-n0", [["p", "pass"], ["f", "fail"], ["cap", "pass", false],
+      ["can", "pass", false, true], ["u", "unscored"], ["s", "skipped"]]);
+    assertEqual(note, null);
+    assertEqual([at(doc, "population"), at(doc, "clusters", 0, "case_ids")], [2, ["f"]]);
+  });
+
+  test("test_the_note_on_an_empty_population", async () => {
+    const empty = "no gating, non-canary pass/fail row: nothing to cluster";
+    assertEqual((await noteFor("regression-n1", [["u", "unscored"]]))[0], empty);
+    const [note, doc] = await noteFor("regression-n2", [["cap", "fail", false], ["down", "infra_incomplete"]]);
+    assertEqual(note, `${empty}; left out of the population: 1 failing non-gating case(s) (cap); ` +
+      "1 infra case(s) (down)");
+    assertEqual([at(doc, "population"), at(doc, "clusters")], [0, []]);
+  });
+
+  test("test_the_note_caps_its_ids_and_names_a_case_once", async () => {
+    const seven = [1, 2, 3, 4, 5, 6, 7].map((i): [string, string, boolean] => [`cap-${i}`, "fail", false]);
+    const [note] = await noteFor("regression-n3", [["p", "pass"], ...seven, ["i1", "infra_error", false],
+      ["can", "infra_error", false, true]]);
+    assertEqual(note, "left out of the population: 7 failing non-gating case(s) (cap-1, cap-2, cap-3, cap-4, cap-5, " +
+      "and 2 more); 1 infra case(s) (i1); 1 canary case(s) that failed or hit infra (can)");
+  });
+
+  test("test_an_answered_file_of_its_own_is_kept", async () => {
+    // optimize records the owner's `real` in the fallback's file (F-319); a second call must not lose it.
+    const reg = makeRun("regression-a", "regression");
+    const answered = pd({ schema_version: 1, run_id: "regression-a", source: "cluster-failures",
+      clusters: [{ id: "c1", status: "real" }] });
+    writeFileSync(join(reg, "clusters.json"), dumps(answered), "utf8");
+    const [rc, out] = await runScript("cluster_failures.py", reg);
+    assertEqual(rc, 2, out);
+    assertEqual(loads(readText(join(reg, "clusters.json"))), answered);
   });
 
   test("test_refuses_a_holdout_run_and_an_analyze_file", async () => {

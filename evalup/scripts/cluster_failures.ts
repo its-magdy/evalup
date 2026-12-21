@@ -60,9 +60,14 @@ const DESCRIPTION = [
   "    aborted): its rows are partial;",
   "  - an existing clusters.json that analyze wrote (no \"source\":",
   "    \"cluster-failures\"): it holds trace-read failure modes and the user's",
-  "    answers. --force replaces it. One this script wrote is replaced.",
+  "    answers. --force replaces it. One this script wrote is replaced, unless",
+  "    a cluster's `status` was answered since.",
   "",
-  "Prints one JSON object on stdout: {\"wrote\", \"population\", \"clusters\"}.",
+  "Prints one JSON object on stdout: {\"wrote\", \"population\", \"clusters\",",
+  "\"note\"}. `note` (not in the file) counts and names what the population",
+  "leaves out though it did not pass: failing non-gating cases, infra cases",
+  "(their error may be the app's own) and canaries, five ids each at most;",
+  "null when there is none. It changes no population and no cluster.",
   "Exit 0 on success (zero failures writes an empty \"clusters\" list), 2 on bad",
   "input or a refusal ({\"error\": ...} on stdout, like every script here).",
   "",
@@ -146,7 +151,28 @@ export function cluster(rows: readonly Dict[]): [number, Dict[]] {
   return [population.length, out];
 }
 
-/** existing_is_ours(path) */
+const NOTE_IDS = 5;
+
+/** What cluster() leaves out though it did not pass, by reason, or null: display only, no population and no cluster
+ * reads it. */
+export function leftOut(rows: readonly Dict[]): string | null {
+  const infra = (row: Dict): boolean => ["infra_error", "infra_incomplete"].some((v) => pyEq(v, get(row, "verdict")));
+  const canary = (row: Dict): boolean => get(row, "canary") === true;
+  const missed = rows.filter((row) => !counted(row) && (infra(row) || pyEq(get(row, "verdict"), "fail")));
+  const groups: [string, Dict[]][] = [
+    ["failing non-gating case(s)", missed.filter((row) => !canary(row) && !infra(row))],
+    ["infra case(s)", missed.filter((row) => !canary(row) && infra(row))],
+    ["canary case(s) that failed or hit infra", missed.filter(canary)],
+  ];
+  const parts = groups.filter(([, named]) => named.length > 0).map(([what, named]) => {
+    const ids = named.slice(0, NOTE_IDS).map((row) => pyStr(get(row, "case_id")));
+    if (named.length > NOTE_IDS) ids.push(`and ${named.length - NOTE_IDS} more`);
+    return `${named.length} ${what} (${ids.join(", ")})`;
+  });
+  return parts.length > 0 ? `left out of the population: ${parts.join("; ")}` : null;
+}
+
+/** existing_is_ours(path): this script's own file, with no cluster the owner answered since (optimize step 1). */
 export function existingIsOurs(path: string): boolean {
   let doc: JsonValue;
   try {
@@ -156,7 +182,9 @@ export function existingIsOurs(path: string): boolean {
     if (e instanceof PyValueError || typeof (e as { code?: unknown } | null)?.code === "string") return false;
     throw e;
   }
-  return isDict(doc) && pyEq(get(doc, "source"), SOURCE);
+  if (!isDict(doc) || !pyEq(get(doc, "source"), SOURCE)) return false;
+  const clusters = get(doc, "clusters");
+  return !Array.isArray(clusters) || clusters.every((c) => !isDict(c) || pyEq(get(c, "status"), "unconfirmed"));
 }
 
 const TEMP_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_";
@@ -257,13 +285,14 @@ export function main(argv: string[]): number {
   const path = osPath.join(runDir, "clusters.json");
   if (osPath.lexists(path) && !(a["force"] as boolean) && !existingIsOurs(path)) {
     die(
-      `not clustered: ${path} exists and analyze wrote it (trace-read ` +
-        "failure modes, the user's answers): read it, or pass --force " +
+      `not clustered: ${path} exists and analyze wrote it or the user ` +
+        "answered it (trace-read failure modes, a cluster's status): read it, or pass --force " +
         "to replace it",
     );
   }
   const [population, clusters] = cluster(rows);
-  const note = population === 0 && clusters.length === 0 ? "no gating, non-canary pass/fail row: nothing to cluster" : null;
+  const empty = population === 0 ? "no gating, non-canary pass/fail row: nothing to cluster" : null;
+  const note = [empty, leftOut(rows)].filter((part) => part !== null).join("; ") || null;
   const doc = pyDict<JsonValue>({
     schema_version: SCHEMA_VERSION,
     run_id: get(manifest, "run_id"),
