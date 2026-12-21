@@ -17,7 +17,9 @@ import {
   printStdout,
   requireRange,
   runManifest,
+  SCORING_VERSION,
   scoredAt,
+  scoringAge,
   scoringKey,
   writeStderr,
 } from "./_common.ts";
@@ -377,15 +379,18 @@ function keysWhere(a: Verdicts, b: Verdicts, inB: boolean): PyKey[] {
  * each. A file with none (stats reads any JSONL) is not judged, and stdout and the decision do not change. */
 function warnMixedScoring(files: readonly string[]): void {
   const seen = new PyDict<string, PyKey>();
+  let newer = false;
   for (const file of files) {
     const manifest = runManifest(osPath.dirname(osPath.realpath(file)));
     if (manifest === null) continue;
     const [key] = scoringKey(manifest);
+    newer = newer || scoringAge(manifest) === "newer";
     if (!seen.has(key)) seen.set(key, `${file}: ${scoredAt(manifest)}`);
   }
   if (seen.size < 2) return;
   writeStderr(`warning: these runs were scored under different verdict rules (${[...seen.values()].join("; ")}), so a ` +
-    "changed verdict may be evalup's doing, not the app's: run the older one again with this evalup first\n");
+    `changed verdict may be evalup's doing, not the app's: ${newer ? "update evalup, then run the older one again with it"
+      : `run every one not at scoring_version ${SCORING_VERSION} again with this evalup`} first\n`);
 }
 
 /** stats' arguments. candidate.ts reads the decision call's files through it, so the two never disagree. */

@@ -293,6 +293,7 @@ describe("WaitRunTest", () => {
 
   test("test_running_with_no_runner_process_exits_4_and_names_resume", async () => {
     write("results.json", results(runId, "running"));
+    write("manifest.yaml", jd('{"invocation": {"mode": "http"}}'));
     writeFileSync(join(runDir, "run.log"), dumps(jd('{"event": "case_start", "case_id": "c-1"}')) + "\n");
     const [rc, out, proc] = await waitRun(runDir, "--timeout-s", "30");
     assertEqual(rc, 4, proc.stdout + proc.stderr);

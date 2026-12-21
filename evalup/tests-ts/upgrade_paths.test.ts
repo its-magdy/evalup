@@ -5,12 +5,14 @@
 // to be the old one. The last test walks one whole upgrade.
 import { beforeEach, describe, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from
+  "node:fs";
 import { join } from "node:path";
 import { HARNESS_VERSION, SCORING_VERSION, THIS_EVALUP, cannotResume, scoredAt, scoringAge, scoringHint } from
   "../scripts/_common.ts";
 import { type JsonValue, type PyDict, dumps, loads } from "../scripts/_pyjson.ts";
-import { readText } from "../scripts/_pystr.ts";
+import { float } from "../scripts/_pynum.ts";
+import { pyRepr, readText } from "../scripts/_pystr.ts";
 import { assertEqual, assertFalse, assertIn, assertNotIn, assertTrue, subTests } from "./support/assert.ts";
 import { ROOT, type RunResult, SCRIPTS, cli, run, useCleanups } from "./support/proc.ts";
 import { makeCase, makePlan, pd, runnerFixture } from "./support/runner.ts";
@@ -161,8 +163,8 @@ describe("OldStateNewEvalup", () => {
     const training = "regression-20260901T120000Z";
     for (const id of [holdout, training]) scoredAtVersion(cutOff(await made(id)), OLD);
     const before = tree(fx.state);
-    const spent = "Its holdout look stays spent, and a new holdout run spends another of the seal's 5 (optimize needs 3: " +
-      "a new noise pair and a candidate); with too few left, reseal first (/evalup:analyze --unseal).";
+    const spent = "Its holdout look stays spent, and a new holdout run spends another of the seal's 5; with too few left " +
+      "for a whole noise pair and a candidate, reseal first (/evalup:analyze --unseal).";
     for (const id of [holdout, training]) {
       const why = `was started under different verdict rules (scoring_version ${OLD}; this evalup scores at ` +
         `scoring_version ${NEW}), so it cannot be resumed: one run never mixes two. Start a new run id with this evalup.` +
@@ -194,6 +196,59 @@ describe("OldStateNewEvalup", () => {
     assertEqual(rc, 4);
     assertIn("Start a new run id with this evalup, or update evalup to finish it.", at(out, "cannot_resume"));
     assertIn("not_before", out);
+  });
+
+  // What a manifest.yaml nobody can read holds, and the words that name it.
+  const BROKEN: [string, string | null, string][] = [
+    ["absent", null, "has no manifest.yaml"],
+    ["empty", "", "Expecting value"],
+    ["cut off", '{"run_id": "x"', "delimiter"],
+    ["a list", "[]\n", "not a JSON object"],
+    ["nested too deeply", "[".repeat(100_000), "nested too deeply to parse"],
+  ];
+
+  test("a cut-off run whose manifest cannot be read is not told to resume, by wait-run or the runner", async () => {
+    const [holdout, training] = ["holdout-20260901T120000Z", "regression-20260901T120000Z"] as const;
+    for (const id of [holdout, training]) cutOff(await made(id));
+    await subTests(([label]) => label, BROKEN, async ([, text, says]) => {
+      for (const id of [holdout, training]) {
+        const path = reports(id, "manifest.yaml");
+        if (text === null) rmSync(path, { force: true });
+        else writeFileSync(path, text);
+        const before = tree(fx.state);
+        let [rc, out, proc] = await tool("wait_run", reports(id), "--timeout-s", 5);
+        assertEqual(rc, 4, proc.stdout + proc.stderr);
+        for (const key of ["resume", "plan_note", "holdout_look"]) assertNotIn(key, out);
+        const why = at(out, "cannot_resume") as string;
+        assertTrue(why.startsWith("this run "), why);
+        assertIn(says, why);
+        assertIn("so it cannot be resumed", why);
+        assertIn("Start a new run id", why);
+        assertEqual(why.includes("Its holdout look"), id === holdout, why);
+        // The runner says the same thing, resumed or not.
+        const rest = why.slice("this run ".length);
+        let payload: JsonValue;
+        [rc, payload, proc] = await fx.invoke(planOf(id), { extraArgv: ["--resume"] });
+        assertEqual([rc, errorOf(payload)], [2, `--resume: ${id} ${rest}`], proc.stderr);
+        [rc, payload, proc] = await fx.invoke(planOf(id));
+        assertEqual([rc, errorOf(payload)], [2, `--out ${reports(id)} is not empty; the run there ${rest}`], proc.stderr);
+        assertEqual(tree(fx.state), before);
+      }
+    });
+    assertEqual(looks(), 1);
+    // What it says to do works: a new run id, one more look for the holdout run.
+    await made("regression-20260902T120000Z");
+    await made("holdout-20260902T120000Z");
+    assertEqual(looks(), 2);
+  });
+
+  test("a baseline whose manifest is nested too deeply is refused, not a crash", async () => {
+    const baseline = await made("regression-20260901T120000Z");
+    writeFileSync(join(baseline, "manifest.yaml"), "[".repeat(100_000));
+    const [rc, out, proc] = await fx.invoke(planOf("regression-20260902T120000Z"),
+      { extraArgv: ["--baseline-verdicts", join(baseline, "verdicts_for_stats.jsonl")] });
+    assertEqual(rc, 2, proc.stderr);
+    assertIn("--baseline-verdicts must sit beside its run's manifest.yaml", errorOf(out));
   });
 
   test("a whole upgrade: every old step refuses or guides, and the way it names works", async () => {
@@ -343,15 +398,24 @@ describe("OneSealAtOneVersion", () => {
         [`${stats("holdout-a")} (champion): scoring_version ${OLD}, the seal record's is ${NEW}`,
           `${stats("holdout-b")} (noise run): scoring_version ${OLD}`, "measure a new noise pair on the unedited app"]],
       ["an old candidate", () => holdout("holdout-c", 10, old),
-        [`${stats("holdout-c")} (candidate): scoring_version ${OLD}`, "measure a new noise pair"]],
+        [`${stats("holdout-c")} (candidate): scoring_version ${OLD}`, "The seal record is current. Run that candidate again"]],
       ["a whole seal at the old version", () => {
         for (const [id, n] of [["holdout-a", 1], ["holdout-b", 1], ["holdout-c", 10]] as const) holdout(id, n, old);
         seal(old);
       }, [`${sealFile()}: scoring_version ${OLD}, this evalup's is ${NEW}`, "measure a new noise pair"]],
-      ["a newer candidate", () => holdout("holdout-c", 10, { scoring_version: NEW + 1 }), ["update evalup, then try again"]],
+      ["a newer candidate", () => holdout("holdout-c", 10, { scoring_version: NEW + 1 }),
+        [`(candidate): scoring_version ${NEW + 1}`, "Run that candidate again with this evalup (one more look)"]],
+      ["a newer record", () => seal({ scoring_version: NEW + 1 }),
+        ["The seal record is from a newer evalup than this one: update evalup, then try again."]],
       ["another dataset_version", () => holdout("holdout-c", 10, { dataset_version: 2 }),
-        ["(candidate): dataset_version 2, the seal record's is 1", "evalup seal-record show reports"]],
-      ["another k", () => holdout("holdout-b", 1, { k: 1 }), ["(noise run): k 1, the seal record's is 3"]],
+        ["(candidate): dataset_version 2, the seal record's is 1", "Measure the noise pair of that candidate's own seal first"]],
+      ["a candidate of the last dataset_version", () => {
+        for (const [id, n] of [["holdout-a", 1], ["holdout-b", 1]] as const) holdout(id, n, { dataset_version: 2 });
+        seal({ dataset_version: 2 });
+      }, ["(candidate): dataset_version 1, the seal record's is 2", "Run that candidate again"]],
+      ["another k", () => holdout("holdout-b", 1, { k: 1 }), ["(noise run): k 1, the seal record's is 3", "aside, then measure"]],
+      ["a run directory with no manifest", () => unlinkSync(reports("holdout-c", "manifest.yaml")),
+        [`${stats("holdout-c")} (candidate): the run has no manifest.yaml`, "Run that candidate again"]],
       ["no record", () => unlinkSync(sealFile()), ["holdout-seal.json does not exist", "evalup seal-record noise"]],
     ];
     await subTests(([label]) => label, cases, async ([, change, says]) => {
@@ -370,7 +434,7 @@ describe("OneSealAtOneVersion", () => {
     writeFileSync(loose, readText(stats("holdout-c")));
     const [rc, out] = await decide([stats("holdout-a"), loose, stats("holdout-a"), stats("holdout-b")]);
     assertEqual(rc, 2);
-    assertIn(`${loose} (candidate) has no readable manifest.yaml beside it`, errorOf(out));
+    assertIn(`${loose} (candidate) has no manifest.yaml beside it`, errorOf(out));
     assertIn("pass reports/<run-id>/verdicts_for_stats.jsonl", errorOf(out));
     assertFalse(existsSync(saved()));
   });
@@ -396,17 +460,19 @@ describe("OneSealAtOneVersion", () => {
       let [rc, out] = await tool("seal_record", command, reports("holdout-old"));
       assertEqual(rc, 2, command);
       assertIn(`the run is at scoring_version ${OLD} and this evalup scores at ${NEW}. Its look stays spent. `, errorOf(out));
-      assertIn("measure a new noise pair on the unedited app", errorOf(out));
       [rc, out] = await tool("seal_record", command, reports("holdout-later"));
       assertEqual(rc, 2, command);
-      assertIn("Update evalup, then record it", errorOf(out));
+      assertIn(`Update evalup, then record ${command === "noise" ? "it" : "a noise pair at that version, then it"}`,
+        errorOf(out));
       assertEqual(readText(sealFile()), before);
     }
     // The old record: read, never written by a run of its own version; a new noise run starts a fresh one.
     seal({ scoring_version: OLD });
     const old = readText(sealFile());
     for (const command of ["candidate", "keep", "noise"]) {
-      assertEqual((await tool("seal_record", command, reports("holdout-old")))[0], 2, command);
+      const [rc, out] = await tool("seal_record", command, reports("holdout-old"));
+      assertEqual(rc, 2, command);
+      assertIn("measure a new noise pair on the unedited app", errorOf(out));
       assertEqual(readText(sealFile()), old);
     }
     let [rc, out] = await tool("seal_record", "show", reports());
@@ -414,6 +480,150 @@ describe("OneSealAtOneVersion", () => {
     [rc, out] = await tool("seal_record", "noise", reports("holdout-a"));
     assertEqual([rc, at(out, "seal", "noise_runs")], [0, ["holdout-a"]]);
     assertIn("replaced the record of another seal", at(out, "notes", 0));
+  });
+
+  test("a record from a newer evalup is never written, whatever run is recorded", async () => {
+    const later = { scoring_version: NEW + 1 };
+    holdout("holdout-old", 1, { scoring_version: OLD });
+    holdout("holdout-later", 1, later);
+    for (const [pair, runs] of [["whole", ["holdout-a", "holdout-b"]], ["half", ["holdout-a"]]] as const) {
+      seal({ ...later, noise_runs: runs, candidate_runs: pair === "whole" ? ["holdout-c"] : [] });
+      const before = tree(state);
+      for (const command of ["noise", "candidate", "keep"]) {
+        for (const id of ["holdout-b", "holdout-c", "holdout-old", "holdout-later"]) {
+          const [rc, out] = await tool("seal_record", command, reports(id));
+          assertEqual(rc, 2, `${pair} ${command} ${id}: ${dumps(out)}`);
+          assertIn(`${sealFile()} is at scoring_version ${NEW + 1}, from a newer evalup than this one (${NEW})`, errorOf(out));
+          assertIn(`Update evalup first. ${
+            command === "noise" && pair === "whole" ? "The seal's noise pair is whole"
+              : command === "noise" ? (id === "holdout-later" ? "Record this run" : "Run the unedited app again with the new")
+                : pair === "half" ? "Finish the noise pair first"
+                  : id === "holdout-later" ? "Record this run" : "Run that candidate again with the new evalup"}`, errorOf(out));
+          assertNotIn("/evalup:analyze --unseal", errorOf(out));
+          assertEqual(tree(state), before);
+        }
+      }
+    }
+    // It is still read.
+    const [rc, out] = await tool("seal_record", "show", reports());
+    assertEqual([rc, at(out, "scoring_version_current")], [0, false]);
+  });
+
+  test("an old run beside a current record: what is said to do is something the record takes", async () => {
+    holdout("holdout-old", 1, { scoring_version: OLD });
+    holdout("holdout-d", 10);
+    const say = async (command: string): Promise<string> => {
+      const [rc, out] = await tool("seal_record", command, reports("holdout-old"));
+      assertEqual(rc, 2, dumps(out));
+      assertIn("Its look stays spent", errorOf(out));
+      return errorOf(out);
+    };
+    // The pair is whole: no new one, which the record would refuse.
+    assertIn("The seal's noise pair is whole (['holdout-a', 'holdout-b'])", await say("noise"));
+    assertEqual((await tool("seal_record", "noise", reports("holdout-d")))[0], 2);
+    for (const command of ["candidate", "keep"]) {
+      const error = await say(command);
+      assertIn("Run that candidate again with this evalup (one more look), then record it: evalup seal-record candidate",
+        error);
+      assertNotIn("measure a new noise pair", error);
+    }
+    assertEqual((await tool("seal_record", "candidate", reports("holdout-d")))[0], 0);
+    // Half a pair: the second noise run is what is missing.
+    seal({ noise_runs: ["holdout-a"], candidate_runs: [] });
+    assertIn("Run the unedited app again with this evalup (one more look), then record it: evalup seal-record noise",
+      await say("noise"));
+    assertIn("Finish the noise pair first (evalup seal-record noise reports/<run-id>)", await say("candidate"));
+    assertEqual((await tool("seal_record", "noise", reports("holdout-b")))[0], 0);
+    assertEqual((await tool("seal_record", "candidate", reports("holdout-d")))[0], 0);
+  });
+
+  test("a current record keeps its pair: the refused decision names the wrong file and the way on", async () => {
+    // The user's slip: a file of an older seal's run in one of the four places.
+    holdout("holdout-old", 1, { scoring_version: OLD });
+    const [a, b, c, old] = ["holdout-a", "holdout-b", "holdout-c", "holdout-old"].map(stats) as
+      [string, string, string, string];
+    const cases: [string, string[], string, string][] = [
+      ["champion", [old, c, a, b], "(champion)",
+        "Pass the champion and noise runs it names: champion 'holdout-a', noise runs ['holdout-a', 'holdout-b']"],
+      ["noise run", [a, c, a, old], "(noise run)",
+        "Pass the champion and noise runs it names: champion 'holdout-a', noise runs ['holdout-a', 'holdout-b']"],
+      ["candidate", [a, old, a, b], "(candidate)", "Pass a candidate run it names (['holdout-c']), or run that candidate " +
+        "again with this evalup (one more look) at k = 3 and record it (evalup seal-record candidate reports/<run-id>)"],
+    ];
+    await subTests(([label]) => label, cases, async ([, files, what, says]) => {
+      const [rc, out] = await decide(files);
+      assertEqual(rc, 2, dumps(out));
+      assertIn(`${old} ${what}: scoring_version ${OLD}, the seal record's is ${NEW}`, errorOf(out));
+      assertIn(says, errorOf(out));
+      assertNotIn("noise pair", errorOf(out));
+      assertFalse(existsSync(saved()));
+    });
+    // The way on, as said: the runs the record names, or the candidate run again and recorded.
+    assertEqual((await decide())[0], 0);
+    unlinkSync(saved());
+    holdout("holdout-d", 10);
+    assertEqual((await tool("seal_record", "candidate", reports("holdout-d")))[0], 0);
+    assertEqual((await decide([a, stats("holdout-d"), a, b]))[0], 0);
+  });
+
+  test("a current record whose own noise run cannot be used is set aside, not left to refuse the new pair", async () => {
+    holdout("holdout-b", 1, { scoring_version: OLD });
+    let [rc, out] = await decide();
+    assertEqual(rc, 2);
+    assertIn(`holdout-seal.json aside, then measure a new noise pair on the unedited app`, errorOf(out));
+    // As said.
+    renameSync(sealFile(), sealFile() + ".aside");
+    for (const [id, passes, command] of [["holdout-e", 1, "noise"], ["holdout-f", 1, "noise"], ["holdout-g", 10, "candidate"]] as const) {
+      [rc, out] = await tool("seal_record", command, holdout(id, passes));
+      assertEqual(rc, 0, dumps(out));
+    }
+    [rc, out] = await decide(["holdout-e", "holdout-g", "holdout-e", "holdout-f"].map(stats));
+    assertEqual([rc, at(out, "keep")], [0, true], dumps(out));
+  });
+
+  test("a record's versions are integers, or it is no record", async () => {
+    const broken: [string, unknown][] = [["scoring_version", float(NEW)], ["scoring_version", String(NEW)],
+      ["scoring_version", true], ["scoring_version", null], ["dataset_version", float(1)], ["k", float(3)], ["k", null]];
+    await subTests(([key, value]) => `${key}=${pyRepr(value)}`, broken, async ([key, value]) => {
+      seal({ [key]: value });
+      const before = tree(state);
+      const says = `${sealFile()} is not a seal record (${key} is ${pyRepr(value)}, not an integer); move it aside`;
+      for (const [command, id] of [["noise", "holdout-a"], ["candidate", "holdout-c"], ["keep", "holdout-c"], ["show", ""]] as const) {
+        const [rc, out] = await tool("seal_record", command, id === "" ? reports() : reports(id));
+        assertEqual(rc, 2, `${command}: ${dumps(out)}`);
+        assertIn(says, errorOf(out));
+      }
+      const [rc, out] = await decide();
+      assertEqual(rc, 2, dumps(out));
+      assertIn(says, errorOf(out));
+      assertEqual(tree(state), before);
+    });
+    // The way on, as said: aside, then the runs again, which spends no look.
+    renameSync(sealFile(), sealFile() + ".aside");
+    for (const [command, id] of [["noise", "holdout-a"], ["noise", "holdout-b"], ["candidate", "holdout-c"]] as const) {
+      assertEqual((await tool("seal_record", command, reports(id)))[0], 0);
+    }
+    assertEqual((await decide())[0], 0);
+  });
+
+  test("a manifest nobody can parse is refused by the decision and passed over by stats", async () => {
+    const texts = ["[".repeat(100_000), '{"a":'.repeat(100_000), "", "{", "[]", "\ufeff{}", `{"k": ${"9".repeat(5000)}}`];
+    await subTests((text) => text.slice(0, 12), texts, async (text) => {
+      for (const [id, passes] of [["holdout-a", 1], ["holdout-c", 10]] as const) holdout(id, passes);
+      const [, plain] = await tool("stats", stats("holdout-a"), stats("holdout-c"));
+      writeFileSync(reports("holdout-c", "manifest.yaml"), text);
+      let [rc, out, proc] = await decide();
+      assertEqual(rc, 2, proc.stderr);
+      assertIn(`${stats("holdout-c")} (candidate): the run has a manifest.yaml that cannot be read`, errorOf(out));
+      assertIn("un that candidate again with this evalup (one more look)", errorOf(out));
+      assertFalse(existsSync(saved()));
+      [rc, out, proc] = await tool("stats", stats("holdout-a"), stats("holdout-c"));
+      assertEqual([rc, out, proc.stderr], [0, plain, ""]);
+    });
+    // Bytes that are not UTF-8.
+    writeFileSync(reports("holdout-c", "manifest.yaml"), Buffer.from([0xff, 0xfe]));
+    assertIn("cannot be read", errorOf((await decide())[1]));
+    assertEqual((await tool("stats", stats("holdout-a"), stats("holdout-c")))[0], 0);
   });
 
   test("a holdout run cut off under the old version is not told to resume", async () => {

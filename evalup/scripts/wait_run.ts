@@ -17,6 +17,7 @@ import {
   monotonic,
   osPath,
   requireRange,
+  runManifest,
   resumeCommand,
   resumeGapS,
   spawnEnv,
@@ -198,15 +199,7 @@ function planOf(runDir: string, doc: PyDict<JsonValue>): string | null {
 /** resume_of(run_dir, now=None): #144, the command that resumes a killed run, and the --not-before it carries.
  * Returns [command, not_before, plan]. */
 export function resumeOf(runDir: string, now: PyDateTime | null = null): [string, string | null, string | null] {
-  const manifest = loadText(osPath.join(runDir, "manifest.yaml"), () => undefined) || "";
-  let parsed: JsonValue;
-  try {
-    parsed = jsonLoads(manifest);
-  } catch (e) {
-    if (!(e instanceof PyValueError)) throw e;
-    parsed = null;
-  }
-  const doc = isDict(parsed) ? (parsed) : new PyDict<JsonValue>();
+  const doc = runManifest(runDir) ?? new PyDict<JsonValue>();
   const plan = planOf(runDir, doc);
   const invocation = get(doc, "invocation");
   const gap = resumeGapS(isDict(invocation) ? get(invocation, "rate_limit") : null);
@@ -249,7 +242,8 @@ export function main(argv: string[]): number {
       "Wait, in one bounded slice, for evalup run-cases to finalize " +
       "a run directory. Exit 0 finalized, 3 still running " +
       "(call again), 4 the runner is gone (it prints `resume`, " +
-      "or `cannot_resume` for a run of another scoring version).",
+      "or `cannot_resume` for a run of another scoring version, " +
+      "or with no manifest.yaml to read).",
   });
   addVersionFlag(ap);
   ap.addArgument("run_dir", { help: "the run directory (reports/<run-id>)" });

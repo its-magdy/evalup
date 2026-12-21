@@ -47,8 +47,8 @@ import {
   SCORING_VERSION,
   THIS_EVALUP,
   addVersionFlag,
-  cannotResumeDir,
   cannotResume,
+  cannotResumeDir,
   conversationTurns,
   refusedRegexEntries,
   infraRate,
@@ -58,6 +58,7 @@ import {
   nfc,
   osErrorStr,
   osPath,
+  readManifest,
   resumeCommand,
   resumeGapS,
   rmtreeIgnoreErrors,
@@ -3983,17 +3984,8 @@ export class Runner {
   // -- SS8. Resume --
   /** adopt_existing: continue an interrupted run into an existing --out. */
   adoptExisting(): Set<string> {
-    const manifestPath = osPath.join(this.out, "manifest.yaml");
-    if (!osPath.isfile(manifestPath)) badInput(`--resume: ${this.out} has no manifest.yaml; there is no run here to resume`);
-    let manifest: JsonValue;
-    try {
-      manifest = readJson(manifestPath);
-    } catch (e) {
-      if (isOSError(e)) badInput(`--resume: cannot read ${manifestPath}: ${osErrorStr(e, manifestPath)}`);
-      if (e instanceof PyValueError) badInput(`--resume: cannot read ${manifestPath}: ${e.message}`);
-      throw e;
-    }
-    if (!isDict(manifest)) badInput(`--resume: ${manifestPath} is not a JSON object; start a new run id`);
+    const [manifest] = readManifest(this.out);
+    if (manifest === null) badInput(`--resume: ${pyStr(sub(this.plan, "run_id"))} ${cannotResumeDir(this.out) as string}`);
     const prior = get(manifest, "data_may_contain_pii");
     this.priorPii = prior === false || truthy(prior) ? truthy(prior) : null;
     if (!pyEq(get(manifest, "plan_sha256"), this.planSha256)) {
@@ -5063,7 +5055,7 @@ export function validateBaseline(plan: Dict, path: string): string | null {
   try {
     manifest = readJson(manifestPath);
   } catch (e) {
-    const text = excText(e, manifestPath);
+    const text = e instanceof PyRecursionError ? "nested too deeply to parse" : excText(e, manifestPath);
     if (text === null) throw e;
     badInput(`--baseline-verdicts must sit beside its run's manifest.yaml (${manifestPath}): ${text}; the ` +
       "comparison's rules are version equality and a matching k, and there is nowhere else to read them from");

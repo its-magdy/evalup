@@ -95,10 +95,12 @@ export const SCORING_VERSION = 2;
 export const REPIN_HINT =
   "Runs of two scoring versions never compare: run `regression` again with this evalup, without a baseline, then " +
   "pin it (evalup pin-baseline reports/<run-id>).";
-export const RESEAL_HINT =
-  "Holdout runs of two scoring versions never compare: measure a new noise pair on the unedited app with this evalup " +
-  "(evalup seal-record noise reports/<run-id>); its first run is the new champion run. The pair and a candidate take " +
-  "3 of the seal's 5 looks; with fewer left, reseal first (/evalup:analyze --unseal).";
+export const NEW_PAIR =
+  "measure a new noise pair on the unedited app with this evalup (evalup seal-record noise reports/<run-id>); its " +
+  "first run is the new champion run. The pair and a candidate take 3 of the seal's 5 looks (a cut-off noise run that " +
+  "evalup wait-run can resume takes no new one); with fewer left, reseal first (/evalup:analyze --unseal).";
+const HOLDOUT_NEVER = "Holdout runs of two scoring versions never compare: ";
+export const RESEAL_HINT = HOLDOUT_NEVER + NEW_PAIR;
 
 // The run-time judge's own rules (docs/judge-run.md SS7).
 export const JUDGE_VERSION = 1;
@@ -256,7 +258,10 @@ export function scoringHint(baseline: unknown, run: unknown, holdout = false): s
     return `Runs of two scoring versions never compare: the ${theirs === "newer" ? "baseline" : "run being gated"} is ` +
       "from a newer evalup than this one, so update evalup, then try again.";
   }
-  if (holdout) return RESEAL_HINT;
+  if (holdout) {
+    return HOLDOUT_NEVER + "when `evalup seal-record show reports` says scoring_version_current, pass the champion_run " +
+      `it names; otherwise ${NEW_PAIR}`;
+  }
   if (theirs === "current") {
     return "Runs of two scoring versions never compare, and the run being gated is the old one: run it again with this " +
       "evalup (a new run id), or pass a baseline of its own scoring version.";
@@ -274,29 +279,45 @@ export function cannotResume(manifest: unknown): string | null {
   return `was started under different verdict rules (${scoredAt(manifest)}; this evalup scores at scoring_version ` +
     `${SCORING_VERSION}), so it cannot be resumed: one run never mixes two. Start a new run id with this evalup` +
     (age === "newer" ? ", or update evalup to finish it." : ".") +
-    (sealed
-      ? " Its holdout look stays spent, and a new holdout run spends another of the seal's 5 (optimize needs 3: a new " +
-        "noise pair and a candidate); with too few left, reseal first (/evalup:analyze --unseal)."
-      : "");
+    (sealed ? ` Its holdout look stays spent${NEXT_LOOK}` : "");
 }
 
-/** A run directory's manifest.yaml, or null when there is none to read (its reader decides what that means). */
-export function runManifest(runDir: string): PyDict<JsonValue> | null {
-  const text = loadText(osPath.join(runDir, "manifest.yaml"), () => undefined);
-  if (text === null) return null;
+const NEXT_LOOK = ", and a new holdout run spends another of the seal's 5; with too few left for a whole noise pair and " +
+  "a candidate, reseal first (/evalup:analyze --unseal).";
+
+/** A run directory's manifest.yaml, or why there is none to read ("<the run> has ..."): absent, unreadable, or not a
+ * JSON object, however it fails to parse. */
+export function readManifest(runDir: string): [PyDict<JsonValue>, null] | [null, string] {
+  const path = osPath.join(runDir, "manifest.yaml");
+  if (!osPath.lexists(path)) return [null, "has no manifest.yaml"];
+  let why = "not a JSON object";
+  const text = loadText(path, (message) => {
+    why = message.replace("bad input: ", "");
+  });
   try {
-    const doc = loads(text);
-    return isDict(doc) ? doc : null;
+    const doc = text === null ? null : loads(text);
+    if (isDict(doc)) return [doc, null];
   } catch (e) {
-    if (e instanceof PyValueError) return null;
-    throw e;
+    if (e instanceof PyRecursionError) why = "nested too deeply to parse";
+    else if (e instanceof PyValueError) why = e.message;
+    else throw e;
   }
+  return [null, `has a manifest.yaml that cannot be read (${why})`];
 }
 
-/** cannotResume for the run at `runDir`. With no manifest to read, null: the version is not what stops it. */
+/** readManifest's document alone, or null. */
+export function runManifest(runDir: string): PyDict<JsonValue> | null {
+  return readManifest(runDir)[0];
+}
+
+/** cannotResume for the run at `runDir`, whose manifest a resume must read. */
 export function cannotResumeDir(runDir: string): string | null {
-  const manifest = runManifest(runDir);
-  return manifest === null ? null : cannotResume(manifest);
+  const [manifest, problem] = readManifest(runDir);
+  if (manifest !== null) return cannotResume(manifest);
+  // The run id is `<mode>-<UTC>`, and names the directory: all that is left to say the run looked at the seal.
+  return `${problem}, so it cannot be resumed: nothing says which plan or scoring version it began with. Start a new ` +
+    "run id." + (osPath.basename(osPath.abspath(runDir)).startsWith("holdout-")
+      ? ` Its holdout look, if the ledger names this run, stays spent${NEXT_LOOK}` : "");
 }
 
 /** judge_key: the ONE comparability key for judged verdicts, a PyTuple (judge_version, resolved model id,
