@@ -30,7 +30,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { type JsonValue, PyDict, dumps, get, items, keys, loads, tuple } from "../scripts/_pyjson.ts";
 import { float } from "../scripts/_pynum.ts";
 import { pyRepr, readText, sortedStrs, split, splitlines } from "../scripts/_pystr.ts";
-import { asData } from "../scripts/gate.ts";
+import { answerUnchecked, asData } from "../scripts/gate.ts";
 import { RECORDED_EXTRA, gitState } from "../scripts/make_plan.ts";
 import {
   assertEqual,
@@ -476,6 +476,139 @@ describe("TestGate", () => {
       assertFalse(ln.trimStart().startsWith("::"), ln);
       assertNotIn("::", ln);
     }
+  });
+});
+
+// F-316 (round 3): "7 pass, 0 unscored" read as the quality of the answers when most passes rested on a tool check.
+// One line, display only, printed only above 0. Case directories are written in the shape of the runner's
+// verdict.json; exec.test.ts has the end-to-end twin.
+describe("TestAnswerUnchecked", () => {
+  const fx = tempDir();
+  const RUN_ID = "regression-20260901T120000Z";
+  const GAP = "the run ended on an approval interrupt with no text; no answer to score";
+  const PASSED = { layer: "answer", verdict: "pass", checks: [{ check: "must_contain", status: "pass" }] };
+  const RUBRIC = { layer: "answer", verdict: "unscored", checks: [], unscorable: 0 };
+  const INTERRUPT = { layer: "answer", verdict: "unscored", reason: GAP };
+  const OFF = { layer: "answer", verdict: "unscorable", blocked_by: "--layer routing" };
+  const NONE = { layer: "answer", verdict: "n/a" };
+  const CAUSES = "left unscored (only the judge pass grades a rubric; a reply may hold no text, as on an approval " +
+    "interrupt; or the layer is off)";
+
+  type Answer = Record<string, unknown>;
+  interface Case {
+    id: string;
+    answers: Answer[]; // one per repeat
+    verdict?: string;
+    canary?: boolean;
+    gating?: boolean;
+    layers?: Record<string, unknown>; // instead of `answers`: one repeat's layers, as written
+  }
+
+  /** A finished run holding `cases`, k = the most repeats any has. `noDir`: these have no case directory. */
+  function writeRun(cases: Case[], opts: { mode?: string; noDir?: string[]; canaries?: number } = {}): string {
+    const runId = RUN_ID.replace("regression", opts.mode ?? "regression");
+    const out = join(fx.tmp, "reports", runId);
+    rmSync(out, { recursive: true, force: true });
+    mkdirSync(out, { recursive: true });
+    const layersOf = (c: Case, a: Answer | undefined): Record<string, unknown> =>
+      c.layers ?? { http: { layer: "http", verdict: "pass" }, trajectory: { layer: "trajectory", verdict: "pass" }, answer: a };
+    const flat = (layers: Record<string, unknown>): Record<string, unknown> =>
+      Object.fromEntries(Object.entries(layers).map(([k, v]) => [k, (v as { verdict: string }).verdict]));
+    const k = Math.max(...cases.map((c) => c.answers.length));
+    for (const c of cases) {
+      if (opts.noDir?.includes(c.id)) continue;
+      mkdirSync(join(out, "cases", c.id), { recursive: true });
+      const verdict = c.verdict ?? "pass";
+      writeFileSync(join(out, "cases", c.id, "verdict.json"), dumps(pd({
+        case_id: c.id, canary: c.canary === true, gating: c.canary !== true && c.gating !== false, verdict,
+        layers: layersOf(c, c.answers[0]),
+        repeats: k > 1 ? c.answers.map((a, i) => ({ n: i + 1, verdict, layers: layersOf(c, a) })) : null,
+      })));
+    }
+    const graded = cases.filter((c) => c.canary !== true);
+    const count = (v: string): number => graded.filter((c) => (c.verdict ?? "pass") === v).length;
+    const canaries = opts.canaries ?? cases.length - graded.length;
+    writeFileSync(join(out, "results.json"), dumps(pd({
+      run_id: runId, mode: opts.mode ?? "regression", exit_code: 0,
+      cases: cases.map((c) => ({ case_id: c.id, verdict: c.verdict ?? "pass",
+        gating: c.canary !== true && c.gating !== false, layers: flat(layersOf(c, c.answers[0])) })),
+      summary: { status: "ok", n: graded.length, passes: count("pass"), failures: count("fail"), gating_failures: 0,
+        unscored: count("unscored"), infra_rate: float(0), canaries: { n: canaries, passed: canaries } },
+    })));
+    return out;
+  }
+
+  const lineOf = (path: string): string | null =>
+    answerUnchecked(path, loads(readText(join(path, "results.json"))) as PyDict);
+
+  test("nothing is printed when every pass had an answer check scored", async () => {
+    const path = writeRun([{ id: "c-1", answers: [PASSED] }, { id: "c-2", answers: [RUBRIC], verdict: "unscored" }]);
+    assertIsNone(lineOf(path));
+    const [, out] = await runScript("gate.py", "--no-verify", path);
+    assertNotIn("answer check", out);
+    assertIsNone(lineOf(writeRun([{ id: "c-1", answers: [PASSED, PASSED, PASSED] }])));
+  });
+
+  test("one line, in text only: the exit code, the counts and --json stay", async () => {
+    const path = writeRun([{ id: "c-1", answers: [PASSED] }, { id: "c-2", answers: [RUBRIC] },
+      { id: "c-3", answers: [INTERRUPT] }, { id: "c-4", answers: [OFF] }, { id: "c-5", answers: [NONE] }]);
+    const [rc, out] = await runScript("gate.py", "--no-verify", path);
+    assertEqual(rc, 0, out);
+    assertEqual(splitlines(out).slice(0, 3), [
+      `${RUN_ID}: PASS`,
+      "  5 cases: 5 pass, 0 fail (0 gating), 0 unscored, 0 skipped",
+      "  4 of 5 passing case(s) had no answer check scored (canaries not counted): 3 with an expected answer or " +
+        `rubric ${CAUSES}; 1 with no answer expected`,
+    ]);
+    const [, json] = await runScript("gate.py", "--no-verify", "--json", path);
+    assertNotIn("answer check", json);
+  });
+
+  test("a case that expects no answer is named apart, with no cause", () => {
+    assertEqual(lineOf(writeRun([{ id: "c-1", answers: [NONE] }, { id: "c-2", answers: [PASSED] }])),
+      "1 of 2 passing case(s) had no answer check scored (canaries not counted): 1 with no answer expected");
+  });
+
+  test("a failing, unscored or infra case is not a pass, so not counted", () => {
+    assertIsNone(lineOf(writeRun(["fail", "unscored", "infra_error", "infra_incomplete", "skipped"].map((verdict, i) =>
+      ({ id: `c-${i}`, answers: [RUBRIC], verdict })))));
+  });
+
+  test("a canary is left out, as it is of the pass count; an ungated case is not", () => {
+    assertIsNone(lineOf(writeRun([{ id: "c-1", answers: [RUBRIC], canary: true }, { id: "c-2", answers: [PASSED] }])));
+    assertIn("1 of 1 passing case(s)", lineOf(writeRun([{ id: "c-1", answers: [RUBRIC], canary: true },
+      { id: "c-2", answers: [RUBRIC], gating: false }])));
+  });
+
+  test("k > 1: any repeat counts the case once, and a partial one is said", () => {
+    // results.json's row is the first repeat's, whose answer passed: only verdict.json shows the other two.
+    const line = lineOf(writeRun([{ id: "c-1", answers: [PASSED, INTERRUPT, INTERRUPT] },
+      { id: "c-2", answers: [RUBRIC, RUBRIC, RUBRIC] }, { id: "c-3", answers: [PASSED, PASSED, PASSED] }]));
+    assertEqual(line, "2 of 3 passing case(s) had no answer check scored, 1 of them only in some repeats (canaries " +
+      `not counted): 2 with an expected answer or rubric ${CAUSES}`);
+  });
+
+  test("a conversation counts only when no turn's answer was scored", () => {
+    const turns = (a: Answer, b: Answer): Record<string, unknown> =>
+      ({ "t1.http": { verdict: "pass" }, "t1.answer": a, "t2.answer": b, "t2.trajectory": { verdict: "pass" } });
+    assertIsNone(lineOf(writeRun([{ id: "c-1", answers: [NONE], layers: turns(PASSED, INTERRUPT) }])));
+    assertIn("1 with an expected answer", lineOf(writeRun([{ id: "c-1", answers: [NONE], layers: turns(NONE, INTERRUPT) }])));
+    assertIn("1 with no answer expected", lineOf(writeRun([{ id: "c-1", answers: [NONE], layers: turns(NONE, NONE) }])));
+  });
+
+  test("without the case directories the count is a floor, and a row that may be a canary's is left out", () => {
+    const cases: Case[] = [{ id: "c-1", answers: [RUBRIC] }, { id: "c-2", answers: [RUBRIC], gating: false }];
+    const noDir = ["c-1", "c-2"];
+    assertTrue(lineOf(writeRun(cases, { noDir, canaries: 1 }))?.startsWith("at least 1 of 2 passing case(s)"));
+    assertTrue(lineOf(writeRun(cases, { noDir }))?.startsWith("at least 2 of 2 passing case(s)"));
+    // A verdict.json that is not JSON reads as none: this line never ends the gate.
+    const path = writeRun(cases);
+    writeFileSync(join(path, "cases", "c-1", "verdict.json"), "{not json");
+    assertTrue(lineOf(path)?.startsWith("at least 2 of 2 passing case(s)"));
+  });
+
+  test("a sealed run's case directories stay closed", () => {
+    assertIsNone(lineOf(writeRun([{ id: "c-1", answers: [RUBRIC] }], { mode: "holdout" })));
   });
 });
 

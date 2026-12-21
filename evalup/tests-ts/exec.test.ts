@@ -529,6 +529,32 @@ describe("TestEndToEnd", () => {
     assertEqual(at(manifest, "traces", "source"), "response");
   });
 
+  test("test_a_pass_with_no_answer_check_is_counted_by_the_gate", async () => {
+    // F-316: the rows gate reads (`n/a` for no expectation, `unscored` for a rubric alone, each repeat's layers) as
+    // the runner writes them, at k = 2 and beside a canary.
+    const cases = ["c-0001", "c-0002", "c-0003", "c-0004"].map((id) => {
+      const c = makeCase(id);
+      put(dict(c, "expect"), "tools", { subset: ["list_invoices"] });
+      return c;
+    });
+    dict(cases[1], "expect").delete("answer");
+    put(dict(cases[2], "expect"), "answer", { rubric: "polite@v1" });
+    put(dict(cases[3], "expect"), "answer", { rubric: "polite@v1" });
+    put(cases[3] as PyDict<unknown>, "split", ["smoke", "full", "canary"]);
+    const plan = execPlan(["--tools"], { cases, tools: true });
+    put(plan, "mode", "regression");
+    put(plan, "run_id", "regression-20260901T120000Z");
+    put(plan, "selecting_split", "full");
+    put(plan, "k", 2);
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const gate = await run([...cli("gate"), fx.outDir("regression-20260901T120000Z")]);
+    assertEqual(gate.code, 0, gate.stdout + gate.stderr);
+    assertIn("  3 cases: 3 pass, 0 fail (0 gating), 0 unscored, 0 skipped\n  2 of 3 passing case(s) had no answer " +
+      "check scored (canaries not counted): 1 with an expected answer or rubric left unscored", gate.stdout);
+    assertIn("; 1 with no answer expected\n", gate.stdout);
+  });
+
   test("test_a_wrong_tool_fails_and_a_wrong_answer_fails", async () => {
     const c = makeCase("c-0001");
     put(dict(c, "expect"), "answer", { must_contain: ["nowhere"] });

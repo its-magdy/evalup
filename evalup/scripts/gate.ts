@@ -404,6 +404,78 @@ export function infraExcerpts(runDir: string, results: PyDict): string[] {
   return lines;
 }
 
+// -- passing cases whose answer no check scored, for the reader (round 3, F-316) --
+
+const NOT_APPLICABLE = "n/a";
+
+/** One repeat's (or one results.json row's) `answer` layers, a conversation's per turn (`t1.answer`): whether one
+ * scored `pass`, and whether the case declares an answer expectation at all (else each is `n/a`). */
+function answerState(layers: unknown): { scored: boolean; declared: boolean } {
+  const verdicts = isDict(layers)
+    ? items(layers as PyDict).filter(([name]) => name === "answer" || name.endsWith(".answer"))
+      .map(([, layer]) => (isDict(layer) ? get(layer, "verdict") : layer))
+    : [];
+  return { scored: verdicts.includes(PASS), declared: verdicts.some((v) => v !== null && v !== NOT_APPLICABLE) };
+}
+
+/** A case's verdict.json, or null when it cannot be read: display only, so it never ends the gate. */
+function caseVerdict(runDir: string, caseId: string): PyDict | null {
+  try {
+    const doc = loads(decodeTextFile(readFileSync(osPath.join(runDir, "cases", caseId, "verdict.json"))));
+    return isDict(doc) ? doc : null;
+  } catch {
+    return null;
+  }
+}
+
+/** answer_unchecked: one line on how many of the passing cases the counts line reports had no answer check scored in
+ * some repeat, or null for none. Display only: the counts, the verdicts and the gate are untouched. A pass needs only
+ * one scored layer (runner contract SS10), so a tool-only case passes with nothing wrong; the line splits those off.
+ * Canaries are left out, as they are of the counts. `canary` and the repeats are in each case's verdict.json; without
+ * one the results.json row stands for the case, unless it may be a canary's, and the count is a floor. A sealed run's
+ * case directories stay closed, and results.json names none of its cases: null. */
+export function answerUnchecked(runDir: string, results: PyDict): string | null {
+  if (sealed(results)) return null;
+  const summary = get(results, "summary");
+  const canaries = isDict(summary) ? get(summary, "canaries") : null;
+  const noCanary = isDict(canaries) && pyEq(get(canaries, "n"), 0);
+  const rows = get(results, "cases");
+  let expected = 0;
+  let none = 0;
+  let someRepeats = 0;
+  let floor = false;
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!isDict(row) || get(row, "verdict") !== PASS) continue;
+    const caseId = get(row, "case_id");
+    const doc = typeof caseId === "string" && unsafeCaseId(caseId) === null ? caseVerdict(runDir, caseId) : null;
+    if (doc === null) {
+      floor = true;
+      if (!noCanary && !truthy(get(row, "gating"))) continue;
+    } else if (truthy(get(doc, "canary"))) continue;
+    const repeats = doc === null ? null : get(doc, "repeats");
+    const states = Array.isArray(repeats) && repeats.length > 0
+      ? repeats.map((r) => answerState(isDict(r) ? get(r, "layers") : null))
+      : [answerState(get(doc ?? row, "layers"))];
+    if (states.every((s) => s.scored)) continue;
+    if (states.some((s) => s.scored)) someRepeats += 1;
+    if (states.some((s) => s.declared)) expected += 1;
+    else none += 1;
+  }
+  const n = expected + none;
+  if (n === 0) return null;
+  const parts: string[] = [];
+  if (expected) {
+    parts.push(
+      `${expected} with an expected answer or rubric left unscored (only the judge pass grades a rubric; a reply ` +
+        "may hold no text, as on an approval interrupt; or the layer is off)",
+    );
+  }
+  if (none) parts.push(`${none} with no answer expected`);
+  return `${floor ? "at least " : ""}${n} of ${pyStr(isDict(summary) ? get(summary, "passes") : null)} passing ` +
+    `case(s) had no answer check scored${someRepeats ? `, ${someRepeats} of them only in some repeats` : ""} ` +
+    `(canaries not counted): ${parts.join("; ")}`;
+}
+
 export interface Baseline {
   runs: string[];
   trials: Map<string, Trial[]>;
@@ -753,7 +825,12 @@ function baselineLines(facts: PyDict<unknown>): string[] {
 }
 
 /** render: one screen. */
-export function render(facts: PyDict<unknown>, reasons: string[], excerpts: string[] = []): string {
+export function render(
+  facts: PyDict<unknown>,
+  reasons: string[],
+  excerpts: string[] = [],
+  unchecked: string | null = null,
+): string {
   let verdict = reasons.length > 0 ? "FAIL" : "PASS";
   const failures = get(facts, "failures") as Int;
   const gating = get(facts, "gating_failures") as Int;
@@ -781,6 +858,8 @@ export function render(facts: PyDict<unknown>, reasons: string[], excerpts: stri
     `  ${f("n")} cases: ${f("passes")} pass, ` +
       `${f("failures")} fail (${f("gating_failures")} gating), ` +
       `${f("unscored")} unscored, ${f("skipped")} skipped`,
+    // `unscored` counts cases, never layer rows: a pass may rest on tools alone.
+    ...(unchecked === null ? [] : [`  ${unchecked}`]),
     `  infra ${percent(get(facts, "infra_rate"))}, crash ` +
       `${percent(get(facts, "crash_rate"))}, scorer errors ` +
       `${f("scorer_errors")}`,
@@ -954,7 +1033,7 @@ export function main(argv: string[]): number {
     facts.set("reasons", reasons);
     printStdout(dumps(facts, { ensureAscii: false }));
   } else {
-    printStdout(render(facts, reasons, infraExcerpts(runDir, results)));
+    printStdout(render(facts, reasons, infraExcerpts(runDir, results), answerUnchecked(runDir, results)));
   }
   return reasons.length > 0 ? 1 : 0;
 }

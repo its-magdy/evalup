@@ -59,13 +59,19 @@ No mode flag behaves as `regression` (full suite, hard gate). There is no
   override with any k ≥ 1 and nothing warns; below 3, pass^k loses meaning,
   so say so in the report.
 - **A pass is not an answer checked.** Each repeat rolls up on its own
-  (runner-contract §10's rollup, rule 5): a repeat that ended on approval
-  cards with no text has its `answer` row `unscored` (#103) and still passes
-  on its tools, so the case counts as a pass in pass^k. `gate.ts`'s `unscored`
-  counts cases whose verdict is `unscored`, never layer rows, so it can read 0
-  beside such a repeat. Read `verdict.json`'s `repeats[].layers` and say in
-  the report how many passing cases had an `unscored` `answer` row in any
-  repeat, with its reason: "passed with the answer unchecked".
+  (runner-contract §10's rollup, rule 5), and one scored layer is enough: a
+  repeat whose `answer` row is not scored still passes on its tools or route,
+  so the case counts as a pass in pass^k. Three causes: the case pins only a
+  rubric (the judge pass grades it, after the run); the reply held no text,
+  as when it ended on approval cards (#103); or the layer is off. A case that
+  expects no answer (a tool-only case) passes the same way, and that is no
+  defect. The gate line's `unscored` counts cases whose verdict is
+  `unscored`, never layer rows, so it can read 0 beside such passes;
+  `evalup gate` says how many in a line of its own, "N of P passing case(s)
+  had no answer check scored" (any repeat counts; canaries do not; no line
+  means none; a holdout run prints none). Quote it in the report as "passed
+  with the answer unchecked", with the reason from `verdict.json`'s `answer`
+  row (`repeats[].layers` at k > 1).
 - **Gate**: hard. The CI step exits nonzero on gating failures — this is the
   mode CI runs pre-merge/nightly (SKILL.md §6; the runner itself always exits 0
   on a red suite).
