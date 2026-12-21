@@ -47,7 +47,7 @@ import {
 } from "./_pyjson.ts";
 import { fmt } from "./_pynum.ts";
 import { DOTALL, type Match, type Pattern, PyReError, compile, search } from "./_pyre.ts";
-import { contains, cpLen, cpSlice, pyRepr, pyStr, sortedStrs } from "./_pystr.ts";
+import { contains, cpLen, cpSlice, pyRepr, pyStr, sortedStrs, universalNewlines } from "./_pystr.ts";
 
 /** SCHEMA_TYPES: the type name -> isinstance test. Keys in Python's order. */
 const SCHEMA_TYPES = new Map<string, (v: JsonValue) => boolean>([
@@ -279,8 +279,9 @@ function scoredEntry(kind: string, entry: JsonValue, normalized: string, answer:
 /** One entry scored on one reply, as main scores it. No Python twin: validate_cases tries a business rule's
  * `self_test` replies through it, so a sample's result is the run's result. */
 export function checkReply(kind: string, entry: JsonValue, reply: string): PyDict<JsonValue> {
-  const answer = nfc(reply);
-  return contentCheck(kind, entry, answer, answer !== reply);
+  const text = universalNewlines(reply); // as main reads answer.txt
+  const answer = nfc(text);
+  return contentCheck(kind, entry, answer, answer !== text);
 }
 
 export function main(argv: string[]): number {

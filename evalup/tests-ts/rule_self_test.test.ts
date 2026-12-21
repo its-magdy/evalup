@@ -188,7 +188,8 @@ describe("TestRuleSelfTest", () => {
     const expectPath = join(tmp, "expect.json");
     const answerPath = join(tmp, "answer.txt");
     await subTests("case", [["must_contain", "caf\u00e9", decomposed], ["must_contain", "/caf\u00e9/", decomposed],
-      ["must_not_contain", SENT, CLAIM], ["must_not_contain", "/x/i", "X"], ["must_contain", "Parcel", "parcel"]],
+      ["must_not_contain", SENT, CLAIM], ["must_not_contain", "/x/i", "X"], ["must_contain", "Parcel", "parcel"],
+      ["must_contain", "one\ntwo", "one\rtwo"], ["must_not_contain", "/(?m)^two$/", "one\r\ntwo"]],
     async ([kind, entry, reply]) => {
       writeFileSync(expectPath, dumps(pd({ answer: { [kind as string]: [entry] } })), "utf8");
       writeFileSync(answerPath, reply as string, "utf8");

@@ -1564,11 +1564,15 @@ export function utf8Encode(s: string): Uint8Array {
   return new TextEncoder().encode(s);
 }
 
+/** Python's universal newlines: "\r\n" and a lone "\r" become "\n". */
+export function universalNewlines(text: string): string {
+  return text.indexOf("\r") < 0 ? text : text.split("\r\n").join("\n").split("\r").join("\n");
+}
+
 /** What open(path, encoding="utf-8").read() gives for these bytes: strict UTF-8, BOM kept, and universal
  * newlines ("\r\n" and a lone "\r" become "\n"). */
 export function decodeTextFile(bytes: Uint8Array): string {
-  const text = utf8Decode(bytes, "strict");
-  return text.indexOf("\r") < 0 ? text : text.split("\r\n").join("\n").split("\r").join("\n");
+  return universalNewlines(utf8Decode(bytes, "strict"));
 }
 
 /** open(path, encoding="utf-8").read(). OS errors are Node's (an allowed divergence: their wording). */
