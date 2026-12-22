@@ -116,19 +116,29 @@ function capital(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-/** What is left to do for the step `command` was for, beside a `record` whose seal stands: only what that record
- * would take. `usable`: this run is at the record's scoring version, so it need not be made again. */
-function sealStep(command: string, record: PyDict, usable: boolean, evalup: string): string {
-  const whole = pairWhole(record);
+/** Is this a run of a later seal than `record`'s (a grow or a reseal bumps dataset_version)? Then the record's own pair
+ * is no use to it, and its own first noise run replaces the record. */
+function ofNextSeal(record: PyDict, dataset: JsonValue): boolean {
+  return isIntValue(dataset) && intLess(get(record, "dataset_version") as Int, dataset);
+}
+
+/** What is left to do for the step `command` was for, with the run of `manifest`, beside a `record` whose seal stands:
+ * only what that record would take. `evalup`: which evalup makes a run again. */
+function sealStep(command: string, record: PyDict, manifest: PyDict, evalup: string): string {
+  const next = ofNextSeal(record, get(manifest, "dataset_version"));
+  const whole = pairWhole(record) && !next;
   const step = command === "noise" ? "noise" : "candidate";
   if (command === "noise" && whole) {
     return `The seal's noise pair is whole (${pyStr(get(record, "noise_runs"))}), so it needs no other run`;
   }
+  // A run of the record's own seal, or of the next one at its scoring version, need not be made again.
+  const usable = next ? pyEq(get(manifest, "scoring_version"), get(record, "scoring_version")) : sameSeal(record, manifest);
   const what = usable ? "record this run"
     : `run ${command === "noise" ? "the unedited app" : "that candidate"} again with ${evalup} (one more look), then ` +
       `record it: evalup seal-record ${step} reports/<run-id>`;
-  return step === "candidate" && !whole
-    ? `Finish the noise pair first (evalup seal-record noise reports/<run-id>), ${ON_CHAMPION}. Then ${what}` : capital(what);
+  if (step === "noise" || whole) return capital(what);
+  return (next ? "Measure the noise pair of that candidate's own seal first" : "Finish the noise pair first") +
+    ` (evalup seal-record noise reports/<run-id>), ${ON_CHAMPION}. Then ${what}`;
 }
 
 /** `body`, with an exclusive flock(2) on `reports` itself (no lock file) held from before the record is read until it is
@@ -170,7 +180,7 @@ function holdoutRun(runDir: string, command: string, recordPath: string): [strin
   if (record !== null && scoringAge(record) === "newer") {
     die(`not recorded: ${recordPath} is at scoring_version ${pyStr(get(record, "scoring_version"))}, from a newer evalup ` +
       `than this one (${SCORING_VERSION}). Update evalup first. ` +
-      sealStep(command, record, pyEq(get(manifest, "scoring_version"), get(record, "scoring_version")), "the new evalup"));
+      sealStep(command, record, manifest, "the new evalup"));
   }
   const problems: string[] = [];
   const runId = get(manifest, "run_id");
@@ -205,9 +215,9 @@ function holdoutRun(runDir: string, command: string, recordPath: string): [strin
     problems.push(
       `the run is at scoring_version ${pyStr(scoring)} and this evalup scores at ${SCORING_VERSION}. ` +
         (scoringAge(manifest) === "newer"
-          ? `Update evalup, then record ${command === "noise" ? "it" : "a noise pair at that version, then it"}`
+          ? `Update evalup, then record ${command === "noise" ? "it" : `a noise pair at that version, ${ON_CHAMPION}. Then record it`}`
           : "Its look stays spent. " + (record !== null && scoringAge(record) === "current"
-            ? sealStep(command, record, false, "this evalup") : RESEAL_HINT)),
+            ? sealStep(command, record, manifest, "this evalup") : RESEAL_HINT)),
     );
   }
   if (problems.length > 0) die("not recorded: " + problems.join(" | "));
@@ -395,8 +405,7 @@ function currentSealAdvice(path: string, record: PyDict, wrong: readonly WrongFi
   }
   const out = ["The seal record is current."];
   const candidate = wrong.find((w) => w.what === "candidate");
-  const nextSeal = candidate !== undefined && isIntValue(candidate.dataset) &&
-    intLess(get(record, "dataset_version") as Int, candidate.dataset);
+  const nextSeal = candidate !== undefined && ofNextSeal(record, candidate.dataset);
   const half = !pairWhole(record) && !nextSeal;
   if (half) {
     out.push(`It holds ${noise.length} noise run(s), not 2: finish the pair first (evalup seal-record noise reports/<run-id>), ` +

@@ -569,7 +569,7 @@ describe("OneSealAtOneVersion", () => {
       assertIn(`the run is at scoring_version ${OLD} and this evalup scores at ${NEW}. Its look stays spent. `, errorOf(out));
       [rc, out] = await tool("seal_record", command, reports("holdout-later"));
       assertEqual(rc, 2, command);
-      assertIn(`Update evalup, then record ${command === "noise" ? "it" : "a noise pair at that version, then it"}`,
+      assertIn(`Update evalup, then record ${command === "noise" ? "it" : "a noise pair at that version, on the unedited app: revert the edit"}`,
         errorOf(out));
       assertEqual(readText(sealFile()), before);
     }
@@ -614,6 +614,42 @@ describe("OneSealAtOneVersion", () => {
     // It is still read.
     const [rc, out] = await tool("seal_record", "show", reports());
     assertEqual([rc, at(out, "scoring_version_current")], [0, false]);
+  });
+
+  test("whatever seal the record and the run are of, the refusal's step is one that seal takes", async () => {
+    // record: at this version or a newer one, its pair whole or half; run: an older or newer scoring version, of this
+    // seal, the next or the last.
+    const states = [NEW, NEW + 1].flatMap((recordAt) => ["whole", "half"].flatMap((pair) => [OLD, NEW + 1].flatMap((runAt) =>
+      [2, 3, 1].flatMap((dataset) => ["noise", "candidate"].map((command) => ({ recordAt, pair, runAt, dataset, command }))))));
+    await subTests((s) => dumps(pd(s)), states, async ({ recordAt, pair, runAt, dataset, command }) => {
+      seal({ dataset_version: 2, scoring_version: recordAt, candidate_runs: [],
+        noise_runs: pair === "whole" ? ["holdout-a", "holdout-b"] : ["holdout-a"] });
+      const was = readText(sealFile());
+      const [rc, out] = await tool("seal_record", command, holdout("holdout-x", 1, { dataset_version: dataset, scoring_version: runAt }));
+      assertEqual([rc, readText(sealFile())], [2, was]);
+      const error = errorOf(out);
+      if (recordAt === NEW && runAt === NEW + 1) { // the run is the newer one: the new evalup starts its own pair
+        assertIn(command === "noise" ? "Update evalup, then record it"
+          : "a noise pair at that version, on the unedited app: revert the edit", error);
+        return;
+      }
+      const next = dataset === 3;
+      const again = runAt !== recordAt || dataset === 1;
+      if (command === "noise" && pair === "whole" && !next) {
+        assertIn("The seal's noise pair is whole", error);
+        assertNotIn("ecord this run", error);
+        return;
+      }
+      const first = next ? "Measure the noise pair of that candidate's own seal first" : "Finish the noise pair first";
+      const what = again ? `un ${command === "noise" ? "the unedited app" : "that candidate"} again with` : "ecord this run";
+      assertIn(what, error);
+      if (command === "candidate" && (next || pair === "half")) {
+        before(error, first, "on the unedited app: revert the edit, confirm that live");
+        before(error, "once the pair is recorded. Then ", what);
+      } else {
+        assertNotIn("noise pair", error);
+      }
+    });
   });
 
   test("an old run beside a current record: what is said to do is something the record takes", async () => {
