@@ -189,13 +189,14 @@ function holdoutRun(runDir: string, recordPath: string): [string, PyDict, PyDict
   }
   const summary = get(loadObject(resultsPath), "summary");
   const status = isDict(summary) ? get(summary, "status") : null;
-  const stuck = status === "running" ? cannotResume(manifest) : null;
+  const newer = scoringAge(manifest) === "newer";
+  const stuck = status === "running" && !newer ? cannotResume(manifest) : null;
   if (status !== "ok") {
     problems.push(
       `results.json status is ${pyRepr(status)}, not 'ok'` +
         (stuck !== null
           ? `: the run ${stuck}` + (record !== null && scoringAge(record) === "current" ? ` ${sealFacts(record)}` : "")
-          : status === "running"
+          : status === "running" && !newer
             ? ": the run is still going or was cut off -- " +
               "resume it under the same id (no new look), then " +
               "record it"
@@ -206,7 +207,7 @@ function holdoutRun(runDir: string, recordPath: string): [string, PyDict, PyDict
   if (stuck === null && isIntValue(scoring) && !pyEq(scoring, SCORING_VERSION)) {
     problems.push(
       `the run is at scoring_version ${pyStr(scoring)} and this evalup scores at ${SCORING_VERSION}. ` +
-        (scoringAge(manifest) === "newer"
+        (newer
           ? "Update evalup, then run this command again: it says what the seal still takes"
           : "Its look stays spent. " + (record !== null && scoringAge(record) === "current"
             ? sealFacts(record) : RESEAL_HINT)),
@@ -353,7 +354,8 @@ export function requireOneSeal(reports: string, files: readonly (readonly [strin
   for (const [what, file] of files) {
     const runDir = osPath.dirname(osPath.realpath(file));
     const [manifest, unread] = readManifest(runDir);
-    const run = osPath.basename(runDir);
+    // A run of another report tree can share a recorded run's id: only this one's is the run the record names.
+    const run = osPath.dirname(runDir) === osPath.realpath(reports) ? osPath.basename(runDir) : runDir;
     if (manifest === null) {
       // A loose file, or a run directory whose manifest is lost: only the second is a run the record can name.
       if (!osPath.lexists(osPath.join(runDir, "manifest.yaml")) && osPath.dirname(runDir) !== osPath.realpath(reports)) {
@@ -826,7 +828,7 @@ const DESCRIPTION = [
   "      dataset_version / scoring_version / k from the manifest. A record for",
   "      an earlier seal (a lower dataset_version, or an older scoring_version)",
   "      is replaced, and the output names it; a run of an earlier seal, or of",
-  "      another k, is refused. The second appends to noise_runs. A third is",
+  "      this one at another k, is refused. The second appends to noise_runs. A third is",
   "      refused.",
   "  evalup seal-record candidate reports/<run-id>",
   "      After a candidate's holdout run. Refused before the pair is whole.",

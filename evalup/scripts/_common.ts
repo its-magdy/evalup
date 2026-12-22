@@ -277,8 +277,9 @@ export function cannotResume(manifest: unknown): string | null {
   const rec = isDict(manifest) ? (manifest as PyDict<unknown, PyKey>) : new PyDict<unknown, PyKey>();
   const sealed = pyEq(get(rec, "mode"), "holdout") || pyEq(get(rec, "selecting_split"), "holdout");
   return `was started under different verdict rules (${scoredAt(manifest)}; this evalup scores at scoring_version ` +
-    `${SCORING_VERSION}), so it cannot be resumed: one run never mixes two. Start a new run id with this evalup` +
-    (age === "newer" ? ", or update evalup to finish it." : ".") +
+    `${SCORING_VERSION}), so it cannot be resumed: one run never mixes two. ` + (age === "newer"
+      ? "Update evalup to finish it, or start a new run id with this evalup."
+      : "Start a new run id with this evalup.") +
     (sealed ? ` Its holdout look stays spent${NEXT_LOOK}` : "");
 }
 

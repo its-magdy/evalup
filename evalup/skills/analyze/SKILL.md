@@ -381,12 +381,11 @@ then show what was asked. Require a reseal after 5 recorded looks, or sooner
 when a scoring change (or a run that cannot be resumed) leaves too few for a
 noise pair and a candidate, as optimize's Preconditions count them. Rewrite
 each viewed case's `split` from `holdout` to `full`, flip fresh unviewed cases
-the other way, and bump `dataset_version`. Then archive the ledger: the count
-is its line count and nothing resets it, so a bump alone leaves the new seal
-no look. Write its lines unchanged to
-`datasets/holdout-looks-v<old dataset_version>.jsonl`, then write the ledger
-empty — an archive, never a deletion. A grown seal (generate §4) archives
-with `evalup seal-record archive`, no unseal line. A check fix before the seal's first look needs no
+the other way, and bump `dataset_version`. Then
+`evalup seal-record archive <state-dir>`: it moves the ledger's lines and the
+old seal record to files named for the old version, never deleting one. The
+count is the ledger's line count, so a bump alone leaves the new seal no look.
+A grown seal (generate §4) archives the same way, with no unseal line. A check fix before the seal's first look needs no
 unseal: it is `evalup prelook-fix`
 (`${CLAUDE_PLUGIN_ROOT}/skills/generate/references/label-lifecycle.md`).
 

@@ -146,7 +146,9 @@ Before the estimate and before any look or edit, check the seal record
 - Either is newer → stop: update evalup first.
 
 **Then count the looks this iteration needs**: `looks = 3 − M − I`, a noise
-pair and a candidate. M = the noise runs this seal's record names (step 5;
+pair and a candidate. First record any finished noise run of this seal and
+scoring version that the ledger names and the record lacks (`evalup
+seal-record noise`, no new look). M = the noise runs this seal's record names (step 5;
 no record: 0). I = the cut-off noise runs that can still finish, at most
 2 − M: a holdout run id in the ledger but not in the record, whose
 `results.json` is still `running`, is one. Ask each with
@@ -161,7 +163,7 @@ count) and `cannot_resume` do not: the look stays spent. Fewer left (5 − the l
 **Estimate an iteration before its first app call** — messages and wall
 time, printed, then "Proceed?" (skipped under a pre-approved budget). Build
 the regression plan (`--single-turn` as step 4 runs it), the plain
-regression plan (step 5's pin run after a keep) and the holdout plan (k = 3)
+regression plan (step 5's pin run after a keep) and the holdout plan (the seal record's k, else 3)
 as run §1 does, and `run_cases.ts --dry-run` each: no app call, no look.
 Against a dollar budget, give each dry run `--cost-from <the latest priced
 regression run's cost.json>` (by run id; not the pinned baseline) and sum the runs' `estimate.usd` (`usd_max`
@@ -333,8 +335,8 @@ clusters and R come from that run.
      after its first run only `analyze --unseal` remains.
    - First ask `wait-run` again for each run Preconditions
      counted, and launch the `resume` it prints now. Then run the unedited
-     champion with `/evalup:run --holdout` (k = 3 by default; never lower it
-     here) until the pair is whole, on a build confirmed live (precondition
+     champion with `/evalup:run --holdout` (at the seal record's k; with no
+     record, 3 or more) until the pair is whole, on a build confirmed live (precondition
      6). Write the record after EACH run:
      `evalup seal-record noise reports/<noise-a>` (it starts the record, the three
      versions copied from that run's manifest, `champion_run: <noise-a>`),

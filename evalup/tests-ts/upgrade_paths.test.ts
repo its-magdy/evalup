@@ -206,7 +206,7 @@ describe("OldStateNewEvalup", () => {
     edit(join(runDir, "manifest.yaml"), { invocation: { mode: "http", rate_limit: { min_interval_s: 60 } } });
     const [rc, out] = await tool("wait_run", runDir, "--timeout-s", 5);
     assertEqual(rc, 4);
-    assertIn("Start a new run id with this evalup, or update evalup to finish it.", at(out, "cannot_resume"));
+    assertIn("Update evalup to finish it, or start a new run id with this evalup.", at(out, "cannot_resume"));
     assertIn("not_before", out);
   });
 
@@ -472,9 +472,9 @@ describe("OneSealAtOneVersion", () => {
   const seal = (kw: Record<string, unknown> = {}): void => writeFileSync(sealFile(), dumps(pd({ schema_version: 1,
     dataset_version: 1, scoring_version: NEW, k: 3, noise_runs: ["holdout-a", "holdout-b"], champion_run: "holdout-a",
     candidate_runs: ["holdout-c"], ...kw })));
-  const decide = (files = ["holdout-a", "holdout-c", "holdout-a", "holdout-b"].map(stats)) =>
+  const decide = (files = ["holdout-a", "holdout-c", "holdout-a", "holdout-b"].map(stats), looks = 1) =>
     tool("candidate", "gate", "--state-dir", state, "--app", app, "--id", "c1", "--", "--noise-floor", files[2] as string,
-      files[3] as string, "--candidate-looks", 1, files[0] as string, files[1] as string);
+      files[3] as string, "--candidate-looks", looks, files[0] as string, files[1] as string);
 
   beforeEach(async () => {
     app = tempDir(cleanups.add);
@@ -620,8 +620,8 @@ describe("OneSealAtOneVersion", () => {
     const states = ["whole", "half"].flatMap((pair) => ["ok", "running"].flatMap((status) => [OLD, NEW, NEW + 1].flatMap((runAt) =>
       [1, 2, 3].flatMap((dataset) => [3, 5].flatMap((k) => ["noise", "candidate", "keep"].map((command) =>
         ({ pair, status, runAt, dataset, k, command })))))))
-      // Left out: the seal's own runs, the next seal's (both are recorded or start a record), and a run to be resumed.
-      .filter((s) => s.runAt !== NEW || (s.status === "ok" && s.dataset !== 3 && !(s.dataset === 2 && s.k === 5)));
+      // Left out: the seal's own runs, and the next seal's (both are recorded or start a record).
+      .filter((s) => s.runAt !== NEW || (s.dataset !== 3 && !(s.dataset === 2 && s.k === 5)));
     const standing = (pair: string): void => seal({ ...now, candidate_runs: pair === "whole" ? ["holdout-c"] : [],
       noise_runs: pair === "whole" ? ["holdout-a", "holdout-b"] : ["holdout-a"] });
     await subTests((s) => dumps(pd(s)), states, async ({ pair, status, runAt, dataset, k, command }) => {
@@ -631,7 +631,12 @@ describe("OneSealAtOneVersion", () => {
       const [rc, out] = await tool("seal_record", command, run);
       assertEqual([rc, readText(sealFile())], [2, was], dumps(out));
       if (runAt === NEW + 1) {
-        assertIn("pdate evalup", errorOf(out));
+        assertIn("Update evalup, then run this command again", errorOf(out));
+        assertNotIn("new run id", errorOf(out));
+        return;
+      }
+      if (runAt === NEW && status === "running") {
+        assertIn("not 'ok': the run is still going or was cut off", errorOf(out));
         return;
       }
       assertIn("takes only finished runs of dataset_version 2, scoring_version " + `${NEW} and k = 5: two noise runs, both of ` +
@@ -676,8 +681,18 @@ describe("OneSealAtOneVersion", () => {
     // The way on: the runs the record names, or this edit's run, made and recorded.
     assertEqual((await decide())[0], 0);
     unlinkSync(saved());
-    assertEqual((await tool("seal_record", "candidate", holdout("holdout-d", 10)))[0], 0);
-    assertEqual((await decide([a, stats("holdout-d"), a, b]))[0], 0);
+    const [, recorded] = await tool("seal_record", "candidate", holdout("holdout-d", 10));
+    assertEqual(at(recorded, "candidate_looks"), 2);
+    assertEqual((await decide([a, stats("holdout-d"), a, b], 2))[0], 0);
+    // A run of another report tree that shares a recorded id is the wrong file, not a reason to drop the record.
+    const elsewhere = join(app, "elsewhere", "holdout-a");
+    mkdirSync(elsewhere, { recursive: true });
+    writeFileSync(join(elsewhere, "manifest.yaml"), readText(join(reports("holdout-a"), "manifest.yaml")).replace('"k": 3', '"k": 5'));
+    writeFileSync(join(elsewhere, "verdicts_for_stats.jsonl"), readText(a));
+    const [, other] = await decide([join(elsewhere, "verdicts_for_stats.jsonl"), c, a, b]);
+    assertIn("(champion): k 5, the seal record's is 3", errorOf(other));
+    assertIn("Pass this seal's champion", errorOf(other));
+    assertNotIn("aside", errorOf(other));
     // Without its noise pair the decision names its own command, not plain stats, which checks no seal.
     const [rc, out] = await tool("candidate", "gate", "--state-dir", state, "--app", app, "--id", "c1", "--", a, c);
     assertEqual(rc, 2);
@@ -803,6 +818,9 @@ describe("SkillsAtAnUpgrade", () => {
       "`evalup pin-baseline reports/<run-id>`", "1. **Ground first, edit never-first**"];
     flow.slice(1).forEach((then, i) => before(optimize, flow[i] as string, then));
     assertEqual(optimize.split("evalup pin-baseline").length - 1, 2, "the re-pin and step 5's keep");
+    before(doc("skills", "analyze", "SKILL.md"), "bump `dataset_version`. Then `evalup seal-record archive <state-dir>`", "The count is");
+    before(optimize, "First record any finished noise run of this seal", "Fewer left (5 − the ledger's lines");
+    assertIn("at the seal record's k; with no record, 3 or more", optimize);
     before(doc("skills", "analyze", "SKILL.md"), "Require a reseal after 5 recorded looks, or sooner",
       "when a scoring change (or a run that cannot be resumed) leaves too few for a noise pair and a candidate");
   });
