@@ -46,6 +46,7 @@ import {
   printStdout,
   scoringAge,
 } from "./_common.ts";
+import { FlockError, LOCK_EX, flock, lockLibc } from "./_flock.ts";
 import {
   type JsonValue,
   PyDict,
@@ -127,10 +128,32 @@ function sealStep(command: string, record: PyDict, usable: boolean, evalup: stri
     ? `Finish the noise pair first (evalup seal-record noise reports/<run-id>), then ${what}` : capital(what);
 }
 
-/** holdout_run: (run_id, versions) of a finished holdout run at this evalup's scoring version, or die saying why.
+/** `body`, with an exclusive flock(2) on `reports` itself (no lock file) held from before the record is read until it is
+ * written, so no other evalup's record is written over unseen. It waits: a holder is done in milliseconds. A directory
+ * that is not there is the body's to refuse; Windows takes no lock. */
+function withRecordLock<T>(reports: string, body: () => T): T {
+  const libc = lockLibc("seal_record");
+  if (libc === null || !osPath.isdir(reports)) return body();
+  let fd: number | null = null;
+  try {
+    try {
+      fd = openSync(reports, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY);
+      flock(libc, fd, LOCK_EX);
+    } catch (e) {
+      if (e instanceof FlockError) die(`refused: cannot lock ${reports} (${e.strerror}); nothing was written`);
+      if (typeof (e as { code?: unknown }).code === "string") die(`refused: cannot lock ${reports} (${osErrorStr(e, reports)}); nothing was written`);
+      throw e;
+    }
+    return body();
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}
+
+/** holdout_run: (run_id, versions, the record) of a finished holdout run at this evalup's scoring version, or die saying why.
  * Every write to the record starts here, so a run of another scoring version never reaches it, and nothing is
  * written over a newer evalup's record. */
-function holdoutRun(runDir: string, command: string, recordPath: string): [string, PyDict] {
+function holdoutRun(runDir: string, command: string, recordPath: string): [string, PyDict, PyDict | null] {
   if (!osPath.isdir(runDir)) die(`bad input: ${runDir}: not a directory`);
   const manifestPath = osPath.join(runDir, "manifest.yaml");
   const resultsPath = osPath.join(runDir, "results.json");
@@ -185,7 +208,7 @@ function holdoutRun(runDir: string, command: string, recordPath: string): [strin
     );
   }
   if (problems.length > 0) die("not recorded: " + problems.join(" | "));
-  return [runId as string, versionsOf(manifest)];
+  return [runId as string, versionsOf(manifest), record];
 }
 
 /** read_record. */
@@ -333,14 +356,16 @@ export function requireOneSeal(reports: string, files: readonly (readonly [strin
           "reports/<run-id>/verdicts_for_stats.jsonl. Nothing saved");
       }
       problems.push(`${file} (${what}): the run ${unread}`);
-      wrong.push({ what, run, dataset: null });
+      wrong.push({ what, run, dataset: null, rescored: true });
       continue;
     }
     const off = VERSIONS.filter((key) => !isIntValue(get(manifest, key)) || !pyEq(get(manifest, key), get(record, key)));
     for (const key of off) {
       problems.push(`${file} (${what}): ${key} ${pyRepr(get(manifest, key))}, the seal record's is ${pyRepr(get(record, key))}`);
     }
-    if (off.length > 0) wrong.push({ what, run, dataset: get(manifest, "dataset_version") });
+    if (off.length > 0) {
+      wrong.push({ what, run, dataset: get(manifest, "dataset_version"), rescored: scoringAge(manifest) !== "current" });
+    }
   }
   if (problems.length === 0) return;
   die(`refused: these are not runs of one seal, so nothing was decided or saved -- ${problems.join(" | ")}. ` +
@@ -353,6 +378,8 @@ interface WrongFile {
   run: string;
   /** Its manifest's dataset_version. */
   dataset: JsonValue;
+  /** It must be made again: scored at another version, or at none that can be read. */
+  rescored: boolean;
 }
 
 /** What to pass instead of files that are not `record`'s, whose own scoring version is this evalup's: its noise pair
@@ -364,21 +391,30 @@ function currentSealAdvice(path: string, record: PyDict, wrong: readonly WrongFi
     return `The seal record names a run that cannot be used: move ${path} aside, then ${NEW_PAIR}`;
   }
   const out = ["The seal record is current."];
-  if (pair.length > 0) {
-    out.push(pairWhole(record)
-      ? `Pass the champion and noise runs it names: champion ${pyRepr(champion)}, noise runs ${pyStr(noise)}.`
-      : `It holds ${noise.length} noise run(s), not 2: finish the pair first (evalup seal-record noise reports/<run-id>).`);
-  }
   const candidate = wrong.find((w) => w.what === "candidate");
+  const nextSeal = candidate !== undefined && isIntValue(candidate.dataset) &&
+    intLess(get(record, "dataset_version") as Int, candidate.dataset);
+  const half = !pairWhole(record) && !nextSeal;
+  if (half) {
+    out.push(`It holds ${noise.length} noise run(s), not 2: finish the pair first (evalup seal-record noise reports/<run-id>).`);
+  } else if (pair.length > 0 && !nextSeal) {
+    out.push(`Pass the champion and noise runs it names: champion ${pyRepr(champion)}, noise runs ${pyStr(noise)}.`);
+  }
   if (candidate !== undefined) {
+    const save = "record it (evalup seal-record candidate reports/<run-id>)";
+    const again = (k: string): string => `run that candidate again with this evalup (one more look) at ${k} and ${save}`;
+    // Which edit a recorded run measured is not in the record, so it is never offered as this one's without that check.
     const others = (get(record, "candidate_runs") as JsonValue[]).filter((r) => !pyEq(r, candidate.run));
-    const nextSeal = isIntValue(candidate.dataset) && intLess(get(record, "dataset_version") as Int, candidate.dataset);
-    const again = nextSeal
-      ? "measure the noise pair of that candidate's own seal first (evalup seal-record noise reports/<run-id>)"
-      : `run that candidate again with this evalup (one more look) at k = ${pyStr(get(record, "k"))} and record it ` +
-        "(evalup seal-record candidate reports/<run-id>)";
-    out.push(others.length > 0 ? `Pass a candidate run it names (${pyStr(others)}), or ${again}.`
-      : `${capital(again)}.`);
+    if (nextSeal) {
+      out.push("Measure the noise pair of that candidate's own seal first, with this evalup (evalup seal-record noise " +
+        `reports/<run-id>), then ${candidate.rescored ? again("that pair's k") : save}, and pass that pair and it.`);
+    } else if (half) {
+      out.push(`Then ${again(`k = ${pyStr(get(record, "k"))}`)}.`);
+    } else {
+      out.push(`${capital(again(`k = ${pyStr(get(record, "k"))}`))}` + (others.length > 0
+        ? `, unless one of the runs it names (${pyStr(others)}) measured this same edit: then pass that one. Another ` +
+          "edit's run decides nothing about this one." : "."));
+    }
   }
   return out.join(" ");
 }
@@ -422,8 +458,8 @@ function requireThisSeal(doc: PyDict | null, path: string, versions: PyDict, wha
 type Outcome = [PyDict, string[], boolean];
 
 /** cmd_noise. */
-function cmdNoise(path: string, runId: string, versions: PyDict): Outcome {
-  let doc = readRecord(path);
+function cmdNoise(record: PyDict | null, _path: string, runId: string, versions: PyDict): Outcome {
+  let doc = record;
   const notes: string[] = [];
   if (doc !== null && !sameSeal(doc, versions)) {
     notes.push(
@@ -453,8 +489,7 @@ function cmdNoise(path: string, runId: string, versions: PyDict): Outcome {
 }
 
 /** cmd_candidate. */
-function cmdCandidate(path: string, runId: string, versions: PyDict): Outcome {
-  const doc = readRecord(path);
+function cmdCandidate(doc: PyDict | null, path: string, runId: string, versions: PyDict): Outcome {
   requireThisSeal(doc, path, versions, "candidate run");
   if (inList(runId, get(doc, "noise_runs"))) die(`not recorded: ${runId} is a noise run of this seal`);
   if (inList(runId, get(doc, "candidate_runs"))) {
@@ -465,8 +500,7 @@ function cmdCandidate(path: string, runId: string, versions: PyDict): Outcome {
 }
 
 /** cmd_keep. */
-function cmdKeep(path: string, runId: string, versions: PyDict): Outcome {
-  const doc = readRecord(path);
+function cmdKeep(doc: PyDict | null, path: string, runId: string, versions: PyDict): Outcome {
   requireThisSeal(doc, path, versions, "keep");
   if (!inList(runId, get(doc, "candidate_runs"))) {
     die(
@@ -903,7 +937,8 @@ export function main(argv: string[]): number {
     ap.error("--holdout-ledger and --from-version are archive's only");
   }
   if (command === "archive") {
-    printStdout(dumps(cmdArchive(target, holdoutLedger, fromVersion), { indent: 2 }));
+    const archived = withRecordLock(osPath.join(target, "reports"), () => cmdArchive(target, holdoutLedger, fromVersion));
+    printStdout(dumps(archived, { indent: 2 }));
     return 0;
   }
   if (command === "show") {
@@ -911,10 +946,14 @@ export function main(argv: string[]): number {
     return 0;
   }
   const path = osPath.join(osPath.dirname(target), NAME);
-  const [runId, versions] = holdoutRun(target, command, path);
   const cmd = command === "noise" ? cmdNoise : command === "candidate" ? cmdCandidate : cmdKeep;
-  const [doc, notes, changed] = cmd(path, runId, versions);
-  if (changed) writeAtomic(path, doc);
+  const [doc, notes, changed] = withRecordLock(osPath.dirname(target), () => {
+    // The record is read once: the one checked is the one changed.
+    const [runId, versions, record] = holdoutRun(target, command, path);
+    const outcome = cmd(record, path, runId, versions);
+    if (outcome[2]) writeAtomic(path, outcome[0]);
+    return outcome;
+  });
   printStdout(
     dumps(
       new PyDict<unknown>([

@@ -58,7 +58,7 @@ says when a release bumps it.
     noise run of this version is resumed at no new look).
     `seal-record noise`, `candidate` and `keep` refuse a run of another
     scoring version, and a record from a newer evalup or whose versions are
-    not integers. `candidate gate` refuses files that are not in run
+    not integers; writers take turns (a lock on `reports/`). `candidate gate` refuses files that are not in run
     directories of the recorded seal (`dataset_version`, `scoring_version`,
     `k`), so no decision mixes two. `evalup stats` by itself only warns, on
     stderr.

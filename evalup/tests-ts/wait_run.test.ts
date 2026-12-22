@@ -11,7 +11,7 @@
 // `python -c "import time; time.sleep(30)" run_cases.py --out X`; here it is `bun -e "setTimeout(...)"` with the
 // same trailing argv, and `fakeRunner` checks that `ps` shows that argv before the test goes on.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
@@ -193,6 +193,14 @@ describe("WaitRunTest", () => {
     const argv = shlexSplit(out.get("resume") as string);
     expect(argv[argv.indexOf("--plan") + 1]).toBe(path);
     expect(out.has("plan_note")).toBe(false);
+    // optimize's copy, once the next plan has replaced work/plan.json.
+    const copy = join(tmp, "work", `plan-${runId}.json`);
+    renameSync(path, copy);
+    planAtWork(jd('{"run_id": "regression-20990101T000000Z", "k": 1}'));
+    const later = loads(captureMain(() => module.main([runDir, "--timeout-s", "30"])).stdout) as PyDict;
+    const kept = shlexSplit(later.get("resume") as string);
+    expect(kept[kept.indexOf("--plan") + 1]).toBe(copy);
+    expect(later.has("plan_note")).toBe(false);
   });
 
   test("test_a_rebuilt_plan_is_not_named", () => {

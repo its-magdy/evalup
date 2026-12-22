@@ -5,11 +5,12 @@
 // to be the old one. The last test walks one whole upgrade.
 import { beforeEach, describe, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from
   "node:fs";
 import { join } from "node:path";
 import { HARNESS_VERSION, SCORING_VERSION, THIS_EVALUP, cannotResume, scoredAt, scoringAge, scoringHint } from
   "../scripts/_common.ts";
+import { LOCK_EX, flock, lockLibc } from "../scripts/_flock.ts";
 import { type JsonValue, type PyDict, dumps, loads } from "../scripts/_pyjson.ts";
 import { float } from "../scripts/_pynum.ts";
 import { pyRepr, readText } from "../scripts/_pystr.ts";
@@ -47,6 +48,13 @@ function tree(dir: string): string[] {
     .filter((name) => statSync(join(dir, name)).isFile())
     .sort()
     .map((name) => `${name} ${createHash("sha256").update(readFileSync(join(dir, name))).digest("hex")}`);
+}
+
+/** Both are in the text, in this order. */
+function before(text: string, first: string, then: string): void {
+  assertIn(first, text);
+  assertIn(then, text);
+  assertTrue(text.indexOf(first) < text.indexOf(then), `${first} comes before ${then}`);
 }
 
 const errorOf = (out: JsonValue): string => at(out, "error") as string;
@@ -646,8 +654,9 @@ describe("OneSealAtOneVersion", () => {
         "Pass the champion and noise runs it names: champion 'holdout-a', noise runs ['holdout-a', 'holdout-b']"],
       ["noise run", [a, c, a, old], "(noise run)",
         "Pass the champion and noise runs it names: champion 'holdout-a', noise runs ['holdout-a', 'holdout-b']"],
-      ["candidate", [a, old, a, b], "(candidate)", "Pass a candidate run it names (['holdout-c']), or run that candidate " +
-        "again with this evalup (one more look) at k = 3 and record it (evalup seal-record candidate reports/<run-id>)"],
+      ["candidate", [a, old, a, b], "(candidate)", "Run that candidate again with this evalup (one more look) at k = 3 " +
+        "and record it (evalup seal-record candidate reports/<run-id>), unless one of the runs it names (['holdout-c']) " +
+        "measured this same edit: then pass that one. Another edit's run decides nothing about this one."],
     ];
     await subTests(([label]) => label, cases, async ([, files, what, says]) => {
       const [rc, out] = await decide(files);
@@ -663,6 +672,60 @@ describe("OneSealAtOneVersion", () => {
     holdout("holdout-d", 10);
     assertEqual((await tool("seal_record", "candidate", reports("holdout-d")))[0], 0);
     assertEqual((await decide([a, stats("holdout-d"), a, b]))[0], 0);
+  });
+
+  test("a wrong candidate beside half a pair, or of the next seal at an old version: every step is named, in order", async () => {
+    // Half a pair, and an old candidate.
+    holdout("holdout-old", 10, { scoring_version: OLD });
+    seal({ noise_runs: ["holdout-a"], candidate_runs: [] });
+    const files = (...ids: string[]): string[] => ids.map(stats);
+    let error = errorOf((await decide(files("holdout-a", "holdout-old", "holdout-a", "holdout-b")))[1]);
+    before(error, "It holds 1 noise run(s), not 2: finish the pair first", "Then run that candidate again with this evalup (one " +
+      "more look) at k = 3 and record it");
+    holdout("holdout-d", 10);
+    assertEqual((await tool("seal_record", "noise", reports("holdout-b")))[0], 0);
+    assertEqual((await tool("seal_record", "candidate", reports("holdout-d")))[0], 0);
+    assertEqual((await decide(files("holdout-a", "holdout-d", "holdout-a", "holdout-b")))[0], 0);
+    unlinkSync(saved());
+    // The next dataset_version's candidate, scored by the old evalup: its pair alone would leave it refused.
+    const next = { dataset_version: 2 };
+    holdout("holdout-old2", 10, { ...next, scoring_version: OLD });
+    error = errorOf((await decide(files("holdout-a", "holdout-old2", "holdout-a", "holdout-b")))[1]);
+    before(error, "Measure the noise pair of that candidate's own seal first, with this evalup", "then run that candidate again " +
+      "with this evalup (one more look) at that pair's k and record it");
+    for (const [id, passes, command] of [["holdout-e", 1, "noise"], ["holdout-f", 1, "noise"], ["holdout-g", 10, "candidate"]] as const) {
+      assertEqual((await tool("seal_record", command, holdout(id, passes, next)))[0], 0);
+    }
+    assertEqual((await decide(files("holdout-e", "holdout-g", "holdout-e", "holdout-f")))[0], 0);
+    // Scored at this version, it is only recorded.
+    seal();
+    unlinkSync(saved());
+    error = errorOf((await decide(files("holdout-a", "holdout-g", "holdout-a", "holdout-b")))[1]);
+    assertIn("(evalup seal-record noise reports/<run-id>), then record it", error);
+    assertNotIn("run that candidate again", error);
+  });
+
+  test("a write waits for the record's lock, then reads what the other evalup wrote", async () => {
+    const libc = lockLibc("test");
+    if (libc === null) return;
+    const fd = openSync(reports(), "r");
+    let running: ReturnType<typeof tool> | null = null;
+    try {
+      flock(libc, fd, LOCK_EX);
+      let done = false;
+      running = tool("seal_record", "noise", holdout("holdout-d", 1));
+      void running.then(() => { done = true; });
+      await Bun.sleep(1500);
+      assertFalse(done, "it did not wait for the lock");
+      seal({ scoring_version: NEW + 1 });
+    } finally {
+      closeSync(fd);
+    }
+    const now = readText(sealFile());
+    const [rc, out] = await running;
+    assertEqual(rc, 2, dumps(out));
+    assertIn("from a newer evalup than this one", errorOf(out));
+    assertEqual(readText(sealFile()), now);
   });
 
   test("a current record whose own noise run cannot be used is set aside, not left to refuse the new pair", async () => {
@@ -743,11 +806,6 @@ describe("OneSealAtOneVersion", () => {
 
 describe("SkillsAtAnUpgrade", () => {
   const doc = (...parts: string[]): string => readText(join(ROOT, ...parts)).replaceAll(/\s+/g, " ");
-  const before = (text: string, first: string, then: string): void => {
-    assertIn(first, text);
-    assertIn(then, text);
-    assertTrue(text.indexOf(first) < text.indexOf(then), `${first} comes before ${then}`);
-  };
 
   test("optimize checks both versions before it estimates, spends a look or edits", () => {
     const optimize = doc("skills", "optimize", "SKILL.md");
@@ -761,7 +819,7 @@ describe("SkillsAtAnUpgrade", () => {
     }
     // A cut-off run is asked about before the looks are counted, both before the estimate; the re-pin is paid for
     // only once that is approved, and gives step 1 its clusters.
-    const flow = ["evalup wait-run reports/<run-id> --timeout-s 5", "Fewer left (5 − the ledger's lines", "then \"Proceed?\"",
+    const flow = ["evalup wait-run reports/<run-id> --timeout-s 5", "copy that plan to `<state>/work/plan-<run-id>.json` now", "Fewer left (5 − the ledger's lines", "then \"Proceed?\"",
       "once the estimate is approved, before step 1", "`/evalup:run --regression` without `--baseline-verdicts`, then " +
       "`evalup pin-baseline reports/<run-id>`", "1. **Ground first, edit never-first**"];
     flow.slice(1).forEach((then, i) => before(optimize, flow[i] as string, then));

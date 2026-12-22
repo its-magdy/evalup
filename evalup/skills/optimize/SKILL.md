@@ -150,9 +150,11 @@ pair and a candidate. M = the noise runs this seal's record names (step 5;
 no record: 0). I = the cut-off noise runs that can still finish, at most
 2 − M: a holdout run id in the ledger but not in the record, whose
 `results.json` is still `running`, is one. Ask each with
-`evalup wait-run reports/<run-id> --timeout-s 5`: `resume` counts (that id,
-no new look; never start another), `cannot_resume` does not (its look stays
-spent). Fewer left (5 − the ledger's lines, `${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md`
+`evalup wait-run reports/<run-id> --timeout-s 5`: a `resume` naming its plan
+counts (that id, no new look; never start another): copy that plan to
+`<state>/work/plan-<run-id>.json` now, since the next plan built replaces
+`work/plan.json`. A `resume` with a `plan_note` (find that plan, or it does not
+count) and `cannot_resume` do not: the look stays spent. Fewer left (5 − the ledger's lines, `${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md`
 §4) → stop and say a reseal is due (`analyze --unseal`); spend nothing. E.g.
 3 spent, M = 0, I = 1: 2 needed, 2 left; 4 spent, M = 1, I = 1: 1 needed, 1 left; 3 spent, M = 0, I = 0: 3 needed, 2 left, reseal.
 
@@ -329,7 +331,8 @@ clusters and R come from that run.
      stop, a reseal is due. A check fix the seal needs goes in before this pair, while the ledger is empty
      (`evalup prelook-fix`, ${CLAUDE_PLUGIN_ROOT}/skills/generate/references/label-lifecycle.md);
      after its first run only `analyze --unseal` remains.
-   - Launch each `resume` Preconditions found first. Then run the unedited
+   - First ask `wait-run` again for each run Preconditions
+     counted, and launch the `resume` it prints now. Then run the unedited
      champion with `/evalup:run --holdout` (k = 3 by default; never lower it
      here) until the pair is whole, on a build confirmed live (precondition
      6). Write the record after EACH run:

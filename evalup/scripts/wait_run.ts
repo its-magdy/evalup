@@ -55,8 +55,8 @@ const RUNNER_GONE = 4;
 const PLAN_NOTE =
   "<plan.json> is a placeholder, not a path: replace it with the " +
   "plan file this run was started from. <state>/work/plan.json " +
-  "is missing or no longer hashes to the manifest's plan_sha256 " +
-  "(rebuilt since?), and --resume refuses any other plan";
+  "(or work/plan-<run-id>.json) is missing or no longer hashes to the " +
+  "manifest's plan_sha256 (rebuilt since?), and --resume refuses any other plan";
 
 /** json.loads(text): ValueError is the caller's to catch; a RecursionError is not one. */
 function jsonLoads(text: string): JsonValue {
@@ -177,23 +177,27 @@ export function runnerOut(command: string): string | null {
   return value === "" ? null : value;
 }
 
-/** plan_of: #153, the plan file this run started from, or null. */
+/** plan_of: #153, the plan file this run started from, or null: work/plan.json, else the copy optimize keeps of a
+ * cut-off run's plan before it builds another. */
 function planOf(runDir: string, doc: PyDict<JsonValue>): string | null {
   const want = get(doc, "plan_sha256");
   if (typeof want !== "string") return null;
   const state = osPath.dirname(osPath.dirname(osPath.normpath(runDir)));
-  const candidate = osPath.join(state, "work", "plan.json");
-  const text = loadText(candidate, () => undefined);
-  if (text === null) return null;
-  let plan: JsonValue;
-  try {
-    plan = jsonLoads(text);
-  } catch (e) {
-    if (e instanceof PyValueError) return null;
-    throw e;
+  for (const name of ["plan.json", `plan-${osPath.basename(osPath.abspath(runDir))}.json`]) {
+    const candidate = osPath.join(state, "work", name);
+    const text = loadText(candidate, () => undefined);
+    if (text === null) continue;
+    let plan: JsonValue;
+    try {
+      plan = jsonLoads(text);
+    } catch (e) {
+      if (e instanceof PyValueError) continue;
+      throw e;
+    }
+    // The runner's own hash, defaults filled in as it does, not a copy.
+    if (planSha256Of(plan) === want) return candidate;
   }
-  // The runner's own hash, defaults filled in as it does, not a copy.
-  return planSha256Of(plan) === want ? candidate : null;
+  return null;
 }
 
 /** resume_of(run_dir, now=None): #144, the command that resumes a killed run, and the --not-before it carries.
