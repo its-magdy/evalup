@@ -935,7 +935,8 @@ describe("TestResume", () => {
       assertEqual(rc, 2, proc.stdout + proc.stderr);
       assertIn("different verdict rules", getIn(payload, "error"));
       assertIn("scoring_version", getIn(payload, "error"));
-      assertIn("tart a new run id", getIn(payload, "error"));
+      assertIn(bad === ours + 1 ? "Update evalup to finish it, or start a new run id with this evalup."
+        : "Start a new run id with this evalup.", getIn(payload, "error"));
       assertNotIn("Traceback", proc.stderr);
     });
     // Refused before pre-flight: nothing adopted, nothing re-run.

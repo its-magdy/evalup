@@ -383,7 +383,9 @@ noise pair and a candidate, as optimize's Preconditions count them. Rewrite
 each viewed case's `split` from `holdout` to `full`, flip fresh unviewed cases
 the other way, and bump `dataset_version`. Then
 `evalup seal-record archive <state-dir>`: it moves the ledger's lines and the
-old seal record to files named for the old version, never deleting one. The
+old seal record to files named for the old version, never deleting one (when
+it says nothing names that version, as with unseal lines alone, add
+`--from-version <the dataset_version before the bump>`). The
 count is the ledger's line count, so a bump alone leaves the new seal no look.
 A grown seal (generate §4) archives the same way, with no unseal line. A check fix before the seal's first look needs no
 unseal: it is `evalup prelook-fix`

@@ -820,7 +820,8 @@ describe("SkillsAtAnUpgrade", () => {
     assertEqual(optimize.split("evalup pin-baseline").length - 1, 2, "the re-pin and step 5's keep");
     before(doc("skills", "analyze", "SKILL.md"), "bump `dataset_version`. Then `evalup seal-record archive <state-dir>`", "The count is");
     before(optimize, "First record any finished noise run of this seal", "Fewer left (5 − the ledger's lines");
-    assertIn("at the seal record's k; with no record, 3 or more", optimize);
+    before(optimize, "this k for every holdout run below", "(at the estimate's k)");
+    assertIn("`/evalup:run --holdout --k <the seal record's> --baseline-verdicts", optimize);
     before(doc("skills", "analyze", "SKILL.md"), "Require a reseal after 5 recorded looks, or sooner",
       "when a scoring change (or a run that cannot be resumed) leaves too few for a noise pair and a candidate");
   });
