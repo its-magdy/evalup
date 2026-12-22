@@ -10,7 +10,7 @@ documents named below, not here.
 
 ## Layout
 
-- **`evalup/`** — the plugin (v0.4.1). 7 skills (`start`, `discover`,
+- **`evalup/`** — the plugin (v0.5.0). 7 skills (`start`, `discover`,
   `generate`, `run`, `analyze`, `optimize`, `help`), 4 agents (`judge`,
   `simulated-user`, `test-generator`, `trace-analyzer`), 31 TypeScript CLIs
   on Bun ≥ 1.4.3 in `scripts/` (each an `evalup <name>` subcommand through
@@ -185,6 +185,13 @@ uv run --group dev ruff check --config ruff.toml .       # pinned ruff; --config
   a case. Every baseline needs a new regression run and a re-pin, http apps
   included; a sealed holdout needs a new noise pair. An `error` beside partial
   text or a declared route is still scored as a reply.
+- **v0.5.0** (2026-12-22): function mode gone, `scoring_version` 2, the
+  first-user fixes (#284–#287), and #288's upgrade path: a seal record is
+  never mixed or overwritten across scoring versions, and a refusal states
+  what the seal holds and takes, never a recovery plan (six review rounds
+  showed why). Declined: `candidate gate` telling the owner of a
+  newer-scored candidate to update evalup, which voids the valid pair. 2433
+  tests pass across 79 files.
 - **Health before the cutover** (2026-11-30, the v0.3.0 release commit on `274ebaf`): 1743
   tests pass on 3.14 (serial, 431 s), the 4
   shards pass, ruff clean, all 30 CLIs answer `--help`, `claude plugin

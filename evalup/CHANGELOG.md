@@ -14,252 +14,101 @@ says when a release bumps it.
 
 [kac]: https://keepachangelog.com/en/1.1.0/
 [semver]: https://semver.org/spec/v2.0.0.html
+[0.5.0]: https://github.com/its-magdy/evalup/releases/tag/v0.5.0
 [0.4.1]: https://github.com/its-magdy/evalup/releases/tag/v0.4.1
 [0.4.0]: https://github.com/its-magdy/evalup/releases/tag/v0.4.0
 [0.3.0]: https://github.com/its-magdy/evalup/releases/tag/v0.3.0
 [0.2.0]: https://github.com/its-magdy/evalup/releases/tag/v0.2.0
 [0.1.0]: https://github.com/its-magdy/evalup/releases/tag/v0.1.0
 
-## [Unreleased] (0.5.0)
+## [Unreleased]
+
+## [0.5.0] — 2026-12-22
+
+Pin it in CI with `EVALUP_REF: v0.5.0`. **`SCORING_VERSION` is 2, so every
+pinned baseline needs a new regression run and a re-pin.** `JUDGE_VERSION`
+and every `schema_version` are still 1.
 
 ### Breaking
 
-- **`scoring_version` is 2: re-pin every baseline.** One verdict rule
-  changed, for `invocation.mode: exec` only. A shim that reported the app's
-  exception as exit 0 with `{"error": "..."}` and no answer was recorded as
-  a 200, so its case could pass: when it checked only the HTTP status, or
-  when a `tool_calls` list beside the error satisfied the tool checks. Such
-  a reply (a non-empty top-level `error`, nothing but blank text at the
-  `<answer>` path or at a declared `route_from_response`) is now what a non-zero exit
-  is: retried, then `infra_error`, marked `crashed` (it counts in
-  `crash_rate` on `noise` and `adversarial-refusal` cases), and a failed
-  turn in a conversation. `response.json` keeps the object in `body`, with
-  `status: null`; `evalup gate` prints `the command exited 0 with an error
-  and no answer`, and the app's text only under
-  `data.may_contain_pii: false`; `--probe` exits 3 as before and names it.
-  - **Whose verdicts can change:** exec apps whose shim prints an `error`
-    with no answer: a pass, an `unscored`, an `infra_incomplete` or a fail
-    becomes `infra_error`. A refusal printed that way needs a text, or a
-    route declared in `route_from_response`. An `error` beside an answer
-    or a declared route is scored as before,
-    as is an `error` of `null`, `false`, `0`, `""`, `{}` or `[]`. No http,
-    SSE or ag-ui verdict changes.
-  - **Who must act: everyone with a pinned baseline**, http apps included,
-    because runs of two scoring versions are never compared.
-    `--baseline-verdicts` and `gate --baseline` refuse the old one (exit 2)
-    and say what to do: run `regression` again without a baseline, then
-    `evalup pin-baseline reports/<run-id>`. In CI, bump `EVALUP_REF` and
-    commit the new pointer and run together. `pin-baseline` refuses a run of
-    another scoring version, since nothing could be diffed against it.
-  - **A sealed holdout** keeps its cases and its look count, but its noise
-    pair and champion run are void: optimize checks the seal record and the
-    baseline before it estimates or edits, and measures a new pair, two of
-    the five looks (with fewer than three left, a reseal is due; a cut-off
-    noise run of this version is resumed at no new look).
-    `seal-record noise`, `candidate` and `keep` refuse a run of another
-    scoring version, and a record from a newer evalup or whose versions are
-    not integers; writers take turns (a lock on
-    `reports/`). `noise` no longer replaces a current record with a run of an
-    earlier `dataset_version` or another `k`: it refuses. `candidate gate` refuses files that are not in run
-    directories of the recorded seal (`dataset_version`, `scoring_version`,
-    `k`), so no decision mixes two. `evalup stats` by itself only warns, on
-    stderr.
-  - Old runs still open, `--verify` and gate by themselves (an old run is
-    gated against a baseline of its own version, or run again); run history
-    starts a new series. A run interrupted under an earlier release cannot
-    be resumed: `wait-run` prints `cannot_resume` in place of `resume`, as it
-    now does for a run whose `manifest.yaml` is absent or cannot be read.
-    Start a new run id; a holdout run's look stays spent.
-- **`invocation.mode: function` is removed.** It imported a Python
-  `module:callable` through `scripts/_function_worker.py`, which was the
-  only reason the plugin shipped Python; it served Python apps alone (a
-  TypeScript or JavaScript app never had an import mode), and no live run
-  ever used it. Nothing evalup runs is Python now, and Bun is all a user
-  installs.
-  An adapter that still says `mode: function`, or carries an `entrypoint`
-  key, fails pre-flight (exit 3, nothing sent) in `run-cases`, `--dry-run`,
-  `--probe` and `converse`, with a message that names the removal and points
-  at exec mode. **To migrate**, use `invocation.mode: exec`: a short shim in
-  the app's own language reads the request JSON on stdin, calls the function
-  the adapter named, and prints `{"text": ...}` on stdout.
-  `skills/discover/references/adapters/exec.md` has a 20-line Python shim
-  and the adapter change (`mode: exec`, an `exec:` block, delete
-  `entrypoint`, declare `response_body`, and keep `request_body`, or, where
-  there was none, declare function mode's default
-  `{"message": "<user turn>", "session_id": "<uuid>"}`). Three things
-  behave differently: a `status` the callable returned was the HTTP status
-  and is now body data (signal a refusal with a `route` and
-  `route_from_response`); module-level memory does not outlive a call, so a
-  conversation needs a client-sent history or storage keyed by session id;
-  and `timeout_s` is enforced. `manifest.invocation.timeout_enforced` is now
-  always `true`. The removal changes no scoring semantics.
-  Exec, until now proven by tests and a stub shim only, was run live for
-  this change on a sandbox app: a Python app calling Claude Haiku through
-  that shim (8 cases at k = 3, all pass; a planted flaw fails its case and
-  closes the gate) and a TypeScript twin through the JS shim.
-- **For contributors:** CI's `worker` job (function mode on Python 3.9 and
-  3.13) is gone, and so is the 3.9 parse check. The Python left is the
-  dev-only golden generators, linted with ruff's target at 3.11, and a few
-  tests still start `python3` (3.11) for `os.pipe` and the runner
-  contract's python block.
+- **An exec app's crash can no longer pass a case (`scoring_version` 2).**
+  In `invocation.mode: exec`, a reply with a non-empty top-level `error`, no
+  answer (blank text is none) and no value at a declared
+  `route_from_response` is now what a non-zero exit is: retried, then
+  `infra_error`, marked `crashed`. It was recorded as a 200, so a case that
+  checked only the HTTP status or the tool calls could pass. An `error`
+  beside an answer or a declared route is scored as before; no http, SSE or
+  ag-ui verdict changes.
+  - **Everyone with a pinned baseline**, http apps included: run
+    `regression` without a baseline, then
+    `evalup pin-baseline reports/<run-id>`. Runs of two scoring versions are
+    never compared (exit 2, and the message says which side is old). In CI,
+    bump `EVALUP_REF` and commit the new pointer and run together.
+  - **A sealed holdout** keeps its cases and look count; its noise pair and
+    champion run are void. optimize checks this before it estimates or edits
+    and measures a new pair, two of the five looks (with too few left, a
+    reseal is due).
+  - A run interrupted under an earlier release cannot be resumed: start a
+    new run id. Old runs still open, `--verify` and gate by themselves.
+- **`invocation.mode: function` is removed**, and with it the last Python
+  the plugin ran: Bun is all a user installs. An adapter with
+  `mode: function` or an `entrypoint` key fails pre-flight (exit 3, nothing
+  sent). **To migrate**, use `mode: exec` with a short shim in the app's own
+  language; `skills/discover/references/adapters/exec.md` has the shim, the
+  adapter change and what behaves differently (a returned `status` is body
+  data, module memory does not outlive a call, `timeout_s` is enforced).
+- **`validate-cases --strict` may fail a suite that passed.** Two new
+  warnings: `rule_self_test_missing` (a business rule's `/regex/` check with
+  no `self_test`) and `regex_flag_suffix` (`/pattern/i`, which the scorer
+  cannot score: write the flag inline).
+
+### Added
+
+- **A business rule's check is tried on sample replies.** Put
+  `self_test: { good: [...], bad: [...] }` beside its `check:`, and
+  `evalup validate-cases --profile` tries it with the scorer's own matching.
+- **A server-less app can be reached on a first session.** discover may
+  write an exec shim into evalup's own state location (`<state>/shim/`); it
+  is not a patch to the app. exec.md says what a shim takes from the app,
+  how it reports a crash, and that it stops at an approval interrupt.
+- `evalup rule-report --cases <plan.json>` credits a "call X" rule from the
+  tool checks of the cases that cover it. Reporting only.
 
 ### Changed
 
-- **Messages name the command you type.** Errors, warnings, help and
-  report text said `gate.py`, `run_cases.py --verify`, `convert_suite.py`
-  and the like, Python scripts a user does not have since 0.4.0; they now
-  say `evalup gate`, `evalup run-cases --verify`, `evalup convert-suite`.
-  Recorded data is unchanged (a verdict row still says
-  `"scorer": "score_routing.py"`), so old runs still verify and compare.
-  `evalup convert-suite --help` no longer says it needs PyYAML. The
-  `usage:` and `error:` lines name the command too (`usage: evalup gate`,
-  `evalup gate: error: …`), not the file (`gate.ts`).
-- **`judge-run merge` says what its counts count.** Its `summary` read
-  "selected: 1, unjudged: 1, provisional: 1" when the unjudged case was one
-  never selected (already failing). `summary` is unchanged; merge's stdout
-  adds a `counts` line that splits them: `selected: 1 (1 provisional, 0
-  calibrated, 0 unjudged); not selected: 1 (1 already failing)`.
-  `judged.json` is unchanged.
-- **A first session says its smoke run was a subset.** `start` generates
-  ~12 cases and runs `--smoke`, which runs only the `smoke`-tagged third
-  (at least 5), so most cases never ran and the report did not say so. It
-  now says how many ran, and that `run --regression` runs them all.
-- **A server-less app can be reached on a first session.** exec.md called
-  any shim a code patch, and a lean discover offers none, so an app with no
-  HTTP route could not be reached before the interview. A shim evalup
-  writes into its own state location (`<state>/shim/`) is now evalup's
-  file, not the user's source: a lean session may write it, says what it is
-  in adapter.yaml and names it in findings.md. A shim in the user's tree is
-  still a patch. discover's step 3 sends any app with no callable route to
-  exec, a Python app included, with a shim that builds the agent the app's
-  own way (its factory) and runs one turn, written before the probe, lean
-  mode included; discover had left the shim to a deferred step. exec.md's
-  Python shim lives in `.evalup/shim/`, and the page shows the out-of-tree
-  form (an absolute `cwd` at the app root, the shim's absolute path in
-  `argv`, the app imported from the cwd). The adapter contract's example
-  said `repo: .`, which from the default `<app>/.evalup/adapter.yaml`
-  names the state directory; it says `repo: ..`, as do the quickstart and
-  .NET examples.
-- **A shim stops at an approval interrupt.** exec.md now says a shim
-  reports a pending approval (its text, its tool calls) and never approves
-  or rejects it; with no text it leaves the answer out, so the answer layer
-  is `unscored`, the outcome of an `ag-ui` interrupt (#103), though the
-  runner records its generic no-answer reason, not #103's. A probe uses a
-  message that cannot trigger an approval: it needs an answer. No scoring
-  change.
-- **`evalup gate` shows why a case was infra.** It printed only "infra
-  20%", and an app's own exception under exec (a recursion limit) read as a
-  flaky provider; the error was only in that case's `response.json`. The
-  human output now adds an `infra: <case> — error: … ; app error: …` line for
-  up to three infra cases: the runner's recorded `error` (an HTTP status, a
-  crash, an exec command's exit and stderr) and the body's `error` (an exec shim's,
-  an http error body's), control characters stripped and cut at 160
-  characters, `::` and `##[` broken so a CI log cannot read them as
-  workflow commands. Nothing for a holdout run, whose cases are sealed. The
-  text shows only when the run's `manifest.yaml` records the new
-  `data_may_contain_pii: false` (the adapter's `data.may_contain_pii`,
-  `null` when undeclared; a `--resume` keeps `false` only if the resumed
-  run had recorded `false` too). Otherwise a CI log gets only the case id
-  and what the runner itself recorded (`HTTP 502`, `the command exited 1`,
-  `timed out after 30s`, `crashed`), plus, unless `true` was declared, one
-  hint: set `data.may_contain_pii: false` to see the app's text. Display
-  only: verdicts, `infra_rate`, the gate decision and `--json` are
-  unchanged. run's report quotes these lines. exec.md says how a shim makes an app's
-  exception show there: its one line on stderr and a non-zero exit, which
-  is `infra_error` (and a crash). Exit 0 with `{"error": ...}` and no answer
-  is that same crash (Breaking, above). A test runs both
-  through the runner and the gate.
-- **The rule report credits a "call X" rule from its case's tools.** A
-  rule asserted through `expect.tools` and named only in `covers` read "not
-  checked", even when its case failed on exactly that tool. `evalup
-  rule-report --cases <plan.json>` now credits such a rule (no `check:`,
-  listed by no case's `expect.answer.rules`) with the `trajectory` verdict
-  of each case that covers it and asserts `expect.tools`, under a `tools`
-  count, when the rule's own text (`rule` or `quote`) names one of those
-  tools, in one word or up to four (`request_refund`, `RequestRefund`,
-  `request-refund` and "request refund" match; "reorder" never names
-  `order`). A pass is credited only when the check asserted each tool the
-  rule names: not through another `any_of` alternative than the one it
-  recorded as matched, nor through a `subset` that `order` overrode. A fail
-  is credited only when the failure names one of that rule's tools (a rule
-  on `delete_order` gets nothing from a missing `lookup_order`). Anything
-  else is shown as `possibly related`, as is any case for a rule that says
-  only "tool": evidence, no verdict, no gate. A rule the case covers but
-  whose text names nothing stays "not checked" and says which case covered
-  it. The summary counts such rules apart (`6 listed …, 1 via tools`, and
-  `listed` / `via_tools` in `rules.json`). Only
-  cases whose sha256 the run's manifest records are read. A scripted pass
-  on a case that failed another layer now says so, and a failure on a case
-  whose recorded verdict is not `fail` (a scorer error beside it) is no
-  longer reported as closing the gate: the report uses `gate.ts`'s own
-  predicate. Reporting
-  only: no verdict, pass rate or gate moves; run's report passes the plan.
-- **What an exec shim takes from the app, and how it reports a crash.**
-  exec.md now says: import the app's run config and limits, never copy
-  them, or a fix in the app does not show in evalup (F-320); name the tools
-  called so far before the exception's message, so the gate's 160-character
-  cut keeps them (F-322); never report an exception as exit 0 with
-  `{"error": ...}` (F-317), though with no answer and no declared route that
-  is now a crash too (Breaking, above); and an
-  `aliases` entry for `<model attribute absent>` prices the calls (F-324). Both sketches
-  catch an exception as the page asks. Docs and tests only.
-- **Messages that say what a number leaves out.** No verdict, rate, exit
-  code or `results.json` field changes.
-  - `evalup gate` says how many passing cases had no answer check scored,
-    when any did, and names apart those checked only another way (tools,
-    route, result or HTTP status). Canaries are not counted; at k > 1 any
-    repeat counts (F-316).
-  - `evalup pin-baseline` names the cases with no pass or fail verdict in
-    the pinned run, which a later diff cannot show improving (F-315).
-  - An exec call's error says when evalup itself failed to read the
-    command's stdout or stderr, with the errno, so it is not taken for the
-    app's crash. A diagnostic: why such a read failed is unproven (F-314).
-  - `evalup make-plan --mode targeted` names the canaries its selection
-    leaves out (F-161).
-- **analyze and optimize follow the app's real failures.**
-  - `cluster-failures`' `note` counts and names what its population leaves
-    out: failing non-gating cases, infra cases, canaries. The clusters are
-    unchanged. Its own `clusters.json` is no longer replaced once a cluster
-    was answered; `--force` still replaces it (F-321).
-  - `analyze --cluster` also clusters judged fails (marked provisional) and
-    infra cases whose recorded error is the app's own (still infra). A case
-    that never passed is checked, not presumed wrong: `label_suspect` only
-    when the check names a fault (F-319, F-321).
-  - `optimize` takes only a cluster the owner answered `real`, in person and
-    never by a relay, and names each one it skips and why, failing non-gating
-    cases included. A refusal gives a number for `--count` even with no
-    cluster rate, and offers the short way: a hand fix and a regression run,
-    without holdout evidence (F-319, F-323, F-325, F-326).
-- **A business rule's check is tried on sample replies.** A rule's `check:`
-  can carry `self_test: { good: [...], bad: [...] }` beside it, and
-  `evalup validate-cases --profile` tries the check on them with the
-  scorer's own matching: every good reply must pass every entry, every bad
-  one fail at least one. A miss, or an entry that cannot be scored, is an
-  error. A drafted regex had failed the honest reply and passed the false
-  claim, and nothing said so before it gated (F-313).
-  - **May fail a `--strict` job:** a rule whose `check:` has a `/regex/`
-    entry and no `self_test` now warns (`rule_self_test_missing`), and
-    `--strict` makes that an error. Plain strings do not warn.
-  - `unsupported_regex` covers a profile rule's `check:` entries too, not
-    only a case's.
-  - Docs: a rule about what a reply claims needs a tool check or a judged
-    criterion; an "every name is in the tool results" criterion must say
-    what is exempt (F-318).
-- **Smaller fixes from the same first-user test.** generate pre-approves
-  the `test-generator` agent it delegates to, and analyze the
-  `trace-analyzer` and `judge` it launches (headless, an unlisted launch is
-  denied). `validate-cases` warns (`regex_flag_suffix`) on a `/pattern/i`
-  entry in a case or a rule's `check:`, which the scorer reads as
-  unscorable and so never fails; profile-schema's `check:` example says a
-  flag goes inline. It is a warning `--strict` promotes, so an existing
-  suite holding one now fails a `--strict` job until the flag is written
-  inline. A literal path ending in one of those letters (`/tmp/a`) warns
-  too: the scorer reads it the same way, and the warning says so. start's distance to `optimize` says ~50 usable cases,
-  as the README and optimize's own bar do (~100 only once a judge scores).
-  `run.log`'s scorer events name the `.ts` file that ran; verdict rows keep
-  their recorded `.py` name. exec.md documents a tool call's `id` and
-  `result` and a top-level `usage`. case-format says `covers: []` is an
-  error (a missing `covers` is the warning).
+- **`evalup gate` says more about what it counted.** Why up to three infra
+  cases were infra (the app's own text only under
+  `data.may_contain_pii: false`), and how many passing cases had no answer
+  check scored. The decision and `--json` are unchanged.
+- **analyze and optimize follow the app's real failures.** Clusters include
+  judged fails (provisional) and infra cases whose error is the app's own; a
+  case that never passed is checked, not presumed a bad label. optimize
+  takes only a cluster the owner answered `real` in person, and names each
+  one it skips.
+- **optimize counts looks more carefully.** It records finished noise runs
+  and counts resumable ones before it asks for a reseal, and keeps one `k`
+  for every holdout run. `analyze --unseal` archives the seal record too.
+- Messages name the command you type (`evalup gate`, not `gate.py`).
+  Recorded data is unchanged, so old runs still verify.
+- `pin-baseline` names cases with no pass or fail verdict, `judge-run merge`
+  splits its counts, `make-plan --mode targeted` names the canaries left
+  out, `cluster-failures` names what it leaves out and keeps an answered
+  `clusters.json`, and a first session says its smoke run was a subset.
+
+### Fixed
+
+- **A holdout decision cannot mix seals or scoring versions.** `candidate
+  gate` refuses files that are not runs of the recorded seal, and
+  `seal-record` refuses a run of another scoring version.
+- **A standing seal record is not overwritten** by a run of an earlier
+  dataset version or another `k`, by an older evalup beside a newer one's
+  record, or by two writers at once (no lock on Windows).
+- `wait-run` prints `cannot_resume`, not a `resume` that would be refused,
+  for a run of another scoring version or with no readable `manifest.yaml`.
+- An exec call's error says when evalup itself failed to read the command's
+  output, so it is not taken for the app's crash.
+- generate and analyze pre-approve the agents they launch, so a headless
+  session is not denied.
 
 ## [0.4.1] — 2026-12-20
 

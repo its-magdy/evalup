@@ -29,7 +29,7 @@ scored them, and should re-pin its baseline.
 
 The release itself moves two version strings, as any release does: `harness_version` in a run's
 manifest, `results.json` and the other provenance fields, and `evalup stats --version`, read
-the release's version (`0.4.1` now). Neither is part of comparability (`scoring_version` is).
+the release's version (`0.5.0` now). Neither is part of comparability (`scoring_version` is).
 
 What can differ, and only this:
 
