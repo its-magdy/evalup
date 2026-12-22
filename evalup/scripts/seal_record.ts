@@ -108,37 +108,30 @@ function versionsOf(d: PyDict): PyDict {
   return new PyDict<JsonValue>(VERSIONS.map((key) => [key, get(d, key)]));
 }
 
-/** Said wherever a pair comes before a candidate: measured with the edit still live, the pair is the candidate's own. */
-const ON_CHAMPION = "on the unedited app: revert the edit, confirm that live, and re-apply it only once the pair is recorded";
-
-/** The sentence `text` starts, with a capital. */
-function capital(text: string): string {
-  return text.charAt(0).toUpperCase() + text.slice(1);
-}
-
 /** Is this a run of a later seal than `record`'s (a grow or a reseal bumps dataset_version)? Then the record's own pair
  * is no use to it, and its own first noise run replaces the record. */
 function ofNextSeal(record: PyDict, dataset: JsonValue): boolean {
   return isIntValue(dataset) && intLess(get(record, "dataset_version") as Int, dataset);
 }
 
-/** What is left to do for the step `command` was for, with the run of `manifest`, beside a `record` whose seal stands:
- * only what that record would take. `evalup`: which evalup makes a run again. */
-function sealStep(command: string, record: PyDict, manifest: PyDict, evalup: string): string {
-  const next = ofNextSeal(record, get(manifest, "dataset_version"));
-  const whole = pairWhole(record) && !next;
-  const step = command === "noise" ? "noise" : "candidate";
-  if (command === "noise" && whole) {
-    return `The seal's noise pair is whole (${pyStr(get(record, "noise_runs"))}), so it needs no other run`;
-  }
-  // A run of the record's own seal, or of the next one at its scoring version, need not be made again.
-  const usable = next ? pyEq(get(manifest, "scoring_version"), get(record, "scoring_version")) : sameSeal(record, manifest);
-  const what = usable ? "record this run"
-    : `run ${command === "noise" ? "the unedited app" : "that candidate"} again with ${evalup} (one more look), then ` +
-      `record it: evalup seal-record ${step} reports/<run-id>`;
-  if (step === "noise" || whole) return capital(what);
-  return (next ? "Measure the noise pair of that candidate's own seal first" : "Finish the noise pair first") +
-    ` (evalup seal-record noise reports/<run-id>), ${ON_CHAMPION}. Then ${what}`;
+/** Does `record` stand against a run of `versions`, one of another k or of an earlier seal? Only a later seal's run, or
+ * any run at this scoring version beside an older one's record, starts a record of its own. */
+function standsAgainst(record: PyDict, versions: PyDict): boolean {
+  return scoringAge(record) === "current" && !sameSeal(record, versions) &&
+    !ofNextSeal(record, get(versions, "dataset_version"));
+}
+
+/** What a refusal says beside a `record` that stands: what it holds and what it takes. Never a plan guessed from one
+ * wrong run; optimize's Preconditions make the plan, from these facts. */
+function sealFacts(record: PyDict): string {
+  const noise = get(record, "noise_runs") as JsonValue[];
+  return `The seal record holds champion ${pyRepr(get(record, "champion_run"))}, noise runs ${pyStr(noise)} and candidate runs ` +
+    `${pyStr(get(record, "candidate_runs"))}, and takes only finished runs of dataset_version ` +
+    `${pyStr(get(record, "dataset_version"))}, scoring_version ${pyStr(get(record, "scoring_version"))} and k = ` +
+    `${pyStr(get(record, "k"))}: two noise runs, both of the unedited app, then each candidate's. ` +
+    (pairWhole(record) ? "Its noise pair is whole. "
+      : "Its noise pair is not whole: that comes first, with any edit reverted and the unedited app confirmed live. ") +
+    "A new holdout run spends a look, so make only one this record still lacks (one that evalup wait-run can resume costs none)";
 }
 
 /** `body`, with an exclusive flock(2) on `reports` itself (no lock file) held from before the record is read until it is
@@ -166,7 +159,7 @@ function withRecordLock<T>(reports: string, body: () => T): T {
 /** holdout_run: (run_id, versions, the record) of a finished holdout run at this evalup's scoring version, or die saying why.
  * Every write to the record starts here, so a run of another scoring version never reaches it, and nothing is
  * written over a newer evalup's record. */
-function holdoutRun(runDir: string, command: string, recordPath: string): [string, PyDict, PyDict | null] {
+function holdoutRun(runDir: string, recordPath: string): [string, PyDict, PyDict | null] {
   if (!osPath.isdir(runDir)) die(`bad input: ${runDir}: not a directory`);
   const manifestPath = osPath.join(runDir, "manifest.yaml");
   const resultsPath = osPath.join(runDir, "results.json");
@@ -179,8 +172,7 @@ function holdoutRun(runDir: string, command: string, recordPath: string): [strin
   const record = readRecord(recordPath);
   if (record !== null && scoringAge(record) === "newer") {
     die(`not recorded: ${recordPath} is at scoring_version ${pyStr(get(record, "scoring_version"))}, from a newer evalup ` +
-      `than this one (${SCORING_VERSION}). Update evalup first. ` +
-      sealStep(command, record, manifest, "the new evalup"));
+      `than this one (${SCORING_VERSION}). Update evalup, then run this command again: it says what that seal still takes`);
   }
   const problems: string[] = [];
   const runId = get(manifest, "run_id");
@@ -202,7 +194,7 @@ function holdoutRun(runDir: string, command: string, recordPath: string): [strin
     problems.push(
       `results.json status is ${pyRepr(status)}, not 'ok'` +
         (stuck !== null
-          ? `: the run ${stuck}`
+          ? `: the run ${stuck}` + (record !== null && scoringAge(record) === "current" ? ` ${sealFacts(record)}` : "")
           : status === "running"
             ? ": the run is still going or was cut off -- " +
               "resume it under the same id (no new look), then " +
@@ -215,9 +207,9 @@ function holdoutRun(runDir: string, command: string, recordPath: string): [strin
     problems.push(
       `the run is at scoring_version ${pyStr(scoring)} and this evalup scores at ${SCORING_VERSION}. ` +
         (scoringAge(manifest) === "newer"
-          ? `Update evalup, then record ${command === "noise" ? "it" : `a noise pair at that version, ${ON_CHAMPION}. Then record it`}`
+          ? "Update evalup, then run this command again: it says what the seal still takes"
           : "Its look stays spent. " + (record !== null && scoringAge(record) === "current"
-            ? sealStep(command, record, manifest, "this evalup") : RESEAL_HINT)),
+            ? sealFacts(record) : RESEAL_HINT)),
     );
   }
   if (problems.length > 0) die("not recorded: " + problems.join(" | "));
@@ -357,7 +349,7 @@ export function requireOneSeal(reports: string, files: readonly (readonly [strin
   if (age !== "current") {
     problems.push(`${path}: scoring_version ${pyRepr(get(record, "scoring_version"))}, this evalup's is ${SCORING_VERSION}`);
   }
-  const wrong: WrongFile[] = [];
+  const wrong: string[] = [];
   for (const [what, file] of files) {
     const runDir = osPath.dirname(osPath.realpath(file));
     const [manifest, unread] = readManifest(runDir);
@@ -369,16 +361,14 @@ export function requireOneSeal(reports: string, files: readonly (readonly [strin
           "reports/<run-id>/verdicts_for_stats.jsonl. Nothing saved");
       }
       problems.push(`${file} (${what}): the run ${unread}`);
-      wrong.push({ what, run, dataset: null, rescored: true });
+      wrong.push(run);
       continue;
     }
     const off = VERSIONS.filter((key) => !isIntValue(get(manifest, key)) || !pyEq(get(manifest, key), get(record, key)));
     for (const key of off) {
       problems.push(`${file} (${what}): ${key} ${pyRepr(get(manifest, key))}, the seal record's is ${pyRepr(get(record, key))}`);
     }
-    if (off.length > 0) {
-      wrong.push({ what, run, dataset: get(manifest, "dataset_version"), rescored: scoringAge(manifest) !== "current" });
-    }
+    if (off.length > 0) wrong.push(run);
   }
   if (problems.length === 0) return;
   die(`refused: these are not runs of one seal, so nothing was decided or saved -- ${problems.join(" | ")}. ` +
@@ -386,50 +376,16 @@ export function requireOneSeal(reports: string, files: readonly (readonly [strin
       : age === "older" ? RESEAL_HINT : currentSealAdvice(path, record, wrong)));
 }
 
-interface WrongFile {
-  what: string;
-  run: string;
-  /** Its manifest's dataset_version. */
-  dataset: JsonValue;
-  /** It must be made again: scored at another version, or at none that can be read. */
-  rescored: boolean;
-}
-
-/** What to pass instead of files that are not `record`'s, whose own scoring version is this evalup's: its noise pair
- * stands, so a new one (which seal-record would refuse) is never the answer unless the record's own run is bad. */
-function currentSealAdvice(path: string, record: PyDict, wrong: readonly WrongFile[]): string {
-  const [noise, champion] = [get(record, "noise_runs") as JsonValue[], get(record, "champion_run")];
-  const pair = wrong.filter((w) => w.what !== "candidate");
-  if (pair.some((w) => pyEq(w.run, champion) || inList(w.run, noise))) {
+/** What to pass instead of the `wrong` runs' files, when `record` is at this evalup's scoring version: its own runs, so
+ * a new pair (which seal-record would refuse) is never the answer unless one of its own is bad. */
+function currentSealAdvice(path: string, record: PyDict, wrong: readonly string[]): string {
+  const own = [get(record, "champion_run"), ...(get(record, "noise_runs") as JsonValue[])];
+  if (wrong.some((run) => inList(run, own))) {
     return `The seal record names a run that cannot be used: move ${path} aside, then ${NEW_PAIR}`;
   }
-  const out = ["The seal record is current."];
-  const candidate = wrong.find((w) => w.what === "candidate");
-  const nextSeal = candidate !== undefined && ofNextSeal(record, candidate.dataset);
-  const half = !pairWhole(record) && !nextSeal;
-  if (half) {
-    out.push(`It holds ${noise.length} noise run(s), not 2: finish the pair first (evalup seal-record noise reports/<run-id>), ` +
-      `${ON_CHAMPION}.`);
-  } else if (pair.length > 0 && !nextSeal) {
-    out.push(`Pass the champion and noise runs it names: champion ${pyRepr(champion)}, noise runs ${pyStr(noise)}.`);
-  }
-  if (candidate !== undefined) {
-    const save = "record it (evalup seal-record candidate reports/<run-id>)";
-    const again = (k: string): string => `run that candidate again with this evalup (one more look) at ${k} and ${save}`;
-    // Which edit a recorded run measured is not in the record, so it is never offered as this one's without that check.
-    const others = (get(record, "candidate_runs") as JsonValue[]).filter((r) => !pyEq(r, candidate.run));
-    if (nextSeal) {
-      out.push("Measure the noise pair of that candidate's own seal first, with this evalup (evalup seal-record noise " +
-        `reports/<run-id>), ${ON_CHAMPION}. Then ${candidate.rescored ? again("that pair's k") : save}, and pass that pair and it.`);
-    } else if (half) {
-      out.push(`Then ${again(`k = ${pyStr(get(record, "k"))}`)}.`);
-    } else {
-      out.push(`${capital(again(`k = ${pyStr(get(record, "k"))}`))}` + (others.length > 0
-        ? `, unless one of the runs it names (${pyStr(others)}) measured this same edit: then pass that one. Another ` +
-          "edit's run decides nothing about this one." : "."));
-    }
-  }
-  return out.join(" ");
+  return "Pass this seal's champion, its two noise runs and this edit's own candidate run (another edit's decides nothing " +
+    `about this one). ${sealFacts(record)}. A run of a later dataset_version belongs to a new seal, which starts with its ` +
+    "own noise pair, of the unedited app, at its candidate's k.";
 }
 
 /** same_seal. */
@@ -451,13 +407,15 @@ function inList(x: unknown, xs: JsonValue): boolean {
 /** require_this_seal. */
 function requireThisSeal(doc: PyDict | null, path: string, versions: PyDict, what: string): asserts doc is PyDict {
   if (doc === null) {
-    die(`not recorded: ${path} does not exist -- record the noise pair ` + `(\`evalup seal-record noise\`), on the unedited app, before a ${what}`);
+    die(`not recorded: ${path} does not exist -- record the noise pair (\`evalup seal-record noise\`), two runs of the ` +
+      `unedited app at k = ${pyStr(get(versions, "k"))}, before a ${what}`);
   }
   if (!sameSeal(doc, versions)) {
     die(
       `not recorded: this run's ${pyStr(versions)} differ from the record's ` +
-        `${pyStr(versionsOf(doc))}: it is another seal's ` +
-        "record, so measure this seal's noise pair first, on the unedited app",
+        `${pyStr(versionsOf(doc))}: ` + (standsAgainst(doc, versions) ? sealFacts(doc)
+        : `it is another seal's record, so this seal's noise pair comes first, two runs of the unedited app at k = ${
+          pyStr(get(versions, "k"))}`),
     );
   }
   if (!pairWhole(doc)) {
@@ -471,9 +429,13 @@ function requireThisSeal(doc: PyDict | null, path: string, versions: PyDict, wha
 type Outcome = [PyDict, string[], boolean];
 
 /** cmd_noise. */
-function cmdNoise(record: PyDict | null, _path: string, runId: string, versions: PyDict): Outcome {
+function cmdNoise(record: PyDict | null, path: string, runId: string, versions: PyDict): Outcome {
   let doc = record;
   const notes: string[] = [];
+  if (doc !== null && standsAgainst(doc, versions)) {
+    die(`not recorded: this run's ${pyStr(versions)} differ from the record's ${pyStr(versionsOf(doc))}, and it is not a ` +
+      `later seal's. ${sealFacts(doc)}. To drop that seal, move ${path} aside first`);
+  }
   if (doc !== null && !sameSeal(doc, versions)) {
     notes.push(
       `replaced the record of another seal ` +
@@ -862,8 +824,10 @@ const DESCRIPTION = [
   "      After each noise run. The first makes a fresh record: noise_runs",
   "      [<run-id>], champion_run <run-id>, candidate_runs [], and",
   "      dataset_version / scoring_version / k from the manifest. A record for",
-  "      another seal (any of the three differs) is replaced, and the output",
-  "      names it. The second appends to noise_runs. A third is refused.",
+  "      an earlier seal (a lower dataset_version, or an older scoring_version)",
+  "      is replaced, and the output names it; a run of an earlier seal, or of",
+  "      another k, is refused. The second appends to noise_runs. A third is",
+  "      refused.",
   "  evalup seal-record candidate reports/<run-id>",
   "      After a candidate's holdout run. Refused before the pair is whole.",
   "      Appends to candidate_runs and prints `candidate_looks` (that list's",
@@ -962,7 +926,7 @@ export function main(argv: string[]): number {
   const cmd = command === "noise" ? cmdNoise : command === "candidate" ? cmdCandidate : cmdKeep;
   const [doc, notes, changed] = withRecordLock(osPath.dirname(target), () => {
     // The record is read once: the one checked is the one changed.
-    const [runId, versions, record] = holdoutRun(target, command, path);
+    const [runId, versions, record] = holdoutRun(target, path);
     const outcome = cmd(record, path, runId, versions);
     if (outcome[2]) writeAtomic(path, outcome[0]);
     return outcome;

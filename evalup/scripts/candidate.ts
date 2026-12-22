@@ -498,7 +498,7 @@ export function cmdGate(a: Args): number {
   const noise = parsed["noise_floor"] as string[] | null;
   if (noise === null || champion === null || candidate === null) {
     die(
-      "refused: the holdout decision is `evalup stats <champion> " +
+      "refused: the holdout decision is `evalup candidate gate --state-dir <state> --app <app> --id <id> -- <champion> " +
         "<candidate> --noise-floor <noise-a> <noise-b> " +
         `--candidate-looks <N>\`; these arguments have no ${noise === null ? "--noise-floor" : "candidate file"}`,
     );

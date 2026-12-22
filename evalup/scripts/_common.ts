@@ -96,8 +96,8 @@ export const REPIN_HINT =
   "Runs of two scoring versions never compare: run `regression` again with this evalup, without a baseline, then " +
   "pin it (evalup pin-baseline reports/<run-id>).";
 export const NEW_PAIR =
-  "measure a new noise pair on the unedited app with this evalup (evalup seal-record noise reports/<run-id>); its " +
-  "first run is the new champion run. The pair and a candidate take 3 of the seal's 5 looks (a cut-off noise run that " +
+  "measure a new noise pair on the unedited app with this evalup (evalup seal-record noise reports/<run-id>; " +
+  "a finished run of it at this version is recorded first, at no new look); its first run is the new champion run. The pair and a candidate take 3 of the seal's 5 looks (a cut-off noise run that " +
   "evalup wait-run can resume takes no new one); with fewer left, reseal first (/evalup:analyze --unseal).";
 const HOLDOUT_NEVER = "Holdout runs of two scoring versions never compare: ";
 export const RESEAL_HINT = HOLDOUT_NEVER + NEW_PAIR;
@@ -282,7 +282,8 @@ export function cannotResume(manifest: unknown): string | null {
     (sealed ? ` Its holdout look stays spent${NEXT_LOOK}` : "");
 }
 
-const NEXT_LOOK = ", and a new holdout run spends another of the seal's 5; with too few left for a whole noise pair and " +
+const NEXT_LOOK = ", and a new holdout run spends another of the seal's 5, so start one only if " +
+  "the seal still lacks it (evalup seal-record show reports); with too few left for a whole noise pair and " +
   "a candidate, reseal first (/evalup:analyze --unseal).";
 
 /** A run directory's manifest.yaml, or why there is none to read ("<the run> has ..."): absent, unreadable, or not a
