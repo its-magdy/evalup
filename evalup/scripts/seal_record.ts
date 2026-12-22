@@ -108,6 +108,9 @@ function versionsOf(d: PyDict): PyDict {
   return new PyDict<JsonValue>(VERSIONS.map((key) => [key, get(d, key)]));
 }
 
+/** Said wherever a pair comes before a candidate: measured with the edit still live, the pair is the candidate's own. */
+const ON_CHAMPION = "on the unedited app: revert the edit, confirm that live, and re-apply it only once the pair is recorded";
+
 /** The sentence `text` starts, with a capital. */
 function capital(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
@@ -125,7 +128,7 @@ function sealStep(command: string, record: PyDict, usable: boolean, evalup: stri
     : `run ${command === "noise" ? "the unedited app" : "that candidate"} again with ${evalup} (one more look), then ` +
       `record it: evalup seal-record ${step} reports/<run-id>`;
   return step === "candidate" && !whole
-    ? `Finish the noise pair first (evalup seal-record noise reports/<run-id>), then ${what}` : capital(what);
+    ? `Finish the noise pair first (evalup seal-record noise reports/<run-id>), ${ON_CHAMPION}. Then ${what}` : capital(what);
 }
 
 /** `body`, with an exclusive flock(2) on `reports` itself (no lock file) held from before the record is read until it is
@@ -396,7 +399,8 @@ function currentSealAdvice(path: string, record: PyDict, wrong: readonly WrongFi
     intLess(get(record, "dataset_version") as Int, candidate.dataset);
   const half = !pairWhole(record) && !nextSeal;
   if (half) {
-    out.push(`It holds ${noise.length} noise run(s), not 2: finish the pair first (evalup seal-record noise reports/<run-id>).`);
+    out.push(`It holds ${noise.length} noise run(s), not 2: finish the pair first (evalup seal-record noise reports/<run-id>), ` +
+      `${ON_CHAMPION}.`);
   } else if (pair.length > 0 && !nextSeal) {
     out.push(`Pass the champion and noise runs it names: champion ${pyRepr(champion)}, noise runs ${pyStr(noise)}.`);
   }
@@ -407,7 +411,7 @@ function currentSealAdvice(path: string, record: PyDict, wrong: readonly WrongFi
     const others = (get(record, "candidate_runs") as JsonValue[]).filter((r) => !pyEq(r, candidate.run));
     if (nextSeal) {
       out.push("Measure the noise pair of that candidate's own seal first, with this evalup (evalup seal-record noise " +
-        `reports/<run-id>), then ${candidate.rescored ? again("that pair's k") : save}, and pass that pair and it.`);
+        `reports/<run-id>), ${ON_CHAMPION}. Then ${candidate.rescored ? again("that pair's k") : save}, and pass that pair and it.`);
     } else if (half) {
       out.push(`Then ${again(`k = ${pyStr(get(record, "k"))}`)}.`);
     } else {
@@ -438,13 +442,13 @@ function inList(x: unknown, xs: JsonValue): boolean {
 /** require_this_seal. */
 function requireThisSeal(doc: PyDict | null, path: string, versions: PyDict, what: string): asserts doc is PyDict {
   if (doc === null) {
-    die(`not recorded: ${path} does not exist -- record the noise pair ` + `(\`evalup seal-record noise\`) before a ${what}`);
+    die(`not recorded: ${path} does not exist -- record the noise pair ` + `(\`evalup seal-record noise\`), on the unedited app, before a ${what}`);
   }
   if (!sameSeal(doc, versions)) {
     die(
       `not recorded: this run's ${pyStr(versions)} differ from the record's ` +
         `${pyStr(versionsOf(doc))}: it is another seal's ` +
-        "record, so measure this seal's noise pair first",
+        "record, so measure this seal's noise pair first, on the unedited app",
     );
   }
   if (!pairWhole(doc)) {
