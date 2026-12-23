@@ -23,6 +23,15 @@ says when a release bumps it.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A generated reply-language check no longer fails a correct answer over a
+  name.** The test generator could ban single words of the other language, so
+  a correct Arabic answer failed for naming a hotel whose name starts with
+  "The". Its guidance now bans a run of words longer than any string the
+  app's tools return. Guidance only: existing cases are unchanged, so check
+  yours for a `must_not_contain` of common words such as `the` or `at`.
+
 ## [0.5.0] — 2026-12-22
 
 Pin it in CI with `EVALUP_REF: v0.5.0`. **`SCORING_VERSION` is 2, so every

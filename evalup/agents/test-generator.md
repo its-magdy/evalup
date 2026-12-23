@@ -167,6 +167,14 @@ Rules:
      the language's prefix set: it misses بالضيف and والضيف too. A script without word
      spaces (Chinese, Japanese, Thai) has no usable `\b`: use a phrase the
      message does not contain at all.
+     Do not ban the other language word by word: names, places and notes
+     from the app's data keep their own script in a correct answer, so a
+     ban on `the` fails an Arabic answer that names "The Example Hotel". Ban
+     a run of words in the wrong script, longer than any string the tools
+     return, e.g. `'/[A-Za-z]+(?:[ \t]+[A-Za-z]+){5}/'` (six in a row), and
+     try it on a correct answer that quotes those strings as returned. A
+     digit or a name breaks the run, so a short wrong-language reply slips
+     past: the `must_contain` words stay the main check.
    - one answer per ambiguous candidate plus a question: `must_contain` on
      what tells each candidate apart, absent from the message. The question
      has no string check (a `?` echoes the user's): say so in `notes`.
