@@ -499,6 +499,15 @@ describe("TestFirstSessionFlow", () => {
     }
   });
 
+  test("a reply-language check does not ban the other language word by word", () => {
+    // A generated ban on `the` failed three correct Arabic answers that named a hotel starting with "The".
+    const agent = readFlat("agents", "test-generator.md");
+    for (const phrase of ["Do not ban the other language word by word", "longer than any string the tools return",
+      "the `must_contain` words stay the main check"]) {
+      assertIn(phrase, agent);
+    }
+  });
+
   test("test_the_label_review_confirms_the_rules_its_cases_cover", () => {
     // #102: an accepted case on an unconfirmed rule cannot gate, and a lean discover confirms none, so the review
     // asks for exactly those rules; only a human confirms one.
