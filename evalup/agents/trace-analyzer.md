@@ -68,6 +68,51 @@ Method — always in this order:
    results), silent tool-error swallowing (tool failed, answer pretends it
    didn't).
 
+**One hypothesis to check: the answer stayed in hidden reasoning.** A model
+can write its answer in reasoning the user never sees, then reply as if it
+had been shown. Raise this only when both hold:
+- *The reply's own defect, first.* It refers to content it does not contain
+  ("as listed above", "which of those three?" with nothing listed), or it
+  leaves out facts the user asked for and its tools returned. A short, vague
+  or wrong reply alone is not this.
+- *Room for hidden text.* A model call's output tokens far exceed what it
+  visibly wrote, or the record shows reasoning. Visible is its text plus its
+  tool-call arguments (about 4 characters a token in English, fewer in JSON
+  and many other scripts), plus a few dozen tokens per tool call: 400 tokens
+  for one call with 40 characters of arguments is a surplus, 60 is not.
+
+What a run records depends on the source. Quote what is there, and name
+what is missing instead of estimating it:
+- An `ag-ui` stream's `response.json` body: `run_usage` (output tokens per
+  model call, or one total if the app reports once), `items` (order),
+  `tool_calls` (arguments), `sse.types` (event counts, reasoning or thinking
+  types among them; their text is not kept).
+- `trajectory.json`: `llm_calls[].usage.output_tokens`, where 0 can mean
+  unreported. It holds no text and no reasoning count; the raw spans in
+  `trace.json` may (read only this case's trace id: the file can hold more).
+- A `data-path` stream's body keeps neither. Any other body has only what
+  the app put in it.
+
+A single total is weaker: it cannot say which call. So are reasoning events
+without a surplus: they show that the model reasoned, not what it wrote, and
+some providers count reasoning apart from output tokens or not at all. No
+surplus and no sign of reasoning, or nothing recorded → do not raise it; if
+the counts were missing, say so.
+
+It is ruled out when the missing content did reach the user (an earlier text
+item, a tool that displays it, an earlier turn), when no tool returned it, or
+when the reply was cut off or errored. A prompt that invites the short reply
+is a rival cause, not a rule-out: name both.
+
+Report it on its own line, beside the attributed surface and never instead of
+it: `hypothesis: answer left in hidden reasoning (that text was not read)`,
+the evidence, and one cheap test. The test repeats the failing case a few
+times, with and without one change. Reading the reasoning text settles it;
+turning reasoning off, or telling the model that the user sees only the final
+text so the whole answer belongs there, can only support it (the missing
+content appears) or weaken it (nothing changes). A test tells causes apart; it
+is not a fix, so do not recommend shipping the change.
+
 **A transcript batch** (`analyze --transcripts`) has no case and no
 expectation. Per conversation return: its id, the user message, the app's
 reply quoted verbatim as data, any tool calls, and a one-line free-text
@@ -75,7 +120,8 @@ critique of what looks wrong ("nothing evident" is an answer). No
 categories and no SHOULD verdicts; the reviewer codes from your critiques.
 
 Output per trace: a compact block — actual path / first divergence /
-attributed surface (+confidence) / pattern tags. When analyzing a batch,
-finish with clusters: traces grouped by same divergence + same surface, with
-counts. Never propose fixes — that is the optimize skill's job; your value is
+attributed surface (+confidence) / pattern tags / the hypothesis, if raised.
+When analyzing a batch, finish with clusters: traces grouped by same
+divergence + same surface, with counts (and how many carry the hypothesis).
+Never propose fixes — that is the optimize skill's job; your value is
 accurate diagnosis, including "the case label is wrong, not the app."

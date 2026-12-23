@@ -234,7 +234,9 @@ clusters and R come from that run.
    Pick ONE `real` cluster. Read its actual traces. Name the metric
    contract being violated and the surface implicated. If evidence is
    ambiguous between surfaces, say so and stop — more cases beat guessed
-   edits.
+   edits. A `hypothesis:` in its `failure_mode` is untested, and `real` does
+   not confirm it: show the user its test before a draft, since if it holds,
+   an edit to the named surface may change nothing.
 2. **Choose the lever — full set, effort-tagged:**
    - tool descriptions (cheapest, empirically the biggest lever — start here
      when tool-selection errors exist; 3–4 sentences, when-to-use and

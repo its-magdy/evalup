@@ -23,6 +23,16 @@ says when a release bumps it.
 
 ## [Unreleased]
 
+### Added
+
+- **Analyze can suggest that an answer stayed in the model's hidden
+  reasoning.** When a reply points at content it does not contain ("listed
+  above", with nothing listed) or skips facts its tools returned, and the run
+  recorded far more output tokens than the visible text and tool calls need,
+  or reasoning events, the trace analyzer names this as a hypothesis, with its
+  evidence and a cheap test. It is never a verdict, and optimize shows the
+  test before it drafts an edit. Guidance only: no scoring change.
+
 ### Fixed
 
 - **A generated reply-language check no longer fails a correct answer over a
