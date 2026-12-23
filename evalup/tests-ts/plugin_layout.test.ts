@@ -507,7 +507,9 @@ describe("TestFirstSessionFlow", () => {
       "the word only, for the records the entry maps it to",
       "the judge sees neither the profile nor the rubric's notes, body or `rule:` tag",
       "from the entry's `rule` and `quote`, never from the app's source",
-      "required word in both `self_test` answers: `good` for a record the entry maps it to, `bad` for one it does not"]) {
+      "an entry with a `contradiction:` exempts nothing",
+      "required word in both `self_test` answers: `good` for a record the entry maps it to, `bad` for one it does not, " +
+        "with no other claim the data lacks"]) {
       assertIn(phrase, agent);
     }
     const format = readFlat("docs", "rubric-format.md");
@@ -517,7 +519,8 @@ describe("TestFirstSessionFlow", () => {
       '"delegate" for a person whose role in the data is not "attendee" is unsupported',
       "an exemption in `calibration_notes`, the body or the `rule:` tag never reaches it",
       "never from the app's source or its answers",
-      "`good` for a record the entry maps it to, `bad` for one it does not"]) {
+      "An entry with a `contradiction:` exempts nothing until the owner decides",
+      "`good` for a record the entry maps it to, `bad` for one it does not", "with no other claim the data lacks"]) {
       assertIn(phrase, format);
     }
   });

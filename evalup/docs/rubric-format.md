@@ -307,10 +307,10 @@ from the app's source or its answers, and name the entry's id in
 `calibration_notes`. An entry with a `contradiction:` exempts nothing until the
 owner decides. In the `self_test`, both answers use the required word: `good`
 for a record the entry maps it to, `bad` for one it does not (a person whose
-role is `speaker` called a delegate). A missing exemption, or one that covers
-any record, then shows in the self-test and not on a case. Adding an exemption
-to a rubric already in use rewords a `question`: a version bump and a re-pin
-(below).
+role is `speaker` called a delegate), with no other claim the data lacks. A
+missing exemption, or one that covers any record, then shows in the self-test
+and not on a case. Adding an exemption to a rubric already in use rewords a
+`question`: a version bump and a re-pin (below).
 
 How a case's verdict follows from its criteria: any checked `fail` →
 `fail`; every criterion a checked `pass` → `pass`; otherwise the case is

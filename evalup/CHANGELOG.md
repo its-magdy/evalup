@@ -31,8 +31,8 @@ says when a release bumps it.
   "The". Its guidance now bans a run of words longer than any string the
   app's tools return. Guidance only: existing cases are unchanged, so check
   yours for a `must_not_contain` of common words such as `the` or `at`.
-- **A generated rubric no longer fails a correct answer for a word the app
-  must use** (#278). When a business rule makes the app say "delegate" where
+- **A generated rubric now tells the judge which words the app must use, and
+  for what** (#278). When a business rule makes the app say "delegate" where
   its data says "attendee", the judge, which never sees that rule, called the
   answer unsupported. The test generator and `docs/rubric-format.md` now put
   both words, and the limit, in the criterion's `question`. Guidance only:
