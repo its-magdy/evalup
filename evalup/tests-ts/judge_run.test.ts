@@ -232,6 +232,42 @@ describe("TestSelfTest", () => {
   });
 });
 
+// #278: docs/rubric-format.md sends a word the app requires to the criterion's `question`, because nothing else an
+// author can write in a rubric reaches a judge.
+describe("TestRequiredWords", () => {
+  const fx = judgeFixture();
+
+  test("the doc's example question reaches every judge whole, and the notes, body and rule tag reach none", async () => {
+    // The example as the doc prints it, in a real rubric file read by convert-suite as the judge pass does.
+    const doc = readText(join(SCRIPTS, "..", "docs", "rubric-format.md"));
+    const example = /```yaml\n( {2}- id: no_unsupported_claim\n {4}question: >\n[^`]*)```/.exec(doc)?.[1];
+    if (example === undefined) throw new Error("docs/rubric-format.md: no folded no_unsupported_claim example");
+    const dir = join(fx.tmp, "rubrics");
+    mkdirSync(dir);
+    const side = (answer: string): string =>
+      `{ user: "who is Ana?", answer: "${answer}", response: { name: Ana, role: attendee } }`;
+    writeFileSync(join(dir, `${RID}.md`), [
+      "---", `rubric_id: ${RID}`, "version: 1", "form: criteria", "calibration_notes: NOTES-MARK", "criteria:",
+      `${example}    rule: rule-mark`, "self_test:", `  good: ${side("Ana is a delegate.")}`,
+      `  bad: ${side("Ana is a delegate from Oslo.").replace(/ \}$/, ", fails: [no_unsupported_claim] }")}`,
+      "---", "", "BODY-MARK", ""].join("\n"));
+    const [rc, converted, proc] = await script("convert_suite.ts", "--rubrics-dir", dir);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    fx.rubrics = at(converted, "rubrics") as Dict[];
+    fx.case("c-1");
+    await fx.plan();
+    const launches = at(fx.planDoc(), "launches") as Dict[];
+    assertEqual(launches.map((l) => at(l, "kind")), ["self_test", "self_test", "case"]);
+    const question = split(example.slice(example.indexOf(">") + 1)).join(" ");
+    assertIn('the app must say "delegate"', question);
+    for (const launch of launches) {
+      const prompt = at(launch, "prompt") as string;
+      assertTrue(prompt.endsWith(`Criteria:\n  - no_unsupported_claim: ${question}`), prompt);
+      for (const mark of ["NOTES-MARK", "BODY-MARK", "rule-mark"]) assertNotIn(mark, prompt);
+    }
+  });
+});
+
 // SS16 test 6, and SS7's unresolved id.
 describe("TestModelId", () => {
   const fx = judgeFixture();
