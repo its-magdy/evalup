@@ -84,11 +84,14 @@ had been shown. Raise this only when both hold:
 
 What a run records depends on the source. Quote what is there, and name
 what is missing instead of estimating it:
-- An `ag-ui` stream's `response.json` body: `run_usage` (one entry per
-  reported run end: per model call if the app ends a run for each, one total
-  if it reports once; match entries to `items` in order), `items` (stream
-  order, with text), `tool_calls` (arguments and results), `sse.types` (event
-  counts, reasoning or thinking types among them; their text is not kept).
+- An `ag-ui` stream's `response.json` body: `run_usage` (one entry per run end
+  that reported usage: per model call if the app ends a run for each, one
+  total if it reports once), `items` (stream order, with text), `tool_calls`
+  (arguments and results), `sse.types` (event counts, reasoning or thinking
+  types among them; their text is not kept). No entry names its call. Group
+  `items` by message id (a text's `id`, a tool call's `parent_message_id`):
+  as many groups as entries → match them in order, and say the match is
+  inferred; otherwise compare the total output with everything visible.
 - `trajectory.json`: `trajectory.llm_calls[].usage.output_tokens`, where 0 can
   mean unreported, and `trajectory.tool_calls[]` with arguments and results.
   It holds no model text and no reasoning count; the raw spans in `trace.json`
@@ -108,16 +111,18 @@ alone. Both signs also appear on replies that passed: they show room, not
 cause. Nothing recorded → do not raise it, and say the counts were missing.
 
 It is ruled out when the missing content itself reached the user (an earlier
-text item, a tool that displays those facts, an earlier turn), when no tool
-returned it, or when the reply was cut off or errored. A tool that displayed
-related records without the facts asked for does not rule it out. A prompt
-that invites the short reply is a rival cause, not a rule-out: name both.
+text item, a tool that displays those facts, an earlier turn), or when the
+reply was cut off or errored. A tool that displayed related records without
+the facts asked for does not rule it out. For left-out facts alone, no tool
+having returned them rules it out too. A prompt that invites the short reply
+is a rival cause, not a rule-out: name both.
 
 Report it on its own line, beside the attributed surface and never instead of
 it: `hypothesis: answer left in hidden reasoning (that text was not read)`,
 the evidence, and one cheap test. The test repeats the failing case a few
-times, with and without one change. Reading the reasoning text settles it;
-turning reasoning off, or telling the model that the user sees only the final
+times, with and without one change. Finding the missing answer in the
+reasoning text settles it; a summary or partial capture without it does not.
+Turning reasoning off, or telling the model that the user sees only the final
 text so the whole answer belongs there, can only support it (the missing
 content appears) or weaken it (nothing changes). It is a test, not a fix.
 

@@ -31,8 +31,9 @@ says when a release bumps it.
   call used far more output tokens than its visible text and tool calls need,
   the trace analyzer names this as a hypothesis, with its evidence and a cheap
   test. Reasoning events alone count only for a reply that points at missing
-  content. It is never a verdict, and optimize shows the test before it drafts
-  an edit. Guidance only: no scoring change.
+  content. It is never a verdict; when the cluster you pick carries it,
+  optimize shows the test before it drafts an edit. Guidance only: no scoring
+  change.
 
 ### Fixed
 
