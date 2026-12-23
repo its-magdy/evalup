@@ -76,22 +76,26 @@ had been shown. Raise this only when both hold:
   leaves out facts the user asked for and its tools returned. A short, vague
   or wrong reply alone is not this.
 - *Room for hidden text.* A model call's output tokens far exceed what it
-  visibly wrote, or the record shows reasoning. Visible is its text plus its
-  tool-call arguments (about 4 characters a token in English, fewer in JSON
-  and many other scripts), plus a few dozen tokens per tool call: 400 tokens
-  for one call with 40 characters of arguments is a surplus, 60 is not.
+  visibly wrote, or, for a reply that refers to missing content, the record
+  shows reasoning. Check every call, not only the last. Visible is its text
+  plus its tool-call arguments (about 4 characters a token in English, fewer
+  in JSON and many other scripts), plus a few dozen tokens per tool call: 400
+  tokens for one call with 40 characters of arguments is a surplus, 60 is not.
 
 What a run records depends on the source. Quote what is there, and name
 what is missing instead of estimating it:
-- An `ag-ui` stream's `response.json` body: `run_usage` (output tokens per
-  model call, or one total if the app reports once), `items` (order),
-  `tool_calls` (arguments), `sse.types` (event counts, reasoning or thinking
-  types among them; their text is not kept).
-- `trajectory.json`: `llm_calls[].usage.output_tokens`, where 0 can mean
-  unreported. It holds no text and no reasoning count; the raw spans in
-  `trace.json` may (read only this case's trace id: the file can hold more).
-- A `data-path` stream's body keeps neither. Any other body has only what
-  the app put in it.
+- An `ag-ui` stream's `response.json` body: `run_usage` (one entry per
+  reported run end: per model call if the app ends a run for each, one total
+  if it reports once; match entries to `items` in order), `items` (stream
+  order, with text), `tool_calls` (arguments and results), `sse.types` (event
+  counts, reasoning or thinking types among them; their text is not kept).
+- `trajectory.json`: `trajectory.llm_calls[].usage.output_tokens`, where 0 can
+  mean unreported, and `trajectory.tool_calls[]` with arguments and results.
+  It holds no model text and no reasoning count; the raw spans in `trace.json`
+  may (read only this case's trace id: the file can hold more).
+- A `data-path` stream's body keeps no usage, tool calls or event types. Any
+  other body has only what the app put in it. A trace, if collected, may
+  still have the counts.
 - The app's reasoning setting (on or off, shown or hidden) is rarely in a run:
   quote it if an assigned file records it, otherwise name it as the first
   thing for the owner to check.
@@ -103,10 +107,11 @@ the reply refers to content it does not contain, never for left-out facts
 alone. Both signs also appear on replies that passed: they show room, not
 cause. Nothing recorded → do not raise it, and say the counts were missing.
 
-It is ruled out when the missing content did reach the user (an earlier text
-item, a tool that displays it, an earlier turn), when no tool returned it, or
-when the reply was cut off or errored. A prompt that invites the short reply
-is a rival cause, not a rule-out: name both.
+It is ruled out when the missing content itself reached the user (an earlier
+text item, a tool that displays those facts, an earlier turn), when no tool
+returned it, or when the reply was cut off or errored. A tool that displayed
+related records without the facts asked for does not rule it out. A prompt
+that invites the short reply is a rival cause, not a rule-out: name both.
 
 Report it on its own line, beside the attributed surface and never instead of
 it: `hypothesis: answer left in hidden reasoning (that text was not read)`,
