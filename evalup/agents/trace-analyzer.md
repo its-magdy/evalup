@@ -88,11 +88,12 @@ what is missing instead of estimating it:
   that reported usage, often one per model call), `items` (stream order, with
   text), `tool_calls` (arguments and results), `sse.types` (event counts,
   reasoning or thinking types among them; their text is not kept). No entry
-  names its call. Group `items` by message id (a text's `id`, a tool call's
-  `parent_message_id`): if every one has an id and there are as many groups as
-  entries, match them in order, and say the match is inferred. Otherwise the
-  entries may cover only part of the run: a sum far above everything visible
-  is a surplus, a smaller sum shows nothing either way.
+  names its call. Group the text and tool-call `items` (not results) by
+  message id (a text's `id`, a tool call's `parent_message_id`): if each has
+  an id and there are as many groups as entries, match them in order, and say
+  the match is inferred. Otherwise the entries may cover only part of the run:
+  a sum far above everything visible is a surplus, a smaller sum shows nothing
+  either way.
 - `trajectory.json`: `trajectory.llm_calls[].usage.output_tokens`, where 0 can
   mean unreported, and `trajectory.tool_calls[]` with arguments and results.
   It holds no model text and no reasoning count; the raw spans in `trace.json`
