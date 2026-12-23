@@ -92,12 +92,16 @@ what is missing instead of estimating it:
   `trace.json` may (read only this case's trace id: the file can hold more).
 - A `data-path` stream's body keeps neither. Any other body has only what
   the app put in it.
+- The app's reasoning setting (on or off, shown or hidden) is rarely in a run:
+  quote it if an assigned file records it, otherwise name it as the first
+  thing for the owner to check.
 
-A single total is weaker: it cannot say which call. So are reasoning events
-without a surplus: they show that the model reasoned, not what it wrote, and
-some providers count reasoning apart from output tokens or not at all. No
-surplus and no sign of reasoning, or nothing recorded → do not raise it; if
-the counts were missing, say so.
+A single total is weaker: it cannot say which call. Reasoning events without a
+surplus show that the model reasoned, not what it wrote (some providers count
+reasoning apart from output tokens, or not at all): they are enough only when
+the reply refers to content it does not contain, never for left-out facts
+alone. Both signs also appear on replies that passed: they show room, not
+cause. Nothing recorded → do not raise it, and say the counts were missing.
 
 It is ruled out when the missing content did reach the user (an earlier text
 item, a tool that displays it, an earlier turn), when no tool returned it, or
@@ -110,8 +114,7 @@ the evidence, and one cheap test. The test repeats the failing case a few
 times, with and without one change. Reading the reasoning text settles it;
 turning reasoning off, or telling the model that the user sees only the final
 text so the whole answer belongs there, can only support it (the missing
-content appears) or weaken it (nothing changes). A test tells causes apart; it
-is not a fix, so do not recommend shipping the change.
+content appears) or weaken it (nothing changes). It is a test, not a fix.
 
 **A transcript batch** (`analyze --transcripts`) has no case and no
 expectation. Per conversation return: its id, the user message, the app's
