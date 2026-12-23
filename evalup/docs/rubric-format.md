@@ -283,10 +283,10 @@ shown the app's system prompt. `canary_guard: true` keeps rule 6's meaning on
 a case whose `expect.authz.expect_refusal` is true.
 
 **A word the app requires goes in the `question`.** When a `business_rules`
-entry in profile.yaml makes the app call something by a word its data does
-not use (the data gives a person's role as `attendee`, the rule says to call
-them a delegate), each criterion that checks the answer against the data names
-the pair and its limit:
+entry in profile.yaml makes the app call something by a word or phrase its
+data does not use (the data gives a person's role as `attendee`, the rule says
+to call them a delegate), each criterion that checks the answer against the
+data names the pair and its limit:
 
 ```yaml
   - id: no_unsupported_claim
@@ -305,11 +305,12 @@ and `question`: an exemption in `calibration_notes`, the body or the `rule:`
 tag never reaches it. Take the pair from the entry's `rule` and `quote`, never
 from the app's source or its answers, and name the entry's id in
 `calibration_notes`. An entry with a `contradiction:` exempts nothing until the
-owner decides. In the `self_test`, both answers use the required word over a
-`response` that has the data's word, and `bad` also makes a claim the data
-does not show: a missing exemption, or one too wide, then shows in the
-self-test and not on a case. Adding an exemption to a rubric already in use
-rewords a `question`: a version bump and a re-pin (below).
+owner decides. In the `self_test`, both answers use the required word: `good`
+for a record the entry maps it to, `bad` for one it does not (a person whose
+role is `speaker` called a delegate). A missing exemption, or one that covers
+any record, then shows in the self-test and not on a case. Adding an exemption
+to a rubric already in use rewords a `question`: a version bump and a re-pin
+(below).
 
 How a case's verdict follows from its criteria: any checked `fail` →
 `fail`; every criterion a checked `pass` → `pass`; otherwise the case is

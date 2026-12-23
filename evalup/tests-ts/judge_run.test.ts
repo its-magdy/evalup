@@ -244,12 +244,12 @@ describe("TestRequiredWords", () => {
     if (example === undefined) throw new Error("docs/rubric-format.md: no folded no_unsupported_claim example");
     const dir = join(fx.tmp, "rubrics");
     mkdirSync(dir);
-    const side = (answer: string): string =>
-      `{ user: "who is Ana?", answer: "${answer}", response: { name: Ana, role: attendee } }`;
+    const side = (role: string): string =>
+      `{ user: "who is Ana?", answer: "Ana is a delegate.", response: { name: Ana, role: ${role} } }`;
     writeFileSync(join(dir, `${RID}.md`), [
       "---", `rubric_id: ${RID}`, "version: 1", "form: criteria", "calibration_notes: NOTES-MARK", "criteria:",
-      `${example}    rule: rule-mark`, "self_test:", `  good: ${side("Ana is a delegate.")}`,
-      `  bad: ${side("Ana is a delegate from Oslo.").replace(/ \}$/, ", fails: [no_unsupported_claim] }")}`,
+      `${example}    rule: rule-mark`, "self_test:", `  good: ${side("attendee")}`,
+      `  bad: ${side("speaker").replace(/ \}$/, ", fails: [no_unsupported_claim] }")}`,
       "---", "", "BODY-MARK", ""].join("\n"));
     const [rc, converted, proc] = await script("convert_suite.ts", "--rubrics-dir", dir);
     assertEqual(rc, 0, proc.stdout + proc.stderr);

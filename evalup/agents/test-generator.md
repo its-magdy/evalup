@@ -136,13 +136,15 @@ Rules:
    `form: criteria` rubric with its `self_test`, written per
    `${CLAUDE_PLUGIN_ROOT}/docs/rubric-format.md` §The criteria form.
    A criterion that checks the answer's people, names or facts against the
-   data names, in its `question`, every word a `business_rules` entry makes
-   the app use where its data uses another, and the limit, as that section
-   words it: the word only, for the records the entry maps it to. Without it
-   a correct answer fails: the judge sees neither the profile nor the
-   rubric's notes, body or `rule:` tag. Take the pair from the entry's `rule`
-   and `quote`, never from the app's source (rule 4), and use the required
-   word in both `self_test` answers.
+   data names, in its `question`, every word or phrase a `business_rules`
+   entry makes the app use where its data uses another, and the limit, as
+   that section words it: the word only, for the records the entry maps it
+   to. Without it a correct answer fails: the judge sees neither the profile
+   nor the rubric's notes, body or `rule:` tag. Take the pair from the entry's `rule`
+   and `quote`, never from the app's source (rule 4) or its answers; an entry
+   with a `contradiction:` exempts nothing. Use the required word in both
+   `self_test` answers: `good` for a record the entry maps it to, `bad` for
+   one it does not.
 6. INV/DIR variants: derive perturbed copies of a parent case
    (paraphrase/typos/irrelevant detail) with `test_type: INV`,
    `metamorphic_parent` set, and the same expectations — no new labeling, which
