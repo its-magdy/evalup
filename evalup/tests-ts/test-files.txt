@@ -49,6 +49,7 @@ tests-ts/run_cases_b.test.ts
 tests-ts/run_cases_c.test.ts
 tests-ts/run_cases_d.test.ts
 tests-ts/run_history.test.ts
+tests-ts/run_resume_scorer_errors.test.ts
 tests-ts/run_shared_trace.test.ts
 tests-ts/score_cost.test.ts
 tests-ts/score_cost_b.test.ts

@@ -18,7 +18,7 @@ CPython 3.11's `re`.
 `schema_version` are still 1, so a 0.3.0 baseline, sealed holdout, replay
 record or history series still compares there. (0.5.0 moves `scoring_version`
 to 2 on purpose, for an exec app's exit-0 error, and 0.6.0 to 3: older runs still verify and
-gate by themselves; a comparison with one, or resuming one, is refused; CHANGELOG.) A 0.3.0
+gate by themselves, except one cut off or resumed that #298's checks now fail; a comparison with one, or resuming one, is refused; CHANGELOG.) A 0.3.0
 run verifies and gates under 0.4.0, and a 0.4.0 run gated against a 0.3.0 baseline gets what the
 Python gives. What 0.4.0 changed on purpose since 0.3.0 is in the
 CHANGELOG, not here: new commands (`sim-run` was not one, so

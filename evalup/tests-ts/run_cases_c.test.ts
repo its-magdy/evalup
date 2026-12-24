@@ -809,8 +809,10 @@ describe("TestCanariesAndRepeats", () => {
     const proc = await verifyRun(fx.outDir());
     assertEqual(proc.code, 6, proc.stdout + proc.stderr);
     const problems = getIn(loads(proc.stdout), "missing_artifacts") as JsonValue[];
-    assertEqual(problems.length, 1, pyRepr(problems));
+    // The second is c-app, which the abort never sent: without the abort's status, a case is missing (#298).
+    assertEqual(problems.length, 2, pyRepr(problems));
     assertIn("canary c-canary scored fail", problems[0]);
+    assertIn("1 of the 2 cases in manifest.yaml", problems[1]);
     // ...which is what closes gate on it, and its canary line makes no "not verified" claim about a canary that in
     // fact failed.
     const gate = await gateRun(fx.outDir());

@@ -1716,6 +1716,23 @@ export function rollUp(layers: PyDict<unknown>, skippedReason: unknown): string 
   return UNSCORED;
 }
 
+/** scorer_errors_on_rows: the failed scorer calls a verdict.json's own rows show, over its repeats and turns: one per
+ * `error` row, except that one failed normalizer is copied onto every trajectory row of its turn. */
+export function scorerErrorsOnRows(verdict: Obj): number {
+  const repeats = pyIter(or(aget(verdict, "repeats"), []));
+  let failed = 0;
+  for (const attempt of repeats.length > 0 ? repeats : [verdict]) {
+    const unread = new Set<string>();
+    for (const [name, row] of items(orDict(aget(attempt, "layers")) as Dict)) {
+      if (!pyEq(aget(row, "verdict"), LAYER_ERROR)) continue;
+      if (pyEq(aget(row, "scorer"), "normalize_trace.py")) unread.add(name.slice(0, -baseName(name).length));
+      else failed += 1;
+    }
+    failed += unread.size;
+  }
+  return failed;
+}
+
 /** fold_repeats: SS5.5's fold of k repeat verdicts into one case verdict. */
 export function foldRepeats(vals: readonly unknown[]): unknown {
   if (vals.length === 1) return vals[0];
@@ -3334,6 +3351,7 @@ export class Runner {
     this.log("case_start", new PyDict<unknown>([["case_id", caseId], ["k", sub(this.plan, "k")]]));
 
     const scratches: string[] = [];
+    const errorsBefore = this.scorerErrors;
     let verdict: Obj;
     try {
       const skip = this.skipReason(case_);
@@ -3388,6 +3406,9 @@ export class Runner {
         ((get(a, "turns") ?? [a]) as Obj[]).some((t) => truthy(get(sub(t, "record") as Obj, "trace_unsettled")))));
       verdict.set("repeated_5xx", skip ? null : repeated5xx(attempts));
       verdict.set("same_4xx", skip ? null : same4xx(attempts));
+      // Failed scorer calls no row shows: a turn a restart dropped, a row a shared trace id replaced (#298).
+      const dropped = this.scorerErrors - errorsBefore - scorerErrorsOnRows(verdict);
+      if (dropped > 0) verdict.set("scorer_errors_dropped", dropped);
       this.recordRoutingRow(verdict);
       atomicWriteJson(osPath.join(caseDir, "verdict.json"), verdict);
     } finally {
@@ -4120,6 +4141,8 @@ export class Runner {
       this.recordRoutingRow(verdict as Obj);
       if (!pyEq(sub(verdict, "verdict"), SKIPPED)) this.attempted += 1;
       if (this.crashedOnDisk(case_)) this.crashes += 1;
+      const dropped = get(verdict as Dict, "scorer_errors_dropped");
+      this.scorerErrors += scorerErrorsOnRows(verdict as Obj) + (isInt(dropped) ? Number(dropped) : 0);
     }
     this.refreshDerived();
     return new Set(this.verdicts.map((v) => sub(v, "case_id") as string));
@@ -4305,7 +4328,9 @@ export class Runner {
   finalize(aborted: [string, number, string] | null): number {
     let [status, code] = aborted === null ? ["ok", EXIT_OK] as const : [aborted[0], aborted[1]] as const;
     this.scoreRunLevel();
-    const missing = verifyRunDir(this.out);
+    // The check reads the run-level scorers' errors off disk; the status stays "running" until it passes.
+    this.writeResults();
+    const missing = verifyRunDir(this.out, aborted !== null);
     if (missing.length > 0) {
       status = "incomplete";
       code = EXIT_INCOMPLETE;
@@ -4473,8 +4498,9 @@ function getsize(path: string): number {
   return statSync(path).size;
 }
 
-/** verify_run_dir: the list of missing or inconsistent artifacts. Empty == complete. */
-export function verifyRunDir(outDir: string): string[] {
+/** verify_run_dir: the list of missing or inconsistent artifacts. Empty == complete. `aborted`: the caller is ending
+ * the run early, so results.json does not say so yet. */
+export function verifyRunDir(outDir: string, aborted = false): string[] {
   const missing: string[] = [];
   const docs = new PyDict<unknown>();
   for (const name of REQUIRED_ALWAYS) {
@@ -4577,7 +4603,56 @@ export function verifyRunDir(outDir: string): string[] {
 
   const results = get(docs, "results.json");
   if (results !== null && rows !== null) missing.push(...checkResultsJson(results, cases, sealed));
+  const summary = orDict(aget(or(results, emptyDict()), "summary"));
+  const planned = aget(manifest, "cases");
+  if (isList(planned) && !aborted && !inSeq(aget(summary, "status"), ["aborted_canary", "aborted_infra"])) {
+    // Counted, never named: an unfinished holdout case has no verdict.json to say it is sealed.
+    const unfinished = planned.filter((c) => !(isDict(c) && cases.has(get(c, "id") as string))).length;
+    if (unfinished > 0) {
+      missing.push(`cases/ (${unfinished} of the ${planned.length} cases in manifest.yaml have no readable verdict.json)`);
+    }
+  }
+  if (pyIn("scorer_errors", summary)) {
+    const reports = ([["routing_report.json", routingScorable], ["reliability.json", pyLess(1, k)],
+      ["comparison.json", truthy(aget(manifest, "baseline_verdicts"))]] as const)
+      .filter(([, expected]) => expected).map(([name]) => osPath.join(outDir, name));
+    const recorded = recountScorerErrors(cases, reports);
+    const said = get(summary as Dict, "scorer_errors");
+    // Fewer only: through 0.5.1 a dropped error was counted in the summary and recorded nowhere else.
+    if (!isInt(said) || said < recorded) {
+      missing.push(`results.json (summary.scorer_errors is ${pyRepr(said)}; the run directory records ${recorded})`);
+    }
+  }
   return missing;
+}
+
+/** --verify's own recount of summary.scorer_errors: the cases' failed scorer calls, then the run-level reports'. */
+function recountScorerErrors(cases: PyDict<JsonValue>, reports: readonly string[]): number {
+  let total = 0;
+  for (const verdict of values(cases)) {
+    const dropped = aget(verdict, "scorer_errors_dropped");
+    if (isInt(dropped) && dropped > 0) total += Number(dropped);
+    const repeats = aget(verdict, "repeats");
+    const calls = new Set<string>();
+    for (const [n, scored] of (isList(repeats) && repeats.length > 0 ? repeats : [verdict]).entries()) {
+      const layers = isDict(scored) ? get(scored, "layers") : null;
+      for (const [name, row] of isDict(layers) ? items(layers) : []) {
+        if (!isDict(row) || !pyEq(get(row, "verdict"), LAYER_ERROR)) continue;
+        // One normalizer call fails every trajectory row of its turn; every other scorer owns one row.
+        const turn = name.includes(".") ? name.slice(0, name.indexOf(".")) : "";
+        calls.add(`${n} ${pyEq(get(row, "scorer"), "normalize_trace.py") ? `${turn} trace` : name}`);
+      }
+    }
+    total += calls.size;
+  }
+  for (const path of reports) {
+    try {
+      if (pyEq(aget(readJson(path), "verdict"), LAYER_ERROR)) total += 1;
+    } catch (e) {
+      if (!(isOSError(e) || e instanceof PyValueError || e instanceof PyAttributeError)) throw e;
+    }
+  }
+  return total;
 }
 
 /** str(exc) for the OSError or ValueError a read raised, or null for any other exception. */

@@ -482,7 +482,7 @@ Each scorer is a subprocess (`_common.scriptArgv`: Bun on
   it for rollup; it invents no fields and drops none.
 - Exit 2 → layer verdict `error`, with `scorer`, `argv`, and the scorer's
   `error` string recorded. The case rolls up to `unscored`. Increment
-  `summary.scorer_errors`. The run **continues** but exits 7 at the end (§11).
+  `summary.scorer_errors` per call. The run **continues** but exits 7 (§11).
 - Timeout or unparseable stdout → same as exit 2, with the reason recorded.
 
 ### 5.2 `score_routing.ts` is run-level
@@ -995,18 +995,15 @@ The plan's `gate` field is recorded in the manifest and otherwise unused here.
 2. Walk `<out>/cases/`. A case with a parseable `verdict.json` is **done** and is
    not re-invoked. A case directory without one is deleted and re-run. A
    conversation is one unit: an unfinished one is redone from turn 1.
-3. Rebuild the in-memory verdict list from those directories, then rewrite
-   `verdicts.jsonl` and `verdicts_for_stats.jsonl` from it (§9) before invoking
-   anything.
+3. Rebuild the verdict list and `scorer_errors` from those directories, then
+   rewrite `verdicts.jsonl` and `verdicts_for_stats.jsonl` (§9) before
+   invoking anything.
 4. If an adopted case is a **canary that scored `fail`**, stop here: exit 4,
    `summary.status: "aborted_canary"`, no case invoked (the health check was
-   made; a down app is exit 3 first). The verdict
-   is on disk and would be adopted again; fix the drift and start a new run
-   id.
+   made; a down app is exit 3 first). Fix the drift and start a new run id.
 5. Continue with the first not-done case in plan order.
 
-Without `--resume`, a non-empty `--out` is exit 2. The runner never silently
-merges into or overwrites an existing run.
+Without `--resume`, a non-empty `--out` is exit 2.
 
 ---
 
@@ -1095,10 +1092,10 @@ skipped case has a `verdict.json` and a row but is not attempted (§10).
 Checks 3 and 4 are derivable from the tree alone, so `--verify` runs them.
 `infra_rate` is recounted too, on runs that carry `summary.repeated_5xx`,
 and `uniform_4xx` (from `same_4xx`) and `unsettled_traces` on runs that carry
-them. The run-time bookkeeping counters (`attempted`, `crash_rate`,
-`scorer_errors`) are **not** recounted. One consistency rule rides along:
-`summary.status: "ok"` beside a canary whose `verdict.json` says `fail` is a
-discrepancy.
+them. `scorer_errors` may not be below the count on disk, and each manifest
+case needs a `verdict.json` unless the run aborted. `attempted` and
+`crash_rate` are **not** recounted. `summary.status: "ok"` beside a canary
+whose `verdict.json` says `fail` is a discrepancy.
 
 Any discrepancy → the missing/mismatched items are written to
 `results.json.summary.missing_artifacts`, printed as JSON on stdout, and the
@@ -1192,6 +1189,7 @@ JSON bytes in a `.yaml` file.
  "repeated_5xx": null,                // or {"status": 500, "attempts": 4}: the same 5xx on every attempt (§7);
                                       // a conversation's adds "turn"
  "same_4xx": null,                    // or 403: the one 4xx every request of the case got (§7)
+                                      // "scorer_errors_dropped": 1, only if a failed call has no row
  "notes": ""}                         // free text; runner writes "", humans may edit
 ```
 
