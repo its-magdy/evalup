@@ -292,6 +292,50 @@ describe("TestVerifyRecountsScorerErrors", () => {
     }
   });
 
+  test("a malformed results.json beside an intact verdicts.jsonl is reported, not crashed on", async () => {
+    answers(() => [200, pd({ message: "ok" }), {}]);
+    await straight([ask("c-0001", "one"), ask("c-0002", "two")]);
+    const changed = (change: (results: Dict) => void): string => {
+      const results = readRun(STRAIGHT, "results.json") as Dict;
+      change(results);
+      return dumps(results);
+    };
+    const rowsWith = (row: unknown): string => changed((r) => (at(r, "cases") as unknown[]).push(row));
+    const badRow = "results.json (1 of the 3 rows in cases are not objects with a case_id string)";
+    // The text of results.json, and the first problem --verify names.
+    const shapes: [string, string][] = [
+      ["[]", "results.json (not a JSON object: list)"],
+      ["1", "results.json (not a JSON object: int)"],
+      ["null", "results.json (not a JSON object: NoneType)"],
+      ['{"summary": "x"}', "results.json (summary is not an object: str)"],
+      ["{}", "results.json (no row for completed case c-0001)"],
+      [changed((r) => r.set("summary", [1])), "results.json (summary is not an object: list)"],
+      [changed((r) => r.delete("summary")), "results.json (summary.n is None; the case directories count 2)"],
+      [changed((r) => dict(r, "summary").set("canaries", "x")),
+        "results.json (summary.canaries is 'x'; the case directories count {'n': 0, 'passed': 0})"],
+      [changed((r) => r.set("cases", 1)), "results.json (cases is not a list: int)"],
+      [changed((r) => r.set("cases", pd({ "c-0001": "pass" }))), "results.json (cases is not a list: dict)"],
+      [rowsWith("c-0001"), badRow],
+      [rowsWith(null), badRow],
+      [rowsWith(pd({ verdict: "pass" })), badRow],
+      [rowsWith(pd({ case_id: ["c-0001"] })), badRow],
+    ];
+    const path = join(fx.outDir(STRAIGHT), "results.json");
+    await subTests(([text]) => text.slice(0, 40), shapes, async ([text, want]) => {
+      writeFileSync(path, text);
+      const proc = await run([...cli(RUNNER), "--verify", fx.outDir(STRAIGHT)]);
+      assertEqual([proc.code, at(stdoutJson(proc.stdout), "missing_artifacts", 0)], [6, want]);
+      assertNotIn("internal error", proc.stdout + proc.stderr);
+      assertNotIn("    at ", proc.stderr);
+      assertEqual(readText(path), text);
+    });
+    // The gate runs the same check.
+    writeFileSync(path, '{"summary": "x"}');
+    const gate = await run([...cli(join(SCRIPTS, "gate.ts")), fx.outDir(STRAIGHT)]);
+    assertNotIn("internal error", gate.stdout + gate.stderr);
+    assertTrue(gate.code !== 0);
+  }, 60_000);
+
   test("a lost case directory is counted, and a manifest that lists no cases is not judged", async () => {
     answers(() => [200, pd({ message: "ok" }), {}]);
     await straight([ask("c-0001", "one"), ask("c-0002", "two")]);

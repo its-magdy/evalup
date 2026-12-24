@@ -125,6 +125,9 @@ says when a release bumps it.
 - **`run-cases --verify` fails a run cut off with cases left to finish**
   (#298): it compares the finished cases with the manifest's list. A run stopped by a canary or
   the infra limit still verifies.
+- **`run-cases --verify` reports a malformed `results.json`** (#298), such as
+  `[]` or a `summary` that is not an object, as an incomplete run (exit 6). It
+  crashed with an internal error and exit 1.
 
 ## [0.5.1] — 2026-12-24
 

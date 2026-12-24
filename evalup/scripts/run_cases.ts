@@ -4602,7 +4602,7 @@ export function verifyRunDir(outDir: string, aborted = false): string[] {
   }
 
   const results = get(docs, "results.json");
-  if (results !== null && rows !== null) missing.push(...checkResultsJson(results, cases, sealed));
+  if (docs.has("results.json") && rows !== null) missing.push(...checkResultsJson(results, cases, sealed));
   const block = isDict(results) ? get(results as Dict, "summary") : null;
   const summary: Dict = isDict(block) ? block : emptyDict();
   const planned = aget(manifest, "cases");
@@ -4663,8 +4663,22 @@ function excText(e: unknown, path: string): string | null {
   return null;
 }
 
+/** Why results.json cannot be compared with the tree at all, or null. An absent or empty part is not named here: the
+ * comparison reports it. No value is quoted: a row may name a sealed case. */
+function resultsShapeProblem(results: unknown): string | null {
+  if (!isDict(results)) return `results.json (not a JSON object: ${pyTypeName(results)})`;
+  const summary = get(results as Dict, "summary");
+  if (truthy(summary) && !isDict(summary)) return `results.json (summary is not an object: ${pyTypeName(summary)})`;
+  const rows = or(get(results as Dict, "cases"), []);
+  if (!isList(rows)) return `results.json (cases is not a list: ${pyTypeName(rows)})`;
+  const bad = rows.filter((row) => !isDict(row) || !isStr(get(row, "case_id"))).length;
+  return bad > 0 ? `results.json (${bad} of the ${rows.length} rows in cases are not objects with a case_id string)` : null;
+}
+
 /** check_results_json: SS9(c) check 4. Only what is derivable from the tree. */
 export function checkResultsJson(results: unknown, cases: PyDict<JsonValue>, sealedIn: PySet | null = null): string[] {
+  const malformed = resultsShapeProblem(results);
+  if (malformed !== null) return [malformed];
   const problems: string[] = [];
   const shown = new PyDict<unknown, PyKey>();
   for (const row of pyIter(or(aget(results, "cases"), []))) shown.set(aget(row, "case_id") as PyKey, row);
@@ -4736,7 +4750,7 @@ export function checkResultsJson(results: unknown, cases: PyDict<JsonValue>, sea
   const seen = orDict(aget(summary, "canaries"));
   const want = new PyDict<unknown>([["n", canaries.length],
     ["passed", canaries.filter((v) => pyEq(aget(v, "verdict"), PASS)).length]]);
-  if (!pyEq([aget(seen, "n"), aget(seen, "passed")], [want.get("n"), want.get("passed")])) {
+  if (!isDict(seen) || !pyEq([aget(seen, "n"), aget(seen, "passed")], [want.get("n"), want.get("passed")])) {
     problems.push(`results.json (summary.canaries is ${pyRepr(seen)}; the case directories count ${pyStr(want)})`);
   }
   return problems;
