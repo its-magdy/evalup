@@ -509,8 +509,8 @@ repeat counts is refused, as is a diff of judge passes by different judges.
   recorded.
 - **Never-live protection reads labels; it does not block calls.** Under
   `environment.kind: live-*`, a case that names a `never-live` tool is
-  skipped, and `validate-cases --adapter` and the gate's first line say so. A
-  case that does not name the tool is sent, and nothing in evalup stops the
+  skipped: `validate-cases --adapter` names each one, and an open gate's first
+  line counts every skipped case. A case that does not name the tool is sent, and nothing in evalup stops the
   app from calling it. Block the call in the app, or run against stubs.
 - **Conversations are slow and look worse.** Every turn waits for trace
   quiescence (3 s or more when traces come from a store; none for

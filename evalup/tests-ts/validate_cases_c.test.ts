@@ -435,6 +435,21 @@ describe("TestAdapterCrossCheck", () => {
     });
   });
 
+  test("test_a_kind_read_from_the_environment_may_turn_out_live", async () => {
+    // The runner resolves ${REF}; the validator cannot, so it says "whenever", and --strict leaves it a WARN.
+    const cases = [naming({ args: { send_email: { to: "present" } } }),
+      naming({ tools: { forbidden: ["send_email"] } }, "billing-sealed-0000beef", { split: ["holdout"] })];
+    for (const flags of [[], ["--strict"]]) {
+      const [, out] = await fx.validate(cases, ...adapter(LIVE("${EVAL_ENV_KIND}")), ...flags);
+      const found = findingsOf(out).filter((f) => f.get("code") === "never_live_will_skip");
+      assertEqual(found.map((f) => f.get("case_id")), ["billing-happy-0000abcd", null]);
+      for (const f of found) {
+        assertEqual(f.get("severity"), "WARN");
+        assertIn("resolves to live-*", msgOf(f));
+      }
+    }
+  });
+
   test("test_sealed_cases_the_never_live_gate_will_skip_are_a_count", async () => {
     // As #158: no sealed id and no tool.
     const sealed = (id: string): Dict => naming({ tools: { forbidden: ["send_email"] } }, id, { split: ["holdout"] });

@@ -638,9 +638,10 @@ export function conversationTurns(case_: PyDict<JsonValue>): [string, PyDict<Jso
   return out;
 }
 
-/** The strings in a list, or a bare string itself, NFC as the scorers compare them. */
+/** The strings in a list, a mapping's keys, or a bare string itself, NFC as the scorers compare them. */
 function toolNames(value: unknown): string[] {
-  return (Array.isArray(value) ? value : [value]).filter((t): t is string => typeof t === "string").map((t) => nfc(t));
+  const names: unknown[] = Array.isArray(value) ? value : isDict(value) ? [...value.keys()] : [value];
+  return names.filter((t): t is string => typeof t === "string").map((t) => nfc(t));
 }
 
 /** The tools a case names (#302): `available_tools`, and in its `expect` -- each turn's, for a conversation --
@@ -658,7 +659,7 @@ export function namedTools(case_: PyDict<JsonValue>): Set<string> {
     const anyOf = get(tools, "any_of");
     const lists = [get(tools, "subset"), get(tools, "order"), get(tools, "forbidden"),
       ...(Array.isArray(anyOf) ? anyOf : []), get(dictAt(expect, "authz"), "forbidden_tools"),
-      [...dictAt(expect, "args").keys()]];
+      dictAt(expect, "args")];
     for (const list of lists) for (const name of toolNames(list)) named.add(name);
   }
   return named;

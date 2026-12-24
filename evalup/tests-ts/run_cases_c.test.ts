@@ -76,7 +76,9 @@ describe("TestSkipGates", () => {
     // was not recognised, so the case was sent to a live app.
     const expects: Record<string, unknown>[] = [{ args: { send_email: { to: "present" } } },
       { args: { send_email: { calls: "all", to: "a@b.c" } } }, { authz: { forbidden_tools: ["send_email"] } },
-      { tools: { forbidden: ["send_email"] } }];
+      { tools: { forbidden: ["send_email"] } },
+      // Not a list, which nothing refuses: a mapping's keys, a bare string.
+      { tools: { subset: { send_email: true } } }, { tools: { forbidden: "send_email" } }];
     await subTests((e) => `expect=${pyRepr(pd(e))}`, expects, async (expect) => {
       fx.app.calls.length = 0;
       rmSync(fx.outDir(), { recursive: true, force: true });
