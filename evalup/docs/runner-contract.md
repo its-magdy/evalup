@@ -374,9 +374,9 @@ beyond the health check.
      with no list at the path, is `infra_incomplete` for the trace layers —
      never "called nothing".
    - `source: view-only|none`, **or** `correlation: none`, **or**
-     `convention != gen_ai` with no `mapping_shim` → **trace-less mode** for the
+     `convention != gen_ai` → **trace-less mode** for the
      whole run (`traces.collected: false` plus `disabled_layers` in the
-     manifest). Raw non-`gen_ai` spans never reach `normalize_trace.ts`.
+     manifest). A declared `traces.mapping_shim` is exit 3: not built.
 4b. **Conversation block** (docs/multi-turn.md §2): when the adapter declares
    `invocation.conversation`, check it — `style` one of
    `client-id|server-id|cookie|none` (`none` only beside `history`); `session_from` exactly one of `body` (a
@@ -958,8 +958,8 @@ text is never scanned for placeholders. Under `ag-ui`, `response.json`
 records `snapshot_seen`.
 
 **Traces per turn.** Each turn's trace is collected after its own quiescence
-wait (none for `traces.source: response`, which is read off the turn's own
-response) and read only by that turn's layers. When two turns of one attempt
+wait (none for `traces.source: response`) and read only by that turn's
+layers. When two turns of one attempt
 return the **same trace id**, every
 trace-dependent layer of the case (`TRAJECTORY_LAYERS`, `loops` included) is
 `unscorable` with that reason, and the turn read with the shared id reads no

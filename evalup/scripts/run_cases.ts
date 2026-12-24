@@ -1409,6 +1409,17 @@ export function refuseFunctionMode(invocation: unknown): void {
   }
 }
 
+/** refuse_mapping_shim: a declared traces.mapping_shim fails pre-flight (exit 3), before any app call. Nothing runs
+ * one, and raw spans of another convention read as a trace with no tool call (#299). */
+export function refuseMappingShim(traces: unknown): void {
+  if (!truthy(aget(orDict(traces), "mapping_shim"))) return;
+  preflightFail("adapter.traces.mapping_shim is declared, but evalup does not run one (it is not built), so the spans " +
+    "would be read unmapped and their tool calls missed. Delete the mapping_shim line, then either emit gen_ai.* " +
+    "spans from the app or its collector (execute_tool with gen_ai.tool.name) and declare convention: gen_ai; or, " +
+    "if the reply lists its tool calls, use traces.source: response; or keep the convention you have and run " +
+    "trace-less, with the trajectory layers off (adapter-contract.md, hard rule 5)");
+}
+
 /** send_exec: invocation.mode: exec, one process per call (scripts/_exec.ts). */
 export async function sendExec(spec: Obj, body: unknown, timeout: unknown): Promise<Obj> {
   let result: _exec.ExecResult;
@@ -2009,6 +2020,7 @@ export class Runner {
     const adapter = sub(this.plan, "adapter") as Dict;
     const rawInvocation = orDict(get(adapter, "invocation"));
     refuseFunctionMode(rawInvocation);
+    refuseMappingShim(get(adapter, "traces"));
     if (pyEq(aget(rawInvocation, "mode"), "exec")) {
       const problems = _exec.checkConfig(aget(rawInvocation, "exec"));
       if (problems.length > 0) preflightFail(problems.join("; "));
@@ -2306,7 +2318,7 @@ export class Runner {
 
     const traceless = inSeq(source, TRACELESS_TRACE_SOURCES) || !truthy(source)
       || inSeq(correlation, [null, "none"])
-      || (!pyEq(convention, "gen_ai") && !truthy(aget(traces, "mapping_shim")));
+      || !pyEq(convention, "gen_ai");
     if (traceless) {
       this.traceState.set("collected", false);
       this.traceState.set("disabled_layers", [...TRACE_DEPENDENT_LAYERS]);
@@ -2366,7 +2378,7 @@ export class Runner {
     if (inSeq(correlation, [null, "none"])) {
       return "traces.correlation: none -- heuristic matching forbidden (adapter hard rule 1)";
     }
-    return `traces.convention: ${pyStr(convention)} with no mapping_shim (adapter hard rule 5)`;
+    return `traces.convention: ${pyStr(convention)} ; only gen_ai spans are read (adapter hard rule 5)`;
   }
 
   /** safety_gates: SS4.5. Record what the environment forbids. */
@@ -3565,7 +3577,8 @@ export class Runner {
           const checks = orDict(aget(result, "checks"));
           trajectoryGap = `evalup normalize-trace reports status ${pyRepr(aget(result, "status"))} ` +
             `(spans_for_trace=${pyStr(aget(checks, "spans_for_trace"))}, ` +
-            `orphaned_parents=${pyLen(or(aget(checks, "orphaned_parents"), []))})`;
+            `orphaned_parents=${pyLen(or(aget(checks, "orphaned_parents"), []))})` +
+            (truthy(aget(checks, "no_gen_ai_note")) ? `: ${pyStr(aget(checks, "no_gen_ai_note"))}` : "");
           for (const name of TRAJECTORY_LAYERS) {
             if (live(name)) {
               layers.set(name, new PyDict<unknown>([["layer", name], ["verdict", INFRA_INCOMPLETE],

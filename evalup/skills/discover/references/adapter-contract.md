@@ -178,11 +178,8 @@ traces:
   # it as a finding with the unlock path (queryable exporter or trace-id echo).
   location: ${TRACE_URL_OR_PATH}
   convention: gen_ai | openinference | openllmetry-legacy   # declared, not guessed
-  mapping_shim: null           # REQUIRED when convention != gen_ai: path (relative
-                               # to the state location) of the script that rewrites
-                               # spans to gen_ai.* keys, run before normalize_trace.ts.
-                               # No shim declared -> trajectory layers stay off; raw
-                               # non-gen_ai spans are never fed to the normalizer.
+                               # Only gen_ai is read (hard rule 5). A trace with no
+                               # gen_ai.operation.name in it is INFRA_INCOMPLETE.
   correlation: traceparent-echo | response-field:<name> | none
                                # heuristic matching is FORBIDDEN.
                                # none: the app returns no trace id, so the runner
@@ -244,9 +241,8 @@ data:
    user message is skipped whatever the adapter says: the runner would send
    that message alone. (docs/multi-turn.md)
 4. Env-var refs unresolved at runtime → pre-flight failure before any spend.
-5. `traces.convention` other than `gen_ai` with no `traces.mapping_shim` →
-   trajectory layers disabled for the run (raw spans must never reach
-   `normalize_trace.ts`, which would silently produce empty trajectories).
+5. `traces.convention` other than `gen_ai` → trajectory layers disabled for
+   the run. A declared `traces.mapping_shim` is refused (exit 3): not built.
 
 ---
 
@@ -261,7 +257,7 @@ adapter fills the same table. `adapters/dotnet.md` is the first filling.
 | Capability | Adapter provides to core | adapter.yaml field(s) |
 |---|---|---|
 | **Invoke** | `send(text, persona) → {text, trace_id}` — a plain function/HTTP call, regardless of transport. One call per turn; a conversation's turns share one session the app keeps (hard rule 3). | `invocation.*` (`invocation.conversation` for conversations) |
-| **Traces** | a trace-id-addressable span tree in `gen_ai.*` keys (native or shimmed) | `traces.*` (`convention`, `mapping_shim`, `correlation`) |
+| **Traces** | a trace-id-addressable span tree in `gen_ai.*` keys | `traces.*` (`convention`, `correlation`) |
 | **Content capture** | on/off flag; when off, prose/arg fields are absent, not guessed | `traces` implies it; adapter's own toggle is out-of-band (see per-adapter doc) |
 | **Optimizable surfaces** | a list of `{id, path, kind}` the optimizer may edit. Whether an edit needs a rebuild is not a field: discover records that cost in `findings.md`, and optimize asks the user to rebuild and restart | `prompts[]` |
 | **Seed / reset / snapshot** | *(RESERVED — declared, never called; no state-diff scorer exists, so filling this row changes no verdict. Drive them out of band.)* | `environment.seed` / `.reset` / `.snapshot_state` |

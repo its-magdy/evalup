@@ -491,6 +491,24 @@ describe("TestPreflight", () => {
       });
   });
 
+  test("test_a_declared_mapping_shim_is_refused_before_any_call", async () => {
+    // #299: nothing runs one. Accepting it fed raw spans to the normalizer, and a forbidden call passed.
+    const spans = join(fx.tmp, "spans.json");
+    writeFileSync(spans, "[]");
+    for (const convention of ["openinference", "gen_ai"]) {
+      const plan = makePlan(fx.state, fx.app.baseUrl);
+      setIn(plan, "adapter", "traces", { source: "otlp-file", location: spans, convention,
+        correlation: "traceparent-echo", mapping_shim: "shim/does-not-exist.py" });
+      for (const extraArgv of [[], ["--dry-run"]]) {
+        const [rc, payload, proc] = await fx.invoke(plan, { extraArgv });
+        assertEqual(rc, 3, proc.stdout + proc.stderr);
+        assertIn("mapping_shim", getIn(payload, "error"));
+        assertIn("traces.source: response", getIn(payload, "error"));
+      }
+    }
+    assertEqual(fx.app.calls, []);
+  });
+
   test("test_non_gen_ai_convention_without_a_shim_is_trace_less", async () => {
     // Adapter hard rule 5: raw non-gen_ai spans never reach the normalizer, which would silently produce empty
     // trajectories.

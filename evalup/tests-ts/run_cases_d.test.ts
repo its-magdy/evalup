@@ -650,6 +650,29 @@ describe("TestTrajectoryLayers", () => {
     assertEqual(getIn(verdict, "layers", "trajectory", "verdict"), "infra_incomplete");
     assertEqual(getIn(verdict, "verdict"), "infra_incomplete");
   });
+
+  test("test_a_trace_with_no_gen_ai_span_never_passes_a_forbidden_tool", async () => {
+    // #299: the app called refund_order, in openinference spans under `convention: gen_ai`. Every trace layer says it
+    // could not read the trace, and the reason reaches the reader.
+    const tool = span(TRACE_ID, "aaaaaaaaaaaaaaa1", "execute_tool", "refund_order");
+    tool.set("attributes", pd([{ key: "openinference.span.kind", value: { stringValue: "TOOL" } },
+      { key: "tool.name", value: { stringValue: "refund_order" } }]));
+    writeFileSync(spansPath(), dumps(otlp([tool])));
+    const c = makeCase("c-0001");
+    setIn(c, "expect", "tools", { forbidden: ["refund_order"] });
+    setIn(c, "expect", "args", { refund_order: { id: "present" } });
+    setIn(c, "expect", "authz", { forbidden_tools: ["refund_order"] });
+    const plan = tracedPlan([c]);
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    for (const name of ["trajectory", "tool_selection", "loops", "authz"]) {
+      assertEqual(getIn(verdict, "layers", name, "verdict"), "infra_incomplete", name);
+      assertIn("gen_ai.operation.name", getIn(verdict, "layers", name, "reason"), name);
+    }
+    assertEqual(getIn(verdict, "verdict"), "infra_incomplete");
+    assertEqual(getIn(fx.read("results.json"), "summary", "infra_rate"), 1);
+  });
 });
 
 describe("TestReliability", () => {

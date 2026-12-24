@@ -494,7 +494,7 @@ export function priceRun<K extends PyKey, V>(
       "no cases/<id>/trajectory.json in this run: runner-contract.md SS6 " +
         "writes it only when a trace was collected, so a trace-less run " +
         "(adapter traces.source view-only/none, correlation: none, or a " +
-        "non-gen_ai convention with no mapping_shim) records no token " +
+        "convention other than gen_ai) records no token " +
         "count anywhere. Latency below is unaffected.",
     );
     return [null, block];
@@ -513,7 +513,7 @@ export function priceRun<K extends PyKey, V>(
         "non-negative whole number (a fractional float, a negative, a " +
         "string), so the dollar total is withheld: pricing those calls at " +
         "zero would read exactly like a cheap run. The token totals above " +
-        "EXCLUDE them. Fix the exporter or the traces.mapping_shim.",
+        "EXCLUDE them. Fix the exporter.",
     );
     return [null, block];
   }

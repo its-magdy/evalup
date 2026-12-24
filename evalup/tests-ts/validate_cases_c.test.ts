@@ -564,6 +564,16 @@ describe("TestAdapterCrossCheck", () => {
     });
   });
 
+  test("test_a_declared_mapping_shim_is_an_error", async () => {
+    // #299: nothing runs one, and the runner refuses it at pre-flight.
+    const traces = { source: "otlp-file", correlation: "traceparent-echo", convention: "openinference" };
+    const finding = await fx.assertFinds("mapping_shim_not_built", [goodCase()],
+      adapter({ invocation: {}, traces: { ...traces, mapping_shim: "shim.py" } }));
+    assertIn("exit 3", finding.get("message"));
+    const [, out] = await fx.validate([goodCase()], ...adapter({ invocation: {}, traces: { ...traces, mapping_shim: null } }));
+    assertNotIn("mapping_shim_not_built", fx.codes(out));
+  });
+
   test("test_no_flag_checks_nothing_and_a_bad_file_exits_2", async () => {
     const c = goodCase(undefined, { expect: { route: "billing", clarify_ok: true, answer: { must_contain: ["x"] } } });
     let [rc, out] = await fx.validate([c]);

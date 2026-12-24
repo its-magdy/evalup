@@ -3,7 +3,7 @@
 // twin.
 //
 // Where the port differs in form, not in result:
-//   - The input is any JSON a mapping_shim emitted, and the Python probes it with `in`, `.get`, iteration and `int()`
+//   - The input is any JSON an exporter or a converter emitted, and the Python probes it with `in`, `.get`, iteration and `int()`
 //     the way Python defines them on every type: `"x" in v` is a key test on a dict, an element test on a list and a
 //     substring test on a str; iterating a dict gives its keys and a str its characters; `int()` truncates a float.
 //     The local helpers below (pyIn, pyGet, pyIter, pyIndex, pyInt) do the same, and raise where Python raises, so a
@@ -273,7 +273,7 @@ export function main(argv: string[]): number {
     description:
       "Normalize OTel gen_ai.* spans (OTLP JSON) into an " +
       "evalup trajectory, with transport-integrity checks. " +
-      "Other conventions need an adapter mapping_shim first.",
+      "Spans in any other convention are reported incomplete, never read.",
   });
   addVersionFlag(ap);
   ap.addArgument("spans_file", {
@@ -448,11 +448,27 @@ export function main(argv: string[]): number {
       "unnamed_tool_note",
       `${unnamed.length} execute_tool span(s) carry no gen_ai.tool.name, ` +
         "so the tool they called cannot be checked against any expected " +
-        "or forbidden tool -- the instrumentation (or the adapter's " +
-        "mapping_shim) records the tool name under another attribute",
+        "or forbidden tool -- the instrumentation records the tool name " +
+        "under another attribute",
     );
   }
-  const incomplete = spans.length === 0 || orphans.length > 0 || unnamed.length > 0;
+  // Spans with no gen_ai operation among them say nothing about tool calls: an empty list is not "called nothing".
+  // The operation name is the test, not a gen_ai.* prefix: it is all the loops above read, and OpenLLMetry's spans
+  // carry other gen_ai.* keys beside tool spans of their own convention.
+  const unread = spans.length > 0 && !spans.some((s) => {
+    const op = pyGet(attrDict(s), "gen_ai.operation.name");
+    return isStr(op) && strip(op) !== "";
+  });
+  if (unread) {
+    checks.set(
+      "no_gen_ai_note",
+      `none of the trace's ${spans.length} span(s) carries gen_ai.operation.name, so none is in the gen_ai ` +
+        "convention and any tool call in them cannot be read -- the empty tool_calls list is not evidence that no " +
+        "tool was called. Emit gen_ai spans: execute_tool with gen_ai.tool.name per tool call, and invoke_agent " +
+        "per request, so one that calls no model or tool still reads as such",
+    );
+  }
+  const incomplete = spans.length === 0 || orphans.length > 0 || unnamed.length > 0 || unread;
 
   printStdout(
     dumps(
