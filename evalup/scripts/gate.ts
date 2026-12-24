@@ -128,7 +128,7 @@ export function latestRun(reportsDir: string, mode: string | null): string {
 
 const REQUIRED_COUNTS = ["n", "passes", "failures", "gating_failures"] as const;
 // May be absent (an older run), but never a string or a float.
-const OPTIONAL_COUNTS = ["unscored", "skipped", "scorer_errors", "repeated_5xx"] as const;
+const OPTIONAL_COUNTS = ["unscored", "skipped", "scorer_errors", "repeated_5xx", "unsettled_traces"] as const;
 
 /** count. */
 function count(summary: PyDict, key: string): Int {
@@ -389,6 +389,24 @@ export function runnerDiagnostic(response: JsonValue): string {
 
 export const PII_HINT = "set data.may_contain_pii: false in adapter.yaml to see the app's error text";
 
+/** Why normalize-trace could not read an infra_incomplete case's trace, from verdict.json, or null. The runner's own
+ * words, with no app text in them; any other layer's reason may quote the app and is left out. */
+function unreadTrace(runDir: string, row: PyDict): string | null {
+  const path = osPath.join(runDir, "cases", get(row, "case_id") as string, "verdict.json");
+  if (!pyEq(get(row, "verdict"), "infra_incomplete") || !osPath.isfile(path)) return null;
+  try {
+    const verdict = loads(decodeTextFile(readFileSync(path)));
+    const layers = isDict(verdict) ? get(verdict, "layers") : null;
+    for (const layer of isDict(layers) ? layers.values() : []) {
+      const reason = isDict(layer) ? get(layer, "reason") : null;
+      if (typeof reason === "string" && reason.startsWith("evalup normalize-trace reports status ")) return reason;
+    }
+  } catch {
+    // An unreadable verdict.json is --verify's to report.
+  }
+  return null;
+}
+
 /** infra_excerpts: "<case id> -- <what its response.json says>" for the first few infra cases, display only (the
  * verdicts, rates and the gate are untouched). Unless the manifest records `data_may_contain_pii: false`, only the
  * runner's own diagnostic is shown, and once, a hint to declare it when it is undeclared. None for a sealed run: its
@@ -402,6 +420,8 @@ export function infraExcerpts(runDir: string, results: PyDict): string[] {
   if (infra.length === 0) return [];
   const pii = piiRecorded(runDir);
   const lines = infra.slice(0, EXCERPT_CASES).map((row) => {
+    const unread = unreadTrace(runDir, row);
+    if (unread !== null) return `${pyStr(get(row, "case_id"))} \u2014 ${asData(unread)}`;
     const response = infraResponse(runDir, row);
     return `${pyStr(get(row, "case_id"))} \u2014 ` + (pii === false ? asData(errorText(response))
       : `${asData(runnerDiagnostic(response))}; app error text withheld (data.may_contain_pii is not false)`);
@@ -749,6 +769,7 @@ export function evaluate(
   facts.set("infra_errors", count(summary, "infra_errors"));
   facts.set("repeated_5xx", count(summary, "repeated_5xx"));
   facts.set("uniform_4xx", uniform4xxFact(summary));
+  facts.set("unsettled_traces", count(summary, "unsettled_traces"));
   facts.set("infra_rate", infraRate);
   facts.set("crash_rate", get(summary, "crash_rate"));
   facts.set("scorer_errors", count(summary, "scorer_errors"));
@@ -906,6 +927,13 @@ export function render(
         "harness refused (same-origin/CSRF guard, auth) or misaddressed, " +
         "not the app's answer -- check invocation.headers, auth, " +
         "endpoint and request_body before reading these verdicts",
+    );
+  }
+  if (get(facts, "unsettled_traces")) {
+    lines.push(
+      `  ${f("unsettled_traces")} case(s) had a trace read at max_wait_s before the trace store was seen quiet: ` +
+        "a tool call exported later would be missed, so a forbidden one could pass -- raise " +
+        "traces.completeness.max_wait_s (above quiescence_ms), or give the run a store nothing else writes to",
     );
   }
   lines.push(...conversationLines(facts));

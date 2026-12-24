@@ -910,7 +910,16 @@ export function quotableSummary(results: PyDict<JsonValue>, refusal: (status: Js
 /** load_trajectory: the tool_calls list from a trajectory file. */
 export function loadTrajectory(path: string): PyDict<JsonValue>[] {
   let doc = loadJson(path);
-  if (isDict(doc) && isDict(get(doc, "trajectory"))) doc = get(doc, "trajectory");
+  if (isDict(doc) && isDict(get(doc, "trajectory"))) {
+    // The runner never scores one; a direct call must not either (#299).
+    if (pyEq(get(doc, "status"), "incomplete")) {
+      die(
+        `${path}: evalup normalize-trace reports status 'incomplete' (see its checks), so its tool-call list may ` +
+          "miss calls and scoring it would pass by omission",
+      );
+    }
+    doc = get(doc, "trajectory");
+  }
   if (!isDict(doc) || !Array.isArray(get(doc, "tool_calls"))) {
     die(`${path}: expected an object with a 'tool_calls' list ` + "(evalup normalize-trace output or a bare trajectory)");
   }
@@ -925,8 +934,7 @@ export function loadTrajectory(path: string): PyDict<JsonValue>[] {
           "expected-tool entry, so scoring it would pass by omission. " +
           "From a trace this means the execute_tool span lacks " +
           "gen_ai.tool.name (evalup normalize-trace reports it as " +
-          "checks.unnamed_tool_spans); fix the instrumentation or the " +
-          "adapter's mapping_shim",
+          "checks.unnamed_tool_spans); fix the instrumentation",
       );
     }
   });

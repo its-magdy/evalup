@@ -117,8 +117,8 @@ each behaviour arrived, so an app pinned to an older package reads differently.
   `ExportProcessorType = ExportProcessorType.Simple` (spans sent as each one
   ends) → 500–1000; the default batch → above its delay, e.g. 6000; a
   shorter delay → that plus ~1000, and never under 3000. A collector between
-  the app and the file adds its own batch timeout. Too low a value only
-  makes cases `infra_incomplete`, never a wrong pass or fail.
+  the app and the file adds its own batch timeout. Too low a value can miss a
+  late span, so a forbidden call in it passes; no value rules that out.
 
 ## Optimizable surfaces
 

@@ -214,8 +214,8 @@ A "no" is fine — see Read-only mode below.
 - Content capture off → enable it (env var or code), warn about the PII
   implications, record the answer as `data.may_contain_pii`.
 - No trace-ID echo → add `traceparent`, or a trace-id field, to the response.
-- Non-`gen_ai` trace convention → write the `traces.mapping_shim` and verify its
-  output on one live trace. No shim keeps the trajectory layers off.
+- Non-`gen_ai` trace convention → offer `gen_ai.*` spans from the app or its
+  collector, or `traces.source: response`; else the trajectory layers stay off.
 - No clean invocation path (auth walls) → add a test-mode entry point or an
   exec shim, and record which in adapter.yaml.
 - Prompts as string literals or f-strings → offer the one-time extraction

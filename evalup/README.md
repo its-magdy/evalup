@@ -513,10 +513,10 @@ repeat counts is refused, as is a diff of judge passes by different judges.
   line counts every skipped case. A case that does not name the tool is sent, and nothing in evalup stops the
   app from calling it. Block the call in the app, or run against stubs.
 - **Conversations are slow and look worse.** Every turn waits for trace
-  quiescence (3 s or more when traces come from a store; none for
+  quiescence (6 s by default when traces come from a store; none for
   `traces.source: response`), or `turn_delay_s` from the reply when that
   is longer.
-  20 conversations × 5 turns at `k=3` take about an hour, so a headless run
+  20 conversations × 5 turns at `k=3` take well over an hour, so a headless run
   needs several `wait_run.ts` waits of 540 s each. pass^k over every turn
   makes a conversation look worse by construction (four turns at 0.9 pass
   about 0.66 of the time), so `generate` writes conversations
@@ -555,10 +555,13 @@ repeat counts is refused, as is a diff of judge passes by different judges.
   (`promptfoo redteam`, <https://www.promptfoo.dev/docs/red-team/>), which
   are built for it.
 - **Runs are serial.** 100 cases × 3 repeats at 8 s a call is about 40
-  minutes, or ~45 with traces: after a single-turn case's repeats (and after
+  minutes, or ~50 with traces: after a single-turn case's repeats (and after
   each conversation turn) the runner waits for the trace store to go quiet
-  (`quiescence_ms`, 3 s by default). `traces.source: response` has no
+  (`quiescence_ms`, 6 s by default). `traces.source: response` has no
   store, so no wait.
+- **A span that lands after the read is missed.** The wait covers an OTel
+  SDK's 5 s batch delay, but no wait rules out a later span, and a forbidden
+  call in it passes. Set `quiescence_ms` above your slowest exporter's delay.
 - **Trace conventions move.** The OpenTelemetry `gen_ai.*` conventions are
   still Development status upstream, so `scripts/normalize_trace.ts` tracks a
   moving spec.

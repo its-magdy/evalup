@@ -294,7 +294,8 @@ export function caseUsage(runDir: string, caseId: string, row: unknown = null): 
   return trajectoryUsage(osPath.join(runDir, "cases", caseId, TRAJECTORY));
 }
 
-/** trajectory_usage(path): the LLM calls in one trajectory.json, or null when it is absent or unreadable. */
+/** trajectory_usage(path): the LLM calls in one trajectory.json, or null when it is absent, unreadable, or an
+ * incomplete trace with no call in it: nothing was read there, which is not zero tokens (#299). */
 export function trajectoryUsage(path: string): Call[] | null {
   const doc = readOptionalRunJson(path);
   if (doc === null) return null;
@@ -302,6 +303,7 @@ export function trajectoryUsage(path: string): Call[] | null {
   if (!isDict(trajectory)) return null;
   const calls: Call[] = [];
   const llmCalls = get(trajectory, "llm_calls");
+  if (pyEq(get(doc, "status"), "incomplete") && !truthy(llmCalls)) return null;
   for (const call of truthy(llmCalls) ? pyIter(llmCalls) : []) {
     if (!isDict(call)) continue;
     const u = get(call as Dict, "usage");
@@ -491,10 +493,11 @@ export function priceRun<K extends PyKey, V>(
     block.set("status", "unpriced");
     block.set(
       "reason",
-      "no cases/<id>/trajectory.json in this run: runner-contract.md SS6 " +
+      "no readable cases/<id>/trajectory.json in this run (absent, or of a " +
+        "trace evalup could not read): runner-contract.md SS6 " +
         "writes it only when a trace was collected, so a trace-less run " +
         "(adapter traces.source view-only/none, correlation: none, or a " +
-        "non-gen_ai convention with no mapping_shim) records no token " +
+        "convention other than gen_ai) records no token " +
         "count anywhere. Latency below is unaffected.",
     );
     return [null, block];
@@ -513,7 +516,7 @@ export function priceRun<K extends PyKey, V>(
         "non-negative whole number (a fractional float, a negative, a " +
         "string), so the dollar total is withheld: pricing those calls at " +
         "zero would read exactly like a cheap run. The token totals above " +
-        "EXCLUDE them. Fix the exporter or the traces.mapping_shim.",
+        "EXCLUDE them. Fix the exporter.",
     );
     return [null, block];
   }

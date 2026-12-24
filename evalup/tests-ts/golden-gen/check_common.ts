@@ -229,9 +229,12 @@ const show = (x: unknown): string => {
 // The golden was recorded from 0.3.0's Python, whose messages named the scripts `x.py`; they now name the
 // command a user types (`evalup x-y`, docs/python-differences.md item 22). Only _common's two such messages differ.
 const RENAMED_IN_MESSAGES = /\b(normalize_trace|make_plan)\.py\b/g;
+// Python's unnamed-call message also sent the reader to the adapter's mapping_shim, which nothing ran (#299).
+const SHIM_IN_MESSAGE = / or the adapter's mapping_shim/g;
 
 function compare(label: string, want: unknown, got: unknown): string[] {
-  const a = JSON.stringify(want).replace(RENAMED_IN_MESSAGES, (_m, n: string) => `evalup ${n.replace("_", "-")}`);
+  const a = JSON.stringify(want).replace(RENAMED_IN_MESSAGES, (_m, n: string) => `evalup ${n.replace("_", "-")}`)
+    .replace(SHIM_IN_MESSAGE, "");
   const b = JSON.stringify(got);
   return a === b ? [] : [`${label}\n    python: ${show(want)}\n    ts:     ${show(got)}`];
 }
