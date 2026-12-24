@@ -105,9 +105,10 @@ What can differ, and only this:
     large reply followed by a reset is read whole.
 15. **Hosts, proxies and schemes**: a non-ASCII host name is refused as
     `transport` by name; macOS and Windows system proxy settings are not
-    read (the `*_proxy` variables are). An app that redirects a request to
-    an `ftp:` URL reads as `transport` where Python followed the redirect
-    and fetched the file over FTP.
+    read (the `*_proxy` variables are). A redirect is followed only within
+    the request's own scheme, host and port, where Python followed it to
+    any host, `https:` and `ftp:` included, and sent the request's headers
+    along. The reply to any other redirect is the 3xx itself.
 16. **Timing**: where the outcome depended on a race (a close within
     ~100 µs of the TLS hello, EPIPE against ECONNRESET), evalup gives
     Python's usual outcome. A Ctrl-C is taken at the next wait, so it can

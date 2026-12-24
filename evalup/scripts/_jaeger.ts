@@ -13,7 +13,17 @@
 //
 // No CLI (a shared module, like _sse). urllib is _pyhttp.ts; fetch is async, as every network call is in Bun.
 import { BadJSON, loadsStrict } from "./_common.ts";
-import { HTTPError, PyOSError, Request, isHTTPException, isValueError, quote, urlopen, urlsplit } from "./_pyhttp.ts";
+import {
+  HTTPError,
+  PyOSError,
+  type Redirect,
+  Request,
+  isHTTPException,
+  isValueError,
+  quote,
+  urlopen,
+  urlsplit,
+} from "./_pyhttp.ts";
 import { type JsonValue, PyDict, get, isDict, isList, isStr, pyEq, truthy } from "./_pyjson.ts";
 import { cpSlice, pyStr, rstrip, splitlines, strip, utf8Decode } from "./_pystr.ts";
 
@@ -99,8 +109,9 @@ export function parse(text: string): JsonValue[] {
 export async function fetch(location: string, traceId: string, timeout: number = TIMEOUT_S): Promise<JsonValue[]> {
   const request = new Request(traceUrl(location, traceId), { headers: [["Accept", "application/json"]] });
   let raw: Buffer;
+  const redirects: Redirect[] = [];
   try {
-    const response = await urlopen(request, { timeout });
+    const response = await urlopen(request, { timeout, redirects });
     try {
       raw = await response.read(MAX_BYTES + 1);
     } finally {
@@ -125,7 +136,11 @@ export async function fetch(location: string, traceId: string, timeout: number =
             "the query service)",
         );
       }
-      throw new JaegerError(`query service answered HTTP ${exc.code}`);
+      const last = redirects.at(-1);
+      throw new JaegerError(
+        `query service answered HTTP ${exc.code}` +
+          (last === undefined || last.followed ? "" : `, a redirect to ${new URL(last.url).origin}, which evalup does not follow`),
+      );
     }
     if (exc instanceof PyOSError || isValueError(exc) || isHTTPException(exc)) {
       // HTTPException: not HTTP at all (a gRPC port), or a reply cut short (IncompleteRead) -- a failed read,

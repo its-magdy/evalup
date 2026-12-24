@@ -15,16 +15,16 @@
 //   4. http.client: the email.feedparser header rules (compat32), HTTPMessage, HTTPResponse (the reader),
 //      HTTPConnection / HTTPSConnection (the request writer, and the CONNECT tunnel).
 //   5. urllib.request: Request, the proxy environment, and the default opener's handlers (ProxyHandler,
-//      HTTP(S)Handler, HTTPRedirectHandler with 3.11's rules, HTTPErrorProcessor, HTTPDefaultErrorHandler,
-//      FTPHandler as far as its connect, UnknownHandler), then urlopen.
+//      HTTP(S)Handler, HTTPRedirectHandler with 3.11's rules but only within one origin, HTTPErrorProcessor,
+//      HTTPDefaultErrorHandler, UnknownHandler), then urlopen.
 //
 // Every network function is async (Bun has no blocking socket); names, order and control flow are otherwise
 // Python's. Allowed differences (docs/ts-port-handoff.md §4): the User-Agent is `evalup/<version>` (item 4), and
 // library text inside a message (DNS, TLS, an errno this module has no strerror for) is Bun's (item 3). Not
 // ported, and named where they would be: macOS / Windows system proxy settings (urllib reads them only when no
-// *_proxy variable is set), FileHandler and DataHandler (no evalup URL reaches them: run_cases allow-lists
-// http(s), _jaeger refuses any other scheme, and a redirect may only go to http, https or ftp), FTP past its TCP
-// connect, IDNA encoding of a non-ASCII host name.
+// *_proxy variable is set), FileHandler, FTPHandler and DataHandler (no evalup URL reaches them: run_cases
+// allow-lists http(s), _jaeger refuses any other scheme, and a redirect stays on its request's scheme), IDNA
+// encoding of a non-ASCII host name.
 import dns from "node:dns";
 import net from "node:net";
 import { Duplex } from "node:stream";
@@ -2248,6 +2248,30 @@ function parseProxy(proxy: string): [string | null, string | null, string | null
 interface Opener {
   context: SSLContext | null;
   proxies: Map<string, string>;
+  redirects: Redirect[];
+}
+
+/** One redirect a request met: what was asked, and where the reply pointed. */
+export interface Redirect {
+  status: number;
+  method: string;
+  /** Where it points: the URL without its query when followed, scheme://host[:port] when not. */
+  url: string;
+  followed: boolean;
+}
+
+/** [scheme, host, port] a request for `url` goes to, read by Request itself, so what is compared is what is dialled. */
+function originOf(url: string): [string, string, number | null] {
+  const req = new Request(url);
+  const [host, port] = splitport(lower(req.host ?? ""));
+  const scheme = req.type as string;
+  return [scheme, host, port ? Number(port) : scheme === "https" ? 443 : scheme === "http" ? 80 : null];
+}
+
+/** Do both URLs name one origin: the same scheme, host and port? */
+export function sameOrigin(a: string, b: string): boolean {
+  const [x, y] = [originOf(a), originOf(b)];
+  return x.every((part, i) => part === y[i]);
 }
 
 /** ProxyHandler.proxy_open(req, proxy, type): null to let the next handler open it. */
@@ -2357,7 +2381,9 @@ const INF_MSG =
   "The HTTP server returned a redirect error that would lead to an infinite loop.\n" +
   "The last 30x error message was:\n";
 
-/** HTTPRedirectHandler.http_error_302 (and 301, 303, 307, 308): the redirected response, or null. */
+/** HTTPRedirectHandler.http_error_302 (and 301, 303, 307, 308): the redirected response, or null. Unlike urllib, a
+ * redirect to another origin is never followed: every header of the request, credentials included, would go with
+ * it, and its reply would be read as the app's. It is the HTTPError of its own 30x instead. */
 async function httpError302(
   opener: Opener,
   req: Request,
@@ -2379,6 +2405,15 @@ async function httpError302(
   newurl = urlunparse(parts);
   newurl = quote(newurl, PUNCTUATION, "iso-8859-1");
   newurl = urljoin(req.fullUrl, newurl);
+  if (!sameOrigin(req.fullUrl, newurl)) {
+    const url = newurl.slice(0, newurl.indexOf(":")) + "://" + splituser(new Request(newurl).host ?? "")[1];
+    opener.redirects.push({ status: code, method: req.getMethod(), url, followed: false });
+    throw new HTTPError(req.fullUrl, code, msg, headers, fp);
+  }
+  // Where it points, without the query, which can hold what the app keeps private.
+  const url = urlunsplit([...urlsplit(newurl).tuple().slice(0, 3), "", ""] as [string, string, string, string, string]);
+  const met: Redirect = { status: code, method: req.getMethod(), url, followed: false };
+  opener.redirects.push(met);
   const next = redirectRequest(req, fp, code, msg, headers, newurl);
   let visited: Map<string, number>;
   if (req.redirectDict !== null) {
@@ -2390,6 +2425,7 @@ async function httpError302(
     visited = next.redirectDict = req.redirectDict = new Map<string, number>();
   }
   visited.set(newurl, (visited.get(newurl) ?? 0) + 1);
+  met.followed = true;
   await fp.read();
   fp.close();
   return open(opener, next, req.timeout);
@@ -2409,33 +2445,6 @@ async function httpResponse(opener: Opener, request: Request, response: HTTPResp
   return response;
 }
 
-/** FTPHandler.ftp_open, as far as its TCP connect (3.11 wraps any ftplib error in URLError(exp)). Reached only
- * through a redirect; the FTP protocol itself is not ported, so a server that accepts the connection is an
- * error here (named, transport) where Python would go on to log in. */
-async function ftpOpen(req: Request): Promise<HTTPResponse> {
-  let host = req.host;
-  if (!host) throw new URLError("ftp error: no host given");
-  const [h, p] = splitport(host);
-  const port = p === null ? 21 : Number(p);
-  host = unquote(splituser(h)[1]);
-  let address: string;
-  try {
-    idnaEncode(host); // gethostbyname's "et" with the idna codec
-    address = (await dns.promises.lookup(host, { family: 4 })).address;
-  } catch (err) {
-    if (err instanceof PyUnicodeError) throw err;
-    throw new URLError(err instanceof PyOSError ? err : gaiError(err));
-  }
-  let sock: PySocket;
-  try {
-    sock = await createConnection(address, port, req.timeout);
-  } catch (err) {
-    throw new URLError(err);
-  }
-  sock.close();
-  throw new URLError("ftp error: FTP is not supported by evalup's TypeScript urllib");
-}
-
 /** OpenerDirector._open's chains: ProxyHandler (order 100) for a proxied type, then the type's handler, then
  * UnknownHandler. */
 async function openChain(opener: Opener, req: Request): Promise<HTTPResponse> {
@@ -2447,8 +2456,7 @@ async function openChain(opener: Opener, req: Request): Promise<HTTPResponse> {
   }
   if (protocol === "http") return doOpen(opener, false, req);
   if (protocol === "https") return doOpen(opener, true, req);
-  if (protocol === "ftp") return ftpOpen(req);
-  // FileHandler and DataHandler are not ported (see the header); UnknownHandler for the rest.
+  // FileHandler, FTPHandler and DataHandler are not ported (see the header); UnknownHandler for the rest.
   throw new URLError(`unknown url type: ${protocol}`);
 }
 
@@ -2463,12 +2471,15 @@ async function open(opener: Opener, req: Request, timeout: Timeout): Promise<HTT
 }
 
 /** urllib.request.urlopen(url, data=None, timeout, context=None). An HTTPError is a reply (a status); any
- * other failure is raised as Python raises it. The response's body is read with `await response.read()`. */
+ * other failure is raised as Python raises it. The response's body is read with `await response.read()`. A redirect
+ * is followed only within the request's origin; each one met is appended to `redirects`. */
 export async function urlopen(
   url: string | Request,
-  opts: { data?: Buffer | null; timeout?: Timeout; context?: SSLContext | null } = {},
+  opts: { data?: Buffer | null; timeout?: Timeout; context?: SSLContext | null; redirects?: Redirect[] } = {},
 ): Promise<HTTPResponse> {
-  const opener: Opener = { context: opts.context ?? null, proxies: getproxiesEnvironment() };
+  const opener: Opener = {
+    context: opts.context ?? null, proxies: getproxiesEnvironment(), redirects: opts.redirects ?? [],
+  };
   let req: Request;
   if (typeof url === "string") {
     req = new Request(url, { data: opts.data ?? null });

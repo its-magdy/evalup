@@ -145,6 +145,16 @@ says when a release bumps it.
   include it. No gate and no verdict reads it, so `scoring_version` does not
   move for it.
 
+### Security
+
+- **A redirect to another host is no longer followed.** A request, with the
+  credentials your adapter puts on it, now goes only to the scheme, host and
+  port it was addressed to. A redirect anywhere else, `http` to `https`
+  included, is reported as the 3xx it is, for app calls, the health check and
+  the trace backend. If your app lives at the redirect's target, put that URL
+  in `invocation.base_url`. Redirects within the app are followed as before,
+  and `response.json` now lists them under `redirects`. No scoring change.
+
 ## [0.5.1] — 2026-12-24
 
 Pin it in CI with `EVALUP_REF: v0.5.1`. Guidance only (agents, skills

@@ -89,11 +89,13 @@ import {
   HTTPError,
   IncompleteRead,
   Request,
+  type Redirect,
   type SSLContext,
   TimeoutError,
   URLError,
   insecureContext,
   isHTTPException,
+  unquote,
   urlopen,
   urlsplit,
 } from "./_pyhttp.ts";
@@ -1375,6 +1377,22 @@ function headerPairs(headers: PyDict<unknown, PyKey>): [string, string][] {
   });
 }
 
+/** The reply's `redirects`, only when there were any: a reply without one is recorded as it always was. */
+function redirectRows(redirects: readonly Redirect[]): [string, unknown][] {
+  if (redirects.length === 0) return [];
+  return [["redirects", redirects.map((r) => new PyDict<unknown>([
+    ["status", r.status], ["method", r.method], ["url", r.url], ["followed", r.followed]]))]];
+}
+
+/** What a message adds when the last redirect of a reply was not followed, or "". */
+export function refusedRedirect(redirects: unknown): string {
+  const last = isList(redirects) ? (redirects.at(-1) as unknown as Obj | undefined) : undefined;
+  if (last === undefined || last.get("followed") !== false) return "";
+  return `it redirects to ${pyStr(last.get("url"))}, which evalup does not follow: a redirect is followed only ` +
+    "within the same scheme, host and port, so no credential leaves with it. If the app lives there, make that " +
+    "invocation.base_url";
+}
+
 /** send_http: one HTTP call. `sse` is the adapter's invocation.sse block when it declares response_format: sse. */
 export async function sendHttp(url: string, method: string, headers: PyDict<unknown, PyKey>, body: unknown,
   timeout: unknown, insecure: unknown, sse: Dict | null = null): Promise<Obj> {
@@ -1385,11 +1403,13 @@ export async function sendHttp(url: string, method: string, headers: PyDict<unkn
   let raw: Buffer;
   const responseHeaders = new PyDict<unknown>();
   let setCookies: string[];
+  const redirects: Redirect[] = [];
   try {
     // socket.settimeout's checks happen inside urlopen (create_connection), and what they raise is not an OSError,
     // so it leaves send_http as it came.
     const seconds = pySocketTimeout(timeout);
-    const response = await interruptible(urlopen(request, { timeout: seconds, context: sslContext(insecure) }));
+    const response = await interruptible(urlopen(request,
+      { timeout: seconds, context: sslContext(insecure), redirects }));
     try {
       status = response.getcode();
       raw = await interruptible(response.read());
@@ -1433,7 +1453,7 @@ export async function sendHttp(url: string, method: string, headers: PyDict<unkn
   if (sse !== null && isEventStream(responseHeaders)) {
     return new PyDict<unknown>([
       ["status", status], ["body", _sse.decode(text, sse)], ["latency_s", latency], ["headers", responseHeaders],
-      ["set_cookies", setCookies],
+      ["set_cookies", setCookies], ...redirectRows(redirects),
     ]);
   }
   let parsed: unknown;
@@ -1445,7 +1465,7 @@ export async function sendHttp(url: string, method: string, headers: PyDict<unkn
   }
   return new PyDict<unknown>([
     ["status", status], ["body", parsed], ["latency_s", latency], ["headers", responseHeaders],
-    ["set_cookies", setCookies],
+    ["set_cookies", setCookies], ...redirectRows(redirects),
   ]);
 }
 
@@ -2365,8 +2385,9 @@ export class Runner {
       throw e;
     }
     if (truthy(expectStatus) && !pyIn(result.get("status"), expectStatus)) {
+      const why = refusedRedirect(get(result, "redirects"));
       preflightFail(`health check ${method} ${shown} returned ${pyStr(result.get("status"))}, expected one of ` +
-        pyStr(expectStatus));
+        pyStr(expectStatus) + (why ? `: ${unresolve(why, this.sentRefs)}` : ""));
     }
     return new PyDict<unknown>([["ok", true], ["detail", `${method} ${pyStr(result.get("status"))}`],
       ["trace_id", this.readTraceId(result)]]);
@@ -3080,6 +3101,16 @@ export class Runner {
       response.set("answer", isStr(answer) ? answer : answer === null ? null : dumps(answer, { ensureAscii: false }));
       response.set("trace_id", this.readTraceId(result));
       this.noteSnapshot(response, result);
+      const redirects = get(result, "redirects");
+      if (isList(redirects)) {
+        // A followed URL is built on base_url, whose refs are resolved by now.
+        const secrets = probeRedactions(sub(this.plan, "adapter") as Dict);
+        response.set("redirects", redirects.map((r) => {
+          const row = new PyDict<unknown>((r as Obj).entries());
+          row.set("url", scrub(unquote(row.get("url") as string), secrets));
+          return row;
+        }));
+      }
     }
     return response;
   }
@@ -3766,16 +3797,19 @@ export class Runner {
   static scoreHttp(expect: unknown, record: Obj): Obj {
     const status = sub(sub(record, "response"), "status");
     const expected = aget(orDict(aget(expect, "http")), "status");
+    const redirected = refusedRedirect(get(sub(record, "response") as Obj, "redirects"));
+    const why: [string, unknown][] = redirected ? [["reason", redirected]] : [];
     if (expected !== null) {
       return new PyDict<unknown>([["layer", "http"], ["verdict", pyEq(status, expected) ? PASS : FAIL],
-        ["status", status], ["expected", expected]]);
+        ["status", status], ["expected", expected], ...why]);
     }
     if (status !== null && !pyLess(status, 500) && pyLess(status, 600)) {
       return new PyDict<unknown>([["layer", "http"], ["verdict", INFRA_ERROR], ["status", status],
         ["reason", "5xx with no expect.http.status: the app failed, it did not answer wrongly"]]);
     }
     return new PyDict<unknown>([["layer", "http"],
-      ["verdict", truthy(status) && !pyLess(status, 200) && pyLess(status, 300) ? PASS : FAIL], ["status", status]]);
+      ["verdict", truthy(status) && !pyLess(status, 200) && pyLess(status, 300) ? PASS : FAIL], ["status", status],
+      ...why]);
   }
 
   /** observed_route: SS5.2. Where an observed route may come from, in declared order. */
@@ -5563,7 +5597,8 @@ export function probeProblems(response: Obj, toolCallsError: string | null, sse:
       "request. Declare the header it checks in invocation.headers (an Origin is scheme://host[:port], no path); a " +
       `run without it scores every case as this ${pyStr(status)}`);
   } else if (!(!pyLess(status, 200) && pyLess(status, 300)) && !appAnswered4xx(response)) {
-    problems.push(`HTTP ${pyStr(status)}: the app did not accept the request (check auth, endpoint and request_body)`);
+    problems.push(`HTTP ${pyStr(status)}: ` + (refusedRedirect(get(response, "redirects"))
+      || "the app did not accept the request (check auth, endpoint and request_body)"));
   }
   const gap = streamGap(sub(response, "body"));
   if (gap) problems.push(gap);
@@ -5741,7 +5776,8 @@ export async function probeSend(adapter: Dict, adapterPath: string, message: str
       ["status", sub(response, "status")], ["latency_s", sub(response, "latency_s")],
       ["answer", sub(response, "answer")],
       ["trace_id", pyEq(sub(runner.traceState, "source"), RESPONSE_TRACE_SOURCE) ? null : sub(response, "trace_id")],
-      ["tool_calls", toolCalls], ["body", sub(response, "body")],
+      ["tool_calls", toolCalls], ...(response.has("redirects") ? [["redirects", response.get("redirects")] as [string, unknown]] : []),
+      ["body", sub(response, "body")],
     ])],
     ["traces", traces],
   ]);

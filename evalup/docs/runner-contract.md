@@ -2,8 +2,7 @@
 
 The spec of `scripts/run_cases.ts` (tests: `tests-ts/run_cases*.test.ts`). Where
 this file and the code disagree, **this file is right** and the code is the
-bug. It holds rules only; the reasons behind them are in the git history of
-this file.
+bug. It holds rules only; the reasons are in its git history.
 
 Two constraints hold throughout:
 
@@ -43,14 +42,12 @@ run_cases.ts --probe --adapter <state>/adapter.yaml --message "<text>"
 There are no other flags. Mode, k, filters, and selection are **already
 resolved** in the plan, and a run does not read `adapter.yaml`,
 `profile.yaml`, or `datasets/**` off disk (`--probe` is the one mode that
-reads an adapter, and it is not a run). Selection is the skill's job
-(`run/SKILL.md` §0).
+reads an adapter, and it is not a run).
 
 ### 1.1 `--probe`: discover's live check (#49)
 
-Discover verifies an adapter with 1–3 live requests through this flag, so
-`cookie_env`/`token_env` and `${VAR}` refs are resolved by the runner (§3),
-never in a shell command.
+Env refs, `cookie_env` and `token_env` are resolved by the runner (§3), never
+in a shell command.
 
 - **Input.** `--adapter` is the state location's `adapter.yaml`, handed to
   `convert_suite.ts --adapter-file` in a subprocess so the runner still parses
@@ -186,7 +183,8 @@ unknown top-level key; unknown key inside `scoring` or `execution`;
 duplicate case `id`; a case whose `split` does not contain `selecting_split`;
 `backoff_s` length mismatch; `infra_rate_abort` outside `(0, 1]`;
 `max_turns` not an integer >= 2; a case or adapter key evalup does not know
-(`--resume` warns); `scripts_dir` missing a scorer script §5 names; a holdout-touching mode with `holdout_ledger: null`, or one
+(`--resume` warns); `scripts_dir` missing a scorer
+script §5 names; a holdout-touching mode with `holdout_ledger: null`, or one
 whose path is not `.jsonl` (§6); and
 **`adapter.invocation.max_concurrency > 1`** (§7).
 
@@ -253,7 +251,7 @@ beyond the health check.
    response` is the one source whose cache counts `score_cost.ts` splits out
    of the input price (§5.7); a `data-path` stream is not. `response_body` marks the answer in that body,
    usually `{"text": "<answer>"}`. Any other content type parses as JSON exactly
-   as without the block, so an app's JSON 4xx still reaches the `http` layer.
+   as without it.
    `text` is null unless the run finished without an error (`RUN_FINISHED` for
    AG-UI, the `done` sentinel or EOF for `data-path`). The manifest records
    `invocation.response_format` and `invocation.sse`.
@@ -275,8 +273,8 @@ beyond the health check.
      resolution.
    - `cwd` is **required** and resolves against the state location
      (adapter.yaml's directory), never `app.repo`: with state in
-     `<app>/.evalup/`, the app root is `cwd: ..`, as it is `repo: ..`. It is made absolute; the
-     probe reports it as `request.cwd`, and the health detail names it.
+     `<app>/.evalup/`, the app root is `cwd: ..`. It is made absolute; the
+     probe reports it as `request.cwd`.
      `argv[0]` with a path separator is a file relative to `cwd`; a bare name
      is looked up on the PATH the child gets. Either must resolve to an
      executable at pre-flight (exit 3, nothing started) — exec's health
@@ -323,8 +321,7 @@ beyond the health check.
    - A **SIGTERM** to the runner during a call unwinds through the same
      cleanup (the group is killed), then is re-delivered, so the runner
      still dies by SIGTERM; only when SIGTERM is at its default action. A
-     **SIGKILL** to the runner orphans the call's group, which runs until it
-     exits; kill it by hand.
+     **SIGKILL** orphans it.
    - stdout over 16 MiB is a failed call; stderr's last 64 KiB are kept and
      only its last 2,000 characters are quoted in an error, scrubbed — in
      plain, JSON-escaped and `repr` form — of every `exec.env` value and
@@ -875,6 +872,7 @@ shows it.
 | Condition | Handling |
 |---|---|
 | connection error, timeout, HTTP 429, HTTP 5xx, a crashed command | retry up to `max_attempts` with `backoff_s` (a 429/503 `Retry-After: <seconds>` longer than the declared wait is honored, capped at 60s); on exhaustion → `infra_error`, `retry_count` recorded in `response.json` — whatever `expect.http.status` says. When every attempt of every repeat got the same 5xx and body (≥ 2 attempts in all), `verdict.json` carries `repeated_5xx: {status, attempts}` and `summary.repeated_5xx` counts the case: still infra, but possibly the app's own error. Flagged, never rescored |
+| a redirect | followed only within the request's scheme, host and port; elsewhere the 3xx is the reply (health check and trace backend too). `response.json` lists each in `redirects` |
 | HTTP 4xx other than 429 | **not** retried — it is a response. When every request of every repeat (every turn, for a conversation) got the same 4xx, `verdict.json` carries `same_4xx: <status>`; when every case the app answered (not `skipped` or `infra_error`), canaries included, carries the same one (≥ 2 cases), `summary.uniform_4xx` is `{status, cases}` and the runner's closing line and `gate.ts` say so; a failing canary's abort message names its `same_4xx`. Flagged, never rescored (#50) |
 | app crash / connection reset on a `noise` or `adversarial-refusal` case | `infra_error` **and** increments `summary.crash_rate`'s numerator |
 | trace requested, not in the store by `max_wait_s` | `infra_incomplete`; non-trace layers still score. One present is still scored (`trace.unsettled`) |
@@ -1278,7 +1276,7 @@ inside `summary.holdout` as counts. `verdicts.jsonl` does carry it.
 | 0 | Ran to completion; §9's completeness check passed. Says **nothing** about pass/fail. | complete |
 | 1 | Unhandled internal error. Traceback to stderr, `{"error": …}` to stdout. | whatever completed |
 | 2 | Bad input or usage: malformed plan, unknown key, duplicate case id, non-empty `--out` without `--resume`, plan/manifest or scoring-version mismatch on resume. | none written |
-| 3 | Pre-flight abort: unresolved env vars, health check failed, trace declared-but-not-joining or an unimplemented trace store, unimplemented or removed `invocation.mode` (`function`, or an `entrypoint` key), malformed body template, malformed `invocation.conversation`. | manifest only, or nothing. The run directory is created **inside** pre-flight, so a pre-flight failure normally leaves nothing at all. |
+| 3 | Pre-flight abort: unresolved env vars, health check failed, trace declared-but-not-joining or an unimplemented trace store, unimplemented or removed `invocation.mode` (`function`, or an `entrypoint` key), malformed body template, malformed `invocation.conversation`. | manifest only, or nothing. The run directory is created **inside** pre-flight, so a failure normally leaves nothing. |
 | 4 | Canary failed — harness/judge drift; run stopped. | complete for cases finished |
 | 5 | Infra rate exceeded `infra_rate_abort`; run stopped. | complete for cases finished |
 | 6 | **Completeness check failed** — a required artifact is missing or inconsistent. `summary.missing_artifacts` names them. | incomplete, by definition |
@@ -1290,8 +1288,7 @@ then 7.
 Like the scorers, the runner prints `{"error": "..."}` as JSON **on stdout**
 for every non-zero exit.
 
-`--probe` exits 0, 1, 2, 3 or 8 (§1.1); 8, the app refused the request
-with a 4xx, is the probe's alone.
+`--probe` exits 0, 1, 2, 3 or 8 (§1.1).
 
 A red suite exits **0** (§7).
 
