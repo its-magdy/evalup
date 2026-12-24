@@ -26,6 +26,7 @@ tests-ts/judge_run.test.ts
 tests-ts/multi_turn.test.ts
 tests-ts/no-native-regexp.test.ts
 tests-ts/optimize_tools.test.ts
+tests-ts/outputs.test.ts
 tests-ts/pin_baseline.test.ts
 tests-ts/plugin_layout.test.ts
 tests-ts/prelook_fix.test.ts

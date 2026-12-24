@@ -163,6 +163,18 @@ says when a release bumps it.
   anything is copied or sent. It cannot recognise every secret. The message names the
   field and never repeats the value. If yours is refused, export the value as
   a variable, reference it, and rotate the key if the file was ever pushed.
+- **A command writes only where evalup keeps things.** A path given to `-o`,
+  `--out`, `--write`, `--split-dir` or `--session` must be under the state
+  location's `work/`, `reports/`, `simulations/` or `judge/`, in the temp
+  directory, or a new `.json`, `.jsonl`, `.html` or `.yaml` file below the
+  current directory; a symlink is refused, there or in place of a folder or
+  file inside a state location or a run that evalup is about to write. To keep
+  the state elsewhere, use `state_location`, not a link. `write-artifact` writes only
+  `findings.md` and Markdown under `reports/`, in a real state location. For
+  any other place, leave `-o` out and redirect stdout. A script that wrote
+  `-o converted.json` in its working directory still works on a fresh
+  checkout, but not over the file from last time: write to
+  `<state>/work/converted.json`, as the README's CI script now does.
 
 ## [0.5.1] — 2026-12-24
 

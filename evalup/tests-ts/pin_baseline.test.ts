@@ -3,7 +3,7 @@
 // file; one wrong key breaks every later diff silently. TestPinNotes calls scripts/pin_baseline.ts in-process;
 // TestPinBaseline starts it as a subprocess.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
@@ -151,6 +151,21 @@ describe("TestPinBaseline", () => {
     const umask = process.umask();
     assertEqual(statSync(pointer).mode & 0o777, 0o666 & ~umask);
     assertEqual(sortedStrs(readdirSync(reports)), ["baseline.json", basename(runDir)]);
+  });
+
+  test("a linked reports/, run or pointer is refused, and the temp file is never a planted link", async () => {
+    const mine = join(tmp, "mine.json");
+    writeFileSync(mine, "mine");
+    symlinkSync(mine, pointer);
+    assertEqual((await pin(runDir))[0], 2);
+    unlinkSync(pointer);
+    const linked = join(tmp, "linked");
+    symlinkSync(reports, linked);
+    const [rc, out] = await pin(join(linked, basename(runDir)));
+    assertEqual(rc, 2);
+    assertIn("is a symlink", errorOf(out));
+    assertEqual(readText(mine), "mine");
+    assertFalse(existsSync(pointer));
   });
 
   test("test_a_smoke_run_is_refused", async () => {

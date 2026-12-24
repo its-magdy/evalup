@@ -99,9 +99,9 @@ or script (not pasted into a terminal, which `set -e` would close):
 
 ```bash
 set -e   # stop at the first command that fails
-"$EVALUP_ROOT/bin/evalup" convert-suite .evalup -o converted.json
-"$EVALUP_ROOT/bin/evalup" validate-cases --cases converted.json \
-  --capabilities converted.json --profile converted.json
+"$EVALUP_ROOT/bin/evalup" convert-suite .evalup -o .evalup/work/converted.json
+"$EVALUP_ROOT/bin/evalup" validate-cases --cases .evalup/work/converted.json \
+  --capabilities .evalup/work/converted.json --profile .evalup/work/converted.json
 ```
 
 `gate.ts --min-pass-rate` counts every scored non-canary case, `gating:

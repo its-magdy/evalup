@@ -179,6 +179,14 @@ source, date and status in `profile.yaml`; its verbatim quote goes to
 writing it, unless you ask for the quote to be versioned too. To keep all
 of it out of the app's repo, point `state_location` outside it.
 
+**Where a command may write.** A path you name (`-o`, `--out`, `--write`,
+`--split-dir`, `--session`) must be under the state location's `work/`,
+`reports/`, `simulations/` or `judge/`, in the temp directory, or a new
+`.json`, `.jsonl`, `.html` or `.yaml` file below the current directory. A
+symlink, a dot-directory or an existing file elsewhere is refused. To put a
+report anywhere else, leave the option out and redirect stdout. The state
+location itself can be anywhere but your home directory or a parent of it.
+
 ### Permissions
 
 The skills pre-approve two things: running the plugin's own scripts
@@ -339,13 +347,15 @@ would close on the first failure):
 ```bash
 #!/usr/bin/env bash
 set -e   # stop at the first command that fails
-bin/evalup convert-suite your-app/.evalup -o converted.json
-bin/evalup validate-cases --cases converted.json \
-  --capabilities converted.json --profile converted.json --adapter converted.json
+work=your-app/.evalup/work   # derived files, rebuilt every run; git-ignore it
+bin/evalup convert-suite your-app/.evalup -o "$work/converted.json"
+bin/evalup validate-cases --cases "$work/converted.json" \
+  --capabilities "$work/converted.json" --profile "$work/converted.json" \
+  --adapter "$work/converted.json"
 run_id="regression-$(date -u +%Y%m%dT%H%M%SZ)"
-bin/evalup make-plan converted.json --mode regression --run-id "$run_id" \
-  --state-dir your-app/.evalup -o plan.json
-bin/evalup run-cases --plan plan.json --out your-app/.evalup/reports/"$run_id"
+bin/evalup make-plan "$work/converted.json" --mode regression --run-id "$run_id" \
+  --state-dir your-app/.evalup -o "$work/plan.json"
+bin/evalup run-cases --plan "$work/plan.json" --out your-app/.evalup/reports/"$run_id"
 bin/evalup gate your-app/.evalup/reports --latest --mode regression
 ```
 

@@ -23,6 +23,7 @@ import {
   SIM_REPORT_HEADER,
   addVersionFlag,
   die,
+  linkRefusal,
   loadsStrict,
   makedirs,
   osErrorStr,
@@ -207,6 +208,8 @@ export function loadRun(runDir: string): Obj {
   if (!isDict(manifest)) {
     die(`bad input: ${runDir}: no manifest.yaml (is this a run ` + "directory evalup run-cases wrote?)");
   }
+  const link = linkRefusal(runDir, "simulations");
+  if (link !== null) die(link);
   return manifest;
 }
 
@@ -435,9 +438,11 @@ export function pendingAction(response: unknown): Obj | null {
 /** answer_text: the turn's answer as recorded: turns/<t>/answer.txt in the conversation, else the transcript's
  * answer_path; "" when neither. */
 export function answerText(cdir: string, turn: unknown): string {
+  const root = `${osPath.realpath(cdir)}/`;
   for (const path of [osPath.join(cdir, "turns", pyStr(aget(turn, "turn")), "answer.txt"),
     aget(turn, "answer_path")]) {
-    if (isStr(path) && osPath.isfile(path)) return readText(path);
+    // Only the conversation's own files: the transcript is the project's, and a packet is shown to the judge.
+    if (isStr(path) && osPath.isfile(path) && osPath.realpath(path).startsWith(root)) return readText(path);
   }
   return "";
 }
@@ -450,7 +455,8 @@ export function buildPacket(cdir: string, transcript: unknown, scenario: unknown
   for (const turn of iterate(sub(transcript, "turns"))) {
     const row = dict(["user", sub(turn, "user")], ["app", answerText(cdir, turn)]);
     if (truthy(aget(turn, "interrupted"))) {
-      const response = optionalJson(osPath.join(cdir, "turns", pyStr(aget(turn, "turn")), "response.json"));
+      const n = aget(turn, "turn");
+      const response = isInt(n) ? optionalJson(osPath.join(cdir, "turns", pyStr(n), "response.json")) : null;
       row.set("interrupted", true);
       row.set("pending_action", pendingAction(response));
     }
@@ -496,7 +502,12 @@ export function transcripts(runDir: string): [string, Obj][] {
   const session = runPath(runDir, SESSION);
   const out: [string, Obj][] = [];
   for (const [name, t] of converse.conversationsIn(session)) {
-    if (t !== null && isTranscriptStatus(t)) out.push([osPath.join(session, name), t]);
+    if (t === null || !isTranscriptStatus(t)) continue;
+    // It names the packet's directory, and the transcript is a file the project can bring.
+    if (!pyEq(sub(t, "dir_name"), name)) {
+      die(`refused: ${osPath.join(session, name)}'s transcript says its directory is ${pyRepr(sub(t, "dir_name"))}`);
+    }
+    out.push([osPath.join(session, name), t]);
   }
   return out;
 }

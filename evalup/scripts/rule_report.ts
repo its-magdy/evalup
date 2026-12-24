@@ -916,7 +916,7 @@ export function main(argv: string[]): number {
     lines,
   });
   const out = outFlag || osPath.join(runDir, "rules.json");
-  writeOutput(out, dumps(doc, { indent: 2, ensureAscii: false }) + "\n");
+  writeOutput(out, dumps(doc, { indent: 2, ensureAscii: false }) + "\n", null, Boolean(outFlag));
   printStdout(dumps(pyDict<JsonValue>({ rules_json: out, summary: lines }), { indent: 2, ensureAscii: false }));
   return 0;
 }

@@ -48,6 +48,8 @@ import {
   makedirs,
   osErrorStr,
   osPath,
+  linkRefusal,
+  outputRefusal,
   scriptArgv,
   unsafeCaseId,
 } from "./_common.ts";
@@ -508,6 +510,10 @@ export class Ledger {
 
   constructor(stateDir: string) {
     const root = osPath.join(stateDir, "simulations");
+    for (const name of ["app-calls.jsonl", "app-calls.jsonl.lock"]) {
+      const link = linkRefusal(stateDir, "simulations", name);
+      if (link !== null) bad(link);
+    }
     makedirs(root, true);
     this.path = osPath.join(root, "app-calls.jsonl");
     this.lockPath = this.path + ".lock";
@@ -587,6 +593,8 @@ export function simPath(cdir: string, name: string): string {
 
 /** read_transcript. */
 export function readTranscript(cdir: string): Obj {
+  const link = linkRefusal(cdir);
+  if (link !== null) bad(link);
   const path = simPath(cdir, "transcript.json");
   try {
     return loadsStrict(readText(path)) as Obj;
@@ -1094,6 +1102,8 @@ export async function cmdStart(a: Args): Promise<number> {
   const adapter = runCases.loadProbeAdapter(a.adapter);
   const scenario = loadScenario(a.scenario as string);
   const sessionDir = abspath(a.session);
+  const refusal = outputRefusal(sessionDir, true) ?? linkRefusal(sessionDir);
+  if (refusal !== null) bad(`--session: ${refusal}`);
   makedirs(sessionDir, true);
   const runner = await makeRunner(adapter, a.adapter, a.timeout_s, a.insecure_tls);
   const ledger = new Ledger(runner.stateDir);
@@ -1323,6 +1333,8 @@ export class ConversationBusyError extends Error {
 
 /** conversation_lock: one turn at a time per conversation (LOCK_NB: ConversationBusyError when held). */
 export async function conversationLock<T>(cdir: string, body: () => Promise<T>): Promise<T> {
+  const link = linkRefusal(cdir); // before the lock file is made
+  if (link !== null) bad(link);
   const fd = openAppend(simPath(cdir, "turn.lock"));
   try {
     if (lockLibc() !== null) {

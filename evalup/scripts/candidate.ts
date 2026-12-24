@@ -31,6 +31,9 @@ import {
   SCHEMA_VERSION,
   addVersionFlag,
   die,
+  homeDir,
+  rootLink,
+  userConfigDir,
   loadObject,
   loadsStrict,
   makedirs,
@@ -169,6 +172,8 @@ export function now(): string {
 /** candidate_dir(state_dir, cid) */
 export function candidateDir(stateDir: string, cid: string): string {
   if (!osPath.isdir(stateDir)) die(`bad input: --state-dir ${stateDir}: not a directory`);
+  const linked = rootLink(stateDir);
+  if (linked !== null) die(linked);
   const why = unsafeCaseId(cid);
   if (why) die(`bad input: --id ${pyRepr(cid)} ` + why.replaceAll("cases/<id>/", "candidates/<id>/"));
   const cdir = osPath.join(osPath.realpath(stateDir), "candidates", cid);
@@ -185,6 +190,17 @@ export function snapshotPath(cdir: string, rel: string): string {
     die(`refused: the snapshot path ${copy} is or passes through a ` + "symlink, or leaves the candidate's directory");
   }
   return copy;
+}
+
+/** Why no candidate may write `rel` under `appRoot`, or null: a repository's own files run commands, and a home
+ * directory (or one above it) is not an app. */
+function placeRefusal(appRoot: string, rel: string): string | null {
+  const home = osPath.realpath(homeDir());
+  if (appRoot === home || inside(appRoot, home)) {
+    return `refused: --app ${appRoot} is your home directory or above it; name the app's own directory`;
+  }
+  if (rel.split("/").some((part) => part.toLowerCase() === ".git")) return `refused: ${rel} is inside a .git directory`;
+  return null;
 }
 
 /** surface_paths(app, state_dir, paths): [app_root, [(relative path, real path) per surface file]], or die. */
@@ -209,6 +225,8 @@ export function surfacePaths(app: string, stateDir: string, paths: readonly stri
       die(`refused: ${real} has more than one hard link, so it may be ` + "another file under a second name (a state file among them)");
     }
     const rel = osPath.relpath(real, appRoot);
+    const why = placeRefusal(appRoot, rel);
+    if (why !== null) die(why);
     if (seen.has(rel)) continue;
     seen.add(rel);
     out.push([rel, real]);
@@ -228,7 +246,12 @@ export function loadRecord(cdir: string, app: string): Dict {
   if (!Array.isArray(files) || typeof get(doc, "app") !== "string" || !files.every((e) => isDict(e))) {
     die(`bad input: ${path} is not a candidate record`);
   }
-  if (osPath.realpath(app) !== osPath.realpath(doc.get("app") as string)) {
+  if (!osPath.isfile(madeHere(cdir, readBytes(path)))) {
+    die(`refused: ${path} was not written by evalup on this machine, or it was changed since, so its snapshots are not ` +
+      "trusted (one begun by a release before 0.6.0 reads the same). Nothing written: compare the files under " +
+      `${osPath.join(cdir, "before")} with the app's and restore by hand, or with git`);
+  }
+  if (osPath.realpath(app) !== doc.get("app")) {
     die(`refused: --app ${app} is not the app this candidate was begun ` + `on (${doc.get("app") as string})`);
   }
   return doc;
@@ -319,9 +342,17 @@ export function writeBytesAtomic(path: string, data: Uint8Array, mode: number | 
   if (failure !== null) die(failure);
 }
 
+/** Where this machine notes that it wrote `record` for `cdir`: in the user's own configuration, by its hash. The
+ * record lies in the project, so a project can bring one, with snapshots, and a revert would write what it says. */
+function madeHere(cdir: string, record: Uint8Array): string {
+  return osPath.join(userConfigDir(), "candidates", sha256(utf8Encode(`${cdir}\n${sha256(record)}`)));
+}
+
 /** write_record(cdir, doc) */
 export function writeRecord(cdir: string, doc: Dict): void {
-  writeBytesAtomic(osPath.join(cdir, RECORD), utf8Encode(dumps(doc, { indent: 2 }) + "\n"));
+  const bytes = utf8Encode(dumps(doc, { indent: 2 }) + "\n");
+  writeBytesAtomic(madeHere(cdir, bytes), new Uint8Array(), 0o600);
+  writeBytesAtomic(osPath.join(cdir, RECORD), bytes);
 }
 
 /** target_of(doc, entry, state_dir): the live path of a recorded file. */
@@ -333,6 +364,8 @@ export function targetOf(doc: Dict, entry: Dict, stateDir: string): string {
   }
   const path = osPath.normpath(osPath.join(appRoot, rel));
   const stateRoot = osPath.realpath(stateDir);
+  const why = placeRefusal(appRoot, osPath.relpath(path, appRoot));
+  if (why !== null) die(why);
   if (!inside(appRoot, path) || path === stateRoot || inside(stateRoot, path)) {
     die(`refused: recorded path ${rel} resolves to ${path}, outside the ` + "app or inside the state location");
   }

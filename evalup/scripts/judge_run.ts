@@ -15,7 +15,6 @@ import { createHash, randomBytes } from "node:crypto";
 import {
   appendFileSync,
   closeSync,
-  openSync,
   readFileSync,
   readdirSync,
   statSync,
@@ -42,6 +41,8 @@ import {
   osPath,
   rmtreeIgnoreErrors,
   scoringKey,
+  linkRefusal,
+  openOutput,
   scriptArgv,
   spawnEnv,
   unsafeCaseId,
@@ -313,7 +314,7 @@ function writeJson(path: string, doc: unknown): void {
   let fd: number;
   try {
     if (path.includes("\0")) throw new PyValueError("embedded null byte");
-    fd = openSync(path, "w");
+    fd = openOutput(path);
   } catch (e) {
     if (!isOsError(e)) throw e;
     die(`cannot write output: ${osErrorStr(e, path)}`);
@@ -357,7 +358,10 @@ const NOT_CALIBRATED_PACKET = "a simulated transcript is never calibrated " + "(
 
 /** judge_dir */
 function judgeDir(runDir: string): string {
-  return osPath.join(runDir, PASS_DIR);
+  const dir = osPath.join(runDir, PASS_DIR);
+  const link = linkRefusal(runDir, PASS_DIR);
+  if (link !== null) die(link);
+  return dir;
 }
 
 /** check_experiment: a packet pass runs only on a run `sim-run begin` opened (#33 2b). */
@@ -597,10 +601,17 @@ function assignmentPrompt(key: unknown, rubricId: unknown, snap: unknown, caseDi
   return lines.join("\n");
 }
 
+/** `path`, refused when a name read from the plan or a rubric leads it out of the pass's directory. */
+function inPass(jdir: string, path: string): string {
+  const [root, full] = [osPath.normpath(osPath.abspath(jdir)), osPath.normpath(osPath.abspath(path))];
+  if (!full.startsWith(`${root}/`)) die(`refused: ${path} is outside ${jdir}: a name in this pass's plan is not a file name`);
+  return path;
+}
+
 /** materialise_self_test: judge/selftest/<rubric>/<label>/, the same file names a case has. */
 function materialiseSelfTest(jdir: string, rubricId: string, snap: Dict, side: string): string {
   const block = at(at(snap, "self_test"), side);
-  const d = osPath.join(jdir, "selftest", rubricId, pyStr(at(at(snap, "self_test_labels"), side)));
+  const d = inPass(osPath.join(jdir, "selftest"), osPath.join(jdir, "selftest", rubricId, pyStr(at(at(snap, "self_test_labels"), side))));
   makedirsOrCrash(d);
   const key = selfTestKey(rubricId, snap, side);
   writeJson(
@@ -635,7 +646,7 @@ function materialiseSelfTest(jdir: string, rubricId: string, snap: Dict, side: s
     contains(block, "reference") ? new PyDict<JsonValue>([["result", dget(block, "reference")]]) : new PyDict<JsonValue>(),
   );
   const answerPath = osPath.join(d, "answer.txt");
-  const fd = openSync(answerPath, "w");
+  const fd = openOutput(answerPath);
   try {
     const answer = at(block, "answer");
     if (typeof answer !== "string") {
@@ -960,7 +971,7 @@ function planLaunches(
     );
   }
   for (const launch of launches) {
-    const replyFile = osPath.join(jdir, "inbox", strCat(launch.get("key"), ".txt"));
+    const replyFile = inPass(osPath.join(jdir, "inbox"), osPath.join(jdir, "inbox", strCat(launch.get("key"), ".txt")));
     launch.set("reply_file", replyFile);
     const flag =
       launch.get("kind") === "self_test"
@@ -1423,6 +1434,7 @@ function cmdRecord(a: Args): void {
   if (launch === null) {
     die(`${pyRepr(key)} is not a launch in this pass's plan ` + `(${osPath.join(jdir, "plan.json")})`);
   }
+  const replyPath = inPass(osPath.join(jdir, "replies"), osPath.join(jdir, "replies", key + ".json"));
   const used = launchesUsed(jdir);
   const maxCalls = at(plan, "max_calls");
   if (!pyLess(used.length, maxCalls)) {
@@ -1471,7 +1483,7 @@ function cmdRecord(a: Args): void {
     ["model_id", modelId],
     ["criteria", criteria],
   ]);
-  writeJson(osPath.join(jdir, "replies", key + ".json"), record);
+  writeJson(replyPath, record);
   const out = new PyDict<JsonValue>([
     ["recorded", key],
     ["status", status],

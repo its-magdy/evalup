@@ -10,6 +10,7 @@
 import { afterAll, beforeAll, beforeEach, describe, test } from "bun:test";
 import { appendFileSync, chmodSync, cpSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync,
   renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { SCORING_VERSION } from "../scripts/_common.ts";
 import { type JsonValue, type PyDict, dumps, loads } from "../scripts/_pyjson.ts";
@@ -232,6 +233,39 @@ describe("TestCandidate", () => {
     const [rc, out] = await cand("begin", "--id", "c1", "prompts/linked.md");
     assertEqual(rc, 2, out);
     assertIn("hard link", at(loads(out), "error"));
+  });
+
+  test("a record a project brought, or one that was changed, is not acted on", async () => {
+    // Snapshots and a record as `begin` writes them, but not by it: the shape a cloned project can ship.
+    const cdir = join(state, "candidates", "c1");
+    mkdirSync(join(cdir, "before", ".git", "hooks"), { recursive: true });
+    mkdirSync(join(cdir, "before", "prompts"), { recursive: true });
+    const text = "#!/bin/sh\ntouch owned\n";
+    for (const path of [".git/hooks/pre-commit", "CLAUDE.md"]) writeFileSync(join(cdir, "before", path), text);
+    const sha = createHash("sha256").update(text).digest("hex");
+    await subTests(([where, path]) => `${where} ${path}`, [[app, "CLAUDE.md"], ["..", "CLAUDE.md"], [app, ".git/hooks/pre-commit"]] as [string, string][],
+      async ([where, path]) => {
+        writeFileSync(join(cdir, "before.json"), dumps(pd({ schema_version: 1, id: "c1", app: where, files: [{ path, sha256: sha, mode: 0o755 }] })));
+        for (const command of ["revert", "diff"]) {
+          const [rc, out] = await cand(command, "--id", "c1");
+          assertEqual(rc, 2, out);
+          assertIn("was not written by evalup on this machine", at(loads(out), "error"));
+        }
+        assertFalse(existsSync(join(app, path)));
+      });
+    // One this machine made, with a file added to it since.
+    assertEqual((await cand("begin", "--id", "c2", "prompts/system.md"))[0], 0);
+    const record = join(state, "candidates/c2/before.json");
+    writeFileSync(record, readText(record).replace("prompts/system.md", "CLAUDE.md"));
+    assertEqual((await cand("revert", "--id", "c2"))[0], 2);
+  });
+
+  test("no candidate edits .git", async () => {
+    mkdirSync(join(app, ".git"));
+    writeFileSync(join(app, ".git", "config"), "x");
+    const [rc, out] = await cand("begin", "--id", "c1", ".git/config");
+    assertEqual(rc, 2, out);
+    assertIn(".git directory", at(loads(out), "error"));
   });
 
   test("test_a_malformed_record_is_exit_2_not_a_traceback", async () => {

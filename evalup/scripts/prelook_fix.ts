@@ -30,6 +30,7 @@ import {
   addVersionFlag,
   die,
   loadText,
+  linkRefusal,
   loadsStrict,
   osErrorStr,
   osPath,
@@ -788,6 +789,8 @@ export function main(argv: string[]): number {
   const holdoutLedger = a["holdout_ledger"] as string;
 
   if (!osPath.isdir(stateDir)) die(`bad input: ${stateDir}: not a directory`);
+  const link = linkRefusal(stateDir, "datasets");
+  if (link !== null) die(link);
   const ledgers = [DEFAULT_LEDGER, holdoutLedger];
   const [ledgerPaths, looks] = ledgerLines(stateDir, ledgers);
   if (list) {

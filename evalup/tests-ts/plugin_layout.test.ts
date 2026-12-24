@@ -334,7 +334,7 @@ describe("TestPluginLayout", () => {
       }
       const ci = readFlat("skills", "run", "references", "ci-gate.md");
       assertIn("`convert_suite.ts` → `validate_cases.ts` → `make_plan.ts`", ci);
-      assertIn("bin/evalup validate-cases --cases converted.json", readme);
+      assertIn('bin/evalup validate-cases --cases "$work/converted.json"', readme);
       const analyze = readFlat("skills", "analyze", "SKILL.md");
       const rules = strIndex(analyze, "### Rules and risks with no case");
       assertLess(strIndex(analyze, "## `--cluster`"), rules);

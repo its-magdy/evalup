@@ -38,7 +38,7 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
-import { constants as osConstants } from "node:os";
+import { homedir, constants as osConstants, tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { isatty } from "node:tty";
@@ -768,18 +768,173 @@ function readPath(path: string): Uint8Array {
   return readFileSync(path);
 }
 
-/** write_output: write `text` to `path`, or to stdout when `path` is falsy. */
-export function writeOutput(path: string | null, text: string, onError: OnError | null = null): void {
+// -- where a command may write ---------------------------------------------------------------------------------------
+// The skills pre-approve every `evalup` command, so an output path is not something a user saw and allowed. Each path
+// a caller names for writing passes outputRefusal: evalup writes in a scratch directory, in the state location's own
+// folders, and new report files where it was started, and through no symlink. Anywhere else, the text goes to
+// stdout and the shell puts it where its user says.
+
+/** The state location's folders a named output may go into, and what a named output file may be. */
+const OUTPUT_DIRS = ["work", "reports", "simulations", "judge"];
+const OUTPUT_SUFFIXES = [".json", ".jsonl", ".html", ".htm", ".yaml", ".yml"];
+
+/** Is `path` `root` or below it? Both real paths. */
+function within(root: string, path: string): boolean {
+  return path === root || path.startsWith(root.endsWith("/") ? root : root + "/");
+}
+
+/** The user's home directory, its symlinks resolved. */
+export function homeDir(): string {
+  return osPath.realpath(homedir());
+}
+
+/** evalup's own per-user directory: what the user approved (_trust.ts). No output path may enter it. */
+export function userConfigDir(): string {
+  const base = process.env["XDG_CONFIG_HOME"];
+  return osPath.join(base && osPath.isabs(base) ? base : osPath.join(homedir(), ".config"), "evalup");
+}
+
+/** Is `real` in a scratch directory? A home directory that itself sits in one (a sandbox's) is not scratch. */
+function inScratch(real: string): boolean {
+  const home = homeDir();
+  const env = process.env;
+  for (const dir of [env["TMPDIR"], env["TMP"], env["TEMP"], env["RUNNER_TEMP"], tmpdir(), "/tmp", "/var/tmp"]) {
+    if (!dir || !osPath.isabs(dir)) continue;
+    const root = osPath.realpath(dir);
+    if (within(root, home) && (root === "/" || root === home || within(home, real))) continue;
+    if (within(root, real)) return true;
+  }
+  return false;
+}
+
+/** Can `dir` (a real path) be a state location? Never the root, the home directory or a parent of it. `folder`: a
+ * folder that marks one too. */
+export function stateLike(dir: string, folder: string | null = null): boolean {
+  if (within(dir, homeDir())) return false;
+  return osPath.basename(dir) === ".evalup" ||
+    ["adapter.yaml", "profile.yaml"].some((name) => osPath.isfile(osPath.join(dir, name))) ||
+    (folder !== null && osPath.isdir(osPath.join(dir, folder)));
+}
+
+/** A path relative to its root with no part that starts with a dot: nothing in `.git`, `.claude`, `.github`. */
+export function noDotPart(rel: string): boolean {
+  return rel.split("/").every((part) => !part.startsWith("."));
+}
+
+/** Why `path`, which the caller named for writing a file (or, with `dir`, a directory of them), is refused, or null. */
+export function outputRefusal(path: string, dir = false): string | null {
+  if (["/dev/null", "/dev/stdout", "/dev/stderr"].includes(path) || path.startsWith("/dev/fd/")) return null;
+  const full = osPath.abspath(path);
+  if (!dir && osPath.islink(full)) return `refused: ${path} is a symlink; name the file itself`;
+  if (!dir && osPath.isfile(full) && statSync(full).nlink > 1) {
+    return `refused: ${path} has more than one hard link, so it is another file too; delete it first`;
+  }
+  const real = dir ? osPath.realpath(full) : osPath.join(osPath.realpath(osPath.dirname(full)), osPath.basename(full));
+  const config = osPath.realpath(userConfigDir());
+  if (within(config.toLowerCase(), real.toLowerCase())) return `refused: ${path} is in evalup's own settings, ${config}`;
+  if (inScratch(real)) return null;
+  const linked = rootLink(osPath.dirname(full));
+  if (linked !== null) return linked;
+  const kindOk = dir || OUTPUT_SUFFIXES.some((s) => real.toLowerCase().endsWith(s));
+  if (kindOk) {
+    for (let at = osPath.dirname(real); at !== "/"; at = osPath.dirname(at)) {
+      const rel = real.slice(at.length + 1);
+      if (OUTPUT_DIRS.includes(rel.split("/", 1)[0] as string) && noDotPart(rel) && stateLike(at)) return null;
+    }
+    const cwd = osPath.realpath(".");
+    const home = homeDir();
+    if (cwd !== real && within(cwd, real) && noDotPart(real.slice(cwd.length + 1)) && (cwd === home || !within(cwd, home))) {
+      if (!osPath.lexists(real)) return null;
+      // A run directory is written to again by its own later steps.
+      if (dir && osPath.isdir(real) && (readdirSync(real).length === 0 || osPath.isfile(osPath.join(real, "manifest.yaml")))) {
+        return null;
+      }
+      return `refused: ${path} exists, and outside the state location and the temp directory evalup only creates files. ` +
+        "Delete it first, or write under <state>/work/";
+    }
+  }
+  return `refused: ${path} (${real}) is not a place evalup writes to: it writes ${dir ? "directories" : OUTPUT_SUFFIXES.join(", ") + " files"} ` +
+    `under <state>/{${OUTPUT_DIRS.join(",")}}/, where <state> holds adapter.yaml or profile.yaml, in the temp directory, ` +
+    "or new ones below the current directory" + (dir ? "" : ". To put the output elsewhere, leave the option out and redirect stdout");
+}
+
+/** Why a state location, a run or a conversation at `root` is refused, or null: it, or a directory between it and its
+ * state location, is a symlink. A project can ship any of those. A link above the state location is the user's own
+ * (`/tmp`, a linked home or code directory). The state location is told by the names evalup gives: `.evalup`, or the
+ * parent of `reports` or `simulations`; without one of them only `root` itself is looked at. */
+export function rootLink(root: string): string | null {
+  const parts = osPath.abspath(root).split("/");
+  let first = parts.length - 1;
+  parts.forEach((name, i) => {
+    if (name === ".evalup") first = Math.min(first, i);
+    else if (["reports", "simulations"].includes(name) && i > 1) first = Math.min(first, i - 1);
+  });
+  for (let i = Math.max(first, 1); i < parts.length; i++) {
+    const at = parts.slice(0, i + 1).join("/");
+    if (osPath.islink(at)) {
+      return `refused: ${at} is a symlink, and evalup writes inside it. Name the real directory; to keep the state ` +
+        "elsewhere, set state_location in adapter.yaml instead of linking";
+    }
+  }
+  return null;
+}
+
+/** Why evalup will not write at `root`/`rel...`, a place it names itself in a directory its caller named, or null: a
+ * symlink on the way there from `root`, or anywhere below it. A cloned project can ship its state and its runs with
+ * a link in place of a folder or a file evalup writes, and the write would land wherever that points. */
+export function linkRefusal(root: string, ...rel: string[]): string | null {
+  const linked = rootLink(root);
+  if (linked !== null) return linked;
+  const why = (link: string): string =>
+    `refused: ${link} is a symlink, and evalup writes there: it would write outside ${root}. Remove the link`;
+  let at = osPath.realpath(root);
+  for (const part of rel.flatMap((r) => r.split("/"))) {
+    at = osPath.join(at, part);
+    if (osPath.islink(at)) return why(at);
+    if (!osPath.exists(at)) return null;
+  }
+  const dirs = osPath.isdir(at) ? [at] : [];
+  for (let dir = dirs.pop(); dir !== undefined; dir = dirs.pop()) {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = osPath.join(dir, entry.name);
+      if (entry.isSymbolicLink()) return why(path);
+      if (entry.isDirectory()) dirs.push(path);
+    }
+  }
+  return null;
+}
+
+/** Why the holdout ledger at `path` is refused, or null: it is a file of the state's own, or a scratch one. */
+export function ledgerRefusal(stateDir: string, path: string): string | null {
+  const rel = osPath.relpath(osPath.realpath(osPath.dirname(path)), osPath.realpath(stateDir));
+  if (!osPath.islink(path) && (rel === "." || noDotPart(rel) || outputRefusal(path) === null)) return null;
+  return `the holdout ledger ${pyRepr(path)} must be a file inside the state location ${stateDir}`;
+}
+
+/** open(path, "w") for an output outputRefusal let through: never through a symlink put there since. */
+export function openOutput(path: string, flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC): number {
+  const nofollow = path.startsWith("/dev/") ? 0 : fsConstants.O_NOFOLLOW;
+  return openSync(path, flags | nofollow, 0o666);
+}
+
+/** write_output: write `text` to `path`, or to stdout when `path` is falsy. `named`: the caller of the command gave
+ * the path; false for a file the script names itself, in a directory it has checked. */
+export function writeOutput(path: string | null, text: string, onError: OnError | null = null, named = true): void {
   if (!path) {
     writeStdout(text);
     return;
   }
   if (path.includes("\0")) throw new PyValueError("embedded null byte");
+  const refusal = named ? outputRefusal(path) : null;
+  if (refusal !== null) {
+    (onError ?? die)(refusal);
+    return;
+  }
   let fd: number;
   try {
     // open(path, "w") truncates before the text is encoded: a lone surrogate still leaves an empty file, as in
     // Python.
-    fd = openSync(path, "w");
+    fd = openOutput(path);
   } catch (e) {
     (onError ?? die)(`cannot write output: ${osErrorStr(e, path)}`);
     return;

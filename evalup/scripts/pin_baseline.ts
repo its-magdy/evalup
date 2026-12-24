@@ -5,7 +5,7 @@
 // Where the port differs in form, not in result:
 //   - die() exits at once, where Python's SystemExit runs the `finally` blocks on its way out; write_atomic
 //     therefore removes its temp file before it dies, as Python's `except` does.
-import { closeSync, openSync, renameSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, constants as fsConstants, renameSync, unlinkSync, writeSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
 import {
@@ -16,9 +16,11 @@ import {
   addVersionFlag,
   die,
   loadObject,
+  openOutput,
   osErrorStr,
   osPath,
   printStdout,
+  rootLink,
 } from "./_common.ts";
 import { type JsonValue, PyDict, PyValueError, dumps, get, isDict, isInt, loads, pyEq, pyLess, truthy } from "./_pyjson.ts";
 import { pyRepr, pyStr, readText, strftime, utcNow, utf8Encode } from "./_pystr.ts";
@@ -196,7 +198,7 @@ function writeAtomic(path: string, doc: PyDict): void {
   try {
     let fd: number;
     try {
-      fd = openSync(tmp, "w");
+      fd = openOutput(tmp, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL);
     } catch (e) {
       throw Object.assign(e as object, { pyText: osErrorStr(e, tmp) });
     }
@@ -248,6 +250,8 @@ export function main(argv: string[]): number {
 
   const runDir = osPath.abspath(a["run_dir"] as string);
   if (!osPath.isdir(runDir)) die(`bad input: ${runDir}: not a directory`);
+  const linked = rootLink(runDir) ?? rootLink(osPath.dirname(runDir));
+  if (linked !== null) die(linked);
   const manifest = readManifest(runDir);
   const resultsPath = osPath.join(runDir, "results.json");
   if (!osPath.isfile(resultsPath)) {
@@ -264,6 +268,7 @@ export function main(argv: string[]): number {
   // else names nothing.
   const reports = osPath.dirname(runDir);
   const pointer = osPath.join(reports, "baseline.json");
+  if (osPath.islink(pointer)) die(`refused: ${pointer} is a symlink, so the pointer would be written somewhere else`);
   let previous: PyDict | null = null;
   if (osPath.isfile(pointer)) {
     let loaded: JsonValue = null;

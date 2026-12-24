@@ -68,6 +68,9 @@ import {
   runBounded,
   scoringComparison,
   scoringHint,
+  ledgerRefusal,
+  linkRefusal,
+  outputRefusal,
   scriptArgv,
   secretForms,
   skipStdioFinalize,
@@ -2539,6 +2542,8 @@ export class Runner {
       badInput(`paths.holdout_ledger must be a .jsonl file (got ${pyRepr(ledger)}): the runner is stdlib-only and ` +
         "cannot safely append to a YAML document");
     }
+    const refusal = ledgerRefusal(this.stateDir, path);
+    if (refusal !== null) badInput(`paths.holdout_ledger: ${refusal}`);
     makedirs(osPath.dirname(path) || ".", true);
     let recorded = false;
     if (this.resume && osPath.isfile(path)) {
@@ -5396,6 +5401,8 @@ export async function run(plan: JsonValue, outDir: string, resume = false, dryRu
   baselineVerdicts: string | null = null, notBefore: PyDateTime | null = null, costFrom: string | null = null,
   planPath: string | null = null): Promise<number> {
   const p = validatePlan(plan, outDir, resume);
+  const refusal = outputRefusal(outDir, true);
+  if (refusal !== null) badInput(`--out: ${refusal}`);
   const baselineWarning = baselineVerdicts ? validateBaseline(p, baselineVerdicts) : null;
   const runner = new Runner(p, outDir, resume, dryRun, baselineVerdicts);
   runner.baselineWarning = baselineWarning;
@@ -5421,6 +5428,9 @@ export async function run(plan: JsonValue, outDir: string, resume = false, dryRu
   }
   if (costFrom !== null) badInput("--cost-from is a --dry-run flag: it prices the estimate");
 
+  for (const link of [linkRefusal(outDir), linkRefusal(runner.stateDir, "reports", ".gitignore")]) {
+    if (link !== null) badInput(link);
+  }
   const existing = nonEmptyDir(outDir);
   if (resume) {
     if (!existing) badInput(`--resume: ${outDir} is empty or absent; there is no run here to resume`);

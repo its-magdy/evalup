@@ -258,11 +258,12 @@ describe("TestContainment", () => {
     assertEqual(readFileSync(record, "utf8"), "{}\n");
   });
 
-  test("test_a_symlinked_state_dir_is_followed", async () => {
+  test("test_a_symlinked_state_dir_is_refused", async () => {
+    // It was followed until 0.6.0. A project can ship its state location as a link.
     const link = join(fx.base, "state-link");
     symlinkSync(fx.state, link);
-    ok(await runWA(["--state-dir", link, "findings.md"], "x\n"));
-    assertTrue(isFile(join(fx.state, "findings.md")));
+    refused(await runWA(["--state-dir", link, "findings.md"], "x\n"), "is a symlink");
+    assertFalse(isFile(join(fx.state, "findings.md")));
   });
 
   test("test_only_markdown_is_written", async () => {

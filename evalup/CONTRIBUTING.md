@@ -229,9 +229,20 @@ Run them anyway: CI checks only what a PR has pushed.
   allowed. So discover and run Write a draft and hand it to the script,
   whose `--help` is the one place the steps and the fallback (the full text
   in the final message) are written; later changes are Edits. It writes
-  `.md` files inside `--state-dir` only, and `--move` deletes only a
-  regular file under `<state>/drafts/`, so a pre-approved call cannot touch
-  a run's records or anything outside the state. `tests-ts/plugin_layout.test.ts` pins both call sites.
+  `findings.md` and `reports/**/*.md` inside a real state location only, and
+  `--move` deletes only a regular file under `<state>/drafts/`, so a
+  pre-approved call cannot touch a run's records, a repository's `CLAUDE.md`
+  or anything outside the state. `tests-ts/plugin_layout.test.ts` pins both call sites.
+- **A path the caller names for writing goes through
+  `_common.outputRefusal`** (`writeOutput` calls it; a directory or a new
+  writer calls it itself, before any `makedirs`). Every `evalup` command is
+  pre-approved, so nobody saw the path: the rule keeps it in scratch, in the
+  state location's own folders, or a new file below the current directory,
+  through no symlink. README "Where state lives" states it for users.
+  **A path evalup names itself** in a state or run directory the caller
+  named goes through `linkRefusal` first: a cloned project can ship a link in
+  place of `reports/`, `simulations/` or a run's `run.log`.
+  `tests-ts/outputs.test.ts` holds it.
 - **optimize's bookkeeping goes through scripts, never git or hand edits**
   (#143): `evalup candidate begin|diff|revert` snapshots and restores the
   surface files by copy and sha256 (no git), `candidate gate` saves the

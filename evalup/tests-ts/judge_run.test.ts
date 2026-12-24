@@ -421,6 +421,19 @@ describe("TestBudget", () => {
     assertEqual(at(fx.planDoc(), "launches"), []);
   });
 
+  test("a key in a plan the project brought cannot lead a reply out of the pass", async () => {
+    fx.case("c-1");
+    await fx.plan();
+    const path = join(fx.runDir, "judge", "plan.json");
+    writeFileSync(path, readText(path).replaceAll('"key": "c-1"', '"key": "../../../stolen"'));
+    const reply = join(fx.runDir, "reply.txt");
+    writeFileSync(reply, fx.reply("c-1"));
+    const p = await run([...cli("judge_run"), "record", fx.runDir, "--case", "../../../stolen", "--reply-file", reply]);
+    assertEqual(p.code, 2, p.stdout + p.stderr);
+    assertIn("is outside", at(loads(p.stdout), "error"));
+    assertFalse(existsSync(join(fx.runDir, "judge", "replies", "../../../stolen.json")));
+  });
+
   test("test_retries_count_and_past_the_cap_nothing_records", async () => {
     fx.case("c-1");
     fx.case("c-2");

@@ -24,6 +24,7 @@ import {
   makedirs,
   osErrorStr,
   osPath,
+  outputRefusal,
   writeOutput,
   printStderr,
   printStdout,
@@ -457,6 +458,11 @@ export function main(argv: string[]): number {
   // Only when the folder exists, so a conversion of a state dir with no rubrics is byte-identical to before.
   const rubrics = osPath.isdir(at("rubrics")) ? rubricEntries(at("rubrics")) : null;
   if (rubrics !== null) doc.set("rubrics", rubrics);
+  // Before either directory is made.
+  for (const refusal of [output ? outputRefusal(output) : null,
+    splitDir && !osPath.isdir(splitDir) ? outputRefusal(splitDir, true) : null]) {
+    if (refusal !== null) die(refusal);
+  }
   if (output && osPath.dirname(output)) {
     // Like --split-dir below: a missing parent is created, not an exit 2.
     try {

@@ -31,9 +31,12 @@ import {
   addVersionFlag,
   die,
   makedirs,
+  noDotPart,
+  rootLink,
   osErrorStr,
   osPath,
   printStdout,
+  stateLike,
 } from "./_common.ts";
 import { PyValueError, dumps, pyDict } from "./_pyjson.ts";
 import { pyRepr, strip, utf8Decode, utf8Encode } from "./_pystr.ts";
@@ -59,9 +62,12 @@ const DESCRIPTION = [
   "file's full text in the final message, so the parent session can save it.",
   "",
   "The destination is relative to --state-dir (an absolute one is allowed) and",
-  "must resolve, symlinks followed, to a `.md` file inside that directory: this",
-  "writes prose artifacts only, never a run's records, a case file or a file",
-  "outside the state. Missing parent directories inside it are created. An",
+  "must resolve, symlinks followed, to `findings.md` or a `.md` file under",
+  "`reports/` inside that directory: this writes prose artifacts only, never a",
+  "run's records, a case file or a file outside the state. --state-dir must be a",
+  "state location: it holds adapter.yaml, profile.yaml or drafts/, or is named",
+  "`.evalup`, and is not your home directory or above it.",
+  "Missing parent directories inside it are created. An",
   "existing file is replaced whole and atomically (never appended to); the",
   "output says `\"replaced\": true` when it was. Without --from the text is read",
   "from stdin. Empty text is refused, since a blank findings.md is never meant.",
@@ -100,7 +106,15 @@ function inside(root: string, path: string): boolean {
 /** resolve_dest: the destination's real path, or die saying why it is refused. */
 function resolveDest(stateDir: string, dest: string): string {
   if (!osPath.isdir(stateDir)) die(`bad input: --state-dir ${stateDir}: not a directory`);
+  const linked = rootLink(stateDir);
+  if (linked !== null) die(linked);
   const root = osPath.realpath(stateDir);
+  if (!stateLike(root, "drafts")) {
+    die(
+      `refused: --state-dir ${stateDir} is not a state location: it holds no adapter.yaml, profile.yaml or drafts/, ` +
+        "or it is your home directory or above it",
+    );
+  }
   const joined = osPath.isabs(dest) ? dest : osPath.join(root, dest);
   const real = osPath.realpath(joined);
   if (!inside(root, real)) {
@@ -110,6 +124,12 @@ function resolveDest(stateDir: string, dest: string): string {
     die(`refused: ${dest} resolves to ${real}, not a .md file; this ` + "script writes Markdown artifacts only");
   }
   if (osPath.lexists(real) && !osPath.isfile(real)) die(`refused: ${real} exists and is not a regular file`);
+  // The whole of what the skills write here. A state location can be a repository's root, where CLAUDE.md, AGENTS.md
+  // and a skill's SKILL.md are Markdown too.
+  const rel = osPath.relpath(real, root);
+  if (rel !== "findings.md" && !(rel.startsWith("reports/") && noDotPart(rel))) {
+    die(`refused: ${dest} is neither findings.md nor under reports/, the two places in the state this writes`);
+  }
   return real;
 }
 

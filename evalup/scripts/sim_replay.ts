@@ -31,6 +31,9 @@ import {
   replaySha256,
   replaySha256BeforeHashed,
   runBounded,
+  linkRefusal,
+  openOutput,
+  outputRefusal,
   scriptArgv,
   spawnEnv,
   unsafeCaseId,
@@ -312,7 +315,7 @@ function encodeStop(text: string): number | null {
  * surrogate (ensure_ascii=False only) the chunks before it are written, then UnicodeEncodeError. */
 function dumpFile(path: string, obj: unknown, ensureAscii: boolean): void {
   const text = dumps(obj, { indent: 2, ensureAscii });
-  const fd = openSync(path, "w");
+  const fd = openOutput(path);
   try {
     const stop = encodeStop(text);
     const bytes = utf8Encode(stop === null ? text : text.slice(0, stop));
@@ -459,6 +462,8 @@ function cmdWrite(a: Args): number {
   if (unsafeCaseId(caseId)) die(`bad input: --id ${pyRepr(caseId)} is not a safe case id`);
   const out = osPath.abspath(a.out);
   if (osPath.exists(out)) die(`bad input: ${out} exists; a draft is never overwritten`);
+  const refusal = outputRefusal(out);
+  if (refusal !== null) die(refusal);
   const simulator = at(transcript, "simulator");
   const lines: string[] = [
     "# A REPLAY of a simulated conversation (#33 phase 2a), drafted by",
@@ -517,7 +522,7 @@ function cmdWrite(a: Args): number {
     `notes: ${q(strCat("replay of ", at(transcript, "dir_name")))}`,
   );
   makedirs(osPath.dirname(out), true);
-  const fd = openSync(out, "wx");
+  const fd = openSync(out, "wx"); // O_EXCL follows no symlink
   try {
     const bytes = utf8Encode(lines.join("\n") + "\n");
     let off = 0;
@@ -865,6 +870,8 @@ export function wordingWarnings(case_: Dict, cdir: string, transcript: JsonValue
 
 /** checks_dir. */
 function checksDir(stateDir: string, caseId: string): string {
+  const link = linkRefusal(stateDir, "simulations", "checks", caseId);
+  if (link !== null) die(link);
   return osPath.join(osPath.abspath(stateDir), "simulations", "checks", caseId);
 }
 

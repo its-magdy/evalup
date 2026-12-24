@@ -39,6 +39,8 @@ import {
   die,
   loadObject,
   loadText,
+  ledgerRefusal,
+  linkRefusal,
   loadsStrict,
   readManifest,
   osErrorStr,
@@ -689,6 +691,8 @@ function cmdArchive(stateDir: string, ledgerArg: string, fromVersion: Int | null
         "target. Archive that file by its own path. Nothing written",
     );
   }
+  const refusal = ledgerRefusal(stateDir, ledger) ?? linkRefusal(stateDir, "reports", NAME);
+  if (refusal !== null) die(refusal.startsWith("refused: ") ? refusal : `refused: ${refusal}`);
   const data = osPath.isfile(ledger) ? readBytes(ledger) : new Uint8Array();
   const looks = splitlines(utf8Decode(data, "replace")).filter((line) => strip(line)).length;
   const reports = osPath.join(stateDir, "reports");
