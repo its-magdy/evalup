@@ -30,8 +30,8 @@ says when a release bumps it.
   the adapter sets none (it was 3000), above the 5 s an OTel SDK's batch
   exporter holds a span. That is 3 s more per single-turn case, whatever `k`,
   and per conversation turn; `traces.source: response` still waits for
-  nothing. A value in your `adapter.yaml` stands: discover used to write
-  3000, so raise it if any exporter batches.
+  nothing. A value in your `adapter.yaml` stands (0 still means the default):
+  discover used to write 3000, so raise it if any exporter batches.
 
 ### Fixed
 
