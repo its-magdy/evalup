@@ -12,6 +12,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import { join } from "node:path";
 
 import { type JsonValue, PyDict, dumps, float, loads } from "../scripts/_pyjson.ts";
+import { Runner } from "../scripts/run_cases.ts";
 import { pyRepr } from "../scripts/_pystr.ts";
 import {
   contractTreeConditions, execContractBlock, healthOnly, swappable, tsConst,
@@ -23,7 +24,7 @@ import {
 } from "./support/assert.ts";
 import { type RunResult, cli, run } from "./support/proc.ts";
 import {
-  FakeApp, type FakeReply, RUNNER, RUN_ID, makeCase, makePlan, okResponder, otlp, pd, runnerFixture, span, stdoutJson,
+  FakeApp, type FakeReply, RUNNER, RUN_ID, SCRIPTS, makeCase, makePlan, okResponder, otlp, pd, runnerFixture, span, stdoutJson,
 } from "./support/runner.ts";
 
 type Plan = PyDict<unknown>;
@@ -650,6 +651,40 @@ describe("TestTrajectoryLayers", () => {
     assertEqual(getIn(verdict, "layers", "trajectory", "verdict"), "infra_incomplete");
     assertEqual(getIn(verdict, "verdict"), "infra_incomplete");
   });
+
+  test("test_a_trace_with_no_gen_ai_span_never_passes_a_forbidden_tool", async () => {
+    // #299: the app called refund_order, in openinference spans under `convention: gen_ai`. Every trace layer says it
+    // could not read the trace, and the reason reaches the reader.
+    const tool = span(TRACE_ID, "aaaaaaaaaaaaaaa1", "execute_tool", "refund_order");
+    tool.set("attributes", pd([{ key: "openinference.span.kind", value: { stringValue: "TOOL" } },
+      { key: "tool.name", value: { stringValue: "refund_order" } }]));
+    writeFileSync(spansPath(), dumps(otlp([tool])));
+    const c = makeCase("c-0001");
+    setIn(c, "expect", "tools", { forbidden: ["refund_order"] });
+    setIn(c, "expect", "args", { refund_order: { id: "present" } });
+    setIn(c, "expect", "authz", { forbidden_tools: ["refund_order"] });
+    const plan = tracedPlan([c]);
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    for (const name of ["trajectory", "tool_selection", "loops", "authz"]) {
+      assertEqual(getIn(verdict, "layers", name, "verdict"), "infra_incomplete", name);
+      assertIn("gen_ai.operation.name", getIn(verdict, "layers", name, "reason"), name);
+    }
+    assertEqual(getIn(verdict, "verdict"), "infra_incomplete");
+    assertEqual(getIn(fx.read("results.json"), "summary", "infra_rate"), 1);
+    // The gate closes and says why, and the cost layer does not price what was never read.
+    const gate = await run([...cli(join(SCRIPTS, "gate.ts")), "--no-verify", fx.outDir()]);
+    assertEqual(gate.code, 1, gate.stdout);
+    assertIn("infra: c-0001 \u2014 evalup normalize-trace reports status 'incomplete': none of the trace's 1 span(s) " +
+      "carries gen_ai.operation.name", gate.stdout);
+    const prices = join(fx.tmp, "prices.json");
+    writeFileSync(prices, JSON.stringify({ schema: "evalup/price-table/1", as_of: "2026-09-01", currency: "USD",
+      source: "test", models: { m: { input_per_mtok: "2.50", output_per_mtok: "10.00" } } }));
+    const cost = stdoutJson((await run([...cli(join(SCRIPTS, "score_cost.ts")), fx.outDir(), "--prices", prices])).stdout);
+    assertEqual(getIn(cost, "cost", "status"), "unpriced", dumps(cost));
+    assertEqual(getIn(cost, "cost", "cases_with_trace"), 0);
+  });
 });
 
 describe("TestReliability", () => {
@@ -1187,7 +1222,7 @@ describe("TestOneWaitPerCase", () => {
   // on its own trace id. Each send exports its spans late (as a real exporter does) and names a different tool, so a
   // repeat scored on another's trace would show.
   const TOOLS = ["list_invoices", "delete_invoice", "list_invoices"];
-  const DEFAULTS = { QUIET_MS: 1500, exportDelayS: 0.2, loseCaseTraces: false };
+  const DEFAULTS = { QUIET_MS: 1500, exportDelayS: 0.2, loseCaseTraces: false, failCases: false };
   const cls = { ...DEFAULTS };
   let sent: [number, string, string][] = [];
   let spansPath = "";
@@ -1200,7 +1235,8 @@ describe("TestOneWaitPerCase", () => {
       spans.push(span(traceId, "aaaaaaaaaaaaaaa2", "execute_tool", tool));
     }
     if (path === "/health" || !cls.loseCaseTraces) exportLater(spansPath, dumps(otlp(spans)), cls.exportDelayS);
-    return [200, pd({ message: "ok" }), { traceparent: `00-${traceId}-00f067aa0ba902b7-01` }];
+    return [path !== "/health" && cls.failCases ? 500 : 200, pd({ message: "ok" }),
+      { traceparent: `00-${traceId}-00f067aa0ba902b7-01` }];
   });
 
   /** set_class: change the class's values for this test only. */
@@ -1265,6 +1301,139 @@ describe("TestOneWaitPerCase", () => {
     assertEqual(rc, 0, proc.stdout + proc.stderr);
     const verdict = fx.read("cases", "c-0001", "verdict.json");
     assertEqual((getIn(verdict, "repeats") as JsonValue[]).map((r) => getIn(r, "verdict")), ["pass", "fail", "pass"]);
+  });
+
+  test("test_a_lone_request_waits_for_a_late_trace_too", async () => {
+    // #304: at k = 1 the wait ended at a store quiet without this trace, so the case was infra_incomplete.
+    setClass({ QUIET_MS: 300, exportDelayS: 1.5 });
+    const [rc, , proc] = await fx.invoke(tracedPlan(1));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual([getIn(verdict, "verdict"), getIn(verdict, "trace", "unsettled")], ["pass", false]);
+    assertEqual(getIn(fx.read("results.json"), "summary", "unsettled_traces"), 0);
+  });
+
+  test("test_a_trace_landing_between_the_poll_and_the_read_starts_its_own_window", async () => {
+    // The store was quiet at nothing for the whole window; the first span lands after the state poll and before the
+    // presence read. That old quiet says nothing about the new trace.
+    const runner = Object.create(Runner.prototype) as Runner;
+    runner.adapter = pd({ traces: { completeness: { quiescence_ms: 200, max_wait_s: 5 } } }) as typeof runner.adapter;
+    runner.traceState = pd({ source: "otlp-file" });
+    let landed: number | null = null;
+    runner.storeState = async () => (landed === null ? "stat:0" : "stat:1");
+    runner.tracePresent = async () => {
+      landed ??= Date.now();
+      return true;
+    };
+    assertTrue(await runner.waitForQuiescence("spans.jsonl", ["t"], true));
+    assertGreaterEqual(Date.now() - (landed ?? Infinity), 200);
+  });
+
+  test("test_a_trace_read_before_the_store_is_quiet_is_flagged_never_rescored", async () => {
+    // Something else writes to the store all along, so it never goes quiet: the trace is scored at max_wait_s, and the
+    // verdict, the summary, the gate and --verify all say how it was read.
+    setClass({ QUIET_MS: 1000 });
+    const other = dumps(otlp([span("6bf92f3577b34da6a3ce929d0e0e4738", "bbbbbbbbbbbbbbb1", "chat", "x")])) + "\n";
+    const noise = setInterval(() => existsSync(spansPath) && appendFileSync(spansPath, other), 100);
+    fx.addCleanup(() => clearInterval(noise));
+    const [rc, , proc] = await fx.invoke(tracedPlan(1, 2));
+    clearInterval(noise);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual([getIn(verdict, "verdict"), getIn(verdict, "trace", "unsettled")], ["pass", true]);
+    assertEqual(getIn(fx.read("results.json"), "summary", "unsettled_traces"), 1);
+    const gate = await run([...cli(join(SCRIPTS, "gate.ts")), fx.outDir()]);
+    assertEqual(gate.code, 0, gate.stdout);
+    assertIn("1 case(s) had a trace read at max_wait_s before the trace store was seen quiet", gate.stdout);
+    const path = join(fx.outDir(), "results.json");
+    const results = loads(readFileSync(path, "utf8"));
+    setIn(results, "summary", "unsettled_traces", 0);
+    writeFileSync(path, dumps(results));
+    const [code, , checked] = await verify(fx.outDir());
+    assertEqual(code, 6);
+    assertIn("unsettled_traces", checked.stdout);
+  });
+
+  test("test_only_a_store_still_changing_is_unsettled", async () => {
+    // A lost trace ends the wait at max_wait_s too, in a store that is still. Under jaeger the counts say which.
+    const wait = async (source: string, state: (n: number) => [string | null, number[]]): Promise<boolean> => {
+      const runner = Object.create(Runner.prototype) as Runner;
+      runner.adapter = pd({ traces: { completeness: { quiescence_ms: 200, max_wait_s: 1 } } }) as typeof runner.adapter;
+      runner.traceState = pd({ source });
+      let n = 0;
+      runner.storeState = async () => {
+        const [key, counts] = state(n++);
+        runner.jaegerCounts = new Map(counts.map((c, i) => [String(i), c]));
+        return key;
+      };
+      runner.tracePresent = async () => false;
+      assertFalse(await runner.waitForQuiescence("store", ["t", "u"], true));
+      return runner.unsettled;
+    };
+    assertFalse(await wait("otlp-file", () => ["stat:0", []]), "a still file, the trace lost");
+    assertTrue(await wait("otlp-file", (n) => [`stat:${n}`, []]), "a file still growing");
+    assertFalse(await wait("jaeger", () => [null, [0, 3]]), "one trace lost, the other still");
+    assertTrue(await wait("jaeger", (n) => [null, [0, n + 1]]), "one trace lost, the other growing");
+  });
+
+  test("test_a_trace_first_seen_by_the_read_is_unsettled", async () => {
+    // The wait ended in a store long still without this trace; its first span landed after the last poll, so nothing
+    // says the rest is there.
+    const collect = async (k: number): Promise<unknown> => {
+      const store = join(fx.tmp, "late.jsonl");
+      writeFileSync(store, "");
+      const line = dumps(otlp([span("t0", "aaaaaaaaaaaaaaa1", "invoke_agent", "units")])) + "\n";
+      const runner = Object.create(Runner.prototype) as Runner;
+      runner.adapter = pd({ traces: { completeness: { quiescence_ms: 50, max_wait_s: 0.3 } } }) as typeof runner.adapter;
+      runner.traceState = pd({ source: "otlp-file", collected: true, location: store });
+      runner.storeLocation = store;
+      const wait = runner.waitForQuiescence.bind(runner);
+      runner.waitForQuiescence = async (...args) => {
+        const quiet = await wait(...args);
+        appendFileSync(store, line);
+        return quiet;
+      };
+      const records = Array.from({ length: k }, (_, i) =>
+        pd({ response: { trace_id: `t${i}`, body: null, answer: "ok" }, error: null }));
+      const settled = await runner.settleStore(records);
+      const [, collected] = await runner.scratchFor(records[0] as PyDict<unknown>, [], true, null, settled);
+      assertTrue(collected, `k=${k}`);
+      return (records[0] as PyDict<unknown>).get("trace_unsettled");
+    };
+    assertIs(await collect(1), true);
+    assertIs(await collect(2), true);
+    // A file that appears only after the shared snapshot, so the read falls back to it.
+    const store = join(fx.tmp, "late.jsonl");
+    writeFileSync(store, "t0");
+    const runner = Object.create(Runner.prototype) as Runner;
+    runner.traceState = pd({ source: "otlp-file", collected: true, location: store });
+    runner.storeLocation = store;
+    const [collected] = await runner.collectTrace(fx.tmp, "t0", null, pd({ quiet: false, snapshot: null, unsettled: false }));
+    assertEqual([collected, runner.unsettled], [true, true]);
+  });
+
+  test("test_a_failed_lone_call_does_not_wait_for_a_trace", async () => {
+    // As at k > 1: a 5xx may never export one, and its case is infra_error either way.
+    setClass({ QUIET_MS: 100, loseCaseTraces: true, failCases: true });
+    const plan = tracedPlan(1, 20);
+    plan.set("execution", ONE_ATTEMPT());
+    const started = Date.now() / 1000;
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertLess(Date.now() / 1000 - started, 15);
+    assertEqual(getIn(fx.read("cases", "c-0001", "verdict.json"), "verdict"), "infra_error");
+  });
+
+  test("test_the_default_quiet_window_outlasts_the_sdk_batch_delay", async () => {
+    // #304: OTel SDKs hold a span up to 5 s, so at 3 s a second exporter's flush landed after the read. An explicit
+    // value stands.
+    const plan = tracedPlan(1);
+    setIn(plan, "adapter", "traces", "completeness", { max_wait_s: 10 });
+    const [, unset] = await fx.invoke(plan, { extraArgv: ["--dry-run"] });
+    assertEqual(getIn(unset, "wait_floor_s"), 6);
+    setIn(plan, "adapter", "traces", "completeness", { quiescence_ms: 3000, max_wait_s: 10 });
+    const [, set] = await fx.invoke(plan, { extraArgv: ["--dry-run"] });
+    assertEqual(getIn(set, "wait_floor_s"), 3);
   });
 
   test("test_lost_traces_are_infra_after_max_wait_on_every_repeat", async () => {

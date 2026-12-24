@@ -1756,7 +1756,18 @@ export function checkAdapter(rep: Report, cases: readonly Dict[], records: reado
     !pyEq(get(traces, "source"), "response") &&
     (!inTuple(get(traces, "source"), QUERYABLE_TRACE_SOURCES) ||
       inTuple(get(traces, "correlation"), [null, "none"]) ||
-      (!pyEq(get(traces, "convention"), "gen_ai") && !truthy(get(traces, "mapping_shim"))));
+      !pyEq(get(traces, "convention"), "gen_ai"));
+  if (truthy(get(traces, "mapping_shim"))) {
+    rep.error(
+      null,
+      "mapping_shim_not_built",
+      "the adapter declares traces.mapping_shim, which evalup does not " +
+        "run, so every run stops at pre-flight (exit 3). Delete the line " +
+        "and emit gen_ai spans from the app or its collector, or read the " +
+        "tool calls off the reply (traces.source: response); a convention " +
+        "other than gen_ai runs trace-less (adapter-contract.md, hard rule 5)",
+    );
+  }
   const statusOnly =
     isDict(statusMap) && truthy(statusMap) && !isNonemptyStr(get(invocation, "route_from_response")) && traceless;
   // The runner reads only string map values, after NFC.

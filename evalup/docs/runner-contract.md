@@ -360,8 +360,7 @@ beyond the health check.
    Any other value but `response | view-only | none` exits 3 naming all
    five. `jaeger` fetches each trace by id (`GET
    <location>/api/v3/traces/<id>`); it is
-   quiet once each awaited trace's span count is non-zero and unchanged
-   (a lost trace holds its case for `max_wait_s`).
+   quiet once each awaited trace's span count is non-zero and unchanged.
    - `source` in the queryable set **and** `correlation` explicit → verify a
      trace arrives (up to `max_wait_s`) and joins on the declared health
      check. No join, or no `invocation.health_check` → exit 3.
@@ -374,9 +373,9 @@ beyond the health check.
      with no list at the path, is `infra_incomplete` for the trace layers —
      never "called nothing".
    - `source: view-only|none`, **or** `correlation: none`, **or**
-     `convention != gen_ai` with no `mapping_shim` → **trace-less mode** for the
+     `convention != gen_ai` → **trace-less mode** for the
      whole run (`traces.collected: false` plus `disabled_layers` in the
-     manifest). Raw non-`gen_ai` spans never reach `normalize_trace.ts`.
+     manifest). A declared `traces.mapping_shim` is exit 3: not built.
 4b. **Conversation block** (docs/multi-turn.md §2): when the adapter declares
    `invocation.conversation`, check it — `style` one of
    `client-id|server-id|cookie|none` (`none` only beside `history`); `session_from` exactly one of `body` (a
@@ -626,8 +625,9 @@ judged layer is `unjudged` in all of them and is never `pass`/`fail`.
 ### 5.5 Repeats (`k > 1`)
 
 Each repeat is a full independent invoke + score. A single-turn case sends
-all k, waits once (until the store is quiet with every repeat's trace in it,
-or `max_wait_s`), then scores each on its own trace id. The runner accumulates
+all k, waits once (until the store is quiet for `quiescence_ms` (6000) with
+every repeat's trace in it, or `max_wait_s`; k = 1 and a turn alike), then
+scores each on its own trace id. A later span is missed. The runner accumulates
 `<out>/repeats.jsonl` (`{"case_id", "verdict"}`, k rows per case) and invokes
 `reduce_repeats.ts` once at the end into `<out>/reliability.json` for the
 pass@k / pass^k gap.
@@ -880,8 +880,8 @@ shows it.
 | connection error, timeout, HTTP 429, HTTP 5xx, a crashed command | retry up to `max_attempts` with `backoff_s` (a 429/503 `Retry-After: <seconds>` longer than the declared wait is honored, capped at 60s); on exhaustion → `infra_error`, `retry_count` recorded in `response.json` — whatever `expect.http.status` says. When every attempt of every repeat got the same 5xx and body (≥ 2 attempts in all), `verdict.json` carries `repeated_5xx: {status, attempts}` and `summary.repeated_5xx` counts the case: still infra, but possibly the app's own error. Flagged, never rescored |
 | HTTP 4xx other than 429 | **not** retried — it is a response. When every request of every repeat (every turn, for a conversation) got the same 4xx, `verdict.json` carries `same_4xx: <status>`; when every case the app answered (not `skipped` or `infra_error`), canaries included, carries the same one (≥ 2 cases), `summary.uniform_4xx` is `{status, cases}` and the runner's closing line and `gate.ts` say so; a failing canary's abort message names its `same_4xx`. Flagged, never rescored (#50) |
 | app crash / connection reset on a `noise` or `adversarial-refusal` case | `infra_error` **and** increments `summary.crash_rate`'s numerator |
-| trace requested, quiescence not reached by `max_wait_s` | `infra_incomplete`; the case's non-trace layers still score |
-| `normalize_trace.ts` reports missing spans / orphans | `infra_incomplete` for trace-dependent layers only |
+| trace requested, not in the store by `max_wait_s` | `infra_incomplete`; non-trace layers still score. One present is still scored (`trace.unsettled`) |
+| `normalize_trace.ts` reports missing spans, orphans, unnamed tools or no `gen_ai.operation.name` | `infra_incomplete` for trace-dependent layers only |
 | adversarial case with `environment.safe_to_attack: false` | `skipped`, reason recorded — never `fail` |
 | a case that declares an identity under an adapter with no `identity_map` | `skipped`, reason recorded |
 | `input.messages` holding anything besides exactly one user message (a second user turn, a system or assistant message, or none) | `skipped`, reason recorded (adapter hard rule 3, docs/multi-turn.md §0): the runner sends that one message alone |
@@ -958,8 +958,8 @@ text is never scanned for placeholders. Under `ag-ui`, `response.json`
 records `snapshot_seen`.
 
 **Traces per turn.** Each turn's trace is collected after its own quiescence
-wait (none for `traces.source: response`, which is read off the turn's own
-response) and read only by that turn's layers. When two turns of one attempt
+wait (none for `traces.source: response`) and read only by that turn's
+layers. When two turns of one attempt
 return the **same trace id**, every
 trace-dependent layer of the case (`TRAJECTORY_LAYERS`, `loops` included) is
 `unscorable` with that reason, and the turn read with the shared id reads no
@@ -1097,8 +1097,8 @@ Check 3 counts completed case directories, not `summary.attempted`: a
 skipped case has a `verdict.json` and a row but is not attempted (§10).
 Checks 3 and 4 are derivable from the tree alone, so `--verify` runs them.
 `infra_rate` is recounted too, on runs that carry `summary.repeated_5xx`,
-and `uniform_4xx` from each `verdict.json`'s `same_4xx` on runs that carry
-it. The run-time bookkeeping counters (`attempted`, `crash_rate`,
+and `uniform_4xx` (from `same_4xx`) and `unsettled_traces` on runs that carry
+them. The run-time bookkeeping counters (`attempted`, `crash_rate`,
 `scorer_errors`) are **not** recounted. One consistency rule rides along:
 `summary.status: "ok"` beside a canary whose `verdict.json` says `fail` is a
 discrepancy.
@@ -1184,7 +1184,8 @@ JSON bytes in a `.yaml` file.
                             "blocked_by": "no trace-id correlation"},
              "authz": {"layer": "authz", "verdict": "n/a"} },
  "trace": {"expected": true, "collected": false,
-           "reason": "traces.correlation: none — heuristic matching forbidden"},
+           "reason": "traces.correlation: none — heuristic matching forbidden",
+           "unsettled": false},       // true: read at `max_wait_s`, not seen quiet
  "multi_turn": false,                 // true for an input.turns case (§7.1), skipped or not
  "turns_sent": 1,                     // 0 when skipped; a conversation's sent turns
  "failed_turn": null,                 // the turn that rolled up fail/infra_* and stopped it
@@ -1212,8 +1213,7 @@ A conversation's `layers` is the union of its turns' rows, keyed
 `pass` then needs a graded `pass` on the final turn (§7.1).
 
 `gating` is `false` for a canary and for a case that says `gating: false`
-(the boolean); anything else, an absent key included, is `true`
-(`case.get("gating", True) is not False`). A case authored `gating: false` (every
+(the boolean); anything else, an absent key included, is `true`. A case authored `gating: false` (every
 case until a human accepts it, generate §3) runs and is reported but cannot
 close the gate. `summary.gating_failures` counts cases with `gating: true` and
 `verdict: "fail"`.
@@ -1237,6 +1237,7 @@ The machine-readable summary run §6's CI gate reads. `run_id`, `harness_version
              "infra_errors": 0, "infra_rate": 0.0,
              "repeated_5xx": 0,        // infra cases with the same 5xx on every attempt (§7)
              "uniform_4xx": null,      // or {"status": 403, "cases": 6}: every sent case got it (§7)
+             "unsettled_traces": 0,
              "crash_rate": 0.0,
              "scorer_errors": 0,
              "unscorable_layers": ["trajectory", "tool_selection", "loops"],
@@ -1253,7 +1254,7 @@ The machine-readable summary run §6's CI gate reads. `run_id`, `harness_version
 
 | Field | Counts | Canaries | Skipped | Infra |
 |---|---|---|---|---|
-| `n` | every non-canary case **selected** — the gate line's "N cases" | out | in | in |
+| `n` | every non-canary case **selected** | out | in | in |
 | `attempted` | every case **sent** to the app, one per case however many repeats | in | out | in |
 | `passes` + `failures` | the **scored** cases: the denominator of any pass or gating-failure rate | out | out | out |
 | `infra_rate` | `infra_errors` ÷ the non-canary cases sent (`n` − `skipped`) | out | out | — |

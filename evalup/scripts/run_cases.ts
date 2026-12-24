@@ -360,6 +360,9 @@ export const JUDGE_CALIBRATION_SCHEMA = "evalup/judge-calibration/2";
 export const JUDGE_CALIBRATION_SCHEMAS = ["evalup/judge-calibration/1", JUDGE_CALIBRATION_SCHEMA] as const;
 export const RUBRIC_PIN = re.compile(String.raw`-v\d+$`);
 
+/** traces.completeness.quiescence_ms when the adapter sets none. Above the 5 s an OTel SDK's batch processor holds a
+ * span, so a second exporter's flush lands inside the window, with 1 s for the export itself. */
+export const DEFAULT_QUIESCENCE_MS = 6000;
 export const TRAJECTORY_LAYERS = ["trajectory", "tool_selection", "loops", "authz"] as const;
 export const CRASH_RATE_CATEGORIES = ["noise", "adversarial-refusal"] as const;
 
@@ -1409,6 +1412,17 @@ export function refuseFunctionMode(invocation: unknown): void {
   }
 }
 
+/** refuse_mapping_shim: a declared traces.mapping_shim fails pre-flight (exit 3), before any app call. Nothing runs
+ * one, and raw spans of another convention read as a trace with no tool call (#299). */
+export function refuseMappingShim(traces: unknown): void {
+  if (!truthy(aget(orDict(traces), "mapping_shim"))) return;
+  preflightFail("adapter.traces.mapping_shim is declared, but evalup does not run one (it is not built), so the spans " +
+    "would be read unmapped and their tool calls missed. Delete the mapping_shim line, then either emit gen_ai.* " +
+    "spans from the app or its collector (execute_tool with gen_ai.tool.name) and declare convention: gen_ai; or, " +
+    "if the reply lists its tool calls, use traces.source: response; or keep the convention you have and run " +
+    "trace-less, with the trajectory layers off (adapter-contract.md, hard rule 5)");
+}
+
 /** send_exec: invocation.mode: exec, one process per call (scripts/_exec.ts). */
 export async function sendExec(spec: Obj, body: unknown, timeout: unknown): Promise<Obj> {
   let result: _exec.ExecResult;
@@ -1931,6 +1945,12 @@ export class Runner {
 
   storeLocation: unknown = null;
   storeError: string | null = null;
+  /** Jaeger's span count per awaited id at the last good poll: storeState hides them while one is zero. */
+  jaegerCounts = new Map<string, number>();
+  /** What the last quiescence wait saw at its last good poll, to compare with what is read after it. */
+  seenState: string | null = null;
+  /** The last wait, or the read after it, came at max_wait_s with no whole quiet window seen before it. */
+  unsettled = false;
   traceState: TraceState;
   neverLiveTools = new PySet();
   verdicts: Obj[] = [];
@@ -2009,6 +2029,7 @@ export class Runner {
     const adapter = sub(this.plan, "adapter") as Dict;
     const rawInvocation = orDict(get(adapter, "invocation"));
     refuseFunctionMode(rawInvocation);
+    refuseMappingShim(get(adapter, "traces"));
     if (pyEq(aget(rawInvocation, "mode"), "exec")) {
       const problems = _exec.checkConfig(aget(rawInvocation, "exec"));
       if (problems.length > 0) preflightFail(problems.join("; "));
@@ -2306,7 +2327,7 @@ export class Runner {
 
     const traceless = inSeq(source, TRACELESS_TRACE_SOURCES) || !truthy(source)
       || inSeq(correlation, [null, "none"])
-      || (!pyEq(convention, "gen_ai") && !truthy(aget(traces, "mapping_shim")));
+      || !pyEq(convention, "gen_ai");
     if (traceless) {
       this.traceState.set("collected", false);
       this.traceState.set("disabled_layers", [...TRACE_DEPENDENT_LAYERS]);
@@ -2366,7 +2387,7 @@ export class Runner {
     if (inSeq(correlation, [null, "none"])) {
       return "traces.correlation: none -- heuristic matching forbidden (adapter hard rule 1)";
     }
-    return `traces.convention: ${pyStr(convention)} with no mapping_shim (adapter hard rule 5)`;
+    return `traces.convention: ${pyStr(convention)} ; only gen_ai spans are read (adapter hard rule 5)`;
   }
 
   /** safety_gates: SS4.5. Record what the environment forbids. */
@@ -2589,6 +2610,7 @@ export class Runner {
         throw e;
       }
       this.storeError = null;
+      this.jaegerCounts = new Map(traceIds.map((tid, i) => [tid, counts[i] as number]));
       return counts.every((c) => c !== 0) ? `counts:${counts.join(",")}` : null;
     }
     try {
@@ -2600,14 +2622,18 @@ export class Runner {
     }
   }
 
-  /** wait_for_quiescence: poll the store until it stops changing, or give up at max_wait_s. */
+  /** wait_for_quiescence: poll the store until it stops changing, or give up at max_wait_s. `unsettled` then says
+   * whether the store was seen still for a whole window: a lost trace also ends the wait late. */
   async waitForQuiescence(location: string, traceIds: readonly string[] = [], require = false): Promise<boolean> {
-    const quietS = toNum(or(aget(this.completeness(), "quiescence_ms"), 3000)) / 1000.0;
+    const quietS = toNum(or(aget(this.completeness(), "quiescence_ms"), DEFAULT_QUIESCENCE_MS)) / 1000.0;
     const deadline = timeTime() + toNum(this.maxWaitS());
     const jaeger = pyEq(this.traceState.get("source"), JAEGER_TRACE_SOURCE);
     let interval = jaeger ? Math.min(0.25, quietS) : Math.min(0.05, quietS);
     let last: string | null = null;
     let stableSince: number | null = null;
+    this.seenState = null;
+    let movedAt = timeTime();
+    let polledAt = movedAt;
     while (timeTime() < deadline) {
       const current = await this.storeState(location, traceIds);
       if (current === STORE_ERROR) {
@@ -2615,6 +2641,10 @@ export class Runner {
         continue;
       }
       const now = timeTime();
+      const state = jaeger ? [...this.jaegerCounts.values()].join(",") : current;
+      if (state !== this.seenState) movedAt = now;
+      this.seenState = state;
+      polledAt = now;
       if (current !== last) {
         last = current;
         stableSince = now;
@@ -2628,11 +2658,19 @@ export class Runner {
             }
           }
         }
-        if (all) return true;
+        // A trace that landed between the state poll and that read started its own quiet window: the store has moved.
+        if (all) {
+          if (jaeger || !require || (await this.storeState(location, traceIds)) === current) {
+            this.unsettled = false;
+            return true;
+          }
+          movedAt = timeTime();
+        }
         interval = Math.max(interval, Math.min(0.25, quietS));
       }
       await sleepS(interval);
     }
+    this.unsettled = polledAt - movedAt < quietS;
     return false;
   }
 
@@ -2649,6 +2687,7 @@ export class Runner {
       .map((r) => traceIdOf(r) as string);
     const location = this.storeLocation as string;
     const quiet = await this.waitForQuiescence(location, awaited, true);
+    let unsettled = this.unsettled;
     let snapshot: string | null = null;
     if (!pyEq(this.traceState.get("source"), JAEGER_TRACE_SOURCE)) {
       try {
@@ -2657,13 +2696,17 @@ export class Runner {
         if (!isOSError(e)) throw e;
         snapshot = null;
       }
+      // A span that landed after the last poll is in the snapshot, with no quiet seen behind it.
+      if (!quiet && (await this.storeState(location, awaited)) !== this.seenState) unsettled = true;
     }
-    return new PyDict<unknown>([["quiet", quiet], ["snapshot", snapshot]]);
+    return new PyDict<unknown>([["quiet", quiet], ["snapshot", snapshot], ["unsettled", unsettled]]);
   }
 
-  /** collect_trace: copy the store's bytes for this case and say whether it joined. */
+  /** collect_trace: copy the store's bytes for this case and say whether it joined. A lone request (k = 1, or a
+   * conversation's turn) waits for its own trace up to max_wait_s, as settleStore does for k; a failed call
+   * (`answered` false) may never export one, so it waits only for quiet. */
   async collectTrace(caseDir: string, traceId: unknown, body: unknown = null, settled: Obj | null = null,
-  ): Promise<[boolean, string | null]> {
+    answered = true): Promise<[boolean, string | null]> {
     if (pyEq(this.traceState.get("source"), RESPONSE_TRACE_SOURCE)) {
       return this.traceFromResponse(caseDir, traceId, body);
     }
@@ -2674,12 +2717,16 @@ export class Runner {
         pyRepr(this.traceState.get("correlation"))];
     }
     const tid = traceId as string;
-    const quiet = settled === null ? await this.waitForQuiescence(location, [tid]) : truthy(settled.get("quiet"));
+    const quiet = settled === null ? await this.waitForQuiescence(location, answered ? [tid] : [], true) : truthy(settled.get("quiet"));
+    // One awaited trace, there but with no quiet window behind it, landed or grew late. Of k, another may be the lost
+    // one, so settleStore looked at the store.
+    this.unsettled = settled === null ? !quiet : truthy(settled.get("unsettled"));
     if (pyEq(this.traceState.get("source"), JAEGER_TRACE_SOURCE)) {
       return this.traceFromJaeger(caseDir, location, tid, quiet, shown);
     }
     let spans = settled !== null ? (settled.get("snapshot") as string | null) : null;
     if (spans === null) {
+      if (settled !== null) this.unsettled = true; // no file until now: nothing in it was seen quiet
       try {
         spans = readText(location);
       } catch (e) {
@@ -2704,6 +2751,7 @@ export class Runner {
       if (e instanceof _jaeger.JaegerError) return [false, `cannot read trace store: ${e.message}`];
       throw e;
     }
+    if (!quiet && _jaeger.spanCount(spans) !== this.jaegerCounts.get(traceId)) this.unsettled = true;
     if (!_jaeger.spanCount(spans)) {
       return [false, `trace ${traceId} not in ${pyStr(shown)} after ${quiet ? "quiescence" : "max_wait_s"}` +
         this.lastStoreError()];
@@ -3285,6 +3333,9 @@ export class Runner {
           return row;
         }));
       }
+      // A read that never saw the store go quiet: a span still to come was missed. Flagged, never rescored.
+      (sub(verdict, "trace") as Obj).set("unsettled", attempts.some((a) =>
+        ((get(a, "turns") ?? [a]) as Obj[]).some((t) => truthy(get(sub(t, "record") as Obj, "trace_unsettled")))));
       verdict.set("repeated_5xx", skip ? null : repeated5xx(attempts));
       verdict.set("same_4xx", skip ? null : same4xx(attempts));
       this.recordRoutingRow(verdict);
@@ -3328,7 +3379,9 @@ export class Runner {
     let traceReason: string | null = null;
     if (wantsTrace && truthy(this.traceState.get("collected"))) {
       [traceCollected, traceReason] = await this.collectTrace(
-        scratch, sub(response, "trace_id"), sub(response, "body"), settled);
+        scratch, sub(response, "trace_id"), sub(response, "body"), settled, !truthy(sub(record, "error")));
+      // Kept on the record, beside what was sent; never in response.json.
+      record.set("trace_unsettled", traceCollected && this.unsettled);
     }
     return [scratch, traceCollected, traceReason];
   }
@@ -3437,6 +3490,7 @@ export class Runner {
         ["verdict", sub(turn, "verdict")], ["layers", sub(turn, "layers")],
         ["trace", new PyDict<unknown>([
           ["expected", expected], ["collected", sub(turn, "trace_collected")], ["reason", reason],
+          ["unsettled", truthy(get(sub(turn, "record") as Obj, "trace_unsettled"))],
         ])],
       ]));
     }
@@ -3563,9 +3617,11 @@ export class Runner {
         atomicWriteJson(trajectoryPath, result);
         if (!pyEq(aget(result, "status"), "ok")) {
           const checks = orDict(aget(result, "checks"));
-          trajectoryGap = `evalup normalize-trace reports status ${pyRepr(aget(result, "status"))} ` +
-            `(spans_for_trace=${pyStr(aget(checks, "spans_for_trace"))}, ` +
-            `orphaned_parents=${pyLen(or(aget(checks, "orphaned_parents"), []))})`;
+          const unread = aget(checks, "no_gen_ai_note");
+          trajectoryGap = `evalup normalize-trace reports status ${pyRepr(aget(result, "status"))}` +
+            (truthy(unread) ? `: ${pyStr(unread)}`
+              : ` (spans_for_trace=${pyStr(aget(checks, "spans_for_trace"))}, ` +
+                `orphaned_parents=${pyLen(or(aget(checks, "orphaned_parents"), []))})`);
           for (const name of TRAJECTORY_LAYERS) {
             if (live(name)) {
               layers.set(name, new PyDict<unknown>([["layer", name], ["verdict", INFRA_INCOMPLETE],
@@ -3879,6 +3935,7 @@ export class Runner {
       ["infra_errors", infra],
       ["repeated_5xx", graded.filter((v) => truthy(aget(v, "repeated_5xx"))).length],
       ["uniform_4xx", uniform4xx(verdicts)],
+      ["unsettled_traces", graded.filter((v) => truthy(aget(orDict(aget(v, "trace")), "unsettled"))).length],
       ["infra_rate", infraRate(infra, graded.length, c(SKIPPED))],
       ["crash_rate", this.attempted ? roundF(trueDiv(this.crashes, this.attempted), 4) : float(0)],
       ["scorer_errors", this.scorerErrors],
@@ -4531,6 +4588,10 @@ export function checkResultsJson(results: unknown, cases: PyDict<JsonValue>, sea
     recounted.set("uniform_4xx", sent.length >= 2 && status !== null
       ? new PyDict<unknown>([["status", status], ["cases", sent.length]]) : null);
   }
+  if (pyIn("unsettled_traces", summary)) {
+    recounted.set("unsettled_traces",
+      graded.filter((v) => truthy(aget(orDict(aget(v, "trace")), "unsettled"))).length);
+  }
   if (pyIn("multi_turn", summary)) recounted.set("multi_turn", multiTurnCounts(graded as Obj[]));
   for (const [key, value] of items(recounted)) {
     if (!pyEq(aget(summary, key), value)) {
@@ -4615,7 +4676,7 @@ export function dryRunReport(runner: Runner, planPath: string | null = null): Ob
   const completeness = orDict(aget(orDict(get(runner.adapter, "traces")), "completeness"));
   const quietS = truthy(runner.traceState.get("collected"))
       && !pyEq(runner.traceState.get("source"), RESPONSE_TRACE_SOURCE)
-    ? toNum(or(aget(completeness, "quiescence_ms"), 3000)) / 1000.0 : 0.0;
+    ? toNum(or(aget(completeness, "quiescence_ms"), DEFAULT_QUIESCENCE_MS)) / 1000.0 : 0.0;
   const delayRaw = or(aget(orDict(runner.conversation), "turn_delay_s"), 0);
   const k = sub(plan, "k") as number | bigint;
   const planned: [number | bigint, number][] = [];

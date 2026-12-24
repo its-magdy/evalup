@@ -367,6 +367,57 @@ describe("TestNormalizeTraceValues", () => {
     assertEqual(at(out, "checks", "tool_calls_without_result"), []);
   });
 
+  // #299: spans of another convention normalized to "ok, zero tool calls", so a forbidden call passed.
+  const foreignSpan = (id: string, attrs: Record<string, string>): Record<string, unknown> => {
+    const s = otelSpan("t1", id, "chat");
+    s["attributes"] = Object.entries(attrs).map(([key, value]) => ({ key, value: { stringValue: value } }));
+    return s;
+  };
+
+  test("test_spans_with_no_gen_ai_operation_are_incomplete", async () => {
+    const shapes: [string, unknown[]][] = [
+      ["openinference", [foreignSpan("a", { "openinference.span.kind": "LLM" }),
+        foreignSpan("b", { "openinference.span.kind": "TOOL", "tool.name": "refund_order" })]],
+      // OpenLLMetry's LLM span carries gen_ai.* keys, its tool span none: the prefix is not the convention.
+      ["openllmetry", [foreignSpan("a", { "gen_ai.system": "openai", "gen_ai.prompt.0.content": "hi" }),
+        foreignSpan("b", { "traceloop.span.kind": "tool", "traceloop.entity.name": "refund_order" })]],
+      ["blank operation", [foreignSpan("a", { "gen_ai.operation.name": " " })]],
+      ["no attributes", [foreignSpan("a", {})]],
+    ];
+    await subTests(([name]: [string, unknown[]]) => name, shapes, async ([, spans]) => {
+      const [rc, out] = await runScript("normalize_trace.py", doc(spans), "--trace-id", "t1");
+      assertEqual(rc, 0);
+      assertEqual(at(out, "status"), "incomplete");
+      assertEqual(at(out, "trajectory", "tool_calls"), []);
+      assertIn("not evidence that no tool was called", at(out, "checks", "no_gen_ai_note"));
+    });
+  });
+
+  test("test_a_gen_ai_trace_with_no_tool_call_stays_ok", async () => {
+    // Beside a span of the web framework's own, as an ordinary app exports.
+    const [, out] = await runScript("normalize_trace.py",
+      doc([foreignSpan("h", { "http.request.method": "POST" }), otelSpan("t1", "a", "chat", { parent: "h" })]),
+      "--trace-id", "t1");
+    assertEqual(at(out, "status"), "ok");
+    assertEqual(at(out, "trajectory", "tool_calls"), []);
+    assertNotIn("no_gen_ai_note", at(out, "checks"));
+  });
+
+  test("test_no_scorer_reads_an_incomplete_trajectory", async () => {
+    // The runner stops before the scorers; a direct call reached them, and `forbidden` passed by omission.
+    const [, normalized] = await runScript("normalize_trace.py",
+      doc([foreignSpan("b", { "openinference.span.kind": "TOOL", "tool.name": "refund_order" })]), "--trace-id", "t1");
+    const traj = fx.writeJson("t.json", normalized);
+    const expect = fx.writeJson("e.json", { tools: { forbidden: ["refund_order"] },
+      args: { refund_order: { id: "present" } }, authz: { forbidden_tools: ["refund_order"] } });
+    await subTests("script", ["trajectory_match.py", "score_args.py", "score_authz.py", "detect_loops.py"],
+      async (script) => {
+        const [rc, out] = await runScript(script, traj, ...(script === "detect_loops.py" ? [] : [expect]));
+        assertEqual(rc, 2);
+        assertIn("incomplete", at(out, "error"));
+      });
+  });
+
   test("test_tokens_rolled_up_per_agent_stage", async () => {
     const usage = (i: number, o: number): unknown[] => [
       { key: "gen_ai.request.model", value: { stringValue: "m" } },
