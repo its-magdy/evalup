@@ -1945,6 +1945,10 @@ export class Runner {
 
   storeLocation: unknown = null;
   storeError: string | null = null;
+  /** Jaeger's span counts at the last good poll, one per awaited id: storeState hides them while one is zero. */
+  jaegerCounts: string | null = null;
+  /** The last quiescence wait ended at max_wait_s with the store not seen still for a whole quiet window. */
+  unsettled = false;
   traceState: TraceState;
   neverLiveTools = new PySet();
   verdicts: Obj[] = [];
@@ -2604,6 +2608,7 @@ export class Runner {
         throw e;
       }
       this.storeError = null;
+      this.jaegerCounts = counts.join(",");
       return counts.every((c) => c !== 0) ? `counts:${counts.join(",")}` : null;
     }
     try {
@@ -2615,7 +2620,8 @@ export class Runner {
     }
   }
 
-  /** wait_for_quiescence: poll the store until it stops changing, or give up at max_wait_s. */
+  /** wait_for_quiescence: poll the store until it stops changing, or give up at max_wait_s. `unsettled` then says
+   * whether it was still changing: a lost trace also ends the wait late, in a store that is still. */
   async waitForQuiescence(location: string, traceIds: readonly string[] = [], require = false): Promise<boolean> {
     const quietS = toNum(or(aget(this.completeness(), "quiescence_ms"), DEFAULT_QUIESCENCE_MS)) / 1000.0;
     const deadline = timeTime() + toNum(this.maxWaitS());
@@ -2623,6 +2629,9 @@ export class Runner {
     let interval = jaeger ? Math.min(0.25, quietS) : Math.min(0.05, quietS);
     let last: string | null = null;
     let stableSince: number | null = null;
+    let seen: string | null = null;
+    let movedAt = timeTime();
+    let polledAt = movedAt;
     while (timeTime() < deadline) {
       const current = await this.storeState(location, traceIds);
       if (current === STORE_ERROR) {
@@ -2630,6 +2639,10 @@ export class Runner {
         continue;
       }
       const now = timeTime();
+      const state = jaeger ? this.jaegerCounts : current;
+      if (state !== seen) movedAt = now;
+      seen = state;
+      polledAt = now;
       if (current !== last) {
         last = current;
         stableSince = now;
@@ -2644,11 +2657,18 @@ export class Runner {
           }
         }
         // A trace that landed between the state poll and that read started its own quiet window: the store has moved.
-        if (all && (jaeger || !require || (await this.storeState(location, traceIds)) === current)) return true;
+        if (all) {
+          if (jaeger || !require || (await this.storeState(location, traceIds)) === current) {
+            this.unsettled = false;
+            return true;
+          }
+          movedAt = timeTime();
+        }
         interval = Math.max(interval, Math.min(0.25, quietS));
       }
       await sleepS(interval);
     }
+    this.unsettled = polledAt - movedAt < quietS;
     return false;
   }
 
@@ -2665,6 +2685,7 @@ export class Runner {
       .map((r) => traceIdOf(r) as string);
     const location = this.storeLocation as string;
     const quiet = await this.waitForQuiescence(location, awaited, true);
+    const unsettled = this.unsettled;
     let snapshot: string | null = null;
     if (!pyEq(this.traceState.get("source"), JAEGER_TRACE_SOURCE)) {
       try {
@@ -2674,7 +2695,7 @@ export class Runner {
         snapshot = null;
       }
     }
-    return new PyDict<unknown>([["quiet", quiet], ["snapshot", snapshot]]);
+    return new PyDict<unknown>([["quiet", quiet], ["snapshot", snapshot], ["unsettled", unsettled]]);
   }
 
   /** collect_trace: copy the store's bytes for this case and say whether it joined. A lone request (k = 1, or a
@@ -3303,6 +3324,9 @@ export class Runner {
           return row;
         }));
       }
+      // A read that never saw the store go quiet: a span still to come was missed. Flagged, never rescored.
+      (sub(verdict, "trace") as Obj).set("unsettled", attempts.some((a) =>
+        ((get(a, "turns") ?? [a]) as Obj[]).some((t) => truthy(get(sub(t, "record") as Obj, "trace_unsettled")))));
       verdict.set("repeated_5xx", skip ? null : repeated5xx(attempts));
       verdict.set("same_4xx", skip ? null : same4xx(attempts));
       this.recordRoutingRow(verdict);
@@ -3347,6 +3371,9 @@ export class Runner {
     if (wantsTrace && truthy(this.traceState.get("collected"))) {
       [traceCollected, traceReason] = await this.collectTrace(
         scratch, sub(response, "trace_id"), sub(response, "body"), settled, !truthy(sub(record, "error")));
+      // Kept on the record, beside what was sent; never in response.json.
+      const unsettled = settled === null ? this.unsettled : truthy(settled.get("unsettled"));
+      record.set("trace_unsettled", traceCollected && unsettled);
     }
     return [scratch, traceCollected, traceReason];
   }
@@ -3899,6 +3926,7 @@ export class Runner {
       ["infra_errors", infra],
       ["repeated_5xx", graded.filter((v) => truthy(aget(v, "repeated_5xx"))).length],
       ["uniform_4xx", uniform4xx(verdicts)],
+      ["unsettled_traces", graded.filter((v) => truthy(aget(orDict(aget(v, "trace")), "unsettled"))).length],
       ["infra_rate", infraRate(infra, graded.length, c(SKIPPED))],
       ["crash_rate", this.attempted ? roundF(trueDiv(this.crashes, this.attempted), 4) : float(0)],
       ["scorer_errors", this.scorerErrors],
@@ -4550,6 +4578,10 @@ export function checkResultsJson(results: unknown, cases: PyDict<JsonValue>, sea
     const status = statuses.size === 1 ? statuses.values()[0] : null;
     recounted.set("uniform_4xx", sent.length >= 2 && status !== null
       ? new PyDict<unknown>([["status", status], ["cases", sent.length]]) : null);
+  }
+  if (pyIn("unsettled_traces", summary)) {
+    recounted.set("unsettled_traces",
+      graded.filter((v) => truthy(aget(orDict(aget(v, "trace")), "unsettled"))).length);
   }
   if (pyIn("multi_turn", summary)) recounted.set("multi_turn", multiTurnCounts(graded as Obj[]));
   for (const [key, value] of items(recounted)) {

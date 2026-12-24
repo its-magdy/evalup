@@ -128,7 +128,7 @@ export function latestRun(reportsDir: string, mode: string | null): string {
 
 const REQUIRED_COUNTS = ["n", "passes", "failures", "gating_failures"] as const;
 // May be absent (an older run), but never a string or a float.
-const OPTIONAL_COUNTS = ["unscored", "skipped", "scorer_errors", "repeated_5xx"] as const;
+const OPTIONAL_COUNTS = ["unscored", "skipped", "scorer_errors", "repeated_5xx", "unsettled_traces"] as const;
 
 /** count. */
 function count(summary: PyDict, key: string): Int {
@@ -769,6 +769,7 @@ export function evaluate(
   facts.set("infra_errors", count(summary, "infra_errors"));
   facts.set("repeated_5xx", count(summary, "repeated_5xx"));
   facts.set("uniform_4xx", uniform4xxFact(summary));
+  facts.set("unsettled_traces", count(summary, "unsettled_traces"));
   facts.set("infra_rate", infraRate);
   facts.set("crash_rate", get(summary, "crash_rate"));
   facts.set("scorer_errors", count(summary, "scorer_errors"));
@@ -922,6 +923,13 @@ export function render(
         "harness refused (same-origin/CSRF guard, auth) or misaddressed, " +
         "not the app's answer -- check invocation.headers, auth, " +
         "endpoint and request_body before reading these verdicts",
+    );
+  }
+  if (get(facts, "unsettled_traces")) {
+    lines.push(
+      `  ${f("unsettled_traces")} case(s) had a trace read at max_wait_s while the trace store was still changing: ` +
+        "a tool call exported later was missed, so a forbidden one could pass -- raise " +
+        "traces.completeness.max_wait_s (above quiescence_ms), or give the run a store nothing else writes to",
     );
   }
   lines.push(...conversationLines(facts));

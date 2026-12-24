@@ -33,6 +33,14 @@ says when a release bumps it.
   nothing. A value in your `adapter.yaml` stands (0 still means the default):
   discover used to write 3000, so raise it if any exporter batches.
 
+### Added
+
+- **A trace read while its store was still changing is flagged** (#304):
+  `trace.unsettled` in `verdict.json`, `summary.unsettled_traces`, and a line
+  in `gate`. It happens when the store never goes quiet before `max_wait_s`,
+  for one because `max_wait_s` is not above `quiescence_ms`. The verdict does
+  not change.
+
 ### Fixed
 
 - **A forbidden tool call no longer passes because its trace could not be

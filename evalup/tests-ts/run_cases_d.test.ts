@@ -1308,7 +1308,9 @@ describe("TestOneWaitPerCase", () => {
     setClass({ QUIET_MS: 300, exportDelayS: 1.5 });
     const [rc, , proc] = await fx.invoke(tracedPlan(1));
     assertEqual(rc, 0, proc.stdout + proc.stderr);
-    assertEqual(getIn(fx.read("cases", "c-0001", "verdict.json"), "verdict"), "pass");
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual([getIn(verdict, "verdict"), getIn(verdict, "trace", "unsettled")], ["pass", false]);
+    assertEqual(getIn(fx.read("results.json"), "summary", "unsettled_traces"), 0);
   });
 
   test("test_a_trace_landing_between_the_poll_and_the_read_starts_its_own_window", async () => {
@@ -1325,6 +1327,53 @@ describe("TestOneWaitPerCase", () => {
     };
     assertTrue(await runner.waitForQuiescence("spans.jsonl", ["t"], true));
     assertGreaterEqual(Date.now() - (landed ?? Infinity), 200);
+  });
+
+  test("test_a_trace_read_while_the_store_still_changes_is_flagged_never_rescored", async () => {
+    // Something else writes to the store all along, so it never goes quiet: the trace is scored at max_wait_s, and the
+    // verdict, the summary, the gate and --verify all say how it was read.
+    setClass({ QUIET_MS: 1000 });
+    const other = dumps(otlp([span("6bf92f3577b34da6a3ce929d0e0e4738", "bbbbbbbbbbbbbbb1", "chat", "x")])) + "\n";
+    const noise = setInterval(() => existsSync(spansPath) && appendFileSync(spansPath, other), 100);
+    fx.addCleanup(() => clearInterval(noise));
+    const [rc, , proc] = await fx.invoke(tracedPlan(1, 2));
+    clearInterval(noise);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual([getIn(verdict, "verdict"), getIn(verdict, "trace", "unsettled")], ["pass", true]);
+    assertEqual(getIn(fx.read("results.json"), "summary", "unsettled_traces"), 1);
+    const gate = await run([...cli(join(SCRIPTS, "gate.ts")), fx.outDir()]);
+    assertEqual(gate.code, 0, gate.stdout);
+    assertIn("1 case(s) had a trace read at max_wait_s while the trace store was still changing", gate.stdout);
+    const path = join(fx.outDir(), "results.json");
+    const results = loads(readFileSync(path, "utf8"));
+    setIn(results, "summary", "unsettled_traces", 0);
+    writeFileSync(path, dumps(results));
+    const [code, , checked] = await verify(fx.outDir());
+    assertEqual(code, 6);
+    assertIn("unsettled_traces", checked.stdout);
+  });
+
+  test("test_only_a_store_still_changing_is_unsettled", async () => {
+    // A lost trace ends the wait at max_wait_s too, in a store that is still. Under jaeger the counts say which.
+    const wait = async (source: string, state: (n: number) => [string | null, string | null]): Promise<boolean> => {
+      const runner = Object.create(Runner.prototype) as Runner;
+      runner.adapter = pd({ traces: { completeness: { quiescence_ms: 200, max_wait_s: 1 } } }) as typeof runner.adapter;
+      runner.traceState = pd({ source });
+      let n = 0;
+      runner.storeState = async () => {
+        const [key, counts] = state(n++);
+        runner.jaegerCounts = counts;
+        return key;
+      };
+      runner.tracePresent = async () => false;
+      assertFalse(await runner.waitForQuiescence("store", ["t", "u"], true));
+      return runner.unsettled;
+    };
+    assertFalse(await wait("otlp-file", () => ["stat:0", null]), "a still file, the trace lost");
+    assertTrue(await wait("otlp-file", (n) => [`stat:${n}`, null]), "a file still growing");
+    assertFalse(await wait("jaeger", () => [null, "0,3"]), "one trace lost, the other still");
+    assertTrue(await wait("jaeger", (n) => [null, `0,${n + 1}`]), "one trace lost, the other growing");
   });
 
   test("test_a_failed_lone_call_does_not_wait_for_a_trace", async () => {
