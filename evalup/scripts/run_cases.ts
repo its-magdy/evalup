@@ -4608,7 +4608,8 @@ export function verifyRunDir(outDir: string, aborted = false): string[] {
   const planned = aget(manifest, "cases");
   if (isList(planned) && !aborted && !inSeq(get(summary, "status"), ["aborted_canary", "aborted_infra"])) {
     // Counted, never named: an unfinished holdout case has no verdict.json to say it is sealed.
-    const unfinished = planned.filter((c) => !(isDict(c) && cases.has(get(c, "id") as string))).length;
+    const finished = (id: unknown): boolean => isStr(id) && cases.has(id);
+    const unfinished = planned.filter((c) => !(isDict(c) && finished(get(c, "id")))).length;
     if (unfinished > 0) {
       missing.push(`cases/ (${unfinished} of the ${planned.length} cases in manifest.yaml have no readable verdict.json)`);
     }

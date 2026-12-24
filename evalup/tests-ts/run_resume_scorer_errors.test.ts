@@ -267,7 +267,51 @@ describe("TestVerifyRecountsScorerErrors", () => {
       ["comparison.json (--baseline-verdicts was passed)"]);
   });
 
+  test("an error in the routing or the reliability report is recounted", async () => {
+    answers(() => [200, pd({ message: "ok" }), {}]);
+    const routed = ask("c-0001", "one", { http: { status: 200 }, route: "units" });
+    const done = await straight([routed], (plan) => {
+      put(plan, "k", 3);
+      put(dict(plan, "adapter", "invocation"), "route_from_status", { 200: "units" });
+    });
+    assertEqual(done, { rc: 0, scorerErrors: 0, gate: 0, verify: 0 });
+    for (const name of ["routing_report.json", "reliability.json"]) {
+      const path = join(fx.outDir(STRAIGHT), name);
+      const report = readText(path);
+      writeFileSync(path, '{"verdict": "error"}');
+      const [rc, payload] = await verify(STRAIGHT);
+      assertEqual([rc, at(payload, "missing_artifacts")],
+        [6, ["results.json (summary.scorer_errors is 0; the run directory records 1)"]], name);
+      writeFileSync(path, report);
+    }
+    assertEqual((await verify(STRAIGHT))[0], 0);
+  }, 60_000);
+
+  test("a normalizer that failed on each turn of a conversation is one error per turn", async () => {
+    // As above, a store that holds the ids and is not JSON. The two turns are one repeat.
+    const spans = join(fx.tmp, "spans.json");
+    const ids = new Map([["first", "a".repeat(32)], ["second", "b".repeat(32)]]);
+    writeFileSync(spans, `not json ${"f".repeat(32)} ${[...ids.values()].join(" ")}`);
+    answers((text) => [200, pd({ message: "ok", traceId: ids.get(text) }), {}]);
+    const tools = { answer: { must_contain: ["ok"] }, tools: { subset: ["list_invoices"] } };
+    const ran = await straight(
+      [conversationCase("c-0001", [{ user: "first", expect: tools }, { user: "second" }], { expect: tools })],
+      (plan) => {
+        put(dict(plan, "adapter"), "traces", {
+          source: "otlp-file", convention: "gen_ai", correlation: "response-field:traceId", location: spans,
+          completeness: { quiescence_ms: 10, max_wait_s: 2 },
+        });
+        put(dict(plan, "adapter", "invocation"), "health_check", { method: "GET", path: "/", expect_status: [200] });
+        put(dict(plan, "capability_matrix"), "trajectory", { enabled: true });
+      });
+    assertEqual(ran.scorerErrors, 2);
+    rewrite((s) => s.set("scorer_errors", 1));
+    assertIn("results.json (summary.scorer_errors is 1; the run directory records 2)",
+      at((await verify(STRAIGHT))[1], "missing_artifacts"));
+  }, 60_000);
+
   test("an aborted run stopped early on purpose, so it still verifies", async () => {
+    answers(() => [200, pd({ message: "ok" }), {}]);
     const canary = ask("c-0001", "one", { answer: { must_contain: ["never said"] } });
     put(canary, "split", ["canary", "smoke"]);
     const aborted = await straight([canary, ask("c-0002", "two"), ask("c-0003", "three")]);
@@ -344,6 +388,14 @@ describe("TestVerifyRecountsScorerErrors", () => {
     assertEqual(rc, 6);
     assertIn("cases/ (1 of the 2 cases in manifest.yaml have no readable verdict.json)", at(payload, "missing_artifacts"));
     const manifest = readRun(STRAIGHT, "manifest.yaml") as Dict;
+    // An id that is not a string names no case directory, whatever its type.
+    for (const id of [["c-0001"], pd({ id: "c-0001" }), 1, null]) {
+      dict(manifest, "cases", 0).set("id", id);
+      writeJson(join(fx.outDir(STRAIGHT), "manifest.yaml"), manifest);
+      const [code, found] = await verify(STRAIGHT);
+      assertEqual(code, 6);
+      assertIn("cases/ (2 of the 2 cases in manifest.yaml have no readable verdict.json)", at(found, "missing_artifacts"));
+    }
     manifest.delete("cases");
     writeJson(join(fx.outDir(STRAIGHT), "manifest.yaml"), manifest);
     assertFalse(dumps((await verify(STRAIGHT))[1]).includes("in manifest.yaml"));
