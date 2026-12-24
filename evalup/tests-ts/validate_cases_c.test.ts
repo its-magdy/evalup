@@ -450,6 +450,17 @@ describe("TestAdapterCrossCheck", () => {
     }
   });
 
+  test("test_a_tool_read_from_the_environment_is_said", async () => {
+    const tools = [[{ name: "${TOOL}", side_effects: "never-live" }], [{ name: "send_email", side_effects: "${EFFECT}" }]];
+    await subTests((t) => `tools=${pyRepr(pd(t))}`, tools, async (t) => {
+      const finding = await fx.assertFinds("never_live_unresolved", [goodCase()],
+        adapter(withKeys(LIVE(), { tools: t })), "WARN");
+      assertIn("${REF}", msgOf(finding));
+      const [, out] = await fx.validate([goodCase()], ...adapter(withKeys(LIVE("mocked"), { tools: t })));
+      assertNotIn("never_live_unresolved", fx.codes(out));
+    });
+  });
+
   test("test_sealed_cases_the_never_live_gate_will_skip_are_a_count", async () => {
     // As #158: no sealed id and no tool.
     const sealed = (id: string): Dict => naming({ tools: { forbidden: ["send_email"] } }, id, { split: ["holdout"] });
@@ -470,7 +481,7 @@ describe("TestAdapterCrossCheck", () => {
 
   test("test_an_unknown_environment_kind_warns", async () => {
     // Read as not live, so the protection is off: said, not refused.
-    await subTests((k) => `kind=${k}`, ["production", "Live-readonly"], async (kind) => {
+    await subTests((k) => `kind=${k}`, ["production", "Live-readonly", "${bad-kind}"], async (kind) => {
       const finding = await fx.assertFinds("environment_kind_unknown", [goodCase()], adapter(LIVE(kind)), "WARN");
       assertIn(kind, msgOf(finding));
     });

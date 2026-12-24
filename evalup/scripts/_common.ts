@@ -665,21 +665,25 @@ export function namedTools(case_: PyDict<JsonValue>): Set<string> {
   return named;
 }
 
+/** The adapter's `side_effects: never-live` entries, named or not. */
+function neverLiveEntries(adapter: PyDict<JsonValue>): PyDict<JsonValue>[] {
+  const tools = get(adapter, "tools");
+  return (Array.isArray(tools) ? tools : []).filter((tool): tool is PyDict<JsonValue> =>
+    isDict(tool) && get(tool, "side_effects") === "never-live");
+}
+
 /** The adapter's `side_effects: never-live` tools, by name (NFC). */
 export function neverLiveTools(adapter: PyDict<JsonValue>): Set<string> {
-  const tools = get(adapter, "tools");
-  return new Set((Array.isArray(tools) ? tools : [])
-    .filter((tool) => isDict(tool) && get(tool, "side_effects") === "never-live")
-    .flatMap((tool) => toolNames(get(tool as PyDict<JsonValue>, "name"))));
+  return new Set(neverLiveEntries(adapter).flatMap((tool) => toolNames(get(tool, "name"))));
 }
 
 /** Why an adapter with never-live tools and no `environment.kind` is refused (#302), or null when it is not. */
 export function environmentKindMissing(adapter: PyDict<JsonValue>): string | null {
-  const tools = sortedStrs(neverLiveTools(adapter));
+  const names = sortedStrs(neverLiveTools(adapter)).join(", ") || "(with no name)";
   const environment = get(adapter, "environment");
   const kind = isDict(environment) ? get(environment, "kind") : null;
-  if (tools.length === 0 || (typeof kind === "string" && strip(kind) !== "")) return null;
-  return `adapter.tools lists never-live tool(s) ${tools.join(", ")} but environment.kind is not set, so nothing says ` +
+  if (neverLiveEntries(adapter).length === 0 || (typeof kind === "string" && strip(kind) !== "")) return null;
+  return `adapter.tools lists never-live tool(s) ${names} but environment.kind is not set, so nothing says ` +
     "whether a call to them would be real. Set it to seeded-staging (a test copy that reaches no real outside " +
     "service), mocked (these tools are stubs) or live-readonly (a call could reach a real person or system). When " +
     "it is unknown, write live-readonly: cases that name these tools are then skipped, not sent";

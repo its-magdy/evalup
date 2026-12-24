@@ -12,6 +12,7 @@
 import { readFileSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
+import { ENV_REF_RE } from "./_exec.ts";
 import {
   isMain,
   ATTACK_CATEGORIES,
@@ -235,8 +236,8 @@ export class Report implements Reporter {
     this.findings.push(pyDict<JsonValue>({ case_id: caseId, severity: this.strict ? "ERROR" : "WARN", code, message }));
   }
 
-  /** advise: a WARN that --strict leaves a WARN (schema_version, stage_renamed, answer_after_interrupt, never_live_will_skip
-   * under a ${REF} kind). */
+  /** advise: a WARN that --strict leaves a WARN (schema_version, stage_renamed, answer_after_interrupt, never_live_unresolved,
+   * never_live_will_skip under a ${REF} kind). */
   advise(caseId: CaseId, code: string, message: string): void {
     this.findings.push(pyDict<JsonValue>({ case_id: caseId, severity: "WARN", code, message }));
   }
@@ -1790,7 +1791,8 @@ export function checkAdapter(rep: Report, cases: readonly Dict[], records: reado
   if (noKind !== null) rep.error(null, "environment_kind_missing", `${noKind}. Every run is refused until then`);
   const live = typeof environmentKind === "string" && environmentKind.startsWith("live");
   // A ${REF} is resolved by the runner only, so it may turn out live.
-  const kindRef = typeof environmentKind === "string" && !live && environmentKind.includes("${");
+  const holdsRef = (v: JsonValue): boolean => typeof v === "string" && ENV_REF_RE.search(v) !== null;
+  const kindRef = !live && holdsRef(environmentKind);
   if (neverLive.size > 0 && noKind === null && !live && !kindRef &&
       !inTuple(environmentKind, ["seeded-staging", "mocked"])) {
     rep.warn(
@@ -1799,6 +1801,16 @@ export function checkAdapter(rep: Report, cases: readonly Dict[], records: reado
       `environment.kind ${pyRepr(environmentKind)} is not seeded-staging, mocked or live-*, so it is read as not ` +
         `live and cases naming never-live tool(s) ${sortedStrs(neverLive).join(", ")} are sent to the app. If a ` +
         "call could reach a real person or system, write live-readonly",
+    );
+  }
+  if (!inTuple(environmentKind, ["seeded-staging", "mocked"]) && (Array.isArray(catalog) ? catalog : []).some((tool) =>
+    isDict(tool) && (holdsRef(get(tool, "side_effects")) ||
+      (pyEq(get(tool, "side_effects"), "never-live") && holdsRef(get(tool, "name")))))) {
+    rep.advise(
+      null,
+      "never_live_unresolved",
+      "a tool's name or side_effects is a ${REF} only the runner resolves, so the never-live check here is " +
+        "incomplete: a run may skip more cases, or refuse the adapter, than this report says. Write both literally",
     );
   }
   let sealedNeverLive = 0;

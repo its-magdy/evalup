@@ -135,6 +135,16 @@ describe("TestSkipGates", () => {
     });
   });
 
+  test("test_an_unnamed_never_live_tool_needs_an_environment_kind_too", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    setIn(plan, "adapter", "tools", [{ side_effects: "never-live" }]);
+    setIn(plan, "adapter", "environment", {});
+    const [rc, payload, proc] = await fx.invoke(plan);
+    assertEqual(rc, 3, proc.stdout + proc.stderr);
+    assertIn("(with no name)", getIn(payload, "error"));
+    assertEqual(fx.app.calls.length, 0);
+  });
+
   test("test_no_environment_kind_is_fine_without_never_live_tools", async () => {
     const plan = makePlan(fx.state, fx.app.baseUrl);
     setIn(plan, "adapter", "tools", [{ name: "search", side_effects: "safe-live" }]);

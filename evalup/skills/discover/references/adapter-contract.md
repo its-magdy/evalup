@@ -236,10 +236,10 @@ data:
    layers are disabled for the run (scored layers must never silently use the
    wrong trace). Which stores are read: the `traces.source` comment above.
 2. `never-live` tools with no `environment.kind` → pre-flight failure. Under
-   `live-*`, a case naming one anywhere in `expect` (`forbidden` too) or
+   `live-*`, a case naming one in `expect`'s tool fields (`forbidden` too) or
    `available_tools` is skipped. **This reads the cases' labels; it does not
-   block the app's own calls**: a case naming no such tool is sent, and the
-   app may still call one.
+   block the app's own calls**: a case naming none is sent, and the app may
+   still call one.
 3. **A conversation runs only through `invocation.conversation`.** A case
    written as `input.turns` (case-format.md) is sent turn by turn in one
    conversation when the adapter declares that block, and is **skipped**,
