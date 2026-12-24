@@ -188,7 +188,7 @@ traces:
                                # disabled_layers; runner-contract §4 item 4)
   completeness:                # a store only; `response` waits for nothing
     quiescence_ms: 6000        # default; read once the store is quiet this long.
-                               # Above every exporter's flush delay (OTel SDKs:
+                               # Set above every exporter's flush delay (OTel SDKs:
                                # 5000); 500-1000 only if spans are sent at once
                                # (simple span processor). Why: in findings.md. No
                                # window rules out a later span: a forbidden call in
