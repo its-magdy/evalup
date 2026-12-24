@@ -24,6 +24,23 @@ says when a release bumps it.
 
 ## [Unreleased]
 
+### Breaking
+
+- **`scoring_version` is 3**, because three fixes below change verdicts: a
+  trace evalup cannot read is `infra_incomplete` (#299), a late trace is
+  waited for at `k = 1` and the default quiet window is longer (#304), and
+  more never-live cases are skipped under `environment.kind: live-*` (#302).
+  - **Everyone with a pinned baseline**, whatever the app: run `regression`
+    without a baseline, then `evalup pin-baseline reports/<run-id>`. Runs of
+    two scoring versions are never compared (exit 2, and the message says
+    which side is old). In CI, bump `EVALUP_REF` and commit the new pointer
+    and run together.
+  - **A sealed holdout** keeps its cases and look count; its noise pair and
+    champion run are void, and a new pair takes two of the five looks (with
+    too few left, a reseal is due).
+  - A run interrupted under an earlier release cannot be resumed: start a
+    new run id. Old runs still open, `--verify` and gate by themselves.
+
 ### Changed
 
 - **An adapter with a `never-live` tool and no `environment.kind` is refused

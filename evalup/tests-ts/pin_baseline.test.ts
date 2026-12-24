@@ -189,7 +189,7 @@ describe("TestPinBaseline", () => {
     edit("manifest.yaml", (m) => m.set("scoring_version", 1));
     const [rc, out] = await pin(runDir);
     assertEqual(rc, 2, out);
-    assertEqual(errorOf(out), "not pinned: the run is at scoring_version 1 and this evalup scores at 2, so no later run " +
+    assertEqual(errorOf(out), "not pinned: the run is at scoring_version 1 and this evalup scores at 3, so no later run " +
       "could be diffed against it. Runs of two scoring versions never compare: run `regression` again with this evalup, " +
       "without a baseline, then pin it (evalup pin-baseline reports/<run-id>).");
     assertFalse(existsSync(pointer));

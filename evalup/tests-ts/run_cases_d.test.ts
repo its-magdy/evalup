@@ -909,13 +909,13 @@ describe("TestBaselineComparison", () => {
   });
 
   test("test_a_scoring_1_baseline_is_refused_and_told_how_to_re_pin", async () => {
-    // 0.5.0 moved SCORING_VERSION to 2 (an exec app's exit-0 error is infra): what a user with an older baseline sees.
+    // 0.5.0 moved SCORING_VERSION to 2, 0.6.0 to 3: what a user with an older baseline sees.
     const baseline = aBaseline({ manifest: { scoring_version: 1, harness_version: "0.4.1" } });
     const repin = "Runs of two scoring versions never compare: run `regression` again with this evalup, without a " +
       "baseline, then pin it (evalup pin-baseline reports/<run-id>).";
     let [rc, payload] = await fx.invoke(makePlan(fx.state, fx.app.baseUrl), { extraArgv: ["--baseline-verdicts", baseline] });
     assertEqual(rc, 2);
-    assertIn("scoring_version: baseline 1, this run 2. ", getIn(payload, "error"));
+    assertIn("scoring_version: baseline 1, this run 3. ", getIn(payload, "error"));
     assertTrue((getIn(payload, "error") as string).endsWith(repin), dumps(payload));
     // A k or dataset mismatch alone says nothing about re-scoring.
     [rc, payload] = await fx.invoke(makePlan(fx.state, fx.app.baseUrl, null, { k: 3 }),
@@ -941,7 +941,7 @@ describe("TestBaselineComparison", () => {
     const [rc, payload, proc] = await fx.invoke(plan, { extraArgv: ["--baseline-verdicts", baseline] });
     assertEqual(rc, 2, proc.stdout + proc.stderr);
     assertNotIn("Traceback", proc.stderr);
-    assertIn("scoring_version: baseline 1 (inferred from harness_version '0.1.0'), this run 2", getIn(payload, "error"));
+    assertIn("scoring_version: baseline 1 (inferred from harness_version '0.1.0'), this run 3", getIn(payload, "error"));
     assertIn("evalup pin-baseline", getIn(payload, "error"));
     assertIn("predates scoring_version", getIn(payload, "comparability_warning"));
   });

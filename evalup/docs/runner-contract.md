@@ -675,8 +675,8 @@ baseline manifest without `selecting_split` is not judged): the pair would
 have zero common case ids.
 
 The version key is `scoring_version` (`_common.SCORING_VERSION`, #38), bumped
-only when a verdict's meaning changes (2 since 0.5.0: §4 item 2d's exit-0
-error); `harness_version` is the plugin's
+only when a verdict's meaning changes (3 since 0.6.0: trace reads,
+never-live skips); `harness_version` is the plugin's
 release and is provenance only. A baseline manifest written before
 `scoring_version` existed takes the scoring version its release implies
 (0.1.0, the only release that wrote such runs, = `scoring_version` 1; an
@@ -1124,7 +1124,7 @@ JSON bytes in a `.yaml` file.
   "mode": "smoke", "k": 1, "gate": "soft", "selecting_split": "smoke",
   "started_at": "2026-08-18T18:39:20Z",
   "harness_version": "0.5.1",             // from _common.HARNESS_VERSION, never invented by the caller; provenance
-  "scoring_version": 2,                   // from _common.SCORING_VERSION: the comparability key (§5.6)
+  "scoring_version": 3,                   // from _common.SCORING_VERSION: the comparability key (§5.6)
   "plan_sha256": "…",                     // canonical JSON of the plan; resume compares this
   "runner_version": 1,
   "baseline_verdicts": null,              // or the --baseline-verdicts path (§9)
@@ -1223,7 +1223,7 @@ The machine-readable summary run §6's CI gate reads. `run_id`, `harness_version
 `scoring_version` and `dataset_version` are echoed from the manifest.
 
 ```jsonc
-{"run_id": "…", "harness_version": "0.5.1", "scoring_version": 2, "dataset_version": 1, "mode": "smoke",
+{"run_id": "…", "harness_version": "0.5.1", "scoring_version": 3, "dataset_version": 1, "mode": "smoke",
  "cases": [{"case_id": "…", "verdict": "pass", "gating": true,
             "layers": {"http": "pass", "answer": "pass", "trajectory": "unscorable"},
             "latency_s": 6.68,

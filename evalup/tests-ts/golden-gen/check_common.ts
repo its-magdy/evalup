@@ -255,8 +255,8 @@ export function checkRecord(rec: Record<string, unknown>): string[] {
     if (TUPLE_CONSTANTS.has(name)) value = asTuple(value as unknown[]);
     // The plugin's version moves with each release (0.3.0 when the golden was recorded); the golden holds its type.
     if (name === "HARNESS_VERSION") return typeof value === "string" ? [] : [`const ${name}: not a string`];
-    // Python scored at 1; 0.5.0 moved the port to 2 (an exec app's exit-0 error is infra).
-    if (name === "SCORING_VERSION") return value === 2 ? [] : [`const ${name}: not 2`];
+    // Python scored at 1; 0.5.0 moved the port to 2 (an exec app's exit-0 error is infra), 0.6.0 to 3 (#299, #302, #304).
+    if (name === "SCORING_VERSION") return value === 3 ? [] : [`const ${name}: not 3`];
     return compare(`const ${name}`, rec["value"], encode(value));
   }
   if (t === "call") {

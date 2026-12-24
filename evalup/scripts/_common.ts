@@ -90,7 +90,7 @@ export { RegexTimeout };
 export const HARNESS_VERSION = "0.5.1";
 
 // The comparability key (#38). Two runs are comparable only at the same SCORING_VERSION.
-export const SCORING_VERSION = 2;
+export const SCORING_VERSION = 3;
 
 // What a refused pair owes its reader: the way back to a comparable one (scoringHint picks the one that applies).
 export const REPIN_HINT =

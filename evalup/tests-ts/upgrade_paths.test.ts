@@ -1,4 +1,4 @@
-// A state directory made at one scoring version, met by an evalup at the next (0.5.0 moved SCORING_VERSION to 2).
+// A state directory made at one scoring version, met by an evalup at the next (0.5.0 moved SCORING_VERSION to 2, 0.6.0 to 3).
 //
 // The runner refuses a baseline and a resume of another scoring version. These tests pin the steps around it: the
 // holdout decision, the seal record, every place that recommends --resume, and which side of a refused pair is said
