@@ -273,7 +273,7 @@ export function main(argv: string[]): number {
     description:
       "Normalize OTel gen_ai.* spans (OTLP JSON) into an " +
       "evalup trajectory, with transport-integrity checks. " +
-      "Spans in any other convention are reported incomplete, never read.",
+      "A trace with no span in that convention is reported incomplete.",
   });
   addVersionFlag(ap);
   ap.addArgument("spans_file", {

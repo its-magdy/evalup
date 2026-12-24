@@ -42,7 +42,9 @@ says when a release bumps it.
   `mapping_shim_not_built`), and `normalize-trace` returns `incomplete` for a
   trace with no `gen_ai.operation.name` on any span, which makes the case
   `infra_incomplete`. The scorers refuse an incomplete trajectory (exit 2)
-  when called directly. An app that answers some requests without a model
+  when called directly, `gate` prints why the trace was not read, and
+  `score-cost` counts such a case as having no trace instead of pricing it at
+  $0. An app that answers some requests without a model
   call should still emit an `invoke_agent` span for them.
 - **A late trace is waited for at `k = 1` and on a conversation's turns** (#304), up to
   `max_wait_s` as at `k > 1`, where it was given up on after the quiet window.

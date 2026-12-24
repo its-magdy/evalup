@@ -2643,7 +2643,8 @@ export class Runner {
             }
           }
         }
-        if (all) return true;
+        // A trace that landed between the state poll and that read started its own quiet window: the store has moved.
+        if (all && (jaeger || !require || (await this.storeState(location, traceIds)) === current)) return true;
         interval = Math.max(interval, Math.min(0.25, quietS));
       }
       await sleepS(interval);
@@ -2691,7 +2692,7 @@ export class Runner {
         pyRepr(this.traceState.get("correlation"))];
     }
     const tid = traceId as string;
-    const quiet = settled === null ? await this.waitForQuiescence(location, [tid], answered) : truthy(settled.get("quiet"));
+    const quiet = settled === null ? await this.waitForQuiescence(location, answered ? [tid] : [], true) : truthy(settled.get("quiet"));
     if (pyEq(this.traceState.get("source"), JAEGER_TRACE_SOURCE)) {
       return this.traceFromJaeger(caseDir, location, tid, quiet, shown);
     }
@@ -3580,10 +3581,11 @@ export class Runner {
         atomicWriteJson(trajectoryPath, result);
         if (!pyEq(aget(result, "status"), "ok")) {
           const checks = orDict(aget(result, "checks"));
-          trajectoryGap = `evalup normalize-trace reports status ${pyRepr(aget(result, "status"))} ` +
-            `(spans_for_trace=${pyStr(aget(checks, "spans_for_trace"))}, ` +
-            `orphaned_parents=${pyLen(or(aget(checks, "orphaned_parents"), []))})` +
-            (truthy(aget(checks, "no_gen_ai_note")) ? `: ${pyStr(aget(checks, "no_gen_ai_note"))}` : "");
+          const unread = aget(checks, "no_gen_ai_note");
+          trajectoryGap = `evalup normalize-trace reports status ${pyRepr(aget(result, "status"))}` +
+            (truthy(unread) ? `: ${pyStr(unread)}`
+              : ` (spans_for_trace=${pyStr(aget(checks, "spans_for_trace"))}, ` +
+                `orphaned_parents=${pyLen(or(aget(checks, "orphaned_parents"), []))})`);
           for (const name of TRAJECTORY_LAYERS) {
             if (live(name)) {
               layers.set(name, new PyDict<unknown>([["layer", name], ["verdict", INFRA_INCOMPLETE],

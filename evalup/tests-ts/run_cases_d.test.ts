@@ -12,6 +12,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import { join } from "node:path";
 
 import { type JsonValue, PyDict, dumps, float, loads } from "../scripts/_pyjson.ts";
+import { Runner } from "../scripts/run_cases.ts";
 import { pyRepr } from "../scripts/_pystr.ts";
 import {
   contractTreeConditions, execContractBlock, healthOnly, swappable, tsConst,
@@ -23,7 +24,7 @@ import {
 } from "./support/assert.ts";
 import { type RunResult, cli, run } from "./support/proc.ts";
 import {
-  FakeApp, type FakeReply, RUNNER, RUN_ID, makeCase, makePlan, okResponder, otlp, pd, runnerFixture, span, stdoutJson,
+  FakeApp, type FakeReply, RUNNER, RUN_ID, SCRIPTS, makeCase, makePlan, okResponder, otlp, pd, runnerFixture, span, stdoutJson,
 } from "./support/runner.ts";
 
 type Plan = PyDict<unknown>;
@@ -672,6 +673,17 @@ describe("TestTrajectoryLayers", () => {
     }
     assertEqual(getIn(verdict, "verdict"), "infra_incomplete");
     assertEqual(getIn(fx.read("results.json"), "summary", "infra_rate"), 1);
+    // The gate closes and says why, and the cost layer does not price what was never read.
+    const gate = await run([...cli(join(SCRIPTS, "gate.ts")), "--no-verify", fx.outDir()]);
+    assertEqual(gate.code, 1, gate.stdout);
+    assertIn("infra: c-0001 \u2014 evalup normalize-trace reports status 'incomplete': none of the trace's 1 span(s) " +
+      "carries gen_ai.operation.name", gate.stdout);
+    const prices = join(fx.tmp, "prices.json");
+    writeFileSync(prices, JSON.stringify({ schema: "evalup/price-table/1", as_of: "2026-09-01", currency: "USD",
+      source: "test", models: { m: { input_per_mtok: "2.50", output_per_mtok: "10.00" } } }));
+    const cost = stdoutJson((await run([...cli(join(SCRIPTS, "score_cost.ts")), fx.outDir(), "--prices", prices])).stdout);
+    assertEqual(getIn(cost, "cost", "status"), "unpriced", dumps(cost));
+    assertEqual(getIn(cost, "cost", "cases_with_trace"), 0);
   });
 });
 
@@ -1297,6 +1309,22 @@ describe("TestOneWaitPerCase", () => {
     const [rc, , proc] = await fx.invoke(tracedPlan(1));
     assertEqual(rc, 0, proc.stdout + proc.stderr);
     assertEqual(getIn(fx.read("cases", "c-0001", "verdict.json"), "verdict"), "pass");
+  });
+
+  test("test_a_trace_landing_between_the_poll_and_the_read_starts_its_own_window", async () => {
+    // The store was quiet at nothing for the whole window; the first span lands after the state poll and before the
+    // presence read. That old quiet says nothing about the new trace.
+    const runner = Object.create(Runner.prototype) as Runner;
+    runner.adapter = pd({ traces: { completeness: { quiescence_ms: 200, max_wait_s: 5 } } }) as typeof runner.adapter;
+    runner.traceState = pd({ source: "otlp-file" });
+    let landed: number | null = null;
+    runner.storeState = async () => (landed === null ? "stat:0" : "stat:1");
+    runner.tracePresent = async () => {
+      landed ??= Date.now();
+      return true;
+    };
+    assertTrue(await runner.waitForQuiescence("spans.jsonl", ["t"], true));
+    assertGreaterEqual(Date.now() - (landed ?? Infinity), 200);
   });
 
   test("test_a_failed_lone_call_does_not_wait_for_a_trace", async () => {
