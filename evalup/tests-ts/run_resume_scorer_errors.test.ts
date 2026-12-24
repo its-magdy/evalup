@@ -176,6 +176,8 @@ describe("TestResumeKeepsScorerErrors", () => {
       put(dict(plan, "capability_matrix"), "trajectory", { enabled: true });
       // Exit 6, not 7: such a repeat has a trace and no trajectory.json, which the completeness check already reports.
     }, 6);
+    // --verify counts calls too: were it counting rows, the summary's 6 would be too few.
+    assertNotIn("scorer_errors", dumps((await verify(RESUMED))[1]));
     const layers = at(readRun(RESUMED, "cases", "c-0001", "verdict.json"), "repeats", 0, "layers");
     for (const name of ["trajectory", "loops"]) assertEqual(at(layers, name, "scorer"), "normalize_trace.py", name);
   }, 60_000);
@@ -194,6 +196,12 @@ describe("TestResumeKeepsScorerErrors", () => {
     // Resumed once more when nothing is left to run, it says the same.
     const again = await fx.invoke(loads(readText(join(fx.tmp, "plan.json"))) as Dict, { extraArgv: ["--resume"] });
     assertEqual([again[0], summary(RESUMED, "scorer_errors")], [7, 2]);
+    // --verify counts the dropped one as well.
+    const results = readRun(RESUMED, "results.json");
+    dict(results, "summary").set("scorer_errors", 1);
+    writeJson(join(fx.outDir(RESUMED), "results.json"), results);
+    assertEqual(at((await verify(RESUMED))[1], "missing_artifacts"),
+      ["results.json (summary.scorer_errors is 1; the run directory records 2)"]);
   }, 60_000);
 
   test("a run cut off before its last case fails --verify and the gate, naming no case", async () => {
@@ -251,6 +259,12 @@ describe("TestVerifyRecountsScorerErrors", () => {
     dict(results, "summary").set("scorer_errors", 0);
     writeJson(join(fx.outDir(RESUMED), "results.json"), results);
     assertEqual((await verify(RESUMED))[0], 6);
+    // A report that is not a file is reported missing and never opened: reading this pipe would block.
+    const report = join(fx.outDir(RESUMED), "comparison.json");
+    rmSync(report);
+    assertEqual((await run(["mkfifo", report])).code, 0);
+    assertEqual(at((await verify(RESUMED))[1], "missing_artifacts"),
+      ["comparison.json (--baseline-verdicts was passed)"]);
   });
 
   test("an aborted run stopped early on purpose, so it still verifies", async () => {

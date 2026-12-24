@@ -122,8 +122,8 @@ says when a release bumps it.
   now also fails a run whose summary has fewer scorer errors than its
   directory records, which a run resumed by an earlier release can be: re-run
   it.
-- **`run-cases --verify` fails a run that was cut off** (#298): it compares
-  the finished cases with the manifest's list. A run stopped by a canary or
+- **`run-cases --verify` fails a run cut off with cases left to finish**
+  (#298): it compares the finished cases with the manifest's list. A run stopped by a canary or
   the infra limit still verifies.
 
 ## [0.5.1] — 2026-12-24

@@ -4616,7 +4616,7 @@ export function verifyRunDir(outDir: string, aborted = false): string[] {
   if (pyIn("scorer_errors", summary)) {
     const reports = ([["routing_report.json", routingScorable], ["reliability.json", pyLess(1, k)],
       ["comparison.json", truthy(aget(manifest, "baseline_verdicts"))]] as const)
-      .filter(([, expected]) => expected).map(([name]) => osPath.join(outDir, name));
+      .filter(([, expected]) => expected).map(([name]) => osPath.join(outDir, name)).filter((p) => osPath.isfile(p));
     const recorded = recountScorerErrors(cases, reports);
     const said = get(summary, "scorer_errors");
     // Fewer only: through 0.5.1 a dropped error was counted in the summary and recorded nowhere else.
