@@ -102,7 +102,7 @@ describe("TestTemplateLoads", () => {
     assertTrue(order.every((i) => i >= 0), String(order));
     assertEqual(order, [...order].sort((a, b) => a - b));
     const call = run.slice(order[1], order[2]);
-    for (const flag of ["--cases", "--capabilities", "--profile"]) {
+    for (const flag of ["--cases", "--capabilities", "--profile", "--adapter"]) {
       assertIn(`${flag} "$RUNNER_TEMP/converted.json"`, call);
     }
     assertNotIn("||", call);

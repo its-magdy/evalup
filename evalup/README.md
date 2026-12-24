@@ -341,7 +341,7 @@ would close on the first failure):
 set -e   # stop at the first command that fails
 bin/evalup convert-suite your-app/.evalup -o converted.json
 bin/evalup validate-cases --cases converted.json \
-  --capabilities converted.json --profile converted.json
+  --capabilities converted.json --profile converted.json --adapter converted.json
 run_id="regression-$(date -u +%Y%m%dT%H%M%SZ)"
 bin/evalup make-plan converted.json --mode regression --run-id "$run_id" \
   --state-dir your-app/.evalup -o plan.json

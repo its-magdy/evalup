@@ -276,7 +276,7 @@ covers: [refund-cap, risk-oos]       # profile.yaml business_rules/risks ids. Ab
                                      # `[]`, an unknown id, or a gating case or canary on an
                                      # unconfirmed rule: ERROR. `answer.rules` ids count.
 gating: true                         # true = regression; false = never gates (capability)
-notes: ""                            # reviewer's one-liner: why this case exists
+notes: ""                            # why it exists; a mapping is fine
 ```
 
 ## Conversations (`input.turns`)
@@ -297,14 +297,14 @@ DISABLED layers cannot be caught. `--no-capabilities` says so
 Which findings are ERRORS and which are WARNINGS, as one rule: an **error** is
 a claim the suite makes that nothing backs (no `split`, no `test_type`, no
 `template_id` key, an INV with no parent, a case grading no enabled layer, a
-duplicate id). A **warning** is a suite thinner than the guidance recommends
-(no INV/DIR at all, all one-offs, a skewed category mix, a machine-stamped
+duplicate id, an unknown key). A **warning** is a suite thinner than the
+guidance recommends (no INV/DIR at all, all one-offs, a skewed category mix, a machine-stamped
 `accepted`, a suite in which no non-canary case gates, a `must_contain` the
 input already satisfies, a canary outside `smoke`, an authored `filter:`
 block, a capability-matrix entry under a report row's name such as `answer`
 (the key is `answer_quality`), and — with `--adapter` — a label the runner cannot observe or a
 case it will skip) — a budget judgement
-the author is allowed to make, and one `--strict` promotes for a gating CI
+the author may make, and one `--strict` promotes for a gating CI
 job. A required field enforced by a
 warning is not required, so nothing in the first list warns.
 

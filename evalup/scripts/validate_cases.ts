@@ -59,6 +59,7 @@ import {
   truthy,
   values,
 } from "./_pyjson.ts";
+import { type UnknownKey, isTurnKey, keyPath, nearestKey, unknownAdapterKeys, unknownCaseKeys } from "./_keys.ts";
 import { fmt, toNumber, trueDiv } from "./_pynum.ts";
 import {
   DOTALL,
@@ -452,6 +453,19 @@ export function assertedLayers(expect: Dict): Set<string> {
 /** reserved_expectations: the RESERVED expect keys this case actually asserts something in. */
 export function reservedExpectations(expect: Dict): Set<string> {
   return new Set(keys(RESERVED_EXPECT).filter((key) => assertsSomething(get(expect, key))));
+}
+
+/** unknown_key (#295, no Python twin): a key nothing reads, so the check or setting it meant never applies. */
+export function reportUnknownKeys(rep: Reporter, caseId: CaseId, found: readonly UnknownKey[], sealed = false): void {
+  for (const f of found) {
+    rep.error(
+      caseId,
+      "unknown_key",
+      `${keyPath(f, sealed)} is not a key evalup knows` +
+        (f.nearest === null ? "" : ` -- did you mean \`${f.nearest}\`?`) +
+        `; as written nothing reads it, so what it says is silently dropped (known here: ${f.spec.keys.join(", ")})`,
+    );
+  }
 }
 
 /** check_reserved_fields: WARN on every field the case format offers that nothing scores. */
@@ -1114,12 +1128,15 @@ export function checkTurns(rep: Report, label: CaseId, case_: Dict, _enabled: Se
             "history. Nobody writes the assistant's lines",
         );
       } else {
+        const nearest = nearestKey(key, TURN_KEYS);
         rep.error(
           label,
           "unknown_turn_key",
-          `${where}.${key} is not a turn key (one of ` +
+          (isSealed(case_) ? `a key of ${where} (name withheld: a sealed case)` : `${where}.${key}`) +
+            " is not a turn key (one of " +
             `${TURN_KEYS.join(", ")}); a typo here would ` +
-            "silently drop what it meant to say",
+            "silently drop what it meant to say" +
+            (nearest === null ? "" : ` -- did you mean \`${nearest}\`?`),
         );
       }
     }
@@ -1398,6 +1415,8 @@ export function checkCase(
     );
   }
 
+  // A turn's own keys are checkTurns' (unknown_turn_key, turn_key_reserved).
+  reportUnknownKeys(rep, label, unknownCaseKeys(case_).filter((f) => !isTurnKey(f)), isSealed(case_));
   checkExpectShapes(rep, label, expect);
   checkReservedFields(rep, label, case_, expect);
   checkTools(rep, label, expect);
@@ -2925,6 +2944,7 @@ export function main(argv: string[]): number {
       );
     }
     checkSchemaVersion(rep, adapter, "adapter");
+    reportUnknownKeys(rep, null, unknownAdapterKeys(adapter));
     checkAdapter(rep, cases, records, adapter);
   }
   const judgedRules = rubricsFlag ? checkRubrics(rep, cases, rubricsFlag) : null;

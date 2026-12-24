@@ -185,14 +185,12 @@ unknown top-level key; unknown key inside `scoring` or `execution`;
 `^[a-z]+-\d{8}T\d{6}Z$`; `--out` basename != `run_id`; `k < 1`; empty `cases`;
 duplicate case `id`; a case whose `split` does not contain `selecting_split`;
 `backoff_s` length mismatch; `infra_rate_abort` outside `(0, 1]`;
-`max_turns` not an integer >= 2;
-`scripts_dir` missing any of the nine scorer
-scripts §5 names; a holdout-touching mode with `holdout_ledger: null`, or one
+`max_turns` not an integer >= 2; a case or adapter key evalup does not know
+(`--resume` warns); `scripts_dir` missing a scorer script §5 names; a holdout-touching mode with `holdout_ledger: null`, or one
 whose path is not `.jsonl` (§6); and
 **`adapter.invocation.max_concurrency > 1`** (§7).
 
-The runner does **not** re-lint the suite; `validate_cases.ts` owns that. It
-checks only what it needs to execute.
+The runner does **not** re-lint the rest; `validate_cases.ts` does.
 
 ---
 

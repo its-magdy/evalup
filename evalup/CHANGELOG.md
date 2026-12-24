@@ -40,6 +40,17 @@ says when a release bumps it.
     too few left, a reseal is due).
   - A run interrupted under an earlier release cannot be resumed: start a
     new run id. Old runs still open, `--verify` and gate by themselves.
+- **A plan with a key evalup does not know no longer runs** (#295; breaking
+  for a suite with keys of its own). `run-cases` exits 2 before any request,
+  by the same exact list as `validate-cases` (3 for the adapter blocks its
+  pre-flight already checked). Move such a key into the case's
+  `notes:`, which takes any value, or, in the adapter, into a YAML comment.
+  `--resume` of a run already started warns and finishes. This changes no
+  verdict of a run that starts.
+  - **A sealed holdout** whose case holds such a key takes no new look until
+    the key is gone, and a sealed case is never edited by hand: before its
+    first look `evalup prelook-fix` can delete a key inside `expect`; any
+    other needs an unseal and a reseal. Earlier runs stand: nothing read it.
 
 ### Changed
 
@@ -95,6 +106,14 @@ says when a release bumps it.
 - **The docs no longer promise that a short quiet window is "never a wrong
   verdict"** (#304): a span that lands after the read is missed, so a
   forbidden call in it passes. No window rules that out.
+- **A misspelled key no longer drops its check in silence** (#295).
+  `must_contian:`, `gatting:` or `timeout_sec:` was ignored, so a wrong
+  answer could pass. `validate-cases` now reports every key evalup does not
+  know, in a case, its `expect` blocks and the adapter, as an ERROR
+  (`unknown_key`) with the nearest known name (a sealed case's key is not
+  quoted), and `run-cases` refuses it (above). The CI template and the README's script now pass `--adapter` to
+  `validate-cases`; a workflow copied earlier needs that flag added to catch
+  a misspelled adapter key.
 
 ## [0.5.1] — 2026-12-24
 

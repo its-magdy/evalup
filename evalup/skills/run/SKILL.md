@@ -90,8 +90,8 @@ folder only; the rest of the state is versioned — to their `.gitignore`.
 
 - **`convert_suite.ts`** is the run's parse of the YAML: never re-type it. It leaves `${VAR}` refs unresolved (the
   runner resolves them, so no secret reaches a file).
-- **`validate_cases.ts`** owns what a valid case is; the runner does not
-  re-lint. Fix errors in the YAML and re-convert — never in the JSON.
+- **`validate_cases.ts`** owns what a valid case is; the runner re-checks
+  little. Fix errors in the YAML and re-convert — never in the JSON.
   `--capabilities` is required (`--no-capabilities` only with genuinely no
   profile); `--adapter` catches a label the runner could never observe; pass
   `--manifest` and `--rubrics` only when convert wrote them — a missing path

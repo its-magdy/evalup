@@ -141,7 +141,8 @@ jobs:
           "$EVALUP" validate-cases \
             --cases "$RUNNER_TEMP/converted.json" \
             --capabilities "$RUNNER_TEMP/converted.json" \
-            --profile "$RUNNER_TEMP/converted.json"
+            --profile "$RUNNER_TEMP/converted.json" \
+            --adapter "$RUNNER_TEMP/converted.json"
           "$EVALUP" make-plan "$RUNNER_TEMP/converted.json" \
             --mode regression --k "$EVALUP_K" --state-dir "$EVALUP_STATE_DIR" \
             --run-id "$run_id" -o "$RUNNER_TEMP/plan.json"

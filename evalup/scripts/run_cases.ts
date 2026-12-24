@@ -82,6 +82,7 @@ import { CookieJar, Message } from "./_cookiejar.ts";
 import * as _exec from "./_exec.ts";
 import * as _history from "./_history.ts";
 import * as _jaeger from "./_jaeger.ts";
+import { type UnknownKey, isTurnKey, keyPath, unknownAdapterKeys, unknownCaseKeys } from "./_keys.ts";
 import { BrokenPipeError, PyAttributeError, PyIndexError, PyKeyError, PyOSError, PyOverflowError } from "./_pyexc.ts";
 import {
   ConnectionError,
@@ -508,7 +509,7 @@ export function readJson(path: string): JsonValue {
 // -- SS2. Plan validation --------------------------------------------------------------------------------------------
 
 /** validate_plan. */
-export function validatePlan(plan: unknown, outDir: string): Dict {
+export function validatePlan(plan: unknown, outDir: string, resume = false): Dict {
   if (!isDict(plan)) badInput(`plan must be a JSON object, got ${pyTypeName(plan)}`);
   const p = plan as Dict;
   const unknown = unknownKeys(p, TOP_LEVEL_KEYS);
@@ -555,7 +556,63 @@ export function validatePlan(plan: unknown, outDir: string): Dict {
   validateCasesBlock(p);
   validateExecutionBlock(p);
   validateAdapterBlock(p);
+  if (!resume) refuseUnknownKeys(p); // run() decides for a --resume, once it knows there is a run
   return p;
+}
+
+/** unknown_keys (#295, no Python twin): [how many case and adapter keys nothing reads, the first one's name, its
+ * nearest known key, whether its case is sealed]. Such a key drops the check or setting it meant, so a wrong answer could pass for whoever never
+ * ran validate_cases. Not in validateAdapterBlock: --probe and converse share that, and give no verdict. */
+function unknownPlanKeys(plan: Dict): [count: number, name: string, nearest: string | null, sealed: boolean] {
+  const found: [string, UnknownKey, boolean][] = [];
+  (plan.get("cases") as Dict[]).forEach((case_, i) => {
+    for (const f of unknownCaseKeys(case_)) {
+      // validate_cases' turn_key_reserved, not a typo.
+      if (isTurnKey(f) && inSeq(f.key, ["assistant", "simulate"])) continue;
+      const sealed = isHoldout(case_);
+      found.push([`cases[${i}] (${sub(case_, "id") as string}) ${keyPath(f, sealed)}`, f, sealed]);
+    }
+  });
+  const adapter = sub(plan, "adapter") as Dict;
+  const invocation = get(adapter, "invocation") as Dict;
+  const mode = get(invocation, "mode");
+  // Pre-flight answers these itself (exit 3): an adapter still on function mode, typo or not, `history` outside its
+  // block, and an unknown key in `conversation` or in the block this mode reads. A mode still holding a ${REF} says
+  // nothing yet, so there `exec` and `sse` are answered here.
+  if (!pyEq(mode, "function") && !invocation.has("entrypoint")) {
+    const own = ["conversation", ...(pyEq(mode, "exec") ? ["exec"] : pyEq(mode, "http") ? ["sse"] : [])]
+      .map((b) => `adapter.invocation.${b}`);
+    for (const f of unknownAdapterKeys(adapter)) {
+      if (own.some((b) => f.where === b || f.where.startsWith(`${b}.`))) continue;
+      if (f.where === "adapter.invocation" && f.key === "history") continue;
+      found.push([keyPath(f), f, false]);
+    }
+  }
+  const [first] = found;
+  return first === undefined ? [0, "", null, false] : [found.length, first[0], first[1].nearest, first[2]];
+}
+
+/** refuse_unknown_keys. A sealed case's advice is its own: nobody opens or edits one by hand (#99). */
+function refuseUnknownKeys(plan: Dict): void {
+  const [count, name, nearest, sealed] = unknownPlanKeys(plan);
+  if (count === 0) return;
+  badInput(`${name} is not a key evalup knows` + (nearest === null ? ". " : ` -- did you mean \`${nearest}\`? `) +
+    (sealed
+      ? "Nothing reads it, so no run of this seal applied it. A sealed case is never opened or edited by hand: " +
+        "`evalup prelook-fix` changes only its `expect` block, and only before the seal's first look; otherwise the " +
+        "path is `analyze --unseal` and a reseal ("
+      : "Nothing reads it, so the check or setting it meant would be dropped and a wrong answer could pass. Fix the " +
+        "spelling, or move a note of your own into `notes:` or a YAML comment, and convert again (") +
+    (count > 1 ? `${count - 1} more in this plan; ` : "") + "evalup validate-cases names every one)");
+}
+
+/** A run already started with this very plan was scored without the key: its --resume says so and finishes it. */
+function warnUnknownKeys(plan: Dict): void {
+  const [count, name] = unknownPlanKeys(plan);
+  if (count === 0) return;
+  writeStderr(`warning: this run's plan holds ${count} key(s) evalup does not know (first: ${name}); the run started ` +
+    "without reading them and finishes the same way. A new run id is refused until they are fixed (evalup " +
+    "validate-cases names every one)\n");
 }
 
 /** validate_cases_block. */
@@ -5169,12 +5226,17 @@ function nonEmptyDir(p: string): boolean {
 export async function run(plan: JsonValue, outDir: string, resume = false, dryRun = false,
   baselineVerdicts: string | null = null, notBefore: PyDateTime | null = null, costFrom: string | null = null,
   planPath: string | null = null): Promise<number> {
-  const p = validatePlan(plan, outDir);
+  const p = validatePlan(plan, outDir, resume);
   const baselineWarning = baselineVerdicts ? validateBaseline(p, baselineVerdicts) : null;
   const runner = new Runner(p, outDir, resume, dryRun, baselineVerdicts);
   runner.baselineWarning = baselineWarning;
 
   if (dryRun) {
+    if (resume) {
+      const [manifest] = readManifest(outDir);
+      const started = manifest !== null && pyEq(get(manifest, "plan_sha256"), runner.planSha256) && cannotResume(manifest) === null;
+      (started ? warnUnknownKeys : refuseUnknownKeys)(p);
+    }
     await runner.preflight();
     const report = dryRunReport(runner, planPath);
     report.set("estimate", estimateBlock(runner, report, costFrom));
@@ -5206,7 +5268,9 @@ export async function run(plan: JsonValue, outDir: string, resume = false, dryRu
     if (!resume && nonEmptyDir(outDir)) badInput(`--out ${outDir} filled while --not-before waited; choose a new run id`);
   }
 
+  // Adopting refuses a plan that is not the run's own, so no unknown key starts a run through --resume.
   const alreadyDone = resume ? runner.adoptExisting() : new Set<string>();
+  if (resume) warnUnknownKeys(p);
   await runner.preflight();
   const aborted = runner.adoptedAbort() ?? (await runner.execute(alreadyDone));
   return runner.finalize(aborted);

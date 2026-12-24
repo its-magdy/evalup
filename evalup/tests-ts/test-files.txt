@@ -74,6 +74,7 @@ tests-ts/support/proc.test.ts
 tests-ts/support/py.test.ts
 tests-ts/support/runner.test.ts
 tests-ts/support/sse.test.ts
+tests-ts/unknown_keys.test.ts
 tests-ts/upgrade_paths.test.ts
 tests-ts/validate_cases.test.ts
 tests-ts/validate_cases_b.test.ts

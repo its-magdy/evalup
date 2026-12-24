@@ -208,6 +208,10 @@ that, it is `analyze --unseal` and a reseal. Never edit a sealed case by hand.
    approver, transformation, motivating case) with one `dataset_version`
    bump. Then convert, validate and re-pin, as below.
 
+A sealed case with an unknown key (`unknown_key`) is no exception: a
+pre-look fix reaches only `expect.*` and renames no key, so it mostly takes
+the unseal and reseal.
+
 The hash is the run's: `manifest.yaml`'s `cases[].sha256`. The seal's
 templates (`datasets/templates/ho_*`) are sealed with it:
 `evalup prelook-fix <state-dir> --list` names them, and the sealed cases,
