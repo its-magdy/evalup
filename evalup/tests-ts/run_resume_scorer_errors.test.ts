@@ -191,6 +191,9 @@ describe("TestResumeKeepsScorerErrors", () => {
     const verdict = readRun(RESUMED, "cases", "c-0001", "verdict.json") as Dict;
     assertEqual(scorerErrorsOnRows(verdict), 1);
     assertEqual(at(verdict, "scorer_errors_dropped"), 1);
+    // Resumed once more when nothing is left to run, it says the same.
+    const again = await fx.invoke(loads(readText(join(fx.tmp, "plan.json"))) as Dict, { extraArgv: ["--resume"] });
+    assertEqual([again[0], summary(RESUMED, "scorer_errors")], [7, 2]);
   }, 60_000);
 
   test("a run cut off before its last case fails --verify and the gate, naming no case", async () => {
@@ -267,6 +270,12 @@ describe("TestVerifyRecountsScorerErrors", () => {
     rmSync(join(fx.outDir(STRAIGHT), "results.json"));
     const [rc, payload] = await verify(STRAIGHT);
     assertEqual([rc, at(payload, "missing_artifacts")], [6, ["results.json"]]);
+    rmSync(join(fx.outDir(STRAIGHT), "verdicts.jsonl"));
+    for (const text of ["[1]", "1", '"hello"', '{"summary": 1}', '{"summary": [1]}']) {
+      writeFileSync(join(fx.outDir(STRAIGHT), "results.json"), text);
+      const [code, found] = await verify(STRAIGHT);
+      assertEqual([code, at(found, "missing_artifacts")], [6, ["verdicts.jsonl"]], text);
+    }
   });
 
   test("a lost case directory is counted, and a manifest that lists no cases is not judged", async () => {

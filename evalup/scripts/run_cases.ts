@@ -4603,9 +4603,10 @@ export function verifyRunDir(outDir: string, aborted = false): string[] {
 
   const results = get(docs, "results.json");
   if (results !== null && rows !== null) missing.push(...checkResultsJson(results, cases, sealed));
-  const summary = orDict(aget(or(results, emptyDict()), "summary"));
+  const block = isDict(results) ? get(results as Dict, "summary") : null;
+  const summary: Dict = isDict(block) ? block : emptyDict();
   const planned = aget(manifest, "cases");
-  if (isList(planned) && !aborted && !inSeq(aget(summary, "status"), ["aborted_canary", "aborted_infra"])) {
+  if (isList(planned) && !aborted && !inSeq(get(summary, "status"), ["aborted_canary", "aborted_infra"])) {
     // Counted, never named: an unfinished holdout case has no verdict.json to say it is sealed.
     const unfinished = planned.filter((c) => !(isDict(c) && cases.has(get(c, "id") as string))).length;
     if (unfinished > 0) {
@@ -4617,7 +4618,7 @@ export function verifyRunDir(outDir: string, aborted = false): string[] {
       ["comparison.json", truthy(aget(manifest, "baseline_verdicts"))]] as const)
       .filter(([, expected]) => expected).map(([name]) => osPath.join(outDir, name));
     const recorded = recountScorerErrors(cases, reports);
-    const said = get(summary as Dict, "scorer_errors");
+    const said = get(summary, "scorer_errors");
     // Fewer only: through 0.5.1 a dropped error was counted in the summary and recorded nowhere else.
     if (!isInt(said) || said < recorded) {
       missing.push(`results.json (summary.scorer_errors is ${pyRepr(said)}; the run directory records ${recorded})`);
