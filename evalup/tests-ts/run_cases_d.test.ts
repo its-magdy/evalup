@@ -1402,6 +1402,14 @@ describe("TestOneWaitPerCase", () => {
     };
     assertIs(await collect(1), true);
     assertIs(await collect(2), true);
+    // A file that appears only after the shared snapshot, so the read falls back to it.
+    const store = join(fx.tmp, "late.jsonl");
+    writeFileSync(store, "t0");
+    const runner = Object.create(Runner.prototype) as Runner;
+    runner.traceState = pd({ source: "otlp-file", collected: true, location: store });
+    runner.storeLocation = store;
+    const [collected] = await runner.collectTrace(fx.tmp, "t0", null, pd({ quiet: false, snapshot: null, unsettled: false }));
+    assertEqual([collected, runner.unsettled], [true, true]);
   });
 
   test("test_a_failed_lone_call_does_not_wait_for_a_trace", async () => {

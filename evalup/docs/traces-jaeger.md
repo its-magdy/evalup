@@ -96,7 +96,7 @@ invocation:
   never arrives, or a final read that fails, is `infra_incomplete` for the
   trace layers (the last query error in its reason). As with `otlp-file`, a
   wait that reaches `max_wait_s` scores whatever spans have arrived, and
-  `verdict.json`'s `trace.unsettled` is then true. A span
+  `verdict.json`'s `trace.unsettled` marks one not seen quiet. A span
   that lands after the read is missed, whatever the window.
 - **Live check.** The same trace ids (18 live, 36 fake-model) normalized
   from Jaeger and from the collector's file gave identical trajectories

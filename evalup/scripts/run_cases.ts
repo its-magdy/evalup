@@ -2726,6 +2726,7 @@ export class Runner {
     }
     let spans = settled !== null ? (settled.get("snapshot") as string | null) : null;
     if (spans === null) {
+      if (settled !== null) this.unsettled = true; // no file until now: nothing in it was seen quiet
       try {
         spans = readText(location);
       } catch (e) {
