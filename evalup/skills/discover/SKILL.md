@@ -126,6 +126,9 @@ tools, not a shell `grep`. Record as you go:
   adapter-contract.md defines them. Confirm each with the human — except in
   lean mode: there, mark the `tools:` list `# side_effects inferred from code,
   unconfirmed` in adapter.yaml, and list the confirmation under `deferred:`.
+  Any `never-live` tool needs `environment.kind`: `mocked` or
+  `seeded-staging` only on evidence that its calls reach nothing real; if
+  unknown, `live-readonly`, marked unconfirmed (cases naming it are skipped).
 - `record_id_pattern` — the regex matching the app's own record identifiers
   (order ids, invoice ids, primary keys).
 - The **data-access layer** → `oracle.db`: DB and ORM, where schema/migrations

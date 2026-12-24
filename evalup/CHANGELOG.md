@@ -26,6 +26,17 @@ says when a release bumps it.
 
 ### Changed
 
+- **An adapter with a `never-live` tool and no `environment.kind` is refused
+  at pre-flight** (exit 3, before anything is sent; `run-cases`, `--dry-run`,
+  `--probe` and `converse`). The protection used to be off without a word.
+  Write `seeded-staging`, `mocked` or `live-readonly`; when unknown,
+  `live-readonly` (#302).
+- **More cases are skipped under `environment.kind: live-*`:** a never-live
+  tool named only as an `expect.args` key or in `authz.forbidden_tools`, in a
+  single-turn case or any conversation turn, now counts as named. Those cases
+  were sent to the live app before (#302). If `validate-cases --adapter`
+  reports `never_live_will_skip` on a case your baseline scored, make a new
+  regression run and re-pin it.
 - **A traced run waits longer by default** (#304): `quiescence_ms` is 6000 when
   the adapter sets none (it was 3000), above the 5 s an OTel SDK's batch
   exporter holds a span. That is 3 s more per single-turn case, whatever `k`,
@@ -44,6 +55,12 @@ says when a release bumps it.
 
 ### Fixed
 
+- **Skipped cases are said.** `validate-cases --adapter` warns about each case
+  the never-live rule will skip (`never_live_will_skip`; sealed cases as a
+  count) and about an `environment.kind` it does not know, and an open gate's
+  first line counts the skipped cases. The gate's rule is unchanged. The docs
+  now say that this protection reads the cases' labels and does not block the
+  app's own calls (#302).
 - **A forbidden tool call no longer passes because its trace could not be
   read** (#299). `traces.mapping_shim` was documented but never run, so spans
   of another convention read as "no tool called". A declared one is now

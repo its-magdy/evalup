@@ -391,10 +391,9 @@ beyond the health check.
    `history`; `invocation.history` is refused. Any defect is exit 3. The
    block is recorded as `manifest.conversation` (null when undeclared;
    `history` expanded).
-5. **Safety gates**: record `environment.safe_to_attack` and the per-tool
-   `side_effects` classes. `never-live` tools present with
-   `environment.kind: live-*` → categories that could trigger them are
-   `skipped`, not run (adapter hard rule 2).
+5. **Safety gates** (adapter hard rule 2): `never-live` tools with no
+   `environment.kind` are exit 3, before the health check; under `live-*`,
+   cases naming one are `skipped` (`_common.namedTools`).
 6. If `adapter.data.may_contain_pii` is true, write
    `<state>/reports/.gitignore` containing `*/cases/` **now** — before the first
    case file of the run exists.

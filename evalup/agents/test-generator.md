@@ -62,8 +62,12 @@ Rules:
    default to `tools.subset` + business rules + answer checks — do not invent
    an exact tool order (`order` is an ERROR before `stage: stable`). When
    either of two tools answers it, write `tools.any_of: [[a], [b]]`, not a
-   weaker forbidden-only case. "Never call X" is `tools.forbidden`. Omit `expect.route` entirely for single-LLM apps
-   (no route targets, nothing to route).
+   weaker forbidden-only case. "Never call X" is `tools.forbidden`. When the
+   adapter classes X `never-live` and `environment.kind` is `live-*`, every
+   run skips a case that names X, `forbidden` included: say so in the case's
+   note, and never drop the name to make the case run (that sends it to an
+   app that can really call X). Omit `expect.route` entirely for single-LLM
+   apps (no route targets, nothing to route).
 3. Flag your uncertainty. Any case where you are not sure of the expected
    label gets `review.status: pending` and a note saying why. Hard-negative
    and OOS cases are `quarantined` pending human review.

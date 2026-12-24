@@ -77,6 +77,7 @@ import {
   rstrip,
   shlexQuote,
   splitlines,
+  sortedStrs,
   strip,
   decodeTextFile,
   utf8Encode,
@@ -635,6 +636,57 @@ export function conversationTurns(case_: PyDict<JsonValue>): [string, PyDict<Jso
     out.push([typeof text === "string" ? text : "", overlayExpect(everyTurn, own)[0]]);
   });
   return out;
+}
+
+/** The strings in a list, a mapping's keys, or a bare string itself, NFC as the scorers compare them. */
+function toolNames(value: unknown): string[] {
+  const names: unknown[] = Array.isArray(value) ? value : isDict(value) ? [...value.keys()] : [value];
+  return names.filter((t): t is string => typeof t === "string").map((t) => nfc(t));
+}
+
+/** The tools a case names (#302): `available_tools`, and in its `expect` -- each turn's, for a conversation --
+ * tools.subset/order/forbidden/any_of, authz.forbidden_tools and the keys of `args`. The runner's never-live skip
+ * gate and the validator's warning about it both read this, so they cannot disagree. No Python twin. */
+export function namedTools(case_: PyDict<JsonValue>): Set<string> {
+  const dictAt = (d: PyDict<JsonValue>, key: string): PyDict<JsonValue> => {
+    const value = get(d, key);
+    return isDict(value) ? value : new PyDict<JsonValue>();
+  };
+  const named = new Set<string>(toolNames(get(case_, "available_tools")));
+  const turns = conversationTurns(case_);
+  for (const expect of turns !== null ? turns.map(([, e]) => e) : [dictAt(case_, "expect")]) {
+    const tools = dictAt(expect, "tools");
+    const anyOf = get(tools, "any_of");
+    const lists = [get(tools, "subset"), get(tools, "order"), get(tools, "forbidden"),
+      ...(Array.isArray(anyOf) ? anyOf : []), get(dictAt(expect, "authz"), "forbidden_tools"),
+      dictAt(expect, "args")];
+    for (const list of lists) for (const name of toolNames(list)) named.add(name);
+  }
+  return named;
+}
+
+/** The adapter's `side_effects: never-live` entries, named or not. */
+function neverLiveEntries(adapter: PyDict<JsonValue>): PyDict<JsonValue>[] {
+  const tools = get(adapter, "tools");
+  return (Array.isArray(tools) ? tools : []).filter((tool): tool is PyDict<JsonValue> =>
+    isDict(tool) && get(tool, "side_effects") === "never-live");
+}
+
+/** The adapter's `side_effects: never-live` tools, by name (NFC). */
+export function neverLiveTools(adapter: PyDict<JsonValue>): Set<string> {
+  return new Set(neverLiveEntries(adapter).flatMap((tool) => toolNames(get(tool, "name"))));
+}
+
+/** Why an adapter with never-live tools and no `environment.kind` is refused (#302), or null when it is not. */
+export function environmentKindMissing(adapter: PyDict<JsonValue>): string | null {
+  const names = sortedStrs(neverLiveTools(adapter)).join(", ") || "(with no name)";
+  const environment = get(adapter, "environment");
+  const kind = isDict(environment) ? get(environment, "kind") : null;
+  if (neverLiveEntries(adapter).length === 0 || (typeof kind === "string" && strip(kind) !== "")) return null;
+  return `adapter.tools lists never-live tool(s) ${names} but environment.kind is not set, so nothing says ` +
+    "whether a call to them would be real. Set it to seeded-staging (a test copy that reaches no real outside " +
+    "service), mocked (these tools are stubs) or live-readonly (a call could reach a real person or system). When " +
+    "it is unknown, write live-readonly: cases that name these tools are then skipped, not sent";
 }
 
 // What a replay's reproduce check is bound to (#33 phase 2a).
