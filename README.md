@@ -12,6 +12,14 @@ answer in layers, so a failure points at one prompt or tool description, not
 at "the model". Claude does the judgment work; dependency-free TypeScript
 CLIs on Bun do the scoring, so CI can gate on the numbers without Claude.
 
+![Terminal recording: the bundled quickstart passes six cases. Run again with the demo app made to answer in bullets, all six cases fail, and the report names the broken rule with its quote and source line. The last command prints one of the app's bulleted replies.](assets/quickstart-demo.gif)
+
+*The bundled quickstart, run from the command line; it is not a Claude session.
+The output is real and plays at its own speed; a script typed the commands and
+paused between them. The second run plants a fault in the demo app
+(`--break-rule`). In Claude Code, `/evalup:start` writes the cases for your own
+app and runs them with the same CLIs. [Run it yourself](#see-a-run-in-30-seconds-no-app-no-claude).*
+
 What it is built around:
 
 - **Deterministic, layered scores.** Routing F1 with a confusion matrix, tool
@@ -172,7 +180,9 @@ smoke-20260930T165304Z: FAIL
   gate closed: 1 gating failure(s): c-2d7c6a11 (answer)
 ```
 
-Drop `--break` for a passing run; add `--keep` to keep the run directory and its HTML review page.
+Drop `--break` for a passing run, or use `--break-rule` for the failing run in
+the recording at the top; add `--keep` to keep the run directory and its HTML
+review page.
 
 ### First session on your app
 
@@ -255,6 +265,7 @@ diffs, and a stated Bayesian keep rule over a measured noise floor.
 |---|---|
 | `evalup/` | The plugin: 7 skills, 4 agents, 31 CLI scripts, specs in `docs/`, the worked example in `examples/quickstart/` |
 | `evalup/evals/` | `claude plugin eval` cases |
+| `assets/` | The recording above, kept out of the plugin so an install does not carry it |
 | `.claude-plugin/marketplace.json` | The marketplace that `claude plugin marketplace add` reads |
 | `EVAL-DESIGN-RECOMMENDATION.md`, `research/` | Why the plugin works the way it does |
 
