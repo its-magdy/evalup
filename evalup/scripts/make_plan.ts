@@ -697,7 +697,15 @@ export function main(argv: string[]): number {
   });
   const execution = new PyDict<JsonValue>();
   const timeoutS = (a["timeout_s"] as number | PyFloat | null) ?? null;
-  if (timeoutS !== null) execution.set("timeout_s", timeoutS);
+  // A timeout is seconds per app call: zero, negative, NaN and infinite values have no meaning, and the runner
+  // would otherwise carry them into every call.
+  if (timeoutS !== null) {
+    const seconds = toNumber(timeoutS);
+    if (!Number.isFinite(seconds) || seconds <= 0) {
+      die(`--timeout-s must be a finite number of seconds greater than 0, got ${seconds}`);
+    }
+    execution.set("timeout_s", timeoutS);
+  }
   for (const [key, value] of items(retries)) execution.set(key, value);
   if (a["insecure_tls"]) execution.set("insecure_tls", true);
   // docs/multi-turn.md SS3: the cap on a conversation's turns is the plan's, only when a selected case is a

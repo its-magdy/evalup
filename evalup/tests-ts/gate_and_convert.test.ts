@@ -1089,6 +1089,19 @@ describe("TestMakePlan", () => {
     assertEqual(rc, 2);
   });
 
+  test("test_timeout_s_must_be_positive", async () => {
+    // --timeout-s is seconds per app call: zero, negative, NaN and infinite values are refused, and a positive
+    // value is still written as given.
+    for (const bad of ["--timeout-s=0", "--timeout-s=-1", "--timeout-s=nan", "--timeout-s=inf"]) {
+      const [rc, p] = await plan([...SMOKE, bad]);
+      assertEqual([bad, rc], [bad, 2]);
+      assertIn("--timeout-s", String(at(p, "error")));
+    }
+    const [rc, p] = await plan([...SMOKE, "--timeout-s", "150"]);
+    assertEqual(rc, 0);
+    assertEqual(at(p, "execution", "timeout_s"), float(150));
+  });
+
   test("test_single_turn_leaves_conversations_out", async () => {
     // docs/multi-turn.md SS8: optimize's inner loop runs single-turn cases unless told otherwise; the holdout gate
     // always runs them.
