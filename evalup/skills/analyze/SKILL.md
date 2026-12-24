@@ -160,6 +160,9 @@ its outputs by failure mode, not by metric: same wrong-route pair, same tool
 confusion, same rule violation, same missing clarification. Per cluster: count,
 2 exemplar traces (expected vs actual), implicated surface, effort tag
 (text-edit / code-change / architecture). Order by frequency × severity.
+A `hypothesis:` the agent reports goes at the end of `failure_mode`, still
+marked as one, with its evidence, its test and how many of the cases show it.
+Tell the owner it is untested; it changes no `surface` and no `status`.
 `optimize` consumes this output: write it to `reports/<run-id>/clusters.json`
 (never for a holdout run) as `{"schema_version": 1, "run_id", "clusters":
 [{"id", "failure_mode", "case_ids", "layers", "surface", "effort",
