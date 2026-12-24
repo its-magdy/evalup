@@ -216,3 +216,10 @@ the Python it was ported from). None of them changes a score.
     population. A `clusters.json` it wrote itself is refused, as analyze's
     is, once a cluster's `status` is not `unconfirmed`. The population and
     the clusters are the same.
+30. **An unread or late trace** (#299, #304). `traces.mapping_shim`, which
+    Python accepted and never ran, is exit 3 at pre-flight.
+    `normalize-trace` reports a trace with no `gen_ai.operation.name` on any
+    span `incomplete` (Python: `ok`, no tool calls), and the trajectory
+    scorers refuse an `incomplete` document, exit 2. `quiescence_ms`
+    defaults to 6000 (Python: 3000), and a lone request (`k = 1`, a
+    conversation's turn) waits for its trace up to `max_wait_s`.

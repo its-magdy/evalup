@@ -61,7 +61,7 @@ traces:
   location: http://localhost:16686   # the query service, not the OTLP port
   convention: gen_ai
   correlation: traceparent-echo      # or response-field:<name>; never none
-  completeness: { quiescence_ms: 1000, max_wait_s: 30 }
+  completeness: { quiescence_ms: 6000, max_wait_s: 30 }  # above the exporter's flush delay
 invocation:
   health_check: { method: POST, path: /api/chat, expect_status: [403] }  # any call the app traces
 ```
@@ -95,7 +95,8 @@ invocation:
   `trace.json` holds that trace alone, as one OTLP document. A trace that
   never arrives, or a final read that fails, is `infra_incomplete` for the
   trace layers (the last query error in its reason). As with `otlp-file`, a
-  wait that reaches `max_wait_s` scores whatever spans have arrived.
+  wait that reaches `max_wait_s` scores whatever spans have arrived. A span
+  that lands after the read is missed, whatever the window.
 - **Live check.** The same trace ids (18 live, 36 fake-model) normalized
   from Jaeger and from the collector's file gave identical trajectories
   (tool calls, arguments, results, usage, durations). Jaeger may add a

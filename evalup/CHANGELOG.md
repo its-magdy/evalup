@@ -24,6 +24,33 @@ says when a release bumps it.
 
 ## [Unreleased]
 
+### Changed
+
+- **A traced run waits longer by default** (#304): `quiescence_ms` is 6000 when
+  the adapter sets none (it was 3000), above the 5 s an OTel SDK's batch
+  exporter holds a span. That is 3 s more per single-turn case, whatever `k`,
+  and per conversation turn; `traces.source: response` still waits for
+  nothing. A value in your `adapter.yaml` stands: discover used to write
+  3000, so raise it if any exporter batches.
+
+### Fixed
+
+- **A forbidden tool call no longer passes because its trace could not be
+  read** (#299). `traces.mapping_shim` was documented but never run, so spans
+  of another convention read as "no tool called". A declared one is now
+  refused at pre-flight (exit 3; `validate-cases --adapter` reports
+  `mapping_shim_not_built`), and `normalize-trace` returns `incomplete` for a
+  trace with no `gen_ai.operation.name` on any span, which makes the case
+  `infra_incomplete`. The scorers refuse an incomplete trajectory (exit 2)
+  when called directly. An app that answers some requests without a model
+  call should still emit an `invoke_agent` span for them.
+- **A late trace is waited for at `k = 1` and on a conversation's turns** (#304), up to
+  `max_wait_s` as at `k > 1`, where it was given up on after the quiet window.
+  A trace that never comes now costs `max_wait_s`.
+- **The docs no longer promise that a short quiet window is "never a wrong
+  verdict"** (#304): a span that lands after the read is missed, so a
+  forbidden call in it passes. No window rules that out.
+
 ## [0.5.1] — 2026-12-24
 
 Pin it in CI with `EVALUP_REF: v0.5.1`. Guidance only (agents, skills

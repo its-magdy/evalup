@@ -272,7 +272,7 @@ under a cluster-robust correction, §12). So:
 ## 5. Traces, timing and cost
 
 - **Traces per turn.** Each turn's trace id comes from that turn's response;
-  the existing quiescence wait (3 s quiet, up to 30 s,
+  the existing quiescence wait (6 s quiet, up to 30 s,
   `run_cases.ts` `wait_for_quiescence`) runs per turn when traces come from a
   store (`traces.source: response` has none), and each turn's tool and trajectory checks read only that
   turn's trace. `collect_trace` copies the whole span store per turn, so each
@@ -296,8 +296,8 @@ under a cluster-robust correction, §12). So:
   `score_cost.ts`'s `caseUsage` sums `turns/<t>/trajectory.json` for a
   conversation (built), so a conversation is priced as one case. The per-turn token growth curve is
   later (§9).
-- **Run time.** 20 conversations × 5 turns × (model latency + at least 3 s
-  quiescence, when traces come from a store) at `k=3` is about an hour. The
+- **Run time.** 20 conversations × 5 turns × (model latency + at least 6 s
+  quiescence, when traces come from a store) at `k=3` is well over an hour. The
   dry run (`run_cases.ts` `dry_run_report`) counts turns, not cases, in
   `app_calls_planned`, every retry in `app_calls_max`, and the quiescence
   floor (none for `traces.source: response`) plus what of `turn_delay_s`

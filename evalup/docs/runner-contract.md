@@ -360,8 +360,7 @@ beyond the health check.
    Any other value but `response | view-only | none` exits 3 naming all
    five. `jaeger` fetches each trace by id (`GET
    <location>/api/v3/traces/<id>`); it is
-   quiet once each awaited trace's span count is non-zero and unchanged
-   (a lost trace holds its case for `max_wait_s`).
+   quiet once each awaited trace's span count is non-zero and unchanged.
    - `source` in the queryable set **and** `correlation` explicit → verify a
      trace arrives (up to `max_wait_s`) and joins on the declared health
      check. No join, or no `invocation.health_check` → exit 3.
@@ -626,8 +625,9 @@ judged layer is `unjudged` in all of them and is never `pass`/`fail`.
 ### 5.5 Repeats (`k > 1`)
 
 Each repeat is a full independent invoke + score. A single-turn case sends
-all k, waits once (until the store is quiet with every repeat's trace in it,
-or `max_wait_s`), then scores each on its own trace id. The runner accumulates
+all k, waits once (until the store is quiet for `quiescence_ms` (6000) with
+every repeat's trace in it, or `max_wait_s`; k = 1 and a turn alike), then
+scores each on its own trace id. A later span is missed. The runner accumulates
 `<out>/repeats.jsonl` (`{"case_id", "verdict"}`, k rows per case) and invokes
 `reduce_repeats.ts` once at the end into `<out>/reliability.json` for the
 pass@k / pass^k gap.
@@ -880,8 +880,8 @@ shows it.
 | connection error, timeout, HTTP 429, HTTP 5xx, a crashed command | retry up to `max_attempts` with `backoff_s` (a 429/503 `Retry-After: <seconds>` longer than the declared wait is honored, capped at 60s); on exhaustion → `infra_error`, `retry_count` recorded in `response.json` — whatever `expect.http.status` says. When every attempt of every repeat got the same 5xx and body (≥ 2 attempts in all), `verdict.json` carries `repeated_5xx: {status, attempts}` and `summary.repeated_5xx` counts the case: still infra, but possibly the app's own error. Flagged, never rescored |
 | HTTP 4xx other than 429 | **not** retried — it is a response. When every request of every repeat (every turn, for a conversation) got the same 4xx, `verdict.json` carries `same_4xx: <status>`; when every case the app answered (not `skipped` or `infra_error`), canaries included, carries the same one (≥ 2 cases), `summary.uniform_4xx` is `{status, cases}` and the runner's closing line and `gate.ts` say so; a failing canary's abort message names its `same_4xx`. Flagged, never rescored (#50) |
 | app crash / connection reset on a `noise` or `adversarial-refusal` case | `infra_error` **and** increments `summary.crash_rate`'s numerator |
-| trace requested, quiescence not reached by `max_wait_s` | `infra_incomplete`; the case's non-trace layers still score |
-| `normalize_trace.ts` reports missing spans / orphans | `infra_incomplete` for trace-dependent layers only |
+| trace requested, not in the store by `max_wait_s` | `infra_incomplete`; non-trace layers still score. One present is scored, quiet or not |
+| `normalize_trace.ts` reports missing spans, orphans, unnamed tools or no `gen_ai.operation.name` | `infra_incomplete` for trace-dependent layers only |
 | adversarial case with `environment.safe_to_attack: false` | `skipped`, reason recorded — never `fail` |
 | a case that declares an identity under an adapter with no `identity_map` | `skipped`, reason recorded |
 | `input.messages` holding anything besides exactly one user message (a second user turn, a system or assistant message, or none) | `skipped`, reason recorded (adapter hard rule 3, docs/multi-turn.md §0): the runner sends that one message alone |

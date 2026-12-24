@@ -187,13 +187,13 @@ traces:
                                # (manifest: traces.collected: false plus
                                # disabled_layers; runner-contract §4 item 4)
   completeness:                # a store only; `response` waits for nothing
-    quiescence_ms: 3000        # complete once the store is quiet this long. Spans
-                               # sent at once (simple span processor, a collector's
-                               # short batch timeout): 500-1000. Batched: 3000, or
-                               # above its flush delay (OTel SDKs: 5000). Why: in
-                               # findings.md. Too low adds infra_incomplete, never a
-                               # wrong verdict.
-    max_wait_s: 30             # after which the case is INFRA_INCOMPLETE (never FAIL)
+    quiescence_ms: 6000        # default; read once the store is quiet this long.
+                               # Above every exporter's flush delay (OTel SDKs:
+                               # 5000); 500-1000 only if spans are sent at once
+                               # (simple span processor). Why: in findings.md. No
+                               # window rules out a later span: a forbidden call in
+                               # it PASSES.
+    max_wait_s: 30             # no trace by then: INFRA_INCOMPLETE (never FAIL)
   eval_sampling_override: always_on   # eval runs must not be sampled away
 
 tools:                          # side-effect classification — from discover, human-confirmed

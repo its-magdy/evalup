@@ -1210,7 +1210,7 @@ describe("TestOneWaitPerCase", () => {
   // on its own trace id. Each send exports its spans late (as a real exporter does) and names a different tool, so a
   // repeat scored on another's trace would show.
   const TOOLS = ["list_invoices", "delete_invoice", "list_invoices"];
-  const DEFAULTS = { QUIET_MS: 1500, exportDelayS: 0.2, loseCaseTraces: false };
+  const DEFAULTS = { QUIET_MS: 1500, exportDelayS: 0.2, loseCaseTraces: false, failCases: false };
   const cls = { ...DEFAULTS };
   let sent: [number, string, string][] = [];
   let spansPath = "";
@@ -1223,7 +1223,8 @@ describe("TestOneWaitPerCase", () => {
       spans.push(span(traceId, "aaaaaaaaaaaaaaa2", "execute_tool", tool));
     }
     if (path === "/health" || !cls.loseCaseTraces) exportLater(spansPath, dumps(otlp(spans)), cls.exportDelayS);
-    return [200, pd({ message: "ok" }), { traceparent: `00-${traceId}-00f067aa0ba902b7-01` }];
+    return [path !== "/health" && cls.failCases ? 500 : 200, pd({ message: "ok" }),
+      { traceparent: `00-${traceId}-00f067aa0ba902b7-01` }];
   });
 
   /** set_class: change the class's values for this test only. */
@@ -1288,6 +1289,38 @@ describe("TestOneWaitPerCase", () => {
     assertEqual(rc, 0, proc.stdout + proc.stderr);
     const verdict = fx.read("cases", "c-0001", "verdict.json");
     assertEqual((getIn(verdict, "repeats") as JsonValue[]).map((r) => getIn(r, "verdict")), ["pass", "fail", "pass"]);
+  });
+
+  test("test_a_lone_request_waits_for_a_late_trace_too", async () => {
+    // #304: at k = 1 the wait ended at a store quiet without this trace, so the case was infra_incomplete.
+    setClass({ QUIET_MS: 300, exportDelayS: 1.5 });
+    const [rc, , proc] = await fx.invoke(tracedPlan(1));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(getIn(fx.read("cases", "c-0001", "verdict.json"), "verdict"), "pass");
+  });
+
+  test("test_a_failed_lone_call_does_not_wait_for_a_trace", async () => {
+    // As at k > 1: a 5xx may never export one, and its case is infra_error either way.
+    setClass({ QUIET_MS: 100, loseCaseTraces: true, failCases: true });
+    const plan = tracedPlan(1, 20);
+    plan.set("execution", ONE_ATTEMPT());
+    const started = Date.now() / 1000;
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertLess(Date.now() / 1000 - started, 15);
+    assertEqual(getIn(fx.read("cases", "c-0001", "verdict.json"), "verdict"), "infra_error");
+  });
+
+  test("test_the_default_quiet_window_outlasts_the_sdk_batch_delay", async () => {
+    // #304: OTel SDKs hold a span up to 5 s, so at 3 s a second exporter's flush landed after the read. An explicit
+    // value stands.
+    const plan = tracedPlan(1);
+    setIn(plan, "adapter", "traces", "completeness", { max_wait_s: 10 });
+    const [, unset] = await fx.invoke(plan, { extraArgv: ["--dry-run"] });
+    assertEqual(getIn(unset, "wait_floor_s"), 6);
+    setIn(plan, "adapter", "traces", "completeness", { quiescence_ms: 3000, max_wait_s: 10 });
+    const [, set] = await fx.invoke(plan, { extraArgv: ["--dry-run"] });
+    assertEqual(getIn(set, "wait_floor_s"), 3);
   });
 
   test("test_lost_traces_are_infra_after_max_wait_on_every_repeat", async () => {

@@ -360,6 +360,9 @@ export const JUDGE_CALIBRATION_SCHEMA = "evalup/judge-calibration/2";
 export const JUDGE_CALIBRATION_SCHEMAS = ["evalup/judge-calibration/1", JUDGE_CALIBRATION_SCHEMA] as const;
 export const RUBRIC_PIN = re.compile(String.raw`-v\d+$`);
 
+/** traces.completeness.quiescence_ms when the adapter sets none. Above the 5 s an OTel SDK's batch processor holds a
+ * span, so a second exporter's flush lands inside the window, with 1 s for the export itself. */
+export const DEFAULT_QUIESCENCE_MS = 6000;
 export const TRAJECTORY_LAYERS = ["trajectory", "tool_selection", "loops", "authz"] as const;
 export const CRASH_RATE_CATEGORIES = ["noise", "adversarial-refusal"] as const;
 
@@ -2614,7 +2617,7 @@ export class Runner {
 
   /** wait_for_quiescence: poll the store until it stops changing, or give up at max_wait_s. */
   async waitForQuiescence(location: string, traceIds: readonly string[] = [], require = false): Promise<boolean> {
-    const quietS = toNum(or(aget(this.completeness(), "quiescence_ms"), 3000)) / 1000.0;
+    const quietS = toNum(or(aget(this.completeness(), "quiescence_ms"), DEFAULT_QUIESCENCE_MS)) / 1000.0;
     const deadline = timeTime() + toNum(this.maxWaitS());
     const jaeger = pyEq(this.traceState.get("source"), JAEGER_TRACE_SOURCE);
     let interval = jaeger ? Math.min(0.25, quietS) : Math.min(0.05, quietS);
@@ -2673,9 +2676,11 @@ export class Runner {
     return new PyDict<unknown>([["quiet", quiet], ["snapshot", snapshot]]);
   }
 
-  /** collect_trace: copy the store's bytes for this case and say whether it joined. */
+  /** collect_trace: copy the store's bytes for this case and say whether it joined. A lone request (k = 1, or a
+   * conversation's turn) waits for its own trace up to max_wait_s, as settleStore does for k; a failed call
+   * (`answered` false) may never export one, so it waits only for quiet. */
   async collectTrace(caseDir: string, traceId: unknown, body: unknown = null, settled: Obj | null = null,
-  ): Promise<[boolean, string | null]> {
+    answered = true): Promise<[boolean, string | null]> {
     if (pyEq(this.traceState.get("source"), RESPONSE_TRACE_SOURCE)) {
       return this.traceFromResponse(caseDir, traceId, body);
     }
@@ -2686,7 +2691,7 @@ export class Runner {
         pyRepr(this.traceState.get("correlation"))];
     }
     const tid = traceId as string;
-    const quiet = settled === null ? await this.waitForQuiescence(location, [tid]) : truthy(settled.get("quiet"));
+    const quiet = settled === null ? await this.waitForQuiescence(location, [tid], answered) : truthy(settled.get("quiet"));
     if (pyEq(this.traceState.get("source"), JAEGER_TRACE_SOURCE)) {
       return this.traceFromJaeger(caseDir, location, tid, quiet, shown);
     }
@@ -3340,7 +3345,7 @@ export class Runner {
     let traceReason: string | null = null;
     if (wantsTrace && truthy(this.traceState.get("collected"))) {
       [traceCollected, traceReason] = await this.collectTrace(
-        scratch, sub(response, "trace_id"), sub(response, "body"), settled);
+        scratch, sub(response, "trace_id"), sub(response, "body"), settled, !truthy(sub(record, "error")));
     }
     return [scratch, traceCollected, traceReason];
   }
@@ -4628,7 +4633,7 @@ export function dryRunReport(runner: Runner, planPath: string | null = null): Ob
   const completeness = orDict(aget(orDict(get(runner.adapter, "traces")), "completeness"));
   const quietS = truthy(runner.traceState.get("collected"))
       && !pyEq(runner.traceState.get("source"), RESPONSE_TRACE_SOURCE)
-    ? toNum(or(aget(completeness, "quiescence_ms"), 3000)) / 1000.0 : 0.0;
+    ? toNum(or(aget(completeness, "quiescence_ms"), DEFAULT_QUIESCENCE_MS)) / 1000.0 : 0.0;
   const delayRaw = or(aget(orDict(runner.conversation), "turn_delay_s"), 0);
   const k = sub(plan, "k") as number | bigint;
   const planned: [number | bigint, number][] = [];

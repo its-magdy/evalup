@@ -3,7 +3,7 @@
 // runner as a subprocess against SS11's stub apps on support/http.ts, and followed in stage 6 (lane 4), same class
 // and test names, same assertions through support/assert.ts. `ts_const("TURN_FILES")` is the import itself here.
 import { beforeEach, describe, expect, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync,
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync,
   writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -910,6 +910,31 @@ describe("TestTurnDelayFromReply", () => {
     assertGreaterEqual(gap, 1.5);
     // Added to the wait, as before #17, the gap would be >= 2.7 s.
     assertLess(gap, 2.5);
+  });
+
+  test("test_a_turn_waits_for_its_own_late_trace", async () => {
+    // #304: turn 2's trace lands after the quiet window; the turn's wait must not end without it.
+    const spans = join(fx.tmp, "spans.jsonl");
+    const line = (tid: string, i: number): string =>
+      dumps(otlp([span(tid, `aaaaaaaaaaaaaa${i}0`, "execute_tool", "list_licences")])) + "\n";
+    writeFileSync(spans, line(TRACE, 0));
+    const licences = new LicenceApp();
+    let sent = 0;
+    const app = await start(async (path, body, headers) => {
+      const [status, payload, extra] = await licences.call(path, body, headers);
+      if (path !== "/") sent += 1;
+      if (sent === 2) setTimeout(() => existsSync(spans) && appendFileSync(spans, line(OTHER, 1)), 1200);
+      return [status, withItems(payload, { traceId: sent === 2 ? OTHER : TRACE }), extra];
+    });
+    const plan = planFor(app, [licenceCase()], { style: "client-id" });
+    put(dict(plan, "adapter"), "traces", {
+      source: "otlp-file", convention: "gen_ai",
+      correlation: "response-field:traceId", location: spans,
+      completeness: { quiescence_ms: 200, max_wait_s: 10 },
+    });
+    await runOk(plan);
+    const loops = at(fx.read("cases", "c-convo-01", "verdict.json"), "layers", "t2.loops");
+    assertEqual(at(loops, "verdict"), "pass", dumps(loops));
   });
 });
 
