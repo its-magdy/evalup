@@ -26,8 +26,11 @@ import {
   addVersionFlag,
   conversationTurns,
   die,
+  environmentKindMissing,
   loadText,
   loadsStrict,
+  namedTools,
+  neverLiveTools,
   nfc,
   overlayExpect,
   replaySha256,
@@ -1779,6 +1782,23 @@ export function checkAdapter(rep: Report, cases: readonly Dict[], records: reado
       gatedTools.add(get(tool, "name") as string);
     }
   }
+  // #302: the runner's never-live gate (run_cases.skipReason), said before the run.
+  const environmentKind = get(mapping(get(adapter, "environment")), "kind");
+  const neverLive = neverLiveTools(adapter);
+  const noKind = environmentKindMissing(adapter);
+  if (noKind !== null) rep.error(null, "environment_kind_missing", `${noKind}. Every run is refused until then`);
+  const live = typeof environmentKind === "string" && environmentKind.startsWith("live");
+  if (neverLive.size > 0 && noKind === null && !live && !pyIn("${", environmentKind) &&
+      !inTuple(environmentKind, ["seeded-staging", "mocked"])) {
+    rep.warn(
+      null,
+      "environment_kind_unknown",
+      `environment.kind ${pyRepr(environmentKind)} is not seeded-staging, mocked or live-*, so it is read as not ` +
+        `live and cases naming never-live tool(s) ${sortedStrs(neverLive).join(", ")} are sent to the app. If a ` +
+        "call could reach a real person or system, write live-readonly",
+    );
+  }
+  let sealedNeverLive = 0;
   let sealedInterrupts = 0;
   const pairs = Math.min(records.length, cases.length);
   for (let i = 0; i < pairs; i++) {
@@ -1806,6 +1826,18 @@ export function checkAdapter(rep: Report, cases: readonly Dict[], records: reado
           "not true (runner-contract SS7), so this case never " +
           "reaches the app. That flag is the app owner's decision: " +
           "ask them, and say the case is skipped until they set it",
+      );
+    }
+    const blocked = live ? sortedStrs(namedTools(case_)).filter((tool) => neverLive.has(tool)) : [];
+    if (blocked.length > 0 && isSealed(case_)) {
+      sealedNeverLive += 1; // a count, as #158
+    } else if (blocked.length > 0) {
+      rep.warn(
+        label,
+        "never_live_will_skip",
+        `names never-live tool(s) ${blocked.join(", ")}, so every run skips it while environment.kind is ` +
+          `${pyRepr(environmentKind)} (adapter hard rule 2): this case never reaches the app and checks nothing. ` +
+          "Run it against a mocked or seeded-staging environment",
       );
     }
     if (pyEq(get(invocation, "mode"), "exec")) {
@@ -1880,6 +1912,15 @@ export function checkAdapter(rep: Report, cases: readonly Dict[], records: reado
           "or declare a route_from_response path",
       );
     }
+  }
+  if (sealedNeverLive) {
+    const n = sealedNeverLive;
+    rep.warn(
+      null,
+      "never_live_will_skip",
+      `${n} sealed holdout case${n === 1 ? "" : "s"} (ids withheld, #158) will be skipped by every run: a ` +
+        `never-live tool is named while environment.kind is ${pyRepr(environmentKind)} (adapter hard rule 2)`,
+    );
   }
   if (sealedInterrupts) {
     // #158: sealed cases are one count with neither id nor tool.
@@ -2733,7 +2774,8 @@ export function main(argv: string[]): number {
       "the runner observe " +
       "(clarify_ok, route under route_from_status) and " +
       "warns on attack cases environment.safe_to_attack " +
-      "would skip",
+      "would skip and on cases naming a never-live tool " +
+      "that a live environment.kind would skip",
   });
   ap.addArgument("--profile", {
     help:

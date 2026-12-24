@@ -853,6 +853,10 @@ export function render(
     // who stops at the first word misses that. Say on the same line what the verdict is not counting.
     verdict += ` (${intSub(failures, gating)} failure(s) on non-gating cases,` + " not counted)";
   }
+  if (reasons.length === 0 && truthy(get(facts, "skipped"))) {
+    // Same reason: 5 of 12 cases skipped read as a bare PASS (#302). Said, not gated.
+    verdict += ` (${pyStr(get(facts, "skipped"))} of ${pyStr(get(facts, "n"))} case(s) skipped, never sent to the app)`;
+  }
   if (reasons.length === 0 && (get(facts, "mode") === "holdout" || isDict(get(facts, "holdout")))) {
     // #145: a holdout look's cases are unreviewed (reading one unseals it), so none gates and the gate opens beside
     // stats' keep: false. The verdict stands; the line says whose decision the look is.

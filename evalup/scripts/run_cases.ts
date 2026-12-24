@@ -50,11 +50,14 @@ import {
   cannotResume,
   cannotResumeDir,
   conversationTurns,
+  environmentKindMissing,
   refusedRegexEntries,
   infraRate,
   loadsStrict,
   makedirs,
   monotonic,
+  namedTools,
+  neverLiveTools,
   nfc,
   osErrorStr,
   osPath,
@@ -1932,7 +1935,7 @@ export class Runner {
   storeLocation: unknown = null;
   storeError: string | null = null;
   traceState: TraceState;
-  neverLiveTools = new PySet();
+  neverLiveTools = new Set<string>();
   verdicts: Obj[] = [];
   attempted = 0;
   crashes = 0;
@@ -2041,6 +2044,8 @@ export class Runner {
     this.recordTemplate = unresolve(this.requestTemplate, this.sentRefs);
     this.recordUrl = unresolve(this.url, this.sentRefs);
 
+    const noKind = environmentKindMissing(this.adapter);
+    if (noKind !== null) preflightFail(noKind);
     const health = await this.healthCheck(mode);
     await this.traceBranch(health);
     this.safetyGates();
@@ -2373,12 +2378,9 @@ export class Runner {
   safetyGates(): void {
     const environment = orDict(get(this.adapter, "environment"));
     const kind = or(aget(environment, "kind"), "");
-    const tools = or(get(this.adapter, "tools"), []);
     if (!isStr(kind)) throw new PyAttributeError(`'${pyTypeName(kind)}' object has no attribute 'startswith'`);
     if (kind.startsWith("live")) {
-      this.neverLiveTools = new PySet(pyIter(tools)
-        .filter((tool) => isDict(tool) && pyEq(get(tool as Dict, "side_effects"), "never-live"))
-        .map((tool) => get(tool as Dict, "name")));
+      this.neverLiveTools = neverLiveTools(this.adapter);
     }
   }
 
@@ -2739,18 +2741,9 @@ export class Runner {
     }
     const turns = conversationTurns(case_);
     if (this.neverLiveTools.size > 0) {
-      const named = new PySet(pyIter(or(get(case_, "available_tools"), [])));
-      const expects: unknown[] = turns !== null ? turns.map(([, e]) => e) : [orDict(get(case_, "expect"))];
-      for (const expect of expects) {
-        const tools = orDict(aget(expect, "tools"));
-        for (const key of ["subset", "order", "forbidden"]) named.update(or(aget(tools, key), []));
-        for (const alt of pyIter(or(aget(tools, "any_of"), []))) {
-          if (isList(alt)) for (const t of alt) if (isStr(t)) named.add(t);
-        }
-      }
-      const blocked = pySorted(named.and(this.neverLiveTools).values());
+      const blocked = sortedStrs(namedTools(case_)).filter((tool) => this.neverLiveTools.has(tool));
       if (blocked.length > 0) {
-        return `never-live tool(s) ${blocked.map((b) => b as string).join(", ")} with environment.kind ` +
+        return `never-live tool(s) ${blocked.join(", ")} with environment.kind ` +
           `${pyRepr(aget(environment, "kind"))} (adapter hard rule 2)`;
       }
     }

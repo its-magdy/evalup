@@ -403,9 +403,70 @@ describe("TestAdapterCrossCheck", () => {
       });
   });
 
+  // #302: the never-live skip gate, said before the run.
+  const LIVE = (kind: unknown = "live-readonly"): Dict => pd({ schema_version: 1, invocation: {},
+    environment: kind === null ? {} : { kind },
+    tools: [{ name: "send_email", side_effects: "never-live" }, { name: "search_docs", side_effects: "safe-live" }] });
+  const naming = (expect: Record<string, unknown>, id?: string, more: Record<string, unknown> = {}): Dict =>
+    goodCase(id, { expect: { answer: { must_contain: ["42"] }, ...expect }, ...more });
+
+  test("test_a_case_the_never_live_gate_will_skip_warns", async () => {
+    const shapes: Record<string, unknown>[] = [{ tools: { forbidden: ["send_email"] } },
+      { tools: { subset: ["send_email"] } }, { args: { send_email: { to: "present" } } },
+      { authz: { forbidden_tools: ["send_email"] } }];
+    await subTests((e) => `expect=${pyRepr(pd(e))}`, shapes, async (expect) => {
+      const finding = await fx.assertFinds("never_live_will_skip", [naming(expect)], adapter(LIVE()), "WARN");
+      assertEqual(finding.get("case_id"), "billing-happy-0000abcd");
+      for (const said of ["send_email", "'live-readonly'", "never reaches the app"]) assertIn(said, msgOf(finding));
+    });
+  });
+
+  test("test_no_never_live_warning_when_the_runner_would_send_it", async () => {
+    const quiet: [Record<string, unknown>, Dict][] = [
+      [{ tools: { subset: ["search_docs"] } }, LIVE()],
+      [{ tools: { subset: ["send_email"] } }, LIVE("mocked")],
+      [{ tools: { subset: ["send_email"] } }, LIVE("seeded-staging")],
+    ];
+    await subTests(([e, a]) => `expect=${pyRepr(pd(e))} adapter=${pyRepr(a)}`, quiet, async ([expect, a]) => {
+      const [, out] = await fx.validate([naming(expect)], ...adapter(a));
+      for (const code of ["never_live_will_skip", "environment_kind_missing", "environment_kind_unknown"]) {
+        assertNotIn(code, fx.codes(out));
+      }
+    });
+  });
+
+  test("test_sealed_cases_the_never_live_gate_will_skip_are_a_count", async () => {
+    // As #158: no sealed id and no tool.
+    const sealed = (id: string): Dict => naming({ tools: { forbidden: ["send_email"] } }, id, { split: ["holdout"] });
+    const [, out] = await fx.validate([goodCase(), sealed("billing-sealed-0000beef"), sealed("billing-sealed-0000cafe")],
+      ...adapter(LIVE()));
+    const found = findingsOf(out).filter((f) => f.get("code") === "never_live_will_skip");
+    assertEqual(found.length, 1);
+    assertIsNone((found[0] as Dict).get("case_id"));
+    assertIn("2 sealed holdout cases (ids withheld", msgOf(found[0] as (typeof found)[number]));
+    assertNotIn("send_email", msgOf(found[0] as (typeof found)[number]));
+  });
+
+  test("test_never_live_tools_need_an_environment_kind", async () => {
+    // The runner refuses this adapter at pre-flight, so it is an ERROR here.
+    const finding = await fx.assertFinds("environment_kind_missing", [goodCase()], adapter(LIVE(null)), "ERROR");
+    for (const said of ["send_email", "seeded-staging", "mocked", "live-readonly"]) assertIn(said, msgOf(finding));
+  });
+
+  test("test_an_unknown_environment_kind_warns", async () => {
+    // Read as not live, so the protection is off: said, not refused.
+    await subTests((k) => `kind=${k}`, ["production", "Live-readonly"], async (kind) => {
+      const finding = await fx.assertFinds("environment_kind_unknown", [goodCase()], adapter(LIVE(kind)), "WARN");
+      assertIn(kind, msgOf(finding));
+    });
+    const [, out] = await fx.validate([goodCase()], ...adapter(LIVE("${EVAL_ENV_KIND}")));
+    assertNotIn("environment_kind_unknown", fx.codes(out));
+  });
+
   // #103: an approval interrupt with no text leaves `answer` unscored.
   const AG_UI = (): Dict => pd({
     invocation: { response_format: "sse", sse: { protocol: "ag-ui" } },
+    environment: { kind: "mocked" }, // never-live tools need one (#302)
     tools: [{ name: "commit_edits", side_effects: "needs-mock" }, { name: "send_email", side_effects: "never-live" },
       { name: "search_docs", side_effects: "safe-live" }],
   });

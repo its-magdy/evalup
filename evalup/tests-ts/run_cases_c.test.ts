@@ -69,6 +69,90 @@ describe("TestSkipGates", () => {
     assertIn("never-live tool(s) send_email", getIn(verdict, "layers", "http", "reason"));
   });
 
+  const NEVER_LIVE = [{ name: "send_email", side_effects: "never-live" }, { name: "search", side_effects: "safe-live" }];
+
+  test("test_never_live_tool_named_in_args_or_authz", async () => {
+    // #302: a tool named only as an expect.args key, or in authz.forbidden_tools (tools.forbidden's other spelling),
+    // was not recognised, so the case was sent to a live app.
+    const expects: Record<string, unknown>[] = [{ args: { send_email: { to: "present" } } },
+      { args: { send_email: { calls: "all", to: "a@b.c" } } }, { authz: { forbidden_tools: ["send_email"] } },
+      { tools: { forbidden: ["send_email"] } }];
+    await subTests((e) => `expect=${pyRepr(pd(e))}`, expects, async (expect) => {
+      fx.app.calls.length = 0;
+      rmSync(fx.outDir(), { recursive: true, force: true });
+      const verdict = await skipReasonFor(makeCase("c-0001", { expect }), { tools: NEVER_LIVE });
+      assertIn("never-live tool(s) send_email", getIn(verdict, "layers", "http", "reason"));
+      assertEqual(caseCalls(fx.app.calls), []);
+    });
+  });
+
+  test("test_never_live_tool_named_in_any_turns_args", async () => {
+    const args = { args: { send_email: { to: "present" } } };
+    const say = (first: Record<string, unknown> = {}) => ({ turns: [{ user: "hi", ...first }, { user: "and then?" }] });
+    const shapes: Record<string, unknown>[] = [{ input: say({ expect: args }) }, { input: say(), expect: args },
+      { input: say(), every_turn: args }];
+    await subTests((o) => `case=${pyRepr(pd(o))}`, shapes, async (overrides) => {
+      fx.app.calls.length = 0;
+      rmSync(fx.outDir(), { recursive: true, force: true });
+      const verdict = await skipReasonFor(makeCase("c-0001", overrides), { tools: NEVER_LIVE });
+      assertIn("never-live tool(s) send_email", getIn(verdict, "layers", "http", "reason"));
+      assertEqual(caseCalls(fx.app.calls), []);
+    });
+  });
+
+  test("test_a_case_that_names_no_never_live_tool_is_sent", async () => {
+    // An arg NAMED like the tool is not the tool.
+    const plan = makePlan(fx.state, fx.app.baseUrl, [makeCase("c-0001", { expect: { answer: { must_contain: ["ok"] },
+      args: { search: { send_email: "present" } } } })]);
+    setIn(plan, "adapter", "tools", NEVER_LIVE);
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(caseCalls(fx.app.calls).length, 1);
+  });
+
+  test("test_never_live_tools_without_an_environment_kind_are_refused", async () => {
+    // #302: with no kind the protection was off and nothing said so. Refused before anything is sent, the health
+    // check included, and by a dry run too.
+    const environments: Record<string, unknown>[] = [{ safe_to_attack: false }, { kind: null }, { kind: " " },
+      { kind: ["mocked"] }];
+    await subTests((e) => `environment=${pyRepr(pd(e))}`, environments, async (environment) => {
+      const plan = makePlan(fx.state, fx.app.baseUrl);
+      setIn(plan, "adapter", "tools", NEVER_LIVE);
+      setIn(plan, "adapter", "environment", environment);
+      for (const extraArgv of [[], ["--dry-run"]]) {
+        fx.app.calls.length = 0;
+        const [rc, payload, proc] = await fx.invoke(plan, { extraArgv });
+        assertEqual(rc, 3, proc.stdout + proc.stderr);
+        const error = getIn(payload, "error");
+        for (const said of ["environment.kind", "send_email", "seeded-staging", "mocked", "live-readonly", "unknown"]) {
+          assertIn(said, error);
+        }
+        assertEqual(fx.app.calls.length, 0);
+        assertFalse(existsSync(fx.outDir()));
+      }
+    });
+  });
+
+  test("test_no_environment_kind_is_fine_without_never_live_tools", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    setIn(plan, "adapter", "tools", [{ name: "search", side_effects: "safe-live" }]);
+    setIn(plan, "adapter", "environment", { safe_to_attack: false });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+  });
+
+  test("test_the_gate_says_on_its_first_line_that_cases_were_skipped", async () => {
+    // #302: 5 of 12 skipped read as a bare PASS. The exit code does not move (#297 is the owner's).
+    const blocked = makeCase("c-0002", { expect: { tools: { forbidden: ["send_email"] } } });
+    const plan = makePlan(fx.state, fx.app.baseUrl, [makeCase("c-0001"), blocked]);
+    setIn(plan, "adapter", "tools", NEVER_LIVE);
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const gate = await gateRun(fx.outDir());
+    assertEqual(gate.code, 0, gate.stdout);
+    assertIn("PASS (1 of 2 case(s) skipped, never sent", splitlines(gate.stdout)[0]);
+  });
+
   const multiTurnCase = (): Plan => makeCase("c-0001", { input: { messages: [
     { role: "user", content: "hi" },
     { role: "assistant", content: "hello" },

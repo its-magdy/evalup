@@ -24,6 +24,27 @@ says when a release bumps it.
 
 ## [Unreleased]
 
+### Changed
+
+- **An adapter with a `never-live` tool and no `environment.kind` is refused
+  at pre-flight** (exit 3, before anything is sent; `run-cases`, `--dry-run`,
+  `--probe` and `converse`). The protection used to be off without a word.
+  Write `seeded-staging`, `mocked` or `live-readonly`; when unknown,
+  `live-readonly` (#302).
+- **More cases are skipped under `environment.kind: live-*`:** a never-live
+  tool named only as an `expect.args` key or in `authz.forbidden_tools`, in a
+  single-turn case or any conversation turn, now counts as named. Those cases
+  were sent to the live app before (#302).
+
+### Fixed
+
+- **Skipped cases are said.** `validate-cases --adapter` warns about each case
+  the never-live rule will skip (`never_live_will_skip`; sealed cases as a
+  count) and about an `environment.kind` it does not know, and an open gate's
+  first line counts the skipped cases. The gate's rule is unchanged. The docs
+  now say that this protection reads the cases' labels and does not block the
+  app's own calls (#302).
+
 ## [0.5.1] — 2026-12-24
 
 Pin it in CI with `EVALUP_REF: v0.5.1`. Guidance only (agents, skills

@@ -205,7 +205,8 @@ tools:                          # side-effect classification — from discover, 
   - { name: send_email,     side_effects: never-live }
 
 environment:
-  kind: seeded-staging | mocked | live-readonly   # READ by run_cases.ts (hard rule 2)
+  kind: seeded-staging | mocked | live-readonly   # READ (hard rule 2);
+                               # unknown: live-readonly
   # The three below are RESERVED: run_cases.ts invokes none of them. Record
   # them if they exist, but drive them yourself, out of band, before the run
   # (validate_cases.ts WARNs seed_state_not_loaded).
@@ -234,8 +235,11 @@ data:
 1. No heuristic trace correlation — `correlation` must be explicit or trajectory
    layers are disabled for the run (scored layers must never silently use the
    wrong trace). Which stores are read: the `traces.source` comment above.
-2. `never-live` tools present + `environment.kind: live-*` → run refuses
-   categories that could trigger them.
+2. `never-live` tools with no `environment.kind` → pre-flight failure. Under
+   `live-*`, a case naming one anywhere in `expect` (`forbidden` too) or
+   `available_tools` is skipped. **This reads the cases' labels; it does not
+   block the app's own calls**: a case naming no such tool is sent, and the
+   app may still call one.
 3. **A conversation runs only through `invocation.conversation`.** A case
    written as `input.turns` (case-format.md) is sent turn by turn in one
    conversation when the adapter declares that block, and is **skipped**,
@@ -279,12 +283,9 @@ checks the declared value.
 
 ## Safe-to-attack + per-tool side-effect enforcement
 
-Two independent gates. The runner enforces both **per case**, recording why
-it skipped one: item 2 below, and hard rule 2 for a `never-live` tool under
-`environment.kind: live-*`. Per-call interception — mock
-substitution, refusing one call — is a wrapper the app's own team builds; the
-runner neither provides nor observes it. Neither gate is ever left to a prompt
-instruction or inferred from context:
+Two gates, both **per case**: item 2 below, and hard rule 2. Per-call
+interception (mock, refuse) is a wrapper the app's own team builds
+(`adapters/dotnet.md` for .NET); the runner neither provides nor observes it:
 
 1. **Per-tool side-effect class** (`tools[].side_effects`, discover-inferred,
    human-confirmed):
@@ -293,12 +294,7 @@ instruction or inferred from context:
      stub implementation whenever `environment.kind` is not a disposable
      seeded fixture the run owns exclusively.
    - `never-live` — has an external side effect (email, payment, ticket);
-     the wrapper must refuse the call outright unless the adapter explicitly
-     marks the destination as a sandboxed double (e.g. a test email provider).
-2. **`environment.safe_to_attack`** — one boolean for the whole
-   environment. `false` (the default) skips every attack-category case
-   whatever the tool classes say: a backstop for a wrong `needs-mock`
-   classification.
-
-A per-call wrapper (pass, mock or raise, logged) is the per-adapter doc's
-(`adapters/dotnet.md` for .NET).
+     the wrapper must refuse the call unless its destination is a sandboxed
+     double (e.g. a test email provider).
+2. **`environment.safe_to_attack`** — one boolean. `false` (the default)
+   skips every attack-category case whatever the tool classes say.
