@@ -84,6 +84,7 @@ import * as _history from "./_history.ts";
 import * as _jaeger from "./_jaeger.ts";
 import { type UnknownKey, isTurnKey, keyPath, unknownAdapterKeys, unknownCaseKeys } from "./_keys.ts";
 import { BrokenPipeError, PyAttributeError, PyIndexError, PyKeyError, PyOSError, PyOverflowError } from "./_pyexc.ts";
+import { SECRET_HEADER_RE, literalSecrets } from "./_secrets.ts";
 import {
   ConnectionError,
   HTTPError,
@@ -698,6 +699,12 @@ export function validateAdapterBlock(plan: Dict): void {
   const invocation = (adapter as Dict).get("invocation") ?? null;
   if (!isDict(invocation)) badInput("adapter.invocation is required and must be an object");
 
+  // Before any check whose message could repeat a value, or name a key that holds one.
+  refuseFunctionMode(invocation);
+  checkStaticHeaders(invocation); // its advice names the auth block to use
+  const literal = literalSecrets(adapter);
+  if (literal.length > 0) preflightFail(literal.join("; "));
+
   validateRateLimit(get(invocation, "rate_limit"));
 
   // No Python twin (stage 5-C): result_pattern using a construct CPython compiles and the engine refuses would
@@ -727,8 +734,10 @@ export function validateRateLimit(block: unknown): void {
   const where = "adapter.invocation.rate_limit";
   if (!isDict(block)) badInput(`${where} must be an object, got ${pyTypeName(block)}`);
   const b = block as Dict;
+  // A value or a key that does not belong here can be anything, a secret in the wrong place included: not quoted.
+  const got = (value: unknown): string => (isRealNumber(value) ? pyRepr(value) : `a ${pyTypeName(value)}`);
   const unknown = unknownKeys(b, RATE_LIMIT_KEYS);
-  if (unknown.length > 0) badInput(`unknown key(s) in ${where}: ${unknown.join(", ")}`);
+  if (unknown.length > 0) badInput(`${where} holds ${unknown.length} unknown key(s); it takes ${RATE_LIMIT_KEYS.join(", ")}`);
   if (!RATE_LIMIT_KEYS.some((key) => get(b, key) !== null)) {
     badInput(`${where} declares no budget: give min_interval_s, or requests with window_s, or both`);
   }
@@ -736,13 +745,13 @@ export function validateRateLimit(block: unknown): void {
     const value = get(b, key);
     if (value !== null && (!isRealNumber(value) || !isFinite_(value) || toNumber(value) <= 0
         || toNumber(value) > RATE_LIMIT_MAX_S)) {
-      badInput(`${where}.${key} must be a number of seconds in (0, ${RATE_LIMIT_MAX_S}], got ${pyRepr(value)}`);
+      badInput(`${where}.${key} must be a number of seconds in (0, ${RATE_LIMIT_MAX_S}], got ${got(value)}`);
     }
   }
   const requests = get(b, "requests");
   const window = get(b, "window_s");
   if (requests !== null && (!isInt(requests) || requests < 1)) {
-    badInput(`${where}.requests must be an integer >= 1, got ${pyRepr(requests)}`);
+    badInput(`${where}.requests must be an integer >= 1, got ${got(requests)}`);
   }
   if ((requests === null) !== (window === null)) {
     badInput(`${where}: requests and window_s go together (N calls per window), got only one of them`);
@@ -1154,7 +1163,7 @@ export function extractPath(body: unknown, path: readonly (string | number)[]): 
 }
 
 export const HEADER_NAME_RE = re.compile("[!#$%&'*+.^_`|~0-9A-Za-z-]+");
-export const SECRET_HEADER_RE = re.compile("token|secret|key|csrf|xsrf|auth|session|password|cookie", re.IGNORECASE);
+export { SECRET_HEADER_RE };
 
 /** check_static_headers: invocation.headers, as written (UNRESOLVED), checked at pre-flight. */
 export function checkStaticHeaders(invocation: Dict): void {
@@ -2139,7 +2148,7 @@ export class Runner {
     this.secretNames = secretHeaderNames(this.adapter, resolved.secretPaths);
     const invocation = get(this.adapter, "invocation", emptyDict()) as Dict;
     this.identityMap = or(aget(invocation, "identity_map"), emptyDict());
-    checkStaticHeaders(orDict(get(adapter, "invocation")) as Dict);
+
     const broken = headerEnvNames(adapter).filter((name) => PROBE_CONTROL_RE.search(process.env[name] ?? "") !== null);
     if (broken.length > 0) {
       preflightFail("env var(s) holding a control character (CR, LF, tab ...), which no header or URL may carry: " +
@@ -2160,7 +2169,8 @@ export class Runner {
     this.recordUrl = unresolve(this.url, this.sentRefs);
 
     const noKind = environmentKindMissing(this.adapter);
-    if (noKind !== null) preflightFail(noKind);
+    // A tool's name may be a ${REF}, resolved by now.
+    if (noKind !== null) preflightFail(scrub(noKind, probeRedactions(adapter)) as string);
     const health = await this.healthCheck(mode);
     await this.traceBranch(health);
     this.safetyGates();

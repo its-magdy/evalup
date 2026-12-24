@@ -74,6 +74,7 @@ import {
 } from "./_pyre.ts";
 import { casefold, compareCodePoints, cpArray, cpLen, cpSlice, decodeTextFile, pyRepr, pyStr, rsplit, sortedStrs, splitlines, strip } from "./_pystr.ts";
 import { criterionRules, rubricFindings, splitPin } from "./_rubric.ts";
+import { literalSecrets } from "./_secrets.ts";
 import { checkReply, isRegexEntry } from "./score_answer.ts";
 
 type Dict = PyDict<JsonValue>;
@@ -2943,7 +2944,9 @@ export function main(argv: string[]): number {
           "evalup convert-suite --split-dir writes",
       );
     }
-    checkSchemaVersion(rep, adapter, "adapter");
+    const literal = literalSecrets(adapter);
+    for (const why of literal) rep.error(null, "literal_secret", why);
+    if (literal.length === 0) checkSchemaVersion(rep, adapter, "adapter"); // it quotes the value
     reportUnknownKeys(rep, null, unknownAdapterKeys(adapter));
     checkAdapter(rep, cases, records, adapter);
   }

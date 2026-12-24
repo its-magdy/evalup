@@ -12,6 +12,7 @@ import { EXEC_KEYS } from "./_exec.ts";
 import { KEYS as HISTORY_KEYS } from "./_history.ts";
 import { type JsonValue, type PyDict, get, isDict, keys } from "./_pyjson.ts";
 import { casefold, cpArray, cpLen } from "./_pystr.ts";
+import { randomLooking, secretShaped } from "./_secrets.ts";
 import { SSE_KEYS } from "./_sse.ts";
 
 type Dict = PyDict<JsonValue>;
@@ -187,5 +188,7 @@ export function isTurnKey(found: UnknownKey): boolean {
  * case's own text. */
 export function keyPath(found: UnknownKey, sealed = false): string {
   if (sealed) return `a key of ${found.where || "the case"} (name withheld: a sealed case)`;
-  return found.where ? `${found.where}.${found.key}` : found.key;
+  // A credential in a key's place has no known name near it either.
+  const key = secretShaped(found.key) || (found.nearest === null && randomLooking(found.key)) ? "<redacted>" : found.key;
+  return found.where ? `${found.where}.${key}` : key;
 }

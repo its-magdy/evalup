@@ -54,6 +54,8 @@ import {
   strip,
   utf8Decode,
 } from "./_pystr.ts";
+import { DOTALL, compile } from "./_pyre.ts";
+import { literalSecrets } from "./_secrets.ts";
 import { YamlError, type YamlValue, loadYaml } from "./_yaml11.ts";
 import { sha256Of } from "./run_cases.ts";
 
@@ -118,16 +120,28 @@ function oneLine(text: string): string {
 
 // -- the conversion ----------------------------------------------------------------------------------------------
 
-/** load_yaml(path, withhold=False). */
-function loadYamlFile(path: string, withhold = false): YamlValue {
+/** What a parser's message quotes from the file. */
+const QUOTED_RE = compile("(['\"]).{2,}\\1", DOTALL);
+
+/** load_yaml(path, withhold=False). `secret`: the file can hold a credential by mistake, so its text is not quoted,
+ * only the parser's own words. */
+function loadYamlFile(path: string, withhold = false, secret = false): YamlValue {
   const text = loadText(path) as string;
   try {
     return loadYaml(text);
   } catch (exc) {
-    if (!(exc instanceof YamlError)) throw exc;
-    if (!withhold) die(`bad input: ${path}: ${oneLine(exc.message)}`);
+    if (!(exc instanceof YamlError)) {
+      if (!secret) throw exc;
+      die(`bad input: ${path}: a value does not fit its YAML tag (it is not quoted: it could hold a secret)`);
+    }
+    if (!withhold && !secret) die(`bad input: ${path}: ${oneLine(exc.message)}`);
     const mark = exc.problemMark;
     const where = mark !== null ? ` at line ${mark.line + 1}, column ${mark.column + 1}` : "";
+    if (secret) {
+      const problem = pyStr(exc.problem ?? "it cannot be read");
+      const said = problem.startsWith("duplicate key") ? "a duplicate key" : QUOTED_RE.sub("'...'", problem);
+      die(`bad input: ${path}: not valid YAML${where}: ${oneLine(said)} (the line is not quoted: it could hold a secret)`);
+    }
     const what = pyStr(exc.problem).startsWith("duplicate key") ? "a duplicate key" : "not valid YAML";
     die(
       `bad input: ${path}: ${what}${where} (the parser's message is ` + "withheld: it quotes the file, and a case can be sealed)",
@@ -136,8 +150,8 @@ function loadYamlFile(path: string, withhold = false): YamlValue {
 }
 
 /** load_mapping(path, withhold=False). */
-function loadMapping(path: string, withhold = false): Dict {
-  const doc = loadYamlFile(path, withhold);
+function loadMapping(path: string, withhold = false, secret = false): Dict {
+  const doc = loadYamlFile(path, withhold, secret);
   if (!isDict(doc)) die(`bad input: ${path}: expected a YAML mapping, got ` + `${pyTypeName(doc)}`);
   return doc;
 }
@@ -259,6 +273,14 @@ function jsonable(value: unknown): unknown {
   throw new PyTypeError(`${pyTypeName(value)} has no JSON form`);
 }
 
+/** The adapter at `path`; one that holds a literal credential is refused before it is copied anywhere. */
+function loadAdapter(path: string): ReturnType<typeof loadMapping> {
+  const adapter = loadMapping(path, false, true);
+  const literal = literalSecrets(adapter);
+  if (literal.length > 0) die(`bad input: ${path}: ${literal.join("; ")}`);
+  return adapter;
+}
+
 /** dump(doc, path). */
 function dump(doc: unknown, path: string | null): void {
   let text: string;
@@ -339,7 +361,7 @@ export function main(argv: string[]): number {
       ap.error(`${flag} converts one file: it takes no state_dir, ` + "no --split-dir and no second file");
     }
     if (!osPath.isfile(path)) die(`bad input: ${path}: not a file`);
-    dump(loadMapping(path), output);
+    dump(flag === "--adapter-file" ? loadAdapter(path) : loadMapping(path), output);
     return 0;
   }
   if (rubricsDir !== null) {
@@ -366,7 +388,7 @@ export function main(argv: string[]): number {
       die(`bad input: ${stateDir}: no ${required} -- discover writes ` + "it; is this the state location?");
     }
   }
-  const adapter = loadMapping(at("adapter.yaml"));
+  const adapter = loadAdapter(at("adapter.yaml"));
   const profile = loadMapping(at("profile.yaml"));
   const matrix = get(profile, "capability_matrix");
   if (!isDict(matrix)) die(`bad input: ${at("profile.yaml")}: no capability_matrix mapping`);

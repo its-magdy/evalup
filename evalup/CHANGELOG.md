@@ -154,6 +154,15 @@ says when a release bumps it.
   the trace backend. If your app lives at the redirect's target, put that URL
   in `invocation.base_url`. Redirects within the app are followed as before,
   and `response.json` now lists them under `redirects`. No scoring change.
+- **A secret written into `adapter.yaml` is refused.** The file is meant to be
+  committed, so a credential belongs there as a `${ENV_VAR}` reference or a
+  variable's name. A literal one (under `invocation.auth`, in a header, in
+  `request_body`, after an option such as `--api-key` in `exec.argv`, or
+  anywhere if it is shaped like a known provider's key) now stops
+  `convert-suite`, `validate-cases --adapter`, the probe and a run before
+  anything is copied or sent. It cannot recognise every secret. The message names the
+  field and never repeats the value. If yours is refused, export the value as
+  a variable, reference it, and rotate the key if the file was ever pushed.
 
 ## [0.5.1] — 2026-12-24
 

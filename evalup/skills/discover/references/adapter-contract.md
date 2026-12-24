@@ -1,8 +1,8 @@
 # Adapter Contract (`adapter.yaml`, in the state location)
 
 The adapter is the ONLY thing the harness knows about an app. Everything else
-derives from it. Secrets are env-var references — the schema rejects inline
-literals; validation must fail loudly on any credential-looking string.
+derives from it. Secrets are env-var references: a literal one is refused,
+by its field's name or its shape, before it is copied or sent.
 
 **Path resolution.** Every path below is relative to one of two roots, and each
 field says which: the **state location** (this file's own directory), or the

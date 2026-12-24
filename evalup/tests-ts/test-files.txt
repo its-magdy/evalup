@@ -59,6 +59,7 @@ tests-ts/scorers_b.test.ts
 tests-ts/scorers_c.test.ts
 tests-ts/scorers_d.test.ts
 tests-ts/scorers_e.test.ts
+tests-ts/secrets.test.ts
 tests-ts/sent_history.test.ts
 tests-ts/sim_replay.test.ts
 tests-ts/sim_replay_b.test.ts

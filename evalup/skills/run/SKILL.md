@@ -14,7 +14,7 @@ allowed-tools: >-
 # Run — Execute and Score
 
 > **Plugin root:** `${CLAUDE_PLUGIN_ROOT}`. Reference files and docs write that
-> placeholder literally (it is only substituted here), so read every
+> placeholder literally, so read every
 > `${CLAUDE_PLUGIN_ROOT}/…` path you meet in them as this absolute path, and
 > quote it in shell commands.
 >
@@ -24,13 +24,13 @@ allowed-tools: >-
 > Run each script as its own Bash call, spelled `evalup <name> …`
 > (`evalup run-cases` is `run_cases.ts`; `evalup --help` lists them): never
 > `bun`, no `cd`, no `&&` or `; echo $?` tail. The pre-approval is
-> `Bash(evalup *)`, and it lapses when the user next replies — a prompt
-> after that is expected, not a fault. On `evalup: command not found`, stop:
+> `Bash(evalup *)`, and it lapses when the user next replies; a prompt
+> after that is expected. On `evalup: command not found`, stop:
 > README §Permissions has the fallback; on `evalup: needs Bun`, stop and
 > quote it. If a script call is **denied**, stop and tell the user which
 > permission is missing; never work around it by hand.
 >
-> **Every shell call, not only script calls.** One plain command per Bash
+> **Every shell call:** one plain command per Bash
 > call — no `cd`, `&&`, `|`, heredoc, `$( )` or `/tmp` — so an allow rule can
 > match it. A denied call is never retried in another form; it is a stop
 > only if the step needs it (a denied optional `grep` is not: use Read or

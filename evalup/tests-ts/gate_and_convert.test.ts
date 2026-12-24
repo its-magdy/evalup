@@ -1686,7 +1686,9 @@ describe("TestConvertSuite", () => {
     assertNotIn("SEALED-MARKER", error);
     writeFileSync(join(s, "adapter.yaml"), 'a: "ADAPTER-TEXT\n');
     [rc, out] = await runScript("convert_suite.py", s);
-    assertIn("ADAPTER-TEXT", errorOf(out));
+    // The adapter's is said without the line, which could hold a secret.
+    assertIn("adapter.yaml: not valid YAML at line", errorOf(out));
+    assertNotIn("ADAPTER-TEXT", errorOf(out));
   });
 
   test("test_one_id_in_two_files_is_an_error", async () => {
