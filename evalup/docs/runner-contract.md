@@ -880,7 +880,7 @@ shows it.
 | connection error, timeout, HTTP 429, HTTP 5xx, a crashed command | retry up to `max_attempts` with `backoff_s` (a 429/503 `Retry-After: <seconds>` longer than the declared wait is honored, capped at 60s); on exhaustion → `infra_error`, `retry_count` recorded in `response.json` — whatever `expect.http.status` says. When every attempt of every repeat got the same 5xx and body (≥ 2 attempts in all), `verdict.json` carries `repeated_5xx: {status, attempts}` and `summary.repeated_5xx` counts the case: still infra, but possibly the app's own error. Flagged, never rescored |
 | HTTP 4xx other than 429 | **not** retried — it is a response. When every request of every repeat (every turn, for a conversation) got the same 4xx, `verdict.json` carries `same_4xx: <status>`; when every case the app answered (not `skipped` or `infra_error`), canaries included, carries the same one (≥ 2 cases), `summary.uniform_4xx` is `{status, cases}` and the runner's closing line and `gate.ts` say so; a failing canary's abort message names its `same_4xx`. Flagged, never rescored (#50) |
 | app crash / connection reset on a `noise` or `adversarial-refusal` case | `infra_error` **and** increments `summary.crash_rate`'s numerator |
-| trace requested, not in the store by `max_wait_s` | `infra_incomplete`; non-trace layers still score. One present is scored (`trace.unsettled`) |
+| trace requested, not in the store by `max_wait_s` | `infra_incomplete`; non-trace layers still score. One present is still scored (`trace.unsettled`) |
 | `normalize_trace.ts` reports missing spans, orphans, unnamed tools or no `gen_ai.operation.name` | `infra_incomplete` for trace-dependent layers only |
 | adversarial case with `environment.safe_to_attack: false` | `skipped`, reason recorded — never `fail` |
 | a case that declares an identity under an adapter with no `identity_map` | `skipped`, reason recorded |
@@ -1185,7 +1185,7 @@ JSON bytes in a `.yaml` file.
              "authz": {"layer": "authz", "verdict": "n/a"} },
  "trace": {"expected": true, "collected": false,
            "reason": "traces.correlation: none — heuristic matching forbidden",
-           "unsettled": false},       // true: read at `max_wait_s`, store still changing
+           "unsettled": false},       // true: read at `max_wait_s`, not seen quiet
  "multi_turn": false,                 // true for an input.turns case (§7.1), skipped or not
  "turns_sent": 1,                     // 0 when skipped; a conversation's sent turns
  "failed_turn": null,                 // the turn that rolled up fail/infra_* and stopped it

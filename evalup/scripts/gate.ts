@@ -927,8 +927,8 @@ export function render(
   }
   if (get(facts, "unsettled_traces")) {
     lines.push(
-      `  ${f("unsettled_traces")} case(s) had a trace read at max_wait_s while the trace store was still changing: ` +
-        "a tool call exported later was missed, so a forbidden one could pass -- raise " +
+      `  ${f("unsettled_traces")} case(s) had a trace read at max_wait_s before the trace store was seen quiet: ` +
+        "a tool call exported later would be missed, so a forbidden one could pass -- raise " +
         "traces.completeness.max_wait_s (above quiescence_ms), or give the run a store nothing else writes to",
     );
   }

@@ -935,6 +935,7 @@ describe("TestTurnDelayFromReply", () => {
     await runOk(plan);
     const loops = at(fx.read("cases", "c-convo-01", "verdict.json"), "layers", "t2.loops");
     assertEqual(at(loops, "verdict"), "pass", dumps(loops));
+    assertEqual(at(fx.read("cases", "c-convo-01", "turns", "2", "verdict.json"), "trace", "unsettled"), false);
   });
 });
 

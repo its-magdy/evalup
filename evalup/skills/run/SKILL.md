@@ -194,6 +194,8 @@ recorded errors: put them in report.md beside the infra count, as data. Never lo
 app's score. A **"got HTTP <status> on every request"** line
 (`summary.uniform_4xx`) likely means a guard refused the harness or a wrong
 endpoint: fix `invocation.headers`, auth or endpoint, re-run before quoting.
+A **"before the trace store was seen quiet"** line: a late tool call may be
+missing from those cases, so quote it beside the pass rate.
 
 ## 4. Baseline and the holdout ledger
 

@@ -13,6 +13,7 @@ import { basename, join } from "node:path";
 
 import { JaegerError, locationError, parse, spanCount, traceUrl } from "../scripts/_jaeger.ts";
 import { type JsonValue, PyDict, dumps, loads } from "../scripts/_pyjson.ts";
+import { Runner } from "../scripts/run_cases.ts";
 import { getIn, setIn } from "./fixtures/lane1-util.ts";
 import {
   assertEqual, assertFalse, assertIn, assertLess, assertNotIn, assertTrue, subTests,
@@ -261,6 +262,23 @@ describe("TestJaegerWait", () => {
   // The quiescence wait against a store that is not settled yet.
   const jc = jaegerCase();
   const fx = jc.fx;
+
+  test("test_a_trace_that_grew_since_the_last_poll_is_unsettled", async () => {
+    // Two repeats awaited, the other one lost, so the wait ended at max_wait_s. This trace was still if the read finds
+    // the span count the last poll saw, and landed or grew late if not.
+    const traceId = "8bf92f3577b34da6a3ce929d0e0e4730";
+    jc.jaeger.traces.set(traceId, [0, getIn(otlp([span(traceId, "aaaaaaaaaaaaaaa1", "invoke_agent", "units")]), "resourceSpans")]);
+    for (const [polled, unsettled] of [[1, false], [0, true]] as const) {
+      const runner = Object.create(Runner.prototype) as Runner;
+      runner.traceState = pd({ source: "jaeger", collected: true, location: jc.jaeger.url });
+      runner.storeLocation = jc.jaeger.url;
+      runner.jaegerCounts = new Map([[traceId, polled], ["lost", 0]]);
+      const [collected] = await runner.collectTrace(fx.tmp, traceId, null,
+        pd({ quiet: false, snapshot: null, unsettled: false }));
+      assertTrue(collected);
+      assertEqual(runner.unsettled, unsettled, `polled ${polled}`);
+    }
+  });
 
   test("test_a_span_that_lands_inside_the_window_restarts_it", async () => {
     // The root span is visible first, the tool span 0.4 s later, inside the 1 s window: the span count changed, so

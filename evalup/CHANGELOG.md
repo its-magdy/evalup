@@ -35,10 +35,11 @@ says when a release bumps it.
 
 ### Added
 
-- **A trace read while its store was still changing is flagged** (#304):
+- **A trace read before its store was seen quiet is flagged** (#304):
   `trace.unsettled` in `verdict.json`, `summary.unsettled_traces`, and a line
-  in `gate`. It happens when the store never goes quiet before `max_wait_s`,
-  for one because `max_wait_s` is not above `quiescence_ms`. The verdict does
+  in `gate`. It happens when the wait reaches `max_wait_s`: something keeps writing to
+  the store, the trace lands late, or `max_wait_s` is not above
+  `quiescence_ms`. The verdict does
   not change.
 
 ### Fixed

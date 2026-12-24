@@ -1945,9 +1945,11 @@ export class Runner {
 
   storeLocation: unknown = null;
   storeError: string | null = null;
-  /** Jaeger's span counts at the last good poll, one per awaited id: storeState hides them while one is zero. */
-  jaegerCounts: string | null = null;
-  /** The last quiescence wait ended at max_wait_s with the store not seen still for a whole quiet window. */
+  /** Jaeger's span count per awaited id at the last good poll: storeState hides them while one is zero. */
+  jaegerCounts = new Map<string, number>();
+  /** What the last quiescence wait saw at its last good poll, to compare with what is read after it. */
+  seenState: string | null = null;
+  /** The last wait, or the read after it, came at max_wait_s with no whole quiet window seen before it. */
   unsettled = false;
   traceState: TraceState;
   neverLiveTools = new PySet();
@@ -2608,7 +2610,7 @@ export class Runner {
         throw e;
       }
       this.storeError = null;
-      this.jaegerCounts = counts.join(",");
+      this.jaegerCounts = new Map(traceIds.map((tid, i) => [tid, counts[i] as number]));
       return counts.every((c) => c !== 0) ? `counts:${counts.join(",")}` : null;
     }
     try {
@@ -2621,7 +2623,7 @@ export class Runner {
   }
 
   /** wait_for_quiescence: poll the store until it stops changing, or give up at max_wait_s. `unsettled` then says
-   * whether it was still changing: a lost trace also ends the wait late, in a store that is still. */
+   * whether the store was seen still for a whole window: a lost trace also ends the wait late. */
   async waitForQuiescence(location: string, traceIds: readonly string[] = [], require = false): Promise<boolean> {
     const quietS = toNum(or(aget(this.completeness(), "quiescence_ms"), DEFAULT_QUIESCENCE_MS)) / 1000.0;
     const deadline = timeTime() + toNum(this.maxWaitS());
@@ -2629,7 +2631,7 @@ export class Runner {
     let interval = jaeger ? Math.min(0.25, quietS) : Math.min(0.05, quietS);
     let last: string | null = null;
     let stableSince: number | null = null;
-    let seen: string | null = null;
+    this.seenState = null;
     let movedAt = timeTime();
     let polledAt = movedAt;
     while (timeTime() < deadline) {
@@ -2639,9 +2641,9 @@ export class Runner {
         continue;
       }
       const now = timeTime();
-      const state = jaeger ? this.jaegerCounts : current;
-      if (state !== seen) movedAt = now;
-      seen = state;
+      const state = jaeger ? [...this.jaegerCounts.values()].join(",") : current;
+      if (state !== this.seenState) movedAt = now;
+      this.seenState = state;
       polledAt = now;
       if (current !== last) {
         last = current;
@@ -2685,7 +2687,7 @@ export class Runner {
       .map((r) => traceIdOf(r) as string);
     const location = this.storeLocation as string;
     const quiet = await this.waitForQuiescence(location, awaited, true);
-    const unsettled = this.unsettled;
+    let unsettled = this.unsettled;
     let snapshot: string | null = null;
     if (!pyEq(this.traceState.get("source"), JAEGER_TRACE_SOURCE)) {
       try {
@@ -2694,6 +2696,8 @@ export class Runner {
         if (!isOSError(e)) throw e;
         snapshot = null;
       }
+      // A span that landed after the last poll is in the snapshot, with no quiet seen behind it.
+      if (!quiet && (await this.storeState(location, awaited)) !== this.seenState) unsettled = true;
     }
     return new PyDict<unknown>([["quiet", quiet], ["snapshot", snapshot], ["unsettled", unsettled]]);
   }
@@ -2714,6 +2718,9 @@ export class Runner {
     }
     const tid = traceId as string;
     const quiet = settled === null ? await this.waitForQuiescence(location, answered ? [tid] : [], true) : truthy(settled.get("quiet"));
+    // One awaited trace, there but with no quiet window behind it, landed or grew late. Of k, another may be the lost
+    // one, so settleStore looked at the store.
+    this.unsettled = settled === null ? !quiet : truthy(settled.get("unsettled"));
     if (pyEq(this.traceState.get("source"), JAEGER_TRACE_SOURCE)) {
       return this.traceFromJaeger(caseDir, location, tid, quiet, shown);
     }
@@ -2743,6 +2750,7 @@ export class Runner {
       if (e instanceof _jaeger.JaegerError) return [false, `cannot read trace store: ${e.message}`];
       throw e;
     }
+    if (!quiet && _jaeger.spanCount(spans) !== this.jaegerCounts.get(traceId)) this.unsettled = true;
     if (!_jaeger.spanCount(spans)) {
       return [false, `trace ${traceId} not in ${pyStr(shown)} after ${quiet ? "quiescence" : "max_wait_s"}` +
         this.lastStoreError()];
@@ -3372,8 +3380,7 @@ export class Runner {
       [traceCollected, traceReason] = await this.collectTrace(
         scratch, sub(response, "trace_id"), sub(response, "body"), settled, !truthy(sub(record, "error")));
       // Kept on the record, beside what was sent; never in response.json.
-      const unsettled = settled === null ? this.unsettled : truthy(settled.get("unsettled"));
-      record.set("trace_unsettled", traceCollected && unsettled);
+      record.set("trace_unsettled", traceCollected && this.unsettled);
     }
     return [scratch, traceCollected, traceReason];
   }
@@ -3482,6 +3489,7 @@ export class Runner {
         ["verdict", sub(turn, "verdict")], ["layers", sub(turn, "layers")],
         ["trace", new PyDict<unknown>([
           ["expected", expected], ["collected", sub(turn, "trace_collected")], ["reason", reason],
+          ["unsettled", truthy(get(sub(turn, "record") as Obj, "trace_unsettled"))],
         ])],
       ]));
     }
