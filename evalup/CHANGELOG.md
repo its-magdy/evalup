@@ -34,10 +34,9 @@ says when a release bumps it.
 - **More cases are skipped under `environment.kind: live-*`:** a never-live
   tool named only as an `expect.args` key or in `authz.forbidden_tools`, in a
   single-turn case or any conversation turn, now counts as named. Those cases
-  were sent to the live app before (#302). `scoring_version` does not move, as
-  a recorded verdict means what it did; if `validate-cases --adapter` reports
-  `never_live_will_skip` on a case your baseline scored, make a new regression
-  run and re-pin it.
+  were sent to the live app before (#302). If `validate-cases --adapter`
+  reports `never_live_will_skip` on a case your baseline scored, make a new
+  regression run and re-pin it.
 
 ### Fixed
 
