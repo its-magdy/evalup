@@ -159,7 +159,8 @@ with an assignment that names files, not pasted text:
 - the app's own data: `cases/<id>/response.json`, and `trajectory.json`
   when the case has one;
 - the reference, for `reference_guided` criteria: `cases/<id>/expect.json`;
-- the rubric file, its id and version.
+- the rubric's id and version, and each criterion's id, tags and `question`,
+  written into the prompt; not the rubric file (§19).
 
 `agents/judge.md` gains a v1 section for this form (the same rules 0–10,
 one verdict per criterion instead of one node) and the reply contract

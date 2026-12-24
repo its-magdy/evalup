@@ -499,6 +499,32 @@ describe("TestFirstSessionFlow", () => {
     }
   });
 
+  test("a rubric carries the words the app requires in the criterion's question", () => {
+    // #278: a judge failed a correct answer for the word the app's own prompt requires. The judge sees neither the
+    // profile nor anything of the rubric but each criterion's id, tags and question, so the term goes there.
+    const agent = readFlat("agents", "test-generator.md");
+    for (const phrase of ["names, in its `question`, every word or phrase a `business_rules` entry makes the app use",
+      "the word only, for the records the entry maps it to",
+      "the judge sees neither the profile nor the rubric's notes, body or `rule:` tag",
+      "from the entry's `rule` and `quote`, never from the app's source",
+      "an entry with a `contradiction:` exempts nothing",
+      "required word in both `self_test` answers: `good` for a record the entry maps it to, `bad` for one it does not, " +
+        "with no other claim the data lacks"]) {
+      assertIn(phrase, agent);
+    }
+    const format = readFlat("docs", "rubric-format.md");
+    for (const phrase of ["**A word the app requires goes in the `question`.**",
+      'the app must say "delegate" for a person the data gives as role "attendee", so that word alone is not an ' +
+        "unsupported claim",
+      '"delegate" for a person whose role in the data is not "attendee" is unsupported',
+      "an exemption in `calibration_notes`, the body or the `rule:` tag never reaches it",
+      "never from the app's source or its answers",
+      "An entry with a `contradiction:` exempts nothing until the owner decides",
+      "`good` for a record the entry maps it to, `bad` for one it does not", "with no other claim the data lacks"]) {
+      assertIn(phrase, format);
+    }
+  });
+
   test("a reply-language check does not ban the other language word by word", () => {
     // A generated ban on `the` failed three correct Arabic answers that named a hotel starting with "The".
     const agent = readFlat("agents", "test-generator.md");
