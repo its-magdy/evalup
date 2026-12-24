@@ -10,7 +10,7 @@ documents named below, not here.
 
 ## Layout
 
-- **`evalup/`** — the plugin (v0.5.0). 7 skills (`start`, `discover`,
+- **`evalup/`** — the plugin (v0.5.1). 7 skills (`start`, `discover`,
   `generate`, `run`, `analyze`, `optimize`, `help`), 4 agents (`judge`,
   `simulated-user`, `test-generator`, `trace-analyzer`), 31 TypeScript CLIs
   on Bun ≥ 1.4.3 in `scripts/` (each an `evalup <name>` subcommand through
@@ -192,6 +192,10 @@ uv run --group dev ruff check --config ruff.toml .       # pinned ruff; --config
   showed why). Declined: `candidate gate` telling the owner of a
   newer-scored candidate to update evalup, which voids the valid pair. 2433
   tests pass across 79 files.
+- **v0.5.1** (2026-12-24): guidance only, no script (#290, #291, #292);
+  no verdict changes, scoring still 2, judge and schema versions still 1.
+  2436 tests pass across 79 files. Roadmap #32 closed the same day; #28 and
+  #33 stay open as standalone parked issues.
 - **Health before the cutover** (2026-11-30, the v0.3.0 release commit on `274ebaf`): 1743
   tests pass on 3.14 (serial, 431 s), the 4
   shards pass, ruff clean, all 30 CLIs answer `--help`, `claude plugin
@@ -333,7 +337,8 @@ uv run --group dev ruff check --config ruff.toml .       # pinned ruff; --config
   Changes to how evalup reaches an app (transport, intake) are allowed —
   that is what lets the run-time judge (#23) and reach (#39) proceed.
   Multi-turn Phase 1, 2a and 2b (report-only, `--experimental-simulate`)
-  are built; 2c–2d and the rest of §9 are not. The roadmap is issue #32, worked in step order.
+  are built; 2c–2d and the rest of §9 are not. The roadmap
+  (issue #32) is done and closed; #28 and #33 are parked on their own.
 - **Out of plan by decision:** RAG/retrieval scoring, and the five "ideas worth
   stealing" from the 2026-08 review. Those are a greenfield wave, not
   remediation. Five reserved case fields wait for a scorer that reads them —

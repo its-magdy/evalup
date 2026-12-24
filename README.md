@@ -3,7 +3,7 @@
 > Point it at an AI feature and, in one session, see which answers are wrong, with evidence you can check, and which prompt to fix.
 
 [![ci](https://github.com/its-magdy/evalup/actions/workflows/ci.yml/badge.svg)](https://github.com/its-magdy/evalup/actions/workflows/ci.yml)
-![version](https://img.shields.io/badge/version-0.5.0-blue)
+![version](https://img.shields.io/badge/version-0.5.1-blue)
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 evalup is a Claude Code plugin for LLM chat and agent apps. It reads your
@@ -52,13 +52,13 @@ You need Claude Code, Git (Claude Code clones the plugin with it) and
 https://bun.sh/install | bash`). Install the plugin from GitHub:
 
 ```bash
-claude plugin marketplace add its-magdy/evalup#v0.5.0
+claude plugin marketplace add its-magdy/evalup#v0.5.1
 claude plugin install evalup@evalup
 ```
 
 Inside a session the same two steps are `/plugin marketplace add
-its-magdy/evalup#v0.5.0` and `/plugin install evalup@evalup`. Leave out
-`#v0.5.0` to track `main`. A marketplace named `evalup` that you added
+its-magdy/evalup#v0.5.1` and `/plugin install evalup@evalup`. Leave out
+`#v0.5.1` to track `main`. A marketplace named `evalup` that you added
 before (from a clone, or another ref) must go first: `claude plugin
 marketplace remove evalup`, which also uninstalls the plugin. Then start a new session (or run
 `/reload-plugins`) and point it at your app:
@@ -107,11 +107,11 @@ subagents; judged verdicts are shown as provisional and never gate.
 
 The [Quick start](#quick-start) installs from GitHub. To install from a
 clone instead (for the 30-second demo below or `--plugin-dir`), clone the
-latest release, **v0.5.0**. To work on the plugin, clone `main` (leave out
-`--branch v0.5.0`); its test commands are the ones below.
+latest release, **v0.5.1**. To work on the plugin, clone `main` (leave out
+`--branch v0.5.1`); its test commands are the ones below.
 
 ```bash
-git clone --branch v0.5.0 https://github.com/its-magdy/evalup.git evalup-repo
+git clone --branch v0.5.1 https://github.com/its-magdy/evalup.git evalup-repo
 ```
 
 Then install it through the clone's marketplace, so every session has the
@@ -135,7 +135,7 @@ evalup-repo/evalup/bin/evalup stats --version
 ```
 
 ```
-evalup harness 0.5.0 (scoring 2)
+evalup harness 0.5.1 (scoring 2)
 ```
 
 Configuration, where state lives (`your-app/.evalup/`), and the permission

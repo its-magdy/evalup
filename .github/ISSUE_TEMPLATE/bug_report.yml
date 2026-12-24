@@ -42,7 +42,7 @@ body:
     attributes:
       label: evalup version
       description: "`evalup/bin/evalup stats --version`, plus the commit if you run from a clone."
-      placeholder: evalup harness 0.5.0 (scoring 2), 990d18f
+      placeholder: evalup harness 0.5.1 (scoring 2), 990d18f
     validations:
       required: true
   - type: input

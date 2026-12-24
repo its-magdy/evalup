@@ -1124,7 +1124,7 @@ JSON bytes in a `.yaml` file.
   "run_id": "smoke-20260818T183920Z",     // top-level key, not just the directory name (run §6's CI gate reads it)
   "mode": "smoke", "k": 1, "gate": "soft", "selecting_split": "smoke",
   "started_at": "2026-08-18T18:39:20Z",
-  "harness_version": "0.5.0",             // from _common.HARNESS_VERSION, never invented by the caller; provenance
+  "harness_version": "0.5.1",             // from _common.HARNESS_VERSION, never invented by the caller; provenance
   "scoring_version": 2,                   // from _common.SCORING_VERSION: the comparability key (§5.6)
   "plan_sha256": "…",                     // canonical JSON of the plan; resume compares this
   "runner_version": 1,
@@ -1224,7 +1224,7 @@ The machine-readable summary run §6's CI gate reads. `run_id`, `harness_version
 `scoring_version` and `dataset_version` are echoed from the manifest.
 
 ```jsonc
-{"run_id": "…", "harness_version": "0.5.0", "scoring_version": 2, "dataset_version": 1, "mode": "smoke",
+{"run_id": "…", "harness_version": "0.5.1", "scoring_version": 2, "dataset_version": 1, "mode": "smoke",
  "cases": [{"case_id": "…", "verdict": "pass", "gating": true,
             "layers": {"http": "pass", "answer": "pass", "trajectory": "unscorable"},
             "latency_s": 6.68,

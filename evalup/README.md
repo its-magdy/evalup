@@ -98,19 +98,19 @@ longer compares, whatever the app: run `regression` again and pin it with
 
 ## Installation
 
-The latest release is **v0.5.0**. This repository is its own plugin
+The latest release is **v0.5.1**. This repository is its own plugin
 marketplace, so Claude Code installs it straight from GitHub. Leave out
-`#v0.5.0` (or `--branch v0.5.0` below) to track `main` instead.
+`#v0.5.1` (or `--branch v0.5.1` below) to track `main` instead.
 
 **Install from GitHub**, so every session has it:
 
 ```bash
-claude plugin marketplace add its-magdy/evalup#v0.5.0
+claude plugin marketplace add its-magdy/evalup#v0.5.1
 claude plugin install evalup@evalup
 ```
 
 In a session, the same steps are `/plugin marketplace add
-its-magdy/evalup#v0.5.0` and `/plugin install evalup@evalup`; then start a
+its-magdy/evalup#v0.5.1` and `/plugin install evalup@evalup`; then start a
 new session or run `/reload-plugins`, and type `/evalup:start
 path/to/your/app`. A marketplace named `evalup` you added before (from a
 clone, or another ref) must be removed first: `claude plugin marketplace
@@ -122,7 +122,7 @@ the plugin; a CI job fetches the plugin itself (`ci/github-actions.yml`).
 **Or load a clone for one session:**
 
 ```bash
-git clone --branch v0.5.0 https://github.com/its-magdy/evalup.git evalup-repo
+git clone --branch v0.5.1 https://github.com/its-magdy/evalup.git evalup-repo
 claude --plugin-dir ./evalup-repo/evalup
 ```
 
@@ -382,7 +382,7 @@ and edit the lines marked `EDIT`:
   deterministic layers only, and judged verdicts never gate.
 
 It checks out your app, fetches the plugin at **`EVALUP_REF`**, a release
-tag (`v0.5.0`; an immutable release keeps its tag on one commit; a commit SHA also works),
+tag (`v0.5.1`; an immutable release keeps its tag on one commit; a commit SHA also works),
 sets up Bun (nothing else is installed), validates the suite, runs a `regression` run at `EVALUP_K` (default 3),
 gates it, and uploads the run directory as the `evalup-run` artifact. Under
 `data.may_contain_pii` that artifact holds raw prompts and answers: shorten

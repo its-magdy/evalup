@@ -14,6 +14,7 @@ says when a release bumps it.
 
 [kac]: https://keepachangelog.com/en/1.1.0/
 [semver]: https://semver.org/spec/v2.0.0.html
+[0.5.1]: https://github.com/its-magdy/evalup/releases/tag/v0.5.1
 [0.5.0]: https://github.com/its-magdy/evalup/releases/tag/v0.5.0
 [0.4.1]: https://github.com/its-magdy/evalup/releases/tag/v0.4.1
 [0.4.0]: https://github.com/its-magdy/evalup/releases/tag/v0.4.0
@@ -22,6 +23,13 @@ says when a release bumps it.
 [0.1.0]: https://github.com/its-magdy/evalup/releases/tag/v0.1.0
 
 ## [Unreleased]
+
+## [0.5.1] — 2026-12-24
+
+Pin it in CI with `EVALUP_REF: v0.5.1`. Guidance only (agents, skills
+and docs): no verdict changes, so a baseline pinned with 0.5.0 stays comparable.
+`SCORING_VERSION` is still 2; `JUDGE_VERSION` and every `schema_version` are
+still 1. Coming from 0.4.x or earlier, read 0.5.0's Breaking section first.
 
 ### Added
 
