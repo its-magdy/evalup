@@ -962,6 +962,16 @@ describe("TestStatsCaseAttrition", () => {
     assertFalse(at(out, "lost_passes", "keep_withdrawn"));
   });
 
+  test("a lost case never lifts a no-keep over the noise floor", async () => {
+    // 12 changed against 12 disagreements is no evidence; with the lost case it would be 13 against 12.
+    const base = set([["fix", 12, "fail"], ["lost", 1, "pass"], ["same", 30, "pass"]]);
+    const cand = set([["fix", 12, "pass"], ["same", 30, "pass"]]);
+    const out = await compare(base, cand, "--noise-floor", file("a.jsonl", base), file("a2.jsonl", { ...cand, lost0: "pass" }));
+    assertFalse(at(out, "keep"));
+    assertIn("disagree on 12", at(out, "no_evidence"));
+    assertFalse(at(out, "lost_passes", "keep_withdrawn"));
+  });
+
   test("a training run that selected fewer cases on purpose lost only what it was asked to run", async () => {
     const base = file("b.jsonl", champion);
     // A targeted run: `lost*` was never selected, so its absence says nothing about the edit.
@@ -991,7 +1001,9 @@ describe("TestStatsCaseAttrition", () => {
     const pair = ["--noise-floor", file("a.jsonl", base), file("a2.jsonl", uncovered)];
     const out = await compare(base, cand, ...pair);
     assertFalse(at(out, "keep"));
-    assertIn("do not cover 1 of them", at(out, "no_evidence"));
+    assertIn("1 of them are not in both champion runs", at(out, "no_evidence"));
+    // P still clears the bar, so it is not given as the reason.
+    assertNotIn("P(candidate better)", at(out, "no_evidence"));
     assertFalse(at(await compare(base, { ...cand, lost0: "fail" }, ...pair), "keep"));
   });
 

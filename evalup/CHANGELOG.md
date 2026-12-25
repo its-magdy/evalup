@@ -34,7 +34,9 @@ says when a release bumps it.
   also hold with every case the baseline passed and the candidate lost counted
   as broken (there, P = 0.726). If it does not, `keep` is false and
   `no_evidence` says why, so optimize reverts the edit. A provider outage
-  during the candidate's run can have the same effect.
+  during the candidate's run can have the same effect. So does one lost case
+  that either champion run also lacks, however large the gain: the noise floor
+  was not measured there, as for any changed case the pair misses.
   - New `lost_passes` block: how many, up to 20 ids, the recomputed
     probability, and whether a keep was withdrawn. `case_attrition_warning`
     now appears when the candidate lost any case, not only above 10%.

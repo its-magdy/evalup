@@ -135,7 +135,7 @@ No mode flag behaves as `regression` (full suite, hard gate). There is no
   `${CLAUDE_PLUGIN_ROOT}/skills/optimize/SKILL.md` step 5 ("Gate on holdout")
   makes itself (exact Bayesian P(improvement) ≥ 0.95 + the champion noise
   floor, exact one-sided sign test reported) — **not** the runner's
-  `comparison.json`, whose `keep` is the posterior bar alone
+  `comparison.json`, whose `keep` has no noise floor
   (`noise_floor_applied: false`). There is no hard threshold beyond those.
   A holdout run never diffs against, or becomes, `reports/baseline.json`
   (SKILL.md §4).

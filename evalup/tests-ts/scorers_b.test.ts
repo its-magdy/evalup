@@ -105,6 +105,7 @@ describe("TestNoOpKeepRate", () => {
   test("the stated rates still bound a no-op whose runs lose cases (#300)", () => {
     // Every run, the champion's included, loses each case to a provider error 5% of the time. The attrition check can
     // only withdraw a keep, so its rate is at most the pairs' own, which is within the bound.
+    let [allPaired, allChecked] = [0, 0];
     for (const [n, flaky] of grid()) {
       for (const floor of [true, false]) {
         const rng = new PyRandom(300);
@@ -126,18 +127,20 @@ describe("TestNoOpKeepRate", () => {
           const b01 = common.filter((i) => !champ.get(i) && cand.get(i)).length;
           const b10 = common.filter((i) => champ.get(i) && !cand.get(i)).length;
           const uncovered = common.filter((i) => champ.get(i) !== cand.get(i) && !other.has(i)).length;
+          const noise = floor ? noiseFloor(champ, other, common)[0] : null;
           const [keep] = keepDecision(posteriorProbImprovement(b01, b10), b01 - b10, DEFAULT_BAYES_THRESHOLD, b01 + b10,
-            floor ? noiseFloor(champ, other, common)[0] : null, uncovered);
-          const [, still] = keepIfLostBroken(b01, b10, lost.length, DEFAULT_BAYES_THRESHOLD,
-            floor ? noiseFloor(champ, other, [...common, ...lost])[0] : null,
+            noise, uncovered);
+          const [, still] = keepIfLostBroken(b01, b10, lost.length, DEFAULT_BAYES_THRESHOLD, noise,
             uncovered + lost.filter((i) => !other.has(i)).length);
           paired += keep ? 1 : 0;
           checked += keep && still ? 1 : 0;
         }
         expect(paired / TRIALS).toBeLessThanOrEqual(PER_LOOK_FALSE_KEEP[`${floor}`]);
-        expect(checked).toBeLessThanOrEqual(paired);
+        allPaired += paired;
+        allChecked += checked;
       }
     }
+    expect(allChecked).toBeLessThan(allPaired);
   }, 120_000);
 
   test("test_old_defaults_keep_a_no_op_often_enough_to_tell_apart", () => {

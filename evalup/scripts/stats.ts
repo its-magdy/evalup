@@ -185,7 +185,8 @@ export function keepDecision(
 }
 
 /** The keep rule again, with the `lost` cases counted as broken: the posterior, and whether it keeps. For a keep on the
- * pairs only: one more change can lift a no-keep over the noise floor. `noise` and `uncovered` count the lost cases. */
+ * pairs only: one more change can lift a no-keep over the noise floor. `noise` is the pairs' own (a lost case adds one
+ * change and at most one disagreement, so a cleared floor stays cleared); `uncovered` counts the lost cases too. */
 export function keepIfLostBroken(
   fixed: number,
   broken: number,
@@ -676,7 +677,6 @@ export function main(argv: string[]): number {
   let noise: number | null = null;
   let covered = 0;
   let uncovered: PyKey[] = [];
-  let noiseWithLost: number | null = null;
   let uncoveredLost = 0;
   if (truthy(noiseFloorArg)) {
     const nf = noiseFloorArg as string[];
@@ -692,22 +692,23 @@ export function main(argv: string[]): number {
     }
     changed = b01 + b10;
     uncovered = common.filter((c) => base.get(c) !== cand.get(c) && !(runA.has(c) && runB.has(c)));
-    noiseWithLost = noiseFloor(runA, runB, [...common, ...lostPasses])[0];
     uncoveredLost = lostPasses.filter((c) => !(runA.has(c) && runB.has(c))).length;
   }
   let [keep, noEvidence] = keepDecision(prob, delta, bayesThreshold, changed, noise, uncovered.length);
   if (lostPasses.length > 0) {
     // The edit may have broken these (a 5xx is an infra verdict, so the pairs cannot show it): a keep must hold even if
     // it broke them all. It is only ever withdrawn here, so the per-look false-keep rates stay upper bounds.
-    const [probLost, keepLost] = keepIfLostBroken(b01, b10, lostPasses.length, bayesThreshold, noiseWithLost,
+    const [probLost, keepLost] = keepIfLostBroken(b01, b10, lostPasses.length, bayesThreshold, noise,
       uncovered.length + uncoveredLost);
     const vetoed = keep && !keepLost;
     if (vetoed) {
       keep = false;
+      const [, clearsBar] = keepIfLostBroken(b01, b10, lostPasses.length, bayesThreshold);
       noEvidence = `no evidence: ${lostPasses.length} case(s) the baseline passed have no pass or fail in the candidate ` +
-        `run, and the edit may have broken them. Counted as broken, P(candidate better) goes from ${fmt(prob, ".3f")} to ` +
-        `${fmt(probLost, ".3f")}` + (uncoveredLost > 0 ? ` and the two champion runs do not cover ${uncoveredLost} of them` : "") +
-        ", which does not meet the keep rule; so this is not kept, whatever the paired cases say";
+        "run, and the edit may have broken them. Counted as broken, " +
+        (clearsBar ? `${uncoveredLost} of them are not in both champion runs, so the noise floor was not measured there`
+          : `P(candidate better) goes from ${fmt(prob, ".3f")} to ${fmt(probLost, ".3f")}, which does not meet the keep rule`) +
+        "; so this is not kept, whatever the paired cases say";
     }
     out.set("lost_passes", pyDict<JsonValue>({
       cases: lostPasses.length,

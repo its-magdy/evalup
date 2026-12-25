@@ -4719,7 +4719,7 @@ export class Runner {
     out.set("baseline_verdicts", this.baselineVerdicts);
     out.set("candidate_run_id", sub(this.plan, "run_id"));
     out.set("noise_floor_applied", false);
-    out.set("decision_scope", "posterior bar only, no champion noise floor: not the optimizer's keep/revert decision");
+    out.set("decision_scope", "posterior bar only (cases this run lost counted as broken), no champion noise floor: not the optimizer's keep/revert decision");
     if (this.baselineWarning) out.set("comparability_warning", this.baselineWarning);
     atomicWriteJson(osPath.join(this.out, "comparison.json"), out);
   }

@@ -56,7 +56,9 @@ as P = 0.992. `stats.ts` cannot tell a crash the edit caused from a provider
 outage, so a keep must also hold with every case the champion passed and the
 candidate lost counted as broken (there, P = 0.726: "no evidence"). It only
 withdraws keeps, so the false-keep rates above stay upper bounds. The price: an
-outage during the candidate's run can cost a good edit its look.
+outage during the candidate's run can cost a good edit its look, and one lost
+case that either champion run also lacks withdraws any keep (the noise floor was
+not measured there).
 
 **Multiple-comparisons honesty.** Every holdout look spends validity (garden
 of forking paths). Count looks; force reseal after 5. Re-rolling candidates
