@@ -65,8 +65,8 @@ any mode but `smoke`.
 | `targeted` | component-tag filter (+ `--filter-failing`) | 1 by default (`--k N`) | soft | after optimizing one surface |
 | `holdout` | sealed `holdout` split | 3 by default (`--k N`), pass^k | decision | optimizer's keep/revert step |
 
-No mode flag → `regression`. Release validation is `regression`, then
-`holdout` (two runs; there is no `full` mode). `k` is plan-level: no script reads a per-case `k`.
+No mode flag → `regression`. Release validation is `regression` and
+its hard gate, never `holdout` (there is no `full` mode). `k` is plan-level: no script reads a per-case `k`.
 **Selection reads the
 case's `split` field, never a directory**, so the seal travels with the case.
 

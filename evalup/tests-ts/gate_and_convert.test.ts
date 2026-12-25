@@ -1523,7 +1523,7 @@ describe("TestMakePlan", () => {
       for (const c of cases) c.set("split", ["full"]);
     };
     const cases: [string, string[], string, string | null][] = [
-      ["full is removed", ["--mode", "full"], "regression, then --mode holdout", null],
+      ["full is removed", ["--mode", "full"], "evalup make-plan --mode regression (", null],
       ["unknown mode", ["--mode", "nightly"], "--mode", null],
       ["k under smoke", ["--mode", "smoke", "--k", "3"], "--k", null],
       ["unknown layer", ["--mode", "smoke", "--layer", "vibes"], "capability matrix", null],

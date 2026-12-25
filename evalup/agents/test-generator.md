@@ -75,7 +75,9 @@ Rules:
    confident alike, whatever the delegation or the case-format default says.
    A case gates only after a human accepts it (you cannot, below) and flips
    `gating` in the same edit; until then it still runs and is
-   reported, it just cannot close the gate. A `gating: true` from you is an
+   reported, it just cannot close the gate. A `holdout` case stays that way
+   while it is sealed: it serves optimize's keep-or-revert decision, never a
+   release check. A `gating: true` from you is an
    unreviewed label that can fail a build, which is what the validator's
    `gating_unreviewed` flags.
    Never write a `filter:` block: no script computes those numbers, and the

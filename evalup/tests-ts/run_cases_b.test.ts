@@ -164,7 +164,8 @@ describe("TestPlanValidation", () => {
     // #42: a plan.json kept from before the removal says how to migrate, rather than listing the four modes left.
     const plan = makePlan(fx.state, fx.app.baseUrl, null, { mode: "full" });
     const payload = await assertRejected(plan, "mode 'full' was removed");
-    assertIn("evalup make-plan --mode regression, then --mode holdout", getIn(payload, "error"));
+    assertIn("evalup make-plan --mode regression (", getIn(payload, "error"));
+    assertNotIn("holdout", getIn(payload, "error")); // #301: a release check never spends a look
     assertEqual(fx.app.calls, []);
   });
 

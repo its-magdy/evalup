@@ -191,8 +191,9 @@ Run them anyway: CI checks only what a PR has pushed.
   docstrings refuse, relocated.
 - **`plan.json` is built by `make_plan.ts`, never by the model.** Same rule,
   one step later: a plan assembled by hand cost the first live session half
-  its tool calls. One plan carries one `selecting_split`, so a
-  release check is two plans (`regression`, then `holdout`); the removed
+  its tool calls. One plan carries one `selecting_split`. A
+  release check is the `regression` plan alone: sealed cases never gate, so a
+  `holdout` run would decide nothing and spend a look (#301). The removed
   `--mode full` is refused with that hint (`_common.FULL_MODE_REMOVED`), by
   `make_plan.ts` and by the runner reading an old `plan.json`.
 - **`gate.ts` fails closed.** Zero scored cases, a count that is not an int, or

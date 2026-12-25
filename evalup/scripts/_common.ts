@@ -461,10 +461,9 @@ export const RUN_ID_RE = compile(String.raw`([a-z]+)-(\d{8}T\d{6}Z)`);
 
 // The run mode `full` is gone (#42).
 export const FULL_MODE_REMOVED =
-  "mode 'full' was removed: it was two runs, never one " +
-  "plan. Build two plans with evalup make-plan --mode " +
-  "regression, then --mode holdout (run-modes.md, " +
-  "section Release validation)";
+  "mode 'full' was removed. For the full suite or a release " +
+  "check, build the plan with evalup make-plan --mode " +
+  "regression (run-modes.md, section Release validation)";
 
 // runner layer (run_cases.LAYER_ORDER) -> the capability_matrix key that switches it off. null = no key.
 export const MATRIX_KEY_OF_LAYER: PyDict<string | null> = pyDict<string | null>({

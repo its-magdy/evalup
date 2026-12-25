@@ -341,8 +341,8 @@ step — tracing, a fuller suite with a sealed holdout, judge calibration, the
 optimizer — is one you ask for. `/evalup:start` always says what is unlocked,
 what is locked, and what unlocking costs.
 
-The **holdout** is a set of cases never looked at while you tune, so the final
-check is honest.
+The **holdout** is a set of cases never looked at while you tune, so the
+optimizer's keep-or-revert check is honest.
 
 ### Start from real conversations
 
@@ -488,9 +488,14 @@ The steps `start` runs for you, callable directly:
 | `--smoke` | A fast subset |
 | `--regression` | The full suite with pass^k across repeats |
 | `--targeted` | Only what changed |
-| `--holdout` | The sealed holdout |
+| `--holdout` | The sealed holdout, for `optimize`'s keep-or-revert decision |
 
-A release check is two runs: `--regression`, then `--holdout`.
+A release check is one run, `--regression`, and its gate (or the commands in
+[Without Claude](#without-claude-ci)): `evalup gate <state-dir>/reports/<run-id>`
+exits 1 when a gating case fails (with `--baseline`, only on a regression).
+Release only on exit 0. Only cases a human accepted should gate, so read any
+failure listed beside an open gate. A release has no check on unseen cases:
+`--holdout` is not one, because its cases never gate.
 
 Other `run` flags: `--tag <component>`, `--filter-failing`, `--layer X`,
 `--k N`, `--single-turn`. `scripts/pin_baseline.ts` pins a finished run as

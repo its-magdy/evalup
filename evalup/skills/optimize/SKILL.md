@@ -444,7 +444,7 @@ clusters and R come from that run.
 Keep rejected-on-holdout-but-won-somewhere candidates in the pool with their
 per-case score vectors — their runs are named in `outcome.md` (Pareto idea:
 complementary strengths may merge into a later candidate). Pool is for
-generating better candidates — keep/ship decisions come ONLY from the
+generating better candidates — keep decisions come ONLY from the
 holdout gate. Holdout looks are counted; after 5, analyze forces a reseal.
 
 ## Human gate
