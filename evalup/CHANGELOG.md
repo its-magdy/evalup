@@ -108,6 +108,14 @@ says when a release bumps it.
   follow the advice does change that case. The quickstart's two `"7"` checks
   now use the regex.
 
+### Added
+
+- **`evalup optimize-plan`** prints what one optimize iteration needs and its
+  next step (#318): looks needed and left, whether the holdout can keep a fix
+  for the chosen cluster, how many cases to generate and seal if not, and the
+  iteration's app calls, dollars and worst case. The model worked these out by
+  hand from formulas. It only reads: no look, no case sent, nothing written.
+
 ### Fixed
 
 - **Two runners can no longer share a run directory** (#311). A `--resume`
@@ -152,6 +160,19 @@ says when a release bumps it.
   as before, and existing records work. Once `seal-record keep` has made a
   candidate the champion, its decision is not made again; the saved
   `holdout-gate.json` stands.
+- **`/evalup:optimize` runs its checks before the steps they guard** (#318).
+  - The power check, which can refuse, now comes before the cost estimate and
+    "Proceed?"; it was written after the draft and asked after the estimate.
+  - A cut-off candidate is settled first, before any run could measure its
+    edit as the unedited app. An older baseline is pinned again under its own
+    "Proceed?", since step 1 needs that run.
+  - `H` meant both the sealed cases and a holdout run's app calls. With 12
+    sealed cases the check refuses; read as 36 calls it said `can_keep: true`.
+    `R` had two meanings too. Both letters are gone from the skill.
+  - `--surface` was offered and never used: it now limits the loop to a
+    confirmed cluster whose traces implicate that prompt or tool, and stops if
+    there is none.
+  - What decides a keep, the five looks and the seal rules are unchanged.
 - **An interrupted candidate is no longer forgotten** (#319). `candidate
   begin` under a new id recorded another candidate's unproven edit as the
   original, so a revert brought that edit back. It now refuses while a file

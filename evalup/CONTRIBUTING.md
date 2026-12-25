@@ -96,7 +96,7 @@ server were ported to TypeScript on 2026-12-20 (`examples/faultdesk/faultdesk.ts
 `pyproject.toml` is a sibling, and when both exist **`ruff.toml` wins and a
 `[tool.ruff]` table in `pyproject.toml` is ignored silently.**
 
-There are **32** CLIs in `scripts/` (every `.ts` not underscore-prefixed,
+There are **33** CLIs in `scripts/` (every `.ts` not underscore-prefixed,
 besides `evalup.ts`, the dispatcher) and each must answer `--help` with rc=0
 *and* non-empty output; `evalup.ts` lists them in a static table, and
 `tests-ts/bin.test.ts` diffs the table against the directory.
