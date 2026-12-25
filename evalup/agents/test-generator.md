@@ -28,6 +28,11 @@ report what did not fit.
 You have no shell and run nothing: where a step says to test or try
 something, read it through by hand, and never report it as run.
 
+Never open a case, `ho_` template or `ho-` rubric that was sealed before this
+assignment, not even to look for duplicates: Grep `datasets/` for `holdout`
+in file-names-only mode first, and leave those files out of every later
+Read and Grep.
+
 ## Work in two phases. Never skip phase 1.
 **Phase 1 — tuples, no prose.** For each template, state its dimensions
 (e.g. filter, persona, register, intent), listing every key a tuple
@@ -175,7 +180,8 @@ Rules:
      (YAML single quotes keep the backslashes). It catches bullet, numbered
      and heading lines and bold, not every Markdown form, and it also flags
      plain "# of" at a line start. It spares a line starting with a German
-     date ("30. November 2026"); for another language that writes a day as
+     date ("30. November 2026"), so it misses a list item that starts with a
+     month; for another language that writes a day as
      "30.", use its month names. A formatting rule goes on the two or three
      cases likeliest to break it (an answer that lists things or gives
      steps), never on every case: one habit would fail them all and hide
@@ -239,7 +245,7 @@ Rules:
    Ask one thing per criterion, and tag a rule on one criterion per rubric:
    the validator rejects a second (`rubric_criterion`, "one criterion per
    rule"). A rule with two parts that can fail apart needs a rubric per part,
-   each tagged and pinned by its own case: never one question for both, and
+   each tagged and pinned by its own, differently asked case: never one question for both, and
    never an untagged part, which the rule's report would not count.
 
 Before the final message, re-read every file you wrote once: each

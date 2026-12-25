@@ -544,6 +544,9 @@ describe("TestFirstSessionFlow", () => {
     }
     assertIn("The generator filters by reading", generate);
     assertIn("never an INV/DIR against its parent", generate);
+    // Reading for duplicates never opens the seal.
+    assertIn("an existing case (never open one already sealed)", generate);
+    assertIn("Never open a case, `ho_` template or `ho-` rubric that was sealed before this assignment", agent);
     // The coverage rules have an order when the budget cannot hold them all, and what is left out is said.
     for (const phrase of ["**More to cover than the budget holds?**", "a case per design finding; one INV of the riskiest case; " +
       "units and rules together, costliest or most used first; the other INVs; depth", "Never exceed the budget",
@@ -564,7 +567,7 @@ describe("TestFirstSessionFlow", () => {
     }
     // Two parts of a rule are never folded into one question (rubric-format.md: split it).
     assertNotIn("fold the checks", agent);
-    assertIn("a rubric per part, each tagged and pinned by its own case", agent);
+    assertIn("a rubric per part, each tagged and pinned by its own, differently asked case", agent);
   });
 
   test("a reply-language check does not ban the other language word by word", () => {

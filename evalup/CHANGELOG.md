@@ -128,7 +128,8 @@ says when a release bumps it.
   text only: no script, verdict or existing case changes.
   - The generator checks its regexes by hand and never says it ran them; near
     duplicates and unclear messages are found by reading, not by a ROUGE-L or
-    self-containedness score nothing computes.
+    self-containedness score nothing computes. It never opens a case sealed
+    earlier to do so.
   - When units, findings and rules do not fit the budget, there is an order:
     findings, one INV case, then units and rules by risk. The grid names what
     was left out.
@@ -136,7 +137,7 @@ says when a release bumps it.
     one, where one habit failed the whole suite. **A breach on another case
     goes unseen.** Any other answer-wide rule stays on every case.
   - The plain-text regex spares a line starting with a German date ("30.
-    November 2026"). Cases you already have keep the old one until you edit
+    November 2026"), so it misses a list item that starts with a month. Cases you already have keep the old one until you edit
     them.
   - Hard-negative and out-of-scope cases stay `quarantined` through a first
     session, and a two-part rule gets a rubric per part, not one question.

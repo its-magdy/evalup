@@ -123,6 +123,8 @@ describe("TestCommittedInputsConform", () => {
         "100. November", "30. November 2026\n- offen", "30. November 2026: **offen**", "- 30. November 2026"]) {
         await subTest(`caught=${JSON.stringify(text)}`, () => assertIsNotNone(pattern.search(text)));
       }
+      // Known miss, said in test-generator rule 8: a list whose every item starts with a month.
+      assertIsNone(pattern.search("1. April: 3 shifts\n2. September: 5 shifts"));
     });
   });
 

@@ -157,8 +157,8 @@ template's `rejected:` list, that is:
    `${CLAUDE_PLUGIN_ROOT}/skills/discover/references/oracle.md`) for the
    expectation, so none gets invented:
    drop the case or demote it to `pending`;
-3. **a near-duplicate** — an existing case with the same tuple, or the same
-   ask but for filler words (never an INV/DIR against its parent);
+3. **a near-duplicate** — an existing case (never open one already sealed)
+   with the same tuple, or the same ask but for filler words (never an INV/DIR against its parent);
 4. **an incoherent cell** — cross products generate nonsense combinations.
 
 ### 2c. What to add to the agent's own rules
