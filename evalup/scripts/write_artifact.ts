@@ -37,6 +37,7 @@ import {
   osPath,
   printStdout,
   stateLike,
+  unsafeCaseId,
 } from "./_common.ts";
 import { PyValueError, dumps, pyDict } from "./_pyjson.ts";
 import { pyRepr, strip, utf8Decode, utf8Encode } from "./_pystr.ts";
@@ -58,13 +59,18 @@ const DESCRIPTION = [
   "",
   "  evalup write-artifact --state-dir <state> findings.md --from <draft> --move",
   "",
+  "Optimize writes a candidate's `candidates/<id>/reflection.md` and",
+  "`candidates/<id>/outcome.md` the same way.",
+  "",
   "Later changes to the file are Edits. If this call is denied too, put the",
   "file's full text in the final message, so the parent session can save it.",
   "",
   "The destination is relative to --state-dir (an absolute one is allowed) and",
-  "must resolve, symlinks followed, to `findings.md` or a `.md` file under",
-  "`reports/` inside that directory: this writes prose artifacts only, never a",
-  "run's records, a case file or a file outside the state. --state-dir must be a",
+  "must resolve, symlinks followed, to `findings.md`, a `.md` file under",
+  "`reports/`, or one of a candidate's two files above, inside that directory:",
+  "this writes prose artifacts only, never a run's or a candidate's records, a",
+  "case file or a file outside the state. A candidate's file is named directly:",
+  "no `..` and no symlink on the way to it. --state-dir must be a",
   "state location: it holds adapter.yaml, profile.yaml or drafts/, or is named",
   "`.evalup`, and is not your home directory or above it.",
   "Missing parent directories inside it are created. An",
@@ -103,6 +109,25 @@ function inside(root: string, path: string): boolean {
   return path !== root && osPath.commonpath([root, path]) === root;
 }
 
+/** Whether `rel` is one of the two prose files optimize keeps in a candidate's directory. The rest of that directory is
+ * what `candidate` reverts and decides from. */
+function isCandidateProse(rel: string): boolean {
+  const [top, id, name, ...deeper] = rel.split("/");
+  return top === "candidates" && id !== undefined && unsafeCaseId(id) === null &&
+    (name === "reflection.md" || name === "outcome.md") && deeper.length === 0;
+}
+
+/** `path` as the caller spelled it, relative to the state location `root`, no symlink below it followed. Links above it
+ * do not count (macOS's /tmp is one), so the outermost parent that resolves to `root` is taken. */
+function namedRel(root: string, path: string): string | null {
+  const full = osPath.abspath(path);
+  let rel: string | null = null;
+  for (let at = osPath.dirname(full); ; at = osPath.dirname(at)) {
+    if (osPath.realpath(at) === root) rel = osPath.relpath(full, at);
+    if (at === osPath.dirname(at)) return rel;
+  }
+}
+
 /** resolve_dest: the destination's real path, or die saying why it is refused. */
 function resolveDest(stateDir: string, dest: string): string {
   if (!osPath.isdir(stateDir)) die(`bad input: --state-dir ${stateDir}: not a directory`);
@@ -127,8 +152,19 @@ function resolveDest(stateDir: string, dest: string): string {
   // The whole of what the skills write here. A state location can be a repository's root, where CLAUDE.md, AGENTS.md
   // and a skill's SKILL.md are Markdown too.
   const rel = osPath.relpath(real, root);
-  if (rel !== "findings.md" && !(rel.startsWith("reports/") && noDotPart(rel))) {
-    die(`refused: ${dest} is neither findings.md nor under reports/, the two places in the state this writes`);
+  const named = namedRel(root, joined);
+  // An outcome.md says its candidate is decided, so a link must not turn a write to another file into one, or one
+  // candidate's into another's.
+  if (named?.startsWith("candidates/") || rel.startsWith("candidates/")) {
+    if (named !== rel || dest.split("/").includes("..")) {
+      die(`refused: ${dest} resolves to ${real}; name a candidate's file directly, with no .. and no symlink`);
+    }
+  }
+  if (rel !== "findings.md" && !(rel.startsWith("reports/") && noDotPart(rel)) && !isCandidateProse(rel)) {
+    die(
+      `refused: ${dest} is not findings.md, under reports/, or a candidate's candidates/<id>/reflection.md or ` +
+        "outcome.md, the only places in the state this writes",
+    );
   }
   return real;
 }
@@ -284,7 +320,7 @@ function writeAtomic(path: string, text: string): void {
 export function main(argv: string[]): number {
   const ap = new ArgumentParser({ description: DESCRIPTION });
   ap.addArgument("dest", {
-    help: "the artifact, relative to --state-dir, " + "e.g. findings.md or " + "reports/<run-id>/report.md",
+    help: "the artifact, relative to --state-dir, " + "e.g. findings.md, reports/<run-id>/report.md or candidates/<id>/outcome.md",
   });
   ap.addArgument("--state-dir", { required: true, help: "the state location, e.g. <app>/.evalup" });
   ap.addArgument("--from", { dest: "src", metavar: "FILE", help: "read the text from FILE (default: stdin)" });

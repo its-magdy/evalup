@@ -206,7 +206,7 @@ describe("TestOverwrite", () => {
 });
 
 describe("TestContainment", () => {
-  const { fx, ok, refused } = writeArtifactFixture();
+  const { fx, draft, ok, refused } = writeArtifactFixture();
   const assertNothingOutside = (): void => {
     assertEqual(sortedStrs(readdirSync(fx.base)), [".evalup"]);
   };
@@ -264,6 +264,64 @@ describe("TestContainment", () => {
     symlinkSync(fx.state, link);
     refused(await runWA(["--state-dir", link, "findings.md"], "x\n"), "is a symlink");
     assertFalse(isFile(join(fx.state, "findings.md")));
+  });
+
+  test("a candidate's reflection.md and outcome.md are written", async () => {
+    for (const [name, id] of [["reflection.md", "c1"], ["outcome.md", "c1"], ["outcome.md", "2026-12-26_b.v2"]] as const) {
+      const dest = join(fx.state, "candidates", id, name);
+      const src = draft("# Kept\n", "candidate.txt");
+      const out = ok(await runWA(["--state-dir", fx.state, `candidates/${id}/${name}`, "--from", src, "--move"]));
+      assertEqual(out, { wrote: dest, bytes: 7, replaced: false, moved: true });
+      assertEqual(readFileSync(dest, "utf8"), "# Kept\n");
+    }
+    const abs = join(fx.state, "candidates", "c1", "outcome.md");
+    assertTrue(at(ok(await runWA(["--state-dir", fx.state, abs], "again\n")), "replaced"));
+    assertEqual(readFileSync(abs, "utf8"), "again\n");
+    // A link above the state location is not one on the way from it: macOS's /tmp is such a link.
+    const alias = join(fx.base, "alias");
+    symlinkSync(fx.base, alias);
+    const viaAlias = join(alias, ".evalup", "candidates", "c1", "outcome.md");
+    ok(await runWA(["--state-dir", fx.state, viaAlias], "third\n"));
+    assertEqual(readFileSync(abs, "utf8"), "third\n");
+  });
+
+  test("everything else under candidates/ is refused", async () => {
+    const dir = join(fx.state, "candidates", "c1");
+    mkdirSync(join(dir, "before", "prompts"), { recursive: true });
+    const kept = ["before.json", "diff.patch", "holdout-gate.json", "before/system.md", "before/outcome.md",
+      "before/prompts/reflection.md"];
+    for (const name of kept) writeFileSync(join(dir, name), "keep\n", "utf8");
+    const before = sortedStrs(readdirSync(join(fx.state, "candidates"), { recursive: true }) as string[]);
+    await subTests("dest", [...kept.map((name) => `candidates/c1/${name}`), "candidates/c1/notes.md",
+      "candidates/c1/Outcome.md", "candidates/c1/outcome.md.md", "candidates/c1/deep/outcome.md", "candidates/outcome.md",
+      "candidates/c1", "candidates/.c1/outcome.md", "candidates/a..b/outcome.md", "candidates/a b/outcome.md",
+      "candidates/x/../c1/outcome.md", "candidates/../candidates/c1/outcome.md", "reports/../candidates/c1/outcome.md",
+      "work/candidates/c1/outcome.md", `${fx.state}/candidates/x/../c1/outcome.md`], async (dest) => {
+      refused(await runWA(["--state-dir", fx.state, dest], "x\n"), "refused: ");
+    });
+    assertEqual(sortedStrs(readdirSync(join(fx.state, "candidates"), { recursive: true }) as string[]), before);
+    for (const name of kept) assertEqual(readFileSync(join(dir, name), "utf8"), "keep\n");
+  });
+
+  test("a symlink never leads to or from a candidate's file", async () => {
+    const candidates = join(fx.state, "candidates");
+    const c1 = join(candidates, "c1");
+    const outside = join(fx.base, "elsewhere");
+    for (const dir of [c1, outside, join(fx.state, "reports")]) mkdirSync(dir, { recursive: true });
+    writeFileSync(join(fx.state, "findings.md"), "keep\n", "utf8");
+    symlinkSync(c1, join(candidates, "linked"));
+    symlinkSync(outside, join(candidates, "out"));
+    symlinkSync(fx.state, join(candidates, "loop"));
+    symlinkSync(join(fx.state, "findings.md"), join(c1, "reflection.md"));
+    symlinkSync(join(c1, "outcome.md"), join(fx.state, "reports", "report.md"));
+    await subTests("dest", ["candidates/linked/outcome.md", "candidates/out/outcome.md", "candidates/c1/reflection.md",
+      "candidates/loop/candidates/c1/outcome.md", "reports/report.md"], async (dest) => {
+      refused(await runWA(["--state-dir", fx.state, dest], "x\n"), "refused: ");
+      refused(await runWA(["--state-dir", fx.state, join(fx.state, dest)], "x\n"), "refused: ");
+    });
+    assertFalse(existsSync(join(c1, "outcome.md")));
+    assertEqual(readdirSync(outside), []);
+    assertEqual(readFileSync(join(fx.state, "findings.md"), "utf8"), "keep\n");
   });
 
   test("test_only_markdown_is_written", async () => {

@@ -216,6 +216,13 @@ says when a release bumps it.
   exact result at any size, as does `stats --holdout-power`, which also took
   minutes for a holdout near 1,000 cases. Every number either command gave
   before is unchanged, so no baseline needs a re-pin.
+- **`write-artifact` writes a candidate's `reflection.md` and `outcome.md`**.
+  `/evalup:optimize` told the model to write both through it, and it refused
+  them with exit 2, so a decided candidate could stay without the
+  `outcome.md` that `candidate begin` looks for. It now accepts exactly those
+  two names in `candidates/<id>/`, spelled with no `..` and no symlink on the
+  way. The candidate's records (`before/`, `before.json`, `diff.patch`,
+  `holdout-gate.json`) and every other file there are still refused.
 - **The first session no longer reads as a pass when it is not one** (#313).
   - `evalup gate` led with "PASS" when failures were all on cases that do not
     gate yet. It now says `NOT GATING YET: 3 of 5 scored case(s) failed`
