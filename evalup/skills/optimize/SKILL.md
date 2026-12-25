@@ -172,7 +172,8 @@ record holds, or that was cut off and can still finish, is one fewer.
   <run-id>` from then on, and its look stays spent.
 - `can_finish`: copy each one's `plan` to
   `<state>/work/plan-<run-id>.json` now, since the next plan built replaces
-  `work/plan.json`. It is finished under its own id in step 4; never start another in its place.
+  `work/plan.json`. One a warning says may have run on an edit: ask, and
+  `--ignore-run` it if it did. It is finished under its own id in step 4; never start another in its place.
 - `spent_for_nothing`: its look stays spent. Where `why` is a plan file not
   found, find that plan and it can finish.
 - `reseal`: too few left → stop and say a reseal is due

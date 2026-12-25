@@ -175,6 +175,19 @@ interface Seal {
   next: Next | null;
 }
 
+/** A run's results.json status, or null when there is none to read. */
+function runStatus(dir: string): JsonValue {
+  const text = loadText(osPath.join(dir, "results.json"), () => undefined);
+  try {
+    const doc = text === null ? null : loadsStrict(text);
+    const summary = isDict(doc) ? get(doc, "summary") : null;
+    return isDict(summary) ? get(summary, "status") : null;
+  } catch (e) {
+    if (e instanceof BadJSON) return null;
+    throw e;
+  }
+}
+
 /** The looks: spent, needed for this iteration, and what a run the ledger names and the record lacks still gives. */
 function readSeal(state: string, ledger: string, all: readonly Candidate[], candidate: string | null,
   ignored: readonly string[]): Seal {
@@ -219,23 +232,34 @@ function readSeal(state: string, ledger: string, all: readonly Candidate[], cand
   const running: string[] = [];
   const maybeEdited = new Map<string, string>();
   const lost: Dict[] = [];
+  for (const id of ignored) {
+    if (!looks.has(id)) die(`bad input: --ignore-run ${id}: the ledger names no such run`);
+    if (noise.includes(id) || candidates.includes(id)) {
+      die(`refused: --ignore-run ${id}: the seal record already names it, so it still counts. If it ran an edited app, that ` +
+        `record is wrong: move ${path} aside, then ${NEW_PAIR}`);
+    }
+  }
   for (const [id, when] of looks) {
     if (noise.includes(id) || candidates.includes(id)) continue;
+    if (ignored.includes(id)) {
+      lost.push(pyDict<JsonValue>({ run_id: id, why: "--ignore-run: it is not one of this seal's" }));
+      continue;
+    }
     const dir = osPath.join(reports, id);
     const why = ((): string | null => {
       if (unsafeCaseId(id) !== null || !osPath.isdir(dir)) return "it has no run directory";
-      const results = osPath.join(dir, "results.json");
-      const summary = osPath.isfile(results) ? get(loadObject(results), "summary") : null;
-      const status = isDict(summary) ? get(summary, "status") : null;
-      if (status === "running" && runnerProcess(dir) !== "gone") {
+      const [manifest, problem] = readManifest(dir);
+      const other = manifest === null ? `it ${problem}`
+        : !pyEq(get(manifest, "dataset_version"), version) ? "it is of another dataset_version"
+        : k !== null && !pyEq(get(manifest, "k"), k) ? `it ran at k = ${pyStr(get(manifest, "k"))}, this seal's is ${k}` : null;
+      const status = runStatus(dir);
+      // A run going now is waited for whatever it is of; one only maybe going, when it is this seal's.
+      const process = status === "running" ? runnerProcess(dir) : "gone";
+      if (process === "alive" || (process !== "gone" && other === null)) {
         running.push(id);
         return null;
       }
-      if (ignored.includes(id)) return "--ignore-run: it is not one of this seal's";
-      const [manifest, problem] = readManifest(dir);
-      if (manifest === null) return `it ${problem}`;
-      if (!pyEq(get(manifest, "dataset_version"), version)) return "it is of another dataset_version";
-      if (k !== null && !pyEq(get(manifest, "k"), k)) return `it ran at k = ${pyStr(get(manifest, "k"))}, this seal's is ${k}`;
+      if (other !== null || manifest === null) return other;
       const stuck = cannotResume(manifest);
       if (stuck !== null) return `it ${stuck}`;
       // Before the pair is whole a run is one of its two; after, it is the candidate's whose edit was in the app.
@@ -244,8 +268,11 @@ function readSeal(state: string, ledger: string, all: readonly Candidate[], cand
         return when === null ? "its ledger line has no date, so nothing says whose edit it measured"
           : "the noise pair is whole, and no candidate's recorded edit was in the app when it ran";
       }
-      if (short > 0 && edit !== null && (edit.reverted !== null || !edit.decided)) maybeEdited.set(id, edit.id);
+      const doubt = (): void => {
+        if (short > 0 && edit !== null && (edit.reverted !== null || !edit.decided)) maybeEdited.set(id, edit.id);
+      };
       if (status === "ok") {
+        doubt();
         unrecorded.push(id);
         return null;
       }
@@ -253,22 +280,37 @@ function readSeal(state: string, ledger: string, all: readonly Candidate[], cand
       if (short <= 0 && !(isMine(id) && mine?.reverted === null)) {
         return `it is candidate ${pyRepr(edit?.id)}'s, whose edit is not the one under test now`;
       }
-      if (canFinish.length >= Math.max(short, 1)) return "no more runs are needed than those that can finish";
       const [command, , plan] = resumeOf(dir);
       if (plan === null) return "its plan file is not in work/: find that plan and it can still finish";
+      doubt();
       canFinish.push(pyDict<JsonValue>({ run_id: id, k: get(manifest, "k"), plan, resume: command }));
       return null;
     })();
     if (why !== null) lost.push(pyDict<JsonValue>({ run_id: id, why }));
   }
+  // A run nobody doubts first; then no more than are needed.
+  const doubted = (d: Dict): number => (maybeEdited.has(get(d, "run_id") as string) ? 1 : 0);
+  canFinish.sort((x, y) => doubted(x) - doubted(y));
+  for (const extra of canFinish.splice(Math.max(short, 1))) {
+    const id = get(extra, "run_id") as string;
+    maybeEdited.delete(id);
+    lost.push(pyDict<JsonValue>({ run_id: id, why: "no more runs are needed than those that can finish" }));
+  }
+  for (const d of canFinish) {
+    const [id, plan] = [get(d, "run_id") as string, get(d, "plan") as string];
+    if (osPath.basename(plan) === "plan.json") {
+      warnings.push(`${id} was cut off and can finish: copy ${plan} to ${osPath.join(state, "work", `plan-${id}.json`)} before ` +
+        "another plan is built over it");
+    }
+  }
   if (k === null && canFinish.length > 0) k = num(get(canFinish[0] as Dict, "k"));
   // A cut-off run finishes on its own look: a noise run before the pair is whole, then this candidate's.
   const finish = canFinish.length;
   const measured = candidates.find(isMine) ?? null;
-  const undated = mine === null ? [] : candidates.filter((id) => (looks.get(id) ?? null) === null);
-  if (undated.length > 0) {
-    warnings.push(`the ledger gives no date for ${undated.join(", ")}: check that none of them is candidate ${pyRepr(candidate)}'s ` +
-      "before spending a look on it");
+  const unplaced = mine === null || measured !== null ? [] : candidates.filter((id) => editAt(all, looks.get(id) ?? null) === null);
+  if (unplaced.length > 0) {
+    warnings.push(`nothing says which candidate ${unplaced.join(", ")} measured: check that none of them is candidate ` +
+      `${pyRepr(candidate)}'s before spending a look on it`);
   }
   for (const [id, edited] of maybeEdited) {
     warnings.push(`${id} may have run with candidate ${pyRepr(edited)}'s edit in the app: it is a noise run only if the app was ` +
@@ -616,8 +658,8 @@ export function main(argv: string[]): number {
       ...(power !== null && get(power, "can_keep") !== true ? ["no look on this holdout can keep a fix for this cluster"] : []),
     ];
     step.do = `refuse, before any draft, look or estimate: ${why.join("; ")}. ` + (generate > 0
-      ? `Unlock: /evalup:generate --layer <layer> --count ${generate}, asking it to seal ${sealed} of them; a human accepts ` +
-        `the other ${generate - sealed}. It bumps dataset_version, so a new regression run and pin come after`
+      ? `Unlock: /evalup:generate --layer <layer> --count ${generate}, asking it to seal ` +
+        (sealed === generate ? "all of them" : `${sealed} of them; a human accepts the other ${generate - sealed}`) + `. It bumps dataset_version, so a new regression run and pin come after`
       : "More cases do not unlock it: the cluster has no failing case that counts, or the noise pair disagrees too often");
     if (power === null && baseline !== "older") step.do += ". With a real cluster to fix, run this again with --run and --cluster first: its power check may ask for more";
   }

@@ -112,7 +112,8 @@ describe("optimize-plan", () => {
     assertEqual(at(out, "iteration", "runs", 1, "app_calls"), 36);
     assertEqual([at(out, "next", "step"), at(out, "next", "stop"), at(out, "next", "looks"), at(out, "next", "app_calls")],
       ["grow-suite", true, 0, 0]);
-    assertIn(`--count ${String(at(out, "suite", "generate"))}, asking it to seal ${String(at(out, "suite", "seal"))}`, at(out, "next", "do"));
+    assertEqual([at(out, "suite", "generate"), at(out, "suite", "seal")], [19, 19]);
+    assertIn("--count 19, asking it to seal all of them", at(out, "next", "do"));
     // What the letter's other meaning gave: 36 "cases" can keep.
     const stats = await run([...cli(join(SCRIPTS, "stats.ts")), "--holdout-power", "36", "--headroom", "7.2"]);
     assertEqual(at(loads(stats.stdout), "can_keep"), true);
@@ -316,6 +317,20 @@ describe("optimize-plan", () => {
     assertIn("may have run with candidate 'x1''s edit", at(out, "warnings", 0));
     out = await ok("--ignore-run", "holdout-b", "--ignore-run", "holdout-c");
     assertEqual([at(out, "next", "step"), at(out, "seal", "looks_needed"), at(out, "seal", "looks_left")], ["pick-cluster", 2, 2]);
+    // Two cut off on the edit and one after it: the clean one is finished first.
+    rmSync(join(fx.state, "reports/holdout-seal.json"));
+    for (const id of ["holdout-a", "holdout-b", "holdout-c"]) holdout(id, "running");
+    put("candidates/x1/before.json", { id: "x1", files: [], diffed_at: "2026-12-25T09:30:00Z",
+      reverted_at: "2026-12-25T11:30:00Z" });
+    out = await ok();
+    assertEqual([at(out, "seal", "can_finish", 0, "run_id"), at(out, "seal", "can_finish", 1, "run_id")], ["holdout-c", "holdout-a"]);
+    // A run already recorded, or never made, cannot be ignored in silence.
+    record(["holdout-a"]);
+    for (const id of ["holdout-a", "nope"]) assertEqual((await plan("--ignore-run", id))[0], 2);
+    // Another seal's broken run stops nothing.
+    put("datasets/dataset.yaml", "dataset_version: 2\n");
+    put("reports/holdout-b/results.json", "{");
+    await ok();
   });
 
   test("no look is spent on an edit that is not in the app, by the real candidate records", async () => {
