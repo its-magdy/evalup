@@ -39,7 +39,8 @@ says when a release bumps it.
     champion run are void, and a new pair takes two of the five looks (with
     too few left, a reseal is due).
   - A run interrupted under an earlier release cannot be resumed: start a
-    new run id. Old runs still open, `--verify` and gate by themselves.
+    new run id. Old runs still open, `--verify` and gate by themselves,
+    except one cut off or resumed that #298 below now fails.
 - **A plan with a key evalup does not know no longer runs** (#295; breaking
   for a suite with keys of its own). `run-cases` exits 2 before any request,
   by the same exact list as `validate-cases` (3 for the adapter blocks its
@@ -114,6 +115,19 @@ says when a release bumps it.
   quoted), and `run-cases` refuses it (above). The CI template and the README's script now pass `--adapter` to
   `validate-cases`; a workflow copied earlier needs that flag added to catch
   a misspelled adapter key.
+- **A run that is killed and resumed keeps its scorer errors** (#298). The
+  resumed run forgot those of the cases it adopted, so it could end with
+  `scorer_errors: 0`, exit 0 and an open gate where the same run
+  uninterrupted exits 7 and closes it. `run-cases --verify`, and so the gate,
+  now also fails a run whose summary has fewer scorer errors than its
+  directory records, which a run resumed by an earlier release can be: re-run
+  it.
+- **`run-cases --verify` fails a run cut off with cases left to finish**
+  (#298): it compares the finished cases with the manifest's list. A run stopped by a canary or
+  the infra limit still verifies.
+- **`run-cases --verify` reports a malformed `results.json`** (#298), such as
+  `[]` or a `summary` that is not an object, as an incomplete run (exit 6). It
+  crashed with an internal error and exit 1.
 
 ## [0.5.1] — 2026-12-24
 
