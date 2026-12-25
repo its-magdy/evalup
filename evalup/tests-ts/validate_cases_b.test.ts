@@ -100,7 +100,7 @@ describe("TestCleanSuite", () => {
   });
 
   test("test_a_quarantined_sealed_case_is_counted_apart", async () => {
-    // optimize step 4 takes Q, the holdout cases out of its headroom, from
+    // optimize step 2 (optimize-plan) takes the quarantined holdout cases out of its headroom, from
     // `unusable_by_split.holdout.review_quarantined` (#142): every sealed case is pending, so the key is absent until
     // one is quarantined, and a pending one is never in it.
     const sealed = { split: ["holdout"], gating: false };

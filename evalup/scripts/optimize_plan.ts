@@ -95,21 +95,62 @@ function datasetVersion(state: string): JsonValue {
   return version;
 }
 
-/** The ledger's lines (each a look, an unseal line included) and the run ids they name, each once. */
-function readLedger(path: string): [number, string[]] {
-  if (!osPath.isfile(path)) return [0, []];
+/** The ledger's lines (each a look, an unseal line included) and the runs they name, each with its look's time (a
+ * resume adds no line, so it is when the run began). */
+function readLedger(path: string): [number, Map<string, string | null>] {
+  if (!osPath.isfile(path)) return [0, new Map<string, string | null>()];
   const lines = splitlines(loadText(path) as string).filter((line) => strip(line) !== "");
-  const ids = new Set<string>();
+  const runs = new Map<string, string | null>();
   for (const line of lines) {
     try {
       const row = loads(line);
       const id = isDict(row) ? get(row, "run_id") : null;
-      if (typeof id === "string") ids.add(id);
+      const date = isDict(row) ? get(row, "date") : null;
+      if (typeof id === "string" && !runs.has(id)) runs.set(id, typeof date === "string" ? date : null);
     } catch (e) {
       if (!(e instanceof PyValueError)) throw e;
     }
   }
-  return [lines.length, [...ids]];
+  return [lines.length, runs];
+}
+
+interface Candidate {
+  id: string;
+  /** It has an outcome.md. */
+  decided: boolean;
+  /** When its edit went in and came out again, as `candidate diff` and `revert` recorded it. */
+  diffed: string | null;
+  reverted: string | null;
+  /** holdout-gate.json's `keep`, or null when it has not been gated. */
+  gate: JsonValue;
+}
+
+function readCandidates(state: string): Candidate[] {
+  const dir = osPath.join(state, "candidates");
+  const out: Candidate[] = [];
+  for (const id of osPath.isdir(dir) ? readdirSync(dir).sort(compareCodePoints) : []) {
+    const at = (name: string): string => osPath.join(dir, id, name);
+    if (!osPath.isfile(at("before.json"))) continue;
+    const doc = loadObject(at("before.json"));
+    const time = (key: string): string | null => {
+      const v = get(doc, key);
+      return typeof v === "string" ? v : null;
+    };
+    out.push({ id, decided: osPath.isfile(at("outcome.md")), diffed: time("diffed_at"), reverted: time("reverted_at"),
+      gate: osPath.isfile(at("holdout-gate.json")) ? get(loadObject(at("holdout-gate.json")), "keep") : null });
+  }
+  return out;
+}
+
+/** The candidate whose edit was the last one in the app at `when`, or null. A kept one's stays in. */
+function editAt(candidates: readonly Candidate[], when: string | null): Candidate | null {
+  if (when === null) return null;
+  let last: Candidate | null = null;
+  for (const c of candidates) {
+    if (c.diffed === null || c.diffed > when || (c.reverted !== null && c.reverted <= when)) continue;
+    if (last === null || c.diffed > (last.diffed as string)) last = c;
+  }
+  return last;
 }
 
 interface Seal {
@@ -125,12 +166,12 @@ interface Seal {
 }
 
 /** The looks: spent, needed for this iteration, and what a run the ledger names and the record lacks still gives. */
-function readSeal(state: string, ledger: string, candidate: string | null): Seal {
+function readSeal(state: string, ledger: string, all: readonly Candidate[], candidate: string | null): Seal {
   const reports = osPath.join(state, "reports");
   const path = osPath.join(reports, SEAL_RECORD);
   const version = datasetVersion(state);
   const found = readRecord(path);
-  const [spent, ids] = readLedger(ledger);
+  const [spent, looks] = readLedger(ledger);
   const warnings: string[] = [];
   let record: Dict | null = null;
   if (found !== null) {
@@ -159,11 +200,14 @@ function readSeal(state: string, ledger: string, candidate: string | null): Seal
   const candidates = record === null ? [] : (get(record, "candidate_runs") as string[]);
   let k = record === null ? null : num(get(record, "k"));
 
+  const short = PAIR - noise.length;
+  const mine = candidate === null ? null : (all.find((c) => c.id === candidate) as Candidate);
+  const isMine = (id: string): boolean => mine !== null && editAt(all, looks.get(id) ?? null)?.id === mine.id;
   const canFinish: Dict[] = [];
   const unrecorded: string[] = [];
   const running: string[] = [];
   const lost: Dict[] = [];
-  for (const id of ids) {
+  for (const [id, when] of looks) {
     if (noise.includes(id) || candidates.includes(id)) continue;
     const dir = osPath.join(reports, id);
     const why = ((): string | null => {
@@ -177,6 +221,13 @@ function readSeal(state: string, ledger: string, candidate: string | null): Seal
       const results = osPath.join(dir, "results.json");
       const summary = osPath.isfile(results) ? get(loadObject(results), "summary") : null;
       const status = isDict(summary) ? get(summary, "status") : null;
+      // Before the pair is whole a run is one of its two, unless an edit was in the app; after, it is the candidate's
+      // whose edit was. A run nobody can place is never offered as either.
+      const edit = editAt(all, when);
+      if (short > 0 && edit !== null && (edit.reverted !== null || !edit.decided)) {
+        return `it ran with candidate ${pyRepr(edit.id)}'s edit in the app, so it is no noise run`;
+      }
+      if (short <= 0 && edit === null) return "the noise pair is whole, and no candidate's edit was in the app when it ran";
       if (status === "ok") {
         unrecorded.push(id);
         return null;
@@ -186,6 +237,10 @@ function readSeal(state: string, ledger: string, candidate: string | null): Seal
         running.push(id);
         return null;
       }
+      if (short <= 0 && !(isMine(id) && mine?.reverted === null)) {
+        return `it is candidate ${pyRepr(edit?.id)}'s, whose edit is not the one under test now`;
+      }
+      if (short > 0 && canFinish.length >= short) return "the noise pair needs no more runs than those that can finish";
       const [command, , plan] = resumeOf(dir);
       if (plan === null) return "its plan file is not in work/: find that plan and it can still finish";
       canFinish.push(pyDict<JsonValue>({ run_id: id, k: get(manifest, "k"), plan, resume: command }));
@@ -194,10 +249,10 @@ function readSeal(state: string, ledger: string, candidate: string | null): Seal
     if (why !== null) lost.push(pyDict<JsonValue>({ run_id: id, why }));
   }
   if (k === null && canFinish.length > 0) k = num(get(canFinish[0] as Dict, "k"));
-  // A cut-off run finishes on its own look. Before the pair is whole it is a noise run; after, a candidate's.
-  const short = PAIR - noise.length;
-  const finish = short > 0 ? Math.min(short, canFinish.length) : 0;
-  const needed = candidate !== null && short <= 0 && canFinish.length > 0 ? 0 : Math.max(short, 0) + 1 - finish;
+  // A cut-off run finishes on its own look: a noise run before the pair is whole, then this candidate's.
+  const finish = canFinish.length;
+  const measured = candidates.find(isMine) ?? null;
+  const needed = measured !== null ? 0 : Math.max(short, 0) + 1 - finish;
   const left = LOOKS_PER_SEAL - spent;
   const out = pyDict<JsonValue>({
     dataset_version: version,
@@ -220,6 +275,13 @@ function readSeal(state: string, ledger: string, candidate: string | null): Seal
     const id = unrecorded[0] as string;
     next = { step: "record-run", looks: 0, do: `evalup seal-record ${short > 0 ? "noise" : "candidate"} reports/${id}: it finished and the ` +
       `seal record lacks it (no new look)${short > 0 ? ". Only if it ran the unedited app" : ""}. Then run this again` };
+  } else if (mine !== null && mine.gate !== null) {
+    next = { step: "finish-candidate", looks: 0, do: mine.gate === true
+      ? `the holdout gate already said keep for ${pyRepr(mine.id)}: finish its keep, pin and outcome.md (step 5)`
+      : `the holdout gate already said no for ${pyRepr(mine.id)}: revert the edit and write its outcome.md (step 5)` };
+  } else if (measured !== null) {
+    next = { step: "gate-candidate", looks: 0, do: `evalup candidate gate, with reports/${measured} as the candidate's run (step 5): ` +
+      "its look is spent, and only the decision is left" };
   } else if (left < needed) {
     next = { step: "reseal", stop: true, do: `${plural(needed, "look")} needed and ${Math.max(left, 0)} left: spend nothing. ` +
       "A reseal is due: /evalup:analyze --unseal" };
@@ -227,25 +289,11 @@ function readSeal(state: string, ledger: string, candidate: string | null): Seal
     next = { step: "finish-noise-pair", stop: true, do: "revert the edit if it was made (evalup candidate revert) and confirm the unedited " +
       "app is live, finish the noise pair, then apply the edit again and run evalup candidate diff: a pair measured with " +
       "the edit in would compare the candidate with itself" };
-  } else if (candidate !== null && canFinish.length > 0) {
+  } else if (candidate !== null && finish > 0) {
     next = { step: "resume-run", cost: null, looks: 0, do: `${pyStr(get(canFinish[0] as Dict, "resume"))}: this candidate's holdout run was cut off, ` +
       "and finishing it takes no new look. Then run this again" };
   }
   return { record, k, noise, spent, needed, out, warnings, next };
-}
-
-/** Candidates begun and never settled: no outcome.md and not reverted (optimize's first check). */
-function openCandidates(state: string, current: string | null): Dict[] {
-  const dir = osPath.join(state, "candidates");
-  const out: Dict[] = [];
-  for (const id of osPath.isdir(dir) ? readdirSync(dir).sort(compareCodePoints) : []) {
-    const at = (name: string): string => osPath.join(dir, id, name);
-    if (id === current || !osPath.isfile(at("before.json")) || osPath.isfile(at("outcome.md"))) continue;
-    if (get(loadObject(at("before.json")), "reverted_at") !== null) continue;
-    const gate = osPath.isfile(at("holdout-gate.json")) ? get(loadObject(at("holdout-gate.json")), "keep") : null;
-    out.push(pyDict<JsonValue>({ id, gate_keep: gate }));
-  }
-  return out;
 }
 
 /** The JSON object a read-only evalup CLI prints, with its exit code. */
@@ -425,7 +473,9 @@ export function main(argv: string[]): number {
   }
 
   const steps: Next[] = [];
-  const seal = readSeal(state, osPath.join(state, text("holdout_ledger") ?? osPath.join("datasets", "holdout-looks.jsonl")), candidate);
+  const candidates = readCandidates(state);
+  const seal = readSeal(state, osPath.join(state, text("holdout_ledger") ?? osPath.join("datasets", "holdout-looks.jsonl")),
+    candidates, candidate);
   const warnings = seal.warnings;
   const out = pyDict<JsonValue>({ next: null, seal: seal.out });
 
@@ -435,14 +485,15 @@ export function main(argv: string[]): number {
   if (baseline === "newer") {
     steps.push({ step: "update-evalup", stop: true, do: `${pinned} is from a newer evalup than this one: update evalup first` });
   }
-  const open = openCandidates(state, candidate);
+  // Optimize's first check: begun, never reverted, and nothing written about how it ended.
+  const open = candidates.filter((c) => c.id !== candidate && !c.decided && c.reverted === null);
   if (open.length > 0) {
-    out.set("open_candidates", open);
-    const first = open[0] as Dict;
-    steps.push({ step: "settle-candidate", stop: true, do: `candidate ${pyRepr(get(first, "id"))} was cut off, and its edit may still be in the app: ` +
-      (get(first, "gate_keep") === true
+    const first = open[0] as Candidate;
+    out.set("open_candidates", open.map((c) => pyDict<JsonValue>({ id: c.id, gate_keep: c.gate })));
+    steps.push({ step: "settle-candidate", stop: true, do: `candidate ${pyRepr(first.id)} was cut off, and its edit may still be in the app: ` +
+      (first.gate === true
         ? "its holdout gate said keep, so finish its keep, pin and outcome.md (step 5); never revert it as unproven"
-        : "finish it, or evalup candidate revert it and write its outcome.md") });
+        : `finish it (--candidate ${first.id} says where it stopped), or evalup candidate revert it and write its outcome.md`) });
   }
   if (seal.next !== null) steps.push(seal.next);
 
@@ -461,17 +512,13 @@ export function main(argv: string[]): number {
     die(`bad input: the holdout plan runs at k = ${pyStr(holdout.k)} and this seal at k = ${k}: build it with --k ${k}`);
   }
 
-  if (baseline === "older" && candidate === null) {
-    steps.push({ step: "repin-baseline", cost: pin?.cost ?? null, looks: 0, do: REPIN_HINT + " This is asked about on its own (\"Proceed?\"): " +
-      "the clusters come from that run, so the power check comes after it and may still refuse" });
-  }
-
   const suitePath = text("suite") ?? osPath.join(state, "work", "suite.json");
   if (!osPath.isfile(suitePath) && (runArg !== null || text("suite") !== null)) {
     die(`bad input: ${suitePath} does not exist: evalup convert-suite ${state} -o ${osPath.join(state, "work", "converted.json")} ` +
       `--split-dir ${osPath.join(state, "work")} writes it`);
   }
   const suite = osPath.isfile(suitePath) ? readSuite(suitePath) : null;
+  if (suite === null) warnings.push(`${suitePath} does not exist, so the suite's size and holdout share were not checked`);
   if (suite !== null) {
     if (holdout !== null && holdout.sealed !== suite.holdout) {
       die(`refused: ${suitePath} holds ${suite.holdout} sealed case(s) and the holdout plan ${holdout.sealed}: one of them is ` +
@@ -484,6 +531,11 @@ export function main(argv: string[]): number {
     if (candidate === null && (suite.usable < floor || suite.holdout === 0 || 5 * suite.holdout < suite.usable)) {
       steps.push({ step: "grow-suite", stop: true, do: "" });
     }
+  }
+
+  if (baseline === "older" && candidate === null) {
+    steps.push({ step: "repin-baseline", cost: pin?.cost ?? null, looks: 0, do: REPIN_HINT + " This is asked about on its own (\"Proceed?\"): " +
+      "the clusters come from that run, so the power check comes after it and may still refuse" });
   }
 
   let power: Dict | null = null;
@@ -514,7 +566,10 @@ export function main(argv: string[]): number {
     if (get(power, "headroom_note") !== null) warnings.push(pyStr(get(power, "headroom_note")));
     (out.get("suite") as Dict).set("generate", more.generate);
     (out.get("suite") as Dict).set("seal", more.seal);
-  } else if (candidate === null) {
+  } else if (candidate !== null) {
+    steps.push({ step: "check-power", looks: 0, do: "run this again with --run and --cluster: a look is spent only once the power " +
+      "check, the noise pair counted, has not refused it" });
+  } else {
     steps.push({ step: "pick-cluster", looks: 0, do: "pick one cluster the owner answered real (step 1), then run this " +
       "again with --run and --cluster: the power check reads counts only" });
   }
@@ -535,7 +590,7 @@ export function main(argv: string[]): number {
       ? `Unlock: /evalup:generate --layer <layer> --count ${generate}, asking it to seal ${sealed} of them; a human accepts ` +
         `the other ${generate - sealed}. It bumps dataset_version, so a new regression run and pin come after`
       : "More cases do not unlock it: the cluster has no failing case that counts, or the noise pair disagrees too often");
-    if (power === null) step.do += ". With a real cluster to fix, run this again with --run and --cluster first: its power check may ask for more";
+    if (power === null && baseline !== "older") step.do += ". With a real cluster to fix, run this again with --run and --cluster first: its power check may ask for more";
   }
 
   if (training !== null && holdout !== null || candidate !== null && holdout !== null) {

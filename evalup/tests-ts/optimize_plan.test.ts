@@ -76,7 +76,8 @@ describe("optimize-plan", () => {
       ({ case_id: `h-${i}`, verdict: i < flips ? "pass" : "fail" }))));
   };
   const ledger = (...ids: string[]): void => {
-    put("datasets/holdout-looks.jsonl", jsonl(ids.map((run_id) => ({ run_id, mode: "holdout" }))));
+    put("datasets/holdout-looks.jsonl", jsonl(ids.map((run_id, i) => ({ run_id, mode: "holdout",
+      date: `2026-12-25T1${i}:00:00Z` }))));
   };
   const record = (noise: string[], candidates: string[] = [], kw: Record<string, unknown> = {}): void => {
     put("reports/holdout-seal.json", { schema_version: 1, dataset_version: 1, scoring_version: SCORING_VERSION, k: 3,
@@ -230,7 +231,8 @@ describe("optimize-plan", () => {
   test("before a candidate's look the noise pair counts, and no edit is measured as the unedited app", async () => {
     suite(40, 20);
     const args = ["--run", regression(12, 40), "--cluster", "c1", "--candidate", "x1", ...plans(40, 20).slice(2, 4)];
-    put("candidates/x1/before.json", { id: "x1", files: [] });
+    // Its edit went in after the third look.
+    put("candidates/x1/before.json", { id: "x1", files: [], diffed_at: "2026-12-25T13:30:00Z" });
     holdout("holdout-a");
     ledger("holdout-a");
     record(["holdout-a"]);
@@ -253,6 +255,71 @@ describe("optimize-plan", () => {
     ledger("1", "2", "holdout-a", "holdout-b", "holdout-c");
     out = await ok(...args);
     assertEqual([at(out, "next", "step"), at(out, "seal", "looks_left"), at(out, "seal", "looks_needed")], ["resume-run", 0, 0]);
+  });
+
+  test("a run is taken for the candidate whose edit it measured, and is gated, not repeated", async () => {
+    suite(40, 20);
+    const args = (id: string): string[] => ["--run", regression(12, 40), "--cluster", "c1", "--candidate", id,
+      ...plans(40, 20).slice(2, 4)];
+    for (const id of ["holdout-a", "holdout-b"]) holdout(id);
+    holdout("holdout-x1", "running");
+    ledger("holdout-a", "holdout-b", "holdout-x1"); // at 10:00, 11:00 and 12:00
+    record(["holdout-a", "holdout-b"]);
+    const x1 = { id: "x1", files: [], diffed_at: "2026-12-25T11:30:00Z" };
+    put("candidates/x1/before.json", x1);
+    assertEqual(at(await ok(...args("x1")), "next", "step"), "resume-run");
+    // x1 is reverted and x2's edit is in: x1's run is never finished on it.
+    put("candidates/x1/before.json", { ...x1, reverted_at: "2026-12-25T13:00:00Z" });
+    put("candidates/x1/outcome.md", "reverted\n");
+    put("candidates/x2/before.json", { id: "x2", files: [], diffed_at: "2026-12-25T14:00:00Z" });
+    let out = await ok(...args("x2"));
+    assertEqual([at(out, "next", "step"), at(out, "seal", "looks_needed")], ["candidate-look", 1]);
+    assertIn("candidate 'x1''s", at(out, "seal", "spent_for_nothing", 0, "why"));
+    ledger("holdout-a", "holdout-b", "holdout-x1", "4", "5");
+    assertEqual(at(await ok(...args("x2")), "next", "step"), "reseal");
+    // x1 finished and was recorded, on the last look: what is left is its decision, then what the gate said.
+    rmSync(join(fx.state, "candidates"), { recursive: true });
+    put("candidates/x1/before.json", x1);
+    holdout("holdout-x1");
+    assertIn("seal-record candidate reports/holdout-x1", at(await ok(...args("x1")), "next", "do"));
+    record(["holdout-a", "holdout-b"], ["holdout-x1"]);
+    out = await ok(...args("x1"));
+    assertEqual([at(out, "next", "step"), at(out, "next", "looks"), at(out, "next", "stop")], ["gate-candidate", 0, false]);
+    for (const [keep, said] of [[true, "finish its keep"], [false, "revert the edit"]] as [boolean, string][]) {
+      put("candidates/x1/holdout-gate.json", { keep });
+      out = await ok(...args("x1"));
+      assertEqual(at(out, "next", "step"), "finish-candidate");
+      assertIn(said, at(out, "next", "do"));
+    }
+  });
+
+  test("the pair takes no more cut-off runs than it lacks, and none made on an edited app", async () => {
+    suite(40, 20);
+    holdout("holdout-a");
+    for (const id of ["holdout-b", "holdout-c"]) holdout(id, "running");
+    ledger("holdout-a", "holdout-b", "holdout-c");
+    record(["holdout-a"]);
+    let out = await ok();
+    assertEqual([at(out, "seal", "can_finish", 0, "run_id"), at(out, "seal", "spent_for_nothing", 0, "run_id"),
+      at(out, "seal", "looks_needed")], ["holdout-b", "holdout-c", 1]);
+    // The pair made whole: the third is nobody's, and never recorded as a candidate's.
+    for (const id of ["holdout-b", "holdout-c"]) holdout(id);
+    record(["holdout-a", "holdout-b"]);
+    out = await ok();
+    assertEqual([at(out, "next", "step"), at(out, "seal", "not_recorded")], ["pick-cluster", []]);
+    record(["holdout-a"]);
+    put("candidates/x1/before.json", { id: "x1", files: [], diffed_at: "2026-12-25T10:30:00Z",
+      reverted_at: "2026-12-25T14:00:00Z" });
+    out = await ok();
+    assertEqual([at(out, "next", "step"), at(out, "seal", "looks_needed")], ["pick-cluster", 2]);
+    assertIn("no noise run", at(out, "seal", "spent_for_nothing", 0, "why"));
+  });
+
+  test("a suite that must be refused is refused before the re-pin is paid for", async () => {
+    suite(48, 5);
+    put("reports/baseline.json", { run_id: "regression-old", scoring_version: SCORING_VERSION - 1 });
+    const out = await ok(...plans(48, 5).slice(4));
+    assertEqual([at(out, "next", "step"), at(out, "next", "stop")], ["grow-suite", true]);
   });
 
   test("quarantined cases are not counted on, and with no holdout the rate still sizes one", async () => {

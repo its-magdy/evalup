@@ -166,6 +166,7 @@ passed: never revert it as unproven, finish step 5's keep, pin and `outcome.md`.
 <state>`, whose `seal` gives `looks_needed` and `looks_left`. A whole
 iteration needs 3, a noise pair and a candidate; each noise run the seal
 record holds, or that was cut off and can still finish, is one fewer.
+- `wait-for-run`: a holdout run is still going; wait for it, start nothing beside it.
 - `record-run`: a finished run the record lacks; record it (no new look).
 - `can_finish`: copy each one's `plan` to
   `<state>/work/plan-<run-id>.json` now, since the next plan built replaces
@@ -177,7 +178,8 @@ record holds, or that was cut off and can still finish, is one fewer.
 
 **Last, an older baseline is pinned again**, on the unchanged champion. Build
 the plain regression plan, give `evalup optimize-plan <state> --pin-plan
-<plan>`, show what `next` costs and ask "Proceed?" for this run alone
+<plan>` (with step 2's `--latency-s` and `--cost-from`), hold it to step 2's
+rate-limit rule and the budget, show what `next` costs and ask "Proceed?" for this run alone
 (skipped under a pre-approved budget): say that step 2's check comes after it, since step 1's
 clusters come from that run, and may still refuse. Then `/evalup:run
 --regression` without `--baseline-verdicts`, then `evalup pin-baseline
@@ -379,7 +381,8 @@ reports/<run-id>`.
    - **Candidate holdout run.** First check that this look can still keep the
      fix, and that one is left: step 2's power call again, with `--holdout-plan
      <plan>` and `--candidate <id>`. It counts the noise pair's disagreements
-     now. `stop: true` → do not spend it: 5 looks spent → stop,
+     now, and says when this candidate's run is already made: `gate-candidate`
+     → go to the decision, no new look. `stop: true` → do not spend it: 5 looks spent → stop,
      a reseal is due (a cut-off run of this candidate that can
      `resume` needs no new look). The noise pair leaves at most three looks for
      candidates, so step 4's training measurement comes first. `/evalup:run --holdout --k <the seal record's>
