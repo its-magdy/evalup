@@ -157,7 +157,7 @@ describe("TestGate", () => {
     assertEqual(rc, 0, out);
     const lines = out.split("\n");
     assertIn("NOT GATING YET: 2 of 3 scored case(s) failed", lines[0]);
-    assertIn("(2 of 5 case(s) skipped, never sent to the app)", lines[0]);
+    assertIn("(3 of 5 case(s) scored pass or fail; 2 skipped, never sent to the app)", lines[0]);
     assertEqual(lines[2], "  failed, not gating: c-1 (answer); c-2 (answer)");
     const [jrc, json] = await runScript("gate.py", "--json", "--no-verify", path);
     assertEqual(tuple(jrc, at(loads(json), "gate"), at(loads(json), "gating_failures")), tuple(0, "open", 0));
@@ -200,6 +200,61 @@ describe("TestGate", () => {
     const [, out] = await runScript("gate.py", "--no-verify", rowsRun(rows, { n: 23, passes: 0, failures: 23 }));
     assertIn("c-19 (answer); and 3 more\n", out);
     assertNotIn("c-20 ", out);
+  });
+
+  test("the verdict line says how many cases were scored when some were not (#297)", async () => {
+    const line = async (summary: Record<string, unknown>, runId?: string): Promise<[number, string]> => {
+      const [rc, out] = await runScript("gate.py", "--no-verify", writeRun(runId, 0, summary));
+      return [rc, split(firstLine(out), ": ", 1)[1] as string];
+    };
+    // The issue's run: 1 pass, 19 unscored. No floor by default, so it still opens; the line says what it rests on.
+    assertEqual(await line({ n: 20, passes: 1, unscored: 19 }), [0, "PASS (1 of 20 case(s) scored pass or fail)"]);
+    assertEqual(await line({ n: 12, passes: 5, unscored: 1, skipped: 5, infra_errors: 1 }),
+      [0, "PASS (5 of 12 case(s) scored pass or fail; 5 skipped, never sent to the app)"]);
+    assertEqual(await line({ n: 20, passes: 0, failures: 1, gating_failures: 1, unscored: 19 }),
+      [1, "FAIL (1 of 20 case(s) scored pass or fail)"]);
+    assertEqual(await line({ n: 6, passes: 6 }), [0, "PASS"]);
+    assertEqual(await line({ n: 3, passes: 1, unscored: 2, holdout: { n: 3, passes: 1, failures: 0, gating_failures: 0 } },
+      "holdout-20260901T120000Z"), [0, "PASS (1 of 3 case(s) scored pass or fail) -- a holdout look: this gate does not " +
+      "decide it; `evalup stats` (the keep rule) does"]);
+  });
+
+  test("--min-scored-share is over the gating cases, and only when asked (#297)", async () => {
+    const row = (caseId: string, verdict: string, gating = true): Record<string, unknown> =>
+      ({ case_id: caseId, verdict, gating, layers: {} });
+    const gate = async (path: string, ...extra: string[]): Promise<[number, JsonValue]> => {
+      const [rc, out] = await runScript("gate.py", "--no-verify", "--json", path, ...extra);
+      return [rc, loads(out)];
+    };
+    // Four gating cases: scored, unscored, skipped, infra. Two non-gating ones, both scored, do not raise the share.
+    const path = rowsRun([row("a", "pass"), row("b", "unscored"), row("c", "skipped"), row("d", "infra_error"),
+      row("e", "pass", false), row("f", "pass", false)],
+    { n: 6, passes: 3, unscored: 1, skipped: 1, infra_errors: 1 });
+    let [rc, doc] = await gate(path);
+    assertEqual(tuple(rc, at(doc, "scored_share"), at(doc, "min_scored_share")), tuple(0, float(0.25), null));
+    [rc, doc] = await gate(path, "--min-scored-share", "0.25");
+    assertEqual(rc, 0, dumps(doc));
+    [rc, doc] = await gate(path, "--min-scored-share", "0.5");
+    assertEqual(rc, 1);
+    assertEqual(reasonsOf(doc), ["scored share 25.0% (1/4 gating case(s) got a pass or fail) is below the " +
+      "--min-scored-share floor 50.0%"]);
+    const [, text] = await runScript("gate.py", "--no-verify", path, "--min-scored-share", "0.2");
+    assertIn("  scored share 25.0% (1/4 gating case(s)), floor 20.0%\n", text);
+    // The issue's run passes a 95% pass-rate floor, and no scored-share floor.
+    const thin = writeRun(undefined, 0, { n: 20, passes: 1, unscored: 19 });
+    assertEqual((await gate(thin, "--min-pass-rate", "0.95"))[0], 0);
+    [rc, doc] = await gate(thin, "--min-scored-share", "0.5"); // no gating row: every case
+    assertEqual(rc, 1);
+    assertIn("scored share 5.0% (1/20 case(s) got", at(doc, "reasons", 0));
+    // A sealed run has no row for a sealed case, so it is over every case too, whatever its rows say.
+    [rc, doc] = await gate(rowsRun([row("a", "pass")], { n: 4, passes: 1, unscored: 3,
+      holdout: { n: 3, passes: 0, failures: 0, gating_failures: 0 } }), "--min-scored-share", "0.5");
+    assertEqual(tuple(rc, at(doc, "scored_share")), tuple(1, float(0.25)));
+    for (const bad of ["1.5", "-0.1", "nan"]) {
+      const [code, out] = await runScript("gate.py", "--no-verify", thin, `--min-scored-share=${bad}`);
+      assertEqual(code, 2, out);
+      assertIn("--min-scored-share must be between 0 and 1", errorOf(out));
+    }
   });
 
   test("test_a_red_run_is_1", async () => {
@@ -738,16 +793,22 @@ describe("TestBaselineGate", () => {
     const out = join(fx.tmp, "reports", runId);
     mkdirSync(out, { recursive: true });
     const rows: PyDict<unknown>[] = [];
-    const plain = (value: string): string => (value === "pass" || value === "infra_error" ? value : "fail");
+    const plain = (value: string): string => (split(value, ":", 1)[0] as string);
     const layersOf = (value: string): PyDict<unknown> => {
       const layer = value.includes(":") ? (split(value, ":", 1)[1] as string) : "answer";
       const d = pd({ answer: "pass", routing: "pass", http: "pass" });
       if (plain(value) === "fail") d.set(layer, "fail");
+      if (plain(value) === "unscored") {
+        // "unscored:<layer>,…": those rows read `unscorable`, as a switched-off layer's do.
+        const off = value.includes(":") ? split(layer, ",") : [];
+        for (const name of ["answer", "routing"]) d.set(name, off.includes(name) ? "unscorable" : "unscored");
+      }
       return d;
     };
     for (const [caseId, repeats] of verdicts) {
       const folded = repeats.map(plain);
-      const verdict = folded.includes("fail") ? "fail" : folded.every((v) => v === "pass") ? "pass" : "infra_error";
+      const verdict = folded.includes("fail") ? "fail" : folded.every((v) => v === "pass") ? "pass"
+        : folded.find((v) => v === "infra_error") ?? folded.find((v) => v !== "pass") as string;
       const chosen = repeats.find((v) => plain(v) === verdict) ?? "pass";
       rows.push(pd({ case_id: caseId, verdict, gating: true, layers: layersOf(chosen) }));
       const caseDir = join(out, "cases", String(caseId));
@@ -765,8 +826,10 @@ describe("TestBaselineGate", () => {
     const passes = rows.filter((r) => r.get("verdict") === "pass").length;
     const failures = rows.filter((r) => r.get("verdict") === "fail").length;
     const summary = pd({
-      status: "ok", n: rows.length, attempted: rows.length, passes, failures, gating_failures: failures, unscored: 0,
-      skipped: 0, infra_errors: 0, infra_rate: float(0), crash_rate: float(0), scorer_errors: 0,
+      status: "ok", n: rows.length, attempted: rows.length, passes, failures, gating_failures: failures,
+      unscored: rows.filter((r) => r.get("verdict") === "unscored").length,
+      skipped: rows.filter((r) => r.get("verdict") === "skipped").length,
+      infra_errors: 0, infra_rate: float(0), crash_rate: float(0), scorer_errors: 0,
       unscorable_layers: [], unjudged: null, canaries: null, holdout: null, missing_artifacts: [],
     });
     const { summary: summaryExtra, ...rest } = extra;
@@ -823,6 +886,116 @@ describe("TestBaselineGate", () => {
     assertEqual(reasonsOf(payload).length, 1);
     assertIn("1 regression(s)", at(payload, "reasons", 0));
     assertIn("steady (answer) [3/3 baseline trials passed]", at(payload, "reasons", 0));
+  });
+
+  test("a case that passed every baseline trial and has no verdict now closes, by name (#297)", async () => {
+    const baseline = seeded();
+    // steady loses its verdict; flaky and broken do too, and were never reliable.
+    const current = writeRun(CURRENT, [["steady", ["pass", "unscored", "pass"]], ["flaky", rep("unscored", 3)],
+      ["broken", rep("unscored", 3)], ["new", rep("unscored", 3)], ["ok", rep("pass", 3)]]);
+    assertEqual((await gate(current))[0], 0); // what the default rule sees
+    let [rc, payload] = await gate(current, [baseline]);
+    assertEqual(rc, 1, show(payload));
+    assertEqual(reasonsOf(payload), ["1 gating case(s) passed every baseline trial and got no pass or fail in this run: " +
+      "steady (no verdict on answer, routing) [3/3 baseline trials passed]"]);
+    assertEqual(at(payload, "baseline", "lost_verdicts_excused"), []);
+    const [, out] = await runScript("gate.py", "--no-verify", current, "--baseline", baseline);
+    assertIn("0 regression(s), 1 lost verdict(s), ", out);
+    // Not a gating case: nothing it does closes the gate.
+    const doc = loads(readText(join(current, "results.json"))) as PyDict;
+    (at(doc, "cases", 0) as PyDict).set("gating", false);
+    writeFileSync(join(current, "results.json"), dumps(doc));
+    [rc, payload] = await gate(current, [baseline]);
+    assertEqual(rc, 0, show(payload));
+  });
+
+  test("no verdict closes nothing when the case was not run, is infra or was switched off (#297)", async () => {
+    const cases: [string, Seed, string | null, string[]?][] = [
+      ["not selected", [["ok", rep("pass", 3)]], null],
+      ["skipped", [["steady", rep("skipped", 3)], ["ok", rep("pass", 3)]], "steady (skipped)"],
+      ["infra", [["steady", ["pass", "infra_error", "pass"]], ["ok", rep("pass", 3)]], "steady (infra_error)"],
+      ["every layer it passed is off", [["steady", rep("unscored:answer,routing", 3)], ["ok", rep("pass", 3)]],
+        "steady (switched off in this run: answer, routing)", ["answer_quality", "routing"]],
+    ];
+    const baseline = seeded();
+    await subTests(([label]) => `[${label}]`, cases, async ([, seed, listed, off]) => {
+      const current = writeRun(CURRENT, seed, 3, { summary: { unscorable_layers: off ?? [] } });
+      const [rc, payload] = await gate(current, [baseline]);
+      assertEqual(rc, 0, show(payload));
+      assertEqual(at(payload, "baseline", "lost_verdicts"), []);
+      const want = listed === null ? [] : [`${listed} [3/3 baseline trials passed]`];
+      assertEqual(at(payload, "baseline", "lost_verdicts_excused"), want);
+      const [, out] = await runScript("gate.py", "--no-verify", current, "--baseline", baseline);
+      if (listed === null) assertNotIn("no pass or fail now", out);
+      else assertIn(`  passed in the baseline, no pass or fail now, not gating: ${want[0]}`, out);
+    });
+    // One layer off, and the one still on lost its verdict: that is the loss.
+    let [rc, payload] = await gate(writeRun(CURRENT, [["steady", rep("unscored:answer", 3)], ["ok", rep("pass", 3)]], 3,
+      { summary: { unscorable_layers: ["answer_quality"] } }), [baseline]);
+    assertEqual(rc, 1, show(payload));
+    assertIn("steady (no verdict on routing)", at(payload, "reasons", 0));
+    // `unscorable` on the case alone (a trace id the app reused) is no choice of the run's: a loss.
+    [rc, payload] = await gate(writeRun(CURRENT, [["steady", rep("unscored:answer,routing", 3)], ["ok", rep("pass", 3)]]),
+      [baseline]);
+    assertEqual(rc, 1, show(payload));
+    assertIn("steady (no verdict on answer, routing)", at(payload, "reasons", 0));
+  });
+
+  test("a case the baseline itself left unscored in some repeat is excused; an infra repeat there is not (#297)", async () => {
+    const baseline = writeRun(BASELINE, [["shaky", ["pass", "unscored", "pass"]], ["dark", ["pass", "infra_error", "pass"]]]);
+    const current = writeRun(CURRENT, [["shaky", rep("unscored", 3)], ["dark", rep("unscored", 3)], ["ok", rep("pass", 3)]]);
+    const [rc, payload] = await gate(current, [baseline]);
+    assertEqual(rc, 1, show(payload));
+    assertEqual((at(payload, "baseline", "lost_verdicts") as string[]).map((t) => t.split(" ")[0]), ["dark"]);
+    assertEqual(at(payload, "baseline", "lost_verdicts_excused"),
+      ["shaky (unscored in some baseline repeat too) [2/2 baseline trials passed]"]);
+  });
+
+  test("a conversation that lost its final turn's verdict closes (#297)", async () => {
+    const baseline = writeRun(BASELINE, [["talk", ["pass"]]], 1);
+    const current = writeRun(CURRENT, [["talk", ["unscored"]], ["ok", ["pass"]]], 1);
+    for (const [path, layers] of [[baseline, { "t1.http": "pass", "t1.answer": "pass", "t2.answer": "pass" }],
+      [current, { "t1.http": "pass", "t1.answer": "pass" }]] as const) {
+      const doc = loads(readText(join(path, "results.json"))) as PyDict;
+      (at(doc, "cases", 0) as PyDict).set("layers", pd(layers) as JsonValue);
+      writeFileSync(join(path, "results.json"), dumps(doc));
+    }
+    const [rc, payload] = await gate(current, [baseline]);
+    assertEqual(rc, 1, show(payload));
+    assertIn("talk (no verdict on t2.answer) [1/1", at(payload, "reasons", 0));
+    assertEqual(at(payload, "baseline", "min_trials"), 1);
+  });
+
+  test("a case that rests on a switched-off layer is excused, conversations and trace-less runs included (#297)", async () => {
+    type Layers = Record<string, string>;
+    /** One k = 1 run of case `c` with these layers, beside a passing one, and these layers off for the run. */
+    const one = (runId: string, verdict: string, layers: Layers, off: string[] = []): string => {
+      const path = writeRun(runId, [["c", [verdict]], ["ok", ["pass"]]], 1, { summary: { unscorable_layers: off } });
+      const doc = loads(readText(join(path, "results.json"))) as PyDict;
+      (at(doc, "cases", 0) as PyDict).set("layers", pd(layers) as JsonValue);
+      writeFileSync(join(path, "results.json"), dumps(doc));
+      return path;
+    };
+    const talk = { "t1.http": "pass", "t1.answer": "pass", "t2.http": "pass", "t2.routing": "pass" };
+    const TRACELESS = ["cost_latency", "loops", "tool_selection", "trajectory"];
+    // [label, baseline layers, layers now, off now, the excuse or null for a closed gate]
+    const cases: [string, Layers, Layers, string[], string | null][] = [
+      ["a conversation whose final turn is graded by the layer off", talk, { ...talk, "t2.routing": "unscorable" },
+        ["routing"], "t2.routing"],
+      ["the final turn's own layer is on", { ...talk, "t2.answer": "pass" },
+        { ...talk, "t2.routing": "unscorable", "t2.answer": "unscored" }, ["routing"], null],
+      ["authz on a trace-less run", { http: "pass", authz: "pass" }, { http: "pass", authz: "unscored" }, TRACELESS, "authz"],
+      ["a route read from the trace", { routing: "pass" }, { routing: "unscored" }, TRACELESS, "routing"],
+      ["authz with a trace", { http: "pass", authz: "pass" }, { http: "pass", authz: "unscored" }, [], null],
+      ["an answer on a trace-less run", { answer: "pass" }, { answer: "unscored" }, TRACELESS, null],
+      ["a final turn never reached on a trace-less run", talk, { "t1.http": "pass", "t1.answer": "unscored" }, TRACELESS, null],
+    ];
+    await subTests(([label]) => `[${label}]`, cases, async ([, before, now, off, excuse]) => {
+      const [rc, payload] = await gate(one(CURRENT, "unscored", now, off), [one(BASELINE, "pass", before)]);
+      assertEqual(rc, excuse === null ? 1 : 0, show(payload));
+      assertEqual(at(payload, "baseline", "lost_verdicts_excused"),
+        excuse === null ? [] : [`c (switched off in this run: ${excuse}) [1/1 baseline trials passed]`]);
+    });
   });
 
   test("test_a_failing_case_the_baseline_never_saw_closes", async () => {

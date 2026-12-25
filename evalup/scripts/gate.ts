@@ -15,6 +15,7 @@ import { ArgumentParser } from "./_argparse.ts";
 import * as re from "./_pyre.ts";
 import {
   isMain,
+  MATRIX_KEY_OF_LAYER,
   RUN_ID_RE,
   closesGate,
   addVersionFlag,
@@ -55,6 +56,8 @@ import { cpArray, cpLen, cpSlice, decodeTextFile, pyRepr, pyStr, sortedStrs } fr
 
 const PASS = "pass";
 const FAIL = "fail";
+const UNSCORED = "unscored";
+const SKIPPED = "skipped";
 
 type Int = number | bigint;
 
@@ -274,39 +277,45 @@ function resolveBaseline(path: string): string {
   die(`bad input: --baseline ${path}: not a run directory or a ` + "baseline.json pointer");
 }
 
-/** failed_layers: the layers a row or a repeat failed. */
-function failedLayers(layers: unknown): Set<string> {
+/** The layers a row or a repeat gave this verdict. */
+function layersWith(layers: unknown, wanted: string): Set<string> {
   if (!isDict(layers)) return new Set();
   const out = new Set<string>();
   for (const [name, layer] of items(layers as PyDict)) {
-    if ((isDict(layer) ? get(layer, "verdict") : layer) === FAIL) out.add(name);
+    if ((isDict(layer) ? get(layer, "verdict") : layer) === wanted) out.add(name);
   }
   return out;
 }
 
-type Trial = [string, Set<string>];
+/** failed_layers: the layers a row or a repeat failed. */
+function failedLayers(layers: unknown): Set<string> {
+  return layersWith(layers, FAIL);
+}
 
-/** case_trials: the pass/fail trials one run holds for one case, as (verdict, failed layers) pairs. */
-function caseTrials(runDir: string, row: PyDict): Trial[] {
+type Trial = [verdict: string, failed: Set<string>, passed: Set<string>];
+
+/** Every repeat one run holds for one case, as (verdict, layers); the row stands for a case with none recorded. */
+function caseRepeats(runDir: string, row: PyDict): [JsonValue, JsonValue][] {
   const caseId = get(row, "case_id");
   if (typeof caseId === "string" && unsafeCaseId(caseId) === null) {
     const path = osPath.join(runDir, "cases", caseId, "verdict.json");
     if (osPath.isfile(path)) {
       const repeats = get(loadObject(path), "repeats");
       if (Array.isArray(repeats) && repeats.length > 0) {
-        const out: Trial[] = [];
-        for (const r of repeats) {
-          if (!isDict(r)) continue;
-          const verdict = get(r, "verdict");
-          if (verdict === PASS || verdict === FAIL) out.push([verdict, failedLayers(get(r, "layers"))]);
-        }
-        return out;
+        return repeats.filter((r): r is PyDict => isDict(r)).map((r) => [get(r, "verdict"), get(r, "layers")]);
       }
     }
   }
-  const verdict = get(row, "verdict");
-  if (verdict === PASS || verdict === FAIL) return [[verdict, failedLayers(get(row, "layers"))]];
-  return [];
+  return [[get(row, "verdict"), get(row, "layers")]];
+}
+
+/** case_trials: the pass/fail trials among a case's repeats, with the layers each failed and passed. */
+function caseTrials(repeats: [JsonValue, JsonValue][]): Trial[] {
+  const out: Trial[] = [];
+  for (const [verdict, layers] of repeats) {
+    if (verdict === PASS || verdict === FAIL) out.push([verdict, failedLayers(layers), layersWith(layers, PASS)]);
+  }
+  return out;
 }
 
 /** sealed. */
@@ -538,6 +547,8 @@ export function answerUnchecked(runDir: string, results: PyDict): string | null 
 export interface Baseline {
   runs: string[];
   trials: Map<string, Trial[]>;
+  /** The cases that a repeat of a baseline run left `unscored`. */
+  unscored: Set<string>;
   warnings: string[];
   run_dir: string;
 }
@@ -554,6 +565,7 @@ export function loadBaselines(paths: string[], results: PyDict, verify: boolean,
   }
   const runs: string[] = [];
   const trials = new Map<string, Trial[]>();
+  const unscored = new Set<string>();
   const warnings: string[] = [];
   for (const path of paths) {
     const baseDir = resolveBaseline(path);
@@ -603,12 +615,14 @@ export function loadBaselines(paths: string[], results: PyDict, verify: boolean,
       if (isDict(row) && typeof get(row, "case_id") === "string") {
         const caseId = get(row, "case_id") as string;
         if (!trials.has(caseId)) trials.set(caseId, []);
-        (trials.get(caseId) as Trial[]).push(...caseTrials(baseDir, row));
+        const repeats = caseRepeats(baseDir, row);
+        (trials.get(caseId) as Trial[]).push(...caseTrials(repeats));
+        if (repeats.some(([verdict]) => verdict === UNSCORED)) unscored.add(caseId);
       }
     }
     runs.push(runId);
   }
-  return { runs, trials, warnings, run_dir: currentDir };
+  return { runs, trials, unscored, warnings, run_dir: currentDir };
 }
 
 /** standing: a case's standing in the baseline, from its pass/fail trials. */
@@ -616,6 +630,63 @@ function standing(trials: Trial[]): string {
   if (trials.length === 0) return "unknown";
   if (trials.every(([verdict]) => verdict === PASS)) return "reliable";
   return trials.every(([verdict]) => verdict === FAIL) ? "failing" : "flaky";
+}
+
+/** The gating cases that passed every baseline trial and have no pass/fail verdict now (#297), as
+ * "<case id> (<why>) [n/n baseline trials passed]": `lost` closes the gate, `excused` is only listed. Excused is a case
+ * this run chose not to score or could not: one skipped before it was sent; an infra case, which is --max-infra-rate's
+ * (and a repeated 5xx stays infra); one that a baseline trial passed only with a layer switched off for the whole run
+ * (summary.unscorable_layers: --layer, the profile's matrix, an adapter with no trace -- never a row that alone reads
+ * `unscorable`, as one with a reused trace id does); and one the baseline itself left unscored in some repeat. A case with
+ * no row was not selected, and says nothing either way. */
+function lostVerdicts(results: PyDict, baseline: Baseline): { lost: string[]; excused: string[]; trials: number[] } {
+  const lost: string[] = [];
+  const excused: string[] = [];
+  const trials: number[] = [];
+  const summary = get(results, "summary");
+  const listed = isDict(summary) ? get(summary, "unscorable_layers") : null;
+  const offKeys = new Set<unknown>(Array.isArray(listed) ? listed : []);
+  const base = (name: string): string => name.slice(name.lastIndexOf(".") + 1); // a conversation's `t1.answer`
+  // http and loops score nothing on their own (runner contract SS10's rollup, rule 5).
+  const graded = (name: string): boolean => !["http", "loops"].includes(base(name));
+  const turnOf = (name: string): number => Number(name.startsWith("t") ? name.slice(1, Math.max(1, name.indexOf("."))) : 0);
+  // `loops` has no matrix key, so it is listed only when the whole run read no trace. authz needs one too, and an
+  // unscored route there means the adapter has nowhere else to read it from; neither is in the list.
+  const traceless = offKeys.has("loops");
+  const rows = get(results, "cases");
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!isDict(row) || !truthy(get(row, "gating"))) continue;
+    const verdict = get(row, "verdict");
+    const caseId = get(row, "case_id");
+    if (verdict === PASS || verdict === FAIL || typeof caseId !== "string") continue;
+    const found = baseline.trials.get(caseId) ?? [];
+    if (standing(found) !== "reliable") continue;
+    const passed = new Set(found.flatMap(([, , names]) => [...names]).filter(graded));
+    const now = layersWith(get(row, "layers"), PASS);
+    const unscoredNow = layersWith(get(row, "layers"), UNSCORED);
+    const isOff = (name: string): boolean => offKeys.has(get(MATRIX_KEY_OF_LAYER, base(name), base(name))) ||
+      (traceless && ["authz", "routing"].includes(base(name)) && unscoredNow.has(name));
+    // Without the layers that are off, would this trial still have passed? It needs a graded pass, and a conversation
+    // needs one on its final turn (SS7.1, finalTurnCertifies).
+    const restsOnOff = ([, , names]: Trial): boolean => {
+      const last = Math.max(0, ...[...names].map(turnOf));
+      return [...names].some((name) => graded(name) && isOff(name)) &&
+        ![...names].some((name) => graded(name) && !isOff(name) && turnOf(name) === last);
+    };
+    const gone = sortedStrs([...passed].filter((name) => !isOff(name) && !now.has(name)));
+    let why: string | null = null;
+    if (verdict === SKIPPED || INFRA_VERDICTS.includes(verdict as string)) why = verdict as string;
+    else if (found.some(restsOnOff)) {
+      why = `switched off in this run: ${sortedStrs([...passed].filter(isOff)).join(", ")}`;
+    } else if (baseline.unscored.has(caseId)) why = "unscored in some baseline repeat too";
+    const text = `${caseId} (${why ?? (gone.length > 0 ? `no verdict on ${gone.join(", ")}` : pyStr(verdict))}) ` +
+      `[${found.length}/${found.length} baseline trials passed]`;
+    if (why === null) {
+      lost.push(text);
+      trials.push(found.length);
+    } else excused.push(text);
+  }
+  return { lost, excused, trials };
 }
 
 /** baseline_reasons: (reasons, facts) for the relative rule. */
@@ -638,7 +709,7 @@ function baselineReasons(results: PyDict, gating: Int, baseline: Baseline): [str
     // An excuse covers the layers the baseline saw fail, not the case: a case flaky on `routing` that now fails
     // `authz` has a new failure. The layers failing now are every repeat's, not only the row's.
     const now = failedLayers(get(row, "layers"));
-    for (const [, layers] of caseTrials(baseline.run_dir, row)) for (const l of layers) now.add(l);
+    for (const [, layers] of caseTrials(caseRepeats(baseline.run_dir, row))) for (const l of layers) now.add(l);
     const seen = new Set<string>();
     for (const [, layers] of found) for (const l of layers) seen.add(l);
     const fresh = sortedStrs([...now].filter((l) => !seen.has(l)));
@@ -650,6 +721,8 @@ function baselineReasons(results: PyDict, gating: Int, baseline: Baseline): [str
         "]",
     );
   }
+  const { lost, excused, trials: lostTrials } = lostVerdicts(results, baseline);
+  counts.push(...lostTrials);
   const reasons: string[] = [];
   if (g("reliable").length > 0) {
     reasons.push(
@@ -671,6 +744,12 @@ function baselineReasons(results: PyDict, gating: Int, baseline: Baseline): [str
         `${capped(g("new_layer")).join("; ")}`,
     );
   }
+  if (lost.length > 0) {
+    reasons.push(
+      `${lost.length} gating case(s) passed every baseline trial and got no pass or fail in this run: ` +
+        capped(lost).join("; "),
+    );
+  }
   if (!pyEq(rows.length, gating)) {
     // The rows are what this rule reads; the count is what the default rule reads. A gap means one of them was not
     // written by the runner.
@@ -685,9 +764,31 @@ function baselineReasons(results: PyDict, gating: Int, baseline: Baseline): [str
   facts.set("new_layer_failures", g("new_layer"));
   facts.set("flaky_excused", g("flaky"));
   facts.set("failing_excused", g("failing"));
+  facts.set("lost_verdicts", lost);
+  facts.set("lost_verdicts_excused", excused);
   facts.set("min_trials", counts.length > 0 ? Math.min(...counts) : 0);
   facts.set("warnings", baseline.warnings);
   return [reasons, facts];
+}
+
+interface ScoredShare {
+  scored: Int;
+  n: Int;
+  gatingOnly: boolean;
+}
+
+/** What --min-scored-share divides (#297): the gating cases with a pass or fail over the gating cases selected, since
+ * they are what the gate reads. Skipped and infra cases stay in the denominator: neither was scored. Over every
+ * non-canary case when none gates, or when the run is sealed (a sealed case has no row to say whether it gates). */
+function scoredShare(results: PyDict, summary: PyDict): ScoredShare {
+  const rows = get(results, "cases");
+  const gating = sealed(results) || !Array.isArray(rows) ? []
+    : rows.filter((row): row is PyDict => isDict(row) && truthy(get(row, "gating")));
+  if (gating.length === 0) {
+    return { scored: intAdd(count(summary, "passes"), count(summary, "failures")), n: count(summary, "n"), gatingOnly: false };
+  }
+  const scored = gating.filter((row) => [PASS, FAIL].includes(get(row, "verdict") as string)).length;
+  return { scored, n: gating.length, gatingOnly: true };
 }
 
 /** evaluate: (reasons, facts). An empty `reasons` is an open gate. */
@@ -697,6 +798,7 @@ export function evaluate(
   requireCanaries = false,
   baseline: Baseline | null = null,
   minPassRate: PyFloatValue | null = null,
+  minScoredShare: PyFloatValue | null = null,
 ): [string[], PyDict<unknown>] {
   const summaryRaw = get(results, "summary");
   if (!isDict(summaryRaw)) die("bad input: results.json has no summary object");
@@ -762,6 +864,14 @@ export function evaluate(
         `${fmt(minPassRate, ".1%")}`,
     );
   }
+  const share = scoredShare(results, summary);
+  const shareRate = share.n ? trueDiv(share.scored, share.n) : null;
+  if (minScoredShare !== null && (shareRate === null || pyLess(shareRate, minScoredShare))) {
+    reasons.push(
+      `scored share ${percent(shareRate)} (${share.scored}/${share.n} ${share.gatingOnly ? "gating " : ""}case(s) got a ` +
+        `pass or fail) is below the --min-scored-share floor ${fmt(minScoredShare, ".1%")}`,
+    );
+  }
 
   const canaries = get(summary, "canaries");
   if (requireCanaries) {
@@ -808,6 +918,11 @@ export function evaluate(
   facts.set("memory", get(results, "memory"));
   facts.set("pass_rate", passRate);
   facts.set("min_pass_rate", minPassRate);
+  facts.set("scored_share", shareRate);
+  facts.set("scored_share_cases", new PyDict<unknown>([
+    ["scored", share.scored], ["n", share.n], ["gating_only", share.gatingOnly],
+  ]));
+  facts.set("min_scored_share", minScoredShare);
   facts.set("baseline", baselineFacts);
   return [reasons, facts];
 }
@@ -854,11 +969,19 @@ function baselineLines(facts: PyDict<unknown>): string[] {
   if (get(facts, "min_pass_rate") !== null) {
     lines.push(`  pass rate ${percent(get(facts, "pass_rate"))}, floor ` + `${percent(get(facts, "min_pass_rate"))}`);
   }
+  if (get(facts, "min_scored_share") !== null) {
+    const of = get(facts, "scored_share_cases") as PyDict<unknown>;
+    lines.push(
+      `  scored share ${percent(get(facts, "scored_share"))} (${pyStr(get(of, "scored"))}/${pyStr(get(of, "n"))} ` +
+        `${get(of, "gating_only") === true ? "gating " : ""}case(s)), floor ${percent(get(facts, "min_scored_share"))}`,
+    );
+  }
   const base = get(facts, "baseline") as PyDict<unknown> | null;
   if (!base) return lines;
   const list = (key: string): string[] => get(base, key) as string[];
   lines.push(
     `  baseline ${list("runs").map(pyStr).join(", ")}: ${list("regressions").length} regression(s), ` +
+      `${list("lost_verdicts").length} lost verdict(s), ` +
       `${list("no_baseline_verdict").length} with no baseline ` +
       `verdict, ${list("new_layer_failures").length} on a new layer, ` +
       `${list("flaky_excused").length} flaky and ${list("failing_excused").length} already failing ` +
@@ -867,6 +990,7 @@ function baselineLines(facts: PyDict<unknown>): string[] {
   for (const [label, key] of [
     ["flaky in the baseline, not gating", "flaky_excused"],
     ["already failing in the baseline, not gating", "failing_excused"],
+    ["passed in the baseline, no pass or fail now, not gating", "lost_verdicts_excused"],
   ] as const) {
     if (list(key).length > 0) lines.push(`  ${label}: ` + capped(list(key)).join("; "));
   }
@@ -874,7 +998,7 @@ function baselineLines(facts: PyDict<unknown>): string[] {
   if (minTrials > 0 && minTrials < 3) {
     // One lucky pass reads as "reliable". Said, not refused: a k = 1 baseline is what most suites have.
     lines.push(
-      `  a failing case's baseline rests on ${minTrials} ` +
+      `  a failing or unscored case's baseline rests on ${minTrials} ` +
         "trial(s): a " +
         "flaky case that passed them counts as reliable -- pass more " +
         "--baseline runs, or pin a k >= 3 run, to tell flaky from lucky",
@@ -908,9 +1032,11 @@ export function render(
     // Same reason, beside a closed gate, an excused gating failure or a holdout look: what the verdict leaves out.
     verdict += ` (${intSub(failures, gating)} failure(s) on non-gating cases,` + " not counted)";
   }
-  if (reasons.length === 0 && truthy(get(facts, "skipped"))) {
-    // Same reason: 5 of 12 cases skipped read as a bare PASS (#302). Said, not gated.
-    verdict += ` (${pyStr(get(facts, "skipped"))} of ${pyStr(get(facts, "n"))} case(s) skipped, never sent to the app)`;
+  const scored = intAdd(get(facts, "passes"), failures);
+  if (pyLess(scored, get(facts, "n") as Int)) {
+    // Same reason: 5 of 12 cases skipped (#302), or 19 of 20 unscored (#297), read as a bare PASS. Said, not gated.
+    verdict += ` (${scored} of ${pyStr(get(facts, "n"))} case(s) scored pass or fail` +
+      (truthy(get(facts, "skipped")) ? `; ${pyStr(get(facts, "skipped"))} skipped, never sent to the app)` : ")");
   }
   if (reasons.length === 0 && holdoutLook) {
     // #145: a holdout look's cases are unreviewed (reading one unseals it), so none gates and the gate opens beside
@@ -1062,12 +1188,24 @@ export function main(argv: string[]): number {
       "repeatable): a gating failure closes only if the " +
       "case passed every baseline trial or has none -- " +
       "one flaky or already failing there is reported, " +
-      "not gating",
+      "not gating; a gating case that passed them all and got " +
+      "no pass or fail now closes too, unless it was " +
+      "skipped, is an infra case, rests on a switched-off layer, or " +
+      "was unscored in some baseline repeat",
   });
   ap.addArgument("--min-pass-rate", {
     type: "float",
     metavar: "R",
     help: "also close the gate when passes / (passes + " + "failures) is below R (0-1): the absolute floor",
+  });
+  ap.addArgument("--min-scored-share", {
+    type: "float",
+    metavar: "R",
+    help:
+      "also close the gate when the share of the selected gating cases " +
+      "that got a pass or fail is below R (0-1); skipped and " +
+      "infra cases count as not scored, canaries are left out " +
+      "(over every case when none gates, or on a holdout run; default: no floor)",
   });
   ap.addArgument("--no-verify", {
     action: "store_true",
@@ -1081,12 +1219,14 @@ export function main(argv: string[]): number {
   const a = ap.parseArgs(argv);
   const maxInfraRate = a["max_infra_rate"] as PyFloatValue;
   const minPassRate = (a["min_pass_rate"] as PyFloatValue | null) ?? null;
+  const minScoredShare = (a["min_scored_share"] as PyFloatValue | null) ?? null;
   const mode = (a["mode"] as string | null) ?? null;
   const latest = a["latest"] as boolean;
   const noVerify = a["no_verify"] as boolean;
   const baselines = (a["baseline"] as string[] | null) ?? null;
   requireRange("--max-infra-rate", maxInfraRate, { lo: 0, hi: 1 });
   if (minPassRate !== null) requireRange("--min-pass-rate", minPassRate, { lo: 0, hi: 1 });
+  if (minScoredShare !== null) requireRange("--min-scored-share", minScoredShare, { lo: 0, hi: 1 });
   const runDir = latest ? latestRun(a["path"] as string, mode) : (a["path"] as string);
   const resultsPath = osPath.join(runDir, "results.json");
   if (!osPath.isfile(resultsPath)) {
@@ -1105,7 +1245,8 @@ export function main(argv: string[]): number {
     );
   }
   const baseline = baselines && baselines.length > 0 ? loadBaselines(baselines, results, !noVerify, runDir) : null;
-  const [reasons, facts] = evaluate(results, maxInfraRate, a["require_canaries"] as boolean, baseline, minPassRate);
+  const [reasons, facts] = evaluate(results, maxInfraRate, a["require_canaries"] as boolean, baseline, minPassRate,
+    minScoredShare);
   const problems = noVerify ? [] : verifyReasons(runDir);
   reasons.push(...problems);
   facts.set("verified", !noVerify);

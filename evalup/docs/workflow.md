@@ -102,9 +102,11 @@ for your backlog instead of being silently attempted.
   app rarely passes at k = 3; `gate.ts --baseline reports/baseline.json`
   closes only on a regression — a case that passed every baseline trial now
   failing, a failing case the baseline never scored, or one failing a layer
-  it never failed there — and names the
+  it never failed there — or on a gating case that passed them all and now
+  has no pass or fail, and names the
   flaky and already-failing ones without gating on them. `--min-pass-rate`
-  adds an absolute floor. There is no statistical delta in the gate: that
+  adds an absolute floor over the scored cases, and the optional
+  `--min-scored-share` one on how many gating cases were scored. There is no statistical delta in the gate: that
   test is `stats.ts`'s, on optimize's sealed holdout.
 
 ## Failure modes this workflow prevents (why the rules exist)
