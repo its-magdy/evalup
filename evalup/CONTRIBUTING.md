@@ -96,7 +96,7 @@ server were ported to TypeScript on 2026-12-20 (`examples/faultdesk/faultdesk.ts
 `pyproject.toml` is a sibling, and when both exist **`ruff.toml` wins and a
 `[tool.ruff]` table in `pyproject.toml` is ignored silently.**
 
-There are **31** CLIs in `scripts/` (every `.ts` not underscore-prefixed,
+There are **32** CLIs in `scripts/` (every `.ts` not underscore-prefixed,
 besides `evalup.ts`, the dispatcher) and each must answer `--help` with rc=0
 *and* non-empty output; `evalup.ts` lists them in a static table, and
 `tests-ts/bin.test.ts` diffs the table against the directory.
@@ -442,7 +442,11 @@ check asserted each tool the rule names (the matched `any_of` alternative,
 `order` over the `subset` it ignores); a fail only when the failure
 (`missing`, `forbidden_violations`) names one of the rule's tools; else the
 case is shown as evidence. A rule that says only "tool" gets evidence, never
-a verdict; one that names nothing is listed, not credited. A gate closure
+a verdict; one that names nothing is listed, not credited. A rule left with
+no verdict of its own also shows how its covering cases did (`covering`;
+"COVERED, FAILED", "covered, mixed", "covered, passed"), and only one no scored case covers
+prints "not checked"; its `verdict` in `rules.json` stays `not checked`
+either way, since a case can fail on something else (#313). A gate closure
 is attributed by `gate.ts`'s own predicate (`_common.closesGate`). Keep it an attribution: **the runner's `rules` row stays `unscored`**, no rule's
 `status` ever decides a verdict, and nothing on the decision path (`gate.ts`,
 `stats.ts`, `run_history.ts`, the runner, optimize) reads `rules.json`. A

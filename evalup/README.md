@@ -177,7 +177,10 @@ drive, an MCP server, read only with your yes) keeps its distilled text,
 source, date and status in `profile.yaml`; its verbatim quote goes to
 `quotes.local.md`, which discover adds to `.evalup/.gitignore` before
 writing it, unless you ask for the quote to be versioned too. To keep all
-of it out of the app's repo, point `state_location` outside it.
+of it out of the app's repo, point `state_location` outside it;
+`/evalup:start` finds it again on the machine where you approved its adapter,
+if `app.repo` names the app (`evalup find-state <app>` prints the path), and
+otherwise takes that path in place of the app's.
 
 **Where a command may write.** A path you name (`-o`, `--out`, `--write`,
 `--split-dir`, `--session`) must be a `.json`, `.jsonl`, `.html` or
@@ -328,7 +331,7 @@ The first session ends in a scored run, not a to-do list. It:
 1. reads your code and states what it can and cannot measure on the app as it stands
 2. shows the top design findings — often worth more than the eval
 3. writes about a dozen test cases
-4. runs them and shows what failed and where
+4. runs all of them and shows what failed and where
 
 Those cases are unreviewed and gate nothing yet, so a failure can be a
 wrong label; the session offers a short label review before any case gates.

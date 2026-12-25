@@ -126,10 +126,80 @@ describe("TestGate", () => {
     let [rc, out] = await runScript("gate.py", "--no-verify", writeRun(undefined, 0,
       { n: 4, passes: 2, failures: 2, gating_failures: 0 }));
     assertEqual(rc, 0);
-    const first = firstLine(out);
-    assertIn("PASS (2 failure(s) on non-gating cases", first);
+    // #313: and it does not lead with PASS, which a first session's reader stops at.
+    assertEqual(split(firstLine(out), ": ", 1)[1],
+      "NOT GATING YET: 2 of 4 scored case(s) failed, none of them a gating case, so the gate is open");
+    assertNotIn("PASS", out);
     [rc, out] = await runScript("gate.py", "--no-verify", writeRun());
     assertEqual(split(firstLine(out), ": ", 1)[1], "PASS");
+  });
+
+  /** A run whose results.json has these case rows, and a verdict.json per case where `verdicts` gives one. */
+  function rowsRun(rows: Record<string, unknown>[], summary: Record<string, unknown>, runId?: string,
+    verdicts: Record<string, Record<string, unknown>> = {}): string {
+    const path = writeRun(runId, 0, summary);
+    const results = loads(readText(join(path, "results.json"))) as PyDict;
+    results.set("cases", pd(rows) as JsonValue[]);
+    writeFileSync(join(path, "results.json"), dumps(results));
+    for (const [caseId, verdict] of Object.entries(verdicts)) {
+      mkdirSync(join(path, "cases", caseId), { recursive: true });
+      writeFileSync(join(path, "cases", caseId, "verdict.json"), dumps(pd(verdict)));
+    }
+    return path;
+  }
+  const failRow = (caseId: string, gating = false): Record<string, unknown> =>
+    ({ case_id: caseId, verdict: "fail", gating, layers: { http: "pass", answer: "fail" } });
+
+  test("failures that do not gate yet are named under the headline, and the decision is the same (#313)", async () => {
+    const path = rowsRun([failRow("c-1"), failRow("c-2"), { case_id: "c-3", verdict: "pass", gating: false, layers: {} }],
+      { n: 5, passes: 1, failures: 2, skipped: 2 });
+    const [rc, out] = await runScript("gate.py", "--no-verify", path);
+    assertEqual(rc, 0, out);
+    const lines = out.split("\n");
+    assertIn("NOT GATING YET: 2 of 3 scored case(s) failed", lines[0]);
+    assertIn("(2 of 5 case(s) skipped, never sent to the app)", lines[0]);
+    assertEqual(lines[2], "  failed, not gating: c-1 (answer); c-2 (answer)");
+    const [jrc, json] = await runScript("gate.py", "--json", "--no-verify", path);
+    assertEqual(tuple(jrc, at(loads(json), "gate"), at(loads(json), "gating_failures")), tuple(0, "open", 0));
+  });
+
+  test("a gate closed by something else than a failing case still names the failures (#313)", async () => {
+    const [rc, out] = await runScript("gate.py", "--no-verify", rowsRun([failRow("c-1")],
+      { n: 3, passes: 1, failures: 1, infra_errors: 1, infra_rate: 0.3333 }));
+    assertEqual(rc, 1, out);
+    assertIn(": FAIL (1 failure(s) on non-gating cases, not counted)", firstLine(out));
+    assertIn("  failed, not gating: c-1 (answer)\n", out);
+  });
+
+  test("a suite that does gate is not told it is not gating yet (#313)", async () => {
+    const [rc, out] = await runScript("gate.py", "--no-verify", rowsRun(
+      [failRow("c-1"), { case_id: "c-2", verdict: "pass", gating: true, layers: { answer: "pass" } }],
+      { n: 2, passes: 1, failures: 1 }));
+    assertEqual(rc, 0, out);
+    assertIn(": OPEN: 1 of 2 scored case(s) failed, none of them a gating case, so the gate is open", firstLine(out));
+    assertIn("  failed, not gating: c-1 (answer)\n", out);
+  });
+
+  test("a canary, a sealed case and an id that is no directory name are never listed as failing (#313)", async () => {
+    const path = rowsRun([failRow("c-1"), failRow("c-canary"), failRow("c-sealed"), failRow("../x")],
+      { n: 4, passes: 2, failures: 2 }, undefined, { "c-canary": { canary: true }, "c-sealed": { holdout: true } });
+    let [, out] = await runScript("gate.py", "--no-verify", path);
+    assertIn("  failed, not gating: c-1 (answer)\n", out);
+    // A run holding sealed cases names no case, whatever its rows say, and keeps #145's headline.
+    for (const [runId, extra] of [["holdout-20260901T120000Z", {}],
+      ["regression-20260902T120000Z", { holdout: { n: 1, passes: 0, failures: 1, gating_failures: 0 } }]] as const) {
+      [, out] = await runScript("gate.py", "--no-verify",
+        rowsRun([failRow("c-1")], { n: 2, passes: 1, failures: 1, ...extra }, runId));
+      assertNotIn("c-1", out);
+      assertIn("PASS (1 failure(s) on non-gating cases, not counted) -- a holdout look", out);
+    }
+  });
+
+  test("a long list of failures is cut and says so (#313)", async () => {
+    const rows = Array.from({ length: 23 }, (_, i) => failRow(`c-${i}`));
+    const [, out] = await runScript("gate.py", "--no-verify", rowsRun(rows, { n: 23, passes: 0, failures: 23 }));
+    assertIn("c-19 (answer); and 3 more\n", out);
+    assertNotIn("c-20 ", out);
   });
 
   test("test_a_red_run_is_1", async () => {

@@ -263,7 +263,7 @@ diffs, and a stated Bayesian keep rule over a measured noise floor.
 
 | Path | Contents |
 |---|---|
-| `evalup/` | The plugin: 7 skills, 4 agents, 31 CLI scripts, specs in `docs/`, the worked example in `examples/quickstart/` |
+| `evalup/` | The plugin: 7 skills, 4 agents, 32 CLI scripts, specs in `docs/`, the worked example in `examples/quickstart/` |
 | `evalup/evals/` | `claude plugin eval` cases |
 | `assets/` | The recording above, kept out of the plugin so an install does not carry it |
 | `.claude-plugin/marketplace.json` | The marketplace that `claude plugin marketplace add` reads |

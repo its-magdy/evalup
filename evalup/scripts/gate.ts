@@ -226,6 +226,31 @@ export function capped(named: string[], limit = 5): string[] {
   return [...named.slice(0, limit), ...(more > 0 ? [`and ${more} more`] : [])];
 }
 
+const NOT_GATING_SHOWN = 20;
+
+/** The failures the gate does not count, as "<case id> (<failed layers>)", display only (#313). A sealed run names none,
+ * and a canary's is left out, as it is of the counts. */
+export function notGatingFailures(runDir: string, results: PyDict): string[] {
+  if (sealed(results)) return [];
+  const rows = get(results, "cases");
+  const named: string[] = [];
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!isDict(row) || get(row, "verdict") !== FAIL || closesGate(row)) continue;
+    const caseId = get(row, "case_id");
+    if (typeof caseId !== "string" || unsafeCaseId(caseId) !== null) continue;
+    const doc = caseVerdict(runDir, caseId);
+    if (doc !== null && (truthy(get(doc, "canary")) || get(doc, "holdout") === true)) continue;
+    named.push(asData(describe(row)));
+  }
+  return capped(named, NOT_GATING_SHOWN);
+}
+
+/** Does any case of the run gate? From its rows; a sealed case has none and a canary's is `gating: false`. */
+function anyGates(results: PyDict): boolean {
+  const rows = get(results, "cases");
+  return (Array.isArray(rows) ? rows : []).some((row) => isDict(row) && truthy(get(row, "gating")));
+}
+
 /** gating_rows: the first few gating failures, as "<case id> (<failed layers>)". */
 function gatingRows(results: PyDict, limit = 5): string[] {
   return capped(gatingFailRows(results).map(describe), limit);
@@ -865,20 +890,29 @@ export function render(
   reasons: string[],
   excerpts: string[] = [],
   unchecked: string | null = null,
+  notGating: string[] = [],
+  gates = false,
 ): string {
   let verdict = reasons.length > 0 ? "FAIL" : "PASS";
   const failures = get(facts, "failures") as Int;
   const gating = get(facts, "gating_failures") as Int;
-  if (failures > gating) {
-    // A suite where nothing gates yet (every case still `pending`) opens the gate on 2 of 4 failing, and a reader
-    // who stops at the first word misses that. Say on the same line what the verdict is not counting.
+  const holdoutLook = get(facts, "mode") === "holdout" || isDict(get(facts, "holdout"));
+  const openOverFailures = reasons.length === 0 && failures > gating && !intOf(gating) && !holdoutLook;
+  if (openOverFailures) {
+    // A suite where nothing gates yet (every case still `pending`) opens the gate on 3 of 5 failing, and a reader
+    // who stops at the first word must not read that as a pass (#313). A suite that does gate says OPEN: its other
+    // cases passed. The gate's decision is the same.
+    verdict = `${gates ? "OPEN" : "NOT GATING YET"}: ${pyStr(failures)} of ${intAdd(get(facts, "passes"), failures)} scored case(s) failed, ` +
+      "none of them a gating case, so the gate is open";
+  } else if (failures > gating) {
+    // Same reason, beside a closed gate, an excused gating failure or a holdout look: what the verdict leaves out.
     verdict += ` (${intSub(failures, gating)} failure(s) on non-gating cases,` + " not counted)";
   }
   if (reasons.length === 0 && truthy(get(facts, "skipped"))) {
     // Same reason: 5 of 12 cases skipped read as a bare PASS (#302). Said, not gated.
     verdict += ` (${pyStr(get(facts, "skipped"))} of ${pyStr(get(facts, "n"))} case(s) skipped, never sent to the app)`;
   }
-  if (reasons.length === 0 && (get(facts, "mode") === "holdout" || isDict(get(facts, "holdout")))) {
+  if (reasons.length === 0 && holdoutLook) {
     // #145: a holdout look's cases are unreviewed (reading one unseals it), so none gates and the gate opens beside
     // stats' keep: false. The verdict stands; the line says whose decision the look is.
     verdict += " -- a holdout look: this gate does not decide it; " + "`evalup stats` (the keep rule) does";
@@ -897,6 +931,8 @@ export function render(
     `  ${f("n")} cases: ${f("passes")} pass, ` +
       `${f("failures")} fail (${f("gating_failures")} gating), ` +
       `${f("unscored")} unscored, ${f("skipped")} skipped`,
+    // A gate closed by its gating failures names those alone; closed by anything else (infra), it still names these.
+    ...(!intOf(gating) && notGating.length > 0 ? [`  failed, not gating: ${notGating.join("; ")}`] : []),
     // `unscored` counts cases, never layer rows: a pass may rest on tools alone.
     ...(unchecked === null ? [] : [`  ${unchecked}`]),
     `  infra ${percent(get(facts, "infra_rate"))}, crash ` +
@@ -1079,7 +1115,8 @@ export function main(argv: string[]): number {
     facts.set("reasons", reasons);
     printStdout(dumps(facts, { ensureAscii: false }));
   } else {
-    printStdout(render(facts, reasons, infraExcerpts(runDir, results), answerUnchecked(runDir, results)));
+    printStdout(render(facts, reasons, infraExcerpts(runDir, results), answerUnchecked(runDir, results),
+      notGatingFailures(runDir, results), anyGates(results)));
   }
   return reasons.length > 0 ? 1 : 0;
 }

@@ -480,6 +480,18 @@ describe("TestPluginLayout", () => {
 describe("TestFirstSessionFlow", () => {
   const cleanups = useCleanups();
 
+  test("a first session runs every case it wrote, and reviews nothing after a run that scored none (#313)", () => {
+    const start = readFlat("skills", "start", "SKILL.md");
+    // 15 is the most a smoke run may have without a cost question (run SS2), so the session does not stop there.
+    assertIn("~12 cases, 15 at most, every one tagged `full` and `smoke`** (not generate's third), so step 5 runs them all",
+      start);
+    assertIn("except for a `smoke` run of ≤15 cases", readFlat("skills", "run", "SKILL.md"));
+    assertIn("**Run refused or aborted, or no case scored?** There is nothing to review: skip step 6", start);
+    assertIn("No run with `summary.status: ok` and a scored case (`passes` + `failures` > 0) → the first session's step 5",
+      start);
+    assertIn("else what `evalup find-state <app>` prints", start);
+  });
+
   test("test_start_does_not_call_the_judge_unbuilt", () => {
     // #97: the run-time judge shipped in #23; start's menu still said judged layers were not scored at run time.
     const start = readFlat("skills", "start", "SKILL.md");

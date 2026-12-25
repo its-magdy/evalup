@@ -88,6 +88,20 @@ says when a release bumps it.
   exact result at any size, as does `stats --holdout-power`, which also took
   minutes for a holdout near 1,000 cases. Every number either command gave
   before is unchanged, so no baseline needs a re-pin.
+- **The first session no longer reads as a pass when it is not one** (#313).
+  - `evalup gate` led with "PASS" when failures were all on cases that do not
+    gate yet. It now says `NOT GATING YET: 3 of 5 scored case(s) failed`
+    (`OPEN: …` when other cases of the run do gate) and names them. The exit
+    code, the decision and `--json` are the same.
+  - `/evalup:start` runs every case it writes, not a third of them. After a
+    run that was refused, aborted or scored nothing, it goes to fixing the app
+    or the adapter and running again, not to reviewing labels.
+  - `evalup rule-report` said "not checked" for a rule whose cases had all
+    failed. It now tells apart `COVERED, FAILED`, `covered, mixed`, `covered,
+    passed` and "not checked" (no scored case covers it).
+  - `/evalup:start` finds a state kept outside the app, through the adapter
+    you approved on this machine: new `evalup find-state <app>`, which only
+    reads.
 
 ## [0.6.0] — 2026-12-25
 

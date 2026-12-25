@@ -229,7 +229,7 @@ function differences(cli: Golden["clis"][number]): string[] {
 }
 
 describe("goldens from every CLI's argparse parser", () => {
-  test("were made by CPython 3.11 over all 31 CLIs", () => {
+  test("were made by CPython 3.11 over the 31 CLIs the port had", () => {
     expect(golden.python.startsWith("3.11.")).toBe(true);
     expect(golden.clis.length).toBe(31);
   });
