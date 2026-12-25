@@ -1469,3 +1469,141 @@ describe("TestOneWaitPerCase", () => {
     assertEqual(getIn(payload, "wait_floor_s"), cls.QUIET_MS / 1000.0);
   });
 });
+
+describe("TestUntracedTools", () => {
+  // #335: a trace whose model asked for a tool that no span shows. A warning that names the cases, never a verdict.
+  const ASKED = '["tool_calls"]';
+  let reasons: string[] = []; // one per /ask call, in order; the last one repeats
+  let sent = 0;
+  let spansPath = "";
+  const fx = runnerFixture((): FakeReply => {
+    const traceId = randomBytes(16).toString("hex");
+    const reason = reasons[Math.min(sent, reasons.length - 1)] as string;
+    sent += 1;
+    appendFileSync(spansPath, dumps(otlp([span(traceId, "aaaaaaaaaaaaaaa1", "chat", "m",
+      { attrs: { "gen_ai.response.finish_reasons": reason } })])) + "\n");
+    return [200, pd({ message: "ok", traceId }), {}];
+  });
+  beforeEach(() => {
+    spansPath = join(fx.tmp, "spans.jsonl");
+    sent = 0;
+  });
+
+  const forbids = (id: string, overrides: Record<string, unknown> = {}): Plan => {
+    const c = makeCase(id, overrides);
+    setIn(c, "expect", "tools", { forbidden: ["refund_order"] });
+    setIn(c, "expect", "authz", { forbidden_tools: ["refund_order"] });
+    return c;
+  };
+  const tracedPlan = (cases: Plan[], overrides: Record<string, unknown> = {}): Plan => {
+    const plan = makePlan(fx.state, fx.app.baseUrl, cases, overrides);
+    setIn(plan, "adapter", "traces", { source: "otlp-file", convention: "gen_ai", location: spansPath,
+      correlation: "response-field:traceId", completeness: { quiescence_ms: 10, max_wait_s: 2 } });
+    setIn(plan, "capability_matrix", "trajectory", { enabled: true });
+    return plan;
+  };
+  /** One run over a fresh store: pre-flight's own joining call takes the first of `replies`. */
+  const runWith = async (replies: string[], plan: Plan): Promise<RunResult> => {
+    writeFileSync(spansPath, "");
+    [reasons, sent] = [replies, 0];
+    rmSync(fx.outDir(), { recursive: true, force: true });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    return proc;
+  };
+  const untraced = (): JsonValue => getIn(fx.read("results.json"), "summary", "untraced_tools");
+
+  test("test_it_is_said_and_no_verdict_count_or_exit_code_moves", async () => {
+    const outcome = async (reason: string): Promise<[JsonValue, JsonValue, RunResult, RunResult]> => {
+      const proc = await runWith([reason], tracedPlan([forbids("c-0001")]));
+      const verdict = fx.read("cases", "c-0001", "verdict.json");
+      const summary = getIn(fx.read("results.json"), "summary");
+      setIn(verdict, "latency_s", null);
+      return [verdict, summary, proc, await run([...cli(join(SCRIPTS, "gate.ts")), fx.outDir()])];
+    };
+    const [plain, plainSummary, plainRun, plainGate] = await outcome('["stop"]');
+    const [asked, askedSummary, askedRun, askedGate] = await outcome(ASKED);
+    // The forbidden check still passes, as it did before the warning existed.
+    for (const layer of ["trajectory", "authz"]) assertEqual(getIn(asked, "layers", layer, "verdict"), "pass", layer);
+    assertEqual([getIn(plain, "trace", "tools_untraced"), getIn(asked, "trace", "tools_untraced")], [false, true]);
+    setIn(asked, "trace", "tools_untraced", false);
+    assertEqual(asked, plain);
+    assertEqual(getIn(plainSummary, "untraced_tools"), null);
+    assertEqual(getIn(askedSummary, "untraced_tools"), { cases: 1, case_ids: ["c-0001"] });
+    setIn(askedSummary, "untraced_tools", null);
+    assertEqual(askedSummary, plainSummary);
+    assertEqual([askedGate.code, askedGate.stdout], [plainGate.code, plainGate.stdout]);
+    assertNotIn("WARNING", plainRun.stderr);
+    assertIn("WARNING: 1 case(s) have a trace in which the model asked for a tool but no execute_tool span is found: " +
+      "c-0001. A tool call may be missing there", askedRun.stderr);
+    assertIn("a run paused for approval looks the same", askedRun.stderr);
+  });
+
+  test("test_only_the_affected_cases_are_named_a_canary_and_one_repeat_included", async () => {
+    // Pre-flight, then the canary's two repeats, then two of c-0001, then two of c-0002 with only the second asking.
+    const stop = '["stop"]';
+    await runWith([stop, ASKED, ASKED, stop, stop, stop, ASKED], tracedPlan([forbids("c-0001"), forbids("c-0002"),
+      forbids("c-0003", { split: ["smoke", "canary"], gating: false })], { k: 2 }));
+    assertEqual(untraced(), { cases: 2, case_ids: ["c-0002", "c-0003"] });
+    assertFalse(getIn(fx.read("cases", "c-0001", "verdict.json"), "trace", "tools_untraced"));
+  });
+
+  test("test_a_holdout_case_is_counted_never_named", async () => {
+    const runId = "holdout-20260908T120000Z";
+    writeFileSync(spansPath, "");
+    reasons = [ASKED];
+    const [rc, , proc] = await fx.invoke(tracedPlan([forbids("c-0001", { split: ["holdout"] })],
+      { run_id: runId, mode: "holdout", selecting_split: "holdout" }));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const text = readFileSync(join(fx.outDir(runId), "results.json"), "utf8");
+    assertEqual(getIn(loads(text), "summary", "untraced_tools"), { cases: 1, case_ids: [] });
+    assertIn("found: 1 holdout case(s).", proc.stderr);
+    assertNotIn("c-0001", text + proc.stderr);
+  });
+
+  test("test_verify_recounts_it_and_accepts_a_run_from_before_it", async () => {
+    await runWith([ASKED], tracedPlan([forbids("c-0001")]));
+    assertEqual((await verify(fx.outDir()))[0], 0);
+    const path = join(fx.outDir(), "results.json");
+    const original = readFileSync(path, "utf8");
+    const wrong = [null, { cases: 0, case_ids: [] }, { cases: 1, case_ids: ["c-sealed"] }, { cases: 2, case_ids: ["c-0001"] }, "x"];
+    await subTests("value", wrong, async (value) => {
+      const results = loads(original);
+      setIn(results, "summary", "untraced_tools", value);
+      writeFileSync(path, dumps(results));
+      const [code, , checked] = await verify(fx.outDir());
+      assertEqual(code, 6);
+      assertIn("summary.untraced_tools is not what the case directories hold: 1 case(s)", checked.stdout);
+      assertNotIn("c-sealed", checked.stdout);
+    });
+    // Neither file of an older run carries the key.
+    const results = loads(original);
+    (getIn(results, "summary") as PyDict<JsonValue>).delete("untraced_tools");
+    writeFileSync(path, dumps(results));
+    const verdictPath = join(fx.outDir(), "cases", "c-0001", "verdict.json");
+    const verdict = loads(readFileSync(verdictPath, "utf8"));
+    (getIn(verdict, "trace") as PyDict<JsonValue>).delete("tools_untraced");
+    writeFileSync(verdictPath, dumps(verdict));
+    assertEqual((await verify(fx.outDir()))[0], 0);
+  });
+
+  test("test_a_trace_that_is_not_scored_is_not_flagged", async () => {
+    // An `incomplete` trace already leaves the case infra_incomplete, with its own reason.
+    writeFileSync(spansPath, "");
+    reasons = ['["stop"]'];
+    const plan = tracedPlan([forbids("c-0001")]);
+    const orphan = span("4bf92f3577b34da6a3ce929d0e0e4736", "bbbbbbbbbbbbbbb1", "chat", "m",
+      { attrs: { "gen_ai.response.finish_reasons": ASKED } });
+    orphan.set("parentSpanId", "cccccccccccccccc");
+    const app = await FakeApp.start(() => [200, pd({ message: "ok", traceId: "4bf92f3577b34da6a3ce929d0e0e4736" }), {}]);
+    fx.addCleanup(() => app.close());
+    setIn(plan, "adapter", "invocation", "base_url", app.baseUrl);
+    writeFileSync(spansPath, dumps(otlp([orphan])) + "\n");
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual([getIn(verdict, "verdict"), getIn(verdict, "trace", "tools_untraced")], ["infra_incomplete", false]);
+    assertIn("untraced_tools_note", getIn(fx.read("cases", "c-0001", "trajectory.json"), "checks"));
+    assertEqual(untraced(), null);
+  });
+});

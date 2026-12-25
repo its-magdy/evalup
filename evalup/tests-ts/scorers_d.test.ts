@@ -403,6 +403,84 @@ describe("TestNormalizeTraceValues", () => {
     assertNotIn("no_gen_ai_note", at(out, "checks"));
   });
 
+  // #335: the app traced its model calls and not its tools, and `forbidden` passed with nothing said.
+  const REASONS = "gen_ai.response.finish_reasons";
+  const list = (...reasons: unknown[]): unknown => ({ arrayValue: { values: reasons } });
+  const str = (stringValue: string): unknown => ({ stringValue });
+  const model = (value: unknown, op = "chat"): Record<string, unknown> =>
+    otelSpan("t1", "a", op, value === undefined ? {} : { extraAttrs: [{ key: REASONS, value }] });
+  const normalize = async (spans: unknown[]): Promise<[number, Payload]> => {
+    const [rc, out] = await runScript("normalize_trace.py", doc(spans), "--trace-id", "t1");
+    return [rc, out];
+  };
+
+  test("test_a_tool_request_with_no_tool_span_is_noted_and_changes_nothing_else", async () => {
+    const [, plain] = await normalize([model(undefined)]);
+    const shapes: [string, unknown, string?][] = [
+      ["the conventions' list", list(str("tool_calls"))],
+      ["the conventions' other spelling", list(str("tool_call"))],
+      ["one generation of several", list(str("stop"), str("tool_calls"))],
+      ["JSON text", str('["tool_calls"]')],
+      ["JSON text of one string", str('"tool_call"')],
+      ["a plain string", str("tool_calls")],
+      ["Anthropic, Bedrock", list(str("tool_use"))],
+      ["the Vercel AI SDK", list(str("tool-calls"))],
+      ["OpenAI's older API", list(str("function_call"))],
+      ["upper case", list(str(" TOOL_CALLS "))],
+      ["beside a value that is no string", list({ intValue: "3" }, {}, str("tool_calls"))],
+      ["text_completion", list(str("tool_calls")), "text_completion"],
+      ["generate_content", list(str("tool_calls")), "generate_content"],
+    ];
+    await subTests(([name]: [string, unknown, string?]) => name, shapes, async ([, value, op]) => {
+      const [rc, out] = await normalize([model(value, op)]);
+      assertEqual(rc, 0);
+      const checks = at(out, "checks") as PyDict<JsonValue>;
+      const note = get(checks, "untraced_tools_note");
+      assertIn("1 model span(s) finished by asking for a tool", note);
+      assertIn("may be missing", note);
+      assertIn("paused for approval", note);
+      // The note is the only difference: `status`, the trajectory and every other check are as without it.
+      checks.delete("untraced_tools_note");
+      assertEqual(out, plain);
+      assertEqual(at(out, "status"), "ok");
+    });
+  });
+
+  test("test_no_tool_request_or_a_malformed_one_is_not_noted", async () => {
+    const shapes: [string, unknown][] = [
+      ["absent", undefined], ["stop", list(str("stop"))], ["none", list()], ["empty", {}], ["blank", str(" ")],
+      ["not JSON", str("[tool_calls")], ["JSON of another shape", str('{"reason": "tool_calls"}')],
+      ["JSON number", str("7")], ["nested list", list(list(str("tool_calls")))], ["number", { intValue: "7" }],
+      ["deep JSON", str("[".repeat(100_000))], ["long integer", str("9".repeat(5000))],
+      ["a map", { kvlistValue: { values: [{ key: "tool_calls", value: str("tool_calls") }] } }],
+      ["a word holding it", list(str("malformed_function_call"), str("no_tool_calls"))],
+    ];
+    await subTests(([name]: [string, unknown]) => name, shapes, async ([, value]) => {
+      const [rc, out] = await normalize([model(value)]);
+      assertEqual([rc, at(out, "status")], [0, "ok"]);
+      assertNotIn("untraced_tools_note", at(out, "checks"));
+    });
+  });
+
+  test("test_the_tool_request_note_needs_a_model_span_and_no_tool_span", async () => {
+    const asked = model(list(str("tool_calls")));
+    const tool = (...extraAttrs: unknown[]): unknown => otelSpan("t1", "b", "execute_tool", { extraAttrs });
+    const other = { ...asked, traceId: "t2", spanId: "c" };
+    const quiet: [string, unknown[]][] = [
+      ["a tool span", [asked, tool({ key: "gen_ai.tool.name", value: str("search") })]],
+      ["an unnamed tool span, which has its own note", [asked, tool()]],
+      ["a span of no model operation", [model(list(str("tool_calls")), "embeddings")]],
+      ["another trace's request", [model(undefined), other]],
+    ];
+    await subTests(([name]: [string, unknown[]]) => name, quiet, async ([, spans]) => {
+      const [, out] = await normalize(spans);
+      assertNotIn("untraced_tools_note", at(out, "checks"));
+    });
+    // Another trace's tool span does not answer for this one, and each asking span is counted.
+    const [, out] = await normalize([asked, { ...asked, spanId: "d" }, { ...(tool() as object), traceId: "t2" }]);
+    assertIn("2 model span(s)", at(out, "checks", "untraced_tools_note"));
+  });
+
   test("test_no_scorer_reads_an_incomplete_trajectory", async () => {
     // The runner stops before the scorers; a direct call reached them, and `forbidden` passed by omission.
     const [, normalized] = await runScript("normalize_trace.py",

@@ -425,6 +425,20 @@ describe("TestJaegerProbe", () => {
     assertIn("gen_ai.tool.name", getIn(byName.get("list_invoices"), "attribute_keys"));
   });
 
+  test("test_a_tool_request_with_no_tool_span_is_noted", async () => {
+    // #335: discover reads it on the first live trace. The same probe, `ok` and exit code either way.
+    const real = jc.jaeger.export;
+    const chat = (traceId: string): Spans => [span(traceId, "aaaaaaaaaaaaaaa1", "chat", "m",
+      { attrs: { "gen_ai.response.finish_reasons": '["tool_calls"]' } })];
+    jc.jaeger.export = (traceId) => real(traceId, chat(traceId));
+    const [rc, report, proc] = await probe();
+    assertEqual([rc, getIn(report, "ok")], [0, true], proc.stdout + proc.stderr);
+    assertIn("holds no execute_tool span", getIn(report, "traces", "trace", "untraced_tools_note"));
+    jc.jaeger.export = real;
+    const [, healthy] = await probe();
+    assertEqual(getIn(healthy, "traces", "trace", "untraced_tools_note"), null);
+  });
+
   test("test_a_trace_that_never_lands_is_reported_not_failed", async () => {
     jc.jaeger.export = () => undefined;
     const [rc, report, proc] = await probe(1);

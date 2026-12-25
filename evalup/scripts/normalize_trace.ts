@@ -242,6 +242,56 @@ function addUsage(total: PyDict<JsonValue>, callUsage: PyDict<JsonValue>): void 
   }
 }
 
+// The gen_ai operations read as model calls.
+const MODEL_OPS: readonly string[] = ["chat", "text_completion", "generate_content"];
+
+// How a finish reason says the model asked for a tool, lower-cased and with `-` as `_`. `tool_calls` and `tool_call`
+// are the OpenTelemetry gen_ai conventions' own; the attribute also takes a provider's raw value: `tool_use`
+// (Anthropic, Bedrock), `tool-calls` (the Vercel AI SDK), `function_call` (OpenAI's older API).
+const TOOL_FINISH_REASONS: readonly string[] = ["tool_call", "tool_calls", "tool_use", "function_call"];
+
+/** Whether a `gen_ai.response.finish_reasons` value says the model asked for a tool. The conventions make it a list of
+ * strings; exporters also write that list as JSON text, or one reason as a plain string. Any other shape says nothing. */
+function asksForTool(value: JsonValue): boolean {
+  let reasons: JsonValue = value;
+  if (isStr(value)) {
+    try {
+      reasons = loads(value);
+    } catch (e) {
+      if (!(e instanceof PyValueError || e instanceof PyRecursionError)) throw e;
+    }
+    if (!Array.isArray(reasons)) reasons = [isStr(reasons) ? reasons : value];
+  }
+  return Array.isArray(reasons) && reasons.some((r) =>
+    isStr(r) && TOOL_FINISH_REASONS.includes(strip(r).toLowerCase().replaceAll("-", "_")));
+}
+
+/** untraced_tools_note (#335): a model span asked for a tool and no execute_tool span is in the trace, or null. A
+ * warning only: the trace of a run paused for approval is the same, so it is never a verdict or an `incomplete`. */
+function untracedToolsNote(spans: readonly Dict[]): string | null {
+  let asked = 0;
+  for (const s of spans) {
+    const at = attrDict(s);
+    const op = pyGet(at, "gen_ai.operation.name");
+    if (pyEq(op, "execute_tool")) return null;
+    if (MODEL_OPS.some((x) => pyEq(op, x)) && asksForTool(pyGet(at, "gen_ai.response.finish_reasons"))) asked += 1;
+  }
+  if (asked === 0) return null;
+  return `${asked} model span(s) finished by asking for a tool (gen_ai.response.finish_reasons), but the trace holds no ` +
+    "execute_tool span, so a tool call may be missing from tool_calls and a forbidden one would go unseen. A run " +
+    "paused for approval, or a structured reply requested as a tool call, looks the same. If the app did run a tool, " +
+    "emit an execute_tool span with gen_ai.tool.name per tool call";
+}
+
+/** untracedToolsNote over one trace's OTLP document, for the runner's probe. A shape that cannot be read is null. */
+export function untracedToolsNoteOf(doc: JsonValue): string | null {
+  try {
+    return untracedToolsNote(flattenOtlp(doc));
+  } catch {
+    return null;
+  }
+}
+
 type Fail = (message: string) => never;
 
 /** load_spans_file: one JSON document, or JSON Lines -- one document per line. */
@@ -364,7 +414,7 @@ export function main(argv: string[]): number {
           duration_ms: durationMs(s),
         }),
       );
-    } else if (["chat", "text_completion", "generate_content"].some((x) => pyEq(op, x))) {
+    } else if (MODEL_OPS.some((x) => pyEq(op, x))) {
       const callUsage = pyDict<JsonValue>({
         input_tokens: intOrZero(pyGet(at, "gen_ai.usage.input_tokens")),
         output_tokens: intOrZero(pyGet(at, "gen_ai.usage.output_tokens")),
@@ -468,6 +518,8 @@ export function main(argv: string[]): number {
         "per request, so one that calls no model or tool still reads as such",
     );
   }
+  const untraced = untracedToolsNote(spans);
+  if (untraced !== null) checks.set("untraced_tools_note", untraced);
   const incomplete = spans.length === 0 || orphans.length > 0 || unnamed.length > 0 || unread;
 
   printStdout(

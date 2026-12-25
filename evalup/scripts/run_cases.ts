@@ -147,6 +147,7 @@ import {
 import * as re from "./_pyre.ts";
 import { checkWritable, loadReply, unheld, wellFormed } from "./_reply.ts";
 import * as _sse from "./_sse.ts";
+import { untracedToolsNoteOf } from "./normalize_trace.ts";
 import {
   PyDateTime,
   addSeconds,
@@ -1873,6 +1874,15 @@ export function uniform4xx(verdicts: readonly Obj[]): Obj | null {
   return status === null ? null : new PyDict<unknown>([["status", status], ["cases", sent.length]]);
 }
 
+/** summary.untraced_tools (#335): {cases, case_ids} over the cases, canaries included, with a trace whose model asked for
+ * a tool that no span shows, or null for none. A holdout case is counted, never named. */
+export function untracedTools(verdicts: readonly unknown[]): Obj | null {
+  const found = verdicts.filter((v) => truthy(aget(orDict(aget(v, "trace")), "tools_untraced")));
+  if (found.length === 0) return null;
+  return new PyDict<unknown>([["cases", found.length],
+    ["case_ids", sortedStrs(found.filter((v) => !truthy(aget(v, "holdout"))).map((v) => pyStr(aget(v, "case_id"))))]]);
+}
+
 /** body_key: a comparable form of a response body, for repeated_5xx(). Never raises. */
 export function bodyKey(body: unknown): string {
   try {
@@ -3596,9 +3606,12 @@ export class Runner {
           return row;
         }));
       }
-      // A read that never saw the store go quiet: a span still to come was missed. Flagged, never rescored.
-      (sub(verdict, "trace") as Obj).set("unsettled", attempts.some((a) =>
-        ((get(a, "turns") ?? [a]) as Obj[]).some((t) => truthy(get(sub(t, "record") as Obj, "trace_unsettled")))));
+      // A read that never saw the store go quiet: a span still to come was missed. Flagged, never rescored, as is a
+      // trace whose model asked for a tool that no span shows (#335).
+      const flagged = (key: string): boolean => attempts.some((a) =>
+        ((get(a, "turns") ?? [a]) as Obj[]).some((t) => truthy(get(sub(t, "record") as Obj, key))));
+      (sub(verdict, "trace") as Obj).set("unsettled", flagged("trace_unsettled"));
+      (sub(verdict, "trace") as Obj).set("tools_untraced", flagged("tools_untraced"));
       verdict.set("repeated_5xx", skip ? null : repeated5xx(attempts));
       verdict.set("same_4xx", skip ? null : same4xx(attempts));
       // Failed scorer calls no row shows: a turn a restart dropped, a row a shared trace id replaced (#298).
@@ -3776,6 +3789,7 @@ export class Runner {
       ])));
     }
     (sub(verdict, "trace") as Obj).set("unsettled", false);
+    (sub(verdict, "trace") as Obj).set("tools_untraced", false);
     verdict.set("repeated_5xx", null);
     verdict.set("same_4xx", null);
     if (scorerErrors > 0) verdict.set("scorer_errors_dropped", scorerErrors);
@@ -3936,6 +3950,7 @@ export class Runner {
         ["trace", new PyDict<unknown>([
           ["expected", expected], ["collected", sub(turn, "trace_collected")], ["reason", reason],
           ["unsettled", truthy(get(sub(turn, "record") as Obj, "trace_unsettled"))],
+          ["tools_untraced", truthy(get(sub(turn, "record") as Obj, "tools_untraced"))],
         ])],
       ]));
     }
@@ -4060,7 +4075,10 @@ export class Runner {
         traceCollected = false;
       } else {
         atomicWriteJson(trajectoryPath, result);
-        if (!pyEq(aget(result, "status"), "ok")) {
+        if (pyEq(aget(result, "status"), "ok")) {
+          // A warning on a trace that is scored (#335): it changes no row below. Kept as trace_unsettled is.
+          record.set("tools_untraced", truthy(aget(orDict(aget(result, "checks")), "untraced_tools_note")));
+        } else {
           const checks = orDict(aget(result, "checks"));
           const unread = aget(checks, "no_gen_ai_note");
           trajectoryGap = `evalup normalize-trace reports status ${pyRepr(aget(result, "status"))}` +
@@ -4384,6 +4402,7 @@ export class Runner {
       ["repeated_5xx", graded.filter((v) => truthy(aget(v, "repeated_5xx"))).length],
       ["uniform_4xx", uniform4xx(verdicts)],
       ["unsettled_traces", graded.filter((v) => truthy(aget(orDict(aget(v, "trace")), "unsettled"))).length],
+      ["untraced_tools", untracedTools(verdicts)],
       ["infra_rate", infraRate(infra, graded.length, c(SKIPPED))],
       ["crash_rate", this.attempted ? roundF(trueDiv(this.crashes, this.attempted), 4) : float(0)],
       ["scorer_errors", this.scorerErrors],
@@ -4737,6 +4756,15 @@ export class Runner {
         `${pyStr(flagged.get("status"))} on every request -- likely the harness refused (a same-origin/CSRF guard, ` +
         "auth) or misaddressed, not the app's answer; check invocation.headers, auth, endpoint and request_body " +
         "before reading any verdict\n");
+    }
+    const untraced = untracedTools(this.verdicts);
+    if (untraced !== null) {
+      const ids = untraced.get("case_ids") as string[];
+      const sealed = (untraced.get("cases") as number) - ids.length;
+      writeStderr(`WARNING: ${pyStr(untraced.get("cases"))} case(s) have a trace in which the model asked for a tool but ` +
+        `no execute_tool span is found: ${[...ids, ...(sealed > 0 ? [`${sealed} holdout case(s)`] : [])].join(", ")}. A ` +
+        "tool call may be missing there, so a forbidden one would go unseen; a run paused for approval looks the same. " +
+        "No verdict was changed. If the app did run a tool, emit an execute_tool span per call\n");
     }
     writeStderr(`run ${pyStr(sub(this.plan, "run_id"))} complete: ${(sub(this.plan, "cases") as unknown[]).length} ` +
       `case(s) in ${this.out} -- exit 0 means the RUN finished, not that it passed; evalup gate ${this.out} gives the ` +
@@ -5145,6 +5173,16 @@ export function checkResultsJson(results: unknown, cases: PyDict<JsonValue>, sea
   if (pyIn("unsettled_traces", summary)) {
     recounted.set("unsettled_traces",
       graded.filter((v) => truthy(aget(orDict(aget(v, "trace")), "unsettled"))).length);
+  }
+  if (pyIn("untraced_tools", summary)) {
+    const flagged = items(cases).filter(([, v]) => truthy(aget(orDict(aget(v, "trace")), "tools_untraced")));
+    const ids = sortedStrs(flagged.filter(([, v]) => !truthy(aget(v, "holdout"))).map(([cid]) => cid));
+    const want = flagged.length === 0 ? null : new PyDict<unknown>([["cases", flagged.length], ["case_ids", ids]]);
+    // The summary's own ids are not quoted: one may be a sealed case's.
+    if (!pyEq(aget(summary, "untraced_tools"), want)) {
+      problems.push(`results.json (summary.untraced_tools is not what the case directories hold: ${flagged.length} ` +
+        "case(s) with trace.tools_untraced)");
+    }
   }
   if (pyIn("multi_turn", summary)) recounted.set("multi_turn", multiTurnCounts(graded as Obj[]));
   for (const [key, value] of items(recounted)) {
@@ -6200,6 +6238,7 @@ export async function probeJaegerTrace(runner: Runner, traceId: unknown): Promis
         ["attribute_keys", sortedStrs(entry.keys).slice(0, PROBE_ATTRIBUTE_KEYS_MAX)]]);
     })],
     ["names_omitted", Math.max(0, names.size - PROBE_SPAN_NAMES_MAX)],
+    ["untraced_tools_note", untracedToolsNoteOf([new PyDict<JsonValue>([["resourceSpans", resourceSpans]])])],
   ]);
 }
 
