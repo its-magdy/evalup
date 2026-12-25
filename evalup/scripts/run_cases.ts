@@ -91,9 +91,11 @@ import { SECRET_HEADER_RE, literalSecrets } from "./_secrets.ts";
 import { TRUST_ENV, UNTRUSTED, approveCommand, isApproved, reach } from "./_trust.ts";
 import {
   ConnectionError,
+  ConnectionRefusedError,
   HTTPError,
   IncompleteRead,
   Request,
+  ResponseTooLarge,
   type Redirect,
   type SSLContext,
   TimeoutError,
@@ -143,6 +145,7 @@ import {
   trueDiv,
 } from "./_pynum.ts";
 import * as re from "./_pyre.ts";
+import { checkWritable, loadReply, unheld, wellFormed } from "./_reply.ts";
 import * as _sse from "./_sse.ts";
 import {
   PyDateTime,
@@ -167,6 +170,7 @@ import {
   strftime,
   strip,
   strptime,
+  universalNewlines,
   upper,
   utcNow,
   utf8Decode,
@@ -1333,9 +1337,31 @@ export function retryWait(declared: unknown, result: Obj | null): unknown {
   return pyLess(declared, capped) ? capped : declared;
 }
 
+/** After "[Errno 61] Connection refused" (#313). The address is not in it: it may come from a ${REF}, and an error is
+ * recorded as it is. */
+export const REFUSED_HINT = ": nothing is listening there. Is the app running, and is invocation.base_url its address?";
+
+/** The most evalup reads of one reply, its headers and chunk framing included (#305): 64 MiB, what it reads of a trace
+ * (_jaeger.MAX_BYTES). A chat reply is a few KiB and a long tool-calling stream a few MiB; without a limit, a 600 MB
+ * reply took 920 MB of memory. */
+export const RESPONSE_CAP_BYTES = 64 * 1024 * 1024;
+
+/** A call past timeout_s, which is one deadline over all of it, and how far it had got. gate.ts shows the text up to
+ * the colon when the app's data may be personal. */
+function timedOut(timeout: unknown, stage: "connect" | "headers" | "body"): TransportError {
+  return new TransportError("timeout", `timed out after ${pyStr(timeout)}s: ` + {
+    connect: "the app did not accept the connection and the request in that time",
+    headers: "the app had not answered in that time",
+    body: "the app had not finished its reply. timeout_s covers the whole call, so a slow stream needs a larger one",
+  }[stage]);
+}
+
 /** transport_kind: (kind, message) for a failure while reading a reply. */
 export function transportKind(exc: Error): [string, string] {
   let kind: string;
+  if (exc instanceof ResponseTooLarge) {
+    return ["transport", `${exc.message} (${RESPONSE_CAP_BYTES / 1024 / 1024} MiB), the most evalup reads of one reply`];
+  }
   if (exc instanceof TimeoutError) kind = "timeout";
   else if (exc instanceof ConnectionError || exc instanceof IncompleteRead) kind = "connection";
   else kind = "transport";
@@ -1417,9 +1443,19 @@ export function refusedRedirect(redirects: unknown): string {
     "invocation.base_url";
 }
 
-/** send_http: one HTTP call. `sse` is the adapter's invocation.sse block when it declares response_format: sse. */
+/** Beside `raw` in the body recorded for a reply that is JSON evalup cannot hold (_reply.ts): why. */
+export const UNREAD_KEY = "not_read_as_json";
+
+/** That reason, off a recorded body, or null. */
+export function unreadReply(body: unknown): string | null {
+  if (!(isDict(body) && (body as Dict).size === 2 && (body as Dict).has("raw"))) return null;
+  const why = get(body as Dict, UNREAD_KEY);
+  return isStr(why) ? `the reply was not read as JSON: ${why}` : null;
+}
+
+/** send_http: one HTTP call. `answered` is called once a reply is read, before anything decodes it. `sse` is the adapter's invocation.sse block when it declares response_format: sse. */
 export async function sendHttp(url: string, method: string, headers: PyDict<unknown, PyKey>, body: unknown,
-  timeout: unknown, insecure: unknown, sse: Dict | null = null): Promise<Obj> {
+  timeout: unknown, insecure: unknown, sse: Dict | null = null, answered: () => void = () => {}): Promise<Obj> {
   const data = body !== null ? Buffer.from(utf8Encode(dumps(body, { ensureAscii: false }))) : null;
   const request = new Request(url, { data, headers: headerPairs(headers), method });
   const started = timeTime();
@@ -1428,12 +1464,15 @@ export async function sendHttp(url: string, method: string, headers: PyDict<unkn
   const responseHeaders = new PyDict<unknown>();
   let setCookies: string[];
   const redirects: Redirect[] = [];
+  let stage: "headers" | "body" = "headers";
   try {
     // socket.settimeout's checks happen inside urlopen (create_connection), and what they raise is not an OSError,
     // so it leaves send_http as it came.
     const seconds = pySocketTimeout(timeout);
     const response = await interruptible(urlopen(request,
-      { timeout: seconds, context: sslContext(insecure), redirects }));
+      { timeout: seconds, context: sslContext(insecure), redirects,
+        limits: { deadline: seconds === null ? null : monotonic() + seconds, maxBytes: RESPONSE_CAP_BYTES } }));
+    stage = "body";
     try {
       status = response.getcode();
       raw = await interruptible(response.read());
@@ -1448,6 +1487,7 @@ export async function sendHttp(url: string, method: string, headers: PyDict<unkn
       try {
         raw = await interruptible(e.read());
       } catch (readExc) {
+        if (readExc instanceof TimeoutError) throw timedOut(timeout, "body");
         if (isHTTPException(readExc) || readExc instanceof PyOSError) {
           throw new TransportError(...transportKind(readExc as Error));
         }
@@ -1456,14 +1496,18 @@ export async function sendHttp(url: string, method: string, headers: PyDict<unkn
       for (const [k, v] of e.headers.items()) responseHeaders.set(k, v);
       setCookies = e.headers.getAll("Set-Cookie") ?? [];
     } else if (e instanceof TimeoutError) {
-      throw new TransportError("timeout", `timed out after ${pyStr(timeout)}s: ${e.message}`);
+      throw timedOut(timeout, stage);
+    } else if (e instanceof ResponseTooLarge) {
+      throw new TransportError(...transportKind(e));
     } else if (e instanceof ConnectionError) {
       throw new TransportError("connection", e.message);
     } else if (e instanceof URLError) {
       const reason = e.reason;
-      const kind = reason instanceof TimeoutError ? "timeout" : reason instanceof ConnectionError ? "connection"
-        : "transport";
-      throw new TransportError(kind, reason instanceof Error ? reason.message : pyStr(reason));
+      if (reason instanceof TimeoutError) throw timedOut(timeout, "connect");
+      if (reason instanceof ResponseTooLarge) throw new TransportError(...transportKind(reason));
+      const kind = reason instanceof ConnectionError ? "connection" : "transport";
+      throw new TransportError(kind, (reason instanceof Error ? reason.message : pyStr(reason)) +
+        (reason instanceof ConnectionRefusedError ? REFUSED_HINT : ""));
     } else if (isHTTPException(e)) {
       throw new TransportError(...transportKind(e as Error));
     } else if (e instanceof PyOSError) {
@@ -1472,20 +1516,22 @@ export async function sendHttp(url: string, method: string, headers: PyDict<unkn
       throw e;
     }
   }
+  answered();
   const latency = roundF(timeTime() - started, 3);
   const text = utf8Decode(raw, "replace");
   if (sse !== null && isEventStream(responseHeaders)) {
     return new PyDict<unknown>([
-      ["status", status], ["body", _sse.decode(text, sse)], ["latency_s", latency], ["headers", responseHeaders],
+      ["status", status], ["body", wellFormed(_sse.decode(text, sse))], ["latency_s", latency], ["headers", responseHeaders],
       ["set_cookies", setCookies], ...redirectRows(redirects),
     ]);
   }
   let parsed: unknown;
   try {
-    parsed = strip(text) ? loads(text) : null;
+    parsed = strip(text) ? loadReply(text) : null;
   } catch (e) {
-    if (!(e instanceof JSONDecodeError)) throw e;
-    parsed = new PyDict<JsonValue>([["raw", text]]);
+    const why = e instanceof JSONDecodeError ? null : unheld(e);
+    if (why === null && !(e instanceof JSONDecodeError)) throw e;
+    parsed = new PyDict<JsonValue>([["raw", text], ...(why === null ? [] : [[UNREAD_KEY, why] as [string, JsonValue]])]);
   }
   return new PyDict<unknown>([
     ["status", status], ["body", parsed], ["latency_s", latency], ["headers", responseHeaders],
@@ -1999,6 +2045,29 @@ export function isOSError(e: unknown): boolean {
     && typeof (e as { errno?: unknown }).errno === "number";
 }
 
+/** `attempt`, once what it will write is known to encode, each at the depth its file gives it. Raises here, inside its
+ * own repeat, what writing the case directory would raise after the repeats are folded. */
+function writable(attempt: Obj): Obj {
+  checkWritable(sub(attempt, "layers"), 3);
+  for (const part of (get(attempt, "turns") ?? [attempt]) as Obj[]) {
+    checkWritable(sub(sub(part, "record"), "request"));
+    checkWritable(sub(sub(part, "record"), "response"));
+  }
+  return attempt;
+}
+
+/** The otlp-file store's text. A byte that is not UTF-8 reads as U+FFFD: an exporter's flush can end inside a
+ * character, and the next one completes it (#306). */
+function readStore(path: string): string {
+  return universalNewlines(utf8Decode(readFileSync(path), "replace"));
+}
+
+/** Does this exception end the run: a refusal or an abort (RunnerExit), a Ctrl-C (PyBaseExit), or the machine failing
+ * (an OSError: a full disk, a scorer that cannot start), which would fail every case after this one too? */
+function endsTheRun(e: unknown): boolean {
+  return e instanceof RunnerExit || e instanceof PyBaseExit || isOSError(e);
+}
+
 /** A Python set of hashable values, kept in insertion order. */
 export class PySet {
   readonly d = new PyDict<null, PyKey>();
@@ -2067,6 +2136,12 @@ export class Runner {
   lastCallFinished: PyDateTime | null = null;
   sentRefs = new PyDict<string>();
   secretNames = new Set<unknown>();
+  /** The repeat under way: the last request built for it, and whether one went out (failedRecord). */
+  lastRequest: Obj | null = null;
+  called = false;
+  /** Its attempts so far, and whether one of them dropped the connection or crashed the command. */
+  tries = 1;
+  dropped = false;
   identityMap: unknown = emptyDict();
   exec: Obj | null = null;
   requestTemplate: unknown = null;
@@ -2730,7 +2805,7 @@ export class Runner {
   /** file_has_trace: a transport check: are this trace's bytes in the store yet? */
   static fileHasTrace(location: string, traceId: string): boolean {
     try {
-      return readText(location).includes(traceId);
+      return readStore(location).includes(traceId);
     } catch (e) {
       if (isOSError(e)) return false;
       throw e;
@@ -2857,7 +2932,7 @@ export class Runner {
     let snapshot: string | null = null;
     if (!pyEq(this.traceState.get("source"), JAEGER_TRACE_SOURCE)) {
       try {
-        snapshot = readText(location);
+        snapshot = readStore(location);
       } catch (e) {
         if (!isOSError(e)) throw e;
         snapshot = null;
@@ -2894,7 +2969,7 @@ export class Runner {
     if (spans === null) {
       if (settled !== null) this.unsettled = true; // no file until now: nothing in it was seen quiet
       try {
-        spans = readText(location);
+        spans = readStore(location);
       } catch (e) {
         if (!isOSError(e)) throw e;
         spans = "";
@@ -2922,7 +2997,7 @@ export class Runner {
       return [false, `trace ${traceId} not in ${pyStr(shown)} after ${quiet ? "quiescence" : "max_wait_s"}` +
         this.lastStoreError()];
     }
-    atomicWriteJson(osPath.join(caseDir, "trace.json"), _jaeger.tracesData(spans));
+    atomicWriteJson(osPath.join(caseDir, "trace.json"), wellFormed(_jaeger.tracesData(spans)));
     return [true, null];
   }
 
@@ -3038,6 +3113,8 @@ export class Runner {
     const answers5xx: PyTuple[] = [];
     while (attempts < maxAttempts) {
       attempts += 1;
+      this.tries = attempts;
+      this.dropped = crashed;
       if (attempts > 1) {
         if (this.usesRequestId) vals.set(_history.REQUEST_ID_MARKER, uuid4());
         if (this.history !== null) {
@@ -3085,12 +3162,20 @@ export class Runner {
   // -- docs/multi-turn.md SS3. One conversation, turn by turn --
   /** send_one: one request, no retry of its own, paced to the budget (#76). */
   async sendOne(body: unknown, headers: PyDict<unknown, PyKey>): Promise<Obj> {
-    if (this.exec !== null) {
+    const went = (): void => void (this.called = true);
+    try {
+      if (this.exec === null) {
+        return await this.paced(() => sendHttp(this.url as string, this.method, headers, body, this.timeout(),
+          get(this.execution, "insecure_tls"), this.sse, went));
+      }
       const spec = this.exec;
-      return this.paced(() => sendExec(spec, body, this.timeout()));
+      const result = await this.paced(() => sendExec(spec, body, this.timeout()));
+      went();
+      return result;
+    } catch (e) {
+      if (e instanceof TransportError) went();
+      throw e;
     }
-    return this.paced(() => sendHttp(this.url as string, this.method, headers, body, this.timeout(),
-      get(this.execution, "insecure_tls"), this.sse));
   }
 
   /** Why a reply that arrived is a failed call (retried, then `infra_error`), or null: HTTP 429 or 5xx, or an exec
@@ -3146,6 +3231,7 @@ export class Runner {
     request.set("body", renderTemplate(this.recordTemplate, vals));
     request.set("sent_at", sent ? utcNowStamp() : null);
     request.set("sent", sent);
+    if (sent) this.lastRequest = request;
     return request;
   }
 
@@ -3383,6 +3469,8 @@ export class Runner {
     let retry: Obj | null;
     for (;;) {
       attempt += 1;
+      this.tries = attempt;
+      this.dropped = crashed;
       outcome = await this.conversationAttempt(case_, repeat, turns, attempt, scratches);
       retry = outcome.get("retry") as Obj | null;
       if (retry === null) break;
@@ -3462,15 +3550,22 @@ export class Runner {
         this.attempted += 1;
         if (conversationTurns(case_) !== null) {
           attempts = [];
-          for (let n = 1; n <= this.k; n++) attempts.push(await this.converse(case_, n, scratches));
+          for (let n = 1; n <= this.k; n++) attempts.push(await this.converseOrFail(case_, n, scratches));
         } else {
           const records: Obj[] = [];
-          for (let n = 1; n <= this.k; n++) records.push(await this.invokeOnce(case_, n));
-          const settled = await this.settleStore(records);
+          for (let n = 1; n <= this.k; n++) records.push(await this.invokeOrFail(case_, n));
+          let settled: Obj | null;
+          try {
+            settled = await this.settleStore(records);
+          } catch (e) {
+            if (endsTheRun(e)) throw e;
+            // As a store never seen quiet: each repeat reads it for itself, and says so if it cannot.
+            settled = new PyDict<unknown>([["quiet", false], ["snapshot", null], ["unsettled", true]]);
+          }
           const shared = this.sharedTraceReasons(records);
           attempts = [];
           for (const [i, record] of records.entries()) {
-            attempts.push(await this.scoredAttempt(case_, record, expectPath, null, scratches, settled,
+            attempts.push(await this.scoreOrFail(case_, i + 1, record, expectPath, scratches, settled,
               shared[i] ?? null));
           }
         }
@@ -3520,6 +3615,177 @@ export class Runner {
     return verdict;
   }
 
+  // -- An exception nobody expected (#306). It fails the repeat it happened in, as a failed call does: `infra_error`,
+  // with its reason, and the others are still sent, scored and folded (SS5.5), so it hides no other repeat's `fail`.
+  // Uncaught, it ended the run on this case, and every --resume of it. What ends a run on purpose still does
+  // (endsTheRun).
+
+  beginRepeat(): void {
+    this.lastRequest = null;
+    this.called = false;
+    this.tries = 1;
+    this.dropped = false;
+  }
+
+  /** invokeOnce; an exception is a failed call. */
+  async invokeOrFail(case_: Dict, repeat: number): Promise<Obj> {
+    this.beginRepeat();
+    try {
+      return await this.invokeOnce(case_, repeat);
+    } catch (e) {
+      if (endsTheRun(e)) throw e;
+      return this.failedRecord(case_, repeat, this.noteFailure(case_, e, repeat));
+    }
+  }
+
+  /** scoredAttempt; an exception, or a result that cannot be written, is a failed call. */
+  async scoreOrFail(case_: Dict, repeat: number, record: Obj, expectPath: string, scratches: string[],
+    settled: Obj | null, shared: string | null): Promise<Obj> {
+    try {
+      return writable(await this.scoredAttempt(case_, record, expectPath, null, scratches, settled, shared));
+    } catch (e) {
+      if (endsTheRun(e)) throw e;
+      this.lastRequest = record.get("request") as Obj;
+      this.called = true;
+      this.tries = Number(sub(sub(record, "response"), "attempts"));
+      this.dropped = truthy(record.get("crashed"));
+      const failed = this.failedRecord(case_, repeat, this.noteFailure(case_, e, repeat));
+      return this.scoredAttempt(case_, failed, expectPath, null, scratches);
+    }
+  }
+
+  /** converse; an exception fails the conversation, with no turn recorded. */
+  async converseOrFail(case_: Dict, repeat: number, scratches: string[]): Promise<Obj> {
+    this.beginRepeat();
+    try {
+      return writable(await this.converse(case_, repeat, scratches));
+    } catch (e) {
+      if (endsTheRun(e)) throw e;
+      const reason = this.noteFailure(case_, e, repeat);
+      const expectPath = osPath.join(this.casesDir, sub(case_, "id") as string, "expect.json");
+      const attempt = await this.scoredAttempt(case_, this.failedRecord(case_, repeat, reason), expectPath, null, scratches);
+      for (const [key, value] of [["multi_turn", true], ["turns", []], ["turns_sent", 0], ["failed_turn", null],
+        ["stop_reason", reason]] as [string, unknown][]) attempt.set(key, value);
+      return attempt;
+    }
+  }
+
+  /** The record of a repeat evalup failed on: the last request built for it and the reason. No reply is kept: it may
+   * be what cannot be written. */
+  failedRecord(case_: Dict, repeat: number, reason: string): Obj {
+    let request: Obj;
+    try {
+      request = new PyDict<unknown>((this.lastRequest ?? (sub(this.skippedRecord(case_), "request") as Obj)).entries());
+      checkWritable(request);
+    } catch (e) {
+      if (endsTheRun(e)) throw e;
+      request = new PyDict<unknown>([["case_id", sub(case_, "id")]]);
+    }
+    request.set("repeat", repeat);
+    if (!this.called) request.set("sent_at", null);
+    request.set("sent", this.called);
+    return new PyDict<unknown>([
+      ["request", request], ["response", this.responseRecord(case_, repeat, null, reason, this.dropped, this.tries)],
+      ["error", reason], ["crashed", this.dropped], ["same_5xx", null],
+    ]);
+  }
+
+  /** An exception's [class, message, traceback], scrubbed: it can quote what it choked on, a header's value
+   * included. */
+  describe(e: unknown): [string, string, string] {
+    const clean = (text: string): string =>
+      wellFormed(scrub(text, probeRedactions(sub(this.plan, "adapter") as Dict)) as string);
+    if (!(e instanceof Error)) return ["Exception", cpSlice(clean(pyStr(e)), 0, 300), ""];
+    return [e.name, cpSlice(clean(e.message), 0, 300), clean(e.stack ?? "")];
+  }
+
+  /** The reason recorded for an exception on a case, said on stderr and, with the traceback, in run.log. */
+  noteFailure(case_: Dict, e: unknown, repeat: number | null = null): string {
+    const caseId = sub(case_, "id") as string;
+    const [kind, text, traceback] = this.describe(e);
+    const reason = `evalup could not process this case (${kind}: ${text})`;
+    this.log("case_error", new PyDict<unknown>([
+      ["case_id", caseId], ["repeat", repeat], ["error", reason],
+      ["traceback", traceback],
+    ]));
+    // A sealed case is never named, and an exception's text may be the app's.
+    const sealed = isHoldout(case_);
+    const shown = sealed || this.mayContainPii() !== false ? `evalup could not process this case (${kind})` : reason;
+    writeStderr(`WARNING: case ${sealed ? SEALED_CASE : caseId}${repeat !== null && this.k > 1 ? `, repeat ${repeat}` : ""}: ` +
+      `${shown}; recorded as infra_error, and the run goes on\n`);
+    return reason;
+  }
+
+  /** executeCase; an exception outside any one repeat fails the whole case. */
+  async executeOrRecord(case_: Dict): Promise<Obj> {
+    const [attempted, crashes, errors] = [this.attempted, this.crashes, this.scorerErrors];
+    const [rows, done] = [this.routingRows.length, this.verdicts.length];
+    try {
+      return await this.executeCase(case_);
+    } catch (e) {
+      if (endsTheRun(e)) throw e;
+      // As --resume counts a recorded case: attempted, its call not known to have crashed. A failed scorer call stays
+      // counted, and the verdict says so.
+      this.attempted = attempted + 1;
+      this.crashes = crashes;
+      this.routingRows.length = rows;
+      this.verdicts.length = done;
+      return this.recordUnprocessed(case_, this.noteFailure(case_, e), this.scorerErrors - errors);
+    }
+  }
+
+  /** The directory of a case evalup failed on outside any one repeat, written anew with every repeat failed. */
+  async recordUnprocessed(case_: Dict, reason: string, scorerErrors: number): Promise<Obj> {
+    const caseId = sub(case_, "id") as string;
+    const caseDir = osPath.join(this.casesDir, caseId);
+    if (osPath.isdir(caseDir)) rmtree(caseDir);
+    makedirs(caseDir, true);
+    const expectPath = osPath.join(caseDir, "expect.json");
+    atomicWriteJson(expectPath, orDict(get(case_, "expect")));
+
+    const multi = conversationTurns(case_) !== null;
+    this.tries = 1; // whose they were is not known
+    this.dropped = false;
+    const attempts: Obj[] = [];
+    for (let n = 1; n <= this.k; n++) {
+      const record = this.failedRecord(case_, n, reason);
+      let layers: PyDict<unknown>;
+      try {
+        // A failed call: no scorer runs, and actual.json is written when the case expects a result.
+        layers = await this.scoreLayers(case_, record, null, caseDir, expectPath, false, null);
+      } catch (again) {
+        if (endsTheRun(again)) throw again;
+        layers = new PyDict<unknown>(LAYER_ORDER.map((name) => [name, na(name)] as [string, unknown]));
+        layers.set("http", new PyDict<unknown>([["layer", "http"], ["verdict", INFRA_ERROR], ["reason", reason]]));
+      }
+      attempts.push(new PyDict<unknown>([
+        ["n", n], ["record", record], ["layers", layers], ["verdict", INFRA_ERROR], ["trace_collected", false],
+        ["trace_reason", truthy(this.traceState.get("collected")) ? reason : null],
+        ...(multi ? [["turns_sent", 0], ["stop_reason", reason]] as [string, unknown][] : []),
+      ]));
+    }
+    const chosen = attempts[0] as Obj;
+    if (this.k > 1) this.writeRepeats(caseDir, case_, attempts);
+    writeExchange(caseDir, sub(chosen, "record") as Obj);
+    atomicWrite(osPath.join(caseDir, "answer.txt"), "");
+    const verdict = this.buildVerdict(case_, chosen, null);
+    if (this.k > 1) {
+      verdict.set("repeats", attempts.map((a) => new PyDict<unknown>([
+        ["n", sub(a, "n")], ["verdict", INFRA_ERROR], ["layers", sub(a, "layers")],
+        ...(multi ? [["turns_sent", 0], ["failed_turn", null]] as [string, unknown][] : []),
+      ])));
+    }
+    (sub(verdict, "trace") as Obj).set("unsettled", false);
+    verdict.set("repeated_5xx", null);
+    verdict.set("same_4xx", null);
+    if (scorerErrors > 0) verdict.set("scorer_errors_dropped", scorerErrors);
+    atomicWriteJson(osPath.join(caseDir, "verdict.json"), verdict);
+
+    this.verdicts.push(verdict);
+    this.log("case_done", new PyDict<unknown>([["case_id", caseId], ["verdict", INFRA_ERROR]]));
+    return verdict;
+  }
+
   /** skipped_record: a refused case still writes request/response, marked `sent: false`. */
   skippedRecord(case_: Dict): Obj {
     const turns = conversationTurns(case_);
@@ -3549,8 +3815,16 @@ export class Runner {
     let traceCollected = false;
     let traceReason: string | null = null;
     if (wantsTrace && truthy(this.traceState.get("collected"))) {
-      [traceCollected, traceReason] = await this.collectTrace(
-        scratch, sub(response, "trace_id"), sub(response, "body"), settled, !truthy(sub(record, "error")));
+      try {
+        [traceCollected, traceReason] = await this.collectTrace(
+          scratch, sub(response, "trace_id"), sub(response, "body"), settled, !truthy(sub(record, "error")));
+      } catch (e) {
+        // A trace evalup fails to read is a trace it does not have: the answer is still scored (#306).
+        if (endsTheRun(e)) throw e;
+        const [kind, text] = this.describe(e);
+        traceReason = `evalup could not read the trace (${kind}: ${text})`;
+        rmSync(osPath.join(scratch, "trace.json"), { force: true });
+      }
       // Kept on the record, beside what was sent; never in response.json.
       record.set("trace_unsettled", traceCollected && this.unsettled);
     }
@@ -3688,9 +3962,9 @@ export class Runner {
     }
     let payload: JsonValue;
     try {
-      payload = loads(proc.stdout);
+      payload = wellFormed(loads(proc.stdout)); // a trace file's own lone surrogate, echoed (#306)
     } catch (e) {
-      if (!(e instanceof PyValueError)) throw e;
+      if (!(e instanceof PyValueError || e instanceof PyRecursionError)) throw e;
       const noise = cpSlice(proc.stdout || proc.stderr, 0, 400);
       return this.scorerError(layer, script, argv,
         `scorer exited ${proc.returncode} and its stdout is not JSON: ${pyRepr(noise)}`);
@@ -3834,7 +4108,7 @@ export class Runner {
 
     if (live("answer")) {
       if (sub(response, "answer") === null) {
-        const gap = streamGap(sub(response, "body"), true);
+        const gap = streamGap(sub(response, "body"), true) ?? unreadReply(sub(response, "body"));
         layers.set("answer", unscored("answer", gap ? `${gap}; no answer to score`
           : "the response carried no value at the adapter's declared <answer> path; nothing to score"));
       } else {
@@ -4323,7 +4597,7 @@ export class Runner {
         this.noteTraceIds(sub(case_, "id") as string, this.traceIdsOnDisk(case_));
         continue;
       }
-      const verdict = await this.executeCase(case_);
+      const verdict = await this.executeOrRecord(case_);
       this.refreshDerived();
       this.writeResults();
       const abort = this.abortCheck(case_, verdict);
@@ -5683,6 +5957,8 @@ export function probeProblems(response: Obj, toolCallsError: string | null, sse:
   if (sse !== null && !(isDict(body) && isDict(get(body as Dict, "sse")))) {
     problems.push("response_format is sse but the reply was not text/event-stream");
   }
+  const unread = unreadReply(body);
+  if (unread !== null) problems.push(unread);
   if (!hasAnswer(response)) problems.push(`no answer at the response_body template's ${ANSWER_MARKER} field`);
   if (toolCallsError && !gap && !appAnswered4xx(response)) problems.push(toolCallsError);
   return problems;
@@ -6198,7 +6474,7 @@ export async function main(argv: string[]): Promise<number> {
   });
   ap.addArgument("--timeout", {
     type: "float", metavar: "SECONDS",
-    help: "with --probe: the request timeout (default: the adapter's invocation.timeout_s, else 60)",
+    help: "with --probe: the deadline for the whole request, its reply included (default: the adapter's invocation.timeout_s, else 60)",
   });
   ap.addArgument("--verify", {
     metavar: "DIR",

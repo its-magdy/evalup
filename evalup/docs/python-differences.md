@@ -72,7 +72,9 @@ What can differ, and only this:
 7. **Unicode tables**: a character assigned after Unicode 14 may normalise
    or case-fold differently.
 8. **Nesting limits**: JSON nested past ~990 levels is refused where
-   Python's limit depended on its stack.
+   Python's limit depended on its stack. In an app's reply it, an integer
+   past 4,300 digits and half a surrogate pair no longer end the run, as
+   they did in Python and through 0.6.0 (#306, CHANGELOG).
 9. **Platform floats**: `float ** int` and the normal-distribution inverse
    follow the host's C library, as CPython does (within 4 ulps across
    platforms).
@@ -115,6 +117,9 @@ What can differ, and only this:
     land slightly later; `converse`'s subcommands other than `start` and
     `turn` die by it at once, which can leave an atomic write's `.tmp`
     file. Output to a pipe reaches it at once rather than at exit.
+    `timeout_s` is one deadline over a whole http call, and a reply is read
+    up to 64 MiB; Python's bounded each socket read, as did evalup through
+    0.6.0 (#305, CHANGELOG).
 17. **File descriptors**: after running out (EMFILE), Bun cannot start a
     command again even with descriptors free (a Bun bug); a crash with fd 2
     a full non-blocking pipe exits 1, not 120; with fd 2 a datagram socket,

@@ -39,13 +39,13 @@ import {
   isDict,
   isList,
   isStr,
-  loads,
   pyDict,
   pySorted,
   pyTypeName,
 } from "./_pyjson.ts";
 import { type PyFloat, type PyFloatValue, float, numStr, roundF, toNumber } from "./_pynum.ts";
 import { compile } from "./_pyre.ts";
+import { loadReply } from "./_reply.ts";
 import { cpLen, cpSlice, pyRepr, strip, utf8Decode, utf8Encode } from "./_pystr.ts";
 
 type Dict = PyDict<JsonValue, PyKey>;
@@ -881,7 +881,7 @@ async function runInner(
   }
   let parsed: JsonValue;
   try {
-    parsed = loads(text);
+    parsed = loadReply(text);
   } catch (e) {
     if (!(e instanceof PyValueError || e instanceof PyRecursionError)) throw e;
     // ValueError covers JSONDecodeError and, on 3.11+, an integer past the int-digit limit: either way no object.

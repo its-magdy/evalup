@@ -4,8 +4,6 @@ The spec of `scripts/run_cases.ts` (tests: `tests-ts/run_cases*.test.ts`). Where
 this file and the code disagree, **this file is right** and the code is the
 bug. It holds rules only; the reasons are in its git history.
 
-Two constraints hold throughout:
-
 1. **The runner shells out to the existing scorers and reimplements no
    scoring.** It materializes each scorer's inputs, invokes it, and records
    its output verbatim.
@@ -36,15 +34,15 @@ run_cases.ts --probe --adapter <state>/adapter.yaml --message "<text>"
 | `--not-before TIME` | start no earlier than TIME (ISO 8601 with a UTC offset — `Z`, `+HH:MM` or `+HHMM`, any fraction ignored — at most 24 h + 5 s ahead; else exit 2). The runner waits after plan validation and the `--out` check, before pre-flight, **writing nothing**: killed while waiting, it leaves no run. `started_at` is the wait's end. With `--dry-run`: no wait, and the report adds `not_before` and `start_wait_s`. `wait_run.ts` treats an absent `--out` as `not_started` (exit 3) unless `ps` shows no runner naming it. |
 | `--cost-from PATH` | `--dry-run` only (else exit 2): a run's `score_cost.ts` output. The report's `estimate` always carries `messages`, `messages_max` and `models` (`manifest_extra.app.model`, or the cost file's); `usd`, `usd_max` and `usd_per_message` only when that run is `priced`: its `cost.all_repeats.usd` over `messages_with_usage` when `priced` (#129), else its `cost.usd` over the messages its priced cases sent (a case whose trajectories `score_cost.ts` would price; a conversation counts its `turns_sent`), × this plan's messages (`rate_basis`). Else null; no price is assumed. A rate from another k is caveated in `note`. |
 | `--baseline-verdicts PATH` | a previous run's `verdicts_for_stats.jsonl`. Shells out to `stats.ts` after scoring and writes `comparison.json` (§5.6). |
-| `--probe` | send **one** request through the adapter and print what came back; no plan, no scoring, no writes (§1.1). Runs alone, with `--adapter` and `--message`, plus optional `--insecure-tls` and `--timeout`, which are probe-only flags. |
-| `--version` | `evalup harness <HARNESS_VERSION> (scoring <SCORING_VERSION>)`, via `_common.add_version_flag`, same string as every scorer. |
+| `--probe` | send **one** request through the adapter and print what came back; no plan, no scoring, no writes (§1.1). Runs alone, with `--adapter` and `--message`, plus optional `--insecure-tls` and `--timeout`. |
+| `--version` | `evalup harness <HARNESS_VERSION> (scoring <SCORING_VERSION>)`, as every scorer prints. |
 
 There are no other flags. Mode, k, filters, and selection are **already
 resolved** in the plan, and a run does not read `adapter.yaml`,
-`profile.yaml`, or `datasets/**` off disk (`--probe` is the one mode that
-reads an adapter, and it is not a run).
+`profile.yaml`, or `datasets/**` off disk (only `--probe`
+reads an adapter).
 
-### 1.1 `--probe`: discover's live check (#49)
+### 1.1 `--probe` (#49)
 
 Env refs, `cookie_env` and `token_env` are resolved by the runner (§3), never
 in a shell command.
@@ -147,7 +145,7 @@ keys are a hard error (exit 2).
   },
 
   "execution": {
-    "timeout_s": 120,                 // per app call; default: adapter invocation.timeout_s
+    "timeout_s": 120,                 // one deadline per app call (§7); default: adapter invocation.timeout_s
     "max_attempts": 3,                // total attempts per repeat, including the first (§7)
     "backoff_s": [1, 4],              // waits before attempts 2 and 3; len == max_attempts-1
     "infra_rate_abort": 0.25,         // abort the run when infra verdicts exceed this share of attempted cases
@@ -228,7 +226,7 @@ beyond the health check.
    exits 3 with `runner v1 implements invocation.mode: http and exec only
    (got: …)`. **`function` was removed in 0.5.0**: `mode: function`, or an
    `entrypoint` key, exits 3 before any other invocation check, pointing at
-   exec. `manifest.invocation.timeout_enforced` is always `true`.
+   exec.
 2a. **Approval**: requests, a command or env names the user has not approved
    (`scripts/_trust.ts`) exit 3 with `untrusted_adapter:
    {would, approve}`, unless `EVALUP_TRUST_ADAPTER=1`, before any
@@ -426,7 +424,7 @@ For each case the runner walks this table top to bottom. A layer is
 | `execution` | `expect.result` | `score_execution.ts` | `actual.json expect.json [--float-tolerance F]` | `actual.json` per §5.3 |
 | `authz` | `expect.authz` | `score_authz.ts` | `trajectory.json expect.json [--answer answer.txt] [--id-pattern P]` | `trajectory.json`, `expect.json`, `answer.txt` |
 | `rules` | `expect.answer.rules` | *(no script)* | — | `unscored`, `reason: "business rules are evaluated by the skill"`. After the run, `rule_report.ts` attributes the `answer` row's checks, the judge's criteria and (`--cases`) a covering case's `trajectory` to rule ids (#26), in `rules.json` beside the tree; this row stays as written |
-| `state` | `expect.state` non-null | *(no script)* | — | `unscored`, `reason: "state-diff is RESERVED: no scorer compares environment snapshots, and the runner never invokes environment.seed/.reset/.snapshot_state"` — on **every** path where the matrix leaves `state` enabled, whatever the adapter declares. The profile schema ships `state: {enabled: false}`, and a disabled row is `unscorable` with the matrix's own reserved reason first, like any other; §5.4 |
+| `state` | `expect.state` non-null | *(no script)* | — | `unscored`, `reason: "state-diff is RESERVED: no scorer compares environment snapshots, and the runner never invokes environment.seed/.reset/.snapshot_state"` — on **every** path where the matrix leaves `state` enabled, whatever the adapter declares. Disabled (the profile schema's default), it is `unscorable` like any other; §5.4 |
 | judged | `expect.answer.rubric` | *(no script)* | — | `unjudged (mode: <mode>)` for smoke/targeted; else `unjudged (judge not calibrated)` unless `judge.status == calibrated` **and** `paths.judge_calibration` backs it (§5.4), in which case `unjudged (deferred to skill)` |
 | `reliability` | `k > 1` | `reduce_repeats.ts` | `repeats.jsonl [--k N]` | **run-level**, §5.5 |
 
@@ -442,15 +440,13 @@ Four rules make that mechanical:
   `<key>` is the layer's own name with one exception: `answer`, `rules` and
   `judged` are all looked up under `answer_quality`. `http` and `loops` have
   no key, so nothing in the matrix, `make_plan.ts --layer` included,
-  switches them off. The map is `_common.MATRIX_KEY_OF_LAYER`, shared by the
-  runner and `make_plan.ts`. `blocked_by` is *copied*, never invented.
+  switches them off (`_common.MATRIX_KEY_OF_LAYER`). `blocked_by` is *copied*, never invented.
 - The decision order per layer is **not applicable → disabled → input
   unavailable → invoke the scorer**, and a **refusal** (safety gate) or a
   **transport failure** stops before all of it.
 - The scorer's object is stored **verbatim** under `layers.<name>`, so
   `layers.tool_selection` holds an object whose own `"layer"` field reads
-  `"args"` — `score_args.ts`'s name for itself. The runner never edits a
-  scorer's output.
+  `"args"` — `score_args.ts`'s name for itself.
 
 **A missing answer is `unscored`, not a content failure.** When the response
 carries no value at the adapter's declared `<answer>` path, `score_answer.ts`
@@ -829,13 +825,12 @@ ledger.
 running total is its line count. Nothing here resets it: a reseal
 (`analyze --unseal`) or a grow (`seal-record archive`) archives it to
 `holdout-looks-v<old dataset_version>.jsonl` and empties it, so the new
-seal's count starts at zero. The plan's `paths.holdout_ledger` names it
-(`datasets/holdout-looks.jsonl` by convention).
+seal's count starts at zero.
 
 The append happens once, at pre-flight, before the first case — a run that
-aborts halfway has still spent its look. `--resume` does not append again:
+aborts has spent its look. `--resume` does not append again:
 the ledger holds one row per run id, and a resume appends only when that run
-id has none (a first attempt that died before its append).
+id has none.
 
 ---
 
@@ -869,7 +864,7 @@ recorded call within a gap. Pacing is transport only: no verdict, retry rule or
 Absent (or `null`): no wait, and neither the manifest nor the dry run
 shows it.
 
-**Verdict vocabulary**, unchanged from the rest of the harness:
+**Verdict vocabulary:**
 `pass | fail | unscored | skipped | infra_error | infra_incomplete`.
 
 **Attempt loop, per repeat:**
@@ -877,8 +872,10 @@ shows it.
 | Condition | Handling |
 |---|---|
 | connection error, timeout, HTTP 429, HTTP 5xx, a crashed command | retry up to `max_attempts` with `backoff_s` (a 429/503 `Retry-After: <seconds>` longer than the declared wait is honored, capped at 60s); on exhaustion → `infra_error`, `retry_count` recorded in `response.json` — whatever `expect.http.status` says. When every attempt of every repeat got the same 5xx and body (≥ 2 attempts in all), `verdict.json` carries `repeated_5xx: {status, attempts}` and `summary.repeated_5xx` counts the case: still infra, but possibly the app's own error. Flagged, never rescored |
+| a call past `timeout_s`, or a reply past 64 MiB (headers included) | the connection is closed; retried and classed as the row above, not `crashed`. `timeout_s` is one deadline over the whole call, name lookup to last byte, redirects included, anew per attempt; pacing and backoff are outside it (exec: §4 item 2d) |
 | a redirect | followed only within the request's scheme, host and port; elsewhere the 3xx is the reply (health check and trace backend too). `response.json` lists each in `redirects` |
 | HTTP 4xx other than 429 | **not** retried — it is a response. When every request of every repeat (every turn, for a conversation) got the same 4xx, `verdict.json` carries `same_4xx: <status>`; when every case the app answered (not `skipped` or `infra_error`), canaries included, carries the same one (≥ 2 cases), `summary.uniform_4xx` is `{status, cases}` and the runner's closing line and `gate.ts` say so; a failing canary's abort message names its `same_4xx`. Flagged, never rescored (#50) |
+| any other exception while a case runs | that repeat (outside one, every repeat) is `infra_error`, not retried, and folds as any other (§5.5): the reason is in `response.json`'s `error`, on every applicable layer and in a WARNING on stderr, the traceback in `run.log`; no reply is kept (a conversation's `turns_sent` is 0). A refusal, an abort, a Ctrl-C or an OS error (full disk) still ends the run |
 | app crash / connection reset on a `noise` or `adversarial-refusal` case | `infra_error` **and** increments `summary.crash_rate`'s numerator |
 | trace requested, not in the store by `max_wait_s` | `infra_incomplete`; non-trace layers still score. One present is still scored (`trace.unsettled`) |
 | `normalize_trace.ts` reports missing spans, orphans, unnamed tools or no `gen_ai.operation.name` | `infra_incomplete` for trace-dependent layers only |
@@ -965,13 +962,12 @@ trace-dependent layer of the case (`TRAJECTORY_LAYERS`, `loops` included) is
 `unscorable` with that reason, and the turn read with the shared id reads no
 trace for routing or `result_from_tool` either.
 
-**One conversation is one case** for every count, denominator, interval and
-gate (§10).
+**One conversation is one case** for every count and gate (§10).
 `latency_s` is the sum over the sent turns. `memory: user` in the block means
 the app's memory outlives a session, so any case may see an earlier one;
-`results.json.memory` says so and the runner does not pretend to reset it.
+`results.json.memory` says so; nothing resets it.
 
-**Abort conditions, mid-run:**
+**Aborts:**
 
 - A **canary** scoring wrong → stop immediately, exit 4. Everything completed so
   far stays on disk and finalize (§9) still runs, and `results.json`
@@ -1003,10 +999,8 @@ The plan's `gate` field is recorded in the manifest and otherwise unused here.
    invoking anything.
 4. If an adopted case is a **canary that scored `fail`**, stop here: exit 4,
    `summary.status: "aborted_canary"`, no case invoked (the health check was
-   made; a down app is exit 3 first). Fix the drift and start a new run id.
+   made; a down app is exit 3 first).
 5. Continue with the first not-done case in plan order.
-
-Without `--resume`, a non-empty `--out` is exit 2.
 
 ---
 
@@ -1162,7 +1156,8 @@ JSON bytes in a `.yaml` file.
 ```jsonc
 {"case_id": "…", "repeat": 1, "status": 200, "latency_s": 6.68,
  "attempts": 1, "retry_count": 0, "crashed": false,   // a DROPPED connection or a crashed command, not a timeout
- "body": { … },                       // raw parsed body, or {"raw": "<text>"} if not JSON
+ "body": { … },                       // parsed (half a surrogate pair is U+FFFD), or {"raw": "<text>"} if not JSON; if nested > 990 deep or
+                                      // holding an integer > 4,300 digits, also "not_read_as_json": "<why>"
  "answer": "…",                       // the extracted answer (also answer.txt)
  "trace_id": null}
 ```
@@ -1290,12 +1285,9 @@ inside `summary.holdout` as counts. `verdicts.jsonl` does carry it.
 **Precedence when more than one applies:** 6 outranks everything, then 4/5,
 then 7.
 
-Like the scorers, the runner prints `{"error": "..."}` as JSON **on stdout**
-for every non-zero exit.
+Every non-zero exit prints `{"error": "..."}` as JSON **on stdout**.
 
 `--probe` exits 0, 1, 2, 3 or 8 (§1.1).
-
-A red suite exits **0** (§7).
 
 ---
 
@@ -1304,8 +1296,7 @@ A red suite exits **0** (§7).
 Append-only JSONL, one object per line:
 `{"ts", "event", …}`, with events `preflight`, `case_start`, `case_done`,
 `retry`, `pace` (a wait for the rate budget, §7), `scorer`, `abort`,
-`finalize`. For post-hoc debugging only: nothing reads it programmatically,
-and it is not in `REQUIRED_ALWAYS`.
+`case_error` (§7), `finalize`. For debugging only; not in `REQUIRED_ALWAYS`.
 
 ---
 
@@ -1315,14 +1306,11 @@ These stay in the skills:
 
 - **Case selection and mode semantics.** The skill resolves `--smoke` etc. into
   `cases` + `selecting_split` + `k` + `gate`.
-- **YAML.** The skill converts; the runner reads JSON only. `--probe` hands a
-  `.yaml` adapter to `convert_suite.ts --adapter-file` and reads its JSON
-  (§1.1).
+- **YAML.** The skill converts; the runner reads JSON only.
 - **Cost estimation and the "Proceed?" prompt.**
 - **`report.md`.** The skill writes it; the runner produces every number it
   quotes.
-- **Choosing** the baseline. The skill reads `reports/baseline.json` and decides
-  *which* run to diff against; the diff itself is the runner's (§5.6).
+- **Choosing** the baseline. The diff itself is the runner's (§5.6).
 - **Judged layers and business rules.** §5.4. (State-diff is RESERVED and
   nobody owns it — §5.4.)
 - **Pinning `reports/baseline.json`.** A skill decision, not an execution step.
