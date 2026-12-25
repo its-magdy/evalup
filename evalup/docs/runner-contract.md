@@ -1110,7 +1110,7 @@ JSON bytes in a `.yaml` file.
 ```jsonc
 {
   "schema_version": 1,                    // _common.SCHEMA_VERSION: this file's own layout (#38)
-  "run_id": "smoke-20260818T183920Z",     // top-level key, not just the directory name (run §6's CI gate reads it)
+  "run_id": "smoke-20260818T183920Z",     // top-level key too (run §6's CI gate reads it)
   "mode": "smoke", "k": 1, "gate": "soft", "selecting_split": "smoke",
   "started_at": "2026-08-18T18:39:20Z",
   "harness_version": "0.6.0",             // from _common.HARNESS_VERSION, never invented by the caller; provenance
@@ -1120,7 +1120,8 @@ JSON bytes in a `.yaml` file.
   "baseline_verdicts": null,              // or the --baseline-verdicts path (§9)
 
   "dataset_version": 1,
-  "cases": [{"id": "…", "set": "smoke", "sha256": "…"}],   // sha256 of the case's canonical JSON
+  "cases": [{"id": "…", "set": "smoke", "sha256": "…",     // of its canonical JSON
+             "content_sha256": "…"}],     // the same without `notes` and `review`
   "app": { … },                           // from manifest_extra
   "prompt_snapshot_hashes": { … },
   "judge": { … }, "rubric_versions": "…",

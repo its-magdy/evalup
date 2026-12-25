@@ -409,7 +409,9 @@ the gate then closes on a regression (a case that passed every trial in the
 baseline now fails, a failing case the baseline never scored, or a failure
 on a layer the case never failed there), and on a gating case that passed
 every trial there and now has no pass or fail. It lists
-the cases that were flaky or already failing there without gating on them.
+the cases that were flaky or already failing there without gating on them,
+and the cases edited since the baseline without a `dataset_version` bump: a
+weakened expectation passes, so read that list.
 `--min-pass-rate 0.9` adds an absolute floor; it counts `gating: false`
 cases too, those on an unconfirmed rule included. A pass rate is over the
 cases that were scored, so 1 pass and 19 unscored is 100%: the first line then

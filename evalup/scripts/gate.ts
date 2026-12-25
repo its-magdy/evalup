@@ -229,7 +229,7 @@ export function capped(named: string[], limit = 5): string[] {
   return [...named.slice(0, limit), ...(more > 0 ? [`and ${more} more`] : [])];
 }
 
-const NOT_GATING_SHOWN = 20;
+const LISTED_SHOWN = 20;
 
 /** The failures the gate does not count, as "<case id> (<failed layers>)", display only (#313). A sealed run names none,
  * and a canary's is left out, as it is of the counts. */
@@ -245,7 +245,7 @@ export function notGatingFailures(runDir: string, results: PyDict): string[] {
     if (doc !== null && (truthy(get(doc, "canary")) || get(doc, "holdout") === true)) continue;
     named.push(asData(describe(row)));
   }
-  return capped(named, NOT_GATING_SHOWN);
+  return capped(named, LISTED_SHOWN);
 }
 
 /** Does any case of the run gate? From its rows; a sealed case has none and a canary's is `gating: false`. */
@@ -549,8 +549,90 @@ export interface Baseline {
   trials: Map<string, Trial[]>;
   /** The cases that a repeat of a baseline run left `unscored`. */
   unscored: Set<string>;
+  /** Each baseline run's case ids, with the hashes its manifest records for them. */
+  cases: { run: string; hashes: Map<string, CaseHashes> }[];
   warnings: string[];
   run_dir: string;
+}
+
+interface CaseHashes {
+  /** `content_sha256`: the case without `notes` and `review`. Null in a run made before the field (#303). */
+  content: string | null;
+  /** `sha256`: the whole case. */
+  whole: string | null;
+}
+
+/** The hashes a run's manifest.yaml records per case, for each case in its rows or its manifest; null ones where it
+ * records none, or cannot be read. */
+function caseHashes(runDir: string, results: PyDict): Map<string, CaseHashes> {
+  const out = new Map<string, CaseHashes>();
+  const rows = get(results, "cases");
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const id = isDict(row) ? get(row, "case_id") : null;
+    if (typeof id === "string") out.set(id, { content: null, whole: null });
+  }
+  const path = osPath.join(runDir, "manifest.yaml");
+  if (!osPath.isfile(path)) return out;
+  let listed: JsonValue = null;
+  try {
+    const manifest = loads(decodeTextFile(readFileSync(path)));
+    listed = isDict(manifest) ? get(manifest, "cases") : null;
+  } catch {
+    return out; // An unreadable manifest.yaml is --verify's to report.
+  }
+  const text = (value: JsonValue): string | null => (typeof value === "string" && value ? value : null);
+  for (const entry of Array.isArray(listed) ? listed : []) {
+    const id = isDict(entry) ? get(entry, "id") : null;
+    if (!isDict(entry) || typeof id !== "string") continue;
+    out.set(id, { content: text(get(entry, "content_sha256")), whole: text(get(entry, "sha256")) });
+  }
+  return out;
+}
+
+interface CaseChanges {
+  changed: string[];
+  maybe: string[];
+  added: string[];
+  /** The cases with a baseline that could not be compared, and the runs whose manifest gives no hash for one. */
+  unchecked: string[];
+  unhashed: string[];
+}
+
+/** The cases of this run that are not the baseline's, though both runs carry one `dataset_version` (#303). Listed, never
+ * gating: a hash says that a case was edited, not whether the edit weakened it. Matched by id, so order says nothing; a
+ * baseline case this run lacks may only be unselected, and is not mentioned. A run made before `content_sha256` has the
+ * whole case's hash alone: an equal one proves the case unchanged, a different one may be a note's. */
+function caseChanges(results: PyDict, baseline: Baseline): CaseChanges {
+  const out: CaseChanges = { changed: [], maybe: [], added: [], unchecked: [], unhashed: [] };
+  const mine = caseHashes(baseline.run_dir, results);
+  const unhashed = new Set<string>();
+  const rows = (Array.isArray(get(results, "cases")) ? get(results, "cases") as JsonValue[] : [])
+    .filter((row): row is PyDict => isDict(row) && typeof get(row, "case_id") === "string");
+  // Passing first: a long list is cut in the text, and a weakened case that passes is the one nothing else names.
+  const passing = (row: PyDict): boolean => get(row, "verdict") === PASS;
+  for (const row of [...rows.filter(passing), ...rows.filter((r) => !passing(r))]) {
+    const id = get(row, "case_id") as string;
+    const now = mine.get(id) as CaseHashes;
+    let [found, changed, maybe, unchecked] = [false, false, false, false];
+    for (const { run, hashes } of baseline.cases) {
+      const then = hashes.get(id);
+      if (then === undefined) continue;
+      found = true;
+      if (then.content !== null && now.content !== null) changed ||= then.content !== now.content;
+      else if (then.whole !== null && now.whole !== null) maybe ||= then.whole !== now.whole;
+      else {
+        unchecked = true;
+        unhashed.add(then.whole === null ? run : pyStr(get(results, "run_id")));
+      }
+    }
+    const text = asData(`${id} (${pyStr(get(row, "verdict"))})`);
+    if (!found) out.added.push(text);
+    else if (changed) out.changed.push(text);
+    else if (maybe) out.maybe.push(text);
+    else if (unchecked) out.unchecked.push(text);
+  }
+  out.unhashed = [...unhashed];
+  return out;
 }
 
 /** load_baselines: the baseline runs' trials, or exit 2 on a baseline that cannot be one. */
@@ -566,6 +648,7 @@ export function loadBaselines(paths: string[], results: PyDict, verify: boolean,
   const runs: string[] = [];
   const trials = new Map<string, Trial[]>();
   const unscored = new Set<string>();
+  const cases: Baseline["cases"] = [];
   const warnings: string[] = [];
   for (const path of paths) {
     const baseDir = resolveBaseline(path);
@@ -620,9 +703,10 @@ export function loadBaselines(paths: string[], results: PyDict, verify: boolean,
         if (repeats.some(([verdict]) => verdict === UNSCORED)) unscored.add(caseId);
       }
     }
+    cases.push({ run: runId, hashes: caseHashes(baseDir, base) });
     runs.push(runId);
   }
-  return { runs, trials, unscored, warnings, run_dir: currentDir };
+  return { runs, trials, unscored, cases, warnings, run_dir: currentDir };
 }
 
 /** standing: a case's standing in the baseline, from its pass/fail trials. */
@@ -766,6 +850,12 @@ function baselineReasons(results: PyDict, gating: Int, baseline: Baseline): [str
   facts.set("failing_excused", g("failing"));
   facts.set("lost_verdicts", lost);
   facts.set("lost_verdicts_excused", excused);
+  const changes = caseChanges(results, baseline);
+  facts.set("changed_cases", changes.changed);
+  facts.set("maybe_changed_cases", changes.maybe);
+  facts.set("new_cases", changes.added);
+  facts.set("unchecked_cases", changes.unchecked);
+  facts.set("unchecked_runs", changes.unhashed);
   facts.set("min_trials", counts.length > 0 ? Math.min(...counts) : 0);
   facts.set("warnings", baseline.warnings);
   return [reasons, facts];
@@ -994,6 +1084,22 @@ function baselineLines(facts: PyDict<unknown>): string[] {
   ] as const) {
     if (list(key).length > 0) lines.push(`  ${label}: ` + capped(list(key)).join("; "));
   }
+  for (const [label, key] of [
+    ["changed since the baseline while dataset_version did not (listed, not gating), so the two runs' verdicts answer " +
+      "different questions; if the edit is meant, bump it and re-pin", "changed_cases"],
+    ["may have changed since the baseline (listed, not gating): a run made before evalup recorded a hash without notes " +
+      "and review cannot tell an edited note from an edited expectation; compare the cases, or re-pin",
+      "maybe_changed_cases"],
+    ["not in the baseline (new, or not selected there)", "new_cases"],
+  ] as const) {
+    if (list(key).length > 0) lines.push(`  ${list(key).length} case(s) ${label}: ` + capped(list(key), LISTED_SHOWN).join("; "));
+  }
+  if (list("unchecked_cases").length > 0) {
+    lines.push(
+      `  cannot tell whether ${list("unchecked_cases").length} case(s) changed since the baseline: no case hash in the ` +
+        `manifest.yaml of ${list("unchecked_runs").join(", ")}`,
+    );
+  }
   const minTrials = get(base, "min_trials") as number;
   if (minTrials > 0 && minTrials < 3) {
     // One lucky pass reads as "reliable". Said, not refused: a k = 1 baseline is what most suites have.
@@ -1050,6 +1156,13 @@ export function render(
   if (excused) {
     // Same reason as above: an excused failure is still a failure.
     verdict += ` (${excused} gating failure(s) excused by the baseline:` + " flaky or already failing there)";
+  }
+  if (base) {
+    // Same reason: a weakened case passes, so nothing else on this line or in the counts names it (#303).
+    const changed = (get(base, "changed_cases") as string[]).length;
+    const maybe = (get(base, "maybe_changed_cases") as string[]).length;
+    if (changed) verdict += ` (${changed} case(s) changed since the baseline)`;
+    if (maybe) verdict += ` (${maybe} case(s) may have changed since the baseline)`;
   }
   const f = (key: string): string => pyStr(get(facts, key));
   const lines = [
@@ -1191,7 +1304,8 @@ export function main(argv: string[]): number {
       "not gating; a gating case that passed them all and got " +
       "no pass or fail now closes too, unless it was " +
       "skipped, is an infra case, rests on a switched-off layer, or " +
-      "was unscored in some baseline repeat",
+      "was unscored in some baseline repeat; a case edited since " +
+      "the baseline (notes and review aside) is listed, not gating",
   });
   ap.addArgument("--min-pass-rate", {
     type: "float",

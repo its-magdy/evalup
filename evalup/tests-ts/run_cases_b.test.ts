@@ -339,6 +339,7 @@ describe("TestOutputTree", () => {
     assertEqual((getIn(manifest, "plan_sha256") as string).length, 64);
     assertEqual((getIn(manifest, "cases") as JsonValue[]).map((c) => getIn(c, "id")), ["c-0001"]);
     assertEqual((getIn(manifest, "cases", 0, "sha256") as string).length, 64);
+    assertEqual((getIn(manifest, "cases", 0, "content_sha256") as string).length, 64);
     assertFalse(getIn(manifest, "traces", "collected"));
     assertIn("trajectory", getIn(manifest, "traces", "disabled_layers"));
     // D1: JSON bytes in a .yaml file, so `yq -r '.run_id'` still reads it.

@@ -11,13 +11,18 @@ session (a relay, headless) or canaries are to be chosen. Review *before* accept
 - **The case hash** (`manifest.yaml`'s `cases[].sha256`) is the SHA-256 of
   the whole case as `convert_suite.ts` read it: **every field, `notes` and
   `review` included**. Nothing is left out, so a note-only edit changes it.
+  `content_sha256` beside it leaves those two out: exactly the fields the
+  bump rule below exempts.
 - **`dataset_version`** is the integer in `datasets/dataset.yaml`. No script
   derives it from the hashes: `make_plan.ts` copies it into the plan, and
   the baseline diff refuses a pair whose two values differ. It never refuses
   on a hash.
-- **`run_history.ts`** is the one reader of the hashes: the same case id with
-  a different hash inside one `dataset_version` is reported as
-  `content_changed_at`.
+- **`gate.ts --baseline`** lists each case whose `content_sha256` is not the
+  baseline's: an edit made without the bump. It never closes on one, so a
+  weakened case that passes is named, not blocked: read the list. Against a
+  baseline without that hash it says "may have changed".
+- **`run_history.ts`** reads `sha256`: the same case id with a different hash
+  inside one `dataset_version` is reported as `content_changed_at`.
 
 **The bump rule.** Bump `dataset_version` by one for an edit to any case
 field except `notes` and `review` (`input`, `expect`, `split`, `gating`,

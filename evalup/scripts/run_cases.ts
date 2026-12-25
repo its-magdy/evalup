@@ -457,6 +457,12 @@ export function sha256Of(obj: unknown): string {
   return createHash("sha256").update(canonicalJson(obj)).digest("hex");
 }
 
+/** A case's hash without its top-level `notes` and `review`, the two fields whose edit changes no verdict and needs no
+ * `dataset_version` bump (label-lifecycle.md). `gate --baseline` compares it (#303). */
+export function contentSha256Of(case_: Dict): string {
+  return sha256Of(new PyDict<unknown>([...case_.entries()].filter(([key]) => key !== "notes" && key !== "review")));
+}
+
 /** plan_sha256_of: the `plan_sha256` the manifest records for this plan as read from its file, or null for a plan
  * the runner would refuse. */
 export function planSha256Of(plan: unknown): string | null {
@@ -2745,6 +2751,7 @@ export class Runner {
       ["dataset_version", aget(extra, "dataset_version")],
       ["cases", (sub(this.plan, "cases") as Dict[]).map((case_) => new PyDict<unknown>([
         ["id", sub(case_, "id")], ["set", sub(this.plan, "selecting_split")], ["sha256", sha256Of(case_)],
+        ["content_sha256", contentSha256Of(case_)],
       ]))],
       ["app", aget(extra, "app")],
       ["prompt_snapshot_hashes", aget(extra, "prompt_snapshot_hashes")],

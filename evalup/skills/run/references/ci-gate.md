@@ -88,6 +88,12 @@ takes `authz` and a route read from the trace), or that some baseline
 repeat also left unscored. A layer that is on but could not be read, as when
 the app reuses a trace id, is a loss and closes. A case this run did not select has no row and
 is not mentioned.
+It also lists, never closing on them, the cases edited since the baseline
+without a `dataset_version` bump (an edit to `notes` or `review` is not one,
+nor is a reordered key or case) and the cases the baseline does not have. A
+weakened expectation passes, so read that list: the verdict line counts it.
+A baseline made by evalup 0.6.0 or older has no hash that leaves notes out, so an
+edited case there "may have changed".
 "Reliable" means it passed every baseline trial (a trial is one repeat), so
 a case that fails one run in seven can pass a k = 3 baseline's three and
 then gate: pass several `--baseline` runs to see it as flaky. `--min-pass-rate R`

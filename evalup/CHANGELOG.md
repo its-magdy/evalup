@@ -65,6 +65,20 @@ says when a release bumps it.
   `--json` gains `scored_share`, `scored_share_cases` and `min_scored_share`,
   and under `baseline` `lost_verdicts` and `lost_verdicts_excused`;
   its `min_trials` now covers the cases that lost their verdict too.
+- **`gate --baseline` lists the cases edited since the baseline** (#303). With
+  a case weakened to accept a wrong reply and no `dataset_version` bump, the
+  gate printed a bare PASS. It now names each case whose content is not the
+  baseline's, counts them on the verdict line, and names the cases the
+  baseline does not have. It never closes on one: a hash shows an edit, not
+  whether it weakened the case. Edited `notes` or `review` and reordered keys
+  or cases are not listed. No exit code changes, and a `dataset_version` that
+  differs is still refused (exit 2).
+  - `manifest.yaml` records a `content_sha256` per case. A baseline made by
+    0.6.0 or older has none and still works: an edited case there is listed as
+    one that "may have changed", since the edit may be to a note. Re-pin to
+    tell them apart.
+  - `--json` gains, under `baseline`, `changed_cases`, `maybe_changed_cases`,
+    `new_cases`, `unchecked_cases` and `unchecked_runs`.
 - **The docs say what `validate-cases --adapter` does to a CI job** (#332).
   The workflow template and both written recipes have passed it since 0.6.0.
   A workflow copied from an earlier release does not: once its `EVALUP_REF`

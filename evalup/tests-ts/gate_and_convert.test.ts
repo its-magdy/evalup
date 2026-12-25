@@ -33,6 +33,7 @@ import { pyRepr, pyStr, readText, sortedStrs, split, splitlines } from "../scrip
 import { SCORING_VERSION } from "../scripts/_common.ts";
 import { answerUnchecked, asData, runnerDiagnostic } from "../scripts/gate.ts";
 import { RECORDED_EXTRA, gitState } from "../scripts/make_plan.ts";
+import { contentSha256Of, sha256Of } from "../scripts/run_cases.ts";
 import {
   assertEqual,
   assertFalse,
@@ -1070,6 +1071,120 @@ describe("TestBaselineGate", () => {
     assertEqual(rc, 1);
     assertEqual(reasonsOf(payload).length, 1);
     assertIn("infra rate", at(payload, "reasons", 0));
+  });
+
+  /** #303: a case as a plan holds it, from JSON text so that its key order is the text's. */
+  const caseOf = (text: string): PyDict => loads(text) as PyDict;
+  const CASE = '{"id": "a", "input": {"messages": [{"role": "user", "content": "hi"}]}, ' +
+    '"expect": {"answer": {"must_contain": ["9"]}}, "review": {"status": "accepted"}, "notes": "n"}';
+  const edited = (from: string, to: string): PyDict => {
+    assertIn(from, CASE);
+    return caseOf(CASE.replace(from, to));
+  };
+
+  /** Write the manifest.yaml the runner does; `old` leaves `content_sha256` out, as a 0.6.0 run does. */
+  function writeManifest(runDir: string, cases: [string, PyDict][], old = false): string {
+    writeFileSync(join(runDir, "manifest.yaml"), dumps(pd({
+      cases: cases.map(([id, c]) => pd({ id, set: "full", sha256: sha256Of(c), ...(old ? {} : { content_sha256: contentSha256Of(c) }) })),
+    })));
+    return runDir;
+  }
+  const CHANGE_KEYS = ["changed_cases", "maybe_changed_cases", "new_cases", "unchecked_cases", "unchecked_runs"];
+  /** The run's change lists that are not empty. */
+  const changesIn = (payload: JsonValue): Record<string, JsonValue> => Object.fromEntries(
+    CHANGE_KEYS.map((key) => [key, at(payload, "baseline", key)] as const).filter(([, v]) => (v as JsonValue[]).length > 0));
+
+  test("the content hash leaves out a case's own notes and review, and nothing else (#303)", () => {
+    const same = contentSha256Of(caseOf(CASE));
+    assertEqual(contentSha256Of(edited('"notes": "n"', '"notes": "reworded"')), same);
+    assertEqual(contentSha256Of(edited(', "notes": "n"', "")), same);
+    assertEqual(contentSha256Of(edited('"accepted"', '"accepted", "by": "sam"')), same);
+    assertEqual(contentSha256Of(new PyDict([...caseOf(CASE).entries()].reverse())), same);
+    for (const [from, to] of [['["9"]', '["9", "8"]'], ['"hi"', '"hello"'], ['"id": "a"', '"id": "a", "gating": true'],
+      ['["9"]', '["9"], "notes": "x"']] as const) {
+      assertFalse(contentSha256Of(edited(from, to)) === same, to);
+    }
+  });
+
+  test("a weakened case that passes is listed, and the gate stays open (#303)", async () => {
+    const baseline = writeManifest(seeded(), [["steady", caseOf(CASE)], ["flaky", caseOf(CASE)], ["broken", caseOf(CASE)]]);
+    // Reordered cases, a reordered case and an edited note say nothing; the weakened one is named.
+    const current = writeManifest(writeRun(CURRENT, seededWith([["broken", rep("pass", 3)]])), [
+      ["broken", edited('["9"]', '["9", "sorry"]')],
+      ["flaky", edited('"notes": "n"', '"notes": "m"')],
+      ["steady", new PyDict([...caseOf(CASE).entries()].reverse())],
+    ]);
+    const [rc, payload] = await gate(current, [baseline]);
+    assertEqual(rc, 0, show(payload));
+    assertEqual(changesIn(payload), { changed_cases: ["broken (pass)"] });
+    const [, out] = await runScript("gate.py", "--no-verify", current, "--baseline", baseline);
+    assertIn("(1 case(s) changed since the baseline)", firstLine(out));
+    assertIn("  1 case(s) changed since the baseline while dataset_version did not (listed, not gating)", out);
+    assertIn("bump it and re-pin: broken (pass)", out);
+  });
+
+  test("an unedited suite says nothing about changes, and a changed case that regressed still closes (#303)", async () => {
+    const all = SEEDED.map(([id]): [string, PyDict] => [id, caseOf(CASE)]);
+    const baseline = writeManifest(seeded(), all);
+    const current = writeManifest(writeRun(CURRENT, SEEDED), all);
+    const [, out] = await runScript("gate.py", "--no-verify", current, "--baseline", baseline);
+    assertNotIn("changed", out);
+    assertNotIn("not in the baseline", out);
+    writeRun(CURRENT, seededWith([["steady", rep("fail", 3)]]));
+    writeManifest(current, all.map(([id, c]) => [id, id === "steady" ? edited('["9"]', '["9", "8"]') : c]));
+    const [rc, payload] = await gate(current, [baseline]);
+    assertEqual(rc, 1);
+    assertEqual(changesIn(payload), { changed_cases: ["steady (fail)"] });
+  });
+
+  test("an added case is new and a removed one unmentioned; neither is changed (#303)", async () => {
+    const baseline = writeManifest(seeded(), SEEDED.map(([id]) => [id, caseOf(CASE)]));
+    const current = writeManifest(writeRun(CURRENT, [["steady", rep("pass", 3)], ["added", rep("pass", 3)]]),
+      [["steady", caseOf(CASE)], ["added", caseOf(CASE)]]);
+    const [rc, payload] = await gate(current, [baseline]);
+    assertEqual(rc, 0, show(payload));
+    assertEqual(changesIn(payload), { new_cases: ["added (pass)"] });
+    const [, out] = await runScript("gate.py", "--no-verify", current, "--baseline", baseline);
+    assertIn("  1 case(s) not in the baseline (new, or not selected there): added (pass)", out);
+    assertNotIn("changed", out);
+  });
+
+  test("a baseline from before the content hash still gates, and says what it cannot tell (#303)", async () => {
+    const baseline = writeManifest(seeded(), SEEDED.map(([id]) => [id, caseOf(CASE)]), true);
+    const current = writeManifest(writeRun(CURRENT, SEEDED), [["steady", edited('"notes": "n"', '"notes": "m"')],
+      ["flaky", caseOf(CASE)], ["broken", caseOf(CASE)]]);
+    const [rc, payload] = await gate(current, [baseline]);
+    assertEqual(rc, 0, show(payload));
+    assertEqual(changesIn(payload), { maybe_changed_cases: ["steady (pass)"] });
+    const [, out] = await runScript("gate.py", "--no-verify", current, "--baseline", baseline);
+    assertIn("(1 case(s) may have changed since the baseline)", firstLine(out));
+    assertIn("cannot tell an edited note from an edited expectation", out);
+  });
+
+  test("with no case hash to read the gate says it could not check, and decides as before (#303)", async () => {
+    const baseline = seeded();
+    const current = writeManifest(writeRun(CURRENT, SEEDED), SEEDED.map(([id]) => [id, caseOf(CASE)]));
+    for (const manifest of [null, "not json", "[]", '{"cases": 5}', '{"cases": [5, {"id": 5}, {"id": "steady"}]}']) {
+      if (manifest !== null) writeFileSync(join(baseline, "manifest.yaml"), manifest);
+      const [rc, payload] = await gate(current, [baseline]);
+      assertEqual(rc, 0, show(payload));
+      assertEqual(at(payload, "baseline", "unchecked_runs"), [BASELINE]);
+      assertEqual((at(payload, "baseline", "unchecked_cases") as JsonValue[]).length, 3);
+      const [, out] = await runScript("gate.py", "--no-verify", current, "--baseline", baseline);
+      assertIn("cannot tell whether 3 case(s) changed since the baseline: no case hash in the manifest.yaml of " + BASELINE, out);
+    }
+  });
+
+  test("with several baselines a case is changed when it differs from any that has it (#303)", async () => {
+    const one = writeManifest(writeRun(BASELINE, [["steady", ["pass"]]], 1), [["steady", caseOf(CASE)]]);
+    const two = writeManifest(writeRun("regression-20260901T130000Z", [["steady", ["pass"]], ["late", ["pass"]]], 1),
+      [["steady", edited('["9"]', '["8"]')], ["late", caseOf(CASE)]]);
+    const current = writeManifest(writeRun(CURRENT, [["steady", ["pass"]], ["late", ["pass"]]], 1),
+      [["steady", edited('["9"]', '["8"]')], ["late", caseOf(CASE)]]);
+    for (const order of [[one, two], [two, one]]) {
+      const [, payload] = await gate(current, order);
+      assertEqual(changesIn(payload), { changed_cases: ["steady (pass)"] });
+    }
   });
 
   test("test_rows_that_disagree_with_the_count_close", async () => {
