@@ -159,8 +159,8 @@ What the page does with saved work:
 - **Closing asks** while a label has not been copied or downloaded. If the
   browser refuses to save, the page says so and closing asks for notes too.
 - **Undo** (`u`) takes back the newest label not yet exported, again and
-  again, and puts its note back as a draft, above any note already waiting
-  there. An exported label is corrected by labelling the case again: the later
+  again, and puts its note back as a draft, above a different note already
+  waiting there. An exported label is corrected by labelling the case again: the later
   line wins. A download counts as exported once it is clicked.
 - **A label belongs to the answer it was given for.** If the run is resumed or
   the file overwritten, and a case now shows another answer, its earlier label

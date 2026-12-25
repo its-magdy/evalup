@@ -1,6 +1,6 @@
-// Generate a self-contained static HTML trace/annotation viewer: a 1:1 port of build_review_viewer.py
-// (docs/ts-port-handoff.md, stage 2b-E). The Python module's docstring is the documentation (and its --help text);
-// each function here names its Python twin.
+// Generate a self-contained static HTML trace/annotation viewer. The loading is a 1:1 port of build_review_viewer.py
+// (docs/ts-port-handoff.md, stage 2b-E), and a function that names a Python twin follows it; what the page shows and
+// saves has moved on since (#314, #315).
 //
 // Where the port differs in form, not in result:
 //   - pathlib is written out below (TypeScript only): the parts of PurePosixPath the script reads (str, name,
@@ -8,7 +8,7 @@
 //     fnmatch's interior `*` is an atomic group, which _pyre refuses, so the translated pattern is matched by its
 //     pieces: each one-character piece through _pyre, the `*`s by the atomic group's own rule (the earliest match
 //     of the fixed run that follows, never revisited).
-//   - CSS, JS, PAGE and EMPTY_PAGE are the Python's text verbatim (String.raw). A backtick, and every non-ASCII
+//   - CSS, JS, PAGE and EMPTY_PAGE are String.raw. A backtick, and every non-ASCII
 //     character, is written as an interpolation (${"`"}, ${"—"}): Bun turns non-ASCII template text into a \u
 //     escape, which String.raw keeps as six characters.
 import { createHash } from "node:crypto";
@@ -1305,7 +1305,8 @@ const JS = String.raw`
   // the reviewer did not see.
   var STORE = 'evalup_review:v1:' + raw.run_key;
   var byKey = Object.create(null);
-  records.forEach(function (r) { byKey[r.record_key] = r; });
+  var order = Object.create(null);
+  records.forEach(function (r, i) { byKey[r.record_key] = r; order[r.record_key] = i; });
 
   function str(v) { return typeof v === 'string' ? v : ''; }
   function cleanStore(s) {
@@ -1354,6 +1355,7 @@ const JS = String.raw`
     try {
       localStorage.setItem(STORE, JSON.stringify(session));
       storageOk = true;
+      lastRead = cleanStore(session);
       refused = [];
     } catch (e) { storageOk = false; }
   }
@@ -1598,9 +1600,33 @@ const JS = String.raw`
       wireUndo();
       return;
     }
-    mainEl.innerHTML = renderEarlier(r) + r.detail_html + buildAnnobar(r);
-    fillBoxes(r);
+    mainEl.innerHTML = '<div id="earlier"></div>' + r.detail_html + buildAnnobar();
     wireAnnobar(r);
+    renderState(r);
+  }
+  // The saved work changed, not the case: everything but the case itself, so
+  // that what the reviewer opened, scrolled to or is typing in stays.
+  function refresh() {
+    if (!shown) { render(); return; }
+    relist();
+    renderTaxonomy();
+    renderUnmatched();
+    renderState(shown);
+  }
+  function renderState(r) {
+    fillBoxes(r);
+    var existing = latest[r.trace_id];
+    document.getElementById('label-state').innerHTML = (!existing ? '' :
+        '<span class="stat">current label: <b>' + escapeHtml(existing.label) +
+        '</b> by <bdi>' + escapeHtml(existing.reviewer || '?') + '</bdi></span>') + undoButton();
+    wireUndo();
+    document.getElementById('earlier').innerHTML = renderEarlier(r);
+    var discard = document.getElementById('btn-discard');
+    if (discard) discard.addEventListener('click', function () {
+      update(function (s) { dropEarlier(s, r); });
+      refresh();
+    });
+    renderDraftNote(r);
   }
   function fillBoxes(r) {
     var noted = draftOf(r) || latest[r.trace_id] || {};
@@ -1611,8 +1637,8 @@ const JS = String.raw`
     });
   }
   function relist() {
-    var at = visible().indexOf(shown);
-    if (at !== -1) cur = at;
+    // Its place, or, when it is not in the list, the place it would have.
+    if (shown) cur = visible().filter(function (r) { return order[r.record_key] < order[shown.record_key]; }).length;
     renderList();
   }
   // The case at the reviewer's place in the list.
@@ -1622,18 +1648,14 @@ const JS = String.raw`
     show(vis[cur] || null);
   }
 
-  function buildAnnobar(r) {
-    var existing = latest[r.trace_id];
-    var labelNote = existing ?
-        ('<span class="stat">current label: <b>' + escapeHtml(existing.label) +
-         '</b> by <bdi>' + escapeHtml(existing.reviewer || '?') + '</bdi></span>') : '';
+  function buildAnnobar() {
     return '' +
       '<div class="annobar">' +
       '  <div class="row1">' +
       '    <button class="pass-btn" id="btn-pass" title="hotkey: p">Pass (p)</button>' +
       '    <button class="fail-btn" id="btn-fail" title="hotkey: f">Fail (f)</button>' +
       '    <input type="text" id="category" dir="auto" list="category-options" placeholder="category (optional; leave blank at first)" style="max-width:260px">' +
-      '    ' + labelNote + undoButton() +
+      '    <span id="label-state"></span>' +
       '  </div>' +
       '  <textarea id="critique" dir="auto" placeholder="Your note: why it passes or fails, what was wrong ${"—"} press c to write"></textarea>' +
       '  <div class="stat" id="draft-note"></div>' +
@@ -1646,13 +1668,6 @@ const JS = String.raw`
     ['critique', 'category'].forEach(function (id) {
       document.getElementById(id).addEventListener('input', function () { keepDraft(r); });
     });
-    var discard = document.getElementById('btn-discard');
-    if (discard) discard.addEventListener('click', function () {
-      update(function (s) { dropEarlier(s, r); });
-      show(r);
-    });
-    renderDraftNote(r);
-    wireUndo();
   }
 
   function renderDraftNote(r) {
@@ -1715,7 +1730,7 @@ const JS = String.raw`
     update(function (s) {
       for (var i = s.labels.length - 1; i >= 0; i--) {
         var x = s.labels[i];
-        if (x.key === l.key && x.ts === l.ts && x.label === l.label) { s.labels.splice(i, 1); break; }
+        if (labelId(x) === labelId(l)) { s.labels.splice(i, 1); break; }
       }
       var d = s.drafts[l.key] || { category: '', critique: '' };
       var both = { case_id: l.case_id, category: d.category || l.category,
@@ -1731,8 +1746,9 @@ const JS = String.raw`
     if (old.category && now.category && old.category !== now.category) {
       before = '[' + old.category + '] ' + before;
     }
-    if (now.critique.indexOf(before) !== -1) return now.critique;
-    if (before.indexOf(now.critique) !== -1) return before;
+    // One text that was added to or cut short is one note, not two.
+    if (now.critique.indexOf(before) === 0 || now.critique.split('\n').indexOf(before) !== -1) return now.critique;
+    if (before.indexOf(now.critique) === 0) return before;
     return before + '\n' + now.critique;
   }
   function undoButton() {
@@ -1775,16 +1791,16 @@ const JS = String.raw`
     if (filterByMouse) filterEl.blur();
   });
 
+  function labelId(l) { return JSON.stringify([l.key, l.ts, l.label]); }
   // Marks exactly the labels the box held, so one saved by another tab in the
   // meantime still counts as not exported.
   function markExported(labels) {
     var sent = Object.create(null);
-    function id(l) { return JSON.stringify([l.key, l.ts, l.label]); }
-    labels.forEach(function (l) { sent[id(l)] = true; });
+    labels.forEach(function (l) { sent[labelId(l)] = true; });
     update(function (s) {
-      s.labels.forEach(function (l) { if (sent[id(l)]) l.exported = true; });
+      s.labels.forEach(function (l) { if (sent[labelId(l)]) l.exported = true; });
     });
-    show(shown);
+    refresh();
   }
   document.getElementById('copy-btn').addEventListener('click', function () {
     var labels = pageLabels();
@@ -1814,10 +1830,20 @@ const JS = String.raw`
     if (!window.confirm((waiting ? waiting + ' label(s) are NOT exported and will be lost.\n' : '') +
         'Delete the ' + session.labels.length + ' label(s) and ' + notes +
         ' unlabelled note(s) this browser keeps for this run? This cannot be undone.')) return;
-    update(function (s) { s.labels = []; s.drafts = Object.create(null); });
-    if (storageOk) localStorage.removeItem(STORE);
+    // Only what the question counted: refused now and tried again later, it
+    // must not take work another tab saved in between.
+    var gone = Object.create(null);
+    session.labels.forEach(function (l) { gone[labelId(l)] = true; });
+    var keys = Object.keys(session.drafts);
+    update(function (s) {
+      s.labels = s.labels.filter(function (l) { return !gone[labelId(l)]; });
+      keys.forEach(function (k) { delete s.drafts[k]; });
+    });
+    if (storageOk && !session.labels.length && !Object.keys(session.drafts).length) {
+      localStorage.removeItem(STORE);
+    }
     rebuild();
-    show(shown);
+    refresh();
   });
 
   window.addEventListener('beforeunload', function (e) {
@@ -1834,11 +1860,7 @@ const JS = String.raw`
     if (e.key !== STORE && e.key !== null) return;
     load();
     rebuild();
-    var at = document.activeElement;
-    if (at && (at.id === 'critique' || at.id === 'category')) {
-      relist(); renderTaxonomy(); fillBoxes(shown); renderDraftNote(shown);
-    }
-    else { show(shown); }
+    refresh();
   });
 
   document.addEventListener('keydown', function (e) {

@@ -177,6 +177,74 @@ describe("notes and labels are kept", () => {
     }
   });
 
+  test("the undo button names the label it takes back, whatever another tab did", () => {
+    const one = open();
+    const two = open();
+    one.key("p");
+    one.el("critique").focus();
+    two.key("j");
+    two.key("j");
+    two.key("f");
+    one.otherTabWrote([...storage.items.keys()][0] as string);
+    expect(one.el("label-state").innerHTML).toContain("Undo fail on c (u)");
+    one.el("btn-undo").click();
+    expect(labels(one)).toEqual([["a", "pass", ""]]);
+  });
+
+  test("a case another tab gives back is in the pane again", () => {
+    const one = open();
+    one.el("filter").value = "unannotated";
+    one.el("filter").fire("change");
+    for (let i = 0; i < 3; i++) one.key("p");
+    expect(one.el("main").innerHTML).toContain("No cases match");
+    open().key("u");
+    one.otherTabWrote([...storage.items.keys()][0] as string);
+    expect(one.selected).toBe(0);
+    one.key("f");
+    expect(labels(one).at(-1)).toEqual(["c", "fail", ""]);
+  });
+
+  test("two labels from another tab make j skip nothing", () => {
+    const one = open(["a", "b", "c", "d"].map((case_id) => ({ case_id, verdict: "pass" })));
+    one.el("filter").value = "unannotated";
+    one.el("filter").fire("change");
+    one.key("j");
+    const two = ReviewPage.open(join(tmp, "page.html"), storage);
+    const key = "evalup_review";
+    const wrote = (): void => { one.otherTabWrote([...storage.items.keys()].find((k) => k.startsWith(key)) as string); };
+    two.key("j");
+    two.key("p");
+    wrote();
+    two.key("k");
+    two.key("k");
+    two.key("p");
+    wrote();
+    one.key("j");
+    expect(one.el("main").innerHTML).toContain("<bdi>c</bdi>");
+  });
+
+  test("a refused clear, tried again later, spares what another tab saved since", () => {
+    const one = open();
+    one.key("f");
+    storage.mode = "full";
+    one.el("clear-btn").click();
+    storage.mode = "ok";
+    const two = open();
+    two.key("j");
+    two.key("p");
+    one.type("critique", "n");
+    expect(labels(open())).toEqual([["b", "pass", ""]]);
+  });
+
+  test("a store that stops being readable takes nothing off the page", () => {
+    const p = open();
+    p.type("critique", "kept");
+    p.key("f");
+    storage.mode = "blocked";
+    p.key("p");
+    expect(labels(p)).toEqual([["a", "fail", "kept"], ["b", "pass", ""]]);
+  });
+
   test("two tabs on one case see each other's note", () => {
     const one = open();
     const two = open();
@@ -230,7 +298,7 @@ describe("notes and labels are kept", () => {
       .replaceAll('"case_id":"a"', `"case_id":${JSON.stringify(XSS)}`));
     p = open();
     const html = (): string => [...p.nodes.values(), ...p.rows].map((e) => e.innerHTML).join("\n");
-    expect(p.el("main").innerHTML).toContain("&lt;img");
+    expect(html()).toContain("&lt;img");
     expect(html()).not.toContain(XSS);
     for (const bad of ["not json", "[]", "3", "null", '{"labels":3,"drafts":[1,null]}',
       '{"labels":[null,{"label":"pass"},{"key":"k","label":"maybe"}],"drafts":{"__proto__":7}}']) {
@@ -264,6 +332,31 @@ describe("notes and labels are kept", () => {
 });
 
 describe("closing and exporting", () => {
+  test("exporting leaves the case as it is read: nothing closed, nothing scrolled", async () => {
+    const p = open();
+    p.key("f");
+    const html = p.el("main").innerHTML;
+    const box = p.el("critique");
+    p.el("main").scrollTop = 300;
+    p.el("download-btn").click();
+    p.el("copy-btn").click();
+    await Bun.sleep(0);
+    expect(p.el("main").scrollTop).toBe(300);
+    expect(p.el("critique")).toBe(box);
+    expect(p.el("main").innerHTML).toBe(html);
+    expect(p.nodes.has("btn-undo")).toBe(false);
+  });
+
+  test("clearing under an emptied filter shows a case again", () => {
+    const p = open();
+    p.el("filter").value = "unannotated";
+    p.el("filter").fire("change");
+    for (let i = 0; i < 3; i++) p.key("p");
+    p.el("clear-btn").click();
+    p.key("f");
+    expect(labels(p)).toEqual([["a", "fail", ""]]);
+  });
+
   test("the hotkeys work after a copy", async () => {
     const p = open();
     for (const mode of ["ok", "refused"] as const) {
@@ -345,7 +438,7 @@ describe("undo", () => {
     p.key("p");
     p = open();
     expect(p.el("btn-undo")).toBeDefined();
-    expect(p.el("main").innerHTML).toContain("Undo pass on b (u)");
+    expect(p.el("label-state").innerHTML).toContain("Undo pass on b (u)");
     p.key("u");
     expect(p.selected).toBe(1);
     expect(p.el("critique").value).toBe("two");
@@ -373,7 +466,8 @@ describe("undo", () => {
   });
 
   test("a note longer or shorter than the undone one is not doubled, and an emptied box is filled again", () => {
-    for (const [now, back] of [["one, and more", "one, and more"], ["on", "one"], ["", "one"]] as const) {
+    for (const [now, back] of [["one, and more", "one, and more"], ["on", "one"], ["", "one"],
+      ["not one, my mistake", "one\nnot one, my mistake"]] as const) {
       storage = new Storage();
       const p = open(CASES.slice(0, 1));
       p.type("critique", "one");
@@ -411,7 +505,7 @@ describe("undo", () => {
     p.key("p");
     p.key("f");
     p.key("u");
-    expect(p.el("main").innerHTML).toContain("current label: <b>pass</b>");
+    expect(p.el("label-state").innerHTML).toContain("current label: <b>pass</b>");
   });
 
   test("an exported label is corrected by a later one, not taken back", () => {
@@ -460,13 +554,13 @@ describe("saved work belongs to one run, and to the answer it was given for", ()
     p = open(root);
     expect(p.exported).toEqual([]);
     expect(p.closing()).toBe(false);
-    expect(p.el("main").innerHTML).toContain("You reviewed an earlier answer of this case");
+    expect(p.el("earlier").innerHTML).toContain("You reviewed an earlier answer of this case");
     expect(p.el("critique").value).toBe("should be 7");
     expect(p.el("unmatched").innerHTML).toContain("about gone");
     p.key("p");
     expect(labels(p)).toEqual([["a", "pass", "should be 7"]]);
     p.key("k");
-    expect(p.el("main").innerHTML).not.toContain("earlier answer");
+    expect(p.el("earlier").innerHTML).not.toContain("earlier answer");
   });
 
   test("undoing the new label brings the earlier one back, its note with it", () => {
@@ -478,11 +572,11 @@ describe("saved work belongs to one run, and to the answer it was given for", ()
     p = open(root);
     p.type("critique", "hm");
     p.key("p");
-    expect(p.el("main").innerHTML).not.toContain("earlier answer");
+    expect(p.el("earlier").innerHTML).not.toContain("earlier answer");
     p.key("u");
     expect(p.el("critique").value).toBe("hm");
-    expect(p.el("main").innerHTML).toContain("<b>fail</b>: <bdi>should be 7</bdi>");
-    expect(open(root).el("main").innerHTML).toContain("should be 7");
+    expect(p.el("earlier").innerHTML).toContain("<b>fail</b>: <bdi>should be 7</bdi>");
+    expect(open(root).el("earlier").innerHTML).toContain("should be 7");
   });
 
   test("an earlier label's text is escaped", () => {
@@ -496,7 +590,7 @@ describe("saved work belongs to one run, and to the answer it was given for", ()
     write(join(root, "cases", "a", "answer.txt"), "eight");
     write(join(root, "cases", "gone", "verdict.json"), { case_id: "new", verdict: "pass" });
     p = open(root);
-    for (const id of ["main", "unmatched"]) {
+    for (const id of ["earlier", "unmatched"]) {
       expect(p.el(id).innerHTML.split("&lt;img").length - 1).toBe(2);
       expect(p.el(id).innerHTML).not.toContain(XSS);
     }

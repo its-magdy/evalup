@@ -48,7 +48,11 @@ export class El {
   }
 
   set innerHTML(html: string) {
-    for (const id of idsOf(this.html).keys()) this.page.nodes.delete(id);
+    for (const id of idsOf(this.html).keys()) {
+      const gone = this.page.nodes.get(id);
+      if (gone !== undefined) gone.innerHTML = ""; // and what was written into it since
+      this.page.nodes.delete(id);
+    }
     this.html = html;
     this.children.length = 0;
     this.scrollTop = 0;

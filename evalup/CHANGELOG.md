@@ -25,6 +25,28 @@ says when a release bumps it.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The review page no longer loses a note or records a label nobody gave**
+  (#314). Cmd/Ctrl+F saved `fail` and Cmd/Ctrl+P saved `pass`, as did `f` or
+  `p` in the filter menu; shortcuts now ignore modifier keys, form controls
+  and a held key. Labels and notes are saved in the browser as you work, filed
+  under the run, and never include the app's answers. Closing asks while a
+  label is not exported, `u` undoes the newest such label, and a button clears
+  the saved work. A label saved in the browser is not applied to a case whose
+  answer changed since (one loaded with `-a` still is, by its `case_id`).
+  The export format is unchanged.
+- **The review page shows what a reviewer needs to read** (#315). Every turn of
+  a conversation, not only the last; all of a long text, one click past the
+  first 4,000 characters; each `must_contain`-style check with its outcome,
+  where it said "No expected answer recorded"; and, in the case list, the
+  user's message and the id once. Layers the case has no check for are one
+  line instead of "n/a" badges, the terms are in plain words with a short
+  explanation, the list follows the keyboard, and Arabic or Hebrew mixed with
+  Latin text reads in its own direction. The README no longer lists the page
+  in the run directory: a run does not make it, `evalup build-review-viewer`
+  does.
+
 ## [0.6.0] — 2026-12-25
 
 Pin it in CI with `EVALUP_REF: v0.6.0`. **A security release: upgrade before
