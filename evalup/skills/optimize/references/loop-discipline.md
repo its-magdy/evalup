@@ -50,6 +50,16 @@ noise pair describes the previous champion, so later looks are outside the
 bound. Say so wherever the bound is quoted (`stats.ts` prints it as
 `multi_look_assumptions`).
 
+**Lost cases count against a keep.** An app's 5xx is an infra verdict, so a
+case the edit crashes leaves the pairs: 6 fixed and 4 now returning 500 read
+as P = 0.992. `stats.ts` cannot tell a crash the edit caused from a provider
+outage, so a keep must also hold with every case the champion passed and the
+candidate lost counted as broken (there, P = 0.726: "no evidence"). It only
+withdraws keeps, so the false-keep rates above stay upper bounds. The price: an
+outage during the candidate's run can cost a good edit its look, and one lost
+case that either champion run also lacks withdraws any keep (the noise floor was
+not measured there).
+
 **Multiple-comparisons honesty.** Every holdout look spends validity (garden
 of forking paths). Count looks; force reseal after 5. Re-rolling candidates
 until one passes the gate is the failure mode this prevents. The two champion

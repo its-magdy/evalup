@@ -249,3 +249,9 @@ the Python it was ported from). None of them changes a score.
     `execute_tool` span. The status, the trajectory and the exit code are
     the same. A run adds `trace.tools_untraced` to `verdict.json` and
     `summary.untraced_tools` to `results.json`.
+35. **`stats` and the cases a candidate lost** (#300). A keep must also hold
+    with every case the baseline passed and the candidate did not score counted
+    as broken; otherwise `keep` is false and `no_evidence` says why.
+    `lost_passes` reports them, and `case_attrition_warning` is set for any
+    case the candidate lost, not only above 10%. With none lost, the output is
+    the same.

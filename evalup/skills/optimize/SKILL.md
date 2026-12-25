@@ -398,14 +398,19 @@ clusters and R come from that run.
      It keeps on exact posterior P(improvement) ≥ 0.95 (the default; never
      pass a lower `--bayes-threshold` on the holdout) and delta > 0, and only
      when the noise pair covers every case the candidate changed and the
-     candidate changed more cases than the pair disagrees on; otherwise
+     candidate changed more cases than the pair disagrees on, and only if
+     all that still holds with every case the champion passed and the
+     candidate lost (a 5xx, a timeout, no verdict) counted as broken; otherwise
      `no_evidence` says why — report "no evidence", not a near-miss. Say
      "posterior probability ≥ 0.95"; say "statistically significant" only
      when `sign_test_significant_at_alpha` is true. Surface every caveat key
      rather than a bare "kept": `gate_note` (the sign test
      is not significant), `sub_mde_keep` (the delta is below the run's own
      minimum detectable effect — direction evidenced, SIZE not; never quote
-     the delta as a measured improvement), `no_evidence`, and always the
+     the delta as a measured improvement), `case_attrition_warning` and
+     `lost_passes` (cases the candidate lost: give the count and
+     `p_candidate_better_if_broken`, kept or not, and never open a sealed case
+     to explain one), `no_evidence`, and always the
      looks used (ledger lines of 5) with `multi_look_false_keep_bound` and
      its `multi_look_assumptions` — a model's bound (independent cases, the
      champion the pair measured), never a guarantee.
@@ -430,8 +435,8 @@ clusters and R come from that run.
    the surface and a one-line summary of the change, the training run id
    with its `comparison.json`'s `fixed_by_candidate`/`broken_by_candidate`,
    and when a look was spent the holdout run id with `holdout-gate.json`'s
-   `keep`, `delta`, `p_candidate_better` and `no_evidence`, copied, never
-   recomputed. Close with one line: what this rules out. Write it as
+   `keep`, `delta`, `p_candidate_better`, `lost_passes` and `no_evidence`,
+   copied, never recomputed. Close with one line: what this rules out. Write it as
    `reflection.md` is written, through `evalup write-artifact`. That file set is
    the rejected-attempts log; the session report lists every reverted
    candidate from it.

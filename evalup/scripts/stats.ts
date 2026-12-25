@@ -26,7 +26,7 @@ import {
   scoringKey,
   writeStderr,
 } from "./_common.ts";
-import { type JsonValue, PyDict, type PyKey, dumps, get, pyDict, pyEq, pySorted, truthy } from "./_pyjson.ts";
+import { type JsonValue, PyDict, type PyKey, dumps, get, isDict, pyDict, pyEq, pySorted, truthy } from "./_pyjson.ts";
 import {
   type PyFloat,
   PyOverflowError,
@@ -45,7 +45,7 @@ export const VERDICTS = ["pass", "fail"] as const;
 // Enough ids to start debugging the mismatch by hand, not so many that a run with two disjoint datasets buries the
 // statistics under a case list.
 export const MAX_REPORTED_IDS = 20;
-// Attrition above this fraction of either side is called out in the output.
+// Attrition above this fraction of either side is called out in the output; a case the candidate lost always is.
 export const ATTRITION_WARN_FRACTION = 0.1;
 // The holdout keep bar (issue #36); 0.8 remains an explicit flag for exploratory loops only.
 export const DEFAULT_BAYES_THRESHOLD = 0.95;
@@ -182,6 +182,36 @@ export function keepDecision(
     ];
   }
   return [keep, null];
+}
+
+/** The keep rule again, with the `lost` cases counted as broken: the posterior, and whether it keeps. For a keep on the
+ * pairs only: one more change can lift a no-keep over the noise floor. `noise` is the pairs' own (a lost case adds one
+ * change and at most one disagreement, so a cleared floor stays cleared); `uncovered` counts the lost cases too. */
+export function keepIfLostBroken(
+  fixed: number,
+  broken: number,
+  lost: number,
+  threshold: Flt,
+  noise: number | null = null,
+  uncovered = 0,
+): [number, boolean] {
+  const all = broken + lost;
+  const prob = posteriorProbImprovement(fixed, all);
+  // keepDecision reads only the sign of delta.
+  return [prob, keepDecision(prob, fixed - all, threshold, fixed + all, noise, uncovered)[0]];
+}
+
+/** The case ids the run holding `file` was asked to run, by the manifest.yaml beside it; null when there is none, or
+ * it is not this file's (a scored case it does not list). */
+function plannedCases(file: string, scored: Verdicts): PyDict<true, PyKey> | null {
+  const cases = get(runManifest(osPath.dirname(osPath.realpath(file))) ?? new PyDict<JsonValue>(), "cases");
+  if (!Array.isArray(cases)) return null;
+  const planned = new PyDict<true, PyKey>();
+  for (const c of cases) {
+    const id = isDict(c) ? get(c, "id") : null;
+    if (typeof id === "string") planned.set(id, true);
+  }
+  return [...scored.keys()].every((id) => planned.has(id)) ? planned : null;
 }
 
 /** One smallest_keeps row. */
@@ -582,6 +612,13 @@ export function main(argv: string[]): number {
   // Attrition is REPORTED, never silently absorbed (stats.py says why).
   const baseOnly = sortedIds(keysWhere(base, cand, false));
   const candOnly = sortedIds(keysWhere(cand, base, false));
+  // What the candidate LOST: the baseline scored it, the candidate's run did not. Both holdout runs are of one sealed
+  // set, so there (--noise-floor) every missing case is lost. Elsewhere a run may select fewer cases on purpose (a
+  // targeted or --single-turn training run): what its manifest never listed is not a loss.
+  const planned = truthy(noiseFloorArg) ? null : plannedCases(candidate as string, cand);
+  const lost = baseOnly.filter((c) => planned === null || planned.has(c));
+  // Of those, only a case the baseline passed can be one the candidate broke.
+  const lostPasses = lost.filter((c) => base.get(c));
 
   const b01 = common.filter((c) => !base.get(c) && cand.get(c)).length; // candidate fixed
   const b10 = common.filter((c) => base.get(c) && !cand.get(c)).length; // candidate broke
@@ -617,7 +654,7 @@ export function main(argv: string[]): number {
 
   const baseDrop = toNumber(trueDiv(baseOnly.length, base.size));
   const candDrop = toNumber(trueDiv(candOnly.length, cand.size));
-  if ((candDrop > baseDrop ? candDrop : baseDrop) > ATTRITION_WARN_FRACTION) {
+  if (lost.length > 0 || (candDrop > baseDrop ? candDrop : baseDrop) > ATTRITION_WARN_FRACTION) {
     out.set(
       "case_attrition_warning",
       `SELECTION BIAS RISK: ${baseOnly.length} of ${base.size} baseline ` +
@@ -640,6 +677,7 @@ export function main(argv: string[]): number {
   let noise: number | null = null;
   let covered = 0;
   let uncovered: PyKey[] = [];
+  let uncoveredLost = 0;
   if (truthy(noiseFloorArg)) {
     const nf = noiseFloorArg as string[];
     const runA = load(nf[0] as string);
@@ -654,8 +692,32 @@ export function main(argv: string[]): number {
     }
     changed = b01 + b10;
     uncovered = common.filter((c) => base.get(c) !== cand.get(c) && !(runA.has(c) && runB.has(c)));
+    uncoveredLost = lostPasses.filter((c) => !(runA.has(c) && runB.has(c))).length;
   }
-  const [keep, noEvidence] = keepDecision(prob, delta, bayesThreshold, changed, noise, uncovered.length);
+  let [keep, noEvidence] = keepDecision(prob, delta, bayesThreshold, changed, noise, uncovered.length);
+  let vetoed = false;
+  if (lostPasses.length > 0) {
+    // The edit may have broken these (a 5xx is an infra verdict, so the pairs cannot show it): a keep must hold even if
+    // it broke them all. It is only ever withdrawn here, so the per-look false-keep rates stay upper bounds.
+    const [probLost, keepLost] = keepIfLostBroken(b01, b10, lostPasses.length, bayesThreshold, noise,
+      uncovered.length + uncoveredLost);
+    vetoed = keep && !keepLost;
+    if (vetoed) {
+      keep = false;
+      const [, clearsBar] = keepIfLostBroken(b01, b10, lostPasses.length, bayesThreshold);
+      noEvidence = `no evidence: ${lostPasses.length} case(s) the baseline passed have no pass or fail in the candidate ` +
+        "run, and the edit may have broken them. Counted as broken, " +
+        (clearsBar ? `${uncoveredLost} of them are not in both champion runs, so the noise floor was not measured there`
+          : `P(candidate better) goes from ${fmt(prob, ".3f")} to ${fmt(probLost, ".3f")}, which does not meet the keep rule`) +
+        "; so this is not kept, whatever the paired cases say";
+    }
+    out.set("lost_passes", pyDict<JsonValue>({
+      cases: lostPasses.length,
+      case_ids: lostPasses.slice(0, MAX_REPORTED_IDS) as JsonValue[],
+      p_candidate_better_if_broken: roundF(probLost, 3),
+      keep_withdrawn: vetoed,
+    }));
+  }
   const floorApplied = truthy(noiseFloorArg) && uncovered.length === 0;
   let rule = `P(candidate better) >= ${pyStr(bayesThreshold)} and delta > 0`;
   if (truthy(noiseFloorArg)) {
@@ -664,6 +726,7 @@ export function main(argv: string[]): number {
       "cases changed (fixed + broken) > the champion's run-to-run " +
       "disagreements";
   }
+  if (lostPasses.length > 0) rule += "; and all of it again with the lost_passes cases counted as broken";
   out.set("method", "bayes-beta exact posterior (all n)");
   out.set("decision_rule", rule);
   out.set("p_candidate_better", roundF(prob, 3));
@@ -768,7 +831,8 @@ export function main(argv: string[]): number {
     );
   }
 
-  if (Math.abs(delta) < mde && !truthy(get(out, "keep"))) {
+  // Not for a keep the lost cases withdrew: a bigger dataset is not what it lacks.
+  if (Math.abs(delta) < mde && !truthy(get(out, "keep")) && !vetoed) {
     if (delta === 0) {
       out.set(
         "advice",

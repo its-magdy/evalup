@@ -27,6 +27,26 @@ says when a release bumps it.
 
 ### Changed
 
+- **A keep no longer ignores the cases an edit broke** (#300). An app's 5xx is
+  an infra verdict, so a case the candidate crashed left the comparison: with
+  6 of 45 sealed cases fixed and 4 that passed now returning 500, `evalup
+  stats` said `keep: true` (P = 0.992) and warned of nothing. A keep must now
+  also hold with every case the baseline passed and the candidate lost counted
+  as broken (there, P = 0.726). If it does not, `keep` is false and
+  `no_evidence` says why, so optimize reverts the edit. A provider outage
+  during the candidate's run can have the same effect. So does one lost case
+  that either champion run also lacks, however large the gain: the noise floor
+  was not measured there, as for any changed case the pair misses.
+  - New `lost_passes` block: how many, up to 20 ids, the recomputed
+    probability, and whether a keep was withdrawn. `case_attrition_warning`
+    now appears when the candidate lost any case, not only above 10%.
+  - `candidate gate` and a run's `comparison.json` follow the same rule. A
+    targeted or `--single-turn` run is not charged for cases it never selected.
+  - **`scoring_version` is still 3**: no case's verdict changes, so no re-pin
+    and no new noise pair. A keep already recorded stands and nothing
+    revisits it. To check one, look for `cases_only_in_baseline` above 0 in
+    its `holdout-gate.json`, then run `evalup stats` on the same files, which
+    spends no look. With no case lost, output and decision are unchanged.
 - **The docs say what `validate-cases --adapter` does to a CI job** (#332).
   The workflow template and both written recipes have passed it since 0.6.0.
   A workflow copied from an earlier release does not: once its `EVALUP_REF`
