@@ -233,5 +233,5 @@ the Python it was ported from). None of them changes a score.
     or 1,024 changed cases Python's `stats` stopped with `OverflowError: int
     too large to convert to float`, as `score-cost --baseline` did from about
     1,026 paired ones and `stats --holdout-power` on a holdout that large.
-    All three now give the exact result, rounded once. Below that every
+    All three now give the exact result. Below that every
     number is the same to the last bit.
