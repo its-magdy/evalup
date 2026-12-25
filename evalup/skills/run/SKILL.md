@@ -299,18 +299,15 @@ beside them with `evalup write-artifact` (see `--help`).
 `regression` runs unattended, and **the LLM is never in the gate
 path**: it produces the run, then a separate tokenless step —
 `evalup gate reports/<run-id>` (or `reports/
---latest --mode regression`) — reads `results.json`, prints a one-screen
-summary and exits 0 open / 1 closed. Run it after every interactive run too:
-the runner's own exit 0 says nothing
-about pass/fail (§3).
+--latest --mode regression`) — exits 0 open / 1 closed. Run it after every
+interactive run too: the runner's own exit 0 says nothing about pass/fail (§3).
+Quote its first line's `X of N case(s) scored`, if any.
 It prints `multi-turn: P/S pass (N conversation(s)); single-turn: P/S pass`
 and a memory warning when the app's memory is `user`-keyed: quote both rates in
 the report, never only the blend. Its canary line reads `canaries 1/2 pass; 1 NOT VERIFIED` when a canary got
 no verdict (infra, or a layer `--layer` disabled): report that as "the
-harness was not verified by that canary", never as a canary failure — a
-failed canary is exit 4. `--require-canaries` closes the gate on it, for a
-release pipeline. Quote its first line's `X of N case(s) scored`, if any.
-That step, the
+harness was not verified by that canary", never as a canary failure (exit 4).
+`--require-canaries` closes the gate on it. That step, the
 `claude -p ... --bare --plugin-dir` invocation, and the two checks that must
 precede trusting either — the session's exit code with `result.is_error`,
 then `system/init`'s plugin load:

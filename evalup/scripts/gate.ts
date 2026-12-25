@@ -635,7 +635,7 @@ function standing(trials: Trial[]): string {
 /** The gating cases that passed every baseline trial and have no pass/fail verdict now (#297), as
  * "<case id> (<why>) [n/n baseline trials passed]": `lost` closes the gate, `excused` is only listed. Excused is a case
  * this run chose not to score or could not: one skipped before it was sent; an infra case, which is --max-infra-rate's
- * (and a repeated 5xx stays infra); one whose every layer that passed in the baseline is switched off for the whole run
+ * (and a repeated 5xx stays infra); one that a baseline trial passed only with a layer switched off for the whole run
  * (summary.unscorable_layers: --layer, the profile's matrix, an adapter with no trace -- never a row that alone reads
  * `unscorable`, as one with a reused trace id does); and one the baseline itself left unscored in some repeat. A case with
  * no row was not selected, and says nothing either way. */
@@ -647,7 +647,12 @@ function lostVerdicts(results: PyDict, baseline: Baseline): { lost: string[]; ex
   const listed = isDict(summary) ? get(summary, "unscorable_layers") : null;
   const offKeys = new Set<unknown>(Array.isArray(listed) ? listed : []);
   const base = (name: string): string => name.slice(name.lastIndexOf(".") + 1); // a conversation's `t1.answer`
-  const isOff = (name: string): boolean => offKeys.has(get(MATRIX_KEY_OF_LAYER, base(name), base(name)));
+  // http and loops score nothing on their own (runner contract SS10's rollup, rule 5).
+  const graded = (name: string): boolean => !["http", "loops"].includes(base(name));
+  const turnOf = (name: string): number => Number(name.startsWith("t") ? name.slice(1, Math.max(1, name.indexOf("."))) : 0);
+  // `loops` has no matrix key, so it is listed only when the whole run read no trace. authz needs one too, and an
+  // unscored route there means the adapter has nowhere else to read it from; neither is in the list.
+  const traceless = offKeys.has("loops");
   const rows = get(results, "cases");
   for (const row of Array.isArray(rows) ? rows : []) {
     if (!isDict(row) || !truthy(get(row, "gating"))) continue;
@@ -656,15 +661,23 @@ function lostVerdicts(results: PyDict, baseline: Baseline): { lost: string[]; ex
     if (verdict === PASS || verdict === FAIL || typeof caseId !== "string") continue;
     const found = baseline.trials.get(caseId) ?? [];
     if (standing(found) !== "reliable") continue;
-    // http and loops score nothing on their own (runner contract SS10's rollup, rule 5).
-    const passed = new Set(found.flatMap(([, , names]) => [...names])
-      .filter((name) => !["http", "loops"].includes(base(name))));
+    const passed = new Set(found.flatMap(([, , names]) => [...names]).filter(graded));
     const now = layersWith(get(row, "layers"), PASS);
+    const unscoredNow = layersWith(get(row, "layers"), UNSCORED);
+    const isOff = (name: string): boolean => offKeys.has(get(MATRIX_KEY_OF_LAYER, base(name), base(name))) ||
+      (traceless && ["authz", "routing"].includes(base(name)) && unscoredNow.has(name));
+    // Without the layers that are off, would this trial still have passed? It needs a graded pass, and a conversation
+    // needs one on its final turn (SS7.1, finalTurnCertifies).
+    const restsOnOff = ([, , names]: Trial): boolean => {
+      const last = Math.max(0, ...[...names].map(turnOf));
+      return [...names].some((name) => graded(name) && isOff(name)) &&
+        ![...names].some((name) => graded(name) && !isOff(name) && turnOf(name) === last);
+    };
     const gone = sortedStrs([...passed].filter((name) => !isOff(name) && !now.has(name)));
     let why: string | null = null;
     if (verdict === SKIPPED || INFRA_VERDICTS.includes(verdict as string)) why = verdict as string;
-    else if (passed.size > 0 && [...passed].every(isOff)) {
-      why = `switched off in this run: ${sortedStrs([...passed]).join(", ")}`;
+    else if (found.some(restsOnOff)) {
+      why = `switched off in this run: ${sortedStrs([...passed].filter(isOff)).join(", ")}`;
     } else if (baseline.unscored.has(caseId)) why = "unscored in some baseline repeat too";
     const text = `${caseId} (${why ?? (gone.length > 0 ? `no verdict on ${gone.join(", ")}` : pyStr(verdict))}) ` +
       `[${found.length}/${found.length} baseline trials passed]`;
@@ -1177,7 +1190,7 @@ export function main(argv: string[]): number {
       "one flaky or already failing there is reported, " +
       "not gating; a gating case that passed them all and got " +
       "no pass or fail now closes too, unless it was " +
-      "skipped, is an infra case, has only switched-off layers, or " +
+      "skipped, is an infra case, rests on a switched-off layer, or " +
       "was unscored in some baseline repeat",
   });
   ap.addArgument("--min-pass-rate", {

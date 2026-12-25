@@ -966,6 +966,38 @@ describe("TestBaselineGate", () => {
     assertEqual(at(payload, "baseline", "min_trials"), 1);
   });
 
+  test("a case that rests on a switched-off layer is excused, conversations and trace-less runs included (#297)", async () => {
+    type Layers = Record<string, string>;
+    /** One k = 1 run of case `c` with these layers, beside a passing one, and these layers off for the run. */
+    const one = (runId: string, verdict: string, layers: Layers, off: string[] = []): string => {
+      const path = writeRun(runId, [["c", [verdict]], ["ok", ["pass"]]], 1, { summary: { unscorable_layers: off } });
+      const doc = loads(readText(join(path, "results.json"))) as PyDict;
+      (at(doc, "cases", 0) as PyDict).set("layers", pd(layers) as JsonValue);
+      writeFileSync(join(path, "results.json"), dumps(doc));
+      return path;
+    };
+    const talk = { "t1.http": "pass", "t1.answer": "pass", "t2.http": "pass", "t2.routing": "pass" };
+    const TRACELESS = ["cost_latency", "loops", "tool_selection", "trajectory"];
+    // [label, baseline layers, layers now, off now, the excuse or null for a closed gate]
+    const cases: [string, Layers, Layers, string[], string | null][] = [
+      ["a conversation whose final turn is graded by the layer off", talk, { ...talk, "t2.routing": "unscorable" },
+        ["routing"], "t2.routing"],
+      ["the final turn's own layer is on", { ...talk, "t2.answer": "pass" },
+        { ...talk, "t2.routing": "unscorable", "t2.answer": "unscored" }, ["routing"], null],
+      ["authz on a trace-less run", { http: "pass", authz: "pass" }, { http: "pass", authz: "unscored" }, TRACELESS, "authz"],
+      ["a route read from the trace", { routing: "pass" }, { routing: "unscored" }, TRACELESS, "routing"],
+      ["authz with a trace", { http: "pass", authz: "pass" }, { http: "pass", authz: "unscored" }, [], null],
+      ["an answer on a trace-less run", { answer: "pass" }, { answer: "unscored" }, TRACELESS, null],
+      ["a final turn never reached on a trace-less run", talk, { "t1.http": "pass", "t1.answer": "unscored" }, TRACELESS, null],
+    ];
+    await subTests(([label]) => `[${label}]`, cases, async ([, before, now, off, excuse]) => {
+      const [rc, payload] = await gate(one(CURRENT, "unscored", now, off), [one(BASELINE, "pass", before)]);
+      assertEqual(rc, excuse === null ? 1 : 0, show(payload));
+      assertEqual(at(payload, "baseline", "lost_verdicts_excused"),
+        excuse === null ? [] : [`c (switched off in this run: ${excuse}) [1/1 baseline trials passed]`]);
+    });
+  });
+
   test("test_a_failing_case_the_baseline_never_saw_closes", async () => {
     // No evidence it is flaky is not evidence that it is: fail closed.
     const baseline = seeded();

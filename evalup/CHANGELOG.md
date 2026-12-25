@@ -50,10 +50,10 @@ says when a release bumps it.
 - **`gate --baseline` can now close a gate that used to open** (#297): it
   closes when a gating case that passed every baseline trial has no pass or
   fail in this run, and names the case. A case that was not selected, was
-  skipped, ended as infra, had its passing layers switched off for the run
-  (`--layer`, the profile, an adapter with no trace), or was already unscored
-  in some baseline repeat does not close it; all but the first are listed. No
-  case verdict changes, so no baseline needs a re-pin.
+  skipped, ended as infra, passed there only with a layer switched off for this
+  run (`--layer`, the profile, an adapter with no trace), or was already
+  unscored in some baseline repeat does not close it; all but the first are
+  listed. No case verdict changes, so no baseline needs a re-pin.
 - **The gate says how many cases were scored, and can require a share**
   (#297). With 1 pass and 19 unscored it printed a bare PASS, even with
   `--min-pass-rate 0.95`, since a pass rate leaves unscored cases out. The
@@ -63,8 +63,8 @@ says when a release bumps it.
   pass or fail are below that share of the gating cases selected; skipped and
   infra cases count as not scored. Without the flag nothing new closes.
   `--json` gains `scored_share`, `scored_share_cases` and `min_scored_share`,
-  and under `baseline` `lost_verdicts` and `lost_verdicts_excused`.
-
+  and under `baseline` `lost_verdicts` and `lost_verdicts_excused`;
+  its `min_trials` now covers the cases that lost their verdict too.
 - **The docs say what `validate-cases --adapter` does to a CI job** (#332).
   The workflow template and both written recipes have passed it since 0.6.0.
   A workflow copied from an earlier release does not: once its `EVALUP_REF`
