@@ -107,9 +107,10 @@ says when a release bumps it.
   recorded as `U+FFFD`; JSON nested more than 990 levels deep, or holding an
   integer of more than 4,300 digits, is recorded as a reply that is not JSON,
   with the reason in `response.json`. Any other exception on a case makes that
-  case an `infra_error` with its reason, printed as a WARNING, and the cases
-  after it run. A run that stopped this way under 0.6.0 can be resumed. No
-  case that got a verdict before gets another one.
+  repeat an `infra_error` with its reason, printed as a WARNING, and the rest
+  of the run goes on. A run that stopped this way under 0.6.0 needs a new run
+  id, since updating the plugin moves it and a run resumes only from the
+  install that started it. No case that got a verdict before gets another one.
 - **`timeout_s` now ends a call that never ends** (#305). It bounded each
   socket read, so a server sending a byte or an SSE `: ping` now and then held
   a run open for ever. It is now one deadline over the whole http call:

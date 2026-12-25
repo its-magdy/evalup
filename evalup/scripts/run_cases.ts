@@ -1452,9 +1452,9 @@ export function unreadReply(body: unknown): string | null {
   return isStr(why) ? `the reply was not read as JSON: ${why}` : null;
 }
 
-/** send_http: one HTTP call. `sse` is the adapter's invocation.sse block when it declares response_format: sse. */
+/** send_http: one HTTP call. `answered` is called once a reply is read, before anything decodes it. `sse` is the adapter's invocation.sse block when it declares response_format: sse. */
 export async function sendHttp(url: string, method: string, headers: PyDict<unknown, PyKey>, body: unknown,
-  timeout: unknown, insecure: unknown, sse: Dict | null = null): Promise<Obj> {
+  timeout: unknown, insecure: unknown, sse: Dict | null = null, answered: () => void = () => {}): Promise<Obj> {
   const data = body !== null ? Buffer.from(utf8Encode(dumps(body, { ensureAscii: false }))) : null;
   const request = new Request(url, { data, headers: headerPairs(headers), method });
   const started = timeTime();
@@ -1514,6 +1514,7 @@ export async function sendHttp(url: string, method: string, headers: PyDict<unkn
       throw e;
     }
   }
+  answered();
   const latency = roundF(timeTime() - started, 3);
   const text = utf8Decode(raw, "replace");
   if (sse !== null && isEventStream(responseHeaders)) {
@@ -2042,7 +2043,20 @@ export function isOSError(e: unknown): boolean {
     && typeof (e as { errno?: unknown }).errno === "number";
 }
 
-/** Does this exception end the run on purpose (executeOrRecord)? */
+/** `attempt`, once what it will write is known to encode, each at the depth its file gives it. Raises here, inside its
+ * own repeat, what writing the case directory would raise after the repeats are folded. */
+function checkWritable(attempt: Obj): Obj {
+  const encode = (value: unknown): void => void utf8Encode(dumps(value, { indent: 2, ensureAscii: false }));
+  for (const part of [attempt, ...((get(attempt, "turns") ?? []) as Obj[])]) {
+    encode(sub(sub(part, "record"), "request"));
+    encode(sub(sub(part, "record"), "response"));
+    encode([[[sub(part, "layers")]]]);
+  }
+  return attempt;
+}
+
+/** Does this exception end the run: a refusal or an abort (RunnerExit), a Ctrl-C (PyBaseExit), or the machine failing
+ * (an OSError: a full disk, a scorer that cannot start), which would fail every case after this one too? */
 function endsTheRun(e: unknown): boolean {
   return e instanceof RunnerExit || e instanceof PyBaseExit || isOSError(e);
 }
@@ -2115,7 +2129,7 @@ export class Runner {
   lastCallFinished: PyDateTime | null = null;
   sentRefs = new PyDict<string>();
   secretNames = new Set<unknown>();
-  /** The case under way: the last request built for it, and whether any request went out (recordUnprocessed). */
+  /** The repeat under way: the last request built for it, and whether one went out (failedRecord). */
   lastRequest: Obj | null = null;
   called = false;
   identityMap: unknown = emptyDict();
@@ -3136,13 +3150,20 @@ export class Runner {
   // -- docs/multi-turn.md SS3. One conversation, turn by turn --
   /** send_one: one request, no retry of its own, paced to the budget (#76). */
   async sendOne(body: unknown, headers: PyDict<unknown, PyKey>): Promise<Obj> {
-    this.called = true;
-    if (this.exec !== null) {
+    const went = (): void => void (this.called = true);
+    try {
+      if (this.exec === null) {
+        return await this.paced(() => sendHttp(this.url as string, this.method, headers, body, this.timeout(),
+          get(this.execution, "insecure_tls"), this.sse, went));
+      }
       const spec = this.exec;
-      return this.paced(() => sendExec(spec, body, this.timeout()));
+      const result = await this.paced(() => sendExec(spec, body, this.timeout()));
+      went();
+      return result;
+    } catch (e) {
+      if (e instanceof TransportError) went();
+      throw e;
     }
-    return this.paced(() => sendHttp(this.url as string, this.method, headers, body, this.timeout(),
-      get(this.execution, "insecure_tls"), this.sse));
   }
 
   /** Why a reply that arrived is a failed call (retried, then `infra_error`), or null: HTTP 429 or 5xx, or an exec
@@ -3515,15 +3536,15 @@ export class Runner {
         this.attempted += 1;
         if (conversationTurns(case_) !== null) {
           attempts = [];
-          for (let n = 1; n <= this.k; n++) attempts.push(await this.converse(case_, n, scratches));
+          for (let n = 1; n <= this.k; n++) attempts.push(await this.converseOrFail(case_, n, scratches));
         } else {
           const records: Obj[] = [];
-          for (let n = 1; n <= this.k; n++) records.push(await this.invokeOnce(case_, n));
+          for (let n = 1; n <= this.k; n++) records.push(await this.invokeOrFail(case_, n));
           const settled = await this.settleStore(records);
           const shared = this.sharedTraceReasons(records);
           attempts = [];
           for (const [i, record] of records.entries()) {
-            attempts.push(await this.scoredAttempt(case_, record, expectPath, null, scratches, settled,
+            attempts.push(await this.scoreOrFail(case_, i + 1, record, expectPath, scratches, settled,
               shared[i] ?? null));
           }
         }
@@ -3573,15 +3594,98 @@ export class Runner {
     return verdict;
   }
 
-  /** executeCase, except that an exception nobody expected is this case's `infra_error`, with its reason, and the run
-   * goes on (#306): uncaught, it ended the run here and every --resume of it. What ends a run on purpose still does:
-   * a refusal or an abort (RunnerExit), a Ctrl-C (PyBaseExit), and the machine failing (an OSError: a full disk, a
-   * scorer that cannot start), which would fail every case after this one too. */
+  // -- An exception nobody expected (#306). It fails the repeat it happened in, as a failed call does: `infra_error`,
+  // with its reason, and the others are still sent, scored and folded (SS5.5), so it hides no other repeat's `fail`.
+  // Uncaught, it ended the run on this case, and every --resume of it. What ends a run on purpose still does
+  // (endsTheRun).
+
+  /** invokeOnce; an exception is a failed call. */
+  async invokeOrFail(case_: Dict, repeat: number): Promise<Obj> {
+    this.lastRequest = null;
+    this.called = false;
+    try {
+      return await this.invokeOnce(case_, repeat);
+    } catch (e) {
+      if (endsTheRun(e)) throw e;
+      return this.failedRecord(case_, repeat, this.noteFailure(case_, e, repeat));
+    }
+  }
+
+  /** scoredAttempt; an exception, or a result that cannot be written, is a failed call. */
+  async scoreOrFail(case_: Dict, repeat: number, record: Obj, expectPath: string, scratches: string[],
+    settled: Obj | null, shared: string | null): Promise<Obj> {
+    try {
+      return checkWritable(await this.scoredAttempt(case_, record, expectPath, null, scratches, settled, shared));
+    } catch (e) {
+      if (endsTheRun(e)) throw e;
+      this.lastRequest = record.get("request") as Obj;
+      this.called = true;
+      const failed = this.failedRecord(case_, repeat, this.noteFailure(case_, e, repeat));
+      return this.scoredAttempt(case_, failed, expectPath, null, scratches);
+    }
+  }
+
+  /** converse; an exception fails the conversation, with no turn recorded. */
+  async converseOrFail(case_: Dict, repeat: number, scratches: string[]): Promise<Obj> {
+    this.lastRequest = null;
+    this.called = false;
+    try {
+      return checkWritable(await this.converse(case_, repeat, scratches));
+    } catch (e) {
+      if (endsTheRun(e)) throw e;
+      const reason = this.noteFailure(case_, e, repeat);
+      const expectPath = osPath.join(this.casesDir, sub(case_, "id") as string, "expect.json");
+      const attempt = await this.scoredAttempt(case_, this.failedRecord(case_, repeat, reason), expectPath, null, scratches);
+      for (const [key, value] of [["multi_turn", true], ["turns", []], ["turns_sent", 0], ["failed_turn", null],
+        ["stop_reason", reason]] as [string, unknown][]) attempt.set(key, value);
+      return attempt;
+    }
+  }
+
+  /** The record of a repeat evalup failed on: the last request built for it and the reason. No reply is kept: it may
+   * be what cannot be written. */
+  failedRecord(case_: Dict, repeat: number, reason: string): Obj {
+    let request: Obj;
+    try {
+      request = new PyDict<unknown>((this.lastRequest ?? (sub(this.skippedRecord(case_), "request") as Obj)).entries());
+      utf8Encode(dumps(request, { indent: 2, ensureAscii: false }));
+    } catch (e) {
+      if (endsTheRun(e)) throw e;
+      request = new PyDict<unknown>([["case_id", sub(case_, "id")]]);
+    }
+    request.set("repeat", repeat);
+    if (!this.called) request.set("sent_at", null);
+    request.set("sent", this.called);
+    return new PyDict<unknown>([
+      ["request", request], ["response", this.responseRecord(case_, repeat, null, reason, false, 1)],
+      ["error", reason], ["crashed", false], ["same_5xx", null],
+    ]);
+  }
+
+  /** The reason recorded for an exception on a case, said on stderr and, with the traceback, in run.log. */
+  noteFailure(case_: Dict, e: unknown, repeat: number | null = null): string {
+    const caseId = sub(case_, "id") as string;
+    // Scrubbed: an exception can quote what it choked on, a header's value included.
+    const clean = (text: string): string =>
+      wellFormed(scrub(text, probeRedactions(sub(this.plan, "adapter") as Dict)) as string);
+    const kind = e instanceof Error ? e.name : "Exception";
+    const reason = `evalup could not process this case (${kind}: ${cpSlice(clean(e instanceof Error ? e.message : pyStr(e)), 0, 300)})`;
+    this.log("case_error", new PyDict<unknown>([
+      ["case_id", caseId], ["repeat", repeat], ["error", reason],
+      ["traceback", clean(e instanceof Error ? e.stack ?? "" : "")],
+    ]));
+    // A sealed case is never named, and an exception's text may be the app's.
+    const sealed = isHoldout(case_);
+    const shown = sealed || this.mayContainPii() !== false ? `evalup could not process this case (${kind})` : reason;
+    writeStderr(`WARNING: case ${sealed ? SEALED_CASE : caseId}${repeat !== null && this.k > 1 ? `, repeat ${repeat}` : ""}: ` +
+      `${shown}; recorded as infra_error, and the run goes on\n`);
+    return reason;
+  }
+
+  /** executeCase; an exception outside any one repeat fails the whole case. */
   async executeOrRecord(case_: Dict): Promise<Obj> {
     const [attempted, crashes, errors] = [this.attempted, this.crashes, this.scorerErrors];
     const [rows, done] = [this.routingRows.length, this.verdicts.length];
-    this.lastRequest = null;
-    this.called = false;
     try {
       return await this.executeCase(case_);
     } catch (e) {
@@ -3592,48 +3696,23 @@ export class Runner {
       this.crashes = crashes;
       this.routingRows.length = rows;
       this.verdicts.length = done;
-      return this.recordUnprocessed(case_, e, this.scorerErrors - errors);
+      return this.recordUnprocessed(case_, this.noteFailure(case_, e), this.scorerErrors - errors);
     }
   }
 
-  /** The case directory of a case evalup failed on, written anew: every repeat an `infra_error` carrying the reason,
-   * no reply (which one it was, and whether it can be written, is not known), and the traceback in run.log. */
-  async recordUnprocessed(case_: Dict, e: unknown, scorerErrors: number): Promise<Obj> {
+  /** The directory of a case evalup failed on outside any one repeat, written anew with every repeat failed. */
+  async recordUnprocessed(case_: Dict, reason: string, scorerErrors: number): Promise<Obj> {
     const caseId = sub(case_, "id") as string;
-    // Scrubbed: an exception can quote what it choked on, a header's value included.
-    const clean = (text: string): string =>
-      wellFormed(scrub(text, probeRedactions(sub(this.plan, "adapter") as Dict)) as string);
-    const kind = e instanceof Error ? e.name : "Exception";
-    const reason = `evalup could not process this case (${kind}: ${cpSlice(clean(e instanceof Error ? e.message : pyStr(e)), 0, 300)})`;
     const caseDir = osPath.join(this.casesDir, caseId);
     if (osPath.isdir(caseDir)) rmtree(caseDir);
     makedirs(caseDir, true);
-    const expect = orDict(get(case_, "expect"));
     const expectPath = osPath.join(caseDir, "expect.json");
-    atomicWriteJson(expectPath, expect);
+    atomicWriteJson(expectPath, orDict(get(case_, "expect")));
 
     const multi = conversationTurns(case_) !== null;
-    let request = this.lastRequest;
-    if (request === null) {
-      try {
-        request = sub(this.skippedRecord(case_), "request") as Obj;
-      } catch (again) {
-        if (endsTheRun(again)) throw again;
-        request = new PyDict<unknown>([["case_id", caseId], ["repeat", 1], ["sent_at", null], ["sent", false]]);
-      }
-    }
-    if (!this.called) {
-      request.set("sent_at", null);
-      request.set("sent", false);
-    }
     const attempts: Obj[] = [];
     for (let n = 1; n <= this.k; n++) {
-      const asked = new PyDict<unknown>(request.entries());
-      asked.set("repeat", n);
-      const record = new PyDict<unknown>([
-        ["request", asked], ["response", this.responseRecord(case_, n, null, reason, false, 1)], ["error", reason],
-        ["crashed", false],
-      ]);
+      const record = this.failedRecord(case_, n, reason);
       let layers: PyDict<unknown>;
       try {
         // A failed call: no scorer runs, and actual.json is written when the case expects a result.
@@ -3667,14 +3746,7 @@ export class Runner {
     atomicWriteJson(osPath.join(caseDir, "verdict.json"), verdict);
 
     this.verdicts.push(verdict);
-    this.log("case_error", new PyDict<unknown>([
-      ["case_id", caseId], ["error", reason], ["traceback", clean(e instanceof Error ? e.stack ?? "" : "")],
-    ]));
     this.log("case_done", new PyDict<unknown>([["case_id", caseId], ["verdict", INFRA_ERROR]]));
-    // A sealed case is never named, and an exception's text may be the app's: shown as gate shows an infra case's.
-    const shown = isHoldout(case_) || this.mayContainPii() !== false ? `evalup could not process this case (${kind})` : reason;
-    writeStderr(`WARNING: case ${isHoldout(case_) ? SEALED_CASE : caseId}: ${shown}; recorded as infra_error, and the ` +
-      "run goes on\n");
     return verdict;
   }
 

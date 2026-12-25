@@ -30,6 +30,9 @@ const REPLIES: Record<string, [string, string]> = {
     `data: {"type": "CUSTOM", "value": ${nested(1200)}}\n\n` + FINISHED],
   "stream broken": ["text/event-stream", event({ type: "TEXT_MESSAGE_CONTENT", messageId: { a: 1 }, delta: "ok" }) + FINISHED],
 };
+/** The reply to the nth request for one text: a wrong answer, then one evalup throws on, then a right one. */
+const SEQUENCE: Record<string, string[]> = { "stream wrong, broken, fine": ["stream wrong", "stream broken", "stream fine"] };
+REPLIES["stream wrong"] = ["text/event-stream", event({ type: "TEXT_MESSAGE_CONTENT", messageId: "m", delta: "nope" }) + FINISHED];
 const BROKEN = "evalup could not process this case (TypeError: unhashable type: 'dict')";
 
 function oddFixture() {
@@ -46,7 +49,7 @@ function oddFixture() {
         asked.push(text);
         onCall(text);
       }
-      const [type, body] = REPLIES[text] as [string, string];
+      const [type, body] = REPLIES[SEQUENCE[text]?.[asked.filter((t) => t === text).length - 1] ?? text] as [string, string];
       return { status: 200, headers: [["Content-Type", type], ["Content-Length", String(Buffer.byteLength(body))]], body };
     });
     await app.start();
@@ -177,6 +180,54 @@ describe("an exception on a case", () => {
     expect([at(talk, "multi_turn"), at(talk, "turns_sent"), at(talk, "stop_reason")]).toEqual([true, 0, BROKEN]);
     expect(at(fx.read("cases", "c-2", "request.json"), "turn")).toBe(2);
     expect(await verified()).toBe(0);
+  });
+
+  test("fails its own repeat only: another repeat's fail is the verdict, and a canary's still ends the run", async () => {
+    const plan = await planOf(["stream wrong, broken, fine", "stream fine"], { k: 3 });
+    const [rc, , proc] = await fx.invoke(plan);
+    expect([rc, asked.length]).toEqual([0, 6]);
+    expect(proc.stderr).toContain(`WARNING: case c-1, repeat 2: ${BROKEN}; recorded as infra_error`);
+    expect(verdicts()).toEqual(["fail", "pass"]);
+    const verdict = fx.read("cases", "c-1", "verdict.json");
+    expect([0, 1, 2].map((i) => at(verdict, "repeats", i, "verdict"))).toEqual(["fail", "infra_error", "pass"]);
+    expect(["1", "2", "3"].map((n) => at(fx.read("cases", "c-1", "repeats", n, "response.json"), "answer"))).toEqual(["nope", null, "ok"]);
+    expect(await verified()).toBe(0);
+    expect((await run([...cli("gate"), fx.outDir()])).code).toBe(1);
+
+    const canary = await planOf(["stream wrong, broken, fine", "stream fine"], { k: 3 });
+    put((canary.get("cases") as Dict[])[0] as Dict, "split", ["smoke", "canary"]);
+    rmSync(fx.outDir(), { recursive: true });
+    const [code, payload] = await fx.invoke(canary);
+    expect([code, asked.length]).toEqual([4, 3]);
+    expect(at(payload, "error")).toContain("canary c-1 scored fail");
+  });
+
+  test("in a conversation too, and while a repeat is scored", async () => {
+    const talk = await planOf([["stream fine", "stream wrong, broken, fine"], "stream fine"], { k: 3 });
+    expect((await fx.invoke(talk))[0]).toBe(0);
+    const repeats = (id: string): JsonValue[] => [0, 1, 2].map((i) => at(fx.read("cases", id, "verdict.json"), "repeats", i, "verdict"));
+    expect([verdicts()[0], ...repeats("c-1")]).toEqual(["fail", "fail", "infra_error", "pass"]);
+    expect(at(fx.read("cases", "c-1", "verdict.json"), "repeats", 1, "turns_sent")).toBe(0);
+    expect(await verified()).toBe(0);
+
+    rmSync(fx.outDir(), { recursive: true });
+    const plan = await planOf(["fine", "fine"], { k: 3 });
+    const p = await patched(plan, 'const real2 = this.scoreLayers; this.scoreLayers = function (c, record, ...rest) {\n' +
+      '    if (record.get("error") === null && record.get("request").get("repeat") === 2) throw new RangeError("scoring");\n' +
+      '    return real2.call(this, c, record, ...rest);\n  };\n  try { return await real.call(this, c); } finally { this.scoreLayers = real2; }');
+    expect([p.code, asked.length]).toEqual([0, 6]);
+    expect([verdicts()[0], ...repeats("c-1")]).toEqual(["infra_error", "pass", "infra_error", "pass"]);
+    expect(at(fx.read("cases", "c-1", "repeats", "2", "request.json"), "sent")).toBe(true);
+    expect(await verified()).toBe(0);
+  });
+
+  test("before anything was sent is recorded as not sent", async () => {
+    const plan = await planOf(["fine"]);
+    const [rc, , proc] = await fx.invoke(plan, { env: { EVAL_USER_ID: "caf\u0113-token" } });
+    expect([rc, asked.length, verdicts()]).toEqual([0, 0, ["infra_error"]]);
+    const request = fx.read("cases", "c-1", "request.json");
+    expect([at(request, "sent"), at(request, "sent_at")]).toEqual([false, null]);
+    expect(proc.stderr).not.toContain("-token");
   });
 
   test("does not say what the app said when its data may be personal", async () => {
