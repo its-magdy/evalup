@@ -255,3 +255,6 @@ the Python it was ported from). None of them changes a score.
     `lost_passes` reports them, and `case_attrition_warning` is set for any
     case the candidate lost, not only above 10%. With none lost, the output is
     the same.
+36. **`make-plan --max-attempts`** (#327) caps the waits it writes at 300 s:
+    1, 4, 16, 64, 256, 300, 300, … Python's kept growing fourfold. Up to 6
+    attempts, and with `--backoff-s`, the plan is the same.

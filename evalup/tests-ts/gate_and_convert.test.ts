@@ -1219,6 +1219,11 @@ describe("TestMakePlan", () => {
     assertEqual(at(p, "execution"), { max_attempts: 3, backoff_s: [5, 30.5] });
     [rc, p] = await plan([...SMOKE, "--max-attempts", "4"]);
     assertEqual(at(p, "execution"), { max_attempts: 4, backoff_s: [1, 4, 16] });
+    // #327: the schedule stops growing at 5 minutes; a wait the user gave is kept, however long.
+    [rc, p] = await plan([...SMOKE, "--max-attempts", "9"]);
+    assertEqual(at(p, "execution"), { max_attempts: 9, backoff_s: [1, 4, 16, 64, 256, 300, 300, 300] });
+    [rc, p] = await plan([...SMOKE, "--max-attempts", "3", "--backoff-s", "5,900"]);
+    assertEqual(at(p, "execution"), { max_attempts: 3, backoff_s: [5, 900] });
     [rc, p] = await plan([...SMOKE, "--max-attempts", "1"]);
     assertEqual(at(p, "execution"), { max_attempts: 1, backoff_s: [] });
     const proc = await dryRun(p);

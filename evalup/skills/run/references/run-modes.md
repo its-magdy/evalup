@@ -230,7 +230,7 @@ Every flag fills the plan; never hand-edit `plan.json` to change one
 - `--timeout-s N`, `--max-attempts N`, `--backoff-s 5,30` and
   `--insecure-tls` fill `execution`: the retry pair for a throttled provider
   or an app that already retries (the runner's default is 3 tries with 1 s
-  and 4 s waits) — under an app-side rate limit, declare `invocation.rate_limit`: the
+  and 4 s waits; more tries wait 16, 64, 256, then 300 s each) — under an app-side rate limit, declare `invocation.rate_limit`: the
   runner then paces every call, a retry included, so a run longer than one
   window just spans several (`pace_floor_s` planned, `pace_max_s` with every
   retry; a 429 often counts too). Paced per process: pass as `--not-before`

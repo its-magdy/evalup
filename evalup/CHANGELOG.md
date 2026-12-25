@@ -112,6 +112,11 @@ says when a release bumps it.
   timeout, `-1` made every call of an exec app time out and an http run crash,
   and a plan with `nan` or `inf` was refused only by `run-cases`. `sim-replay`
   passes its own `--timeout-s` on, so it refuses them too.
+- **`make-plan --max-attempts` never waits more than 5 minutes between tries**
+  (#327). Each wait was four times the last with no limit, so `12` wrote one
+  of 12 days. They are now 1, 4, 16, 64 and 256 s, then 300 s each. Up to 6
+  attempts nothing changes, and waits you give with `--backoff-s` are kept as
+  written. `sim-replay plan --max-attempts` follows.
 
 - **`stats` and `score-cost` work past 1,000 cases** (#349). `evalup stats`
   stopped with an `OverflowError` once about 1,024 cases changed verdict, and

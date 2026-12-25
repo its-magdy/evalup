@@ -62,6 +62,9 @@ type Dict = PyDict<JsonValue>;
 // docs/multi-turn.md SS3/SS10: run_cases.py's own default, written into a plan that selects a conversation.
 const MAX_TURNS_DEFAULT = 12;
 
+// The longest wait --max-attempts writes by itself (#327): uncapped, the 11th retry waited 12 days.
+const MAX_BACKOFF_S = 300;
+
 // mode -> (selecting_split, default k, gate)
 const MODES = new Map<string, [string, number, string]>([
   ["smoke", ["smoke", 1, "soft"]],
@@ -357,12 +360,10 @@ function retrySchedule(maxAttemptsIn: number | bigint | null, backoffS: string |
   }
   if (maxAttempts === null) maxAttempts = (waits as (number | bigint)[]).length + 1;
   if (waits === null) {
-    // The runner's own schedule (1 s, 4 s) continued: 1, 4, 16, ...
+    // The runner's own schedule (1 s, 4 s) continued: 1, 4, 16, 64, 256, then 300 each. A wait given with
+    // --backoff-s is the user's, and is not capped.
     waits = [];
-    for (let i = 0n; i < BigInt(maxAttempts) - 1n; i++) {
-      const w = 4n ** i;
-      waits.push(w <= 9007199254740991n ? Number(w) : w);
-    }
+    for (let i = 0; i < Number(maxAttempts) - 1; i++) waits.push(Math.min(4 ** i, MAX_BACKOFF_S));
   }
   const retries = BigInt(maxAttempts) - 1n;
   if (BigInt(waits.length) !== retries) {
@@ -419,7 +420,8 @@ export function main(argv: string[]): number {
   ap.addArgument("--max-attempts", {
     type: "int",
     metavar: "N",
-    help: "execution.max_attempts: tries per app call " + "(runner default 3)",
+    help: "execution.max_attempts: tries per app call (runner default 3); without --backoff-s the waits " +
+      "between them are 1, 4, 16, 64, 256, then 300 s each",
   });
   ap.addArgument("--backoff-s", {
     metavar: "S[,S...]",
