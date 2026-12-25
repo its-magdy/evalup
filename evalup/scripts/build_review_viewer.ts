@@ -12,7 +12,7 @@
 //     character, is written as an interpolation (${"`"}, ${"—"}): Bun turns non-ASCII template text into a \u
 //     escape, which String.raw keeps as six characters.
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, readlinkSync, statSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
 import {
@@ -508,17 +508,22 @@ export function loadRecords(runPath: string, pattern: string | null = null): [Di
 
 type Hidden = "sealed" | "unknown";
 
+// As many as an operating system follows, and more.
+const MAX_LINKS = 64;
+
 class Seal {
   // Left off so far: a case's directory (or id, for a record in no run) and why, so each case counts once.
   private readonly left = new Map<string, Hidden>();
   private readonly states = new Map<string, Hidden | null>();
   private readonly manifests = new Map<string, Dict | null>();
+  private readonly links = new Map<string, string | null>();
+  private last: [string, string[]] = ["", []];
   private readonly ids = new Map<string, Map<string, [string, Hidden]>>();
 
   /** Whether `path` is, or is in, the directory of a case that may not be shown. Counts the case. */
   holds(path: string): boolean {
     let held = false;
-    for (const dir of lineage(path)) {
+    for (const dir of this.lineage(path)) {
       const state = this.stateOf(dir);
       if (state === null) continue;
       this.leave(osPath.realpath(dir), state);
@@ -530,7 +535,7 @@ class Seal {
   /** The records of the file at `path` that may be shown. The file is in no hidden case (`holds`), but a run's own
    * files (verdicts.jsonl, routing_report.json, manifest.yaml) name its sealed cases too. */
   filter(path: string, records: Dict[]): Dict[] {
-    const dirs = lineage(path);
+    const dirs = this.lineage(path);
     const inCaseOf = new Set(dirs.filter((d) => this.isCaseDir(d)).map((d) => osPath.dirname(osPath.dirname(d))));
     const named = dirs.filter((d) => !inCaseOf.has(d) && this.manifest(d) !== null).map((d) => this.hiddenIds(d));
     return records.filter((rec) => {
@@ -543,6 +548,52 @@ class Seal {
       for (const [key, state] of hits) this.leave(key, state);
       return hits.length === 0;
     });
+  }
+
+  /** `path` and every directory above it, by the names it was given and by each link on the way to where it leads: a
+   * link to a link into a case passes the case only between the two. */
+  private lineage(path: string): string[] {
+    if (path === this.last[0]) return this.last[1];
+    const out = new Set<string>();
+    let rest = (osPath.isabs(path) ? path : osPath.join(process.cwd(), path)).split("/");
+    for (let hops = 0; hops <= MAX_LINKS; hops++) {
+      // Up to the first link, whose names are kept; `..` before it is the parent, with no link to follow.
+      const done: string[] = [];
+      let to: string | null = null;
+      let at = 0;
+      for (; at < rest.length && to === null; at++) {
+        const part = rest[at] as string;
+        if (part === "..") done.pop();
+        else if (part && part !== ".") {
+          done.push(part);
+          to = this.linkTo("/" + done.join("/"));
+        }
+      }
+      const left = rest.slice(at);
+      // A `..` still to come leaves the link's directory: those names are not where the path goes.
+      if (!left.includes("..")) {
+        const names = [...done, ...left.filter((x) => x && x !== ".")];
+        for (let n = names.length; n > 0; n--) out.add("/" + names.slice(0, n).join("/"));
+      }
+      if (to === null) break;
+      rest = [...(osPath.isabs(to) ? [] : done.slice(0, -1)), ...to.split("/"), ...left];
+    }
+    this.last = [path, [...out]];
+    return this.last[1];
+  }
+
+  /** What the link at `path` holds, or null when it is not one. */
+  private linkTo(path: string): string | null {
+    let to = this.links.get(path);
+    if (to === undefined) {
+      try {
+        to = readlinkSync(path);
+      } catch {
+        to = null;
+      }
+      this.links.set(path, to);
+    }
+    return to;
   }
 
   /** What was left off, for the page's source note; said on stderr too. Counted, never named. */
@@ -591,11 +642,15 @@ class Seal {
     return osPath.basename(cases) === "cases" && this.manifest(osPath.dirname(cases)) !== null && osPath.isdir(dir);
   }
 
-  /** A run directory's manifest.yaml, or null when `dir` is not one: the runner writes JSON, so another tool's YAML
-   * file of that name does not make a run. */
+  /** A run directory's manifest.yaml, or null when `dir` is not one: the runner writes a JSON object with a `run_id`,
+   * so another tool's file of that name does not make a run. */
   private manifest(dir: string): Dict | null {
     let doc = this.manifests.get(dir);
-    if (doc === undefined) this.manifests.set(dir, (doc = readObject(dir, "manifest.yaml")));
+    if (doc === undefined) {
+      doc = readObject(dir, "manifest.yaml");
+      if (!doc?.has("run_id")) doc = null;
+      this.manifests.set(dir, doc);
+    }
     return doc;
   }
 
@@ -628,20 +683,6 @@ class Seal {
     this.ids.set(run, out);
     return out;
   }
-}
-
-/** `path` and every directory above it, by the names it was given and by where its links lead. */
-function lineage(path: string): string[] {
-  const parts = (osPath.isabs(path) ? path : osPath.join(process.cwd(), path)).split("/").filter((x) => x && x !== ".");
-  // `link/..` is the parent of what the link leads to, so the names count from the last `..` on.
-  const up = parts.lastIndexOf("..") + 1;
-  const start = up > 0 ? osPath.realpath("/" + parts.slice(0, up).join("/")) : "/";
-  const out = new Set<string>();
-  for (let at of [osPath.join(start, parts.slice(up).join("/")), osPath.realpath(path)]) {
-    at = osPath.normpath(at);
-    for (; at !== osPath.dirname(at); at = osPath.dirname(at)) out.add(at);
-  }
-  return [...out];
 }
 
 /** The JSON object in dir/name, or null when there is none to read, for any reason. */

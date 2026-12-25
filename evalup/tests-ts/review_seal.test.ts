@@ -193,6 +193,18 @@ describe("a run's tree", () => {
     rmSync(join(c, "turns", "1", "verdict.json"));
     symlinkSync(stored, join(c, "turns", "1", "verdict.json"));
     assertSealed(await view(runDir, TURNS), 1);
+    // ... and a link to such a link passes the case only on the way, relative or not, for a directory too.
+    symlinkSync(join(c, "turns", "1", "verdict.json"), join(tmp, "hop.json"));
+    symlinkSync("hop.json", join(tmp, "hop2.json"));
+    cpSync(join(c, "repeats", "1"), join(tmp, "store", "rep"), { recursive: true });
+    rmSync(join(c, "repeats", "1"), { recursive: true });
+    symlinkSync("../../../../../store/rep", join(c, "repeats", "1"));
+    symlinkSync(join(c, "repeats", "1"), join(tmp, "hopdir"));
+    const pages = await Promise.all([view(join(tmp, "hop.json")), view(join(tmp, "hop2.json")), view(join(tmp, "hopdir")),
+      view(join(tmp, "hopdir", "turns", "1", "verdict.json")), view(tmp, "hop*.json")]);
+    for (const p of pages) assertSealed(p, 1);
+    symlinkSync("loop", join(tmp, "loop"));
+    assertEqual((await view(join(tmp, "loop"))).code, 2);
   });
 
   test("a case whose verdict.json is missing or unreadable is left off, and counted apart", async () => {
@@ -256,16 +268,18 @@ describe("a run's tree", () => {
   });
 
   test("a layout that is not an evalup run is read as before", async () => {
-    // cases/<id>/ and a manifest.yaml, but another tool's: no verdict.json, and the manifest is not the runner's JSON.
-    const other = join(tmp, "other");
-    write(join(other, "manifest.yaml"), "kind: Deployment\n");
-    write(join(other, "cases", "a", "trace.json"), { case_id: "a", verdict: "pass" });
-    write(join(other, "cases", "a", "turns", "1", "verdict.json"), { case_id: "a", verdict: "pass" });
-    for (const glob of [g("cases", "*", "*.json"), TURNS]) {
-      const p = await view(other, glob);
-      assertSealed(p, null);
-      assertNotIn("left off", p.err);
-      assertEqual(p.ids, ["a"]);
+    // cases/<id>/ and a manifest.yaml, but another tool's: no verdict.json, and not the runner's manifest.
+    for (const [name, manifest] of [["yaml", "kind: Deployment\n"], ["json", { name: "x", cases: [] }]] as const) {
+      const other = join(tmp, name);
+      write(join(other, "manifest.yaml"), manifest);
+      write(join(other, "cases", "a", "trace.json"), { case_id: "a", verdict: "pass" });
+      write(join(other, "cases", "a", "turns", "1", "verdict.json"), { case_id: "a", verdict: "pass" });
+      for (const glob of [g("cases", "*", "*.json"), TURNS]) {
+        const p = await view(other, glob);
+        assertSealed(p, null);
+        assertNotIn("left off", p.err);
+        assertEqual(p.ids, ["a"]);
+      }
     }
     write(join(tmp, "flat", "c1.json"), { case_id: "c1", verdict: "fail", set: "holdout" });
     assertEqual((await view(join(tmp, "flat"))).ids, ["c1"]);

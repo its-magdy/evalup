@@ -60,7 +60,8 @@ once per case, on stderr. Only `cases/<case-id>/verdict.json` says
   a link or `..` follow that case's `verdict.json`. When it is missing or
   unreadable the case is left off too, and counted apart.
 - The run's own files (`verdicts.jsonl`, `manifest.yaml`,
-  `routing_report.json`) lose each record that names a sealed case.
+  `routing_report.json`) lose each record whose id is a sealed case's, and each
+  report that lists one.
 - Outside a run, a case directory whose `verdict.json` says `holdout: true` and
   any record that does (with a `case_id`) are left off. **Nothing else marks a
   copy**: a sealed `response.json` or turn copied out alone is shown.
