@@ -491,8 +491,9 @@ The steps `start` runs for you, callable directly:
 | `--holdout` | The sealed holdout, for `optimize`'s keep-or-revert decision |
 
 A release check is one run, `--regression`, and its gate:
-`evalup gate <reports/run-id>` exits 1 when a gating case fails. Only cases a
-human accepted gate, so read any failure listed beside an open gate. A release
+`evalup gate <reports/run-id>` exits 1 when a gating case fails (with
+`--baseline`, only on a regression). Only cases a human accepted should gate,
+so read any failure listed beside an open gate. A release
 has no check on unseen cases: `--holdout` is not one, because its cases never
 gate.
 

@@ -173,12 +173,16 @@ Not a mode: one `--regression` run of the build you are about to release
 evalup gate reports/<run-id>
 ```
 
-Exit 0 is open, exit 1 is closed: do not release. `--require-canaries` and
-`--baseline` ([ci-gate.md](ci-gate.md)) apply as in CI.
+Exit 0 is open. On anything else (1 closed, 2 bad input), do not release.
+`--require-canaries`, `--baseline` and the other reasons it closes, such as
+infra errors, are as in CI ([ci-gate.md](ci-gate.md)).
 
-- **Only `gating: true` cases can close it**, and a case gates only after a
-  human accepted it. A first line reading `NOT GATING YET` or `OPEN` exits 0
-  over failed cases: read them before you ship, and never report it as a pass.
+- **An open gate is not always a clean pass.** A failed case closes it only
+  when it is `gating: true`, which a case gets when a human accepts it, and
+  `--baseline` excuses a case that was flaky or already failing there. So read
+  the first line: `NOT GATING YET`, `OPEN`, or a `PASS (…)` that counts
+  excused, uncounted or skipped cases exits 0 over cases that failed or never
+  ran. Look at those before you ship, and name them in the report.
 - **Never add a `--holdout` run.** Sealed cases are unreviewed, so none
   gates: that run exits 0 even with every sealed case failing, and spends one
   of `optimize`'s five looks. The holdout answers one question, whether to
