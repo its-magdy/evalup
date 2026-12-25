@@ -38,6 +38,13 @@ says when a release bumps it.
   those since 0.6.0, with exit 2 or 3. A job that uses `--strict` can start
   failing on the warnings. This step needs no secret or approval;
   `run-cases` still needs `EVALUP_TRUST_ADAPTER=1`.
+- **A release check is the `--regression` run and its gate, alone** (#301).
+  The docs asked for a `--holdout` run after it. Sealed cases never gate, so
+  that run exited 0 even at 0 of 10, and it spent one of `optimize`'s five
+  looks. Drop it from a release pipeline. A release then has no check on
+  unseen cases; the old one never decided anything. `--holdout` itself, the
+  gate and every exit code are unchanged; the message for the removed
+  `--mode full` now names `--mode regression` only.
 
 ### Fixed
 

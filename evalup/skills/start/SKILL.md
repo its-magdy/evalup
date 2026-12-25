@@ -109,7 +109,7 @@ session, without stopping between them:
    conversations (`analyze --transcripts`), and `/evalup:discover` for
    findings.md's `deferred:` list (side-effect classes, patches, the
    interview's other rules). Then tracing (tool/trajectory/cost layers), a
-   full suite with a sealed holdout (regression gating), judge calibration
+   full suite (regression gating) with a sealed holdout (for `optimize`), judge calibration
    (judged verdicts stay provisional until then; then `optimize`). One line each. Be
    straight about the distance to `optimize`: it needs ~50 usable cases, a sealed
    holdout and a stable app — several sessions away from a 12-case first run.

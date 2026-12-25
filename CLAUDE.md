@@ -314,7 +314,8 @@ uv run --group dev ruff check --config ruff.toml .       # pinned ruff; --config
   a simulated user only writes them (#33 phase 2a: a replay gates, nothing
   simulated is scored; 2b is report-only behind `--experimental-simulate`, 2c–2d not built); judged verdicts (and
   judged business rules) are provisional and never gate until a live
-  calibration (#27); a release check is two runs, regression then holdout.
+  calibration (#27); a release check is the regression run and its gate alone,
+  so a release has no unseen-case check (#301; the holdout is optimize's).
 - **Renamed `agent-eval` → `evalup` on 2026-09-14** (committed 2026-09-20).
   A cursory 2026-09-20 web check found PyPI, npm and the GitHub handle free,
   but **a live French SaaS trades as "EvalUp" (evalup.fr)** and `evalup.com` is

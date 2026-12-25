@@ -13,8 +13,7 @@ selections + gate policies the skill resolves into that runner's `plan.json`
 | holdout | `--holdout` | sealed `holdout` split | 3 by default (`--k N`), pass^k | decision | optimizer's keep/revert step |
 
 No mode flag behaves as `regression` (full suite, hard gate). There is no
-`--full` mode: release validation is two runs, `regression` then `holdout`
-(below).
+`--full` mode: release validation is the `regression` run alone (below).
 
 ---
 
@@ -152,7 +151,8 @@ No mode flag behaves as `regression` (full suite, hard gate). There is no
   N=5 reseal trigger (`${CLAUDE_PLUGIN_ROOT}/skills/optimize/SKILL.md`
   "Candidate pool": "Holdout looks are counted; after 5, analyze forces a
   reseal"), the same as an `analyze --unseal`. Don't run `--holdout`
-  speculatively — it spends the same budget as unsealing.
+  speculatively, or as a release check (below) — it spends the same budget
+  as unsealing.
 - **The ledger**: the runner appends `{run_id, date, mode, reason}` to the
   `.jsonl` sidecar (`paths.holdout_ledger`, default
   `datasets/holdout-looks.jsonl`) and prints the running total on stderr —
@@ -164,29 +164,43 @@ No mode flag behaves as `regression` (full suite, hard gate). There is no
   positive — not a mode a developer reaches for directly in the everyday
   loop.
 
-## Release validation: `regression`, then `holdout`
+## Release validation: `regression` alone
 
-Not a mode — two runs, in this order. (A `--full` mode used to stand for this
-pair; it was removed because one plan cannot hold both, and `make_plan.ts
---mode full` now exits 2 with this hint. A hand-kept `plan.json` with `mode:
-full` is refused the same way.)
+Not a mode: one `--regression` run of the build you are about to release
+(the `full` split, k=3), then its hard gate:
 
-1. `--regression`: the `full` split, k=3, hard gate. Stop here if it fails.
-2. `--holdout`: the sealed split. It spends one of the same N=5 looks as any
-   `--holdout` (see above) and is still reported aggregate-only.
+```
+evalup gate reports/<run-id>
+```
 
-- **Why two**: every case is labelled with one `selecting_split`, and the
-  `full` and `holdout` splits are mutually exclusive.
-- **Judged layers**: as in `regression` for the first run; the holdout run is
-  never judged (the seal). No judged verdict gates in v1, so if judged
-  dimensions matter to the release decision, a human checks the provisional
-  ones before shipping.
+Exit 0 is open, exit 1 is closed: do not release. `--require-canaries` and
+`--baseline` ([ci-gate.md](ci-gate.md)) apply as in CI.
+
+- **Only `gating: true` cases can close it**, and a case gates only after a
+  human accepted it. A first line reading `NOT GATING YET` or `OPEN` exits 0
+  over failed cases: read them before you ship, and never report it as a pass.
+- **Never add a `--holdout` run.** Sealed cases are unreviewed, so none
+  gates: that run exits 0 even with every sealed case failing, and spends one
+  of `optimize`'s five looks. The holdout answers one question, whether to
+  keep an edit, and `optimize` asks it.
+- **What this leaves out**: a release has no unseen-case check. The `full`
+  cases are the ones you tune against, so a green gate says nothing about
+  inputs the suite lacks. The holdout run this section used to ask for did
+  not fill that gap: it never decided anything. Adding cases from real
+  conversations (`/evalup:analyze --transcripts` or `--mine`) narrows it.
+- **Judged layers**: as in `regression`. No judged verdict gates in v1, so if
+  judged dimensions matter to the release decision, a human checks the
+  provisional ones before shipping.
 - **Adversarial/authz cases**: run if the adapter's `environment.safe_to_attack`
   is true (same gate as any other red-team probe; the runner applies it at
   pre-flight, runner-contract §4 item 5 and §7); still skipped (not failed) otherwise.
 - **When**: before a release to real traffic — a
   monitoring-window release habit sits on top of this, not instead of it
   (`${CLAUDE_PLUGIN_ROOT}/docs/workflow.md` "Production era").
+
+(A `--full` mode once stood for `regression` plus `holdout`. `make_plan.ts
+--mode full` and a hand-kept `plan.json` with `mode: full` exit 2 and point
+here.)
 
 ---
 ## `make_plan.ts` flags
