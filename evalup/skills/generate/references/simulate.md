@@ -1,6 +1,6 @@
 # Simulated conversations (`generate --simulate N`)
 
-Read this only under `--simulate N`. It needs a live app whose adapter
+Read this only under `--simulate N`. It needs a running app whose adapter
 declares `invocation.conversation` ([conversations.md](conversations.md)).
 Spec: `${CLAUDE_PLUGIN_ROOT}/docs/multi-turn-phase2-proposal.md` (phase 2a).
 
@@ -161,7 +161,10 @@ For a transcript worth keeping:
    checkpoint on the app's wording ("which <name>") fails an app that
    answers without asking, and watch for digits inside names ("35" in
    "…035") and numbers written as words ("sixteen").
-3. `evalup sim-replay plan --draft <draft> --state-dir <state>` (it
+3. On a `live-*` adapter with a `never-live` tool, first show the user the
+   lines and run the replay only if they agree: `converse`'s refusal (§2)
+   does not cover it, and `run-cases` sends it unless its labels name the
+   tool. `evalup sim-replay plan --draft <draft> --state-dir <state>` (it
    converts the state itself, `datasets/` or not). Read its `warnings`
    before anything runs; each one is a hint and never refuses.
    `app_wording`: a checkpoint's or the final `must_contain` matched two

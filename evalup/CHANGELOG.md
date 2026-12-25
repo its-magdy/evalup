@@ -60,6 +60,8 @@ says when a release bumps it.
   nothing, with no override: simulate against a `mocked` or `seeded-staging`
   environment. `converse abandon` still ends a conversation already open, and
   a `start` refused at pre-flight no longer leaves an empty session directory.
+  A replay made with `sim-replay` is an ordinary case and is not covered: a
+  run still sends it unless its labels name the tool.
 
 ## [0.6.0] — 2026-12-25
 

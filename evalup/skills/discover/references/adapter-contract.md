@@ -235,8 +235,8 @@ data:
 2. `never-live` tools with no `environment.kind` → pre-flight failure. Under
    `live-*`, `evalup converse` refuses (exit 3), and a case naming one in
    `expect`'s tool fields (`forbidden` too) or `available_tools` is skipped.
-   **This reads labels; it blocks no call**: a case naming none is sent, and
-   the app may call one.
+   **The skip reads labels; it blocks no app call**: a case naming none is
+   sent, and may trigger one.
 3. **A conversation runs only through `invocation.conversation`.** A case
    written as `input.turns` (case-format.md) is sent turn by turn in one
    conversation when the adapter declares that block, and is **skipped**,
