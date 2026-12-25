@@ -615,6 +615,9 @@ repeat counts is refused, as is a diff of judge passes by different judges.
 - **A span that lands after the read is missed.** The wait covers an OTel
   SDK's 5 s batch delay, but no wait rules out a later span, and a forbidden
   call in it passes. Set `quiescence_ms` above your slowest exporter's delay.
+- **A tool the app does not trace is not seen.** A forbidden call to it
+  passes. When the trace shows the model asked for a tool and no tool span,
+  the run warns and names the case; a run paused for approval looks the same.
 - **Trace conventions move.** The OpenTelemetry `gen_ai.*` conventions are
   still Development status upstream, so `scripts/normalize_trace.ts` tracks a
   moving spec.

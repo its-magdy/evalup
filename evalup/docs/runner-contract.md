@@ -879,14 +879,14 @@ shows it.
 | app crash / connection reset on a `noise` or `adversarial-refusal` case | `infra_error` **and** increments `summary.crash_rate`'s numerator |
 | trace requested, not in the store by `max_wait_s` | `infra_incomplete`; non-trace layers still score. One present is still scored (`trace.unsettled`) |
 | `normalize_trace.ts` reports missing spans, orphans, unnamed tools or no `gen_ai.operation.name` | `infra_incomplete` for trace-dependent layers only |
+| a model span asks for a tool (`gen_ai.response.finish_reasons`), no `execute_tool` span | scored as read, flagged `trace.tools_untraced`; `summary.untraced_tools` names the cases (holdout: counted) |
 | adversarial case with `environment.safe_to_attack: false` | `skipped`, reason recorded — never `fail` |
 | a case that declares an identity under an adapter with no `identity_map` | `skipped`, reason recorded |
 | `input.messages` holding anything besides exactly one user message (a second user turn, a system or assistant message, or none) | `skipped`, reason recorded (adapter hard rule 3, docs/multi-turn.md §0): the runner sends that one message alone |
 | a conversation (`input.turns`) under an adapter with no `invocation.conversation` | `skipped`, reason recorded (adapter hard rule 3). The block is the only switch; a legacy `invocation.session` turns nothing on |
 | a conversation with more turns than `execution.max_turns`, or a malformed `input.turns` (fewer than two turns, a turn with no `user` text) | `skipped`, reason recorded |
 
-**Infra and `skipped` verdicts never enter pass/fail denominators.** They are
-counted separately and reported.
+**Infra and `skipped` verdicts never enter pass/fail denominators.**
 
 **One trace id, one request (#195).** With traces collected, a single-turn
 repeat whose trace id another repeat or an earlier case (adopted ones
@@ -1053,13 +1053,11 @@ REQUIRED_IF = {"routing_results.jsonl": "any non-canary single-turn case is rout
                "turns/*/trace.json":      "a trace was collected for this turn"}
 ```
 
-A test execs the block above out of this file and diffs it against the
-module's constants, then parses §6's tree and diffs the `# only when:`
-strings against `REQUIRED_IF`'s values. `report.md` is **not** here: the
-skill writes it (§13).
+A test diffs the block above, and §6's `# only when:` strings, against the
+module's constants. `report.md` is **not** here: the skill writes it (§13).
 
 The per-case conditions are read off the **case directory**, never off the
-plan, so `--verify` evaluates them with no plan in hand. `trajectory.json` and
+plan, so `--verify` needs none. `trajectory.json` and
 `trace.json` key on `verdict.json`'s `trace.collected`, not on whether the
 store is queryable. `actual.json` keys on `expect.json` plus "the case ran"
 (a **skipped** case made no call). The `turns/*/…` conditions read the
@@ -1071,7 +1069,7 @@ whose `layers.routing` scored `pass` or `fail`; a canary's row and a
 conversation's never reach the run-level file, §5.2/§6).
 
 **(c) A finalize check that can fail the run.** Before writing the terminal
-`results.json` and returning, the runner:
+`results.json`, the runner:
 
 1. verifies every `REQUIRED_ALWAYS` file exists, is non-empty, and parses;
 2. verifies every completed case directory has every `REQUIRED_PER_CASE` file,
@@ -1085,18 +1083,18 @@ conversation's never reach the run-level file, §5.2/§6).
    `canaries`) agree with a recount over those case directories.
 
 Check 3 counts completed case directories, not `summary.attempted`: a
-skipped case has a `verdict.json` and a row but is not attempted (§10).
-Checks 3 and 4 are derivable from the tree alone, so `--verify` runs them.
+skipped case has a `verdict.json` and a row, unattempted (§10).
+Checks 3 and 4 need only the tree, so `--verify` runs them.
 `infra_rate` is recounted too, on runs that carry `summary.repeated_5xx`,
-and `uniform_4xx` (from `same_4xx`) and `unsettled_traces` on runs that carry
-them. `scorer_errors` may not be below the count on disk, and each manifest
+and `uniform_4xx` (from `same_4xx`), `unsettled_traces` and `untraced_tools`
+on runs that carry them. `scorer_errors` may not be below the count on disk, and each manifest
 case needs a `verdict.json` unless the run aborted. `attempted` and
 `crash_rate` are **not** recounted. `summary.status: "ok"` beside a canary
 whose `verdict.json` says `fail` is a discrepancy.
 
-Any discrepancy → the missing/mismatched items are written to
+Any discrepancy is written to
 `results.json.summary.missing_artifacts`, printed as JSON on stdout, and the
-runner **exits 6**. `summary.status` becomes `"incomplete"`, never `"ok"`.
+runner **exits 6**. `summary.status` becomes `"incomplete"`.
 
 `summary.status: "ok"` is written **only** after this check passes, and
 `--verify <dir>` re-asserts it on any run directory at any later time.
@@ -1177,7 +1175,8 @@ JSON bytes in a `.yaml` file.
              "authz": {"layer": "authz", "verdict": "n/a"} },
  "trace": {"expected": true, "collected": false,
            "reason": "traces.correlation: none — heuristic matching forbidden",
-           "unsettled": false},       // true: read at `max_wait_s`, not seen quiet
+           "unsettled": false,        // true: read at `max_wait_s`, not seen quiet
+           "tools_untraced": false},  // §7
  "multi_turn": false,                 // true for an input.turns case (§7.1), skipped or not
  "turns_sent": 1,                     // 0 when skipped; a conversation's sent turns
  "failed_turn": null,                 // the turn that rolled up fail/infra_* and stopped it
@@ -1213,7 +1212,7 @@ close the gate. `summary.gating_failures` counts cases with `gating: true` and
 
 ### `results.json`
 
-The machine-readable summary run §6's CI gate reads. `run_id`, `harness_version`,
+What run §6's CI gate reads. `run_id`, `harness_version`,
 `scoring_version` and `dataset_version` are echoed from the manifest.
 
 ```jsonc
@@ -1231,6 +1230,7 @@ The machine-readable summary run §6's CI gate reads. `run_id`, `harness_version
              "repeated_5xx": 0,        // infra cases with the same 5xx on every attempt (§7)
              "uniform_4xx": null,      // or {"status": 403, "cases": 6}: every sent case got it (§7)
              "unsettled_traces": 0,
+             "untraced_tools": null,   // or {"cases": 1, "case_ids": ["…"]} (§7)
              "crash_rate": 0.0,
              "scorer_errors": 0,
              "unscorable_layers": ["trajectory", "tool_selection", "loops"],

@@ -183,7 +183,10 @@ verifies. With `history` it sends two (`history_check`); a turn-2 400 is
 a wrong mapping. An out-of-scope refusal: note its status in findings.md for
 `oos` cases. A validation error: fix the adapter.
 Compare observed agent and tool names and `invoke_agent` span shape
-(Read the store at the printed `trace_id`; `jaeger`: the probe's `traces.trace`) against the profile. Mark
+(Read the store at the printed `trace_id`; `jaeger`: the probe's `traces.trace`) against the profile.
+An `untraced_tools_note` there (`checks` of `evalup normalize-trace
+<spans file> --trace-id <id>`; `jaeger`: beside the names) means tool calls
+may be untraced: say so, and offer step 5's `execute_tool` spans. Mark
 every profile entry `verified: true|false`, and note each request's latency in
 findings.md — run §2's time estimate uses it. The **core entries** are exactly
 three: `architecture.kind`, the invocation shape (endpoint, request and
@@ -200,7 +203,7 @@ edit:
   `git -C <app> status --porcelain -- . ':(exclude).evalup'`: evalup's
   own state is not the user's work (an in-app `state_location` is the path
   to exclude instead; an out-of-tree one needs none). **On a dirty tree, do not edit** — a
-  patch mixed into the user's uncommitted work cannot be reviewed or undone on
+  patch mixed into uncommitted work cannot be undone on
   its own. Show the patch text and let them apply it, or wait for a commit.
   A dirty tree, or `repo_access: read-only`, also decides where state goes:
   before the first write into `<app>/.evalup/`, offer an out-of-tree

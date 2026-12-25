@@ -121,6 +121,15 @@ says when a release bumps it.
   call used to pass while no single gap was that long. Exec mode already
   worked this way.
 - **"Connection refused" asks whether the app is running** (part of #313).
+- **An app that traces its model calls but not its tools is now pointed out**
+  (#335). Its trace read as "no tool was called", so a `forbidden` check
+  passed with nothing said. When a model span says it asked for a tool
+  (`gen_ai.response.finish_reasons`) and the trace holds no `execute_tool`
+  span, `normalize-trace` adds `checks.untraced_tools_note`, the run prints a
+  WARNING naming the cases, and `results.json` lists them under
+  `summary.untraced_tools` (a holdout case is counted, never named). It is a
+  warning only: a tool call may be missing, and a run paused for approval
+  looks the same. No verdict, count or exit code changes.
 
 ## [0.6.0] — 2026-12-25
 

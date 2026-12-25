@@ -243,3 +243,9 @@ the Python it was ported from). None of them changes a score.
 33. **`make-plan --timeout-s`** (#327) takes only a finite value above 0; any
     other exits 2, "--timeout-s must be > 0, got …", with no plan written.
     Python wrote it into the plan. `sim-replay --timeout-s` goes through it.
+34. **`normalize-trace` notes a tool request with no tool span** (#335):
+    `checks.untraced_tools_note`, when a model span's
+    `gen_ai.response.finish_reasons` asks for a tool and the trace holds no
+    `execute_tool` span. The status, the trajectory and the exit code are
+    the same. A run adds `trace.tools_untraced` to `verdict.json` and
+    `summary.untraced_tools` to `results.json`.

@@ -84,7 +84,9 @@ invocation:
   unreachable query service, no api_v3 or an error answer is exit 3 naming
   it, and a query error while it waits is named in the refusal.
   `--dry-run` queries nothing; the probe reads the probed call's trace
-  and shows its span names and attribute keys (`traces.trace`).
+  and shows its span names and attribute keys (`traces.trace`), and
+  `untraced_tools_note` when the model asked for a tool and no
+  `execute_tool` span is there.
 - **Per case.** The quiescence wait re-reads every awaited trace (all k
   repeats of a single-turn case at once, #17) and is quiet once each has
   spans and no count has changed for `quiescence_ms`; a trace with no span
