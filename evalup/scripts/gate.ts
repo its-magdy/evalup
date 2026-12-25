@@ -1163,6 +1163,8 @@ export function render(
     const maybe = (get(base, "maybe_changed_cases") as string[]).length;
     if (changed) verdict += ` (${changed} case(s) changed since the baseline)`;
     if (maybe) verdict += ` (${maybe} case(s) may have changed since the baseline)`;
+    const unchecked = (get(base, "unchecked_cases") as string[]).length;
+    if (unchecked) verdict += ` (${unchecked} case(s) not checked for changes since the baseline)`;
   }
   const f = (key: string): string => pyStr(get(facts, key));
   const lines = [

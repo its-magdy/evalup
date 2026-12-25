@@ -1171,6 +1171,7 @@ describe("TestBaselineGate", () => {
       assertEqual(at(payload, "baseline", "unchecked_runs"), [BASELINE]);
       assertEqual((at(payload, "baseline", "unchecked_cases") as JsonValue[]).length, 3);
       const [, out] = await runScript("gate.py", "--no-verify", current, "--baseline", baseline);
+      assertIn("(3 case(s) not checked for changes since the baseline)", firstLine(out));
       assertIn("cannot tell whether 3 case(s) changed since the baseline: no case hash in the manifest.yaml of " + BASELINE, out);
     }
   });
