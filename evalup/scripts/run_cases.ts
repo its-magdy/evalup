@@ -51,6 +51,7 @@ import {
   cannotResumeDir,
   conversationTurns,
   environmentKindMissing,
+  isLiveKind,
   refusedRegexEntries,
   infraRate,
   loadsStrict,
@@ -2646,7 +2647,7 @@ export class Runner {
     const environment = orDict(get(this.adapter, "environment"));
     const kind = or(aget(environment, "kind"), "");
     if (!isStr(kind)) throw new PyAttributeError(`'${pyTypeName(kind)}' object has no attribute 'startswith'`);
-    this.live = kind.startsWith("live");
+    this.live = isLiveKind(kind);
     if (this.live) {
       this.neverLiveTools = neverLiveTools(this.adapter);
     }

@@ -12,9 +12,10 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { type JsonValue, type PyDict, dumps, loads } from "../scripts/_pyjson.ts";
 import { readText, splitlines } from "../scripts/_pystr.ts";
-import { assertEqual, assertFalse, assertIn, assertIsNone, assertNotIn, assertTrue, failTest } from "./support/assert.ts";
+import { assertEqual, assertFalse, assertIn, assertIsNone, assertNotIn, assertTrue, failTest,
+  subTests } from "./support/assert.ts";
 import { SCRIPTS, cli, run } from "./support/proc.ts";
-import { RUNNER, pd } from "./support/runner.ts";
+import { RUNNER, makeAdapter, pd } from "./support/runner.ts";
 import { type ConverseFixture, type OrderApp, converseFixture, say, scenario, stop } from "./fixtures/lane4-converse.ts";
 import { at, dict, list, pop, put, writeJson } from "./fixtures/lane4-util.ts";
 
@@ -346,6 +347,108 @@ describe("TestReproduce", () => {
     [rc2, again] = await replay("check", "--draft", d, "--run", oldRun);
     assertEqual(rc2, 2);
     assertIn("plan_sha256", at(again, "error"));
+  });
+});
+
+// #360: the reproduce run sends lines a simulator improvised, before a human has accepted the replay, so `plan` refuses
+// the adapters `converse` refuses, and those it cannot tell apart from them.
+describe("TestNeverLiveTools", () => {
+  const { fx, replay, transcriptDir, draft, converted, review } = replayCase();
+  const SEND_EMAIL = { name: "send_email", side_effects: "never-live" };
+  const SEARCH = { name: "search_docs", side_effects: "safe-live" };
+
+  const adapterWith = (kind: string, tools: readonly object[] = [SEND_EMAIL, SEARCH]): void => {
+    writeJson(join(fx.state, "adapter.json"), makeAdapter(fx.app.baseUrl, {
+      invocation: { conversation: { style: "client-id" } }, tools, environment: { kind, safe_to_attack: false },
+    }));
+  };
+
+  const reviewed = async (final = '{answer: {must_contain: ["Friday"]}}'): Promise<string> => {
+    const [d] = await draft(await transcriptDir());
+    review(d, final);
+    return d;
+  };
+
+  const plan = (d: string): Promise<Replayed> =>
+    replay("plan", "--draft", d, "--converted", converted(), "--state-dir", fx.state);
+
+  const checks = (): string => join(fx.state, "simulations", "checks");
+
+  const assertRefused = ([rc, out, proc]: Replayed, ...said: string[]): void => {
+    assertEqual(rc, 3, proc.stdout + proc.stderr);
+    assertEqual([...dict(out).keys()], ["error"]);
+    const error = at(out, "error") as string;
+    for (const s of [...said, "no human has accepted", "mocked", "seeded-staging"]) assertIn(s, error);
+    for (const s of ["search_docs", "run-cases"]) assertNotIn(s, error);
+  };
+
+  test("test_an_adapter_that_is_or_may_be_live_is_refused_and_nothing_is_written", async () => {
+    const d = await reviewed();
+    const calls = fx.app.calls.length;
+    const cases: [string, string, object[], string[]][] = [
+      ["live", "live-readonly", [SEND_EMAIL, SEARCH], ["never-live tool(s) send_email", "'live-readonly'"]],
+      ["no name", "live-prod", [{ side_effects: "never-live" }], ["(with no name)", "'live-prod'"]],
+      ["kind ref", "${EVAL_KIND}", [SEND_EMAIL, SEARCH], ["send_email", "'${EVAL_KIND}'", "write it literally"]],
+      ["name ref", "live-readonly", [{ name: "${EVAL_TOOL}", side_effects: "never-live" }], ["${EVAL_TOOL}"]],
+      ["effect ref", "live-readonly", [{ name: "send_sms", side_effects: "${EVAL_EFFECT}" }, SEARCH],
+        ["send_sms", "'live-readonly'", "write it literally"]],
+      ["both refs", "${EVAL_KIND}", [{ name: "send_sms", side_effects: "${EVAL_EFFECT}" }, SEND_EMAIL],
+        ["send_email", "send_sms", "'${EVAL_KIND}'"]],
+    ];
+    await subTests(([name]) => `adapter=${name}`, cases, async ([, kind, tools, said]) => {
+      adapterWith(kind, tools);
+      assertRefused(await plan(d), ...said);
+      assertFalse(existsSync(checks()));
+    });
+    assertEqual(fx.app.calls.length, calls);
+  });
+
+  test("test_labels_that_name_the_tool_change_nothing", async () => {
+    const d = await reviewed('{tools: {forbidden: [send_email]}, answer: {must_contain: ["Friday"]}}');
+    adapterWith("live-readonly");
+    assertRefused(await plan(d), "send_email");
+    assertFalse(existsSync(checks()));
+  });
+
+  test("test_an_adapter_that_is_not_live_or_has_no_such_tool_still_plans", async () => {
+    const d = await reviewed();
+    const cases: [string, object[]][] = [
+      ["mocked", [SEND_EMAIL, SEARCH]], ["seeded-staging", [SEND_EMAIL, SEARCH]],
+      ["mocked", [{ name: "send_sms", side_effects: "${EVAL_EFFECT}" }]],
+      ["live-readonly", [SEARCH, { name: "add_note", side_effects: "needs-mock" }]], ["${EVAL_KIND}", [SEARCH]],
+    ];
+    await subTests(([kind, tools]) => `kind=${kind} tools=${JSON.stringify(tools)}`, cases, async ([kind, tools]) => {
+      adapterWith(kind, tools);
+      const [rc, out, proc] = await plan(d);
+      assertEqual(rc, 0, proc.stdout + proc.stderr);
+      assertTrue(existsSync(at(out, "plan") as string));
+    });
+  });
+
+  test("test_a_refusal_removes_the_earlier_plan_and_keeps_the_finished_run", async () => {
+    // The old plan holds the old adapter: its printed command would still send the lines.
+    const d = await reviewed();
+    adapterWith("mocked");
+    const [, good] = await plan(d);
+    const runDir = at(good, "run_dir") as string;
+    const ran = await run([...cli(RUNNER), "--plan", at(good, "plan") as string, "--out", runDir],
+      { env: { EVAL_USER_ID: "1" } });
+    assertEqual(ran.code, 0, ran.stdout + ran.stderr);
+    assertEqual((await replay("check", "--draft", d, "--run", runDir))[0], 0);
+    const where = dirname(at(good, "plan") as string);
+    const before = readdirSync(where).toSorted();
+    const calls = fx.app.calls.length;
+    adapterWith("live-readonly");
+    assertRefused(await plan(d), "send_email", "earlier plan");
+    assertEqual(readdirSync(where).toSorted(), before.filter((name) => name !== "plan.json"));
+    assertEqual(fx.app.calls.length, calls);
+    const [rc, check] = await replay("check", "--draft", d, "--run", runDir);
+    assertEqual(rc, 0, dumps(check));
+    assertTrue(at(check, "reproduced"));
+    // Refused again with no plan left: the same, and it claims to have removed nothing.
+    const again = await plan(d);
+    assertRefused(again, "send_email");
+    assertNotIn("earlier plan", at(again[1], "error"));
   });
 });
 

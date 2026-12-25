@@ -567,9 +567,10 @@ repeat counts is refused, as is a diff of judge passes by different judges.
   skipped: `validate-cases --adapter` names each one, and an open gate's first
   line counts every skipped case. A case that does not name the tool is sent, and nothing in evalup stops the
   app from calling it. Block the call in the app, or run against stubs.
-  A simulated conversation has no labels, so `evalup converse` sends nothing
-  to a `live-*` app whose adapter lists such a tool. A replay made from one is
-  an ordinary case: it is sent unless its labels name the tool.
+  Simulated lines get no such pass: with a `live-*` adapter that lists such a
+  tool, `evalup converse` sends nothing and `sim-replay plan` plans nothing.
+  A replay a human has accepted is an ordinary case: it is sent unless its
+  labels name the tool.
 - **Conversations are slow and look worse.** Every turn waits for trace
   quiescence (6 s by default when traces come from a store; none for
   `traces.source: response`), or `turn_delay_s` from the reply when that
