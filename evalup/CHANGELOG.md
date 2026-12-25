@@ -54,6 +54,13 @@ says when a release bumps it.
   not parse is left off too, where the second was an error. Both are counted
   on stderr, never named.
 
+- **`stats` and `score-cost` work past 1,000 cases** (#349). `evalup stats`
+  stopped with an `OverflowError` once about 1,024 cases changed verdict, and
+  `score-cost --baseline` from about 1,026 paired cases. Both now give the
+  exact result at any size, as does `stats --holdout-power`, which also took
+  minutes for a holdout near 1,000 cases. Every number either command gave
+  before is unchanged, so no baseline needs a re-pin.
+
 ## [0.6.0] — 2026-12-25
 
 Pin it in CI with `EVALUP_REF: v0.6.0`. **A security release: upgrade before

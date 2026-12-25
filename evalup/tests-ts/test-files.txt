@@ -15,6 +15,7 @@ tests-ts/converse.test.ts
 tests-ts/converse_b.test.ts
 tests-ts/cookiejar.test.ts
 tests-ts/difflib.test.ts
+tests-ts/exact_binomials.test.ts
 tests-ts/example.test.ts
 tests-ts/exec.test.ts
 tests-ts/exec_nan.test.ts

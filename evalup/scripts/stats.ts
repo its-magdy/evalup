@@ -5,8 +5,11 @@
 // Where the port differs in form, not in result:
 //   - A Python float is a JS number inside the arithmetic and is wrapped (asFloat/float) only where it reaches the
 //     output, so `1.0` prints as `1.0`.
-//   - `int * float` converts the int first, correctly rounded (toNumber of a bigint), and raises OverflowError past
-//     the float range exactly where Python does; `float ** int` is _pynum.pyPow (the C library's pow, as CPython).
+//   - A binomial tail is divided by 2^n as exact ints, rounded once (binomTail). The Python converted the count to a
+//     float first, so it raised OverflowError from about 1,024 changed cases (#349). Every result a command gave is the
+//     same to the last bit. (Past n = 1074 its 0.5 ** n was 0, and so was any tail it did not raise on; the same run
+//     always raised on another.)
+//   - `float ** int` is _pynum.pyPow (the C library's pow, as CPython).
 import { ArgumentParser } from "./_argparse.ts";
 import {
   isMain,
@@ -28,7 +31,6 @@ import {
   type PyFloat,
   PyOverflowError,
   PyValueError,
-  comb,
   fmt,
   intStr,
   normalInvCdf,
@@ -83,17 +85,37 @@ function min1(x: number): number {
   return x < 1.0 ? x : 1.0;
 }
 
-/** `sum(<ints>) * 0.5 ** n`: the int converted to float first (OverflowError past the range), as Python does. */
-function scaledHalfPow(total: bigint, n: number): number {
-  return toNumber(total) * toNumber(pyPow(0.5, n));
+/** P(X <= k) for X ~ Binomial(n, 0.5), k = 0, 1, …, n: each the exact count over 2^n, correctly rounded once. One
+ * running sum, so reading up to k costs k steps. */
+export function* binomTails(n: number): Generator<number, void> {
+  const space = 1n << BigInt(n);
+  let term = 1n; // comb(n, i)
+  let total = 1n;
+  for (let i = 0; ; i++) {
+    yield toNumber(trueDiv(total, space));
+    if (i >= n) return;
+    term = (term * BigInt(n - i)) / BigInt(i + 1);
+    total += term;
+  }
+}
+
+/** P(X <= k) for X ~ Binomial(n, 0.5), 0 <= k <= n: the last of binomTails, with the one division it needs. */
+function binomTail(n: number, k: number): number {
+  let term = 1n; // comb(n, i)
+  let total = 1n;
+  for (let i = 0; i < k; i++) {
+    term = (term * BigInt(n - i)) / BigInt(i + 1);
+    total += term;
+  }
+  return toNumber(trueDiv(total, 1n << BigInt(n)));
 }
 
 /** binom_one_sided_p(k, n): exact one-sided sign-test p-value, P(X >= k) for X ~ Binomial(n, 0.5). A float. */
 export function binomOneSidedP(k: number, n: number): number {
   if (n === 0) return 1.0;
-  let total = 0n;
-  for (let i = k; i < n + 1; i++) total += comb(n, i);
-  return min1(scaledHalfPow(total, n));
+  if (k > n) return 0.0;
+  // P(X >= k) = P(X <= n-k): a fair coin is symmetric.
+  return binomTail(n, n - k);
 }
 
 /** mcnemar_exact_p_two_sided(b01, b10): McNemar's exact test, two-sided. A float. */
@@ -107,10 +129,7 @@ export function mcnemarExactPTwoSided(b01: number, b10: number): number {
 export function posteriorProbImprovement(b01: number, b10: number): number {
   const a = 1 + b01;
   const b = 1 + b10;
-  const n = a + b - 1;
-  let total = 0n;
-  for (let k = 0; k < a; k++) total += comb(n, k);
-  return scaledHalfPow(total, n);
+  return binomTail(a + b - 1, b01);
 }
 
 /** z_sum(alpha, power): the one-sided z budget. */
@@ -176,17 +195,36 @@ function keepDict(k: Keep): PyDict<JsonValue> {
   return pyDict<JsonValue>({ fixed: k.fixed, broken: k.broken, net: k.net });
 }
 
-/** smallest_keeps(n, threshold, noise=0) */
+/** smallest_keeps(n, threshold, noise=0): for each number broken, the fewest fixed that keepDecision keeps.
+ *
+ * The Python tried every f from b+1 for every b. The posterior rises with f and falls with b, so the fewest f that
+ * reaches the threshold never falls as b grows: f only moves forward, and so does the tail count under it. With
+ * S = sum(comb(m, i) for i <= f) and m = f+b+1 (posteriorProbImprovement is S / 2^m), Pascal's rule gives
+ * 2S + comb(m, f+1) for one more fixed and 2S - comb(m, f) for one more broken. */
 export function smallestKeeps(n: number, threshold: Flt, noise = 0): Keep[] {
   const out: Keep[] = [];
-  for (let b = 0; b < n + 1; b++) {
-    for (let f = b + 1; f < n - b + 1; f++) {
-      const prob = posteriorProbImprovement(f, b);
-      if (keepDecision(prob, toNumber(trueDiv(f - b, n)), threshold, f + b, noise)[0]) {
-        out.push({ fixed: f, broken: b, net: f - b });
-        break;
-      }
+  const bar = toNumber(threshold);
+  let f = 0;
+  let m = 1;
+  let term = 1n; // comb(m, f)
+  let total = 1n; // S
+  for (let b = 0; 2 * b < n; b++) {
+    if (b > 0) {
+      total = 2n * total - term;
+      term = (term * BigInt(m + 1)) / BigInt(m + 1 - f); // comb(m+1, f)
+      m += 1;
     }
+    while (f <= b || toNumber(trueDiv(total, 1n << BigInt(m))) < bar) {
+      if (f >= n - b) return out; // a later b needs at least as many fixed and has less room
+      const next = (term * BigInt(m - f)) / BigInt(f + 1); // comb(m, f+1)
+      total = 2n * total + next;
+      term += next; // comb(m+1, f+1)
+      f += 1;
+      m += 1;
+    }
+    // The noise floor refuses f + b <= noise whatever the posterior says.
+    const fixed = Math.max(f, noise - b + 1);
+    if (fixed <= n - b) out.push({ fixed, broken: b, net: fixed - b });
   }
   return out;
 }

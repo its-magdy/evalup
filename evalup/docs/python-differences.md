@@ -229,3 +229,9 @@ the Python it was ported from). None of them changes a score.
     each end than Python's, whose interval covered less than it said (78%,
     not 97%, at six pairs). `coverage`, `point` and every other field are
     the same.
+32. **`stats` and `score-cost` past about 1,000 cases** (#349). From 1,023
+    or 1,024 changed cases Python's `stats` stopped with `OverflowError: int
+    too large to convert to float`, as `score-cost --baseline` did from about
+    1,026 paired ones and `stats --holdout-power` on a holdout that large.
+    All three now give the exact result, rounded once. Below that every
+    number is the same to the last bit.
