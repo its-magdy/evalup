@@ -101,6 +101,20 @@ function toBytes(input: string | Uint8Array): Uint8Array {
   return typeof input === "string" ? new TextEncoder().encode(input) : input;
 }
 
+/** Writes `bytes` to a child's stdin and closes it. A child that exits before it has read them all breaks the pipe,
+ * which subprocess.communicate ignored: a command that refuses its arguments never reads its stdin (#363). `write`
+ * and `end` each reject with that EPIPE. Any other error rejects. */
+export async function feedStdin(sink: Pick<Bun.FileSink, "write" | "end">, bytes: Uint8Array): Promise<void> {
+  const ignoringEpipe = async (op: () => unknown): Promise<void> => {
+    try {
+      await op();
+    } catch (err) {
+      if ((err as { code?: unknown } | null)?.code !== "EPIPE") throw err;
+    }
+  };
+  await Promise.all([ignoringEpipe(() => sink.write(bytes)), ignoringEpipe(() => sink.end())]);
+}
+
 /** Every child `start` (and so `run`) made that may still be alive; `reapAll` kills them. */
 const live = new Set<Child>();
 
@@ -128,9 +142,8 @@ export class Child {
     });
     this.pid = this.proc.pid;
     if (opts.input !== undefined) {
-      const sink = this.proc.stdin as Bun.FileSink;
-      void sink.write(toBytes(opts.input));
-      void sink.end();
+      // Not awaited: an error it does not ignore is an unhandled rejection, which fails the running test.
+      void feedStdin(this.proc.stdin as Bun.FileSink, toBytes(opts.input));
     }
     this.drained = Promise.all([this.drain("stdout"), this.drain("stderr")]).then(() => undefined);
     live.add(this);
