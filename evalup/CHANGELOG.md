@@ -53,6 +53,13 @@ says when a release bumps it.
   its case's `verdict.json`. A case whose `verdict.json` is missing or does
   not parse is left off too, where the second was an error. Both are counted
   on stderr, never named.
+- **A simulated user no longer talks to a live app that has a `never-live`
+  tool** (#331). Under `environment.kind: live-*`, `evalup converse start` and
+  `turn` sent simulated lines, which nobody reads first, to an app that could
+  answer one by sending a real email or payment. Both now exit 3 and send
+  nothing, with no override: simulate against a `mocked` or `seeded-staging`
+  environment. `converse abandon` still ends a conversation already open, and
+  a `start` refused at pre-flight no longer leaves an empty session directory.
 
 ## [0.6.0] — 2026-12-25
 

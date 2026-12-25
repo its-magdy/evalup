@@ -2091,6 +2091,8 @@ export class Runner {
   /** The last wait, or the read after it, came at max_wait_s with no whole quiet window seen before it. */
   unsettled = false;
   traceState: TraceState;
+  /** environment.kind, resolved, is live-*: set by safetyGates. */
+  live = false;
   neverLiveTools = new Set<string>();
   verdicts: Obj[] = [];
   attempted = 0;
@@ -2559,7 +2561,8 @@ export class Runner {
     const environment = orDict(get(this.adapter, "environment"));
     const kind = or(aget(environment, "kind"), "");
     if (!isStr(kind)) throw new PyAttributeError(`'${pyTypeName(kind)}' object has no attribute 'startswith'`);
-    if (kind.startsWith("live")) {
+    this.live = kind.startsWith("live");
+    if (this.live) {
       this.neverLiveTools = neverLiveTools(this.adapter);
     }
   }

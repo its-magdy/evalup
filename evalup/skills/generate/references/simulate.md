@@ -74,6 +74,15 @@ Fix the scenario, or keep it and know what it cannot show.
 
 ## 2. Drive the conversations
 
+**Before the first conversation, read the adapter's `environment.kind` and
+`tools`.** With a `never-live` tool and a `live-*` kind, `converse start` and
+`converse turn` exit 3 and send nothing: the simulator improvises, no one
+reads its line before it is sent, and any line could lead the app to a real
+call. There is no flag or key to allow it. Tell the user, and simulate
+against a `mocked` or `seeded-staging` environment. Never change the kind or
+a tool's class to get past the refusal: they say what the app can really do.
+A conversation already open is ended with `converse abandon`.
+
 Session directory: `<state>/simulations/runs/<UTC stamp>/`. First,
 `evalup converse estimate --scenario <files> --max-sims <N>` (sends
 nothing) and tell the user its maxima: app calls, simulator replies, the

@@ -46,6 +46,7 @@ import {
   addVersionFlag,
   loadsStrict,
   makedirs,
+  neverLiveNames,
   osErrorStr,
   osPath,
   linkRefusal,
@@ -449,6 +450,21 @@ export function fileSha256(path: string): string | null {
 
 // -- the runner, for one call -------------------------------------------------------------------------------------
 
+/** Why no simulated line may go to this app (#331), or null. The runner skips a case whose labels name a never-live
+ * tool; a scenario has no labels, and a simulated user improvises, so the adapter alone decides. There is no override
+ * flag on purpose: the agent that types the command could add it. Read after pre-flight, with every ${REF} resolved. */
+function neverLiveRefusal(runner: runCases.ProbeRunner): string | null {
+  const names = runner.live ? neverLiveNames(runner.adapter) : null;
+  if (names === null) return null;
+  return `adapter.tools lists never-live tool(s) ${names} and environment.kind is ` +
+    `${pyRepr(aget(get(runner.adapter, "environment"), "kind"))}, so nothing was sent: a simulated user improvises, ` +
+    "no one reads a simulated line before it is sent, and any line could lead the app to make a real call to such a " +
+    "tool (adapter hard rule 2). Simulate against an environment where these calls are not real, with an adapter " +
+    "whose environment.kind says so: mocked (these tools are stubs) or seeded-staging (a test copy that reaches no " +
+    "real outside service). A conversation already open is ended with `evalup converse abandon --dir " +
+    "<conversation dir>`";
+}
+
 /** make_runner: a ProbeRunner, pre-flight without writes or a health check, one attempt per send. */
 export async function makeRunner(adapter: runCases.Dict, adapterPath: string, timeoutS: unknown,
   insecureTls: unknown): Promise<runCases.ProbeRunner> {
@@ -463,6 +479,8 @@ export async function makeRunner(adapter: runCases.Dict, adapterPath: string, ti
   const runner = new runCases.ProbeRunner(plan, "", false, true);
   runner.adapterPath = adapterPath;
   await runner.preflight();
+  const refusal = neverLiveRefusal(runner);
+  if (refusal !== null) runCases.preflightFail(refusal);
   if (runner.conversation === null) {
     runCases.preflightFail("adapter.invocation.conversation is not declared: without it " +
       "nothing carries a conversation from turn to turn " +
@@ -1105,8 +1123,9 @@ export async function cmdStart(a: Args): Promise<number> {
   const sessionDir = abspath(a.session);
   const refusal = outputRefusal(sessionDir, true) ?? linkRefusal(sessionDir);
   if (refusal !== null) bad(`--session: ${refusal}`);
-  makedirs(sessionDir, true);
+  // Before the directory is made: a refused start leaves none behind.
   const runner = await makeRunner(adapter, a.adapter, a.timeout_s, a.insecure_tls);
+  makedirs(sessionDir, true);
   const ledger = new Ledger(runner.stateDir);
   // Counted and created under the ledger's lock, so starts that overlap cannot both pass --max-sims.
   const locked = await ledger.locked(async (): Promise<[number, null, null, null, null] | [null, Obj, string, Obj,
