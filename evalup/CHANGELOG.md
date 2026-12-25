@@ -98,6 +98,16 @@ says when a release bumps it.
   gate and every exit code are unchanged; the message for the removed
   `--mode full` now names `--mode regression` only.
 
+- **`validate-cases` refuses an empty answer entry and warns on a bare short
+  number** (part of #309). Every answer contains `""`, so `must_contain: [""]`
+  always passed: it is now an ERROR (`empty_answer_entry`, exit 1). `["7"]` is
+  also found in "17", so an entry of only one or two digits is a WARN
+  (`short_number_entry`), in a case or a rule's `check:`, with a regex that
+  matches the whole number. **A job that uses `--strict` can start failing on
+  it.** No verdict changes, so no baseline needs a re-pin; editing a case to
+  follow the advice does change that case. The quickstart's two `"7"` checks
+  now use the regex.
+
 ### Fixed
 
 - **`candidate gate` decides on the runs the seal record names** (#319). It
