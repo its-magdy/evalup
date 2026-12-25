@@ -12,7 +12,7 @@ import tls from "node:tls";
 import { monotonic } from "../scripts/_common.ts";
 import { RESPONSE_CAP_BYTES, type TransportError, sendHttp } from "../scripts/run_cases.ts";
 import { PyDict, dumps } from "../scripts/_pyjson.ts";
-import { type CallLimits, ResponseTooLarge, TimeoutError, type URLError, insecureContext, urlopen } from "../scripts/_pyhttp.ts";
+import { type CallLimits, ConnectionRefusedError, ResponseTooLarge, TimeoutError, type URLError, insecureContext, urlopen } from "../scripts/_pyhttp.ts";
 import { type Dict, at, dict, put } from "./fixtures/lane4-util.ts";
 import { cli, run, useCleanups } from "./support/proc.ts";
 import { RUNNER, makeAdapter, makeCase, makePlan, runnerFixture } from "./support/runner.ts";
@@ -171,6 +171,24 @@ describe("urlopen's deadline", () => {
       resolveTo(() => Promise.resolve([{ address: "192.0.2.1", family: 4 }, { address: "127.0.0.1", family: 4 }]));
       const [length, took] = await call(`http://app.test:${app.port}/`, { within: 2 }, 2);
       expect([length, took < 1.9]).toEqual([2, true]);
+    });
+
+    test("reports the last address's error when none connects, a refusal after a first that never answered", async () => {
+      const gone = net.createServer();
+      await new Promise<void>((resolve) => gone.listen(0, "127.0.0.1", resolve));
+      const port = (gone.address() as net.AddressInfo).port;
+      await new Promise<void>((resolve) => gone.close(() => resolve()));
+      const hosts = ["192.0.2.1", "127.0.0.1"];
+      resolveTo(() => Promise.resolve(hosts.map((address) => ({ address, family: 4 }))));
+      const real = net.connect;
+      const connect = spyOn(net, "connect").mockImplementation(((o: net.TcpNetConnectOpts) =>
+        o.host === "192.0.2.1" ? new net.Socket() : real(o)) as never);
+      try {
+        const [e] = await call(`http://app.test:${port}/`, { within: 0.6 }, 0.6);
+        expect((e as URLError).reason).toBeInstanceOf(ConnectionRefusedError);
+      } finally {
+        connect.mockRestore();
+      }
     });
 
     test("does not give up a first address that is only slow", async () => {

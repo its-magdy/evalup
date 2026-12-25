@@ -1055,17 +1055,20 @@ function connectOne(address: string, family: number, port: number, timeout: Time
 
 /** The first of `addresses` to connect before the deadline. Each is tried once the one before it failed, or has had an
  * even share of the time left; one that is only slow is not given up. So an address that swallows the connection (a
- * dead IPv6 route) leaves the next its turn, as Python's own timeout for each did. The last error if none connects. */
+ * dead IPv6 route) leaves the next its turn, as Python's own timeout for each did. The last address's error if none
+ * connects, as in Python. */
 function connectAny(addresses: { address: string; family: number }[], port: number, timeout: Timeout,
   limits: CallLimits): Promise<net.Socket> {
   return new Promise((resolve, reject) => {
     const begun: net.Socket[] = [];
+    const errors: unknown[] = [];
     let next = 0;
     let open = 0;
     let turn: { clear(): void } | null = null;
     let done = false;
     const start = (): void => {
       turn?.clear();
+      const mine = next;
       const { address, family } = addresses[next++] as { address: string; family: number };
       const waiting = addresses.length - next;
       const left = Math.max(0, msLeft(null, 0, limits) ?? 0);
@@ -1079,9 +1082,10 @@ function connectAny(addresses: { address: string; family: number }[], port: numb
         resolve(sock);
       }, (err: unknown) => {
         open -= 1;
+        errors[mine] = err;
         if (done) return;
         if (next < addresses.length) start();
-        else if (open === 0) reject(err);
+        else if (open === 0) reject(errors.at(-1));
       });
     };
     start();
