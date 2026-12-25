@@ -70,6 +70,7 @@ import { compile, escape as reEscape } from "./_pyre.ts";
 import { casefold, compareCodePoints, pyRepr, pyStr, splitlines, strip, utf8Decode, utf8Encode } from "./_pystr.ts";
 
 const NAME = "holdout-seal.json";
+const VERDICTS = "verdicts_for_stats.jsonl";
 const DEFAULT_LEDGER = osPath.join("datasets", "holdout-looks.jsonl");
 const DATASET_YAML = osPath.join("datasets", "dataset.yaml");
 const VERSIONS = ["dataset_version", "scoring_version", "k"] as const;
@@ -338,9 +339,19 @@ function writeAtomic(path: string, doc: PyDict | Uint8Array, newName = false): v
   if (failure !== null) die(failure);
 }
 
+/** The four verdict files of a holdout decision. */
+export interface DecisionFiles {
+  champion: string;
+  candidate: string;
+  noise: readonly [string, string];
+}
+
 /** Refuse the holdout decision unless every verdict file sits in a run directory whose versions are the seal
- * record's, and that record is at this evalup's scoring version. `files` is [what the file is, its path] pairs. */
-export function requireOneSeal(reports: string, files: readonly (readonly [string, string])[]): void {
+ * record's, that record is at this evalup's scoring version, and it names each run for the part it is given (#319).
+ * Returns the record's look count: its candidate runs, this one included. */
+export function requireOneSeal(reports: string, given: DecisionFiles): number {
+  const files = [["champion", given.champion], ["candidate", given.candidate], ["noise run", given.noise[0]],
+    ["noise run", given.noise[1]]] as const;
   const path = osPath.join(reports, NAME);
   const record = readRecord(path);
   if (record === null) {
@@ -353,11 +364,13 @@ export function requireOneSeal(reports: string, files: readonly (readonly [strin
     problems.push(`${path}: scoring_version ${pyRepr(get(record, "scoring_version"))}, this evalup's is ${SCORING_VERSION}`);
   }
   const wrong: string[] = [];
+  const runs: string[] = [];
   for (const [what, file] of files) {
     const runDir = osPath.dirname(osPath.realpath(file));
     const [manifest, unread] = readManifest(runDir);
     // A run of another report tree can share a recorded run's id: only this one's is the run the record names.
     const run = osPath.dirname(runDir) === osPath.realpath(reports) ? osPath.basename(runDir) : runDir;
+    runs.push(run);
     if (manifest === null) {
       // A loose file, or a run directory whose manifest is lost: only the second is a run the record can name.
       if (!osPath.lexists(osPath.join(runDir, "manifest.yaml")) && osPath.dirname(runDir) !== osPath.realpath(reports)) {
@@ -374,11 +387,44 @@ export function requireOneSeal(reports: string, files: readonly (readonly [strin
     }
     if (off.length > 0) wrong.push(run);
   }
-  if (problems.length === 0) return;
+  if (problems.length === 0) {
+    requireRecordedRuns(path, record, files, runs);
+    return (get(record, "candidate_runs") as JsonValue[]).length;
+  }
   die(`refused: these are not runs of one seal, so nothing was decided or saved -- ${problems.join(" | ")}. ` +
     (age === "newer" ? "The seal record is from a newer evalup than this one: update evalup, then try again."
       : age === "older" ? RESEAL_HINT : currentSealAdvice(path, record, wrong)));
 }
+
+/** Refuse unless `runs`, the runs of `files` in order, are the ones `record` names for those parts: its champion, one of
+ * its candidate runs, and its two noise runs in either order. */
+function requireRecordedRuns(path: string, record: PyDict, files: readonly (readonly [string, string])[],
+  runs: readonly string[]): void {
+  const [champion, candidate, noiseA, noiseB] = runs as [string, string, string, string];
+  const pair = get(record, "noise_runs") as JsonValue[];
+  if (pair.length === 2 && pyEq(pair[0], pair[1])) {
+    die(`refused: the noise pair in ${path} is one run named twice (${pyRepr(pair[0])}), so nothing says how far two runs ` +
+      `of the unedited app differ. Nothing decided or saved: move ${path} aside, then ${NEW_PAIR}`);
+  }
+  const problems = files.filter(([, file]) => osPath.basename(osPath.realpath(file)) !== VERDICTS)
+    .map(([what, file]) => `${file} (${what}) is not a run's ${VERDICTS}`);
+  if (!pyEq(champion, get(record, "champion_run"))) problems.push(`${pyRepr(champion)} is not its champion`);
+  if (!inList(candidate, get(record, "candidate_runs"))) {
+    problems.push(`${pyRepr(candidate)} is not one of its candidate runs (\`evalup seal-record candidate\` records a finished one)`);
+  } else if (pyEq(candidate, get(record, "champion_run"))) {
+    problems.push(`${pyRepr(candidate)} is its champion already: that candidate was kept`);
+  }
+  if (noiseA === noiseB) problems.push(`the noise pair is one run given twice (${pyRepr(noiseA)})`);
+  for (const run of new Set([noiseA, noiseB])) {
+    if (!inList(run, pair)) problems.push(`${pyRepr(run)} is not one of its noise runs`);
+  }
+  if (problems.length === 0) return;
+  die(`refused: ${path} says which runs this decision compares, and these are not they, so nothing was decided or saved ` +
+    `-- ${problems.join(" | ")}. ${PASS_ITS_RUNS}. ${sealFacts(record)}`);
+}
+
+const PASS_ITS_RUNS = "Pass this seal's champion, its two noise runs and this edit's own candidate run (another edit's " +
+  "decides nothing about this one)";
 
 /** What to pass instead of the `wrong` runs' files, when `record` is at this evalup's scoring version: its own runs, so
  * a new pair (which seal-record would refuse) is never the answer unless one of its own is bad. */
@@ -387,9 +433,8 @@ function currentSealAdvice(path: string, record: PyDict, wrong: readonly string[
   if (wrong.some((run) => inList(run, own))) {
     return `The seal record names a run that cannot be used: move ${path} aside, then ${NEW_PAIR}`;
   }
-  return "Pass this seal's champion, its two noise runs and this edit's own candidate run (another edit's decides nothing " +
-    `about this one). ${sealFacts(record)}. A run of a later dataset_version belongs to a new seal, which starts with its ` +
-    "own noise pair, of the unedited app, at its candidate's k.";
+  return `${PASS_ITS_RUNS}. ${sealFacts(record)}. A run of a later dataset_version belongs to a new seal, which starts ` +
+    "with its own noise pair, of the unedited app, at its candidate's k.";
 }
 
 /** same_seal. */

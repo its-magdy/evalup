@@ -258,3 +258,8 @@ the Python it was ported from). None of them changes a score.
 36. **`make-plan --max-attempts`** (#327) caps the waits it writes at 300 s:
     1, 4, 16, 64, 256, 300, 300, … Python's kept growing fourfold. Up to 6
     attempts, and with `--backoff-s`, the plan is the same.
+37. **`candidate` and what is on record** (#319). `gate` refuses a champion,
+    candidate or noise run `holdout-seal.json` does not name for that part,
+    and a `--candidate-looks` that is not its count; without the flag the
+    count is passed on. `begin` refuses while a file holds another
+    candidate's undecided edit. `revert` adds `reverted_at` to `before.json`.

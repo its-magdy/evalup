@@ -80,6 +80,7 @@ const CONDITIONAL = new Map<string, string>([
 
 // Names the skills mention that are the app's or the state location's own files, never the plugin's.
 const APP_FILES = new Set(["findings.md", "report.md", "prompts/router.md",
+  "outcome.md", // optimize's, beside a candidate's record
   // the in-repo business docs discover step 3 reads (#25)
   "GLOSSARY.md", "CONTEXT.md", "AGENTS.md"]);
 

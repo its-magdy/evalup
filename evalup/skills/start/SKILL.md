@@ -47,8 +47,8 @@ allowed-tools: >-
 > output to the read-only `judge` / `trace-analyzer` subagents and working
 > from their summaries.
 
-You are the wizard: figure out where the user is in the lifecycle and do (or
-delegate) exactly the next step. Never dump all five steps on them at once.
+Find where the user is in the lifecycle and do (or delegate) exactly the next
+step. Never dump all five steps on them.
 
 Arguments (blank if none): $ARGUMENTS
 
@@ -142,9 +142,8 @@ lean path would have skipped and let them choose.
 
 2. **Route by state.** Run these checks **in order** and act on the first one
    that matches: a state dir can satisfy several rows, and the checks that can
-   *disprove* a cheap "nothing here yet" reading run first. This is the same precedence
-   `${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md` §4 uses when it decides whether
-   a run is a first run.
+   *disprove* "nothing here yet" run first, in the order
+   `${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md` §4 uses to tell a first run.
 
    | # | Check | Action if it matches |
    |---|---|---|
@@ -155,13 +154,16 @@ lean path would have skipped and let them choose.
    | 4 | Datasets exist, no baseline | No run with `summary.status: ok` and a scored case (`passes` + `failures` > 0) → the first session's step 5, no stop; if one was tried, first the fix `evalup gate <run>` or `run` §3 names. Otherwise step 3: `run --regression` pins the baseline — after the targeted review if no case is accepted yet (run §4 never pins an unreviewed run). |
    | 5 | `profile.yaml` exists, no datasets | Step 2: `generate`. With no scored run yet, that is the first session resumed at step 4 — small, then step 5, no interview, no stop. |
 
-   Then name what a past session left open: a `clusters.json` cluster
-   still `unconfirmed`, a `label_fixes:` entry in `dataset.yaml`.
+   Before any run, name what a past session left open: a `clusters.json`
+   cluster still `unconfirmed`, a `label_fixes:` entry in `dataset.yaml`, a
+   `candidates/<id>/before.json` with no `reverted_at` in it and no
+   `outcome.md` beside (optimize was cut off: its unproven edit may still
+   be in the app; offer `/evalup:optimize` to finish it, or `evalup
+   candidate revert`).
 
-   Independent of the above, if `profile.yaml` looks older than the app's recent
-   git history suggests, offer `discover --diff` to detect staleness before
-   doing any of the work you just routed to — stale profiles produce cases that
-   test an app that no longer exists.
+   If `profile.yaml` looks older than the app's recent git history, offer
+   `discover --diff` first: a stale profile produces cases that test an app
+   that no longer exists.
 
 3. **State the stage.** Read the `stage` field from `profile.yaml` (or the one
    discover just wrote) and tell the user plainly what is unlocked and what is

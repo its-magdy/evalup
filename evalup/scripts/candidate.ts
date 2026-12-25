@@ -16,6 +16,7 @@ import {
   constants as fsConstants,
   openSync,
   readFileSync,
+  readdirSync,
   renameSync,
   statSync,
   unlinkSync,
@@ -35,6 +36,7 @@ import {
   rootLink,
   userConfigDir,
   loadObject,
+  loadText,
   loadsStrict,
   makedirs,
   osErrorStr,
@@ -48,12 +50,14 @@ import {
 } from "./_common.ts";
 import { unifiedDiff } from "./_difflib.ts";
 import { type JsonValue, type PyDict, PyValueError, dumps, get, isDict, isInt, pyDict } from "./_pyjson.ts";
-import { decodeTextFile, pyRepr, splitlines, strftime, utcNow, utf8Decode, utf8Encode } from "./_pystr.ts";
+import { compareCodePoints, decodeTextFile, pyRepr, splitlines, strftime, utcNow, utf8Decode, utf8Encode } from "./_pystr.ts";
 import { requireOneSeal } from "./seal_record.ts";
 import { argumentParser } from "./stats.ts";
 
 export const RECORD = "before.json";
 export const GATE = "holdout-gate.json";
+/** optimize writes it beside the record once a candidate is kept or rejected. */
+const OUTCOME = "outcome.md";
 export const STATS = osPath.join(import.meta.dir, "stats.ts");
 
 // The Python's module docstring, which its --help printed whole (RawDescriptionHelpFormatter).
@@ -72,7 +76,10 @@ const DESCRIPTION = [
   "      <state>/candidates/<id>/before/<path> and records its sha256 in",
   "      <state>/candidates/<id>/before.json. Refused when that record already",
   "      exists: a second `begin` after the edit would snapshot the edit as the",
-  "      original.",
+  "      original. Refused too while another candidate's edit is still in one of",
+  "      those files with nothing decided about it: a snapshot would record that",
+  "      unproven edit as the original. Reverting it, or its outcome.md (written",
+  "      once it is kept or rejected), settles it.",
   "  (the edit itself: the Edit tool, which asks -- editing a prompt is the",
   "   user's call, README §Permissions)",
   "  evalup candidate diff --state-dir <state> --app <app> --id <id>",
@@ -95,7 +102,10 @@ const DESCRIPTION = [
   "      is saved when stats fails. Refused first unless the four files sit in",
   "      run directories whose dataset_version, scoring_version and k are the",
   "      seal record's (reports/holdout-seal.json), at this evalup's",
-  "      scoring_version.",
+  "      scoring_version, and are the runs that record names: its champion, one",
+  "      of its candidate runs and its two noise runs. --candidate-looks is that",
+  "      record's count of candidate runs: another number is refused, and",
+  "      without the flag the count is passed on.",
   "",
   "Restoring from the copy rather than `git checkout` means a surface file with",
   "uncommitted changes of the user's own is restored to exactly what it held,",
@@ -349,10 +359,67 @@ function madeHere(cdir: string, record: Uint8Array): string {
 }
 
 /** write_record(cdir, doc) */
-export function writeRecord(cdir: string, doc: Dict): void {
+export function writeRecord(cdir: string, doc: Dict, context = ""): void {
   const bytes = utf8Encode(dumps(doc, { indent: 2 }) + "\n");
-  writeBytesAtomic(madeHere(cdir, bytes), new Uint8Array(), 0o600);
-  writeBytesAtomic(osPath.join(cdir, RECORD), bytes);
+  writeBytesAtomic(madeHere(cdir, bytes), new Uint8Array(), 0o600, context);
+  writeBytesAtomic(osPath.join(cdir, RECORD), bytes, null, context);
+}
+
+interface OtherCandidate {
+  id: string;
+  /** It has an outcome.md: kept or rejected. */
+  decided: boolean;
+  reverted: boolean;
+  began: string;
+  /** Its recorded files by real path. */
+  files: Map<string, Dict>;
+}
+
+/** Every candidate under `dir` but `cid`, as its record has it. Read as data only: a record from another machine counts,
+ * since the edit it tells of came with it, and its paths are only compared. */
+function otherCandidates(dir: string, cid: string, appRoot: string): OtherCandidate[] {
+  const out: OtherCandidate[] = [];
+  for (const id of osPath.isdir(dir) ? readdirSync(dir).sort(compareCodePoints) : []) {
+    const path = osPath.join(dir, id, RECORD);
+    if (id === cid || !osPath.isfile(path)) continue;
+    const decided = osPath.isfile(osPath.join(dir, id, OUTCOME));
+    let doc: JsonValue = null;
+    try {
+      doc = loadsStrict(loadText(path) as string);
+    } catch (e) {
+      if (!(e instanceof BadJSON)) throw e;
+    }
+    const entries = isDict(doc) ? get(doc, "files") : null;
+    if (!isDict(doc) || !Array.isArray(entries)) {
+      if (decided) continue;
+      die(`refused: ${path} is not a candidate record, so nothing says whether that candidate's edit is still in the app. ` +
+        `Nothing written: restore that file, or write ${OUTCOME} beside it once its edit is kept or undone`);
+    }
+    // The clone of a project keeps its app somewhere else.
+    const app = get(doc, "app");
+    const root = typeof app === "string" && osPath.isabs(app) && osPath.isdir(app) ? osPath.realpath(app) : appRoot;
+    const files = new Map<string, Dict>();
+    for (const entry of entries) {
+      const rel = isDict(entry) ? get(entry, "path") : null;
+      if (typeof rel === "string") files.set(osPath.normpath(osPath.join(root, rel)), entry as Dict);
+    }
+    const began = get(doc, "began_at");
+    out.push({ id, decided, reverted: get(doc, "reverted_at") !== null, began: typeof began === "string" ? began : "", files });
+  }
+  return out;
+}
+
+/** The candidates whose undecided edit may be what `real` holds now (its sha256 is `sha`). */
+function openOn(others: readonly OtherCandidate[], real: string, sha: string): string[] {
+  return others.filter((c) => {
+    const entry = c.files.get(real);
+    if (entry === undefined || c.decided || get(entry, "sha256") === sha) return false;
+    if (get(entry, "after_sha256") === sha) return true;
+    // Begun and never edited, or reverted by hand: a later candidate, decided since, found the same original there.
+    const passed = others.some((later) => later.decided && later.began >= c.began &&
+      later.files.has(real) && get(later.files.get(real) as Dict, "sha256") === get(entry, "sha256"));
+    return !c.reverted && !passed;
+  }).map((c) => c.id);
 }
 
 /** target_of(doc, entry, state_dir): the live path of a recorded file. */
@@ -406,9 +473,19 @@ export function cmdBegin(a: Args): number {
     );
   }
   const [appRoot, files] = surfacePaths(a.app, a.state_dir, a.paths ?? []);
+  const surfaces = files.map(([rel, real]) => ({ rel, real, data: readBytes(real) }));
+  const others = otherCandidates(osPath.dirname(cdir), a.id, appRoot);
+  for (const { rel, real, data } of surfaces) {
+    const open = openOn(others, real, sha256(data));
+    if (open.length === 0) continue;
+    die(`refused: nothing was decided about candidate ${open.map((id) => pyRepr(id)).join(", ")}, and ${rel} is not the ` +
+      "original recorded for it, so a snapshot now would record an unproven edit as the original. Nothing written. If that " +
+      "edit is still in the file, finish that candidate, or undo it with `evalup candidate revert` and its --id (it restores " +
+      "the whole file as it was before that candidate). If it was kept, or is gone already, write " +
+      `${osPath.join(osPath.dirname(cdir), open[0] as string, OUTCOME)} saying so, then begin again`);
+  }
   const entries: Dict[] = [];
-  for (const [rel, real] of files) {
-    const data = readBytes(real);
+  for (const { rel, real, data } of surfaces) {
     const mode = statSync(real).mode & 0o777;
     writeBytesAtomic(snapshotPath(cdir, rel), data);
     entries.push(pyDict<JsonValue>({ path: rel, sha256: sha256(data), mode }));
@@ -455,6 +532,7 @@ export function cmdDiff(a: Args): number {
   const patch = osPath.join(cdir, "diff.patch");
   writeBytesAtomic(patch, utf8Encode(chunks.join("")));
   doc.set("diffed_at", now());
+  doc.delete("reverted_at");
   writeRecord(cdir, doc);
   printStdout(dumps(pyDict<JsonValue>({ candidate: a.id, diff: patch, changed }), { indent: 2 }));
   return 0;
@@ -503,6 +581,8 @@ export function cmdRevert(a: Args): number {
     }
     restored.push(entry.get("path") as string);
   }
+  doc.set("reverted_at", now());
+  writeRecord(cdir, doc, ` (every file holds its original; restored: ${pyRepr(restored)})`);
   printStdout(
     dumps(
       pyDict<JsonValue>({
@@ -533,15 +613,17 @@ export function cmdGate(a: Args): number {
     die(
       "refused: the holdout decision is `evalup candidate gate --state-dir <state> --app <app> --id <id> -- <champion> " +
         "<candidate> --noise-floor <noise-a> <noise-b> " +
-        `--candidate-looks <N>\`; these arguments have no ${noise === null ? "--noise-floor" : "candidate file"}`,
+        `[--candidate-looks <N>]\`; these arguments have no ${noise === null ? "--noise-floor" : "candidate file"}`,
     );
   }
-  requireOneSeal(osPath.join(osPath.realpath(a.state_dir), "reports"), [
-    ["champion", champion],
-    ["candidate", candidate],
-    ["noise run", noise[0] as string],
-    ["noise run", noise[1] as string],
-  ]);
+  const looks = requireOneSeal(osPath.join(osPath.realpath(a.state_dir), "reports"),
+    { champion, candidate, noise: noise as [string, string] });
+  const said = parsed["candidate_looks"] as number | bigint | null;
+  if (said === null) args.unshift("--candidate-looks", String(looks));
+  else if (Number(said) !== looks) {
+    die(`refused: --candidate-looks ${said}, and the seal record names ${looks} candidate run(s), this one included: pass ` +
+      `${looks}, or leave the flag out. Nothing decided or saved`);
+  }
   const proc = Bun.spawnSync([...scriptArgv(STATS), ...args], {
     ...spawnEnv(),
     stdin: "inherit",

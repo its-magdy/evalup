@@ -86,6 +86,22 @@ says when a release bumps it.
 
 ### Fixed
 
+- **`candidate gate` decides on the runs the seal record names** (#319). It
+  compared whatever files it was given: one noise run passed twice hid the
+  noise and turned "no evidence" into `keep: true`. It now refuses, with
+  nothing saved, a champion, candidate or noise run that
+  `reports/holdout-seal.json` does not name for that part, one run given as
+  both noise runs, and a `--candidate-looks` that is not the record's count
+  (without the flag, the count comes from the record). The right runs decide
+  as before, and existing records work. Once `seal-record keep` has made a
+  candidate the champion, its decision is not made again; the saved
+  `holdout-gate.json` stands.
+- **An interrupted candidate is no longer forgotten** (#319). `candidate
+  begin` under a new id recorded another candidate's unproven edit as the
+  original, so a revert brought that edit back. It now refuses while a file
+  holds an edit nothing was decided about; `candidate revert`, which now notes
+  `reverted_at` in the record, or the candidate's `outcome.md` settles it.
+  `/evalup:start` and `/evalup:optimize` look for such a candidate first.
 - **The review page no longer loses a note or records a label nobody gave**
   (#314). Cmd/Ctrl+F saved `fail` and Cmd/Ctrl+P saved `pass`, as did `f` or
   `p` in the filter menu; shortcuts now ignore modifier keys, form controls

@@ -250,8 +250,11 @@ clusters and R come from that run.
    counts (R, H, Q), so a refusal costs no draft. First read
    every `candidates/*/outcome.md`: never re-propose a reverted candidate's
    surface and change unless new evidence says why it would now differ —
-   name that evidence; a merge of pooled candidates is a new change. Its
-   files live in the state location's `candidates/<id>/`: the reflection
+   name that evidence; a merge of pooled candidates is a new change. A
+   `candidates/*/before.json` with no `reverted_at` in it and no `outcome.md`
+   beside it was cut off midway: finish or revert that one first, whatever
+   file it edited, since its edit may still be in the app. The new
+   one's files live in the state location's `candidates/<id>/`: the reflection
    (why this failure ← this cause ← this fix) and predicted affected cases
    as `reflection.md`, through `evalup write-artifact` as run §5 writes
    `report.md`; the diff comes from `evalup candidate diff` (step 4). The edit's
@@ -262,7 +265,8 @@ clusters and R come from that run.
    - Before the edit: `evalup candidate begin --state-dir <state> --app
      <app> --id <id> <path>...`, every surface file you will touch. It
      copies each to `candidates/<id>/before/` with its sha256, and refuses
-     an id already begun (that would snapshot your edit as the original).
+     an id already begun, or a file still holding another candidate's
+     undecided edit (that would snapshot the edit as the original).
    - The edit itself waits for **Then measure** below, after the noise
      pair: make it with Edit then (it asks: editing a prompt is the user's
      call), and right after it `evalup candidate diff --state-dir <state>
@@ -394,7 +398,8 @@ clusters and R come from that run.
      — not the runner's `comparison.json`, which has no noise floor:
      `evalup candidate gate --state-dir <state> --app <app> --id <id> reports/<champion>/verdicts_for_stats.jsonl reports/<candidate>/verdicts_for_stats.jsonl --noise-floor reports/<noise-a>/verdicts_for_stats.jsonl reports/<noise-b>/verdicts_for_stats.jsonl --candidate-looks <N>`,
      N = the length of `candidate_runs`, this one included.
-     It refuses runs of another seal, `k` or scoring version.
+     It refuses runs of another seal, `k` or scoring version, runs the
+     seal record does not name for that part, and an N that is not its count.
      It keeps on exact posterior P(improvement) ≥ 0.95 (the default; never
      pass a lower `--bayes-threshold` on the holdout) and delta > 0, and only
      when the noise pair covers every case the candidate changed and the

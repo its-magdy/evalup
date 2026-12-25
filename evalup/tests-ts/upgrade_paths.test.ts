@@ -699,6 +699,58 @@ describe("OneSealAtOneVersion", () => {
     assertIn("`evalup candidate gate --state-dir <state> --app <app> --id <id> -- <champion> <candidate> --noise-floor", errorOf(out));
   });
 
+  test("the record says which runs are compared and how many looks were taken (#319)", async () => {
+    // Two champion runs that differ by as much as the candidate: no evidence, in either order.
+    holdout("holdout-b", 7);
+    holdout("holdout-c", 6);
+    const [a, b, c] = ["holdout-a", "holdout-b", "holdout-c"].map(stats) as [string, string, string];
+    const decisions: string[] = [];
+    for (const files of [[a, c, a, b], [a, c, b, a]]) {
+      const [rc, out] = await decide(files);
+      assertEqual([rc, at(out, "keep")], [0, false], dumps(out));
+      assertIn("two runs of the unchanged champion disagree on 6", at(out, "no_evidence"));
+      decisions.push(dumps(at(out, "no_evidence")));
+      unlinkSync(saved());
+    }
+    assertEqual(decisions[0], decisions[1]);
+
+    for (const id of ["holdout-x", "holdout-y"]) holdout(id, 1);
+    const [x, y] = [stats("holdout-x"), stats("holdout-y")];
+    const copy = reports("holdout-c", "edited.jsonl");
+    writeFileSync(copy, readText(c));
+    const cases: [string, string[], number, string][] = [
+      ["one noise run twice", [a, c, a, a], 1, "the noise pair is one run given twice ('holdout-a')"],
+      ["a noise run of its own", [a, c, a, x], 1, "'holdout-x' is not one of its noise runs"],
+      ["two of them", [a, c, x, y], 1, "'holdout-x' is not one of its noise runs | 'holdout-y' is not one"],
+      ["another champion", [b, c, a, b], 1, "'holdout-b' is not its champion"],
+      ["a candidate never recorded", [a, x, a, b], 1, "'holdout-x' is not one of its candidate runs"],
+      ["a noise run as the candidate", [a, b, a, b], 1, "'holdout-b' is not one of its candidate runs"],
+      ["another file of the right run", [a, copy, a, b], 1, "(candidate) is not a run's verdicts_for_stats.jsonl"],
+      ["too many looks", [a, c, a, b], 2, "--candidate-looks 2, and the seal record names 1 candidate run(s)"],
+    ];
+    await subTests(([label]) => label, cases, async ([, files, looks, says]) => {
+      const [rc, out] = await decide(files, looks);
+      assertEqual(rc, 2, dumps(out));
+      assertIn(says, errorOf(out));
+      assertFalse(existsSync(saved()));
+    });
+
+    // The count is the record's, given or not.
+    seal({ candidate_runs: ["holdout-x", "holdout-c"] });
+    const [short, shortOut] = await decide([a, c, a, b], 1);
+    assertEqual(short, 2, dumps(shortOut));
+    const [rc, out] = await tool("candidate", "gate", "--state-dir", state, "--app", app, "--id", "c1", a, c, "--noise-floor", a, b);
+    assertEqual(rc, 0, dumps(out));
+    assertIn("2 candidate look(s) at this seal", at(out, "multi_look_explained"));
+    // Kept: it is the champion now, and the next candidate is compared against it.
+    seal({ champion_run: "holdout-c", candidate_runs: ["holdout-c", "holdout-x"] });
+    assertIn("'holdout-c' is its champion already", errorOf((await decide([a, c, a, b], 2))[1]));
+    assertEqual((await decide([c, x, a, b], 2))[0], 0);
+    // A record edited to name one run twice has no pair.
+    seal({ noise_runs: ["holdout-a", "holdout-a"] });
+    assertIn("is one run named twice", errorOf((await decide([a, c, a, a]))[1]));
+  }, 60_000);
+
   test("a write waits for the record's lock, then reads what the other evalup wrote", async () => {
     const libc = lockLibc("test");
     if (libc === null) return;

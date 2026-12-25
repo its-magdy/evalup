@@ -215,7 +215,8 @@ describe("TestCandidate", () => {
     assertEqual(rc, 2, out);
     assertFalse(existsSync(join(state, "candidates/c3/diff.patch")));
     // The live path swapped for a link: revert never writes through it.
-    await cand("begin", "--id", "c4", "prompts/system.md");
+    writeFileSync(prompt, "You are a helpful bot.\nBe brief.\n", "utf8"); // c3's edit, undone by hand
+    assertEqual((await cand("begin", "--id", "c4", "prompts/system.md"))[0], 0);
     const other = join(app, "prompts", "other.md");
     writeFileSync(other, "other\n", "utf8");
     unlinkSync(prompt);
@@ -278,6 +279,111 @@ describe("TestCandidate", () => {
         assertEqual(rc, 2, out);
         assertIn("error", loads(out));
       });
+  });
+
+  describe("a candidate cut off midway (#319)", () => {
+    const candidates = (...parts: string[]): string => join(state, "candidates", ...parts);
+    const edit = (text: string): void => writeFileSync(prompt, text, "utf8");
+    const ok = async (command: string, ...argv: string[]): Promise<JsonValue> => {
+      const [rc, out] = await cand(command, ...argv);
+      assertEqual(rc, 0, out);
+      return loads(out);
+    };
+    const begin = (id: string, ...paths: string[]): Promise<JsonValue> =>
+      ok("begin", "--id", id, ...(paths.length > 0 ? paths : ["prompts/system.md"]));
+    /** `begin` is refused, names `open` and writes nothing. */
+    const refused = async (id: string, open: string, ...paths: string[]): Promise<void> => {
+      const [rc, out] = await cand("begin", "--id", id, ...(paths.length > 0 ? paths : ["prompts/system.md"]));
+      assertEqual(rc, 2, out);
+      assertIn(`nothing was decided about candidate ${open}, and`, at(loads(out), "error"));
+      assertFalse(existsSync(candidates(id)));
+    };
+    const outcome = (id: string): void => writeFileSync(candidates(id, "outcome.md"), "decided\n", "utf8");
+
+    test("a new id is refused while its edit is in the file, diffed or not, and works once it is reverted", async () => {
+      const original = readBytes(prompt);
+      await begin("c1");
+      edit("unproven\n");
+      await refused("c2", "'c1'");
+      await ok("diff", "--id", "c1");
+      await refused("c2", "'c1'");
+      // Changed again since the diff: still not the original.
+      edit("unproven, and more\n");
+      await refused("c2", "'c1'");
+      edit("unproven\n");
+      await ok("revert", "--id", "c1");
+      await begin("c2");
+      assertEqual(readBytes(candidates("c2", "before", "prompts", "system.md")), original);
+    });
+
+    test("another file, or a file whose original is back, is no reason to refuse", async () => {
+      writeFileSync(join(app, "prompts", "b.md"), "second\n", "utf8");
+      const original = readText(prompt);
+      await begin("c1");
+      edit("unproven\n");
+      await begin("c2", "prompts/b.md");
+      await refused("c3", "'c1'", "prompts/b.md", "prompts/system.md");
+      edit(original);
+      await begin("c3");
+    });
+
+    test("a kept candidate's edit is the next one's original, and one never edited does not stand in the way", async () => {
+      await begin("c0");
+      await begin("c1");
+      edit("kept\n");
+      await ok("diff", "--id", "c1");
+      outcome("c1");
+      await begin("c2");
+      assertEqual(readText(candidates("c2", "before", "prompts", "system.md")), "kept\n");
+      edit("unproven\n");
+      await refused("c3", "'c2'");
+    });
+
+    test("a reverted one stays settled after the user's own edit, until its edit is applied again", async () => {
+      await begin("c1");
+      edit("unproven\n");
+      await ok("diff", "--id", "c1");
+      await ok("revert", "--id", "c1");
+      edit("unproven\n");
+      await refused("c2", "'c1'");
+      await ok("diff", "--id", "c1");
+      assertNotIn("reverted_at", readText(candidates("c1", "before.json")));
+      await ok("revert", "--id", "c1");
+      edit("the user's own\n");
+      await begin("c2");
+    });
+
+    test("a record of an older evalup, reverted without a note, is settled by its outcome or a later decided one", async () => {
+      await begin("c1");
+      edit("unproven\n");
+      await ok("revert", "--id", "c1");
+      rewrite(candidates("c1", "before.json"), (d) => void d.delete("reverted_at"));
+      await begin("c2");
+      edit("kept\n");
+      await refused("c3", "'c1', 'c2'");
+      outcome("c2");
+      await begin("c3");
+      rmSync(candidates("c3"), { recursive: true });
+      edit("the user's own\n");
+      rmSync(candidates("c2"), { recursive: true });
+      await refused("c3", "'c1'");
+      outcome("c1");
+      await begin("c3");
+    });
+
+    test("one that came with a clone counts, and an unreadable record says so", async () => {
+      await begin("c1");
+      edit("unproven\n");
+      const record = candidates("c1", "before.json");
+      rewrite(record, (d) => updateIn(d, { app: "/no/such/app" }));
+      await refused("c2", "'c1'");
+      writeFileSync(record, "{", "utf8");
+      const [rc, out] = await cand("begin", "--id", "c2", "prompts/system.md");
+      assertEqual(rc, 2, out);
+      assertIn("is not a candidate record", at(loads(out), "error"));
+      outcome("c1");
+      await begin("c2");
+    });
   });
 
   test("test_gate_saves_the_stats_decision_verbatim", async () => {
