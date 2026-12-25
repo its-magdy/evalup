@@ -547,6 +547,8 @@ describe("TestFirstSessionFlow", () => {
     // Reading for duplicates never opens the seal.
     assertIn("an existing case (never open one already sealed)", generate);
     assertIn("Never open a case, `ho_` template or `ho-` rubric that was sealed before this assignment", agent);
+    // `holdout` stands in a sealed case, not in its template or rubric: those two are known by name only.
+    assertIn("neither listed by that Grep nor named `ho_*` or `ho-*`", agent);
     // The coverage rules have an order when the budget cannot hold them all, and what is left out is said.
     for (const phrase of ["**More to cover than the budget holds?**", "a case per design finding; one INV of the riskiest case; " +
       "units and rules together, costliest or most used first; the other INVs; depth", "Never exceed the budget",

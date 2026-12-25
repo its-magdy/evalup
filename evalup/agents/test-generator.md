@@ -29,9 +29,10 @@ You have no shell and run nothing: where a step says to test or try
 something, read it through by hand, and never report it as run.
 
 Never open a case, `ho_` template or `ho-` rubric that was sealed before this
-assignment, not even to look for duplicates: Grep `datasets/` for `holdout`
-in file-names-only mode first, and leave those files out of every later
-Read and Grep.
+assignment, not even to look for duplicates. Before writing, Glob the names
+under `datasets/` and `rubrics/`, then Grep `datasets/` for `holdout`, file
+names only. Open just the files that are neither listed by that Grep nor
+named `ho_*` or `ho-*`, one by one, never by a Grep over the directory.
 
 ## Work in two phases. Never skip phase 1.
 **Phase 1 — tuples, no prose.** For each template, state its dimensions
