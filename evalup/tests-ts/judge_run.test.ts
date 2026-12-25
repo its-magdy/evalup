@@ -290,6 +290,71 @@ describe("TestModelId", () => {
     assertEqual(at(fx.judgedCase(await fx.merge(), "c-1"), "reason"), "judge model unresolved");
   });
 
+  // #323: `record` says it at the self-test, before a case is judged. merge's own check and judged.json stay.
+  test("record fails the self-test on an id merge cannot use, and merge is unchanged", async () => {
+    const ids: [unknown, string][] = [["unknown", "'unknown'"], ["", "''"], ["opus", "'opus'"],
+      ["Claude-Opus", "'Claude-Opus'"], [null, "none"], [5, "none"]];
+    await subTests(([id]) => String(id), ids, async ([id, shown]) => {
+      fx.setUp();
+      fx.case("c-1");
+      await fx.plan();
+      const [, out] = await fx.selfTest({ model: id as string });
+      assertEqual(at(out, "status"), "ok");
+      assertEqual(at(out, "self_test"), "fail");
+      assertEqual(at(out, "self_test_reason"), `judge model unresolved (model_id in the replies so far: ${shown})`);
+      assertIn("launch no case in this pass, on any rubric", at(out, "next"));
+      const judged = await fx.merge();
+      assertEqual(at(fx.judgedCase(judged, "c-1"), "reason"), "judge model unresolved");
+      assertEqual(at(judged, "rubrics", RID, "self_test"), "pass");
+    });
+  });
+
+  test("two ids across the self-test's sides fail it, and a corrected reply passes it", async () => {
+    fx.case("c-1");
+    await fx.plan();
+    await fx.selfTest();
+    const good = (model: string): string => fx.reply(fx.stKey("good"), null, {
+      model, evidence: Object.fromEntries(CRITERIA.map((c) => [c, [{ source: "answer.txt", quote: "You spent" }]])),
+    });
+    const [, out] = await fx.record("good", good("claude-sonnet-5-5"));
+    assertEqual(at(out, "self_test"), "fail");
+    assertEqual(at(out, "self_test_reason"), "judge model changed during the pass " +
+      `(model_id in the replies so far: 'claude-sonnet-5-5', '${MODEL}')`);
+    const [, again] = await fx.record("good", good(MODEL));
+    assertEqual(at(again, "self_test"), "pass");
+    assertEqual(at(again, "next"), `self-test passed: judge the cases on ${RID}`);
+  });
+
+  test("another rubric's unusable id stops this rubric's cases too", async () => {
+    // SS7 is pass-wide: merge discards every case, whichever rubric's reply gave the bad id.
+    const other = rubricEntry({ rubric_id: "other-rubric" });
+    other.set("file", "rubrics/other-rubric.md");
+    fx.rubrics = [...fx.rubrics, other];
+    fx.case("c-1");
+    fx.case("c-2", { rubric: "other-rubric-v1" });
+    await fx.plan();
+    const launch = (at(fx.planDoc(), "launches") as Dict[])
+      .find((x) => x.get("kind") === "self_test" && x.get("rubric_id") === "other-rubric" && x.get("side") === "good") as Dict;
+    const path = join(fx.tmp, "other.txt");
+    writeFileSync(path, fx.reply(at(launch, "key") as string, null, { model: "unknown", over: { rubric_id: "other-rubric" } }));
+    const [rc, first] = await script("judge_run.ts", "record", fx.runDir, "--self-test", "other-rubric:good", "--reply-file", path);
+    assertEqual([rc, at(first, "self_test")], [0, "pending"]);
+    const [, out] = await fx.selfTest();
+    assertEqual(at(out, "self_test"), "fail");
+    assertIn("judge model unresolved", at(out, "self_test_reason"));
+  });
+
+  test("a self-test reply with no JSON gives no id, so it reads as before", async () => {
+    fx.case("c-1");
+    await fx.plan();
+    await fx.selfTest();
+    const [, out] = await fx.record("good", "I can't help grade this.");
+    assertEqual(at(out, "status"), "no structured output");
+    assertEqual(at(out, "self_test"), "fail");
+    assertEqual(at(out, "self_test_reason"), "no JSON object in the message on the good answer");
+    assertEqual(at(out, "next"), `self-test failed: launch no case on ${RID}; its cases stay unjudged`);
+  });
+
   test("test_the_resolved_id_and_the_alias_are_recorded", async () => {
     await fx.oneCase(fx.reply("c-1"));
     const judged = await fx.merge();

@@ -216,6 +216,11 @@ says when a release bumps it.
   `summary.untraced_tools` (a holdout case is counted, never named). It is a
   warning only: a tool call may be missing, and a run paused for approval or
   a handoff to another agent looks the same. No verdict, count or exit code changes.
+- **An unusable judge model id is reported at the self-test** (part of #323).
+  `judge-run record` said `self_test: pass` when the judge gave its model id
+  as `unknown`, or two different ids, and only `merge` then discarded every
+  case, after they were all judged. `record` now says `self_test: fail`, the
+  ids it saw, and to launch no case. No judged verdict changes.
 
 ## [0.6.0] — 2026-12-25
 
