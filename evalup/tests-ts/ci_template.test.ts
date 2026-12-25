@@ -108,6 +108,23 @@ describe("TestTemplateLoads", () => {
     assertNotIn("||", call);
   });
 
+  // #332: without --adapter, CI never says which cases the adapter makes every run skip. The recipes people copy by
+  // hand must pass it too.
+  test("the written recipes validate against the adapter too", () => {
+    for (const [path, doc] of [[join(ROOT, "README.md"), "$work/converted.json"],
+      [join(ROOT, "skills", "run", "references", "ci-gate.md"), ".evalup/work/converted.json"]] as const) {
+      const lines = readText(path).replace(/\\\n\s*/g, "").split("\n");
+      const calls = lines.filter((l) => /^\S*evalup"? validate-cases .*converted\.json/.test(l));
+      assertGreaterEqual(calls.length, 1, path);
+      for (const call of calls) {
+        for (const flag of ["--cases", "--capabilities", "--profile", "--adapter"]) {
+          assertIn(`${flag} ${doc}`, call.replaceAll('"', ""), path);
+        }
+        assertNotIn("||", call, path);
+      }
+    }
+  });
+
   test("test_ci_yml_parses_and_ci_template_is_a_job", () => {
     const doc = loadYaml(readText(CI)) as PyDict<unknown>;
     assertIn("ci-template", at(doc, "jobs"));

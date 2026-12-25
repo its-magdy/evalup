@@ -106,6 +106,19 @@ set -e   # stop at the first command that fails
   --adapter .evalup/work/converted.json
 ```
 
+`--adapter` adds the checks of the cases against `adapter.yaml`. Its errors
+are ones `run-cases` refuses the adapter for too, among them `unknown_key`,
+`environment_kind_missing` and `mapping_shim_not_built`. Its warnings leave
+the exit code at 0, so read them in the log: a case that runs skip
+(`never_live_will_skip`, `attack_category_will_skip`,
+`conversation_undeclared`, `status_unobservable_in_exec`), a label the runner
+cannot observe (`clarify_unobservable`, `route_not_observable`), or an
+`environment.kind` read as not live, so never-live cases are sent
+(`environment_kind_unknown`). `--strict` makes these errors, except a
+`never_live_will_skip` that depends on a `${VAR}`; with it, pass the combined
+document to `--rubrics` too, or a judged business rule fails the step
+(`rule_binding_unchecked`).
+
 `gate.ts --min-pass-rate` counts every scored non-canary case, `gating:
 false` ones included, so a capability case on an unconfirmed rule moves
 that floor; the validator lists those cases under

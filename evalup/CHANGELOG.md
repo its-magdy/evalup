@@ -25,6 +25,20 @@ says when a release bumps it.
 
 ## [Unreleased]
 
+### Changed
+
+- **The docs say what `validate-cases --adapter` does to a CI job** (#332).
+  The workflow template and both written recipes have passed it since 0.6.0.
+  A workflow copied from an earlier release does not: once its `EVALUP_REF`
+  is `v0.6.0` or later, add `--adapter "$RUNNER_TEMP/converted.json"` to its
+  `validate-cases` call. The log then warns about cases that runs skip and
+  labels the runner cannot observe, and the job still passes. An unknown
+  adapter key, a never-live tool with no `environment.kind` or a
+  `traces.mapping_shim` fails the step with exit 1; `run-cases` has refused
+  those since 0.6.0, with exit 2 or 3. A job that uses `--strict` can start
+  failing on the warnings. This step needs no secret or approval;
+  `run-cases` still needs `EVALUP_TRUST_ADAPTER=1`.
+
 ### Fixed
 
 - **The review page no longer loses a note or records a label nobody gave**

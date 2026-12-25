@@ -141,8 +141,11 @@ jobs:
             -o "$RUNNER_TEMP/converted.json"
           # Its JSON report goes to the log. Exit 1 on any ERROR stops this
           # step before a run: among them a gating case or canary covering
-          # a business rule no human confirmed. The combined document
-          # serves every flag.
+          # a business rule no human confirmed, an adapter key evalup does
+          # not know, and a never-live tool with no environment.kind. A
+          # WARN, such as a case every run will skip, only shows in the
+          # log; --strict would make most of them errors. The combined
+          # document serves every flag.
           "$EVALUP" validate-cases \
             --cases "$RUNNER_TEMP/converted.json" \
             --capabilities "$RUNNER_TEMP/converted.json" \
