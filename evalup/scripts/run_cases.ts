@@ -3334,6 +3334,7 @@ export class Runner {
       if (pyEq(verdict, UNSCORABLE) || (pyEq(verdict, NA) && name !== "loops")) continue;
       layers.set(name, unscorable(name, reason));
     }
+    (sub(scored, "record") as Obj).set("tools_untraced", false); // no layer reads this trace any more
     scored.set("verdict", rollUp(layers, null));
   }
 
@@ -4763,8 +4764,8 @@ export class Runner {
       const sealed = (untraced.get("cases") as number) - ids.length;
       writeStderr(`WARNING: ${pyStr(untraced.get("cases"))} case(s) have a trace in which the model asked for a tool but ` +
         `no execute_tool span is found: ${[...ids, ...(sealed > 0 ? [`${sealed} holdout case(s)`] : [])].join(", ")}. A ` +
-        "tool call may be missing there, so a forbidden one would go unseen; a run paused for approval looks the same. " +
-        "No verdict was changed. If the app did run a tool, emit an execute_tool span per call\n");
+        "tool call may be missing there, so a forbidden one would go unseen; a run paused for approval or a handoff to " +
+        "another agent looks the same. No verdict was changed. If the app did run a tool, emit an execute_tool span per call\n");
     }
     writeStderr(`run ${pyStr(sub(this.plan, "run_id"))} complete: ${(sub(this.plan, "cases") as unknown[]).length} ` +
       `case(s) in ${this.out} -- exit 0 means the RUN finished, not that it passed; evalup gate ${this.out} gives the ` +

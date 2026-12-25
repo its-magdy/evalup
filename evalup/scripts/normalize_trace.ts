@@ -279,8 +279,8 @@ function untracedToolsNote(spans: readonly Dict[]): string | null {
   if (asked === 0) return null;
   return `${asked} model span(s) finished by asking for a tool (gen_ai.response.finish_reasons), but the trace holds no ` +
     "execute_tool span, so a tool call may be missing from tool_calls and a forbidden one would go unseen. A run " +
-    "paused for approval, or a structured reply requested as a tool call, looks the same. If the app did run a tool, " +
-    "emit an execute_tool span with gen_ai.tool.name per tool call";
+    "paused for approval, or a handoff or structured reply made as a tool call, looks the same. If the app did run a " +
+    "tool, emit an execute_tool span with gen_ai.tool.name per tool call";
 }
 
 /** untracedToolsNote over one trace's OTLP document, for the runner's probe. A shape that cannot be read is null. */

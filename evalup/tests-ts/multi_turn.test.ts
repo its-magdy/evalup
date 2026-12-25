@@ -747,6 +747,17 @@ describe("TestTurnTree", () => {
     assertEqual(at(fx.read("results.json"), "summary", "untraced_tools"), { cases: 1, case_ids: ["c-convo-01"] });
     assertEqual((await verify())[0], 0);
   });
+
+  test("test_turns_sharing_a_trace_id_are_not_marked", async () => {
+    // Turn 1 was marked, then turn 2 returned its trace id: no layer reads that trace, so nothing is said of it.
+    const plan = await traced([TRACE, TRACE]);
+    writeFileSync(join(fx.tmp, "spans.json"), dumps(otlp([span(TRACE, "aaaaaaaaaaaaaa00", "chat", "m",
+      { attrs: { "gen_ai.response.finish_reasons": '["tool_calls"]' } })])));
+    await runOk(plan);
+    const verdict = fx.read("cases", "c-convo-01", "verdict.json");
+    assertEqual([at(verdict, "trace", "collected"), at(verdict, "trace", "tools_untraced")], [false, false]);
+    assertEqual(at(fx.read("results.json"), "summary", "untraced_tools"), null);
+  });
 });
 
 describe("TestRoutingStaysSingleTurn", () => {

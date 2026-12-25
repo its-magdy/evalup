@@ -617,7 +617,8 @@ repeat counts is refused, as is a diff of judge passes by different judges.
   call in it passes. Set `quiescence_ms` above your slowest exporter's delay.
 - **A tool the app does not trace is not seen.** A forbidden call to it
   passes. When the trace shows the model asked for a tool and no tool span,
-  the run warns and names the case; a run paused for approval looks the same.
+  the run warns and names the case; a run paused for approval, or a handoff
+  to another agent, looks the same.
 - **Trace conventions move.** The OpenTelemetry `gen_ai.*` conventions are
   still Development status upstream, so `scripts/normalize_trace.ts` tracks a
   moving spec.

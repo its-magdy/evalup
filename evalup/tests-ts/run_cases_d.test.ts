@@ -1536,7 +1536,7 @@ describe("TestUntracedTools", () => {
     assertNotIn("WARNING", plainRun.stderr);
     assertIn("WARNING: 1 case(s) have a trace in which the model asked for a tool but no execute_tool span is found: " +
       "c-0001. A tool call may be missing there", askedRun.stderr);
-    assertIn("a run paused for approval looks the same", askedRun.stderr);
+    assertIn("a run paused for approval or a handoff to another agent looks the same", askedRun.stderr);
   });
 
   test("test_only_the_affected_cases_are_named_a_canary_and_one_repeat_included", async () => {

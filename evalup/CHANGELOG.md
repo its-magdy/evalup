@@ -128,8 +128,8 @@ says when a release bumps it.
   span, `normalize-trace` adds `checks.untraced_tools_note`, the run prints a
   WARNING naming the cases, and `results.json` lists them under
   `summary.untraced_tools` (a holdout case is counted, never named). It is a
-  warning only: a tool call may be missing, and a run paused for approval
-  looks the same. No verdict, count or exit code changes.
+  warning only: a tool call may be missing, and a run paused for approval or
+  a handoff to another agent looks the same. No verdict, count or exit code changes.
 
 ## [0.6.0] — 2026-12-25
 

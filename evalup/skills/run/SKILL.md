@@ -196,9 +196,10 @@ endpoint: fix `invocation.headers`, auth or endpoint, re-run before quoting.
 A **"before the trace store was seen quiet"** line: a late tool call may be
 missing from those cases, so quote it beside the pass rate.
 **`summary.untraced_tools`** (the runner's WARNING; `gate.ts` does not print
-it): name its `case_ids` in report.md. The model asked for a tool and the
-trace shows no tool span, so a call may be missing and a `forbidden` pass
-there proves little; a run paused for approval looks the same.
+it): name its `case_ids` in report.md (holdout: the count). The model asked
+for a tool and no tool span shows, so a call may be missing and a
+`forbidden` pass proves little; an approval pause or a handoff looks the
+same.
 
 ## 4. Baseline and the holdout ledger
 
