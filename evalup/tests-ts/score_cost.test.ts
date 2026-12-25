@@ -82,20 +82,118 @@ describe("TestExactStatistics", () => {
     expect([block.get("n_zero"), block.get("n_nonzero")]).toEqual([2, 3]);
   });
 
-  test("test_the_median_interval_delivers_the_coverage_it_claims", () => {
-    for (const m of [6, 7, 12, 24, 41]) {
-      const block = medianDiffCi(
-        B(Array.from({ length: m }, (_, i) => i + 1)),
-        0.05,
-      );
-      const lo = num(at(block, "interval", 0));
-      const k = lo - 1; // values are 1..m, so lo == d_(k+1)
-      let s = 0n;
-      for (let i = 0; i < k; i++) s += comb(m, i);
-      const exact = 1 - (2 * Number(s)) / 2 ** m;
-      expect(num(block.get("coverage"))).toBeCloseTo(exact, 12);
-      expect(num(block.get("coverage"))).toBeGreaterThanOrEqual(0.95);
+  // #312: the interval used to be one order statistic too narrow at each end while the coverage of the right pair was
+  // reported beside it. So these read the RANKS off the returned interval (on the values 1..m a value is its rank)
+  // and never take them from the coverage, or from score_cost's own k.
+  const ranks = (block: PyDict<JsonValue>): [number, number] => [num(at(block, "interval", 0)), num(at(block, "interval", 1))];
+  const oneTo = (m: number): bigint[] => B(Array.from({ length: m }, (_, i) => i + 1));
+
+  test("test_the_median_interval_is_the_published_one", () => {
+    // [m, lower rank, upper rank, how many of the 2^m above-or-below patterns miss the median]. The lower rank is one
+    // more than the critical value in the standard two-sided 5% sign-test table (0 at m = 6, 1 at 9, 5 at 20, 7 at 25).
+    for (const [m, lo, hi, misses] of [
+      [6, 1, 6, 2],
+      [7, 1, 7, 2],
+      [8, 1, 8, 2],
+      [9, 2, 8, 20],
+      [10, 2, 9, 22],
+      [11, 2, 10, 24],
+      [12, 3, 10, 158],
+      [15, 4, 12, 1152],
+      [20, 6, 15, 43400],
+      [25, 8, 18, 1452412],
+    ] as const) {
+      const block = medianDiffCi(oneTo(m), 0.05);
+      expect([m, ...ranks(block)]).toEqual([m, lo, hi]);
+      expect(num(block.get("coverage"))).toBeCloseTo(1 - misses / 2 ** m, 12);
     }
+  });
+
+  test("test_the_median_interval_delivers_the_coverage_it_claims", () => {
+    // [d_(lo), d_(hi)] covers the median exactly when lo <= B <= hi - 1, B ~ Binomial(m, 0.5) the number below it.
+    const covers = (m: number, lo: number, hi: number): number => {
+      let hits = 0n;
+      for (let i = lo; i < hi; i++) hits += comb(m, i);
+      return Number(hits) / 2 ** m;
+    };
+    let attained = 0;
+    for (const alpha of [0.01, 0.05, 0.1, 0.32, 0.5, 0.9]) {
+      for (let m = 1; m <= 50; m++) {
+        const block = medianDiffCi(oneTo(m), alpha);
+        if (block.get("interval") === null) {
+          // Only where not even the full range attains it.
+          expect(block.get("coverage_unattainable")).toBe(true);
+          expect(covers(m, 1, m)).toBeLessThan(1 - alpha);
+          continue;
+        }
+        attained++;
+        const [lo, hi] = ranks(block);
+        expect(lo).toBeLessThan(hi);
+        expect(lo + hi).toBe(m + 1);
+        expect(num(block.get("coverage"))).toBeCloseTo(covers(m, lo, hi), 12);
+        expect(covers(m, lo, hi)).toBeGreaterThanOrEqual(1 - alpha - 1e-12);
+        // The narrowest such pair: one order statistic in from each end falls short.
+        expect(covers(m, lo + 1, hi - 1)).toBeLessThan(1 - alpha);
+      }
+    }
+    expect(attained).toBeGreaterThan(200);
+  });
+
+  test("test_the_median_interval_covers_the_median_in_simulation", () => {
+    // A fixed-seed generator (mulberry32), so the draws, and the result, are the same on every run.
+    let state = 312;
+    const uniform = (): number => {
+      state = (state + 0x6d2b79f5) | 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+    };
+    // Both have median 0: a long right tail (an exponential less ln 2, scaled), and one with 40% ties at 0.
+    const skewed = (): bigint => BigInt(Math.round(1e9 * (-Math.log(1 - uniform()) - Math.LN2)));
+    const tied = (): bigint => {
+      const u = uniform();
+      return u < 0.3 ? -1n : u < 0.7 ? 0n : 5n;
+    };
+    const trials = 1000;
+    for (const m of [6, 7, 10, 20]) {
+      const run = (draw: () => bigint): [number, number] => {
+        let hits = 0;
+        let claimed = 0;
+        for (let t = 0; t < trials; t++) {
+          const block = medianDiffCi(Array.from({ length: m }, draw), 0.05);
+          const [lo, hi] = ranks(block);
+          if (lo <= 0 && 0 <= hi) hits++;
+          claimed = num(block.get("coverage"));
+        }
+        return [hits / trials, claimed];
+      };
+      const [seen, claimed] = run(skewed);
+      // Five standard errors: under 0.032 here, where the too-narrow interval was 0.07 to 0.19 short.
+      const tolerance = 5 * Math.sqrt((claimed * (1 - claimed)) / trials);
+      expect(Math.abs(seen - claimed)).toBeLessThan(tolerance);
+      const [seenTied, claimedTied] = run(tied);
+      expect(seenTied).toBeGreaterThan(claimedTied - tolerance); // ties only add coverage (the skewed draw is what catches #312)
+    }
+  });
+
+  test("test_the_median_interval_excludes_zero_exactly_when_the_sign_test_rejects", () => {
+    for (let m = 6; m <= 30; m++) {
+      for (let up = 0; up <= m; up++) {
+        const diffs = B(Array.from({ length: m }, (_, i) => (i < up ? i + 1 : -(i + 1))));
+        const [lo, hi] = ranks(medianDiffCi(diffs, 0.05));
+        const rejects = num(signTestTwoSided(diffs).get("p_two_sided")) <= 0.05;
+        expect([m, up, lo > 0 || hi < 0]).toEqual([m, up, rejects]);
+      }
+    }
+  });
+
+  test("test_the_median_interval_sorts_keeps_ties_and_holds_its_point", () => {
+    const block = medianDiffCi(B([7, 0, -4, 0, 7, 0, 12, -4, 0, 7]), 0.05); // -4 -4 0 0 0 0 7 7 7 12
+    expect([block.get("point"), ...ranks(block)].map((v) => num(v))).toEqual([0, -4, 7]);
+    const odd = medianDiffCi(B([9, -2, 4, 1, 30, 6, 5]), 0.05); // -2 1 4 5 6 9 30
+    expect([odd.get("point"), ...ranks(odd)].map((v) => num(v))).toEqual([5, -2, 30]);
+    const flat = medianDiffCi(B([3, 3, 3, 3, 3, 3]), 0.05);
+    expect([flat.get("point"), ...ranks(flat)].map((v) => num(v))).toEqual([3, 3, 3]);
   });
 
   test("test_below_six_pairs_no_interval_attains_the_coverage", () => {
@@ -104,6 +202,8 @@ describe("TestExactStatistics", () => {
       expect(block.get("interval")).toBeNull();
       expect(block.get("coverage_unattainable")).toBe(true);
       expect(block.get("reason")).toContain("statement about n");
+      // What the full range does cover: 1 - 2^(1-m).
+      expect(block.get("reason")).toContain(`with probability ${(1 - 2 / 2 ** m).toFixed(4)}`);
     }
     expect(medianDiffCi(B([1, 2, 3, 4, 5, 6]), 0.05).get("interval")).not.toBeNull();
   });

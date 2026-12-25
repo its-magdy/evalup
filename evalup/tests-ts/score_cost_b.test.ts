@@ -365,6 +365,21 @@ describe("TestPaired", () => {
     assertAlmostEqual(at(cost, "sign_test", "p_two_sided"), 2 * 0.5 ** 8, { places: 12 });
   });
 
+  // #312: ten pairs, so the 95% interval is the 2nd to the 9th difference (coverage 1002/1024), in dollars and seconds.
+  test("test_the_median_interval_printed_is_the_one_whose_coverage_is", async () => {
+    const deltas = [7, 1, 10, 4, 2, 9, 3, 8, 6, 5];
+    const base = fx.writeRun("smoke-20260901T120000Z",
+      deltas.map((_, i): CaseRow => [`c-${i}`, "pass", float(1.0), 1000, 100]));
+    const cand = fx.writeRun("smoke-20260902T120000Z",
+      deltas.map((d, i): CaseRow => [`c-${i}`, "pass", float(1.0 + d / 10), 1000 + 1000 * d, 100]));
+    const [rc, payload, err] = await runScript(cand, "--baseline", base, "--prices", fx.prices());
+    assertEqual(rc, 0, err);
+    const cost = at(payload, "paired", "cost", "median_delta_ci");
+    assertEqual([at(cost, "interval"), at(cost, "coverage")], [[0.005, 0.0225], 1002 / 1024]);
+    const latency = at(payload, "paired", "latency", "median_delta_ci");
+    assertEqual([at(latency, "interval"), at(latency, "coverage")], [[0.2, 0.9], 1002 / 1024]);
+  });
+
   // #20: the flag reaches the DP. The same pair is tested exactly at the default cap and declined, with the cap
   // named, under a tiny one; the sign test stands either way.
   test("test_max_exact_states_declines_the_permutation_test_from_the_cli", async () => {
