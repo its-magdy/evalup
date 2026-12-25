@@ -81,6 +81,7 @@ tests-ts/validate_cases.test.ts
 tests-ts/validate_cases_b.test.ts
 tests-ts/validate_cases_c.test.ts
 tests-ts/vendor_yaml.test.ts
+tests-ts/verify_row_layers.test.ts
 tests-ts/wait_run.test.ts
 tests-ts/write_artifact.test.ts
 tests-ts/yaml11.test.ts
