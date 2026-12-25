@@ -12,7 +12,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import { join } from "node:path";
 
 import { type JsonValue, PyDict, dumps, float, loads } from "../scripts/_pyjson.ts";
-import { Runner } from "../scripts/run_cases.ts";
+import { REQUIRED_SCORERS, Runner } from "../scripts/run_cases.ts";
 import { pyRepr } from "../scripts/_pystr.ts";
 import {
   contractTreeConditions, execContractBlock, healthOnly, swappable, tsConst,
@@ -263,13 +263,22 @@ describe("TestScorerErrors", () => {
   });
 
   test("test_a_scorer_timeout_is_recorded_as_an_error", async () => {
+    // The answer scorer is a stand-in that outlasts the limit: the real one, under a 1 ms limit, was once reported as
+    // finished on macOS CI. It ends by itself after 20 s, inside the test's 30 s, so a limit that did not fire fails
+    // the assertions below and leaves no process behind.
+    const scripts = join(fx.tmp, "slow-scripts");
+    mkdirSync(scripts);
+    for (const name of REQUIRED_SCORERS) writeFileSync(join(scripts, name.replace(/\.py$/, ".ts")), "");
+    writeFileSync(join(scripts, "score_answer.ts"),
+      'setTimeout(() => console.log(\'{"layer": "answer", "verdict": "pass"}\'), 20_000);\n');
     const plan = makePlan(fx.state, fx.app.baseUrl);
-    plan.set("scoring", pd({ scorer_timeout_s: 0.001 }));
+    setIn(plan, "paths", "scripts_dir", scripts);
+    plan.set("scoring", pd({ scorer_timeout_s: 0.5 }));
     const [rc, , proc] = await fx.invoke(plan);
     assertEqual(rc, 7, proc.stdout + proc.stderr);
     const layer = getIn(fx.read("cases", "c-0001", "verdict.json"), "layers", "answer");
     assertEqual(getIn(layer, "verdict"), "error");
-    assertIn("timed out", getIn(layer, "error"));
+    assertEqual(getIn(layer, "error"), "scorer timed out after 0.5s");
   });
 });
 
