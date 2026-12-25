@@ -394,7 +394,10 @@ bin/evalup gate your-app/.evalup/reports --latest --mode regression
 ```
 
 `validate_cases.ts` stops the job on an error, among them a gating case or
-canary covering a business rule no human confirmed. `gate.ts` exits `0`
+canary covering a business rule no human confirmed, an adapter key evalup
+does not know, and a never-live tool with no `environment.kind`. A warning,
+such as a case every run will skip, is only printed (`--strict` makes most
+warnings errors). This step needs no approval and no secret. `gate.ts` exits `0`
 open, `1` closed, `2` bad input, and prints a one-screen
 summary naming what failed. For a release pipeline add `--require-canaries`:
 the gate then also closes when a canary did not pass or the run has none.
