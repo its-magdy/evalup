@@ -311,8 +311,58 @@ describe("optimize-plan", () => {
     put("candidates/x1/before.json", { id: "x1", files: [], diffed_at: "2026-12-25T10:30:00Z",
       reverted_at: "2026-12-25T14:00:00Z" });
     out = await ok();
-    assertEqual([at(out, "next", "step"), at(out, "seal", "looks_needed")], ["pick-cluster", 2]);
-    assertIn("no noise run", at(out, "seal", "spent_for_nothing", 0, "why"));
+    // The record cannot prove what was in the app, so the run is offered with the doubt said, and the caller settles it.
+    assertEqual(at(out, "next", "step"), "record-run");
+    assertIn("may have run with candidate 'x1''s edit", at(out, "warnings", 0));
+    out = await ok("--ignore-run", "holdout-b", "--ignore-run", "holdout-c");
+    assertEqual([at(out, "next", "step"), at(out, "seal", "looks_needed"), at(out, "seal", "looks_left")], ["pick-cluster", 2, 2]);
+  });
+
+  test("no look is spent on an edit that is not in the app, by the real candidate records", async () => {
+    suite(40, 20);
+    const args = ["--run", regression(12, 40), "--cluster", "c1", "--candidate", "x1", ...plans(40, 20).slice(2, 4)];
+    const prompt = join(fx.tmp, "p.md");
+    writeFileSync(prompt, "before\n");
+    const candidate = async (...argv: string[]): Promise<void> => {
+      const proc = await run([...cli(join(SCRIPTS, "candidate.ts")), argv[0] as string, "--state-dir", fx.state, "--app",
+        fx.tmp, "--id", "x1", ...argv.slice(1)]);
+      assertEqual(proc.code, 0, proc.stdout);
+    };
+    const step = async (): Promise<unknown> => at(await ok(...args), "next", "step");
+    const stamped = (key: string): unknown => at(loads(readFileSync(join(fx.state, "candidates/x1/before.json"), "utf8")), key);
+    for (const id of ["holdout-a", "holdout-b"]) holdout(id);
+    ledger("holdout-a", "holdout-b");
+    record(["holdout-a", "holdout-b"]);
+    await candidate("begin", "p.md");
+    assertEqual(await step(), "apply-edit");
+    writeFileSync(prompt, "after\n");
+    await candidate("diff");
+    assertEqual(await step(), "candidate-look");
+    // Measured and recorded: diffing the same edit again does not make it a new one.
+    const diffed = stamped("diffed_at");
+    holdout("holdout-x1");
+    put("datasets/holdout-looks.jsonl", jsonl([{ run_id: "holdout-a" }, { run_id: "holdout-b" }, { run_id: "holdout-x1", date: diffed }]));
+    record(["holdout-a", "holdout-b"], ["holdout-x1"]);
+    await Bun.sleep(1100); // the record's times are whole seconds
+    await candidate("diff");
+    assertEqual([stamped("diffed_at"), await step()], [diffed, "gate-candidate"]);
+    record(["holdout-a", "holdout-b"]);
+    ledger("holdout-a", "holdout-b");
+    await candidate("revert");
+    assertEqual(await step(), "apply-edit");
+    // A second revert restores nothing, so it does not move the time the edit came out.
+    const reverted = stamped("reverted_at");
+    await Bun.sleep(1100);
+    await candidate("revert");
+    assertEqual(stamped("reverted_at"), reverted);
+  });
+
+  test("a decided candidate's broken record stops nothing; an undecided one's does", async () => {
+    suite(40, 20);
+    put("candidates/old/before.json", "{");
+    assertEqual((await plan())[0], 2);
+    put("candidates/old/outcome.md", "reverted\n");
+    assertEqual(at(await ok(), "next", "step"), "pick-cluster");
   });
 
   test("a suite that must be refused is refused before the re-pin is paid for", async () => {

@@ -172,6 +172,8 @@ says when a release bumps it.
   - `--surface` was offered and never used: it now limits the loop to a
     confirmed cluster whose traces implicate that prompt or tool, and stops if
     there is none.
+  - `candidate diff` of an unchanged edit, and `candidate revert` with nothing
+    to restore, no longer move the time in the candidate's record.
   - What decides a keep, the five looks and the seal rules are unchanged.
 - **An interrupted candidate is no longer forgotten** (#319). `candidate
   begin` under a new id recorded another candidate's unproven edit as the

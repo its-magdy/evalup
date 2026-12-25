@@ -167,7 +167,9 @@ passed: never revert it as unproven, finish step 5's keep, pin and `outcome.md`.
 iteration needs 3, a noise pair and a candidate; each noise run the seal
 record holds, or that was cut off and can still finish, is one fewer.
 - `wait-for-run`: a holdout run is still going; wait for it, start nothing beside it.
-- `record-run`: a finished run the record lacks; record it (no new look).
+- `record-run`: a finished run the record lacks; record it (no new look). A run
+  that was not on the unedited app is no noise run: pass `--ignore-run
+  <run-id>` from then on, and its look stays spent.
 - `can_finish`: copy each one's `plan` to
   `<state>/work/plan-<run-id>.json` now, since the next plan built replaces
   `work/plan.json`. It is finished under its own id in step 4; never start another in its place.
