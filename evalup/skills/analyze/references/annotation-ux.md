@@ -39,9 +39,9 @@ recognized without a flag: its records are read from
 `answer.txt`, `expect.json`, `actual.json` and `trajectory.json`**, and a
 conversation with the same files of each `turns/<t>/`, so the page
 shows the request, the answer, the expected-vs-actual result and why each check
-failed — and a case the runner marked `holdout` is left off the page, so you
-never stage a filtered copy by hand. For any other nested layout pass `--glob`.
-The glob is explicit rather than
+failed — and a case the runner marked `holdout` is left off the page (**The
+seal**, below), so you never stage a filtered copy by hand. For any other
+nested layout pass `--glob`. The glob is explicit rather than
 recursive-by-default because `cases/<case-id>/` also holds `response.json`,
 which carries the same `case_id` and would otherwise double every case. This
 paragraph is the contract: if `run` changes where
@@ -50,11 +50,22 @@ it writes records, change it here too.
 **The seal.** A sealed holdout case's `request.json`/`response.json` are exactly
 the content `run/SKILL.md` §5 keeps out of the report and out of
 `results.json`'s rows, and putting one on a review page spends a look against
-the N=5 reseal budget without going through `analyze --unseal`. Pointed at a run
-directory the viewer drops every case whose `verdict.json` says `holdout: true`
-and reports the count on stderr. The filter reads only `verdict.json`, so
-**a `--glob` that matches other per-case files (`cases/*/*.json`) puts sealed
-material on the page** — never glob a `--holdout` run's `cases/` that way.
+the N=5 reseal budget without going through `analyze --unseal`. The viewer
+leaves such a case off the page and out of its messages, and reports the count,
+once per case, on stderr. Only `cases/<case-id>/verdict.json` says
+`holdout: true`, so every file is judged by the case it is in:
+
+- Whatever `--glob` matches below `cases/<case-id>/` (a turn, a repeat,
+  `response.json`), a file or case directory named directly, and a path through
+  a link or `..` follow that case's `verdict.json`. When it is missing or
+  unreadable the case is left off too, and counted apart.
+- The run's own files (`verdicts.jsonl`, `manifest.yaml`,
+  `routing_report.json`) lose each record that names a sealed case.
+- Outside a run, a case directory whose `verdict.json` says `holdout: true` and
+  any record that does (with a `case_id`) are left off. **Nothing else marks a
+  copy**: a sealed `response.json` or turn copied out alone is shown.
+- An annotations file (`-a`) is yours and is kept whole, so a line about a
+  sealed case stays in the export.
 
 ## Storage format — plain JSONL, one line per annotation event
 

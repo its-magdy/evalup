@@ -186,12 +186,10 @@ re-pin — `${CLAUDE_PLUGIN_ROOT}/skills/generate/references/label-lifecycle.md`
 For a hands-on look, build the viewer:
 `evalup build-review-viewer reports/<run-id> [-a <annotations.jsonl>] -o <out.html>`
 — a run directory is recognized and its `cases/*/verdict.json` records are
-read without a flag (`--glob` is for any other layout). Pointed at a run
-directory the viewer leaves every sealed holdout case off the page itself, so
-never stage a filtered copy by hand — and never pass a `--glob` that matches
-files other than `verdict.json` under a `--holdout` run's `cases/` (e.g.
-`cases/*/*.json`): the seal filter reads only `verdict.json`, so any other
-per-case file would put sealed material on the page. Both, and why: annotation-ux.md
+read without a flag (`--glob` is for any other layout). The viewer leaves every
+sealed holdout case off the page itself, whatever file or `--glob` you name, so
+never stage a filtered copy by hand: a copied file may not say it is sealed.
+Both, and why: annotation-ux.md
 §"Which files it reads", worth reading before the first invocation. Its
 §"Theoretical-saturation stopping rule" owns the cadence — ≥100 traces, and
 stop a sitting after ~20 that add nothing. `--label` runs on that same rule.
