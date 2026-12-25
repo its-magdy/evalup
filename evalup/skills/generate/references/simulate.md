@@ -1,6 +1,6 @@
 # Simulated conversations (`generate --simulate N`)
 
-Read this only under `--simulate N`. It needs a live app whose adapter
+Read this only under `--simulate N`. It needs a running app whose adapter
 declares `invocation.conversation` ([conversations.md](conversations.md)).
 Spec: `${CLAUDE_PLUGIN_ROOT}/docs/multi-turn-phase2-proposal.md` (phase 2a).
 
@@ -73,6 +73,15 @@ has no "or": an English-only heuristic for rule 1), and
 Fix the scenario, or keep it and know what it cannot show.
 
 ## 2. Drive the conversations
+
+**Before the first conversation, read the adapter's `environment.kind` and
+`tools`.** With a `never-live` tool and a `live-*` kind, `converse start` and
+`converse turn` exit 3 and send nothing: the simulator improvises, no one
+reads its line before it is sent, and any line could lead the app to a real
+call. There is no flag or key to allow it. Tell the user, and simulate
+against a `mocked` or `seeded-staging` environment. Never change the kind or
+a tool's class to get past the refusal: they say what the app can really do.
+A conversation already open is ended with `converse abandon`.
 
 Session directory: `<state>/simulations/runs/<UTC stamp>/`. First,
 `evalup converse estimate --scenario <files> --max-sims <N>` (sends
@@ -152,7 +161,10 @@ For a transcript worth keeping:
    checkpoint on the app's wording ("which <name>") fails an app that
    answers without asking, and watch for digits inside names ("35" in
    "…035") and numbers written as words ("sixteen").
-3. `evalup sim-replay plan --draft <draft> --state-dir <state>` (it
+3. On a `live-*` adapter with a `never-live` tool, first show the user the
+   lines and run the replay only if they agree: `converse`'s refusal (§2)
+   does not cover it, and `run-cases` sends it unless its labels name the
+   tool. `evalup sim-replay plan --draft <draft> --state-dir <state>` (it
    converts the state itself, `datasets/` or not). Read its `warnings`
    before anything runs; each one is a hint and never refuses.
    `app_wording`: a checkpoint's or the final `must_contain` matched two

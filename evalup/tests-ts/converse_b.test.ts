@@ -793,6 +793,143 @@ describe("TestPreflightAndScenario", () => {
   });
 });
 
+// #331: nobody reads a simulated line before it is sent, so an adapter with a never-live tool and a live kind is
+// refused, with no override. Every assertion counts all the app's requests, the health check's path included.
+describe("TestNeverLiveTools", () => {
+  const fx = converseFixture();
+  const SEND_EMAIL = { name: "send_email", side_effects: "never-live" };
+  const TOOLS = [SEND_EMAIL, { name: "search_docs", side_effects: "safe-live" }];
+
+  const adapterWith = (kind: string, tools: readonly object[] = TOOLS): void => {
+    writeJson(join(fx.state, "adapter.json"), makeAdapter(fx.app.baseUrl, {
+      invocation: { conversation: { style: "client-id" } }, tools, environment: { kind, safe_to_attack: false },
+    }));
+  };
+
+  /** What a refusal says: the tools, the kind, why, and the two ways on. */
+  const assertRefused = (rc: number, out: JsonValue, names: string, kind: string): void => {
+    assertEqual(rc, 3, dumps(out));
+    const error = at(out, "error") as string;
+    for (const said of [`never-live tool(s) ${names} and environment.kind is '${kind}'`,
+      "no one reads a simulated line before it is sent", "mocked", "seeded-staging", "evalup converse abandon --dir"]) assertIn(said, error);
+    assertNotIn("search_docs", error);
+  };
+
+  test("test_a_start_is_refused_and_leaves_nothing_behind", async () => {
+    await subTests((kind) => `kind=${kind}`, ["live-readonly", "live-prod"], async (kind) => {
+      adapterWith(kind);
+      const [rc, out] = await fx.start();
+      assertRefused(rc, out, "send_email", kind);
+      assertEqual(fx.app.calls, []);
+      assertEqual(readdirSync(join(fx.state, "simulations")), []);
+    });
+  });
+
+  test("test_a_scenario_with_no_opening_is_refused_too", async () => {
+    adapterWith("live-readonly");
+    const [rc, out] = await fx.start(scenario(undefined, []));
+    assertRefused(rc, out, "send_email", "live-readonly");
+    assertFalse(existsSync(fx.session));
+  });
+
+  test("test_a_refused_start_leaves_an_existing_session_as_it_was", async () => {
+    adapterWith("mocked");
+    assertEqual((await fx.start(scenario("s-first")))[0], 0);
+    const before = (readdirSync(fx.session, { recursive: true }) as string[]).toSorted();
+    const calls = fx.app.calls.length;
+    adapterWith("live-readonly");
+    const [rc, out] = await fx.start(scenario("s-second"));
+    assertRefused(rc, out, "send_email", "live-readonly");
+    assertEqual((readdirSync(fx.session, { recursive: true }) as string[]).toSorted(), before);
+    assertEqual(fx.app.calls.length, calls);
+  });
+
+  test("test_a_kind_and_a_tool_given_as_env_refs_are_read_resolved", async () => {
+    writeJson(join(fx.state, "adapter.json"), makeAdapter(fx.app.baseUrl, {
+      invocation: { conversation: { style: "client-id" } },
+      tools: [{ name: "${EVAL_TOOL}", side_effects: "never-live" }], environment: { kind: "${EVAL_KIND}" },
+    }));
+    const path = join(fx.tmp, "scenario.json");
+    writeJson(path, scenario());
+    const argv = [...cli(CONVERSE), "start", "--scenario", path, "--session", fx.session, "--adapter",
+      join(fx.state, "adapter.json")];
+    const live = await run(argv, { env: { EVAL_USER_ID: "1", EVAL_TOOL: "send_email", EVAL_KIND: "live-readonly" } });
+    assertRefused(live.code, loads(live.stdout), "send_email", "live-readonly");
+    assertEqual(fx.app.calls, []);
+    assertFalse(existsSync(fx.session));
+    const mocked = await run(argv, { env: { EVAL_USER_ID: "1", EVAL_TOOL: "send_email", EVAL_KIND: "mocked" } });
+    assertEqual(mocked.code, 0, mocked.stdout + mocked.stderr);
+    assertEqual(fx.chatCalls().length, 1);
+  });
+
+  test("test_a_never_live_tool_with_no_name_is_refused", async () => {
+    adapterWith("live-readonly", [{ side_effects: "never-live" }]);
+    let [rc, out] = await fx.start();
+    assertRefused(rc, out, "(with no name)", "live-readonly");
+    adapterWith("live-readonly", [{ side_effects: "never-live" }, SEND_EMAIL]);
+    [rc, out] = await fx.start();
+    assertRefused(rc, out, "send_email", "live-readonly");
+    assertEqual(fx.app.calls, []);
+  });
+
+  test("test_an_open_conversation_is_refused_its_next_turn_and_can_be_abandoned", async () => {
+    adapterWith("live-readonly", []);
+    let [rc, out] = await fx.start();
+    assertEqual(rc, 0, dumps(out));
+    const cdir = at(out, "dir") as string;
+    const calls = fx.app.calls.length;
+    adapterWith("live-readonly"); // discover found the tool after the conversation was opened
+    [rc, out] = await fx.turn(cdir, say("when does it arrive?"));
+    assertRefused(rc, out, "send_email", "live-readonly");
+    assertEqual(fx.app.calls.length, calls);
+    const t = fx.transcript(cdir);
+    assertEqual(at(t, "status"), "open");
+    assertEqual(list(t, "turns").length, 1);
+    assertIsNone(at(t, "pending_turn"));
+    [rc, out] = await fx.converse(["abandon", "--dir", cdir]);
+    assertEqual(rc, 0, dumps(out));
+    assertEqual(at(out, "status"), "abandoned");
+    assertEqual(fx.app.calls.length, calls);
+  });
+
+  test("test_a_stop_still_ends_an_open_conversation", async () => {
+    adapterWith("live-readonly", []);
+    let [rc, out] = await fx.start();
+    const calls = fx.app.calls.length;
+    adapterWith("live-readonly");
+    [rc, out] = await fx.turn(at(out, "dir") as string, stop());
+    assertEqual(rc, 0, dumps(out));
+    assertEqual(at(out, "status"), "stopped");
+    assertEqual(fx.app.calls.length, calls);
+  });
+
+  test("test_an_environment_that_is_not_live_runs", async () => {
+    await subTests((kind) => `kind=${kind}`, ["mocked", "seeded-staging"], async (kind) => {
+      adapterWith(kind);
+      let [rc, out] = await fx.start(scenario(`s-${kind}`));
+      assertEqual(rc, 0, dumps(out));
+      [rc, out] = await fx.turn(at(out, "dir") as string, say("when does it arrive?"));
+      assertEqual(rc, 0, dumps(out));
+      assertEqual(at(out, "turns_sent"), 2);
+    });
+  });
+
+  test("test_a_live_app_with_no_never_live_tool_runs", async () => {
+    adapterWith("live-readonly", [{ name: "search_docs", side_effects: "safe-live" },
+      { name: "add_note", side_effects: "needs-mock" }]);
+    const [rc, out] = await fx.start();
+    assertEqual(rc, 0, dumps(out));
+  });
+
+  test("test_the_probe_still_sends_the_message_the_user_chose", async () => {
+    adapterWith("live-readonly");
+    const proc = await run([...cli(join(SCRIPTS, "run_cases.ts")), "--probe", "--adapter",
+      join(fx.state, "adapter.json"), "--message", "hello"], { env: { EVAL_USER_ID: "1" } });
+    assertEqual(proc.code, 0, proc.stdout + proc.stderr);
+    assertEqual(fx.chatCalls().map((c) => at(c.body, "message")), ["hello"]);
+  });
+});
+
 describe("TestReviewFindings", () => {
   // The 2026-11-29 review's findings, one test each.
   const fx = converseFixture();

@@ -677,12 +677,18 @@ export function neverLiveTools(adapter: PyDict<JsonValue>): Set<string> {
   return new Set(neverLiveEntries(adapter).flatMap((tool) => toolNames(get(tool, "name"))));
 }
 
+/** The adapter's never-live tools as a message names them, or null when it has none. An entry with no name counts. */
+export function neverLiveNames(adapter: PyDict<JsonValue>): string | null {
+  if (neverLiveEntries(adapter).length === 0) return null;
+  return sortedStrs(neverLiveTools(adapter)).join(", ") || "(with no name)";
+}
+
 /** Why an adapter with never-live tools and no `environment.kind` is refused (#302), or null when it is not. */
 export function environmentKindMissing(adapter: PyDict<JsonValue>): string | null {
-  const names = sortedStrs(neverLiveTools(adapter)).join(", ") || "(with no name)";
+  const names = neverLiveNames(adapter);
   const environment = get(adapter, "environment");
   const kind = isDict(environment) ? get(environment, "kind") : null;
-  if (neverLiveEntries(adapter).length === 0 || (typeof kind === "string" && strip(kind) !== "")) return null;
+  if (names === null || (typeof kind === "string" && strip(kind) !== "")) return null;
   return `adapter.tools lists never-live tool(s) ${names} but environment.kind is not set, so nothing says ` +
     "whether a call to them would be real. Set it to seeded-staging (a test copy that reaches no real outside " +
     "service), mocked (these tools are stubs) or live-readonly (a call could reach a real person or system). When " +
