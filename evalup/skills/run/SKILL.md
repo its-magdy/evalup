@@ -284,8 +284,8 @@ beside them with `evalup write-artifact` (see `--help`).
   pass^k gap, and `reliability.json`'s `excluded_cases`.
 - Deltas read "improved / worsened / within noise (n=52 can only detect ~14pp)",
   never a bare percentage. Read `comparison.json`'s attrition warning **before**
-  the verdict: crashed cases are the ones a paired diff drops, so
-  "improved" can mean "improved on the cases that survived".
+  the verdict: a paired diff drops crashed cases, so "improved" may cover
+  only survivors.
 - **Zero failures is a result, not a broken step.** Skip the clusters only
   when no case failed, gating or not: state "0 failures (n=<N>)" and still
   print the `unscored`/`skipped`/`unscorable` counts. Report the gating count
