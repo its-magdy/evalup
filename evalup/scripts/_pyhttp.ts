@@ -919,6 +919,7 @@ class PySocket {
           });
         }
         if (this.error !== null) throw this.readError();
+        this.checkSize(); // a reply sent before the request is read
         // Done once every byte is written and Bun took the last write without backpressure, as the kernel
         // takes a sendall that fits its buffer: waiting a loop turn for the callback would open a gap between
         // the head and the body that Python does not have (a server reading the head alone then resets).
@@ -1025,10 +1026,12 @@ async function byDeadline<T>(work: Promise<T>, limits: CallLimits): Promise<T> {
   }
 }
 
-/** One connect() with the socket's timeout. */
-function connectOne(address: string, family: number, port: number, timeout: Timeout): Promise<net.Socket> {
+/** One connect() with the socket's timeout. `begun` gets the socket at once. */
+function connectOne(address: string, family: number, port: number, timeout: Timeout,
+  begun: (sock: net.Socket) => void = () => {}): Promise<net.Socket> {
   return new Promise((resolve, reject) => {
     const sock = net.connect({ host: address, port, family, allowHalfOpen: true, noDelay: true });
+    begun(sock);
     const timer =
       timeout === null
         ? null
@@ -1036,6 +1039,7 @@ function connectOne(address: string, family: number, port: number, timeout: Time
             sock.destroy();
             reject(new TimeoutError("timed out"));
           }, timeout * 1000);
+    sock.once("close", () => timer?.clear());
     sock.once("connect", () => {
       if (timer !== null) timer.clear();
       sock.removeAllListeners("error");
@@ -1049,18 +1053,51 @@ function connectOne(address: string, family: number, port: number, timeout: Time
   });
 }
 
-/** socket.create_connection((host, port), timeout): each address in turn; the last error if none connects. Under a
- * deadline an address gets an even share of the time left, so one that swallows the connection (a dead IPv6 route)
- * leaves the next its turn, as Python's own timeout for each did. */
+/** The first of `addresses` to connect before the deadline. Each is tried once the one before it failed, or has had an
+ * even share of the time left; one that is only slow is not given up. So an address that swallows the connection (a
+ * dead IPv6 route) leaves the next its turn, as Python's own timeout for each did. The last error if none connects. */
+function connectAny(addresses: { address: string; family: number }[], port: number, timeout: Timeout,
+  limits: CallLimits): Promise<net.Socket> {
+  return new Promise((resolve, reject) => {
+    const begun: net.Socket[] = [];
+    let next = 0;
+    let open = 0;
+    let turn: { clear(): void } | null = null;
+    let done = false;
+    const start = (): void => {
+      turn?.clear();
+      const { address, family } = addresses[next++] as { address: string; family: number };
+      const waiting = addresses.length - next;
+      const left = Math.max(0, msLeft(null, 0, limits) ?? 0);
+      if (waiting > 0) turn = longTimeout(start, left / (waiting + 1));
+      open += 1;
+      connectOne(address, family, port, Math.min(timeout ?? Infinity, left / 1000), (sock) => begun.push(sock)).then((sock) => {
+        if (done) return;
+        done = true;
+        turn?.clear();
+        for (const other of begun) if (other !== sock) other.destroy();
+        resolve(sock);
+      }, (err: unknown) => {
+        open -= 1;
+        if (done) return;
+        if (next < addresses.length) start();
+        else if (open === 0) reject(err);
+      });
+    };
+    start();
+  });
+}
+
+/** socket.create_connection((host, port), timeout): each address in turn; the last error if none connects. */
 async function createConnection(host: string, port: number | bigint, timeout: Timeout, limits: CallLimits): Promise<PySocket> {
   let last: unknown = null;
   const addresses = await byDeadline(getaddrinfo(host, port), limits);
-  for (const [i, { address, family }] of addresses.entries()) {
-    const left = msLeft(null, 0, limits);
-    const share = left === null ? null : left / 1000 / (addresses.length - i);
-    const wait = share === null ? timeout : timeout === null ? share : Math.min(timeout, share);
+  if (limits.deadline !== null && addresses.length > 0) {
+    return new PySocket(await connectAny(addresses, Number(port), timeout, limits), timeout, false, limits);
+  }
+  for (const { address, family } of addresses) {
     try {
-      return new PySocket(await connectOne(address, family, Number(port), wait), timeout, false, limits);
+      return new PySocket(await connectOne(address, family, Number(port), timeout), timeout, false, limits);
     } catch (err) {
       last = err;
     }

@@ -172,6 +172,27 @@ describe("urlopen's deadline", () => {
       const [length, took] = await call(`http://app.test:${app.port}/`, { within: 2 }, 2);
       expect([length, took < 1.9]).toEqual([2, true]);
     });
+
+    test("does not give up a first address that is only slow", async () => {
+      const app = await serve(() => (_w, end) => end(json("{}")));
+      resolveTo(() => Promise.resolve([{ address: "192.0.2.1", family: 4 }, { address: "192.0.2.2", family: 4 }]));
+      // The first connects after 0.9 s of 1.5, past its share; the second never does.
+      const real = net.connect;
+      const made: net.Socket[] = [];
+      const connect = spyOn(net, "connect").mockImplementation(((o: net.TcpNetConnectOpts) => {
+        const sock = new net.Socket({ allowHalfOpen: true });
+        made.push(sock);
+        if (o.host === "192.0.2.1") setTimeout(() => sock.connect(app.port, "127.0.0.1"), 900);
+        return sock;
+      }) as never);
+      try {
+        const [length, took] = await call("http://app.test/", { within: 1.5 }, 1.5);
+        expect([length, took >= 0.85, made.length, made[1]?.destroyed]).toEqual([2, true, 2, true]);
+      } finally {
+        connect.mockRestore();
+      }
+      expect(net.connect).toBe(real);
+    });
   });
 });
 
@@ -191,6 +212,22 @@ describe("urlopen's size limit", () => {
       const [e] = await call(app.url, { maxBytes: reply.length - 1 });
       expect([name, e instanceof ResponseTooLarge, await allClosed(app.seen)]).toEqual([name, true, true]);
     }
+  });
+
+  test("is met while the request is still being sent", async () => {
+    // Floods its reply and never reads: a body this large cannot all be handed over.
+    const flood = net.createServer((conn) => {
+      conn.on("error", () => {});
+      conn.pause();
+      conn.write(`${HEAD}\r\n`);
+      for (let i = 0; i < 64; i++) conn.write(Buffer.alloc(1 << 18, "x"));
+    });
+    await new Promise<void>((resolve) => flood.listen(0, "127.0.0.1", resolve));
+    cleanups.add(() => flood.close());
+    const started = monotonic();
+    const e = await urlopen(`http://127.0.0.1:${(flood.address() as net.AddressInfo).port}/`,
+      { data: Buffer.alloc(40 << 20, "y"), timeout: 5, limits: { deadline: started + 5, maxBytes: 1 << 20 } }).catch((x: unknown) => x);
+    expect([(e as URLError).reason instanceof ResponseTooLarge, monotonic() - started < 4]).toEqual([true, true]);
   });
 
   test("a declared length past it is refused before the body is read", async () => {

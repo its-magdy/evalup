@@ -1503,6 +1503,7 @@ export async function sendHttp(url: string, method: string, headers: PyDict<unkn
     } else if (e instanceof URLError) {
       const reason = e.reason;
       if (reason instanceof TimeoutError) throw timedOut(timeout, "connect");
+      if (reason instanceof ResponseTooLarge) throw new TransportError(...transportKind(reason));
       const kind = reason instanceof ConnectionError ? "connection" : "transport";
       throw new TransportError(kind, (reason instanceof Error ? reason.message : pyStr(reason)) +
         (reason instanceof ConnectionRefusedError ? REFUSED_HINT : ""));
