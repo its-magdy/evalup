@@ -10,13 +10,14 @@ documents named below, not here.
 
 ## Layout
 
-- **`evalup/`** — the plugin (v0.5.1). 7 skills (`start`, `discover`,
+- **`evalup/`** — the plugin (v0.6.0). 7 skills (`start`, `discover`,
   `generate`, `run`, `analyze`, `optimize`, `help`), 4 agents (`judge`,
   `simulated-user`, `test-generator`, `trace-analyzer`), 31 TypeScript CLIs
   on Bun ≥ 1.4.3 in `scripts/` (each an `evalup <name>` subcommand through
   `bin/evalup` → `scripts/evalup.ts`; `_*.ts` are shared modules; no
   Python runs since `invocation.mode: function` was removed for 0.5.0), a
-  SessionStart hook (`hooks/check-bun.sh`), specs in `docs/`, the worked example in `examples/quickstart/`,
+  SessionStart hook (`hooks/check-bun.sh`), a PreToolUse hook that asks before
+  `bin/evalup-trust` (`hooks/ask-trust.sh`), specs in `docs/`, the worked example in `examples/quickstart/`,
   five `claude plugin eval` cases in `evals/`, the `bun:test` suite in
   `tests-ts/`. The dev tools' `package.json`, `bun.lock` and `bunfig.toml`
   sit at the repo root, outside the plugin, so a user's install gets no
@@ -196,6 +197,18 @@ uv run --group dev ruff check --config ruff.toml .       # pinned ruff; --config
   no verdict changes, scoring still 2, judge and schema versions still 1.
   2436 tests pass across 79 files. Roadmap #32 closed the same day; #28 and
   #33 stay open as standalone parked issues.
+- **v0.6.0** (2026-12-25): the security release, with `scoring_version` 3
+  (decided by the owner: a trace evalup cannot read is `infra_incomplete`,
+  #299; a late trace is waited for at `k = 1`, quiet window 6000 ms, #304;
+  more never-live cases skipped, #302). Every baseline needs a new regression
+  run and a re-pin, a sealed holdout a new noise pair. Also breaking: unknown
+  keys are refused (#295). `--verify` reads more (#298, #344). Security:
+  nothing is run or sent for an adapter this machine's user has not approved
+  (`bin/evalup-trust`; `EVALUP_TRUST_ADAPTER=1` in CI), redirects stay on
+  their origin, a literal secret in `adapter.yaml` is refused, commands write
+  only where evalup keeps things and never through a symlink, and `candidate
+  revert` acts only on a record made here. Judge and schema versions still 1.
+  2591 tests pass across 86 files.
 - **Health before the cutover** (2026-11-30, the v0.3.0 release commit on `274ebaf`): 1743
   tests pass on 3.14 (serial, 431 s), the 4
   shards pass, ruff clean, all 30 CLIs answer `--help`, `claude plugin

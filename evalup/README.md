@@ -98,19 +98,19 @@ from an earlier release no longer compares, whatever the app: run `regression` a
 
 ## Installation
 
-The latest release is **v0.5.1**. This repository is its own plugin
+The latest release is **v0.6.0**. This repository is its own plugin
 marketplace, so Claude Code installs it straight from GitHub. Leave out
-`#v0.5.1` (or `--branch v0.5.1` below) to track `main` instead.
+`#v0.6.0` (or `--branch v0.6.0` below) to track `main` instead.
 
 **Install from GitHub**, so every session has it:
 
 ```bash
-claude plugin marketplace add its-magdy/evalup#v0.5.1
+claude plugin marketplace add its-magdy/evalup#v0.6.0
 claude plugin install evalup@evalup
 ```
 
 In a session, the same steps are `/plugin marketplace add
-its-magdy/evalup#v0.5.1` and `/plugin install evalup@evalup`; then start a
+its-magdy/evalup#v0.6.0` and `/plugin install evalup@evalup`; then start a
 new session or run `/reload-plugins`, and type `/evalup:start
 path/to/your/app`. A marketplace named `evalup` you added before (from a
 clone, or another ref) must be removed first: `claude plugin marketplace
@@ -122,7 +122,7 @@ the plugin; a CI job fetches the plugin itself (`ci/github-actions.yml`).
 **Or load a clone for one session:**
 
 ```bash
-git clone --branch v0.5.1 https://github.com/its-magdy/evalup.git evalup-repo
+git clone --branch v0.6.0 https://github.com/its-magdy/evalup.git evalup-repo
 claude --plugin-dir ./evalup-repo/evalup
 ```
 
@@ -180,9 +180,10 @@ writing it, unless you ask for the quote to be versioned too. To keep all
 of it out of the app's repo, point `state_location` outside it.
 
 **Where a command may write.** A path you name (`-o`, `--out`, `--write`,
-`--split-dir`, `--session`) must be under the state location's `work/`,
-`reports/`, `simulations/` or `judge/`, in the temp directory, or a new
-`.json`, `.jsonl`, `.html` or `.yaml` file below the current directory. A
+`--split-dir`, `--session`) must be a `.json`, `.jsonl`, `.html` or
+`.yaml` file, or for an option that takes one a directory, under the state
+location's `work/`, `reports/`, `simulations/` or `judge/`, a new one below the
+current directory, or in the temp directory. A
 symlink, a dot-directory or an existing file elsewhere is refused; in the temp
 directory any file goes, and is replaced. To put a
 report anywhere else, leave the option out and redirect stdout. The state
@@ -203,8 +204,8 @@ that on this machine, once per project, and again whenever the command, the
 URLs or the variables change:
 
 - In Claude Code, Claude runs `evalup-trust <adapter.yaml> '<what it does>'`
-  and you answer the prompt. The text in the command is the whole of what you
-  approve; evalup refuses it if it is not what the adapter does. The skills'
+  and you answer the prompt. The text in the command is what evalup will run
+  or call; evalup refuses it if it is not what the adapter does. The skills'
   `evalup *` rule does not match `evalup-trust`, and a hook in the plugin tells
   Claude Code to ask for it in the modes that decide on their own. Answer
   "Yes", not "don't ask again": Claude Code does not document whether a hook
@@ -218,7 +219,11 @@ URLs or the variables change:
 Approvals are in `~/.config/evalup/trusted-adapters.json` (or under
 `$XDG_CONFIG_HOME`), never in the project. One covers the command line, not
 the files the command runs: those are the project's own code, as they are when
-you start the app yourself.
+you start the app yourself. An approval, or `EVALUP_TRUST_ADAPTER=1`, also
+lets `make-plan` run `git status` in the adapter's `app.repo`, and git runs
+commands that a repository's own `.git/config` names. The text does not show
+this, so approve only a project whose `.git` you trust: a `git clone` makes
+its own config, an unpacked archive may bring one.
 
 - `evalup` is on PATH only where Claude Code puts the plugin's `bin/`
   there; a subagent's shell or a `--plugin-dir` session has been seen
@@ -421,7 +426,7 @@ and edit the lines marked `EDIT`:
   deterministic layers only, and judged verdicts never gate.
 
 It checks out your app, fetches the plugin at **`EVALUP_REF`**, a release
-tag (`v0.5.1`; an immutable release keeps its tag on one commit; a commit SHA also works),
+tag (`v0.6.0`; an immutable release keeps its tag on one commit; a commit SHA also works),
 sets up Bun (nothing else is installed), validates the suite, runs a `regression` run at `EVALUP_K` (default 3),
 gates it, and uploads the run directory as the `evalup-run` artifact. Under
 `data.may_contain_pii` that artifact holds raw prompts and answers: shorten

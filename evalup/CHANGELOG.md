@@ -14,6 +14,7 @@ says when a release bumps it.
 
 [kac]: https://keepachangelog.com/en/1.1.0/
 [semver]: https://semver.org/spec/v2.0.0.html
+[0.6.0]: https://github.com/its-magdy/evalup/releases/tag/v0.6.0
 [0.5.1]: https://github.com/its-magdy/evalup/releases/tag/v0.5.1
 [0.5.0]: https://github.com/its-magdy/evalup/releases/tag/v0.5.0
 [0.4.1]: https://github.com/its-magdy/evalup/releases/tag/v0.4.1
@@ -24,192 +25,132 @@ says when a release bumps it.
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-25
+
+Pin it in CI with `EVALUP_REF: v0.6.0`. **A security release: upgrade before
+you run evalup on a project you did not write.** `SCORING_VERSION` is 3, so
+every pinned baseline needs a new regression run and a re-pin. `JUDGE_VERSION`
+and every `schema_version` are still 1.
+
 ### Breaking
 
-- **`scoring_version` is 3**, because three fixes below change verdicts: a
-  trace evalup cannot read is `infra_incomplete` (#299), a late trace is
-  waited for at `k = 1` and the default quiet window is longer (#304), and
-  more never-live cases are skipped under `environment.kind: live-*` (#302).
+- **`scoring_version` is 3**: three fixes below change verdicts (#299, #302,
+  #304).
   - **Everyone with a pinned baseline**, whatever the app: run `regression`
     without a baseline, then `evalup pin-baseline reports/<run-id>`. Runs of
-    two scoring versions are never compared (exit 2, and the message says
-    which side is old). In CI, bump `EVALUP_REF` and commit the new pointer
-    and run together.
+    two scoring versions are never compared (exit 2). In CI, bump
+    `EVALUP_REF` and commit the new pointer and run together.
   - **A sealed holdout** keeps its cases and look count; its noise pair and
     champion run are void, and a new pair takes two of the five looks (with
     too few left, a reseal is due).
   - A run interrupted under an earlier release cannot be resumed: start a
     new run id. Old runs still open, `--verify` and gate by themselves,
     except one cut off or resumed that #298 below now fails.
+- **An unknown key stops a run** (#295). `run-cases` exits 2 before any
+  request on a key evalup does not know in a case, its `expect` blocks or the
+  adapter (3 for the adapter blocks pre-flight checks). Put your own data in
+  the case's `notes:`, or in a YAML comment in the adapter. A sealed case
+  is never edited by hand: before its first look `evalup prelook-fix` can
+  delete a key inside `expect`; any other needs an unseal and a reseal.
 - **CI and headless runs need `EVALUP_TRUST_ADAPTER=1`**, or `run-cases`
-  stops with exit 3: a workflow copied from an earlier release must add it
-  when it bumps `EVALUP_REF`. A script that writes `-o converted.json` over
-  last time's file must write under `<state>/work/`. Both under Security, below.
-- **A plan with a key evalup does not know no longer runs** (#295; breaking
-  for a suite with keys of its own). `run-cases` exits 2 before any request,
-  by the same exact list as `validate-cases` (3 for the adapter blocks its
-  pre-flight already checked). Move such a key into the case's
-  `notes:`, which takes any value, or, in the adapter, into a YAML comment.
-  `--resume` of a run already started warns and finishes. This changes no
-  verdict of a run that starts.
-  - **A sealed holdout** whose case holds such a key takes no new look until
-    the key is gone, and a sealed case is never edited by hand: before its
-    first look `evalup prelook-fix` can delete a key inside `expect`; any
-    other needs an unseal and a reseal. Earlier runs stand: nothing read it.
+  stops with exit 3 (Security, below). A workflow copied from an earlier
+  release must add it, only for a repository you trust.
+- **A state location that is a symlink is refused**, as is a link inside it
+  where evalup writes. Name the real directory, or set `state_location`.
+- **A candidate begun before 0.6.0 cannot be gated, reverted or diffed**: finish or
+  revert it before you upgrade. The refusal says where its originals are.
+- **An output path must be one evalup writes to** (Security, below). A script
+  that writes `-o converted.json` over last time's file must write to
+  `<state>/work/converted.json`.
+- **A declared `traces.mapping_shim` is refused** (exit 3, #299): it was never
+  run. Delete the line.
+- **A never-live tool needs an `environment.kind`** (#302). Without one the
+  protection was off without a word; pre-flight now refuses the adapter
+  (exit 3). Write `seeded-staging`, `mocked` or `live-readonly`; when
+  unknown, `live-readonly`.
 
-### Changed
+### Security
 
-- **An adapter with a `never-live` tool and no `environment.kind` is refused
-  at pre-flight** (exit 3, before anything is sent; `run-cases`, `--dry-run`,
-  `--probe` and `converse`). The protection used to be off without a word.
-  Write `seeded-staging`, `mocked` or `live-readonly`; when unknown,
-  `live-readonly` (#302).
-- **More cases are skipped under `environment.kind: live-*`:** a never-live
-  tool named only as an `expect.args` key or in `authz.forbidden_tools`, in a
-  single-turn case or any conversation turn, now counts as named. Those cases
-  were sent to the live app before (#302). If `validate-cases --adapter`
-  reports `never_live_will_skip` on a case your baseline scored, make a new
-  regression run and re-pin it.
-- **A traced run waits longer by default** (#304): `quiescence_ms` is 6000 when
-  the adapter sets none (it was 3000), above the 5 s an OTel SDK's batch
-  exporter holds a span. That is 3 s more per single-turn case, whatever `k`,
-  and per conversation turn; `traces.source: response` still waits for
-  nothing. A value in your `adapter.yaml` stands (0 still means the default):
-  discover used to write 3000, so raise it if any exporter batches.
+- **evalup asks before it acts on a project's `adapter.yaml`**, which says
+  what command evalup starts or which URLs it calls, and which of your
+  environment variables go along. A cloned project can bring its own.
+  Nothing is run or sent, a dry run that needs a variable included, until you
+  approve it on your machine, and again when the command, URLs or variables
+  change: one prompt in Claude Code, or `bin/evalup-trust
+  <state>/adapter.yaml` in a terminal. A plan that names another directory's
+  scripts is refused.
+- **`make-plan` asks git nothing before that approval**, and never in a bare
+  repository carried among a project's files. Git runs commands that a
+  repository's own config names. **Once you approve an adapter, or set
+  `EVALUP_TRUST_ADAPTER=1`, `make-plan` runs `git status` in its `app.repo`,
+  so that repository's `.git/config` can still run a command**, as it can when
+  you or Claude Code run git there.
+  Approve only a project whose `.git` you trust: a `git clone` makes its own
+  config, an unpacked archive may bring one. Unapproved, the plan records no
+  commit and says so.
+- **`candidate revert` and `diff` act only on a record this machine made.**
+  They trusted one a project can ship, and wrote what it said. No candidate
+  touches `.git` or takes your home directory as its app.
+- **A redirect to another scheme, host or port is not followed**, so
+  credentials stay where you addressed them. It is reported as the 3xx it is,
+  for app calls, the health check and the trace backend. If your app lives at
+  the target, put that URL in `invocation.base_url`. `response.json` lists
+  the redirects that were met.
+- **A literal secret in `adapter.yaml` is refused** before anything is copied
+  or sent: use a `${ENV_VAR}` reference or a variable's name. The message
+  names the field, never the value. It cannot recognise every secret. If
+  yours is refused, rotate the key if the file was ever pushed.
+- **An output path you name (`-o`, `--out` and the like) must be where evalup
+  keeps things**: a `.json`, `.jsonl`, `.html` or `.yaml` file, or a run's
+  directory, under `work/`, `reports/`, `simulations/` or `judge/` in the state location, a new one
+  below the current directory, or any file in the temp directory; never
+  through a symlink. `write-artifact` writes only `findings.md`
+  and Markdown under `reports/`. Elsewhere, leave `-o` out and redirect
+  stdout.
 
 ### Added
 
 - **A trace read before its store was seen quiet is flagged** (#304):
-  `trace.unsettled` in `verdict.json`, `summary.unsettled_traces`, and a line
-  in `gate`. It happens when the wait reaches `max_wait_s`: something keeps writing to
-  the store, the trace lands late, or `max_wait_s` is not above
-  `quiescence_ms`. The verdict does
-  not change.
+  `trace.unsettled` in `verdict.json`, `summary.unsettled_traces` and a line
+  in `gate`. The verdict does not change.
+
+### Changed
+
+- **More cases are skipped under `environment.kind: live-*`** (#302): a
+  never-live tool named only as an `expect.args` key or in
+  `authz.forbidden_tools` now counts as named. Those cases were sent to the
+  live app before. `validate-cases --adapter` warns about each one
+  (`never_live_will_skip`), and an open gate counts them. The protection
+  reads the cases' labels; it does not block the app's own calls.
+- **A traced run waits longer** (#304): `quiescence_ms` is 6000 when the
+  adapter sets none (it was 3000), above the 5 s an OTel SDK's batch exporter
+  holds a span. A value in your `adapter.yaml` stands: discover used to write
+  3000, so raise it if any exporter batches.
 
 ### Fixed
 
-- **Skipped cases are said.** `validate-cases --adapter` warns about each case
-  the never-live rule will skip (`never_live_will_skip`; sealed cases as a
-  count) and about an `environment.kind` it does not know, and an open gate's
-  first line counts the skipped cases. The gate's rule is unchanged. The docs
-  now say that this protection reads the cases' labels and does not block the
-  app's own calls (#302).
 - **A forbidden tool call no longer passes because its trace could not be
-  read** (#299). `traces.mapping_shim` was documented but never run, so spans
-  of another convention read as "no tool called". A declared one is now
-  refused at pre-flight (exit 3; `validate-cases --adapter` reports
-  `mapping_shim_not_built`), and `normalize-trace` returns `incomplete` for a
-  trace with no `gen_ai.operation.name` on any span, which makes the case
-  `infra_incomplete`. The scorers refuse an incomplete trajectory (exit 2)
-  when called directly, `gate` prints why the trace was not read, and
-  `score-cost` counts such a case as having no trace instead of pricing it at
-  $0. An app that answers some requests without a model
-  call should still emit an `invoke_agent` span for them.
-- **A late trace is waited for at `k = 1` and on a conversation's turns** (#304), up to
-  `max_wait_s` as at `k > 1`, where it was given up on after the quiet window.
-  A trace that never comes now costs `max_wait_s`.
-- **The docs no longer promise that a short quiet window is "never a wrong
-  verdict"** (#304): a span that lands after the read is missed, so a
-  forbidden call in it passes. No window rules that out.
+  read** (#299). A trace with no `gen_ai.operation.name` on any span makes
+  the case `infra_incomplete`, not "no tool called", and a declared
+  `traces.mapping_shim`, which was never run, is refused. An app that answers
+  without a model call should still emit an `invoke_agent` span.
+- **A late trace is waited for at `k = 1` and on a conversation's turns**
+  (#304), up to `max_wait_s`, so a trace that never comes now costs that.
+  A span that lands after the read is still missed.
 - **A misspelled key no longer drops its check in silence** (#295).
-  `must_contian:`, `gatting:` or `timeout_sec:` was ignored, so a wrong
-  answer could pass. `validate-cases` now reports every key evalup does not
-  know, in a case, its `expect` blocks and the adapter, as an ERROR
-  (`unknown_key`) with the nearest known name (a sealed case's key is not
-  quoted), and `run-cases` refuses it (above). The CI template and the README's script now pass `--adapter` to
-  `validate-cases`; a workflow copied earlier needs that flag added to catch
-  a misspelled adapter key.
-- **A run that is killed and resumed keeps its scorer errors** (#298). The
-  resumed run forgot those of the cases it adopted, so it could end with
-  `scorer_errors: 0`, exit 0 and an open gate where the same run
-  uninterrupted exits 7 and closes it. `run-cases --verify`, and so the gate,
-  now also fails a run whose summary has fewer scorer errors than its
-  directory records, which a run resumed by an earlier release can be: re-run
-  it.
-- **`run-cases --verify` fails a run cut off with cases left to finish**
-  (#298): it compares the finished cases with the manifest's list. A run stopped by a canary or
-  the infra limit still verifies.
-- **`run-cases --verify` reports a malformed `results.json`** (#298), such as
-  `[]` or a `summary` that is not an object, as an incomplete run (exit 6). It
-  crashed with an internal error and exit 1.
-- **`run-cases --verify` compares each case row's `layers` in `results.json`
-  with its `verdict.json`** (#344), and so does the gate. Only `verdict` was
-  compared, so a row whose `layers` was damaged or edited by hand could make
-  `gate --baseline` excuse a failure on a new layer (at `k = 1`). The runner
-  writes the field correctly, so a run nobody edited still verifies. A
-  `verdict.json` whose own top-level `layers` is malformed is reported too
-  (exit 6); the layers of its `repeats` are not checked.
-- **`score-cost --baseline` reports wider median intervals** (#312). The
-  interval for the median cost and latency difference
-  (`median_delta_ci`) left out one order statistic at each end, so it
-  covered less than the `coverage` printed beside it: 78% where it said 97%
-  at 6 pairs, 88% where it said 96% at 20. It is now the interval that
-  coverage belongs to; `coverage` itself is unchanged. Rerun `score-cost` on
-  a pair whose old interval you relied on: one that left out zero may now
-  include it. No gate and no verdict reads it, so `scoring_version` does not
-  move for it.
-
-### Security
-
-- **evalup asks before it acts on a project's `adapter.yaml`.** The adapter
-  says which command evalup starts or which URLs it calls, and which of your
-  environment variables go along, and a cloned project can bring its own.
-  Nothing is run or sent now until you approve that on your machine, once per
-  project and again when the command, URLs or variables change. In Claude Code
-  that is one prompt, whose command shows what you approve; in a terminal,
-  `bin/evalup-trust <state>/adapter.yaml`. It comes before any `${ENV_VAR}`
-  in the adapter is read, so a dry run of such an adapter asks too, and
-  before a `--resume` clears anything. **CI and headless runs need
-  `EVALUP_TRUST_ADAPTER=1`** in their environment, only for a repository you
-  trust: the CI template now sets it, and a workflow copied from an earlier
-  release must add it when it moves to this one, or `run-cases` stops with
-  exit 3. A plan is also refused when it names another directory's scripts, a
-  `health_check.path` must start with `/`, and the README's Permissions
-  section no longer says that sending a request to your app asks.
-- **`make-plan` asks git nothing before the adapter is approved.** It ran
-  `git status` in `app.repo`, and git runs commands that a repository's own
-  config names, so a cloned project could run one through a repository carried
-  among its files. Unapproved, the plan records no commit and says so; such an
-  embedded repository is never asked. Git you run yourself, or that Claude
-  Code runs, is outside evalup: open an unpacked archive's `.git` with care.
-- **`candidate revert` and `diff` act only on a record this machine made.**
-  They trusted `candidates/<id>/before.json`, which a project can ship with
-  its own snapshots, and wrote what it said. A candidate begun before this
-  release is refused, with where its originals are, so finish or revert it
-  before upgrading. No candidate touches `.git` or takes your home directory
-  as its app.
-- **A redirect to another host is no longer followed.** A request, with the
-  credentials your adapter puts on it, now goes only to the scheme, host and
-  port it was addressed to. A redirect anywhere else, `http` to `https`
-  included, is reported as the 3xx it is, for app calls, the health check and
-  the trace backend. If your app lives at the redirect's target, put that URL
-  in `invocation.base_url`. Redirects within the app are followed as before,
-  and `response.json` now lists them under `redirects`. No scoring change.
-- **A secret written into `adapter.yaml` is refused.** The file is meant to be
-  committed, so a credential belongs there as a `${ENV_VAR}` reference or a
-  variable's name. A literal one (under `invocation.auth`, in a header, in
-  `request_body`, after an option such as `--api-key` in `exec.argv`, or
-  anywhere if it is shaped like a known provider's key) now stops
-  `convert-suite`, `validate-cases --adapter`, the probe and a run before
-  anything is copied or sent. It cannot recognise every secret. The message names the
-  field and never repeats the value. If yours is refused, export the value as
-  a variable, reference it, and rotate the key if the file was ever pushed.
-- **A command writes only where evalup keeps things.** A path given to `-o`,
-  `--out`, `--write`, `--split-dir` or `--session` must be under the state
-  location's `work/`, `reports/`, `simulations/` or `judge/`, in the temp
-  directory, or a new `.json`, `.jsonl`, `.html` or `.yaml` file below the
-  current directory; a symlink is refused, there or in place of a folder or
-  file inside a state location or a run that evalup is about to write, or as
-  the state location, run or conversation itself. To keep
-  the state elsewhere, use `state_location`, not a link. `write-artifact` writes only
-  `findings.md` and Markdown under `reports/`, in a real state location;
-  `pin-baseline` refuses a linked `reports/` or pointer; and a name in a
-  judge pass's `plan.json` or a simulation's transcript cannot lead a file
-  out of the run. For
-  any other place, leave `-o` out and redirect stdout. A script that wrote
-  `-o converted.json` in its working directory still works on a fresh
-  checkout, but not over the file from last time: write to
-  `<state>/work/converted.json`, as the README's CI script now does.
+  `validate-cases` reports each as `unknown_key`, with the nearest known
+  name. A workflow copied earlier needs `--adapter` on `validate-cases` to
+  catch one in the adapter.
+- **A run that is killed and resumed keeps its scorer errors** (#298). It
+  could end with an open gate where the uninterrupted run closes it.
+  `--verify`, and so the gate, now also fails such a run, one cut off with
+  cases left, and a malformed `results.json` (exit 6).
+- **`--verify` compares each row's `layers` in `results.json` with its
+  `verdict.json`** (#344). An edited row could make `gate --baseline` excuse
+  a failure.
+- **`score-cost --baseline` reports wider median intervals** (#312): the old
+  ones covered less than the `coverage` printed beside them. Rerun it on a
+  pair you relied on. No gate reads it.
 
 ## [0.5.1] — 2026-12-24
 

@@ -90,7 +90,7 @@ same facts for a dashboard. Deterministic-only CI needs no
 (`${CLAUDE_PLUGIN_ROOT}/examples/quickstart/demo.ts` is that pipeline,
 runnable, and `${CLAUDE_PLUGIN_ROOT}/ci/github-actions.yml` is it as a
 GitHub Actions workflow to copy into the app's repository, plugin pinned by
-`EVALUP_REF` (the release tag `v0.5.1`; a commit SHA also works), `--baseline` used when `reports/baseline.json` is committed with
+`EVALUP_REF` (the release tag `v0.6.0`; a commit SHA also works), `--baseline` used when `reports/baseline.json` is committed with
 its run directory; README "CI workflow template" lists what to edit). The
 validate step stops the job on a non-zero exit; it is what
 refuses a gating case or canary covering a business rule no human
@@ -102,7 +102,8 @@ or script (not pasted into a terminal, which `set -e` would close):
 set -e   # stop at the first command that fails
 "$EVALUP_ROOT/bin/evalup" convert-suite .evalup -o .evalup/work/converted.json
 "$EVALUP_ROOT/bin/evalup" validate-cases --cases .evalup/work/converted.json \
-  --capabilities .evalup/work/converted.json --profile .evalup/work/converted.json
+  --capabilities .evalup/work/converted.json --profile .evalup/work/converted.json \
+  --adapter .evalup/work/converted.json
 ```
 
 `gate.ts --min-pass-rate` counts every scored non-canary case, `gating:
