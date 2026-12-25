@@ -252,9 +252,10 @@ clusters and R come from that run.
    surface and change unless new evidence says why it would now differ —
    name that evidence; a merge of pooled candidates is a new change. A
    `candidates/*/before.json` with no `reverted_at` in it and no `outcome.md`
-   beside it was cut off midway: finish or revert that one first, whatever
-   file it edited, since its edit may still be in the app. The new
-   one's files live in the state location's `candidates/<id>/`: the reflection
+   beside it was cut off midway, and its edit may still be in the app: finish
+   or revert that one first, whatever file it edited. One whose
+   `holdout-gate.json` says `keep: true` passed: never revert it as unproven,
+   finish step 5's keep, pin and `outcome.md`. The new one's files live in the state location's `candidates/<id>/`: the reflection
    (why this failure ← this cause ← this fix) and predicted affected cases
    as `reflection.md`, through `evalup write-artifact` as run §5 writes
    `report.md`; the diff comes from `evalup candidate diff` (step 4). The edit's
@@ -385,7 +386,8 @@ clusters and R come from that run.
      the ledger's line count. **No record for this seal here, or one with a
      single noise run, means step 4's noise pair was not finished.** Never
      measure it with the edit applied — that measures the candidate: revert
-     as step 4 says (confirmed live), finish the pair, then re-apply.
+     as step 4 says (confirmed live), finish the pair, then re-apply and run
+     `evalup candidate diff` again.
    - **Candidate holdout run.** Count the ledger's lines first: 5 → stop,
      a reseal is due (a cut-off run of this candidate that `wait-run` can
      `resume` needs no new look). The noise pair leaves at most three looks for

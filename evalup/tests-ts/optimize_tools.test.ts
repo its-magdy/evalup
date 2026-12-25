@@ -360,7 +360,7 @@ describe("TestCandidate", () => {
       rewrite(candidates("c1", "before.json"), (d) => void d.delete("reverted_at"));
       await begin("c2");
       edit("kept\n");
-      await refused("c3", "'c1', 'c2'");
+      await refused("c3", "'c2', 'c1'");
       outcome("c2");
       await begin("c3");
       rmSync(candidates("c3"), { recursive: true });
@@ -371,13 +371,60 @@ describe("TestCandidate", () => {
       await begin("c3");
     });
 
+    test("reverting one never edited does not undo a later kept edit", async () => {
+      await begin("c0");
+      await begin("c1");
+      edit("kept\n");
+      await ok("diff", "--id", "c1");
+      outcome("c1");
+      const [rc, out] = await cand("revert", "--id", "c0");
+      assertEqual(rc, 2, out);
+      assertIn("the file may hold 'c1''s edit; nothing restored", at(loads(out), "error"));
+      assertEqual(readText(prompt), "kept\n");
+      assertNotIn("reverted_at", readText(candidates("c0", "before.json")));
+      // The later one's edit is not in the file: what is there is this one's.
+      const first = readText(candidates("c0", "before", "prompts", "system.md"));
+      edit(first);
+      await ok("revert", "--id", "c0");
+      edit("kept\n");
+      await ok("revert", "--id", "c0", "--force");
+      assertEqual(readText(prompt), first);
+    });
+
+    test("two open ones are undone newest first, and a copy of the project beside the original is guarded too", async () => {
+      const original = readText(prompt);
+      await begin("c1");
+      edit("U\n");
+      // What an older evalup allowed: c2 begun over c1's edit.
+      renameSync(candidates("c1"), join(app, "aside"));
+      await begin("c2");
+      renameSync(join(app, "aside"), candidates("c1"));
+      edit("U2\n");
+      await refused("c3", "'c2', 'c1'");
+      const copy = join(dirname(app), "copy");
+      cpSync(app, copy, { recursive: true });
+      const [rc, out] = await runScript("candidate.py", "begin", "--state-dir", join(copy, ".evalup"), "--app", copy,
+        "--id", "c3", "prompts/system.md");
+      assertEqual(rc, 2, out);
+      assertIn("candidate 'c2', 'c1'", at(loads(out), "error"));
+      await ok("revert", "--id", "c2");
+      await refused("c3", "'c1'");
+      await ok("revert", "--id", "c1");
+      assertEqual(readText(prompt), original);
+      await begin("c3");
+    });
+
     test("one that came with a clone counts, and an unreadable record says so", async () => {
+      await begin("c0");
       await begin("c1");
       edit("unproven\n");
       const record = candidates("c1", "before.json");
       rewrite(record, (d) => updateIn(d, { app: "/no/such/app" }));
-      await refused("c2", "'c1'");
+      await refused("c2", "'c1', 'c0'");
       writeFileSync(record, "{", "utf8");
+      const [reverted, says] = await cand("revert", "--id", "c0");
+      assertEqual(reverted, 0, says);
+      edit("unproven\n");
       const [rc, out] = await cand("begin", "--id", "c2", "prompts/system.md");
       assertEqual(rc, 2, out);
       assertIn("is not a candidate record", at(loads(out), "error"));

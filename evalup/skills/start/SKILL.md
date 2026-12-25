@@ -158,8 +158,8 @@ lean path would have skipped and let them choose.
    cluster still `unconfirmed`, a `label_fixes:` entry in `dataset.yaml`, a
    `candidates/<id>/before.json` with no `reverted_at` in it and no
    `outcome.md` beside (optimize was cut off: its unproven edit may still
-   be in the app; offer `/evalup:optimize` to finish it, or `evalup
-   candidate revert`).
+   be in the app; offer `/evalup:optimize` to finish it or, unless its
+   `holdout-gate.json` says `keep: true`, `evalup candidate revert`).
 
    If `profile.yaml` looks older than the app's recent git history, offer
    `discover --diff` first: a stale profile produces cases that test an app

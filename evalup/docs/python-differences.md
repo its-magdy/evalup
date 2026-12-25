@@ -262,4 +262,6 @@ the Python it was ported from). None of them changes a score.
     candidate or noise run `holdout-seal.json` does not name for that part,
     and a `--candidate-looks` that is not its count; without the flag the
     count is passed on. `begin` refuses while a file holds another
-    candidate's undecided edit. `revert` adds `reverted_at` to `before.json`.
+    candidate's undecided edit. `revert` adds `reverted_at` to `before.json`, and
+    without `--force` refuses a never-diffed candidate's file that a later,
+    decided one changed.

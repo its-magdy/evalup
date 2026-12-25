@@ -101,6 +101,8 @@ says when a release bumps it.
   original, so a revert brought that edit back. It now refuses while a file
   holds an edit nothing was decided about; `candidate revert`, which now notes
   `reverted_at` in the record, or the candidate's `outcome.md` settles it.
+  `candidate revert` of an edit never diffed is refused without `--force` when
+  a later, decided candidate changed the same file: it undid that one's edit.
   `/evalup:start` and `/evalup:optimize` look for such a candidate first.
 - **The review page no longer loses a note or records a label nobody gave**
   (#314). Cmd/Ctrl+F saved `fail` and Cmd/Ctrl+P saved `pass`, as did `f` or

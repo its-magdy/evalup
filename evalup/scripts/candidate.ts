@@ -93,8 +93,9 @@ const DESCRIPTION = [
   "      nor the diffed edit was changed by someone else since: refused,",
   "      nothing restored, unless --force (that change is then lost). Before",
   "      any `diff` the edit is not on record, so whatever the file holds is",
-  "      taken as the candidate's. A file already at its snapshot is left",
-  "      alone.",
+  "      taken as the candidate's, unless a later candidate that was decided",
+  "      changed it: refused then too without --force. A file already at its",
+  "      snapshot is left alone.",
   "  evalup candidate gate --state-dir <state> --app <app> --id <id> <stats args>",
   "      Runs `evalup stats` with the arguments given (the holdout decision:",
   "      they must include --noise-floor) and saves its JSON output, verbatim,",
@@ -376,13 +377,16 @@ interface OtherCandidate {
 }
 
 /** Every candidate under `dir` but `cid`, as its record has it. Read as data only: a record from another machine counts,
- * since the edit it tells of came with it, and its paths are only compared. */
-function otherCandidates(dir: string, cid: string, appRoot: string): OtherCandidate[] {
+ * since the edit it tells of came with it, and its paths are only compared. With `decidedOnly` no other is read, so a
+ * broken record never stops a revert. */
+function otherCandidates(dir: string, cid: string, appRoot: string, decidedOnly = false): OtherCandidate[] {
+  const stateRoot = osPath.dirname(dir);
   const out: OtherCandidate[] = [];
   for (const id of osPath.isdir(dir) ? readdirSync(dir).sort(compareCodePoints) : []) {
     const path = osPath.join(dir, id, RECORD);
     if (id === cid || !osPath.isfile(path)) continue;
     const decided = osPath.isfile(osPath.join(dir, id, OUTCOME));
+    if (decidedOnly && !decided) continue;
     let doc: JsonValue = null;
     try {
       doc = loadsStrict(loadText(path) as string);
@@ -395,9 +399,11 @@ function otherCandidates(dir: string, cid: string, appRoot: string): OtherCandid
       die(`refused: ${path} is not a candidate record, so nothing says whether that candidate's edit is still in the app. ` +
         `Nothing written: restore that file, or write ${OUTCOME} beside it once its edit is kept or undone`);
     }
-    // The clone of a project keeps its app somewhere else.
+    // A copy of a project keeps its app somewhere else: the recorded one is gone, or this state is not inside it but
+    // inside the app given.
     const app = get(doc, "app");
-    const root = typeof app === "string" && osPath.isabs(app) && osPath.isdir(app) ? osPath.realpath(app) : appRoot;
+    let root = typeof app === "string" && osPath.isabs(app) && osPath.isdir(app) ? osPath.realpath(app) : appRoot;
+    if (inside(appRoot, stateRoot) && !inside(root, stateRoot)) root = appRoot;
     const files = new Map<string, Dict>();
     for (const entry of entries) {
       const rel = isDict(entry) ? get(entry, "path") : null;
@@ -406,10 +412,10 @@ function otherCandidates(dir: string, cid: string, appRoot: string): OtherCandid
     const began = get(doc, "began_at");
     out.push({ id, decided, reverted: get(doc, "reverted_at") !== null, began: typeof began === "string" ? began : "", files });
   }
-  return out;
+  return out.sort((x, y) => compareCodePoints(y.began, x.began) || compareCodePoints(y.id, x.id));
 }
 
-/** The candidates whose undecided edit may be what `real` holds now (its sha256 is `sha`). */
+/** The candidates, newest first, whose undecided edit may be what `real` holds now (its sha256 is `sha`). */
 function openOn(others: readonly OtherCandidate[], real: string, sha: string): string[] {
   return others.filter((c) => {
     const entry = c.files.get(real);
@@ -481,8 +487,9 @@ export function cmdBegin(a: Args): number {
     die(`refused: nothing was decided about candidate ${open.map((id) => pyRepr(id)).join(", ")}, and ${rel} is not the ` +
       "original recorded for it, so a snapshot now would record an unproven edit as the original. Nothing written. If that " +
       "edit is still in the file, finish that candidate, or undo it with `evalup candidate revert` and its --id (it restores " +
-      "the whole file as it was before that candidate). If it was kept, or is gone already, write " +
-      `${osPath.join(osPath.dirname(cdir), open[0] as string, OUTCOME)} saying so, then begin again`);
+      `the whole file as it was before that candidate${open.length > 1 ? "; undo them in the order named, newest first" : ""}). ` +
+      `If it was kept, or is gone already, write ${osPath.join(osPath.dirname(cdir), "<its id>", OUTCOME)} saying so, then ` +
+      "begin again");
   }
   const entries: Dict[] = [];
   for (const { rel, real, data } of surfaces) {
@@ -543,6 +550,7 @@ export function cmdRevert(a: Args): number {
   const cdir = candidateDir(a.state_dir, a.id);
   const doc = loadRecord(cdir, a.app);
   const plan: [Dict, string, Uint8Array][] = [];
+  const others = a.force ? [] : otherCandidates(osPath.dirname(cdir), a.id, doc.get("app") as string, true);
   for (const entry of doc.get("files") as Dict[]) {
     const real = targetOf(doc, entry, a.state_dir);
     const data = checkedSnapshot(cdir, entry);
@@ -559,6 +567,15 @@ export function cmdRevert(a: Args): number {
           "so someone else edited it; nothing restored. --force " +
           "restores the snapshot anyway, losing that change",
       );
+    }
+    // Never diffed, so nothing says the edit in the file is this candidate's: a later one's kept edit is not.
+    const later = current === null || after !== null ? undefined : others.find((c) => c.decided &&
+      c.began >= String(get(doc, "began_at")) && c.files.has(real) && get(c.files.get(real) as Dict, "sha256") !== current);
+    if (later !== undefined) {
+      die(`refused: candidate ${pyRepr(later.id)} was begun on ${real} after this one and decided, and this one's edit was ` +
+        `never diffed, so the file may hold ${pyRepr(later.id)}'s edit; nothing restored. If this candidate's edit is not in ` +
+        `the file, write ${osPath.join(cdir, OUTCOME)} saying so instead. --force restores the snapshot anyway, losing what ` +
+        "the file holds now");
     }
     plan.push([entry, real, data]);
   }
