@@ -1,0 +1,21 @@
+#!/bin/sh
+# evalup-trust: approve what a project's adapter.yaml does (scripts/_trust.ts).
+#
+# Its own command, not `evalup trust`: the skills pre-approve `Bash(evalup *)`,
+# which would let Claude approve for the user. That rule does not match this
+# name. Same start as bin/evalup, which checks Bun first and says what to do.
+
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink -- "$self") || break
+  case $link in
+    /*) self=$link ;;
+    *) self=$(dirname -- "$self")/$link ;;
+  esac
+done
+root=$(CDPATH= cd -P -- "$(dirname -- "$self")/.." && pwd -P) || exit 70
+
+"$root/bin/evalup" --help >/dev/null || exit $?
+unset BUN_OPTIONS
+exec bun --no-install --no-env-file --config="$root/bunfig.toml" \
+  --tsconfig-override="$root/tsconfig.json" "$root/scripts/_trust_cli.ts" "$@"

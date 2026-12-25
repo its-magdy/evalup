@@ -8,11 +8,11 @@
 // re-run).
 import { beforeEach, describe, test } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { type JsonValue, PyDict, dumps, float, loads } from "../scripts/_pyjson.ts";
-import { REQUIRED_SCORERS, Runner } from "../scripts/run_cases.ts";
+import { Runner } from "../scripts/run_cases.ts";
 import { pyRepr } from "../scripts/_pystr.ts";
 import {
   contractTreeConditions, execContractBlock, healthOnly, swappable, tsConst,
@@ -22,7 +22,7 @@ import {
   assertEqual, assertFalse, assertGreaterEqual, assertIn, assertIs, assertLess, assertNotEqual, assertNotIn,
   assertTrue, subTests,
 } from "./support/assert.ts";
-import { type RunResult, cli, run } from "./support/proc.ts";
+import { ROOT, type RunResult, cli, run } from "./support/proc.ts";
 import {
   FakeApp, type FakeReply, RUNNER, RUN_ID, SCRIPTS, makeCase, makePlan, okResponder, otlp, pd, runnerFixture, span, stdoutJson,
 } from "./support/runner.ts";
@@ -266,16 +266,21 @@ describe("TestScorerErrors", () => {
     // The answer scorer is a stand-in that outlasts the limit: the real one, under a 1 ms limit, was once reported as
     // finished on macOS CI. It ends by itself after 20 s, inside the test's 30 s, so a limit that did not fire fails
     // the assertions below and leaves no process behind.
-    const scripts = join(fx.tmp, "slow-scripts");
-    mkdirSync(scripts);
-    for (const name of REQUIRED_SCORERS) writeFileSync(join(scripts, name.replace(/\.py$/, ".ts")), "");
+    // It sits in a copy of the plugin, run from there: a plan may name only its runner's own scripts.
+    const root = join(fx.tmp, "slow");
+    mkdirSync(root);
+    for (const part of [".claude-plugin", "bunfig.toml", "scripts"]) cpSync(join(ROOT, part), join(root, part), { recursive: true });
+    const scripts = join(root, "scripts");
     writeFileSync(join(scripts, "score_answer.ts"),
       'setTimeout(() => console.log(\'{"layer": "answer", "verdict": "pass"}\'), 20_000);\n');
     const plan = makePlan(fx.state, fx.app.baseUrl);
     setIn(plan, "paths", "scripts_dir", scripts);
     plan.set("scoring", pd({ scorer_timeout_s: 0.5 }));
-    const [rc, , proc] = await fx.invoke(plan);
-    assertEqual(rc, 7, proc.stdout + proc.stderr);
+    const planPath = join(fx.tmp, "plan.json");
+    writeFileSync(planPath, dumps(plan));
+    const proc = await run([...cli(join(scripts, "run_cases.ts")), "--plan", planPath, "--out", fx.outDir()],
+      { env: { EVAL_USER_ID: "1" } });
+    assertEqual(proc.code, 7, proc.stdout + proc.stderr);
     const layer = getIn(fx.read("cases", "c-0001", "verdict.json"), "layers", "answer");
     assertEqual(getIn(layer, "verdict"), "error");
     assertEqual(getIn(layer, "error"), "scorer timed out after 0.5s");

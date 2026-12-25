@@ -1,5 +1,5 @@
 {
-  "description": "Warn once at session start when Bun (>= 1.4.3), which every evalup command runs on, is missing or too old. Never blocks.",
+  "description": "Warn once at session start when Bun (>= 1.4.3), which every evalup command runs on, is missing or too old; never blocks. Ask the user before a shell command that approves an adapter, or skips the approval.",
   "hooks": {
     "SessionStart": [
       {
@@ -8,6 +8,18 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/check-bun.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/ask-trust.sh\"",
             "timeout": 10
           }
         ]

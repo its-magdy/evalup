@@ -221,6 +221,27 @@ Run them anyway: CI checks only what a PR has pushed.
   spells `bin/evalup <name>` from the plugin directory. `CLAUDE_PLUGIN_ROOT`
   is not set for the Bash tool, so the dispatcher finds `scripts/` from its
   own path.
+- **`evalup-trust` is never an `evalup` subcommand, never in a skill's
+  `allowed-tools`, and has no flag form.** An adapter is the project's, so a
+  cloned repository could have the pre-approved `evalup run-cases` start any
+  command or send any variable to any host. `Runner.preflight` therefore
+  refuses an adapter the user has not approved (`scripts/_trust.ts`), before
+  the first request or process and before any `${REF}` is resolved, for a run, the probe and `converse` alike.
+  The approval is the user's only while the pre-approval cannot reach it:
+  `Bash(evalup *)` does not match `evalup-trust`, `hooks/ask-trust.sh` answers
+  "ask" for it (documented for auto mode; whether that beats a matching allow
+  rule is not), and the headless opt-in is an environment
+  variable, since a flag would be pre-approved with the rest. The command
+  carries the text it approves, so the prompt shows the thing itself. A new
+  way for an adapter or a plan to start something, or to choose where a request
+  goes, belongs in `_trust.reach`; that is also why a plan's
+  `paths.scripts_dir` must be the runner's own directory.
+  `make-plan` starts git only for an approved adapter, since a repository's
+  own config names commands git runs. `tests-ts/trust.test.ts` holds all of it.
+- **A file under the state location is the project's word, not evalup's.** A
+  path, id or key read from one is checked before it is written to, and
+  `candidates/<id>/before.json` counts only when `candidate` noted, in the
+  user's own configuration, that it wrote it.
 - **`findings.md` and a run's `report.md` are created through
   `evalup write-artifact`, never Write** (#106). In a Claude Code subagent
   the harness refuses Write on those two names ("Subagents should return

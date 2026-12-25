@@ -10,7 +10,8 @@ claude plugin eval ./evalup --ablation none --runs 1 --case run-ci-gate-auth-che
 
 # the three app-bound cases build ./app in the run's workspace and start the
 # demo server on 127.0.0.1:18731 from their fixture.sh (--scaffold runs it as
-# you); they need Bash, Write and Edit granted on the command line
+# you); they need Bash, Write and Edit granted on the command line, and
+# EVALUP_TRUST_ADAPTER=1 exported: nobody is there to approve the adapter
 claude plugin eval ./evalup --ablation none --runs 1 --scaffold \
   --allow-tools 'Bash(bun *)' 'Bash(git -C *)' 'Bash(curl *)' Write Edit \
   --case 'start-headless-completes'          # or discover-stays-in-app-path, generate-no-self-review

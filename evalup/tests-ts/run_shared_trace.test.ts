@@ -233,7 +233,10 @@ function distinctIds(cases: () => [PyDict<unknown>[], number]): { sc: SharedTrac
     const text = readFileSync(runner, "utf8");
     const call = "const shared = this.sharedTraceReasons(records);";
     assertEqual(text.split(call).length - 1, 1);
-    writeFileSync(runner, text.replace(call, "const shared = records.map(() => null);"));
+    // Its scorers stay the plan's, so the plan is one; the runner refuses any but its own.
+    const own = "osPath.realpath(scriptsDir) !== osPath.realpath(import.meta.dir)";
+    assertEqual(text.split(own).length - 1, 1);
+    writeFileSync(runner, text.replace(call, "const shared = records.map(() => null);").replace(own, "false"));
     return copy;
   };
 

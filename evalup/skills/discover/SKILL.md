@@ -173,7 +173,11 @@ requests with the runner's probe, one Bash call each:
 command expanding an auth variable is denied. The probe reads auth env vars
 itself, writes nothing, and prints JSON: `ok`,
 `problems`, `response.answer`, `response.tool_calls`, `env_vars`. Exit 3
-names the problem (`missing_env`: ask the user to export them). Exit 8: a
+names the problem (`missing_env`: ask the user to export them). With
+`untrusted_adapter`, the user has not approved this adapter: say in one
+sentence what its `would` says, then run its `approve` command alone, as
+printed; the prompt is theirs to answer. On a no, or with nobody to ask,
+stop: never set `EVALUP_TRUST_ADAPTER` yourself. Exit 8: a
 4xx the adapter read (`warnings`); only an in-scope probe's exit 0
 verifies. With `history` it sends two (`history_check`); a turn-2 400 is
 a wrong mapping. An out-of-scope refusal: note its status in findings.md for
@@ -192,7 +196,8 @@ session; the profile says which, and `generate` treats those as inferred.
 ### 5. Patch, don't assign homework
 For each gap found, OFFER to fix it now. It is the user's code, so before any
 edit:
-- Run `git -C <app> status --porcelain -- . ':(exclude).evalup'`: evalup's
+- After §4's approval (git runs commands a repository's config names), run
+  `git -C <app> status --porcelain -- . ':(exclude).evalup'`: evalup's
   own state is not the user's work (an in-app `state_location` is the path
   to exclude instead; an out-of-tree one needs none). **On a dirty tree, do not edit** — a
   patch mixed into the user's uncommitted work cannot be reviewed or undone on

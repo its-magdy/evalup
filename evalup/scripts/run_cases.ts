@@ -88,6 +88,7 @@ import * as _jaeger from "./_jaeger.ts";
 import { type UnknownKey, isTurnKey, keyPath, unknownAdapterKeys, unknownCaseKeys } from "./_keys.ts";
 import { BrokenPipeError, PyAttributeError, PyIndexError, PyKeyError, PyOSError, PyOverflowError } from "./_pyexc.ts";
 import { SECRET_HEADER_RE, literalSecrets } from "./_secrets.ts";
+import { TRUST_ENV, UNTRUSTED, approveCommand, isApproved, reach } from "./_trust.ts";
 import {
   ConnectionError,
   HTTPError,
@@ -557,6 +558,11 @@ export function validatePlan(plan: unknown, outDir: string, resume = false): Dic
   const absent = REQUIRED_SCORERS.map((name) => tsTwin(name)).filter((name) => !osPath.isfile(osPath.join(scriptsDir, name)));
   if (absent.length > 0) {
     badInput(`paths.scripts_dir ${pyRepr(scriptsDir)} is missing scorer script(s): ${absent.join(", ")}`);
+  }
+  // The runner starts what is in it, so a plan cannot name another directory's scripts.
+  if (osPath.realpath(scriptsDir) !== osPath.realpath(import.meta.dir)) {
+    badInput(`paths.scripts_dir ${pyRepr(scriptsDir)} is not this evalup's own scripts (${import.meta.dir}): rebuild ` +
+      "the plan with evalup make-plan");
   }
 
   validateCasesBlock(p);
@@ -1400,7 +1406,13 @@ function redirectRows(redirects: readonly Redirect[]): [string, unknown][] {
 export function refusedRedirect(redirects: unknown): string {
   const last = isList(redirects) ? (redirects.at(-1) as unknown as Obj | undefined) : undefined;
   if (last === undefined || last.get("followed") !== false) return "";
-  return `it redirects to ${pyStr(last.get("url"))}, which evalup does not follow: a redirect is followed only ` +
+  const url = pyStr(last.get("url"));
+  // Only a redirect within the app is recorded with its path (_pyhttp).
+  if (url.split("/").length > 3) {
+    return `it redirects the ${pyStr(last.get("method"))} to ${url}, which evalup does not follow with this status or ` +
+      "again. If that is the endpoint, make it invocation.endpoint";
+  }
+  return `it redirects to ${url}, which evalup does not follow: a redirect is followed only ` +
     "within the same scheme, host and port, so no credential leaves with it. If the app lives there, make that " +
     "invocation.base_url";
 }
@@ -2013,6 +2025,22 @@ export class PySet {
   }
 }
 
+/** Refuse an adapter the user did not approve (scripts/_trust.ts), before anything is started or sent. */
+function requireApproval(adapter: Dict, stateDir: string, adapterPath: string | null = null): void {
+  const line = reach(adapter, stateDir, adapterEnvNames(adapter));
+  if (line === null) {
+    // Trusted as a whole: the checks after this one say what is wrong.
+    if (process.env[TRUST_ENV] === "1") return;
+    preflightFail("the adapter's invocation is too malformed to say what it does, so it cannot be approved: it needs " +
+      "mode: http with base_url and endpoint, or mode: exec with exec.argv and exec.cwd, and the mode itself written " +
+      "out, not as a ${REF}");
+  }
+  if (isApproved(line)) return;
+  const command = approveCommand(adapterPath ?? osPath.join(stateDir, "adapter.yaml"), line);
+  preflightFail(UNTRUSTED,
+    new PyDict<unknown>([["untrusted_adapter", new PyDict<unknown>([["would", line], ["approve", command]])]]));
+}
+
 /** The Runner's trace_state. */
 export type TraceState = PyDict<unknown>;
 
@@ -2031,6 +2059,8 @@ export class Runner {
   planSha256: string;
   judgeGate: string | null = null;
 
+  /** The file the adapter was read from, when it was not the plan: the probe's and converse's --adapter. */
+  adapterPath: string | null = null;
   adapter: Dict = emptyDict();
   authValues = new PyDict<string>();
   unresolvedLogin: string[] = [];
@@ -2132,6 +2162,17 @@ export class Runner {
     appendFileSync(osPath.join(this.out, "run.log"), utf8Encode(dumps(row, { ensureAscii: false }) + "\n"));
   }
 
+  /** ask_first: the approval, before a ${REF} is replaced by its variable's value, since from there on a message can
+   * quote one, and before a resume clears anything. A dry run sends nothing, but it prints: it asks when the adapter
+   * holds a ${REF}. An adapter too malformed to describe, and with nothing to resolve, is left to the checks that
+   * say what is wrong with it; pre-flight still asks before it sends. */
+  askFirst(): void {
+    const adapter = sub(this.plan, "adapter") as Dict;
+    const refs = ENV_REF_RE.search(dumps(adapter, { ensureAscii: false })) !== null;
+    if (!refs && (!this.sends || reach(adapter, this.stateDir, []) === null)) return;
+    requireApproval(adapter, this.stateDir, this.adapterPath);
+  }
+
   // -- SS4. Pre-flight --
   /** preflight: in order, and any failure is exit 3 with zero app calls billed. */
   async preflight(): Promise<void> {
@@ -2143,6 +2184,9 @@ export class Runner {
       const problems = _exec.checkConfig(aget(rawInvocation, "exec"));
       if (problems.length > 0) preflightFail(problems.join("; "));
     }
+    const unnamed = environmentKindMissing(adapter);
+    if (unnamed !== null) preflightFail(unnamed);
+    this.askFirst();
     const resolved = resolveEnv(adapter, !this.sends);
     this.adapter = resolved.adapter;
     this.authValues = resolved.authValues;
@@ -2172,8 +2216,8 @@ export class Runner {
     this.recordUrl = unresolve(this.url, this.sentRefs);
 
     const noKind = environmentKindMissing(this.adapter);
-    // A tool's name may be a ${REF}, resolved by now.
-    if (noKind !== null) preflightFail(scrub(noKind, probeRedactions(adapter)) as string);
+    if (noKind !== null) preflightFail(noKind);
+    if (this.sends) requireApproval(adapter, this.stateDir, this.adapterPath);
     const health = await this.healthCheck(mode);
     await this.traceBranch(health);
     this.safetyGates();
@@ -2197,6 +2241,13 @@ export class Runner {
     const scheme = lower(urlsplit(base).scheme);
     if (!inSeq(scheme, ["http", "https"])) {
       preflightFail(`adapter.invocation.base_url must be an http:// or https:// URL (its scheme is ${pyRepr(scheme)})`);
+    }
+    // A path is appended to base_url as text, so without a host of its own the path would name one.
+    if (!urlsplit(base).netloc) preflightFail("adapter.invocation.base_url names no host");
+    const health = get(invocation, "health_check");
+    const healthPath = isDict(health) ? get(health, "path", "/") : "/";
+    if (isStr(healthPath) && healthPath && !["/", "?"].includes(healthPath[0] as string)) {
+      preflightFail(`adapter.invocation.health_check.path must start with "/", got ${pyRepr(healthPath)}`);
     }
     const [method, path] = parseEndpoint(invocation);
     this.method = method;
@@ -4171,6 +4222,8 @@ export class Runner {
     const why = cannotResume(manifest);
     if (why !== null) badInput(`--resume: ${pyStr(sub(this.plan, "run_id"))} ${why}`);
 
+    // Asked here whatever the adapter looks like: the next lines clear unfinished cases.
+    requireApproval(sub(this.plan, "adapter") as Dict, this.stateDir, this.adapterPath);
     const done = new PyDict<JsonValue>();
     const listing = osPath.isdir(this.casesDir) ? sortedStrs(readdirSync(this.casesDir)) : [];
     for (const caseId of listing) {
@@ -5441,6 +5494,7 @@ export async function run(plan: JsonValue, outDir: string, resume = false, dryRu
   }
 
   if (notBefore !== null) {
+    runner.askFirst(); // now rather than after the wait
     printStderr(dumps(new PyDict<unknown>([["waiting", "not_before"], ["until", utcStamp(notBefore)]])));
     await waitUntil(notBefore);
     runner.startedAt = utcNowStamp();
@@ -5684,6 +5738,9 @@ export async function probePrint(reportIn: Obj, adapter: Dict): Promise<void> {
   try {
     const redactions = probeRedactions(adapter);
     const report = scrub(reportIn, redactions) as Obj;
+    // Built from the adapter with its refs unresolved, so no value is in it, and it is compared and run as text: a
+    // one-character auth value would otherwise rewrite its paths.
+    if (reportIn.has("untrusted_adapter")) report.set("untrusted_adapter", reportIn.get("untrusted_adapter"));
     const response = get(report, "response");
     if (isDict(response) && (response as Obj).has("body")) {
       const r = response as Obj;
@@ -5745,6 +5802,7 @@ export async function probeSend(adapter: Dict, adapterPath: string, message: str
   ]);
   validateAdapterBlock(plan);
   const runner = new ProbeRunner(plan, "", false, true);
+  runner.adapterPath = adapterPath;
   if (held !== null) held.set("runner", runner);
   await runner.preflight();
   const case_ = new PyDict<JsonValue>([

@@ -245,7 +245,7 @@ describe("TestCheckBunHook", () => {
     const hook = hooks[0];
     assertEqual(at(hook, "type"), "command");
     assertIn("${CLAUDE_PLUGIN_ROOT}/hooks/check-bun.sh", at(hook, "command"));
-    assertEqual([...(at(doc, "hooks") as PyDict).keys()], ["SessionStart"]);
+    assertEqual([...(at(doc, "hooks") as PyDict).keys()], ["SessionStart", "PreToolUse"]);
     assertTrue(isExecutable(HOOK));
   });
 

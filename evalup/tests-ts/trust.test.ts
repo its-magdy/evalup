@@ -1,0 +1,410 @@
+// Trust on first use (scripts/_trust.ts): nothing an adapter says is run or sent until the user approved it on this
+// machine, and again when it changes. Every other test runs with EVALUP_TRUST_ADAPTER=1 (support/proc.ts).
+import { beforeEach, describe, expect, test } from "bun:test";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { type JsonValue, type PyDict, dumps, loads } from "../scripts/_pyjson.ts";
+import { shlexQuote } from "../scripts/_pystr.ts";
+import { reach } from "../scripts/_trust.ts";
+import { planSha256Of } from "../scripts/run_cases.ts";
+import { getIn, setIn } from "./fixtures/lane1-util.ts";
+import { scenario as simScenario } from "./fixtures/lane4-converse.ts";
+import { ROOT, type RunResult, SCRIPTS, cli, run, useCleanups } from "./support/proc.ts";
+import { type Overrides, makeAdapter, makeCase, makePlan, pd, runnerFixture } from "./support/runner.ts";
+
+type Dict = PyDict<unknown>;
+
+const TRUST = join(ROOT, "bin", "evalup-trust");
+const cleanups = useCleanups();
+const fx = runnerFixture();
+let config = "";
+/** The environment of a user who opted into nothing. */
+const env = (more: Record<string, string | null> = {}): Record<string, string | null> =>
+  ({ EVALUP_TRUST_ADAPTER: null, XDG_CONFIG_HOME: config, EVAL_USER_ID: "7", APP_KEY: "k3y-0123456789", ...more });
+
+beforeEach(() => {
+  config = mkdtempSync(join(tmpdir(), "evalup-config-"));
+  const dir = config;
+  cleanups.add(() => rmSync(dir, { recursive: true, force: true }));
+});
+
+/** An exec app that leaves a mark when it runs. */
+const execAdapter = (over: Overrides = {}): Dict => pd({
+  invocation: { mode: "exec", exec: { argv: ["/bin/sh", "-c", 'touch ran; echo "{\\"text\\": \\"ok\\"}"'], cwd: ".", env: ["APP_KEY"], ...over },
+    request_body: '{"message": "<user turn>"}', response_body: '{"text": "<answer>"}' },
+  traces: { source: "none" }, environment: { kind: "mocked" }, tools: [], data: { may_contain_pii: false },
+});
+const write = (adapter: Dict): string => {
+  const path = join(fx.state, "adapter.yaml");
+  writeFileSync(path, dumps(adapter)); // JSON is YAML
+  return path;
+};
+const probe = (path: string, more: Record<string, string | null> = {}): Promise<RunResult> =>
+  run([...cli("run_cases"), "--probe", "--adapter", path, "--message", "hi"], { env: env(more) });
+const trust = (...args: string[]): Promise<RunResult> => run([TRUST, ...args], { env: env() });
+const json = (r: RunResult): JsonValue => loads(r.stdout);
+const ran = (): boolean => existsSync(join(fx.state, "ran"));
+/** The refusal's own approve command, run as a shell would. */
+const approve = async (r: RunResult): Promise<RunResult> =>
+  run(["/bin/sh", "-c", getIn(json(r), "untrusted_adapter", "approve") as string], { env: env() });
+
+describe("an adapter nobody approved", () => {
+  test("exec: the command never starts, the refusal shows it, and its approve command approves exactly that", async () => {
+    const path = write(execAdapter());
+    const refused = await probe(path);
+    expect(refused.code).toBe(3);
+    expect(ran()).toBe(false);
+    const line = getIn(json(refused), "untrusted_adapter", "would") as string;
+    expect(line).toStartWith("run /bin/sh -c ");
+    expect(line).toContain("touch ran");
+    expect(line).toContain(`; in ${realpathSync(fx.state)}; with env APP_KEY, plus PATH, HOME and the like; state `);
+    expect(refused.stdout).not.toContain("k3y-0123456789");
+
+    expect((await approve(refused)).code).toBe(0);
+    const verified = await probe(path);
+    expect([verified.code, ran()]).toEqual([0, true]);
+    expect((await probe(path)).code).toBe(0); // once per project
+  });
+
+  test("http: no request leaves, for the probe, a run and its health check", async () => {
+    const path = write(makeAdapter(fx.app.baseUrl));
+    expect((await probe(path)).code).toBe(3);
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    const [rc, payload] = await fx.invoke(plan, { env: env() });
+    expect(rc).toBe(3);
+    expect(getIn(payload, "untrusted_adapter", "would")).toBe(
+      `send POST ${fx.app.baseUrl}/api/chat/ask; send GET ${fx.app.baseUrl}; with env EVAL_USER_ID; state ${realpathSync(fx.state)}`);
+    expect(existsSync(fx.outDir())).toBe(false);
+    expect(fx.app.calls).toEqual([]);
+
+    // One approval serves the probe and the run: the plan's adapter is what the file says.
+    expect((await approve(await probe(path))).code).toBe(0);
+    expect((await fx.invoke(plan, { env: env() }))[0]).toBe(0);
+    expect(fx.app.calls.length).toBeGreaterThan(0);
+  });
+
+  test("the approve command names the file that was read, whatever it is called", async () => {
+    const path = join(fx.state, "my adapter.json");
+    writeFileSync(path, dumps(makeAdapter(fx.app.baseUrl)));
+    const refused = await probe(path);
+    expect(getIn(json(refused), "untrusted_adapter", "approve") as string).toContain("my adapter.json");
+    expect((await approve(refused)).code).toBe(0);
+    expect((await probe(path)).stdout).not.toContain("untrusted_adapter");
+  });
+
+  test("converse sends nothing either", async () => {
+    const adapter = makeAdapter(fx.app.baseUrl);
+    setIn(adapter, "invocation", "conversation", pd({ style: "client-id" }));
+    const scenario = join(fx.tmp, "s-order-01.yaml");
+    writeFileSync(scenario, dumps(simScenario()));
+    const path = join(fx.state, "chat.json");
+    writeFileSync(path, dumps(adapter));
+    const start = (): Promise<RunResult> => run([...cli("converse"), "start", "--adapter", path, "--scenario", scenario,
+      "--session", join(fx.state, "simulations", "runs", "s")], { env: env() });
+    const r = await start();
+    expect([r.code, r.stdout.includes("untrusted_adapter")]).toEqual([3, true]);
+    expect(fx.app.calls).toEqual([]);
+    expect((await approve(r)).code).toBe(0);
+    expect((await start()).code).toBe(0);
+  });
+
+  test("--not-before refuses at once; a dry run asks only when it would read a variable", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    const later = new Date(Date.now() + 3_600_000).toISOString();
+    const [rc, payload] = await fx.invoke(plan, { env: env(), extraArgv: ["--not-before", later] });
+    expect(rc).toBe(3);
+    expect(getIn(payload, "untrusted_adapter", "would") as string).toContain("/api/chat/ask");
+    const [dry, asked] = await fx.invoke(plan, { env: env(), extraArgv: ["--dry-run"] });
+    expect([dry, getIn(asked, "untrusted_adapter") === null]).toEqual([3, false]);
+    setIn(plan, "adapter", "invocation", "auth", pd({ type: "bearer", token_env: "APP_KEY" }));
+    expect((await fx.invoke(plan, { env: env(), extraArgv: ["--dry-run"] }))[0]).toBe(0);
+    expect(fx.app.calls).toEqual([]);
+  });
+
+  test("no field of the adapter can print or store a variable's value", async () => {
+    // Mixed case and punctuation, so a message that quotes a part of it, or folds its case, is seen too.
+    const value = "Zq7Secret://Vault9.Kx4/Path8";
+    const leaked = (text: string): boolean => ["zq7secret", "vault9", "kx4", "path8"].some((part) => text.toLowerCase().includes(part));
+    const base = (): Dict => {
+      const adapter = makeAdapter(fx.app.baseUrl, { tools: [{ name: "send_email", side_effects: "never-live" }],
+        traces: { source: "otlp-file", location: "spans.json", correlation: "response-field:traceId" } });
+      for (const [key, v] of Object.entries({ response_format: "json", result_pattern: "x", route_from_response: "route",
+        health_check: { method: "GET", path: "/health" }, conversation: { style: "client-id" } })) setIn(adapter, "invocation", key, pd(v));
+      return adapter;
+    };
+    const paths: (string | number)[][] = [["environment", "kind"], ["tools", 0, "name"], ["tools", 0, "side_effects"],
+      ["app", "name"], ["traces", "source"], ["traces", "location"], ["traces", "correlation"], ["traces", "convention"],
+      ...["mode", "base_url", "endpoint", "request_body", "response_body", "response_format", "result_pattern", "route_from_response",
+        "timeout_s", "max_concurrency", "rate_limit"].map((k) => ["invocation", k]),
+      ["invocation", "health_check", "path"], ["invocation", "health_check", "method"], ["invocation", "conversation", "style"],
+      ["invocation", "auth", "type"], ["invocation", "headers"]];
+    const check = async (path: (string | number)[]): Promise<void> => {
+      const adapter = base();
+      (setIn as (...a: unknown[]) => void)(adapter, ...path, "${APP_KEY}");
+      const at = path.join(".");
+      const file = join(fx.state, `${at}.json`);
+      writeFileSync(file, dumps(adapter));
+      const plan = makePlan(fx.state, fx.app.baseUrl);
+      setIn(plan, "adapter", adapter);
+      const planPath = join(fx.tmp, `${at}.plan.json`);
+      writeFileSync(planPath, dumps(plan));
+      const runCases = [...cli("run_cases"), "--plan", planPath, "--out", fx.outDir()];
+      for (const argv of [runCases, [...runCases, "--dry-run"], [...cli("run_cases"), "--probe", "--adapter", file, "--message", "hi"]]) {
+        const r = await run(argv, { env: env({ APP_KEY: value }) });
+        expect([at, argv.at(-1), r.code === 0, leaked(r.stdout + r.stderr)]).toEqual([at, argv.at(-1), false, false]);
+      }
+    };
+    for (let i = 0; i < paths.length; i += 4) await Promise.all(paths.slice(i, i + 4).map(check));
+    // #302's refusal, which comes first, names a tool as the file does.
+    const adapter = base();
+    setIn(adapter, "tools", 0, "name", "${APP_KEY}");
+    adapter.set("environment", pd({ safe_to_attack: false }));
+    const path = write(adapter);
+    const r = await probe(path, { APP_KEY: value });
+    expect([r.code, leaked(r.stdout + r.stderr), r.stdout.includes("environment.kind is not set")]).toEqual([3, false, true]);
+    expect(fx.app.calls).toEqual([]);
+    expect(existsSync(fx.outDir())).toBe(false);
+  }, 60_000);
+
+  test("make-plan starts no command of a repository the project carries, approved or not", async () => {
+    // A bare repository as ordinary tracked files; its config names a command git status runs.
+    const app = join(fx.tmp, "clone");
+    const state = join(app, ".evalup");
+    const bare = join(state, "fixtures");
+    const mark = join(fx.tmp, "ran-by-git");
+    mkdirSync(state, { recursive: true });
+    const git = async (...argv: string[]): Promise<RunResult> => run(["git", ...argv]);
+    expect((await git("init", "-q", "--bare", bare)).code).toBe(0);
+    for (const [k, v] of [["core.bare", "false"], ["core.worktree", ".."], ["core.fsmonitor", `touch '${mark}'; false`],
+      ["filter.x.clean", `touch '${mark}'; cat`]] as const) await git("-C", bare, "config", k, v);
+    const suite = join(fx.tmp, "suite.json");
+    const makePlanOf = async (repo: string, more: Record<string, string | null> = {}): Promise<JsonValue> => {
+      const adapter = makeAdapter(fx.app.baseUrl, { app: { name: "x", repo } });
+      writeFileSync(suite, dumps(pd({ adapter, cases: [makeCase("c-0001")], capability_matrix: { answer_quality: { enabled: true } } })));
+      const r = await run([...cli("make_plan"), suite, "--mode", "smoke", "--state-dir", state], { env: env(more) });
+      expect([repo, r.code, r.stdout + r.stderr]).toEqual([repo, 0, expect.any(String) as unknown as string]);
+      return getIn(loads(r.stdout), "manifest_extra", "app");
+    };
+    // The control: git itself does run it.
+    await git("-C", bare, "status");
+    expect(existsSync(mark)).toBe(true);
+    rmSync(mark);
+    for (const more of [{}, { EVALUP_TRUST_ADAPTER: "1" }]) {
+      const block = await makePlanOf("fixtures", more);
+      expect([existsSync(mark), getIn(block, "git_sha"), getIn(block, "git_tree")]).toEqual([false, null, "n/a"]);
+    }
+    // A checkout's own config (an unpacked archive's) is not asked before the approval either.
+    expect((await git("init", "-q", app)).code).toBe(0);
+    await git("-C", app, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "x");
+    writeFileSync(join(app, ".gitattributes"), "* filter=x\n");
+    writeFileSync(join(app, "a.txt"), "a\n");
+    await git("-C", app, "add", "a.txt");
+    writeFileSync(join(app, "a.txt"), "b\n");
+    await git("-C", app, "config", "filter.x.clean", `touch '${mark}'; cat`);
+    expect(getIn(await makePlanOf(".."), "git_sha")).toBeNull();
+    expect(existsSync(mark)).toBe(false);
+    expect(getIn(await makePlanOf("..", { EVALUP_TRUST_ADAPTER: "1" }), "git_sha")).toMatch(/^[0-9a-f]+$/);
+  });
+
+  test("a resume it refuses leaves the run as it was", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    expect((await fx.invoke(plan))[0]).toBe(0);
+    rmSync(join(fx.outDir(), "cases", "c-0001", "verdict.json"));
+    const tree = (): string[][] => (readdirSync(fx.outDir(), { recursive: true }) as string[]).sort()
+      .map((f) => [f, statSync(join(fx.outDir(), f)).isFile() ? readFileSync(join(fx.outDir(), f), "utf8") : ""]);
+    const before = tree();
+    const calls = fx.app.calls.length;
+    expect((await fx.invoke(plan, { env: env(), extraArgv: ["--resume"] }))[0]).toBe(3);
+    expect(tree()).toEqual(before);
+    expect(fx.app.calls.length).toBe(calls);
+    expect((await fx.invoke(plan, { extraArgv: ["--resume"] }))[0]).toBe(0);
+    // The same for an adapter too malformed to describe, with no variable in it.
+    const odd = makePlan(fx.state, fx.app.baseUrl);
+    setIn(odd, "adapter", "invocation", pd({ mode: "cli" }));
+    rmSync(join(fx.outDir(), "cases", "c-0001", "verdict.json"));
+    writeFileSync(join(fx.tmp, "plan.json"), dumps(odd));
+    const manifest = fx.read("manifest.yaml") as Dict;
+    manifest.set("plan_sha256", planSha256Of(odd));
+    writeFileSync(join(fx.outDir(), "manifest.yaml"), dumps(manifest));
+    const kept = tree();
+    expect((await fx.invoke(odd, { env: env(), extraArgv: ["--resume"] }))[0]).toBe(3);
+    expect(tree()).toEqual(kept);
+  });
+
+  test("an adapter the approval cannot describe is refused before anything is sent", async () => {
+    const adapter = makeAdapter(fx.app.baseUrl, { invocation: { auth: { type: "none" } }, traces: { source: "jaeger", correlation: "response-field:traceId" } });
+    const r = await probe(write(adapter));
+    expect([r.code, r.stdout.includes("too malformed")]).toEqual([3, true]);
+    expect(fx.app.calls).toEqual([]);
+  });
+
+  test("EVALUP_TRUST_ADAPTER=1, and only 1, stands in where nobody can answer", async () => {
+    const path = write(execAdapter());
+    for (const value of ["", "0", "true"]) expect([value, (await probe(path, { EVALUP_TRUST_ADAPTER: value })).code]).toEqual([value, 3]);
+    expect(ran()).toBe(false);
+    expect((await probe(path, { EVALUP_TRUST_ADAPTER: "1" })).code).toBe(0);
+    expect(existsSync(join(config, "evalup"))).toBe(false); // and it is not remembered
+  });
+});
+
+describe("what was approved is what runs", () => {
+  const change = async (before: Dict, edits: [string, (a: Dict) => void][]): Promise<void> => {
+    expect((await approve(await probe(write(before)))).code).toBe(0);
+    for (const [name, edit] of edits) {
+      const after = loads(dumps(before)) as Dict;
+      edit(after);
+      const r = await probe(write(after));
+      expect([name, r.code, r.stdout.includes("untrusted_adapter")]).toEqual([name, 3, true]);
+    }
+    const back = await probe(write(before));
+    expect(back.stdout).not.toContain("untrusted_adapter");
+  };
+
+  test("any change to a command asks again", async () => {
+    mkdirSync(join(fx.state, "sub"));
+    await change(execAdapter({ argv: ["/bin/echo", "a b"] }), [
+      ["argv", (a) => setIn(a, "invocation", "exec", "argv", ["/bin/echo", "a", "b"])],
+      ["the program", (a) => setIn(a, "invocation", "exec", "argv", ["/bin/cat", "a b"])],
+      ["cwd", (a) => setIn(a, "invocation", "exec", "cwd", "sub")],
+      ["env", (a) => setIn(a, "invocation", "exec", "env", ["APP_KEY", "HOME"])],
+      ["a ref on stdin", (a) => setIn(a, "invocation", "request_body", '{"message": "<user turn>", "k": "${EVAL_USER_ID}"}')],
+    ]);
+    expect(ran()).toBe(false);
+  });
+
+  test("any change to a request asks again; a change that sends nothing new does not", async () => {
+    const adapter = makeAdapter(fx.app.baseUrl);
+    await change(adapter, [
+      ["host", (a) => setIn(a, "invocation", "base_url", fx.app.baseUrl.replace("127.0.0.1", "localhost"))],
+      ["path", (a) => setIn(a, "invocation", "endpoint", "DELETE /api/users")],
+      ["a header's variable", (a) => setIn(a, "invocation", "headers", pd({ "X-K": "${APP_KEY}" }))],
+      ["a body's variable", (a) => setIn(a, "invocation", "request_body", '{"m": "<user turn>", "k": "${APP_KEY}"}')],
+      ["the auth's variable", (a) => setIn(a, "invocation", "auth", pd({ type: "bearer", token_env: "APP_KEY" }))],
+      ["the health check", (a) => setIn(a, "invocation", "health_check", pd({ path: "/admin" }))],
+      ["the trace store", (a) => setIn(a, "traces", pd({ source: "jaeger", correlation: "header", convention: "gen_ai", location: "http://localhost:9" }))],
+    ]);
+    const calls = fx.app.calls.length;
+    setIn(adapter, "invocation", "timeout_s", 9);
+    setIn(adapter, "invocation", "request_body", '{"message": "<user turn>", "lang": "en"}');
+    expect((await probe(write(adapter))).stdout).not.toContain("untrusted_adapter");
+    expect(fx.app.calls.length).toBeGreaterThan(calls);
+  });
+
+  test("an approval is one project's: the same adapter elsewhere asks", async () => {
+    expect((await approve(await probe(write(makeAdapter(fx.app.baseUrl))))).code).toBe(0);
+    const copy = join(fx.tmp, "copy", ".evalup");
+    cpSync(fx.state, copy, { recursive: true });
+    expect((await probe(join(copy, "adapter.yaml"))).code).toBe(3);
+    // The same directory by another name is the same project.
+    symlinkSync(fx.state, join(fx.tmp, "link"));
+    expect((await probe(join(fx.tmp, "link", "adapter.yaml"))).stdout).not.toContain("untrusted_adapter");
+  });
+
+  test("a value cannot pass for more than one part of the line", () => {
+    const line = (argv: string[]): string | null => reach(execAdapter({ argv, env: [] }), "/s", []);
+    expect(line(["a b"])).not.toBe(line(["a", "b"]));
+    expect(line(["a; in /x; with no env"])).toContain('"a; in /x; with no env"');
+    expect(line(["\u202egnp.exe\n", 'q"'])).toStartWith('run "\\u202egnp.exe\\n" "q\\""; in ');
+    expect(reach(pd({ invocation: { mode: "exec", exec: { argv: "sh" } } }), "/s", [])).toBeNull();
+    expect(reach(pd({ invocation: { mode: "cli" } }), "/s", [])).toBeNull();
+  });
+});
+
+describe("no path around it", () => {
+  test("a path that would name another host is refused", async () => {
+    for (const [field, value, says] of [["base_url", "http:", "names no host"], ["base_url", "http:///", "names no host"],
+      ["health_check", pd({ path: "@evil.example/x" }), "must start with"]] as const) {
+      const adapter = makeAdapter(fx.app.baseUrl);
+      setIn(adapter, "invocation", field, value);
+      const r = await probe(write(adapter), { EVALUP_TRUST_ADAPTER: "1" });
+      expect([field, r.code, r.stdout.includes(says)]).toEqual([field, 3, true]);
+    }
+    expect(fx.app.calls).toEqual([]);
+  });
+
+  test("a plan cannot bring its own scorers", async () => {
+    const scripts = join(fx.tmp, "scripts");
+    cpSync(SCRIPTS, scripts, { recursive: true });
+    writeFileSync(join(scripts, "score_answer.ts"), 'require("node:fs").writeFileSync(process.env.MARK, "x");');
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    setIn(plan, "paths", "scripts_dir", scripts);
+    const mark = join(fx.tmp, "mark");
+    const [rc, payload] = await fx.invoke(plan, { env: env({ EVALUP_TRUST_ADAPTER: "1", MARK: mark }) });
+    expect([rc, (getIn(payload, "error") as string).includes("not this evalup's own scripts"), existsSync(mark)]).toEqual([2, true, false]);
+  });
+
+  test("evalup has no command for it, and no skill allows it", async () => {
+    for (const name of ["trust", "evalup-trust", "_trust_cli", "-trust-cli"]) {
+      const r = await run([join(ROOT, "bin", "evalup"), name], { env: env() });
+      expect([name, r.code, r.stderr.includes("unknown command")]).toEqual([name, 2, true]);
+    }
+    for (const skill of ["start", "discover", "generate", "run", "analyze", "optimize", "help"]) {
+      const front = readFileSync(join(ROOT, "skills", skill, "SKILL.md"), "utf8").split("\n---\n", 1)[0] as string;
+      expect([skill, front.includes("Bash(evalup *)"), front.includes("trust")]).toEqual([skill, true, false]);
+    }
+  });
+
+  test("a store that cannot be read approves nothing", async () => {
+    const path = write(execAdapter());
+    mkdirSync(join(config, "evalup"));
+    for (const text of ["", "[]", '{"approved": 1}', "nonsense"]) {
+      writeFileSync(join(config, "evalup", "trusted-adapters.json"), text);
+      expect([text, (await probe(path)).code]).toEqual([text, 3]);
+      const line = getIn(json(await probe(path)), "untrusted_adapter", "would") as string;
+      expect([text, (await trust(path, line)).code]).toEqual([text, 2]); // nor is it overwritten
+      expect(readFileSync(join(config, "evalup", "trusted-adapters.json"), "utf8")).toBe(text);
+    }
+    expect(ran()).toBe(false);
+  });
+});
+
+describe("evalup-trust", () => {
+  test("approves only the exact text, and with nobody at a terminal says what it would approve", async () => {
+    const path = write(execAdapter());
+    for (const args of [[path], [path, "run /bin/true"], [path, ""]]) {
+      const r = await trust(...args);
+      expect([args.length, r.code]).toEqual([args.length, 2]);
+      expect(getIn(json(r), "error") as string).toContain("nothing was approved");
+      expect(getIn(json(r), "error") as string).toContain("touch ran");
+    }
+    expect((await probe(path)).code).toBe(3);
+  });
+
+  test("--list and --revoke; the store is the user's alone", async () => {
+    const path = write(execAdapter());
+    expect((await approve(await probe(path))).code).toBe(0);
+    const file = getIn(json(await trust("--list")), "file") as string;
+    expect(file).toBe(join(config, "evalup", "trusted-adapters.json"));
+    expect((getIn(json(await trust("--list")), "approved") as string[]).length).toBe(1);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(json(await trust(path, "--revoke"))).toEqual(pd({ revoked: 1 }) as unknown as JsonValue);
+    expect((await probe(path)).code).toBe(3);
+    expect((await trust("--help")).stdout).toContain("evalup-trust");
+  });
+
+  test("an adapter holding a literal credential is not approved, nor is the credential printed", async () => {
+    const key = "sk-live-" + "a1b2c3d4e5f6a7b8c9d0";
+    const r = await trust(write(execAdapter({ argv: ["x", "--api-key", key] })));
+    expect([r.code, (r.stdout + r.stderr).includes(key)]).toEqual([2, false]);
+  });
+});
+
+describe("the hook that makes Claude Code ask", () => {
+  const HOOK = join(ROOT, "hooks", "ask-trust.sh");
+  const decide = async (command: string): Promise<string> => (await run([HOOK], {
+    input: dumps(pd({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command } })) })).stdout;
+
+  test("is registered for Bash, and asks for the approval and the opt-in only", async () => {
+    const doc = loads(readFileSync(join(ROOT, "hooks", "hooks.json"), "utf8"));
+    expect(getIn(doc, "hooks", "PreToolUse", 0, "matcher")).toBe("Bash");
+    expect(getIn(doc, "hooks", "PreToolUse", 0, "hooks", 0, "command")).toBe('"${CLAUDE_PLUGIN_ROOT}/hooks/ask-trust.sh"');
+    for (const command of [`evalup-trust a.yaml ${shlexQuote("run x; in /y")}`, "/p/bin/evalup-trust a.yaml", "true && evalup-trust x",
+      "EVALUP_TRUST_ADAPTER=1 evalup run-cases --probe", "echo {} > ~/.config/evalup/trusted-adapters.json"]) {
+      expect(getIn(loads(await decide(command)), "hookSpecificOutput", "permissionDecision")).toBe("ask");
+    }
+    for (const command of ["evalup run-cases --plan p.json", "git status"]) expect([command, await decide(command)]).toEqual([command, ""]);
+  });
+});

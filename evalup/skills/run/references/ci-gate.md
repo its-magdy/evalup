@@ -12,6 +12,7 @@ re-check them when the CLI's major version changes.
 ```bash
 EVALUP_ROOT=/path/to/the/installed/evalup   # CLAUDE_PLUGIN_ROOT is not set outside a Claude session
 export ANTHROPIC_API_KEY=...                # --bare never uses a subscription login
+export EVALUP_TRUST_ADAPTER=1               # nobody can approve adapter.yaml here; only for a repository you trust
 
 # Agent-driven part: no auto-discovery surprises, no prompt nobody can answer.
 # `< /dev/null` closes stdin: left open, the CLI waits 3 s for piped input

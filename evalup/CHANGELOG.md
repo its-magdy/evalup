@@ -41,6 +41,10 @@ says when a release bumps it.
   - A run interrupted under an earlier release cannot be resumed: start a
     new run id. Old runs still open, `--verify` and gate by themselves,
     except one cut off or resumed that #298 below now fails.
+- **CI and headless runs need `EVALUP_TRUST_ADAPTER=1`**, or `run-cases`
+  stops with exit 3: a workflow copied from an earlier release must add it
+  when it bumps `EVALUP_REF`. A script that writes `-o converted.json` over
+  last time's file must write under `<state>/work/`. Both under Security, below.
 - **A plan with a key evalup does not know no longer runs** (#295; breaking
   for a suite with keys of its own). `run-cases` exits 2 before any request,
   by the same exact list as `validate-cases` (3 for the adapter blocks its
@@ -147,6 +151,33 @@ says when a release bumps it.
 
 ### Security
 
+- **evalup asks before it acts on a project's `adapter.yaml`.** The adapter
+  says which command evalup starts or which URLs it calls, and which of your
+  environment variables go along, and a cloned project can bring its own.
+  Nothing is run or sent now until you approve that on your machine, once per
+  project and again when the command, URLs or variables change. In Claude Code
+  that is one prompt, whose command shows what you approve; in a terminal,
+  `bin/evalup-trust <state>/adapter.yaml`. It comes before any `${ENV_VAR}`
+  in the adapter is read, so a dry run of such an adapter asks too, and
+  before a `--resume` clears anything. **CI and headless runs need
+  `EVALUP_TRUST_ADAPTER=1`** in their environment, only for a repository you
+  trust: the CI template now sets it, and a workflow copied from an earlier
+  release must add it when it moves to this one, or `run-cases` stops with
+  exit 3. A plan is also refused when it names another directory's scripts, a
+  `health_check.path` must start with `/`, and the README's Permissions
+  section no longer says that sending a request to your app asks.
+- **`make-plan` asks git nothing before the adapter is approved.** It ran
+  `git status` in `app.repo`, and git runs commands that a repository's own
+  config names, so a cloned project could run one through a repository carried
+  among its files. Unapproved, the plan records no commit and says so; such an
+  embedded repository is never asked. Git you run yourself, or that Claude
+  Code runs, is outside evalup: open an unpacked archive's `.git` with care.
+- **`candidate revert` and `diff` act only on a record this machine made.**
+  They trusted `candidates/<id>/before.json`, which a project can ship with
+  its own snapshots, and wrote what it said. A candidate begun before this
+  release is refused, with where its originals are, so finish or revert it
+  before upgrading. No candidate touches `.git` or takes your home directory
+  as its app.
 - **A redirect to another host is no longer followed.** A request, with the
   credentials your adapter puts on it, now goes only to the scheme, host and
   port it was addressed to. A redirect anywhere else, `http` to `https`
@@ -168,9 +199,13 @@ says when a release bumps it.
   location's `work/`, `reports/`, `simulations/` or `judge/`, in the temp
   directory, or a new `.json`, `.jsonl`, `.html` or `.yaml` file below the
   current directory; a symlink is refused, there or in place of a folder or
-  file inside a state location or a run that evalup is about to write. To keep
+  file inside a state location or a run that evalup is about to write, or as
+  the state location, run or conversation itself. To keep
   the state elsewhere, use `state_location`, not a link. `write-artifact` writes only
-  `findings.md` and Markdown under `reports/`, in a real state location. For
+  `findings.md` and Markdown under `reports/`, in a real state location;
+  `pin-baseline` refuses a linked `reports/` or pointer; and a name in a
+  judge pass's `plan.json` or a simulation's transcript cannot lead a file
+  out of the run. For
   any other place, leave `-o` out and redirect stdout. A script that wrote
   `-o converted.json` in its working directory still works on a fresh
   checkout, but not over the file from last time: write to

@@ -147,7 +147,7 @@ describe("TestPluginLayout", () => {
   test("test_the_entry_points_are_executable", async () => {
     // Git stores the mode, so a 644 file ships as 644 to every install; 17 of 19 scripts once did, while the skills
     // invoked them as bare paths. Since 0.4.0 the CLIs are started by bun, through these two.
-    await subTests("path", ["bin/evalup", "hooks/check-bun.sh"], (rel) => {
+    await subTests("path", ["bin/evalup", "bin/evalup-trust", "hooks/check-bun.sh", "hooks/ask-trust.sh"], (rel) => {
       const path = join(ROOT, rel);
       assertTrue(isExecutable(path), "not executable");
       assertTrue(readText(path).startsWith("#!/bin/sh\n"));

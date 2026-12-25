@@ -183,7 +183,7 @@ unknown top-level key; unknown key inside `scoring` or `execution`;
 duplicate case `id`; a case whose `split` does not contain `selecting_split`;
 `backoff_s` length mismatch; `infra_rate_abort` outside `(0, 1]`;
 `max_turns` not an integer >= 2; a case or adapter key evalup does not know
-(`--resume` warns); `scripts_dir` missing a scorer
+(`--resume` warns); `scripts_dir` not the runner's own, or missing a scorer
 script §5 names; a holdout-touching mode with `holdout_ledger: null`, or one
 whose path is not `.jsonl` (§6); and
 **`adapter.invocation.max_concurrency > 1`** (§7).
@@ -229,6 +229,11 @@ beyond the health check.
    (got: …)`. **`function` was removed in 0.5.0**: `mode: function`, or an
    `entrypoint` key, exits 3 before any other invocation check, pointing at
    exec. `manifest.invocation.timeout_enforced` is always `true`.
+2a. **Approval**: requests, a command or env names the user has not approved
+   (`scripts/_trust.ts`) exit 3 with `untrusted_adapter:
+   {would, approve}`, unless `EVALUP_TRUST_ADAPTER=1`, before any
+   `${REF}` is resolved. `--dry-run` asks only if there is a `${REF}`.
+   A literal credential exits 3 too.
 2b. **`invocation.response_format`**: `json` (default) or `sse`, http mode
    only. With `sse`, `invocation.sse.protocol` is `ag-ui` or `data-path`
    (which needs `text_path`, each frame's text delta, and takes an optional
@@ -1276,7 +1281,7 @@ inside `summary.holdout` as counts. `verdicts.jsonl` does carry it.
 | 0 | Ran to completion; §9's completeness check passed. Says **nothing** about pass/fail. | complete |
 | 1 | Unhandled internal error. Traceback to stderr, `{"error": …}` to stdout. | whatever completed |
 | 2 | Bad input or usage: malformed plan, unknown key, duplicate case id, non-empty `--out` without `--resume`, plan/manifest or scoring-version mismatch on resume. | none written |
-| 3 | Pre-flight abort: unresolved env vars, health check failed, trace declared-but-not-joining or an unimplemented trace store, unimplemented or removed `invocation.mode` (`function`, or an `entrypoint` key), malformed body template, malformed `invocation.conversation`. | manifest only, or nothing. The run directory is created **inside** pre-flight, so a failure normally leaves nothing. |
+| 3 | Pre-flight abort: unapproved adapter, unresolved env vars, health check failed, trace declared-but-not-joining or an unimplemented trace store, unimplemented or removed `invocation.mode` (`function`, or an `entrypoint` key), malformed body template, malformed `invocation.conversation`. | manifest only, or nothing. The run directory is created **inside** pre-flight, so a failure normally leaves nothing. |
 | 4 | Canary failed — harness/judge drift; run stopped. | complete for cases finished |
 | 5 | Infra rate exceeded `infra_rate_abort`; run stopped. | complete for cases finished |
 | 6 | **Completeness check failed** — a required artifact is missing or inconsistent. `summary.missing_artifacts` names them. | incomplete, by definition |

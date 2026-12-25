@@ -53,6 +53,8 @@ import {
   strip,
   utcNow,
 } from "./_pystr.ts";
+import { TRUST_ENV, isApproved, reach } from "./_trust.ts";
+import { adapterEnvNames } from "./run_cases.ts";
 import { assertedLayers } from "./validate_cases.ts";
 
 type Dict = PyDict<JsonValue>;
@@ -159,6 +161,16 @@ interface GitResult {
 /** OSError or TimeoutExpired from a git call. */
 class GitUnavailable extends Error {}
 
+/** Would git take `repo` for part of a bare repository, one a project can carry as ordinary files? Its config is the
+ * project's, and git runs commands a config names (core.fsmonitor, a filter), so it is never asked about one. Git looks for a .git first in each directory, going up. */
+function inBareRepository(repo: string): boolean {
+  for (let at = osPath.realpath(repo); ; at = osPath.dirname(at)) {
+    if (osPath.lexists(osPath.join(at, ".git"))) return false;
+    if (osPath.lexists(osPath.join(at, "HEAD")) && ["objects", "refs"].some((d) => osPath.lexists(osPath.join(at, d)))) return true;
+    if (at === osPath.dirname(at)) return false;
+  }
+}
+
 /** git_state(repo, state_dir=None): [sha, "clean"|"dirty"] of the app checkout, or [null, "n/a"]. */
 export function gitState(repo: string, stateDir: string | null = null): [string | null, string] {
   const git = (...argv: string[]): GitResult => {
@@ -167,7 +179,7 @@ export function gitState(repo: string, stateDir: string | null = null): [string 
     if (repo.includes("\0")) throw new PyValueError("embedded null byte");
     let proc: ReturnType<typeof Bun.spawnSync>;
     try {
-      proc = Bun.spawnSync([exe, "-C", repo, ...argv], {
+      proc = Bun.spawnSync([exe, "-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false", "-C", repo, ...argv], {
         ...spawnEnv(),
         stdin: "inherit",
         stdout: "pipe",
@@ -181,6 +193,7 @@ export function gitState(repo: string, stateDir: string | null = null): [string 
     if (proc.exitedDueToTimeout) throw new GitUnavailable("timeout");
     return { returncode: proc.exitCode ?? -1, stdout: decodeTextFile(proc.stdout as Uint8Array) };
   };
+  if (!repo.includes("\0") && inBareRepository(repo)) return [null, "n/a"];
   let head: GitResult;
   let dirty: string;
   try {
@@ -642,7 +655,15 @@ export function main(argv: string[]): number {
     if (typeof rel !== "string") throw new PyTypeError(`expected str, bytes or os.PathLike object, not ${pyTypeName(rel)}`);
     repoPath = osPath.normpath(osPath.join(stateDir, rel));
   }
-  const [sha, tree] = gitState(repoPath, stateDir);
+  // Git runs commands a repository's own config names, and which repository is the adapter's choice: none is asked
+  // before the user approved the adapter (_trust.ts).
+  const line = reach(adapter, stateDir, adapterEnvNames(adapter));
+  const trusted = process.env[TRUST_ENV] === "1" || (line !== null && isApproved(line));
+  const [sha, tree] = trusted ? gitState(repoPath, stateDir) : [null, "n/a"];
+  if (!trusted) {
+    notes.push("the app's commit is not recorded (app.git_sha is null): the adapter is not approved on this machine yet. " +
+      "Make the plan again after approving it, if the run should name the commit");
+  }
   const profile = orEmpty(get(converted, "profile"));
   const profileJudge = dictGet(profile, "judge");
   const model = appModel(profile);

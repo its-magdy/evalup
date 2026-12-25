@@ -15,6 +15,13 @@ export const ROOT = join(import.meta.dir, "..");
 export const SCRIPTS = join(ROOT, "scripts");
 /** The interpreter for the twins that still run a Python CLI (a part of the test not yet ported). */
 export const PYTHON = process.env["EVALUP_TEST_PYTHON"] ?? "python3";
+/** The fixtures' adapters are the tests' own, so every CLI a test starts may act on them. trust.test.ts, whose subject
+ * is the approval, takes it out again. */
+process.env["EVALUP_TRUST_ADAPTER"] ??= "1";
+/** evalup's per-user directory, never the developer's own. */
+const CONFIG = mkdtempSync(join(tmpdir(), "evalup-test-config-"));
+process.env["XDG_CONFIG_HOME"] = CONFIG;
+process.on("exit", () => rmSync(CONFIG, { recursive: true, force: true }));
 
 /** A fixture from JSON text: dicts are PyDicts. */
 export function j(text: string): JsonValue {

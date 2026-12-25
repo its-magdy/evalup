@@ -461,6 +461,7 @@ export async function makeRunner(adapter: runCases.Dict, adapterPath: string, ti
     ["paths", dict(["state_dir", osPath.dirname(osPath.abspath(adapterPath))])]) as runCases.Dict;
   runCases.validateAdapterBlock(plan);
   const runner = new runCases.ProbeRunner(plan, "", false, true);
+  runner.adapterPath = adapterPath;
   await runner.preflight();
   if (runner.conversation === null) {
     runCases.preflightFail("adapter.invocation.conversation is not declared: without it " +

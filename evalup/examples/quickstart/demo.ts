@@ -298,7 +298,8 @@ async function main(argv: string[]): Promise<number> {
     printStdout(`app under test: ${app.baseUrl}  (2 domains, rule-based)`);
     printStdout(`running ${cases.length} cases -> ${out}\n`);
     const ran = await script("run_cases", ["--plan", planPath, "--out", out], true,
-      { ...(process.env as Record<string, string>), HELPDESK_BASE_URL: app.baseUrl });
+      // The adapter is this example's own, and the app the one started above.
+      { ...(process.env as Record<string, string>), HELPDESK_BASE_URL: app.baseUrl, EVALUP_TRUST_ADAPTER: "1" });
     if (ran.returncode !== 0) {
       printStdout(`run_cases exited ${ran.returncode}:\n${ran.stdout}${ran.stderr}`);
       return ran.returncode;

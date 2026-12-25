@@ -183,7 +183,8 @@ of it out of the app's repo, point `state_location` outside it.
 `--split-dir`, `--session`) must be under the state location's `work/`,
 `reports/`, `simulations/` or `judge/`, in the temp directory, or a new
 `.json`, `.jsonl`, `.html` or `.yaml` file below the current directory. A
-symlink, a dot-directory or an existing file elsewhere is refused. To put a
+symlink, a dot-directory or an existing file elsewhere is refused; in the temp
+directory any file goes, and is replaced. To put a
 report anywhere else, leave the option out and redirect stdout. The state
 location itself can be anywhere but your home directory or a parent of it.
 
@@ -191,8 +192,33 @@ location itself can be anywhere but your home directory or a parent of it.
 
 The skills pre-approve two things: running the plugin's own scripts
 (`evalup *`, a command the plugin puts on Claude Code's PATH), and `start`/`help` loading the skill they route
-to. Anything that touches your side still asks: writing `.evalup/`, sending a
-request to your app, editing a prompt.
+to. That includes `evalup run-cases`, which calls your app, so a request to
+an app you approved does not ask again. What still asks: writing `.evalup/`,
+editing a prompt, and approving an adapter.
+
+**Approving an adapter.** `adapter.yaml` decides which command evalup starts
+or which URLs it calls, and which environment variables go along. A cloned
+project can bring its own, so evalup runs or sends nothing until you approve
+that on this machine, once per project, and again whenever the command, the
+URLs or the variables change:
+
+- In Claude Code, Claude runs `evalup-trust <adapter.yaml> '<what it does>'`
+  and you answer the prompt. The text in the command is the whole of what you
+  approve; evalup refuses it if it is not what the adapter does. The skills'
+  `evalup *` rule does not match `evalup-trust`, and a hook in the plugin tells
+  Claude Code to ask for it in the modes that decide on their own. Answer
+  "Yes", not "don't ask again": Claude Code does not document whether a hook
+  can still ask once a rule of yours allows the command. To be certain, add
+  `"ask": ["Bash(evalup-trust *)"]` to your settings' permissions.
+- In a terminal, `<plugin root>/bin/evalup-trust <state>/adapter.yaml` shows
+  it and asks. `--list` prints what you approved, `--revoke` forgets it.
+- In CI, or headless, nobody can answer: set `EVALUP_TRUST_ADAPTER=1` in the
+  environment, only for a repository you trust. The CI template sets it.
+
+Approvals are in `~/.config/evalup/trusted-adapters.json` (or under
+`$XDG_CONFIG_HOME`), never in the project. One covers the command line, not
+the files the command runs: those are the project's own code, as they are when
+you start the app yourself.
 
 - `evalup` is on PATH only where Claude Code puts the plugin's `bin/`
   there; a subagent's shell or a `--plugin-dir` session has been seen
@@ -208,12 +234,14 @@ request to your app, editing a prompt.
   The recipe for a first session on a reachable app:
 
   ```bash
+  EVALUP_TRUST_ADAPTER=1 \
   claude -p "/evalup:start ./my-app — no transcripts, don't ask, run the first session" \
     --plugin-dir ./evalup-repo/evalup \
     --permission-mode acceptEdits --permission-prompts none \
     --allowedTools 'Bash(git -C *)'
   ```
 
+  `EVALUP_TRUST_ADAPTER=1` stands in for the approval above.
   `acceptEdits` covers the files the skills write under the app.
   `--permission-prompts none` denies anything that would still prompt and
   tells Claude not to retry it. `Bash(git -C *)` is the one shell command a
@@ -347,6 +375,7 @@ would close on the first failure):
 ```bash
 #!/usr/bin/env bash
 set -e   # stop at the first command that fails
+export EVALUP_TRUST_ADAPTER=1   # nobody can approve adapter.yaml here; only for a repository you trust
 work=your-app/.evalup/work   # derived files, rebuilt every run; git-ignore it
 bin/evalup convert-suite your-app/.evalup -o "$work/converted.json"
 bin/evalup validate-cases --cases "$work/converted.json" \

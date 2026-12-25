@@ -53,6 +53,11 @@ env:
 
   # EDIT: the state location, relative to the repository root.
   EVALUP_STATE_DIR: .evalup
+  # adapter.yaml says what evalup runs or calls, and on a developer's machine
+  # that waits for a person's approval. Nobody can answer here: "1" trusts
+  # what this repository's adapter.yaml says, as the job already trusts its
+  # code. Without it run-cases stops with exit 3.
+  EVALUP_TRUST_ADAPTER: "1"
   # Repeats per case for the regression run. A case passes only if all k
   # pass (pass^k); 3 is the regression default.
   EVALUP_K: "3"
