@@ -72,8 +72,8 @@ case's `split` field, never a directory**, so the seal travels with the case.
 
 ## 1. Build `plan.json`
 
-The plan is the whole interface. The runner reads no YAML, no `adapter.yaml`,
-no `datasets/**`, and does not know what `--smoke` means. **You never write the
+The runner reads only the plan: no YAML, no `adapter.yaml`, no
+`datasets/**`. **You never write the
 plan, or any case body, by hand** — three scripts do it, in this order:
 
 ```
@@ -150,7 +150,7 @@ turns).
 **Wait for the runner; never end the turn on a `running` run.** Launch
 `run_cases.ts` in the **foreground** of one Bash call with `timeout` at its
 600000 ms maximum. An estimate over 10 minutes will reach that cap: say
-so first, as normal. Past it the harness moves the call to the background and
+so first. Past it the harness moves the call to the background and
 stops it 30 minutes later (`run_in_background` may set up to 7200000 ms).
 Either way the turn must not end — headless, a background shell dies
 seconds after, leaving `results.json` at `summary.status: "running"`, its
@@ -163,8 +163,7 @@ holdout look. A printed `cannot_resume`: quote it. Report nothing from a `runnin
 
 ## 3. Read the exit code
 
-Non-zero always prints `{"error": ...}` as JSON on **stdout**. React to the
-code, not to "non-zero".
+Non-zero always prints `{"error": ...}` as JSON on **stdout**.
 
 | Code | Meaning | Response |
 |---|---|---|
@@ -178,8 +177,8 @@ code, not to "non-zero".
 | 7 | A scorer exited 2: artifacts complete, **numbers not**. | Read `summary.scorer_errors` and the `error` layers, fix the malformed `expect` or scorer input, re-score. Report anyway only while naming the layers left unscored. |
 
 Two infra thresholds, over two denominators: the plan aborts at
-`infra_rate_abort` (0.25) of every case attempted so far, canaries included,
-so a degraded service does not burn the budget; `gate.ts` closes on a
+`infra_rate_abort` (0.25) of every case attempted so far, canaries included;
+`gate.ts` closes on a
 *finished* run whose `summary.infra_rate` (the non-canary cases sent) is
 above `--max-infra-rate` (0.05). On a throttled provider (429/503 walls; an exhausted
 5xx is `infra_error` whatever the case expects) fix or wait it out, or raise
@@ -196,6 +195,11 @@ app's score. A **"got HTTP <status> on every request"** line
 endpoint: fix `invocation.headers`, auth or endpoint, re-run before quoting.
 A **"before the trace store was seen quiet"** line: a late tool call may be
 missing from those cases, so quote it beside the pass rate.
+**`summary.untraced_tools`** (the runner's WARNING; `gate.ts` does not print
+it): name its `case_ids` in report.md (holdout: the count). The model asked
+for a tool and no tool span shows, so a call may be missing and a
+`forbidden` pass proves little; an approval pause or a handoff looks the
+same.
 
 ## 4. Baseline and the holdout ledger
 
@@ -247,8 +251,7 @@ beside them with `evalup write-artifact` (see `--help`).
 - **Before quoting any app response**, check the adapter's
   `data.may_contain_pii`. If true, redact the excerpts and say they are
   redacted: reports are written to be shared and committed. When nothing
-  needed redacting, say "redaction pass, 0 redactions" — the check still
-  happened.
+  needed redacting, say "redaction pass, 0 redactions".
 - **Count cases the way `results.json` does, and say which count you mean.**
   `summary.n` is every non-canary case SELECTED — skipped and infra cases
   included — so it is never a pass-rate denominator: divide `passes` by
@@ -267,7 +270,7 @@ beside them with `evalup write-artifact` (see `--help`).
   (§4).
 - **Page one = the top-3 failure clusters**, each with 1–2 expected-vs-actual
   excerpts, the implicated surface (router prompt, tool description X, missing
-  OOS route) and an effort tag. That narrative is what the LLM here is for.
+  OOS route) and an effort tag.
   Metrics tables and the confusion matrix follow, with `execution` and `authz`
   as their own rows — never folded into `answer` or `trajectory`. **Say what
   routing measured:** when a case's `layers.routing.observed_from` in
@@ -299,8 +302,7 @@ path**: it produces the run, then a separate tokenless step —
 --latest --mode regression`) — reads `results.json`, prints a one-screen
 summary and exits 0 open / 1 closed. Run it after every interactive run too:
 the runner's own exit 0 says nothing
-about pass/fail (§3). Its `--max-infra-rate` (0.05) is stricter than the
-plan's abort (0.25) by design — §3 says what to do on a throttled provider.
+about pass/fail (§3).
 It prints `multi-turn: P/S pass (N conversation(s)); single-turn: P/S pass`
 and a memory warning when the app's memory is `user`-keyed: quote both rates in
 the report, never only the blend. Its canary line reads `canaries 1/2 pass; 1 NOT VERIFIED` when a canary got
@@ -312,4 +314,4 @@ release pipeline. That step, the
 precede trusting either — the session's exit code with `result.is_error`,
 then `system/init`'s plugin load:
 [references/ci-gate.md](references/ci-gate.md). Under
-that mode §2's cost prompt is skipped — nobody is there to answer it.
+that mode §2's cost prompt is skipped.
