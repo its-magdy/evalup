@@ -2278,6 +2278,15 @@ export class Runner {
       const problems = _exec.checkConfig(aget(rawInvocation, "exec"));
       if (problems.length > 0) preflightFail(problems.join("; "));
     }
+    const rawEnvironment = get(adapter, "environment");
+    if (isDict(rawEnvironment) && rawEnvironment.has("kind")) {
+      const rawKind = get(rawEnvironment, "kind");
+      if (rawKind !== null && !isStr(rawKind)) {
+        preflightFail(
+          `adapter environment.kind must be text (seeded-staging, mocked or live-readonly), got ${pyTypeName(rawKind)}`,
+        );
+      }
+    }
     const unnamed = environmentKindMissing(adapter);
     if (unnamed !== null) preflightFail(unnamed);
     this.askFirst();
@@ -2309,6 +2318,15 @@ export class Runner {
     this.recordTemplate = unresolve(this.requestTemplate, this.sentRefs);
     this.recordUrl = unresolve(this.url, this.sentRefs);
 
+    const resolvedEnvironment = get(this.adapter, "environment");
+    if (isDict(resolvedEnvironment) && resolvedEnvironment.has("kind")) {
+      const resolvedKind = get(resolvedEnvironment, "kind");
+      if (resolvedKind !== null && !isStr(resolvedKind)) {
+        preflightFail(
+          `adapter environment.kind must be text (seeded-staging, mocked or live-readonly), got ${pyTypeName(resolvedKind)}`,
+        );
+      }
+    }
     const noKind = environmentKindMissing(this.adapter);
     if (noKind !== null) preflightFail(noKind);
     if (this.sends) requireApproval(adapter, this.stateDir, this.adapterPath);

@@ -115,8 +115,7 @@ describe("TestSkipGates", () => {
   test("test_never_live_tools_without_an_environment_kind_are_refused", async () => {
     // #302: with no kind the protection was off and nothing said so. Refused before anything is sent, the health
     // check included, and by a dry run too.
-    const environments: Record<string, unknown>[] = [{ safe_to_attack: false }, { kind: null }, { kind: " " },
-      { kind: ["mocked"] }];
+    const environments: Record<string, unknown>[] = [{ safe_to_attack: false }, { kind: null }, { kind: " " }];
     await subTests((e) => `environment=${pyRepr(pd(e))}`, environments, async (environment) => {
       const plan = makePlan(fx.state, fx.app.baseUrl);
       setIn(plan, "adapter", "tools", NEVER_LIVE);
@@ -127,6 +126,27 @@ describe("TestSkipGates", () => {
         assertEqual(rc, 3, proc.stdout + proc.stderr);
         const error = getIn(payload, "error");
         for (const said of ["environment.kind", "send_email", "seeded-staging", "mocked", "live-readonly", "unknown"]) {
+          assertIn(said, error);
+        }
+        assertEqual(fx.app.calls.length, 0);
+        assertFalse(existsSync(fx.outDir()));
+      }
+    });
+  });
+
+  test("test_non_text_environment_kind_is_refused", async () => {
+    // #333: non-text kind values must fail pre-flight (exit 3) before anything is sent, with or without never-live tools.
+    const kinds: unknown[] = [5, 0, false, ["mocked"], {}];
+    await subTests((k) => `kind=${pyRepr(k)}`, kinds, async (kind) => {
+      for (const tools of [[], NEVER_LIVE]) {
+        const plan = makePlan(fx.state, fx.app.baseUrl);
+        setIn(plan, "adapter", "tools", tools);
+        setIn(plan, "adapter", "environment", { kind });
+        fx.app.calls.length = 0;
+        const [rc, payload, proc] = await fx.invoke(plan);
+        assertEqual(rc, 3, proc.stdout + proc.stderr);
+        const error = getIn(payload, "error");
+        for (const said of ["environment.kind", "must be text", "seeded-staging", "mocked", "live-readonly"]) {
           assertIn(said, error);
         }
         assertEqual(fx.app.calls.length, 0);
