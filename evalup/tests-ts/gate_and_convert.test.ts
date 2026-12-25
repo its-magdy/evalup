@@ -1067,6 +1067,25 @@ describe("TestMakePlan", () => {
     assertIs(at(loads(proc.stdout), "execution", "insecure_tls"), true);
   });
 
+  test("a --timeout-s that is not finite and > 0 is refused, with no plan written (#327)", async () => {
+    const out = join(tmp, "timeout-plan.json");
+    // `=`, because argparse reads a separate `-inf` as an option name.
+    const refused: [string, string][] = [
+      ["0", "0.0"], ["-0", "-0.0"], ["-1", "-1.0"], ["nan", "nan"], ["inf", "inf"], ["-inf", "-inf"],
+    ];
+    await subTests(([value]) => value, refused, async ([value, shown]) => {
+      const [rc, p] = await plan([...SMOKE, `--timeout-s=${value}`, "-o", out]);
+      assertEqual(rc, 2);
+      assertEqual(p, { error: `--timeout-s must be > 0, got ${shown}` });
+      assertFalse(existsSync(out));
+    });
+    await subTests((value) => value, ["0.5", "150"], async (value) => {
+      const [rc, p] = await plan([...SMOKE, "--timeout-s", value]);
+      assertEqual(rc, 0);
+      assertEqual(at(p, "execution"), { timeout_s: float(Number(value)) });
+    });
+  });
+
   test("test_max_turns_is_written_only_for_a_conversation", async () => {
     // docs/multi-turn.md SS3: the plan carries the conversation cap it runs under, and a single-turn plan is
     // unchanged by the feature.

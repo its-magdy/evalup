@@ -1,4 +1,5 @@
-// Stage 3-D: _exec.run with a NaN timeout_s (make_plan --timeout-s nan; nothing validates it). No Python twin: the
+// Stage 3-D: _exec.run with a NaN timeout_s (converse --timeout-s nan, or an adapter's quoted timeout_s: "nan";
+// make-plan refuses one). No Python twin: the
 // expectations are CPython 3.11's, measured side by side (3.11.14 on macOS, 3.11.18 in python:3.11-slim). Python's
 // _wait_unreaped polls os.waitid where it exists (Linux), and there a NaN deadline never passes, so the call waits
 // for the command; macOS has no os.waitid, and Popen.wait(timeout=max(0.0, nan)) is a zero timeout. Neither side

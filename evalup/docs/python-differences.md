@@ -235,3 +235,6 @@ the Python it was ported from). None of them changes a score.
     1,026 paired ones and `stats --holdout-power` on a holdout that large.
     All three now give the exact result. Below that every
     number is the same to the last bit.
+33. **`make-plan --timeout-s`** (#327) takes only a finite value above 0; any
+    other exits 2, "--timeout-s must be > 0, got …", with no plan written.
+    Python wrote it into the plan. `sim-replay --timeout-s` goes through it.

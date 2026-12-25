@@ -76,6 +76,11 @@ says when a release bumps it.
   a `start` refused at pre-flight no longer leaves an empty session directory.
   A replay made with `sim-replay` is an ordinary case and is not covered: a
   run still sends it unless its labels name the tool.
+- **`make-plan --timeout-s` refuses a value that is not finite and above 0**
+  (#327): exit 2 and no plan written. `0` was dropped later for the adapter's
+  timeout, `-1` made every call of an exec app time out and an http run crash,
+  and a plan with `nan` or `inf` was refused only by `run-cases`. `sim-replay`
+  passes its own `--timeout-s` on, so it refuses them too.
 
 - **`stats` and `score-cost` work past 1,000 cases** (#349). `evalup stats`
   stopped with an `OverflowError` once about 1,024 cases changed verdict, and

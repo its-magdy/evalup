@@ -488,6 +488,11 @@ export function main(argv: string[]): number {
   } else if (tag || splitFlag || failingIn) {
     die("--tag, --split and --failing-in only narrow --mode targeted");
   }
+  // The same rule as `run-cases --probe --timeout`. requireRange with only a lower bound would let inf through.
+  const timeoutS = (a["timeout_s"] as number | PyFloat | null) ?? null;
+  if (timeoutS !== null && !(Number.isFinite(toNumber(timeoutS)) && toNumber(timeoutS) > 0)) {
+    die(`--timeout-s must be > 0, got ${pyStr(timeoutS)}`);
+  }
   const retries = retrySchedule((a["max_attempts"] as number | bigint | null) ?? null, (a["backoff_s"] as string | null) ?? null);
   if (kFlag !== null) {
     if (kFlag < 1) die(`--k must be >= 1, got ${kFlag}`);
@@ -717,7 +722,6 @@ export function main(argv: string[]): number {
     manifest_extra: extra,
   });
   const execution = new PyDict<JsonValue>();
-  const timeoutS = (a["timeout_s"] as number | PyFloat | null) ?? null;
   if (timeoutS !== null) execution.set("timeout_s", timeoutS);
   for (const [key, value] of items(retries)) execution.set(key, value);
   if (a["insecure_tls"]) execution.set("insecure_tls", true);

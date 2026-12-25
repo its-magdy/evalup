@@ -570,7 +570,8 @@ function feedSink(sink: { write(d: Uint8Array): unknown; end(): unknown }, data:
 type Proc = Bun.Subprocess<number | "pipe", number | "pipe", number | "pipe">;
 
 // os.waitid: CPython 3.11 has it on Linux, not on macOS (nor Windows), where _wait_unreaped falls back to
-// Popen.wait. The two differ only for a NaN deadline (a NaN timeout_s, which nothing validates).
+// Popen.wait. The two differ only for a NaN deadline, from a NaN timeout_s: make-plan refuses one, but converse's
+// --timeout-s nan and an adapter's quoted timeout_s: "nan" still reach here.
 const HAS_WAITID = process.platform === "linux";
 
 /** _wait_unreaped: wait for the child to exit until `deadline`; true when it exited. Bun reaps it (see the
