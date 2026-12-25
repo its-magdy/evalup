@@ -11,10 +11,20 @@
 //   - CSS, JS, PAGE and EMPTY_PAGE are the Python's text verbatim (String.raw). A backtick, and every non-ASCII
 //     character, is written as an interpolation (${"`"}, ${"—"}): Bun turns non-ASCII template text into a \u
 //     escape, which String.raw keeps as six characters.
+import { createHash } from "node:crypto";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
-import { isMain, addVersionFlag, die, loadJson, loadJsonl, osPath, writeOutput, printStderr } from "./_common.ts";
+import {
+  isMain,
+  addVersionFlag,
+  die,
+  loadJson,
+  loadJsonl,
+  osPath,
+  writeOutput,
+  printStderr,
+} from "./_common.ts";
 import { SequenceMatcher } from "./_difflib.ts";
 import {
   type JsonValue,
@@ -488,7 +498,7 @@ export function loadRecords(runPath: string, pattern: string | null = null): [Di
 }
 
 /** _sibling: a per-case artifact next to verdict.json, or null. */
-function sibling(caseDir: PPath, name: string): JsonValue {
+function sibling(caseDir: PPath, name: string, json = name.endsWith(".json")): JsonValue {
   const path = caseDir.child(name).toString();
   let text: string;
   try {
@@ -500,7 +510,7 @@ function sibling(caseDir: PPath, name: string): JsonValue {
   }
   // read_text: universal newlines.
   if (text.includes("\r")) text = text.split("\r\n").join("\n").split("\r").join("\n");
-  if (!name.endsWith(".json")) return text;
+  if (!json) return text;
   try {
     return loads(text);
   } catch (e) {
@@ -1054,6 +1064,9 @@ button.pass-btn { background:#e5f5ea; } button.fail-btn { background:#fde8e8; }
   padding:.5em 1em; border-bottom:1px solid #8885; }
 .topbar h1 { font-size:1.1em; margin:0; }
 .stat { font-size:.85em; opacity:.8; }
+.draft-mark { font-size:.75em; border:1px solid #c98a2b; border-radius:.3em; padding:0 .3em; }
+#save-state { color:var(--fail); font-weight:600; font-size:.85em; }
+#unmatched { font-size:.8em; padding:0 .7em; max-height:30%; overflow-y:auto; }
 `;
 
 const JS = String.raw`
@@ -1063,9 +1076,9 @@ const JS = String.raw`
       document.getElementById('annotation-data').textContent);
   var records = raw.records;
 
-  // Latest-wins map (trace_id -> annotation) for badges/taxonomy; the
-  // append-only log below is what actually gets exported, so re-reviewing a
-  // trace never loses the earlier note.
+  // Latest-wins map (trace_id -> annotation) for badges/taxonomy; what gets
+  // exported is every line, in order (rebuild), so re-reviewing a trace never
+  // loses the earlier note.
   // Null-prototype because every key here is authored data ${"—"} a trace_id, a
   // case_id, a reviewer-typed category. On a plain {} those inherit
   // Object.prototype, so ${"`"}latest['constructor']${"`"} is truthy on an EMPTY map: the
@@ -1074,7 +1087,6 @@ const JS = String.raw`
   // case_id join below exists to fix, reached by a different door. Object.keys
   // is unaffected; only ${"`"}x.hasOwnProperty(k)${"`"} breaks, hence the .call form.
   var latest = Object.create(null);
-  var log = initialAnnotations.slice();
 
   // Resolve a loaded annotation onto THIS page's records before keying it.
   // Keyed by trace_id alone it would break: a record whose trace_id collided
@@ -1097,9 +1109,7 @@ const JS = String.raw`
     var r = a.case_id ? byCase[a.case_id] : null;
     return r ? r.trace_id : a.trace_id;
   }
-  log.forEach(function (a) { latest[annotationKey(a)] = a; });
 
-  var reviewer = localStorage.getItem('evalup_reviewer') || '';
   var filterMode = 'all';
   var cur = 0;
 
@@ -1110,7 +1120,150 @@ const JS = String.raw`
   var statEl = document.getElementById('stats');
   var reviewerEl = document.getElementById('reviewer');
   var exportEl = document.getElementById('export-text');
-  reviewerEl.value = reviewer;
+  var saveStateEl = document.getElementById('save-state');
+  var unmatchedEl = document.getElementById('unmatched');
+
+  // ---- Saved work: this run's labels and notes, in localStorage ----
+  //
+  // In Chrome every page opened from file:// shares one localStorage, so what
+  // is read back is as untrusted as the records: its shape is checked here,
+  // and its text reaches the page only escaped or as a control's value. It
+  // holds what the reviewer wrote and the case's id, never the app's text.
+  //
+  // A saved item belongs to a record_key, a hash of the evidence the reviewer
+  // read. When a rebuilt page shows another answer for the same case, the old
+  // label is shown apart (earlier, renderEarlier), never applied to an answer
+  // the reviewer did not see.
+  var STORE = 'evalup_review:v1:' + raw.run_key;
+  var byKey = Object.create(null);
+  records.forEach(function (r) { byKey[r.record_key] = r; });
+
+  function str(v) { return typeof v === 'string' ? v : ''; }
+  function cleanStore(s) {
+    var out = { v: 1, labels: [], drafts: Object.create(null) };
+    if (!s || typeof s !== 'object') return out;
+    (Array.isArray(s.labels) ? s.labels : []).forEach(function (l) {
+      if (!l || (l.label !== 'pass' && l.label !== 'fail') || !str(l.key)) return;
+      out.labels.push({ key: l.key, case_id: str(l.case_id), label: l.label,
+        category: str(l.category), critique: str(l.critique),
+        reviewer: str(l.reviewer), ts: str(l.ts), exported: l.exported === true });
+    });
+    var drafts = s.drafts && typeof s.drafts === 'object' ? s.drafts : {};
+    Object.keys(drafts).forEach(function (k) {
+      var d = drafts[k];
+      if (!d || typeof d !== 'object') return;
+      out.drafts[k] = { case_id: str(d.case_id), category: str(d.category),
+        critique: str(d.critique) };
+    });
+    return out;
+  }
+
+  var storageOk = true;
+  function readStore() {
+    var saved = null;
+    try { saved = localStorage.getItem(STORE); } catch (e) { storageOk = false; }
+    try { return cleanStore(JSON.parse(saved || 'null')); }
+    catch (e) { return cleanStore(null); }
+  }
+  var session = readStore();
+  // Read again before each change, so two tabs on one run do not overwrite
+  // each other. When the browser refuses the write, this page's memory is all
+  // there is, and the page says so (renderStats).
+  function update(change) {
+    if (storageOk) {
+      var saved = readStore();
+      if (storageOk) session = saved;
+    }
+    change(session);
+    try {
+      localStorage.setItem(STORE, JSON.stringify(session));
+      storageOk = true;
+    } catch (e) { storageOk = false; }
+  }
+
+  // A label that was exported, appended to the annotations file and loaded
+  // back with -a is in both places: same case, same moment. The file's line is
+  // the one that counts, since it may have been edited there.
+  function moment(caseId, ts) { return JSON.stringify([String(caseId), ts]); }
+  var inFile = Object.create(null);
+  initialAnnotations.forEach(function (a) {
+    if (a.ts) inFile[moment(a.case_id || a.trace_id, a.ts)] = true;
+  });
+  var fileLines = initialAnnotations.map(function (a) { return JSON.stringify(a); });
+
+  // The saved labels that belong on this page, oldest first.
+  function pageLabels() {
+    return session.labels.filter(function (l) {
+      return byKey[l.key] && !inFile[moment(l.case_id, l.ts)];
+    });
+  }
+  function unexported() {
+    return pageLabels().filter(function (l) { return !l.exported; });
+  }
+
+  // Saved work that belongs to no record on this page: labels and notes whose
+  // case now shows another answer, or is gone. With a record, that case's only
+  // (a case_id two records share names neither).
+  function earlier(r) {
+    if (r && byCase[r.case_id] !== r) return [];
+    function mine(x) { return !r || x.case_id === String(r.case_id); }
+    var out = session.labels.filter(function (l) {
+      return !byKey[l.key] && !inFile[moment(l.case_id, l.ts)] && mine(l);
+    });
+    Object.keys(session.drafts).forEach(function (k) {
+      if (!byKey[k] && mine(session.drafts[k])) out.push(session.drafts[k]);
+    });
+    return out;
+  }
+  function dropEarlier(s, r) {
+    var gone = earlier(r);
+    s.labels = s.labels.filter(function (l) { return gone.indexOf(l) === -1; });
+    Object.keys(s.drafts).forEach(function (k) {
+      if (gone.indexOf(s.drafts[k]) !== -1) delete s.drafts[k];
+    });
+  }
+  // A note waiting for a label: typed here, or written on an earlier answer.
+  function draftOf(r) {
+    if (session.drafts[r.record_key]) return session.drafts[r.record_key];
+    var last = latest[r.trace_id] ? null : earlier(r).pop();
+    return last && (last.critique || last.category) ? last : null;
+  }
+
+  // One line of the export. The ids are the record's own, so a restored label
+  // carries the trace_id this page shows.
+  function exportEntry(l) {
+    var r = byKey[l.key];
+    var entry = { trace_id: r.trace_id, case_id: r.case_id, label: l.label,
+      category: l.category, critique: l.critique, reviewer: l.reviewer,
+      ts: l.ts };
+    // A disambiguated id is this VIEWER's ("abc#3", suffixed because two
+    // records shared "abc"), and the export is appended to the user's tracked
+    // annotations JSONL ${"—"} so without this the suffix leaks upstream as an id
+    // that exists in no dataset, and the "#3" is not even stable, since it is
+    // the record's position under whatever --glob produced this page. Carry
+    // the real id alongside it so the annotation stays traceable to the run;
+    // case_id is never suffixed and remains the reliable join key.
+    if (r.duplicate_trace_id) { entry.duplicate_trace_id = r.duplicate_trace_id; }
+    return entry;
+  }
+
+  // latest and the export box: the loaded file's lines, then the saved labels.
+  function rebuild() {
+    latest = Object.create(null);
+    initialAnnotations.forEach(function (a) { latest[annotationKey(a)] = a; });
+    exportEl.value = fileLines.concat(pageLabels().map(function (l) {
+      var entry = exportEntry(l);
+      latest[entry.trace_id] = entry;
+      return JSON.stringify(entry);
+    })).join('\n');
+    invalidateVisible();
+  }
+
+  try { reviewerEl.value = localStorage.getItem('evalup_reviewer') || ''; }
+  catch (e) { storageOk = false; }
+  reviewerEl.addEventListener('change', function () {
+    try { localStorage.setItem('evalup_reviewer', reviewerEl.value); } catch (e) { /* said by renderStats */ }
+  });
 
   // Memoized: without it one annotation keystroke re-runs this filter three
   // times over every record (save -> render -> renderList), each pass
@@ -1136,18 +1289,55 @@ const JS = String.raw`
     listEl.innerHTML = '';
     vis.forEach(function (r, i) {
       var done = !!latest[r.trace_id];
+      var draft = !!draftOf(r);
       var div = document.createElement('div');
       div.className = 'row' + (i === cur ? ' selected' : '');
       div.innerHTML = '<span class="dot ' + (done ? 'done' : 'pending') +
-          '"></span><b>' + escapeHtml(r.case_id) + '</b><br>' +
+          '"></span><b>' + escapeHtml(r.case_id) + '</b>' +
+          (draft ? ' <span class="draft-mark">note, no label</span>' : '') + '<br>' +
           '<span class="rid">' + escapeHtml(r.trace_id || '') + '</span> ' +
           '<span class="badge ' + verdictClass(r.verdict) + '">' +
           escapeHtml(r.verdict || 'unscored') + '</span>';
       div.addEventListener('click', function () { cur = i; render(); });
       listEl.appendChild(div);
     });
-    statEl.textContent = vis.length + ' / ' + records.length + ' traces shown, ' +
-        Object.keys(latest).length + ' annotated';
+    renderStats();
+  }
+
+  function renderStats() {
+    var waiting = unexported().length;
+    var drafts = records.filter(function (r) { return draftOf(r); }).length;
+    statEl.textContent = visible().length + ' / ' + records.length + ' traces shown, ' +
+        Object.keys(latest).length + ' annotated' +
+        (waiting ? ', ' + waiting + ' not exported' : '') +
+        (drafts ? ', ' + drafts + ' with a note but no label (not in the export)' : '') +
+        (storageOk && (waiting || drafts) ? '; kept in this browser only' : '');
+    saveStateEl.textContent = storageOk ? '' :
+        'This browser is not saving your work. Export before you close or reload.';
+  }
+
+  function earlierHtml(x) {
+    return (x.label ? '<b>' + escapeHtml(x.label) + '</b>' : 'no label') +
+        (x.category ? ' [' + escapeHtml(x.category) + ']' : '') +
+        (x.critique ? ': ' + escapeHtml(x.critique) : '');
+  }
+  // On the case's own page, its earlier labels; in the sidebar, those of cases
+  // this page does not show, so that no note is out of sight.
+  function renderEarlier(r) {
+    var mine = earlier(r);
+    return !mine.length ? '' :
+        '<div class="callout">You reviewed an earlier answer of this case. That ' +
+        'label is not used or exported for the answer below: label it again, or ' +
+        '<button id="btn-discard">discard the earlier one</button>' +
+        mine.map(function (x) { return '<br>' + earlierHtml(x); }).join('') + '</div>';
+  }
+  function renderUnmatched() {
+    var gone = earlier().filter(function (x) { return !byCase[x.case_id]; });
+    unmatchedEl.innerHTML = !gone.length ? '' :
+        '<details><summary>' + gone.length + ' saved for cases not on this page</summary>' +
+        gone.map(function (x) {
+          return '<p>' + escapeHtml(x.case_id || '?') + ' ' + earlierHtml(x) + '</p>';
+        }).join('') + '</details>';
   }
 
   function renderTaxonomy() {
@@ -1197,15 +1387,18 @@ const JS = String.raw`
     if (cur >= vis.length) cur = Math.max(0, vis.length - 1);
     renderList();
     renderTaxonomy();
+    renderUnmatched();
     if (!vis.length) {
-      mainEl.innerHTML = '<p class="empty">No traces match this filter.</p>';
+      mainEl.innerHTML = '<p class="empty">No traces match this filter.</p>' +
+          undoButton();
+      wireUndo();
       return;
     }
     var r = vis[cur];
-    mainEl.innerHTML = r.detail_html + buildAnnobar(r);
-    var existing = latest[r.trace_id];
-    document.getElementById('critique').value = existing ? existing.critique || '' : '';
-    document.getElementById('category').value = existing ? existing.category || '' : '';
+    mainEl.innerHTML = renderEarlier(r) + r.detail_html + buildAnnobar(r);
+    var shown = draftOf(r) || latest[r.trace_id] || {};
+    document.getElementById('critique').value = shown.critique || '';
+    document.getElementById('category').value = shown.category || '';
     wireAnnobar(r);
   }
 
@@ -1220,40 +1413,63 @@ const JS = String.raw`
       '    <button class="pass-btn" id="btn-pass" title="hotkey: p">Pass (p)</button>' +
       '    <button class="fail-btn" id="btn-fail" title="hotkey: f">Fail (f)</button>' +
       '    <input type="text" id="category" list="category-options" placeholder="category (leave blank while open-coding)" style="max-width:260px">' +
-      '    ' + labelNote +
+      '    ' + labelNote + undoButton() +
       '  </div>' +
       '  <textarea id="critique" placeholder="Free-text critique (why pass/fail, what was wrong) ${"—"} hotkey: c to focus"></textarea>' +
+      '  <div class="stat" id="draft-note"></div>' +
       '</div>';
   }
 
   function wireAnnobar(r) {
     document.getElementById('btn-pass').addEventListener('click', function () { save(r, 'pass'); });
     document.getElementById('btn-fail').addEventListener('click', function () { save(r, 'fail'); });
+    ['critique', 'category'].forEach(function (id) {
+      document.getElementById(id).addEventListener('input', function () { keepDraft(r); });
+    });
+    var discard = document.getElementById('btn-discard');
+    if (discard) discard.addEventListener('click', function () {
+      update(function (s) { dropEarlier(s, r); });
+      render();
+    });
+    renderDraftNote(r);
+    wireUndo();
+  }
+
+  function renderDraftNote(r) {
+    document.getElementById('draft-note').textContent = !draftOf(r) ? '' :
+        'Not recorded yet: press Pass or Fail to label this case with your note.';
+  }
+
+  // Every keystroke is kept as this record's draft, until a label records it
+  // or the text is back to what the current label holds.
+  function keepDraft(r) {
+    var critique = document.getElementById('critique').value;
+    var category = document.getElementById('category').value;
+    var existing = latest[r.trace_id] || earlier(r).pop() || {};
+    var had = !!draftOf(r);
+    update(function (s) {
+      if (critique === (existing.critique || '') && category === (existing.category || '')) {
+        delete s.drafts[r.record_key];
+      } else {
+        s.drafts[r.record_key] = { case_id: String(r.case_id), category: category, critique: critique };
+      }
+    });
+    if (had !== !!draftOf(r)) { renderList(); renderDraftNote(r); }
+    else { renderStats(); }
   }
 
   function save(r, label) {
     var critique = document.getElementById('critique').value;
     var category = document.getElementById('category').value;
-    reviewer = reviewerEl.value;
-    localStorage.setItem('evalup_reviewer', reviewer);
-    var entry = { trace_id: r.trace_id, case_id: r.case_id, label: label,
-      category: category, critique: critique, reviewer: reviewer,
-      ts: new Date().toISOString() };
-    // A disambiguated id is this VIEWER's ("abc#3", suffixed because two
-    // records shared "abc"), and the export is appended to the user's tracked
-    // annotations JSONL ${"—"} so without this the suffix leaks upstream as an id
-    // that exists in no dataset, and the "#3" is not even stable, since it is
-    // the record's position under whatever --glob produced this page. Carry
-    // the real id alongside it so the annotation stays traceable to the run;
-    // case_id is never suffixed and remains the reliable join key.
-    if (r.duplicate_trace_id) { entry.duplicate_trace_id = r.duplicate_trace_id; }
-    latest[r.trace_id] = entry;
-    log.push(entry);
-    invalidateVisible();  // the 'unannotated' filter reads latest
-    // Appended, not re-serialized: the export box holds the whole loaded
-    // annotations file, so rebuilding it from ${"`"}log${"`"} on every save would grow
-    // with the session for one new line of output.
-    exportEl.value += (exportEl.value ? '\n' : '') + JSON.stringify(entry);
+    var reviewer = reviewerEl.value;
+    update(function (s) {
+      s.labels.push({ key: r.record_key, case_id: String(r.case_id), label: label,
+        category: category, critique: critique, reviewer: reviewer,
+        ts: new Date().toISOString(), exported: false });
+      delete s.drafts[r.record_key];
+      dropEarlier(s, r);
+    });
+    rebuild();
     // Under a filter that this annotation just excluded the record FROM
     // ("unannotated only"), the list has already shifted: cur now points at the
     // next trace, so advancing again steps over it. That would walk every
@@ -1265,10 +1481,36 @@ const JS = String.raw`
     if (visible().indexOf(r) === -1) { render(); } else { goNext(); }
   }
 
-  // Seeds the box from the annotations file loaded into the page; every later
-  // write appends its one line in save().
-  function seedExport() {
-    exportEl.value = log.map(function (e) { return JSON.stringify(e); }).join('\n');
+  // Undo takes back the newest label that is not exported yet, again and again,
+  // also after a reload. An exported one may already be in the annotations file,
+  // where taking it back here would change nothing: label the case again, and
+  // the later line wins. The note comes back as the case's draft.
+  function undoTarget() { return unexported().pop() || null; }
+  function undo() {
+    var l = undoTarget();
+    if (!l) return;
+    update(function (s) {
+      for (var i = s.labels.length - 1; i >= 0; i--) {
+        var x = s.labels[i];
+        if (x.key === l.key && x.ts === l.ts && x.label === l.label) { s.labels.splice(i, 1); break; }
+      }
+      if (!s.drafts[l.key] && (l.critique || l.category)) {
+        s.drafts[l.key] = { case_id: l.case_id, category: l.category, critique: l.critique };
+      }
+    });
+    rebuild();
+    var at = visible().indexOf(byKey[l.key]);
+    if (at !== -1) cur = at;
+    render();
+  }
+  function undoButton() {
+    var l = undoTarget();
+    return !l ? '' : ' <button id="btn-undo" title="hotkey: u">Undo ' + l.label + ' on ' +
+        escapeHtml(l.case_id) + ' (u)</button>';
+  }
+  function wireUndo() {
+    var b = document.getElementById('btn-undo');
+    if (b) b.addEventListener('click', undo);
   }
 
   function goNext(onlyUnannotated) {
@@ -1289,35 +1531,93 @@ const JS = String.raw`
     render();
   }
 
+  // The filter gives up focus only when the mouse chose it: hotkeys are off
+  // inside a control, and a keyboard user may still be stepping through it.
+  var filterByMouse = false;
+  filterEl.addEventListener('pointerdown', function () { filterByMouse = true; });
+  filterEl.addEventListener('keydown', function () { filterByMouse = false; });
   filterEl.addEventListener('change', function () {
     filterMode = filterEl.value; invalidateVisible(); cur = 0; render();
+    if (filterByMouse) filterEl.blur();
   });
 
+  // Marks exactly the labels the box held, so one saved by another tab in the
+  // meantime still counts as not exported.
+  function markExported(labels) {
+    var sent = Object.create(null);
+    labels.forEach(function (l) { sent[JSON.stringify(l)] = true; });
+    update(function (s) {
+      s.labels.forEach(function (l) { if (sent[JSON.stringify(l)]) l.exported = true; });
+    });
+    render();
+  }
   document.getElementById('copy-btn').addEventListener('click', function () {
+    var labels = pageLabels();
+    function fallback() {
+      exportEl.select();
+      if (document.execCommand('copy')) markExported(labels);
+      else saveStateEl.textContent = 'The browser refused the copy. Use Download instead.';
+    }
     exportEl.select();
-    try { navigator.clipboard.writeText(exportEl.value); }
-    catch (e) { document.execCommand('copy'); }
+    if (!navigator.clipboard) { fallback(); return; }
+    navigator.clipboard.writeText(exportEl.value).then(function () { markExported(labels); }, fallback);
   });
   document.getElementById('download-btn').addEventListener('click', function () {
+    var labels = pageLabels();
     var blob = new Blob([exportEl.value + '\n'], { type: 'application/x-jsonlines' });
     var a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = 'annotations.jsonl';
     document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    markExported(labels);
+  });
+
+  document.getElementById('clear-btn').addEventListener('click', function () {
+    var waiting = unexported().length;
+    var notes = Object.keys(session.drafts).length;
+    if (!window.confirm((waiting ? waiting + ' label(s) are NOT exported and will be lost.\n' : '') +
+        'Delete the ' + session.labels.length + ' label(s) and ' + notes +
+        ' unlabelled note(s) this browser keeps for this run? This cannot be undone.')) return;
+    session = cleanStore(null);
+    try { localStorage.removeItem(STORE); } catch (e) { storageOk = false; }
+    rebuild();
+    render();
+  });
+
+  window.addEventListener('beforeunload', function (e) {
+    var unsaved = !storageOk && Object.keys(session.drafts).length > 0;
+    if (!unexported().length && !unsaved) return;
+    e.preventDefault();
+    e.returnValue = '';  // older browsers ask only when this is set
+  });
+
+  // Another tab on the same run changed the saved work.
+  window.addEventListener('storage', function (e) {
+    if (e.key !== STORE && e.key !== null) return;
+    session = readStore();
+    rebuild();
+    var at = document.activeElement;
+    if (at && (at.id === 'critique' || at.id === 'category')) { renderList(); }
+    else { render(); }
   });
 
   document.addEventListener('keydown', function (e) {
+    // Cmd+F is the browser's find, not a "fail"; Alt types characters.
+    if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
     var tag = (e.target.tagName || '').toLowerCase();
-    var typing = tag === 'input' || tag === 'textarea';
-    if (typing) {
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || tag === 'button') {
       if (e.key === 'Escape') e.target.blur();
       return;
     }
     if (e.key === 'j' || e.key === 'ArrowDown') { goNext(); }
     else if (e.key === 'k' || e.key === 'ArrowUp') { goPrev(); }
     else if (e.key === 'n') { goNext(true); }
-    else if (e.key === 'p') { var vr = visible()[cur]; if (vr) save(vr, 'pass'); }
-    else if (e.key === 'f') { var vr2 = visible()[cur]; if (vr2) save(vr2, 'fail'); }
+    else if (e.key === 'p' || e.key === 'f') {
+      // A held key repeats: one press, one label.
+      var r = e.repeat ? null : visible()[cur];
+      if (r) save(r, e.key === 'p' ? 'pass' : 'fail');
+    }
+    else if (e.key === 'u') { if (!e.repeat) undo(); }
     else if (e.key === 'c' || e.key === '/') {
       var el = document.getElementById('critique');
       if (el) { el.focus(); e.preventDefault(); }
@@ -1327,8 +1627,13 @@ const JS = String.raw`
       if (el2) { el2.focus(); e.preventDefault(); }
     }
   });
+  // A clicked button keeps the focus, where hotkeys are off; give it back.
+  document.addEventListener('click', function (e) {
+    var tag = (e.target.tagName || '').toLowerCase();
+    if (tag === 'button' && e.detail > 0) e.target.blur();
+  });
 
-  seedExport();
+  rebuild();
   render();
 })();
 `;
@@ -1344,6 +1649,7 @@ const PAGE = String.raw`<!doctype html>
 <body>
 <div class="topbar">
   <h1>{title}</h1>
+  <span id="save-state" role="alert"></span>
   <span class="stat" id="stats"></span>
 </div>
 <div class="layout">
@@ -1357,13 +1663,14 @@ const PAGE = String.raw`<!doctype html>
       </select>
     </div>
     <div class="trace-list" id="trace-list"></div>
+    <div id="unmatched"></div>
     <div class="taxonomy">
       <h4>Taxonomy (axial coding)</h4>
       <div id="taxonomy-body"></div>
     </div>
     <div class="hotkeys">
       j/k or &darr;/&uarr; next/prev &middot; n next unannotated &middot;
-      p pass &middot; f fail &middot; c critique &middot; t category<br>
+      p pass &middot; f fail &middot; u undo &middot; c critique &middot; t category<br>
       reviewer: <input type="text" id="reviewer" placeholder="your name"
         style="width:8em">
     </div>
@@ -1374,9 +1681,10 @@ const PAGE = String.raw`<!doctype html>
   <div style="padding:0 1em">
     <b>Export annotations</b> ${"—"} copy/download and append to your tracked
     annotations JSONL (see annotation-ux.md: this viewer does not write to
-    disk itself).
+    disk itself). Until then your labels and notes are only in this browser.
     <button id="copy-btn">Copy</button>
     <button id="download-btn">Download .jsonl</button>
+    <button id="clear-btn">Clear saved work for this run</button>
     <textarea id="export-text" readonly></textarea>
   </div>
 </div>
@@ -1449,12 +1757,37 @@ function finite(node: unknown): unknown {
   return node;
 }
 
-/** build_page */
-export function buildPage(records: Dict[], annotations: Dict[], title: string, source: string): string {
+/** TypeScript only: what the page's saved labels are filed under. A run's id and plan hash, which a --resume and a
+ * moved directory keep; for any other input, its resolved path and glob. Hashed, so the page names no local path. */
+export function runKey(runPath: string, pattern: string | null): string {
+  let of: JsonValue[] = ["path", osPath.realpath(runPath), pattern];
+  const manifest = PPath.of(runPath).child("manifest.yaml");
+  if (manifest.isFile()) {
+    const doc = asDict(sibling(manifest.parent, "manifest.yaml", true));
+    const id = [get(doc, "run_id"), get(doc, "plan_sha256")] as JsonValue[];
+    if (id.every((x) => truthy(x))) of = ["run", ...id];
+  }
+  return digest(of);
+}
+
+function digest(value: JsonValue): string {
+  return createHash("sha256").update(dumps(value, { sortKeys: true })).digest("hex").slice(0, 32);
+}
+
+// What the reviewer reads, and so what a saved label is about. Not the verdict: a re-scored answer is the same answer.
+const EVIDENCE = ["case_id", "request", "route", "answer", "result", "tool_calls"] as const;
+
+/** build_page. `key` is the run's (runKey). */
+export function buildPage(records: Dict[], annotations: Dict[], title: string, source: string, key: string): string {
   if (records.length === 0) return format(EMPTY_PAGE, { title: esc(title), source: esc(source) });
   // trace_id is the viewer's primary key: two records sharing one are disambiguated, and flagged in the page.
   const taken = new PyDict<true, PyKey>();
+  const seen = new Map<string, number>();
   records.forEach((r, i) => {
+    const hash = digest([key, ...EVIDENCE.map((f) => get(r, f))]);
+    const n = (seen.get(hash) ?? 0) + 1;
+    seen.set(hash, n);
+    r.set("record_key", n === 1 ? hash : `${hash}-${n}`);
     // Render BEFORE backfilling the ids, so a synthesized id is still flagged.
     r.set("detail_html", renderRecord(r, i));
     // Not setdefault: an explicit "trace_id": null must be backfilled too.
@@ -1478,7 +1811,7 @@ export function buildPage(records: Dict[], annotations: Dict[], title: string, s
     }
     taken.set(r.get("trace_id") as PyKey, true);
   });
-  const traceData = noScriptBreak(dumps(finite(new PyDict<JsonValue>([["records", records]])), { allowNan: false }));
+  const traceData = noScriptBreak(dumps(finite(new PyDict<JsonValue>([["run_key", key], ["records", records]])), { allowNan: false }));
   const annotationData = noScriptBreak(dumps(finite(annotations), { allowNan: false }));
   return format(PAGE, {
     title: esc(title),
@@ -1521,7 +1854,8 @@ export function main(argv: string[]): number {
 
   const titleArg = (a["title"] as string | null) ?? null;
   const title = titleArg ? titleArg : `Review — ${PPath.of(runPath).name}`;
-  const page = buildPage(records, annotations, title, source);
+  const page = buildPage(records, annotations, title, source,
+    runKey(runPath, (a["glob_pattern"] as string | null) ?? null));
 
   writeOutput((a["output"] as string | null) ?? null, page);
   return 0;

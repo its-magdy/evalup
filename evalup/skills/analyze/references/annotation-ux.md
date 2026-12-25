@@ -136,21 +136,35 @@ beyond a browser — matching the plugin's dependency-free, zero-install posture
 (`${CLAUDE_PLUGIN_ROOT}/docs/workflow.md` §Who does what: "QA and the arbiter
 never need Claude Code: datasets are YAML, reports are Markdown, the review
 page is HTML").
-Annotations made in a session live in the
-page's memory (and the reviewer name in `localStorage` only, for convenience
-across reloads); an **Export** panel at the bottom shows the full JSONL text
-(session annotations appended to whatever was loaded) with **Copy** and
-**Download `.jsonl`** buttons. The reviewer pastes/replaces that text into
-the tracked annotations file themselves — one deliberate save point per
-session, and the file that lands in git is exactly what the reviewer saw.
+Labels and notes are saved as you work in this browser's `localStorage`,
+filed under the run, and come back after a reload; an **Export** panel at the
+bottom shows the full JSONL text (your labels appended to whatever was
+loaded) with **Copy** and **Download `.jsonl`** buttons. The reviewer
+pastes/replaces that text into the tracked annotations file themselves — one
+deliberate save point per session, and the file that lands in git is exactly
+what the reviewer saw.
 
-The tradeoff: annotations are lost if the tab closes before exporting (no
-autosave), and two reviewers can't see each other's labels live. Both are
-acceptable for a solo/small-team file-based workflow; if a team outgrows this
-(concurrent reviewers, needs autosave), the natural upgrade is the sidecar
-option — a tiny local HTTP script that appends POSTed
-annotations straight to the JSONL — deliberately not built yet because
-nothing in the field-tested workflow has needed it.
+What the page does with saved work:
+
+- **Unlabelled notes are kept, not exported.** A note with no Pass or Fail
+  stays with its case as a draft; the export has no line for it.
+- **Closing asks** while a label has not been copied or downloaded. If the
+  browser refuses to save, the page says so and closing asks for notes too.
+- **Undo** (`u`) takes back the newest label not yet exported, again and
+  again, and puts its note back as a draft. An exported label is corrected by
+  labelling the case again: the later line wins.
+- **A label belongs to the answer it was given for.** If the run is resumed or
+  the file overwritten, and a case now shows another answer, its earlier label
+  is shown beside the case but neither applied nor exported.
+- **It stays on this machine.** What is saved is your labels, notes and name
+  with the case ids, never the app's answers. Notes can still hold personal
+  data, and they stay until **Clear saved work for this run** deletes them.
+
+The tradeoff: two reviewers can't see each other's labels live. That is
+acceptable for a solo/small-team file-based workflow; if a team outgrows it,
+the natural upgrade is the sidecar option — a tiny local HTTP script that
+appends POSTed annotations straight to the JSONL — deliberately not built yet
+because nothing in the field-tested workflow has needed it.
 
 ## The workflow: open coding → axial coding
 

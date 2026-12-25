@@ -42,7 +42,11 @@ tests-ts/pyre-golden.test.ts
 tests-ts/pyre.test.ts
 tests-ts/pystr.test.ts
 tests-ts/rate_budget.test.ts
+<<<<<<< HEAD
 tests-ts/redirects.test.ts
+=======
+tests-ts/review_page.test.ts
+>>>>>>> 9829ae3 (The review page keeps every note and records only labels the reviewer gave (#314))
 tests-ts/review_viewer.test.ts
 tests-ts/root_layout.test.ts
 tests-ts/rule_self_test.test.ts
