@@ -655,10 +655,10 @@ repeat does not count as `passed`.
 
 `--baseline-verdicts PATH` shells out to `stats.ts` after scoring, pairing this
 run's `verdicts_for_stats.jsonl` against the given one, and writes
-`<out>/comparison.json`. Without the flag the runner emits
-`verdicts_for_stats.jsonl` and stops. Its `keep` is `stats.ts`'s posterior
-bar alone (`noise_floor_applied: false`): the optimizer's holdout keep/revert
-call is a separate `stats.ts --noise-floor` run, never this file.
+`<out>/comparison.json`; without the flag, only `verdicts_for_stats.jsonl`.
+Its `keep` is `stats.ts`'s posterior bar, `lost_passes` counted as broken, and
+no noise floor (`noise_floor_applied: false`): the optimizer's holdout call is
+a separate `stats.ts --noise-floor` run.
 
 **The version and `k` checks run at plan validation, before any spend.**
 They read the baseline's own `manifest.yaml` **beside** the verdicts file it

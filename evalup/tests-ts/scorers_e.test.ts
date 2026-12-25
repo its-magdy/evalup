@@ -864,15 +864,146 @@ describe("TestStatsCaseAttrition", () => {
     assertEqual(at(out, "cases_only_in_candidate"), 0);
   });
 
-  test("test_the_decision_rule_is_unchanged_by_attrition", async () => {
-    // The gate still runs on the pairs it has; attrition is reported, not acted on.
-    const base = fx.writeJsonl("b.jsonl", range(6).map((id) => ({ case_id: id, verdict: "fail" })));
-    const cand = fx.writeJsonl("c.jsonl", range(5).map((id) => ({ case_id: id, verdict: "pass" })));
-    const [rc, out, err] = await runScript("stats.py", base, cand);
+  // Issue #300: a case the candidate 500s on leaves the pairs, so an edit that broke it kept on the rest.
+  type V = "pass" | "fail";
+  const set = (entries: [string, number, V][]): Record<string, V> =>
+    Object.fromEntries(entries.flatMap(([prefix, n, v]) => range(n, prefix).map((id) => [id, v])));
+  const file = (name: string, verdicts: Record<string, V>): string =>
+    fx.writeJsonl(name, Object.entries(verdicts).map(([case_id, verdict]) => ({ case_id, verdict })));
+  const compare = async (base: Record<string, V>, cand: Record<string, V>, ...argv: (string | number)[]): Promise<PyDict> => {
+    const [rc, out, err] = await runScript("stats.py", file("b.jsonl", base), file("c.jsonl", cand), ...argv);
     assertEqual(rc, 0, err);
-    assertEqual(at(out, "n"), 5);
+    return out as PyDict;
+  };
+  /** The candidate in a run directory whose manifest lists `planned`. */
+  const inRun = (cand: Record<string, V>, planned: string[]): string => {
+    const dir = join(fx.tmp, "run");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "manifest.yaml"), JSON.stringify({ cases: planned.map((id) => ({ id })) }));
+    return file("run/verdicts_for_stats.jsonl", cand);
+  };
+  // 45 sealed cases: 6 fixed, 4 that passed return 500, 35 pass in both.
+  const champion = set([["fix", 6, "fail"], ["lost", 4, "pass"], ["same", 35, "pass"]]);
+  const candidate = set([["fix", 6, "pass"], ["same", 35, "pass"]]);
+
+  test("the 45-case holdout look of #300 is no evidence, not a keep", async () => {
+    const pair = file("a.jsonl", champion);
+    for (const argv of [[], ["--noise-floor", pair, pair, "--candidate-looks", 1]]) {
+      const out = await compare(champion, candidate, ...argv);
+      assertEqual([at(out, "n"), at(out, "fixed_by_candidate"), at(out, "broken_by_candidate")], [41, 6, 0]);
+      // The pairs' own numbers stay as they were; only the decision moves.
+      assertEqual(at(out, "p_candidate_better"), 0.992);
+      assertFalse(at(out, "keep"));
+      assertEqual(at(out, "lost_passes"), {
+        cases: 4, case_ids: range(4, "lost"), p_candidate_better_if_broken: 0.726, keep_withdrawn: true });
+      assertIn("4 case(s) the baseline passed", at(out, "no_evidence"));
+      assertIn("from 0.992 to 0.726", at(out, "no_evidence"));
+      assertIn("4 of 45 baseline case(s) (9%)", at(out, "case_attrition_warning"));
+      assertIn("lost_passes", at(out, "decision_rule"));
+      for (const key of ["gate_note", "sub_mde_keep"]) assertNotIn(key, out);
+      if (argv.length > 0) {
+        assertTrue(at(out, "noise_floor", "applied"));
+        assertEqual(at(out, "multi_look_false_keep_bound"), 0.03);
+      }
+    }
+  });
+
+  test("a lost case answered fail gives the same decision as one lost", async () => {
+    // The veto is the same rule on the same data, so it agrees with a run that scored each lost case a fail.
+    // Either side of the bar at one and at four lost: 6/1 and 11/4 keep, 5/1 and 10/4 do not.
+    await subTests(([fixed, lost]) => `fixed=${fixed}, lost=${lost}`,
+      [[5, 1, false], [6, 1, true], [10, 4, false], [11, 4, true]] as [number, number, boolean][], async ([fixed, lost, keeps]) => {
+        const base = set([["fix", fixed, "fail"], ["lost", lost, "pass"], ["same", 35, "pass"]]);
+        const cand = set([["fix", fixed, "pass"], ["same", 35, "pass"]]);
+        const wide = file("w.jsonl", { ...base });
+        const wide2 = file("w2.jsonl", { ...base, lost0: "fail", same0: "fail" });
+        for (const argv of [[], ["--noise-floor", wide, wide2]]) {
+          const gone = await compare(base, cand, ...argv);
+          const failed = await compare(base, { ...cand, ...set([["lost", lost, "fail"]]) }, ...argv);
+          assertEqual([at(gone, "keep"), at(failed, "keep")], [keeps, keeps]);
+          assertEqual(at(gone, "lost_passes", "p_candidate_better_if_broken"), at(failed, "p_candidate_better"));
+        }
+      });
+  });
+
+  test("a strong gain survives a loss, and says so", async () => {
+    const out = await compare(set([["fix", 12, "fail"], ["lost", 1, "pass"], ["same", 30, "pass"]]),
+      set([["fix", 12, "pass"], ["same", 30, "pass"]]));
     assertTrue(at(out, "keep"));
+    assertNotIn("no_evidence", out);
+    assertFalse(at(out, "lost_passes", "keep_withdrawn"));
     assertIn("case_attrition_warning", out);
+  });
+
+  test("a lost case the baseline failed is warned on, never counted as broken", async () => {
+    const base = set([["fix", 6, "fail"], ["bad", 4, "fail"], ["same", 35, "pass"]]);
+    const out = await compare(base, candidate);
+    assertTrue(at(out, "keep"));
+    assertNotIn("lost_passes", out);
+    assertIn("case_attrition_warning", out);
+  });
+
+  test("a case only the candidate scored is not a loss", async () => {
+    const base = set([["fix", 6, "fail"], ["same", 35, "pass"]]);
+    for (const extra of ["pass", "fail"] as const) {
+      const out = await compare(base, { ...candidate, ...set([["new", 4, extra]]) });
+      assertTrue(at(out, "keep"));
+      assertEqual(at(out, "cases_only_in_candidate"), 4);
+      // 4 of 45 is under the 10% bar, which is still the only one for this side.
+      for (const key of ["lost_passes", "case_attrition_warning"]) assertNotIn(key, out);
+    }
+  });
+
+  test("no keep is ever created, and a no-keep gets no attrition reason", async () => {
+    const out = await compare(set([["fix", 2, "fail"], ["lost", 1, "pass"], ["same", 35, "pass"]]),
+      set([["fix", 2, "pass"], ["same", 35, "pass"]]));
+    assertFalse(at(out, "keep"));
+    assertNotIn("no_evidence", out);
+    assertFalse(at(out, "lost_passes", "keep_withdrawn"));
+  });
+
+  test("a training run that selected fewer cases on purpose lost only what it was asked to run", async () => {
+    const base = file("b.jsonl", champion);
+    // A targeted run: `lost*` was never selected, so its absence says nothing about the edit.
+    const narrow = inRun(candidate, Object.keys(candidate));
+    let [rc, out, err] = await runScript("stats.py", base, narrow);
+    assertEqual(rc, 0, err);
+    assertTrue(at(out, "keep"));
+    for (const key of ["lost_passes", "case_attrition_warning"]) assertNotIn(key, out);
+    // The same file as the holdout decision: one sealed set on both sides, so every missing case counts.
+    [rc, out, err] = await runScript("stats.py", base, narrow, "--noise-floor", base, base);
+    assertEqual(rc, 0, err);
+    assertFalse(at(out, "keep"));
+    assertEqual(at(out, "lost_passes", "cases"), 4);
+    // Selected and not scored: lost. So is a case missing beside a manifest that is not this file's.
+    for (const planned of [Object.keys(champion), ["other"]]) {
+      [rc, out, err] = await runScript("stats.py", base, inRun(candidate, planned));
+      assertEqual(rc, 0, err);
+      assertFalse(at(out, "keep"));
+      assertEqual(at(out, "lost_passes", "cases"), 4);
+    }
+  });
+
+  test("a lost case the champion runs do not both cover withdraws the keep, as a broken one would", async () => {
+    const base = set([["fix", 12, "fail"], ["lost", 1, "pass"], ["same", 30, "pass"]]);
+    const cand = set([["fix", 12, "pass"], ["same", 30, "pass"]]);
+    const { lost0: _, ...uncovered } = base;
+    const pair = ["--noise-floor", file("a.jsonl", base), file("a2.jsonl", uncovered)];
+    const out = await compare(base, cand, ...pair);
+    assertFalse(at(out, "keep"));
+    assertIn("do not cover 1 of them", at(out, "no_evidence"));
+    assertFalse(at(await compare(base, { ...cand, lost0: "fail" }, ...pair), "keep"));
+  });
+
+  test("the optimize skill reports attrition among the caveats", () => {
+    const spec = readFileSync(join(dirname(SCRIPTS), "skills", "optimize", "SKILL.md"), "utf8");
+    for (const key of ["case_attrition_warning", "lost_passes", "p_candidate_better_if_broken"]) assertIn(key, spec);
+  });
+
+  test("the ids of lost cases are capped and counted in full", async () => {
+    const out = await compare(set([["lost", 50, "pass"], ["same", 5, "pass"]]), set([["same", 5, "pass"]]));
+    assertEqual(at(out, "lost_passes", "cases"), 50);
+    assertEqual((at(out, "lost_passes", "case_ids") as JsonValue[]).length, 20);
   });
 
   test("test_reported_ids_are_capped", async () => {

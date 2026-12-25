@@ -170,9 +170,12 @@ never a keep; every diff states what effect size was detectable
 at its n (that detectable-effect figure is a normal-approximation planning
 estimate — the decision statistics themselves are exact). A comparison also
 reports how many cases it *couldn't* pair: cases present in only one of the
-two runs are counted, and losing more than 10% raises a warning, because
+two runs are counted, and a warning is raised when the candidate lost any or
+either side misses more than 10%, because
 crashed cases are filtered upstream as infra and would otherwise silently
-leave the comparison to be measured on the survivors. Comparability requires the same dataset version AND
+leave the comparison to be measured on the survivors. A keep must also hold with
+every case the baseline passed and the candidate lost counted as broken;
+if it does not, the result is "no evidence". Comparability requires the same dataset version AND
 the same scoring version — a scorer change alters what a number means just
 like a dataset change does, so a scoring-version bump means pinning a fresh
 baseline. A plugin release that changes no verdict does not bump it, so it

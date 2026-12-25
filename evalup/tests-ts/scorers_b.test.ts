@@ -8,7 +8,7 @@
 // bound is exact enumeration over stats alone.
 import { describe, expect, test } from "bun:test";
 
-import { DEFAULT_BAYES_THRESHOLD, PER_LOOK_FALSE_KEEP, keepDecision, noiseFloor, posteriorProbImprovement, type Verdicts } from "../scripts/stats.ts";
+import { DEFAULT_BAYES_THRESHOLD, PER_LOOK_FALSE_KEEP, keepDecision, keepIfLostBroken, noiseFloor, posteriorProbImprovement, type Verdicts } from "../scripts/stats.ts";
 import { PyDict, type PyKey } from "../scripts/_pyjson.ts";
 import { foldRepeats } from "../scripts/run_cases.ts";
 import { PyRandom } from "./pyrandom.ts";
@@ -99,6 +99,44 @@ describe("TestNoOpKeepRate", () => {
     for (const [n, flaky] of grid()) {
       const [rate] = keepRate({ n, flaky, p: WORST_P, k: 3, threshold: 0.95, floor: false });
       expect(rate).toBeLessThanOrEqual(bound);
+    }
+  }, 120_000);
+
+  test("the stated rates still bound a no-op whose runs lose cases (#300)", () => {
+    // Every run, the champion's included, loses each case to a provider error 5% of the time. The attrition check can
+    // only withdraw a keep, so its rate is at most the pairs' own, which is within the bound.
+    for (const [n, flaky] of grid()) {
+      for (const floor of [true, false]) {
+        const rng = new PyRandom(300);
+        let paired = 0;
+        let checked = 0;
+        for (let t = 0; t < TRIALS; t++) {
+          const cases = Array.from({ length: n }, () => (rng.random() < flaky ? 0.5 : rng.random() < 0.6 ? 1 : 0));
+          const draw = (): Verdicts => {
+            const out = new PyDict<boolean, PyKey>();
+            cases.forEach((p, i) => {
+              const pass = rng.random() < p;
+              if (rng.random() >= 0.05) out.set(i, pass);
+            });
+            return out;
+          };
+          const [champ, other, cand] = [draw(), draw(), draw()];
+          const common = [...champ.keys()].filter((i) => cand.has(i));
+          const lost = [...champ.keys()].filter((i) => !cand.has(i) && champ.get(i));
+          const b01 = common.filter((i) => !champ.get(i) && cand.get(i)).length;
+          const b10 = common.filter((i) => champ.get(i) && !cand.get(i)).length;
+          const uncovered = common.filter((i) => champ.get(i) !== cand.get(i) && !other.has(i)).length;
+          const [keep] = keepDecision(posteriorProbImprovement(b01, b10), b01 - b10, DEFAULT_BAYES_THRESHOLD, b01 + b10,
+            floor ? noiseFloor(champ, other, common)[0] : null, uncovered);
+          const [, still] = keepIfLostBroken(b01, b10, lost.length, DEFAULT_BAYES_THRESHOLD,
+            floor ? noiseFloor(champ, other, [...common, ...lost])[0] : null,
+            uncovered + lost.filter((i) => !other.has(i)).length);
+          paired += keep ? 1 : 0;
+          checked += keep && still ? 1 : 0;
+        }
+        expect(paired / TRIALS).toBeLessThanOrEqual(PER_LOOK_FALSE_KEEP[`${floor}`]);
+        expect(checked).toBeLessThanOrEqual(paired);
+      }
     }
   }, 120_000);
 
