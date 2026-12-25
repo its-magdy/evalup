@@ -12,7 +12,7 @@
 //     character, is written as an interpolation (${"`"}, ${"—"}): Bun turns non-ASCII template text into a \u
 //     escape, which String.raw keeps as six characters.
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, readlinkSync, statSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
 import {
@@ -485,16 +485,233 @@ function isRecord(doc: unknown): doc is Dict {
 
 const RUN_DIR_GLOB = "cases/*/verdict.json";
 
-/** load_records: [records, source_note]. */
-export function loadRecords(runPath: string, pattern: string | null = null): [Dict[], string] {
+/** load_records: [records, source_note, name]. `name` is the run path's, for the page's title. */
+export function loadRecords(runPath: string, pattern: string | null = null): [Dict[], string, string] {
   const p = PPath.of(runPath);
   if (!p.exists()) die(`bad input: ${runPath}: no such file or directory`);
   if (pattern === null) {
     const isRunDir = p.child("manifest.yaml").isFile() && p.child("cases").isDir();
     pattern = isRunDir ? RUN_DIR_GLOB : "*.json";
   }
-  if (p.isDir()) return loadDir(p, runPath, pattern);
-  return loadFile(p, runPath);
+  const seal = new Seal();
+  // A path that names a case nobody may see is not repeated, on the page or on stderr.
+  const hidden = seal.holds(runPath);
+  const shown = hidden ? "a case left off the page" : runPath;
+  const [records, note] = p.isDir() ? loadDir(p, shown, pattern, seal) : loadFile(p, shown, seal);
+  return [records, note + seal.report(), hidden ? shown : p.name];
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// TypeScript only: THE HOLDOUT SEAL (annotation-ux.md). A sealed case's material is never put on a review page. Only
+// cases/<id>/verdict.json says `holdout`; the turns, repeats and other files below it do not, so a file is judged by
+// the case directory it is in, before it is read, whatever pattern or link led to it.
+
+type Hidden = "sealed" | "unknown";
+
+// As many as an operating system follows, and more.
+const MAX_LINKS = 64;
+
+class Seal {
+  // Left off so far: a case's directory (or id, for a record in no run) and why, so each case counts once.
+  private readonly left = new Map<string, Hidden>();
+  private readonly states = new Map<string, Hidden | null>();
+  private readonly manifests = new Map<string, Dict | null>();
+  private readonly links = new Map<string, string | null>();
+  private last: [string, string[]] = ["", []];
+  private readonly ids = new Map<string, Map<string, [string, Hidden]>>();
+
+  /** Whether `path` is, or is in, the directory of a case that may not be shown. Counts the case. */
+  holds(path: string): boolean {
+    let held = false;
+    for (const dir of this.lineage(path)) {
+      const state = this.stateOf(dir);
+      if (state === null) continue;
+      this.leave(osPath.realpath(dir), state);
+      held = true;
+    }
+    return held;
+  }
+
+  /** The records of the file at `path` that may be shown. The file is in no hidden case (`holds`), but a run's own
+   * files (verdicts.jsonl, routing_report.json, manifest.yaml) name its sealed cases too. */
+  filter(path: string, records: Dict[]): Dict[] {
+    const dirs = this.lineage(path);
+    const inCaseOf = new Set(dirs.filter((d) => this.isCaseDir(d)).map((d) => osPath.dirname(osPath.dirname(d))));
+    const named = dirs.filter((d) => !inCaseOf.has(d) && this.manifest(d) !== null).map((d) => this.hiddenIds(d));
+    return records.filter((rec) => {
+      const own = [get(rec, "case_id"), get(rec, "id")].find((x) => typeof x === "string");
+      const ids = typeof own === "string" ? [own] : strings(rec);
+      const hits = named.flatMap((m) => ids.map((id) => m.get(id)).filter((hit) => hit !== undefined));
+      if (hits.length === 0 && get(rec, "holdout") === true && rec.has("case_id")) {
+        hits.push([`id:${pyStr(rec.get("case_id"))}`, "sealed"]);
+      }
+      for (const [key, state] of hits) this.leave(key, state);
+      return hits.length === 0;
+    });
+  }
+
+  /** `path` and every directory above it, by the names it was given and by each link on the way to where it leads: a
+   * link to a link into a case passes the case only between the two. */
+  private lineage(path: string): string[] {
+    if (path === this.last[0]) return this.last[1];
+    const out = new Set<string>();
+    let rest = (osPath.isabs(path) ? path : osPath.join(process.cwd(), path)).split("/");
+    for (let hops = 0; hops <= MAX_LINKS; hops++) {
+      // Up to the first link, whose names are kept; `..` before it is the parent, with no link to follow.
+      const done: string[] = [];
+      let to: string | null = null;
+      let at = 0;
+      for (; at < rest.length && to === null; at++) {
+        const part = rest[at] as string;
+        if (part === "..") done.pop();
+        else if (part && part !== ".") {
+          done.push(part);
+          to = this.linkTo("/" + done.join("/"));
+        }
+      }
+      const left = rest.slice(at);
+      // A `..` still to come that climbs above the link leads elsewhere: those names are not where the path goes.
+      const names = [...done];
+      let inside = true;
+      for (const x of left) {
+        if (x === "..") names.pop();
+        else if (x && x !== ".") names.push(x);
+        inside &&= names.length >= done.length;
+      }
+      if (inside) {
+        for (let n = names.length; n > 0; n--) out.add("/" + names.slice(0, n).join("/"));
+      }
+      if (to === null) break;
+      rest = [...(osPath.isabs(to) ? [] : done.slice(0, -1)), ...to.split("/"), ...left];
+    }
+    this.last = [path, [...out]];
+    return this.last[1];
+  }
+
+  /** What the link at `path` holds, or null when it is not one. */
+  private linkTo(path: string): string | null {
+    let to = this.links.get(path);
+    if (to === undefined) {
+      try {
+        to = readlinkSync(path);
+      } catch {
+        to = null;
+      }
+      this.links.set(path, to);
+    }
+    return to;
+  }
+
+  /** What was left off, for the page's source note; said on stderr too. Counted, never named. */
+  report(): string {
+    const count = (state: Hidden): number => [...this.left.values()].filter((x) => x === state).length;
+    const [sealed, unknown] = [count("sealed"), count("unknown")];
+    let note = "";
+    if (sealed > 0) {
+      note += ` (${sealed} sealed holdout case(s) not shown)`;
+      printStderr(`note: ${sealed} holdout case(s) left off the page -- the holdout is aggregate-only`);
+    }
+    if (unknown > 0) {
+      note += ` (${unknown} case(s) with no readable verdict.json not shown)`;
+      printStderr(`note: ${unknown} case(s) left off the page -- no readable verdict.json says whether they are sealed`);
+    }
+    return note;
+  }
+
+  get any(): boolean {
+    return this.left.size > 0;
+  }
+
+  private leave(key: string, state: Hidden): void {
+    if (this.left.get(key) !== "sealed") this.left.set(key, state);
+  }
+
+  /** Why the case whose directory is `dir` is hidden, or null: it is not, or `dir` is no case's. */
+  private stateOf(dir: string): Hidden | null {
+    let state = this.states.get(dir);
+    if (state === undefined) {
+      const verdict = readObject(dir, "verdict.json");
+      if (this.isCaseDir(dir)) state = verdict === null ? "unknown" : truthy(get(verdict, "holdout")) ? "sealed" : null;
+      // A case directory copied out of its run still says so itself.
+      else {
+        const isCase = verdict?.has("case_id") || osPath.isfile(osPath.join(dir, "request.json"));
+        state = isCase && verdict !== null && get(verdict, "holdout") === true ? "sealed" : null;
+      }
+      this.states.set(dir, state);
+    }
+    return state;
+  }
+
+  /** <run>/cases/<id>/ */
+  private isCaseDir(dir: string): boolean {
+    const cases = osPath.dirname(dir);
+    return osPath.basename(cases) === "cases" && this.manifest(osPath.dirname(cases)) !== null && osPath.isdir(dir);
+  }
+
+  /** A run directory's manifest.yaml, or null when `dir` is not one: the runner writes a JSON object with a `run_id`,
+   * so another tool's file of that name does not make a run. */
+  private manifest(dir: string): Dict | null {
+    let doc = this.manifests.get(dir);
+    if (doc === undefined) {
+      doc = readObject(dir, "manifest.yaml");
+      if (!doc?.has("run_id")) doc = null;
+      this.manifests.set(dir, doc);
+    }
+    return doc;
+  }
+
+  /** The ids of a run's hidden cases, each with its key in `left`. */
+  private hiddenIds(run: string): Map<string, [string, Hidden]> {
+    let out = this.ids.get(run);
+    if (out !== undefined) return out;
+    out = new Map();
+    const cases = osPath.join(run, "cases");
+    // Every case a holdout run selects is sealed, also before it has a directory or once cases/ is gone.
+    for (const row of asDicts(get(this.manifest(run) as Dict, "cases"))) {
+      const id = get(row, "id");
+      if (typeof id === "string" && pyEq(get(row, "set"), "holdout")) {
+        out.set(id, [osPath.join(osPath.realpath(cases), id), "sealed"]);
+      }
+    }
+    let names: string[] = [];
+    try {
+      names = readdirSync(cases);
+    } catch {
+      // no cases/ to ask
+    }
+    for (const id of names) {
+      const dir = osPath.join(cases, id);
+      if (!osPath.isdir(dir)) continue;
+      const state = this.stateOf(dir);
+      if (state === null) out.delete(id);
+      else out.set(id, [osPath.realpath(dir), state]);
+    }
+    this.ids.set(run, out);
+    return out;
+  }
+}
+
+/** The JSON object in dir/name, or null when there is none to read, for any reason. */
+function readObject(dir: string, name: string): Dict | null {
+  try {
+    const doc = sibling(PPath.of(dir), name, true);
+    return isDict(doc) ? doc : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Every string in `value`, keys included. */
+function strings(value: JsonValue): string[] {
+  const out: string[] = [];
+  const todo: unknown[] = [value];
+  while (todo.length > 0) {
+    const x = todo.pop();
+    if (typeof x === "string") out.push(x);
+    else if (Array.isArray(x)) for (const y of x) todo.push(y);
+    else if (isDict(x)) for (const [k, y] of items(x as Dict)) todo.push(k, y);
+  }
+  return out;
 }
 
 /** _sibling: a per-case artifact next to verdict.json, or null. */
@@ -591,7 +808,7 @@ function timesThousandRounded(latency: number | bigint | ReturnType<typeof float
 }
 
 /** _load_dir */
-function loadDir(p: PPath, runPath: string, pattern: string): [Dict[], string] {
+function loadDir(p: PPath, runPath: string, pattern: string, seal: Seal): [Dict[], string] {
   let files: PPath[];
   try {
     files = pathGlob(p, pattern).sort(comparePaths);
@@ -611,27 +828,22 @@ function loadDir(p: PPath, runPath: string, pattern: string): [Dict[], string] {
   }
   const records: Dict[] = [];
   const skipped: string[] = [];
-  let holdoutDropped = 0;
   for (const f of files) {
+    if (seal.holds(f.toString())) continue; // unread: an error would name the case
     let doc = loadJson(f.toString(), null, false);
     if (isDict(doc)) {
       doc = [doc];
     } else if (!Array.isArray(doc)) {
       die(`bad input: ${f.toString()}: expected a JSON object or array of ` + `objects, got ${pyTypeName(doc)}`);
     }
-    let found = doc.filter((d) => isRecord(d)) as Dict[];
-    if (f.name === "verdict.json" && f.parent.child("request.json").isFile()) {
-      // THE HOLDOUT SEAL (annotation-ux.md): a sealed case's material is never put on a review page.
-      const sealed = found.filter((d) => get(d, "holdout") === true);
-      holdoutDropped += sealed.length;
-      found = found.filter((d) => get(d, "holdout") !== true).map((d) => fromCaseDir(d, f.parent));
-      if (sealed.length > 0 && found.length === 0) continue;
-    }
-    records.push(...found);
+    const found = doc.filter((d) => isRecord(d)) as Dict[];
     if (found.length === 0) skipped.push(f.name);
+    const kept = seal.filter(f.toString(), found);
+    const isCase = f.name === "verdict.json" && f.parent.child("request.json").isFile();
+    records.push(...(isCase ? kept.map((d) => fromCaseDir(d, f.parent)) : kept));
   }
   const skippedNames = sortedStrs(skipped).slice(0, 4).join(", ");
-  if (skipped.length > 0 && records.length === 0) {
+  if (skipped.length > 0 && records.length === 0 && !seal.any) {
     die(
       `bad input: ${runPath}: ${files.length} file(s) matched ` +
         `${pyRepr(pattern)} but none is a case record ` +
@@ -641,10 +853,6 @@ function loadDir(p: PPath, runPath: string, pattern: string): [Dict[], string] {
     );
   }
   let note = `${files.length} file(s) under ${runPath}`;
-  if (holdoutDropped) {
-    note += ` (${holdoutDropped} sealed holdout case(s) not shown)`;
-    printStderr(`note: ${holdoutDropped} holdout case(s) left off the page -- ` + "the holdout is aggregate-only");
-  }
   if (skipped.length > 0) {
     note += ` (${skipped.length} non-record file(s) skipped)`;
     printStderr(
@@ -656,15 +864,17 @@ function loadDir(p: PPath, runPath: string, pattern: string): [Dict[], string] {
 }
 
 /** _load_file */
-function loadFile(p: PPath, runPath: string): [Dict[], string] {
+function loadFile(p: PPath, runPath: string, seal: Seal): [Dict[], string] {
+  if (seal.any) return [[], runPath]; // the file is a hidden case's
   const doc = loadJson(p.toString(), null, false);
-  if (Array.isArray(doc)) return [asDicts(doc), runPath];
+  const shown = (records: Dict[]): [Dict[], string] => [seal.filter(p.toString(), records), runPath];
+  if (Array.isArray(doc)) return shown(asDicts(doc));
   if (isDict(doc)) {
     for (const key of ["cases", "results", "traces", "records"]) {
-      if (Array.isArray(get(doc, key))) return [asDicts(get(doc, key)), runPath];
+      if (Array.isArray(get(doc, key))) return shown(asDicts(get(doc, key)));
     }
     // A single bare record is also accepted (a one-case run).
-    return [[doc], runPath];
+    return shown([doc]);
   }
   die(`bad input: ${runPath}: expected a JSON array or object, got ` + `${pyTypeName(doc)}`);
 }
@@ -2142,13 +2352,13 @@ export function main(argv: string[]): number {
   const a = ap.parseArgs(argv);
   const runPath = a["run_path"] as string;
 
-  const [records, source] = loadRecords(runPath, (a["glob_pattern"] as string | null) ?? null);
+  const [records, source, name] = loadRecords(runPath, (a["glob_pattern"] as string | null) ?? null);
   let annotations: Dict[] = [];
   const annotationsPath = (a["annotations"] as string | null) ?? null;
   if (annotationsPath) annotations = loadJsonl(annotationsPath, null, ["trace_id"]);
 
   const titleArg = (a["title"] as string | null) ?? null;
-  const title = titleArg ? titleArg : `Review — ${PPath.of(runPath).name}`;
+  const title = titleArg ? titleArg : `Review — ${name}`;
   const page = buildPage(records, annotations, title, source,
     runKey(runPath, (a["glob_pattern"] as string | null) ?? null));
 

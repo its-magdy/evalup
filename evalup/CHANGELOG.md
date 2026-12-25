@@ -46,6 +46,13 @@ says when a release bumps it.
   Latin text reads in its own direction. The README no longer lists the page
   in the run directory: a run does not make it, `evalup build-review-viewer`
   does.
+- **A `--glob` no longer puts sealed holdout cases on the review page**
+  (#352). A glob reaching a case's turns, repeats or other files, a file or
+  case directory named directly, and a run's own `verdicts.jsonl` or reports
+  showed the sealed case's id, and for some its answer. Each file now follows
+  its case's `verdict.json`. A case whose `verdict.json` is missing or does
+  not parse is left off too, where the second was an error. Both are counted
+  on stderr, never named.
 
 ## [0.6.0] — 2026-12-25
 
