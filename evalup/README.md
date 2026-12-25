@@ -407,10 +407,15 @@ the gate then also closes when a canary did not pass or the run has none.
 For an app whose answers vary, add `--baseline your-app/.evalup/reports/baseline.json`:
 the gate then closes on a regression (a case that passed every trial in the
 baseline now fails, a failing case the baseline never scored, or a failure
-on a layer the case never failed there) and lists
+on a layer the case never failed there), and on a gating case that passed
+every trial there and now has no pass or fail. It lists
 the cases that were flaky or already failing there without gating on them.
 `--min-pass-rate 0.9` adds an absolute floor; it counts `gating: false`
-cases too, those on an unconfirmed rule included. The full headless recipe, including a
+cases too, those on an unconfirmed rule included. A pass rate is over the
+cases that were scored, so 1 pass and 19 unscored is 100%: the first line then
+says `1 of 20 case(s) scored pass or fail`, and the optional
+`--min-scored-share 0.9` closes the gate when less than that share of the
+gating cases got a pass or fail. The full headless recipe, including a
 Claude-driven run with a tokenless gate step, is in
 `skills/run/references/ci-gate.md`.
 
@@ -447,8 +452,9 @@ failure, a run that scored nothing or fails `--verify`, an infra rate above
 `EVALUP_MIN_PASS_RATE` (empty: no floor), and, with
 `EVALUP_REQUIRE_CANARIES: "true"`, a canary that did not pass. With
 `EVALUP_BASELINE: auto` and a `reports/baseline.json` in the repository it
-gates `--baseline`: only a regression closes, and flaky or already-failing
-cases are listed. That needs the pinned run on the runner, so commit
+gates `--baseline`: of the cases, only a regression or one that passed there
+and now has no pass or fail closes, and flaky or already-failing ones
+are listed. That needs the pinned run on the runner, so commit
 `reports/baseline.json` **and** the run directory it names (`pin_baseline.ts`
 writes the pointer). Without one, every gating failure closes (a notice
 says so). A baseline of another dataset or scoring version is exit 2:

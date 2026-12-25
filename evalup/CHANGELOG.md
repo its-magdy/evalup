@@ -47,6 +47,24 @@ says when a release bumps it.
     revisits it. To check one, look for `cases_only_in_baseline` above 0 in
     its `holdout-gate.json`, then run `evalup stats` on the same files, which
     spends no look. With no case lost, output and decision are unchanged.
+- **`gate --baseline` can now close a gate that used to open** (#297): it
+  closes when a gating case that passed every baseline trial has no pass or
+  fail in this run, and names the case. A case that was not selected, was
+  skipped, ended as infra, had its passing layers switched off for the run
+  (`--layer`, the profile, an adapter with no trace), or was already unscored
+  in some baseline repeat does not close it; all but the first are listed. No
+  case verdict changes, so no baseline needs a re-pin.
+- **The gate says how many cases were scored, and can require a share**
+  (#297). With 1 pass and 19 unscored it printed a bare PASS, even with
+  `--min-pass-rate 0.95`, since a pass rate leaves unscored cases out. The
+  first line now adds `(1 of 20 case(s) scored pass or fail)` whenever some
+  case got neither, replacing the note that counted skipped cases alone. The
+  optional `--min-scored-share R` closes the gate when the gating cases with a
+  pass or fail are below that share of the gating cases selected; skipped and
+  infra cases count as not scored. Without the flag nothing new closes.
+  `--json` gains `scored_share`, `scored_share_cases` and `min_scored_share`,
+  and under `baseline` `lost_verdicts` and `lost_verdicts_excused`.
+
 - **The docs say what `validate-cases --adapter` does to a CI job** (#332).
   The workflow template and both written recipes have passed it since 0.6.0.
   A workflow copied from an earlier release does not: once its `EVALUP_REF`

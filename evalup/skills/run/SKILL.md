@@ -309,7 +309,8 @@ the report, never only the blend. Its canary line reads `canaries 1/2 pass; 1 NO
 no verdict (infra, or a layer `--layer` disabled): report that as "the
 harness was not verified by that canary", never as a canary failure — a
 failed canary is exit 4. `--require-canaries` closes the gate on it, for a
-release pipeline. That step, the
+release pipeline. Quote its first line's `X of N case(s) scored`, if any.
+That step, the
 `claude -p ... --bare --plugin-dir` invocation, and the two checks that must
 precede trusting either — the session's exit code with `result.is_error`,
 then `system/init`'s plugin load:

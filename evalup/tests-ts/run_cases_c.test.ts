@@ -162,7 +162,7 @@ describe("TestSkipGates", () => {
     assertEqual(rc, 0, proc.stdout + proc.stderr);
     const gate = await gateRun(fx.outDir());
     assertEqual(gate.code, 0, gate.stdout);
-    assertIn("PASS (1 of 2 case(s) skipped, never sent", splitlines(gate.stdout)[0]);
+    assertIn("PASS (1 of 2 case(s) scored pass or fail; 1 skipped, never sent", splitlines(gate.stdout)[0]);
   });
 
   const multiTurnCase = (): Plan => makeCase("c-0001", { input: { messages: [

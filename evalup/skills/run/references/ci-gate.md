@@ -79,12 +79,27 @@ failure at all, so a CI gate for one adds `--baseline reports/baseline.json`
 then closes only when the case passed every trial it had in the baseline,
 or has no verdict there, or now fails a layer it never failed there; the
 cases that were flaky or already failing there are listed, not gating.
+It also closes when a gating case that passed every baseline trial has no
+pass or fail in this run, and names it. Listed instead, not closing: such a
+case that was `skipped`, that ended as infra (`--max-infra-rate` is its
+rule), whose passing layers are all switched off for this run (`--layer`,
+the profile's matrix, an adapter with no trace), or that some baseline
+repeat also left unscored. A case this run did not select has no row and
+is not mentioned.
 "Reliable" means it passed every baseline trial (a trial is one repeat), so
 a case that fails one run in seven can pass a k = 3 baseline's three and
 then gate: pass several `--baseline` runs to see it as flaky. `--min-pass-rate R`
-closes below an absolute floor, in either mode. `--baseline` refuses a
-holdout run (exit 2: its cases have no per-case row). `--json` prints the
-same facts for a dashboard. Deterministic-only CI needs no
+closes below an absolute floor, in either mode. It divides by the scored
+cases, so 1 pass and 19 unscored is 100%. When some case got no pass or
+fail, the verdict line says so (`1 of 20 case(s) scored pass or fail`), and
+the optional `--min-scored-share R` closes below a share, in either mode.
+That share is the gating cases with a pass or fail ÷ the gating cases the
+run selected (every non-canary case when none gates, or on a holdout run).
+`skipped` cases (a never-live tool, an unsafe attack category) and infra
+cases stay in the denominator, so set R no higher than what is left after
+the cases your runs always skip. Without the flag there is no floor.
+`--baseline` refuses a holdout run (exit 2: its cases have no per-case row).
+`--json` prints the same facts for a dashboard. Deterministic-only CI needs no
 `claude -p` at all: `convert_suite.ts` → `validate_cases.ts` →
 `make_plan.ts` → `run_cases.ts` → `gate.ts` is five plain commands
 (`${CLAUDE_PLUGIN_ROOT}/examples/quickstart/demo.ts` is that pipeline,
