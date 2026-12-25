@@ -70,7 +70,7 @@ import {
   trueDiv,
 } from "./_pynum.ts";
 import { type PyDate, cpArray, dateFromisoformat, isoformat, pyRepr, pyStr, sortedStrs, splitlines, strip } from "./_pystr.ts";
-import { binomOneSidedP } from "./stats.ts";
+import { binomOneSidedP, binomTails } from "./stats.ts";
 
 // SS6 `# only when: a trace was collected for this case`. The ONLY cost input.
 export const TRAJECTORY = "trajectory.json";
@@ -854,13 +854,15 @@ export function medianDiffCi(diffs: readonly bigint[], alpha: number | PyFloat):
   const half = Math.floor(m / 2);
   const mid: JsonValue =
     m % 2 ? pyInt(ordered[half] as bigint) : trueDiv((ordered[half - 1] as bigint) + (ordered[half] as bigint), 2);
+  // The largest k with 2*P(X <= k-1) <= alpha. The tail grows with k, so one pass from k = 1 stops at the first miss.
   let best: number | null = null;
-  for (let k = half; k > 0; k--) {
-    // P(X <= k-1) = P(X >= m-k+1) by symmetry, via the imported exact tail.
-    if (2 * binomOneSidedP(m - k + 1, m) <= a) {
-      best = k;
-      break;
-    }
+  let missed = 0.0; // 2*P(X <= best-1)
+  let k = 0;
+  for (const tail of binomTails(m)) {
+    k += 1;
+    if (k > half || !(2 * tail <= a)) break;
+    best = k;
+    missed = 2 * tail;
   }
   if (best === null) {
     const widest = m ? 1 - toNumber(pyPow(2.0, 1 - m)) : 0.0;
@@ -879,7 +881,7 @@ export function medianDiffCi(diffs: readonly bigint[], alpha: number | PyFloat):
     point: mid,
     // d_(best) and d_(m-best+1), 1-indexed: the pair whose coverage the next line reports.
     interval: [pyInt(ordered[best - 1] as bigint), pyInt(ordered[m - best] as bigint)],
-    coverage: asFloat(1 - 2 * binomOneSidedP(m - best + 1, m)),
+    coverage: asFloat(1 - missed),
     method:
       "exact distribution-free: the sign test inverted over " +
       "the order statistics. No resampling, no normal " +
