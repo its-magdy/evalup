@@ -1083,7 +1083,7 @@ conversation's never reach the run-level file, §5.2/§6).
    directory**, with the same ids and the same verdicts, and that
    `verdicts_for_stats.jsonl` is exactly the `pass`/`fail` subset of it;
 4. verifies `results.json`'s per-case rows are the non-holdout completed cases
-   with matching verdicts, and that its `summary` counts (`n`, `passes`,
+   with matching verdicts and `layers`, and that its `summary` counts (`n`, `passes`,
    `failures`, `gating_failures`, `unscored`, `skipped`, `infra_errors`,
    `canaries`) agree with a recount over those case directories.
 

@@ -4548,10 +4548,13 @@ export function verifyRunDir(outDir: string, aborted = false): string[] {
       }
     }
     missing.push(...checkTurnTree(osPath.join(outDir, "cases", caseId), verdict, shown));
+    const malformed = layersShapeProblem(aget(verdict, "layers"));
+    if (malformed !== null) missing.push(`${shown}/verdict.json (${malformed})`);
   }
 
   const routingScorable = values(cases).some((v) => !truthy(aget(v, "canary")) && !truthy(aget(v, "multi_turn"))
-    && inSeq(aget(orDict(aget(orDict(aget(v, "layers")), "routing")), "verdict"), [PASS, FAIL]));
+    && layersShapeProblem(aget(v, "layers")) === null
+    && inSeq(aget(orDict(aget(aget(v, "layers"), "routing")), "verdict"), [PASS, FAIL]));
   const k = or(aget(manifest, "k"), 1);
   const conditions: [string, boolean][] = [
     ["routing_results.jsonl", routingScorable],
@@ -4676,6 +4679,28 @@ function resultsShapeProblem(results: unknown): string | null {
   return bad > 0 ? `results.json (${bad} of the ${rows.length} rows in cases are not objects with a case_id string)` : null;
 }
 
+/** Why a verdict.json's `layers` cannot be read, or null. No value or name is quoted: the case may be sealed. */
+function layersShapeProblem(layers: unknown): string | null {
+  if (!isDict(layers)) return `layers is not an object: ${pyTypeName(layers)}`;
+  const bad = values(layers as Dict).filter((layer) => !isDict(layer)).length;
+  return bad > 0 ? `${bad} of the ${layers.size} layers are not objects` : null;
+}
+
+/** How a results.json row's `layers` differ from its verdict.json's, or null. gate.ts's --baseline rule reads the row's.
+ * Only verdict.json's names are quoted: the row is the file under audit, and may name a sealed case. */
+function rowLayersProblem(rowLayers: unknown, caseLayers: unknown): string | null {
+  if (!isDict(rowLayers)) return `layers is not an object: ${pyTypeName(rowLayers)}`;
+  const row = rowLayers as Dict;
+  const want = flattenLayers(caseLayers as PyDict<unknown>);
+  const differ = items(want).filter(([name, verdict]) => !row.has(name) || !pyEq(row.get(name), verdict)).map(([name]) => name);
+  const extra = keys(row).filter((name) => !want.has(name)).length;
+  const parts = [
+    ...(differ.length > 0 ? [`layers differ from its verdict.json on ${differ.join(", ")}`] : []),
+    ...(extra > 0 ? [`layers holds ${extra} its verdict.json does not`] : []),
+  ];
+  return parts.length > 0 ? parts.join("; ") : null;
+}
+
 /** check_results_json: SS9(c) check 4. Only what is derivable from the tree. */
 export function checkResultsJson(results: unknown, cases: PyDict<JsonValue>, sealedIn: PySet | null = null): string[] {
   const malformed = resultsShapeProblem(results);
@@ -4703,6 +4728,15 @@ export function checkResultsJson(results: unknown, cases: PyDict<JsonValue>, sea
     if (!pyEq(a, b)) {
       problems.push(`results.json (${pyStr(caseId)}: ${pyRepr(a)}, but its verdict.json says ${pyRepr(b)})`);
     }
+  }
+  // Every row, a repeated one included: the gate reads them all.
+  for (const row of pyIter(or(aget(results, "cases"), []))) {
+    const caseId = aget(row, "case_id") as string;
+    if (!expectedIds.has(caseId) || sealed.has(caseId)) continue;
+    const caseLayers = aget(cases.get(caseId), "layers");
+    if (layersShapeProblem(caseLayers) !== null) continue; // reported on verdict.json itself
+    const problem = rowLayersProblem(aget(row, "layers"), caseLayers);
+    if (problem !== null) problems.push(`results.json (${caseId}: ${problem})`);
   }
 
   const summary = orDict(aget(results, "summary"));

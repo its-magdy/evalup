@@ -128,6 +128,13 @@ says when a release bumps it.
 - **`run-cases --verify` reports a malformed `results.json`** (#298), such as
   `[]` or a `summary` that is not an object, as an incomplete run (exit 6). It
   crashed with an internal error and exit 1.
+- **`run-cases --verify` compares each case row's `layers` in `results.json`
+  with its `verdict.json`** (#344), and so does the gate. Only `verdict` was
+  compared, so a row whose `layers` was damaged or edited by hand could make
+  `gate --baseline` excuse a failure on a new layer (at `k = 1`). The runner
+  writes the field correctly, so a run nobody edited still verifies. A
+  `verdict.json` whose own top-level `layers` is malformed is reported too
+  (exit 6); the layers of its `repeats` are not checked.
 
 ## [0.5.1] — 2026-12-24
 
