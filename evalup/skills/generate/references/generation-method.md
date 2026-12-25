@@ -72,6 +72,12 @@ rule's id (#26). A rule only a judge can read is a rubric criterion tagged
 `rule: <id>`, or listed as uncovered — never forced into a regex that would
 pass on a paraphrase.
 
+A formatting rule goes on two or three cases, not on all: a habit such as
+Markdown breaks it in every answer, so on every case it fails the whole suite
+and hides what else went wrong (issue #322: 0 of 12 passed). The cases to pick
+are the ones whose answer invites the breach, a list or several steps, since
+a breach on a case without the check goes unseen.
+
 A rule the prompt states is the owner's SHOULD, written down, so it is not
 the source-derived expectation §3 forbids: that is a check restating what a
 guard in the code already enforces, which passes by construction. A prompt
@@ -86,7 +92,11 @@ problem space before scaling, and the tuples become the few-shot anchors for
 the expansion.
 
 Realizing them in a **separate prompt**, one at a time, is Hamel's rule, and
-his rationale is verbatim: "This separation avoids repetitive phrasing." When
+his rationale is verbatim: "This separation avoids repetitive phrasing." Here
+one agent does both phases, so the rule becomes an order it can follow: the
+tuple file first, then each message written to its file before the next is
+worded. That is weaker than a fresh prompt; the tuple set and the
+near-duplicate check carry the rest. When
 one prompt emits N finished cases in a single context, each conditions on its
 predecessors' surface form and collapses into a template — the exact failure
 the "vary over orthogonal dimensions" rule asks for and cannot otherwise
@@ -124,14 +134,14 @@ had an appropriate input, but only **58% had a correct output** and **54% were
 valid on all three**. Your inputs will look fine and your labels will not.
 
 On the individual filter steps:
-- **Self-containedness / answerability.** DeepEval's defaults are a reasonable
-  starting point (`synthetic_input_quality_threshold` 0.5,
-  `max_quality_retries` 3). DeepEval keeps the best attempt when retries are
-  exhausted — prefer DROPPING here, since a below-threshold eval case is worse
-  than a missing one.
-- **Near-duplicate rejection.** Self-Instruct's gate is ROUGE-L < 0.7. Cheap
-  and lexical-only, so paraphrases still slip through — which is why phase 1's
-  tuple-space check is the primary defense and this is the backstop.
+- **Self-containedness / answerability.** DeepEval scores this with a model
+  and keeps the best attempt when retries run out. No evalup script scores it,
+  so the generator judges by reading, and DROPS after one rewording: a case
+  that cannot be understood is worse than a missing one.
+- **Near-duplicate rejection.** Self-Instruct's gate is ROUGE-L < 0.7; evalup
+  ships no ROUGE-L, so the generator compares by reading. Phase 1's
+  tuple-space check is the primary defense and this is the backstop. An INV is
+  close to its parent by design, so the pair is never a duplicate.
 - **Cell validity.** Cross products generate nonsense cells; that is expected
   and they get dropped.
 

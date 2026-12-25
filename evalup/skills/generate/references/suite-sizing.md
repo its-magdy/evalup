@@ -30,9 +30,9 @@ and note in the metadata whenever the floor overrode the ratio:
   answer and 200 comes back either way. That is the single most common way a
   canary set silently becomes decorative.
 - **INV/DIR (metamorphic) cases:** at most ~25% of the full set are
-  perturbation variants; floor: **every template gets at least one INV**, and
-  at the smallest budget the single highest-risk case still gets one. Treat
-  this floor as the binding constraint rather than the ceiling — INV inherits
+  perturbation variants; floor: **every template gets at least one INV**, but
+  at the smallest budget only the single highest-risk case needs one (SKILL.md
+  §1's order). Treat this floor as binding rather than the ceiling — INV inherits
   its parent's expectation, so it is the cheapest cell in the grid, and a
   suite with 6% INV coverage has left the cheapest coverage unbought.
 At the ~30-case default these read naturally (10 smoke, 6 holdout, 3 canary,

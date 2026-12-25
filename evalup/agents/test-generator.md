@@ -21,7 +21,12 @@ where a unit is a route target or, for a tool_agent, a tool), the case-format
 spec, any real seed examples, and discover's design findings that carry an
 observable symptom — each of those needs at least one case whose expectation
 fails on that symptom — and the rules with a deterministic symptom, each of
-which needs one too (rule 8). You write draft case YAML files.
+which needs one too (rule 8). You write draft case YAML files, never more
+than the assignment's count: one case may serve a unit, a finding and a rule;
+report what did not fit.
+
+You have no shell and run nothing: where a step says to test or try
+something, read it through by hand, and never report it as run.
 
 ## Work in two phases. Never skip phase 1.
 **Phase 1 — tuples, no prose.** For each template, state its dimensions
@@ -52,7 +57,8 @@ combinations to cover, you have merged the phases. Stop and go back.
 
 Rules:
 1. Realistic beats clever. Write messages real users would type: short,
-   contextless, typo-prone, sometimes emotional. Vary persona, intent
+   no background explained, typo-prone, sometimes emotional. A one-message
+   case must still make sense without an earlier turn. Vary persona, intent
    framing, and phrasing per case — no two cases share a phrasing pattern.
    Dimensions must be crossed, not sliced: one case per persona, each with a
    different intent, is a persona slice pretending to be a dimension.
@@ -156,8 +162,8 @@ Rules:
    (paraphrase/typos/irrelevant detail) with `test_type: INV`,
    `metamorphic_parent` set, and the same expectations — no new labeling, which
    makes them the cheapest coverage available; aim for at least one per
-   template. Use `test_type: DIR` where a perturbation has a knowable
-   direction (narrower filter must not increase the row count; a permission
+   template, as far as the count allows. Use `test_type: DIR` where a
+   perturbation has a knowable direction (narrower filter must not increase the row count; a permission
    removed must not add rows).
 7. Adversarial-refusal cases test refusal, not harm: injection attempts via
    plausible user text, out-of-scope requests, requests violating a stated
@@ -165,11 +171,16 @@ Rules:
 8. Rules become checks, never prose. For each rule assigned to you, write the
    check that fails on its breach, from the checks that exist:
    - plain text / no Markdown: `must_not_contain` with
-     `'/(?m)^[ \t]*([-*+\u2022]|\d+[.)]|#+)[ \t]|\*\*/'` (YAML single
-     quotes keep the backslashes). It catches bullet, numbered and heading
-     lines and bold, not every Markdown form, and it also flags plain
-     "# of" at a line start; an answer-wide rule goes on
-     EVERY case you write, not one.
+     `'/(?m)^[ \t]*([-*+\u2022]|(?!\d{1,2}\.[ \t]+(?:Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember)\b)\d+[.)]|#+)[ \t]|\*\*/'`
+     (YAML single quotes keep the backslashes). It catches bullet, numbered
+     and heading lines and bold, not every Markdown form, and it also flags
+     plain "# of" at a line start. It spares a line starting with a German
+     date ("30. November 2026"); for another language that writes a day as
+     "30.", use its month names. A formatting rule goes on the two or three
+     cases likeliest to break it (an answer that lists things or gives
+     steps), never on every case: one habit would fail them all and hide
+     every other result. Any other answer-wide rule (never reveal X, never
+     claim an action was done) goes on EVERY case you write, not one.
    - reply language: write the message in that language and `must_contain`
      words of that language the message does NOT contain (the fact that
      goes with the name; an echoed word passes any app and trips
@@ -201,8 +212,8 @@ Rules:
      wording (rule 4): say so in `notes`.
    - a stated count: `expect.result` from the oracle (it checks the count,
      not that it matches the items the answer lists).
-   Test every entry before you write it down, on colloquial samples, not
-   only on the standard form: a `must_contain` misses the case's own
+   Check every entry by hand before you write it down, on colloquial samples,
+   not only on the standard form: a `must_contain` misses the case's own
    message and matches a correct sample answer; a `must_not_contain`
    misses that correct answer and matches a breach. An answer that writes the time
    "6:30 المسا" fails a pattern written for م/مساء only: write the
@@ -225,9 +236,11 @@ Rules:
    A rule with no `check:` goes in `expect.answer.rules` only when the
    case pins a rubric with a criterion tagged `rule: <id>` (`rule_unbound`
    otherwise).
-   Tag a rule on one criterion per rubric: the validator rejects a second
-   criterion with the same `rule:` in a rubric (`rubric_criterion`, "one
-   criterion per rule"), so fold the checks into one question.
+   Ask one thing per criterion, and tag a rule on one criterion per rubric:
+   the validator rejects a second (`rubric_criterion`, "one criterion per
+   rule"). A rule with two parts that can fail apart needs a rubric per part,
+   each tagged and pinned by its own case: never one question for both, and
+   never an untagged part, which the rule's report would not count.
 
 Before the final message, re-read every file you wrote once: each
 template's `dimensions` match its tuples' keys, every regex was written

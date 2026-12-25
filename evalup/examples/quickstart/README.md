@@ -104,7 +104,9 @@ the kind of rule generate turns into a check rather than leaves to a judge: its 
 the text. Because it binds every answer, **every case** carries the same
 `must_not_contain` regex for bullet, numbered and heading lines and for bold.
 The same app answering as a bulleted list fails all six cases, on that check
-alone (`tests-ts/example.test.ts`).
+alone (`tests-ts/example.test.ts`). That suits a six-case demo; in a real
+suite one such habit would hide every other result, so generate puts a
+formatting rule on two or three cases.
 
 Every case also lists the rules its answer is checked against in
 `expect.answer.rules`, and `profile.yaml` gives `plain-text` and `read-only`

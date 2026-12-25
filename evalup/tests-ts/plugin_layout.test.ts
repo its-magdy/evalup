@@ -40,11 +40,6 @@ function frontmatterKeys(path: string): Map<string, string> | null {
   return out;
 }
 
-// The plain-text regex generate names and the generator writes; the quickstart's cases carry the same pattern
-// (tests-ts/example.test.ts). The Python raw string, character for character: `\t`, `\u2022`, `\d` and `\*` are a
-// backslash and a letter here.
-const PLAIN_TEXT_IN_SKILLS = "`'/(?m)^[ \\t]*([-*+\\u2022]|\\d+[.)]|#+)[ \\t]|\\*\\*/'`";
-
 const read = (...parts: string[]): string => readText(join(ROOT, ...parts));
 /** `" ".join(text.split())`. */
 const flatten = (text: string): string => split(text).join(" ");
@@ -346,25 +341,23 @@ describe("TestPluginLayout", () => {
   test("test_the_prompts_checkable_rules_become_cases", () => {
     // Issue #52: discover recorded a plain-text rule with its source line, a bulleted answer passed two of three
     // runs, and no case checked it. Each step of the chain is pinned: discover records the prompt's rules, generate
-    // gives them a grid row with an accounting of the uncovered ones, the generator writes the check on every case
-    // for an answer-wide rule, and none of it asks for a scorer (`expect.answer.rules` stays unscored).
+    // gives them a grid row with an accounting of the uncovered ones, the generator writes the check (on every case
+    // for an answer-wide rule, but a formatting rule on two or three: #322), and none of it asks for a scorer (`expect.answer.rules` stays unscored).
     const discover = read("skills", "discover", "SKILL.md");
     assertIn("**rule a system prompt states**", discover);
     assertIn("`business_rules`, `source:` its file:line", discover);
     const generate = read("skills", "generate", "SKILL.md");
-    assertIn(PLAIN_TEXT_IN_SKILLS, generate);
     let row = generate.slice(strIndex(generate, "**Rules are its fourth.**"));
     row = row.slice(0, strIndex(row, "\n\n"));
-    for (const phrase of ["`business_rules`", "never file one as common sense", "`must_not_contain` regex",
-      "on every case", "`expect.tools`", "`expect.result`", "`coverage_grid.rules`", "or why none",
+    for (const phrase of ["`business_rules`", "never file one as common sense", "`must_not_contain` regex on two or three cases, not all", "`expect.tools`", "`expect.result`", "`coverage_grid.rules`", "or why none",
       "Spread cases over\nevery tool"]) {
       assertIn(phrase, row);
     }
     assertNotIn("rules:", row, "a rule is checked by existing checks, never by the unscored expect.answer.rules");
     const agent = read("agents", "test-generator.md");
     assertIn("8. Rules become checks, never prose.", agent);
-    assertIn("goes on\n     EVERY case you write", agent);
-    assertIn(PLAIN_TEXT_IN_SKILLS, agent);
+    // The pattern itself is run in tests-ts/example.test.ts.
+    assertIn("claim an action was done) goes on EVERY case you write", agent);
     assertIn("each\nrule's case ids (its holdout cases as a count, never by id) or the reason\nit has none", agent);
     assertIn("owner-stated, not common sense", agent);
   });
@@ -535,6 +528,43 @@ describe("TestFirstSessionFlow", () => {
       "`good` for a record the entry maps it to, `bad` for one it does not", "with no other claim the data lacks"]) {
       assertIn(phrase, format);
     }
+  });
+
+  test("generate and its agent ask for nothing they cannot do, and do not contradict each other (#322)", () => {
+    const generate = readFlat("skills", "generate", "SKILL.md");
+    const agent = readFlat("agents", "test-generator.md");
+    // The agent has no shell, so its checks are by hand and never reported as run.
+    assertIn("tools: Read, Grep, Glob, Write ", agent);
+    assertIn("You have no shell and run nothing", agent);
+    assertIn("never report it as run", agent);
+    // No script computes a similarity or a self-containedness number, and one agent has one prompt.
+    for (const text of [generate, agent, readFlat("skills", "generate", "references", "case-format.md")]) {
+      assertNotIn("ROUGE-L", text);
+      assertNotIn("separate prompt", text);
+    }
+    assertIn("The generator filters by reading", generate);
+    assertIn("never an INV/DIR against its parent", generate);
+    // The coverage rules have an order when the budget cannot hold them all, and what is left out is said.
+    for (const phrase of ["**More to cover than the budget holds?**", "a case per design finding; one INV of the riskiest case; " +
+      "units and rules together, costliest or most used first; the other INVs; depth", "Never exceed the budget",
+      "list it (units, rules, findings by number) under `known_gaps`"]) {
+      assertIn(phrase, generate);
+    }
+    assertIn("never more than the assignment's count", agent);
+    // A formatting habit must not fail every case.
+    assertIn("A formatting rule goes on the two or three cases likeliest to break it", agent);
+    // A short message is still one that can be understood.
+    assertNotIn("contextless", agent);
+    // `quarantined` survives a first session and a session with no reviewer.
+    assertIn("each stays `pending` or `quarantined`", generate);
+    for (const text of [generate, readFlat("skills", "start", "SKILL.md")]) {
+      assertNotIn("every case stays `pending`", text);
+      assertNotIn("leave every case `pending`", text);
+      assertIn("stay `gating: false`", text);
+    }
+    // Two parts of a rule are never folded into one question (rubric-format.md: split it).
+    assertNotIn("fold the checks", agent);
+    assertIn("a rubric per part, each tagged and pinned by its own case", agent);
   });
 
   test("a reply-language check does not ban the other language word by word", () => {

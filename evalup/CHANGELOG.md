@@ -124,6 +124,23 @@ says when a release bumps it.
   (a new holdout run spends another look); the first abort says so too. The
   infra cases are not retried: that could re-roll an app's own 5xx until it
   passed. No verdict changes, so no re-pin.
+- **`/evalup:generate` no longer asks for what it cannot do** (#322). Prompt
+  text only: no script, verdict or existing case changes.
+  - The generator checks its regexes by hand and never says it ran them; near
+    duplicates and unclear messages are found by reading, not by a ROUGE-L or
+    self-containedness score nothing computes.
+  - When units, findings and rules do not fit the budget, there is an order:
+    findings, one INV case, then units and rules by risk. The grid names what
+    was left out.
+  - A formatting rule (no Markdown) goes on two or three cases, not on every
+    one, where one habit failed the whole suite. **A breach on another case
+    goes unseen.** Any other answer-wide rule stays on every case.
+  - The plain-text regex spares a line starting with a German date ("30.
+    November 2026"). Cases you already have keep the old one until you edit
+    them.
+  - Hard-negative and out-of-scope cases stay `quarantined` through a first
+    session, and a two-part rule gets a rubric per part, not one question.
+
 - **`candidate gate` decides on the runs the seal record names** (#319). It
   compared whatever files it was given: one noise run passed twice hid the
   noise and turned "no evidence" into `keep: true`. It now refuses, with

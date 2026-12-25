@@ -51,6 +51,7 @@ type Dict = PyDict<unknown>;
 const VALIDATOR = join(ROOT, "scripts", "validate_cases.py");
 
 // profile.yaml's `plain-text` rule as the check every case carries (the Python raw string, character for character).
+// That rule bans every line starting with a number, so it stays without generate's exemption for a German date (#322).
 const PLAIN_TEXT = "/(?m)^[ \\t]*([-*+\\u2022]|\\d+[.)]|#+)[ \\t]|\\*\\*/";
 
 // The tree listing the example ships, normalized: the run id is a timestamp, so the committed file names it as a
@@ -76,6 +77,14 @@ function runTree(directory: string): string[] {
 
 const cases = (doc: unknown): Dict[] => at(doc, "cases") as Dict[];
 
+/** The plain-text regex test-generator rule 8 tells the generator to write, slashes included. */
+function generatedPlainText(): string {
+  const found = compile(String.raw`plain text / no Markdown: \x60must_not_contain\x60 with\s+\x60'(/.*/)'\x60`)
+    .search(readText(join(ROOT, "agents", "test-generator.md")));
+  assertIsNotNone(found);
+  return found?.group(1) as string;
+}
+
 // -- the committed half ---------------------------------------------------
 
 // The half that can rot. Each of these is the check that notices.
@@ -85,26 +94,41 @@ describe("TestCommittedInputsConform", () => {
   // What the pattern is for, branch by branch, and the near-misses a plain-text answer really contains (a negative,
   // a price, a dash mid-sentence) that it must leave alone.
   test("test_the_plain_text_regex_catches_markup_and_spares_prose", async () => {
-    const pattern = compile(PLAIN_TEXT.slice(1, -1));
     await withSubTests(async (subTest) => {
-      for (const text of ["- a", "* a", "+ a", "\u2022 a", "  - nested", "1. a", "2) a", "# a", "### a",
-        "x **bold** y", "intro:\n- a"]) {
-        await subTest(`caught=${JSON.stringify(text)}`, () => assertIsNotNone(pattern.search(text)));
-      }
-      // Known false positive, said in test-generator rule 8: "# of" at a line start reads as a heading.
-      assertIsNotNone(pattern.search("# of nurses: 7"));
-      for (const text of ["-5 degrees tonight", "You spent $412.50.", "seven nurses - all on nights", "#1 priority",
-        "2026 was busy", "a * b"]) {
-        await subTest(`spared=${JSON.stringify(text)}`, () => assertIsNone(pattern.search(text)));
+      for (const [whose, source] of [["quickstart", PLAIN_TEXT], ["generate", generatedPlainText()]] as const) {
+        const pattern = compile(source.slice(1, -1));
+        for (const text of ["- a", "* a", "+ a", "\u2022 a", "  - nested", "1. a", "2) a", "# a", "### a",
+          "x **bold** y", "intro:\n- a"]) {
+          await subTest(`${whose} caught=${JSON.stringify(text)}`, () => assertIsNotNone(pattern.search(text)));
+        }
+        // Known false positive, said in test-generator rule 8: "# of" at a line start reads as a heading.
+        assertIsNotNone(pattern.search("# of nurses: 7"));
+        for (const text of ["-5 degrees tonight", "You spent $412.50.", "seven nurses - all on nights", "#1 priority",
+          "2026 was busy", "a * b"]) {
+          await subTest(`${whose} spared=${JSON.stringify(text)}`, () => assertIsNone(pattern.search(text)));
+        }
       }
     });
   });
 
-  // generate/SKILL.md SS1's rules row: an answer-wide formatting rule goes on every case, not one, and with the regex
-  // the skill names -- so the pattern a user copies is the one this example proves.
+  // #322: a German answer writes a date as "30. November 2026", which the numbered-line branch read as a list item.
+  test("the generator's plain-text regex spares a German date, not a numbered list", async () => {
+    const pattern = compile(generatedPlainText().slice(1, -1));
+    await withSubTests(async (subTest) => {
+      for (const text of ["30. November 2026", "Fällig am:\n1. März", "  3. Mai: sieben Schichten",
+        "31.\tDezember 2026"]) {
+        await subTest(`spared=${JSON.stringify(text)}`, () => assertIsNone(pattern.search(text)));
+      }
+      for (const text of ["1. Rechnung vom 30. November 2026", "1. Umsatz 2026", "2) November", "1. Maibaum",
+        "100. November", "30. November 2026\n- offen", "30. November 2026: **offen**", "- 30. November 2026"]) {
+        await subTest(`caught=${JSON.stringify(text)}`, () => assertIsNotNone(pattern.search(text)));
+      }
+    });
+  });
+
+  // The example is six cases about one app, so each carries the rule's check; a generated suite puts a formatting rule
+  // on two or three (#322), which plugin_layout.test.ts pins.
   test("test_the_answer_wide_rule_is_checked_on_every_case", async () => {
-    const skill = readText(join(ROOT, "skills", "generate", "SKILL.md"));
-    assertIn("`'" + PLAIN_TEXT + "'`", skill);
     const profile = readText(join(STATE, "profile.yaml"));
     assertIn("- id: plain-text", profile);
     await subTests((c) => `case=${at(c, "id") as string}`, cases(loadConverted()), (c) => {

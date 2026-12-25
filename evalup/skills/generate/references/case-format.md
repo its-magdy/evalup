@@ -71,11 +71,9 @@ review: { status: pending, by: null, at: null }
                                      # generator's "accepted, by: generate-review" records that
                                      # nobody looked — worse than a visible `pending`.
                                      # Warns machine_accepted on an automated-looking `by`.
-# filter:                            # RESERVED for a script that computes it. The §2b
-#   self_contained: 0.91             # pass (self-containedness, answerability, ROUGE-L
-#   answerable: true                 # near-duplicate gate) is done by the generating
-#   nearest_neighbour: { id: c-2b8d4401, rouge_l: 0.34 }   # session, and what it
-                                     # dropped goes in the template's `rejected:` list. NO
+# filter:                            # RESERVED for a script that computes it. The
+#   self_contained: 0.91             # generator does the §2b pass by reading; what
+#   answerable: true                 # it dropped goes in the template's `rejected:` list. NO
                                      # script writes this block, so nobody may: an uncomputed
                                      # number reads as a measurement (WARN filter_unattested).
 metamorphic_parent: null             # or a case id — the parent this INV/DIR case perturbs.

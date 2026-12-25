@@ -88,7 +88,7 @@ session, without stopping between them:
    `smoke`** (not generate's third), so step 5 runs them all. No holdout
    (skipped below 25), and no `canary` until the owner chooses it: a canary
    `fail` aborts the run. Real messages or transcripts to hand go first — 10
-   real ones beat 30 synthetic. **No review before the run**: every case stays `pending` and
+   real ones beat 30 synthetic. **No review before the run**: no case is accepted, all stay
    `gating: false`, and generate lists the targeted review batch (hard-negative
    and OOS labels, cases marked uncertain, canary candidates) for step 6 to offer.
 5. **`run --smoke`** on those unreviewed cases — wait for the runner as

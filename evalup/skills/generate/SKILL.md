@@ -70,8 +70,8 @@ Generate cases, and drive user-simulator personas, with a model family other
 than the app's when one is available. Record the generator's model and family
 in the dataset metadata either way.
 
-With none, **generate anyway and mitigate**: human review (§3), expectations
-grounded in state or an oracle (§2), the caveat in the metadata.
+With none, **generate anyway**: human review (§3), expectations grounded in
+state or an oracle (§2), the caveat in the metadata.
 
 ## 1. Build the coverage grid
 The ROW axis is the app's **unit of dispatch** — whatever the app chooses
@@ -94,24 +94,29 @@ because those flavors share one oracle. Author each case against
 case-format.md's whole schema, not just its grid cell.
 
 The grid maps risk, not a quota: cover every UNIT at least once, then give
-costly or frequent paths depth and rare ones one case or none. Show the grid with counts before generating, headless too, naming
-each uncovered unit, so the user can rebalance; list uncovered cells in the metadata as known gaps. Report
-coverage BY COLUMN too: a suite can cover every unit and still be 40%
-happy-path MFT with no INV (`validate_cases.ts` warns above 40% in a category).
+costly or frequent paths depth and rare ones one case or none.
+
+**More to cover than the budget holds?** One case may serve a unit, a finding
+and a rule at once: combine first. Then fill in this order: a case per design
+finding; one INV of the riskiest case; units and rules together, costliest or
+most used first; the other INVs; depth. Never exceed the budget. Show the
+grid with counts before generating, headless too, naming what is uncovered,
+so the user can rebalance; list it (units, rules, findings by number) under
+`known_gaps` in `dataset.yaml`. Report coverage BY COLUMN too
+(`validate_cases.ts` warns above 40% in a category).
 
 **Design findings are the grid's third input.** Read `findings.md` from the
 state location (discover writes it beside the profile). Every numbered design
-finding with an observable symptom — an answer the app got wrong live, an
-inverted flag, a date window read backwards — gets at least one case whose
-expectation fails on that symptom: it is the one failure the suite is known
-to be able to catch, and a full grid can still miss it. Pass those findings to the generator with the grid assignment, and list
-the findings left uncovered, by number, under `known_gaps` in `dataset.yaml`.
+finding with an observable symptom (an answer the app got wrong live, a date
+window read backwards) gets at least one case whose expectation fails on that
+symptom. Pass the generator the grid assignment with the findings and rules
+that fit.
 
 **Rules are its fourth.** Every `business_rules` entry, and every rule the
 app's prompt states (owner-stated: never file one as common sense), whose
 breach shows in the answer or the trace gets a case that fails on it, built
-from existing checks — plain-text-only, a `must_not_contain` regex such as
-`'/(?m)^[ \t]*([-*+\u2022]|\d+[.)]|#+)[ \t]|\*\*/'` on every case; a reply
+from existing checks — plain-text-only, test-generator rule 8's
+`must_not_contain` regex on two or three cases, not all; a reply
 language, `must_contain` on its words; one answer per ambiguous candidate,
 `must_contain` on each; "call X before saying not found", `expect.tools` (the rule's text names X); a
 stated count, `expect.result`. Every case names its rule and risk ids in
@@ -134,36 +139,34 @@ Never let the generator emit finished case prose straight from a grid cell.
 **Phase 1** names a template's dimensions (e.g. `persona`, `intent`),
 hand-writes ~20 tuples (under ~5 to a template: all of them, no
 expansion), then expands the tuple SET — still symbolic, into `datasets/templates/<template_id>.yaml`. **Phase 2** realizes
-one tuple at a time as a natural-language message, **in a separate prompt**.
+one tuple at a time as a natural-language message, **written to its file
+before the next is worded**.
 Each realized case then carries `template_id` + `instantiation_params`, its
-tuple; a one-off writes `template_id: null` and never omits the key. The split
-is load-bearing because diversity is only checkable in the tuple space
-(generation-method.md).
+tuple; a one-off writes `template_id: null` and never omits the key.
 
 ### 2b. Filter before review — assume half the goldens are junk
-Filter mechanically BEFORE the human pass in §3; those 15 minutes must not go
-on obvious junk. Drop a case, logging the reason in the template's `rejected:`
-list, when it is:
+The generator filters by reading, before §3's human pass (no script scores
+these: report no number). It drops a case, logging the reason in the
+template's `rejected:` list, that is:
 
-1. **not self-contained** — score it, retry a fixed few times, then drop it;
+1. **not self-contained** — it needs an earlier turn or a file the app never
+   gets. Reword it once, then drop it. What an `ambiguous` case omits on
+   purpose is no fault;
 2. **not grounded** — no oracle (a seeded fixture's data counts,
    dumped before §2 when code builds it:
    `${CLAUDE_PLUGIN_ROOT}/skills/discover/references/oracle.md`) for the
    expectation, so none gets invented:
    drop the case or demote it to `pending`;
-3. **a near-duplicate** — ROUGE-L ≥ 0.7 against any existing case;
+3. **a near-duplicate** — an existing case with the same tuple, or the same
+   ask but for filler words (never an INV/DIR against its parent);
 4. **an incoherent cell** — cross products generate nonsense combinations.
-
-The damage concentrates in the EXPECTED OUTPUT, not the input — see
-generation-method.md.
 
 ### 2c. What to add to the agent's own rules
 test-generator.md carries the per-case rules and case-format.md the per-layer
 ones, RESERVED fields included. This skill adds four. **Real seeds first**:
 seed from real messages or traces where they exist, and record which cases
 are synthetic-only — a regression scaffold, not a measure of real-world
-quality. INV/DIR cases still spend suite slots: hold them to §1's ratio
-and floor. **A rubric where no regex decides** — an ambiguous-name reply,
+quality. **A rubric where no regex decides** — an ambiguous-name reply,
 a decline, "nothing is scheduled": the case pins a `form: criteria` rubric
 (`expect.answer.rubric`, the file under `rubrics/`) with the `self_test`
 `${CLAUDE_PLUGIN_ROOT}/docs/rubric-format.md` §The criteria form requires.
@@ -223,13 +226,13 @@ name or relay. The other rules wait for discover's interview. Changed
 **First session** (start's step 4): do not stop for this pass before the
 run — a stop ends the turn and its pre-approvals. List the batch (id,
 label, one-line why, its rules, its canary candidates) in the handover and
-leave every case `pending`. Start offers the review after the first result,
+accept none: each stays `pending` or `quarantined`. Start offers the review after the first result,
 whose smoke run is the probe that finds the third kind.
 
 **Only a human may set `review.status: accepted`, and `review.by` must be that
 human's name** — never the generator, an agent or a delegate's relay
 (owner not in this session: label-lifecycle.md).
-Everything the generator produces starts `pending`. **Never derive an
+Everything the generator produces starts `pending` or `quarantined`. **Never derive an
 expectation by reading the app's source**, and prefer probing the app BEFORE
 labeling.
 
@@ -245,7 +248,7 @@ open a sealed one: the validator's `gating_unreviewed` names it for the
 generator to fix.
 
 The handover says how many cases gate. **No reviewer** (headless, or
-told not to ask): every case stays `pending` and `gating: false`; say so
+told not to ask): nothing is accepted, all stay `gating: false`; say so
 last in the handover and under a free-text `review:` key in `dataset.yaml`: "N cases, 0 accepted: this
 suite cannot fail a build until a human accepts cases and flips `gating`."
 (The validator's `nothing_gates`.) Never edit a warning away without
@@ -258,7 +261,7 @@ The four legal values of `split` are exactly `full`, `smoke`, `holdout`,
 on that.
 
 - `full`: every case outside the holdout — reviewed, or on a first session
-  still `pending` (`smoke` too) until the review.
+  unreviewed (`smoke` too).
 - `smoke` (~1/3 of full, floor 5): diversity-selected to maximize spread across
   grid cells and phrasings, never random. Used by everyday runs and hooks.
 - `holdout` (20% of the suite after this addition — suite-sizing.md; under
@@ -309,7 +312,7 @@ splits: { full: 12, smoke: 5 }
 coverage_grid:
   by_unit:
     billing: { total: 4, MFT: 3, INV: 1 }   # outside the holdout: `total`, then test_type
-  rules: { plain-text: all, refund-cap: "judge-only" }   # all = every case
+  rules: { plain-text: [c-3f9a2c1d], refund-cap: "judge-only" }
 ```
 
 ## 5. Suite adequacy (periodic, not per-generate)
