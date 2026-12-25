@@ -161,9 +161,8 @@ invocation:
   # text; assert the text before it (case-format.md). runner-contract.md §4
   # item 2b.
   # sse: {protocol: ag-ui}       # | {protocol: data-path, text_path: a.b, done: "[DONE]"}
-  timeout_s: 60
-  max_concurrency: 1           # serial. > 1 is REFUSED (exit 2), never
-                               # silently serialized.
+  timeout_s: 60                # whole call, stream included
+  max_concurrency: 1           # serial; > 1 is refused
   # rate_limit: {requests: 20, window_s: 600}  # and/or min_interval_s;
   # paces every call (runner-contract.md §7)
 

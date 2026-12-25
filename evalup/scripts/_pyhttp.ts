@@ -11,7 +11,8 @@
 //   2. urllib.parse: urlsplit, urlparse, urlunsplit, urlunparse, urljoin, quote, unquote and the _split* helpers.
 //   3. The socket: socket.create_connection, SSLContext.wrap_socket and the buffered `makefile("rb")` reader,
 //      with Python's timeouts (per operation on connect, the handshake and each read; one total deadline per
-//      sendall).
+//      sendall). Python has nothing over them all, so a server that sends a byte now and then holds a call open
+//      for ever: `CallLimits` (no Python twin, #305) adds one deadline and one size for the whole call.
 //   4. http.client: the email.feedparser header rules (compat32), HTTPMessage, HTTPResponse (the reader),
 //      HTTPConnection / HTTPSConnection (the request writer, and the CONNECT tunnel).
 //   5. urllib.request: Request, the proxy environment, and the default opener's handlers (ProxyHandler,
@@ -732,7 +733,32 @@ export function insecureContext(): SSLContext {
   return { checkHostname: false, verifyMode: "none" };
 }
 
+/** What a whole urlopen may use, its name lookup, redirects and body included: `deadline` on the monotonic clock,
+ * and `maxBytes` read from any one connection (headers and framing included). Null: no limit. */
+export interface CallLimits {
+  deadline: number | null;
+  maxBytes: number | null;
+}
+const NO_LIMITS: CallLimits = { deadline: null, maxBytes: null };
+
+/** The reply is past CallLimits.maxBytes. An OSError, so every caller that handles a failed read handles it. */
+export class ResponseTooLarge extends PyOSError {
+  override name = "ResponseTooLarge";
+}
+
+/** The milliseconds an operation begun at `started` may still wait: what is left of its own timeout or of the call's
+ * deadline, whichever is less. Null: for ever. */
+function msLeft(timeout: Timeout, started: number, limits: CallLimits): number | null {
+  const now = monotonic();
+  const own = timeout === null ? Infinity : timeout - (now - started);
+  const all = limits.deadline === null ? Infinity : limits.deadline - now;
+  const left = Math.min(own, all);
+  return left === Infinity ? null : left * 1000;
+}
+
 class PySocket {
+  /** Bytes read from the peer so far, taken or not. */
+  private received = 0;
   private chunks: Buffer[] = [];
   private size = 0;
   private eof = false;
@@ -740,12 +766,14 @@ class PySocket {
   private wake: (() => void) | null = null;
   readonly secure: boolean;
   timeout: Timeout;
+  readonly limits: CallLimits;
   sock: net.Socket;
   /** The TCP socket that holds the event loop: `sock` itself, or the one under a TLS relay. */
   private handle: net.Socket;
 
-  constructor(sock: net.Socket, timeout: Timeout, secure: boolean, handle: net.Socket = sock) {
+  constructor(sock: net.Socket, timeout: Timeout, secure: boolean, limits: CallLimits, handle: net.Socket = sock) {
     this.sock = sock;
+    this.limits = limits;
     this.handle = handle;
     this.timeout = timeout;
     this.secure = secure;
@@ -753,6 +781,7 @@ class PySocket {
     sock.on("data", (chunk: Buffer) => {
       this.chunks.push(chunk);
       this.size += chunk.length;
+      this.received += chunk.length;
       this.notify();
     });
     sock.on("end", () => {
@@ -797,9 +826,15 @@ class PySocket {
     return osError(this.error);
   }
 
+  private checkSize(): void {
+    const max = this.limits.maxBytes;
+    if (max !== null && this.received > max) throw new ResponseTooLarge(`the reply is larger than ${max} bytes`);
+  }
+
   /** One recv(): wait (with the timeout) for bytes beyond those buffered; false at EOF. Raises the socket's
    * error once the bytes that came before it are buffered. */
   async fill(): Promise<boolean> {
+    this.checkSize();
     // sock_call_ex: one deadline per recv(), the remaining time kept across a wake that brings nothing new.
     const started = monotonic();
     const before = this.size;
@@ -811,11 +846,12 @@ class PySocket {
         throw this.readError();
       }
       if (this.eof) return false;
-      const left = this.timeout === null ? null : (this.timeout - (monotonic() - started)) * 1000;
+      const left = msLeft(this.timeout, started, this.limits);
       if ((left !== null && left <= 0) || (await this.waitEvent(left))) {
         throw new TimeoutError(this.secure ? "The read operation timed out" : "timed out");
       }
     }
+    this.checkSize();
     return true;
   }
 
@@ -887,7 +923,7 @@ class PySocket {
         // takes a sendall that fits its buffer: waiting a loop turn for the callback would open a gap between
         // the head and the body that Python does not have (a server reading the head alone then resets).
         if (offset >= data.length && (pending === 0 || drained)) break;
-        const left = this.timeout === null ? null : (this.timeout - (monotonic() - started)) * 1000;
+        const left = msLeft(this.timeout, started, this.limits);
         if (left !== null && left <= 0) {
           throw new TimeoutError(this.secure ? "The write operation timed out" : "timed out");
         }
@@ -976,6 +1012,19 @@ function longTimeout(fn: () => void, ms: number): { clear(): void } {
   return { clear: () => clearTimeout(handle) };
 }
 
+/** `work`, or TimeoutError at the deadline. What was awaited is abandoned: a name lookup cannot be cancelled. */
+async function byDeadline<T>(work: Promise<T>, limits: CallLimits): Promise<T> {
+  const left = msLeft(null, 0, limits);
+  if (left === null) return work;
+  const late = Promise.withResolvers<never>();
+  const timer = longTimeout(() => late.reject(new TimeoutError("timed out")), left);
+  try {
+    return await Promise.race([work, late.promise]);
+  } finally {
+    timer.clear();
+  }
+}
+
 /** One connect() with the socket's timeout. */
 function connectOne(address: string, family: number, port: number, timeout: Timeout): Promise<net.Socket> {
   return new Promise((resolve, reject) => {
@@ -1000,12 +1049,18 @@ function connectOne(address: string, family: number, port: number, timeout: Time
   });
 }
 
-/** socket.create_connection((host, port), timeout): each address in turn; the last error if none connects. */
-async function createConnection(host: string, port: number | bigint, timeout: Timeout): Promise<PySocket> {
+/** socket.create_connection((host, port), timeout): each address in turn; the last error if none connects. Under a
+ * deadline an address gets an even share of the time left, so one that swallows the connection (a dead IPv6 route)
+ * leaves the next its turn, as Python's own timeout for each did. */
+async function createConnection(host: string, port: number | bigint, timeout: Timeout, limits: CallLimits): Promise<PySocket> {
   let last: unknown = null;
-  for (const { address, family } of await getaddrinfo(host, port)) {
+  const addresses = await byDeadline(getaddrinfo(host, port), limits);
+  for (const [i, { address, family }] of addresses.entries()) {
+    const left = msLeft(null, 0, limits);
+    const share = left === null ? null : left / 1000 / (addresses.length - i);
+    const wait = share === null ? timeout : timeout === null ? share : Math.min(timeout, share);
     try {
-      return new PySocket(await connectOne(address, family, Number(port), timeout), timeout, false);
+      return new PySocket(await connectOne(address, family, Number(port), wait), timeout, false, limits);
     } catch (err) {
       last = err;
     }
@@ -1254,13 +1309,11 @@ async function wrapSocket(raw: PySocket, context: SSLContext, serverHostname: st
     onPlain = fail;
     const secure = tls.connect(options);
     plain.ref();
+    const wait = msLeft(raw.timeout, monotonic(), raw.limits);
     const timer =
-      raw.timeout === null
+      wait === null
         ? null
-        : longTimeout(
-            () => fail(new TimeoutError("_ssl.c:999: The handshake operation timed out"), false),
-            raw.timeout * 1000,
-          );
+        : longTimeout(() => fail(new TimeoutError("_ssl.c:999: The handshake operation timed out"), false), wait);
     secure.once("secureConnect", () => {
       // A secureConnect with no cipher is a handshake that failed: what follows (a FIN, an error, the close)
       // says how; the timer still runs.
@@ -1271,7 +1324,7 @@ async function wrapSocket(raw: PySocket, context: SSLContext, serverHostname: st
       secure.removeAllListeners("error");
       secure.removeAllListeners("close");
       plain.unref();
-      resolve(new PySocket(secure, raw.timeout, true, plain));
+      resolve(new PySocket(secure, raw.timeout, true, raw.limits, plain));
     });
     secure.on("error", (err) => fail(sslError(err, serverHostname), (errCode(err) ?? "") in OS_ERROR_CLASS));
     secure.once("close", () => fail(new SSLError(UNEXPECTED_EOF, 8), true));
@@ -1614,6 +1667,10 @@ export class HTTPResponse {
     if (status === 204 || status === 304 || (status >= 100 && status < 200) || this.method === "HEAD") {
       this.length = 0n;
     }
+    const max = this.fp?.sock.limits.maxBytes ?? null;
+    if (max !== null && this.length !== null && this.length > max) {
+      throw new ResponseTooLarge(`the reply declares ${this.length} bytes, more than ${max}`);
+    }
   }
 
   private closeConn(): void {
@@ -1803,6 +1860,7 @@ export class HTTPConnection {
   host: string;
   port: number | bigint;
   timeout: Timeout;
+  limits: CallLimits;
   sock: PySocket | null = null;
   protected buffer: Buffer[] = [];
   protected method: string | null = null;
@@ -1812,8 +1870,9 @@ export class HTTPConnection {
   protected defaultPort = HTTP_PORT;
   private state: "Idle" | "Request-started" | "Request-sent" = "Idle";
 
-  constructor(host: string, timeout: Timeout, defaultPort = HTTP_PORT) {
+  constructor(host: string, timeout: Timeout, limits: CallLimits, defaultPort = HTTP_PORT) {
     this.timeout = timeout;
+    this.limits = limits;
     this.defaultPort = defaultPort;
     [this.host, this.port] = this.getHostport(host, null);
     this.validateHost(this.host);
@@ -1884,7 +1943,7 @@ export class HTTPConnection {
     // Not ported: Python's setsockopt(TCP_NODELAY) right after connect raises EINVAL (transport) on macOS when
     // the connection was reset in between (a full accept queue), a race in Python itself (the harness's
     // backlog-full case is connection in most runs on both sides); here noDelay is a connect option.
-    this.sock = await createConnection(this.host, this.port, this.timeout);
+    this.sock = await createConnection(this.host, this.port, this.timeout, this.limits);
     if (this.tunnelHost) await this.tunnel();
   }
 
@@ -2035,8 +2094,8 @@ export class HTTPConnection {
 export class HTTPSConnection extends HTTPConnection {
   private context: SSLContext;
 
-  constructor(host: string, timeout: Timeout, context: SSLContext | null) {
-    super(host, timeout, HTTPS_PORT);
+  constructor(host: string, timeout: Timeout, limits: CallLimits, context: SSLContext | null) {
+    super(host, timeout, limits, HTTPS_PORT);
     // With no context, http.client makes the default one and asks for ALPN http/1.1.
     this.context = context ?? { ...createDefaultContext(), alpn: ["http/1.1"] };
   }
@@ -2249,6 +2308,7 @@ interface Opener {
   context: SSLContext | null;
   proxies: Map<string, string>;
   redirects: Redirect[];
+  limits: CallLimits;
 }
 
 /** One redirect a request met: what was asked, and where the reply pointed. */
@@ -2320,7 +2380,9 @@ function doRequest(request: Request): Request {
 async function doOpen(opener: Opener, secure: boolean, req: Request): Promise<HTTPResponse> {
   const host = req.host;
   if (!host) throw new URLError("no host given");
-  const h = secure ? new HTTPSConnection(host, req.timeout, opener.context) : new HTTPConnection(host, req.timeout);
+  const h = secure
+    ? new HTTPSConnection(host, req.timeout, opener.limits, opener.context)
+    : new HTTPConnection(host, req.timeout, opener.limits);
   const merged = new Map(req.unredirectedHdrs);
   for (const [k, v] of req.headers) if (!merged.has(k)) merged.set(k, v);
   merged.set("Connection", "close");
@@ -2472,13 +2534,16 @@ async function open(opener: Opener, req: Request, timeout: Timeout): Promise<HTT
 
 /** urllib.request.urlopen(url, data=None, timeout, context=None). An HTTPError is a reply (a status); any
  * other failure is raised as Python raises it. The response's body is read with `await response.read()`. A redirect
- * is followed only within the request's origin; each one met is appended to `redirects`. */
+ * is followed only within the request's origin; each one met is appended to `redirects`. `timeout` bounds each socket
+ * operation, as Python's does; `limits` bounds the call, the reading of the response's body included. */
 export async function urlopen(
   url: string | Request,
-  opts: { data?: Buffer | null; timeout?: Timeout; context?: SSLContext | null; redirects?: Redirect[] } = {},
+  opts: { data?: Buffer | null; timeout?: Timeout; context?: SSLContext | null; redirects?: Redirect[];
+    limits?: CallLimits } = {},
 ): Promise<HTTPResponse> {
   const opener: Opener = {
     context: opts.context ?? null, proxies: getproxiesEnvironment(), redirects: opts.redirects ?? [],
+    limits: opts.limits ?? NO_LIMITS,
   };
   let req: Request;
   if (typeof url === "string") {

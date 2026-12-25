@@ -91,9 +91,11 @@ import { SECRET_HEADER_RE, literalSecrets } from "./_secrets.ts";
 import { TRUST_ENV, UNTRUSTED, approveCommand, isApproved, reach } from "./_trust.ts";
 import {
   ConnectionError,
+  ConnectionRefusedError,
   HTTPError,
   IncompleteRead,
   Request,
+  ResponseTooLarge,
   type Redirect,
   type SSLContext,
   TimeoutError,
@@ -1334,9 +1336,31 @@ export function retryWait(declared: unknown, result: Obj | null): unknown {
   return pyLess(declared, capped) ? capped : declared;
 }
 
+/** After "[Errno 61] Connection refused" (#313). The address is not in it: it may come from a ${REF}, and an error is
+ * recorded as it is. */
+export const REFUSED_HINT = ": nothing is listening there. Is the app running, and is invocation.base_url its address?";
+
+/** The most evalup reads of one reply, its headers and chunk framing included (#305): 64 MiB, what it reads of a trace
+ * (_jaeger.MAX_BYTES). A chat reply is a few KiB and a long tool-calling stream a few MiB; without a limit, a 600 MB
+ * reply took 920 MB of memory. */
+export const RESPONSE_CAP_BYTES = 64 * 1024 * 1024;
+
+/** A call past timeout_s, which is one deadline over all of it, and how far it had got. gate.ts shows the text up to
+ * the colon when the app's data may be personal. */
+function timedOut(timeout: unknown, stage: "connect" | "headers" | "body"): TransportError {
+  return new TransportError("timeout", `timed out after ${pyStr(timeout)}s: ` + {
+    connect: "the app did not accept the connection and the request in that time",
+    headers: "the app had not answered in that time",
+    body: "the app had not finished its reply. timeout_s covers the whole call, so a slow stream needs a larger one",
+  }[stage]);
+}
+
 /** transport_kind: (kind, message) for a failure while reading a reply. */
 export function transportKind(exc: Error): [string, string] {
   let kind: string;
+  if (exc instanceof ResponseTooLarge) {
+    return ["transport", `${exc.message} (${RESPONSE_CAP_BYTES / 1024 / 1024} MiB), the most evalup reads of one reply`];
+  }
   if (exc instanceof TimeoutError) kind = "timeout";
   else if (exc instanceof ConnectionError || exc instanceof IncompleteRead) kind = "connection";
   else kind = "transport";
@@ -1439,12 +1463,15 @@ export async function sendHttp(url: string, method: string, headers: PyDict<unkn
   const responseHeaders = new PyDict<unknown>();
   let setCookies: string[];
   const redirects: Redirect[] = [];
+  let stage: "headers" | "body" = "headers";
   try {
     // socket.settimeout's checks happen inside urlopen (create_connection), and what they raise is not an OSError,
     // so it leaves send_http as it came.
     const seconds = pySocketTimeout(timeout);
     const response = await interruptible(urlopen(request,
-      { timeout: seconds, context: sslContext(insecure), redirects }));
+      { timeout: seconds, context: sslContext(insecure), redirects,
+        limits: { deadline: seconds === null ? null : monotonic() + seconds, maxBytes: RESPONSE_CAP_BYTES } }));
+    stage = "body";
     try {
       status = response.getcode();
       raw = await interruptible(response.read());
@@ -1459,6 +1486,7 @@ export async function sendHttp(url: string, method: string, headers: PyDict<unkn
       try {
         raw = await interruptible(e.read());
       } catch (readExc) {
+        if (readExc instanceof TimeoutError) throw timedOut(timeout, "body");
         if (isHTTPException(readExc) || readExc instanceof PyOSError) {
           throw new TransportError(...transportKind(readExc as Error));
         }
@@ -1467,14 +1495,17 @@ export async function sendHttp(url: string, method: string, headers: PyDict<unkn
       for (const [k, v] of e.headers.items()) responseHeaders.set(k, v);
       setCookies = e.headers.getAll("Set-Cookie") ?? [];
     } else if (e instanceof TimeoutError) {
-      throw new TransportError("timeout", `timed out after ${pyStr(timeout)}s: ${e.message}`);
+      throw timedOut(timeout, stage);
+    } else if (e instanceof ResponseTooLarge) {
+      throw new TransportError(...transportKind(e));
     } else if (e instanceof ConnectionError) {
       throw new TransportError("connection", e.message);
     } else if (e instanceof URLError) {
       const reason = e.reason;
-      const kind = reason instanceof TimeoutError ? "timeout" : reason instanceof ConnectionError ? "connection"
-        : "transport";
-      throw new TransportError(kind, reason instanceof Error ? reason.message : pyStr(reason));
+      if (reason instanceof TimeoutError) throw timedOut(timeout, "connect");
+      const kind = reason instanceof ConnectionError ? "connection" : "transport";
+      throw new TransportError(kind, (reason instanceof Error ? reason.message : pyStr(reason)) +
+        (reason instanceof ConnectionRefusedError ? REFUSED_HINT : ""));
     } else if (isHTTPException(e)) {
       throw new TransportError(...transportKind(e as Error));
     } else if (e instanceof PyOSError) {
@@ -6327,7 +6358,7 @@ export async function main(argv: string[]): Promise<number> {
   });
   ap.addArgument("--timeout", {
     type: "float", metavar: "SECONDS",
-    help: "with --probe: the request timeout (default: the adapter's invocation.timeout_s, else 60)",
+    help: "with --probe: the deadline for the whole request, its reply included (default: the adapter's invocation.timeout_s, else 60)",
   });
   ap.addArgument("--verify", {
     metavar: "DIR",

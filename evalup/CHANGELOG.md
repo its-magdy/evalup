@@ -110,6 +110,16 @@ says when a release bumps it.
   case an `infra_error` with its reason, printed as a WARNING, and the cases
   after it run. A run that stopped this way under 0.6.0 can be resumed. No
   case that got a verdict before gets another one.
+- **`timeout_s` now ends a call that never ends** (#305). It bounded each
+  socket read, so a server sending a byte or an SSE `: ping` now and then held
+  a run open for ever. It is now one deadline over the whole http call:
+  connect, headers, body, and any redirect. A reply is read up to 64 MiB.
+  Past either, the call fails as a timeout always did (retried, then
+  `infra_error`) and says why. **If your app streams for longer than
+  `timeout_s` (60 s unless `invocation.timeout_s` sets it), raise it**: such a
+  call used to pass while no single gap was that long. Exec mode already
+  worked this way.
+- **"Connection refused" asks whether the app is running** (part of #313).
 
 ## [0.6.0] — 2026-12-25
 

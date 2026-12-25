@@ -126,9 +126,8 @@ each with a fresh `<uuid>` (L2492, L2674).
    which is not a `TransportError`, so L2515 and L2719 do not retry it as
    infra. Retry and turn-delay sleeps (L2534, L2805, L2694) wait on the
    close event, and a worker checks `closed` before each turn and each
-   `run_scorer` (`score_layers` L3202-3262). `timeout_s` bounds each socket
-   operation, not the call (L1176-1179), so a join takes the in-flight
-   call's own duration plus one `scorer_timeout_s`. The case thread then
+   `run_scorer` (`score_layers` L3202-3262). `timeout_s` bounds the whole
+   call (#305), so a join takes at most that plus one `scorer_timeout_s`. The case thread then
    re-raises the `KeyboardInterrupt` or the first non-`PacerClosed`
    exception, never "internal error: PacerClosed" (L5129-5133).
 

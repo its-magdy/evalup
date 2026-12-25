@@ -4,8 +4,6 @@ The spec of `scripts/run_cases.ts` (tests: `tests-ts/run_cases*.test.ts`). Where
 this file and the code disagree, **this file is right** and the code is the
 bug. It holds rules only; the reasons are in its git history.
 
-Two constraints hold throughout:
-
 1. **The runner shells out to the existing scorers and reimplements no
    scoring.** It materializes each scorer's inputs, invokes it, and records
    its output verbatim.
@@ -36,15 +34,15 @@ run_cases.ts --probe --adapter <state>/adapter.yaml --message "<text>"
 | `--not-before TIME` | start no earlier than TIME (ISO 8601 with a UTC offset — `Z`, `+HH:MM` or `+HHMM`, any fraction ignored — at most 24 h + 5 s ahead; else exit 2). The runner waits after plan validation and the `--out` check, before pre-flight, **writing nothing**: killed while waiting, it leaves no run. `started_at` is the wait's end. With `--dry-run`: no wait, and the report adds `not_before` and `start_wait_s`. `wait_run.ts` treats an absent `--out` as `not_started` (exit 3) unless `ps` shows no runner naming it. |
 | `--cost-from PATH` | `--dry-run` only (else exit 2): a run's `score_cost.ts` output. The report's `estimate` always carries `messages`, `messages_max` and `models` (`manifest_extra.app.model`, or the cost file's); `usd`, `usd_max` and `usd_per_message` only when that run is `priced`: its `cost.all_repeats.usd` over `messages_with_usage` when `priced` (#129), else its `cost.usd` over the messages its priced cases sent (a case whose trajectories `score_cost.ts` would price; a conversation counts its `turns_sent`), × this plan's messages (`rate_basis`). Else null; no price is assumed. A rate from another k is caveated in `note`. |
 | `--baseline-verdicts PATH` | a previous run's `verdicts_for_stats.jsonl`. Shells out to `stats.ts` after scoring and writes `comparison.json` (§5.6). |
-| `--probe` | send **one** request through the adapter and print what came back; no plan, no scoring, no writes (§1.1). Runs alone, with `--adapter` and `--message`, plus optional `--insecure-tls` and `--timeout`, which are probe-only flags. |
+| `--probe` | send **one** request through the adapter and print what came back; no plan, no scoring, no writes (§1.1). Runs alone, with `--adapter` and `--message`, plus optional `--insecure-tls` and `--timeout`. |
 | `--version` | `evalup harness <HARNESS_VERSION> (scoring <SCORING_VERSION>)`, as every scorer prints. |
 
 There are no other flags. Mode, k, filters, and selection are **already
 resolved** in the plan, and a run does not read `adapter.yaml`,
-`profile.yaml`, or `datasets/**` off disk (`--probe` is the one mode that
-reads an adapter, and it is not a run).
+`profile.yaml`, or `datasets/**` off disk (only `--probe`
+reads an adapter).
 
-### 1.1 `--probe`: discover's live check (#49)
+### 1.1 `--probe` (#49)
 
 Env refs, `cookie_env` and `token_env` are resolved by the runner (§3), never
 in a shell command.
@@ -147,7 +145,7 @@ keys are a hard error (exit 2).
   },
 
   "execution": {
-    "timeout_s": 120,                 // per app call; default: adapter invocation.timeout_s
+    "timeout_s": 120,                 // one deadline per app call (§7); default: adapter invocation.timeout_s
     "max_attempts": 3,                // total attempts per repeat, including the first (§7)
     "backoff_s": [1, 4],              // waits before attempts 2 and 3; len == max_attempts-1
     "infra_rate_abort": 0.25,         // abort the run when infra verdicts exceed this share of attempted cases
@@ -228,7 +226,7 @@ beyond the health check.
    exits 3 with `runner v1 implements invocation.mode: http and exec only
    (got: …)`. **`function` was removed in 0.5.0**: `mode: function`, or an
    `entrypoint` key, exits 3 before any other invocation check, pointing at
-   exec. `manifest.invocation.timeout_enforced` is always `true`.
+   exec.
 2a. **Approval**: requests, a command or env names the user has not approved
    (`scripts/_trust.ts`) exit 3 with `untrusted_adapter:
    {would, approve}`, unless `EVALUP_TRUST_ADAPTER=1`, before any
@@ -830,9 +828,9 @@ running total is its line count. Nothing here resets it: a reseal
 seal's count starts at zero.
 
 The append happens once, at pre-flight, before the first case — a run that
-aborts halfway has still spent its look. `--resume` does not append again:
+aborts has spent its look. `--resume` does not append again:
 the ledger holds one row per run id, and a resume appends only when that run
-id has none (a first attempt that died before its append).
+id has none.
 
 ---
 
@@ -874,6 +872,7 @@ shows it.
 | Condition | Handling |
 |---|---|
 | connection error, timeout, HTTP 429, HTTP 5xx, a crashed command | retry up to `max_attempts` with `backoff_s` (a 429/503 `Retry-After: <seconds>` longer than the declared wait is honored, capped at 60s); on exhaustion → `infra_error`, `retry_count` recorded in `response.json` — whatever `expect.http.status` says. When every attempt of every repeat got the same 5xx and body (≥ 2 attempts in all), `verdict.json` carries `repeated_5xx: {status, attempts}` and `summary.repeated_5xx` counts the case: still infra, but possibly the app's own error. Flagged, never rescored |
+| a call past `timeout_s`, or a reply past 64 MiB (headers included) | the connection is closed; retried and classed as the row above, not `crashed`. `timeout_s` is one deadline over the whole call, name lookup to last byte, redirects included, anew per attempt; pacing and backoff are outside it (exec: §4 item 2d) |
 | a redirect | followed only within the request's scheme, host and port; elsewhere the 3xx is the reply (health check and trace backend too). `response.json` lists each in `redirects` |
 | HTTP 4xx other than 429 | **not** retried — it is a response. When every request of every repeat (every turn, for a conversation) got the same 4xx, `verdict.json` carries `same_4xx: <status>`; when every case the app answered (not `skipped` or `infra_error`), canaries included, carries the same one (≥ 2 cases), `summary.uniform_4xx` is `{status, cases}` and the runner's closing line and `gate.ts` say so; a failing canary's abort message names its `same_4xx`. Flagged, never rescored (#50) |
 | any other exception while a case runs | `infra_error`, not retried, and the run goes on: the reason is in `response.json`'s `error`, on every applicable layer and in a WARNING on stderr, the traceback in `run.log`. Every repeat is recorded so, with no reply kept (`status` null; a conversation's `turns_sent` 0). A refusal, an abort, a Ctrl-C or an OS error (a full disk) still ends the run |
@@ -963,13 +962,12 @@ trace-dependent layer of the case (`TRAJECTORY_LAYERS`, `loops` included) is
 `unscorable` with that reason, and the turn read with the shared id reads no
 trace for routing or `result_from_tool` either.
 
-**One conversation is one case** for every count, denominator, interval and
-gate (§10).
+**One conversation is one case** for every count and gate (§10).
 `latency_s` is the sum over the sent turns. `memory: user` in the block means
 the app's memory outlives a session, so any case may see an earlier one;
 `results.json.memory` says so; nothing resets it.
 
-**Abort conditions, mid-run:**
+**Aborts:**
 
 - A **canary** scoring wrong → stop immediately, exit 4. Everything completed so
   far stays on disk and finalize (§9) still runs, and `results.json`
@@ -1287,8 +1285,7 @@ inside `summary.holdout` as counts. `verdicts.jsonl` does carry it.
 **Precedence when more than one applies:** 6 outranks everything, then 4/5,
 then 7.
 
-Like the scorers, the runner prints `{"error": "..."}` as JSON **on stdout**
-for every non-zero exit.
+Every non-zero exit prints `{"error": "..."}` as JSON **on stdout**.
 
 `--probe` exits 0, 1, 2, 3 or 8 (§1.1).
 

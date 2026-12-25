@@ -8,6 +8,7 @@ tests-ts/argparse.test.ts
 tests-ts/authz.test.ts
 tests-ts/bin.test.ts
 tests-ts/business_rules.test.ts
+tests-ts/call_deadline.test.ts
 tests-ts/ci_template.test.ts
 tests-ts/common.test.ts
 tests-ts/context_budget.test.ts
