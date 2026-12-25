@@ -122,7 +122,7 @@ describe("run", () => {
 });
 
 describe("input the child does not read (#363)", () => {
-  // Past the pipe's buffer, so the write is still pending when the child exits: EPIPE every time, not as a race.
+  // Past the pipe's buffer, so the write is still pending when the child exits: nearly every run meets EPIPE.
   const big = "x".repeat(1_000_000);
 
   test("a child that exits without reading its stdin", async () => {
@@ -178,7 +178,7 @@ test("inner", async () => {
   expect((await run(["/bin/cat"], { input: "x" })).code).toBe(0);
 });
 `);
-      const inner = (code: string) => run([BUN, "test", file], { cwd: dir, env: { WRITE_ERROR: code }, timeoutS: 20 });
+      const inner = (code: string) => run([BUN, "test", file], { cwd: dir, env: { WRITE_ERROR: code, FORCE_COLOR: null }, timeoutS: 20 });
       const eio = await inner("EIO");
       expect(eio.stderr).toContain('code: "EIO"');
       expect(eio.stderr).toContain("(fail) inner");
