@@ -113,12 +113,14 @@ describe("TestTemplateLoads", () => {
   test("the written recipes validate against the adapter too", () => {
     for (const [path, doc] of [[join(ROOT, "README.md"), "$work/converted.json"],
       [join(ROOT, "skills", "run", "references", "ci-gate.md"), ".evalup/work/converted.json"]] as const) {
-      const blocks = readText(path).split("```").filter((b) => b.startsWith("bash\n") && b.includes("validate-cases --cases"));
-      assertEqual(blocks.length, 1, path);
-      const call = (blocks[0] as string).replaceAll("\\\n", " ").split("\n").find((l) => l.includes("validate-cases")) as string;
-      for (const flag of ["--cases", "--capabilities", "--profile", "--adapter"]) {
-        const quoted = doc.startsWith("$") ? `"${doc}"` : doc;
-        assertIn(`${flag} ${quoted}`, call, path);
+      const lines = readText(path).replace(/\\\n\s*/g, "").split("\n");
+      const calls = lines.filter((l) => /^\S*evalup"? validate-cases .*converted\.json/.test(l));
+      assertGreaterEqual(calls.length, 1, path);
+      for (const call of calls) {
+        for (const flag of ["--cases", "--capabilities", "--profile", "--adapter"]) {
+          assertIn(`${flag} ${doc}`, call.replaceAll('"', ""), path);
+        }
+        assertNotIn("||", call, path);
       }
     }
   });
