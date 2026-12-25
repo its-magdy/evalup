@@ -558,12 +558,22 @@ export function fromCaseDir(verdict: Dict, caseDir: PPath): Dict {
 
 /** TypeScript only: each turns/<t>/ in order, as fromCaseDir reads a case. */
 function conversationTurns(dir: PPath): Dict[] {
-  if (!dir.isDir()) return [];
-  return readdirSync(dir.toString())
-    .map((name) => [Number(name), name] as const)
-    .filter(([n]) => Number.isInteger(n) && n > 0)
-    .sort(([a], [b]) => a - b)
-    .map(([, name]) => fromCaseDir(asDict(sibling(dir.child(name), "verdict.json")), dir.child(name)));
+  let names: string[];
+  try {
+    names = readdirSync(dir.toString());
+  } catch {
+    return []; // absent or unreadable, as a sibling file may be; the page says how many turns are missing
+  }
+  return names
+    .filter((name) => String(Number(name)) === name && Number.isInteger(Number(name)) && Number(name) > 0)
+    .sort((a, b) => Number(a) - Number(b))
+    .map((name) => dir.child(name))
+    .filter((turn) => turn.isDir())
+    .map((turn) => {
+      const rec = fromCaseDir(asDict(sibling(turn, "verdict.json")), turn);
+      setdefault(rec, "turn", Number(turn.name));
+      return rec;
+    });
 }
 
 /** dict.setdefault(key, value), its result unused. */
@@ -721,8 +731,9 @@ function folded(label: string, text: string): string {
 }
 
 // Where chat apps put what the user said, the first match wins. A guess, so the request itself is always on the page.
-const MESSAGE_KEYS = ["variables", "messages", "message", "user_message", "userMessage", "prompt", "question", "input",
-  "query", "text", "content", "parts", "body", "data", "payload"] as const;
+// `prompt` comes late: beside a `question` it is usually the app's own.
+const MESSAGE_KEYS = ["messages", "message", "user_message", "userMessage", "question", "input", "variables", "query",
+  "prompt", "text", "content", "parts", "body", "data", "payload"] as const;
 
 /** TypeScript only: the user's (last) message in a request body, or null when it holds none this knows. */
 export function userMessage(request: unknown, depth = 0): string | null {
@@ -978,24 +989,26 @@ function renderRequest(rec: Dict): string {
 
 /** TypeScript only: every turn of a conversation, each as a case of its own. */
 function renderConversation(rec: Dict, turns: Dict[]): string {
-  const sent = get(rec, "turns_sent");
   const failed = get(rec, "failed_turn");
   const why = get(rec, "stop_reason");
-  const missing = isInt(sent) && toNumber(sent) !== turns.length
-    ? `<p class="note">${esc(sent)} turn(s) were sent, ${turns.length} are recorded.</p>`
-    : "";
+  const total = Math.max(turnsSent(rec), turns.length);
   const reason = truthy(why) ? why : truthy(failed) ? `turn ${pyStr(failed)}` : null; // the reason names its turn
   const stopped = reason === null ? "" : `<div class="callout" dir="auto">The conversation stopped at ${esc(reason)}</div>`;
   const blocks = turns.map((turn, i) => {
     const n = get(turn, "turn", i + 1);
     return (
-      `<section class="turn"><h3>Turn ${esc(n)} of ${turns.length} ${badge(get(turn, "verdict", "unscored"))}</h3>` +
+      `<section class="turn"><h3>Turn ${esc(n)} of ${total} ${badge(get(turn, "verdict", "unscored"))}</h3>` +
       `<div class="badges">${layerBadges(turn)}</div>${renderRequest(turn)}${renderFailedChecks(turn)}` +
       `<h4>What the app did</h4>${renderSpanTree(turn)}` +
       `<h4>Expected vs actual</h4>${renderDiffSection(turn)}</section>`
     );
   });
-  return stopped + missing + blocks.join("\n");
+  return stopped + blocks.join("\n");
+}
+
+function turnsSent(rec: Dict): number {
+  const sent = get(rec, "turns_sent");
+  return get(rec, "multi_turn") === true && isInt(sent) ? toNumber(sent) : 0;
 }
 
 /** render_failed_checks: why a layer failed, in the scorer's own words. */
@@ -1117,6 +1130,9 @@ function renderRecord(rec: Dict, idx: number): string {
   </header>
   ${surfaceHtml}
   ${offshapeHtml}
+  ${turnsSent(rec) > turns.length
+    ? `<p class="note">${turnsSent(rec)} turn(s) were sent, ${turns.length} can be read.</p>`
+    : ""}
   ${turns.length > 0 ? renderConversation(rec, turns) : renderSingle(rec)}
   <section>
     <h3>Time and cost</h3>
@@ -1263,7 +1279,8 @@ const JS = String.raw`
   }
 
   var filterMode = 'all';
-  var cur = 0;
+  var cur = 0;        // where the reviewer is in the list
+  var shown = null;   // the record in the pane, which every shortcut acts on
 
   var listEl = document.getElementById('trace-list');
   var mainEl = document.getElementById('main');
@@ -1311,25 +1328,33 @@ const JS = String.raw`
   }
 
   var storageOk = true;
+  var lastRead = cleanStore(null);
   function readStore() {
-    var saved = null;
-    try { saved = localStorage.getItem(STORE); } catch (e) { storageOk = false; }
-    try { return cleanStore(JSON.parse(saved || 'null')); }
-    catch (e) { return cleanStore(null); }
+    var saved;
+    try { saved = localStorage.getItem(STORE); }
+    catch (e) { storageOk = false; return cleanStore(lastRead); }
+    try { lastRead = cleanStore(JSON.parse(saved || 'null')); }
+    catch (e) { lastRead = cleanStore(null); }
+    return cleanStore(lastRead);
   }
-  var session = readStore();
+  // session is what is saved, plus the changes the browser refused to save.
   // Read again before each change, so two tabs on one run do not overwrite
-  // each other. When the browser refuses the write, this page's memory is all
-  // there is, and the page says so (renderStats).
+  // each other, and a refused change is tried again with the next one. A
+  // change may run more than once, each time on a fresh copy.
+  var refused = [];
+  var session;
+  function load() {
+    session = readStore();
+    refused.forEach(function (change) { change(session); });
+  }
+  load();
   function update(change) {
-    if (storageOk) {
-      var saved = readStore();
-      if (storageOk) session = saved;
-    }
-    change(session);
+    refused.push(change);
+    load();
     try {
       localStorage.setItem(STORE, JSON.stringify(session));
       storageOk = true;
+      refused = [];
     } catch (e) { storageOk = false; }
   }
 
@@ -1355,9 +1380,12 @@ const JS = String.raw`
 
   // Saved work that belongs to no record on this page: labels and notes whose
   // case now shows another answer, or is gone. With a record, that case's only
-  // (a case_id two records share names neither).
+  // (a case_id two records share names neither), and none once the case has a
+  // label for the answer it shows: they stay saved, so an undo of that label
+  // brings them back.
   function earlier(r) {
-    if (r && byCase[r.case_id] !== r) return [];
+    if (r && (byCase[r.case_id] !== r ||
+        session.labels.some(function (l) { return l.key === r.record_key; }))) return [];
     function mine(x) { return !r || x.case_id === String(r.case_id); }
     var out = session.labels.filter(function (l) {
       return !byKey[l.key] && !inFile[moment(l.case_id, l.ts)] && mine(l);
@@ -1379,6 +1407,13 @@ const JS = String.raw`
     if (session.drafts[r.record_key]) return session.drafts[r.record_key];
     var last = latest[r.trace_id] ? null : earlier(r).pop();
     return last && (last.critique || last.category) ? last : null;
+  }
+  // Whether that is more than the current label holds, or than nothing: an
+  // emptied box is remembered, but is a note only against a label's.
+  function hasNote(r) {
+    var d = draftOf(r);
+    var e = latest[r.trace_id] || {};
+    return !!d && (d.critique !== (e.critique || '') || d.category !== (e.category || ''));
   }
 
   // One line of the export. The ids are the record's own, so a restored label
@@ -1441,24 +1476,24 @@ const JS = String.raw`
     var top = listEl.scrollTop;  // emptying the list scrolls it back to 0
     var picked = null;
     listEl.innerHTML = '';
-    vis.forEach(function (r, i) {
+    vis.forEach(function (r) {
       var done = !!latest[r.trace_id];
-      var draft = !!draftOf(r);
       var div = document.createElement('div');
-      div.className = 'row' + (i === cur ? ' selected' : '');
+      div.className = 'row' + (r === shown ? ' selected' : '');
       div.innerHTML = '<span class="dot ' + (done ? 'done' : 'pending') +
           '"></span><bdi><b>' + escapeHtml(r.case_id) + '</b></bdi> ' +
           '<span class="badge ' + verdictClass(r.verdict) + '">' +
           escapeHtml(r.verdict || 'unscored') + '</span>' +
-          (draft ? '<span class="draft-mark">note, no label</span>' : '') +
+          (!hasNote(r) ? '' : '<span class="draft-mark">' +
+            (done ? 'note changed' : 'note, no label') + '</span>') +
           (r.user_message ? '<div class="msg" dir="auto">' + escapeHtml(r.user_message) + '</div>' : '') +
-          (r.conversation_turns ? '<span class="rid">' + r.conversation_turns.length + ' turns</span> ' : '') +
+          (r.turn_count ? '<span class="rid">' + r.turn_count + ' turns</span> ' : '') +
           // Without a trace id the page uses the case id for it: once is enough.
           (String(r.trace_id) === String(r.case_id) ? '' :
             '<span class="rid">trace ' + escapeHtml(r.trace_id) + '</span>');
-      div.addEventListener('click', function () { cur = i; render(); });
+      div.addEventListener('click', function () { show(r); });
       listEl.appendChild(div);
-      if (i === cur) picked = div;
+      if (r === shown) picked = div;
     });
     listEl.scrollTop = top;
     if (picked) {
@@ -1473,11 +1508,11 @@ const JS = String.raw`
 
   function renderStats() {
     var waiting = unexported().length;
-    var drafts = records.filter(function (r) { return draftOf(r); }).length;
+    var drafts = records.filter(function (r) { return hasNote(r); }).length;
     statEl.textContent = visible().length + ' / ' + records.length + ' cases shown, ' +
         Object.keys(latest).length + ' labelled' +
         (waiting ? ', ' + waiting + ' not exported' : '') +
-        (drafts ? ', ' + drafts + ' with a note but no label (not in the export)' : '') +
+        (drafts ? ', ' + drafts + ' with a note not recorded (not in the export)' : '') +
         (storageOk && (waiting || drafts) ? '; kept in this browser only' : '');
     saveStateEl.textContent = storageOk ? '' :
         'This browser is not saving your work. Export before you close or reload.';
@@ -1548,27 +1583,43 @@ const JS = String.raw`
                         infra_error: 'v-unscored', infra_incomplete: 'v-unscored' };
   function verdictClass(v) { return VERDICT_CLASS[v] || 'v-unscored'; }
 
-  var shownKey = null;
-  function render() {
-    var vis = visible();
-    if (cur >= vis.length) cur = Math.max(0, vis.length - 1);
-    renderList();
+  // The list can change under the pane: a label from another tab, or an undo,
+  // can take the shown case out of the filter. So the pane keeps its record,
+  // and only the reviewer's own move changes it.
+  function show(r) {
+    if (r !== shown) mainEl.scrollTop = 0;  // a new case starts at its top
+    shown = r;
+    relist();
     renderTaxonomy();
     renderUnmatched();
-    if (!vis.length) {
+    if (!r) {
       mainEl.innerHTML = '<p class="empty">No cases match this filter.</p>' +
           undoButton();
       wireUndo();
       return;
     }
-    var r = vis[cur];
-    if (shownKey !== r.record_key) mainEl.scrollTop = 0;  // a new case starts at its top
-    shownKey = r.record_key;
     mainEl.innerHTML = renderEarlier(r) + r.detail_html + buildAnnobar(r);
-    var shown = draftOf(r) || latest[r.trace_id] || {};
-    document.getElementById('critique').value = shown.critique || '';
-    document.getElementById('category').value = shown.category || '';
+    fillBoxes(r);
     wireAnnobar(r);
+  }
+  function fillBoxes(r) {
+    var noted = draftOf(r) || latest[r.trace_id] || {};
+    ['critique', 'category'].forEach(function (id) {
+      var box = document.getElementById(id);
+      var text = noted[id] || '';
+      if (box.value !== text) box.value = text;  // writing it moves the caret
+    });
+  }
+  function relist() {
+    var at = visible().indexOf(shown);
+    if (at !== -1) cur = at;
+    renderList();
+  }
+  // The case at the reviewer's place in the list.
+  function render() {
+    var vis = visible();
+    cur = Math.max(0, Math.min(cur, vis.length - 1));
+    show(vis[cur] || null);
   }
 
   function buildAnnobar(r) {
@@ -1598,14 +1649,14 @@ const JS = String.raw`
     var discard = document.getElementById('btn-discard');
     if (discard) discard.addEventListener('click', function () {
       update(function (s) { dropEarlier(s, r); });
-      render();
+      show(r);
     });
     renderDraftNote(r);
     wireUndo();
   }
 
   function renderDraftNote(r) {
-    document.getElementById('draft-note').textContent = !draftOf(r) ? '' :
+    document.getElementById('draft-note').textContent = !hasNote(r) ? '' :
         'Not recorded yet: press Pass or Fail to label this case with your note.';
   }
 
@@ -1615,15 +1666,13 @@ const JS = String.raw`
     var critique = document.getElementById('critique').value;
     var category = document.getElementById('category').value;
     var existing = latest[r.trace_id] || earlier(r).pop() || {};
-    var had = !!draftOf(r);
+    var same = critique === (existing.critique || '') && category === (existing.category || '');
+    var had = hasNote(r);
     update(function (s) {
-      if (critique === (existing.critique || '') && category === (existing.category || '')) {
-        delete s.drafts[r.record_key];
-      } else {
-        s.drafts[r.record_key] = { case_id: String(r.case_id), category: category, critique: critique };
-      }
+      if (same) delete s.drafts[r.record_key];
+      else s.drafts[r.record_key] = { case_id: String(r.case_id), category: category, critique: critique };
     });
-    if (had !== !!draftOf(r)) { renderList(); renderDraftNote(r); }
+    if (had !== hasNote(r)) { renderList(); renderDraftNote(r); }
     else { renderStats(); }
   }
 
@@ -1631,14 +1680,18 @@ const JS = String.raw`
     var critique = document.getElementById('critique').value;
     var category = document.getElementById('category').value;
     var reviewer = reviewerEl.value;
+    var ts = new Date().toISOString();
     update(function (s) {
       s.labels.push({ key: r.record_key, case_id: String(r.case_id), label: label,
-        category: category, critique: critique, reviewer: reviewer,
-        ts: new Date().toISOString(), exported: false });
-      delete s.drafts[r.record_key];
-      dropEarlier(s, r);
+        category: category, critique: critique, reviewer: reviewer, ts: ts,
+        exported: false });
+      // Another text there was typed in another tab: still waiting for a label.
+      var d = s.drafts[r.record_key];
+      if (d && d.critique === critique && d.category === category) delete s.drafts[r.record_key];
     });
     rebuild();
+    var at = visible().indexOf(r);
+    if (at !== -1) cur = at;
     // Under a filter that this annotation just excluded the record FROM
     // ("unannotated only"), the list has already shifted: cur now points at the
     // next trace, so advancing again steps over it. That would walk every
@@ -1647,13 +1700,14 @@ const JS = String.raw`
     // lost, but a time-boxed session ends up with a strided sample instead of
     // a prefix, which is a poor base for error analysis. Only advance when the
     // record is still there.
-    if (visible().indexOf(r) === -1) { render(); } else { goNext(); }
+    if (at === -1) { render(); } else { goNext(); }
   }
 
   // Undo takes back the newest label that is not exported yet, again and again,
   // also after a reload. An exported one may already be in the annotations file,
   // where taking it back here would change nothing: label the case again, and
-  // the later line wins. The note comes back as the case's draft.
+  // the later line wins. The note comes back as the case's draft, above a note
+  // already waiting there, so that neither is lost.
   function undoTarget() { return unexported().pop() || null; }
   function undo() {
     var l = undoTarget();
@@ -1663,14 +1717,23 @@ const JS = String.raw`
         var x = s.labels[i];
         if (x.key === l.key && x.ts === l.ts && x.label === l.label) { s.labels.splice(i, 1); break; }
       }
-      if (!s.drafts[l.key] && (l.critique || l.category)) {
-        s.drafts[l.key] = { case_id: l.case_id, category: l.category, critique: l.critique };
-      }
+      var d = s.drafts[l.key] || { category: '', critique: '' };
+      var both = { case_id: l.case_id, category: d.category || l.category,
+        critique: joinNotes(l, d) };
+      if (both.critique || both.category) s.drafts[l.key] = both;
+      else delete s.drafts[l.key];
     });
     rebuild();
-    var at = visible().indexOf(byKey[l.key]);
-    if (at !== -1) cur = at;
-    render();
+    show(byKey[l.key]);
+  }
+  function joinNotes(old, now) {
+    var before = old.critique;
+    if (old.category && now.category && old.category !== now.category) {
+      before = '[' + old.category + '] ' + before;
+    }
+    if (now.critique.indexOf(before) !== -1) return now.critique;
+    if (before.indexOf(now.critique) !== -1) return before;
+    return before + '\n' + now.critique;
   }
   function undoButton() {
     var l = undoTarget();
@@ -1685,18 +1748,20 @@ const JS = String.raw`
   function goNext(onlyUnannotated) {
     var vis = visible();
     if (!vis.length) return;
+    // When the shown case has left the list, the next one is already at cur.
+    var step = vis[cur] === shown ? 1 : 0;
     if (onlyUnannotated) {
-      for (var k = 1; k <= vis.length; k++) {
+      for (var k = step; k < vis.length + step; k++) {
         var idx = (cur + k) % vis.length;
         if (!latest[vis[idx].trace_id]) { cur = idx; render(); return; }
       }
       return;
     }
-    cur = Math.min(cur + 1, vis.length - 1);
+    cur += step;
     render();
   }
   function goPrev() {
-    cur = Math.max(cur - 1, 0);
+    cur -= 1;
     render();
   }
 
@@ -1714,20 +1779,22 @@ const JS = String.raw`
   // meantime still counts as not exported.
   function markExported(labels) {
     var sent = Object.create(null);
-    labels.forEach(function (l) { sent[JSON.stringify(l)] = true; });
+    function id(l) { return JSON.stringify([l.key, l.ts, l.label]); }
+    labels.forEach(function (l) { sent[id(l)] = true; });
     update(function (s) {
-      s.labels.forEach(function (l) { if (sent[JSON.stringify(l)]) l.exported = true; });
+      s.labels.forEach(function (l) { if (sent[id(l)]) l.exported = true; });
     });
-    render();
+    show(shown);
   }
   document.getElementById('copy-btn').addEventListener('click', function () {
     var labels = pageLabels();
     function fallback() {
-      exportEl.select();
-      if (document.execCommand('copy')) markExported(labels);
+      exportEl.select();  // takes the focus, where hotkeys are off
+      var copied = document.execCommand('copy');
+      exportEl.blur();
+      if (copied) markExported(labels);
       else saveStateEl.textContent = 'The browser refused the copy. Use Download instead.';
     }
-    exportEl.select();
     if (!navigator.clipboard) { fallback(); return; }
     navigator.clipboard.writeText(exportEl.value).then(function () { markExported(labels); }, fallback);
   });
@@ -1747,10 +1814,10 @@ const JS = String.raw`
     if (!window.confirm((waiting ? waiting + ' label(s) are NOT exported and will be lost.\n' : '') +
         'Delete the ' + session.labels.length + ' label(s) and ' + notes +
         ' unlabelled note(s) this browser keeps for this run? This cannot be undone.')) return;
-    session = cleanStore(null);
-    try { localStorage.removeItem(STORE); } catch (e) { storageOk = false; }
+    update(function (s) { s.labels = []; s.drafts = Object.create(null); });
+    if (storageOk) localStorage.removeItem(STORE);
     rebuild();
-    render();
+    show(shown);
   });
 
   window.addEventListener('beforeunload', function (e) {
@@ -1760,14 +1827,18 @@ const JS = String.raw`
     e.returnValue = '';  // older browsers ask only when this is set
   });
 
-  // Another tab on the same run changed the saved work.
+  // Another tab on the same run changed the saved work. Every keystroke here is
+  // already saved, so the boxes can take the shared text: typing over text this
+  // tab never showed would lose it.
   window.addEventListener('storage', function (e) {
     if (e.key !== STORE && e.key !== null) return;
-    session = readStore();
+    load();
     rebuild();
     var at = document.activeElement;
-    if (at && (at.id === 'critique' || at.id === 'category')) { renderList(); }
-    else { render(); }
+    if (at && (at.id === 'critique' || at.id === 'category')) {
+      relist(); renderTaxonomy(); fillBoxes(shown); renderDraftNote(shown);
+    }
+    else { show(shown); }
   });
 
   document.addEventListener('keydown', function (e) {
@@ -1784,8 +1855,7 @@ const JS = String.raw`
     else if (e.key === 'n') { goNext(true); }
     else if (e.key === 'p' || e.key === 'f') {
       // A held key repeats: one press, one label.
-      var r = e.repeat ? null : visible()[cur];
-      if (r) save(r, e.key === 'p' ? 'pass' : 'fail');
+      if (shown && !e.repeat) save(shown, e.key === 'p' ? 'pass' : 'fail');
     }
     else if (e.key === 'u') { if (!e.repeat) undo(); }
     else if (e.key === 'c' || e.key === '/') {
@@ -1987,8 +2057,9 @@ export function buildPage(records: Dict[], annotations: Dict[], title: string, s
     seen.set(hash, n);
     r.set("record_key", n === 1 ? hash : `${hash}-${n}`);
     // For the list, which shows one line of it.
-    const first = asDicts(get(r, "conversation_turns"))[0] ?? r;
-    const said = userMessage(get(first, "request"));
+    const turns = asDicts(get(r, "conversation_turns"));
+    r.set("turn_count", turns.length);
+    const said = userMessage(get(turns[0] ?? r, "request"));
     r.set("user_message", said === null ? null : cpSlice(said, null, 300));
     // Render BEFORE backfilling the ids, so a synthesized id is still flagged.
     r.set("detail_html", renderRecord(r, i));

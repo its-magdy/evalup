@@ -1,10 +1,10 @@
 // The review page as a reviewer uses it: its shipped script on a stub DOM (support/review_page.ts). #314: a note is
 // never lost, and no label is recorded that the reviewer did not give. #315: what the page shows of a case.
 import { beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tempDir } from "./fixtures/lane6-util.ts";
-import { main, userMessage } from "../scripts/build_review_viewer.ts";
+import { main, runKey, userMessage } from "../scripts/build_review_viewer.ts";
 import { pd } from "./support/runner.ts";
 import { useCleanups } from "./support/proc.ts";
 import { LIST, ROW, ReviewPage, Storage } from "./support/review_page.ts";
@@ -96,11 +96,11 @@ describe("notes and labels are kept", () => {
     p = open();
     expect([p.el("critique").value, p.el("category").value]).toEqual(["wrong total", "math"]);
     expect(p.rows[0]?.innerHTML).toContain("note, no label");
-    expect(p.stats).toContain("1 with a note but no label");
+    expect(p.stats).toContain("1 with a note not recorded");
     expect(p.exported).toEqual([]);
     p.key("f");
     expect(labels(p)).toEqual([["a", "fail", "wrong total"]]);
-    expect(p.stats).not.toContain("no label");
+    expect(p.stats).not.toContain("not recorded");
   });
 
   test("labels survive a reload, in the format the export always had", () => {
@@ -123,9 +123,11 @@ describe("notes and labels are kept", () => {
     p.key("f");
     p.key("k");
     p.type("critique", "xy");
-    expect(p.stats).toContain("no label");
+    expect(p.stats).toContain("1 with a note not recorded");
+    expect(p.rows[0]?.innerHTML).toContain("note changed");
     p.type("critique", "x");
-    expect(p.stats).not.toContain("no label");
+    expect(p.stats).not.toContain("not recorded");
+    expect(p.rows[0]?.innerHTML).not.toContain("draft-mark");
   });
 
   test("no answer of the app is stored", () => {
@@ -146,10 +148,75 @@ describe("notes and labels are kept", () => {
     expect(labels(two)).toEqual([["a", "fail", ""], ["b", "pass", ""]]);
     const key = [...storage.items.keys()][0] as string;
     one.el("critique").focus();
-    one.el("critique").value = "typing";
+    one.type("critique", "typing");
     one.otherTabWrote(key);
     expect(labels(one)).toEqual([["a", "fail", ""], ["b", "pass", ""]]);
     expect(one.el("critique").value).toBe("typing");
+  });
+
+  test("a label from another tab does not move the reviewer off the case in the pane", () => {
+    for (const typing of [true, false]) {
+      storage = new Storage();
+      const one = open();
+      const two = open();
+      const filter = one.el("filter");
+      filter.value = "unannotated";
+      filter.fire("change");
+      one.type("critique", "note about a");
+      if (typing) one.el("critique").focus();
+      two.key("p");
+      one.otherTabWrote([...storage.items.keys()][0] as string);
+      expect(one.rows.map((r) => r.innerHTML.includes("<b>a</b>"))).toEqual([false, false]);
+      expect(one.el("critique").value).toBe("note about a");
+      one.key("Escape");
+      one.key("f");
+      expect(labels(one)).toEqual([["a", "pass", ""], ["a", "fail", "note about a"]]);
+      // The next case is b, not the one after it.
+      one.key("f");
+      expect(labels(one).at(-1)).toEqual(["b", "fail", ""]);
+    }
+  });
+
+  test("two tabs on one case see each other's note", () => {
+    const one = open();
+    const two = open();
+    two.el("critique").focus();
+    one.type("critique", "from one");
+    two.otherTabWrote([...storage.items.keys()][0] as string);
+    expect(two.el("critique").value).toBe("from one");
+    expect(two.active).toBe(two.el("critique"));
+  });
+
+  test("moving on from a case another tab took off the list skips nothing", () => {
+    for (const k of ["j", "n"]) {
+      storage = new Storage();
+      const one = open();
+      one.el("filter").value = "unannotated";
+      one.el("filter").fire("change");
+      open().key("p");
+      one.otherTabWrote([...storage.items.keys()][0] as string);
+      expect(one.selected).toBe(-1);
+      one.key(k);
+      expect(one.selected).toBe(0);
+      expect(one.rows[0]?.innerHTML).toContain("<b>b</b>");
+    }
+  });
+
+  test("work a full browser refused is not lost to another tab's write", () => {
+    const one = open();
+    const two = open();
+    storage.mode = "full";
+    one.type("critique", "precious");
+    one.key("f");
+    storage.mode = "ok";
+    two.key("j");
+    two.key("p");
+    one.otherTabWrote([...storage.items.keys()][0] as string);
+    expect(labels(one)).toEqual([["b", "pass", ""], ["a", "fail", "precious"]]);
+    one.key("j");
+    one.key("p");
+    expect(labels(open()).length).toBe(3);
+    expect(saved()).toContain("precious");
   });
 
   test("restored text is escaped, and a store of another shape is ignored", () => {
@@ -197,6 +264,16 @@ describe("notes and labels are kept", () => {
 });
 
 describe("closing and exporting", () => {
+  test("the hotkeys work after a copy", async () => {
+    const p = open();
+    for (const mode of ["ok", "refused"] as const) {
+      p.clipboard = mode;
+      p.el("copy-btn").click();
+      await Bun.sleep(0);
+      expect(p.active).toBe(p.body);
+    }
+  });
+
   test("closing asks while a label is not exported", () => {
     const p = open();
     expect(p.closing()).toBe(false);
@@ -280,6 +357,55 @@ describe("undo", () => {
     expect(p.stats).toContain("0 labelled");
   });
 
+  test("takes back two labels of one case without losing either note", () => {
+    const p = open(CASES.slice(0, 1));
+    p.type("critique", "one");
+    p.type("category", "math");
+    p.key("f");
+    p.type("critique", "two");
+    p.type("category", "tone");
+    p.key("p");
+    p.key("u");
+    expect([p.el("critique").value, p.el("category").value]).toEqual(["two", "tone"]);
+    p.key("u");
+    expect([p.el("critique").value, p.el("category").value]).toEqual(["[math] one\ntwo", "tone"]);
+    expect(p.exported).toEqual([]);
+  });
+
+  test("a note longer or shorter than the undone one is not doubled, and an emptied box is filled again", () => {
+    for (const [now, back] of [["one, and more", "one, and more"], ["on", "one"], ["", "one"]] as const) {
+      storage = new Storage();
+      const p = open(CASES.slice(0, 1));
+      p.type("critique", "one");
+      p.key("f");
+      p.type("critique", now);
+      p.key("u");
+      expect(p.el("critique").value).toBe(back);
+    }
+  });
+
+  test("a note the current label already holds is not called changed", () => {
+    const p = open(CASES.slice(0, 1));
+    p.type("critique", "same");
+    p.key("f");
+    p.key("p");
+    p.key("u");
+    expect(p.stats).not.toContain("not recorded");
+  });
+
+  test("a case the filter hides comes back to the pane", () => {
+    const p = open([{ case_id: "x", verdict: "pass" }, { case_id: "y", verdict: "fail" }]);
+    p.type("critique", "n");
+    p.key("f");
+    p.el("filter").value = "fail";
+    p.el("filter").fire("change");
+    p.key("u");
+    expect(p.el("main").innerHTML).toContain("<bdi>x</bdi>");
+    expect(p.el("critique").value).toBe("n");
+    p.key("p");
+    expect(labels(p)).toEqual([["x", "pass", "n"]]);
+  });
+
   test("the label before it is current again", () => {
     const p = open(CASES.slice(0, 1));
     p.key("p");
@@ -343,6 +469,50 @@ describe("saved work belongs to one run, and to the answer it was given for", ()
     expect(p.el("main").innerHTML).not.toContain("earlier answer");
   });
 
+  test("undoing the new label brings the earlier one back, its note with it", () => {
+    const root = runDir("run", { a: "seven" });
+    let p = open(root);
+    p.type("critique", "should be 7");
+    p.key("f");
+    write(join(root, "cases", "a", "answer.txt"), "eight");
+    p = open(root);
+    p.type("critique", "hm");
+    p.key("p");
+    expect(p.el("main").innerHTML).not.toContain("earlier answer");
+    p.key("u");
+    expect(p.el("critique").value).toBe("hm");
+    expect(p.el("main").innerHTML).toContain("<b>fail</b>: <bdi>should be 7</bdi>");
+    expect(open(root).el("main").innerHTML).toContain("should be 7");
+  });
+
+  test("an earlier label's text is escaped", () => {
+    const root = runDir("run", { a: "seven", gone: "3" });
+    let p = open(root);
+    for (let i = 0; i < 2; i++) {
+      p.type("critique", XSS);
+      p.type("category", XSS);
+      p.key("f");
+    }
+    write(join(root, "cases", "a", "answer.txt"), "eight");
+    write(join(root, "cases", "gone", "verdict.json"), { case_id: "new", verdict: "pass" });
+    p = open(root);
+    for (const id of ["main", "unmatched"]) {
+      expect(p.el(id).innerHTML.split("&lt;img").length - 1).toBe(2);
+      expect(p.el(id).innerHTML).not.toContain(XSS);
+    }
+  });
+
+  test("the evidence is all a reviewer reads, and an input is known by its path and glob", () => {
+    const rec = { case_id: "a", verdict: "fail", request: "q", answer: { actual: "x" }, tool_calls: [{ name: "t", result: 1 }] };
+    open([rec]).key("f");
+    expect(open([{ ...rec, verdict: "pass" }]).exported.length).toBe(1);
+    for (const other of [{ request: "q2" }, { answer: { actual: "y" } }, { tool_calls: [{ name: "t", result: 2 }] }]) {
+      expect(open([{ ...rec, ...other }]).exported).toEqual([]);
+    }
+    const [flat, glob, elsewhere] = [runKey(tmp, null), runKey(tmp, "*.json"), runKey(join(tmp, "x"), null)];
+    expect(new Set([flat, glob, elsewhere]).size).toBe(3);
+  });
+
   test("the earlier label can be discarded", () => {
     const root = runDir("run", { a: "seven" });
     open(root).key("f");
@@ -396,9 +566,34 @@ describe("what a case shows", () => {
 
   test("a turn whose files are missing is said, and turn text is escaped", () => {
     const p = open(runOf({ verdict: { multi_turn: true, turns_sent: 2 } }, [{ message: XSS, answer: XSS }]));
-    expect(shown(p)).toContain("2 turn(s) were sent, 1 are recorded");
+    expect(shown(p)).toContain("2 turn(s) were sent, 1 can be read");
+    expect(shown(p)).toContain("Turn 1 of 2");
     expect(shown(p)).toContain("&lt;img");
     expect(shown(p) + (p.rows[0]?.innerHTML ?? "")).not.toContain(XSS);
+  });
+
+  test("turns that cannot be read, or have odd names, still make a page", () => {
+    const root = runOf({ verdict: { multi_turn: true, turns_sent: 3 } }, [{ message: "first" }, {}, {}]);
+    const turns = join(root, "cases", "c-1", "turns");
+    renameSync(join(turns, "2"), join(turns, "02"));
+    write(join(turns, "4"), "a file");
+    let html = shown(open(root));
+    expect([...html.matchAll(/Turn (\d+) of (\d+)/g)].map((m) => m[0])).toEqual(["Turn 1 of 3", "Turn 3 of 3"]);
+    chmodSync(turns, 0);
+    try {
+      html = shown(open(root));
+    } finally {
+      chmodSync(turns, 0o755);
+    }
+    if (process.getuid?.() !== 0) expect(html).toContain("3 turn(s) were sent, 0 can be read");
+  });
+
+  test("a record's own conversation_turns cannot put markup in the list", () => {
+    for (const turns of [{ length: XSS }, "abc", [XSS], 7]) {
+      const row = open([{ case_id: "c", conversation_turns: turns, turn_count: XSS, user_message: XSS, record_key: XSS }]).rows[0];
+      expect(row?.innerHTML).not.toContain(XSS);
+      expect(row?.innerHTML).not.toContain("turns");
+    }
   });
 
   test("a turn's changed answer is changed evidence", () => {
@@ -442,6 +637,8 @@ describe("what a case shows", () => {
     expect(said({ messages: [{ role: "user", parts: [{ text: "gem" }] }] })).toBe("gem");
     expect(said({ query: "query Ask {}", variables: { input: { question: "gql" } } })).toBe("gql");
     expect(said({ message: { content: "nested" } })).toBe("nested");
+    expect(said({ prompt: "You are a helpful agent", question: "where?" })).toBe("where?");
+    expect(said({ prompt: "just this" })).toBe("just this");
     expect(said("plain")).toBe("plain");
     for (const none of [null, 3, {}, { id: "x" }, { message: " " }, { messages: [{ role: "system", content: "s" }] }]) {
       expect(said(none)).toBeNull();

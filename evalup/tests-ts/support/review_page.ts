@@ -71,7 +71,12 @@ export class El {
   }
 
   removeChild(): void {}
-  select(): void {}
+
+  /** As in a browser, selecting a text box focuses it. */
+  select(): void {
+    this.focus();
+  }
+
 
   /** A layout just real enough to scroll: rows ROW high, in a list LIST high at the top of the window. */
   getBoundingClientRect(): { top: number; bottom: number } {

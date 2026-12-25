@@ -159,14 +159,19 @@ What the page does with saved work:
 - **Closing asks** while a label has not been copied or downloaded. If the
   browser refuses to save, the page says so and closing asks for notes too.
 - **Undo** (`u`) takes back the newest label not yet exported, again and
-  again, and puts its note back as a draft. An exported label is corrected by
-  labelling the case again: the later line wins.
+  again, and puts its note back as a draft, above any note already waiting
+  there. An exported label is corrected by labelling the case again: the later
+  line wins. A download counts as exported once it is clicked.
 - **A label belongs to the answer it was given for.** If the run is resumed or
   the file overwritten, and a case now shows another answer, its earlier label
-  is shown beside the case but neither applied nor exported.
+  is shown beside the case but neither applied nor exported. This covers what
+  the browser saved: a line loaded with `-a` still joins on `case_id`, whatever
+  the answer now says.
 - **It stays on this machine.** What is saved is your labels, notes and name
   with the case ids, never the app's answers. Notes can still hold personal
-  data, and they stay until **Clear saved work for this run** deletes them.
+  data, and they stay until **Clear saved work for this run** deletes them. So
+  does an exported label: delete its line from the annotations file and it is
+  back in the next export from this browser, until you clear.
 
 The tradeoff: two reviewers can't see each other's labels live. That is
 acceptable for a solo/small-team file-based workflow; if a team outgrows it,
