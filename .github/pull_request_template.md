@@ -10,6 +10,8 @@
 
 - [ ] `bun run typecheck && bun run lint:ts && bun run test` (from `evalup/`)
 - [ ] `uv run --group dev ruff check --config ruff.toml .` (from `evalup/`; the pinned ruff)
+- [ ] I have read and run this change myself and can answer questions about it
+      (AI help is welcome)
 
 ## Scope
 
