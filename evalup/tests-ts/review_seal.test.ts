@@ -203,6 +203,12 @@ describe("a run's tree", () => {
     const pages = await Promise.all([view(join(tmp, "hop.json")), view(join(tmp, "hop2.json")), view(join(tmp, "hopdir")),
       view(join(tmp, "hopdir", "turns", "1", "verdict.json")), view(tmp, "hop*.json")]);
     for (const p of pages) assertSealed(p, 1);
+    // A `..` below a linked directory stays in the case.
+    cpSync(join(c, "turns"), join(tmp, "store", "turns"), { recursive: true });
+    rmSync(join(c, "turns"), { recursive: true });
+    symlinkSync(join(tmp, "store", "turns"), join(c, "turns"));
+    assertSealed(await view(`${c}/turns/1/../1`), 1);
+    assertSealed(await view(runDir, g("cases", "*", "turns", "1", "..", "1", "verdict.json")), 1);
     symlinkSync("loop", join(tmp, "loop"));
     assertEqual((await view(join(tmp, "loop"))).code, 2);
   });

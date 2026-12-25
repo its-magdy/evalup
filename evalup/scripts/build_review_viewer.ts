@@ -570,9 +570,15 @@ class Seal {
         }
       }
       const left = rest.slice(at);
-      // A `..` still to come leaves the link's directory: those names are not where the path goes.
-      if (!left.includes("..")) {
-        const names = [...done, ...left.filter((x) => x && x !== ".")];
+      // A `..` still to come that climbs above the link leads elsewhere: those names are not where the path goes.
+      const names = [...done];
+      let inside = true;
+      for (const x of left) {
+        if (x === "..") names.pop();
+        else if (x && x !== ".") names.push(x);
+        inside &&= names.length >= done.length;
+      }
+      if (inside) {
         for (let n = names.length; n > 0; n--) out.add("/" + names.slice(0, n).join("/"));
       }
       if (to === null) break;
