@@ -292,6 +292,7 @@ describe("TestModelId", () => {
 
   // #323: `record` says it at the self-test, before a case is judged. merge's own check and judged.json stay.
   test("record fails the self-test on an id merge cannot use, and merge is unchanged", async () => {
+    const firstKey = (): string => at(fx.planDoc(), "launches", 0, "key") as string;
     const ids: [unknown, string][] = [["unknown", "'unknown'"], ["", "''"], ["opus", "'opus'"],
       ["Claude-Opus", "'Claude-Opus'"], [null, "none"], [5, "none"]];
     await subTests(([id]) => String(id), ids, async ([id, shown]) => {
@@ -301,7 +302,7 @@ describe("TestModelId", () => {
       const [, out] = await fx.selfTest({ model: id as string });
       assertEqual(at(out, "status"), "ok");
       assertEqual(at(out, "self_test"), "fail");
-      assertEqual(at(out, "self_test_reason"), `judge model unresolved (model_id in the replies so far: ${shown})`);
+      assertEqual(at(out, "self_test_reason"), `judge model unresolved (model_id ${shown} from ${firstKey()})`);
       assertIn("launch no case in this pass, on any rubric", at(out, "next"));
       const judged = await fx.merge();
       assertEqual(at(fx.judgedCase(judged, "c-1"), "reason"), "judge model unresolved");
@@ -318,8 +319,10 @@ describe("TestModelId", () => {
     });
     const [, out] = await fx.record("good", good("claude-sonnet-5-5"));
     assertEqual(at(out, "self_test"), "fail");
-    assertEqual(at(out, "self_test_reason"), "judge model changed during the pass " +
-      `(model_id in the replies so far: 'claude-sonnet-5-5', '${MODEL}')`);
+    const reason = at(out, "self_test_reason") as string;
+    assertTrue(reason.startsWith("judge model changed during the pass (model_id "), reason);
+    assertIn(`'claude-sonnet-5-5' from ${fx.stKey("good")}`, reason);
+    assertIn(`'${MODEL}' from ${fx.stKey("bad")}`, reason);
     const [, again] = await fx.record("good", good(MODEL));
     assertEqual(at(again, "self_test"), "pass");
     assertEqual(at(again, "next"), `self-test passed: judge the cases on ${RID}`);
@@ -341,7 +344,21 @@ describe("TestModelId", () => {
     assertEqual([rc, at(first, "self_test")], [0, "pending"]);
     const [, out] = await fx.selfTest();
     assertEqual(at(out, "self_test"), "fail");
-    assertIn("judge model unresolved", at(out, "self_test_reason"));
+    assertIn(`'unknown' from ${at(launch, "key") as string}`, at(out, "self_test_reason"));
+  });
+
+  test("an error reply that holds JSON keeps its own reason, and a retry clears it", async () => {
+    fx.case("c-1");
+    await fx.plan();
+    await fx.record("good", 'API Error: 529 {"type": "error"}');
+    const [, out] = await fx.record("bad", fx.reply(fx.stKey("bad"), { period_is_asked_one: "fail", no_unsupported_claim: "fail" }, {
+      evidence: Object.fromEntries(CRITERIA.map((c) => [c, [{ source: "answer.txt", quote: "April 2026" }]])),
+    }));
+    assertEqual(at(out, "self_test"), "fail");
+    assertIn(`none from ${fx.stKey("good")}`, at(out, "self_test_reason"));
+    assertIn("; reply did not match the assignment", at(out, "self_test_reason"));
+    const [, again] = await fx.selfTest();
+    assertEqual(at(again, "self_test"), "pass");
   });
 
   test("a self-test reply with no JSON gives no id, so it reads as before", async () => {

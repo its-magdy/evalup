@@ -1416,13 +1416,19 @@ function recordedReplies(plan: unknown, jdir: string): PyDict<Dict, PyKey> {
   return records;
 }
 
-/** SS7: one self-reported id across every reply that parsed: [the id, why there is none, the ids seen]. */
-function resolveModel(records: PyDict<Dict, PyKey>): [string | null, string | null, JsonValue[]] {
-  const ids = [...records.values()].filter((rec) => !pyEq(at(rec, "status"), "no structured output")).map((rec) => get(rec, "model_id"));
-  const seen = [...new Set(ids)];
+/** SS7: one self-reported id across every reply that parsed: [the id, why there is none, each id seen and the first
+ * launch that gave it]. */
+function resolveModel(records: PyDict<Dict, PyKey>): [string | null, string | null, Map<JsonValue, PyKey>] {
+  const seen = new Map<JsonValue, PyKey>();
+  for (const [key, rec] of records) {
+    if (pyEq(at(rec, "status"), "no structured output")) continue;
+    const id = get(rec, "model_id");
+    if (!seen.has(id)) seen.set(id, key);
+  }
+  const ids = [...seen.keys()];
   if (ids.some((i) => typeof i !== "string" || MODEL_ID_RE.fullmatch(i) === null)) return [null, "judge model unresolved", seen];
-  if (seen.length > 1) return [null, "judge model changed during the pass", seen];
-  return [seen.length > 0 ? (seen[0] as string) : null, null, seen];
+  if (ids.length > 1) return [null, "judge model changed during the pass", seen];
+  return [ids.length > 0 ? (ids[0] as string) : null, null, seen];
 }
 
 /** cmd_record */
@@ -1525,8 +1531,8 @@ function cmdRecord(a: Args): void {
       const [, noModel, seen] = resolveModel(recordedReplies(plan, jdir));
       out.set("self_test", noModel !== null || bad.length > 0 ? "fail" : "pass");
       if (noModel !== null) {
-        const got = seen.map((i) => (i === null ? "none" : pyRepr(i))).join(", ");
-        out.set("self_test_reason", `${noModel} (model_id in the replies so far: ${got})`);
+        const got = [...seen].map(([id, from]) => `${id === null ? "none" : pyRepr(id)} from ${pyStr(from)}`).join(", ");
+        out.set("self_test_reason", `${noModel} (model_id ${got})` + (bad.length > 0 ? `; ${pyStr(bad[0])}` : ""));
         out.set("next", "no usable judge model id: launch no case in this pass, on any rubric; merge would leave every case unjudged");
       } else if (bad.length > 0) {
         out.set("self_test_reason", bad[0] as JsonValue);

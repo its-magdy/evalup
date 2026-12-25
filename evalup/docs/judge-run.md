@@ -348,9 +348,10 @@ case `unjudged ("judge model unresolved" | "judge model changed during the
 pass")`. `record` makes the same check once both of a rubric's self-test
 replies are in, over every reply recorded so far, and prints `self_test:
 fail` with that reason: no case is launched, on any rubric, since `merge`
-would discard them all. `judged.json` is written as before. A self-reported
-id is weaker than an API-reported one; open question 1 says why it is still
-the v1 choice and how #27 checks it.
+would discard them all. `judged.json` is written as before, so a rubric's
+`self_test` there can still read `pass`. A self-reported id is weaker than
+an API-reported one; open question 1 says why it is still the v1 choice and
+how #27 checks it.
 
 **The key.** `_common.judge_key(judged)` is the one comparability rule for
 judged verdicts, like `scoring_key` for the runner's:
