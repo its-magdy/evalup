@@ -677,6 +677,11 @@ export function neverLiveTools(adapter: PyDict<JsonValue>): Set<string> {
   return new Set(neverLiveEntries(adapter).flatMap((tool) => toolNames(get(tool, "name"))));
 }
 
+/** An `environment.kind` that is live-*, as every never-live check reads it. */
+export function isLiveKind(kind: unknown): boolean {
+  return typeof kind === "string" && kind.startsWith("live");
+}
+
 /** The adapter's never-live tools as a message names them, or null when it has none. An entry with no name counts. */
 export function neverLiveNames(adapter: PyDict<JsonValue>): string | null {
   if (neverLiveEntries(adapter).length === 0) return null;

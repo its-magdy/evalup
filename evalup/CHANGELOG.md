@@ -74,8 +74,12 @@ says when a release bumps it.
   nothing, with no override: simulate against a `mocked` or `seeded-staging`
   environment. `converse abandon` still ends a conversation already open, and
   a `start` refused at pre-flight no longer leaves an empty session directory.
-  A replay made with `sim-replay` is an ordinary case and is not covered: a
-  run still sends it unless its labels name the tool.
+- **`sim-replay plan` refuses such an app too** (#360). Its run sends the
+  simulated lines three times before anyone has accepted the replay. It now
+  exits 3, plans nothing and removes that case's earlier plan, with no
+  override. It cannot resolve a `${REF}`, so one in `environment.kind` or a
+  tool's `side_effects` is refused when it could hide such an app: write the
+  value literally. An accepted replay is an ordinary case, as before.
 - **`make-plan --timeout-s` refuses a value that is not finite and above 0**
   (#327): exit 2 and no plan written. `0` was dropped later for the adapter's
   timeout, `-1` made every call of an exec app time out and an http run crash,

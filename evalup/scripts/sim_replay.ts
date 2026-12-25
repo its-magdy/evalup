@@ -23,8 +23,10 @@ import {
   SCHEMA_VERSION,
   addVersionFlag,
   die,
+  isLiveKind,
   loadsStrict,
   makedirs,
+  neverLiveNames,
   nfc,
   osErrorStr,
   osPath,
@@ -39,6 +41,7 @@ import {
   unsafeCaseId,
   printStdout,
 } from "./_common.ts";
+import { ENV_REF_RE } from "./_exec.ts";
 import { PyAttributeError, PyKeyError, PyOverflowError, PyUnicodeDecodeError } from "./_pyexc.ts";
 import {
   type JsonValue,
@@ -90,7 +93,8 @@ const DESCRIPTION =
   "and check its k = 3 reproduce run, and report the " +
   "yield (#33 phase 2a). Scores nothing itself.";
 
-const EXIT_NOT_REPRODUCED = 3;
+const EXIT_NOT_REPRODUCED = 3; // check
+const EXIT_REFUSED = 3; // plan: the runner's and converse's "refused, nothing sent"
 const TRANSCRIPT_STATUSES = ["stopped", "max_turns", "app_error", "approval_interrupt"] as const; // converse.py's
 const MIN_K = 3;
 const HERE = import.meta.dir;
@@ -598,6 +602,38 @@ export function loadDraft(path: string): Dict {
   return c;
 }
 
+/** Why this adapter's reproduce run may not be planned (#360), or null. The run sends a simulator's lines at k >= 3
+ * before a human has accepted the replay, so the adapter alone decides, as for `converse` (#331): not the draft's
+ * labels, and with no override, since the agent that types the command could give it. Only the runner's pre-flight
+ * resolves a ${REF}, after its trust check, so one that could turn out live or never-live is read as if it did. */
+function neverLiveRefusal(adapter: JsonValue): string | null {
+  if (!isDict(adapter)) return null;
+  const holdsRef = (v: unknown): v is string => typeof v === "string" && ENV_REF_RE.search(v) !== null;
+  const environment = get(adapter, "environment");
+  const kind = isDict(environment) ? get(environment, "kind") : null;
+  if (!isLiveKind(kind) && !holdsRef(kind)) return null;
+  const tools = get(adapter, "tools");
+  const unread = (Array.isArray(tools) ? tools : []).filter((t): t is Dict =>
+    isDict(t) && holdsRef(get(t, "side_effects")));
+  const names = neverLiveNames(adapter);
+  if (names === null && unread.length === 0) return null;
+  const unreadNames = unread.map((t) => {
+    const name = get(t, "name");
+    return typeof name === "string" && name ? name : "(with no name)";
+  });
+  const listed = [
+    ...(names === null ? [] : [`never-live tool(s) ${names}`]),
+    ...(unread.length === 0 ? [] : [`tool(s) ${sortedStrs(unreadNames).join(", ")} whose side_effects is a \${REF} ` +
+      "and so may be never-live (write it literally)"]),
+  ].join(" and ");
+  const live = isLiveKind(kind) ? "" : ", a ${REF} that may turn out live (write it literally)";
+  return `adapter.tools lists ${listed}, and environment.kind is ${pyRepr(kind)}${live}. Nothing was planned: the ` +
+    "reproduce run sends lines a simulated user improvised, which no human has accepted yet, and any of them could " +
+    "lead the app to make a real call to such a tool (adapter hard rule 2). Reproduce it against an environment " +
+    "where these calls are not real, with an adapter whose environment.kind says so: mocked (these tools are stubs) " +
+    "or seeded-staging (a test copy that reaches no real outside service)";
+}
+
 /** state_document: the state's combined document (convert_suite.py <state>), the one an ordinary run is planned
  * from. */
 function stateDocument(stateDir: string): JsonValue {
@@ -894,6 +930,18 @@ function cmdPlan(a: Args): number {
   }
   const caseId = get(case_, "id") as string;
   const where = checksDir(stateDir, caseId);
+  const refusal = neverLiveRefusal(at(converted, "adapter"));
+  if (refusal !== null) {
+    // An earlier plan holds the adapter as it was then, so its command would still send the lines. `check` reads
+    // draft.json and the run, never plan.json, so a finished run can still be checked.
+    const earlier = osPath.join(where, "plan.json");
+    const removed = osPath.isfile(earlier);
+    if (removed) unlinkSync(earlier);
+    printStdout(dumps(pyDict<unknown>({
+      error: refusal + (removed ? ". The earlier plan for this case id was removed: it would still send the lines" : ""),
+    })));
+    return EXIT_REFUSED;
+  }
   makedirs(where, true);
   // A new plan voids the last check: it was of another draft or run.
   const stale = osPath.join(where, "check.json");
@@ -1242,7 +1290,12 @@ export function main(argv: string[]): number {
   w.addArgument("--out", { required: true, help: "<state>/simulations/replays/<id>.yaml" });
   w.addArgument("--through", { type: "int", default: null, help: "end the replay at this turn" });
   w.addArgument("--id", { default: null, help: "the case id (default r-<dir>)" });
-  const p = sub.addParser("plan", { help: "the reproduce run's plan" });
+  const p = sub.addParser("plan", {
+    help: "the reproduce run's plan",
+    description: "The reproduce run's plan, and the command that runs it. Exit 3, with nothing planned, when " +
+      "environment.kind is live-* and the adapter lists a never-live tool, or a ${REF} hides either: the run would " +
+      "send simulated lines no human has accepted. There is no override.",
+  });
   p.addArgument("--draft", { required: true });
   p.addArgument("--converted", {
     default: null,

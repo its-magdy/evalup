@@ -32,6 +32,7 @@ import {
   loadsStrict,
   namedTools,
   neverLiveTools,
+  isLiveKind,
   nfc,
   overlayExpect,
   replaySha256,
@@ -1820,7 +1821,7 @@ export function checkAdapter(rep: Report, cases: readonly Dict[], records: reado
   const neverLive = neverLiveTools(adapter);
   const noKind = environmentKindMissing(adapter);
   if (noKind !== null) rep.error(null, "environment_kind_missing", `${noKind}. Every run is refused until then`);
-  const live = typeof environmentKind === "string" && environmentKind.startsWith("live");
+  const live = isLiveKind(environmentKind);
   // A ${REF} is resolved by the runner only, so it may turn out live.
   const holdsRef = (v: JsonValue): boolean => typeof v === "string" && ENV_REF_RE.search(v) !== null;
   const kindRef = !live && holdsRef(environmentKind);

@@ -161,12 +161,17 @@ For a transcript worth keeping:
    checkpoint on the app's wording ("which <name>") fails an app that
    answers without asking, and watch for digits inside names ("35" in
    "…035") and numbers written as words ("sixteen").
-3. On a `live-*` adapter with a `never-live` tool, first show the user the
-   lines and run the replay only if they agree: `converse`'s refusal (§2)
-   does not cover it, and `run-cases` sends it unless its labels name the
-   tool. `evalup sim-replay plan --draft <draft> --state-dir <state>` (it
+3. `evalup sim-replay plan --draft <draft> --state-dir <state>` (it
    converts the state itself, `datasets/` or not). Read its `warnings`
    before anything runs; each one is a hint and never refuses.
+   Exit 3 is a refusal, for §2's reason: a `live-*` adapter with a
+   `never-live` tool, or a `${REF}` that may hide either. Tell the user, and
+   reproduce it on a `mocked` or `seeded-staging` environment. For a
+   `${REF}`, ask the user what it stands for in that environment, and write
+   that true value in the adapter. Never get
+   past it by changing the kind or a tool's class, passing another
+   `--converted`, writing or reusing a plan, or moving the draft under
+   `datasets/`.
    `app_wording`: a checkpoint's or the final `must_contain` matched two
    or more of the app's own words in that turn's recorded reply.
    `digits_in_token`: it matched digits inside a longer token.
