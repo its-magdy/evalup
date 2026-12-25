@@ -900,7 +900,8 @@ describe("TestStatsCaseAttrition", () => {
       assertIn("from 0.992 to 0.726", at(out, "no_evidence"));
       assertIn("4 of 45 baseline case(s) (9%)", at(out, "case_attrition_warning"));
       assertIn("lost_passes", at(out, "decision_rule"));
-      for (const key of ["gate_note", "sub_mde_keep"]) assertNotIn(key, out);
+      // `advice` would say to grow the dataset, which is not what this look lacked.
+      for (const key of ["gate_note", "sub_mde_keep", "advice"]) assertNotIn(key, out);
       if (argv.length > 0) {
         assertTrue(at(out, "noise_floor", "applied"));
         assertEqual(at(out, "multi_look_false_keep_bound"), 0.03);

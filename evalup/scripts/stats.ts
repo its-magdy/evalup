@@ -695,12 +695,13 @@ export function main(argv: string[]): number {
     uncoveredLost = lostPasses.filter((c) => !(runA.has(c) && runB.has(c))).length;
   }
   let [keep, noEvidence] = keepDecision(prob, delta, bayesThreshold, changed, noise, uncovered.length);
+  let vetoed = false;
   if (lostPasses.length > 0) {
     // The edit may have broken these (a 5xx is an infra verdict, so the pairs cannot show it): a keep must hold even if
     // it broke them all. It is only ever withdrawn here, so the per-look false-keep rates stay upper bounds.
     const [probLost, keepLost] = keepIfLostBroken(b01, b10, lostPasses.length, bayesThreshold, noise,
       uncovered.length + uncoveredLost);
-    const vetoed = keep && !keepLost;
+    vetoed = keep && !keepLost;
     if (vetoed) {
       keep = false;
       const [, clearsBar] = keepIfLostBroken(b01, b10, lostPasses.length, bayesThreshold);
@@ -830,7 +831,8 @@ export function main(argv: string[]): number {
     );
   }
 
-  if (Math.abs(delta) < mde && !truthy(get(out, "keep"))) {
+  // Not for a keep the lost cases withdrew: a bigger dataset is not what it lacks.
+  if (Math.abs(delta) < mde && !truthy(get(out, "keep")) && !vetoed) {
     if (delta === 0) {
       out.set(
         "advice",
