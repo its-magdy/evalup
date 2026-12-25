@@ -490,12 +490,12 @@ The steps `start` runs for you, callable directly:
 | `--targeted` | Only what changed |
 | `--holdout` | The sealed holdout, for `optimize`'s keep-or-revert decision |
 
-A release check is one run, `--regression`, and its gate:
-`evalup gate <reports/run-id>` exits 1 when a gating case fails (with
-`--baseline`, only on a regression). Only cases a human accepted should gate,
-so read any failure listed beside an open gate. A release
-has no check on unseen cases: `--holdout` is not one, because its cases never
-gate.
+A release check is one run, `--regression`, and its gate (or the commands in
+[Without Claude](#without-claude-ci)): `evalup gate <state-dir>/reports/<run-id>`
+exits 1 when a gating case fails (with `--baseline`, only on a regression).
+Release only on exit 0. Only cases a human accepted should gate, so read any
+failure listed beside an open gate. A release has no check on unseen cases:
+`--holdout` is not one, because its cases never gate.
 
 Other `run` flags: `--tag <component>`, `--filter-failing`, `--layer X`,
 `--k N`, `--single-turn`. `scripts/pin_baseline.ts` pins a finished run as

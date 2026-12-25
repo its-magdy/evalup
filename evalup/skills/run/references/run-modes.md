@@ -166,11 +166,12 @@ No mode flag behaves as `regression` (full suite, hard gate). There is no
 
 ## Release validation: `regression` alone
 
-Not a mode: one `--regression` run of the build you are about to release
-(the `full` split, k=3), then its hard gate:
+Not a mode: one `/evalup:run --regression` of the build you are about to
+release (the `full` split, k=3; without Claude, the commands in
+[ci-gate.md](ci-gate.md)), then its hard gate:
 
 ```
-evalup gate reports/<run-id>
+evalup gate <state-dir>/reports/<run-id>
 ```
 
 Exit 0 is open. On anything else (1 closed, 2 bad input), do not release.
