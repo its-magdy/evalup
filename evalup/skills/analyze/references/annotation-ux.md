@@ -16,11 +16,18 @@ annotations.jsonl] [-o out.html] [--glob 'cases/*/verdict.json'] [--title T]`
 (the page title; default `Review — <run-path name>`) renders a
 run's case records (a directory of per-case JSON files, or a single JSON file)
 plus an optional
-existing annotations JSONL into one self-contained static HTML file: a trace
-list + live taxonomy sidebar on the left, the selected trace's span tree
-(router decision → tool call+args → result → final answer), expected-vs-actual
-word diff, and per-stage latency/cost on the right, and a pass/fail +
-critique bar pinned at the bottom.
+existing annotations JSONL into one self-contained static HTML file: a case
+list (id, verdict, the user's message) + live category sidebar on the left; on
+the right the selected case's user message, what the app did (router decision →
+tool call+args → result → final answer, for every turn of a conversation),
+expected-vs-actual word diff or the checks on the answer's text, and
+latency/cost; and a pass/fail + note bar pinned at the bottom. Long text is cut
+at 4,000 characters with all of it one click away.
+
+The page uses plain words for this document's terms: a **case** is a trace, a
+**note** is a critique, a **label** is an annotation, **failure categories** are
+the taxonomy, and **what the app did** is the span tree. The JSONL field names
+(`trace_id`, `critique`, `category`) are the ones below.
 
 **Which files it reads.** A directory scan defaults to `*.json` at the top
 level and keeps only files carrying at least one case-record field, so a run
@@ -29,7 +36,8 @@ on stderr, never silently (`manifest.yaml` is not matched by the scan at all).
 A `run_cases.ts` run directory (one holding `manifest.yaml` and `cases/`) is
 recognized without a flag: its records are read from
 `cases/<case-id>/verdict.json`, **each joined with its sibling `request.json`,
-`answer.txt`, `expect.json`, `actual.json` and `trajectory.json`** so the page
+`answer.txt`, `expect.json`, `actual.json` and `trajectory.json`**, and a
+conversation with the same files of each `turns/<t>/`, so the page
 shows the request, the answer, the expected-vs-actual result and why each check
 failed — and a case the runner marked `holdout` is left off the page, so you
 never stage a filtered copy by hand. For any other nested layout pass `--glob`.

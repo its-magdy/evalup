@@ -3,6 +3,9 @@
 // innerHTML written, holds its id; writing innerHTML replaces the elements inside, as a browser does.
 import { readFileSync } from "node:fs";
 
+export const ROW = 50;
+export const LIST = 120;
+
 type Listener = (e: PageEvent) => void;
 
 export interface PageEvent {
@@ -28,8 +31,7 @@ export class El {
   href = "";
   download = "";
   scrollTop = 0;
-  /** The top and height a test gives a row or the list; a browser would lay them out. */
-  box = { top: 0, height: 0 };
+  parent: El | null = null;
   readonly page: ReviewPage;
   readonly tagName: string;
   readonly id: string;
@@ -49,6 +51,7 @@ export class El {
     for (const id of idsOf(this.html).keys()) this.page.nodes.delete(id);
     this.html = html;
     this.children.length = 0;
+    this.scrollTop = 0;
     for (const [id, tag] of idsOf(html)) this.page.nodes.set(id, new El(this.page, tag, id));
   }
 
@@ -64,13 +67,17 @@ export class El {
 
   appendChild(c: El): void {
     this.children.push(c);
+    c.parent = this;
   }
 
   removeChild(): void {}
   select(): void {}
 
+  /** A layout just real enough to scroll: rows ROW high, in a list LIST high at the top of the window. */
   getBoundingClientRect(): { top: number; bottom: number } {
-    return { top: this.box.top, bottom: this.box.top + this.box.height };
+    if (this.parent === null) return { top: 0, bottom: LIST };
+    const top = this.parent.children.indexOf(this) * ROW - this.parent.scrollTop;
+    return { top, bottom: top + ROW };
   }
 
   focus(): void {

@@ -1,12 +1,13 @@
 // The review page as a reviewer uses it: its shipped script on a stub DOM (support/review_page.ts). #314: a note is
-// never lost, and no label is recorded that the reviewer did not give.
+// never lost, and no label is recorded that the reviewer did not give. #315: what the page shows of a case.
 import { beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tempDir } from "./fixtures/lane6-util.ts";
-import { main } from "../scripts/build_review_viewer.ts";
+import { main, userMessage } from "../scripts/build_review_viewer.ts";
+import { pd } from "./support/runner.ts";
 import { useCleanups } from "./support/proc.ts";
-import { ReviewPage, Storage } from "./support/review_page.ts";
+import { LIST, ROW, ReviewPage, Storage } from "./support/review_page.ts";
 
 const XSS = "<img src=x onerror=alert(1)>";
 const cleanups = useCleanups();
@@ -112,7 +113,7 @@ describe("notes and labels are kept", () => {
     expect(p.exported).toEqual(before);
     expect(Object.keys(before[0] as object)).toEqual(
       ["trace_id", "case_id", "label", "category", "critique", "reviewer", "ts"]);
-    expect(p.stats).toContain("1 annotated");
+    expect(p.stats).toContain("1 labelled");
     expect(p.rows[0]?.innerHTML).toContain("dot done");
   });
 
@@ -276,7 +277,7 @@ describe("undo", () => {
     expect(p.selected).toBe(0);
     expect(p.exported).toEqual([]);
     p.key("u");
-    expect(p.stats).toContain("0 annotated");
+    expect(p.stats).toContain("0 labelled");
   });
 
   test("the label before it is current again", () => {
@@ -359,5 +360,143 @@ describe("saved work belongs to one run, and to the answer it was given for", ()
     p.key("f");
     p = open([CASES[0], CASES[0]]);
     expect(p.exported.map((e) => [e["trace_id"], e["duplicate_trace_id"]])).toEqual([["a#1", "a"]]);
+  });
+});
+
+describe("what a case shows", () => {
+  const caseDir = (dir: string, over: { message?: string; answer?: string; expect?: unknown; verdict?: object }): void => {
+    write(join(dir, "request.json"), { body: { sessionId: "s-1", message: over.message ?? "hello" } });
+    write(join(dir, "answer.txt"), over.answer ?? "hi");
+    write(join(dir, "expect.json"), over.expect ?? {});
+    write(join(dir, "verdict.json"), { case_id: "c-1", verdict: "pass", layers: {}, ...over.verdict });
+  };
+  const runOf = (over: Parameters<typeof caseDir>[1], turns: Parameters<typeof caseDir>[1][] = []): string => {
+    const root = join(tmp, "run");
+    write(join(root, "manifest.yaml"), { run_id: "smoke-1", plan_sha256: "abc" });
+    caseDir(join(root, "cases", "c-1"), over);
+    turns.forEach((t, i) => {
+      caseDir(join(root, "cases", "c-1", "turns", String(i + 1)), { ...t, verdict: { turn: i + 1, ...t.verdict } });
+    });
+    return root;
+  };
+  const shown = (p: ReviewPage): string => p.el("main").innerHTML;
+
+  test("every turn of a conversation, in order", () => {
+    const turns = Array.from({ length: 11 }, (_, i) => ({ message: `ask-${i + 1}.`, answer: `reply-${i + 1}.` }));
+    const p = open(runOf({ message: "ask-11.", answer: "reply-11.",
+      verdict: { verdict: "fail", multi_turn: true, turns_sent: 11, failed_turn: 11, stop_reason: "turn 11: answer: no" } }, turns));
+    const html = shown(p);
+    const at = turns.flatMap((t) => [html.indexOf(t.message), html.indexOf(t.answer)]);
+    expect(at).not.toContain(-1);
+    expect(at).toEqual([...at].sort((a, b) => a - b));
+    expect(html).toContain("The conversation stopped at turn 11: answer: no");
+    expect(p.rows[0]?.innerHTML).toContain("ask-1.");
+    expect(p.rows[0]?.innerHTML).toContain("11 turns");
+  });
+
+  test("a turn whose files are missing is said, and turn text is escaped", () => {
+    const p = open(runOf({ verdict: { multi_turn: true, turns_sent: 2 } }, [{ message: XSS, answer: XSS }]));
+    expect(shown(p)).toContain("2 turn(s) were sent, 1 are recorded");
+    expect(shown(p)).toContain("&lt;img");
+    expect(shown(p) + (p.rows[0]?.innerHTML ?? "")).not.toContain(XSS);
+  });
+
+  test("a turn's changed answer is changed evidence", () => {
+    const of = (answer: string): string => runOf({ verdict: { multi_turn: true, turns_sent: 2 } }, [{ answer }, {}]);
+    open(of("one")).key("f");
+    expect(open(of("one")).exported.length).toBe(1);
+    expect(open(of("two")).exported).toEqual([]);
+  });
+
+  test("a long text is cut with all of it behind a click, wherever it is", () => {
+    const long = (end: string): string => "x".repeat(5000) + end;
+    const p = open([{ case_id: "c", request: long("REQ-END"), answer: { actual: long("ANS-END"), expected: long("EXP-END") },
+      tool_calls: [{ name: "t", args: long("ARG-END"), result: long("RES-END") }] }]);
+    for (const end of ["REQ-END", "ANS-END", "EXP-END", "ARG-END", "RES-END"]) expect(shown(p)).toContain(end);
+    expect(shown(p)).toContain("Show all 5007 characters");
+    expect(shown(p)).not.toContain("truncated");
+  });
+
+  test("an off-shape field's value is on the page, not promised in the export", () => {
+    const html = shown(open([{ case_id: "c", answer: "just a string" }]));
+    expect(html).toContain("just a string");
+    expect(html).not.toContain("exported record");
+  });
+
+  test("the list shows an id once, and the user's message", () => {
+    const row = (r: object): string => open([{ verdict: "pass", ...r }]).rows[0]?.innerHTML ?? "";
+    const own = row({ case_id: "c-77", request: { message: "where is <b>my</b> order?" } });
+    expect(own.split("c-77").length - 1).toBe(1);
+    expect(own).toContain('<div class="msg" dir="auto">where is &lt;b&gt;my&lt;/b&gt; order?</div>');
+    expect(row({ case_id: "c-77", trace_id: "4bf9" })).toContain("trace 4bf9");
+    expect(row({ case_id: "c-77" })).not.toContain("msg");
+  });
+
+  test("the user's message is found where chat apps put it", () => {
+    const said = (body: unknown): string | null => userMessage(pd(body));
+    expect(said({ sessionId: "x", message: "hi" })).toBe("hi");
+    expect(said({ messages: [{ role: "user", content: "old" }, { role: "assistant", content: "a" }, { role: "user", content: "new" },
+      { role: "system", content: "s" }] })).toBe("new");
+    expect(said({ messages: [{ role: "user", content: [{ type: "text", text: "one" }, { type: "image" }, { type: "text", text: "two" }] }] }))
+      .toBe("one\ntwo");
+    expect(said({ messages: [{ role: "user", parts: [{ text: "gem" }] }] })).toBe("gem");
+    expect(said({ query: "query Ask {}", variables: { input: { question: "gql" } } })).toBe("gql");
+    expect(said({ message: { content: "nested" } })).toBe("nested");
+    expect(said("plain")).toBe("plain");
+    for (const none of [null, 3, {}, { id: "x" }, { message: " " }, { messages: [{ role: "system", content: "s" }] }]) {
+      expect(said(none)).toBeNull();
+    }
+  });
+
+  test("must_contain is shown with its outcome, not as a missing expected answer", () => {
+    const expect_ = { answer: { must_contain: ["$9"], must_not_contain: ["/sorry/"] }, tools: { subset: ["lookup"] } };
+    const checks = [{ check: "must_contain", entry: "$9", status: "fail", reason: "not found in answer" },
+      { check: "must_not_contain", entry: "/sorry/", status: "pass" }];
+    let html = shown(open(runOf({ expect: expect_, verdict: { layers: { answer: { verdict: "fail", checks } } } })));
+    expect(html).not.toContain("No expected answer");
+    expect(html).toContain('<td>must contain</td><td dir="auto">$9</td><td><span class="badge v-fail"');
+    expect(html).toContain('<td>must not contain</td><td dir="auto">/sorry/</td><td><span class="badge v-pass"');
+    expect(html).toContain("Everything this case expects");
+    expect(html).toContain("lookup");
+    // The layer did not run: the entries are still what the case expects.
+    html = shown(open(runOf({ expect: expect_, verdict: { layers: { answer: { verdict: "unscored" } } } })));
+    expect(html).toContain('<td>must contain</td><td dir="auto">$9</td><td><span class="badge v-unscored"');
+    // Beside an expected result, which used to hide them.
+    html = shown(open(runOf({ expect: { ...expect_, result: { scalar: 7 } }, verdict: { layers: { answer: { verdict: "fail", checks } } } })));
+    expect(html).toContain("result (execution accuracy)");
+    expect(html).toContain("<td>must contain</td>");
+  });
+
+  test("layers with nothing to say are one line, and the words are explained", () => {
+    const p = open([{ case_id: "c", verdict: "pass", layers: { answer: "pass", authz: "n/a", loops: "n/a", judged: "unjudged" } }]);
+    const html = shown(p);
+    expect(html).not.toContain(">n/a<");
+    expect(html).toContain("Not checked in this case (2): authz, loops");
+    expect(html).toContain('title="waits for a judge or a person; decides nothing yet">unjudged');
+    expect(p.el("taxonomy-body").innerHTML).not.toContain("coding");
+  });
+
+  test("the list follows the selected case, without moving when it is already in view", () => {
+    const p = open(Array.from({ length: 20 }, (_, i) => ({ case_id: `c${i}`, verdict: "pass" })));
+    const list = p.el("trace-list");
+    for (let i = 0; i < 10; i++) p.key("j");
+    expect(list.scrollTop).toBe(11 * ROW - LIST);
+    p.key("k");
+    expect(list.scrollTop).toBe(11 * ROW - LIST);
+    for (let i = 0; i < 4; i++) p.key("ArrowUp");
+    expect(list.scrollTop).toBe(5 * ROW);
+    expect(p.key("ArrowDown").defaultPrevented).toBe(true);
+    p.el("main").scrollTop = 300;
+    p.key("j");
+    expect(p.el("main").scrollTop).toBe(0);
+  });
+
+  test("every place that shows someone's text reads it in its own direction", () => {
+    const p = open([{ case_id: "c", request: { message: "هل" }, tool_calls: [{ name: "t", args: { a: 1 }, result: "نعم" }],
+      answer: { actual: "نعم INV-1", expected: "نعم" } }]);
+    expect(shown(p)).not.toContain("<pre>");
+    expect(shown(p)).toContain('<div class="worddiff" dir="auto">');
+    expect(shown(p)).toContain('<textarea id="critique" dir="auto"');
+    expect(shown(p)).toContain('id="category" dir="auto"');
   });
 });
