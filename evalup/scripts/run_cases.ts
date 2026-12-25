@@ -145,7 +145,7 @@ import {
   trueDiv,
 } from "./_pynum.ts";
 import * as re from "./_pyre.ts";
-import { loadReply, unheld, wellFormed } from "./_reply.ts";
+import { checkWritable, loadReply, unheld, wellFormed } from "./_reply.ts";
 import * as _sse from "./_sse.ts";
 import {
   PyDateTime,
@@ -170,6 +170,7 @@ import {
   strftime,
   strip,
   strptime,
+  universalNewlines,
   upper,
   utcNow,
   utf8Decode,
@@ -2046,14 +2047,19 @@ export function isOSError(e: unknown): boolean {
 
 /** `attempt`, once what it will write is known to encode, each at the depth its file gives it. Raises here, inside its
  * own repeat, what writing the case directory would raise after the repeats are folded. */
-function checkWritable(attempt: Obj): Obj {
-  const encode = (value: unknown): void => void utf8Encode(dumps(value, { indent: 2, ensureAscii: false }));
-  for (const part of [attempt, ...((get(attempt, "turns") ?? []) as Obj[])]) {
-    encode(sub(sub(part, "record"), "request"));
-    encode(sub(sub(part, "record"), "response"));
-    encode([[[sub(part, "layers")]]]);
+function writable(attempt: Obj): Obj {
+  checkWritable(sub(attempt, "layers"), 3);
+  for (const part of (get(attempt, "turns") ?? [attempt]) as Obj[]) {
+    checkWritable(sub(sub(part, "record"), "request"));
+    checkWritable(sub(sub(part, "record"), "response"));
   }
   return attempt;
+}
+
+/** The otlp-file store's text. A byte that is not UTF-8 reads as U+FFFD: an exporter's flush can end inside a
+ * character, and the next one completes it (#306). */
+function readStore(path: string): string {
+  return universalNewlines(utf8Decode(readFileSync(path), "replace"));
 }
 
 /** Does this exception end the run: a refusal or an abort (RunnerExit), a Ctrl-C (PyBaseExit), or the machine failing
@@ -2133,6 +2139,9 @@ export class Runner {
   /** The repeat under way: the last request built for it, and whether one went out (failedRecord). */
   lastRequest: Obj | null = null;
   called = false;
+  /** Its attempts so far, and whether one of them dropped the connection or crashed the command. */
+  tries = 1;
+  dropped = false;
   identityMap: unknown = emptyDict();
   exec: Obj | null = null;
   requestTemplate: unknown = null;
@@ -2796,7 +2805,7 @@ export class Runner {
   /** file_has_trace: a transport check: are this trace's bytes in the store yet? */
   static fileHasTrace(location: string, traceId: string): boolean {
     try {
-      return readText(location).includes(traceId);
+      return readStore(location).includes(traceId);
     } catch (e) {
       if (isOSError(e)) return false;
       throw e;
@@ -2923,7 +2932,7 @@ export class Runner {
     let snapshot: string | null = null;
     if (!pyEq(this.traceState.get("source"), JAEGER_TRACE_SOURCE)) {
       try {
-        snapshot = readText(location);
+        snapshot = readStore(location);
       } catch (e) {
         if (!isOSError(e)) throw e;
         snapshot = null;
@@ -2960,7 +2969,7 @@ export class Runner {
     if (spans === null) {
       if (settled !== null) this.unsettled = true; // no file until now: nothing in it was seen quiet
       try {
-        spans = readText(location);
+        spans = readStore(location);
       } catch (e) {
         if (!isOSError(e)) throw e;
         spans = "";
@@ -3104,6 +3113,8 @@ export class Runner {
     const answers5xx: PyTuple[] = [];
     while (attempts < maxAttempts) {
       attempts += 1;
+      this.tries = attempts;
+      this.dropped = crashed;
       if (attempts > 1) {
         if (this.usesRequestId) vals.set(_history.REQUEST_ID_MARKER, uuid4());
         if (this.history !== null) {
@@ -3458,6 +3469,8 @@ export class Runner {
     let retry: Obj | null;
     for (;;) {
       attempt += 1;
+      this.tries = attempt;
+      this.dropped = crashed;
       outcome = await this.conversationAttempt(case_, repeat, turns, attempt, scratches);
       retry = outcome.get("retry") as Obj | null;
       if (retry === null) break;
@@ -3541,7 +3554,14 @@ export class Runner {
         } else {
           const records: Obj[] = [];
           for (let n = 1; n <= this.k; n++) records.push(await this.invokeOrFail(case_, n));
-          const settled = await this.settleStore(records);
+          let settled: Obj | null;
+          try {
+            settled = await this.settleStore(records);
+          } catch (e) {
+            if (endsTheRun(e)) throw e;
+            // As a store never seen quiet: each repeat reads it for itself, and says so if it cannot.
+            settled = new PyDict<unknown>([["quiet", false], ["snapshot", null], ["unsettled", true]]);
+          }
           const shared = this.sharedTraceReasons(records);
           attempts = [];
           for (const [i, record] of records.entries()) {
@@ -3600,10 +3620,16 @@ export class Runner {
   // Uncaught, it ended the run on this case, and every --resume of it. What ends a run on purpose still does
   // (endsTheRun).
 
-  /** invokeOnce; an exception is a failed call. */
-  async invokeOrFail(case_: Dict, repeat: number): Promise<Obj> {
+  beginRepeat(): void {
     this.lastRequest = null;
     this.called = false;
+    this.tries = 1;
+    this.dropped = false;
+  }
+
+  /** invokeOnce; an exception is a failed call. */
+  async invokeOrFail(case_: Dict, repeat: number): Promise<Obj> {
+    this.beginRepeat();
     try {
       return await this.invokeOnce(case_, repeat);
     } catch (e) {
@@ -3616,11 +3642,13 @@ export class Runner {
   async scoreOrFail(case_: Dict, repeat: number, record: Obj, expectPath: string, scratches: string[],
     settled: Obj | null, shared: string | null): Promise<Obj> {
     try {
-      return checkWritable(await this.scoredAttempt(case_, record, expectPath, null, scratches, settled, shared));
+      return writable(await this.scoredAttempt(case_, record, expectPath, null, scratches, settled, shared));
     } catch (e) {
       if (endsTheRun(e)) throw e;
       this.lastRequest = record.get("request") as Obj;
       this.called = true;
+      this.tries = Number(sub(sub(record, "response"), "attempts"));
+      this.dropped = truthy(record.get("crashed"));
       const failed = this.failedRecord(case_, repeat, this.noteFailure(case_, e, repeat));
       return this.scoredAttempt(case_, failed, expectPath, null, scratches);
     }
@@ -3628,10 +3656,9 @@ export class Runner {
 
   /** converse; an exception fails the conversation, with no turn recorded. */
   async converseOrFail(case_: Dict, repeat: number, scratches: string[]): Promise<Obj> {
-    this.lastRequest = null;
-    this.called = false;
+    this.beginRepeat();
     try {
-      return checkWritable(await this.converse(case_, repeat, scratches));
+      return writable(await this.converse(case_, repeat, scratches));
     } catch (e) {
       if (endsTheRun(e)) throw e;
       const reason = this.noteFailure(case_, e, repeat);
@@ -3649,7 +3676,7 @@ export class Runner {
     let request: Obj;
     try {
       request = new PyDict<unknown>((this.lastRequest ?? (sub(this.skippedRecord(case_), "request") as Obj)).entries());
-      utf8Encode(dumps(request, { indent: 2, ensureAscii: false }));
+      checkWritable(request);
     } catch (e) {
       if (endsTheRun(e)) throw e;
       request = new PyDict<unknown>([["case_id", sub(case_, "id")]]);
@@ -3658,22 +3685,28 @@ export class Runner {
     if (!this.called) request.set("sent_at", null);
     request.set("sent", this.called);
     return new PyDict<unknown>([
-      ["request", request], ["response", this.responseRecord(case_, repeat, null, reason, false, 1)],
-      ["error", reason], ["crashed", false], ["same_5xx", null],
+      ["request", request], ["response", this.responseRecord(case_, repeat, null, reason, this.dropped, this.tries)],
+      ["error", reason], ["crashed", this.dropped], ["same_5xx", null],
     ]);
+  }
+
+  /** An exception's [class, message, traceback], scrubbed: it can quote what it choked on, a header's value
+   * included. */
+  describe(e: unknown): [string, string, string] {
+    const clean = (text: string): string =>
+      wellFormed(scrub(text, probeRedactions(sub(this.plan, "adapter") as Dict)) as string);
+    if (!(e instanceof Error)) return ["Exception", cpSlice(clean(pyStr(e)), 0, 300), ""];
+    return [e.name, cpSlice(clean(e.message), 0, 300), clean(e.stack ?? "")];
   }
 
   /** The reason recorded for an exception on a case, said on stderr and, with the traceback, in run.log. */
   noteFailure(case_: Dict, e: unknown, repeat: number | null = null): string {
     const caseId = sub(case_, "id") as string;
-    // Scrubbed: an exception can quote what it choked on, a header's value included.
-    const clean = (text: string): string =>
-      wellFormed(scrub(text, probeRedactions(sub(this.plan, "adapter") as Dict)) as string);
-    const kind = e instanceof Error ? e.name : "Exception";
-    const reason = `evalup could not process this case (${kind}: ${cpSlice(clean(e instanceof Error ? e.message : pyStr(e)), 0, 300)})`;
+    const [kind, text, traceback] = this.describe(e);
+    const reason = `evalup could not process this case (${kind}: ${text})`;
     this.log("case_error", new PyDict<unknown>([
       ["case_id", caseId], ["repeat", repeat], ["error", reason],
-      ["traceback", clean(e instanceof Error ? e.stack ?? "" : "")],
+      ["traceback", traceback],
     ]));
     // A sealed case is never named, and an exception's text may be the app's.
     const sealed = isHoldout(case_);
@@ -3711,6 +3744,8 @@ export class Runner {
     atomicWriteJson(expectPath, orDict(get(case_, "expect")));
 
     const multi = conversationTurns(case_) !== null;
+    this.tries = 1; // whose they were is not known
+    this.dropped = false;
     const attempts: Obj[] = [];
     for (let n = 1; n <= this.k; n++) {
       const record = this.failedRecord(case_, n, reason);
@@ -3780,8 +3815,16 @@ export class Runner {
     let traceCollected = false;
     let traceReason: string | null = null;
     if (wantsTrace && truthy(this.traceState.get("collected"))) {
-      [traceCollected, traceReason] = await this.collectTrace(
-        scratch, sub(response, "trace_id"), sub(response, "body"), settled, !truthy(sub(record, "error")));
+      try {
+        [traceCollected, traceReason] = await this.collectTrace(
+          scratch, sub(response, "trace_id"), sub(response, "body"), settled, !truthy(sub(record, "error")));
+      } catch (e) {
+        // A trace evalup fails to read is a trace it does not have: the answer is still scored (#306).
+        if (endsTheRun(e)) throw e;
+        const [kind, text] = this.describe(e);
+        traceReason = `evalup could not read the trace (${kind}: ${text})`;
+        rmSync(osPath.join(scratch, "trace.json"), { force: true });
+      }
       // Kept on the record, beside what was sent; never in response.json.
       record.set("trace_unsettled", traceCollected && this.unsettled);
     }
@@ -3921,7 +3964,7 @@ export class Runner {
     try {
       payload = wellFormed(loads(proc.stdout)); // a trace file's own lone surrogate, echoed (#306)
     } catch (e) {
-      if (!(e instanceof PyValueError)) throw e;
+      if (!(e instanceof PyValueError || e instanceof PyRecursionError)) throw e;
       const noise = cpSlice(proc.stdout || proc.stderr, 0, 400);
       return this.scorerError(layer, script, argv,
         `scorer exited ${proc.returncode} and its stdout is not JSON: ${pyRepr(noise)}`);

@@ -8,10 +8,10 @@ import { join } from "node:path";
 import { type JsonValue, type PyDict, dumps, get, loads } from "../scripts/_pyjson.ts";
 import { REPLY_MAX_DEPTH, loadReply, unheld, wellFormed } from "../scripts/_reply.ts";
 import { type Dict, at, dict, put } from "./fixtures/lane4-util.ts";
-import { withConversation } from "./fixtures/lane4-multi_turn.ts";
+import { TRACE, withConversation } from "./fixtures/lane4-multi_turn.ts";
 import { HttpApp } from "./support/http.ts";
 import { ROOT, bunArgv, cli, run } from "./support/proc.ts";
-import { RUNNER, RUN_ID, makeCase, makePlan, runnerFixture } from "./support/runner.ts";
+import { RUNNER, RUN_ID, makeCase, makePlan, otlp, runnerFixture, span } from "./support/runner.ts";
 
 const nested = (levels: number): string => "[".repeat(levels) + "]".repeat(levels);
 const event = (o: Record<string, unknown>): string => `data: ${JSON.stringify(o)}\n\n`;
@@ -20,7 +20,8 @@ const FINISHED = event({ type: "RUN_FINISHED" });
 /** What the app says to each message: [content type, body]. An unhashable messageId is a reply nothing on intake
  * handles, so it reaches the runner as an exception. */
 const REPLIES: Record<string, [string, string]> = {
-  fine: ["application/json", '{"message": "ok"}'],
+  fine: ["application/json", `{"message": "ok", "t": "${TRACE}"}`],
+  drop: ["drop", ""],
   half: ["application/json", '{"message": "ok \\ud83d", "k\\ude00": ["\\ud83d\\ude00", "\\udc00"]}'],
   deep: ["application/json", `{"message": "ok", "x": ${nested(1200)}}`],
   long: ["application/json", `{"message": "ok", "x": ${"7".repeat(5000)}}`],
@@ -31,8 +32,11 @@ const REPLIES: Record<string, [string, string]> = {
   "stream broken": ["text/event-stream", event({ type: "TEXT_MESSAGE_CONTENT", messageId: { a: 1 }, delta: "ok" }) + FINISHED],
 };
 /** The reply to the nth request for one text: a wrong answer, then one evalup throws on, then a right one. */
-const SEQUENCE: Record<string, string[]> = { "stream wrong, broken, fine": ["stream wrong", "stream broken", "stream fine"] };
+const SEQUENCE: Record<string, string[]> = { "stream wrong, broken, fine": ["stream wrong", "stream broken", "stream fine"],
+  "stream dropped, broken": ["drop", "stream broken"], "stream dropped, broken again": ["drop", "stream broken"] };
 REPLIES["stream wrong"] = ["text/event-stream", event({ type: "TEXT_MESSAGE_CONTENT", messageId: "m", delta: "nope" }) + FINISHED];
+REPLIES["traced fine"] = ["application/json", JSON.stringify({ message: "ok", t: TRACE })];
+REPLIES["traced wrong"] = ["application/json", JSON.stringify({ message: "nope", t: TRACE })];
 const BROKEN = "evalup could not process this case (TypeError: unhashable type: 'dict')";
 
 function oddFixture() {
@@ -50,6 +54,7 @@ function oddFixture() {
         onCall(text);
       }
       const [type, body] = REPLIES[SEQUENCE[text]?.[asked.filter((t) => t === text).length - 1] ?? text] as [string, string];
+      if (type === "drop") return { status: null };
       return { status: 200, headers: [["Content-Type", type], ["Content-Length", String(Buffer.byteLength(body))]], body };
     });
     await app.start();
@@ -219,6 +224,45 @@ describe("an exception on a case", () => {
     expect([verdicts()[0], ...repeats("c-1")]).toEqual(["infra_error", "pass", "infra_error", "pass"]);
     expect(at(fx.read("cases", "c-1", "repeats", "2", "request.json"), "sent")).toBe(true);
     expect(await verified()).toBe(0);
+  });
+
+  test("keeps the attempts made before it, and a dropped one still counts as a crash", async () => {
+    const plan = await planOf(["stream dropped, broken", ["stream fine", "stream dropped, broken again"]]);
+    for (const c of plan.get("cases") as Dict[]) put(c, "category", "noise");
+    expect((await fx.invoke(plan))[0]).toBe(0);
+    for (const id of ["c-1", "c-2"]) {
+      const response = fx.read("cases", id, "response.json");
+      expect([id, at(response, "error"), at(response, "attempts"), at(response, "retry_count"), at(response, "crashed")])
+        .toEqual([id, BROKEN, 2, 1, true]);
+    }
+    const rate = (): string => dumps(at(fx.read("results.json"), "summary", "crash_rate"));
+    expect(rate()).toBe("1.0");
+    expect((await fx.invoke(plan, { extraArgv: ["--resume"] }))[0]).toBe(0);
+    expect(rate()).toBe("1.0");
+  });
+
+  test("in the trace store costs the trace layers only: a wrong answer is still a fail", async () => {
+    for (const [k, how] of [[3, "bytes"], [1, "bytes"], [3, "throws"], [1, "throws"]] as const) {
+      const plan = await planOf(["traced wrong", "traced fine"], { k });
+      rmSync(fx.outDir(), { recursive: true, force: true });
+      const store = join(fx.tmp, "spans.json");
+      // The span's tool is named with a byte that is not UTF-8.
+      const spans = dumps(otlp([span(TRACE, "aaaaaaaaaaaaaaaa", "execute_tool", "caf@")]));
+      writeFileSync(store, Buffer.from(spans).map((byte) => (byte === 0x40 ? 0xc3 : byte)));
+      put(dict(plan, "adapter"), "traces", { source: "otlp-file", convention: "gen_ai", correlation: "response-field:t",
+        location: store, completeness: { quiescence_ms: 10, max_wait_s: 1 } });
+      put(dict(plan, "adapter", "invocation"), "health_check", { method: "GET", path: "/", expect_status: [200] });
+      if (how === "bytes") {
+        const [rc, , proc] = await fx.invoke(plan);
+        expect([k, how, rc, proc.stderr.includes("WARNING"), proc.stdout]).toEqual([k, how, 0, false, ""]);
+      } else {
+        const p = await patched(plan, 'this.settleStore = this.collectTrace = () => { throw new TypeError("store"); }; return real.call(this, c);');
+        expect([k, how, p.code]).toEqual([k, how, 0]);
+        if (k === 1) expect(at(fx.read("cases", "c-1", "verdict.json"), "trace", "reason")).toBe("evalup could not read the trace (TypeError: store)");
+      }
+      expect([k, how, ...verdicts()]).toEqual([k, how, "fail", "pass"]);
+      expect(await verified()).toBe(0);
+    }
   });
 
   test("before anything was sent is recorded as not sent", async () => {
