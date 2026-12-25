@@ -18,6 +18,7 @@ import {
   appendFileSync,
   closeSync,
   copyFileSync,
+  constants as fsConstants,
   mkdirSync,
   openSync,
   readFileSync,
@@ -40,6 +41,7 @@ import {
   FULL_MODE_REMOVED,
   HARNESS_VERSION,
   MATRIX_KEY_OF_LAYER,
+  NEXT_LOOK,
   QUERYABLE_TRACE_SOURCES,
   REGEX_TIMEOUT_S,
   RUN_ID_RE,
@@ -84,6 +86,7 @@ import {
 } from "./_common.ts";
 import { CookieJar, Message } from "./_cookiejar.ts";
 import * as _exec from "./_exec.ts";
+import { EWOULDBLOCK, FlockError, LOCK_EX, LOCK_NB, LockUnavailableError, flock, lockLibc } from "./_flock.ts";
 import * as _history from "./_history.ts";
 import * as _jaeger from "./_jaeger.ts";
 import { type UnknownKey, isTurnKey, keyPath, unknownAdapterKeys, unknownCaseKeys } from "./_keys.ts";
@@ -2198,6 +2201,8 @@ export class Runner {
   traceIdsSeen = new Map<string, string>();
   baselineVerdicts: string | null;
   baselineWarning: string | null = null;
+  /** The run directory's lock (lockRun), held until the run ends; null before it is taken. */
+  lockFd: number | null = null;
 
   constructor(plan: Dict, outDir: string, resume = false, dryRun = false, baselineVerdicts: string | null = null) {
     this.plan = plan;
@@ -2267,6 +2272,37 @@ export class Runner {
     requireApproval(adapter, this.stateDir, this.adapterPath);
   }
 
+  /** One runner per run directory (#311): two at once each sent every remaining case. An exclusive flock(2) on the
+   * directory itself, so there is no lock file to go stale: it ends with the process, however that ends. Held
+   * elsewhere is exit 2, before anything here is changed. Where the directory cannot be locked (some network file
+   * systems), the run says so and goes on, as it did before there was a lock; Windows has none. */
+  lockRun(): void {
+    if (this.lockFd !== null) return;
+    let fd: number | null = null;
+    try {
+      const libc = lockLibc("run_cases");
+      if (libc === null) return;
+      fd = openSync(this.out, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY);
+      flock(libc, fd, LOCK_EX | LOCK_NB);
+      this.lockFd = fd;
+    } catch (e) {
+      if (fd !== null) closeSync(fd);
+      if (e instanceof FlockError && e.errno === EWOULDBLOCK) {
+        badInput(`another evalup run-cases is using ${this.out}; this one changed nothing there and sent no case. Wait ` +
+          "for that one (evalup wait-run), or stop it and then pass --resume");
+      }
+      if (!(e instanceof FlockError || e instanceof LockUnavailableError || isOSError(e))) throw e;
+      writeStderr(`warning: cannot lock ${this.out} (${e instanceof FlockError ? e.strerror : pyErrorText(e)}), so nothing ` +
+        "stops a second runner there: start no other for this run until it ends\n");
+    }
+  }
+
+  /** The end of the run, for a caller in this process; a process that ends releases it anyway. */
+  unlockRun(): void {
+    if (this.lockFd !== null) closeSync(this.lockFd);
+    this.lockFd = null;
+  }
+
   // -- SS4. Pre-flight --
   /** preflight: in order, and any failure is exit 3 with zero app calls billed. */
   async preflight(): Promise<void> {
@@ -2317,6 +2353,12 @@ export class Runner {
     this.safetyGates();
 
     if (this.dryRun) return;
+    if (!this.resume) {
+      // The directory exists only from here on, so another start of this plan may have got here first.
+      makedirs(this.out, true);
+      this.lockRun();
+      if (nonEmptyDir(this.out)) badInput(`--out ${this.out} filled while this run was starting; choose a new run id`);
+    }
     this.writeGitignore();
     makedirs(this.casesDir, true);
     atomicWriteJson(osPath.join(this.out, "manifest.yaml"), this.manifest());
@@ -4555,7 +4597,8 @@ export class Runner {
     return new Set(this.verdicts.map((v) => sub(v, "case_id") as string));
   }
 
-  /** adopted_abort: SS8, a run that aborted on a canary is still aborted when resumed. */
+  /** adopted_abort: SS8, a run that aborted on a canary or on its infra rate is still aborted when resumed: an
+   * adopted case is never sent again, so the rate could only be diluted, one case per resume (#311). */
   adoptedAbort(): [string, number, string] | null {
     for (const verdict of this.verdicts) {
       if (truthy(sub(verdict, "canary")) && pyEq(sub(verdict, "verdict"), FAIL)) {
@@ -4567,7 +4610,7 @@ export class Runner {
           "new run id"];
       }
     }
-    return null;
+    return this.infraAbort(true);
   }
 
   /** trace_ids_on_disk: every trace id an adopted case's response.json files recorded: the case's, each repeat's
@@ -4645,15 +4688,24 @@ export class Runner {
         `canary ${pyStr(sub(case_, "id"))} scored ${pyStr(sub(verdict, "verdict"))}${hint}; harness/judge drift, ` +
         "nothing else from this run is trustworthy"];
     }
+    return this.infraAbort();
+  }
+
+  /** abort_check's second half, asked again of the adopted cases by a --resume. */
+  infraAbort(adopted = false): [string, number, string] | null {
     if (this.attempted >= INFRA_ABORT_MIN_CASES) {
       const infra = this.verdicts.filter((v) => inSeq(sub(v, "verdict"), [INFRA_ERROR, INFRA_INCOMPLETE])).length;
       const rate = trueDiv(infra, this.attempted);
       const limit = sub(this.execution, "infra_rate_abort") as number | PyFloat;
       if (pyLess(limit, rate)) {
-        this.log("abort", new PyDict<unknown>([["reason", "infra"], ["rate", roundF(rate, 4)]]));
+        this.log("abort", new PyDict<unknown>([["reason", "infra"], ["rate", roundF(rate, 4)],
+          ...(adopted ? [["adopted", true]] as [string, unknown][] : [])]));
         return ["aborted_infra", EXIT_INFRA,
           `infra verdicts are ${fmt(rate, ".0%")} of all cases attempted (canaries included), above ` +
-          `infra_rate_abort ${fmt(limit, ".0%")}, after ${this.attempted} attempted cases`];
+          `infra_rate_abort ${fmt(limit, ".0%")}, after ${this.attempted} attempted cases` +
+          `${adopted ? " in the run being resumed; no case was sent" : ""}. A recorded case is never sent again, so ` +
+          "--resume cannot continue this run: once the app is healthy, start a new run id." +
+          (touchesSeal(this.plan) ? ` This run's holdout look stays spent${NEXT_LOOK}` : "")];
       }
     }
     return null;
@@ -5808,7 +5860,18 @@ export async function run(plan: JsonValue, outDir: string, resume = false, dryRu
   for (const link of [linkRefusal(outDir), linkRefusal(runner.stateDir, "reports", ".gitignore")]) {
     if (link !== null) badInput(link);
   }
+  try {
+    return await runLocked(p, runner, notBefore);
+  } finally {
+    runner.unlockRun();
+  }
+}
+
+/** run, from the look at --out on: whatever happens, run releases the lock this takes. */
+async function runLocked(p: Dict, runner: Runner, notBefore: PyDateTime | null): Promise<number> {
+  const { out: outDir, resume } = runner;
   const existing = nonEmptyDir(outDir);
+  if (existing) runner.lockRun(); // before a --not-before wait, and before adoptExisting clears unfinished cases
   if (resume) {
     if (!existing) badInput(`--resume: ${outDir} is empty or absent; there is no run here to resume`);
   } else if (existing) {

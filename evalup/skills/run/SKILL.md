@@ -172,7 +172,7 @@ Non-zero always prints `{"error": ...}` as JSON on **stdout**.
 | 2 | Bad plan or usage. **Nothing was written.** | Fix the plan, re-run. Free. |
 | 3 | Pre-flight abort: env var, health check, trace store, `cli` mode. | `untrusted_adapter`: as discover §4. Else fix the app, adapter or state dir. Only the health check was billed. A missing env var (`missing_env` names each) cannot be fixed by a shell call — an `export` does not outlive its Bash call, and `export`/`source … &&` breaks the shell rule, a subagent's too. In a running session (a subagent's always is) the one route is `env` in `.claude/settings.local.json`, applied when the file is saved: stop and ask the user for it (a subagent: its caller). Before launch, an `export` works too. Never write a value into a file yourself. |
 | 4 | A canary failed — harness or judge drift. | **Quote no number from this run.** The app's score is meaningless until the canary passes. `--resume` exits 4 again: fix the drift, then start a new run id. |
-| 5 | Infra rate above `infra_rate_abort` (plan default 0.25). | The service is degraded. Re-run when healthy; never report the partial pass rate. |
+| 5 | Infra rate above `infra_rate_abort` (plan default 0.25). | Never report the partial rate. `--resume` exits 5 again: once healthy, new run id. |
 | 6 | Completeness check failed: **a required artifact is missing or inconsistent**. | Read `summary.missing_artifacts`. Not quotable, not a baseline. `--resume` or re-run; never write a report over it. |
 | 7 | A scorer exited 2: artifacts complete, **numbers not**. | Read `summary.scorer_errors` and the `error` layers, fix the malformed `expect` or scorer input, re-score. Report anyway only while naming the layers left unscored. |
 
