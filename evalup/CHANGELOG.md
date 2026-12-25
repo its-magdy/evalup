@@ -103,7 +103,8 @@ says when a release bumps it.
   back is not followed. A hidden file or folder (`._case.yaml`, `.trash/`) is
   no longer read, so rename one you meant as a case. A note on stderr names
   what was not read. The same holds for templates, and hidden rubric files are
-  skipped too.
+  skipped too. `prelook-fix` still refuses a state with a link under
+  `datasets/`.
 - **A release check is the `--regression` run and its gate, alone** (#301).
   The docs asked for a `--holdout` run after it. Sealed cases never gate, so
   that run exited 0 even at 0 of 10, and it spent one of `optimize`'s five

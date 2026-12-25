@@ -106,10 +106,12 @@ function walk(
   apart: string[] = [],
 ): void {
   const seen = new Set<string>();
-  const pruned = apart.map((dir) => osPath.realpath(dir));
+  const start = osPath.realpath(top);
+  const pruned = apart.map((dir) => osPath.realpath(dir)).filter((dir) => !within(dir, start));
   const links: [string, string[]][] = [];
   const descend = (dir: string, above: string[]): void => {
     const real = osPath.realpath(dir);
+    if (seen.has(real) || pruned.some((one) => within(one, real))) return;
     seen.add(real);
     let entries: Dirent[];
     try {
@@ -154,7 +156,7 @@ function walk(
     const [path, above] = next;
     const real = osPath.realpath(path);
     if (above.some((dir) => within(real, dir))) skipped.add("a link to a folder that holds it", path);
-    else if (!seen.has(real) && !pruned.some((dir) => within(dir, real))) descend(path, above);
+    else descend(path, above);
   }
 }
 
@@ -253,7 +255,7 @@ function templateEntries(stateDir: string): Dict[] {
       const rel = osPath.relpath(root, top).split("/");
       if (nested && !rel.includes("templates")) return;
       for (const file of sortedStrs(files)) if (isYamlName(file)) found.push(osPath.join(root, file));
-    });
+    }, nested ? [osPath.join(stateDir, "templates")] : []);
   }
   skipped.print();
   const base = osPath.abspath(stateDir);
@@ -380,8 +382,15 @@ function dump(doc: unknown, path: string | null): void {
 const SPLIT_ALWAYS = ["suite.json", "capabilities.json", "adapter.json", "profile.json"];
 const SPLIT_SOMETIMES = ["manifest.json", "rubrics.json"];
 
+/** Is `path` a file that stays? Not a pipe or a terminal, which a read would wait on, nor a name for this process's own
+ * output (`/dev/stdout` is a regular file when redirected to one). */
+function isKept(path: string): boolean {
+  return !osPath.abspath(path).startsWith("/dev/") && osPath.isfile(path);
+}
+
 /** The JSON at `path`, or undefined when it cannot be read as JSON. */
 function readBack(path: string): JsonValue | undefined {
+  if (!isKept(path)) return undefined;
   try {
     return loads(utf8Decode(readFileSync(path)));
   } catch {
@@ -425,7 +434,7 @@ function removeStale(output: string | null, splitDir: string | null, written: st
   const removed: string[] = [];
   const left: string[] = [];
   for (const path of new Set(named)) {
-    if (!osPath.isfile(path)) continue;
+    if (!isKept(path)) continue;
     let gone = false;
     if (ours.has(path) && outputRefusal(path) === null) {
       try {

@@ -2171,9 +2171,14 @@ describe("TestConvertSuite", () => {
     symlinkSync("..", join(datasets, "up"));
     symlinkSync(shared, join(shared, "deep", "back"));
     symlinkSync("nowhere", join(datasets, "gone"));
+    // A child first, then the folder that holds it: the child is still read once.
+    mkdirSync(join(fx.tmp, "outer", "sub"), { recursive: true });
+    writeFileSync(join(fx.tmp, "outer", "sub", "three.yaml"), caseText("c-sub-3"));
+    symlinkSync(join(fx.tmp, "outer", "sub"), join(datasets, "m-sub"));
+    symlinkSync(join(fx.tmp, "outer"), join(datasets, "n-outer"));
     const [rc, out, err] = await runScript("convert_suite.py", s);
     assertEqual(rc, 0, out + err);
-    assertEqual(idsOf(out).length, 8);
+    assertEqual(idsOf(out).length, 9);
     assertEqual(at(loads(out), "sources", "c-shared-1"), "datasets/a-shared/deep/one.yaml");
     assertEqual(at(loads(out), "sources", "c-real-2"), "datasets/real/two.yaml");
     for (const name of ["datasets/loop", "datasets/up", "deep/back", "datasets/gone"]) assertIn(name, err);
@@ -2227,6 +2232,29 @@ describe("TestConvertSuite", () => {
       writeFileSync(join(s, "adapter.yaml"), adapter);
       writeFileSync(join(s, "profile.yaml"), profile);
     }
+  });
+
+  test("test_a_linked_templates_folder_beside_its_target_is_listed_once", async () => {
+    const s = state();
+    mkdirSync(join(s, "templates"));
+    writeFileSync(join(s, "templates", "u.yaml"), "dimensions: [a]\n");
+    symlinkSync("../templates", join(s, "datasets", "templates"));
+    const [rc, out, err] = await runScript("convert_suite.py", s, "--templates");
+    assertEqual(rc, 0, out + err);
+    assertEqual((at(loads(out), "templates") as JsonValue[]).map((t) => at(t, "file")), ["templates/u.yaml"]);
+  });
+
+  test("test_a_failed_conversion_never_waits_on_a_pipe_or_judges_stdout", async () => {
+    const s = state();
+    writeFileSync(join(s, "datasets", "bad.yaml"), "id: [\n");
+    const pipe = join(fx.tmp, "pipe.json");
+    assertEqual(Bun.spawnSync(["mkfifo", pipe]).exitCode, 0);
+    await subTests((p) => p, [pipe, "/dev/stdout"], async (path) => {
+      const [rc, out, err] = await runScript("convert_suite.py", s, "-o", path);
+      assertEqual(tuple(rc, err), tuple(2, ""), out);
+      assertIn("bad.yaml", errorOf(out));
+      assertTrue(existsSync(path));
+    });
   });
 
   test("test_a_failed_conversion_never_deletes_a_file_that_is_not_its_own", async () => {
