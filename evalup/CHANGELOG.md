@@ -160,6 +160,11 @@ says when a release bumps it.
   `candidate revert` of an edit never diffed is refused without `--force` when
   a later, decided candidate changed the same file: it undid that one's edit.
   `/evalup:start` and `/evalup:optimize` look for such a candidate first.
+- **The runner contract states the verdict order the runner follows** (#324).
+  Its list left out a scorer that failed, so a case with a layer `error` read
+  as `fail` or `pass`, by its other layers. The runner has always made it
+  `unscored`, and still does: no verdict changes. With `k` > 1 the list applies
+  to each repeat.
 - **The review page no longer loses a note or records a label nobody gave**
   (#314). Cmd/Ctrl+F saved `fail` and Cmd/Ctrl+P saved `pass`, as did `f` or
   `p` in the filter menu; shortcuts now ignore modifier keys, form controls
