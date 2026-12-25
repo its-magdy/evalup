@@ -325,8 +325,9 @@ conversation would need a placeholder in the identity headers, which
 ## 7. The output tree
 
 The case directory keeps every file contract §6 requires today, holding the
-**deciding turn** (the stopping turn, or the last), so `--verify`, the review
-viewer and `analyze` read a multi-turn case without knowing it is one. The
+**deciding turn** (the stopping turn, or the last), so `--verify` and
+`analyze` read a multi-turn case without knowing it is one (the review page
+reads `turns/` too, and shows every turn). The
 turns are added beside them, one file per line so the contract test can
 parse every condition:
 

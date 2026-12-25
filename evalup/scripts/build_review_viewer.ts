@@ -1,6 +1,6 @@
-// Generate a self-contained static HTML trace/annotation viewer: a 1:1 port of build_review_viewer.py
-// (docs/ts-port-handoff.md, stage 2b-E). The Python module's docstring is the documentation (and its --help text);
-// each function here names its Python twin.
+// Generate a self-contained static HTML trace/annotation viewer. The loading is a 1:1 port of build_review_viewer.py
+// (docs/ts-port-handoff.md, stage 2b-E), and a function that names a Python twin follows it; what the page shows and
+// saves has moved on since (#314, #315).
 //
 // Where the port differs in form, not in result:
 //   - pathlib is written out below (TypeScript only): the parts of PurePosixPath the script reads (str, name,
@@ -8,13 +8,23 @@
 //     fnmatch's interior `*` is an atomic group, which _pyre refuses, so the translated pattern is matched by its
 //     pieces: each one-character piece through _pyre, the `*`s by the atomic group's own rule (the earliest match
 //     of the fixed run that follows, never revisited).
-//   - CSS, JS, PAGE and EMPTY_PAGE are the Python's text verbatim (String.raw). A backtick, and every non-ASCII
+//   - CSS, JS, PAGE and EMPTY_PAGE are String.raw. A backtick, and every non-ASCII
 //     character, is written as an interpolation (${"`"}, ${"—"}): Bun turns non-ASCII template text into a \u
 //     escape, which String.raw keeps as six characters.
+import { createHash } from "node:crypto";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
-import { isMain, addVersionFlag, die, loadJson, loadJsonl, osPath, writeOutput, printStderr } from "./_common.ts";
+import {
+  isMain,
+  addVersionFlag,
+  die,
+  loadJson,
+  loadJsonl,
+  osPath,
+  writeOutput,
+  printStderr,
+} from "./_common.ts";
 import { SequenceMatcher } from "./_difflib.ts";
 import {
   type JsonValue,
@@ -42,6 +52,7 @@ import {
   pyStr,
   sortedStrs,
   split,
+  strip,
   utf8Decode,
 } from "./_pystr.ts";
 
@@ -53,8 +64,7 @@ const DESCRIPTION =
   "existing JSONL annotations file. See " +
   "skills/analyze/references/annotation-ux.md.";
 
-// Tool-result/answer text beyond this is elided in the span tree -- the raw record is still exported in full via the
-// embedded JSON, only the rendered HTML is capped.
+// Longer text is shown to here, with all of it one click away (textBlock).
 const TRUNCATE_AT = 4000;
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -488,7 +498,7 @@ export function loadRecords(runPath: string, pattern: string | null = null): [Di
 }
 
 /** _sibling: a per-case artifact next to verdict.json, or null. */
-function sibling(caseDir: PPath, name: string): JsonValue {
+function sibling(caseDir: PPath, name: string, json = name.endsWith(".json")): JsonValue {
   const path = caseDir.child(name).toString();
   let text: string;
   try {
@@ -500,7 +510,7 @@ function sibling(caseDir: PPath, name: string): JsonValue {
   }
   // read_text: universal newlines.
   if (text.includes("\r")) text = text.split("\r\n").join("\n").split("\r").join("\n");
-  if (!name.endsWith(".json")) return text;
+  if (!json) return text;
   try {
     return loads(text);
   } catch (e) {
@@ -510,7 +520,8 @@ function sibling(caseDir: PPath, name: string): JsonValue {
 }
 
 /** from_case_dir: a run_cases.py verdict.json, joined with its siblings into the record shape this page renders.
- * The verdict's own keys win. */
+ * The verdict's own keys win. A turn of a conversation is such a directory too (docs/multi-turn.md SS7), so a
+ * multi-turn case carries `conversation_turns`, each turn joined the same way. */
 export function fromCaseDir(verdict: Dict, caseDir: PPath): Dict {
   const rec: Dict = new PyDict(verdict.entries());
   const layers = asDict(get(verdict, "layers"));
@@ -524,6 +535,7 @@ export function fromCaseDir(verdict: Dict, caseDir: PPath): Dict {
   const request = asDict(sibling(caseDir, "request.json"));
   if (get(request, "body") !== null) setdefault(rec, "request", request.get("body") as JsonValue);
   const expect = asDict(sibling(caseDir, "expect.json"));
+  if (truthy(expect)) setdefault(rec, "expect", expect);
   const row = asDict(get(asDict(get(layers, "routing")), "row"));
   if (truthy(row)) {
     setdefault(rec, "route", new PyDict<JsonValue>([["expected", get(row, "expected")], ["actual", get(row, "observed")]]));
@@ -540,7 +552,28 @@ export function fromCaseDir(verdict: Dict, caseDir: PPath): Dict {
   if (Array.isArray(get(trajectory, "tool_calls"))) setdefault(rec, "tool_calls", trajectory.get("tool_calls") as JsonValue);
   const latency = get(verdict, "latency_s");
   if (isNumber(latency)) setdefault(rec, "latency_ms", timesThousandRounded(latency));
+  if (get(verdict, "multi_turn") === true) rec.set("conversation_turns", conversationTurns(caseDir.child("turns")));
   return rec;
+}
+
+/** TypeScript only: each turns/<t>/ in order, as fromCaseDir reads a case. */
+function conversationTurns(dir: PPath): Dict[] {
+  let names: string[];
+  try {
+    names = readdirSync(dir.toString());
+  } catch {
+    return []; // absent or unreadable, as a sibling file may be; the page says how many turns are missing
+  }
+  return names
+    .filter((name) => String(Number(name)) === name && Number.isInteger(Number(name)) && Number(name) > 0)
+    .sort((a, b) => Number(a) - Number(b))
+    .map((name) => dir.child(name))
+    .filter((turn) => turn.isDir())
+    .map((turn) => {
+      const rec = fromCaseDir(asDict(sibling(turn, "verdict.json")), turn);
+      setdefault(rec, "turn", Number(turn.name));
+      return rec;
+    });
 }
 
 /** dict.setdefault(key, value), its result unused. */
@@ -682,12 +715,44 @@ function asText(value: unknown): string | null {
   return dumps(value, { indent: 2, sortKeys: true });
 }
 
-/** truncate */
-function truncate(text: string | null, limit = TRUNCATE_AT): string | null {
-  if (text === null) return null;
+/** TypeScript only: text in a <pre>, read in its own direction. Long text is cut, and a click shows all of it. */
+function textBlock(text: string): string {
   const n = cpLen(text);
-  if (n <= limit) return text;
-  return cpSlice(text, null, limit) + `\n... [truncated, ${n - limit} more chars]`;
+  if (n <= TRUNCATE_AT) return `<pre dir="auto">${esc(text)}</pre>`;
+  return (
+    `<div class="long"><pre dir="auto">${esc(cpSlice(text, null, TRUNCATE_AT))}…</pre>` +
+    `<details><summary>Show all ${n} characters</summary><pre dir="auto">${esc(text)}</pre></details></div>`
+  );
+}
+
+/** TypeScript only: a labelled block that opens on a click. */
+function folded(label: string, text: string): string {
+  return `<details class="fold"><summary>${esc(label)}</summary>${textBlock(text)}</details>`;
+}
+
+// Where chat apps put what the user said, the first match wins. A guess, so the request itself is always on the page.
+// `prompt` comes late: beside a `question` it is usually the app's own.
+const MESSAGE_KEYS = ["messages", "message", "user_message", "userMessage", "question", "input", "variables", "query",
+  "prompt", "text", "content", "parts", "body", "data", "payload"] as const;
+
+/** TypeScript only: the user's (last) message in a request body, or null when it holds none this knows. */
+export function userMessage(request: unknown, depth = 0): string | null {
+  if (typeof request === "string") return strip(request) ? request : null;
+  if (depth > 4) return null;
+  if (Array.isArray(request)) {
+    const entries = asDicts(request);
+    const said = entries.filter((m) => pyEq(get(m, "role"), "user"));
+    if (said.length > 0) return userMessage(get(said.at(-1) as Dict, "content") ?? get(said.at(-1) as Dict, "parts"), depth + 1);
+    if (entries.some((m) => m.has("role"))) return null;
+    const texts = entries.map((m) => get(m, "text")).filter((t) => typeof t === "string");
+    return texts.length > 0 ? texts.join("\n") : null;
+  }
+  if (!isDict(request)) return null;
+  for (const key of MESSAGE_KEYS) {
+    const found = userMessage(get(request as Dict, key), depth + 1);
+    if (found !== null) return found;
+  }
+  return null;
 }
 
 /** word_diff_html: inline word-level diff, rendered as <del>/<ins> spans. */
@@ -720,10 +785,38 @@ const VERDICT_CLASS = new Map<string, string>([
   ["infra_incomplete", "v-infra"],
 ]);
 
+// What each verdict means, for a reader who has not read the runner's contract: a badge's tooltip.
+const VERDICT_MEANS = new Map<string, string>([
+  ["pass", "the check passed"],
+  ["fail", "the check failed"],
+  ["unscored", "evalup reached no verdict here"],
+  ["unscorable", "could not be checked: the data it needs was not recorded"],
+  ["unjudged", "waits for a judge or a person; decides nothing yet"],
+  ["skipped", "the case was not sent to the app"],
+  ["infra_error", "the app or the network failed, so there is no answer to judge"],
+  ["infra_incomplete", "the recording is incomplete, so nothing was judged"],
+]);
+
 /** badge */
 function badge(text: unknown, cls: string | null = null): string {
   const klass = cls || (VERDICT_CLASS.get(lower(pyStr(text))) ?? "v-unscored");
-  return `<span class="badge ${klass}">${esc(text)}</span>`;
+  const means = VERDICT_MEANS.get(lower(pyStr(text)));
+  return `<span class="badge ${klass}"${means ? ` title="${esc(means)}"` : ""}>${esc(text)}</span>`;
+}
+
+/** TypeScript only: a badge per layer that says something, and one line for those the case has no check for. */
+function layerBadges(rec: Dict): string {
+  const what = rec.has("turn") ? "turn" : "case";
+  const layers = items(asDict(get(rec, "layers")));
+  const silent = layers.filter(([, v]) => pyEq(v, "n/a")).map(([name]) => pyStr(name));
+  const badges = layers.filter(([, v]) => !pyEq(v, "n/a")).map(([name, v]) => `${esc(name)}: ${badge(v)}`);
+  return (
+    badges.join(" ") +
+    (silent.length > 0
+      ? `<div class="note">Not checked in this ${what} (${silent.length}): ${esc(silent.join(", "))}. ` +
+        `The ${what} has no check for these, so its verdict says nothing about them.</div>`
+      : "")
+  );
 }
 
 /** render_span_tree */
@@ -756,15 +849,13 @@ function renderSpanTree(rec: Dict): string {
     const name = get(tc, "name", "?");
     const dur = get(tc, "duration_ms");
     const durTxt = dur !== null ? `${pyStr(dur)} ms` : "duration n/a";
-    const argsTxt = esc(truncate(orText(asText(get(tc, "args")), "(none)")));
+    const argsHtml = textBlock(orText(asText(get(tc, "args")), "(none)"));
     // An errored call has no result BY SPEC.
     const err = get(tc, "error");
-    const resultTxt = esc(
-      truncate(
-        orText(
-          asText(get(tc, "result")),
-          truthy(err) ? `(call errored: ${pyStr(err)}; no result recorded)` : "(no result captured)",
-        ),
+    const resultHtml = textBlock(
+      orText(
+        asText(get(tc, "result")),
+        truthy(err) ? `(call errored: ${pyStr(err)}; no result recorded)` : "(no result captured)",
       ),
     );
     const errHtml = truthy(err) ? `<span class="tool-error">errored: ${esc(err)}</span>` : "";
@@ -773,9 +864,9 @@ function renderSpanTree(rec: Dict): string {
         `<div class="span-label">Tool call: <code>${esc(name)}</code> ` +
         `<span class="dur">${esc(durTxt)}</span> ${errHtml}</div>` +
         `<div class="tool-block"><span class="tool-block-label">args` +
-        `</span><pre>${argsTxt}</pre></div>` +
+        `</span>${argsHtml}</div>` +
         `<div class="tool-block"><span class="tool-block-label">result` +
-        `</span><pre>${resultTxt}</pre></div></div>`,
+        `</span>${resultHtml}</div></div>`,
     );
   }
 
@@ -784,8 +875,8 @@ function renderSpanTree(rec: Dict): string {
   if (actualAnswer !== null) {
     parts.push(
       `<div class="span span-answer">` +
-        `<div class="span-label">Final answer</div>` +
-        `<pre>${esc(truncate(asText(actualAnswer)))}</pre></div>`,
+        `<div class="span-label">${rec.has("turn") ? "Answer" : "Final answer"}</div>` +
+        `${textBlock(asText(actualAnswer) ?? "")}</div>`,
     );
   } else if (!truthy(route) && toolCalls.length === 0) {
     parts.push(
@@ -803,8 +894,11 @@ function orText(text: string | null, fallback: string): string {
   return text ? text : fallback;
 }
 
-/** render_diff_section: the expected-vs-actual leaf, `result` before `answer`. */
+/** render_diff_section: what the case expects against what came back: the result's diff, then the answer's, then the
+ * checks on the answer's text (`must_contain` and the like), which are what most cases have instead of a full
+ * expected answer. */
 function renderDiffSection(rec: Dict): string {
+  const parts: string[] = [];
   for (const [key, label] of [
     ["result", "Result (execution accuracy)"],
     ["answer", "Answer"],
@@ -812,36 +906,109 @@ function renderDiffSection(rec: Dict): string {
     const block = asDict(get(rec, key));
     const expText = asText(get(block, "expected"));
     const actText = asText(get(block, "actual"));
-    if (expText === null && actText === null) continue;
+    if (expText === null && (actText === null || key === "answer")) continue;
     if (expText === null) {
-      return (
-        `<p class="note">No expected ${lower(label)} recorded ` +
-        `— nothing to diff. Actual:</p>` +
-        `<pre>${esc(truncate(actText || ""))}</pre>`
-      );
-    }
-    if (actText === null) {
-      return (
+      parts.push(`<p class="note">No expected ${lower(label)} recorded — nothing to diff. Actual:</p>${textBlock(actText || "")}`);
+    } else if (actText === null) {
+      parts.push(
         `<p class="note">No actual ${lower(label)} extracted ` +
-        `(unscorable, not a mismatch). Expected:</p>` +
-        `<pre>${esc(truncate(expText))}</pre>`
+          `(unscorable, not a mismatch). Expected:</p>${textBlock(expText)}`,
+      );
+    } else {
+      const long = [expText, actText].some((t) => cpLen(t) > TRUNCATE_AT);
+      const diff = wordDiffHtml(cpSlice(expText, null, TRUNCATE_AT), cpSlice(actText, null, TRUNCATE_AT));
+      parts.push(
+        `<div class="worddiff" dir="auto"><b>${esc(label)}:</b><br>${diff}</div>` +
+          (long
+            ? `<p class="note">The first ${TRUNCATE_AT} characters of each side are compared here.</p>` +
+              folded("All of the expected text", expText) + folded("All of the actual text", actText)
+            : ""),
       );
     }
-    const diff = wordDiffHtml(truncate(expText) as string, truncate(actText) as string);
-    return `<div class="worddiff"><b>${esc(label)}:</b><br>${diff}</div>`;
   }
+  const checks = renderAnswerChecks(rec);
+  if (checks) parts.push(checks);
+  if (parts.length === 0) {
+    parts.push(
+      get(asDict(get(rec, "answer")), "actual") !== null
+        ? '<p class="note">This case names no expected answer and no check on the answer\'s text.</p>'
+        : '<p class="empty">Nothing to diff on this record (no <code>result</code> or <code>answer</code> ' +
+            "expected/actual pair present).</p>",
+    );
+  }
+  const expect = asDict(get(rec, "expect"));
+  if (truthy(expect)) parts.push(folded("Everything this case expects", asText(expect) ?? ""));
+  return parts.join("\n");
+}
+
+const CHECK_WORDS = new Map<string, string>([
+  ["must_contain", "must contain"],
+  ["must_not_contain", "must not contain"],
+  ["json_schema", "must be JSON of this shape"],
+]);
+
+/** TypeScript only: the case's checks on the answer's text, each with its outcome: the scorer's own rows, or, when it
+ * did not run, the entries the case lists. */
+function renderAnswerChecks(rec: Dict): string {
+  let checks = asDicts(get(asDict(get(asDict(get(rec, "layer_detail")), "answer")), "checks"));
+  if (checks.length === 0) {
+    const expected = asDict(get(asDict(get(rec, "expect")), "answer"));
+    checks = ["must_contain", "must_not_contain"].flatMap((kind) => {
+      const entries = get(expected, kind);
+      return (Array.isArray(entries) ? entries : []).map(
+        (entry) => new PyDict<JsonValue>([["check", kind], ["entry", entry], ["status", "unscored"]]),
+      );
+    });
+  }
+  if (checks.length === 0) return "";
+  const rows = checks.map((c) => {
+    const kind = pyStr(get(c, "check", "?"));
+    const reason = get(c, "reason");
+    return (
+      `<tr><td>${esc(CHECK_WORDS.get(kind) ?? kind)}</td><td dir="auto">${esc(asText(get(c, "entry")) ?? "")}</td>` +
+      `<td>${badge(get(c, "status"))}</td><td dir="auto">${esc(truthy(reason) ? reason : "")}</td></tr>`
+    );
+  });
   return (
-    '<p class="empty">Nothing to diff on this record (no ' +
-    "<code>result</code> or <code>answer</code> expected/actual " +
-    "pair present).</p>"
+    `<p>The answer ${CHECK_INTRO}</p><table class="cost-table"><thead><tr><th>Check</th><th>Text or /pattern/</th>` +
+    `<th>Outcome</th><th>Why</th></tr></thead><tbody>${rows.join("")}</tbody></table>`
   );
 }
 
-/** render_request */
+const CHECK_INTRO = "is checked for these, not compared with one expected text:";
+
+/** render_request: the user's message, then the request that carried it. */
 function renderRequest(rec: Dict): string {
   const request = get(rec, "request");
   if (request === null) return "";
-  return `<section><h3>Request sent</h3>` + `<pre>${esc(truncate(asText(request) || ""))}</pre></section>`;
+  const said = userMessage(request);
+  const sent = asText(request) || "";
+  if (said === null) return `<section><h3>Request sent</h3>${textBlock(sent)}</section>`;
+  return `<section><h3>User message</h3>${textBlock(said)}${said === sent ? "" : folded("Request sent", sent)}</section>`;
+}
+
+/** TypeScript only: every turn of a conversation, each as a case of its own. */
+function renderConversation(rec: Dict, turns: Dict[]): string {
+  const failed = get(rec, "failed_turn");
+  const why = get(rec, "stop_reason");
+  const total = Math.max(turnsSent(rec), turns.length);
+  const reason = truthy(why) ? why : truthy(failed) ? `turn ${pyStr(failed)}` : null; // the reason names its turn
+  const stopped = reason === null ? "" : `<div class="callout" dir="auto">The conversation stopped at ${esc(reason)}</div>`;
+  const blocks = turns.map((turn, i) => {
+    const n = get(turn, "turn", i + 1);
+    return (
+      `<section class="turn"><h3>Turn ${esc(n)} of ${total} ${badge(get(turn, "verdict", "unscored"))}</h3>` +
+      `<div class="badges">${layerBadges(turn)}</div>${renderRequest(turn)}${renderFailedChecks(turn)}` +
+      `<h4>What the app did</h4>${renderSpanTree(turn)}` +
+      `<h4>Expected vs actual</h4>${renderDiffSection(turn)}</section>`
+    );
+  });
+  return stopped + blocks.join("\n");
+}
+
+function turnsSent(rec: Dict): number {
+  const sent = get(rec, "turns_sent");
+  return get(rec, "multi_turn") === true && isInt(sent) ? toNumber(sent) : 0;
 }
 
 /** render_failed_checks: why a layer failed, in the scorer's own words. */
@@ -872,8 +1039,8 @@ function renderFailedChecks(rec: Dict): string {
       rows.push(
         `<tr><td>${esc(name)}</td>` +
           `<td>${badge(get(check, "status"))}</td>` +
-          `<td>${esc(what)}</td>` +
-          `<td>${esc(truthy(reason) ? reason : "")}</td></tr>`,
+          `<td dir="auto">${esc(what)}</td>` +
+          `<td dir="auto">${esc(truthy(reason) ? reason : "")}</td></tr>`,
       );
     }
   }
@@ -910,8 +1077,7 @@ function renderCostTable(rec: Dict): string {
   if (lat === null && cost === null) return '<p class="empty">No latency/cost recorded on this record.' + "</p>";
   return (
     `<p>Total latency: <b>${lat !== null ? esc(lat) : "n/a"} ` +
-    `ms</b> &middot; cost: <b>$` +
-    `${cost !== null ? esc(cost) : "n/a"}</b></p>`
+    `ms</b> &middot; cost: <b>${cost !== null ? `$${esc(cost)}` : "not recorded"}</b></p>`
   );
 }
 
@@ -919,6 +1085,20 @@ function renderCostTable(rec: Dict): string {
 function firstTruthy(...xs: unknown[]): unknown {
   for (const x of xs.slice(0, -1)) if (truthy(x)) return x;
   return xs.at(-1);
+}
+
+/** The sections of a case with one user message. */
+function renderSingle(rec: Dict): string {
+  return `${renderRequest(rec)}
+  ${renderFailedChecks(rec)}
+  <section>
+    <h3>What the app did</h3>
+    ${renderSpanTree(rec)}
+  </section>
+  <section>
+    <h3>Expected vs actual</h3>
+    ${renderDiffSection(rec)}
+  </section>`;
 }
 
 /** render_record */
@@ -930,41 +1110,32 @@ function renderRecord(rec: Dict, idx: number): string {
       'this record carried no case_id or trace_id">(synthesized id)</span>'
     : "";
   const verdict = get(rec, "verdict", "unscored");
-  const layers = asDict(get(rec, "layers"));
-  const layerBadges = items(layers)
-    .map(([name, v]) => `${esc(name)}: ${badge(v)}`)
-    .join(" ");
+  const turns = asDicts(get(rec, "conversation_turns"));
   const surface = firstTruthy(get(rec, "prompt_surface"), get(rec, "surface"));
-  const surfaceHtml = truthy(surface) ? `<div class="callout">Implicated surface: ` + `<b>${esc(surface)}</b></div>` : "";
+  const surfaceHtml = truthy(surface) ? `<div class="callout">Part of the prompt or code involved: ` + `<b>${esc(surface)}</b></div>` : "";
   const offshape = offshapeFields(rec);
   const offshapeHtml =
     offshape.length > 0
       ? `<div class="callout">Ignored off-shape field(s): ` +
         `<b>${esc(offshape.join(", "))}</b> — not the object/array ` +
-        `shape this viewer renders. The raw value is still in the ` +
-        `exported record below.</div>`
+        `shape this viewer renders. As recorded:` +
+        `${offshape.map((f) => folded(f, asText(get(rec, f)) ?? "")).join("")}</div>`
       : "";
 
   return `
 <article class="detail">
   <header>
-    <h2>${esc(caseId)}${synth}</h2>
-    <div class="badges">${badge(verdict)} ${layerBadges}</div>
+    <h2><bdi>${esc(caseId)}</bdi>${synth}</h2>
+    <div class="badges">${badge(verdict)} ${turns.length > 0 ? "" : layerBadges(rec)}</div>
   </header>
   ${surfaceHtml}
   ${offshapeHtml}
-  ${renderRequest(rec)}
-  ${renderFailedChecks(rec)}
+  ${turnsSent(rec) > turns.length
+    ? `<p class="note">${turnsSent(rec)} turn(s) were sent, ${turns.length} can be read.</p>`
+    : ""}
+  ${turns.length > 0 ? renderConversation(rec, turns) : renderSingle(rec)}
   <section>
-    <h3>Span tree</h3>
-    ${renderSpanTree(rec)}
-  </section>
-  <section>
-    <h3>Expected vs actual</h3>
-    ${renderDiffSection(rec)}
-  </section>
-  <section>
-    <h3>Per-stage latency / cost</h3>
+    <h3>Time and cost</h3>
     ${renderCostTable(rec)}
   </section>
 </article>`;
@@ -987,7 +1158,7 @@ body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helveti
   .row.selected { background:#28344a !important; }
   input, textarea, select { background:#1c1f25; color:#e6e6e6; border-color:#444; }
 }
-.layout { display:flex; height:100vh; }
+.layout { display:flex; height:calc(100vh - 2.6em); }
 aside { width:300px; flex:0 0 300px; border-right:1px solid #8885; background:#f7f7f8;
   display:flex; flex-direction:column; overflow:hidden; }
 .toolbar { padding:.6em .7em; border-bottom:1px solid #8885; }
@@ -1005,6 +1176,13 @@ main { flex:1; overflow-y:auto; padding:1.2em 1.6em; }
 .v-pass { background:var(--pass); } .v-fail { background:var(--fail); }
 .v-unscored { background:var(--unscored); } .v-infra { background:var(--infra); }
 .detail header { display:flex; align-items:center; gap:.8em; flex-wrap:wrap; }
+.long:has(> details[open]) > pre { display:none; }
+summary { cursor:pointer; font-size:.85em; }
+.fold { margin:.4em 0; }
+.turn { border-top:2px solid #8885; margin-top:1.2em; }
+.row .msg { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; opacity:.85; margin-top:.15em; }
+.help { font-size:.8em; padding:.4em .7em; border-top:1px solid #8885; max-height:40%; overflow-y:auto; flex-shrink:0; }
+.help dt { font-weight:600; margin-top:.4em; } .help dd { margin:0; }
 .detail h2 { margin:.2em 0; font-family:ui-monospace,monospace; font-size:1.05em; }
 .callout { background:#fff3cd; border:1px solid #e6c15c; padding:.5em .8em;
   border-radius:.4em; margin:.6em 0; }
@@ -1054,6 +1232,9 @@ button.pass-btn { background:#e5f5ea; } button.fail-btn { background:#fde8e8; }
   padding:.5em 1em; border-bottom:1px solid #8885; }
 .topbar h1 { font-size:1.1em; margin:0; }
 .stat { font-size:.85em; opacity:.8; }
+.draft-mark { font-size:.75em; border:1px solid #c98a2b; border-radius:.3em; padding:0 .3em; }
+#save-state { color:var(--fail); font-weight:600; font-size:.85em; }
+#unmatched { font-size:.8em; padding:0 .7em; max-height:30%; overflow-y:auto; }
 `;
 
 const JS = String.raw`
@@ -1063,9 +1244,9 @@ const JS = String.raw`
       document.getElementById('annotation-data').textContent);
   var records = raw.records;
 
-  // Latest-wins map (trace_id -> annotation) for badges/taxonomy; the
-  // append-only log below is what actually gets exported, so re-reviewing a
-  // trace never loses the earlier note.
+  // Latest-wins map (trace_id -> annotation) for badges/taxonomy; what gets
+  // exported is every line, in order (rebuild), so re-reviewing a trace never
+  // loses the earlier note.
   // Null-prototype because every key here is authored data ${"—"} a trace_id, a
   // case_id, a reviewer-typed category. On a plain {} those inherit
   // Object.prototype, so ${"`"}latest['constructor']${"`"} is truthy on an EMPTY map: the
@@ -1074,7 +1255,6 @@ const JS = String.raw`
   // case_id join below exists to fix, reached by a different door. Object.keys
   // is unaffected; only ${"`"}x.hasOwnProperty(k)${"`"} breaks, hence the .call form.
   var latest = Object.create(null);
-  var log = initialAnnotations.slice();
 
   // Resolve a loaded annotation onto THIS page's records before keying it.
   // Keyed by trace_id alone it would break: a record whose trace_id collided
@@ -1097,11 +1277,10 @@ const JS = String.raw`
     var r = a.case_id ? byCase[a.case_id] : null;
     return r ? r.trace_id : a.trace_id;
   }
-  log.forEach(function (a) { latest[annotationKey(a)] = a; });
 
-  var reviewer = localStorage.getItem('evalup_reviewer') || '';
   var filterMode = 'all';
-  var cur = 0;
+  var cur = 0;        // where the reviewer is in the list
+  var shown = null;   // the record in the pane, which every shortcut acts on
 
   var listEl = document.getElementById('trace-list');
   var mainEl = document.getElementById('main');
@@ -1110,7 +1289,170 @@ const JS = String.raw`
   var statEl = document.getElementById('stats');
   var reviewerEl = document.getElementById('reviewer');
   var exportEl = document.getElementById('export-text');
-  reviewerEl.value = reviewer;
+  var saveStateEl = document.getElementById('save-state');
+  var unmatchedEl = document.getElementById('unmatched');
+
+  // ---- Saved work: this run's labels and notes, in localStorage ----
+  //
+  // In Chrome every page opened from file:// shares one localStorage, so what
+  // is read back is as untrusted as the records: its shape is checked here,
+  // and its text reaches the page only escaped or as a control's value. It
+  // holds what the reviewer wrote and the case's id, never the app's text.
+  //
+  // A saved item belongs to a record_key, a hash of the evidence the reviewer
+  // read. When a rebuilt page shows another answer for the same case, the old
+  // label is shown apart (earlier, renderEarlier), never applied to an answer
+  // the reviewer did not see.
+  var STORE = 'evalup_review:v1:' + raw.run_key;
+  var byKey = Object.create(null);
+  var order = Object.create(null);
+  records.forEach(function (r, i) { byKey[r.record_key] = r; order[r.record_key] = i; });
+
+  function str(v) { return typeof v === 'string' ? v : ''; }
+  function cleanStore(s) {
+    var out = { v: 1, labels: [], drafts: Object.create(null) };
+    if (!s || typeof s !== 'object') return out;
+    (Array.isArray(s.labels) ? s.labels : []).forEach(function (l) {
+      if (!l || (l.label !== 'pass' && l.label !== 'fail') || !str(l.key)) return;
+      out.labels.push({ key: l.key, case_id: str(l.case_id), label: l.label,
+        category: str(l.category), critique: str(l.critique),
+        reviewer: str(l.reviewer), ts: str(l.ts), exported: l.exported === true });
+    });
+    var drafts = s.drafts && typeof s.drafts === 'object' ? s.drafts : {};
+    Object.keys(drafts).forEach(function (k) {
+      var d = drafts[k];
+      if (!d || typeof d !== 'object') return;
+      out.drafts[k] = { case_id: str(d.case_id), category: str(d.category),
+        critique: str(d.critique) };
+    });
+    return out;
+  }
+
+  var storageOk = true;
+  var lastRead = cleanStore(null);
+  function readStore() {
+    var saved;
+    try { saved = localStorage.getItem(STORE); }
+    catch (e) { storageOk = false; return cleanStore(lastRead); }
+    try { lastRead = cleanStore(JSON.parse(saved || 'null')); }
+    catch (e) { lastRead = cleanStore(null); }
+    return cleanStore(lastRead);
+  }
+  // session is what is saved, plus the changes the browser refused to save.
+  // Read again before each change, so two tabs on one run do not overwrite
+  // each other, and a refused change is tried again with the next one. A
+  // change may run more than once, each time on a fresh copy.
+  var refused = [];
+  var session;
+  function load() {
+    session = readStore();
+    refused.forEach(function (change) { change(session); });
+  }
+  load();
+  function update(change) {
+    refused.push(change);
+    load();
+    try {
+      localStorage.setItem(STORE, JSON.stringify(session));
+      storageOk = true;
+      lastRead = cleanStore(session);
+      refused = [];
+    } catch (e) { storageOk = false; }
+  }
+
+  // A label that was exported, appended to the annotations file and loaded
+  // back with -a is in both places: same case, same moment. The file's line is
+  // the one that counts, since it may have been edited there.
+  function moment(caseId, ts) { return JSON.stringify([String(caseId), ts]); }
+  var inFile = Object.create(null);
+  initialAnnotations.forEach(function (a) {
+    if (a.ts) inFile[moment(a.case_id || a.trace_id, a.ts)] = true;
+  });
+  var fileLines = initialAnnotations.map(function (a) { return JSON.stringify(a); });
+
+  // The saved labels that belong on this page, oldest first.
+  function pageLabels() {
+    return session.labels.filter(function (l) {
+      return byKey[l.key] && !inFile[moment(l.case_id, l.ts)];
+    });
+  }
+  function unexported() {
+    return pageLabels().filter(function (l) { return !l.exported; });
+  }
+
+  // Saved work that belongs to no record on this page: labels and notes whose
+  // case now shows another answer, or is gone. With a record, that case's only
+  // (a case_id two records share names neither), and none once the case has a
+  // label for the answer it shows: they stay saved, so an undo of that label
+  // brings them back.
+  function earlier(r) {
+    if (r && (byCase[r.case_id] !== r ||
+        session.labels.some(function (l) { return l.key === r.record_key; }))) return [];
+    function mine(x) { return !r || x.case_id === String(r.case_id); }
+    var out = session.labels.filter(function (l) {
+      return !byKey[l.key] && !inFile[moment(l.case_id, l.ts)] && mine(l);
+    });
+    Object.keys(session.drafts).forEach(function (k) {
+      if (!byKey[k] && mine(session.drafts[k])) out.push(session.drafts[k]);
+    });
+    return out;
+  }
+  function dropEarlier(s, r) {
+    var gone = earlier(r);
+    s.labels = s.labels.filter(function (l) { return gone.indexOf(l) === -1; });
+    Object.keys(s.drafts).forEach(function (k) {
+      if (gone.indexOf(s.drafts[k]) !== -1) delete s.drafts[k];
+    });
+  }
+  // A note waiting for a label: typed here, or written on an earlier answer.
+  function draftOf(r) {
+    if (session.drafts[r.record_key]) return session.drafts[r.record_key];
+    var last = latest[r.trace_id] ? null : earlier(r).pop();
+    return last && (last.critique || last.category) ? last : null;
+  }
+  // Whether that is more than the current label holds, or than nothing: an
+  // emptied box is remembered, but is a note only against a label's.
+  function hasNote(r) {
+    var d = draftOf(r);
+    var e = latest[r.trace_id] || {};
+    return !!d && (d.critique !== (e.critique || '') || d.category !== (e.category || ''));
+  }
+
+  // One line of the export. The ids are the record's own, so a restored label
+  // carries the trace_id this page shows.
+  function exportEntry(l) {
+    var r = byKey[l.key];
+    var entry = { trace_id: r.trace_id, case_id: r.case_id, label: l.label,
+      category: l.category, critique: l.critique, reviewer: l.reviewer,
+      ts: l.ts };
+    // A disambiguated id is this VIEWER's ("abc#3", suffixed because two
+    // records shared "abc"), and the export is appended to the user's tracked
+    // annotations JSONL ${"—"} so without this the suffix leaks upstream as an id
+    // that exists in no dataset, and the "#3" is not even stable, since it is
+    // the record's position under whatever --glob produced this page. Carry
+    // the real id alongside it so the annotation stays traceable to the run;
+    // case_id is never suffixed and remains the reliable join key.
+    if (r.duplicate_trace_id) { entry.duplicate_trace_id = r.duplicate_trace_id; }
+    return entry;
+  }
+
+  // latest and the export box: the loaded file's lines, then the saved labels.
+  function rebuild() {
+    latest = Object.create(null);
+    initialAnnotations.forEach(function (a) { latest[annotationKey(a)] = a; });
+    exportEl.value = fileLines.concat(pageLabels().map(function (l) {
+      var entry = exportEntry(l);
+      latest[entry.trace_id] = entry;
+      return JSON.stringify(entry);
+    })).join('\n');
+    invalidateVisible();
+  }
+
+  try { reviewerEl.value = localStorage.getItem('evalup_reviewer') || ''; }
+  catch (e) { storageOk = false; }
+  reviewerEl.addEventListener('change', function () {
+    try { localStorage.setItem('evalup_reviewer', reviewerEl.value); } catch (e) { /* said by renderStats */ }
+  });
 
   // Memoized: without it one annotation keystroke re-runs this filter three
   // times over every record (save -> render -> renderList), each pass
@@ -1133,21 +1475,73 @@ const JS = String.raw`
 
   function renderList() {
     var vis = visible();
+    var top = listEl.scrollTop;  // emptying the list scrolls it back to 0
+    var picked = null;
     listEl.innerHTML = '';
-    vis.forEach(function (r, i) {
+    vis.forEach(function (r) {
       var done = !!latest[r.trace_id];
       var div = document.createElement('div');
-      div.className = 'row' + (i === cur ? ' selected' : '');
+      div.className = 'row' + (r === shown ? ' selected' : '');
       div.innerHTML = '<span class="dot ' + (done ? 'done' : 'pending') +
-          '"></span><b>' + escapeHtml(r.case_id) + '</b><br>' +
-          '<span class="rid">' + escapeHtml(r.trace_id || '') + '</span> ' +
+          '"></span><bdi><b>' + escapeHtml(r.case_id) + '</b></bdi> ' +
           '<span class="badge ' + verdictClass(r.verdict) + '">' +
-          escapeHtml(r.verdict || 'unscored') + '</span>';
-      div.addEventListener('click', function () { cur = i; render(); });
+          escapeHtml(r.verdict || 'unscored') + '</span>' +
+          (!hasNote(r) ? '' : '<span class="draft-mark">' +
+            (done ? 'note changed' : 'note, no label') + '</span>') +
+          (r.user_message ? '<div class="msg" dir="auto">' + escapeHtml(r.user_message) + '</div>' : '') +
+          (r.turn_count ? '<span class="rid">' + r.turn_count + ' turns</span> ' : '') +
+          // Without a trace id the page uses the case id for it: once is enough.
+          (String(r.trace_id) === String(r.case_id) ? '' :
+            '<span class="rid">trace ' + escapeHtml(r.trace_id) + '</span>');
+      div.addEventListener('click', function () { show(r); });
       listEl.appendChild(div);
+      if (r === shown) picked = div;
     });
-    statEl.textContent = vis.length + ' / ' + records.length + ' traces shown, ' +
-        Object.keys(latest).length + ' annotated';
+    listEl.scrollTop = top;
+    if (picked) {
+      // By hand: scrollIntoView would scroll the whole page too.
+      var box = listEl.getBoundingClientRect();
+      var row = picked.getBoundingClientRect();
+      if (row.top < box.top) listEl.scrollTop -= box.top - row.top;
+      else if (row.bottom > box.bottom) listEl.scrollTop += row.bottom - box.bottom;
+    }
+    renderStats();
+  }
+
+  function renderStats() {
+    var waiting = unexported().length;
+    var drafts = records.filter(function (r) { return hasNote(r); }).length;
+    statEl.textContent = visible().length + ' / ' + records.length + ' cases shown, ' +
+        Object.keys(latest).length + ' labelled' +
+        (waiting ? ', ' + waiting + ' not exported' : '') +
+        (drafts ? ', ' + drafts + ' with a note not recorded (not in the export)' : '') +
+        (storageOk && (waiting || drafts) ? '; kept in this browser only' : '');
+    saveStateEl.textContent = storageOk ? '' :
+        'This browser is not saving your work. Export before you close or reload.';
+  }
+
+  function earlierHtml(x) {
+    return (x.label ? '<b>' + escapeHtml(x.label) + '</b>' : 'no label') +
+        (x.category ? ' [<bdi>' + escapeHtml(x.category) + '</bdi>]' : '') +
+        (x.critique ? ': <bdi>' + escapeHtml(x.critique) + '</bdi>' : '');
+  }
+  // On the case's own page, its earlier labels; in the sidebar, those of cases
+  // this page does not show, so that no note is out of sight.
+  function renderEarlier(r) {
+    var mine = earlier(r);
+    return !mine.length ? '' :
+        '<div class="callout">You reviewed an earlier answer of this case. That ' +
+        'label is not used or exported for the answer below: label it again, or ' +
+        '<button id="btn-discard">discard the earlier one</button>' +
+        mine.map(function (x) { return '<br>' + earlierHtml(x); }).join('') + '</div>';
+  }
+  function renderUnmatched() {
+    var gone = earlier().filter(function (x) { return !byCase[x.case_id]; });
+    unmatchedEl.innerHTML = !gone.length ? '' :
+        '<details><summary>' + gone.length + ' saved for cases not on this page</summary>' +
+        gone.map(function (x) {
+          return '<p><bdi>' + escapeHtml(x.case_id || '?') + '</bdi> ' + earlierHtml(x) + '</p>';
+        }).join('') + '</details>';
   }
 
   function renderTaxonomy() {
@@ -1164,13 +1558,12 @@ const JS = String.raw`
       return counts[b] - counts[a];
     });
     taxEl.innerHTML = cats.length ? '' :
-        '<span class="empty">No categories yet (open-coding stage ${"—"} ' +
-        'write free-text critiques; categories emerge from clustering ' +
-        'them, see annotation-ux.md).</span>';
+        '<span class="empty">No categories yet: write notes first, and name ' +
+        'categories once the same problem repeats.</span>';
     cats.forEach(function (c) {
       var row = document.createElement('div');
       row.className = 'cat-row';
-      row.innerHTML = '<span>' + escapeHtml(c) + '</span><b>' + counts[c] + '</b>';
+      row.innerHTML = '<bdi>' + escapeHtml(c) + '</bdi><b>' + counts[c] + '</b>';
       taxEl.appendChild(row);
     });
     var dl = document.getElementById('category-options');
@@ -1192,68 +1585,128 @@ const JS = String.raw`
                         infra_error: 'v-unscored', infra_incomplete: 'v-unscored' };
   function verdictClass(v) { return VERDICT_CLASS[v] || 'v-unscored'; }
 
-  function render() {
-    var vis = visible();
-    if (cur >= vis.length) cur = Math.max(0, vis.length - 1);
-    renderList();
+  // The list can change under the pane: a label from another tab, or an undo,
+  // can take the shown case out of the filter. So the pane keeps its record,
+  // and only the reviewer's own move changes it.
+  function show(r) {
+    if (r !== shown) mainEl.scrollTop = 0;  // a new case starts at its top
+    shown = r;
+    relist();
     renderTaxonomy();
-    if (!vis.length) {
-      mainEl.innerHTML = '<p class="empty">No traces match this filter.</p>';
+    renderUnmatched();
+    if (!r) {
+      mainEl.innerHTML = '<p class="empty">No cases match this filter.</p>' +
+          undoButton();
+      wireUndo();
       return;
     }
-    var r = vis[cur];
-    mainEl.innerHTML = r.detail_html + buildAnnobar(r);
-    var existing = latest[r.trace_id];
-    document.getElementById('critique').value = existing ? existing.critique || '' : '';
-    document.getElementById('category').value = existing ? existing.category || '' : '';
+    mainEl.innerHTML = '<div id="earlier"></div>' + r.detail_html + buildAnnobar();
     wireAnnobar(r);
+    renderState(r);
+  }
+  // The saved work changed, not the case: everything but the case itself, so
+  // that what the reviewer opened, scrolled to or is typing in stays.
+  function refresh() {
+    if (!shown) { render(); return; }
+    relist();
+    renderTaxonomy();
+    renderUnmatched();
+    renderState(shown);
+  }
+  function renderState(r) {
+    fillBoxes(r);
+    var existing = latest[r.trace_id];
+    document.getElementById('label-state').innerHTML = (!existing ? '' :
+        '<span class="stat">current label: <b>' + escapeHtml(existing.label) +
+        '</b> by <bdi>' + escapeHtml(existing.reviewer || '?') + '</bdi></span>') + undoButton();
+    wireUndo();
+    document.getElementById('earlier').innerHTML = renderEarlier(r);
+    var discard = document.getElementById('btn-discard');
+    if (discard) discard.addEventListener('click', function () {
+      update(function (s) { dropEarlier(s, r); });
+      refresh();
+    });
+    renderDraftNote(r);
+  }
+  function fillBoxes(r) {
+    var noted = draftOf(r) || latest[r.trace_id] || {};
+    ['critique', 'category'].forEach(function (id) {
+      var box = document.getElementById(id);
+      var text = noted[id] || '';
+      if (box.value !== text) box.value = text;  // writing it moves the caret
+    });
+  }
+  function relist() {
+    // Its place, or, when it is not in the list, the place it would have.
+    if (shown) cur = visible().filter(function (r) { return order[r.record_key] < order[shown.record_key]; }).length;
+    renderList();
+  }
+  // The case at the reviewer's place in the list.
+  function render() {
+    var vis = visible();
+    cur = Math.max(0, Math.min(cur, vis.length - 1));
+    show(vis[cur] || null);
   }
 
-  function buildAnnobar(r) {
-    var existing = latest[r.trace_id];
-    var labelNote = existing ?
-        ('<span class="stat">current label: <b>' + escapeHtml(existing.label) +
-         '</b> by ' + escapeHtml(existing.reviewer || '?') + '</span>') : '';
+  function buildAnnobar() {
     return '' +
       '<div class="annobar">' +
       '  <div class="row1">' +
       '    <button class="pass-btn" id="btn-pass" title="hotkey: p">Pass (p)</button>' +
       '    <button class="fail-btn" id="btn-fail" title="hotkey: f">Fail (f)</button>' +
-      '    <input type="text" id="category" list="category-options" placeholder="category (leave blank while open-coding)" style="max-width:260px">' +
-      '    ' + labelNote +
+      '    <input type="text" id="category" dir="auto" list="category-options" placeholder="category (optional; leave blank at first)" style="max-width:260px">' +
+      '    <span id="label-state"></span>' +
       '  </div>' +
-      '  <textarea id="critique" placeholder="Free-text critique (why pass/fail, what was wrong) ${"—"} hotkey: c to focus"></textarea>' +
+      '  <textarea id="critique" dir="auto" placeholder="Your note: why it passes or fails, what was wrong ${"—"} press c to write"></textarea>' +
+      '  <div class="stat" id="draft-note"></div>' +
       '</div>';
   }
 
   function wireAnnobar(r) {
     document.getElementById('btn-pass').addEventListener('click', function () { save(r, 'pass'); });
     document.getElementById('btn-fail').addEventListener('click', function () { save(r, 'fail'); });
+    ['critique', 'category'].forEach(function (id) {
+      document.getElementById(id).addEventListener('input', function () { keepDraft(r); });
+    });
+  }
+
+  function renderDraftNote(r) {
+    document.getElementById('draft-note').textContent = !hasNote(r) ? '' :
+        'Not recorded yet: press Pass or Fail to label this case with your note.';
+  }
+
+  // Every keystroke is kept as this record's draft, until a label records it
+  // or the text is back to what the current label holds.
+  function keepDraft(r) {
+    var critique = document.getElementById('critique').value;
+    var category = document.getElementById('category').value;
+    var existing = latest[r.trace_id] || earlier(r).pop() || {};
+    var same = critique === (existing.critique || '') && category === (existing.category || '');
+    var had = hasNote(r);
+    update(function (s) {
+      if (same) delete s.drafts[r.record_key];
+      else s.drafts[r.record_key] = { case_id: String(r.case_id), category: category, critique: critique };
+    });
+    if (had !== hasNote(r)) { renderList(); renderDraftNote(r); }
+    else { renderStats(); }
   }
 
   function save(r, label) {
     var critique = document.getElementById('critique').value;
     var category = document.getElementById('category').value;
-    reviewer = reviewerEl.value;
-    localStorage.setItem('evalup_reviewer', reviewer);
-    var entry = { trace_id: r.trace_id, case_id: r.case_id, label: label,
-      category: category, critique: critique, reviewer: reviewer,
-      ts: new Date().toISOString() };
-    // A disambiguated id is this VIEWER's ("abc#3", suffixed because two
-    // records shared "abc"), and the export is appended to the user's tracked
-    // annotations JSONL ${"—"} so without this the suffix leaks upstream as an id
-    // that exists in no dataset, and the "#3" is not even stable, since it is
-    // the record's position under whatever --glob produced this page. Carry
-    // the real id alongside it so the annotation stays traceable to the run;
-    // case_id is never suffixed and remains the reliable join key.
-    if (r.duplicate_trace_id) { entry.duplicate_trace_id = r.duplicate_trace_id; }
-    latest[r.trace_id] = entry;
-    log.push(entry);
-    invalidateVisible();  // the 'unannotated' filter reads latest
-    // Appended, not re-serialized: the export box holds the whole loaded
-    // annotations file, so rebuilding it from ${"`"}log${"`"} on every save would grow
-    // with the session for one new line of output.
-    exportEl.value += (exportEl.value ? '\n' : '') + JSON.stringify(entry);
+    var reviewer = reviewerEl.value;
+    var ts = new Date().toISOString();
+    update(function (s) {
+      s.labels.push({ key: r.record_key, case_id: String(r.case_id), label: label,
+        category: category, critique: critique, reviewer: reviewer, ts: ts,
+        exported: false });
+      // Another text there was typed in another tab: still waiting for a label.
+      var d = s.drafts[r.record_key];
+      if (d && d.critique === critique && d.category === category) delete s.drafts[r.record_key];
+    });
+    rebuild();
+    var at = visible().indexOf(r);
+    if (at !== -1) cur = at;
     // Under a filter that this annotation just excluded the record FROM
     // ("unannotated only"), the list has already shifted: cur now points at the
     // next trace, so advancing again steps over it. That would walk every
@@ -1262,62 +1715,171 @@ const JS = String.raw`
     // lost, but a time-boxed session ends up with a strided sample instead of
     // a prefix, which is a poor base for error analysis. Only advance when the
     // record is still there.
-    if (visible().indexOf(r) === -1) { render(); } else { goNext(); }
+    if (at === -1) { render(); } else { goNext(); }
   }
 
-  // Seeds the box from the annotations file loaded into the page; every later
-  // write appends its one line in save().
-  function seedExport() {
-    exportEl.value = log.map(function (e) { return JSON.stringify(e); }).join('\n');
+  // Undo takes back the newest label that is not exported yet, again and again,
+  // also after a reload. An exported one may already be in the annotations file,
+  // where taking it back here would change nothing: label the case again, and
+  // the later line wins. The note comes back as the case's draft, above a note
+  // already waiting there, so that neither is lost.
+  function undoTarget() { return unexported().pop() || null; }
+  function undo() {
+    var l = undoTarget();
+    if (!l) return;
+    update(function (s) {
+      for (var i = s.labels.length - 1; i >= 0; i--) {
+        var x = s.labels[i];
+        if (labelId(x) === labelId(l)) { s.labels.splice(i, 1); break; }
+      }
+      var d = s.drafts[l.key] || { category: '', critique: '' };
+      var both = { case_id: l.case_id, category: d.category || l.category,
+        critique: joinNotes(l, d) };
+      if (both.critique || both.category) s.drafts[l.key] = both;
+      else delete s.drafts[l.key];
+    });
+    rebuild();
+    show(byKey[l.key]);
+  }
+  function joinNotes(old, now) {
+    var before = old.critique;
+    if (old.category && now.category && old.category !== now.category) {
+      before = '[' + old.category + '] ' + before;
+    }
+    // One text that was added to or cut short is one note, not two.
+    if (now.critique.indexOf(before) === 0 || now.critique.split('\n').indexOf(before) !== -1) return now.critique;
+    if (before.indexOf(now.critique) === 0) return before;
+    return before + '\n' + now.critique;
+  }
+  function undoButton() {
+    var l = undoTarget();
+    return !l ? '' : ' <button id="btn-undo" title="hotkey: u">Undo ' + l.label + ' on ' +
+        escapeHtml(l.case_id) + ' (u)</button>';
+  }
+  function wireUndo() {
+    var b = document.getElementById('btn-undo');
+    if (b) b.addEventListener('click', undo);
   }
 
   function goNext(onlyUnannotated) {
     var vis = visible();
     if (!vis.length) return;
+    // When the shown case has left the list, the next one is already at cur.
+    var step = vis[cur] === shown ? 1 : 0;
     if (onlyUnannotated) {
-      for (var k = 1; k <= vis.length; k++) {
+      for (var k = step; k < vis.length + step; k++) {
         var idx = (cur + k) % vis.length;
         if (!latest[vis[idx].trace_id]) { cur = idx; render(); return; }
       }
       return;
     }
-    cur = Math.min(cur + 1, vis.length - 1);
+    cur += step;
     render();
   }
   function goPrev() {
-    cur = Math.max(cur - 1, 0);
+    cur -= 1;
     render();
   }
 
+  // The filter gives up focus only when the mouse chose it: hotkeys are off
+  // inside a control, and a keyboard user may still be stepping through it.
+  var filterByMouse = false;
+  filterEl.addEventListener('pointerdown', function () { filterByMouse = true; });
+  filterEl.addEventListener('keydown', function () { filterByMouse = false; });
   filterEl.addEventListener('change', function () {
     filterMode = filterEl.value; invalidateVisible(); cur = 0; render();
+    if (filterByMouse) filterEl.blur();
   });
 
+  function labelId(l) { return JSON.stringify([l.key, l.ts, l.label]); }
+  // Marks exactly the labels the box held, so one saved by another tab in the
+  // meantime still counts as not exported.
+  function markExported(labels) {
+    var sent = Object.create(null);
+    labels.forEach(function (l) { sent[labelId(l)] = true; });
+    update(function (s) {
+      s.labels.forEach(function (l) { if (sent[labelId(l)]) l.exported = true; });
+    });
+    refresh();
+  }
   document.getElementById('copy-btn').addEventListener('click', function () {
-    exportEl.select();
-    try { navigator.clipboard.writeText(exportEl.value); }
-    catch (e) { document.execCommand('copy'); }
+    var labels = pageLabels();
+    function fallback() {
+      exportEl.select();  // takes the focus, where hotkeys are off
+      var copied = document.execCommand('copy');
+      exportEl.blur();
+      if (copied) markExported(labels);
+      else saveStateEl.textContent = 'The browser refused the copy. Use Download instead.';
+    }
+    if (!navigator.clipboard) { fallback(); return; }
+    navigator.clipboard.writeText(exportEl.value).then(function () { markExported(labels); }, fallback);
   });
   document.getElementById('download-btn').addEventListener('click', function () {
+    var labels = pageLabels();
     var blob = new Blob([exportEl.value + '\n'], { type: 'application/x-jsonlines' });
     var a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = 'annotations.jsonl';
     document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    markExported(labels);
+  });
+
+  document.getElementById('clear-btn').addEventListener('click', function () {
+    var waiting = unexported().length;
+    var notes = Object.keys(session.drafts).length;
+    if (!window.confirm((waiting ? waiting + ' label(s) are NOT exported and will be lost.\n' : '') +
+        'Delete the ' + session.labels.length + ' label(s) and ' + notes +
+        ' unlabelled note(s) this browser keeps for this run? This cannot be undone.')) return;
+    // Only what the question counted: refused now and tried again later, it
+    // must not take work another tab saved in between.
+    var gone = Object.create(null);
+    session.labels.forEach(function (l) { gone[labelId(l)] = true; });
+    var keys = Object.keys(session.drafts);
+    update(function (s) {
+      s.labels = s.labels.filter(function (l) { return !gone[labelId(l)]; });
+      keys.forEach(function (k) { delete s.drafts[k]; });
+    });
+    if (storageOk && !session.labels.length && !Object.keys(session.drafts).length) {
+      localStorage.removeItem(STORE);
+    }
+    rebuild();
+    refresh();
+  });
+
+  window.addEventListener('beforeunload', function (e) {
+    var unsaved = !storageOk && Object.keys(session.drafts).length > 0;
+    if (!unexported().length && !unsaved) return;
+    e.preventDefault();
+    e.returnValue = '';  // older browsers ask only when this is set
+  });
+
+  // Another tab on the same run changed the saved work. Every keystroke here is
+  // already saved, so the boxes can take the shared text: typing over text this
+  // tab never showed would lose it.
+  window.addEventListener('storage', function (e) {
+    if (e.key !== STORE && e.key !== null) return;
+    load();
+    rebuild();
+    refresh();
   });
 
   document.addEventListener('keydown', function (e) {
+    // Cmd+F is the browser's find, not a "fail"; Alt types characters.
+    if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
     var tag = (e.target.tagName || '').toLowerCase();
-    var typing = tag === 'input' || tag === 'textarea';
-    if (typing) {
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || tag === 'button') {
       if (e.key === 'Escape') e.target.blur();
       return;
     }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') e.preventDefault();  // or the page scrolls too
     if (e.key === 'j' || e.key === 'ArrowDown') { goNext(); }
     else if (e.key === 'k' || e.key === 'ArrowUp') { goPrev(); }
     else if (e.key === 'n') { goNext(true); }
-    else if (e.key === 'p') { var vr = visible()[cur]; if (vr) save(vr, 'pass'); }
-    else if (e.key === 'f') { var vr2 = visible()[cur]; if (vr2) save(vr2, 'fail'); }
+    else if (e.key === 'p' || e.key === 'f') {
+      // A held key repeats: one press, one label.
+      if (shown && !e.repeat) save(shown, e.key === 'p' ? 'pass' : 'fail');
+    }
+    else if (e.key === 'u') { if (!e.repeat) undo(); }
     else if (e.key === 'c' || e.key === '/') {
       var el = document.getElementById('critique');
       if (el) { el.focus(); e.preventDefault(); }
@@ -1327,8 +1889,13 @@ const JS = String.raw`
       if (el2) { el2.focus(); e.preventDefault(); }
     }
   });
+  // A clicked button keeps the focus, where hotkeys are off; give it back.
+  document.addEventListener('click', function (e) {
+    var tag = (e.target.tagName || '').toLowerCase();
+    if (tag === 'button' && e.detail > 0) e.target.blur();
+  });
 
-  seedExport();
+  rebuild();
   render();
 })();
 `;
@@ -1344,27 +1911,53 @@ const PAGE = String.raw`<!doctype html>
 <body>
 <div class="topbar">
   <h1>{title}</h1>
+  <span id="save-state" role="alert"></span>
   <span class="stat" id="stats"></span>
 </div>
 <div class="layout">
   <aside>
     <div class="toolbar">
       <select id="filter">
-        <option value="all">All traces</option>
-        <option value="unannotated">Unannotated only</option>
+        <option value="all">All cases</option>
+        <option value="unannotated">Not labelled yet</option>
         <option value="fail">Verdict: fail</option>
         <option value="pass">Verdict: pass</option>
       </select>
     </div>
     <div class="trace-list" id="trace-list"></div>
+    <div id="unmatched"></div>
     <div class="taxonomy">
-      <h4>Taxonomy (axial coding)</h4>
+      <h4>Failure categories</h4>
       <div id="taxonomy-body"></div>
     </div>
+    <details class="help">
+      <summary>What the words mean</summary>
+      <p>Read a case, write a note on what is wrong, then press Pass or Fail:
+      your own judgement of the answer, whatever evalup's verdict says. Name
+      categories only once the same problem repeats.</p>
+      <dl>
+        <dt>pass, fail</dt><dd>evalup's verdict on the checks the case has.</dd>
+        <dt>unscored, unscorable, unjudged</dt><dd>No verdict: nothing decided
+        it, the data was not recorded, or it waits for a judge.</dd>
+        <dt>infra_error, infra_incomplete, skipped</dt><dd>The app did not
+        answer, the recording is incomplete, or the case was not sent. Not a
+        fault in the answer.</dd>
+        <dt>http, answer, execution</dt><dd>The status code, the text of the
+        reply, and the data it returned.</dd>
+        <dt>routing, trajectory, tool_selection, loops</dt><dd>Which part of
+        the app took the message, the tools it called, their arguments, and
+        repeated calls.</dd>
+        <dt>authz, rules, judged</dt><dd>Access to others' data, your business
+        rules, and a model's or person's grade.</dd>
+        <dt>Open coding, axial coding, taxonomy</dt><dd>The method's names, in
+        annotation-ux.md: writing notes, grouping them into categories, and
+        the list of categories.</dd>
+      </dl>
+    </details>
     <div class="hotkeys">
-      j/k or &darr;/&uarr; next/prev &middot; n next unannotated &middot;
-      p pass &middot; f fail &middot; c critique &middot; t category<br>
-      reviewer: <input type="text" id="reviewer" placeholder="your name"
+      j/k or &darr;/&uarr; next/prev &middot; n next not labelled &middot;
+      p pass &middot; f fail &middot; u undo &middot; c note &middot; t category<br>
+      reviewer: <input type="text" id="reviewer" dir="auto" placeholder="your name"
         style="width:8em">
     </div>
   </aside>
@@ -1372,11 +1965,12 @@ const PAGE = String.raw`<!doctype html>
 </div>
 <div class="export">
   <div style="padding:0 1em">
-    <b>Export annotations</b> ${"—"} copy/download and append to your tracked
-    annotations JSONL (see annotation-ux.md: this viewer does not write to
-    disk itself).
+    <b>Export labels</b> ${"—"} copy or download, and put the text in your
+    annotations file (this page does not write to disk itself; see
+    annotation-ux.md). Until then your labels and notes are only in this browser.
     <button id="copy-btn">Copy</button>
     <button id="download-btn">Download .jsonl</button>
+    <button id="clear-btn">Clear saved work for this run</button>
     <textarea id="export-text" readonly></textarea>
   </div>
 </div>
@@ -1449,12 +2043,46 @@ function finite(node: unknown): unknown {
   return node;
 }
 
-/** build_page */
-export function buildPage(records: Dict[], annotations: Dict[], title: string, source: string): string {
+/** TypeScript only: what the page's saved labels are filed under. A run's id and plan hash, which a --resume and a
+ * moved directory keep; for any other input, its resolved path and glob. Hashed, so the page names no local path. */
+export function runKey(runPath: string, pattern: string | null): string {
+  let of: JsonValue[] = ["path", osPath.realpath(runPath), pattern];
+  const manifest = PPath.of(runPath).child("manifest.yaml");
+  if (manifest.isFile()) {
+    const doc = asDict(sibling(manifest.parent, "manifest.yaml", true));
+    const id = [get(doc, "run_id"), get(doc, "plan_sha256")] as JsonValue[];
+    if (id.every((x) => truthy(x))) of = ["run", ...id];
+  }
+  return digest(of);
+}
+
+function digest(value: JsonValue): string {
+  return createHash("sha256").update(dumps(value, { sortKeys: true })).digest("hex").slice(0, 32);
+}
+
+// What the reviewer reads, and so what a saved label is about. Not the verdict: a re-scored answer is the same answer.
+const EVIDENCE = ["case_id", "request", "route", "answer", "result", "tool_calls"] as const;
+
+function evidence(r: Dict): JsonValue[] {
+  return [...EVIDENCE.map((f) => get(r, f)), asDicts(get(r, "conversation_turns")).map(evidence)];
+}
+
+/** build_page. `key` is the run's (runKey). */
+export function buildPage(records: Dict[], annotations: Dict[], title: string, source: string, key: string): string {
   if (records.length === 0) return format(EMPTY_PAGE, { title: esc(title), source: esc(source) });
   // trace_id is the viewer's primary key: two records sharing one are disambiguated, and flagged in the page.
   const taken = new PyDict<true, PyKey>();
+  const seen = new Map<string, number>();
   records.forEach((r, i) => {
+    const hash = digest([key, ...evidence(r)]);
+    const n = (seen.get(hash) ?? 0) + 1;
+    seen.set(hash, n);
+    r.set("record_key", n === 1 ? hash : `${hash}-${n}`);
+    // For the list, which shows one line of it.
+    const turns = asDicts(get(r, "conversation_turns"));
+    r.set("turn_count", turns.length);
+    const said = userMessage(get(turns[0] ?? r, "request"));
+    r.set("user_message", said === null ? null : cpSlice(said, null, 300));
     // Render BEFORE backfilling the ids, so a synthesized id is still flagged.
     r.set("detail_html", renderRecord(r, i));
     // Not setdefault: an explicit "trace_id": null must be backfilled too.
@@ -1478,7 +2106,7 @@ export function buildPage(records: Dict[], annotations: Dict[], title: string, s
     }
     taken.set(r.get("trace_id") as PyKey, true);
   });
-  const traceData = noScriptBreak(dumps(finite(new PyDict<JsonValue>([["records", records]])), { allowNan: false }));
+  const traceData = noScriptBreak(dumps(finite(new PyDict<JsonValue>([["run_key", key], ["records", records]])), { allowNan: false }));
   const annotationData = noScriptBreak(dumps(finite(annotations), { allowNan: false }));
   return format(PAGE, {
     title: esc(title),
@@ -1521,7 +2149,8 @@ export function main(argv: string[]): number {
 
   const titleArg = (a["title"] as string | null) ?? null;
   const title = titleArg ? titleArg : `Review — ${PPath.of(runPath).name}`;
-  const page = buildPage(records, annotations, title, source);
+  const page = buildPage(records, annotations, title, source,
+    runKey(runPath, (a["glob_pattern"] as string | null) ?? null));
 
   writeOutput((a["output"] as string | null) ?? null, page);
   return 0;

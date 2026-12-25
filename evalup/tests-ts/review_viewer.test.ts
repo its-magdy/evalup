@@ -605,7 +605,7 @@ describe("TestDirectoryScan", () => {
 
 // Boots the page's own JS against a stub DOM and reports which records the viewer considers annotated. Asserting on a
 // reimplementation of the join would prove nothing — the bug being guarded is in the shipped JS, so the shipped JS is
-// what runs. The observable is the one the reviewer sees: the "done" dot on each list row, plus the "N annotated"
+// what runs. The observable is the one the reviewer sees: the "done" dot on each list row, plus the "N labelled"
 // counter. Run as `bun -e HARNESS page` (process.argv[1] is the page, as under `node -e`); the text is the Python's,
 // unchanged. It is JavaScript the child runs, not a pattern from a Python test.
 const HARNESS = String.raw`
@@ -619,6 +619,7 @@ const rows = [];
 function el(id) {
   return { id: id, value: '', textContent: '', innerHTML: '',
            style: {}, focus() {}, select() {}, addEventListener() {},
+           scrollTop: 0, getBoundingClientRect: () => ({ top: 0, bottom: 0 }),
            appendChild(c) { if (id === 'trace-list') rows.push(c.innerHTML); },
            setAttribute() {}, click() {} };
 }
@@ -682,14 +683,14 @@ describe("TestPrototypeNamedIds", () => {
     const recs = NAMES.map((n, i) => pd({ case_id: n, trace_id: "t" + String(i), verdict: "pass" }));
     const out = await boot(recs, []);
     assertEqual(at(out, "done"), []);
-    assertIn("0 annotated", at(out, "stats"));
+    assertIn("0 labelled", at(out, "stats"));
   });
 
   test("test_a_prototype_named_trace_id_is_not_born_annotated", async () => {
     const recs = NAMES.map((n, i) => pd({ case_id: "c" + String(i), trace_id: n, verdict: "pass" }));
     const out = await boot(recs, []);
     assertEqual(at(out, "done"), []);
-    assertIn("0 annotated", at(out, "stats"));
+    assertIn("0 labelled", at(out, "stats"));
   });
 
   test("test_a_prototype_named_case_id_still_joins_its_own_annotation", async () => {
@@ -698,7 +699,7 @@ describe("TestPrototypeNamedIds", () => {
     const recs = [{ case_id: "toString", trace_id: "t1" }, { case_id: "plain", trace_id: "t2" }];
     const out = await boot(recs, [annotation("toString", "t1")]);
     assertEqual(at(out, "done"), ["toString"]);
-    assertIn("1 annotated", at(out, "stats"));
+    assertIn("1 labelled", at(out, "stats"));
   });
 
   test("test_an_unmatched_prototype_named_annotation_lands_on_nothing", async () => {
@@ -723,7 +724,7 @@ describe("TestPrototypeNamedIds", () => {
     const out = await boot(recs, [annotation("__proto__", "t2")]);
     // Ambiguous case_id -> fall back to trace_id, which annotates t2 only.
     assertEqual(at(out, "done"), ["__proto__"]);
-    assertIn("1 annotated", at(out, "stats"));
+    assertIn("1 labelled", at(out, "stats"));
   });
 });
 
@@ -767,7 +768,7 @@ describe("TestAnnotationJoinOnLoad", () => {
     const recs = [{ case_id: "same", trace_id: "t1" }, { case_id: "same", trace_id: "t2" }];
     const prior = annotation("same", "t2");
     assertEqual(at(await boot(recs, [prior]), "done"), ["same"]);
-    assertIn("1 annotated", at(await boot(recs, [prior]), "stats"));
+    assertIn("1 labelled", at(await boot(recs, [prior]), "stats"));
   });
 
   test("test_taxonomy_counts_one_record_once", async () => {
@@ -776,7 +777,7 @@ describe("TestAnnotationJoinOnLoad", () => {
     const out = await boot(DUPES(), [
       annotation("c2", "abc#1", { duplicate_trace_id: "abc" }),
       annotation("c2", "abc#2", { duplicate_trace_id: "abc" })]);
-    assertIn("1 annotated", at(out, "stats"));
+    assertIn("1 labelled", at(out, "stats"));
   });
 });
 

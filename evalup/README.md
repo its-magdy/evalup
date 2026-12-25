@@ -162,8 +162,8 @@ your-app/.evalup/
 ├── datasets/             # test cases
 └── reports/
     ├── baseline.json     # points at the pinned baseline run
-    └── <run-id>/         # manifest, per-case raw material, results.json,
-                          # review page; report.md from /evalup:run
+    └── <run-id>/         # manifest, per-case raw material, results.json;
+                          # report.md from /evalup:run
 ```
 
 **What is versioned, and who commits it.** evalup never commits anything;
@@ -463,7 +463,7 @@ The three you will type:
 | Command | Description |
 |---|---|
 | `/evalup:start [path]` | Detects where you are and does the next step: setup, first run, or what to do next |
-| `/evalup:analyze` | Clusters failures (`--cluster`), reviews real transcripts (`--transcripts <path>`), calibrates the judge (`--label`), mines live traces (`--mine`); builds a hotkey review page |
+| `/evalup:analyze` | Clusters failures (`--cluster`), reviews real transcripts (`--transcripts <path>`), calibrates the judge (`--label`), mines live traces (`--mine`); builds the review page, one HTML file to read cases and label them (`evalup build-review-viewer <run> -o <file>`; a run does not make it) |
 | `/evalup:optimize` | Failure-driven prompt and tool-description edits with statistical keep/revert |
 
 The steps `start` runs for you, callable directly:

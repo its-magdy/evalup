@@ -33,6 +33,7 @@ tests-ts/support/no-test-globals.ts
 tests-ts/support/prelook_pause.ts
 tests-ts/support/proc.ts
 tests-ts/support/py.ts
+tests-ts/support/review_page.ts
 tests-ts/support/runner.ts
 tests-ts/support/sse.ts
 tests-ts/tools/build_vendor_yaml.ts

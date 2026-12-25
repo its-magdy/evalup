@@ -16,11 +16,18 @@ annotations.jsonl] [-o out.html] [--glob 'cases/*/verdict.json'] [--title T]`
 (the page title; default `Review — <run-path name>`) renders a
 run's case records (a directory of per-case JSON files, or a single JSON file)
 plus an optional
-existing annotations JSONL into one self-contained static HTML file: a trace
-list + live taxonomy sidebar on the left, the selected trace's span tree
-(router decision → tool call+args → result → final answer), expected-vs-actual
-word diff, and per-stage latency/cost on the right, and a pass/fail +
-critique bar pinned at the bottom.
+existing annotations JSONL into one self-contained static HTML file: a case
+list (id, verdict, the user's message) + live category sidebar on the left; on
+the right the selected case's user message, what the app did (router decision →
+tool call+args → result → final answer, for every turn of a conversation),
+expected-vs-actual word diff or the checks on the answer's text, and
+latency/cost; and a pass/fail + note bar pinned at the bottom. Long text is cut
+at 4,000 characters with all of it one click away.
+
+The page uses plain words for this document's terms: a **case** is a trace, a
+**note** is a critique, a **label** is an annotation, **failure categories** are
+the taxonomy, and **what the app did** is the span tree. The JSONL field names
+(`trace_id`, `critique`, `category`) are the ones below.
 
 **Which files it reads.** A directory scan defaults to `*.json` at the top
 level and keeps only files carrying at least one case-record field, so a run
@@ -29,7 +36,8 @@ on stderr, never silently (`manifest.yaml` is not matched by the scan at all).
 A `run_cases.ts` run directory (one holding `manifest.yaml` and `cases/`) is
 recognized without a flag: its records are read from
 `cases/<case-id>/verdict.json`, **each joined with its sibling `request.json`,
-`answer.txt`, `expect.json`, `actual.json` and `trajectory.json`** so the page
+`answer.txt`, `expect.json`, `actual.json` and `trajectory.json`**, and a
+conversation with the same files of each `turns/<t>/`, so the page
 shows the request, the answer, the expected-vs-actual result and why each check
 failed — and a case the runner marked `holdout` is left off the page, so you
 never stage a filtered copy by hand. For any other nested layout pass `--glob`.
@@ -136,21 +144,40 @@ beyond a browser — matching the plugin's dependency-free, zero-install posture
 (`${CLAUDE_PLUGIN_ROOT}/docs/workflow.md` §Who does what: "QA and the arbiter
 never need Claude Code: datasets are YAML, reports are Markdown, the review
 page is HTML").
-Annotations made in a session live in the
-page's memory (and the reviewer name in `localStorage` only, for convenience
-across reloads); an **Export** panel at the bottom shows the full JSONL text
-(session annotations appended to whatever was loaded) with **Copy** and
-**Download `.jsonl`** buttons. The reviewer pastes/replaces that text into
-the tracked annotations file themselves — one deliberate save point per
-session, and the file that lands in git is exactly what the reviewer saw.
+Labels and notes are saved as you work in this browser's `localStorage`,
+filed under the run, and come back after a reload; an **Export** panel at the
+bottom shows the full JSONL text (your labels appended to whatever was
+loaded) with **Copy** and **Download `.jsonl`** buttons. The reviewer
+pastes/replaces that text into the tracked annotations file themselves — one
+deliberate save point per session, and the file that lands in git is exactly
+what the reviewer saw.
 
-The tradeoff: annotations are lost if the tab closes before exporting (no
-autosave), and two reviewers can't see each other's labels live. Both are
-acceptable for a solo/small-team file-based workflow; if a team outgrows this
-(concurrent reviewers, needs autosave), the natural upgrade is the sidecar
-option — a tiny local HTTP script that appends POSTed
-annotations straight to the JSONL — deliberately not built yet because
-nothing in the field-tested workflow has needed it.
+What the page does with saved work:
+
+- **Unlabelled notes are kept, not exported.** A note with no Pass or Fail
+  stays with its case as a draft; the export has no line for it.
+- **Closing asks** while a label has not been copied or downloaded. If the
+  browser refuses to save, the page says so and closing asks for notes too.
+- **Undo** (`u`) takes back the newest label not yet exported, again and
+  again, and puts its note back as a draft, above a different note already
+  waiting there. An exported label is corrected by labelling the case again: the later
+  line wins. A download counts as exported once it is clicked.
+- **A label belongs to the answer it was given for.** If the run is resumed or
+  the file overwritten, and a case now shows another answer, its earlier label
+  is shown beside the case but neither applied nor exported. This covers what
+  the browser saved: a line loaded with `-a` still joins on `case_id`, whatever
+  the answer now says.
+- **It stays on this machine.** What is saved is your labels, notes and name
+  with the case ids, never the app's answers. Notes can still hold personal
+  data, and they stay until **Clear saved work for this run** deletes them. So
+  does an exported label: delete its line from the annotations file and it is
+  back in the next export from this browser, until you clear.
+
+The tradeoff: two reviewers can't see each other's labels live. That is
+acceptable for a solo/small-team file-based workflow; if a team outgrows it,
+the natural upgrade is the sidecar option — a tiny local HTTP script that
+appends POSTed annotations straight to the JSONL — deliberately not built yet
+because nothing in the field-tested workflow has needed it.
 
 ## The workflow: open coding → axial coding
 
