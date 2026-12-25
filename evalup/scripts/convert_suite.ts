@@ -12,7 +12,7 @@
 //     _yaml11.loadYaml; a rubric file as bytes, decoded strictly with no newline translation, as Python does.
 //
 import { createHash } from "node:crypto";
-import { type Dirent, readFileSync, readdirSync, statSync } from "node:fs";
+import { type Dirent, readFileSync, readdirSync, statSync, unlinkSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
 import {
@@ -47,6 +47,7 @@ import {
   PyUnicodeDecodeError,
   compareCodePoints,
   isoformat,
+  lower,
   pyRepr,
   pyStr,
   sortedStrs,
@@ -70,32 +71,90 @@ const PROFILE_FIELDS = ["schema_version", "stage", "judge", "business_rules", "r
 
 // -- Python's standard library, where Node differs ---------------------------------------------------------------
 
-/** os.walk(top) with followlinks=False and no onerror: `visit(root, dirs, files)` top-down, where `visit` may edit
- * `dirs` in place to prune or reorder the walk. A directory that cannot be listed is skipped silently. */
-function walk(top: string, visit: (root: string, dirs: string[], files: string[]) => void): void {
-  let entries: Dirent[];
-  try {
-    entries = readdirSync(top, { withFileTypes: true });
-  } catch {
-    return;
+/** What a walk did not read, as one stderr line per reason: nothing is left out in silence (#327). */
+class Skipped {
+  private readonly byReason = new Map<string, string[]>();
+
+  add(reason: string, path: string): void {
+    this.byReason.set(reason, [...(this.byReason.get(reason) ?? []), path]);
   }
-  const dirs: string[] = [];
-  const files: string[] = [];
-  for (const entry of entries) {
-    let isDir = entry.isDirectory();
-    if (!isDir && entry.isSymbolicLink()) {
-      try {
-        isDir = statSync(osPath.join(top, entry.name)).isDirectory();
-      } catch {
-        isDir = false;
-      }
+
+  print(): void {
+    for (const [reason, paths] of this.byReason) {
+      const more = paths.length > 5 ? ` and ${paths.length - 5} more` : "";
+      printStderr(`note: not read, ${reason}: ${paths.slice(0, 5).join(", ")}${more}`);
     }
-    (isDir ? dirs : files).push(entry.name);
   }
-  visit(top, dirs, files);
-  for (const name of dirs) {
-    const path = osPath.join(top, name);
-    if (!osPath.islink(path)) walk(path, visit);
+}
+
+const HIDDEN = "hidden (the name starts with a dot)";
+
+/** Is `path` `root` or below it? Both real paths. */
+function within(root: string, path: string): boolean {
+  return path === root || path.startsWith(root.endsWith("/") ? root : root + "/");
+}
+
+/** os.walk(top), top-down: `visit(root, dirs, files)` may edit `dirs` in place to prune or reorder the walk. Unlike
+ * Python's default a linked directory is read too, after every real one, and each directory once: a link to one
+ * already read adds nothing, and a link to a directory that holds the link is a loop. A link into a directory `visit`
+ * pruned, or into one of `apart`, is not followed: another name does not make a template a case. Hidden names are not
+ * read. */
+function walk(
+  top: string,
+  skipped: Skipped,
+  visit: (root: string, dirs: string[], files: string[]) => void,
+  apart: string[] = [],
+): void {
+  const seen = new Set<string>();
+  const pruned = apart.map((dir) => osPath.realpath(dir));
+  const links: [string, string[]][] = [];
+  const descend = (dir: string, above: string[]): void => {
+    const real = osPath.realpath(dir);
+    seen.add(real);
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      if (osPath.lexists(dir)) skipped.add("a folder that cannot be listed", dir);
+      return;
+    }
+    const dirs: string[] = [];
+    const files: string[] = [];
+    for (const entry of entries) {
+      const path = osPath.join(dir, entry.name);
+      let isDir = entry.isDirectory();
+      if (!isDir && entry.isSymbolicLink()) {
+        try {
+          isDir = statSync(path).isDirectory();
+        } catch {
+          // A broken link named like a case file stays one: reading it is the error.
+          if (!isYamlName(entry.name)) {
+            skipped.add("a link that leads nowhere", path);
+            continue;
+          }
+        }
+      }
+      if (entry.name.startsWith(".")) {
+        if (isDir || isYamlName(entry.name)) skipped.add(HIDDEN, path);
+        continue;
+      }
+      (isDir ? dirs : files).push(entry.name);
+    }
+    const all = [...dirs];
+    visit(dir, dirs, files);
+    for (const name of all) if (!dirs.includes(name)) pruned.push(osPath.realpath(osPath.join(dir, name)));
+    for (const name of dirs) {
+      const path = osPath.join(dir, name);
+      if (osPath.islink(path)) links.push([path, [...above, real]]);
+      else descend(path, [...above, real]);
+    }
+  };
+  descend(top, []);
+  for (let next = links.shift(); next !== undefined; next = links.shift()) {
+    const [path, above] = next;
+    const real = osPath.realpath(path);
+    if (above.some((dir) => within(real, dir))) skipped.add("a link to a folder that holds it", path);
+    else if (!seen.has(real) && !pruned.some((dir) => within(dir, real))) descend(path, above);
   }
 }
 
@@ -109,9 +168,10 @@ function splitextRoot(p: string): string {
   return p;
 }
 
-/** name.endswith((".yaml", ".yml")). */
+/** Does `name` end in .yaml or .yml, in any letter case (#327)? */
 function isYamlName(name: string): boolean {
-  return name.endsWith(".yaml") || name.endsWith(".yml");
+  const lowered = lower(name);
+  return lowered.endsWith(".yaml") || lowered.endsWith(".yml");
 }
 
 /** `' '.join(str(exc).split())`. */
@@ -157,34 +217,45 @@ function loadMapping(path: string, withhold = false, secret = false): Dict {
   return doc;
 }
 
-/** case_files: every *.yaml under datasets/, but dataset.yaml and anything under a templates/ dir. */
-function caseFiles(datasetsDir: string): string[] {
+/** case_files: every *.yaml under datasets/, but dataset.yaml and anything under a templates/ dir. `templatesDir`: the
+ * state's own templates/, no more cases through a link than by name. */
+function caseFiles(datasetsDir: string, templatesDir: string): string[] {
   const found: string[] = [];
-  walk(datasetsDir, (root, dirs, files) => {
+  const skipped = new Skipped();
+  walk(datasetsDir, skipped, (root, dirs, files) => {
     const kept = sortedStrs(dirs.filter((d) => d !== "templates"));
     dirs.splice(0, dirs.length, ...kept);
     for (const name of sortedStrs(files)) {
-      if (isYamlName(name) && name !== NOT_A_CASE) found.push(osPath.join(root, name));
+      if (!isYamlName(name) || name === NOT_A_CASE) continue;
+      // Where letter case is ignored, dataset.YAML opens as dataset.yaml; elsewhere it is neither that nor a case.
+      if (lower(name) === NOT_A_CASE) {
+        if (!osPath.isfile(osPath.join(root, NOT_A_CASE))) skipped.add(`name it ${NOT_A_CASE}`, osPath.join(root, name));
+        continue;
+      }
+      found.push(osPath.join(root, name));
     }
-  });
+  }, [templatesDir]);
+  skipped.print();
   return found;
 }
 
 /** template_entries: every generation template, as id + file + hash, never content. */
 function templateEntries(stateDir: string): Dict[] {
   const found: string[] = [];
+  const skipped = new Skipped();
   for (const [name, nested] of [
     ["datasets", true],
     ["templates", false],
   ] as [string, boolean][]) {
     const top = osPath.join(stateDir, name);
-    walk(top, (root, dirs, files) => {
+    walk(top, skipped, (root, dirs, files) => {
       dirs.splice(0, dirs.length, ...sortedStrs(dirs));
       const rel = osPath.relpath(root, top).split("/");
       if (nested && !rel.includes("templates")) return;
       for (const file of sortedStrs(files)) if (isYamlName(file)) found.push(osPath.join(root, file));
     });
   }
+  skipped.print();
   const base = osPath.abspath(stateDir);
   const entries: Dict[] = [];
   for (const path of sortedStrs(found)) {
@@ -221,9 +292,13 @@ function templateEntries(stateDir: string): Dict[] {
 function rubricEntries(rubricsDir: string): Dict[] {
   const base = osPath.dirname(osPath.abspath(rubricsDir));
   const entries: Dict[] = [];
-  for (const name of sortedStrs(readdirSync(rubricsDir))) {
+  const names = sortedStrs(readdirSync(rubricsDir)).filter((n) => n.endsWith(".md") && osPath.isfile(osPath.join(rubricsDir, n)));
+  const skipped = new Skipped();
+  for (const name of names) if (name.startsWith(".")) skipped.add(HIDDEN, osPath.join(rubricsDir, name));
+  skipped.print();
+  for (const name of names) {
     const path = osPath.join(rubricsDir, name);
-    if (!name.endsWith(".md") || !osPath.isfile(path)) continue;
+    if (name.startsWith(".")) continue;
     let raw: Uint8Array;
     let text: string;
     try {
@@ -282,11 +357,10 @@ function loadAdapter(path: string): ReturnType<typeof loadMapping> {
   return adapter;
 }
 
-/** dump(doc, path). */
-function dump(doc: unknown, path: string | null): void {
-  let text: string;
+/** The text dump writes for `doc`. */
+function render(doc: unknown): string {
   try {
-    text = dumps(doc, { indent: 2, ensureAscii: false, default: jsonable, allowNan: false });
+    return dumps(doc, { indent: 2, ensureAscii: false, default: jsonable, allowNan: false }) + "\n";
   } catch (exc) {
     if (!(exc instanceof PyTypeError || exc instanceof PyValueError)) throw exc;
     die(
@@ -294,7 +368,82 @@ function dump(doc: unknown, path: string | null): void {
         ".nan/.inf has no JSON spelling -- quote it if it is text)",
     );
   }
-  writeOutput(path, text + "\n");
+}
+
+/** dump(doc, path). */
+function dump(doc: unknown, path: string | null): void {
+  writeOutput(path, render(doc));
+}
+
+// -- a failed conversion leaves no earlier one behind (#327) -------------------------------------------------------
+
+const SPLIT_ALWAYS = ["suite.json", "capabilities.json", "adapter.json", "profile.json"];
+const SPLIT_SOMETIMES = ["manifest.json", "rubrics.json"];
+
+/** The JSON at `path`, or undefined when it cannot be read as JSON. */
+function readBack(path: string): JsonValue | undefined {
+  try {
+    return loads(utf8Decode(readFileSync(path)));
+  } catch {
+    return undefined;
+  }
+}
+
+/** Is `doc` a combined document this script wrote? */
+function isCombined(doc: JsonValue | undefined): boolean {
+  return isDict(doc) && ["adapter", "capability_matrix", "cases", "sources"].every((key) => doc.has(key));
+}
+
+/** The files of `splitDir` that are this script's: told by the four it always writes, whose capabilities are the
+ * profile's own. Any other folder that happens to use a name or two of them is a user's. */
+function splitFiles(splitDir: string): string[] {
+  const [suite, capabilities, adapter, profile] = SPLIT_ALWAYS.map((name) => readBack(osPath.join(splitDir, name)));
+  if (!Array.isArray(suite) || !suite.every((c) => isDict(c)) || !isDict(adapter) || !isDict(profile)) return [];
+  if (!isDict(capabilities) || dumps(capabilities) !== dumps(get(profile, "capability_matrix"))) return [];
+  const manifest = readBack(osPath.join(splitDir, "manifest.json"));
+  const rubrics = readBack(osPath.join(splitDir, "rubrics.json"));
+  return [
+    ...SPLIT_ALWAYS,
+    ...(isDict(manifest) && manifest.has("dataset_version") ? ["manifest.json"] : []),
+    ...(isDict(rubrics) && rubrics.size === 1 && Array.isArray(rubrics.get("rubrics")) ? ["rubrics.json"] : []),
+  ].map((name) => osPath.join(splitDir, name));
+}
+
+/** After a failure: delete what an earlier run (or this one, `written`) put at the paths this run was to write, so the
+ * next command cannot read an old suite as this one. A file that is not this script's, or that sits where evalup may
+ * not write, is left and named. */
+function removeStale(output: string | null, splitDir: string | null, written: string[]): void {
+  const ours = new Set([
+    ...written,
+    ...(output && isCombined(readBack(output)) ? [output] : []),
+    ...(splitDir ? splitFiles(splitDir) : []),
+  ]);
+  const named = [
+    ...(output ? [output] : []),
+    ...(splitDir ? [...SPLIT_ALWAYS, ...SPLIT_SOMETIMES].map((name) => osPath.join(splitDir, name)) : []),
+  ];
+  const removed: string[] = [];
+  const left: string[] = [];
+  for (const path of new Set(named)) {
+    if (!osPath.isfile(path)) continue;
+    let gone = false;
+    if (ours.has(path) && outputRefusal(path) === null) {
+      try {
+        unlinkSync(path);
+        gone = true;
+      } catch {
+        // Left, and named below.
+      }
+    }
+    (gone ? removed : left).push(path);
+  }
+  if (removed.length > 0) printStderr(`note: the conversion failed, so its earlier output was deleted: ${removed.join(", ")}`);
+  if (left.length > 0) {
+    printStderr(
+      `note: the conversion failed and wrote nothing to ${left.join(", ")}: what is there is older, or not evalup's. ` +
+        "Do not use it as this suite",
+    );
+  }
 }
 
 export function main(argv: string[]): number {
@@ -375,12 +524,19 @@ export function main(argv: string[]): number {
   }
   const stateDir: string =
     stateDirFlag === null ? ap.error("the state_dir argument is required (or pass --self-check)") : stateDirFlag;
-  if (!osPath.isdir(stateDir)) die(`bad input: ${stateDir}: not a directory`);
   if (a["templates"] === true) {
     if (splitDir) ap.error("--templates takes no --split-dir");
+    if (!osPath.isdir(stateDir)) die(`bad input: ${stateDir}: not a directory`);
     dump(pyDict<JsonValue>({ templates: templateEntries(stateDir) }), output);
     return 0;
   }
+
+  // On exit, so that it holds for every way to fail: die, a crash, a write cut short.
+  const written: string[] = [];
+  process.on("exit", (code) => {
+    if (code !== 0) removeStale(output, splitDir, written);
+  });
+  if (!osPath.isdir(stateDir)) die(`bad input: ${stateDir}: not a directory`);
 
   const at = (...parts: string[]): string => osPath.join(stateDir, ...parts);
 
@@ -394,7 +550,7 @@ export function main(argv: string[]): number {
   const matrix = get(profile, "capability_matrix");
   if (!isDict(matrix)) die(`bad input: ${at("profile.yaml")}: no capability_matrix mapping`);
 
-  const files = osPath.isdir(at("datasets")) ? caseFiles(at("datasets")) : [];
+  const files = osPath.isdir(at("datasets")) ? caseFiles(at("datasets"), at("templates")) : [];
   if (files.length === 0 && !osPath.isdir(at("simulations"))) {
     die(`bad input: ${at("datasets")}: no case files (*.yaml) -- generate ` + "writes them");
   }
@@ -407,6 +563,7 @@ export function main(argv: string[]): number {
   }
   const cases: Dict[] = [];
   const sources = new PyDict<JsonValue>();
+  const byLowerId = new Map<string, string>();
   for (const path of files) {
     const case_ = loadMapping(path, true);
     const caseId = get(case_, "id");
@@ -416,7 +573,18 @@ export function main(argv: string[]): number {
           `and ${osPath.relpath(path, stateDir)}`,
       );
     }
-    if (typeof caseId === "string") sources.set(caseId, osPath.relpath(path, stateDir));
+    if (typeof caseId === "string") {
+      const twin = byLowerId.get(lower(caseId));
+      if (twin !== undefined) {
+        die(
+          `bad input: case ids ${pyRepr(twin)} (${pyStr(sources.get(twin))}) and ${pyRepr(caseId)} ` +
+            `(${osPath.relpath(path, stateDir)}) differ only by letter case: a run keeps each case in a folder named ` +
+            "by its id, and on macOS and Windows the two would share one. Rename one",
+        );
+      }
+      byLowerId.set(lower(caseId), caseId);
+      sources.set(caseId, osPath.relpath(path, stateDir));
+    }
     cases.push(case_);
   }
   // By id, not by path: the order is the run's order. Id-less cases sort last.
@@ -458,6 +626,14 @@ export function main(argv: string[]): number {
   // Only when the folder exists, so a conversion of a state dir with no rubrics is byte-identical to before.
   const rubrics = osPath.isdir(at("rubrics")) ? rubricEntries(at("rubrics")) : null;
   if (rubrics !== null) doc.set("rubrics", rubrics);
+  const parts: [string, JsonValue][] = [
+    ["suite.json", sorted],
+    ["capabilities.json", matrix],
+    ["adapter.json", adapter],
+    ["profile.json", profile],
+  ];
+  if (manifest !== null) parts.push(["manifest.json", manifest]);
+  if (rubrics !== null) parts.push(["rubrics.json", pyDict<JsonValue>({ rubrics })]);
   // Before either directory is made.
   for (const refusal of [output ? outputRefusal(output) : null,
     splitDir && !osPath.isdir(splitDir) ? outputRefusal(splitDir, true) : null]) {
@@ -472,18 +648,15 @@ export function main(argv: string[]): number {
       die(`cannot write output: ${osErrorStr(exc, (exc as MakedirsError).pyFilename ?? osPath.dirname(output))}`);
     }
   }
-  dump(doc, output);
-  if (splitDir) {
-    makedirs(splitDir, true);
-    const parts: [string, JsonValue][] = [
-      ["suite.json", sorted],
-      ["capabilities.json", matrix],
-      ["adapter.json", adapter],
-      ["profile.json", profile],
-    ];
-    if (manifest !== null) parts.push(["manifest.json", manifest]);
-    if (rubrics !== null) parts.push(["rubrics.json", pyDict<JsonValue>({ rubrics })]);
-    for (const [name, part] of parts) dump(part, osPath.join(splitDir, name));
+  // Every text before the first write: a value with no JSON form leaves no half of a suite.
+  const text = render(doc);
+  const texts = splitDir ? parts.map(([name, part]): [string, string] => [osPath.join(splitDir, name), render(part)]) : [];
+  writeOutput(output, text);
+  if (output) written.push(output);
+  if (splitDir) makedirs(splitDir, true);
+  for (const [path, partText] of texts) {
+    writeOutput(path, partText);
+    written.push(path);
   }
   return 0;
 }
