@@ -2248,7 +2248,7 @@ describe("TestConvertSuite", () => {
     const s = state();
     writeFileSync(join(s, "datasets", "bad.yaml"), "id: [\n");
     const pipe = join(fx.tmp, "pipe.json");
-    assertEqual(Bun.spawnSync(["mkfifo", pipe]).exitCode, 0);
+    assertEqual((await run(["mkfifo", pipe])).code, 0);
     await subTests((p) => p, [pipe, "/dev/stdout"], async (path) => {
       const [rc, out, err] = await runScript("convert_suite.py", s, "-o", path);
       assertEqual(tuple(rc, err), tuple(2, ""), out);
