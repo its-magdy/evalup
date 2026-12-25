@@ -22,6 +22,7 @@ const COMMANDS: readonly (readonly [string, string, () => Promise<unknown>])[] =
   ["converse", "converse.ts", () => import("./converse.ts")],
   ["convert-suite", "convert_suite.ts", () => import("./convert_suite.ts")],
   ["detect-loops", "detect_loops.ts", () => import("./detect_loops.ts")],
+  ["find-state", "find_state.ts", () => import("./find_state.ts")],
   ["gate", "gate.ts", () => import("./gate.ts")],
   ["judge-run", "judge_run.ts", () => import("./judge_run.ts")],
   ["make-plan", "make_plan.ts", () => import("./make_plan.ts")],

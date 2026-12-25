@@ -47,10 +47,8 @@ allowed-tools: >-
 > output to the read-only `judge` / `trace-analyzer` subagents and working
 > from their summaries.
 
-You are the wizard. Your job: figure out where the user is in the lifecycle,
-do (or delegate) exactly the next step, and always end by telling them their
-position ("step N of 5") and what comes next. Never dump all five steps of
-work on them at once.
+You are the wizard: figure out where the user is in the lifecycle and do (or
+delegate) exactly the next step. Never dump all five steps on them at once.
 
 Arguments (blank if none): $ARGUMENTS
 
@@ -58,9 +56,8 @@ Arguments (blank if none): $ARGUMENTS
 
 A user with no state location has seen nothing yet, so nothing has earned an
 interview, a patch to their source, or a vocabulary lesson. **The first
-session's only goal is a first scored run and the top findings, fast.** Rigor
-is what the second session is for, and the user asks for it by name. When check
-1 below matches (or 4/5 resume it), run the steps in this shape, in ONE
+session's only goal is a first scored run and the top findings, fast.** When check
+1 below matches (or 4/5 resume it), run these steps in ONE
 session, without stopping between them:
 
 0. **Ask nothing before the first result.** Every stop ends the turn and
@@ -73,24 +70,23 @@ session, without stopping between them:
    and its conversations seed step 4 in place of synthetic cases.
    Otherwise go straight to step 1.
 1. **`discover`, lean** — its Lean mode paragraph says which steps run and
-   which wait under `deferred:` in findings.md. Before its first write, one sentence on where state goes — Procedure step
-   1 below; a dirty or read-only tree makes the out-of-tree location the
-   thing to name, and headless you take the default and say so.
+   which wait under `deferred:` in findings.md. Before its first write, one sentence on where state goes (Procedure step
+   1; headless, take the default and say so).
    No patch, no interview, no confirmation question. The one thing
    you may need from the user is how to reach the app (URL, or a command that
    starts it); ask only that, and only if the code does not say.
 2. **Say what this app can and cannot have measured — before spending their
    time.** One short paragraph from the capability matrix: "No traces, so I can
    score routing and answers today; tool use and cost need tracing, which I can
-   add later if you want it." A user who came to evaluate tool calls must hear
-   that in minute two, not after the run. Add one sentence: these cases are
+   add later if you want it." Add one sentence: these cases are
    synthetic and test the failures we can imagine; real conversations
    (exported chats, logs, traces) find the ones we cannot, and can be added
    after the first result.
 3. **Show the top 3 design findings now.** They are often worth more than the
-   eval, they cost the user nothing, and they are the reason to keep going.
-4. **`generate`, small: ~12 cases**, no holdout (skipped below 25), smoke
-   only: no case is tagged `canary` until the owner chooses it, since a canary
+   eval.
+4. **`generate`, small: ~12 cases, 15 at most, every one tagged `full` and
+   `smoke`** (not generate's third), so step 5 runs them all. No holdout
+   (skipped below 25), and no `canary` until the owner chooses it: a canary
    `fail` aborts the run. Real messages or transcripts to hand go first — 10
    real ones beat 30 synthetic. **No review before the run**: every case stays `pending` and
    `gating: false`, and generate lists the targeted review batch (hard-negative
@@ -101,8 +97,10 @@ session, without stopping between them:
    run/SKILL.md §5: what failed, where, and what the suite could not see. Say
    the labels are unreviewed: a failure may be a wrong label, not a wrong
    answer, none of them can close a gate yet, and this run is not pinned as the
-   baseline. Smoke runs only the cases tagged `smoke` (about a third, at least
-   5): say how many of the suite ran, and that `run --regression` runs them all.
+   baseline. Say how many of the suite ran and were skipped.
+   **Run refused or aborted, or no case scored?** There is nothing to
+   review: skip step 6, say what the error or `gate`'s `infra:` lines name,
+   get it fixed (app, adapter, or a bad case or plan), and rerun this step.
 6. **Close with the menu, not a lecture**: what unlocks next and what each
    costs — first the stops this session skipped: the targeted label review
    (accept/fix/delete, ~15 min, plus confirming the rules those cases cover —
@@ -131,8 +129,10 @@ lean path would have skipped and let them choose.
 1. **Locate the target app.** The path or URL in the arguments (other words
    are instructions), else ask for one. **Read and list only under the app path,
    its state location and the plugin** — discover's opening paragraph has the
-   whole scope rule, and it holds from this step on. Check for an existing state location
-   (default `<app>/.evalup/`, or the adapter's `state_location`).
+   whole scope rule, and it holds from this step on. Check for an existing state location:
+   `<app>/.evalup/`, else what `evalup find-state <app>` prints (state kept
+   outside the app: say its path; several: ask which; an error: quote it, stop). A path holding `adapter.yaml` is
+   the state itself.
    Before anything is written, say where state will go (default
    `<app>/.evalup/`) and, in the same sentence, that a read-only repo, a
    change freeze or a dirty tree can keep it out of the app: `state_location`
@@ -149,10 +149,10 @@ lean path would have skipped and let them choose.
    | # | Check | Action if it matches |
    |---|---|---|
    | 0 | A `reports/<run-id>/` directory with a `manifest.yaml` but no `results.json`, or whose `results.json` has `summary.status: "running"` | **An interrupted run.** A killed session leaves this. Say so, run `evalup wait-run <dir> --timeout-s 5`, and offer the `resume` it prints (SAME run id, run/SKILL.md §2) before anything else: a fresh run abandons the cases already paid for. Declined, or `cannot_resume` (quote it): leave the directory alone and continue down the table. |
-   | 1 | No state location at all | Step 1: the first session, above — `discover` (load it and follow it), lean. |
+   | 1 | No state location, in the app or out | Step 1: the first session, above — `discover` (load it and follow it), lean. |
    | 2 | State location exists but no `profile.yaml` | Treat as step 1, a partial setup. List what is there and confirm before running `discover`, which may reuse or overwrite an existing `adapter.yaml`: offer to back it up first; don't promise it survives. |
    | 3 | `reports/baseline.json` exists (it names the pinned run-id) | Steady state: summarize current scores (from that run's `reports/<run-id>/results.json`; the pointer holds no verdicts), dataset size, judge calibration status and stage; suggest the most valuable next action (usually `analyze` on recent failures, or labeling if the judge is PROVISIONAL). That directory missing → say the pinned run was deleted and offer a fresh pin; never read another run instead. If the pointer's `dataset_version`/`scoring_version` differ from today's dataset and the `(scoring N)` any script's `--version` prints (a pointer with only `harness_version` is 0.1.0, scoring 1), say its scores are not comparable and a fresh pin is needed (`run` §4 would refuse the diff). |
-   | 4 | Datasets exist, no baseline | No `reports/<run-id>/results.json` yet → resume the first session at step 5 (the smoke run on the pending cases), no stop. Otherwise step 3: `run --regression` pins the baseline — after the targeted review if no case is accepted yet (run §4 never pins an unreviewed run). |
+   | 4 | Datasets exist, no baseline | No run with `summary.status: ok` and a scored case (`passes` + `failures` > 0) → the first session's step 5, no stop; if one was tried, first the fix `evalup gate <run>` or `run` §3 names. Otherwise step 3: `run --regression` pins the baseline — after the targeted review if no case is accepted yet (run §4 never pins an unreviewed run). |
    | 5 | `profile.yaml` exists, no datasets | Step 2: `generate`. With no scored run yet, that is the first session resumed at step 4 — small, then step 5, no interview, no stop. |
 
    Then name what a past session left open: a `clusters.json` cluster
@@ -179,12 +179,13 @@ lean path would have skipped and let them choose.
 
 4. **First-session extras** (only when the state location was just created):
    - Tell the user where everything was written and that it should be
-     committed with the app (or versioned wherever it lives, if out-of-tree).
+     committed with the app. Out-of-tree: version it there; unless
+     `evalup find-state <app>` lists it, give the path to pass next time.
    - On the full setup, name the three roles (developer / reviewer / domain
      arbiter) and ask who the domain arbiter is, recorded under `roles:` in
      `profile.yaml`; on the lean first session that question is deferred.
    - Estimate the time to a first useful result honestly: minutes for the
-     lean session on a reachable app (longer on a large codebase), about an hour for the full setup.
+     lean session (longer on a large codebase), about an hour for the full setup.
 
 ## Rules
 

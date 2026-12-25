@@ -521,6 +521,9 @@ function newRow(rid: string, rule: Dict): Dict {
   // Cases whose tools check may bear on it, but gives it no verdict: its text says only "tool(s)", or the case
   // failed on a tool the rule does not name. Shown, never counted, never a gate.
   row.set("tools_evidence", []);
+  // Every case that covers it (--cases) or lists it, with the case's own verdict: how a rule with no verdict of its
+  // own did (#313). Never the rule's verdict, never a gate.
+  row.set("covering", []);
   row.set(
     "judged",
     pyDict<JsonValue>({
@@ -589,6 +592,36 @@ function finish(row: Dict): Dict {
   return row;
 }
 
+/** The covering cases that reached `verdict`. */
+function covering(r: Dict, verdict: string): Dict[] {
+  return (r.get("covering") as Dict[]).filter((c) => pyEq(c.get("verdict"), verdict));
+}
+
+/** How the cases of a rule with no verdict of its own did: "fail" or "pass" (all that were scored), "mixed", or null
+ * (no case, or none that reached a verdict): only that is really not checked. */
+function coveredAs(r: Dict): "fail" | "mixed" | "pass" | null {
+  if (r.get("verdict") !== "not checked") return null;
+  const [failed, passed] = [covering(r, "fail").length > 0, covering(r, "pass").length > 0];
+  if (failed) return passed ? "mixed" : "fail";
+  return passed ? "pass" : null;
+}
+
+const COVERED_HEAD = { fail: "COVERED, FAILED", mixed: "covered, mixed", pass: "covered, passed" } as const;
+
+/** "2 failed: c-1 (answer), c-4 (http); 1 passed: c-2; 1 no verdict: c-3 (infra_error)", each list cut at SHOWN. */
+function coveringLine(r: Dict): string {
+  const id = (c: Dict): string => pyStr(c.get("case_id"));
+  const part = (what: string, named: string[]): string[] => named.length === 0 ? []
+    : [`${named.length} ${what}: ${named.slice(0, SHOWN).join(", ")}` +
+      (named.length > SHOWN ? ` and ${named.length - SHOWN} more` : "")];
+  const none = (r.get("covering") as Dict[]).filter((c) => !pyEq(c.get("verdict"), "fail") && !pyEq(c.get("verdict"), "pass"));
+  return [
+    ...part("failed", covering(r, "fail").map((c) => `${id(c)} (${(c.get("failed") as string[]).join(", ")})`)),
+    ...part("passed", covering(r, "pass").map(id)),
+    ...part("no verdict", none.map((c) => `${id(c)} (${pyStr(c.get("verdict"))})`)),
+  ].join("; ");
+}
+
 /** What a failing entry did to the gate: nothing to say when it closed it, else why not. */
 function gateNote(entry: Dict): string {
   if (entry.get("closes_gate") === true) return "";
@@ -614,15 +647,22 @@ function summaryLines(rows: Dict[], runId: JsonValue, withCovers: boolean): stri
   const checked = rows.filter((r) => verdictOf(r) !== "not checked");
   const viaTools = checked.filter(viaToolsOnly);
   const failing = rows.filter((r) => verdictOf(r) === "fail");
+  const coveredFailed = rows.filter((r) => coveredAs(r) === "fail" || coveredAs(r) === "mixed");
   const lines = [
     `business rules: ${rows.length} in profile.yaml, ${checked.length - viaTools.length} ` +
       `listed by the cases of run ${pyStr(runId)}` + (viaTools.length > 0 ? `, ${viaTools.length} via tools` : "") +
-      `, ${failing.length} failing`,
+      `, ${failing.length} failing` +
+      (coveredFailed.length > 0 ? `, ${coveredFailed.length} not checked itself but covered by a failed case` : ""),
   ];
   for (const r of rows) {
     const tags = [r.get("status") as string, ...(r.get("checked_by") as string[])];
     let head = verdictOf(r) === "fail" ? upper(verdictOf(r)) : verdictOf(r);
-    if (head === "not checked" && (r.get("tools_evidence") as Dict[]).length > 0) head = "evidence only";
+    const covered = coveredAs(r);
+    const evidenceRows = r.get("tools_evidence") as Dict[];
+    if (covered === "fail" || covered === "mixed") head = COVERED_HEAD[covered];
+    else if (head === "not checked" && evidenceRows.some((e) => ["pass", "fail"].includes(e.get("verdict") as string))) {
+      head = "evidence only";
+    } else if (covered !== null) head = COVERED_HEAD[covered];
     if (verdictOf(r) === "judged") {
       const jv = r.get("judged_verdict") as Dict | null;
       head = jv ? `${pyStr(jv.get("state"))} ${pyStr(jv.get("verdict"))}` : "unjudged";
@@ -692,9 +732,23 @@ function summaryLines(rows: Dict[], runId: JsonValue, withCovers: boolean): stri
           "suite (unconfirmed_rule_gates)",
       );
     }
+    const noVerdict = ["not checked", "unscored"].includes(verdictOf(r)) ||
+      (verdictOf(r) === "judged" && r.get("judged_verdict") === null);
+    if (noVerdict && (covering(r, "fail").length > 0 || (verdictOf(r) === "not checked" && truthy(r.get("covering"))))) {
+      lines.push(`    its case(s): ${coveringLine(r)}`);
+    }
+    if (covered !== null) {
+      lines.push(`    ${r.get("check") === null ? "nothing checked this rule itself"
+        : "its own check ran on no case (none lists it in expect.answer.rules)"}: ` + (covered === "pass"
+        ? "it held only as far as its case(s) check it"
+        : "read each failed answer against it; the case may have failed on something else"));
+    }
     if (verdictOf(r) === "not checked") {
-      lines.push("    no case in this run lists it in " + "expect.answer.rules" +
-        (withCovers ? "" : " (--cases <plan.json> credits a case's expect.tools through its covers)"));
+      if (!truthy(r.get("covering"))) {
+        lines.push("    no case in this run lists it in " + "expect.answer.rules" +
+          (withCovers ? " or covers it" : " (--cases <plan.json> credits a case's expect.tools through its covers, and " +
+            "shows how each case that covers it did)"));
+      }
       const uncredited = r.get("tools_uncredited") as string[];
       if (uncredited.length > 0) {
         lines.push(`    covered by ${uncredited.slice(0, SHOWN).join(", ")}${uncredited.length > SHOWN ? " and more" : ""}` +
@@ -729,8 +783,9 @@ export function main(argv: string[]): number {
       "quote) spells one of those tools (compared lowercase, _ - and spaces dropped; punctuation, or a standalone _ " +
       "or -, ends a run): a pass only when every repeat's check asserted each tool the rule names, a fail only " +
       "when the failure names one of the rule's tools, else the case is shown as possibly related evidence, as it is for a " +
-      "rule that says only \"tool\" (never a verdict or a gate); a rule naming nothing stays not checked and says " +
-      "so. Only cases whose sha256 the run's manifest records",
+      "rule that says only \"tool\" (never a verdict or a gate); a rule naming nothing has no verdict and says " +
+      "so. Either way the report shows how each case that covers a rule did (covered, failed; mixed; passed), and " +
+      "\"not checked\" is left for a rule no scored case covers. Only cases whose sha256 the run's manifest records",
   });
   ap.addArgument(["-o", "--out"], { help: "where to write (default <run-dir>/rules.json)" });
   const a = ap.parseArgs(argv);
@@ -809,6 +864,14 @@ export function main(argv: string[]): number {
         if (res.get("state") === "unjudged") inc(j, "unjudged");
         else inc(j.get(res.get("state") as string) as Dict, res.get("verdict") as string);
         (j.get("cases") as Dict[]).push(merged(pyDict<JsonValue>({ case_id: caseId }), res));
+      }
+    }
+    if (!holdout) {
+      const listed = expectsOf(caseDir, verdict).flatMap(([, expect]) => listedRules(expect));
+      for (const rid of new Set([...listed, ...(coversById?.get(caseId) ?? [])])) {
+        const v = get(verdict, "verdict");
+        (rowsById.get(rid)?.get("covering") as Dict[] | undefined)?.push(
+          pyDict<JsonValue>({ case_id: caseId, verdict: v, failed: caseFailedLayers(verdict) }));
       }
     }
     // A rule the case covers and asserts through expect.tools: the case's trajectory verdict, already written,
@@ -901,6 +964,12 @@ export function main(argv: string[]): number {
           count((r) => r.get("verdict") === v),
         ]),
       ),
+      // Of the "not checked" ones, those whose scored covering cases all failed, went both ways, or all passed.
+      covered: pyDict<JsonValue>({
+        fail: count((r) => coveredAs(r) === "fail"),
+        mixed: count((r) => coveredAs(r) === "mixed"),
+        pass: count((r) => coveredAs(r) === "pass"),
+      }),
       judged: new PyDict<JsonValue>(
         ["provisional", "calibrated"].map((state): [string, JsonValue] => [
           state,

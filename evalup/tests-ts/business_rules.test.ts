@@ -524,6 +524,76 @@ describe("TestToolsThroughCovers", () => {
     assertEqual([at(doc, "summary", "listed"), at(doc, "summary", "via_tools")], [1, 1]);
   });
 
+  test("how a covers-only rule's cases did is told apart: failed, passed, really not checked (#313)", async () => {
+    const said = pd({ answer: { must_contain: ["14 days"] } });
+    const more = ["failed", "mixed", "held", "infra", "nobody"].map((id) => rule(`r-${id}`));
+    caseDir("c-1", { http: { verdict: "pass" }, answer: answer(["fail"]) }, said, { verdict: "fail" });
+    caseDir("c-2", { answer: answer(["pass"]) }, said);
+    caseDir("c-3", { http: { verdict: "error" } }, said, { verdict: "infra_error" });
+    caseDir("c-4", { answer: { verdict: "unscored" } }, said, { verdict: "unscored" });
+    caseDir("c-sealed", { answer: answer(["fail"]) }, said, { verdict: "fail", holdout: true });
+    const [rules, doc, out] = await reportWith(more, "--cases", plan([
+      planCase("c-1", ["r-failed", "r-mixed"], said), planCase("c-2", ["r-mixed", "r-held"], said),
+      planCase("c-3", ["r-held", "r-infra"], said), planCase("c-4", ["r-infra"], said),
+      planCase("c-sealed", ["r-nobody", "r-held"], said)]));
+    const lines = out.split("\n");
+    /** A rule's own lines, without its tags. */
+    const block = (id: string): string[] => {
+      const from = lines.findIndex((l) => l.includes(` ${id}  [`));
+      const to = lines.findIndex((l, i) => i > from && !l.startsWith("    "));
+      return [(lines[from] as string).split("  [")[0]?.trim() as string, ...lines.slice(from + 1, to === -1 ? undefined : to)];
+    };
+    assertEqual(block("r-failed").slice(0, 2), ["COVERED, FAILED  r-failed", "    its case(s): 1 failed: c-1 (answer)"]);
+    assertEqual(block("r-mixed").slice(0, 2),
+      ["covered, mixed   r-mixed", "    its case(s): 1 failed: c-1 (answer); 1 passed: c-2"]);
+    assertEqual(block("r-held").slice(0, 2),
+      ["covered, passed  r-held", "    its case(s): 1 passed: c-2; 1 no verdict: c-3 (infra_error)"]);
+    assertEqual(block("r-infra"), ["not checked      r-infra",
+      "    its case(s): 2 no verdict: c-3 (infra_error), c-4 (unscored)"]);
+    assertEqual(block("r-nobody"), ["not checked      r-nobody",
+      "    no case in this run lists it in expect.answer.rules or covers it"]);
+    assertIn(", 0 failing, 2 not checked itself but covered by a failed case", lines[0]);
+    // It is how the cases did, never the rule's own verdict, and a sealed case is never named.
+    for (const r of more) assertEqual(at(rules.get(at(r, "id") as string), "verdict"), "not checked");
+    assertEqual(at(doc, "summary", "covered"), { fail: 1, mixed: 1, pass: 1 });
+    assertEqual(at(rules.get("r-failed"), "covering"), [{ case_id: "c-1", verdict: "fail", failed: ["answer"] }]);
+    assertNotIn("c-sealed", dumps(doc));
+  });
+
+  test("evidence that a tools check ran is a heading only when no covering case failed and one was scored (#313)", async () => {
+    const more = ["passed", "failed", "unscored"].map((id) => rule(id, { extra: { rule: "call a tool first", quote: "" } }));
+    caseDir("c-1", { trajectory: trajectory("pass") }, TOOLS_EXPECT());
+    caseDir("c-2", { trajectory: trajectory("pass"), answer: answer(["fail"]) }, TOOLS_EXPECT(), { verdict: "fail" });
+    caseDir("c-3", { trajectory: trajectory("unscorable") }, TOOLS_EXPECT(), { verdict: "unscored" });
+    const [, , out] = await reportWith(more, "--cases", plan([planCase("c-1", ["passed"], TOOLS_EXPECT()),
+      planCase("c-2", ["failed"], TOOLS_EXPECT()), planCase("c-3", ["unscored"], TOOLS_EXPECT())]));
+    for (const head of ["evidence only    passed ", "COVERED, FAILED  failed ", "not checked      unscored "]) {
+      assertIn(head, out);
+    }
+  });
+
+  test("a rule with a check that no case lists says so, and a long list never hides a failure as a pass (#313)", async () => {
+    const said = pd({ answer: { must_contain: ["x"] } });
+    const ids = Array.from({ length: 8 }, (_, i) => `c-${i}`);
+    for (const [i, id] of ids.entries()) {
+      caseDir(id, { answer: answer([i < 6 ? "fail" : "pass"]) }, said, { verdict: i < 6 ? "fail" : "pass" });
+    }
+    const [, , out] = await reportWith([], "--cases", plan(ids.map((id) => planCase(id, ["plain"], said))));
+    assertIn("covered, mixed   plain", out);
+    assertIn("c-4 (answer) and 1 more; 2 passed: c-6, c-7", out);
+    assertIn("its own check ran on no case (none lists it in expect.answer.rules): read each failed answer", out);
+  });
+
+  test("a listed rule nothing checks, or whose check never ran, shows its failed case (#313)", async () => {
+    // `bare` has no check and the case no rubric; `plain` has one, but the case failed before its answer was scored.
+    const expectDoc = pd({ answer: { rules: ["bare", "plain"] } });
+    caseDir("c-1", { http: { verdict: "fail" }, answer: { verdict: "unscored" } }, expectDoc, { verdict: "fail" });
+    const [rules, , out] = await reportWith([rule("bare")]);
+    assertIn("COVERED, FAILED  bare", out);
+    assertEqual(at(rules.get("plain"), "verdict"), "unscored");
+    assertEqual(out.split("its case(s): 1 failed: c-1 (http)").length - 1, 2);
+  });
+
   test("test_a_covered_rule_whose_text_names_none_of_the_tools_is_not_credited", async () => {
     // Grok's case: c-1 covers refund-cap too, but its tools check is about request_refund. refund-cap's text names
     // no tool, so the trajectory failure is not its: it stays not checked and says why. The word "tool" alone is
@@ -538,7 +608,7 @@ describe("TestToolsThroughCovers", () => {
       ["not checked", [], []]);
     assertEqual((at(lookup, "tools_evidence") as Dict[]).map((e) => [at(e, "case_id"), at(e, "verdict")]),
       [["c-1", "fail"]]);
-    assertIn("evidence only    use-lookup", out);
+    assertIn("COVERED, FAILED  use-lookup", out); // its case failed: the heading says so, the evidence line stays (#313)
     assertIn("possibly related: c-1's tools check fail (missing request_refund); its text says only \"tool\": no " +
       "verdict for this rule", out);
     const cap = rules.get("refund-cap") as Dict;

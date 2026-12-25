@@ -130,10 +130,10 @@ jobs:
             n=$((n + 1))
           done
           echo "checked $n CLIs"
-          # 31 since 2026-12-01 (sim_run.py, #33 phase 2b); the history of
+          # 32 since 2026-12-25 (find_state.ts, #313); the history of
           # the count is in this job's git log.
-          [ "$n" -eq 31 ] || {
-            echo "expected 31 CLIs, found $n -- update this count and say why" >&2
+          [ "$n" -eq 32 ] || {
+            echo "expected 32 CLIs, found $n -- update this count and say why" >&2
             exit 1
           }
 

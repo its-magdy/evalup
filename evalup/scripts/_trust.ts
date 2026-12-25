@@ -114,6 +114,30 @@ export function approved(): PyDict<JsonValue> {
   return rows;
 }
 
+const STATE_PART = "; state ";
+
+/** The state directory an approved line ends with (`reach` writes it last, through `show`), or null. */
+function stateOf(line: string): string | null {
+  for (let at = line.lastIndexOf(STATE_PART); at >= 0; at = at === 0 ? -1 : line.lastIndexOf(STATE_PART, at - 1)) {
+    const text = line.slice(at + STATE_PART.length);
+    if (PLAIN_RE.fullmatch(text) !== null) return text;
+    if (!text.startsWith('"')) continue; // a quoted path that holds the separator: its start is further left
+    try {
+      const path = loads(text);
+      if (isStr(path)) return path;
+    } catch {
+      // as above
+    }
+  }
+  return null;
+}
+
+/** Every state directory with an adapter the user approved on this machine, once each. */
+export function approvedStates(): string[] {
+  const lines = [...approved().values()].map((row) => (isDict(row) ? get(row, "approved") : null));
+  return [...new Set(lines.map((line) => (isStr(line) ? stateOf(line) : null)).filter((s) => s !== null))];
+}
+
 function save(rows: PyDict<JsonValue>): void {
   const path = trustFile();
   const dir = osPath.dirname(path);
