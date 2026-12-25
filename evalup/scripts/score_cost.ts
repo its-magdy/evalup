@@ -839,7 +839,13 @@ export function signTestTwoSided(diffs: readonly bigint[]): Dict {
   });
 }
 
-/** median_diff_ci(diffs, alpha): exact distribution-free CI for the MEDIAN paired difference. */
+/** median_diff_ci(diffs, alpha): exact distribution-free CI for the MEDIAN paired difference.
+ *
+ * With the m differences sorted as d_(1) <= … <= d_(m), [d_(k), d_(m-k+1)] misses the true median only when at most
+ * k-1 of them fall on one side of it, so it covers with probability 1 - 2*P(X <= k-1), X ~ Binomial(m, 0.5): exactly
+ * for a continuous difference, at least that with ties. The largest k whose two tails fit inside alpha is taken; when
+ * not even k = 1, the full range, fits, there is no interval. (The Python returned [d_(k+1), d_(m-k)] beside this
+ * coverage, one order statistic too narrow at each end: #312.) */
 export function medianDiffCi(diffs: readonly bigint[], alpha: number | PyFloat): Dict {
   const a = toNumber(alpha);
   const ordered = [...diffs].sort((x, y) => (x < y ? -1 : x > y ? 1 : 0));
@@ -871,7 +877,8 @@ export function medianDiffCi(diffs: readonly bigint[], alpha: number | PyFloat):
   }
   return pyDict<JsonValue>({
     point: mid,
-    interval: [pyInt(ordered[best] as bigint), pyInt(ordered[m - best - 1] as bigint)],
+    // d_(best) and d_(m-best+1), 1-indexed: the pair whose coverage the next line reports.
+    interval: [pyInt(ordered[best - 1] as bigint), pyInt(ordered[m - best] as bigint)],
     coverage: asFloat(1 - 2 * binomOneSidedP(m - best + 1, m)),
     method:
       "exact distribution-free: the sign test inverted over " +

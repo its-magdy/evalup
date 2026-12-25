@@ -223,3 +223,8 @@ the Python it was ported from). None of them changes a score.
     scorers refuse an `incomplete` document, exit 2. `quiescence_ms`
     defaults to 6000 (Python: 3000), and a lone request (`k = 1`, a
     conversation's turn) waits for its trace up to `max_wait_s`.
+31. **`score-cost --baseline`'s median interval** (#312). `median_delta_ci`
+    is the pair of order statistics its `coverage` is for, one further out at
+    each end than Python's, whose interval covered less than it said (78%,
+    not 97%, at six pairs). `coverage`, `point` and every other field are
+    the same.

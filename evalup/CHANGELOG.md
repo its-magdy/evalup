@@ -135,6 +135,15 @@ says when a release bumps it.
   writes the field correctly, so a run nobody edited still verifies. A
   `verdict.json` whose own top-level `layers` is malformed is reported too
   (exit 6); the layers of its `repeats` are not checked.
+- **`score-cost --baseline` reports wider median intervals** (#312). The
+  interval for the median cost and latency difference
+  (`median_delta_ci`) left out one order statistic at each end, so it
+  covered less than the `coverage` printed beside it: 78% where it said 97%
+  at 6 pairs, 88% where it said 96% at 20. It is now the interval that
+  coverage belongs to; `coverage` itself is unchanged. Rerun `score-cost` on
+  a pair whose old interval you relied on: one that left out zero may now
+  include it. No gate and no verdict reads it, so `scoring_version` does not
+  move for it.
 
 ## [0.5.1] — 2026-12-24
 
