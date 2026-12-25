@@ -72,7 +72,9 @@ What can differ, and only this:
 7. **Unicode tables**: a character assigned after Unicode 14 may normalise
    or case-fold differently.
 8. **Nesting limits**: JSON nested past ~990 levels is refused where
-   Python's limit depended on its stack.
+   Python's limit depended on its stack. In an app's reply it, an integer
+   past 4,300 digits and half a surrogate pair no longer end the run, as
+   they did in Python and through 0.6.0 (#306, CHANGELOG).
 9. **Platform floats**: `float ** int` and the normal-distribution inverse
    follow the host's C library, as CPython does (within 4 ulps across
    platforms).

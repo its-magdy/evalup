@@ -27,6 +27,7 @@ tests-ts/jaeger.test.ts
 tests-ts/judge_run.test.ts
 tests-ts/multi_turn.test.ts
 tests-ts/no-native-regexp.test.ts
+tests-ts/odd_replies.test.ts
 tests-ts/optimize_tools.test.ts
 tests-ts/outputs.test.ts
 tests-ts/pin_baseline.test.ts

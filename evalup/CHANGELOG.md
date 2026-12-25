@@ -102,6 +102,14 @@ says when a release bumps it.
   - `/evalup:start` finds a state kept outside the app, through the adapter
     you approved on this machine: new `evalup find-state <app>`, which only
     reads.
+- **One odd reply no longer ends a run, or every `--resume` of it** (#306).
+  Half an emoji (`"\ud83d"`, what slicing a string in JavaScript can leave) is
+  recorded as `U+FFFD`; JSON nested more than 990 levels deep, or holding an
+  integer of more than 4,300 digits, is recorded as a reply that is not JSON,
+  with the reason in `response.json`. Any other exception on a case makes that
+  case an `infra_error` with its reason, printed as a WARNING, and the cases
+  after it run. A run that stopped this way under 0.6.0 can be resumed. No
+  case that got a verdict before gets another one.
 
 ## [0.6.0] — 2026-12-25
 

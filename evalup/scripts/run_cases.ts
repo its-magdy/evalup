@@ -143,6 +143,7 @@ import {
   trueDiv,
 } from "./_pynum.ts";
 import * as re from "./_pyre.ts";
+import { loadReply, unheld, wellFormed } from "./_reply.ts";
 import * as _sse from "./_sse.ts";
 import {
   PyDateTime,
@@ -1417,6 +1418,16 @@ export function refusedRedirect(redirects: unknown): string {
     "invocation.base_url";
 }
 
+/** Beside `raw` in the body recorded for a reply that is JSON evalup cannot hold (_reply.ts): why. */
+export const UNREAD_KEY = "not_read_as_json";
+
+/** That reason, off a recorded body, or null. */
+export function unreadReply(body: unknown): string | null {
+  if (!(isDict(body) && (body as Dict).size === 2 && (body as Dict).has("raw"))) return null;
+  const why = get(body as Dict, UNREAD_KEY);
+  return isStr(why) ? `the reply was not read as JSON: ${why}` : null;
+}
+
 /** send_http: one HTTP call. `sse` is the adapter's invocation.sse block when it declares response_format: sse. */
 export async function sendHttp(url: string, method: string, headers: PyDict<unknown, PyKey>, body: unknown,
   timeout: unknown, insecure: unknown, sse: Dict | null = null): Promise<Obj> {
@@ -1476,16 +1487,17 @@ export async function sendHttp(url: string, method: string, headers: PyDict<unkn
   const text = utf8Decode(raw, "replace");
   if (sse !== null && isEventStream(responseHeaders)) {
     return new PyDict<unknown>([
-      ["status", status], ["body", _sse.decode(text, sse)], ["latency_s", latency], ["headers", responseHeaders],
+      ["status", status], ["body", wellFormed(_sse.decode(text, sse))], ["latency_s", latency], ["headers", responseHeaders],
       ["set_cookies", setCookies], ...redirectRows(redirects),
     ]);
   }
   let parsed: unknown;
   try {
-    parsed = strip(text) ? loads(text) : null;
+    parsed = strip(text) ? loadReply(text) : null;
   } catch (e) {
-    if (!(e instanceof JSONDecodeError)) throw e;
-    parsed = new PyDict<JsonValue>([["raw", text]]);
+    const why = e instanceof JSONDecodeError ? null : unheld(e);
+    if (why === null && !(e instanceof JSONDecodeError)) throw e;
+    parsed = new PyDict<JsonValue>([["raw", text], ...(why === null ? [] : [[UNREAD_KEY, why] as [string, JsonValue]])]);
   }
   return new PyDict<unknown>([
     ["status", status], ["body", parsed], ["latency_s", latency], ["headers", responseHeaders],
@@ -1999,6 +2011,11 @@ export function isOSError(e: unknown): boolean {
     && typeof (e as { errno?: unknown }).errno === "number";
 }
 
+/** Does this exception end the run on purpose (executeOrRecord)? */
+function endsTheRun(e: unknown): boolean {
+  return e instanceof RunnerExit || e instanceof PyBaseExit || isOSError(e);
+}
+
 /** A Python set of hashable values, kept in insertion order. */
 export class PySet {
   readonly d = new PyDict<null, PyKey>();
@@ -2067,6 +2084,9 @@ export class Runner {
   lastCallFinished: PyDateTime | null = null;
   sentRefs = new PyDict<string>();
   secretNames = new Set<unknown>();
+  /** The case under way: the last request built for it, and whether any request went out (recordUnprocessed). */
+  lastRequest: Obj | null = null;
+  called = false;
   identityMap: unknown = emptyDict();
   exec: Obj | null = null;
   requestTemplate: unknown = null;
@@ -2922,7 +2942,7 @@ export class Runner {
       return [false, `trace ${traceId} not in ${pyStr(shown)} after ${quiet ? "quiescence" : "max_wait_s"}` +
         this.lastStoreError()];
     }
-    atomicWriteJson(osPath.join(caseDir, "trace.json"), _jaeger.tracesData(spans));
+    atomicWriteJson(osPath.join(caseDir, "trace.json"), wellFormed(_jaeger.tracesData(spans)));
     return [true, null];
   }
 
@@ -3085,6 +3105,7 @@ export class Runner {
   // -- docs/multi-turn.md SS3. One conversation, turn by turn --
   /** send_one: one request, no retry of its own, paced to the budget (#76). */
   async sendOne(body: unknown, headers: PyDict<unknown, PyKey>): Promise<Obj> {
+    this.called = true;
     if (this.exec !== null) {
       const spec = this.exec;
       return this.paced(() => sendExec(spec, body, this.timeout()));
@@ -3146,6 +3167,7 @@ export class Runner {
     request.set("body", renderTemplate(this.recordTemplate, vals));
     request.set("sent_at", sent ? utcNowStamp() : null);
     request.set("sent", sent);
+    if (sent) this.lastRequest = request;
     return request;
   }
 
@@ -3520,6 +3542,111 @@ export class Runner {
     return verdict;
   }
 
+  /** executeCase, except that an exception nobody expected is this case's `infra_error`, with its reason, and the run
+   * goes on (#306): uncaught, it ended the run here and every --resume of it. What ends a run on purpose still does:
+   * a refusal or an abort (RunnerExit), a Ctrl-C (PyBaseExit), and the machine failing (an OSError: a full disk, a
+   * scorer that cannot start), which would fail every case after this one too. */
+  async executeOrRecord(case_: Dict): Promise<Obj> {
+    const [attempted, crashes, errors] = [this.attempted, this.crashes, this.scorerErrors];
+    const [rows, done] = [this.routingRows.length, this.verdicts.length];
+    this.lastRequest = null;
+    this.called = false;
+    try {
+      return await this.executeCase(case_);
+    } catch (e) {
+      if (endsTheRun(e)) throw e;
+      // As --resume counts a recorded case: attempted, its call not known to have crashed. A failed scorer call stays
+      // counted, and the verdict says so.
+      this.attempted = attempted + 1;
+      this.crashes = crashes;
+      this.routingRows.length = rows;
+      this.verdicts.length = done;
+      return this.recordUnprocessed(case_, e, this.scorerErrors - errors);
+    }
+  }
+
+  /** The case directory of a case evalup failed on, written anew: every repeat an `infra_error` carrying the reason,
+   * no reply (which one it was, and whether it can be written, is not known), and the traceback in run.log. */
+  async recordUnprocessed(case_: Dict, e: unknown, scorerErrors: number): Promise<Obj> {
+    const caseId = sub(case_, "id") as string;
+    // Scrubbed: an exception can quote what it choked on, a header's value included.
+    const clean = (text: string): string =>
+      wellFormed(scrub(text, probeRedactions(sub(this.plan, "adapter") as Dict)) as string);
+    const kind = e instanceof Error ? e.name : "Exception";
+    const reason = `evalup could not process this case (${kind}: ${cpSlice(clean(e instanceof Error ? e.message : pyStr(e)), 0, 300)})`;
+    const caseDir = osPath.join(this.casesDir, caseId);
+    if (osPath.isdir(caseDir)) rmtree(caseDir);
+    makedirs(caseDir, true);
+    const expect = orDict(get(case_, "expect"));
+    const expectPath = osPath.join(caseDir, "expect.json");
+    atomicWriteJson(expectPath, expect);
+
+    const multi = conversationTurns(case_) !== null;
+    let request = this.lastRequest;
+    if (request === null) {
+      try {
+        request = sub(this.skippedRecord(case_), "request") as Obj;
+      } catch (again) {
+        if (endsTheRun(again)) throw again;
+        request = new PyDict<unknown>([["case_id", caseId], ["repeat", 1], ["sent_at", null], ["sent", false]]);
+      }
+    }
+    if (!this.called) {
+      request.set("sent_at", null);
+      request.set("sent", false);
+    }
+    const attempts: Obj[] = [];
+    for (let n = 1; n <= this.k; n++) {
+      const asked = new PyDict<unknown>(request.entries());
+      asked.set("repeat", n);
+      const record = new PyDict<unknown>([
+        ["request", asked], ["response", this.responseRecord(case_, n, null, reason, false, 1)], ["error", reason],
+        ["crashed", false],
+      ]);
+      let layers: PyDict<unknown>;
+      try {
+        // A failed call: no scorer runs, and actual.json is written when the case expects a result.
+        layers = await this.scoreLayers(case_, record, null, caseDir, expectPath, false, null);
+      } catch (again) {
+        if (endsTheRun(again)) throw again;
+        layers = new PyDict<unknown>(LAYER_ORDER.map((name) => [name, na(name)] as [string, unknown]));
+        layers.set("http", new PyDict<unknown>([["layer", "http"], ["verdict", INFRA_ERROR], ["reason", reason]]));
+      }
+      attempts.push(new PyDict<unknown>([
+        ["n", n], ["record", record], ["layers", layers], ["verdict", INFRA_ERROR], ["trace_collected", false],
+        ["trace_reason", truthy(this.traceState.get("collected")) ? reason : null],
+        ...(multi ? [["turns_sent", 0], ["stop_reason", reason]] as [string, unknown][] : []),
+      ]));
+    }
+    const chosen = attempts[0] as Obj;
+    if (this.k > 1) this.writeRepeats(caseDir, case_, attempts);
+    writeExchange(caseDir, sub(chosen, "record") as Obj);
+    atomicWrite(osPath.join(caseDir, "answer.txt"), "");
+    const verdict = this.buildVerdict(case_, chosen, null);
+    if (this.k > 1) {
+      verdict.set("repeats", attempts.map((a) => new PyDict<unknown>([
+        ["n", sub(a, "n")], ["verdict", INFRA_ERROR], ["layers", sub(a, "layers")],
+        ...(multi ? [["turns_sent", 0], ["failed_turn", null]] as [string, unknown][] : []),
+      ])));
+    }
+    (sub(verdict, "trace") as Obj).set("unsettled", false);
+    verdict.set("repeated_5xx", null);
+    verdict.set("same_4xx", null);
+    if (scorerErrors > 0) verdict.set("scorer_errors_dropped", scorerErrors);
+    atomicWriteJson(osPath.join(caseDir, "verdict.json"), verdict);
+
+    this.verdicts.push(verdict);
+    this.log("case_error", new PyDict<unknown>([
+      ["case_id", caseId], ["error", reason], ["traceback", clean(e instanceof Error ? e.stack ?? "" : "")],
+    ]));
+    this.log("case_done", new PyDict<unknown>([["case_id", caseId], ["verdict", INFRA_ERROR]]));
+    // A sealed case is never named, and an exception's text may be the app's: shown as gate shows an infra case's.
+    const shown = isHoldout(case_) || this.mayContainPii() !== false ? `evalup could not process this case (${kind})` : reason;
+    writeStderr(`WARNING: case ${isHoldout(case_) ? SEALED_CASE : caseId}: ${shown}; recorded as infra_error, and the ` +
+      "run goes on\n");
+    return verdict;
+  }
+
   /** skipped_record: a refused case still writes request/response, marked `sent: false`. */
   skippedRecord(case_: Dict): Obj {
     const turns = conversationTurns(case_);
@@ -3688,7 +3815,7 @@ export class Runner {
     }
     let payload: JsonValue;
     try {
-      payload = loads(proc.stdout);
+      payload = wellFormed(loads(proc.stdout)); // a trace file's own lone surrogate, echoed (#306)
     } catch (e) {
       if (!(e instanceof PyValueError)) throw e;
       const noise = cpSlice(proc.stdout || proc.stderr, 0, 400);
@@ -3834,7 +3961,7 @@ export class Runner {
 
     if (live("answer")) {
       if (sub(response, "answer") === null) {
-        const gap = streamGap(sub(response, "body"), true);
+        const gap = streamGap(sub(response, "body"), true) ?? unreadReply(sub(response, "body"));
         layers.set("answer", unscored("answer", gap ? `${gap}; no answer to score`
           : "the response carried no value at the adapter's declared <answer> path; nothing to score"));
       } else {
@@ -4323,7 +4450,7 @@ export class Runner {
         this.noteTraceIds(sub(case_, "id") as string, this.traceIdsOnDisk(case_));
         continue;
       }
-      const verdict = await this.executeCase(case_);
+      const verdict = await this.executeOrRecord(case_);
       this.refreshDerived();
       this.writeResults();
       const abort = this.abortCheck(case_, verdict);
@@ -5683,6 +5810,8 @@ export function probeProblems(response: Obj, toolCallsError: string | null, sse:
   if (sse !== null && !(isDict(body) && isDict(get(body as Dict, "sse")))) {
     problems.push("response_format is sse but the reply was not text/event-stream");
   }
+  const unread = unreadReply(body);
+  if (unread !== null) problems.push(unread);
   if (!hasAnswer(response)) problems.push(`no answer at the response_body template's ${ANSWER_MARKER} field`);
   if (toolCallsError && !gap && !appAnswered4xx(response)) problems.push(toolCallsError);
   return problems;

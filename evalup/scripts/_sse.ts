@@ -5,13 +5,14 @@
 //   - The stream's values are any JSON: a messageId or toolCallId is a dict key in Python, so the maps keyed by one
 //     are PyDicts (1, 1.0 and True are one id; a list or dict id raises Python's "unhashable type" TypeError).
 //   - Token counts are Python ints: a count past 2^53 is a bigint, and sums are exact (intAdd).
-//   - A frame nested past the JSON depth limit raises RecursionError out of decode() in both (_loads catches only
-//     ValueError); the depth where that happens is §4 item 7's.
+//   - A frame nested past the JSON depth limit is a bad frame, as one with an over-long integer is; Python's _loads
+//     caught only ValueError, so it raised RecursionError out of decode() and ended the run (#306).
 import {
   JSONDecodeError,
   type JsonValue,
   PyDict,
   type PyKey,
+  PyRecursionError,
   PyTypeError,
   PyValueError,
   dumps,
@@ -145,12 +146,13 @@ export function decode(text: string, sse: Dict): Obj {
   return dataPath(payloads, sse.get("text_path") as JsonValue, dget(sse, "done"));
 }
 
-/** _loads: a frame's JSON, or None when it is not JSON. */
+/** _loads: a frame's JSON, or None when it is not JSON, or is JSON evalup cannot hold (_reply.ts). A lone surrogate
+ * stays: the next delta may hold its other half. sendHttp replaces what is left once the deltas are joined. */
 function loadsFrame(payload: string): JsonValue | undefined {
   try {
     return loads(payload);
   } catch (e) {
-    if (e instanceof JSONDecodeError || e instanceof PyValueError) return undefined;
+    if (e instanceof JSONDecodeError || e instanceof PyValueError || e instanceof PyRecursionError) return undefined;
     throw e;
   }
 }
