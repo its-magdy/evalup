@@ -162,6 +162,58 @@ describe("TestCookieStyle", () => {
     await turn(adapter, cdir, stop());
     expect(existsSync(jar)).toBe(false);
   });
+
+  test("under may_contain_pii: true a session is git-ignored, wherever it is (#316)", async () => {
+    const adapter = adapterPath();
+    const scenarioPath = join(tmp, "scenario.json");
+    writeFileSync(scenarioPath, dumps(scenario()));
+    const start = async (to: string): Promise<string> => {
+      const [rc, out] = await run("start", "--scenario", scenarioPath, "--session", to, "--adapter", adapter);
+      expect(rc).toBe(0);
+      return out.get("dir") as string;
+    };
+    const [sims, elsewhere] = [join(state, "simulations", ".gitignore"), join(state, "simulations", "other")];
+    const cdir = await start(session);
+    expect([existsSync(sims), existsSync(join(state, ".gitignore"))]).toEqual([false, false]);
+
+    const doc = loads(readFileSync(adapter, "utf8")) as Obj;
+    doc.set("data", new PyDict<unknown>([["may_contain_pii", true]]));
+    writeFileSync(adapter, dumps(doc));
+    // Refused, and nothing left behind that would stop the start once the file is right.
+    const fresh = join(state, "simulations", "runs", "t2");
+    mkdirSync(sims);
+    const [code, refused] = await run("start", "--scenario", scenarioPath, "--session", fresh, "--adapter", adapter);
+    expect([code, existsSync(fresh)]).toEqual([2, false]);
+    expect(refused.get("error") as string).toContain("cannot git-ignore the raw answers");
+    rmSync(sims, { recursive: true });
+    await start(fresh);
+    // Refused at the conversation's own .gitignore, in a directory that was there before: its files are kept.
+    const old = join(state, "simulations", "old");
+    const [dir, own] = [join(old, "s-order-01-a1"), join(old, "s-order-01-a1", ".gitignore")];
+    mkdirSync(own, { recursive: true });
+    writeFileSync(join(dir, "notes.md"), "mine");
+    expect((await run("start", "--scenario", scenarioPath, "--session", old, "--adapter", adapter))[0]).toBe(2);
+    expect([readFileSync(join(dir, "notes.md"), "utf8"), existsSync(join(dir, "simulation"))]).toEqual(["mine", false]);
+    rmSync(own, { recursive: true });
+    expect(await start(old)).toBe(dir);
+    writeFileSync(sims, "mine.txt"); // no final newline
+    const wanted = "/runs/\n/checks/\n*.html\nmine.txt";
+    // A session an older evalup started: its next turn is enough.
+    expect((await turn(adapter, cdir, say("when does it arrive?")))[0]).toBe(0);
+    expect(readFileSync(sims, "utf8")).toBe(wanted);
+    expect(existsSync(join(cdir, ".gitignore"))).toBe(false);
+    // Outside runs/ only the conversation's own directory: --session may be a folder with files for git in it.
+    for (const to of [elsewhere, join(state, "simulations"), join(state, "reports")]) {
+      if (to.endsWith("reports")) mkdirSync(to);
+      const own = await start(to);
+      expect(readFileSync(sims, "utf8")).toBe(wanted);
+      expect(readFileSync(join(own, ".gitignore"), "utf8")).toBe("*\n");
+    }
+    expect(existsSync(join(elsewhere, ".gitignore"))).toBe(false);
+    expect(readFileSync(join(state, "reports", ".gitignore"), "utf8"))
+      .toBe("*/cases/\n*/judge/\n*/simulations/\n*/run.log\n*.html\n");
+    expect(readFileSync(join(state, ".gitignore"), "utf8")).toBe("/work/\n");
+  });
 });
 
 // Not a twin: main's `except Exception` over the cookie jar's load (stage 4-A). LoadError is an OSError subclass

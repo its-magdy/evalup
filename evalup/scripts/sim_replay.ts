@@ -42,6 +42,7 @@ import {
   printStdout,
 } from "./_common.ts";
 import { ENV_REF_RE } from "./_exec.ts";
+import { ignoreRaw, piiDeclared } from "./_ignore.ts";
 import { PyAttributeError, PyKeyError, PyOverflowError, PyUnicodeDecodeError } from "./_pyexc.ts";
 import {
   type JsonValue,
@@ -942,6 +943,9 @@ function cmdPlan(a: Args): number {
     })));
     return EXIT_REFUSED;
   }
+  // wording.json and the check quote the app's replies (#316).
+  const link = piiDeclared(at(converted, "adapter")) ? ignoreRaw(stateDir, "simulations") : null;
+  if (link !== null) die(link);
   makedirs(where, true);
   // A new plan voids the last check: it was of another draft or run.
   const stale = osPath.join(where, "check.json");

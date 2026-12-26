@@ -407,6 +407,18 @@ describe("TestTheFlag", () => {
     expect(at(marker, "rubric", "sha256")).toBe(sha256(join(ROOT, "rubrics", "goal-reached", "v4",
       "goal-reached.md")));
   }, TIMEOUT);
+
+  test("begin git-ignores a run that may hold personal data (#316)", async () => {
+    const out = await t.scriptedRun();
+    const path = join(out, "manifest.yaml");
+    const manifest = jd(readText(path));
+    manifest.set("data_may_contain_pii", true);
+    writeFileSync(path, dumps(manifest));
+    await t.begin(out, [FLAG]);
+    const own = join(out, ".gitignore");
+    const lines = readText(existsSync(own) ? own : join(out, "..", ".gitignore"));
+    expect(lines).toContain("/simulations/\n");
+  }, TIMEOUT);
 });
 
 // #246: results.json valid JSON but not an object, or with a summary that is not one, crashed before the refusal.

@@ -22,7 +22,7 @@
 //   - convert_suite is started as a subprocess, its `.ts` twin through _common.scriptArgv (§6); messages keep the
 //     name `convert_suite.py`.
 import { createHash } from "node:crypto";
-import { chmodSync, closeSync, openSync, readFileSync, readdirSync, unlinkSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, openSync, readFileSync, readdirSync, rmdirSync, unlinkSync, writeSync } from "node:fs";
 
 import { ArgumentParser, ArgumentTypeError } from "./_argparse.ts";
 import {
@@ -55,6 +55,7 @@ import {
   unsafeCaseId,
 } from "./_common.ts";
 import { type CookieJar, LWPCookieJar } from "./_cookiejar.ts";
+import { ignoreConversation, ignoreRaw, piiDeclared } from "./_ignore.ts";
 import { BrokenPipeError, PyKeyError, PyOSError, PyOverflowError } from "./_pyexc.ts";
 import {
   type JsonValue,
@@ -1116,6 +1117,14 @@ function sub2(a: unknown, b: number): unknown {
 
 // -- start --------------------------------------------------------------------------------------------------------
 
+/** Under data.may_contain_pii, a conversation is git-ignored before a line of it is written (#316). `cdir` null: only
+ * the state's own lines, before the directory is made. */
+function keepOutOfGit(runner: runCases.Runner, cdir: string | null): void {
+  if (!piiDeclared(runner.adapter)) return;
+  const refusal = cdir === null ? ignoreRaw(runner.stateDir, "simulations") : ignoreConversation(runner.stateDir, cdir);
+  if (refusal !== null) bad(refusal);
+}
+
 /** cmd_start. */
 export async function cmdStart(a: Args): Promise<number> {
   const adapter = runCases.loadProbeAdapter(a.adapter);
@@ -1125,6 +1134,7 @@ export async function cmdStart(a: Args): Promise<number> {
   if (refusal !== null) bad(`--session: ${refusal}`);
   // Before the directory is made: a refused start leaves none behind.
   const runner = await makeRunner(adapter, a.adapter, a.timeout_s, a.insecure_tls);
+  keepOutOfGit(runner, null);
   makedirs(sessionDir, true);
   const ledger = new Ledger(runner.stateDir);
   // Counted and created under the ledger's lock, so starts that overlap cannot both pass --max-sims.
@@ -1174,6 +1184,19 @@ export async function cmdStart(a: Args): Promise<number> {
     const name = `${pyStr(sub(scenario, "id"))}-a${attempt}`;
     const cdir = osPath.join(sessionDir, name);
     makedirs(osPath.join(cdir, "simulation"), false);
+    try {
+      keepOutOfGit(runner, cdir);
+    } catch (e) {
+      // Left there, simulation/ would block the next start. rmdir takes an empty directory only: `cdir` itself may be
+      // older than this start, with files in it.
+      try {
+        rmdirSync(osPath.join(cdir, "simulation"));
+        rmdirSync(cdir);
+      } catch {
+        // not empty: not this start's to remove
+      }
+      throw e;
+    }
     const block = simulateBlock(scenario);
     runCases.atomicWriteJson(osPath.join(cdir, "scenario.json"), scenario);
     const transcript = dict(
@@ -1469,6 +1492,8 @@ export async function turnLocked(a: Args): Promise<number> {
   const runner = await makeRunner(adapter, a.adapter, a.timeout_s, a.insecure_tls);
   const case_ = pseudoCase(scenario);
   const state = loadState(cdir, runner, case_);
+  keepOutOfGit(runner, null);
+  keepOutOfGit(runner, cdir);
   ledger = new Ledger(runner.stateDir);
   transcript.set("pending_turn", pyLen(sub(transcript, "turns")) + 1);
   writeTranscript(cdir, transcript);

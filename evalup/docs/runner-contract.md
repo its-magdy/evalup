@@ -392,9 +392,9 @@ beyond the health check.
 5. **Safety gates** (adapter hard rule 2): `never-live` tools with no
    `environment.kind` are exit 3, before the health check; under `live-*`,
    cases naming one are `skipped` (`_common.namedTools`).
-6. If `adapter.data.may_contain_pii` is true, write
-   `<state>/reports/.gitignore` containing `*/cases/` **now** — before the first
-   case file of the run exists.
+6. If `adapter.data.may_contain_pii` is true, add to
+   `<state>/reports/.gitignore` (`--out` elsewhere: its own) what
+   `_ignore.ts` names, before the first case file.
 7. `mkdir -p <out>/cases`, then write `<out>/manifest.yaml` (§10). The manifest
    is written before the first case, unconditionally, whether or not a baseline
    exists.
@@ -729,7 +729,7 @@ runner writes no other files.
 
 ```
 reports/
-  .gitignore                     # only when: data.may_contain_pii (contents: */cases/)
+  .gitignore                     # only when: data.may_contain_pii (§4.6)
   <run-id>/
     manifest.yaml                # §10. Written at pre-flight, before any case.
     results.json                 # §10. Written at pre-flight (status: running), rewritten per case, finalized at end.

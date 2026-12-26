@@ -85,8 +85,8 @@ evalup make-plan <work-dir>/converted.json --mode <mode> --state-dir <state-dir>
 `<work-dir>` is `<state-dir>/work/`: derived files only (`converted.json`,
 the split JSON, `plan.json`), rebuilt every run and never committed. Never
 `/tmp`. When the state location is
-inside the app's repo, tell the user once to add `<state-dir>/work/` — that
-folder only; the rest of the state is versioned — to their `.gitignore`.
+inside the app's repo and `may_contain_pii` is not true (then evalup does
+it), tell the user once to git-ignore `<state-dir>/work/`, nothing else.
 
 - **`convert_suite.ts`** is the run's parse of the YAML: never re-type it. It leaves `${VAR}` refs unresolved (the
   runner resolves them, so no secret reaches a file).

@@ -22,9 +22,11 @@ import {
   loadJson,
   loadJsonl,
   osPath,
+  outputRefusal,
   writeOutput,
   printStderr,
 } from "./_common.ts";
+import { ignorePage } from "./_ignore.ts";
 import { SequenceMatcher } from "./_difflib.ts";
 import {
   type JsonValue,
@@ -2266,6 +2268,16 @@ export function runKey(runPath: string, pattern: string | null): string {
   return digest(of);
 }
 
+/** Did the run `runPath` is, or is in, record `data_may_contain_pii: true`? */
+function holdsPii(runPath: string): boolean {
+  for (let dir = osPath.abspath(runPath); dir !== "/"; dir = osPath.dirname(dir)) {
+    if (osPath.isfile(osPath.join(dir, "manifest.yaml"))) {
+      return get(asDict(sibling(PPath.of(dir), "manifest.yaml", true)), "data_may_contain_pii") === true;
+    }
+  }
+  return false;
+}
+
 function digest(value: JsonValue): string {
   return createHash("sha256").update(dumps(value, { sortKeys: true })).digest("hex").slice(0, 32);
 }
@@ -2362,7 +2374,13 @@ export function main(argv: string[]): number {
   const page = buildPage(records, annotations, title, source,
     runKey(runPath, (a["glob_pattern"] as string | null) ?? null));
 
-  writeOutput((a["output"] as string | null) ?? null, page);
+  const output = (a["output"] as string | null) ?? null;
+  // The page holds the run's raw answers (#316).
+  if (output && !output.startsWith("/dev/") && holdsPii(runPath) && outputRefusal(output) === null) {
+    const refusal = ignorePage(output);
+    if (refusal !== null) die(refusal);
+  }
+  writeOutput(output, page);
   return 0;
 }
 

@@ -88,6 +88,7 @@ import { CookieJar, Message } from "./_cookiejar.ts";
 import * as _exec from "./_exec.ts";
 import { EWOULDBLOCK, FlockError, LOCK_EX, LOCK_NB, LockUnavailableError, flock, lockLibc } from "./_flock.ts";
 import * as _history from "./_history.ts";
+import { ignoreRaw, ignoreRun, piiDeclared } from "./_ignore.ts";
 import * as _jaeger from "./_jaeger.ts";
 import { type UnknownKey, isTurnKey, keyPath, unknownAdapterKeys, unknownCaseKeys } from "./_keys.ts";
 import { BrokenPipeError, PyAttributeError, PyIndexError, PyKeyError, PyOSError, PyOverflowError } from "./_pyexc.ts";
@@ -2720,12 +2721,11 @@ export class Runner {
     return declared === false && this.priorPii === false ? false : null;
   }
 
-  /** write_gitignore: SS4.6. */
+  /** write_gitignore: SS4.6, the lines _ignore.ts names. */
   writeGitignore(): void {
-    if (!truthy(aget(orDict(get(this.adapter, "data")), "may_contain_pii"))) return;
-    const reports = osPath.join(this.stateDir, "reports");
-    makedirs(reports, true);
-    atomicWrite(osPath.join(reports, ".gitignore"), "*/cases/\n");
+    if (!piiDeclared(this.adapter)) return;
+    const refusal = ignoreRaw(this.stateDir, "reports") ?? ignoreRun(this.out, this.stateDir);
+    if (refusal !== null) badInput(refusal);
   }
 
   /** append_holdout_ledger: SS6 / decision D8: the runner records the look. */

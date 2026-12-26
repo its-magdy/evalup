@@ -8,7 +8,7 @@
 // so its transcript is written here in converse.py's shape rather than recorded against a fake app.
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -142,6 +142,14 @@ describe("TestReproduce", () => {
       [rc, payload] = replay("plan", "--draft", draft, "--converted", converted, "--state-dir", state);
       expect(rc).toBe(0);
       const plan = payload;
+      // #316: the check's excerpts and its run are raw; only a state that may hold PII gets the lines.
+      const ignored = join(state, "simulations", ".gitignore");
+      expect(existsSync(ignored)).toBe(false);
+      const pii = join(tmp, "pii.json");
+      writeFileSync(pii, readFileSync(converted, "utf8").replace('"may_contain_pii": false', '"may_contain_pii": true'));
+      expect(replay("plan", "--draft", draft, "--converted", pii, "--state-dir", state)[0]).toBe(0);
+      expect(readFileSync(ignored, "utf8")).toBe("/runs/\n/checks/\n*.html\n");
+      expect(replay("plan", "--draft", draft, "--converted", converted, "--state-dir", state)[0]).toBe(0);
       const record = join(join(at(plan, "plan") as string, ".."), "draft.json");
       const planned = jd(readFileSync(record, "utf8"));
       const case_ = loadDraft(draft);
