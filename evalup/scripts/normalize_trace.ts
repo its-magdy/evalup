@@ -109,7 +109,8 @@ function intAdd(a: Int, b: Int): Int {
 
 // ---------------------------------------------------------------------------------------------------------------
 
-/** An attribute of a shape this script cannot read. The message names the span and the attribute, never its value. */
+/** An attribute of a shape this script cannot read. The message names the span and the attribute, never its value: a
+ * map in it is the app's data down to its keys, so an entry there is named by its index. */
 class BadAttribute extends Error {}
 
 /** Where a value sits, for BadAttribute's message: built only when there is one to report. */
@@ -139,7 +140,7 @@ function anyValue(v: unknown, where: Where): JsonValue {
   }
   if (pyIn("kvlistValue", v)) {
     const at: Where = () => `${where()}.kvlistValue`;
-    return keyValues(listedValues(pyIndex(v, "kvlistValue"), at), () => `${at()}.values`) as unknown as JsonValue;
+    return keyValues(listedValues(pyIndex(v, "kvlistValue"), at), () => `${at()}.values`, false) as unknown as JsonValue;
   }
   return null;
 }
@@ -155,14 +156,15 @@ function listOf(v: JsonValue, where: Where): JsonValue[] {
   return isDict(v) || isStr(v) || Array.isArray(v) ? pyIter(v) : badAttribute(where, v, "a list");
 }
 
-/** OTLP KeyValues -> a dict. */
-function keyValues(kvs: readonly JsonValue[], where: Where): Dict {
+/** OTLP KeyValues -> a dict. `nameKeys`: a message may quote their keys. */
+function keyValues(kvs: readonly JsonValue[], where: Where, nameKeys: boolean): Dict {
   const out: Dict = new PyDict<JsonValue, PyKey>();
   kvs.forEach((kv, i) => {
     if (!isDict(kv)) badAttribute(() => `${where()}[${i}]`, kv, "an object");
     const key = pyGet(kv, "key");
     if (isDict(key) || Array.isArray(key)) badAttribute(() => `${where()}[${i}].key`, key, "text");
-    out.set(key, anyValue(pyGet(kv, "value", new PyDict()), () => `${where()}[${i}] (key ${dumps(key)}): value`));
+    out.set(key, anyValue(pyGet(kv, "value", new PyDict()), () =>
+      `${where()}[${i}]${nameKeys ? ` (key ${dumps(key)}): ` : "."}value`));
   });
   return out;
 }
@@ -170,7 +172,7 @@ function keyValues(kvs: readonly JsonValue[], where: Where): Dict {
 /** attr_dict */
 function attrDict(span: Dict): Dict {
   const where: Where = () => `span ${dumps(pyGet(span, "spanId"))}: attributes`;
-  return keyValues(listOf(pyGet(span, "attributes", []), where), where);
+  return keyValues(listOf(pyGet(span, "attributes", []), where), where, true);
 }
 
 /** nano: OTLP encodes int64 timestamps as JSON strings. Anything unparseable is None. */
