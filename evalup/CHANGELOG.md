@@ -154,6 +154,8 @@ says when a release bumps it.
   `expect_status` lists the refusal (`[401]`, `[403]`) as a way round this, it
   now ends with exit 3**: list the status a logged-in call gets. A check on a
   real endpoint now gets past the login too, so pick one that is safe to call.
+  A login no header can carry (a line break, a curly quote) is now exit 3 at
+  that check, not an infra error on every case.
   With no `health_check` declared, the `GET` of `base_url` still carries no
   login, and nothing changes for an app without `auth`. No verdict changes, so
   no re-pin.

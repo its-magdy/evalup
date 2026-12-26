@@ -396,7 +396,8 @@ describe("a declared health check signs in (#327)", () => {
   // An app behind a login on every path, GET / included.
   const wants = (headers: PyDict<string>): boolean =>
     [...headers].some(([k, v]) => ["authorization", "cookie", "x-key"].includes(k.toLowerCase()) && v.includes("tok-s3cret"));
-  const fx = runnerFixture((_path, _body, headers) => (wants(headers) ? [200, pd({ message: "ok", traceId: TRACE_ID }), {}]
+  const fx = runnerFixture((path, _body, headers) => (wants(headers)
+    ? [200, pd({ message: "ok", traceId: TRACE_ID, ...(path === "/me" ? { key: env.APP_LOGIN } : {}) }), {}]
     : [401, pd({ message: "sign in" }), {}]));
   const auths = {
     bearer: { type: "bearer", token_env: "APP_LOGIN" },
@@ -453,6 +454,19 @@ describe("a declared health check signs in (#327)", () => {
       assertNotIn("tok-s3cret", proc.stdout + proc.stderr);
       assertEqual(fx.app.calls, []);
     }
+    const [rc, payload] = await fx.invoke(plan({ type: "headers", headers: "X-Key" }), { env });
+    assertEqual([rc, fx.app.calls], [3, []]);
+    assertIn("check invocation.auth", getIn(payload, "error"));
+  });
+
+  test("a trace id that is the login is reported without it", async () => {
+    const p = plan(auths.bearer);
+    setIn(p, "adapter", "traces", "correlation", "response-field:key");
+    setIn(p, "adapter", "traces", "completeness", { quiescence_ms: 10, max_wait_s: 0.1 });
+    const [rc, payload, proc] = await fx.invoke(p, { env });
+    assertEqual(rc, 3, proc.stdout + proc.stderr);
+    assertIn("health-check trace ${APP_LOGIN} did not arrive", getIn(payload, "error"));
+    assertNotIn("tok-s3cret", proc.stdout + proc.stderr);
   });
 });
 
