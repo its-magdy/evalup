@@ -56,12 +56,13 @@ import {
   keys,
   pyDict,
   pyEq,
+  pyLess,
   pyTypeName,
   truthy,
   values,
 } from "./_pyjson.ts";
 import { type UnknownKey, isTurnKey, keyPath, nearestKey, unknownAdapterKeys, unknownCaseKeys } from "./_keys.ts";
-import { fmt, toNumber, trueDiv } from "./_pynum.ts";
+import { fmt, isNumber, toNumber, trueDiv } from "./_pynum.ts";
 import {
   DOTALL,
   IGNORECASE,
@@ -722,7 +723,7 @@ export function checkArgs(rep: Reporter, caseId: CaseId, expect: Dict): void {
 }
 
 /** check_result. */
-export function checkResult(rep: Reporter, caseId: CaseId, expect: Dict): void {
+export function checkResult(rep: Reporter, caseId: CaseId, expect: Dict, sealed = false): void {
   const raw = get(expect, "result");
   if (raw === null || (isDict(raw) && raw.size === 0)) return;
   const result = mapping(raw);
@@ -745,6 +746,18 @@ export function checkResult(rep: Reporter, caseId: CaseId, expect: Dict): void {
       "expect.result.columns is empty; zero columns makes every " +
         "row compare equal (a vacuous pass) — omit the key to " +
         "compare the columns the expected rows define",
+    );
+  }
+  // score_execution's own condition (#310, no Python twin): it refuses anything else, and the run then ends with exit 7.
+  const tolerance = result.get("float_tolerance");
+  if (result.has("float_tolerance") && !(isNumber(tolerance) && !pyLess(tolerance, 0))) {
+    rep.warn(
+      caseId,
+      "bad_float_tolerance",
+      `expect.result.float_tolerance (${sealed ? withheld(tolerance as JsonValue) : pyRepr(tolerance)}) is not a ` +
+        "number of 0 or more, so the result is not scored and the run ends with exit 7, after the app was called -- " +
+        "write it unquoted, as 0.000001 or 1.0e-6 (YAML reads 1e-6, which has no dot, as text), or omit the key to " +
+        "compare exactly",
     );
   }
 }
@@ -1056,7 +1069,7 @@ export function checkExpectBlock(rep: Reporter, label: CaseId, case_: Dict, expe
   }
   checkTools(rep, label, expect);
   checkArgs(rep, label, expect);
-  checkResult(rep, label, expect);
+  checkResult(rep, label, expect, isSealed(case_));
   checkAuthz(rep, label, expect);
   checkAnswerEntries(rep, label, expect, isSealed(case_));
   checkEchoAssertions(rep, label, case_, expect, turn);
@@ -1453,7 +1466,7 @@ export function checkCase(
   checkReservedFields(rep, label, case_, expect);
   checkTools(rep, label, expect);
   checkArgs(rep, label, expect);
-  checkResult(rep, label, expect);
+  checkResult(rep, label, expect, isSealed(case_));
   checkAuthz(rep, label, expect);
   checkAnswerEntries(rep, label, expect, isSealed(case_));
   const final = conversationTurns(case_);

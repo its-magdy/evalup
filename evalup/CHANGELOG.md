@@ -122,6 +122,14 @@ says when a release bumps it.
   `convert-suite --rubrics-dir` and pass that. Without `--strict` no exit
   code changes. Only the missing pin is reported: a stale version, the
   rubric's own errors and the rules it judges still need `--rubrics`.
+- **`validate-cases` warns on a `float_tolerance` the scorer refuses** (part of
+  #310). YAML reads `1e-6`, with no dot, as text. The validator said nothing,
+  then the run called the app, left the result unscored and ended with exit 7.
+  Anything but a number of 0 or more (quoted, empty, `yes`, negative) is now a
+  WARN (`bad_float_tolerance`): write `0.000001` or `1.0e-6`, or omit the key.
+  **A job that uses `--strict` can start failing on it**; without `--strict`
+  no exit code changes, and the workflow template does not use it. No verdict
+  changes, so no baseline needs a re-pin.
 - **Two runners can no longer share a run directory** (#311). A `--resume`
   while the first run was alive, or two starts of one plan, sent every
   remaining case twice, and both exited 0. The second now exits 2, sends no

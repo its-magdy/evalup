@@ -407,6 +407,47 @@ describe("weak answer entries (#309)", () => {
   });
 });
 
+describe("a float_tolerance the scorer refuses (#310)", () => {
+  const fx = validateFixture();
+  const result = (more: Record<string, unknown>): Record<string, unknown> => ({ result: { scalar: 3.14, ...more } });
+  const mine = (out: JsonValue | null): PyDict[] =>
+    findingsOf(out).filter((f) => f.get("code") === "bad_float_tolerance");
+
+  test("a value that is not a number of 0 or more warns, and --strict makes it an ERROR", async () => {
+    const bad = [["1e-6", "'1e-6'"], ["0.01", "'0.01'"], [null, "None"], [true, "True"], [-0.5, "-0.5"], [[0.1], "[0.1]"]];
+    await subTests(([, shown]) => String(shown), bad, async ([value, shown]) => {
+      const c = goodCase(undefined, { expect: result({ float_tolerance: value }) });
+      const [rc, out] = await fx.validate([c]);
+      assertEqual([rc, findingsOf(out).length, mine(out)[0]?.get("severity")], [0, 1, "WARN"]);
+      assertIn(`(${shown as string})`, msgOf(mine(out)[0] as PyDict));
+      const [strictRc, strict] = await fx.validate([c], "--strict");
+      assertEqual([strictRc, mine(strict)[0]?.get("severity")], [1, "ERROR"]);
+    });
+  });
+
+  test("a number of 0 or more, and no key at all, are clean under --strict", async () => {
+    const good = [{}, ...[0, 1, 0.05, 1e-6, 1e30].map((v) => ({ float_tolerance: v }))];
+    await subTests((g) => dumps(g as unknown as JsonValue), good, async (more) => {
+      const [rc, out] = await fx.validate([goodCase(undefined, { expect: result(more) })], "--strict");
+      assertEqual([rc, findingsOf(out)], [0, []]);
+    });
+  });
+
+  test("a turn's own expect is checked too", async () => {
+    const c = conversation(undefined, [{ user: "one", expect: result({ float_tolerance: "1e-6" }) }, { user: "two" }]);
+    const [, out] = await fx.validate([c]);
+    assertEqual(mine(out).length, 1);
+    assertIn("turns[0]", msgOf(mine(out)[0] as PyDict));
+  });
+
+  test("a sealed case's value is not printed", async () => {
+    const [, out] = await fx.validate([goodCase(undefined, { split: ["holdout"], expect: result({ float_tolerance: "0.0625" }) })]);
+    const message = msgOf(mine(out)[0] as PyDict);
+    assertNotIn("0.0625", message);
+    assertIn("withheld", message);
+  });
+});
+
 describe("TestAdapterCrossCheck", () => {
   // --adapter: labels the adapter gives the runner no way to observe (F-015, F-022, field test 2026-09-25).
   const fx = validateFixture();
