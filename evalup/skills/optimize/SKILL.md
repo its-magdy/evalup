@@ -160,7 +160,9 @@ Before any run, look or edit, check the seal record
 beside it was cut off midway, and its edit may still be in the app: finish
 or revert that one first, whatever file it edited, or the next run measures
 its edit as the unedited app. One whose `holdout-gate.json` says `keep: true`
-passed: never revert it as unproven, finish step 5's keep, pin and `outcome.md`.
+passed: never revert it as unproven. The seal record's `champion_run` is its
+holdout run → the owner already said yes: do not ask again, finish step 5's pin
+and `outcome.md`. Otherwise ask as step 5 does.
 
 **Then count the looks this iteration needs**: `evalup optimize-plan
 <state>`, whose `seal` gives `looks_needed` and `looks_left`. A whole
@@ -418,7 +420,17 @@ reports/<run-id>`.
      looks used (ledger lines of 5) with `multi_look_false_keep_bound` and
      its `multi_look_assumptions` — a model's bound (independent cases, the
      champion the pair measured), never a guarantee.
-   Pass → keep: leave the edit in the working tree, log the candidate as
+   **Pass → ask the owner first, before anything is recorded or pinned.**
+   Show `candidates/<id>/diff.patch` with its evidence: the gate's numbers and
+   every caveat above, the training run's fixed and broken cases, regressions
+   on any layer, and what §Human gate restates. Say whether a yes needs one
+   more regression run to pin (below). Then ask "Keep this edit?", once. A
+   "Proceed?" or a pre-approved budget was about spending, not this. The owner
+   answers in this session, as in step 1. Nobody to answer → record no keep,
+   pin nothing, revert nothing, write no `outcome.md`: say that the edit is
+   still in the app and waits for their answer, which the next
+   `/evalup:optimize` asks for, name its training and holdout runs, and stop.
+   Yes → keep: leave the edit in the working tree, log the candidate as
    champion, `evalup seal-record keep reports/<candidate>` (the noise
    pair never changes within a seal, so from here on it measured the
    previous champion and later looks of this seal are outside the bound:
@@ -430,12 +442,17 @@ reports/<run-id>`.
    `evalup pin-baseline reports/<run-id>`,
    never by hand (a partial object silently breaks every later diff); quote
    its `notes`.
-   Fail or no evidence → revert as step 4 says (`evalup candidate revert`), keep the
+   No → revert as step 4 says, with no `seal-record keep` and no pin: the
+   champion and the baseline stay as they were, and the look stays spent. A
+   refused revert (the file changed since) does not reopen it: ask only how to
+   undo the edit.
+   Fail or no evidence → revert as step 4 says (`evalup candidate revert`), nothing to ask, keep the
    reflection (it prunes the next hypothesis). Always report regressions on
    any layer, not just the target metric.
 
    **Every decision writes `candidates/<id>/outcome.md`** — kept, reverted
-   after training (no look spent), or reverted at the holdout: the outcome,
+   after training (no look spent), reverted at the holdout, or declined by the
+   owner (passed, then reverted; give their reason if they said one): the outcome,
    the surface and a one-line summary of the change, the training run id
    with its `comparison.json`'s `fixed_by_candidate`/`broken_by_candidate`,
    and when a look was spent the holdout run id with `holdout-gate.json`'s
@@ -457,7 +474,8 @@ generating better candidates — keep decisions come ONLY from the
 holdout gate. Holdout looks are counted; after 5, analyze forces a reseal.
 
 ## Human gate
-Every kept edit is presented as a diff with its evidence before it is left in
-the working tree. Nothing is committed by this skill. Same-family-judge mode
+No edit is kept until the owner has seen its diff and evidence and said yes:
+step 5 asks, before the keep is recorded or pinned, and nothing asks again
+after it. Nothing is committed by this skill. Same-family-judge mode
 (if accepted in profile) is restated in every kept-edit summary as a known
 bias on the numbers.
