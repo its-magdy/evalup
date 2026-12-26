@@ -339,11 +339,14 @@ export function judgeKey(judged: PyDict<unknown, PyKey>): PyTuple {
   return tuple(get(judged, "judge_version"), get(judge, "resolved_model_id"), new PyTuple(pySorted(triples)));
 }
 
+/** What `evalup --version` and every CLI's own --version print. */
+export const VERSION_LINE = `evalup harness ${HARNESS_VERSION} (scoring ${SCORING_VERSION})`;
+
 /** add_version_flag: every scorer answers --version with the same string. */
 export function addVersionFlag(ap: ArgumentParser): ArgumentParser {
   ap.addArgument("--version", {
     action: "version",
-    version: `evalup harness ${HARNESS_VERSION} ` + `(scoring ${SCORING_VERSION})`,
+    version: VERSION_LINE,
   });
   return ap;
 }

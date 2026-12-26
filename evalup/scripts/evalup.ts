@@ -11,7 +11,7 @@
 // command typed, through DISPATCHED_PROG; started directly it says `usage: stats.ts`), and its entry block (`if (isMain(import.meta))`, _common.ts) runs and exits, as Python's exec of the script did.
 //
 // The table is static, and each CLI is imported only when it is the one asked for, so a start loads one CLI.
-import { DISPATCHED, DISPATCHED_PROG, writeStderr, writeStdout } from "./_common.ts";
+import { DISPATCHED, DISPATCHED_PROG, VERSION_LINE, writeStderr, writeStdout } from "./_common.ts";
 import { pyRepr } from "./_pystr.ts";
 
 /** Subcommand name, the script's file name in this directory, and its import. */
@@ -80,6 +80,10 @@ async function main(argv: string[]): Promise<number> {
   const arg = argv[0] as string;
   if (arg === "-h" || arg === "--help" || arg === "help") {
     writeStdout(usage());
+    return 0;
+  }
+  if (arg === "--version") {
+    writeStdout(VERSION_LINE + "\n");
     return 0;
   }
   const command = lookup(arg);
