@@ -734,6 +734,30 @@ describe("TestHoldoutSeal", () => {
     assertEqual(getIn(loads(readFileSync(join(out, "results.json"), "utf8")), "summary", "holdout", "looks_recorded"), 1);
   });
 
+  test("a holdout-split run in another mode spends a look, and needs a ledger", async () => {
+    // #327: the split reads the sealed cases whatever the mode is called (runner-contract §6).
+    const ledger = join(fx.state, "datasets", "holdout-looks.jsonl");
+    const runIds: string[] = [];
+    for (const mode of ["smoke", "regression", "targeted"]) {
+      const runId = `${mode}-20260908T120000Z`;
+      const plan = makePlan(fx.state, fx.app.baseUrl, [makeCase("c-0001", { split: ["holdout"] })],
+        { run_id: runId, mode, selecting_split: "holdout" });
+      setIn(plan, "paths", "holdout_ledger", null);
+      const [refused, , proc] = await fx.invoke(plan);
+      assertEqual(refused, 2, mode + proc.stdout + proc.stderr);
+      assertEqual(fx.app.calls.length, 0, mode); // refused before the app is called
+
+      setIn(plan, "paths", "holdout_ledger", "datasets/holdout-looks.jsonl");
+      const [rc, , ran] = await fx.invoke(plan);
+      assertEqual(rc, 0, mode + ran.stdout + ran.stderr);
+      runIds.push(runId);
+      assertEqual(jsonLines(ledger).map((r) => getIn(r, "run_id")), runIds);
+      const results = loads(readFileSync(join(fx.state, "reports", runId, "results.json"), "utf8"));
+      assertEqual(getIn(results, "summary", "holdout", "looks_recorded"), runIds.length);
+      fx.app.calls.length = 0;
+    }
+  });
+
   test("test_an_everyday_regression_run_does_not_spend_a_look", async () => {
     // `regression` selects the split NAMED "full", and the seal check compared that name against the MODE names
     // ("holdout", "full"): every pre-merge run recorded a holdout look without reading one sealed case, so five
