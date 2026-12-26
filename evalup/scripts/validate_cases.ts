@@ -2794,9 +2794,8 @@ export function checkRuleBindings(
     if (!isDict(case_)) continue;
     const label = isNonemptyStr(get(case_, "id")) ? get(case_, "id") : null;
     const found = isSealed(case_) ? new Map<string, [string, string]>() : null; // #139, as traceability
-    const top = mapping(get(mapping(get(case_, "expect")), "answer"));
-    const ref = get(top, "rubric");
-    const rubricId = isNonemptyStr(ref) ? splitPin(nfc(strip(ref)))[0] : null;
+    const ref = rubricPin(case_);
+    const rubricId = ref !== null ? splitPin(nfc(strip(ref)))[0] : null;
     const judged =
       rubricId !== null && judgedRules !== null && judgedRules.has(rubricId)
         ? (judgedRules.get(rubricId) as PyDict<string>)
@@ -2869,17 +2868,22 @@ export function checkRuleBindings(
           addFound(found, "rule_unbound", rid);
           continue;
         }
+        const earlier = truthy(rubricId) && !deciding; // the rubric may judge it, but on the final turn
         rep.error(
           label,
           "rule_unbound",
           `expect.answer.rules lists ${pyRepr(rid)}, and nothing on ` +
-            "this case checks it: the rule has no `check:` in " +
+            `${earlier ? `turn ${index + 1}` : "this case"} checks it: the rule has no \`check:\` in ` +
             "profile.yaml" +
-            (truthy(rubricId)
-              ? `, and rubric ${pyRepr(rubricId)} has no criterion ` + `with \`rule: ${rid}\``
-              : ", and the case pins no rubric") +
-            ". Give the rule a check (a script first), or a " +
-            "rubric criterion that judges it",
+            (earlier
+              ? `, and rubric ${pyRepr(rubricId)} judges the final turn only. Give the rule a ` +
+                "check (a script first), or list it only in the case's top-level expect, with a rubric criterion " +
+                "that judges it"
+              : (truthy(rubricId)
+                  ? `, and rubric ${pyRepr(rubricId)} has no criterion ` + `with \`rule: ${rid}\``
+                  : ", and the case pins no rubric") +
+                ". Give the rule a check (a script first), or a " +
+                "rubric criterion that judges it"),
         );
       }
     });

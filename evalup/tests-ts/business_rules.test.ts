@@ -891,6 +891,96 @@ describe("TestValidatorBindings", () => {
     assertIn("rule_unbound", codes);
   });
 
+  // The judge pass reads the final turn's expect with every_turn copied in, so a rubric pinned there binds as one in
+  // the top-level expect does.
+  describe("a rubric pinned under every_turn", () => {
+    const ID = "c-4f2a91c7";
+    const RUBRIC = "grounded-answer-v1";
+    /** c-4f2a91c7 as a two-turn conversation: every_turn, the final turn's and the first turn's `answer`. */
+    const converse = (every: Record<string, unknown>, final: Record<string, unknown>, first?: Record<string, unknown>): void => {
+      const c = caseOf(ID);
+      c.set("input", pd({ turns: [first ? { user: "hello", expect: { answer: first } } : { user: "hello" }, { user: "how much?" }] }));
+      c.set("every_turn", pd({ answer: every }));
+      c.set("expect", pd({ answer: { must_contain: ["$"], ...final } }));
+    };
+    /** [severity, code, message] of every rule or rubric finding on the case or, sealed, on none. */
+    const found = async (rubrics = true): Promise<[unknown, unknown, string][]> => {
+      const [, out] = await lint(rubrics);
+      return (at(out, "findings") as Dict[])
+        .filter((f) => /^(rule|rubric)_/.test(String(at(f, "code"))) && [ID, null].includes(at(f, "case_id") as string | null))
+        .map((f) => [at(f, "severity"), at(f, "code"), String(at(f, "message"))]);
+    };
+    const codesOf = (rows: [unknown, unknown, string][]): unknown[][] => rows.map((r) => r.slice(0, 2));
+    const JUDGED = ["grounded-only"];
+
+    test("binds a rule the final turn lists, as a pin in expect does", async () => {
+      converse({ rubric: RUBRIC }, { rules: JUDGED });
+      assertEqual(await found(), []);
+      const [, out] = await lint();
+      assertEqual(at(out, "error_count"), 0, dumps(at(out, "findings")));
+      assertEqual(codesOf(await found(false)), [["WARN", "rule_binding_unchecked"]]);
+      converse({ must_not_contain: ["zzz"] }, { rubric: RUBRIC, rules: JUDGED });
+      assertEqual(await found(), []);
+      assertEqual(codesOf(await found(false)), [["WARN", "rule_binding_unchecked"]]);
+    });
+
+    test("does not bind a rule its criteria do not judge", async () => {
+      for (const crit of at(doc, "rubrics", 0, "frontmatter", "criteria") as Dict[]) crit.delete("rule");
+      converse({ rubric: RUBRIC }, { rules: JUDGED });
+      let rows = await found();
+      assertEqual(codesOf(rows), [["ERROR", "rule_unbound"]]);
+      assertIn("rubric 'grounded-answer' has no criterion with `rule: grounded-only`", rows[0]?.[2]);
+      // Nor one whose file does not exist, nor a case with no pin at all.
+      converse({ rubric: "nope-v1" }, { rules: JUDGED });
+      assertEqual(codesOf(await found()), [["ERROR", "rule_unbound"], ["WARN", "rubric_missing"]]);
+      converse({ must_not_contain: ["zzz"] }, { rules: JUDGED });
+      rows = await found();
+      assertEqual(codesOf(rows), [["ERROR", "rule_unbound"]]);
+      assertIn("the case pins no rubric", rows[0]?.[2]);
+      // every_turn on a one-turn case is read by nothing.
+      converse({ rubric: RUBRIC }, { rules: JUDGED });
+      caseOf(ID).set("input", pd({ messages: [{ role: "user", content: "how much?" }] }));
+      assertEqual(codesOf(await found()), [["ERROR", "rule_unbound"]]);
+    });
+
+    test("does not bind a rule on an earlier turn, and says which turn it judges", async () => {
+      converse({ rubric: RUBRIC }, {}, { rules: JUDGED });
+      const checkpoint = await found();
+      converse({ rubric: RUBRIC, rules: JUDGED }, {});
+      const copied = await found();
+      for (const rows of [checkpoint, copied]) {
+        assertEqual(codesOf(rows), [["ERROR", "rule_unbound"]]);
+        assertIn("nothing on turn 1 checks it", rows[0]?.[2]);
+        assertIn("rubric 'grounded-answer' judges the final turn only.", rows[0]?.[2]);
+      }
+      // A checkpoint's own pin is not the one the judge reads.
+      converse({ must_not_contain: ["zzz"] }, { rules: JUDGED }, { rubric: RUBRIC });
+      const own = await found();
+      assertEqual(codesOf(own), [["ERROR", "rule_unbound"]]);
+      assertIn("the case pins no rubric", own[0]?.[2]);
+    });
+
+    test("is read for a judged rule the case does not list", async () => {
+      converse({ rubric: RUBRIC }, {});
+      const rows = await found();
+      assertEqual(codesOf(rows), [["WARN", "rule_judged_unlisted"]]);
+      assertIn("its rubric 'grounded-answer' judges 'grounded-only'", rows[0]?.[2]);
+    });
+
+    test("binds a sealed case too, and its findings stay counts", async () => {
+      const seal = (): unknown => caseOf(ID).set("split", ["holdout"]);
+      converse({ rubric: RUBRIC }, { rules: JUDGED });
+      seal();
+      assertEqual(await found(), []);
+      converse({ rubric: RUBRIC }, {});
+      seal();
+      const rows = await found();
+      assertEqual(codesOf(rows), [["WARN", "rule_judged_unlisted"]]);
+      assertIn("1 sealed holdout case (ids withheld", rows[0]?.[2]);
+      assertNotIn(ID, rows[0]?.[2]);
+    });
+  });
+
   test("test_without_rubrics_a_judged_binding_is_unchecked", async () => {
     const [codes] = await lint(false);
     assertEqual(codes, new Set(["rule_binding_unchecked"]));
