@@ -141,6 +141,17 @@ says when a release bumps it.
 
 ### Fixed
 
+- **A NaN in an app's reply no longer makes `response.json` invalid JSON**
+  (part of #327). Python apps can send `NaN`, `Infinity` or `-Infinity`; the
+  file repeated them bare, so `JSON.parse` refused it and `jq` showed `null` or
+  a huge number. Each is now written as a string (`"NaN"`), and a top-level `non_finite` gives how many
+  there were and where the first 20 are, so none passes for the app's own
+  text. `converse` writes the same. The reply is scored as it came, so no
+  verdict changes and no baseline needs a re-pin; a reply without one is
+  written as before. Two reports used to skip such a file and now read it, in
+  new runs: `score-cost` counts that repeat's tokens in `cost.all_repeats` (a
+  NaN token count makes it `unpriced`), and a simulated conversation's review
+  shows its pending action. Files already on disk are not rewritten.
 - **A malformed `invocation.endpoint` is quoted as the adapter writes it.**
   When the endpoint came from a `${REF}` and its value was not
   `<METHOD> /<path>`, the error printed the value, so it could reach a CI log.

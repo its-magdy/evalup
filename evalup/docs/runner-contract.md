@@ -1155,10 +1155,11 @@ JSON bytes in a `.yaml` file.
 
 ```jsonc
 {"case_id": "…", "repeat": 1, "status": 200, "latency_s": 6.68,
- "attempts": 1, "retry_count": 0, "crashed": false,   // a DROPPED connection or a crashed command, not a timeout
- "body": { … },                       // parsed (half a surrogate pair is U+FFFD), or {"raw": "<text>"} if not JSON; if nested > 990 deep or
-                                      // holding an integer > 4,300 digits, also "not_read_as_json": "<why>"
- "answer": "…",                       // the extracted answer (also answer.txt)
+ "attempts": 1, "retry_count": 0, "crashed": false,   // a DROPPED connection or crashed command, not a timeout
+ "body": { … },                       // parsed (a half surrogate is U+FFFD), or {"raw": "<text>"} if not JSON; nested >990 deep or
+                                      // integer >4,300 digits: also "not_read_as_json": "<why>"
+ "non_finite": {"count": 1, "at": ["/body/x"]},   // only if NaN/±Infinity became strings
+ "answer": "…",                       // extracted (also answer.txt)
  "trace_id": null}
 ```
 

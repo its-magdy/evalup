@@ -150,7 +150,7 @@ import {
   trueDiv,
 } from "./_pynum.ts";
 import * as re from "./_pyre.ts";
-import { checkWritable, loadReply, unheld, wellFormed } from "./_reply.ts";
+import { checkWritable, loadReply, strictNumbers, unheld, wellFormed } from "./_reply.ts";
 import * as _sse from "./_sse.ts";
 import { untracedToolsNoteOf } from "./normalize_trace.ts";
 import {
@@ -1313,10 +1313,11 @@ export function redact(headers: PyDict<unknown, PyKey>, secretNames: Set<unknown
   return out;
 }
 
-/** write_exchange: a record's request.json, then its response.json, into `directory`. */
+/** write_exchange: a record's request.json, then its response.json, into `directory`. The app's NaN is replaced only
+ * in the file: the record is scored as it came. */
 export function writeExchange(directory: string, record: Obj): void {
   atomicWriteJson(osPath.join(directory, "request.json"), sub(record, "request"));
-  atomicWriteJson(osPath.join(directory, "response.json"), sub(record, "response"));
+  atomicWriteJson(osPath.join(directory, "response.json"), strictNumbers(sub(record, "response") as Obj));
 }
 
 /** _CookieResponse: what CookieJar.extract_cookies reads off a response: its headers. */
