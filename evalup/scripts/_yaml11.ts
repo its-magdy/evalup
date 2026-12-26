@@ -46,7 +46,7 @@ import {
 import { pyyamlComposeError } from "./_yaml11_scan.ts";
 import { PyDict, PyTuple } from "./_pyjson.ts";
 import { asFloat, PyFloat, PyValueError, pyFloatFromStr, toNumber, unicodeDigitValue } from "./_pynum.ts";
-import { PyDate, PyDateTime, pyRepr, strRepr, timedeltaRepr } from "./_pystr.ts";
+import { PyDate, PyDateTime, isoformat, pyRepr, strRepr, timedeltaRepr } from "./_pystr.ts";
 
 // ---------------------------------------------------------------------------------------------------------------
 // Values
@@ -272,6 +272,8 @@ interface ScalarNode extends NodeBase {
    * any other value is a new object per node. This is that identity, or null when only the node itself shares it.
    */
   readonly shared: string | null;
+  /** Written with no quotes, no tag and not as a block, so YAML chose its type. */
+  readonly plain: boolean;
 }
 interface SequenceNode extends NodeBase {
   readonly kind: "sequence";
@@ -1243,7 +1245,7 @@ class Builder {
 
   /** An empty plain scalar (a missing key or value) at a patched offset. */
   private empty(at: number): ScalarNode {
-    return { kind: "scalar", tag: resolveScalar("", [true, false]), value: "", start: this.patched.toOrig(at), shared: "" };
+    return { kind: "scalar", tag: resolveScalar("", [true, false]), value: "", start: this.patched.toOrig(at), shared: "", plain: true };
   }
 
   /** A pair's missing value: after its `:`, else at the next token after the key. */
@@ -1298,6 +1300,7 @@ class Builder {
         value,
         start: this.startOf(node),
         shared: sharedIdentity(value, node.type, this.patched.text, node.range?.[0] ?? 0, node.range?.[1] ?? 0),
+        plain: plain && tag === null,
       };
       this.register(node.anchor, out);
       return out;
@@ -2222,6 +2225,11 @@ function parsePatched(original: string): { patched: Patched; parsed: Parsed } {
 
 /** `yaml.load(text, Loader=convert_suite.strict_loader(yaml))`. Throws YamlError or YamlCrash. */
 export function loadYaml(text: string): YamlValue {
+  return load(text).value;
+}
+
+/** A document's value and, for the scalars it was built from, the nodes that still hold the text as written. */
+function load(text: string): { value: YamlValue; root: PNode | null; src: Source } {
   // Reader: a character PyYAML refuses fails before anything is parsed.
   let position = 0;
   for (const ch of text) {
@@ -2254,9 +2262,78 @@ export function loadYaml(text: string): YamlValue {
     throw src.error("ParserError", null, null, error.message, src.mark(patched.toOrig(error.pos[0])));
   }
   const doc = docs[0];
-  if (doc === undefined) return null;
+  if (doc === undefined) return { value: null, root: null, src };
   const tagEnds = new Map<YamlNode, [number, number]>();
   const starts = nodeStarts(doc.contents, propTokens(cst), patched.text, tagEnds);
   const root = new Builder(src, patched, starts, tagEnds).compose(doc.contents);
-  return new Constructor(src).constructDocument(root);
+  return { value: new Constructor(src).constructDocument(root), root, src };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Unquoted text that YAML 1.1 turns into another value (#310): no part of PyYAML
+
+/** Where an unquoted scalar's value is not what its text says, and how it changed. Never the text itself: a case can
+ * be sealed. */
+export interface Rewritten {
+  readonly how: string;
+  readonly mark: Mark;
+}
+
+/** How YAML 1.1 changes this unquoted scalar, or null when its value still says what was written. `1.10` is an
+ * ordinary number, and `true` and `null` mean themselves in any letter case. */
+function rewriting(node: ScalarNode, src: Source): string | null {
+  const text = node.value;
+  const digits = text.startsWith("-") || text.startsWith("+") ? text.slice(1) : text;
+  switch (node.plain ? node.tag : STR_TAG) {
+    case `${TAG_PREFIX}bool`:
+      return ["true", "false"].includes(text.toLowerCase()) ? null : "yes, no, on and off become true or false";
+    case `${TAG_PREFIX}timestamp`: {
+      const value = new Constructor(src).constructDocument(node);
+      const kept = (value instanceof PyDate || value instanceof PyDateTime) && isoformat(value) === text;
+      return kept ? null : "a date with a time is respelled (a space becomes T, Z becomes +00:00)";
+    }
+    case `${TAG_PREFIX}int`:
+    case `${TAG_PREFIX}float`:
+      if (digits.includes(":")) return "digits with colons are read in base 60";
+      if (digits.startsWith("0x") || digits.startsWith("0b")) return "a 0x or 0b number becomes a decimal one";
+      if (digits.length > 1 && digits.startsWith("0") && digits[1] !== ".") {
+        return "a leading 0 is lost, and a whole number after it is read in base 8";
+      }
+      if (digits.includes("_")) return "the _ in a number is lost";
+      return text.startsWith("+") ? "the + before a number is lost" : null;
+    default:
+      return null;
+  }
+}
+
+/** loadYaml, and every unquoted scalar, key or value, that YAML rewrote below one of `paths`: a path is mapping keys
+ * from the document down, "*" each item of a list. In the order written. */
+export function loadYamlRewritten(text: string, paths: readonly (readonly string[])[]): [YamlValue, Rewritten[]] {
+  const { value, root, src } = load(text);
+  const found = new Map<number, Rewritten>();
+  const seen = new Set<PNode>();
+  const collect = (node: PNode): void => {
+    if (seen.has(node)) return; // an alias, which can also lead back to a node that holds it
+    seen.add(node);
+    if (node.kind === "scalar") {
+      const how = rewriting(node, src);
+      if (how !== null) found.set(node.start, { how, mark: src.mark(node.start) });
+    } else if (node.kind === "sequence") {
+      node.value.forEach(collect);
+    } else {
+      for (const pair of node.value) pair.forEach(collect);
+    }
+  };
+  const follow = (node: PNode, path: readonly string[]): void => {
+    const [step, ...rest] = path;
+    if (step === undefined) collect(node);
+    else if (step === "*" && node.kind === "sequence") for (const item of node.value) follow(item, rest);
+    else if (step !== "*" && node.kind === "mapping") {
+      for (const [key, child] of node.value) {
+        if (key.kind === "scalar" && key.tag === STR_TAG && key.value === step) follow(child, rest);
+      }
+    }
+  };
+  if (root !== null) for (const path of paths) follow(root, path);
+  return [value, [...found.entries()].sort(([a], [b]) => a - b).map(([, one]) => one)];
 }

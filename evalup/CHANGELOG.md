@@ -162,6 +162,17 @@ says when a release bumps it.
   **A job that uses `--strict` can start failing on it**; without `--strict`
   no exit code changes, and the workflow template does not use it. No verdict
   changes, so no baseline needs a re-pin.
+- **`convert-suite` warns when YAML changes an unquoted expected argument**
+  (part of #310). Under `expect.args`, `zip: 02134` became 1116 and `NO` became
+  false in silence, so a correct call failed. The same goes for `12:30`,
+  `0x1F`, `1_000`, `+15551234`, and a date with a time that YAML respells
+  (`...Z`). One warning on stderr now gives the file, line and column of each,
+  never the text, since a case can be sealed: quote it if you mean the text.
+  It covers argument names, conversation turns and `every_turn`. Plain
+  numbers, `true`, `null` and dates get no warning, nor does `1.10`, which is
+  still 1.1. The JSON and the exit code are what they were, and
+  `validate-cases` cannot see it, so **a job that uses `--strict` does not
+  start failing**: read the conversion's log. No baseline needs a re-pin.
 - **Two runners can no longer share a run directory** (#311). A `--resume`
   while the first run was alive, or two starts of one plan, sent every
   remaining case twice, and both exited 0. The second now exits 2, sends no
