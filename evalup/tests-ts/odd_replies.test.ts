@@ -6,7 +6,9 @@ import { chmodSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { join } from "node:path";
 
 import { type JsonValue, type PyDict, dumps, get, loads } from "../scripts/_pyjson.ts";
-import { REPLY_MAX_DEPTH, loadReply, unheld, wellFormed } from "../scripts/_reply.ts";
+import { REPLY_MAX_DEPTH, loadReply, strictNumbers, unheld, wellFormed } from "../scripts/_reply.ts";
+import { writeExchange } from "../scripts/run_cases.ts";
+import { responseUsage } from "../scripts/score_cost.ts";
 import { type Dict, at, dict, put } from "./fixtures/lane4-util.ts";
 import { TRACE, withConversation } from "./fixtures/lane4-multi_turn.ts";
 import { HttpApp } from "./support/http.ts";
@@ -24,6 +26,9 @@ const REPLIES: Record<string, [string, string]> = {
   drop: ["drop", ""],
   half: ["application/json", '{"message": "ok \\ud83d", "k\\ude00": ["\\ud83d\\ude00", "\\udc00"]}'],
   deep: ["application/json", `{"message": "ok", "x": ${nested(1200)}}`],
+  nan: ["application/json", '{"message": "ok", "score": NaN, "a/b~": [1.0, Infinity, {"low": -Infinity}], "text": "NaN", "big": 1e999}'],
+  "nan answer": ["application/json", '{"message": NaN}'],
+  "stream nan": ["text/event-stream", 'data: {"type": "RUN_ERROR", "message": "no", "code": NaN}\n\n'],
   long: ["application/json", `{"message": "ok", "x": ${"7".repeat(5000)}}`],
   "stream fine": ["text/event-stream", event({ type: "TEXT_MESSAGE_CONTENT", messageId: "m", delta: "ok" }) + FINISHED],
   "stream halves": ["text/event-stream", 'data: {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m", "delta": "ok \\ud83d"}\n\n' +
@@ -104,8 +109,63 @@ describe("wellFormed and loadReply", () => {
   });
 });
 
+describe("strictNumbers", () => {
+  test("a record without one is the same object, and one with it is not changed", () => {
+    const clean = loads('{"a": ["NaN", {"b": [1, 1.0, null, true, -0.0, 1e308]}], "c": {}, "d": []}') as PyDict<unknown>;
+    expect(strictNumbers(clean)).toBe(clean);
+    const odd = loads('{"a": [NaN]}') as PyDict<unknown>;
+    expect(dumps(strictNumbers(odd))).toBe('{"a": ["NaN"], "non_finite": {"count": 1, "at": ["/a/0"]}}');
+    expect(dumps(odd)).toBe('{"a": [NaN]}');
+  });
+
+  test("every one is counted and replaced, the first 20 are placed", () => {
+    const out = strictNumbers(loads(`{"a": [${Array(25).fill("NaN").join(", ")}]}`) as PyDict<unknown>);
+    expect(at(out, "non_finite", "count")).toBe(25);
+    expect((at(out, "non_finite", "at") as unknown[]).length).toBe(20);
+    expect(at(out, "a", 24)).toBe("NaN");
+  });
+});
+
+describe("a repeat's usage", () => {
+  const fx = runnerFixture();
+  test("is priced beside a NaN, and a NaN token count is unusable, not absent", () => {
+    const usageOf = (body: string): unknown => {
+      writeExchange(fx.tmp, loads(`{"request": {}, "response": {"body": ${body}}}`) as PyDict<unknown>);
+      return responseUsage(join(fx.tmp, "response.json"));
+    };
+    expect(usageOf('{"score": NaN, "usage": {"input_tokens": 3, "output_tokens": 2}}')).toEqual([[null, 3n, 2n, false, null, null]]);
+    expect(usageOf('{"usage": {"input_tokens": NaN, "output_tokens": 2}}')).toEqual([[null, 0n, 2n, true, null, null]]);
+  });
+});
+
 describe("an odd reply", () => {
   const { fx, planOf, verdicts, verified } = oddFixture();
+  const strict = (...path: string[]): unknown => JSON.parse(readFileSync(join(fx.outDir(), ...path, "response.json"), "utf8"));
+
+  test("with a NaN or an infinity in it is written as JSON that says so, and scored as it came (#327)", async () => {
+    const plan = await planOf(["nan", "fine", "nan answer", ["nan", "fine"]], { k: 2 });
+    put(dict((plan.get("cases") as Dict[])[2], "expect"), "answer", { must_contain: ["NaN"] });
+    expect((await fx.invoke(plan))[0]).toBe(0);
+    expect(verdicts()).toEqual(["pass", "pass", "pass", "pass"]);
+    const body = { message: "ok", score: "NaN", "a/b~": [1, "Infinity", { low: "-Infinity" }], text: "NaN", big: "Infinity" };
+    const nonFinite = { count: 4, at: ["/body/score", "/body/a~1b~0/1", "/body/a~1b~0/2/low", "/body/big"] };
+    for (const dir of ["cases/c-1", "cases/c-1/repeats/2", "cases/c-4/turns/1", "cases/c-4/repeats/2/turns/1"]) {
+      expect(strict(dir)).toMatchObject({ body, non_finite: nonFinite, answer: "ok" });
+    }
+    expect(strict("cases/c-3")).toMatchObject({ body: { message: "NaN" }, answer: "NaN", non_finite: { count: 1, at: ["/body/message"] } });
+    expect(readFileSync(join(fx.outDir(), "cases", "c-3", "answer.txt"), "utf8")).toBe("NaN");
+    const fine = strict("cases/c-2") as Record<string, unknown>;
+    expect(Object.keys(fine)).toEqual(["case_id", "repeat", "status", "latency_s", "attempts", "retry_count", "body", "answer",
+      "trace_id", "error", "crashed"]);
+    expect(await verified()).toBe(0);
+  });
+
+  test("with a NaN in a stream is written as JSON too", async () => {
+    expect((await fx.invoke(await planOf(["stream nan"])))[0]).toBe(0);
+    expect(verdicts()).toEqual(["unscored"]);
+    expect(strict("cases/c-1")).toMatchObject({ body: { error: { code: "NaN" } }, non_finite: { count: 1, at: ["/body/error/code"] } });
+    expect(await verified()).toBe(0);
+  });
 
   test("is recorded, cleaned or named, and the cases after it run", async () => {
     const [rc, , proc] = await fx.invoke(await planOf(["half", "deep", "long", "fine"]));

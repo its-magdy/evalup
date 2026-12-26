@@ -5,7 +5,9 @@
 //   - half of a surrogate pair (`"\ud83d"`, what slicing a string in JavaScript leaves of an emoji), which UTF-8
 //     cannot encode: replaced by U+FFFD, as a byte that is not UTF-8 already is;
 //   - JSON nested past what evalup writes, and an integer past the int digit limit: the reply is not read as JSON.
-import { PyDict, type JsonValue, type PyKey, PyRecursionError, PyValueError, dumps, loads } from "./_pyjson.ts";
+import {
+  PyDict, type JsonValue, type PyKey, PyRecursionError, PyValueError, dumps, isFloat, loads, toNumber,
+} from "./_pyjson.ts";
 import { utf8Encode } from "./_pystr.ts";
 
 /** The containers a reply may nest, an empty innermost one aside: one less than dumps writes, since response.json
@@ -38,6 +40,46 @@ export function wellFormed<T>(node: T, maxDepth = Infinity, depth = 0): T {
     return pair;
   });
   return (changed ? new PyDict<unknown, PyKey>(clean) : node) as T;
+}
+
+/** Beside the reply in a response.json: which of its numbers `strictNumbers` replaced. */
+export const NON_FINITE_KEY = "non_finite";
+/** How many of them it places: a reply can hold millions. */
+const NON_FINITE_PLACED = 20;
+
+/** `record` with every NaN, Infinity and -Infinity, which JSON has no number for, written as that word in a string,
+ * and NON_FINITE_KEY added: how many, and the first ones' places (JSON Pointers into the file), so nobody takes the
+ * string for the app's own. `record` itself when it holds none; never changed, since scorers still read it. */
+export function strictNumbers(record: PyDict<unknown, PyKey>): PyDict<unknown, PyKey> {
+  let count = 0;
+  const at: string[] = [];
+  const path: PyKey[] = [];
+  const child = (key: PyKey, value: unknown): unknown => {
+    path.push(key);
+    const out = walk(value);
+    path.pop();
+    return out;
+  };
+  const walk = (node: unknown): unknown => {
+    if (isFloat(node) && !Number.isFinite(toNumber(node))) {
+      count += 1;
+      if (at.length < NON_FINITE_PLACED) {
+        at.push(path.map((key) => `/${String(key).replaceAll("~", "~0").replaceAll("/", "~1")}`).join(""));
+      }
+      return dumps(node);
+    }
+    const before = count;
+    if (Array.isArray(node)) {
+      const out = node.map((value: unknown, i) => child(i, value));
+      return count === before ? node : out;
+    }
+    if (!(node instanceof PyDict)) return node;
+    const pairs = [...(node as PyDict<unknown, PyKey>).entries()].map(([k, v]): [PyKey, unknown] => [k, child(k, v)]);
+    return count === before ? node : new PyDict<unknown, PyKey>(pairs);
+  };
+  const out = walk(record) as PyDict<unknown, PyKey>;
+  if (count > 0) out.set(NON_FINITE_KEY, new PyDict<unknown, PyKey>([["count", count], ["at", at]]));
+  return out;
 }
 
 /** Raise what writing `node` as JSON, `depth` containers down in its file, would raise, without building the text: a

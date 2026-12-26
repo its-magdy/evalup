@@ -58,6 +58,20 @@ describe("TestAConversationAcrossProcesses", () => {
     }
   });
 
+  test("a NaN in a reply leaves each turn's response.json valid JSON, and the file says so (#327)", async () => {
+    const app = fx.appImpl.call;
+    fx.appImpl.call = (path, body, headers) => {
+      const reply = app(path, body, headers) as [number, Dict, Record<string, string>];
+      if (path !== "/") put(reply[1], "score", Number.NaN);
+      return reply;
+    };
+    const [rc, out, proc] = await fx.start();
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const response = JSON.parse(readText(join(at(out, "dir") as string, "turns", "1", "response.json"))) as Record<string, unknown>;
+    assertEqual(JSON.stringify([response.body, response.non_finite]),
+      '[{"message":"APP-ONLY-TEXT noted order #42.","score":"NaN"},{"count":1,"at":["/body/score"]}]');
+  });
+
   test("test_no_app_text_on_stdout", async () => {
     // App output stays in answer.txt for the simulator to Read (#37).
     let [, out, proc] = await fx.start();

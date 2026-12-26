@@ -913,8 +913,7 @@ export async function sendTurn(runner: runCases.Runner, state: Obj, case_: Obj, 
   }
   const crashed = error !== null && (res === null || error === runCases.EXEC_ERROR_REPLY);
   const response = runner.responseRecord(case_ as runCases.Dict, 1, res, error, crashed, 1, index);
-  runCases.atomicWriteJson(osPath.join(tdir, "request.json"), request);
-  runCases.atomicWriteJson(osPath.join(tdir, "response.json"), response);
+  runCases.writeExchange(tdir, dict(["request", request], ["response", response]));
   const answer = aget(response, "answer");
   const textOut = isStr(answer) ? answer : "";
   runCases.atomicWrite(sub(turn, "answer_path") as string, textOut);
