@@ -26,7 +26,7 @@ import {
   writeSync,
 } from "node:fs";
 
-import { makedirs, neverLiveNames, neverLiveTools, osPath, userConfigDir } from "./_common.ts";
+import { makedirs, osPath, userConfigDir } from "./_common.ts";
 import { ENV_REF_RE, envNames as execEnvNames, resolveCwd } from "./_exec.ts";
 import { type JsonValue, PyDict, type PyKey, PyValueError, dumps, get, isDict, isList, isStr, loads } from "./_pyjson.ts";
 import { compile } from "./_pyre.ts";
@@ -53,29 +53,28 @@ function dict(node: unknown): Dict {
 const UNNAMED = "(with no name)"; // no name reads so: `show` would quote it
 
 /** The parts that say what never-live protection reads: environment.kind and the never-live tools, always both, so an
- * approval from before the line said them matches no adapter. They tell which tools are never-live as the checks
- * themselves do (_common.ts), one entry at a time, and an entry with no name counts. A side_effects holding a ${REF}
- * is never-live or not only once a run resolves it, so it is said as written. */
+ * approval from before the line said them matches no adapter. An entry with no name counts. A side_effects holding a
+ * ${REF} is never-live or not only once a run resolves it, so it is said as written. */
 function protection(adapter: Dict): string[] {
   const kind = get(dict(get(adapter, "environment")), "kind");
   const catalog = get(adapter, "tools");
-  const neverLive = new Set<string>();
+  const listedNames = new Set<string>();
   const unread = new Set<string>();
-  let unnamed = false;
+  // As written, not in NFC as _common.neverLiveTools has them: NFC makes U+212A a K, so a literal could read as a ref.
+  // A mapping's keys are apart from text, since the runner never resolves a ref in a key.
+  const shown = (name: unknown): string[] => {
+    const texts = (isList(name) ? name : [name]).filter((n): n is string => isStr(n)).map(show);
+    if (isDict(name)) texts.push(...[...(name as Dict).keys()].filter((n): n is string => isStr(n)).map((n) => `(key ${show(n)})`));
+    return texts.length > 0 ? texts : [UNNAMED];
+  };
   for (const tool of isList(catalog) ? catalog : []) {
     if (!isDict(tool)) continue;
-    const alone = (entry: unknown): PyDict<JsonValue> => new PyDict<JsonValue>([["tools", [entry as JsonValue]]]);
     const effect = get(tool as Dict, "side_effects");
-    if (neverLiveNames(alone(tool)) !== null) {
-      const names = neverLiveTools(alone(tool));
-      for (const name of names) neverLive.add(name);
-      if (names.size === 0) unnamed = true;
-    } else if (isStr(effect) && ENV_REF_RE.search(effect) !== null) {
-      const names = neverLiveTools(alone(new PyDict<unknown, PyKey>([["name", get(tool as Dict, "name")], ["side_effects", "never-live"]])));
-      for (const name of names.size > 0 ? [...names].map(show) : [UNNAMED]) unread.add(`tool ${name} has side_effects ${show(effect)}`);
-    }
+    const names = shown(get(tool as Dict, "name"));
+    if (effect === "never-live") for (const name of names) listedNames.add(name);
+    else if (isStr(effect) && ENV_REF_RE.search(effect) !== null) for (const name of names) unread.add(`tool ${name} has side_effects ${show(effect)}`);
   }
-  const listed = [...sortedStrs(neverLive).map(show), ...(unnamed ? [UNNAMED] : [])];
+  const listed = sortedStrs(listedNames).filter((n) => n !== UNNAMED).concat(listedNames.has(UNNAMED) ? [UNNAMED] : []);
   return [
     `environment.kind ${kind === null ? "is not set" : isStr(kind) ? show(kind) : "is not text"}`,
     listed.length > 0 ? `never-live tools ${listed.join(" ")}` : "no never-live tools",
