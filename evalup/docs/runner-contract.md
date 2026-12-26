@@ -1191,19 +1191,19 @@ JSON bytes in a `.yaml` file.
  "notes": ""}                         // free text; runner writes "", humans may edit
 ```
 
-**Case verdict rollup, in this order — the first match wins:**
+**Case verdict rollup, per repeat (§5.5), first match wins:**
 
 1. any layer `infra_error` → `infra_error`
 2. any layer `infra_incomplete` → `infra_incomplete`
 3. the case was skipped by a safety gate → `skipped`
-4. any applicable, enabled layer `fail` → `fail`
-5. at least one layer other than `http` and `loops` `pass` → `pass`
+4. any layer `error` (§5.1) → `unscored`, even beside a `fail`; else any `fail` → `fail`
+5. any layer `pass` other than `http`/`loops` → `pass`
 6. `http` passed and no layer other than `http` and `loops` is applicable → `pass`
 7. otherwise → `unscored`
 
 A conversation's `layers` is the union of its turns' rows, keyed
-`t<n>.<layer>`; rules 5-6 read the layer name after the prefix, and a union
-`pass` then needs a graded `pass` on the final turn (§7.1).
+`t<n>.<layer>`; rules 5-6 read the layer name after the prefix; a union
+`pass` needs a graded `pass` on the final turn (§7.1).
 
 `gating` is `false` for a canary and for a case that says `gating: false`
 (the boolean); anything else, an absent key included, is `true`. A case authored `gating: false` (every

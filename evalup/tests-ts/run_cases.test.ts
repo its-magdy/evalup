@@ -325,6 +325,12 @@ describe("TestRollUpRunTriggeredRows", () => {
   test("test_a_loops_fail_still_fails_the_case", () => {
     expect(roll({ http: "pass", answer: "pass", loops: "fail" })).toBe("fail");
   });
+
+  test("a scorer error is unscored even beside a fail, and infra outranks both (runner-contract §10, rule 4)", () => {
+    expect(roll({ http: "pass", answer: "fail", trajectory: "error" })).toBe("unscored");
+    expect(roll({ http: "pass", answer: "fail", trajectory: "error", loops: "infra_incomplete" })).toBe("infra_incomplete");
+    expect(roll({ http: "infra_error", answer: "fail", trajectory: "error" })).toBe("infra_error");
+  });
 });
 
 describe("TestMalformedReplies", () => {
