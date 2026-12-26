@@ -174,11 +174,12 @@ required. `scoring`, `execution` and `manifest_extra` may be omitted and are
 filled from the defaults shown above. `capability_matrix` has no default:
 absent, every layer would count as enabled.
 
-**Validation, all before any spend, all exit 2 with `{"error": ...}` on stdout:**
+**Validation, before any spend, exit 2 with `{"error": ...}` on stdout:**
 unknown top-level key; unknown key inside `scoring` or `execution`;
 `plan_version != 1`; `run_id` not matching
 `^[a-z]+-\d{8}T\d{6}Z$`; `--out` basename != `run_id`; `k < 1`; empty `cases`;
-duplicate case `id`; a case whose `split` does not contain `selecting_split`;
+duplicate case `id`, ignoring letter case (`--resume`: where the disk does);
+a case whose `split` does not contain `selecting_split`;
 `backoff_s` length mismatch; `infra_rate_abort` outside `(0, 1]`;
 `max_turns` not an integer >= 2; a case or adapter key evalup does not know
 (`--resume` warns); `scripts_dir` not the runner's own, or missing a scorer
@@ -186,7 +187,7 @@ script §5 names; a holdout-touching mode with `holdout_ledger: null`, or one
 whose path is not `.jsonl` (§6); and
 **`adapter.invocation.max_concurrency > 1`** (§7).
 
-The runner does **not** re-lint the rest; `validate_cases.ts` does.
+Only `validate_cases.ts` lints the rest.
 
 ---
 

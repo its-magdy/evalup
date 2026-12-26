@@ -583,6 +583,7 @@ export function validatePlan(plan: unknown, outDir: string, resume = false): Dic
   }
 
   validateCasesBlock(p);
+  if (!resume) refuseCaseTwins(p); // a --resume is asked once run() knows there is a run
   validateExecutionBlock(p);
   validateAdapterBlock(p, !resume); // run() decides on unknown keys for a --resume, once it knows there is a run
   return p;
@@ -680,6 +681,32 @@ export function validateCasesBlock(plan: Dict): void {
     badInput(`paths.holdout_ledger is null but selecting_split/mode is ${pyRepr(selecting)}: an uncounted ` +
       "holdout run makes the reseal trigger a number nobody is keeping");
   }
+}
+
+/** Refuse case ids that differ only by letter case (#327, no Python twin): where letter case is ignored, both name one
+ * cases/<id>/, so one case overwrites the other. A sealed id is not printed, nor its twin, which is the same id. */
+function refuseCaseTwins(plan: Dict): void {
+  const cases = plan.get("cases") as Dict[];
+  const byLowerId = new Map<string, string>();
+  for (const case_ of cases) {
+    const id = sub(case_, "id") as string;
+    const twin = byLowerId.get(lower(id));
+    byLowerId.set(lower(id), id);
+    if (twin === undefined) continue;
+    // Every case under this id, not only the first two: a third one may be the sealed one.
+    const sealed = cases.some((c) => lower(sub(c, "id") as string) === lower(id) && isHoldout(c));
+    badInput((sealed ? "case ids, at least one of them sealed," : `case ids ${pyRepr(twin)} and ${pyRepr(id)}`) +
+      " differ only by letter case: a run keeps each case in a folder named by its id, and on macOS and Windows the " +
+      "two would share one. " + (sealed
+      ? "Rename the one that is not sealed. A sealed case is never opened or edited by hand: if both are, the path " +
+        "is `analyze --unseal` and a reseal"
+      : "Rename one, convert again and make a new plan"));
+  }
+}
+
+/** Is letter case ignored where this run is kept? Its manifest.yaml, which must exist, then answers to both names. */
+function ignoresLetterCase(runDir: string): boolean {
+  return osPath.lexists(osPath.join(runDir, "MANIFEST.YAML"));
 }
 
 /** validate_execution_block: the defaults filled in, then the execution block's own checks. */
@@ -4605,6 +4632,8 @@ export class Runner {
     }
     const why = cannotResume(manifest);
     if (why !== null) badInput(`--resume: ${pyStr(sub(this.plan, "run_id"))} ${why}`);
+    // Elsewhere each case has its own folder, so a run started before evalup refused such ids still finishes.
+    if (ignoresLetterCase(this.out)) refuseCaseTwins(this.plan);
 
     // Asked here whatever the adapter looks like: the next lines clear unfinished cases.
     requireApproval(sub(this.plan, "adapter") as Dict, this.stateDir, this.adapterPath);
@@ -5919,6 +5948,7 @@ export async function run(plan: JsonValue, outDir: string, resume = false, dryRu
       const [manifest] = readManifest(outDir);
       const started = manifest !== null && pyEq(get(manifest, "plan_sha256"), runner.planSha256) && cannotResume(manifest) === null;
       (started ? warnUnknownKeys : refuseUnknownKeys)(p);
+      if (!started || ignoresLetterCase(outDir)) refuseCaseTwins(p);
     }
     await runner.preflight();
     const report = dryRunReport(runner, planPath);
