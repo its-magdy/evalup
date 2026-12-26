@@ -55,6 +55,7 @@ deepeval, promptfoo, RELAI and evals-skills is [below](#neighbours).
 
 ## Quick start
 
+evalup is tested on macOS and Linux, [not on Windows or WSL](#prerequisites).
 You need Claude Code, Git (Claude Code clones the plugin with it) and
 [Bun](https://bun.sh) 1.4.3 or newer on `PATH` (`curl -fsSL
 https://bun.sh/install | bash`). Install the plugin from GitHub:
@@ -92,6 +93,9 @@ marketplace remove evalup`, which also uninstalls the plugin. Then start a new s
 
 ## Prerequisites
 
+- **macOS or Linux**, the supported platforms. CI runs the test suite on
+  macOS and on Ubuntu. It has no native Windows or WSL job, so neither is
+  tested.
 - **Claude Code** and **Git** (for the GitHub install)
 - **[Bun](https://bun.sh) 1.4.3+** on `PATH`: every evalup command runs on
   it, with nothing else to install (no Python: since 0.5.0 nothing evalup
