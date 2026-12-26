@@ -2472,9 +2472,12 @@ export function reportSealedFindings(rep: Report, counts: SealedCounts): void {
   }
 }
 
-/** The rubric a case pins, as written; null when it pins none. */
+/** The rubric a case pins, as written; null when it pins none. A conversation's is its final turn's, the one the judge
+ * pass reads when every turn ran: the top-level expect with `every_turn` copied in. A checkpoint's own pin is not
+ * looked up. */
 function rubricPin(case_: Dict): string | null {
-  const expect = get(case_, "expect");
+  const own = get(case_, "expect");
+  const expect = conversationTurns(case_) !== null ? overlayExpect(get(case_, "every_turn"), own)[0] : own;
   const answer = isDict(expect) ? get(expect, "answer") : null;
   const ref = isDict(answer) ? get(answer, "rubric") : null;
   return typeof ref === "string" && strip(ref) ? ref : null;

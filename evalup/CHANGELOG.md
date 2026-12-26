@@ -86,6 +86,13 @@ says when a release bumps it.
   a plan or cases file written by hand. **It is refused on Linux too**: rename
   one. A run already started there can still be resumed; on macOS its
   `--resume` is refused, so start a new run id. A sealed id is not printed.
+- **`validate-cases` checks a rubric pinned under a conversation's
+  `every_turn`** (part of #327). The judge pass reads that pin, but only one in
+  `expect` was looked up, so a missing rubric got no warning. It now gets what
+  a one-turn case gets: `rubric_missing`; `rubric_pin_stale` with `--rubrics`;
+  `rubrics_unchecked` when the file lists no rubrics. **A job that uses
+  `--strict` can start failing on these.** A pin that is right adds
+  nothing once the rubrics are listed or passed.
 - **Each case's `trace.json` holds its own trace, not a copy of the whole
   `otlp-file` store** (part of #327). A 43 MB store made a 5-case run 212 MB.
   The spans, their resource and their scope are kept, so no verdict changes;
