@@ -794,6 +794,13 @@ describe("TestTurnTree", () => {
     for (const turn of ["1", "2"]) {
       for (const name of run_cases.TURN_TRACE_FILES) assertTrue(isFile(join(caseDir, "turns", turn, name)));
     }
+    // #327: a turn's trace.json holds that turn's trace, not the store both came from.
+    for (const [turn, own, other] of [["1", TRACE, OTHER], ["2", OTHER, TRACE]] as const) {
+      const text = readFileSync(join(caseDir, "turns", turn, "trace.json"), "utf8");
+      assertIn(own, text);
+      assertNotIn(other, text);
+    }
+    assertEqual((await verify())[0], 0);
     unlinkSync(join(caseDir, "turns", "1", "trace.json"));
     const [rc, payload] = await verify();
     assertEqual(rc, 6);

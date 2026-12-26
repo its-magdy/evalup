@@ -275,8 +275,8 @@ under a cluster-robust correction, §12). So:
   the existing quiescence wait (6 s quiet, up to 30 s,
   `run_cases.ts` `wait_for_quiescence`) runs per turn when traces come from a
   store (`traces.source: response` has none), and each turn's tool and trajectory checks read only that
-  turn's trace. `collect_trace` copies the whole span store per turn, so each
-  `turns/<t>/trace.json` holds the full store; acceptable, and stated.
+  turn's trace. Each `turns/<t>/trace.json` holds that trace alone (#327),
+  or the whole store when `collect_trace` cannot separate it.
 - **One trace for the whole conversation.** Some instrumentations reuse one
   trace id across turns. When two turns of one attempt return the same trace
   id, per-turn attribution is impossible, so every trace-dependent layer of

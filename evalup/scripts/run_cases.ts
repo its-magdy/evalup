@@ -152,7 +152,7 @@ import {
 import * as re from "./_pyre.ts";
 import { checkWritable, loadReply, strictNumbers, unheld, wellFormed } from "./_reply.ts";
 import * as _sse from "./_sse.ts";
-import { untracedToolsNoteOf } from "./normalize_trace.ts";
+import { oneTrace, untracedToolsNoteOf } from "./normalize_trace.ts";
 import {
   PyDateTime,
   addSeconds,
@@ -3061,9 +3061,9 @@ export class Runner {
     return new PyDict<unknown>([["quiet", quiet], ["snapshot", snapshot], ["unsettled", unsettled]]);
   }
 
-  /** collect_trace: copy the store's bytes for this case and say whether it joined. A lone request (k = 1, or a
-   * conversation's turn) waits for its own trace up to max_wait_s, as settleStore does for k; a failed call
-   * (`answered` false) may never export one, so it waits only for quiet. */
+  /** collect_trace: copy this case's trace out of the store (oneTrace) and say whether it joined. A lone request
+   * (k = 1, or a conversation's turn) waits for its own trace up to max_wait_s, as settleStore does for k; a failed
+   * call (`answered` false) may never export one, so it waits only for quiet. */
   async collectTrace(caseDir: string, traceId: unknown, body: unknown = null, settled: Obj | null = null,
     answered = true): Promise<[boolean, string | null]> {
     if (pyEq(this.traceState.get("source"), RESPONSE_TRACE_SOURCE)) {
@@ -3096,7 +3096,7 @@ export class Runner {
     if (!spans.includes(tid)) {
       return [false, `trace ${tid} not in ${pyStr(shown)} after ${quiet ? "quiescence" : "max_wait_s"}`];
     }
-    atomicWrite(osPath.join(caseDir, "trace.json"), spans);
+    atomicWrite(osPath.join(caseDir, "trace.json"), oneTrace(spans, tid) ?? spans);
     return [true, null];
   }
 

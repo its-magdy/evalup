@@ -35,6 +35,12 @@ says when a release bumps it.
 - **`evalup --version` prints the plugin version and exits 0** (part of
   #327). It was an unknown command, exit 2. The line is the one every
   `evalup <command> --version` already prints.
+- **Each case's `trace.json` holds its own trace, not a copy of the whole
+  `otlp-file` store** (part of #327). A 43 MB store made a 5-case run 212 MB.
+  The spans, their resource and their scope are kept, so no verdict changes;
+  `trajectory.json`'s `spans_in_file` now counts what `trace.json` holds. The
+  store is still copied whole when a line in it cannot be read, or the case's
+  spans cannot be separated. Log records in the store are no longer copied.
 
 ### Changed
 

@@ -9,6 +9,7 @@ import { basename, dirname, join } from "node:path";
 import { type JsonValue, PyDict, compareCodePoints, dumps, get, loads } from "../scripts/_pyjson.ts";
 import { compile } from "../scripts/_pyre.ts";
 import { splitlines, strip } from "../scripts/_pystr.ts";
+import { oneTrace } from "../scripts/normalize_trace.ts";
 import {
   assertAlmostEqual, assertEqual, assertFalse, assertGreater, assertGreaterEqual, assertIn, assertIsNone,
   assertNotEqual, assertNotIn, assertTrue, show, subTests, toPy,
@@ -772,6 +773,72 @@ describe("TestTraceIdDiagnosability", () => {
     assertEqual(at(out, "status"), "incomplete");
     assertEqual(at(out, "checks", "spans_in_file"), 0);
     assertNotIn("trace_id_note", at(out, "checks"));
+  });
+});
+
+describe("TestOneTrace", () => {
+  // #327: the runner writes oneTrace(store) to trace.json where it wrote the store. main() must say the same of both,
+  // but for spans_in_file; where it could not, oneTrace is null and the runner writes the store.
+  const fx = new ScorerFixture();
+  const sp = (tid: string, id: string, extra = ""): string =>
+    `{"traceId":"${tid}","spanId":"${id}","startTimeUnixNano":"5","endTimeUnixNano":"9","attributes":[` +
+    `{"key":"gen_ai.operation.name","value":{"stringValue":"execute_tool"}},` +
+    `{"key":"gen_ai.tool.name","value":{"stringValue":"tool-${id}"}}${extra}]}`;
+  const result = (value: string): string => `,{"key":"gen_ai.tool.call.result","value":${value}}`;
+  const doc = (...spans: string[]): string => `{"resourceSpans":[{"scopeSpans":[{"spans":[${spans.join(",")}]}]}]}`;
+
+  test("test_the_normalizer_reads_the_same_trajectory_from_it", async () => {
+    const stores: [string, string, number][] = [
+      ["JSON Lines", [doc(sp("t1", "a"), sp("t2", "b")), doc(sp("t2", "c")), doc(sp("t1", "d"))].join("\n"), 2],
+      ["one document", doc(sp("t2", "b"), sp("t1", "a")), 1],
+      ["one indented document", JSON.stringify(JSON.parse(doc(sp("t2", "b"), sp("t1", "a"))), null, 2), 1],
+      ["a list of documents", `[${doc(sp("t2", "b"))},${doc(sp("t1", "a"))}]`, 1],
+      ["a span list left with one span", `[${sp("t2", "b")},${sp("t1", "a")}]`, 1],
+      ["one span per line", [sp("t1", "a"), sp("t2", "b")].join("\n"), 1],
+      ["an escaped trace id", doc(sp("\\u00741", "a"), sp("t1", "c"), sp("t2", "b")), 2],
+      ["a link to it, and a log record of it, elsewhere", [doc(sp("t1", "a")),
+        doc(`{"links":[{"traceId":"t1","spanId":"a"}],${sp("t2", "b").slice(1)}`),
+        '{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"traceId":"t1","spanId":"a"}]}]}]}'].join("\n"), 1],
+      ["one span id twice", [doc(sp("t1", "a")), doc(sp("t1", "a"), sp("t2", "b"))].join("\n"), 2],
+      ["escaped line separators", [doc(sp("t1", "a", result('{"stringValue":"x\\u2028y\\u0085z"}'))),
+        doc(sp("t1", "c"), sp("t2", "b"))].join("\n"), 2],
+      ["a lone surrogate", doc(sp("t1", "a", result('{"stringValue":"\\ud800"}')), sp("t2", "b")), 1],
+      ["an int64", doc(sp("t1", "a", result('{"intValue":9223372036854775807}')), sp("t2", "b")), 1],
+    ];
+    for (const [label, store, count] of stores) {
+      const kept = oneTrace(store, "t1");
+      if (kept === null) throw new Error(`${label}: not reduced`);
+      assertNotIn("tool-b", kept, label);
+      const outs: Payload[] = [];
+      for (const [name, text] of [["store.json", store], ["kept.json", kept]] as const) {
+        const path = join(fx.tmp, name);
+        writeFileSync(path, text);
+        const [rc, out, err] = await runScript("normalize_trace.py", path, "--trace-id", "t1");
+        assertEqual(rc, 0, `${label}: ${err}`);
+        assertEqual(at(out, "checks", "spans_for_trace"), count, label);
+        (at(out, "checks") as unknown as PyDict).delete("spans_in_file");
+        outs.push(out);
+      }
+      assertEqual(outs[1], outs[0], label);
+    }
+  });
+
+  test("test_a_store_it_cannot_reduce_safely_is_left_whole", () => {
+    const pair = doc(sp("t1", "a"), sp("t2", "b"));
+    for (const [label, store] of [
+      ["a torn last line", `${pair}\n${doc(sp("t1", "c")).slice(0, -5)}`],
+      ["a line that is not JSON", `${pair}\nnot json\n${pair}`],
+      ["a NaN in another trace", `${pair}\n${doc(sp("t2", "c", result('{"doubleValue":NaN}')))}`],
+      ["a shape the normalizer crashes on", `${pair}\n{"resourceSpans":5}`],
+      ["logs first, which makes it a span list", `{"resourceLogs":[]}\n${pair}`],
+      ["a float past the double range", doc(sp("t1", "a", result('{"doubleValue":1e999}')), sp("t2", "b"))],
+      ["a bare span of this trace after OTLP lines", `${pair}\n${sp("t1", "c")}`],
+      ["a span of this trace under the older key",
+        `${pair}\n${doc(sp("t1", "c")).replace("scopeSpans", "instrumentationLibrarySpans")}`],
+      ["no span of this trace", doc(sp("t2", "b"))],
+      ["this trace alone", doc(sp("t1", "a"))],
+      ["an empty store", ""],
+    ] as const) assertIsNone(oneTrace(store, "t1"), label);
   });
 });
 

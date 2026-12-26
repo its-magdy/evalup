@@ -50,16 +50,13 @@ Open question 2.
 `wait_for_quiescence` (L2318-2339) polls the store file's size and mtime until
 it is unchanged for `quiescence_ms`. With concurrent writers it never goes
 quiet: every call waits the full `max_wait_s`, and late spans become
-`infra_incomplete`. `collect_trace` also copies the **whole** store into
-`trace.json` (L2360-2365), so a concurrent run's file would hold other
-repeats' spans. A later phase needs:
+`infra_incomplete`. A later phase needs:
 
 - **Quiescence per trace id:** wait until this id's spans are present and
   the lines carrying it have not grown for `quiescence_ms`, capped by
   `max_wait_s`. A new completeness rule, so it needs evidence that it marks
   `infra_incomplete` no more often than the whole-store wait does serially.
-- **`trace.json` holds only this id's lines**, which changes serial runs'
-  artifact too, so it ships with the per-id wait.
+- **`trace.json` holding only this id's spans:** done for serial runs (#327).
 - Then a case's k repeats are sent together and each repeat's trace is
   awaited concurrently, so the case pays one quiescence window, not k: what
   #17 item 1 asked for. #17 item 1 closes as superseded then.
