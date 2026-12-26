@@ -133,6 +133,15 @@ says when a release bumps it.
 
 ### Fixed
 
+- **A request placeholder in `invocation.endpoint` is refused** (part of
+  #327). Nothing is filled in there, so `POST /chat/<session>` sent the app
+  that text on every call, and an app that answered anyway was scored.
+  `run-cases`, `--dry-run` and `--probe` now exit 3 before any request and
+  name the placeholder; `converse` refuses it too. Put the id in
+  `request_body`, or, if the app reads it from the URL, use a command that
+  builds the URL (`invocation.mode: exec`). `${REF}` and other paths work as
+  before. A run started with such an endpoint cannot be resumed. No verdict
+  changes, so no re-pin.
 - **`validate-cases` reports a pinned rubric that does not exist without
   `--rubrics`** (part of #327). It said nothing, with `--strict` too, though
   the judge pass leaves such a case unjudged. The pin is now looked up in the
