@@ -107,7 +107,7 @@ folder only; the rest of the state is versioned — to their `.gitignore`.
   declared any other way, or OOS metrics go unreported — and `--insecure-tls` for a self-signed local dev host
   (pre-flight otherwise exits 3, `CERTIFICATE_VERIFY_FAILED`). Never
   hand-edit the plan to change any of these. One plan carries one
-  `selecting_split` (§0: no `full` mode).
+  `selecting_split`.
 - **`paths.holdout_ledger`** is set for `holdout` (the `.jsonl` sidecar,
   `datasets/holdout-looks.jsonl`); **`paths.judge_calibration`** is set when
   `judge/calibration.json` exists. `judge.status: calibrated` alone does not
@@ -311,5 +311,4 @@ harness was not verified by that canary", never as a canary failure (exit 4).
 `claude -p ... --bare --plugin-dir` invocation, and the two checks that must
 precede trusting either — the session's exit code with `result.is_error`,
 then `system/init`'s plugin load:
-[references/ci-gate.md](references/ci-gate.md). Under
-that mode §2's cost prompt is skipped.
+[references/ci-gate.md](references/ci-gate.md).

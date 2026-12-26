@@ -47,8 +47,7 @@ the arguments (or the one `start` passed): **read and list only under it, its st
 location and the plugin.** An outside source (wiki, MCP server)
 needs the user's yes first (step 7). Files the user did not name — the parent
 directory, sibling folders, notes and logs beside the app — are out of scope
-even when they look relevant; a file the user names in the request is in
-scope.
+even when they look relevant; a file the user names is in scope.
 
 **Lean mode** — when `${CLAUDE_PLUGIN_ROOT}/skills/start/SKILL.md`'s first
 session sent you here: do steps 1–4 and 8 (plus step 5's one sentence on the
@@ -73,9 +72,9 @@ The three: `profile.yaml` (what the app is — fields in
 [references/profile-schema.md](references/profile-schema.md)), `adapter.yaml`
 (how to talk to it — fields in
 [references/adapter-contract.md](references/adapter-contract.md)), and
-`findings.md` (design gaps, often week one's most valuable output: create it
-with `evalup write-artifact` (see `--help`), then Edit it). The schemas
-say what a field means; this file, how to decide it from evidence.
+`findings.md` (design gaps: create it with `evalup write-artifact` (see
+`--help`), then Edit it). The schemas say what a field means; this file, how to
+decide it from evidence.
 
 ## Procedure
 
@@ -100,8 +99,7 @@ Cross-check three independent signals:
 
 The catalogue for all three, with a framework-signature grep, is [references/topology-detection.md](references/topology-detection.md).
 Record each signal's evidence under `architecture.detected_from`, so a human can
-audit why you said `router_executor` and not `multi_agent`. Disagreement between
-signals is itself a finding.
+audit the choice. Disagreement between signals is itself a finding.
 
 ### 3. Code archaeology (white-box)
 Read the code for: agent definitions and their system prompts (files, constants,
@@ -197,8 +195,7 @@ targets, tool lists, limits — may stay `verified: false` after a lean first
 session; the profile says which, and `generate` treats those as inferred.
 
 ### 5. Patch, don't assign homework
-For each gap found, OFFER to fix it now. It is the user's code, so before any
-edit:
+For each gap found, OFFER to fix it now. Before any edit:
 - After §4's approval (git runs commands a repository's config names), run
   `git -C <app> status --porcelain -- . ':(exclude).evalup'`: evalup's
   own state is not the user's work (an in-app `state_location` is the path
@@ -293,13 +290,11 @@ and their preconditions are profile-schema.md's `capability_matrix:` block —
 work down it and check each precondition against what steps 1–7 found.
 
 Three calls that block leaves to you:
-- The step 2 enum drives routing and trajectory mechanically, not by convention:
-  `single_llm` forces both off whatever else you found.
+- `single_llm` (step 2) forces routing and trajectory off whatever else you found.
 - Answer quality is always on. Latency comes from run results; pricing needs
   model and token usage in the trajectories and a declared price table.
 - `authz` enables *partly* when the id-leak preconditions or a persona config
   are missing (`forbidden_tools` needs neither) — enable it and name the
   degradation in `blocked_by`, rather than calling the layer off.
 
-Never leave a layer off without a `blocked_by`. `run` reads this matrix, and an
-unnamed blocker reaches the user as an unexplained `unscorable`.
+`run` reads this matrix: an unnamed blocker reaches the user as an unexplained `unscorable`.
