@@ -1,11 +1,13 @@
 // support/proc.ts: the argv builders, run/start/runSync as subprocess gave them, and the property the module exists
 // for: a child started with `run` reaches an app in this process.
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HttpApp } from "./http.ts";
-import { BUN, SCRIPTS, TimeoutExpired, bunArgv, cli, decodeText, reapAll, run, start, useCleanups } from "./proc.ts";
+import {
+  BUN, SCRIPTS, TimeoutExpired, bunArgv, cli, decodeText, feedStdin, reapAll, run, start, useCleanups,
+} from "./proc.ts";
 
 /** argv for a Bun one-liner. */
 const js = (code: string): string[] => [BUN, "-e", code];
@@ -115,6 +117,77 @@ describe("run", () => {
       expect(p.stdout).toBe("hi");
     } finally {
       await app.close();
+    }
+  });
+});
+
+describe("input the child does not read (#363)", () => {
+  // Past the pipe's buffer, so the write is still pending when the child exits: nearly every run meets EPIPE.
+  const big = "x".repeat(1_000_000);
+
+  test("a child that exits without reading its stdin", async () => {
+    for (let i = 0; i < 60; i++) expect((await run(["/usr/bin/true"], { input: big })).code).toBe(0);
+  });
+
+  test("its exit code and all its output still arrive", async () => {
+    const p = await run(["/bin/sh", "-c", "head -c 3; echo refused >&2; exit 2"], { input: big });
+    expect(p).toMatchObject({ code: 2, stdout: "xxx", stderr: "refused\n" });
+  });
+
+  test("a child that does read it gets every byte", async () => {
+    expect((await run(["/bin/cat"], { input: big })).stdout === big).toBe(true);
+  });
+
+  test("feedStdin ignores EPIPE alone, from write and from end, thrown or rejected", async () => {
+    const failing = (code: string) => Object.assign(new Error(`${code}: made up`), { code });
+    const outcome = async (write: () => number | Promise<number>, end: () => number | Promise<number>) => {
+      let ended = false;
+      const sink = { write, end: () => ((ended = true), end()) };
+      const err = await feedStdin(sink, new Uint8Array(1)).then(() => null, (e: { code: string }) => e.code);
+      expect(ended).toBe(true); // stdin is closed whatever the write did
+      return err;
+    };
+    const ok = () => 1;
+    const rejects = (code: string) => () => Promise.reject(failing(code));
+    const throws = (code: string) => () => {
+      throw failing(code);
+    };
+    for (const fail of [rejects, throws]) {
+      expect(await outcome(fail("EPIPE"), fail("EPIPE"))).toBeNull();
+      expect(await outcome(fail("EIO"), ok)).toBe("EIO");
+      expect(await outcome(ok, fail("EIO"))).toBe("EIO");
+      expect(await outcome(fail("EPIPE"), fail("EIO"))).toBe("EIO");
+    }
+  });
+
+  test("another write error fails the test that is running", async () => {
+    // A test run of its own, whose child's stdin fails with the given code.
+    const dir = mkdtempSync(join(tmpdir(), "evalup-proc-"));
+    try {
+      const file = join(dir, "inner.test.ts");
+      writeFileSync(file, `
+import { expect, test } from "bun:test";
+import { run } from ${JSON.stringify(join(import.meta.dir, "proc.ts"))};
+const spawn = Bun.spawn;
+Bun.spawn = (argv, opts) => {
+  const proc = spawn(argv, opts);
+  const write = () => Promise.reject(Object.assign(new Error("made up"), { code: process.env.WRITE_ERROR }));
+  return new Proxy(proc, { get: (t, k) => (k === "stdin" ? { write, end: () => t.stdin.end() } : Reflect.get(t, k, t)) });
+};
+test("inner", async () => {
+  expect((await run(["/bin/cat"], { input: "x" })).code).toBe(0);
+});
+`);
+      const inner = (code: string) => run([BUN, "test", file], { cwd: dir, env: { WRITE_ERROR: code, FORCE_COLOR: null }, timeoutS: 20 });
+      const eio = await inner("EIO");
+      expect(eio.stderr).toContain('code: "EIO"');
+      expect(eio.stderr).toContain("(fail) inner");
+      expect(eio.code).toBe(1);
+      const epipe = await inner("EPIPE");
+      expect(epipe.stderr).toContain("1 pass");
+      expect(epipe.code).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
