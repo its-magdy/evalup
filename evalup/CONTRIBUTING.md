@@ -251,7 +251,8 @@ Run them anyway: CI checks only what a PR has pushed.
   allowed. So discover and run Write a draft and hand it to the script,
   whose `--help` is the one place the steps and the fallback (the full text
   in the final message) are written; later changes are Edits. It writes
-  `findings.md` and `reports/**/*.md` inside a real state location only, and
+  `findings.md`, `reports/**/*.md` and optimize's
+  `candidates/<id>/{reflection,outcome}.md` inside a real state location only, and
   `--move` deletes only a regular file under `<state>/drafts/`, so a
   pre-approved call cannot touch a run's records, a repository's `CLAUDE.md`
   or anything outside the state. `tests-ts/plugin_layout.test.ts` pins both call sites.
