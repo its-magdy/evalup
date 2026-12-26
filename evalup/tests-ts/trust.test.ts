@@ -311,6 +311,7 @@ describe("what was approved is what runs", () => {
       ["never-live to a ref", (a) => setIn(a, "tools", 0, "side_effects", "${EVAL_USER_ID}")],
       ["a misspelled side_effects", (a) => setIn(a, "tools", 0, "side_effects", "never_live")],
       ["a never-live tool renamed", (a) => setIn(a, "tools", 0, "name", "send_mail")],
+      ["its name as a mapping", (a) => setIn(a, "tools", 0, "name", pd({ send_email: "send_email" }))],
       ["a never-live tool removed", (a) => void tools(a).shift()],
       ["the unnamed one removed", (a) => void tools(a).pop()],
       ["every tool removed", (a) => a.delete("tools")],
@@ -370,9 +371,14 @@ describe("what was approved is what runs", () => {
     for (const name of [undefined, null, 5, []]) expect(protection({ kind: "" }, [never(name)])).toBe('environment.kind "" | never-live tools (with no name)');
     expect(protection({ kind: "is not set" }, [never("(with no name)"), never("a b"), never("")])).toBe(
       'environment.kind "is not set" | never-live tools "" "(with no name)" "a b"');
+    // What the runner reads differently looks different: it resolves a ref in text, never one in a key or one that is
+    // a ref only once U+212A is normalized to K.
+    expect(["${TOOK}", { "${TOOK}": "${TOOK}" }, "${TOO\u212a}"].map((name) => protection({ kind: "live" }, [never(name)]))).toEqual([
+      "environment.kind live | never-live tools ${TOOK}", "environment.kind live | never-live tools (key ${TOOK})",
+      'environment.kind live | never-live tools "${TOO\\u212a}"']);
     const forged = 'x"; state /evil; no never-live tools';
     expect(protection({ kind: `mocked${forged}` }, [never(forged), never("\u202elive\n")])).toBe(
-      'environment.kind "mockedx\\"; state /evil; no never-live tools" | never-live tools "x\\"; state /evil; no never-live tools" "\\u202elive\\n"');
+      'environment.kind "mockedx\\"; state /evil; no never-live tools" | never-live tools "\\u202elive\\n" "x\\"; state /evil; no never-live tools"');
   });
 
   test("an approval is one project's: the same adapter elsewhere asks", async () => {
