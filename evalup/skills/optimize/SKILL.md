@@ -314,7 +314,7 @@ reports/<run-id>`.
    - Before the edit: `evalup candidate begin --state-dir <state> --app
      <app> --id <id> <path>...`, every surface file you will touch. It
      copies each to `candidates/<id>/before/` with its sha256, and refuses
-     an id already begun, or a file still holding another candidate's
+     an id already begun or decided, or a file still holding another candidate's
      undecided edit (that would snapshot the edit as the original).
    - Revert is `evalup candidate revert --state-dir <state> --app <app>
      --id <id>`: it restores the copies, checks each sha256 and names the

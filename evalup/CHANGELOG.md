@@ -423,6 +423,10 @@ says when a release bumps it.
   two names in `candidates/<id>/`, spelled with no `..` and no symlink on the
   way. The candidate's records (`before/`, `before.json`, `diff.patch`,
   `holdout-gate.json`) and every other file there are still refused.
+- **`candidate begin` refuses an id whose folder already holds an
+  `outcome.md`**. A leftover one made the new candidate count as decided before
+  its edit was made, so the next `begin` recorded that unproven edit as the
+  original. It now exits 2 with nothing written: use a new `--id`.
 - **The first session no longer reads as a pass when it is not one** (#313).
   - `evalup gate` led with "PASS" when failures were all on cases that do not
     gate yet. It now says `NOT GATING YET: 3 of 5 scored case(s) failed`
