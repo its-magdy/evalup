@@ -89,8 +89,7 @@ const DESCRIPTION = [
   "      diff of each snapshot against the file now) and records each file's",
   "      post-edit sha256. Refused when nothing changed, and once the candidate",
   "      has its outcome.md, unless the files still hold the edit it diffed: a",
-  "      new edit would count as decided, and the next candidate would record it",
-  "      as the original.",
+  "      new edit is a new candidate's, begun before that edit is made.",
   "  evalup candidate revert --state-dir <state> --app <app> --id <id>",
   "      Restores every file from its snapshot (a deleted one is recreated),",
   "      then checks its sha256 equals the recorded one, and names the files it",
@@ -550,10 +549,10 @@ export function cmdDiff(a: Args): number {
   }
   // openOn takes a decided candidate's edit for settled, so one made since must not go on its record.
   if (!sameEdit && osPath.isfile(osPath.join(cdir, OUTCOME))) {
-    die(`refused: ${osPath.join(cdir, OUTCOME)} exists, so candidate ${pyRepr(a.id)} is decided, and the app's files do not hold ` +
-      "the edit on its record. A new edit recorded here would count as decided too, and the next candidate would record it as " +
-      "the original. Nothing written. If the files hold a new edit, take it out, run `evalup candidate begin` with a new --id, " +
-      "then make it again");
+    die(`refused: ${osPath.join(cdir, OUTCOME)} exists, so candidate ${pyRepr(a.id)} is decided, and the app's files hold a ` +
+      "change its record does not have as the decided one. Nothing written. If it is another candidate's edit, give that --id. " +
+      `If it is a new edit, take it out by hand (reverting ${pyRepr(a.id)} would undo more than that), run \`evalup candidate ` +
+      "begin` with a new --id, then make it again: a candidate begun over it would record it as the original");
   }
   const patch = osPath.join(cdir, "diff.patch");
   writeBytesAtomic(patch, utf8Encode(chunks.join("")));
