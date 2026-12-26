@@ -59,6 +59,44 @@ describe("TestExitContract", () => {
     assertEqual(at(out, "findings", 0, "severity"), "ERROR");
   });
 
+  // #327: `findings` puts every ERROR before every WARN, each group in the order it was found. Under --strict the
+  // promoted WARNs are ERRORs like the rest, so only the ones it leaves a WARN (schema_version_missing) go last.
+  test("test_errors_come_before_warnings_in_the_order_found", async () => {
+    const versionless = goodCase("c-four", { test_type: "NOPE" });
+    versionless.delete("schema_version");
+    const cases = [
+      goodCase("c-one", { no_op_expectation: "pass" }),
+      goodCase("c-two", { test_type: "NOPE" }),
+      versionless,
+      goodCase("c-three", { no_op_expectation: "pass", test_type: "NOPE" }),
+    ];
+    const rows = (out: JsonValue | null): unknown[] =>
+      findingsOf(out).map((f) => [f.get("case_id"), f.get("severity"), f.get("code")]);
+    const argv = ["--adapter", fx.writeJson("adapter.json", pd({ schema_version: 1, basurl: "x" }))];
+    const [rc, out] = await fx.validate(cases, ...argv);
+    assertEqual(rows(out), [
+      ["c-two", "ERROR", "bad_test_type"],
+      ["c-four", "ERROR", "bad_test_type"],
+      ["c-three", "ERROR", "bad_test_type"],
+      [null, "ERROR", "unknown_key"],
+      ["c-one", "WARN", "no_op_pass"],
+      ["c-three", "WARN", "no_op_pass"],
+      ["c-four", "WARN", "schema_version_missing"],
+    ]);
+    assertEqual([rc, at(out, "error_count"), at(out, "warn_count")], [1, 4, 3]);
+    const [strictRc, strict] = await fx.validate(cases, "--strict", ...argv);
+    assertEqual(rows(strict), [
+      ["c-one", "ERROR", "no_op_pass"],
+      ["c-two", "ERROR", "bad_test_type"],
+      ["c-four", "ERROR", "bad_test_type"],
+      ["c-three", "ERROR", "bad_test_type"],
+      ["c-three", "ERROR", "no_op_pass"],
+      [null, "ERROR", "unknown_key"],
+      ["c-four", "WARN", "schema_version_missing"],
+    ]);
+    assertEqual([strictRc, at(strict, "error_count"), at(strict, "warn_count")], [1, 6, 1]);
+  });
+
   test("test_strict_on_a_clean_suite_still_exits_0", async () => {
     assertEqual((await fx.validate([goodCase()], "--strict"))[0], 0);
   });

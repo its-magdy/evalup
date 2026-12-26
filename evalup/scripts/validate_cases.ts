@@ -3124,7 +3124,10 @@ export function main(argv: string[]): number {
     // Absent without --profile, like label_fixes_open without --manifest.
     summary.set("traceability", traceability);
   }
-  const errors = rep.findings.filter((f) => f.get("severity") === "ERROR").length;
+  // #327: every ERROR before every WARN, each group in the order found, so a long list of WARNs cannot bury one.
+  const isError = (f: Dict): boolean => f.get("severity") === "ERROR";
+  const errors = rep.findings.filter(isError);
+  const warnings = rep.findings.filter((f) => !isError(f));
   printStdout(
     dumps(
       pyDict<JsonValue>({
@@ -3132,9 +3135,9 @@ export function main(argv: string[]): number {
         strict,
         capabilities_checked: truthy(capabilities),
         summary,
-        findings: rep.findings,
-        error_count: errors,
-        warn_count: rep.findings.length - errors,
+        findings: [...errors, ...warnings],
+        error_count: errors.length,
+        warn_count: warnings.length,
       }),
       { indent: 2 },
     ),
