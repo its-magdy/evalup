@@ -152,7 +152,7 @@ describe("TestRuleSelfTest", () => {
     });
     const [, findings] = await lint({ check: { must_not_contain: ["/has been shipped/i"] }, self_test: samples });
     assertEqual(findings.map((f) => [f.code, f.severity]),
-      [["regex_flag_suffix", "WARN"], ["rule_self_test_unscorable", "ERROR"]]);
+      [["rule_self_test_unscorable", "ERROR"], ["regex_flag_suffix", "WARN"]]);
   });
 
   test("test_a_regex_that_times_out_is_an_error_and_is_tried_once", async () => {

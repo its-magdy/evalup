@@ -190,6 +190,11 @@ says when a release bumps it.
   builds the URL (`invocation.mode: exec`). `${REF}` and other paths work as
   before. A run started with such an endpoint cannot be resumed. No verdict
   changes, so no re-pin.
+- **`validate-cases` lists errors before warnings** (part of #327). They came in
+  the order the checks run, so a long list of warnings could sit above the one
+  finding that fails the suite. Each group keeps its order. The findings, the
+  counts, the JSON's keys and the exit codes are unchanged, with and without
+  `--strict`.
 - **`validate-cases` reports a pinned rubric that does not exist without
   `--rubrics`** (part of #327). It said nothing, with `--strict` too, though
   the judge pass leaves such a case unjudged. The pin is now looked up in the
