@@ -323,8 +323,9 @@ function parseSpans(text: string, path: string, fail: Fail): JsonValue {
 
 /** The part of a span store that main() reads for one trace, for the runner's per-case copy (#327): one OTLP document
  * holding that trace's spans in the store's order, each under its own resource and scope. Null means copy the store
- * as it is: nothing in it can be left out, or leaving something out could change what main() says of it. That is a
- * store with a line or a shape it cannot read (#299), or with no span of this trace. */
+ * as it is: nothing in it can be left out, or leaving something out could change what main() says of it or lose a
+ * span. That is a store with a line or a shape it cannot read (#299), with no span of this trace, or with one where
+ * main() does not look. */
 export function oneTrace(store: string, traceId: string): string | null {
   try {
     const raw = parseSpans(store, "store", (message) => {
@@ -333,6 +334,12 @@ export function oneTrace(store: string, traceId: string): string | null {
     const all = flattenOtlp(raw);
     const mine = new Set(all.filter((s) => pyEq(pyGet(s, "traceId"), traceId)));
     if (mine.size === 0 || mine.size === all.length) return null;
+    // A span of this trace where flattenOtlp does not look (a bare span after OTLP lines, the older
+    // instrumentationLibrarySpans) is evidence main() ignores. A span link or a log record has no start time.
+    const strays = (v: JsonValue): boolean => Array.isArray(v) ? v.some(strays)
+      : isDict(v) && !mine.has(v) && ((v.has("startTimeUnixNano") && pyEq(pyGet(v, "traceId"), traceId)) ||
+        [...(v as Dict).values()].some(strays));
+    if (strays(raw)) return null;
     const keep = (v: JsonValue): JsonValue[] => pyIter(v).filter((s) => mine.has(s as unknown as Dict));
     let doc: JsonValue = keep(raw); // a raw span list
     if (doc.length === 0) {

@@ -265,15 +265,16 @@ describe("TestSettleStore", () => {
     try {
       write(spans, A, B);
       const settled = await runner.settleStore([record(A), record(B)]) as Obj;
-      const before = readFileSync(spans, "utf8");
       expect(settled.get("quiet")).toBe(true);
+      // Read again, this torn line would be in each trace.json: a store with one is copied whole.
       fs.appendFileSync(spans, '{"resourceSpans": [');
       for (const traceId of [A, B]) {
         const caseDir = join(tmp, traceId.slice(0, 4));
         mkdirSync(caseDir, { recursive: true });
         const [joined] = await runner.collectTrace(caseDir, traceId, null, settled);
         expect(joined).toBe(true);
-        expect(readFileSync(join(caseDir, "trace.json"), "utf8")).toBe(before);
+        expect(dumps(loads(readFileSync(join(caseDir, "trace.json"), "utf8"))))
+          .toBe(dumps(otlp([span(traceId, "aaaaaaaaaaaaaaa1", "invoke_agent", "units")])));
       }
     } finally {
       rmSync(tmp, { recursive: true, force: true });
