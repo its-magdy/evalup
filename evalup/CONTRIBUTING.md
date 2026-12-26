@@ -237,6 +237,10 @@ Run them anyway: CI checks only what a PR has pushed.
   way for an adapter or a plan to start something, or to choose where a request
   goes, belongs in `_trust.reach`; that is also why a plan's
   `paths.scripts_dir` must be the runner's own directory.
+  The line always says `environment.kind` and the never-live tools, or that
+  there are none (#398): were they said only when present, an approval given
+  without them would still match once they were removed. `; state <dir>`
+  stays its last part, since `find-state` reads it back from the end.
   `make-plan` starts git only for an approved adapter, since a repository's
   own config names commands git runs. `tests-ts/trust.test.ts` holds all of it.
 - **A file under the state location is the project's word, not evalup's.** A

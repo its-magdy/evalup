@@ -25,6 +25,24 @@ says when a release bumps it.
 
 ## [Unreleased]
 
+### Breaking
+
+- **Every adapter must be approved once more after the upgrade** (#398). The
+  text you approve now also names `environment.kind` and the `never-live`
+  tools, or says there are none. Until you approve it, `run-cases`, its
+  `--probe` and `converse` stop with exit 3 and print the command to run, as
+  for a new adapter. **CI and headless runs with `EVALUP_TRUST_ADAPTER=1` are
+  unaffected.** No verdict changes, so no baseline needs a re-pin.
+  - Before, changing `live-readonly` to `mocked`, or a tool from `never-live`
+    to `safe-live`, in an approved adapter turned the protection off and
+    evalup did not ask again. Now it asks, and sends nothing until you answer.
+    Adding, removing or renaming a `never-live` tool asks too. Reordering
+    tools, or editing one that is not `never-live`, does not.
+  - A `${VAR}` in the kind, a tool's name or its `side_effects` is shown as
+    written, so a new value of the variable does not ask again.
+  - At a terminal, `evalup-trust` no longer breaks a quoted value that holds
+    `; ` into rows that look like separate parts.
+
 ### Fixed
 
 - **Non-text `environment.kind` is refused at pre-flight (exit 3)** (#333).

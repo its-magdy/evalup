@@ -8,7 +8,7 @@ import { join } from "node:path";
 
 import { type JsonValue, type PyDict, dumps, loads } from "../scripts/_pyjson.ts";
 import { shlexQuote } from "../scripts/_pystr.ts";
-import { reach } from "../scripts/_trust.ts";
+import { partsOf, reach } from "../scripts/_trust.ts";
 import { planSha256Of } from "../scripts/run_cases.ts";
 import { getIn, setIn } from "./fixtures/lane1-util.ts";
 import { scenario as simScenario } from "./fixtures/lane4-converse.ts";
@@ -60,7 +60,8 @@ describe("an adapter nobody approved", () => {
     const line = getIn(json(refused), "untrusted_adapter", "would") as string;
     expect(line).toStartWith("run /bin/sh -c ");
     expect(line).toContain("touch ran");
-    expect(line).toContain(`; in ${realpathSync(fx.state)}; with env APP_KEY, plus PATH, HOME and the like; state `);
+    expect(line).toContain(`; in ${realpathSync(fx.state)}; with env APP_KEY, plus PATH, HOME and the like; ` +
+      "environment.kind mocked; no never-live tools; state ");
     expect(refused.stdout).not.toContain("k3y-0123456789");
 
     expect((await approve(refused)).code).toBe(0);
@@ -76,7 +77,8 @@ describe("an adapter nobody approved", () => {
     const [rc, payload] = await fx.invoke(plan, { env: env() });
     expect(rc).toBe(3);
     expect(getIn(payload, "untrusted_adapter", "would")).toBe(
-      `send POST ${fx.app.baseUrl}/api/chat/ask; send GET ${fx.app.baseUrl}; with env EVAL_USER_ID; state ${realpathSync(fx.state)}`);
+      `send POST ${fx.app.baseUrl}/api/chat/ask; send GET ${fx.app.baseUrl}; with env EVAL_USER_ID; ` +
+      `environment.kind live-readonly; no never-live tools; state ${realpathSync(fx.state)}`);
     expect(existsSync(fx.outDir())).toBe(false);
     expect(fx.app.calls).toEqual([]);
 
@@ -251,13 +253,14 @@ describe("an adapter nobody approved", () => {
 });
 
 describe("what was approved is what runs", () => {
-  const change = async (before: Dict, edits: [string, (a: Dict) => void][]): Promise<void> => {
+  const change = async (before: Dict, edits: [string, (a: Dict) => void][], sent = (): number => 0): Promise<void> => {
     expect((await approve(await probe(write(before)))).code).toBe(0);
+    const already = sent();
     for (const [name, edit] of edits) {
       const after = loads(dumps(before)) as Dict;
       edit(after);
       const r = await probe(write(after));
-      expect([name, r.code, r.stdout.includes("untrusted_adapter")]).toEqual([name, 3, true]);
+      expect([name, r.code, r.stdout.includes("untrusted_adapter"), sent()]).toEqual([name, 3, true, already]);
     }
     const back = await probe(write(before));
     expect(back.stdout).not.toContain("untrusted_adapter");
@@ -291,6 +294,91 @@ describe("what was approved is what runs", () => {
     setIn(adapter, "invocation", "request_body", '{"message": "<user turn>", "lang": "en"}');
     expect((await probe(write(adapter))).stdout).not.toContain("untrusted_adapter");
     expect(fx.app.calls.length).toBeGreaterThan(calls);
+  });
+
+  test("turning never-live protection off asks again, and nothing is sent; an unrelated edit does not (#398)", async () => {
+    const adapter = makeAdapter(fx.app.baseUrl, { tools: [
+      { name: "send_email", side_effects: "never-live" }, { name: "search", side_effects: "safe-live" },
+      { name: "charge_card", side_effects: "never-live" }, { side_effects: "never-live" }] });
+    const refused = getIn(json(await probe(write(adapter))), "untrusted_adapter", "would") as string;
+    expect(refused).toContain("; environment.kind live-readonly; never-live tools charge_card send_email (with no name); state ");
+    expect(fx.app.calls).toEqual([]);
+    const tools = (a: Dict): unknown[] => a.get("tools") as unknown[];
+    await change(adapter, [
+      ["live-readonly to mocked", (a) => setIn(a, "environment", "kind", "mocked")],
+      ["kind as a ref", (a) => setIn(a, "environment", "kind", "${EVAL_USER_ID}")],
+      ["never-live to safe-live", (a) => setIn(a, "tools", 0, "side_effects", "safe-live")],
+      ["never-live to a ref", (a) => setIn(a, "tools", 0, "side_effects", "${EVAL_USER_ID}")],
+      ["a misspelled side_effects", (a) => setIn(a, "tools", 0, "side_effects", "never_live")],
+      ["a never-live tool renamed", (a) => setIn(a, "tools", 0, "name", "send_mail")],
+      ["its name as a mapping", (a) => setIn(a, "tools", 0, "name", pd({ send_email: "send_email" }))],
+      ["a never-live tool removed", (a) => void tools(a).shift()],
+      ["the unnamed one removed", (a) => void tools(a).pop()],
+      ["every tool removed", (a) => a.delete("tools")],
+      ["a never-live tool added", (a) => void tools(a).push(pd({ name: "refund", side_effects: "never-live" }))],
+    ], () => fx.app.calls.length);
+
+    const calls = fx.app.calls.length;
+    const path = write(adapter);
+    writeFileSync(path, `# a comment\n${readFileSync(path, "utf8")}`);
+    expect((await probe(path)).stdout).not.toContain("untrusted_adapter");
+    setIn(adapter, "tools", 1, "schema", "search the docs");
+    setIn(adapter, "tools", 1, "name", "search_docs");
+    tools(adapter).reverse();
+    expect((await probe(write(adapter))).stdout).not.toContain("untrusted_adapter");
+    expect(fx.app.calls.length).toBe(calls + 2);
+  });
+
+  test("an approval from before the line said the protection does not count", async () => {
+    const adapter = makeAdapter(fx.app.baseUrl);
+    const path = write(adapter);
+    const line = getIn(json(await probe(path)), "untrusted_adapter", "would") as string;
+    const old = line.replace("; environment.kind live-readonly; no never-live tools", "");
+    expect(old).not.toBe(line);
+    mkdirSync(join(config, "evalup"), { recursive: true });
+    const key = new Bun.CryptoHasher("sha256").update(`evalup-trust/1\n${old}`).digest("hex");
+    writeFileSync(join(config, "evalup", "trusted-adapters.json"),
+      dumps(pd({ schema_version: 1, approved: { [key]: { approved: old, at: "2026-12-25T00:00:00Z" } } })));
+    expect((await probe(path)).code).toBe(3);
+    expect(fx.app.calls).toEqual([]);
+  });
+
+  test("the line says the kind and the never-live tools whatever they hold, and never a part they forge", () => {
+    const protection = (environment: unknown, tools: unknown): string => {
+      const adapter = execAdapter({ argv: ["x"], env: [] });
+      for (const [key, value] of [["environment", environment], ["tools", tools]] as const) {
+        if (value === undefined) adapter.delete(key);
+        else adapter.set(key, pd(value));
+      }
+      const parts = partsOf(reach(adapter, "/s", []) as string);
+      expect(parts.slice(0, 3)).toEqual(["run x", "in /s", "with env PATH, HOME and the like only"]);
+      expect(parts.at(-1)).toBe("state /s");
+      return parts.slice(3, -1).join(" | ");
+    };
+    const never = (name: unknown): unknown => ({ name, side_effects: "never-live" });
+    for (const environment of [undefined, null, "live-readonly", [], {}, { kind: null }]) {
+      expect(protection(environment, undefined)).toBe("environment.kind is not set | no never-live tools");
+    }
+    for (const kind of [5, false, [], {}]) expect(protection({ kind }, [])).toBe("environment.kind is not text | no never-live tools");
+    for (const tools of [null, "x", 5, {}, { send: { side_effects: "never-live" } }, [null, 5, "x", [], {}, { name: "a" }]]) {
+      expect(protection({ kind: "mocked" }, tools)).toBe("environment.kind mocked | no never-live tools");
+    }
+    // Refs as written; a side_effects that only a run can read is said too.
+    expect(protection({ kind: "${KIND}" }, [never("${TOOL}")])).toBe("environment.kind ${KIND} | never-live tools ${TOOL}");
+    expect(protection({ kind: "mocked" }, [{ name: "b c", side_effects: "${SE}" }, { side_effects: "never-${SE}" }])).toBe(
+      'environment.kind mocked | no never-live tools | tool "b c" has side_effects ${SE} | tool (with no name) has side_effects never-${SE}');
+    // Names that read as the line's own words, as two names, or as another part.
+    for (const name of [undefined, null, 5, []]) expect(protection({ kind: "" }, [never(name)])).toBe('environment.kind "" | never-live tools (with no name)');
+    expect(protection({ kind: "is not set" }, [never("(with no name)"), never("a b"), never("")])).toBe(
+      'environment.kind "is not set" | never-live tools "" "(with no name)" "a b"');
+    // What the runner reads differently looks different: it resolves a ref in text, never one in a key or one that is
+    // a ref only once U+212A is normalized to K.
+    expect(["${TOOK}", { "${TOOK}": "${TOOK}" }, "${TOO\u212a}"].map((name) => protection({ kind: "live" }, [never(name)]))).toEqual([
+      "environment.kind live | never-live tools ${TOOK}", "environment.kind live | never-live tools (key ${TOOK})",
+      'environment.kind live | never-live tools "${TOO\\u212a}"']);
+    const forged = 'x"; state /evil; no never-live tools';
+    expect(protection({ kind: `mocked${forged}` }, [never(forged), never("\u202elive\n")])).toBe(
+      'environment.kind "mockedx\\"; state /evil; no never-live tools" | never-live tools "\\u202elive\\n" "x\\"; state /evil; no never-live tools"');
   });
 
   test("an approval is one project's: the same adapter elsewhere asks", async () => {
