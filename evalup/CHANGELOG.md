@@ -439,6 +439,11 @@ says when a release bumps it.
   of them are named file by file, and the message says so. Every other run
   verifies as before, with the same messages.
 
+- **`run-cases --verify` refuses a repeat's negative `turns_sent`**. It read the
+  number as 0, so a conversation's repeat whose turns were gone verified (exit 0).
+  It now exits 6 with "turns_sent is -3, not a count", as it already did for the
+  case's own count. Only a damaged or hand-edited `verdict.json` holds one.
+
 - **`stats` and `score-cost` work past 1,000 cases** (#349). `evalup stats`
   stopped with an `OverflowError` once about 1,024 cases changed verdict, and
   `score-cost --baseline` from about 1,026 paired cases. Both now give the

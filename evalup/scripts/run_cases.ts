@@ -4980,11 +4980,11 @@ export function checkTurnTree(caseDir: string, verdict: unknown, shown: string):
     }
   }
   for (const [turnsDir, count, label, traces] of trees) {
-    if (!isInt(count)) {
+    if (!isInt(count) || count < 0) {
       problems.push(`${label} (turns_sent is ${pyRepr(count)}, not a count)`);
       continue;
     }
-    const expected = Math.max(0, Number(count));
+    const expected = Number(count);
     const found = turnNumbers(turnsDir);
     // `count` is the file's claim, so what is on disk bounds the walk: every turn, unless more than the cap are missing.
     const walked = Math.min(expected, found.length + MISSING_TURNS_LISTED);
