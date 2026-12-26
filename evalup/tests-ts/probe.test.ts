@@ -477,6 +477,16 @@ describe("TestVerdictOfTheProbe", () => {
     assertEqual(at(report, "response", "status"), 500);
   });
 
+  test("a placeholder in the endpoint sends nothing; angle brackets that are none still go out (#327)", async () => {
+    const probeAt = (endpoint: string) => fx.probe(fx.writeAdapter(makeAdapter(fx.app.baseUrl, { invocation: { endpoint } })));
+    const [rc, report] = await probeAt("POST /chat/<session>");
+    assertEqual(rc, 3);
+    assertIn("adapter.invocation.endpoint contains <session>", at(report, "error"));
+    assertEqual(fx.app.calls, []);
+    await probeAt("POST /chat/<id>/uuid?session=1");
+    assertEqual(fx.app.calls.map((c) => c.path), ["/chat/<id>/uuid?session=1"]);
+  });
+
   test("test_a_converted_json_wrapper_is_accepted", async () => {
     const adapter = makeAdapter(fx.app.baseUrl, { invocation: { response_body: '{"reply": "<answer>"}' } });
     const path = fx.writeAdapter({ adapter, cases: [] }, "converted.json");

@@ -425,6 +425,23 @@ describe("TestPreflight", () => {
     assertNotIn("tok-s3cret", proc.stdout + proc.stderr);
   });
 
+  test("a request placeholder in the endpoint is refused, not sent as written (#327)", async () => {
+    const paths = (tsConst("REQUEST_PLACEHOLDERS") as string[]).map((marker) => [marker, `/chat/${marker}`]);
+    paths.push(["<uuid>", "/chat?sid=x-<uuid>&v=1"], ["<session>", "/c/${CHAT_PATH}"]);
+    await subTests(([, path]) => `path=${path}`, paths, async ([marker, path]) => {
+      const plan = makePlan(fx.state, fx.app.baseUrl);
+      setIn(plan, "adapter", "invocation", "endpoint", `POST ${path}`);
+      for (const extraArgv of [[], ["--dry-run"]]) {
+        const [rc, payload, proc] = await fx.invoke(plan, { extraArgv, env: { CHAT_PATH: "tok-s3cret/<session>" } });
+        assertEqual(rc, 3, proc.stdout + proc.stderr);
+        assertIn(`adapter.invocation.endpoint contains ${marker}`, getIn(payload, "error"));
+        assertNotIn("tok-s3cret", proc.stdout + proc.stderr);
+        assertEqual(fx.app.calls, []);
+        assertFalse(existsSync(fx.outDir()));
+      }
+    });
+  });
+
   test("test_base_url_must_be_http_or_https", async () => {
     // urlopen also reads file://, so a base_url could put a local file in every response.json. An allowlist, not a
     // denylist.

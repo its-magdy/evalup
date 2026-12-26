@@ -1106,6 +1106,12 @@ export function parseEndpoint(invocation: Dict): [string, string] {
   if (parts.length !== 2 || !(parts[1] as string).startsWith("/")) {
     preflightFail(`adapter.invocation.endpoint must be "<METHOD> /<path>", got ${pyRepr(endpoint)}`);
   }
+  const markers = REQUEST_PLACEHOLDERS.filter((marker) => (parts[1] as string).includes(marker));
+  if (markers.length > 0) {
+    // Never quotes the endpoint: a ${REF} in it is already its value here.
+    preflightFail(`adapter.invocation.endpoint contains ${markers.join(", ")}, which is filled in request_body only: the ` +
+      "app would get it as written. Put it in request_body, or write a fixed path in endpoint");
+  }
   return [upper(parts[0] as string), parts[1] as string];
 }
 
