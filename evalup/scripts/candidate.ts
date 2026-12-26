@@ -76,10 +76,12 @@ const DESCRIPTION = [
   "      <state>/candidates/<id>/before/<path> and records its sha256 in",
   "      <state>/candidates/<id>/before.json. Refused when that record already",
   "      exists: a second `begin` after the edit would snapshot the edit as the",
-  "      original. Refused too while another candidate's edit is still in one of",
-  "      those files with nothing decided about it: a snapshot would record that",
-  "      unproven edit as the original. Reverting it, or its outcome.md (written",
-  "      once it is kept or rejected), settles it.",
+  "      original. Refused when that folder already holds an outcome.md: the new",
+  "      candidate would count as decided before its edit is made. Refused too",
+  "      while another candidate's edit is still in one of those files with",
+  "      nothing decided about it: a snapshot would record that unproven edit as",
+  "      the original. Reverting it, or its outcome.md (written once it is kept or",
+  "      rejected), settles it.",
   "  (the edit itself: the Edit tool, which asks -- editing a prompt is the",
   "   user's call, README §Permissions)",
   "  evalup candidate diff --state-dir <state> --app <app> --id <id>",
@@ -477,6 +479,11 @@ export function cmdBegin(a: Args): number {
         "candidate's originals are recorded, and a second snapshot would " +
         "record the edit as the original. Use a new --id",
     );
+  }
+  // openOn would take this candidate for decided from the start, so the next begin would record its unproven edit.
+  if (osPath.lexists(osPath.join(cdir, OUTCOME))) {
+    die(`refused: ${osPath.join(cdir, OUTCOME)} already exists, so candidate ${pyRepr(a.id)} would count as decided before ` +
+      "its edit is made, and the next candidate could record that unproven edit as the original. Nothing written. Use a new --id");
   }
   const [appRoot, files] = surfacePaths(a.app, a.state_dir, a.paths ?? []);
   const surfaces = files.map(([rel, real]) => ({ rel, real, data: readBytes(real) }));

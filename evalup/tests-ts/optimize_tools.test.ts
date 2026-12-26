@@ -316,6 +316,31 @@ describe("TestCandidate", () => {
       assertEqual(readBytes(candidates("c2", "before", "prompts", "system.md")), original);
     });
 
+    test("an id whose folder already holds an outcome.md is refused, and nothing is written", async () => {
+      const link = async (path: string): Promise<void> => symlinkSync(join(app, "nowhere"), path);
+      const file = async (path: string): Promise<void> => writeFileSync(path, "rejected\n", "utf8");
+      for (const [id, leave] of [["c1", file], ["c2", link]] as const) {
+        mkdirSync(candidates(id), { recursive: true });
+        await leave(candidates(id, "outcome.md"));
+        const [rc, out] = await cand("begin", "--id", id, "prompts/system.md");
+        assertEqual(rc, 2, out);
+        assertIn(`outcome.md already exists, so candidate '${id}' would count as decided`, at(loads(out), "error"));
+        assertEqual(readdirSync(candidates(id)), ["outcome.md"]);
+      }
+      // A new id begins beside them, and so does one whose folder holds only the notes written before its edit.
+      const original = readText(prompt);
+      mkdirSync(candidates("c3"));
+      writeFileSync(candidates("c3", "reflection.md"), "why\n", "utf8");
+      await begin("c3");
+      edit("unproven\n");
+      await refused("c4", "'c3'");
+      await ok("diff", "--id", "c3");
+      await ok("revert", "--id", "c3");
+      outcome("c3");
+      await begin("c4");
+      assertEqual(readText(candidates("c4", "before", "prompts", "system.md")), original);
+    });
+
     test("another file, or a file whose original is back, is no reason to refuse", async () => {
       writeFileSync(join(app, "prompts", "b.md"), "second\n", "utf8");
       const original = readText(prompt);
