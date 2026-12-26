@@ -323,6 +323,14 @@ says when a release bumps it.
   has none (`k = 1`, or skipped). Runs from every earlier release still verify
   as before, unless files under `repeats/` were deleted from them.
 
+- **`run-cases --verify` no longer hangs on a huge `turns_sent`**. It looked
+  for every turn a conversation's `verdict.json` claims, so a damaged or
+  hand-edited count of 1,000,000,000, in the case or in one of its `repeats`,
+  kept it busy for hours, and the gate closed only after its 120-second limit.
+  It now exits 6 at once. When more than 20 turns are missing, only the first
+  of them are named file by file, and the message says so. Every other run
+  verifies as before, with the same messages.
+
 - **`stats` and `score-cost` work past 1,000 cases** (#349). `evalup stats`
   stopped with an `OverflowError` once about 1,024 cases changed verdict, and
   `score-cost --baseline` from about 1,026 paired cases. Both now give the

@@ -676,6 +676,74 @@ describe("TestTurnTree", () => {
     assertEqual((await verify())[0], 6);
   });
 
+  // The walk went up to the number the file claims: hours for 1e9, so a run past the time limit is the old hang.
+  const verifyInTime = async (): Promise<string[]> => {
+    const proc = await run([...cli(RUNNER), "--verify", fx.outDir()], { timeoutS: 20 });
+    assertEqual(proc.code, 6, proc.stderr);
+    return list(loads(proc.stdout), "missing_artifacts") as string[];
+  };
+
+  const claim = (caseDir: string, edit: (verdict: Dict) => void): void => {
+    const path = join(caseDir, "verdict.json");
+    const verdict = loads(readFileSync(path, "utf8")) as Dict;
+    edit(verdict);
+    writeFileSync(path, dumps(verdict));
+  };
+
+  test.each([1_000_000_000, 10n ** 30n])("a turns_sent of %p is refused in time, its missing turns not all listed", async (huge) => {
+    const caseDir = await runLicences();
+    claim(caseDir, (v) => v.set("turns_sent", huge));
+    const problems = await verifyInTime();
+    assertIn(`cases/c-convo-01/turns (holds ['1', '2'], expected turns 1..${huge}: verdict.json's turns_sent; ` +
+      "files checked for turns 1..22 only)", problems);
+    const files = problems.filter((p) => /\/turns\/\d+\//.test(p));
+    assertEqual(files.length, 20 * run_cases.TURN_FILES.length);
+    assertTrue(files.every((p) => Number(/\/turns\/(\d+)\//.exec(p)?.[1]) > 2), dumps(files));
+  });
+
+  test("a repeat's huge turns_sent is refused in time", async () => {
+    const caseDir = await runLicences(2);
+    claim(caseDir, (v) => (at(v, "repeats", 1) as Dict).set("turns_sent", 1_000_000_000));
+    const problems = await verifyInTime();
+    assertTrue(problems.some((p) => p.startsWith("cases/c-convo-01/repeats/2/turns (holds ['1', '2'], expected turns 1..1000000000: ")),
+      dumps(problems));
+    assertFalse(problems.some((p) => p.startsWith("cases/c-convo-01/turns")), dumps(problems));
+  });
+
+  test("a missing, an extra and a misnumbered turn keep their messages", () => {
+    const root = join(fx.state, "tree");
+    const tree = (...turns: (string | number)[]): void => {
+      rmSync(root, { recursive: true, force: true });
+      for (const turn of turns) {
+        mkdirSync(join(root, "turns", String(turn)), { recursive: true });
+        for (const name of run_cases.TURN_FILES) writeFileSync(join(root, "turns", String(turn), name), "{}");
+      }
+    };
+    const check = (sent: unknown): string[] =>
+      run_cases.checkTurnTree(root, new PyDict<unknown>([["multi_turn", true], ["turns_sent", sent]]), "c");
+    const count = (holds: string, sent: number): string =>
+      `c/turns (holds ${holds}, expected turns 1..${sent}: verdict.json's turns_sent)`;
+    const files = (turn: number): string[] => run_cases.TURN_FILES.map((name) => `c/turns/${turn}/${name} (the case is multi-turn)`);
+    const upTo = (n: number): number[] => Array.from({ length: n }, (_, i) => i + 1);
+
+    tree(1, 2);
+    assertEqual(check(2), []);
+    assertEqual(check(3), [count("['1', '2']", 3), ...files(3)]);
+    assertEqual(check(1), [count("['1', '2']", 1)]);
+    tree(1, 3);
+    assertEqual(check(2), [count("['1', '3']", 2), ...files(2)]);
+    tree(1, "02");
+    assertEqual(check(2), [count("['02', '1']", 2), ...files(2)]);
+    tree();
+    assertEqual(check(0), []);
+    assertEqual(check(20), [count("nothing", 20), ...upTo(20).flatMap(files)]);
+    // A conversation longer than the cap is still checked to its last turn.
+    tree(...upTo(30));
+    assertEqual(check(30), []);
+    unlinkSync(join(root, "turns", "30", "answer.txt"));
+    assertEqual(check(30), ["c/turns/30/answer.txt (the case is multi-turn)"]);
+  });
+
   test("test_a_stray_file_is_not_a_turn", async () => {
     const caseDir = await runLicences();
     writeFileSync(join(caseDir, "turns", ".DS_Store"), "x");

@@ -4925,6 +4925,9 @@ export function turnNumbers(turnsDir: string): string[] {
   return sortedStrs(readdirSync(turnsDir).filter((name) => isDigit(name) && osPath.isdir(osPath.join(turnsDir, name))));
 }
 
+/** checkTurnTree names the files of at most this many missing turns; execution.max_turns defaults to 12. */
+const MISSING_TURNS_LISTED = 20;
+
 /** check_turn_tree: docs/multi-turn.md SS7's turns/ rule, read off the case directory. */
 export function checkTurnTree(caseDir: string, verdict: unknown, shown: string): string[] {
   const problems: string[] = [];
@@ -4944,13 +4947,17 @@ export function checkTurnTree(caseDir: string, verdict: unknown, shown: string):
       problems.push(`${label} (turns_sent is ${pyRepr(count)}, not a count)`);
       continue;
     }
-    const want: string[] = [];
-    for (let n = 1; n <= Number(count); n++) want.push(String(n));
+    const expected = Math.max(0, Number(count));
     const found = turnNumbers(turnsDir);
+    // `count` is the file's claim, so what is on disk bounds the walk: every turn, unless more than the cap are missing.
+    const walked = Math.min(expected, found.length + MISSING_TURNS_LISTED);
+    const want: string[] = [];
+    for (let n = 1; n <= walked; n++) want.push(String(n));
     const sortedWant = sortedStrs(want);
-    if (found.length !== sortedWant.length || found.some((f, i) => f !== sortedWant[i])) {
+    if (found.length !== expected || found.some((f, i) => f !== sortedWant[i])) {
       problems.push(`${label} (holds ${found.length > 0 ? pyStr(found) : "nothing"}, expected turns 1..` +
-        `${pyStr(count)}: verdict.json's turns_sent${multi ? "" : "; a single-turn case has no turns/"})`);
+        `${pyStr(count)}: verdict.json's turns_sent${multi ? "" : "; a single-turn case has no turns/"}` +
+        `${walked < expected ? `; files checked for turns 1..${walked} only` : ""})`);
     }
     for (const number of want) {
       const turnDir = osPath.join(turnsDir, number);
