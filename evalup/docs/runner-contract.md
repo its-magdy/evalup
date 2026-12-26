@@ -210,8 +210,7 @@ never written into the plan.
   `request_body`, `base_url` or `endpoint` is resolved for the wire and put back
   as `${NAME}` in the record — `request.json`'s `body` and `url`, the manifest's
   `invocation.url`, and `--dry-run`'s output. The reference is restored in the
-  *template*, before the case's placeholders are rendered, so a short value
-  never rewrites a user turn that contains it.
+  *template*, before the case's placeholders are rendered.
 
 ---
 
@@ -389,15 +388,16 @@ beyond the health check.
    `history`; `invocation.history` is refused. Any defect is exit 3. The
    block is recorded as `manifest.conversation` (null when undeclared;
    `history` expanded).
-5. **Safety gates** (adapter hard rule 2): `never-live` tools with no
-   `environment.kind` are exit 3, before the health check; under `live-*`,
-   cases naming one are `skipped` (`_common.namedTools`).
+5. **Safety gates** (adapter hard rules 2, 6): `never-live` tools with no
+   `environment.kind`, or a `kind`, `tools` or `side_effects` that
+   `_common.unknownAdapterValues` refuses (any `${REF}` included), are exit 3
+   before the approval; under `live-*`, cases naming a `never-live` tool are
+   `skipped` (`_common.namedTools`).
 6. If `adapter.data.may_contain_pii` is true, add to
    `<state>/reports/.gitignore` (`--out` elsewhere: its own) what
    `_ignore.ts` names, before the first case file.
 7. `mkdir -p <out>/cases`, then write `<out>/manifest.yaml` (§10). The manifest
-   is written before the first case, unconditionally, whether or not a baseline
-   exists.
+   is written before the first case, baseline or not.
 8. Write `<out>/results.json` with `summary.status: "running"` and an empty
    `cases` list. A run directory never exists without a results.json.
 

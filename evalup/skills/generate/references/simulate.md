@@ -165,10 +165,10 @@ For a transcript worth keeping:
    converts the state itself, `datasets/` or not). Read its `warnings`
    before anything runs; each one is a hint and never refuses.
    Exit 3 is a refusal, for §2's reason: a `live-*` adapter with a
-   `never-live` tool, or a `${REF}` that may hide either. Tell the user, and
-   reproduce it on a `mocked` or `seeded-staging` environment. For a
-   `${REF}`, ask the user what it stands for in that environment, and write
-   that true value in the adapter. Never get
+   `never-live` tool, or a kind, `tools` or `side_effects` evalup cannot read.
+   Tell the user, and reproduce it on a `mocked` or `seeded-staging`
+   environment. For a value it cannot read, a `${REF}` included, ask the user
+   what is true of that environment or tool, and write that. Never get
    past it by changing the kind or a tool's class, passing another
    `--converted`, writing or reusing a plan, or moving the draft under
    `datasets/`.

@@ -409,7 +409,8 @@ bin/evalup gate your-app/.evalup/reports --latest --mode regression
 
 `validate_cases.ts` stops the job on an error, among them a gating case or
 canary covering a business rule no human confirmed, an adapter key evalup
-does not know, and a never-live tool with no `environment.kind`. A warning,
+does not know, an `environment.kind` or tool `side_effects` value it does not
+know, and a never-live tool with no `environment.kind`. A warning,
 such as a case every run will skip, is only printed (`--strict` makes most
 warnings errors). This step needs no approval and no secret. `gate.ts` exits `0`
 open, `1` closed, `2` bad input, and prints a one-screen
@@ -442,7 +443,8 @@ and edit the lines marked `EDIT`:
 - **The `start the app` step**: your app's setup and start command, run in
   the background; add its toolchain steps before it. **`APP_HEALTH_URL`** is
   what the next step polls until the app answers (`APP_READY_TIMEOUT_S`).
-- **The job's `env:`**: one line for every `${NAME}` in `adapter.yaml`, with
+- **The job's `env:`**: one line for every `${NAME}` in `adapter.yaml` (never
+  `environment.kind` or a tool's `side_effects`: those are written out), with
   secrets from the repository's Actions secrets (`${{ secrets.NAME }}`).
   `run_cases.ts` resolves them from the environment and never writes a
   resolved value into the request it records; what the app echoes back is
