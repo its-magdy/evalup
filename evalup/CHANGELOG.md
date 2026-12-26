@@ -133,6 +133,12 @@ says when a release bumps it.
 
 ### Fixed
 
+- **A malformed `invocation.endpoint` is quoted as the adapter writes it.**
+  When the endpoint came from a `${REF}` and its value was not
+  `<METHOD> /<path>`, the error printed the value, so it could reach a CI log.
+  `run-cases`, `--dry-run` and `converse` did this; `--probe` only for a value
+  under 4 characters. All now show the `${REF}` and say its value is not
+  shown. Exit codes and valid endpoints are unchanged.
 - **A request placeholder in `invocation.endpoint` is refused** (part of
   #327). Nothing is filled in there, so `POST /chat/<session>` sent the app
   that text on every call, and an app that answered anyway was scored.

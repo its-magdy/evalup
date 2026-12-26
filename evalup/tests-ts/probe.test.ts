@@ -487,6 +487,16 @@ describe("TestVerdictOfTheProbe", () => {
     assertEqual(fx.app.calls.map((c) => c.path), ["/chat/<id>/uuid?session=1"]);
   });
 
+  test("a malformed endpoint from a ${REF} never prints its value", async () => {
+    const path = fx.writeAdapter(makeAdapter(fx.app.baseUrl, { invocation: { endpoint: "${CHAT_ENDPOINT}" } }));
+    // Three characters: the probe's own scrub leaves a value that short alone.
+    const [rc, report, proc] = await fx.probe(path, { env: { CHAT_ENDPOINT: "q9z" } });
+    assertEqual(rc, 3);
+    assertIn("got '${CHAT_ENDPOINT}'", at(report, "error"));
+    assertNotIn("q9z", proc.stdout + proc.stderr);
+    assertEqual(fx.app.calls, []);
+  });
+
   test("test_a_converted_json_wrapper_is_accepted", async () => {
     const adapter = makeAdapter(fx.app.baseUrl, { invocation: { response_body: '{"reply": "<answer>"}' } });
     const path = fx.writeAdapter({ adapter, cases: [] }, "converted.json");

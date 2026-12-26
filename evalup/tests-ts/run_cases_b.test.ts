@@ -442,6 +442,45 @@ describe("TestPreflight", () => {
     });
   });
 
+  test("a malformed endpoint is quoted as the adapter writes it, never as a ${REF}'s value", async () => {
+    // [as written, the variable's value]: the whole endpoint, its path, its method, and a value of two words.
+    const cases = [
+      ["${CHAT_ENDPOINT}", "tok-s3cret"], ["POST ${CHAT_ENDPOINT}", "tok-s3cret"], ["POST${CHAT_ENDPOINT}", "/tok-s3cret"],
+      ["${CHAT_ENDPOINT}", "POST tok-s3cret/chat"],
+    ] as const;
+    await subTests(([written, value]) => `endpoint=${written} value=${value}`, cases, async ([written, value]) => {
+      const plan = makePlan(fx.state, fx.app.baseUrl);
+      setIn(plan, "adapter", "invocation", "endpoint", written);
+      for (const extraArgv of [[], ["--dry-run"]]) {
+        const [rc, payload, proc] = await fx.invoke(plan, { extraArgv, env: { CHAT_ENDPOINT: value } });
+        assertEqual(rc, 3, proc.stdout + proc.stderr);
+        assertIn(`adapter.invocation.endpoint must be "<METHOD> /<path>", got '${written}'`, getIn(payload, "error"));
+        assertIn("values are not shown", getIn(payload, "error"));
+        assertNotIn("tok-s3cret", proc.stdout + proc.stderr);
+        assertEqual(fx.app.calls, []);
+        assertFalse(existsSync(fx.outDir()));
+      }
+    });
+  });
+
+  test("a malformed literal endpoint is still quoted in full", async () => {
+    await subTests((e) => `endpoint=${e}`, ["/api/chat/ask", "POST api/chat/ask", "POST"], async (endpoint) => {
+      const plan = makePlan(fx.state, fx.app.baseUrl);
+      setIn(plan, "adapter", "invocation", "endpoint", endpoint);
+      const [rc, payload] = await fx.invoke(plan);
+      assertEqual(rc, 3);
+      assertEqual(getIn(payload, "error"), `adapter.invocation.endpoint must be "<METHOD> /<path>", got '${endpoint}'`);
+    });
+  });
+
+  test("a valid endpoint from a ${REF} still runs", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    setIn(plan, "adapter", "invocation", "endpoint", "${CHAT_ENDPOINT}");
+    const [rc, , proc] = await fx.invoke(plan, { env: { CHAT_ENDPOINT: "POST /api/chat/ask" } });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertGreater(fx.app.calls.length, 0);
+  });
+
   test("test_base_url_must_be_http_or_https", async () => {
     // urlopen also reads file://, so a base_url could put a local file in every response.json. An allowlist, not a
     // denylist.

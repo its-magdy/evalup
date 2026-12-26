@@ -1096,8 +1096,9 @@ export class TransportError extends Error {
   }
 }
 
-/** parse_endpoint: `endpoint: "POST /api/chat/ask"` -> ["POST", "/api/chat/ask"]. */
-export function parseEndpoint(invocation: Dict): [string, string] {
+/** parse_endpoint: `endpoint: "POST /api/chat/ask"` -> ["POST", "/api/chat/ask"]. `written` is the endpoint as the
+ * adapter has it: a message quotes that one, since a ${REF} in `invocation` is already its value. */
+export function parseEndpoint(invocation: Dict, written: unknown): [string, string] {
   const endpoint = get(invocation, "endpoint");
   if (!isStr(endpoint) || !strip(endpoint)) {
     preflightFail("adapter.invocation.endpoint is required for " +
@@ -1105,7 +1106,9 @@ export function parseEndpoint(invocation: Dict): [string, string] {
   }
   const parts = split(endpoint, null, 1);
   if (parts.length !== 2 || !(parts[1] as string).startsWith("/")) {
-    preflightFail(`adapter.invocation.endpoint must be "<METHOD> /<path>", got ${pyRepr(endpoint)}`);
+    const filled = isStr(written) && ENV_REF_RE.search(written) !== null;
+    preflightFail(`adapter.invocation.endpoint must be "<METHOD> /<path>", got ${pyRepr(written)}` +
+      (filled ? " after its environment variables are filled in (their values are not shown)" : ""));
   }
   const markers = REQUEST_PLACEHOLDERS.filter((marker) => (parts[1] as string).includes(marker));
   if (markers.length > 0) {
@@ -2393,7 +2396,8 @@ export class Runner {
     if (isStr(healthPath) && healthPath && !["/", "?"].includes(healthPath[0] as string)) {
       preflightFail(`adapter.invocation.health_check.path must start with "/", got ${pyRepr(healthPath)}`);
     }
-    const [method, path] = parseEndpoint(invocation);
+    const written = get(sub(sub(this.plan, "adapter") as Dict, "invocation") as Dict, "endpoint");
+    const [method, path] = parseEndpoint(invocation, written);
     this.method = method;
     this.url = rstrip(base, "/") + path;
     this.requestTemplate = loadBodyTemplate(invocation, "request_body");
