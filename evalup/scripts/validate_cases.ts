@@ -2868,14 +2868,15 @@ export function checkRuleBindings(
           addFound(found, "rule_unbound", rid);
           continue;
         }
+        const earlier = truthy(rubricId) && !deciding; // the rubric may judge it, but on the final turn
         rep.error(
           label,
           "rule_unbound",
           `expect.answer.rules lists ${pyRepr(rid)}, and nothing on ` +
-            "this case checks it: the rule has no `check:` in " +
+            `${earlier ? `turn ${index + 1}` : "this case"} checks it: the rule has no \`check:\` in ` +
             "profile.yaml" +
-            (truthy(rubricId) && !deciding
-              ? `, and rubric ${pyRepr(rubricId)} judges the final turn only, not turn ${index + 1}. Give the rule a ` +
+            (earlier
+              ? `, and rubric ${pyRepr(rubricId)} judges the final turn only. Give the rule a ` +
                 "check (a script first), or list it only in the case's top-level expect, with a rubric criterion " +
                 "that judges it"
               : (truthy(rubricId)

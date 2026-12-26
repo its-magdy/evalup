@@ -100,8 +100,8 @@ says when a release bumps it.
   `rule_binding_unchecked` instead of that error. The pin is also read for
   `rule_judged_unlisted`, so **a job that uses `--strict` can start failing on
   that warning**. A rule that nothing checks is still an error, as is one
-  listed on an earlier turn (under `every_turn` too) with no `check:`; that
-  error now says the rubric judges the final turn only.
+  listed on an earlier turn (under `every_turn` too) with no `check:`; when
+  the final turn has a rubric, that error now says it judges that turn only.
 - **`validate-cases --adapter` warns when a case spells a never-live tool
   another way** (part of #407). Names are compared exactly, so with
   `send_email` in the adapter a case that names `Send_Email` was not skipped

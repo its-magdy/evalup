@@ -950,7 +950,8 @@ describe("TestValidatorBindings", () => {
       const copied = await found();
       for (const rows of [checkpoint, copied]) {
         assertEqual(codesOf(rows), [["ERROR", "rule_unbound"]]);
-        assertIn("rubric 'grounded-answer' judges the final turn only, not turn 1.", rows[0]?.[2]);
+        assertIn("nothing on turn 1 checks it", rows[0]?.[2]);
+        assertIn("rubric 'grounded-answer' judges the final turn only.", rows[0]?.[2]);
       }
       // A checkpoint's own pin is not the one the judge reads.
       converse({ must_not_contain: ["zzz"] }, { rules: JUDGED }, { rubric: RUBRIC });
