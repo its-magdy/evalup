@@ -90,6 +90,21 @@ says when a release bumps it.
   those since 0.6.0, with exit 2 or 3. A job that uses `--strict` can start
   failing on the warnings. This step needs no secret or approval;
   `run-cases` still needs `EVALUP_TRUST_ADAPTER=1`.
+- **`convert-suite` refuses case ids that differ only by letter case**
+  (#327): exit 2, naming both ids and files. A run keeps each case in a folder
+  named by its id, and on macOS and Windows `c-Refund` and `c-refund` shared
+  one, after every call was billed. **This also stops a suite that works on
+  Linux today**: rename one of the two. A renamed case counts as a new case
+  against an old baseline.
+- **`convert-suite` reads linked folders and `.YAML`, and no hidden files**
+  (#327). A linked folder under `datasets/` and a file ending in `.YAML` or
+  `.YML` were left out in silence, so **a suite that has them gains cases**.
+  Each folder is read once, however many links reach it, and a link that loops
+  back is not followed. A hidden file or folder (`._case.yaml`, `.trash/`) is
+  no longer read, so rename one you meant as a case. A note on stderr names
+  what was not read. The same holds for templates, and hidden rubric files are
+  skipped too. `prelook-fix` still refuses a state with a link under
+  `datasets/`.
 - **A release check is the `--regression` run and its gate, alone** (#301).
   The docs asked for a `--holdout` run after it. Sealed cases never gate, so
   that run exited 0 even at 0 of 10, and it spent one of `optimize`'s five
@@ -224,6 +239,12 @@ says when a release bumps it.
   override. It cannot resolve a `${REF}`, so one in `environment.kind` or a
   tool's `side_effects` is refused when it could hide such an app: write the
   value literally. An accepted replay is an ordinary case, as before.
+- **A failed `convert-suite` no longer leaves the last suite to be read as this
+  one** (#327). After its exit 2, `validate-cases` read the old files and
+  exited 0. The conversion now deletes its own earlier output at the paths it
+  was given (`-o`, `--split-dir`) and says so on stderr. A file it does not
+  recognise as its own, or one where evalup may not write, is left and named.
+  Nothing is written until every file can be.
 - **`make-plan --timeout-s` refuses a value that is not finite and above 0**
   (#327): exit 2 and no plan written. `0` was dropped later for the adapter's
   timeout, `-1` made every call of an exec app time out and an http run crash,

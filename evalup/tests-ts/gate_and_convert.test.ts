@@ -2098,6 +2098,199 @@ describe("TestConvertSuite", () => {
     assertEqual(at(doc, "manifest"), { dataset_version: 3, as_of: "2026-09-01" });
   });
 
+  // -- #327: ids that differ by letter case, what the walk reads, and what a failure leaves behind
+
+  const caseText = (id: string): string => `id: ${id}\nsplit: [full]\n`;
+  const idsOf = (out: string): JsonValue[] => (at(loads(out), "cases") as JsonValue[]).map((c) => at(c, "id"));
+
+  test("test_ids_that_differ_only_by_letter_case_are_refused", async () => {
+    const s = state();
+    writeFileSync(join(s, "datasets", "one.yaml"), caseText("c-Refund-1"));
+    writeFileSync(join(s, "datasets", "two.yaml"), caseText("c-refund-2"));
+    let [rc, out, err] = await runScript("convert_suite.py", s);
+    assertEqual(rc, 0, out + err);
+    assertEqual(err, "");
+    writeFileSync(join(s, "datasets", "two.yaml"), caseText("c-refund-1"));
+    [rc, out, err] = await runScript("convert_suite.py", s);
+    assertEqual(rc, 2, out + err);
+    const error = errorOf(out);
+    for (const part of ["'c-Refund-1' (datasets/one.yaml)", "'c-refund-1' (datasets/two.yaml)", "letter case"]) {
+      assertIn(part, error);
+    }
+  });
+
+  test("test_upper_case_suffixes_are_read_and_the_manifest_stays_no_case", async () => {
+    const s = state();
+    writeFileSync(join(s, "datasets", "one.YAML"), caseText("c-upper-1"));
+    writeFileSync(join(s, "datasets", "two.Yml"), caseText("c-upper-2"));
+    rmSync(join(s, "datasets", "dataset.yaml"), { force: true });
+    writeFileSync(join(s, "datasets", "dataset.YAML"), "dataset_version: 3\n");
+    const [rc, out, err] = await runScript("convert_suite.py", s);
+    assertEqual(rc, 0, out + err);
+    assertEqual(idsOf(out).length, 8);
+    assertIn("c-upper-1", idsOf(out));
+    assertIn("c-upper-2", idsOf(out));
+    // Where letter case counts, the misnamed manifest is said, not dropped in silence.
+    if (at(loads(out), "manifest") === null) assertIn("name it dataset.yaml", err);
+  });
+
+  test("test_hidden_files_and_folders_are_not_read_and_are_named", async () => {
+    const s = state();
+    writeFileSync(join(s, "datasets", "._one.yaml"), "\0 not yaml");
+    writeFileSync(join(s, "datasets", ".DS_Store"), "x");
+    mkdirSync(join(s, "datasets", ".trash"));
+    writeFileSync(join(s, "datasets", ".trash", "old.yaml"), caseText("c-old"));
+    writeFileSync(join(s, "rubrics", "._grounded-answer.md"), "x");
+    const [rc, out, err] = await runScript("convert_suite.py", s);
+    assertEqual(rc, 0, out + err);
+    assertEqual(idsOf(out).length, 6);
+    assertEqual((at(loads(out), "rubrics") as JsonValue[]).length, 1);
+    for (const name of ["._one.yaml", ".trash", "._grounded-answer.md"]) assertIn(name, err);
+    assertNotIn(".DS_Store", err);
+  });
+
+  test("test_a_linked_folder_is_read_once_and_a_loop_ends", async () => {
+    const s = state();
+    const datasets = join(s, "datasets");
+    const shared = join(fx.tmp, "shared");
+    mkdirSync(join(shared, "deep", "templates"), { recursive: true });
+    writeFileSync(join(shared, "deep", "one.yaml"), caseText("c-shared-1"));
+    writeFileSync(join(shared, "deep", "templates", "t.yaml"), "dimensions: [a]\n");
+    mkdirSync(join(datasets, "real"));
+    writeFileSync(join(datasets, "real", "two.yaml"), caseText("c-real-2"));
+    mkdirSync(join(datasets, "templates"));
+    writeFileSync(join(datasets, "templates", "t.yaml"), "dimensions: [a]\n");
+    mkdirSync(join(s, "templates"));
+    writeFileSync(join(s, "templates", "u.yaml"), "dimensions: [a]\n");
+    symlinkSync(shared, join(datasets, "a-shared"));
+    symlinkSync(shared, join(datasets, "b-shared-again"));
+    symlinkSync("real", join(datasets, "a-alias"));
+    symlinkSync("templates", join(datasets, "a-templates"));
+    symlinkSync("../templates", join(datasets, "b-templates"));
+    symlinkSync(".", join(datasets, "loop"));
+    symlinkSync("..", join(datasets, "up"));
+    symlinkSync(shared, join(shared, "deep", "back"));
+    symlinkSync("nowhere", join(datasets, "gone"));
+    // A child first, then the folder that holds it: the child is still read once.
+    mkdirSync(join(fx.tmp, "outer", "sub"), { recursive: true });
+    writeFileSync(join(fx.tmp, "outer", "sub", "three.yaml"), caseText("c-sub-3"));
+    symlinkSync(join(fx.tmp, "outer", "sub"), join(datasets, "m-sub"));
+    symlinkSync(join(fx.tmp, "outer"), join(datasets, "n-outer"));
+    const [rc, out, err] = await runScript("convert_suite.py", s);
+    assertEqual(rc, 0, out + err);
+    assertEqual(idsOf(out).length, 9);
+    assertEqual(at(loads(out), "sources", "c-shared-1"), "datasets/a-shared/deep/one.yaml");
+    assertEqual(at(loads(out), "sources", "c-real-2"), "datasets/real/two.yaml");
+    for (const name of ["datasets/loop", "datasets/up", "deep/back", "datasets/gone"]) assertIn(name, err);
+  });
+
+  test("test_a_linked_templates_folder_is_listed_and_holds_no_case", async () => {
+    const s = state();
+    const shared = join(fx.tmp, "shared");
+    mkdirSync(shared);
+    writeFileSync(join(shared, "t-9.yaml"), "dimensions: [a]\n");
+    symlinkSync(shared, join(s, "datasets", "templates"));
+    let [rc, out, err] = await runScript("convert_suite.py", s);
+    assertEqual(tuple(rc, idsOf(out).length, err), tuple(0, 6, ""));
+    [rc, out, err] = await runScript("convert_suite.py", s, "--templates");
+    assertEqual(rc, 0, out + err);
+    assertEqual((at(loads(out), "templates") as JsonValue[]).map((t) => at(t, "template_id")), ["t-9"]);
+  });
+
+  test("test_a_failed_conversion_leaves_no_earlier_suite_to_validate", async () => {
+    const s = state();
+    const c = join(fx.tmp, "c.json");
+    const split = join(fx.tmp, "split");
+    const convert = (): Promise<[number, string, string]> =>
+      runScript("convert_suite.py", s, "-o", c, "--split-dir", split);
+    const adapter = readText(join(s, "adapter.yaml"));
+    const profile = readText(join(s, "profile.yaml"));
+    const broken: [string, () => void][] = [
+      ["a case", () => writeFileSync(join(s, "datasets", "bad.yaml"), "id: [\n")],
+      ["the adapter", () => writeFileSync(join(s, "adapter.yaml"), "a: [\n")],
+      // Only profile.json carries this key, so it failed after the other files were written.
+      ["a value with no JSON form", () => writeFileSync(join(s, "profile.yaml"), profile + "\nx_extra: .nan\n")],
+      ["the state folder is gone", () => rmSync(s, { recursive: true })],
+    ];
+    for (const [label, breakIt] of broken) {
+      let [rc, out, err] = await convert();
+      assertEqual(tuple(rc, err), tuple(0, ""), label);
+      const first = readText(c);
+      // A good re-run writes the same again.
+      assertEqual((await convert())[0], 0, label);
+      assertEqual(readText(c), first, label);
+      writeFileSync(join(split, "plan.json"), "{}\n");
+      breakIt();
+      [rc, out, err] = await convert();
+      assertEqual(rc, 2, label + out + err);
+      assertIn("was deleted", err, label);
+      assertEqual(tuple(existsSync(c), readdirSync(split)), tuple(false, ["plan.json"]), label);
+      [rc] = await runScript("validate_cases.py", ...SPLIT_ARGS(split));
+      assertEqual(rc, 2, label);
+      if (!existsSync(s)) continue;
+      rmSync(join(s, "datasets", "bad.yaml"), { force: true });
+      writeFileSync(join(s, "adapter.yaml"), adapter);
+      writeFileSync(join(s, "profile.yaml"), profile);
+    }
+  });
+
+  test("test_a_linked_templates_folder_beside_its_target_is_listed_once", async () => {
+    const s = state();
+    mkdirSync(join(s, "templates"));
+    writeFileSync(join(s, "templates", "u.yaml"), "dimensions: [a]\n");
+    symlinkSync("../templates", join(s, "datasets", "templates"));
+    const [rc, out, err] = await runScript("convert_suite.py", s, "--templates");
+    assertEqual(rc, 0, out + err);
+    assertEqual((at(loads(out), "templates") as JsonValue[]).map((t) => at(t, "file")), ["templates/u.yaml"]);
+  });
+
+  test("test_a_failed_conversion_never_waits_on_a_pipe_or_judges_stdout", async () => {
+    const s = state();
+    writeFileSync(join(s, "datasets", "bad.yaml"), "id: [\n");
+    const pipe = join(fx.tmp, "pipe.json");
+    assertEqual((await run(["mkfifo", pipe])).code, 0);
+    await subTests((p) => p, [pipe, "/dev/stdout"], async (path) => {
+      const [rc, out, err] = await runScript("convert_suite.py", s, "-o", path);
+      assertEqual(tuple(rc, err), tuple(2, ""), out);
+      assertIn("bad.yaml", errorOf(out));
+      assertTrue(existsSync(path));
+    });
+  });
+
+  test("test_a_failed_conversion_never_deletes_a_file_that_is_not_its_own", async () => {
+    const s = state();
+    writeFileSync(join(s, "datasets", "bad.yaml"), "id: [\n");
+    const mine = join(fx.tmp, "mine");
+    mkdirSync(mine);
+    // Every name it would write, none of it a conversion: the capabilities are not the profile's.
+    const files: Record<string, string> = {
+      "c.json": '{"cases": []}\n',
+      "suite.json": '[{"id": "x"}]\n',
+      "capabilities.json": '{"a": 1}\n',
+      "adapter.json": "{}\n",
+      "profile.json": '{"name": "me"}\n',
+      "manifest.json": '{"name": "my-site"}\n',
+      "rubrics.json": "not json",
+    };
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(mine, name), text);
+    let [rc, out, err] = await runScript("convert_suite.py", s, "-o", join(mine, "c.json"), "--split-dir", mine);
+    assertEqual(rc, 2, out + err);
+    assertNotIn("was deleted", err);
+    for (const [name, text] of Object.entries(files)) {
+      assertEqual(readText(join(mine, name)), text, name);
+      assertIn(name, err);
+    }
+    // A link is never written through, so what it names is not deleted either.
+    rmSync(join(s, "datasets", "bad.yaml"));
+    const real = join(fx.tmp, "real.json");
+    assertEqual((await runScript("convert_suite.py", s, "-o", real))[0], 0);
+    const link = join(fx.tmp, "link.json");
+    symlinkSync(real, link);
+    [rc, out, err] = await runScript("convert_suite.py", s, "-o", link);
+    assertEqual(rc, 2, out + err);
+    assertTrue(existsSync(real) && existsSync(link));
+  });
+
   test("test_bad_input_is_the_shared_error_contract", async () => {
     const empty = join(fx.tmp, "empty");
     mkdirSync(empty);
