@@ -1512,4 +1512,65 @@ describe("TestConversationRubricPin", () => {
     assertEqual([rc, fx.codes(out)], [0, ["rubrics_unchecked"]]);
     assertIn("1 case(s) pin ", msgOf(findingOf(out, "rubrics_unchecked")));
   });
+
+  // As #158: a sealed case's rubric warning gives neither its id nor its pin.
+  const PINS: [string, string][] = [["rubric_missing", "nope-v1"], ["rubric_pin_stale", "tone-v9"]];
+  /** The findings of one code, for a document listing RUBRICS, then for bare cases + --rubrics. */
+  async function coded(code: string, cases: Dict[], ...extra: string[]): Promise<Dict[][]> {
+    const flag = ["--rubrics", fx.writeJson("rubrics.json", { rubrics: RUBRICS })];
+    const outs = [await fx.validate({ cases, rubrics: RUBRICS }, ...extra), await fx.validate(cases, ...flag, ...extra)];
+    return outs.map(([, out, err]) => {
+      assertIsNotNone(out, err);
+      return (findingsOf(out) as Dict[]).filter((f) => f.get("code") === code);
+    });
+  }
+
+  test("a sealed case's rubric warning is a count, an open case's keeps its id and pin", async () => {
+    const OPEN = "billing-open-0000abcd";
+    const SEALED = ["billing-sealed-0000beef", "billing-sealed-0000cafe"];
+    for (const split of [["holdout"], "holdout"]) {
+      for (const [code, rubric] of PINS) {
+        for (const n of [1, 2]) {
+          const cases = [...SEALED.slice(0, n).map((id) => goodCase(id, { split, expect: pin(rubric) })),
+            goodCase(OPEN, { expect: pin(rubric) })];
+          for (const [extra, severity] of [[[], "WARN"], [["--strict"], "ERROR"]] as const) {
+            const runs = await coded(code, cases, ...extra);
+            // Without --rubrics no version is known, so a stale pin is --rubrics' finding alone.
+            if (code === "rubric_pin_stale") assertEqual((runs.shift() as Dict[]).length, 0);
+            for (const found of runs) {
+              assertEqual(found.map((f) => [f.get("case_id"), f.get("severity")]), [[OPEN, severity], [null, severity]]);
+              assertIn(`answer.rubric '${rubric}'`, msgOf(found[0] as PyDict));
+              const said = msgOf(found[1] as PyDict);
+              assertIn(n === 1 ? "1 sealed holdout case (ids withheld, #158) pins " :
+                "2 sealed holdout cases (ids withheld, #158) pin ", said);
+              for (const secret of [...SEALED, rubric, "v9"]) assertNotIn(secret, said);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  test("a sealed case's count alone fails --strict, and only --strict", async () => {
+    for (const [code, rubric] of PINS) {
+      const c = goodCase("billing-sealed-0000beef", { split: ["holdout"], expect: pin(rubric) });
+      const flags = ["--rubrics", fx.writeJson("rubrics.json", { rubrics: RUBRICS })];
+      const [rc, out] = await fx.validate([c], ...flags);
+      assertEqual([rc, fx.codes(out)], [0, [code]]);
+      const [strictRc, strictOut] = await fx.validate([c], ...flags, "--strict");
+      assertEqual([strictRc, fx.codes(strictOut)], [1, [code]]);
+    }
+  });
+
+  test("`split: holdout` written as text is still refused, by id", async () => {
+    const c = goodCase("billing-sealed-0000beef", { split: "holdout" });
+    const [rc, out] = await fx.validate([c]);
+    assertEqual([rc, fx.codes(out)], [1, ["bad_split"]]);
+    assertEqual(findingOf(out, "bad_split").get("case_id"), "billing-sealed-0000beef");
+    // Text that is not the holdout's seals nothing.
+    const open = goodCase("billing-open-0000abcd", { split: "full", expect: pin("nope-v1") });
+    for (const found of await coded("rubric_missing", [open])) {
+      assertEqual(found.map((f) => f.get("case_id")), ["billing-open-0000abcd"]);
+    }
+  });
 });
