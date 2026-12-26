@@ -27,6 +27,7 @@ const COMMANDS: readonly (readonly [string, string, () => Promise<unknown>])[] =
   ["judge-run", "judge_run.ts", () => import("./judge_run.ts")],
   ["make-plan", "make_plan.ts", () => import("./make_plan.ts")],
   ["normalize-trace", "normalize_trace.ts", () => import("./normalize_trace.ts")],
+  ["optimize-plan", "optimize_plan.ts", () => import("./optimize_plan.ts")],
   ["pin-baseline", "pin_baseline.ts", () => import("./pin_baseline.ts")],
   ["prelook-fix", "prelook_fix.ts", () => import("./prelook_fix.ts")],
   ["reduce-repeats", "reduce_repeats.ts", () => import("./reduce_repeats.ts")],

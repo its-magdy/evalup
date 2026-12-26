@@ -853,72 +853,30 @@ describe("OneSealAtOneVersion", () => {
 describe("SkillsAtAnUpgrade", () => {
   const doc = (...parts: string[]): string => readText(join(ROOT, ...parts)).replaceAll(/\s+/g, " ");
 
-  test("optimize checks both versions before it estimates, spends a look or edits", () => {
+  test("optimize checks both versions before it runs, spends a look or edits", () => {
     const optimize = doc("skills", "optimize", "SKILL.md");
-    const check = "**First, has evalup's scoring version changed?**";
-    for (const later of ["**Estimate an iteration before its first app call**", "**Ground first, edit never-first**",
-      "**Before the first edit of a seal, measure its noise pair", "**Then measure**: apply the edit"]) {
-      before(optimize, check, later);
-    }
-    for (const text of ["`scoring_version_current`", "`reports/baseline.json`'s `scoring_version`", "a seal's first iteration again (M = 0)"]) {
+    for (const text of ["`scoring_version_current`", "`reports/baseline.json`'s `scoring_version`", "a seal's first iteration again"]) {
       assertIn(text, optimize);
     }
-    // A cut-off run is asked about before the looks are counted, both before the estimate; the re-pin is paid for
-    // only once that is approved, and gives step 1 its clusters.
-    const flow = ["evalup wait-run reports/<run-id> --timeout-s 5", "copy that plan to `<state>/work/plan-<run-id>.json` now", "Fewer left (5 − the ledger's lines", "then \"Proceed?\"",
-      "once the estimate is approved, before step 1", "`/evalup:run --regression` without `--baseline-verdicts`, then " +
-      "`evalup pin-baseline reports/<run-id>`", "1. **Ground first, edit never-first**"];
+    // In the order they run (#318): the versions, a candidate cut off, the looks, then the one run that may come before
+    // the power check. It has its own cost and yes, and gives step 1 its clusters.
+    const flow = ["**First, has evalup's scoring version changed?**", "**Then settle a candidate that was cut off.**",
+      "**Then count the looks this iteration needs**", "`<state>/work/plan-<run-id>.json` now", "stop and say a reseal is due",
+      "**Last, an older baseline is pinned again**", "ask \"Proceed?\" for this run alone",
+      "`/evalup:run --regression` without `--baseline-verdicts`, then `evalup pin-baseline reports/<run-id>`",
+      "1. **Ground first, edit never-first**", "2. **Can this holdout keep a fix for this cluster?**",
+      "**Then estimate the iteration, before its first app call.**", "evalup wait-run reports/<run-id> --timeout-s 5",
+      "**Then make the edit**", "**Then measure**: run the training split"];
     flow.slice(1).forEach((then, i) => before(optimize, flow[i] as string, then));
     assertEqual(optimize.split("evalup pin-baseline").length - 1, 2, "the re-pin and step 5's keep");
     before(doc("skills", "analyze", "SKILL.md"), "bump `dataset_version`. Then `evalup seal-record archive <state-dir>`", "The count is");
-    before(optimize, "First record any finished noise run of this seal", "Fewer left (5 − the ledger's lines");
-    before(optimize, "this k for every holdout run below", "(at the estimate's k)");
+    before(optimize, "this k for every holdout run below", "(at step 2's k)");
+    assertIn("too few left → stop, a reseal is due", optimize);
     assertIn("`/evalup:run --holdout --k <the seal record's> --baseline-verdicts", optimize);
     before(doc("skills", "analyze", "SKILL.md"), "Require a reseal after 5 recorded looks, or sooner",
       "when a scoring change (or a run that cannot be resumed) leaves too few for a noise pair and a candidate");
-  });
-
-  test("optimize's looks and its estimate, computed from the formulas and numbers the text gives", () => {
-    const optimize = doc("skills", "optimize", "SKILL.md");
-    const only = (pattern: RegExp): string[] => {
-      const all = [...optimize.matchAll(pattern)];
-      assertEqual(all.length, 1, String(pattern));
-      return (all[0] as RegExpMatchArray).slice(1);
-    };
-    const [whole] = only(/`looks = (\d+) − M − I`/g).map(Number) as [number];
-    const [makes] = only(/`messages = R \+ \((\d+) − M\)H`/g).map(Number) as [number];
-    const [cap] = only(/Fewer left \((\d+) − the ledger's lines/g).map(Number) as [number];
-    const looksNeeded = (m: number, i: number): number => whole - m - i;
-    // The runs behind the formulas, one by one: noise runs until there are two, a resumed one costing messages and no
-    // look, then the candidate.
-    for (const m of [0, 1, 2]) {
-      for (let i = 0; i <= 2 - m; i++) {
-        const runs = [...Array<string>(i).fill("resumed"), ...Array<string>(2 - m - i).fill("noise"), "candidate"];
-        assertEqual(looksNeeded(m, i), runs.filter((run) => run !== "resumed").length, `M=${m} I=${i}`);
-        assertEqual(makes - m, runs.length, `M=${m} I=${i}`);
-      }
-    }
-    // The text's own cases: what is needed, what is left, and which of them asks for a reseal.
-    const cases = [...optimize.matchAll(/(\d) spent, M = (\d), I = (\d): (\d) needed, (\d) left(, reseal)?/g)];
-    assertEqual(cases.map((c) => c.slice(1, 4).join()), ["3,0,1", "4,1,1", "3,0,0"]);
-    for (const [text, spent, m, i, needed, left, reseal] of cases as unknown as string[][]) {
-      assertEqual(looksNeeded(Number(m), Number(i)), Number(needed), text);
-      assertEqual(cap - Number(spent), Number(left), text);
-      assertEqual(Number(left) < Number(needed), reseal !== undefined, text);
-    }
-    // The estimate's: a first iteration, and what a keep adds. One pin run after a scoring change is one more P.
-    const [r, h, first, worst, p] = only(new RegExp("R = (\\d+), H = (\\d+), so (\\d+) messages on the first iteration " +
-      "\\((\\d+) worst case\\), and P = (\\d+) more for a keep, step 4's run being `--single-turn`", "g")).map(Number) as
-      [number, number, number, number, number];
-    const messages = (m: number, kept: boolean, plain: boolean, repin: boolean): number =>
-      r + (makes - m) * h + (kept && !plain ? p : 0) + (repin ? p : 0);
-    assertEqual(messages(0, false, false, false), first);
-    assertEqual(first * 3, worst); // max_attempts 3, the default
-    assertEqual(p, r); // every case in the example is single-turn
-    assertEqual([messages(0, true, false, false), messages(0, true, true, false)], [first + p, first]);
-    assertEqual([messages(1, false, false, false), messages(2, false, false, true)], [r + 2 * h, r + h + p]);
-    // Step 5 pins step 4's run on the same condition the estimate leaves P out.
-    assertIn("+ P when the candidate is kept, unless step 4's run is the plain one step 5 pins", optimize);
+    // Step 5 pins step 4's run on the same condition the estimate leaves the pin run out.
+    assertIn("none when step 4's run is that one", optimize);
     assertIn("It is step 4's run when that was a plain `/evalup:run --regression` of this edit (no `--targeted`, no " +
       "`--single-turn`); otherwise run one now", optimize);
   });

@@ -380,7 +380,7 @@ Warn that looking spends the holdout's validity, append one JSON line —
 `{"date", "mode": "unseal", "reason": "<why you looked>"}` — to the ledger,
 then show what was asked. Require a reseal after 5 recorded looks, or sooner
 when a scoring change (or a run that cannot be resumed) leaves too few for a
-noise pair and a candidate, as optimize's Preconditions count them. Rewrite
+noise pair and a candidate, as `evalup optimize-plan` counts them. Rewrite
 each viewed case's `split` from `holdout` to `full`, flip fresh unviewed cases
 the other way, and bump `dataset_version`. Then
 `evalup seal-record archive <state-dir>`: it moves the ledger's lines and the

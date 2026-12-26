@@ -386,9 +386,9 @@ describe("TestPluginLayout", () => {
     // Second review: the pair is measured on the UNEDITED app, before the edit is applied -- after it, the candidate
     // is its own baseline.
     const pair = strIndex(optimize, "measure its noise pair — on the\n   unedited app");
-    assertLess(pair, strIndex(optimize, "**Then measure**: apply the edit"));
+    assertLess(pair, strIndex(optimize, "**Then make the edit** with Edit"));
     assertIn("Write the record after EACH run", optimize);
-    assertIn("`looks = 3 − M − I`", optimize);
+    assertIn("whose `seal` gives `looks_needed` and `looks_left`", optimize);
   });
 
   test("test_optimize_preconditions_are_defined_and_each_names_its_unlock", async () => {
@@ -432,16 +432,14 @@ describe("TestPluginLayout", () => {
     // when cost is off.
     const optimize = read("skills", "optimize", "SKILL.md");
     const flat = flatten(optimize);
-    for (const phrase of ["`messages = R + (3 − M)H`", "`app_calls_max`", "`app_calls_planned`",
-      "`wait_floor_s`", "`run_cases.ts --dry-run` each", "no look", "the runner does not pace to",
-      "any such run → refuse", "W ÷ the per-request latency > L", "+ P when the candidate is kept",
-      "unless step 4's run is the plain one step 5 pins", "time ≥ runs × W", "never assume one", "**What `--budget $N` meters**",
-      '`status: "unpriced"`', "never a gate",
+    for (const phrase of ["`app_calls_max`", "`app_calls`", "`total_if_kept`", "no look", "the runner does not pace to",
+      "any such run → refuse", "W ÷ the per-request latency > L", "none when step 4's run is that one",
+      "time ≥ runs × W", "never assume one", "**What `--budget $N` meters**", '`status: "unpriced"`', "never a gate",
       // #141: a holdout run's sealed total, else the estimate, from a named run
       "`cost.holdout_aggregate`", "`withheld`", "`estimate.from_run`", "`all_repeats.usd / messages_with_usage`",
       // #117's priced estimate and #118's cache split
       "`--cost-from <the latest priced regression run's cost.json>` (by run id; not the pinned baseline)",
-      "`estimate.usd`", "`cache_warning`"]) {
+      "`cache_warning`"]) {
       assertIn(phrase, flat);
     }
     // The keys the text names are the ones the scripts write.
@@ -455,17 +453,21 @@ describe("TestPluginLayout", () => {
     assertIn('"from_run"', runner);
     // The worked example's arithmetic holds.
     const m: Match | null = search(String.raw`(\d+) single-turn training cases and (\d+) sealed, ` +
-      String.raw`k = (\d): R = (\d+), H = (\d+), so (\d+) messages ` +
-      String.raw`on the first iteration \((\d+) worst case\), and P = \d+ more for a keep, [^.]+\. ` +
-      String.raw`Against (\d+) per (\d+) minutes at a few seconds a ` +
-      String.raw`call, every one of those four runs \(five with a ` +
-      String.raw`keep\) outpaces L`, flat);
+      String.raw`k = (\d): a training run of (\d+) app calls and three holdout runs of (\d+) each, so (\d+) ` +
+      String.raw`on the first iteration \((\d+) worst case\), and (\d+) more for a keep\.`, flat);
     assertIsNotNone(m, "the worked example moved");
-    const [train, sealed, k, r, h, msgs, worst, per] = (m as Match).groups().map((g): number => parseInt(g as string, 10));
-    assertEqual([r, h], [(train as number) * (k as number), (sealed as number) * (k as number)]);
-    assertEqual(msgs, (r as number) + 3 * (h as number));
-    assertEqual(worst, (msgs as number) * 3);
-    assertGreater(Math.min(r as number, h as number), per, "a run the example says is over L");
+    const [train, sealed, k, training, look, calls, worst, pin] = (m as Match).groups().map((g): number => parseInt(g as string, 10));
+    assertEqual([training, look, pin], [(train as number) * (k as number), (sealed as number) * (k as number), training]);
+    assertEqual(calls, (training as number) + 3 * (look as number));
+    assertEqual(worst, (calls as number) * 3);
+    const per = search(String.raw`the runs above against (\d+) per (\d+) minutes at a few seconds a call: every one outpaces L`, flat);
+    assertIsNotNone(per, "the rate-limit example moved");
+    assertGreater(Math.min(training as number, look as number), parseInt((per as Match).group(1) as string, 10));
+    // #318: no letter stands for two things, and the flag the hint offers is used.
+    assertNotIn("(3 − M)", flat);
+    assertNotIn("H₀", flat);
+    assertIn("**Holdout cases** are sealed cases, a count of cases; **app calls** are requests", flat);
+    assertIn("With `--surface <prompt-id|tool>`, take only a `real` cluster whose traces implicate that surface", flat);
   });
 });
 

@@ -686,8 +686,9 @@ describe("stage 4-F: a CLI's ordinary output into a stream whose reader is gone,
     must_contain: Array.from({ length: 3000 }, (_, i) => `word${i}`) }) })));
   const LONG = "/nonexistent-4f/" + "a".repeat(20000);
 
-  // CPython 3.11's answer for `stats --holdout-power 20` with stderr's reader gone, recorded before the cutover.
-  const FINE_PY: [number, string] = [2, "{\"error\": \"--holdout-power needs --headroom C (optimize step 4 says how to estimate it)\"}\n|"];
+  // CPython 3.11's answer for `stats --holdout-power 20` with stderr's reader gone, recorded before the cutover; the
+  // error's words are this evalup's (#318).
+  const FINE_PY: [number, string] = [2, "{\"error\": \"--holdout-power needs --headroom C (optimize step 2: evalup optimize-plan estimates it)\"}\n|"];
 
   function both(closed: string, cli: string, args: string[]): { ts: [number, string] } {
     const run = (argv: string[]): [number, string] => {

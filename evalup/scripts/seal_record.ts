@@ -69,7 +69,7 @@ import { pyIntFromStr } from "./_pynum.ts";
 import { compile, escape as reEscape } from "./_pyre.ts";
 import { casefold, compareCodePoints, pyRepr, pyStr, splitlines, strip, utf8Decode, utf8Encode } from "./_pystr.ts";
 
-const NAME = "holdout-seal.json";
+export const NAME = "holdout-seal.json";
 const VERDICTS = "verdicts_for_stats.jsonl";
 const DEFAULT_LEDGER = osPath.join("datasets", "holdout-looks.jsonl");
 const DATASET_YAML = osPath.join("datasets", "dataset.yaml");
@@ -125,7 +125,7 @@ function standsAgainst(record: PyDict, versions: PyDict): boolean {
 }
 
 /** What a refusal says beside a `record` that stands: what it holds and what it takes. Never a plan guessed from one
- * wrong run; optimize's Preconditions make the plan, from these facts. */
+ * wrong run; `evalup optimize-plan` makes the plan, from these facts. */
 function sealFacts(record: PyDict): string {
   const noise = get(record, "noise_runs") as JsonValue[];
   return `The seal record holds champion ${pyRepr(get(record, "champion_run"))}, noise runs ${pyStr(noise)} and candidate runs ` +
@@ -221,7 +221,7 @@ function holdoutRun(runDir: string, recordPath: string): [string, PyDict, PyDict
 }
 
 /** read_record. */
-function readRecord(path: string): PyDict | null {
+export function readRecord(path: string): PyDict | null {
   if (!osPath.isfile(path)) return null;
   let doc: JsonValue;
   try {

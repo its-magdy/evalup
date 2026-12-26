@@ -12,10 +12,12 @@ import { type JsonValue, PyDict, dumps } from "../scripts/_pyjson.ts";
 import { floatRepr, pyRound } from "../scripts/_pynum.ts";
 import { split } from "../scripts/_pystr.ts";
 import {
-  assertAlmostEqual, assertEqual, assertFalse, assertGreater, assertGreaterEqual, assertIn, assertIsNone, assertLess,
-  assertLessEqual, assertNotIn, assertTrue, pyTruthy, show, subTests, withSubTests,
+  assertAlmostEqual, assertEqual, assertFalse, assertGreaterEqual, assertIn, assertIsNone, assertLess,
+  assertNotIn, assertTrue, pyTruthy, show, subTests, withSubTests,
 } from "./support/assert.ts";
+import { type Suite, grow } from "../scripts/optimize_plan.ts";
 import { SCRIPTS } from "./support/proc.ts";
+import { pd } from "./support/runner.ts";
 import { ScorerFixture, otelSpan, pyIndex, rep, runScript } from "./fixtures/lane2-scorer.ts";
 import { at } from "./twins.ts";
 
@@ -606,7 +608,8 @@ describe("TestOptimizeReadsWhatExists", () => {
 
   test("test_power_keys_optimize_names_are_printed", async () => {
     const skill = text("skills/optimize/SKILL.md");
-    assertIn("evalup stats --holdout-power", skill);
+    // Through optimize-plan, whose `power` is this output (optimize_plan.test.ts).
+    assertIn("evalup optimize-plan <state> --run reports/<run-id>\n   --cluster <id>", skill);
     const [rc, out, err] = await runScript("stats.py", "--holdout-power", 13, "--headroom", 4);
     assertEqual(rc, 0, err);
     await subTests("key", ["min_detectable_effect", "fewest_fixed_to_keep", "smallest_net_to_keep",
@@ -635,143 +638,53 @@ describe("TestOptimizeReadsWhatExists", () => {
 
   test("test_the_holdout_share_is_of_the_suite_after_the_addition", () => {
     const sizing = text("skills/generate/references/suite-sizing.md");
-    const optimize = text("skills/optimize/SKILL.md");
     assertIn("⌈0.2 × (E + N)⌉ − H₀", sizing);
-    assertIn("⌈0.2 × (E + N)⌉", optimize);
-    assertNotIn("1.25 ×", optimize);
-    // The worked number both quote: 11 training cases + 50 new.
-    {
-      const [e, n, h0] = [11, 50, 0];
-      const sealed = ceil(0.2 * (e + n)) - h0;
-      assertEqual(sealed, 13);
-      assertGreaterEqual(sealed, 0.2 * (e + n));
-      assertLess(0.2 * n, 0.2 * (e + n));
-    }
-    // Any N >= ceil((E - 5 H0) / 4) fits the share inside the new cases (#142: ceil(E/4) is that bound at H0 = 0
-    // and over-asks above it), and it is the least such N.
-    assertIn("N ≥ ⌈(E − 5H₀)/4⌉ (⌈E/4⌉ with no holdout)", optimize);
-    for (let e = 0; e < 200; e++) {
-      for (let h0 = 0; h0 < Math.floor(e / 2) + 1; h0++) {
-        const n = Math.max(0, ceil((e - 5 * h0) / 4));
-        assertLessEqual(ceil(0.2 * (e + n)) - h0, n);
-        assertLessEqual(n, ceil(e / 4));
-        if (n) assertGreater(ceil(0.2 * (e + n - 1)) - h0, n - 1);
-      }
-    }
+    // The worked number it quotes: 11 training cases + 50 new.
+    const [e, n, h0] = [11, 50, 0];
+    const sealed = ceil(0.2 * (e + n)) - h0;
+    assertEqual(sealed, 13);
+    assertGreaterEqual(sealed, 0.2 * (e + n));
+    assertLess(0.2 * n, 0.2 * (e + n));
   });
 
-  test("test_a_power_target_reaches_both_bars", async () => {
-    // Optimize step 4's unlock: generate seals the larger of T and its share, N >= T and >= ceil((E - 5H)/4). A
-    // large, under-sealed suite (100 cases, 10 sealed, 21 needed) once stalled at a 5 x needed bound; ceil(E/4)
-    // over-asked once a holdout existed (#142).
-    const optimize = text("skills/optimize/SKILL.md");
-    assertIn("N ≥ ⌈(E − 5H)/4⌉", optimize);
-    assertNotIn("N ≥ ⌈E/4⌉ make", optimize);
-    assertNotIn("5 ×\n   `holdout_cases_needed`", optimize);
-    await withSubTests(async (subTest) => {
-      for (let e = 0; e < 160; e += 3) {
-        for (let h0 = 0; h0 < Math.floor(e / 3) + 1; h0 += 2) {
-          for (let needed = h0; needed < h0 + 30; needed += 4) {
-            const t = needed - h0;
-            const n = Math.max(t, ceil((e - 5 * h0) / 4));
-            const share = Math.max(0, ceil(0.2 * (e + n)) - h0);
-            const sealed = Math.min(n, Math.max(share, t));
-            await subTest(`e=${e}, h0=${h0}, needed=${needed}`, () => {
-              assertLessEqual(share, n);
-              assertGreaterEqual(h0 + sealed, needed);
-              assertGreaterEqual(h0 + sealed, 0.2 * (e + n));
-            });
-          }
-        }
-      }
-    });
-  });
-
-  test("test_a_power_target_keeps_the_usable_floor", async () => {
-    // Issue #130: N >= T alone left the #27 re-run at 9 + 38 = 47 usable cases, under precondition 2's 50. The
-    // formula adds F - U.
-    const optimize = text("skills/optimize/SKILL.md");
-    assertIn("N = max(T, ⌈(E − 5H)/4⌉, F − U)", optimize);
-    assertIn("≥ ~50 when every objective is deterministic", optimize);
-    // The headroom's denominator is the cluster's population (#130).
-    assertNotIn("÷ the rows of that run's\n   `verdicts_for_stats", optimize);
-    assertIn("`gating`\n   true, `canary` false", optimize);
-    await withSubTests(async (subTest) => {
-      for (const floor of [50, 100]) {
-        for (let u = 0; u < 60; u += 3) {
-          for (const e of [u, u + 3]) {
-            for (let h0 = 0; h0 < Math.floor(u / 3) + 1; h0 += 2) {
-              for (let needed = h0; needed < h0 + 40; needed += 7) {
-                const t = needed - h0;
-                const n = Math.max(t, ceil((e - 5 * h0) / 4), floor - u);
-                const share = Math.max(0, ceil(0.2 * (e + n)) - h0);
-                const sealed = Math.min(n, Math.max(share, t));
-                await subTest(`floor=${floor}, u=${u}, e=${e}, h0=${h0}, needed=${needed}`, () => {
-                  assertGreaterEqual(h0 + sealed, needed);
-                  // every new case sealed or accepted:
-                  assertGreaterEqual(u + n, floor);
-                  assertGreaterEqual(e + n, 25);
-                });
-              }
+  test("a bigger suite's size is the least that meets every bar", () => {
+    // `evalup optimize-plan` works this out since #318; the skill only names its keys. generate §4 seals the larger of
+    // its share and what it is asked for (#110, #130, #142: 5 x needed stalled, ceil(E/4) over-asked, N >= T alone left
+    // the usable count under the floor).
+    const optimize = flat("skills/optimize/SKILL.md");
+    for (const key of ["`suite.generate`", "`suite.seal`"]) assertIn(key, optimize);
+    assertNotIn("⌈", optimize);
+    const meets = (s: Suite, floor: number, needed: number | null, n: number): boolean => {
+      const share = Math.max(0, ceil((s.cases + n) / 5) - s.holdout);
+      const target = Math.max(0, (needed ?? 0) - s.holdout);
+      const sealed = s.holdout + Math.max(share, target);
+      return share <= n && target <= n && 5 * sealed >= s.cases + n && s.usable + n >= floor;
+    };
+    for (const floor of [50, 100]) {
+      for (let usable = 0; usable < 120; usable += 7) {
+        for (const cases of [usable, usable + 3, usable + 40]) {
+          for (let holdout = 0; holdout <= usable; holdout += 3) {
+            for (const needed of [null, 0, holdout, holdout + 1, holdout + 30]) {
+              const s = { cases, usable, holdout, quarantined: 0 };
+              const { generate, seal } = grow(s, floor, needed);
+              const what = `${dumps(pd(s))} floor=${floor} needed=${needed}: ${generate}, ${seal}`;
+              assertTrue(meets(s, floor, needed, generate), what);
+              assertTrue(generate === 0 || !meets(s, floor, needed, generate - 1), what);
+              assertTrue(seal >= 0 && seal <= generate, what);
+              if (needed !== null && needed > holdout) assertGreaterEqual(holdout + seal, needed);
+              if (generate > 0) assertGreaterEqual(5 * (holdout + seal), cases + generate);
             }
           }
         }
       }
-    });
-    // The skill's worked example: 9 usable of 12, 2 of the 9 failing.
-    {
-      const [e, u, h0, floor] = [12, 9, 0, 50];
-      const [rc, out, err] = await runScript("stats.py", "--holdout-power", 0, "--cluster-rate", floatRepr(2 / 9));
-      assertEqual(rc, 0, err);
-      const t = (at(out, "holdout_cases_needed") as number) - h0;
-      const n = Math.max(t, ceil(e / 4), floor - u);
-      assertEqual([t, n], [28, 41]);
-      assertIn(`N = max(${t}, ${ceil(e / 4)}, ${floor - u}) = ${n}`, optimize);
-      assertEqual(ceil(0.2 * (e + n)), 11); // share < T: 28 sealed
     }
-    // #142's: 28 sealed in a suite of 59, 53 usable, 31 needed. N = 3, all sealed, where ceil(E/4) asked for 15;
-    // both bars still hold.
-    {
-      const [e, u, h0, floor] = [59, 53, 28, 50];
-      const [rc, out, err] = await runScript("stats.py", "--holdout-power", h0, "--headroom", "5.6");
-      assertEqual(rc, 0, err);
-      const t = (at(out, "holdout_cases_needed") as number) - h0;
-      const third = ceil((e - 5 * h0) / 4);
-      const n = Math.max(t, third, floor - u);
-      assertEqual([t, third, n], [3, -20, 3]);
-      assertIn(`N = max(${t}, ${third}, ${floor - u}) = ${n}`.replaceAll("-", "−"), optimize);
-      assertGreaterEqual(h0 + t, 0.2 * (u + n));
-    }
-  });
-
-  test("test_a_refusal_with_no_cluster_rate_still_gives_a_count", async () => {
-    // F-325: with no cluster, or a rate of 0, step 4's T is null; its other two terms still fill `--count <N>`.
-    const optimize = text("skills/optimize/SKILL.md");
-    assertIn("N = max(⌈(E − 5H)/4⌉, F − U), F = 50", optimize);
-    const [rc, out, err] = await runScript("stats.py", "--holdout-power", 0, "--cluster-rate", 0);
-    assertEqual(rc, 0, err);
-    assertIsNone(at(out, "holdout_cases_needed"));
-    const floor = 50;
-    for (let u = 0; u < 80; u++) {
-      for (let e = u; e < 100; e += 3) {
-        for (let h0 = 0; h0 <= u; h0 += 2) {
-          const n = Math.max(ceil((e - 5 * h0) / 4), floor - u);
-          const added = Math.max(0, n);
-          const sealed = h0 + Math.max(0, ceil(0.2 * (e + added)) - h0);
-          // Rows 2 and 3, every new case sealed or accepted, in no more seals than there are new cases.
-          assertGreaterEqual(u + added, floor);
-          assertGreaterEqual(sealed, 0.2 * (u + added));
-          assertLessEqual(sealed - h0, added);
-          assertGreaterEqual(e + added, 25);
-        }
-      }
-    }
-    // The worked example: 20 cases, 14 usable, no holdout.
-    const [e, u] = [20, 14];
-    const n = Math.max(ceil(e / 4), floor - u);
-    const sealed = ceil(0.2 * (e + n));
-    assertIn(`N = max(${ceil(e / 4)}, ${floor - u}) = ${n}, so ${e + n} cases: ${sealed} sealed, and ${u + n} usable ` +
-      `once a human accepts the other ${n - sealed}`, flat("skills/optimize/SKILL.md"));
+    // #130's: 9 usable of 12, 28 sealed needed. #142's: 28 sealed in a suite of 59, 53 usable, 31 needed. F-325's: 20
+    // cases, 14 usable, no rate, the one the skill quotes.
+    assertEqual(grow({ cases: 12, usable: 9, holdout: 0, quarantined: 0 }, 50, 28), { generate: 41, seal: 28 });
+    assertEqual(grow({ cases: 59, usable: 53, holdout: 28, quarantined: 0 }, 50, 31), { generate: 3, seal: 3 });
+    assertEqual(grow({ cases: 20, usable: 14, holdout: 0, quarantined: 0 }, 50, null), { generate: 36, seal: 12 });
+    assertIn("20 cases, 14 usable, no holdout: generate 36, 12 of them sealed, so 50 usable once a human accepts the other 24",
+      optimize);
   });
 
   test("test_only_a_cluster_answered_real_is_a_target", () => {
@@ -788,7 +701,7 @@ describe("TestOptimizeReadsWhatExists", () => {
     for (const said of ["Take only a cluster the owner answered `real`", "The owner answers in this session; a relay or a headless prompt does not", "Nobody to answer → name the clusters",
       "Skip none silently", "until the owner flips `gating`", "None left → refuse", "gives no holdout evidence",
       "`repo_access: read-only` or gray-box → the recommendation only", "`summary.by_split.holdout` (no such key: 0)",
-      "H = `by_split.holdout`, 0 when the key is absent", "looks spent still needs row 3's reseal",
+      "looks spent still needs row 3's reseal",
       "run it again, since the `note` is not in the file", "a saved `real` is the owner's earlier answer and stands"]) {
       assertIn(said, optimize);
     }
@@ -800,15 +713,19 @@ describe("TestOptimizeReadsWhatExists", () => {
   });
 
   test("test_the_power_check_comes_before_the_draft_and_costs_a_rebaseline", () => {
-    // Issue #142: the candidate was drafted before the check refused, a quarantined holdout case was counted in
-    // the headroom, and the unlock's dataset_version bump (gate.py refuses the old baseline) was not in its cost.
+    // Issue #142: the candidate was drafted before the check refused, and the unlock's dataset_version bump (gate.py
+    // refuses the old baseline) was not in its cost. #318: the check is a step of its own, in the order it runs, so
+    // nothing the user approves or the model writes comes before it.
     const optimize = text("skills/optimize/SKILL.md");
-    assertLess(pyIndex(optimize, "once step 4's power check on this cluster has not refused"),
-      pyIndex(optimize, "First read\n   every `candidates/*/outcome.md`"));
-    assertIn("before step 3's draft**", optimize);
-    assertIn("C = (H − Q) × R", optimize);
-    assertIn("`unusable_by_split.holdout.review_quarantined`, 0 when the key is\n   absent", optimize);
-    assertIn("Only once the power check has not refused", optimize);
+    const order = ["1. **Ground first", "2. **Can this holdout keep a fix for this cluster?**", "**`can_keep: false` → refuse**",
+      "**Then estimate the iteration, before its first app call.**", "Then ask \"Proceed?\"", "3. **Propose ONE candidate**",
+      "First read\n   every `candidates/*/outcome.md`", "4. **Make the edit revertible BEFORE you make it.**",
+      "evalup candidate begin", "**Before the first edit of a seal, measure its noise pair", "**Then make the edit** with Edit",
+      "evalup candidate diff --state-dir", "**Rebuild-bound surface (precondition 6)?**", "**Then measure**: run the training split",
+      "5. **Gate on holdout**", "evalup candidate gate --state-dir", "6. **Stop conditions**"];
+    order.slice(1).forEach((then, i) => assertLess(pyIndex(optimize, order[i] as string), pyIndex(optimize, then), then));
+    assertIn("Only once step 2 has not refused: a refusal spends no look", optimize);
+    assertIn("less the quarantined\n   ones", optimize);
     assertIn("one more regression run in the unlock's cost", optimize);
     const gateSrc = readFileSync(join(SCRIPTS, "gate.ts"), "utf8");
     assertIn("dataset_version: baseline", gateSrc);

@@ -12,7 +12,7 @@ documents named below, not here.
 
 - **`evalup/`** — the plugin (v0.6.0). 7 skills (`start`, `discover`,
   `generate`, `run`, `analyze`, `optimize`, `help`), 4 agents (`judge`,
-  `simulated-user`, `test-generator`, `trace-analyzer`), 32 TypeScript CLIs
+  `simulated-user`, `test-generator`, `trace-analyzer`), 33 TypeScript CLIs
   on Bun ≥ 1.4.3 in `scripts/` (each an `evalup <name>` subcommand through
   `bin/evalup` → `scripts/evalup.ts`; `_*.ts` are shared modules; no
   Python runs since `invocation.mode: function` was removed for 0.5.0), a

@@ -518,11 +518,13 @@ export function cmdDiff(a: Args): number {
   const doc = loadRecord(cdir, a.app);
   const chunks: string[] = [];
   const changed: string[] = [];
+  let sameEdit = get(doc, "diffed_at") !== null && get(doc, "reverted_at") === null;
   for (const entry of doc.get("files") as Dict[]) {
     const real = targetOf(doc, entry, a.state_dir);
     const before = checkedSnapshot(cdir, entry);
     if (!osPath.isfile(real)) die(`refused: ${real} no longer exists`);
     const after = readBytes(real);
+    sameEdit &&= get(entry, "after_sha256") === sha256(after);
     entry.set("after_sha256", sha256(after));
     if (entry.get("after_sha256") === get(entry, "sha256")) continue;
     const path = entry.get("path") as string;
@@ -538,7 +540,8 @@ export function cmdDiff(a: Args): number {
   }
   const patch = osPath.join(cdir, "diff.patch");
   writeBytesAtomic(patch, utf8Encode(chunks.join("")));
-  doc.set("diffed_at", now());
+  // When the edit went in: a second diff of the same edit does not move it, so a run made since is still that edit's.
+  if (!sameEdit) doc.set("diffed_at", now());
   doc.delete("reverted_at");
   writeRecord(cdir, doc);
   printStdout(dumps(pyDict<JsonValue>({ candidate: a.id, diff: patch, changed }), { indent: 2 }));
@@ -598,7 +601,8 @@ export function cmdRevert(a: Args): number {
     }
     restored.push(entry.get("path") as string);
   }
-  doc.set("reverted_at", now());
+  // When the edit came out: a second revert, with nothing to restore, does not move it.
+  if (restored.length > 0 || get(doc, "reverted_at") === null) doc.set("reverted_at", now());
   writeRecord(cdir, doc, ` (every file holds its original; restored: ${pyRepr(restored)})`);
   printStdout(
     dumps(

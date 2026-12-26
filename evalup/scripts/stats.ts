@@ -517,7 +517,7 @@ export function argumentParser(prog?: string): ArgumentParser {
       "planning mode, no verdict files: for a sealed " +
       "holdout of H cases, print the minimum detectable " +
       "effect and the smallest fixed/broken split that " +
-      "could keep (optimize step 4, before the noise pair)",
+      "could keep (evalup optimize-plan asks it, optimize step 2)",
   });
   ap.addArgument("--headroom", {
     type: "float",
@@ -577,7 +577,7 @@ export function main(argv: string[]): number {
             "cluster's failing share of the gating training cases)",
         );
       }
-      if (clusterRate === null) die("--holdout-power 0 needs --cluster-rate R (optimize " + "step 4 says how to compute it)");
+      if (clusterRate === null) die("--holdout-power 0 needs --cluster-rate R (optimize " + "step 2: evalup optimize-plan computes it)");
       requireRange("--cluster-rate", clusterRate, { lo: 0, hi: 1, note: " (it is a share of cases)" });
       printStdout(dumps(noHoldoutPower(clusterRate, alpha, bayesThreshold), { indent: 2 }));
       return 0;
@@ -585,7 +585,7 @@ export function main(argv: string[]): number {
     if (clusterRate !== null) {
       die("--cluster-rate belongs to --holdout-power 0; with a holdout " + "of H cases pass --headroom H x R");
     }
-    if (headroom === null) die("--holdout-power needs --headroom C (optimize step 4 says " + "how to estimate it)");
+    if (headroom === null) die("--holdout-power needs --headroom C (optimize step 2: " + "evalup optimize-plan estimates it)");
     requireRange("--headroom", headroom, { lo: 0, hi: holdoutPowerArg, note: " (it is a count of holdout cases)" });
     if (noiseDisagreements < 0) die("--noise-disagreements must be >= 0 (got " + `${intStr(noiseDisagreements)})`);
     printStdout(

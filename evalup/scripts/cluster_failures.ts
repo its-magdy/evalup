@@ -42,7 +42,7 @@ const DESCRIPTION = [
   "",
   "Population: the rows of verdicts.jsonl with `gating` true, `canary` false",
   "and `verdict` pass or fail (the denominator of a cluster's rate R in",
-  "optimize step 4). Clusters: its `fail` rows, grouped by which `layers` rows",
+  "optimize step 2). Clusters: its `fail` rows, grouped by which `layers` rows",
   "are `fail`, then by `category`, then by `failed_turn`; largest first, ties",
   "in first-seen order. Each cluster is {\"id\", \"failure_mode\", \"case_ids\",",
   "\"layers\", \"category\", \"failed_turn\", \"rate\", \"surface\", \"effort\",",

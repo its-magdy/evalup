@@ -53,7 +53,7 @@ Methodology = GEPA's discipline implemented natively;
 that make gains real instead of overfit.
 
 ## Preconditions — check, and refuse with the unlock path if unmet
-Two terms, used exactly:
+Terms, used exactly:
 - **Objective dimension**: a layer row that FAILS on the chosen cluster's
   cases, read per case from `layers` in the latest regression run's
   `verdicts.jsonl` — not the profile's capability matrix. A
@@ -74,6 +74,15 @@ Two terms, used exactly:
   (`smoke` and `canary` sit inside `full`). Holdout cases count by being
   sealed: nobody may read one to accept it, and the gate pairs every one
   that scored pass or fail.
+- **Holdout cases** are sealed cases, a count of cases; **app calls** are
+  requests (cases × turns × k: 12 holdout cases at k = 3 are 36 app calls).
+  **Cluster rate** is a cluster's failing share of the gating training cases.
+  Never pass one where another is asked for.
+- **`evalup optimize-plan <state> …`** works out the looks, the power check,
+  the suite size and an iteration's cost, and prints `next`: the first thing
+  not settled yet, and what that costs. Take the numbers from it, never by
+  hand. It writes nothing and spends no look. `stop: true` → do not go
+  past it. Quote its `warnings`.
 
 Each refusal names its unlock, as a command:
 
@@ -81,7 +90,7 @@ Each refusal names its unlock, as a command:
 |---|---|---|
 | 1 | `judge.status: calibrated` when any objective dimension is judge-scored. Check the evidence, not the flag: `paths.judge_calibration`'s sidecar (`score_agreement.ts --write`) derives it; a `calibrated` profile without one is hand-set, and the runner does not honour it (the judged row stays `unjudged`). | `/evalup:analyze --label` until the sidecar backs it |
 | 2 | Usable case count ≥ ~100 with any judge-scored objective, ≥ ~50 when every objective is deterministic (Bayesian gating). | `/evalup:generate --layer <layer> --count <N>`, N from **When you refuse** below (adds beside the existing cases, changes none), then its §3 review: a human accepts each training case and flips `gating` in the same edit — never a holdout case, which reading unseals |
-| 3 | A sealed holdout exists: `by_split.holdout` ≥ 20% of the usable count (generate §4's share; 10 at the 50-case floor). Generate skips the holdout below 25 cases, so a suite that grew past 50 may still have none. A seal with fewer looks left than step 4 needs counts as none. | `/evalup:generate --layer <layer> --count <N>` on a layer the suite is thin on. §4 seals ⌈0.2 × (E + N)⌉ − H₀ of the N fresh, unread cases (E = the suite's cases now, H₀ = its holdout now), so any N ≥ ⌈(E − 5H₀)/4⌉ (⌈E/4⌉ with no holdout) with E + N ≥ 25 reaches the bar — e.g. 11 usable training cases, no holdout, N = 50: 13 sealed against a bar of 12.2 (20% of the 50 alone, 10, would miss it). Step 4's power check may ask for more. The addition bumps `dataset_version` (so does the reseal below), so `gate.ts` refuses the pinned baseline until a new `/evalup:run --regression` is pinned (run §4): one more regression run in the unlock's cost. With no holdout, run step 4's H = 0 form before refusing here (once loop step 1 has picked a cluster; both only read), so the refusal states the n needed; looks spent → `/evalup:analyze --unseal`; a check fix before any look → `evalup prelook-fix` (generate §4) |
+| 3 | A sealed holdout exists: `by_split.holdout` ≥ 20% of the usable count (generate §4's share; 10 at the 50-case floor). Generate skips the holdout below 25 cases, so a suite that grew past 50 may still have none. A seal with fewer looks left than an iteration needs counts as none. | `/evalup:generate --layer <layer> --count <N>` on a layer the suite is thin on, N and how many to seal from **When you refuse** below: fresh, unread cases, sealed by its §4. The addition bumps `dataset_version` (so does the reseal below), so `gate.ts` refuses the pinned baseline until a new `/evalup:run --regression` is pinned (run §4): one more regression run in the unlock's cost. With no holdout, run step 2's power check before refusing here (once loop step 1 has picked a cluster; both only read), so the refusal states the number needed; looks spent → `/evalup:analyze --unseal`; a check fix before any look → `evalup prelook-fix` (generate §4) |
 | 4 | `stage: stable` (a pre-#42 `traffic`/`production` counts as stable). At `early`, route-target and tool boundaries still move, and a gain cannot be told from drift. | `/evalup:discover` — its §6 sets `stage` once the user confirms the boundaries hold |
 | 5 | A budget, and its meter (below). | `/evalup:optimize --budget $N`, or ask |
 | 6 | White-box prompt access, and an edit that reaches the running app (below). | none: gray-box or `repo_access: read-only` → recommendations only, written to findings |
@@ -98,14 +107,15 @@ No adapter field records this; if neither file says, ask before the first
 edit.
 
 **When you refuse**, on any row above or with no cluster left (loop step 1):
-- **Give `--count` a number.** N is step 4's; with no cluster rate, or R = 0
-  (`holdout_cases_needed` is null), drop its T:
-  N = max(⌈(E − 5H)/4⌉, F − U), F = 50. E.g. 20 cases, 14 usable, no holdout:
-  N = max(5, 36) = 36, so 56 cases: 12 sealed, and 50 usable once a human
-  accepts the other 24. N ≤ 0 → rows 2 and 3 need no new case (a seal
-  with its looks spent still needs row 3's reseal). Step 4 may ask
-  for more once there is a rate. A `trajectory` or `tool_selection` row's
-  `<layer>` is `tools`.
+- **Give `--count` a number**: `evalup optimize-plan <state>` prints it as
+  `suite.generate`, and `suite.seal`, how many of those to ask generate to
+  seal. It meets rows 2 and 3 once a human accepts each of the others, so
+  every one rejected is one more to generate. With `--run` and `--cluster`
+  (step 2) it covers the power check too; without, that may ask for more
+  later. E.g. 20 cases, 14 usable, no holdout: generate 36, 12 of them
+  sealed, so 50 usable once a human accepts the other 24. 0 → rows 2 and 3
+  need no new case (a seal with its looks spent still needs row 3's reseal).
+  A `trajectory` or `tool_selection` row's `<layer>` is `tools`.
 - **Offer the short way too.** Read the traces of the top cluster that is not
   `label_suspect` (none: a case step 1's `note` names; no such case: the pending `label_fixes`
   come first, so name them), give its `status` and
@@ -123,7 +133,7 @@ all sealed, so its `cost` is always unpriced; its spend is
 `all_repeats.usd` when that is priced (at k = 1, its `usd`). Otherwise
 (`withheld` under five sealed cases with usage, `unpriced`, or no
 per-repeat usage) charge the holdout plan's dry-run `estimate.usd` below:
-H × the per-message rate of the run its `--cost-from` named,
+the holdout plan's app calls × the per-message rate of the run its `--cost-from` named,
 `estimate.from_run` (every repeat's
 `all_repeats.usd / messages_with_usage` when priced). Name that run beside
 the figure.
@@ -134,85 +144,57 @@ figure guessed from tokens. A `priced` run with a `cache_warning` priced
 cached tokens at the input rate: quote it beside the figure. The budget is a stop condition (step 6), never a
 gate.
 
+## Before step 1, in this order
 **First, has evalup's scoring version changed?** Runs of two never compare.
-Before the estimate and before any look or edit, check the seal record
+Before any run, look or edit, check the seal record
 (`evalup seal-record show reports`: `scoring_version_current`) and
 `reports/baseline.json`'s `scoring_version`, against the `(scoring N)` that
 `evalup seal-record --version` prints.
 - **The seal record is older** → its noise pair and champion run are void,
-  and the looks spent stay spent: a seal's first iteration again (M = 0).
-- **The baseline is older** → it is pinned again, which adds P to the
-  estimate and waits for its approval (the loop's start).
+  and the looks spent stay spent: a seal's first iteration again.
+- **The baseline is older** → it is pinned again, last in this section.
 - Either is newer → stop: update evalup first.
 
-**Then count the looks this iteration needs**: `looks = 3 − M − I`, a noise
-pair and a candidate. First record any finished noise run of this seal and
-scoring version that the ledger names and the record lacks (`evalup
-seal-record noise`, no new look). M = the noise runs this seal's record names (step 5;
-no record: 0). I = the cut-off noise runs that can still finish, at most
-2 − M: a holdout run id in the ledger but not in the record, whose
-`results.json` is still `running`, is one. Ask each with
-`evalup wait-run reports/<run-id> --timeout-s 5`: a `resume` naming its plan
-counts (that id, no new look; never start another): copy that plan to
-`<state>/work/plan-<run-id>.json` now, since the next plan built replaces
-`work/plan.json`. A `resume` with a `plan_note` (find that plan, or it does not
-count) and `cannot_resume` do not: the look stays spent. Fewer left (5 − the ledger's lines, `${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md`
-§4) → stop and say a reseal is due (`analyze --unseal`); spend nothing. E.g.
-3 spent, M = 0, I = 1: 2 needed, 2 left; 4 spent, M = 1, I = 1: 1 needed, 1 left; 3 spent, M = 0, I = 0: 3 needed, 2 left, reseal.
+**Then settle a candidate that was cut off.** A
+`candidates/*/before.json` with no `reverted_at` in it and no `outcome.md`
+beside it was cut off midway, and its edit may still be in the app: finish
+or revert that one first, whatever file it edited, or the next run measures
+its edit as the unedited app. One whose `holdout-gate.json` says `keep: true`
+passed: never revert it as unproven, finish step 5's keep, pin and `outcome.md`.
 
-**Estimate an iteration before its first app call** — messages and wall
-time, printed, then "Proceed?" (skipped under a pre-approved budget). Build
-the regression plan (`--single-turn` as step 4 runs it), the plain
-regression plan (step 5's pin run after a keep) and the holdout plan (`--k` the seal record's; with no record a counted `resume`'s, else 3: this k for every holdout run below)
-as run §1 does, and `run_cases.ts --dry-run` each: no app call, no look.
-Against a dollar budget, give each dry run `--cost-from <the latest priced
-regression run's cost.json>` (by run id; not the pinned baseline) and sum the runs' `estimate.usd` (`usd_max`
-worst case) as the messages sum below; judge calls are not in it.
-With R, P and H their `app_calls_planned`:
-- `messages = R + (3 − M)H`: the noise runs step 4 still has to make or
-  finish (a resumed one sends at most H) and the candidate's look. + P for a
-  re-pin after a scoring change (above). + P when the candidate is kept,
-  unless step 4's run is the plain one step 5 pins. Worst case: the same sum
-  over each plan's `app_calls_max` (every call retried, `max_attempts`
-  times).
-- time = messages × discover §4's per-request latency + every run's
-  `wait_floor_s` (the holdout plan's 3 − M times).
-- A rate limit declared as the adapter's `invocation.rate_limit` is paced
-  to: time ≥ each run's dry-run `pace_floor_s` (`pace_max_s` worst case),
-  and the outpacing test below does not apply. A rate limit only recorded in
-  `findings.md` (L messages per W minutes) is one the runner does not pace
-  to: it sends one call at a time
-  as fast as the app answers, and retries a 429 at most `max_attempts`
-  times with each wait capped at 60 s — never a whole window. A run that
-  can outpace the limit (`app_calls_planned` > L, and W ÷ the per-request
-  latency > L; no latency recorded → the first test alone) therefore ends
-  in `infra_error`s and can abort (exit 5) after a holdout run has already
-  spent its look at pre-flight. So: any such run → refuse; the unlock is
-  the user raising or lifting the limit for the eval's client. A run over L
-  that the latency keeps under it is fine. Start each run a full window
-  after the last one ended, so two runs never share one (time ≥ runs × W):
-  pass each run `--not-before <that end + W, e.g. 2026-11-22T14:05:00Z>`, never a sleep.
-  Declared as `invocation.rate_limit`, a dry run made after the last run
-  ended computes it: `earliest_start.not_before` (a probe names its own).
-  No limit recorded → say so; never assume one.
-- e.g. 30 single-turn training cases and 10 sealed, k = 3: R = 90, H = 30,
-  so 180 messages on the first iteration (540 worst case), and P = 90 more
-  for a keep, step 4's run being `--single-turn`. Against 20 per
-  10 minutes at a few seconds a call, every one of those four runs (five
-  with a keep) outpaces L: refuse until the limit is raised.
+**Then count the looks this iteration needs**: `evalup optimize-plan
+<state>`, whose `seal` gives `looks_needed` and `looks_left`. A whole
+iteration needs 3, a noise pair and a candidate; each noise run the seal
+record holds, or that was cut off and can still finish, is one fewer.
+- `wait-for-run`: a holdout run is still going; wait for it, start nothing beside it.
+- `record-run`: a finished run the record lacks; record it (no new look). A run
+  that was not on the unedited app is no noise run: pass `--ignore-run
+  <run-id>` from then on, and its look stays spent.
+- `can_finish`: copy each one's `plan` to
+  `<state>/work/plan-<run-id>.json` now, since the next plan built replaces
+  `work/plan.json`. One a warning says may have run on an edit: ask, and
+  `--ignore-run` it if it did. It is finished under its own id in step 4; never start another in its place.
+- `spent_for_nothing`: its look stays spent. Where `why` is a plan file not
+  found, find that plan and it can finish.
+- `reseal`: too few left → stop and say a reseal is due
+  (`analyze --unseal`); spend nothing.
+
+**Last, an older baseline is pinned again**, on the unchanged champion. Build
+the plain regression plan, give `evalup optimize-plan <state> --pin-plan
+<plan>` (with step 2's `--latency-s` and `--cost-from`), hold it to step 2's
+rate-limit rule and the budget, show what `next` costs and ask "Proceed?" for this run alone
+(skipped under a pre-approved budget): say that step 2's check comes after it, since step 1's
+clusters come from that run, and may still refuse. Then `/evalup:run
+--regression` without `--baseline-verdicts`, then `evalup pin-baseline
+reports/<run-id>`.
 
 ## The loop (one iteration per session unless told otherwise)
-**An older baseline is pinned again first**: once the estimate is approved,
-before step 1, on the unchanged champion: `/evalup:run --regression` without
-`--baseline-verdicts`, then `evalup pin-baseline reports/<run-id>`. Step 1's
-clusters and R come from that run.
-
 1. **Ground first, edit never-first**: read the latest regression run's
    `reports/<run-id>/clusters.json` (analyze `--cluster` writes it).
    None there → `evalup cluster-failures reports/<run-id>` writes it from
    that run's `verdicts.jsonl`: rows with `verdict: fail`, `gating: true`, `canary: false`, grouped by which
    `layers` rows are `fail`, then by `category` (and `failed_turn`), with
-   `surface` null and its `population` (step 4's denominator); read each
+   `surface` null and its `population` (step 2's denominator); read each
    group's `verdict.json` for the failed check, and tell the user its `note`
    (what it left out). A file it wrote (`source: cluster-failures`) with no
    answer yet: run it again, since the `note` is not in the file.
@@ -228,16 +210,89 @@ clusters and R come from that run.
    owner's earlier answer and stands.
    **Skip none silently**: name each and why. `label_suspect`: its fault. No
    `fail` row to gate on: `judged` alone, or an app error scored infra. Only
-   `gating: false` fails: not a target, nor in R, until the owner flips
+   `gating: false` fails: not a target, nor in the cluster rate, until the owner flips
    `gating` (which closes the gate until fixed). None left → refuse with
    that list (**When you refuse** above).
    Pick ONE `real` cluster. Read its actual traces. Name the metric
    contract being violated and the surface implicated. If evidence is
    ambiguous between surfaces, say so and stop — more cases beat guessed
-   edits. A `hypothesis:` in its `failure_mode` is untested, and `real` does
+   edits. With `--surface <prompt-id|tool>`, take only a `real` cluster whose
+   traces implicate that surface (a `prompts[]` id, or a tool whose
+   description it is), and edit no other: none does → name the surface they
+   do implicate and stop, never bend the edit to the flag. A `hypothesis:` in its `failure_mode` is untested, and `real` does
    not confirm it: show the user its test before a draft, since if it holds,
    an edit to the named surface may change nothing.
-2. **Choose the lever — full set, effort-tagged:**
+2. **Can this holdout keep a fix for this cluster?** Before the estimate, a
+   draft or a look, so a refusal costs none of them. Convert the suite as run
+   §1 does, then `evalup optimize-plan <state> --run reports/<run-id>
+   --cluster <id>` (`--usable-floor 100` with a judge-scored objective).
+   It takes the cluster rate over the run's gating, non-canary cases scored
+   pass or fail, and expects it of the holdout cases, less the quarantined
+   ones (flagged for a human, so none is counted on to flip). Sealed cases
+   cannot be read, so this assumes the cluster fails there at the training
+   rate. Once the noise pair exists, its disagreements count too.
+   - Print `power`'s `min_detectable_effect`, `fewest_fixed_to_keep`,
+     `smallest_net_to_keep` and `fewest_fixed_by_broken`. The last gives the
+     fewest fixed at 0, 1 and 2 broken: a net that keeps clean need not keep
+     with a break (#27's 28 holdout cases, 2 disagreements: 4/0 keeps, 5/1 is
+     P = 0.938 and does not). Print `headroom_note` when set: a keep then
+     needs fixes outside the cluster or breaks, and `powered` speaks to the
+     MDE alone.
+   - **`can_keep: false` → refuse**: no look can keep this fix. With no
+     holdout it is always false; state the cluster rate as the effect to
+     detect and `holdout_cases_needed`. The unlock is a bigger suite:
+     `/evalup:generate --count <suite.generate>`, asking it to seal
+     `suite.seal` of them (a new seal, so the pair is re-measured, and a
+     `dataset_version` bump, so precondition 3's extra regression run is in
+     the cost; generate then runs `evalup seal-record archive <state>`: all 5
+     looks only on its exit 0, never after an `error`). E.g. 13 sealed, a
+     cluster failing 14 of 46: about 4 expected to flip and 4 fixed needed,
+     so refuse.
+   - `powered: false` → say a real gain will usually not keep and offer the
+     same generate; go on only if the user says so (headless: refuse).
+
+   **Then estimate the iteration, before its first app call.** Build three
+   plans as run §1 does, each `-o` to its own file in `<state>/work/`: the
+   training plan (`--single-turn` as step 4 runs it), the pin plan (the plain
+   regression run step 5 pins after a keep; none when step 4's run is that
+   one) and the holdout plan (`--k` `seal.k`, else 3: this k for every
+   holdout run below). Add `--training-plan`, `--pin-plan` and
+   `--holdout-plan` to the call above, `--latency-s` with discover §4's
+   per-request latency, and against a dollar budget `--cost-from <the latest
+   priced regression run's cost.json>` (by run id; not the pinned baseline)
+   and `--budget-usd <what is left>`. It dry-runs each plan: no case sent, no
+   look. Show `iteration`: `total` (the training run, the noise runs still to
+   make or finish, the candidate's look), `total_if_kept` (with the pin run),
+   each with its worst case (`app_calls_max`, `usd_max`: every call retried)
+   and `seconds`; judge calls are not in it. Then ask "Proceed?" (skipped
+   under a pre-approved budget). E.g. 30 single-turn training cases and 10
+   sealed, k = 3: a training run of 90 app calls and three holdout runs of 30
+   each, so 180 on the first iteration (540 worst case), and 90 more for a keep.
+   - **A rate limit** declared as the adapter's `invocation.rate_limit` is paced
+     to: `seconds` includes it, and the outpacing test below does not apply. One only recorded in
+     `findings.md` (L messages per W minutes) is one the runner does not pace
+     to: it sends one call at a time
+     as fast as the app answers, and retries a 429 at most `max_attempts`
+     times with each wait capped at 60 s — never a whole window. A run that
+     can outpace the limit (its `app_calls` > L, and W ÷ the per-request
+     latency > L; no latency recorded → the first test alone) therefore ends
+     in `infra_error`s and can abort (exit 5) after a holdout run has already
+     spent its look at pre-flight. So: any such run → refuse; the unlock is
+     the user raising or lifting the limit for the eval's client. A run over L
+     that the latency keeps under it is fine. Start each run a full window
+     after the last one ended, so two runs never share one (time ≥ runs × W):
+     pass each run `--not-before <that end + W, e.g. 2026-11-22T14:05:00Z>`, never a sleep.
+     Declared as `invocation.rate_limit`, a dry run made after the last run
+     ended computes it: `earliest_start.not_before` (a probe names its own).
+     No limit recorded → say so; never assume one. E.g. the runs above
+     against 20 per 10 minutes at a few seconds a call: every one outpaces
+     L, so refuse until the limit is raised.
+3. **Propose ONE candidate** (one surface, one coherent change), only once
+   step 2 has not refused and the user said to proceed. First read
+   every `candidates/*/outcome.md`: never re-propose a reverted candidate's
+   surface and change unless new evidence says why it would now differ —
+   name that evidence; a merge of pooled candidates is a new change.
+   **Choose the lever — full set, effort-tagged:**
    - tool descriptions (cheapest, empirically the biggest lever — start here
      when tool-selection errors exist; 3–4 sentences, when-to-use and
      when-NOT-to-use, unambiguous arg names),
@@ -245,17 +300,8 @@ clusters and R come from that run.
    - tool consolidation / route-target boundary / model tier / added OOS route —
      these are code or architecture changes: PROPOSE with evidence and effort
      tag, do not implement inside the loop.
-3. **Propose ONE candidate** (one surface, one coherent change) — only
-   once step 4's power check on this cluster has not refused: it reads only
-   counts (R, H, Q), so a refusal costs no draft. First read
-   every `candidates/*/outcome.md`: never re-propose a reverted candidate's
-   surface and change unless new evidence says why it would now differ —
-   name that evidence; a merge of pooled candidates is a new change. A
-   `candidates/*/before.json` with no `reverted_at` in it and no `outcome.md`
-   beside it was cut off midway, and its edit may still be in the app: finish
-   or revert that one first, whatever file it edited. One whose
-   `holdout-gate.json` says `keep: true` passed: never revert it as unproven,
-   finish step 5's keep, pin and `outcome.md`. The new one's files live in the state location's `candidates/<id>/`: the reflection
+
+   The candidate's files live in the state location's `candidates/<id>/`: the reflection
    (why this failure ← this cause ← this fix) and predicted affected cases
    as `reflection.md`, through `evalup write-artifact` as run §5 writes
    `report.md`; the diff comes from `evalup candidate diff` (step 4). The edit's
@@ -268,88 +314,44 @@ clusters and R come from that run.
      copies each to `candidates/<id>/before/` with its sha256, and refuses
      an id already begun, or a file still holding another candidate's
      undecided edit (that would snapshot the edit as the original).
-   - The edit itself waits for **Then measure** below, after the noise
-     pair: make it with Edit then (it asks: editing a prompt is the user's
-     call), and right after it `evalup candidate diff --state-dir <state>
-     --app <app> --id <id>` writes `candidates/<id>/diff.patch`.
    - Revert is `evalup candidate revert --state-dir <state> --app <app>
      --id <id>`: it restores the copies, checks each sha256 and names the
      files it restored. A file someone else changed since the diff is
      refused; tell the user, never `--force` it on your own. No git needed: the
      user's uncommitted work in a surface file comes back with the copy.
 
-   **Can this holdout keep a fix for this cluster? Ask once step 1 has
-   picked it, before step 3's draft** (so before the noise pair too), and
-   again, with D, before each candidate look. The cluster's rate R = its
-   failing cases ÷ the rows of that run's `verdicts.jsonl` with `gating`
-   true, `canary` false and `verdict` `pass` or `fail` — the population
-   step 1 clusters (and in the numerator, only such cases of a
-   `clusters.json` cluster's `case_ids`), never every row of `verdicts_for_stats.jsonl` (which
-   keeps canaries and non-gating cases). Its holdout headroom is
-   C = (H − Q) × R (H = `by_split.holdout`, 0 when the key is absent; Q = its quarantined cases,
-   `unusable_by_split.holdout.review_quarantined`, 0 when the key is
-   absent: they run and the gate pairs them, but their label is flagged
-   for a human, so none is counted on to flip. The rest are
-   `review_pending`, as every sealed case is: not Q. Sealed cases cannot be
-   read, so this assumes the cluster fails there at the training rate). H itself stays the `--holdout-power`, the gate's n. Run
-   `evalup stats --holdout-power <H> --headroom <C>`, adding
-   `--noise-disagreements <D>` once the pair exists (D = `fixed_by_candidate`
-   + `broken_by_candidate` of `evalup stats` on the pair's two
-   `verdicts_for_stats.jsonl`). Print its `min_detectable_effect`,
-   `fewest_fixed_to_keep`, `smallest_net_to_keep` and
-   `fewest_fixed_by_broken` before any look. The last gives the fewest fixed
-   at 0, 1 and 2 broken (those H has room for): a net that keeps clean need
-   not keep with a break
-   (#27's H = 28, D = 2: 4/0 keeps, 5/1 is P = 0.938 and does not).
-   Print `headroom_note` when set: a keep then needs fixes outside the
-   cluster or breaks, and `powered` speaks to the MDE alone.
-   **No holdout (H = 0)**: run `evalup stats --holdout-power 0
-   --cluster-rate <R>` instead. `can_keep` is false and the MDE is null
-   (nothing is sealed), but it prints `holdout_cases_needed`: state R as
-   the effect to detect and that n before refusing (precondition 3).
-   `can_keep: false` → refuse: no look can keep this fix. The unlock is a
-   bigger suite: `/evalup:generate --count <N>`, asking it to seal
-   T = `holdout_cases_needed` − H of the new cases, with
-
-   N = max(T, ⌈(E − 5H)/4⌉, F − U)
-
-   (E = the suite's cases now, U = the usable count now, F = precondition
-   2's floor: 50, or 100 with a judge-scored objective). N ≥ T and
-   N ≥ ⌈(E − 5H)/4⌉ make both holdout bars hold: generate seals the larger
-   of T and its share, and the second fits that share inside the N new
-   cases (a new seal, so the pair is re-measured, and a `dataset_version`
-   bump, so precondition 3's extra regression run is in the cost; generate
-   then runs `evalup seal-record archive <state>`: all 5 looks only on its
-   exit 0, never after an `error`). N ≥ F − U keeps
-   precondition 2 met after it: the usable count becomes U + N only once a
-   human accepts each of the N − T new training cases, so every one
-   rejected is one more to generate. `powered: false` → say a real gain
-   will usually not keep and offer the same generate; go on only if the
-   user says so (headless: refuse). E.g. 13 sealed, a cluster failing 14 of
-   46 gating training cases: C ≈ 3.96, 4 fixed needed, so refuse. With no holdout, 9 usable
-   cases of 12 and a cluster failing 2 of the 9: R ≈ 0.22, 28 needed, so
-   N = max(28, 3, 41) = 41 — 28 sealed, 13 to accept, 50 usable. With 28
-   sealed in a suite of 59, 53 usable, 31 needed: N = max(3, −20, −3) = 3.
-
    **Before the first edit of a seal, measure its noise pair — on the
    unedited app.** Measured after the edit, the candidate would be its own
-   baseline. Only once the power check has not refused: a refusal spends
-   no look. Step 5's seal record says whether this seal has a whole one;
+   baseline. Only once step 2 has not refused: a refusal spends no look. Step 5's seal record says whether this seal has a whole one;
    if not:
-   - Count the looks as Preconditions do: too few left for 3 − M − I →
-     stop, a reseal is due. A check fix the seal needs goes in before this pair, while the ledger is empty
+   - A check fix the seal needs goes in before this pair, while the ledger is empty
      (`evalup prelook-fix`, ${CLAUDE_PLUGIN_ROOT}/skills/generate/references/label-lifecycle.md);
      after its first run only `analyze --unseal` remains.
-   - First ask `wait-run` again for each run Preconditions
-     counted, and launch the `resume` it prints now. Then run the unedited
-     champion with `/evalup:run --holdout` (at the estimate's k) until the pair is whole, on a build confirmed live (precondition
+   - First run `evalup wait-run reports/<run-id> --timeout-s 5` for each
+     `can_finish` run, and launch the `resume` it prints now (that id, no new
+     look; a `cannot_resume` is not one: its look stays spent, so run
+     `evalup optimize-plan <state> --candidate <id>` again: too few left → stop, a reseal is due). Then run the unedited
+     champion with `/evalup:run --holdout` (at step 2's k) until the pair is whole, on a build confirmed live (precondition
      6). Write the record after EACH run:
      `evalup seal-record noise reports/<noise-a>` (it starts the record, the three
      versions copied from that run's manifest, `champion_run: <noise-a>`),
      then the same for `<noise-b>`. A record with one noise run needs only the second.
    Those looks are spent even if no candidate reaches the holdout.
 
-   **Then measure**: apply the edit and run the training split — that is
+   **Then make the edit** with Edit (it asks: editing a prompt is the user's
+   call), and right after it `evalup candidate diff --state-dir <state>
+   --app <app> --id <id>` writes `candidates/<id>/diff.patch`.
+
+   **Rebuild-bound surface (precondition 6)?** Between applying the edit and
+   running anything, stop: ask the user to rebuild and restart the instance
+   at `invocation.base_url` (under `mode: exec`, a shim that runs the app's
+   code in its own process needs only the rebuild; one that forwards to a
+   running server needs that server restarted too) and to confirm the
+   running build carries the edit — and again after any revert. Never measure, and never spend a holdout
+   look, on an edit nobody has confirmed is live: an unchanged binary
+   measures as "no gain", and noise can spend a look on it.
+
+   **Then measure**: run the training split on the edited app — that is
    `/evalup:run --regression` (whose selection is every case whose `split`
    field contains `full`, which by construction excludes the sealed holdout —
    the two splits are mutually exclusive), or `--targeted --tag <component>`
@@ -363,15 +365,6 @@ clusters and R come from that run.
    handling shows only at that final check. Say in the report and
    the kept-edit summary that the candidate was selected on single-turn cases
    only.
-
-   **Rebuild-bound surface (precondition 6)?** Between applying the edit and
-   running anything, stop: ask the user to rebuild and restart the instance
-   at `invocation.base_url` (under `mode: exec`, a shim that runs the app's
-   code in its own process needs only the rebuild; one that forwards to a
-   running server needs that server restarted too) and to confirm the
-   running build carries the edit — and again after any revert. Never measure, and never spend a holdout
-   look, on an edit nobody has confirmed is live: an unchanged binary
-   measures as "no gain", and noise can spend a look on it.
 5. **Gate on holdout**: only if training looks positive. Three names, never
    mixed up: `<noise-a>`/`<noise-b>` (the noise pair — fixed for the whole
    seal), `<champion>` (the current champion's holdout run — what a
@@ -382,26 +375,30 @@ clusters and R come from that run.
      Read it first, with `evalup seal-record show reports`. It is **this seal's** when its `dataset_version`,
      `scoring_version` and `k` equal what the next holdout run's manifest
      will carry (a reseal bumps `dataset_version`, an evalup upgrade can bump
-     `scoring_version`: Preconditions) and every run it names has a `reports/` directory. The looks are still
+     `scoring_version`: Before step 1) and every run it names has a `reports/` directory. The looks are still
      the ledger's line count. **No record for this seal here, or one with a
      single noise run, means step 4's noise pair was not finished.** Never
      measure it with the edit applied — that measures the candidate: revert
      as step 4 says (confirmed live), finish the pair, then re-apply and run
      `evalup candidate diff` again.
-   - **Candidate holdout run.** Count the ledger's lines first: 5 → stop,
-     a reseal is due (a cut-off run of this candidate that `wait-run` can
+   - **Candidate holdout run.** First check that this look can still keep the
+     fix, and that one is left: step 2's power call again, with `--holdout-plan
+     <plan>` and `--candidate <id>`. It counts the noise pair's disagreements
+     now, and says when this candidate's run is already made: `gate-candidate`
+     → go to the decision, no new look. `stop: true` → do not spend it: 5 looks spent → stop,
+     a reseal is due (a cut-off run of this candidate that can
      `resume` needs no new look). The noise pair leaves at most three looks for
      candidates, so step 4's training measurement comes first. `/evalup:run --holdout --k <the seal record's>
      --baseline-verdicts reports/<champion>/verdicts_for_stats.jsonl` — one
      more look; the runner refuses a
      non-comparable pair before spending it. Then
-     `evalup seal-record candidate reports/<candidate>`; its `candidate_looks` is the N below.
+     `evalup seal-record candidate reports/<candidate>`.
    - **The decision** is one call, which saves `evalup stats`' output to `candidates/<id>/holdout-gate.json`
      — not the runner's `comparison.json`, which has no noise floor:
-     `evalup candidate gate --state-dir <state> --app <app> --id <id> reports/<champion>/verdicts_for_stats.jsonl reports/<candidate>/verdicts_for_stats.jsonl --noise-floor reports/<noise-a>/verdicts_for_stats.jsonl reports/<noise-b>/verdicts_for_stats.jsonl --candidate-looks <N>`,
-     N = the length of `candidate_runs`, this one included.
-     It refuses runs of another seal, `k` or scoring version, runs the
-     seal record does not name for that part, and an N that is not its count.
+     `evalup candidate gate --state-dir <state> --app <app> --id <id> reports/<champion>/verdicts_for_stats.jsonl reports/<candidate>/verdicts_for_stats.jsonl --noise-floor reports/<noise-a>/verdicts_for_stats.jsonl reports/<noise-b>/verdicts_for_stats.jsonl`.
+     It counts the candidate looks from the seal record, and refuses runs of
+     another seal, `k` or scoring version, and runs the seal record does not
+     name for that part.
      It keeps on exact posterior P(improvement) ≥ 0.95 (the default; never
      pass a lower `--bayes-threshold` on the holdout) and delta > 0, and only
      when the noise pair covers every case the candidate changed and the
