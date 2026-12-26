@@ -136,7 +136,8 @@ not know, or a `${VAR}` in one), `environment_kind_missing` and
 `mapping_shim_not_built`. Its warnings leave
 the exit code at 0, so read them in the log: a case that runs skip
 (`never_live_will_skip`, `attack_category_will_skip`,
-`conversation_undeclared`, `status_unobservable_in_exec`), or a label the runner
+`conversation_undeclared`, `status_unobservable_in_exec`), a never-live tool
+spelled another way, which skips nothing (`never_live_spelling`), or a label the runner
 cannot observe (`clarify_unobservable`, `route_not_observable`).
 Without `--rubrics`, a pinned rubric is looked
 up in the combined document: `rubric_missing` names a pin with no file there,

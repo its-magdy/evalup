@@ -590,7 +590,9 @@ repeat counts is refused, as is a diff of judge passes by different judges.
 - **Never-live protection reads labels; it does not block calls.** Under
   `environment.kind: live-*`, a case that names a `never-live` tool is
   skipped: `validate-cases --adapter` names each one, and an open gate's first
-  line counts every skipped case. A case that does not name the tool is sent, and nothing in evalup stops the
+  line counts every skipped case. Names are compared exactly: a case that writes
+  `Send_Email` for `send_email` is sent, and `validate-cases --adapter` warns
+  (`never_live_spelling`). A case that does not name the tool is sent, and nothing in evalup stops the
   app from calling it. Block the call in the app, or run against stubs.
   Simulated lines get no such pass: with a `live-*` adapter that lists such a
   tool, `evalup converse` sends nothing and `sim-replay plan` plans nothing.

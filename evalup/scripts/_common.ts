@@ -679,6 +679,12 @@ export function neverLiveTools(adapter: PyDict<JsonValue>): Set<string> {
   return new Set(neverLiveEntries(adapter).flatMap((tool) => toolNames(get(tool, "name"))));
 }
 
+/** Every tool the adapter lists, whatever its side effects, by name (NFC). */
+export function adapterTools(adapter: PyDict<JsonValue>): Set<string> {
+  const tools = get(adapter, "tools");
+  return new Set((Array.isArray(tools) ? tools : []).flatMap((tool) => (isDict(tool) ? toolNames(get(tool, "name")) : [])));
+}
+
 /** An `environment.kind` that is live-*, as every never-live check reads it: `live`, or `live-` and more. */
 export function isLiveKind(kind: unknown): boolean {
   return typeof kind === "string" && (kind === "live" || (kind.startsWith("live-") && strip(kind.slice(5)) !== ""));
