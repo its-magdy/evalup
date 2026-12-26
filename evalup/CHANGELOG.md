@@ -116,11 +116,12 @@ says when a release bumps it.
   rubrics `converted.json` lists, and a missing one is the same warning
   `--rubrics` gives (`rubric_missing`). A cases file that lists no rubrics
   gets one warning that no pin was checked (`rubrics_unchecked`). **A job that
-  uses `--strict` can start failing on either**: fix the pin, or, for rubrics
-  kept elsewhere, convert them with `convert-suite --rubrics-dir` and pass
-  the result to `--rubrics`. Without `--strict` no exit code changes. Only the
-  missing pin is reported: a stale version, the rubric's own errors and the
-  rules it judges still need `--rubrics`.
+  uses `--strict` can start failing on either**, the second one even when the
+  pin is right: fix the pin, pass `--rubrics rubrics.json` with a split
+  `suite.json`, or, for rubrics kept elsewhere, convert them with
+  `convert-suite --rubrics-dir` and pass that. Without `--strict` no exit
+  code changes. Only the missing pin is reported: a stale version, the
+  rubric's own errors and the rules it judges still need `--rubrics`.
 - **Two runners can no longer share a run directory** (#311). A `--resume`
   while the first run was alive, or two starts of one plan, sent every
   remaining case twice, and both exited 0. The second now exits 2, sends no
