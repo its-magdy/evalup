@@ -243,8 +243,10 @@ describe("TestVerifyRepeats", () => {
     const path = join(fx.outDir(NOW), "cases", "c-0001", "repeats", "2", "verdict.json");
     const original = readText(path);
     const gone = ["cases/c-0001/repeats/2/verdict.json (missing or unreadable)"];
-    writeFileSync(path, "{");
-    assertEqual(await verify(NOW), [6, gone]);
+    for (const text of ["{", "[".repeat(200_000)]) {
+      writeFileSync(path, text);
+      assertEqual(await verify(NOW), [6, gone]);
+    }
     rmSync(path);
     assertEqual(await verify(NOW), [6, gone]);
     for (const text of ["[]", original.replace('"fail"', '"pass"')]) {

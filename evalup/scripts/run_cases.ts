@@ -5177,7 +5177,7 @@ function repeatsProblems(caseDir: string, verdict: unknown, k: unknown, shown: s
     try {
       own = readJson(osPath.join(caseDir, "repeats", String(n), "verdict.json"));
     } catch (e) {
-      if (!(isOSError(e) || e instanceof PyValueError)) throw e;
+      if (!(isOSError(e) || e instanceof PyValueError || e instanceof PyRecursionError)) throw e;
       problems.push(`${shown}/repeats/${n}/verdict.json (missing or unreadable)`);
       continue;
     }
