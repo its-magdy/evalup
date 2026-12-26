@@ -412,7 +412,7 @@ function dump(doc: unknown, path: string | null): void {
   writeOutput(path, render(doc));
 }
 
-// -- a failed conversion leaves no earlier one behind (#327) -------------------------------------------------------
+// -- a conversion leaves no earlier one behind (#327) --------------------------------------------------------------
 
 const SPLIT_ALWAYS = ["suite.json", "capabilities.json", "adapter.json", "profile.json"];
 const SPLIT_SOMETIMES = ["manifest.json", "rubrics.json"];
@@ -486,6 +486,35 @@ function removeStale(output: string | null, splitDir: string | null, written: st
     printStderr(
       `note: the conversion failed and wrote nothing to ${left.join(", ")}: what is there is older, or not evalup's. ` +
         "Do not use it as this suite",
+    );
+  }
+}
+
+/** After a good conversion with no manifest or no rubrics: an earlier one's file must not be read as this suite's.
+ * `sources`: each name this run does not write, with what is missing. Only a file with the very text the earlier
+ * document at `output` says was written is deleted; `--rubrics-dir` or a user can have put any other there, so that
+ * one is left and named. Runs before `output` is overwritten. */
+function removeUnsourced(output: string | null, splitDir: string, sources: [string, string][]): void {
+  const earlier = output ? readBack(output) : undefined;
+  for (const [name, missing] of sources) {
+    const path = osPath.join(splitDir, name);
+    if (!isKept(path) || (output && osPath.realpath(path) === osPath.realpath(output))) continue;
+    if (isCombined(earlier) && outputRefusal(path) === null) {
+      const part = get(earlier as Dict, name === "rubrics.json" ? "rubrics" : "manifest");
+      const wrote = name === "rubrics.json" ? pyDict<JsonValue>({ rubrics: part }) : part;
+      try {
+        if (part && readFileSync(path).equals(Buffer.from(render(wrote)))) {
+          unlinkSync(path);
+          printStderr(`note: deleted ${path}, an earlier conversion's: the state location now has no ${missing}`);
+          continue;
+        }
+      } catch {
+        // Left, and named below.
+      }
+    }
+    printStderr(
+      `warning: ${path} is not from this conversion (the state location has no ${missing}) and was left: it is older, ` +
+        "or not evalup's. Delete it, or do not use it as this suite's",
     );
   }
 }
@@ -697,6 +726,12 @@ export function main(argv: string[]): number {
   // Every text before the first write: a value with no JSON form leaves no half of a suite.
   const text = render(doc);
   const texts = splitDir ? parts.map(([name, part]): [string, string] => [osPath.join(splitDir, name), render(part)]) : [];
+  if (splitDir) {
+    const unsourced: [string, string][] = [];
+    if (manifest === null) unsourced.push(["manifest.json", `datasets/${NOT_A_CASE}`]);
+    if (rubrics === null) unsourced.push(["rubrics.json", "rubrics/ folder"]);
+    removeUnsourced(output, splitDir, unsourced);
+  }
   writeOutput(output, text);
   if (output) written.push(output);
   if (splitDir) makedirs(splitDir, true);
