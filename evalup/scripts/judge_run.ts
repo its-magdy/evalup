@@ -1406,6 +1406,31 @@ function launchesUsed(jdir: string): JsonValue[] {
   return rows;
 }
 
+/** Every checked reply on disk, by launch key. */
+function recordedReplies(plan: unknown, jdir: string): PyDict<Dict, PyKey> {
+  const records = new PyDict<Dict, PyKey>();
+  for (const launch of iterate(at(plan, "launches"))) {
+    const rec = readOptional(osPath.join(jdir, "replies", strCat(at(launch, "key"), ".json")));
+    if (rec !== null && pyEq(get(rec, "schema"), RECORD_SCHEMA)) records.set(at(launch, "key") as PyKey, rec);
+  }
+  return records;
+}
+
+/** SS7: one self-reported id across every reply that parsed: [the id, why there is none, each id seen and the first
+ * launch that gave it]. */
+function resolveModel(records: PyDict<Dict, PyKey>): [string | null, string | null, Map<JsonValue, PyKey>] {
+  const seen = new Map<JsonValue, PyKey>();
+  for (const [key, rec] of records) {
+    if (pyEq(at(rec, "status"), "no structured output")) continue;
+    const id = get(rec, "model_id");
+    if (!seen.has(id)) seen.set(id, key);
+  }
+  const ids = [...seen.keys()];
+  if (ids.some((i) => typeof i !== "string" || MODEL_ID_RE.fullmatch(i) === null)) return [null, "judge model unresolved", seen];
+  if (ids.length > 1) return [null, "judge model changed during the pass", seen];
+  return [ids.length > 0 ? (ids[0] as string) : null, null, seen];
+}
+
 /** cmd_record */
 function cmdRecord(a: Args): void {
   const runDir = osPath.abspath(a.run_dir);
@@ -1501,8 +1526,15 @@ function cmdRecord(a: Args): void {
     }
     if (sides.every(([, v]) => v !== null)) {
       const bad = sides.filter(([, v]) => !(v as [boolean, string | null])[0]).map(([, v]) => (v as [boolean, string | null])[1]);
-      out.set("self_test", bad.length > 0 ? "fail" : "pass");
-      if (bad.length > 0) {
+      // Pass-wide, as merge's check is: an id merge cannot use leaves every case unjudged, so it is said here, before
+      // a case call is spent.
+      const [, noModel, seen] = resolveModel(recordedReplies(plan, jdir));
+      out.set("self_test", noModel !== null || bad.length > 0 ? "fail" : "pass");
+      if (noModel !== null) {
+        const got = [...seen].map(([id, from]) => `${id === null ? "none" : pyRepr(id)} from ${pyStr(from)}`).join(", ");
+        out.set("self_test_reason", `${noModel} (model_id ${got})` + (bad.length > 0 ? `; ${pyStr(bad[0])}` : ""));
+        out.set("next", "no usable judge model id: launch no case in this pass, on any rubric; merge would leave every case unjudged");
+      } else if (bad.length > 0) {
         out.set("self_test_reason", bad[0] as JsonValue);
         out.set("next", `self-test failed: launch no case on ` + `${pyStr(rid)}; its cases stay unjudged`);
       } else {
@@ -1618,25 +1650,11 @@ function cmdMerge(a: Args): void {
   if (packets && a.calibration) {
     die("--calibration: a simulated transcript is never calibrated " + "(phase 2b); a packet pass is provisional at most");
   }
-  const records = new PyDict<Dict, PyKey>();
-  for (const launch of iterate(at(plan, "launches"))) {
-    const rec = readOptional(osPath.join(jdir, "replies", strCat(at(launch, "key"), ".json")));
-    if (rec !== null && pyEq(get(rec, "schema"), RECORD_SCHEMA)) records.set(at(launch, "key") as PyKey, rec);
-  }
+  const records = recordedReplies(plan, jdir);
   const used = launchesUsed(jdir);
   const overBudget = !pyLess(used.length, at(plan, "max_calls"));
 
-  // SS7: one self-reported id across every reply that parsed.
-  const ids = [...records.values()].filter((rec) => !pyEq(at(rec, "status"), "no structured output")).map((rec) => get(rec, "model_id"));
-  let passReason: string | null = null;
-  let resolved: string | null = null;
-  if (ids.some((i) => typeof i !== "string" || MODEL_ID_RE.fullmatch(i) === null)) {
-    passReason = "judge model unresolved";
-  } else if (new Set(ids as string[]).size > 1) {
-    passReason = "judge model changed during the pass";
-  } else if (ids.length > 0) {
-    resolved = ids[0] as string;
-  }
+  const [resolved, passReason] = resolveModel(records);
 
   const rubricsOut = new PyDict<JsonValue, PyKey>();
   const selfTests = new PyDict<[string, string | null], PyKey>();

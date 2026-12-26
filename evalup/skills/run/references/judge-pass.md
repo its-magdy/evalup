@@ -66,7 +66,11 @@ run skill: one plain command per call, the script path written out.
    change.
 3. **Cases.** Launch the `case` entries only for rubrics whose self-test
    printed `pass` — a failed self-test spends no case call — up to four per
-   message, each recorded as in step 2. Stop when `record` reports
+   message, each recorded as in step 2. When a self-test's `next` says no
+   usable judge model id, launch no case on any rubric: go to step 4. Only
+   when the reply its `self_test_reason` names is from a launch that errored,
+   retry that launch first; if its `record` no longer says so, a rubric that
+   failed for the model id alone may be judged. Stop when `record` reports
    `calls_left: 0` or exits 2 over the budget; never retry past it. A launch
    that errored still cost a call: write its error text as the reply and
    record it (it comes out `no structured output`) before any retry, so the
