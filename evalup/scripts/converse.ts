@@ -55,6 +55,7 @@ import {
   unsafeCaseId,
 } from "./_common.ts";
 import { type CookieJar, LWPCookieJar } from "./_cookiejar.ts";
+import { ignoreRaw, ignoreSession, piiDeclared } from "./_ignore.ts";
 import { BrokenPipeError, PyKeyError, PyOSError, PyOverflowError } from "./_pyexc.ts";
 import {
   type JsonValue,
@@ -1116,6 +1117,14 @@ function sub2(a: unknown, b: number): unknown {
 
 // -- start --------------------------------------------------------------------------------------------------------
 
+/** Under data.may_contain_pii, the session's transcripts are git-ignored before one is written (#316). */
+function keepOutOfGit(runner: runCases.Runner, sessionDir: string): void {
+  if (!piiDeclared(runner.adapter)) return;
+  const refusal = ignoreRaw(runner.stateDir, "simulations");
+  if (refusal !== null) bad(refusal);
+  ignoreSession(runner.stateDir, sessionDir);
+}
+
 /** cmd_start. */
 export async function cmdStart(a: Args): Promise<number> {
   const adapter = runCases.loadProbeAdapter(a.adapter);
@@ -1126,6 +1135,7 @@ export async function cmdStart(a: Args): Promise<number> {
   // Before the directory is made: a refused start leaves none behind.
   const runner = await makeRunner(adapter, a.adapter, a.timeout_s, a.insecure_tls);
   makedirs(sessionDir, true);
+  keepOutOfGit(runner, sessionDir);
   const ledger = new Ledger(runner.stateDir);
   // Counted and created under the ledger's lock, so starts that overlap cannot both pass --max-sims.
   const locked = await ledger.locked(async (): Promise<[number, null, null, null, null] | [null, Obj, string, Obj,
@@ -1469,6 +1479,7 @@ export async function turnLocked(a: Args): Promise<number> {
   const runner = await makeRunner(adapter, a.adapter, a.timeout_s, a.insecure_tls);
   const case_ = pseudoCase(scenario);
   const state = loadState(cdir, runner, case_);
+  keepOutOfGit(runner, osPath.dirname(cdir));
   ledger = new Ledger(runner.stateDir);
   transcript.set("pending_turn", pyLen(sub(transcript, "turns")) + 1);
   writeTranscript(cdir, transcript);

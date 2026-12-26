@@ -168,7 +168,15 @@ your-app/.evalup/
 
 **What is versioned, and who commits it.** evalup never commits anything;
 you do. Everything above is meant to be versioned with the app except
-`work/` (derived files, rebuilt every run) and `quotes.local.md`. That
+`work/` (derived files, rebuilt every run) and `quotes.local.md`. With
+`data.may_contain_pii: true` in `adapter.yaml`, evalup also git-ignores what
+can hold your app's raw answers: a run's `cases/`, `judge/`, `simulations/` and
+`run.log`, review pages (`*.html`), `simulations/runs/`, `simulations/checks/`
+and `work/`. It adds the missing lines to the `.gitignore` files in the state
+location, above yours, so a `!` line of yours still wins. A file git already
+tracks stays tracked: `git rm --cached` it. What you put outside the
+state location (a page written with `-o`, a redirect) is yours to ignore.
+The versioned part
 includes the business rules in `profile.yaml`, each with its source, date
 and status (`inferred` until a human confirms it): a fresh clone or a CI
 job that runs the validator (below) then refuses the same unconfirmed

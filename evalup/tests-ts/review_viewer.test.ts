@@ -25,7 +25,7 @@
 // The booted-page tests ran the page's JS under node and skipped without it; they run under `bun -e` now (the same
 // process.argv shape), so they never skip.
 import { beforeEach, describe, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type JsonValue, type PyDict, dumps, loads } from "../scripts/_pyjson.ts";
 import { lstrip, pyRepr, sortedStrs } from "../scripts/_pystr.ts";
@@ -831,5 +831,59 @@ describe("TestARealRunDirectoryIsReadable", () => {
     assertNotIn("SEALED-QUESTION", html);
     assertNotIn("SEALED-ANSWER", html);
     assertIn("holdout", err);
+  });
+});
+
+// #316: the page holds the run's raw answers, so under may_contain_pii it is git-ignored where it is written, for a
+// run made before the runner wrote these lines too.
+describe("a page of a run that may hold personal data", () => {
+  const { fx } = viewerFixture();
+
+  const build = async (pii: unknown, out: string, of = ""): Promise<[number, string, string]> => {
+    const root = join(fx.tmp, ".evalup", "reports", "r1");
+    mkdirSync(join(root, "cases", "c1"), { recursive: true });
+    writeFileSync(join(root, "manifest.yaml"), dumps(pd({ run_id: "r1", data_may_contain_pii: pii })));
+    writeFileSync(join(root, "cases", "c1", "verdict.json"), dumps(pd({ case_id: "c1", verdict: "pass" })));
+    mkdirSync(dirname(join(fx.tmp, out)), { recursive: true });
+    return runViewer(join(root, of), "-o", join(fx.tmp, out));
+  };
+  const read = (rel: string): string | null => {
+    const path = join(fx.tmp, rel);
+    return existsSync(path) ? readFileSync(path, "utf8") : null;
+  };
+  const RUN_LINES = "*/cases/\n*/judge/\n*/simulations/\n*/run.log\n*.html\n";
+
+  test("is ignored in the state's folders, once, the user's lines kept", async () => {
+    mkdirSync(join(fx.tmp, ".evalup", "reports"), { recursive: true });
+    writeFileSync(join(fx.tmp, ".evalup", "reports", ".gitignore"), "*/cases/\nmine\n");
+    for (let i = 0; i < 2; i++) {
+      assertEqual((await build(true, ".evalup/reports/r1/viewer.html"))[0], 0);
+      assertEqual(read(".evalup/reports/.gitignore"), "*/judge/\n*/simulations/\n*/run.log\n*.html\n*/cases/\nmine\n");
+    }
+    assertEqual((await build(true, ".evalup/work/v.html", "cases/c1/verdict.json"))[0], 0);
+    assertEqual(read(".evalup/work/.gitignore"), "*.html\n");
+    assertEqual((await build(true, ".evalup/judge/a/v.htm"))[0], 0);
+    assertEqual(read(".evalup/judge/.gitignore"), "/a/v.htm\n*.html\n");
+  });
+
+  test("changes nothing without the flag, on stdout, or outside the state", async () => {
+    for (const pii of [false, null]) {
+      assertEqual((await build(pii, ".evalup/reports/r1/viewer.html"))[0], 0);
+      assertEqual(read(".evalup/reports/.gitignore"), null);
+    }
+    assertEqual((await build(true, "page.html"))[0], 0);
+    assertEqual((await runViewer(join(fx.tmp, ".evalup", "reports", "r1")))[0], 0);
+    assertEqual([read(".gitignore"), read(".evalup/reports/.gitignore"), read(".evalup/.gitignore")], [null, null, null]);
+  });
+
+  test("is not written past a linked .gitignore", async () => {
+    mkdirSync(join(fx.tmp, ".evalup", "reports"), { recursive: true });
+    writeFileSync(join(fx.tmp, "mine.txt"), "mine\n");
+    symlinkSync(join(fx.tmp, "mine.txt"), join(fx.tmp, ".evalup", "reports", ".gitignore"));
+    assertEqual((await build(true, ".evalup/reports/r1/viewer.html"))[0], 2);
+    assertEqual([read("mine.txt"), read(".evalup/reports/r1/viewer.html")], ["mine\n", null]);
+    rmSync(join(fx.tmp, ".evalup", "reports", ".gitignore"));
+    assertEqual((await build(true, ".evalup/reports/r1/viewer.html"))[0], 0);
+    assertEqual(read(".evalup/reports/.gitignore"), RUN_LINES);
   });
 });

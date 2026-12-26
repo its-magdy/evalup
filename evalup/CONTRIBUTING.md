@@ -286,6 +286,9 @@ Run them anyway: CI checks only what a PR has pushed.
   redacted by name; `request_body`/`base_url`/`endpoint` refs are put back as
   `${NAME}` in the recorded template *before* placeholders render
   (`run_cases.unresolve`). A new place that records a request owes the same.
+- **A new file that can hold the app's text owes a line in `_ignore.ts`**
+  (#316), which git-ignores it under `data.may_contain_pii: true`. Lines are
+  added above the user's, never written over them.
 - **A case id is a directory name.** `_common.unsafeCaseId` is the one rule,
   enforced by both the linter and the runner; keep them on it.
 - **JSON in is strict** (`_common.loadsStrict`): `NaN`/`Infinity`, recursion

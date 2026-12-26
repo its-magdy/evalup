@@ -6,7 +6,7 @@
 // Stage 6, lane 1: tests/test_run_cases.py, ported class for class into run_cases_b/c/d.test.ts (this file: §2 plan
 // validation through the dry run's estimate) and deleted. run_cases.test.ts keeps the in-process twins.
 import { describe, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -532,8 +532,89 @@ describe("TestPreflight", () => {
     setIn(plan, "adapter", "data", { may_contain_pii: true });
     const [rc, , proc] = await fx.invoke(plan);
     assertEqual(rc, 0, proc.stdout + proc.stderr);
-    assertEqual(readFileSync(join(fx.state, "reports", ".gitignore"), "utf8"), "*/cases/\n");
+    assertEqual(readFileSync(join(fx.state, "reports", ".gitignore"), "utf8"),
+      "*/cases/\n*/judge/\n*/simulations/\n*/run.log\n*.html\n");
+    assertEqual(readFileSync(join(fx.state, ".gitignore"), "utf8"), "/work/\n");
+    assertFalse(existsSync(join(fx.state, "simulations"))); // not made for its lines alone
     assertIs(getIn(fx.read("manifest.yaml"), "data_may_contain_pii"), true);
+  });
+
+  test("the user's own .gitignore lines survive a run, and a second run adds nothing (#316)", async () => {
+    // A BOM, CRLF, no final newline and a byte that is not UTF-8; `*.html ` is there already, as git reads it.
+    const bom = Buffer.from([0xef, 0xbb, 0xbf]);
+    const mine = Buffer.concat([Buffer.from("# mine\r\n*/cases/\r\n!r1/viewer.html\r\n*.html \r\ncaf"), Buffer.from([0xe9])]);
+    const path = join(fx.state, "reports", ".gitignore");
+    mkdirSync(join(fx.state, "simulations"), { recursive: true });
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, Buffer.concat([bom, mine]));
+    chmodSync(path, 0o640);
+    writeFileSync(join(fx.state, ".gitignore"), "quotes.local.md\n");
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    setIn(plan, "adapter", "data", { may_contain_pii: true });
+    const wanted = Buffer.concat([bom, Buffer.from("*/judge/\n*/simulations/\n*/run.log\n"), mine]);
+    for (const n of [1, 2]) {
+      rmSync(fx.outDir(), { recursive: true, force: true });
+      const [rc, , proc] = await fx.invoke(plan);
+      assertEqual(rc, 0, proc.stdout + proc.stderr);
+      assertTrue(readFileSync(path).equals(wanted), `run ${n}: ${readFileSync(path, "latin1")}`);
+      assertEqual(statSync(path).mode & 0o777, 0o640);
+      assertEqual(readFileSync(join(fx.state, ".gitignore"), "utf8"), "/work/\nquotes.local.md\n");
+      // An older evalup's sessions and replay checks: covered from the next run on.
+      assertEqual(readFileSync(join(fx.state, "simulations", ".gitignore"), "utf8"), "/runs/\n/checks/\n*.html\n");
+    }
+  });
+
+  test("git takes what is meant for it and no file that can hold an answer (#316)", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    setIn(plan, "adapter", "data", { may_contain_pii: true });
+    for (const out of [fx.outDir(), join(fx.state, "reports", "deep", RUN_ID)]) {
+      const [rc, , proc] = await fx.invoke(plan, { out });
+      assertEqual(rc, 0, proc.stdout + proc.stderr);
+      for (const rel of ["viewer.html", "judge/judged.json", "simulations/packets/p/answer.txt", "report.md", "clusters.json"]) {
+        mkdirSync(dirname(join(out, rel)), { recursive: true });
+        writeFileSync(join(out, rel), "x");
+      }
+    }
+    for (const rel of ["reports/baseline.json", "reports/holdout-seal.json", "datasets/smoke.yaml", "datasets/cases/a.yaml",
+      "adapter.yaml", "simulations/s-1.yaml", "simulations/replays/s-1.yaml", "work/records.json"]) {
+      mkdirSync(dirname(join(fx.state, rel)), { recursive: true });
+      writeFileSync(join(fx.state, rel), "x");
+    }
+    const git = (...argv: string[]): ReturnType<typeof run> =>
+      run(["git", "-C", fx.state, "-c", "core.excludesFile=/dev/null", ...argv]);
+    assertEqual((await git("init", "-q")).code, 0);
+    const seen = (await git("ls-files", "--others", "--exclude-standard")).stdout.trim().split("\n").sort();
+    const ofRun = ["clusters.json", "manifest.yaml", "report.md", "results.json", "verdicts.jsonl", "verdicts_for_stats.jsonl"];
+    const deep = `reports/deep/${RUN_ID}`;
+    assertEqual(seen, [
+      ".gitignore", "adapter.yaml", "datasets/cases/a.yaml", "datasets/smoke.yaml", "reports/.gitignore",
+      "reports/baseline.json", "reports/holdout-seal.json", "simulations/replays/s-1.yaml", "simulations/s-1.yaml",
+      ...ofRun.map((name) => `reports/${RUN_ID}/${name}`), `${deep}/.gitignore`, ...ofRun.map((name) => `${deep}/${name}`),
+    ].sort());
+  });
+
+  test("no .gitignore line without may_contain_pii: true, and a linked one is refused (#316)", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    for (const data of [{ may_contain_pii: false }, {}]) {
+      rmSync(fx.outDir(), { recursive: true, force: true });
+      setIn(plan, "adapter", "data", data);
+      const [rc, , proc] = await fx.invoke(plan);
+      assertEqual(rc, 0, proc.stdout + proc.stderr);
+      assertFalse(existsSync(join(fx.state, "reports", ".gitignore")) || existsSync(join(fx.state, ".gitignore")));
+    }
+    rmSync(fx.outDir(), { recursive: true, force: true });
+    setIn(plan, "adapter", "data", { may_contain_pii: true });
+    const mine = join(fx.state, "..", "mine.txt");
+    writeFileSync(mine, "mine\n");
+    symlinkSync(mine, join(fx.state, ".gitignore")); // the state's own is best effort: said, and never followed
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertIn("WARNING: /work/ not git-ignored", proc.stderr);
+    rmSync(join(fx.state, "reports", ".gitignore"));
+    symlinkSync(mine, join(fx.state, "reports", ".gitignore"));
+    rmSync(fx.outDir(), { recursive: true, force: true });
+    assertEqual((await fx.invoke(plan))[0], 2);
+    assertEqual(readFileSync(mine, "utf8"), "mine\n");
   });
 
   test("test_the_manifest_records_may_contain_pii_false_only_when_declared", async () => {

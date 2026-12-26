@@ -162,6 +162,35 @@ describe("TestCookieStyle", () => {
     await turn(adapter, cdir, stop());
     expect(existsSync(jar)).toBe(false);
   });
+
+  test("under may_contain_pii: true a session is git-ignored, wherever it is (#316)", async () => {
+    const adapter = adapterPath();
+    const scenarioPath = join(tmp, "scenario.json");
+    writeFileSync(scenarioPath, dumps(scenario()));
+    const start = async (to: string): Promise<string> => {
+      const [rc, out] = await run("start", "--scenario", scenarioPath, "--session", to, "--adapter", adapter);
+      expect(rc).toBe(0);
+      return out.get("dir") as string;
+    };
+    const [sims, elsewhere] = [join(state, "simulations", ".gitignore"), join(state, "simulations", "other")];
+    const cdir = await start(session);
+    expect([existsSync(sims), existsSync(join(state, ".gitignore"))]).toEqual([false, false]);
+
+    const doc = loads(readFileSync(adapter, "utf8")) as Obj;
+    doc.set("data", new PyDict<unknown>([["may_contain_pii", true]]));
+    writeFileSync(adapter, dumps(doc));
+    writeFileSync(sims, "mine.txt"); // no final newline
+    const wanted = "/runs/\n/checks/\n*.html\nmine.txt";
+    // A session an older evalup started: its next turn is enough.
+    expect((await turn(adapter, cdir, say("when does it arrive?")))[0]).toBe(0);
+    expect(readFileSync(sims, "utf8")).toBe(wanted);
+    await start(elsewhere);
+    expect(readFileSync(sims, "utf8")).toBe(wanted);
+    expect(readFileSync(join(elsewhere, ".gitignore"), "utf8")).toBe("*\n");
+    expect(existsSync(join(session, ".gitignore"))).toBe(false);
+    expect(readFileSync(join(state, ".gitignore"), "utf8")).toBe("/work/\n");
+    expect(existsSync(join(state, "reports"))).toBe(false);
+  });
 });
 
 // Not a twin: main's `except Exception` over the cookie jar's load (stage 4-A). LoadError is an OSError subclass
