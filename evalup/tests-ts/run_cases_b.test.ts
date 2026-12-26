@@ -22,7 +22,7 @@ import {
 } from "./support/assert.ts";
 import { cli, run } from "./support/proc.ts";
 import {
-  RUN_ID, SCRIPTS, makeCase, makePlan, okResponder, pd, runnerFixture,
+  RUN_ID, SCRIPTS, makeCase, makePlan, okResponder, otlp, pd, runnerFixture, span,
 } from "./support/runner.ts";
 
 type Plan = PyDict<unknown>;
@@ -387,6 +387,86 @@ describe("TestOutputTree", () => {
     const sent = fx.app.calls.at(-1)?.body;
     assertEqual(getIn(sent, "message"), "how many?");
     assertEqual((getIn(sent, "sessionId") as string).length, 36); // a real uuid4
+  });
+});
+
+describe("a declared health check signs in (#327)", () => {
+  const TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736";
+  const env = { APP_LOGIN: "tok-s3cret/\u00e9" };
+  // An app behind a login on every path, GET / included.
+  const wants = (headers: PyDict<string>): boolean =>
+    [...headers].some(([k, v]) => ["authorization", "cookie", "x-key"].includes(k.toLowerCase()) && v.includes("tok-s3cret"));
+  const fx = runnerFixture((path, _body, headers) => (wants(headers)
+    ? [200, pd({ message: "ok", traceId: TRACE_ID, ...(path === "/me" ? { key: env.APP_LOGIN } : {}) }), {}]
+    : [401, pd({ message: "sign in" }), {}]));
+  const auths = {
+    bearer: { type: "bearer", token_env: "APP_LOGIN" },
+    cookie: { type: "cookie", cookie_env: "APP_LOGIN" },
+    headers: { type: "headers", headers: { "X-Key": "${APP_LOGIN}" } },
+  };
+
+  const plan = (auth: unknown): Plan => {
+    const spans = join(fx.tmp, "spans.json");
+    writeFileSync(spans, dumps(otlp([span(TRACE_ID, "aaaaaaaaaaaaaaa1", "invoke_agent", "units")])));
+    const p = makePlan(fx.state, fx.app.baseUrl);
+    setIn(p, "adapter", "invocation", "auth", auth);
+    setIn(p, "adapter", "invocation", "health_check", { method: "GET", path: "/me", expect_status: [200] });
+    setIn(p, "adapter", "traces", { source: "otlp-file", convention: "gen_ai", correlation: "response-field:traceId",
+      location: spans, completeness: { quiescence_ms: 10, max_wait_s: 2 } });
+    return p;
+  };
+
+  for (const [kind, auth] of Object.entries(auths)) {
+    test(`${kind}: the trace join is verified and no file or output holds the login`, async () => {
+      const [rc, , proc] = await fx.invoke(plan(auth), { env });
+      assertEqual(rc, 0, proc.stdout + proc.stderr);
+      assertEqual(fx.app.calls.map((c) => [c.path, wants(c.headers)]), [["/me", true], ["/api/chat/ask", true]]);
+      // The body-less check says nothing about a body.
+      assertFalse([...(fx.app.calls[0]?.headers ?? [])].some(([k]) => k.toLowerCase() === "content-type"));
+      assertEqual(getIn(fx.read("cases", "c-0001", "verdict.json"), "verdict"), "pass");
+      assertNotIn("tok-s3cret", proc.stdout + proc.stderr);
+      for (const file of filesUnder(fx.outDir())) assertNotIn("tok-s3cret", readFileSync(file, "latin1"), file);
+    });
+  }
+
+  test("undeclared, GET base_url carries no login", async () => {
+    const p = plan(auths.bearer);
+    delIn(p, "adapter", "invocation", "health_check");
+    setIn(p, "adapter", "traces", { source: "view-only" });
+    const [rc, , proc] = await fx.invoke(p, { env });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(fx.app.calls.map((c) => [c.path, wants(c.headers)]), [["/", false], ["/api/chat/ask", true]]);
+  });
+
+  test("with auth none it is refused as before", async () => {
+    const [rc, payload] = await fx.invoke(plan({ type: "none" }));
+    assertEqual(rc, 3);
+    assertEqual(getIn(payload, "error"), `health check GET ${fx.app.baseUrl}/me returned 401, expected one of [200]`);
+    assertEqual(fx.app.calls.map((c) => [c.path, wants(c.headers)]), [["/me", false]]);
+  });
+
+  test("a login no header can carry is exit 3 without its value", async () => {
+    // A YAML block scalar ends in a newline; a pasted token can hold a curly quote.
+    for (const [value, login] of [["${APP_LOGIN}\n", env.APP_LOGIN], ["${APP_LOGIN}", "tok-s3cret\u201d"]] as const) {
+      const [rc, payload, proc] = await fx.invoke(plan({ type: "headers", headers: { "X-Key": value } }), { env: { APP_LOGIN: login } });
+      assertEqual(rc, 3, proc.stdout + proc.stderr);
+      assertIn(`health check GET ${fx.app.baseUrl}/me could not be sent`, getIn(payload, "error"));
+      assertNotIn("tok-s3cret", proc.stdout + proc.stderr);
+      assertEqual(fx.app.calls, []);
+    }
+    const [rc, payload] = await fx.invoke(plan({ type: "headers", headers: "X-Key" }), { env });
+    assertEqual([rc, fx.app.calls], [3, []]);
+    assertIn("check invocation.auth", getIn(payload, "error"));
+  });
+
+  test("a trace id that is the login is reported without it", async () => {
+    const p = plan(auths.bearer);
+    setIn(p, "adapter", "traces", "correlation", "response-field:key");
+    setIn(p, "adapter", "traces", "completeness", { quiescence_ms: 10, max_wait_s: 0.1 });
+    const [rc, payload, proc] = await fx.invoke(p, { env });
+    assertEqual(rc, 3, proc.stdout + proc.stderr);
+    assertIn("health-check trace ${APP_LOGIN} did not arrive", getIn(payload, "error"));
+    assertNotIn("tok-s3cret", proc.stdout + proc.stderr);
   });
 });
 

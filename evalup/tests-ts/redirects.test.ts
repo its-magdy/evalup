@@ -81,9 +81,11 @@ test("the trace backend: a redirect to another host is an error that names it", 
 
 describe("a run", () => {
   let away = "";
+  let loginPath = "";
   // GET / is the undeclared health check, /health a declared one.
   const fx = runnerFixture((path) => {
     if (path === "/api/chat/ask") return [302, pd({}), pd({ Location: away }) as PyDict<string>];
+    if (path === "/to-login") return [307, pd({}), pd({ Location: loginPath }) as PyDict<string>];
     if (path.endsWith("/moved")) return [307, pd({}), pd({ Location: `${path}/on` }) as PyDict<string>];
     if (path === "/health") return [301, pd({}), pd({ Location: `${other.baseUrl}/health` }) as PyDict<string>];
     return [200, pd({ message: "ok, mine" }), {}];
@@ -127,6 +129,31 @@ describe("a run", () => {
     expect(getIn(payload, "error") as string).toContain(`returned 301, expected one of [200]: it redirects to ${other.baseUrl}`);
     expect(other.calls).toEqual([]);
     expect(fx.app.calls.map((c) => c.path)).toEqual(["/health"]);
+  });
+
+  test("a declared health check's login never reaches another host (#327)", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    setIn(plan, "adapter", "invocation", "auth", pd({ type: "bearer", token_env: "APP_LOGIN" }));
+    setIn(plan, "adapter", "invocation", "health_check", pd({ method: "GET", path: "/health", expect_status: [200] }));
+    const [rc, , proc] = await fx.invoke(plan, { env: { APP_LOGIN: "tok-s3cret" } });
+    expect([rc, (proc.stdout + proc.stderr).includes("tok-s3cret")]).toEqual([3, false]);
+    expect(fx.app.calls.map((c) => [c.path, new Map([...c.headers]).get("Authorization")])).toEqual([["/health", "Bearer tok-s3cret"]]);
+    expect(other.calls).toEqual([]);
+  });
+
+  test("a redirect that repeats the health check's login is reported without its path (#327)", async () => {
+    // Whole, decoded, in part, or holding another variable's value.
+    for (const [login, path] of [["tok-s3cret", "/tok-s3cret"], ["sid=s%3As3cret", "/s:s3cret"], ["sid=s3cret; t=1", "/me;s3cret"],
+      ["acme-s3cret", "/acme-s3cret"]] as const) {
+      const plan = makePlan(fx.state, fx.app.baseUrl);
+      setIn(plan, "adapter", "invocation", "auth", pd({ type: "cookie", cookie_env: "APP_LOGIN" }));
+      setIn(plan, "adapter", "invocation", "request_body", '{"message": "<user turn>", "org": "${ORG}"}');
+      setIn(plan, "adapter", "invocation", "health_check", pd({ method: "POST", path: "/to-login", expect_status: [200] }));
+      loginPath = path;
+      const [rc, payload, proc] = await fx.invoke(plan, { env: { APP_LOGIN: login, ORG: "acme" } });
+      expect([path, rc, (proc.stdout + proc.stderr).includes("s3cret")]).toEqual([path, 3, false]);
+      expect(getIn(payload, "error") as string).toContain("returned 307, expected one of [200]: it redirects the POST to another path");
+    }
   });
 
   test("a health check's redirect message names the variable, not its value", async () => {

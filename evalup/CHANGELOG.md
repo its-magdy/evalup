@@ -147,6 +147,18 @@ says when a release bumps it.
   `run-cases`, `--dry-run` and `converse` did this; `--probe` only for a value
   under 4 characters. All now show the `${REF}` and say its value is not
   shown. Exit codes and valid endpoints are unchanged.
+- **A declared `health_check` sends the adapter's `auth`** (part of #327). It
+  went out without it, so an app that requires a login answered 401 and
+  pre-flight ended with exit 3: such an app could not use `otlp-file` or
+  `jaeger` traces, whose join is verified on that call. **If your
+  `expect_status` lists the refusal (`[401]`, `[403]`) as a way round this, it
+  now ends with exit 3**: list the status a logged-in call gets. A check on a
+  real endpoint now gets past the login too, so pick one that is safe to call.
+  A login no header can carry (a line break, a curly quote) is now exit 3 at
+  that check, not an infra error on every case.
+  With no `health_check` declared, the `GET` of `base_url` still carries no
+  login, and nothing changes for an app without `auth`. No verdict changes, so
+  no re-pin.
 - **A request placeholder in `invocation.endpoint` is refused** (part of
   #327). Nothing is filled in there, so `POST /chat/<session>` sent the app
   that text on every call, and an app that answered anyway was scored.

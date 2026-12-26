@@ -1273,6 +1273,19 @@ export function staticHeaders(adapter: Dict): PyDict<unknown, PyKey> {
   return dictOf(orDict(aget(orDict(get(adapter, "invocation")), "headers")));
 }
 
+/** The headers invocation.auth stands for, {} for none. */
+function authHeaders(adapter: Dict, authValues: PyDict<string>): PyDict<unknown, PyKey> {
+  const auth = orDict(aget(get(adapter, "invocation", emptyDict()), "auth"));
+  if (pyEq(aget(auth, "type"), "headers")) return dictOf(orDict(aget(auth, "headers")));
+  const headers = new PyDict<unknown, PyKey>();
+  if (pyEq(aget(auth, "type"), "bearer")) {
+    headers.set("Authorization", `Bearer ${sub(authValues, "bearer") as string}`);
+  } else if (pyEq(aget(auth, "type"), "cookie")) {
+    headers.set("Cookie", sub(authValues, "cookie"));
+  }
+  return headers;
+}
+
 /** build_headers: request headers. */
 export function buildHeaders(adapter: Dict, case_: Dict, identityMap: unknown, authValues: PyDict<string>,
 ): PyDict<unknown, PyKey> {
@@ -1280,14 +1293,7 @@ export function buildHeaders(adapter: Dict, case_: Dict, identityMap: unknown, a
   if (pyEq(aget(invocation, "mode"), "exec")) return new PyDict<unknown, PyKey>();
   const headers = new PyDict<unknown, PyKey>([["Content-Type", "application/json"]]);
   dictUpdate(headers, staticHeaders(adapter));
-  const auth = orDict(aget(invocation, "auth"));
-  if (pyEq(aget(auth, "type"), "headers")) {
-    dictUpdate(headers, orDict(aget(auth, "headers")));
-  } else if (pyEq(aget(auth, "type"), "bearer")) {
-    headers.set("Authorization", `Bearer ${sub(authValues, "bearer") as string}`);
-  } else if (pyEq(aget(auth, "type"), "cookie")) {
-    headers.set("Cookie", sub(authValues, "cookie"));
-  }
+  dictUpdate(headers, authHeaders(adapter, authValues));
   const identity = get(case_, "identity");
   if (isDict(identity)) {
     for (const [key, value] of items(identity)) {
@@ -1450,13 +1456,18 @@ function redirectRows(redirects: readonly Redirect[]): [string, unknown][] {
     ["status", r.status], ["method", r.method], ["url", r.url], ["followed", r.followed]]))]];
 }
 
-/** What a message adds when the last redirect of a reply was not followed, or "". */
-export function refusedRedirect(redirects: unknown): string {
+/** What a message adds when the last redirect of a reply was not followed, or "". `hidePath` for a message nothing
+ * scrubs: an app can redirect to a path that holds a session id or token, in a form no search for the login finds. */
+export function refusedRedirect(redirects: unknown, hidePath = false): string {
   const last = isList(redirects) ? (redirects.at(-1) as unknown as Obj | undefined) : undefined;
   if (last === undefined || last.get("followed") !== false) return "";
   const url = pyStr(last.get("url"));
   // Only a redirect within the app is recorded with its path (_pyhttp).
   if (url.split("/").length > 3) {
+    if (hidePath) {
+      return `it redirects the ${pyStr(last.get("method"))} to another path on the same host (not shown: it can hold the ` +
+        "login), which evalup does not follow with this status or again";
+    }
     return `it redirects the ${pyStr(last.get("method"))} to ${url}, which evalup does not follow with this status or ` +
       "again. If that is the endpoint, make it invocation.endpoint";
   }
@@ -2602,25 +2613,42 @@ export class Runner {
       url = sub(inv, "base_url") as string;
       expectStatus = [];
     }
-    const headers = staticHeaders(this.adapter);
+    // Only a declared check is a call the app answers as it answers a case; GET base_url asks if the host is up (#327).
+    const auth = orDict(aget(inv, "auth"));
+    const signsIn = isDict(declared) && !inSeq(aget(auth, "type"), [null, "none"]);
     const shown = unresolve(url, this.sentRefs);
     let result: Obj;
     try {
+      const headers = staticHeaders(this.adapter);
+      if (signsIn) dictUpdate(headers, authHeaders(this.adapter, this.authValues));
       result = await this.paced(() => sendHttp(url, method, headers, null, this.timeout(),
         get(this.execution, "insecure_tls"), this.sse));
     } catch (e) {
       if (e instanceof TransportError) {
-        preflightFail(`health check ${method} ${shown} failed: ` + unresolve(e.message, this.sentRefs));
+        preflightFail(`health check ${method} ${shown} failed: ` + unresolve(this.hideLogin(e.message), this.sentRefs));
+      }
+      // The exception can quote the login, escaped in ways hideLogin does not know, so only its name is shown.
+      if (signsIn && !endsTheRun(e)) {
+        preflightFail(`health check ${method} ${shown} could not be sent (${(e as Error).name}): check invocation.auth ` +
+          "and invocation.headers (each value is text with no line break and no character outside Latin-1), timeout_s, " +
+          "and the check's method and path");
       }
       throw e;
     }
     if (truthy(expectStatus) && !pyIn(result.get("status"), expectStatus)) {
-      const why = refusedRedirect(get(result, "redirects"));
+      const why = refusedRedirect(get(result, "redirects"), signsIn);
       preflightFail(`health check ${method} ${shown} returned ${pyStr(result.get("status"))}, expected one of ` +
         pyStr(expectStatus) + (why ? `: ${unresolve(why, this.sentRefs)}` : ""));
     }
     return new PyDict<unknown>([["ok", true], ["detail", `${method} ${pyStr(result.get("status"))}`],
       ["trace_id", this.readTraceId(result)]]);
+  }
+
+  /** `text`, which can hold what the app sent back, without the login's values. A value under 4 characters stays: it
+   * would rewrite the message's own text. */
+  hideLogin(text: string): string {
+    return scrub(text, probeRedactions(sub(this.plan, "adapter") as Dict)
+      .filter(([value]) => cpLen(value) >= PROBE_SCRUB_MIN_LEN)) as string;
   }
 
   /** timeout. */
@@ -2703,7 +2731,7 @@ export class Runner {
         ? "; a Jaeger query service without api_v3, or a location that is not the query service (16686, not the " +
           "OTLP port), looks the same -- docs/traces-jaeger.md SS1 feeds otlp-file instead"
         : "";
-      preflightFail(`health-check trace ${traceId} did not arrive in ${pyStr(shown)} within ` +
+      preflightFail(`health-check trace ${this.hideLogin(traceId)} did not arrive in ${pyStr(shown)} within ` +
         `traces.completeness.max_wait_s (${pyStr(this.maxWaitS())} s) -- traces are declared queryable but do ` +
         `not join${this.lastStoreError()}${hint}`);
     }
