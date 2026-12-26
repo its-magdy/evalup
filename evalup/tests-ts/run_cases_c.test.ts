@@ -211,6 +211,20 @@ describe("TestSkipGates", () => {
     assertFalse(existsSync(fx.outDir()));
   }, 60_000);
 
+  test("test_the_probe_names_the_accepted_values_whatever_a_variable_holds", async () => {
+    // The probe swaps a variable's value for its name, which made the advice "such as ${KIND}".
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    setIn(plan, "adapter", "environment", pd({ kind: "${KIND}" }));
+    setIn(plan, "adapter", "tools", pd([{ name: "send_email", side_effects: "${SE}" }]));
+    const file = join(fx.tmp, "adapter.json");
+    writeFileSync(file, dumps(plan.get("adapter")));
+    const proc = await run([...cli(RUNNER), "--probe", "--adapter", file, "--message", "hi"],
+      { env: { EVAL_USER_ID: "eval-user", KIND: "live-readonly", SE: "never-live" } });
+    assertEqual(proc.code, 3, proc.stdout + proc.stderr);
+    const problems = (getIn(loads(proc.stdout), "problems") as string[]).join();
+    for (const said of ["is '${KIND}'", "such as live-readonly", "is '${SE}'", "needs-mock or never-live"]) assertIn(said, problems);
+  });
+
   test("test_every_unknown_value_is_said_at_once", async () => {
     const plan = makePlan(fx.state, fx.app.baseUrl);
     setIn(plan, "adapter", "environment", pd({ kind: "production" }));

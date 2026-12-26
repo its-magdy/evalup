@@ -6247,7 +6247,9 @@ export async function probeCommand(adapterPath: string, message: unknown, insecu
       const problems = [payload.get("error") as string];
       payload.delete("error");
       for (const [k, v] of startOf()) payload.set(k, v);
-      await probePrint(probeReport(adapter, problems, [], payload), adapter);
+      // Before there is a runner no ${REF} is resolved, so no value is in the message, as in run-cases' own. Scrubbing
+      // it would put a variable's name in the values it tells the user to write (#369).
+      await probePrint(probeReport(adapter, problems, [], payload), held.has("runner") ? adapter : new PyDict<JsonValue>());
       return e.code;
     }
     await probePrint(probeReport(adapter, [`internal error: ${pyErrorText(e)}`], [], startOf()), adapter);
