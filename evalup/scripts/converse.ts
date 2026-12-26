@@ -453,7 +453,7 @@ export function fileSha256(path: string): string | null {
 
 /** Why no simulated line may go to this app (#331), or null. The runner skips a case whose labels name a never-live
  * tool; a scenario has no labels, and a simulated user improvises, so the adapter alone decides. There is no override
- * flag on purpose: the agent that types the command could add it. Read after pre-flight, with every ${REF} resolved. */
+ * flag on purpose: the agent that types the command could add it. */
 function neverLiveRefusal(runner: runCases.ProbeRunner): string | null {
   const names = runner.live ? neverLiveNames(runner.adapter) : null;
   if (names === null) return null;

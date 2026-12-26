@@ -202,7 +202,7 @@ tools:                          # side-effect classification — from discover, 
   - { name: send_email,     side_effects: never-live }
 
 environment:
-  kind: seeded-staging | mocked | live-readonly   # READ (hard rule 2);
+  kind: seeded-staging | mocked | live-readonly   # READ (hard rules 2, 6);
                                # unknown: live-readonly
   # The three below are RESERVED: run_cases.ts invokes none of them. Record
   # them if they exist, but drive them yourself, out of band, before the run
@@ -247,6 +247,9 @@ data:
 4. Env-var refs unresolved at runtime → pre-flight failure before any spend.
 5. `traces.convention` other than `gen_ai` → trajectory layers disabled for
    the run. A declared `traces.mapping_shim` is refused (exit 3): not built.
+6. `environment.kind` other than those above or `live-<something>`, `tools` not
+   a list, a tool without a `side_effects` above, or a `${REF}` there or in a
+   tool's `name` → refused (exit 3). Write one adapter per environment.
 
 ---
 

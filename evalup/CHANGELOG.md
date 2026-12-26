@@ -25,15 +25,44 @@ says when a release bumps it.
 
 ## [Unreleased]
 
+### Breaking
+
+- **An `environment.kind`, `tools` or `side_effects` evalup does not know is
+  refused** (#369). The never-live protection reads exact text, so `kind:
+  production` or `Live-prod`, `side_effects: never_live`, `tools:` written as a
+  mapping, or a tool with no `side_effects` switched it off: the cases it
+  should skip, and the lines a simulated user improvised, went to the app.
+  `run-cases` (`--probe` and `--dry-run` too), `converse` and `sim-replay plan`
+  now exit 3 before anything is sent, and `validate-cases --adapter` reports an
+  error, `unknown_value` (it only warned on the kind, as
+  `environment_kind_unknown`, and said nothing of the rest).
+  - `environment.kind` takes `seeded-staging`, `mocked`, `live` or
+    `live-<something>`, whether or not a tool is `never-live`. Leaving it out is
+    still fine when none is.
+  - `tools` is a list of mappings, absent or empty. Every tool has a
+    `side_effects` of `safe-live`, `needs-mock` or `never-live`, and a
+    `never-live` one needs a `name`: without it, no case was skipped for it.
+  - **A `${REF}` in `environment.kind`, a tool's `name` or its `side_effects`
+    is refused too**, before it is resolved, so the variable's value no longer
+    reaches a run's manifest, a skip reason or a message. With it goes the
+    `never_live_unresolved` warning.
+  - **To migrate**: write the documented value for your own word (`staging` is
+    often `seeded-staging`, `production` is `live-prod` or `live-readonly`;
+    when unsure, `live-readonly`). An adapter that switched environments with a
+    variable becomes two files, each with its kind written out: `converse` and
+    `--probe` take either through `--adapter`, and a run reads the one that is
+    `adapter.yaml` when `convert-suite` runs, so copy the one you want there. A
+    run already started with a refused value cannot be resumed: start a new one.
+  - `scoring_version` is still 3: a refusal changes no verdict, so no re-pin.
+
 ### Fixed
 
 - **Non-text `environment.kind` is refused at pre-flight (exit 3)** (#333).
   Values such as `5`, `0`, `false`, `[]`, or `{}` now fail before any request
   is sent with a message naming `environment.kind` and the accepted values
   (`seeded-staging`, `mocked`, `live-readonly`), including when `never-live`
-  tools are listed. When one is, `validate-cases --adapter` now says such a
-  kind is not text, where it said it was not set; it is the same error, with
-  the same code and exit code.
+  tools are listed. `validate-cases --adapter` now says such a kind must be
+  text (`unknown_value`), where it said it was not set or said nothing.
 - **`evalup --version` prints the plugin version and exits 0** (part of
   #327). It was an unknown command, exit 2. The line is the one every
   `evalup <command> --version` already prints.
@@ -345,9 +374,7 @@ says when a release bumps it.
 - **`sim-replay plan` refuses such an app too** (#360). Its run sends the
   simulated lines three times before anyone has accepted the replay. It now
   exits 3, plans nothing and removes that case's earlier plan, with no
-  override. It cannot resolve a `${REF}`, so one in `environment.kind` or a
-  tool's `side_effects` is refused when it could hide such an app: write the
-  value literally. An accepted replay is an ordinary case, as before.
+  override. An accepted replay is an ordinary case, as before.
 - **A failed `convert-suite` no longer leaves the last suite to be read as this
   one** (#327). After its exit 2, `validate-cases` read the old files and
   exited 0. The conversion now deletes its own earlier output at the paths it

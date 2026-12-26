@@ -78,6 +78,7 @@ import {
   secretForms,
   skipStdioFinalize,
   spawnEnv,
+  unknownAdapterValues,
   unsafeCaseId,
   printStderr,
   writeStderr,
@@ -583,14 +584,13 @@ export function validatePlan(plan: unknown, outDir: string, resume = false): Dic
 
   validateCasesBlock(p);
   validateExecutionBlock(p);
-  validateAdapterBlock(p);
-  if (!resume) refuseUnknownKeys(p); // run() decides for a --resume, once it knows there is a run
+  validateAdapterBlock(p, !resume); // run() decides on unknown keys for a --resume, once it knows there is a run
   return p;
 }
 
 /** unknown_keys (#295, no Python twin): [how many case and adapter keys nothing reads, the first one's name, its
  * nearest known key, whether its case is sealed]. Such a key drops the check or setting it meant, so a wrong answer could pass for whoever never
- * ran validate_cases. Not in validateAdapterBlock: --probe and converse share that, and give no verdict. */
+ * ran validate_cases. --probe and converse do not ask for this check: they give no verdict. */
 function unknownPlanKeys(plan: Dict): [count: number, name: string, nearest: string | null, sealed: boolean] {
   const found: [string, UnknownKey, boolean][] = [];
   (plan.get("cases") as Dict[]).forEach((case_, i) => {
@@ -718,7 +718,7 @@ export function validateExecutionBlock(plan: Dict): void {
 }
 
 /** validate_adapter_block. */
-export function validateAdapterBlock(plan: Dict): void {
+export function validateAdapterBlock(plan: Dict, refuseKeys = false): void {
   const adapter = sub(plan, "adapter");
   if (!isDict(adapter)) badInput(`adapter must be an object, got ${pyTypeName(adapter)}`);
   const invocation = (adapter as Dict).get("invocation") ?? null;
@@ -729,6 +729,12 @@ export function validateAdapterBlock(plan: Dict): void {
   checkStaticHeaders(invocation); // its advice names the auth block to use
   const literal = literalSecrets(adapter);
   if (literal.length > 0) preflightFail(literal.join("; "));
+  if (refuseKeys) refuseUnknownKeys(plan); // before a misspelled side_effects or environment reads as not set
+  // Here and not in preflight, so it comes before a resume clears a case and before any approval is asked for.
+  const unknown = unknownAdapterValues(adapter as Dict);
+  if (unknown.length > 0) preflightFail(unknown.join(". "));
+  const noKind = environmentKindMissing(adapter as Dict);
+  if (noKind !== null) preflightFail(noKind);
 
   validateRateLimit(get(invocation, "rate_limit"));
 
@@ -2209,7 +2215,7 @@ export class Runner {
   /** The last wait, or the read after it, came at max_wait_s with no whole quiet window seen before it. */
   unsettled = false;
   traceState: TraceState;
-  /** environment.kind, resolved, is live-*: set by safetyGates. */
+  /** environment.kind is live-*: set by safetyGates. */
   live = false;
   neverLiveTools = new Set<string>();
   verdicts: Obj[] = [];
@@ -2337,17 +2343,6 @@ export class Runner {
       const problems = _exec.checkConfig(aget(rawInvocation, "exec"));
       if (problems.length > 0) preflightFail(problems.join("; "));
     }
-    const rawEnvironment = get(adapter, "environment");
-    if (isDict(rawEnvironment) && rawEnvironment.has("kind")) {
-      const rawKind = get(rawEnvironment, "kind");
-      if (rawKind !== null && !isStr(rawKind)) {
-        preflightFail(
-          `adapter environment.kind must be text (seeded-staging, mocked or live-readonly), got ${pyTypeName(rawKind)}`,
-        );
-      }
-    }
-    const unnamed = environmentKindMissing(adapter);
-    if (unnamed !== null) preflightFail(unnamed);
     this.askFirst();
     const resolved = resolveEnv(adapter, !this.sends);
     this.adapter = resolved.adapter;
@@ -2377,17 +2372,6 @@ export class Runner {
     this.recordTemplate = unresolve(this.requestTemplate, this.sentRefs);
     this.recordUrl = unresolve(this.url, this.sentRefs);
 
-    const resolvedEnvironment = get(this.adapter, "environment");
-    if (isDict(resolvedEnvironment) && resolvedEnvironment.has("kind")) {
-      const resolvedKind = get(resolvedEnvironment, "kind");
-      if (resolvedKind !== null && !isStr(resolvedKind)) {
-        preflightFail(
-          `adapter environment.kind must be text (seeded-staging, mocked or live-readonly), got ${pyTypeName(resolvedKind)}`,
-        );
-      }
-    }
-    const noKind = environmentKindMissing(this.adapter);
-    if (noKind !== null) preflightFail(noKind);
     if (this.sends) requireApproval(adapter, this.stateDir, this.adapterPath);
     const health = await this.healthCheck(mode);
     await this.traceBranch(health);
@@ -2751,13 +2735,8 @@ export class Runner {
 
   /** safety_gates: SS4.5. Record what the environment forbids. */
   safetyGates(): void {
-    const environment = orDict(get(this.adapter, "environment"));
-    const kind = or(aget(environment, "kind"), "");
-    if (!isStr(kind)) throw new PyAttributeError(`'${pyTypeName(kind)}' object has no attribute 'startswith'`);
-    this.live = isLiveKind(kind);
-    if (this.live) {
-      this.neverLiveTools = neverLiveTools(this.adapter);
-    }
+    this.live = isLiveKind(aget(orDict(get(this.adapter, "environment")), "kind"));
+    if (this.live) this.neverLiveTools = neverLiveTools(this.adapter);
   }
 
   /** may_contain_pii: the adapter's data.may_contain_pii as the manifest records it (SS10) -- true, false only when
@@ -6268,7 +6247,9 @@ export async function probeCommand(adapterPath: string, message: unknown, insecu
       const problems = [payload.get("error") as string];
       payload.delete("error");
       for (const [k, v] of startOf()) payload.set(k, v);
-      await probePrint(probeReport(adapter, problems, [], payload), adapter);
+      // Before there is a runner no ${REF} is resolved, so no value is in the message, as in run-cases' own. Scrubbing
+      // it would put a variable's name in the values it tells the user to write (#369).
+      await probePrint(probeReport(adapter, problems, [], payload), held.has("runner") ? adapter : new PyDict<JsonValue>());
       return e.code;
     }
     await probePrint(probeReport(adapter, [`internal error: ${pyErrorText(e)}`], [], startOf()), adapter);

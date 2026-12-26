@@ -26,7 +26,7 @@ import { accessSync, closeSync, constants as fsConstants } from "node:fs";
 import { constants as osConstants } from "node:os";
 import { FFIType, type Pointer, dlopen, ptr, read as readMem } from "bun:ffi";
 
-import { monotonic, osErrorStr, osPath, secretForms, spawnEnv } from "./_common.ts";
+import { ENV_REF_RE, monotonic, osErrorStr, osPath, secretForms, spawnEnv } from "./_common.ts";
 import {
   JSONDecodeError,
   type JsonValue,
@@ -60,7 +60,6 @@ export const BASE_ENV = [
   "PROGRAMDATA",
 ] as const;
 export const ENV_NAME_RE = compile(String.raw`[A-Za-z_][A-Za-z0-9_]*`);
-export const ENV_REF_RE = compile(String.raw`\$\{[A-Za-z_][A-Za-z0-9_]*\}`);
 export const STDOUT_CAP_BYTES = 16 * 1024 * 1024;
 export const STDERR_KEEP_BYTES = 64 * 1024;
 // How much of stderr (its end) and of a bad stdout (its start) an error message quotes. Messages land in

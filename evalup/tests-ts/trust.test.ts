@@ -158,13 +158,54 @@ describe("an adapter nobody approved", () => {
       }
     };
     for (let i = 0; i < paths.length; i += 4) await Promise.all(paths.slice(i, i + 4).map(check));
-    // #302's refusal, which comes first, names a tool as the file does.
-    const adapter = base();
-    setIn(adapter, "tools", 0, "name", "${APP_KEY}");
-    adapter.set("environment", pd({ safe_to_attack: false }));
-    const path = write(adapter);
-    const r = await probe(path, { APP_KEY: value });
-    expect([r.code, leaked(r.stdout + r.stderr), r.stdout.includes("environment.kind is not set")]).toEqual([3, false, true]);
+    expect(fx.app.calls).toEqual([]);
+    expect(existsSync(fx.outDir())).toBe(false);
+  }, 60_000);
+
+  test("a variable in a kind, a tool's name or its class is never read, approved or not (#369)", async () => {
+    // It reached the manifest, skip_reason and converse's refusal. Nothing asks for an approval either: there is
+    // nothing yet to approve.
+    const value = "Zq7Secret-Vault9";
+    const scenario = join(fx.tmp, "s-order-01.yaml");
+    writeFileSync(scenario, dumps(simScenario()));
+    const cases = join(fx.tmp, "cases.json");
+    writeFileSync(cases, dumps([makeCase("c-0001")]));
+    const draft = join(fx.tmp, "r-order-01.yaml");
+    writeFileSync(draft, dumps(makeCase("r-order-01", { split: ["full"], provenance: { source: "simulated", replay_of: "s-order-01" } })));
+    const fields: [(string | number)[], unknown][] = [[["environment", "kind"], "${APP_KEY}"], [["environment", "kind"], "live-${APP_KEY}"],
+      [["tools", 0, "name"], "${APP_KEY}"], [["tools", 0, "name"], ["${APP_KEY}"]], [["tools", 0, "side_effects"], "${APP_KEY}"]];
+    for (const [at, written] of fields) {
+      const adapter = makeAdapter(fx.app.baseUrl, { tools: [{ name: "send_email", side_effects: "never-live" }] });
+      setIn(adapter, "invocation", "conversation", pd({ style: "client-id" }));
+      (setIn as (...a: unknown[]) => void)(adapter, ...at, pd(written));
+      const file = join(fx.state, "adapter.json");
+      writeFileSync(file, dumps(adapter));
+      const converted = join(fx.tmp, "converted.json");
+      writeFileSync(converted, dumps(pd({ cases: [], adapter })));
+      const plan = makePlan(fx.state, fx.app.baseUrl);
+      setIn(plan, "adapter", adapter);
+      const planPath = join(fx.tmp, "plan.json");
+      writeFileSync(planPath, dumps(plan));
+      const runCases = [...cli("run_cases"), "--plan", planPath, "--out", fx.outDir()];
+      const commands: [string[], number][] = [[runCases, 3], [[...runCases, "--dry-run"], 3],
+        [[...runCases, "--not-before", new Date(Date.now() + 3_600_000).toISOString()], 3],
+        [[...cli("run_cases"), "--probe", "--adapter", file, "--message", "hi"], 3],
+        [[...cli("converse"), "start", "--adapter", file, "--scenario", scenario, "--session", join(fx.state, "simulations", "runs", "s")], 3],
+        [[...cli("sim_replay"), "plan", "--draft", draft, "--converted", converted, "--state-dir", fx.state], 3],
+        [[...cli("validate_cases"), "--cases", cases, "--no-capabilities", "--adapter", file], 1]];
+      for (const more of [{}, { EVALUP_TRUST_ADAPTER: "1" }]) {
+        const results = await Promise.all(commands.map(([argv]) => run(argv, { env: env({ APP_KEY: value, ...more }) })));
+        results.forEach((r, i) => {
+          const said = r.stdout + r.stderr;
+          const code = commands[i]?.[1] ?? -1;
+          expect([at.join("."), i, r.code, said.includes("${APP_KEY}"), said.includes("untrusted_adapter"), said.toLowerCase().includes("vault9")])
+            .toEqual([at.join("."), i, code, true, false, false]);
+        });
+      }
+    }
+    for (const name of readdirSync(fx.tmp, { recursive: true, withFileTypes: true })) {
+      if (name.isFile()) expect(readFileSync(join(name.parentPath, name.name), "utf8")).not.toContain("Vault9");
+    }
     expect(fx.app.calls).toEqual([]);
     expect(existsSync(fx.outDir())).toBe(false);
   }, 60_000);

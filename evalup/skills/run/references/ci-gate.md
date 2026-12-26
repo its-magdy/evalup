@@ -131,18 +131,18 @@ set -e   # stop at the first command that fails
 
 `--adapter` adds the checks of the cases against `adapter.yaml`. Its errors
 are ones `run-cases` refuses the adapter for too, among them `unknown_key`,
-`environment_kind_missing` and `mapping_shim_not_built`. Its warnings leave
+`unknown_value` (an `environment.kind`, `tools` or `side_effects` evalup does
+not know, or a `${VAR}` in one), `environment_kind_missing` and
+`mapping_shim_not_built`. Its warnings leave
 the exit code at 0, so read them in the log: a case that runs skip
 (`never_live_will_skip`, `attack_category_will_skip`,
-`conversation_undeclared`, `status_unobservable_in_exec`), a label the runner
-cannot observe (`clarify_unobservable`, `route_not_observable`), or an
-`environment.kind` read as not live, so never-live cases are sent
-(`environment_kind_unknown`). Without `--rubrics`, a pinned rubric is looked
+`conversation_undeclared`, `status_unobservable_in_exec`), or a label the runner
+cannot observe (`clarify_unobservable`, `route_not_observable`).
+Without `--rubrics`, a pinned rubric is looked
 up in the combined document: `rubric_missing` names a pin with no file there,
 and `rubrics_unchecked` says the document lists no rubrics, so convert a
 folder kept elsewhere (`convert-suite --rubrics-dir`) and pass the result to
-`--rubrics`. `--strict` makes these errors, except a
-`never_live_will_skip` that depends on a `${VAR}`; with it, pass the combined
+`--rubrics`. `--strict` makes these errors; with it, pass the combined
 document (or that converted folder) to `--rubrics` too, or a judged business
 rule fails the step (`rule_binding_unchecked`).
 
