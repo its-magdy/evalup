@@ -1225,6 +1225,30 @@ describe("TestResume", () => {
     assertEqual(casesWithVerdicts(join(fx.outDir(), "cases")), done);
   });
 
+  test("test_resume_with_ids_that_differ_by_letter_case_finishes_only_where_each_has_its_folder", async () => {
+    // #327: such a run, started before the runner refused the ids, is whole where letter case counts (Linux). Where
+    // it does not (macOS), the outstanding case would overwrite the finished one: refused with nothing sent or lost.
+    const plan = makePlan(fx.state, fx.app.baseUrl, [makeCase("c-0001"), makeCase("c-Aa")]);
+    assertEqual((await fx.invoke(plan))[0], 0);
+    (getIn(plan, "cases") as Plan[]).push(makeCase("c-aa"));
+    editManifest({ plan_sha256: planSha256Of(loads(dumps(plan))) });
+    const calls = fx.app.calls.length;
+    const casesDir = join(fx.outDir(), "cases");
+    const verdict = readFileSync(join(casesDir, "c-Aa", "verdict.json"), "utf8");
+    const shared = existsSync(join(casesDir, "c-aa"));
+
+    const [dry, dryPayload] = await fx.invoke(plan, { extraArgv: ["--dry-run", "--resume"] });
+    const [rc, payload, proc] = await fx.invoke(plan, { extraArgv: ["--resume"] });
+    assertEqual([dry, rc], shared ? [2, 2] : [0, 0], proc.stdout + proc.stderr);
+    assertEqual(readFileSync(join(casesDir, "c-Aa", "verdict.json"), "utf8"), verdict);
+    if (shared) {
+      for (const p of [dryPayload, payload]) assertIn("'c-Aa' and 'c-aa' differ only by letter case", getIn(p, "error"));
+      assertEqual(fx.app.calls.length, calls);
+    } else {
+      assertEqual(fx.jsonl("verdicts.jsonl").map((row) => getIn(row, "case_id")), ["c-0001", "c-Aa", "c-aa"]);
+    }
+  });
+
   test("test_resume_of_a_pre_field_run_is_refused_since_scoring_2", async () => {
     const plan = makePlan(fx.state, fx.app.baseUrl, cases());
     await killMidRun(plan);

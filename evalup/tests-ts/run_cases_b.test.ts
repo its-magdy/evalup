@@ -85,6 +85,38 @@ describe("TestPlanValidation", () => {
     await assertRejected(plan, "duplicate case id 'c-0001'");
   });
 
+  test("test_ids_that_differ_only_by_letter_case_are_refused_before_any_call", async () => {
+    // #327: where letter case is ignored (macOS, Windows) both ids name one folder, so every call was sent, one case
+    // overwrote the other and the run exited 6. Refused everywhere, so a suite does not depend on the machine.
+    const plan = makePlan(fx.state, fx.app.baseUrl, [makeCase("c-Aa"), makeCase("c-0001"), makeCase("c-aa")]);
+    await subTests((argv: string[]) => pyRepr(argv), [[], ["--dry-run"], ["--dry-run", "--resume"]], async (extraArgv) => {
+      const [rc, payload, proc] = await fx.invoke(plan, { extraArgv });
+      assertEqual(rc, 2, proc.stdout + proc.stderr);
+      assertIn("case ids 'c-Aa' and 'c-aa' differ only by letter case", getIn(payload, "error"));
+    });
+    assertEqual(fx.app.calls.length, 0);
+    assertFalse(existsSync(fx.outDir()));
+  });
+
+  test("test_a_sealed_id_is_not_named_when_letter_case_is_the_only_difference", async () => {
+    // Nor is its open twin: that is the sealed id but for letter case.
+    const sealed = makeCase("c-Aa", { split: ["smoke", "holdout"] });
+    await subTests((c: Plan[]) => pyRepr(c.map((x) => x.get("split"))), [
+      [sealed, makeCase("c-aa")], [makeCase("c-aa"), sealed],
+      [sealed, makeCase("c-aa", { split: ["smoke", "holdout"] })],
+    ], async (cases) => {
+      const plan = makePlan(fx.state, fx.app.baseUrl, cases);
+      setIn(plan, "paths", "holdout_ledger", join(fx.state, "datasets", "holdout-looks.jsonl"));
+      const [rc, payload, proc] = await fx.invoke(plan);
+      assertEqual(rc, 2, proc.stdout + proc.stderr);
+      assertIn("differ only by letter case", getIn(payload, "error"));
+      assertIn("`analyze --unseal` and a reseal", getIn(payload, "error"));
+      assertNotIn("c-aa", (proc.stdout + proc.stderr).toLowerCase());
+    });
+    assertEqual(fx.app.calls.length, 0);
+    assertFalse(existsSync(join(fx.state, "datasets", "holdout-looks.jsonl")));
+  });
+
   test("test_a_regex_the_engine_refuses_is_refused_before_any_call", async () => {
     // Stage 5-C: CPython's re compiles \N{...}; evalup's engine does not, so the check would read 'invalid regex'
     // where Python scored it (a must_not_contain could never fail). The plan is refused, naming the case and the
