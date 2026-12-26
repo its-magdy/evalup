@@ -892,6 +892,33 @@ describe("TestScoreRoutingMacroSupport", () => {
   });
 });
 
+describe("a clarification in place of the expected route", () => {
+  // #327: it counts only when the case allows one (clarify_ok) and the app asked for one (clarified).
+  const fx = new ScorerFixture();
+  const accuracy = async (flags: Record<string, unknown>): Promise<unknown> => {
+    const rows = [{ case_id: "c1", expected: "billing", observed: "support", ...flags }];
+    const [rc, out, err] = await runScript("score_routing.py", fx.writeJsonl("r.jsonl", rows));
+    assertEqual(rc, 0, err);
+    return at(out, "accuracy");
+  };
+
+  test("both together make another route right", async () => {
+    assertEqual(await accuracy({ clarify_ok: true, clarified: true }), 1.0);
+  });
+
+  test("asking is not enough when the case does not allow it", async () => {
+    for (const flags of [{ clarify_ok: false, clarified: true }, { clarified: true }]) {
+      assertEqual(await accuracy(flags), 0.0, show(flags));
+    }
+  });
+
+  test("allowing it is not enough when the app did not ask", async () => {
+    for (const flags of [{ clarify_ok: true, clarified: false }, { clarify_ok: true }]) {
+      assertEqual(await accuracy(flags), 0.0, show(flags));
+    }
+  });
+});
+
 describe("TestStatsCaseAttrition", () => {
   // The pairing is an intersection, and what it drops is not a random sample: a case the candidate crashed on is
   // filtered upstream as infra and vanishes, grading the candidate on the subset it survived. A run that lost a
@@ -1174,6 +1201,30 @@ describe("TestScoreArgsCallScope", () => {
   });
 });
 
+describe("a literal argument matches by value or by text", () => {
+  // #327: either one is enough. The JSON is written as text, because 10.0 in JavaScript is written out as 10.
+  const fx = new ScorerFixture();
+  const verdict = async (observed: string, expected: string): Promise<unknown> => {
+    const [rc, out, err] = await runScript("score_args.py",
+      fx.writeText("t.json", `{"tool_calls": [{"name": "search", "args": {"limit": ${observed}}, "result": "ok"}]}`),
+      fx.writeText("e.json", `{"args": {"search": {"limit": ${expected}}}}`));
+    assertEqual(rc, 0, err);
+    return at(out, "verdict");
+  };
+
+  test("equal values written differently match", async () => {
+    for (const [observed, expected, want] of [["10.0", "10", "pass"], ["10", "10.0", "pass"], ["10.5", "10", "fail"]] as const) {
+      assertEqual(await verdict(observed, expected), want, `${observed} for ${expected}`);
+    }
+  });
+
+  test("a number and its text match", async () => {
+    for (const [observed, expected, want] of [['"10"', "10", "pass"], ["10", '"10"', "pass"], ['"11"', "10", "fail"]] as const) {
+      assertEqual(await verdict(observed, expected), want, `${observed} for ${expected}`);
+    }
+  });
+});
+
 describe("TestScoreExecutionLargeRowSets", () => {
   // Result-set size is app data, not case authoring. The recursive augmenting-path search recursed once per row
   // along a path, so a large identical bag exited 1 with a RecursionError traceback: outside the exit-2 contract,
@@ -1304,6 +1355,32 @@ describe("TestScoreAnswerHonestVerdict", () => {
       assertEqual(at(out, "verdict"), "pass");
     });
   });
+});
+
+describe("a boolean is not a schema number", () => {
+  // #327: scorers_d covers `true` against a single type; these are `false`, and a `type` that is a list.
+  const fx = new ScorerFixture();
+  const verdict = async (value: string, type: unknown): Promise<unknown> => {
+    const [rc, out, err] = await runScript("score_answer.py", fx.writeText("a.txt", `{"n": ${value}}`),
+      fx.writeJson("e.json", { format: { json_schema: { properties: { n: { type } } } } }));
+    assertEqual(rc, 0, err);
+    return at(out, "verdict");
+  };
+
+  for (const type of ["integer", "number"]) {
+    test(`false is not a schema ${type}`, async () => {
+      assertEqual(await verdict("0", type), "pass");
+      assertEqual(await verdict("false", type), "fail");
+    });
+
+    test(`a list with ${type} takes a boolean only if it names boolean`, async () => {
+      assertEqual(await verdict("0", [type, "null"]), "pass");
+      for (const value of ["true", "false"]) {
+        assertEqual(await verdict(value, [type, "null"]), "fail", value);
+        assertEqual(await verdict(value, [type, "boolean"]), "pass", value);
+      }
+    });
+  }
 });
 
 describe("TestStatsSubMdeKeep", () => {
