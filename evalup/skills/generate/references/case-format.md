@@ -162,6 +162,8 @@ expect:
                                      # inside INV-10); on the trace's FIRST call it
                                      # FAILS (nothing earlier to source from); values
                                      # under 3 chars are "unscorable".
+                                     # QUOTE codes, versions, times, yes/no words: unquoted,
+                                     # 02134 is 1116 and NO is false (convert-suite warns).
                                      # A never-called tool is a trajectory finding,
                                      # not an args fail.
     # search: { calls: any, q: invoices }   # CALL SCOPE: a tool may be called

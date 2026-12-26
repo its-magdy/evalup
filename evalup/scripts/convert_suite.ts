@@ -58,7 +58,7 @@ import {
 } from "./_pystr.ts";
 import { DOTALL, compile } from "./_pyre.ts";
 import { literalSecrets } from "./_secrets.ts";
-import { YamlError, type YamlValue, loadYaml } from "./_yaml11.ts";
+import { YamlError, type YamlValue, loadYaml, loadYamlRewritten } from "./_yaml11.ts";
 import { sha256Of } from "./run_cases.ts";
 
 type Dict = PyDict<JsonValue>;
@@ -188,10 +188,10 @@ const QUOTED_RE = compile("(['\"]).{2,}\\1", DOTALL);
 
 /** load_yaml(path, withhold=False). `secret`: the file can hold a credential by mistake, so its text is not quoted,
  * only the parser's own words. */
-function loadYamlFile(path: string, withhold = false, secret = false): YamlValue {
+function loadYamlFile(path: string, withhold = false, secret = false, load = loadYaml): YamlValue {
   const text = loadText(path) as string;
   try {
-    return loadYaml(text);
+    return load(text);
   } catch (exc) {
     if (!(exc instanceof YamlError)) {
       if (!secret) throw exc;
@@ -213,10 +213,45 @@ function loadYamlFile(path: string, withhold = false, secret = false): YamlValue
 }
 
 /** load_mapping(path, withhold=False). */
-function loadMapping(path: string, withhold = false, secret = false): Dict {
-  const doc = loadYamlFile(path, withhold, secret);
+function loadMapping(path: string, withhold = false, secret = false, load = loadYaml): Dict {
+  const doc = loadYamlFile(path, withhold, secret, load);
   if (!isDict(doc)) die(`bad input: ${path}: expected a YAML mapping, got ` + `${pyTypeName(doc)}`);
   return doc;
+}
+
+/** Where a case's expected tool arguments are. */
+const ARGS_PATHS = [["expect", "args"], ["every_turn", "args"], ["input", "turns", "*", "expect", "args"]];
+
+/** Unquoted values and names in the cases' expected arguments that YAML changed (#310): `zip: 02134` is 1116, and no
+ * later step can tell. A warning by place, never by text: a case can be sealed. */
+class RewrittenArgs {
+  private readonly byHow = new Map<string, string[]>();
+
+  /** A case file's mapping, what YAML changed in it noted. `shown`: the file's name in the warning. */
+  loadCase(path: string, shown: string): Dict {
+    return loadMapping(path, true, false, (text) => {
+      const [value, rewritten] = loadYamlRewritten(text, ARGS_PATHS);
+      for (const { how, mark } of rewritten) {
+        const places = this.byHow.get(how) ?? [];
+        places.push(`${shown}:${mark.line + 1}:${mark.column + 1}`);
+        this.byHow.set(how, places);
+      }
+      return value;
+    });
+  }
+
+  print(): void {
+    if (this.byHow.size === 0) return;
+    printStderr(
+      "warning: unquoted text in a case's expected `args` that YAML reads as another value, so the case expects that " +
+        "value and not what is written. If you mean the text, quote it; if you mean the number, true or false, write " +
+        "it that way:",
+    );
+    for (const [how, places] of this.byHow) {
+      const more = places.length > 20 ? ` and ${places.length - 20} more` : "";
+      printStderr(`  ${how}: ${places.slice(0, 20).join(", ")}${more}`);
+    }
+  }
 }
 
 /** case_files: every *.yaml under datasets/, but dataset.yaml and anything under a templates/ dir. `templatesDir`: the
@@ -573,8 +608,9 @@ export function main(argv: string[]): number {
   const cases: Dict[] = [];
   const sources = new PyDict<JsonValue>();
   const byLowerId = new Map<string, string>();
+  const rewritten = new RewrittenArgs();
   for (const path of files) {
-    const case_ = loadMapping(path, true);
+    const case_ = rewritten.loadCase(path, osPath.relpath(path, stateDir));
     const caseId = get(case_, "id");
     if (typeof caseId === "string" && sources.has(caseId)) {
       die(
@@ -596,6 +632,7 @@ export function main(argv: string[]): number {
     }
     cases.push(case_);
   }
+  rewritten.print();
   // By id, not by path: the order is the run's order. Id-less cases sort last.
   // str(id). A YAML set in an id has no repr here; Python's is in hash order, and such a suite always ends at
   // dump's "set has no JSON form" error, so its place in the order is never seen: any text will do.

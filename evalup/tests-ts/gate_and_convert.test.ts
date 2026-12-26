@@ -2098,6 +2098,88 @@ describe("TestConvertSuite", () => {
     assertEqual(at(doc, "manifest"), { dataset_version: 3, as_of: "2026-09-01" });
   });
 
+  // -- #310: unquoted text in expect.args that YAML 1.1 reads as another value
+
+  const REWRITTEN = "warning: unquoted text in a case's expected `args`";
+
+  /** Convert the quickstart with one more case, `body` under its expect.args.find; its args, and stderr. */
+  const convertArgs = async (body: string): Promise<[JsonValue, string]> => {
+    const s = state();
+    writeFileSync(join(s, "datasets", "args.yaml"), `id: c-0args\nexpect:\n  args:\n    find:\n${body}`);
+    const [rc, out, err] = await runScript("convert_suite.py", s);
+    assertEqual(rc, 0, out + err);
+    const case_ = (at(loads(out), "cases") as JsonValue[]).find((c) => at(c, "id") === "c-0args") as JsonValue;
+    return [at(case_, "expect", "args", "find"), err];
+  };
+
+  test("test_an_unquoted_value_yaml_changes_in_args_is_warned_about", async () => {
+    const cases: [string, JsonValue, string][] = [
+      ["02134", 1116, "base 8"], ["-010", -8, "base 8"], ["007.5", 7.5, "base 8"],
+      ["NO", false, "true or false"], ["yes", true, "true or false"], ["Off", false, "true or false"],
+      ["12:30", 750, "base 60"], ["0x1F", 31, "0x or 0b"], ["1_000", 1000, "the _"],
+      ["+15551234", 15551234, "the +"],
+      ["2026-09-01T10:00:00Z", "2026-09-01T10:00:00+00:00", "date with a time"],
+      ["2026-09-01 10:00:00", "2026-09-01T10:00:00", "date with a time"],
+    ];
+    const [args, err] = await convertArgs(cases.map(([text], i) => `      v${i}: ${text}\n`).join(""));
+    assertIn(REWRITTEN, err);
+    const lines = splitlines(err);
+    cases.forEach(([text, value, how], i) => {
+      assertEqual(at(args, `v${i}`), value, text);
+      const place = new RegExp(`args\\.yaml:${5 + i}:${i < 10 ? 11 : 12}\\b`);
+      assertEqual(lines.filter((ln) => ln.includes(how) && place.test(ln)).length, 1, `${text}\n${err}`);
+      // A case can be sealed: its text is never quoted.
+      if (text.length > 3) assertNotIn(text, err);
+    });
+  });
+
+  test("test_quoted_text_and_ordinary_values_in_args_are_not_warned_about", async () => {
+    const [args, err] = await convertArgs([
+      `a: "02134"`, "b: 'NO'", "c: 7", "d: -3", "e: 0", "f: 0.5", "g: 1.10", "h: 1.5e+3", "i: true", "j: FALSE",
+      "k: null", "l: ~", "m: 2026-09-01", "n: 2026-09-01T10:00:00", "o: from_tool_result", "p: 089", "q: 1e3",
+      "r: !!int 010", "s: |\n        02134", "t: [1, 'on', {u: north}]", "w: Norway", "x: 4111111111111111111",
+    ].map((line) => `      ${line}\n`).join(""));
+    assertEqual(err, "");
+    assertEqual(tuple(at(args, "a"), at(args, "b"), at(args, "m"), at(args, "p"), at(args, "q"), at(args, "r")),
+      tuple("02134", "NO", "2026-09-01", "089", "1e3", 8));
+  });
+
+  test("test_nested_args_names_and_every_turn_are_checked_and_the_rest_of_the_case_is_not", async () => {
+    const s = state();
+    writeFileSync(join(s, "datasets", "deep.yaml"), [
+      "id: c-0deep", // 1
+      "zip: 02134",
+      "base: &base { zip: 02134 }", // 3: an alias in args leads here
+      "input:",
+      "  turns:",
+      "    - user: a",
+      "      expect: { args: { find: { zip: 02135 } }, result: { scalar: 010 } }", // 7
+      "every_turn: { args: { find: { list: [a, { deep: NO }] } } }", // 8
+      "expect:",
+      "  args:",
+      "    find: { zip: '02134', on: x, from: *base, again: [&one off, *one] }", // 11
+      "",
+    ].join("\n"));
+    const [rc, out, err] = await runScript("convert_suite.py", s);
+    assertEqual(rc, 0, out + err);
+    const places = (err.match(/deep\.yaml:\d+:\d+/g) ?? []).map((p) => p.slice("deep.yaml:".length));
+    assertEqual(sortedStrs(places), sortedStrs(["3:20", "7:38", "8:49", "11:27", "11:55"]));
+  });
+
+  test("test_the_warning_changes_no_output_and_long_lists_are_cut", async () => {
+    const s = state();
+    const file = join(s, "datasets", "args.yaml");
+    const body = (zip: string): string => `id: c-0args\nexpect:\n  args:\n    find:\n` +
+      Array.from({ length: 23 }, (_, i) => `      z${i}: ${zip}\n`).join("");
+    writeFileSync(file, body("02134"));
+    const [, warned, err] = await runScript("convert_suite.py", s);
+    assertIn("args.yaml:24:12 and 3 more", err);
+    writeFileSync(file, body("1116"));
+    const [, plain, quiet] = await runScript("convert_suite.py", s);
+    assertEqual(quiet, "");
+    assertEqual(warned, plain);
+  });
+
   // -- #327: ids that differ by letter case, what the walk reads, and what a failure leaves behind
 
   const caseText = (id: string): string => `id: ${id}\nsplit: [full]\n`;
