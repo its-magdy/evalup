@@ -284,7 +284,7 @@ export function cannotResume(manifest: unknown): string | null {
     (sealed ? ` Its holdout look stays spent${NEXT_LOOK}` : "");
 }
 
-const NEXT_LOOK = ", and a new holdout run spends another of the seal's 5, so start one only if " +
+export const NEXT_LOOK = ", and a new holdout run spends another of the seal's 5, so start one only if " +
   "the seal still lacks it (evalup seal-record show reports); with too few left for a whole noise pair and " +
   "a candidate, reseal first (/evalup:analyze --unseal).";
 

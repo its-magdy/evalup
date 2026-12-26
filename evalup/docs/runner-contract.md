@@ -827,10 +827,8 @@ running total is its line count. Nothing here resets it: a reseal
 `holdout-looks-v<old dataset_version>.jsonl` and empties it, so the new
 seal's count starts at zero.
 
-The append happens once, at pre-flight, before the first case — a run that
-aborts has spent its look. `--resume` does not append again:
-the ledger holds one row per run id, and a resume appends only when that run
-id has none.
+The append is at pre-flight: a run that aborts has spent its look. The ledger
+holds one row per run id; a `--resume` appends only when that id has none.
 
 ---
 
@@ -963,44 +961,46 @@ trace-dependent layer of the case (`TRAJECTORY_LAYERS`, `loops` included) is
 trace for routing or `result_from_tool` either.
 
 **One conversation is one case** for every count and gate (§10).
-`latency_s` is the sum over the sent turns. `memory: user` in the block means
-the app's memory outlives a session, so any case may see an earlier one;
-`results.json.memory` says so; nothing resets it.
+`latency_s` sums the sent turns. `memory: user` in the block means the app's
+memory outlives a session, so any case may see an earlier one
+(`results.json.memory`); nothing resets it.
 
 **Aborts:**
 
-- A **canary** scoring wrong → stop immediately, exit 4. Everything completed so
-  far stays on disk and finalize (§9) still runs, and `results.json`
-  says `summary.status: "aborted_canary"`.
+- A **canary** scoring wrong → stop, exit 4. What completed stays on disk,
+  finalize (§9) still runs, `summary.status: "aborted_canary"`.
 - Infra verdicts exceed `execution.infra_rate_abort` of attempted cases (checked
-  after each case, once at least 8 cases have been attempted) → stop, exit 5,
-  `summary.status: "aborted_infra"`.
+  after each case, from 8 attempted) → the same, exit 5, `"aborted_infra"`.
 
-**Gating failures do not affect the exit code.** A separate tokenless step
-(`gate.ts`) reads `results.json` and sets the merge gate (`run/SKILL.md` §6).
+**Gating failures do not affect the exit code.** `gate.ts`, run separately,
+reads `results.json` and sets the merge gate.
 The plan's `gate` field is recorded in the manifest and otherwise unused here.
 
 ---
 
 ## 8. Resume
 
+One runner per run directory: until it exits, however it ends, a runner holds an
+exclusive `flock(2)` on `--out` itself; a second is exit 2, nothing changed
+(Windows: no lock; one that cannot be taken warns).
+
 `--resume` into an existing `--out`:
 
 1. Read `<out>/manifest.yaml`. If its `plan_sha256` differs from the SHA-256 of
    the current plan's canonical JSON, exit 2: `plan changed since <run-id>
    started; start a new run id`. The manifest's scoring key
-   (`_common.scoring_key`, §5.6's rule) must also equal this runner's, else
-   exit 2: a new run id, and a holdout run's look stays spent.
+   (`_common.scoring_key`, §5.6) must also equal this runner's, else exit 2: a
+   new run id; a holdout look stays spent.
 2. Walk `<out>/cases/`. A case with a parseable `verdict.json` is **done** and is
-   not re-invoked. A case directory without one is deleted and re-run. A
-   conversation is one unit: an unfinished one is redone from turn 1.
+   not re-invoked. A directory without one is deleted and re-run. An
+   unfinished conversation is redone from turn 1.
 3. Rebuild the verdict list and `scorer_errors` from those directories, then
-   rewrite `verdicts.jsonl` and `verdicts_for_stats.jsonl` (§9) before
-   invoking anything.
-4. If an adopted case is a **canary that scored `fail`**, stop here: exit 4,
-   `summary.status: "aborted_canary"`, no case invoked (the health check was
-   made; a down app is exit 3 first).
-5. Continue with the first not-done case in plan order.
+   rewrite `verdicts.jsonl` and `verdicts_for_stats.jsonl` (§9) first.
+4. If an adopted **canary scored `fail`**, or the adopted cases exceed
+   `infra_rate_abort` (§7), stop: exit 4 or 5 again, no case invoked (a down
+   app is exit 3 first). Start a new run id (a holdout one spends
+   another look).
+5. Continue in plan order.
 
 ---
 
@@ -1276,7 +1276,7 @@ inside `summary.holdout` as counts. `verdicts.jsonl` does carry it.
 |---|---|---|
 | 0 | Ran to completion; §9's completeness check passed. Says **nothing** about pass/fail. | complete |
 | 1 | Unhandled internal error. Traceback to stderr, `{"error": …}` to stdout. | whatever completed |
-| 2 | Bad input or usage: malformed plan, unknown key, duplicate case id, non-empty `--out` without `--resume`, plan/manifest or scoring-version mismatch on resume. | none written |
+| 2 | Bad input or usage: malformed plan, unknown key, duplicate case id, non-empty `--out` without `--resume`, plan/manifest or scoring-version mismatch on resume, another runner in `--out` (§8). | none written |
 | 3 | Pre-flight abort: unapproved adapter, unresolved env vars, health check failed, trace declared-but-not-joining or an unimplemented trace store, unimplemented or removed `invocation.mode` (`function`, or an `entrypoint` key), malformed body template, malformed `invocation.conversation`. | manifest only, or nothing. The run directory is created **inside** pre-flight, so a failure normally leaves nothing. |
 | 4 | Canary failed — harness/judge drift; run stopped. | complete for cases finished |
 | 5 | Infra rate exceeded `infra_rate_abort`; run stopped. | complete for cases finished |

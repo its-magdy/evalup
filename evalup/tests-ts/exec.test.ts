@@ -9,7 +9,7 @@
 // that starts 10 characters before the secret's end. run() is async here, so the TestRun twins await it. This file
 // serves fake apps (runnerFixture), so nothing in it may block in spawnSync (support/no-spawnsync.test.ts).
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -19,6 +19,7 @@ import { type JsonValue, PyDict, dumps, loads, pyDict } from "../scripts/_pyjson
 import { toNumber } from "../scripts/_pynum.ts";
 import { pyRepr } from "../scripts/_pystr.ts";
 import { assertEqual, assertFalse, assertGreaterEqual, assertIn, assertNotIn, assertTrue, subTests } from "./support/assert.ts";
+import { LOCK_EX, LOCK_NB, flock, lockLibc } from "../scripts/_flock.ts";
 import { BUN, ROOT, bunArgv, cli, run } from "./support/proc.ts";
 import { RUNNER, makeCase, makePlan, pd, runnerFixture } from "./support/runner.ts";
 import { scenario } from "./fixtures/lane4-converse.ts";
@@ -574,6 +575,29 @@ function execRunnerCase() {
 
 describe("TestEndToEnd", () => {
   const { fx, paths, execPlan, calls } = execRunnerCase();
+
+  test("an app process that outlives a killed runner does not hold the run directory's lock", async () => {
+    // #311: flock(2) belongs to the open file, so a child that inherited it would keep a dead run locked.
+    const libc = lockLibc("test");
+    if (libc === null) return;
+    const pidfile = join(fx.tmp, "pid");
+    const runner = fx.invokeNoWait(execPlan(["--detach", "both", "--hang", "--pidfile", pidfile]));
+    fx.addCleanup(() => runner.kill());
+    const deadline = performance.now() + 20_000;
+    while (!existsSync(pidfile) && performance.now() < deadline) await Bun.sleep(20);
+    const grandchild = Number(readFileSync(pidfile, "utf8"));
+    fx.addCleanup(() => process.kill(grandchild, "SIGKILL"));
+    const dir = openSync(fx.outDir(), constants.O_RDONLY | constants.O_DIRECTORY);
+    try {
+      expect(() => flock(libc, dir, LOCK_EX | LOCK_NB), "the live runner holds it").toThrow();
+      runner.kill();
+      await runner.wait(10);
+      process.kill(grandchild, 0); // still alive
+      flock(libc, dir, LOCK_EX | LOCK_NB);
+    } finally {
+      closeSync(dir);
+    }
+  }, 30_000);
 
   test("test_answer_and_tool_layers_score_through_exec", async () => {
     const c = makeCase("c-0001");

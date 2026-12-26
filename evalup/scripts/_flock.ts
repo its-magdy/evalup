@@ -1,5 +1,5 @@
-// fcntl.flock, through libc: flock(2) by bun:ffi, shared by converse (its ledger, turn and append locks) and
-// prelook_fix (one --apply at a time per dataset, #253). Moved here from converse.ts unchanged in behaviour.
+// fcntl.flock, through libc: flock(2) by bun:ffi, shared by converse (its ledger, turn and append locks),
+// prelook_fix (one --apply at a time per dataset, #253), seal_record and run_cases (one runner per run directory, #311). Moved here from converse.ts unchanged in behaviour.
 //
 // The C library is libSystem on macOS; on Linux glibc's libc.so.6, else musl's (Alpine). On Windows there is no lock,
 // as Python's `fcntl = None` there; on any other platform where no C library loads, a lock is an internal error

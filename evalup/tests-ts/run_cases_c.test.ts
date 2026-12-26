@@ -1,8 +1,8 @@
 // scripts/run_cases.ts driven as a real subprocess against a fake app (stage 6, lane 1: tests/test_run_cases.py,
 // ported into run_cases_b/c/d.test.ts and deleted). This file: §7's skip gates and infra taxonomy, required
 // headers, crash rate, the holdout seal, canaries and repeats, function mode's removal, and §8's resume.
-import { describe, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { beforeEach, describe, test } from "bun:test";
+import { closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { type JsonValue, PyDict, dumps, float, loads } from "../scripts/_pyjson.ts";
@@ -13,6 +13,7 @@ import {
   assertEqual, assertFalse, assertGreaterEqual, assertIn, assertIs, assertIsNone, assertLessEqual, assertNotEqual,
   assertNotIn, assertTrue, failTest, subTests,
 } from "./support/assert.ts";
+import { LOCK_EX, LOCK_NB, flock, lockLibc } from "../scripts/_flock.ts";
 import { type Child, cli, run } from "./support/proc.ts";
 import {
   type FakeReply, RUNNER, SCRIPTS, makeAdapter, makeCase, makePlan, okResponder, pd, runnerFixture,
@@ -1083,5 +1084,183 @@ describe("TestResume", () => {
     const [rc, payload] = await fx.invoke(plan, { extraArgv: ["--resume"] });
     assertEqual(rc, 2);
     assertIn("no run here to resume", getIn(payload, "error"));
+  });
+});
+
+describe("TestOneRunnerPerRunDirectory", () => {
+  // #311: a --resume beside a live run, or two starts of one plan, sent every remaining case twice; both exited 0.
+  const state = { slow: true, healthDelay: 0 };
+  const fx = runnerFixture(async (path) => {
+    if (path === "/") {
+      await Bun.sleep(state.healthDelay);
+      return [200, pd({ ok: true }), {}];
+    }
+    if (state.slow) await Bun.sleep(300);
+    return okResponder();
+  });
+  beforeEach(() => {
+    state.slow = true;
+    state.healthDelay = 0;
+  });
+
+  const plan = (count = 6, overrides: Record<string, unknown> = {}): Plan => makePlan(fx.state, fx.app.baseUrl,
+    Array.from({ length: count }, (_, i) => makeCase(`c-${String(i + 1).padStart(4, "0")}`)), overrides);
+  const started = (p: Plan, extraArgv: string[] = []): Child => {
+    const proc = fx.invokeNoWait(p, { extraArgv });
+    fx.addCleanup(() => proc.kill());
+    return proc;
+  };
+  const until = async (what: string, ready: () => boolean): Promise<void> => {
+    const deadline = monotonic() + 20;
+    while (!ready()) {
+      if (monotonic() > deadline) failTest(`${what}: not in 20s`);
+      await Bun.sleep(20);
+    }
+  };
+  const finished = (): number => {
+    const dir = join(fx.outDir(), "cases");
+    return existsSync(dir) ? casesWithVerdicts(dir).length : 0;
+  };
+
+  test("a --resume or a second start beside a live run is refused, and the live run is whole", async () => {
+    const p = plan(12); // the three refusals below must fit in the time these take
+    const first = started(p);
+    await until("a finished case", () => finished() >= 1);
+    for (const extraArgv of [["--resume"], [], ["--resume", "--not-before", new Date(Date.now() + 3_600_000).toISOString()]]) {
+      const [rc, payload, proc] = await fx.invoke(p, { extraArgv });
+      assertEqual(rc, 2, proc.stdout + proc.stderr);
+      assertIn("another evalup run-cases is using", getIn(payload, "error"));
+    }
+    assertEqual((await first.wait(30)), 0);
+    assertEqual(caseCalls(fx.app.calls).length, 12, "each case sent once");
+    assertEqual((await verifyRun(fx.outDir())).code, 0);
+  });
+
+  test("two starts of one plan at once: one runs, the other sends no case", async () => {
+    state.healthDelay = 700; // both are past the empty --out check before either makes the directory
+    const p = plan(3);
+    const both = [started(p), started(p)];
+    const codes = await Promise.all(both.map((c) => c.wait(30)));
+    assertEqual(codes.toSorted(), [0, 2]);
+    assertEqual(caseCalls(fx.app.calls).length, 3, "each case sent once");
+    assertEqual((await verifyRun(fx.outDir())).code, 0);
+  });
+
+  test("a killed run resumes at once, and leaves no lock file", async () => {
+    const p = plan();
+    const first = started(p);
+    await until("a finished case", () => finished() >= 1);
+    first.kill();
+    await first.wait(10);
+    const before = finished();
+    state.slow = false;
+    const [rc, , proc] = await fx.invoke(p, { extraArgv: ["--resume"] });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(proc.stderr.includes("cannot lock"), false, proc.stderr);
+    assertEqual(finished(), 6);
+    // The finished ones were adopted; at most the one in flight at the kill went twice.
+    assertLessEqual(caseCalls(fx.app.calls).length, 7);
+    assertGreaterEqual(before, 1);
+    assertFalse(readdirSync(fx.outDir()).some((name) => name.includes("lock")));
+  });
+
+  test("two run directories run together", async () => {
+    const other = "smoke-20260908T130000Z";
+    const first = started(plan());
+    await until("the first under way", () => finished() >= 1); // it has read plan.json, which the next start rewrites
+    const second = started(plan(2, { run_id: other }));
+    await until("the second under way", () => existsSync(join(fx.outDir(other), "manifest.yaml")));
+    assertEqual(getIn(fx.read("results.json"), "summary", "status"), "running", "the two overlap");
+    assertEqual(await Promise.all([first.wait(30), second.wait(30)]), [0, 0]);
+    assertEqual(caseCalls(fx.app.calls).length, 8);
+  });
+
+  test("a lock any process holds on the directory refuses a resume before it clears an unfinished case", async () => {
+    const p = plan(2);
+    state.slow = false;
+    assertEqual((await fx.invoke(p))[0], 0);
+    const unfinished = join(fx.outDir(), "cases", "c-0002");
+    unlinkSync(join(unfinished, "verdict.json"));
+    const libc = lockLibc("test");
+    if (libc === null) return;
+    const fd = openSync(fx.outDir(), constants.O_RDONLY | constants.O_DIRECTORY);
+    try {
+      flock(libc, fd, LOCK_EX | LOCK_NB);
+      assertEqual((await fx.invoke(p, { extraArgv: ["--resume"] }))[0], 2);
+      assertTrue(existsSync(join(unfinished, "request.json")));
+    } finally {
+      closeSync(fd);
+    }
+    assertEqual((await fx.invoke(p, { extraArgv: ["--resume"] }))[0], 0);
+  });
+});
+
+describe("TestResumeAfterAnInfraAbort", () => {
+  // #311, #330: adopted infra cases are never sent again, so each resume sent one case and aborted again until the
+  // passes diluted the rate, and then ended `ok`, exit 0.
+  const state = { down: 3, seen: 0 };
+  const fx = runnerFixture(healthOnly(() => {
+    state.seen += 1;
+    return state.seen <= state.down ? [500, pd({ message: "down" }), {}] : okResponder();
+  }));
+  const plan = (count: number, overrides: Record<string, unknown> = {}, split = ["smoke", "full"]): Plan => {
+    const p = makePlan(fx.state, fx.app.baseUrl,
+      Array.from({ length: count }, (_, i) => makeCase(`c-${String(i + 1).padStart(4, "0")}`, { split })), overrides);
+    setIn(p, "execution", "max_attempts", 1);
+    setIn(p, "execution", "backoff_s", []);
+    return p;
+  };
+  beforeEach(() => {
+    state.down = 3;
+    state.seen = 0;
+  });
+
+  test("a resume exits 5 again, sends no case and says why, however often", async () => {
+    const p = plan(16);
+    const [rc, payload, proc] = await fx.invoke(p);
+    assertEqual(rc, 5, proc.stdout + proc.stderr);
+    assertIn("--resume cannot continue this run: once the app is healthy, start a new run id", getIn(payload, "error"));
+    assertNotIn("holdout", getIn(payload, "error"));
+    assertEqual(state.seen, 8);
+    for (let i = 0; i < 2; i++) {
+      const [again, why, second] = await fx.invoke(p, { extraArgv: ["--resume"] });
+      assertEqual(again, 5, second.stdout + second.stderr);
+      assertIn("in the run being resumed; no case was sent", getIn(why, "error"));
+      assertIn("start a new run id", getIn(why, "error"));
+      assertEqual(state.seen, 8, "no case sent");
+      const results = fx.read("results.json");
+      assertEqual([getIn(results, "summary", "status"), getIn(results, "exit_code")], ["aborted_infra", 5]);
+      assertEqual((await verifyRun(fx.outDir())).code, 0);
+    }
+  });
+
+  test("an abort at the last case does not become ok", async () => {
+    const p = plan(8);
+    assertEqual((await fx.invoke(p))[0], 5);
+    assertEqual((await fx.invoke(p, { extraArgv: ["--resume"] }))[0], 5);
+    assertEqual(state.seen, 8);
+  });
+
+  test("a killed run whose infra rate is within the limit, or under 8 cases, still resumes", async () => {
+    await subTests((n: number) => `${n} adopted`, [7, 9], async (n) => {
+      state.seen = 0;
+      state.down = 2; // 2 of 7 is over the limit, but fewer than 8 cases; 2 of 9 is under it
+      const p = plan(12);
+      const out = fx.outDir();
+      rmSync(out, { recursive: true, force: true });
+      // 12 cases with `down` infra end ok; cut back to n finished ones it is a killed run.
+      assertEqual((await fx.invoke(p))[0], 0);
+      for (let i = n + 1; i <= 12; i++) rmSync(join(out, "cases", `c-${String(i).padStart(4, "0")}`), { recursive: true });
+      const [rc, , proc] = await fx.invoke(p, { extraArgv: ["--resume"] });
+      assertEqual(rc, 0, proc.stdout + proc.stderr);
+      assertEqual(state.seen, 12 + (12 - n), "only the outstanding cases sent");
+    });
+  });
+
+  test("a holdout run's abort says what a new run id costs", async () => {
+    const [rc, payload] = await fx.invoke(plan(8,
+      { run_id: "holdout-20260908T120000Z", mode: "holdout", selecting_split: "holdout" }, ["holdout"]));
+    assertEqual(rc, 5);
+    assertIn("holdout look stays spent, and a new holdout run spends another", getIn(payload, "error"));
   });
 });

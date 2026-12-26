@@ -100,6 +100,20 @@ says when a release bumps it.
 
 ### Fixed
 
+- **Two runners can no longer share a run directory** (#311). A `--resume`
+  while the first run was alive, or two starts of one plan, sent every
+  remaining case twice, and both exited 0. The second now exits 2, sends no
+  case and changes nothing there. The lock is on the directory itself and ends
+  with the process, so a killed run resumes at once; runs in different
+  directories are unaffected. Windows has no such lock, and a file system that
+  cannot lock a directory gets a warning.
+- **Resuming a run that stopped on infra errors says it cannot continue**
+  (#311). Each `--resume` sent one case and aborted again, and once enough
+  passes had diluted the rate the run ended `ok`, exit 0. It now exits 5
+  again, sends no case, and says to start a new run id once the app is healthy
+  (a new holdout run spends another look); the first abort says so too. The
+  infra cases are not retried: that could re-roll an app's own 5xx until it
+  passed. No verdict changes, so no re-pin.
 - **`candidate gate` decides on the runs the seal record names** (#319). It
   compared whatever files it was given: one noise run passed twice hid the
   noise and turned "no evidence" into `keep: true`. It now refuses, with
