@@ -212,7 +212,7 @@ describe("optimize-plan", () => {
     assertIn("evalup candidate revert", at(out, "next", "do"));
     put("candidates/x1/holdout-gate.json", { keep: true });
     out = await ok();
-    assertIn("never revert it as unproven", at(out, "next", "do"));
+    assertIn("Never revert it as unproven", at(out, "next", "do"));
     put("candidates/x1/outcome.md", "kept\n");
     assertEqual(at(await ok(), "next", "step"), "pick-cluster");
   });
@@ -286,12 +286,53 @@ describe("optimize-plan", () => {
     record(["holdout-a", "holdout-b"], ["holdout-x1"]);
     out = await ok(...args("x1"));
     assertEqual([at(out, "next", "step"), at(out, "next", "looks"), at(out, "next", "stop")], ["gate-candidate", 0, false]);
-    for (const [keep, said] of [[true, "finish its keep"], [false, "revert the edit"]] as [boolean, string][]) {
+    for (const [keep, said] of [[true, "ask before anything is recorded or pinned"], [false, "revert the edit"]] as [boolean, string][]) {
       put("candidates/x1/holdout-gate.json", { keep });
       out = await ok(...args("x1"));
       assertEqual(at(out, "next", "step"), "finish-candidate");
       assertIn(said, at(out, "next", "do"));
     }
+  });
+
+  test("the owner is asked about a passed candidate until its keep is recorded, and never after (#319)", async () => {
+    suite(40, 20);
+    const x1 = { id: "x1", files: [], diffed_at: "2026-12-25T11:30:00Z" };
+    for (const id of ["holdout-a", "holdout-b", "holdout-x1"]) holdout(id);
+    ledger("holdout-a", "holdout-b", "holdout-x1");
+    record(["holdout-a", "holdout-b"], ["holdout-x1"]);
+    put("candidates/x1/before.json", x1);
+    put("candidates/x1/holdout-gate.json", { keep: true });
+    // A new session finds it cut off; the same words when it is named.
+    const said = async (step: string, ...args: string[]): Promise<string> => {
+      const out = await ok(...args);
+      assertEqual(at(out, "next", "step"), step);
+      return at(out, "next", "do") as string;
+    };
+    const both = async (): Promise<string[]> => [await said("settle-candidate"), await said("finish-candidate", "--candidate", "x1")];
+    for (const text of await both()) {
+      assertIn("ask before anything is recorded or pinned", text);
+      assertIn("Never revert it as unproven", text);
+    }
+    // They said yes and the session was cut off before the pin.
+    record(["holdout-a", "holdout-b"], ["holdout-x1"], { champion_run: "holdout-x1" });
+    for (const text of await both()) {
+      assertIn("do not ask the owner again: finish its pin", text);
+      assertNotIn("Never revert", text);
+    }
+    // They said no and it was cut off after the revert: never told to keep, and the next candidate may begin.
+    record(["holdout-a", "holdout-b"], ["holdout-x1"]);
+    put("candidates/x1/before.json", { ...x1, reverted_at: "2026-12-25T13:00:00Z" });
+    assertIn("was reverted since: write its outcome.md", await said("finish-candidate", "--candidate", "x1"));
+    await said("pick-cluster");
+    // An earlier kept candidate's record does not answer for a later one.
+    put("candidates/x1/before.json", x1);
+    put("candidates/x1/outcome.md", "kept\n");
+    put("candidates/x2/before.json", { id: "x2", files: [], diffed_at: "2026-12-25T12:30:00Z" });
+    put("candidates/x2/holdout-gate.json", { keep: true });
+    holdout("holdout-x2");
+    ledger("holdout-a", "holdout-b", "holdout-x1", "holdout-x2");
+    record(["holdout-a", "holdout-b"], ["holdout-x1", "holdout-x2"], { champion_run: "holdout-x1" });
+    assertIn("ask before anything is recorded or pinned", await said("settle-candidate"));
   });
 
   test("the pair takes no more cut-off runs than it lacks, and none made on an edited app", async () => {

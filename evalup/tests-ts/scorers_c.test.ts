@@ -724,6 +724,12 @@ describe("TestOptimizeReadsWhatExists", () => {
       "evalup candidate diff --state-dir", "**Rebuild-bound surface (precondition 6)?**", "**Then measure**: run the training split",
       "5. **Gate on holdout**", "evalup candidate gate --state-dir", "6. **Stop conditions**"];
     order.slice(1).forEach((then, i) => assertLess(pyIndex(optimize, order[i] as string), pyIndex(optimize, then), then));
+    // #319: the owner was shown the edit only after its keep was recorded and pinned.
+    const keep = ["evalup candidate gate --state-dir", "**Pass → ask the owner first, before anything is recorded or pinned.**",
+      'Then ask "Keep this edit?", once', "Nobody to answer → record no keep", "Yes → keep", "`evalup seal-record keep reports/<candidate>`",
+      "`evalup pin-baseline reports/<run-id>`,", "No → revert as step 4 says, with no `seal-record keep` and no pin"];
+    keep.slice(1).forEach((then, i) => assertLess(pyIndex(optimize, keep[i] as string), pyIndex(optimize, then), then));
+    assertEqual(optimize.split("Keep this edit?").length, 2);
     assertIn("Only once step 2 has not refused: a refusal spends no look", optimize);
     assertIn("less the quarantined\n   ones", optimize);
     assertIn("one more regression run in the unlock's cost", optimize);

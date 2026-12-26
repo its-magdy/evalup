@@ -246,6 +246,16 @@ says when a release bumps it.
   `candidate revert` of an edit never diffed is refused without `--force` when
   a later, decided candidate changed the same file: it undid that one's edit.
   `/evalup:start` and `/evalup:optimize` look for such a candidate first.
+- **`/evalup:optimize` asks before it keeps an edit** (#319). It recorded the
+  keep and pinned the new baseline first, and showed the diff only after, with
+  no way back for an owner who declined. Once the holdout gate passes it now
+  shows the diff and the evidence and asks, once. Yes: the keep is recorded and
+  pinned as before. No: the edit is reverted, the champion and the baseline
+  stay, and `outcome.md` says the owner declined. With nobody to answer, as in
+  a headless run, nothing is kept: the edit waits in the app and the next
+  `/evalup:optimize` asks. `evalup optimize-plan` says the same of a candidate
+  that was cut off, and not to ask again when its keep is already recorded.
+  What the gate decides is unchanged.
 - **The runner contract states the verdict order the runner follows** (#324).
   Its list left out a scorer that failed, so a case with a layer `error` read
   as `fail` or `pass`, by its other layers. The runner has always made it

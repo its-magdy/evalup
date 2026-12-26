@@ -163,9 +163,20 @@ function editAt(candidates: readonly Candidate[], when: string | null): Candidat
   return last;
 }
 
+/** What is left for a candidate whose holdout gate said keep. The owner is asked before the keep is recorded, so a
+ * recorded one was answered. */
+function afterPass(c: Candidate, kept: string | null): string {
+  if (c.reverted !== null) return "its holdout gate said keep, and its edit was reverted since: write its outcome.md (step 5)";
+  if (c.id === kept) return "its keep is recorded, so do not ask the owner again: finish its pin and outcome.md (step 5)";
+  return "its holdout gate said keep, and no keep is recorded: show the owner the diff and the evidence, and ask before " +
+    "anything is recorded or pinned (step 5). Never revert it as unproven";
+}
+
 interface Seal {
   /** The seal record, when it is this seal's: this dataset and scoring version, every run it names still here. */
   record: Dict | null;
+  /** The candidate whose holdout run is the champion: its keep is recorded. */
+  kept: string | null;
   k: number | null;
   noise: string[];
   spent: number;
@@ -204,7 +215,7 @@ function readSeal(state: string, ledger: string, all: readonly Candidate[], cand
       get(found, "champion_run")];
     const missing = named.filter((id) => typeof id !== "string" || !osPath.isdir(osPath.join(reports, id)));
     if (age === "newer") {
-      return { record: null, k: null, noise: [], spent, needed: 0, warnings, out: pyDict<JsonValue>({ looks_spent: spent }),
+      return { record: null, kept: null, k: null, noise: [], spent, needed: 0, warnings, out: pyDict<JsonValue>({ looks_spent: spent }),
         next: { step: "update-evalup", stop: true,
           do: `${path} is at scoring_version ${pyStr(get(found, "scoring_version"))}, from a newer evalup than this one ` +
             `(${SCORING_VERSION}): update evalup first` } };
@@ -307,6 +318,9 @@ function readSeal(state: string, ledger: string, all: readonly Candidate[], cand
   // A cut-off run finishes on its own look: a noise run before the pair is whole, then this candidate's.
   const finish = canFinish.length;
   const measured = candidates.find(isMine) ?? null;
+  const champion = record === null ? null : get(record, "champion_run");
+  const kept = typeof champion === "string" && candidates.includes(champion)
+    ? (editAt(all, looks.get(champion) ?? null)?.id ?? null) : null;
   const unplaced = mine === null || measured !== null ? [] : candidates.filter((id) => editAt(all, looks.get(id) ?? null) === null);
   if (unplaced.length > 0) {
     warnings.push(`nothing says which candidate ${unplaced.join(", ")} measured: check that none of them is candidate ` +
@@ -341,7 +355,7 @@ function readSeal(state: string, ledger: string, all: readonly Candidate[], cand
       `seal record lacks it (no new look)${short > 0 ? `. Only if it ran the unedited app; if not, pass --ignore-run ${id}` : ""}. Then run this again` };
   } else if (mine !== null && mine.gate !== null) {
     next = { step: "finish-candidate", looks: 0, do: mine.gate === true
-      ? `the holdout gate already said keep for ${pyRepr(mine.id)}: finish its keep, pin and outcome.md (step 5)`
+      ? `candidate ${pyRepr(mine.id)}: ${afterPass(mine, kept)}`
       : `the holdout gate already said no for ${pyRepr(mine.id)}: revert the edit and write its outcome.md (step 5)` };
   } else if (measured !== null) {
     next = { step: "gate-candidate", looks: 0, do: `evalup candidate gate, with reports/${measured} as the candidate's run (step 5): ` +
@@ -361,7 +375,7 @@ function readSeal(state: string, ledger: string, all: readonly Candidate[], cand
     next = { step: "apply-edit", stop: true, looks: 0, do: `candidate ${pyRepr(mine.id)}'s edit is not in the app by its record: make it, run evalup ` +
       "candidate diff, then the training run (step 4). A look now would measure the unedited app" };
   }
-  return { record, k, noise, spent, needed, out, warnings, next };
+  return { record, kept, k, noise, spent, needed, out, warnings, next };
 }
 
 /** The JSON object a read-only evalup CLI prints, with its exit code. */
@@ -563,7 +577,7 @@ export function main(argv: string[]): number {
     out.set("open_candidates", open.map((c) => pyDict<JsonValue>({ id: c.id, gate_keep: c.gate })));
     steps.push({ step: "settle-candidate", stop: true, do: `candidate ${pyRepr(first.id)} was cut off, and its edit may still be in the app: ` +
       (first.gate === true
-        ? "its holdout gate said keep, so finish its keep, pin and outcome.md (step 5); never revert it as unproven"
+        ? afterPass(first, seal.kept)
         : `finish it (--candidate ${first.id} says where it stopped), or evalup candidate revert it and write its outcome.md`) });
   }
   if (seal.next !== null) steps.push(seal.next);
