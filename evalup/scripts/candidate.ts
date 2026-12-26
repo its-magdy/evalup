@@ -551,7 +551,7 @@ export function cmdDiff(a: Args): number {
   if (!sameEdit && osPath.isfile(osPath.join(cdir, OUTCOME))) {
     die(`refused: ${osPath.join(cdir, OUTCOME)} exists, so candidate ${pyRepr(a.id)} is decided, and the app's files hold a ` +
       "change its record does not have as the decided one. Nothing written. If it is another candidate's edit, give that --id. " +
-      `If it is a new edit, take it out by hand (reverting ${pyRepr(a.id)} would undo more than that), run \`evalup candidate ` +
+      `If it is a new edit, take it out by hand (reverting ${pyRepr(a.id)} can undo more than that), run \`evalup candidate ` +
       "begin` with a new --id, then make it again: a candidate begun over it would record it as the original");
   }
   const patch = osPath.join(cdir, "diff.patch");
