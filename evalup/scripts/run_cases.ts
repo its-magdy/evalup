@@ -686,14 +686,16 @@ export function validateCasesBlock(plan: Dict): void {
 /** Refuse case ids that differ only by letter case (#327, no Python twin): where letter case is ignored, both name one
  * cases/<id>/, so one case overwrites the other. A sealed id is not printed, nor its twin, which is the same id. */
 function refuseCaseTwins(plan: Dict): void {
-  const byLowerId = new Map<string, Dict>();
-  for (const case_ of plan.get("cases") as Dict[]) {
+  const cases = plan.get("cases") as Dict[];
+  const byLowerId = new Map<string, string>();
+  for (const case_ of cases) {
     const id = sub(case_, "id") as string;
     const twin = byLowerId.get(lower(id));
-    byLowerId.set(lower(id), case_);
+    byLowerId.set(lower(id), id);
     if (twin === undefined) continue;
-    const sealed = isHoldout(case_) || isHoldout(twin);
-    badInput((sealed ? "two case ids, at least one of them sealed," : `case ids ${pyRepr(sub(twin, "id"))} and ${pyRepr(id)}`) +
+    // Every case under this id, not only the first two: a third one may be the sealed one.
+    const sealed = cases.some((c) => lower(sub(c, "id") as string) === lower(id) && isHoldout(c));
+    badInput((sealed ? "case ids, at least one of them sealed," : `case ids ${pyRepr(twin)} and ${pyRepr(id)}`) +
       " differ only by letter case: a run keeps each case in a folder named by its id, and on macOS and Windows the " +
       "two would share one. " + (sealed
       ? "Rename the one that is not sealed. A sealed case is never opened or edited by hand: if both are, the path " +

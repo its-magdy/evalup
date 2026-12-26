@@ -104,6 +104,7 @@ describe("TestPlanValidation", () => {
     await subTests((c: Plan[]) => pyRepr(c.map((x) => x.get("split"))), [
       [sealed, makeCase("c-aa")], [makeCase("c-aa"), sealed],
       [sealed, makeCase("c-aa", { split: ["smoke", "holdout"] })],
+      [makeCase("c-aa"), makeCase("C-aa"), sealed],
     ], async (cases) => {
       const plan = makePlan(fx.state, fx.app.baseUrl, cases);
       setIn(plan, "paths", "holdout_ledger", join(fx.state, "datasets", "holdout-looks.jsonl"));

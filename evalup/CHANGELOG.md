@@ -71,8 +71,8 @@ says when a release bumps it.
   share one folder, so every call was sent, one case overwrote the other and
   the run exited 6. `convert-suite` already refuses such a suite; this covers
   a plan or cases file written by hand. **It is refused on Linux too**: rename
-  one. A run already started there can still be resumed. A sealed id is not
-  printed.
+  one. A run already started there can still be resumed; on macOS its
+  `--resume` is refused, so start a new run id. A sealed id is not printed.
 - **Each case's `trace.json` holds its own trace, not a copy of the whole
   `otlp-file` store** (part of #327). A 43 MB store made a 5-case run 212 MB.
   The spans, their resource and their scope are kept, so no verdict changes;

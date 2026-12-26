@@ -187,7 +187,7 @@ script §5 names; a holdout-touching mode with `holdout_ledger: null`, or one
 whose path is not `.jsonl` (§6); and
 **`adapter.invocation.max_concurrency > 1`** (§7).
 
-`validate_cases.ts` lints the rest.
+Only `validate_cases.ts` lints the rest.
 
 ---
 
