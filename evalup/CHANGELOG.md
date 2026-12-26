@@ -93,6 +93,15 @@ says when a release bumps it.
   `rubrics_unchecked` when the file lists no rubrics. **A job that uses
   `--strict` can start failing on these.** A pin that is right adds
   nothing once the rubrics are listed or passed.
+- **`validate-cases` no longer refuses a rule that a rubric under `every_turn`
+  judges.** With `--profile` and `--rubrics`, a correct conversation got
+  `rule_unbound`, "the case pins no rubric", and exit 1; the same pin in
+  `expect` did not. Without `--rubrics` it now gets the warning
+  `rule_binding_unchecked` instead of that error. The pin is also read for
+  `rule_judged_unlisted`, so **a job that uses `--strict` can start failing on
+  that warning**. A rule that nothing checks is still an error, as is one
+  listed on an earlier turn (under `every_turn` too) with no `check:`; that
+  error now says the rubric judges the final turn only.
 - **`validate-cases --adapter` warns when a case spells a never-live tool
   another way** (part of #407). Names are compared exactly, so with
   `send_email` in the adapter a case that names `Send_Email` was not skipped
