@@ -32,6 +32,9 @@ says when a release bumps it.
   is sent with a message naming `environment.kind` and the accepted values
   (`seeded-staging`, `mocked`, `live-readonly`), including when `never-live`
   tools are listed.
+- **`evalup --version` prints the plugin version and exits 0** (part of
+  #327). It was an unknown command, exit 2. The line is the one every
+  `evalup <command> --version` already prints.
 
 ### Changed
 

@@ -12,7 +12,7 @@
 // POSIX only (macOS and Linux), where every guard held and no skip fired. A symlink that cannot be made now fails
 // the test instead of skipping it.
 import { describe, test } from "bun:test";
-import { accessSync, chmodSync, constants, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync,
+import { accessSync, chmodSync, constants, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync,
   symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
@@ -111,6 +111,23 @@ describe("TestDispatcher", () => {
     assertEqual(proc.code, 2);
     assertIn("unknown command 'nope'", proc.stderr);
     assertEqual(proc.stdout, "");
+  });
+
+  test("test_version_is_the_manifests_and_the_line_every_subcommand_prints", async () => {
+    // #327. Run from an install-like copy without the repo around it, through a symlink, in another directory.
+    const tmp = mkTmp();
+    const plugin = join(tmp, "plugin");
+    for (const part of [".claude-plugin", "bin", "scripts", "bunfig.toml", "tsconfig.json"]) {
+      cpSync(join(ROOT, part), join(plugin, part), { recursive: true });
+    }
+    const link = join(tmp, "evalup");
+    symlinkSync(join(plugin, "bin", "evalup"), link);
+    const got = await runBin(["--version"], link, { env: { CLAUDE_PLUGIN_ROOT: null }, cwd: tmp });
+    assertEqual(got.code, 0, got.stderr);
+    assertEqual(got.stderr, "");
+    const manifest = loads(readFileSync(join(plugin, ".claude-plugin", "plugin.json"), "utf8"));
+    assertIn(at(manifest, "version"), got.stdout);
+    assertEqual(triple(got), triple(await runBin(["stats", "--version"])));
   });
 
   test("test_every_subcommand_help_is_its_scripts_help", async () => {
