@@ -227,10 +227,11 @@ beyond the health check.
    (got: …)`. **`function` was removed in 0.5.0**: `mode: function`, or an
    `entrypoint` key, exits 3 before any other invocation check, pointing at
    exec.
-2a. **Approval**: requests, a command or env names the user has not approved
-   (`scripts/_trust.ts`) exit 3 with `untrusted_adapter:
-   {would, approve}`, unless `EVALUP_TRUST_ADAPTER=1`, before any
-   `${REF}` is resolved. `--dry-run` asks only if there is a `${REF}`.
+2a. **Approval**: unapproved requests, command, env names, `environment.kind`
+   or `never-live` tools (`scripts/_trust.ts`) exit 3 with
+   `untrusted_adapter: {would, approve}`, unless `EVALUP_TRUST_ADAPTER=1`,
+   before any `${REF}` is resolved. `--dry-run` asks only if there is a
+   `${REF}`.
    A literal credential exits 3 too.
 2b. **`invocation.response_format`**: `json` (default) or `sse`, http mode
    only. With `sse`, `invocation.sse.protocol` is `ag-ui` or `data-path`

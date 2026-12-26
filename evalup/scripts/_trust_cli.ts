@@ -7,13 +7,14 @@ import { ArgumentParser } from "./_argparse.ts";
 import { addVersionFlag, die, osErrorStr, osPath, printStdout, writeStdout } from "./_common.ts";
 import { type JsonValue, PyValueError, dumps, get, pyDict } from "./_pyjson.ts";
 import { literalSecrets } from "./_secrets.ts";
-import { approve, approveCommand, approved, reach, revoke, trustFile } from "./_trust.ts";
+import { approve, approveCommand, approved, partsOf, reach, revoke, trustFile } from "./_trust.ts";
 import { RunnerExit, adapterEnvNames, loadProbeAdapter, utcNowStamp } from "./run_cases.ts";
 
 const DESCRIPTION = [
-  "Approve what a project's adapter.yaml does when evalup runs it: the command it starts or the URLs it calls, and",
-  "the environment variables it passes on. evalup runs or sends nothing for an adapter that is not approved, or whose",
-  "command, URLs or variables changed since. Approvals are kept in your own configuration, never in the project.",
+  "Approve what a project's adapter.yaml does when evalup runs it: the command it starts or the URLs it calls, the",
+  "environment variables it passes on, and what never-live protection reads: environment.kind and the never-live tools.",
+  "evalup runs or sends nothing for an adapter that is not approved, or where any of these changed since. Approvals are",
+  "kept in your own configuration, never in the project.",
   "",
   "  evalup-trust <state>/adapter.yaml               show it and, at a terminal, ask",
   "  evalup-trust <state>/adapter.yaml '<the line>'  approve it, given the line word for word",
@@ -61,7 +62,7 @@ function main(argv: string[]): number {
       if (!isatty(0) || !isatty(1)) {
         die(`nothing was approved. This adapter would: ${line}. To approve exactly that: ${approveCommand(adapterPath, line)}`);
       }
-      writeStdout(`${adapterPath} would, when evalup runs it:\n\n  ${line.replaceAll("; ", "\n  ")}\n\nApprove? [y/N] `);
+      writeStdout(`${adapterPath} would, when evalup runs it:\n\n  ${partsOf(line).join("\n  ")}\n\nApprove? [y/N] `);
       if (!["y", "yes"].includes(readAnswer().toLowerCase())) die("nothing was approved");
     } else if (given !== line) {
       die(`nothing was approved: that is not what ${adapterPath} does now. It would: ${line}`);

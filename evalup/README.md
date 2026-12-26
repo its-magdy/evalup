@@ -209,10 +209,14 @@ an app you approved does not ask again. What still asks: writing `.evalup/`,
 editing a prompt, and approving an adapter.
 
 **Approving an adapter.** `adapter.yaml` decides which command evalup starts
-or which URLs it calls, and which environment variables go along. A cloned
+or which URLs it calls, which environment variables go along, and whether
+`never-live` tools are protected. A cloned
 project can bring its own, so evalup runs or sends nothing until you approve
 that on this machine, once per project, and again whenever the command, the
-URLs or the variables change:
+URLs, the variables, `environment.kind` or the list of `never-live` tools
+change. The text you approve always names that kind and those tools, or says
+there are none; a `${VAR}` in it is shown as written, not looked up. To
+approve:
 
 - In Claude Code, Claude runs `evalup-trust <adapter.yaml> '<what it does>'`
   and you answer the prompt. The text in the command is what evalup will run

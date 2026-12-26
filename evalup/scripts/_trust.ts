@@ -5,9 +5,10 @@
 // when that changes.
 //
 // What is approved is a line of text, `reach`: each request or the command, the directory, the names of the
-// environment variables that leave, the state location. The same line is what the runner compares, what the refusal
-// prints, and what `evalup-trust` must be given word for word, so the permission prompt a person answers in Claude
-// Code shows the thing itself. It covers the command line, not the files the command runs: those are the project's
+// environment variables that leave, what never-live protection reads (environment.kind and the never-live tools,
+// #398), the state location. The same line is what the runner compares, what the refusal prints, and what
+// `evalup-trust` must be given word for word, so the permission prompt a person answers in Claude Code shows the
+// thing itself. It covers the command line, not the files the command runs: those are the project's
 // own code.
 //
 // `evalup-trust` (bin/evalup-trust, _trust_cli.ts) is its own command so that the skills' `Bash(evalup *)` does not
@@ -25,8 +26,8 @@ import {
   writeSync,
 } from "node:fs";
 
-import { makedirs, osPath, userConfigDir } from "./_common.ts";
-import { envNames as execEnvNames, resolveCwd } from "./_exec.ts";
+import { makedirs, neverLiveNames, neverLiveTools, osPath, userConfigDir } from "./_common.ts";
+import { ENV_REF_RE, envNames as execEnvNames, resolveCwd } from "./_exec.ts";
 import { type JsonValue, PyDict, type PyKey, PyValueError, dumps, get, isDict, isList, isStr, loads } from "./_pyjson.ts";
 import { compile } from "./_pyre.ts";
 import { rstrip, shlexQuote, sortedStrs, split, upper, utf8Decode, utf8Encode } from "./_pystr.ts";
@@ -47,6 +48,39 @@ function show(text: string): string {
 
 function dict(node: unknown): Dict {
   return isDict(node) ? (node as Dict) : new PyDict<unknown, PyKey>();
+}
+
+const UNNAMED = "(with no name)"; // no name reads so: `show` would quote it
+
+/** The parts that say what never-live protection reads: environment.kind and the never-live tools, always both, so an
+ * approval from before the line said them matches no adapter. They tell which tools are never-live as the checks
+ * themselves do (_common.ts), one entry at a time, and an entry with no name counts. A side_effects holding a ${REF}
+ * is never-live or not only once a run resolves it, so it is said as written. */
+function protection(adapter: Dict): string[] {
+  const kind = get(dict(get(adapter, "environment")), "kind");
+  const catalog = get(adapter, "tools");
+  const neverLive = new Set<string>();
+  const unread = new Set<string>();
+  let unnamed = false;
+  for (const tool of isList(catalog) ? catalog : []) {
+    if (!isDict(tool)) continue;
+    const alone = (entry: unknown): PyDict<JsonValue> => new PyDict<JsonValue>([["tools", [entry as JsonValue]]]);
+    const effect = get(tool as Dict, "side_effects");
+    if (neverLiveNames(alone(tool)) !== null) {
+      const names = neverLiveTools(alone(tool));
+      for (const name of names) neverLive.add(name);
+      if (names.size === 0) unnamed = true;
+    } else if (isStr(effect) && ENV_REF_RE.search(effect) !== null) {
+      const names = neverLiveTools(alone(new PyDict<unknown, PyKey>([["name", get(tool as Dict, "name")], ["side_effects", "never-live"]])));
+      for (const name of names.size > 0 ? [...names].map(show) : [UNNAMED]) unread.add(`tool ${name} has side_effects ${show(effect)}`);
+    }
+  }
+  const listed = [...sortedStrs(neverLive).map(show), ...(unnamed ? [UNNAMED] : [])];
+  return [
+    `environment.kind ${kind === null ? "is not set" : isStr(kind) ? show(kind) : "is not text"}`,
+    listed.length > 0 ? `never-live tools ${listed.join(" ")}` : "no never-live tools",
+    ...sortedStrs(unread),
+  ];
 }
 
 /** What a run of `adapter` (its refs UNRESOLVED) does outside evalup, in one line, or null when it is too malformed
@@ -86,8 +120,23 @@ export function reach(adapter: unknown, stateDir: string, envNames: readonly str
   // A command always gets _exec.BASE_ENV too, or it could not start.
   const basics = mode === "exec" ? "PATH, HOME and the like" : "";
   parts.push(sent ? `with env ${sent}${basics && `, plus ${basics}`}` : basics ? `with env ${basics} only` : "with no env",
-    `state ${show(osPath.realpath(stateDir))}`);
+    ...protection(dict(adapter)), `state ${show(osPath.realpath(stateDir))}`);
   return parts.join("; ");
+}
+
+/** The parts of a line, for showing one to a row. A "; " inside a quoted value is the value's own text (`show`). */
+export function partsOf(line: string): string[] {
+  const parts: string[] = [];
+  let [from, quoted] = [0, false];
+  for (let i = 0; i < line.length; i++) {
+    if (quoted && line[i] === "\\") i++;
+    else if (line[i] === '"') quoted = !quoted;
+    else if (!quoted && line.startsWith("; ", i)) {
+      parts.push(line.slice(from, i));
+      from = i + 2;
+    }
+  }
+  return [...parts, line.slice(from)];
 }
 
 /** The file that holds what was approved, in the user's own configuration, never in a project. */
