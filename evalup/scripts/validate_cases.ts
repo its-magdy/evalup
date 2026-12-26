@@ -2495,10 +2495,11 @@ export const SEALED_FINDINGS = new Map<string, ["error" | "warn", string]>([
   ],
 ]);
 
-/** is_sealed. */
+/** is_sealed. `split: holdout` written as text is `bad_split`, but the case was meant to be held out, so what is withheld
+ * for a sealed case is withheld for it too. */
 export function isSealed(case_: Dict): boolean {
   const split = get(case_, "split");
-  return Array.isArray(split) && pyIn("holdout", split);
+  return split === "holdout" || (Array.isArray(split) && pyIn("holdout", split));
 }
 
 /** report_sealed_findings: #139, a sealed case's rule findings, as a count per rule with no case id. */
@@ -2534,6 +2535,14 @@ function warnRubricMissing(rep: Report, case_: Dict, ref: string, path: string):
   );
 }
 
+/** The sealed cases' rubric_missing, as #158: one count, with neither id nor pin. */
+function warnSealedRubricMissing(rep: Report, n: number, path: string): void {
+  if (n === 0) return;
+  rep.warn(null, "rubric_missing", `${n} sealed holdout case${n === 1 ? "" : "s"} (ids withheld, #158) ` +
+    `${n === 1 ? "pins" : "pin"} an answer.rubric that names no file in ${path}: the judge pass leaves ` +
+    `${n === 1 ? "it" : "them"} unjudged`);
+}
+
 /** Without --rubrics (#327): each pin is looked up in the rubrics the --cases document lists, and nothing else is
  * checked, so no rubric lint or rule binding can fail a run that did not ask for one. A document that lists none
  * cannot say a rubric is missing (it may be kept elsewhere), only that no pin was checked. */
@@ -2557,9 +2566,13 @@ function checkRubricPins(rep: Report, cases: readonly Dict[], rubrics: readonly 
     return;
   }
   const ids = new Set(rubrics.map((entry) => get(mapping(get(mapping(entry), "frontmatter")), "rubric_id")));
+  let sealedMissing = 0;
   for (const [case_, ref] of pinned) {
-    if (!ids.has(splitPin(nfc(strip(ref)))[0])) warnRubricMissing(rep, case_, ref, source);
+    if (ids.has(splitPin(nfc(strip(ref)))[0])) continue;
+    if (isSealed(case_)) sealedMissing += 1;
+    else warnRubricMissing(rep, case_, ref, source);
   }
+  warnSealedRubricMissing(rep, sealedMissing, source);
 }
 
 /** check_rubrics: --rubrics, lint every rubric file, then each case's pin against it. Returns {rubric_id:
@@ -2596,15 +2609,19 @@ export function checkRubrics(rep: Report, cases: readonly Dict[], path: string):
       judgedRules.set(rubricId, criterionRules(front));
     }
   }
+  let sealedMissing = 0;
+  let sealedStale = 0;
   for (const case_ of cases) {
     if (!isDict(case_)) continue;
     const ref = rubricPin(case_);
     if (ref === null) continue;
     const [rid, pin] = splitPin(nfc(strip(ref)));
     if (!versions.has(rid)) {
-      warnRubricMissing(rep, case_, ref, path);
+      if (isSealed(case_)) sealedMissing += 1;
+      else warnRubricMissing(rep, case_, ref, path);
     } else if (pin !== null && !pyEq(pin, versions.get(rid))) {
-      rep.warn(
+      if (isSealed(case_)) sealedStale += 1;
+      else rep.warn(
         get(case_, "id"),
         "rubric_pin_stale",
         `answer.rubric ${pyRepr(ref)} pins v${pyStr(pin)}, the file is ` +
@@ -2612,6 +2629,13 @@ export function checkRubrics(rep: Report, cases: readonly Dict[], path: string):
           "can never be calibrated -- re-pin it",
       );
     }
+  }
+  warnSealedRubricMissing(rep, sealedMissing, path);
+  if (sealedStale) {
+    const n = sealedStale;
+    rep.warn(null, "rubric_pin_stale", `${n} sealed holdout case${n === 1 ? "" : "s"} (ids withheld, #158) ` +
+      `${n === 1 ? "pins" : "pin"} another version of answer.rubric than its file has: judged on the file's version, ` +
+      `${n === 1 ? "it" : "they"} can never be calibrated -- re-pin ${n === 1 ? "it" : "them"}`);
   }
   return judgedRules;
 }
