@@ -2316,6 +2316,146 @@ describe("TestConvertSuite", () => {
     }
   });
 
+  test("test_a_good_conversion_leaves_no_file_whose_source_is_gone", async () => {
+    const s = state();
+    const c = join(fx.tmp, "c.json");
+    const split = join(fx.tmp, "split");
+    const convert = (): Promise<[number, string, string]> =>
+      runScript("convert_suite.py", s, "-o", c, "--split-dir", split);
+    const validate = (): Promise<[number, string, string]> =>
+      runScript("validate_cases.py", ...SPLIT_ARGS(split), "--rubrics", join(split, "rubrics.json"));
+    const manifest = join(s, "datasets", "dataset.yaml");
+    writeFileSync(manifest, "schema_version: 1\ndataset_version: 3\nshare: 1.0\nmade: 2026-01-02\nname: \"é\"\n");
+    const both = ["manifest.json", "rubrics.json"];
+    const left = (): string[] => both.filter((name) => existsSync(join(split, name)));
+
+    // With the sources there, a re-run keeps and rewrites both, and says nothing.
+    for (let i = 0; i < 2; i++) {
+      const [rc, out, err] = await convert();
+      assertEqual(tuple(rc, err, left()), tuple(0, "", both), out);
+    }
+    assertEqual((await validate())[0], 0);
+
+    // One source gone takes its own file only.
+    rmSync(manifest);
+    let [rc, out, err] = await convert();
+    assertEqual(tuple(rc, left()), tuple(0, ["rubrics.json"]), out + err);
+    assertIn("note: deleted " + join(split, "manifest.json"), err);
+    assertNotIn("rubrics.json", err);
+
+    rmSync(join(s, "rubrics"), { recursive: true });
+    [rc, out, err] = await convert();
+    assertEqual(tuple(rc, left()), tuple(0, []), out + err);
+    assertIn("note: deleted " + join(split, "rubrics.json"), err);
+    assertEqual((await validate())[0], 2);
+    [rc, out, err] = await convert();
+    assertEqual(tuple(rc, err), tuple(0, ""), out);
+  });
+
+  test("test_a_good_conversion_never_deletes_a_file_it_cannot_tell_is_its_own", async () => {
+    const s = state();
+    const c = join(fx.tmp, "c.json");
+    const split = join(fx.tmp, "split");
+    const rubrics = join(split, "rubrics.json");
+    const convert = (...output: string[]): Promise<[number, string, string]> =>
+      runScript("convert_suite.py", s, ...output, "--split-dir", split);
+    const stays = async (label: string, path: string, output = ["-o", c]): Promise<void> => {
+      const before = readText(path);
+      const [rc, out, err] = await convert(...output);
+      assertEqual(tuple(rc, readText(path)), tuple(0, before), label + out + err);
+      assertIn("warning: " + path, err, label);
+      assertNotIn("deleted", err, label);
+    };
+    assertEqual((await convert("-o", c))[0], 0);
+    const kept = join(fx.tmp, "elsewhere");
+    cpSync(join(s, "rubrics"), kept, { recursive: true });
+    rmSync(join(s, "rubrics"), { recursive: true });
+
+    // No earlier document to tell by.
+    await stays("no -o", rubrics, []);
+    await stays("another -o", rubrics, ["-o", join(fx.tmp, "other.json")]);
+    // The earlier document is there, but the file was edited since.
+    writeFileSync(rubrics, readText(rubrics) + "\n");
+    await stays("edited", rubrics);
+    // The route validate-cases names for rubrics kept elsewhere.
+    assertEqual((await runScript("convert_suite.py", "--rubrics-dir", kept, "-o", rubrics))[0], 0);
+    await stays("--rubrics-dir", rubrics);
+    writeFileSync(join(split, "manifest.json"), '{"dataset_version": 9}\n');
+    await stays("a manifest of the user's", join(split, "manifest.json"));
+
+    // The document itself, under one of the names, is no leftover.
+    rmSync(join(split, "manifest.json"));
+    rmSync(rubrics);
+    for (let i = 0; i < 2; i++) {
+      const [rc, out, err] = await convert("-o", rubrics);
+      assertEqual(tuple(rc, err), tuple(0, ""), out);
+      assertTrue((loads(readText(rubrics)) as PyDict).has("cases"));
+    }
+  });
+
+  test("test_an_earlier_document_that_cannot_be_written_back_fails_no_conversion", async () => {
+    const s = state();
+    const c = join(fx.tmp, "c.json");
+    const split = join(fx.tmp, "split");
+    const manifest = join(s, "datasets", "dataset.yaml");
+    writeFileSync(manifest, "schema_version: 1\ndataset_version: 3\n");
+    const args = [s, "-o", c, "--split-dir", split];
+    assertEqual((await runScript("convert_suite.py", ...args))[0], 0);
+    rmSync(manifest);
+    const text = readText(c);
+    assertIn('"dataset_version": 3', text);
+    writeFileSync(c, text.replace('"dataset_version": 3', '"dataset_version": 1e999'));
+    const [rc, out, err] = await runScript("convert_suite.py", ...args);
+    assertEqual(rc, 0, out + err);
+    assertIn("warning: " + join(split, "manifest.json"), err);
+    assertTrue(existsSync(c) && existsSync(join(split, "manifest.json")));
+  });
+
+  test("test_moved_rubrics_converted_alone_are_deleted_once_and_the_note_says_how_to_write_them_again", async () => {
+    // Known limit: `--rubrics-dir` on the same rubrics, moved, writes the very text the conversion did.
+    const s = state();
+    const split = join(fx.tmp, "split");
+    const rubrics = join(split, "rubrics.json");
+    const convert = (): Promise<[number, string, string]> =>
+      runScript("convert_suite.py", s, "-o", join(fx.tmp, "c.json"), "--split-dir", split);
+    const moved = join(fx.tmp, "k", "rubrics");
+    const alone = (): Promise<[number, string, string]> =>
+      runScript("convert_suite.py", "--rubrics-dir", moved, "-o", rubrics);
+    assertEqual((await convert())[0], 0);
+    cpSync(join(s, "rubrics"), moved, { recursive: true });
+    rmSync(join(s, "rubrics"), { recursive: true });
+    assertEqual((await alone())[0], 0);
+    const text = readText(rubrics);
+    let [rc, out, err] = await convert();
+    assertEqual(tuple(rc, existsSync(rubrics)), tuple(0, false), out + err);
+    assertIn("note: deleted " + rubrics, err);
+    assertIn("--rubrics-dir DIR -o " + rubrics, err);
+
+    assertEqual((await alone())[0], 0);
+    [rc, out, err] = await convert();
+    assertEqual(tuple(rc, readText(rubrics)), tuple(0, text), out + err);
+    assertIn("warning: " + rubrics, err);
+    assertIn("keep it", err);
+  });
+
+  test("test_a_good_conversion_deletes_no_linked_file", async () => {
+    const s = state();
+    const c = join(fx.tmp, "c.json");
+    const split = join(fx.tmp, "split");
+    const args = [s, "-o", c, "--split-dir", split];
+    assertEqual((await runScript("convert_suite.py", ...args))[0], 0);
+    rmSync(join(s, "rubrics"), { recursive: true });
+    const link = join(split, "rubrics.json");
+    const real = join(fx.tmp, "real.json");
+    cpSync(link, real);
+    rmSync(link);
+    symlinkSync(real, link);
+    const [rc, out, err] = await runScript("convert_suite.py", ...args);
+    assertEqual(rc, 0, out + err);
+    assertIn("warning: " + link, err);
+    assertTrue(existsSync(link) && existsSync(real));
+  });
+
   test("test_a_linked_templates_folder_beside_its_target_is_listed_once", async () => {
     const s = state();
     mkdirSync(join(s, "templates"));

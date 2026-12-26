@@ -388,6 +388,15 @@ says when a release bumps it.
   was given (`-o`, `--split-dir`) and says so on stderr. A file it does not
   recognise as its own, or one where evalup may not write, is left and named.
   Nothing is written until every file can be.
+- **A good `convert-suite` no longer leaves a removed source's file behind.**
+  With `rubrics/` or `dataset.yaml` gone, the last `rubrics.json` or
+  `manifest.json` stayed in `--split-dir`, and `validate-cases --rubrics`
+  accepted a case pinned to a deleted rubric. The conversion now deletes such a
+  file and says so on stderr, but only when the earlier `-o` document shows it
+  wrote that exact text. Any other file of that name is left, with a warning.
+  One limit: a `rubrics.json` that `--rubrics-dir` wrote from the same rubrics,
+  moved elsewhere, has the same text, so it is deleted once; the note names the
+  command that writes it again.
 - **`make-plan --timeout-s` refuses a value that is not finite and above 0**
   (#327): exit 2 and no plan written. `0` was dropped later for the adapter's
   timeout, `-1` made every call of an exec app time out and an http run crash,
