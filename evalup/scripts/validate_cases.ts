@@ -755,7 +755,7 @@ export function checkResult(rep: Reporter, caseId: CaseId, expect: Dict, sealed 
       caseId,
       "bad_float_tolerance",
       `expect.result.float_tolerance (${sealed ? withheld(tolerance as JsonValue) : pyRepr(tolerance)}) is not a ` +
-        "number of 0 or more, so the result is not scored and the run ends with exit 7, after the app was called -- " +
+        "number of 0 or more: a run with the execution layer on calls the app, cannot score this and exits 7 -- " +
         "write it unquoted, as 0.000001 or 1.0e-6 (YAML reads 1e-6, which has no dot, as text), or omit the key to " +
         "compare exactly",
     );
