@@ -784,8 +784,8 @@ outside the tree the completeness check walks.
   `trajectory.json` is there iff that turn's own `verdict.json` says a trace
   was collected for it. `REQUIRED_IF` keys these by path pattern
   (`turns/*/<name>`).
-  `collect_trace` copies the whole span store per turn, so each
-  `turns/<t>/trace.json` holds the full store.
+  Each `trace.json` holds its own trace, or the whole store if that cannot be
+  separated.
 - With `k > 1`, the case-level `request.json`/`response.json` are the
   **representative** repeat: the first repeat whose verdict is the case
   verdict under §5.5's fold — the first failing repeat if any failed, else

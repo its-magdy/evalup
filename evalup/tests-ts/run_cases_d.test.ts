@@ -605,6 +605,62 @@ describe("TestTrajectoryLayers", () => {
     assertEqual(getIn(fx.read("cases", "c-0001", "trajectory.json"), "status"), "ok");
   });
 
+  // #327: the store holds every trace the app ever exported; each case's trace.json holds this case's alone.
+  const OTHER_ID = "5bf92f3577b34da6a3ce929d0e0e4737";
+  const forbidding = (): Plan => {
+    const c = makeCase("c-0001");
+    setIn(c, "expect", "tools", { subset: ["list_invoices"], forbidden: ["refund_order"] });
+    return c;
+  };
+  const traceIdsIn = (text: string): string[] => [...text.matchAll(/"traceId": "(\w+)"/g)].map((m) => m[1] as string);
+
+  test("test_trace_json_holds_every_span_of_this_trace_and_no_other", async () => {
+    // Four lines: the trace's root, a batch it shares with another trace, another trace alone, and its last span.
+    const mixed = pd({ resourceSpans: [{ resource: { attributes: [{ key: "service.name", value: { stringValue: "api" } }] },
+      scopeSpans: [{ scope: { name: "agent" }, spans: [span(OTHER_ID, "bbbbbbbbbbbbbbb1", "execute_tool", "delete_invoice"),
+        span(TRACE_ID, "aaaaaaaaaaaaaaa2", "execute_tool", "list_invoices")] }] }] });
+    const other = "x".repeat(200_000);
+    writeFileSync(spansPath(), [
+      otlp([span(TRACE_ID, "aaaaaaaaaaaaaaa1", "invoke_agent", "units")]), mixed,
+      otlp([span(OTHER_ID, "bbbbbbbbbbbbbbb2", "chat", "m", { attrs: { prompt: other } })]),
+      otlp([span(TRACE_ID, "aaaaaaaaaaaaaaa3", "execute_tool", "refund_order")]),
+    ].map((d) => dumps(d) + "\n").join(""));
+    const [rc, , proc] = await fx.invoke(tracedPlan([forbidding()]));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const text = readFileSync(join(fx.outDir(), "cases", "c-0001", "trace.json"), "utf8");
+    assertEqual(traceIdsIn(text), [TRACE_ID, TRACE_ID, TRACE_ID]);
+    assertTrue(text.length < 10_000, String(text.length));
+    assertIn("service.name", text);
+    const calls = getIn(fx.read("cases", "c-0001", "trajectory.json"), "trajectory", "tool_calls") as JsonValue[];
+    assertEqual(calls.map((t) => getIn(t, "name")), ["list_invoices", "refund_order"]);
+    // The forbidden call sat on the trace's last line.
+    assertEqual(getIn(fx.read("cases", "c-0001", "verdict.json"), "verdict"), "fail");
+    const verified = await run([...cli(RUNNER), "--verify", fx.outDir()]);
+    assertEqual(verified.code, 0, verified.stdout + verified.stderr);
+  });
+
+  test("test_a_store_line_that_cannot_be_read_is_never_dropped", async () => {
+    // It may hold a forbidden call of this trace, so the trace layers are errors and the evidence is the whole store.
+    const store = [otlp([span(OTHER_ID, "bbbbbbbbbbbbbbb1", "chat", "m")]),
+      otlp([span(TRACE_ID, "aaaaaaaaaaaaaaa1", "execute_tool", "list_invoices")]),
+    ].map((d) => dumps(d) + "\n").join("") + dumps(otlp([span(TRACE_ID, "aaaaaaaaaaaaaaa2", "execute_tool", "refund_order")])).slice(0, -9);
+    writeFileSync(spansPath(), store);
+    await fx.invoke(tracedPlan([forbidding()]));
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    for (const name of ["trajectory", "loops"]) {
+      assertEqual(getIn(verdict, "layers", name, "verdict"), "error", name);
+      assertIn("not JSON Lines: line 3", getIn(verdict, "layers", name, "error"), name);
+    }
+    assertEqual(getIn(verdict, "verdict"), "unscored");
+    assertEqual(readFileSync(join(fx.outDir(), "cases", "c-0001", "trace.json"), "utf8"), store);
+  });
+
+  test("test_a_store_with_this_trace_alone_is_copied_byte_for_byte", async () => {
+    const [rc, , proc] = await fx.invoke(tracedPlan([makeCase("c-0001")]));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(readFileSync(join(fx.outDir(), "cases", "c-0001", "trace.json"), "utf8"), readFileSync(spansPath(), "utf8"));
+  });
+
   test("test_the_route_comes_from_the_gen_ai_agent_name", async () => {
     const c = makeCase("c-0001", { expect: { http: { status: 200 }, route: "units" } });
     const [rc, , proc] = await fx.invoke(tracedPlan([c]));

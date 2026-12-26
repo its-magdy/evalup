@@ -296,7 +296,10 @@ type Fail = (message: string) => never;
 
 /** load_spans_file: one JSON document, or JSON Lines -- one document per line. */
 function loadSpansFile(path: string, fail: Fail): JsonValue {
-  const text = loadText(path, fail) as string;
+  return parseSpans(loadText(path, fail) as string, path, fail);
+}
+
+function parseSpans(text: string, path: string, fail: Fail): JsonValue {
   try {
     return loadsStrict(text);
   } catch (whole) {
@@ -315,6 +318,47 @@ function loadSpansFile(path: string, fail: Fail): JsonValue {
       }
     });
     return docs;
+  }
+}
+
+/** The part of a span store that main() reads for one trace, for the runner's per-case copy (#327): one OTLP document
+ * holding that trace's spans in the store's order, each under its own resource and scope. Null means copy the store
+ * as it is: nothing in it can be left out, or leaving something out could change what main() says of it. That is a
+ * store with a line or a shape it cannot read (#299), or with no span of this trace. */
+export function oneTrace(store: string, traceId: string): string | null {
+  try {
+    const raw = parseSpans(store, "store", (message) => {
+      throw new BadJSON(message);
+    });
+    const all = flattenOtlp(raw);
+    const mine = new Set(all.filter((s) => pyEq(pyGet(s, "traceId"), traceId)));
+    if (mine.size === 0 || mine.size === all.length) return null;
+    const keep = (v: JsonValue): JsonValue[] => pyIter(v).filter((s) => mine.has(s as unknown as Dict));
+    let doc: JsonValue = keep(raw); // a raw span list
+    if (doc.length === 0) {
+      const resources: JsonValue[] = [];
+      for (const d of Array.isArray(raw) ? raw : [raw]) {
+        if (!isDict(d)) continue;
+        for (const rs of pyIter(pyGet(d, "resourceSpans", []))) {
+          if (!isDict(rs)) continue;
+          const scopes: JsonValue[] = [];
+          for (const ss of pyIter(pyGet(rs, "scopeSpans", []))) {
+            if (!isDict(ss)) continue;
+            const spans = keep(pyGet(ss, "spans", []));
+            if (spans.length > 0) scopes.push(pyDict<JsonValue>([...ss.entries(), ["spans", spans]]));
+          }
+          if (scopes.length > 0) resources.push(pyDict<JsonValue>([...rs.entries(), ["scopeSpans", scopes]]));
+        }
+      }
+      doc = pyDict<JsonValue>({ resourceSpans: resources });
+    }
+    // A float past the double range (1e999) and a lone surrogate are readable as the store spells them, not as
+    // dumps would by default.
+    const text = dumps(doc, { indent: 2, ensureAscii: false, allowNan: false });
+    const written = text.isWellFormed() ? text : dumps(doc, { indent: 2, allowNan: false });
+    return flattenOtlp(loadsStrict(written)).length === mine.size ? written + "\n" : null;
+  } catch {
+    return null;
   }
 }
 

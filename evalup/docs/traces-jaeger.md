@@ -11,8 +11,8 @@ found that the runner read `otlp-file` only (findings F-007, F-009, F-040).
 ## 1. Feeding `otlp-file` from any backend — no plugin change
 
 The runner reads one growing file of OTLP/JSON spans (`traces.location`),
-copies it into each case's `trace.json` once the case's trace id appears in
-it, and `normalize_trace.ts` filters by trace id. Any app
+and once the case's trace id appears in it, copies that trace's spans into the
+case's `trace.json` for `normalize_trace.ts` to read. Any app
 that already exports OTLP can feed that file by putting an OpenTelemetry
 Collector in front of the backend it has and fanning out:
 
