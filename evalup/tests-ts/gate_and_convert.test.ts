@@ -2393,6 +2393,51 @@ describe("TestConvertSuite", () => {
     }
   });
 
+  test("test_an_earlier_document_that_cannot_be_written_back_fails_no_conversion", async () => {
+    const s = state();
+    const c = join(fx.tmp, "c.json");
+    const split = join(fx.tmp, "split");
+    const manifest = join(s, "datasets", "dataset.yaml");
+    writeFileSync(manifest, "schema_version: 1\ndataset_version: 3\n");
+    const args = [s, "-o", c, "--split-dir", split];
+    assertEqual((await runScript("convert_suite.py", ...args))[0], 0);
+    rmSync(manifest);
+    const text = readText(c);
+    assertIn('"dataset_version": 3', text);
+    writeFileSync(c, text.replace('"dataset_version": 3', '"dataset_version": 1e999'));
+    const [rc, out, err] = await runScript("convert_suite.py", ...args);
+    assertEqual(rc, 0, out + err);
+    assertIn("warning: " + join(split, "manifest.json"), err);
+    assertTrue(existsSync(c) && existsSync(join(split, "manifest.json")));
+  });
+
+  test("test_moved_rubrics_converted_alone_are_deleted_once_and_the_note_says_how_to_write_them_again", async () => {
+    // Known limit: `--rubrics-dir` on the same rubrics, moved, writes the very text the conversion did.
+    const s = state();
+    const split = join(fx.tmp, "split");
+    const rubrics = join(split, "rubrics.json");
+    const convert = (): Promise<[number, string, string]> =>
+      runScript("convert_suite.py", s, "-o", join(fx.tmp, "c.json"), "--split-dir", split);
+    const moved = join(fx.tmp, "k", "rubrics");
+    const alone = (): Promise<[number, string, string]> =>
+      runScript("convert_suite.py", "--rubrics-dir", moved, "-o", rubrics);
+    assertEqual((await convert())[0], 0);
+    cpSync(join(s, "rubrics"), moved, { recursive: true });
+    rmSync(join(s, "rubrics"), { recursive: true });
+    assertEqual((await alone())[0], 0);
+    const text = readText(rubrics);
+    let [rc, out, err] = await convert();
+    assertEqual(tuple(rc, existsSync(rubrics)), tuple(0, false), out + err);
+    assertIn("note: deleted " + rubrics, err);
+    assertIn("--rubrics-dir DIR -o " + rubrics, err);
+
+    assertEqual((await alone())[0], 0);
+    [rc, out, err] = await convert();
+    assertEqual(tuple(rc, readText(rubrics)), tuple(0, text), out + err);
+    assertIn("warning: " + rubrics, err);
+    assertIn("keep it", err);
+  });
+
   test("test_a_good_conversion_deletes_no_linked_file", async () => {
     const s = state();
     const c = join(fx.tmp, "c.json");

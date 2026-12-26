@@ -394,10 +394,15 @@ function loadAdapter(path: string): ReturnType<typeof loadMapping> {
   return adapter;
 }
 
-/** The text dump writes for `doc`. */
+/** The text dump writes for `doc`; throws for a value with no JSON form. */
+function jsonText(doc: unknown): string {
+  return dumps(doc, { indent: 2, ensureAscii: false, default: jsonable, allowNan: false }) + "\n";
+}
+
+/** jsonText, a value with no JSON form being bad input. */
 function render(doc: unknown): string {
   try {
-    return dumps(doc, { indent: 2, ensureAscii: false, default: jsonable, allowNan: false }) + "\n";
+    return jsonText(doc);
   } catch (exc) {
     if (!(exc instanceof PyTypeError || exc instanceof PyValueError)) throw exc;
     die(
@@ -490,22 +495,33 @@ function removeStale(output: string | null, splitDir: string | null, written: st
   }
 }
 
+/** Do two paths that exist name one file? Asked of the disk, which may ignore letter case. */
+function sameFile(a: string, b: string): boolean {
+  const [x, y] = [statSync(a), statSync(b)];
+  return x.dev === y.dev && x.ino === y.ino;
+}
+
 /** After a good conversion with no manifest or no rubrics: an earlier one's file must not be read as this suite's.
  * `sources`: each name this run does not write, with what is missing. Only a file with the very text the earlier
- * document at `output` says was written is deleted; `--rubrics-dir` or a user can have put any other there, so that
- * one is left and named. Runs before `output` is overwritten. */
+ * document at `output` says was written is deleted; any other can be a user's, so it is left and named. The one it
+ * cannot tell apart: `--rubrics-dir` on the same rubrics, moved, writes the same text, so the note says how to write
+ * it again. Runs before `output` is overwritten. */
 function removeUnsourced(output: string | null, splitDir: string, sources: [string, string][]): void {
   const earlier = output ? readBack(output) : undefined;
   for (const [name, missing] of sources) {
     const path = osPath.join(splitDir, name);
-    if (!isKept(path) || (output && osPath.realpath(path) === osPath.realpath(output))) continue;
+    const isRubrics = name === "rubrics.json";
+    if (!isKept(path) || (output && isKept(output) && sameFile(path, output))) continue;
     if (isCombined(earlier) && outputRefusal(path) === null) {
-      const part = get(earlier as Dict, name === "rubrics.json" ? "rubrics" : "manifest");
-      const wrote = name === "rubrics.json" ? pyDict<JsonValue>({ rubrics: part }) : part;
+      const part = get(earlier as Dict, isRubrics ? "rubrics" : "manifest");
+      const wrote = isRubrics ? pyDict<JsonValue>({ rubrics: part }) : part;
       try {
-        if (part && readFileSync(path).equals(Buffer.from(render(wrote)))) {
+        if (part && readFileSync(path).equals(Buffer.from(jsonText(wrote)))) {
           unlinkSync(path);
-          printStderr(`note: deleted ${path}, an earlier conversion's: the state location now has no ${missing}`);
+          const again = isRubrics
+            ? `. If the rubrics are kept elsewhere, evalup convert-suite --rubrics-dir DIR -o ${path} writes it again`
+            : "";
+          printStderr(`note: deleted ${path}, an earlier conversion's: the state location now has no ${missing}${again}`);
           continue;
         }
       } catch {
@@ -513,8 +529,11 @@ function removeUnsourced(output: string | null, splitDir: string, sources: [stri
       }
     }
     printStderr(
-      `warning: ${path} is not from this conversion (the state location has no ${missing}) and was left: it is older, ` +
-        "or not evalup's. Delete it, or do not use it as this suite's",
+      `warning: ${path} is not from this conversion (the state location has no ${missing}) and was left` +
+        (isRubrics
+          ? ". If evalup convert-suite --rubrics-dir wrote it from rubrics kept elsewhere, keep it; otherwise delete " +
+            "it, or do not use it as this suite's"
+          : ": it is older, or not evalup's. Delete it, or do not use it as this suite's"),
     );
   }
 }
