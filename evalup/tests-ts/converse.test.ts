@@ -187,6 +187,15 @@ describe("TestCookieStyle", () => {
     expect(refused.get("error") as string).toContain("cannot git-ignore the raw answers");
     rmSync(sims, { recursive: true });
     await start(fresh);
+    // Refused at the conversation's own .gitignore, in a directory that was there before: its files are kept.
+    const old = join(state, "simulations", "old");
+    const [dir, own] = [join(old, "s-order-01-a1"), join(old, "s-order-01-a1", ".gitignore")];
+    mkdirSync(own, { recursive: true });
+    writeFileSync(join(dir, "notes.md"), "mine");
+    expect((await run("start", "--scenario", scenarioPath, "--session", old, "--adapter", adapter))[0]).toBe(2);
+    expect([readFileSync(join(dir, "notes.md"), "utf8"), existsSync(join(dir, "simulation"))]).toEqual(["mine", false]);
+    rmSync(own, { recursive: true });
+    expect(await start(old)).toBe(dir);
     writeFileSync(sims, "mine.txt"); // no final newline
     const wanted = "/runs/\n/checks/\n*.html\nmine.txt";
     // A session an older evalup started: its next turn is enough.

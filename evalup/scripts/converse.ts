@@ -22,7 +22,7 @@
 //   - convert_suite is started as a subprocess, its `.ts` twin through _common.scriptArgv (§6); messages keep the
 //     name `convert_suite.py`.
 import { createHash } from "node:crypto";
-import { chmodSync, closeSync, openSync, readFileSync, readdirSync, unlinkSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, openSync, readFileSync, readdirSync, rmdirSync, unlinkSync, writeSync } from "node:fs";
 
 import { ArgumentParser, ArgumentTypeError } from "./_argparse.ts";
 import {
@@ -51,7 +51,6 @@ import {
   osPath,
   linkRefusal,
   outputRefusal,
-  rmtreeIgnoreErrors,
   scriptArgv,
   unsafeCaseId,
 } from "./_common.ts";
@@ -1188,7 +1187,14 @@ export async function cmdStart(a: Args): Promise<number> {
     try {
       keepOutOfGit(runner, cdir);
     } catch (e) {
-      rmtreeIgnoreErrors(cdir); // just made, and empty: left there, it would block the next start
+      // Left there, simulation/ would block the next start. rmdir takes an empty directory only: `cdir` itself may be
+      // older than this start, with files in it.
+      try {
+        rmdirSync(osPath.join(cdir, "simulation"));
+        rmdirSync(cdir);
+      } catch {
+        // not empty: not this start's to remove
+      }
       throw e;
     }
     const block = simulateBlock(scenario);
