@@ -1109,8 +1109,9 @@ export function parseEndpoint(invocation: Dict): [string, string] {
   const markers = REQUEST_PLACEHOLDERS.filter((marker) => (parts[1] as string).includes(marker));
   if (markers.length > 0) {
     // Never quotes the endpoint: a ${REF} in it is already its value here.
-    preflightFail(`adapter.invocation.endpoint contains ${markers.join(", ")}, which is filled in request_body only: the ` +
-      "app would get it as written. Put it in request_body, or write a fixed path in endpoint");
+    preflightFail(`adapter.invocation.endpoint contains ${markers.join(", ")}, and nothing is filled in there: the app ` +
+      "would get it as written. Put it in request_body; an app that reads it from the URL needs a command that builds " +
+      "the URL (invocation.mode: exec)");
   }
   return [upper(parts[0] as string), parts[1] as string];
 }
