@@ -254,6 +254,15 @@ says when a release bumps it.
   new runs: `score-cost` counts that repeat's tokens in `cost.all_repeats` (a
   NaN token count makes it `unpriced`), and a simulated conversation's review
   shows its pending action. Files already on disk are not rewritten.
+- **A bad `timeout_s` is refused before the run starts** (exit 3). `30s`,
+  `"30"` or `-5` ended an http run with an internal error, and in exec mode
+  made every case `infra_error` ("timed out after 30.0s", at once). The
+  timeout in force, the plan's or else the adapter's, must be a plain number of
+  seconds above 0; over http, at most 9223372036. `--dry-run`, `--probe` and
+  `converse` check it too. **A quoted number and a `${NAME}` are text, so both
+  are refused**: write `timeout_s: 30`. So is `1e2`, which YAML reads as text
+  and exec mode took by accident (write `100`), and `true`, which meant 1
+  second. Unset, `0` and empty still mean 60. No verdict changes, so no re-pin.
 - **A pre-flight error no longer prints the value behind a `${REF}`.** As for
   `endpoint` below, but for the other fields it quotes: `mode`, `base_url`,
   `response_format`, `sse.protocol`, `health_check`, `conversation` and

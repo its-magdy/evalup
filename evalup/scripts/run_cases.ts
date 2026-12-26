@@ -866,6 +866,9 @@ export async function sleepS(seconds: number): Promise<void> {
   await pySleep(seconds);
 }
 
+/** The whole seconds pySocketTimeout can hold: 2^63 ns. */
+const SOCKET_TIMEOUT_MAX_S = 9_223_372_036;
+
 /** socket.settimeout(x)'s checks, as create_connection meets them: null (no timeout), or the seconds. */
 export function pySocketTimeout(x: unknown): number | null {
   if (x === null) return null;
@@ -2449,6 +2452,7 @@ export class Runner {
       preflightFail(`runner v1 implements invocation.mode: http and exec only (got: ` +
         `${quoted(mode, this.written("invocation", "mode"))})`);
     }
+    this.checkTimeout(mode);
     this.prepareConversation(invocation, mode);
     this.recordTemplate = unresolve(this.requestTemplate, this.sentRefs);
     this.recordUrl = unresolve(this.url, this.sentRefs);
@@ -2766,6 +2770,24 @@ export class Runner {
     const declared = get(this.execution, "timeout_s");
     if (truthy(declared)) return declared;
     return or(aget(orDict(get(this.adapter, "invocation")), "timeout_s"), 60);
+  }
+
+  /** Only the timeout in force is checked: a plan's own replaces the adapter's. */
+  checkTimeout(mode: unknown): void {
+    const value = this.timeout();
+    const fromPlan = truthy(get(this.execution, "timeout_s"));
+    // converse and the probe put their flag in execution, so the name covers both.
+    const where = fromPlan ? "execution.timeout_s (the plan's, or the command's timeout flag)" : "adapter.invocation.timeout_s";
+    const got = quoted(value, fromPlan ? null : this.written("invocation", "timeout_s"));
+    // Number(), not toNumber: an int past the float range is Infinity here, not an OverflowError.
+    const seconds = typeof value === "bigint" ? Number(value) : isRealNumber(value) ? toNumber(value) : NaN;
+    if (!(Number.isFinite(seconds) && seconds > 0)) {
+      preflightFail(`${where} must be a plain number of seconds above 0, such as 30, got ${got}` +
+        (isStr(value) ? "; a quoted number, a ${NAME} or 1e2 (write 100) is text" : ""));
+    }
+    if (pyEq(mode, "http") && seconds > SOCKET_TIMEOUT_MAX_S) {
+      preflightFail(`${where} must be at most ${SOCKET_TIMEOUT_MAX_S} seconds in invocation.mode: http, got ${got}`);
+    }
   }
 
   /** trace_branch: SS4.4. Decide, once for the whole run, whether traces are usable. */
