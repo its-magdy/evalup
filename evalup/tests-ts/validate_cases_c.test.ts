@@ -1374,3 +1374,76 @@ describe("TestTraceability", () => {
     assertEqual(rc, 1);
   });
 });
+
+// #327: the judge pass reads the final turn's expect, `every_turn` copied in, so that is where a conversation's pin is
+// looked up, with --rubrics and without.
+describe("TestConversationRubricPin", () => {
+  const fx = validateFixture();
+  const RUBRICS = [{ file: "tone.md", sha256: "0".repeat(64), frontmatter: {
+    rubric_id: "tone", version: 1, criteria: [{ id: "polite", question: "Is the reply polite?" }],
+    self_test: {
+      good: { input: "hi", answer: "Hello, how can I help?" },
+      bad: { input: "hi", answer: "Go away.", fails: ["polite"] },
+    },
+  } }];
+  const pin = (rubric: unknown): Record<string, unknown> => ({ answer: { rubric } });
+  /** [severity, code, case id] of every finding, for a document listing RUBRICS, then for bare cases + --rubrics. */
+  async function both(case_: Dict, ...extra: string[]): Promise<unknown[][][]> {
+    const rows = (out: JsonValue | null): unknown[][] =>
+      findingsOf(out).map((f) => [f.get("severity"), f.get("code"), f.get("case_id")]);
+    const [, listed, err] = await fx.validate({ cases: [case_], rubrics: RUBRICS }, ...extra);
+    assertIsNotNone(listed, err);
+    const [, flagged, err2] = await fx.validate([case_], "--rubrics", fx.writeJson("rubrics.json", { rubrics: RUBRICS }),
+      ...extra);
+    assertIsNotNone(flagged, err2);
+    return [rows(listed), rows(flagged)];
+  }
+  const convo = (overrides: Record<string, unknown>, turns: unknown[] | null = null): Dict =>
+    conversation("c-convo-0001", turns, overrides);
+  const MISSING = [["WARN", "rubric_missing", "c-convo-0001"]];
+
+  test("a missing rubric under every_turn warns once, as one in expect does", async () => {
+    assertEqual(await both(convo({ every_turn: pin("nope-v1") })), [MISSING, MISSING]);
+    assertEqual(await both(convo({ expect: pin("nope-v1") })), [MISSING, MISSING]);
+    // The final turn's expect is where it lands, whether or not it has one of its own.
+    assertEqual((await both(convo({ every_turn: pin("nope-v1"), expect: {} }))).map((r) =>
+      r.filter((f) => f[1] === "rubric_missing")), [MISSING, MISSING]);
+    const strict = [["ERROR", "rubric_missing", "c-convo-0001"]];
+    assertEqual(await both(convo({ every_turn: pin("nope-v1") }), "--strict"), [strict, strict]);
+  });
+
+  test("a rubric under every_turn that exists adds nothing", async () => {
+    for (const rubric of ["tone-v1", "tone", " tone-v1 "]) {
+      assertEqual(await both(convo({ every_turn: pin(rubric) }), "--strict"), [[], []]);
+    }
+  });
+
+  test("a stale version under every_turn is --rubrics' finding alone, as in expect", async () => {
+    const stale = [["WARN", "rubric_pin_stale", "c-convo-0001"]];
+    assertEqual(await both(convo({ every_turn: pin("tone-v9") })), [[], stale]);
+    assertEqual(await both(convo({ expect: pin("tone-v9") })), [[], stale]);
+  });
+
+  test("one rubric pinned in both places is one rubric_missing, the final turn's own", async () => {
+    const collision = ["ERROR", "every_turn_collision", "c-convo-0001"];
+    const c = convo({ every_turn: pin("nope-v1"), expect: pin("nope-v1") });
+    assertEqual(await both(c), [[collision, ...MISSING], [collision, ...MISSING]]);
+    const own = convo({ every_turn: pin("nope-v1"), expect: pin("tone-v1") });
+    assertEqual(await both(own), [[collision], [collision]]);
+  });
+
+  test("a pin the judge pass does not read is not looked up", async () => {
+    // every_turn on a one-turn case has its own error.
+    const single = goodCase("c-convo-0001", { every_turn: pin("nope-v1") });
+    const refused = [["ERROR", "every_turn_without_turns", "c-convo-0001"]];
+    assertEqual(await both(single), [refused, refused]);
+    const checkpoint = convo({}, [{ user: "a", expect: { route: "x", ...pin("nope-v1") } }, { user: "b" }]);
+    assertEqual((await both(checkpoint)).map((r) => r.filter((f) => String(f[1]).startsWith("rubric"))), [[], []]);
+  });
+
+  test("a document that lists no rubrics counts an every_turn pin as unchecked", async () => {
+    const [rc, out] = await fx.validate([convo({ every_turn: pin("nope-v1") })]);
+    assertEqual([rc, fx.codes(out)], [0, ["rubrics_unchecked"]]);
+    assertIn("1 case(s) pin ", msgOf(findingOf(out, "rubrics_unchecked")));
+  });
+});
