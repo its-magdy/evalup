@@ -709,6 +709,9 @@ export function unknownAdapterValues(adapter: PyDict<JsonValue>): string[] {
   };
 
   const environment = get(adapter, "environment");
+  if (environment !== null && !isDict(environment)) {
+    problems.push(`adapter.environment must be a mapping that holds kind, got ${pyTypeName(environment)}`);
+  }
   const kind = isDict(environment) ? get(environment, "kind") : null;
   if (kind !== null) {
     check("adapter.environment.kind", kind, (text) => !holdsRef(text) && (TEST_KINDS.includes(text) || isLiveKind(text)), KINDS);
@@ -725,6 +728,10 @@ export function unknownAdapterValues(adapter: PyDict<JsonValue>): string[] {
     }
     const name = get(tool, "name");
     if (holdsRef(name)) problems.push(`${field}.name is ${pyRepr(name)}, and ${noRef}`);
+    else if (get(tool, "side_effects") === "never-live" && !toolNames(name).some((n) => strip(n) !== "")) {
+      problems.push(`${field} is a never-live tool with no name evalup can read, so a case that names the tool would ` +
+        "still be sent: write its name as text");
+    }
     check(`${field}.side_effects${typeof name === "string" && name ? ` (${name})` : ""}`, get(tool, "side_effects"),
       (text) => SIDE_EFFECTS.includes(text), "safe-live, needs-mock or never-live");
   });

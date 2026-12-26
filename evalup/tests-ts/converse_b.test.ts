@@ -900,10 +900,12 @@ describe("TestNeverLiveTools", () => {
   test("test_a_never_live_tool_with_no_name_is_refused", async () => {
     adapterWith("live-readonly", [{ side_effects: "never-live" }]);
     let [rc, out] = await fx.start();
-    assertRefused(rc, out, "(with no name)", "live-readonly");
-    adapterWith("live-readonly", [{ side_effects: "never-live" }, SEND_EMAIL]);
+    assertEqual(rc, 3, dumps(out));
+    assertIn("adapter.tools[0] is a never-live tool with no name", dumps(out));
+    adapterWith("live-readonly", [SEND_EMAIL, { side_effects: "never-live" }]);
     [rc, out] = await fx.start();
-    assertRefused(rc, out, "send_email", "live-readonly");
+    assertEqual(rc, 3, dumps(out));
+    assertIn("adapter.tools[1] is a never-live tool with no name", dumps(out));
     assertEqual(fx.app.calls, []);
   });
 

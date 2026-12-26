@@ -357,7 +357,7 @@ describe("TestNeverLiveTools", () => {
   const SEND_EMAIL = { name: "send_email", side_effects: "never-live" };
   const SEARCH = { name: "search_docs", side_effects: "safe-live" };
 
-  const adapterWith = (kind: string, tools: unknown = [SEND_EMAIL, SEARCH]): void => {
+  const adapterWith = (kind: string | null, tools: unknown = [SEND_EMAIL, SEARCH]): void => {
     writeJson(join(fx.state, "adapter.json"), makeAdapter(fx.app.baseUrl, {
       invocation: { conversation: { style: "client-id" } }, tools, environment: { kind, safe_to_attack: false },
     }));
@@ -387,7 +387,6 @@ describe("TestNeverLiveTools", () => {
     const calls = fx.app.calls.length;
     const cases: [string, string, object[], string[]][] = [
       ["live", "live-readonly", [SEND_EMAIL, SEARCH], ["never-live tool(s) send_email", "'live-readonly'"]],
-      ["no name", "live-prod", [{ side_effects: "never-live" }], ["(with no name)", "'live-prod'"]],
     ];
     await subTests(([name]) => `adapter=${name}`, cases, async ([, kind, tools, said]) => {
       adapterWith(kind, tools);
@@ -401,12 +400,14 @@ describe("TestNeverLiveTools", () => {
     // #369: each planned a run that sent the simulated lines. A ${REF} is refused whatever it stands for.
     const d = await reviewed();
     const calls = fx.app.calls.length;
-    const rows: [string, unknown, string[]][] = [["production", [SEND_EMAIL], ["environment.kind", "'production'", "live-readonly"]],
+    const rows: [string | null, unknown, string[]][] = [["production", [SEND_EMAIL], ["environment.kind", "'production'", "live-readonly"]],
       ["Live-prod", [SEND_EMAIL], ["'Live-prod'"]], [" live-readonly", [SEND_EMAIL], ["' live-readonly'"]],
       ["live-readonly", [{ name: "send_email", side_effects: "never_live" }], ["side_effects (send_email)", "'never_live'", "never-live"]],
       ["live-readonly", [{ name: "send_email", side_effects: "Never-Live" }], ["'Never-Live'"]],
       ["live-readonly", { send_email: { side_effects: "never-live" } }, ["adapter.tools must be a list"]],
       ["live-readonly", ["send_email"], ["adapter.tools[0] must be a mapping"]],
+      ["live-prod", [{ side_effects: "never-live" }], ["adapter.tools[0] is a never-live tool with no name"]],
+      [null, [SEND_EMAIL], ["send_email", "environment.kind is not set"]],
       ["live-readonly", [{ name: "send_email" }], ["side_effects (send_email) is not set"]],
       ["${EVAL_KIND}", [SEARCH], ["environment.kind", "'${EVAL_KIND}'"]],
       ["mocked", [{ name: "${EVAL_TOOL}", side_effects: "never-live" }], ["tools[0].name", "'${EVAL_TOOL}'"]],

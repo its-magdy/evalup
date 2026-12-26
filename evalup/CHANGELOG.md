@@ -40,7 +40,8 @@ says when a release bumps it.
     `live-<something>`, whether or not a tool is `never-live`. Leaving it out is
     still fine when none is.
   - `tools` is a list of mappings, absent or empty. Every tool has a
-    `side_effects` of `safe-live`, `needs-mock` or `never-live`.
+    `side_effects` of `safe-live`, `needs-mock` or `never-live`, and a
+    `never-live` one needs a `name`: without it, no case was skipped for it.
   - **A `${REF}` in `environment.kind`, a tool's `name` or its `side_effects`
     is refused too**, before it is resolved, so the variable's value no longer
     reaches a run's manifest, a skip reason or a message. With it goes the
@@ -373,9 +374,7 @@ says when a release bumps it.
 - **`sim-replay plan` refuses such an app too** (#360). Its run sends the
   simulated lines three times before anyone has accepted the replay. It now
   exits 3, plans nothing and removes that case's earlier plan, with no
-  override. It cannot resolve a `${REF}`, so one in `environment.kind` or a
-  tool's `side_effects` is refused when it could hide such an app: write the
-  value literally. An accepted replay is an ordinary case, as before.
+  override. An accepted replay is an ordinary case, as before.
 - **A failed `convert-suite` no longer leaves the last suite to be read as this
   one** (#327). After its exit 2, `validate-cases` read the old files and
   exited 0. The conversion now deletes its own earlier output at the paths it

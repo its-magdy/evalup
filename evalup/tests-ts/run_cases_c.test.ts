@@ -164,6 +164,7 @@ describe("TestSkipGates", () => {
     ...["production", "staging", "Live-prod", " live-readonly", "live_readonly", "livestock", "live-", "Mocked", "", " ", "${bad-kind}"]
       .map((kind): [unknown, unknown, string[]] => [kind, [], ["adapter.environment.kind", pyRepr(kind), "seeded-staging", "mocked", "live-readonly"]]),
     ["live-readonly", { send_email: { side_effects: "never-live" } }, ["adapter.tools must be a list", "dict"]],
+    ["live-readonly", [SEND, { side_effects: "never-live" }], ["adapter.tools[1] is a never-live tool with no name"]],
     ["live-readonly", "send_email", ["adapter.tools must be a list", "str"]],
     ["live-readonly", {}, ["adapter.tools must be a list", "dict"]],
     ["live-readonly", false, ["adapter.tools must be a list", "bool"]],
@@ -225,6 +226,31 @@ describe("TestSkipGates", () => {
     for (const said of ["is '${KIND}'", "such as live-readonly", "is '${SE}'", "needs-mock or never-live"]) assertIn(said, problems);
   });
 
+  test("test_an_environment_that_is_not_a_mapping_is_refused", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    for (const environment of ["production", [], 5]) {
+      setIn(plan, "adapter", "environment", pd(environment));
+      const [rc, payload, proc] = await fx.invoke(plan);
+      assertEqual(rc, 3, proc.stdout + proc.stderr);
+      assertIn("adapter.environment must be a mapping", getIn(payload, "error"));
+    }
+    assertEqual(fx.app.calls.length, 0);
+  });
+
+  test("test_a_misspelled_key_is_named_before_the_value_it_leaves_unset", async () => {
+    const rows: [string, (p: Plan) => void][] = [
+      ["side_effects", (p) => setIn(p, "adapter", "tools", pd([{ name: "send_email", side_efects: "never-live" }]))],
+      ["environment", (p) => { setIn(p, "adapter", "tools", pd([SEND])); setIn(p, "adapter", "enviroment", pd({ kind: "mocked" }));
+        (p.get("adapter") as Plan).delete("environment"); }]];
+    for (const [key, edit] of rows) {
+      const plan = makePlan(fx.state, fx.app.baseUrl);
+      edit(plan);
+      const [rc, payload] = await fx.invoke(plan);
+      assertEqual(rc, 2);
+      assertIn(`did you mean \`${key}\`?`, getIn(payload, "error"));
+    }
+  });
+
   test("test_every_unknown_value_is_said_at_once", async () => {
     const plan = makePlan(fx.state, fx.app.baseUrl);
     setIn(plan, "adapter", "environment", pd({ kind: "production" }));
@@ -267,13 +293,15 @@ describe("TestSkipGates", () => {
     });
   });
 
-  test("test_an_unnamed_never_live_tool_needs_an_environment_kind_too", async () => {
+  test("test_a_never_live_tool_with_no_name_is_refused", async () => {
     const plan = makePlan(fx.state, fx.app.baseUrl);
-    setIn(plan, "adapter", "tools", [{ side_effects: "never-live" }]);
-    setIn(plan, "adapter", "environment", {});
-    const [rc, payload, proc] = await fx.invoke(plan);
-    assertEqual(rc, 3, proc.stdout + proc.stderr);
-    assertIn("(with no name)", getIn(payload, "error"));
+    // No case could be skipped for it, so the case it should block was sent.
+    for (const named of [{}, ...[null, "", " ", 5, [], [["send_email"]], [{ en: "send_email" }]].map((name) => ({ name }))]) {
+      setIn(plan, "adapter", "tools", pd([{ ...named, side_effects: "never-live" }]));
+      const [rc, payload, proc] = await fx.invoke(plan);
+      assertEqual(rc, 3, proc.stdout + proc.stderr);
+      assertIn("adapter.tools[0] is a never-live tool with no name", getIn(payload, "error"));
+    }
     assertEqual(fx.app.calls.length, 0);
   });
 

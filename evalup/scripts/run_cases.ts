@@ -584,14 +584,13 @@ export function validatePlan(plan: unknown, outDir: string, resume = false): Dic
 
   validateCasesBlock(p);
   validateExecutionBlock(p);
-  validateAdapterBlock(p);
-  if (!resume) refuseUnknownKeys(p); // run() decides for a --resume, once it knows there is a run
+  validateAdapterBlock(p, !resume); // run() decides on unknown keys for a --resume, once it knows there is a run
   return p;
 }
 
 /** unknown_keys (#295, no Python twin): [how many case and adapter keys nothing reads, the first one's name, its
  * nearest known key, whether its case is sealed]. Such a key drops the check or setting it meant, so a wrong answer could pass for whoever never
- * ran validate_cases. Not in validateAdapterBlock: --probe and converse share that, and give no verdict. */
+ * ran validate_cases. --probe and converse do not ask for this check: they give no verdict. */
 function unknownPlanKeys(plan: Dict): [count: number, name: string, nearest: string | null, sealed: boolean] {
   const found: [string, UnknownKey, boolean][] = [];
   (plan.get("cases") as Dict[]).forEach((case_, i) => {
@@ -719,7 +718,7 @@ export function validateExecutionBlock(plan: Dict): void {
 }
 
 /** validate_adapter_block. */
-export function validateAdapterBlock(plan: Dict): void {
+export function validateAdapterBlock(plan: Dict, refuseKeys = false): void {
   const adapter = sub(plan, "adapter");
   if (!isDict(adapter)) badInput(`adapter must be an object, got ${pyTypeName(adapter)}`);
   const invocation = (adapter as Dict).get("invocation") ?? null;
@@ -730,6 +729,7 @@ export function validateAdapterBlock(plan: Dict): void {
   checkStaticHeaders(invocation); // its advice names the auth block to use
   const literal = literalSecrets(adapter);
   if (literal.length > 0) preflightFail(literal.join("; "));
+  if (refuseKeys) refuseUnknownKeys(plan); // before a misspelled side_effects or environment reads as not set
   // Here and not in preflight, so it comes before a resume clears a case and before any approval is asked for.
   const unknown = unknownAdapterValues(adapter as Dict);
   if (unknown.length > 0) preflightFail(unknown.join(". "));

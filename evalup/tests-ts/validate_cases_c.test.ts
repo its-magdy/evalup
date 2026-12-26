@@ -604,6 +604,8 @@ describe("TestAdapterCrossCheck", () => {
       [{ environment: { kind: "staging" }, tools: null }, ["'staging'"]], // with no never-live tool too
       [{ tools: { send_email: { side_effects: "never-live" } } }, ["adapter.tools must be a list", "dict"]],
       [{ tools: ["send_email"] }, ["adapter.tools[0] must be a mapping", "str"]],
+      [{ tools: send({ name: "" }) }, ["adapter.tools[0] is a never-live tool with no name"]],
+      [{ environment: "production", tools: [] }, ["adapter.environment must be a mapping", "str"]],
       [{ tools: [{ name: "send_email" }] }, ["adapter.tools[0].side_effects (send_email) is not set", "safe-live, needs-mock or never-live"]],
       ...["never_live", "Never-Live", "${EFFECT}"].map((effects): [Record<string, unknown>, string[]] =>
         [{ tools: send({ side_effects: effects }) }, ["adapter.tools[0].side_effects (send_email)", pyRepr(effects)]]),

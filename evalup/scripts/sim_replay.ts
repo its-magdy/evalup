@@ -23,6 +23,7 @@ import {
   SCHEMA_VERSION,
   addVersionFlag,
   die,
+  environmentKindMissing,
   isLiveKind,
   loadsStrict,
   makedirs,
@@ -611,6 +612,8 @@ function adapterRefusal(adapter: JsonValue): string | null {
   if (!isDict(adapter)) return null;
   const unknown = unknownAdapterValues(adapter);
   if (unknown.length > 0) return `${unknown.join(". ")}. Nothing was planned`;
+  const noKind = environmentKindMissing(adapter);
+  if (noKind !== null) return `${noKind}. Nothing was planned`;
   const environment = get(adapter, "environment");
   const kind = isDict(environment) ? get(environment, "kind") : null;
   const names = isLiveKind(kind) ? neverLiveNames(adapter) : null;
