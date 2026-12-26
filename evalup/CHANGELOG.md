@@ -31,7 +31,9 @@ says when a release bumps it.
   Values such as `5`, `0`, `false`, `[]`, or `{}` now fail before any request
   is sent with a message naming `environment.kind` and the accepted values
   (`seeded-staging`, `mocked`, `live-readonly`), including when `never-live`
-  tools are listed.
+  tools are listed. When one is, `validate-cases --adapter` now says such a
+  kind is not text, where it said it was not set; it is the same error, with
+  the same code and exit code.
 - **`evalup --version` prints the plugin version and exits 0** (part of
   #327). It was an unknown command, exit 2. The line is the one every
   `evalup <command> --version` already prints.

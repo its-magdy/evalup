@@ -690,13 +690,15 @@ export function neverLiveNames(adapter: PyDict<JsonValue>): string | null {
   return sortedStrs(neverLiveTools(adapter)).join(", ") || "(with no name)";
 }
 
-/** Why an adapter with never-live tools and no `environment.kind` is refused (#302), or null when it is not. */
+/** Why an adapter with never-live tools and no text `environment.kind` is refused (#302, #333), or null when it is
+ * not. A kind that is not text is named by its type, never its value. */
 export function environmentKindMissing(adapter: PyDict<JsonValue>): string | null {
   const names = neverLiveNames(adapter);
   const environment = get(adapter, "environment");
   const kind = isDict(environment) ? get(environment, "kind") : null;
   if (names === null || (typeof kind === "string" && strip(kind) !== "")) return null;
-  return `adapter.tools lists never-live tool(s) ${names} but environment.kind is not set, so nothing says ` +
+  const wrong = kind === null || typeof kind === "string" ? "not set" : `not text (got ${pyTypeName(kind)})`;
+  return `adapter.tools lists never-live tool(s) ${names} but environment.kind is ${wrong}, so nothing says ` +
     "whether a call to them would be real. Set it to seeded-staging (a test copy that reaches no real outside " +
     "service), mocked (these tools are stubs) or live-readonly (a call could reach a real person or system). When " +
     "it is unknown, write live-readonly: cases that name these tools are then skipped, not sent";

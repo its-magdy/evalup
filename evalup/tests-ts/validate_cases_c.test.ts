@@ -601,6 +601,22 @@ describe("TestAdapterCrossCheck", () => {
     for (const said of ["send_email", "seeded-staging", "mocked", "live-readonly"]) assertIn(said, msgOf(finding));
   });
 
+  test("test_a_missing_environment_kind_and_one_that_is_not_text_are_told_apart", async () => {
+    // #333: the same refusal, but `kind: 5` is set. Its type is said, never its value.
+    const kinds: [Record<string, unknown>, string][] = [
+      [{}, "is not set"], [{ kind: null }, "is not set"], [{ kind: "" }, "is not set"], [{ kind: " " }, "is not set"],
+      [{ kind: 5150 }, "is not text (got int)"], [{ kind: 0 }, "is not text (got int)"],
+      [{ kind: false }, "is not text (got bool)"], [{ kind: ["s3cret"] }, "is not text (got list)"],
+      [{ kind: { s3cret: "s3cret" } }, "is not text (got dict)"],
+    ];
+    await subTests(([e]) => `environment=${pyRepr(pd(e))}`, kinds, async ([environment, said]) => {
+      const finding = await fx.assertFinds("environment_kind_missing", [goodCase()],
+        adapter(withKeys(LIVE(), { environment })), "ERROR");
+      assertIn(`environment.kind ${said}, so nothing says`, msgOf(finding));
+      for (const value of ["5150", "s3cret"]) assertNotIn(value, msgOf(finding));
+    });
+  });
+
   test("test_an_unknown_environment_kind_warns", async () => {
     // Read as not live, so the protection is off: said, not refused.
     await subTests((k) => `kind=${k}`, ["production", "Live-readonly", "${bad-kind}"], async (kind) => {
