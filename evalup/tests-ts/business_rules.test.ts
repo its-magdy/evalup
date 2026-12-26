@@ -896,6 +896,79 @@ describe("TestValidatorBindings", () => {
     assertEqual(codes, new Set(["rule_binding_unchecked"]));
   });
 
+  // -- #327: a rubric pin without --rubrics. The quickstart's one pinned case, its judged rule unlisted so that no
+  // other finding speaks for the pin.
+  const PINNED = "c-4f2a91c7";
+  async function pins(cases: unknown = doc, ...extra: string[]): Promise<[number | null, [unknown, unknown, unknown][], Dict]> {
+    const [path, profile] = [join(tmp, "cases.json"), join(tmp, "profile.json")];
+    write(path, cases);
+    write(profile, doc);
+    const [rc, out, proc] = await script("validate_cases.py", "--cases", path, "--capabilities", profile, "--profile",
+      profile, ...extra);
+    assertIsNotNone(out, proc.stdout + proc.stderr);
+    const found = at(out, "findings") as Dict[];
+    return [rc, found.map((f) => [at(f, "severity"), at(f, "code"), at(f, "case_id")]), out as Dict];
+  }
+  const unlistRule = (): void => {
+    answerOf(PINNED).set("rules", ["plain-text"]);
+  };
+
+  test("a missing rubric is named without --rubrics when the document lists its rubrics", async () => {
+    unlistRule();
+    assertEqual((await pins()).slice(0, 2), [0, []]);
+    assertEqual((await pins(doc, "--strict")).slice(0, 2), [0, []]);
+    answerOf(PINNED).set("rubric", "no-such-rubric-v1");
+    let [rc, found, out] = await pins();
+    assertEqual([rc, found], [0, [["WARN", "rubric_missing", PINNED]]]);
+    assertIn("'no-such-rubric-v1' names no file in ", at(out, "findings", 0, "message"));
+    [rc, found] = await pins(doc, "--strict");
+    assertEqual([rc, found], [1, [["ERROR", "rubric_missing", PINNED]]]);
+    // An empty rubrics/ folder lists none of them either.
+    answerOf(PINNED).set("rubric", "grounded-answer-v1");
+    doc.set("rubrics", []);
+    [rc, found] = await pins();
+    assertEqual([rc, found], [0, [["WARN", "rubric_missing", PINNED]]]);
+  });
+
+  test("the listed rubrics are used for the pin alone", async () => {
+    // Under --rubrics these are a lint ERROR, a stale pin and an unbound rule.
+    const front = at(doc, "rubrics", 0, "frontmatter") as Dict;
+    for (const crit of at(front, "criteria") as Dict[]) crit.delete("rule");
+    front.delete("self_test");
+    answerOf(PINNED).set("rubric", "grounded-answer-v9");
+    const [rc, found] = await pins();
+    assertEqual([rc, found], [0, [["WARN", "rule_binding_unchecked", PINNED]]]);
+    assertEqual((await lint())[0].has("rule_unbound"), true);
+  });
+
+  test("a file that lists no rubrics says once that no pin was checked", async () => {
+    unlistRule();
+    answerOf("c-8b13d0e5").set("rubric", "kept-elsewhere-v1");
+    const rubrics = join(tmp, "elsewhere.json");
+    write(rubrics, pd({ rubrics: at(doc, "rubrics") }));
+    const noKey = pd({ cases: at(doc, "cases") });
+    for (const cases of [at(doc, "cases"), noKey]) {
+      let [rc, found, out] = await pins(cases);
+      assertEqual([rc, found], [0, [["WARN", "rubrics_unchecked", null]]]);
+      assertIn("2 case(s) pin", at(out, "findings", 0, "message"));
+      [rc, found] = await pins(cases, "--strict");
+      assertEqual([rc, found], [1, [["ERROR", "rubrics_unchecked", null]]]);
+      // --rubrics settles it: only the pin that is really missing there is left.
+      [, found] = await pins(cases, "--rubrics", rubrics);
+      assertEqual(found.filter((f) => String(f[1]).startsWith("rubric")), [["WARN", "rubric_missing", "c-8b13d0e5"]]);
+    }
+  });
+
+  test("a suite that pins no rubric hears nothing about rubrics", async () => {
+    unlistRule();
+    answerOf(PINNED).delete("rubric");
+    for (const cases of [doc, at(doc, "cases")]) {
+      assertEqual((await pins(cases, "--strict")).slice(0, 2), [0, []]);
+    }
+    doc.set("rubrics", []);
+    assertEqual((await pins(doc, "--strict")).slice(0, 2), [0, []]);
+  });
+
   // expect.answer.rules counts as covers: the #25 gating check reads it, so listing a rule cannot route around it.
   test("test_listing_an_inferred_rule_on_a_gating_case_is_an_error", async () => {
     const r = profileRule("plain-text");

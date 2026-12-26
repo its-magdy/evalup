@@ -322,7 +322,7 @@ export function loadJsonObject(path: string, what: string): Dict {
 }
 
 /** load_cases: read the suite as JSON, then JSONL, then die. */
-export function loadCases(path: string): Dict[] {
+export function loadCases(path: string): { cases: Dict[]; rubrics: JsonValue[] | null } {
   const text = readInput(path);
   if (!strip(text)) die(`bad input: ${path}: no cases (empty input)`);
   let doc: JsonValue;
@@ -348,7 +348,11 @@ export function loadCases(path: string): Dict[] {
     });
     doc = rows;
   }
+  let rubrics: JsonValue[] | null = null;
   if (isDict(doc)) {
+    // convert_suite's combined document lists the state location's rubric files beside its cases.
+    const listed = doc.has("cases") ? get(doc, "rubrics") : null;
+    if (Array.isArray(listed)) rubrics = listed;
     // {"cases": [...]} or a single bare case.
     doc = get(doc, "cases", [doc]);
   }
@@ -357,7 +361,7 @@ export function loadCases(path: string): Dict[] {
     if (!isDict(case_)) die(`bad input: ${path}: cases[${i}] must be an object, got ` + `${pyTypeName(case_)}`);
   });
   if (doc.length === 0) die(`bad input: ${path}: no cases`);
-  return doc as Dict[];
+  return { cases: doc as Dict[], rubrics };
 }
 
 /** load_matrix: the profile's capability_matrix as an object; null without one. */
@@ -2493,6 +2497,49 @@ export function reportSealedFindings(rep: Report, counts: SealedCounts): void {
   }
 }
 
+/** The rubric a case pins, as written; null when it pins none. */
+function rubricPin(case_: Dict): string | null {
+  const expect = get(case_, "expect");
+  const answer = isDict(expect) ? get(expect, "answer") : null;
+  const ref = isDict(answer) ? get(answer, "rubric") : null;
+  return typeof ref === "string" && strip(ref) ? ref : null;
+}
+
+function warnRubricMissing(rep: Report, case_: Dict, ref: string, path: string): void {
+  rep.warn(
+    get(case_, "id"),
+    "rubric_missing",
+    `answer.rubric ${pyRepr(ref)} names no file in ${path}: the ` + "judge pass leaves the case unjudged",
+  );
+}
+
+/** Without --rubrics (#327): each pin is looked up in the rubrics the --cases document lists, and nothing else is
+ * checked, so no rubric lint or rule binding can fail a run that did not ask for one. A document that lists none
+ * cannot say a rubric is missing (it may be kept elsewhere), only that no pin was checked. */
+function checkRubricPins(rep: Report, cases: readonly Dict[], rubrics: readonly JsonValue[] | null, path: string): void {
+  const pinned = cases.flatMap((case_): [Dict, string][] => {
+    const ref = rubricPin(case_);
+    return ref === null ? [] : [[case_, ref]];
+  });
+  if (pinned.length === 0) return;
+  const source = path === "-" ? "stdin" : path;
+  if (rubrics === null) {
+    rep.warn(
+      null,
+      "rubrics_unchecked",
+      `${pinned.length} case(s) pin expect.answer.rubric, but no --rubrics was given and ${source} lists no ` +
+        "rubrics, so no pin was checked: the judge pass leaves a case whose rubric does not exist unjudged. Pass " +
+        "--rubrics rubrics.json (evalup convert-suite --split-dir writes it when the state location has a rubrics/ " +
+        "folder; evalup convert-suite --rubrics-dir DIR converts a folder kept elsewhere)",
+    );
+    return;
+  }
+  const ids = new Set(rubrics.map((entry) => get(mapping(get(mapping(entry), "frontmatter")), "rubric_id")));
+  for (const [case_, ref] of pinned) {
+    if (!ids.has(splitPin(nfc(strip(ref)))[0])) warnRubricMissing(rep, case_, ref, source);
+  }
+}
+
 /** check_rubrics: --rubrics, lint every rubric file, then each case's pin against it. Returns {rubric_id:
  * {criterion: rule}}. */
 export function checkRubrics(rep: Report, cases: readonly Dict[], path: string): PyDict<PyDict<string>> {
@@ -2529,17 +2576,11 @@ export function checkRubrics(rep: Report, cases: readonly Dict[], path: string):
   }
   for (const case_ of cases) {
     if (!isDict(case_)) continue;
-    const expect = get(case_, "expect");
-    const answer = isDict(expect) ? get(expect, "answer") : null;
-    const ref = isDict(answer) ? get(answer, "rubric") : null;
-    if (typeof ref !== "string" || !strip(ref)) continue;
+    const ref = rubricPin(case_);
+    if (ref === null) continue;
     const [rid, pin] = splitPin(nfc(strip(ref)));
     if (!versions.has(rid)) {
-      rep.warn(
-        get(case_, "id"),
-        "rubric_missing",
-        `answer.rubric ${pyRepr(ref)} names no file in ${path}: the ` + "judge pass leaves the case unjudged",
-      );
+      warnRubricMissing(rep, case_, ref, path);
     } else if (pin !== null && !pyEq(pin, versions.get(rid))) {
       rep.warn(
         get(case_, "id"),
@@ -2884,7 +2925,8 @@ export function main(argv: string[]): number {
     help:
       "JSON rubric files (evalup convert-suite --split-dir " +
       "writes rubrics.json): lints the criteria form and " +
-      "each case's rubric pin",
+      "each case's rubric pin. Without it, a pin is only " +
+      "looked up in the rubrics the --cases document lists",
   });
   const a = ap.parseArgs(argv);
   const capabilities = (a["capabilities"] as string | null) ?? null;
@@ -2914,7 +2956,7 @@ export function main(argv: string[]): number {
     );
   }
 
-  const cases = loadCases(a["cases"] as string);
+  const { cases, rubrics } = loadCases(a["cases"] as string);
   const matrix = loadMatrix(capabilities);
   const enabled = enabledLayers(matrix);
   const rep = new Report(strict);
@@ -2979,6 +3021,7 @@ export function main(argv: string[]): number {
     checkAdapter(rep, cases, records, adapter);
   }
   const judgedRules = rubricsFlag ? checkRubrics(rep, cases, rubricsFlag) : null;
+  if (!rubricsFlag) checkRubricPins(rep, cases, rubrics, a["cases"] as string);
   if (profileFlag) {
     checkRuleBindings(rep, cases, profile, judgedRules);
   } else if (cases.some((c) => isDict(c) && caseRuleIds(c).length > 0)) {

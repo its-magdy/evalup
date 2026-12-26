@@ -137,7 +137,11 @@ the exit code at 0, so read them in the log: a case that runs skip
 `conversation_undeclared`, `status_unobservable_in_exec`), a label the runner
 cannot observe (`clarify_unobservable`, `route_not_observable`), or an
 `environment.kind` read as not live, so never-live cases are sent
-(`environment_kind_unknown`). `--strict` makes these errors, except a
+(`environment_kind_unknown`). Without `--rubrics`, a pinned rubric is looked
+up in the combined document: `rubric_missing` names a pin with no file there,
+and `rubrics_unchecked` says the document lists no rubrics, so convert a
+folder kept elsewhere (`convert-suite --rubrics-dir`) and pass the result to
+`--rubrics`. `--strict` makes these errors, except a
 `never_live_will_skip` that depends on a `${VAR}`; with it, pass the combined
 document to `--rubrics` too, or a judged business rule fails the step
 (`rule_binding_unchecked`).
