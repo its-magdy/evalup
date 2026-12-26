@@ -163,6 +163,18 @@ describe("TestCookieStyle", () => {
     expect(existsSync(jar)).toBe(false);
   });
 
+  test("a --timeout-s that is no number of seconds is refused before anything is sent or written", async () => {
+    const adapter = adapterPath();
+    const scenarioPath = join(tmp, "scenario.json");
+    writeFileSync(scenarioPath, dumps(scenario()));
+    for (const value of ["nan", "inf", "-5"]) {
+      const [rc, out] = await run("start", "--scenario", scenarioPath, "--session", session, "--adapter", adapter,
+        `--timeout-s=${value}`);
+      expect([rc, app.calls.length, existsSync(session)]).toEqual([3, 0, false]);
+      expect(out.get("error") as string).toContain("the command's timeout flag) must be a plain number of seconds above 0");
+    }
+  });
+
   test("under may_contain_pii: true a session is git-ignored, wherever it is (#316)", async () => {
     const adapter = adapterPath();
     const scenarioPath = join(tmp, "scenario.json");

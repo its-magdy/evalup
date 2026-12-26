@@ -614,6 +614,10 @@ describe("TestPreflight", () => {
       setIn(p, "adapter", "invocation", "conversation", { style: "server-id", session_from: v });
     }, "session_from must name exactly one"],
     ["traces.source", (p, v) => { setIn(p, "adapter", "traces", "source", v); }, "traces.source must be one of"],
+    ["timeout_s", (p, v) => {
+      setIn(p, "execution", "timeout_s", null);
+      setIn(p, "adapter", "invocation", "timeout_s", v);
+    }, "adapter.invocation.timeout_s must be a plain number"],
   ];
 
   for (const [field, set, message] of refused) {
@@ -765,6 +769,61 @@ describe("TestPreflight", () => {
       CHECK: "/me", STYLE: "client-id", MEMORY: "session", SOURCE: "view-only" } });
     assertEqual(rc, 0, proc.stdout + proc.stderr);
     assertEqual(fx.app.calls.map((c) => c.path), ["/me", "/api/chat/ask"]);
+  });
+
+  // timeout_s: a bad one crashed an http run and made every exec case infra_error.
+  const timeoutPlan = (mode: string, where: string, value: unknown): Plan => {
+    const plan = makePlan(fx.state, mode === "http" ? fx.app.baseUrl : "http://unused.invalid");
+    if (mode === "exec") {
+      setIn(plan, "adapter", "invocation", {
+        mode: "exec", exec: { argv: ["/bin/sh", "-c", `echo x >> '${join(fx.tmp, "called")}'; echo '{"text": "ok"}'`], cwd: "." },
+        request_body: '{"message": "<user turn>"}', response_body: '{"text": "<answer>"}', max_concurrency: 1,
+      });
+    }
+    setIn(plan, "execution", "timeout_s", where === "plan" ? value : null);
+    // A plan's own value replaces the adapter's, so the adapter's bad one is not in force there.
+    setIn(plan, "adapter", "invocation", "timeout_s", where === "plan" ? "30s" : value);
+    return plan;
+  };
+  const called = (): boolean => fx.app.calls.length > 0 || existsSync(join(fx.tmp, "called"));
+
+  for (const mode of ["http", "exec"]) {
+    for (const where of ["adapter", "plan"]) {
+      test(`a bad timeout_s in the ${where} is refused before anything is sent (${mode})`, async () => {
+        const bad: [unknown, string][] = [
+          ["30s", "'30s'; a quoted number"], ["30", "'30'; a quoted number"], ["nan", "'nan'; "], ["1e2", "'1e2'; "], ["0", "'0'; "],
+          [-5, "-5"], [float(-0.5), "-0.5"], [true, "True"], [[5], "[5]"], [10n ** 400n, "1000"],
+        ];
+        await subTests(([v]) => pyRepr(v), bad, async ([value, got]) => {
+          const [rc, payload, proc] = await fx.invoke(timeoutPlan(mode, where, value), { extraArgv: value === true ? ["--dry-run"] : [] });
+          assertEqual(rc, 3, proc.stdout + proc.stderr);
+          assertIn(`${where === "plan" ? "execution.timeout_s (the plan's, or the command's timeout flag)" : "adapter.invocation.timeout_s"
+          } must be a plain number of seconds above 0, such as 30, got ${got}`, getIn(payload, "error"));
+          assertFalse(called());
+          assertFalse(existsSync(fx.outDir()));
+        });
+      });
+    }
+
+    test(`a timeout_s that is unset, 0 or empty still means 60, and a number is kept (${mode})`, async () => {
+      const cases: [unknown, number][] = [[null, 60], [0, 60], ["", 60], [false, 60], [30, 30], [float(30.5), 30.5], [9_223_372_036, 9_223_372_036]];
+      await subTests(([v]) => pyRepr(v), cases, async ([value, want]) => {
+        const out = join(fx.tmp, `out-${pyRepr(value).replaceAll(/\W/g, "_")}`, RUN_ID);
+        const [rc, , proc] = await fx.invoke(timeoutPlan(mode, "adapter", value), { out });
+        assertEqual(rc, 0, proc.stdout + proc.stderr);
+        assertEqual(Number(getIn(loads(readFileSync(join(out, "manifest.yaml"), "utf8")), "invocation", "timeout_s")), want);
+        assertTrue(called());
+      });
+    });
+  }
+
+  test("a timeout_s past what a socket can hold is refused over http only", async () => {
+    let [rc, payload, proc] = await fx.invoke(timeoutPlan("http", "adapter", 9_223_372_037));
+    assertEqual(rc, 3, proc.stdout + proc.stderr);
+    assertIn("must be at most 9223372036 seconds in invocation.mode: http, got 9223372037", getIn(payload, "error"));
+    assertFalse(called());
+    [rc, payload, proc] = await fx.invoke(timeoutPlan("exec", "adapter", 9_223_372_037));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
   });
 
   test("test_base_url_must_be_http_or_https", async () => {
