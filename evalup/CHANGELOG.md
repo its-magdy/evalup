@@ -483,6 +483,14 @@ says when a release bumps it.
   `outcome.md`**. A leftover one made the new candidate count as decided before
   its edit was made, so the next `begin` recorded that unproven edit as the
   original. It now exits 2 with nothing written: use a new `--id`.
+- **`candidate diff` refuses a new edit on a candidate that has its
+  `outcome.md`**. It put the edit on the decided candidate's record and said
+  nothing, and a `begin` after it recorded that unproven edit as the original.
+  It now exits 2 with nothing written: take the edit out by hand, begin a new
+  `--id`, then make it again. `begin` itself still takes what a file holds after
+  a decision for the original, since it may be your own edit. Diffing a decided
+  edit again still works if it was diffed before the decision, and so does any
+  diff before the decision.
 - **The first session no longer reads as a pass when it is not one** (#313).
   - `evalup gate` led with "PASS" when failures were all on cases that do not
     gate yet. It now says `NOT GATING YET: 3 of 5 scored case(s) failed`

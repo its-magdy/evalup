@@ -341,6 +341,58 @@ describe("TestCandidate", () => {
       assertEqual(readText(candidates("c4", "before", "prompts", "system.md")), original);
     });
 
+    test("a decided candidate's diff takes no new edit, and the edit it holds can still be diffed", async () => {
+      writeFileSync(join(app, "prompts", "b.md"), "second\n", "utf8");
+      const refusedDiff = async (id: string): Promise<void> => {
+        const files = ["before.json", "diff.patch"].map((name) => candidates(id, name));
+        const read = (): (string | null)[] => files.map((f) => (existsSync(f) ? readText(f) : null));
+        const was = read();
+        const [rc, out] = await cand("diff", "--id", id);
+        assertEqual(rc, 2, out);
+        assertIn(`outcome.md exists, so candidate '${id}' is decided`, at(loads(out), "error"));
+        assertEqual(read(), was);
+      };
+      await begin("c1", "prompts/system.md", "prompts/b.md");
+      edit("draft\n");
+      await ok("diff", "--id", "c1");
+      // Before the decision, a second diff takes the edit as it is now.
+      edit("kept\n");
+      await ok("diff", "--id", "c1");
+      assertIn("+kept\n", readText(candidates("c1", "diff.patch")));
+      outcome("c1");
+      const record = readText(candidates("c1", "before.json"));
+      const patch = readText(candidates("c1", "diff.patch"));
+      rmSync(candidates("c1", "diff.patch"));
+      await ok("diff", "--id", "c1");
+      assertEqual(readText(candidates("c1", "before.json")), record);
+      assertEqual(readText(candidates("c1", "diff.patch")), patch);
+      // A new edit, in either file.
+      edit("unproven\n");
+      await refusedDiff("c1");
+      edit("kept\n");
+      writeFileSync(join(app, "prompts", "b.md"), "unproven\n", "utf8");
+      await refusedDiff("c1");
+      writeFileSync(join(app, "prompts", "b.md"), "second\n", "utf8");
+      // Taken out, it can be made under a new id, whose original is the kept text.
+      await begin("c2");
+      assertEqual(readText(candidates("c2", "before", "prompts", "system.md")), "kept\n");
+      // A rejected edit applied again is a new edit, and so is one decided with no diff on record.
+      edit("rejected\n");
+      await ok("diff", "--id", "c2");
+      await ok("revert", "--id", "c2");
+      outcome("c2");
+      const [rc, out] = await cand("diff", "--id", "c2");
+      assertEqual(rc, 2, out);
+      assertIn("no surface file differs from its snapshot", at(loads(out), "error"));
+      edit("rejected\n");
+      await refusedDiff("c2");
+      edit("kept\n");
+      await begin("c3");
+      outcome("c3");
+      edit("unproven\n");
+      await refusedDiff("c3");
+    });
+
     test("another file, or a file whose original is back, is no reason to refuse", async () => {
       writeFileSync(join(app, "prompts", "b.md"), "second\n", "utf8");
       const original = readText(prompt);
