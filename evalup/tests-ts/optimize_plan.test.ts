@@ -319,11 +319,23 @@ describe("optimize-plan", () => {
       assertIn("do not ask the owner again: finish its pin", text);
       assertNotIn("Never revert", text);
     }
+    // Nor after the record stops being this seal's: another scoring version, a run deleted, the dataset bumped.
+    const kept = { champion_run: "holdout-x1" };
+    record(["holdout-a", "holdout-b"], ["holdout-x1"], { ...kept, scoring_version: SCORING_VERSION - 1 });
+    assertIn("do not ask the owner again", await said("settle-candidate"));
+    record(["holdout-gone", "holdout-b"], ["holdout-x1"], kept);
+    assertIn("do not ask the owner again", await said("settle-candidate"));
+    record(["holdout-a", "holdout-b"], ["holdout-x1"], kept);
+    put("datasets/dataset.yaml", "dataset_version: 2\n");
+    for (const text of await both()) assertIn("do not ask the owner again", text);
+    put("datasets/dataset.yaml", "dataset_version: 1\n");
     // They said no and it was cut off after the revert: never told to keep, and the next candidate may begin.
     record(["holdout-a", "holdout-b"], ["holdout-x1"]);
     put("candidates/x1/before.json", { ...x1, reverted_at: "2026-12-25T13:00:00Z" });
     assertIn("was reverted since: write its outcome.md", await said("finish-candidate", "--candidate", "x1"));
-    await said("pick-cluster");
+    const next = await ok();
+    assertEqual(at(next, "next", "step"), "pick-cluster");
+    assertIn("candidate 'x1': its holdout gate said keep, and its edit was reverted since", at(next, "warnings", 0));
     // An earlier kept candidate's record does not answer for a later one.
     put("candidates/x1/before.json", x1);
     put("candidates/x1/outcome.md", "kept\n");

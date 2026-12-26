@@ -429,7 +429,7 @@ reports/<run-id>`.
    answers in this session, as in step 1. Nobody to answer → record no keep,
    pin nothing, revert nothing, write no `outcome.md`: say that the edit is
    still in the app and waits for their answer, which the next
-   `/evalup:optimize` asks for, and stop.
+   `/evalup:optimize` asks for, name its training and holdout runs, and stop.
    Yes → keep: leave the edit in the working tree, log the candidate as
    champion, `evalup seal-record keep reports/<candidate>` (the noise
    pair never changes within a seal, so from here on it measured the
@@ -443,7 +443,9 @@ reports/<run-id>`.
    never by hand (a partial object silently breaks every later diff); quote
    its `notes`.
    No → revert as step 4 says, with no `seal-record keep` and no pin: the
-   champion and the baseline stay as they were, and the look stays spent.
+   champion and the baseline stay as they were, and the look stays spent. A
+   refused revert (the file changed since) does not reopen it: ask only how to
+   undo the edit.
    Fail or no evidence → revert as step 4 says (`evalup candidate revert`), nothing to ask, keep the
    reflection (it prunes the next hypothesis). Always report regressions on
    any layer, not just the target metric.

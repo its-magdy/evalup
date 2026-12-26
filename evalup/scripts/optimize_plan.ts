@@ -318,8 +318,9 @@ function readSeal(state: string, ledger: string, all: readonly Candidate[], cand
   // A cut-off run finishes on its own look: a noise run before the pair is whole, then this candidate's.
   const finish = canFinish.length;
   const measured = candidates.find(isMine) ?? null;
-  const champion = record === null ? null : get(record, "champion_run");
-  const kept = typeof champion === "string" && candidates.includes(champion)
+  // From the record as found: a dataset bump or an upgrade since does not take the owner's yes back.
+  const champion = found === null ? null : get(found, "champion_run");
+  const kept = found !== null && typeof champion === "string" && (get(found, "candidate_runs") as JsonValue[]).includes(champion)
     ? (editAt(all, looks.get(champion) ?? null)?.id ?? null) : null;
   const unplaced = mine === null || measured !== null ? [] : candidates.filter((id) => editAt(all, looks.get(id) ?? null) === null);
   if (unplaced.length > 0) {
@@ -579,6 +580,10 @@ export function main(argv: string[]): number {
       (first.gate === true
         ? afterPass(first, seal.kept)
         : `finish it (--candidate ${first.id} says where it stopped), or evalup candidate revert it and write its outcome.md`) });
+  }
+  for (const c of candidates) {
+    if (c.id === candidate || c.decided || c.reverted === null || c.gate !== true) continue;
+    warnings.push(`candidate ${pyRepr(c.id)}: ${afterPass(c, seal.kept)} before another is proposed, or the same edit may be asked about again`);
   }
   if (seal.next !== null) steps.push(seal.next);
 
