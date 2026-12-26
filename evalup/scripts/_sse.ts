@@ -109,7 +109,7 @@ export function frames(text: string): string[] {
 }
 
 /** check_config: problems with an `invocation.sse` block, as strings; [] when sound. */
-export function checkConfig(sse: unknown): string[] {
+export function checkConfig(sse: unknown, quote: (protocol: unknown) => string = pyRepr): string[] {
   if (!isDict(sse)) return ["invocation.sse must be a mapping with a `protocol`"];
   const block = sse as Dict;
   const problems: string[] = [];
@@ -118,7 +118,7 @@ export function checkConfig(sse: unknown): string[] {
   if (unknown.length > 0) problems.push("unknown key(s) in invocation.sse: " + strJoin(", ", unknown));
   const protocol = dget(block, "protocol");
   if (!(typeof protocol === "string" && (PROTOCOLS as readonly string[]).includes(protocol))) {
-    problems.push(`invocation.sse.protocol must be one of ${PROTOCOLS.join("|")} (got: ${pyRepr(protocol)})`);
+    problems.push(`invocation.sse.protocol must be one of ${PROTOCOLS.join("|")} (got: ${quote(protocol)})`);
   }
   if (protocol === "data-path") {
     const path = dget(block, "text_path");

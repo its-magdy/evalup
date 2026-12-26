@@ -497,6 +497,31 @@ describe("TestVerdictOfTheProbe", () => {
     assertEqual(fx.app.calls, []);
   });
 
+  test("a wrong mode, response_format or traces.source from a ${REF} never prints its value", async () => {
+    // Three characters, as above.
+    for (const overrides of [{ invocation: { mode: "${FIELD}" } }, { invocation: { response_format: "${FIELD}" } },
+      { traces: { source: "${FIELD}" } }]) {
+      const [rc, report, proc] = await fx.probe(fx.writeAdapter(makeAdapter(fx.app.baseUrl, overrides)), { env: { FIELD: "q9z" } });
+      assertEqual(rc, 3);
+      assertIn("'${FIELD}'", at(report, "error"));
+      assertNotIn("q9z", proc.stdout + proc.stderr);
+    }
+    assertEqual(fx.app.calls, []);
+  });
+
+  test("a base_url or tool_calls_path from a ${REF} stays out of the probe's problem", async () => {
+    for (const [overrides, value, shown] of [
+      [{ invocation: { base_url: "http://h:${FIELD}" } }, "q9z", "no usable response: InvalidURL (its text quotes the URL"],
+      [{ invocation: { response_body: '{"reply": "<answer>"}' }, traces: { source: "response", tool_calls_path: "${FIELD}" } }, "q9z",
+        "no tool-call list at traces.tool_calls_path '${FIELD}'"],
+    ] as const) {
+      const [rc, report, proc] = await fx.probe(fx.writeAdapter(makeAdapter(fx.app.baseUrl, overrides)), { env: { FIELD: value } });
+      assertEqual(rc, 3);
+      assertIn(shown, at(report, "error"));
+      assertNotIn(value, dumps(at(report, "problems")) + proc.stderr);
+    }
+  });
+
   test("test_a_converted_json_wrapper_is_accepted", async () => {
     const adapter = makeAdapter(fx.app.baseUrl, { invocation: { response_body: '{"reply": "<answer>"}' } });
     const path = fx.writeAdapter({ adapter, cases: [] }, "converted.json");

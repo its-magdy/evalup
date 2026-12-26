@@ -2,13 +2,16 @@
 // never sees the request's headers, and its reply is never read as the app's. (urllib, which _pyhttp ports, follows
 // one anywhere with every header but Content-*.)
 import { beforeEach, describe, expect, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 import { JaegerError, fetch as jaegerFetch } from "../scripts/_jaeger.ts";
-import { type PyDict, dumps } from "../scripts/_pyjson.ts";
+import { PyDict, dumps, loads } from "../scripts/_pyjson.ts";
 import { HTTPError, type Redirect, Request, sameOrigin, urlopen } from "../scripts/_pyhttp.ts";
+import { refusedRedirect } from "../scripts/run_cases.ts";
 import { getIn, setIn } from "./fixtures/lane1-util.ts";
-import { useCleanups } from "./support/proc.ts";
-import { FakeApp, makeCase, makePlan, pd, runnerFixture } from "./support/runner.ts";
+import { cli, run, useCleanups } from "./support/proc.ts";
+import { FakeApp, RUNNER, makeAdapter, makeCase, makePlan, pd, runnerFixture } from "./support/runner.ts";
 
 const cleanups = useCleanups();
 let other: FakeApp;
@@ -85,7 +88,7 @@ describe("a run", () => {
   // GET / is the undeclared health check, /health a declared one.
   const fx = runnerFixture((path) => {
     if (path === "/api/chat/ask") return [302, pd({}), pd({ Location: away }) as PyDict<string>];
-    if (path === "/to-login") return [307, pd({}), pd({ Location: loginPath }) as PyDict<string>];
+    if (path.endsWith("/to-login")) return [307, pd({}), pd({ Location: loginPath }) as PyDict<string>];
     if (path.endsWith("/moved")) return [307, pd({}), pd({ Location: `${path}/on` }) as PyDict<string>];
     if (path === "/health") return [301, pd({}), pd({ Location: `${other.baseUrl}/health` }) as PyDict<string>];
     return [200, pd({ message: "ok, mine" }), {}];
@@ -154,6 +157,61 @@ describe("a run", () => {
       expect([path, rc, (proc.stdout + proc.stderr).includes("s3cret")]).toEqual([path, 3, false]);
       expect(getIn(payload, "error") as string).toContain("returned 307, expected one of [200]: it redirects the POST to another path");
     }
+  });
+
+  test("a health check's method and path from ${REF}s stay out of its redirect message", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    setIn(plan, "adapter", "invocation", "health_check", pd({ method: "${VERB}", path: "/${WHERE}", expect_status: [200] }));
+    loginPath = "/s3cret-page";
+    const [rc, payload, proc] = await fx.invoke(plan, { env: { VERB: "post", WHERE: "to-login" } });
+    expect([rc, /s3cret|to-login|POST/.test(proc.stdout + proc.stderr)]).toEqual([3, false]);
+    expect(getIn(payload, "error") as string).toContain("it redirects the ${VERB} to another path");
+  });
+
+  test("a base_url from a ${REF} stays out of a refused redirect", async () => {
+    const plan = makePlan(fx.state, "${API_BASE}");
+    setIn(plan, "adapter", "invocation", "health_check", pd({ method: "POST", path: "/to-login", expect_status: [200] }));
+    loginPath = "/elsewhere";
+    const [rc, payload, proc] = await fx.invoke(plan, { env: { API_BASE: fx.app.baseUrl } });
+    expect([rc, (proc.stdout + proc.stderr).includes("127.0.0.1")]).toEqual([3, false]);
+    expect(getIn(payload, "error") as string).toContain("health check POST ${API_BASE}/to-login returned 307");
+    // Another scheme of the same host, and another host, which is the app's own answer.
+    const row = (url: string): PyDict<unknown>[] => [new PyDict<unknown>([["method", "POST"], ["url", url], ["followed", false]])];
+    expect(refusedRedirect(row("https://App.example"), false, null, "app.example")).toContain("another address of the same site (not shown)");
+    expect(refusedRedirect(row("https://login.example"), false, null, "app.example")).toContain("it redirects to https://login.example,");
+    expect(refusedRedirect(row("https://www.app.example"), false, null, "app.example")).toContain("same site (not shown)");
+    expect(refusedRedirect(row("https://app.example"), false, null, "www.app.example")).toContain("same site (not shown)");
+    // A user id of 1, put back into the recorded host.
+    expect(refusedRedirect(row("http://${USER_ID}27.0.0.${USER_ID}:8080"), false, null, "127.0.0.1")).toContain("same site (not shown)");
+    // Its IPv6 form, and a target that is no valid URL, which an app can send.
+    expect(refusedRedirect(row("https://[::1]"), false, null, "::1")).toContain("of the same site (not shown)");
+    expect(refusedRedirect(row("http://login.example:99999"), false, null, "app.example")).toContain("http://login.example:99999");
+  });
+
+  test("a redirect shows no part of a base_url path from a ${REF}, and one under it is still named", async () => {
+    for (const [to, shown] of [["/tenant9/login", "to another path on the same host"], ["/tenant9/v1/login", "to http://HOST/${TENANT}/login"]] as const) {
+      const plan = makePlan(fx.state, `${fx.app.baseUrl}/\${TENANT}`);
+      setIn(plan, "adapter", "invocation", "auth", pd({ type: "none" })); // a login hides every path
+      setIn(plan, "adapter", "invocation", "health_check", pd({ method: "POST", path: "/to-login", expect_status: [200] }));
+      loginPath = to;
+      const [rc, payload, proc] = await fx.invoke(plan, { env: { TENANT: "tenant9/v1" } });
+      expect([rc, (proc.stdout + proc.stderr).includes("tenant9")]).toEqual([3, false]);
+      expect(getIn(payload, "error") as string).toContain(shown.replace("http://HOST", fx.app.baseUrl));
+    }
+  });
+
+  test("the probe's redirect message leaves out a base_url from a ${REF}", async () => {
+    const adapter = makeAdapter("${API_BASE}", { invocation: { endpoint: "POST /to-login" } });
+    mkdirSync(fx.state, { recursive: true });
+    const path = join(fx.state, "adapter.yaml");
+    writeFileSync(path, dumps(adapter));
+    loginPath = "/elsewhere";
+    // The redirect holds a part of the value only: its scheme, host and port.
+    const proc = await run([...cli(RUNNER), "--probe", "--adapter", path, "--message", "hi"],
+      { env: { API_BASE: `${fx.app.baseUrl}/v1`, EVAL_USER_ID: "user-one", EVALUP_TRUST_ADAPTER: "1" } });
+    expect(proc.code).toBe(3);
+    const error = getIn(loads(proc.stdout), "error") as string;
+    expect([error.includes("it redirects the POST to another path"), error.includes("127.0.0.1")]).toEqual([true, false]);
   });
 
   test("a health check's redirect message names the variable, not its value", async () => {

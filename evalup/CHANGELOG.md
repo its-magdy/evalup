@@ -230,6 +230,13 @@ says when a release bumps it.
   new runs: `score-cost` counts that repeat's tokens in `cost.all_repeats` (a
   NaN token count makes it `unpriced`), and a simulated conversation's review
   shows its pending action. Files already on disk are not rewritten.
+- **A pre-flight error no longer prints the value behind a `${REF}`.** As for
+  `endpoint` below, but for the other fields it quotes: `mode`, `base_url`,
+  `response_format`, `sse.protocol`, `health_check`, `conversation` and
+  `traces`, and for a failed health check or trace-store query, whose error
+  could quote the URL. A wrong value written in the adapter itself is still
+  quoted. With a `${REF}` in `base_url`, `headers` or the check's `method` or
+  `path`, a value no request can carry now ends a run with exit 3, not 1.
 - **A malformed `invocation.endpoint` is quoted as the adapter writes it.**
   When the endpoint came from a `${REF}` and its value was not
   `<METHOD> /<path>`, the error printed the value, so it could reach a CI log.
