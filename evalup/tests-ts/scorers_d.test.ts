@@ -676,6 +676,15 @@ describe("TestScoreAnswerRobustness", () => {
     assertEqual([rc, at(out, "verdict")], [0, "fail"]);
   });
 
+  test("true is not a schema integer", async () => {
+    // #327: the ported type check for "integer" accepts a bool, as Python's isinstance does; validateSchema refuses it.
+    const expect = fx.writeJson("e.json", { format: { json_schema: { properties: { n: { type: "integer" } } } } });
+    for (const [text, verdict] of [['{"n": 1}', "pass"], ['{"n": true}', "fail"]] as const) {
+      const [rc, out, err] = await runScript("score_answer.py", answer(text), expect);
+      assertEqual([rc, at(out, "verdict")], [0, verdict], `${text} ${err}`);
+    }
+  });
+
   test("test_unquoted_number_entry_is_coerced_not_crash", async () => {
     const [rc, out, err] = await runScript("score_answer.py", answer("your total is 42 dollars"),
       fx.writeJson("e.json", { answer: { must_contain: [42] } }));
@@ -1123,6 +1132,16 @@ describe("TestScoreExecution", () => {
     const expected = [{ role: "nurse" }, { role: "doctor" }];
     const actual = [{ role: "doctor" }, { role: "nurse" }];
     const [, out] = await score({ rows: actual }, { result: { rows: expected, ordered: true } });
+    assertEqual(at(out, "verdict"), "fail");
+  });
+
+  test("ordered rows with an extra trailing row fail", async () => {
+    // #327: every expected row matches in its place, so only the length tells the two apart.
+    const expected = [{ role: "nurse" }, { role: "doctor" }];
+    const spec = { result: { rows: expected, ordered: true } };
+    let [, out] = await score({ rows: expected }, spec);
+    assertEqual(at(out, "verdict"), "pass");
+    [, out] = await score({ rows: [...expected, { role: "porter" }] }, spec);
     assertEqual(at(out, "verdict"), "fail");
   });
 
