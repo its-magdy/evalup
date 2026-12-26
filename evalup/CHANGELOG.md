@@ -25,6 +25,14 @@ says when a release bumps it.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Non-text `environment.kind` is refused at pre-flight (exit 3)** (#333).
+  Values such as `5`, `0`, `false`, `[]`, or `{}` now fail before any request
+  is sent with a message naming `environment.kind` and the accepted values
+  (`seeded-staging`, `mocked`, `live-readonly`), including when `never-live`
+  tools are listed.
+
 ### Changed
 
 - **A keep no longer ignores the cases an edit broke** (#300). An app's 5xx is
