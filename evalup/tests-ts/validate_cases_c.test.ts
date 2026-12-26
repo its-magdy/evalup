@@ -1543,6 +1543,9 @@ describe("TestConversationRubricPin", () => {
               const said = msgOf(found[1] as PyDict);
               assertIn(n === 1 ? "1 sealed holdout case (ids withheld, #158) pins " :
                 "2 sealed holdout cases (ids withheld, #158) pin ", said);
+              const ends = { rubric_missing: ["leaves it unjudged", "leaves them unjudged"],
+                rubric_pin_stale: ["it can never be calibrated -- re-pin it", "they can never be calibrated -- re-pin them"] };
+              assertTrue(said.endsWith(ends[code as keyof typeof ends][n - 1] as string), said);
               for (const secret of [...SEALED, rubric, "v9"]) assertNotIn(secret, said);
             }
           }

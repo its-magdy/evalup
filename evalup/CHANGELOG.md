@@ -114,9 +114,9 @@ says when a release bumps it.
   `rubric_missing` and `rubric_pin_stale` printed a holdout case's id and pin;
   each is now one count for all the sealed cases, and `--strict` still fails on
   it. A case with `split: holdout` written as text, not a list, is now treated
-  as sealed in these and the other warnings that withhold a sealed case's
-  details. The file is still refused, and `bad_split` names the case so you can
-  fix it.
+  as sealed here and in every other finding, and the traceability summary, that
+  withholds a sealed case's details. The file is still refused, and `bad_split`
+  names the case so you can fix it.
 - **Each case's `trace.json` holds its own trace, not a copy of the whole
   `otlp-file` store** (part of #327). A 43 MB store made a 5-case run 212 MB.
   The spans, their resource and their scope are kept, so no verdict changes;
