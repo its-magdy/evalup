@@ -77,8 +77,8 @@ invocation:
     role: X-Role-Id                       # them rather than score the wrong persona
     user: X-User-Id                       # (the adapter's default identity).
 
-  health_check:                           # optional. Pre-flight's one trivial call.
-    method: GET                           # Undeclared -> GET base_url, and ANY response
+  health_check:                           # optional. Pre-flight's one call, with `auth`.
+    method: GET                           # Undeclared -> GET base_url, no `auth`; ANY reply
     path: /healthz                        # (including 404) counts as "the host is up".
     expect_status: [200]                  # REQUIRED when traces are queryable: a call
                                           # the app TRACES (its response carries the

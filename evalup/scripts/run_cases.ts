@@ -1273,6 +1273,19 @@ export function staticHeaders(adapter: Dict): PyDict<unknown, PyKey> {
   return dictOf(orDict(aget(orDict(get(adapter, "invocation")), "headers")));
 }
 
+/** The headers invocation.auth stands for, {} for none. */
+function authHeaders(adapter: Dict, authValues: PyDict<string>): PyDict<unknown, PyKey> {
+  const auth = orDict(aget(get(adapter, "invocation", emptyDict()), "auth"));
+  if (pyEq(aget(auth, "type"), "headers")) return dictOf(orDict(aget(auth, "headers")));
+  const headers = new PyDict<unknown, PyKey>();
+  if (pyEq(aget(auth, "type"), "bearer")) {
+    headers.set("Authorization", `Bearer ${sub(authValues, "bearer") as string}`);
+  } else if (pyEq(aget(auth, "type"), "cookie")) {
+    headers.set("Cookie", sub(authValues, "cookie"));
+  }
+  return headers;
+}
+
 /** build_headers: request headers. */
 export function buildHeaders(adapter: Dict, case_: Dict, identityMap: unknown, authValues: PyDict<string>,
 ): PyDict<unknown, PyKey> {
@@ -1280,14 +1293,7 @@ export function buildHeaders(adapter: Dict, case_: Dict, identityMap: unknown, a
   if (pyEq(aget(invocation, "mode"), "exec")) return new PyDict<unknown, PyKey>();
   const headers = new PyDict<unknown, PyKey>([["Content-Type", "application/json"]]);
   dictUpdate(headers, staticHeaders(adapter));
-  const auth = orDict(aget(invocation, "auth"));
-  if (pyEq(aget(auth, "type"), "headers")) {
-    dictUpdate(headers, orDict(aget(auth, "headers")));
-  } else if (pyEq(aget(auth, "type"), "bearer")) {
-    headers.set("Authorization", `Bearer ${sub(authValues, "bearer") as string}`);
-  } else if (pyEq(aget(auth, "type"), "cookie")) {
-    headers.set("Cookie", sub(authValues, "cookie"));
-  }
+  dictUpdate(headers, authHeaders(adapter, authValues));
   const identity = get(case_, "identity");
   if (isDict(identity)) {
     for (const [key, value] of items(identity)) {
@@ -2602,22 +2608,32 @@ export class Runner {
       url = sub(inv, "base_url") as string;
       expectStatus = [];
     }
+    // Only a declared check is a call the app answers as it answers a case; GET base_url asks if the host is up (#327).
+    const login = isDict(declared) ? authHeaders(this.adapter, this.authValues) : new PyDict<unknown, PyKey>();
     const headers = staticHeaders(this.adapter);
+    dictUpdate(headers, login);
     const shown = unresolve(url, this.sentRefs);
+    // The app's redirect or status line can repeat a header. A shorter value would rewrite the message's own text.
+    const secrets = probeRedactions(sub(this.plan, "adapter") as Dict)
+      .filter(([value]) => cpLen(value) >= PROBE_SCRUB_MIN_LEN);
+    const clean = (text: string): string => scrub(unresolve(text, this.sentRefs), secrets) as string;
     let result: Obj;
     try {
       result = await this.paced(() => sendHttp(url, method, headers, null, this.timeout(),
         get(this.execution, "insecure_tls"), this.sse));
     } catch (e) {
-      if (e instanceof TransportError) {
-        preflightFail(`health check ${method} ${shown} failed: ` + unresolve(e.message, this.sentRefs));
+      if (e instanceof TransportError) preflightFail(`health check ${method} ${shown} failed: ` + clean(e.message));
+      // A login no header can carry. The exception quotes it, escaped in ways clean() does not know, so it is not shown.
+      if (login.size > 0 && !endsTheRun(e)) {
+        preflightFail(`health check ${method} ${shown} could not be sent (${(e as Error).name}): each value of ` +
+          "invocation.auth must be text with no line break and no character outside Latin-1");
       }
       throw e;
     }
     if (truthy(expectStatus) && !pyIn(result.get("status"), expectStatus)) {
       const why = refusedRedirect(get(result, "redirects"));
       preflightFail(`health check ${method} ${shown} returned ${pyStr(result.get("status"))}, expected one of ` +
-        pyStr(expectStatus) + (why ? `: ${unresolve(why, this.sentRefs)}` : ""));
+        pyStr(expectStatus) + (why ? `: ${clean(unquote(why))}` : ""));
     }
     return new PyDict<unknown>([["ok", true], ["detail", `${method} ${pyStr(result.get("status"))}`],
       ["trace_id", this.readTraceId(result)]]);

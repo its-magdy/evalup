@@ -63,7 +63,7 @@ traces:
   correlation: traceparent-echo      # or response-field:<name>; never none
   completeness: { quiescence_ms: 6000, max_wait_s: 30 }  # above the exporter's flush delay
 invocation:
-  health_check: { method: POST, path: /api/chat, expect_status: [403] }  # any call the app traces
+  health_check: { method: POST, path: /api/chat, expect_status: [400] }  # any call the app traces; sent with `auth`, no body
 ```
 
 - **API.** api_v3's HTTP gateway, `GET <location>/api/v3/traces/<trace id>`

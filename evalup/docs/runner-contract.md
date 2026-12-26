@@ -346,11 +346,11 @@ beyond the health check.
      headers; the manifest adds `invocation.exec: {argv, cwd, env}` (env
      NAMES only).
 3. **Health check**: one trivial request through the adapter. With no declared
-   `invocation.health_check`, this is a `GET` of `base_url` and **any** response
-   counts as reachable — including a 404. A transport failure or timeout
-   is exit 3. An adapter that wants a real check declares
-   `invocation.health_check: {method, path, expect_status: [...]}`, and a
-   status outside `expect_status` is exit 3. In `exec` mode the health
+   `invocation.health_check`, this is a `GET` of `base_url` without `auth`; **any**
+   response counts as reachable — even a 404. A transport failure or timeout
+   is exit 3. A real check is declared,
+   `invocation.health_check: {method, path, expect_status: [...]}`, and carries
+   `auth`; a status outside `expect_status` is exit 3. In `exec` mode the health
    check is that `exec.cwd` and the command resolve, with nothing billed.
 4. **Trace branch**, off `adapter.traces`. The queryable set is
    **`otlp-file` and `jaeger`**; `tempo` and `clickhouse` exit 3, never

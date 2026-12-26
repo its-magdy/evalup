@@ -129,6 +129,28 @@ describe("a run", () => {
     expect(fx.app.calls.map((c) => c.path)).toEqual(["/health"]);
   });
 
+  test("a declared health check's login never reaches another host (#327)", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    setIn(plan, "adapter", "invocation", "auth", pd({ type: "bearer", token_env: "APP_LOGIN" }));
+    setIn(plan, "adapter", "invocation", "health_check", pd({ method: "GET", path: "/health", expect_status: [200] }));
+    const [rc, , proc] = await fx.invoke(plan, { env: { APP_LOGIN: "tok-s3cret" } });
+    expect([rc, (proc.stdout + proc.stderr).includes("tok-s3cret")]).toEqual([3, false]);
+    expect(fx.app.calls.map((c) => [c.path, new Map([...c.headers]).get("Authorization")])).toEqual([["/health", "Bearer tok-s3cret"]]);
+    expect(other.calls).toEqual([]);
+  });
+
+  test("a redirect that repeats the health check's login is reported without it (#327)", async () => {
+    for (const secret of ["tok-s3cret", "tok s3cret"]) {
+      const plan = makePlan(fx.state, fx.app.baseUrl);
+      setIn(plan, "adapter", "invocation", "auth", pd({ type: "bearer", token_env: "APP_LOGIN" }));
+      setIn(plan, "adapter", "invocation", "health_check",
+        pd({ method: "POST", path: `/${encodeURIComponent(secret)}/moved`, expect_status: [200] }));
+      const [rc, payload] = await fx.invoke(plan, { env: { APP_LOGIN: secret } });
+      expect(rc).toBe(3);
+      expect(getIn(payload, "error") as string).toContain("it redirects the POST to " + `${fx.app.baseUrl}/\${APP_LOGIN}/moved/on`);
+    }
+  });
+
   test("a health check's redirect message names the variable, not its value", async () => {
     const plan = makePlan(fx.state, fx.app.baseUrl);
     setIn(plan, "adapter", "invocation", "base_url", `${fx.app.baseUrl}/\${APP_KEY}`);
