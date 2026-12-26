@@ -12,6 +12,7 @@ import { pathToFileURL } from "node:url";
 
 import { type JsonValue, PyDict, dumps, float, loads } from "../scripts/_pyjson.ts";
 import { pyRepr } from "../scripts/_pystr.ts";
+import { withoutUrl } from "../scripts/run_cases.ts";
 import {
   filesUnder, healthOnly, nowS, pathsUnder, readLenient, stamp, tsConst,
 } from "./fixtures/lane1-run_cases.ts";
@@ -592,6 +593,178 @@ describe("TestPreflight", () => {
     const [rc, , proc] = await fx.invoke(plan, { env: { CHAT_ENDPOINT: "POST /api/chat/ask" } });
     assertEqual(rc, 0, proc.stdout + proc.stderr);
     assertGreater(fx.app.calls.length, 0);
+  });
+
+  // The fields whose refusal quotes them: [the field, how a plan gets it, a word of the message].
+  const refused: [string, (plan: Plan, text: unknown) => void, string][] = [
+    ["mode", (p, v) => { setIn(p, "adapter", "invocation", "mode", v); }, "http and exec only"],
+    ["response_format", (p, v) => { setIn(p, "adapter", "invocation", "response_format", v); }, "must be json or sse"],
+    ["sse.protocol", (p, v) => {
+      setIn(p, "adapter", "invocation", "response_format", "sse");
+      setIn(p, "adapter", "invocation", "sse", { protocol: v });
+    }, "invocation.sse.protocol must be one of"],
+    ["health_check.path", (p, v) => { setIn(p, "adapter", "invocation", "health_check", { path: v }); }, 'must start with "/"'],
+    ["conversation.style", (p, v) => { setIn(p, "adapter", "invocation", "conversation", { style: v }); }, "style must be one of"],
+    ["conversation.memory", (p, v) => { setIn(p, "adapter", "invocation", "conversation", { style: "client-id", memory: v }); },
+      "memory must be one of"],
+    ["conversation.turn_delay_s", (p, v) => {
+      setIn(p, "adapter", "invocation", "conversation", { style: "client-id", turn_delay_s: v });
+    }, "turn_delay_s must be a number"],
+    ["conversation.session_from", (p, v) => {
+      setIn(p, "adapter", "invocation", "conversation", { style: "server-id", session_from: v });
+    }, "session_from must name exactly one"],
+    ["traces.source", (p, v) => { setIn(p, "adapter", "traces", "source", v); }, "traces.source must be one of"],
+  ];
+
+  for (const [field, set, message] of refused) {
+    test(`a wrong ${field} from a \${REF} names the variable, never its value; a literal one is quoted`, async () => {
+      // A run and its dry run, with the variable; then the same text in the adapter itself.
+      for (const [i, text] of ["${FIELD}", "${FIELD}", "tok-s3cret"].entries()) {
+        const plan = makePlan(fx.state, fx.app.baseUrl);
+        set(plan, text);
+        const [rc, payload, proc] = await fx.invoke(plan, { extraArgv: i === 1 ? ["--dry-run"] : [], env: { FIELD: "tok-s3cret" } });
+        assertEqual(rc, 3, proc.stdout + proc.stderr);
+        const error = getIn(payload, "error") as string;
+        assertIn(message, error);
+        if (i < 2) {
+          assertIn("'${FIELD}' after its environment variables are filled in (their values are not shown)", error);
+          assertNotIn("tok-s3cret", proc.stdout + proc.stderr);
+        } else {
+          assertIn("'tok-s3cret'", error);
+          assertNotIn("not shown", error);
+        }
+      }
+      // No case was sent: traces.source is read after the check that the host is up.
+      assertEqual(fx.app.calls.filter((c) => c.path !== "/"), []);
+    });
+  }
+
+  test("conversation.history's preset and tools from a ${REF} are refused without the value", async () => {
+    await subTests(([key]) => key, [["preset", "ag-ui|openai"], ["tools", "text-only|carried"]] as const, async ([key, allowed]) => {
+      const plan = makePlan(fx.state, fx.app.baseUrl);
+      setIn(plan, "adapter", "invocation", "request_body", '{"messages": "<history>"}');
+      setIn(plan, "adapter", "invocation", "conversation", { style: "none", history: { preset: "openai", [key]: "${FIELD}" } });
+      const [rc, payload, proc] = await fx.invoke(plan, { env: { FIELD: "tok-s3cret" } });
+      assertEqual(rc, 3);
+      assertIn(`history.${key} must be one of ${allowed}, got '\${FIELD}'`, getIn(payload, "error"));
+      assertNotIn("tok-s3cret", proc.stdout + proc.stderr);
+    });
+  });
+
+  test("a base_url's scheme is named only when the adapter spells it out", async () => {
+    const cases = [
+      ["${API_BASE}", "tok-s3cret:pw", "it holds ${API_BASE}, whose value is not shown"],
+      ["${API_BASE}://h", "tok-s3cret", "it holds ${API_BASE}, whose value is not shown"],
+      ["ftp://${API_BASE}", "tok-s3cret", "its scheme is 'ftp'"], ["ftp://h", "tok-s3cret", "its scheme is 'ftp'"],
+    ] as const;
+    await subTests(([written]) => written, cases, async ([written, value, why]) => {
+      const plan = makePlan(fx.state, fx.app.baseUrl);
+      setIn(plan, "adapter", "invocation", "base_url", written);
+      const [rc, payload, proc] = await fx.invoke(plan, { env: { API_BASE: value } });
+      assertEqual(rc, 3);
+      assertEqual(getIn(payload, "error"), `adapter.invocation.base_url must be an http:// or https:// URL (${why})`);
+      assertNotIn("tok-s3cret", proc.stdout + proc.stderr);
+    });
+  });
+
+  test("a health check that fails names its ${REF}s, not their values", async () => {
+    const base = fx.app.baseUrl;
+    // [base_url, health_check, FIELD, the error's start]: a refused status, a method no request can carry, a URL
+    // http.client refuses (it quotes the URL), and a port that is part of the value.
+    const cases: [string, Record<string, unknown>, string, string][] = [
+      [base, { path: "/me?key=${FIELD}", expect_status: [204] }, "tok-s3cret",
+        `health check GET ${base}/me?key=\${FIELD} returned 200, expected one of [204]`],
+      [base, { path: "/me", expect_status: ["${FIELD}"] }, "tok-s3cret",
+        `health check GET ${base}/me returned 200, expected one of ['\${FIELD}'] after`],
+      [base, { path: "/me", method: "${FIELD}" }, "tok-s3cret\n", `health check \${FIELD} ${base}/me could not be sent`],
+      [base, { path: "/${FIELD}" }, "tok-s3cret x", `health check GET ${base}/\${FIELD} failed: InvalidURL (its text quotes the URL, which is not shown)`],
+      ["${FIELD}", { path: "/me" }, "http://h:tok-s3cret", "health check GET ${FIELD}/me failed: InvalidURL (its text quotes the URL, which is not shown)"],
+      ["${FIELD}", { path: "/me" }, "http://h\u00e9s3cret", "health check GET ${FIELD}/me failed: "],
+      [base, { path: "/a b" }, "x", `health check GET ${base}/a b failed: InvalidURL: URL can't contain control characters. '/a b'`],
+    ];
+    await subTests(([, check]) => JSON.stringify(check), cases, async ([baseUrl, check, value, start]) => {
+      const plan = makePlan(fx.state, baseUrl);
+      setIn(plan, "adapter", "invocation", "health_check", check);
+      const [rc, payload, proc] = await fx.invoke(plan, { env: { FIELD: value } });
+      assertEqual(rc, 3, proc.stdout + proc.stderr);
+      assertEqual((getIn(payload, "error") as string).slice(0, start.length), start);
+      assertNotIn("s3cret", (proc.stdout + proc.stderr).toLowerCase());
+    });
+  });
+
+  test("a failed call's message loses the URL's parts only, and only for a ${REF}", () => {
+    const cert = "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: Hostname mismatch, certificate is not valid for 'h1.example'.";
+    const dns = "[Errno 8] nodename nor servname provided, or not known";
+    const cases: [string, string, string][] = [
+      [cert, "https://h1.example", "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: Hostname mismatch, certificate is " +
+        "not valid for the URL's host (not shown)"],
+      [dns, "http://name", dns], ["[Errno -2] Name or service not known", "http://service", "[Errno -2] Name or service not known"],
+      ["timed out after 5s: the app had not answered in that time", "http://app:3000", "timed out after 5s: the app had not answered in that time"],
+      ["RemoteDisconnected: the end closed", "http://h1.example", "RemoteDisconnected: the end closed"],
+      ["query service answered HTTP 307, a redirect to https://h1.example, which evalup does not follow", "http://h1.example:1/k",
+        "query service answered HTTP 307 (its text quotes the URL, which is not shown)"],
+    ];
+    for (const [message, url, want] of cases) {
+      assertEqual(withoutUrl(message, "${API_BASE}", url), want);
+      assertEqual(withoutUrl(message, url, url), message);
+    }
+  });
+
+  test("a base_url no URL parser takes, from a ${REF}, is exit 3 without its value", async () => {
+    const plan = makePlan(fx.state, "${API_BASE}");
+    const [rc, payload, proc] = await fx.invoke(plan, { env: { API_BASE: "http://s3cret\u2100.com" } });
+    assertEqual(rc, 3);
+    assertEqual(getIn(payload, "error"),
+      "adapter.invocation.base_url is not a valid URL (it holds ${API_BASE}, whose value is not shown)");
+    assertNotIn("s3cret", proc.stdout + proc.stderr);
+  });
+
+  test("a health_check that is no mapping is still ignored", async () => {
+    await subTests((v) => JSON.stringify(v), [true, "abc", 5, [1]], async (declared) => {
+      const plan = makePlan(fx.state, fx.app.baseUrl);
+      setIn(plan, "adapter", "invocation", "health_check", declared);
+      const [rc, , proc] = await fx.invoke(plan, { out: join(fx.tmp, JSON.stringify(declared).replaceAll(/\W/g, ""), RUN_ID) });
+      assertEqual(rc, 0, proc.stdout + proc.stderr);
+    });
+  });
+
+  test("a trace store's location from a ${REF} is never shown filled in", async () => {
+    // A path http.client refuses, a host IDNA refuses, and a location that is a list.
+    const cases = [[`${fx.app.baseUrl}/\${FIELD}`, "tok-s3cret x"], ["${FIELD}", "http://h\u00e9s3cret"], [["${FIELD}"], "tok-s3cret"]] as const;
+    await subTests(([location]) => JSON.stringify(location), cases, async ([location, value]) => {
+      const plan = makePlan(fx.state, fx.app.baseUrl);
+      setIn(plan, "adapter", "invocation", "health_check", { path: "/me" });
+      setIn(plan, "adapter", "traces", { source: "jaeger", convention: "gen_ai", correlation: "response-field:message", location });
+      const [rc, payload, proc] = await fx.invoke(plan, { env: { FIELD: value } });
+      assertEqual(rc, 3, proc.stdout + proc.stderr);
+      assertIn("${FIELD}", getIn(payload, "error"));
+      assertNotIn("s3cret", proc.stdout + proc.stderr);
+    });
+  });
+
+  test("an unjoinable traces.correlation from a ${REF} is refused without its value", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    const spans = join(fx.tmp, "spans.json");
+    writeFileSync(spans, "{}");
+    setIn(plan, "adapter", "traces", { source: "otlp-file", convention: "gen_ai", correlation: "response-field:${FIELD}",
+      location: spans });
+    const [rc, payload, proc] = await fx.invoke(plan, { env: { FIELD: "tok-s3cret" } });
+    assertEqual(rc, 3, proc.stdout + proc.stderr);
+    assertIn("correlation 'response-field:${FIELD}' after its environment variables", getIn(payload, "error"));
+    assertNotIn("tok-s3cret", proc.stdout + proc.stderr);
+  });
+
+  test("valid values from ${REF}s still run", async () => {
+    const plan = makePlan(fx.state, "${API_BASE}");
+    setIn(plan, "adapter", "invocation", "mode", "${MODE}");
+    setIn(plan, "adapter", "invocation", "response_format", "${FORMAT}");
+    setIn(plan, "adapter", "invocation", "health_check", { method: "${METHOD}", path: "${CHECK}", expect_status: [200] });
+    setIn(plan, "adapter", "invocation", "conversation", { style: "${STYLE}", memory: "${MEMORY}" });
+    setIn(plan, "adapter", "traces", "source", "${SOURCE}");
+    const [rc, , proc] = await fx.invoke(plan, { env: { API_BASE: fx.app.baseUrl, MODE: "http", FORMAT: "json", METHOD: "get",
+      CHECK: "/me", STYLE: "client-id", MEMORY: "session", SOURCE: "view-only" } });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(fx.app.calls.map((c) => c.path), ["/me", "/api/chat/ask"]);
   });
 
   test("test_base_url_must_be_http_or_https", async () => {

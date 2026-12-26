@@ -171,7 +171,7 @@ export function checkConfig(block: unknown, rawBlock: unknown, sse: unknown, jso
   if (unknown.length > 0) problems.push(`unknown key(s) in ${where}: ${joinStr(", ", unknown)}`);
   const tools = b.has("tools") ? b.get("tools") : TEXT_ONLY;
   if (!inTuple(TOOLS_MODES, tools)) {
-    problems.push(`${where}.tools must be one of ` + `${TOOLS_MODES.join("|")}, got ${pyRepr(tools)}`);
+    problems.push(`${where}.tools must be one of ` + `${TOOLS_MODES.join("|")}, got ${pyRepr(isDict(rawBlock) ? get(rawBlock as Dict, "tools", tools) : tools)}`);
   }
   if (strings(rawBlock).some((s) => ENV_REF_RE.search(s))) {
     problems.push(
@@ -190,7 +190,7 @@ export function checkConfig(block: unknown, rawBlock: unknown, sse: unknown, jso
   if (preset !== null) {
     // `preset not in PRESETS`: an unhashable preset raises TypeError, as in Python.
     if (!PRESETS.has(preset as string)) {
-      problems.push(`${where}.preset must be one of ` + `${keys(PRESETS).join("|")}, got ${pyRepr(preset)}`);
+      problems.push(`${where}.preset must be one of ` + `${keys(PRESETS).join("|")}, got ${pyRepr(isDict(rawBlock) ? get(rawBlock as Dict, "preset", preset) : preset)}`);
       return [null, problems];
     }
     source = PRESETS.get(preset as string) as unknown as Dict;

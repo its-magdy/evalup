@@ -106,6 +106,7 @@ import {
   type SSLContext,
   TimeoutError,
   URLError,
+  isValueError,
   insecureContext,
   isHTTPException,
   unquote,
@@ -1129,8 +1130,53 @@ export class TransportError extends Error {
   }
 }
 
-/** parse_endpoint: `endpoint: "POST /api/chat/ask"` -> ["POST", "/api/chat/ask"]. `written` is the endpoint as the
- * adapter has it: a message quotes that one, since a ${REF} in `invocation` is already its value. */
+const holdsRef = (written: unknown): boolean => adapterEnvNames(new PyDict([["x", written]])).length > 0;
+
+/** `value` as a pre-flight message quotes it. `written` is the same field as the adapter has it: with a ${REF} in it,
+ * `value` holds the variable's, so the message quotes `written`, which only names it. */
+function quoted(value: unknown, written: unknown): string {
+  if (!holdsRef(written)) return pyRepr(value);
+  return `${pyRepr(written)} after its environment variables are filled in (their values are not shown)`;
+}
+
+const CERT_HOST_RE = re.compile(String.raw`certificate is not valid for [\s\S]*`);
+const URL_ERROR_RE = re.compile("InvalidURL|non-ASCII host name");
+const STORE_TEXT_RE = re.compile("query service error|a redirect to ");
+const ERROR_NAME_RE = re.compile(String.raw`\[SSL: \w+\]|InvalidURL|query service (?:error|answered HTTP \d+)|\b\w+Error\b`);
+
+const hostOf = (url: unknown): string => {
+  try {
+    return lower(urlsplit(pyStr(url)).hostname ?? "");
+  } catch (e) {
+    if (isValueError(e)) return "";
+    throw e;
+  }
+};
+
+/** Does `text` name `host`, as a word: `name` is not in "nodename nor servname". */
+const namesHost = (text: string, host: string): boolean =>
+  host !== "" && re.compile(`(?<!\\w)${re.escape(host)}(?!\\w)`).search(lower(text)) !== null;
+
+/** A failed call's message without the URL it can quote, whole or in part (http.client's InvalidURL, a certificate's
+ * host), when the adapter writes that URL, `written`, with a ${REF}: no search for the variable finds a part. */
+export function withoutUrl(message: string, written: unknown, url: unknown): string {
+  if (!holdsRef(written)) return message;
+  const text = CERT_HOST_RE.sub("certificate is not valid for the URL's host (not shown)", message);
+  let path = "";
+  try {
+    path = lower(urlsplit(pyStr(url)).path);
+  } catch (e) {
+    if (!isValueError(e)) throw e;
+  }
+  // Only the store's own words and its redirect can hold the URL otherwise: evalup's and the system's never do, and a
+  // host named `app` or `service` is a word in some of them.
+  const quotes = URL_ERROR_RE.search(text) !== null || (STORE_TEXT_RE.search(text) !== null
+    && (namesHost(text, hostOf(url)) || (cpLen(path) >= PROBE_SCRUB_MIN_LEN && lower(text).includes(path))));
+  if (!quotes) return text;
+  return `${ERROR_NAME_RE.search(text)?.group(0) ?? "an error"} (its text quotes the URL, which is not shown)`;
+}
+
+/** parse_endpoint: `endpoint: "POST /api/chat/ask"` -> ["POST", "/api/chat/ask"]. `written`: see quoted. */
 export function parseEndpoint(invocation: Dict, written: unknown): [string, string] {
   const endpoint = get(invocation, "endpoint");
   if (!isStr(endpoint) || !strip(endpoint)) {
@@ -1139,9 +1185,7 @@ export function parseEndpoint(invocation: Dict, written: unknown): [string, stri
   }
   const parts = split(endpoint, null, 1);
   if (parts.length !== 2 || !(parts[1] as string).startsWith("/")) {
-    const filled = isStr(written) && ENV_REF_RE.search(written) !== null;
-    preflightFail(`adapter.invocation.endpoint must be "<METHOD> /<path>", got ${pyRepr(written)}` +
-      (filled ? " after its environment variables are filled in (their values are not shown)" : ""));
+    preflightFail(`adapter.invocation.endpoint must be "<METHOD> /<path>", got ${quoted(endpoint, written)}`);
   }
   const markers = REQUEST_PLACEHOLDERS.filter((marker) => (parts[1] as string).includes(marker));
   if (markers.length > 0) {
@@ -1447,14 +1491,14 @@ export function streamGap(body: unknown, answer = false): string | null {
 }
 
 /** response_tool_calls: traces.source: response -- [the tool-call list, null], or [null, why]. */
-export function responseToolCalls(body: unknown, path: unknown): [JsonValue[] | null, string | null] {
+export function responseToolCalls(body: unknown, path: unknown, written: unknown = path): [JsonValue[] | null, string | null] {
   if (!isDict(body)) return [null, "the response body is not a JSON object"];
   const gap = streamGap(body);
   if (gap) return [null, `${gap}, so its tool-call list may be incomplete`];
   const calls = dottedGet(body, path);
-  if (!isList(calls)) return [null, `no tool-call list at traces.tool_calls_path ${pyRepr(path)}`];
+  if (!isList(calls)) return [null, `no tool-call list at traces.tool_calls_path ${quoted(path, written)}`];
   if (!calls.every((call) => isDict(call))) {
-    return [null, `an entry at traces.tool_calls_path ${pyRepr(path)} is not an object`];
+    return [null, `an entry at traces.tool_calls_path ${quoted(path, written)} is not an object`];
   }
   return [calls, null];
 }
@@ -1491,21 +1535,30 @@ function redirectRows(redirects: readonly Redirect[]): [string, unknown][] {
 }
 
 /** What a message adds when the last redirect of a reply was not followed, or "". `hidePath` for a message nothing
- * scrubs: an app can redirect to a path that holds a session id or token, in a form no search for the login finds. */
-export function refusedRedirect(redirects: unknown, hidePath = false): string {
+ * scrubs: an app can redirect to a path that holds a session id or token, in a form no search for the login finds.
+ * `shownMethod` and `hideHost`: the method to name, and a host not to, when a ${REF} filled them in. */
+export function refusedRedirect(redirects: unknown, hidePath = false, shownMethod: string | null = null,
+  hideHost: string | null = null): string {
   const last = isList(redirects) ? (redirects.at(-1) as unknown as Obj | undefined) : undefined;
   if (last === undefined || last.get("followed") !== false) return "";
   const url = pyStr(last.get("url"));
+  const method = shownMethod ?? pyStr(last.get("method"));
   // Only a redirect within the app is recorded with its path (_pyhttp).
   if (url.split("/").length > 3) {
     if (hidePath) {
-      return `it redirects the ${pyStr(last.get("method"))} to another path on the same host (not shown: it can hold the ` +
-        "login), which evalup does not follow with this status or again";
+      return `it redirects the ${method} to another path on the same host (not shown: it can hold the login or a ` +
+        "variable's value), which evalup does not follow with this status or again";
     }
-    return `it redirects the ${pyStr(last.get("method"))} to ${url}, which evalup does not follow with this status or ` +
+    return `it redirects the ${method} to ${url}, which evalup does not follow with this status or ` +
       "again. If that is the endpoint, make it invocation.endpoint";
   }
-  return `it redirects to ${url}, which evalup does not follow: a redirect is followed only ` +
+  // `www.` and the bare name are one site: either holds a part of the other. A record has a short value put back as
+  // its ${REF} wherever it occurs, so a host with one in it can be any host.
+  const host = hostOf(url);
+  const sameSite = hideHost !== null && (url.includes("${") || (host !== ""
+    && (host === hideHost || host.endsWith(`.${hideHost}`) || hideHost.endsWith(`.${host}`))));
+  return `it redirects to ${sameSite ? "another address of the same site (not shown)" : url}, which evalup does ` +
+    `not follow: a redirect is followed only ` +
     "within the same scheme, host and port, so no credential leaves with it. If the app lives there, make that " +
     "invocation.base_url";
 }
@@ -2393,7 +2446,8 @@ export class Runner {
       preflightFail("invocation.mode: cli is reserved and not implemented; a command the runner starts per call is " +
         "invocation.mode: exec (adapter-contract.md)");
     } else {
-      preflightFail(`runner v1 implements invocation.mode: http and exec only (got: ${pyRepr(mode)})`);
+      preflightFail(`runner v1 implements invocation.mode: http and exec only (got: ` +
+        `${quoted(mode, this.written("invocation", "mode"))})`);
     }
     this.prepareConversation(invocation, mode);
     this.recordTemplate = unresolve(this.requestTemplate, this.sentRefs);
@@ -2422,23 +2476,55 @@ export class Runner {
     ]));
   }
 
+  /** The field at `path` as the adapter writes it, its ${REF}s not filled in; null where there is none. */
+  written(...path: string[]): unknown {
+    return path.reduce<unknown>((node, key) => (isDict(node) ? get(node as Dict, key) : null), sub(this.plan, "adapter"));
+  }
+
+  /** refusedRedirect. When a ${REF} is in base_url, its URL is shown only if it still starts with base_url as the
+   * adapter writes it: any other can hold a part of the value. A host the adapter spells out is not hidden. */
+  redirectNote(redirects: unknown, hidePath: boolean, shownMethod: string | null): string {
+    const note = unresolve(refusedRedirect(redirects, hidePath, shownMethod), this.sentRefs);
+    const written = this.written("invocation", "base_url");
+    if (!holdsRef(written) || note.includes(` to ${rstrip(pyStr(written), "/")}`)) return note;
+    const host = hostOf(aget(orDict(get(this.adapter, "invocation")), "base_url"));
+    const spelled = namesHost(pyStr(written), host);
+    return unresolve(refusedRedirect(redirects, true, shownMethod, spelled ? null : host), this.sentRefs);
+  }
+
+  /** withoutUrl, for the failure of a call to the endpoint; null stays. */
+  withoutUrl(error: unknown): unknown {
+    return isStr(error)
+      ? withoutUrl(error, [this.written("invocation", "base_url"), this.written("invocation", "endpoint")], this.url) : error;
+  }
+
   /** prepare_http. */
   prepareHttp(invocation: Dict): void {
     const base = get(invocation, "base_url");
     if (!isStr(base) || !base) preflightFail("adapter.invocation.base_url is required for invocation.mode: http");
-    const scheme = lower(urlsplit(base).scheme);
+    // The URL is never quoted: it can hold a login. A scheme the adapter spells out is no ${REF}'s value.
+    const written = pyStr(this.written("invocation", "base_url"));
+    const holds = `it holds ${adapterEnvNames([written]).map((n) => `\${${n}}`).join(", ")}, whose value is not shown`;
+    let scheme: string;
+    try {
+      scheme = lower(urlsplit(base).scheme);
+    } catch (e) {
+      if (!isValueError(e) || !holdsRef(written)) throw e;
+      preflightFail(`adapter.invocation.base_url is not a valid URL (${holds})`);
+    }
     if (!inSeq(scheme, ["http", "https"])) {
-      preflightFail(`adapter.invocation.base_url must be an http:// or https:// URL (its scheme is ${pyRepr(scheme)})`);
+      const why = !holdsRef(written) || lower(written).startsWith(`${scheme}:`) ? `its scheme is ${pyRepr(scheme)}` : holds;
+      preflightFail(`adapter.invocation.base_url must be an http:// or https:// URL (${why})`);
     }
     // A path is appended to base_url as text, so without a host of its own the path would name one.
     if (!urlsplit(base).netloc) preflightFail("adapter.invocation.base_url names no host");
     const health = get(invocation, "health_check");
     const healthPath = isDict(health) ? get(health, "path", "/") : "/";
     if (isStr(healthPath) && healthPath && !["/", "?"].includes(healthPath[0] as string)) {
-      preflightFail(`adapter.invocation.health_check.path must start with "/", got ${pyRepr(healthPath)}`);
+      preflightFail(`adapter.invocation.health_check.path must start with "/", got ` +
+        quoted(healthPath, this.written("invocation", "health_check", "path")));
     }
-    const written = get(sub(sub(this.plan, "adapter") as Dict, "invocation") as Dict, "endpoint");
-    const [method, path] = parseEndpoint(invocation, written);
+    const [method, path] = parseEndpoint(invocation, this.written("invocation", "endpoint"));
     this.method = method;
     this.url = rstrip(base, "/") + path;
     this.requestTemplate = loadBodyTemplate(invocation, "request_body");
@@ -2449,21 +2535,22 @@ export class Runner {
         `with ${pyRepr(ANSWER_MARKER)}, e.g. '{"message": "${ANSWER_MARKER}"}'`);
     }
     this.traceIdPath = findMarkerPath(responseTemplate, TRACE_ID_MARKER);
-    this.sse = Runner.prepareSse(invocation);
+    this.sse = this.prepareSse(invocation);
   }
 
   /** prepare_sse: invocation.response_format / invocation.sse, checked once. */
-  static prepareSse(invocation: Dict): Dict | null {
+  prepareSse(invocation: Dict): Dict | null {
     const fmt = get(invocation, "response_format", "json");
     if (!inSeq(fmt, ["json", "sse"])) {
-      preflightFail(`adapter.invocation.response_format must be json or sse (got: ${pyRepr(fmt)})`);
+      preflightFail(`adapter.invocation.response_format must be json or sse (got: ` +
+        `${quoted(fmt, this.written("invocation", "response_format"))})`);
     }
     const block = get(invocation, "sse");
     if (pyEq(fmt, "json")) {
       if (block !== null) preflightFail("adapter.invocation.sse is declared but response_format is not sse");
       return null;
     }
-    const problems = _sse.checkConfig(block);
+    const problems = _sse.checkConfig(block, (protocol) => quoted(protocol, this.written("invocation", "sse", "protocol")));
     if (problems.length > 0) preflightFail(problems.join("; "));
     return dictOf(block) as Dict;
   }
@@ -2544,11 +2631,12 @@ export class Runner {
     if (block === null) return;
     if (!isDict(block)) preflightFail(`${where} must be an object, got ${pyTypeName(block)}`);
     const b = block;
+    const got = (key: string): string => quoted(get(b, key), this.written("invocation", "conversation", key));
     const unknown = unknownKeys(b, CONVERSATION_KEYS);
     if (unknown.length > 0) preflightFail(`unknown key(s) in ${where}: ${unknown.join(", ")}`);
     const style = get(b, "style");
     if (!inSeq(style, CONVERSATION_STYLES)) {
-      preflightFail(`${where}.style must be one of ${CONVERSATION_STYLES.join("|")}, got ${pyRepr(style)}`);
+      preflightFail(`${where}.style must be one of ${CONVERSATION_STYLES.join("|")}, got ${got("style")}`);
     }
     if (pyEq(style, "none") && !declared) {
       preflightFail(`${where}.style: none is legal only beside history: without one, nothing would carry the ` +
@@ -2561,7 +2649,7 @@ export class Runner {
           || !keys(source).every((k) => k === "body" || k === "header")
           || !isStr(first) || !strip(first)) {
         preflightFail(`${where}.session_from must name exactly one of body: <dotted path> or header: <name> for ` +
-          `style: server-id, got ${pyRepr(source)}`);
+          `style: server-id, got ${got("session_from")}`);
       }
       if ((source).has("header") && !pyEq(mode, "http")) {
         preflightFail(`${where}.session_from.header needs invocation.mode: http; a ${pyStr(mode)} returns no headers`);
@@ -2580,11 +2668,11 @@ export class Runner {
     if (pyEq(style, "cookie") && !pyEq(mode, "http")) preflightFail(`${where}.style: cookie needs invocation.mode: http`);
     const delay = get(b, "turn_delay_s", 0);
     if (!isRealNumber(delay) || pyLess(delay, 0)) {
-      preflightFail(`${where}.turn_delay_s must be a number >= 0, got ${pyRepr(delay)}`);
+      preflightFail(`${where}.turn_delay_s must be a number >= 0, got ${got("turn_delay_s")}`);
     }
     const memory = get(b, "memory");
     if (memory !== null && !inSeq(memory, CONVERSATION_MEMORY)) {
-      preflightFail(`${where}.memory must be one of ${CONVERSATION_MEMORY.join("|")}, got ${pyRepr(memory)}`);
+      preflightFail(`${where}.memory must be one of ${CONVERSATION_MEMORY.join("|")}, got ${got("memory")}`);
     }
     this.conversation = new PyDict<unknown>([
       ["style", style], ["session_from", source], ["turn_delay_s", delay], ["memory", memory],
@@ -2628,7 +2716,13 @@ export class Runner {
     // Only a declared check is a call the app answers as it answers a case; GET base_url asks if the host is up (#327).
     const auth = orDict(aget(inv, "auth"));
     const signsIn = isDict(declared) && !inSeq(aget(auth, "type"), [null, "none"]);
-    const shown = unresolve(url, this.sentRefs);
+    const written = (key: string): unknown => this.written("invocation", "health_check", key);
+    const base = this.written("invocation", "base_url");
+    const writtenMethod = holdsRef(written("method")) ? pyStr(written("method")) : null;
+    const shownMethod = writtenMethod ?? method;
+    const shown = holdsRef(written("path"))
+      ? unresolve(rstrip(sub(inv, "base_url") as string, "/"), this.sentRefs) + pyStr(written("path"))
+      : unresolve(url, this.sentRefs);
     let result: Obj;
     try {
       const headers = staticHeaders(this.adapter);
@@ -2637,20 +2731,24 @@ export class Runner {
         get(this.execution, "insecure_tls"), this.sse));
     } catch (e) {
       if (e instanceof TransportError) {
-        preflightFail(`health check ${method} ${shown} failed: ` + unresolve(this.hideLogin(e.message), this.sentRefs));
+        const why = withoutUrl(e.message, [base, written("path")], url);
+        preflightFail(`health check ${shownMethod} ${shown} failed: ` + unresolve(this.hideLogin(why), this.sentRefs));
       }
-      // The exception can quote the login, escaped in ways hideLogin does not know, so only its name is shown.
-      if (signsIn && !endsTheRun(e)) {
-        preflightFail(`health check ${method} ${shown} could not be sent (${(e as Error).name}): check invocation.auth ` +
+      // The exception can quote the login, or a part of a ${REF}'s value, escaped in ways hideLogin does not know, so
+      // only its name is shown.
+      const filled = holdsRef([base, written("method"), written("path"), this.written("invocation", "headers")]);
+      if ((signsIn || filled) && !endsTheRun(e)) {
+        preflightFail(`health check ${shownMethod} ${shown} could not be sent (${(e as Error).name}): check invocation.auth ` +
           "and invocation.headers (each value is text with no line break and no character outside Latin-1), timeout_s, " +
           "and the check's method and path");
       }
       throw e;
     }
     if (truthy(expectStatus) && !pyIn(result.get("status"), expectStatus)) {
-      const why = refusedRedirect(get(result, "redirects"), signsIn);
-      preflightFail(`health check ${method} ${shown} returned ${pyStr(result.get("status"))}, expected one of ` +
-        pyStr(expectStatus) + (why ? `: ${unresolve(why, this.sentRefs)}` : ""));
+      const why = this.redirectNote(get(result, "redirects"), signsIn || holdsRef(written("path")), writtenMethod);
+      preflightFail(`health check ${shownMethod} ${shown} returned ${pyStr(result.get("status"))}, expected one of ` +
+        (holdsRef(written("expect_status")) ? quoted(expectStatus, written("expect_status")) : pyStr(expectStatus)) +
+        (why ? `: ${why}` : ""));
     }
     return new PyDict<unknown>([["ok", true], ["detail", `${method} ${pyStr(result.get("status"))}`],
       ["trace_id", this.readTraceId(result)]]);
@@ -2689,10 +2787,11 @@ export class Runner {
 
     if (inSeq(source, UNIMPLEMENTED_TRACE_SOURCES)) {
       preflightFail(`runner v1 queries traces.source: ${QUERYABLE_TRACE_SOURCES.join("|")} only (got: ` +
-        `${pyRepr(source)}); declare view-only to run trace-less instead`);
+        `${quoted(source, this.written("traces", "source"))}); declare view-only to run trace-less instead`);
     }
     if (unknownTraceSource(source)) {
-      preflightFail(`traces.source must be one of ${KNOWN_TRACE_SOURCES.join(" | ")} (got: ${pyRepr(source)})`);
+      preflightFail(`traces.source must be one of ${KNOWN_TRACE_SOURCES.join(" | ")} (got: ` +
+        `${quoted(source, this.written("traces", "source"))})`);
     }
 
     const traceless = inSeq(source, TRACELESS_TRACE_SOURCES) || !truthy(source)
@@ -2707,7 +2806,7 @@ export class Runner {
 
     const location = aget(traces, "location");
     const declared = aget(orDict(aget(orDict(get(this.plan, "adapter")), "traces")), "location");
-    const shown = isStr(declared) ? declared : location;
+    const shown = isStr(declared) || holdsRef(declared) ? declared : location;
     this.storeLocation = location;
     if (pyEq(source, JAEGER_TRACE_SOURCE)) {
       const problem = _jaeger.locationError(location);
@@ -2722,7 +2821,8 @@ export class Runner {
       return;
     }
     if (!truthy(health.get("trace_id"))) {
-      preflightFail(`traces are declared queryable with correlation ${pyRepr(correlation)}, but no trace id (a ` +
+      preflightFail(`traces are declared queryable with correlation ` +
+        `${quoted(correlation, this.written("traces", "correlation"))}, but no trace id (a ` +
         "non-empty string) came back from the health check; declare invocation.health_check as a real app call " +
         "so the join can be verified before spend");
     }
@@ -2732,8 +2832,9 @@ export class Runner {
         await jaegerFetch(location as string, traceId);
       } catch (e) {
         if (e instanceof _jaeger.JaegerError) {
-          preflightFail(`traces.source: jaeger at ${pyStr(shown)}: ${e.message} -- docs/traces-jaeger.md SS1 feeds ` +
-            "otlp-file from a store this cannot read");
+          const why = withoutUrl(e.message, declared, location);
+          preflightFail(`traces.source: jaeger at ${pyStr(shown)}: ${holdsRef(declared) ? this.hideLogin(why) : why} -- ` +
+            "docs/traces-jaeger.md SS1 feeds otlp-file from a store this cannot read");
         }
         throw e;
       }
@@ -2745,7 +2846,7 @@ export class Runner {
         : "";
       preflightFail(`health-check trace ${this.hideLogin(traceId)} did not arrive in ${pyStr(shown)} within ` +
         `traces.completeness.max_wait_s (${pyStr(this.maxWaitS())} s) -- traces are declared queryable but do ` +
-        `not join${this.lastStoreError()}${hint}`);
+        `not join${this.lastStoreError((e) => withoutUrl(e, declared, location))}${hint}`);
     }
     this.traceState.set("collected", true);
     this.traceState.set("location", shown);
@@ -2947,8 +3048,8 @@ export class Runner {
   }
 
   /** last_store_error. */
-  lastStoreError(): string {
-    return this.storeError ? ` (last query error: ${this.storeError})` : "";
+  lastStoreError(shown = (error: string): string => error): string {
+    return this.storeError ? ` (last query error: ${shown(this.storeError)})` : "";
   }
 
   /** wait_for_trace: pre-flight's join. */
@@ -6153,7 +6254,8 @@ export function scrub(node: unknown, redactions: readonly [string, string][], fr
 }
 
 /** probe_problems: why this response does not verify the adapter, or []. */
-export function probeProblems(response: Obj, toolCallsError: string | null, sse: unknown): string[] {
+export function probeProblems(response: Obj, toolCallsError: string | null, sse: unknown,
+  redirected = refusedRedirect(get(response, "redirects"))): string[] {
   const problems: string[] = [];
   if (sub(response, "error") !== null) {
     problems.push(`no usable response: ${pyStr(sub(response, "error"))}` +
@@ -6166,7 +6268,7 @@ export function probeProblems(response: Obj, toolCallsError: string | null, sse:
       "request. Declare the header it checks in invocation.headers (an Origin is scheme://host[:port], no path); a " +
       `run without it scores every case as this ${pyStr(status)}`);
   } else if (!(!pyLess(status, 200) && pyLess(status, 300)) && !appAnswered4xx(response)) {
-    problems.push(`HTTP ${pyStr(status)}: ` + (refusedRedirect(get(response, "redirects"))
+    problems.push(`HTTP ${pyStr(status)}: ` + (redirected
       || "the app did not accept the request (check auth, endpoint and request_body)"));
   }
   const gap = streamGap(sub(response, "body"));
@@ -6282,7 +6384,10 @@ export async function probeCommand(adapterPath: string, message: unknown, insecu
       await probePrint(probeReport(adapter, problems, [], payload), held.has("runner") ? adapter : new PyDict<JsonValue>());
       return e.code;
     }
-    await probePrint(probeReport(adapter, [`internal error: ${pyErrorText(e)}`], [], startOf()), adapter);
+    // An encoding error quotes one character of the text, too little for the scrub to know a value by.
+    const text = isValueError(e) && adapterEnvNames(adapter).length > 0
+      ? `${(e as Error).name} (its text can quote a variable's value, so it is not shown)` : pyErrorText(e);
+    await probePrint(probeReport(adapter, [`internal error: ${text}`], [], startOf()), adapter);
     return EXIT_INTERNAL;
   }
 }
@@ -6320,13 +6425,18 @@ export async function probeSend(adapter: Dict, adapterPath: string, message: str
   if (pyEq(sub(runner.traceState, "source"), RESPONSE_TRACE_SOURCE)) {
     traces.set("tool_calls_path", sub(runner.traceState, "tool_calls_path"));
     if (sub(response, "error") === null) {
-      [toolCalls, toolCallsError] = responseToolCalls(sub(response, "body"), sub(runner.traceState, "tool_calls_path"));
+      [toolCalls, toolCallsError] = responseToolCalls(sub(response, "body"), sub(runner.traceState, "tool_calls_path"),
+        runner.written("traces", "tool_calls_path"));
     }
   } else {
     traces.set("note", "tool calls are read from a response only with traces.source: response; a trace store is " +
       "not read by the probe");
   }
-  const problems = probeProblems(response, toolCallsError, runner.sse);
+  const fromRef = holdsRef(runner.written("invocation", "endpoint"));
+  const redirected = runner.redirectNote(get(response, "redirects"), fromRef, fromRef ? "request" : null);
+  const shownResponse = new PyDict<unknown>([...response]);
+  shownResponse.set("error", runner.withoutUrl(sub(response, "error")));
+  const problems = probeProblems(shownResponse, toolCallsError, runner.sse, redirected);
   if (historyCheck !== null && problems.length === 0 && !appAnswered4xx(response) && !truthy(historyCheck.get("ok"))) {
     problems.push("history check: " + pyStr(sub(historyCheck, "reason")));
   }
@@ -6470,7 +6580,7 @@ export async function probeHistory(runner: Runner, message: string): Promise<[Ob
           "(docs/client-history.md SS11)");
       }
       if (error !== null) {
-        check.set("reason", `turn 2, carrying turn 1's reply, got no usable response: ${error}`);
+        check.set("reason", `turn 2, carrying turn 1's reply, got no usable response: ${pyStr(runner.withoutUrl(error))}`);
       } else if (!(!pyLess(response.get("status"), 200) && pyLess(response.get("status"), 300))) {
         check.set("reason", `turn 2, carrying turn 1's reply, got HTTP ${pyStr(response.get("status"))}: the app ` +
           "refused the history the adapter built. Check conversation.history's templates (roles, ids, the text " +
