@@ -143,8 +143,8 @@ and `rubrics_unchecked` says the document lists no rubrics, so convert a
 folder kept elsewhere (`convert-suite --rubrics-dir`) and pass the result to
 `--rubrics`. `--strict` makes these errors, except a
 `never_live_will_skip` that depends on a `${VAR}`; with it, pass the combined
-document to `--rubrics` too, or a judged business rule fails the step
-(`rule_binding_unchecked`).
+document (or that converted folder) to `--rubrics` too, or a judged business
+rule fails the step (`rule_binding_unchecked`).
 
 `gate.ts --min-pass-rate` counts every scored non-canary case, `gating:
 false` ones included, so a capability case on an unconfirmed rule moves

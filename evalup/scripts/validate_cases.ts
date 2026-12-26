@@ -2530,7 +2530,8 @@ function checkRubricPins(rep: Report, cases: readonly Dict[], rubrics: readonly 
       `${pinned.length} case(s) pin expect.answer.rubric, but no --rubrics was given and ${source} lists no ` +
         "rubrics, so no pin was checked: the judge pass leaves a case whose rubric does not exist unjudged. Pass " +
         "--rubrics rubrics.json (evalup convert-suite --split-dir writes it when the state location has a rubrics/ " +
-        "folder; evalup convert-suite --rubrics-dir DIR converts a folder kept elsewhere)",
+        "folder; evalup convert-suite --rubrics-dir DIR converts a folder kept elsewhere). With no rubric files " +
+        "anywhere, write the rubric or remove the pin",
     );
     return;
   }

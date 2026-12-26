@@ -923,6 +923,17 @@ describe("TestValidatorBindings", () => {
     assertIn("'no-such-rubric-v1' names no file in ", at(out, "findings", 0, "message"));
     [rc, found] = await pins(doc, "--strict");
     assertEqual([rc, found], [1, [["ERROR", "rubric_missing", PINNED]]]);
+    // From stdin, and a bare case's own `rubrics` key is not such a list.
+    const caps = join(tmp, "profile.json");
+    const args = ["--capabilities", caps, "--profile", caps];
+    const stdin = await run([...cli(join(SCRIPTS, "validate_cases.py")), "--cases", "-", ...args],
+      { timeoutS: 60, input: dumps(doc) });
+    assertIn("names no file in stdin: ", stdin.stdout);
+    const bare = caseOf(PINNED);
+    bare.set("rubrics", []);
+    const [, bareFound] = await pins(bare);
+    assertIn("rubrics_unchecked", bareFound.map((f) => f[1]));
+    bare.delete("rubrics");
     // An empty rubrics/ folder lists none of them either.
     answerOf(PINNED).set("rubric", "grounded-answer-v1");
     doc.set("rubrics", []);
