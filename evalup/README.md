@@ -38,6 +38,9 @@ evals-skills is in the [repository README](../README.md#neighbours).
 
 ## Prerequisites
 
+- **macOS or Linux**, the supported platforms. CI runs the test suite on
+  macOS and on Ubuntu. It has no native Windows or WSL job, so neither is
+  tested.
 - **Git**, which Claude Code uses to fetch the plugin from GitHub.
 - **Claude Code.** evalup installs as a Claude Code plugin only: claude.ai
   and Cowork don't install a plugin that ships a `bin/` directory, and the

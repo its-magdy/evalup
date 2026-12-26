@@ -46,6 +46,9 @@ says when a release bumps it.
 
 ### Changed
 
+- **The READMEs say which platforms are supported** (part of #324): macOS and
+  Linux, where CI runs the tests. Native Windows and WSL are not tested. No
+  behaviour changes.
 - **A keep no longer ignores the cases an edit broke** (#300). An app's 5xx is
   an infra verdict, so a case the candidate crashed left the comparison: with
   6 of 45 sealed cases fixed and 4 that passed now returning 500, `evalup
