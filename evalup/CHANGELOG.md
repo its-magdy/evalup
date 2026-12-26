@@ -279,6 +279,16 @@ says when a release bumps it.
   attempts nothing changes, and waits you give with `--backoff-s` are kept as
   written. `sim-replay plan --max-attempts` follows.
 
+- **`run-cases --verify` checks the `repeats` in `verdict.json`** (#350). At
+  `k > 1`, `gate --baseline` reads each repeat's verdict and layers there, and
+  nothing compared them with `repeats/<n>/verdict.json`: a damaged or
+  hand-edited one could turn a failure on a new layer into one the baseline
+  already had, and the gate opened. `--verify` now reports it (exit 6), so the
+  gate closes, or refuses the baseline (exit 2). It also reports a missing or
+  unreadable `repeats/<n>/verdict.json`, and a `repeats` list on a case that
+  has none (`k = 1`, or skipped). Runs from every earlier release still verify
+  as before, unless files under `repeats/` were deleted from them.
+
 - **`stats` and `score-cost` work past 1,000 cases** (#349). `evalup stats`
   stopped with an `OverflowError` once about 1,024 cases changed verdict, and
   `score-cost --baseline` from about 1,026 paired cases. Both now give the

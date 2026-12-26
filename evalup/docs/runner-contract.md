@@ -1073,7 +1073,8 @@ conversation's never reach the run-level file, §5.2/§6).
 
 1. verifies every `REQUIRED_ALWAYS` file exists, is non-empty, and parses;
 2. verifies every completed case directory has every `REQUIRED_PER_CASE` file,
-   plus each `REQUIRED_IF` file whose condition held for that case;
+   plus each `REQUIRED_IF` file whose condition held, and that its `repeats`
+   match `repeats/<n>/verdict.json` (null without any);
 3. verifies `verdicts.jsonl` holds exactly one row per **completed case
    directory**, with the same ids and the same verdicts, and that
    `verdicts_for_stats.jsonl` is exactly the `pass`/`fail` subset of it;
@@ -1084,7 +1085,7 @@ conversation's never reach the run-level file, §5.2/§6).
 
 Check 3 counts completed case directories, not `summary.attempted`: a
 skipped case has a `verdict.json` and a row, unattempted (§10).
-Checks 3 and 4 need only the tree, so `--verify` runs them.
+`--verify` runs these checks too.
 `infra_rate` is recounted too, on runs that carry `summary.repeated_5xx`,
 and `uniform_4xx` (from `same_4xx`), `unsettled_traces` and `untraced_tools`
 on runs that carry them. `scorer_errors` may not be below the count on disk, and each manifest

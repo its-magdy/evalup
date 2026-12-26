@@ -4903,8 +4903,9 @@ export function checkTurnTree(caseDir: string, verdict: unknown, shown: string):
   const sent = multi ? aget(verdict, "turns_sent", 0) : 0;
   if (!isInt(sent) || sent < 0) return [`${shown}/verdict.json (turns_sent is ${pyRepr(sent)}, not a count)`];
   const trees: [string, unknown, string, boolean][] = [[osPath.join(caseDir, "turns"), sent, `${shown}/turns`, true]];
-  for (const repeat of multi ? pyIter(or(aget(verdict, "repeats"), [])) : []) {
-    if (isDict(repeat)) {
+  const repeats = multi ? aget(verdict, "repeats") : null;
+  for (const [i, repeat] of (isList(repeats) ? repeats : []).entries()) {
+    if (isDict(repeat) && pyEq(get(repeat, "n"), i + 1)) { // any other is repeatsProblems' to report
       trees.push([osPath.join(caseDir, "repeats", pyStr(aget(repeat, "n")), "turns"), aget(repeat, "turns_sent"),
         `${shown}/repeats/${pyStr(aget(repeat, "n"))}/turns`, false]);
     }
@@ -5018,6 +5019,9 @@ export function verifyRunDir(outDir: string, aborted = false): string[] {
     missing.push(...checkTurnTree(osPath.join(outDir, "cases", caseId), verdict, shown));
     const malformed = layersShapeProblem(aget(verdict, "layers"));
     if (malformed !== null) missing.push(`${shown}/verdict.json (${malformed})`);
+    if (docs.has("manifest.yaml")) {
+      missing.push(...repeatsProblems(osPath.join(outDir, "cases", caseId), verdict, or(aget(manifest, "k"), 1), shown));
+    }
   }
 
   const routingScorable = values(cases).some((v) => !truthy(aget(v, "canary")) && !truthy(aget(v, "multi_turn"))
@@ -5152,6 +5156,36 @@ function layersShapeProblem(layers: unknown): string | null {
   if (!isDict(layers)) return `layers is not an object: ${pyTypeName(layers)}`;
   const bad = values(layers as Dict).filter((layer) => !isDict(layer)).length;
   return bad > 0 ? `${bad} of the ${layers.size} layers are not objects` : null;
+}
+
+/** How a verdict.json's `repeats` differ from its repeats/<n>/verdict.json, or from null for a case with none: at k = 1,
+ * or skipped. gate.ts's --baseline rule reads each repeat's verdict and layers. No value is quoted: the case may be
+ * sealed. */
+function repeatsProblems(caseDir: string, verdict: unknown, k: unknown, shown: string): string[] {
+  const repeats = aget(verdict, "repeats");
+  const say = (what: string): string[] => [`${shown}/verdict.json (${what})`];
+  if (pyEq(k, 1) || pyEq(aget(verdict, "verdict"), SKIPPED)) {
+    return repeats === null ? [] : say(`repeats is not null: ${pyTypeName(repeats)}, for a case with no repeats`);
+  }
+  if (!isList(repeats)) return say(`repeats is not a list: ${pyTypeName(repeats)}`);
+  if (!pyEq(repeats.length, k)) return say(`repeats holds ${repeats.length} entries, expected k = ${pyStr(k)}`);
+  const problems: string[] = [];
+  const differ: number[] = [];
+  for (const [i, repeat] of repeats.entries()) {
+    const n = i + 1;
+    let own: JsonValue;
+    try {
+      own = readJson(osPath.join(caseDir, "repeats", String(n), "verdict.json"));
+    } catch (e) {
+      if (!(isOSError(e) || e instanceof PyValueError || e instanceof PyRecursionError)) throw e;
+      problems.push(`${shown}/repeats/${n}/verdict.json (missing or unreadable)`);
+      continue;
+    }
+    if (!isDict(repeat) || !isDict(own) || !pyEq(get(repeat, "n"), n)
+        || ["verdict", "layers"].some((key) => !pyEq(get(repeat, key), get(own, key)))) differ.push(n);
+  }
+  if (differ.length > 0) problems.push(...say(`repeats differ from repeats/<n>/verdict.json for n = ${differ.join(", ")}`));
+  return problems;
 }
 
 /** How a results.json row's `layers` differ from its verdict.json's, or null. gate.ts's --baseline rule reads the row's.
