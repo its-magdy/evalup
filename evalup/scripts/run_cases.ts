@@ -78,6 +78,7 @@ import {
   secretForms,
   skipStdioFinalize,
   spawnEnv,
+  unknownAdapterValues,
   unsafeCaseId,
   printStderr,
   writeStderr,
@@ -729,6 +730,11 @@ export function validateAdapterBlock(plan: Dict): void {
   checkStaticHeaders(invocation); // its advice names the auth block to use
   const literal = literalSecrets(adapter);
   if (literal.length > 0) preflightFail(literal.join("; "));
+  // Here and not in preflight, so it comes before a resume clears a case and before any approval is asked for.
+  const unknown = unknownAdapterValues(adapter as Dict);
+  if (unknown.length > 0) preflightFail(unknown.join(". "));
+  const noKind = environmentKindMissing(adapter as Dict);
+  if (noKind !== null) preflightFail(noKind);
 
   validateRateLimit(get(invocation, "rate_limit"));
 
@@ -2209,7 +2215,7 @@ export class Runner {
   /** The last wait, or the read after it, came at max_wait_s with no whole quiet window seen before it. */
   unsettled = false;
   traceState: TraceState;
-  /** environment.kind, resolved, is live-*: set by safetyGates. */
+  /** environment.kind is live-*: set by safetyGates. */
   live = false;
   neverLiveTools = new Set<string>();
   verdicts: Obj[] = [];
@@ -2337,17 +2343,6 @@ export class Runner {
       const problems = _exec.checkConfig(aget(rawInvocation, "exec"));
       if (problems.length > 0) preflightFail(problems.join("; "));
     }
-    const rawEnvironment = get(adapter, "environment");
-    if (isDict(rawEnvironment) && rawEnvironment.has("kind")) {
-      const rawKind = get(rawEnvironment, "kind");
-      if (rawKind !== null && !isStr(rawKind)) {
-        preflightFail(
-          `adapter environment.kind must be text (seeded-staging, mocked or live-readonly), got ${pyTypeName(rawKind)}`,
-        );
-      }
-    }
-    const unnamed = environmentKindMissing(adapter);
-    if (unnamed !== null) preflightFail(unnamed);
     this.askFirst();
     const resolved = resolveEnv(adapter, !this.sends);
     this.adapter = resolved.adapter;
@@ -2377,17 +2372,6 @@ export class Runner {
     this.recordTemplate = unresolve(this.requestTemplate, this.sentRefs);
     this.recordUrl = unresolve(this.url, this.sentRefs);
 
-    const resolvedEnvironment = get(this.adapter, "environment");
-    if (isDict(resolvedEnvironment) && resolvedEnvironment.has("kind")) {
-      const resolvedKind = get(resolvedEnvironment, "kind");
-      if (resolvedKind !== null && !isStr(resolvedKind)) {
-        preflightFail(
-          `adapter environment.kind must be text (seeded-staging, mocked or live-readonly), got ${pyTypeName(resolvedKind)}`,
-        );
-      }
-    }
-    const noKind = environmentKindMissing(this.adapter);
-    if (noKind !== null) preflightFail(noKind);
     if (this.sends) requireApproval(adapter, this.stateDir, this.adapterPath);
     const health = await this.healthCheck(mode);
     await this.traceBranch(health);
@@ -2751,13 +2735,8 @@ export class Runner {
 
   /** safety_gates: SS4.5. Record what the environment forbids. */
   safetyGates(): void {
-    const environment = orDict(get(this.adapter, "environment"));
-    const kind = or(aget(environment, "kind"), "");
-    if (!isStr(kind)) throw new PyAttributeError(`'${pyTypeName(kind)}' object has no attribute 'startswith'`);
-    this.live = isLiveKind(kind);
-    if (this.live) {
-      this.neverLiveTools = neverLiveTools(this.adapter);
-    }
+    this.live = isLiveKind(aget(orDict(get(this.adapter, "environment")), "kind"));
+    if (this.live) this.neverLiveTools = neverLiveTools(this.adapter);
   }
 
   /** may_contain_pii: the adapter's data.may_contain_pii as the manifest records it (SS10) -- true, false only when

@@ -351,13 +351,13 @@ describe("TestReproduce", () => {
 });
 
 // #360: the reproduce run sends lines a simulator improvised, before a human has accepted the replay, so `plan` refuses
-// the adapters `converse` refuses, and those it cannot tell apart from them.
+// the adapters `converse` refuses.
 describe("TestNeverLiveTools", () => {
   const { fx, replay, transcriptDir, draft, converted, review } = replayCase();
   const SEND_EMAIL = { name: "send_email", side_effects: "never-live" };
   const SEARCH = { name: "search_docs", side_effects: "safe-live" };
 
-  const adapterWith = (kind: string, tools: readonly object[] = [SEND_EMAIL, SEARCH]): void => {
+  const adapterWith = (kind: string, tools: unknown = [SEND_EMAIL, SEARCH]): void => {
     writeJson(join(fx.state, "adapter.json"), makeAdapter(fx.app.baseUrl, {
       invocation: { conversation: { style: "client-id" } }, tools, environment: { kind, safe_to_attack: false },
     }));
@@ -382,22 +382,41 @@ describe("TestNeverLiveTools", () => {
     for (const s of ["search_docs", "run-cases"]) assertNotIn(s, error);
   };
 
-  test("test_an_adapter_that_is_or_may_be_live_is_refused_and_nothing_is_written", async () => {
+  test("test_a_live_adapter_with_such_a_tool_is_refused_and_nothing_is_written", async () => {
     const d = await reviewed();
     const calls = fx.app.calls.length;
     const cases: [string, string, object[], string[]][] = [
       ["live", "live-readonly", [SEND_EMAIL, SEARCH], ["never-live tool(s) send_email", "'live-readonly'"]],
       ["no name", "live-prod", [{ side_effects: "never-live" }], ["(with no name)", "'live-prod'"]],
-      ["kind ref", "${EVAL_KIND}", [SEND_EMAIL, SEARCH], ["send_email", "'${EVAL_KIND}'", "write it literally"]],
-      ["name ref", "live-readonly", [{ name: "${EVAL_TOOL}", side_effects: "never-live" }], ["${EVAL_TOOL}"]],
-      ["effect ref", "live-readonly", [{ name: "send_sms", side_effects: "${EVAL_EFFECT}" }, SEARCH],
-        ["send_sms", "'live-readonly'", "write it literally"]],
-      ["both refs", "${EVAL_KIND}", [{ name: "send_sms", side_effects: "${EVAL_EFFECT}" }, SEND_EMAIL],
-        ["send_email", "send_sms", "'${EVAL_KIND}'"]],
     ];
     await subTests(([name]) => `adapter=${name}`, cases, async ([, kind, tools, said]) => {
       adapterWith(kind, tools);
       assertRefused(await plan(d), ...said);
+      assertFalse(existsSync(checks()));
+    });
+    assertEqual(fx.app.calls.length, calls);
+  });
+
+  test("test_a_kind_or_class_evalup_does_not_know_is_refused_and_nothing_is_written", async () => {
+    // #369: each planned a run that sent the simulated lines. A ${REF} is refused whatever it stands for.
+    const d = await reviewed();
+    const calls = fx.app.calls.length;
+    const rows: [string, unknown, string[]][] = [["production", [SEND_EMAIL], ["environment.kind", "'production'", "live-readonly"]],
+      ["Live-prod", [SEND_EMAIL], ["'Live-prod'"]], [" live-readonly", [SEND_EMAIL], ["' live-readonly'"]],
+      ["live-readonly", [{ name: "send_email", side_effects: "never_live" }], ["side_effects (send_email)", "'never_live'", "never-live"]],
+      ["live-readonly", [{ name: "send_email", side_effects: "Never-Live" }], ["'Never-Live'"]],
+      ["live-readonly", { send_email: { side_effects: "never-live" } }, ["adapter.tools must be a list"]],
+      ["live-readonly", ["send_email"], ["adapter.tools[0] must be a mapping"]],
+      ["live-readonly", [{ name: "send_email" }], ["side_effects (send_email) is not set"]],
+      ["${EVAL_KIND}", [SEARCH], ["environment.kind", "'${EVAL_KIND}'"]],
+      ["mocked", [{ name: "${EVAL_TOOL}", side_effects: "never-live" }], ["tools[0].name", "'${EVAL_TOOL}'"]],
+      ["mocked", [{ name: "send_sms", side_effects: "${EVAL_EFFECT}" }], ["side_effects (send_sms)", "'${EVAL_EFFECT}'"]]];
+    await subTests(([kind, tools]) => `kind=${kind} tools=${JSON.stringify(tools)}`, rows, async ([kind, tools, said]) => {
+      adapterWith(kind, tools);
+      const [rc, out, proc] = await plan(d);
+      assertEqual(rc, 3, proc.stdout + proc.stderr);
+      assertEqual([...dict(out).keys()], ["error"]);
+      for (const s of [...said, "Nothing was planned"]) assertIn(s, at(out, "error"));
       assertFalse(existsSync(checks()));
     });
     assertEqual(fx.app.calls.length, calls);
@@ -414,8 +433,7 @@ describe("TestNeverLiveTools", () => {
     const d = await reviewed();
     const cases: [string, object[]][] = [
       ["mocked", [SEND_EMAIL, SEARCH]], ["seeded-staging", [SEND_EMAIL, SEARCH]],
-      ["mocked", [{ name: "send_sms", side_effects: "${EVAL_EFFECT}" }]],
-      ["live-readonly", [SEARCH, { name: "add_note", side_effects: "needs-mock" }]], ["${EVAL_KIND}", [SEARCH]],
+      ["live-readonly", [SEARCH, { name: "add_note", side_effects: "needs-mock" }]],
     ];
     await subTests(([kind, tools]) => `kind=${kind} tools=${JSON.stringify(tools)}`, cases, async ([kind, tools]) => {
       adapterWith(kind, tools);

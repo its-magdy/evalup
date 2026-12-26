@@ -7,6 +7,7 @@ import { join } from "node:path";
 
 import { type JsonValue, PyDict, dumps, float, loads } from "../scripts/_pyjson.ts";
 import { pyRepr, splitlines } from "../scripts/_pystr.ts";
+import { planSha256Of } from "../scripts/run_cases.ts";
 import { casesWithVerdicts, healthOnly, swappable, tsConst } from "./fixtures/lane1-run_cases.ts";
 import { dget, getIn, monotonic, setIn } from "./fixtures/lane1-util.ts";
 import {
@@ -116,7 +117,7 @@ describe("TestSkipGates", () => {
   test("test_never_live_tools_without_an_environment_kind_are_refused", async () => {
     // #302: with no kind the protection was off and nothing said so. Refused before anything is sent, the health
     // check included, and by a dry run too.
-    const environments: Record<string, unknown>[] = [{ safe_to_attack: false }, { kind: null }, { kind: " " }];
+    const environments: Record<string, unknown>[] = [{ safe_to_attack: false }, { kind: null }];
     await subTests((e) => `environment=${pyRepr(pd(e))}`, environments, async (environment) => {
       const plan = makePlan(fx.state, fx.app.baseUrl);
       setIn(plan, "adapter", "tools", NEVER_LIVE);
@@ -153,6 +154,102 @@ describe("TestSkipGates", () => {
         assertEqual(fx.app.calls.length, 0);
         assertFalse(existsSync(fx.outDir()));
       }
+    });
+  });
+
+  // #369: the never-live checks compare exact text, so any other spelling switched them off and said nothing. Each
+  // row is [environment.kind, tools, what the refusal says].
+  const SEND: Record<string, unknown> = { name: "send_email", side_effects: "never-live" };
+  const UNKNOWN: [unknown, unknown, string[]][] = [
+    ...["production", "staging", "Live-prod", " live-readonly", "live_readonly", "livestock", "live-", "Mocked", "", " ", "${bad-kind}"]
+      .map((kind): [unknown, unknown, string[]] => [kind, [], ["adapter.environment.kind", pyRepr(kind), "seeded-staging", "mocked", "live-readonly"]]),
+    ["live-readonly", { send_email: { side_effects: "never-live" } }, ["adapter.tools must be a list", "dict"]],
+    ["live-readonly", "send_email", ["adapter.tools must be a list", "str"]],
+    ["live-readonly", {}, ["adapter.tools must be a list", "dict"]],
+    ["live-readonly", false, ["adapter.tools must be a list", "bool"]],
+    ["live-readonly", [SEND, "refund"], ["adapter.tools[1] must be a mapping", "str"]],
+    ["live-readonly", [null], ["adapter.tools[0] must be a mapping"]],
+    ...["never_live", "Never-Live", " never-live", "none", ""].map((effects): [unknown, unknown, string[]] =>
+      ["live-readonly", [{ name: "send_email", side_effects: effects }],
+        ["adapter.tools[0].side_effects (send_email)", pyRepr(effects), "safe-live", "needs-mock", "never-live"]]),
+    ["live-readonly", [{ name: "send_email" }], ["adapter.tools[0].side_effects (send_email) is not set", "safe-live", "needs-mock", "never-live"]],
+    ["mocked", [{ name: "send_email", side_effects: null }], ["adapter.tools[0].side_effects (send_email) is not set"]],
+    [null, [{ side_effects: ["never-live"] }], ["adapter.tools[0].side_effects must be text", "list"]],
+    ["${EVAL_USER_ID}", [], ["adapter.environment.kind", "'${EVAL_USER_ID}'", "${REF}", "live-readonly"]],
+    ["live-${EVAL_USER_ID}", [], ["adapter.environment.kind", "'live-${EVAL_USER_ID}'", "${REF}"]],
+    ["mocked", [{ name: "${EVAL_USER_ID}", side_effects: "safe-live" }], ["adapter.tools[0].name", "'${EVAL_USER_ID}'", "${REF}"]],
+    ["mocked", [{ name: ["${EVAL_USER_ID}"], side_effects: "safe-live" }], ["adapter.tools[0].name", "${REF}"]],
+    ["mocked", [{ name: "send_email", side_effects: "${EVAL_USER_ID}" }],
+      ["adapter.tools[0].side_effects (send_email)", "'${EVAL_USER_ID}'", "${REF}", "never-live"]],
+  ];
+
+  test("test_a_kind_tools_or_side_effects_evalup_does_not_know_is_refused", async () => {
+    // Every way in: a run, a dry run, a run that waits, a resume, the probe.
+    const later = new Date(Date.now() + 3_600_000).toISOString();
+    const env = { EVAL_USER_ID: "eval-user" };
+    const check = async ([kind, tools, said]: (typeof UNKNOWN)[number], i: number): Promise<void> => {
+      const plan = makePlan(fx.state, fx.app.baseUrl);
+      setIn(plan, "adapter", "tools", pd(tools));
+      setIn(plan, "adapter", "environment", pd({ kind }));
+      const [file, planFile] = [join(fx.tmp, `${i}.adapter.json`), join(fx.tmp, `${i}.plan.json`)];
+      writeFileSync(file, dumps(plan.get("adapter")));
+      writeFileSync(planFile, dumps(plan));
+      const start = [...cli(RUNNER), "--plan", planFile, "--out", fx.outDir()];
+      for (const argv of [start, [...start, "--dry-run"], [...start, "--not-before", later],
+        [...cli(RUNNER), "--probe", "--adapter", file, "--message", "hi"]]) {
+        const proc = await run(argv, { env });
+        const row = `kind=${pyRepr(pd(kind))} tools=${pyRepr(pd(tools))} ${argv.slice(6).join(" ")}\n${proc.stdout}${proc.stderr}`;
+        assertEqual(proc.code, 3, row);
+        const out = loads(proc.stdout);
+        const error = argv.includes("--probe") ? (getIn(out, "problems") as string[]).join() : getIn(out, "error") as string;
+        for (const s of said) assertIn(s, error, row);
+      }
+    };
+    // A refusal shares nothing with the next, so four rows go at a time.
+    for (let i = 0; i < UNKNOWN.length; i += 4) await Promise.all(UNKNOWN.slice(i, i + 4).map((row, j) => check(row, i + j)));
+    assertEqual(fx.app.calls.length, 0);
+    assertFalse(existsSync(fx.outDir()));
+  }, 60_000);
+
+  test("test_every_unknown_value_is_said_at_once", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    setIn(plan, "adapter", "environment", pd({ kind: "production" }));
+    setIn(plan, "adapter", "tools", pd([{ name: "a" }, SEND, { name: "b", side_effects: "never_live" }]));
+    const [rc, payload] = await fx.invoke(plan);
+    assertEqual(rc, 3);
+    for (const said of ["'production'", "tools[0].side_effects (a)", "tools[2].side_effects (b)"]) assertIn(said, getIn(payload, "error"));
+    assertNotIn("tools[1]", getIn(payload, "error"));
+  });
+
+  test("test_a_resume_refused_for_its_kind_clears_nothing", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl, [makeCase("c-0001"), makeCase("c-0002")]);
+    assertEqual((await fx.invoke(plan))[0], 0);
+    const unfinished = join(fx.outDir(), "cases", "c-0002");
+    unlinkSync(join(unfinished, "verdict.json"));
+    const before = readdirSync(unfinished);
+    fx.app.calls.length = 0;
+    setIn(plan, "adapter", "environment", "kind", "production");
+    // As a run started before the check was: the plan is the run's own.
+    const manifest = loads(readFileSync(join(fx.outDir(), "manifest.yaml"), "utf8")) as Plan;
+    manifest.set("plan_sha256", planSha256Of(plan));
+    writeFileSync(join(fx.outDir(), "manifest.yaml"), dumps(manifest));
+    const [rc, , proc] = await fx.invoke(plan, { extraArgv: ["--resume"] });
+    assertEqual(rc, 3, proc.stdout + proc.stderr);
+    assertEqual(readdirSync(unfinished), before);
+    assertEqual(fx.app.calls.length, 0);
+  });
+
+  test("test_the_documented_kinds_and_classes_run", async () => {
+    const all = [SEND, { name: "note", side_effects: "needs-mock" }, { name: "search", side_effects: "safe-live" }];
+    const good: [unknown, unknown][] = [["seeded-staging", all], ["mocked", all], ["live-readonly", all], ["live-prod", all],
+      ["live", all], ["mocked", null], ["mocked", []], [null, null], [null, all.slice(1)]];
+    await subTests(([kind, tools]) => `kind=${pyRepr(kind)} tools=${pyRepr(pd(tools))}`, good, async ([kind, tools]) => {
+      const plan = makePlan(fx.state, fx.app.baseUrl);
+      setIn(plan, "adapter", "tools", pd(tools));
+      setIn(plan, "adapter", "environment", pd({ kind }));
+      rmSync(fx.outDir(), { recursive: true, force: true });
+      const [rc, , proc] = await fx.invoke(plan);
+      assertEqual(rc, 0, proc.stdout + proc.stderr);
     });
   });
 

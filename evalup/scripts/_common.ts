@@ -679,9 +679,56 @@ export function neverLiveTools(adapter: PyDict<JsonValue>): Set<string> {
   return new Set(neverLiveEntries(adapter).flatMap((tool) => toolNames(get(tool, "name"))));
 }
 
-/** An `environment.kind` that is live-*, as every never-live check reads it. */
+/** An `environment.kind` that is live-*, as every never-live check reads it: `live`, or `live-` and more. */
 export function isLiveKind(kind: unknown): boolean {
-  return typeof kind === "string" && kind.startsWith("live");
+  return typeof kind === "string" && (kind === "live" || (kind.startsWith("live-") && strip(kind.slice(5)) !== ""));
+}
+
+/** A ${REF} to an environment variable, as the runner fills it in. */
+export const ENV_REF_RE = compile(String.raw`\$\{[A-Za-z_][A-Za-z0-9_]*\}`);
+
+const KINDS = "seeded-staging (a test copy that reaches no real outside service), mocked (the tools are stubs) or " +
+  "live-<something>, such as live-readonly (a call could reach a real person or system). When it is unknown, write " +
+  "live-readonly";
+const TEST_KINDS = ["seeded-staging", "mocked"];
+const SIDE_EFFECTS = ["safe-live", "needs-mock", "never-live"];
+
+/** What in the adapter the never-live checks could not read (#369), one message per problem: they compare exact text,
+ * so any other spelling switched them off and said nothing. Takes the adapter as written: a ${REF} is refused before
+ * it is resolved, so a message, the manifest or a skip reason never holds a variable's value. A missing or null
+ * kind is environmentKindMissing's. */
+export function unknownAdapterValues(adapter: PyDict<JsonValue>): string[] {
+  const problems: string[] = [];
+  const holdsRef = (value: JsonValue): boolean => ENV_REF_RE.search(dumps(value)) !== null;
+  const noRef = "evalup fills in no ${REF} here, so write the value itself (two environments are two adapter files)";
+  const check = (field: string, value: JsonValue, known: (text: string) => boolean, takes: string): void => {
+    if (typeof value === "string" && known(value)) return;
+    const found = value === null ? "is not set" : typeof value !== "string" ? `must be text, got ${pyTypeName(value)}`
+      : `is ${pyRepr(value)}${holdsRef(value) ? `, and ${noRef}` : ""}`;
+    problems.push(`${field} ${found}; it takes ${takes}`);
+  };
+
+  const environment = get(adapter, "environment");
+  const kind = isDict(environment) ? get(environment, "kind") : null;
+  if (kind !== null) {
+    check("adapter.environment.kind", kind, (text) => !holdsRef(text) && (TEST_KINDS.includes(text) || isLiveKind(text)), KINDS);
+  }
+  const tools = get(adapter, "tools") ?? [];
+  if (!Array.isArray(tools)) {
+    return [...problems, `adapter.tools must be a list of {name, side_effects} entries, got ${pyTypeName(tools)}`];
+  }
+  tools.forEach((tool, i) => {
+    const field = `adapter.tools[${i}]`;
+    if (!isDict(tool)) {
+      problems.push(`${field} must be a mapping with name and side_effects, got ${pyTypeName(tool)}`);
+      return;
+    }
+    const name = get(tool, "name");
+    if (holdsRef(name)) problems.push(`${field}.name is ${pyRepr(name)}, and ${noRef}`);
+    check(`${field}.side_effects${typeof name === "string" && name ? ` (${name})` : ""}`, get(tool, "side_effects"),
+      (text) => SIDE_EFFECTS.includes(text), "safe-live, needs-mock or never-live");
+  });
+  return problems;
 }
 
 /** The adapter's never-live tools as a message names them, or null when it has none. An entry with no name counts. */
@@ -690,18 +737,13 @@ export function neverLiveNames(adapter: PyDict<JsonValue>): string | null {
   return sortedStrs(neverLiveTools(adapter)).join(", ") || "(with no name)";
 }
 
-/** Why an adapter with never-live tools and no text `environment.kind` is refused (#302, #333), or null when it is
- * not. A kind that is not text is named by its type, never its value. */
+/** Why an adapter with never-live tools and no `environment.kind` is refused (#302), or null when it is not. */
 export function environmentKindMissing(adapter: PyDict<JsonValue>): string | null {
   const names = neverLiveNames(adapter);
   const environment = get(adapter, "environment");
-  const kind = isDict(environment) ? get(environment, "kind") : null;
-  if (names === null || (typeof kind === "string" && strip(kind) !== "")) return null;
-  const wrong = kind === null || typeof kind === "string" ? "not set" : `not text (got ${pyTypeName(kind)})`;
-  return `adapter.tools lists never-live tool(s) ${names} but environment.kind is ${wrong}, so nothing says ` +
-    "whether a call to them would be real. Set it to seeded-staging (a test copy that reaches no real outside " +
-    "service), mocked (these tools are stubs) or live-readonly (a call could reach a real person or system). When " +
-    "it is unknown, write live-readonly: cases that name these tools are then skipped, not sent";
+  if (names === null || (isDict(environment) && get(environment, "kind") !== null)) return null;
+  return `adapter.tools lists never-live tool(s) ${names} but environment.kind is not set, so nothing says whether a ` +
+    `call to them would be real. Set it to ${KINDS}: cases that name these tools are then skipped, not sent`;
 }
 
 // What a replay's reproduce check is bound to (#33 phase 2a).

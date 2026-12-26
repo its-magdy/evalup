@@ -858,7 +858,26 @@ describe("TestNeverLiveTools", () => {
     assertEqual(fx.app.calls.length, calls);
   });
 
-  test("test_a_kind_and_a_tool_given_as_env_refs_are_read_resolved", async () => {
+  test("test_a_kind_or_class_evalup_does_not_know_is_refused", async () => {
+    // #369: each switched the refusal above off, and the simulated line was sent.
+    const rows: [string, unknown, string[]][] = [["production", TOOLS, ["environment.kind", "'production'", "live-readonly"]],
+      ["Live-prod", TOOLS, ["environment.kind", "'Live-prod'"]], [" live-readonly", TOOLS, ["environment.kind", "' live-readonly'"]],
+      ["live-readonly", [{ name: "send_email", side_effects: "never_live" }], ["side_effects (send_email)", "'never_live'", "never-live"]],
+      ["live-readonly", [{ name: "send_email", side_effects: "Never-Live" }], ["side_effects (send_email)", "'Never-Live'"]],
+      ["live-readonly", { send_email: { side_effects: "never-live" } }, ["adapter.tools must be a list"]],
+      ["live-readonly", ["send_email"], ["adapter.tools[0] must be a mapping"]],
+      ["live-readonly", [{ name: "send_email" }], ["side_effects (send_email) is not set"]]];
+    await subTests(([kind, tools]) => `kind=${kind} tools=${JSON.stringify(tools)}`, rows, async ([kind, tools, said]) => {
+      adapterWith(kind, tools as object[]);
+      const [rc, out] = await fx.start();
+      assertEqual(rc, 3, dumps(out));
+      for (const s of said) assertIn(s, at(out, "error"));
+      assertEqual(fx.app.calls, []);
+      assertEqual(readdirSync(join(fx.state, "simulations")), []);
+    });
+  });
+
+  test("test_a_kind_and_a_tool_given_as_env_refs_are_refused_unresolved", async () => {
     writeJson(join(fx.state, "adapter.json"), makeAdapter(fx.app.baseUrl, {
       invocation: { conversation: { style: "client-id" } },
       tools: [{ name: "${EVAL_TOOL}", side_effects: "never-live" }], environment: { kind: "${EVAL_KIND}" },
@@ -867,13 +886,15 @@ describe("TestNeverLiveTools", () => {
     writeJson(path, scenario());
     const argv = [...cli(CONVERSE), "start", "--scenario", path, "--session", fx.session, "--adapter",
       join(fx.state, "adapter.json")];
-    const live = await run(argv, { env: { EVAL_USER_ID: "1", EVAL_TOOL: "send_email", EVAL_KIND: "live-readonly" } });
-    assertRefused(live.code, loads(live.stdout), "send_email", "live-readonly");
-    assertEqual(fx.app.calls, []);
-    assertFalse(existsSync(fx.session));
-    const mocked = await run(argv, { env: { EVAL_USER_ID: "1", EVAL_TOOL: "send_email", EVAL_KIND: "mocked" } });
-    assertEqual(mocked.code, 0, mocked.stdout + mocked.stderr);
-    assertEqual(fx.chatCalls().length, 1);
+    // Refused whatever the variables hold, set or not.
+    for (const vars of [{ EVAL_TOOL: "send_email", EVAL_KIND: "live-readonly" }, { EVAL_TOOL: "send_email", EVAL_KIND: "mocked" }, {}]) {
+      const r = await run(argv, { env: { EVAL_USER_ID: "1", ...vars } });
+      assertEqual(r.code, 3, r.stdout + r.stderr);
+      for (const s of ["'${EVAL_KIND}'", "'${EVAL_TOOL}'"]) assertIn(s, at(loads(r.stdout), "error"));
+      for (const s of ["send_email", "missing_env"]) assertNotIn(s, r.stdout);
+      assertEqual(fx.app.calls, []);
+      assertFalse(existsSync(fx.session));
+    }
   });
 
   test("test_a_never_live_tool_with_no_name_is_refused", async () => {

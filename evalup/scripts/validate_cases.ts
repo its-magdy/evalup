@@ -12,7 +12,6 @@
 import { readFileSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
-import { ENV_REF_RE } from "./_exec.ts";
 import {
   isMain,
   ATTACK_CATEGORIES,
@@ -38,6 +37,7 @@ import {
   replaySha256,
   replaySha256BeforeHashed,
   runBounded,
+  unknownAdapterValues,
   unsafeCaseId,
   printStdout,
 } from "./_common.ts";
@@ -240,8 +240,7 @@ export class Report implements Reporter {
     this.findings.push(pyDict<JsonValue>({ case_id: caseId, severity: this.strict ? "ERROR" : "WARN", code, message }));
   }
 
-  /** advise: a WARN that --strict leaves a WARN (schema_version, stage_renamed, answer_after_interrupt, never_live_unresolved,
-   * never_live_will_skip under a ${REF} kind). */
+  /** advise: a WARN that --strict leaves a WARN (schema_version, stage_renamed, answer_after_interrupt). */
   advise(caseId: CaseId, code: string, message: string): void {
     this.findings.push(pyDict<JsonValue>({ case_id: caseId, severity: "WARN", code, message }));
   }
@@ -1865,29 +1864,6 @@ export function checkAdapter(rep: Report, cases: readonly Dict[], records: reado
   const noKind = environmentKindMissing(adapter);
   if (noKind !== null) rep.error(null, "environment_kind_missing", `${noKind}. Every run is refused until then`);
   const live = isLiveKind(environmentKind);
-  // A ${REF} is resolved by the runner only, so it may turn out live.
-  const holdsRef = (v: JsonValue): boolean => typeof v === "string" && ENV_REF_RE.search(v) !== null;
-  const kindRef = !live && holdsRef(environmentKind);
-  if (neverLive.size > 0 && noKind === null && !live && !kindRef &&
-      !inTuple(environmentKind, ["seeded-staging", "mocked"])) {
-    rep.warn(
-      null,
-      "environment_kind_unknown",
-      `environment.kind ${pyRepr(environmentKind)} is not seeded-staging, mocked or live-*, so it is read as not ` +
-        `live and cases naming never-live tool(s) ${sortedStrs(neverLive).join(", ")} are sent to the app. If a ` +
-        "call could reach a real person or system, write live-readonly",
-    );
-  }
-  if (!inTuple(environmentKind, ["seeded-staging", "mocked"]) && (Array.isArray(catalog) ? catalog : []).some((tool) =>
-    isDict(tool) && (holdsRef(get(tool, "side_effects")) ||
-      (pyEq(get(tool, "side_effects"), "never-live") && holdsRef(get(tool, "name")))))) {
-    rep.advise(
-      null,
-      "never_live_unresolved",
-      "a tool's name or side_effects is a ${REF} only the runner resolves, so the never-live check here is " +
-        "incomplete: a run may skip more cases, or refuse the adapter, than this report says. Write both literally",
-    );
-  }
   let sealedNeverLive = 0;
   let sealedInterrupts = 0;
   const pairs = Math.min(records.length, cases.length);
@@ -1918,17 +1894,9 @@ export function checkAdapter(rep: Report, cases: readonly Dict[], records: reado
           "ask them, and say the case is skipped until they set it",
       );
     }
-    const blocked = live || kindRef ? sortedStrs(namedTools(case_)).filter((tool) => neverLive.has(tool)) : [];
+    const blocked = live ? sortedStrs(namedTools(case_)).filter((tool) => neverLive.has(tool)) : [];
     if (blocked.length > 0 && isSealed(case_)) {
       sealedNeverLive += 1; // a count, as #158
-    } else if (blocked.length > 0 && kindRef) {
-      // advise: right as written when the variable says mocked or seeded-staging.
-      rep.advise(
-        label,
-        "never_live_will_skip",
-        `names never-live tool(s) ${blocked.join(", ")}, so a run skips it whenever environment.kind ` +
-          `${pyRepr(environmentKind)} resolves to live-* (adapter hard rule 2)`,
-      );
     } else if (blocked.length > 0) {
       rep.warn(
         label,
@@ -2014,14 +1982,8 @@ export function checkAdapter(rep: Report, cases: readonly Dict[], records: reado
   if (sealedNeverLive) {
     const n = sealedNeverLive;
     const found = `${n} sealed holdout case${n === 1 ? "" : "s"} (ids withheld, #158)`;
-    const kind = pyRepr(environmentKind);
-    if (kindRef) {
-      rep.advise(null, "never_live_will_skip", `${found} will be skipped whenever environment.kind ${kind} resolves ` +
-        "to live-*: a never-live tool is named (adapter hard rule 2)");
-    } else {
-      rep.warn(null, "never_live_will_skip", `${found} will be skipped by every run: a never-live tool is named ` +
-        `while environment.kind is ${kind} (adapter hard rule 2)`);
-    }
+    rep.warn(null, "never_live_will_skip", `${found} will be skipped by every run: a never-live tool is named ` +
+      `while environment.kind is ${pyRepr(environmentKind)} (adapter hard rule 2)`);
   }
   if (sealedInterrupts) {
     // #158: sealed cases are one count with neither id nor tool.
@@ -3030,7 +2992,10 @@ export function main(argv: string[]): number {
     }
     const literal = literalSecrets(adapter);
     for (const why of literal) rep.error(null, "literal_secret", why);
-    if (literal.length === 0) checkSchemaVersion(rep, adapter, "adapter"); // it quotes the value
+    if (literal.length === 0) { // both quote values
+      checkSchemaVersion(rep, adapter, "adapter");
+      for (const why of unknownAdapterValues(adapter)) rep.error(null, "unknown_value", `${why}. Every run is refused until then`);
+    }
     reportUnknownKeys(rep, null, unknownAdapterKeys(adapter));
     checkAdapter(rep, cases, records, adapter);
   }

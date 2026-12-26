@@ -589,36 +589,34 @@ describe("TestAdapterCrossCheck", () => {
     ];
     await subTests(([e, a]) => `expect=${pyRepr(pd(e))} adapter=${pyRepr(a)}`, quiet, async ([expect, a]) => {
       const [, out] = await fx.validate([naming(expect)], ...adapter(a));
-      for (const code of ["never_live_will_skip", "environment_kind_missing", "environment_kind_unknown"]) {
+      for (const code of ["never_live_will_skip", "environment_kind_missing", "unknown_value"]) {
         assertNotIn(code, fx.codes(out));
       }
     });
   });
 
-  test("test_a_kind_read_from_the_environment_may_turn_out_live", async () => {
-    // The runner resolves ${REF}; the validator cannot, so it says "whenever", and --strict leaves it a WARN.
-    const cases = [naming({ args: { send_email: { to: "present" } } }),
-      naming({ tools: { forbidden: ["send_email"] } }, "billing-sealed-0000beef", { split: ["holdout"] })];
-    for (const flags of [[], ["--strict"]]) {
-      const [, out] = await fx.validate(cases, ...adapter(LIVE("${EVAL_ENV_KIND}")), ...flags);
-      const found = findingsOf(out).filter((f) => f.get("code") === "never_live_will_skip");
-      assertEqual(found.map((f) => f.get("case_id")), ["billing-happy-0000abcd", null]);
-      for (const f of found) {
-        assertEqual(f.get("severity"), "WARN");
-        assertIn("resolves to live-*", msgOf(f));
-      }
-    }
-  });
-
-  test("test_a_tool_read_from_the_environment_is_said", async () => {
-    const tools = [[{ name: "${TOOL}", side_effects: "never-live" }], [{ name: "send_email", side_effects: "${EFFECT}" }]];
-    await subTests((t) => `tools=${pyRepr(pd(t))}`, tools, async (t) => {
-      const finding = await fx.assertFinds("never_live_unresolved", [goodCase()],
-        adapter(withKeys(LIVE(), { tools: t })), "WARN");
-      assertIn("${REF}", msgOf(finding));
-      const [, out] = await fx.validate([goodCase()], ...adapter(withKeys(LIVE("mocked"), { tools: t })));
-      assertNotIn("never_live_unresolved", fx.codes(out));
+  test("test_a_kind_tools_or_side_effects_evalup_does_not_know_is_an_error", async () => {
+    // #369: the runner refuses each at pre-flight. The first two rows only warned; the rest said nothing.
+    const send = (over: Record<string, unknown>) => [{ name: "send_email", side_effects: "never-live", ...over }];
+    const rows: [Record<string, unknown>, string[]][] = [
+      ...["production", "Live-prod", " live-readonly", "live-", "", " ", "${bad-kind}", "${EVAL_KIND}"].map((kind): [Record<string, unknown>, string[]] =>
+        [{ environment: { kind } }, ["adapter.environment.kind", pyRepr(kind), "seeded-staging", "mocked", "live-readonly"]]),
+      [{ environment: { kind: "staging" }, tools: null }, ["'staging'"]], // with no never-live tool too
+      [{ tools: { send_email: { side_effects: "never-live" } } }, ["adapter.tools must be a list", "dict"]],
+      [{ tools: ["send_email"] }, ["adapter.tools[0] must be a mapping", "str"]],
+      [{ tools: [{ name: "send_email" }] }, ["adapter.tools[0].side_effects (send_email) is not set", "safe-live, needs-mock or never-live"]],
+      ...["never_live", "Never-Live", "${EFFECT}"].map((effects): [Record<string, unknown>, string[]] =>
+        [{ tools: send({ side_effects: effects }) }, ["adapter.tools[0].side_effects (send_email)", pyRepr(effects)]]),
+      [{ tools: send({ name: "${TOOL}" }) }, ["adapter.tools[0].name", "'${TOOL}'", "${REF}"]],
+    ];
+    await subTests(([over]) => `adapter=${pyRepr(pd(over))}`, rows, async ([over, said]) => {
+      const finding = await fx.assertFinds("unknown_value", [goodCase()], adapter(withKeys(LIVE(), over)), "ERROR");
+      for (const s of said) assertIn(s, msgOf(finding));
     });
+    for (const kind of ["live-readonly", "live-prod", "live", "mocked", "seeded-staging"]) {
+      const [, out] = await fx.validate([goodCase()], ...adapter(LIVE(kind)));
+      assertNotIn("unknown_value", fx.codes(out));
+    }
   });
 
   test("test_sealed_cases_the_never_live_gate_will_skip_are_a_count", async () => {
@@ -640,29 +638,20 @@ describe("TestAdapterCrossCheck", () => {
   });
 
   test("test_a_missing_environment_kind_and_one_that_is_not_text_are_told_apart", async () => {
-    // #333: the same refusal, but `kind: 5` is set. Its type is said, never its value.
-    const kinds: [Record<string, unknown>, string][] = [
-      [{}, "is not set"], [{ kind: null }, "is not set"], [{ kind: "" }, "is not set"], [{ kind: " " }, "is not set"],
-      [{ kind: 5150 }, "is not text (got int)"], [{ kind: 0 }, "is not text (got int)"],
-      [{ kind: false }, "is not text (got bool)"], [{ kind: ["s3cret"] }, "is not text (got list)"],
-      [{ kind: { s3cret: "s3cret" } }, "is not text (got dict)"],
+    // #333: `kind: 5` is set. Its type is said, never its value.
+    const kinds: [Record<string, unknown>, string, string][] = [
+      [{}, "environment_kind_missing", "is not set"], [{ kind: null }, "environment_kind_missing", "is not set"],
+      [{ kind: 5150 }, "unknown_value", "must be text, got int"], [{ kind: 0 }, "unknown_value", "must be text, got int"],
+      [{ kind: false }, "unknown_value", "must be text, got bool"], [{ kind: ["s3cret"] }, "unknown_value", "must be text, got list"],
+      [{ kind: { s3cret: "s3cret" } }, "unknown_value", "must be text, got dict"],
     ];
-    await subTests(([e]) => `environment=${pyRepr(pd(e))}`, kinds, async ([environment, said]) => {
-      const finding = await fx.assertFinds("environment_kind_missing", [goodCase()],
-        adapter(withKeys(LIVE(), { environment })), "ERROR");
-      assertIn(`environment.kind ${said}, so nothing says`, msgOf(finding));
+    await subTests(([e]) => `environment=${pyRepr(pd(e))}`, kinds, async ([environment, code, said]) => {
+      const finding = await fx.assertFinds(code, [goodCase()], adapter(withKeys(LIVE(), { environment })), "ERROR");
+      assertIn(`environment.kind ${said}`, msgOf(finding));
       for (const value of ["5150", "s3cret"]) assertNotIn(value, msgOf(finding));
+      const [, out] = await fx.validate([goodCase()], ...adapter(withKeys(LIVE(), { environment })));
+      assertEqual(fx.codes(out).filter((c) => ["environment_kind_missing", "unknown_value"].includes(c)), [code]);
     });
-  });
-
-  test("test_an_unknown_environment_kind_warns", async () => {
-    // Read as not live, so the protection is off: said, not refused.
-    await subTests((k) => `kind=${k}`, ["production", "Live-readonly", "${bad-kind}"], async (kind) => {
-      const finding = await fx.assertFinds("environment_kind_unknown", [goodCase()], adapter(LIVE(kind)), "WARN");
-      assertIn(kind, msgOf(finding));
-    });
-    const [, out] = await fx.validate([goodCase()], ...adapter(LIVE("${EVAL_ENV_KIND}")));
-    assertNotIn("environment_kind_unknown", fx.codes(out));
   });
 
   // #103: an approval interrupt with no text leaves `answer` unscored.
