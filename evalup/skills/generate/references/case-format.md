@@ -231,13 +231,13 @@ expect:
   answer:
     must_contain: []                 # scored by score_answer.ts — plain string =
     must_not_contain: ["$"]          # substring, "/.../" = regex (re.search).
-                                     # ALWAYS quote entries: an unquoted number becomes
-                                     # its string, an unquoted yes/no/true/false a YAML
-                                     # bool, reported "unscorable".
+                                     # ALWAYS quote entries: unquoted, a number becomes
+                                     # its string, yes/no/true/false a bool
+                                     # ("unscorable"). "" is an ERROR.
                                      # Never an entry the user message already contains
                                      # (WARN echo_assertion): an echo passes it. Assert
                                      # the fact that goes WITH the name, not the name.
-                                     # It is a SUBSTRING test: ضيف is inside كضيف, so
+                                     # SUBSTRING test: ضيف is in كضيف, "7" in 17 (WARN), so
                                      # bound a word in a regex suited to the script
                                      # (test-generator rule 8). Try
                                      # each entry on the message (no match) and on a

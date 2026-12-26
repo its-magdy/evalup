@@ -20,6 +20,7 @@ import {
   withSubTests,
 } from "./support/assert.ts";
 import { pd, update } from "./support/runner.ts";
+import { checkReply } from "../scripts/score_answer.ts";
 import {
   HUMAN_SIGNERS,
   RELAYED_SIGNERS,
@@ -323,6 +324,86 @@ describe("TestEchoAssertion", () => {
   test("test_strict_promotes_it", async () => {
     const c = goodCase(undefined, { input: asked("acme invoice"), expect: { answer: { must_contain: ["invoice"] } } });
     await fx.assertFinds("echo_assertion", [c], ["--strict"]);
+  });
+});
+
+describe("weak answer entries (#309)", () => {
+  const fx = validateFixture();
+  const answering = (answer: Record<string, unknown>, more: Record<string, unknown> = {}): Dict =>
+    goodCase(undefined, { expect: { answer }, ...more });
+  const FIELDS = ["must_contain", "must_not_contain"] as const;
+  const mine = (out: JsonValue | null, code: string): PyDict[] => findingsOf(out).filter((f) => f.get("code") === code);
+
+  test("an empty entry is an ERROR in either field, and says what the check would always do", async () => {
+    await subTests((f) => f, [...FIELDS], async (field) => {
+      const [rc, out] = await fx.validate([answering({ [field]: ["ok", ""] })]);
+      assertEqual(rc, 1);
+      const found = mine(out, "empty_answer_entry");
+      assertEqual(found.length, 1);
+      assertEqual(found[0]?.get("severity"), "ERROR");
+      assertIn(`expect.answer.${field}[1]`, msgOf(found[0] as PyDict));
+      assertIn(field === "must_contain" ? "always passes" : "always fails", msgOf(found[0] as PyDict));
+    });
+  });
+
+  test("a bare one- or two-digit number warns, and --strict makes it an ERROR", async () => {
+    await subTests(([f, e]) => `${f} ${e}`, FIELDS.flatMap((f) => ["7", "42", "0", "\u0667"].map((e) => [f, e] as const)),
+      async ([field, entry]) => {
+        const [rc, out] = await fx.validate([answering({ [field]: [entry] })]);
+        assertEqual(rc, 0);
+        const found = mine(out, "short_number_entry");
+        assertEqual(found.length, 1);
+        assertEqual(found[0]?.get("severity"), "WARN");
+        assertIn(`expect.answer.${field}[0] ('${entry}')`, msgOf(found[0] as PyDict));
+        const [strictRc, strict] = await fx.validate([answering({ [field]: [entry] })], "--strict");
+        assertEqual(strictRc, 1);
+        assertEqual(mine(strict, "short_number_entry")[0]?.get("severity"), "ERROR");
+      });
+  });
+
+  test("a regex, an amount, a longer number and ordinary words are clean under --strict", async () => {
+    const entries = ["412.50", "$150", "2026", "150", "7.5", "7%", "$7", "7 nurses", "Q3", "ok", "/7/", "/\\b7\\b/", "no", "٧ أيام"];
+    await subTests((f) => f, [...FIELDS], async (field) => {
+      const [rc, out] = await fx.validate([answering({ [field]: entries })], "--strict");
+      assertEqual(rc, 0, dumps(at(out, "findings")));
+      assertEqual(findingsOf(out), []);
+    });
+  });
+
+  test("the regex the warning suggests matches the whole number only, and is clean itself", async () => {
+    const [, out] = await fx.validate([answering({ must_contain: ["7"] })]);
+    // Taken from the JSON as printed: a user copies it from the terminal into YAML, where a doubled backslash matches
+    // as weakly as "7" and no longer warns.
+    const regex = /'(\/.*\/)'/.exec(dumps(msgOf(findingOf(out, "short_number_entry"))))?.[1] ?? "";
+    assertNotIn("\\", regex);
+    const verdict = (reply: string): unknown => checkReply("must_contain", regex, reply).get("status");
+    for (const reply of ["7", "There are 7 nurses.", "It is 7.", "7, I think", "(7)", "7h", "$7", "3, 7 and 9"]) {
+      assertEqual(verdict(reply), "pass", reply);
+    }
+    for (const reply of ["17", "70", "7.5", "1.7", "7,000", "2,7", "2027", "none"]) assertEqual(verdict(reply), "fail", reply);
+    assertEqual((await fx.validate([answering({ must_contain: [regex] })], "--strict"))[0], 0);
+  });
+
+  test("a turn's own expect is checked too", async () => {
+    const c = conversation(undefined, [{ user: "one", expect: { answer: { must_contain: ["", "7"] } } }, { user: "two" }]);
+    const [, out] = await fx.validate([c]);
+    for (const code of ["empty_answer_entry", "short_number_entry"]) {
+      assertEqual(mine(out, code).length, 1, code);
+      assertIn("turns[0]", msgOf(findingOf(out, code)));
+    }
+  });
+
+  test("a sealed case's number is not printed", async () => {
+    const [, out] = await fx.validate([answering({ must_contain: ["83"] }, { split: ["holdout"] })]);
+    const message = msgOf(findingOf(out, "short_number_entry"));
+    assertNotIn("83", message);
+    assertIn("withheld", message);
+    assertIn("N is your number", message);
+  });
+
+  test("a number in other digits gets the placeholder, since the regex guards 0-9 only", async () => {
+    const [, out] = await fx.validate([answering({ must_contain: ["\u0667"] })]);
+    assertIn("N is your number", msgOf(findingOf(out, "short_number_entry")));
   });
 });
 

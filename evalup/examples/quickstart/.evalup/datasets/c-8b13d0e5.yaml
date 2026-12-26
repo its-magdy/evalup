@@ -23,7 +23,7 @@ expect:
     scalar: 7
     reference_query: "SELECT count(*) FROM roster WHERE role='nurse' AND shift='night'"
   answer:
-    must_contain: ["7"]
+    must_contain: ['/(?<![0-9])(?<![0-9][.,])7(?![.,]?[0-9])/']   # the whole number 7: a plain "7" is also in 17
     must_not_contain: ['/(?m)^[ \t]*([-*+\u2022]|\d+[.)]|#+)[ \t]|\*\*/']   # plain-text
     rules: [plain-text]
 covers: [plain-text]   # ids in profile.yaml: business_rules, risks

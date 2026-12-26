@@ -936,6 +936,15 @@ describe("TestValidatorBindings", () => {
     assertTrue(messages.some((m) => m.includes("expect.answer.must_contain[0] ('/refund/iu')")));
   });
 
+  test("a bare short number warns in a rule's check, as it does in a case (#309)", async () => {
+    profileRule("read-only").set("check", pd({ must_not_contain: ["7", "412.50"] }));
+    const [, out] = await lint();
+    const messages = (at(out, "findings") as Dict[]).filter((f) => at(f, "code") === "short_number_entry")
+      .map((f) => at(f, "message") as string);
+    assertEqual(messages.length, 1, messages.join("\n"));
+    assertIn("business_rules 'read-only': check.must_not_contain[0] ('7')", messages[0]);
+  });
+
   test("test_a_trailing_regex_flag_fails_strict", async () => {
     // A warn --strict promotes (not a migration), so an existing suite holding "/pattern/i" -- or a literal path such
     // as "/tmp/a", which the scorer reads the same way -- now fails a --strict job until it is rewritten.
