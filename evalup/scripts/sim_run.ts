@@ -31,6 +31,7 @@ import {
   rmtreeIgnoreErrors,
   printStdout,
 } from "./_common.ts";
+import { ignoreOldRun } from "./_ignore.ts";
 import { PyTypeError, PyUnicodeDecodeError } from "./_pyexc.ts";
 import { type JsonValue, PyDict, type PyKey, compareCodePoints, dumps, isDict, isList, isStr, keys, pyEq, pyLess,
   pySorted, pyTypeName, truthy, tuple, values } from "./_pyjson.ts";
@@ -370,6 +371,7 @@ export function cmdBegin(a: Args): number {
   if (new PySet(ids).values().length !== ids.length) die("bad input: two --scenario files share an id");
   const listed = a.scenario.map((p, i) =>
     dict(["path", osPath.abspath(p)], ["id", sub(scenarios[i] as Obj, "id")], ["sha256", sha256File(p)]));
+  ignoreOldRun(runDir, manifest); // the session and its packets are raw (#316)
   const marker = runPath(runDir, SIM_EXPERIMENT);
   const old = optionalJson(marker);
   let doc: Obj;

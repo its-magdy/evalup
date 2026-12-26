@@ -542,7 +542,7 @@ describe("TestPreflight", () => {
   test("the user's own .gitignore lines survive a run, and a second run adds nothing (#316)", async () => {
     // A BOM, CRLF, no final newline and a byte that is not UTF-8; `*.html ` is there already, as git reads it.
     const bom = Buffer.from([0xef, 0xbb, 0xbf]);
-    const mine = Buffer.concat([Buffer.from("# mine\r\n*/cases/\r\n!r1/viewer.html\r\n*.html \r\ncaf"), Buffer.from([0xe9])]);
+    const mine = Buffer.concat([Buffer.from("# mine\r\n*/cases/\r\n*/judge/\t\r\n!r1/viewer.html\r\n*.html \r\ncaf"), Buffer.from([0xe9])]);
     const path = join(fx.state, "reports", ".gitignore");
     mkdirSync(join(fx.state, "simulations"), { recursive: true });
     mkdirSync(dirname(path), { recursive: true });
@@ -615,6 +615,11 @@ describe("TestPreflight", () => {
     rmSync(fx.outDir(), { recursive: true, force: true });
     assertEqual((await fx.invoke(plan))[0], 2);
     assertEqual(readFileSync(mine, "utf8"), "mine\n");
+    rmSync(join(fx.state, "reports", ".gitignore"));
+    mkdirSync(join(fx.state, "reports", ".gitignore")); // no line can be added: said, before a case is sent
+    const [code, payload] = await fx.invoke(plan);
+    assertEqual(code, 2);
+    assertIn("cannot git-ignore the raw answers", getIn(payload, "error"));
   });
 
   test("test_the_manifest_records_may_contain_pii_false_only_when_declared", async () => {

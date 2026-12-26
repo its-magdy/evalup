@@ -575,6 +575,21 @@ describe("TestStaleness", () => {
     assertEqual([at(c, "pinned_version"), at(c, "graded_version")], [1, 2]);
   });
 
+  test("a pass over a run that may hold personal data is git-ignored, an older evalup's run too (#316)", async () => {
+    fx.case("c-1");
+    await fx.plan();
+    const own = join(fx.runDir, "..", ".gitignore");
+    assertEqual(existsSync(own), false);
+    const path = join(fx.runDir, "manifest.yaml");
+    const manifest = loads(readFileSync(path, "utf8")) as Dict;
+    manifest.set("data_may_contain_pii", true);
+    writeFileSync(path, dumps(manifest));
+    for (let i = 0; i < 2; i++) {
+      await fx.plan();
+      assertEqual(readFileSync(own, "utf8"), "*/cases/\n*/judge/\n*/simulations/\n*/run.log\n*.html\n");
+    }
+  });
+
   test("test_resume_keeps_the_plan_and_lists_what_has_no_reply", async () => {
     fx.case("c-1");
     await fx.plan();

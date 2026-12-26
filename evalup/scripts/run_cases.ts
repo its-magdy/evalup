@@ -2717,9 +2717,8 @@ export class Runner {
   /** write_gitignore: SS4.6, the lines _ignore.ts names. */
   writeGitignore(): void {
     if (!piiDeclared(this.adapter)) return;
-    const refusal = ignoreRaw(this.stateDir, "reports");
+    const refusal = ignoreRaw(this.stateDir, "reports") ?? ignoreRun(this.out, this.stateDir);
     if (refusal !== null) badInput(refusal);
-    ignoreRun(this.stateDir, this.out);
   }
 
   /** append_holdout_ledger: SS6 / decision D8: the runner records the look. */

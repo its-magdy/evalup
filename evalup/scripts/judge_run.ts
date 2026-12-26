@@ -48,6 +48,7 @@ import {
   unsafeCaseId,
   printStdout,
 } from "./_common.ts";
+import { ignoreOldRun } from "./_ignore.ts";
 import {
   type JsonValue,
   PyDict,
@@ -759,6 +760,7 @@ function cmdPlan(a: Args): void {
     die("--rubrics is required (it is optional only with --packets)");
   }
   const jdir = judgeDir(runDir);
+  ignoreOldRun(runDir, manifest); // the replies and judged.json quote the app (#316)
   const planPath = osPath.join(jdir, "plan.json");
   const replies = osPath.join(jdir, "replies");
   if (a.resume) {

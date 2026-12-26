@@ -184,12 +184,18 @@ describe("TestCookieStyle", () => {
     // A session an older evalup started: its next turn is enough.
     expect((await turn(adapter, cdir, say("when does it arrive?")))[0]).toBe(0);
     expect(readFileSync(sims, "utf8")).toBe(wanted);
-    await start(elsewhere);
-    expect(readFileSync(sims, "utf8")).toBe(wanted);
-    expect(readFileSync(join(elsewhere, ".gitignore"), "utf8")).toBe("*\n");
-    expect(existsSync(join(session, ".gitignore"))).toBe(false);
+    expect(existsSync(join(cdir, ".gitignore"))).toBe(false);
+    // Outside runs/ only the conversation's own directory: --session may be a folder with files for git in it.
+    for (const to of [elsewhere, join(state, "simulations"), join(state, "reports")]) {
+      if (to.endsWith("reports")) mkdirSync(to);
+      const own = await start(to);
+      expect(readFileSync(sims, "utf8")).toBe(wanted);
+      expect(readFileSync(join(own, ".gitignore"), "utf8")).toBe("*\n");
+    }
+    expect(existsSync(join(elsewhere, ".gitignore"))).toBe(false);
+    expect(readFileSync(join(state, "reports", ".gitignore"), "utf8"))
+      .toBe("*/cases/\n*/judge/\n*/simulations/\n*/run.log\n*.html\n");
     expect(readFileSync(join(state, ".gitignore"), "utf8")).toBe("/work/\n");
-    expect(existsSync(join(state, "reports"))).toBe(false);
   });
 });
 

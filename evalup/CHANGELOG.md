@@ -353,9 +353,10 @@ says when a release bumps it.
   #316). Only `reports/*/cases/` was ignored, so `git add` took review pages,
   the judge's quotes, simulated conversations, replay checks and the app error
   text in `run.log`; and each run wrote its `.gitignore` over yours. Now
-  `run-cases`, `converse`, `sim-replay plan` and `build-review-viewer` add the
-  lines that are missing, above your own, and a second run adds none. A run or
-  session kept outside its usual folder gets its own `.gitignore`.
+  `run-cases`, `converse`, `sim-replay plan`, `judge-run plan`, `sim-run begin`
+  and `build-review-viewer` add the lines that are missing, above your own, and
+  a second run adds none. A run or conversation kept outside its usual folder
+  gets its own `.gitignore`.
   `baseline.json`, reports, results, datasets, scenarios and replays stay
   trackable. A file you already committed stays tracked: `git rm --cached` it.
   Without the flag nothing changes.

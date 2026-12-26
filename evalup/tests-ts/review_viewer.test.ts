@@ -862,8 +862,8 @@ describe("a page of a run that may hold personal data", () => {
     }
     assertEqual((await build(true, ".evalup/work/v.html", "cases/c1/verdict.json"))[0], 0);
     assertEqual(read(".evalup/work/.gitignore"), "*.html\n");
-    assertEqual((await build(true, ".evalup/judge/a/v.htm"))[0], 0);
-    assertEqual(read(".evalup/judge/.gitignore"), "/a/v.htm\n*.html\n");
+    assertEqual((await build(true, ".evalup/judge/a/v[1].htm"))[0], 0);
+    assertEqual(read(".evalup/judge/.gitignore"), "/a/v\\[1\\].htm\n".replace("\\]", "]"));
   });
 
   test("changes nothing without the flag, on stdout, or outside the state", async () => {
