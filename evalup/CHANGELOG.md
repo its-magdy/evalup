@@ -93,6 +93,14 @@ says when a release bumps it.
   `rubrics_unchecked` when the file lists no rubrics. **A job that uses
   `--strict` can start failing on these.** A pin that is right adds
   nothing once the rubrics are listed or passed.
+- **`validate-cases --adapter` warns when a case spells a never-live tool
+  another way** (part of #407). Names are compared exactly, so with
+  `send_email` in the adapter a case that names `Send_Email` was not skipped
+  under `live-*`, and its `forbidden` check saw no call to `send_email`; nothing
+  said so. `never_live_spelling` names both spellings (sealed cases are only
+  counted). It ignores letter case, `_`, `-` and spaces, and says nothing of a
+  name the adapter lists. **A job that uses `--strict` can start failing on
+  it.** Which cases a run skips and every verdict are unchanged.
 - **Each case's `trace.json` holds its own trace, not a copy of the whole
   `otlp-file` store** (part of #327). A 43 MB store made a 5-case run 212 MB.
   The spans, their resource and their scope are kept, so no verdict changes;

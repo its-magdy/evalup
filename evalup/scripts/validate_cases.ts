@@ -23,6 +23,7 @@ import {
   QUERYABLE_TRACE_SOURCES,
   RegexTimeout,
   SCHEMA_VERSION,
+  adapterTools,
   addVersionFlag,
   conversationTurns,
   die,
@@ -74,7 +75,7 @@ import {
   refusedConstruct,
   search as reSearch,
 } from "./_pyre.ts";
-import { casefold, compareCodePoints, cpArray, cpLen, cpSlice, decodeTextFile, pyRepr, pyStr, rsplit, sortedStrs, splitlines, strip } from "./_pystr.ts";
+import { casefold, compareCodePoints, cpArray, cpLen, cpSlice, decodeTextFile, pyRepr, pyStr, rsplit, sortedStrs, split, splitlines, strip } from "./_pystr.ts";
 import { criterionRules, rubricFindings, splitPin } from "./_rubric.ts";
 import { literalSecrets } from "./_secrets.ts";
 import { checkReply, isRegexEntry } from "./score_answer.ts";
@@ -1864,7 +1865,9 @@ export function checkAdapter(rep: Report, cases: readonly Dict[], records: reado
   const noKind = environmentKindMissing(adapter);
   if (noKind !== null) rep.error(null, "environment_kind_missing", `${noKind}. Every run is refused until then`);
   const live = isLiveKind(environmentKind);
+  const listed = adapterTools(adapter);
   let sealedNeverLive = 0;
+  let sealedNearNeverLive = 0;
   let sealedInterrupts = 0;
   const pairs = Math.min(records.length, cases.length);
   for (let i = 0; i < pairs; i++) {
@@ -1904,6 +1907,18 @@ export function checkAdapter(rep: Report, cases: readonly Dict[], records: reado
         `names never-live tool(s) ${blocked.join(", ")}, so every run skips it while environment.kind is ` +
           `${pyRepr(environmentKind)} (adapter hard rule 2): this case never reaches the app and checks nothing. ` +
           "Run it against a mocked or seeded-staging environment",
+      );
+    }
+    const near = nearNeverLive(case_, neverLive, listed);
+    if (near.length > 0 && isSealed(case_)) {
+      sealedNearNeverLive += 1; // a count, as #158
+    } else if (near.length > 0) {
+      const pairs = near.map(([named, tools]) => `${pyRepr(named)} (the adapter's is ${tools.map((t) => pyRepr(t)).join(", ")})`);
+      rep.warn(
+        label,
+        "never_live_spelling",
+        `names ${pairs.join("; ")}: not a tool the adapter lists, but the spelling of a never-live one apart from ` +
+          `letter case, \`_\`, \`-\` or spaces. ${NEAR_NEVER_LIVE}`,
       );
     }
     if (pyEq(get(invocation, "mode"), "exec")) {
@@ -1985,6 +2000,12 @@ export function checkAdapter(rep: Report, cases: readonly Dict[], records: reado
     rep.warn(null, "never_live_will_skip", `${found} will be skipped by every run: a never-live tool is named ` +
       `while environment.kind is ${pyRepr(environmentKind)} (adapter hard rule 2)`);
   }
+  if (sealedNearNeverLive) {
+    const n = sealedNearNeverLive;
+    rep.warn(null, "never_live_spelling", `${n} sealed holdout case${n === 1 ? "" : "s"} (ids withheld, #158) ` +
+      `${n === 1 ? "names" : "name"} a tool the adapter does not list, but which is the spelling of a never-live one ` +
+      `apart from letter case, \`_\`, \`-\` or spaces. ${NEAR_NEVER_LIVE}`);
+  }
   if (sealedInterrupts) {
     // #158: sealed cases are one count with neither id nor tool.
     const n = sealedInterrupts;
@@ -2000,6 +2021,25 @@ export function checkAdapter(rep: Report, cases: readonly Dict[], records: reado
         "adapter's tools, never by reading the sealed cases",
     );
   }
+}
+
+const NEAR_NEVER_LIVE =
+  "Names are compared exactly, so this spelling does not make a run skip the case under a live-* environment.kind, " +
+  "and a check on it does not see a call to the adapter's tool. Use one spelling in both, or, if they are two tools, " +
+  "list both in the adapter";
+
+/** A tool name with letter case, `_`, `-` and spaces ignored. */
+const looseName = (name: string): string => split(casefold(name).replaceAll("_", " ").replaceAll("-", " ")).join("");
+
+/** #407: the tools a case names that the adapter does not list, each with the never-live tools it is another spelling
+ * of. Two tools may differ only this way, so it is a warning and never a skip. No Python twin. */
+function nearNeverLive(case_: Dict, neverLive: Set<string>, listed: Set<string>): [string, string[]][] {
+  if (neverLive.size === 0) return [];
+  return sortedStrs(namedTools(case_))
+    .filter((named) => !listed.has(named) && looseName(named) !== "")
+    .map((named): [string, string[]] =>
+      [named, sortedStrs(neverLive).filter((tool) => looseName(tool) === looseName(named))])
+    .filter(([, tools]) => tools.length > 0);
 }
 
 /** answer_asserted. */

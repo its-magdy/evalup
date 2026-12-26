@@ -633,6 +633,66 @@ describe("TestAdapterCrossCheck", () => {
     assertNotIn("send_email", msgOf(found[0] as (typeof found)[number]));
   });
 
+  // #407: a never-live tool in another spelling is not skipped, so the validator says so.
+  const NEAR = "never_live_spelling";
+
+  test("another spelling of a never-live tool warns and names both", async () => {
+    const rows: [Record<string, unknown>, string][] = [
+      [{ tools: { forbidden: ["Send_Email"] } }, "Send_Email"], [{ tools: { subset: ["send-email"] } }, "send-email"],
+      [{ tools: { order: ["sendEmail"] } }, "sendEmail"], [{ tools: { any_of: [["SEND EMAIL"]] } }, "SEND EMAIL"],
+      [{ args: { "send_email ": { to: "present" } } }, "send_email "],
+      [{ authz: { forbidden_tools: ["_sendemail"] } }, "_sendemail"],
+    ];
+    await subTests(([e]) => `expect=${pyRepr(pd(e))}`, rows, async ([expect, named]) => {
+      const finding = await fx.assertFinds(NEAR, [naming(expect)], adapter(LIVE()), "WARN");
+      assertEqual(finding.get("case_id"), "billing-happy-0000abcd");
+      assertIn(`${pyRepr(named)} (the adapter's is 'send_email')`, msgOf(finding));
+      const [, out] = await fx.validate([naming(expect)], ...adapter(LIVE()));
+      assertNotIn("never_live_will_skip", fx.codes(out));
+      assertEqual(fx.codes(out).filter((c) => c === NEAR).length, 1);
+    });
+    // The check is as blind whatever the kind, and --strict promotes it as it does never_live_will_skip.
+    const near = naming({ tools: { forbidden: ["Send_Email"] } });
+    await fx.assertFinds(NEAR, [near], adapter(LIVE("mocked")), "WARN");
+    await fx.assertFinds(NEAR, [near], [...adapter(LIVE()), "--strict"], "ERROR");
+    await fx.assertFinds(NEAR, [naming({}, undefined, { available_tools: ["Send_Email"] })], adapter(LIVE()), "WARN");
+    const turns = [{ user: "a", expect: { tools: { forbidden: ["Send_Email"] } } }, { user: "b" }];
+    await fx.assertFinds(NEAR, [conversation("c-convo-0001", turns)], adapter(LIVE()), "WARN");
+  });
+
+  test("an exact match, a tool the adapter lists and a different name get no spelling warning", async () => {
+    const tools = (...more: [string, string][]): Dict => withKeys(LIVE(), { tools: [
+      { name: "send_email", side_effects: "never-live" }, ...more.map(([name, side_effects]) => ({ name, side_effects }))] });
+    const quiet: [string, Dict][] = [
+      ["send_email", LIVE()], ["search_docs", LIVE()], ["Search_Docs", LIVE()], ["send_emails", LIVE()], ["send.email", LIVE()],
+      ["Send_Email", tools(["Send_Email", "safe-live"])], ["Send_Email", tools(["Send_Email", "never-live"])],
+      // One spelling in two Unicode forms is an exact match.
+      ["cafe\u0301", tools(["caf\u00e9", "never-live"])],
+      ["-", tools(["_", "never-live"])],
+      ["Send_Email", withKeys(LIVE(), { tools: [{ name: "send_email", side_effects: "needs-mock" }] })],
+      ["Send_Email", withKeys(LIVE(), { tools: null })],
+    ];
+    await subTests(([t, a]) => `tool=${pyRepr(t)} adapter=${pyRepr(a)}`, quiet, async ([tool, a]) => {
+      const [, out, err] = await fx.validate([naming({ tools: { forbidden: [tool] } })], ...adapter(a));
+      assertIsNotNone(out, err);
+      assertNotIn(NEAR, fx.codes(out));
+    });
+  });
+
+  test("sealed cases that spell a never-live tool another way are a count", async () => {
+    const sealed = (id: string): Dict => naming({ tools: { forbidden: ["Send_Email"] } }, id, { split: ["holdout"] });
+    for (const [ids, said] of [[["billing-sealed-0000beef"], "1 sealed holdout case (ids withheld, #158) names "],
+      [["billing-sealed-0000beef", "billing-sealed-0000cafe"], "2 sealed holdout cases (ids withheld, #158) name "]] as const) {
+      const [, out] = await fx.validate([goodCase(), ...ids.map(sealed)], ...adapter(LIVE()));
+      const found = findingsOf(out).filter((f) => f.get("code") === NEAR);
+      assertEqual(found.length, 1);
+      const finding = found[0] as (typeof found)[number];
+      assertIsNone(finding.get("case_id"));
+      assertIn(said, msgOf(finding));
+      for (const secret of ["send_email", "Send_Email", ...ids]) assertNotIn(secret, msgOf(finding));
+    }
+  });
+
   test("test_never_live_tools_need_an_environment_kind", async () => {
     // The runner refuses this adapter at pre-flight, so it is an ERROR here.
     const finding = await fx.assertFinds("environment_kind_missing", [goodCase()], adapter(LIVE(null)), "ERROR");
