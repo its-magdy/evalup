@@ -710,6 +710,23 @@ describe("TestTurnTree", () => {
     assertFalse(problems.some((p) => p.startsWith("cases/c-convo-01/turns")), dumps(problems));
   });
 
+  // Read as 0, a negative count matched a repeat whose turns are gone.
+  test("a repeat's negative turns_sent is not a count", async () => {
+    const caseDir = await runLicences(2);
+    assertEqual((await verify())[0], 0);
+    claim(caseDir, (v) => (at(v, "repeats", 1) as Dict).set("turns_sent", -3));
+    rmSync(join(caseDir, "repeats", "2", "turns"), { recursive: true });
+    const [rc, payload] = await verify();
+    assertEqual([rc, at(payload, "missing_artifacts")], [6, ["cases/c-convo-01/repeats/2/turns (turns_sent is -3, not a count)"]]);
+  });
+
+  test("a repeat that sent no turn still verifies", async () => {
+    const caseDir = await runLicences(2);
+    rmSync(join(caseDir, "repeats", "2", "turns"), { recursive: true });
+    claim(caseDir, (v) => (at(v, "repeats", 1) as Dict).set("turns_sent", 0));
+    assertEqual((await verify())[0], 0);
+  });
+
   test("a missing, an extra and a misnumbered turn keep their messages", () => {
     const root = join(fx.state, "tree");
     const tree = (...turns: (string | number)[]): void => {
