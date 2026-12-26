@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { dumps, loads } from "../scripts/_pyjson.ts";
+import { type PyDict, dumps, loads } from "../scripts/_pyjson.ts";
 import { reach } from "../scripts/_trust.ts";
 import { type RunResult, ROOT, cli, run, useCleanups } from "./support/proc.ts";
 import { pd } from "./support/runner.ts";
@@ -86,6 +86,19 @@ describe("find-state", () => {
     const odd = approvedState('we; state "x"; state y', app);
     const plain = approvedState("a b", app);
     expect(await states(app)).toEqual([plain, odd].sort());
+  });
+
+  test("a tool name or kind that looks like the end of an approved line names no state", async () => {
+    const state = join(tmp, "shop state");
+    const evil = join(tmp, "evil");
+    writeState("evil", app);
+    const doc = loads(adapter(app)) as PyDict<unknown>;
+    doc.set("environment", pd({ kind: `x; state ${evil}` }));
+    doc.set("tools", pd([{ name: `y"; state ${evil}`, side_effects: "never-live" }]));
+    writeState("shop state", app);
+    lines.push(reach(doc, state, []) as string);
+    approvedState("near", app);
+    expect(await states(app)).toEqual([join(tmp, "near"), state].sort());
   });
 
   test("a state that is gone, unapproved, or names no app is not found; one that moved apps is not either", async () => {
