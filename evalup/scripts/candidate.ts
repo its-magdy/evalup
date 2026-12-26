@@ -87,7 +87,10 @@ const DESCRIPTION = [
   "  evalup candidate diff --state-dir <state> --app <app> --id <id>",
   "      AFTER the edit. Writes <state>/candidates/<id>/diff.patch (a unified",
   "      diff of each snapshot against the file now) and records each file's",
-  "      post-edit sha256. Refused when nothing changed.",
+  "      post-edit sha256. Refused when nothing changed, and once the candidate",
+  "      has its outcome.md, unless the files still hold the edit it diffed: a",
+  "      new edit would count as decided, and the next candidate would record it",
+  "      as the original.",
   "  evalup candidate revert --state-dir <state> --app <app> --id <id>",
   "      Restores every file from its snapshot (a deleted one is recreated),",
   "      then checks its sha256 equals the recorded one, and names the files it",
@@ -544,6 +547,13 @@ export function cmdDiff(a: Args): number {
   }
   if (changed.length === 0) {
     die("refused: no surface file differs from its snapshot -- apply the " + "edit first (nothing written)");
+  }
+  // openOn takes a decided candidate's edit for settled, so one made since must not go on its record.
+  if (!sameEdit && osPath.isfile(osPath.join(cdir, OUTCOME))) {
+    die(`refused: ${osPath.join(cdir, OUTCOME)} exists, so candidate ${pyRepr(a.id)} is decided, and the app's files do not hold ` +
+      "the edit on its record. A new edit recorded here would count as decided too, and the next candidate would record it as " +
+      "the original. Nothing written. If the files hold a new edit, take it out, run `evalup candidate begin` with a new --id, " +
+      "then make it again");
   }
   const patch = osPath.join(cdir, "diff.patch");
   writeBytesAtomic(patch, utf8Encode(chunks.join("")));
