@@ -797,7 +797,7 @@ describe("TestOneTrace", () => {
       ["one span per line", [sp("t1", "a"), sp("t2", "b")].join("\n"), 1],
       ["an escaped trace id", doc(sp("\\u00741", "a"), sp("t1", "c"), sp("t2", "b")), 2],
       ["a link to it, and a log record of it, elsewhere", [doc(sp("t1", "a")),
-        doc(sp("t2", "b").replace("{", '{"links":[{"traceId":"t1","spanId":"a"}],')),
+        doc(`{"links":[{"traceId":"t1","spanId":"a"}],${sp("t2", "b").slice(1)}`),
         '{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"traceId":"t1","spanId":"a"}]}]}]}'].join("\n"), 1],
       ["one span id twice", [doc(sp("t1", "a")), doc(sp("t1", "a"), sp("t2", "b"))].join("\n"), 2],
       ["escaped line separators", [doc(sp("t1", "a", result('{"stringValue":"x\\u2028y\\u0085z"}'))),
