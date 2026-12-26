@@ -722,6 +722,23 @@ describe("TestTrajectoryLayers", () => {
     assertEqual(getIn(verdict, "verdict"), "infra_incomplete");
   });
 
+  test("a null attribute leaves the case unscored, exit 6, and the error names it", async () => {
+    const tool = span(TRACE_ID, "aaaaaaaaaaaaaaa1", "execute_tool", "list_invoices");
+    (tool.get("attributes") as unknown[]).push(pd({ key: "app.meta", value: null }));
+    writeFileSync(spansPath(), dumps(otlp([tool])));
+    const c = makeCase("c-0001");
+    setIn(c, "expect", "tools", { subset: ["list_invoices"] });
+    const [rc, , proc] = await fx.invoke(tracedPlan([c]));
+    assertEqual(rc, 6, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual(getIn(verdict, "verdict"), "unscored");
+    for (const name of ["trajectory", "loops"]) {
+      assertEqual(getIn(verdict, "layers", name, "verdict"), "error", name);
+      assertIn('(key "app.meta"): value is null, expected an object', getIn(verdict, "layers", name, "error"), name);
+      assertNotIn("not JSON", getIn(verdict, "layers", name, "error"), name);
+    }
+  });
+
   test("test_a_trace_with_no_gen_ai_span_never_passes_a_forbidden_tool", async () => {
     // #299: the app called refund_order, in openinference spans under `convention: gen_ai`. Every trace layer says it
     // could not read the trace, and the reason reaches the reader.

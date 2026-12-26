@@ -124,6 +124,14 @@ says when a release bumps it.
   store is still copied whole when a line in it cannot be read, or the case's
   spans cannot be separated. Log records in the store are no longer copied.
 
+- **`normalize-trace` names a trace attribute it cannot read.** A `null` where
+  OTLP has an object or a list (`"value": null`, a null `arrayValue`, `values`
+  or `attributes`) crashed it, and the case's error was a piece of evalup's
+  source. It now gives the span, the attribute and what is wrong with it. The
+  command exits 2, as for any bad input, where the crash was exit 1. In a run
+  nothing else changes: the case stays unscored and the run exits 6. An empty
+  value (`{}`) reads as before.
+
 ### Changed
 
 - **The READMEs say which platforms are supported** (part of #324): macOS and

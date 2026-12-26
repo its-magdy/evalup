@@ -8,7 +8,8 @@
 //     substring test on a str; iterating a dict gives its keys and a str its characters; `int()` truncates a float.
 //     The local helpers below (pyIn, pyGet, pyIter, pyIndex, pyInt) do the same, and raise where Python raises, so a
 //     shape the Python crashes on (exit 1, a traceback) crashes here too (exit 1, Bun's uncaught-error report). The
-//     traceback text is not reproduced.
+//     traceback text is not reproduced. A span's attributes are the exception: one that cannot be read is named in
+//     the script's own error, exit 2 (BadAttribute).
 //   - A timestamp or token count past 2^53 is a bigint (OTLP's int64 nanoseconds are), compared and subtracted
 //     exactly, as Python's int is.
 //   - A set of span ids is a PyDict used as a set: 1, 1.0 and True are one key, and a list id raises Python's
@@ -108,34 +109,68 @@ function intAdd(a: Int, b: Int): Int {
 
 // ---------------------------------------------------------------------------------------------------------------
 
+/** An attribute of a shape this script cannot read. The message names the span and the attribute, never its value. */
+class BadAttribute extends Error {}
+
+/** Where a value sits, for BadAttribute's message: built only when there is one to report. */
+type Where = () => string;
+
+function badAttribute(where: Where, got: unknown, expected: string): never {
+  throw new BadAttribute(`${where()} is ${got === null ? "null" : pyTypeName(got)}, expected ${expected}`);
+}
+
+const SCALAR_VALUES: readonly string[] = ["stringValue", "intValue", "doubleValue", "boolValue", "bytesValue"];
+const VALUE_KINDS: readonly string[] = [...SCALAR_VALUES, "arrayValue", "kvlistValue"];
+
 /** any_value: OTLP AnyValue -> native value. 0 and false are real values; an unrecognized or empty AnyValue ->
  * None. */
-function anyValue(v: unknown): JsonValue {
-  for (const t of ["stringValue", "intValue", "doubleValue", "boolValue", "bytesValue"]) {
+function anyValue(v: unknown, where: Where): JsonValue {
+  if (!isDict(v)) {
+    // Text or a list that names no kind of value reads as unrecognized, as it always has.
+    if ((isStr(v) || Array.isArray(v)) && !VALUE_KINDS.some((t) => pyIn(t, v))) return null;
+    return badAttribute(where, v, "an object");
+  }
+  for (const t of SCALAR_VALUES) {
     if (pyIn(t, v)) return pyIndex(v, t);
   }
   if (pyIn("arrayValue", v)) {
-    return pyIter(pyGet(pyIndex(v, "arrayValue"), "values", [])).map((x) => anyValue(x));
+    const at: Where = () => `${where()}.arrayValue`;
+    return listedValues(pyIndex(v, "arrayValue"), at).map((x, i) => anyValue(x, () => `${at()}.values[${i}]`));
   }
   if (pyIn("kvlistValue", v)) {
-    const out: Dict = new PyDict<JsonValue, PyKey>();
-    for (const kv of pyIter(pyGet(pyIndex(v, "kvlistValue"), "values", []))) {
-      const key = pyGet(kv, "key") as PyKey;
-      out.set(key, anyValue(pyGet(kv, "value", new PyDict())));
-    }
-    return out as unknown as JsonValue;
+    const at: Where = () => `${where()}.kvlistValue`;
+    return keyValues(listedValues(pyIndex(v, "kvlistValue"), at), () => `${at()}.values`) as unknown as JsonValue;
   }
   return null;
 }
 
+/** The `values` of an arrayValue or a kvlistValue; none when it leaves them out. */
+function listedValues(v: JsonValue, where: Where): JsonValue[] {
+  if (!isDict(v)) return badAttribute(where, v, "an object");
+  return listOf(pyGet(v, "values", []), () => `${where()}.values`);
+}
+
+/** pyIter, naming a value that cannot be iterated. */
+function listOf(v: JsonValue, where: Where): JsonValue[] {
+  return isDict(v) || isStr(v) || Array.isArray(v) ? pyIter(v) : badAttribute(where, v, "a list");
+}
+
+/** OTLP KeyValues -> a dict. */
+function keyValues(kvs: readonly JsonValue[], where: Where): Dict {
+  const out: Dict = new PyDict<JsonValue, PyKey>();
+  kvs.forEach((kv, i) => {
+    if (!isDict(kv)) badAttribute(() => `${where()}[${i}]`, kv, "an object");
+    const key = pyGet(kv, "key");
+    if (isDict(key) || Array.isArray(key)) badAttribute(() => `${where()}[${i}].key`, key, "text");
+    out.set(key, anyValue(pyGet(kv, "value", new PyDict()), () => `${where()}[${i}] (key ${dumps(key)}): value`));
+  });
+  return out;
+}
+
 /** attr_dict */
 function attrDict(span: Dict): Dict {
-  const out: Dict = new PyDict<JsonValue, PyKey>();
-  for (const kv of pyIter(pyGet(span, "attributes", []))) {
-    const key = pyGet(kv, "key") as PyKey;
-    out.set(key, anyValue(pyGet(kv, "value", new PyDict())));
-  }
-  return out;
+  const where: Where = () => `span ${dumps(pyGet(span, "spanId"))}: attributes`;
+  return keyValues(listOf(pyGet(span, "attributes", []), where), where);
 }
 
 /** nano: OTLP encodes int64 timestamps as JSON strings. Anything unparseable is None. */
@@ -422,11 +457,21 @@ export function main(argv: string[]): number {
   const byId = new PyDict<Dict, PyKey>();
   for (const s of spans) byId.set(pyGet(s, "spanId") as PyKey, s);
 
+  // Every span's attributes are read here first, so one that cannot be read ends the script here.
+  const readAttributes = (span: Dict): Dict => {
+    try {
+      return attrDict(span);
+    } catch (e) {
+      if (e instanceof BadAttribute) return fail(`bad input: ${spansFile}: ${e.message}`);
+      throw e;
+    }
+  };
+
   // First pass: agent stages, so LLM-call tokens can roll up to them.
   const agents: JsonValue[] = [];
   const agentEntryById = new PyDict<PyDict<JsonValue>, PyKey>();
   for (const s of spans) {
-    const at = attrDict(s);
+    const at = readAttributes(s);
     if (pyEq(pyGet(at, "gen_ai.operation.name"), "invoke_agent")) {
       const entry = pyDict<JsonValue>({
         name: pyGet(at, "gen_ai.agent.name"),

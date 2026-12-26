@@ -265,3 +265,7 @@ the Python it was ported from). None of them changes a score.
     candidate's undecided edit. `revert` adds `reverted_at` to `before.json`, and
     without `--force` refuses a never-diffed candidate's file that a later,
     decided one changed.
+38. **`normalize-trace` and an attribute it cannot read**: a null `value`,
+    `arrayValue`, `values` or `attributes`, or another wrong type there, is
+    `{"status": "error", …}` naming the span and the attribute, exit 2. Python
+    stopped with a traceback, exit 1.

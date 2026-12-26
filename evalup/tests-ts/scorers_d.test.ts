@@ -816,6 +816,64 @@ describe("TestNormalizeTraceRobustness", () => {
     assertEqual((at(out, "trajectory", "llm_calls") as JsonValue[]).length, 2);
   });
 
+  // A null in an attribute ended the script on an uncaught error: exit 1, a piece of evalup's source on stderr.
+  const withValue = (value: unknown): Record<string, unknown> =>
+    otelSpan("t1", "a", "chat", { extraAttrs: [{ key: "app.meta", ...(value === undefined ? {} : { value }) }] });
+  const withAttributes = (attributes: unknown): Record<string, unknown> => ({ ...otelSpan("t1", "a", "chat"), attributes });
+
+  test("an attribute that cannot be read is named, exit 2", async () => {
+    const at1 = 'attributes[1] (key "app.meta"): value';
+    await subTests(([name]) => name, [
+      ["value", withValue(null), `${at1} is null, expected an object`],
+      ["arrayValue", withValue({ arrayValue: null }), `${at1}.arrayValue is null, expected an object`],
+      ["array values", withValue({ arrayValue: { values: null } }), `${at1}.arrayValue.values is null, expected a list`],
+      ["array element", withValue({ arrayValue: { values: [{}, null] } }),
+        `${at1}.arrayValue.values[1] is null, expected an object`],
+      ["kvlistValue", withValue({ kvlistValue: null }), `${at1}.kvlistValue is null, expected an object`],
+      ["kvlist values", withValue({ kvlistValue: { values: null } }), `${at1}.kvlistValue.values is null, expected a list`],
+      ["nested value", withValue({ kvlistValue: { values: [{ key: "in", value: null }] } }),
+        `${at1}.kvlistValue.values[0] (key "in"): value is null, expected an object`],
+      ["attributes", withAttributes(null), "attributes is null, expected a list"],
+      ["one attribute", withAttributes([null]), "attributes[0] is null, expected an object"],
+      ["a key", withAttributes([{ key: [], value: {} }]), "attributes[0].key is list, expected text"],
+      ["a number", withValue(5), `${at1} is int, expected an object`],
+      ["text", withValue("stringValue: hunter2"), `${at1} is str, expected an object`],
+    ] as [string, unknown, string][], async ([, s, want]) => {
+      const path = doc([s]);
+      const [rc, out, err] = await runScript("normalize_trace.py", path, "--trace-id", "t1");
+      assertEqual([rc, err], [2, ""]);
+      assertEqual(at(out, "status"), "error");
+      assertEqual(at(out, "error"), `bad input: ${path}: span "a": ${want}`);
+    });
+  });
+
+  test("an empty or left-out value still reads as nothing", async () => {
+    const read = async (s: unknown): Promise<string> => {
+      const [rc, out, err] = await runScript("normalize_trace.py", doc([s]), "--trace-id", "t1");
+      assertEqual([rc, err], [0, ""]);
+      return dumps(out);
+    };
+    const plain = await read(otelSpan("t1", "a", "chat"));
+    await subTests((value) => JSON.stringify(value) ?? "left out", [{}, undefined, { arrayValue: {} }, { arrayValue: { values: [] } }, { arrayValue: { values: [{}] } },
+      { kvlistValue: {} }, { kvlistValue: { values: [{ key: "in" }] } }, { stringValue: null }, "text", []] as unknown[],
+    async (value) => {
+      assertEqual(await read(withValue(value)), plain);
+    });
+    const tool = (result: unknown): unknown => otelSpan("t1", "a", "execute_tool", { extraAttrs: [
+      { key: "gen_ai.tool.name", value: { stringValue: "get" } }, { key: "gen_ai.tool.call.result", value: result }] });
+    const [, out] = await runScript("normalize_trace.py", doc([tool({ kvlistValue: { values: [
+      { key: "ids", value: { arrayValue: { values: [{ intValue: "0" }, {}, { boolValue: false }] } } }] } })]),
+    "--trace-id", "t1");
+    assertEqual(dumps(at(out, "trajectory", "tool_calls", 0, "result")), '{"ids": ["0", null, false]}');
+  });
+
+  test("another trace's bad attribute does not stop this one", async () => {
+    const other = { ...withValue(null), traceId: "t2" };
+    const [rc, out, err] = await runScript("normalize_trace.py", doc([otelSpan("t1", "a", "chat"), other]), "--trace-id", "t1");
+    assertEqual(rc, 0, err);
+    assertEqual(at(out, "status"), "ok");
+  });
+
   test("test_capture_flags_distinguish_args_from_results", async () => {
     const s = otelSpan("t1", "b", "execute_tool", { extraAttrs: [
       { key: "gen_ai.tool.name", value: { stringValue: "get" } },
