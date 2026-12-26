@@ -1866,6 +1866,10 @@ export function checkAdapter(rep: Report, cases: readonly Dict[], records: reado
   if (noKind !== null) rep.error(null, "environment_kind_missing", `${noKind}. Every run is refused until then`);
   const live = isLiveKind(environmentKind);
   const listed = adapterTools(adapter);
+  const neverLiveLoose = new Map<string, string[]>();
+  for (const tool of sortedStrs(neverLive)) {
+    neverLiveLoose.set(looseName(tool), [...(neverLiveLoose.get(looseName(tool)) ?? []), tool]);
+  }
   let sealedNeverLive = 0;
   let sealedNearNeverLive = 0;
   let sealedInterrupts = 0;
@@ -1909,15 +1913,15 @@ export function checkAdapter(rep: Report, cases: readonly Dict[], records: reado
           "Run it against a mocked or seeded-staging environment",
       );
     }
-    const near = nearNeverLive(case_, neverLive, listed);
+    const near = nearNeverLive(case_, neverLiveLoose, listed);
     if (near.length > 0 && isSealed(case_)) {
       sealedNearNeverLive += 1; // a count, as #158
     } else if (near.length > 0) {
-      const pairs = near.map(([named, tools]) => `${pyRepr(named)} (the adapter's is ${tools.map((t) => pyRepr(t)).join(", ")})`);
+      const spellings = near.map(([named, tools]) => `${pyRepr(named)} (the adapter's is ${tools.map((t) => pyRepr(t)).join(", ")})`);
       rep.warn(
         label,
         "never_live_spelling",
-        `names ${pairs.join("; ")}: not a tool the adapter lists, but the spelling of a never-live one apart from ` +
+        `names ${spellings.join("; ")}: not a tool the adapter lists, but the spelling of a never-live one apart from ` +
           `letter case, \`_\`, \`-\` or spaces. ${NEAR_NEVER_LIVE}`,
       );
     }
@@ -2025,20 +2029,19 @@ export function checkAdapter(rep: Report, cases: readonly Dict[], records: reado
 
 const NEAR_NEVER_LIVE =
   "Names are compared exactly, so this spelling does not make a run skip the case under a live-* environment.kind, " +
-  "and a check on it does not see a call to the adapter's tool. Use one spelling in both, or, if they are two tools, " +
+  "and a check on it does not see a call to the adapter's tool. Use the app's own spelling in both, or, if they are two tools, " +
   "list both in the adapter";
 
 /** A tool name with letter case, `_`, `-` and spaces ignored. */
 const looseName = (name: string): string => split(casefold(name).replaceAll("_", " ").replaceAll("-", " ")).join("");
 
 /** #407: the tools a case names that the adapter does not list, each with the never-live tools it is another spelling
- * of. Two tools may differ only this way, so it is a warning and never a skip. No Python twin. */
-function nearNeverLive(case_: Dict, neverLive: Set<string>, listed: Set<string>): [string, string[]][] {
+ * of (`neverLive`: those tools by looseName). Two tools may differ only this way, so it is a warning and never a skip. No Python twin. */
+function nearNeverLive(case_: Dict, neverLive: Map<string, string[]>, listed: Set<string>): [string, string[]][] {
   if (neverLive.size === 0) return [];
   return sortedStrs(namedTools(case_))
     .filter((named) => !listed.has(named) && looseName(named) !== "")
-    .map((named): [string, string[]] =>
-      [named, sortedStrs(neverLive).filter((tool) => looseName(tool) === looseName(named))])
+    .map((named): [string, string[]] => [named, neverLive.get(looseName(named)) ?? []])
     .filter(([, tools]) => tools.length > 0);
 }
 

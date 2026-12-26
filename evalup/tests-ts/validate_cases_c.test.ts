@@ -651,6 +651,12 @@ describe("TestAdapterCrossCheck", () => {
       assertNotIn("never_live_will_skip", fx.codes(out));
       assertEqual(fx.codes(out).filter((c) => c === NEAR).length, 1);
     });
+    // Every such name in one finding, each with every never-live tool it could be.
+    const two = withKeys(LIVE(), { tools: ["send_email", "SENDEMAIL"].map((name) => ({ name, side_effects: "never-live" })) });
+    const both = await fx.assertFinds(NEAR, [naming({ tools: { forbidden: ["Send_Email", "send-email"] } })], adapter(two), "WARN");
+    for (const named of ["Send_Email", "send-email"]) {
+      assertIn(`'${named}' (the adapter's is 'SENDEMAIL', 'send_email')`, msgOf(both));
+    }
     // The check is as blind whatever the kind, and --strict promotes it as it does never_live_will_skip.
     const near = naming({ tools: { forbidden: ["Send_Email"] } });
     await fx.assertFinds(NEAR, [near], adapter(LIVE("mocked")), "WARN");
