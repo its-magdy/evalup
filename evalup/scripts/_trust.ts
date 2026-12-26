@@ -27,7 +27,7 @@ import {
 } from "node:fs";
 
 import { makedirs, osPath, userConfigDir } from "./_common.ts";
-import { ENV_REF_RE, envNames as execEnvNames, resolveCwd } from "./_exec.ts";
+import { envNames as execEnvNames, resolveCwd } from "./_exec.ts";
 import { type JsonValue, PyDict, type PyKey, PyValueError, dumps, get, isDict, isList, isStr, loads } from "./_pyjson.ts";
 import { compile } from "./_pyre.ts";
 import { rstrip, shlexQuote, sortedStrs, split, upper, utf8Decode, utf8Encode } from "./_pystr.ts";
@@ -53,13 +53,12 @@ function dict(node: unknown): Dict {
 const UNNAMED = "(with no name)"; // no name reads so: `show` would quote it
 
 /** The parts that say what never-live protection reads: environment.kind and the never-live tools, always both, so an
- * approval from before the line said them matches no adapter. An entry with no name counts. A side_effects holding a
- * ${REF} is never-live or not only once a run resolves it, so it is said as written. */
+ * approval from before the line said them matches no adapter. An entry with no name counts, though a run
+ * refuses it, as it does a ${REF} here (_common.unknownAdapterValues). */
 function protection(adapter: Dict): string[] {
   const kind = get(dict(get(adapter, "environment")), "kind");
   const catalog = get(adapter, "tools");
   const listedNames = new Set<string>();
-  const unread = new Set<string>();
   // As written, not in NFC as _common.neverLiveTools has them: NFC makes U+212A a K, so a literal could read as a ref.
   // A mapping's keys are apart from text, since the runner never resolves a ref in a key.
   const shown = (name: unknown): string[] => {
@@ -69,16 +68,13 @@ function protection(adapter: Dict): string[] {
   };
   for (const tool of isList(catalog) ? catalog : []) {
     if (!isDict(tool)) continue;
-    const effect = get(tool as Dict, "side_effects");
-    const names = shown(get(tool as Dict, "name"));
-    if (effect === "never-live") for (const name of names) listedNames.add(name);
-    else if (isStr(effect) && ENV_REF_RE.search(effect) !== null) for (const name of names) unread.add(`tool ${name} has side_effects ${show(effect)}`);
+    if (get(tool as Dict, "side_effects") !== "never-live") continue;
+    for (const name of shown(get(tool as Dict, "name"))) listedNames.add(name);
   }
   const listed = sortedStrs(listedNames).filter((n) => n !== UNNAMED).concat(listedNames.has(UNNAMED) ? [UNNAMED] : []);
   return [
     `environment.kind ${kind === null ? "is not set" : isStr(kind) ? show(kind) : "is not text"}`,
     listed.length > 0 ? `never-live tools ${listed.join(" ")}` : "no never-live tools",
-    ...sortedStrs(unread),
   ];
 }
 

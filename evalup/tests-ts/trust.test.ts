@@ -340,21 +340,18 @@ describe("what was approved is what runs", () => {
   test("turning never-live protection off asks again, and nothing is sent; an unrelated edit does not (#398)", async () => {
     const adapter = makeAdapter(fx.app.baseUrl, { tools: [
       { name: "send_email", side_effects: "never-live" }, { name: "search", side_effects: "safe-live" },
-      { name: "charge_card", side_effects: "never-live" }, { side_effects: "never-live" }] });
+      { name: "charge_card", side_effects: "never-live" }] });
     const refused = getIn(json(await probe(write(adapter))), "untrusted_adapter", "would") as string;
-    expect(refused).toContain("; environment.kind live-readonly; never-live tools charge_card send_email (with no name); state ");
+    expect(refused).toContain("; environment.kind live-readonly; never-live tools charge_card send_email; state ");
     expect(fx.app.calls).toEqual([]);
     const tools = (a: Dict): unknown[] => a.get("tools") as unknown[];
     await change(adapter, [
       ["live-readonly to mocked", (a) => setIn(a, "environment", "kind", "mocked")],
-      ["kind as a ref", (a) => setIn(a, "environment", "kind", "${EVAL_USER_ID}")],
       ["never-live to safe-live", (a) => setIn(a, "tools", 0, "side_effects", "safe-live")],
-      ["never-live to a ref", (a) => setIn(a, "tools", 0, "side_effects", "${EVAL_USER_ID}")],
-      ["a misspelled side_effects", (a) => setIn(a, "tools", 0, "side_effects", "never_live")],
+      ["never-live to needs-mock", (a) => setIn(a, "tools", 0, "side_effects", "needs-mock")],
       ["a never-live tool renamed", (a) => setIn(a, "tools", 0, "name", "send_mail")],
       ["its name as a mapping", (a) => setIn(a, "tools", 0, "name", pd({ send_email: "send_email" }))],
       ["a never-live tool removed", (a) => void tools(a).shift()],
-      ["the unnamed one removed", (a) => void tools(a).pop()],
       ["every tool removed", (a) => a.delete("tools")],
       ["a never-live tool added", (a) => void tools(a).push(pd({ name: "refund", side_effects: "never-live" }))],
     ], () => fx.app.calls.length);
@@ -404,10 +401,8 @@ describe("what was approved is what runs", () => {
     for (const tools of [null, "x", 5, {}, { send: { side_effects: "never-live" } }, [null, 5, "x", [], {}, { name: "a" }]]) {
       expect(protection({ kind: "mocked" }, tools)).toBe("environment.kind mocked | no never-live tools");
     }
-    // Refs as written; a side_effects that only a run can read is said too.
+    // Refs as written (a run refuses one here, #369).
     expect(protection({ kind: "${KIND}" }, [never("${TOOL}")])).toBe("environment.kind ${KIND} | never-live tools ${TOOL}");
-    expect(protection({ kind: "mocked" }, [{ name: "b c", side_effects: "${SE}" }, { side_effects: "never-${SE}" }])).toBe(
-      'environment.kind mocked | no never-live tools | tool "b c" has side_effects ${SE} | tool (with no name) has side_effects never-${SE}');
     // Names that read as the line's own words, as two names, or as another part.
     for (const name of [undefined, null, 5, []]) expect(protection({ kind: "" }, [never(name)])).toBe('environment.kind "" | never-live tools (with no name)');
     expect(protection({ kind: "is not set" }, [never("(with no name)"), never("a b"), never("")])).toBe(
