@@ -179,6 +179,14 @@ describe("TestCookieStyle", () => {
     const doc = loads(readFileSync(adapter, "utf8")) as Obj;
     doc.set("data", new PyDict<unknown>([["may_contain_pii", true]]));
     writeFileSync(adapter, dumps(doc));
+    // Refused, and nothing left behind that would stop the start once the file is right.
+    const fresh = join(state, "simulations", "runs", "t2");
+    mkdirSync(sims);
+    const [code, refused] = await run("start", "--scenario", scenarioPath, "--session", fresh, "--adapter", adapter);
+    expect([code, existsSync(fresh)]).toEqual([2, false]);
+    expect(refused.get("error") as string).toContain("cannot git-ignore the raw answers");
+    rmSync(sims, { recursive: true });
+    await start(fresh);
     writeFileSync(sims, "mine.txt"); // no final newline
     const wanted = "/runs/\n/checks/\n*.html\nmine.txt";
     // A session an older evalup started: its next turn is enough.
