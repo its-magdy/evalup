@@ -71,12 +71,10 @@ describe("TestScoreExecutionUnits", () => {
     assertEqual(at(out, "verdict"), "fail");
   });
 
-  test("test_a_sign_before_the_currency_is_a_documented_gap", async () => {
-    // Pins the known gap named in the docstring so a future fix has to notice this test rather than silently
-    // changing verdicts: the currency strip runs before any sign, so "-$5" is not numeric here and falls through
-    // to string comparison.
+  test("test_a_sign_before_the_currency_is_read", async () => {
+    // Python's documented gap until #309 (scoring_version 4); match_values.test.ts holds the other spellings.
     const [, out] = await score({ scalar: "-$5" }, { result: { scalar: -5 } });
-    assertEqual(at(out, "verdict"), "fail");
+    assertEqual(at(out, "verdict"), "pass");
   });
 
   test("test_a_half_written_exponent_is_not_a_unit", async () => {

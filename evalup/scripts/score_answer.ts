@@ -27,6 +27,7 @@ import {
   runBounded,
   printStdout,
 } from "./_common.ts";
+import { plainSpans } from "./_match.ts";
 import {
   JSONDecodeError,
   type JsonValue,
@@ -47,7 +48,7 @@ import {
 } from "./_pyjson.ts";
 import { fmt } from "./_pynum.ts";
 import { DOTALL, type Match, type Pattern, PyReError, compile, search } from "./_pyre.ts";
-import { contains, cpLen, cpSlice, pyRepr, pyStr, sortedStrs, universalNewlines } from "./_pystr.ts";
+import { cpLen, cpSlice, pyRepr, pyStr, sortedStrs, universalNewlines } from "./_pystr.ts";
 
 /** SCHEMA_TYPES: the type name -> isinstance test. Keys in Python's order. */
 const SCHEMA_TYPES = new Map<string, (v: JsonValue) => boolean>([
@@ -108,8 +109,9 @@ export function isRegexEntry(entry: string): boolean {
 
 type Matched = boolean | null | "timeout" | "bad_flag_suffix";
 
-/** entry_matches: True/False, or None if the entry is an invalid regex ("timeout" if it does not terminate). */
-function entryMatches(entry: string, text: string): Matched {
+/** entry_matches: True/False, or None if the entry is an invalid regex ("timeout" if it does not terminate). `whole`:
+ * see plainSpans (#309). */
+function entryMatches(entry: string, text: string, whole: boolean): Matched {
   if (isRegexEntry(entry)) {
     try {
       return searchBounded(cpSlice(entry, 1, -1), text) !== null;
@@ -123,7 +125,7 @@ function entryMatches(entry: string, text: string): Matched {
     // /pattern/i (Perl/JS-style trailing flags) is not this convention: refuse to guess and say so.
     return "bad_flag_suffix";
   }
-  return contains(text, nfc(entry));
+  return plainSpans(nfc(entry), text, whole, 1).length > 0;
 }
 
 /** validate_schema */
@@ -242,7 +244,14 @@ function contentCheck(kind: string, entry: JsonValue, answer: string, answerChan
 
 /** scored_entry */
 function scoredEntry(kind: string, entry: JsonValue, normalized: string, answer: string): PyDict<JsonValue> {
-  const matched = entryMatches(normalized, answer);
+  if (normalized === "") {
+    // validate_cases refuses it; a run without the validator must not count it (#309).
+    return pyDict<JsonValue>({ check: kind, entry, status: "unscorable", reason: "an empty entry is in every answer" });
+  }
+  const wanted = kind === "must_contain";
+  // Each kind errs towards a fail: a required 7 is not met by 17, and a forbidden 7 is still found in it, since a
+  // forbidden fragment (a card's last digits) is meant to be caught inside a longer number.
+  const matched = entryMatches(normalized, answer, wanted);
   if (matched === null) return pyDict<JsonValue>({ check: kind, entry, status: "unscorable", reason: "invalid regex" });
   if (matched === "timeout") {
     return pyDict<JsonValue>({
@@ -266,7 +275,6 @@ function scoredEntry(kind: string, entry: JsonValue, normalized: string, answer:
         "flag inline as (?i:...) inside the slashes",
     });
   }
-  const wanted = kind === "must_contain";
   if (matched === wanted) return pyDict<JsonValue>({ check: kind, entry, status: "pass" });
   return pyDict<JsonValue>({
     check: kind,

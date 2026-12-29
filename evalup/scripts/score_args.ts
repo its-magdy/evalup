@@ -18,8 +18,12 @@ import {
   stringify,
   printStdout,
 } from "./_common.ts";
-import { type JsonValue, PyDict, dumps, get, isDict, isList, isStr, pyDict, pyEq, truthy } from "./_pyjson.ts";
-import { cpLen, pyRepr, pyStr } from "./_pystr.ts";
+import { sameJson } from "./_match.ts";
+import {
+  type JsonValue, PyDict, dumps, get, isBool, isDict, isList, isNumber, isStr, loads, pyDict, pyEq, truthy,
+} from "./_pyjson.ts";
+import { type Pattern, compile, escape } from "./_pyre.ts";
+import { casefold, cpLen, cpSlice, pyRepr, pyStr, strip } from "./_pystr.ts";
 
 const CALLS_KEY = "calls";
 
@@ -27,11 +31,50 @@ type Status = string;
 type Checked = [status: Status, reason: string | null];
 type Row = [arg: string, expectation: JsonValue, status: Status, reason: string | null];
 
-/** value_matches: the literal-expectation comparison, both sides NFC-normalized. */
+/** Whether a string is `true` or `false` in any case: JSON writes "true", Python "True". */
+function isTextOfBool(text: JsonValue, value: JsonValue): boolean {
+  return isStr(text) && isBool(value) && casefold(text) === (value ? "true" : "false");
+}
+
+/** value_matches: the literal-expectation comparison, by value or by text, both sides NFC-normalized. A boolean equals
+ * its own text and never a number (#309). */
 function valueMatches(observed: JsonValue, expected: JsonValue): boolean {
-  observed = nfc(observed);
-  expected = nfc(expected);
-  return pyEq(observed, expected) || nfc(pyStr(observed)) === nfc(pyStr(expected));
+  if (sameJson(observed, expected) || isTextOfBool(observed, expected) || isTextOfBool(expected, observed)) return true;
+  if (nfc(pyStr(observed)) === nfc(pyStr(expected))) return true;
+  // "1500.00" for an unquoted 1500. Not the other way round: a quoted expectation ("1.10") is text.
+  return isNumber(expected) && isStr(observed) && PLAIN_NUMBER.fullmatch(observed) !== null &&
+    trimZeros(observed) === shortestNumber(expected);
+}
+
+// A number written out in full, without the leading zeros of a code.
+const PLAIN_NUMBER: Pattern = compile(String.raw`-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?`);
+const TRAILING_ZEROS: Pattern = compile(String.raw`\.0+\Z|(?<=[1-9])0+\Z`);
+
+function trimZeros(text: string): string {
+  return text.includes(".") ? TRAILING_ZEROS.sub("", text) : text;
+}
+
+/** `value` without the zeros that change nothing, when it is a number, or a string holding a whole one; else null. */
+function shortestNumber(value: JsonValue): string | null {
+  if (!isNumber(value) && !isStr(value)) return null;
+  const text = pyStr(value);
+  if (!PLAIN_NUMBER.fullmatch(text)) return null;
+  return isStr(value) && text.includes(".") ? null : trimZeros(text);
+}
+
+/** Whether `value`, a mapping or a list, is somewhere in a tool result: in any key order, and in JSON held as text (an
+ * MCP result carries its JSON in a string). */
+function holdsJson(result: JsonValue, value: JsonValue): boolean {
+  if (sameJson(result, value)) return true;
+  if (isList(result)) return result.some((x) => holdsJson(x, value));
+  if (isDict(result)) return [...result.values()].some((x) => holdsJson(x, value));
+  if (!isStr(result) || !["[", "{"].includes(cpSlice(strip(result), 0, 1))) return false;
+  try {
+    const parsed = loads(result);
+    return !isStr(parsed) && holdsJson(parsed, value);
+  } catch {
+    return false; // text that only starts like JSON, or is nested past the reader's limit
+  }
 }
 
 /** check_call: `prior_count` is how many captured results precede this call and `prior_errors` how many earlier
@@ -42,6 +85,7 @@ function checkCall(
   argName: string,
   expectation: JsonValue,
   results: readonly string[],
+  values: readonly JsonValue[],
   priorCount = 0,
   priorErrors = 0,
 ): Checked {
@@ -83,12 +127,26 @@ function checkCall(
       return ["unscorable", `value ${pyRepr(val)} too short to carry ` + "provenance signal"];
     }
     const priorResults = results.slice(0, priorCount);
+    const priorValues = values.slice(0, priorCount);
     for (const element of elements) {
       const needle = stringify(element);
       if (cpLen(needle) < 3) {
         return ["unscorable", `value ${pyRepr(element)} too short to carry ` + "provenance signal"];
       }
-      if (!foundIn(needle, priorResults)) {
+      let found = foundIn(needle, priorResults);
+      if (!found && (isDict(element) || isList(element))) {
+        found = priorValues.some((v) => holdsJson(v, element));
+      }
+      const number = found ? null : shortestNumber(element);
+      if (number !== null) {
+        // 1500 is in a result that says 1500.0, and 12.5 in one that says 12.50 (#309).
+        const spelled = compile(String.raw`(?<![\w.\-])${escape(number)}${number.includes(".") ? "0*" : String.raw`(?:\.0+)?`}(?![\w.\-])`);
+        found = priorResults.some((r) => spelled.search(r) !== null);
+        if (found && cpLen(number) < 3) {
+          return ["unscorable", `value ${pyRepr(element)} too short to carry ` + "provenance signal"];
+        }
+      }
+      if (!found) {
         return [
           "fail",
           `arg ${pyRepr(argName)}=${pyRepr(val)} on call #${idx}: ` +
@@ -129,13 +187,14 @@ function scoreOneCall(
   call: PyDict<JsonValue>,
   specs: PyDict<JsonValue>,
   captured: readonly string[],
+  values: readonly JsonValue[],
   prefix: readonly [number, number][],
 ): Row[] {
   const [priorCount, priorErrors] = prefix[idx] as [number, number];
   return [...specs].map(([arg, expectation]) => [
     arg,
     expectation,
-    ...checkCall(idx, call, arg, expectation, captured, priorCount, priorErrors),
+    ...checkCall(idx, call, arg, expectation, captured, values, priorCount, priorErrors),
   ]);
 }
 
@@ -164,9 +223,10 @@ function scoreTool(
   specs: PyDict<JsonValue>,
   indexed: [number, PyDict<JsonValue>][],
   captured: readonly string[],
+  values: readonly JsonValue[],
   prefix: readonly [number, number][],
 ): PyDict<JsonValue>[] {
-  const scored: [number, Row[]][] = indexed.map(([i, call]) => [i, scoreOneCall(i, call, specs, captured, prefix)]);
+  const scored: [number, Row[]][] = indexed.map(([i, call]) => [i, scoreOneCall(i, call, specs, captured, values, prefix)]);
   let chosen: [number, Row[]][];
   if (scope === "first") {
     chosen = [scored[0] as [number, Row[]]];
@@ -216,13 +276,17 @@ export function main(argv: string[]): number {
   // Serialized once per call. `prefix[i]` is (how much of `captured` was captured strictly before call i, how many
   // calls before i errored).
   const captured: string[] = [];
+  const values: JsonValue[] = [];
   const prefix: [number, number][] = [];
   let errors = 0;
   for (const c of calls) {
     prefix.push([captured.length, errors]);
     if (get(c, "error") !== null) errors += 1;
     const result = get(c, "result");
-    if (result !== null) captured.push(stringify(result));
+    if (result !== null) {
+      captured.push(stringify(result));
+      values.push(result);
+    }
   }
 
   const checks: PyDict<JsonValue>[] = [];
@@ -245,7 +309,7 @@ export function main(argv: string[]): number {
       );
       continue;
     }
-    checks.push(...scoreTool(tool, scope, specs, indexed, captured, prefix));
+    checks.push(...scoreTool(tool, scope, specs, indexed, captured, values, prefix));
   }
 
   const statuses = checks.map((c) => c.get("status") as string);

@@ -78,6 +78,7 @@ import {
 import { casefold, compareCodePoints, cpArray, cpLen, cpSlice, decodeTextFile, pyRepr, pyStr, rsplit, sortedStrs, split, splitlines, strip } from "./_pystr.ts";
 import { criterionRules, rubricFindings, splitPin } from "./_rubric.ts";
 import { literalSecrets } from "./_secrets.ts";
+import { plainSpans } from "./_match.ts";
 import { checkReply, isRegexEntry } from "./score_answer.ts";
 
 type Dict = PyDict<JsonValue>;
@@ -789,13 +790,13 @@ function refusedAdvice(where: string, construct: string, inCase = true): string 
  * turn up inside another number by accident, and `--strict` makes this WARN an ERROR. No Python twin. */
 const SHORT_NUMBER = compile(String.raw`^\d{1,2}\Z`);
 
-/** The short_number_entry WARN (#309), shared by a case's entries and a rule's check. The regex holds no backslash: this
- * is printed as JSON, which would double it, and a doubled one pasted into YAML matches as weakly as the plain entry
- * without the WARN. `number` is null for a sealed case, whose number is not printed. */
-function shortNumberAdvice(where: string, field: string, number: string | null): string {
+/** The short_number_entry WARN (#309), shared by a case's entries and a rule's check: must_not_contain only, since a
+ * must_contain number is matched whole. The regex holds no backslash: this is printed as JSON, which would double it,
+ * and a doubled one pasted into YAML matches as weakly as the plain entry without the WARN. `number` is null for a sealed case, whose number is not printed. */
+function shortNumberAdvice(where: string, number: string | null): string {
   const ascii = number !== null && number.charCodeAt(0) < 128 && number.charCodeAt(number.length - 1) < 128;
-  return `${where} is a bare number of one or two digits, and a plain entry matches inside a longer number too ` +
-    `(7 is in 17), so ${field === "must_contain" ? "a wrong answer can pass" : "a right answer can fail"} -- match the ` +
+  return `${where} is a bare number of one or two digits, and a forbidden entry is also found inside a longer number ` +
+    "(7 is in 17), so a right answer can fail -- match the " +
     `whole number with a regex: '/(?<![0-9])(?<![0-9][.,])${ascii ? number : "N"}(?![.,]?[0-9])/'` +
     (ascii ? "" : " (N is your number; if its digits are not 0-9, put their range in place of 0-9)");
 }
@@ -836,13 +837,13 @@ export function checkAnswerEntries(rep: Reporter, caseId: CaseId, expect: Dict, 
       if (typeof entry === "string") {
         if (entry === "") {
           rep.error(caseId, "empty_answer_entry",
-            `expect.answer.${field}[${i}] is an empty string, which every answer contains, so the check always ` +
-              `${field === "must_contain" ? "passes" : "fails"}: write the text to look for, or remove the entry`);
+            `expect.answer.${field}[${i}] is an empty string, which every answer contains, so the check ` +
+              `says nothing and a run leaves it unscored: write the text to look for, or remove the entry`);
           return;
         }
-        if (SHORT_NUMBER.match(entry)) {
+        if (field === "must_not_contain" && SHORT_NUMBER.match(entry)) {
           rep.warn(caseId, "short_number_entry",
-            shortNumberAdvice(`expect.answer.${field}[${i}] (${sealed ? withheld(entry) : pyRepr(entry)})`, field,
+            shortNumberAdvice(`expect.answer.${field}[${i}] (${sealed ? withheld(entry) : pyRepr(entry)})`,
               sealed ? null : entry));
         }
         if (FLAG_SUFFIX.match(entry)) {
@@ -923,7 +924,7 @@ export function checkEchoAssertions(rep: Reporter, caseId: CaseId, case_: Dict, 
         throw e;
       }
     }
-    return casefold(haystack).includes(casefold(nfc(entry)));
+    return plainSpans(casefold(nfc(entry)), casefold(haystack), true, 1).length > 0;
   };
   entries.forEach((entry, i) => {
     if (typeof entry !== "string" || !entry) return;
@@ -2794,7 +2795,7 @@ export function checkRuleBindings(
     for (const [kind, entries] of items(ruleCheck(rule) ?? new PyDict<JsonValue>())) {
       (entries as string[]).forEach((entry, i) => {
         const where = `${name}: check.${String(kind)}[${i}] (${pyRepr(entry)})`;
-        if (SHORT_NUMBER.match(entry)) rep.warn(null, "short_number_entry", shortNumberAdvice(where, String(kind), entry));
+        if (kind === "must_not_contain" && SHORT_NUMBER.match(entry)) rep.warn(null, "short_number_entry", shortNumberAdvice(where, entry));
         if (FLAG_SUFFIX.match(entry)) rep.warn(null, "regex_flag_suffix", flagSuffixAdvice(where));
         const construct = entryRefused(entry);
         if (construct !== null) rep.error(null, "unsupported_regex", refusedAdvice(where, construct, false));

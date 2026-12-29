@@ -27,7 +27,9 @@ says when a release bumps it.
 
 ### Breaking
 
-- **`scoring_version` is 4**: three fixes below change verdicts (#296, #334, #310).
+- **`scoring_version` is 4**: three fixes below change verdicts (#296, #334, #310),
+  and the answer, amount and argument checks accepted wrong values and
+  rejected right ones (#309; the last five items of this list).
   - **Everyone with a pinned baseline**, whatever the app: run `regression`
     without a baseline, then `evalup pin-baseline reports/<run-id>`. Runs of
     two scoring versions are never compared (exit 2). In CI, bump
@@ -37,6 +39,26 @@ says when a release bumps it.
     too few left, a reseal is due).
   - A run interrupted under an earlier release cannot be resumed: start a
     new run id. Old runs still open, `--verify` and gate by themselves.
+  - **Answer text, `must_contain`:** a number is matched whole. `"$150"` is no
+    longer in "$1500", nor `"7"` in "17", "7.5" or "7k"; it still is in "7.00"
+    and "07". An entry that is only the start of a number now needs a regex:
+    `"Python 3"` for "Python 3.11", `"+20"` for a phone number.
+    `must_not_contain` still finds a number inside a longer one, so a forbidden
+    fragment is still caught.
+  - **Answer text, both lists:** curly quotes, dashes and no-break spaces match
+    the plain ones. An entry that is only such a mark (`"—"`) still matches
+    only itself, and a `/regex/` reads the answer as written.
+  - **Amounts (`expect.result`):** "5 million", "$5M" and "5k" are 5000000,
+    5000000 and 5000, no longer 5. "5 €", "USD 5", "₹500", "-$5", "($5)",
+    "1.500,00" and "1 500" are read. A currency named on both sides must be the
+    same one; "$" is US dollars. Quoted `"007"` equals only "007" (an unquoted
+    7 still equals it), "0,125" is no longer 125, and whole numbers of 17
+    digits and more are compared exactly.
+  - **Arguments (`expect.args`):** `from_tool_result` finds 1500 in 1500.0, and
+    an object whose keys come in another order. `true` equals "true" and
+    "True", and no longer 1; an unquoted 1500 equals "1500.00".
+  - `short_number_entry` now warns on `must_not_contain` only, and an empty
+    entry that reaches a run is `unscorable`.
 - **A reply is read in the charset it declares, past a byte order mark, and
   without the user's own message** (#310). Over http and exec, in JSON, plain
   text and streams, one turn and conversations, the probe and `converse`:

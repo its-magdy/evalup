@@ -553,9 +553,16 @@ describe("TestWordingWarnings", () => {
     assertEqual(codes(p), [[2, "final", "app_wording", "arrives Friday"]]);
   });
 
+  test("test_digits_inside_a_longer_number_are_a_miss", async () => {
+    // As the scorer reads it (#309): a plain "4" is not in the reply's longer number. A regex still matches there.
+    const plain = await plan('{answer: {must_contain: ["4", "Friday"]}}');
+    assertEqual(at(plain, "warnings"), []);
+    assertEqual(list(plain, "final_on_recorded_reply", "missed").map((m) => at(m, "entry")), ["4"]);
+  });
+
   test("test_digits_inside_a_longer_token_are_warned_on", async () => {
-    const p = await plan('{answer: {must_contain: ["4", "Friday"]}}');
-    assertEqual(codes(p), [[2, "final", "digits_in_token", "4"]]);
+    const p = await plan('{answer: {must_contain: ["/4/", "Friday"]}}');
+    assertEqual(codes(p), [[2, "final", "digits_in_token", "/4/"]]);
     assertIn("/\\b4\\b/", at(p, "warnings", 0, "message"));
   });
 

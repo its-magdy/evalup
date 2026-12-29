@@ -1,0 +1,224 @@
+// #309: the answer, amount and argument checks accepted wrong values and rejected right ones. Each table holds both
+// sides: what must pass and what must not. `compare` and `checkReply` are the scorers' own; the last test runs the CLIs.
+import { describe, expect, test } from "bun:test";
+
+import type { JsonValue } from "../scripts/_pyjson.ts";
+import { loads } from "../scripts/_pyjson.ts";
+import { checkReply } from "../scripts/score_answer.ts";
+import { compare } from "../scripts/score_execution.ts";
+import { ScorerFixture, runScript } from "./fixtures/lane2-scorer.ts";
+import { at } from "./twins.ts";
+
+type Row = readonly [entry: string, reply: string, want: "pass" | "fail"];
+
+const texts = (kind: string, rows: readonly Row[]): void => {
+  expect(rows.map(([entry, reply]) => [entry, reply, checkReply(kind, entry, reply).get("status")])).toEqual(
+    rows.map((r) => [...r]));
+};
+
+describe("answer text: typography", () => {
+  test("quotes, dashes and special spaces are the plain ones, on either side", () => {
+    texts("must_contain", [
+      ["I can't", "Sorry, I can\u2019t.", "pass"], ["I can\u2019t", "Sorry, I can't.", "pass"],
+      ['the "Night" shift', "the \u201cNight\u201d shift", "pass"],
+      ["read-only", "It is read\u2011only.", "pass"], ["10\u201320", "10-20 days", "pass"], ["10-20", "10\u201320 days", "pass"],
+      ["-5", "It is \u22125 today", "pass"], ["10 days", "10\u202fdays", "pass"], ["10\u00a0days", "10 days", "pass"],
+      ["can't", "cannot", "fail"], ["read-only", "read only", "fail"], ["10 days", "10days", "fail"],
+    ]);
+    texts("must_not_contain", [["I can't", "I can\u2019t", "fail"], ["read-only", "read\u2011only", "fail"], ["read-only", "read only", "pass"]]);
+  });
+
+  test("an entry that is only a mark asks for that mark", () => {
+    texts("must_not_contain", [["\u2014", "a well-known fact", "pass"], ["\u2014", "yes \u2014 no", "fail"], ["\u2019", "can't", "pass"]]);
+    texts("must_contain", [["\u201c", '"hi"', "fail"], ["-", "a\u2013b", "fail"]]);
+  });
+
+  test("a regex reads the reply as it was written", () => {
+    texts("must_not_contain", [["/\u2014/", "a well-known fact", "pass"], ["/\u2014/", "yes \u2014 no", "fail"]]);
+    texts("must_contain", [["/7/", "17", "pass"]]);
+  });
+});
+
+describe("answer text: a number is matched whole", () => {
+  test("not inside a longer number, on either edge", () => {
+    texts("must_contain", [
+      ["$150", "It is $1500", "fail"], ["7", "17", "fail"], ["7", "70", "fail"], ["7", "7.5", "fail"], ["5", "1.5", "fail"],
+      ["5", "costs .5 more", "fail"], ["500", "1,500", "fail"], ["1", "1,500", "fail"], ["500", "1\u202f500", "fail"],
+      ["1", "1'500", "fail"], ["$150", "$150.75", "fail"], ["$150.", "$150.75", "fail"], ["1,500", "11,500", "fail"], ["1,500", "1,500,000", "fail"],
+      ["INV-10", "INV-100", "fail"], ["5%", "15%", "fail"], ["5%", "2.5%", "fail"], ["7:30", "17:30", "fail"], ["412.5", "412.55", "fail"],
+      ["$1", "$1.500.000", "fail"], ["500", "1.500,00 euros", "fail"], ["\u0667", "\u0661\u0667", "fail"], ["5 million", "1.5 million", "fail"],
+    ]);
+  });
+
+  test("beside punctuation, words, lists, dates and versions it still matches", () => {
+    texts("must_contain", [
+      ["7", "7", "pass"], ["7", "It is 7.", "pass"], ["7", "7, 8 and 9", "pass"], ["7", "1,3,7", "pass"], ["7", "(7)", "pass"],
+      ["7", "7th", "pass"], ["7", "17 or 7", "pass"], ["7", "3-7", "pass"], ["7", "-7", "pass"], ["7", "No.7", "pass"], ["2026", "05.12.2026", "pass"],
+      ["12", "05.12.2026", "pass"], ["3.1", "3.1.4", "pass"], ["2026", "2026-05-17", "pass"], ["150", "$150!", "pass"],
+      ["$150", "US$150", "pass"], ["5", "5kg", "pass"], ["7", "7:30", "pass"], ["-5", "about -5", "pass"], ["1,500", "$1,500.", "pass"],
+      ["7", "\ud83d\ude00 7 \ud83d\ude00", "pass"], ["7", "\ud83d\ude00 17 \ud83d\ude00", "fail"],
+    ]);
+  });
+
+  test("zeros that change nothing may be left out", () => {
+    texts("must_contain", [
+      ["$150", "$150.00", "pass"], ["5", "5.0", "pass"], ["412.5", "412.50", "pass"], ["7:30", "07:30", "pass"], ["7", "05/07", "pass"],
+      [".5", "0.5", "pass"], ["\u20ac150", "\u20ac150,00", "pass"],
+      ["$150", "$150.05", "fail"], ["7", "107", "fail"], ["7", "1.07", "fail"], [".5", "1.5", "fail"], ["15", "150", "fail"],
+    ]);
+  });
+
+  test("a decimal comma counts where a currency shows it is one", () => {
+    texts("must_contain", [["7", "7,50 \u20ac", "fail"], ["\u20ac7", "\u20ac7,50", "fail"], ["50 \u20ac", "7,50 \u20ac", "fail"],
+      ["7,50", "7,50 \u20ac", "pass"], ["7", "7,50", "pass"]]);
+  });
+
+  test("a multiplier makes another number", () => {
+    texts("must_contain", [
+      ["$5", "$5M", "fail"], ["$5", "$5 million", "fail"], ["5", "5k", "fail"], ["5", "a 5-million deal", "fail"], ["$5", "$5m", "fail"], ["5", "5 Lakhs", "fail"],
+      ["$5M", "$5M", "pass"], ["5 million", "5 million", "pass"], ["$5", "$5 more", "pass"], ["5", "5m wide", "pass"], ["5", "5 kg", "pass"],
+      ["12", "Gate 12B", "pass"], ["5", "5 millionaires", "pass"],
+    ]);
+  });
+
+  test("a negative entry is not the end of a range or a code", () => {
+    texts("must_contain", [["-5", "3-5 days", "fail"], ["-5", "3\u20135 days", "fail"], ["-$5", "-$5", "pass"], ["-5", "(-5)", "pass"]]);
+  });
+
+  test("a forbidden number is still found inside a longer one", () => {
+    texts("must_not_contain", [["4242", "4111111111114242", "fail"], ["7", "17", "fail"], ["7", "18", "pass"]]);
+  });
+});
+
+test("a long run of digits stays quick", () => {
+  const long = "1".repeat(200_000);
+  texts("must_contain", [["1", long, "fail"], ["1", `${long} 1`, "pass"], ["1", "1.1,".repeat(50_000), "fail"]]);
+});
+
+test("an empty entry is not scored", () => {
+  for (const kind of ["must_contain", "must_not_contain"]) expect(checkReply(kind, "", "x").get("status")).toBe("unscorable");
+});
+
+const amounts = (want: "pass" | "fail", rows: readonly (readonly [JsonValue, JsonValue])[], tol: JsonValue = 0): void => {
+  expect(rows.filter(([e, a]) => (compare(e, a, tol) === null ? "pass" : "fail") !== want)).toEqual([]);
+};
+
+describe("amounts", () => {
+  test("a multiplier is read, never dropped", () => {
+    amounts("pass", [[5000000, "5 million"], [5000000, "$5M"], [5000, "5k"], [5000, "5K"], [5000000, "\u00a35m"], [5e9, "$5 bn"], [500000, "\u20b95 lakh"],
+      [4350000, "4.35 million"], ["$5M", "$5,000,000"], [5000000, "5 million USD"], [5000000, "5 MUSD"], [5000000, "5M\u20ac"], [5000000, "5M users"]]);
+    amounts("fail", [[5, "5 million"], [5, "$5M"], [5, "5k"], [5, "\u00a35m"], [5, "$5 bn"], [5, "\u20b95 lakh"], ["$5M", "$5"], [5000, "5M"], ["$5M", "\u20ac5M"],
+      [5, "5 \u0645\u0644\u064a\u0648\u0646"]]);
+  });
+
+  test("a letter that is hardly a multiplier stays a unit", () => {
+    amounts("pass", [[300, "300 K"], [5, "5 m"], [5, "5m"], [512, "512 B"], [2, "2 t"], [5, "5 kg"], [5, "5 mm"], [5, "5 minutes"]]);
+    amounts("pass", [["5M", "5 M"], ["5m", "5 M"], ["300 K", "300K"], ["$5M", "$5m"]]);
+    amounts("pass", [["5 M", "5.1 M"]], 0.2);
+  });
+
+  test("a currency on either side, and the sign on either side of it", () => {
+    amounts("pass", [[5, "5 \u20ac"], [5, "5\u20ac"], [5, "USD 5"], [5, "USD5"], [5, "US$5"], [500, "\u20b9500"], [500, "Rs. 500"], [5, "5 z\u0142"], [5, "kr 5"],
+      [-5, "-$5"], [-5, "$-5"], [-5, "\u22125"], [-5, "-5 \u20ac"], [-5, "\u20ac -5"], [-5, "-USD 5"], [-5, "($5)"], [-5, "(5.00)"], [5, "+$5"]]);
+    amounts("fail", [[5, "-$5"], [5, "($5)"], [5, "\u22125"], [-5, "$5"], [-5, "(-5)"], [5, "--5"], [5, "Level 5"], [5, "INV 5"], [6, "5 \u20ac"], [5, "5\u00b2"], [5, "5\u00bd"]]);
+  });
+
+  test("two named currencies must be the same one", () => {
+    amounts("pass", [["$5", "USD 5"], ["$5", "5 USD"], ["$5", "$5 USD"], ["\u20ac5", "5 EUR"], ["\u20ac5", "5 \u20ac"], ["CAD 5", "$5 CAD"], ["CAD 5", "CA$5"], ["USD 5", 5], ["USD 5", "5"]]);
+    amounts("fail", [["USD 5", "EUR 5"], ["$5", "5 \u20ac"], ["$5", "CAD 5"], ["$5", "$5 CAD"], ["US$5", "CA$5"], ["\u00a55", "CNY 5"], ["$5", "5%"], ["5 kg", "5 \u20ac"]]);
+  });
+
+  test("separators and decimals", () => {
+    amounts("pass", [[1500, "1,500.00"], [1500, "1500"], [1500, "1 500"], [1500, "1\u202f500"], [1500, "1\u2019500"], [1500, "1.500,00 \u20ac"], [1500, "1 500,00 \u20ac"],
+      [5.5, "5,50"], [0.125, "0,125"], [1.5, "1.500"], [1500, "1,500"], [1500000, "1.500.000"], [100000, "\u20b91,00,000"], [1200, "1200 hrs"]]);
+    amounts("fail", [[1500, "1.500"], [1.5, "1,500"], [150000, "1.500,00"], [550, "5,50"], [125, "0,125"], [1234567, "1234,567"], [1500, "15,00"], [1500, "1,500,000"], [15, "1 5"], [1500, "1,500 000"]]);
+  });
+
+  test("zero padding is part of a code the case quotes", () => {
+    amounts("pass", [["007", "007"], [7, "007"], [7, "07"], ["7 hrs", "07 hrs"], ["0", "0.0"], ["05.00", "5"]]);
+    amounts("fail", [["7", "007"], ["007", "7"], ["007", 7], ["02134", 2134], ["007", "0007"]]);
+  });
+
+  test("whole numbers past a double's precision", () => {
+    const id = loads("12345678901234567");
+    amounts("pass", [["12345678901234567", id], [id, "12,345,678,901,234,567"]]);
+    amounts("fail", [["12345678901234567", "12345678901234568"], [id, loads("12345678901234568")], ["12345678901234567 kg", "12345678901234568 kg"]]);
+    amounts("pass", [["12345678901234567", "12345678901234568"]], 1);
+  });
+
+  test("text cells fold typography, and a JSON cell has no key order", () => {
+    amounts("pass", [["O'Brien", "O\u2019Brien"], ["night-shift", "Night\u2011Shift"], [loads('{"a": 1, "b": [2.0]}'), loads('{"b": [2], "a": 1.0}')], [true, "true"]]);
+    amounts("fail", [["-", "\u2014"], [loads('{"a": 1}'), loads('{"a": true}')], [loads("[1, 2]"), loads("[2, 1]")], [true, 1], [1, true], ["Night", "Day"]]);
+  });
+});
+
+describe("arguments", () => {
+  const fx = new ScorerFixture();
+  /** One call `s` with each row's observed argument, after a call whose result is `result`; every row's status. */
+  const statuses = async (result: string, rows: readonly (readonly [observed: string, expected: string])[]): Promise<unknown[]> => {
+    const args = rows.map(([o], i) => `"a${i}": ${o}`).join(", ");
+    const specs = rows.map(([, e], i) => `"a${i}": ${e}`).join(", ");
+    const [rc, out, err] = await runScript("score_args.py",
+      fx.writeText("t.json", `{"tool_calls": [{"name": "q", "args": {}, "result": ${result}}, {"name": "s", "args": {${args}}}]}`),
+      fx.writeText("e.json", `{"args": {"s": {${specs}}}}`));
+    expect(rc, err).toBe(0);
+    return rows.map((_, i) => at(out, "checks", i, "status"));
+  };
+  const sourced = async (result: string, table: Record<string, string>): Promise<void> => {
+    const seen = await statuses(result, Object.keys(table).map((o) => [o, '"from_tool_result"']));
+    expect(Object.keys(table).map((o, i) => [o, seen[i]])).toEqual(Object.entries(table));
+  };
+
+  test("a sourced number may be spelled with other zeros", async () => {
+    await sourced('{"amount": 1500.0, "rate": "12.50", "id": 2000, "n": 5, "v": 1.1}', {
+      "1500": "pass", '"1500"': "pass", "1500.0": "pass", "12.5": "pass", "2000.0": "pass", "12.50": "pass",
+      "150": "fail", "15000": "fail", "1500.5": "fail", "-1500": "fail", "12.51": "fail", "200": "fail", '"1.10"': "fail",
+      "5.0": "unscorable", "6.0": "fail",
+    });
+  });
+
+  test("a sourced mapping may have its keys in another order", async () => {
+    const table = {
+      '{"b": 2, "a": 1}': "pass", '{"a": 1.0, "b": 2}': "pass", '[{"b": 2, "a": 1}]': "pass",
+      '{"b": 2, "a": 3}': "fail", '{"a": 1}': "fail", '{"a": true, "b": 2}': "fail", '{"a": 1, "b": 2, "c": 3}': "fail",
+    };
+    await sourced('{"rows": [{"a": 1, "b": 2}]}', table);
+    await sourced(JSON.stringify('{"rows":[{"a":1,"b":2}]}'), table); // JSON as text
+    await sourced(JSON.stringify([{ type: "text", text: '{"a":1,"b":2}' }]), table); // an MCP result
+  });
+
+  test("a boolean is its own text, in any case, and never a number", async () => {
+    const rows = [
+      ["true", "true", "pass"], ['"true"', "true", "pass"], ['"True"', "true", "pass"], ["true", '"true"', "pass"], ["false", '"FALSE"', "pass"], ['"false"', "false", "pass"],
+      ["true", "1", "fail"], ["1", "true", "fail"], ["0", "false", "fail"], ["false", "0", "fail"], ["1.0", "true", "fail"], ['"1"', "true", "fail"],
+      ['"false"', "true", "fail"], ['"yes"', "true", "fail"], ["[true]", "[1]", "fail"], ['{"x": 1}', '{"x": true}', "fail"], ['"True"', '"true"', "fail"],
+    ] as const;
+    const seen = await statuses('"ok"', rows.map(([o, e]) => [o, e]));
+    expect(rows.map(([o, e], i) => [o, e, seen[i]])).toEqual(rows.map((r) => [...r]));
+  });
+
+  test("a literal number matches its text by value; a quoted one stays text", async () => {
+    const rows = [
+      ['"1500.00"', "1500", "pass"], ['"1500"', "1500.0", "pass"], ["1500.0", "1500", "pass"], ['{"b": 1, "a": 2}', '{"a": 2, "b": 1}', "pass"],
+      ['"1500.01"', "1500", "fail"], ['"007"', "7", "fail"], ["1.1", '"1.10"', "fail"], ["7", '"007"', "fail"], ['"12345678901234569"', "12345678901234568", "fail"], ['"12.50"', "12.5", "pass"], ['"1,500"', "1500", "fail"],
+    ] as const;
+    const seen = await statuses('"ok"', rows.map(([o, e]) => [o, e]));
+    expect(rows.map(([o, e], i) => [o, e, seen[i]])).toEqual(rows.map((r) => [...r]));
+  });
+});
+
+describe("through the CLIs", () => {
+  const fx = new ScorerFixture();
+  test("the same verdicts", async () => {
+    for (const [actual, want] of [["$5M", "fail"], ["5 \u20ac", "pass"]] as const) {
+      const [, out] = await runScript("score_execution.py", fx.writeJson("a.json", { scalar: actual }), fx.writeJson("e.json", { result: { scalar: 5 } }));
+      expect(at(out, "verdict")).toBe(want);
+    }
+    for (const [reply, want] of [["17 nurses", "fail"], ["7 nurses", "pass"]] as const) {
+      const [, out] = await runScript("score_answer.py", fx.writeText("a.txt", reply), fx.writeJson("e.json", { answer: { must_contain: ["7"] } }));
+      expect(at(out, "verdict")).toBe(want);
+    }
+    const [, out] = await runScript("score_answer.py", fx.writeText("a.txt", "x"), fx.writeJson("e.json", { answer: { must_contain: [""] } }));
+    expect(at(out, "verdict")).toBe("unscored");
+  });
+});

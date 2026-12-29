@@ -7,6 +7,8 @@
 //     compared. `abs(e - a) <= tol` compares that double with the tolerance as Python does, exactly, whatever the
 //     tolerance's type (an int past 2^53 included).
 //   - Counter(json.dumps(...)) in canonical_bag is a Map from the dumped text to its count.
+//   - what an amount is differs since #309 (scoring_version 4): multipliers, currencies on either side, decimal commas,
+//     zero-padded codes, typography; docs in case-format.md, cases in tests-ts/match_values.test.ts.
 //   - bag_match's explicit stack keeps each frame's iterator as a position in adj[i], consumed as Python's
 //     iterator is.
 import { ArgumentParser } from "./_argparse.ts";
@@ -21,6 +23,7 @@ import {
   requireRange,
   printStdout,
 } from "./_common.ts";
+import { CURRENCY_SYMBOLS, GROUP_SEPARATORS, foldTypography, hasWord, sameJson } from "./_match.ts";
 import {
   type JsonValue,
   PyDict,
@@ -37,83 +40,205 @@ import {
   pyTypeName,
   truthy,
 } from "./_pyjson.ts";
-import { float, isFloat, pyFloatFromStr, toNumber } from "./_pynum.ts";
-import { type Pattern, compile } from "./_pyre.ts";
-import { casefold, cpArray, cpSlice, pyRepr, pyStr, sortedStrs, strip } from "./_pystr.ts";
+import { float, isFloat, isInt, pyFloatFromStr, pyIntFromStr, toNumber } from "./_pynum.ts";
+import { type Match, type Pattern, compile } from "./_pyre.ts";
+import { casefold, cpArray, cpSlice, pyRepr, pyStr, rstrip, sortedStrs, strip } from "./_pystr.ts";
 
 // A negative tolerance makes `abs(expected - actual) <= tol` false even when the two values are identical.
 const _TOL_NOTE = " (a negative tolerance fails even exact matches)";
 
-// Leading currency/symbol or trailing unit/percent that a correct numeric answer routinely carries.
-const _THOUSANDS: Pattern = compile(String.raw`(?<=\d),(?=\d\d\d\b)`);
-const _NUM_RE: Pattern = compile(String.raw`^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$`);
-const _TRAILING_UNIT: Pattern = compile(String.raw`\s*([A-Za-z%]+)$`);
-// A bare `e`/`E` welded to the digits is a HALF-WRITTEN EXPONENT, not a unit.
-const _EXPONENT_FRAGMENT: Pattern = compile(String.raw`\d[eE]$`);
-const _CURRENCY: readonly string[] = cpArray("$€£¥");
+// How an amount is written (#309): a sign, a currency, the number, a multiplier, a unit. _CODES are ISO 4217's.
+const _CODES =
+  "AED|AFN|ALL|AMD|ANG|AOA|ARS|AUD|AWG|AZN|BAM|BBD|BDT|BGN|BHD|BIF|BMD|BND|BOB|BRL|BSD|BTN|BWP|BYN|BZD|CAD|CDF|CHF|" +
+  "CLP|CNY|COP|CRC|CUP|CVE|CZK|DJF|DKK|DOP|DZD|EGP|ERN|ETB|EUR|FJD|FKP|GBP|GEL|GHS|GIP|GMD|GNF|GTQ|GYD|HKD|HNL|HTG|" +
+  "HUF|IDR|ILS|INR|IQD|IRR|ISK|JMD|JOD|JPY|KES|KGS|KHR|KMF|KPW|KRW|KWD|KYD|KZT|LAK|LBP|LKR|LRD|LSL|LYD|MAD|MDL|MGA|" +
+  "MKD|MMK|MNT|MOP|MRU|MUR|MVR|MWK|MXN|MYR|MZN|NAD|NGN|NIO|NOK|NPR|NZD|OMR|PAB|PEN|PGK|PHP|PKR|PLN|PYG|QAR|RON|RSD|" +
+  "RUB|RWF|SAR|SBD|SCR|SDG|SEK|SGD|SHP|SLE|SOS|SRD|SSP|STN|SVC|SYP|SZL|THB|TJS|TMT|TND|TOP|TRY|TTD|TWD|TZS|UAH|UGX|" +
+  "USD|UYU|UZS|VES|VND|VUV|WST|XAF|XCD|XOF|XPF|YER|ZAR|ZMW|ZWL";
+const _SYMBOL = `[A-Z]{1,3}\\$|E£|[${CURRENCY_SYMBOLS}]`;
+const _HEAD: Pattern = compile(
+  String.raw`(?P<sign>[+\-\u2010-\u2013\u2212])?(?P<currency>(?:${_CODES})(?![A-Za-z])|${_SYMBOL}|Rs\.?|kr\.?)?\s*` +
+    String.raw`(?P<sign2>[+\-\u2010-\u2013\u2212])?`,
+);
+const _TAIL: Pattern = compile(
+  String.raw`(?P<gap>\s*)(?:(?P<times>(?i:hundred|thousand|million|billion|trillion|lakh|lac|crore)s?|bn|mln|mn|tn|cr|[kKmMbBtT])` +
+    String.raw`(?=[^A-Za-z%]|\Z|(?:${_CODES})\Z))?\s*(?P<unit>[A-Za-z%]+|${_SYMBOL}|z\u0142|K\u010d)?`,
+);
+// The spellings of a number, each with one reading. "1.500" is 1.5 and "1,500" is 1500, as before; a comma that can
+// only be a decimal one ("5,50", "1.500,00") is read as one, and "1234,567", which fits neither, is not a number.
+const _DECIMALS = String.raw`(?:[.\u066b]\d*)?`;
+const _EXPONENT = String.raw`(?P<exp>[eE][+-]?\d+)?`;
+const _NUMBERS: readonly Pattern[] = [
+  String.raw`(?P<whole>\d+${_DECIMALS}|[.\u066b]\d+)${_EXPONENT}`,
+  String.raw`(?P<whole>[1-9]\d{0,2}(?P<sep>[ ${GROUP_SEPARATORS}])\d{3}(?:(?P=sep)\d{3})*${_DECIMALS})${_EXPONENT}`,
+  String.raw`(?P<whole>[1-9]\d?(?P<sep>,)\d\d(?:,\d\d)*,\d{3}${_DECIMALS})`,
+  String.raw`(?P<whole>[1-9]\d{0,2}(?P<sep>\.)\d{3}(?:\.\d{3})+)`,
+  String.raw`(?P<whole>(?:[1-9]\d{0,2}(?P<sep>[. '\u2019\u00a0\u2007\u2009\u202f])\d{3}(?:(?P=sep)\d{3})*|\d+)(?P<comma>,)(?:\d{1,2}|\d{4,}))`,
+  String.raw`(?P<whole>0(?P<comma>,)\d+)`,
+].map((body) => compile(body));
+// Longest first, so what is left over must be a multiplier or a unit.
+const _NUMBER_PREFIX: Pattern = compile(String.raw`[.\u066b]?\d(?:[ \d.\u066b${GROUP_SEPARATORS}]*\d)?\.?(?:[eE][+-]?\d+)?`);
+const _TIMES = new Map<string, number>([
+  ["hundred", 2], ["thousand", 3], ["k", 3], ["lakh", 5], ["lac", 5], ["million", 6], ["m", 6], ["mln", 6], ["mn", 6],
+  ["crore", 7], ["cr", 7], ["billion", 9], ["b", 9], ["bn", 9], ["trillion", 12], ["t", 12], ["tn", 12],
+]);
+// "$" alone is read as US dollars; "¥" (yen or yuan), "Rs" and "kr" name more than one currency and equal only themselves.
+const _CURRENCY_OF = new Map<string, string>([
+  ["$", "usd"], ["us$", "usd"], ["a$", "aud"], ["au$", "aud"], ["c$", "cad"], ["ca$", "cad"], ["nz$", "nzd"],
+  ["hk$", "hkd"], ["s$", "sgd"], ["sg$", "sgd"], ["nt$", "twd"], ["r$", "brl"], ["mx$", "mxn"], ["\u20ac", "eur"],
+  ["£", "gbp"], ["e£", "egp"], ["\u20b9", "inr"], ["\u20a9", "krw"], ["\u20bd", "rub"], ["\u20ba", "try"],
+  ["\u20aa", "ils"], ["\u20ab", "vnd"], ["\u20b4", "uah"], ["\u20a6", "ngn"], ["\u0e3f", "thb"], ["\u20b1", "php"],
+  ["z\u0142", "pln"], ["k\u010d", "czk"],
+]);
+const _DOLLARS: readonly string[] =
+  ("aud bbd bmd bnd bsd bzd cad fjd gyd hkd jmd kyd lrd nad nzd sbd sgd srd ttd twd usd xcd ars clp cop mxn uyu").split(" ");
+const _CODE: Pattern = compile(`(?i:${_CODES})`);
+const _SYMBOL_ONLY: Pattern = compile(_SYMBOL);
+
+/** A number and its unit. `exact`: the whole number when it is one, since a double cannot tell two 17-digit ones apart.
+ * `written` / `writtenUnit`: the same before a multiplier is applied, so "5 M" still equals "5M" whatever M means. */
+interface Amount {
+  value: number;
+  exact: bigint | null;
+  unit: string | null;
+  written: number;
+  writtenUnit: string | null;
+}
+
+/** The value of a number written `text`, times ten to `power`, or null when it is no number. */
+function readNumber(text: string, power: number): [number, bigint | null] | null {
+  for (const form of _NUMBERS) {
+    const m = form.fullmatch(text);
+    if (!m) continue;
+    const named = m.groupdict();
+    const sep = named.get("sep") ?? "";
+    let digits = named.get("whole") as string;
+    if (sep !== "") digits = digits.replaceAll(sep, "");
+    digits = digits.replace(",", ".").replace("\u066b", ".");
+    const exp = named.get("exp") ?? "";
+    // One parse, so 4.35 million is 4350000 and not the product's nearest double.
+    const value = exp === "" ? toNumber(pyFloatFromStr(power ? `${digits}e${power}` : digits))
+      : toNumber(pyFloatFromStr(digits + exp)) * 10 ** power;
+    const whole = exp === "" && !digits.includes(".") && digits.length <= 400;
+    return [value, whole ? BigInt(pyIntFromStr(digits)) * 10n ** BigInt(power) : null];
+  }
+  return null;
+}
+
+/** Whether a multiplier is one. A word always is; a letter that is also a unit (300 K, 5 m, 8 B, 2 t) only when it is
+ * welded to the number or the amount names a currency, by how likely the unit is. */
+function multiplies(times: string, welded: boolean, money: boolean): boolean {
+  if (cpArray(times).length > 2 || times === "bn" || times === "k" || times === "M" || money) return true;
+  return welded && (times === "K" || times === "B");
+}
+
+function isCurrency(unit: string): boolean {
+  return _CURRENCY_OF.has(casefold(unit)) || _CODE.fullmatch(unit) !== null || _SYMBOL_ONLY.fullmatch(unit) !== null;
+}
+
+/** One currency or unit as compared: a symbol and its code are one name. */
+function unitName(unit: string): string {
+  const folded = casefold(unit);
+  return _CURRENCY_OF.get(folded) ?? (folded.endsWith(".") ? folded.slice(0, -1) : folded);
+}
+
+/** as_number for a string: the amount it spells, or null. */
+function readAmount(text: string): Amount | null {
+  let s = strip(nfc(text));
+  // Accounting writes a negative amount in parentheses.
+  const parens = s.startsWith("(") && s.endsWith(")");
+  if (parens) s = strip(s.slice(1, -1));
+  const head = _HEAD.match(s) as Match;
+  const signs = [head.group("sign"), head.group("sign2")].filter((x) => x !== null);
+  if (signs.length + (parens ? 1 : 0) > 1) return null;
+  const negative = parens || (signs.length === 1 && signs[0] !== "+");
+  const rest = cpSlice(s, head.end());
+  const number = _NUMBER_PREFIX.match(rest);
+  if (!number) return null;
+  const tail = _TAIL.fullmatch(cpSlice(rest, number.end()));
+  if (!tail) return null;
+  const currency = head.group("currency");
+  const times = tail.group("times");
+  const unit = tail.group("unit");
+  const welded = tail.group("gap") === "";
+  // A bare `e` welded to the digits is a half-written exponent, not a unit.
+  if (welded && times === null && unit !== null && casefold(unit) === "e") return null;
+  const money = currency !== null || (unit !== null && isCurrency(unit));
+  const scaled = times !== null && multiplies(times, welded, money);
+  if (times !== null && !scaled && unit !== null) return null; // "5 m wide"
+  const read = readNumber(number.group(0) as string, 0);
+  if (read === null) return null;
+  const names = [currency, unit].filter((x) => x !== null).map((x) => unitName(x));
+  // "$5 CAD": the code says which dollar.
+  if (currency === "$" && names.length === 2 && _DOLLARS.includes(names[1] as string)) names.shift();
+  if (names[0] === names[1]) names.pop();
+  const letters = times === null ? [] : [casefold(times)];
+  const joined = (parts: string[]): string | null => (parts.length > 0 ? parts.join(" ") : null);
+  const power = scaled ? _TIMES.get(rstrip(casefold(times), "s")) ?? 0 : 0;
+  const [value, exact] = power ? (readNumber(number.group(0) as string, power) as [number, bigint | null]) : read;
+  const sign = negative ? -1 : 1;
+  return {
+    value: sign * value,
+    exact: exact === null ? null : BigInt(sign) * exact,
+    unit: joined(scaled ? names : [...names, ...letters]),
+    written: sign * read[0],
+    writtenUnit: joined([...names, ...letters]),
+  };
+}
+
+/** as_number: the amount `value` is or spells, else null. bool is not a number here. */
+function asNumber(value: JsonValue): Amount | null {
+  if (isStr(value)) return readAmount(value);
+  if (isBool(value) || !isNumber(value)) return null;
+  const n = toNumber(value);
+  if (isFloat(value) && Number.isNaN(n)) return null;
+  return { value: n, exact: isInt(value) ? BigInt(value) : null, unit: null, written: n, writtenUnit: null };
+}
+
+// "007": digits a code pads with zeros.
+const _PADDED: Pattern = compile(String.raw`\s*[+-]?0\d+\s*`);
+
 // norm_string's `re.sub(r"\s+", " ", ...)`.
 const _WHITESPACE_RUN: Pattern = compile(String.raw`\s+`);
 
-/** split_unit: split "$1,200" / "45%" / "1200 hrs" into (numeric core, unit token). */
-function splitUnit(s: string): [string, string | null] {
-  const unitParts: string[] = [];
-  let core = s;
-  // startswith, not `core[:1] in _CURRENCY`: empty-safe by construction.
-  if (_CURRENCY.some((c) => core.startsWith(c))) {
-    unitParts.push(cpArray(core)[0] as string);
-    core = strip(cpSlice(core, 1));
-  }
-  const trailing = _TRAILING_UNIT.search(core);
-  if (trailing && !_EXPONENT_FRAGMENT.search(core)) {
-    unitParts.push(trailing.group(1) as string);
-    core = strip(cpSlice(core, null, trailing.start()));
-  }
-  return [core, unitParts.length > 0 ? casefold(unitParts.join(" ")) : null];
-}
-
-/** as_number: (number, unit) if `value` is (or spells) a number, else (None, None). bool is not a number here. */
-function asNumber(value: JsonValue): [number | null, string | null] {
-  if (isBool(value)) return [null, null];
-  if (isNumber(value)) {
-    if (isFloat(value) && Number.isNaN(toNumber(value))) return [null, null];
-    return [toNumber(value), null];
-  }
-  if (isStr(value)) {
-    const s = _THOUSANDS.sub("", strip(value));
-    if (_NUM_RE.match(s)) return [toNumber(pyFloatFromStr(s)), null];
-    const [core, unit] = splitUnit(s);
-    if (unit !== null && _NUM_RE.match(core)) return [toNumber(pyFloatFromStr(core)), unit];
-  }
-  return [null, null];
-}
-
-/** norm_string: NFC + casefold + collapse whitespace, for the non-numeric scalar path. */
+/** norm_string: NFC + plain quotes and dashes + casefold + collapse whitespace, for the non-numeric scalar path. */
 function normString(value: JsonValue): string {
-  return casefold(_WHITESPACE_RUN.sub(" ", strip(nfc(pyStr(value)))));
+  const text = nfc(pyStr(value));
+  return casefold(_WHITESPACE_RUN.sub(" ", strip(hasWord(text) ? foldTypography(text) : text)));
 }
 
 const _MISMATCH = "answer value does not match ground truth";
 
 /** compare: one value vs one value, type-aware: the reason they differ, or None when they are equal. */
-function compare(expected: JsonValue, actual: JsonValue, tol: JsonValue): string | null {
+export function compare(expected: JsonValue, actual: JsonValue, tol: JsonValue): string | null {
   if (expected === null || actual === null) return expected === null && actual === null ? null : _MISMATCH;
-  const [en, eu] = asNumber(expected);
-  const [an, au] = asNumber(actual);
-  if (en !== null && an !== null) {
-    const d = Math.abs(en - an);
-    const near = pyLess(d, tol) || pyEq(d, tol);
+  if (isStr(expected) && isStr(actual) && normString(expected) === normString(actual)) return null;
+  // A JSON cell: its keys have no order.
+  if ((isDict(expected) || isList(expected)) && sameJson(expected, actual)) return null;
+  // A case that quotes a number writes text: "007" is not 7. One that expects the number 7 reads "007" as 7.
+  const padded = (x: JsonValue): boolean => isStr(x) && _PADDED.fullmatch(x) !== null;
+  if (isStr(expected) && (padded(expected) || padded(actual))) return _MISMATCH;
+  const e = asNumber(expected);
+  const a = asNumber(actual);
+  if (e !== null && a !== null) {
+    const within = (d: number | bigint): boolean => pyLess(d, tol) || pyEq(d, tol);
+    const exact = e.exact === null || a.exact === null ? null : e.exact - a.exact;
+    const near = within(exact === null ? Math.abs(e.value - a.value) : exact < 0n ? -exact : exact);
+    // "5 M" for "5M": spelled alike, whatever the letter means and whether or not it was read as a multiplier.
+    const multiplied = e.unit !== e.writtenUnit || a.unit !== a.writtenUnit;
+    if (multiplied && e.writtenUnit === a.writtenUnit && within(Math.abs(e.written - a.written))) return null;
     // A unit on ONE side is tolerated; DIFFERENT units on BOTH sides are a real disagreement.
-    if (eu !== null && au !== null && eu !== au) {
+    if (e.unit !== null && a.unit !== null && e.unit !== a.unit) {
       return near
         ? "numeric values match but the units differ " +
-            `(${pyRepr(eu)} vs ${pyRepr(au)}); if the unit is not part of ` +
+            `(${pyRepr(e.unit)} vs ${pyRepr(a.unit)}); if the unit is not part of ` +
             "the answer, write expect.result.scalar as a bare " +
             "number"
         : _MISMATCH;
     }
     return near ? null : _MISMATCH;
   }
-  if ((en === null) !== (an === null)) {
+  if ((e === null) !== (a === null)) {
     // one is a number, the other a genuine string -> unequal
     return _MISMATCH;
   }

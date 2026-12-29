@@ -110,6 +110,34 @@ The boundary: whether the *backend* returns correct data is backend-test
 territory. evalup verifies the agent doesn't add errors on top: right
 tool, right args, faithful synthesis, nothing fabricated beyond tool results.
 
+## How values are compared
+
+A script compares, so it needs rules for what counts as the same value. When
+one of them does not fit a case, write the entry as a `/regex/`.
+
+- **`must_contain`** is a substring test in which a number is taken whole. `7`
+  is not in "17", "7.5", "7,000", "7k" or "7 million", and `INV-10` is not in
+  "INV-100"; `7` is in "7.00", "07", "7:30" and "05.7.2026". So `Python 3` is
+  not in "Python 3.11", nor `+20` in a phone number. Without a currency beside
+  it, "7,50" is read as a list of 7 and 50.
+- **`must_not_contain`** finds a number inside a longer one, so a forbidden
+  fragment (a card's last digits) is caught. A forbidden `7` therefore fails
+  "17", and `validate-cases` warns on it.
+- **Both** read curly quotes, dashes and no-break spaces as the plain ones. An
+  entry with no letter or digit (`—`) matches only itself. A `/regex/` sees the
+  answer as it was written.
+- **`expect.result`** compares amounts. `5` equals "5 €", "USD 5", "$5.00" and
+  "5 apples"; `-5` equals "-$5" and "($5)"; "1,500", "1 500", "1.500,00" and
+  "₹1,00,000" are read, while "1.500" is 1.5. "5k", "$5m" and "5 million" are
+  multiplied. A letter that is likelier a unit is one: "300 K", "5 m", "2 t".
+  A unit on one side is ignored; on both sides it must be the same, and "$" is
+  US dollars. A quoted `"007"` is a code, equal only to "007"; an unquoted `7`
+  equals "007" too.
+- **`expect.args`** compares by value or by text: `10` equals 10.0, "10" and
+  "10.00", while a quoted `"1.10"` equals only that text. `true` equals "true"
+  and "True", never 1. `from_tool_result` finds 1500 in 1500.0, and an object
+  whose keys come in another order.
+
 ## Trajectory matching: subset by default
 
 Multiple valid paths are the norm (an exploratory `list` before a `get` is
