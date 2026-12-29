@@ -257,13 +257,15 @@ describe("arguments", () => {
     await sourced('{"amount": 1500.0, "rate": "12.50", "id": 2000, "n": 5, "v": 1.1}', {
       "1500": "pass", '"1500"': "pass", "1500.0": "pass", "12.5": "pass", "2000.0": "pass", "12.50": "pass",
       "150": "fail", "15000": "fail", "1500.5": "fail", "-1500": "fail", "12.51": "fail", "200": "fail", '"1.10"': "fail",
-      "5.0": "unscorable", "6.0": "fail",
+      "5.0": "pass", "6.0": "fail",
     });
   });
 
   test("a sourced value may end a sentence, and is not a piece of a longer one", async () => {
     await sourced(JSON.stringify("The total is 1500. Order ORD-123. Rate 12.50. Paid 2500.0."), {
-      "1500": "pass", '"ORD-123"': "pass", "12.5": "pass", "2500": "pass", "2500.0": "pass", '"Order"': "pass",
+      "1500": "pass", '"ORD-123"': "pass", "2500.0": "pass", '"Order"': "pass",
+      // other zeros are read in a whole value only, never in a sentence
+      "12.5": "fail", "2500": "fail",
       "150": "fail", '"ORD-12"': "fail", '"RD-123"': "fail", "500": "fail", "2500.5": "fail", '"Ord"': "fail",
     });
     await sourced(JSON.stringify("see report-7.pdf, v1500.0.1 and 1500.25"), { '"report-7"': "fail", "1500": "fail", "1500.25": "pass", '"report-7.pdf"': "pass" });
@@ -284,59 +286,64 @@ describe("arguments", () => {
     await sourced(JSON.stringify("Balance: $1,250.0"), { "250": "fail", '"250"': "fail" });
     await sourced(JSON.stringify("a,123,456.00"), { "456": "fail", "123": "pass" });
     await sourced(JSON.stringify("1 500.0 and 2\u00a0600.0 and 3\u202f700.0 and 4'800.0 and 5\u2019900.00"), { "500": "fail", "600": "fail", "700": "fail", "800": "fail", "900": "fail" });
-    // Nothing else of #309's is lost: a number of its own before a full stop, or spelled with zeros.
-    await sourced(JSON.stringify("The total is 1500. x 2500.0. Order ORD-123. qty: 300.00, id=450."), { "1500": "pass", "2500": "pass", '"ORD-123"': "pass", "300": "pass", "450": "pass", '"1500"': "pass" });
+    // What the text says as written is found as before.
+    await sourced(JSON.stringify("The total is 1500. x 2500.0. Order ORD-123. qty: 300.00, id=450."), { "1500": "pass", "2500.0": "pass", '"ORD-123"': "pass", '"300.00"': "pass", "450": "pass", '"1500"': "pass" });
   });
 
-  test("a number spelled with other zeros is not found in one a point may group", async () => {
-    // "150.000,00" is a hundred and fifty thousand, and "1.500" may be fifteen hundred: N in "N.000" is found only where
-    // the result's number has one reading.
-    await sourced(JSON.stringify("150.000,00 and 1.500,00 and 12.500,00 EUR and \u20ac100.000,00"), { "150": "fail", "1.5": "fail", "12.5": "fail", "100": "fail" });
-    await sourced(JSON.stringify([{ type: "text", text: "Der Preis betr\u00e4gt 150.000,00 \u20ac." }]), { "150": "fail", "150.0": "fail" });
-    await sourced(JSON.stringify("150.000 \u20ac, 1.500 \u20ac, EUR 2.500, 12.500 and -250.000 or 1.250"), { "150": "fail", "1.5": "fail", "2.5": "fail", "12.5": "fail", "-250": "fail", "1.25": "fail" });
-    await sourced(JSON.stringify("1.500.000 and 2.500.000,00"), { "1.5": "fail", "2.5": "fail" });
-    await sourced(JSON.stringify("1\u066c500.00 and 2\u066c600.0"), { "500": "fail", "600": "fail" });
-    // One reading each: a head of four digits or a zero, and a fraction that is not three digits.
-    await sourced(JSON.stringify("1500.000, 0.500; 150.00\n250.0000\t12.50, then 1.5000. x 2500.0. is -350.0"), {
-      "1500": "pass", "0.5": "pass", "150": "pass", "250": "pass", "12.5": "pass", "1.5": "pass", "2500": "pass", "-350": "pass" });
-    // Nor at the head of a grouped number or before a decimal comma.
-    await sourced(JSON.stringify("150,000 and 160 000.00 and 170,5 and 180,50 \u20ac and 1900.0,25"), { "150.0": "fail", "160.0": "fail", "170.0": "fail", "180.0": "fail", "1900": "fail" });
-    // What the result says as written is found_in's, as it always was.
-    await sourced(JSON.stringify("1.500 and 150.000"), { "1.5": "fail", '"1.500"': "pass", '"150.000"': "pass", "150": "fail" });
+  test("other zeros are read in a whole value of the result: a JSON number, or a string that is one plain decimal", async () => {
+    const result = { total: 1500.0, rate: "12.50", qty: 150, neg: -350.0, padded: " 2500.00\n", small: 5, zero: "0", deep: [{ rows: [[450.000]] }], id: "007", big: "1234.5000" };
+    const table = {
+      "1500": "pass", '"1500"': "pass", "12.5": "pass", "150.0": "pass", "-350": "pass", "2500": "pass", "5.0": "pass", "0.0": "pass", "450": "pass", "1234.5": "pass",
+      "350": "fail", "-1500": "fail", "15000": "fail", "150.5": "fail", "12.51": "fail", "7.0": "fail", "250": "fail", '"12.5"': "fail",
+    };
+    await sourced(JSON.stringify(result), table);
+    await sourced(JSON.stringify(JSON.stringify(result)), table); // JSON held as text
+    await sourced(JSON.stringify({ content: [{ type: "text", text: JSON.stringify(result, null, 2) }] }), table); // an MCP result
+    await sourced(JSON.stringify("1500.00"), { "1500": "pass" });
+    await sourced("1500.0", { "1500": "pass", "150": "fail" });
+    await sourced("[350.0, 2, [450.0]]", { "350": "pass", "450": "pass" });
+    await sourced(JSON.stringify('[{"total": 350.0}, [450.0], "550.00"]'), { "350": "pass", "450": "pass", "550": "pass" });
+    // Text that is a list of bare numbers may be one number in brackets, and is left to found_in.
+    await sourced(JSON.stringify(["[1,500]", "[15.000]", "[160,5]", "[1700.0]"]), { "500.0": "fail", "15.0": "fail", "160.0": "fail", "1700": "fail", "500": "pass" });
+    // Whole numbers too long for a double are compared digit by digit.
+    await sourced('{"a": 12345678901234567, "b": "12345678901234569.0"}', { "12345678901234567.0": "fail", "12345678901234568": "fail", "12345678901234569": "pass", "12345678901234560": "fail" });
   });
 
-  test("a number spelled with other zeros is found only where it stands alone", async () => {
+  test("other zeros are never read inside text", async () => {
     // One line of the result per text, each with a number of its own in place of `value`'s digits, so one run tells which
-    // text was read. A line break is itself a place a value may start and end.
-    const alone = async (texts: readonly string[], value: string, want: "pass" | "fail"): Promise<void> => {
+    // text was read; then every text again as the whole result and as a value of an object.
+    const never = async (texts: readonly string[], value: string): Promise<void> => {
       const digits = value.replace(".0", "");
       const numbers = texts.map((_, i) => String(Number(digits) + 1 + i));
-      const table = Object.fromEntries(numbers.map((n) => [n + value.slice(digits.length), want]));
-      await sourced(JSON.stringify(texts.map((t, i) => t.replaceAll(digits, numbers[i] as string)).join("\n")), table);
+      const lines = texts.map((t, i) => t.replaceAll(digits, numbers[i] as string));
+      const table = Object.fromEntries(numbers.map((n) => [n + value.slice(digits.length), "fail"]));
+      await sourced(JSON.stringify(lines.join("\n")), table);
+      await sourced(JSON.stringify(lines), table);
+      await sourced(JSON.stringify(Object.fromEntries(lines.map((line, i) => [`k${i}`, line]))), table);
     };
-    // A sign the number does not carry, in any spelling, and parentheses, which accounts read as one.
-    await alone(["\u2212150.0", "Balance: \u2212150.00", "\u20ac\u2212150.0", "-\u20ac  150.0", "- $150.0", "-US$150.0", "-R$ 150.0", "-kr 150.0", "-eur 150.0", "-EUR 150.0",
-      "-\u20ac150.0", "\u2013150.0", "+150.0", "(150.0)", "Net loss: (150.00)", "($150.0)", "150.0\u2212", "150.0-", "- 150.0", "minus 150.0", "150.0 CR"], "150", "fail");
-    // A multiplier, a percent sign, or any other word after it.
-    await alone(["150.0 million", "150.0 thousand", "150.0 bn", "150.0 k", "150.0k", "150.0 M", "150.0 Mio.", "150.0\u00d710^3", "150.0 x10^3", "150.0e3", "150.0%", "150.0 %",
-      "150.0 percent", "150.0 dozen", "150.0 MLN", "150.0:1", "150.0/2"], "150", "fail");
-    // A mark between the digits, whether or not anything here knows it groups thousands: only what is listed is read.
-    const marks = [",", " ", ".", "'", "\u066c", "\u2019", "\u00a0", "\u2007", "\u2009", "\u202f", "\u2008", "\u2002", "\u2003", "\u200a", "\u205f", "\u3000", "\uff0c",
-      "\u060c", "\u00b7", "\u02d9", "`", "\u2018", "\u00b4", "\u200b", "\u02bc", "\u2060", "\ufeff", "\u{1f600}", "~", "^", "*", "#", "_"];
-    await alone(marks.flatMap((mark) => [`1${mark}500.00`, `total 1${mark}500.0.`]), "500", "fail");
-    // Parted by a space as well, a comma, a full stop or an apostrophe ends a clause ("1, 500.0"); nothing else does.
-    await alone(marks.filter((mark) => ![",", " ", ".", "'"].includes(mark)).flatMap((mark) => [`1${mark} 500.0`, `1 ${mark}500.0`]), "500", "fail");
-    await sourced(JSON.stringify("+150.0"), { "150": "fail" });
-    await sourced(JSON.stringify("150.0%"), { "150": "fail" });
-    // What stands alone: in JSON and CSV, after a word, at the end of a sentence, beside a currency that has no sign.
-    await sourced(JSON.stringify("150.0"), { "150": "pass" });
-    await alone(["150.0", "150.00", " 150.0 ", "The total is 150.0.", "The total is 150.0", "total: 150.0", "total=150.0", "total:150.00", "a,150.0,b", "a, 150.0, b", "x\t150.0\ty", "a;150.0;b", "| 150.0 |",
-      "id,total\nORD-A,150.0", "150.0\n", "Is it 150.0?", "It is 150.0!", "[\"a\",150.0]", "{\"amount\": 150.0}", "{\"amount\":\"150.00\"}", "$150.00", "Paid $150.00.", "\u20ac150.0, paid",
-      "150.00 USD", "150.00 EUR.", "150.0 \u20ac", "150.0\u20ac", "EUR 150.0", "Total: USD 150.00"], "150", "pass");
-    await sourced('{"note": "Paid\\n150.0\\nThanks", "sum": "x 250.0", "rows": [350.0, 2]}', { "150": "pass", "250": "pass", "350": "pass" });
-    // A float argument where the result says the whole number.
-    await alone(["qty 150", "qty: 150, id 7", "{\"qty\": 150}", "150"], "150.0", "pass");
-    await alone(["150 million", "-\u20ac150", "1,150", "150,5", "(150)", "150%"], "150.0", "fail");
+    // A sentence, a currency, a unit, a multiplier or a sign beside the number, on either side and at any distance.
+    await never(["The total is 150.0.", "x 150.0.", "total: 150.0", "total=150.00", "$150.00", "150.00 USD", "EUR 150.0", "150.0 \u20ac", "150.0%", "150.0 kg", "a,150.0,b", "id,total\nA,150.0",
+      "x\t150.0\ty", "| 150.0 |", "150.0 USD million", "150.0 EUR bn", "150.0 \u20ac million", "Revenue: 150.0 USD million.", "150.0 USD -", "150.0 EUR CR", "150.0 million", "150.0\tmillion",
+      "150.0k", "150.0e3", "150.0\u00d710^3", "- EUR 150.0", "Balance: - EUR 150.0", "\u2212 EUR 150.0", "minus EUR 150.0", "negative USD 150.0", "( USD 150.0", "\"minus 150.0\"", "[minus 150.0]",
+      "minus\t150.0", "minus: 150.0", "less 150.0", "debit 150.0", "-\t150.0", "(\t150.0", "\u2212150.0", "-\u20ac150.0", "(150.0)", "+150.0", "150.0-", "EURm 150.0", "150.0 150.0",
+      "150.0,", "150.0.", "\"150.0\"", "\u00a0150.0", "150.0\u2009", "\u0661\u0665\u0660.0"], "150");
+    // A mark between the digits, whether or not anything here knows it groups thousands.
+    await never([",", " ", ".", "'", "\u066c", "\u2019", "\u00a0", "\u2007", "\u2009", "\u202f", "\u2008", "\u3000", "\uff0c", "\u00b7", "`", "\u200b", "\u02bc", "\u{1f600}", "_", " ,", ", "]
+      .flatMap((mark) => [`1${mark}500.00`, `total 1${mark}500.0.`]), "500");
+    // A float argument where a sentence says the whole number.
+    await never(["qty 150 units", "150 million", "-\u20ac150", "(150)", "150%", "150,5"], "150.0");
+    // A string that is one number a point may group, and one that is not plain.
+    await sourced(JSON.stringify(["150.000", "1.500", "-12.500", "007.0", "1e3", "+250.0", "1,500.0", ".50", "350.0.", "0x10", "\uff11\uff15\uff10.0"]), {
+      "150": "fail", "1.5": "fail", "-12.5": "fail", "7.0": "fail", "1000": "fail", "250": "fail", "1500": "fail", "0.5": "fail", "350": "fail", "150.0": "fail" });
+    // What a text says as written is found_in's, as it always was.
+    await sourced(JSON.stringify("1.500 and 150.000 and The total is 2500.0."), { "1.5": "fail", '"1.500"': "pass", '"150.000"': "pass", "150": "fail", "2500.0": "pass", "2500": "fail" });
+  });
+
+  test("a result with very many near misses is read in one pass", async () => {
+    const started = performance.now();
+    await sourced(JSON.stringify("150.0x ".repeat(60_000)), { "150": "fail" });
+    await sourced(JSON.stringify(Array.from({ length: 60_000 }, () => "150.0x")), { "150": "fail" });
+    expect(performance.now() - started).toBeLessThan(4000);
   });
 
   test("a value before a full stop is found as found_in finds it, the last group of \"1,500.\" too", async () => {

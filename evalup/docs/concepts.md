@@ -161,15 +161,12 @@ one of them does not fit a case, write the entry as a `/regex/`.
   as a `json_schema` enum's are.
   `from_tool_result` finds a value as a whole token, as the authorization
   check finds a record id ("The total is 1500." holds 1500), and besides that
-  1500 in "1500.0" and an object whose keys come in another order. A comma
+  an object whose keys come in another order. A comma
   parts values ("123,456" in CSV), so 500 is also found in "1,500" and in
-  "1,500.", as a record id would be. The ".0" does not add to that. It is
-  read only where the number stands alone: as a JSON or CSV value, after a
-  word, at the end of a sentence, or beside a currency ("$1500.00",
-  "1500.00 USD"). With a sign it does not carry, parentheses, "%", a
-  multiplier or any other word after it, or a mark between digits, it is
-  not read: 1500 is not found in "1500.0 due", nor 150 in "−150.0",
-  "(150.0)", "150.0 million" or "150.000", nor 500 in "1,500.00".
+  "1,500.", as a record id would be. Other zeros are read in a whole value
+  only: 1500 where the result's field is 1500.0 or "1500.00", 12.5 where it
+  is "12.50". Text is not searched for them, so 1500 is not found in "The
+  total is 1500.0." or "$1500.00"; nor is 150 in a field that says "150.000".
 
 ## Trajectory matching: subset by default
 
