@@ -45,12 +45,13 @@ says when a release bumps it.
     windows-125x, GBK, Shift_JIS, UTF-16 and the rest of the web's list). Bytes
     that are UTF-8 are read as UTF-8 whatever it names, as before. **The limit:**
     a short reply in another charset whose bytes happen to be UTF-8 too (GBK's
-    "谢谢") is still read as UTF-8; the run warns once, naming the charset, and
-    its `response.json` has `charset.ambiguous`.
+    "谢谢") is still read as UTF-8; the run warns once for each such charset, naming
+    it, and its `response.json` has `charset.ambiguous`.
   - **Byte order mark.** One at the start left a JSON reply `unscored`, lost a
     stream's first event and failed an exec call. It is now dropped: a UTF-8
     one always, a UTF-16 one when UTF-16 follows it (other bytes after `FF FE`
-    read as before). UTF-32 is not read: such a reply cannot be decoded.
+    read as before; when UTF-16 was not declared the run warns, and
+    `response.json` has `charset.by_bom`). UTF-32 is not read: such a reply cannot be decoded.
   - **Echoed question.** AG-UI text of a message declared `role: user` counted
     as the answer, so a question that held the expected word passed. It is now
     left out of the answer, of a carried history, and of the text before an

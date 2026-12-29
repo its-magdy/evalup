@@ -257,9 +257,10 @@ beyond the health check.
    AG-UI text declared `role: user` is not the app's: only
    `sse.user_messages` counts it.
    **Reply bytes** (every format, exec too): a UTF-8 BOM is dropped, a UTF-16
-   one too when UTF-16 follows; UTF-8 bytes are read as UTF-8 whatever
-   `Content-Type` declares (`charset.ambiguous` and a warning when the declared
-   charset reads them as other text), others in the declared charset; with none
+   one too when UTF-16 follows (`charset.by_bom` unless UTF-16 is declared);
+   UTF-8 bytes are read as UTF-8 whatever `Content-Type` declares
+   (`charset.ambiguous` when the declared charset reads them as other text;
+   either warns, once per charset), others in the declared charset; with none
    or UTF-8 declared, bad bytes become U+FFFD and the run warns; an unknown or
    wrong charset, or UTF-32, leaves the reply undecoded (§10).
    `text` is null unless the run finished without an error (`RUN_FINISHED` for
@@ -278,11 +279,12 @@ beyond the health check.
    the URL that holds a control character (CR, LF, tab).
 2d. **`invocation.mode: exec`** (#39): one process per app call, from
    `scripts/_exec.ts`. `invocation.exec` is `{argv, cwd, env}`:
-   - `argv` is a **list** of strings, never a shell string. A `${REF}` in `argv` or `cwd` is exit 3, checked *before* env
+   - `argv` is a **list** of strings, never a shell string — no shell runs
+     it. A `${REF}` in `argv` or `cwd` is exit 3, checked *before* env
      resolution.
    - `cwd` is **required** and resolves against the state location
      (adapter.yaml's directory), never `app.repo`: with state in
-     `<app>/.evalup/`, the app root is `cwd: ..`. The
+     `<app>/.evalup/`, the app root is `cwd: ..`. It is made absolute; the
      probe reports it as `request.cwd`.
      `argv[0]` with a path separator is a file relative to `cwd`; a bare name
      is looked up on the PATH the child gets. Either must resolve to an
@@ -334,13 +336,15 @@ beyond the health check.
      only its last 2,000 characters are quoted in an error, scrubbed — in
      plain, JSON-escaped and `repr` form — of every `exec.env` value and
      resolved `request_body` ref of 4 characters or more. The text is
-     scrubbed before it is cut.
+     scrubbed before it is cut, and a window that starts mid-secret first
+     loses the longest secret's length.
    - Failures are transport errors (§7's infra, retried like any): a timeout
      is `timeout`; a non-zero exit, a signal or an exit-0 error (above) is a crash and
      feeds `crash_rate`; a command that cannot start, or stdout that is empty,
      oversized, not JSON, or JSON but not an object, is `transport`.
    - Refused in exec mode (exit 3): `auth` other than `none` (a `token_env`
-     or `cookie_env` credential goes in `exec.env` by name), `route_from_status`, a trace store as `traces.source`
+     or `cookie_env` credential goes in `exec.env` by name; the message
+     says which), `route_from_status`, a trace store as `traces.source`
      (`otlp-file`, `jaeger` or a reserved one; tool calls come from `traces.source:
      response`, or the run is trace-less), `identity_map`,
      `headers`, `health_check`, `response_format: sse`, and
@@ -485,27 +489,25 @@ Each scorer is a subprocess (`_common.scriptArgv`: Bun on
 
 ### 5.2 `score_routing.ts` is run-level
 
-It scores a JSONL of all cases at once and reports macro/micro F1, a confusion
+It scores all cases at once and reports macro/micro F1, a confusion
 matrix, OOS metrics, and `spurious_labels`. (`micro_f1` is the confusion
 matrix's accuracy — not the `accuracy` field, which counts accepted alternates
-the matrix excludes; the scorer's docstring says why both stay.) The runner
+the matrix excludes.) The runner
 accumulates one row per routing-applicable non-canary case as cases complete,
 writes `<out>/routing_results.jsonl`, and invokes the scorer **once**, after
 the last case, before finalize.
 
-Row shape, mapping the case's `expect.route` / `expect.route_acceptable` onto
-the scorer's `expected` / `acceptable`:
+Row shape:
 `{"case_id", "expected": <case.expect.route>, "observed": <observed>,
 "acceptable": <case.expect.route_acceptable>, "clarify_ok", "clarified"}`.
-A null `observed` is written as `null` and the scorer maps it to `__no_route__`.
+A null `observed` is written as `null`; the scorer maps it to `__no_route__`.
 
 The run-level report goes to `<out>/routing_report.json`; each case's
 `layers.routing` gets the per-case row plus the verdict derived from it.
 
 `--oos-route` is passed only when `scoring.oos_route` is non-null **and** at
 least one selected case carries that route label — otherwise the scorer exits 2
-and lists the labels present. The runner performs that check itself and omits
-the flag rather than discovering it from an exit code.
+and lists the labels present. The runner checks that itself and omits the flag.
 
 **Where the observed route comes from**, in this order, and every source
 declared by the adapter:
@@ -538,7 +540,7 @@ invocation:
   route_from_status: {200: "<answered>", 400: "__oos__", 403: "denied"}
 ```
 
-and when it does, the runner maps the observed status through it and scores
+and then the runner maps the observed status through it and scores
 routing normally, recording `layers.routing.observed_from: "status"`.
 Statuses absent from the map yield no observed route. Without the block,
 `layers.routing` is `unscored`, `reason: "no trace; observed route
@@ -1159,7 +1161,7 @@ JSON bytes in a `.yaml` file.
  "body": { … },                       // parsed (a half surrogate is U+FFFD), or {"raw": "<text>"} if not JSON; nested >990 deep or
                                       // integer >4,300 digits: also "not_read_as_json": "<why>";
                                       // undecoded: {"undecoded": "<text>", "not_decoded": "<why>"}
- "charset": {"declared": "gbk", "read_as": "gbk"},   // if not plain UTF-8; + "bytes_replaced" or "ambiguous": true
+ "charset": {"declared": "gbk", "read_as": "gbk"},   // if not plain UTF-8; + "bytes_replaced", "ambiguous" or "by_bom": true
  "non_finite": {"count": 1, "at": ["/body/x"]},   // only if NaN/±Infinity became strings
  "answer": "…",                       // extracted (also answer.txt)
  "trace_id": null}
