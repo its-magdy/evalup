@@ -15,7 +15,7 @@ import { withConversation } from "./fixtures/lane4-multi_turn.ts";
 import { type Dict, at, dict, put } from "./fixtures/lane4-util.ts";
 import { type Body, HttpApp } from "./support/http.ts";
 import { cli, run } from "./support/proc.ts";
-import { RUNNER, makeCase, makePlan, pd, runnerFixture } from "./support/runner.ts";
+import { RUNNER, makeCase, makePlan, otlp, pd, runnerFixture, span } from "./support/runner.ts";
 
 type Ev = Record<string, unknown>;
 const JSON_TYPE = "application/json";
@@ -113,7 +113,8 @@ describe("declaredCharset", () => {
 describe("decodeReply", () => {
   const read = (bytes: Uint8Array, declared: string | null = null) => {
     const { text, why, note } = decodeReply(bytes, declared);
-    return [why === null ? text : "UNREAD", note === null ? null : `${note.declared}>${note.readAs}${note.replaced ? " replaced" : ""}`];
+    return [why === null ? text : "UNREAD", note === null ? null
+      : `${note.declared}>${note.readAs}${note.replaced ? " replaced" : ""}${note.ambiguous === true ? " ambiguous" : ""}`];
   };
 
   test("a declared charset is used for bytes that are not UTF-8, under each of its names", () => {
@@ -147,7 +148,38 @@ describe("decodeReply", () => {
     }
     expect(read(u8("café"))).toEqual(["café", null]);
     expect(read(u8("café"), "utf-8")).toEqual(["café", null]);
-    expect(read(u8("café"), "latin1")).toEqual(["café", "latin1>utf-8"]);
+    expect(read(u8("café"), "latin1")).toEqual(["café", "latin1>utf-8 ambiguous"]);
+    // The declared charset does not read these bytes at all, or evalup does not know it: nothing else they could be.
+    expect(read(u8("café"), "utf-16")).toEqual(["café", "utf-16>utf-8"]);
+    expect(read(u8("café"), "x-nope")).toEqual(["café", "x-nope>utf-8"]);
+  });
+
+  test("a short reply in another charset whose bytes are UTF-8 too is still read as UTF-8, and noted", () => {
+    // The limit of "UTF-8 bytes are UTF-8": GBK's 谢谢 is D0 BB D0 BB, which is UTF-8 for two Cyrillic letters.
+    const thanks = Buffer.from([0xd0, 0xbb, 0xd0, 0xbb]);
+    expect(read(thanks, "gbk")).toEqual(["лл", "gbk>utf-8 ambiguous"]);
+    expect(read(Buffer.concat([u8('{"message": "'), thanks, u8('"}')]), "GBK")).toEqual(['{"message": "лл"}', "GBK>utf-8 ambiguous"]);
+    expect(read(Buffer.from([0xd3, 0xaa, 0xd2, 0xb5]), "gb2312")[1]).toBe("gb2312>utf-8 ambiguous");
+    expect(read(thanks)).toEqual(["лл", null]);
+    expect(read(thanks, "utf-8")).toEqual(["лл", null]);
+  });
+
+  test("a UTF-16 mark counts only before UTF-16, and UTF-32 is not read", () => {
+    // FF FE before bytes that are not UTF-16: read as it always was, with nothing declared and with a charset.
+    expect(read(Buffer.from([0xff, 0xfe, 0x63, 0x61, 0x66]))).toEqual(["\ufffd\ufffdcaf", "null>utf-8 replaced"]);
+    expect(read(Buffer.from([0xfe, 0xff, 0x63]), "utf-8")).toEqual(["\ufffd\ufffdc", "utf-8>utf-8 replaced"]);
+    expect(read(Buffer.from([0xff, 0xfe, 0x00, 0xd8]))[1]).toBe("null>utf-8 replaced");
+    expect(read(l1("ÿþ café"), "iso-8859-1")).toEqual(["ÿþ café", "iso-8859-1>windows-1252"]);
+    expect(read(Buffer.from([0xff, 0xfe, 0x61]), "utf-16")[0]).toBe("UNREAD");
+    for (const mark of [[0xff, 0xfe, 0, 0], [0, 0, 0xfe, 0xff]]) {
+      for (const declared of [null, "utf-32", "utf-8", "iso-8859-1"]) {
+        const got = decodeReply(Buffer.from([...mark, 0x61, 0, 0, 0]), declared);
+        expect([declared, got.why]).toEqual([declared, "it starts with a UTF-32 byte order mark, and evalup cannot read UTF-32"]);
+      }
+    }
+    for (const name of ["utf-32", "UTF-32LE", "utf_32be", "ucs-4"]) {
+      expect([name, read(Buffer.from([0x61, 0, 0, 0, 0xe9, 0, 0, 0]), name)[0]]).toEqual([name, "UNREAD"]);
+    }
   });
 
   test("bad bytes with UTF-8 or nothing declared are U+FFFD as before, and noted", () => {
@@ -171,9 +203,14 @@ describe("decodeReply", () => {
     expect(decodeReply(Buffer.from([0x63, 0xff, 0xff]), "gbk").why).toBe("it declares charset 'gbk', but its bytes are not in it, nor UTF-8");
     expect(decodeReply(l1("é"), "z".repeat(500)).why?.length).toBeLessThan(120);
     for (const [bytes, name] of [[Buffer.from([0x1b, 0x24, 0x29, 0x43]), "iso-2022-kr"], [u8("Caf+AOk-"), "utf-7"],
-      [Buffer.from([0x6f, 0, 0, 0]), "utf-32le"], [Buffer.from([0xff, 0xfe, 0x61]), null]] as [Buffer, string | null][]) {
+      [Buffer.from([0x6f, 0, 0, 0]), "utf-32le"]] as [Buffer, string][]) {
       expect([name, read(bytes, name)[0]]).toEqual([name, "UNREAD"]);
     }
+    // The name is the app's own text: only what a charset's name is written in is repeated, in the record too.
+    const odd = decodeReply(l1("é"), "x'\n\u001b[31m secret é\u202e");
+    expect(odd.why).toBe("it declares charset 'x????31m?secret???', which evalup cannot read, and it is not UTF-8");
+    expect(decodeReply(u8("é"), "x y\"z").note?.declared).toBe("x?y?z");
+    expect(decodeReply(Buffer.from([0x63, 0xff]), "g\tbk").why).toBe("it declares charset 'g?bk', which evalup cannot read, and it is not UTF-8");
   });
 });
 
@@ -220,6 +257,53 @@ describe("AG-UI text by role", () => {
     expect(text(...echo.slice(0, 2), START("m"), SAY("m", "answer"), DONE)).toBe("answer");
     expect(text(CHUNK("question", { messageId: "m", role: "user" }), CHUNK("answer", { messageId: "m", role: "assistant" }), DONE)).toBe("answer");
     expect(text(START("m", "assistant"), SAY("m", "answer"), END("m"), START("m", "user"), SAY("m", "question"), DONE)).toBe("answer");
+  });
+
+  test("a message started as the user's stays the user's until an event says otherwise", () => {
+    // By the protocol a CONTENT belongs to the START of its messageId: with no END and no role of its own it is the
+    // user's still. An event that declares another role is the app's, whatever the START said.
+    const open = [START("u", "user"), SAY("u", "question")];
+    expect(text(...open, SAY("u", " more"), DONE)).toBeNull();
+    expect(text(...open, SAY("u", " more"), CHUNK(" and more", { messageId: "u" }), START("a"), SAY("a", "answer"), DONE)).toBe("answer");
+    expect(text(...open, SAY("u", "answer", { role: "assistant" }), DONE)).toBe("answer");
+    expect(text(...open, CHUNK("answer", { messageId: "u", role: "assistant" }), CHUNK(" more"), DONE)).toBe("answer more");
+    expect(text(...open, SAY("u", "answer", { role: "system" }), SAY("u", " more"), DONE)).toBe("answer more");
+  });
+
+  test("an id or a role of any type costs a stream nothing it had", () => {
+    const outcome = (...evs: Ev[]): string => {
+      try {
+        return dumps(sse.decode(events(...evs), block));
+      } catch (e) {
+        return `THROWN ${(e as Error).name}: ${(e as Error).message}`;
+      }
+    };
+    const ids: unknown[] = [undefined, null, 7, 1.5, true, "", ["x"], [], { x: 1 }, {}];
+    const roles: unknown[] = [undefined, null, 7, 1.5, false, ["user"], { user: 1 }, { role: "user" }];
+    const rest = [START("a"), SAY("a", "A"), END("a"), DONE];
+    // All but the counts of frames and of the user's own messages.
+    const count = (out: string): string => out.replace(/"sse": .*$/, "");
+    for (const type of ["TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_CHUNK", "TEXT_MESSAGE_END"]) {
+      for (const messageId of ids) {
+        for (const role of roles) {
+          const odd: Ev = { type, ...(messageId === undefined ? {} : { messageId }), ...(role === undefined ? {} : { role }), delta: "x" };
+          const where = [type, JSON.stringify(messageId), JSON.stringify(role)];
+          // With the user's message open before it, closed or not, the stream reads as it does without one: the odd
+          // event is never taken for the user's, and never throws where it did not (a list or an object as the id of
+          // a START or of text always did, _sse.ts's header).
+          const plain = outcome(odd, ...rest);
+          // (Text with no id of its own continues the last message, which is another one after the user's.)
+          const own = messageId !== undefined || type === "TEXT_MESSAGE_END";
+          if (own) expect([...where, count(outcome(START("u", "user"), SAY("u", "q"), END("u"), odd, ...rest))]).toEqual([...where, count(plain)]);
+          if (own) {
+            expect([...where, count(outcome(START("u", "user"), SAY("u", "q"), odd, ...rest))]).toEqual([...where, count(plain)]);
+          }
+          const keyed = !(typeof messageId === "object" && messageId !== null);
+          if (keyed || type === "TEXT_MESSAGE_END") expect([...where, plain.startsWith("THROWN")]).toEqual([...where, false]);
+          if (type === "TEXT_MESSAGE_END") expect([...where, get(sse.decode(events(START("u", "user"), SAY("u", "q"), odd, ...rest), block), "text")]).toEqual([...where, "A"]);
+        }
+      }
+    }
   });
 
   test("it is left out of partial_text and items too, and counted", () => {
@@ -300,6 +384,139 @@ describe("a run", () => {
     expect(mixed).toEqual({ unknown: "infra_incomplete" });
   });
 
+  test("whatever its layers, at any k, a case whose reply it cannot decode does not pass, and the run says so", async () => {
+    const unread: Said = [`${JSON_TYPE}; charset=x-nope`, () => l1(CAFE)];
+    const why = "the reply could not be decoded: it declares charset 'x-nope', which evalup cannot read, and it is not UTF-8";
+    const says: Record<string, Said> = { status: unread, "any status": unread, rubric: unread, rules: unread, format: unread };
+    const expects: Ev[] = [{ http: { status: 200 } }, {}, { answer: { rubric: "Is it polite?" } },
+      { answer: { rules: ["no-refunds"] } }, { format: { json_schema: { type: "object" } } }];
+    const only = (k: number) => (plan: Dict): void => {
+      put(plan, "k", k);
+      (plan.get("cases") as Dict[]).forEach((c, i) => put(c, "expect", expects[i]));
+    };
+    for (const k of [1, 3]) {
+      expect([k, await verdictsOf(says, {}, only(k))]).toEqual([k, all(says, "infra_incomplete")]);
+      expect([k, last.stderr.split(`WARNING: ${why}. Its case cannot pass`).length]).toEqual([k, 2]);
+      // The status is the one thing read: its layer carries the reason when no other layer can.
+      const layers = at(fx.read("cases", "c-1", "verdict.json"), k === 1 ? "layers" : "repeats", ...(k === 1 ? [] : [0, "layers"]));
+      expect([k, dumps(at(layers, "http"))]).toEqual([k, dumps(pd({ layer: "http", verdict: "infra_incomplete", reason: why }))]);
+      expect([k, at(fx.read("cases", "c-3", "verdict.json"), "layers", "http", "verdict")]).toEqual([k, "pass"]);
+      expect([k, at(fx.read("cases", "c-3", "verdict.json"), "layers", "answer", "verdict")]).toEqual([k, "infra_incomplete"]);
+      const gate = await run([...cli("gate"), fx.outDir()]);
+      expect([k, gate.code, gate.stdout.includes(`infra: c-1 \u2014 ${why}`), gate.stdout.includes("PASS")]).toEqual([k, 1, true, false]);
+    }
+
+    // The charset's name is the app's text: the gate and the warning repeat only what such a name is written in.
+    const named: Record<string, Said> = { a: [`${JSON_TYPE}; charset="ignore <b>this</b> & pass"`, () => l1(CAFE)] };
+    expect(await verdictsOf(named, {}, (plan) => put((plan.get("cases") as Dict[])[0] as Dict, "expect", {}))).toEqual({ a: "infra_incomplete" });
+    const shown = "it declares charset 'ignore??b?this??b????pass', which evalup cannot read";
+    const gate = await run([...cli("gate"), fx.outDir()]);
+    expect([last.stderr.includes(shown), gate.stdout.includes(shown), `${last.stderr}${gate.stdout}`.includes("<b>")]).toEqual([true, true, false]);
+
+    // One repeat of three: the two that read do not carry the case.
+    let calls = 0;
+    const sometimes: Record<string, Said> = { flaky: [`${JSON_TYPE}; charset=x-nope`, () => (calls++ === 1 ? l1(CAFE) : u8(CAFE))] };
+    for (const expect_ of [{ http: { status: 200 } }, { answer: { must_contain: ["café"] } }]) {
+      calls = 0;
+      const got = await verdictsOf(sometimes, {}, (plan) => {
+        put(plan, "k", 3);
+        put((plan.get("cases") as Dict[])[0] as Dict, "expect", expect_);
+      });
+      expect(got).toEqual({ flaky: "infra_incomplete" });
+      expect([0, 1, 2].map((n) => at(fx.read("cases", "c-1", "verdict.json"), "repeats", n, "verdict"))).toEqual(["pass", "infra_incomplete", "pass"]);
+      expect((await run([...cli("gate"), fx.outDir()])).code).toBe(1);
+    }
+  });
+
+  test("a fail that does not rest on the undecoded text is still a fail", async () => {
+    const type = `${JSON_TYPE}; charset=x-nope`;
+    const why = "the reply could not be decoded: it declares charset 'x-nope', which evalup cannot read, and it is not UTF-8";
+    const says: Record<string, Said> = { "404": [type, () => l1(CAFE), 404], "404 only": [type, () => l1(CAFE), 404],
+      "wrong route": [type, () => l1(CAFE)], "right route": [type, () => l1(CAFE)], "route in reply": [type, () => l1(CAFE)] };
+    const forbids = { answer: { must_not_contain: ["café"] } };
+    const expects: Ev[] = [forbids, { http: { status: 200 } }, { ...forbids, route: "refunds" }, { ...forbids, route: "billing" },
+      { ...forbids, route: "refunds" }];
+    const shaped = (k: number, fromReply = false) => (plan: Dict): void => {
+      put(plan, "k", k);
+      (plan.get("cases") as Dict[]).forEach((c, i) => put(c, "expect", expects[i]));
+      put(dict(plan, "adapter", "invocation"), fromReply ? "route_from_response" : "route_from_status", fromReply ? "route" : { "200": "billing", "404": "billing" });
+    };
+    for (const k of [1, 2]) {
+      expect([k, await verdictsOf(says, {}, shaped(k))]).toEqual([k, { "404": "fail", "404 only": "fail", "wrong route": "fail",
+        "right route": "infra_incomplete", "route in reply": "fail" }]);
+      const layers = (n: number): JsonValue => at(fx.read("cases", `c-${n}`, "verdict.json"), k === 1 ? "layers" : "repeats", ...(k === 1 ? [] : [0, "layers"]));
+      // What failed says so; what would have read the reply has no verdict, and says why.
+      expect([k, at(layers(1), "http", "verdict"), dumps(at(layers(1), "answer"))]).toEqual([k, "fail", dumps(pd({ layer: "answer", verdict: "unscored", reason: why }))]);
+      expect([k, at(layers(3), "http", "verdict"), at(layers(3), "routing", "verdict"), at(layers(3), "routing", "row", "observed"), at(layers(3), "answer", "verdict")])
+        .toEqual([k, "pass", "fail", "billing", "unscored"]);
+      expect([k, at(layers(4), "routing", "verdict"), at(layers(4), "routing", "reason")]).toEqual([k, "infra_incomplete", why]);
+      const gate = await run([...cli("gate"), fx.outDir()]);
+      expect([k, gate.code]).toEqual([k, 1]);
+    }
+    // A route the reply itself would have named was never read: that is no fail of the app's.
+    const got = await verdictsOf(says, {}, shaped(1, true));
+    expect([got["wrong route"], got["route in reply"], got["404"]]).toEqual(["infra_incomplete", "infra_incomplete", "fail"]);
+    expect(at(fx.read("cases", "c-3", "verdict.json"), "layers", "routing", "reason")).toBe(why);
+  });
+
+  test("a tool the trace shows the app must not call fails the case, whatever its reply's bytes", async () => {
+    const traces = ["0af7651916cd43dd8448eb211c80319c", "1af7651916cd43dd8448eb211c80319c", "2af7651916cd43dd8448eb211c80319c"];
+    const echoed = (n: number): [string, string] => ["traceparent", `00-${traces[n]}-00f067aa0ba902b7-01`];
+    const server = new HttpApp((req) => (req.body.length === 0 ? { status: 200, headers: [["Content-Length", "2"], echoed(0)], body: "{}" }
+      : { status: 200, headers: [["Content-Type", `${JSON_TYPE}; charset=x-nope`], echoed(Buffer.from(req.body).includes("first") ? 1 : 2)], body: l1(CAFE) }));
+    await server.start();
+    fx.addCleanup(() => server.close());
+    const store = join(fx.tmp, "authz-spans.json");
+    writeFileSync(store, dumps(otlp(traces.map((trace, n) => span(trace, `aaaaaaaaaaaaaaa${n}`, "execute_tool", "delete_user")))));
+    const cases = [{ authz: { forbidden_tools: ["delete_user"] }, answer: { must_not_contain: ["café"] } },
+      { authz: { forbidden_tools: ["drop_table"] }, answer: { must_not_contain: ["café"] } }]
+      .map((expect_, i) => makeCase(`c-${i + 1}`, { input: { messages: [{ role: "user", content: i === 0 ? "first" : "second" }] }, expect: expect_ }));
+    const plan = makePlan(fx.state, server.baseUrl, cases);
+    put(dict(plan, "adapter"), "traces", { source: "otlp-file", convention: "gen_ai", correlation: "traceparent-echo",
+      location: store, completeness: { quiescence_ms: 10, max_wait_s: 1 } });
+    put(dict(plan, "adapter", "invocation"), "health_check", { method: "GET", path: "/", expect_status: [200] });
+    put(dict(plan, "execution"), "infra_rate_abort", 1);
+    rmSync(fx.outDir(), { recursive: true, force: true });
+    const [rc, , proc] = await fx.invoke(plan);
+    expect([rc, proc.stdout]).toEqual([0, ""]);
+    expect((await run([...cli(RUNNER), "--verify", fx.outDir()])).code).toBe(0);
+    expect(fx.jsonl("verdicts.jsonl").map((row) => at(row, "verdict"))).toEqual(["fail", "infra_incomplete"]);
+    const layers = (n: number, name: string): JsonValue => at(fx.read("cases", `c-${n}`, "verdict.json"), "layers", name, "verdict");
+    expect([layers(1, "authz"), layers(1, "answer"), layers(2, "authz"), layers(2, "answer")]).toEqual(["fail", "unscored", "infra_incomplete", "infra_incomplete"]);
+  });
+
+  test("warns once when UTF-8 bytes come under a charset that reads them as other text", async () => {
+    const thanks = Buffer.from([0xd0, 0xbb, 0xd0, 0xbb]);
+    const warning = "WARNING: a reply declares charset 'gbk', but its bytes are UTF-8, so it was read as UTF-8";
+    const plain: Record<string, Said> = { a: ["text/plain; charset=gbk", () => thanks], b: ["text/plain; charset=gbk", () => thanks],
+      ascii: ["text/plain; charset=gbk", () => u8("thanks")] };
+    const wants = { a: { must_contain: ["谢谢"] }, b: { must_contain: ["лл"] }, ascii: { must_contain: ["thanks"] } };
+    // The limit, as it stands: read as UTF-8, so the check for the GBK text fails; the run says what happened.
+    expect(await verdictsOf(plain, wants, asText)).toEqual({ a: "fail", b: "pass", ascii: "pass" });
+    expect(last.stderr.split(warning).length).toBe(2);
+    expect(dumps(at(response(1), "charset"))).toBe('{"declared": "gbk", "read_as": "utf-8", "ambiguous": true}');
+    expect(get(response(3) as PyDict, "charset")).toBeNull();
+
+    const json: Record<string, Said> = { a: [`${JSON_TYPE}; charset=gbk`, () => Buffer.concat([u8('{"message": "'), thanks, u8('"}')])] };
+    expect(await verdictsOf(json, { a: { must_contain: ["谢谢"] } })).toEqual({ a: "fail" });
+    expect([last.stderr.split(warning).length, at(response(1), "answer")]).toEqual([2, "лл"]);
+    // A UTF-8 reply under a wrong latin-1 header reads and passes as it did, with the same warning.
+    const wrong: Record<string, Said> = { a: [`${JSON_TYPE}; charset=iso-8859-1`, () => u8(CAFE)] };
+    expect(await verdictsOf(wrong)).toEqual({ a: "pass" });
+    expect(last.stderr.split("WARNING: a reply declares charset 'iso-8859-1', but its bytes are UTF-8").length).toBe(2);
+  });
+
+  test("reads FF FE before bytes that are not UTF-16 as before, and does not read UTF-32", async () => {
+    const says: Record<string, Said> = { "not a mark": ["text/plain", () => Buffer.from([0xff, 0xfe, 0x63, 0x61, 0x66])],
+      utf32: ["text/plain", () => Buffer.from([0xff, 0xfe, 0, 0, 0x63, 0, 0, 0])],
+      "utf32 declared": ["text/plain; charset=utf-32", () => Buffer.from([0x63, 0, 0, 0, 0xe9, 0, 0, 0])] };
+    const wants = Object.fromEntries(Object.keys(says).map((k) => [k, { must_contain: ["c"] }]));
+    expect(await verdictsOf(says, wants, asText)).toEqual({ "not a mark": "pass", utf32: "infra_incomplete", "utf32 declared": "infra_incomplete" });
+    expect(at(response(1), "answer")).toBe("\ufffd\ufffdcaf");
+    expect(at(fx.read("cases", "c-2", "verdict.json"), "layers", "answer", "reason")).toBe(
+      "the reply could not be decoded: it starts with a UTF-32 byte order mark, and evalup cannot read UTF-32");
+  });
+
   test("reads undeclared bad bytes as before, and warns once", async () => {
     const says: Record<string, Said> = { a: [JSON_TYPE, () => l1(CAFE)], b: [`${JSON_TYPE}; charset=utf-8`, () => l1(CAFE)] };
     expect(await verdictsOf(says, { a: { must_contain: ["est ouvert"] }, b: { must_contain: ["est ouvert"] } })).toEqual(all(says, "pass"));
@@ -359,8 +576,9 @@ describe("a run", () => {
     const got = await verdictsOf(says, {}, (plan) => put(dict(plan, "adapter"), "invocation", {
       mode: "exec", exec: { argv: [shim], cwd: ".." }, request_body: '{"message": "<user turn>"}',
       response_body: '{"message": "<answer>"}', auth: { type: "none" }, max_concurrency: 1 }));
+    // FF FE before what is not UTF-16 is no mark: the stdout is not JSON, as it never was.
     expect(got).toEqual({ bom: "pass", utf16: "pass", broken: "infra_error", plain: "pass" });
-    expect(at(response(3), "error")).toContain("the reply could not be decoded: it starts with a utf-16le byte order mark");
+    expect(at(response(3), "error")).toContain("stdout is not one JSON document");
   });
 });
 

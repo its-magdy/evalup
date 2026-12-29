@@ -235,7 +235,10 @@ function agUi(payloads: string[]): Obj {
   const userOpen = new PyDict<null, PyKey>();
   let userMessages = 0;
   /** Whether this event's message is the user's, by the role the event declares or, with none, the one it has. */
+  // An id that is a list or an object is no key, and no message is tracked under one: the event is read as it was.
+  const isKey = (mid: JsonValue): boolean => !isList(mid) && !isDict(mid);
   const isUsers = (event: Dict, mid: JsonValue): boolean => {
+    if (!isKey(mid)) return false;
     const role = dget(event, "role");
     const was = userOpen.has(mid as PyKey);
     if (!isStr(role)) return was;
@@ -265,7 +268,7 @@ function agUi(payloads: string[]): Obj {
     types.set(kind, intAdd(dget(types, kind, 0) as Int, 1));
     if (kind === "TEXT_MESSAGE_START") {
       lastMessage = dget(event, "messageId");
-      userOpen.delete(lastMessage as PyKey);
+      if (isKey(lastMessage)) userOpen.delete(lastMessage as PyKey);
       if (isUsers(event, lastMessage)) continue;
       if (!messages.has(lastMessage as PyKey)) {
         messages.set(lastMessage as PyKey, []);
@@ -288,7 +291,8 @@ function agUi(payloads: string[]): Obj {
       const delta = dget(event, "delta");
       if (isStr(delta)) (messages.get(mid as PyKey) as string[]).push(delta);
     } else if (kind === "TEXT_MESSAGE_END") {
-      if (userOpen.size > 0) userOpen.delete(dget(event, "messageId", lastMessage) as PyKey);
+      const mid = dget(event, "messageId", lastMessage);
+      if (isKey(mid)) userOpen.delete(mid as PyKey);
     } else if (kind === "TOOL_CALL_START" || kind === "TOOL_CALL_CHUNK") {
       const cid = dget(event, "toolCallId", lastCall);
       if (!calls.has(cid as PyKey)) {

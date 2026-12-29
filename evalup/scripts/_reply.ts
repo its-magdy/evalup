@@ -63,21 +63,31 @@ function decodeAll(decoder: TextDecoder, bytes: Uint8Array): string | null {
 }
 
 /** How a reply's bytes were read when it is more than "as the UTF-8 they are", for response.json. */
-export type CharsetNote = { declared: string | null; readAs: string; replaced: boolean };
+export type CharsetNote = { declared: string | null; readAs: string; replaced: boolean; ambiguous?: boolean };
+
+/** A declared charset as evalup prints and records it: the characters a charset's name is written in, at most 40 of
+ * them. The name is the app's own text, and goes where no app text may (the gate's report, a warning). */
+export function charsetToken(declared: string): string {
+  const long = cpLen(declared) > 40;
+  return (long ? cpSlice(declared, 0, 40) : declared).replace(/[^A-Za-z0-9._:+-]/gu, "?") + (long ? "..." : "");
+}
 
 /** A reply as text. `why` is set when it could not be read: `text` then has U+FFFD in it and is not to be scored. */
 export type DecodedReply = { text: string; why: string | null; note: CharsetNote | null };
 
 /** A reply's bytes as text, one leading byte order mark dropped (#310). In order:
- *   - a BOM says what the bytes are, whatever is declared;
+ *   - a UTF-8 BOM says what the bytes are, whatever is declared; a UTF-16 one does when what follows is UTF-16, and
+ *     is otherwise two bytes like any other; a UTF-32 one names a charset evalup cannot read;
  *   - bytes that are UTF-8 are read as UTF-8, whatever is declared: JSON and event streams are UTF-8 by their specs, and
- *     a client that reads them so (fetch) never sees a wrong header, so its app has nothing to fix;
+ *     a client that reads them so (fetch) never sees a wrong header, so its app has nothing to fix. A few short replies
+ *     in another charset are UTF-8 by accident (GBK's D0 BB D0 BB): the note says `ambiguous` when the declared
+ *     charset reads the same bytes as other text, and the run warns;
  *   - other bytes are read in the declared charset;
  *   - none declared, or UTF-8 declared: each bad sequence is U+FFFD, and the note says so;
  *   - a declared charset evalup cannot read, or one the bytes are not in: `why`. */
 export function decodeReply(bytes: Uint8Array, declared: string | null = null): DecodedReply {
   const starts = (...mark: number[]): boolean => mark.every((byte, i) => bytes[i] === byte);
-  const shown = declared === null || cpLen(declared) <= 40 ? declared : `${cpSlice(declared, 0, 40)}...`;
+  const shown = declared === null ? null : charsetToken(declared);
   const loose = (body: Uint8Array): DecodedReply => {
     const text = decodeAll(decoderOf("utf-8") as TextDecoder, body);
     if (text !== null) return { text, why: null, note: null };
@@ -85,11 +95,14 @@ export function decodeReply(bytes: Uint8Array, declared: string | null = null): 
   };
   const unread = (why: string): DecodedReply => ({ text: utf8Decode(bytes, "replace"), why, note: null });
   if (starts(0xef, 0xbb, 0xbf)) return loose(bytes.subarray(3));
+  if (starts(0xff, 0xfe, 0, 0) || starts(0, 0, 0xfe, 0xff)) {
+    return unread("it starts with a UTF-32 byte order mark, and evalup cannot read UTF-32");
+  }
   const wide = starts(0xff, 0xfe) ? "utf-16le" : starts(0xfe, 0xff) ? "utf-16be" : null;
   if (wide !== null) {
+    // Only when the rest is UTF-16: FF FE before bytes that are not is no mark, and is read as it always was.
     const text = decodeAll(decoderOf(wide) as TextDecoder, bytes.subarray(2));
-    if (text === null) return unread(`it starts with a ${wide} byte order mark but is not ${wide}`);
-    return { text, why: null, note: { declared: shown, readAs: wide, replaced: false } };
+    if (text !== null) return { text, why: null, note: { declared: shown, readAs: wide, replaced: false } };
   }
   const label = declared === null ? "utf-8" : lower(declared);
   if (label.startsWith("utf-8") || label.startsWith("utf8") || label.startsWith("utf_8")) return loose(bytes);
@@ -98,8 +111,11 @@ export function decodeReply(bytes: Uint8Array, declared: string | null = null): 
     const text = decodeAll(decoderOf("utf-8") as TextDecoder, bytes);
     if (text !== null) {
       // Every character one byte: ASCII, which the declared charset reads the same.
-      const note = text.length === bytes.length ? null : { declared: shown, readAs: "utf-8", replaced: false };
-      return { text, why: null, note };
+      if (text.length === bytes.length) return { text, why: null, note: null };
+      const named = decoderOf(label);
+      const other = named === null ? null : decodeAll(named, bytes);
+      return { text, why: null,
+        note: { declared: shown, readAs: "utf-8", replaced: false, ...(other !== null && other !== text ? { ambiguous: true } : {}) } };
     }
   }
   let decoder = decoderOf(label);
@@ -120,7 +136,8 @@ export function decodeReply(bytes: Uint8Array, declared: string | null = null): 
 export function charsetRow(note: CharsetNote | null): [string, JsonValue][] {
   if (note === null) return [];
   return [["charset", new PyDict<JsonValue>([["declared", note.declared], ["read_as", note.readAs],
-    ...(note.replaced ? [["bytes_replaced", true] as [string, JsonValue]] : [])])]];
+    ...(note.replaced ? [["bytes_replaced", true] as [string, JsonValue]] : []),
+    ...(note.ambiguous === true ? [["ambiguous", true] as [string, JsonValue]] : [])])]];
 }
 
 /** The body recorded for a reply decodeReply could not read: its text with U+FFFD in it, and why. Under a key of its
