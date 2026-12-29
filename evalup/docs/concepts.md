@@ -116,10 +116,14 @@ A script compares, so it needs rules for what counts as the same value. When
 one of them does not fit a case, write the entry as a `/regex/`.
 
 - **`must_contain`** is a substring test in which a number is taken whole. `7`
-  is not in "17", "7.5", "7,000", "7k" or "7 million", and `INV-10` is not in
-  "INV-100"; `7` is in "7.00", "07", "7:30" and "05.7.2026". So `Python 3` is
-  not in "Python 3.11", nor `+20` in a phone number. Without a currency beside
-  it, "7,50" is read as a list of 7 and 50.
+  is not in "17", "7.5" or "7,000", and `INV-10` is not in "INV-100"; `7` is in
+  "7.00", "07", "7:30" and "05.7.2026". So `Python 3` is not in "Python 3.11",
+  nor `+20` in a phone number. Only digits and their separators make a longer
+  number: `7` is still in "7k" and "7 million", as `4` is in "4K TV", so write
+  the multiplier in the entry or use `expect.result`. Three readings are left
+  as they were, because each has two: `7` is in "7,5" (a list, or a decimal
+  comma; with a currency beside it, "7,50 €" is one number), `500` is in
+  "1 500", and `5` is in "-5".
 - **`must_not_contain`** finds a number inside a longer one, so a forbidden
   fragment (a card's last digits) is caught. A forbidden `7` therefore fails
   "17", and `validate-cases` warns on it.
@@ -128,15 +132,31 @@ one of them does not fit a case, write the entry as a `/regex/`.
   answer as it was written.
 - **`expect.result`** compares amounts. `5` equals "5 €", "USD 5", "$5.00" and
   "5 apples"; `-5` equals "-$5" and "($5)"; "1,500", "1 500", "1.500,00" and
-  "₹1,00,000" are read, while "1.500" is 1.5. "5k", "$5m" and "5 million" are
-  multiplied. A letter that is likelier a unit is one: "300 K", "5 m", "2 t".
-  A unit on one side is ignored; on both sides it must be the same, and "$" is
-  US dollars. A quoted `"007"` is a code, equal only to "007"; an unquoted `7`
-  equals "007" too.
+  "₹1,00,000" are read. A unit on one side is ignored; on both sides it must
+  be the same, and "$" is US dollars. Two different currencies on one amount
+  ("USD 5 EUR") are no amount.
+  - **Multipliers**, the whole list. Always: the words hundred, thousand,
+    million, billion, trillion, lakh, lac and crore, and "bn" and "mln".
+    Welded to the number: "5k", "5K", "5M". Only beside a currency: every
+    other spelling, that is a spaced k, K or M, the letters m, b, B, t and T,
+    and mn, tn, cr and mm ("$5 M", "£5m", "₹1 cr", "$5MM", "$512B"). Without a
+    currency those stay the units they may be, and `5` still equals "5 M",
+    "5m", "5MM", "512B" is 512 and "1 cr" is 1. Words one after another are
+    multiplied through ("5 hundred thousand" is 500000); a multiplier left
+    over as a unit ("5K bn") is no number. English and Indian words only.
+  - **"1.500"** is 1.5, and so are "$1.500" and "1.500 EUR", as they always
+    were. In a spelling evalup did not read before ("1.500 €", "EUR 1.500",
+    "(1.500)") it is not read at all, since there it is as likely 1500.
+  - A quoted `"007"` is a code, equal only to "007"; an unquoted `7` equals
+    "007" too.
 - **`expect.args`** compares by value or by text: `10` equals 10.0, "10" and
   "10.00", while a quoted `"1.10"` equals only that text. `true` equals "true"
-  and "True", never 1. `from_tool_result` finds 1500 in 1500.0, and an object
-  whose keys come in another order.
+  and "True", never 1. A literal's quotes and dashes are compared as written,
+  as a `json_schema` enum's are.
+  `from_tool_result` finds a value as a whole token: 1500 in "1500.0" and in
+  "The total is 1500.", an object whose keys come in another order, but not
+  500 in "1,500". A compact list in plain text ("101,102,103") reads as one
+  number; in JSON it is three values.
 
 ## Trajectory matching: subset by default
 
