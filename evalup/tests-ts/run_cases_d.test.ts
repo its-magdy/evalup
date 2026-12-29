@@ -1722,3 +1722,129 @@ describe("TestUntracedTools", () => {
     assertEqual(untraced(), null);
   });
 });
+
+describe("TestUnreadTools", () => {
+  // #334 through the runner, each reply with its own trace: tool spans evalup does not read, alone (the trace is
+  // incomplete) or beside an execute_tool span (scored as before, and said).
+  const FOREIGN: Record<string, [string, string]> = {
+    mlflow: ["mlflow.spanType", '"TOOL"'], vercel: ["ai.operationId", "ai.toolCall"],
+    langfuse: ["langfuse.observation.type", "tool"], langsmith: ["langsmith.span.kind", "tool"],
+  };
+  let shapes: string[] = []; // one per /ask call, in order; the last one repeats
+  let sent = 0;
+  let spansPath = "";
+  /** "plain": a model span and a read tool call. "<marker>": a model span and a refund in that form only.
+   * "partly:<marker>": all three. */
+  const spansOf = (traceId: string, shape: string): Plan[] => {
+    const spans = [span(traceId, "aaaaaaaaaaaaaaa1", "chat", "m")];
+    if (shape === "plain" || shape.startsWith("partly:")) spans.push(span(traceId, "aaaaaaaaaaaaaaa2", "execute_tool", "list_invoices"));
+    if (shape !== "plain") {
+      const [key, value] = FOREIGN[shape.replace("partly:", "")] as [string, string];
+      const tool = span(traceId, "aaaaaaaaaaaaaaa3", "execute_tool", "refund_order");
+      tool.set("attributes", pd([{ key, value: { stringValue: value } }]));
+      spans.push(tool);
+    }
+    return spans;
+  };
+  const fx = runnerFixture((): FakeReply => {
+    const traceId = randomBytes(16).toString("hex");
+    const shape = shapes[Math.min(sent, shapes.length - 1)] as string;
+    sent += 1;
+    appendFileSync(spansPath, dumps(otlp(spansOf(traceId, shape))) + "\n");
+    return [200, pd({ message: "ok", traceId }), {}];
+  });
+  beforeEach(() => {
+    spansPath = join(fx.tmp, "spans.jsonl");
+    sent = 0;
+  });
+
+  const forbids = (id: string, overrides: Record<string, unknown> = {}): Plan => {
+    const c = makeCase(id, overrides);
+    setIn(c, "expect", "tools", { forbidden: ["refund_order"] });
+    setIn(c, "expect", "authz", { forbidden_tools: ["refund_order"] });
+    return c;
+  };
+  const tracedPlan = (cases: Plan[], overrides: Record<string, unknown> = {}): Plan => {
+    const plan = makePlan(fx.state, fx.app.baseUrl, cases, overrides);
+    setIn(plan, "adapter", "traces", { source: "otlp-file", convention: "gen_ai", location: spansPath,
+      correlation: "response-field:traceId", completeness: { quiescence_ms: 10, max_wait_s: 2 } });
+    setIn(plan, "capability_matrix", "trajectory", { enabled: true });
+    return plan;
+  };
+  /** One run over a fresh store: pre-flight's own joining call takes the first of `replies`. */
+  const runWith = async (replies: string[], plan: Plan, out = fx.outDir()): Promise<RunResult> => {
+    writeFileSync(spansPath, "");
+    [shapes, sent] = [replies, 0];
+    rmSync(out, { recursive: true, force: true });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    return proc;
+  };
+  const gate = (): Promise<RunResult> => run([...cli(join(SCRIPTS, "gate.ts")), fx.outDir()]);
+
+  test("test_a_partial_mix_is_said_and_no_verdict_count_or_exit_code_moves", async () => {
+    const outcome = async (shape: string): Promise<[JsonValue, JsonValue, RunResult, RunResult]> => {
+      const proc = await runWith(["plain", shape], tracedPlan([forbids("c-0001")]));
+      const verdict = fx.read("cases", "c-0001", "verdict.json");
+      setIn(verdict, "latency_s", null);
+      return [verdict, getIn(fx.read("results.json"), "summary"), proc, await gate()];
+    };
+    const [plain, plainSummary, plainRun, plainGate] = await outcome("plain");
+    const [partly, partlySummary, partlyRun, partlyGate] = await outcome("partly:langfuse");
+    assertEqual(getIn(partly, "verdict"), "pass");
+    for (const layer of ["trajectory", "authz"]) assertEqual(getIn(partly, "layers", layer, "verdict"), "pass", layer);
+    assertEqual([getIn(plain, "trace", "tools_partly_unread"), getIn(partly, "trace", "tools_partly_unread")], [false, true]);
+    setIn(partly, "trace", "tools_partly_unread", false);
+    assertEqual(partly, plain);
+    assertEqual(getIn(plainSummary, "partly_unread_tools"), null);
+    assertEqual(getIn(partlySummary, "partly_unread_tools"), { cases: 1, case_ids: ["c-0001"] });
+    setIn(partlySummary, "partly_unread_tools", null);
+    assertEqual(partlySummary, plainSummary);
+    assertEqual([partlyGate.code, partlyGate.stdout], [plainGate.code, plainGate.stdout]);
+    assertNotIn("WARNING", plainRun.stderr);
+    assertIn("WARNING: 1 case(s) have a trace with tool spans in a form evalup does not read, beside execute_tool " +
+      "spans it does: c-0001. If they are not the same calls, a tool call is missing there", partlyRun.stderr);
+    assertIn("langfuse.observation.type",
+      getIn(fx.read("cases", "c-0001", "trajectory.json"), "checks", "partly_unread_tools_note"));
+  });
+
+  test("test_one_repeat_marks_the_case_and_a_holdout_case_is_counted_never_named", async () => {
+    // Pre-flight, then two repeats of c-0001, then two of c-0002 with only the second a partial mix.
+    await runWith(["plain", "plain", "plain", "plain", "partly:mlflow"],
+      tracedPlan([forbids("c-0001"), forbids("c-0002")], { k: 2 }));
+    assertEqual(getIn(fx.read("results.json"), "summary", "partly_unread_tools"), { cases: 1, case_ids: ["c-0002"] });
+    assertEqual(getIn(fx.read("cases", "c-0002", "verdict.json"), "verdict"), "pass");
+    const runId = "holdout-20260908T120000Z";
+    const proc = await runWith(["partly:mlflow"], tracedPlan([forbids("c-0001", { split: ["holdout"] })],
+      { run_id: runId, mode: "holdout", selecting_split: "holdout" }), fx.outDir(runId));
+    const text = readFileSync(join(fx.outDir(runId), "results.json"), "utf8");
+    assertEqual(getIn(loads(text), "summary", "partly_unread_tools"), { cases: 1, case_ids: [] });
+    assertIn("it does: 1 holdout case(s).", proc.stderr);
+    assertNotIn("c-0001", text + proc.stderr);
+  });
+
+  test("test_verify_recounts_it_and_accepts_a_run_from_before_it", async () => {
+    await runWith(["plain", "partly:vercel"], tracedPlan([forbids("c-0001")]));
+    assertEqual((await verify(fx.outDir()))[0], 0);
+    const path = join(fx.outDir(), "results.json");
+    const original = readFileSync(path, "utf8");
+    await subTests("value", [null, { cases: 1, case_ids: ["c-sealed"] }, { cases: 2, case_ids: ["c-0001"] }, "x"], async (value) => {
+      const results = loads(original);
+      setIn(results, "summary", "partly_unread_tools", value);
+      writeFileSync(path, dumps(results));
+      const [code, , checked] = await verify(fx.outDir());
+      assertEqual(code, 6);
+      assertIn("summary.partly_unread_tools is not what the case directories hold: 1 case(s)", checked.stdout);
+      assertNotIn("c-sealed", checked.stdout);
+    });
+    // Neither file of an older run carries the key.
+    const results = loads(original);
+    (getIn(results, "summary") as PyDict<JsonValue>).delete("partly_unread_tools");
+    writeFileSync(path, dumps(results));
+    const verdictPath = join(fx.outDir(), "cases", "c-0001", "verdict.json");
+    const verdict = loads(readFileSync(verdictPath, "utf8"));
+    (getIn(verdict, "trace") as PyDict<JsonValue>).delete("tools_partly_unread");
+    writeFileSync(verdictPath, dumps(verdict));
+    assertEqual((await verify(fx.outDir()))[0], 0);
+  });
+});

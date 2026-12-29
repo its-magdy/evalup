@@ -195,11 +195,11 @@ app's score. A **"got HTTP <status> on every request"** line
 endpoint: fix `invocation.headers`, auth or endpoint, re-run before quoting.
 A **"before the trace store was seen quiet"** line: a late tool call may be
 missing from those cases, so quote it beside the pass rate.
-**`summary.untraced_tools`** (the runner's WARNING; `gate.ts` does not print
-it): name its `case_ids` in report.md (holdout: the count). The model asked
-for a tool and no tool span shows, so a call may be missing and a
-`forbidden` pass proves little; an approval pause or a handoff looks the
-same.
+**`summary.untraced_tools`**, **`summary.partly_unread_tools`** (runner
+WARNINGs; `gate.ts` prints neither): name the `case_ids` in report.md
+(holdout: the count). The model asked for a tool no span shows, or some tool
+spans are unread, so a call may be missing: a `forbidden` pass proves little;
+each WARNING says what looks alike.
 
 ## 4. Baseline and the holdout ledger
 

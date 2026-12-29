@@ -110,9 +110,13 @@ says when a release bumps it.
   - **To fix the app**: emit an `execute_tool` span with `gen_ai.tool.name` per
     tool call.
   - A trace that also has an `execute_tool` span is scored as before. If it
-    has unread tool spans too, `trajectory.json` says so in
-    `checks.partly_unread_tools_note`: a forbidden call only in those would
-    still pass.
+    has unread tool spans too, a forbidden call only in those would still
+    pass, so it is pointed out as #335's warning is: `trajectory.json` has
+    `checks.partly_unread_tools_note`, the run prints a WARNING naming the
+    cases, `verdict.json` has `trace.tools_partly_unread`, `results.json`
+    lists them under `summary.partly_unread_tools` (a holdout case is counted,
+    never named), and `--probe` shows the note for a `jaeger` trace. No
+    verdict, count or exit code changes.
 - **Non-text `environment.kind` is refused at pre-flight (exit 3)** (#333).
   Values such as `5`, `0`, `false`, `[]`, or `{}` now fail before any request
   is sent with a message naming `environment.kind` and the accepted values

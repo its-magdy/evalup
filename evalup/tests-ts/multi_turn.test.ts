@@ -855,6 +855,23 @@ describe("TestTurnTree", () => {
     assertEqual((await verify())[0], 0);
   });
 
+  test("test_a_turn_with_a_partial_mix_is_marked_and_scored_as_before", async () => {
+    // #334: turn 1 has a tool span evalup reads and one it does not. No verdict moves.
+    const plan = await traced([TRACE, OTHER]);
+    const foreign = span(TRACE, "aaaaaaaaaaaaaa02", "execute_tool", "refund_order");
+    foreign.set("attributes", pd([{ key: "mlflow.spanType", value: { stringValue: "TOOL" } }]));
+    writeFileSync(join(fx.tmp, "spans.json"), dumps(otlp([span(TRACE, "aaaaaaaaaaaaaa00", "chat", "m"),
+      span(TRACE, "aaaaaaaaaaaaaa01", "execute_tool", "list_licences"), foreign,
+      span(OTHER, "aaaaaaaaaaaaaa10", "execute_tool", "list_licences")])));
+    await runOk(plan);
+    const turn = (n: string): JsonValue => fx.read("cases", "c-convo-01", "turns", n, "verdict.json");
+    assertEqual([at(turn("1"), "trace", "tools_partly_unread"), at(turn("2"), "trace", "tools_partly_unread")], [true, false]);
+    const verdict = fx.read("cases", "c-convo-01", "verdict.json");
+    assertEqual([at(verdict, "verdict"), at(verdict, "trace", "tools_partly_unread")], ["pass", true]);
+    assertEqual(at(fx.read("results.json"), "summary", "partly_unread_tools"), { cases: 1, case_ids: ["c-convo-01"] });
+    assertEqual((await verify())[0], 0);
+  });
+
   test("test_turns_sharing_a_trace_id_are_not_marked", async () => {
     // Turn 1 was marked, then turn 2 returned its trace id: no layer reads that trace, so nothing is said of it.
     const plan = await traced([TRACE, TRACE]);

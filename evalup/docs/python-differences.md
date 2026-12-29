@@ -275,4 +275,6 @@ the Python it was ported from). None of them changes a score.
     with `gen_ai` spans whose tool spans are all in another convention is
     `incomplete`, with `checks.unread_tools_note` (Python: `ok`, no tool
     calls). Beside an `execute_tool` span they only add
-    `checks.partly_unread_tools_note`.
+    `checks.partly_unread_tools_note`, and a run `trace.tools_partly_unread`
+    in `verdict.json`, `summary.partly_unread_tools` in `results.json` and a
+    WARNING; no verdict changes.

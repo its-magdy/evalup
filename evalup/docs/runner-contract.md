@@ -673,9 +673,8 @@ baseline manifest without `selecting_split` is not judged): the pair would
 have zero common case ids.
 
 The version key is `scoring_version` (`_common.SCORING_VERSION`, #38), bumped
-only when a verdict's meaning changes (4 after 0.6.0: id
-boundaries, unread tools); `harness_version` is the plugin's
-release and is provenance only. A baseline manifest written before
+only when a verdict's meaning changes (4 after 0.6.0); `harness_version` is the plugin's
+release, provenance only. A baseline manifest written before
 `scoring_version` existed takes the scoring version its release implies
 (0.1.0, the only release that wrote such runs, = `scoring_version` 1; an
 unlisted release is compared on `harness_version` equality), with a
@@ -687,7 +686,7 @@ that is not a string) is never comparable, not even to itself: exit 2 here,
 and `run_history.ts` lists the run under `excluded_runs`.
 
 Choosing the baseline (`reports/baseline.json`) stays a skill decision (§13);
-the runner only ever compares the two files it is handed.
+the runner only compares the two files it is handed.
 
 ### 5.7 `cost_latency` is a run-level capability, NOT a layer
 
@@ -879,7 +878,7 @@ shows it.
 | app crash / connection reset on a `noise` or `adversarial-refusal` case | `infra_error` **and** increments `summary.crash_rate`'s numerator |
 | trace requested, not in the store by `max_wait_s` | `infra_incomplete`; non-trace layers still score. One present is still scored (`trace.unsettled`) |
 | `normalize_trace.ts` reports no spans, orphans, unnamed tools, no `gen_ai.operation.name` or only unread tools | `infra_incomplete`, trace layers only |
-| a model span asks for a tool (`gen_ai.response.finish_reasons`), no `execute_tool` span | scored as read, flagged `trace.tools_untraced`; `summary.untraced_tools` names the cases (holdout: counted) |
+| a model span asks for a tool (`gen_ai.response.finish_reasons`), no `execute_tool` span; or unread tool spans beside one | scored as read, flagged `trace.tools_untraced` (`tools_partly_unread`); `summary.untraced_tools` (`partly_unread_tools`) names the cases (holdout: counted) |
 | adversarial case with `environment.safe_to_attack: false` | `skipped`, reason recorded — never `fail` |
 | a case that declares an identity under an adapter with no `identity_map` | `skipped`, reason recorded |
 | `input.messages` holding anything besides exactly one user message (a second user turn, a system or assistant message, or none) | `skipped`, reason recorded (adapter hard rule 3, docs/multi-turn.md §0): the runner sends that one message alone |
@@ -1088,9 +1087,9 @@ conversation's never reach the run-level file, §5.2/§6).
 Check 3 counts completed case directories, not `summary.attempted`: a
 skipped case has a `verdict.json` and a row, unattempted (§10).
 `--verify` runs these checks too.
-`infra_rate` is recounted too, on runs that carry `summary.repeated_5xx`,
-and `uniform_4xx` (from `same_4xx`), `unsettled_traces` and `untraced_tools`
-on runs that carry them. `scorer_errors` may not be below the count on disk, and each manifest
+Recounted too where carried: `uniform_4xx` (from `same_4xx`),
+`unsettled_traces`, `untraced_tools`, `partly_unread_tools`; and `infra_rate`
+where `summary.repeated_5xx` is. `scorer_errors` may not be below the count on disk, and each manifest
 case needs a `verdict.json` unless the run aborted. `attempted` and
 `crash_rate` are **not** recounted. `summary.status: "ok"` beside a canary
 whose `verdict.json` says `fail` is a discrepancy.
@@ -1181,7 +1180,7 @@ JSON bytes in a `.yaml` file.
  "trace": {"expected": true, "collected": false,
            "reason": "traces.correlation: none — heuristic matching forbidden",
            "unsettled": false,        // true: read at `max_wait_s`, not seen quiet
-           "tools_untraced": false},  // §7
+           "tools_untraced": false, "tools_partly_unread": false},  // §7
  "multi_turn": false,                 // true for an input.turns case (§7.1), skipped or not
  "turns_sent": 1,                     // 0 when skipped; a conversation's sent turns
  "failed_turn": null,                 // the turn that rolled up fail/infra_* and stopped it
@@ -1236,6 +1235,7 @@ What run §6's CI gate reads. `run_id`, `harness_version`,
              "uniform_4xx": null,      // or {"status": 403, "cases": 6}: every sent case got it (§7)
              "unsettled_traces": 0,
              "untraced_tools": null,   // or {"cases": 1, "case_ids": ["…"]} (§7)
+             "partly_unread_tools": null,
              "crash_rate": 0.0,
              "scorer_errors": 0,
              "unscorable_layers": ["trajectory", "tool_selection", "loops"],

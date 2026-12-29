@@ -350,6 +350,37 @@ function unreadToolMarker(at: Dict): string | null {
   return null;
 }
 
+/** The #334 note over one trace's spans, as [its key in `checks`, the text], or null: `markers` are the spans'
+ * unreadToolMarker()s and `read` is how many execute_tool calls were read. With none read the empty list is not "called
+ * nothing". With some, an app that exports each call twice looks the same as one that hides some, so that is a note. */
+function unreadToolsNote(markers: readonly string[], read: number): [string, string] | null {
+  if (markers.length === 0) return null;
+  const found = `${markers.length} span(s) are tool calls in a form evalup does not read ` +
+    `(${[...new Set(markers)].join(", ")})`;
+  const fix = "Emit an execute_tool span with gen_ai.tool.name per tool call";
+  if (read === 0) {
+    return ["unread_tools_note", `${found}, and none is an execute_tool span -- the empty tool_calls list is not ` +
+      `evidence that no tool was called. ${fix}`];
+  }
+  return ["partly_unread_tools_note", `${found}. If they are not the same calls as the trace's ${read} ` +
+    `execute_tool span(s), a call is missing from tool_calls and a forbidden one would go unseen. ${fix}`];
+}
+
+const markersOf = (spans: readonly Dict[]): string[] =>
+  spans.map((s) => unreadToolMarker(attrDict(s))).filter((m) => m !== null);
+
+/** checks.partly_unread_tools_note over one trace's OTLP document, for the runner's probe: tool spans evalup does not
+ * read beside execute_tool spans. A shape that cannot be read is null. */
+export function partlyUnreadToolsNoteOf(doc: JsonValue): string | null {
+  try {
+    const spans = flattenOtlp(doc);
+    const read = spans.filter((s) => pyEq(pyGet(attrDict(s), "gen_ai.operation.name"), "execute_tool")).length;
+    return read > 0 ? (unreadToolsNote(markersOf(spans), read)?.[1] ?? null) : null;
+  } catch {
+    return null;
+  }
+}
+
 type Fail = (message: string) => never;
 
 /** load_spans_file: one JSON document, or JSON Lines -- one document per line. */
@@ -637,22 +668,10 @@ export function main(argv: string[]): number {
         "per request, so one that calls no model or tool still reads as such",
     );
   }
-  // Tool spans of another convention beside gen_ai spans (#334). With no execute_tool span the empty list is not "called
-  // nothing". With one, an app that exports each call twice looks the same as one that hides some, so that is a note.
-  const markers = unread ? [] : spans.map((s) => unreadToolMarker(attrDict(s))).filter((m) => m !== null);
-  const toolsUnread = markers.length > 0 && toolCalls.length === 0;
-  if (markers.length > 0) {
-    const found = `${markers.length} span(s) are tool calls in a form evalup does not read ` +
-      `(${[...new Set(markers)].join(", ")})`;
-    const fix = "Emit an execute_tool span with gen_ai.tool.name per tool call";
-    if (toolsUnread) {
-      checks.set("unread_tools_note", `${found}, and none is an execute_tool span -- the empty tool_calls list is not ` +
-        `evidence that no tool was called. ${fix}`);
-    } else {
-      checks.set("partly_unread_tools_note", `${found}. If they are not the same calls as the trace's ${toolCalls.length} ` +
-        `execute_tool span(s), a call is missing from tool_calls and a forbidden one would go unseen. ${fix}`);
-    }
-  }
+  // Tool spans of another convention beside gen_ai spans (#334): incomplete with no execute_tool span, a note with one.
+  const unreadNote = unread ? null : unreadToolsNote(markersOf(spans), toolCalls.length);
+  const toolsUnread = unreadNote?.[0] === "unread_tools_note";
+  if (unreadNote !== null) checks.set(unreadNote[0], unreadNote[1]);
   const untraced = untracedToolsNote(spans);
   if (untraced !== null) checks.set("untraced_tools_note", untraced);
   const incomplete = spans.length === 0 || orphans.length > 0 || unnamed.length > 0 || unread || toolsUnread;

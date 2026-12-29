@@ -154,7 +154,7 @@ import {
 import * as re from "./_pyre.ts";
 import { checkWritable, loadReply, strictNumbers, unheld, wellFormed } from "./_reply.ts";
 import * as _sse from "./_sse.ts";
-import { oneTrace, untracedToolsNoteOf } from "./normalize_trace.ts";
+import { oneTrace, partlyUnreadToolsNoteOf, untracedToolsNoteOf } from "./normalize_trace.ts";
 import {
   PyDateTime,
   addSeconds,
@@ -1997,9 +1997,10 @@ export function uniform4xx(verdicts: readonly Obj[]): Obj | null {
 }
 
 /** summary.untraced_tools (#335): {cases, case_ids} over the cases, canaries included, with a trace whose model asked for
- * a tool that no span shows, or null for none. A holdout case is counted, never named. */
-export function untracedTools(verdicts: readonly unknown[]): Obj | null {
-  const found = verdicts.filter((v) => truthy(aget(orDict(aget(v, "trace")), "tools_untraced")));
+ * a tool that no span shows, or null for none. A holdout case is counted, never named. summary.partly_unread_tools
+ * (#334) is the same over `tools_partly_unread`: tool spans evalup does not read beside execute_tool spans. */
+export function untracedTools(verdicts: readonly unknown[], flag = "tools_untraced"): Obj | null {
+  const found = verdicts.filter((v) => truthy(aget(orDict(aget(v, "trace")), flag)));
   if (found.length === 0) return null;
   return new PyDict<unknown>([["cases", found.length],
     ["case_ids", sortedStrs(found.filter((v) => !truthy(aget(v, "holdout"))).map((v) => pyStr(aget(v, "case_id"))))]]);
@@ -3572,6 +3573,7 @@ export class Runner {
       layers.set(name, unscorable(name, reason));
     }
     (sub(scored, "record") as Obj).set("tools_untraced", false); // no layer reads this trace any more
+    (sub(scored, "record") as Obj).set("tools_partly_unread", false);
     scored.set("verdict", rollUp(layers, null));
   }
 
@@ -3850,6 +3852,7 @@ export class Runner {
         ((get(a, "turns") ?? [a]) as Obj[]).some((t) => truthy(get(sub(t, "record") as Obj, key))));
       (sub(verdict, "trace") as Obj).set("unsettled", flagged("trace_unsettled"));
       (sub(verdict, "trace") as Obj).set("tools_untraced", flagged("tools_untraced"));
+      (sub(verdict, "trace") as Obj).set("tools_partly_unread", flagged("tools_partly_unread"));
       verdict.set("repeated_5xx", skip ? null : repeated5xx(attempts));
       verdict.set("same_4xx", skip ? null : same4xx(attempts));
       // Failed scorer calls no row shows: a turn a restart dropped, a row a shared trace id replaced (#298).
@@ -4028,6 +4031,7 @@ export class Runner {
     }
     (sub(verdict, "trace") as Obj).set("unsettled", false);
     (sub(verdict, "trace") as Obj).set("tools_untraced", false);
+    (sub(verdict, "trace") as Obj).set("tools_partly_unread", false);
     verdict.set("repeated_5xx", null);
     verdict.set("same_4xx", null);
     if (scorerErrors > 0) verdict.set("scorer_errors_dropped", scorerErrors);
@@ -4189,6 +4193,7 @@ export class Runner {
           ["expected", expected], ["collected", sub(turn, "trace_collected")], ["reason", reason],
           ["unsettled", truthy(get(sub(turn, "record") as Obj, "trace_unsettled"))],
           ["tools_untraced", truthy(get(sub(turn, "record") as Obj, "tools_untraced"))],
+          ["tools_partly_unread", truthy(get(sub(turn, "record") as Obj, "tools_partly_unread"))],
         ])],
       ]));
     }
@@ -4316,6 +4321,8 @@ export class Runner {
         if (pyEq(aget(result, "status"), "ok")) {
           // A warning on a trace that is scored (#335): it changes no row below. Kept as trace_unsettled is.
           record.set("tools_untraced", truthy(aget(orDict(aget(result, "checks")), "untraced_tools_note")));
+          // The same for tool spans evalup does not read beside ones it does (#334).
+          record.set("tools_partly_unread", truthy(aget(orDict(aget(result, "checks")), "partly_unread_tools_note")));
         } else {
           const checks = orDict(aget(result, "checks"));
           const unread = aget(checks, "no_gen_ai_note") ?? aget(checks, "unread_tools_note");
@@ -4641,6 +4648,7 @@ export class Runner {
       ["uniform_4xx", uniform4xx(verdicts)],
       ["unsettled_traces", graded.filter((v) => truthy(aget(orDict(aget(v, "trace")), "unsettled"))).length],
       ["untraced_tools", untracedTools(verdicts)],
+      ["partly_unread_tools", untracedTools(verdicts, "tools_partly_unread")],
       ["infra_rate", infraRate(infra, graded.length, c(SKIPPED))],
       ["crash_rate", this.attempted ? roundF(trueDiv(this.crashes, this.attempted), 4) : float(0)],
       ["scorer_errors", this.scorerErrors],
@@ -5015,6 +5023,16 @@ export class Runner {
         `no execute_tool span is found: ${[...ids, ...(sealed > 0 ? [`${sealed} holdout case(s)`] : [])].join(", ")}. A ` +
         "tool call may be missing there, so a forbidden one would go unseen; a run paused for approval or a handoff to " +
         "another agent looks the same. No verdict was changed. If the app did run a tool, emit an execute_tool span per call\n");
+    }
+    const partly = untracedTools(this.verdicts, "tools_partly_unread");
+    if (partly !== null) {
+      const ids = partly.get("case_ids") as string[];
+      const sealed = (partly.get("cases") as number) - ids.length;
+      writeStderr(`WARNING: ${pyStr(partly.get("cases"))} case(s) have a trace with tool spans in a form evalup does not ` +
+        `read, beside execute_tool spans it does: ${[...ids, ...(sealed > 0 ? [`${sealed} holdout case(s)`] : [])].join(", ")}. ` +
+        "If they are not the same calls, a tool call is missing there, so a forbidden one would go unseen; an app that " +
+        "exports each call in both forms looks the same. No verdict was changed. Each case's trajectory.json names the " +
+        "attribute (checks.partly_unread_tools_note). Emit an execute_tool span per call\n");
     }
     writeStderr(`run ${pyStr(sub(this.plan, "run_id"))} complete: ${(sub(this.plan, "cases") as unknown[]).length} ` +
       `case(s) in ${this.out} -- exit 0 means the RUN finished, not that it passed; evalup gate ${this.out} gives the ` +
@@ -5473,6 +5491,15 @@ export function checkResultsJson(results: unknown, cases: PyDict<JsonValue>, sea
     if (!pyEq(aget(summary, "untraced_tools"), want)) {
       problems.push(`results.json (summary.untraced_tools is not what the case directories hold: ${flagged.length} ` +
         "case(s) with trace.tools_untraced)");
+    }
+  }
+  if (pyIn("partly_unread_tools", summary)) {
+    const flagged = items(cases).filter(([, v]) => truthy(aget(orDict(aget(v, "trace")), "tools_partly_unread")));
+    const ids = sortedStrs(flagged.filter(([, v]) => !truthy(aget(v, "holdout"))).map(([cid]) => cid));
+    const want = flagged.length === 0 ? null : new PyDict<unknown>([["cases", flagged.length], ["case_ids", ids]]);
+    if (!pyEq(aget(summary, "partly_unread_tools"), want)) {
+      problems.push(`results.json (summary.partly_unread_tools is not what the case directories hold: ${flagged.length} ` +
+        "case(s) with trace.tools_partly_unread)");
     }
   }
   if (pyIn("multi_turn", summary)) recounted.set("multi_turn", multiTurnCounts(graded as Obj[]));
@@ -6553,6 +6580,7 @@ export async function probeJaegerTrace(runner: Runner, traceId: unknown): Promis
     })],
     ["names_omitted", Math.max(0, names.size - PROBE_SPAN_NAMES_MAX)],
     ["untraced_tools_note", untracedToolsNoteOf([new PyDict<JsonValue>([["resourceSpans", resourceSpans]])])],
+    ["partly_unread_tools_note", partlyUnreadToolsNoteOf([new PyDict<JsonValue>([["resourceSpans", resourceSpans]])])],
   ]);
 }
 

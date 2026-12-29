@@ -457,6 +457,24 @@ describe("TestJaegerProbe", () => {
     assertEqual(getIn(healthy, "traces", "trace", "untraced_tools_note"), null);
   });
 
+  test("test_tool_spans_evalup_does_not_read_beside_ones_it_does_are_noted", async () => {
+    // #334's partial mix, on discover's first live trace. The same probe, `ok` and exit code either way.
+    const [, healthy] = await probe();
+    assertEqual(getIn(healthy, "traces", "trace", "partly_unread_tools_note"), null);
+    const real = jc.jaeger.export;
+    jc.jaeger.export = (traceId) => {
+      const tool = span(traceId, "aaaaaaaaaaaaaaa3", "execute_tool", "refund_order");
+      tool.set("attributes", pd([{ key: "langfuse.observation.type", value: { stringValue: "tool" } }]));
+      real(traceId, [span(traceId, "aaaaaaaaaaaaaaa1", "chat", "m"),
+        span(traceId, "aaaaaaaaaaaaaaa2", "execute_tool", "list_invoices"), tool]);
+    };
+    const [rc, report, proc] = await probe();
+    assertEqual([rc, getIn(report, "ok")], [0, true], proc.stdout + proc.stderr);
+    const note = getIn(report, "traces", "trace", "partly_unread_tools_note");
+    assertIn("1 span(s) are tool calls in a form evalup does not read (langfuse.observation.type)", note);
+    assertIn("the trace's 1 execute_tool span(s)", note);
+  });
+
   test("test_a_trace_that_never_lands_is_reported_not_failed", async () => {
     jc.jaeger.export = () => undefined;
     const [rc, report, proc] = await probe(1);
