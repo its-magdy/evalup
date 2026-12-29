@@ -347,6 +347,9 @@ function unreadToolMarker(at: Dict): string | null {
     const value = pyGet(at, key);
     if (isStr(value) && [want, `"${want}"`].includes(strip(value).toLowerCase())) return key;
   }
+  // A tool name with no operation is one too: Pydantic AI 1.x writes that beside its gen_ai chat spans.
+  const [op, name] = [pyGet(at, "gen_ai.operation.name"), pyGet(at, "gen_ai.tool.name")];
+  if (!(isStr(op) && strip(op)) && isStr(name) && strip(name)) return "gen_ai.tool.name with no gen_ai.operation.name";
   return null;
 }
 

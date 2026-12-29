@@ -428,6 +428,8 @@ describe("TestNormalizeTraceValues", () => {
     ["langfuse.observation.type", { "langfuse.observation.type": "tool" }],
     ["langsmith.span.kind", { "langsmith.span.kind": "tool" }],
     ["mlflow.spanType", { "mlflow.spanType": '"TOOL"' }],
+    // Pydantic AI 1.x's "running tool" span.
+    ["gen_ai.tool.name", { "gen_ai.tool.name": "refund_order", "gen_ai.tool.call.id": "c1" }],
   ];
   const chat = otelSpan("t1", "a", "chat");
   const read = otelSpan("t1", "r", "execute_tool", { extraAttrs: [{ key: "gen_ai.tool.name", value: { stringValue: "search" } }] });
@@ -479,6 +481,9 @@ describe("TestNormalizeTraceValues", () => {
       ["traceloop workflow", [chat, foreignSpan("b", { "traceloop.span.kind": "workflow" })], "ok"],
       ["the AI SDK's model call", [chat, foreignSpan("b", { "ai.operationId": "ai.generateText.doGenerate" })], "ok"],
       ["langfuse generation", [chat, foreignSpan("b", { "langfuse.observation.type": "generation" })], "ok"],
+      ["a tool name on a gen_ai span of another operation",
+        [chat, foreignSpan("b", { "gen_ai.operation.name": "embeddings", "gen_ai.tool.name": "search" })], "ok"],
+      ["a blank tool name", [chat, foreignSpan("b", { "gen_ai.tool.name": " " })], "ok"],
       // Not a name match: evalup reads what a span says it is, not what it is called.
       ["a span only named like a tool", [chat, { ...foreignSpan("b", {}), name: "execute_tool refund_order" }], "ok"],
       ["another convention only", [foreignSpan("b", { "openinference.span.kind": "TOOL" })], "incomplete"],

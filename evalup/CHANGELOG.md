@@ -107,6 +107,10 @@ says when a release bumps it.
     `langfuse.observation.type`, `langsmith.span.kind` or `mlflow.spanType` set
     to `tool`, or `ai.operationId: ai.toolCall`. The tool's name is not looked
     at.
+  - A span with a `gen_ai.tool.name` and no `gen_ai.operation.name` counts as
+    one too. Pydantic AI 1.x writes its tool calls that way, so a case of such
+    an app that calls a tool is `infra_incomplete` until the app emits
+    `execute_tool` spans.
   - **To fix the app**: emit an `execute_tool` span with `gen_ai.tool.name` per
     tool call.
   - A trace that also has an `execute_tool` span is scored as before. If it
