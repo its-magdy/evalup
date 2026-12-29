@@ -288,24 +288,25 @@ describe("arguments", () => {
     await sourced(JSON.stringify("The total is 1500. x 2500.0. Order ORD-123. qty: 300.00, id=450."), { "1500": "pass", "2500": "pass", '"ORD-123"': "pass", "300": "pass", "450": "pass", '"1500"': "pass" });
   });
 
-  test("before a full stop, the last group of a thousands number is found only where found_in finds it", async () => {
-    // What #309 accepts before a full stop is not accepted after a digit and a grouping mark, so these verdicts are
-    // found_in's own, whatever it says of a full stop.
-    for (const [text, value] of [["The total is 1,500.", "500"], ["ids 101,102,103.", "103"], ["1 500.", "500"], ["2\u00a0600.", "600"], ["3\u202f700.", "700"], ["4'800.", "800"],
-      ["5\u2019900.", "900"], ["1,234,567.", "567"]] as const) {
+  test("a value before a full stop is found as found_in finds it, the last group of \"1,500.\" too", async () => {
+    // The full stop is found_in's (#296), which the argument check shares with the authorization check: a comma parts
+    // values, so 500 is found in "1,500" and in "The total is 1,500." alike. Only the ".0" above is this check's own.
+    await sourced(JSON.stringify("The total is 1,500. ids 101,102,103. 2\u00a0600. _It is 1700._ and 4800.pdf"), {
+      "500": "pass", "103": "pass", "600": "pass", "1700": "pass", "4800": "fail", "1500": "fail" });
+    for (const [text, value] of [["The total is 1,500.", "500"], ["ids 101,102,103.", "103"], ["1 500.", "500"], ["3\u202f700.", "700"], ["4'800.", "800"], ["1,234,567.", "567"]] as const) {
       await sourced(JSON.stringify(text), { [value]: foundIn(value, [text]) ? "pass" : "fail" });
     }
   });
 
-  test("the authorization check reads a record id as it did", async () => {
-    // found_in is shared with score_authz.ts (#296's); only the argument check's reading changed here.
+  test("the authorization check reads a record id as found_in does", async () => {
+    // found_in is shared with score_authz.ts and is #296's, full stop included; nothing of #309 changed it.
     const verdicts = [];
     for (const [result, id] of [["Found INV-9.", "INV-9"], ["total 1,500 USD", "500"], ["Found INV-9 today", "INV-9"], ["Found INV-99", "INV-9"]] as const) {
       const [, out] = await runScript("score_authz.py", fx.writeJson("t.json", { tool_calls: [{ name: "q", args: {}, result }] }),
         fx.writeJson("e.json", { authz: { forbidden_record_ids: [id] } }));
       verdicts.push(at(out, "verdict"));
     }
-    expect(verdicts).toEqual(["pass", "fail", "fail", "pass"]);
+    expect(verdicts).toEqual(["fail", "fail", "fail", "pass"]);
   });
 
   test("a sourced mapping may have its keys in another order", async () => {

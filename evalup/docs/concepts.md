@@ -159,11 +159,12 @@ one of them does not fit a case, write the entry as a `/regex/`.
   "10.00", while a quoted `"1.10"` equals only that text. `true` equals "true"
   and "True", never 1. A literal's quotes and dashes are compared as written,
   as a `json_schema` enum's are.
-  `from_tool_result` finds a value as a whole token: 1500 in "1500.0" and in
-  "The total is 1500.", and an object whose keys come in another order. A
-  comma parts values ("123,456" in CSV), so 500 is also found in "1,500", as
-  it always was; the ".0" does not add to that, and 500 is not found in
-  "1,500.00".
+  `from_tool_result` finds a value as a whole token, as the authorization
+  check finds a record id ("The total is 1500." holds 1500), and besides that
+  1500 in "1500.0" and an object whose keys come in another order. A comma
+  parts values ("123,456" in CSV), so 500 is also found in "1,500" and in
+  "1,500.", as a record id would be; the ".0" does not add to that, and 500
+  is not found in "1,500.00".
 
 ## Trajectory matching: subset by default
 

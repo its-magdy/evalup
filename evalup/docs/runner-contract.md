@@ -673,8 +673,7 @@ baseline manifest without `selecting_split` is not judged): the pair would
 have zero common case ids.
 
 The version key is `scoring_version` (`_common.SCORING_VERSION`, #38), bumped
-only when a verdict's meaning changes (4 after 0.6.0, which
-covers how answers, amounts and arguments compare); `harness_version` is the plugin's
+only when a verdict's meaning changes (4 after 0.6.0); `harness_version` is the plugin's
 release, provenance only. A baseline manifest written before
 `scoring_version` existed takes the scoring version its release implies
 (0.1.0, the only release that wrote such runs, = `scoring_version` 1; an

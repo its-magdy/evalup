@@ -77,12 +77,11 @@ function holdsJson(result: JsonValue, value: JsonValue): boolean {
   }
 }
 
-/** Whether a value matched by the pattern `core` is in a prior result as a whole token, by what #309 began to accept
- * for an argument's source: a value that ends a sentence ("The total is 1500.") is found. Not one that starts with a
- * digit right after a digit and a mark that groups thousands, though: the 500 of "1,500." and of "1 500.00" is the end
- * of another number, and was not found before #309 either. */
-function sourcedIn(core: string, results: readonly string[]): boolean {
-  const token = compile(String.raw`(?<![\w.\-])(?<!\d[, '\u2019\u00a0\u2007\u2009\u202f](?=\d))(?:${core})(?![\w\-])(?!\.\w)`);
+/** Whether a number matched by the pattern `core`, which spells it with other zeros, is in a prior result as a whole
+ * token: found_in's edges (_common.ts), since found_in takes a needle and no pattern. Not right after a digit and a
+ * mark that groups thousands, though: the 500 of "1,500.00" and of "1 500.0" is the end of another number. */
+function spelledIn(core: string, results: readonly string[]): boolean {
+  const token = compile(String.raw`(?<![\w.\-])(?<!\d[, '\u2019\u00a0\u2007\u2009\u202f](?=\d))(?:${core})(?![\w\-]|\._*[^\W_])`);
   return results.some((r) => token.search(nfc(r)) !== null);
 }
 
@@ -142,8 +141,7 @@ function checkCall(
       if (cpLen(needle) < 3) {
         return ["unscorable", `value ${pyRepr(element)} too short to carry ` + "provenance signal"];
       }
-      // found_in first, as before #309: a comma parts values ("123,456" in CSV), so 500 is found in a bare "1,500".
-      let found = foundIn(needle, priorResults) || sourcedIn(escape(needle), priorResults);
+      let found = foundIn(needle, priorResults);
       if (!found && (isDict(element) || isList(element))) {
         found = priorValues.some((v) => holdsJson(v, element));
       }
@@ -151,7 +149,7 @@ function checkCall(
       if (number !== null) {
         // 1500 is in a result that says 1500.0, and 12.5 in one that says 12.50 (#309).
         const spelled = escape(number) + (number.includes(".") ? "0*" : String.raw`(?:\.0+)?`);
-        found = sourcedIn(spelled, priorResults);
+        found = spelledIn(spelled, priorResults);
         if (found && cpLen(number) < 3) {
           return ["unscorable", `value ${pyRepr(element)} too short to carry ` + "provenance signal"];
         }
