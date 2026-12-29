@@ -178,8 +178,9 @@ traces:
   # it as a finding with the unlock path (queryable exporter or trace-id echo).
   location: ${TRACE_URL_OR_PATH}
   convention: gen_ai | openinference | openllmetry-legacy   # declared, not guessed
-                               # Only gen_ai is read (hard rule 5). A trace with no
-                               # gen_ai.operation.name in it is INFRA_INCOMPLETE.
+                               # Only gen_ai is read (hard rule 5). No
+                               # gen_ai.operation.name, or only foreign tool
+                               # spans: INFRA_INCOMPLETE.
   correlation: traceparent-echo | response-field:<name> | none
                                # heuristic matching is FORBIDDEN.
                                # none: the app returns no trace id, so the runner

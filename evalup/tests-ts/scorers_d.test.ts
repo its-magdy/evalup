@@ -41,6 +41,21 @@ describe("TestScoreArgs", () => {
     assertEqual(at(out, "verdict"), "fail");
   });
 
+  test("test_a_value_that_ends_a_sentence_in_the_result_is_sourced", async () => {
+    // #296: the full stop hid it, and a right argument was reported as possibly hallucinated.
+    const verdict = async (result: unknown, value: unknown): Promise<JsonValue> => {
+      const traj = fx.writeJson("t.json", { tool_calls: [
+        { name: "find", args: {}, result }, { name: "get", args: { id: value } }] });
+      const [, out] = await runScript("score_args.py", traj, fx.writeJson("e.json", { args: { get: { id: "from_tool_result" } } }));
+      return at(out, "verdict");
+    };
+    assertEqual(await verdict("The invoice is INV-1042.", "INV-1042"), "pass");
+    assertEqual(await verdict({ note: "Orders 300 and 1042.\nBoth open." }, [300, 1042]), "pass");
+    // Still not sourced: the value is only part of a longer token there.
+    for (const [result, value] of [["see INV-1042.pdf", "INV-1042"], ["total 1042.5", 1042], ["rate 3.1042.", 1042],
+      ["INV-1042-B.", "INV-1042"]] as const) assertEqual(await verdict(result, value), "fail", result);
+  });
+
   test("test_list_arg_sourced_from_scalar_field_passes", async () => {
     // unitIds=[300] is legitimate provenance from a prior result's scalar "id": 300 field: the list's serialized
     // form "[300]" never appears verbatim, so each element must be checked, not the whole list.
@@ -403,6 +418,88 @@ describe("TestNormalizeTraceValues", () => {
     assertNotIn("no_gen_ai_note", at(out, "checks"));
   });
 
+  // #334: tool spans of another convention beside gen_ai spans read as "ok, zero tool calls".
+  const TOOL_FORMS: [string, Record<string, string>][] = [
+    ["openinference.span.kind", { "openinference.span.kind": "TOOL", "tool.name": "refund_order" }],
+    // traceloop-sdk's @tool decorator, which names the tool in gen_ai.tool.name too and sets no operation.
+    ["traceloop.span.kind", { "traceloop.span.kind": "tool", "traceloop.entity.name": "refund_order",
+      "gen_ai.tool.name": "refund_order" }],
+    ["ai.operationId", { "operation.name": "ai.toolCall", "ai.operationId": "ai.toolCall", "ai.toolCall.name": "refund_order" }],
+    ["langfuse.observation.type", { "langfuse.observation.type": "tool" }],
+    ["langsmith.span.kind", { "langsmith.span.kind": "tool" }],
+    ["mlflow.spanType", { "mlflow.spanType": '"TOOL"' }],
+    // Pydantic AI 1.x's "running tool" span.
+    ["gen_ai.tool.name", { "gen_ai.tool.name": "refund_order", "gen_ai.tool.call.id": "c1" }],
+  ];
+  const chat = otelSpan("t1", "a", "chat");
+  const read = otelSpan("t1", "r", "execute_tool", { extraAttrs: [{ key: "gen_ai.tool.name", value: { stringValue: "search" } }] });
+  const statusOf = async (spans: unknown[]): Promise<[JsonValue, PyDict<JsonValue>, JsonValue]> => {
+    const [rc, out, err] = await runScript("normalize_trace.py", doc(spans), "--trace-id", "t1");
+    assertEqual(rc, 0, err);
+    return [at(out, "status"), at(out, "checks") as PyDict<JsonValue>, at(out, "trajectory")];
+  };
+
+  test("test_gen_ai_spans_beside_only_unread_tool_spans_are_incomplete", async () => {
+    await subTests(([key]: [string, Record<string, string>]) => key, TOOL_FORMS, async ([key, attrs]) => {
+      for (const model of [chat, otelSpan("t1", "a", "invoke_agent")]) {
+        const [status, checks, trajectory] = await statusOf([model, foreignSpan("b", attrs)]);
+        assertEqual([status, at(trajectory, "tool_calls")], ["incomplete", []]);
+        const note = get(checks, "unread_tools_note");
+        assertIn("1 span(s) are tool calls in a form evalup does not read", note);
+        assertIn(key, note);
+        assertIn("not evidence that no tool was called", note);
+        assertNotIn("refund_order", note);
+        assertNotIn("no_gen_ai_note", checks);
+      }
+    });
+  });
+
+  test("test_a_partial_mix_is_noted_and_scored_as_before", async () => {
+    const [, plainChecks, plain] = await statusOf([chat, read]);
+    await subTests(([key]: [string, Record<string, string>]) => key, TOOL_FORMS, async ([key, attrs]) => {
+      const [status, checks, trajectory] = await statusOf([chat, read, foreignSpan("b", { ...attrs })]);
+      assertEqual(status, "ok");
+      assertEqual(trajectory, plain);
+      assertIn("the trace's 1 execute_tool span(s)", get(checks, "partly_unread_tools_note"));
+      assertIn(key, get(checks, "partly_unread_tools_note"));
+      assertNotIn("unread_tools_note", checks);
+      assertNotIn("partly_unread_tools_note", plainChecks);
+    });
+  });
+
+  test("test_a_trace_with_no_unread_tool_span_is_as_before", async () => {
+    const both = foreignSpan("b", { "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "search",
+      "openinference.span.kind": "TOOL", "traceloop.span.kind": "tool" });
+    const other = { ...foreignSpan("c", { "openinference.span.kind": "TOOL" }), traceId: "t2" };
+    const shapes: [string, unknown[], string][] = [
+      ["gen_ai only, no tool", [chat], "ok"],
+      ["gen_ai only, a tool", [chat, read], "ok"],
+      ["one span in both conventions", [chat, both], "ok"],
+      ["another trace's tool span", [chat, other], "ok"],
+      ["openinference LLM", [chat, foreignSpan("b", { "openinference.span.kind": "LLM" })], "ok"],
+      ["openinference CHAIN", [chat, foreignSpan("b", { "openinference.span.kind": "CHAIN" })], "ok"],
+      ["traceloop workflow", [chat, foreignSpan("b", { "traceloop.span.kind": "workflow" })], "ok"],
+      ["the AI SDK's model call", [chat, foreignSpan("b", { "ai.operationId": "ai.generateText.doGenerate" })], "ok"],
+      ["langfuse generation", [chat, foreignSpan("b", { "langfuse.observation.type": "generation" })], "ok"],
+      ["a tool name on a gen_ai span of another operation",
+        [chat, foreignSpan("b", { "gen_ai.operation.name": "embeddings", "gen_ai.tool.name": "search" })], "ok"],
+      ["a blank tool name", [chat, foreignSpan("b", { "gen_ai.tool.name": " " })], "ok"],
+      // Not a name match: evalup reads what a span says it is, not what it is called.
+      ["a span only named like a tool", [chat, { ...foreignSpan("b", {}), name: "execute_tool refund_order" }], "ok"],
+      ["another convention only", [foreignSpan("b", { "openinference.span.kind": "TOOL" })], "incomplete"],
+    ];
+    await subTests(([name]: [string, unknown[], string]) => name, shapes, async ([, spans, want]) => {
+      const [status, checks] = await statusOf(spans);
+      assertEqual(status, want);
+      for (const key of ["unread_tools_note", "partly_unread_tools_note"]) assertNotIn(key, checks);
+      assertEqual(checks.has("no_gen_ai_note"), want === "incomplete");
+    });
+    // A kind that is no text says nothing.
+    const odd = foreignSpan("b", {});
+    odd["attributes"] = [{ key: "openinference.span.kind", value: { intValue: "3" } }, { key: "ai.operationId", value: {} }];
+    assertEqual((await statusOf([chat, odd]))[0], "ok");
+  });
+
   // #335: the app traced its model calls and not its tools, and `forbidden` passed with nothing said.
   const REASONS = "gen_ai.response.finish_reasons";
   const list = (...reasons: unknown[]): unknown => ({ arrayValue: { values: reasons } });
@@ -483,8 +580,11 @@ describe("TestNormalizeTraceValues", () => {
 
   test("test_no_scorer_reads_an_incomplete_trajectory", async () => {
     // The runner stops before the scorers; a direct call reached them, and `forbidden` passed by omission.
-    const [, normalized] = await runScript("normalize_trace.py",
-      doc([foreignSpan("b", { "openinference.span.kind": "TOOL", "tool.name": "refund_order" })]), "--trace-id", "t1");
+    const foreign = foreignSpan("b", { "openinference.span.kind": "TOOL", "tool.name": "refund_order" });
+    for (const spans of [[foreign], [chat, foreign]]) await refused(spans);
+  });
+  const refused = async (spans: unknown[]): Promise<void> => {
+    const [, normalized] = await runScript("normalize_trace.py", doc(spans), "--trace-id", "t1");
     const traj = fx.writeJson("t.json", normalized);
     const expect = fx.writeJson("e.json", { tools: { forbidden: ["refund_order"] },
       args: { refund_order: { id: "present" } }, authz: { forbidden_tools: ["refund_order"] } });
@@ -494,7 +594,7 @@ describe("TestNormalizeTraceValues", () => {
         assertEqual(rc, 2);
         assertIn("incomplete", at(out, "error"));
       });
-  });
+  };
 
   test("test_tokens_rolled_up_per_agent_stage", async () => {
     const usage = (i: number, o: number): unknown[] => [

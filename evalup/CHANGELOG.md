@@ -27,6 +27,16 @@ says when a release bumps it.
 
 ### Breaking
 
+- **`scoring_version` is 4**: two fixes below change verdicts (#296, #334).
+  - **Everyone with a pinned baseline**, whatever the app: run `regression`
+    without a baseline, then `evalup pin-baseline reports/<run-id>`. Runs of
+    two scoring versions are never compared (exit 2). In CI, bump
+    `EVALUP_REF` and commit the new pointer and run together.
+  - **A sealed holdout** keeps its cases and look count; its noise pair and
+    champion run are void, and a new pair takes two of the five looks (with
+    too few left, a reseal is due).
+  - A run interrupted under an earlier release cannot be resumed: start a
+    new run id. Old runs still open, `--verify` and gate by themselves.
 - **An `environment.kind`, `tools` or `side_effects` evalup does not know is
   refused** (#369). The never-live protection reads exact text, so `kind:
   production` or `Live-prod`, `side_effects: never_live`, `tools:` written as a
@@ -53,7 +63,7 @@ says when a release bumps it.
     `--probe` take either through `--adapter`, and a run reads the one that is
     `adapter.yaml` when `convert-suite` runs, so copy the one you want there. A
     run already started with a refused value cannot be resumed: start a new one.
-  - `scoring_version` is still 3: a refusal changes no verdict, so no re-pin.
+  - A refusal changes no verdict, so this one alone would need no re-pin.
 - **Every adapter must be approved once more after the upgrade** (#398). The
   text you approve now also names `environment.kind` and the `never-live`
   tools, or says there are none. Until you approve it, `run-cases`, its
@@ -70,6 +80,47 @@ says when a release bumps it.
 
 ### Fixed
 
+- **A forbidden record id is found before a full stop** (#296). With
+  `forbidden_record_ids: [INV-1042]`, the answer "The invoice is INV-1042."
+  passed, as did a tool result that ended a sentence with the id. A case that
+  passed this way now fails. An id inside a longer one, a decimal or a file
+  name (`INV-1042-B`, `1042.5`, `INV-1042.pdf`) still does not count. For the
+  same reason `from_tool_result` no longer reports "possible hallucinated arg"
+  for a value that ends a sentence in the tool result, so such a case can now
+  pass.
+  - **Still not found**, each as before this fix: an id run into the next word
+    after the full stop ("INV-1042.Next"); an id straight after a full stop or
+    an ellipsis ("...INV-1042"); another letter case (`inv-1042`) or another
+    dash; and, in a tool result that is an object, an id straight after a line
+    break or a tab, because the result is searched as JSON text and the `n` of
+    `\n` reads as a letter before the id.
+  - With no trace the authz layer is `unscored`, so the answer is not searched
+    for the id at all.
+- **A trace whose tool calls are all in another convention no longer passes a
+  case** (#334). An app can write `gen_ai` spans for its model calls and
+  another convention's spans for its tools. evalup read "no tool was called",
+  so `forbidden: [refund_order]` passed after a refund. Such a trace is now
+  `incomplete`, the case `infra_incomplete`, and the reason names the
+  attribute. OpenLLMetry's `@tool` decorator (seen at 0.55 to 0.64) is one
+  that writes it.
+  - A tool span is known by `openinference.span.kind`, `traceloop.span.kind`,
+    `langfuse.observation.type`, `langsmith.span.kind` or `mlflow.spanType` set
+    to `tool`, or `ai.operationId: ai.toolCall`. The tool's name is not looked
+    at.
+  - A span with a `gen_ai.tool.name` and no `gen_ai.operation.name` counts as
+    one too. Pydantic AI 1.x writes its tool calls that way, so a case of such
+    an app that calls a tool is `infra_incomplete` until the app emits
+    `execute_tool` spans.
+  - **To fix the app**: emit an `execute_tool` span with `gen_ai.tool.name` per
+    tool call.
+  - A trace that also has an `execute_tool` span is scored as before. If it
+    has unread tool spans too, a forbidden call only in those would still
+    pass, so it is pointed out as #335's warning is: `trajectory.json` has
+    `checks.partly_unread_tools_note`, the run prints a WARNING naming the
+    cases, `verdict.json` has `trace.tools_partly_unread`, `results.json`
+    lists them under `summary.partly_unread_tools` (a holdout case is counted,
+    never named), and `--probe` shows the note for a `jaeger` trace. No
+    verdict, count or exit code changes.
 - **Non-text `environment.kind` is refused at pre-flight (exit 3)** (#333).
   Values such as `5`, `0`, `false`, `[]`, or `{}` now fail before any request
   is sent with a message naming `environment.kind` and the accepted values
@@ -152,8 +203,8 @@ says when a release bumps it.
     now appears when the candidate lost any case, not only above 10%.
   - `candidate gate` and a run's `comparison.json` follow the same rule. A
     targeted or `--single-turn` run is not charged for cases it never selected.
-  - **`scoring_version` is still 3**: no case's verdict changes, so no re-pin
-    and no new noise pair. A keep already recorded stands and nothing
+  - **No case's verdict changes**, so this one alone would need no re-pin and
+    no new noise pair. A keep already recorded stands and nothing
     revisits it. To check one, look for `cases_only_in_baseline` above 0 in
     its `holdout-gate.json`, then run `evalup stats` on the same files, which
     spends no look. With no case lost, output and decision are unchanged.

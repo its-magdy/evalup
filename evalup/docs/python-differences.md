@@ -17,7 +17,7 @@ CPython 3.11's `re`.
 **Against 0.3.0.** In 0.4.x `scoring_version`, `judge_version` and every
 `schema_version` are still 1, so a 0.3.0 baseline, sealed holdout, replay
 record or history series still compares there. (0.5.0 moves `scoring_version`
-to 2 on purpose, for an exec app's exit-0 error, and 0.6.0 to 3: older runs still verify and
+to 2 on purpose, for an exec app's exit-0 error, 0.6.0 to 3 and the release after it to 4: older runs still verify and
 gate by themselves, except one cut off or resumed that #298's checks now fail; a comparison with one, or resuming one, is refused; CHANGELOG.) A 0.3.0
 run verifies and gates under 0.4.0, and a 0.4.0 run gated against a 0.3.0 baseline gets what the
 Python gives. What 0.4.0 changed on purpose since 0.3.0 is in the
@@ -269,3 +269,12 @@ the Python it was ported from). None of them changes a score.
     `arrayValue`, `values` or `attributes`, or another wrong type there, is
     `{"status": "error", …}` naming the span and the attribute, exit 2. Python
     stopped with a traceback, exit 1.
+39. **A record id before a full stop, and tool spans of another convention**
+    (#296, #334). "INV-1042." holds `INV-1042` for `forbidden_record_ids` and
+    `from_tool_result`; Python found it only without the full stop. A trace
+    with `gen_ai` spans whose tool spans are all in another convention is
+    `incomplete`, with `checks.unread_tools_note` (Python: `ok`, no tool
+    calls). Beside an `execute_tool` span they only add
+    `checks.partly_unread_tools_note`, and a run `trace.tools_partly_unread`
+    in `verdict.json`, `summary.partly_unread_tools` in `results.json` and a
+    WARNING; no verdict changes.

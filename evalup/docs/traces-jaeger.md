@@ -86,7 +86,8 @@ invocation:
   `--dry-run` queries nothing; the probe reads the probed call's trace
   and shows its span names and attribute keys (`traces.trace`), and
   `untraced_tools_note` when the model asked for a tool and no
-  `execute_tool` span is there.
+  `execute_tool` span is there, and `partly_unread_tools_note` when tool
+  spans evalup does not read sit beside ones it does.
 - **Per case.** The quiescence wait re-reads every awaited trace (all k
   repeats of a single-turn case at once, #17) and is quiet once each has
   spans and no count has changed for `quiescence_ms`; a trace with no span
