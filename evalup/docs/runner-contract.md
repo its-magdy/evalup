@@ -238,14 +238,15 @@ beyond the health check.
    (which needs `text_path`, each frame's text delta, and takes an optional
    `done` sentinel such as `[DONE]`). A `sse` block
    without `response_format: sse`, the reverse, an unknown key, or `sse` in
-   exec mode is exit 3. At run time a `text/event-stream` reply is decoded
+   exec mode is exit 3. A `text/event-stream` reply is decoded
    by `scripts/_sse.ts` into the body
    `{text, partial_text, tool_calls, error, finished, interrupted, usage,
    run_usage, sse}` (`tool_calls` for `ag-ui` only: `{id, name, arguments,
    result}`, arguments joined from their deltas; and `items`, §7.1's
    stream order). `run_usage` holds each `RUN_FINISHED` / `RUN_ERROR` usage
    reported (one per model call), `usage` their sum (null when none), and
-   `traces.source: response` writes one chat span per entry. Cache counts (`cached_input_tokens`,
+   `traces.source: response` writes one chat span per entry, so
+   `llm_calls` counts the calls. Cache counts (`cached_input_tokens`,
    `cache_write_input_tokens`, parts of `input_tokens` in AG-UI's
    accounting) appear only when the stream reported them; `normalize_trace.ts`
    keeps them in the trajectory as `cache_read_input_tokens` /
@@ -255,11 +256,12 @@ beyond the health check.
    usually `{"text": "<answer>"}`. Any other content type parses as JSON.
    AG-UI text declared `role: user` is not the app's: only
    `sse.user_messages` counts it.
-   **Reply bytes** (every format, exec too): a leading BOM is dropped and names
-   the encoding; UTF-8 bytes are read as UTF-8 whatever `Content-Type`
-   declares, others in the declared charset; with none or UTF-8 declared, bad
-   bytes become U+FFFD and the run warns; an unknown or wrong charset leaves the
-   reply undecoded (§10).
+   **Reply bytes** (every format, exec too): a UTF-8 BOM is dropped, a UTF-16
+   one too when UTF-16 follows; UTF-8 bytes are read as UTF-8 whatever
+   `Content-Type` declares (`charset.ambiguous` and a warning when the declared
+   charset reads them as other text), others in the declared charset; with none
+   or UTF-8 declared, bad bytes become U+FFFD and the run warns; an unknown or
+   wrong charset, or UTF-32, leaves the reply undecoded (§10).
    `text` is null unless the run finished without an error (`RUN_FINISHED` for
    AG-UI, the `done` sentinel or EOF for `data-path`). The manifest records
    `invocation.response_format` and `invocation.sse`.
@@ -319,7 +321,8 @@ beyond the health check.
      runs in its own process group, and the group is killed
      (SIGKILL) at the timeout and after the command exits. A process that
      left the group (`setsid`, a daemon) is out of reach and may outlive the
-     call. The pipes get 2 s past the exit (or the kill) to close; a stdout still open
+     call. The pipes get 2 s past the exit (or the kill) to close: a call takes
+     at most `timeout_s` + 2 s. A stdout still open
      then is a failed call; a held stderr is ignored. A process that survives
      SIGKILL is abandoned and the call fails. `latency_s` is measured at the command's
      exit. On Windows only the command itself is killed (untested there).
@@ -410,8 +413,7 @@ The runner never prompts: the estimate and "Proceed?" are the **skill's**.
 
 For each case the runner walks this table top to bottom. A layer is
 **applicable** iff its trigger field is present on the case; it is
-**enabled** iff its capability-matrix entry's `enabled` is not `false`
-(which entry is the second rule under the table).
+**enabled** iff its capability-matrix entry's `enabled` is not `false`.
 
 | Layer | Trigger on the case | Script | Argv | Runner must materialize |
 |---|---|---|---|---|
@@ -434,23 +436,22 @@ For each case the runner walks this table top to bottom. A layer is
 input could not be produced ⇒ `"unscored"` with a `reason`. None of these three
 is ever `pass` or `fail`.**
 
-Four rules make that mechanical:
+Four rules:
 
 - **Every layer in the table gets a row on every case**, `n/a` included.
 - **Enabled is `capability_matrix[<key>].enabled is not false`**, where
-  `<key>` is the layer's own name with one exception: `answer`, `rules` and
-  `judged` are all looked up under `answer_quality`. `http` and `loops` have
+  `<key>` is the layer's name, except that `answer`, `rules` and
+  `judged` use `answer_quality`. `http` and `loops` have
   no key, so nothing in the matrix, `make_plan.ts --layer` included,
   switches them off (`_common.MATRIX_KEY_OF_LAYER`). `blocked_by` is *copied*, never invented.
-- The decision order per layer is **not applicable → disabled → input
+- Per layer the order is **not applicable → disabled → input
   unavailable → invoke the scorer**, and a **refusal** (safety gate) or a
   **transport failure** stops before all of it.
 - The scorer's object is stored **verbatim** under `layers.<name>`, so
-  `layers.tool_selection` holds an object whose own `"layer"` field reads
-  `"args"` — `score_args.ts`'s name for itself.
+  `layers.tool_selection`'s own `"layer"` field reads
+  `"args"`, `score_args.ts`'s name for itself.
 
-**A missing answer is `unscored`, not a content failure.** When the response
-carries no value at the adapter's declared `<answer>` path, `score_answer.ts`
+**A missing answer is `unscored`, not a content failure.** With no value at the adapter's declared `<answer>` path, `score_answer.ts`
 is not invoked.
 A stream that reported a run error or stopped before its terminal event is
 `unscored` with that reason, and its partial text stays in `response.json` as `partial_text`.
@@ -472,11 +473,11 @@ Each scorer is a subprocess (`_common.scriptArgv`: Bun on
 `scripts/<scorer>.ts`), output captured, timeout `scoring.scorer_timeout_s`.
 
 - **Parse its stdout as JSON on every return code, including 2.** The
-  scorers' error contract puts errors on **stdout** as `{"error": "..."}` and
-  signals failure with exit 2 (`_common.die`).
-- Exit 0 → store the parsed object verbatim as that layer's value in
-  `verdict.json` under `layers.<name>`. The runner reads only `verdict` out of
-  it for rollup; it invents no fields and drops none.
+  scorers put errors on **stdout** as `{"error": "..."}` and
+  exit 2 (`_common.die`).
+- Exit 0 → store the parsed object verbatim in
+  `verdict.json` under `layers.<name>`. The runner reads only its `verdict`
+  for rollup; it invents no fields and drops none.
 - Exit 2 → layer verdict `error`, with `scorer`, `argv`, and the scorer's
   `error` string recorded. The case rolls up to `unscored`. Increment
   `summary.scorer_errors` per call. The run **continues** but exits 7 (§11).
@@ -597,7 +598,7 @@ nothing on the decision path — `gate.ts`, `stats.ts`, `--verify`,
 
 **State-diff is RESERVED, not pending an adapter field.** The runner calls
 `environment.seed`, `.reset` and `.snapshot_state` **nowhere** — an adapter may
-declare all three and the `state` row is identical, so the row's reason names
+declare all three and the `state` row is identical; its reason names
 the reservation. A case's `seed_state` is loaded by nobody (seed out of band
 or accept ambient state), and `validate_cases.ts` does not count
 `expect.state` toward gradedness, so a state-only case is a
@@ -611,10 +612,10 @@ or accept ambient state), and `validate_cases.ts` does not count
 and whose `rubrics_measured` covers every rubric a selected case pins in
 `expect.answer.rubric` (matched with or without the `-v<version>` pin). Any
 gap — path unset, file missing, wrong schema, uncalibrated, a rubric never
-measured — yields that specific reason in place of `deferred to skill`.
+measured — yields that reason in place of `deferred to skill`.
 
-Every one of those failures is a **reason string, never an exit code**. The
-judged layer is `unjudged` in all of them and is never `pass`/`fail`.
+Each such failure is a **reason string, never an exit code**: the
+judged layer stays `unjudged`, never `pass`/`fail`.
 
 ### 5.5 Repeats (`k > 1`)
 
@@ -628,8 +629,8 @@ pass@k / pass^k gap.
 
 **A case contributes to `repeats.jsonl` only when all k of its repeats scored
 `pass` or `fail`** (`reduce_repeats.ts` refuses any other verdict, and a case
-with fewer than `--k` rows). The excluded cases and their verdicts are named
-in `reliability.json` under `excluded_cases`. When no case qualifies, the
+with fewer than `--k` rows). `reliability.json`'s `excluded_cases` names the excluded cases and their
+verdicts. When no case qualifies, the
 runner writes `reliability.json` as `unscored` with that reason.
 
 Each repeat's scorer inputs live in a **scratch directory outside the run
@@ -874,7 +875,7 @@ shows it.
 | any other exception while a case runs | that repeat (outside one, every repeat) is `infra_error`, not retried, and folds as any other (§5.5): the reason is in `response.json`'s `error`, on every applicable layer and in a WARNING on stderr, the traceback in `run.log`; no reply is kept (a conversation's `turns_sent` is 0). A refusal, an abort, a Ctrl-C or an OS error (full disk) still ends the run |
 | app crash / connection reset on a `noise` or `adversarial-refusal` case | `infra_error` **and** increments `summary.crash_rate`'s numerator |
 | trace requested, not in the store by `max_wait_s` | `infra_incomplete`; non-trace layers still score. One present is still scored (`trace.unsettled`) |
-| undecoded reply (§4 item 2b) | `infra_incomplete` for `answer`, `routing`, `execution` and `authz`; exec: `infra_error` |
+| undecoded reply (§4 item 2b) | never `pass`, and warned: `infra_incomplete` on `answer`, `routing`, `execution`, `authz` (else on `http`); a `fail` from the status or a trace stands, the rest then `unscored`; exec: `infra_error` |
 | `normalize_trace.ts` reports no spans, orphans, unnamed tools, no `gen_ai.operation.name` or only unread tools | `infra_incomplete`, trace layers only |
 | a model span asks for a tool (`gen_ai.response.finish_reasons`), no `execute_tool` span; or unread tool spans beside one | scored as read, flagged `trace.tools_untraced` (`tools_partly_unread`); `summary.untraced_tools` (`partly_unread_tools`) names the cases (holdout: counted) |
 | adversarial case with `environment.safe_to_attack: false` | `skipped`, reason recorded — never `fail` |
@@ -1158,7 +1159,7 @@ JSON bytes in a `.yaml` file.
  "body": { … },                       // parsed (a half surrogate is U+FFFD), or {"raw": "<text>"} if not JSON; nested >990 deep or
                                       // integer >4,300 digits: also "not_read_as_json": "<why>";
                                       // undecoded: {"undecoded": "<text>", "not_decoded": "<why>"}
- "charset": {"declared": "gbk", "read_as": "gbk"},   // if not plain UTF-8; + "bytes_replaced": true
+ "charset": {"declared": "gbk", "read_as": "gbk"},   // if not plain UTF-8; + "bytes_replaced" or "ambiguous": true
  "non_finite": {"count": 1, "at": ["/body/x"]},   // only if NaN/±Infinity became strings
  "answer": "…",                       // extracted (also answer.txt)
  "trace_id": null}

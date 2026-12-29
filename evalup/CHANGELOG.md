@@ -43,20 +43,29 @@ says when a release bumps it.
   - **Charset.** A latin-1 "café" was read as "caf�" and failed. Bytes that
     are not UTF-8 are now read in the charset `Content-Type` names (latin-1,
     windows-125x, GBK, Shift_JIS, UTF-16 and the rest of the web's list). Bytes
-    that are UTF-8 are read as UTF-8 whatever it names, as before.
+    that are UTF-8 are read as UTF-8 whatever it names, as before. **The limit:**
+    a short reply in another charset whose bytes happen to be UTF-8 too (GBK's
+    "谢谢") is still read as UTF-8; the run warns once, naming the charset, and
+    its `response.json` has `charset.ambiguous`.
   - **Byte order mark.** One at the start left a JSON reply `unscored`, lost a
-    stream's first event and failed an exec call. It is now dropped.
+    stream's first event and failed an exec call. It is now dropped: a UTF-8
+    one always, a UTF-16 one when UTF-16 follows it (other bytes after `FF FE`
+    read as before). UTF-32 is not read: such a reply cannot be decoded.
   - **Echoed question.** AG-UI text of a message declared `role: user` counted
     as the answer, so a question that held the expected word passed. It is now
     left out of the answer, of a carried history, and of the text before an
     approval. **A case that passed only on the echo now fails**, or is
     `unscored` when the stream held nothing else. Text with no role, or any
     other role, counts as before.
-  - **A reply that cannot be decoded never passes.** When it declares a charset
-    evalup cannot read, or one its bytes are not in, the answer, route, result
-    and authorization layers are `infra_incomplete` with the reason, and so is
-    the case. It could pass a `must_not_contain` before. With UTF-8 or no
-    charset declared, a bad byte is still read as U+FFFD; the run now warns.
+  - **A case whose reply cannot be decoded never passes**, whatever it checks
+    and at any `k`. When a reply declares a charset evalup cannot read, or one
+    its bytes are not in, the run warns once and the answer, route, result and
+    authorization layers are `infra_incomplete` with the reason (the http layer,
+    for a case with none of them), and so is the case. It could pass a
+    `must_not_contain` before. A layer that failed on the status or on a trace
+    keeps its `fail`, and the case fails as before; the layers that would have
+    read the reply are then `unscored`. With UTF-8 or no charset declared, a
+    bad byte is still read as U+FFFD; the run now warns.
   - `response.json` gains `charset` when a reply was not plain UTF-8.
 - **An `environment.kind`, `tools` or `side_effects` evalup does not know is
   refused** (#369). The never-live protection reads exact text, so `kind:
