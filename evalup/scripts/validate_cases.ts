@@ -924,7 +924,10 @@ export function checkEchoAssertions(rep: Reporter, caseId: CaseId, case_: Dict, 
         throw e;
       }
     }
-    return plainSpans(casefold(nfc(entry)), casefold(haystack), true, 1).length > 0;
+    // The scorer's own match first, so an echo it would pass is never missed; then the same match in any case, as this
+    // WARN always read (an app may echo "invoice" as "Invoice").
+    return plainSpans(nfc(entry), haystack, true, 1).length > 0 ||
+      plainSpans(casefold(nfc(entry)), casefold(haystack), true, 1).length > 0;
   };
   entries.forEach((entry, i) => {
     if (typeof entry !== "string" || !entry) return;

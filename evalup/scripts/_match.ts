@@ -1,5 +1,5 @@
 // How the scorers compare text, numbers in text, and JSON values (#309). No Python twin. The rules are documented for
-// users in skills/generate/references/case-format.md.
+// users in docs/concepts.md ("How values are compared").
 import { nfc } from "./_common.ts";
 import { type JsonValue, isBool, isDict, isList, isStr, pyEq } from "./_pyjson.ts";
 import { type Match, type Pattern, compile } from "./_pyre.ts";
@@ -43,12 +43,6 @@ const NUMBER: Pattern = compile(
 const DIGITS: Pattern = compile(String.raw`\d+`);
 const ZEROS: Pattern = compile("[0\u0660]*");
 const END_ZEROS: Pattern = compile("[0\u0660]*\\Z");
-// "$5" is not in "$5M", nor "5" in "5 million". A single letter is read this way only where it is hardly a unit.
-const MULTIPLIED: Pattern = compile(
-  String.raw`(?:[kKM]|bn|mln)(?!\w)|[\s-]?(?i:hundred|thousand|million|billion|trillion|lakh|crore)s?(?!\w)`,
-);
-const MULTIPLIED_MONEY: Pattern = compile(String.raw`\s?(?:[kKmMbBtT]|bn|mn|tn|cr)(?!\w)`);
-const MONEY_BEFORE: Pattern = compile(String.raw`[${CURRENCY_SYMBOLS}]\s?\Z`);
 const NEGATIVE_ENTRY: Pattern = compile(String.raw`-[${CURRENCY_SYMBOLS}]?\.?\d`);
 
 /** One number of a text: where it starts and ends, its first character past any leading zeros, and the first place it
@@ -95,18 +89,15 @@ function numberSpans(text: string): NumberSpan[] {
 }
 
 /** Whether the match text[start:end] cuts no number down to another value. Zeros that change nothing may be left
- * outside: 5 is in "5.00" and in "05". */
+ * outside: 5 is in "5.00" and in "05". Only digits and their separators make a longer number: what follows one (the K
+ * of "4K TV", the T of "$5 T-shirt", "million") is not read here, so "5" is in "5 million" as it always was. Multipliers
+ * are the amount check's (score_execution.ts), which sees the whole value and not a sentence. */
 function keepsNumbers(text: string, start: number, end: number, negative: boolean, numbers: readonly NumberSpan[]): boolean {
   if (negative && start > 0 && isAlnum(text[start - 1] as string)) return false; // the "-5" of "3-5"
   for (const { from, to, lead, cut } of numbers) {
     if (to <= start) continue;
     if (from >= end) break;
     if (start > lead || end < cut) return false;
-    if (to >= end && DIGITS.search(text.slice(end - 1, end))) {
-      const after = text.slice(to, to + 12);
-      if (MULTIPLIED.match(after)) return false;
-      if (MONEY_BEFORE.search(text.slice(Math.max(0, from - 2), from)) && MULTIPLIED_MONEY.match(after)) return false;
-    }
   }
   return true;
 }

@@ -73,12 +73,22 @@ describe("answer text: a number is matched whole", () => {
       ["7,50", "7,50 \u20ac", "pass"], ["7", "7,50", "pass"]]);
   });
 
-  test("a multiplier makes another number", () => {
+  test("what follows a number is not read: a multiplier, a size, a word", () => {
+    // Multipliers are the amount check's. In a sentence the letter after a number is as often a size or a word.
     texts("must_contain", [
-      ["$5", "$5M", "fail"], ["$5", "$5 million", "fail"], ["5", "5k", "fail"], ["5", "a 5-million deal", "fail"], ["$5", "$5m", "fail"], ["5", "5 Lakhs", "fail"],
-      ["$5M", "$5M", "pass"], ["5 million", "5 million", "pass"], ["$5", "$5 more", "pass"], ["5", "5m wide", "pass"], ["5", "5 kg", "pass"],
-      ["12", "Gate 12B", "pass"], ["5", "5 millionaires", "pass"],
+      ["$5", "The $5 T-shirt is in stock.", "pass"], ["$5", "A $5 B&B voucher", "pass"], ["$5", "$5 K-cup", "pass"], ["4", "It is a 4K TV.", "pass"],
+      ["5", "about 5 bn people", "pass"], ["5", "5bn", "pass"], ["$5", "$5M", "pass"], ["$5", "$5 million", "pass"], ["5", "5k", "pass"],
+      ["5", "5 million", "pass"], ["$5M", "$5M", "pass"], ["5 million", "5 million", "pass"], ["$5", "$5 more", "pass"], ["5", "5m wide", "pass"],
+      ["5", "5 kg", "pass"], ["12", "Gate 12B", "pass"], ["5", "5 millionaires", "pass"],
+      ["$5", "The $50 T-shirt", "fail"], ["$5", "The $5.50 T-shirt", "fail"], ["4", "a 14K ring", "fail"], ["5", "15 bn people", "fail"],
+      ["$5", "$5.5M", "fail"], ["5M", "15M", "fail"], ["5k", "2.5k", "fail"], ["5 million", "15 million", "fail"],
     ]);
+  });
+
+  test("readings that are left as they were", () => {
+    // Each has two readings, and the one that keeps a right answer passing is kept: a list "7,5" or the decimal 7,5;
+    // "1 500" as two numbers or one; a hyphen before a number as a minus, a bullet or a range.
+    texts("must_contain", [["7", "Die Antwort ist 7,5.", "pass"], ["500", "Total: 1 500 EUR", "pass"], ["5", "It fell to -5 today", "pass"]]);
   });
 
   test("a negative entry is not the end of a range or a code", () => {
@@ -117,6 +127,42 @@ describe("amounts", () => {
     amounts("pass", [["5 M", "5.1 M"]], 0.2);
   });
 
+  test("the whole list of multipliers: a word, bn and mln; k, K and M on the number; any other only beside a currency", () => {
+    // Without a currency the other spellings are the units they were before #309, and keep that verdict.
+    amounts("pass", [
+      [5e6, "5 million"], [5e6, "5 Million"], [5e6, "5million"], [500, "5 hundred"], [3e5, "3 lakhs"], [1e7, "1 crore"], [5e9, "5 bn"], [5e9, "5bn"], [5e6, "5 mln"],
+      [5000, "5k"], [5000, "5K"], [1e6, "1M"],
+      [1, "1 cr"], [1, "1m"], [5, "5MM"], [5, "5 M"], [512, "512B"], [5, "5 k"], [5, "5T"], [5, "5 mn"], [5, "5tn"], [5, "5 mio"], [5, "5 grand"], [5, "5 B"],
+      [1e7, "\u20b91 cr"], [1e6, "$1m"], [5e6, "$5MM"], [5e6, "$5 M"], [512e9, "$512B"], [5000, "$5 k"], [5e12, "$5 T"], [5e9, "\u20ac5 b"], [5e6, "5 mn USD"], [5e12, "5tn \u20ac"],
+    ]);
+    amounts("fail", [
+      [5, "5 million"], [5, "5million"], [5, "5 hundred"], [3, "3 lakhs"], [1, "1 crore"], [5, "5 bn"], [5, "5bn"], [5, "5 mln"], [5, "5k"], [5, "5K"], [1, "1M"],
+      [1e7, "1 cr"], [1e6, "1m"], [5e6, "5MM"], [5e6, "5 M"], [512e9, "512B"], [5000, "5 k"], [5e12, "5T"], [5e6, "5 mn"], [5e12, "5tn"], [5e6, "5 mio"], [5000, "5 grand"],
+      [1, "\u20b91 cr"], [1, "$1m"], [5, "$5MM"], [5, "$5 M"], [512, "$512B"], [5, "$5 k"], [5, "$5 T"], [5, "\u20ac5 b"], [5, "5 mn USD"], [5, "5tn \u20ac"],
+    ]);
+  });
+
+  test("multipliers one after another are all multiplied, or the text is no number", () => {
+    amounts("pass", [[5e5, "5 hundred thousand"], [5e9, "5 thousand million"], [5e9, "5K million"], [2e15, "2 million billion"], [5e11, "$5 hundred thousand million"]]);
+    amounts("fail", [[500, "5 hundred thousand"], [5, "5 hundred thousand"], [5000, "5 hundred thousand"], [5000, "5 thousand million"], [5e6, "5 thousand million"],
+      [5000, "5K million"], [2e6, "2 million billion"], [2e9, "2 million billion"],
+      // a multiplier left over as the unit is refused, whatever is expected
+      [5, "5 million m"], [5e6, "5 million m"], [5e12, "5 million m"], [5, "5K bn"], [5000, "5K bn"], [5e12, "5K bn"], [5, "$5M k"], [5e6, "$5M k"],
+      [5, "5 thousand thousand thousand thousand"], [5e9, "5 thousand thousand thousand thousand"], [5e12, "5 thousand thousand thousand thousand"],
+      [5, "5 m thousand"], [5000, "5 m thousand"]]);
+  });
+
+  test("\"1.000\" beside a currency is read as 1 only where it was before", () => {
+    // "10.000 \u20ac" is ten thousand to most who write it so; reading it as 10 would pass an answer a thousand times too big.
+    amounts("fail", [[10, "10.000 \u20ac"], [1, "1.000 \u20ac"], [1, "EUR 1.000"], [2, "2.000 z\u0142"], [1.5, "1.500 \u20ac"], [12.345, "12.345 \u20ac"], [1, "US$1.000"],
+      [-1.5, "(1.500)"], [-1.5, "\u22121.500"], [-1, "-$1.000"], [1, "\u20b91.000"], [1.5, "1.500 M\u20ac"],
+      // nor is it guessed to be the thousands
+      [10000, "10.000 \u20ac"], [1000, "EUR 1.000"], [1500, "1.500"], [1000, "\u20ac1.000"], [1.5, "1,500 \u20ac"], [1.5, "\u20ac1,500"]]);
+    amounts("pass", [[1, "\u20ac1.000"], [1, "$1.000"], [1, "1.000 EUR"], [1.5, "1.500"], [-1.5, "-1.500"], [1.5, "1.500 kg"], [1.5e6, "1.500 million"],
+      // one reading only
+      [1500, "1,500 \u20ac"], [1500, "EUR 1,500"], [1500, "1.500,00 \u20ac"], [0.125, "0.125 \u20ac"], [1.5, "1.5000 \u20ac"], [1.5, "1.50 \u20ac"], [1e7, "10.000.000 \u20ac"], [10000, "10,000 \u20ac"]]);
+  });
+
   test("a currency on either side, and the sign on either side of it", () => {
     amounts("pass", [[5, "5 \u20ac"], [5, "5\u20ac"], [5, "USD 5"], [5, "USD5"], [5, "US$5"], [500, "\u20b9500"], [500, "Rs. 500"], [5, "5 z\u0142"], [5, "kr 5"],
       [-5, "-$5"], [-5, "$-5"], [-5, "\u22125"], [-5, "-5 \u20ac"], [-5, "\u20ac -5"], [-5, "-USD 5"], [-5, "($5)"], [-5, "(5.00)"], [5, "+$5"]]);
@@ -126,6 +172,20 @@ describe("amounts", () => {
   test("two named currencies must be the same one", () => {
     amounts("pass", [["$5", "USD 5"], ["$5", "5 USD"], ["$5", "$5 USD"], ["\u20ac5", "5 EUR"], ["\u20ac5", "5 \u20ac"], ["CAD 5", "$5 CAD"], ["CAD 5", "CA$5"], ["USD 5", 5], ["USD 5", "5"]]);
     amounts("fail", [["USD 5", "EUR 5"], ["$5", "5 \u20ac"], ["$5", "CAD 5"], ["$5", "$5 CAD"], ["US$5", "CA$5"], ["\u00a55", "CNY 5"], ["$5", "5%"], ["5 kg", "5 \u20ac"]]);
+  });
+
+  test("two different currencies on one amount are no amount", () => {
+    amounts("fail", [[5, "USD 5 EUR"], ["USD 5", "USD 5 EUR"], ["EUR 5", "USD 5 EUR"], [5, "kr 5 EUR"], [5, "US$5 EUR"], [-5, "-$5 EUR"], [5, "CAD 5 \u20ac"], [5, "5 \u20ac USD"]]);
+    amounts("pass", [[5, "USD 5 USD"], [5, "EUR 5 \u20ac"], ["CAD 5", "$5 CAD"], [5, "$5 kg"],
+      // read before #309, and left so: "$" stands for more than one currency
+      [5, "$5 EUR"]]);
+    amounts("fail", [["$5", "$5 EUR"], ["EUR 5", "$5 EUR"]]);
+  });
+
+  test("a long value stays quick", () => {
+    const n = 200_000;
+    amounts("fail", [[5, `5${" ".repeat(n)}x!`], [5, `5 ${"M".repeat(n)}!`], [5, `5${" thousand".repeat(n / 10)}`], [5, `1${",111".repeat(n / 4)}!`], [5, `$${" ".repeat(n)}6${" ".repeat(n)}kg`]]);
+    amounts("pass", [[5, `5${" ".repeat(n)}kg`], [1.5, `\u20ac1.500${" ".repeat(n)}kg`], [5, `$${" ".repeat(n)}5${" ".repeat(n)}kg`]]);
   });
 
   test("separators and decimals", () => {
@@ -175,6 +235,38 @@ describe("arguments", () => {
       "150": "fail", "15000": "fail", "1500.5": "fail", "-1500": "fail", "12.51": "fail", "200": "fail", '"1.10"': "fail",
       "5.0": "unscorable", "6.0": "fail",
     });
+  });
+
+  test("a sourced value may end a sentence, and is not a piece of a longer one", async () => {
+    await sourced(JSON.stringify("The total is 1500. Order ORD-123. Rate 12.50. Paid 2500.0."), {
+      "1500": "pass", '"ORD-123"': "pass", "12.5": "pass", "2500": "pass", "2500.0": "pass", '"Order"': "pass",
+      "150": "fail", '"ORD-12"': "fail", '"RD-123"': "fail", "500": "fail", "2500.5": "fail", '"Ord"': "fail",
+    });
+    await sourced(JSON.stringify("see report-7.pdf, v1500.0.1 and 1500.25"), { '"report-7"': "fail", "1500": "fail", "1500.25": "pass", '"report-7.pdf"': "pass" });
+  });
+
+  test("a sourced number is not a piece of one written with thousands", async () => {
+    await sourced(JSON.stringify("total 1,500 USD of 150,000; then 500 more, and ids 8,12,375,9"), {
+      '"1,500"': "pass", '"150,000"': "pass", "500": "pass", "375": "pass",
+      "150": "fail", '"1,50"': "fail", '"000"': "fail",
+    });
+    await sourced(JSON.stringify("total 1,500 USD"), { "500": "fail", "1500": "fail" });
+    // In JSON a comma parts values, however the JSON is carried.
+    for (const result of ['{"ids": [101,102,103]}', JSON.stringify('{"ids":[101,102,103]}'), JSON.stringify([{ type: "text", text: '{"ids":[101,102,103]}' }])]) {
+      await sourced(result, { "102": "pass", "103": "pass", "104": "fail" });
+    }
+    await sourced(JSON.stringify([{ type: "text", text: '{"total":"1,500"}' }]), { "500": "fail", '"1,500"': "pass" });
+  });
+
+  test("the authorization check reads a record id as it did", async () => {
+    // found_in is shared with score_authz.ts (#296's); only the argument check's reading changed here.
+    const verdicts = [];
+    for (const [result, id] of [["Found INV-9.", "INV-9"], ["total 1,500 USD", "500"], ["Found INV-9 today", "INV-9"], ["Found INV-99", "INV-9"]] as const) {
+      const [, out] = await runScript("score_authz.py", fx.writeJson("t.json", { tool_calls: [{ name: "q", args: {}, result }] }),
+        fx.writeJson("e.json", { authz: { forbidden_record_ids: [id] } }));
+      verdicts.push(at(out, "verdict"));
+    }
+    expect(verdicts).toEqual(["pass", "fail", "fail", "pass"]);
   });
 
   test("a sourced mapping may have its keys in another order", async () => {

@@ -359,6 +359,17 @@ describe("TestEchoAssertion", () => {
     assertNotIn("echo_assertion", fx.codes(out));
   });
 
+  test("an echo is what the scorer would pass: a number whole, whatever follows it (#309)", async () => {
+    const warned = async (content: string, entry: string): Promise<boolean> =>
+      fx.codes((await fx.validate([goodCase(undefined, { input: asked(content), expect: { answer: { must_contain: [entry] } } })]))[1])
+        .includes("echo_assertion");
+    const rows = [["is the $5 T-shirt in stock?", "$5", true], ["how many of the 5M users left?", "5", true], ["who is in room 7?", "7", true],
+      ["who is in room 17?", "7", false], ["is it $1500?", "$150", false], ["I can\u2019t log in", "can't", true]] as const;
+    const seen = [];
+    for (const [content, entry] of rows) seen.push([content, entry, await warned(content, entry)]);
+    assertEqual(seen, rows.map((r) => [...r]));
+  });
+
   test("test_strict_promotes_it", async () => {
     const c = goodCase(undefined, { input: asked("acme invoice"), expect: { answer: { must_contain: ["invoice"] } } });
     await fx.assertFinds("echo_assertion", [c], ["--strict"]);
