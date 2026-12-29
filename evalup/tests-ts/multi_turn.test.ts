@@ -882,6 +882,22 @@ describe("TestTurnTree", () => {
     assertEqual([at(verdict, "trace", "collected"), at(verdict, "trace", "tools_untraced")], [false, false]);
     assertEqual(at(fx.read("results.json"), "summary", "untraced_tools"), null);
   });
+
+  test("test_turns_sharing_a_trace_id_are_not_marked_partly_unread", async () => {
+    // #334's partial mix (Langfuse beside execute_tool) on turn 1, then turn 2 returned the same trace id.
+    const plan = await traced([TRACE, TRACE]);
+    const foreign = span(TRACE, "aaaaaaaaaaaaaa02", "execute_tool", "refund_order");
+    foreign.set("attributes", pd([{ key: "langfuse.observation.type", value: { stringValue: "tool" } }]));
+    writeFileSync(join(fx.tmp, "spans.json"), dumps(otlp([span(TRACE, "aaaaaaaaaaaaaa00", "chat", "m"),
+      span(TRACE, "aaaaaaaaaaaaaa01", "execute_tool", "list_licences"), foreign])));
+    await runOk(plan);
+    const verdict = fx.read("cases", "c-convo-01", "verdict.json");
+    assertEqual([at(verdict, "trace", "collected"), at(verdict, "trace", "tools_partly_unread")], [false, false]);
+    for (const n of ["1", "2"]) {
+      assertEqual(at(fx.read("cases", "c-convo-01", "turns", n, "verdict.json"), "trace", "tools_partly_unread"), false, n);
+    }
+    assertEqual(at(fx.read("results.json"), "summary", "partly_unread_tools"), null);
+  });
 });
 
 describe("TestRoutingStaysSingleTurn", () => {
