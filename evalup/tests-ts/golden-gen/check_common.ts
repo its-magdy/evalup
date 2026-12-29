@@ -255,8 +255,9 @@ export function checkRecord(rec: Record<string, unknown>): string[] {
     if (TUPLE_CONSTANTS.has(name)) value = asTuple(value as unknown[]);
     // The plugin's version moves with each release (0.3.0 when the golden was recorded); the golden holds its type.
     if (name === "HARNESS_VERSION") return typeof value === "string" ? [] : [`const ${name}: not a string`];
-    // Python scored at 1; 0.5.0 moved the port to 2 (an exec app's exit-0 error is infra), 0.6.0 to 3 (#299, #302, #304).
-    if (name === "SCORING_VERSION") return value === 3 ? [] : [`const ${name}: not 3`];
+    // Python scored at 1; 0.5.0 moved the port to 2 (an exec app's exit-0 error is infra), 0.6.0 to 3 (#299, #302, #304), and
+    // the release after it to 4 (#296, #334).
+    if (name === "SCORING_VERSION") return value === 4 ? [] : [`const ${name}: not 4`];
     // Python's hint named the regression + holdout pair; a release check is now the regression run alone (#301).
     if (name === "FULL_MODE_REMOVED") {
       const hint = String(value);
@@ -273,6 +274,10 @@ export function checkRecord(rec: Record<string, unknown>): string[] {
     const kw: Kw = {};
     for (const [k, v] of Object.entries(rec["kw"] as Record<string, unknown>)) kw[k] = decode(v);
     const got = outcome(() => adapter(args, kw));
+    // Python missed a needle that a full stop ends, so a leaked record id passed (#296).
+    if (fn === "found_in" && show(rec["args"]) === '[["s","INV-1"],["l",[["s","see INV-1."]]]]') {
+      return JSON.stringify(got) === '{"v":["b",true]}' ? [] : [`${fn}: "see INV-1." must hold INV-1`];
+    }
     return compare(`${fn}(${show(rec["args"])}, ${show(rec["kw"])})`, rec["out"], got);
   }
   return [`unknown record ${String(t)}`];

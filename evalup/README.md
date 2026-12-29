@@ -92,8 +92,10 @@ Up to 0.3.0 evalup ran on Python 3.9+. 0.4.0 is the same harness in
 TypeScript, checked against the Python it replaced: same files, same
 hashes, same verdicts and exit codes. Since 0.5.0 nothing it runs is
 Python. 0.6.0 moves `scoring_version` to 3 (a trace evalup cannot read no
-longer passes a case, and more never-live cases are skipped), so a baseline
-from an earlier release no longer compares, whatever the app: run `regression` again and pin it with
+longer passes a case, and more never-live cases are skipped), and the release
+after it to 4 (a forbidden record id is found before a full stop, and a trace
+whose tool calls are all in another convention no longer passes a case), so a
+baseline from an earlier release no longer compares, whatever the app: run `regression` again and pin it with
 `evalup pin-baseline`. What a user can see differ from the Python is listed in
 `docs/python-differences.md`.
 

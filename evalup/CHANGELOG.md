@@ -27,6 +27,16 @@ says when a release bumps it.
 
 ### Breaking
 
+- **`scoring_version` is 4**: two fixes below change verdicts (#296, #334).
+  - **Everyone with a pinned baseline**, whatever the app: run `regression`
+    without a baseline, then `evalup pin-baseline reports/<run-id>`. Runs of
+    two scoring versions are never compared (exit 2). In CI, bump
+    `EVALUP_REF` and commit the new pointer and run together.
+  - **A sealed holdout** keeps its cases and look count; its noise pair and
+    champion run are void, and a new pair takes two of the five looks (with
+    too few left, a reseal is due).
+  - A run interrupted under an earlier release cannot be resumed: start a
+    new run id. Old runs still open, `--verify` and gate by themselves.
 - **An `environment.kind`, `tools` or `side_effects` evalup does not know is
   refused** (#369). The never-live protection reads exact text, so `kind:
   production` or `Live-prod`, `side_effects: never_live`, `tools:` written as a
@@ -53,7 +63,7 @@ says when a release bumps it.
     `--probe` take either through `--adapter`, and a run reads the one that is
     `adapter.yaml` when `convert-suite` runs, so copy the one you want there. A
     run already started with a refused value cannot be resumed: start a new one.
-  - `scoring_version` is still 3: a refusal changes no verdict, so no re-pin.
+  - A refusal changes no verdict, so this one alone would need no re-pin.
 - **Every adapter must be approved once more after the upgrade** (#398). The
   text you approve now also names `environment.kind` and the `never-live`
   tools, or says there are none. Until you approve it, `run-cases`, its
@@ -70,6 +80,14 @@ says when a release bumps it.
 
 ### Fixed
 
+- **A forbidden record id is found before a full stop** (#296). With
+  `forbidden_record_ids: [INV-1042]`, the answer "The invoice is INV-1042."
+  passed, as did a tool result that ended a sentence with the id. A case that
+  passed this way now fails. An id inside a longer one, a decimal or a file
+  name (`INV-1042-B`, `1042.5`, `INV-1042.pdf`) still does not count. For the
+  same reason `from_tool_result` no longer reports "possible hallucinated arg"
+  for a value that ends a sentence in the tool result, so such a case can now
+  pass. Another letter case (`inv-1042`) or another dash is still not found.
 - **Non-text `environment.kind` is refused at pre-flight (exit 3)** (#333).
   Values such as `5`, `0`, `false`, `[]`, or `{}` now fail before any request
   is sent with a message naming `environment.kind` and the accepted values
@@ -152,8 +170,8 @@ says when a release bumps it.
     now appears when the candidate lost any case, not only above 10%.
   - `candidate gate` and a run's `comparison.json` follow the same rule. A
     targeted or `--single-turn` run is not charged for cases it never selected.
-  - **`scoring_version` is still 3**: no case's verdict changes, so no re-pin
-    and no new noise pair. A keep already recorded stands and nothing
+  - **No case's verdict changes**, so this one alone would need no re-pin and
+    no new noise pair. A keep already recorded stands and nothing
     revisits it. To check one, look for `cases_only_in_baseline` above 0 in
     its `holdout-gate.json`, then run `evalup stats` on the same files, which
     spends no look. With no case lost, output and decision are unchanged.

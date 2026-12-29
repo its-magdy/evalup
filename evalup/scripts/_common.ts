@@ -90,7 +90,7 @@ export { RegexTimeout };
 export const HARNESS_VERSION = "0.6.0";
 
 // The comparability key (#38). Two runs are comparable only at the same SCORING_VERSION.
-export const SCORING_VERSION = 3;
+export const SCORING_VERSION = 4;
 
 // What a refused pair owes its reader: the way back to a comparable one (scoringHint picks the one that applies).
 export const REPIN_HINT =
@@ -799,9 +799,11 @@ export function unsafeCaseId(caseId: string): string | null {
   return null;
 }
 
-/** found_in: is `needle` present in any haystack as a whole token? */
+/** found_in: is `needle` present in any haystack as a whole token? A full stop after it ends the token only when no
+ * letter or digit follows (#296): "INV-1042." names INV-1042, while "INV-1042.pdf" and "1042.5" are longer tokens. The
+ * underscores are Markdown's: "_It is INV-1042._". */
 export function foundIn(needle: string, haystacks: Iterable<string>): boolean {
-  const pattern = String.raw`(?<![\w.\-])` + reEscape(nfc(needle)) + String.raw`(?![\w.\-])`;
+  const pattern = String.raw`(?<![\w.\-])` + reEscape(nfc(needle)) + String.raw`(?![\w\-]|\._*[^\W_])`;
   const re = compile(pattern);
   for (const h of haystacks) if (re.search(nfc(h))) return true;
   return false;

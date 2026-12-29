@@ -41,6 +41,21 @@ describe("TestScoreArgs", () => {
     assertEqual(at(out, "verdict"), "fail");
   });
 
+  test("test_a_value_that_ends_a_sentence_in_the_result_is_sourced", async () => {
+    // #296: the full stop hid it, and a right argument was reported as possibly hallucinated.
+    const verdict = async (result: unknown, value: unknown): Promise<JsonValue> => {
+      const traj = fx.writeJson("t.json", { tool_calls: [
+        { name: "find", args: {}, result }, { name: "get", args: { id: value } }] });
+      const [, out] = await runScript("score_args.py", traj, fx.writeJson("e.json", { args: { get: { id: "from_tool_result" } } }));
+      return at(out, "verdict");
+    };
+    assertEqual(await verdict("The invoice is INV-1042.", "INV-1042"), "pass");
+    assertEqual(await verdict({ note: "Orders 300 and 1042.\nBoth open." }, [300, 1042]), "pass");
+    // Still not sourced: the value is only part of a longer token there.
+    for (const [result, value] of [["see INV-1042.pdf", "INV-1042"], ["total 1042.5", 1042], ["rate 3.1042.", 1042],
+      ["INV-1042-B.", "INV-1042"]] as const) assertEqual(await verdict(result, value), "fail", result);
+  });
+
   test("test_list_arg_sourced_from_scalar_field_passes", async () => {
     // unitIds=[300] is legitimate provenance from a prior result's scalar "id": 300 field: the list's serialized
     // form "[300]" never appears verbatim, so each element must be checked, not the whole list.
