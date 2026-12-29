@@ -163,8 +163,9 @@ one of them does not fit a case, write the entry as a `/regex/`.
   check finds a record id ("The total is 1500." holds 1500), and besides that
   1500 in "1500.0" and an object whose keys come in another order. A comma
   parts values ("123,456" in CSV), so 500 is also found in "1,500" and in
-  "1,500.", as a record id would be; the ".0" does not add to that, and 500
-  is not found in "1,500.00".
+  "1,500.", as a record id would be. The ".0" does not add to that: it is
+  read only where the result's number has one reading, so 500 is not found in
+  "1,500.00", nor 150 in "150.000" or "150.000,00", nor 1.5 in "1.500".
 
 ## Trajectory matching: subset by default
 

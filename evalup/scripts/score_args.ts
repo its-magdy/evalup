@@ -18,7 +18,7 @@ import {
   stringify,
   printStdout,
 } from "./_common.ts";
-import { sameJson } from "./_match.ts";
+import { CURRENCY_SYMBOLS, GROUP_SEPARATORS, sameJson } from "./_match.ts";
 import {
   type JsonValue, PyDict, dumps, get, isBool, isDict, isList, isNumber, isStr, loads, pyDict, pyEq, truthy,
 } from "./_pyjson.ts";
@@ -77,11 +77,22 @@ function holdsJson(result: JsonValue, value: JsonValue): boolean {
   }
 }
 
+// Where a number spelled with other zeros is not looked for, since the result's number then has another reading or
+// more than one. Before it: a digit and a mark that groups thousands (the 500 of "1,500.00" and of "1 500.0" ends
+// another number), or a minus sign and a currency ("-€150.0" and "-EUR 150.0" are -150). At it: one to three digits
+// and then groups of exactly three ("150.000", "1.500" and "15,000" may be thousands, as "150.000,00" is), or digits
+// and a decimal comma ("15,5"). "1500.000", "0.500", "150.00" and "1500.0,25" have one reading.
+const MINUS = String.raw`[\-\u2010-\u2013\u2212]`;
+const MONEY = [`[${CURRENCY_SYMBOLS}]`, "[A-Z]{3}"].flatMap((c) => [`(?<!${MINUS}${c})`, String.raw`(?<!${MINUS}${c}\s)`]).join("");
+const NOT_PART_OF_ANOTHER =
+  String.raw`(?<!\d[ ${GROUP_SEPARATORS}](?=\d))${MONEY}` +
+  String.raw`(?!-?[1-9]\d{0,2}(?:[. ${GROUP_SEPARATORS}]\d{3})+(?!\d))(?!-?\d+,\d)`;
+
 /** Whether a number matched by the pattern `core`, which spells it with other zeros, is in a prior result as a whole
- * token: found_in's edges (_common.ts), since found_in takes a needle and no pattern. Not right after a digit and a
- * mark that groups thousands, though: the 500 of "1,500.00" and of "1 500.0" is the end of another number. */
+ * token: found_in's edges (_common.ts), since found_in takes a needle and no pattern, and only where the result's
+ * number has that one reading. */
 function spelledIn(core: string, results: readonly string[]): boolean {
-  const token = compile(String.raw`(?<![\w.\-])(?<!\d[, '\u2019\u00a0\u2007\u2009\u202f](?=\d))(?:${core})(?![\w\-]|\._*[^\W_])`);
+  const token = compile(String.raw`(?<![\w.\-])${NOT_PART_OF_ANOTHER}(?:${core})(?![\w\-]|\._*[^\W_])`);
   return results.some((r) => token.search(nfc(r)) !== null);
 }
 

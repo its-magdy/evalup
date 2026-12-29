@@ -288,6 +288,25 @@ describe("arguments", () => {
     await sourced(JSON.stringify("The total is 1500. x 2500.0. Order ORD-123. qty: 300.00, id=450."), { "1500": "pass", "2500": "pass", '"ORD-123"': "pass", "300": "pass", "450": "pass", '"1500"': "pass" });
   });
 
+  test("a number spelled with other zeros is not found in one a point may group", async () => {
+    // "150.000,00" is a hundred and fifty thousand, and "1.500" may be fifteen hundred: N in "N.000" is found only where
+    // the result's number has one reading.
+    await sourced(JSON.stringify("150.000,00 and 1.500,00 and 12.500,00 EUR and \u20ac100.000,00"), { "150": "fail", "1.5": "fail", "12.5": "fail", "100": "fail" });
+    await sourced(JSON.stringify([{ type: "text", text: "Der Preis betr\u00e4gt 150.000,00 \u20ac." }]), { "150": "fail", "150.0": "fail" });
+    await sourced(JSON.stringify("150.000 \u20ac, 1.500 \u20ac, EUR 2.500, 12.500 and -250.000 or 1.250"), { "150": "fail", "1.5": "fail", "2.5": "fail", "12.5": "fail", "-250": "fail", "1.25": "fail" });
+    await sourced(JSON.stringify("1.500.000 and 2.500.000,00"), { "1.5": "fail", "2.5": "fail" });
+    await sourced(JSON.stringify("1\u066c500.00 and 2\u066c600.0"), { "500": "fail", "600": "fail" });
+    // One reading each: a head of four digits or a zero, and a fraction that is not three digits.
+    await sourced(JSON.stringify("1500.000 and 0.500 and 150.00 and 250.0000 and 12.50 and 1.5000 and x 2500.0. and -350.0"), {
+      "1500": "pass", "0.5": "pass", "150": "pass", "250": "pass", "12.5": "pass", "1.5": "pass", "2500": "pass", "-350": "pass" });
+    // Nor at the head of a grouped number or before a decimal comma, nor after a minus sign and a currency.
+    await sourced(JSON.stringify("150,000 and 160 000.00 and 170,5 and 180,50 \u20ac"), { "150.0": "fail", "160.0": "fail", "170.0": "fail", "180.0": "fail" });
+    await sourced(JSON.stringify("-\u20ac150.0 and -EUR 250.00 and \u2212$ 350.0"), { "150": "fail", "250": "fail", "350": "fail", "-150": "fail" });
+    await sourced(JSON.stringify("1500.0,25 and \u20ac150.0 and EUR 250.00 and 125, 25 and (350.0)"), { "1500": "pass", "150": "pass", "250": "pass", "125.0": "pass", "350": "pass" });
+    // What the result says as written is found_in's, as it always was.
+    await sourced(JSON.stringify("1.500 and 150.000"), { "1.5": "fail", '"1.500"': "pass", '"150.000"': "pass", "150": "fail" });
+  });
+
   test("a value before a full stop is found as found_in finds it, the last group of \"1,500.\" too", async () => {
     // The full stop is found_in's (#296), which the argument check shares with the authorization check: a comma parts
     // values, so 500 is found in "1,500" and in "The total is 1,500." alike. Only the ".0" above is this check's own.
