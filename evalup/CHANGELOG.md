@@ -87,7 +87,15 @@ says when a release bumps it.
   name (`INV-1042-B`, `1042.5`, `INV-1042.pdf`) still does not count. For the
   same reason `from_tool_result` no longer reports "possible hallucinated arg"
   for a value that ends a sentence in the tool result, so such a case can now
-  pass. Another letter case (`inv-1042`) or another dash is still not found.
+  pass.
+  - **Still not found**, each as before this fix: an id run into the next word
+    after the full stop ("INV-1042.Next"); an id straight after a full stop or
+    an ellipsis ("...INV-1042"); another letter case (`inv-1042`) or another
+    dash; and, in a tool result that is an object, an id straight after a line
+    break or a tab, because the result is searched as JSON text and the `n` of
+    `\n` reads as a letter before the id.
+  - With no trace the authz layer is `unscored`, so the answer is not searched
+    for the id at all.
 - **A trace whose tool calls are all in another convention no longer passes a
   case** (#334). An app can write `gen_ai` spans for its model calls and
   another convention's spans for its tools. evalup read "no tool was called",
