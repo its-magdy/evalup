@@ -69,7 +69,9 @@ export type CharsetNote = { declared: string | null; readAs: string; replaced: b
  * them. The name is the app's own text, and goes where no app text may (the gate's report, a warning). */
 export function charsetToken(declared: string): string {
   const long = cpLen(declared) > 40;
-  return (long ? cpSlice(declared, 0, 40) : declared).replace(/[^A-Za-z0-9._:+-]/gu, "?") + (long ? "..." : "");
+  const named = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:+-";
+  const kept = Array.from(long ? cpSlice(declared, 0, 40) : declared, (ch) => (named.includes(ch) ? ch : "?")).join("");
+  return kept + (long ? "..." : "");
 }
 
 /** A reply as text. `why` is set when it could not be read: `text` then has U+FFFD in it and is not to be scored. */
