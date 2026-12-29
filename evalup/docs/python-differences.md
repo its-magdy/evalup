@@ -269,3 +269,10 @@ the Python it was ported from). None of them changes a score.
     `arrayValue`, `values` or `attributes`, or another wrong type there, is
     `{"status": "error", …}` naming the span and the attribute, exit 2. Python
     stopped with a traceback, exit 1.
+39. **A record id before a full stop, and tool spans of another convention**
+    (#296, #334). "INV-1042." holds `INV-1042` for `forbidden_record_ids` and
+    `from_tool_result`; Python found it only without the full stop. A trace
+    with `gen_ai` spans whose tool spans are all in another convention is
+    `incomplete`, with `checks.unread_tools_note` (Python: `ok`, no tool
+    calls). Beside an `execute_tool` span they only add
+    `checks.partly_unread_tools_note`.

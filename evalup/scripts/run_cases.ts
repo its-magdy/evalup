@@ -4318,7 +4318,7 @@ export class Runner {
           record.set("tools_untraced", truthy(aget(orDict(aget(result, "checks")), "untraced_tools_note")));
         } else {
           const checks = orDict(aget(result, "checks"));
-          const unread = aget(checks, "no_gen_ai_note");
+          const unread = aget(checks, "no_gen_ai_note") ?? aget(checks, "unread_tools_note");
           trajectoryGap = `evalup normalize-trace reports status ${pyRepr(aget(result, "status"))}` +
             (truthy(unread) ? `: ${pyStr(unread)}`
               : ` (spans_for_trace=${pyStr(aget(checks, "spans_for_trace"))}, ` +

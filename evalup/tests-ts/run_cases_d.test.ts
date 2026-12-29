@@ -772,6 +772,48 @@ describe("TestTrajectoryLayers", () => {
     assertEqual(getIn(cost, "cost", "status"), "unpriced", dumps(cost));
     assertEqual(getIn(cost, "cost", "cases_with_trace"), 0);
   });
+
+  test("test_a_mixed_trace_never_passes_a_forbidden_tool", async () => {
+    // #334: the model calls are gen_ai spans, the refund is a tool span of another convention, and `forbidden` passed.
+    const chat = span(TRACE_ID, "aaaaaaaaaaaaaaa1", "chat", "m");
+    const refund = (...attrs: [string, string][]): Plan => {
+      const tool = span(TRACE_ID, "aaaaaaaaaaaaaaa2", "execute_tool", "refund_order");
+      tool.set("attributes", pd(attrs.map(([key, value]) => ({ key, value: { stringValue: value } }))));
+      return tool;
+    };
+    const forms: [string, Plan][] = [
+      ["openinference", refund(["openinference.span.kind", "TOOL"], ["tool.name", "refund_order"])],
+      ["traceloop", refund(["traceloop.span.kind", "tool"], ["traceloop.entity.name", "refund_order"])],
+    ];
+    const c = makeCase("c-0001");
+    setIn(c, "expect", "tools", { forbidden: ["refund_order"] });
+    setIn(c, "expect", "authz", { forbidden_tools: ["refund_order"] });
+    for (const [name, tool] of forms) {
+      writeFileSync(spansPath(), dumps(otlp([chat, tool])));
+      const [rc, , proc] = await fx.invoke(tracedPlan([c]));
+      assertEqual(rc, 0, proc.stdout + proc.stderr);
+      const verdict = fx.read("cases", "c-0001", "verdict.json");
+      assertEqual(getIn(verdict, "verdict"), "infra_incomplete", name);
+      for (const layer of ["trajectory", "loops", "authz"]) {
+        assertEqual(getIn(verdict, "layers", layer, "verdict"), "infra_incomplete", layer);
+        assertIn("1 span(s) are tool calls in a form evalup does not read", getIn(verdict, "layers", layer, "reason"));
+      }
+      assertEqual(getIn(fx.read("results.json"), "summary", "infra_rate"), 1);
+      const check = await run([...cli(join(SCRIPTS, "run_cases.ts")), "--verify", fx.outDir()]);
+      assertEqual(check.code, 0, check.stdout);
+      const gate = await run([...cli(join(SCRIPTS, "gate.ts")), "--no-verify", fx.outDir()]);
+      assertEqual(gate.code, 1, gate.stdout);
+      assertIn("infra: c-0001 \u2014 evalup normalize-trace reports status 'incomplete': 1 span(s) are", gate.stdout);
+      rmSync(fx.outDir(), { recursive: true });
+    }
+    // The same call in a gen_ai span is read and fails, and one that is exported both ways still does.
+    const own = span(TRACE_ID, "aaaaaaaaaaaaaaa3", "execute_tool", "refund_order");
+    writeFileSync(spansPath(), dumps(otlp([chat, own, (forms[0] as [string, Plan])[1]])));
+    const [rc, , proc] = await fx.invoke(tracedPlan([c]));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(getIn(fx.read("cases", "c-0001", "verdict.json"), "verdict"), "fail");
+    assertIn("partly_unread_tools_note", getIn(fx.read("cases", "c-0001", "trajectory.json"), "checks"));
+  });
 });
 
 describe("TestReliability", () => {

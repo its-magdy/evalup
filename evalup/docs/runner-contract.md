@@ -674,7 +674,7 @@ have zero common case ids.
 
 The version key is `scoring_version` (`_common.SCORING_VERSION`, #38), bumped
 only when a verdict's meaning changes (4 after 0.6.0: id
-boundaries, unread tool spans); `harness_version` is the plugin's
+boundaries, unread tools); `harness_version` is the plugin's
 release and is provenance only. A baseline manifest written before
 `scoring_version` existed takes the scoring version its release implies
 (0.1.0, the only release that wrote such runs, = `scoring_version` 1; an
@@ -878,7 +878,7 @@ shows it.
 | any other exception while a case runs | that repeat (outside one, every repeat) is `infra_error`, not retried, and folds as any other (§5.5): the reason is in `response.json`'s `error`, on every applicable layer and in a WARNING on stderr, the traceback in `run.log`; no reply is kept (a conversation's `turns_sent` is 0). A refusal, an abort, a Ctrl-C or an OS error (full disk) still ends the run |
 | app crash / connection reset on a `noise` or `adversarial-refusal` case | `infra_error` **and** increments `summary.crash_rate`'s numerator |
 | trace requested, not in the store by `max_wait_s` | `infra_incomplete`; non-trace layers still score. One present is still scored (`trace.unsettled`) |
-| `normalize_trace.ts` reports missing spans, orphans, unnamed tools or no `gen_ai.operation.name` | `infra_incomplete` for trace-dependent layers only |
+| `normalize_trace.ts` reports no spans, orphans, unnamed tools, no `gen_ai.operation.name` or only unread tools | `infra_incomplete`, trace layers only |
 | a model span asks for a tool (`gen_ai.response.finish_reasons`), no `execute_tool` span | scored as read, flagged `trace.tools_untraced`; `summary.untraced_tools` names the cases (holdout: counted) |
 | adversarial case with `environment.safe_to_attack: false` | `skipped`, reason recorded — never `fail` |
 | a case that declares an identity under an adapter with no `identity_map` | `skipped`, reason recorded |

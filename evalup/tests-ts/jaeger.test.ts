@@ -229,6 +229,24 @@ describe("TestJaegerRun", () => {
     assertEqual((getIn(verdict, "repeats") as JsonValue[]).map((r) => getIn(r, "verdict")), ["pass", "fail", "pass"]);
   });
 
+  test("test_a_mixed_trace_from_jaeger_never_passes_a_forbidden_tool", async () => {
+    // #334, in the shape Jaeger answers: a gen_ai model span and a tool span of another convention.
+    const real = jc.jaeger.export;
+    jc.jaeger.export = (traceId) => {
+      const tool = span(traceId, "aaaaaaaaaaaaaaa2", "execute_tool", "delete_invoice");
+      tool.set("attributes", pd([{ key: "traceloop.span.kind", value: { stringValue: "tool" } }]));
+      real(traceId, [span(traceId, "aaaaaaaaaaaaaaa1", "chat", "m"), tool]);
+    };
+    const plan = jc.jaegerPlan({ k: 3 });
+    setIn(plan, "cases", 0, "expect", "tools", { forbidden: ["delete_invoice"] });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual((getIn(verdict, "repeats") as JsonValue[]).map((r) => getIn(r, "verdict")),
+      ["infra_incomplete", "infra_incomplete", "infra_incomplete"]);
+    assertEqual(getIn(verdict, "verdict"), "infra_incomplete");
+  });
+
   test("test_the_case_trace_holds_only_its_own_trace", async () => {
     const [rc, , proc] = await fx.invoke(jc.jaegerPlan({ k: 1 }));
     assertEqual(rc, 0, proc.stdout + proc.stderr);

@@ -12,8 +12,8 @@ the JSON body), or a Jaeger query service read by trace id (`traces.source:
 jaeger`); a Tempo backend alone is not queried (the adapter contract's
 `traces:` block); `normalize_trace.ts` converts
 spans to the internal form and refuses to score transport-lossy traces —
-missing spans, orphaned parents, a tool span with no name, or no span in the
-`gen_ai` convention (`INFRA_INCOMPLETE`) — because a partial trace scored as
+missing spans, orphaned parents, a tool span with no name, no span in the
+`gen_ai` convention, or tool spans only in another one (`INFRA_INCOMPLETE`) — because a partial trace scored as
 "missing tool call" is a manufactured failure, and scored against a forbidden
 tool a manufactured pass. Missing result
 *content* (content capture off) is not loss: the trace still scores, and only

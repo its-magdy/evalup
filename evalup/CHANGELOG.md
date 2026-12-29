@@ -88,6 +88,23 @@ says when a release bumps it.
   same reason `from_tool_result` no longer reports "possible hallucinated arg"
   for a value that ends a sentence in the tool result, so such a case can now
   pass. Another letter case (`inv-1042`) or another dash is still not found.
+- **A trace whose tool calls are all in another convention no longer passes a
+  case** (#334). An app can write `gen_ai` spans for its model calls and
+  another convention's spans for its tools. evalup read "no tool was called",
+  so `forbidden: [refund_order]` passed after a refund. Such a trace is now
+  `incomplete`, the case `infra_incomplete`, and the reason names the
+  attribute. OpenLLMetry's `@tool` decorator (seen at 0.55 to 0.64) is one
+  that writes it.
+  - A tool span is known by `openinference.span.kind`, `traceloop.span.kind`,
+    `langfuse.observation.type`, `langsmith.span.kind` or `mlflow.spanType` set
+    to `tool`, or `ai.operationId: ai.toolCall`. The tool's name is not looked
+    at.
+  - **To fix the app**: emit an `execute_tool` span with `gen_ai.tool.name` per
+    tool call.
+  - A trace that also has an `execute_tool` span is scored as before. If it
+    has unread tool spans too, `trajectory.json` says so in
+    `checks.partly_unread_tools_note`: a forbidden call only in those would
+    still pass.
 - **Non-text `environment.kind` is refused at pre-flight (exit 3)** (#333).
   Values such as `5`, `0`, `false`, `[]`, or `{}` now fail before any request
   is sent with a message naming `environment.kind` and the accepted values

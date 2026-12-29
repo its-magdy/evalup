@@ -329,6 +329,27 @@ export function untracedToolsNoteOf(doc: JsonValue): string | null {
   }
 }
 
+// How a span says it is a tool call without being an execute_tool span (#334): the attribute and its value, from each
+// convention's own documentation. The value is compared in lower case, with or without the quotes MLflow's exporter adds.
+const TOOL_MARKERS: readonly (readonly [string, string])[] = [
+  ["openinference.span.kind", "tool"], // OpenInference
+  ["traceloop.span.kind", "tool"], // OpenLLMetry; its @tool decorator, beside chat spans of the gen_ai convention
+  ["ai.operationId", "ai.toolcall"], // the Vercel AI SDK's legacy spans
+  ["langfuse.observation.type", "tool"], // Langfuse
+  ["langsmith.span.kind", "tool"], // LangSmith
+  ["mlflow.spanType", "tool"], // MLflow
+];
+
+/** The attribute that marks `at`'s span as a tool call evalup does not read, or null. */
+function unreadToolMarker(at: Dict): string | null {
+  if (pyEq(pyGet(at, "gen_ai.operation.name"), "execute_tool")) return null;
+  for (const [key, want] of TOOL_MARKERS) {
+    const value = pyGet(at, key);
+    if (isStr(value) && [want, `"${want}"`].includes(strip(value).toLowerCase())) return key;
+  }
+  return null;
+}
+
 type Fail = (message: string) => never;
 
 /** load_spans_file: one JSON document, or JSON Lines -- one document per line. */
@@ -411,7 +432,7 @@ export function main(argv: string[]): number {
     description:
       "Normalize OTel gen_ai.* spans (OTLP JSON) into an " +
       "evalup trajectory, with transport-integrity checks. " +
-      "A trace with no span in that convention is reported incomplete.",
+      "A trace with no span in that convention, or with tool spans only in another, is reported incomplete.",
   });
   addVersionFlag(ap);
   ap.addArgument("spans_file", {
@@ -616,9 +637,25 @@ export function main(argv: string[]): number {
         "per request, so one that calls no model or tool still reads as such",
     );
   }
+  // Tool spans of another convention beside gen_ai spans (#334). With no execute_tool span the empty list is not "called
+  // nothing". With one, an app that exports each call twice looks the same as one that hides some, so that is a note.
+  const markers = unread ? [] : spans.map((s) => unreadToolMarker(attrDict(s))).filter((m) => m !== null);
+  const toolsUnread = markers.length > 0 && toolCalls.length === 0;
+  if (markers.length > 0) {
+    const found = `${markers.length} span(s) are tool calls in a form evalup does not read ` +
+      `(${[...new Set(markers)].join(", ")})`;
+    const fix = "Emit an execute_tool span with gen_ai.tool.name per tool call";
+    if (toolsUnread) {
+      checks.set("unread_tools_note", `${found}, and none is an execute_tool span -- the empty tool_calls list is not ` +
+        `evidence that no tool was called. ${fix}`);
+    } else {
+      checks.set("partly_unread_tools_note", `${found}. If they are not the same calls as the trace's ${toolCalls.length} ` +
+        `execute_tool span(s), a call is missing from tool_calls and a forbidden one would go unseen. ${fix}`);
+    }
+  }
   const untraced = untracedToolsNote(spans);
   if (untraced !== null) checks.set("untraced_tools_note", untraced);
-  const incomplete = spans.length === 0 || orphans.length > 0 || unnamed.length > 0 || unread;
+  const incomplete = spans.length === 0 || orphans.length > 0 || unnamed.length > 0 || unread || toolsUnread;
 
   printStdout(
     dumps(
