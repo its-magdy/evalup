@@ -952,6 +952,9 @@ export async function sendTurn(runner: runCases.Runner, state: Obj, case_: Obj, 
       turn.set("interrupted", true);
       return [turn, ["interrupt", `turn ${index}: ${gap}`]];
     }
+    // Not the app's silence (#310): evalup could not read what it said.
+    const undecoded = runCases.undecodedReply(aget(response, "body"));
+    if (undecoded !== null) return [turn, ["harness", `turn ${index}: ${undecoded}`]];
     return [turn, ["app", `turn ${index}: no answer text`]];
   }
   if (pyEq(aget(truthy(runner.sse) ? runner.sse : new PyDict<unknown>(), "protocol"), "ag-ui") &&

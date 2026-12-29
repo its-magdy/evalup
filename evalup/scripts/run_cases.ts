@@ -152,7 +152,10 @@ import {
   trueDiv,
 } from "./_pynum.ts";
 import * as re from "./_pyre.ts";
-import { checkWritable, loadReply, strictNumbers, unheld, wellFormed } from "./_reply.ts";
+import {
+  UNDECODED, UNDECODED_KEY, charsetRow, checkWritable, declaredCharset, decodeReply, loadReply, strictNumbers,
+  undecodedBody, unheld, wellFormed,
+} from "./_reply.ts";
 import * as _sse from "./_sse.ts";
 import { oneTrace, partlyUnreadToolsNoteOf, untracedToolsNoteOf } from "./normalize_trace.ts";
 import {
@@ -370,6 +373,9 @@ export const UNSCORED = "unscored";
 export const SKIPPED = "skipped";
 export const INFRA_ERROR = "infra_error";
 export const INFRA_INCOMPLETE = "infra_incomplete";
+/** The layers that read the reply's text or its fields (authz: a leaked id in the answer). When the reply could not
+ * be decoded none of them has a verdict, and the case cannot pass (scoreLayers). */
+const REPLY_LAYERS = ["routing", "answer", "execution", "authz"] as const;
 
 export const LAYER_ORDER = [
   "http", "routing", "trajectory", "tool_selection", "loops",
@@ -1498,6 +1504,8 @@ export function responseToolCalls(body: unknown, path: unknown, written: unknown
   if (!isDict(body)) return [null, "the response body is not a JSON object"];
   const gap = streamGap(body);
   if (gap) return [null, `${gap}, so its tool-call list may be incomplete`];
+  const undecoded = undecodedReply(body);
+  if (undecoded !== null) return [null, undecoded];
   const calls = dottedGet(body, path);
   if (!isList(calls)) return [null, `no tool-call list at traces.tool_calls_path ${quoted(path, written)}`];
   if (!calls.every((call) => isDict(call))) {
@@ -1506,14 +1514,17 @@ export function responseToolCalls(body: unknown, path: unknown, written: unknown
   return [calls, null];
 }
 
+/** A reply's Content-Type as sent, or "". */
+function contentType(headers: unknown): string {
+  for (const [name, value] of items(orDict(headers) as PyDict<unknown>)) {
+    if (lower(name) === "content-type") return value as string;
+  }
+  return "";
+}
+
 /** is_event_stream. */
 export function isEventStream(headers: unknown): boolean {
-  for (const [name, value] of items(orDict(headers) as PyDict<unknown>)) {
-    if (lower(name) === "content-type") {
-      return lower(strip(split(value as string, ";")[0] as string)) === "text/event-stream";
-    }
-  }
-  return false;
+  return lower(strip(split(contentType(headers), ";")[0] as string)) === "text/event-stream";
 }
 
 /** The headers as urllib's Request and http.client's putheader take them: a name that is not a str fails in
@@ -1569,8 +1580,17 @@ export function refusedRedirect(redirects: unknown, hidePath = false, shownMetho
 /** Beside `raw` in the body recorded for a reply that is JSON evalup cannot hold (_reply.ts): why. */
 export const UNREAD_KEY = "not_read_as_json";
 
+/** Why the reply behind a recorded body could not be turned into text (_reply.decodeReply), or null. */
+export function undecodedReply(body: unknown): string | null {
+  if (!(isDict(body) && (body as Dict).size === 2 && (body as Dict).has("undecoded"))) return null;
+  const why = get(body as Dict, UNDECODED_KEY);
+  return isStr(why) ? `${UNDECODED}: ${why}` : null;
+}
+
 /** That reason, off a recorded body, or null. */
 export function unreadReply(body: unknown): string | null {
+  const undecoded = undecodedReply(body);
+  if (undecoded !== null) return undecoded;
   if (!(isDict(body) && (body as Dict).size === 2 && (body as Dict).has("raw"))) return null;
   const why = get(body as Dict, UNREAD_KEY);
   return isStr(why) ? `the reply was not read as JSON: ${why}` : null;
@@ -1641,15 +1661,16 @@ export async function sendHttp(url: string, method: string, headers: PyDict<unkn
   }
   answered();
   const latency = roundF(timeTime() - started, 3);
-  const text = utf8Decode(raw, "replace");
-  if (sse !== null && isEventStream(responseHeaders)) {
+  const { text, why: undecoded, note } = decodeReply(raw, declaredCharset(contentType(responseHeaders)));
+  if (undecoded === null && sse !== null && isEventStream(responseHeaders)) {
     return new PyDict<unknown>([
       ["status", status], ["body", wellFormed(_sse.decode(text, sse))], ["latency_s", latency], ["headers", responseHeaders],
-      ["set_cookies", setCookies], ...redirectRows(redirects),
+      ["set_cookies", setCookies], ...redirectRows(redirects), ...charsetRow(note),
     ]);
   }
   let parsed: unknown;
-  try {
+  if (undecoded !== null) parsed = undecodedBody(text, undecoded);
+  else try {
     parsed = strip(text) ? loadReply(text) : null;
   } catch (e) {
     const why = e instanceof JSONDecodeError ? null : unheld(e);
@@ -1658,7 +1679,7 @@ export async function sendHttp(url: string, method: string, headers: PyDict<unkn
   }
   return new PyDict<unknown>([
     ["status", status], ["body", parsed], ["latency_s", latency], ["headers", responseHeaders],
-    ["set_cookies", setCookies], ...redirectRows(redirects),
+    ["set_cookies", setCookies], ...redirectRows(redirects), ...charsetRow(note),
   ]);
 }
 
@@ -2298,6 +2319,15 @@ export class Runner {
   seenState: string | null = null;
   /** The last wait, or the read after it, came at max_wait_s with no whole quiet window seen before it. */
   unsettled = false;
+  /** The warning on bytes read as U+FFFD, given once. */
+  saidReplaced = false;
+  /** The declared charsets ("" for none) already warned about: UTF-8 bytes under one that reads them as other text,
+   * and UTF-16 chosen by a byte order mark under one that is not UTF-16. Once each; the name is the app's, so the
+   * count is bounded. */
+  saidAmbiguous = new Set<string>();
+  saidByBom = new Set<string>();
+  /** The warning on a reply that could not be decoded, given once. */
+  saidUndecoded = false;
   traceState: TraceState;
   /** environment.kind is live-*: set by safetyGates. */
   live = false;
@@ -3514,6 +3544,37 @@ export class Runner {
           return row;
         }));
       }
+      const charset = get(result, "charset");
+      if (isDict(charset)) {
+        response.set("charset", charset);
+        if (get(charset as Dict, "bytes_replaced") === true && !this.saidReplaced) {
+          this.saidReplaced = true;
+          writeStderr("WARNING: a reply holds bytes that are not UTF-8, and declares no other charset, so each is read as " +
+            "U+FFFD (`charset` in its response.json): a check on that text can be wrong either way. Have the app send " +
+            "UTF-8, or name its charset in Content-Type. Said once\n");
+        }
+        const name = get(charset as Dict, "declared");
+        const first = (said: Set<string>): boolean => {
+          const key = isStr(name) ? name : "";
+          if (said.has(key) || said.size >= 8) return false;
+          said.add(key);
+          return true;
+        };
+        if (get(charset as Dict, "by_bom") === true && first(this.saidByBom)) {
+          const readAs = pyStr(get(charset as Dict, "read_as"));
+          writeStderr(`WARNING: a reply declares ${isStr(name) ? `charset ${pyRepr(name)}` : "no charset"}, but starts with a ` +
+            `${readAs} byte order mark and what follows is ${readAs}, so it was read as ${readAs} (\`charset\` in its ` +
+            "response.json). If those two bytes were not a mark, a check on this reply can be wrong either way. Have the " +
+            "app send UTF-8, and declare it. Said once for this charset\n");
+        }
+        if (get(charset as Dict, "ambiguous") === true && first(this.saidAmbiguous)) {
+          const declared = pyRepr(name);
+          writeStderr(`WARNING: a reply declares charset ${declared}, but its bytes are UTF-8, so it was read as UTF-8 ` +
+            `(\`charset\` in its response.json). Read as ${declared} the same bytes are other text: if that is what the ` +
+            "app sent, a check on this reply can be wrong either way. Have the app send UTF-8, and declare it. Said once for " +
+            "this charset\n");
+        }
+      }
     }
     return response;
   }
@@ -3539,7 +3600,8 @@ export class Runner {
         jsonCalls = [[], null];
       }
     }
-    return _history.replyEntries(this.history as Dict, body, answer, streamGap(body, true), protocol, jsonCalls) as
+    return _history.replyEntries(this.history as Dict, body, answer, streamGap(body, true) ?? undecodedReply(body), protocol,
+      jsonCalls) as
       [unknown[] | null, string | null];
   }
 
@@ -4395,6 +4457,40 @@ export class Runner {
     }
     if (live("judged")) {
       layers.set("judged", new PyDict<unknown>([["layer", "judged"], ["verdict", `unjudged (${pyStr(this.unjudgedReason())})`]]));
+    }
+    const undecoded = undecodedReply(sub(response, "body"));
+    if (undecoded !== null) {
+      // As a trace evalup cannot read (#299): what reads the reply has no verdict, and no other layer passes the case.
+      // A layer that failed on something else than the reply's text (the status, a trace) keeps its fail, and the case
+      // fails as it did: the others are then unscored, since rollUp puts infra_incomplete before a fail.
+      const invocation = orDict(get(this.adapter, "invocation"));
+      const stands = (name: string): boolean => {
+        const row = layers.get(name);
+        if (!live(name) || !pyEq(aget(row, "verdict"), FAIL)) return false;
+        if (name === "answer") return false;
+        // A route read from the reply, or one a clarification in the reply would have excused.
+        if (name === "routing") return inSeq(aget(row, "observed_from"), ["trace", "status"]) && !truthy(aget(aget(row, "row"), "clarify_ok"));
+        // A result is the trace's alone only when nothing else may supply it.
+        if (name === "execution") {
+          return traceCollected && isDict(aget(invocation, "result_from_tool")) &&
+            !truthy(aget(invocation, "result_from_response")) && !truthy(aget(invocation, "result_pattern"));
+        }
+        return true;
+      };
+      const failed = LAYER_ORDER.filter(stands);
+      const unread = REPLY_LAYERS.filter((name) => live(name) && !failed.includes(name)) as string[];
+      // No layer that reads the reply: the status alone does not pass a case whose reply nobody could read.
+      if (failed.length === 0 && unread.length === 0 && pyEq(aget(layers.get("http"), "verdict"), PASS)) unread.push("http");
+      for (const name of unread) {
+        layers.set(name, new PyDict<unknown>([["layer", name], ["verdict", failed.length > 0 ? UNSCORED : INFRA_INCOMPLETE],
+          ["reason", undecoded]]));
+      }
+      if (!this.saidUndecoded) {
+        this.saidUndecoded = true;
+        writeStderr(`WARNING: ${undecoded}. Its case cannot pass: it is infra_incomplete, or fail when a layer failed on ` +
+          "something other than the reply's text; the reason is in each such case's verdict.json. Have the app send " +
+          "UTF-8, or declare the charset it sends. Said once\n");
+      }
     }
     return layers;
   }
@@ -6323,10 +6419,10 @@ export function probeProblems(response: Obj, toolCallsError: string | null, sse:
   const gap = streamGap(sub(response, "body"));
   if (gap) problems.push(gap);
   const body = sub(response, "body");
-  if (sse !== null && !(isDict(body) && isDict(get(body as Dict, "sse")))) {
+  const unread = unreadReply(body);
+  if (sse !== null && undecodedReply(body) === null && !(isDict(body) && isDict(get(body as Dict, "sse")))) {
     problems.push("response_format is sse but the reply was not text/event-stream");
   }
-  const unread = unreadReply(body);
   if (unread !== null) problems.push(unread);
   if (!hasAnswer(response)) problems.push(`no answer at the response_body template's ${ANSWER_MARKER} field`);
   if (toolCallsError && !gap && !appAnswered4xx(response)) problems.push(toolCallsError);
@@ -6512,7 +6608,7 @@ export async function probeSend(adapter: Dict, adapterPath: string, message: str
       ["status", sub(response, "status")], ["latency_s", sub(response, "latency_s")],
       ["answer", sub(response, "answer")],
       ["trace_id", pyEq(sub(runner.traceState, "source"), RESPONSE_TRACE_SOURCE) ? null : sub(response, "trace_id")],
-      ["tool_calls", toolCalls], ...(response.has("redirects") ? [["redirects", response.get("redirects")] as [string, unknown]] : []),
+      ["tool_calls", toolCalls], ...(["redirects", "charset"].filter((key) => response.has(key)).map((key): [string, unknown] => [key, response.get(key)])),
       ["body", sub(response, "body")],
     ])],
     ["traces", traces],
