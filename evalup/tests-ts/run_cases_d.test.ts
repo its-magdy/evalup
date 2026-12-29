@@ -1782,6 +1782,40 @@ describe("TestUnreadTools", () => {
   };
   const gate = (): Promise<RunResult> => run([...cli(join(SCRIPTS, "gate.ts")), fx.outDir()]);
 
+  test("test_every_other_marker_alone_never_passes_a_forbidden_tool", async () => {
+    await subTests("marker", Object.keys(FOREIGN), async (marker) => {
+      await runWith(["plain", marker], tracedPlan([forbids("c-0001")]));
+      const verdict = fx.read("cases", "c-0001", "verdict.json");
+      assertEqual(getIn(verdict, "verdict"), "infra_incomplete");
+      for (const layer of ["trajectory", "loops", "authz"]) {
+        assertEqual(getIn(verdict, "layers", layer, "verdict"), "infra_incomplete", layer);
+        assertIn(`does not read (${(FOREIGN[marker] as [string, string])[0]}), and none is an execute_tool span`,
+          getIn(verdict, "layers", layer, "reason"));
+      }
+      assertEqual(getIn(verdict, "trace", "tools_partly_unread"), false);
+      assertEqual((await gate()).code, 1);
+    });
+  });
+
+  test("test_mixed_repeats_never_pass_on_the_readable_ones", async () => {
+    // §5.5's fold: a fail wins, then only k passes are a pass, so one unread repeat leaves the case infra_incomplete
+    // whatever the readable ones say, and the gate closed.
+    const plan = tracedPlan([forbids("c-0001")], { k: 3 });
+    for (const replies of [["plain", "mlflow", "plain", "plain"], ["plain", "plain", "plain", "vercel"]]) {
+      await runWith(replies, plan);
+      const verdict = fx.read("cases", "c-0001", "verdict.json");
+      assertEqual((getIn(verdict, "repeats") as JsonValue[]).map((r) => getIn(r, "verdict")),
+        replies.slice(1).map((shape) => (shape === "plain" ? "pass" : "infra_incomplete")));
+      assertEqual(getIn(verdict, "verdict"), "infra_incomplete");
+      const summary = getIn(fx.read("results.json"), "summary");
+      assertEqual([getIn(summary, "passes"), getIn(summary, "infra_errors")], [0, 1]);
+      assertEqual((await verify(fx.outDir()))[0], 0);
+      const gated = await gate();
+      assertEqual(gated.code, 1, gated.stdout);
+      assertIn("infra: c-0001", gated.stdout);
+    }
+  });
+
   test("test_a_partial_mix_is_said_and_no_verdict_count_or_exit_code_moves", async () => {
     const outcome = async (shape: string): Promise<[JsonValue, JsonValue, RunResult, RunResult]> => {
       const proc = await runWith(["plain", shape], tracedPlan([forbids("c-0001")]));
