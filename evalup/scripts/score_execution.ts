@@ -135,6 +135,11 @@ function readNumber(text: string, power: number): [number, bigint | null] | null
   return null;
 }
 
+/** Whether the comma in a number written `text` is read as a decimal one: "5,50", "1.500,00", "0,125". */
+function hasDecimalComma(text: string): boolean {
+  return _NUMBERS.find((form) => form.fullmatch(text))?.fullmatch(text)?.groupdict().get("comma") != null;
+}
+
 /** A multiplier as _TIMES names it: any case, and a word's plural. */
 function timesName(times: string): string {
   return rstrip(casefold(times), "s");
@@ -251,6 +256,8 @@ function readAmount(text: string): Amount | null {
   if (times !== null && !scaled && !readBefore309(text)) return null;
   const read = readNumber(number.group(0) as string, 0);
   if (read === null) return null;
+  // Nor in "0,125 M", which was read, but as 125: a decimal comma is #309's reading, so none beside such a letter.
+  if (times !== null && !scaled && hasDecimalComma(number.group(0) as string)) return null;
   const names = [currency, unit].filter((x) => x !== null).map((x) => unitName(x));
   // "$5 CAD": the code says which dollar.
   if (currency === "$" && names.length === 2 && _DOLLARS.includes(names[1] as string)) names.shift();

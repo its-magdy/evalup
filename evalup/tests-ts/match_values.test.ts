@@ -2,6 +2,7 @@
 // sides: what must pass and what must not. `compare` and `checkReply` are the scorers' own; the last test runs the CLIs.
 import { describe, expect, test } from "bun:test";
 
+import { foundIn } from "../scripts/_common.ts";
 import type { JsonValue } from "../scripts/_pyjson.ts";
 import { loads } from "../scripts/_pyjson.ts";
 import { checkReply } from "../scripts/score_answer.ts";
@@ -189,6 +190,14 @@ describe("amounts", () => {
     amounts("pass", [[5.5, "5.50 M"], [1500, "1500 M"], [5, "5 mm"], [-5, "-5m"], [5.5, "5,50 kg"], [1500, "1 500 kg"], [5.5e6, "$5,50 M"], [1.5e9, "\u20ac1 500 M"], [5.5e6, "5,50 million"]]);
   });
 
+  test("\"0,125\" was read before, as 125: its decimal reading takes no multiplier's letter for a unit either", () => {
+    const letters = ["M", "MM", "T", "B", "K", "k", "m", "mn", "t", "cr"];
+    amounts("fail", [...letters.flatMap((x): [number, string][] => [[0.125, `0,125 ${x}`], [125, `0,125 ${x}`]]), [0.75, "0,750 M"], [0.125, "0,125 MM"], [-0.125, "-0,125 B"],
+      [0.5, "0,5 M"], [0.5, "0,50 M"], [0.125, "$0,125 M"]]);
+    amounts("pass", [[0.125, "0,125 kg"], [0.125, "0,125"], [0.125, "0.125 M"], [0.125, "0,125 EUR"], [125000, "$0,125 M"], [125000, "0,125 million"], [125000, "0,125M"],
+      [1500, "1,500 M"], [1500, "1,500 m"]]);
+  });
+
   test("two different currencies on one amount are no amount", () => {
     amounts("fail", [[5, "USD 5 EUR"], ["USD 5", "USD 5 EUR"], ["EUR 5", "USD 5 EUR"], [5, "kr 5 EUR"], [5, "US$5 EUR"], [-5, "-$5 EUR"], [5, "CAD 5 \u20ac"], [5, "5 \u20ac USD"]]);
     amounts("pass", [[5, "USD 5 USD"], [5, "EUR 5 \u20ac"], ["CAD 5", "$5 CAD"], [5, "$5 kg"],
@@ -264,9 +273,28 @@ describe("arguments", () => {
     // A comma parts fields in CSV and in a list, so nothing here reads "123,456" as one number. That leaves 500 found
     // in "1,500", as before #309.
     await sourced(JSON.stringify("order_id,qty\n123,456\n124,250"), { "123": "pass", "456": "pass", "124": "pass", "250": "pass", "125": "fail", "455": "fail" });
-    await sourced(JSON.stringify("values=101,102,103. Also 400,500 and (500,600)"), { "102": "pass", "103": "pass", "500": "pass", "600": "pass", "104": "fail" });
+    await sourced(JSON.stringify("values=101,102,103 and 400,500 and (500,600)"), { "102": "pass", "103": "pass", "500": "pass", "600": "pass", "104": "fail" });
     await sourced(JSON.stringify("total 1,500 USD"), { "500": "pass", '"1,500"': "pass", "1500": "fail", "150": "fail" });
     await sourced(JSON.stringify("total 1500 USD"), { "500": "fail", "150": "fail", "1500": "pass" });
+  });
+
+  test("the last group of a thousands number is not found by its \".0\"", async () => {
+    // N in "N.0" is #309's reading, and is not taken right after a digit and a mark that groups thousands.
+    await sourced(JSON.stringify("1,500.00"), { "500": "fail", "500.0": "fail", "1500": "fail" });
+    await sourced(JSON.stringify("Balance: $1,250.0"), { "250": "fail", '"250"': "fail" });
+    await sourced(JSON.stringify("a,123,456.00"), { "456": "fail", "123": "pass" });
+    await sourced(JSON.stringify("1 500.0 and 2\u00a0600.0 and 3\u202f700.0 and 4'800.0 and 5\u2019900.00"), { "500": "fail", "600": "fail", "700": "fail", "800": "fail", "900": "fail" });
+    // Nothing else of #309's is lost: a number of its own before a full stop, or spelled with zeros.
+    await sourced(JSON.stringify("The total is 1500. x 2500.0. Order ORD-123. qty: 300.00, id=450."), { "1500": "pass", "2500": "pass", '"ORD-123"': "pass", "300": "pass", "450": "pass", '"1500"': "pass" });
+  });
+
+  test("before a full stop, the last group of a thousands number is found only where found_in finds it", async () => {
+    // What #309 accepts before a full stop is not accepted after a digit and a grouping mark, so these verdicts are
+    // found_in's own, whatever it says of a full stop.
+    for (const [text, value] of [["The total is 1,500.", "500"], ["ids 101,102,103.", "103"], ["1 500.", "500"], ["2\u00a0600.", "600"], ["3\u202f700.", "700"], ["4'800.", "800"],
+      ["5\u2019900.", "900"], ["1,234,567.", "567"]] as const) {
+      await sourced(JSON.stringify(text), { [value]: foundIn(value, [text]) ? "pass" : "fail" });
+    }
   });
 
   test("the authorization check reads a record id as it did", async () => {

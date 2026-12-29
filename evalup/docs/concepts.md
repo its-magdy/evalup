@@ -143,7 +143,8 @@ one of them does not fit a case, write the entry as a `/regex/`.
     and mn, tn, cr and mm ("$5 M", "£5m", "₹1 cr", "$5MM", "$512B"). Without a
     currency those stay the units they may be, and `5` still equals "5 M",
     "5m", "5MM", "512B" is 512 and "1 cr" is 1; that holds for the spellings
-    read before ("5.50 M"), not for one that is new ("5,50 M" is no number).
+    read before ("5.50 M"), not for one that is new or newly read with a
+    decimal comma ("5,50 M" and "0,125 M" are no numbers; "0,125 kg" is 0.125).
     Words one after another are
     multiplied through ("5 hundred thousand" is 500000); a multiplier left
     over as a unit ("5K bn") is no number. English and Indian words only.
@@ -160,7 +161,9 @@ one of them does not fit a case, write the entry as a `/regex/`.
   as a `json_schema` enum's are.
   `from_tool_result` finds a value as a whole token: 1500 in "1500.0" and in
   "The total is 1500.", and an object whose keys come in another order. A
-  comma parts values ("123,456" in CSV), so 500 is also found in "1,500".
+  comma parts values ("123,456" in CSV), so 500 is also found in "1,500", as
+  it always was; the ".0" does not add to that, and 500 is not found in
+  "1,500.00".
 
 ## Trajectory matching: subset by default
 

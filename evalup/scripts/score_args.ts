@@ -10,6 +10,7 @@ import {
   CALL_SCOPES,
   addVersionFlag,
   die,
+  foundIn,
   loadObject,
   loadTrajectory,
   nfc,
@@ -76,12 +77,12 @@ function holdsJson(result: JsonValue, value: JsonValue): boolean {
   }
 }
 
-/** Whether a value matched by the pattern `core` is in a prior result as a whole token. As found_in (_common.ts) reads
- * it, but for what #309 found wrong for an argument's source: a value that ends a sentence ("The total is 1500.") is
- * found. A comma still parts values ("123,456" in CSV), so 500 is found in "1,500" as before. found_in itself is the
- * authorization check's too and stays as it is. */
+/** Whether a value matched by the pattern `core` is in a prior result as a whole token, by what #309 began to accept
+ * for an argument's source: a value that ends a sentence ("The total is 1500.") is found. Not one that starts with a
+ * digit right after a digit and a mark that groups thousands, though: the 500 of "1,500." and of "1 500.00" is the end
+ * of another number, and was not found before #309 either. */
 function sourcedIn(core: string, results: readonly string[]): boolean {
-  const token = compile(String.raw`(?<![\w.\-])(?:${core})(?![\w\-])(?!\.\w)`);
+  const token = compile(String.raw`(?<![\w.\-])(?<!\d[, '\u2019\u00a0\u2007\u2009\u202f](?=\d))(?:${core})(?![\w\-])(?!\.\w)`);
   return results.some((r) => token.search(nfc(r)) !== null);
 }
 
@@ -141,7 +142,8 @@ function checkCall(
       if (cpLen(needle) < 3) {
         return ["unscorable", `value ${pyRepr(element)} too short to carry ` + "provenance signal"];
       }
-      let found = sourcedIn(escape(needle), priorResults);
+      // found_in first, as before #309: a comma parts values ("123,456" in CSV), so 500 is found in a bare "1,500".
+      let found = foundIn(needle, priorResults) || sourcedIn(escape(needle), priorResults);
       if (!found && (isDict(element) || isList(element))) {
         found = priorValues.some((v) => holdsJson(v, element));
       }

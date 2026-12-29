@@ -60,7 +60,8 @@ says when a release bumps it.
     the same one; "$" is US dollars. Quoted `"007"` equals only "007" (an
     unquoted 7 still equals it), "0,125" is no longer 125, and whole numbers of
     17 digits and more are compared exactly.
-  - **Arguments (`expect.args`):** `from_tool_result` finds 1500 in 1500.0 and
+  - **Arguments (`expect.args`):** `from_tool_result` finds 1500 in 1500.0 (not
+    500 in "1,500.00") and
     before a full stop ("The total is 1500."), and an object whose keys come in
     another order. `true` equals "true" and
     "True", and no longer 1; an unquoted 1500 equals "1500.00".
