@@ -18,7 +18,7 @@ import {
   stringify,
   printStdout,
 } from "./_common.ts";
-import { CURRENCY_SYMBOLS, GROUP_SEPARATORS, sameJson } from "./_match.ts";
+import { CURRENCY_CODES, CURRENCY_SYMBOLS, sameJson } from "./_match.ts";
 import {
   type JsonValue, PyDict, dumps, get, isBool, isDict, isList, isNumber, isStr, loads, pyDict, pyEq, truthy,
 } from "./_pyjson.ts";
@@ -77,23 +77,54 @@ function holdsJson(result: JsonValue, value: JsonValue): boolean {
   }
 }
 
-// Where a number spelled with other zeros is not looked for, since the result's number then has another reading or
-// more than one. Before it: a digit and a mark that groups thousands (the 500 of "1,500.00" and of "1 500.0" ends
-// another number), or a minus sign and a currency ("-€150.0" and "-EUR 150.0" are -150). At it: one to three digits
-// and then groups of exactly three ("150.000", "1.500" and "15,000" may be thousands, as "150.000,00" is), or digits
-// and a decimal comma ("15,5"). "1500.000", "0.500", "150.00" and "1500.0,25" have one reading.
-const MINUS = String.raw`[\-\u2010-\u2013\u2212]`;
-const MONEY = [`[${CURRENCY_SYMBOLS}]`, "[A-Z]{3}"].flatMap((c) => [`(?<!${MINUS}${c})`, String.raw`(?<!${MINUS}${c}\s)`]).join("");
-const NOT_PART_OF_ANOTHER =
-  String.raw`(?<!\d[ ${GROUP_SEPARATORS}](?=\d))${MONEY}` +
-  String.raw`(?!-?[1-9]\d{0,2}(?:[. ${GROUP_SEPARATORS}]\d{3})+(?!\d))(?!-?\d+,\d)`;
+// Where a number spelled with other zeros (1500 as "1500.0") is taken for a value of its own. Everything here is a list
+// of what is accepted: any other character beside the number, a mark this file has not heard of included, leaves it
+// unread, and the check then says what found_in said.
+//   Before it: the start of the text; a tab or a line break; one of " [ { : = ; | ; a comma that follows no digit; or
+//   spaces after the start, a line break, a word of letters or a token that punctuation closes ("is 1500.0",
+//   "A7: 1500.0", but not "1 500.0", "- 150.0", "(350.0)" or "-EUR 150.0"). A currency symbol may stand between that
+//   and the number ("$1500.00"), a sign may not.
+//   After it: the end; a tab or a line break; one of " ] } ; | ; a comma that no digit follows; a full stop, "!" or
+//   "?" that ends there; spaces up to one of those; or a currency symbol or code ("1500.00 USD", "1500.00 €"). So no
+//   multiplier, "%", ")" or sign, and no other word either.
+//   Itself: not one to three digits, a point and three digits ("150.000", "1.500"): the point may group thousands.
+const _GAP = String.raw`[ \t\n\r]`;
+const _BREAK = String.raw`[\t\n\r]|\\[ntr]`;
+const _CLOSE = String.raw`["'\]}):,;.=!?|]`;
+const _WORD = (letter: string): string => String.raw`${letter}+(?:[-_/.']${letter}+)*`;
+// A word of letters, or anything of letters and digits that punctuation closes ("total", "A7:", "7,", but not "7").
+const _TOKEN =
+  String.raw`(?!(?i:minus|negative) )["'\[{]*` +
+  String.raw`(?:${_WORD(String.raw`[^\W\d_]`)}${_CLOSE}*|(?:${_WORD(String.raw`[^\W_]`)})?${_CLOSE}+)`;
+const _SYMBOL = `[${CURRENCY_SYMBOLS}]`;
+const BEFORE_ALONE: Pattern = compile(
+  String.raw`(?:\A|${_BREAK}|["\[{:=;|]|(?<!\d),|(?:\A|${_BREAK}) +|(?:\A|${_GAP})${_TOKEN} +)${_SYMBOL}?\Z`,
+);
+const _ENDS = String.raw`(?:\Z|${_GAP}|["\]},;|]|\\[ntr"]|[.!?](?:\Z|${_GAP}|"|\\[ntr"]))`;
+const AFTER_ALONE: Pattern = compile(
+  String.raw`\Z|${_BREAK}|\\"|["\]};|]|,(?!\d)|[.!?](?:\Z|${_GAP}|"|\\[ntr"])| +(?:\Z|${_BREAK}|\\"|["\]};|])` +
+    String.raw`| ?${_SYMBOL}(?=${_ENDS})| +(?:${CURRENCY_CODES})(?=${_ENDS})`,
+);
+const MAY_BE_THOUSANDS: Pattern = compile(String.raw`-?[1-9]\d{0,2}\.\d{3}`);
+// How much text on either side decides it; a longer word or run of spaces is not read.
+const _REACH = 64;
 
-/** Whether a number matched by the pattern `core`, which spells it with other zeros, is in a prior result as a whole
- * token: found_in's edges (_common.ts), since found_in takes a needle and no pattern, and only where the result's
- * number has that one reading. */
-function spelledIn(core: string, results: readonly string[]): boolean {
-  const token = compile(String.raw`(?<![\w.\-])${NOT_PART_OF_ANOTHER}(?:${core})(?![\w\-]|\._*[^\W_])`);
-  return results.some((r) => token.search(nfc(r)) !== null);
+/** Whether a number matched by `spelled`, a pattern that writes it with other zeros, stands in a prior result as a
+ * value of its own (the lists above). found_in is asked first and finds what the result says as written. */
+function spelledIn(spelled: Pattern, results: readonly string[]): boolean {
+  return results.some((r) => {
+    const text = nfc(r);
+    const length = cpLen(text);
+    for (const m of spelled.finditer(text)) {
+      if (MAY_BE_THOUSANDS.fullmatch(m.group(0) as string)) continue;
+      const [start, end] = [m.start(), m.end()];
+      // A side that is cut short of the text's edge gets a character no list holds, so the cut is not taken for the edge.
+      const before = (start > _REACH ? "\0" : "") + cpSlice(text, Math.max(0, start - _REACH), start);
+      const after = cpSlice(text, end, end + _REACH) + (end + _REACH < length ? "\0" : "");
+      if (BEFORE_ALONE.search(before) && AFTER_ALONE.match(after)) return true;
+    }
+    return false;
+  });
 }
 
 /** check_call: `prior_count` is how many captured results precede this call and `prior_errors` how many earlier
@@ -160,7 +191,7 @@ function checkCall(
       if (number !== null) {
         // 1500 is in a result that says 1500.0, and 12.5 in one that says 12.50 (#309).
         const spelled = escape(number) + (number.includes(".") ? "0*" : String.raw`(?:\.0+)?`);
-        found = spelledIn(spelled, priorResults);
+        found = spelledIn(compile(spelled), priorResults);
         if (found && cpLen(number) < 3) {
           return ["unscorable", `value ${pyRepr(element)} too short to carry ` + "provenance signal"];
         }

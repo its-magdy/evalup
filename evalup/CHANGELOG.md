@@ -60,8 +60,9 @@ says when a release bumps it.
     the same one; "$" is US dollars. Quoted `"007"` equals only "007" (an
     unquoted 7 still equals it), "0,125" is no longer 125, and whole numbers of
     17 digits and more are compared exactly.
-  - **Arguments (`expect.args`):** `from_tool_result` finds 1500 in 1500.0 (not
-    500 in "1,500.00", nor 150 in "150.000"), and an object whose keys come in
+  - **Arguments (`expect.args`):** `from_tool_result` finds 1500 in 1500.0 where
+    it stands alone (not 500 in "1,500.00", nor 150 in "150.000", "−150.0" or
+    "150.0 million"), and an object whose keys come in
     another order; a value before a full stop is #296's fix. `true` equals "true" and
     "True", and no longer 1; an unquoted 1500 equals "1500.00".
   - `short_number_entry` now warns on `must_not_contain` only, and an empty

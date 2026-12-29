@@ -24,7 +24,7 @@ import {
   requireRange,
   printStdout,
 } from "./_common.ts";
-import { CURRENCY_SYMBOLS, GROUP_SEPARATORS, foldTypography, hasWord, sameJson } from "./_match.ts";
+import { CURRENCY_CODES, CURRENCY_SYMBOLS, GROUP_SEPARATORS, foldTypography, hasWord, sameJson } from "./_match.ts";
 import {
   type JsonValue,
   PyDict,
@@ -48,14 +48,8 @@ import { casefold, cpSlice, pyRepr, pyStr, rstrip, sortedStrs, strip } from "./_
 // A negative tolerance makes `abs(expected - actual) <= tol` false even when the two values are identical.
 const _TOL_NOTE = " (a negative tolerance fails even exact matches)";
 
-// How an amount is written (#309): a sign, a currency, the number, a multiplier, a unit. _CODES are ISO 4217's.
-const _CODES =
-  "AED|AFN|ALL|AMD|ANG|AOA|ARS|AUD|AWG|AZN|BAM|BBD|BDT|BGN|BHD|BIF|BMD|BND|BOB|BRL|BSD|BTN|BWP|BYN|BZD|CAD|CDF|CHF|" +
-  "CLP|CNY|COP|CRC|CUP|CVE|CZK|DJF|DKK|DOP|DZD|EGP|ERN|ETB|EUR|FJD|FKP|GBP|GEL|GHS|GIP|GMD|GNF|GTQ|GYD|HKD|HNL|HTG|" +
-  "HUF|IDR|ILS|INR|IQD|IRR|ISK|JMD|JOD|JPY|KES|KGS|KHR|KMF|KPW|KRW|KWD|KYD|KZT|LAK|LBP|LKR|LRD|LSL|LYD|MAD|MDL|MGA|" +
-  "MKD|MMK|MNT|MOP|MRU|MUR|MVR|MWK|MXN|MYR|MZN|NAD|NGN|NIO|NOK|NPR|NZD|OMR|PAB|PEN|PGK|PHP|PKR|PLN|PYG|QAR|RON|RSD|" +
-  "RUB|RWF|SAR|SBD|SCR|SDG|SEK|SGD|SHP|SLE|SOS|SRD|SSP|STN|SVC|SYP|SZL|THB|TJS|TMT|TND|TOP|TRY|TTD|TWD|TZS|UAH|UGX|" +
-  "USD|UYU|UZS|VES|VND|VUV|WST|XAF|XCD|XOF|XPF|YER|ZAR|ZMW|ZWL";
+// How an amount is written (#309): a sign, a currency, the number, a multiplier, a unit.
+const _CODES = CURRENCY_CODES;
 const _SYMBOL = `[A-Z]{1,3}\\$|E£|[${CURRENCY_SYMBOLS}]`;
 const _HEAD: Pattern = compile(
   String.raw`(?P<sign>[+\-\u2010-\u2013\u2212])?(?P<currency>(?:${_CODES})(?![A-Za-z])|${_SYMBOL}|Rs\.?|kr\.?)?\s*` +
