@@ -27,7 +27,7 @@ says when a release bumps it.
 
 ### Breaking
 
-- **`scoring_version` is 4**: two fixes below change verdicts (#296, #334).
+- **`scoring_version` is 4**: three fixes below change verdicts (#296, #334, #310).
   - **Everyone with a pinned baseline**, whatever the app: run `regression`
     without a baseline, then `evalup pin-baseline reports/<run-id>`. Runs of
     two scoring versions are never compared (exit 2). In CI, bump
@@ -37,6 +37,27 @@ says when a release bumps it.
     too few left, a reseal is due).
   - A run interrupted under an earlier release cannot be resumed: start a
     new run id. Old runs still open, `--verify` and gate by themselves.
+- **A reply is read in the charset it declares, past a byte order mark, and
+  without the user's own message** (#310). Over http and exec, in JSON, plain
+  text and streams, one turn and conversations, the probe and `converse`:
+  - **Charset.** A latin-1 "café" was read as "caf�" and failed. Bytes that
+    are not UTF-8 are now read in the charset `Content-Type` names (latin-1,
+    windows-125x, GBK, Shift_JIS, UTF-16 and the rest of the web's list). Bytes
+    that are UTF-8 are read as UTF-8 whatever it names, as before.
+  - **Byte order mark.** One at the start left a JSON reply `unscored`, lost a
+    stream's first event and failed an exec call. It is now dropped.
+  - **Echoed question.** AG-UI text of a message declared `role: user` counted
+    as the answer, so a question that held the expected word passed. It is now
+    left out of the answer, of a carried history, and of the text before an
+    approval. **A case that passed only on the echo now fails**, or is
+    `unscored` when the stream held nothing else. Text with no role, or any
+    other role, counts as before.
+  - **A reply that cannot be decoded never passes.** When it declares a charset
+    evalup cannot read, or one its bytes are not in, the answer, route, result
+    and authorization layers are `infra_incomplete` with the reason, and so is
+    the case. It could pass a `must_not_contain` before. With UTF-8 or no
+    charset declared, a bad byte is still read as U+FFFD; the run now warns.
+  - `response.json` gains `charset` when a reply was not plain UTF-8.
 - **An `environment.kind`, `tools` or `side_effects` evalup does not know is
   refused** (#369). The never-live protection reads exact text, so `kind:
   production` or `Live-prod`, `side_effects: never_live`, `tools:` written as a

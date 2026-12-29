@@ -30,7 +30,7 @@ import {
 } from "./_pyjson.ts";
 import { PyAttributeError, PyKeyError } from "./_pyexc.ts";
 import { pyIntFromStr } from "./_pynum.ts";
-import { isDigit, pyRepr, pyStr, strip } from "./_pystr.ts";
+import { isDigit, lower, pyRepr, pyStr, strip } from "./_pystr.ts";
 
 type Dict = PyDict<JsonValue, PyKey>;
 type Obj = PyDict<JsonValue>;
@@ -228,6 +228,24 @@ function agUi(payloads: string[]): Obj {
   // Additive: `text` and `tool_calls` are built as before.
   const items: Obj[] = [];
   const seenItems = new PyDict<null, PyKey>();
+  // The messages declared as the user's own, open now (#310): an app that echoes the question into its stream has not
+  // answered with it. Per message and not per id: an id used again by a START or after an END is a new message, and
+  // one with no role is the assistant's, the protocol's default. Only `user` is left out; any other role is said by the
+  // app. No text of a message left out reaches `text`, `partial_text` or `items`; `sse.user_messages` counts them.
+  const userOpen = new PyDict<null, PyKey>();
+  let userMessages = 0;
+  /** Whether this event's message is the user's, by the role the event declares or, with none, the one it has. */
+  const isUsers = (event: Dict, mid: JsonValue): boolean => {
+    const role = dget(event, "role");
+    const was = userOpen.has(mid as PyKey);
+    if (!isStr(role)) return was;
+    const now = lower(strip(role)) === "user";
+    if (now && !was) {
+      userOpen.set(mid as PyKey, null);
+      userMessages += 1;
+    } else if (!now) userOpen.delete(mid as PyKey);
+    return now;
+  };
 
   const item = (kind: string, key: JsonValue, extra: [string, JsonValue][] = []): void => {
     const k = tuple(kind, key);
@@ -247,6 +265,8 @@ function agUi(payloads: string[]): Obj {
     types.set(kind, intAdd(dget(types, kind, 0) as Int, 1));
     if (kind === "TEXT_MESSAGE_START") {
       lastMessage = dget(event, "messageId");
+      userOpen.delete(lastMessage as PyKey);
+      if (isUsers(event, lastMessage)) continue;
       if (!messages.has(lastMessage as PyKey)) {
         messages.set(lastMessage as PyKey, []);
         order.push(lastMessage);
@@ -255,6 +275,10 @@ function agUi(payloads: string[]): Obj {
     } else if (TEXT.includes(kind)) {
       // A CHUNK may omit its messageId: it continues the last message.
       const mid = dget(event, "messageId", lastMessage);
+      if (isUsers(event, mid)) {
+        lastMessage = mid;
+        continue;
+      }
       if (!messages.has(mid as PyKey)) {
         messages.set(mid as PyKey, []);
         order.push(mid);
@@ -263,6 +287,8 @@ function agUi(payloads: string[]): Obj {
       lastMessage = mid;
       const delta = dget(event, "delta");
       if (isStr(delta)) (messages.get(mid as PyKey) as string[]).push(delta);
+    } else if (kind === "TEXT_MESSAGE_END") {
+      if (userOpen.size > 0) userOpen.delete(dget(event, "messageId", lastMessage) as PyKey);
     } else if (kind === "TOOL_CALL_START" || kind === "TOOL_CALL_CHUNK") {
       const cid = dget(event, "toolCallId", lastCall);
       if (!calls.has(cid as PyKey)) {
@@ -329,7 +355,8 @@ function agUi(payloads: string[]): Obj {
     interrupted,
     usage: sumUsage(runUsage),
     run_usage: runUsage as JsonValue[],
-    sse: pyDict<JsonValue>({ protocol: "ag-ui", frames: payloads.length, bad_frames: bad, types }),
+    sse: pyDict<JsonValue>({ protocol: "ag-ui", frames: payloads.length, bad_frames: bad, types,
+      ...(userMessages > 0 ? { user_messages: userMessages } : {}) }),
   });
 }
 

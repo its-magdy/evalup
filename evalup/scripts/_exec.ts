@@ -45,7 +45,7 @@ import {
 } from "./_pyjson.ts";
 import { type PyFloat, type PyFloatValue, float, numStr, roundF, toNumber } from "./_pynum.ts";
 import { compile } from "./_pyre.ts";
-import { loadReply } from "./_reply.ts";
+import { UNDECODED, charsetRow, decodeReply, loadReply } from "./_reply.ts";
 import { cpLen, cpSlice, pyRepr, strip, utf8Decode, utf8Encode } from "./_pystr.ts";
 
 type Dict = PyDict<JsonValue, PyKey>;
@@ -871,7 +871,8 @@ async function runInner(
   if (total > STDOUT_CAP_BYTES) {
     throw new ExecFailure("transport", `stdout exceeded ${STDOUT_CAP_BYTES} bytes (${total} written)`);
   }
-  const text = utf8Decode(data, "replace");
+  const { text, why: undecoded, note } = decodeReply(data);
+  if (undecoded !== null) throw new ExecFailure("transport", `${UNDECODED}: ${undecoded}; print UTF-8 on stdout${readFailed}`);
   if (!strip(text)) {
     throw new ExecFailure(
       "transport",
@@ -899,7 +900,8 @@ async function runInner(
       `stdout is JSON but not an object (got ${pyTypeName(parsed)}); print {"text": ...}${readFailed}`,
     );
   }
-  return pyDict<JsonValue>({ status: 200, body: parsed, latency_s: latency, headers: pyDict<JsonValue>({}), set_cookies: [] });
+  return new PyDict<JsonValue>([["status", 200], ["body", parsed], ["latency_s", latency], ["headers", pyDict<JsonValue>({})],
+    ["set_cookies", []], ...charsetRow(note)]);
 }
 
 /** A signal's number from Bun's name for it (Popen's returncode is -signum). */

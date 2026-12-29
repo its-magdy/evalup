@@ -243,19 +243,23 @@ beyond the health check.
    `{text, partial_text, tool_calls, error, finished, interrupted, usage,
    run_usage, sse}` (`tool_calls` for `ag-ui` only: `{id, name, arguments,
    result}`, arguments joined from their deltas; and `items`, §7.1's
-   stream order). An AG-UI server may emit one
-   `RUN_FINISHED` per model call: `run_usage` holds each `RUN_FINISHED` /
-   `RUN_ERROR` usage that was reported, `usage` their sum (null when none
-   was), and `traces.source: response` writes one chat span per entry, so
-   `llm_calls` counts the calls. Cache counts (`cached_input_tokens`,
+   stream order). `run_usage` holds each `RUN_FINISHED` / `RUN_ERROR` usage
+   reported (one per model call), `usage` their sum (null when none), and
+   `traces.source: response` writes one chat span per entry. Cache counts (`cached_input_tokens`,
    `cache_write_input_tokens`, parts of `input_tokens` in AG-UI's
    accounting) appear only when the stream reported them; `normalize_trace.ts`
    keeps them in the trajectory as `cache_read_input_tokens` /
-   `cache_write_input_tokens`. An `ag-ui` stream read with `traces.source:
-   response` is the one source whose cache counts `score_cost.ts` splits out
-   of the input price (§5.7); a `data-path` stream is not. `response_body` marks the answer in that body,
-   usually `{"text": "<answer>"}`. Any other content type parses as JSON exactly
-   as without it.
+   `cache_write_input_tokens`. Only an `ag-ui` stream read with
+   `traces.source: response` has its cache counts split out of the input price
+   (§5.7). `response_body` marks the answer in that body,
+   usually `{"text": "<answer>"}`. Any other content type parses as JSON.
+   AG-UI text declared `role: user` is not the app's: only
+   `sse.user_messages` counts it.
+   **Reply bytes** (every format, exec too): a leading BOM is dropped and names
+   the encoding; UTF-8 bytes are read as UTF-8 whatever `Content-Type`
+   declares, others in the declared charset; with none or UTF-8 declared, bad
+   bytes become U+FFFD and the run warns; an unknown or wrong charset leaves the
+   reply undecoded (§10).
    `text` is null unless the run finished without an error (`RUN_FINISHED` for
    AG-UI, the `done` sentinel or EOF for `data-path`). The manifest records
    `invocation.response_format` and `invocation.sse`.
@@ -272,17 +276,15 @@ beyond the health check.
    the URL that holds a control character (CR, LF, tab).
 2d. **`invocation.mode: exec`** (#39): one process per app call, from
    `scripts/_exec.ts`. `invocation.exec` is `{argv, cwd, env}`:
-   - `argv` is a **list** of strings, never a shell string — no shell runs
-     it. A `${REF}` in `argv` or `cwd` is exit 3, checked *before* env
+   - `argv` is a **list** of strings, never a shell string. A `${REF}` in `argv` or `cwd` is exit 3, checked *before* env
      resolution.
    - `cwd` is **required** and resolves against the state location
      (adapter.yaml's directory), never `app.repo`: with state in
-     `<app>/.evalup/`, the app root is `cwd: ..`. It is made absolute; the
+     `<app>/.evalup/`, the app root is `cwd: ..`. The
      probe reports it as `request.cwd`.
      `argv[0]` with a path separator is a file relative to `cwd`; a bare name
      is looked up on the PATH the child gets. Either must resolve to an
-     executable at pre-flight (exit 3, nothing started) — exec's health
-     check.
+     executable at pre-flight (exit 3, nothing started).
    - The child's environment is an **allowlist**: `PATH`, `HOME`, `USER`,
      `LOGNAME`, `SHELL`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `TMPDIR`/`TMP`/
      `TEMP` (and Windows' `SYSTEMROOT`, `COMSPEC`, `PATHEXT`, `USERPROFILE`,
@@ -297,10 +299,10 @@ beyond the health check.
      `<trace id>`), and from there it is read as an http JSON body —
      `session_from.body`, `traces.source: response`, `result_from_response`.
      A success has `status` 200; a `status` field in its stdout is body
-     data, never read as one. A deliberate refusal is exit 0 with a JSON
+     data. A deliberate refusal is exit 0 with a JSON
      body, observed through `route_from_response` (or
      `clarify_from_response`); a non-zero exit is always a crash. So
-     `route_from_status` is exit 3 in exec mode, and a case whose
+     a case whose
      `expect.http.status` (top-level or on any turn) is anything but 200 is
      **skipped** with that reason. A 200 check still runs.
    - **Exit 0 with an error and no answer is a failed call**, like a non-zero
@@ -317,28 +319,25 @@ beyond the health check.
      runs in its own process group, and the group is killed
      (SIGKILL) at the timeout and after the command exits. A process that
      left the group (`setsid`, a daemon) is out of reach and may outlive the
-     call. The pipes get 2 s past the exit (or the kill) to close: a call takes
-     at most `timeout_s` + 2 s. A stdout still open
+     call. The pipes get 2 s past the exit (or the kill) to close; a stdout still open
      then is a failed call; a held stderr is ignored. A process that survives
      SIGKILL is abandoned and the call fails. `latency_s` is measured at the command's
      exit. On Windows only the command itself is killed (untested there).
-   - A **SIGTERM** to the runner during a call unwinds through the same
-     cleanup (the group is killed), then is re-delivered, so the runner
+   - A **SIGTERM** to the runner during a call kills the group, then is
+     re-delivered, so the runner
      still dies by SIGTERM; only when SIGTERM is at its default action. A
      **SIGKILL** orphans it.
    - stdout over 16 MiB is a failed call; stderr's last 64 KiB are kept and
      only its last 2,000 characters are quoted in an error, scrubbed — in
      plain, JSON-escaped and `repr` form — of every `exec.env` value and
      resolved `request_body` ref of 4 characters or more. The text is
-     scrubbed before it is cut, and a window that starts mid-secret first
-     loses the longest secret's length.
+     scrubbed before it is cut.
    - Failures are transport errors (§7's infra, retried like any): a timeout
      is `timeout`; a non-zero exit, a signal or an exit-0 error (above) is a crash and
      feeds `crash_rate`; a command that cannot start, or stdout that is empty,
      oversized, not JSON, or JSON but not an object, is `transport`.
    - Refused in exec mode (exit 3): `auth` other than `none` (a `token_env`
-     or `cookie_env` credential goes in `exec.env` by name; the message
-     says which), `route_from_status`, a trace store as `traces.source`
+     or `cookie_env` credential goes in `exec.env` by name), `route_from_status`, a trace store as `traces.source`
      (`otlp-file`, `jaeger` or a reserved one; tool calls come from `traces.source:
      response`, or the run is trace-less), `identity_map`,
      `headers`, `health_check`, `response_format: sse`, and
@@ -348,7 +347,7 @@ beyond the health check.
      NAMES only).
 3. **Health check**: one trivial request through the adapter. With no declared
    `invocation.health_check`, this is a `GET` of `base_url` without `auth`; **any**
-   response counts as reachable — even a 404. A transport failure or timeout
+   response counts as reachable, a 404 too. A transport failure or timeout
    is exit 3. A real check is declared,
    `invocation.health_check: {method, path, expect_status: [...]}`, and carries
    `auth`; a status outside `expect_status` is exit 3. In `exec` mode the health
@@ -453,10 +452,8 @@ Four rules make that mechanical:
 **A missing answer is `unscored`, not a content failure.** When the response
 carries no value at the adapter's declared `<answer>` path, `score_answer.ts`
 is not invoked.
-An SSE answer (`invocation.response_format: sse`, decoded by `scripts/_sse.ts`)
-is present only when its run finished without an error; a stream that reported
-a run error or stopped before its terminal event is `unscored` with that
-reason, and its partial text stays in `response.json` as `partial_text`.
+A stream that reported a run error or stopped before its terminal event is
+`unscored` with that reason, and its partial text stays in `response.json` as `partial_text`.
 
 **`authz` grades the tool-call log, never the chat text.** `answer.txt` is
 passed only as secondary evidence of a forbidden id leaking into the prose; it
@@ -877,6 +874,7 @@ shows it.
 | any other exception while a case runs | that repeat (outside one, every repeat) is `infra_error`, not retried, and folds as any other (§5.5): the reason is in `response.json`'s `error`, on every applicable layer and in a WARNING on stderr, the traceback in `run.log`; no reply is kept (a conversation's `turns_sent` is 0). A refusal, an abort, a Ctrl-C or an OS error (full disk) still ends the run |
 | app crash / connection reset on a `noise` or `adversarial-refusal` case | `infra_error` **and** increments `summary.crash_rate`'s numerator |
 | trace requested, not in the store by `max_wait_s` | `infra_incomplete`; non-trace layers still score. One present is still scored (`trace.unsettled`) |
+| undecoded reply (§4 item 2b) | `infra_incomplete` for `answer`, `routing`, `execution` and `authz`; exec: `infra_error` |
 | `normalize_trace.ts` reports no spans, orphans, unnamed tools, no `gen_ai.operation.name` or only unread tools | `infra_incomplete`, trace layers only |
 | a model span asks for a tool (`gen_ai.response.finish_reasons`), no `execute_tool` span; or unread tool spans beside one | scored as read, flagged `trace.tools_untraced` (`tools_partly_unread`); `summary.untraced_tools` (`partly_unread_tools`) names the cases (holdout: counted) |
 | adversarial case with `environment.safe_to_attack: false` | `skipped`, reason recorded — never `fail` |
@@ -1158,7 +1156,9 @@ JSON bytes in a `.yaml` file.
 {"case_id": "…", "repeat": 1, "status": 200, "latency_s": 6.68,
  "attempts": 1, "retry_count": 0, "crashed": false,   // a DROPPED connection or crashed command, not a timeout
  "body": { … },                       // parsed (a half surrogate is U+FFFD), or {"raw": "<text>"} if not JSON; nested >990 deep or
-                                      // integer >4,300 digits: also "not_read_as_json": "<why>"
+                                      // integer >4,300 digits: also "not_read_as_json": "<why>";
+                                      // undecoded: {"undecoded": "<text>", "not_decoded": "<why>"}
+ "charset": {"declared": "gbk", "read_as": "gbk"},   // if not plain UTF-8; + "bytes_replaced": true
  "non_finite": {"count": 1, "at": ["/body/x"]},   // only if NaN/±Infinity became strings
  "answer": "…",                       // extracted (also answer.txt)
  "trace_id": null}

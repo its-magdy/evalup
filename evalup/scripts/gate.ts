@@ -53,6 +53,7 @@ import {
 } from "./_pyjson.ts";
 import { type PyFloatValue, fmt, float, trueDiv } from "./_pynum.ts";
 import { cpArray, cpLen, cpSlice, decodeTextFile, pyRepr, pyStr, sortedStrs } from "./_pystr.ts";
+import { UNDECODED } from "./_reply.ts";
 
 const PASS = "pass";
 const FAIL = "fail";
@@ -423,8 +424,8 @@ export function runnerDiagnostic(response: JsonValue): string {
 
 export const PII_HINT = "set data.may_contain_pii: false in adapter.yaml to see the app's error text";
 
-/** Why normalize-trace could not read an infra_incomplete case's trace, from verdict.json, or null. The runner's own
- * words, with no app text in them; any other layer's reason may quote the app and is left out. */
+/** Why evalup could not read an infra_incomplete case's trace or decode its reply, from verdict.json, or null. The
+ * runner's own words, with no app text in them; any other layer's reason may quote the app and is left out. */
 function unreadTrace(runDir: string, row: PyDict): string | null {
   const path = osPath.join(runDir, "cases", get(row, "case_id") as string, "verdict.json");
   if (!pyEq(get(row, "verdict"), "infra_incomplete") || !osPath.isfile(path)) return null;
@@ -433,7 +434,8 @@ function unreadTrace(runDir: string, row: PyDict): string | null {
     const layers = isDict(verdict) ? get(verdict, "layers") : null;
     for (const layer of isDict(layers) ? layers.values() : []) {
       const reason = isDict(layer) ? get(layer, "reason") : null;
-      if (typeof reason === "string" && reason.startsWith("evalup normalize-trace reports status ")) return reason;
+      if (typeof reason === "string" && (reason.startsWith("evalup normalize-trace reports status ") ||
+        reason.startsWith(`${UNDECODED}: `))) return reason;
     }
   } catch {
     // An unreadable verdict.json is --verify's to report.

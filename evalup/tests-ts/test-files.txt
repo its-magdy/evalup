@@ -48,6 +48,7 @@ tests-ts/pyre.test.ts
 tests-ts/pystr.test.ts
 tests-ts/rate_budget.test.ts
 tests-ts/redirects.test.ts
+tests-ts/reply_decoding.test.ts
 tests-ts/review_page.test.ts
 tests-ts/review_seal.test.ts
 tests-ts/review_viewer.test.ts
