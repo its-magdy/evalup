@@ -244,8 +244,11 @@ function readAmount(text: string): Amount | null {
   if (times !== null && !scaled && (unit !== null || stacked > 0)) return null; // "5 m wide"
   // Multiplier words are multiplied through; one left over as the unit ("5K m", "5 million bn") is never dropped.
   if (scaled && unit !== null && _TIMES.has(timesName(unit))) return null;
-  // "10.000 \u20ac" is ten thousand to most who write it so.
-  if (_POINT_AND_THREE.fullmatch(number.group(0) as string) && !readBefore309(text)) return null;
+  // "10.000 \u20ac" is ten thousand to most who write it so, and "1.500 million" is fifteen hundred million to them.
+  if (_POINT_AND_THREE.fullmatch(number.group(0) as string) && (scaled || !readBefore309(text))) return null;
+  // A letter left as a unit ("5 M", "512B") is what it was before #309, so only in a spelling that was read then:
+  // "5,50 M" and "1 500 M" were not, and do not start to equal 5.5 and 1500 by a letter that may be a multiplier.
+  if (times !== null && !scaled && !readBefore309(text)) return null;
   const read = readNumber(number.group(0) as string, 0);
   if (read === null) return null;
   const names = [currency, unit].filter((x) => x !== null).map((x) => unitName(x));

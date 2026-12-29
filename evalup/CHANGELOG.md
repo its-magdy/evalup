@@ -55,13 +55,14 @@ says when a release bumps it.
     "512B", "1 cr", "5MM") multiplies only beside a currency and is otherwise
     the unit it was. "5 €", "USD 5", "₹500", "-$5", "($5)", "1.500,00" and
     "1 500" are read; "1.500" is 1.5 only in the spellings that were read
-    before, so "10.000 €" is not 10. A currency named on both sides must be
+    before, so "10.000 €" is not 10, and "1.500 million" is no number. A
+    currency named on both sides must be
     the same one; "$" is US dollars. Quoted `"007"` equals only "007" (an
     unquoted 7 still equals it), "0,125" is no longer 125, and whole numbers of
     17 digits and more are compared exactly.
   - **Arguments (`expect.args`):** `from_tool_result` finds 1500 in 1500.0 and
     before a full stop ("The total is 1500."), and an object whose keys come in
-    another order; it no longer finds 500 in "1,500". `true` equals "true" and
+    another order. `true` equals "true" and
     "True", and no longer 1; an unquoted 1500 equals "1500.00".
   - `short_number_entry` now warns on `must_not_contain` only, and an empty
     entry that reaches a run is `unscorable`.

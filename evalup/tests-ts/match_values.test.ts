@@ -158,7 +158,7 @@ describe("amounts", () => {
       [-1.5, "(1.500)"], [-1.5, "\u22121.500"], [-1, "-$1.000"], [1, "\u20b91.000"], [1.5, "1.500 M\u20ac"],
       // nor is it guessed to be the thousands
       [10000, "10.000 \u20ac"], [1000, "EUR 1.000"], [1500, "1.500"], [1000, "\u20ac1.000"], [1.5, "1,500 \u20ac"], [1.5, "\u20ac1,500"]]);
-    amounts("pass", [[1, "\u20ac1.000"], [1, "$1.000"], [1, "1.000 EUR"], [1.5, "1.500"], [-1.5, "-1.500"], [1.5, "1.500 kg"], [1.5e6, "1.500 million"],
+    amounts("pass", [[1, "\u20ac1.000"], [1, "$1.000"], [1, "1.000 EUR"], [1.5, "1.500"], [-1.5, "-1.500"], [1.5, "1.500 kg"], [1.5, "1.500 M"],
       // one reading only
       [1500, "1,500 \u20ac"], [1500, "EUR 1,500"], [1500, "1.500,00 \u20ac"], [0.125, "0.125 \u20ac"], [1.5, "1.5000 \u20ac"], [1.5, "1.50 \u20ac"], [1e7, "10.000.000 \u20ac"], [10000, "10,000 \u20ac"]]);
   });
@@ -172,6 +172,21 @@ describe("amounts", () => {
   test("two named currencies must be the same one", () => {
     amounts("pass", [["$5", "USD 5"], ["$5", "5 USD"], ["$5", "$5 USD"], ["\u20ac5", "5 EUR"], ["\u20ac5", "5 \u20ac"], ["CAD 5", "$5 CAD"], ["CAD 5", "CA$5"], ["USD 5", 5], ["USD 5", "5"]]);
     amounts("fail", [["USD 5", "EUR 5"], ["$5", "5 \u20ac"], ["$5", "CAD 5"], ["$5", "$5 CAD"], ["US$5", "CA$5"], ["\u00a55", "CNY 5"], ["$5", "5%"], ["5 kg", "5 \u20ac"]]);
+  });
+
+  test("\"1.500\" with a multiplier is no number: one and a half million, or fifteen hundred", () => {
+    amounts("fail", [[1.5, "1.500 million"], [1.5e6, "1.500 million"], [1.5e9, "1.500 million"], [1.5e6, "1.500M"], [1.5e9, "1.500M"], [1.5, "1.500M"],
+      [1.5e6, "$1.500 million"], [1.5e9, "$1.500 million"], [1.5e6, "1.500k"], [1500, "1.500k"], [1.5e6, "$1.500 M"]]);
+    // one reading each
+    amounts("pass", [[1.5e6, "1.5 million"], [1.5e9, "1,500 million"], [1.5e12, "1.500.000 million"], [1.5e9, "1.500,00 million"], [1.25e6, "1.2500 million"], [1.5e6, "1.50M"]]);
+    amounts("fail", [[1.5e6, "1,500 million"], [1500, "1,500 million"], [1.5, "1.5 million"]]);
+  });
+
+  test("a spelling that was not read before does not pass by taking a multiplier's letter for a unit", () => {
+    // "5.50 M" and "1500 M" equalled 5.5 and 1500 before #309 and still do. "5,50 M" and "1 500 M" were not read.
+    amounts("fail", [[5.5, "5,50 M"], [5.5e6, "5,50 M"], [5.5, "5,50 MM"], [5.5, "5,50 cr"], [1500, "1 500 M"], [1.5e9, "1 500 M"], [1500, "1,500B"], [1.5e12, "1,500B"],
+      [-5, "(5 M)"], [-5, "\u22125m"]]);
+    amounts("pass", [[5.5, "5.50 M"], [1500, "1500 M"], [5, "5 mm"], [-5, "-5m"], [5.5, "5,50 kg"], [1500, "1 500 kg"], [5.5e6, "$5,50 M"], [1.5e9, "\u20ac1 500 M"], [5.5e6, "5,50 million"]]);
   });
 
   test("two different currencies on one amount are no amount", () => {
@@ -245,17 +260,13 @@ describe("arguments", () => {
     await sourced(JSON.stringify("see report-7.pdf, v1500.0.1 and 1500.25"), { '"report-7"': "fail", "1500": "fail", "1500.25": "pass", '"report-7.pdf"': "pass" });
   });
 
-  test("a sourced number is not a piece of one written with thousands", async () => {
-    await sourced(JSON.stringify("total 1,500 USD of 150,000; then 500 more, and ids 8,12,375,9"), {
-      '"1,500"': "pass", '"150,000"': "pass", "500": "pass", "375": "pass",
-      "150": "fail", '"1,50"': "fail", '"000"': "fail",
-    });
-    await sourced(JSON.stringify("total 1,500 USD"), { "500": "fail", "1500": "fail" });
-    // In JSON a comma parts values, however the JSON is carried.
-    for (const result of ['{"ids": [101,102,103]}', JSON.stringify('{"ids":[101,102,103]}'), JSON.stringify([{ type: "text", text: '{"ids":[101,102,103]}' }])]) {
-      await sourced(result, { "102": "pass", "103": "pass", "104": "fail" });
-    }
-    await sourced(JSON.stringify([{ type: "text", text: '{"total":"1,500"}' }]), { "500": "fail", '"1,500"': "pass" });
+  test("a sourced number is found between commas, as it always was", async () => {
+    // A comma parts fields in CSV and in a list, so nothing here reads "123,456" as one number. That leaves 500 found
+    // in "1,500", as before #309.
+    await sourced(JSON.stringify("order_id,qty\n123,456\n124,250"), { "123": "pass", "456": "pass", "124": "pass", "250": "pass", "125": "fail", "455": "fail" });
+    await sourced(JSON.stringify("values=101,102,103. Also 400,500 and (500,600)"), { "102": "pass", "103": "pass", "500": "pass", "600": "pass", "104": "fail" });
+    await sourced(JSON.stringify("total 1,500 USD"), { "500": "pass", '"1,500"': "pass", "1500": "fail", "150": "fail" });
+    await sourced(JSON.stringify("total 1500 USD"), { "500": "fail", "150": "fail", "1500": "pass" });
   });
 
   test("the authorization check reads a record id as it did", async () => {

@@ -133,20 +133,25 @@ one of them does not fit a case, write the entry as a `/regex/`.
 - **`expect.result`** compares amounts. `5` equals "5 €", "USD 5", "$5.00" and
   "5 apples"; `-5` equals "-$5" and "($5)"; "1,500", "1 500", "1.500,00" and
   "₹1,00,000" are read. A unit on one side is ignored; on both sides it must
-  be the same, and "$" is US dollars. Two different currencies on one amount
-  ("USD 5 EUR") are no amount.
+  be the same, and "$" is US dollars. "USD 5 EUR" names two currencies and is
+  no amount; a symbol with another currency's code ("$5 EUR", "€5 USD") still
+  equals a bare `5`, as it always did, and no amount that names a currency.
   - **Multipliers**, the whole list. Always: the words hundred, thousand,
     million, billion, trillion, lakh, lac and crore, and "bn" and "mln".
     Welded to the number: "5k", "5K", "5M". Only beside a currency: every
     other spelling, that is a spaced k, K or M, the letters m, b, B, t and T,
     and mn, tn, cr and mm ("$5 M", "£5m", "₹1 cr", "$5MM", "$512B"). Without a
     currency those stay the units they may be, and `5` still equals "5 M",
-    "5m", "5MM", "512B" is 512 and "1 cr" is 1. Words one after another are
+    "5m", "5MM", "512B" is 512 and "1 cr" is 1; that holds for the spellings
+    read before ("5.50 M"), not for one that is new ("5,50 M" is no number).
+    Words one after another are
     multiplied through ("5 hundred thousand" is 500000); a multiplier left
     over as a unit ("5K bn") is no number. English and Indian words only.
   - **"1.500"** is 1.5, and so are "$1.500" and "1.500 EUR", as they always
     were. In a spelling evalup did not read before ("1.500 €", "EUR 1.500",
-    "(1.500)") it is not read at all, since there it is as likely 1500.
+    "(1.500)") it is not read at all, since there it is as likely 1500. Nor
+    is it read before a multiplier: "1.500 million" equals nothing, while
+    "1.5 million" is 1500000 and "1,500 million" 1500000000.
   - A quoted `"007"` is a code, equal only to "007"; an unquoted `7` equals
     "007" too.
 - **`expect.args`** compares by value or by text: `10` equals 10.0, "10" and
@@ -154,9 +159,8 @@ one of them does not fit a case, write the entry as a `/regex/`.
   and "True", never 1. A literal's quotes and dashes are compared as written,
   as a `json_schema` enum's are.
   `from_tool_result` finds a value as a whole token: 1500 in "1500.0" and in
-  "The total is 1500.", an object whose keys come in another order, but not
-  500 in "1,500". A compact list in plain text ("101,102,103") reads as one
-  number; in JSON it is three values.
+  "The total is 1500.", and an object whose keys come in another order. A
+  comma parts values ("123,456" in CSV), so 500 is also found in "1,500".
 
 ## Trajectory matching: subset by default
 

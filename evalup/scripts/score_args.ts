@@ -10,7 +10,6 @@ import {
   CALL_SCOPES,
   addVersionFlag,
   die,
-  foundIn,
   loadObject,
   loadTrajectory,
   nfc,
@@ -77,56 +76,13 @@ function holdsJson(result: JsonValue, value: JsonValue): boolean {
   }
 }
 
-// A number of digits and separators, and one written with a comma before each three digits. "8,12,375,9" is a list:
-// its commas do not all fall on a three.
-const NUMERIC: Pattern = compile(String.raw`-?[0-9][0-9.,]*`);
-const GROUPED: Pattern = compile(String.raw`(?<![0-9])(?<![0-9],)[1-9][0-9]{0,2}(?:,[0-9]{3})+(?![0-9]|,[0-9])`);
-
-/** Whether `token` is in `text`. `numeric`: not as a piece of a number written with thousands. */
-function tokenIn(token: Pattern, numeric: boolean, text: string): boolean {
-  let inside: Uint8Array | null = null; // 1 at each place strictly within a grouped number
-  for (const m of token.finditer(text)) {
-    if (!numeric) return true;
-    if (inside === null) {
-      inside = new Uint8Array(text.length + 1);
-      for (const g of GROUPED.finditer(text)) inside.fill(1, g.start() + 1, g.end());
-    }
-    if (!inside[m.start()] && !inside[m.end()]) return true;
-  }
-  return false;
-}
-
-/** JSON that a result holds as text (an MCP result does), written out again as a result is, with ", " between
- * values. */
-function jsonHeldAsText(result: JsonValue, out: string[] = []): string[] {
-  if (isList(result)) for (const x of result) jsonHeldAsText(x, out);
-  else if (isDict(result)) for (const x of result.values()) jsonHeldAsText(x, out);
-  else if (isStr(result) && ["[", "{"].includes(cpSlice(strip(result), 0, 1))) {
-    try {
-      const parsed = loads(result);
-      if (!isStr(parsed)) {
-        out.push(stringify(parsed));
-        jsonHeldAsText(parsed, out);
-      }
-    } catch {
-      // text that only starts like JSON, or is nested past the reader's limit
-    }
-  }
-  return out;
-}
-
-/** Whether a value written `needle`, matched by the pattern `core`, is in a prior result as a whole token. As found_in
- * (_common.ts) reads it, but for two things #309 found wrong for an argument's source: a value that ends a sentence
- * ("The total is 1500.") is found, and a number is not found as a piece of one written with thousands ("500" in
- * "1,500", "150" in "150,000"). found_in itself is the authorization check's too and stays as it is. */
-function sourcedIn(core: string, needle: string, results: readonly string[], values: readonly JsonValue[]): boolean {
+/** Whether a value matched by the pattern `core` is in a prior result as a whole token. As found_in (_common.ts) reads
+ * it, but for what #309 found wrong for an argument's source: a value that ends a sentence ("The total is 1500.") is
+ * found. A comma still parts values ("123,456" in CSV), so 500 is found in "1,500" as before. found_in itself is the
+ * authorization check's too and stays as it is. */
+function sourcedIn(core: string, results: readonly string[]): boolean {
   const token = compile(String.raw`(?<![\w.\-])(?:${core})(?![\w\-])(?!\.\w)`);
-  const numeric = NUMERIC.fullmatch(needle) !== null;
-  const within = (texts: readonly string[]): boolean => texts.some((t) => tokenIn(token, numeric, nfc(t)));
-  if (within(results)) return true;
-  // "[101,102,103]" in JSON held as text is three values, not a hundred million: where only the thousands reading
-  // hides a value found until now, the JSON is read as JSON.
-  return numeric && foundIn(needle, results) && within(values.flatMap((v) => jsonHeldAsText(v)));
+  return results.some((r) => token.search(nfc(r)) !== null);
 }
 
 /** check_call: `prior_count` is how many captured results precede this call and `prior_errors` how many earlier
@@ -185,7 +141,7 @@ function checkCall(
       if (cpLen(needle) < 3) {
         return ["unscorable", `value ${pyRepr(element)} too short to carry ` + "provenance signal"];
       }
-      let found = sourcedIn(escape(needle), needle, priorResults, priorValues);
+      let found = sourcedIn(escape(needle), priorResults);
       if (!found && (isDict(element) || isList(element))) {
         found = priorValues.some((v) => holdsJson(v, element));
       }
@@ -193,7 +149,7 @@ function checkCall(
       if (number !== null) {
         // 1500 is in a result that says 1500.0, and 12.5 in one that says 12.50 (#309).
         const spelled = escape(number) + (number.includes(".") ? "0*" : String.raw`(?:\.0+)?`);
-        found = sourcedIn(spelled, number, priorResults, priorValues);
+        found = sourcedIn(spelled, priorResults);
         if (found && cpLen(number) < 3) {
           return ["unscorable", `value ${pyRepr(element)} too short to carry ` + "provenance signal"];
         }
