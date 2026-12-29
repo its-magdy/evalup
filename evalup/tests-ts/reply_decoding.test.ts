@@ -114,7 +114,7 @@ describe("decodeReply", () => {
   const read = (bytes: Uint8Array, declared: string | null = null) => {
     const { text, why, note } = decodeReply(bytes, declared);
     return [why === null ? text : "UNREAD", note === null ? null
-      : `${note.declared}>${note.readAs}${note.replaced ? " replaced" : ""}${note.ambiguous === true ? " ambiguous" : ""}`];
+      : `${note.declared}>${note.readAs}${note.replaced ? " replaced" : ""}${note.ambiguous === true ? " ambiguous" : ""}${note.byBom === true ? " by its mark" : ""}`];
   };
 
   test("a declared charset is used for bytes that are not UTF-8, under each of its names", () => {
@@ -171,6 +171,14 @@ describe("decodeReply", () => {
     expect(read(Buffer.from([0xff, 0xfe, 0x00, 0xd8]))[1]).toBe("null>utf-8 replaced");
     expect(read(l1("ÿþ café"), "iso-8859-1")).toEqual(["ÿþ café", "iso-8859-1>windows-1252"]);
     expect(read(Buffer.from([0xff, 0xfe, 0x61]), "utf-16")[0]).toBe("UNREAD");
+    // An even count of other bytes after FF FE is UTF-16 too, and the mark wins: the note says the mark chose it,
+    // unless UTF-16 is what was declared.
+    const stray = Buffer.from([0xff, 0xfe, 0x63, 0x61, 0x66, 0x21]);
+    expect(read(stray)).toEqual(["慣Ⅶ", "null>utf-16le by its mark"]);
+    expect(read(l1("ÿþ café!"), "iso-8859-1")[1]).toBe("iso-8859-1>utf-16le by its mark");
+    expect(read(stray, "windows-1251")[1]).toBe("windows-1251>utf-16le by its mark");
+    expect(read(Buffer.concat([Buffer.from([0xfe, 0xff]), utf16be("ok")]), "utf-8")).toEqual(["ok", "utf-8>utf-16be by its mark"]);
+    for (const name of ["utf-16", "UTF-16LE", "utf_16", "utf16", "unicode", "ucs-2"]) expect([name, ...read(stray, name)]).toEqual([name, "慣Ⅶ", `${name}>utf-16le`]);
     for (const mark of [[0xff, 0xfe, 0, 0], [0, 0, 0xfe, 0xff]]) {
       for (const declared of [null, "utf-32", "utf-8", "iso-8859-1"]) {
         const got = decodeReply(Buffer.from([...mark, 0x61, 0, 0, 0]), declared);
@@ -504,6 +512,25 @@ describe("a run", () => {
     const wrong: Record<string, Said> = { a: [`${JSON_TYPE}; charset=iso-8859-1`, () => u8(CAFE)] };
     expect(await verdictsOf(wrong)).toEqual({ a: "pass" });
     expect(last.stderr.split("WARNING: a reply declares charset 'iso-8859-1', but its bytes are UTF-8").length).toBe(2);
+  });
+
+  test("warns once for each charset, and for UTF-16 that only a byte order mark named", async () => {
+    const thanks = Buffer.from([0xd0, 0xbb, 0xd0, 0xbb]);
+    const marked = Buffer.concat([Buffer.from([0xff, 0xfe]), utf16le("café")]);
+    const says: Record<string, Said> = { latin: ["text/plain; charset=iso-8859-1", () => u8("café")], gbk: ["text/plain; charset=gbk", () => thanks],
+      "latin again": ["text/plain; charset=ISO-8859-1", () => u8("café")], "gbk again": ["text/plain; charset=gbk", () => thanks],
+      "mark, none": ["text/plain", () => marked], "mark, none again": ["text/plain", () => marked], "mark, latin": ["text/plain; charset=latin1", () => marked],
+      "mark, declared": ["text/plain; charset=utf-16", () => marked], stray: ["text/plain", () => Buffer.from([0xff, 0xfe, 0x63, 0x61, 0x66, 0x21])] };
+    const wants = { gbk: { must_contain: ["лл"] }, "gbk again": { must_contain: ["лл"] }, stray: { must_contain: ["慣Ⅶ"] } };
+    expect(await verdictsOf(says, wants, asText)).toEqual(all(says, "pass"));
+    const times = (warning: string): number => last.stderr.split(warning).length - 1;
+    expect(["'iso-8859-1'", "'ISO-8859-1'", "'gbk'"].map((name) => times(`WARNING: a reply declares charset ${name}, but its bytes are UTF-8`))).toEqual([1, 1, 1]);
+    const byMark = ", but starts with a utf-16le byte order mark and what follows is utf-16le, so it was read as utf-16le";
+    expect(["no charset", "charset 'latin1'", "charset 'utf-16'"].map((said) => times(`WARNING: a reply declares ${said}${byMark}`))).toEqual([1, 1, 0]);
+    expect(times("WARNING")).toBe(5);
+    expect([5, 7, 8, 9].map((n) => dumps(at(response(n), "charset")))).toEqual(['{"declared": null, "read_as": "utf-16le", "by_bom": true}',
+      '{"declared": "latin1", "read_as": "utf-16le", "by_bom": true}', '{"declared": "utf-16", "read_as": "utf-16le"}',
+      '{"declared": null, "read_as": "utf-16le", "by_bom": true}']);
   });
 
   test("reads FF FE before bytes that are not UTF-16 as before, and does not read UTF-32", async () => {

@@ -63,7 +63,7 @@ function decodeAll(decoder: TextDecoder, bytes: Uint8Array): string | null {
 }
 
 /** How a reply's bytes were read when it is more than "as the UTF-8 they are", for response.json. */
-export type CharsetNote = { declared: string | null; readAs: string; replaced: boolean; ambiguous?: boolean };
+export type CharsetNote = { declared: string | null; readAs: string; replaced: boolean; ambiguous?: boolean; byBom?: boolean };
 
 /** A declared charset as evalup prints and records it: the characters a charset's name is written in, at most 40 of
  * them. The name is the app's own text, and goes where no app text may (the gate's report, a warning). */
@@ -104,7 +104,11 @@ export function decodeReply(bytes: Uint8Array, declared: string | null = null): 
   if (wide !== null) {
     // Only when the rest is UTF-16: FF FE before bytes that are not is no mark, and is read as it always was.
     const text = decodeAll(decoderOf(wide) as TextDecoder, bytes.subarray(2));
-    if (text !== null) return { text, why: null, note: { declared: shown, readAs: wide, replaced: false } };
+    // The mark wins over what is declared, as in a browser. When UTF-16 was not declared the note says the mark chose
+    // it (`by_bom`) and the run warns: two stray bytes before an even count of others read as UTF-16 too.
+    const said = declared === null ? "" : lower(declared).replaceAll("_", "-");
+    const told = ["utf-16", "utf16", "ucs-2", "unicode", "csunicode", "iso-10646-ucs-2"].some((name) => said.startsWith(name));
+    if (text !== null) return { text, why: null, note: { declared: shown, readAs: wide, replaced: false, ...(told ? {} : { byBom: true }) } };
   }
   const label = declared === null ? "utf-8" : lower(declared);
   if (label.startsWith("utf-8") || label.startsWith("utf8") || label.startsWith("utf_8")) return loose(bytes);
@@ -139,7 +143,8 @@ export function charsetRow(note: CharsetNote | null): [string, JsonValue][] {
   if (note === null) return [];
   return [["charset", new PyDict<JsonValue>([["declared", note.declared], ["read_as", note.readAs],
     ...(note.replaced ? [["bytes_replaced", true] as [string, JsonValue]] : []),
-    ...(note.ambiguous === true ? [["ambiguous", true] as [string, JsonValue]] : [])])]];
+    ...(note.ambiguous === true ? [["ambiguous", true] as [string, JsonValue]] : []),
+    ...(note.byBom === true ? [["by_bom", true] as [string, JsonValue]] : [])])]];
 }
 
 /** The body recorded for a reply decodeReply could not read: its text with U+FFFD in it, and why. Under a key of its

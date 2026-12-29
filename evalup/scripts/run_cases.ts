@@ -2321,8 +2321,11 @@ export class Runner {
   unsettled = false;
   /** The warning on bytes read as U+FFFD, given once. */
   saidReplaced = false;
-  /** The warning on UTF-8 bytes under a declared charset that reads them as other text, given once. */
-  saidAmbiguous = false;
+  /** The declared charsets ("" for none) already warned about: UTF-8 bytes under one that reads them as other text,
+   * and UTF-16 chosen by a byte order mark under one that is not UTF-16. Once each; the name is the app's, so the
+   * count is bounded. */
+  saidAmbiguous = new Set<string>();
+  saidByBom = new Set<string>();
   /** The warning on a reply that could not be decoded, given once. */
   saidUndecoded = false;
   traceState: TraceState;
@@ -3550,12 +3553,26 @@ export class Runner {
             "U+FFFD (`charset` in its response.json): a check on that text can be wrong either way. Have the app send " +
             "UTF-8, or name its charset in Content-Type. Said once\n");
         }
-        if (get(charset as Dict, "ambiguous") === true && !this.saidAmbiguous) {
-          this.saidAmbiguous = true;
-          const declared = pyRepr(get(charset as Dict, "declared"));
+        const name = get(charset as Dict, "declared");
+        const first = (said: Set<string>): boolean => {
+          const key = isStr(name) ? name : "";
+          if (said.has(key) || said.size >= 8) return false;
+          said.add(key);
+          return true;
+        };
+        if (get(charset as Dict, "by_bom") === true && first(this.saidByBom)) {
+          const readAs = pyStr(get(charset as Dict, "read_as"));
+          writeStderr(`WARNING: a reply declares ${isStr(name) ? `charset ${pyRepr(name)}` : "no charset"}, but starts with a ` +
+            `${readAs} byte order mark and what follows is ${readAs}, so it was read as ${readAs} (\`charset\` in its ` +
+            "response.json). If those two bytes were not a mark, a check on this reply can be wrong either way. Have the " +
+            "app send UTF-8, and declare it. Said once for this charset\n");
+        }
+        if (get(charset as Dict, "ambiguous") === true && first(this.saidAmbiguous)) {
+          const declared = pyRepr(name);
           writeStderr(`WARNING: a reply declares charset ${declared}, but its bytes are UTF-8, so it was read as UTF-8 ` +
             `(\`charset\` in its response.json). Read as ${declared} the same bytes are other text: if that is what the ` +
-            "app sent, a check on this reply can be wrong either way. Have the app send UTF-8, and declare it. Said once\n");
+            "app sent, a check on this reply can be wrong either way. Have the app send UTF-8, and declare it. Said once for " +
+            "this charset\n");
         }
       }
     }
