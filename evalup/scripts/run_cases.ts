@@ -3291,11 +3291,11 @@ export class Runner {
   }
 
   /** collect_trace: copy this case's trace out of the store (oneTrace) and say whether it joined. A lone request
-   * (k = 1, or a conversation's turn) waits for its own trace up to max_wait_s, as settleStore does for k; a failed
-   * call (`answered` false) may never export one, so it waits only for a quiet store. A trace seen changing inside
-   * the last quiet window is collected too, and `changing` says why it cannot pass a case (#336). */
+   * (k = 1, or a conversation's turn) waits for its own trace up to max_wait_s, as settleStore does for k. A failed
+   * call never gets here (failedCallTrace). A trace seen changing inside the last quiet window is collected too, and
+   * `changing` says why it cannot pass a case (#336). */
   async collectTrace(caseDir: string, traceId: unknown, body: unknown = null, settled: Obj | null = null,
-    answered = true): Promise<[boolean, string | null]> {
+  ): Promise<[boolean, string | null]> {
     this.unsettled = false;
     this.changing = null;
     if (pyEq(this.traceState.get("source"), RESPONSE_TRACE_SOURCE)) {
@@ -3308,20 +3308,20 @@ export class Runner {
         pyRepr(this.traceState.get("correlation"))];
     }
     const tid = traceId as string;
-    const quiet = settled === null ? await this.waitForQuiescence(location, answered ? [tid] : []) : truthy(settled.get("quiet"));
+    const quiet = settled === null ? await this.waitForQuiescence(location, [tid]) : truthy(settled.get("quiet"));
     if (pyEq(this.traceState.get("source"), JAEGER_TRACE_SOURCE)) {
-      return this.traceFromJaeger(caseDir, location, tid, quiet, shown, answered);
+      return this.traceFromJaeger(caseDir, location, tid, quiet, shown);
     }
     // The text the wait judged, so what is scored is what was seen still. With none (the shared wait failed), read now.
     const spans = this.storeRead?.text ?? this.storeText(location);
-    if (answered && !this.watched.has(tid)) this.observe(tid, ownSpansKey(spans, tid), timeTime());
+    if (!this.watched.has(tid)) this.observe(tid, ownSpansKey(spans, tid), timeTime());
     // A span of the trace itself, as the wait counts one: a span link or a log record naming the id is not the trace.
-    const own = answered ? this.watched.get(tid)?.key ?? null : ownSpansKey(spans, tid);
+    const own = this.watched.get(tid)?.key ?? null;
     if (own === null) {
       return [false, `trace ${tid} not in ${pyStr(shown)} after ${quiet ? "quiescence" : "max_wait_s"}` +
         (spans.includes(tid) ? `: ${MENTION_ONLY}` : "")];
     }
-    if (answered) this.noteStanding(tid, shown);
+    this.noteStanding(tid, shown);
     atomicWrite(osPath.join(caseDir, "trace.json"), oneTrace(spans, tid) ?? spans);
     return [true, null];
   }
@@ -3335,7 +3335,7 @@ export class Runner {
 
   /** trace_from_jaeger: traces.source: jaeger. This trace alone, by its id. */
   async traceFromJaeger(caseDir: string, location: string, traceId: string, quiet: boolean, shown: unknown,
-    answered = true): Promise<[boolean, string | null]> {
+  ): Promise<[boolean, string | null]> {
     let spans: JsonValue[];
     try {
       spans = await jaegerFetch(location, traceId);
@@ -3346,14 +3346,14 @@ export class Runner {
     const count = _jaeger.spanCount(spans);
     // A trace that settled is scored as read. One that had not is looked at once more: a span that landed since the
     // last poll has no quiet behind it.
-    if (answered && this.traceStanding(traceId) !== "settled") {
+    if (this.traceStanding(traceId) !== "settled") {
       this.observe(traceId, count > 0 ? String(count) : null, timeTime());
     }
     if (!count) {
       return [false, `trace ${traceId} not in ${pyStr(shown)} after ${quiet ? "quiescence" : "max_wait_s"}` +
         this.lastStoreError()];
     }
-    if (answered) this.noteStanding(traceId, shown);
+    this.noteStanding(traceId, shown);
     atomicWriteJson(osPath.join(caseDir, "trace.json"), wellFormed(_jaeger.tracesData(spans)));
     return [true, null];
   }
@@ -3697,7 +3697,8 @@ export class Runner {
     const layers = await this.scoreLayers(turnCase, record, null, scratch, expectPath, traceCollected, traceReason);
     const scored = new PyDict<unknown>([
       ["turn", turn], ["record", record], ["scratch", scratch], ["expect", expect], ["layers", layers],
-      ["trace_collected", traceCollected], ["trace_reason", traceReason ?? get(record, "trace_changing") ?? null],
+      ["trace_collected", traceCollected],
+      ["trace_reason", traceReason ?? this.failedCallTrace(record) ?? get(record, "trace_changing") ?? null],
     ]);
     if (shared) {
       scored.set("trace_reason", shared);
@@ -4218,7 +4219,7 @@ export class Runner {
     if (wantsTrace && truthy(this.traceState.get("collected"))) {
       try {
         [traceCollected, traceReason] = await this.collectTrace(
-          scratch, sub(response, "trace_id"), sub(response, "body"), settled, !truthy(sub(record, "error")));
+          scratch, sub(response, "trace_id"), sub(response, "body"), settled);
       } catch (e) {
         // A trace evalup fails to read is a trace it does not have: the answer is still scored (#306).
         if (endsTheRun(e)) throw e;
@@ -4239,12 +4240,10 @@ export class Runner {
    * trace id is not its own (SS7); then it reads no trace, as a conversation turn sharing one does. */
   async scoredAttempt(case_: Dict, record: Obj, expectPath: string, skip: string | null, scratches: string[],
     settled: Obj | null = null, shared: string | null = null): Promise<Obj> {
-    // A failed call's tool calls are not a trace: no layer reads them, and a collected trace owes a trajectory.json.
-    const failed = sub(record, "error") === EXEC_ERROR_REPLY;
+    const failed = this.failedCallTrace(record);
     const [scratch, traceCollected, reason] = await this.scratchFor(
-      record, scratches, !skip && !shared && !failed, null, settled);
-    const traceReason = failed && truthy(this.traceState.get("collected"))
-      ? `${EXEC_ERROR_REPLY}; any tool calls it listed are in response.json's body` : reason;
+      record, scratches, !skip && !shared && failed === null, null, settled);
+    const traceReason = failed ?? reason;
     const layers = await this.scoreLayers(case_, record, skip, scratch, expectPath, traceCollected,
       traceReason || shared);
     const attempt = new PyDict<unknown>([
@@ -4257,6 +4256,16 @@ export class Runner {
       Runner.unscorableTraceLayers(attempt, shared);
     }
     return attempt;
+  }
+
+  /** Why a failed call reads no trace, or null for a call that answered or a run that collects none. No layer scores
+   * a failed call, and a collected trace owes a trajectory.json no failed call gets (SS9(b)): copying its trace made
+   * the run incomplete, exit 6. */
+  failedCallTrace(record: Obj): string | null {
+    const error = sub(record, "error");
+    if (!truthy(error) || !truthy(this.traceState.get("collected"))) return null;
+    return error === EXEC_ERROR_REPLY ? `${EXEC_ERROR_REPLY}; any tool calls it listed are in response.json's body`
+      : `the app call failed (${pyStr(error)}), so its trace was not read`;
   }
 
   /** shared_trace_reasons: SS7 (#195): per repeat, why its trace id is not its own, or null.

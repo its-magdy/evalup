@@ -178,8 +178,10 @@ says when a release bumps it.
   - **The order, for one repeat or turn:** a failed call is `infra_error`; a
     trace that is missing or unreadable is `infra_incomplete`, even beside a
     fail (unchanged); then any `fail` stands; then a changing trace makes
-    what is left `infra_incomplete`; only then `pass`. Repeats and turns fold
-    as before.
+    what is left `infra_incomplete`; only then `pass`. A scorer `error` beside
+    a clean changing trace is `infra_incomplete`; beside a `fail` it is
+    `unscored`, as a scorer error always was. Repeats and turns fold as
+    before.
   - **`otlp-file` watches the trace, not the file.** A store other traffic
     writes to never went quiet, so every case waited the whole `max_wait_s`
     and was flagged. Such a case is now read as soon as its own spans have
@@ -212,6 +214,14 @@ says when a release bumps it.
   repeat is flagged as a 5xx is, under the same names (`repeated_5xx` with
   `status: 408`, and the `gate` line, which now reads "the same 5xx or 408"):
   it may be the app's own. Every other 4xx is still the app's answer.
+- **A call that fails on every attempt reads no trace.** When the failed
+  call had a trace (in the store, or tool calls in its reply with `source:
+  response`), the runner copied it and never normalized it, so one such case
+  (a 5xx before, a 408 now) left the run `incomplete`, exit 6, and `--verify`
+  refused the directory. Now, whatever `traces.source`, the case is
+  `infra_error` as before, its `trace.collected` is false with the reason,
+  no `trace.json` is kept, and its `loops` row is `n/a`. A failed turn
+  already read none; it now gives the reason too.
 - **An `environment.kind`, `tools` or `side_effects` evalup does not know is
   refused** (#369). The never-live protection reads exact text, so `kind:
   production` or `Live-prod`, `side_effects: never_live`, `tools:` written as a

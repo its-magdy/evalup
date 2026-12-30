@@ -7,7 +7,7 @@
 // collector -> Jaeger path does.
 import { beforeEach, describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { basename, join } from "node:path";
 
@@ -20,7 +20,7 @@ import {
 } from "./support/assert.ts";
 import { type RunResult, cli, run } from "./support/proc.ts";
 import {
-  FakeApp, type FakeReply, type RunnerFixture, makeCase, makePlan, otlp, pd, runnerFixture, span,
+  FakeApp, type FakeReply, RUNNER, type RunnerFixture, makeCase, makePlan, otlp, pd, runnerFixture, span,
 } from "./support/runner.ts";
 
 describe("TestJaegerParse", () => {
@@ -148,6 +148,8 @@ interface JaegerCase {
   fx: RunnerFixture;
   readonly jaeger: StubJaeger;
   readonly sent: [string, string][];
+  /** The status every case call answers with; 200 unless a test sets it. */
+  status: number;
   jaegerPlan(opts?: { k?: number; location?: string | null; maxWaitS?: number }): PyDict<unknown>;
 }
 
@@ -163,11 +165,12 @@ function jaegerCase(): JaegerCase {
       spans.push(span(traceId, "aaaaaaaaaaaaaaa2", "execute_tool", tool));
     }
     (jaeger as StubJaeger).export(traceId, spans);
-    return [200, pd({ message: "ok" }), { traceparent: `00-${traceId}-00f067aa0ba902b7-01` }];
+    return [path === "/health" ? 200 : jc.status, pd({ message: "ok" }), { traceparent: `00-${traceId}-00f067aa0ba902b7-01` }];
   };
   const fx = runnerFixture(responder);
   const jc: JaegerCase = {
     fx,
+    status: 200,
     get jaeger() {
       if (jaeger === null) throw new Error("no jaeger outside a test");
       return jaeger;
@@ -195,6 +198,7 @@ function jaegerCase(): JaegerCase {
     const j = await StubJaeger.start();
     jaeger = j;
     sent = [];
+    jc.status = 200;
     fx.addCleanup(() => j.close());
   });
   return jc;
@@ -227,6 +231,23 @@ describe("TestJaegerRun", () => {
       });
     const verdict = fx.read("cases", "c-0001", "verdict.json");
     assertEqual((getIn(verdict, "repeats") as JsonValue[]).map((r) => getIn(r, "verdict")), ["pass", "fail", "pass"]);
+  });
+
+  test("test_a_call_that_failed_every_attempt_reads_no_trace_from_jaeger", async () => {
+    // The failed call's trace is in Jaeger. Copied without a trajectory.json it made the run incomplete, exit 6.
+    await subTests((c: [number, number]) => `status=${c[0]} k=${c[1]}`,
+      [[408, 1], [500, 1], [408, 3]] as [number, number][], async ([status, k]) => {
+        jc.status = status;
+        rmSync(fx.outDir(), { recursive: true, force: true });
+        const [rc, , proc] = await fx.invoke(jc.jaegerPlan({ k }));
+        assertEqual(rc, 0, proc.stdout + proc.stderr);
+        const verdict = fx.read("cases", "c-0001", "verdict.json");
+        assertEqual([getIn(verdict, "verdict"), getIn(verdict, "trace", "collected")], ["infra_error", false]);
+        assertIn(`the app call failed (HTTP ${status}), so its trace was not read`, getIn(verdict, "trace", "reason"));
+        assertFalse(existsSync(join(fx.outDir(), "cases", "c-0001", "trace.json")));
+        const checked = await run([...cli(RUNNER), "--verify", fx.outDir()]);
+        assertEqual(checked.code, 0, checked.stdout + checked.stderr);
+      });
   });
 
   test("test_a_mixed_trace_from_jaeger_never_passes_a_forbidden_tool", async () => {

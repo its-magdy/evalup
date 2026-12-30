@@ -1370,7 +1370,9 @@ describe("TestOneWaitPerCase", () => {
   // on its own trace id. Each send exports its spans late (as a real exporter does) and names a different tool, so a
   // repeat scored on another's trace would show.
   const TOOLS = ["list_invoices", "delete_invoice", "list_invoices"];
-  const DEFAULTS = { QUIET_MS: 1500, exportDelayS: 0.2, loseCaseTraces: false, failCases: false };
+  // failCases fails every case call with failStatus; failFirst fails only that many, counted from the first.
+  const DEFAULTS = { QUIET_MS: 1500, exportDelayS: 0.2, loseCaseTraces: false, failCases: false, failStatus: 500,
+    failFirst: 0 };
   const cls = { ...DEFAULTS };
   let sent: [number, string, string][] = [];
   let spansPath = "";
@@ -1383,8 +1385,10 @@ describe("TestOneWaitPerCase", () => {
       spans.push(span(traceId, "aaaaaaaaaaaaaaa2", "execute_tool", tool));
     }
     if (path === "/health" || !cls.loseCaseTraces) exportLater(spansPath, dumps(otlp(spans)), cls.exportDelayS);
-    return [path !== "/health" && cls.failCases ? 500 : 200, pd({ message: "ok" }),
-      { traceparent: `00-${traceId}-00f067aa0ba902b7-01` }];
+    const failed = path !== "/health" && (cls.failCases || sent.length <= cls.failFirst);
+    // A failing app lists its call in the body too, for a `traces.source: response` run; a store-read run ignores it.
+    const body = failed ? pd({ message: "ok", tool_calls: [{ name: "list_invoices", arguments: "{}" }] }) : pd({ message: "ok" });
+    return [failed ? cls.failStatus : 200, body, { traceparent: `00-${traceId}-00f067aa0ba902b7-01` }];
   });
 
   /** set_class: change the class's values for this test only. */
@@ -1585,6 +1589,91 @@ describe("TestOneWaitPerCase", () => {
     assertEqual(rc, 0, proc.stdout + proc.stderr);
     assertLess(Date.now() / 1000 - started, 15);
     assertEqual(getIn(fx.read("cases", "c-0001", "verdict.json"), "verdict"), "infra_error");
+  });
+
+  test("test_a_call_that_failed_every_attempt_reads_no_trace_and_the_run_is_whole", async () => {
+    // A 5xx or a 408 (#327) on every attempt, with the call's trace in the store. The trace was copied and never
+    // normalized, so the case claimed a collected trace without its trajectory.json: the run was `incomplete`, exit 6,
+    // and --verify refused the directory. A failed call reads no trace, as a failed turn reads none.
+    // The same for a trace built from the reply's own tool calls (`source: response`).
+    await subTests((c: [number, number, string]) => `status=${c[0]} k=${c[1]} source=${c[2]}`,
+      [[500, 1, "otlp-file"], [408, 1, "otlp-file"], [500, 3, "otlp-file"], [408, 3, "otlp-file"],
+        [408, 1, "response"], [500, 3, "response"]] as [number, number, string][], async ([status, k, source]) => {
+        setClass({ QUIET_MS: 300, exportDelayS: -1, failCases: true, failStatus: status });
+        sent = [];
+        writeFileSync(spansPath, "");
+        rmSync(fx.outDir(), { recursive: true, force: true });
+        const planOf = (): Plan => {
+          const plan = tracedPlan(k, 5);
+          if (source === "response") setIn(plan, "adapter", "traces", { source: "response" });
+          return plan;
+        };
+        const [rc, , proc] = await fx.invoke(planOf());
+        assertEqual(rc, 0, proc.stdout + proc.stderr);
+        const verdict = fx.read("cases", "c-0001", "verdict.json");
+        assertEqual(getIn(verdict, "verdict"), "infra_error");
+        assertEqual(getIn(verdict, "repeated_5xx"), { status, attempts: 2 * k });
+        for (const name of ["http", "trajectory"]) {
+          assertEqual(getIn(verdict, "layers", name, "verdict"), "infra_error", name);
+        }
+        // As when the failed call exported no trace: loops applies only to a trace that was read.
+        assertEqual(getIn(verdict, "layers", "loops", "verdict"), "n/a");
+        assertEqual([getIn(verdict, "trace", "expected"), getIn(verdict, "trace", "collected")], [true, false]);
+        assertIn(`the app call failed (HTTP ${status}), so its trace was not read`, getIn(verdict, "trace", "reason"));
+        for (const name of ["trace.json", "trajectory.json"]) {
+          assertFalse(existsSync(join(fx.outDir(), "cases", "c-0001", name)), name);
+        }
+        const results = fx.read("results.json");
+        assertEqual(getIn(results, "summary", "status"), "ok");
+        assertEqual([getIn(results, "summary", "infra_errors"), getIn(results, "summary", "passes"),
+          getIn(results, "summary", "failures")], [1, 0, 0]);
+        const [code, , checked] = await verify(fx.outDir());
+        assertEqual(code, 0, checked.stdout + checked.stderr);
+        const gate = await run([...cli(join(SCRIPTS, "gate.ts")), fx.outDir()]);
+        assertEqual(gate.code, 1, gate.stdout + gate.stderr);
+        assertIn("1 infra case(s) got the same 5xx or 408 on every attempt", gate.stdout);
+        // The other readers of a run directory take it too.
+        const wait = await run([...cli(join(SCRIPTS, "wait_run.ts")), fx.outDir(), "--timeout-s", "30"]);
+        assertEqual([wait.code, getIn(loads(wait.stdout), "status")], [0, "ok"], wait.stdout + wait.stderr);
+        const history = await run([...cli(join(SCRIPTS, "run_history.ts")), join(fx.state, "reports")]);
+        assertEqual(history.code, 0, history.stdout + history.stderr);
+        const [resumed, , again] = await fx.invoke(planOf(), { extraArgv: ["--resume"] });
+        assertEqual(resumed, 0, again.stdout + again.stderr);
+        assertEqual(getIn(fx.read("cases", "c-0001", "verdict.json"), "verdict"), "infra_error");
+        assertEqual((await verify(fx.outDir()))[0], 0);
+      });
+  });
+
+  test("test_one_failed_repeat_of_k_leaves_the_others_scored_on_their_traces", async () => {
+    // Repeat 1 fails both its attempts; repeats 2 and 3 answer and are scored on their own traces.
+    setClass({ QUIET_MS: 300, exportDelayS: -1, failFirst: 2, failStatus: 408 });
+    const [rc, , proc] = await fx.invoke(tracedPlan(3, 5));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual((getIn(verdict, "repeats") as JsonValue[]).map((r) => getIn(r, "verdict")), ["infra_error", "pass", "pass"]);
+    const first = join(fx.outDir(), "cases", "c-0001", "repeats", "1");
+    assertFalse(existsSync(join(first, "trace.json")));
+    const [code, , checked] = await verify(fx.outDir());
+    assertEqual(code, 0, checked.stdout + checked.stderr);
+  });
+
+  test("test_a_408_that_answers_on_a_later_attempt_is_scored_on_its_settled_trace", async () => {
+    await subTests("status", [408, 500], async (status) => {
+      setClass({ QUIET_MS: 300, exportDelayS: -1, failFirst: 1, failStatus: status });
+      sent = [];
+      writeFileSync(spansPath, "");
+      rmSync(fx.outDir(), { recursive: true, force: true });
+      const [rc, , proc] = await fx.invoke(tracedPlan(1, 5));
+      assertEqual(rc, 0, proc.stdout + proc.stderr);
+      const verdict = fx.read("cases", "c-0001", "verdict.json");
+      // The second call names delete_invoice, the forbidden tool: its own trace is what is scored.
+      assertEqual([getIn(verdict, "verdict"), getIn(verdict, "layers", "trajectory", "verdict")], ["fail", "fail"]);
+      assertEqual([getIn(verdict, "trace", "collected"), getIn(verdict, "trace", "unsettled")], [true, false]);
+      assertEqual(getIn(fx.read("cases", "c-0001", "response.json"), "attempts"), 2);
+      assertTrue(isFile(join(fx.outDir(), "cases", "c-0001", "trajectory.json")));
+      const [code, , checked] = await verify(fx.outDir());
+      assertEqual(code, 0, checked.stdout + checked.stderr);
+    });
   });
 
   test("test_the_default_quiet_window_outlasts_the_sdk_batch_delay", async () => {
