@@ -74,21 +74,16 @@ tools:
 # ADAPTER's invocation.conversation (adapter-contract.md).
 
 record_id_pattern: "INV-[0-9]+"  # regex for the app's record ids.
-                                 # Passed by run to `score_authz.ts --id-pattern`.
-                                 # Omit only if the default `letters[-_]digits`
-                                 # recognizer already matches; UUID/integer-keyed
-                                 # apps MUST set it or their authz
-                                 # `allowed_record_ids` checks score `unscorable`.
-                                 # The pattern scans captured TOOL RESULTS (not
-                                 # the answer); every match counts as a record
-                                 # id, and it must also match each allowed id
-                                 # on its own (score_authz.ts exits 2
-                                 # otherwise). Plain integers with no prefix
-                                 # have no such pattern -- `\d+` turns every
-                                 # count and total into a "leak" -- so leave it
-                                 # unset: allowed_record_ids then stays
-                                 # unscorable, and forbidden_record_ids (an
-                                 # exact match, no pattern) still scores.
+  # Passed by run to `score_authz.ts --id-pattern`. Omit only if the default `letters[-_]digits`
+  # recognizer already matches; UUID/integer-keyed apps MUST set it or their authz
+  # `allowed_record_ids` checks score `unscorable`. The pattern scans captured TOOL RESULTS (not
+  # the answer); every match counts as a record id, and it must also match each allowed id
+  # on its own (score_authz.ts exits 2 otherwise). Plain integers with no prefix
+  # have no such pattern -- `\d+` turns every count and total into a "leak" -- so leave it
+  # unset: allowed_record_ids then stays unscorable, and forbidden_record_ids (an
+  # exact match, no pattern) still scores.
+
+# loop_limits: {repeat_threshold: 3, call_budget: 15}   # optional; unset, `loops` reports and fails nothing
 
 oracle:                           # ground-truth capability for the execution layer
   available: true | false
@@ -124,18 +119,12 @@ capability_matrix:               # which eval layers apply and what blocks them
                                        # not skip conversations).
   state:           { enabled: false, blocked_by: "reserved: no state-diff scorer in the harness. NOT fixable from the adapter -- run_cases.ts never invokes environment.seed/.reset/.snapshot_state, so expect.state scores nothing and a state-only case is a validator ERROR" }
   cost_latency:    { enabled: true }
-                                       # run-level, NOT a per-case layer: no row in
-                                       # runner-contract.md §5's table and none in
-                                       # LAYER_ORDER, so no case gets a cost verdict
-                                       # (that would need a per-case budget nothing
-                                       # declares). `true` asserts the traces carry
-                                       # gen_ai.usage.* + gen_ai.request.model, so
-                                       # scripts/score_cost.ts can price a finished
-                                       # run against a DECLARED price table. Forced
-                                       # off in effect on a trace-less run: no
-                                       # trajectory.json means no token count at all.
-                                       # Latency needs no trace and is always there.
-                                       # TTFT is RESERVED; cached tokens: score_cost.ts.
+    # run-level, NOT a per-case layer: no row in runner-contract.md §5's table and none in
+    # LAYER_ORDER, so no case gets a cost verdict (that would need a per-case budget nothing
+    # declares). `true` asserts the traces carry gen_ai.usage.* + gen_ai.request.model, so
+    # scripts/score_cost.ts can price a finished run against a DECLARED price table. Forced
+    # off in effect on a trace-less run: no trajectory.json means no token count at all.
+    # Latency needs no trace and is always there. TTFT is RESERVED; cached tokens: score_cost.ts.
   execution:       { enabled: false, blocked_by: "no oracle configured (see oracle: above) + no case carries expect.result (scalar/rows)" }
   authz:           { enabled: true, blocked_by: "partial: no identity/persona config; the id-leak checks need tool-result capture and a matching record_id_pattern (forbidden_tools needs neither)" }
                                        # Scored from the tool-call log + returned record

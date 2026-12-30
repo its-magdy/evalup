@@ -281,3 +281,9 @@ the Python it was ported from). None of them changes a score.
     `checks.partly_unread_tools_note`, and a run `trace.tools_partly_unread`
     in `verdict.json`, `summary.partly_unread_tools` in `results.json` and a
     WARNING; no verdict changes.
+40. **The loop check** (#308). `detect-loops` with no flag is `pass` and
+    lists what it found at 3 and 15 under `report_only`; Python failed on it.
+    A limit set (`--repeat-threshold`, `--call-budget`; in a run, profile.yaml's
+    `loop_limits`) fails as Python did. Calls whose `args` are null or
+    unparsed are in no identical group or argument set, and are counted in
+    `args_unknown`; Python read them as identical calls with no arguments.

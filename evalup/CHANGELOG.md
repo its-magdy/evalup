@@ -85,8 +85,8 @@ says when a release bumps it.
   - **`rule-report`** gives, for a criterion that came back `unknown`, the
     judge pass's own reason (`not_counted` or `check_failed`) where it said
     "the judge said unknown". Runs judged earlier read the same way.
-- **`scoring_version` is 4**: five fixes below change verdicts (#296, #334, #310,
-  #336, and HTTP 408 from #327), and the answer, amount and argument checks accepted wrong values and
+- **`scoring_version` is 4**: six fixes below change verdicts (#296, #334, #310,
+  #336, HTTP 408 from #327, and #308), and the answer, amount and argument checks accepted wrong values and
   rejected right ones (#309; the last five items of this list).
   - **Everyone with a pinned baseline**, whatever the app: run `regression`
     without a baseline, then `evalup pin-baseline reports/<run-id>`. Runs of
@@ -222,6 +222,36 @@ says when a release bumps it.
   `infra_error` as before, its `trace.collected` is false with the reason,
   no `trace.json` is kept, and its `loops` row is `n/a`. A failed turn
   already read none; it now gives the reason too.
+- **The loop check fails a case only against a limit you set** (#308). It ran
+  on every case with a trace and failed it at limits nobody chose, written
+  only in the runner contract: 3 identical tool calls, 6 different argument
+  sets on one tool, or a 16th call. A case whose answer was right failed for
+  six different searches, and for three calls to one tool when the trace
+  carried no arguments.
+  - **No limit set, the default:** the check still runs and its `loops` row
+    is `pass`. What it found at those same limits is listed in the row under
+    `report_only`, counted in `summary.loops_report_only`, and named in a
+    note when the run ends. **A case that failed only on the loop check now
+    passes**, a real runaway loop included: set a limit to keep failing it.
+  - **To set one**, in `profile.yaml`, either key or both:
+    `loop_limits: { repeat_threshold: 3, call_budget: 15 }`. A limit written
+    there fails a case as before, at 3 and 15 too, whatever its answer.
+    `repeat_threshold` is the identical calls that fail, and twice it the
+    different argument sets on one tool; `call_budget` the most calls
+    allowed. Convert and plan again. A plan's `scoring.repeat_threshold` and
+    `scoring.call_budget` are now `null` unless set, and one below 2 or 1
+    stops the run (exit 2) where every case's row was an `error`.
+  - **Arguments the trace does not carry are unknown, not identical.** A call
+    with no arguments recorded (`args` absent or null: a tracer that does not
+    capture them, a response that lists only names), or with argument JSON
+    that cannot be parsed, joins no group of identical calls and adds no
+    different argument set, with or without a limit; the row counts such
+    calls in `args_unknown`. **The limit:** for those calls only
+    `call_budget` can catch a loop. `{}` or an empty string is still a call
+    with no arguments, so three of those to one tool are identical.
+  - `evalup detect-loops` run by hand: with neither flag its verdict is
+    `pass`; `--repeat-threshold` and `--call-budget` each fail what they
+    measure. `findings` now holds only what failed.
 - **An `environment.kind`, `tools` or `side_effects` evalup does not know is
   refused** (#369). The never-live protection reads exact text, so `kind:
   production` or `Live-prod`, `side_effects: never_live`, `tools:` written as a

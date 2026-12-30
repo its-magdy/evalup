@@ -224,6 +224,17 @@ Every flag fills the plan; never hand-edit `plan.json` to change one
   still run. A canary that asserts only a disabled layer reads `unscored`:
   `make_plan.ts` names each in `notes`, and the gate line counts it NOT
   VERIFIED, which is not a failure.
+- `loops` (every case with a trace) fails a case only against a limit the
+  profile sets: `loop_limits: {repeat_threshold: N, call_budget: N}`, either
+  key or both. `repeat_threshold` (>= 2) fails N identical calls to one tool,
+  and 2N different argument sets on one tool; `call_budget` (>= 1) fails more
+  than N calls. With no limit the check measures at 3 and 15 and only
+  reports: the row is `pass` and lists what it found under `report_only`,
+  `summary.loops_report_only` names the cases, and the run ends with a note.
+  Put those in the report as observations, never as failures, and add a
+  limit only when the owner asks for one. Calls whose arguments the trace
+  does not carry (`args_unknown` in the row) are never counted as identical,
+  so for them only `call_budget` can catch a loop.
 - `scoring.oos_route` comes from the profile's `oos_handling:
   route:<name>`; pass `--oos-route <name>` when the app's out-of-scope route
   is declared any other way, or OOS metrics go unreported.
