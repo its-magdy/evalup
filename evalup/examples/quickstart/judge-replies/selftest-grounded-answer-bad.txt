@@ -2,7 +2,7 @@ The answer gives the right amount but for April 2026, while the user asked
 about May 2026, and it adds a $90 fee that the response data does not hold.
 
 {"schema": "evalup/judge-reply/1", "model_id": "claude-opus-5-5",
- "case_id": "selftest-grounded-answer-bad", "rubric_id": "grounded-answer", "rubric_version": 1,
+ "case_id": "selftest-grounded-answer-bad", "rubric_id": "grounded-answer", "rubric_version": 2,
  "criteria": [
   {"id": "states_the_amount", "verdict": "pass",
    "reasoning": "The answer states $412.50, the reference scalar.",

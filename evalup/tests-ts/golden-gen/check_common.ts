@@ -258,6 +258,12 @@ export function checkRecord(rec: Record<string, unknown>): string[] {
     // Python scored at 1; 0.5.0 moved the port to 2 (an exec app's exit-0 error is infra), 0.6.0 to 3 (#299, #302, #304), and
     // the release after it to 4 (#296, #334, #310, #309).
     if (name === "SCORING_VERSION") return value === 4 ? [] : [`const ${name}: not 4`];
+    // Python judged at 1; #323 moved the judge's rules to 2 and added a criterion's `grounded` key.
+    if (name === "JUDGE_VERSION") return value === 2 ? [] : [`const ${name}: not 2`];
+    if (name === "CRITERION_KEYS") {
+      const keys = (mod[tsName(name)] as readonly string[]).filter((k) => k !== "grounded");
+      return compare(`const ${name}`, rec["value"], encode(asTuple(keys)));
+    }
     // Python's hint named the regression + holdout pair; a release check is now the regression run alone (#301).
     if (name === "FULL_MODE_REMOVED") {
       const hint = String(value);

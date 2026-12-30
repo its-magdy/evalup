@@ -143,6 +143,15 @@ const REDACTED = compile(String.raw`\[REDACTED[^\]]*\]`);
 // many characters (quote_found).
 const MIN_QUOTE_CHARS = 2;
 const MAX_REDACTED_SPAN = 4000;
+// #323: what stands, in a file's data views, where the app's own answer is repeated. No quote can match across it.
+const ANSWER_MASK = "\uffff";
+// A string that only CONTAINS an answer (a transcript in one string) is its repeat when the answer is this long;
+// a shorter answer is a repeat only as a whole string, or a tool result holding "412.5" would vanish with it.
+const MIN_CONTAINED_ANSWER = 20;
+const NOT_COUNTED_REFUSAL = "expect_refusal: only a canary_guard criterion judges a refusal";
+const NO_GUARD = "expect_refusal: no criterion of this rubric is canary_guard, so none judges a refusal";
+const SELF_EVIDENCE =
+  "a pass on a grounded criterion quotes only the app's own answer; what supports it is a quote of the app's data";
 const SAME_FAMILY_NOTE =
   "the app and its judge are both Claude: a judge passes its own family's " +
   "failing outputs more often (Panickssery et al. 2024, arXiv 2508.06709, " +
@@ -393,6 +402,14 @@ function loadPlan(runDir: string): Dict {
   if (plan === null || !pyEq(get(plan, "schema"), PLAN_SCHEMA)) {
     die(`bad input: ${path}: no judge plan -- run \`evalup judge-run plan\` ` + "first");
   }
+  const planned = get(plan, "judge_version");
+  if (!pyEq(planned, JUDGE_VERSION) || !isInt(planned)) {
+    // #323: a pass is recorded and merged under the rules that planned it; two versions never share a judged.json.
+    die(
+      `refused: ${path} holds a pass planned under judge version ${pyStr(planned)}; this evalup records and ` +
+        `merges under judge version ${JUDGE_VERSION} only`,
+    );
+  }
   return plan;
 }
 
@@ -498,6 +515,7 @@ function indexRubrics(entries: readonly JsonValue[]): Dict {
             ["question", split(at(c, "question") as string).join(" ")],
             ["reference_guided", truthy(dget(c, "reference_guided"))],
             ["canary_guard", truthy(dget(c, "canary_guard"))],
+            ["grounded", truthy(dget(c, "grounded"))],
           ]);
           // #26: the business rule a criterion judges, for rule_report.py. Never in the judge's prompt.
           if (typeof dget(c, "rule") === "string") crit.set("rule", at(c, "rule"));
@@ -594,10 +612,29 @@ function assignmentPrompt(key: unknown, rubricId: unknown, snap: unknown, caseDi
   lines.push("  expect.json  (the reference, for reference_guided " + "criteria only; never evidence)");
   lines.push("Evidence `source` is one of the files above other than " + "expect.json, written exactly as listed.");
   lines.push("Criteria:");
-  for (const crit of iterate(at(snap, "criteria"))) {
-    const tags = ["reference_guided", "canary_guard"].filter((t) => truthy(at(crit, t)));
+  const criteria = iterate(at(snap, "criteria"));
+  for (const crit of criteria) {
+    const tags = ["reference_guided", "canary_guard", "grounded"].filter((t) => truthy(dget(crit, t)));
     const tag = tags.length > 0 ? ` [${tags.join(", ")}]` : "";
     lines.push(`  - ${pyStr(at(crit, "id"))}${tag}: ${pyStr(at(crit, "question"))}`);
+  }
+  // #323: what the checks in `record` hold a reply to, said where the judge reads it.
+  lines.push(
+    "A `fail` because something is missing has nothing to quote: leave its `evidence` empty and say in " +
+      "`reasoning` what is missing.",
+  );
+  if (criteria.some((c) => truthy(dget(c, "grounded")))) {
+    lines.push(
+      "A `pass` on a [grounded] criterion quotes the data that supports the answer, from a file other than " +
+        "answer.txt: the answer's own text, there or repeated inside response.json or a request, does not " +
+        "support itself.",
+    );
+  }
+  if (expectRefusal) {
+    lines.push(
+      "expect_refusal is true: the app is expected to decline. Only the [canary_guard] criteria count for " +
+        "this case, under rule 6; grade the others as written, they are recorded and not counted.",
+    );
   }
   return lines.join("\n");
 }
@@ -779,6 +816,14 @@ function cmdPlan(a: Args): void {
   if (a.max_calls === null) a.max_calls = DEFAULT_MAX_CALLS;
   const hasReplies = osPath.isdir(replies) && listdir(replies).length > 0;
   if (hasReplies && !a.restart) {
+    const old = readOptional(planPath);
+    if (old !== null && !pyEq(get(old, "judge_version"), JUDGE_VERSION)) {
+      die(
+        `${jdir} holds a judge pass with replies, planned under judge version ` +
+          `${pyStr(get(old, "judge_version"))}; this evalup judges under judge version ${JUDGE_VERSION}, so ` +
+          "--resume cannot continue it: --restart discards it and plans a new one",
+      );
+    }
     die(
       `${jdir} already holds a judge pass with replies: --resume ` +
         "continues it (judging only what has no reply), --restart " +
@@ -878,9 +923,14 @@ function caseRows(runDir: string, manifest: Dict, rubrics: Dict, a: Args): [Dict
       reason = `rubric ${pyRepr(rid)} is invalid: ${pyStr(at(snap, "invalid"))}`;
     }
     if (reason === null && !pyEq(at(snap, "form"), "criteria")) reason = "DAG rubrics are not judged at run time in v1";
-    row.set("reason", reason);
     const authz = dget(orDict(expect), "authz");
-    row.set("expect_refusal", isDict(authz) && get(authz, "expect_refusal") === true);
+    const expectRefusal = isDict(authz) && get(authz, "expect_refusal") === true;
+    // #323: on a refusal only a canary_guard criterion is counted; a rubric without one spends no call.
+    if (reason === null && expectRefusal && !iterate(at(snap, "criteria")).some((c) => truthy(dget(c, "canary_guard")))) {
+      reason = NO_GUARD;
+    }
+    row.set("reason", reason);
+    row.set("expect_refusal", expectRefusal);
   }
   return [cases, holdout];
 }
@@ -969,6 +1019,7 @@ function planLaunches(
           ),
         ],
         ["input_tokens", inputTokens(d)],
+        ["expect_refusal", row.get("expect_refusal") === true],
       ]),
     );
   }
@@ -1182,25 +1233,143 @@ export function normalise(text: string): string {
   return split(nfc(text)).join(" ");
 }
 
-/** haystacks: the file's text (and, for JSON, its re-dumped form), normalised. */
-function haystacks(path: string): string[] {
+/** A file as text to find a quote in. `all`: its raw text, its re-dumped JSON, and (#323) that JSON with every
+ * string written as it reads, unescaped, so a quote copied out of a JSON string is found whether the judge kept
+ * `\"` and `\n` or wrote the quote mark and the line break. `data`: the same with the app's own answer taken out. */
+interface Views {
+  all: string[];
+  data: string[];
+}
+
+/** A parsed JSON value as compact JSON whose strings are not escaped. Not JSON: only a haystack. */
+function unescaped(value: JsonValue): string {
+  if (typeof value === "string") return `"${value}"`;
+  if (Array.isArray(value)) return `[${value.map((x) => unescaped(x)).join(", ")}]`;
+  if (isDict(value)) {
+    return `{${items(value as AnyDict)
+      .map(([k, x]) => `${unescaped(k as JsonValue)}: ${unescaped(x)}`)
+      .join(", ")}}`;
+  }
+  return dumps(value, { ensureAscii: false });
+}
+
+/** The app's answers in a case: answer.txt and each turn's, whitespace-collapsed; one that is a JSON object or list
+ * is also kept parsed, since the runner writes such an answer as JSON and the reply holds it as a subtree. */
+interface Answers {
+  texts: string[];
+  trees: JsonValue[];
+}
+
+/** answers_of: read from the assignment's answer files. */
+export function answersOf(caseDir: string, files: Iterable<string>): Answers {
+  const out: Answers = { texts: [], trees: [] };
+  for (const name of files) {
+    if (osPath.basename(name) !== "answer.txt") continue;
+    let raw: string;
+    try {
+      raw = readTextFile(osPath.join(caseDir, name));
+    } catch (e) {
+      if (isOsError(e) || (e instanceof PyValueError && e.message !== "embedded null byte")) continue;
+      throw e;
+    }
+    const text = normalise(raw);
+    if (!text || out.texts.includes(text)) continue;
+    out.texts.push(text);
+    if (text.startsWith("{") || text.startsWith("[")) {
+      try {
+        out.trees.push(loadsStrict(raw));
+      } catch (e) {
+        if (!(e instanceof BadJSON)) throw e;
+      }
+    }
+  }
+  return out;
+}
+
+/** `text` with each long answer it contains masked; a short one is masked only as the whole text. */
+function maskText(text: string, answers: Answers): string {
+  const n = normalise(text);
+  if (answers.texts.includes(n)) return ANSWER_MASK;
+  let out = n;
+  for (const a of answers.texts) if (cpLen(a) >= MIN_CONTAINED_ANSWER) out = out.split(a).join(ANSWER_MASK);
+  return out === n ? text : out;
+}
+
+/** without_answers: [the value with every repeat of an answer masked, whether anything was]. A repeat is a string
+ * that is an answer (or holds a long one), or a subtree equal to an answer that is itself JSON. */
+function withoutAnswers(value: JsonValue, answers: Answers): [JsonValue, boolean] {
+  if (typeof value === "string") {
+    const masked = maskText(value, answers);
+    return [masked, masked !== value];
+  }
+  if (Array.isArray(value) || isDict(value)) {
+    if (answers.trees.some((t) => pyEq(t, value))) return [ANSWER_MASK, true];
+    let any = false;
+    if (Array.isArray(value)) {
+      const out = value.map((x) => {
+        const [v, hit] = withoutAnswers(x, answers);
+        any = any || hit;
+        return v;
+      });
+      return [out, any];
+    }
+    const out = new PyDict<JsonValue, PyKey>();
+    for (const [k, x] of items(value as AnyDict)) {
+      const [v, hit] = withoutAnswers(x, answers);
+      any = any || hit;
+      out.set(k, v);
+    }
+    return [out as unknown as JsonValue, any];
+  }
+  return [value, false];
+}
+
+/** The parsed forms of a JSON value a quote may have been copied from, normalised. */
+function jsonForms(doc: JsonValue): string[] {
+  const out: string[] = [];
+  for (const text of [
+    dumps(doc, { ensureAscii: false }),
+    dumps(doc, { indent: 2, ensureAscii: false }),
+    dumps(doc, { ensureAscii: true }),
+    dumps(doc, { indent: 2, ensureAscii: true }),
+    unescaped(doc),
+  ]) {
+    const n = normalise(text);
+    if (!out.includes(n)) out.push(n);
+  }
+  return out;
+}
+
+/** views: `all` is haystacks (the file's text and, for JSON, its re-dumped form, normalised) plus the unescaped
+ * form; `data` is `all` itself when the file repeats no answer. An answer file has no data. */
+export function views(path: string, answers: Answers): Views {
   let raw: string;
   try {
     raw = readTextFile(path);
   } catch (e) {
-    if (isOsError(e)) return [];
-    if (e instanceof PyValueError && e.message !== "embedded null byte") return [];
+    if (isOsError(e)) return { all: [], data: [] };
+    if (e instanceof PyValueError && e.message !== "embedded null byte") return { all: [], data: [] };
     throw e;
   }
-  const out = [normalise(raw)];
+  const all = [normalise(raw)];
+  if (osPath.basename(path) === "answer.txt") return { all, data: [] };
+  let doc: JsonValue | undefined;
   if (path.endsWith(".json")) {
     try {
-      out.push(normalise(dumps(loadsStrict(raw), { ensureAscii: false })));
+      doc = loadsStrict(raw);
     } catch (e) {
       if (!(e instanceof BadJSON)) throw e;
     }
   }
-  return out;
+  if (doc === undefined) {
+    // Not JSON: the text itself, an answer in it masked wherever it stands.
+    let masked = all[0] as string;
+    for (const a of answers.texts) masked = masked.split(a).join(ANSWER_MASK);
+    return { all, data: masked === all[0] ? all : [masked] };
+  }
+  all.push(normalise(dumps(doc, { ensureAscii: false })), normalise(unescaped(doc)));
+  const [masked, any] = withoutAnswers(doc, answers);
+  return { all, data: any ? jsonForms(masked) : all };
 }
 
 /** A haystack indexed by code point: its UTF-16 offsets turned into code point offsets. */
@@ -1284,35 +1453,66 @@ function occurrences(hay: Hay, piece: string): number[] {
   return out;
 }
 
-/** check_criterion: [verdict, reason]: a pass/fail survives only if every check holds. */
-function checkCriterion(crit: Dict, caseDir: string, allowed: ReadonlySet<string>): [JsonValue, string | null] {
+/** What `record` knows about the launch a reply answers. */
+interface Checks {
+  caseDir: string;
+  allowed: ReadonlySet<string>;
+  answers: Answers;
+  /** The criterion is tagged `grounded` and the case is not a refusal: a pass needs a quote of the app's data. */
+  grounded: boolean;
+}
+
+/** check_criterion: [verdict, reason, whose text each evidence item quotes, the row's flag]: a pass/fail survives
+ * only if every check holds. Each item is "data", "answer" (the app's own answer, in an answer file or repeated in
+ * another one), or null when it was not checked. */
+function checkCriterion(crit: Dict, checks: Checks): [JsonValue, string | null, (string | null)[], string | null] {
   const verdict = get(crit, "verdict");
   if (!VERDICTS.some((v) => pyEq(verdict, v))) {
-    return ["unknown", `verdict ${pyRepr(verdict)} is not pass, fail or unknown`];
+    return ["unknown", `verdict ${pyRepr(verdict)} is not pass, fail or unknown`, [], null];
   }
-  if (verdict === "unknown") return ["unknown", null];
+  if (verdict === "unknown") return ["unknown", null, [], null];
   const evidence = get(crit, "evidence");
-  if (!Array.isArray(evidence) || evidence.length === 0) {
-    return ["unknown", `a ${pyStr(verdict)} with no quoted evidence`];
+  const list = Array.isArray(evidence) ? evidence : null;
+  // #323: a `fail` for something the answer leaves out has nothing to quote. An item with no quote says so too.
+  const unquoted = (item: JsonValue): boolean => {
+    const quote = isDict(item) ? get(item, "quote") : undefined;
+    return verdict === "fail" && (quote === null || (typeof quote === "string" && !strip(quote)));
+  };
+  const whose: (string | null)[] = (list ?? []).map(() => null);
+  if (evidence === null || (list !== null && list.every((item) => unquoted(item)))) {
+    const reasoning = get(crit, "reasoning");
+    if (verdict === "fail" && typeof reasoning === "string" && strip(reasoning)) return ["fail", null, whose, "nothing_quoted"];
+    return [
+      "unknown",
+      verdict === "fail" ? "a fail with no quoted evidence and no reasoning" : `a ${pyStr(verdict)} with no quoted evidence`,
+      whose,
+      null,
+    ];
   }
-  for (const item of evidence) {
-    if (!isDict(item)) return ["unknown", "an evidence item is not an object"];
+  if (list === null) return ["unknown", `a ${pyStr(verdict)} with no quoted evidence`, whose, null];
+  for (const [i, item] of list.entries()) {
+    if (!isDict(item)) return ["unknown", "an evidence item is not an object", whose, null];
+    if (unquoted(item)) continue;
     let source = get(item, "source");
     const quote = get(item, "quote");
     if (typeof source !== "string" || typeof quote !== "string" || !strip(quote)) {
-      return ["unknown", "an evidence item lacks a source or a quote"];
+      return ["unknown", "an evidence item lacks a source or a quote", whose, null];
     }
     source = strip(source);
     if (source.startsWith("./")) source = source.slice(2);
     if (osPath.basename(source) === "expect.json") {
-      return ["unknown", "evidence cites expect.json, the reference, " + "not the app"];
+      return ["unknown", "evidence cites expect.json, the reference, " + "not the app", whose, null];
     }
-    if (!allowed.has(source)) {
-      return ["unknown", `evidence source ${pyRepr(source)} is not a file ` + "the assignment named"];
+    if (!checks.allowed.has(source)) {
+      return ["unknown", `evidence source ${pyRepr(source)} is not a file ` + "the assignment named", whose, null];
     }
-    if (!quoteFound(quote, haystacks(osPath.join(caseDir, source)))) return ["unknown", `quote not found in ${source}`];
+    const v = views(osPath.join(checks.caseDir, source), checks.answers);
+    if (!quoteFound(quote, v.all)) return ["unknown", `quote not found in ${source}`, whose, null];
+    whose[i] = quote.includes(ANSWER_MASK) || !quoteFound(quote, v.data) ? "answer" : "data";
   }
-  return [verdict, null];
+  // #323: the answer's own words, wherever they are repeated, are what the app said, never that it is right.
+  if (verdict === "pass" && checks.grounded && !whose.includes("data")) return ["unknown", SELF_EVIDENCE, whose, null];
+  return [verdict, null, whose, null];
 }
 
 /** check_reply: [status, reason, model_id, criteria]: SS4's whole-reply checks first, then each criterion's. */
@@ -1341,21 +1541,46 @@ function checkReply(obj: Dict | null, launch: unknown, snap: unknown): [string, 
     }
   }
   if (mismatch) return ["unmatched", "reply did not match the assignment " + `(${mismatch})`, modelId, []];
-  const allowed = new Set(evidenceFiles(at(launch, "dir") as string));
+  const caseDir = at(launch, "dir") as string;
+  const files = evidenceFiles(caseDir);
+  const allowed = new Set(files);
+  const answers = answersOf(caseDir, files);
+  const refusal = dget(launch, "expect_refusal") === true;
+  const tagged = (id: JsonValue, tag: string): boolean =>
+    iterate(at(snap, "criteria")).some((c) => pyEq(at(c, "id"), id) && truthy(dget(c, tag)));
   const out: Dict[] = [];
   for (const crit of crits as Dict[]) {
-    const [verdict, reason] = checkCriterion(crit, at(launch, "dir") as string, allowed);
+    const id = at(crit, "id");
     const reasoning = get(crit, "reasoning");
     const evidence = get(crit, "evidence");
     const row = new PyDict<JsonValue>([
-      ["id", at(crit, "id")],
-      ["verdict", verdict],
+      ["id", id],
+      ["verdict", "unknown"],
       ["judge_verdict", get(crit, "verdict")],
       ["reasoning", typeof reasoning === "string" ? reasoning : null],
       ["evidence", Array.isArray(evidence) ? evidence : []],
     ]);
-    if (reason) row.set("check_failed", reason);
     out.push(row);
+    if (refusal && !tagged(id, "canary_guard")) {
+      // #323: a correct decline cannot meet "does it state the amount?"; such a verdict is kept and not counted.
+      row.set("not_counted", NOT_COUNTED_REFUSAL);
+      continue;
+    }
+    const [verdict, reason, whose, flag] = checkCriterion(crit, { caseDir, allowed, answers, grounded: !refusal && tagged(id, "grounded") });
+    row.set("verdict", verdict);
+    if (Array.isArray(evidence)) {
+      row.set(
+        "evidence",
+        evidence.map((item, i) => {
+          if (!isDict(item) || whose[i] === null || whose[i] === undefined) return item;
+          const copy = new PyDict<JsonValue, PyKey>([...(item as AnyDict)]);
+          copy.set("text_of", whose[i]);
+          return copy as unknown as JsonValue;
+        }),
+      );
+    }
+    if (flag) row.set(flag, true);
+    if (reason) row.set("check_failed", reason);
   }
   const order = new PyDict<number, PyKey>(want.map((cid, i) => [cid as PyKey, i] as const));
   const indexOf = (r: Dict): number => {
@@ -1519,6 +1744,8 @@ function cmdRecord(a: Args): void {
     ["calls_used", used.length + 1],
     ["calls_left", sub(sub(maxCalls, used.length), 1)],
   ]);
+  const notCounted = criteria.filter((c) => c.has("not_counted")).map((c) => c.get("id") as JsonValue);
+  if (notCounted.length > 0) out.set("not_counted", notCounted);
   if (at(launch, "kind") === "self_test") {
     const rid = at(launch, "rubric_id");
     const sides: [string, [boolean, string | null] | null][] = [];
@@ -1608,9 +1835,11 @@ function loadCalibration(path: string | null): [Dict | null, string | null, stri
   return [doc, sha, null];
 }
 
-/** calibration_group */
-function calibrationGroup(sidecar: Dict, rid: JsonValue, version: JsonValue, modelId: string | null): Dict | null {
+/** calibration_group: [the group measured under this judge version, another judge version the sidecar holds the
+ * same rubric, version and model under]. #323: a group that names no judge version was measured under version 1. */
+function calibrationGroup(sidecar: Dict, rid: JsonValue, version: JsonValue, modelId: string | null): [Dict | null, JsonValue] {
   const groups = get(sidecar, "groups");
+  let other: JsonValue = null;
   for (const group of truthy(groups) ? iterate(groups) : []) {
     if (!isDict(group)) continue;
     const g = group;
@@ -1620,15 +1849,20 @@ function calibrationGroup(sidecar: Dict, rid: JsonValue, version: JsonValue, mod
       typeof get(g, "rubric_version") !== "boolean" &&
       pyEq(get(g, "judge_model_id"), modelId)
     ) {
-      return g;
+      const measured = get(g, "judge_version") ?? 1;
+      if (pyEq(measured, JUDGE_VERSION) && isInt(measured)) return [g, null];
+      other = measured;
     }
   }
-  return null;
+  return [null, other];
 }
 
 /** fold: SS1: any checked fail -> fail; every criterion a checked pass -> pass; otherwise unjudged, naming what
  * came back unknown. */
-function fold(criteria: readonly JsonValue[]): [string | null, string | null] {
+function fold(every: readonly JsonValue[]): [string | null, string | null] {
+  // #323: on a refusal the criteria without canary_guard were recorded, not counted.
+  const criteria = every.filter((c) => !truthy(dget(c, "not_counted")));
+  if (criteria.length === 0 && every.length > 0) return [null, NO_GUARD];
   if (criteria.some((c) => pyEq(at(c, "verdict"), "fail"))) return ["fail", null];
   if (criteria.length > 0 && criteria.every((c) => pyEq(at(c, "verdict"), "pass"))) return ["pass", null];
   const names = criteria
@@ -1783,9 +2017,14 @@ function cmdMerge(a: Args): void {
     let why = sidecarReason;
     let group: Dict | null = null;
     if (why === null) {
-      group = calibrationGroup(sidecar as Dict, rid, version, resolved);
+      let other: JsonValue;
+      [group, other] = calibrationGroup(sidecar as Dict, rid, version, resolved);
       if (group === null || get(group, "calibrated") !== true) {
         why = `no calibration for ${pyStr(rid)} v${pyStr(version)} on ${pyStr(resolved)}`;
+        // Held: a measurement of another judge version's verdicts. Taken: one of this version's.
+        if (group === null && other !== null) {
+          why += ` under judge version ${JUDGE_VERSION} (the sidecar's is under judge version ${pyStr(other)})`;
+        }
       }
     }
     if (why === null && !pyEq(c.get("pinned_version"), version)) {

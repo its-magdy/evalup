@@ -132,7 +132,7 @@ export function judgeFixture(): JudgeFixture {
 
     // -- building a run ---------------------------------------------------
 
-    case(cid, { rubric = "grounded-answer-v1", verdict = "pass", layers = null, canary = false, holdout = false,
+    case(cid, { rubric = "grounded-answer-v2", verdict = "pass", layers = null, canary = false, holdout = false,
       answer = ANSWER, refusal = false } = {}) {
       cases.push(pd({ id: cid, set: holdout ? "holdout" : "full" }));
       const d = join(runDir, "cases", cid);
@@ -176,11 +176,14 @@ export function judgeFixture(): JudgeFixture {
       const vs = verdicts ?? {};
       const crits = CRITERIA.map((cid) => {
         const v = vs[cid] ?? "pass";
-        const ev = (evidence ?? {})[cid] ?? [{ source: "answer.txt", quote: "You spent $412.50" }];
+        // no_unsupported_claim is `grounded` (#323): its pass quotes the response data.
+        const ev = (evidence ?? {})[cid] ?? (cid === "no_unsupported_claim" && v === "pass"
+          ? [{ source: "response.json", quote: '"value": 412.5' }]
+          : [{ source: "answer.txt", quote: "You spent $412.50" }]);
         return pd({ id: cid, verdict: v, reasoning: "r", evidence: v === "unknown" ? [] : ev });
       });
       const obj = pd({ schema: "evalup/judge-reply/1", model_id: model, case_id: key, rubric_id: RID,
-        rubric_version: 1, criteria: crits });
+        rubric_version: 2, criteria: crits });
       update(obj, over);
       return "I read the files.\n\n" + dumps(obj) + "\n";
     },
@@ -207,7 +210,8 @@ export function judgeFixture(): JudgeFixture {
     /** A passing self-test unless told otherwise. The bad answer's quotes come from its own answer.txt. */
     async selfTest({ good = null, bad = null, model = MODEL } = {}) {
       await fx.record("good", fx.reply(fx.stKey("good"), good, {
-        model, evidence: Object.fromEntries(CRITERIA.map((c) => [c, [{ source: "answer.txt", quote: "You spent" }]])),
+        model, evidence: Object.fromEntries(CRITERIA.map((c) => [c, c === "no_unsupported_claim" && (good ?? {})[c] !== "fail"
+          ? [{ source: "response.json", quote: '"value": 412.5' }] : [{ source: "answer.txt", quote: "You spent" }]])),
       }));
       const b = bad ?? { period_is_asked_one: "fail", no_unsupported_claim: "fail" };
       return fx.record("bad", fx.reply(fx.stKey("bad"), b, {

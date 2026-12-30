@@ -895,7 +895,7 @@ describe("TestValidatorBindings", () => {
   // the top-level expect does.
   describe("a rubric pinned under every_turn", () => {
     const ID = "c-4f2a91c7";
-    const RUBRIC = "grounded-answer-v1";
+    const RUBRIC = "grounded-answer-v2";
     /** c-4f2a91c7 as a two-turn conversation: every_turn, the final turn's and the first turn's `answer`. */
     const converse = (every: Record<string, unknown>, final: Record<string, unknown>, first?: Record<string, unknown>): void => {
       const c = caseOf(ID);
@@ -1025,7 +1025,7 @@ describe("TestValidatorBindings", () => {
     assertIn("rubrics_unchecked", bareFound.map((f) => f[1]));
     bare.delete("rubrics");
     // An empty rubrics/ folder lists none of them either.
-    answerOf(PINNED).set("rubric", "grounded-answer-v1");
+    answerOf(PINNED).set("rubric", "grounded-answer-v2");
     doc.set("rubrics", []);
     [rc, found] = await pins();
     assertEqual([rc, found], [0, [["WARN", "rubric_missing", PINNED]]]);

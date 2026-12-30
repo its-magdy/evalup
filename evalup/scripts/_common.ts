@@ -104,7 +104,7 @@ const HOLDOUT_NEVER = "Holdout runs of two scoring versions never compare: ";
 export const RESEAL_HINT = HOLDOUT_NEVER + NEW_PAIR;
 
 // The run-time judge's own rules (docs/judge-run.md SS7).
-export const JUDGE_VERSION = 1;
+export const JUDGE_VERSION = 2;
 
 // The simulated user's rules (#33 phase 2a, docs/multi-turn-phase2-proposal.md SS3).
 export const SIMULATOR_VERSION = 1;

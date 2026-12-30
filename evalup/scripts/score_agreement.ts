@@ -171,10 +171,22 @@ export function optionalModel(row: Dict, lineno: number, path: string): string |
   return strip(nfc(value));
 }
 
-/** group_name(rubric_id, version, model) */
-export function groupName(rubricId: string, version: Int | null, model: string | null): string {
+/** #323: the judge version a row's `judge_label` was given under: judged.json's `judge_version`. A row that carries
+ * a rubric version and a model id and no judge version was labelled before the field existed, under version 1. */
+export function optionalJudgeVersion(row: Dict, lineno: number, path: string): Int | null {
+  const value = get(row, "judge_version");
+  if (value === null) return null;
+  if (typeof value === "boolean" || !isInt(value) || value < 1) {
+    die(`${path}:${lineno}: judge_version=${pyRepr(value)} must be an integer ` + ">= 1 (judged.json's judge_version)");
+  }
+  return value;
+}
+
+/** group_name(rubric_id, version, model): a judge version other than 1 is named, so version 1's names stay. */
+export function groupName(rubricId: string, version: Int | null, model: string | null, judgeVersion: Int | null = null): string {
   if (version === null && model === null) return rubricId;
-  return `${rubricId} v${pyStr(version)} on ${pyStr(model)}`;
+  const judge = judgeVersion === null || pyEq(judgeVersion, 1) ? "" : ` (judge v${pyStr(judgeVersion)})`;
+  return `${rubricId} v${pyStr(version)} on ${pyStr(model)}${judge}`;
 }
 
 /** One paired row. */
@@ -182,6 +194,7 @@ export interface Pair {
   rubric_id: string;
   rubric_version: Int | null;
   judge_model_id: string | null;
+  judge_version: Int | null;
   node_id: string | null;
   id: string;
   human: string;
@@ -194,12 +207,16 @@ export function loadPairs(path: string): [Pair[], number] {
   const latest = new PyDict<[number, Dict], PyTuple>();
   rows.forEach((row, index) => {
     const lineno = index + 1;
+    const rubricVersion = optionalVersion(row, lineno, path);
+    const stated = optionalJudgeVersion(row, lineno, path);
     const key = tuple(
       optionalId(row, "rubric_id"),
       optionalId(row, "node_id"),
       identity(row, lineno, path),
-      optionalVersion(row, lineno, path),
+      rubricVersion,
       optionalModel(row, lineno, path),
+      // #323: a label is of one judge version's verdict; one made before the field existed is version 1's.
+      stated === null && rubricVersion !== null ? 1 : stated,
     );
     // Dedupe over EVERY line, paired or not, before filtering for judge_label (score_agreement.py says why).
     if ((key.items[3] === null) !== (key.items[4] === null)) {
@@ -209,11 +226,17 @@ export function loadPairs(path: string): [Pair[], number] {
           "a row with one of them backs no group",
       );
     }
+    if (stated !== null && key.items[3] === null) {
+      die(
+        `${path}:${lineno}: judge_version comes with rubric_version and ` +
+          "judge_model_id (all three copied from judged.json) -- alone it backs no group",
+      );
+    }
     const base = key.items.slice(0, 3);
     if (key.items[3] === null && key.items[4] === null) {
       for (const old of [...latest.keys()].filter((k) => pyEq(k.items.slice(0, 3), base))) latest.delete(old);
     } else {
-      latest.delete(tuple(...base, null, null));
+      latest.delete(tuple(...base, null, null, null));
     }
     latest.delete(key);
     latest.set(key, [lineno, row]);
@@ -221,7 +244,9 @@ export function loadPairs(path: string): [Pair[], number] {
   const paired: Pair[] = [];
   let unpaired = 0;
   for (const [key, [lineno, row]] of latest) {
-    const [rubricId, nodeId, ident, version, model] = key.items as [string | null, string | null, string, Int | null, string | null];
+    const [rubricId, nodeId, ident, version, model, judgeVersion] = key.items as [
+      string | null, string | null, string, Int | null, string | null, Int | null,
+    ];
     if (!row.has("judge_label")) {
       unpaired += 1;
       continue;
@@ -230,6 +255,7 @@ export function loadPairs(path: string): [Pair[], number] {
       rubric_id: rubricId || UNGROUPED,
       rubric_version: version,
       judge_model_id: model,
+      judge_version: judgeVersion,
       node_id: nodeId,
       id: ident,
       human: labelOf(row, "label", HUMAN_LABELS, lineno, path),
@@ -249,17 +275,27 @@ export interface Opts {
   confidence: Flt;
 }
 
-/** score_group(rows, opts): one rubric's 2x2, its statistics, and whether it clears every floor. */
+/** The 2x2 of rows the judge resolved: POSITIVE = fail. */
+function matrixOf(resolved: readonly Pair[]): [number, number, number, number] {
+  return [
+    resolved.filter((r) => r.human === "fail" && r.judge === "fail").length,
+    resolved.filter((r) => r.human === "fail" && r.judge === "pass").length,
+    resolved.filter((r) => r.human === "pass" && r.judge === "fail").length,
+    resolved.filter((r) => r.human === "pass" && r.judge === "pass").length,
+  ];
+}
+
+/** score_group(rows, opts): one rubric's 2x2, its statistics, and whether it clears every floor. #323: the size
+ * floor counts cases, not criterion labels (20 cases on 5 criteria are 20, not 100), and with more than one
+ * criterion each must clear the TPR and TNR floors on its own labels, with at least one case of each class. */
 export function scoreGroup(rows: readonly Pair[], opts: Opts): Dict {
   const resolved = rows.filter((r) => r.judge !== "unknown");
   const unknown = rows.length - resolved.length;
-  const tp = resolved.filter((r) => r.human === "fail" && r.judge === "fail").length;
-  const fn_ = resolved.filter((r) => r.human === "fail" && r.judge === "pass").length;
-  const fp = resolved.filter((r) => r.human === "pass" && r.judge === "fail").length;
-  const tn = resolved.filter((r) => r.human === "pass" && r.judge === "pass").length;
+  const [tp, fn_, fp, tn] = matrixOf(resolved);
   const nFail = tp + fn_;
   const nPass = fp + tn;
   const n = resolved.length;
+  const cases = new Set(resolved.map((r) => r.id)).size;
 
   const tpr = nFail ? roundF(trueDiv(tp, nFail), 4) : null;
   const tnr = nPass ? roundF(trueDiv(tn, nPass), 4) : null;
@@ -268,9 +304,11 @@ export function scoreGroup(rows: readonly Pair[], opts: Opts): Dict {
   const tnrFloor = toNumber(opts.tnr_floor);
 
   const reasons: string[] = [];
-  if (n < opts.min_labeled) {
+  if (cases < opts.min_labeled) {
     reasons.push(
-      `labelled pairs ${n} < ${pyStr(opts.min_labeled)} (rubric-format.md's ` + "validation pass is ~100-200, stratified)",
+      `labelled cases ${cases} < ${pyStr(opts.min_labeled)} (rubric-format.md's ` +
+        "validation pass is ~100-200, stratified)" +
+        (n !== cases ? `; the ${n} labelled pairs are criterion labels on those ${cases} cases` : ""),
     );
   }
   if (nFail < opts.min_per_class) {
@@ -290,6 +328,39 @@ export function scoreGroup(rows: readonly Pair[], opts: Opts): Dict {
   if (tnr === null || toNumber(tnr) < tnrFloor) reasons.push(`tnr ${pyStr(tnr)} < ${pyStr(opts.tnr_floor)}`);
   if (kappa === null || toNumber(kappa) < toNumber(opts.kappa_floor)) {
     reasons.push(`kappa ${kappa !== null ? pyStr(kappa) : pyStr(kappaNote)} ` + `< ${pyStr(opts.kappa_floor)}`);
+  }
+
+  const nodes: (string | null)[] = [];
+  for (const r of rows) if (!nodes.includes(r.node_id)) nodes.push(r.node_id);
+  const criteria = new PyDict<JsonValue>();
+  if (nodes.length > 1) {
+    for (const node of nodes) {
+      const name = node ?? "(no node_id)";
+      const own = rows.filter((r) => r.node_id === node);
+      const [ctp, cfn, cfp, ctn] = matrixOf(own.filter((r) => r.judge !== "unknown"));
+      const ctpr = ctp + cfn ? roundF(trueDiv(ctp, ctp + cfn), 4) : null;
+      const ctnr = cfp + ctn ? roundF(trueDiv(ctn, cfp + ctn), 4) : null;
+      if (ctpr === null) {
+        reasons.push(`criterion ${name}: no case the human called FAIL where the judge gave a verdict, so its tpr is unmeasured`);
+      } else if (toNumber(ctpr) < tprFloor) {
+        reasons.push(`criterion ${name}: tpr ${pyStr(ctpr)} < ${pyStr(opts.tpr_floor)} (it caught ${ctp} of ${ctp + cfn} failures)`);
+      }
+      if (ctnr === null) {
+        reasons.push(`criterion ${name}: no case the human called PASS where the judge gave a verdict, so its tnr is unmeasured`);
+      } else if (toNumber(ctnr) < tnrFloor) {
+        reasons.push(`criterion ${name}: tnr ${pyStr(ctnr)} < ${pyStr(opts.tnr_floor)} (it passed ${ctn} of ${cfp + ctn} passes)`);
+      }
+      criteria.set(
+        name,
+        pyDict<JsonValue>({
+          labelled_pairs: ctp + cfn + cfp + ctn,
+          matrix: pyDict<JsonValue>({ tp: ctp, fn: cfn, fp: cfp, tn: ctn }),
+          judge_unknown: own.length - (ctp + cfn + cfp + ctn),
+          tpr: ctpr,
+          tnr: ctnr,
+        }),
+      );
+    }
   }
 
   const notes: string[] = [];
@@ -319,8 +390,9 @@ export function scoreGroup(rows: readonly Pair[], opts: Opts): Dict {
     }
   }
 
-  return pyDict<JsonValue>({
+  const out = pyDict<JsonValue>({
     labelled_pairs: n,
+    labelled_cases: cases,
     matrix: pyDict<JsonValue>({ tp, fn: fn_, fp, tn }),
     human_fail: nFail,
     human_pass: nPass,
@@ -336,6 +408,8 @@ export function scoreGroup(rows: readonly Pair[], opts: Opts): Dict {
     blocking: reasons,
     notes,
   });
+  if (criteria.size > 0) out.set("criteria", criteria);
+  return out;
 }
 
 /** sidecar(out, opts): the artifact run_cases.py reads (plan paths.judge_calibration). */
@@ -349,6 +423,7 @@ export function sidecar(out: Dict): Dict {
       pyDict<JsonValue>({
         calibrated: block.get("calibrated") as JsonValue,
         labelled_pairs: block.get("labelled_pairs") as JsonValue,
+        labelled_cases: block.get("labelled_cases") as JsonValue,
         tpr: block.get("tpr") as JsonValue,
         tnr: block.get("tnr") as JsonValue,
         kappa: block.get("kappa") as JsonValue,
@@ -359,7 +434,7 @@ export function sidecar(out: Dict): Dict {
   const groupList: Dict[] = [];
   for (const [name, block] of rubrics) {
     const g = new PyDict<JsonValue>(groups.get(name) as Dict);
-    for (const k of ["calibrated", "labelled_pairs", "tpr", "tnr", "kappa", "blocking"]) g.set(k, block.get(k) as JsonValue);
+    for (const k of ["calibrated", "labelled_pairs", "labelled_cases", "tpr", "tnr", "kappa", "blocking"]) g.set(k, block.get(k) as JsonValue);
     groupList.push(g);
   }
   return pyDict<JsonValue>({
@@ -391,7 +466,7 @@ export function main(argv: string[]): number {
   ap.addArgument("--tpr-floor", { type: "float", default: 0.9 });
   ap.addArgument("--tnr-floor", { type: "float", default: 0.9 });
   ap.addArgument("--kappa-floor", { type: "float", default: 0.6 });
-  ap.addArgument("--min-labeled", { type: "int", default: 100, help: "labelled pairs required per rubric (default: 100)" });
+  ap.addArgument("--min-labeled", { type: "int", default: 100, help: "labelled cases required per rubric (default: 100)" });
   ap.addArgument("--min-per-class", {
     type: "int",
     default: 10,
@@ -453,7 +528,7 @@ export function main(argv: string[]): number {
   const groups = new Map<string, Pair[]>();
   const keys = new PyDict<Dict>();
   for (const row of paired) {
-    const name = groupName(row.rubric_id, row.rubric_version, row.judge_model_id);
+    const name = groupName(row.rubric_id, row.rubric_version, row.judge_model_id, row.judge_version);
     const g = groups.get(name);
     if (g === undefined) groups.set(name, [row]);
     else g.push(row);
@@ -463,6 +538,7 @@ export function main(argv: string[]): number {
         rubric_id: row.rubric_id,
         rubric_version: row.rubric_version,
         judge_model_id: row.judge_model_id,
+        judge_version: row.judge_version,
       }),
     );
   }

@@ -8,6 +8,7 @@ import { describe, expect, test } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
+import { JUDGE_VERSION } from "../scripts/_common.ts";
 import { PyDict, compareCodePoints, dumps, loads } from "../scripts/_pyjson.ts";
 import { float } from "../scripts/_pynum.ts";
 import { readText, rsplit, sortedStrs, split } from "../scripts/_pystr.ts";
@@ -71,7 +72,7 @@ describe("TestUnknownIsUnjudged", () => {
   });
 
   test("test_non_strict_json_is_no_structured_output", async () => {
-    const text = fx.reply("c-1").replaceAll('"rubric_version": 1', '"rubric_version": NaN');
+    const text = fx.reply("c-1").replaceAll('"rubric_version": 2', '"rubric_version": NaN');
     const c = await fx.oneCase(text);
     assertEqual(at(c, "state"), "unjudged");
   });
@@ -262,7 +263,7 @@ describe("TestRequiredWords", () => {
     assertIn('the app must say "delegate"', question);
     for (const launch of launches) {
       const prompt = at(launch, "prompt") as string;
-      assertTrue(prompt.endsWith(`Criteria:\n  - no_unsupported_claim: ${question}`), prompt);
+      assertIn(`Criteria:\n  - no_unsupported_claim: ${question}\n`, prompt);
       for (const mark of ["NOTES-MARK", "BODY-MARK", "rule-mark"]) assertNotIn(mark, prompt);
     }
   });
@@ -315,7 +316,8 @@ describe("TestModelId", () => {
     await fx.plan();
     await fx.selfTest();
     const good = (model: string): string => fx.reply(fx.stKey("good"), null, {
-      model, evidence: Object.fromEntries(CRITERIA.map((c) => [c, [{ source: "answer.txt", quote: "You spent" }]])),
+      model, evidence: Object.fromEntries(CRITERIA.filter((c) => c !== "no_unsupported_claim")
+        .map((c) => [c, [{ source: "answer.txt", quote: "You spent" }]])),
     });
     const [, out] = await fx.record("good", good("claude-sonnet-5-5"));
     assertEqual(at(out, "self_test"), "fail");
@@ -559,20 +561,21 @@ describe("TestStaleness", () => {
   });
 
   test("test_a_stale_pin_is_provisional_on_the_files_version", async () => {
-    fx.rubrics = [rubricEntry({ version: 2 })];
+    fx.rubrics = [rubricEntry({ version: 3 })];
     fx.case("c-1");
     await fx.plan();
     for (const key of ["good", "bad"]) {
       const verdicts = key === "good" ? {} : { period_is_asked_one: "fail", no_unsupported_claim: "fail" };
       await fx.record(key, fx.reply(fx.stKey(key), verdicts, {
-        over: { rubric_version: 2 },
-        evidence: Object.fromEntries(CRITERIA.map((c) => [c, [{ source: "answer.txt", quote: "You spent" }]])),
+        over: { rubric_version: 3 },
+        evidence: Object.fromEntries(CRITERIA.filter((c) => key === "bad" || c !== "no_unsupported_claim")
+          .map((c) => [c, [{ source: "answer.txt", quote: "You spent" }]])),
       }));
     }
-    await fx.record("c-1", fx.reply("c-1", null, { over: { rubric_version: 2 } }));
+    await fx.record("c-1", fx.reply("c-1", null, { over: { rubric_version: 3 } }));
     const c = fx.judgedCase(await fx.merge(), "c-1");
     assertEqual(at(c, "state"), "provisional");
-    assertEqual([at(c, "pinned_version"), at(c, "graded_version")], [1, 2]);
+    assertEqual([at(c, "pinned_version"), at(c, "graded_version")], [2, 3]);
   });
 
   test("a pass over a run that may hold personal data is git-ignored, an older evalup's run too (#316)", async () => {
@@ -623,8 +626,8 @@ describe("TestCalibrated", () => {
   const fx = judgeFixture();
 
   const sidecar = (group: Record<string, unknown> = {}): string => {
-    const g = pd({ rubric_id: RID, rubric_version: 1, judge_model_id: MODEL, calibrated: true, tpr: 0.93, tnr: 0.95,
-      kappa: 0.8, labelled_pairs: 120 });
+    const g = pd({ rubric_id: RID, rubric_version: 2, judge_model_id: MODEL, judge_version: JUDGE_VERSION, calibrated: true,
+      tpr: 0.93, tnr: 0.95, kappa: 0.8, labelled_pairs: 120 });
     for (const [k, v] of Object.entries(group)) g.set(k, v);
     const path = join(fx.tmp, "calibration.json");
     writeFileSync(path, dumps(pd({ schema: "evalup/judge-calibration/2", status: "calibrated",
@@ -663,19 +666,19 @@ describe("TestCalibrated", () => {
 
   test("test_2_another_model_or_version", async () => {
     await subTests((g) => dumps(pd(g)),
-      [{ judge_model_id: "claude-sonnet-5-5" }, { rubric_version: 2 }, { calibrated: false }],
+      [{ judge_model_id: "claude-sonnet-5-5" }, { rubric_version: 3 }, { calibrated: false }],
       async (group) => {
         fx.setUp();
         const c = await judged(sidecar(group));
         assertEqual(at(c, "state"), "provisional");
-        assertEqual(at(c, "not_calibrated_because"), `no calibration for ${RID} v1 on ${MODEL}`);
+        assertEqual(at(c, "not_calibrated_because"), `no calibration for ${RID} v2 on ${MODEL}`);
       });
   });
 
   test("test_3_a_stale_pin", async () => {
     const c = await judged(sidecar(), { rubric: "grounded-answer" });
     assertEqual(at(c, "state"), "provisional");
-    assertEqual(at(c, "not_calibrated_because"), "the case pins no version (write grounded-answer-v1)");
+    assertEqual(at(c, "not_calibrated_because"), "the case pins no version (write grounded-answer-v2)");
   });
 
   // Condition 4 can never be the one that fails alone: a rubric whose self-test failed leaves its cases `unjudged`
@@ -731,9 +734,9 @@ describe("TestDiff", () => {
     const a = write("a.json", base);
     const changes: [string, (d: Dict) => void][] = [
       ["resolved_model_id", (d) => (at(d, "judge") as Dict).set("resolved_model_id", "claude-sonnet-5-5")],
-      [`rubrics.${RID}.version`, (d) => (at(d, "rubrics", RID) as Dict).set("version", 2)],
+      [`rubrics.${RID}.version`, (d) => (at(d, "rubrics", RID) as Dict).set("version", 3)],
       [`rubrics.${RID}.sha256`, (d) => (at(d, "rubrics", RID) as Dict).set("sha256", "f".repeat(64))],
-      ["judge_version", (d) => d.set("judge_version", 2)],
+      ["judge_version", (d) => d.set("judge_version", JUDGE_VERSION - 1)],
       ["scoring_version", (d) => (at(d, "run") as Dict).set("scoring_version", 2)],
       ["dataset_version", (d) => (at(d, "run") as Dict).set("dataset_version", 2)],
     ];

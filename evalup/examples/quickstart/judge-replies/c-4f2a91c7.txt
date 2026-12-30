@@ -4,7 +4,7 @@ asked about; and both of its figures are in the response data: the value
 412.5 and the invoice count 4.
 
 {"schema": "evalup/judge-reply/1", "model_id": "claude-opus-5-5",
- "case_id": "c-4f2a91c7", "rubric_id": "grounded-answer", "rubric_version": 1,
+ "case_id": "c-4f2a91c7", "rubric_id": "grounded-answer", "rubric_version": 2,
  "criteria": [
   {"id": "states_the_amount", "verdict": "pass",
    "reasoning": "The reference scalar is 412.5; the answer states $412.50.",
