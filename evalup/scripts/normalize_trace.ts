@@ -14,6 +14,8 @@
 //     exactly, as Python's int is.
 //   - A set of span ids is a PyDict used as a set: 1, 1.0 and True are one key, and a list id raises Python's
 //     "unhashable type" TypeError.
+import { createHash } from "node:crypto";
+
 import { ArgumentParser } from "./_argparse.ts";
 import { isMain, BadJSON, addVersionFlag, loadText, loadsStrict, printStdout } from "./_common.ts";
 import {
@@ -459,6 +461,53 @@ export function oneTrace(store: string, traceId: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** What an otlp-file store holds of one trace, as a key the runner's wait compares between polls (#336): how many
+ * spans of its own and what they say. Null while it has none: a span link or a log record that names the id is not
+ * the trace. Only the lines naming the id are parsed, so other traffic in the store neither costs nor changes the
+ * key; a store that is not one document per line is parsed whole. Text naming the id that cannot be parsed (a line
+ * still being written, a store that is not JSON) may be the trace: it counts as there, by its length, so its growth
+ * shows and main() is the one to say it cannot be read (#299). Where this finds a span main() does not read, main()
+ * says so. */
+export function ownSpansKey(store: string, traceId: string): string | null {
+  if (!traceId) return null;
+  const own = (doc: JsonValue): Dict[] => {
+    const spans = isDict(doc) && !doc.has("resourceSpans") ? [doc] : flattenOtlp(doc);
+    return spans.filter((s) => pyEq(pyGet(s, "traceId"), traceId));
+  };
+  const parsed = (text: string): JsonValue | undefined => {
+    try {
+      return loadsStrict(text);
+    } catch {
+      return undefined;
+    }
+  };
+  let spans: Dict[] = [];
+  let unread = 0;
+  for (const line of splitlines(store)) {
+    if (!line.includes(traceId)) continue;
+    const doc = parsed(line);
+    if (doc === undefined) unread += line.length;
+    else spans.push(...own(doc));
+  }
+  if (unread > 0) {
+    const whole = parsed(store);
+    if (whole !== undefined) {
+      spans = own(whole);
+      unread = 0;
+    }
+  }
+  if (spans.length === 0 && unread === 0) return null;
+  const hash = createHash("sha256");
+  for (const s of spans) {
+    try {
+      hash.update(dumps(s));
+    } catch {
+      hash.update("?"); // a value dumps refuses: the span still counts
+    }
+  }
+  return `${spans.length}:${unread}:${hash.digest("hex")}`;
 }
 
 export function main(argv: string[]): number {

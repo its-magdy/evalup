@@ -183,7 +183,7 @@ Two infra thresholds, over two denominators: the plan aborts at
 above `--max-infra-rate` (0.05). On a throttled provider (429/503 walls; an exhausted
 5xx is `infra_error` whatever the case expects) fix or wait it out, or raise
 `--max-infra-rate` for that one job and say so in the report. **First read
-`gate.ts`'s "same 5xx on every attempt" line** (`summary.repeated_5xx`; the
+`gate.ts`'s "same 5xx or 408 on every attempt" line** (`summary.repeated_5xx`; the
 case's `verdict.json` names the status): it may be the app's own error — a
 guard that throws looks exactly like this — which a re-run or a raised
 threshold would hide. Open its `response.json` (never on a holdout run: those
@@ -193,7 +193,7 @@ recorded errors: put them in report.md beside the infra count, as data. Never lo
 app's score. A **"got HTTP <status> on every request"** line
 (`summary.uniform_4xx`) likely means a guard refused the harness or a wrong
 endpoint: fix `invocation.headers`, auth or endpoint, re-run before quoting.
-A **"before the trace store was seen quiet"** line: a late tool call may be
+A **"never seen quiet"** line: a late tool call may be
 missing from those cases, so quote it beside the pass rate.
 **`summary.untraced_tools`**, **`summary.partly_unread_tools`** (runner
 WARNINGs; `gate.ts` prints neither): name the `case_ids` in report.md

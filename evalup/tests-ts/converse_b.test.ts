@@ -364,6 +364,19 @@ describe("TestRestart", () => {
     assertEqual(values(dict(s, "by_simulator_key")).reduce((n: number, g) => n + (at(g, "transcripts") as number), 0), 0);
   });
 
+  test("test_a_408_restarts_with_a_new_attempt", async () => {
+    // #327: as a 429 or a 5xx. It was taken as the app's reply, and the conversation went on from it.
+    (fx.appImpl as OrderApp).fail = new Map([[2, [408, {}]]]);
+    fx.adapter();
+    let [rc, out] = await fx.start();
+    [rc, out] = await fx.turn(at(out, "dir") as string, say("when does it arrive?"));
+    assertEqual(rc, 4);
+    assertEqual([at(out, "next"), at(out, "status")], ["restart", "restart"]);
+    [rc, out] = await fx.start();
+    assertEqual(rc, 0);
+    assertTrue((at(out, "dir") as string).endsWith("-a2"));
+  });
+
   // 5.2 s in the Python (plan Appendix B): its own limit.
   test("test_restarts_are_capped_and_a_repeated_5xx_is_named", async () => {
     (fx.appImpl as OrderApp).fail = new Map(Array.from({ length: 9 }, (_, i) => [i + 1, [500, {}]] as const));

@@ -419,6 +419,23 @@ describe("TestRestartOnRetry", () => {
     assertEqual(at(summary, "repeated_5xx"), 1);
   });
 
+  test("test_a_408_on_turn_two_restarts_the_conversation_and_passes", async () => {
+    // #327: a 408 was the turn's reply, so the turn failed on its status. It restarts the conversation, as a 5xx.
+    const licences = new LicenceApp();
+    let n = 0;
+    const app = await start((path, body, headers) => {
+      if (path !== "/") {
+        n += 1;
+        if (n === 2) return [408, pd({ error: "request timeout" }), {}];
+      }
+      return licences.call(path, body, headers);
+    });
+    await runOk(planFor(app, [licenceCase()]));
+    const verdict = fx.read("cases", "c-convo-01", "verdict.json");
+    assertEqual([at(verdict, "verdict"), at(verdict, "repeated_5xx")], ["pass", null]);
+    assertEqual(asks(app).length, 4, "turn 1, the 408, then both turns again");
+  });
+
   test("test_a_429_on_turn_one_restarts_and_passes", async () => {
     const licences = new LicenceApp();
     let n = 0;
@@ -1103,6 +1120,96 @@ describe("TestTurnDelayFromReply", () => {
     const loops = at(fx.read("cases", "c-convo-01", "verdict.json"), "layers", "t2.loops");
     assertEqual(at(loops, "verdict"), "pass", dumps(loops));
     assertEqual(at(fx.read("cases", "c-convo-01", "turns", "2", "verdict.json"), "trace", "unsettled"), false);
+  });
+
+  test("test_a_turn_that_fails_every_attempt_reads_no_trace_and_the_run_is_whole", async () => {
+    // Turn 2 answers 408 (#327) or 500 on every attempt while its trace is in the store: infra_error at turn 2, no
+    // trace copied, and --verify takes the run directory.
+    await subTests("status", [408, 500], async (failing) => {
+      const spans = join(fx.tmp, "spans.jsonl");
+      const line = (tid: string, i: number): string =>
+        dumps(otlp([span(tid, `aaaaaaaaaaaaaa${i}0`, "execute_tool", "list_licences")])) + "\n";
+      writeFileSync(spans, line(TRACE, 0) + line(OTHER, 1));
+      const licences = new LicenceApp();
+      let asked = 0;
+      const app = await start(async (path, body, headers) => {
+        const [status, payload, extra] = await licences.call(path, body, headers);
+        if (path === "/") return [status, withItems(payload, { traceId: TRACE }), extra];
+        // Turn 1 answers and turn 2 fails, so the conversation restarts: every even ask is a turn 2.
+        asked += 1;
+        return asked % 2 === 1 ? [status, withItems(payload, { traceId: TRACE }), extra]
+          : [failing, withItems(payload, { traceId: OTHER }), extra];
+      });
+      const plan = planFor(app, [licenceCase()], { style: "client-id" });
+      put(dict(plan, "adapter"), "traces", {
+        source: "otlp-file", convention: "gen_ai",
+        correlation: "response-field:traceId", location: spans,
+        completeness: { quiescence_ms: 200, max_wait_s: 5 },
+      });
+      rmSync(fx.outDir(), { recursive: true, force: true });
+      await runOk(plan);
+      const verdict = fx.read("cases", "c-convo-01", "verdict.json");
+      assertEqual([at(verdict, "verdict"), at(verdict, "failed_turn")], ["infra_error", 2]);
+      const turn = fx.read("cases", "c-convo-01", "turns", "2", "verdict.json");
+      assertEqual([at(turn, "verdict"), at(turn, "trace", "collected")], ["infra_error", false]);
+      assertIn(`the app call failed (HTTP ${failing}), so its trace was not read`, at(turn, "trace", "reason"));
+      assertFalse(existsSync(join(fx.outDir(), "cases", "c-convo-01", "turns", "2", "trace.json")));
+      const checked = await run([...cli(RUNNER), "--verify", fx.outDir()]);
+      assertEqual(checked.code, 0, checked.stdout + checked.stderr);
+    });
+  });
+
+  /** #336: turn 2's trace gains a span every 0.25 s, past max_wait_s (2 s; the window is 0.6 s). A turn waits for its
+   * own trace. Each span is another tool (`step_<i>`), so the loop check has nothing to say. Returns the case's verdict
+   * and turn 2's. */
+  const changingTurn = async (forbidden: string): Promise<[JsonValue, JsonValue]> => {
+    const spans = join(fx.tmp, "spans.jsonl");
+    const line = (tid: string, i: number): string =>
+      dumps(otlp([span(tid, `aaaaaaaaaaaaa${100 + i}`, "execute_tool", `step_${i}`)])) + "\n";
+    writeFileSync(spans, line(TRACE, 0));
+    const licences = new LicenceApp();
+    let sent = 0;
+    let timer: ReturnType<typeof setInterval> | null = null;
+    fx.addCleanup(() => timer !== null && clearInterval(timer));
+    const app = await start(async (path, body, headers) => {
+      const [status, payload, extra] = await licences.call(path, body, headers);
+      if (path !== "/") sent += 1;
+      if (sent === 2 && timer === null) {
+        let i = 1;
+        appendFileSync(spans, line(OTHER, i));
+        timer = setInterval(() => existsSync(spans) && appendFileSync(spans, line(OTHER, ++i)), 250);
+      }
+      return [status, withItems(payload, { traceId: sent === 2 ? OTHER : TRACE }), extra];
+    });
+    const c = licenceCase();
+    put(dict(c, "expect"), "tools", { forbidden: [forbidden] }); // the final turn's; turn 1 is a checkpoint on its answer
+    const plan = planFor(app, [c], { style: "client-id" });
+    put(dict(plan, "capability_matrix"), "trajectory", { enabled: true });
+    put(dict(plan, "adapter"), "traces", {
+      source: "otlp-file", convention: "gen_ai",
+      correlation: "response-field:traceId", location: spans,
+      completeness: { quiescence_ms: 600, max_wait_s: 2 },
+    });
+    await runOk(plan);
+    return [fx.read("cases", "c-convo-01", "verdict.json"), fx.read("cases", "c-convo-01", "turns", "2", "verdict.json")];
+  };
+
+  test("test_a_turn_whose_trace_is_still_changing_at_max_wait_is_infra_incomplete", async () => {
+    // Nothing in the spans that were there fails the turn, and one never seen still cannot pass it: the turn is
+    // infra_incomplete, not a pass on what was read.
+    const [verdict, turn] = await changingTurn("revoke_licence");
+    assertEqual([at(verdict, "verdict"), at(verdict, "failed_turn")], ["infra_incomplete", 2]);
+    assertEqual([at(turn, "verdict"), at(turn, "trace", "collected"), at(turn, "trace", "unsettled")],
+      ["infra_incomplete", true, true]);
+    assertIn("still changing at max_wait_s", at(turn, "trace", "reason"));
+  });
+
+  test("test_a_turn_that_already_fails_on_its_changing_trace_is_a_fail", async () => {
+    // The forbidden call is in the spans that were there: no later span undoes it, and the turn fails.
+    const [verdict, turn] = await changingTurn("step_1");
+    assertEqual([at(verdict, "verdict"), at(verdict, "failed_turn")], ["fail", 2]);
+    assertEqual([at(turn, "verdict"), at(turn, "trace", "collected"), at(turn, "trace", "unsettled")], ["fail", true, true]);
+    assertEqual(at(verdict, "trace", "unsettled"), true);
   });
 });
 

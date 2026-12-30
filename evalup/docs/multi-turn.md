@@ -82,7 +82,7 @@ expect:                                # the FINAL turn's checks, as today
 - An earlier turn's `expect` is a **checkpoint**, using the same keys and the
   same scorers. A turn without one still has the implicit HTTP check every
   case has today (`scoreHttp`, `run_cases.ts`): a 2xx passes, a 3xx or a
-  4xx other than 429 fails, and a 5xx is `infra_error`.
+  4xx other than 408 or 429 fails, and a 5xx is `infra_error`.
 - **`every_turn`** copies its keys into every turn's expect, the final one
   included. Without it, `expect.tools.forbidden` checks only the turn it sits
   on, and "never call `update_licence` during the conversation" silently
@@ -197,7 +197,7 @@ written, this paragraph called the plain union "a strict generalisation"; the
 `every_turn` copy on turn 1, carry a case whose final turn came back
 `unscored` to `pass`.)
 
-**Retries restart the whole conversation.** Today a timeout, 429 or 5xx is
+**Retries restart the whole conversation.** Today a timeout, 408, 429 or 5xx is
 retried by re-sending the same request (`invokeOnce`, `run_cases.ts`).
 Inside a server-side conversation that is unsafe: the app may already have
 stored the turn it timed out on, and a re-send makes it see the turn twice,
@@ -209,7 +209,7 @@ today. promptfoo reaches the same rule for stateful targets (backtracking is
 disabled when `stateful: true`), and Inspect splits request retries from
 whole-sample re-runs the same way (§12).
 
-`repeated_5xx` (F-165) applies when every attempt ended on the same 5xx and
+`repeated_5xx` (F-165) applies when every attempt ended on the same 5xx (or 408) and
 body **at the same turn**, and records that turn. The cost is stated: an app
 that 5xxs deterministically at turn N has turns 1..N-1 replayed on every
 attempt.

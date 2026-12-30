@@ -85,8 +85,8 @@ says when a release bumps it.
   - **`rule-report`** gives, for a criterion that came back `unknown`, the
     judge pass's own reason (`not_counted` or `check_failed`) where it said
     "the judge said unknown". Runs judged earlier read the same way.
-- **`scoring_version` is 4**: three fixes below change verdicts (#296, #334, #310),
-  and the answer, amount and argument checks accepted wrong values and
+- **`scoring_version` is 4**: five fixes below change verdicts (#296, #334, #310,
+  #336, and HTTP 408 from #327), and the answer, amount and argument checks accepted wrong values and
   rejected right ones (#309; the last five items of this list).
   - **Everyone with a pinned baseline**, whatever the app: run `regression`
     without a baseline, then `evalup pin-baseline reports/<run-id>`. Runs of
@@ -156,6 +156,72 @@ says when a release bumps it.
     read the reply are then `unscored`. With UTF-8 or no charset declared, a
     bad byte is still read as U+FFFD; the run now warns.
   - `response.json` gains `charset` when a reply was not plain UTF-8.
+- **A trace still changing when `max_wait_s` runs out never passes a case**
+  (#336). With `traces.source: otlp-file` or `jaeger` the runner read whatever
+  spans had arrived by `max_wait_s`, so a forbidden call exported a moment
+  later was missed and the case passed; 0.6.0 only flagged it
+  (`trace.unsettled`). Now each awaited trace is watched by itself, at `k = 1`,
+  for each of k repeats and for each turn of a conversation:
+  - **Still changing:** a span of the trace landed, or the trace first
+    appeared, less than `quiescence_ms` before the read. The trace is still
+    read and scored, and the verdict's `trace.unsettled` and `trace.reason`
+    say so. **A case that passed this way is now `infra_incomplete`**: each
+    layer that passed on the trace is `infra_incomplete` with the reason, the
+    loop check included, so a case that expects nothing of its trace is
+    `infra_incomplete` too. Raise `max_wait_s`.
+  - **A fail stands, as before.** A forbidden call or a loop already in the
+    trace is not undone by a later span, and a reply that fails needs no
+    trace: the case is `fail`, and the layers that passed on the trace are
+    `unscored`. The cost: a fail for a required call that had not landed yet
+    stays a fail too, as before. Of k repeats only the one whose trace was
+    changing is affected, and another repeat's `fail` still decides the case.
+  - **The order, for one repeat or turn:** a failed call is `infra_error`; a
+    trace that is missing or unreadable is `infra_incomplete`, even beside a
+    fail (unchanged); then any `fail` stands; then a changing trace makes
+    what is left `infra_incomplete`; only then `pass`. A scorer `error` beside
+    a clean changing trace is `infra_incomplete`; beside a `fail` it is
+    `unscored`, as a scorer error always was. Repeats and turns fold as
+    before.
+  - **`otlp-file` watches the trace, not the file.** A store other traffic
+    writes to never went quiet, so every case waited the whole `max_wait_s`
+    and was flagged. Such a case is now read as soon as its own spans have
+    been still for `quiescence_ms`, and scored as in a quiet store.
+  - **A mention is not the trace.** A span link or a log record naming the
+    trace id ended the wait before any span of the trace was there, and
+    pre-flight's join took it as the health check's trace. Only a span of the
+    trace counts now; text naming the id that evalup cannot parse still
+    counts, and is reported unreadable as before (#299). A store that only
+    mentions the id to the end is a trace that is not there
+    (`infra_incomplete`, nothing collected), and the reason and pre-flight's
+    message say the id was found, but on no span.
+  - `trace.unsettled`, `summary.unsettled_traces` and the `gate` line mark a
+    trace read without a whole quiet window behind it: one still changing
+    (above), or one there from the first look and never seen to change where
+    `max_wait_s` is not above `quiescence_ms`, which is scored as it stood.
+    With such a limit a case's verdict depends on when its exporter flushed,
+    so pre-flight and `--dry-run` now warn of it. Keep `max_wait_s` above
+    `quiescence_ms`.
+  - A trace that never arrives is `infra_incomplete` as before, and one that
+    settles before `max_wait_s` is scored as before. A span that lands after
+    a quiet window is still missed.
+- **HTTP 408 is retried, not scored as the app's answer** (part of #327). A
+  408 Request Timeout was a response like any 4xx, so one slow moment failed
+  the case. It is now a failed call, as a 429 or a 5xx is: retried up to
+  `max_attempts` with `backoff_s`, in a run, a conversation (which restarts),
+  the probe (exit 3) and `converse`. Out of attempts the case is
+  `infra_error`, whatever `expect.http.status` says, so **a case that expects
+  a 408 can no longer pass**. The same 408 and body on every attempt of every
+  repeat is flagged as a 5xx is, under the same names (`repeated_5xx` with
+  `status: 408`, and the `gate` line, which now reads "the same 5xx or 408"):
+  it may be the app's own. Every other 4xx is still the app's answer.
+- **A call that fails on every attempt reads no trace.** When the failed
+  call had a trace (in the store, or tool calls in its reply with `source:
+  response`), the runner copied it and never normalized it, so one such case
+  (a 5xx before, a 408 now) left the run `incomplete`, exit 6, and `--verify`
+  refused the directory. Now, whatever `traces.source`, the case is
+  `infra_error` as before, its `trace.collected` is false with the reason,
+  no `trace.json` is kept, and its `loops` row is `n/a`. A failed turn
+  already read none; it now gives the reason too.
 - **An `environment.kind`, `tools` or `side_effects` evalup does not know is
   refused** (#369). The never-live protection reads exact text, so `kind:
   production` or `Live-prod`, `side_effects: never_live`, `tools:` written as a

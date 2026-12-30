@@ -47,15 +47,24 @@ Open question 2.
 
 ### 1.2 Store-traced apps are deferred
 
-`wait_for_quiescence` (L2318-2339) polls the store file's size and mtime until
-it is unchanged for `quiescence_ms`. With concurrent writers it never goes
-quiet: every call waits the full `max_wait_s`, and late spans become
-`infra_incomplete`. A later phase needs:
+When this was written `wait_for_quiescence` (L2318-2339) polled the store
+file's size and mtime until it was unchanged for `quiescence_ms`. With
+concurrent writers that never goes quiet: every call waits the full
+`max_wait_s`. A later phase needs:
 
-- **Quiescence per trace id:** wait until this id's spans are present and
-  the lines carrying it have not grown for `quiescence_ms`, capped by
-  `max_wait_s`. A new completeness rule, so it needs evidence that it marks
-  `infra_incomplete` no more often than the whole-store wait does serially.
+- **Quiescence per trace id: done for serial runs (#336).** The wait ends
+  when this id's own spans are present and have not changed for
+  `quiescence_ms`, capped by `max_wait_s`; a trace still changing at the cap
+  keeps a fail and is otherwise `infra_incomplete` (runner-contract §7). The evidence this asked for,
+  that it marks `infra_incomplete` no more often than the whole-store wait
+  did serially: the same seeded export schedules run through both runners
+  against a stub app (`quiescence_ms` 400, `max_wait_s` 2, no model). Where
+  traces settled before the cap, 0 of 32 cases incomplete under each (24 at
+  k = 1, 8 at k = 3), and 0 of 32 again with another writer appending every
+  100 ms, where the whole-store wait had flagged all 32 and run to the cap.
+  Six lost traces were incomplete under each. The only cases it adds are the
+  ones #336 is about: 12 of 12 traces still growing at the cap, which had
+  passed. Concurrent senders are still not measured.
 - **`trace.json` holding only this id's spans:** done for serial runs (#327).
 - Then a case's k repeats are sent together and each repeat's trace is
   awaited concurrently, so the case pays one quiescence window, not k: what

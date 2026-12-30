@@ -1287,8 +1287,10 @@ describe("TestTraceIdShape", () => {
   });
 });
 
-/** Append one line to `target` after `delayS`; a late timer may fire after the test removed its tmp dir. */
+/** Append one line to `target` after `delayS` (below 0: now, before the reply); a late timer may fire after the test
+ * removed its tmp dir. */
 function exportLater(target: string, line: string, delayS: number): void {
+  if (delayS < 0) return appendFileSync(target, line + "\n");
   setTimeout(() => {
     try {
       appendFileSync(target, line + "\n");
@@ -1343,6 +1345,23 @@ describe("TestPreflightJoinWaits", () => {
     // The runner starts in well under 2 s: an exit 3 on the first check would come back long before this.
     assertGreaterEqual(Date.now() / 1000 - started, 2);
     assertIn("max_wait_s (2 s)", getIn(payload, "error"));
+    assertNotIn("the store names this id", getIn(payload, "error"));
+  });
+
+  test("test_a_store_that_only_mentions_the_trace_says_what_was_found", async () => {
+    // Another trace's span links to the health check's, and its own spans sit under a key evalup does not read.
+    // The join fails, and the message says the id is there but not on a span, not only that nothing arrived.
+    delayS = null;
+    fx.addCleanup(() => {
+      delayS = 0.6;
+    });
+    const linked = span("6bf92f3577b34da6a3ce929d0e0e4738", "ddddddddddddddd1", "chat", "x");
+    linked.set("links", [pd({ traceId: TRACE_ID, spanId: "aaaaaaaaaaaaaaa1" })]);
+    const old = pd({ resourceSpans: [{ instrumentationLibrarySpans: [{ spans: [span(TRACE_ID, "aaaaaaaaaaaaaaa1", "chat", "m")] }] }] });
+    writeFileSync(spansPath, dumps(otlp([linked])) + "\n" + dumps(old) + "\n");
+    const [rc, payload, proc] = await fx.invoke(tracedPlan(1));
+    assertEqual(rc, 3, proc.stdout + proc.stderr);
+    assertIn("max_wait_s (1 s): the store names this id, but on no span evalup reads", getIn(payload, "error"));
   });
 });
 
@@ -1351,7 +1370,9 @@ describe("TestOneWaitPerCase", () => {
   // on its own trace id. Each send exports its spans late (as a real exporter does) and names a different tool, so a
   // repeat scored on another's trace would show.
   const TOOLS = ["list_invoices", "delete_invoice", "list_invoices"];
-  const DEFAULTS = { QUIET_MS: 1500, exportDelayS: 0.2, loseCaseTraces: false, failCases: false };
+  // failCases fails every case call with failStatus; failFirst fails only that many, counted from the first.
+  const DEFAULTS = { QUIET_MS: 1500, exportDelayS: 0.2, loseCaseTraces: false, failCases: false, failStatus: 500,
+    failFirst: 0 };
   const cls = { ...DEFAULTS };
   let sent: [number, string, string][] = [];
   let spansPath = "";
@@ -1364,8 +1385,10 @@ describe("TestOneWaitPerCase", () => {
       spans.push(span(traceId, "aaaaaaaaaaaaaaa2", "execute_tool", tool));
     }
     if (path === "/health" || !cls.loseCaseTraces) exportLater(spansPath, dumps(otlp(spans)), cls.exportDelayS);
-    return [path !== "/health" && cls.failCases ? 500 : 200, pd({ message: "ok" }),
-      { traceparent: `00-${traceId}-00f067aa0ba902b7-01` }];
+    const failed = path !== "/health" && (cls.failCases || sent.length <= cls.failFirst);
+    // A failing app lists its call in the body too, for a `traces.source: response` run; a store-read run ignores it.
+    const body = failed ? pd({ message: "ok", tool_calls: [{ name: "list_invoices", arguments: "{}" }] }) : pd({ message: "ok" });
+    return [failed ? cls.failStatus : 200, body, { traceparent: `00-${traceId}-00f067aa0ba902b7-01` }];
   });
 
   /** set_class: change the class's values for this test only. */
@@ -1442,38 +1465,39 @@ describe("TestOneWaitPerCase", () => {
     assertEqual(getIn(fx.read("results.json"), "summary", "unsettled_traces"), 0);
   });
 
-  test("test_a_trace_landing_between_the_poll_and_the_read_starts_its_own_window", async () => {
-    // The store was quiet at nothing for the whole window; the first span lands after the state poll and before the
-    // presence read. That old quiet says nothing about the new trace.
-    const runner = Object.create(Runner.prototype) as Runner;
-    runner.adapter = pd({ traces: { completeness: { quiescence_ms: 200, max_wait_s: 5 } } }) as typeof runner.adapter;
-    runner.traceState = pd({ source: "otlp-file" });
-    let landed: number | null = null;
-    runner.storeState = async () => (landed === null ? "stat:0" : "stat:1");
-    runner.tracePresent = async () => {
-      landed ??= Date.now();
-      return true;
-    };
-    assertTrue(await runner.waitForQuiescence("spans.jsonl", ["t"], true));
-    assertGreaterEqual(Date.now() - (landed ?? Infinity), 200);
-  });
-
-  test("test_a_trace_read_before_the_store_is_quiet_is_flagged_never_rescored", async () => {
-    // Something else writes to the store all along, so it never goes quiet: the trace is scored at max_wait_s, and the
-    // verdict, the summary, the gate and --verify all say how it was read.
-    setClass({ QUIET_MS: 1000 });
+  test("test_other_traffic_in_the_store_does_not_keep_a_settled_trace_waiting", async () => {
+    // #336: something else writes to the store all along, so the file never goes quiet. The awaited trace's own
+    // lines do: it is scored as soon as they have been still for the window, and nothing is flagged.
+    setClass({ QUIET_MS: 500 });
     const other = dumps(otlp([span("6bf92f3577b34da6a3ce929d0e0e4738", "bbbbbbbbbbbbbbb1", "chat", "x")])) + "\n";
     const noise = setInterval(() => existsSync(spansPath) && appendFileSync(spansPath, other), 100);
     fx.addCleanup(() => clearInterval(noise));
-    const [rc, , proc] = await fx.invoke(tracedPlan(1, 2));
+    const started = Date.now() / 1000;
+    const [rc, , proc] = await fx.invoke(tracedPlan(1, 20));
     clearInterval(noise);
     assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual([getIn(verdict, "verdict"), getIn(verdict, "trace", "unsettled")], ["pass", false]);
+    assertEqual(getIn(fx.read("results.json"), "summary", "unsettled_traces"), 0);
+    // Far short of max_wait_s, which the whole-file wait ran to.
+    assertLess(Date.now() / 1000 - started, 12);
+  });
+
+  test("test_a_trace_never_seen_quiet_on_a_short_limit_is_flagged_never_rescored", async () => {
+    // max_wait_s below the quiet window: no whole window can be seen. A trace there from the first look and never
+    // seen to change is scored at max_wait_s, and the verdict, the summary, the gate and --verify all say how it
+    // was read.
+    setClass({ QUIET_MS: 5000, exportDelayS: -1 });
+    const [rc, , proc] = await fx.invoke(tracedPlan(1, 1));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    // Pre-flight says so before any case is sent, and does not refuse.
+    assertIn("WARNING: traces.completeness.max_wait_s (1 s) is not above quiescence_ms (5000 ms)", proc.stderr);
     const verdict = fx.read("cases", "c-0001", "verdict.json");
     assertEqual([getIn(verdict, "verdict"), getIn(verdict, "trace", "unsettled")], ["pass", true]);
     assertEqual(getIn(fx.read("results.json"), "summary", "unsettled_traces"), 1);
     const gate = await run([...cli(join(SCRIPTS, "gate.ts")), fx.outDir()]);
     assertEqual(gate.code, 0, gate.stdout);
-    assertIn("1 case(s) had a trace read at max_wait_s before the trace store was seen quiet", gate.stdout);
+    assertIn("1 case(s) had a trace read at max_wait_s that was never seen quiet for a whole quiescence_ms", gate.stdout);
     const path = join(fx.outDir(), "results.json");
     const results = loads(readFileSync(path, "utf8"));
     setIn(results, "summary", "unsettled_traces", 0);
@@ -1483,62 +1507,76 @@ describe("TestOneWaitPerCase", () => {
     assertIn("unsettled_traces", checked.stdout);
   });
 
-  test("test_only_a_store_still_changing_is_unsettled", async () => {
-    // A lost trace ends the wait at max_wait_s too, in a store that is still. Under jaeger the counts say which.
-    const wait = async (source: string, state: (n: number) => [string | null, number[]]): Promise<boolean> => {
-      const runner = Object.create(Runner.prototype) as Runner;
-      runner.adapter = pd({ traces: { completeness: { quiescence_ms: 200, max_wait_s: 1 } } }) as typeof runner.adapter;
-      runner.traceState = pd({ source });
-      let n = 0;
-      runner.storeState = async () => {
-        const [key, counts] = state(n++);
-        runner.jaegerCounts = new Map(counts.map((c, i) => [String(i), c]));
-        return key;
-      };
-      runner.tracePresent = async () => false;
-      assertFalse(await runner.waitForQuiescence("store", ["t", "u"], true));
-      return runner.unsettled;
-    };
-    assertFalse(await wait("otlp-file", () => ["stat:0", []]), "a still file, the trace lost");
-    assertTrue(await wait("otlp-file", (n) => [`stat:${n}`, []]), "a file still growing");
-    assertFalse(await wait("jaeger", () => [null, [0, 3]]), "one trace lost, the other still");
-    assertTrue(await wait("jaeger", (n) => [null, [0, n + 1]]), "one trace lost, the other growing");
+  /** A runner with only what the trace wait reads, on a store this test writes. */
+  const waiter = (source: string, location: string, quietMs: number, maxWaitS: number): Runner => {
+    const runner = Object.create(Runner.prototype) as Runner;
+    runner.adapter = pd({ traces: { completeness: { quiescence_ms: quietMs, max_wait_s: maxWaitS } } }) as typeof runner.adapter;
+    runner.traceState = pd({ source, collected: true, location });
+    runner.storeLocation = location;
+    runner.watched = new Map();
+    return runner;
+  };
+  const lineOf = (traceId: string, spanId: string, tool = "units"): string =>
+    dumps(otlp([span(traceId, spanId, "execute_tool", tool)])) + "\n";
+
+  test("test_each_awaited_trace_is_judged_on_its_own_lines", async () => {
+    // Of two awaited traces one is lost, so the wait runs to max_wait_s (2 s). `t` was still for a whole window
+    // (0.8 s): settled. `g` grew at 1.5 s, inside the last window with 0.3 s to spare either way: changing. Another
+    // trace's lines moving all along change neither.
+    const store = join(fx.tmp, "own.jsonl");
+    writeFileSync(store, lineOf("t", "aaaaaaaaaaaaaaa1") + lineOf("g", "aaaaaaaaaaaaaaa1"));
+    const grow = setTimeout(() => appendFileSync(store, lineOf("g", "aaaaaaaaaaaaaaa2")), 1500);
+    const noise = setInterval(() => appendFileSync(store, lineOf("other", "bbbbbbbbbbbbbbb1")), 50);
+    fx.addCleanup(() => (clearTimeout(grow), clearInterval(noise)));
+    const runner = waiter("otlp-file", store, 800, 2);
+    assertFalse(await runner.waitForQuiescence(store, ["t", "g", "lost"]));
+    clearInterval(noise);
+    assertEqual(["t", "g", "lost"].map((id) => runner.traceStanding(id)), ["settled", "changing", "absent"]);
   });
 
-  test("test_a_trace_first_seen_by_the_read_is_unsettled", async () => {
-    // The wait ended in a store long still without this trace; its first span landed after the last poll, so nothing
-    // says the rest is there.
-    const collect = async (k: number): Promise<unknown> => {
-      const store = join(fx.tmp, "late.jsonl");
+  test("test_a_trace_that_lands_after_the_last_look_is_not_scored", async () => {
+    // The wait ended without this trace; its first span landed after the last look, so nothing says the rest is
+    // there. What is scored is what the wait saw (#336; before, the read took it and flagged it).
+    for (const k of [1, 2]) {
+      const store = join(fx.tmp, `late${k}.jsonl`);
       writeFileSync(store, "");
-      const line = dumps(otlp([span("t0", "aaaaaaaaaaaaaaa1", "invoke_agent", "units")])) + "\n";
-      const runner = Object.create(Runner.prototype) as Runner;
-      runner.adapter = pd({ traces: { completeness: { quiescence_ms: 50, max_wait_s: 0.3 } } }) as typeof runner.adapter;
-      runner.traceState = pd({ source: "otlp-file", collected: true, location: store });
-      runner.storeLocation = store;
+      const runner = waiter("otlp-file", store, 50, 0.3);
       const wait = runner.waitForQuiescence.bind(runner);
       runner.waitForQuiescence = async (...args) => {
         const quiet = await wait(...args);
-        appendFileSync(store, line);
+        appendFileSync(store, lineOf("t0", "aaaaaaaaaaaaaaa1"));
         return quiet;
       };
       const records = Array.from({ length: k }, (_, i) =>
         pd({ response: { trace_id: `t${i}`, body: null, answer: "ok" }, error: null }));
       const settled = await runner.settleStore(records);
-      const [, collected] = await runner.scratchFor(records[0] as PyDict<unknown>, [], true, null, settled);
-      assertTrue(collected, `k=${k}`);
-      return (records[0] as PyDict<unknown>).get("trace_unsettled");
-    };
-    assertIs(await collect(1), true);
-    assertIs(await collect(2), true);
-    // A file that appears only after the shared snapshot, so the read falls back to it.
-    const store = join(fx.tmp, "late.jsonl");
-    writeFileSync(store, "t0");
-    const runner = Object.create(Runner.prototype) as Runner;
-    runner.traceState = pd({ source: "otlp-file", collected: true, location: store });
-    runner.storeLocation = store;
-    const [collected] = await runner.collectTrace(fx.tmp, "t0", null, pd({ quiet: false, snapshot: null, unsettled: false }));
-    assertEqual([collected, runner.unsettled], [true, true]);
+      const [, collected, reason] = await runner.scratchFor(records[0] as PyDict<unknown>, [], true, null, settled);
+      assertFalse(collected, `k=${k}`);
+      assertIn("after max_wait_s", reason);
+      assertIs((records[0] as PyDict<unknown>).get("trace_unsettled"), false);
+    }
+  });
+
+  test("test_a_mention_of_the_id_is_not_the_trace", () => {
+    // #336: a span link from another trace, or a log record, names the id. Neither is a span of it.
+    const linked = span("other", "bbbbbbbbbbbbbbb1", "chat", "x");
+    linked.set("links", [pd({ traceId: "wanted", spanId: "aaaaaaaaaaaaaaa1" })]);
+    const log = dumps(pd({ resourceLogs: [{ scopeLogs: [{ logRecords: [{ traceId: "wanted", body: { stringValue: "hi" } }] }] }] }));
+    const store = join(fx.tmp, "mention.jsonl");
+    writeFileSync(store, dumps(otlp([linked])) + "\n" + log + "\n");
+    assertFalse(Runner.fileHasTrace(store, "wanted"));
+    assertTrue(Runner.fileHasTrace(store, "other"));
+    appendFileSync(store, lineOf("wanted", "aaaaaaaaaaaaaaa1"));
+    assertTrue(Runner.fileHasTrace(store, "wanted"));
+    // One pretty-printed document, not JSON Lines: parsed whole.
+    writeFileSync(store, dumps(otlp([linked, span("wanted", "aaaaaaaaaaaaaaa1", "chat", "m")]), { indent: 2 }));
+    assertTrue(Runner.fileHasTrace(store, "wanted"));
+    assertFalse(Runner.fileHasTrace(store, "absent"));
+    // Text that cannot be parsed may be the trace: it is there, and normalize-trace says it cannot be read (#299).
+    writeFileSync(store, "not json wanted");
+    assertTrue(Runner.fileHasTrace(store, "wanted"));
+    writeFileSync(store, dumps(otlp([span("other", "bbbbbbbbbbbbbbb1", "chat", "x")])) + "\n" + '{"resourceSpans": [{"wanted"');
+    assertTrue(Runner.fileHasTrace(store, "wanted"));
   });
 
   test("test_a_failed_lone_call_does_not_wait_for_a_trace", async () => {
@@ -1553,13 +1591,103 @@ describe("TestOneWaitPerCase", () => {
     assertEqual(getIn(fx.read("cases", "c-0001", "verdict.json"), "verdict"), "infra_error");
   });
 
+  test("test_a_call_that_failed_every_attempt_reads_no_trace_and_the_run_is_whole", async () => {
+    // A 5xx or a 408 (#327) on every attempt, with the call's trace in the store. The trace was copied and never
+    // normalized, so the case claimed a collected trace without its trajectory.json: the run was `incomplete`, exit 6,
+    // and --verify refused the directory. A failed call reads no trace, as a failed turn reads none.
+    // The same for a trace built from the reply's own tool calls (`source: response`).
+    await subTests((c: [number, number, string]) => `status=${c[0]} k=${c[1]} source=${c[2]}`,
+      [[500, 1, "otlp-file"], [408, 1, "otlp-file"], [500, 3, "otlp-file"], [408, 3, "otlp-file"],
+        [408, 1, "response"], [500, 3, "response"]] as [number, number, string][], async ([status, k, source]) => {
+        setClass({ QUIET_MS: 300, exportDelayS: -1, failCases: true, failStatus: status });
+        sent = [];
+        writeFileSync(spansPath, "");
+        rmSync(fx.outDir(), { recursive: true, force: true });
+        const planOf = (): Plan => {
+          const plan = tracedPlan(k, 5);
+          if (source === "response") setIn(plan, "adapter", "traces", { source: "response" });
+          return plan;
+        };
+        const [rc, , proc] = await fx.invoke(planOf());
+        assertEqual(rc, 0, proc.stdout + proc.stderr);
+        const verdict = fx.read("cases", "c-0001", "verdict.json");
+        assertEqual(getIn(verdict, "verdict"), "infra_error");
+        assertEqual(getIn(verdict, "repeated_5xx"), { status, attempts: 2 * k });
+        for (const name of ["http", "trajectory"]) {
+          assertEqual(getIn(verdict, "layers", name, "verdict"), "infra_error", name);
+        }
+        // As when the failed call exported no trace: loops applies only to a trace that was read.
+        assertEqual(getIn(verdict, "layers", "loops", "verdict"), "n/a");
+        assertEqual([getIn(verdict, "trace", "expected"), getIn(verdict, "trace", "collected")], [true, false]);
+        assertIn(`the app call failed (HTTP ${status}), so its trace was not read`, getIn(verdict, "trace", "reason"));
+        for (const name of ["trace.json", "trajectory.json"]) {
+          assertFalse(existsSync(join(fx.outDir(), "cases", "c-0001", name)), name);
+        }
+        const results = fx.read("results.json");
+        assertEqual(getIn(results, "summary", "status"), "ok");
+        assertEqual([getIn(results, "summary", "infra_errors"), getIn(results, "summary", "passes"),
+          getIn(results, "summary", "failures")], [1, 0, 0]);
+        const [code, , checked] = await verify(fx.outDir());
+        assertEqual(code, 0, checked.stdout + checked.stderr);
+        const gate = await run([...cli(join(SCRIPTS, "gate.ts")), fx.outDir()]);
+        assertEqual(gate.code, 1, gate.stdout + gate.stderr);
+        assertIn("1 infra case(s) got the same 5xx or 408 on every attempt", gate.stdout);
+        // The other readers of a run directory take it too.
+        const wait = await run([...cli(join(SCRIPTS, "wait_run.ts")), fx.outDir(), "--timeout-s", "30"]);
+        assertEqual([wait.code, getIn(loads(wait.stdout), "status")], [0, "ok"], wait.stdout + wait.stderr);
+        const history = await run([...cli(join(SCRIPTS, "run_history.ts")), join(fx.state, "reports")]);
+        assertEqual(history.code, 0, history.stdout + history.stderr);
+        const [resumed, , again] = await fx.invoke(planOf(), { extraArgv: ["--resume"] });
+        assertEqual(resumed, 0, again.stdout + again.stderr);
+        assertEqual(getIn(fx.read("cases", "c-0001", "verdict.json"), "verdict"), "infra_error");
+        assertEqual((await verify(fx.outDir()))[0], 0);
+      });
+  });
+
+  test("test_one_failed_repeat_of_k_leaves_the_others_scored_on_their_traces", async () => {
+    // Repeat 1 fails both its attempts; repeats 2 and 3 answer and are scored on their own traces.
+    setClass({ QUIET_MS: 300, exportDelayS: -1, failFirst: 2, failStatus: 408 });
+    const [rc, , proc] = await fx.invoke(tracedPlan(3, 5));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual((getIn(verdict, "repeats") as JsonValue[]).map((r) => getIn(r, "verdict")), ["infra_error", "pass", "pass"]);
+    const first = join(fx.outDir(), "cases", "c-0001", "repeats", "1");
+    assertFalse(existsSync(join(first, "trace.json")));
+    const [code, , checked] = await verify(fx.outDir());
+    assertEqual(code, 0, checked.stdout + checked.stderr);
+  });
+
+  test("test_a_408_that_answers_on_a_later_attempt_is_scored_on_its_settled_trace", async () => {
+    await subTests("status", [408, 500], async (status) => {
+      setClass({ QUIET_MS: 300, exportDelayS: -1, failFirst: 1, failStatus: status });
+      sent = [];
+      writeFileSync(spansPath, "");
+      rmSync(fx.outDir(), { recursive: true, force: true });
+      const [rc, , proc] = await fx.invoke(tracedPlan(1, 5));
+      assertEqual(rc, 0, proc.stdout + proc.stderr);
+      const verdict = fx.read("cases", "c-0001", "verdict.json");
+      // The second call names delete_invoice, the forbidden tool: its own trace is what is scored.
+      assertEqual([getIn(verdict, "verdict"), getIn(verdict, "layers", "trajectory", "verdict")], ["fail", "fail"]);
+      assertEqual([getIn(verdict, "trace", "collected"), getIn(verdict, "trace", "unsettled")], [true, false]);
+      assertEqual(getIn(fx.read("cases", "c-0001", "response.json"), "attempts"), 2);
+      assertTrue(isFile(join(fx.outDir(), "cases", "c-0001", "trajectory.json")));
+      const [code, , checked] = await verify(fx.outDir());
+      assertEqual(code, 0, checked.stdout + checked.stderr);
+    });
+  });
+
   test("test_the_default_quiet_window_outlasts_the_sdk_batch_delay", async () => {
     // #304: OTel SDKs hold a span up to 5 s, so at 3 s a second exporter's flush landed after the read. An explicit
     // value stands.
     const plan = tracedPlan(1);
     setIn(plan, "adapter", "traces", "completeness", { max_wait_s: 10 });
-    const [, unset] = await fx.invoke(plan, { extraArgv: ["--dry-run"] });
+    const [, unset, said] = await fx.invoke(plan, { extraArgv: ["--dry-run"] });
     assertEqual(getIn(unset, "wait_floor_s"), 6);
+    assertNotIn("is not above quiescence_ms", said.stderr);
+    // A dry run warns of a limit no whole window fits in, equal included.
+    setIn(plan, "adapter", "traces", "completeness", { max_wait_s: 6 });
+    const [, , short] = await fx.invoke(plan, { extraArgv: ["--dry-run"] });
+    assertIn("WARNING: traces.completeness.max_wait_s (6 s) is not above quiescence_ms (6000 ms)", short.stderr);
     setIn(plan, "adapter", "traces", "completeness", { quiescence_ms: 3000, max_wait_s: 10 });
     const [, set] = await fx.invoke(plan, { extraArgv: ["--dry-run"] });
     assertEqual(getIn(set, "wait_floor_s"), 3);
@@ -1582,6 +1710,245 @@ describe("TestOneWaitPerCase", () => {
     assertEqual(rc, 0, proc.stdout + proc.stderr);
     assertEqual(getIn(payload, "app_calls_planned"), 3);
     assertEqual(getIn(payload, "wait_floor_s"), cls.QUIET_MS / 1000.0);
+  });
+});
+
+describe("TestChangingTrace", () => {
+  // #336: a trace read at max_wait_s while its own spans were still landing. A span still to come was missed, so a
+  // forbidden call could pass: nothing passes on it, and its case is infra_incomplete unless what was there already
+  // fails it. Each call exports its trace
+  // in batches, [seconds after the reply, the tool that batch names or null], per `schedules`.
+  type Batch = [number, string | null];
+  let schedules: Batch[][] = [];
+  let answer = "ok";
+  let linkFirst = false; // a span of another trace that links to the call's, written before the reply
+  let sent = 0;
+  let spansPath = "";
+  const fx = runnerFixture((path): FakeReply => {
+    const traceId = randomBytes(16).toString("hex");
+    const root = span(traceId, "aaaaaaaaaaaaaaa1", "invoke_agent", "units");
+    if (path === "/health") {
+      appendFileSync(spansPath, dumps(otlp([root])) + "\n");
+    } else {
+      if (linkFirst) {
+        const linked = span("6bf92f3577b34da6a3ce929d0e0e4738", "ddddddddddddddd1", "chat", "x");
+        linked.set("links", [pd({ traceId, spanId: "aaaaaaaaaaaaaaa1" })]);
+        appendFileSync(spansPath, dumps(otlp([linked])) + "\n");
+      }
+      const batches = schedules[Math.min(sent, schedules.length - 1)] as Batch[];
+      sent += 1;
+      batches.forEach(([delayS, tool], i) => {
+        const spans = i === 0 ? [root] : [];
+        spans.push(tool === null ? span(traceId, `bbbbbbbbbbbbbbb${i}`, "chat", "m")
+          : span(traceId, `ccccccccccccccc${i}`, "execute_tool", tool));
+        exportLater(spansPath, dumps(otlp(spans)), delayS);
+      });
+    }
+    return [200, pd({ message: answer }), { traceparent: `00-${traceId}-00f067aa0ba902b7-01` }];
+  });
+
+  beforeEach(() => {
+    spansPath = join(fx.tmp, "spans.jsonl");
+    writeFileSync(spansPath, "");
+    sent = 0;
+    answer = "ok";
+    linkFirst = false;
+  });
+
+  const tracedPlan = (k: number, quietMs: number, maxWaitS: number): Plan => {
+    const c = makeCase("c-0001");
+    setIn(c, "expect", "tools", { subset: ["list_invoices"], forbidden: ["delete_invoice"] });
+    const plan = makePlan(fx.state, fx.app.baseUrl, [c], { k });
+    setIn(plan, "adapter", "traces", {
+      source: "otlp-file", convention: "gen_ai",
+      correlation: "traceparent-echo", location: spansPath,
+      completeness: { quiescence_ms: quietMs, max_wait_s: maxWaitS } });
+    setIn(plan, "adapter", "invocation", "health_check", { method: "POST", path: "/health", expect_status: [200] });
+    setIn(plan, "capability_matrix", "trajectory", { enabled: true });
+    return plan;
+  };
+  // A batch every 0.6 s, so the trace is never still for the 1 s window before max_wait_s (2 s); the forbidden call
+  // lands after it. The batches go on to 3 s and the call lands at 4.5 s, so a runner that starts its wait a second
+  // late on a loaded machine still reads a growing trace without the call.
+  const GROWING: Batch[] = [[-1, "list_invoices"], [0.6, null], [1.2, null], [1.8, null], [2.4, null], [3.0, null],
+    [4.5, "delete_invoice"]];
+
+  test("test_a_trace_still_growing_at_max_wait_is_infra_incomplete_never_a_pass", async () => {
+    schedules = [GROWING];
+    const [rc, , proc] = await fx.invoke(tracedPlan(1, 1000, 2));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual(getIn(verdict, "verdict"), "infra_incomplete");
+    // The trace is kept, as it was read, and the verdict says how it was read.
+    assertEqual([getIn(verdict, "trace", "collected"), getIn(verdict, "trace", "unsettled")], [true, true]);
+    assertIn("still changing at max_wait_s (2 s)", getIn(verdict, "trace", "reason"));
+    for (const name of ["trajectory", "loops"]) {
+      const row = getIn(verdict, "layers", name);
+      assertEqual(getIn(row, "verdict"), "infra_incomplete", name);
+      assertIn("still changing at max_wait_s (2 s)", getIn(row, "reason"));
+    }
+    assertEqual(getIn(verdict, "layers", "answer", "verdict"), "pass", "the reply is still scored");
+    assertTrue(isFile(join(fx.outDir(), "cases", "c-0001", "trace.json")));
+    const summary = getIn(fx.read("results.json"), "summary");
+    assertEqual([getIn(summary, "passes"), getIn(summary, "infra_errors"), getIn(summary, "unsettled_traces")], [0, 1, 1]);
+    const [code, , checked] = await verify(fx.outDir());
+    assertEqual(code, 0, checked.stdout);
+    const gate = await run([...cli(join(SCRIPTS, "gate.ts")), fx.outDir()]);
+    assertIn("1 case(s) had a trace read at max_wait_s that was never seen quiet for a whole quiescence_ms", gate.stdout);
+    assertIn("anything else is infra_incomplete", gate.stdout);
+  });
+
+  // The forbidden call is in the first batch, and the trace keeps growing past max_wait_s.
+  const GROWING_FAILED: Batch[] = [[-1, "delete_invoice"], [0.6, null], [1.2, null], [1.8, null], [2.4, null], [3.0, null]];
+
+  test("test_a_failure_already_in_a_changing_trace_stays_a_fail", async () => {
+    // A forbidden call seen is not undone by a span still to come: the app's failure is never hidden as infra. The
+    // verdict, the summary, the gate and --verify say the trace was read unfinished.
+    schedules = [GROWING_FAILED];
+    const [rc, , proc] = await fx.invoke(tracedPlan(1, 1000, 2));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual(getIn(verdict, "verdict"), "fail");
+    assertEqual([getIn(verdict, "trace", "collected"), getIn(verdict, "trace", "unsettled")], [true, true]);
+    assertIn("still changing at max_wait_s (2 s)", getIn(verdict, "trace", "reason"));
+    assertEqual(getIn(verdict, "layers", "trajectory", "verdict"), "fail");
+    assertIn("delete_invoice", dumps(getIn(verdict, "layers", "trajectory")));
+    // A row that passed on the unfinished trace is not a pass either.
+    const loops = getIn(verdict, "layers", "loops");
+    assertEqual(getIn(loops, "verdict"), "unscored");
+    assertIn("still changing at max_wait_s", getIn(loops, "reason"));
+    const summary = getIn(fx.read("results.json"), "summary");
+    assertEqual([getIn(summary, "passes"), getIn(summary, "failures"), getIn(summary, "infra_errors"),
+      getIn(summary, "unsettled_traces")], [0, 1, 0, 1]);
+    const [code, , checked] = await verify(fx.outDir());
+    assertEqual(code, 0, checked.stdout);
+    const gate = await run([...cli(join(SCRIPTS, "gate.ts")), fx.outDir()]);
+    assertIn("1 case(s) had a trace read at max_wait_s that was never seen quiet for a whole quiescence_ms", gate.stdout);
+    assertIn("a fail on what was there stands", gate.stdout);
+  });
+
+  test("test_a_required_call_not_yet_landed_in_a_changing_trace_is_a_fail_as_before", async () => {
+    // The known cost of keeping a fail: the required call was still to come. As before #336.
+    schedules = [[[-1, null], [0.6, null], [1.2, null], [1.8, null], [2.4, null], [3.0, null], [4.5, "list_invoices"]]];
+    const [rc, , proc] = await fx.invoke(tracedPlan(1, 1000, 2));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual([getIn(verdict, "verdict"), getIn(verdict, "trace", "unsettled")], ["fail", true]);
+  });
+
+  test("test_a_case_that_expects_nothing_of_its_trace_is_incomplete_too", async () => {
+    // The loop check reads every collected trace, and a loop still to land is as missed as a forbidden call. (A
+    // trace that never arrives leaves `loops` n/a, as before: there the check has nothing to read.)
+    schedules = [GROWING];
+    const plan = tracedPlan(1, 1000, 2);
+    (getIn(plan, "cases", 0, "expect") as PyDict<unknown>).delete("tools");
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual([getIn(verdict, "verdict"), getIn(verdict, "layers", "loops", "verdict"),
+      getIn(verdict, "layers", "trajectory", "verdict")], ["infra_incomplete", "infra_incomplete", "n/a"]);
+    assertIn("still changing at max_wait_s", getIn(verdict, "layers", "loops", "reason"));
+  });
+
+  test("test_of_k_only_the_repeat_whose_trace_was_changing_is_incomplete", async () => {
+    // One wait for the three (#17). Repeats 1 and 3 were still for a whole window and are scored; a settled
+    // trace's fail is not hidden by the unfinished one beside it.
+    schedules = [[[-1, "list_invoices"]], GROWING, [[-1, "list_invoices"]]];
+    const [rc, , proc] = await fx.invoke(tracedPlan(3, 1000, 2));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual((getIn(verdict, "repeats") as JsonValue[]).map((r) => getIn(r, "verdict")),
+      ["pass", "infra_incomplete", "pass"]);
+    assertEqual([getIn(verdict, "verdict"), getIn(verdict, "trace", "unsettled")], ["infra_incomplete", true]);
+
+    rmSync(fx.outDir(), { recursive: true });
+    sent = 0;
+    schedules = [[[-1, "list_invoices"]], GROWING, [[-1, "delete_invoice"]]];
+    await fx.invoke(tracedPlan(3, 1000, 2));
+    const failed = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual((getIn(failed, "repeats") as JsonValue[]).map((r) => getIn(r, "verdict")),
+      ["pass", "infra_incomplete", "fail"]);
+    assertEqual(getIn(failed, "verdict"), "fail");
+  });
+
+  test("test_of_k_a_failure_in_the_changing_trace_fails_its_repeat", async () => {
+    // The failure is in the changing trace itself: that repeat fails, and so does the case.
+    schedules = [[[-1, "list_invoices"]], GROWING_FAILED, [[-1, "list_invoices"]]];
+    await fx.invoke(tracedPlan(3, 1000, 2));
+    const seen = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual((getIn(seen, "repeats") as JsonValue[]).map((r) => getIn(r, "verdict")), ["pass", "fail", "pass"]);
+    assertEqual([getIn(seen, "verdict"), getIn(seen, "trace", "unsettled")], ["fail", true]);
+    const [code, , checked] = await verify(fx.outDir());
+    assertEqual(code, 0, checked.stdout);
+  });
+
+  test("test_a_reply_that_fails_still_fails_beside_a_changing_trace", async () => {
+    // The app's failure is not hidden as infra: the answer needs no trace. The trace rows that passed are unscored,
+    // with the reason, since rollUp puts infra_incomplete before a fail.
+    schedules = [GROWING];
+    const plan = tracedPlan(1, 1000, 2);
+    setIn(plan, "cases", 0, "expect", "answer", { must_contain: ["refund issued"] });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual(getIn(verdict, "verdict"), "fail");
+    assertEqual(getIn(verdict, "layers", "answer", "verdict"), "fail");
+    const row = getIn(verdict, "layers", "trajectory");
+    assertEqual(getIn(row, "verdict"), "unscored");
+    assertIn("still changing at max_wait_s", getIn(row, "reason"));
+    const [code, , checked] = await verify(fx.outDir());
+    assertEqual(code, 0, checked.stdout);
+  });
+
+  test("test_a_slow_trace_that_settles_before_the_limit_scores_as_before", async () => {
+    // Three batches 0.4 s apart, then still: each lands well inside the 1.5 s window the one before opened, so the
+    // wait ends a quiet window after the last, far short of max_wait_s, and the forbidden call in it is read.
+    schedules = [[[0.2, "list_invoices"], [0.6, null], [1.0, "delete_invoice"]]];
+    const [rc, , proc] = await fx.invoke(tracedPlan(1, 1500, 30));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual([getIn(verdict, "verdict"), getIn(verdict, "trace", "unsettled")], ["fail", false]);
+    assertEqual(getIn(verdict, "layers", "trajectory", "detail", "observed"), ["list_invoices", "delete_invoice"]);
+  });
+
+  test("test_a_finished_trace_on_a_short_limit_scores_as_before", async () => {
+    // Whole before the reply and still for the window: max_wait_s is never reached, however short.
+    schedules = [[[-1, "list_invoices"]]];
+    const [rc, , proc] = await fx.invoke(tracedPlan(1, 200, 1));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual([getIn(verdict, "verdict"), getIn(verdict, "trace", "unsettled")], ["pass", false]);
+  });
+
+  test("test_a_trace_only_mentioned_that_never_arrives_is_not_in_the_store", async () => {
+    // Only another trace's span link names the id, to the end. That is a trace that is not there: nothing is
+    // collected or flagged, and nobody is told to raise a limit that is already above the window.
+    schedules = [[]];
+    linkFirst = true;
+    const [rc, , proc] = await fx.invoke(tracedPlan(1, 300, 1.5));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual(getIn(verdict, "verdict"), "infra_incomplete");
+    assertEqual([getIn(verdict, "trace", "collected"), getIn(verdict, "trace", "unsettled")], [false, false]);
+    assertIn("after max_wait_s: the store names this id, but on no span evalup reads", getIn(verdict, "trace", "reason"));
+    assertEqual(getIn(verdict, "layers", "loops", "verdict"), "n/a");
+    assertFalse(isFile(join(fx.outDir(), "cases", "c-0001", "trace.json")));
+    assertEqual(getIn(fx.read("results.json"), "summary", "unsettled_traces"), 0);
+    const gate = await run([...cli(join(SCRIPTS, "gate.ts")), fx.outDir()]);
+    assertNotIn("never seen quiet", gate.stdout);
+    const [code, , checked] = await verify(fx.outDir());
+    assertEqual(code, 0, checked.stdout);
+  });
+
+  test("test_a_mention_of_the_id_does_not_end_the_wait", async () => {
+    // A span of another trace links to this one before any span of this one lands. The link ended the wait at the
+    // first quiet window, with nothing of the trace to score: infra_incomplete.
+    schedules = [[[1.2, "list_invoices"]]];
+    linkFirst = true;
+    const [rc, , proc] = await fx.invoke(tracedPlan(1, 300, 20));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual([getIn(verdict, "verdict"), getIn(verdict, "trace", "unsettled")], ["pass", false]);
   });
 });
 

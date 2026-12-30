@@ -608,8 +608,8 @@ describe("TestAppRefusedWithA4xx", () => {
     assertEqual(rc, 0, dumps(report));
   });
 
-  test("test_a_5xx_or_429_with_an_answer_is_still_exit_3", async () => {
-    await subTests("status", [429, 503], async (status) => {
+  test("test_a_5xx_408_or_429_with_an_answer_is_still_exit_3", async () => {
+    await subTests("status", [408, 429, 503], async (status) => {
       fx.setResponder(() => [status, pd({ message: "try later" }), {}]);
       const [rc, report] = await fx.probe(fx.writeAdapter(makeAdapter(fx.app.baseUrl)));
       assertEqual(rc, 3);

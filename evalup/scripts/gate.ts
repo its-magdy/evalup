@@ -1187,13 +1187,13 @@ export function render(
   // recorded, as data, beside the rate.
   lines.push(...excerpts.map((line) => `  infra: ${line}`));
   if (get(facts, "repeated_5xx")) {
-    // An exhausted 5xx is infra, never a fail -- but a case that got the SAME 5xx on every attempt of every repeat
-    // may be the app's own error (F-165). A holdout run's case directories are sealed: say what, not where.
+    // An exhausted 5xx or 408 is infra, never a fail -- but a case that got the SAME one on every attempt of every
+    // repeat may be the app's own error (F-165). A holdout run's case directories are sealed: say what, not where.
     const where = truthy(get(facts, "holdout"))
       ? "the cases are sealed; do not open them"
       : "read their response.json before re-running";
     lines.push(
-      `  ${f("repeated_5xx")} infra case(s) got the same 5xx on ` +
+      `  ${f("repeated_5xx")} infra case(s) got the same 5xx or 408 on ` +
         "every attempt: possibly the app's own error, not the provider " +
         `-- ${where}`,
     );
@@ -1211,9 +1211,11 @@ export function render(
   }
   if (get(facts, "unsettled_traces")) {
     lines.push(
-      `  ${f("unsettled_traces")} case(s) had a trace read at max_wait_s before the trace store was seen quiet: ` +
-        "a tool call exported later would be missed, so a forbidden one could pass -- raise " +
-        "traces.completeness.max_wait_s (above quiescence_ms), or give the run a store nothing else writes to",
+      `  ${f("unsettled_traces")} case(s) had a trace read at max_wait_s that was never seen quiet for a whole ` +
+        "quiescence_ms: a tool call exported later is missed. On a trace seen still changing, a fail on what was there " +
+        "stands (a required call may have been still to come) and anything else is infra_incomplete; one there from " +
+        "the first look and never seen to change is scored as it stood, so a forbidden call could pass -- raise " +
+        "traces.completeness.max_wait_s (it must be above quiescence_ms)",
     );
   }
   lines.push(...conversationLines(facts));

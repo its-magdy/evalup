@@ -646,12 +646,14 @@ repeat counts is refused, as is a diff of judge passes by different judges.
   are built for it.
 - **Runs are serial.** 100 cases × 3 repeats at 8 s a call is about 40
   minutes, or ~50 with traces: after a single-turn case's repeats (and after
-  each conversation turn) the runner waits for the trace store to go quiet
-  (`quiescence_ms`, 6 s by default). `traces.source: response` has no
+  each conversation turn) the runner waits for the case's own traces to stop
+  changing (`quiescence_ms`, 6 s by default). `traces.source: response` has no
   store, so no wait.
 - **A span that lands after the read is missed.** The wait covers an OTel
   SDK's 5 s batch delay, but no wait rules out a later span, and a forbidden
   call in it passes. Set `quiescence_ms` above your slowest exporter's delay.
+  A trace still changing when `max_wait_s` runs out never passes a case: a
+  fail on what was there stands, anything else is `infra_incomplete`.
 - **A tool the app does not trace is not seen.** A forbidden call to it
   passes. When the trace shows the model asked for a tool and no tool span,
   the run warns and names the case; a run paused for approval, or a handoff

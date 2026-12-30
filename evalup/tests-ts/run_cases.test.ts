@@ -160,6 +160,7 @@ describe("TestRequiredHeaders", () => {
     expect(run_cases.same4xx([attempt(403, 403)])).toBe(403);
     expect(run_cases.same4xx([attempt(200, 403)])).toBeNull();
     expect(run_cases.same4xx([attempt(429)])).toBeNull();
+    expect(run_cases.same4xx([attempt(408, 408)])).toBeNull(); // retried, as a 429 is (#327): not the app's answer
     expect(run_cases.same4xx([attempt(403), attempt(401)])).toBeNull();
   });
 });

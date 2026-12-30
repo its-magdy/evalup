@@ -108,7 +108,7 @@ start. Per scenario:
    `converse status` undercount: summed tokens ran ~1.8–1.9× it.
    After the last allowed line the simulator is asked once more, to read
    the last answer and stop (`only_stop_now`).
-3. `next: restart` (a 429, 5xx or transport error): `converse start` the
+3. `next: restart` (a 408, 429, 5xx or transport error): `converse start` the
    scenario again; it waits out the app's backoff itself. Exit 5 is a cap:
    stop that scenario and say which cap. `next: done`: the next scenario.
 4. A conversation left open by a crash: `evalup converse abandon --dir`.
