@@ -1177,7 +1177,7 @@ export async function cmdStart(a: Args): Promise<number> {
           `(max_attempts ${pyStr(sub(settings, "max_attempts"))})`],
         ["capped", "restarts"],
         ["repeated_5xx", same === null ? null : dict(["status", sub(same, 0)], ["turn", sub(same, 2)], ["note",
-          "every attempt ended on the same 5xx and body at the " +
+          "every attempt ended on the same 5xx or 408 and body at the " +
           "same turn: a finding about the app (F-165), not " +
           "provider noise"])]));
       return [EXIT_CAPPED, null, null, null, null];

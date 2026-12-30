@@ -1187,13 +1187,13 @@ export function render(
   // recorded, as data, beside the rate.
   lines.push(...excerpts.map((line) => `  infra: ${line}`));
   if (get(facts, "repeated_5xx")) {
-    // An exhausted 5xx is infra, never a fail -- but a case that got the SAME 5xx on every attempt of every repeat
-    // may be the app's own error (F-165). A holdout run's case directories are sealed: say what, not where.
+    // An exhausted 5xx or 408 is infra, never a fail -- but a case that got the SAME one on every attempt of every
+    // repeat may be the app's own error (F-165). A holdout run's case directories are sealed: say what, not where.
     const where = truthy(get(facts, "holdout"))
       ? "the cases are sealed; do not open them"
       : "read their response.json before re-running";
     lines.push(
-      `  ${f("repeated_5xx")} infra case(s) got the same 5xx on ` +
+      `  ${f("repeated_5xx")} infra case(s) got the same 5xx or 408 on ` +
         "every attempt: possibly the app's own error, not the provider " +
         `-- ${where}`,
     );

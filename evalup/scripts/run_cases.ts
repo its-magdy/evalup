@@ -1978,7 +1978,7 @@ export function foldRepeats(vals: readonly unknown[]): unknown {
   return UNSCORED;
 }
 
-/** repeated_5xx: the one 5xx (status and body) every attempt of every repeat got. */
+/** repeated_5xx: the one 5xx or 408 (status and body) every attempt of every repeat got. */
 export function repeated5xx(attempts: readonly Obj[]): Obj | null {
   const records = attempts.map((a) => sub(a, "record") as Obj);
   const answers = new PyDict<unknown, PyKey>();
@@ -1994,7 +1994,11 @@ export function repeated5xx(attempts: readonly Obj[]): Obj | null {
   return found;
 }
 
-/** same_4xx: the one 4xx (429 aside) every request of every repeat got, or null. */
+/** The 4xx statuses that are a failed call, retried, and never the app's answer: Request Timeout (#327) and Too Many
+ * Requests. */
+export const RETRIED_4XX = [408, 429] as const;
+
+/** same_4xx: the one 4xx (the retried ones aside) every request of every repeat got, or null. */
 export function same4xx(attempts: readonly Obj[]): unknown {
   const statuses = new PyDict<null, PyKey>();
   for (const attempt of attempts) {
@@ -2006,7 +2010,7 @@ export function same4xx(attempts: readonly Obj[]): unknown {
   }
   if (statuses.size !== 1) return null;
   const status = keys(statuses)[0];
-  return isInt(status) && 400 <= status && status < 500 && Number(status) !== 429 ? status : null;
+  return isInt(status) && 400 <= status && status < 500 && !RETRIED_4XX.some((s) => s === Number(status)) ? status : null;
 }
 
 /** uniform_4xx: {status, cases} when every answered case got the same 4xx on every request. */
@@ -3504,11 +3508,13 @@ export class Runner {
     }
   }
 
-  /** Why a reply that arrived is a failed call (retried, then `infra_error`), or null: HTTP 429 or 5xx, or an exec
-   * reply that is the app's exception. The one rule of every sender: a run, the probe and converse. */
+  /** Why a reply that arrived is a failed call (retried, then `infra_error`), or null: HTTP 408, 429 or 5xx, or an
+   * exec reply that is the app's exception. The one rule of every sender: a run, the probe and converse. A 408 says
+   * the server gave up on the request, not what the app answers to it (#327); like a 5xx it may still be the app's
+   * own every time, so it counts toward `repeated_5xx`, which a 429 does not. */
   replyFailure(result: Obj): string | null {
     const status = sub(result, "status") as number;
-    if (pyEq(status, 429) || (500 <= status && status < 600)) return `HTTP ${pyStr(status)}`;
+    if (RETRIED_4XX.some((s) => pyEq(status, s)) || (500 <= status && status < 600)) return `HTTP ${pyStr(status)}`;
     if (this.exec === null) return null;
     const body = sub(result, "body") as Dict;
     // A blank text says nothing: `{"text": "", "error": ...}` is the exception too.

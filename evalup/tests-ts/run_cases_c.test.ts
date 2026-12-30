@@ -442,7 +442,63 @@ describe("TestInfraTaxonomy", () => {
     const verify = await verifyRun(fx.outDir());
     assertEqual(verify.code, 0, verify.stdout);
     const gate = await gateRun(fx.outDir());
-    assertIn("1 infra case(s) got the same 5xx on every attempt", gate.stdout);
+    assertIn("1 infra case(s) got the same 5xx or 408 on every attempt", gate.stdout);
+  });
+
+  test("test_a_408_is_retried_not_scored_as_the_apps_answer", async () => {
+    // #327: 408 Request Timeout says the server gave up on the request, not what the app answers to it. It was a
+    // response like any 4xx, so one slow moment failed the case.
+    const counts = { n: 0 };
+    sw.set((path): FakeReply => {
+      if (path === "/") return [200, pd({ message: "up" }), {}];
+      counts.n += 1;
+      return counts.n === 1 ? [408, pd({ error: "request timeout" }), {}] : [200, pd({ message: "ok" }), {}];
+    });
+    const [rc, , proc] = await fx.invoke(makePlan(fx.state, fx.app.baseUrl));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const response = fx.read("cases", "c-0001", "response.json");
+    assertEqual([getIn(response, "status"), getIn(response, "attempts"), getIn(response, "retry_count")], [200, 2, 1]);
+    assertEqual(getIn(fx.read("cases", "c-0001", "verdict.json"), "verdict"), "pass");
+    const retry = fx.jsonl("run.log").filter((e) => getIn(e, "event") === "retry");
+    assertEqual(retry.map((e) => getIn(e, "error")), ["HTTP 408"]);
+  });
+
+  test("test_a_408_on_every_attempt_is_infra_error_and_flagged_never_a_pass_or_a_fail", async () => {
+    // As a 5xx: out of attempts it is infra_error whatever expect.http.status says, and the same 408 and body on
+    // every attempt of every repeat is flagged as possibly the app's own, by the verdict, the summary and the gate.
+    sw.set((path): FakeReply => (path === "/" ? [200, pd({ message: "up" }), {}] : [408, pd({ error: "request timeout" }), {}]));
+    const plan = makePlan(fx.state, fx.app.baseUrl, [makeCase("c-0001", { expect: { http: { status: 408 } } })], { k: 2 });
+    const [rc, , proc] = await fx.invoke(plan);
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const response = fx.read("cases", "c-0001", "response.json");
+    assertEqual([getIn(response, "status"), getIn(response, "attempts"), getIn(response, "error")], [408, 2, "HTTP 408"]);
+    const verdict = fx.read("cases", "c-0001", "verdict.json");
+    assertEqual(getIn(verdict, "verdict"), "infra_error");
+    assertEqual(getIn(verdict, "repeated_5xx"), { status: 408, attempts: 4 });
+    assertIsNone(getIn(verdict, "same_4xx"));
+    const summary = getIn(fx.read("results.json"), "summary");
+    assertEqual([getIn(summary, "passes"), getIn(summary, "failures"), getIn(summary, "infra_errors"),
+      getIn(summary, "repeated_5xx"), getIn(summary, "uniform_4xx")], [0, 0, 1, 1, null]);
+    const verify = await verifyRun(fx.outDir());
+    assertEqual(verify.code, 0, verify.stdout);
+    const gate = await gateRun(fx.outDir());
+    assertIn("1 infra case(s) got the same 5xx or 408 on every attempt", gate.stdout);
+  });
+
+  test("test_another_4xx_is_still_the_apps_answer", async () => {
+    // Only 408 and 429 are retried: a 404 or a 409 is scored at once, as before.
+    for (const status of [400, 404, 409]) {
+      const counts = { n: 0 };
+      sw.set((path): FakeReply => {
+        if (path === "/") return [200, pd({ message: "up" }), {}];
+        counts.n += 1;
+        return [status, pd({ error: "no" }), {}];
+      });
+      rmSync(fx.outDir(), { recursive: true, force: true });
+      const [rc, , proc] = await fx.invoke(makePlan(fx.state, fx.app.baseUrl));
+      assertEqual(rc, 0, proc.stdout + proc.stderr);
+      assertEqual([counts.n, getIn(fx.read("cases", "c-0001", "verdict.json"), "verdict")], [1, "fail"], `${status}`);
+    }
   });
 
   test("test_a_5xx_that_clears_on_the_next_repeat_is_not_flagged", async () => {

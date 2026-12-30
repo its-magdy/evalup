@@ -419,6 +419,23 @@ describe("TestRestartOnRetry", () => {
     assertEqual(at(summary, "repeated_5xx"), 1);
   });
 
+  test("test_a_408_on_turn_two_restarts_the_conversation_and_passes", async () => {
+    // #327: a 408 was the turn's reply, so the turn failed on its status. It restarts the conversation, as a 5xx.
+    const licences = new LicenceApp();
+    let n = 0;
+    const app = await start((path, body, headers) => {
+      if (path !== "/") {
+        n += 1;
+        if (n === 2) return [408, pd({ error: "request timeout" }), {}];
+      }
+      return licences.call(path, body, headers);
+    });
+    await runOk(planFor(app, [licenceCase()]));
+    const verdict = fx.read("cases", "c-convo-01", "verdict.json");
+    assertEqual([at(verdict, "verdict"), at(verdict, "repeated_5xx")], ["pass", null]);
+    assertEqual(asks(app).length, 4, "turn 1, the 408, then both turns again");
+  });
+
   test("test_a_429_on_turn_one_restarts_and_passes", async () => {
     const licences = new LicenceApp();
     let n = 0;
