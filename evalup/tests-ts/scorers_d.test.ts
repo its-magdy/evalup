@@ -112,7 +112,7 @@ describe("TestLoaderContract", () => {
 
   test("test_wrapped_normalize_output_accepted_by_detect_loops", async () => {
     const wrapped = { status: "ok", trajectory: { tool_calls: rep({ name: "get", args: { id: 1 } }, 3) } };
-    const [, out] = await runScript("detect_loops.py", fx.writeJson("t.json", wrapped));
+    const [, out] = await runScript("detect_loops.py", fx.writeJson("t.json", wrapped), "--repeat-threshold", 3);
     assertEqual(at(out, "verdict"), "fail");
     assertEqual(at(out, "total_calls"), 3);
   });
@@ -996,7 +996,7 @@ describe("TestDetectLoopsSignals", () => {
     // that signal was lost.
     const calls = [...rep({ name: "search", args: { q: "x" } }, 3),
       ...Array.from({ length: 12 }, (_, i) => ({ name: "search", args: { q: i } }))];
-    const [, out] = await runScript("detect_loops.py", traj(calls));
+    const [, out] = await runScript("detect_loops.py", traj(calls), "--repeat-threshold", 3);
     assertIn("identical-repeat-loop", at(out, "findings"));
     assertIn("possible-flailing", at(out, "findings"));
     assertEqual(at(out, "heavy_tools", 0, "distinct_arg_sets"), 13);
@@ -1005,7 +1005,7 @@ describe("TestDetectLoopsSignals", () => {
   test("test_pure_repeat_loop_is_not_called_flailing", async () => {
     // One arg set repeated is a repeat loop, not flailing.
     const calls = rep({ name: "get", args: { id: 1 } }, 8);
-    const [, out] = await runScript("detect_loops.py", traj(calls));
+    const [, out] = await runScript("detect_loops.py", traj(calls), "--repeat-threshold", 3);
     assertIn("identical-repeat-loop", at(out, "findings"));
     assertNotIn("possible-flailing", at(out, "findings"));
   });

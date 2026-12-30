@@ -64,7 +64,8 @@ import { sha256Of } from "./run_cases.ts";
 type Dict = PyDict<JsonValue>;
 
 const NOT_A_CASE = "dataset.yaml";
-const SCORING_FIELDS = ["oos_handling", "record_id_pattern"] as const;
+// `loop_limits` (#308) goes through as written; evalup make-plan checks it.
+const SCORING_FIELDS = ["oos_handling", "record_id_pattern", "loop_limits"] as const;
 // The profile keys the combined document carries under "profile": what make_plan.py and validate_cases.py
 // --profile read.
 const PROFILE_FIELDS = ["schema_version", "stage", "judge", "business_rules", "risks", "app_model"] as const;

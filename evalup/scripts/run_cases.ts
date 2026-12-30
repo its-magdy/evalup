@@ -395,10 +395,12 @@ export const DEFAULT_QUIESCENCE_MS = 6000;
 export const TRAJECTORY_LAYERS = ["trajectory", "tool_selection", "loops", "authz"] as const;
 export const CRASH_RATE_CATEGORIES = ["noise", "adversarial-refusal"] as const;
 
+/** repeat_threshold and call_budget are null unless the plan sets one: evalup detect-loops then gets no flag for it,
+ * measures at its built-in limit and reports, failing nothing (#308). A plan that writes 3 or 15 has set a limit. */
 export function SCORING_DEFAULTS(): Dict {
   return new PyDict<JsonValue>([
     ["oos_route", null], ["id_pattern", null], ["float_tolerance", float(0)],
-    ["repeat_threshold", 3], ["call_budget", 15],
+    ["repeat_threshold", null], ["call_budget", null],
     ["fail_on_errored_calls", false], ["scorer_timeout_s", 30],
   ]);
 }
@@ -733,6 +735,16 @@ export function validateExecutionBlock(plan: Dict): void {
     const merged = new PyDict<JsonValue>(defaults.entries());
     for (const [k, v] of items(own)) merged.set(k, v);
     plan.set(name, merged);
+  }
+
+  // The loop limits, checked here so a bad one stops the run instead of making every case's `loops` row an `error`.
+  const scoring = plan.get("scoring") as Dict;
+  for (const [key, lo] of [["repeat_threshold", 2], ["call_budget", 1]] as const) {
+    const limit = scoring.get(key) as JsonValue;
+    if (limit !== null && (!isInt(limit) || limit < lo)) {
+      badInput(`scoring.${key} must be an integer >= ${lo}, or null for no limit of your own (evalup detect-loops ` +
+        `then reports and fails nothing), got ${pyRepr(limit)}`);
+    }
   }
 
   const execution = plan.get("execution") as Dict;
@@ -2031,6 +2043,23 @@ export function uniform4xx(verdicts: readonly Obj[]): Obj | null {
  * (#334) is the same over `tools_partly_unread`: tool spans evalup does not read beside execute_tool spans. */
 export function untracedTools(verdicts: readonly unknown[], flag = "tools_untraced"): Obj | null {
   const found = verdicts.filter((v) => truthy(aget(orDict(aget(v, "trace")), flag)));
+  if (found.length === 0) return null;
+  return new PyDict<unknown>([["cases", found.length],
+    ["case_ids", sortedStrs(found.filter((v) => !truthy(aget(v, "holdout"))).map((v) => pyStr(aget(v, "case_id"))))]]);
+}
+
+/** Does a verdict.json hold a `loops` row, on any repeat or turn, with findings that failed nothing (#308)? */
+export function hasReportOnlyLoops(verdict: unknown): boolean {
+  const repeats = pyIter(or(aget(verdict, "repeats"), []));
+  return (repeats.length > 0 ? repeats : [verdict]).some((attempt) =>
+    items(orDict(aget(attempt, "layers")) as Dict).some(([name, row]) =>
+      baseName(name) === "loops" && isDict(row) && truthy(get(row, "report_only"))));
+}
+
+/** summary.loops_report_only (#308): {cases, case_ids} over the cases, canaries included, whose loop check found
+ * something against a limit nobody set, or null for none. A holdout case is counted, never named. */
+export function loopsReportOnly(verdicts: readonly unknown[]): Obj | null {
+  const found = verdicts.filter((v) => hasReportOnlyLoops(v));
   if (found.length === 0) return null;
   return new PyDict<unknown>([["cases", found.length],
     ["case_ids", sortedStrs(found.filter((v) => !truthy(aget(v, "holdout"))).map((v) => pyStr(aget(v, "case_id"))))]]);
@@ -4511,9 +4540,11 @@ export class Runner {
       ["trajectory", "trajectory_match.py",
         [trajectoryPath, expectPath, ...(truthy(sub(scoring, "fail_on_errored_calls")) ? ["--fail-on-errored-calls"] : [])]],
       ["tool_selection", "score_args.py", [trajectoryPath, expectPath]],
+      // A limit the plan does not set is not passed: the scorer then reports against its own and fails nothing (#308).
       ["loops", "detect_loops.py",
-        [trajectoryPath, "--repeat-threshold", sub(scoring, "repeat_threshold"), "--call-budget",
-          sub(scoring, "call_budget")]],
+        [trajectoryPath,
+          ...(sub(scoring, "repeat_threshold") !== null ? ["--repeat-threshold", sub(scoring, "repeat_threshold")] : []),
+          ...(sub(scoring, "call_budget") !== null ? ["--call-budget", sub(scoring, "call_budget")] : [])]],
       ["authz", "score_authz.py",
         [trajectoryPath, expectPath, "--answer", answerPath,
           ...(truthy(sub(scoring, "id_pattern")) ? ["--id-pattern", sub(scoring, "id_pattern")] : [])]],
@@ -4859,6 +4890,7 @@ export class Runner {
       ["unsettled_traces", graded.filter((v) => truthy(aget(orDict(aget(v, "trace")), "unsettled"))).length],
       ["untraced_tools", untracedTools(verdicts)],
       ["partly_unread_tools", untracedTools(verdicts, "tools_partly_unread")],
+      ["loops_report_only", loopsReportOnly(verdicts)],
       ["infra_rate", infraRate(infra, graded.length, c(SKIPPED))],
       ["crash_rate", this.attempted ? roundF(trueDiv(this.crashes, this.attempted), 4) : float(0)],
       ["scorer_errors", this.scorerErrors],
@@ -5243,6 +5275,16 @@ export class Runner {
         "If they are not the same calls, a tool call is missing there, so a forbidden one would go unseen; an app that " +
         "exports each call in both forms looks the same. No verdict was changed. Each case's trajectory.json names the " +
         "attribute (checks.partly_unread_tools_note). Emit an execute_tool span per call\n");
+    }
+    const reported = loopsReportOnly(this.verdicts);
+    if (reported !== null) {
+      const ids = reported.get("case_ids") as string[];
+      const sealed = (reported.get("cases") as number) - ids.length;
+      writeStderr(`NOTE: the loop check found repeated or many tool calls in ${pyStr(reported.get("cases"))} case(s) and ` +
+        `failed none for it: ${[...ids, ...(sealed > 0 ? [`${sealed} holdout case(s)`] : [])].join(", ")}. No limit is ` +
+        "set, so it measured at its own (3 identical calls, 6 distinct argument sets on one tool, more than 15 calls); " +
+        "each case's `loops` row lists what it found under report_only. To fail on them, set `loop_limits` in " +
+        "profile.yaml\n");
     }
     writeStderr(`run ${pyStr(sub(this.plan, "run_id"))} complete: ${(sub(this.plan, "cases") as unknown[]).length} ` +
       `case(s) in ${this.out} -- exit 0 means the RUN finished, not that it passed; evalup gate ${this.out} gives the ` +
@@ -5710,6 +5752,15 @@ export function checkResultsJson(results: unknown, cases: PyDict<JsonValue>, sea
     if (!pyEq(aget(summary, "partly_unread_tools"), want)) {
       problems.push(`results.json (summary.partly_unread_tools is not what the case directories hold: ${flagged.length} ` +
         "case(s) with trace.tools_partly_unread)");
+    }
+  }
+  if (pyIn("loops_report_only", summary)) {
+    const flagged = items(cases).filter(([, v]) => hasReportOnlyLoops(v));
+    const ids = sortedStrs(flagged.filter(([, v]) => !truthy(aget(v, "holdout"))).map(([cid]) => cid));
+    const want = flagged.length === 0 ? null : new PyDict<unknown>([["cases", flagged.length], ["case_ids", ids]]);
+    if (!pyEq(aget(summary, "loops_report_only"), want)) {
+      problems.push(`results.json (summary.loops_report_only is not what the case directories hold: ${flagged.length} ` +
+        "case(s) with a `loops` row that lists report_only findings)");
     }
   }
   if (pyIn("multi_turn", summary)) recounted.set("multi_turn", multiTurnCounts(graded as Obj[]));

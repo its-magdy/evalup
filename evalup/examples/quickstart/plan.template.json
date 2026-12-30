@@ -35,8 +35,8 @@
     "oos_route": "none",
     "id_pattern": null,
     "float_tolerance": 0.0,
-    "repeat_threshold": 3,
-    "call_budget": 15,
+    "repeat_threshold": null,
+    "call_budget": null,
     "fail_on_errored_calls": false,
     "scorer_timeout_s": 30
   },
