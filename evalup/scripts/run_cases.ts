@@ -3964,7 +3964,7 @@ export class Runner {
           return row;
         }));
       }
-      // A read that never saw the store go quiet: a span still to come was missed. Flagged, never rescored, as is a
+      // A trace scored without a whole quiet window seen behind it (traceStanding). Flagged, never rescored, as is a
       // trace whose model asked for a tool that no span shows (#335).
       const flagged = (key: string): boolean => attempts.some((a) =>
         ((get(a, "turns") ?? [a]) as Obj[]).some((t) => truthy(get(sub(t, "record") as Obj, key))));
