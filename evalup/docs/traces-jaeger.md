@@ -98,9 +98,12 @@ invocation:
   `trace.json` holds that trace alone, as one OTLP document. A trace that
   never arrives, or a final read that fails, is `infra_incomplete` for the
   trace layers (the last query error in its reason). As with `otlp-file`, a
-  wait that reaches `max_wait_s` scores whatever spans have arrived, and
-  `verdict.json`'s `trace.unsettled` marks one not seen quiet. A span
-  that lands after the read is missed, whatever the window.
+  trace whose span count was still changing at `max_wait_s` is not scored:
+  it is `infra_incomplete`, never a pass on the spans that had arrived
+  (#336). Of k repeats only that one; a trace that had settled is scored.
+  `verdict.json`'s `trace.unsettled` marks one that was scored without a
+  whole quiet window, which takes a `max_wait_s` not above `quiescence_ms`.
+  A span that lands after a quiet window is missed, whatever the window.
 - **Live check.** The same trace ids (18 live, 36 fake-model) normalized
   from Jaeger and from the collector's file gave identical trajectories
   (tool calls, arguments, results, usage, durations). Jaeger may add a

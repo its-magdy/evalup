@@ -47,7 +47,7 @@ gating: false                          # until a baseline exists (generate §3)
   final turn carrying its own `expect:` is `final_turn_expect`.
 - **An earlier turn's `expect` is a checkpoint**, with the same keys and the
   same scorers. A turn without one still gets the implicit HTTP check: a 2xx
-  passes, a 3xx or a 4xx other than 429 fails, a 5xx is `infra_error`.
+  passes, a 3xx or a 4xx other than 408 or 429 fails, a 5xx is `infra_error`.
 - **The conversation stops at the first turn that rolls up `fail` or
   `infra_*`**; it continues past `unscored` (the harness could not look,
   which is not the app failing). The case verdict is the rollup over every

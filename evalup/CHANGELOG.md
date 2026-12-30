@@ -85,8 +85,8 @@ says when a release bumps it.
   - **`rule-report`** gives, for a criterion that came back `unknown`, the
     judge pass's own reason (`not_counted` or `check_failed`) where it said
     "the judge said unknown". Runs judged earlier read the same way.
-- **`scoring_version` is 4**: three fixes below change verdicts (#296, #334, #310),
-  and the answer, amount and argument checks accepted wrong values and
+- **`scoring_version` is 4**: five fixes below change verdicts (#296, #334, #310,
+  #336, and HTTP 408 from #327), and the answer, amount and argument checks accepted wrong values and
   rejected right ones (#309; the last five items of this list).
   - **Everyone with a pinned baseline**, whatever the app: run `regression`
     without a baseline, then `evalup pin-baseline reports/<run-id>`. Runs of
@@ -156,6 +156,49 @@ says when a release bumps it.
     read the reply are then `unscored`. With UTF-8 or no charset declared, a
     bad byte is still read as U+FFFD; the run now warns.
   - `response.json` gains `charset` when a reply was not plain UTF-8.
+- **A trace still changing when `max_wait_s` runs out is `infra_incomplete`,
+  not scored** (#336). With `traces.source: otlp-file` or `jaeger` the runner
+  read whatever spans had arrived by `max_wait_s`, so a forbidden call exported
+  a moment later was missed and the case passed; 0.6.0 only flagged it
+  (`trace.unsettled`). Now each awaited trace is watched by itself, at `k = 1`,
+  for each of k repeats and for each turn of a conversation:
+  - **Still changing:** a span of the trace landed, or the trace first
+    appeared, less than `quiescence_ms` before the read. The trace is not
+    scored: its trace layers are `infra_incomplete` with the reason, the loop
+    check included, so a case that expects nothing of its trace is
+    `infra_incomplete` too. **A case that passed this way no longer passes;
+    one that failed on the spans that had arrived is now `infra_incomplete`**
+    (a required tool may have been still to come). Raise `max_wait_s`.
+  - **A reply that fails still fails.** When a layer that reads no trace
+    fails (the status, the answer), the case is `fail` and the trace layers
+    are `unscored`. Of k repeats only the one whose trace was changing is
+    incomplete, and another repeat's `fail` still decides the case.
+  - **`otlp-file` watches the trace, not the file.** A store other traffic
+    writes to never went quiet, so every case waited the whole `max_wait_s`
+    and was flagged. Such a case is now read as soon as its own spans have
+    been still for `quiescence_ms`, and scored as in a quiet store.
+  - **A mention is not the trace.** A span link or a log record naming the
+    trace id ended the wait before any span of the trace was there, and
+    pre-flight's join took it as the health check's trace. Only a span of the
+    trace counts now.
+  - `trace.unsettled`, `summary.unsettled_traces` and the `gate` line now mark
+    only a trace scored without a whole quiet window: one there from the first
+    look and never seen to change, where `max_wait_s` is not above
+    `quiescence_ms`. Keep `max_wait_s` above `quiescence_ms`: with it below,
+    a trace that lands during the wait is `infra_incomplete`.
+  - A trace that never arrives is `infra_incomplete` as before, and one that
+    settles before `max_wait_s` is scored as before. A span that lands after
+    a quiet window is still missed.
+- **HTTP 408 is retried, not scored as the app's answer** (part of #327). A
+  408 Request Timeout was a response like any 4xx, so one slow moment failed
+  the case. It is now a failed call, as a 429 or a 5xx is: retried up to
+  `max_attempts` with `backoff_s`, in a run, a conversation (which restarts),
+  the probe (exit 3) and `converse`. Out of attempts the case is
+  `infra_error`, whatever `expect.http.status` says, so **a case that expects
+  a 408 can no longer pass**. The same 408 and body on every attempt of every
+  repeat is flagged as a 5xx is, under the same names (`repeated_5xx` with
+  `status: 408`, and the `gate` line, which now reads "the same 5xx or 408"):
+  it may be the app's own. Every other 4xx is still the app's answer.
 - **An `environment.kind`, `tools` or `side_effects` evalup does not know is
   refused** (#369). The never-live protection reads exact text, so `kind:
   production` or `Live-prod`, `side_effects: never_live`, `tools:` written as a

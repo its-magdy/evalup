@@ -183,7 +183,7 @@ Two infra thresholds, over two denominators: the plan aborts at
 above `--max-infra-rate` (0.05). On a throttled provider (429/503 walls; an exhausted
 5xx is `infra_error` whatever the case expects) fix or wait it out, or raise
 `--max-infra-rate` for that one job and say so in the report. **First read
-`gate.ts`'s "same 5xx on every attempt" line** (`summary.repeated_5xx`; the
+`gate.ts`'s "same 5xx or 408 on every attempt" line** (`summary.repeated_5xx`; the
 case's `verdict.json` names the status): it may be the app's own error — a
 guard that throws looks exactly like this — which a re-run or a raised
 threshold would hide. Open its `response.json` (never on a holdout run: those

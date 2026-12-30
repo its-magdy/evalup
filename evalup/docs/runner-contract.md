@@ -95,7 +95,7 @@ in a shell command.
   guard's, with a non-empty answer at the `<answer>` field and nothing else
   wrong. `problems` is then empty, `ok` false, and `warnings` names the
   status (and a refusal's unread tool-call list, which is not a problem
-  here). The 2xx path is unverified: probe it in scope. A 429 or 5xx is a transport error, so exit 3. 2 for bad input.
+  here). The 2xx path is unverified: probe it in scope. A 408, 429 or 5xx is a transport error, so exit 3. 2 for bad input.
   It scores nothing. Every report carries `warnings`, empty unless exit 8.
 
 ---
@@ -622,9 +622,11 @@ judged layer stays `unjudged`, never `pass`/`fail`.
 ### 5.5 Repeats (`k > 1`)
 
 Each repeat is a full independent invoke + score. A single-turn case sends
-all k, waits once (until the store is quiet for `quiescence_ms` (6000) with
-every repeat's trace in it, or `max_wait_s`; k = 1 and a turn alike), then
-scores each on its own trace id. A later span is missed. The runner accumulates
+all k, waits once (until every repeat's trace is in the store and has not
+changed for `quiescence_ms` (6000), or `max_wait_s`; k = 1 and a turn alike), then
+scores each on its own trace id. Each trace is judged by itself (§7): `otlp-file`
+watches the spans of that trace, not the file, so other traffic in the store
+does not hold the wait. A span that lands after a quiet window is missed. The runner accumulates
 `<out>/repeats.jsonl` (`{"case_id", "verdict"}`, k rows per case) and invokes
 `reduce_repeats.ts` once at the end into `<out>/reliability.json` for the
 pass@k / pass^k gap.
@@ -870,13 +872,15 @@ shows it.
 
 | Condition | Handling |
 |---|---|
-| connection error, timeout, HTTP 429, HTTP 5xx, a crashed command | retry up to `max_attempts` with `backoff_s` (a 429/503 `Retry-After: <seconds>` longer than the declared wait is honored, capped at 60s); on exhaustion → `infra_error`, `retry_count` recorded in `response.json` — whatever `expect.http.status` says. When every attempt of every repeat got the same 5xx and body (≥ 2 attempts in all), `verdict.json` carries `repeated_5xx: {status, attempts}` and `summary.repeated_5xx` counts the case: still infra, but possibly the app's own error. Flagged, never rescored |
+| connection error, timeout, HTTP 408, HTTP 429, HTTP 5xx, a crashed command | retry up to `max_attempts` with `backoff_s` (a 429/503 `Retry-After: <seconds>` longer than the declared wait is honored, capped at 60s); on exhaustion → `infra_error`, `retry_count` recorded in `response.json` — whatever `expect.http.status` says. When every attempt of every repeat got the same 5xx and body (≥ 2 attempts in all), `verdict.json` carries `repeated_5xx: {status, attempts}` and `summary.repeated_5xx` counts the case: still infra, but possibly the app's own error. A 408 (the server gave up on the request, #327) is counted there as a 5xx is, under the same key; a 429 is not. Flagged, never rescored |
 | a call past `timeout_s`, or a reply past 64 MiB (headers included) | the connection is closed; retried and classed as the row above, not `crashed`. `timeout_s` is one deadline over the whole call, name lookup to last byte, redirects included, anew per attempt; pacing and backoff are outside it (exec: §4 item 2d) |
 | a redirect | followed only within the request's scheme, host and port; elsewhere the 3xx is the reply (health check and trace backend too). `response.json` lists each in `redirects` |
-| HTTP 4xx other than 429 | **not** retried — it is a response. When every request of every repeat (every turn, for a conversation) got the same 4xx, `verdict.json` carries `same_4xx: <status>`; when every case the app answered (not `skipped` or `infra_error`), canaries included, carries the same one (≥ 2 cases), `summary.uniform_4xx` is `{status, cases}` and the runner's closing line and `gate.ts` say so; a failing canary's abort message names its `same_4xx`. Flagged, never rescored (#50) |
+| HTTP 4xx other than 408 and 429 | **not** retried — it is a response. When every request of every repeat (every turn, for a conversation) got the same 4xx, `verdict.json` carries `same_4xx: <status>`; when every case the app answered (not `skipped` or `infra_error`), canaries included, carries the same one (≥ 2 cases), `summary.uniform_4xx` is `{status, cases}` and the runner's closing line and `gate.ts` say so; a failing canary's abort message names its `same_4xx`. Flagged, never rescored (#50) |
 | any other exception while a case runs | that repeat (outside one, every repeat) is `infra_error`, not retried, and folds as any other (§5.5): the reason is in `response.json`'s `error`, on every applicable layer and in a WARNING on stderr, the traceback in `run.log`; no reply is kept (a conversation's `turns_sent` is 0). A refusal, an abort, a Ctrl-C or an OS error (full disk) still ends the run |
 | app crash / connection reset on a `noise` or `adversarial-refusal` case | `infra_error` **and** increments `summary.crash_rate`'s numerator |
-| trace requested, not in the store by `max_wait_s` | `infra_incomplete`; non-trace layers still score. One present is still scored (`trace.unsettled`) |
+| trace requested, not in the store by `max_wait_s` | `infra_incomplete`; non-trace layers still score. In the store means a span of its own: a span link or a log record naming the id is not the trace |
+| trace still changing at `max_wait_s` (#336): a span of it landed, or it first appeared, less than `quiescence_ms` before the read | not scored, since a span still to come would be missed: the trace layers, `loops` included, are `infra_incomplete`, and `trace.collected` is false with the reason. The other layers still score; when one of them fails, the case is `fail` and the trace layers are `unscored`. Of k repeats only the one whose trace was changing |
+| trace there from the first look and never seen to change, but looked at for less than `quiescence_ms` (`max_wait_s` is not above it) | scored, and flagged: `trace.unsettled`, `summary.unsettled_traces`, a line in `gate` |
 | undecoded reply (§4 item 2b) | never `pass`, and warned: `infra_incomplete` on `answer`, `routing`, `execution`, `authz` (else on `http`); a `fail` from the status or a trace stands, the rest then `unscored`; exec: `infra_error` |
 | `normalize_trace.ts` reports no spans, orphans, unnamed tools, no `gen_ai.operation.name` or only unread tools | `infra_incomplete`, trace layers only |
 | a model span asks for a tool (`gen_ai.response.finish_reasons`), no `execute_tool` span; or unread tool spans beside one | scored as read, flagged `trace.tools_untraced` (`tools_partly_unread`); `summary.untraced_tools` (`partly_unread_tools`) names the cases (holdout: counted) |
@@ -1182,7 +1186,7 @@ JSON bytes in a `.yaml` file.
              "authz": {"layer": "authz", "verdict": "n/a"} },
  "trace": {"expected": true, "collected": false,
            "reason": "traces.correlation: none — heuristic matching forbidden",
-           "unsettled": false,        // true: read at `max_wait_s`, not seen quiet
+           "unsettled": false,        // true: scored at `max_wait_s`, never seen quiet (§7)
            "tools_untraced": false, "tools_partly_unread": false},  // §7
  "multi_turn": false,                 // true for an input.turns case (§7.1), skipped or not
  "turns_sent": 1,                     // 0 when skipped; a conversation's sent turns
@@ -1190,7 +1194,7 @@ JSON bytes in a `.yaml` file.
  "stop_reason": null,                 // why a conversation stopped early, in one line
  "repeats": null,                     // or [{"n": 1, "verdict": "pass", "layers": {…}}, …] when k > 1
                                       // (a conversation's repeats add turns_sent and failed_turn)
- "repeated_5xx": null,                // or {"status": 500, "attempts": 4}: the same 5xx on every attempt (§7);
+ "repeated_5xx": null,                // or {"status": 500, "attempts": 4}: the same 5xx or 408 on every attempt (§7);
                                       // a conversation's adds "turn"
  "same_4xx": null,                    // or 403: the one 4xx every request of the case got (§7)
                                       // "scorer_errors_dropped": 1, only if a failed call has no row
@@ -1234,7 +1238,7 @@ What run §6's CI gate reads. `run_id`, `harness_version`,
              "gating_failures": 0,
              "unscored": 0, "skipped": 0,
              "infra_errors": 0, "infra_rate": 0.0,
-             "repeated_5xx": 0,        // infra cases with the same 5xx on every attempt (§7)
+             "repeated_5xx": 0,        // infra cases with the same 5xx or 408 on every attempt (§7)
              "uniform_4xx": null,      // or {"status": 403, "cases": 6}: every sent case got it (§7)
              "unsettled_traces": 0,
              "untraced_tools": null,   // or {"cases": 1, "case_ids": ["…"]} (§7)
