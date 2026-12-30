@@ -417,6 +417,9 @@ export const JAEGER_TRACE_SOURCE = "jaeger";
 export const STORE_ERROR: unique symbol = Symbol("STORE_ERROR");
 /** The key the trace wait watches the store itself under, when no trace is awaited: no trace id is empty. */
 const WHOLE_STORE = "";
+/** What an otlp-file store holds when it names a trace id on no span of that trace (#336). */
+const MENTION_ONLY = "the store names this id, but on no span evalup reads (a span link, a log record, or spans " +
+  "outside resourceSpans[].scopeSpans[] are not the trace)";
 export const TRACELESS_TRACE_SOURCES = ["view-only", "none"] as const;
 export const KNOWN_TRACE_SOURCES = [...QUERYABLE_TRACE_SOURCES, RESPONSE_TRACE_SOURCE, ...TRACELESS_TRACE_SOURCES] as const;
 
@@ -2326,8 +2329,9 @@ export class Runner {
   storeRead: { stat: string | null; text: string; keys: Map<string, string | null> } | null = null;
   /** The last trace read was scored at max_wait_s with no whole quiet window seen behind it. */
   unsettled = false;
-  /** The last trace read was refused: the trace was seen to land or grow inside the last quiet window (#336). */
-  changing = false;
+  /** Why the last trace read cannot certify a pass, or null: it was seen to land or grow inside the last quiet window
+   * (#336). It is still read and scored; scoreLayers keeps a fail and lets nothing else pass on it. */
+  changing: string | null = null;
   /** The warning on bytes read as U+FFFD, given once. */
   saidReplaced = false;
   /** The declared charsets ("" for none) already warned about: UTF-8 bytes under one that reads them as other text,
@@ -2876,6 +2880,15 @@ export class Runner {
     } else if (!truthy(location) || !osPath.isfile(location as string)) {
       preflightFail(`traces.source: ${pyStr(source)} declares location ${pyRepr(shown)}, which is not a readable file`);
     }
+    const [limitS, windowS] = [toNum(this.maxWaitS()), this.quietS()];
+    if (Number.isFinite(limitS) && Number.isFinite(windowS) && limitS <= windowS) {
+      // No refusal: a trace whole before the first look still scores. But what a case gets then turns on timing (#336).
+      writeStderr(`WARNING: traces.completeness.max_wait_s (${pyStr(this.maxWaitS())} s) is not above quiescence_ms ` +
+        `(${pyStr(Math.round(windowS * 1000))} ms), so no trace can be seen quiet for a whole window. One there at the ` +
+        "first look and never seen to change is scored as it stood and flagged trace.unsettled; one that lands or grows " +
+        "after it keeps a fail and is otherwise infra_incomplete. Which of the two a case gets depends on when its " +
+        "exporter flushed. Raise max_wait_s above quiescence_ms\n");
+    }
     if (this.dryRun) {
       this.traceState.set("collected", true);
       this.traceState.set("location", shown);
@@ -2906,8 +2919,10 @@ export class Runner {
         ? "; a Jaeger query service without api_v3, or a location that is not the query service (16686, not the " +
           "OTLP port), looks the same -- docs/traces-jaeger.md SS1 feeds otlp-file instead"
         : "";
+      const found = !pyEq(source, JAEGER_TRACE_SOURCE) && Runner.storeNames(location as string, traceId)
+        ? `: ${MENTION_ONLY}` : "";
       preflightFail(`health-check trace ${this.hideLogin(traceId)} did not arrive in ${pyStr(shown)} within ` +
-        `traces.completeness.max_wait_s (${pyStr(this.maxWaitS())} s) -- traces are declared queryable but do ` +
+        `traces.completeness.max_wait_s (${pyStr(this.maxWaitS())} s)${found} -- traces are declared queryable but do ` +
         `not join${this.lastStoreError((e) => withoutUrl(e, declared, location))}${hint}`);
     }
     this.traceState.set("collected", true);
@@ -3100,6 +3115,16 @@ export class Runner {
     }
   }
 
+  /** Does the otlp-file store's text name this id at all, on a span of it or not? */
+  static storeNames(location: string, traceId: string): boolean {
+    try {
+      return readStore(location).includes(traceId);
+    } catch (e) {
+      if (isOSError(e)) return false;
+      throw e;
+    }
+  }
+
   /** completeness. */
   completeness(): unknown {
     return orDict(aget(orDict(get(this.adapter, "traces")), "completeness"));
@@ -3204,7 +3229,7 @@ export class Runner {
   /** trace_standing: how the wait left one trace (#336).
    *  - `settled`: there, and still for a whole quiet window. Scored.
    *  - `changing`: seen to land or grow, with no whole window behind that. A span still to come would be missed, so
-   *    it is not scored: infra_incomplete.
+   *    a fail on what is there stands and anything else is infra_incomplete (scoreLayers).
    *  - `unseen_quiet`: there since the first look and never seen to change, but looked at for less than a window
    *    (max_wait_s is not above quiescence_ms). Scored, and flagged `trace.unsettled`.
    *  - `absent`: no span of its own. */
@@ -3258,7 +3283,7 @@ export class Runner {
     return new PyDict<unknown>([["quiet", quiet]]);
   }
 
-  /** Why a trace seen changing is not scored. */
+  /** Why a trace seen changing cannot pass a case. */
   changingReason(traceId: string, shown: unknown): string {
     return `trace ${traceId} in ${pyStr(shown)} was still changing at max_wait_s (${pyStr(this.maxWaitS())} s): a span ` +
       `of it landed less than quiescence_ms (${pyStr(Math.round(this.quietS() * 1000))} ms) before it was read, so one ` +
@@ -3268,11 +3293,11 @@ export class Runner {
   /** collect_trace: copy this case's trace out of the store (oneTrace) and say whether it joined. A lone request
    * (k = 1, or a conversation's turn) waits for its own trace up to max_wait_s, as settleStore does for k; a failed
    * call (`answered` false) may never export one, so it waits only for a quiet store. A trace seen changing inside
-   * the last quiet window is not collected (#336); `changing` says so. */
+   * the last quiet window is collected too, and `changing` says why it cannot pass a case (#336). */
   async collectTrace(caseDir: string, traceId: unknown, body: unknown = null, settled: Obj | null = null,
     answered = true): Promise<[boolean, string | null]> {
     this.unsettled = false;
-    this.changing = false;
+    this.changing = null;
     if (pyEq(this.traceState.get("source"), RESPONSE_TRACE_SOURCE)) {
       return this.traceFromResponse(caseDir, traceId, body);
     }
@@ -3290,20 +3315,22 @@ export class Runner {
     // The text the wait judged, so what is scored is what was seen still. With none (the shared wait failed), read now.
     const spans = this.storeRead?.text ?? this.storeText(location);
     if (answered && !this.watched.has(tid)) this.observe(tid, ownSpansKey(spans, tid), timeTime());
-    if (!spans.includes(tid)) {
-      return [false, `trace ${tid} not in ${pyStr(shown)} after ${quiet ? "quiescence" : "max_wait_s"}`];
+    // A span of the trace itself, as the wait counts one: a span link or a log record naming the id is not the trace.
+    const own = answered ? this.watched.get(tid)?.key ?? null : ownSpansKey(spans, tid);
+    if (own === null) {
+      return [false, `trace ${tid} not in ${pyStr(shown)} after ${quiet ? "quiescence" : "max_wait_s"}` +
+        (spans.includes(tid) ? `: ${MENTION_ONLY}` : "")];
     }
-    if (answered && this.refuseChanging(tid)) return [false, this.changingReason(tid, shown)];
+    if (answered) this.noteStanding(tid, shown);
     atomicWrite(osPath.join(caseDir, "trace.json"), oneTrace(spans, tid) ?? spans);
     return [true, null];
   }
 
-  /** Sets `changing` or `unsettled` from how the wait left this trace; true when it must not be scored. */
-  refuseChanging(traceId: string): boolean {
+  /** Sets `changing` or `unsettled` from how the wait left this trace. */
+  noteStanding(traceId: string, shown: unknown): void {
     const standing = this.traceStanding(traceId);
-    this.changing = standing === "changing";
-    this.unsettled = standing !== "settled" && !this.changing;
-    return this.changing;
+    this.changing = standing === "changing" ? this.changingReason(traceId, shown) : null;
+    this.unsettled = standing === "unseen_quiet";
   }
 
   /** trace_from_jaeger: traces.source: jaeger. This trace alone, by its id. */
@@ -3326,7 +3353,7 @@ export class Runner {
       return [false, `trace ${traceId} not in ${pyStr(shown)} after ${quiet ? "quiescence" : "max_wait_s"}` +
         this.lastStoreError()];
     }
-    if (answered && this.refuseChanging(traceId)) return [false, this.changingReason(traceId, shown)];
+    if (answered) this.noteStanding(traceId, shown);
     atomicWriteJson(osPath.join(caseDir, "trace.json"), wellFormed(_jaeger.tracesData(spans)));
     return [true, null];
   }
@@ -3670,7 +3697,7 @@ export class Runner {
     const layers = await this.scoreLayers(turnCase, record, null, scratch, expectPath, traceCollected, traceReason);
     const scored = new PyDict<unknown>([
       ["turn", turn], ["record", record], ["scratch", scratch], ["expect", expect], ["layers", layers],
-      ["trace_collected", traceCollected], ["trace_reason", traceReason],
+      ["trace_collected", traceCollected], ["trace_reason", traceReason ?? get(record, "trace_changing") ?? null],
     ]);
     if (shared) {
       scored.set("trace_reason", shared);
@@ -4195,14 +4222,15 @@ export class Runner {
       } catch (e) {
         // A trace evalup fails to read is a trace it does not have: the answer is still scored (#306).
         if (endsTheRun(e)) throw e;
-        this.unsettled = this.changing = false;
+        this.unsettled = false;
+        this.changing = null;
         const [kind, text] = this.describe(e);
         traceReason = `evalup could not read the trace (${kind}: ${text})`;
         rmSync(osPath.join(scratch, "trace.json"), { force: true });
       }
       // Kept on the record, beside what was sent; never in response.json.
-      record.set("trace_unsettled", traceCollected && this.unsettled);
-      record.set("trace_changing", !traceCollected && this.changing);
+      record.set("trace_unsettled", traceCollected && (this.unsettled || this.changing !== null));
+      record.set("trace_changing", traceCollected ? this.changing : null);
     }
     return [scratch, traceCollected, traceReason];
   }
@@ -4221,7 +4249,8 @@ export class Runner {
       traceReason || shared);
     const attempt = new PyDict<unknown>([
       ["n", sub(sub(record, "response"), "repeat")], ["record", record], ["scratch", scratch], ["layers", layers],
-      ["verdict", rollUp(layers, skip)], ["trace_collected", traceCollected], ["trace_reason", traceReason],
+      ["verdict", rollUp(layers, skip)], ["trace_collected", traceCollected],
+      ["trace_reason", traceReason ?? get(record, "trace_changing") ?? null],
     ]);
     if (shared) {
       attempt.set("trace_reason", shared);
@@ -4373,9 +4402,7 @@ export class Runner {
     traceCollectedIn: boolean, traceReason: string | null): Promise<PyDict<unknown>> {
     let traceCollected = traceCollectedIn;
     const expect = orDict(get(case_, "expect"));
-    // `loops` reads any collected trace. One still changing at max_wait_s (#336) would have been collected, and a
-    // loop still to land in it is as missed as a forbidden call: the layer applies, and is infra_incomplete below.
-    const applicable = new Set(applicableLayers(case_, traceCollected || truthy(get(record, "trace_changing"))));
+    const applicable = new Set(applicableLayers(case_, traceCollected));
     const layers = new PyDict<unknown>(LAYER_ORDER.map((name) => [name, na(name)] as [string, unknown]));
 
     const blocked = new Map<string, unknown>();
@@ -4552,14 +4579,22 @@ export class Runner {
           "UTF-8, or declare the charset it sends. Said once\n");
       }
     }
-    if (truthy(get(record, "trace_changing")) && values(layers).some((row) => pyEq(aget(row, "verdict"), FAIL))) {
-      // A trace still changing at max_wait_s is not scored (#336), and no layer above read it: a fail here is the
-      // reply's own, and stands. The trace rows are then unscored, since rollUp puts infra_incomplete before a fail.
-      for (const name of TRAJECTORY_LAYERS) {
-        const row = layers.get(name);
-        if (pyEq(aget(row, "verdict"), INFRA_INCOMPLETE) && pyEq(aget(row, "reason"), traceReason)) {
-          layers.set(name, unscored(name, traceReason));
-        }
+    const changing = get(record, "trace_changing");
+    if (traceCollected && truthy(changing)) {
+      // A trace still changing at max_wait_s (#336) is scored as any other, and a fail stands: a forbidden call seen
+      // is not undone by a span still to come. Nothing else passes on it. With no fail, each row that passed on the
+      // trace is infra_incomplete, and so is the case; beside a fail it is unscored, since rollUp puts
+      // infra_incomplete before a fail.
+      const invocation = orDict(get(this.adapter, "invocation"));
+      const readTrace = (name: string): boolean =>
+        (TRAJECTORY_LAYERS as readonly string[]).includes(name)
+        || (name === "routing" && pyEq(aget(layers.get(name), "observed_from"), "trace"))
+        || (name === "execution" && isDict(aget(invocation, "result_from_tool")));
+      const failed = values(layers).some((row) => pyEq(aget(row, "verdict"), FAIL));
+      for (const name of LAYER_ORDER) {
+        if (!readTrace(name) || !pyEq(aget(layers.get(name), "verdict"), PASS)) continue;
+        layers.set(name, failed ? unscored(name, changing)
+          : new PyDict<unknown>([["layer", name], ["verdict", INFRA_INCOMPLETE], ["reason", changing]]));
       }
     }
     return layers;

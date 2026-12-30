@@ -1212,8 +1212,10 @@ export function render(
   if (get(facts, "unsettled_traces")) {
     lines.push(
       `  ${f("unsettled_traces")} case(s) had a trace read at max_wait_s that was never seen quiet for a whole ` +
-        "quiescence_ms: a tool call exported later would be missed, so a forbidden one could pass -- raise " +
-        "traces.completeness.max_wait_s above quiescence_ms",
+        "quiescence_ms: a tool call exported later is missed. On a trace seen still changing, a fail on what was there " +
+        "stands (a required call may have been still to come) and anything else is infra_incomplete; one there from " +
+        "the first look and never seen to change is scored as it stood, so a forbidden call could pass -- raise " +
+        "traces.completeness.max_wait_s (it must be above quiescence_ms)",
     );
   }
   lines.push(...conversationLines(facts));

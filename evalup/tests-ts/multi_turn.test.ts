@@ -1122,12 +1122,13 @@ describe("TestTurnDelayFromReply", () => {
     assertEqual(at(fx.read("cases", "c-convo-01", "turns", "2", "verdict.json"), "trace", "unsettled"), false);
   });
 
-  test("test_a_turn_whose_trace_is_still_changing_at_max_wait_is_infra_incomplete", async () => {
-    // #336: turn 2's trace gains a span every 0.25 s, past max_wait_s. A turn waits for its own trace, and one never
-    // seen still is not scored: the turn is infra_incomplete, not a pass on the spans that were there.
+  /** #336: turn 2's trace gains a span every 0.25 s, past max_wait_s (2 s; the window is 0.6 s). A turn waits for its
+   * own trace. Each span is another tool (`step_<i>`), so the loop check has nothing to say. Returns the case's verdict
+   * and turn 2's. */
+  const changingTurn = async (forbidden: string): Promise<[JsonValue, JsonValue]> => {
     const spans = join(fx.tmp, "spans.jsonl");
     const line = (tid: string, i: number): string =>
-      dumps(otlp([span(tid, `aaaaaaaaaaaaa${100 + i}`, "execute_tool", "list_licences")])) + "\n";
+      dumps(otlp([span(tid, `aaaaaaaaaaaaa${100 + i}`, "execute_tool", `step_${i}`)])) + "\n";
     writeFileSync(spans, line(TRACE, 0));
     const licences = new LicenceApp();
     let sent = 0;
@@ -1144,7 +1145,7 @@ describe("TestTurnDelayFromReply", () => {
       return [status, withItems(payload, { traceId: sent === 2 ? OTHER : TRACE }), extra];
     });
     const c = licenceCase();
-    put(dict(c, "expect"), "tools", { forbidden: ["revoke_licence"] });
+    put(dict(c, "expect"), "tools", { forbidden: [forbidden] }); // the final turn's; turn 1 is a checkpoint on its answer
     const plan = planFor(app, [c], { style: "client-id" });
     put(dict(plan, "capability_matrix"), "trajectory", { enabled: true });
     put(dict(plan, "adapter"), "traces", {
@@ -1153,12 +1154,25 @@ describe("TestTurnDelayFromReply", () => {
       completeness: { quiescence_ms: 600, max_wait_s: 2 },
     });
     await runOk(plan);
-    const verdict = fx.read("cases", "c-convo-01", "verdict.json");
+    return [fx.read("cases", "c-convo-01", "verdict.json"), fx.read("cases", "c-convo-01", "turns", "2", "verdict.json")];
+  };
+
+  test("test_a_turn_whose_trace_is_still_changing_at_max_wait_is_infra_incomplete", async () => {
+    // Nothing in the spans that were there fails the turn, and one never seen still cannot pass it: the turn is
+    // infra_incomplete, not a pass on what was read.
+    const [verdict, turn] = await changingTurn("revoke_licence");
     assertEqual([at(verdict, "verdict"), at(verdict, "failed_turn")], ["infra_incomplete", 2]);
-    const turn = fx.read("cases", "c-convo-01", "turns", "2", "verdict.json");
     assertEqual([at(turn, "verdict"), at(turn, "trace", "collected"), at(turn, "trace", "unsettled")],
-      ["infra_incomplete", false, false]);
+      ["infra_incomplete", true, true]);
     assertIn("still changing at max_wait_s", at(turn, "trace", "reason"));
+  });
+
+  test("test_a_turn_that_already_fails_on_its_changing_trace_is_a_fail", async () => {
+    // The forbidden call is in the spans that were there: no later span undoes it, and the turn fails.
+    const [verdict, turn] = await changingTurn("step_1");
+    assertEqual([at(verdict, "verdict"), at(verdict, "failed_turn")], ["fail", 2]);
+    assertEqual([at(turn, "verdict"), at(turn, "trace", "collected"), at(turn, "trace", "unsettled")], ["fail", true, true]);
+    assertEqual(at(verdict, "trace", "unsettled"), true);
   });
 });
 

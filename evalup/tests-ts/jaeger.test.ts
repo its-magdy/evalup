@@ -284,10 +284,10 @@ describe("TestJaegerWait", () => {
   test("test_a_trace_that_grew_since_the_last_poll_is_changing", async () => {
     // Two repeats awaited, the other one lost, so the wait ended at max_wait_s without a whole quiet window for this
     // trace, which was there from the first look. Still at the span count the last poll saw, it is scored and
-    // flagged; grown since, or first seen by the read, it is not scored (#336).
+    // flagged; grown since, or first seen by the read, it is read too, with the reason nothing may pass on it (#336).
     const traceId = "8bf92f3577b34da6a3ce929d0e0e4730";
     jc.jaeger.traces.set(traceId, [0, getIn(otlp([span(traceId, "aaaaaaaaaaaaaaa1", "invoke_agent", "units")]), "resourceSpans")]);
-    for (const [polled, collects] of [["1", true], ["2", false], [null, false]] as const) {
+    for (const [polled, still] of [["1", true], ["2", false], [null, false]] as const) {
       const runner = Object.create(Runner.prototype) as Runner;
       runner.adapter = pd({ traces: { completeness: { quiescence_ms: 60000, max_wait_s: 1 } } }) as typeof runner.adapter;
       runner.traceState = pd({ source: "jaeger", collected: true, location: jc.jaeger.url });
@@ -295,25 +295,26 @@ describe("TestJaegerWait", () => {
       const at = Date.now() / 1000;
       runner.watched = new Map([[traceId, { key: polled, since: at, at, changed: false }]]);
       const [collected, reason] = await runner.collectTrace(fx.tmp, traceId, null, pd({ quiet: false }));
-      assertEqual([collected, runner.unsettled, runner.changing], [collects, collects, !collects], `polled ${polled}`);
-      if (!collects) assertIn("still changing at max_wait_s (1 s)", reason);
+      assertEqual([collected, reason, runner.unsettled, runner.changing === null], [true, null, still, still], `polled ${polled}`);
+      if (!still) assertIn("still changing at max_wait_s (1 s)", runner.changing);
     }
   });
 
   test("test_a_trace_still_growing_at_max_wait_is_infra_incomplete_never_a_pass", async () => {
-    // #336, end to end: Jaeger shows one more span of the case's trace every 0.2 s, and the forbidden call only
-    // after max_wait_s. The count never stood for the 0.3 s window, so the case is not a pass on what was there.
+    // #336, end to end: Jaeger shows one more span of the case's trace every 0.2 s for 4 s, and the forbidden call
+    // only after 5 s, well past max_wait_s (2 s). The count never stood for the 0.3 s window, so the case is not a
+    // pass on what was there.
     const jaeger = jc.jaeger;
     let started: number | null = null;
     jaeger.export = (traceId, spans) => {
       if (spans.every((s) => s.get("name") === "units")) return jaeger.realExport(traceId, spans); // the health check
       started = now();
-      const late = Array.from({ length: 12 }, (_, i) => span(traceId, `bbbbbbbbbbbbbb${10 + i}`, "chat", "m"));
+      const late = Array.from({ length: 20 }, (_, i) => span(traceId, `bbbbbbbbbbbbbb${10 + i}`, "chat", "m"));
       const forbidden = span(traceId, "ccccccccccccccc1", "execute_tool", "delete_invoice");
       jaeger.responder = (path, body, headers) => {
         if (!path.endsWith(traceId)) return jaeger.respond(path, body, headers);
         const shown = Math.min(late.length, Math.floor((now() - (started as number)) / 0.2));
-        const visible = [...spans, ...late.slice(0, shown), ...(now() - (started as number) > 2.6 ? [forbidden] : [])];
+        const visible = [...spans, ...late.slice(0, shown), ...(now() - (started as number) > 5 ? [forbidden] : [])];
         return [200, pd({ result: { resourceSpans: getIn(otlp(visible), "resourceSpans") } }), {}];
       };
     };
@@ -321,7 +322,7 @@ describe("TestJaegerWait", () => {
     assertEqual(rc, 0, proc.stdout + proc.stderr);
     const verdict = fx.read("cases", "c-0001", "verdict.json");
     assertEqual(getIn(verdict, "verdict"), "infra_incomplete");
-    assertEqual([getIn(verdict, "trace", "collected"), getIn(verdict, "trace", "unsettled")], [false, false]);
+    assertEqual([getIn(verdict, "trace", "collected"), getIn(verdict, "trace", "unsettled")], [true, true]);
     assertIn("still changing at max_wait_s (2 s)", getIn(verdict, "layers", "trajectory", "reason"));
   });
 
