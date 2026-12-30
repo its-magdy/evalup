@@ -53,7 +53,7 @@ whose tools get renamed weekly produces only maintenance pain.
 
 | Stage | What runs |
 |---|---|
-| `early` | Invariants (crash rate, responds-always, format, loops, refusals), answer checks, routing, tool args, and trajectory for which tools were called (`subset`, `any_of`, `forbidden`) |
+| `early` | Invariants (crash rate, responds-always, format, refusals), the loop check (it fails a case only against a `loop_limits` the profile sets; with none it reports), answer checks, routing, tool args, and trajectory for which tools were called (`subset`, `any_of`, `forbidden`) |
 | `stable` | + tool order (`expect.tools.order`; the validator refuses it before) |
 
 Two stages since #42; a profile written earlier still reads

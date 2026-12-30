@@ -96,7 +96,9 @@ says when a release bumps it.
     champion run are void, and a new pair takes two of the five looks (with
     too few left, a reseal is due).
   - A run interrupted under an earlier release cannot be resumed: start a
-    new run id. Old runs still open, `--verify` and gate by themselves.
+    new run id. Old runs still open, `--verify` and gate by themselves. After
+    #308 `--resume` exits 2 saying "plan changed since …", though the plan
+    file did not: the unset loop limits changed its hash.
   - **Answer text, `must_contain`:** a number is matched whole. `"$150"` is no
     longer in "$1500", nor `"7"` in "17" or "7.5"; it still is in "7.00" and
     "07". An entry that is only the start of a number now needs a regex:
@@ -241,6 +243,14 @@ says when a release bumps it.
     allowed. Convert and plan again. A plan's `scoring.repeat_threshold` and
     `scoring.call_budget` are now `null` unless set, and one below 2 or 1
     stops the run (exit 2) where every case's row was an `error`.
+  - **A plan.json you keep by hand** that writes `scoring.repeat_threshold`
+    or `scoring.call_budget` (the quickstart's old plan template wrote 3 and
+    15) has set those limits and keeps failing on them. To get the new
+    default, write `null` or remove the two keys.
+  - **A limit under another name is refused.** `loop_limit`, a top-level
+    `repeat_threshold` or `call_budget`, or any of them under `scoring:` in
+    `profile.yaml` was never read; `convert-suite` now exits 2 and names
+    `loop_limits`.
   - **Arguments the trace does not carry are unknown, not identical.** A call
     with no arguments recorded (`args` absent or null: a tracer that does not
     capture them, a response that lists only names), or with argument JSON
