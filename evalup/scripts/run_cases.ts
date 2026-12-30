@@ -157,7 +157,7 @@ import {
   undecodedBody, unheld, wellFormed,
 } from "./_reply.ts";
 import * as _sse from "./_sse.ts";
-import { oneTrace, partlyUnreadToolsNoteOf, untracedToolsNoteOf } from "./normalize_trace.ts";
+import { oneTrace, ownSpansKey, partlyUnreadToolsNoteOf, untracedToolsNoteOf } from "./normalize_trace.ts";
 import {
   PyDateTime,
   addSeconds,
@@ -413,8 +413,10 @@ export const INFRA_ABORT_MIN_CASES = 8;
 export const RESPONSE_TRACE_SOURCE = "response";
 export const UNIMPLEMENTED_TRACE_SOURCES = ["tempo", "clickhouse"] as const;
 export const JAEGER_TRACE_SOURCE = "jaeger";
-/** store_state's "the query failed": not an observation of the store. */
+/** traceKeys' "the query failed": not an observation of the store. */
 export const STORE_ERROR: unique symbol = Symbol("STORE_ERROR");
+/** The key the trace wait watches the store itself under, when no trace is awaited: no trace id is empty. */
+const WHOLE_STORE = "";
 export const TRACELESS_TRACE_SOURCES = ["view-only", "none"] as const;
 export const KNOWN_TRACE_SOURCES = [...QUERYABLE_TRACE_SOURCES, RESPONSE_TRACE_SOURCE, ...TRACELESS_TRACE_SOURCES] as const;
 
@@ -2313,12 +2315,15 @@ export class Runner {
 
   storeLocation: unknown = null;
   storeError: string | null = null;
-  /** Jaeger's span count per awaited id at the last good poll: storeState hides them while one is zero. */
-  jaegerCounts = new Map<string, number>();
-  /** What the last quiescence wait saw at its last good poll, to compare with what is read after it. */
-  seenState: string | null = null;
-  /** The last wait, or the read after it, came at max_wait_s with no whole quiet window seen before it. */
+  /** What the last trace wait saw of each awaited trace id (#336): its key at the last look (null: no span of its
+   * own yet), when that key was first seen, when it was last looked at, and whether it was ever seen to change. */
+  watched = new Map<string, { key: string | null; since: number; at: number; changed: boolean }>();
+  /** The otlp-file store as the wait last read it, the stat it was read at, and each id's key in that text. */
+  storeRead: { stat: string | null; text: string; keys: Map<string, string | null> } | null = null;
+  /** The last trace read was scored at max_wait_s with no whole quiet window seen behind it. */
   unsettled = false;
+  /** The last trace read was refused: the trace was seen to land or grow inside the last quiet window (#336). */
+  changing = false;
   /** The warning on bytes read as U+FFFD, given once. */
   saidReplaced = false;
   /** The declared charsets ("" for none) already warned about: UTF-8 bytes under one that reads them as other text,
@@ -3080,10 +3085,11 @@ export class Runner {
     return Runner.fileHasTrace(location, traceId);
   }
 
-  /** file_has_trace: a transport check: are this trace's bytes in the store yet? */
+  /** file_has_trace: a transport check: is a span of this trace in the store yet? A span link or a log record that
+   * names the id is not one (#336). */
   static fileHasTrace(location: string, traceId: string): boolean {
     try {
-      return readStore(location).includes(traceId);
+      return ownSpansKey(readStore(location), traceId) !== null;
     } catch (e) {
       if (isOSError(e)) return false;
       throw e;
@@ -3115,12 +3121,46 @@ export class Runner {
     }
   }
 
-  /** store_state: what quiescence watches, as a comparable key; null while nothing is there; STORE_ERROR. */
-  async storeState(location: string, traceIds: readonly string[]): Promise<string | null | typeof STORE_ERROR> {
+  /** quiet_s: traces.completeness.quiescence_ms, in seconds. */
+  quietS(): number {
+    return toNum(or(aget(this.completeness(), "quiescence_ms"), DEFAULT_QUIESCENCE_MS)) / 1000.0;
+  }
+
+  /** store_text: the otlp-file store, read again only when its size or mtime moved; "" while there is no file. */
+  storeText(location: string): string {
+    let stat: string | null = null;
+    try {
+      const st = statSync(location, { bigint: true });
+      stat = `${st.size}:${st.mtimeNs}`;
+    } catch (e) {
+      if (!isOSError(e)) throw e;
+    }
+    if (!this.storeRead || stat === null || this.storeRead.stat !== stat) {
+      let text = "";
+      if (stat !== null) {
+        try {
+          text = readStore(location);
+        } catch (e) {
+          if (!isOSError(e)) throw e;
+        }
+      }
+      this.storeRead = { stat, text, keys: new Map() };
+    }
+    return this.storeRead.text;
+  }
+
+  /** trace_keys: what the wait watches, per awaited trace id (#336): a key that moves when a span of that trace
+   * lands or changes, null while it has none. Jaeger: the trace's span count. otlp-file: the trace's own spans
+   * (ownSpansKey), so a store other traffic writes to still goes quiet for this trace. With no id to await (every
+   * call failed) it is the store itself, under WHOLE_STORE. STORE_ERROR: Jaeger could not be asked. */
+  async traceKeys(location: string, traceIds: readonly string[]): Promise<Map<string, string | null> | typeof STORE_ERROR> {
+    const keys = new Map<string, string | null>();
     if (pyEq(this.traceState.get("source"), JAEGER_TRACE_SOURCE)) {
-      const counts: number[] = [];
       try {
-        for (const tid of traceIds) counts.push(_jaeger.spanCount(await jaegerFetch(location, tid)));
+        for (const tid of traceIds) {
+          const count = _jaeger.spanCount(await jaegerFetch(location, tid));
+          keys.set(tid, count > 0 ? String(count) : null);
+        }
       } catch (e) {
         if (e instanceof _jaeger.JaegerError) {
           this.storeError = e.message;
@@ -3129,71 +3169,77 @@ export class Runner {
         throw e;
       }
       this.storeError = null;
-      this.jaegerCounts = new Map(traceIds.map((tid, i) => [tid, counts[i] as number]));
-      return counts.every((c) => c !== 0) ? `counts:${counts.join(",")}` : null;
+      if (traceIds.length === 0) keys.set(WHOLE_STORE, "");
+      return keys;
     }
-    try {
-      const st = statSync(location, { bigint: true });
-      return `stat:${st.size}:${st.mtimeNs}`;
-    } catch (e) {
-      if (isOSError(e)) return null;
-      throw e;
+    const text = this.storeText(location);
+    const read = this.storeRead as NonNullable<Runner["storeRead"]>;
+    for (const tid of traceIds) {
+      if (!read.keys.has(tid)) read.keys.set(tid, ownSpansKey(text, tid));
+      keys.set(tid, read.keys.get(tid) ?? null);
     }
+    if (traceIds.length === 0) keys.set(WHOLE_STORE, read.stat ?? "");
+    return keys;
   }
 
-  /** wait_for_quiescence: poll the store until it stops changing, or give up at max_wait_s. `unsettled` then says
-   * whether the store was seen still for a whole window: a lost trace also ends the wait late. */
-  async waitForQuiescence(location: string, traceIds: readonly string[] = [], require = false): Promise<boolean> {
-    const quietS = toNum(or(aget(this.completeness(), "quiescence_ms"), DEFAULT_QUIESCENCE_MS)) / 1000.0;
+  /** observe: note one trace's key at `now`. The first look at a trace is not a change; a different key later is. */
+  observe(traceId: string, key: string | null, now: number): void {
+    const seen = this.watched.get(traceId);
+    if (seen === undefined) {
+      this.watched.set(traceId, { key, since: now, at: now, changed: false });
+      return;
+    }
+    if (seen.key !== key) {
+      seen.key = key;
+      seen.since = now;
+      seen.changed = true;
+    }
+    seen.at = now;
+  }
+
+  /** trace_standing: how the wait left one trace (#336).
+   *  - `settled`: there, and still for a whole quiet window. Scored.
+   *  - `changing`: seen to land or grow, with no whole window behind that. A span still to come would be missed, so
+   *    it is not scored: infra_incomplete.
+   *  - `unseen_quiet`: there since the first look and never seen to change, but looked at for less than a window
+   *    (max_wait_s is not above quiescence_ms). Scored, and flagged `trace.unsettled`.
+   *  - `absent`: no span of its own. */
+  traceStanding(traceId: string): "settled" | "changing" | "unseen_quiet" | "absent" {
+    const seen = this.watched.get(traceId);
+    if (seen === undefined || seen.key === null) return "absent";
+    if (seen.at - seen.since >= this.quietS()) return "settled";
+    return seen.changed ? "changing" : "unseen_quiet";
+  }
+
+  /** look: one poll of the awaited traces. True when every one has settled. */
+  async look(location: string, traceIds: readonly string[]): Promise<boolean> {
+    const keys = await this.traceKeys(location, traceIds);
+    if (keys === STORE_ERROR) return false;
+    const now = timeTime();
+    for (const [tid, key] of keys) this.observe(tid, key, now);
+    return [...keys.keys()].every((tid) => this.traceStanding(tid) === "settled");
+  }
+
+  /** wait_for_quiescence: poll until every awaited trace is there and has not changed for quiescence_ms, or give up
+   * at max_wait_s with one last look. Each trace is judged by itself (traceStanding): the store as a whole is watched
+   * only when there is no trace to await. */
+  async waitForQuiescence(location: string, traceIds: readonly string[] = []): Promise<boolean> {
     const deadline = timeTime() + toNum(this.maxWaitS());
     const jaeger = pyEq(this.traceState.get("source"), JAEGER_TRACE_SOURCE);
-    let interval = jaeger ? Math.min(0.25, quietS) : Math.min(0.05, quietS);
-    let last: string | null = null;
-    let stableSince: number | null = null;
-    this.seenState = null;
-    let movedAt = timeTime();
-    let polledAt = movedAt;
+    const interval = jaeger ? Math.min(0.25, this.quietS()) : Math.min(0.05, this.quietS());
+    const ids = [...new Set(traceIds)];
+    this.watched = new Map();
+    this.storeRead = null;
     while (timeTime() < deadline) {
-      const current = await this.storeState(location, traceIds);
-      if (current === STORE_ERROR) {
-        await sleepS(interval);
-        continue;
-      }
-      const now = timeTime();
-      const state = jaeger ? [...this.jaegerCounts.values()].join(",") : current;
-      if (state !== this.seenState) movedAt = now;
-      this.seenState = state;
-      polledAt = now;
-      if (current !== last) {
-        last = current;
-        stableSince = now;
-      } else if (stableSince !== null && now - stableSince >= quietS && (current !== null || !jaeger)) {
-        let all = true;
-        if (!(jaeger || !require)) {
-          for (const traceId of traceIds) {
-            if (!(await this.tracePresent(location, traceId))) {
-              all = false;
-              break;
-            }
-          }
-        }
-        // A trace that landed between the state poll and that read started its own quiet window: the store has moved.
-        if (all) {
-          if (jaeger || !require || (await this.storeState(location, traceIds)) === current) {
-            this.unsettled = false;
-            return true;
-          }
-          movedAt = timeTime();
-        }
-        interval = Math.max(interval, Math.min(0.25, quietS));
-      }
-      await sleepS(interval);
+      const started = timeTime();
+      if (await this.look(location, ids)) return true;
+      // A store too large to read in one interval is not read back to back.
+      await sleepS(Math.max(interval, timeTime() - started));
     }
-    this.unsettled = polledAt - movedAt < quietS;
-    return false;
+    return this.look(location, ids);
   }
 
-  /** settle_store: #17, one quiescence wait for a single-turn case's k repeats. */
+  /** settle_store: #17, one wait for a single-turn case's k repeats. What it saw of each trace stays in `watched`. */
   async settleStore(records: readonly Obj[]): Promise<Obj | null> {
     if (records.length < 2 || !truthy(this.traceState.get("collected"))
         || pyEq(this.traceState.get("source"), RESPONSE_TRACE_SOURCE)) {
@@ -3204,28 +3250,25 @@ export class Runner {
     if (ids.length === 0) return null;
     const awaited = records.filter((r) => truthy(traceIdOf(r)) && !truthy(sub(r, "error")))
       .map((r) => traceIdOf(r) as string);
-    const location = this.storeLocation as string;
-    const quiet = await this.waitForQuiescence(location, awaited, true);
-    let unsettled = this.unsettled;
-    let snapshot: string | null = null;
-    if (!pyEq(this.traceState.get("source"), JAEGER_TRACE_SOURCE)) {
-      try {
-        snapshot = readStore(location);
-      } catch (e) {
-        if (!isOSError(e)) throw e;
-        snapshot = null;
-      }
-      // A span that landed after the last poll is in the snapshot, with no quiet seen behind it.
-      if (!quiet && (await this.storeState(location, awaited)) !== this.seenState) unsettled = true;
-    }
-    return new PyDict<unknown>([["quiet", quiet], ["snapshot", snapshot], ["unsettled", unsettled]]);
+    const quiet = await this.waitForQuiescence(this.storeLocation as string, awaited);
+    return new PyDict<unknown>([["quiet", quiet]]);
+  }
+
+  /** Why a trace seen changing is not scored. */
+  changingReason(traceId: string, shown: unknown): string {
+    return `trace ${traceId} in ${pyStr(shown)} was still changing at max_wait_s (${pyStr(this.maxWaitS())} s): a span ` +
+      `of it landed less than quiescence_ms (${pyStr(Math.round(this.quietS() * 1000))} ms) before it was read, so one ` +
+      "still to come would be missed -- raise traces.completeness.max_wait_s (it must be above quiescence_ms)";
   }
 
   /** collect_trace: copy this case's trace out of the store (oneTrace) and say whether it joined. A lone request
    * (k = 1, or a conversation's turn) waits for its own trace up to max_wait_s, as settleStore does for k; a failed
-   * call (`answered` false) may never export one, so it waits only for quiet. */
+   * call (`answered` false) may never export one, so it waits only for a quiet store. A trace seen changing inside
+   * the last quiet window is not collected (#336); `changing` says so. */
   async collectTrace(caseDir: string, traceId: unknown, body: unknown = null, settled: Obj | null = null,
     answered = true): Promise<[boolean, string | null]> {
+    this.unsettled = false;
+    this.changing = false;
     if (pyEq(this.traceState.get("source"), RESPONSE_TRACE_SOURCE)) {
       return this.traceFromResponse(caseDir, traceId, body);
     }
@@ -3236,33 +3279,32 @@ export class Runner {
         pyRepr(this.traceState.get("correlation"))];
     }
     const tid = traceId as string;
-    const quiet = settled === null ? await this.waitForQuiescence(location, answered ? [tid] : [], true) : truthy(settled.get("quiet"));
-    // One awaited trace, there but with no quiet window behind it, landed or grew late. Of k, another may be the lost
-    // one, so settleStore looked at the store.
-    this.unsettled = settled === null ? !quiet : truthy(settled.get("unsettled"));
+    const quiet = settled === null ? await this.waitForQuiescence(location, answered ? [tid] : []) : truthy(settled.get("quiet"));
     if (pyEq(this.traceState.get("source"), JAEGER_TRACE_SOURCE)) {
-      return this.traceFromJaeger(caseDir, location, tid, quiet, shown);
+      return this.traceFromJaeger(caseDir, location, tid, quiet, shown, answered);
     }
-    let spans = settled !== null ? (settled.get("snapshot") as string | null) : null;
-    if (spans === null) {
-      if (settled !== null) this.unsettled = true; // no file until now: nothing in it was seen quiet
-      try {
-        spans = readStore(location);
-      } catch (e) {
-        if (!isOSError(e)) throw e;
-        spans = "";
-      }
-    }
+    // The text the wait judged, so what is scored is what was seen still. With none (the shared wait failed), read now.
+    const spans = this.storeRead?.text ?? this.storeText(location);
+    if (answered && !this.watched.has(tid)) this.observe(tid, ownSpansKey(spans, tid), timeTime());
     if (!spans.includes(tid)) {
       return [false, `trace ${tid} not in ${pyStr(shown)} after ${quiet ? "quiescence" : "max_wait_s"}`];
     }
+    if (answered && this.refuseChanging(tid)) return [false, this.changingReason(tid, shown)];
     atomicWrite(osPath.join(caseDir, "trace.json"), oneTrace(spans, tid) ?? spans);
     return [true, null];
   }
 
+  /** Sets `changing` or `unsettled` from how the wait left this trace; true when it must not be scored. */
+  refuseChanging(traceId: string): boolean {
+    const standing = this.traceStanding(traceId);
+    this.changing = standing === "changing";
+    this.unsettled = standing !== "settled" && !this.changing;
+    return this.changing;
+  }
+
   /** trace_from_jaeger: traces.source: jaeger. This trace alone, by its id. */
   async traceFromJaeger(caseDir: string, location: string, traceId: string, quiet: boolean, shown: unknown,
-  ): Promise<[boolean, string | null]> {
+    answered = true): Promise<[boolean, string | null]> {
     let spans: JsonValue[];
     try {
       spans = await jaegerFetch(location, traceId);
@@ -3270,11 +3312,17 @@ export class Runner {
       if (e instanceof _jaeger.JaegerError) return [false, `cannot read trace store: ${e.message}`];
       throw e;
     }
-    if (!quiet && _jaeger.spanCount(spans) !== this.jaegerCounts.get(traceId)) this.unsettled = true;
-    if (!_jaeger.spanCount(spans)) {
+    const count = _jaeger.spanCount(spans);
+    // A trace that settled is scored as read. One that had not is looked at once more: a span that landed since the
+    // last poll has no quiet behind it.
+    if (answered && this.traceStanding(traceId) !== "settled") {
+      this.observe(traceId, count > 0 ? String(count) : null, timeTime());
+    }
+    if (!count) {
       return [false, `trace ${traceId} not in ${pyStr(shown)} after ${quiet ? "quiescence" : "max_wait_s"}` +
         this.lastStoreError()];
     }
+    if (answered && this.refuseChanging(traceId)) return [false, this.changingReason(traceId, shown)];
     atomicWriteJson(osPath.join(caseDir, "trace.json"), wellFormed(_jaeger.tracesData(spans)));
     return [true, null];
   }
@@ -3871,8 +3919,10 @@ export class Runner {
             settled = await this.settleStore(records);
           } catch (e) {
             if (endsTheRun(e)) throw e;
-            // As a store never seen quiet: each repeat reads it for itself, and says so if it cannot.
-            settled = new PyDict<unknown>([["quiet", false], ["snapshot", null], ["unsettled", true]]);
+            // As a store never looked at: each repeat reads it for itself, and says so if it cannot.
+            this.watched = new Map();
+            this.storeRead = null;
+            settled = new PyDict<unknown>([["quiet", false]]);
           }
           const shared = this.sharedTraceReasons(records);
           attempts = [];
@@ -4139,12 +4189,14 @@ export class Runner {
       } catch (e) {
         // A trace evalup fails to read is a trace it does not have: the answer is still scored (#306).
         if (endsTheRun(e)) throw e;
+        this.unsettled = this.changing = false;
         const [kind, text] = this.describe(e);
         traceReason = `evalup could not read the trace (${kind}: ${text})`;
         rmSync(osPath.join(scratch, "trace.json"), { force: true });
       }
       // Kept on the record, beside what was sent; never in response.json.
       record.set("trace_unsettled", traceCollected && this.unsettled);
+      record.set("trace_changing", !traceCollected && this.changing);
     }
     return [scratch, traceCollected, traceReason];
   }
@@ -4315,7 +4367,9 @@ export class Runner {
     traceCollectedIn: boolean, traceReason: string | null): Promise<PyDict<unknown>> {
     let traceCollected = traceCollectedIn;
     const expect = orDict(get(case_, "expect"));
-    const applicable = new Set(applicableLayers(case_, traceCollected));
+    // `loops` reads any collected trace. One still changing at max_wait_s (#336) would have been collected, and a
+    // loop still to land in it is as missed as a forbidden call: the layer applies, and is infra_incomplete below.
+    const applicable = new Set(applicableLayers(case_, traceCollected || truthy(get(record, "trace_changing"))));
     const layers = new PyDict<unknown>(LAYER_ORDER.map((name) => [name, na(name)] as [string, unknown]));
 
     const blocked = new Map<string, unknown>();
@@ -4490,6 +4544,16 @@ export class Runner {
         writeStderr(`WARNING: ${undecoded}. Its case cannot pass: it is infra_incomplete, or fail when a layer failed on ` +
           "something other than the reply's text; the reason is in each such case's verdict.json. Have the app send " +
           "UTF-8, or declare the charset it sends. Said once\n");
+      }
+    }
+    if (truthy(get(record, "trace_changing")) && values(layers).some((row) => pyEq(aget(row, "verdict"), FAIL))) {
+      // A trace still changing at max_wait_s is not scored (#336), and no layer above read it: a fail here is the
+      // reply's own, and stands. The trace rows are then unscored, since rollUp puts infra_incomplete before a fail.
+      for (const name of TRAJECTORY_LAYERS) {
+        const row = layers.get(name);
+        if (pyEq(aget(row, "verdict"), INFRA_INCOMPLETE) && pyEq(aget(row, "reason"), traceReason)) {
+          layers.set(name, unscored(name, traceReason));
+        }
       }
     }
     return layers;
