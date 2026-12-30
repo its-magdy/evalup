@@ -117,6 +117,11 @@ describe("self-evidence: the app's own answer is not evidence that it is right",
       expect(at(got, "check_failed")).toContain(SELF);
       expect((at(got, "evidence") as Dict[]).map((e) => e.get("text_of"))).not.toContain("data");
     }
+    // The user's lines around an answer inside one string are still the conversation, as read and as written.
+    for (const text of ["User: and May?\nAssistant:", "User: and May?\\nAssistant:", "User: in dollars?"]) {
+      const got = row(await rows(fx, reply({ [GROUNDED]: quote("turns/2/request.json", text) })), GROUNDED);
+      expect([text, at(got, "verdict")]).toEqual([text, "pass"]);
+    }
   });
 
   test("an answer that is a JSON object is its own repeat in the body", async () => {
@@ -350,6 +355,12 @@ describe("quotes copied out of a JSON string", () => {
       expect(judgeRun.quoteFound("You spent $412.50", broken.all)).toBe(true);
       expect(judgeRun.quoteFound("You spent $412.50", broken.data)).toBe(false);
       expect(judgeRun.quoteFound('"value": 412.5', broken.data)).toBe(true);
+      writeFileSync(join(tmp, "answer.txt"), "412.5");
+      const short = judgeRun.answersOf(tmp, ["answer.txt"]);
+      writeFileSync(join(tmp, "broken.json"), '{"reply": "412.5", "value": 412.5, "note": "Total: 412.5 USD"');
+      const cut = judgeRun.views(join(tmp, "broken.json"), short);
+      expect(judgeRun.quoteFound('"reply": "412.5"', cut.data)).toBe(false);
+      expect(judgeRun.quoteFound("Total: 412.5 USD", cut.data)).toBe(true);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

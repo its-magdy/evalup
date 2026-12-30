@@ -1291,13 +1291,39 @@ export function answersOf(caseDir: string, files: Iterable<string>): Answers {
   return out;
 }
 
+/** `text` with every stretch that reads as `answer` (single spaces, NFC) masked, whatever whitespace separates its
+ * words there. The rest keeps its own line breaks, so a quote of it still matches the file's escaped forms. */
+function maskIn(text: string, answer: string): string {
+  const src = nfc(text);
+  let collapsed = "";
+  const at: number[] = []; // where each character of `collapsed` starts in `src`
+  let inSpace = false;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i] as string;
+    const space = strip(ch) === "";
+    if (!space || !inSpace) {
+      collapsed += space ? " " : ch;
+      at.push(i);
+    }
+    inSpace = space;
+  }
+  at.push(src.length);
+  let out = "";
+  let from = 0;
+  for (let k = collapsed.indexOf(answer); k >= 0; k = collapsed.indexOf(answer, k + answer.length)) {
+    out += src.slice(from, at[k]) + ANSWER_MASK;
+    from = at[k + answer.length] as number;
+  }
+  return out + src.slice(from);
+}
+
 /** `text` with each long answer it contains masked; a short one is masked only as the whole text. */
 function maskText(text: string, answers: Answers): string {
   const n = normalise(text);
   if (answers.texts.includes(n)) return ANSWER_MASK;
-  let out = n;
-  for (const a of answers.texts) if (cpLen(a) >= MIN_CONTAINED_ANSWER) out = out.split(a).join(ANSWER_MASK);
-  return out === n ? text : out;
+  let out = text;
+  for (const a of answers.texts) if (cpLen(a) >= MIN_CONTAINED_ANSWER && n.includes(a)) out = maskIn(out, a);
+  return out;
 }
 
 /** without_answers: [the value with every repeat of an answer masked, whether anything was]. A repeat is a string
@@ -1369,7 +1395,9 @@ export function views(path: string, answers: Answers): Views {
   if (doc === undefined) {
     // Not JSON: the text itself, an answer in it masked wherever it stands.
     let masked = all[0] as string;
-    for (const a of answers.texts) masked = masked.split(a).join(ANSWER_MASK);
+    for (const a of answers.texts) {
+      masked = cpLen(a) >= MIN_CONTAINED_ANSWER ? masked.split(a).join(ANSWER_MASK) : masked.split(`"${a}"`).join(ANSWER_MASK);
+    }
     return { all, data: masked === all[0] ? all : [masked] };
   }
   all.push(normalise(dumps(doc, { ensureAscii: false })), normalise(unescaped(doc)));
