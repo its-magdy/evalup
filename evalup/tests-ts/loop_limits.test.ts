@@ -339,6 +339,8 @@ describe("the runner: a right answer is not failed by a limit nobody set", () =>
       { cases: 3, case_ids: ["c-runaway", "c-sixsearch", "c-sixteen"] });
     assertIn("NOTE: the loop check found repeated or many tool calls in 3 case(s) and failed none for it: " +
       "c-runaway, c-sixsearch, c-sixteen.", proc.stderr);
+    assertIn("No limit is set, so it measured at its own (3 identical calls, 6 distinct argument sets on one tool, " +
+      "more than 15 calls);", proc.stderr);
     assertIn("set `loop_limits` in profile.yaml", proc.stderr);
     // What the manifest records is that no limit was set.
     assertEqual(at(fx.read("manifest.yaml"), "scoring", "repeat_threshold"), null);
@@ -394,6 +396,26 @@ describe("the runner: a right answer is not failed by a limit nobody set", () =>
     assertEqual(verdict("runaway"), "pass");
     assertEqual(at(fx.read("results.json"), "summary", "loops_report_only"),
       { cases: 2, case_ids: ["c-runaway", "c-sixsearch"] });
+    // The note names the limit that is not set, and does not say that none is.
+    assertIn("in 2 case(s) and failed none for it: c-runaway, c-sixsearch. No `repeat_threshold` is set, so repeated " +
+      "calls were measured at its own limit (3 identical calls, 6 distinct argument sets on one tool);", proc.stderr);
+    assertIn("set `repeat_threshold` under `loop_limits` in profile.yaml", proc.stderr);
+    assertNotIn("No limit is set", proc.stderr);
+    assertNotIn("15 calls", proc.stderr);
+  });
+
+  test("the other limit set: the note names the call budget as the one that is not", async () => {
+    const [rc, , proc] = await fx.invoke(plan({ repeat_threshold: 3 }, ["sixteen", "sixsearch", "runaway"]));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    assertEqual(verdict("sixsearch"), "fail");
+    assertEqual(verdict("runaway"), "fail");
+    assertEqual(verdict("sixteen"), "pass");
+    assertEqual(at(fx.read("results.json"), "summary", "loops_report_only"), { cases: 1, case_ids: ["c-sixteen"] });
+    assertIn("in 1 case(s) and failed none for it: c-sixteen. No `call_budget` is set, so the number of calls was " +
+      "measured at its own limit (more than 15 calls);", proc.stderr);
+    assertIn("set `call_budget` under `loop_limits` in profile.yaml", proc.stderr);
+    assertNotIn("No limit is set", proc.stderr);
+    assertNotIn("identical calls", proc.stderr);
   });
 
   test("a healthy run is what it was: the same rows, no summary entry, no note", async () => {

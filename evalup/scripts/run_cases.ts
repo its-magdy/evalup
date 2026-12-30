@@ -5287,10 +5287,19 @@ export class Runner {
     if (reported !== null) {
       const ids = reported.get("case_ids") as string[];
       const sealed = (reported.get("cases") as number) - ids.length;
+      // A set limit fails what it measures, so what is reported here was measured against the one not set.
+      const scoring = sub(this.plan, "scoring");
+      const [unset, toSet] = sub(scoring, "repeat_threshold") !== null
+        ? ["No `call_budget` is set, so the number of calls was measured at its own limit (more than 15 calls)",
+          "`call_budget` under `loop_limits`"]
+        : sub(scoring, "call_budget") !== null
+          ? ["No `repeat_threshold` is set, so repeated calls were measured at its own limit (3 identical calls, 6 " +
+            "distinct argument sets on one tool)", "`repeat_threshold` under `loop_limits`"]
+          : ["No limit is set, so it measured at its own (3 identical calls, 6 distinct argument sets on one tool, " +
+            "more than 15 calls)", "`loop_limits`"];
       writeStderr(`NOTE: the loop check found repeated or many tool calls in ${pyStr(reported.get("cases"))} case(s) and ` +
-        `failed none for it: ${[...ids, ...(sealed > 0 ? [`${sealed} holdout case(s)`] : [])].join(", ")}. No limit is ` +
-        "set, so it measured at its own (3 identical calls, 6 distinct argument sets on one tool, more than 15 calls); " +
-        "each case's `loops` row lists what it found under report_only. To fail on them, set `loop_limits` in " +
+        `failed none for it: ${[...ids, ...(sealed > 0 ? [`${sealed} holdout case(s)`] : [])].join(", ")}. ${unset}; ` +
+        `each case's \`loops\` row lists what it found under report_only. To fail on them, set ${toSet} in ` +
         "profile.yaml\n");
     }
     writeStderr(`run ${pyStr(sub(this.plan, "run_id"))} complete: ${(sub(this.plan, "cases") as unknown[]).length} ` +
