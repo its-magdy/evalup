@@ -55,7 +55,7 @@ concurrent writers that never goes quiet: every call waits the full
 - **Quiescence per trace id: done for serial runs (#336).** The wait ends
   when this id's own spans are present and have not changed for
   `quiescence_ms`, capped by `max_wait_s`; a trace still changing at the cap
-  is `infra_incomplete` (runner-contract §7). The evidence this asked for,
+  keeps a fail and is otherwise `infra_incomplete` (runner-contract §7). The evidence this asked for,
   that it marks `infra_incomplete` no more often than the whole-store wait
   did serially: the same seeded export schedules run through both runners
   against a stub app (`quiescence_ms` 400, `max_wait_s` 2, no model). Where

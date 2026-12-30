@@ -156,23 +156,30 @@ says when a release bumps it.
     read the reply are then `unscored`. With UTF-8 or no charset declared, a
     bad byte is still read as U+FFFD; the run now warns.
   - `response.json` gains `charset` when a reply was not plain UTF-8.
-- **A trace still changing when `max_wait_s` runs out is `infra_incomplete`,
-  not scored** (#336). With `traces.source: otlp-file` or `jaeger` the runner
-  read whatever spans had arrived by `max_wait_s`, so a forbidden call exported
-  a moment later was missed and the case passed; 0.6.0 only flagged it
+- **A trace still changing when `max_wait_s` runs out never passes a case**
+  (#336). With `traces.source: otlp-file` or `jaeger` the runner read whatever
+  spans had arrived by `max_wait_s`, so a forbidden call exported a moment
+  later was missed and the case passed; 0.6.0 only flagged it
   (`trace.unsettled`). Now each awaited trace is watched by itself, at `k = 1`,
   for each of k repeats and for each turn of a conversation:
   - **Still changing:** a span of the trace landed, or the trace first
-    appeared, less than `quiescence_ms` before the read. The trace is not
-    scored: its trace layers are `infra_incomplete` with the reason, the loop
-    check included, so a case that expects nothing of its trace is
-    `infra_incomplete` too. **A case that passed this way no longer passes;
-    one that failed on the spans that had arrived is now `infra_incomplete`**
-    (a required tool may have been still to come). Raise `max_wait_s`.
-  - **A reply that fails still fails.** When a layer that reads no trace
-    fails (the status, the answer), the case is `fail` and the trace layers
-    are `unscored`. Of k repeats only the one whose trace was changing is
-    incomplete, and another repeat's `fail` still decides the case.
+    appeared, less than `quiescence_ms` before the read. The trace is still
+    read and scored, and the verdict's `trace.unsettled` and `trace.reason`
+    say so. **A case that passed this way is now `infra_incomplete`**: each
+    layer that passed on the trace is `infra_incomplete` with the reason, the
+    loop check included, so a case that expects nothing of its trace is
+    `infra_incomplete` too. Raise `max_wait_s`.
+  - **A fail stands, as before.** A forbidden call or a loop already in the
+    trace is not undone by a later span, and a reply that fails needs no
+    trace: the case is `fail`, and the layers that passed on the trace are
+    `unscored`. The cost: a fail for a required call that had not landed yet
+    stays a fail too, as before. Of k repeats only the one whose trace was
+    changing is affected, and another repeat's `fail` still decides the case.
+  - **The order, for one repeat or turn:** a failed call is `infra_error`; a
+    trace that is missing or unreadable is `infra_incomplete`, even beside a
+    fail (unchanged); then any `fail` stands; then a changing trace makes
+    what is left `infra_incomplete`; only then `pass`. Repeats and turns fold
+    as before.
   - **`otlp-file` watches the trace, not the file.** A store other traffic
     writes to never went quiet, so every case waited the whole `max_wait_s`
     and was flagged. Such a case is now read as soon as its own spans have
@@ -181,12 +188,17 @@ says when a release bumps it.
     trace id ended the wait before any span of the trace was there, and
     pre-flight's join took it as the health check's trace. Only a span of the
     trace counts now; text naming the id that evalup cannot parse still
-    counts, and is reported unreadable as before (#299).
-  - `trace.unsettled`, `summary.unsettled_traces` and the `gate` line now mark
-    only a trace scored without a whole quiet window: one there from the first
-    look and never seen to change, where `max_wait_s` is not above
-    `quiescence_ms`. Keep `max_wait_s` above `quiescence_ms`: with it below,
-    a trace that lands during the wait is `infra_incomplete`.
+    counts, and is reported unreadable as before (#299). A store that only
+    mentions the id to the end is a trace that is not there
+    (`infra_incomplete`, nothing collected), and the reason and pre-flight's
+    message say the id was found, but on no span.
+  - `trace.unsettled`, `summary.unsettled_traces` and the `gate` line mark a
+    trace read without a whole quiet window behind it: one still changing
+    (above), or one there from the first look and never seen to change where
+    `max_wait_s` is not above `quiescence_ms`, which is scored as it stood.
+    With such a limit a case's verdict depends on when its exporter flushed,
+    so pre-flight and `--dry-run` now warn of it. Keep `max_wait_s` above
+    `quiescence_ms`.
   - A trace that never arrives is `infra_incomplete` as before, and one that
     settles before `max_wait_s` is scored as before. A span that lands after
     a quiet window is still missed.

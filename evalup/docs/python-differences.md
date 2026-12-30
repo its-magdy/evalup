@@ -229,9 +229,9 @@ the Python it was ported from). None of them changes a score.
     scorers refuse an `incomplete` document, exit 2. `quiescence_ms`
     defaults to 6000 (Python: 3000), and a lone request (`k = 1`, a
     conversation's turn) waits for its trace up to `max_wait_s`. Each trace
-    is watched by itself, and one still changing at `max_wait_s` is
-    `infra_incomplete` (#336; Python watched the file and scored what was
-    there).
+    is watched by itself, and one still changing at `max_wait_s` keeps a
+    fail and is otherwise `infra_incomplete` (#336; Python watched the file
+    and scored what was there).
 31. **`score-cost --baseline`'s median interval** (#312). `median_delta_ci`
     is the pair of order statistics its `coverage` is for, one further out at
     each end than Python's, whose interval covered less than it said (78%,

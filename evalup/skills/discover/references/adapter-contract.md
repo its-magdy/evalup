@@ -194,8 +194,8 @@ traces:
                                # (simple span processor). Why: in findings.md. No
                                # window rules out a later span: a forbidden call in
                                # it PASSES.
-    max_wait_s: 30             # none by then, or still changing: INFRA_INCOMPLETE
-                               # (never FAIL). Keep above quiescence_ms
+    max_wait_s: 30             # none by then: INFRA_INCOMPLETE. Still changing:
+                               # never a PASS. Keep above quiescence_ms
   eval_sampling_override: always_on   # eval runs must not be sampled away
 
 tools:                          # side-effect classification — from discover, human-confirmed

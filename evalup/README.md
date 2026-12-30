@@ -652,8 +652,8 @@ repeat counts is refused, as is a diff of judge passes by different judges.
 - **A span that lands after the read is missed.** The wait covers an OTel
   SDK's 5 s batch delay, but no wait rules out a later span, and a forbidden
   call in it passes. Set `quiescence_ms` above your slowest exporter's delay.
-  A trace still changing when `max_wait_s` runs out is not scored: its case
-  is `infra_incomplete`.
+  A trace still changing when `max_wait_s` runs out never passes a case: a
+  fail on what was there stands, anything else is `infra_incomplete`.
 - **A tool the app does not trace is not seen.** A forbidden call to it
   passes. When the trace shows the model asked for a tool and no tool span,
   the run warns and names the case; a run paused for approval, or a handoff
