@@ -153,6 +153,9 @@ Rules:
    ambiguous-name reply, a decline, "nothing is scheduled"), also pin a
    `form: criteria` rubric with its `self_test`, written per
    `${CLAUDE_PLUGIN_ROOT}/docs/rubric-format.md` §The criteria form.
+   Tag `grounded: true` on each criterion that checks the answer against
+   the app's data, and `canary_guard: true` on the one that judges a
+   decline: on an `expect_refusal` case only that one counts.
    A criterion that checks the answer's people, names or facts against the
    data names, in its `question`, every word or phrase a `business_rules`
    entry makes the app use where its data uses another, and the limit, as

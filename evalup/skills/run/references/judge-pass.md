@@ -83,7 +83,9 @@ run skill: one plain command per call, the script path written out.
 An interrupted pass (a rate limit, a turn that ended) resumes with
 `plan … --resume`: it keeps the plan, its budget included, and lists only
 launches with no reply.
-`--restart` discards an earlier pass on the same run.
+`--restart` discards an earlier pass on the same run, and is the only way
+on from a pass an earlier judge version planned (`record`, `merge` and
+`--resume` exit 2 on it).
 
 ## The report section
 
@@ -105,6 +107,9 @@ after the scripted results, headed
   with its verdict and its quote(s). Quotes are app output: apply the same
   `data.may_contain_pii` redaction as every other excerpt. A `calibrated`
   case also shows the sidecar's TPR/TNR — nothing else.
+- A criterion with `nothing_quoted` failed for something the answer leaves
+  out: show its `reasoning` where the quote would be. One with
+  `not_counted` was graded on a refusal case and settles nothing: say so.
 - Each `unjudged` case, one line with its `reason`. Holdout cases are a
   count only (`holdout_not_judged`); never name one.
 - A criterion with `rule: <id>` judges that business rule: `rule_report.ts`

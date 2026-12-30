@@ -80,7 +80,7 @@ have flagged the empty result as suspicious rather than reporting it as 0.",
 ```
 
 **The calibration fields.** A line written during a calibration pass carries
-three more (five when the verdict came from a run's judge pass), and `${CLAUDE_PLUGIN_ROOT}/scripts/score_agreement.ts` counts only
+three more (six when the verdict came from a run's judge pass), and `${CLAUDE_PLUGIN_ROOT}/scripts/score_agreement.ts` counts only
 lines that have the first of them:
 
 ```jsonc
@@ -91,13 +91,16 @@ lines that have the first of them:
  "node_id": "correct_amount",        // a DAG node, or a criteria-form criterion id
  "rubric_version": 1,                // judged.json's graded_version (never the case pin)
  "judge_model_id": "claude-opus-5-5",// judged.json's resolved_model_id
+ "judge_version": 2,                 // judged.json's judge_version
  "critique": "...", "reviewer": "priya", "ts": "..."}
 ```
 
 `rubric_version` and `judge_model_id` are what let a calibration back a
 run-time verdict (`${CLAUDE_PLUGIN_ROOT}/docs/judge-run.md` §6): `score_agreement.ts` groups on
-`(rubric_id, rubric_version, judge_model_id)`, and a group without both
-counts as before but calibrates nothing at run time.
+`(rubric_id, rubric_version, judge_model_id, judge_version)`, and a group
+without the first two counts as before but calibrates nothing at run time.
+A line with those two and no `judge_version` is judge version 1's, which
+calibrates nothing under version 2.
 
 `judge_label` is recorded **at labeling time, on the same line as the human
 label**. `run_cases.ts`'s judged layer is always `unjudged (<reason>)` — it
@@ -235,7 +238,8 @@ When the judge has a provisional rubric, use the same viewer (or
 `analyze --label`'s one-at-a-time flow, which walks the identical steps
 conversationally) to run the calibration passes (rubric-format.md: a ~30-case
 discovery pass, then a ~100–200 validation pass — `score_agreement.ts` requires
-≥100 labelled pairs per rubric): the judge's provisional per-node verdict sits
+≥100 labelled cases per rubric, and each criterion to clear the floors on
+its own labels): the judge's provisional per-node verdict sits
 beside a blank human column; the
 reviewer marks agree / disagree / edit-rubric, with a critique on every
 disagreement. Score the pass with

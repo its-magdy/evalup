@@ -164,7 +164,7 @@ pass's walls (`judge-run.md` §8) hold as built, and these are added:
   §1, reason 2: a candidate that asks more questions exposes more
   simulated turns, and so more simulator error.
 
-The judge's `calibrated` state (≥ 100 pairs, `judge-run.md` §6) is not
+The judge's `calibrated` state (≥ 100 cases, `judge-run.md` §6) is not
 reached by bar (ii). A 2b flag is `provisional` and says so beside each
 line. Calibration is 2c's and 2d's prerequisite, not 2b's.
 
@@ -382,7 +382,9 @@ scenario rules (§6) and the scenario WARNs. Docs, plus stub-app tests for each 
 `agents/simulated-user.md`. The rubric adds a judge key (§3), not a
 `JUDGE_VERSION` change, because `judge-run.md` §1, §4 and §6 are not
 edited. If the build finds it must change one of these, it stops and
-asks.
+asks. (#323 later moved `JUDGE_VERSION` to 2 for the case pass's own
+reasons; the entries in `simulations-measured.json` are version 1's and
+match no version 2 pass, so its flags are withheld until a new live check.)
 
 ## 9. Decisions, and what stays the owner's
 

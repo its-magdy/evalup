@@ -49,7 +49,7 @@ on a 45-case sealed holdout (P = 0.994; its training run was not positive),
 and ran scripted conversations. The judge agreed with model labels on 19 of
 20 criteria (8 cases). Judged verdicts never gate in this version; a gate
 on them is not built, and would wait for a live calibration of at least 100
-labelled pairs and a bar the owner decides. Known gaps are in
+labelled cases and a bar the owner decides. Known gaps are in
 [`evalup/README.md`](evalup/README.md#limits); how evalup sits beside
 deepeval, promptfoo, RELAI and evals-skills is [below](#neighbours).
 

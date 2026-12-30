@@ -816,8 +816,13 @@ function cmdPlan(a: Args): void {
   if (a.max_calls === null) a.max_calls = DEFAULT_MAX_CALLS;
   const hasReplies = osPath.isdir(replies) && listdir(replies).length > 0;
   if (hasReplies && !a.restart) {
-    const old = readOptional(planPath);
-    if (old !== null && !pyEq(get(old, "judge_version"), JUDGE_VERSION)) {
+    let old: JsonValue = null;
+    try {
+      old = loadsStrict(readTextFile(planPath));
+    } catch {
+      // No plan that reads: the message below stands.
+    }
+    if (isDict(old) && pyEq(get(old, "schema"), PLAN_SCHEMA) && !pyEq(get(old, "judge_version"), JUDGE_VERSION)) {
       die(
         `${jdir} holds a judge pass with replies, planned under judge version ` +
           `${pyStr(get(old, "judge_version"))}; this evalup judges under judge version ${JUDGE_VERSION}, so ` +
@@ -1460,6 +1465,8 @@ interface Checks {
   answers: Answers;
   /** The criterion is tagged `grounded` and the case is not a refusal: a pass needs a quote of the app's data. */
   grounded: boolean;
+  /** Each cited file's views, read once per reply. */
+  files: Map<string, Views>;
 }
 
 /** check_criterion: [verdict, reason, whose text each evidence item quotes, the row's flag]: a pass/fail survives
@@ -1506,7 +1513,8 @@ function checkCriterion(crit: Dict, checks: Checks): [JsonValue, string | null, 
     if (!checks.allowed.has(source)) {
       return ["unknown", `evidence source ${pyRepr(source)} is not a file ` + "the assignment named", whose, null];
     }
-    const v = views(osPath.join(checks.caseDir, source), checks.answers);
+    const v = checks.files.get(source) ?? views(osPath.join(checks.caseDir, source), checks.answers);
+    checks.files.set(source, v);
     if (!quoteFound(quote, v.all)) return ["unknown", `quote not found in ${source}`, whose, null];
     whose[i] = quote.includes(ANSWER_MASK) || !quoteFound(quote, v.data) ? "answer" : "data";
   }
@@ -1546,6 +1554,7 @@ function checkReply(obj: Dict | null, launch: unknown, snap: unknown): [string, 
   const allowed = new Set(files);
   const answers = answersOf(caseDir, files);
   const refusal = dget(launch, "expect_refusal") === true;
+  const seen = new Map<string, Views>();
   const tagged = (id: JsonValue, tag: string): boolean =>
     iterate(at(snap, "criteria")).some((c) => pyEq(at(c, "id"), id) && truthy(dget(c, tag)));
   const out: Dict[] = [];
@@ -1566,7 +1575,7 @@ function checkReply(obj: Dict | null, launch: unknown, snap: unknown): [string, 
       row.set("not_counted", NOT_COUNTED_REFUSAL);
       continue;
     }
-    const [verdict, reason, whose, flag] = checkCriterion(crit, { caseDir, allowed, answers, grounded: !refusal && tagged(id, "grounded") });
+    const [verdict, reason, whose, flag] = checkCriterion(crit, { caseDir, allowed, answers, grounded: !refusal && tagged(id, "grounded"), files: seen });
     row.set("verdict", verdict);
     if (Array.isArray(evidence)) {
       row.set(

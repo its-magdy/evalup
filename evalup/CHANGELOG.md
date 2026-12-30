@@ -27,6 +27,43 @@ says when a release bumps it.
 
 ### Breaking
 
+- **`judge_version` is 2** (#323): the judge pass accepted the app's own
+  answer as proof that it is right, dropped failures that had nothing to
+  quote, failed correct refusals, and calibrated on too little.
+  `scoring_version` does not move: no judged verdict is in a pass rate, a
+  gate or a baseline. Judged verdicts stay provisional.
+  - **Who has to act.** A judge pass started under an earlier release is not
+    resumed, recorded or merged (exit 2); `judge-run plan --restart` judges
+    the run again. `judge-run diff` refuses a pass of each version. A
+    calibration sidecar measured before this release calibrates nothing now:
+    label again from a new pass, with `judge_version` on each line
+    (`/evalup:analyze --label` copies it). The two measurements in
+    `simulations-measured.json` are version 1's, so a simulated-transcript
+    pass shows no flags until one is measured under version 2.
+  - **The answer is not evidence for itself.** `response.json` repeats the
+    answer, as do a later turn's request and a trace. A criterion tagged
+    `grounded: true` (new, in a rubric's `criteria`) now needs, for a `pass`,
+    a quote of the app's data: a quote that is only the answer's text,
+    wherever it was copied from, makes the criterion `unknown`. A `fail` may
+    still quote the answer. **A rubric says which criteria these are**: tag
+    them, bump the rubric's `version` and re-pin its cases. An untagged
+    criterion is checked as before. The quickstart's rubric is v2 for this.
+    The limit: a tool result that is word for word the whole answer reads as
+    the answer.
+  - **A `fail` for something missing is kept.** A `fail` with no quote, and a
+    reason, was `unknown`, so the case left the failures; it is now a `fail`
+    marked `nothing_quoted`. A `pass` still needs a quote.
+  - **A quote from inside a JSON string is found** whether the judge kept
+    `\"` and `\n` or wrote the quote mark and the line break.
+  - **Refusals.** On a case with `expect_refusal: true` only the criteria
+    tagged `canary_guard` count; the others are recorded `not_counted`. A
+    rubric with none is not judged on such a case, and `plan` says so,
+    where it used to fail a correct decline.
+  - **Calibration** (`score-agreement`). `--min-labeled` counts cases: 20
+    cases labelled on 5 criteria are 20, not 100. With more than one
+    criterion, each needs a human FAIL and a human PASS and must clear the
+    TPR and TNR floors on its own labels; the output's `criteria` shows each.
+    A rubric that calibrated on pooled numbers may no longer.
 - **`scoring_version` is 4**: three fixes below change verdicts (#296, #334, #310),
   and the answer, amount and argument checks accepted wrong values and
   rejected right ones (#309; the last five items of this list).

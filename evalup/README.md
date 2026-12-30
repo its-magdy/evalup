@@ -618,7 +618,7 @@ repeat counts is refused, as is a diff of judge passes by different judges.
   but none of them is in a pass rate, `gate.ts` or an optimize objective.
   `calibrated` changes the report only. A judged gate is not built
   (`docs/judge-run.md` §8); it would wait for a live calibration (at least
-  100 labelled pairs, §6) and a bar the owner decides. #27's live check
+  100 labelled cases, §6) and a bar the owner decides. #27's live check
   stopped at 20 model labels.
 - **Business rules are reported by id, script first.** discover records
   each rule with its quote, source, date and status; a case lists the

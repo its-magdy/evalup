@@ -492,7 +492,8 @@ function judgedResult(
     (iterOrEmpty(get(r, "criteria")).find((c) => isDict(c) && pyEq(get(c as Dict, "id"), critId)) as Dict | undefined) ??
     null;
   if (crit === null || !(pyEq(get(crit, "verdict"), "pass") || pyEq(get(crit, "verdict"), "fail"))) {
-    const reason = crit === null ? null : get(crit, "reason");
+    // #323: the judge pass writes why a verdict did not stand as `not_counted` (a refusal case) or `check_failed`.
+    const reason = crit === null ? null : (["not_counted", "check_failed", "reason"].map((k) => get(crit, k)).find((v) => truthy(v)) ?? null);
     const why = truthy(reason) ? reason : "the judge said unknown";
     return merged(
       out,

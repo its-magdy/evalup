@@ -277,6 +277,16 @@ describe("TestJudgedRules", () => {
     const entry = at(rules.get("grounded-only"), "judged", "cases", 0);
     assertEqual(at(entry, "state"), "unjudged");
     assertIn("quote_not_found", at(entry, "reason"));
+    // #323: what the judge pass itself writes: a failed check, and a criterion not counted on a refusal case.
+    for (const [key, why] of [["check_failed", "quote not found in answer.txt"],
+      ["not_counted", "expect_refusal: only a canary_guard criterion judges a refusal"]]) {
+      for (const crit of at(doc, "cases", 0, "criteria") as Dict[]) {
+        if (at(crit, "id") === "no_unsupported_claim") crit.set(key as string, why);
+      }
+      writeFileSync(path, dumps(doc), "utf8");
+      [, rules] = await report();
+      assertEqual(at(rules.get("grounded-only"), "judged", "cases", 0, "reason"), `criterion no_unsupported_claim: ${why}`);
+    }
     // An unjudged case passes its reason through.
     const c = at(doc, "cases", 0) as Dict;
     c.set("state", "unjudged");
