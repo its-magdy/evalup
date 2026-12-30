@@ -1548,6 +1548,11 @@ describe("TestOneWaitPerCase", () => {
     writeFileSync(store, dumps(otlp([linked, span("wanted", "aaaaaaaaaaaaaaa1", "chat", "m")]), { indent: 2 }));
     assertTrue(Runner.fileHasTrace(store, "wanted"));
     assertFalse(Runner.fileHasTrace(store, "absent"));
+    // Text that cannot be parsed may be the trace: it is there, and normalize-trace says it cannot be read (#299).
+    writeFileSync(store, "not json wanted");
+    assertTrue(Runner.fileHasTrace(store, "wanted"));
+    writeFileSync(store, dumps(otlp([span("other", "bbbbbbbbbbbbbbb1", "chat", "x")])) + "\n" + '{"resourceSpans": [{"wanted"');
+    assertTrue(Runner.fileHasTrace(store, "wanted"));
   });
 
   test("test_a_failed_lone_call_does_not_wait_for_a_trace", async () => {

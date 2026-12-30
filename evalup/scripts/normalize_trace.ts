@@ -466,8 +466,10 @@ export function oneTrace(store: string, traceId: string): string | null {
 /** What an otlp-file store holds of one trace, as a key the runner's wait compares between polls (#336): how many
  * spans of its own and what they say. Null while it has none: a span link or a log record that names the id is not
  * the trace. Only the lines naming the id are parsed, so other traffic in the store neither costs nor changes the
- * key; a store that is not one document per line is parsed whole. A line still being written counts by its length,
- * so its growth shows. Where this finds a span main() does not read, main() says so. */
+ * key; a store that is not one document per line is parsed whole. Text naming the id that cannot be parsed (a line
+ * still being written, a store that is not JSON) may be the trace: it counts as there, by its length, so its growth
+ * shows and main() is the one to say it cannot be read (#299). Where this finds a span main() does not read, main()
+ * says so. */
 export function ownSpansKey(store: string, traceId: string): string | null {
   if (!traceId) return null;
   const own = (doc: JsonValue): Dict[] => {
@@ -496,7 +498,7 @@ export function ownSpansKey(store: string, traceId: string): string | null {
       unread = 0;
     }
   }
-  if (spans.length === 0) return null;
+  if (spans.length === 0 && unread === 0) return null;
   const hash = createHash("sha256");
   for (const s of spans) {
     try {

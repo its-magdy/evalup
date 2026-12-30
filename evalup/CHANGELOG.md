@@ -180,7 +180,8 @@ says when a release bumps it.
   - **A mention is not the trace.** A span link or a log record naming the
     trace id ended the wait before any span of the trace was there, and
     pre-flight's join took it as the health check's trace. Only a span of the
-    trace counts now.
+    trace counts now; text naming the id that evalup cannot parse still
+    counts, and is reported unreadable as before (#299).
   - `trace.unsettled`, `summary.unsettled_traces` and the `gate` line now mark
     only a trace scored without a whole quiet window: one there from the first
     look and never seen to change, where `max_wait_s` is not above
