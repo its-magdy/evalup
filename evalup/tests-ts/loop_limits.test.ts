@@ -473,4 +473,16 @@ describe("summary.loops_report_only", () => {
     assertEqual(loopsReportOnly([clean, other]), null);
     assertEqual(loopsReportOnly([turn, flat, clean, repeat, sealed, other]), { cases: 4, case_ids: ["a", "c", "d"] });
   });
+
+  test("a verdict.json of the wrong shape holds none, and never throws: --verify names it elsewhere", () => {
+    const row = loopsRow(["possible-flailing"]);
+    const damaged: unknown[] = [null, 7, "x", [], pd({}), pd({ layers: "x" }), pd({ layers: ["x"] }), pd({ layers: { loops: "x" } }),
+      pd({ layers: { loops: { report_only: null } } }), pd({ layers: { loops: { report_only: [] } } }),
+      pd({ repeats: 7, layers: 7 }), pd({ repeats: "x" }), pd({ repeats: ["x"] }), pd({ repeats: [{ layers: "x" }] }),
+      pd({ repeats: [{ n: 1 }], layers: { loops: row } })];
+    assertEqual(damaged.map((v) => hasReportOnlyLoops(v)), damaged.map(() => false));
+    // A damaged `repeats` leaves the case's own rows to read.
+    assertEqual(hasReportOnlyLoops(pd({ repeats: 7, layers: { loops: row } })), true);
+    assertEqual(hasReportOnlyLoops(pd({ repeats: [], layers: { loops: row } })), true);
+  });
 });

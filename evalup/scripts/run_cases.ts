@@ -2048,12 +2048,19 @@ export function untracedTools(verdicts: readonly unknown[], flag = "tools_untrac
     ["case_ids", sortedStrs(found.filter((v) => !truthy(aget(v, "holdout"))).map((v) => pyStr(aget(v, "case_id"))))]]);
 }
 
-/** Does a verdict.json hold a `loops` row, on any repeat or turn, with findings that failed nothing (#308)? */
+/** Does a verdict.json hold a `loops` row, on any repeat or turn, with findings that failed nothing (#308)? It reads
+ * a file --verify has not checked yet, so a part of the wrong type holds none: that check names it. */
 export function hasReportOnlyLoops(verdict: unknown): boolean {
-  const repeats = pyIter(or(aget(verdict, "repeats"), []));
-  return (repeats.length > 0 ? repeats : [verdict]).some((attempt) =>
-    items(orDict(aget(attempt, "layers")) as Dict).some(([name, row]) =>
-      baseName(name) === "loops" && isDict(row) && truthy(get(row, "report_only"))));
+  if (!(verdict instanceof PyDict)) return false;
+  const repeats: unknown = verdict.get("repeats");
+  const attempts: unknown[] = Array.isArray(repeats) && repeats.length > 0 ? repeats : [verdict];
+  return attempts.some((attempt) => {
+    const layers: unknown = attempt instanceof PyDict ? attempt.get("layers") : null;
+    if (!(layers instanceof PyDict)) return false;
+    return items(layers as PyDict<unknown, PyKey>).some(([name, row]) =>
+      typeof name === "string" && baseName(name) === "loops" && row instanceof PyDict
+      && truthy((row.get("report_only") as unknown) ?? null));
+  });
 }
 
 /** summary.loops_report_only (#308): {cases, case_ids} over the cases, canaries included, whose loop check found
