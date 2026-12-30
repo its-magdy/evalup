@@ -26,6 +26,7 @@ tests-ts/gate_and_convert.test.ts
 tests-ts/header-case.test.ts
 tests-ts/jaeger.test.ts
 tests-ts/judge_run.test.ts
+tests-ts/match_values.test.ts
 tests-ts/multi_turn.test.ts
 tests-ts/no-native-regexp.test.ts
 tests-ts/odd_replies.test.ts

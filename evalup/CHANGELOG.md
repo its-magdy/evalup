@@ -27,7 +27,9 @@ says when a release bumps it.
 
 ### Breaking
 
-- **`scoring_version` is 4**: three fixes below change verdicts (#296, #334, #310).
+- **`scoring_version` is 4**: three fixes below change verdicts (#296, #334, #310),
+  and the answer, amount and argument checks accepted wrong values and
+  rejected right ones (#309; the last five items of this list).
   - **Everyone with a pinned baseline**, whatever the app: run `regression`
     without a baseline, then `evalup pin-baseline reports/<run-id>`. Runs of
     two scoring versions are never compared (exit 2). In CI, bump
@@ -37,6 +39,34 @@ says when a release bumps it.
     too few left, a reseal is due).
   - A run interrupted under an earlier release cannot be resumed: start a
     new run id. Old runs still open, `--verify` and gate by themselves.
+  - **Answer text, `must_contain`:** a number is matched whole. `"$150"` is no
+    longer in "$1500", nor `"7"` in "17" or "7.5"; it still is in "7.00" and
+    "07". An entry that is only the start of a number now needs a regex:
+    `"Python 3"` for "Python 3.11", `"+20"` for a phone number. What follows a
+    number is not read, so `"7"` is still in "7k", "7 million" and "7,5".
+    `must_not_contain` still finds a number inside a longer one, so a forbidden
+    fragment is still caught.
+  - **Answer text, both lists:** curly quotes, dashes and no-break spaces match
+    the plain ones. An entry that is only such a mark (`"—"`) still matches
+    only itself, and a `/regex/` reads the answer as written.
+  - **Amounts (`expect.result`):** "5 million", "$5M" and "5k" are 5000000,
+    5000000 and 5000, no longer 5. A word, "bn" and "mln" always multiply, as
+    do k, K and M welded to the number; any other letter (a spaced "5 M", "5m",
+    "512B", "1 cr", "5MM") multiplies only beside a currency and is otherwise
+    the unit it was. "5 €", "USD 5", "₹500", "-$5", "($5)", "1.500,00" and
+    "1 500" are read; "1.500" is 1.5 only in the spellings that were read
+    before, so "10.000 €" is not 10, and "1.500 million" is no number. A
+    currency named on both sides must be
+    the same one; "$" is US dollars. Quoted `"007"` equals only "007" (an
+    unquoted 7 still equals it), "0,125" is no longer 125, and whole numbers of
+    17 digits and more are compared exactly.
+  - **Arguments (`expect.args`):** `from_tool_result` finds 1500 where a field
+    of the result is 1500.0 or "1500.00" (a whole value; text is not searched
+    for it), and an object whose keys come in
+    another order; a value before a full stop is #296's fix. `true` equals "true" and
+    "True", and no longer 1; an unquoted 1500 equals "1500.00".
+  - `short_number_entry` now warns on `must_not_contain` only, and an empty
+    entry that reaches a run is `unscorable`.
 - **A reply is read in the charset it declares, past a byte order mark, and
   without the user's own message** (#310). Over http and exec, in JSON, plain
   text and streams, one turn and conversations, the probe and `converse`:

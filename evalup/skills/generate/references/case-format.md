@@ -208,8 +208,9 @@ expect:
                                      # one of scalar | rows. Omit for non-data cases.
     scalar: 7                        # single-value answer ("how many nurses on nights?").
                                      # Type-aware (GAIA quasi-exact-match): 7 == "7" ==
-                                     # "7.0", "1,200" == 1200, "$5" == 5, "45%" == 45;
-                                     # strings casefold+trim; a bool is never == a number.
+                                     # "7.0", "1,200" == 1200, "5 €" == 5, "$5M" == 5000000,
+                                     # but not "7" == "007"; strings casefold+trim; a bool
+                                     # is never == a number.
     # rows: [{role: nurse, n: 7}]    # a result set. Compared as a BAG (order-insensitive
                                      # multiset — SELECT without ORDER BY has no order) by
                                      # default; multiplicity matters ([a,a,b] != [a,b,b]).
@@ -237,18 +238,16 @@ expect:
                                      # Never an entry the user message already contains
                                      # (WARN echo_assertion): an echo passes it. Assert
                                      # the fact that goes WITH the name, not the name.
-                                     # SUBSTRING test: ضيف is in كضيف, "7" in 17 (WARN), so
-                                     # bound a word in a regex suited to the script
-                                     # (test-generator rule 8). Try
+                                     # SUBSTRING test: ضيف is in كضيف, so bound a word in a
+                                     # regex (test-generator rule 8). A must_contain number
+                                     # is whole (7 is not in 17), a forbidden one is not. Try
                                      # each entry on the message (no match) and on a
                                      # colloquial answer ("6:30 المسا", not only مساء).
                                      # WATCH THE SLASHES: "/usr/local/" is the REGEX
                                      # `usr/local` — drop the outer slashes for a
                                      # literal. No trailing flag: "/pattern/i" is
-                                     # "unscorable"; write "/(?i:pattern)/". A regex
-                                     # that cannot finish in 2s is "unscorable".
-                                     # Entries and answers compare in NFC; a regex
-                                     # pattern is not normalized, so write it in NFC.
+                                     # "unscorable"; write "/(?i:pattern)/". A regex over
+                                     # 2s is "unscorable". Write it in NFC.
     rules: [no-uncatalogued-prices]  # profile.yaml rule ids this answer is checked
                                      # against, reported by id (rule_report.ts). Each
                                      # needs the rule's `check:` entries copied above,

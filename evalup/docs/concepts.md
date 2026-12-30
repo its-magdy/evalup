@@ -110,6 +110,64 @@ The boundary: whether the *backend* returns correct data is backend-test
 territory. evalup verifies the agent doesn't add errors on top: right
 tool, right args, faithful synthesis, nothing fabricated beyond tool results.
 
+## How values are compared
+
+A script compares, so it needs rules for what counts as the same value. When
+one of them does not fit a case, write the entry as a `/regex/`.
+
+- **`must_contain`** is a substring test in which a number is taken whole. `7`
+  is not in "17", "7.5" or "7,000", and `INV-10` is not in "INV-100"; `7` is in
+  "7.00", "07", "7:30" and "05.7.2026". So `Python 3` is not in "Python 3.11",
+  nor `+20` in a phone number. Only digits and their separators make a longer
+  number: `7` is still in "7k" and "7 million", as `4` is in "4K TV", so write
+  the multiplier in the entry or use `expect.result`. Three readings are left
+  as they were, because each has two: `7` is in "7,5" (a list, or a decimal
+  comma; with a currency beside it, "7,50 €" is one number), `500` is in
+  "1 500", and `5` is in "-5".
+- **`must_not_contain`** finds a number inside a longer one, so a forbidden
+  fragment (a card's last digits) is caught. A forbidden `7` therefore fails
+  "17", and `validate-cases` warns on it.
+- **Both** read curly quotes, dashes and no-break spaces as the plain ones. An
+  entry with no letter or digit (`—`) matches only itself. A `/regex/` sees the
+  answer as it was written.
+- **`expect.result`** compares amounts. `5` equals "5 €", "USD 5", "$5.00" and
+  "5 apples"; `-5` equals "-$5" and "($5)"; "1,500", "1 500", "1.500,00" and
+  "₹1,00,000" are read. A unit on one side is ignored; on both sides it must
+  be the same, and "$" is US dollars. "USD 5 EUR" names two currencies and is
+  no amount; a symbol with another currency's code ("$5 EUR", "€5 USD") still
+  equals a bare `5`, as it always did, and no amount that names a currency.
+  - **Multipliers**, the whole list. Always: the words hundred, thousand,
+    million, billion, trillion, lakh, lac and crore, and "bn" and "mln".
+    Welded to the number: "5k", "5K", "5M". Only beside a currency: every
+    other spelling, that is a spaced k, K or M, the letters m, b, B, t and T,
+    and mn, tn, cr and mm ("$5 M", "£5m", "₹1 cr", "$5MM", "$512B"). Without a
+    currency those stay the units they may be, and `5` still equals "5 M",
+    "5m", "5MM", "512B" is 512 and "1 cr" is 1; that holds for the spellings
+    read before ("5.50 M"), not for one that is new or newly read with a
+    decimal comma ("5,50 M" and "0,125 M" are no numbers; "0,125 kg" is 0.125).
+    Words one after another are
+    multiplied through ("5 hundred thousand" is 500000); a multiplier left
+    over as a unit ("5K bn") is no number. English and Indian words only.
+  - **"1.500"** is 1.5, and so are "$1.500" and "1.500 EUR", as they always
+    were. In a spelling evalup did not read before ("1.500 €", "EUR 1.500",
+    "(1.500)") it is not read at all, since there it is as likely 1500. Nor
+    is it read before a multiplier: "1.500 million" equals nothing, while
+    "1.5 million" is 1500000 and "1,500 million" 1500000000.
+  - A quoted `"007"` is a code, equal only to "007"; an unquoted `7` equals
+    "007" too.
+- **`expect.args`** compares by value or by text: `10` equals 10.0, "10" and
+  "10.00", while a quoted `"1.10"` equals only that text. `true` equals "true"
+  and "True", never 1. A literal's quotes and dashes are compared as written,
+  as a `json_schema` enum's are.
+  `from_tool_result` finds a value as a whole token, as the authorization
+  check finds a record id ("The total is 1500." holds 1500), and besides that
+  an object whose keys come in another order. A comma
+  parts values ("123,456" in CSV), so 500 is also found in "1,500" and in
+  "1,500.", as a record id would be. Other zeros are read in a whole value
+  only: 1500 where the result's field is 1500.0 or "1500.00", 12.5 where it
+  is "12.50". Text is not searched for them, so 1500 is not found in "The
+  total is 1500.0." or "$1500.00"; nor is 150 in a field that says "150.000".
+
 ## Trajectory matching: subset by default
 
 Multiple valid paths are the norm (an exploratory `list` before a `get` is

@@ -17,7 +17,7 @@ CPython 3.11's `re`.
 **Against 0.3.0.** In 0.4.x `scoring_version`, `judge_version` and every
 `schema_version` are still 1, so a 0.3.0 baseline, sealed holdout, replay
 record or history series still compares there. (0.5.0 moves `scoring_version`
-to 2 on purpose, for an exec app's exit-0 error, 0.6.0 to 3 and the release after it to 4: older runs still verify and
+to 2 on purpose, for an exec app's exit-0 error, 0.6.0 to 3 and the release after it to 4 (#296, #334, #310, and #309 for how answers, amounts and arguments are compared): older runs still verify and
 gate by themselves, except one cut off or resumed that #298's checks now fail; a comparison with one, or resuming one, is refused; CHANGELOG.) A 0.3.0
 run verifies and gates under 0.4.0, and a 0.4.0 run gated against a 0.3.0 baseline gets what the
 Python gives. What 0.4.0 changed on purpose since 0.3.0 is in the

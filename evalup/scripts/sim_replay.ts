@@ -84,6 +84,7 @@ import {
   utf8Encode,
 } from "./_pystr.ts";
 import { RUN_TRIGGERED, planSha256Of } from "./run_cases.ts";
+import { plainSpans } from "./_match.ts";
 import { isRegexEntry, normalizeEntry } from "./score_answer.ts";
 
 type Dict = PyDict<JsonValue>;
@@ -250,24 +251,8 @@ function runCaptured(argv: string[]): { returncode: number; stdout: string; stde
   return { returncode, stdout, stderr };
 }
 
-/** The UTF-16 index of code point `cp` in `s`. */
-function cpToUnit(s: string, cp: number): number {
-  let unit = 0;
-  for (let i = 0; i < cp && unit < s.length; i++) {
-    const c = s.charCodeAt(unit);
-    unit += c >= 0xd800 && c <= 0xdbff && unit + 1 < s.length && isLow(s.charCodeAt(unit + 1)) ? 2 : 1;
-  }
-  return unit;
-}
-
 function isLow(c: number): boolean {
   return c >= 0xdc00 && c <= 0xdfff;
-}
-
-/** str.find(needle, start) in code points. */
-function cpFind(text: string, needle: string, start: number): number {
-  const unit = text.indexOf(needle, cpToUnit(text, start));
-  return unit < 0 ? -1 : cpLen(text.slice(0, unit));
 }
 
 /** Where json.dump(obj, fh, indent=2, ensure_ascii=False) stops writing on a lone surrogate: the start of the chunk
@@ -702,7 +687,7 @@ function checkedTurns(case_: Dict): Checked[] {
   return out;
 }
 
-/** spans: where a must_contain entry matches `text`, as score_answer.py would read it: a list of [start, end] in
+/** spans: where a must_contain entry matches `text`, as score_answer.ts reads it: a list of [start, end] in
  * code points, or [] when it does not match or cannot be run. A zero-width match has no text to look at. */
 function spans(entry: string, text: string): [number, number][] {
   if (isRegexEntry(entry)) {
@@ -731,17 +716,10 @@ function spans(entry: string, text: string): [number, number][] {
     }
     return found.filter(([a, b]) => b > a);
   }
-  const needle = nfc(entry);
-  const found: [number, number][] = [];
-  let at_ = 0;
-  const n = cpLen(needle);
-  while (needle && found.length < MAX_MATCHES) {
-    at_ = cpFind(text, needle, at_);
-    if (at_ < 0) break;
-    found.push([at_, at_ + n]);
-    at_ += 1;
-  }
-  return found;
+  return plainSpans(nfc(entry), text, true, MAX_MATCHES).map(([a, b]) => {
+    const start = cpLen(text.slice(0, a));
+    return [start, start + cpLen(text.slice(a, b))];
+  });
 }
 
 /** in_token: a character that continues a token: `\b` does not fall between it and a digit. */
