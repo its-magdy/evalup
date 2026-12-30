@@ -41,15 +41,23 @@ says when a release bumps it.
     `simulations-measured.json` are version 1's, so a simulated-transcript
     pass shows no flags until one is measured under version 2.
   - **The answer is not evidence for itself.** `response.json` repeats the
-    answer, as do a later turn's request and a trace. A criterion tagged
-    `grounded: true` (new, in a rubric's `criteria`) now needs, for a `pass`,
-    a quote of the app's data: a quote that is only the answer's text,
-    wherever it was copied from, makes the criterion `unknown`. A `fail` may
-    still quote the answer. **A rubric says which criteria these are**: tag
-    them, bump the rubric's `version` and re-pin its cases. An untagged
-    criterion is checked as before. The quickstart's rubric is v2 for this.
-    The limit: a tool result that is word for word the whole answer reads as
-    the answer.
+    answer, and a later turn's request carries the earlier ones. A criterion
+    tagged `grounded: true` (new, in a rubric's `criteria`) now needs, for a
+    `pass`, a quote of the app's data: one that quotes only the app's own
+    reply makes the criterion `unknown`. A `fail` may still quote the
+    answer. Whose text a quote is goes by where it stands, not by what it
+    says: the reply is `answer.txt`, `response.json`'s `answer` key, a
+    streamed body's text and each of its text messages, and a request
+    entry whose `role` is `assistant`; a tool's result or arguments (in
+    `trajectory.json`, a streamed body's `tool_calls`, a request entry
+    whose `role` is `tool`) are data even word for word the answer. **A
+    rubric says which criteria these are**: tag them, bump the rubric's
+    `version` and re-pin its cases. An untagged criterion is checked as
+    before. The quickstart's rubric is v2 for this. The limit: a run does
+    not record where a JSON or exec reply's answer field is, so in that
+    `body`, and in any other field evalup cannot place, a stretch that
+    reads as the whole answer is taken as the answer written again; a
+    `pass` quoting only that is `unknown` and says why (`judge-run.md` §4).
   - **A `fail` for something missing is kept.** A `fail` with no quote, and a
     reason, was `unknown`, so the case left the failures; it is now a `fail`
     marked `nothing_quoted`. A `pass` still needs a quote.
@@ -62,8 +70,17 @@ says when a release bumps it.
   - **Calibration** (`score-agreement`). `--min-labeled` counts cases: 20
     cases labelled on 5 criteria are 20, not 100. With more than one
     criterion, each needs a human FAIL and a human PASS and must clear the
-    TPR and TNR floors on its own labels; the output's `criteria` shows each.
-    A rubric that calibrated on pooled numbers may no longer.
+    TPR and TNR floors on its own labels; the output's `criteria` shows each,
+    with its counts. A failure the judge answered `unknown` on is left out
+    of a criterion's table, as before, and now blocks that criterion when it
+    caught less than the TPR floor of all its labelled failures. The sidecar
+    lists the criteria its labels are on (`criteria_labelled`), and `merge`
+    leaves a case `provisional`, naming the criterion, when one of its
+    rubric's has no label. A rubric that calibrated on pooled numbers may
+    no longer.
+  - **`rule-report`** gives, for a criterion that came back `unknown`, the
+    judge pass's own reason (`not_counted` or `check_failed`) where it said
+    "the judge said unknown". Runs judged earlier read the same way.
 - **`scoring_version` is 4**: three fixes below change verdicts (#296, #334, #310),
   and the answer, amount and argument checks accepted wrong values and
   rejected right ones (#309; the last five items of this list).

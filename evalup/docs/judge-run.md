@@ -73,11 +73,13 @@ replaces `nodes:` with `criteria:`.
 ```yaml
 ---
 rubric_id: grounded-answer
-version: 1
+version: 2
 form: criteria                     # v1 run-time form; absent = the DAG form
 last_calibrated: null
 calibration_notes: >
   v1: written for the quickstart's invoice case.
+  v2: no_unsupported_claim tagged `grounded` (#323), so a pass on it needs
+  a quote of the response data, not of the answer.
 status: { calibrated: false }      # record-keeping, as today; §6 decides
 
 criteria:                          # each one a yes/no question; id = the
@@ -187,7 +189,7 @@ writes `"unknown"` (§7).
 ```json
 {"schema": "evalup/judge-reply/1",
  "model_id": "claude-opus-5-5",
- "case_id": "c-4f2a91c7", "rubric_id": "grounded-answer", "rubric_version": 1,
+ "case_id": "c-4f2a91c7", "rubric_id": "grounded-answer", "rubric_version": 2,
  "criteria": [
    {"id": "states_the_amount", "verdict": "pass",
     "reasoning": "The reference scalar is 412.5; the answer states $412.50.",
@@ -218,20 +220,44 @@ turns that criterion into `unknown` with the check's name as its reason:
 
 Judge version 2 (#323) changed four of these checks:
 
-- **The answer is not evidence that it is right.** `response.json` repeats
-  the answer (its `answer` key, and `body` at the adapter's answer path), a
-  later turn's `request.json` carries earlier answers as history, and a
-  trace holds the model's output. Each quote is recorded with `text_of`:
-  `answer` when its source is an answer file or the quote is found only
-  inside such a repeat, `data` otherwise. A `pass` on a `grounded`
-  criterion needs at least one `data` quote, or it is `unknown`. A `fail`
-  may quote the answer, and so may a criterion that is not `grounded`. A
-  repeat is a string that is, whole, an answer of the case (`answer.txt`
-  or a turn's), a string holding an answer of 20 characters or more, or a
-  subtree equal to an answer that is a JSON object or list. So a quote in
-  both the answer and a tool result counts as `data`; the limit is a tool
-  result that is, whole, word for word the entire answer, which reads as a
-  repeat. Not on an `expect_refusal` case, whose pass quotes the decline.
+- **The answer is not evidence that it is right.** Whose text a quote is
+  goes by **where it stands in the file**, never by what it says. Each
+  quote is recorded with `text_of`: `answer` when every place it is found
+  in is the app's own reply, `data` when at least one is not. A `pass` on a
+  `grounded` criterion needs at least one `data` quote, or it is `unknown`.
+  A `fail` may quote the answer, and so may a criterion that is not
+  `grounded`. Not on an `expect_refusal` case, whose pass quotes the
+  decline. The places, in the files evalup writes:
+
+  | File | The app's own reply | Data, whatever it says |
+  |---|---|---|
+  | `answer.txt`, a turn's `answer.txt` | all of it | nothing |
+  | `response.json` | the `answer` key; in a streamed body (one with `sse`), `text`, `partial_text` and each text message in `items`; in a simulated transcript's packet, each turn's `app` | a streamed body's `tool_calls`: arguments and results |
+  | `request.json`, a turn's `request.json` | an entry whose `role` is `assistant`, its `toolCalls` / `tool_calls` aside | an entry whose `role` is `tool`; an assistant entry's `toolCalls` / `tool_calls` |
+  | `trajectory.json` | nothing: under every `traces.source` it keeps no model output | `tool_calls`: each call's `args` and `result` |
+
+  So a tool's result is data even when it is word for word the answer, or
+  holds it; and one text message of a streamed reply is the answer though
+  it is only part of `answer.txt`.
+
+  **Every other value is not placed**: the `body` of a JSON or exec reply
+  (the run does not record where the adapter's `<answer>` field is), a
+  history entry of a template with no `role`, any other field. Such a
+  value is data unless it reads as the reply: a stretch of a string that
+  reads as a whole answer of the case or as one text message of a streamed
+  reply (of 20 characters or more wherever it stands, a shorter one only
+  with no letter or digit right beside it); a subtree equal to an answer
+  that is a JSON object or list; and, when no string of the body is the
+  answer, a number or flag there written as the answer. Evalup cannot tell
+  an echo (an `html` copy of the reply) from data there, so that stretch
+  is taken as the reply written again, and a `pass` that quotes only it is
+  `unknown`, its reason saying "in a field that evalup cannot tell from
+  the answer written again". The cost: in a JSON or exec body, a field
+  that holds the whole answer word for word does not support it, where the
+  same text in a tool's result does. A quote that runs from the reply into
+  data is the reply's. A file that does not parse as JSON has no places:
+  an answer in it is masked by its text (a short one only as a whole
+  quoted string).
 - **A `fail` may have nothing to quote.** An answer that leaves something
   out has no span to cite. A `fail` whose `evidence` is empty, absent, or
   holds only items with no quote survives when its `reasoning` says
@@ -313,13 +339,13 @@ reports/<run-id>/
  "judge": {"requested_model": "opus",      // the alias the skill launched with
            "resolved_model_id": "claude-opus-5-5",   // §7
            "same_family": "yes"},          // yes | no | unknown (§12)
- "rubrics": {"grounded-answer": {"version": 1, "sha256": "…", "form": "criteria",
+ "rubrics": {"grounded-answer": {"version": 2, "sha256": "…", "form": "criteria",
                                   "self_test": "pass"}},
  "calibration": {"sidecar": "judge/calibration.json", "sha256": "…"},   // or null
  "cases": [{"case_id": "c-4f2a91c7", "rubric_id": "grounded-answer",
-            "pinned_version": 1, "graded_version": 1,
+            "pinned_version": 2, "graded_version": 2,
             "state": "provisional", "verdict": "pass",
-            "not_calibrated_because": "no calibration for grounded-answer v1 on claude-opus-5-5",
+            "not_calibrated_because": "no calibration for grounded-answer v2 on claude-opus-5-5",
             "criteria": [ /* the checked reply's criteria */ ]}],
  "summary": {"selected": 1, "unjudged": 0, "provisional": 1, "calibrated": 0,
              "by_verdict": {"provisional": {"pass": 1, "fail": 0},
@@ -368,8 +394,18 @@ them: it joins both keys too, and a row with the other two and no
 `judge_version` is version 1's. Since #323 the size floor counts **cases**
 (20 cases labelled on 5 criteria are 20, not 100), and a group with more
 than one criterion is calibrated only when each criterion, on its own
-labels, has a case of each class and clears the TPR and TNR floors; the
-block's `criteria` holds each one's table. Rows without them are
+labels, has a case of each class (one is enough: `--min-per-class` is the
+group's floor, not a criterion's) and clears the TPR and TNR floors; the
+block's `criteria` holds each one's table, with its `human_fail` and
+`human_pass` counts. A criterion's table leaves out a judge `unknown`, as
+the group's does, but a failure the judge gave no verdict on was not
+caught: when a criterion caught fewer than the TPR floor of **all** the
+cases the human called FAIL, `unknown` ones included, it blocks, named
+with the counts (`judge_unknown_on_fail`). Each group lists the criteria
+its labels are on (`criteria_labelled`), and `merge` compares that with
+the rubric: a criterion with no label was never measured, so the case
+stays `provisional`, `not_calibrated_because` naming it. Labels that name
+no criterion are one unit: they cover a one-criterion rubric and no other. Rows without them are
 counted as today and calibrate nothing at run time. `/2` keeps the
 top-level `status` and `rubrics_measured` the runner's
 `check_judge_calibration` already reads, so `/1` and `/2` both serve it; it
@@ -577,9 +613,10 @@ a judged verdict carries into a label.
 The quickstart's `profile.yaml` lists `grounded-only` as the rule that
 "needs a judge". The code PR closes that row:
 
-- `.evalup/rubrics/grounded-answer.md`: §2's file, verbatim.
+- `.evalup/rubrics/grounded-answer.md`: §2's file, plus `rule: grounded-only`
+  on `no_unsupported_claim` (#26).
 - `c-4f2a91c7` (the invoices happy case) gains
-  `expect.answer.rubric: grounded-answer-v1`. It keeps its scripted layers,
+  `expect.answer.rubric: grounded-answer-v2`. It keeps its scripted layers,
   which pass, so it is selected by default. Its `gating` and its runner
   verdict do not change: the runner's `judged` row reads
   `unjudged (mode: smoke)` as it would for any smoke run.

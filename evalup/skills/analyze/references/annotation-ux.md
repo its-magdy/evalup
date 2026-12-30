@@ -239,7 +239,8 @@ When the judge has a provisional rubric, use the same viewer (or
 conversationally) to run the calibration passes (rubric-format.md: a ~30-case
 discovery pass, then a ~100–200 validation pass — `score_agreement.ts` requires
 ≥100 labelled cases per rubric, and each criterion to clear the floors on
-its own labels): the judge's provisional per-node verdict sits
+its own labels; `judge-run merge` wants a label on every criterion of the
+rubric): the judge's provisional per-node verdict sits
 beside a blank human column; the
 reviewer marks agree / disagree / edit-rubric, with a critique on every
 disagreement. Score the pass with
