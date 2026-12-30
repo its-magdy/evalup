@@ -73,7 +73,7 @@ const LOOP_LIMIT_SPELLINGS = ["looplimits", "looplimit", "repeatthreshold", "cal
 /** The profile keys that read as a loop limit and are not the `loop_limits` block: each as the owner wrote it. */
 export function misplacedLoopLimits(profile: Dict): string[] {
   const reads = (key: unknown): key is string =>
-    typeof key === "string" && LOOP_LIMIT_SPELLINGS.includes(key.toLowerCase().replace(/[_-]/g, ""));
+    typeof key === "string" && LOOP_LIMIT_SPELLINGS.includes(key.toLowerCase().split("_").join("").split("-").join(""));
   const out = [...profile.keys()].filter((key): key is string => reads(key) && key !== "loop_limits");
   const scoring = get(profile, "scoring");
   if (isDict(scoring)) out.push(...[...scoring.keys()].filter(reads).map((key) => `scoring.${key}`));
