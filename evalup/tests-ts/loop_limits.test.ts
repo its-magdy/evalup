@@ -247,6 +247,38 @@ describe("loop_limits: from profile.yaml to the plan", () => {
     assertEqual(rc, 0, err);
     assertEqual(at(out, "scoring", "loop_limits"), { repeat_threshold: 3, call_budget: 15 });
   });
+
+  test("a limit written under a name evalup does not read stops convert-suite", async () => {
+    const nearMisses: [string, string][] = [
+      ["loop_limit:\n  repeat_threshold: 3\n", "`loop_limit`"],
+      ["Loop_Limits:\n  repeat_threshold: 3\n", "`Loop_Limits`"],
+      ["loop-limits:\n  call_budget: 15\n", "`loop-limits`"],
+      ["repeat_threshold: 3\n", "`repeat_threshold`"],
+      ["call_budget: 15\n", "`call_budget`"],
+      ["repeat_threshold: 3\ncall_budget: 15\n", "`repeat_threshold`, `call_budget`"],
+      ["scoring:\n  loop_limits:\n    repeat_threshold: 3\n", "`scoring.loop_limits`"],
+      ["scoring:\n  repeat_threshold: 3\n  call_budget: 15\n", "`scoring.repeat_threshold`, `scoring.call_budget`"],
+      // Beside a block that is read, the stray key is still a limit that would not be set.
+      ["loop_limits:\n  repeat_threshold: 3\ncall_budget: 15\n", "`call_budget`"],
+    ];
+    for (const [yaml, named] of nearMisses) {
+      const state = fx.path(`state-${nearMisses.findIndex(([y]) => y === yaml)}`);
+      cpSync(join(QUICKSTART, ".evalup"), state, { recursive: true });
+      appendFileSync(join(state, "profile.yaml"), `\n${yaml}`);
+      const [rc, out] = await runScript("convert_suite.py", state);
+      assertEqual(rc, 2, yaml);
+      assertIn("profile.yaml", at(out, "error"));
+      assertIn(`${named} is not a key evalup reads`, at(out, "error"));
+      assertIn("top-level `loop_limits: {repeat_threshold: N, call_budget: N}`", at(out, "error"));
+    }
+    // A `scoring` block of the owner's own, with no loop limit in it, is still carried past.
+    const state = fx.path("state-own");
+    cpSync(join(QUICKSTART, ".evalup"), state, { recursive: true });
+    appendFileSync(join(state, "profile.yaml"), "\nscoring:\n  notes: ours\n");
+    const [rc, out, err] = await runScript("convert_suite.py", state);
+    assertEqual(rc, 0, err);
+    assertEqual(has(at(out, "scoring"), "loop_limits"), false);
+  });
 });
 
 /** A fake app whose answer is always right ("ok") and whose reply lists the tool calls its question names. */
