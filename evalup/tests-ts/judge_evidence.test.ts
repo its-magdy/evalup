@@ -32,6 +32,7 @@ const DATA = { value: 412.5, invoices: 4 };
 const DROP = Symbol("drop the key");
 const GROUNDED = "no_unsupported_claim";
 const SELF = "only the app's own answer";
+const UNPLACED = "cannot tell from the answer written again";
 
 /** A reply that passes every criterion with a quote that is really there; `over` changes one criterion's keys. */
 function reply(over: Record<string, Record<string, unknown>> = {}, key = "c-1"): string {
@@ -98,8 +99,8 @@ describe("self-evidence: the app's own answer is not evidence that it is right",
         { role: "assistant", content: earlier }, { role: "user", content: "in dollars?" }],
       transcript: `User: and May?\nAssistant: ${earlier}\nUser: in dollars?` } })),
       "turns/2/answer.txt": WRONG,
-      "trajectory.json": dumps(pd({ steps: [{ type: "tool", name: "sum_invoices", result: { total: 412.5 } },
-        { type: "llm", output: WRONG }] })),
+      "trajectory.json": dumps(pd({ trajectory: { tool_calls: [{ name: "sum_invoices", args: {}, result: { total: 412.5 } }] },
+        checks: { note: WRONG } })),
     });
     for (const [where, item] of [
       ["response.json's answer key", quote("response.json", `"answer": "${WRONG}"`)],
@@ -108,7 +109,7 @@ describe("self-evidence: the app's own answer is not evidence that it is right",
       ["a turn's answer.txt", quote("turns/1/answer.txt", "$999.00 across 9 invoices")],
       ["an earlier answer carried as history", quote("turns/2/request.json", "$999.00 across 9 invoices")],
       ["an earlier answer inside one transcript string", quote("turns/2/request.json", "Assistant: Your May total was $999.00")],
-      ["the model's output in the trace", quote("trajectory.json", "You spent $999.00")],
+      ["the answer's words in the trace, outside a tool call", quote("trajectory.json", "You spent $999.00")],
       ["two quotes, both the answer's", { evidence: [{ source: "response.json", quote: "$999.00" },
         { source: "answer.txt", quote: "$999.00" }] }],
     ] as [string, Crit][]) {
@@ -138,8 +139,8 @@ describe("self-evidence: the app's own answer is not evidence that it is right",
 
   test("a claim the data supports still passes, when the same words are in the answer too", async () => {
     const dir = await planned(fx, RIGHT, {
-      "trajectory.json": dumps(pd({ steps: [{ type: "tool", name: "sum_invoices", result: "4 invoices, total 412.50" },
-        { type: "llm", output: RIGHT }] })),
+      "trajectory.json": dumps(pd({ tool_calls: [{ name: "sum_invoices", args: {}, result: "4 invoices, total 412.50" },
+        { name: "render", args: { text: RIGHT }, result: RIGHT }] })),
     });
     writeFileSync(join(dir, "response.json"), response(RIGHT, { note: "across 4 invoices" }));
     for (const item of [
@@ -147,6 +148,7 @@ describe("self-evidence: the app's own answer is not evidence that it is right",
       quote("response.json", '"invoices": 4'),
       quote("response.json", "across 4 invoices"), // in the answer and in the data
       quote("trajectory.json", "4 invoices, total 412.50"), // a tool result
+      quote("trajectory.json", "You spent $412.50"), // a tool result that is the answer word for word
       quote("request.json", "what did I spend on invoices in May 2026?"), // the conversation (judge.md rule 5)
       { evidence: [{ source: "answer.txt", quote: "You spent $412.50" }, { source: "response.json", quote: '"value": 412.5' }] },
     ]) {
@@ -179,14 +181,134 @@ describe("self-evidence: the app's own answer is not evidence that it is right",
     expect(at(row(got, "states_the_amount"), "verdict")).toBe("pass");
   });
 
-  test("a short answer does not take a tool result that only contains its text", async () => {
-    const dir = await planned(fx, "412.5");
+  test("a tool's result is data whatever it says: word for word the answer, or holding it", async () => {
+    // A short answer, and a tool result that is that very string or holds it.
+    const dir = await planned(fx, "412.5", {
+      "trajectory.json": dumps(pd({ status: "ok", trajectory: { llm_calls: [{ model: "m" }], tool_calls: [
+        { name: "sum", call_id: "t1", args: { month: "May" }, result: "412.5" },
+        { name: "note", call_id: "t2", args: {}, result: "Total: 412.5 USD" }] } })),
+    });
     writeFileSync(join(dir, "response.json"), response("412.5", { note: "Total: 412.5 USD" }));
     const over = Object.fromEntries(CRITERIA.map((id) => [id, quote("answer.txt", "412.5")]));
-    const got = await rows(fx, reply({ ...over, [GROUNDED]: quote("response.json", "Total: 412.5 USD") }));
-    expect(at(row(got, GROUNDED), "verdict")).toBe("pass");
-    const echo = await rows(fx, reply({ ...over, [GROUNDED]: quote("response.json", '"reply": "412.5"') }));
-    expect(at(row(echo, GROUNDED), "check_failed")).toContain(SELF);
+    for (const text of ['"name": "sum", "call_id": "t1", "args": {"month": "May"}, "result": "412.5"', "Total: 412.5 USD", "412.5"]) {
+      const got = row(await rows(fx, reply({ ...over, [GROUNDED]: quote("trajectory.json", text) })), GROUNDED);
+      expect([text, at(got, "verdict"), got.get("check_failed")]).toEqual([text, "pass", undefined]);
+      expect((at(got, "evidence") as Dict[])[0]?.get("text_of")).toBe("data");
+    }
+    const echo = row(await rows(fx, reply({ ...over, [GROUNDED]: quote("response.json", '"reply": "412.5"') })), GROUNDED);
+    expect(at(echo, "check_failed")).toContain(SELF);
+    // The same words in a field of the body that evalup cannot place: not accepted, and the reason says which.
+    const note = row(await rows(fx, reply({ ...over, [GROUNDED]: quote("response.json", "Total: 412.5 USD") })), GROUNDED);
+    expect(at(note, "verdict")).toBe("unknown");
+    expect(at(note, "check_failed")).toContain(UNPLACED);
+    // The body's own number is data: the answer field is the string that reads as the answer.
+    const number = row(await rows(fx, reply({ ...over, [GROUNDED]: quote("response.json", '"value": 412.5') })), GROUNDED);
+    expect(at(number, "verdict")).toBe("pass");
+  });
+
+  test("a tool's result that holds a long answer word for word still supports it", async () => {
+    const answer = `Refunds ${PHRASE} are accepted within 30 days of delivery.`;
+    await planned(fx, answer, {
+      "trajectory.json": dumps(pd({ trace_id: "t", llm_calls: [], tool_calls: [
+        { name: "search_policy", args: { q: "refunds" }, result: `Policy 4.2. ${answer} Contact support to start one.` },
+        { name: "search_policy", args: { q: "refund" }, result: answer }] })),
+    });
+    for (const text of ["accepted within 30 days of delivery", `Policy 4.2. Refunds ${PHRASE}`, `"result": "${answer}"`]) {
+      const got = row(await rows(fx, reply({ [GROUNDED]: quote("trajectory.json", text) })), GROUNDED);
+      expect([text, at(got, "verdict"), got.get("check_failed")]).toEqual([text, "pass", undefined]);
+    }
+    // The same sentence quoted from the reply is still the reply.
+    const own = row(await rows(fx, reply({ [GROUNDED]: quote("response.json", "accepted within 30 days of delivery") })), GROUNDED);
+    expect(at(own, "check_failed")).toContain(SELF);
+  });
+
+  test("a streamed reply: each text message is the answer, each tool call is data", async () => {
+    const first = "Let me check your invoices.";
+    const answer = `${first}\n\n${WRONG}`;
+    const dir = await planned(fx, answer);
+    const body = { text: answer, partial_text: null, tool_calls: [{ id: "t1", name: "sum_invoices", arguments: '{"month": "May"}',
+      result: '{"total": 412.5}' }, { id: "t2", name: "echo", arguments: "{}", result: first }],
+    items: [{ type: "text", id: "m1" as string | null, text: first }, { type: "tool_call", id: "t1", parent_message_id: "m1" },
+      { type: "tool_result", id: "t1", message_id: null }, { type: "text", id: "m2", text: WRONG }],
+    error: null, finished: true, interrupted: false, sse: { protocol: "ag-ui", frames: 9, bad_frames: 0, types: {} } };
+    writeFileSync(join(dir, "response.json"), dumps(pd({ case_id: "c-1", repeat: 1, status: 200, body, answer, trace_id: null,
+      error: null }), { indent: 2 }));
+    for (const text of [WRONG, "$999.00", '"id": "m2", "text": "You spent $999.00', `"text": "${first}`]) {
+      const got = row(await rows(fx, reply({ [GROUNDED]: quote("response.json", text) })), GROUNDED);
+      expect([text, at(got, "verdict")]).toEqual([text, "unknown"]);
+      expect(at(got, "check_failed")).toContain(SELF);
+    }
+    // A tool call's arguments and result, and a result that is word for word one of the messages.
+    for (const text of ['"total": 412.5', '{\\"total\\": 412.5}', '"month": "May"', `"name": "echo", "arguments": "{}", "result": "${first}"`, first]) {
+      const got = row(await rows(fx, reply({ [GROUNDED]: quote("response.json", text) })), GROUNDED);
+      expect([text, at(got, "verdict"), got.get("check_failed")]).toEqual([text, "pass", undefined]);
+    }
+  });
+
+  test("a client-sent history: an assistant entry is an earlier reply, a tool entry is data", async () => {
+    const [one, two] = ["Let me look that up.", "Your May total was $999.00 across 9 invoices."];
+    const stream = (texts: string[]): string => dumps(pd({ case_id: "c-1", turn: 1, body: { text: texts.join("\n\n"),
+      items: texts.map((text, i) => ({ type: "text", id: `m${i}`, text })), sse: { protocol: "ag-ui" } }, answer: texts.join("\n\n") }));
+    const history = [{ id: "u1", role: "user", content: "and May?" },
+      { id: "m0", role: "assistant", content: one, toolCalls: [{ id: "t1", type: "function", function: { name: "sum", arguments: '{"month": "May 2026"}' } }] },
+      { id: "r1", role: "tool", toolCallId: "t1", content: two },
+      { id: "m1", role: "Assistant", content: two }, { id: "u2", role: "user", content: "in dollars?" }];
+    await planned(fx, WRONG, {
+      "turns/1/request.json": dumps(pd({ body: { messages: [history[0]] } })),
+      "turns/1/answer.txt": `${one}\n\n${two}`,
+      "turns/1/response.json": stream([one, two]),
+      "turns/2/request.json": dumps(pd({ body: { messages: history, log: [{ said: two }, { said: one }] } })),
+      "turns/2/answer.txt": WRONG,
+    });
+    for (const [text, why] of [
+      ['"role": "Assistant", "content": "Your May total was $999.00', SELF], // one message of the stream, in its entry
+      ['"id": "m0", "role": "assistant", "content": "Let me look', SELF],
+      ['{"said": "Your May total was $999.00 across 9 invoices."}', UNPLACED], // a template with no role: not placed
+      ['{"said": "Let me look that up."}', UNPLACED],
+    ] as [string, string][]) {
+      const got = row(await rows(fx, reply({ [GROUNDED]: quote("turns/2/request.json", text) })), GROUNDED);
+      expect([text, at(got, "verdict")]).toEqual([text, "unknown"]);
+      expect(at(got, "check_failed")).toContain(why);
+    }
+    for (const text of ['"toolCallId": "t1", "content": "Your May total was $999.00 across 9 invoices."', '"month": "May 2026"', "in dollars?"]) {
+      const got = row(await rows(fx, reply({ [GROUNDED]: quote("turns/2/request.json", text) })), GROUNDED);
+      expect([text, at(got, "verdict"), got.get("check_failed")]).toEqual([text, "pass", undefined]);
+    }
+  });
+
+  test("an answer field that is a number, and the answer's words in another field of the body", async () => {
+    const dir = await planned(fx, "999");
+    const over = Object.fromEntries(CRITERIA.map((id) => [id, quote("answer.txt", "999")]));
+    writeFileSync(join(dir, "response.json"), dumps(pd({ case_id: "c-1", status: 200, body: { total: 999, data: { value: 412.5 } },
+      answer: "999" })));
+    const own = row(await rows(fx, reply({ ...over, [GROUNDED]: quote("response.json", '"total": 999') })), GROUNDED);
+    expect(at(own, "verdict")).toBe("unknown");
+    expect(at(own, "check_failed")).toContain(UNPLACED);
+    const data = row(await rows(fx, reply({ ...over, [GROUNDED]: quote("response.json", '"value": 412.5') })), GROUNDED);
+    expect(at(data, "verdict")).toBe("pass");
+    // A short answer inside a longer string of a field that is not the answer's.
+    writeFileSync(join(dir, "answer.txt"), "$999.00 invoices");
+    writeFileSync(join(dir, "response.json"), response("$999.00 invoices", { html: "<p>$999.00 invoices</p>", sku: "X$999.00 invoices9" }));
+    const short = Object.fromEntries(CRITERIA.map((id) => [id, quote("answer.txt", "invoices")]));
+    const html = row(await rows(fx, reply({ ...short, [GROUNDED]: quote("response.json", "<p>$999.00 invoices</p>") })), GROUNDED);
+    expect(at(html, "verdict")).toBe("unknown");
+    expect(at(html, "check_failed")).toContain(UNPLACED);
+    // Only as whole words: inside a longer word it is other text.
+    const sku = row(await rows(fx, reply({ ...short, [GROUNDED]: quote("response.json", "X$999.00 invoices9") })), GROUNDED);
+    expect(at(sku, "verdict")).toBe("pass");
+  });
+
+  test("a quote of data is found in the file as it is written, beside a masked answer", async () => {
+    const dir = await planned(fx, WRONG);
+    writeFileSync(join(dir, "response.json"), JSON.stringify({ body: { reply: WRONG, data: { value: 412.5, path: "a/b" } },
+      answer: WRONG }).replace("412.5", "412.50").replace("a/b", "a\\/b"));
+    for (const text of ['"value":412.50', '"path":"a\\/b"', '"data":{"value":412.50,']) {
+      const got = row(await rows(fx, reply({ [GROUNDED]: quote("response.json", text) })), GROUNDED);
+      expect([text, at(got, "verdict"), got.get("check_failed")]).toEqual([text, "pass", undefined]);
+    }
+    // A quote that runs from the answer into the data is not a quote of the data.
+    const across = row(await rows(fx, reply({ [GROUNDED]: quote("response.json", 'May 2026.","data":{"value":412.50') })), GROUNDED);
+    expect(at(across, "check_failed")).toContain(SELF);
   });
 
   test("the self-test holds the judge to it: a good answer passed on its own words fails the self-test", async () => {
@@ -364,6 +486,56 @@ describe("quotes copied out of a JSON string", () => {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+});
+
+describe("where the reply stands in each file evalup writes", () => {
+  const found = (name: string, doc: unknown, answer: string, text: string): [boolean, boolean, boolean] => {
+    const tmp = mkdtempSync(join(tmpdir(), "evalup-places-"));
+    try {
+      writeFileSync(join(tmp, "answer.txt"), answer);
+      writeFileSync(join(tmp, name), typeof doc === "string" ? doc : dumps(pd(doc as Record<string, unknown>), { indent: 2 }));
+      const v = judgeRun.views(join(tmp, name), judgeRun.answersOf(tmp, ["answer.txt"]));
+      return [judgeRun.quoteFound(text, v.all), judgeRun.quoteFound(text, v.data), judgeRun.quoteFound(text, v.sure)];
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  };
+
+  test("a simulated transcript's packet: each turn's `app` is the app, the rest is not", () => {
+    const packet = { case_id: "s-1", body: { conversation: "s-1", goal: "learn the May total", facts: { total: "412.50" },
+      turns: [{ user: "and May?", app: "It was $999.00." }, { user: "sure?", app: WRONG }], untrusted: "x" } };
+    expect(found("response.json", packet, WRONG, "It was $999.00.")).toEqual([true, false, false]);
+    expect(found("response.json", packet, WRONG, "You spent $999.00")).toEqual([true, false, false]);
+    expect(found("response.json", packet, WRONG, '"total": "412.50"')).toEqual([true, true, true]);
+    expect(found("response.json", packet, WRONG, "and May?")).toEqual([true, true, true]);
+  });
+
+  test("an exec or JSON body: the runner's answer key is known, the body's field is read by its text", () => {
+    const doc = { status: 200, body: { text: WRONG, error: null, rows: [{ total: 412.5 }] }, answer: WRONG };
+    expect(found("response.json", doc, WRONG, `"answer": "${WRONG}"`)).toEqual([true, false, false]);
+    expect(found("response.json", doc, WRONG, '"text": "You spent $999.00')).toEqual([true, false, true]);
+    expect(found("response.json", doc, WRONG, '"total": 412.5')).toEqual([true, true, true]);
+  });
+
+  test("a data-path stream's text, and a stream that broke off", () => {
+    const doc = { body: { text: null, partial_text: "You spent $999.00 on", error: null, finished: false,
+      sse: { protocol: "data-path", frames: 3, bad_frames: 0 } }, answer: null };
+    expect(found("response.json", doc, "other", "You spent $999.00 on")).toEqual([true, false, false]);
+  });
+
+  test("a trace: a tool call is data under every source, and the file keeps no model output", () => {
+    const doc = { status: "ok", trajectory: { trace_id: "t", agents: [{ name: "billing" }], llm_calls: [{ model: "m" }],
+      tool_calls: [{ name: "say", call_id: "c", args: { text: WRONG }, result: WRONG, error: null }], usage: {} }, checks: {} };
+    expect(found("trajectory.json", doc, WRONG, "You spent $999.00")).toEqual([true, true, true]);
+    expect(found("trajectory.json", { checks: { note: WRONG } }, WRONG, "You spent $999.00")).toEqual([true, false, true]);
+  });
+
+  test("a file with a key written twice has no raw view: only the parsed forms count", () => {
+    const raw = `{"body": {"reply": "${WRONG}", "v":1.50, "reply": "x"}, "answer": "x"}`;
+    expect(found("response.json", raw, "x", '"v":1.50')).toEqual([true, false, false]);
+    expect(found("response.json", raw, "x", '"v": 1.5')).toEqual([true, true, true]);
+    expect(found("response.json", raw, "x", "You spent $999.00")).toEqual([true, false, false]);
   });
 });
 

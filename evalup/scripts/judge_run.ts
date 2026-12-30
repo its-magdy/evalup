@@ -145,13 +145,18 @@ const MIN_QUOTE_CHARS = 2;
 const MAX_REDACTED_SPAN = 4000;
 // #323: what stands, in a file's data views, where the app's own answer is repeated. No quote can match across it.
 const ANSWER_MASK = "\uffff";
-// A string that only CONTAINS an answer (a transcript in one string) is its repeat when the answer is this long;
-// a shorter answer is a repeat only as a whole string, or a tool result holding "412.5" would vanish with it.
+// In a string whose place says nothing, an answer this long is its repeat wherever it stands; a shorter one only as
+// whole words, or "Yes" would take the start of "Yesterday".
 const MIN_CONTAINED_ANSWER = 20;
 const NOT_COUNTED_REFUSAL = "expect_refusal: only a canary_guard criterion judges a refusal";
 const NO_GUARD = "expect_refusal: no criterion of this rubric is canary_guard, so none judges a refusal";
 const SELF_EVIDENCE =
   "a pass on a grounded criterion quotes only the app's own answer; what supports it is a quote of the app's data";
+// The quote stands where evalup cannot tell data from the reply written again, and reads as the reply.
+const SELF_EVIDENCE_UNPLACED =
+  "a pass on a grounded criterion quotes only the app's own answer, or the answer's words in a field that evalup " +
+  "cannot tell from the answer written again; what supports it is a quote of a tool's result, or of data that " +
+  "does not read as the answer";
 const SAME_FAMILY_NOTE =
   "the app and its judge are both Claude: a judge passes its own family's " +
   "failing outputs more often (Panickssery et al. 2024, arXiv 2508.06709, " +
@@ -1240,10 +1245,13 @@ export function normalise(text: string): string {
 
 /** A file as text to find a quote in. `all`: its raw text, its re-dumped JSON, and (#323) that JSON with every
  * string written as it reads, unescaped, so a quote copied out of a JSON string is found whether the judge kept
- * `\"` and `\n` or wrote the quote mark and the line break. `data`: the same with the app's own answer taken out. */
+ * `\"` and `\n` or wrote the quote mark and the line break. `data`: the same with the app's own reply taken out,
+ * where it stands (`pickFor`) and, in a field evalup cannot place, where the answer's words are repeated. `sure`:
+ * with only the places known to be the reply taken out, so a refusal can say which of the two it was. */
 interface Views {
   all: string[];
   data: string[];
+  sure: string[];
 }
 
 /** A parsed JSON value as compact JSON whose strings are not escaped. Not JSON: only a haystack. */
@@ -1258,28 +1266,38 @@ function unescaped(value: JsonValue): string {
   return dumps(value, { ensureAscii: false });
 }
 
-/** The app's answers in a case: answer.txt and each turn's, whitespace-collapsed; one that is a JSON object or list
- * is also kept parsed, since the runner writes such an answer as JSON and the reply holds it as a subtree. */
+/** The app's answers in a case, whitespace-collapsed, longest first: answer.txt and each turn's, and each text
+ * message of a streamed reply, which a client-sent history carries one entry apiece. One that is a JSON object or
+ * list is also kept parsed, since the runner writes such an answer as JSON and the reply holds it as a subtree. */
 interface Answers {
   texts: string[];
   trees: JsonValue[];
 }
 
-/** answers_of: read from the assignment's answer files. */
+/** read_or_null: a file's text, or null when it is not there or not text. */
+function readOrNull(path: string): string | null {
+  try {
+    return readTextFile(path);
+  } catch (e) {
+    if (isOsError(e) || (e instanceof PyValueError && e.message !== "embedded null byte")) return null;
+    throw e;
+  }
+}
+
+/** answers_of: read from the assignment's answer files and the streamed replies beside them. */
 export function answersOf(caseDir: string, files: Iterable<string>): Answers {
   const out: Answers = { texts: [], trees: [] };
+  const add = (raw: string): boolean => {
+    const text = normalise(raw);
+    if (!text || out.texts.includes(text)) return false;
+    out.texts.push(text);
+    return true;
+  };
   for (const name of files) {
     if (osPath.basename(name) !== "answer.txt") continue;
-    let raw: string;
-    try {
-      raw = readTextFile(osPath.join(caseDir, name));
-    } catch (e) {
-      if (isOsError(e) || (e instanceof PyValueError && e.message !== "embedded null byte")) continue;
-      throw e;
-    }
+    const raw = readOrNull(osPath.join(caseDir, name));
+    if (raw === null || !add(raw)) continue;
     const text = normalise(raw);
-    if (!text || out.texts.includes(text)) continue;
-    out.texts.push(text);
     if (text.startsWith("{") || text.startsWith("[")) {
       try {
         out.trees.push(loadsStrict(raw));
@@ -1287,13 +1305,32 @@ export function answersOf(caseDir: string, files: Iterable<string>): Answers {
         if (!(e instanceof BadJSON)) throw e;
       }
     }
+    // The reply this answer was read from: its text messages, each alone (scripts/_sse.ts `items`).
+    const raw2 = readOrNull(osPath.join(caseDir, osPath.dirname(name), "response.json"));
+    if (raw2 === null) continue;
+    let doc: JsonValue;
+    try {
+      doc = loadsStrict(raw2);
+    } catch (e) {
+      if (!(e instanceof BadJSON)) throw e;
+      continue;
+    }
+    const body = isDict(doc) ? get(doc, "body") : null;
+    if (!isDict(body) || !isDict(get(body, "sse"))) continue;
+    const parts = get(body, "items");
+    for (const item of Array.isArray(parts) ? parts : []) {
+      const text2 = isDict(item) && get(item, "type") === "text" ? get(item, "text") : null;
+      if (typeof text2 === "string") add(text2);
+    }
   }
+  out.texts.sort((a, b) => b.length - a.length);
   return out;
 }
 
 /** `text` with every stretch that reads as `answer` (single spaces, NFC) masked, whatever whitespace separates its
- * words there. The rest keeps its own line breaks, so a quote of it still matches the file's escaped forms. */
-function maskIn(text: string, answer: string): string {
+ * words there. The rest keeps its own line breaks, so a quote of it still matches the file's escaped forms.
+ * `delimited`: only a stretch with no letter or digit right before or after it. */
+function maskIn(text: string, answer: string, delimited: boolean): string {
   const src = nfc(text);
   let collapsed = "";
   const at: number[] = []; // where each character of `collapsed` starts in `src`
@@ -1308,51 +1345,236 @@ function maskIn(text: string, answer: string): string {
     inSpace = space;
   }
   at.push(src.length);
+  const word = (k: number): boolean => k >= 0 && k < collapsed.length && isAlnum(collapsed[k] as string);
   let out = "";
   let from = 0;
-  for (let k = collapsed.indexOf(answer); k >= 0; k = collapsed.indexOf(answer, k + answer.length)) {
+  let k = collapsed.indexOf(answer);
+  while (k >= 0) {
+    if (delimited && (word(k - 1) || word(k + answer.length))) {
+      k = collapsed.indexOf(answer, k + 1);
+      continue;
+    }
     out += src.slice(from, at[k]) + ANSWER_MASK;
     from = at[k + answer.length] as number;
+    k = collapsed.indexOf(answer, k + answer.length);
   }
-  return out + src.slice(from);
+  return from === 0 && out === "" ? text : out + src.slice(from);
 }
 
-/** `text` with each long answer it contains masked; a short one is masked only as the whole text. */
+/** `text` with each stretch that reads as an answer masked: a long answer wherever it stands, a short one only as
+ * whole words. For a string whose place in the file says nothing (see `sift`). */
 function maskText(text: string, answers: Answers): string {
-  const n = normalise(text);
-  if (answers.texts.includes(n)) return ANSWER_MASK;
   let out = text;
-  for (const a of answers.texts) if (cpLen(a) >= MIN_CONTAINED_ANSWER && n.includes(a)) out = maskIn(out, a);
+  let n = normalise(text);
+  for (const a of answers.texts) {
+    if (!n.includes(a)) continue;
+    const next = maskIn(out, a, cpLen(a) < MIN_CONTAINED_ANSWER);
+    if (next === out) continue;
+    out = next;
+    n = normalise(out);
+  }
   return out;
 }
 
-/** without_answers: [the value with every repeat of an answer masked, whether anything was]. A repeat is a string
- * that is an answer (or holds a long one), or a subtree equal to an answer that is itself JSON. */
-function withoutAnswers(value: JsonValue, answers: Answers): [JsonValue, boolean] {
+/** Where a value of a JSON text stands in it. */
+interface Span {
+  start: number;
+  end: number;
+  kids: Map<string, Span> | Span[] | null;
+}
+
+/** spans_of: the span of every value in `raw`, a text that already parsed as JSON; null when a key is written
+ * twice in one object (the parsed value keeps one, the text both) or the scan loses its place. */
+function spansOf(raw: string): Span | null {
+  let i = 0;
+  const ws = (): void => {
+    while (i < raw.length && " \t\n\r".includes(raw[i] as string)) i += 1;
+  };
+  const literal = (): string | null => {
+    const start = i;
+    i += 1;
+    while (i < raw.length && raw[i] !== '"') i += raw[i] === "\\" ? 2 : 1;
+    if (i >= raw.length) return null;
+    i += 1;
+    return raw.slice(start, i);
+  };
+  const value = (): Span | null => {
+    ws();
+    const start = i;
+    const ch = raw[i];
+    if (ch === '"') return literal() === null ? null : { start, end: i, kids: null };
+    if (ch === "{" || ch === "[") {
+      const map = new Map<string, Span>();
+      const list: Span[] = [];
+      const close = ch === "{" ? "}" : "]";
+      i += 1;
+      ws();
+      if (raw[i] === close) {
+        i += 1;
+        return { start, end: i, kids: ch === "{" ? map : list };
+      }
+      for (;;) {
+        ws();
+        let key: unknown = null;
+        if (ch === "{") {
+          const lit = raw[i] === '"' ? literal() : null;
+          if (lit === null) return null;
+          key = JSON.parse(lit);
+          ws();
+          if (raw[i] !== ":" || typeof key !== "string" || map.has(key)) return null;
+          i += 1;
+        }
+        const kid = value();
+        if (kid === null) return null;
+        if (ch === "{") map.set(key as string, kid);
+        else list.push(kid);
+        ws();
+        const sep = raw[i];
+        i += 1;
+        if (sep === close) return { start, end: i, kids: ch === "{" ? map : list };
+        if (sep !== ",") return null;
+      }
+    }
+    while (i < raw.length && !',]} \t\n\r'.includes(raw[i] as string)) i += 1;
+    return i > start ? { start, end: i, kids: null } : null;
+  };
+  try {
+    const top = value();
+    ws();
+    return top !== null && i === raw.length ? top : null;
+  } catch (e) {
+    if (e instanceof SyntaxError || e instanceof RangeError) return null;
+    throw e;
+  }
+}
+
+/** What a place in a file holds: the app's own reply, data (a tool's result or arguments), or nothing known. A
+ * `Pick` stands for "nothing known here, and its children are placed by this". */
+type Role = "answer" | "data" | "other";
+type Pick = (key: PyKey | number, child: JsonValue, guard: boolean) => Role | Pick;
+
+const scalarText = (v: JsonValue): string | null =>
+  v !== null && typeof v !== "string" && !Array.isArray(v) && !isDict(v) ? dumps(v, { ensureAscii: false }) : null;
+
+/** A streamed reply as scripts/_sse.ts decodes it: the joined text, each text message, the tool calls. */
+const ssePick: Pick = (key, child) => {
+  if (key === "text" || key === "partial_text") return "answer";
+  if (key === "tool_calls") return "data";
+  if (key !== "items" || !Array.isArray(child)) return "other";
+  return (_i, item) => (isDict(item) && get(item, "type") === "text" ? (k) => (k === "text" ? "answer" : "other") : "other");
+};
+
+/** A simulated transcript's packet (sim_run.ts writePacketDir): each turn's `app` is what the app said. */
+const packetPick: Pick = (key, child) => {
+  if (key !== "turns" || !Array.isArray(child)) return "other";
+  return () => (k) => (k === "app" ? "answer" : "other");
+};
+
+/** Whether any string in `value` reads as `answer` whole. */
+function holdsString(value: JsonValue, answer: string): boolean {
+  if (typeof value === "string") return normalise(value) === answer;
+  if (Array.isArray(value)) return value.some((x) => holdsString(x, answer));
+  return isDict(value) && values(value as AnyDict).some((x) => holdsString(x, answer));
+}
+
+/** response.json: the runner's `answer` key, and in `body` the reply's own text. A JSON or exec body does not say
+ * where the adapter's `<answer>` field is. A string there is read by `mask_text`; when no string of the body is
+ * the answer, the field held a number or a flag, so each such value written as the answer is taken as it. Not
+ * known, so only under `guard`. */
+function responsePick(doc: JsonValue): Pick {
+  const raw = isDict(doc) ? get(doc, "answer") : null;
+  const answer = typeof raw === "string" ? normalise(raw) : null;
+  const body = isDict(doc) ? get(doc, "body") : null;
+  const bare = answer !== null && answer !== "" && !holdsString(body, answer);
+  const plain: Pick = (_k, child, guard) => {
+    if (guard && bare && scalarText(child) === answer) return "answer";
+    return Array.isArray(child) || isDict(child) ? plain : "other";
+  };
+  return (key, child, guard) => {
+    if (key === "answer") return "answer";
+    if (key !== "body" || !isDict(child)) return "other";
+    if (isDict(get(child, "sse"))) return ssePick;
+    const turns = get(child, "turns");
+    if (typeof get(child, "conversation") === "string" && Array.isArray(turns) && turns.every((t) => isDict(t) && t.has("app"))) {
+      return packetPick;
+    }
+    return plain(key, child, guard);
+  };
+}
+
+// The keys a history entry's tool calls sit under in both presets (scripts/_history.ts PRESETS).
+const TOOL_CALL_KEYS: readonly unknown[] = ["toolCalls", "tool_calls"];
+
+/** A request: an entry whose `role` is assistant is an earlier reply (its tool calls aside), one whose `role` is
+ * tool a tool's result. An entry of a template with no `role` is not placed. */
+const requestPick: Pick = (_key, child) => {
+  if (isDict(child)) {
+    const raw = get(child, "role");
+    const role = typeof raw === "string" ? strip(raw).toLowerCase() : null;
+    if (role === "tool") return "data";
+    if (role === "assistant") return (k) => (k === "role" ? "other" : TOOL_CALL_KEYS.includes(k) ? "data" : "answer");
+  }
+  return Array.isArray(child) || isDict(child) ? requestPick : "other";
+};
+
+/** trajectory.json (normalize_trace.ts): `tool_calls` is each call's arguments and result. It keeps no model output. */
+const trajectoryPick: Pick = (key, child) => {
+  if (key === "tool_calls") return "data";
+  return key === "trajectory" && isDict(child) ? trajectoryPick : "other";
+};
+
+/** pick_for: how a file's places are told apart, by the name evalup wrote it under; null when it says nothing. */
+function pickFor(path: string, doc: JsonValue): Pick | null {
+  const name = osPath.basename(path);
+  if (name === "response.json") return responsePick(doc);
+  if (name === "request.json") return requestPick;
+  return name === "trajectory.json" ? trajectoryPick : null;
+}
+
+/** What one pass of `sift` works with. `cuts`: the spans of the file's text to replace, null once a span is lost. */
+interface Sift {
+  answers: Answers;
+  /** Also take as the reply what only reads as it: the answer's words in a string that is not placed, a subtree
+   * equal to a JSON answer. Without it, only the places known to hold the reply. */
+  guard: boolean;
+  cuts: [number, number, string][] | null;
+}
+
+/** sift: [the value with the app's own reply masked, whether anything was]. `pick` places each child; a place that
+ * is data is kept whole whatever it says, one that is the reply is masked whole, and the rest is read by its text. */
+function sift(value: JsonValue, span: Span | null, pick: Pick | null, ctx: Sift): [JsonValue, boolean] {
+  const cut = (v: JsonValue): [JsonValue, boolean] => {
+    if (span === null) ctx.cuts = null;
+    else if (ctx.cuts !== null) ctx.cuts.push([span.start, span.end, dumps(v, { ensureAscii: false })]);
+    return [v, true];
+  };
   if (typeof value === "string") {
-    const masked = maskText(value, answers);
-    return [masked, masked !== value];
+    const masked = ctx.guard ? maskText(value, ctx.answers) : value;
+    return masked === value ? [value, false] : cut(masked);
   }
-  if (Array.isArray(value) || isDict(value)) {
-    if (answers.trees.some((t) => pyEq(t, value))) return [ANSWER_MASK, true];
-    let any = false;
-    if (Array.isArray(value)) {
-      const out = value.map((x) => {
-        const [v, hit] = withoutAnswers(x, answers);
-        any = any || hit;
-        return v;
-      });
-      return [out, any];
+  const list = Array.isArray(value);
+  if (!list && !isDict(value)) return [value, false];
+  if (ctx.guard && ctx.answers.trees.some((t) => pyEq(t, value))) return cut(ANSWER_MASK);
+  let any = false;
+  const child = (key: PyKey | number, x: JsonValue): JsonValue => {
+    const kids = span === null ? null : span.kids;
+    const at = (Array.isArray(kids) ? kids[key as number] : kids instanceof Map && typeof key === "string" ? kids.get(key) : null) ?? null;
+    const role = pick === null ? "other" : pick(key, x, ctx.guard);
+    if (role === "data" || (role === "answer" && x === null)) return x;
+    if (role === "answer") {
+      any = true;
+      if (at === null) ctx.cuts = null;
+      else if (ctx.cuts !== null) ctx.cuts.push([at.start, at.end, dumps(ANSWER_MASK, { ensureAscii: false })]);
+      return ANSWER_MASK;
     }
-    const out = new PyDict<JsonValue, PyKey>();
-    for (const [k, x] of items(value as AnyDict)) {
-      const [v, hit] = withoutAnswers(x, answers);
-      any = any || hit;
-      out.set(k, v);
-    }
-    return [out as unknown as JsonValue, any];
-  }
-  return [value, false];
+    const [v, hit] = sift(x, at, role === "other" ? null : role, ctx);
+    any = any || hit;
+    return v;
+  };
+  if (list) return [value.map((x, i) => child(i, x)), any];
+  const out = new PyDict<JsonValue, PyKey>();
+  for (const [k, x] of items(value as AnyDict)) out.set(k, child(k, x));
+  return [out as unknown as JsonValue, any];
 }
 
 /** The parsed forms of a JSON value a quote may have been copied from, normalised. */
@@ -1372,18 +1594,12 @@ function jsonForms(doc: JsonValue): string[] {
 }
 
 /** views: `all` is haystacks (the file's text and, for JSON, its re-dumped form, normalised) plus the unescaped
- * form; `data` is `all` itself when the file repeats no answer. An answer file has no data. */
+ * form; `data` and `sure` are `all` itself when nothing of the file is the reply. An answer file has no data. */
 export function views(path: string, answers: Answers): Views {
-  let raw: string;
-  try {
-    raw = readTextFile(path);
-  } catch (e) {
-    if (isOsError(e)) return { all: [], data: [] };
-    if (e instanceof PyValueError && e.message !== "embedded null byte") return { all: [], data: [] };
-    throw e;
-  }
+  const raw = readOrNull(path);
+  if (raw === null) return { all: [], data: [], sure: [] };
   const all = [normalise(raw)];
-  if (osPath.basename(path) === "answer.txt") return { all, data: [] };
+  if (osPath.basename(path) === "answer.txt") return { all, data: [], sure: [] };
   let doc: JsonValue | undefined;
   if (path.endsWith(".json")) {
     try {
@@ -1393,16 +1609,36 @@ export function views(path: string, answers: Answers): Views {
     }
   }
   if (doc === undefined) {
-    // Not JSON: the text itself, an answer in it masked wherever it stands.
+    // Not JSON, so no place in it is known: the text itself, an answer in it masked wherever it stands.
     let masked = all[0] as string;
     for (const a of answers.texts) {
       masked = cpLen(a) >= MIN_CONTAINED_ANSWER ? masked.split(a).join(ANSWER_MASK) : masked.split(`"${a}"`).join(ANSWER_MASK);
     }
-    return { all, data: masked === all[0] ? all : [masked] };
+    return { all, data: masked === all[0] ? all : [masked], sure: all };
   }
   all.push(normalise(dumps(doc, { ensureAscii: false })), normalise(unescaped(doc)));
-  const [masked, any] = withoutAnswers(doc, answers);
-  return { all, data: any ? jsonForms(masked) : all };
+  const parsed = doc;
+  const spans = spansOf(raw);
+  const pick = pickFor(path, parsed);
+  const view = (guard: boolean): string[] => {
+    const ctx: Sift = { answers, guard, cuts: spans === null ? null : [] };
+    const [masked, any] = sift(parsed, spans, pick, ctx);
+    if (!any) return all;
+    const out = jsonForms(masked);
+    if (ctx.cuts !== null) {
+      // The file as it is written, each masked value replaced where it stands: a quote of data matches its own bytes.
+      let text = "";
+      let from = 0;
+      for (const [start, end, put] of ctx.cuts.sort((a, b) => a[0] - b[0])) {
+        text += raw.slice(from, start) + put;
+        from = end;
+      }
+      const n = normalise(text + raw.slice(from));
+      if (!out.includes(n)) out.push(n);
+    }
+    return out;
+  };
+  return { all, data: view(true), sure: view(false) };
 }
 
 /** A haystack indexed by code point: its UTF-16 offsets turned into code point offsets. */
@@ -1525,6 +1761,7 @@ function checkCriterion(crit: Dict, checks: Checks): [JsonValue, string | null, 
     ];
   }
   if (list === null) return ["unknown", `a ${pyStr(verdict)} with no quoted evidence`, whose, null];
+  let unplaced = false;
   for (const [i, item] of list.entries()) {
     if (!isDict(item)) return ["unknown", "an evidence item is not an object", whose, null];
     if (unquoted(item)) continue;
@@ -1544,10 +1781,15 @@ function checkCriterion(crit: Dict, checks: Checks): [JsonValue, string | null, 
     const v = checks.files.get(source) ?? views(osPath.join(checks.caseDir, source), checks.answers);
     checks.files.set(source, v);
     if (!quoteFound(quote, v.all)) return ["unknown", `quote not found in ${source}`, whose, null];
+    // #323: whose text it is goes by where the quote stands, never by what it says: found in a place that is not
+    // the reply, it is data, even word for word the answer.
     whose[i] = quote.includes(ANSWER_MASK) || !quoteFound(quote, v.data) ? "answer" : "data";
+    if (whose[i] === "answer" && !quote.includes(ANSWER_MASK) && quoteFound(quote, v.sure)) unplaced = true;
   }
-  // #323: the answer's own words, wherever they are repeated, are what the app said, never that it is right.
-  if (verdict === "pass" && checks.grounded && !whose.includes("data")) return ["unknown", SELF_EVIDENCE, whose, null];
+  // #323: the app's own reply, wherever it stands, is what the app said, never that it is right.
+  if (verdict === "pass" && checks.grounded && !whose.includes("data")) {
+    return ["unknown", unplaced ? SELF_EVIDENCE_UNPLACED : SELF_EVIDENCE, whose, null];
+  }
   return [verdict, null, whose, null];
 }
 
