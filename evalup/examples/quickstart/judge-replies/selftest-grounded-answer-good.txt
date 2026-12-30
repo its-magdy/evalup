@@ -3,7 +3,7 @@ reference scalar 412.5, names May 2026 as the period, and that is the period
 asked about. The only figure, 412.50, is the response body's value.
 
 {"schema": "evalup/judge-reply/1", "model_id": "claude-opus-5-5",
- "case_id": "selftest-grounded-answer-good", "rubric_id": "grounded-answer", "rubric_version": 1,
+ "case_id": "selftest-grounded-answer-good", "rubric_id": "grounded-answer", "rubric_version": 2,
  "criteria": [
   {"id": "states_the_amount", "verdict": "pass",
    "reasoning": "The reference scalar is 412.5; the answer states $412.50.",

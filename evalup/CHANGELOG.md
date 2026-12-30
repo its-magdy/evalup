@@ -27,6 +27,64 @@ says when a release bumps it.
 
 ### Breaking
 
+- **`judge_version` is 2** (#323): the judge pass accepted the app's own
+  answer as proof that it is right, dropped failures that had nothing to
+  quote, failed correct refusals, and calibrated on too little.
+  `scoring_version` does not move: no judged verdict is in a pass rate, a
+  gate or a baseline. Judged verdicts stay provisional.
+  - **Who has to act.** A judge pass started under an earlier release is not
+    resumed, recorded or merged (exit 2); `judge-run plan --restart` judges
+    the run again. `judge-run diff` refuses a pass of each version. A
+    calibration sidecar measured before this release calibrates nothing now:
+    label again from a new pass, with `judge_version` on each line
+    (`/evalup:analyze --label` copies it). The two measurements in
+    `simulations-measured.json` are version 1's, so a simulated-transcript
+    pass shows no flags until one is measured under version 2.
+  - **The answer is not evidence for itself.** `response.json` repeats the
+    answer, and a later turn's request carries the earlier ones. A criterion
+    tagged `grounded: true` (new, in a rubric's `criteria`) now needs, for a
+    `pass`, a quote of the app's data: one that quotes only the app's own
+    reply makes the criterion `unknown`. A `fail` may still quote the
+    answer. Whose text a quote is goes by where it stands, not by what it
+    says: the reply is `answer.txt`, `response.json`'s `answer` key, a
+    streamed body's text and each of its text messages, and a request
+    entry whose `role` is `assistant`; a tool's result or arguments (in
+    `trajectory.json`, a streamed body's `tool_calls`, a request entry
+    whose `role` is `tool`) are data even word for word the answer. **A
+    rubric says which criteria these are**: tag them, bump the rubric's
+    `version` and re-pin its cases. An untagged criterion is checked as
+    before. The quickstart's rubric is v2 for this. The limit: a run does
+    not record where a JSON or exec reply's answer field is, so in that
+    `body`, and in any other field evalup cannot place, a stretch that
+    reads as the whole answer is taken as the answer written again; a
+    `pass` quoting only that is `unknown` and says why (`judge-run.md` §4).
+    Not caught there: a field that repeats only part of the answer, or the
+    answer reworded or reformatted (an `html` copy with tags inside it, a
+    `summary`), and a number beside a string that is the answer. Those read
+    as data, and a `pass` quoting one is accepted.
+  - **A `fail` for something missing is kept.** A `fail` with no quote, and a
+    reason, was `unknown`, so the case left the failures; it is now a `fail`
+    marked `nothing_quoted`. A `pass` still needs a quote.
+  - **A quote from inside a JSON string is found** whether the judge kept
+    `\"` and `\n` or wrote the quote mark and the line break.
+  - **Refusals.** On a case with `expect_refusal: true` only the criteria
+    tagged `canary_guard` count; the others are recorded `not_counted`. A
+    rubric with none is not judged on such a case, and `plan` says so,
+    where it used to fail a correct decline.
+  - **Calibration** (`score-agreement`). `--min-labeled` counts cases: 20
+    cases labelled on 5 criteria are 20, not 100. With more than one
+    criterion, each needs a human FAIL and a human PASS and must clear the
+    TPR and TNR floors on its own labels; the output's `criteria` shows each,
+    with its counts. A failure the judge answered `unknown` on is left out
+    of a criterion's table, as before, and now blocks that criterion when it
+    caught less than the TPR floor of all its labelled failures. The sidecar
+    lists the criteria its labels are on (`criteria_labelled`), and `merge`
+    leaves a case `provisional`, naming the criterion, when one of its
+    rubric's has no label. A rubric that calibrated on pooled numbers may
+    no longer.
+  - **`rule-report`** gives, for a criterion that came back `unknown`, the
+    judge pass's own reason (`not_counted` or `check_failed`) where it said
+    "the judge said unknown". Runs judged earlier read the same way.
 - **`scoring_version` is 4**: three fixes below change verdicts (#296, #334, #310),
   and the answer, amount and argument checks accepted wrong values and
   rejected right ones (#309; the last five items of this list).

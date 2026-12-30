@@ -25,6 +25,7 @@ tests-ts/find_state.test.ts
 tests-ts/gate_and_convert.test.ts
 tests-ts/header-case.test.ts
 tests-ts/jaeger.test.ts
+tests-ts/judge_evidence.test.ts
 tests-ts/judge_run.test.ts
 tests-ts/match_values.test.ts
 tests-ts/multi_turn.test.ts

@@ -290,7 +290,7 @@ describe("TestFloors", () => {
     const [, out] = await fx.score(calibratedRows({ nFail: 15, nPass: 15, misses: 0, falseAlarms: 0 }));
     assertEqual(at(out, "status"), "uncalibrated");
     const blocking = strs(at(out, "rubrics", "billing_answer", "blocking"));
-    assertTrue(blocking.some((b) => b.includes("labelled pairs 30 < 100")));
+    assertTrue(blocking.some((b) => b.includes("labelled cases 30 < 100")));
     assertTrue(blocking.some((b) => b.includes("~100-200")));
   });
 

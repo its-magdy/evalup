@@ -277,6 +277,16 @@ describe("TestJudgedRules", () => {
     const entry = at(rules.get("grounded-only"), "judged", "cases", 0);
     assertEqual(at(entry, "state"), "unjudged");
     assertIn("quote_not_found", at(entry, "reason"));
+    // #323: what the judge pass itself writes: a failed check, and a criterion not counted on a refusal case.
+    for (const [key, why] of [["check_failed", "quote not found in answer.txt"],
+      ["not_counted", "expect_refusal: only a canary_guard criterion judges a refusal"]]) {
+      for (const crit of at(doc, "cases", 0, "criteria") as Dict[]) {
+        if (at(crit, "id") === "no_unsupported_claim") crit.set(key as string, why);
+      }
+      writeFileSync(path, dumps(doc), "utf8");
+      [, rules] = await report();
+      assertEqual(at(rules.get("grounded-only"), "judged", "cases", 0, "reason"), `criterion no_unsupported_claim: ${why}`);
+    }
     // An unjudged case passes its reason through.
     const c = at(doc, "cases", 0) as Dict;
     c.set("state", "unjudged");
@@ -895,7 +905,7 @@ describe("TestValidatorBindings", () => {
   // the top-level expect does.
   describe("a rubric pinned under every_turn", () => {
     const ID = "c-4f2a91c7";
-    const RUBRIC = "grounded-answer-v1";
+    const RUBRIC = "grounded-answer-v2";
     /** c-4f2a91c7 as a two-turn conversation: every_turn, the final turn's and the first turn's `answer`. */
     const converse = (every: Record<string, unknown>, final: Record<string, unknown>, first?: Record<string, unknown>): void => {
       const c = caseOf(ID);
@@ -1025,7 +1035,7 @@ describe("TestValidatorBindings", () => {
     assertIn("rubrics_unchecked", bareFound.map((f) => f[1]));
     bare.delete("rubrics");
     // An empty rubrics/ folder lists none of them either.
-    answerOf(PINNED).set("rubric", "grounded-answer-v1");
+    answerOf(PINNED).set("rubric", "grounded-answer-v2");
     doc.set("rubrics", []);
     [rc, found] = await pins();
     assertEqual([rc, found], [0, [["WARN", "rubric_missing", PINNED]]]);

@@ -310,7 +310,8 @@ criteria are already graded, so **copy its recorded reply and launch no
 second judge** (another launch would label a different judge's verdict).
 Pre-fill `judge_label` from each criterion's `verdict`, with `rubric_id`,
 `node_id` (the criterion id), `rubric_version` (the case's
-`graded_version`) and `judge_model_id` (`resolved_model_id`). **Record
+`graded_version`), `judge_model_id` (`resolved_model_id`) and
+`judge_version` (the file's own). **Record
 agreements too, not only disagreements**: a sample of only contested cases
 makes TPR and TNR meaningless. An `unjudged` case still carries the
 criteria that came back a checked `pass`/`fail`: label those too (only
@@ -337,7 +338,7 @@ case-level agree/disagree cannot say which criterion drifted. Per case:
 
 Do not compute the numbers yourself. Append one JSONL line per labelled node —
 `{case_id, rubric_id, node_id, label, judge_label, critique, reviewer, ts}`,
-plus `rubric_version` and `judge_model_id` when pre-filled from `judged.json`
+plus `rubric_version`, `judge_model_id` and `judge_version` when pre-filled from `judged.json`
 (annotation-ux.md §"The calibration fields") — then run
 `evalup score-agreement <annotations.jsonl> --write
 <state>/judge/calibration.json`. That sidecar is what the runner reads; a

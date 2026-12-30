@@ -62,7 +62,9 @@ only as an accepted replay. Never compare two runs' simulated sections.
   finding. The transcripts are still there to read as 2a's.
 - A conversation that ended on an approval interrupt before any
   simulator reply is matched on the judge key alone and prints its own
-  numbers (shipped for the opus judge with `goal-reached` v4, one app). Any other transcript with no simulator key is always withheld.
+  numbers (shipped for the opus judge with `goal-reached` v4, one app, under
+  judge version 1: this evalup judges under version 2 (#323), which no
+  entry covers yet, so these read `unmeasured` too). Any other transcript with no simulator key is always withheld.
 - When flags are shown, the section leads with the false-flag rate, then
   recall, and gives precision only with the prevalence it was measured at,
   "measured on N apps, not this one". Each flag is `provisional`. Quote

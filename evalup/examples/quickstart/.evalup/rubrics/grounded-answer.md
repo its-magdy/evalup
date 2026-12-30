@@ -1,10 +1,12 @@
 ---
 rubric_id: grounded-answer
-version: 1
+version: 2
 form: criteria                     # v1 run-time form; absent = the DAG form
 last_calibrated: null
 calibration_notes: >
   v1: written for the quickstart's invoice case.
+  v2: no_unsupported_claim tagged `grounded` (#323), so a pass on it needs
+  a quote of the response data, not of the answer.
 status: { calibrated: false }      # record-keeping, as today; judge-run.md SS6 decides
 
 criteria:                          # each one a yes/no question; id = the
@@ -18,6 +20,7 @@ criteria:                          # each one a yes/no question; id = the
   - id: no_unsupported_claim
     question: "Is every figure in the answer present in the app's response
                data (response.json body), with nothing added?"
+    grounded: true                 # a pass quotes the app's data, never only its answer
     rule: grounded-only            # profile.yaml's rule this criterion judges (#26)
 
 self_test:                         # judge-run.md SS3: graded before any case is

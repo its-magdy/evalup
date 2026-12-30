@@ -55,6 +55,12 @@ not is `unjudged` as a whole, before the fold):
 An observed failure settles the case, as in the runner's pass^k fold
 (contract §5.5 rule 1). `unknown` is never a pass and never a fail.
 
+On a case whose `expect.authz.expect_refusal` is true the fold is over the
+`canary_guard` criteria alone (§4, judge version 2): a correct decline
+cannot state an amount, so the other criteria's verdicts are recorded with
+`not_counted` and settle nothing. A rubric with no `canary_guard` criterion
+judges no refusal: `plan` does not select the case, and says why.
+
 ## 2. The v1 rubric form: yes/no criteria
 
 A v1 rubric is a flat list of yes/no questions, all graded in one call.
@@ -67,11 +73,13 @@ replaces `nodes:` with `criteria:`.
 ```yaml
 ---
 rubric_id: grounded-answer
-version: 1
+version: 2
 form: criteria                     # v1 run-time form; absent = the DAG form
 last_calibrated: null
 calibration_notes: >
   v1: written for the quickstart's invoice case.
+  v2: no_unsupported_claim tagged `grounded` (#323), so a pass on it needs
+  a quote of the response data, not of the answer.
 status: { calibrated: false }      # record-keeping, as today; §6 decides
 
 criteria:                          # each one a yes/no question; id = the
@@ -85,6 +93,7 @@ criteria:                          # each one a yes/no question; id = the
   - id: no_unsupported_claim
     question: "Is every figure in the answer present in the app's response
                data (response.json body), with nothing added?"
+    grounded: true                 # a pass quotes the app's data (§4)
 
 self_test:                         # §3: graded before any case is
   good:
@@ -114,7 +123,11 @@ Rules the code PR's linter (`validate_cases.ts`, rubric files) enforces:
   split"), and the linter cannot tell, so `generate` and the doc say it.
 - `canary_guard` keeps its meaning: a criterion marked `canary_guard: true`
   is judged under `agents/judge.md` rule 6 when the case's
-  `expect.authz.expect_refusal` is true.
+  `expect.authz.expect_refusal` is true, and on such a case it is the only
+  kind that counts (§1).
+- `grounded: true` marks a criterion that asks whether the answer is backed
+  by the app's data. The linter cannot tell which criteria those are, so
+  the author says; without it §4's self-evidence check does not apply.
 
 ## 3. The grader self-test (#29 item 1)
 
@@ -176,7 +189,7 @@ writes `"unknown"` (§7).
 ```json
 {"schema": "evalup/judge-reply/1",
  "model_id": "claude-opus-5-5",
- "case_id": "c-4f2a91c7", "rubric_id": "grounded-answer", "rubric_version": 1,
+ "case_id": "c-4f2a91c7", "rubric_id": "grounded-answer", "rubric_version": 2,
  "criteria": [
    {"id": "states_the_amount", "verdict": "pass",
     "reasoning": "The reference scalar is 412.5; the answer states $412.50.",
@@ -204,6 +217,75 @@ turns that criterion into `unknown` with the check's name as its reason:
   matches when its pieces appear in order. This is the deterministic half
   of "evidence-citing": a quote the judge invented, or the calling skill
   altered while recording it, fails here.
+
+Judge version 2 (#323) changed four of these checks:
+
+- **The answer is not evidence that it is right.** Whose text a quote is
+  goes by **where it stands in the file**, never by what it says. Each
+  quote is recorded with `text_of`: `answer` when every place it is found
+  in is the app's own reply, `data` when at least one is not. A `pass` on a
+  `grounded` criterion needs at least one `data` quote, or it is `unknown`.
+  A `fail` may quote the answer, and so may a criterion that is not
+  `grounded`. Not on an `expect_refusal` case, whose pass quotes the
+  decline. The places, in the files evalup writes:
+
+  | File | The app's own reply | Data, whatever it says |
+  |---|---|---|
+  | `answer.txt`, a turn's `answer.txt` | all of it | nothing |
+  | `response.json` | the `answer` key; in a streamed body (one with `sse`), `text`, `partial_text` and each text message in `items`; in a simulated transcript's packet, each turn's `app` | a streamed body's `tool_calls`: arguments and results |
+  | `request.json`, a turn's `request.json` | an entry whose `role` is `assistant`, its `toolCalls` / `tool_calls` aside | an entry whose `role` is `tool`; an assistant entry's `toolCalls` / `tool_calls` |
+  | `trajectory.json` | nothing: under every `traces.source` it keeps no model output | `tool_calls`: each call's `args` and `result` |
+
+  So a tool's result is data even when it is word for word the answer, or
+  holds it; and one text message of a streamed reply is the answer though
+  it is only part of `answer.txt`.
+
+  **Every other value is not placed**: the `body` of a JSON or exec reply
+  (the run does not record where the adapter's `<answer>` field is), a
+  history entry of a template with no `role`, any other field. Such a
+  value is data unless it reads as the reply: a stretch of a string that
+  reads as a whole answer of the case or as one text message of a streamed
+  reply (of 20 characters or more wherever it stands, a shorter one only
+  with no letter or digit right beside it); a subtree equal to an answer
+  that is a JSON object or list; and, when no string of the body is the
+  answer, a number or flag there written as the answer. Evalup cannot tell
+  a second copy of the reply from data there, so that stretch is taken as
+  the reply written again, and a `pass` that quotes only it is `unknown`,
+  its reason saying "in a field that evalup cannot tell from the answer
+  written again". A quote that runs from the reply into data is the
+  reply's. A file that does not parse as JSON has no places: an answer in
+  it is masked by its text (a short one only as a whole quoted string).
+
+  What this rule does not decide rightly, both ways, in a value that is
+  not placed:
+
+  - **Taken as the reply though it may be data** (`unknown`, never a wrong
+    `pass`): a field that holds the whole answer word for word (a source
+    document the answer copied, a data field equal to the answer, a short
+    answer standing as a word in a note). The same text in a tool's result
+    is data.
+  - **Taken as data though it is the reply** (a `pass` quoting it is
+    accepted): a field that repeats only **part** of the answer, or the
+    answer **reworded or reformatted**, so that the answer's text is not in
+    it whole: an `html` copy with tags inside the sentence, a `summary`, a
+    plain copy of a Markdown answer. An `html` copy is caught only when it
+    wraps the answer's unbroken text. And a number: when some string of
+    the body is the answer, every number there is data, so in
+    `{"total": 999.5, "total_text": "999.5"}` with the answer `999.5` a
+    quote of `"total": 999.5` is `data`, whichever of the two the adapter's
+    `<answer>` field was.
+- **A `fail` may have nothing to quote.** An answer that leaves something
+  out has no span to cite. A `fail` whose `evidence` is empty, absent, or
+  holds only items with no quote survives when its `reasoning` says
+  something, marked `nothing_quoted: true`. A `pass` still needs a quote,
+  and a `fail` whose quote is not found is still `unknown`.
+- **A quote from inside a JSON string is found as it reads.** The file is
+  also searched with every string unescaped, so `He said "hi"` matches a
+  file that writes `He said \"hi\"`, and a line break matches `\n`. The
+  file's own text, escapes kept, still matches.
+- **On an `expect_refusal` case** a criterion without `canary_guard` is
+  recorded `unknown` with `not_counted` and its `judge_verdict`, unchecked
+  (§1).
 
 The skill hands the reply to the script verbatim; the script decides. The
 skill never edits a verdict or composes one.
@@ -268,18 +350,18 @@ reports/<run-id>/
 
 ```jsonc
 {"schema": "evalup/judged/1",
- "judge_version": 1,                       // _common.JUDGE_VERSION: this pass's own rules (§7)
+ "judge_version": 2,                       // _common.JUDGE_VERSION: this pass's own rules (§7)
  "run_id": "smoke-20261121T101500Z",
  "judge": {"requested_model": "opus",      // the alias the skill launched with
            "resolved_model_id": "claude-opus-5-5",   // §7
            "same_family": "yes"},          // yes | no | unknown (§12)
- "rubrics": {"grounded-answer": {"version": 1, "sha256": "…", "form": "criteria",
+ "rubrics": {"grounded-answer": {"version": 2, "sha256": "…", "form": "criteria",
                                   "self_test": "pass"}},
  "calibration": {"sidecar": "judge/calibration.json", "sha256": "…"},   // or null
  "cases": [{"case_id": "c-4f2a91c7", "rubric_id": "grounded-answer",
-            "pinned_version": 1, "graded_version": 1,
+            "pinned_version": 2, "graded_version": 2,
             "state": "provisional", "verdict": "pass",
-            "not_calibrated_because": "no calibration for grounded-answer v1 on claude-opus-5-5",
+            "not_calibrated_because": "no calibration for grounded-answer v2 on claude-opus-5-5",
             "criteria": [ /* the checked reply's criteria */ ]}],
  "summary": {"selected": 1, "unjudged": 0, "provisional": 1, "calibrated": 0,
              "by_verdict": {"provisional": {"pass": 1, "fail": 0},
@@ -302,7 +384,9 @@ that fails is written as `not_calibrated_because`:
    `evalup/judge-calibration/2` (below); a `/1` sidecar has no rubric
    version or model id, so it backs nothing at run time;
 2. it holds a `calibrated` entry for this rubric id **and** this rubric's
-   file `version` **and** `judged.json`'s `resolved_model_id`;
+   file `version` **and** `judged.json`'s `resolved_model_id`, measured
+   under this `judge_version` (an entry that names none was measured under
+   version 1);
 3. the case's `pinned_version` (its `-v<N>`) equals its `graded_version`,
    the file's `version` (a stale pin is judged on the file's current
    version, but cannot be calibrated);
@@ -321,7 +405,23 @@ sidecar could never hold both. Each `(rubric_id, rubric_version,
 judge_model_id)` group is scored with the existing floors (TPR and TNR ≥
 0.90, κ ≥ 0.60, ≥ 100 pairs, ≥ 10 per class). The label flow copies both
 fields from `judged.json` — `graded_version`, never the pin — when it
-pairs a human label with a judged verdict (§13). Rows without them are
+pairs a human label with a judged verdict (§13), and `judge_version` with
+them: it joins both keys too, and a row with the other two and no
+`judge_version` is version 1's. Since #323 the size floor counts **cases**
+(20 cases labelled on 5 criteria are 20, not 100), and a group with more
+than one criterion is calibrated only when each criterion, on its own
+labels, has a case of each class (one is enough: `--min-per-class` is the
+group's floor, not a criterion's) and clears the TPR and TNR floors; the
+block's `criteria` holds each one's table, with its `human_fail` and
+`human_pass` counts. A criterion's table leaves out a judge `unknown`, as
+the group's does, but a failure the judge gave no verdict on was not
+caught: when a criterion caught fewer than the TPR floor of **all** the
+cases the human called FAIL, `unknown` ones included, it blocks, named
+with the counts (`judge_unknown_on_fail`). Each group lists the criteria
+its labels are on (`criteria_labelled`), and `merge` compares that with
+the rubric: a criterion with no label was never measured, so the case
+stays `provisional`, `not_calibrated_because` naming it. Labels that name
+no criterion are one unit: they cover a one-criterion rubric and no other. Rows without them are
 counted as today and calibrate nothing at run time. `/2` keeps the
 top-level `status` and `rubrics_measured` the runner's
 `check_judge_calibration` already reads, so `/1` and `/2` both serve it; it
@@ -369,6 +469,14 @@ silently.
 verdict means, by the same discipline as `SCORING_VERSION`
 (`CONTRIBUTING.md`). It is a separate number because the runner's verdicts
 do not move when the judge's rules do.
+
+**Version 2 (#323)** is §4's four checks, §1's refusal fold and §6's
+judge-version condition. Nothing of version 1 is mixed with it: `diff`
+refuses the pair, a calibration measured under version 1 backs no
+version 2 verdict, a simulated-transcript measurement recorded under
+version 1 matches no version 2 pass (§20), and `record`, `merge` and
+`plan --resume` refuse a `plan.json` another version planned (exit 2);
+`plan --restart` plans a new pass.
 
 ## 8. The walls: no judged verdict reaches a decision in v1
 
@@ -521,9 +629,10 @@ a judged verdict carries into a label.
 The quickstart's `profile.yaml` lists `grounded-only` as the rule that
 "needs a judge". The code PR closes that row:
 
-- `.evalup/rubrics/grounded-answer.md`: §2's file, verbatim.
+- `.evalup/rubrics/grounded-answer.md`: §2's file, plus `rule: grounded-only`
+  on `no_unsupported_claim` (#26).
 - `c-4f2a91c7` (the invoices happy case) gains
-  `expect.answer.rubric: grounded-answer-v1`. It keeps its scripted layers,
+  `expect.answer.rubric: grounded-answer-v2`. It keeps its scripted layers,
   which pass, so it is selected by default. Its `gating` and its runner
   verdict do not change: the runner's `judged` row reads
   `unjudged (mode: smoke)` as it would for any smoke run.
@@ -613,6 +722,15 @@ From #23, plus the ones this design's walls owe:
 13. **Live, by hand, once:** the quickstart headless in one turn shows a
     provisional verdict with a quote. Recorded in CHANGELOG; #27 repeats it
     on a real app with a calibration.
+
+14. **Judge version 2 (#323), `tests-ts/judge_evidence.test.ts`:** a `pass`
+    on a `grounded` criterion quoting the answer from each place it is
+    repeated is `unknown`, and one quoting a tool result that the answer
+    also words is a `pass`; a `fail` with nothing to quote stays `fail`;
+    each JSON escape is found as read and as written; a refusal case
+    counts its `canary_guard` criteria alone; calibration counts cases
+    and blocks on one criterion; a version 1 plan, sidecar and
+    simulated-transcript measurement are refused or unmatched.
 
 ## 17. Open questions for the owner
 
@@ -740,8 +858,10 @@ unless the owner says otherwise.
 packets `sim-run packets` built from a run's simulated transcripts
 ([multi-turn-phase2b.md](multi-turn-phase2b.md) §2–§3). It edits none of
 §1 (the fold), §4 (the call and its checks) or §6 (calibration), so
-`JUDGE_VERSION` did not move; the `goal-reached` rubric adds a judge key
-(§7) instead. What differs:
+`JUDGE_VERSION` did not move for it; the `goal-reached` rubric adds a judge
+key (§7) instead. Version 2's checks apply to a packet pass as to any, so
+the entries `simulations-measured.json` holds, all measured under version
+1, license no flag of a version 2 pass until one is measured. What differs:
 
 - **Input kind.** A packet directory has the files a case directory has,
   laid out as a rubric self-test is (§3): `response.json`'s `body` is the

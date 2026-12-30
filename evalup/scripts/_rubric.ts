@@ -18,7 +18,7 @@ export const RUBRIC_ID_RE = compile(String.raw`[a-z0-9]+(-[a-z0-9]+)*`);
 export const CRITERION_ID_RE = compile(String.raw`[a-z][a-z0-9_]*`);
 export const CRITERIA_FORM = "criteria";
 export const MAX_CRITERIA = 12;
-export const CRITERION_KEYS = ["id", "question", "reference_guided", "canary_guard", "rule"] as const;
+export const CRITERION_KEYS = ["id", "question", "reference_guided", "canary_guard", "grounded", "rule"] as const;
 // A criterion's `rule:` names the profile.yaml business_rules id it judges (#26).
 export const RULE_ID_RE = compile(String.raw`\S+`);
 export const SELF_TEST_KEYS = ["user", "answer", "response", "reference", "fails"] as const;
@@ -120,7 +120,7 @@ export function rubricFindings(front: unknown, fileStem: string | null = null): 
     if (typeof question !== "string" || !strip(question)) {
       err("rubric_criterion", `${where}.question must be a non-empty ` + "yes/no question");
     }
-    for (const flag of ["reference_guided", "canary_guard"]) {
+    for (const flag of ["reference_guided", "canary_guard", "grounded"]) {
       if (c.has(flag) && typeof c.get(flag) !== "boolean") {
         err("rubric_criterion", `${where}.${flag} must be true or ` + "false");
       }

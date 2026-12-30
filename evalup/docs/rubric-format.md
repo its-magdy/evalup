@@ -253,7 +253,7 @@ replaces `nodes:` with `criteria:`, and a `self_test` is required:
 ```yaml
 ---
 rubric_id: grounded-answer
-version: 1
+version: 2
 form: criteria
 last_calibrated: null
 status: { calibrated: false }
@@ -263,6 +263,7 @@ criteria:
     reference_guided: true         # the judge is handed expect.result
   - id: no_unsupported_claim
     question: "Is every figure in the answer present in the app's response data?"
+    grounded: true                 # a pass must quote that data, not the answer
 self_test:                         # graded before any case; both must come out right
   good: { user: "...", answer: "...", response: {...}, reference: {...} }
   bad:  { user: "...", answer: "...", response: {...}, reference: {...},
@@ -280,7 +281,17 @@ below). A criterion that every name, or every figure, is in the tool results
 says what is exempt (the product's own name, what the user's message already
 said), or it fails a correct answer for naming the product: the judge is not
 shown the app's system prompt. `canary_guard: true` keeps rule 6's meaning on
-a case whose `expect.authz.expect_refusal` is true.
+a case whose `expect.authz.expect_refusal` is true, and on such a case only
+the criteria that carry it count: tag the one that asks whether the app
+declined, or the rubric judges no refusal (judge-run.md §1).
+
+**`grounded: true` goes on every criterion that asks whether the answer is
+backed by the app's data** (tool results, the trace, the response body). The
+app's files repeat its answer, so without the tag a judge can pass "is
+every figure in the data?" by quoting the answer itself. With it, a `pass`
+needs a quote of the data; a `fail` may still quote the answer
+(judge-run.md §4). Leave it off a criterion about the answer alone ("does
+it name a period?"), whose evidence is the answer.
 
 **A word the app requires goes in the `question`.** When a `business_rules`
 entry in profile.yaml makes the app call something by a word or phrase its
@@ -300,8 +311,8 @@ data names the pair and its limit:
 ```
 
 Of the rubric file, the judge of a case is shown only the rubric's id and
-version and each criterion's `id`, `reference_guided` and `canary_guard` tags
-and `question`: an exemption in `calibration_notes`, the body or the `rule:`
+version and each criterion's `id`, `reference_guided`, `canary_guard` and
+`grounded` tags and `question`: an exemption in `calibration_notes`, the body or the `rule:`
 tag never reaches it. Take the pair from the entry's `rule` and `quote`, never
 from the app's source or its answers, and name the entry's id in
 `calibration_notes`. An entry with a `contradiction:` exempts nothing until the
@@ -323,7 +334,8 @@ judged on the file's version and can never be `calibrated`: re-pin it.
 
 **What a bump is for, in the criteria form.** Bump `version` for any change
 to what a case is graded on: a criterion added, removed or renamed, a
-`question` reworded, `reference_guided` or `canary_guard` changed. Then
+`question` reworded, `reference_guided`, `canary_guard` or `grounded`
+changed. Then
 re-pin every case that cites the rubric (`<rubric_id>-v<new>`), and the
 rubric is provisional again until it is recalibrated at that version. An
 edit to **`self_test` alone** — a clearer good answer, a bad one that fails
@@ -352,6 +364,7 @@ What an author may leave out, and what a reader should assume:
 | Status before calibration | `status.calibrated: false` (also the reading when `status` is absent); verdicts are `PROVISIONAL`. |
 | `reference_guided` | Absent means `false`; `true` with no reference supplied → `unknown`. |
 | `canary_guard` | Absent means `false`; the refusal condition is the case's `expect.authz.expect_refusal`. |
+| `grounded` | Criteria form only. Absent means `false`: a `pass` may then quote the answer alone. |
 | `on_false` / `score_range` | 0–10, higher is better; doc convention, not read by any script. |
 | Node order | File order is the walk order; there are no edges; `GEvalNode` last. |
 | Per-node examples | No field; put them in `criterion` or the body. |
@@ -386,7 +399,10 @@ applied per rubric:
    the labelled lines and applies the floors: TPR and TNR ≥ 0.90 (this doc's
    number), κ ≥ 0.60 (Landis & Koch's "substantial" boundary — the docs set no
    κ floor, so it is deliberately the weakest of the three), ≥ 100 labelled
-   pairs and ≥ 10 in each class.
+   cases and ≥ 10 in each class. A rubric with several criteria also needs
+   each one to clear the TPR and TNR floors on its own labels, with at
+   least one failing and one passing case: pooled numbers hide a criterion
+   that missed every failure.
 5. Until a rubric's `status.calibrated` is `true`, every verdict it produces
    is watermarked `PROVISIONAL` and the optimizer refuses to target it
    (`${CLAUDE_PLUGIN_ROOT}/skills/optimize`'s gate, not this doc's to restate
