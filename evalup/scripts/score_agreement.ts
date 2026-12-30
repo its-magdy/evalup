@@ -340,10 +340,18 @@ export function scoreGroup(rows: readonly Pair[], opts: Opts): Dict {
       const [ctp, cfn, cfp, ctn] = matrixOf(own.filter((r) => r.judge !== "unknown"));
       const ctpr = ctp + cfn ? roundF(trueDiv(ctp, ctp + cfn), 4) : null;
       const ctnr = cfp + ctn ? roundF(trueDiv(ctn, cfp + ctn), 4) : null;
+      const fails = own.filter((r) => r.human === "fail").length;
+      const unsaid = fails - (ctp + cfn); // failures the judge gave no verdict on
       if (ctpr === null) {
         reasons.push(`criterion ${name}: no case the human called FAIL where the judge gave a verdict, so its tpr is unmeasured`);
       } else if (toNumber(ctpr) < tprFloor) {
         reasons.push(`criterion ${name}: tpr ${pyStr(ctpr)} < ${pyStr(opts.tpr_floor)} (it caught ${ctp} of ${ctp + cfn} failures)`);
+      } else if (unsaid > 0 && toNumber(trueDiv(ctp, fails)) < tprFloor) {
+        // The table leaves an `unknown` out, as everywhere in this file; a failure it was given on was still not caught.
+        reasons.push(
+          `criterion ${name}: it caught ${ctp} of the ${fails} cases the human called FAIL, under ${pyStr(opts.tpr_floor)}: ` +
+            `the judge gave no verdict on ${unsaid} of them, which its tpr ${pyStr(ctpr)} leaves out`,
+        );
       }
       if (ctnr === null) {
         reasons.push(`criterion ${name}: no case the human called PASS where the judge gave a verdict, so its tnr is unmeasured`);
@@ -354,8 +362,11 @@ export function scoreGroup(rows: readonly Pair[], opts: Opts): Dict {
         name,
         pyDict<JsonValue>({
           labelled_pairs: ctp + cfn + cfp + ctn,
+          human_fail: fails,
+          human_pass: own.filter((r) => r.human === "pass").length,
           matrix: pyDict<JsonValue>({ tp: ctp, fn: cfn, fp: cfp, tn: ctn }),
           judge_unknown: own.length - (ctp + cfn + cfp + ctn),
+          judge_unknown_on_fail: unsaid,
           tpr: ctpr,
           tnr: ctnr,
         }),
@@ -409,6 +420,9 @@ export function scoreGroup(rows: readonly Pair[], opts: Opts): Dict {
     notes,
   });
   if (criteria.size > 0) out.set("criteria", criteria);
+  // The criteria these labels are on, for `judge-run merge`: it knows the rubric's, and one that is not here was
+  // never measured. Labels that name no criterion are one unit and name none.
+  out.set("criteria_labelled", sortedStrs(nodes.filter((x): x is string => x !== null)));
   return out;
 }
 
@@ -434,7 +448,7 @@ export function sidecar(out: Dict): Dict {
   const groupList: Dict[] = [];
   for (const [name, block] of rubrics) {
     const g = new PyDict<JsonValue>(groups.get(name) as Dict);
-    for (const k of ["calibrated", "labelled_pairs", "labelled_cases", "tpr", "tnr", "kappa", "blocking"]) g.set(k, block.get(k) as JsonValue);
+    for (const k of ["calibrated", "labelled_pairs", "labelled_cases", "tpr", "tnr", "kappa", "blocking", "criteria_labelled"]) g.set(k, block.get(k) as JsonValue);
     groupList.push(g);
   }
   return pyDict<JsonValue>({

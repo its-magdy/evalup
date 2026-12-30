@@ -646,8 +646,9 @@ describe("judge version 2 is never mixed with version 1", () => {
       }
       const [rc, out] = await script("judge_run.ts", "plan", fx.runDir, "--rubrics", join(fx.tmp, "rubrics.json"));
       expect(rc).toBe(2);
-      expect(at(out, "error")).toContain(`planned under judge version ${old === null ? "None" : old}; this evalup judges ` +
-        "under judge version 2, so --resume cannot continue it");
+      // What is held and what is taken, and no next step (#288).
+      expect(at(out, "error")).toBe(`refused: ${path} holds a pass planned under judge version ${old === null ? "None" : old}, ` +
+        "with replies; this evalup plans, records and merges under judge version 2 only");
     }
     await fx.plan(["--restart"]);
     expect(at(fx.planDoc(), "judge_version")).toBe(2);
@@ -658,7 +659,7 @@ describe("judge version 2 is never mixed with version 1", () => {
       const path = join(fx.tmp, "calibration.json");
       writeFileSync(path, dumps(pd({ schema: "evalup/judge-calibration/2", status: "calibrated", rubrics_measured: [RID],
         groups: [{ rubric_id: RID, rubric_version: VERSION, judge_model_id: MODEL, calibrated: true, tpr: 0.93, tnr: 0.95,
-          kappa: 0.8, labelled_pairs: 120, ...group }] })));
+          kappa: 0.8, labelled_pairs: 120, criteria_labelled: [...CRITERIA].sort(), ...group }] })));
       return path;
     };
     await planned(fx, RIGHT);
@@ -672,6 +673,11 @@ describe("judge version 2 is never mixed with version 1", () => {
       [{ judge_version: 2.0 }, "calibrated", undefined],
       [{ judge_version: "2" }, "provisional", `${none} under judge version 2 (the sidecar's is under judge version 2)`],
       [{ judge_version: 2, judge_model_id: "claude-sonnet-5-5" }, "provisional", none],
+      // A criterion of the rubric that no label is on was never measured: named, and not calibrated.
+      [{ judge_version: 2, criteria_labelled: CRITERIA.filter((c) => c !== GROUNDED) }, "provisional",
+        `${none}: the sidecar's labels are on no case of criterion ${GROUNDED}`],
+      [{ judge_version: 2, criteria_labelled: [] }, "provisional", `${none}: the sidecar's labels are on no case of criteria ${CRITERIA.join(", ")}`],
+      [{ judge_version: 2, criteria_labelled: null }, "provisional", `${none}: the sidecar's labels are on no case of criteria ${CRITERIA.join(", ")}`],
     ] as [Record<string, unknown>, string, string | undefined][]) {
       const c = fx.judgedCase(await fx.merge("--calibration", sidecar(group)), "c-1");
       expect([group, at(c, "state"), c.get("not_calibrated_because")]).toEqual([group, state, why]);
@@ -739,6 +745,31 @@ describe("calibration counts cases, and holds each criterion to the floors", () 
       "criterion period: no case the human called FAIL where the judge gave a verdict, so its tpr is unmeasured",
       "criterion tone: no case the human called PASS where the judge gave a verdict, so its tnr is unmeasured",
     ]);
+  });
+
+  test("a failure the judge gave no verdict on is a failure the criterion did not catch", async () => {
+    // b: 10 known failures, the judge unknown on 9 and right on 1, so its table reads tpr 1.0.
+    const b = criterion("b", 120, 10).map((l, i) => (i >= 1 && i < 10 ? { ...l, judge_label: "unknown" } : l));
+    const [, out, side] = await score([...criterion("a", 120, 20), ...b]);
+    const block = at(out, "rubrics", "billing") as Dict;
+    expect(at(block, "calibrated")).toBe(false);
+    expect(at(block, "blocking")).toEqual(["criterion b: it caught 1 of the 10 cases the human called FAIL, under 0.9: " +
+      "the judge gave no verdict on 9 of them, which its tpr 1.0 leaves out"]);
+    const own = at(block, "criteria", "b") as Dict;
+    expect([at(own, "human_fail"), at(own, "human_pass"), at(own, "judge_unknown_on_fail"), at(own, "tpr")].map(String))
+      .toEqual(["10", "110", "9", "1.0"]);
+    expect(at(side, "status")).toBe("uncalibrated");
+    // One unknown among 20 failures, 19 caught: 0.95 clears the floor, and nothing blocks.
+    const few = criterion("b", 120, 20).map((l, i) => (i === 0 ? { ...l, judge_label: "unknown" } : l));
+    const [, fine] = await score([...criterion("a", 120, 20), ...few]);
+    expect(at(fine, "rubrics", "billing", "blocking")).toEqual([]);
+  });
+
+  test("the sidecar names the criteria its labels are on, so merge can tell one that has none", async () => {
+    const [, , side] = await score([...criterion("b", 120, 20), ...criterion("a", 120, 20)]);
+    expect(at((at(side, "groups") as Dict[])[0], "criteria_labelled")).toEqual(["a", "b"]);
+    const [, , one] = await score(criterion("a", 120, 20).map(({ node_id: _n, ...l }) => l));
+    expect(at((at(one, "groups") as Dict[])[0], "criteria_labelled")).toEqual([]);
   });
 
   test("a criterion's false alarms block on its own tnr", async () => {

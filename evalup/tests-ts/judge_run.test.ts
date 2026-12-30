@@ -627,7 +627,7 @@ describe("TestCalibrated", () => {
 
   const sidecar = (group: Record<string, unknown> = {}): string => {
     const g = pd({ rubric_id: RID, rubric_version: 2, judge_model_id: MODEL, judge_version: JUDGE_VERSION, calibrated: true,
-      tpr: 0.93, tnr: 0.95, kappa: 0.8, labelled_pairs: 120 });
+      tpr: 0.93, tnr: 0.95, kappa: 0.8, labelled_pairs: 120, criteria_labelled: [...CRITERIA].sort() });
     for (const [k, v] of Object.entries(group)) g.set(k, v);
     const path = join(fx.tmp, "calibration.json");
     writeFileSync(path, dumps(pd({ schema: "evalup/judge-calibration/2", status: "calibrated",

@@ -828,10 +828,10 @@ function cmdPlan(a: Args): void {
       // No plan that reads: the message below stands.
     }
     if (isDict(old) && pyEq(get(old, "schema"), PLAN_SCHEMA) && !pyEq(get(old, "judge_version"), JUDGE_VERSION)) {
+      // Held and taken, as load_plan says it: no next step (#288).
       die(
-        `${jdir} holds a judge pass with replies, planned under judge version ` +
-          `${pyStr(get(old, "judge_version"))}; this evalup judges under judge version ${JUDGE_VERSION}, so ` +
-          "--resume cannot continue it: --restart discards it and plans a new one",
+        `refused: ${planPath} holds a pass planned under judge version ${pyStr(get(old, "judge_version"))}, with ` +
+          `replies; this evalup plans, records and merges under judge version ${JUDGE_VERSION} only`,
       );
     }
     die(
@@ -2303,6 +2303,18 @@ function cmdMerge(a: Args): void {
         // Held: a measurement of another judge version's verdicts. Taken: one of this version's.
         if (group === null && other !== null) {
           why += ` under judge version ${JUDGE_VERSION} (the sidecar's is under judge version ${pyStr(other)})`;
+        }
+      } else {
+        // #323: a criterion nobody labelled was never measured, whatever the others scored. Labels that name no
+        // criterion are one unit, which is the whole of a one-criterion rubric and of no other.
+        const ids = iterate(dget(dget(planRubrics, rid as PyKey), "criteria") ?? []).map((x) => pyStr(dget(x, "id")));
+        const named = get(group, "criteria_labelled");
+        const labelled = Array.isArray(named) ? named : [];
+        const missing = ids.length === 1 && labelled.length === 0 ? [] : ids.filter((id) => !labelled.includes(id));
+        if (missing.length > 0) {
+          why =
+            `no calibration for ${pyStr(rid)} v${pyStr(version)} on ${pyStr(resolved)}: the sidecar's labels are on ` +
+            `no case of ${missing.length === 1 ? "criterion" : "criteria"} ${missing.join(", ")}`;
         }
       }
     }
