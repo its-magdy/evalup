@@ -249,15 +249,31 @@ Judge version 2 (#323) changed four of these checks:
   with no letter or digit right beside it); a subtree equal to an answer
   that is a JSON object or list; and, when no string of the body is the
   answer, a number or flag there written as the answer. Evalup cannot tell
-  an echo (an `html` copy of the reply) from data there, so that stretch
-  is taken as the reply written again, and a `pass` that quotes only it is
-  `unknown`, its reason saying "in a field that evalup cannot tell from
-  the answer written again". The cost: in a JSON or exec body, a field
-  that holds the whole answer word for word does not support it, where the
-  same text in a tool's result does. A quote that runs from the reply into
-  data is the reply's. A file that does not parse as JSON has no places:
-  an answer in it is masked by its text (a short one only as a whole
-  quoted string).
+  a second copy of the reply from data there, so that stretch is taken as
+  the reply written again, and a `pass` that quotes only it is `unknown`,
+  its reason saying "in a field that evalup cannot tell from the answer
+  written again". A quote that runs from the reply into data is the
+  reply's. A file that does not parse as JSON has no places: an answer in
+  it is masked by its text (a short one only as a whole quoted string).
+
+  What this rule does not decide rightly, both ways, in a value that is
+  not placed:
+
+  - **Taken as the reply though it may be data** (`unknown`, never a wrong
+    `pass`): a field that holds the whole answer word for word (a source
+    document the answer copied, a data field equal to the answer, a short
+    answer standing as a word in a note). The same text in a tool's result
+    is data.
+  - **Taken as data though it is the reply** (a `pass` quoting it is
+    accepted): a field that repeats only **part** of the answer, or the
+    answer **reworded or reformatted**, so that the answer's text is not in
+    it whole: an `html` copy with tags inside the sentence, a `summary`, a
+    plain copy of a Markdown answer. An `html` copy is caught only when it
+    wraps the answer's unbroken text. And a number: when some string of
+    the body is the answer, every number there is data, so in
+    `{"total": 999.5, "total_text": "999.5"}` with the answer `999.5` a
+    quote of `"total": 999.5` is `data`, whichever of the two the adapter's
+    `<answer>` field was.
 - **A `fail` may have nothing to quote.** An answer that leaves something
   out has no span to cite. A `fail` whose `evidence` is empty, absent, or
   holds only items with no quote survives when its `reasoning` says

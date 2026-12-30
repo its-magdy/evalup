@@ -298,6 +298,27 @@ describe("self-evidence: the app's own answer is not evidence that it is right",
     expect(at(sku, "verdict")).toBe("pass");
   });
 
+  test("KNOWN LIMIT, not a wanted result (judge-run.md SS4): in a JSON body, part of the answer or a reworded copy reads as data", async () => {
+    // These passes are wrong: the quoted field is the reply again. No text rule can tell, and the run does not say
+    // where the answer field is. Pinned so the docs and the code cannot part silently; a fix changes this test.
+    const dir = await planned(fx, WRONG);
+    writeFileSync(join(dir, "response.json"), response(WRONG, { html: `<p>You spent <b>$999.00</b> ${PHRASE}.</p>`,
+      summary: "Spent $999.00 in May", first_half: "You spent $999.00" }));
+    for (const text of ["<b>$999.00</b>", "Spent $999.00 in May", '"first_half": "You spent $999.00"']) {
+      const got = row(await rows(fx, reply({ [GROUNDED]: quote("response.json", text) })), GROUNDED);
+      expect([text, at(got, "verdict"), (at(got, "evidence") as Dict[])[0]?.get("text_of")]).toEqual([text, "pass", "data"]);
+    }
+    // A number beside a string that is the answer is data, whichever of the two the adapter's answer field was.
+    writeFileSync(join(dir, "answer.txt"), "999.5");
+    writeFileSync(join(dir, "response.json"), dumps(pd({ case_id: "c-1", status: 200, body: { total: 999.5, total_text: "999.5" },
+      answer: "999.5" })));
+    const over = Object.fromEntries(CRITERIA.map((id) => [id, quote("answer.txt", "999.5")]));
+    const number = row(await rows(fx, reply({ ...over, [GROUNDED]: quote("response.json", '"total": 999.5') })), GROUNDED);
+    expect([at(number, "verdict"), (at(number, "evidence") as Dict[])[0]?.get("text_of")]).toEqual(["pass", "data"]);
+    const text = row(await rows(fx, reply({ ...over, [GROUNDED]: quote("response.json", '"total_text": "999.5"') })), GROUNDED);
+    expect(at(text, "check_failed")).toContain(UNPLACED);
+  });
+
   test("a quote of data is found in the file as it is written, beside a masked answer", async () => {
     const dir = await planned(fx, WRONG);
     writeFileSync(join(dir, "response.json"), JSON.stringify({ body: { reply: WRONG, data: { value: 412.5, path: "a/b" } },

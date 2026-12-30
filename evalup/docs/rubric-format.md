@@ -253,7 +253,7 @@ replaces `nodes:` with `criteria:`, and a `self_test` is required:
 ```yaml
 ---
 rubric_id: grounded-answer
-version: 1
+version: 2
 form: criteria
 last_calibrated: null
 status: { calibrated: false }

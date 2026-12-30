@@ -58,6 +58,10 @@ says when a release bumps it.
     `body`, and in any other field evalup cannot place, a stretch that
     reads as the whole answer is taken as the answer written again; a
     `pass` quoting only that is `unknown` and says why (`judge-run.md` §4).
+    Not caught there: a field that repeats only part of the answer, or the
+    answer reworded or reformatted (an `html` copy with tags inside it, a
+    `summary`), and a number beside a string that is the answer. Those read
+    as data, and a `pass` quoting one is accepted.
   - **A `fail` for something missing is kept.** A `fail` with no quote, and a
     reason, was `unknown`, so the case left the failures; it is now a `fail`
     marked `nothing_quoted`. A `pass` still needs a quote.
