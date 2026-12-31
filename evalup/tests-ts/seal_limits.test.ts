@@ -269,7 +269,7 @@ describe("SealLimits", () => {
     const argv = await planned(id(3));
     await refused("sealed cases: the baseline ran 6 and this run has 6", ...argv, "--baseline-verdicts", stats(id(1)));
     await ok(...argv);
-    await refused("and so do its sealed cases", "seal-record", "candidate", file("reports", id(3)));
+    await refused("not recorded: its sealed cases are not the record's: ", "seal-record", "candidate", file("reports", id(3)));
     // Its own noise run starts the next record, and the candidates before it still count.
     const doc = loads(readText(file("reports", "holdout-seal.json"))) as Dict;
     doc.set("candidate_runs", ["holdout-x"]);

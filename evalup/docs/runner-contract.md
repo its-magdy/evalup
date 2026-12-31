@@ -823,7 +823,7 @@ to **stderr** and `summary.holdout.looks_recorded`: its lines, plus any holdout
 run of these sealed cases under `reports/` it does not name.
 
 **Five looks a seal** (#319). At five, a new holdout run is exit 2: nothing
-sent, written or spent; one the ledger names still resumes. A seal is its
+sent, written or spent; one in the ledger resumes. A seal is its
 sealed cases as scored, so a training edit changes nothing here. `seal-record archive`
 moves the ledger to `holdout-looks-v<old dataset_version>.jsonl` only when a
 third of them were never looked at; such a seal's run before it is exit 2.

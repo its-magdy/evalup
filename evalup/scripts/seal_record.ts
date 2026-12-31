@@ -490,8 +490,10 @@ function sameSeal(doc: PyDict, run: Run): boolean {
 
 /** What sets a run apart from the record, in words. */
 function apart(doc: PyDict, run: Run): string {
-  return `this run's ${pyStr(run.versions)} differ from the record's ${pyStr(versionsOf(doc))}` +
-    (sameCases(doc, run.reports, run.cases, get(run.versions, "dataset_version")) ? "" : ", and so do its sealed cases");
+  const versions = pyEq(run.versions, versionsOf(doc)) ? []
+    : [`this run's ${pyStr(run.versions)} differ from the record's ${pyStr(versionsOf(doc))}`];
+  return [...versions, ...(sameCases(doc, run.reports, run.cases, get(run.versions, "dataset_version")) ? []
+    : ["its sealed cases are not the record's"])].join(", and ");
 }
 
 /** pair_whole. */
