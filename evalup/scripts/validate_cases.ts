@@ -43,6 +43,7 @@ import {
   runBounded,
   traceWait,
   unknownAdapterValues,
+  unreadableFields,
   unsafeCaseId,
   printStdout,
 } from "./_common.ts";
@@ -1319,6 +1320,12 @@ export function checkCase(
     }
   }
 
+  for (const [field, why] of unreadableFields(case_)) {
+    if (field.endsWith("expect.answer")) continue; // checkExpectShapes' own
+    rep.error(label, field.includes("expect") ? "bad_expect_shape" : "bad_case_shape",
+      `${why}; as written evalup run-cases refuses the whole plan over it (exit 2)`);
+  }
+
   const category = get(case_, "category");
   if (!inTuple(category, CATEGORIES)) {
     rep.error(label, "bad_category", `category ${pyRepr(category)} is not one of ` + `${CATEGORIES.join(", ")}`);
@@ -1726,6 +1733,7 @@ export function checkSuite(rep: Report, cases: readonly Dict[], records: readonl
     const record = records[i] as CaseRecord;
     const case_ = cases[i] as Dict;
     if (mapping(get(case_, "input")).has("turns")) continue; // check_turns owns it
+    if (unreadableFields(case_).some(([field]) => field.startsWith("input"))) continue; // refused, not skipped
     const turns = countTurns(case_);
     if (turns > 1) {
       rep.warn(

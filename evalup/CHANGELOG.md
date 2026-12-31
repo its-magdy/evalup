@@ -483,6 +483,25 @@ says when a release bumps it.
   `trace_wait_default` for a 0, which means the default and not "no wait".
   They stay warnings under `--strict`, so no job starts to fail: a low value
   is right for an app that sends each span as it ends. No verdict changes.
+- **A mistyped case is named, not a stack trace.** `split: true` or `split: 7`,
+  a list as `test_type`, a number as `must_contain` beside a rule's `check:`
+  ended `validate-cases` with exit 1 and no report; they are now `bad_split`,
+  `bad_test_type` and `string_not_list`, beside every other finding. Text, a
+  list or a number as `input`, `identity`, `expect`, `expect.answer` or
+  `expect.http` (`http: 200`, for `http: {status: 200}`) ended `run-cases
+  --dry-run`, or in a real run cost the case its calls and left it
+  `infra_error`. `run-cases` now refuses the plan (exit 2, naming the field)
+  before it sends anything, and `validate-cases` has an error for each
+  (`bad_case_shape`, `bad_expect_shape`), where `input` was only warned about
+  and `identity` and `expect.http` passed. `make-plan --tag` and `prelook-fix`
+  get past such a case too. No verdict changes.
+- **A mistyped `split` never makes a sealed case an open one.** `Holdout`,
+  `{holdout: true}`, `[[holdout]]`, a near spelling, and a value that says
+  nothing (`true`, 7) are withheld as a sealed case is: counted, not named, in
+  the rule and rubric findings and the traceability summary, and refused as
+  `prelook-fix --motivated-by`. A mistyped `canary` is a canary: `validate-cases`
+  never counts it as gating. The file is still refused, and `bad_split` names
+  the case so you can fix it.
 - **A trace wait that is not a number is refused, not a stack trace.** A quoted
   `quiescence_ms: "3000"`, a `30s`, a list, or a `traces`, `completeness` or
   `location` of the wrong type ended `run-cases` with exit 1. It is now exit 3

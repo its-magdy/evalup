@@ -4,9 +4,12 @@ import { describe, test } from "bun:test";
 
 import { isCanary, isSealed } from "../scripts/_keys.ts";
 import { type PyDict, dumps } from "../scripts/_pyjson.ts";
+import { sealListing } from "../scripts/prelook_fix.ts";
 import { gates } from "../scripts/validate_cases.ts";
+import { delIn, setIn } from "./fixtures/lane1-util.ts";
 import { assertEqual, assertIn, assertNotIn, withSubTests } from "./support/assert.ts";
-import { pd } from "./support/runner.ts";
+import { cli, run } from "./support/proc.ts";
+import { makeCase, makePlan, pd, runnerFixture } from "./support/runner.ts";
 import { aRule, conversation, findingsOf, goodCase, validateFixture } from "./fixtures/lane3-validate.ts";
 import { at } from "./twins.ts";
 
@@ -78,5 +81,110 @@ describe("TestMistypedSplit", () => {
   test("test_what_a_mistyped_element_holds_is_not_printed", async () => {
     const [, out] = await fx.validate([goodCase("c-bad", { split: [{ holdout: "private words" }] })]);
     assertNotIn("private words", dumps(findingsOf(out)));
+  });
+});
+
+// [what to break, the value, how the messages name it]. Each one ended a dry run, or the case in a real run, in an
+// exception after the calls were paid for.
+const UNREADABLE: [string[], unknown[], string][] = [
+  [["input"], ["hi", ["hi"], 7, true], "input must be a mapping"],
+  [["input", "messages"], [7, true, 1.5], "input.messages must be a list of messages"],
+  [["identity"], ["admin", ["admin"], 7], "identity must be a mapping"],
+  [["expect"], ["ok", ["ok"], 7, true], "expect must be a mapping"],
+  [["expect", "answer"], ["ok", ["ok"], 7], "expect.answer must be"],
+  [["expect", "http"], [200, "200", [200]], "expect.http must be a mapping"],
+];
+
+describe("TestAFieldNoRunCanRead", () => {
+  const suite = validateFixture();
+  const fx = runnerFixture();
+
+  test("test_the_validator_reports_it_and_goes_on", async () => {
+    await withSubTests(async (subTest) => {
+      for (const [path, values, named] of UNREADABLE) {
+        for (const value of values) {
+          await subTest(`${path.join(".")}=${dumps(pd(value))}`, async () => {
+            const bad = goodCase("c-bad");
+            setIn(bad, ...path, pd(value));
+            const [rc, out, err] = await suite.validate([bad, goodCase("c-other", { test_type: "NOPE" })]);
+            assertEqual([rc, err], [1, ""]);
+            const found = findingsOf(out).filter((f) => ["bad_case_shape", "bad_expect_shape"].includes(f.get("code") as string));
+            assertEqual(found.map((f) => [f.get("case_id"), f.get("severity")]), [["c-bad", "ERROR"]]);
+            assertIn(named, found[0]?.get("message"));
+            assertIn("bad_test_type", suite.codes(out));
+            assertNotIn("not_one_user_message", suite.codes(out));
+          });
+        }
+      }
+    });
+  });
+
+  test("test_the_runner_refuses_the_plan_before_anything_is_sent", async () => {
+    await withSubTests(async (subTest) => {
+      for (const [path, values, named] of UNREADABLE) {
+        for (const value of values) {
+          for (const flags of [["--dry-run"], []]) {
+            await subTest(`${path.join(".")}=${dumps(pd(value))} ${flags.join("")}`, async () => {
+              const bad = makeCase("c-bad");
+              setIn(bad, ...path, pd(value));
+              const [rc, payload, proc] = await fx.invoke(makePlan(fx.state, fx.app.baseUrl, [makeCase("c-ok"), bad]),
+                { extraArgv: flags, env: { EVALUP_TRUST_ADAPTER: "1" } });
+              assertEqual([rc, proc.stderr], [2, ""], proc.stdout);
+              assertIn(`cases[1] (c-bad) ${named}`, at(payload, "error"));
+              assertEqual(fx.app.calls.length, 0);
+            });
+          }
+        }
+      }
+    });
+  });
+
+  test("test_a_turn_is_named", async () => {
+    const convo = conversation("c-convo", [{ user: "one", expect: { answer: "ok" } }, { user: "two" }],
+      { split: ["full", "smoke"], expect: { http: 200 } });
+    const [rc, payload] = await fx.invoke(makePlan(fx.state, fx.app.baseUrl, [convo]), { extraArgv: ["--dry-run"] });
+    assertEqual(rc, 2);
+    assertIn("(c-convo) turn 1's expect.answer must be a mapping, got str", at(payload, "error"));
+    const [, out] = await suite.validate([convo]);
+    assertIn("turn 2's expect.http must be a mapping", dumps(findingsOf(out)));
+  });
+
+  test("test_what_ran_before_still_runs", async () => {
+    // An empty value reads as absent, and a mistyped field nothing trips on is left to the validator.
+    for (const [path, value] of [[["identity"], ""], [["identity"], []], [["expect", "http"], false], [["expect", "http"], {}],
+      [["input", "messages"], "hi"], [["input"], []], [["persona"], 7], [["tags"], null]] as [string[], unknown][]) {
+      const c = makeCase("c-0001");
+      setIn(c, ...path, pd(value));
+      if (value === null) delIn(c, ...path);
+      const [rc, , proc] = await fx.invoke(makePlan(fx.state, fx.app.baseUrl, [c]), { extraArgv: ["--dry-run"],
+        env: { EVALUP_TRUST_ADAPTER: "1" } });
+      assertEqual([path, value, rc], [path, value, 0], proc.stdout + proc.stderr);
+    }
+  });
+});
+
+describe("TestPrelookFix", () => {
+  test("test_a_mistyped_split_is_not_a_training_case_and_a_mistyped_template_is_no_crash", () => {
+    const [open, hidden] = [goodCase("c-open", { template_id: ["t"] }), goodCase("c-hidden", { split: { holdout: true } })] as [PyDict, PyDict];
+    const listing = sealListing([open, hidden], []);
+    assertIn("c-hidden", dumps(listing));
+    assertNotIn("c-open", dumps(listing));
+  });
+});
+
+describe("TestMakePlan", () => {
+  const fx = validateFixture();
+
+  test("test_a_mistyped_case_elsewhere_in_the_suite_does_not_stop_it_and_is_not_planned", async () => {
+    for (const [field, value] of [["split", 7], ["split", true], ["split", "smoke"], ["expect", "ok"], ["expect", [7]]] as [string, unknown][]) {
+      const doc = fx.writeJson("converted.json", { adapter: makePlan(fx.tmp, "http://127.0.0.1:1").get("adapter"),
+        capability_matrix: { answer_quality: { enabled: true } }, scoring: {}, profile: {}, manifest: { dataset_version: 1 },
+        cases: [makeCase("c-ok", { expect: { route: "r" } }), makeCase("c-bad", { unit: "other", [field]: value })] });
+      for (const [tag, code] of [["r", 0], ["no-such-tag", 2]] as [string, number][]) {
+        const proc = await run([...cli("make_plan.ts"), doc, "--state-dir", fx.tmp, "--mode", "targeted", "--tag", tag]);
+        assertEqual([field, value, proc.code], [field, value, code], proc.stdout + proc.stderr);
+        assertNotIn("c-bad", proc.stdout);
+      }
+    }
   });
 });

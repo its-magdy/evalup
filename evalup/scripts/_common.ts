@@ -524,7 +524,7 @@ function badTraceValues(adapter: PyDict<JsonValue>): string[] {
   const problems: string[] = [];
   const location = get(traces, "location");
   if (truthy(location) && typeof location !== "string") {
-    problems.push(`adapter.traces.location must be text (a file, or Jaeger's URL), got ${pyTypeName(location)}`);
+    problems.push(`adapter.traces.location must be text (a file, or Jaeger's URL), got ${pyRepr(location)}`);
   }
   const wait = get(traces, "completeness");
   if (truthy(wait) && !isDict(wait)) {
@@ -685,6 +685,31 @@ export function conversationTurns(case_: PyDict<JsonValue>): [string, PyDict<Jso
     const own = index === turns.length - 1 ? get(case_, "expect") : get(turn, "expect");
     out.push([typeof text === "string" ? text : "", overlayExpect(everyTurn, own)[0]]);
   });
+  return out;
+}
+
+/** The fields of a case whose type no run can read: [field, what is wrong with it]. The runner refuses a plan with one,
+ * validate_cases reports each. Only what ended a run or a case in an exception is here: a falsy value reads as absent,
+ * and any other mistyped field is the validator's or a scorer's to name. No Python twin. */
+export function unreadableFields(case_: PyDict<JsonValue>): [field: string, why: string][] {
+  const out: [string, string][] = [];
+  const mappingAt = (field: string, value: JsonValue): void => {
+    if (truthy(value) && !isDict(value)) out.push([field, `${field} must be a mapping, got ${pyTypeName(value)}`]);
+  };
+  const input = get(case_, "input");
+  const turns = conversationTurns(case_);
+  mappingAt("input", input);
+  const messages = isDict(input) && turns === null ? get(input, "messages") : null;
+  if (truthy(messages) && !Array.isArray(messages) && !isDict(messages) && typeof messages !== "string") {
+    out.push(["input.messages", `input.messages must be a list of messages, got ${pyTypeName(messages)}`]);
+  }
+  mappingAt("identity", get(case_, "identity"));
+  const own = get(case_, "expect");
+  mappingAt("expect", own);
+  const blocks: [string, JsonValue][] = turns === null ? [["", own]] : turns.map(([, e], i) => [`turn ${i + 1}'s `, e]);
+  for (const [whose, block] of blocks) {
+    for (const key of isDict(block) ? ["answer", "http"] : []) mappingAt(`${whose}expect.${key}`, get(block as PyDict<JsonValue>, key));
+  }
   return out;
 }
 

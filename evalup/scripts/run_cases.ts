@@ -82,6 +82,7 @@ import {
   skipStdioFinalize,
   spawnEnv,
   unknownAdapterValues,
+  unreadableFields,
   unsafeCaseId,
   printStderr,
   writeStderr,
@@ -678,6 +679,11 @@ export function validateCasesBlock(plan: Dict): void {
     if (!isList(splits) || !inSeq(selecting, splits)) {
       badInput(`cases[${index}] (${caseId}) has split ${pyRepr(splits)}, which does not contain ` +
         `selecting_split ${pyRepr(selecting)} -- the skill selected wrong`);
+    }
+    const [unreadable] = unreadableFields(case_);
+    if (unreadable !== undefined) {
+      badInput(`cases[${index}] (${caseId}) ${unreadable[1]}: no run can read it -- fix the case and convert again ` +
+        "(evalup validate-cases names every one)");
     }
     // No Python twin (stage 5-C): a check the Python scored must not read "invalid regex" here. The entry itself
     // is not printed: it may be a sealed case's.

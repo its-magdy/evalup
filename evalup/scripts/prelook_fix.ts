@@ -302,6 +302,12 @@ function intersects(a: Set<string>, b: Set<string>): boolean {
   return false;
 }
 
+/** A case's template_id; null for a list or a mapping, which names no template. */
+function templateOf(case_: Dict): JsonValue {
+  const id = dget(case_, "template_id");
+  return Array.isArray(id) || isDict(id) ? null : id;
+}
+
 /** seal_listing: what the seal covers, by id and hash: never a field's value.
  *
  * A rubric is sealed like a template (#145) when only sealed cases pin it, or when its id is `ho-` + an opaque token
@@ -313,9 +319,9 @@ export function sealListing(cases: Dict[], templates: JsonValue, rubrics: JsonVa
   const byId = new PyDict<Dict>();
   for (const c of cases) byId.set(at(c, "id") as string, c);
   const sealedTids = new PySet();
-  for (const i of sealed) sealedTids.add(dget(byId.get(i), "template_id"));
+  for (const i of sealed) sealedTids.add(templateOf(byId.get(i) as Dict));
   const trainingTids = new PySet();
-  for (const c of cases) if (!isSealed(c)) trainingTids.add(dget(c, "template_id"));
+  for (const c of cases) if (!isSealed(c)) trainingTids.add(templateOf(c));
   const sealedRids = new Set<string>();
   for (const i of sealed) for (const r of rubricPins(byId.get(i) as Dict)) sealedRids.add(r);
   const trainingRids = new Set<string>();
