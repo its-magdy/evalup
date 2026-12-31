@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { SCORING_VERSION } from "../scripts/_common.ts";
 import { type JsonValue, PyDict, dumps, loads } from "../scripts/_pyjson.ts";
 import { float } from "../scripts/_pynum.ts";
-import { sealedIdHash, settingsChanged, settingsOn } from "../scripts/_unchanged.ts";
+import { replyReading, sealedIdHash, settingsChanged, settingsOn } from "../scripts/_unchanged.ts";
 import { contentSha256Of, sha256Of } from "../scripts/run_cases.ts";
 import { cli, run } from "./support/proc.ts";
 import { makeCase, pd, update } from "./support/runner.ts";
@@ -72,6 +72,7 @@ describe("gate --baseline across dataset_versions", () => {
     writeFileSync(join(out, "manifest.yaml"), dumps(update(pd({
       run_id: runId, dataset_version: version, app: { git_sha: "abc" }, scoring: { call_budget: null, float_tolerance: float(0) },
       capability_matrix: { answer_quality: { enabled: true }, trajectory: { enabled: true } },
+      traces: { source: "none", collected: false }, reply_reading_sha256: { response_body: "a", mode: "h" },
       cases: ran.map(([c]) => pd({ id: c.get("id"), sha256: sha256Of(c), ...(hashes ? { content_sha256: contentSha256Of(c as PyDict<JsonValue>) } : {}) })),
     }), manifest)));
     return out;
@@ -228,6 +229,76 @@ describe("gate --baseline across dataset_versions", () => {
     expect([r.rc, across(r.doc, "compared")]).toEqual([1, 2]);
   });
 
+  test("a reply or a trace read another way makes the cases it scores changed ones", async () => {
+    const read = (over: Record<string, unknown>): Record<string, unknown> => ({ reply_reading_sha256: { response_body: "a", mode: "h", ...over } });
+    const base = writeRun(BASELINE, 1, [[A, P3], [B, F3, { routing: "fail" }]]);
+    // A route read from another field: only the routed case.
+    let r = await gate(writeRun(CURRENT, 2, [[A, P3], [B, P3, { routing: "pass" }]], read({ route_from_response: "r" })), "--baseline", base);
+    expect(r.first).toContain("(1 changed case(s) not compared with the baseline)");
+    expect(across(r.doc, "not_compared")).toEqual(["c-b (pass; scored another way now: invocation.route_from_response)"]);
+    // The answer from another field: every case, so nothing is left.
+    r = await gate(writeRun(CURRENT, 2, [[A, P3], [B, P3]], read({ response_body: "b" })), "--baseline", base);
+    expect([r.rc, r.out.includes("2 scored another way now: invocation.response_body")]).toEqual([2, true]);
+    // Traces off now: a case that failed on its loops alone passes, and says so.
+    const limit = { scoring: { call_budget: 5, float_tolerance: float(0) } };
+    const traced = writeRun(BASELINE, 1, [[A, P3], [B, F3, { answer: "pass", tool_selection: "fail" }]],
+      { traces: { source: "response", collected: true, tool_calls_path: "tool_calls" } });
+    r = await gate(writeRun(CURRENT, 2, [[A, P3], [B, P3, { tool_selection: "unscored" }]]), "--baseline", traced);
+    expect(across(r.doc, "not_compared")).toEqual(["c-b (pass; scored another way now: traces.source, traces.tool_calls_path)"]);
+    const looped = writeRun(BASELINE, 1, [[A, P3], [B, F3, { answer: "pass", loops: "fail" }]],
+      { ...limit, traces: { source: "otlp-file", correlation: "traceparent-echo", collected: true } });
+    r = await gate(writeRun(CURRENT, 2, [[A, P3], [B, P3]],
+      { ...limit, traces: { source: "otlp-file", correlation: "traceparent-echo", collected: false } }), "--baseline", looped);
+    expect(across(r.doc, "not_compared")).toEqual(["c-b (pass; scored another way now: traces.convention)"]);
+  });
+
+  test("a run that does not say how it read the replies is refused, whichever side it is", async () => {
+    const none = { reply_reading_sha256: null };
+    for (const [theirs, ours, who] of [[none, {}, "baseline"], [{}, none, "gated"], [none, none, "baseline and the gated"]] as const) {
+      const base = writeRun(BASELINE, 1, [[A, P3]], theirs);
+      const r = await gate(writeRun(CURRENT, 2, [[A, P3]], ours), "--baseline", base);
+      expect([r.rc, r.out.includes(`the ${who} run's manifest.yaml does not say how the app's replies were read`)]).toEqual([2, true]);
+      expect((await gate(writeRun(CURRENT, 1, [[A, P3]], ours), "--baseline", base)).first).toBe(`${CURRENT}: PASS`); // one version: as before
+    }
+  });
+
+  test("a re-run whose replies were read another way excuses nothing", async () => {
+    const current = writeRun(CURRENT, 2, [[A, F3], [B, P3]]);
+    const rerun = writeRun(RERUN, 2, [[A, P3]], { reply_reading_sha256: { response_body: "b" } });
+    const r = await gate(current, "--baseline", writeRun(BASELINE, 1, [[A, P3], [B, P3]]), "--rerun", rerun);
+    expect([r.rc, r.out.includes("manifest.yaml differs in reply_reading_sha256")]).toEqual([2, true]);
+  });
+
+  test("the reading a manifest records: by hash, no value of the adapter in it, and a reformatted template is the same", () => {
+    const adapter = (over: Record<string, unknown> = {}): PyDict<unknown> => pd({ invocation: {
+      mode: "http", base_url: "https://${HOST}/x", headers: { K: "${KEY}" }, timeout_s: 5, request_body: "{}",
+      response_body: '{"message": "<answer>", "id": "<trace id>"}', ...over } });
+    const was = replyReading(adapter());
+    expect([...was.keys()].sort()).toEqual(["mode", "response_body", "response_format"]);
+    expect(dumps(was)).not.toMatch(/HOST|KEY|message/);
+    const same = { base_url: "http://b", headers: {}, timeout_s: 60, request_body: "[]", response_format: "json",
+      response_body: '{"id":"<trace id>","message":"<answer>"}' };
+    expect(dumps(replyReading(adapter(same)))).toBe(dumps(was));
+    const names = (over: Record<string, unknown>): string[] =>
+      settingsChanged(pd({ reply_reading_sha256: was }), pd({ reply_reading_sha256: replyReading(adapter(over)) })).map((s) => s.name);
+    expect(names({ response_body: '{"note": "<answer>"}' })).toEqual(["invocation.response_body"]);
+    expect(names({ mode: "exec", result_pattern: "x" })).toEqual(["invocation.mode", "invocation.result_pattern"]);
+  });
+
+  test("which layers a trace setting changes", () => {
+    const m = (traces: Record<string, unknown>, reading: Record<string, unknown> = {}, scoring: Record<string, unknown> = {}): PyDict<unknown> =>
+      pd({ traces, reply_reading_sha256: reading, scoring });
+    const [on, off] = [{ source: "response", collected: true }, { source: "none", collected: false }];
+    const all = ["trajectory", "tool_selection", "authz"];
+    expect(settingsChanged(m(on), m(off))).toEqual([{ name: "traces.source", layers: [...all, "routing"] }]);
+    expect(settingsChanged(m(on, {}, { call_budget: 3 }), m(off, {}, { call_budget: 3 }))[0]?.layers).toContain("loops");
+    // On only now can add a failure and hides none, but for a route or a result now read from the trace.
+    expect(settingsChanged(m(off, { result_from_tool: "x" }), m(on, { result_from_tool: "x" }))).toEqual(
+      [{ name: "traces.source", layers: ["routing", "execution"] }]);
+    expect(settingsChanged(m(off, { route_from_response: "x" }), m(on, { route_from_response: "x" }))[0]?.layers).toEqual([]);
+    expect(settingsChanged(m(off), m({ source: "view-only", collected: false }))).toEqual([]);
+  });
+
   test("which settings change which layers", () => {
     const m = (scoring: Record<string, unknown>): PyDict<unknown> => pd({ scoring });
     const named = (a: Record<string, unknown>, b: Record<string, unknown>): string[] => settingsChanged(m(a), m(b)).map((s) => s.name);
@@ -254,7 +325,7 @@ describe("gate --baseline across dataset_versions", () => {
     for (const [ran, said] of [
       [[[weaker(A), P3], [N, P3]], "of 2 case(s), 1 new; 1 edited"],
       [[[N, P3]], "of 1 case(s), 1 new"],
-      [[[B, P3], [N, P3]], "of 2 case(s), 1 new"], // unchanged, and never scored there
+      [[[B, P3], [N, P3]], "of 2 case(s), 1 new; 1 unchanged with no pass or fail there"],
       [[[soft, P3]], "of 1 case(s), 1 new"],
     ] as [Ran[], string][]) {
       const r = await gate(writeRun(CURRENT, 2, ran), "--baseline", base);
@@ -263,6 +334,30 @@ describe("gate --baseline across dataset_versions", () => {
       expect(r.out).toContain(said);
       expect(r.out).toContain("evalup pin-baseline");
     }
+  });
+
+  test("a baseline run with no verdict for a case compares nothing, and hides no weakened one", async () => {
+    // The weakened B is in the newer baseline too, where the app was down: that run excuses nothing and says nothing.
+    const down = ["infra_error", "infra_error", "infra_error"];
+    const older = writeRun(OLDER, 1, [[A, P3], [B, F3]]);
+    const newer = writeRun(BASELINE, 2, [[A, P3], [weaker(B), down]]);
+    for (const version of [2, 3]) {
+      const current = writeRun(CURRENT, version, [[A, P3], [weaker(B), P3]]);
+      for (const order of [[older, newer], [newer, older]]) {
+        const r = await gate(current, ...order.flatMap((path) => ["--baseline", path]));
+        expect([r.rc, r.first]).toEqual([0, `${CURRENT}: PASS (1 changed case(s) not compared with the baseline)`]);
+        expect([across(r.doc, "compared"), across(r.doc, "not_compared"), across(r.doc, "no_verdict_in_baseline")])
+          .toEqual([1, ["c-b (pass; edited; no pass or fail where it is unchanged)"], []]);
+      }
+    }
+    // Where nothing ran it as another question, the reason is the missing verdict; a failing one closes.
+    let r = await gate(writeRun(CURRENT, 3, [[A, P3], [weaker(B), P3]]), "--baseline", newer);
+    expect(r.first).toBe(`${CURRENT}: PASS (1 case(s) with no pass or fail in the baseline)`);
+    expect(r.text).toContain("1 case(s) unchanged, but with no pass or fail in the baseline, so not compared: c-b (pass)");
+    expect([across(r.doc, "not_compared"), across(r.doc, "no_verdict_in_baseline")]).toEqual([[], ["c-b (pass)"]]);
+    r = await gate(writeRun(CURRENT, 3, [[A, P3], [weaker(B), F3]]), "--baseline", newer);
+    expect(r.rc).toBe(1);
+    expect(reasons(r.doc)).toContain("no pass/fail verdict in the baseline (new, or never scored there");
   });
 
   test("unchanged cases that all lost their verdict here compare nothing, so new passing ones do not open the gate", async () => {
@@ -321,6 +416,12 @@ describe("gate --baseline across dataset_versions", () => {
     expect(r.text).toContain("1 baseline case(s) not in this run: sealed in the holdout since, so not named");
     expect(at(r.doc, "baseline", "missing_cases")).toEqual(["c-b [3/3 baseline trials passed]"]);
     expect(r.out + r.text).not.toContain("c-secret");
+    expect(at(r.doc, "baseline", "missing_cases_now_sealed")).toBe(1);
+    // Moved with no bump, it is named by nothing either.
+    const kept = await gate(writeRun(CURRENT, 1, [[A, P3], [B, P3]], sealed), "--baseline", base);
+    expect(kept.first).toBe(`${CURRENT}: PASS (1 baseline case(s) not in this run)`);
+    expect([at(kept.doc, "baseline", "missing_cases"), at(kept.doc, "baseline", "missing_cases_now_sealed")]).toEqual([[], 1]);
+    expect(kept.out + kept.text).not.toContain("c-secret");
     const none = await gate(writeRun(CURRENT, 2, [[N, P3]], sealed), "--baseline", base);
     expect([none.rc, (none.out + none.text).includes("c-secret")]).toEqual([2, false]);
   });

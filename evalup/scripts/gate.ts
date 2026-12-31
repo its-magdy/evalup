@@ -57,7 +57,7 @@ import {
 import { type PyFloatValue, comb, fmt, float, trueDiv } from "./_pynum.ts";
 import { cpArray, cpLen, cpSlice, decodeTextFile, pyRepr, pyStr, sortedStrs } from "./_pystr.ts";
 import { UNDECODED } from "./_reply.ts";
-import { type CaseHashes, anyContentHash, manifestHashes, nowSealed, settingsChanged, settingsOn, whyNotCompared } from "./_unchanged.ts";
+import { type CaseHashes, anyContentHash, manifestHashes, nowSealed, recordsReading, settingsChanged, settingsOn, whyNotCompared } from "./_unchanged.ts";
 
 const PASS = "pass";
 const FAIL = "fail";
@@ -564,6 +564,8 @@ export interface Baseline {
   run_dir: string;
   /** What the runs of another `dataset_version` than this one's leave out, or null when there is none (#372). */
   across: Across | null;
+  /** The baseline's cases that this run's suite has sealed in the holdout since: counted, never named. */
+  sealed: Set<string>;
 }
 
 /** One baseline run of another `dataset_version` than the gated run's. */
@@ -576,10 +578,11 @@ interface Apart {
 }
 
 interface Across {
-  /** This run's cases that no baseline run is compared on though one holds them, with why. */
+  /** This run's cases with no pass or fail in a baseline run that holds them unchanged, and that some baseline run ran as
+   * another question, with why. */
   notCompared: Map<string, string>;
-  /** The baseline's cases that this run's suite has sealed in the holdout since: counted, never named. */
-  sealed: Set<string>;
+  /** The ones every baseline run holding them has unchanged, with no pass or fail. */
+  unscoredThere: Set<string>;
   /** Is every baseline run of another `dataset_version`? */
   all: boolean;
 }
@@ -623,6 +626,17 @@ function baselineApart(base: PyDict, baseDir: string, results: PyDict, runDir: s
         "older evalup). Pin a new `regression` run (evalup pin-baseline reports/<run-id>)",
     );
   }
+  const unread = [!recordsReading(runManifest(baseDir)) && "baseline", !recordsReading(runManifest(runDir)) && "gated"]
+    .filter((x) => x !== false);
+  if (unread.length > 0) {
+    die(
+      `bad input: --baseline ${pyRepr(get(base, "run_id"))} is not comparable to this run -- dataset_version: baseline ` +
+        `${pyRepr(get(base, "dataset_version"))}, this run ${pyRepr(get(results, "dataset_version"))}, and the ` +
+        `${unread.join(" and the ")} run's manifest.yaml does not say how the app's replies were read (no ` +
+        "reply_reading_sha256), so nothing tells a loosened adapter from an unchanged case. Pin a new `regression` run " +
+        "(evalup pin-baseline reports/<run-id>)",
+    );
+  }
   const settings = settingsChanged(runManifest(baseDir), runManifest(runDir));
   const then = new Map(namedRows(base).map((row) => [get(row, "case_id"), row]));
   const left = new Map<string, string>();
@@ -637,22 +651,29 @@ function baselineApart(base: PyDict, baseDir: string, results: PyDict, runDir: s
 
 /** What the baseline runs of another `dataset_version` leave out, or exit 2 when they leave nothing to compare: a run
  * whose every gating case is new or changed says nothing about a regression, and must not read as a pass. */
-function acrossVersions(cases: Baseline["cases"], trials: Map<string, Trial[]>, results: PyDict, runDir: string): Across | null {
+function acrossVersions(cases: Baseline["cases"], trials: Map<string, Trial[]>, results: PyDict): Across | null {
   if (!cases.some(({ apart }) => apart !== null)) return null;
   const rows = namedRows(results);
-  const here = new Set(rows.map((row) => get(row, "case_id")));
   const notCompared = new Map<string, string>();
+  const unscoredThere = new Set<string>();
   let fresh = 0;
   for (const row of rows) {
     const id = get(row, "case_id") as string;
     const holding = cases.filter(({ hashes }) => hashes.has(id));
     if (holding.length === 0) fresh += 1;
-    else if (holding.every(({ apart }) => apart?.left.has(id))) notCompared.set(id, holding[0]?.apart?.left.get(id) as string);
+    else if ((trials.get(id) ?? []).length === 0) {
+      // A run that holds the case unchanged and gave it no verdict compares nothing, and must not hide that another ran
+      // it as another question.
+      const why = holding.map(({ apart }) => apart?.left.get(id)).find((x) => x !== undefined);
+      if (why === undefined) unscoredThere.add(id);
+      else notCompared.set(id, holding.every(({ apart }) => apart?.left.has(id)) ? why : `${why}; no pass or fail where it is unchanged`);
+    }
   }
   const all = cases.every(({ apart }) => apart !== null);
   if (all && !rows.some((row) => truthy(get(row, "gating")) && (trials.get(get(row, "case_id") as string) ?? []).length > 0)) {
     const whys = new Map<string, number>();
     for (const why of notCompared.values()) whys.set(why, (whys.get(why) ?? 0) + 1);
+    if (unscoredThere.size > 0) whys.set("unchanged with no pass or fail there", unscoredThere.size);
     die(
       `bad input: --baseline ${cases.map(({ run }) => pyRepr(run)).join(", ")} is not comparable to this run -- ` +
         `dataset_version: baseline ${cases.map(({ apart }) => pyRepr(apart?.version ?? null)).join(", ")}, this run ` +
@@ -661,8 +682,7 @@ function acrossVersions(cases: Baseline["cases"], trials: Map<string, Trial[]>, 
         "Pin a `regression` run of this suite (evalup pin-baseline reports/<run-id>)",
     );
   }
-  const gone = cases.flatMap(({ hashes }) => [...hashes.keys()]).filter((id) => !here.has(id));
-  return { notCompared, sealed: nowSealed(runManifest(runDir), gone), all };
+  return { notCompared, unscoredThere, all };
 }
 
 interface CaseChanges {
@@ -682,6 +702,14 @@ function notComparedCases(results: PyDict, across: Across): string[] {
   return [...rows.filter(passing), ...rows.filter((r) => !passing(r))].map((row) => asData(
     `${get(row, "case_id") as string} (${pyStr(get(row, "verdict"))}${truthy(get(row, "gating")) ? "" : ", not gating"}; ` +
       `${across.notCompared.get(get(row, "case_id") as string)})`));
+}
+
+/** The unchanged cases that no baseline run has a pass or fail for, as "<case id> (<verdict>)", a passing one first. */
+function unscoredThereCases(results: PyDict, across: Across): string[] {
+  const rows = namedRows(results).filter((row) => across.unscoredThere.has(get(row, "case_id") as string));
+  const passing = (row: PyDict): boolean => get(row, "verdict") === PASS;
+  return [...rows.filter(passing), ...rows.filter((r) => !passing(r))].map((row) =>
+    asData(`${get(row, "case_id") as string} (${pyStr(get(row, "verdict"))}${truthy(get(row, "gating")) ? "" : ", not gating"})`));
 }
 
 /** The cases of this run that are not the baseline's, though both runs carry one `dataset_version` (#303). Listed, never
@@ -792,8 +820,10 @@ export function loadBaselines(paths: string[], results: PyDict, verify: boolean,
     runs.push(runId);
     modes.push(get(base, "mode"));
   }
-  const across = acrossVersions(cases, trials, results, currentDir);
-  return { runs, modes, trials, unscored, cases, warnings, run_dir: currentDir, across };
+  const across = acrossVersions(cases, trials, results);
+  const gone = cases.flatMap(({ hashes }) => [...hashes.keys()]).filter((id) => !here.has(id));
+  const sealedSince = nowSealed(runManifest(currentDir), gone);
+  return { runs, modes, trials, unscored, cases, warnings, run_dir: currentDir, across, sealed: sealedSince };
 }
 
 /** standing: a case's standing in the baseline, from its pass/fail trials. */
@@ -966,6 +996,7 @@ const RERUN_SAME: [key: string, parts: string[] | null][] = [
   ["conversation", null],
   ["capability_matrix", null],
   ["scoring", null],
+  ["reply_reading_sha256", null],
   ["judge", null],
   ["rubric_versions", null],
   ["prompt_snapshot_hashes", null],
@@ -1237,13 +1268,13 @@ export class Settled {
 
 /** The baseline's cases this run has no row for (#307), as "<case id> [n/m baseline trials passed]", in the
  * baseline's order. Listed, never gating: one `dataset_version` does not fix the selection (a targeted run, a
- * --single-turn one), so a missing case may only be unselected -- or it was deleted, which is why it is named. Across
- * two dataset_versions those that failed there come first, and one sealed in the holdout since is left out. */
+ * --single-turn one), so a missing case may only be unselected -- or it was deleted, which is why it is named. One
+ * sealed in the holdout since is left out. Across two dataset_versions those that failed there come first. */
 function missingCases(results: PyDict, baseline: Baseline): string[] {
   const rows = get(results, "cases");
   const here = new Set<unknown>((Array.isArray(rows) ? rows : []).map((row) => (isDict(row) ? get(row, "case_id") : null)));
   const out: string[] = [];
-  let gone = [...baseline.trials].filter(([caseId]) => !here.has(caseId) && !baseline.across?.sealed.has(caseId));
+  let gone = [...baseline.trials].filter(([caseId]) => !here.has(caseId) && !baseline.sealed.has(caseId));
   if (baseline.across !== null) {
     const failed = ([, found]: [string, Trial[]]): boolean => found.some(([verdict]) => verdict === FAIL);
     gone = [...gone.filter(failed), ...gone.filter((entry) => !failed(entry))];
@@ -1268,7 +1299,7 @@ function acrossFacts(results: PyDict, baseline: Baseline, across: Across, failur
     ["compared", compared.length],
     ["not_compared", notComparedCases(results, across)],
     ["not_compared_failures", failures],
-    ["missing_now_sealed", across.sealed.size],
+    ["no_verdict_in_baseline", unscoredThereCases(results, across)],
     ["rules_or_rubric", compared.filter((row) => layersOfRow(row).some((name) => ["rules", "judged"].includes(layerBase(name)))).length],
   ]);
 }
@@ -1394,6 +1425,7 @@ function baselineReasons(results: PyDict, gating: Int, baseline: Baseline, settl
   facts.set("unchecked_cases", changes.unchecked);
   facts.set("unchecked_runs", changes.unhashed);
   facts.set("missing_cases", missingCases(results, baseline));
+  if (baseline.sealed.size > 0) facts.set("missing_cases_now_sealed", baseline.sealed.size);
   // Missing from a run meant to hold them, or only never chosen? A targeted run selects its cases, and so does a run
   // of another mode than every baseline (a smoke run against a regression baseline): for those the list is what the
   // run left out by design, as #297 and #303 read a case with no row. `--single-turn` is not recorded, so a
@@ -1628,6 +1660,11 @@ function acrossLines(across: PyDict<unknown>): string[] {
     lines.push(`  ${left.length} case(s) not compared, since they are not what the baseline ran: a gating one that fails closes ` +
       `the gate, and one that passes may have been weakened, so read the edit: ${capped(left, LISTED_SHOWN).join("; ")}`);
   }
+  const unscoredThere = get(across, "no_verdict_in_baseline") as string[];
+  if (unscoredThere.length > 0) {
+    lines.push(`  ${unscoredThere.length} case(s) unchanged, but with no pass or fail in the baseline, so not compared: ` +
+      capped(unscoredThere, LISTED_SHOWN).join("; "));
+  }
   const blind = get(across, "rules_or_rubric") as number;
   if (blind > 0) {
     lines.push(`  ${blind} compared case(s) also name a business rule or a rubric. No verdict here reads either, so an edit to ` +
@@ -1682,7 +1719,7 @@ function baselineLines(facts: PyDict<unknown>): string[] {
   ] as const) {
     if (list(key).length > 0) lines.push(`  ${list(key).length} case(s) ${label}: ` + capped(list(key), LISTED_SHOWN).join("; "));
   }
-  const sealedSince = across === null ? 0 : get(across, "missing_now_sealed") as number;
+  const sealedSince = (get(base, "missing_cases_now_sealed") ?? 0) as number;
   if (sealedSince > 0) lines.push(`  ${sealedSince} baseline case(s) not in this run: sealed in the holdout since, so not named`);
   if (list("missing_cases").length > 0) {
     lines.push(
@@ -1818,7 +1855,7 @@ export function render(
   }
   if (base) {
     const across = get(base, "across_versions") as PyDict<unknown> | null;
-    const missing = (get(base, "missing_cases") as string[]).length + (across === null ? 0 : get(across, "missing_now_sealed") as number);
+    const missing = (get(base, "missing_cases") as string[]).length + ((get(base, "missing_cases_now_sealed") ?? 0) as number);
     // Counted here only for a run meant to hold them: a targeted run's unselected cases are not missing.
     if (missing && get(base, "missing_cases_unselected") !== true) verdict += ` (${missing} baseline case(s) not in this run)`;
     // Same reason: a weakened case passes, so nothing else on this line or in the counts names it (#303).
@@ -1831,8 +1868,10 @@ export function render(
     if (across !== null) {
       // Same reason, and a new case may be a weakened one under another id.
       const left = (get(across, "not_compared") as string[]).length;
+      const unscoredThere = (get(across, "no_verdict_in_baseline") as string[]).length;
       const added = (get(base, "new_cases") as string[]).length;
       if (left) verdict += ` (${left} changed case(s) not compared with the baseline)`;
+      if (unscoredThere) verdict += ` (${unscoredThere} case(s) with no pass or fail in the baseline)`;
       if (added) verdict += ` (${added} case(s) not in the baseline)`;
     }
   }
@@ -1984,7 +2023,7 @@ export function main(argv: string[]): number {
       "was unscored in some baseline repeat; a case edited since " +
       "the baseline (notes and review aside) is listed, not gating. " +
       "With another dataset_version only the unchanged cases are " +
-      "compared (same content_sha256, scored the same way): a new or " +
+      "compared (same content_sha256, scored and read the same way): a new or " +
       "changed gating case that fails closes, and is named when it " +
       "passes; exit 2 when no gating case can be compared",
   });

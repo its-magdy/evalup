@@ -13,7 +13,7 @@ import { join } from "node:path";
 
 import { type JsonValue, PyDict, dumps, float, loads } from "../scripts/_pyjson.ts";
 import { sealedIdHash } from "../scripts/_unchanged.ts";
-import { Runner } from "../scripts/run_cases.ts";
+import { Runner, contentSha256Of } from "../scripts/run_cases.ts";
 import { pyRepr } from "../scripts/_pystr.ts";
 import {
   contractTreeConditions, execContractBlock, healthOnly, swappable, tsConst,
@@ -25,7 +25,8 @@ import {
 } from "./support/assert.ts";
 import { ROOT, type RunResult, cli, run } from "./support/proc.ts";
 import {
-  FakeApp, type FakeReply, RUNNER, RUN_ID, SCRIPTS, makeCase, makePlan, okResponder, otlp, pd, runnerFixture, span, stdoutJson,
+  FakeApp, type FakeReply, RUNNER, RUN_ID, SCRIPTS, makeAdapter, makeCase, makePlan, okResponder, otlp, pd, runnerFixture, span,
+  stdoutJson,
 } from "./support/runner.ts";
 
 type Plan = PyDict<unknown>;
@@ -1074,6 +1075,96 @@ describe("TestBaselineComparison", () => {
       assertFalse(existsSync(r.dir));
     });
     assertEqual(fx.app.calls.length, sent);
+  });
+
+  /** The app's reply, with the answer in one field and a word that always passes in another. */
+  const replying = (answers: Record<string, string>): void => sw.set(healthOnly((_path, body) => {
+    const said = answers[String(getIn(body, "message"))] ?? "ok";
+    return said === "down" ? [500, pd({ error: "down" }), {}] : [200, pd({ message: said, note: "ok" }), {}];
+  }));
+  const asks = (id: string, over: Record<string, unknown> = {}): PyDict<unknown> =>
+    makeCase(id, { input: { messages: [{ role: "user", content: id }] }, ...over });
+
+  test("an adapter that reads the reply another way compares nothing, before any spend and in the gate (#372)", async () => {
+    replying({ "c-0002": "nope" });
+    const suite = [asks("c-0001"), asks("c-0002")];
+    const regression = { mode: "regression", selecting_split: "full" };
+    const base = await runAt("regression-20260907T120000Z", 1, suite, [], regression);
+    const adapter = makeAdapter(fx.app.baseUrl);
+    (adapter.get("invocation") as PyDict<unknown>).set("response_body", '{"note": "<answer>"}');
+    const sent = fx.app.calls.length;
+    const refused = await runAt(NOW, 2, suite, ["--baseline-verdicts", base.verdicts], { ...regression, run_id: "regression-20260908T120000Z", adapter });
+    assertEqual([refused.rc, fx.app.calls.length], [2, sent]);
+    assertIn("2 changed: scored another way now: invocation.response_body", getIn(refused.payload, "error"));
+    // The case that failed passes on the other field, so the gate must not open on it.
+    const now = await runAt("regression-20260909T120000Z", 2, suite, [], { ...regression, adapter });
+    assertEqual(getIn(loads(readFileSync(join(now.dir, "results.json"), "utf8")), "summary", "failures"), 0);
+    const gated = await run([...cli(join(SCRIPTS, "gate.ts")), now.dir, "--baseline", base.dir]);
+    assertEqual(gated.code, 2, gated.stdout + gated.stderr);
+    assertIn("2 scored another way now: invocation.response_body", gated.stdout);
+  });
+
+  test("a baseline that does not say how it read the replies is refused across versions only (#372)", async () => {
+    const hashed = { cases: [{ id: "c-0001", content_sha256: contentSha256Of(makeCase("c-0001") as PyDict<JsonValue>) }] };
+    const baseline = aBaseline({ manifest: hashed });
+    const plan = (version: number): PyDict<unknown> => makePlan(fx.state, fx.app.baseUrl, null, { manifest_extra: { dataset_version: version } });
+    const [rc, payload] = await fx.invoke(plan(2), { extraArgv: ["--baseline-verdicts", baseline] });
+    assertEqual(rc, 2);
+    assertIn("does not say how the app's replies were read", getIn(payload, "error"));
+    assertEqual((await fx.invoke(plan(1), { extraArgv: ["--baseline-verdicts", baseline] }))[0], 0);
+  });
+
+  test("the traces a plan declares are the ones its manifest records, so an unchanged adapter reads the same (#372)", async () => {
+    const traced = (source: string, convention = "gen_ai"): PyDict<unknown> =>
+      makeAdapter(fx.app.baseUrl, { traces: { source, convention, correlation: "none" } });
+    sw.set(healthOnly(() => [200, pd({ message: "ok", tool_calls: [] }), {}]));
+    const suite = [asks("c-0001"), asks("c-0002", { expect: { answer: { must_contain: ["ok"] }, tools: { forbidden: ["x"] } } })];
+    const on = { capability_matrix: { answer_quality: { enabled: true }, trajectory: { enabled: true } } };
+    const base = await runAt(THEN, 1, suite, [], { ...on, adapter: traced("response") });
+    const same = await runAt(NOW, 2, suite, ["--baseline-verdicts", base.verdicts], { ...on, adapter: traced("response") });
+    assertEqual(same.rc, 0, same.stderr);
+    assertEqual(getIn(loads(readFileSync(join(same.dir, "comparison.json"), "utf8")), "across_versions", "unchanged"), 2);
+    const off = await runAt("smoke-20260909T120000Z", 2, suite, ["--baseline-verdicts", base.verdicts], { ...on, adapter: traced("view-only") });
+    const across = getIn(loads(readFileSync(join(off.dir, "comparison.json"), "utf8")), "across_versions");
+    assertEqual([getIn(across, "unchanged"), getIn(across, "changed", 0, "case_id"), getIn(across, "changed", 0, "why")],
+      [1, "c-0002", "scored another way now: traces.source, traces.tool_calls_path"]);
+  });
+
+  test("cases the baseline never scored are listed, with the warning one version gives (#372)", async () => {
+    const suite = Array.from({ length: 14 }, (_, i) => asks(`c-${String(i).padStart(4, "0")}`));
+    const ids = suite.map((c) => c.get("id") as string);
+    const all = (from: number, to: number, said: string): Record<string, string> => Object.fromEntries(ids.slice(from, to).map((id) => [id, said]));
+    const lenient = { execution: { timeout_s: 5, max_attempts: 1, backoff_s: [], infra_rate_abort: float(1), insecure_tls: false } };
+    replying({ ...all(0, 7, "nope"), ...all(7, 13, "down") });
+    const base = await runAt(THEN, 1, suite, [], lenient);
+    replying(all(7, 13, "nope"));
+    const read = async (runId: string, version: number): Promise<[PyDict, string]> => {
+      const now = await runAt(runId, version, suite, ["--baseline-verdicts", base.verdicts], lenient);
+      assertEqual(now.rc, 0, now.stderr);
+      return [loads(readFileSync(join(now.dir, "comparison.json"), "utf8")) as PyDict, now.stderr];
+    };
+    const [[one], [two, stderr]] = [await read(NOW, 1), await read("smoke-20260909T120000Z", 2)];
+    assertTrue(getIn(two, "keep"));
+    for (const key of ["n", "keep", "cases_only_in_candidate", "cases_only_in_candidate_ids", "case_attrition_warning"]) {
+      assertEqual(getIn(two, key), getIn(one, key), key);
+    }
+    assertEqual(getIn(two, "cases_only_in_candidate"), 6);
+    assertEqual(getIn(two, "across_versions", "unchanged_no_baseline_verdict"), ids.slice(7, 13).map((id) => pd({ case_id: id, verdict: "fail" })));
+    assertIn("6 with no pass or fail there", stderr);
+  });
+
+  test("a case moved into the holdout with no bump is counted and named in no file of the run (#372)", async () => {
+    const base = await runAt(THEN, 1, [makeCase("c-0001"), wants("c-secret", "absent")]);
+    const now = await runAt(NOW, 1, [makeCase("c-0001")], ["--baseline-verdicts", base.verdicts],
+      { extra: { sealed_case_id_sha256: [sealedIdHash("c-secret")] } });
+    assertEqual(now.rc, 0, now.stderr);
+    const comparison = loads(readFileSync(join(now.dir, "comparison.json"), "utf8"));
+    assertEqual([getIn(comparison, "cases_only_in_baseline"), getIn(comparison, "cases_only_in_baseline_ids"),
+      getIn(comparison, "cases_only_in_baseline_now_sealed")], [1, [], 1]);
+    for (const name of readdirSync(now.dir).filter((f) => isFile(join(now.dir, f)))) {
+      assertNotIn("c-secret", readFileSync(join(now.dir, name), "utf8"), name);
+    }
+    assertNotIn("c-secret", now.stderr);
   });
 
   test("unchanged cases with no verdict now leave a comparison that says so, not a scorer error (#372)", async () => {

@@ -3,12 +3,15 @@
 //
 // Two things decide it. The case's `content_sha256`, equal in both manifests. And what decides a verdict from outside
 // the case: the bump also covers profile edits, so an equal hash under a loosened setting is not the same question. The
-// manifest records those settings (`scoring`, `capability_matrix`). A business rule's or a rubric's text is not among
+// manifest records those settings: `scoring`, `capability_matrix`, `traces`, and `reply_reading_sha256`, how the adapter
+// says a reply is read. What the adapter sends (request_body, identity_map) is not among them: that is how the app is
+// called, not how it is scored. A business rule's or a rubric's text is not among
 // them: the runner scores neither (its `rules` and `judged` rows never pass or fail), so no verdict rests on one.
 import { createHash } from "node:crypto";
 
 import { MATRIX_KEY_OF_LAYER } from "./_common.ts";
-import { type JsonValue, PyDict, get, isDict, items, pyEq } from "./_pyjson.ts";
+import { type JsonValue, PyDict, dumps, get, isDict, items, loads, pyEq } from "./_pyjson.ts";
+import { PyValueError } from "./_pyexc.ts";
 import { sortedStrs, utf8Encode } from "./_pystr.ts";
 
 export interface CaseHashes {
@@ -47,6 +50,39 @@ const LAYERS_OF_SCORING = new Map<string, readonly string[]>([
   ["repeat_threshold", ["loops"]], ["call_budget", ["loops"]], ["fail_on_errored_calls", ["trajectory"]],
 ]);
 
+/** The keys of the adapter's `invocation` that decide what a scorer reads off a reply, with the layers each decides;
+ * null is every layer. A new one goes here in the change that reads it. `mode` is one: exec reads a crash off the reply. */
+const LAYERS_OF_READING = new Map<string, readonly string[] | null>([
+  ["mode", null], ["response_body", null], ["response_format", null], ["sse", null],
+  ["route_from_response", ["routing"]], ["route_from_status", ["routing"]], ["clarify_from_response", ["routing"]],
+  ["result_from_tool", ["execution"]], ["result_from_response", ["execution"]], ["result_pattern", ["execution"]],
+]);
+const READING = "reply_reading_sha256";
+
+/** The manifest's `reply_reading_sha256`: a hash of each of those keys the adapter declares, as adapter.yaml writes it.
+ * No URL, header, credential or timing is among them, and a ${REF} is hashed as its name, so no value of one is. */
+export function replyReading(adapter: unknown): PyDict<JsonValue> {
+  const out = new PyDict<JsonValue>();
+  for (const name of LAYERS_OF_READING.keys()) {
+    let value = field(field(adapter, "invocation"), name) ?? (name === "response_format" ? "json" : null);
+    if (value === null) continue;
+    if (name === "response_body" && typeof value === "string") {
+      try {
+        value = loads(value); // spaces and key order say nothing
+      } catch (e) {
+        if (!(e instanceof PyValueError)) throw e; // pre-flight refuses it
+      }
+    }
+    out.set(name, createHash("sha256").update(utf8Encode(dumps(value, { sortKeys: true, ensureAscii: false }))).digest("hex"));
+  }
+  return out;
+}
+
+/** Does the manifest say how the reply was read? One without it can hide a loosened reading. */
+export function recordsReading(manifest: unknown): boolean {
+  return isDict(field(manifest, READING));
+}
+
 /** A setting that differs between two runs, and the layers whose verdict it changes; null is every layer. */
 export interface Setting {
   name: string;
@@ -68,6 +104,22 @@ export function settingsChanged(then: unknown, now: unknown): Setting[] {
     if (layers?.length === 0 || pyEq(get(before, key), get(after, key))) continue;
     if (layers?.[0] === "loops" && get(before, key) === null) continue;
     out.push({ name: `scoring.${key}`, layers });
+  }
+  const [read, reads] = [block(then, READING), block(now, READING)];
+  for (const [key, layers] of LAYERS_OF_READING) {
+    if (!pyEq(get(read, key), get(reads, key))) out.push({ name: `invocation.${key}`, layers });
+  }
+  // Traces off in both runs decided nothing. On only now is the stricter side, but for the layers with another source.
+  const [traced, traces] = [block(then, "traces"), block(now, "traces")];
+  const [on, stillOn] = [get(traced, "collected") === true, get(traces, "collected") === true];
+  if (on || stillOn) {
+    const names = ["source", "correlation", "tool_calls_path"].filter((key) => !pyEq(get(traced, key), get(traces, key)));
+    if (names.length === 0 && on !== stillOn) names.push("convention"); // what else turns them off
+    const limited = ["repeat_threshold", "call_budget"].some((key) => get(before, key) !== null);
+    const layers = [...(on ? ["trajectory", "tool_selection", "authz"] : []), ...(on && limited ? ["loops"] : []),
+      ...(reads.has("route_from_response") ? [] : ["routing"]),
+      ...(read.has("result_from_tool") || reads.has("result_from_tool") ? ["execution"] : [])];
+    for (const name of names) out.push({ name: `traces.${name}`, layers });
   }
   // Off is `enabled: false` and nothing else, as the runner reads it (capabilityBlockedBy).
   const off = (matrix: PyDict<JsonValue>, key: string): boolean => field(get(matrix, key), "enabled") === false;
@@ -98,8 +150,8 @@ export function sealedIdHash(caseId: string): string {
   return createHash("sha256").update(utf8Encode(caseId)).digest("hex");
 }
 
-/** The ids of `caseIds` that this run's manifest says are now sealed in the holdout: a case moved there since the
- * baseline is counted, never named. */
+/** The ids of `caseIds`, none of them this run's own, that this run's manifest says are now sealed in the holdout: a case
+ * moved there since the older run is counted, never named. */
 export function nowSealed(manifest: unknown, caseIds: Iterable<string>): Set<string> {
   const listed = field(manifest, "sealed_case_id_sha256");
   const sealed = new Set<unknown>(Array.isArray(listed) ? listed : []);
@@ -110,6 +162,8 @@ export function nowSealed(manifest: unknown, caseIds: Iterable<string>): Set<str
 export interface Pairing {
   /** The cases that are the same question in both and that the baseline has a pass or fail for. */
   unchanged: Set<string>;
+  /** The cases that are the same question in both, and that the baseline has no pass or fail for. */
+  unscoredThere: string[];
   /** This run's cases that the baseline holds and that are not the same question there, with why. */
   changed: Map<string, string>;
   added: string[];
@@ -118,14 +172,14 @@ export interface Pairing {
   nowSealed: number;
 }
 
-/** `now`: this run's `scoring` and `capability_matrix`, its cases' content hash and layers, and the
+/** `now`: this run's `scoring`, `capability_matrix`, `traces` and `reply_reading_sha256`, its cases' content hash and layers, and the
  * `sealed_case_id_sha256` its manifest will record. `verdicts`: the baseline's pass/fail by case. */
 export function pairAcross(then: unknown, now: {
   settings: unknown; extra: unknown; cases: Map<string, { hash: string; layers: string[] }>;
 }, verdicts: Map<string, string>): Pairing {
   const theirs = manifestHashes(then);
   const settings = settingsChanged(then, now.settings);
-  const out: Pairing = { unchanged: new Set(), changed: new Map(), added: [], gone: [], nowSealed: 0 };
+  const out: Pairing = { unchanged: new Set(), unscoredThere: [], changed: new Map(), added: [], gone: [], nowSealed: 0 };
   for (const [id, { hash, layers }] of now.cases) {
     if (!theirs.has(id) && !verdicts.has(id)) {
       out.added.push(id);
@@ -134,6 +188,7 @@ export function pairAcross(then: unknown, now: {
     const why = whyNotCompared(theirs.get(id), { content: hash, whole: null }, settingsOn(settings, layers));
     if (why !== null) out.changed.set(id, why);
     else if (verdicts.has(id)) out.unchanged.add(id);
+    else out.unscoredThere.push(id);
   }
   const gone = [...new Set([...theirs.keys(), ...verdicts.keys()])].filter((id) => !now.cases.has(id));
   const sealed = nowSealed(now.extra, gone);

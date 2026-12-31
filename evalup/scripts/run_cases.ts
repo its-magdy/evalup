@@ -166,7 +166,7 @@ import {
   undecodedBody, unheld, wellFormed,
 } from "./_reply.ts";
 import * as _sse from "./_sse.ts";
-import { type Pairing, anyContentHash, manifestHashes, pairAcross } from "./_unchanged.ts";
+import { type Pairing, anyContentHash, manifestHashes, pairAcross, recordsReading, replyReading } from "./_unchanged.ts";
 import { oneTrace, ownSpansKey, partlyUnreadToolsNoteOf, untracedToolsNoteOf } from "./normalize_trace.ts";
 import {
   PyDateTime,
@@ -438,6 +438,11 @@ export function unknownTraceSource(source: unknown): boolean {
 }
 
 export const TRACE_DEPENDENT_LAYERS = ["trajectory", "tool_selection", "loops", "cost_latency"] as const;
+
+/** Does a run with these `traces` settings read no trace at all? */
+function traceless(source: unknown, correlation: unknown, convention: unknown): boolean {
+  return inSeq(source, TRACELESS_TRACE_SOURCES) || !truthy(source) || inSeq(correlation, [null, "none"]) || !pyEq(convention, "gen_ai");
+}
 
 /** RunnerExit: a terminating condition with a contract exit code (SS11). */
 export class RunnerExit extends Error {
@@ -3014,10 +3019,7 @@ export class Runner {
         `${quoted(source, this.written("traces", "source"))})`);
     }
 
-    const traceless = inSeq(source, TRACELESS_TRACE_SOURCES) || !truthy(source)
-      || inSeq(correlation, [null, "none"])
-      || !pyEq(convention, "gen_ai");
-    if (traceless) {
+    if (traceless(source, correlation, convention)) {
       this.traceState.set("collected", false);
       this.traceState.set("disabled_layers", [...TRACE_DEPENDENT_LAYERS]);
       this.traceState.set("reason", Runner.tracelessReason(source, correlation, convention,
@@ -3249,6 +3251,8 @@ export class Runner {
       ["identity_headers", new PyDict<unknown>([["names", pySorted([...this.secretNames])], ["source", "env"]])],
       ["invocation", inv],
       ["traces", traces],
+      // How the reply is read, by hash: what an edit to it changed is a verdict, not the app (#372).
+      ["reply_reading_sha256", replyReading(sub(this.plan, "adapter"))],
       ["conversation", this.recordedConversation()],
       ["capability_matrix", sub(this.plan, "capability_matrix")],
       ["scoring", sub(this.plan, "scoring")],
@@ -5462,7 +5466,7 @@ export class Runner {
     if (!this.baselineVerdicts) return;
     const mine = osPath.join(this.out, "verdicts_for_stats.jsonl");
     const report = this.pairing === null ? this.runScorer("stats.py", [this.baselineVerdicts, mine], "comparison")
-      : this.compareUnchanged(this.baselineVerdicts, mine, this.pairing.unchanged);
+      : this.compareUnchanged(this.baselineVerdicts, mine, this.pairing);
     const out = dictOf(report);
     if (this.pairing !== null) out.set("across_versions", this.acrossVersions(this.pairing));
     out.set("baseline_verdicts", this.baselineVerdicts);
@@ -5473,9 +5477,11 @@ export class Runner {
     atomicWriteJson(osPath.join(this.out, "comparison.json"), out);
   }
 
-  /** stats over the cases unchanged since a baseline of another `dataset_version` (#372). It reads whole files, and
+  /** stats over the cases unchanged since a baseline of another `dataset_version` (#372), the ones with no pass or fail
+   * there included: stats pairs none of those and warns about them, as it does at one version. It reads whole files, and
    * the manifest beside them, so it is handed a copy of each with those cases alone, in this run's directory. */
-  compareUnchanged(baseline: string, mine: string, unchanged: Set<string>): Obj | JsonValue {
+  compareUnchanged(baseline: string, mine: string, pairing: Pairing): Obj | JsonValue {
+    const unchanged = new Set([...pairing.unchanged, ...pairing.unscoredThere]);
     const [before, after] = [baseline, mine].map((path) => (readJsonl(path) as Dict[])
       .filter((row) => unchanged.has(get(row, "case_id") as string))) as [Dict[], Dict[]];
     const scored = new Set(after.map((row) => get(row, "case_id")));
@@ -5504,6 +5510,7 @@ export class Runner {
       ["note", "the baseline has another dataset_version: only the cases unchanged since are paired, and the rates, `keep` " +
         "and every count above are theirs alone. A changed case that passes may have been weakened: read the edit"],
       ["unchanged", pairing.unchanged.size],
+      ["unchanged_no_baseline_verdict", pairing.unscoredThere.map((id) => row(id))],
       ["changed", [...changed.filter(passing), ...changed.filter((r) => !passing(r))]],
       ["new", pairing.added.map((id) => row(id))],
       ["not_in_this_run", pairing.gone],
@@ -6593,6 +6600,20 @@ export function usableTrajectory(path: string): boolean {
   return isDict(doc) && isDict(get(doc, "trajectory"));
 }
 
+/** The part of the manifest's `traces` that this plan's run will record, read before pre-flight; what pre-flight refuses
+ * never gets a manifest. */
+function plannedTraces(adapter: unknown): Obj {
+  const alone = new PyDict<JsonValue>([["traces", get(adapter as Dict, "traces")]]);
+  const traces = orDict(get(resolveEnv(alone, true).adapter, "traces"));
+  const [source, correlation] = [aget(traces, "source"), aget(traces, "correlation")];
+  const inReply = pyEq(source, RESPONSE_TRACE_SOURCE);
+  return new PyDict<unknown>([
+    ["source", source], ["correlation", correlation],
+    ["collected", inReply || !traceless(source, correlation, aget(traces, "convention"))],
+    ["tool_calls_path", inReply ? aget(traces, "tool_calls_path", "tool_calls") : null],
+  ]);
+}
+
 /** "dataset_version: baseline 1, this run 2", or null when the two are one. */
 function datasetVersions(plan: Dict, baseline: Dict): string | null {
   const [theirs, ours] = [get(baseline, "dataset_version"), aget(orDict(get(plan, "manifest_extra")), "dataset_version")];
@@ -6607,6 +6628,10 @@ function pairedAcross(plan: Dict, baseline: Dict, path: string): [Pairing, null]
   }
   if (!anyContentHash(manifestHashes(baseline))) {
     return [null, "its manifest.yaml has no content_sha256 to tell the unchanged cases by (made by an older evalup), so run " +
+      "`regression` without a baseline and pin it"];
+  }
+  if (!recordsReading(baseline)) {
+    return [null, "its manifest.yaml does not say how the app's replies were read (no reply_reading_sha256), so run " +
       "`regression` without a baseline and pin it"];
   }
   let rows: JsonValue[];
@@ -6624,11 +6649,14 @@ function pairedAcross(plan: Dict, baseline: Dict, path: string): [Pairing, null]
     const layers = [case_, ...(isList(turns) ? turns.filter((t) => isDict(t)) as Dict[] : [])].flatMap((c) => applicableLayers(c, true));
     return [sub(case_, "id") as string, { hash: contentSha256Of(case_), layers }];
   }));
-  const pairing = pairAcross(baseline, { settings: plan, extra: get(plan, "manifest_extra"), cases }, verdicts);
+  const settings = new PyDict<unknown>([["scoring", sub(plan, "scoring")], ["capability_matrix", sub(plan, "capability_matrix")],
+    ["traces", plannedTraces(sub(plan, "adapter"))], ["reply_reading_sha256", replyReading(sub(plan, "adapter"))]]);
+  const pairing = pairAcross(baseline, { settings, extra: get(plan, "manifest_extra"), cases }, verdicts);
   if (pairing.unchanged.size === 0) {
     const whys = [...new Set(pairing.changed.values())];
     return [null, `no case is unchanged with a pass or fail there (${pairing.added.length} new, ${pairing.changed.size} ` +
-      `changed${whys.length > 0 ? `: ${whys.join("; ")}` : ""}), so nothing would be compared: run \`regression\` without a ` +
+      `changed${whys.length > 0 ? `: ${whys.join("; ")}` : ""}` +
+      `${pairing.unscoredThere.length > 0 ? `, ${pairing.unscoredThere.length} unchanged but with neither` : ""}), so nothing would be compared: run \`regression\` without a ` +
       "baseline and pin it"];
   }
   return [pairing, null];
@@ -6641,7 +6669,8 @@ function baselinePairing(plan: Dict, path: string): Pairing | null {
   const pairing = versions === null ? null : pairedAcross(plan, baseline, path)[0];
   if (pairing !== null) {
     writeStderr(`${versions}: only the ${pairing.unchanged.size} case(s) unchanged since are compared; ${pairing.changed.size} ` +
-      `changed, ${pairing.added.length} new and ${pairing.gone.length + pairing.nowSealed} not in this run are left out, and ` +
+      `changed, ${pairing.added.length} new` +
+      `${pairing.unscoredThere.length > 0 ? `, ${pairing.unscoredThere.length} with no pass or fail there` : ""} and ${pairing.gone.length + pairing.nowSealed} not in this run are left out, and ` +
       "listed in comparison.json\n");
   }
   return pairing;
