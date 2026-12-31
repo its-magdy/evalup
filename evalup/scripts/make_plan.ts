@@ -760,7 +760,7 @@ export function main(argv: string[]): number {
     notes.push(...mergeNotes);
   }
   // A case moved into the holdout is still in an older run by its id: with these a diff counts it and never names it.
-  const inHoldout = allCases.filter((c) => pyIter(orEmpty(get(c, "split"))).includes("holdout"))
+  const inHoldout = allCases.filter((c) => isSealed(c))
     .map((c) => get(c, "id")).filter((id): id is string => typeof id === "string");
   extra.delete("sealed_case_id_sha256");
   if (inHoldout.length > 0) extra.set("sealed_case_id_sha256", sortedStrs(inHoldout.map(sealedIdHash)));
