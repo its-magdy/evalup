@@ -8,6 +8,7 @@ import { basename, dirname, join } from "node:path";
 
 import { type JsonValue, PyDict, dumps, get, loads } from "../scripts/_pyjson.ts";
 import { splitlines, strip } from "../scripts/_pystr.ts";
+import { sealedIdHash } from "../scripts/_unchanged.ts";
 import { oneTrace } from "../scripts/normalize_trace.ts";
 import {
   assertAlmostEqual, assertEqual, assertFalse, assertGreater, assertGreaterEqual, assertIn, assertIsNone,
@@ -906,6 +907,20 @@ describe("TestStatsCaseAttrition", () => {
     assertEqual(at(out, "cases_only_in_candidate"), 1);
     assertEqual(at(out, "cases_only_in_baseline_ids"), ["c1"]);
     assertEqual(at(out, "cases_only_in_candidate_ids"), ["c9"]);
+  });
+
+  test("a case the candidate's suite has sealed since is counted and not named, but in a holdout comparison (#372)", async () => {
+    const base = fx.writeJsonl("b.jsonl", rows(["c1", "c2", "c3"]));
+    const manifest = { run_id: "x", mode: "regression", sealed_case_id_sha256: [sealedIdHash("c1")], cases: [{ id: "c2" }] };
+    const only = async (over: Record<string, unknown>): Promise<JsonValue[]> => {
+      writeFileSync(join(fx.tmp, "manifest.yaml"), JSON.stringify({ ...manifest, ...over }));
+      const [rc, out, err] = await runScript("stats.py", base, fx.writeJsonl("c.jsonl", rows(["c2"])));
+      assertEqual(rc, 0, err);
+      return [at(out, "cases_only_in_baseline"), at(out, "cases_only_in_baseline_ids"), get(out as PyDict, "cases_only_in_baseline_now_sealed")];
+    };
+    assertEqual(await only({}), [2, ["c3"], 1]);
+    assertEqual(await only({ mode: "holdout" }), [2, ["c1", "c3"], null]);
+    assertEqual(await only({ sealed_case_id_sha256: [sealedIdHash("other")] }), [2, ["c1", "c3"], null]);
   });
 
   test("test_heavy_attrition_warns_about_selection_bias", async () => {

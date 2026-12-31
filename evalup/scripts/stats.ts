@@ -40,6 +40,7 @@ import {
   trueDiv,
 } from "./_pynum.ts";
 import { pyRepr, pyStr } from "./_pystr.ts";
+import { nowSealed } from "./_unchanged.ts";
 
 export const VERDICTS = ["pass", "fail"] as const;
 // Enough ids to start debugging the mismatch by hand, not so many that a run with two disjoint datasets buries the
@@ -212,6 +213,14 @@ function plannedCases(file: string, scored: Verdicts): PyDict<true, PyKey> | nul
     if (typeof id === "string") planned.set(id, true);
   }
   return [...scored.keys()].every((id) => planned.has(id)) ? planned : null;
+}
+
+/** The ids of `missing` that the candidate's suite has sealed in the holdout since the baseline: counted, and never
+ * named (#372). None in a holdout comparison, whose ids are the seal's own. */
+function sealedSince(file: string, missing: readonly PyKey[]): Set<PyKey> {
+  const manifest = runManifest(osPath.dirname(osPath.realpath(file)));
+  if (manifest === null || [get(manifest, "mode"), get(manifest, "selecting_split")].includes("holdout")) return new Set();
+  return nowSealed(manifest, missing.filter((id) => typeof id === "string"));
 }
 
 /** One smallest_keeps row. */
@@ -612,6 +621,8 @@ export function main(argv: string[]): number {
   // Attrition is REPORTED, never silently absorbed (stats.py says why).
   const baseOnly = sortedIds(keysWhere(base, cand, false));
   const candOnly = sortedIds(keysWhere(cand, base, false));
+  const sealed = sealedSince(candidate as string, baseOnly);
+  const named = (ids: readonly PyKey[]): JsonValue[] => ids.filter((id) => !sealed.has(id)).slice(0, MAX_REPORTED_IDS) as JsonValue[];
   // What the candidate LOST: the baseline scored it, the candidate's run did not. Both holdout runs are of one sealed
   // set, so there (--noise-floor) every missing case is lost. Elsewhere a run may select fewer cases on purpose (a
   // targeted or --single-turn training run): what its manifest never listed is not a loss.
@@ -638,7 +649,7 @@ export function main(argv: string[]): number {
     broken_by_candidate: b10,
     cases_only_in_baseline: baseOnly.length,
     cases_only_in_candidate: candOnly.length,
-    cases_only_in_baseline_ids: baseOnly.slice(0, MAX_REPORTED_IDS) as JsonValue[],
+    cases_only_in_baseline_ids: named(baseOnly),
     cases_only_in_candidate_ids: candOnly.slice(0, MAX_REPORTED_IDS) as JsonValue[],
     min_detectable_effect_at_this_n: roundF(mde, 3),
     min_detectable_effect_explained:
@@ -651,6 +662,8 @@ export function main(argv: string[]): number {
       "chance - treat a sub-MDE 'keep' as not proven, not as no " +
       "effect.",
   });
+
+  if (sealed.size > 0) out.set("cases_only_in_baseline_now_sealed", sealed.size);
 
   const baseDrop = toNumber(trueDiv(baseOnly.length, base.size));
   const candDrop = toNumber(trueDiv(candOnly.length, cand.size));
@@ -713,7 +726,7 @@ export function main(argv: string[]): number {
     }
     out.set("lost_passes", pyDict<JsonValue>({
       cases: lostPasses.length,
-      case_ids: lostPasses.slice(0, MAX_REPORTED_IDS) as JsonValue[],
+      case_ids: named(lostPasses),
       p_candidate_better_if_broken: roundF(probLost, 3),
       keep_withdrawn: vetoed,
     }));

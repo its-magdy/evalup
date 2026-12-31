@@ -51,6 +51,7 @@ import {
 } from "./_pyjson.ts";
 import { type PyFloat, type PyFloatValue, asFloat, pyRound, roundF, toNumber, trueDiv } from "./_pynum.ts";
 import { cpArray, pyRepr, pyStr, rsplit, sortedStrs } from "./_pystr.ts";
+import { nowSealed } from "./_unchanged.ts";
 
 // Conditional per SS6's `# only when:` markers.
 const ROUTING_REPORT = "routing_report.json";
@@ -82,6 +83,7 @@ interface Point {
   key: PyDict<JsonValue>;
   legacy_scoring: boolean;
   case_sha256: PyDict<JsonValue, PyKey>;
+  sealed_now: JsonValue;
   summary: PyDict<JsonValue>;
   case_verdicts: PyDict<JsonValue, PyKey>;
   routing: PyDict<JsonValue> | null;
@@ -235,6 +237,7 @@ function loadPoint(runDir: string): Point {
     if (isDict(c)) caseSha.set(get(c as PyDict<JsonValue>, "id") as PyKey, get(c as PyDict<JsonValue>, "sha256"));
   }
   point.case_sha256 = caseSha;
+  point.sealed_now = get(manifest, "sealed_case_id_sha256");
   point.summary = summary;
   const verdicts = new PyDict<JsonValue, PyKey>();
   for (const raw of iterOrEmpty(get(results, "cases"))) {
@@ -554,14 +557,18 @@ function seriesMetrics(
 // -- the per-case journal --------------------------------------------------
 
 /** case_journal: per-case verdict history over one series. Absence is absence. */
-function caseJournal(points: readonly Point[], allCases: boolean, maxCases: number | bigint): PyDict<JsonValue> {
+function caseJournal(points: readonly Point[], allCases: boolean, maxCases: number | bigint, sealedNow: JsonValue): PyDict<JsonValue> {
   const everSet = new PyDict<true, PyKey>();
   for (const p of points) for (const cid of p.case_verdicts.keys()) everSet.set(cid, true);
   const ever = pySorted([...everSet.keys()]);
   const rows: PyDict<JsonValue>[] = [];
+  // A case moved into the holdout since is in the older runs by its id: counted, and never named (#372).
+  const sealed: Set<PyKey> = nowSealed(pyDict<JsonValue>({ sealed_case_id_sha256: sealedNow }),
+    ever.filter((id) => typeof id === "string"));
   const changedContent: PyKey[] = [];
   let transitionsSeen = 0;
   for (const caseId of ever) {
+    if (sealed.has(caseId)) continue;
     const history: PyDict<JsonValue>[] = [];
     const absent: string[] = [];
     const content: string[] = [];
@@ -622,6 +629,7 @@ function caseJournal(points: readonly Point[], allCases: boolean, maxCases: numb
       : "only cases that changed verdict, appeared/disappeared, " + "or were edited",
     cases: rows.slice(0, max),
   });
+  if (sealed.size > 0) journal.set("cases_now_sealed", sealed.size);
   if (rows.length > max) journal.set("truncated", `${maxCases} of ${rows.length} rows shown (--max-cases)`);
   if (ever.length > 0 && (ever.length - complete) / ever.length > ATTRITION_WARN_FRACTION) {
     journal.set(
@@ -668,6 +676,8 @@ interface SeriesArgs {
   max_exact_runs: number | bigint;
   all_cases: boolean;
   max_cases: number | bigint;
+  /** The newest run's `sealed_case_id_sha256`, of every run read: what the suite holds back now. */
+  sealed_now: JsonValue;
 }
 
 /** build_series. */
@@ -727,7 +737,7 @@ function buildSeries(pointsIn: readonly Point[], args: SeriesArgs): PyDict<JsonV
         .filter(([, block]) => truthy(get(drift(block), "flagged")))
         .map(([name]) => name),
     ),
-    case_journal: caseJournal(points, args.all_cases, args.max_cases),
+    case_journal: caseJournal(points, args.all_cases, args.max_cases, args.sealed_now),
     warnings,
   });
 }
@@ -793,7 +803,8 @@ export function main(argv: string[]): number {
     if (g === undefined) groups.set(k, [point]);
     else g.push(point);
   }
-  const args: SeriesArgs = { alpha, max_exact_runs: maxExactRuns, all_cases: a["all_cases"] as boolean, max_cases: maxCases };
+  const newest = pySorted(points, (p) => p.order).at(-1);
+  const args: SeriesArgs = { sealed_now: newest?.sealed_now ?? null, alpha, max_exact_runs: maxExactRuns, all_cases: a["all_cases"] as boolean, max_cases: maxCases };
   let series = sortedStrs(groups.keys()).map((k) => buildSeries(groups.get(k) as Point[], args));
   series = pySorted(series, (s) => tuple(-(s.get("n_runs") as number), dumps(s.get("key"), { sortKeys: true })));
 

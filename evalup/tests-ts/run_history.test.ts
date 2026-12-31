@@ -21,6 +21,7 @@ import {
   runIdTime,
   seriesKey,
 } from "../scripts/run_history.ts";
+import { sealedIdHash } from "../scripts/_unchanged.ts";
 import {
   assertEqual,
   assertGreater,
@@ -776,6 +777,19 @@ describe("TestCaseJournal", () => {
     assertEqual(at(row, "absent_in"), ["smoke-20260902T120000Z"]);
     assertEqual(at(row, "transitions"), []);
     assertEqual(at(series, "metrics", "pass_rate", "values"), [1.0, 1.0]);
+  });
+
+  test("a case the newest run's suite has sealed is counted and not named in the older runs (#372)", async () => {
+    const sealed = { sealed_case_id_sha256: [sealedIdHash("c-2")] };
+    fx.writeRun("smoke-20260901T120000Z", { cases: [["c-1", "pass"], ["c-2", "pass"]], started_at: "2026-09-01T12:00:00Z" });
+    fx.writeRun("smoke-20260902T120000Z", { cases: [["c-1", "pass"]], started_at: "2026-09-02T12:00:00Z", manifest: sealed });
+    let journal = at(await fx.onlySeries(), "case_journal");
+    assertEqual([at(journal, "cases_ever_seen"), at(journal, "cases_now_sealed"), at(journal, "cases")], [2, 1, []]);
+    // Taken out of the holdout again, it is a case like any other.
+    fx.writeRun("smoke-20260903T120000Z", { cases: [["c-1", "pass"], ["c-2", "pass"]], started_at: "2026-09-03T12:00:00Z" });
+    journal = at(await fx.onlySeries(), "case_journal");
+    assertEqual(at(journal, "cases", 0, "case_id"), "c-2");
+    assertNotIn("cases_now_sealed", journal);
   });
 
   test("test_churn_past_the_ten_percent_bar_restates_the_attrition_warning", async () => {
