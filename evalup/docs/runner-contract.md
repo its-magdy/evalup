@@ -169,7 +169,7 @@ keys are a hard error (exit 2).
 ```
 
 **Required vs. defaulted.** `scoring`, `execution` and `manifest_extra`
-default as shown above; every other key is required. `capability_matrix` has no default:
+default as above; all other keys are required. `capability_matrix` has no default:
 absent, every layer would count as enabled.
 
 **Validation, before any spend, exit 2 with `{"error": ...}` on stdout:**
@@ -1275,7 +1275,7 @@ the conversations alone; `--verify` recounts it. Holdout cases are inside
 `n`, `passes` and `failures`; `holdout` carries their aggregate so a reader
 can take them out.
 
-**The holdout seal, concretely:** a holdout case has **no row** in
+**The holdout seal:** a holdout case has **no row** in
 `results.json.cases` and its `case_id` is nowhere in this file: only
 `summary.holdout` counts it. `verdicts.jsonl` does carry it.
 
