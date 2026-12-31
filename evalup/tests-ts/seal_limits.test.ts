@@ -2,10 +2,11 @@
 // its cases never looked at gets new ones, and a training edit leaves a seal whole. Every step here is a real command
 // through bin/evalup on a state of real case files, and nobody is left without a printed way on.
 import { beforeEach, describe, test } from "bun:test";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CASE_SPEC, type KeySpec } from "../scripts/_keys.ts";
 import { float } from "../scripts/_pynum.ts";
+import { LOCK_EX, type Libc, flock, lockLibc } from "../scripts/_flock.ts";
 import { LOOKS_PER_SEAL, contentSha256Of, earnsFreshLooks, freshNeeded, howToRenew, scoredSha256Of } from "../scripts/_seal.ts";
 import { type JsonValue, type PyDict, dumps, isDict, loads } from "../scripts/_pyjson.ts";
 import { readText } from "../scripts/_pystr.ts";
@@ -231,8 +232,10 @@ describe("an edit called no change changes nothing the runner does", () => {
 
 describe("SealLimits", () => {
   let fixed = false;
+  let lose = false; // the edit has the one case that passed get no answer
   const fx = runnerFixture((_path, body) => {
     const asked = isDict(body) ? String(at(body, "message")) : ""; // the health check has none
+    if (lose && asked === "fine") return [500, pd({}), {}];
     return [200, pd({ message: fixed || !asked.includes("bad") ? "ok" : "no" }), {}];
   });
   const file = (...parts: string[]): string => join(fx.state, ...parts);
@@ -308,7 +311,7 @@ describe("SealLimits", () => {
   const reports = (): string[] => readdirSync(file("reports")).sort();
 
   beforeEach(() => {
-    [fixed, printed, version] = [false, "", 0];
+    [fixed, lose, printed, version] = [false, false, "", 0];
     for (const dir of ["datasets/cases", "work", "candidates"]) mkdirSync(file(dir), { recursive: true });
     writeFileSync(file("adapter.yaml"), dumps(makeAdapter(fx.app.baseUrl)));
     writeFileSync(file("profile.yaml"), "schema_version: 1\ncapability_matrix: { answer_quality: { enabled: true, judged: uncalibrated } }\n");
@@ -317,7 +320,7 @@ describe("SealLimits", () => {
     seal(1, 6);
     bump();
   });
-  /** No command printed a sealed case's id. A dry run and the runner's own plan do name them: neither is run here. */
+  /** No command printed a sealed case's id. */
   const noIdShown = (): void => assertNotIn("h-sealed", printed);
 
   test("a sixth look sends nothing and writes nothing; one the ledger names is still finished", async () => {
@@ -336,7 +339,6 @@ describe("SealLimits", () => {
     rmSync(file("reports", id(5), "cases", "h-sealed6"), { recursive: true });
     await ok("run-cases", "--plan", file("work", `plan-${id(5)}.json`), "--out", file("reports", id(5)), "--resume");
     assertEqual(readText(ledger()), before);
-    noIdShown();
     // One whose line never reached the ledger takes its look on resuming, so at five it may not.
     writeFileSync(ledger(), before.split("\n").slice(0, 4).join("\n") + "\n" + dumps(pd({ mode: "unseal", reason: "x" })) + "\n");
     await refused("looks are spent", "run-cases", "--plan", file("work", `plan-${id(5)}.json`), "--out", file("reports", id(5)), "--resume");
@@ -344,6 +346,8 @@ describe("SealLimits", () => {
     const [rc, dry] = await evalup(...sixth, "--dry-run");
     assertEqual([rc, at(dry, "holdout_looks", "spent"), at(dry, "holdout_looks", "limit")], [0, 6, 5]);
     assertIn("looks are spent", at(dry, "holdout_looks", "refused"));
+    assertEqual((at(dry, "cases") as unknown[]).length, 6); // counted, not named
+    noIdShown();
   }, 60_000);
 
   test("of three runs at four looks one starts", async () => {
@@ -353,6 +357,84 @@ describe("SealLimits", () => {
     assertEqual([...done].sort(), [0, 2, 2]);
     assertEqual([lines(), reports().length], [5, 5]);
   }, 60_000);
+
+  test("a run waits for the look another is taking, and counts it", async () => {
+    for (let n = 1; n <= 4; n++) await look(n);
+    const [argv, calls] = [await planned(id(5)), fx.app.calls.length];
+    const fd = openSync(file("datasets"), constants.O_RDONLY | constants.O_DIRECTORY);
+    flock(lockLibc("a test") as Libc, fd, LOCK_EX);
+    const fifth = evalup(...argv);
+    // Its health check comes after its first count of the looks and before the one that takes its own.
+    while (fx.app.calls.length === calls) await Bun.sleep(10);
+    await Bun.sleep(500);
+    appendFileSync(ledger(), dumps(pd({ run_id: "holdout-x", mode: "holdout", reason: "run" })) + "\n");
+    closeSync(fd);
+    assertEqual((await fifth)[0], 2);
+    assertEqual([lines(), reports().includes(id(5))], [5, false]);
+  }, 60_000);
+
+  test("a line cut off in its append is its run's own, and resuming that run adds none", async () => {
+    await subTests("cut", [40, 200, 330], async (cut) => {
+      for (const path of [file("reports"), ledger()]) rmSync(path, { recursive: true, force: true });
+      await look(1);
+      const whole = readText(ledger());
+      await look(2);
+      const line = readText(ledger()).slice(whole.length);
+      const torn = cut === 330 ? line.slice(0, 15) : line.slice(0, -cut);
+      writeFileSync(ledger(), whole + torn);
+      assertEqual(at(await step(), "seal", "looks_spent"), 2);
+      const path = file("reports", id(2), "results.json");
+      const doc = loads(readText(path)) as Dict;
+      (doc.get("summary") as Dict).set("status", "running");
+      writeFileSync(path, dumps(doc));
+      rmSync(file("reports", id(2), "cases", "h-sealed6"), { recursive: true });
+      await ok("run-cases", "--plan", file("work", `plan-${id(2)}.json`), "--out", file("reports", id(2)), "--resume");
+      assertEqual([at(await step(), "seal", "looks_spent"), lines()], [2, 2]);
+      await look(3);
+      assertEqual([at(await step(), "seal", "looks_spent"), lines()], [3, 3]);
+    });
+  }, 90_000);
+
+  test("a look that cannot be recorded leaves no run behind to count as one", async () => {
+    writeFileSync(ledger(), "");
+    chmodSync(ledger(), 0o444);
+    const calls = (): number => fx.app.calls.filter((c) => dumps(c.body).includes("bad")).length;
+    for (const n of [1, 2]) await refused("cannot record this run's look", ...await planned(id(n)));
+    assertEqual([calls(), reports().filter((name) => name.startsWith("holdout-2026"))], [0, []]);
+    chmodSync(ledger(), 0o644);
+    await look(1);
+    assertEqual(at(await step(), "seal", "looks_spent"), 1);
+  }, 60_000);
+
+  test("a plan written by hand that touches the seal in another mode takes looks like any other", async () => {
+    const targeted = async (n: number): Promise<string[]> => {
+      const argv = await planned(id(n));
+      const runId = id(n).replace("holdout", "targeted");
+      const doc = loads(readText(argv[2] as string)) as Dict;
+      doc.set("mode", "targeted");
+      doc.set("run_id", runId);
+      writeFileSync(argv[2] as string, dumps(doc));
+      return [...argv.slice(0, 4), file("reports", runId)];
+    };
+    for (let n = 1; n <= 4; n++) await ok(...await targeted(n));
+    // As an older evalup left them: no hash in the ledger or the manifests.
+    writeFileSync(ledger(), readText(ledger()).split("\n").filter(Boolean).map((line) => {
+      const row = loads(line) as Dict;
+      row.delete("sealed_cases");
+      return dumps(row) + "\n";
+    }).join(""));
+    for (const name of reports().filter((n) => n.startsWith("targeted-"))) {
+      const doc = loads(readText(file("reports", name, "manifest.yaml"))) as Dict;
+      for (const c of doc.get("cases") as Dict[]) c.delete("scored_sha256");
+      writeFileSync(file("reports", name, "manifest.yaml"), dumps(doc));
+    }
+    bump();
+    await refused("every sealed case was looked at already", ...archive, fx.state);
+    rmSync(ledger());
+    await ok(...await targeted(5));
+    await refused("and 4 holdout run(s) of the same sealed cases", ...await targeted(6));
+    await refused("looks are spent", ...await planned(id(6)));
+  }, 90_000);
 
   test("a line added by hand without its newline is still one look", async () => {
     await look(1);
@@ -396,6 +478,11 @@ describe("SealLimits", () => {
     const cases: [string, () => void, string][] = [
       ["a new version alone", () => undefined, "every sealed case was looked at already"],
       ["a note", () => put("h-sealed1", "holdout", "bad 1", { notes: "said again", covers: ["x"] }), "every sealed case"],
+      ["fields nothing reads, on every case", () => {
+        for (let n = 1; n <= 6; n++) {
+          put(`h-sealed${n}`, "holdout", `bad ${n}`, { unit: "x", split: ["holdout", "core"], category: "capability", persona: null, k: 3 });
+        }
+      }, "every sealed case"],
       ["another id", () => {
         rmSync(file("datasets", "cases", "h-sealed1.yaml"));
         put("h-renamed1", "holdout", "bad 1");
@@ -424,6 +511,128 @@ describe("SealLimits", () => {
     bump();
     await refused("every sealed case was looked at already", ...archive, fx.state, "--from-version", String(version - 1));
   }, 90_000);
+
+  test("a seal takes no look while more than two thirds of it was archived with an earlier one", async () => {
+    const drop = (...ns: number[]): void => ns.forEach((n) => rmSync(file("datasets", "cases", `h-sealed${n}.yaml`)));
+    const archived = async (): Promise<string> => dumps(at(await ok(...archive, fx.state), "notes"));
+    for (let n = 1; n <= 5; n++) await look(n);
+    drop(1, 2, 3, 4); // out, one new in, archived, and back
+    seal(7, 7);
+    bump();
+    await archived();
+    // The archived ledger alone says so.
+    for (const name of reports()) if (name.startsWith("holdout-2026")) rmSync(file("reports", name), { recursive: true });
+    seal(1, 4);
+    bump();
+    const calls = fx.app.calls.length;
+    const says = await refused("more than two thirds of the 7 sealed cases were in a seal archived before", ...await planned(id(6)));
+    assertIn("write and seal 2 more new case(s)", says); // 3 of 9
+    assertEqual([fx.app.calls.length, existsSync(file("reports", id(6)))], [calls, false]);
+    assertIn("No holdout run starts yet", await archived());
+    const next = at(await step(), "next");
+    assertEqual([at(next, "step"), at(next, "stop")], ["reseal", true]);
+    assertIn("write and seal 2 more new case(s)", at(next, "do"));
+    await follow(says, 7);
+    await worksFrom(7, "c1");
+  }, 120_000);
+
+  test("a new seal keeps its looks while a third of it is new, whatever is dropped from it", async () => {
+    const drop = (n: number): void => rmSync(file("datasets", "cases", `h-sealed${n}.yaml`));
+    await look(1);
+    seal(7, 9);
+    bump();
+    await ok(...archive, fx.state);
+    await look(2);
+    drop(9); // 2 of 8
+    assertIn("Or put back the new cases that were taken out", await refused("more than two thirds of the 8", ...await planned(id(3))));
+    seal(9, 9);
+    drop(1); // a bad old one: 3 of 8
+    await look(3);
+    assertEqual([lines(), at(await step(), "seal", "looks_left")], [2, 3]);
+  }, 60_000);
+
+  test("a seal archived by an older evalup, which wrote no hashes, is not stopped", async () => {
+    await look(1);
+    seal(7, 9);
+    bump();
+    const kept = file("datasets", `holdout-looks-v${version - 1}.jsonl`);
+    await ok(...archive, fx.state);
+    const row = loads(readText(kept)) as Dict;
+    row.delete("sealed_cases");
+    writeFileSync(kept, dumps(row) + "\n");
+    for (const n of [8, 9]) rmSync(file("datasets", "cases", `h-sealed${n}.yaml`)); // as if only one had been added
+    await look(2);
+    assertEqual(at(await step(), "seal", "looks_left"), 4);
+  }, 60_000);
+
+  test("a suite with no sealed case is told so, not asked for 0 more", async () => {
+    await look(1);
+    for (let n = 1; n <= 6; n++) rmSync(file("datasets", "cases", `h-sealed${n}.yaml`));
+    bump();
+    const says = await refused("the suite has no sealed case", ...archive, fx.state);
+    assertIn("write new cases and seal a fifth of the suite", says);
+    assertNotIn(" 0 ", says);
+    writeFileSync(ledger(), "");
+    assertIn("The suite has no sealed case", dumps(at(await ok(...archive, fx.state), "notes")));
+  }, 60_000);
+
+  test("the decision counts a lost pass and a case one run lacks, and names neither", async () => {
+    put("h-sealed7", "holdout", "fine");
+    bump();
+    await pair(1);
+    lose = true;
+    const gate = await candidate("c1", 3, 1);
+    lose = false;
+    assertEqual([at(gate, "lost_passes", "cases"), at(gate, "cases_only_in_baseline")], [1, 1]);
+    assertNotIn("h-sealed", readText(file("candidates", "c1", "holdout-gate.json")));
+    // Nor when stats refuses a damaged file.
+    const rows = readText(stats(id(3)));
+    writeFileSync(stats(id(3)), rows + (rows.split("\n")[0] as string) + "\n");
+    const [rc, out] = await evalup("candidate", "gate", "--state-dir", fx.state, "--app", fx.tmp, "--id", "c1", stats(id(1)), stats(id(3)),
+      "--noise-floor", stats(id(1)), stats(id(2)));
+    assertEqual(rc, 2);
+    assertIn("<a sealed case>", at(out, "error"));
+    noIdShown();
+  }, 60_000);
+
+  test("a plan the runner refuses, or a sealed canary that stops it, names no sealed case", async () => {
+    const argv = await planned(id(1));
+    const edited = async (change: (first: Dict, doc: Dict) => void, rc: number): Promise<void> => {
+      const doc = loads(readText(argv[2] as string)) as Dict;
+      change((doc.get("cases") as Dict[])[0] as Dict, doc);
+      const path = file("work", "edited.json");
+      writeFileSync(path, dumps(doc));
+      const [code, out] = await evalup("run-cases", "--plan", path, ...argv.slice(3));
+      assertEqual(code, rc, dumps(out));
+      assertIn("a sealed", at(out, "error"));
+    };
+    await edited((c) => c.set("mustcontain", 1), 2);
+    await edited((c) => (at(c, "expect", "answer") as Dict).set("must_contain", ["/\\N{DIGIT ONE}/"]), 2);
+    await edited((c, doc) => doc.set("cases", [c, c]), 2);
+    await edited((c) => c.set("split", ["holdout", "canary"]), 4);
+    noIdShown();
+  }, 60_000);
+
+  test("a grow asks for the cases the next looks need", async () => {
+    await pair(1);
+    await candidate("c0", 3, 1);
+    await ok("convert-suite", fx.state, "-o", file("work", "converted.json"), "--split-dir", file("work"));
+    // One case short of the floor, which would be one more; but two looks are left, and a grown seal needs three.
+    const suite = at(await step("--usable-floor", "9"), "suite");
+    assertEqual([at(suite, "generate"), at(suite, "seal")], [3, 3]);
+  }, 60_000);
+
+  test("two runs of one seal are compared on cost whatever a training edit did to the version", async () => {
+    await look(1);
+    bump();
+    await look(2);
+    put("h-sealed1", "holdout", "bad and changed");
+    bump();
+    await look(3);
+    const cost = async (n: number): Promise<string> => dumps(await ok("score-cost", file("reports", id(n)), "--baseline", file("reports", id(1))));
+    assertNotIn("a different suite", await cost(2));
+    assertIn("a different suite", await cost(3));
+  }, 60_000);
 
   test("a run of an older evalup is told apart by the hashes it recorded", async () => {
     await look(1);
