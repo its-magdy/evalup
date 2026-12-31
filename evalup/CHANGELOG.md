@@ -322,9 +322,9 @@ says when a release bumps it.
 - **Every adapter must be approved once more after the upgrade** (#398, #406,
   #316). The text you approve now also names `environment.kind` and the
   `never-live` tools, or says there are none, and says whether attack cases
-  are sent and whether a judge may see production data. Until you approve it, `run-cases`, its
-  `--probe` and `converse` stop with exit 3 and print the command to run, as
-  for a new adapter. **CI and headless runs with `EVALUP_TRUST_ADAPTER=1` are
+  are sent and whether a judge may see production data. Until you approve it,
+  `run-cases`, its `--probe` and `converse` stop with exit 3 and print the
+  command to run, as for a new adapter. **CI and headless runs with `EVALUP_TRUST_ADAPTER=1` are
   unaffected.** No verdict changes, so no baseline needs a re-pin.
   - Before, changing `live-readonly` to `mocked`, or a tool from `never-live`
     to `safe-live`, in an approved adapter turned the protection off and

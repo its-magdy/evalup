@@ -6,10 +6,10 @@
 //
 // What is approved is a line of text, `reach`: each request or the command, the directory, the names of the
 // environment variables that leave, what never-live protection reads (environment.kind and the never-live tools,
-// #398), whether attack cases are sent (#406) and a judge may see production data (#316), the state location. The same line is what the runner compares, what the refusal prints, and what
-// `evalup-trust` must be given word for word, so the permission prompt a person answers in Claude Code shows the
-// thing itself. It covers the command line, not the files the command runs: those are the project's
-// own code.
+// #398), whether attack cases are sent (#406) and a judge may see production data (#316), the state location. The same
+// line is what the runner compares, what the refusal prints, and what `evalup-trust` must be given word for word, so
+// the permission prompt a person answers in Claude Code shows the thing itself. It covers the command line, not the
+// files the command runs: those are the project's own code.
 //
 // `evalup-trust` (bin/evalup-trust, _trust_cli.ts) is its own command so that the skills' `Bash(evalup *)` does not
 // match it, and is not a subcommand of evalup for the same reason. hooks/ask-trust.sh also answers "ask" for it, for
