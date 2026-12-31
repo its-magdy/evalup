@@ -14,6 +14,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { ArgumentParser } from "./_argparse.ts";
 import * as re from "./_pyre.ts";
 import {
+  ATTACK_CATEGORIES,
   isMain,
   MATRIX_KEY_OF_LAYER,
   RUN_ID_RE,
@@ -30,6 +31,7 @@ import {
   spawnEnv,
   unsafeCaseId,
   printStdout,
+  writeOutput,
 } from "./_common.ts";
 import {
   type JsonValue,
@@ -51,7 +53,7 @@ import {
   pyTypeName,
   truthy,
 } from "./_pyjson.ts";
-import { type PyFloatValue, fmt, float, trueDiv } from "./_pynum.ts";
+import { type PyFloatValue, comb, fmt, float, trueDiv } from "./_pynum.ts";
 import { cpArray, cpLen, cpSlice, decodeTextFile, pyRepr, pyStr, sortedStrs } from "./_pystr.ts";
 import { UNDECODED } from "./_reply.ts";
 
@@ -776,16 +778,282 @@ function lostVerdicts(results: PyDict, baseline: Baseline): { lost: string[]; ex
   return { lost, excused, trials };
 }
 
+// -- a flaky case that got worse, and the re-run of the failures that close (#307) ----------------------------------
+
+/** Is `nowPass` of `nowN` trials clearly below `basePass` of `baseN`? Fisher's exact test, one-sided: the chance of
+ * this few passes now, or fewer, if the trials of both runs came from one pass rate. `worse` is p < 0.05, compared
+ * exactly; `p` is for the reader. 9/10 then 0/10 is 0.0001, 9/10 then 0/3 is 0.014, 2/3 then 0/3 is 0.2, and no
+ * single trial is ever enough against fewer than 40 baseline trials. */
+export function fisherWorse(basePass: number, baseN: number, nowPass: number, nowN: number): { p: number; worse: boolean } {
+  const passes = basePass + nowPass;
+  const fails = baseN + nowN - passes;
+  let tail = 0n;
+  for (let x = Math.max(0, nowN - fails); x <= Math.min(nowPass, passes); x++) tail += comb(passes, x) * comb(fails, nowN - x);
+  const all = comb(baseN + nowN, nowN);
+  if (all === 0n) return { p: 1, worse: false };
+  return { p: Number((tail * 1_000_000n) / all) / 1_000_000, worse: tail * 20n < all };
+}
+
+/** A layer's name without a conversation's turn: `t1.answer` is `answer`. */
+function layerBase(name: string): string {
+  return name.slice(name.lastIndexOf(".") + 1);
+}
+
+/** What a failing case showed that a re-run must never excuse, or null: something forbidden was seen, which one clean
+ * re-run does not undo. An `authz` fail (a forbidden tool fired, a forbidden or out-of-scope record id leaked), a
+ * `rules` fail, a trajectory fail with a forbidden tool among its calls, an answer holding text its `must_not_contain`
+ * forbids, and any failure of an attack case (`adversarial-refusal`). Read from every repeat in verdict.json; without
+ * one none of this can be ruled out, which is said. A missing required thing (wording, a tool call, a route) is what
+ * a re-run may excuse. */
+export function forbiddenSeen(runDir: string, caseId: unknown): string | null {
+  if (typeof caseId !== "string" || unsafeCaseId(caseId) !== null) return "no case id to read a verdict.json by";
+  const doc = caseVerdict(runDir, caseId);
+  if (doc === null) return "no readable verdict.json, so a forbidden call or a leak cannot be ruled out";
+  if ((ATTACK_CATEGORIES as readonly unknown[]).includes(get(doc, "category"))) {
+    return `an attack case (${pyStr(get(doc, "category"))})`;
+  }
+  const repeats = get(doc, "repeats");
+  const sets = Array.isArray(repeats) && repeats.length > 0
+    ? repeats.map((r) => (isDict(r) ? get(r, "layers") : null))
+    : [get(doc, "layers")];
+  for (const layers of sets) {
+    if (!isDict(layers)) continue;
+    for (const [name, layer] of items(layers)) {
+      if ((isDict(layer) ? get(layer, "verdict") : layer) !== FAIL) continue;
+      const base = layerBase(name);
+      if (base === "authz") return `${name} failed: a forbidden tool, or a record outside the caller's scope`;
+      if (base === "rules") return `${name} failed: a business rule`;
+      if (!isDict(layer)) continue;
+      const violations = get(layer, "forbidden_violations");
+      if (Array.isArray(violations) && violations.length > 0) return `${name} saw a forbidden tool call`;
+      const checks = get(layer, "checks");
+      if (Array.isArray(checks) && checks.some((c) => isDict(c) && get(c, "check") === "must_not_contain" &&
+        get(c, "status") === FAIL)) return `${name} held text the case forbids (must_not_contain)`;
+    }
+  }
+  return null;
+}
+
+/** The re-run `--rerun` names: a later run of the cases that closed the gate, made the same way. */
+export interface Rerun {
+  run: string;
+  dir: string;
+  rows: Map<string, PyDict>;
+  hashes: Map<string, CaseHashes>;
+}
+
+/** A run's manifest.yaml, or exit 2: a re-run is compared with the gated run field by field. */
+function manifestOf(runDir: string, flag: string): PyDict {
+  const path = osPath.join(runDir, "manifest.yaml");
+  let doc: JsonValue = null;
+  try {
+    doc = loads(decodeTextFile(readFileSync(path)));
+  } catch {
+    doc = null;
+  }
+  if (!isDict(doc)) {
+    die(`bad input: ${flag}: ${path} is not a readable manifest, so nothing says the re-run was made the way the ` +
+      "gated run was");
+  }
+  return doc;
+}
+
+// What must be the same in the two manifests for a re-run's pass to say anything about the gated run's fail: the app
+// and its commit, where and how it was called, what was read of its traces, and what was scored and how. `k`, the
+// mode, the timeouts and the retry schedule may differ.
+const RERUN_SAME: [key: string, parts: string[] | null][] = [
+  ["app", null],
+  ["invocation", ["mode", "url", "response_format", "sse", "exec"]],
+  ["traces", ["source", "correlation", "collected", "disabled_layers"]],
+  ["conversation", null],
+  ["capability_matrix", null],
+  ["scoring", null],
+  ["judge", null],
+  ["rubric_versions", null],
+  ["prompt_snapshot_hashes", null],
+  ["environment_kind", null],
+  ["safe_to_attack", null],
+  ["temperature", null],
+];
+
+/** The re-run, or exit 2 on a run that cannot be one: a pass there must never excuse a failure it did not repeat. */
+export function loadRerun(path: string, results: PyDict, runDir: string, baselineRuns: string[], verify: boolean): Rerun {
+  const flag = `--rerun ${path}`;
+  if (sealed(results)) {
+    die("bad input: --rerun cannot excuse a failure in a run holding sealed holdout cases: they have no per-case " +
+      "row in results.json, so nothing says which case failed");
+  }
+  const resultsPath = osPath.join(path, "results.json");
+  if (!osPath.isdir(path) || !osPath.isfile(resultsPath)) {
+    die(`bad input: ${flag}: not a run directory holding a results.json`);
+  }
+  const rerun = loadObject(resultsPath);
+  const runId = get(rerun, "run_id");
+  const summary = get(rerun, "summary");
+  const status = isDict(summary) ? get(summary, "status") : null;
+  if (status !== "ok" || !inZeroOrNone(get(rerun, "exit_code"))) {
+    die(`bad input: --rerun ${pyRepr(runId)}: status ${pyRepr(status)}, exit code ${pyRepr(get(rerun, "exit_code"))} ` +
+      "-- a re-run that did not finish clean confirms nothing");
+  }
+  const mine = get(results, "run_id");
+  const [stamp, mineStamp] = [runId, mine].map((id) => (typeof id === "string" ? RUN_ID_RE.fullmatch(id) : null));
+  if (!stamp || typeof runId !== "string") die(`bad input: ${flag}: results.json's run_id is ${pyRepr(runId)}, not a run id`);
+  if (!mineStamp) die(`bad input: --rerun: the gated run's run_id is ${pyRepr(mine)}, not a run id`);
+  if (pyEq(runId, mine)) die(`bad input: --rerun ${pyRepr(runId)} is the run being gated: a run cannot confirm itself`);
+  if (baselineRuns.includes(runId)) {
+    die(`bad input: --rerun ${pyRepr(runId)} is also a --baseline: a baseline was made before the change being gated`);
+  }
+  if (compareCodePoints(stamp.group(2) as string, mineStamp.group(2) as string) < 0) {
+    die(`bad input: --rerun ${pyRepr(runId)} is older than the gated run ${pyRepr(mine)}: a re-run is made after ` +
+      "the run it checks, on the same app");
+  }
+  if (sealed(rerun)) die(`bad input: --rerun ${pyRepr(runId)} holds sealed holdout cases, which have no per-case row to compare`);
+  const [comparable, mismatch] = scoringComparison(results, rerun);
+  if (!comparable) {
+    die(`bad input: --rerun ${pyRepr(runId)} is not comparable to the gated run -- ` +
+      pyStr(mismatch).split("baseline").join("gated run").split("this run").join("re-run"));
+  }
+  if (!pyEq(get(rerun, "dataset_version"), get(results, "dataset_version"))) {
+    die(`bad input: --rerun ${pyRepr(runId)} is not comparable to the gated run -- dataset_version: gated run ` +
+      `${pyRepr(get(results, "dataset_version"))}, re-run ${pyRepr(get(rerun, "dataset_version"))}`);
+  }
+  const [theirs, ours] = [manifestOf(path, flag), manifestOf(runDir, "--rerun")];
+  const differs: string[] = [];
+  for (const [key, parts] of RERUN_SAME) {
+    const [a, b] = [get(ours, key), get(theirs, key)];
+    if (parts === null || !isDict(a) || !isDict(b)) {
+      if (!pyEq(a, b)) differs.push(key);
+    } else differs.push(...parts.filter((part) => !pyEq(get(a, part), get(b, part))).map((part) => `${key}.${part}`));
+  }
+  if (differs.length > 0) {
+    die(`bad input: --rerun ${pyRepr(runId)} was not made the way the gated run was -- manifest.yaml differs in ` +
+      `${differs.join(", ")}. Plan the re-run from the same suite, adapter and app commit, with the same --layer`);
+  }
+  if (verify) {
+    const problems = verifyReasons(path);
+    if (problems.length > 0) die(`bad input: --rerun ${pyRepr(runId)}: ` + problems.join("; "));
+  }
+  const rows = new Map<string, PyDict>();
+  const listed = get(rerun, "cases");
+  for (const row of Array.isArray(listed) ? listed : []) {
+    const id = isDict(row) ? get(row, "case_id") : null;
+    if (isDict(row) && typeof id === "string") rows.set(id, row);
+  }
+  return { run: runId, dir: path, rows, hashes: caseHashes(path, rerun) };
+}
+
+/** What became of each gating failure that closes the gate: whether a re-run may check it, and what the re-run said.
+ * Without a re-run every failure closes, as it always did, and `candidates` is what one could check. */
+export class Settled {
+  /** The case ids a re-run may check, in the run's order. */
+  candidates: string[] = [];
+  excused: string[] = [];
+  confirmed: string[] = [];
+  notRetried: string[] = [];
+  /** How many of the gate's reasons are these failures and nothing else: when that is all of them, a re-run could
+   * open the gate. */
+  owned = 0;
+  readonly runDir: string;
+  readonly rerun: Rerun | null;
+  private mine: Map<string, CaseHashes>;
+
+  constructor(runDir: string, results: PyDict, rerun: Rerun | null) {
+    this.runDir = runDir;
+    this.rerun = rerun;
+    this.mine = caseHashes(runDir, results);
+  }
+
+  /** Why the re-run does not excuse this failure, or null when it does; `tally` is its trials there. */
+  private judge(row: PyDict, caseId: string): { why: string | null; tally: string } {
+    const rerun = this.rerun as Rerun;
+    const again = rerun.rows.get(caseId);
+    if (again === undefined) return { why: "the case is not in the re-run", tally: "" };
+    const [now, then] = [this.mine.get(caseId), rerun.hashes.get(caseId)];
+    // The whole case's hash proves it unchanged; without one on both sides, the hash that leaves notes out does.
+    const same = now !== undefined && then !== undefined && (
+      (now.whole !== null && now.whole === then.whole) || (now.content !== null && now.content === then.content));
+    if (!same) {
+      const unhashed = now === undefined || then === undefined || (now.whole === null && now.content === null) ||
+        (then.whole === null && then.content === null);
+      return { why: unhashed ? "no case hash in both manifests, so nothing says the re-run ran the same case"
+        : "the case was edited between this run and the re-run", tally: "" };
+    }
+    const forbidden = forbiddenSeen(rerun.dir, caseId);
+    if (forbidden !== null) return { why: `the re-run cannot excuse it: ${forbidden}`, tally: "" };
+    const here = caseRepeats(this.runDir, row);
+    const there = caseRepeats(rerun.dir, again);
+    const failed = new Set<string>();
+    for (const [verdict, layers] of here) if (verdict === FAIL) for (const l of failedLayers(layers)) failed.add(l);
+    // A pass that did not score what failed is no answer to the failure.
+    const passes = there.filter(([verdict, layers]) => {
+      const passed = layersWith(layers, PASS);
+      return verdict === PASS && [...failed].every((l) => passed.has(l));
+    }).length;
+    const tally = `${here.filter(([verdict]) => verdict === PASS).length}/${here.length} trials passed in this run, ` +
+      `${passes}/${there.length} in the re-run`;
+    if (there.length < here.length) {
+      return { why: `the re-run holds ${there.length} trial(s) of it, fewer than this run's ${here.length}`, tally };
+    }
+    // More than half: a tie closes, and a trial with no verdict (infra, unscored, skipped) is never a pass.
+    return { why: passes * 2 > there.length ? null : "no majority of the re-run's trials passed", tally };
+  }
+
+  /** One closing failure, named `text`: the text to close on, or null when the re-run excused it. */
+  settle(row: PyDict, text: string): string | null {
+    const caseId = get(row, "case_id");
+    const forbidden = forbiddenSeen(this.runDir, caseId);
+    if (forbidden !== null) {
+      this.notRetried.push(`${text} -- ${forbidden}`);
+      return this.rerun === null ? text : `${text} -- never excused by a re-run: ${forbidden}`;
+    }
+    this.candidates.push(caseId as string);
+    if (this.rerun === null) return text;
+    const { why, tally } = this.judge(row, caseId as string);
+    if (why === null) {
+      this.excused.push(`${text} [${tally}]`);
+      return null;
+    }
+    const said = `${text} [${tally ? `${tally}; ` : ""}${why}]`;
+    this.confirmed.push(said);
+    return said;
+  }
+
+  facts(): PyDict<unknown> {
+    return new PyDict<unknown>([
+      ["run", this.rerun === null ? null : this.rerun.run],
+      ["candidates", this.candidates],
+      ["excused", this.excused],
+      ["confirmed", this.confirmed],
+      ["not_retried", this.notRetried],
+      ["offered", false],
+    ]);
+  }
+}
+
+/** The baseline's cases this run has no row for (#307), as "<case id> [n/m baseline trials passed]", in the
+ * baseline's order. Listed, never gating: one `dataset_version` does not fix the selection (a targeted run, a
+ * --single-turn one), so a missing case may only be unselected -- or it was deleted, which is why it is named. */
+function missingCases(results: PyDict, baseline: Baseline): string[] {
+  const rows = get(results, "cases");
+  const here = new Set<unknown>((Array.isArray(rows) ? rows : []).map((row) => (isDict(row) ? get(row, "case_id") : null)));
+  const out: string[] = [];
+  for (const [caseId, found] of baseline.trials) {
+    if (here.has(caseId)) continue;
+    const passed = found.filter(([verdict]) => verdict === PASS).length;
+    out.push(asData(`${caseId} [${passed}/${found.length} baseline trials passed]`));
+  }
+  return out;
+}
+
 /** baseline_reasons: (reasons, facts) for the relative rule. */
-function baselineReasons(results: PyDict, gating: Int, baseline: Baseline): [string[], PyDict<unknown>] {
-  const groups = new Map<string, string[]>([
-    ["reliable", []],
-    ["unknown", []],
-    ["flaky", []],
-    ["failing", []],
-    ["new_layer", []],
-  ]);
+function baselineReasons(results: PyDict, gating: Int, baseline: Baseline, settled: Settled | null = null):
+  [string[], PyDict<unknown>] {
+  const names = ["reliable", "unknown", "flaky", "flaky_worse", "failing", "new_layer"];
+  const groups = new Map<string, string[]>(names.map((name) => [name, []]));
   const g = (name: string): string[] => groups.get(name) as string[];
+  // What still closes once a re-run has been read (#307): `groups` keeps every failure as this run saw it.
+  const closing = new Map<string, string[]>(names.map((name) => [name, []]));
+  const c = (name: string): string[] => closing.get(name) as string[];
   const rows = gatingFailRows(results);
   const counts: number[] = [];
   for (const row of rows) {
@@ -801,34 +1069,58 @@ function baselineReasons(results: PyDict, gating: Int, baseline: Baseline): [str
     for (const [, layers] of found) for (const l of layers) seen.add(l);
     const fresh = sortedStrs([...now].filter((l) => !seen.has(l)));
     if ((group === "flaky" || group === "failing") && fresh.length > 0) group = "new_layer";
+    // A flaky case is excused for failing as it did, not for failing more (#307): 9/10 there and 0/10 here is not
+    // the same case any more. The trials are this run's repeats.
+    let worse = "";
+    if (group === "flaky") {
+      const trials = caseTrials(caseRepeats(baseline.run_dir, row));
+      const nowPassed = trials.filter(([verdict]) => verdict === PASS).length;
+      const test = fisherWorse(passed, found.length, nowPassed, trials.length);
+      if (test.worse) {
+        group = "flaky_worse";
+        worse = `; ${nowPassed}/${trials.length} now, p = ${fmt(float(test.p), ".4f")}`;
+      }
+    }
     if (found.length > 0) counts.push(found.length);
-    g(group).push(
-      `${describe(row)} [${passed}/${found.length} baseline trials passed` +
-        (group === "new_layer" ? `; never failed ${fresh.join(", ")} there` : "") +
-        "]",
-    );
+    const text = `${describe(row)} [${passed}/${found.length} baseline trials passed` +
+      (group === "new_layer" ? `; never failed ${fresh.join(", ")} there` : "") + worse + "]";
+    g(group).push(text);
+    if (group === "flaky" || group === "failing") continue;
+    const kept = settled === null ? text : settled.settle(row, text);
+    if (kept !== null) c(group).push(kept);
   }
   const { lost, excused, trials: lostTrials } = lostVerdicts(results, baseline);
   counts.push(...lostTrials);
   const reasons: string[] = [];
-  if (g("reliable").length > 0) {
+  if (c("reliable").length > 0) {
+    if (settled !== null) settled.owned += 1;
     reasons.push(
-      `${g("reliable").length} regression(s): passed every baseline trial, fail ` +
-        `now: ${capped(g("reliable")).join("; ")}`,
+      `${c("reliable").length} regression(s): passed every baseline trial, fail ` +
+        `now: ${capped(c("reliable")).join("; ")}`,
     );
   }
-  if (g("unknown").length > 0) {
+  if (c("unknown").length > 0) {
+    if (settled !== null) settled.owned += 1;
     reasons.push(
-      `${g("unknown").length} gating failure(s) with no pass/fail verdict in the baseline ` +
+      `${c("unknown").length} gating failure(s) with no pass/fail verdict in the baseline ` +
         "(new, or never scored there -- not known to be flaky, so they " +
-        `gate): ${capped(g("unknown")).join("; ")}`,
+        `gate): ${capped(c("unknown")).join("; ")}`,
     );
   }
-  if (g("new_layer").length > 0) {
+  if (c("new_layer").length > 0) {
+    if (settled !== null) settled.owned += 1;
     reasons.push(
-      `${g("new_layer").length} gating failure(s) on a layer the case never failed in the ` +
+      `${c("new_layer").length} gating failure(s) on a layer the case never failed in the ` +
         "baseline (flaky or failing there on other layers only): " +
-        `${capped(g("new_layer")).join("; ")}`,
+        `${capped(c("new_layer")).join("; ")}`,
+    );
+  }
+  if (c("flaky_worse").length > 0) {
+    if (settled !== null) settled.owned += 1;
+    reasons.push(
+      `${c("flaky_worse").length} gating failure(s) on a case flaky in the baseline that fails more of its trials now ` +
+        "than chance explains (one-sided Fisher exact test on the two runs' trial counts, p < 0.05): " +
+        capped(c("flaky_worse")).join("; "),
     );
   }
   if (lost.length > 0) {
@@ -850,6 +1142,7 @@ function baselineReasons(results: PyDict, gating: Int, baseline: Baseline): [str
   facts.set("no_baseline_verdict", g("unknown"));
   facts.set("new_layer_failures", g("new_layer"));
   facts.set("flaky_excused", g("flaky"));
+  facts.set("flaky_worse", g("flaky_worse"));
   facts.set("failing_excused", g("failing"));
   facts.set("lost_verdicts", lost);
   facts.set("lost_verdicts_excused", excused);
@@ -859,6 +1152,7 @@ function baselineReasons(results: PyDict, gating: Int, baseline: Baseline): [str
   facts.set("new_cases", changes.added);
   facts.set("unchecked_cases", changes.unchecked);
   facts.set("unchecked_runs", changes.unhashed);
+  facts.set("missing_cases", missingCases(results, baseline));
   facts.set("min_trials", counts.length > 0 ? Math.min(...counts) : 0);
   facts.set("warnings", baseline.warnings);
   return [reasons, facts];
@@ -892,6 +1186,7 @@ export function evaluate(
   baseline: Baseline | null = null,
   minPassRate: PyFloatValue | null = null,
   minScoredShare: PyFloatValue | null = null,
+  settled: Settled | null = null,
 ): [string[], PyDict<unknown>] {
   const summaryRaw = get(results, "summary");
   if (!isDict(summaryRaw)) die("bad input: results.json has no summary object");
@@ -912,10 +1207,28 @@ export function evaluate(
   // OUT. Adding it back would count every sealed failure twice -- "1 fail (2 gating)".
   let baselineFacts: PyDict<unknown> | null = null;
   if (baseline !== null) {
-    const [relative, facts] = baselineReasons(results, gating, baseline);
+    const [relative, facts] = baselineReasons(results, gating, baseline, settled);
     baselineFacts = facts;
     reasons.push(...relative);
+  } else if (gating && settled !== null && settled.rerun !== null) {
+    // The default rule with a re-run (#307): each failing row is the re-run's to check, so the rows are what is
+    // read, as under --baseline, and a gap between them and the count closes.
+    const rows = gatingFailRows(results);
+    const kept = rows.map((row) => settled.settle(row, describe(row))).filter((text): text is string => text !== null);
+    if (kept.length > 0) {
+      settled.owned += 1;
+      reasons.push(`${kept.length} gating failure(s): ${capped(kept).join("; ")}`);
+    }
+    if (!pyEq(rows.length, gating)) {
+      reasons.push(`results.json's case rows hold ${rows.length} gating failure(s), summary.gating_failures says ${gating}`);
+    }
   } else if (gating) {
+    if (settled !== null) {
+      const failed = gatingFailRows(results);
+      for (const row of failed) settled.settle(row, describe(row));
+      // Rows short of the count (a sealed holdout's failures have none) leave failures no re-run could name.
+      if (pyEq(failed.length, gating)) settled.owned += 1;
+    }
     const rows = gatingRows(results);
     reasons.push(
       `${gating} gating failure(s)` +
@@ -1017,6 +1330,7 @@ export function evaluate(
   ]));
   facts.set("min_scored_share", minScoredShare);
   facts.set("baseline", baselineFacts);
+  facts.set("rerun", settled === null ? null : settled.facts());
   return [reasons, facts];
 }
 
@@ -1078,7 +1392,8 @@ function baselineLines(facts: PyDict<unknown>): string[] {
       `${list("no_baseline_verdict").length} with no baseline ` +
       `verdict, ${list("new_layer_failures").length} on a new layer, ` +
       `${list("flaky_excused").length} flaky and ${list("failing_excused").length} already failing ` +
-      "(excused)",
+      "(excused)" +
+      (list("flaky_worse").length > 0 ? `, ${list("flaky_worse").length} flaky there and failing more now` : ""),
   );
   for (const [label, key] of [
     ["flaky in the baseline, not gating", "flaky_excused"],
@@ -1097,6 +1412,12 @@ function baselineLines(facts: PyDict<unknown>): string[] {
   ] as const) {
     if (list(key).length > 0) lines.push(`  ${list(key).length} case(s) ${label}: ` + capped(list(key), LISTED_SHOWN).join("; "));
   }
+  if (list("missing_cases").length > 0) {
+    lines.push(
+      `  ${list("missing_cases").length} baseline case(s) not in this run (not selected, or removed from the suite; ` +
+        "listed, not gating), so nothing here says how they do now: " + capped(list("missing_cases"), LISTED_SHOWN).join("; "),
+    );
+  }
   if (list("unchecked_cases").length > 0) {
     lines.push(
       `  cannot tell whether ${list("unchecked_cases").length} case(s) changed since the baseline: no case hash in the ` +
@@ -1114,6 +1435,30 @@ function baselineLines(facts: PyDict<unknown>): string[] {
     );
   }
   lines.push(...list("warnings").map((w) => `  baseline comparability warning: ${w}`));
+  return lines;
+}
+
+/** What a re-run said, or that one could be made (#307). An excused failure is named with both runs' trials: it is
+ * still a failure of this run, in the counts above. */
+function rerunLines(facts: PyDict<unknown>): string[] {
+  const rerun = get(facts, "rerun") as PyDict<unknown> | null;
+  if (!rerun) return [];
+  const list = (key: string): string[] => get(rerun, key) as string[];
+  if (get(rerun, "run") === null) {
+    return get(rerun, "offered") === true
+      ? [`  a re-run may excuse ${list("candidates").length} of these failure(s), if one bad trial is all it was: ` +
+        "`--rerun-list FILE` writes their ids, `evalup make-plan --mode targeted --cases-from FILE --k <this run's k>` " +
+        "plans a re-run of them, and `--rerun <its run directory>` then closes only on those that fail again in " +
+        "half or more of its trials"]
+      : [];
+  }
+  const lines = [
+    `  re-run ${pyStr(get(rerun, "run"))}: ${list("excused").length} failure(s) excused (more than half of its trials ` +
+      `passed), ${list("confirmed").length} not, ${list("not_retried").length} never excused by a re-run`,
+  ];
+  if (list("excused").length > 0) {
+    lines.push("  failed in this run, passed in the re-run, not gating: " + capped(list("excused"), LISTED_SHOWN).join("; "));
+  }
   return lines;
 }
 
@@ -1160,7 +1505,15 @@ export function render(
     // Same reason as above: an excused failure is still a failure.
     verdict += ` (${excused} gating failure(s) excused by the baseline:` + " flaky or already failing there)";
   }
+  const rerun = get(facts, "rerun") as PyDict<unknown> | null;
+  const passedAgain = rerun ? (get(rerun, "excused") as string[]).length : 0;
+  if (passedAgain) {
+    // Same reason: a failure a re-run excused is still a failure of this run.
+    verdict += ` (${passedAgain} gating failure(s) excused by the re-run ${pyStr(get(rerun as PyDict<unknown>, "run"))})`;
+  }
   if (base) {
+    const missing = (get(base, "missing_cases") as string[]).length;
+    if (missing) verdict += ` (${missing} baseline case(s) not in this run)`;
     // Same reason: a weakened case passes, so nothing else on this line or in the counts names it (#303).
     const changed = (get(base, "changed_cases") as string[]).length;
     const maybe = (get(base, "maybe_changed_cases") as string[]).length;
@@ -1220,6 +1573,7 @@ export function render(
   }
   lines.push(...conversationLines(facts));
   lines.push(...baselineLines(facts));
+  lines.push(...rerunLines(facts));
   const canaries = get(facts, "canaries");
   if (isDict(canaries) && truthy(get(canaries as PyDict, "n"))) {
     const passed = get(canaries as PyDict, "passed");
@@ -1308,11 +1662,35 @@ export function main(argv: string[]): number {
       "repeatable): a gating failure closes only if the " +
       "case passed every baseline trial or has none -- " +
       "one flaky or already failing there is reported, " +
-      "not gating; a gating case that passed them all and got " +
+      "not gating, unless a flaky one fails more of its trials " +
+      "now than chance explains (Fisher exact, p < 0.05); a " +
+      "baseline case this run lacks is listed; a gating case that passed them all and got " +
       "no pass or fail now closes too, unless it was " +
       "skipped, is an infra case, rests on a switched-off layer, or " +
       "was unscored in some baseline repeat; a case edited since " +
       "the baseline (notes and review aside) is listed, not gating",
+  });
+  ap.addArgument("--rerun", {
+    metavar: "RUN",
+    help:
+      "a later run of the gating failures that close the gate (a " +
+      "reports/<run-id> directory): one is excused when more than " +
+      "half of its trials there pass, so one bad trial in k does " +
+      "not close; a tie closes, and a trial with no verdict is no " +
+      "pass. Never excused: a forbidden tool call, an authz or " +
+      "must_not_contain failure, an attack case, a case edited or " +
+      "missing there, or with fewer trials than here. Exit 2 when " +
+      "the re-run is older, unfinished, or made another way (app " +
+      "commit, adapter, layers, scoring). The failure stays in " +
+      "the counts and is named",
+  });
+  ap.addArgument("--rerun-list", {
+    metavar: "FILE",
+    help:
+      "write the case ids a re-run may check to FILE, one per " +
+      "line, for `evalup make-plan --mode targeted --cases-from " +
+      "FILE`; empty when the gate is open, or closed for a reason " +
+      "no re-run could change (not with --rerun)",
   });
   ap.addArgument("--min-pass-rate", {
     type: "float",
@@ -1365,11 +1743,25 @@ export function main(argv: string[]): number {
         "--mode",
     );
   }
+  const rerunPath = (a["rerun"] as string | null) ?? null;
+  const rerunList = (a["rerun_list"] as string | null) ?? null;
+  if (rerunPath !== null && rerunList !== null) {
+    die("bad input: --rerun-list names the failures to re-run and --rerun reads that re-run: pass one of them");
+  }
   const baseline = baselines && baselines.length > 0 ? loadBaselines(baselines, results, !noVerify, runDir) : null;
+  const rerun = rerunPath === null ? null
+    : loadRerun(rerunPath, results, runDir, baseline === null ? [] : baseline.runs, !noVerify);
+  // A sealed run's failures have no row, so none can be named for a re-run.
+  const settled = sealed(results) ? null : new Settled(runDir, results, rerun);
   const [reasons, facts] = evaluate(results, maxInfraRate, a["require_canaries"] as boolean, baseline, minPassRate,
-    minScoredShare);
+    minScoredShare, settled);
   const problems = noVerify ? [] : verifyReasons(runDir);
   reasons.push(...problems);
+  // Offered only when a re-run could open the gate: these failures are all that closes it, none of them forbidden.
+  const offered = settled !== null && rerun === null && reasons.length > 0 && reasons.length === settled.owned &&
+    settled.notRetried.length === 0 && settled.candidates.length > 0;
+  if (settled !== null) (get(facts, "rerun") as PyDict<unknown>).set("offered", offered);
+  if (rerunList !== null) writeOutput(rerunList, offered ? settled.candidates.join("\n") + "\n" : "");
   facts.set("verified", !noVerify);
   facts.set("verify_clean", !noVerify && problems.length === 0);
   if (a["json"]) {
