@@ -176,6 +176,8 @@ the endpoint, the trace source, the capability matrix (so pass the same
 it. At k = 1 one passing trial excuses: use k ≥ 3. A canary is not re-run:
 one failed canary trial still aborts the run (exit 4). Nor is a gating case
 that lost its verdict.
+Make one re-run: gating against whichever of several re-runs passed is the
+first rule again with more calls.
 `--json` prints the same facts for a dashboard. Deterministic-only CI needs no
 `claude -p` at all: `convert_suite.ts` → `validate_cases.ts` →
 `make_plan.ts` → `run_cases.ts` → `gate.ts` is five plain commands

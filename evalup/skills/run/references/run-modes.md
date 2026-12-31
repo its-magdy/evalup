@@ -216,7 +216,9 @@ Every flag fills the plan; never hand-edit `plan.json` to change one
 
 - `--tag <unit-or-route>` and `--failing-in <run-dir>` select for
   `targeted`; `--filter-failing` is `--failing-in reports/<last comparable
-  run>`.
+  run>`. `--cases-from FILE` takes exactly the ids FILE lists, in
+  place of `--tag`: the re-run `evalup gate --rerun-list` asks for
+  ([ci-gate.md](ci-gate.md), section Re-run).
 - `--k N` overrides the mode's default k (refused under `smoke`).
 - `--layer X` scores one layer: every other capability-matrix layer becomes
   `unscorable` with `blocked_by: "--layer X"`, never `pass`. X is a matrix
