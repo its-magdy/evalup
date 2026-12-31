@@ -1047,6 +1047,13 @@ describe("TestBaselineComparison", () => {
     assertEqual(getIn(loads(readFileSync(join(now.dir, "manifest.yaml"), "utf8")), "sealed_case_id_sha256"),
       sealed.sealed_case_id_sha256);
     assertEqual((await verify(now.dir))[0], 0);
+    // The gate over the same two real runs, --verify included: the new failing case closes, the weakened one is named.
+    const gated = await run([...cli(join(SCRIPTS, "gate.ts")), now.dir, "--baseline", base.dir]);
+    assertEqual(gated.code, 1, gated.stdout + gated.stderr);
+    assertIn("c-weak (pass; edited)", gated.stdout);
+    assertIn("c-new (answer)", gated.stdout);
+    assertIn("already failing in the baseline, not gating: c-broke", gated.stdout);
+    assertNotIn("c-secret", gated.stdout + gated.stderr);
   });
 
   test("another dataset_version is refused before any spend when nothing could be compared (#372)", async () => {
