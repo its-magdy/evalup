@@ -1,0 +1,144 @@
+// Which cases of two runs of different `dataset_version`s are still the same question (#372). `gate --baseline` and
+// `run-cases --baseline-verdicts` compare those and name the rest; two runs of one dataset_version never come here.
+//
+// Two things decide it. The case's `content_sha256`, equal in both manifests. And what decides a verdict from outside
+// the case: the bump also covers profile edits, so an equal hash under a loosened setting is not the same question. The
+// manifest records those settings (`scoring`, `capability_matrix`). A business rule's or a rubric's text is not among
+// them: the runner scores neither (its `rules` and `judged` rows never pass or fail), so no verdict rests on one.
+import { createHash } from "node:crypto";
+
+import { MATRIX_KEY_OF_LAYER } from "./_common.ts";
+import { type JsonValue, PyDict, get, isDict, items, pyEq } from "./_pyjson.ts";
+import { sortedStrs, utf8Encode } from "./_pystr.ts";
+
+export interface CaseHashes {
+  /** `content_sha256`: the case without `notes` and `review`. Null in a run made before the field (#303). */
+  content: string | null;
+  /** `sha256`: the whole case. */
+  whole: string | null;
+}
+
+/** `node[key]` of a parsed document, or null when `node` is no object. */
+function field(node: unknown, key: string): JsonValue {
+  return isDict(node) ? get(node as PyDict<JsonValue>, key) : null;
+}
+
+/** The hashes a manifest records per case. */
+export function manifestHashes(manifest: unknown): Map<string, CaseHashes> {
+  const out = new Map<string, CaseHashes>();
+  const listed = field(manifest, "cases");
+  const text = (value: JsonValue): string | null => (typeof value === "string" && value ? value : null);
+  for (const entry of Array.isArray(listed) ? listed : []) {
+    const id = field(entry, "id");
+    if (typeof id === "string") out.set(id, { content: text(field(entry, "content_sha256")), whole: text(field(entry, "sha256")) });
+  }
+  return out;
+}
+
+/** Does any case carry the hash an unchanged one is told by? */
+export function anyContentHash(hashes: Map<string, CaseHashes>): boolean {
+  return [...hashes.values()].some(({ content }) => content !== null);
+}
+
+/** The layers each `scoring` key can change the verdict of. `oos_route` only labels the run's routing report, and a
+ * scorer that times out gives no verdict. A key not listed is taken to change every layer. */
+const LAYERS_OF_SCORING = new Map<string, readonly string[]>([
+  ["oos_route", []], ["scorer_timeout_s", []], ["id_pattern", ["authz"]], ["float_tolerance", ["execution"]],
+  ["repeat_threshold", ["loops"]], ["call_budget", ["loops"]], ["fail_on_errored_calls", ["trajectory"]],
+]);
+
+/** A setting that differs between two runs, and the layers whose verdict it changes; null is every layer. */
+export interface Setting {
+  name: string;
+  layers: readonly string[] | null;
+}
+
+/** What scores a case differently in the run of `now` than in the run of `then`. One that is only stricter now is left
+ * out: a layer switched on, a loop limit set where none was. It can add a failure, which closes the gate as any other
+ * does, and never hides one. */
+export function settingsChanged(then: unknown, now: unknown): Setting[] {
+  const block = (manifest: unknown, key: string): PyDict<JsonValue> => {
+    const value = field(manifest, key);
+    return isDict(value) ? value : new PyDict<JsonValue>();
+  };
+  const out: Setting[] = [];
+  const [before, after] = [block(then, "scoring"), block(now, "scoring")];
+  for (const key of sortedStrs(new Set([...items(before), ...items(after)].map(([name]) => String(name))))) {
+    const layers = LAYERS_OF_SCORING.get(key) ?? null;
+    if (layers?.length === 0 || pyEq(get(before, key), get(after, key))) continue;
+    if (layers?.[0] === "loops" && get(before, key) === null) continue;
+    out.push({ name: `scoring.${key}`, layers });
+  }
+  // Off is `enabled: false` and nothing else, as the runner reads it (capabilityBlockedBy).
+  const off = (matrix: PyDict<JsonValue>, key: string): boolean => field(get(matrix, key), "enabled") === false;
+  const [had, has] = [block(then, "capability_matrix"), block(now, "capability_matrix")];
+  for (const key of sortedStrs(new Set(items(has).map(([name]) => String(name))))) {
+    const layers = items(MATRIX_KEY_OF_LAYER).filter(([, matrixKey]) => matrixKey === key).map(([layer]) => layer);
+    if (layers.length > 0 && off(has, key) && !off(had, key)) out.push({ name: `${key} switched off`, layers });
+  }
+  return out;
+}
+
+/** The names of the settings that change the verdict of a case with these layers; a conversation's `t1.answer` is
+ * `answer`. */
+export function settingsOn(settings: readonly Setting[], layers: Iterable<string>): string[] {
+  const mine = new Set([...layers].map((name) => name.slice(name.lastIndexOf(".") + 1)));
+  return settings.filter((s) => s.layers === null || s.layers.some((layer) => mine.has(layer))).map((s) => s.name);
+}
+
+/** Why a case both runs hold is not the same question in both, or null when it is. */
+export function whyNotCompared(then: CaseHashes | undefined, now: CaseHashes | undefined, settings: string[]): string | null {
+  if (!then?.content || !now?.content) return "no case hash to compare";
+  if (then.content !== now.content) return "edited";
+  return settings.length > 0 ? `scored another way now: ${settings.join(", ")}` : null;
+}
+
+/** How the manifest names a sealed case: a run's messages and files never hold its id. */
+export function sealedIdHash(caseId: string): string {
+  return createHash("sha256").update(utf8Encode(caseId)).digest("hex");
+}
+
+/** The ids of `caseIds` that this run's manifest says are now sealed in the holdout: a case moved there since the
+ * baseline is counted, never named. */
+export function nowSealed(manifest: unknown, caseIds: Iterable<string>): Set<string> {
+  const listed = field(manifest, "sealed_case_id_sha256");
+  const sealed = new Set<unknown>(Array.isArray(listed) ? listed : []);
+  return new Set(sealed.size === 0 ? [] : [...caseIds].filter((id) => sealed.has(sealedIdHash(id))));
+}
+
+/** A run that is about to be made, beside a baseline run of another `dataset_version`: what the diff may pair. */
+export interface Pairing {
+  /** The cases that are the same question in both and that the baseline has a pass or fail for. */
+  unchanged: Set<string>;
+  /** This run's cases that the baseline holds and that are not the same question there, with why. */
+  changed: Map<string, string>;
+  added: string[];
+  /** The baseline's cases this run lacks, those that failed there first; one sealed since is only counted. */
+  gone: string[];
+  nowSealed: number;
+}
+
+/** `now`: this run's `scoring` and `capability_matrix`, its cases' content hash and layers, and the
+ * `sealed_case_id_sha256` its manifest will record. `verdicts`: the baseline's pass/fail by case. */
+export function pairAcross(then: unknown, now: {
+  settings: unknown; extra: unknown; cases: Map<string, { hash: string; layers: string[] }>;
+}, verdicts: Map<string, string>): Pairing {
+  const theirs = manifestHashes(then);
+  const settings = settingsChanged(then, now.settings);
+  const out: Pairing = { unchanged: new Set(), changed: new Map(), added: [], gone: [], nowSealed: 0 };
+  for (const [id, { hash, layers }] of now.cases) {
+    if (!theirs.has(id) && !verdicts.has(id)) {
+      out.added.push(id);
+      continue;
+    }
+    const why = whyNotCompared(theirs.get(id), { content: hash, whole: null }, settingsOn(settings, layers));
+    if (why !== null) out.changed.set(id, why);
+    else if (verdicts.has(id)) out.unchanged.add(id);
+  }
+  const gone = [...new Set([...theirs.keys(), ...verdicts.keys()])].filter((id) => !now.cases.has(id));
+  const sealed = nowSealed(now.extra, gone);
+  const named = gone.filter((id) => !sealed.has(id));
+  out.gone = [...named.filter((id) => verdicts.get(id) === "fail"), ...named.filter((id) => verdicts.get(id) !== "fail")];
+  out.nowSealed = sealed.size;
+  return out;
+}

@@ -24,6 +24,7 @@ tests-ts/fault_app.test.ts
 tests-ts/find_state.test.ts
 tests-ts/gate_and_convert.test.ts
 tests-ts/gate_rerun.test.ts
+tests-ts/gate_versions.test.ts
 tests-ts/header-case.test.ts
 tests-ts/jaeger.test.ts
 tests-ts/judge_evidence.test.ts
