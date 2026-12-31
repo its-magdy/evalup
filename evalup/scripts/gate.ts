@@ -848,12 +848,14 @@ export interface Rerun {
   envRefs: string[];
 }
 
+const ENV_REF = re.compile(String.raw`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`);
+
 /** The environment variables a manifest's `invocation.url` and `invocation.exec` name, in order of appearance. */
 function envRefsOf(manifest: PyDict): string[] {
   const invocation = get(manifest, "invocation");
   if (!isDict(invocation)) return [];
   const text = ["url", "exec"].map((key) => dumps(get(invocation, key) ?? null)).join(" ");
-  return [...new Set([...text.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g)].map((m) => m[1] as string))];
+  return [...new Set(ENV_REF.findall(text).map((name) => pyStr(name)))];
 }
 
 /** A run's manifest.yaml, or exit 2: a re-run is compared with the gated run field by field. */
@@ -991,10 +993,15 @@ export function otherReruns(named: Rerun, results: PyDict, runDir: string, basel
     if ([named.dir, runDir].some((other) => osPath.abspath(other) === dir) || !osPath.isdir(dir)) continue;
     if (compareCodePoints(match.group(2) as string, mineStamp.group(2) as string) < 0) continue;
     // loadRerun's words for the run a flag named, without the flag: "--rerun <dir>: " or "--rerun '<run id>' ".
+    let runIdOf: unknown = null;
     const refuse = (message: string): never => {
-      let why = message.replace(/^bad input: /, "");
-      if (why.startsWith(`--rerun ${dir}`)) why = why.slice(`--rerun ${dir}`.length);
-      throw new NotARerun(why.replace(/^--rerun ('[^']*'|"[^"]*")/, "").replace(/^:? /, ""));
+      let why = message;
+      const cut = (head: string): void => {
+        if (why.startsWith(head)) why = why.slice(head.length);
+      };
+      cut("bad input: ");
+      for (const head of [`--rerun ${dir}`, `--rerun ${pyRepr(runIdOf)}`, ":", " "]) cut(head);
+      throw new NotARerun(why);
     };
     try {
       const resultsPath = osPath.join(dir, "results.json");
@@ -1007,6 +1014,7 @@ export function otherReruns(named: Rerun, results: PyDict, runDir: string, basel
       }
       if (!isDict(doc)) refuse("its results.json cannot be read");
       const runId = get(doc as PyDict, "run_id");
+      runIdOf = runId;
       if (runId === mine || (typeof runId === "string" && seen.has(runId))) continue; // a copy counts once
       const other = loadRerun(dir, results, runDir, baselineRuns, verify, refuse, doc as PyDict);
       seen.add(other.run);
