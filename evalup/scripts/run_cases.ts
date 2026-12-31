@@ -2408,6 +2408,8 @@ export class Runner {
   holdoutLooks: number | null = null;
   status = "running";
   routingRows: Obj[] = [];
+  /** The verdict of each routing row a --resume adopted. */
+  adoptedRouting = new Map<Obj, Obj>();
   routesNamed: Set<string> | null = null;
   /** SS7 (#195): each trace id a case's response returned, to the first case that returned it, so a later case
    * reusing one is caught. */
@@ -2553,6 +2555,7 @@ export class Runner {
       preflightFail(`runner v1 implements invocation.mode: http and exec only (got: ` +
         `${quoted(mode, this.written("invocation", "mode"))})`);
     }
+    this.checkIdentityNames();
     this.checkTimeout(mode);
     this.prepareConversation(invocation, mode);
     this.recordRequest(invocation, mode);
@@ -2580,6 +2583,18 @@ export class Runner {
       ["mode", mode], ["traces_collected", this.traceState.get("collected")],
       ["cases", (sub(this.plan, "cases") as JsonValue[]).length],
     ]));
+  }
+
+  /** A header name identity_map takes from a ${REF} must be one: the client's own refusal of another quotes it, in a
+   * letter case of its own that no search for the value finds. One the adapter writes out is the adapter's text. */
+  checkIdentityNames(): void {
+    if (!isDict(this.identityMap)) return;
+    for (const [key, name] of items(this.identityMap as Dict)) {
+      const written = this.written("invocation", "identity_map", pyStr(key));
+      if (!holdsRef(written) || (isStr(name) && HEADER_NAME_RE.fullmatch(name) !== null)) continue;
+      preflightFail(`adapter.invocation.identity_map.${key} is not a valid header name: it holds ` +
+        `${adapterEnvNames([written]).map((n) => `\${${n}}`).join(", ")}, whose value is not shown`);
+    }
   }
 
   /** The field at `path` as the adapter writes it, its ${REF}s not filled in; null where there is none. */
@@ -2617,8 +2632,9 @@ export class Runner {
   recordedRedirects(redirects: unknown, minLen = 0): unknown {
     if (!isList(redirects)) return redirects;
     const written = this.written("invocation", "base_url");
-    const base = rstrip(pyStr(aget(orDict(get(this.adapter, "invocation")), "base_url")), "/");
-    const secrets = probeRedactions(sub(this.plan, "adapter") as Dict).filter(([value]) => cpLen(value) >= minLen);
+    // A row's URL is read unquoted, so base_url and the values are too: one may be percent-encoded.
+    const base = unquote(rstrip(pyStr(aget(orDict(get(this.adapter, "invocation")), "base_url")), "/"));
+    const secrets = unquotedToo(probeRedactions(sub(this.plan, "adapter") as Dict)).filter(([value]) => cpLen(value) >= minLen);
     return redirects.map((r) => {
       const row = new PyDict<unknown>((r as unknown as Obj).entries());
       if (pyEq(row.get("method"), this.method)) row.set("method", this.recordMethod);
@@ -4821,13 +4837,15 @@ export class Runner {
     return !holdsRef(written) || this.suiteRoutes().has(nfc(route)) ? route : written;
   }
 
-  /** Every route label the plan's single-turn cases name. */
+  /** Every route label the suite itself names: in a case's expect, in a turn's (every_turn laid over it), and the
+   * plan's out-of-scope route, which the routing report looks for by that name. */
   suiteRoutes(): Set<string> {
     if (this.routesNamed === null) {
       const named = (sub(this.plan, "cases") as Dict[]).flatMap((case_) => {
-        const expect = orDict(get(case_, "expect"));
-        return [aget(expect, "route"), ...pyIter(or(aget(expect, "route_acceptable"), []))];
+        const expects: unknown[] = [get(case_, "expect"), ...(conversationTurns(case_) ?? []).map(([, expect]) => expect)];
+        return expects.flatMap((expect) => [aget(orDict(expect), "route"), ...pyIter(or(aget(orDict(expect), "route_acceptable"), []))]);
       });
+      named.push(aget(orDict(get(this.plan, "scoring")), "oos_route"));
       this.routesNamed = new Set(named.filter((label) => isStr(label)).map((label) => nfc(label)));
     }
     return this.routesNamed;
@@ -4935,10 +4953,31 @@ export class Runner {
   }
 
   /** record_routing_row: accumulate SS5.2's run-level input as cases complete. */
-  recordRoutingRow(verdict: Obj): void {
+  recordRoutingRow(verdict: Obj, adopted = false): void {
     if (truthy(aget(verdict, "multi_turn"))) return;
     const row = aget(orDict(aget(sub(verdict, "layers"), "routing")), "row");
-    if (truthy(row) && !truthy(sub(verdict, "canary"))) this.routingRows.push(row as Obj);
+    if (truthy(row) && !truthy(sub(verdict, "canary"))) {
+      this.routingRows.push(row as Obj);
+      if (adopted) this.adoptedRouting.set(row as Obj, verdict);
+    }
+  }
+
+  /** The routing row of a case a --resume adopts, for the run's report. A run made before a route was recorded as the
+   * adapter writes it holds what route_from_status gave; counted as it is beside this run's own rows, one route would
+   * be two labels. Only a row known to be that setting's is relabelled: read from the status, and still what the status
+   * gives. Asked when the report is made: a case is adopted before the adapter's variables are read. The case's
+   * verdict.json stays as it is. */
+  adoptedRow(verdict: Obj, row: Obj): Obj {
+    const layers = sub(verdict, "layers");
+    const observed = get(row, "observed");
+    if (!pyEq(aget(orDict(aget(layers, "routing")), "observed_from"), "status") || !isStr(observed)) return row;
+    const record = new PyDict<unknown>([["response", new PyDict<unknown>([["status", aget(orDict(aget(layers, "http")), "status")]])]]);
+    if (this.observedRoute(record, null)[0] !== observed) return row;
+    const recorded = this.recordedRoute(record, observed);
+    if (recorded === observed) return row;
+    const out = new PyDict<unknown>(row.entries());
+    out.set("observed", recorded);
+    return out;
   }
 
   /** build_verdict. */
@@ -5183,7 +5222,7 @@ export class Runner {
       const verdict = get(done, sub(case_, "id") as string);
       if (verdict === null) continue;
       this.verdicts.push(verdict as Obj);
-      this.recordRoutingRow(verdict as Obj);
+      this.recordRoutingRow(verdict as Obj, true);
       if (!pyEq(sub(verdict, "verdict"), SKIPPED)) this.attempted += 1;
       if (this.crashedOnDisk(case_)) this.crashes += 1;
       const dropped = get(verdict as Dict, "scorer_errors_dropped");
@@ -5319,12 +5358,16 @@ export class Runner {
   scoreRoutingRun(): void {
     if (this.routingRows.length === 0) return;
     const results = osPath.join(this.out, "routing_results.jsonl");
-    atomicWriteJsonl(results, this.routingRows);
+    const rows = this.routingRows.map((row) => {
+      const verdict = this.adoptedRouting.get(row);
+      return verdict === undefined ? row : this.adoptedRow(verdict, row);
+    });
+    atomicWriteJsonl(results, rows);
     const argv: unknown[] = [results];
     const oos = sub(sub(this.plan, "scoring"), "oos_route");
     if (truthy(oos)) {
       const present = new Set<string>();
-      for (const row of this.routingRows) {
+      for (const row of rows) {
         for (const key of ["expected", "observed"]) {
           if (isStr(get(row, key))) present.add(nfc(sub(row, key) as string));
         }
@@ -6693,6 +6736,18 @@ export function probeRedactions(adapter: Dict): [string, string][] {
   const out = items(pairs).map((item, i) => [item, i] as const);
   out.sort((a, b) => cpLen(b[0][0]) - cpLen(a[0][0]) || a[1] - b[1]);
   return out.map(([item]) => item);
+}
+
+/** `redactions`, and each value as it reads once a URL holding it is unquoted, where that is another text. One that
+ * unquotes to under PROBE_SCRUB_MIN_LEN characters is left out: it would rewrite text that is not the value. Longest
+ * first, as probe_redactions has them. */
+export function unquotedToo(redactions: readonly [string, string][]): [string, string][] {
+  const out = [...redactions];
+  for (const [value, name] of redactions) {
+    const plain = unquote(value);
+    if (cpLen(plain) >= PROBE_SCRUB_MIN_LEN && !out.some(([known]) => known === plain)) out.push([plain, name]);
+  }
+  return out.map((pair, i) => [pair, i] as const).sort((a, b) => cpLen(b[0][0]) - cpLen(a[0][0]) || a[1] - b[1]).map(([pair]) => pair);
 }
 
 /** header_env_names: the env vars whose value goes into a header or, with url, the URL. */

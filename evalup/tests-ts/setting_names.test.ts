@@ -159,6 +159,8 @@ describe("a setting written as ${NAME}", () => {
   let store = "";
   const reply: Responder = (path, body) => {
     if (path.endsWith("/away")) return [307, pd({}), { Location: `${path}/x` }];
+    if (path.endsWith("/go")) return [308, pd({}), { Location: path.replace(/\/go$/, "/v2") }];
+    if (body instanceof PyDict && body.get("message") === "off") return [404, pd({ message: "no" }), {}];
     const traceId = crypto.randomUUID().replaceAll("-", "");
     if (store) {
       writeFileSync(store, dumps(otlp([span(traceId, "a".repeat(16), "invoke_agent", "units", { end: 9 })])) + "\n", { flag: "a" });
@@ -339,6 +341,108 @@ describe("a setting written as ${NAME}", () => {
     expect([row("c-0001"), row("c-0002")]).toEqual([["fail", "${ROUTE}"], ["fail", "${ROUTE}"]]);
     expect(dumps(getIn(fx.read("routing_report.json"), "spurious_labels", "labels"))).toBe('["${ROUTE}"]');
   });
+
+  test("the plan's out-of-scope route is the suite's name too: the routing report keeps its oos block", async () => {
+    const off = { input: { messages: [{ role: "user", content: "off" }] }, expect: { route: "billing" } };
+    const report = async (map: Record<string, string>): Promise<string> => {
+      rmSync(fx.outDir(), { recursive: true, force: true });
+      const plan = makePlan(fx.state, app.baseUrl, [makeCase("c-0001", { expect: { route: "billing" } }), makeCase("c-0002", off)],
+        { scoring: { oos_route: "refusal" } });
+      setIn(plan, "adapter", "invocation", "route_from_status", pd(map));
+      expect((await fx.invoke(plan, { env: { OOS: "refusal" } }))[0]).toBe(0);
+      expect(readFileSync(join(fx.outDir(), "run.log"), "utf8")).not.toContain("skipped_flag");
+      return dumps(fx.read("routing_report.json"));
+    };
+    const literal = await report({ "200": "billing", "404": "refusal" });
+    expect(literal).toContain('"oos"');
+    expect(await report({ "200": "billing", "404": "${OOS}" })).toBe(literal);
+  }, 60_000);
+
+  test("a route only a turn of a conversation names is recorded by its name", async () => {
+    const turns = (first: object, last: object, more: object = {}): unknown => makeCase("t-0001",
+      { input: { turns: [{ user: "hello", expect: first }, { user: "again" }] }, expect: last, ...more });
+    for (const [name, case_] of [
+      ["a turn's route", turns({ route: "units" }, {})],
+      ["a turn's acceptable route", turns({ route: "billing", route_acceptable: ["units"] }, {})],
+      ["every turn's route", turns({}, {}, { every_turn: { route: "units" } })],
+    ] as const) {
+      rmSync(fx.outDir(), { recursive: true, force: true });
+      const plan = makePlan(fx.state, app.baseUrl, [case_]);
+      setIn(plan, "adapter", "invocation", "conversation", pd({ style: "client-id" }));
+      setIn(plan, "adapter", "invocation", "route_from_status", pd({ "200": "${ROUTE}" }));
+      expect([name, (await fx.invoke(plan, { env: { ROUTE: "units" } }))[0]]).toEqual([name, 0]);
+      const routing = getIn(fx.read("cases", "t-0001", "turns", "1", "verdict.json"), "layers", "routing");
+      expect([name, getIn(routing, "verdict"), getIn(routing, "row", "observed")]).toEqual([name, "pass", "units"]);
+    }
+  }, 60_000);
+
+  test("a redirect's URL is recorded without a value that is percent-encoded in the URL", async () => {
+    for (const value of ["zq%20acme", "zq%2Facme"]) {
+      for (const [where, invocation, want] of [
+        ["base_url", { base_url: `${app.baseUrl}/\${V}`, endpoint: "POST /go" }, `${app.baseUrl}/\${V}/v2`],
+        ["endpoint", { endpoint: "POST /\${V}/go" }, `${app.baseUrl}/\${V}/v2`],
+      ] as const) {
+        rmSync(fx.outDir(), { recursive: true, force: true });
+        const adapter = makeAdapter(app.baseUrl);
+        for (const [key, text] of Object.entries(invocation)) setIn(adapter, "invocation", key, text);
+        const file = join(fx.tmp, "adapter.json");
+        writeFileSync(file, dumps(adapter));
+        // A login of one character would itself be put back in the URL's host, as it is without this change.
+        const env = { env: { V: value, EVAL_USER_ID: "evaluser77" } };
+        await fx.invoke(makePlan(fx.state, app.baseUrl, null, { adapter }), env);
+        const probe = await run([...cli(RUNNER), "--probe", "--adapter", file, "--message", "hello"], env);
+        const response = fx.read("cases", "c-0001", "response.json");
+        const leaks = [dumps(response), probe.stdout, probe.stderr].flatMap((text) => found(text, { V: value, DECODED: decodeURIComponent(value) }));
+        expect([value, where, leaks]).toEqual([value, where, []]);
+        expect([value, where, (getIn(response, "redirects") as PyDict<unknown>[]).map((r) => r.get("url"))]).toEqual([value, where, [want]]);
+      }
+    }
+  }, 120_000);
+
+  test("an identity_map header name from a variable that is no header name is refused, the variable named and its value unshown", async () => {
+    for (const value of ["X-Zqq\nfoo", "X-Zqq foo", "X-Zq\u0125"]) {
+      const adapter = makeAdapter(app.baseUrl);
+      setIn(adapter, "invocation", "identity_map", pd({ user: "${ID_HEADER}" }));
+      const file = join(fx.tmp, "adapter.json");
+      writeFileSync(file, dumps(adapter));
+      const plan = makePlan(fx.state, app.baseUrl, [makeCase("c-0001", { identity: { user: "u1" } })], { adapter });
+      const env = { env: { ID_HEADER: value, EVAL_USER_ID: "1" } };
+      const answers = [
+        (await fx.invoke(plan, env))[2], (await fx.invoke(plan, { ...env, extraArgv: ["--dry-run"] }))[2],
+        await run([...cli(RUNNER), "--probe", "--adapter", file, "--message", "hi"], env),
+      ];
+      for (const { code, stdout, stderr } of answers) {
+        expect([value, code]).toEqual([value, 3]);
+        expect(stdout).toContain("adapter.invocation.identity_map.user is not a valid header name: it holds ${ID_HEADER}, whose value is not shown");
+        expect((stdout + stderr).toLowerCase()).not.toContain("zq");
+      }
+      expect([app.calls.length, existsSync(fx.outDir())]).toEqual([0, false]);
+    }
+    // A header name it can be is sent, and one written out is checked as it ever was.
+    const plan = makePlan(fx.state, app.baseUrl, [makeCase("c-0001", { identity: { user: "u1" } })]);
+    setIn(plan, "adapter", "invocation", "identity_map", pd({ user: "${ID_HEADER}" }));
+    expect((await fx.invoke(plan, { env: { ID_HEADER: "X-Zqident" } }))[0]).toBe(0);
+    expect(app.calls.at(-1)?.headers.get("X-Zqident")).toBe("u1");
+  }, 60_000);
+
+  test("a resumed run from before counts its recorded route under the label the new rows have", async () => {
+    const plan = makePlan(fx.state, app.baseUrl, [makeCase("c-0001", { expect: { route: "billing" } }), makeCase("c-0002", { expect: { route: "billing" } })]);
+    setIn(plan, "adapter", "invocation", "route_from_status", pd({ "200": "${ROUTE}" }));
+    const env = { env: { ROUTE: "zqroute" } };
+    expect((await fx.invoke(plan, env))[0]).toBe(0);
+    const at = join(fx.outDir(), "cases", "c-0001", "verdict.json");
+    const verdict = loads(readFileSync(at, "utf8"));
+    setIn(verdict, "layers", "routing", "row", "observed", "zqroute"); // as a run before this change recorded it
+    writeFileSync(at, dumps(verdict));
+    rmSync(join(fx.outDir(), "cases", "c-0002"), { recursive: true });
+    expect((await fx.invoke(plan, { ...env, extraArgv: ["--resume"] }))[0]).toBe(0);
+    expect(dumps(getIn(fx.read("routing_report.json"), "spurious_labels", "labels"))).toBe('["${ROUTE}"]');
+    expect(getIn(fx.read("cases", "c-0001", "verdict.json"), "layers", "routing", "row", "observed")).toBe("zqroute"); // its file is not rewritten
+    // With another value in the variable now, the row is not known to be this setting's: counted as it is.
+    rmSync(join(fx.outDir(), "cases", "c-0002"), { recursive: true });
+    expect((await fx.invoke(plan, { env: { ROUTE: "zqother" }, extraArgv: ["--resume"] }))[0]).toBe(0);
+    expect(dumps(getIn(fx.read("routing_report.json"), "spurious_labels", "labels"))).toBe('["${ROUTE}", "zqroute"]');
+  }, 60_000);
 
   test("evalup's own fixed words are recorded as the word in force, and any other value is refused unshown", async () => {
     const words: [string[], string][] = [
