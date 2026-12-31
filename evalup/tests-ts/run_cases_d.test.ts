@@ -1134,6 +1134,29 @@ describe("TestBaselineComparison", () => {
     });
   });
 
+  test("with --no-verify, an unreadable verdict.json of a case sealed since is not named (#372)", async () => {
+    const { base, gate } = await sealedSince(["c-0001", "c-0002", "zsecret"], ["zsecret"]);
+    for (const text of ["{nope", "[]"]) {
+      writeFileSync(join(base, "cases", "zsecret", "verdict.json"), text);
+      for (const argv of [["--no-verify"], []]) {
+        await gate(argv, (out, code) => {
+          assertEqual(code, 2, out);
+          assertNotIn("zsecret", out);
+          assertIn("--baseline 'regression-20260907T120000Z': ", out);
+          // --verify reads the file first and words it itself: only that no id is named is asserted of it.
+          assertIn(argv.length > 0 ? "cannot be read as a JSON object" : "fails evalup run-cases --verify: ", out);
+        });
+      }
+    }
+    // A case that is not sealed is named as it always was, by its file.
+    writeFileSync(join(base, "cases", "zsecret", "verdict.json"), dumps(pd({ case_id: "zsecret", verdict: "pass" })));
+    writeFileSync(join(base, "cases", "c-0002", "verdict.json"), "{nope");
+    await gate(["--no-verify"], (out, code) => {
+      assertEqual(code, 2, out);
+      assertIn(`bad input: ${join(base, "cases", "c-0002", "verdict.json")}: `, out);
+    });
+  });
+
   test("another dataset_version is refused before any spend when nothing could be compared (#372)", async () => {
     const base = await runAt(THEN, 1, [makeCase("c-0001")]);
     const sent = fx.app.calls.length;

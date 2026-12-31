@@ -21,6 +21,7 @@ import {
   closesGate,
   addVersionFlag,
   die,
+  loadJson,
   loadObject,
   osErrorStr,
   osPath,
@@ -57,7 +58,7 @@ import {
 import { type PyFloatValue, comb, fmt, float, trueDiv } from "./_pynum.ts";
 import { cpArray, cpLen, cpSlice, decodeTextFile, pyRepr, pyStr, sortedStrs } from "./_pystr.ts";
 import { UNDECODED } from "./_reply.ts";
-import { type CaseHashes, anyContentHash, manifestHashes, namesSealed, nowSealed, recordsReading, sealedHashes, settingsChanged, settingsOn,
+import { type CaseHashes, anyContentHash, manifestHashes, namesSealed, nowSealed, recordsReading, sealedHashes, sealedIdHash, settingsChanged, settingsOn,
   whyNotCompared } from "./_unchanged.ts";
 
 const PASS = "pass";
@@ -306,12 +307,22 @@ function failedLayers(layers: unknown): Set<string> {
 
 type Trial = [verdict: string, failed: Set<string>, passed: Set<string>];
 
-/** Every repeat one run holds for one case, as (verdict, layers); the row stands for a case with none recorded. */
-function caseRepeats(runDir: string, row: PyDict): [JsonValue, JsonValue][] {
+/** Every repeat one run holds for one case, as (verdict, layers); the row stands for a case with none recorded.
+ * `unreadable` is called first when the case's verdict.json is no JSON object, and may exit in its own words. */
+function caseRepeats(runDir: string, row: PyDict, unreadable: ((caseId: string) => void) | null = null): [JsonValue, JsonValue][] {
   const caseId = get(row, "case_id");
   if (typeof caseId === "string" && unsafeCaseId(caseId) === null) {
     const path = osPath.join(runDir, "cases", caseId, "verdict.json");
     if (osPath.isfile(path)) {
+      if (unreadable !== null) {
+        let doc: JsonValue = null;
+        try {
+          doc = loadJson(path, () => undefined);
+        } catch {
+          doc = null;
+        }
+        if (!isDict(doc)) unreadable(caseId);
+      }
       const repeats = get(loadObject(path), "repeats");
       if (Array.isArray(repeats) && repeats.length > 0) {
         return repeats.filter((r): r is PyDict => isDict(r)).map((r) => [get(r, "verdict"), get(r, "layers")]);
@@ -811,13 +822,19 @@ export function loadBaselines(paths: string[], results: PyDict, verify: boolean,
       const problems = verifyReasons(baseDir, sealedNow);
       if (problems.length > 0) die(`bad input: --baseline ${pyRepr(runId)}: ` + problems.join("; "));
     }
+    // With --no-verify nothing has read the case files yet: one that cannot be read must not name a case sealed since.
+    const unreadable = (caseId: string): void => {
+      if (!sealedNow.has(sealedIdHash(caseId))) return;
+      die(`bad input: --baseline ${pyRepr(runId)}: the verdict.json of a case this message cannot name (sealed in the ` +
+        "holdout since) cannot be read as a JSON object");
+    };
     const rows = get(base, "cases");
     for (const row of Array.isArray(rows) ? rows : []) {
       if (isDict(row) && typeof get(row, "case_id") === "string") {
         const caseId = get(row, "case_id") as string;
         if (apart?.left.has(caseId)) continue; // another question there: its trials excuse nothing here
         if (!trials.has(caseId)) trials.set(caseId, []);
-        const repeats = caseRepeats(baseDir, row);
+        const repeats = caseRepeats(baseDir, row, unreadable);
         const found = caseTrials(repeats);
         (trials.get(caseId) as Trial[]).push(...found);
         if (apart !== null && found.length > 0 && here.has(caseId)) apart.compared += 1;
