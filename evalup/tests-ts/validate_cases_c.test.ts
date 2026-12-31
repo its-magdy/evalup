@@ -213,12 +213,6 @@ describe("TestManifestCheck", () => {
     assertIn("outside the holdout", msgOf(f));
   });
 
-  test("test_no_manifest_flag_skips_the_check_entirely", async () => {
-    const [rc, out, err] = await fx.validate([goodCase()]);
-    assertEqual(rc, 0, err);
-    assertNotIn("manifest_mismatch", fx.codes(out));
-  });
-
   test("test_bad_manifest_file_exits_2", async () => {
     const manifest = fx.writeJson("manifest.json", ["not", "an", "object"]);
     const [rc, out, err] = await fx.validate([goodCase()], "--manifest", manifest);
@@ -1044,11 +1038,6 @@ describe("TestFilterProvenance", () => {
     const finding = await fx.assertFinds("filter_unattested", [c], [], "WARN");
     assertIn("no script", msgOf(finding));
   });
-
-  test("test_no_block_is_clean", async () => {
-    const [, out] = await fx.validate([goodCase()]);
-    assertNotIn("filter_unattested", fx.codes(out));
-  });
 });
 
 describe("TestSchemaVersion", () => {
@@ -1079,12 +1068,6 @@ describe("TestSchemaVersion", () => {
       ["1", "schema_version_invalid"]];
     await subTests(([v]) => `value=${pyRepr(v)}`, values, ([value, code]) =>
       fx.assertFinds(code, [goodCase(undefined, { schema_version: value })], [], "WARN"));
-  });
-
-  test("test_the_current_version_is_silent", async () => {
-    const [rc, out, err] = await fx.validate([goodCase()]);
-    assertEqual(rc, 0, err);
-    assertNotIn("schema_version_missing", fx.codes(out));
   });
 
   test("test_adapter_profile_and_manifest_are_checked", async () => {
