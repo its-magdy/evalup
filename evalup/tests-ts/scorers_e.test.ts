@@ -25,8 +25,9 @@ describe("TestScoreExecutionUnits", () => {
     runScript("score_execution.py", fx.writeJson("a.json", actual), fx.writeJson("e.json", expect));
 
   test("test_unit_mismatch_reason_is_actionable", async () => {
-    // "expected 12, got 12" reads as a harness bug; the reviewer needs to know it was the unit, and what to do
-    // about it.
+    // "12 hours" and "12 days" are not the same answer: both sides once had their unit deleted, leaving
+    // 12.0 == 12.0 -> pass. And "expected 12, got 12" reads as a harness bug; the reviewer needs to know it was the
+    // unit, and what to do about it.
     const [, out] = await score({ scalar: "12 days" }, { result: { scalar: "12 hours" } });
     assertEqual(at(out, "verdict"), "fail"); // fail cleanly, not on KeyError
     const reason = at(out, "checks", 0, "reason");

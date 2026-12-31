@@ -380,6 +380,8 @@ describe("TestIdPatternFlag", () => {
   const expect = (authz: unknown): string => fx.writeJson("e.json", { authz });
 
   test("test_integer_ids_are_unscorable_by_default", async () => {
+    // Without the flag the built-in shape reports "unscorable" when it cannot recognize the allowed ids; that
+    // honest degradation stays, rather than becoming an exit 2.
     const [rc, out, err] = await runScript(
       "score_authz.py", traj({ records: [{ id: 4471 }] }), expect({ allowed_record_ids: ["1201"] }));
     assertEqual(rc, 0, err);
