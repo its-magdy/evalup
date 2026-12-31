@@ -86,8 +86,8 @@ says when a release bumps it.
     judge pass's own reason (`not_counted` or `check_failed`) where it said
     "the judge said unknown". Runs judged earlier read the same way.
 - **`scoring_version` is 4**: six fixes below change verdicts (#296, #334, #310,
-  #336, HTTP 408 from #327, and #308), and the answer, amount and argument checks accepted wrong values and
-  rejected right ones (#309; the last five items of this list).
+  #336, HTTP 408 from #327, and #308), and the answer, amount and argument
+  checks accepted wrong values and rejected right ones (#309; the last five items of this list).
   - **Everyone with a pinned baseline**, whatever the app: run `regression`
     without a baseline, then `evalup pin-baseline reports/<run-id>`. Runs of
     two scoring versions are never compared (exit 2). In CI, bump
@@ -171,9 +171,9 @@ says when a release bumps it.
     layer that passed on the trace is `infra_incomplete` with the reason, the
     loop check included, so a case that expects nothing of its trace is
     `infra_incomplete` too. Raise `max_wait_s`.
-  - **A fail stands, as before.** A forbidden call or a loop already in the
-    trace is not undone by a later span, and a reply that fails needs no
-    trace: the case is `fail`, and the layers that passed on the trace are
+  - **A fail stands, as before.** A forbidden call, or a loop past a limit you
+    set (#308), already in the trace is not undone by a later span, and a
+    reply that fails needs no trace: the case is `fail`, and the layers that passed on the trace are
     `unscored`. The cost: a fail for a required call that had not landed yet
     stays a fail too, as before. Of k repeats only the one whose trace was
     changing is affected, and another repeat's `fail` still decides the case.
