@@ -212,6 +212,8 @@ Run them anyway: CI checks only what a PR has pushed.
   trial with no verdict is never a pass, the failure stays in every count,
   and a re-run not made the way the run was is exit 2 (`RERUN_SAME`): a
   scorer that adds a "this must never appear" check adds it there too.
+  Every re-run beside the named one is counted (`otherReruns`), or naming
+  the one that passed would be the old rule with more calls.
 - **A tool call the harness cannot name is never evidence of absence.**
   `_common.loadTrajectory` refuses it, for every consumer at once.
 - **Only the MODE `holdout` and the SPLIT `holdout` touch the seal**

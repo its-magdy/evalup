@@ -338,6 +338,13 @@ says when a release bumps it.
     credential, so an environment variable pointing somewhere else is not
     seen. The gate names the variables it could not check
     (`rerun.env_not_compared`, and a line under an excused failure).
+  - **Re-running until one passes excuses nothing.** `--rerun` counts every
+    other `targeted-…` run beside the one it names that was made since the
+    gated run and the same way, and decides each case on their trials
+    together: a 0 of 3 re-run and a later 3 of 3 are 3 of 6, a tie, and
+    close. The runs counted are named (`rerun.runs`), as are the ones made
+    since that could not be (`rerun.runs_not_counted`). A re-run whose
+    directory is deleted, or was never on this machine, is not seen.
   - **The failure stays visible:** in the counts, in `baseline.regressions`,
     on the first line (`PASS (1 gating failure(s) excused by the re-run …)`)
     and under `rerun` in `--json`.

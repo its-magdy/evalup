@@ -852,12 +852,12 @@ export interface Rerun {
 function envRefsOf(manifest: PyDict): string[] {
   const invocation = get(manifest, "invocation");
   if (!isDict(invocation)) return [];
-  const text = ["url", "exec"].map((key) => dumps((get(invocation, key) ?? null) as JsonValue)).join(" ");
+  const text = ["url", "exec"].map((key) => dumps(get(invocation, key) ?? null)).join(" ");
   return [...new Set([...text.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g)].map((m) => m[1] as string))];
 }
 
 /** A run's manifest.yaml, or exit 2: a re-run is compared with the gated run field by field. */
-function manifestOf(runDir: string, flag: string): PyDict {
+function manifestOf(runDir: string, flag: string, refuse: (message: string) => never = die): PyDict {
   const path = osPath.join(runDir, "manifest.yaml");
   let doc: JsonValue = null;
   try {
@@ -866,7 +866,7 @@ function manifestOf(runDir: string, flag: string): PyDict {
     doc = null;
   }
   if (!isDict(doc)) {
-    die(`bad input: ${flag}: ${path} is not a readable manifest, so nothing says the re-run was made the way the ` +
+    refuse(`bad input: ${flag}: ${path} is not a readable manifest, so nothing says the re-run was made the way the ` +
       "gated run was");
   }
   return doc;
@@ -892,48 +892,51 @@ const RERUN_SAME: [key: string, parts: string[] | null][] = [
   ["temperature", null],
 ];
 
-/** The re-run, or exit 2 on a run that cannot be one: a pass there must never excuse a failure it did not repeat. */
-export function loadRerun(path: string, results: PyDict, runDir: string, baselineRuns: string[], verify: boolean): Rerun {
+/** The re-run, or exit 2 on a run that cannot be one: a pass there must never excuse a failure it did not repeat.
+ * `refuse` is what a run that cannot be one meets (exit 2 for the run `--rerun` names; `otherReruns` only sets such a
+ * run aside), and `doc` its results.json when already read. */
+export function loadRerun(path: string, results: PyDict, runDir: string, baselineRuns: string[], verify: boolean,
+  refuse: (message: string) => never = die, doc: PyDict | null = null): Rerun {
   const flag = `--rerun ${path}`;
   if (sealed(results)) {
-    die("bad input: --rerun cannot excuse a failure in a run holding sealed holdout cases: they have no per-case " +
+    refuse("bad input: --rerun cannot excuse a failure in a run holding sealed holdout cases: they have no per-case " +
       "row in results.json, so nothing says which case failed");
   }
   const resultsPath = osPath.join(path, "results.json");
   if (!osPath.isdir(path) || !osPath.isfile(resultsPath)) {
-    die(`bad input: ${flag}: not a run directory holding a results.json`);
+    refuse(`bad input: ${flag}: not a run directory holding a results.json`);
   }
-  const rerun = loadObject(resultsPath);
+  const rerun = doc ?? loadObject(resultsPath);
   const runId = get(rerun, "run_id");
   const summary = get(rerun, "summary");
   const status = isDict(summary) ? get(summary, "status") : null;
   if (status !== "ok" || !inZeroOrNone(get(rerun, "exit_code"))) {
-    die(`bad input: --rerun ${pyRepr(runId)}: status ${pyRepr(status)}, exit code ${pyRepr(get(rerun, "exit_code"))} ` +
+    refuse(`bad input: --rerun ${pyRepr(runId)}: status ${pyRepr(status)}, exit code ${pyRepr(get(rerun, "exit_code"))} ` +
       "-- a re-run that did not finish clean confirms nothing");
   }
   const mine = get(results, "run_id");
   const [stamp, mineStamp] = [runId, mine].map((id) => (typeof id === "string" ? RUN_ID_RE.fullmatch(id) : null));
-  if (!stamp || typeof runId !== "string") die(`bad input: ${flag}: results.json's run_id is ${pyRepr(runId)}, not a run id`);
-  if (!mineStamp) die(`bad input: --rerun: the gated run's run_id is ${pyRepr(mine)}, not a run id`);
-  if (pyEq(runId, mine)) die(`bad input: --rerun ${pyRepr(runId)} is the run being gated: a run cannot confirm itself`);
+  if (!stamp || typeof runId !== "string") refuse(`bad input: ${flag}: results.json's run_id is ${pyRepr(runId)}, not a run id`);
+  if (!mineStamp) refuse(`bad input: --rerun: the gated run's run_id is ${pyRepr(mine)}, not a run id`);
+  if (pyEq(runId, mine)) refuse(`bad input: --rerun ${pyRepr(runId)} is the run being gated: a run cannot confirm itself`);
   if (baselineRuns.includes(runId)) {
-    die(`bad input: --rerun ${pyRepr(runId)} is also a --baseline: a baseline was made before the change being gated`);
+    refuse(`bad input: --rerun ${pyRepr(runId)} is also a --baseline: a baseline was made before the change being gated`);
   }
   if (compareCodePoints(stamp.group(2) as string, mineStamp.group(2) as string) < 0) {
-    die(`bad input: --rerun ${pyRepr(runId)} is older than the gated run ${pyRepr(mine)}: a re-run is made after ` +
+    refuse(`bad input: --rerun ${pyRepr(runId)} is older than the gated run ${pyRepr(mine)}: a re-run is made after ` +
       "the run it checks, on the same app");
   }
-  if (sealed(rerun)) die(`bad input: --rerun ${pyRepr(runId)} holds sealed holdout cases, which have no per-case row to compare`);
+  if (sealed(rerun)) refuse(`bad input: --rerun ${pyRepr(runId)} holds sealed holdout cases, which have no per-case row to compare`);
   const [comparable, mismatch] = scoringComparison(results, rerun);
   if (!comparable) {
-    die(`bad input: --rerun ${pyRepr(runId)} is not comparable to the gated run -- ` +
+    refuse(`bad input: --rerun ${pyRepr(runId)} is not comparable to the gated run -- ` +
       pyStr(mismatch).split("baseline").join("gated run").split("this run").join("re-run"));
   }
   if (!pyEq(get(rerun, "dataset_version"), get(results, "dataset_version"))) {
-    die(`bad input: --rerun ${pyRepr(runId)} is not comparable to the gated run -- dataset_version: gated run ` +
+    refuse(`bad input: --rerun ${pyRepr(runId)} is not comparable to the gated run -- dataset_version: gated run ` +
       `${pyRepr(get(results, "dataset_version"))}, re-run ${pyRepr(get(rerun, "dataset_version"))}`);
   }
-  const [theirs, ours] = [manifestOf(path, flag), manifestOf(runDir, "--rerun")];
+  const [theirs, ours] = [manifestOf(path, flag, refuse), manifestOf(runDir, "--rerun", refuse)];
   const differs: string[] = [];
   for (const [key, parts] of RERUN_SAME) {
     const [a, b] = [get(ours, key), get(theirs, key)];
@@ -942,12 +945,12 @@ export function loadRerun(path: string, results: PyDict, runDir: string, baselin
     } else differs.push(...parts.filter((part) => !pyEq(get(a, part), get(b, part))).map((part) => `${key}.${part}`));
   }
   if (differs.length > 0) {
-    die(`bad input: --rerun ${pyRepr(runId)} was not made the way the gated run was -- manifest.yaml differs in ` +
+    refuse(`bad input: --rerun ${pyRepr(runId)} was not made the way the gated run was -- manifest.yaml differs in ` +
       `${differs.join(", ")}. Plan the re-run from the same suite, adapter and app commit, with the same --layer`);
   }
   if (verify) {
     const problems = verifyReasons(path);
-    if (problems.length > 0) die(`bad input: --rerun ${pyRepr(runId)}: ` + problems.join("; "));
+    if (problems.length > 0) refuse(`bad input: --rerun ${pyRepr(runId)}: ` + problems.join("; "));
   }
   const rows = new Map<string, PyDict>();
   const listed = get(rerun, "cases");
@@ -956,6 +959,64 @@ export function loadRerun(path: string, results: PyDict, runDir: string, baselin
     if (isDict(row) && typeof id === "string") rows.set(id, row);
   }
   return { run: runId, dir: path, rows, hashes: caseHashes(path, rerun), envRefs: envRefsOf(ours) };
+}
+
+/** A run set aside by `otherReruns`: the text is why it cannot be a re-run of the gated run. */
+class NotARerun extends Error {}
+
+/** The other re-runs of the gated run that the gate can see (#307): every `targeted-…` directory beside the one
+ * `--rerun` names, made no earlier than the gated run, that passes the checks the named one passed. Their trials are
+ * counted with the named run's, so a failed re-run followed by one that passed is not excused by naming the second.
+ * `skipped` names the ones made since the gated run that cannot be a re-run of it, as "<id> (<why>)": they are not
+ * counted, and are said. A run made before the gated run is not about it, and is not mentioned; nor is a copy of a
+ * run already counted. What this cannot see: a re-run whose directory was deleted, or left on another machine. */
+export function otherReruns(named: Rerun, results: PyDict, runDir: string, baselineRuns: string[], verify: boolean):
+  { others: Rerun[]; skipped: string[] } {
+  const others: Rerun[] = [];
+  const skipped: string[] = [];
+  const parent = osPath.dirname(osPath.abspath(named.dir));
+  const mine = get(results, "run_id");
+  const mineStamp = typeof mine === "string" ? RUN_ID_RE.fullmatch(mine) : null;
+  let names: string[] = [];
+  try {
+    names = sortedStrs(readdirSync(parent));
+  } catch {
+    return { others, skipped };
+  }
+  const seen = new Set<string>([named.run]);
+  for (const name of names) {
+    const match = RUN_ID_RE.fullmatch(name);
+    if (!match || !mineStamp || match.group(1) !== "targeted") continue;
+    const dir = osPath.join(parent, name);
+    if ([named.dir, runDir].some((other) => osPath.abspath(other) === dir) || !osPath.isdir(dir)) continue;
+    if (compareCodePoints(match.group(2) as string, mineStamp.group(2) as string) < 0) continue;
+    // loadRerun's words for the run a flag named, without the flag: "--rerun <dir>: " or "--rerun '<run id>' ".
+    const refuse = (message: string): never => {
+      let why = message.replace(/^bad input: /, "");
+      if (why.startsWith(`--rerun ${dir}`)) why = why.slice(`--rerun ${dir}`.length);
+      throw new NotARerun(why.replace(/^--rerun ('[^']*'|"[^"]*")/, "").replace(/^:? /, ""));
+    };
+    try {
+      const resultsPath = osPath.join(dir, "results.json");
+      if (!osPath.isfile(resultsPath)) refuse("no results.json: it did not finish");
+      let doc: JsonValue = null;
+      try {
+        doc = loads(decodeTextFile(readFileSync(resultsPath)));
+      } catch {
+        doc = null;
+      }
+      if (!isDict(doc)) refuse("its results.json cannot be read");
+      const runId = get(doc as PyDict, "run_id");
+      if (runId === mine || (typeof runId === "string" && seen.has(runId))) continue; // a copy counts once
+      const other = loadRerun(dir, results, runDir, baselineRuns, verify, refuse, doc as PyDict);
+      seen.add(other.run);
+      others.push(other);
+    } catch (e) {
+      if (!(e instanceof NotARerun)) throw e;
+      skipped.push(asData(`${name} (${e.message})`, 300));
+    }
+  }
+  return { others, skipped };
 }
 
 /** What became of each gating failure that closes the gate: whether a re-run may check it, and what the re-run said.
@@ -971,33 +1032,55 @@ export class Settled {
   owned = 0;
   readonly runDir: string;
   readonly rerun: Rerun | null;
+  /** The named re-run, then the others found beside it: one case's trials are counted over all that hold it. */
+  private all: Rerun[];
+  private skipped: string[];
+  /** The re-runs whose trials a decision here rested on. */
+  private used = new Set<Rerun>();
   private mine: Map<string, CaseHashes>;
 
-  constructor(runDir: string, results: PyDict, rerun: Rerun | null) {
+  constructor(runDir: string, results: PyDict, rerun: Rerun | null, others: Rerun[] = [], skipped: string[] = []) {
     this.runDir = runDir;
     this.rerun = rerun;
+    this.all = rerun === null ? [] : [rerun, ...others];
+    this.skipped = skipped;
     this.mine = caseHashes(runDir, results);
   }
 
-  /** Why the re-run does not excuse this failure, or null when it does; `tally` is its trials there. */
+  /** The re-runs counted, the named one first. */
+  counted(): string[] {
+    return this.all.filter((r) => r === this.rerun || this.used.has(r)).map((r) => r.run);
+  }
+
+  /** Why the re-runs do not excuse this failure, or null when they do; `tally` is its trials there. Every re-run
+   * holding the case is counted, not only the one `--rerun` names: whichever passed must outweigh the ones that did
+   * not. */
   private judge(row: PyDict, caseId: string): { why: string | null; tally: string } {
-    const rerun = this.rerun as Rerun;
-    const again = rerun.rows.get(caseId);
-    if (again === undefined) return { why: "the case is not in the re-run", tally: "" };
-    const [now, then] = [this.mine.get(caseId), rerun.hashes.get(caseId)];
-    // The whole case's hash proves it unchanged; without one on both sides, the hash that leaves notes out does.
-    const same = now !== undefined && then !== undefined && (
-      (now.whole !== null && now.whole === then.whole) || (now.content !== null && now.content === then.content));
-    if (!same) {
+    const holding = this.all.filter((r) => r.rows.has(caseId));
+    if (holding.length === 0) return { why: "the case is not in the re-run", tally: "" };
+    for (const r of holding) this.used.add(r);
+    const several = this.all.length > 1;
+    const label = (r: Rerun): string => (several ? `the re-run ${r.run}` : "the re-run");
+    const now = this.mine.get(caseId);
+    for (const r of holding) {
+      const then = r.hashes.get(caseId);
+      // The whole case's hash proves it unchanged; without one on both sides, the hash that leaves notes out does.
+      const same = now !== undefined && then !== undefined && (
+        (now.whole !== null && now.whole === then.whole) || (now.content !== null && now.content === then.content));
+      if (same) continue;
       const unhashed = now === undefined || then === undefined || (now.whole === null && now.content === null) ||
         (then.whole === null && then.content === null);
-      return { why: unhashed ? "no case hash in both manifests, so nothing says the re-run ran the same case"
-        : "the case was edited between this run and the re-run", tally: "" };
+      return { why: unhashed ? `no case hash in both manifests, so nothing says ${label(r)} ran the same case`
+        : `the case was edited between this run and ${label(r)}`, tally: "" };
     }
-    const forbidden = forbiddenSeen(rerun.dir, caseId);
-    if (forbidden !== null) return { why: `the re-run cannot excuse it: ${forbidden}`, tally: "" };
+    for (const r of holding) {
+      const forbidden = forbiddenSeen(r.dir, caseId);
+      if (forbidden !== null) {
+        return { why: `the re-run cannot excuse it: ${forbidden}` + (several ? ` (in ${r.run})` : ""), tally: "" };
+      }
+    }
     const here = caseRepeats(this.runDir, row);
-    const there = caseRepeats(rerun.dir, again);
+    const there = holding.flatMap((r) => caseRepeats(r.dir, r.rows.get(caseId) as PyDict));
     const failed = new Set<string>();
     for (const [verdict, layers] of here) if (verdict === FAIL) for (const l of failedLayers(layers)) failed.add(l);
     // A pass that did not score what failed is no answer to the failure.
@@ -1005,13 +1088,17 @@ export class Settled {
       const passed = layersWith(layers, PASS);
       return verdict === PASS && [...failed].every((l) => passed.has(l));
     }).length;
+    const where = holding.length > 1 ? `${holding.length} re-runs together (${sortedStrs(holding.map((r) => r.run)).join(", ")})`
+      : label(holding[0] as Rerun);
     const tally = `${here.filter(([verdict]) => verdict === PASS).length}/${here.length} trials passed in this run, ` +
-      `${passes}/${there.length} in the re-run`;
+      `${passes}/${there.length} in ${where}`;
+    const [they, their] = holding.length > 1 ? ["the re-runs hold", "the re-runs' trials together"]
+      : ["the re-run holds", "the re-run's trials"];
     if (there.length < here.length) {
-      return { why: `the re-run holds ${there.length} trial(s) of it, fewer than this run's ${here.length}`, tally };
+      return { why: `${they} ${there.length} trial(s) of it, fewer than this run's ${here.length}`, tally };
     }
     // More than half: a tie closes, and a trial with no verdict (infra, unscored, skipped) is never a pass.
-    return { why: passes * 2 > there.length ? null : "no majority of the re-run's trials passed", tally };
+    return { why: passes * 2 > there.length ? null : `no majority of ${their} passed`, tally };
   }
 
   /** One closing failure, named `text`: the text to close on, or null when the re-run excused it. */
@@ -1046,6 +1133,8 @@ export class Settled {
     ]);
     if (this.rerun === null) return facts;
     facts.set("env_not_compared", this.rerun.envRefs);
+    facts.set("runs", this.counted());
+    facts.set("runs_not_counted", this.skipped);
     return facts;
   }
 }
@@ -1481,10 +1570,20 @@ function rerunLines(facts: PyDict<unknown>): string[] {
         "half or more of its trials"]
       : [];
   }
+  const runs = list("runs");
   const lines = [
-    `  re-run ${pyStr(get(rerun, "run"))}: ${list("excused").length} failure(s) excused (more than half of its trials ` +
+    (runs.length > 1
+      ? `  re-runs ${runs.join(", ")} (every targeted run beside the one named, made since this run, counted ` +
+        `together): ${list("excused").length} failure(s) excused (more than half of their trials `
+      : `  re-run ${pyStr(get(rerun, "run"))}: ${list("excused").length} failure(s) excused (more than half of its trials `) +
       `passed), ${list("confirmed").length} not, ${list("not_retried").length} never excused by a re-run`,
   ];
+  if (list("runs_not_counted").length > 0) {
+    lines.push(
+      `  not counted: ${list("runs_not_counted").length} targeted run(s) made since this run that cannot be a re-run of ` +
+        "it: " + capped(list("runs_not_counted"), LISTED_SHOWN).join("; "),
+    );
+  }
   if (list("excused").length > 0) {
     lines.push("  failed in this run, passed in the re-run, not gating: " + capped(list("excused"), LISTED_SHOWN).join("; "));
     const refs = list("env_not_compared");
@@ -1546,7 +1645,8 @@ export function render(
   const passedAgain = rerun ? (get(rerun, "excused") as string[]).length : 0;
   if (passedAgain) {
     // Same reason: a failure a re-run excused is still a failure of this run.
-    verdict += ` (${passedAgain} gating failure(s) excused by the re-run ${pyStr(get(rerun as PyDict<unknown>, "run"))})`;
+    const runs = get(rerun as PyDict<unknown>, "runs") as string[];
+    verdict += ` (${passedAgain} gating failure(s) excused by the re-run${runs.length > 1 ? "s" : ""} ${runs.join(", ")})`;
   }
   if (base) {
     const missing = (get(base, "missing_cases") as string[]).length;
@@ -1715,7 +1815,10 @@ export function main(argv: string[]): number {
       "reports/<run-id> directory): one is excused when more than " +
       "half of its trials there pass, so one bad trial in k does " +
       "not close; a tie closes, and a trial with no verdict is no " +
-      "pass. Never excused: a forbidden tool call, an authz or " +
+      "pass. Every other targeted run in RUN's parent directory " +
+      "made since the gated run, the same way, is counted with " +
+      "it, so re-running until one passes excuses nothing (a " +
+      "deleted re-run is not seen). Never excused: a forbidden tool call, an authz or " +
       "must_not_contain failure, an attack case, a case edited or " +
       "missing there, or with fewer trials than here. Exit 2 when " +
       "the re-run is older, unfinished, or made another way (app " +
@@ -1793,7 +1896,9 @@ export function main(argv: string[]): number {
   const rerun = rerunPath === null ? null
     : loadRerun(rerunPath, results, runDir, baseline === null ? [] : baseline.runs, !noVerify);
   // A sealed run's failures have no row, so none can be named for a re-run.
-  const settled = sealed(results) ? null : new Settled(runDir, results, rerun);
+  const beside = rerun === null ? { others: [], skipped: [] }
+    : otherReruns(rerun, results, runDir, baseline === null ? [] : baseline.runs, !noVerify);
+  const settled = sealed(results) ? null : new Settled(runDir, results, rerun, beside.others, beside.skipped);
   const [reasons, facts] = evaluate(results, maxInfraRate, a["require_canaries"] as boolean, baseline, minPassRate,
     minScoredShare, settled);
   const problems = noVerify ? [] : verifyReasons(runDir);

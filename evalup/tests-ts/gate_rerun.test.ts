@@ -256,6 +256,79 @@ describe("TestRerunFabricated", () => {
     expect((await gate(current, ["--rerun", writeRun(RERUN, [["steady", ["pass", "pass"]]])]))[0]).toBe(0);
   });
 
+  // -- re-running until one passes ------------------------------------------------------------------------------------
+
+  const EARLIER = "targeted-20260902T120300Z";
+  const LATER = "targeted-20260902T121000Z";
+
+  test("a failed re-run followed by one that passed is not excused by naming the second: both are counted", async () => {
+    const baseline = writeRun(BASELINE, [["steady", P3], ...others]);
+    const current = writeRun(CURRENT, [["steady", ONE_BAD], ...others]);
+    const failed = writeRun(EARLIER, [["steady", F3]]);
+    const passed = writeRun(RERUN, [["steady", P3]]);
+    for (const named of [passed, failed]) {
+      const [rc, payload] = await gate(current, ["--baseline", baseline, "--rerun", named]);
+      expect(rc).toBe(1);
+      expect(reasons(payload)).toContain(`2/3 trials passed in this run, 3/6 in 2 re-runs together (${EARLIER}, ${RERUN}); ` +
+        "no majority of the re-runs' trials together passed");
+      expect([...(at(payload, "rerun", "runs") as string[])].sort()).toEqual([EARLIER, RERUN]);
+      expect(at(payload, "rerun", "excused")).toEqual([]);
+    }
+    const [, text] = await gateText(current, ["--baseline", baseline, "--rerun", passed]);
+    expect(text).toContain(`  re-runs ${RERUN}, ${EARLIER} (every targeted run beside the one named, made since this run, ` +
+      "counted together): 0 failure(s) excused (more than half of their trials passed), 1 not, 0 never excused by a re-run");
+    // More evidence, not another roll of the dice: a third re-run that passes makes 6 of 9, a majority, and says so.
+    writeRun(LATER, [["steady", P3]]);
+    const [rc, payload] = await gate(current, ["--baseline", baseline, "--rerun", passed]);
+    expect(rc).toBe(0);
+    expect(at(payload, "rerun", "runs")).toEqual([RERUN, EARLIER, LATER]);
+    expect(at(payload, "rerun", "excused")).toEqual(["steady (answer) [3/3 baseline trials passed] [2/3 trials passed in " +
+      `this run, 6/9 in 3 re-runs together (${EARLIER}, ${RERUN}, ${LATER})]`]);
+    const [, opened] = await gateText(current, ["--baseline", baseline, "--rerun", passed]);
+    expect(opened.split("\n")[0]).toContain(`PASS (1 gating failure(s) excused by the re-runs ${RERUN}, ${EARLIER}, ${LATER})`);
+  });
+
+  test("a forbidden call in any re-run closes, whichever one is named", async () => {
+    const current = writeRun(CURRENT, [["steady", ONE_BAD], ...others]);
+    writeRun(EARLIER, [["steady", ["pass", "fail:forbidden_tool", "pass"]]]);
+    const [rc, payload] = await gate(current, ["--rerun", writeRun(RERUN, [["steady", P3]])]);
+    expect(rc).toBe(1);
+    expect(reasons(payload)).toContain(`the re-run cannot excuse it: trajectory saw a forbidden tool call (in ${EARLIER})`);
+  });
+
+  test("only a re-run of this run is counted: not an older run, another mode, another case, or a copy", async () => {
+    const current = writeRun(CURRENT, [["steady", ONE_BAD], ...others]);
+    // Made before the gated run, a regression run made after it, and a targeted run of other cases: none is about
+    // this failure, and none is mentioned.
+    writeRun("targeted-20260901T230000Z", [["steady", F3]]);
+    writeRun("regression-20260903T120000Z", [["steady", F3], ...others]);
+    writeRun(EARLIER, [["ok-1", P3]]);
+    const rerun = writeRun(RERUN, [["steady", P3]]);
+    // The passing re-run copied under another name is the same run, counted once.
+    cpSync(rerun, join(tmp, "reports", LATER), { recursive: true });
+    let [rc, payload] = await gate(current, ["--rerun", rerun]);
+    expect(rc).toBe(0);
+    expect([at(payload, "rerun", "runs"), at(payload, "rerun", "runs_not_counted")]).toEqual([[RERUN], []]);
+    expect(at(payload, "rerun", "excused")).toEqual(["steady (answer) [2/3 trials passed in this run, 3/3 in the re-run " +
+      `${RERUN}]`]);
+    // A targeted run made since, on another app commit or unfinished, is not a re-run of this run: it is not counted,
+    // and it is named, since it may be the failed attempt.
+    rmSync(join(tmp, "reports", LATER), { recursive: true });
+    writeRun(LATER, [["steady", F3]], { manifest: { app: pd({ name: "app", repo: ".", git_sha: "def456", git_tree: "clean" }) } });
+    writeRun("targeted-20260902T122000Z", [["steady", F3]], { results: { summary: { status: "aborted_infra" }, exit_code: 5 } });
+    mkdirSync(join(tmp, "reports", "targeted-20260902T123000Z"));
+    [rc, payload] = await gate(current, ["--rerun", rerun]);
+    expect(rc).toBe(0);
+    expect(at(payload, "rerun", "runs")).toEqual([RERUN]);
+    const skipped = at(payload, "rerun", "runs_not_counted") as string[];
+    expect(skipped.length).toBe(3);
+    expect(skipped[0]).toStartWith(`${LATER} (was not made the way the gated run was -- manifest.yaml differs in app`);
+    expect(skipped[1]).toStartWith("targeted-20260902T122000Z (status 'aborted_infra', exit code 5");
+    expect(skipped[2]).toBe("targeted-20260902T123000Z (no results.json: it did not finish)");
+    const [, text] = await gateText(current, ["--rerun", rerun]);
+    expect(text).toContain("  not counted: 3 targeted run(s) made since this run that cannot be a re-run of it: " + LATER);
+  });
+
   // -- something forbidden is never retried into a pass ---------------------------------------------------------------
 
   const FORBIDDEN: [name: string, trials: string[], opts: RunOptions, said: string][] = [

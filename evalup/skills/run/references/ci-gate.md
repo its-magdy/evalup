@@ -182,8 +182,13 @@ those variables (`not compared: …`, `rerun.env_not_compared`). It is a
 it. At k = 1 one passing trial excuses: use k ≥ 3. A canary is not re-run:
 one failed canary trial still aborts the run (exit 4). Nor is a gating case
 that lost its verdict.
-Make one re-run: gating against whichever of several re-runs passed is the
-first rule again with more calls.
+Re-running until one passes excuses nothing: the gate counts, with the run
+`--rerun` names, every other `targeted-…` run in the same directory made
+since the gated run and the same way, decides each case on all their trials
+together, and names the runs it counted (`rerun.runs`) and the ones it could
+not (`rerun.runs_not_counted`). The limit: it sees only directories that are
+there. A deleted re-run, or one left on another machine (a CI job started
+again from a fresh checkout), is not counted.
 `--json` prints the same facts for a dashboard. Deterministic-only CI needs no
 `claude -p` at all: `convert_suite.ts` → `validate_cases.ts` →
 `make_plan.ts` → `run_cases.ts` → `gate.ts` is five plain commands
