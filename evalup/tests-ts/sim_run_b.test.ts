@@ -280,6 +280,9 @@ function simRunFixture() {
   return fx;
 }
 
+const NOTE = "note: judge-run will refuse to judge this run's conversations, this one included: ";
+const WHY = "so the app's answers may hold production data, and data.judge_may_see_production_data";
+
 describe("TestTheFlag", () => {
   const fx = simRunFixture();
 
@@ -370,6 +373,9 @@ describe("TestTheFlag", () => {
       const [rc, o, proc] = await script("converse.ts", "start", "--adapter", fx.adapter, "--scenario", fx.scenarios()[1] as string, "--session", session);
       assertEqual(rc, 0, proc.stdout + proc.stderr);
       assertEqual(at(o, "dir"), ask);
+      // Said before the spend goes on, and beside the JSON, not in it.
+      assertEqual(proc.stderr, setting ? "" : `${NOTE}environment.kind is live, ${WHY} is not true\n`);
+      assertFalse((o as Dict).has("judge_refused"));
       if (code === 2) await refused("conversation s-ask-a1");
       else {
         const [prc, said] = await plan();
@@ -387,9 +393,19 @@ describe("TestTheFlag", () => {
     }
     mkdirSync(dirname(file(ask)), { recursive: true });
     const old = loads(kept) as Dict;
-    old.delete("environment_kind");
+    old.set("environment_kind", null);
     writeFileSync(file(ask), dumps(old));
     await refused("environment.kind is not set");
+    // Recorded by an evalup from before both keys, on the mocked app: nothing says its kind is not set (#316).
+    old.delete("environment_kind");
+    old.delete("judge_may_see_production_data");
+    writeFileSync(file(ask), dumps(old));
+    await refused("For conversation s-ask-a1, an older evalup made it, which did not write down environment.kind");
+    await refused("converse again in a new run");
+    assertNotIn("not set", (await plan())[1]);
+    assertNotIn("is not true", (await plan())[1]);
+    rmSync(file(ask));
+    await refused("its transcript.json is missing");
     writeFileSync(file(ask), kept);
     assertEqual((await plan())[0], 0);
     // The run itself.
@@ -400,6 +416,35 @@ describe("TestTheFlag", () => {
     const [rc, again] = await fx.begin(out, [FLAG]);
     assertEqual(rc, 0);
     assertIn("environment.kind is live", at(again, "judge_refused"));
+  }, 120_000);
+
+  test("converse start notes a refused judge, only where a judge would read (#316)", async () => {
+    const out = await fx.scriptedRun();
+    const [, began] = await fx.begin(out, [FLAG]);
+    const session = at(began, "session") as string;
+    const own = readText(fx.adapter);
+    const start = async (where: string, environment: Dict | null, data: Dict | null): Promise<string> => {
+      const a = loads(own) as Dict;
+      if (environment === null) a.delete("environment");
+      else a.set("environment", environment);
+      if (data === null) a.delete("data");
+      else a.set("data", data);
+      writeFileSync(fx.adapter, dumps(a));
+      const [, o, proc] = await script("converse.ts", "start", "--adapter", fx.adapter, "--scenario", fx.scenarios()[1] as string, "--session", where);
+      assertTrue((o as Dict).has("next"), proc.stdout + proc.stderr);
+      const dir = at(o, "dir") as string; // stdout is one JSON object
+      rmSync(dir, { recursive: true });
+      return proc.stderr;
+    };
+    const live = pd({ kind: "live-readonly" });
+    assertEqual(await start(session, live, null), `${NOTE}environment.kind is live, ${WHY} is not true\n`);
+    assertEqual(await start(session + "/", null, null), `${NOTE}environment.kind is not set, which counts as live, ${WHY} is not true\n`);
+    assertEqual(await start(session, live, pd({ judge_may_see_production_data: true })), "");
+    for (const kind of ["mocked", "seeded-staging"]) assertEqual(await start(session, pd({ kind }), null), "");
+    // No judge reads a session of generate's, or one in a run nobody opened to a judge.
+    assertEqual(await start(join(fx.state, "simulations", "s1"), live, null), "");
+    rmSync(join(out, "simulations", "experiment.json"));
+    assertEqual(await start(session, live, null), "");
   }, 120_000);
 
   test("test_without_the_flag_the_run_is_untouched", async () => {

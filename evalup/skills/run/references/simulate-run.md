@@ -31,7 +31,10 @@ only as an accepted replay. Never compare two runs' simulated sections.
    on an app whose spend needs the owner's approval, never start without it.
 2. **Converse.** For each scenario, the loop of
    `${CLAUDE_PLUGIN_ROOT}/skills/generate/references/simulate.md` §2,
-   unchanged, with `--session` set to the printed session directory.
+   unchanged, with `--session` set to the printed session directory. A
+   `converse start` that notes `judge-run will refuse to judge this run's
+   conversations` was sent with an adapter no judge may read: one is enough
+   to refuse the whole pass, so stop and tell the user before the next.
 3. **Packets.** `evalup sim-run packets reports/<run-id>`. One judge
    input per transcript; a void is never judged. A turn that ended on an
    approval interrupt carries the action the app was waiting on.

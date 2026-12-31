@@ -631,6 +631,10 @@ describe("a run on production data", () => {
           assertEqual([...(out as Dict).keys()], ["error"], `${dumps(kind ?? null)} ${dumps(setting ?? null)}`);
           for (const part of ["no judge may see these answers", "data.judge_may_see_production_data: true", "approves the adapter again", "new run"]) assertIn(part, said);
           assertNotIn("Vault9", said);
+          // What an older evalup did not write down is not claimed to be off or unset.
+          assertEqual(said.includes("an older evalup made it"), setting === undefined);
+          assertEqual(said.includes("is not true"), setting !== undefined);
+          assertEqual(said.includes("environment.kind is not set"), kind === null || (kind === undefined && setting !== undefined));
           assertEqual(files(), before);
         }
         if (setting === true) assertEqual((at(await fx.plan(), "pending") as Dict[]).length, 3);

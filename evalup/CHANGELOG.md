@@ -315,7 +315,8 @@ says when a release bumps it.
   - You are told first: `validate-cases` warns (`judge_will_be_refused`, never
     an error under `--strict`), `--dry-run` and `sim-run begin` report
     `judge_refused`, and a run notes it when it starts; only when a case that
-    could be judged pins a rubric.
+    could be judged pins a rubric. `converse start` notes it on stderr, before
+    it sends, for a conversation in a run that `sim-run begin` opened.
   - **Not covered**: the simulated user, the trace-analyzer, a judge started
     without `judge-run`, your own session reading a run's files, and real
     data copied into a `seeded-staging` app, which evalup cannot see.

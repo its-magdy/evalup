@@ -23,7 +23,7 @@ import {
   SIM_REPORT_HEADER,
   addVersionFlag,
   die,
-  judgeDataRefusal,
+  judgeRecordRefusal,
   linkRefusal,
   loadsStrict,
   makedirs,
@@ -397,9 +397,9 @@ export function cmdBegin(a: Args): number {
   const session = runPath(runDir, SESSION);
   makedirs(session, true);
   // #316, before a conversation is paid for. Each one's own adapter is asked again when the judge pass is planned.
-  const noJudge = judgeDataRefusal(aget(manifest, "environment_kind"), aget(manifest, "judge_may_see_production_data"));
+  const noJudge = judgeRecordRefusal(manifest as PyDict<JsonValue>);
   emit(dict(["experiment", marker], ["session", session],
-    ...(noJudge === null ? [] : [["judge_refused", `judge-run will refuse to judge these conversations: ${noJudge}`] as [string, unknown]]),
+    ...(noJudge === null ? [] : [["judge_refused", `judge-run will refuse to judge these conversations, by this run's manifest.yaml: ${noJudge}`] as [string, unknown]]),
     ["header", SIM_REPORT_HEADER],
     ["scenario_warnings", warningsFor(a.scenario).filter((r) => truthy(r.get("warnings")))],
     ["estimate", estimate(scenarios, a.max_sims)],

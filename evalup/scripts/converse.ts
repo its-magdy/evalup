@@ -41,6 +41,7 @@ import {
   isMain,
   BadJSON,
   SCHEMA_VERSION,
+  SIM_EXPERIMENT,
   SIMULATOR_VERSION,
   SIM_REPLY_SCHEMA,
   addVersionFlag,
@@ -54,6 +55,7 @@ import {
   outputRefusal,
   scriptArgv,
   unsafeCaseId,
+  writeStderr,
 } from "./_common.ts";
 import { type CookieJar, LWPCookieJar } from "./_cookiejar.ts";
 import { ignoreConversation, ignoreRaw, piiDeclared } from "./_ignore.ts";
@@ -1128,10 +1130,14 @@ function keepOutOfGit(runner: runCases.Runner, cdir: string | null): void {
   if (refusal !== null) bad(refusal);
 }
 
-/** What says whether a judge may read this app's answers (#316): environment.kind and the setting. */
+/** What says whether a judge may read this app's answers (#316): environment.kind and the setting. Either block may be
+ * absent. */
 function judgeData(runner: runCases.Runner): [unknown, boolean] {
-  return [aget(get(runner.adapter, "environment"), "kind"),
-    aget(get(runner.adapter, "data"), "judge_may_see_production_data") === true];
+  const read = (block: string, key: string): unknown => {
+    const at = get(runner.adapter, block);
+    return isDict(at) ? get(at, key) : null;
+  };
+  return [read("environment", "kind"), read("data", "judge_may_see_production_data") === true];
 }
 
 /** The same in the transcript, under the manifest's names: `judge-run plan --packets` reads it. */
@@ -1139,6 +1145,15 @@ function recordJudgeData(transcript: Obj, runner: runCases.Runner): void {
   const [kind, allowed] = judgeData(runner);
   transcript.set("environment_kind", kind);
   transcript.set("judge_may_see_production_data", allowed);
+}
+
+/** Said before the first line is sent, on stderr since stdout is one JSON object: a judge pass refuses all of a run's
+ * conversations for one it may not read (#316). Only a session `sim-run begin` opened is ever judged. */
+function warnJudgeRefused(runner: runCases.Runner, sessionDir: string): void {
+  const runDir = osPath.dirname(osPath.dirname(sessionDir));
+  if (sessionDir !== osPath.join(runDir, "simulations", "session") || !osPath.isfile(osPath.join(runDir, SIM_EXPERIMENT))) return;
+  const why = judgeDataRefusal(...judgeData(runner));
+  if (why !== null) writeStderr(`note: judge-run will refuse to judge this run's conversations, this one included: ${why}\n`);
 }
 
 /** cmd_start. */
@@ -1240,6 +1255,7 @@ export async function cmdStart(a: Args): Promise<number> {
   });
   if (locked[0] !== null) return locked[0];
   const [, settings, cdir, transcript, priorRestarts] = locked;
+  warnJudgeRefused(runner, sessionDir);
   const case_ = pseudoCase(scenario);
   const state = freshState(cdir, runner, case_);
   for (const text of openingLines(scenario)) {

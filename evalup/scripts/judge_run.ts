@@ -32,7 +32,7 @@ import {
   RUN_ID_RE,
   addVersionFlag,
   die,
-  judgeDataRefusal,
+  judgeRecordRefusal,
   judgeKey,
   loadJson,
   loadsStrict,
@@ -407,18 +407,22 @@ function loadRun(runDir: string): Dict {
 function refuseProductionData(runDir: string, manifest: Dict, packets: boolean): void {
   const root = osPath.join(runDir, PACKETS_DIR);
   const names = packets && osPath.isdir(root) ? sortedStrs(listdir(root)).filter((n) => !unsafeCaseId(n)) : [];
-  const sources: [string, Dict | null][] = [["this run's manifest.yaml", manifest], ...names.map((n): [string, Dict | null] =>
-    [`conversation ${n}`, readOptional(osPath.join(runDir, "simulations", "session", n, "simulation", "transcript.json"))])];
-  for (const [what, doc] of sources) {
-    const why = judgeDataRefusal(dget(doc, "environment_kind"), dget(doc, "judge_may_see_production_data"));
-    if (why === null) continue;
-    die(
-      `refused: no judge may see these answers. As ${what} records it, ${why}. (One recorded by an evalup that did ` +
-        "not write that setting down counts as not allowed.) Nothing was written, and the run's own scores stand. To have " +
-        "answers like these judged, the app's owner sets data.judge_may_see_production_data: true in adapter.yaml, or " +
+  const check = (what: string, doc: Dict | null, again: string): void => {
+    const why = doc === null ? "its transcript.json is missing, so what its app ran on is unknown" : judgeRecordRefusal(doc);
+    if (why === null) return;
+    const todo = doc?.has("judge_may_see_production_data")
+      ? "To have answers like these judged, the app's owner sets data.judge_may_see_production_data: true in adapter.yaml, or " +
         "environment.kind to mocked or seeded-staging where that is what the app is, approves the adapter again and " +
-        "starts a new run",
-    );
+        "starts a new run"
+      : `To have answers like these judged, ${again} with this evalup, which records both settings. A judge may read them ` +
+        "where environment.kind is mocked or seeded-staging, or where the app's owner sets " +
+        "data.judge_may_see_production_data: true in adapter.yaml and approves the adapter again";
+    die(`refused: no judge may see these answers. For ${what}, ${why}. Nothing was written, and the run's own scores stand. ${todo}`);
+  };
+  check("this run's manifest.yaml", manifest, "start a new run");
+  for (const n of names) {
+    check(`conversation ${n}`, readOptional(osPath.join(runDir, "simulations", "session", n, "simulation", "transcript.json")),
+      "converse again in a new run");
   }
 }
 
