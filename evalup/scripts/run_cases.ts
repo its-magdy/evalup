@@ -6629,7 +6629,7 @@ function datasetVersions(plan: Dict, baseline: Dict): string | null {
  * [pairing, null] or [null, why]. Read before any spend, and naming no case: a sealed one may be among them. */
 function pairedAcross(plan: Dict, baseline: Dict, path: string): [Pairing, null] | [null, string] {
   if (touchesSeal(plan) || [get(baseline, "mode"), get(baseline, "selecting_split")].some((x) => pyEq(x, HOLDOUT_SPLIT))) {
-    return [null, "a holdout run is never compared across one, since the bump may have changed the seal"];
+    return [null, "across one a holdout run is compared only with a holdout run of the same sealed cases"];
   }
   if (!anyContentHash(manifestHashes(baseline))) {
     return [null, "its manifest.yaml has no content_sha256 to tell the unchanged cases by (made by an older evalup), so run " +

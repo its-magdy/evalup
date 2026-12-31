@@ -668,15 +668,15 @@ no noise floor (`noise_floor_applied: false`): the optimizer's holdout call is
 a separate `stats.ts --noise-floor` run.
 
 **The version and `k` checks run at plan validation, before any spend.**
-They read `manifest.yaml` **beside** the verdicts file; a baseline without one is exit 2.
+They read `manifest.yaml` **beside** the verdicts file; without one, exit 2.
 
 The runner refuses the comparison (exit 2) when the scoring version or `k`
 differs, or exactly one side selected the `holdout` split (a
 baseline manifest without `selecting_split` is not judged).
-Two holdout runs need the same sealed cases, whatever the `dataset_version`.
-Otherwise, across `dataset_version`s it pairs only cases of equal
+Two holdout runs: the same sealed cases, any `dataset_version`.
+Else across `dataset_version`s it pairs only cases of equal
 `content_sha256` scored and read alike, the rest under
-`across_versions`; exit 2 if none, or holdout.
+`across_versions`; exit 2 if none.
 
 The version key is `scoring_version` (`_common.SCORING_VERSION`, #38), bumped
 only when a verdict's meaning changes (4 after 0.6.0); `harness_version` is the plugin's

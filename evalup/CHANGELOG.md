@@ -414,7 +414,8 @@ says when a release bumps it.
     case is named, those that failed there first. An unchanged case with no pass
     or fail in any baseline is counted on the first line and named as well.
   - **Still exit 2:** no gating case left to compare, a baseline or run with no
-    `content_sha256` or `reply_reading_sha256` (0.6.0 and older), another scoring version, a holdout run.
+    `content_sha256` or `reply_reading_sha256` (0.6.0 and older), another scoring version, a holdout run
+    (two holdout runs of the same sealed cases compare whole, as at one version).
   - **`comparison.json`** pairs the unchanged cases alone, so its rates and
     `keep` are theirs, and lists the others under `across_versions`. Unchanged
     cases the baseline never scored are listed there too, and give the

@@ -393,7 +393,7 @@ describe("gate --baseline across dataset_versions", () => {
       expect(r.out).toContain(`the ${who} run's manifest.yaml has no content_sha256`);
     }
     const base = writeRun(BASELINE, 1, [ranA, ranB],
-      { cases: [{ id: "c-a", content_sha256: contentSha256Of(A as PyDict<JsonValue>) }, { id: "c-b", sha256: sha256Of(B) }] });
+      { cases: [{ id: "c-a", content_sha256: contentSha256Of(A) }, { id: "c-b", sha256: sha256Of(B) }] });
     const r = await gate(writeRun(CURRENT, 2, [ranA, ranB]), "--baseline", base);
     expect(across(r.doc, "not_compared")).toEqual(["c-b (pass; no case hash to compare)"]);
   });

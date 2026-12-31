@@ -1195,7 +1195,7 @@ describe("TestBaselineComparison", () => {
       ["a layer off", [makeCase("c-0001")], { capability_matrix: { answer_quality: { enabled: false } } }, "answer_quality switched off"],
       ["another k", [makeCase("c-0001")], { k: 3 }, "k: baseline 1, this run 3"],
       ["a holdout run", [makeCase("c-0001", { split: ["holdout"] })],
-        { mode: "holdout", selecting_split: "holdout", run_id: "holdout-20260908T120000Z" }, "a holdout run is never compared across one"],
+        { mode: "holdout", selecting_split: "holdout", run_id: "holdout-20260908T120000Z" }, "a holdout run is compared only with a holdout run of the same sealed cases"],
     ];
     await subTests(([label]) => `[${label}]`, cases, async ([, suite, over, said]) => {
       const r = await runAt(NOW, 2, suite, ["--baseline-verdicts", base.verdicts], over);
@@ -1234,7 +1234,7 @@ describe("TestBaselineComparison", () => {
   });
 
   test("a baseline that does not say how it read the replies is refused across versions only (#372)", async () => {
-    const hashed = { cases: [{ id: "c-0001", content_sha256: contentSha256Of(makeCase("c-0001") as PyDict<JsonValue>) }] };
+    const hashed = { cases: [{ id: "c-0001", content_sha256: contentSha256Of(makeCase("c-0001")) }] };
     const baseline = aBaseline({ manifest: hashed });
     const plan = (version: number): PyDict<unknown> => makePlan(fx.state, fx.app.baseUrl, null, { manifest_extra: { dataset_version: version } });
     const [rc, payload] = await fx.invoke(plan(2), { extraArgv: ["--baseline-verdicts", baseline] });
