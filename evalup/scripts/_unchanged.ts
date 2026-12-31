@@ -166,6 +166,7 @@ export function sealedHashes(manifest: unknown): Set<string> {
 
 const ID_CHARS = new Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-");
 const ID_EDGE = new Set("._-");
+const ID_MAX = 128;
 
 /** Could `text`, a message about another run, name a case `sealed` lists? Decided from the text alone, so an id that no
  * row, manifest or folder of that run still holds is caught too. A case id is 1-128 of [A-Za-z0-9._-] and starts with a
@@ -189,7 +190,7 @@ export function namesSealed(text: string, sealed: ReadonlySet<string>): boolean 
       let start = from;
       while (start < end && edge(start)) start += 1;
       if (start === end) continue;
-      const last = end;
+      const last = Math.min(end, start + ID_MAX); // no id is longer, so a long run costs no more than a short one
       // open: from `to`, the text reads through punctuation alone to a dot or to the end of the run.
       let reach = last;
       while (reach < end && edge(reach) && text[reach] !== ".") reach += 1;

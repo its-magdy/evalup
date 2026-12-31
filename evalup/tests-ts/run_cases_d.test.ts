@@ -20,7 +20,7 @@ import {
 } from "./fixtures/lane1-run_cases.ts";
 import { dget, getIn, setIn } from "./fixtures/lane1-util.ts";
 import {
-  assertEqual, assertFalse, assertGreaterEqual, assertIn, assertIs, assertLess, assertNotEqual, assertNotIn,
+  assertEqual, assertFalse, assertGreaterEqual, assertIn, assertIs, assertLess, assertLessEqual, assertNotEqual, assertNotIn,
   assertTrue, subTests,
 } from "./support/assert.ts";
 import { ROOT, type RunResult, cli, run } from "./support/proc.ts";
@@ -1196,6 +1196,26 @@ describe("TestBaselineComparison", () => {
     for (const text of ["zsecret2", "cases/c-0002/verdict.json (missing)", "x-2", "x-y.json", "Z9", "Z9-1", "q_1", "a.b", "yx-.json"]) {
       assertFalse(namesSealed(text, sealed), text);
     }
+  });
+
+  test("namesSealed hashes no more than an id's 128 characters of each run, however long the run (#372)", () => {
+    class Counted extends Set<string> {
+      asked = 0;
+      override has(value: string): boolean {
+        this.asked += 1;
+        return super.has(value);
+      }
+    }
+    const long = `${"a.".repeat(63)}ab`; // 128 characters, the longest id
+    const sealed = new Counted(["zsecret", long].map(sealedIdHash));
+    for (const text of ["a.".repeat(100000), "a-".repeat(100000), `a${"-".repeat(200000)}.`, `\\${"a.".repeat(100000)}`]) {
+      sealed.asked = 0;
+      assertFalse(namesSealed(text, sealed), text.slice(0, 20));
+      assertLessEqual(sealed.asked, 256, text.slice(0, 20));
+    }
+    assertTrue(namesSealed(`${"a.".repeat(100000)} zsecret`, sealed));
+    assertTrue(namesSealed(`cases/${long}.json`, sealed));
+    assertFalse(namesSealed(`cases/${long}b.json`, sealed));
   });
 
   test("another dataset_version is refused before any spend when nothing could be compared (#372)", async () => {
