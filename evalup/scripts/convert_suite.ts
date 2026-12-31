@@ -64,7 +64,21 @@ import { sha256Of } from "./run_cases.ts";
 type Dict = PyDict<JsonValue>;
 
 const NOT_A_CASE = "dataset.yaml";
-const SCORING_FIELDS = ["oos_handling", "record_id_pattern"] as const;
+// `loop_limits` (#308) goes through as written; evalup make-plan checks it.
+const SCORING_FIELDS = ["oos_handling", "record_id_pattern", "loop_limits"] as const;
+// A profile's other keys are free-form, so a loop limit under another name would be dropped and never enforced:
+// these spellings, at the top level or under `scoring`, are refused (#308). Compared without case, `_` and `-`.
+const LOOP_LIMIT_SPELLINGS = ["looplimits", "looplimit", "repeatthreshold", "callbudget"];
+
+/** The profile keys that read as a loop limit and are not the `loop_limits` block: each as the owner wrote it. */
+export function misplacedLoopLimits(profile: Dict): string[] {
+  const reads = (key: unknown): key is string =>
+    typeof key === "string" && LOOP_LIMIT_SPELLINGS.includes(key.toLowerCase().split("_").join("").split("-").join(""));
+  const out = [...profile.keys()].filter((key): key is string => reads(key) && key !== "loop_limits");
+  const scoring = get(profile, "scoring");
+  if (isDict(scoring)) out.push(...[...scoring.keys()].filter(reads).map((key) => `scoring.${key}`));
+  return out;
+}
 // The profile keys the combined document carries under "profile": what make_plan.py and validate_cases.py
 // --profile read.
 const PROFILE_FIELDS = ["schema_version", "stage", "judge", "business_rules", "risks", "app_model"] as const;
@@ -641,6 +655,12 @@ export function main(argv: string[]): number {
   const profile = loadMapping(at("profile.yaml"));
   const matrix = get(profile, "capability_matrix");
   if (!isDict(matrix)) die(`bad input: ${at("profile.yaml")}: no capability_matrix mapping`);
+  const misplaced = misplacedLoopLimits(profile);
+  if (misplaced.length > 0) {
+    die(`bad input: ${at("profile.yaml")}: ${misplaced.map((key) => `\`${key}\``).join(", ")} is not a key evalup ` +
+      "reads, so the loop check would get no limit from it. A limit goes in a top-level `loop_limits: " +
+      "{repeat_threshold: N, call_budget: N}`, either key or both");
+  }
 
   const files = osPath.isdir(at("datasets")) ? caseFiles(at("datasets"), at("templates")) : [];
   if (files.length === 0 && !osPath.isdir(at("simulations"))) {

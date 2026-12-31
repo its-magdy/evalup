@@ -138,8 +138,8 @@ keys are a hard error (exit 2).
     "oos_route": "none",              // score_routing --oos-route; null = omit the flag
     "id_pattern": null,               // score_authz --id-pattern; null = built-in shape
     "float_tolerance": 0.0,           // score_execution --float-tolerance
-    "repeat_threshold": 3,            // detect_loops --repeat-threshold
-    "call_budget": 15,                // detect_loops --call-budget
+    "repeat_threshold": null,         // detect_loops --repeat-threshold; null: §5
+    "call_budget": null,              // detect_loops --call-budget; null: §5
     "fail_on_errored_calls": false,   // trajectory_match --fail-on-errored-calls
     "scorer_timeout_s": 30            // per scorer invocation; exceeded => layer `error` (§5)
   },
@@ -168,10 +168,8 @@ keys are a hard error (exit 2).
 }
 ```
 
-**Required vs. defaulted.** `plan_version`, `run_id`, `mode`, `k`, `gate`,
-`selecting_split`, `paths`, `adapter`, `capability_matrix` and `cases` are
-required. `scoring`, `execution` and `manifest_extra` may be omitted and are
-filled from the defaults shown above. `capability_matrix` has no default:
+**Required vs. defaulted.** `scoring`, `execution` and `manifest_extra`
+default as above; all other keys are required. `capability_matrix` has no default:
 absent, every layer would count as enabled.
 
 **Validation, before any spend, exit 2 with `{"error": ...}` on stdout:**
@@ -181,7 +179,8 @@ unknown top-level key; unknown key inside `scoring` or `execution`;
 duplicate case `id`, ignoring letter case (`--resume`: where the disk does);
 a case whose `split` does not contain `selecting_split`;
 `backoff_s` length mismatch; `infra_rate_abort` outside `(0, 1]`;
-`max_turns` not an integer >= 2; a case or adapter key evalup does not know
+`max_turns` not an integer >= 2; `repeat_threshold` < 2;
+`call_budget` < 1; a case or adapter key evalup does not know
 (`--resume` warns); `scripts_dir` not the runner's own, or missing a scorer
 script §5 names; a holdout-touching mode with `holdout_ledger: null`, or one
 whose path is not `.jsonl` (§6); and
@@ -434,6 +433,11 @@ For each case the runner walks this table top to bottom. A layer is
 | judged | `expect.answer.rubric` | *(no script)* | — | `unjudged (mode: <mode>)` for smoke/targeted; else `unjudged (judge not calibrated)` unless `judge.status == calibrated` **and** `paths.judge_calibration` backs it (§5.4), in which case `unjudged (deferred to skill)` |
 | `reliability` | `k > 1` | `reduce_repeats.ts` | `repeats.jsonl [--k N]` | **run-level**, §5.5 |
 
+**`loops` fails only on a limit the plan sets** (profile.yaml `loop_limits`).
+Against an unset one (3, 15) its findings are the row's `report_only`
+(`summary.loops_report_only`). `args` null or `_unparsed`: unknown, identical
+to none (`args_unknown`).
+
 **Not applicable ⇒ `"n/a"`. Applicable but disabled ⇒ `"unscorable"` with
 `blocked_by` copied from the capability matrix. Applicable, enabled, but its
 input could not be produced ⇒ `"unscored"` with a `reason`. None of these three
@@ -446,13 +450,12 @@ Four rules:
   `<key>` is the layer's name, except that `answer`, `rules` and
   `judged` use `answer_quality`. `http` and `loops` have
   no key, so nothing in the matrix, `make_plan.ts --layer` included,
-  switches them off (`_common.MATRIX_KEY_OF_LAYER`). `blocked_by` is *copied*, never invented.
+  switches them off (`_common.MATRIX_KEY_OF_LAYER`).
 - Per layer the order is **not applicable → disabled → input
   unavailable → invoke the scorer**, and a **refusal** (safety gate) or a
   **transport failure** stops before all of it.
-- The scorer's object is stored **verbatim** under `layers.<name>`, so
-  `layers.tool_selection`'s own `"layer"` field reads
-  `"args"`, `score_args.ts`'s name for itself.
+- The scorer's object is stored **verbatim** (§5.1), so
+  `layers.tool_selection`'s `"layer"` reads `"args"`.
 
 **A missing answer is `unscored`, not a content failure.** With no value at the adapter's declared `<answer>` path, `score_answer.ts`
 is not invoked.
@@ -562,7 +565,7 @@ runner writes exactly what the scorer expects:
 `expect.result`, and `reference_query` is provenance the runner never executes.
 
 The file is written for **every sent case whose `expect` has a `result` key**
-— which covers every case §9(b) requires it of — including the two paths that
+— including the two paths that
 never reach `score_execution.ts`: with the `execution` layer disabled the
 result is still extracted, and when the app call failed (a transport error,
 or a 5xx on every attempt) the file is `{"missing": true, "reason": …}`
@@ -641,7 +644,7 @@ A conversation's repeat re-runs the **whole** conversation, and the fold
 below is unchanged: one conversation is one case (§7.1).
 
 The **case-level** verdict for k>1 is `pass^k`: pass only if every repeat
-passed. The gap is reported, never hidden. The fold, first match wins:
+passed. The fold, first match wins:
 
 1. any repeat `fail` → `fail` (an observed failure already settles pass^k);
 2. every repeat `pass` → `pass`;
@@ -1088,7 +1091,8 @@ Check 3 counts completed case directories, not `summary.attempted`: a
 skipped case has a `verdict.json` and a row, unattempted (§10).
 `--verify` runs these checks too.
 Recounted too where carried: `uniform_4xx` (from `same_4xx`),
-`unsettled_traces`, `untraced_tools`, `partly_unread_tools`; and `infra_rate`
+`unsettled_traces`, `untraced_tools`, `partly_unread_tools`,
+`loops_report_only`; and `infra_rate`
 where `summary.repeated_5xx` is. `scorer_errors` may not be below the count on disk, and each manifest
 case needs a `verdict.json` unless the run aborted. `attempted` and
 `crash_rate` are **not** recounted. `summary.status: "ok"` beside a canary
@@ -1238,6 +1242,7 @@ What run §6's CI gate reads. `run_id`, `harness_version`,
              "unsettled_traces": 0,
              "untraced_tools": null,   // or {"cases": 1, "case_ids": ["…"]} (§7)
              "partly_unread_tools": null,
+             "loops_report_only": null,
              "crash_rate": 0.0,
              "scorer_errors": 0,
              "unscorable_layers": ["trajectory", "tool_selection", "loops"],
@@ -1270,9 +1275,9 @@ the conversations alone; `--verify` recounts it. Holdout cases are inside
 `n`, `passes` and `failures`; `holdout` carries their aggregate so a reader
 can take them out.
 
-**The holdout seal, concretely:** a holdout case contributes **no row** to
-`results.json.cases`. Its `case_id` appears nowhere in this file. It appears only
-inside `summary.holdout` as counts. `verdicts.jsonl` does carry it.
+**The holdout seal:** a holdout case has **no row** in
+`results.json.cases` and its `case_id` is nowhere in this file: only
+`summary.holdout` counts it. `verdicts.jsonl` does carry it.
 
 ---
 

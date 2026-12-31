@@ -43,9 +43,11 @@ ones, and synthetic data cannot tell you how common a failure is.
    code can't say (route-target boundaries for router/multi-agent apps,
    never-rules).
 2. Note the **stage** it assigned. `early` is normal for an app under
-   active development: you get crash rate, format, loops, refusals, answer
+   active development: you get crash rate, format, refusals, answer
    checks, routing, tool arguments and which tools were called — everything
    but tool order, which unlocks at `stable`, once boundaries stabilize.
+   Repeated or many tool calls are reported, and fail a case only against a
+   `loop_limits` you set in `profile.yaml`.
 3. `/evalup:generate` → ~30 cases, with a sealed holdout. Review the ~15 it
    flags (15 minutes).
 4. `/evalup:run --regression` after the review, pinned with

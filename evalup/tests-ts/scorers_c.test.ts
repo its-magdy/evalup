@@ -140,20 +140,27 @@ describe("TestDetectLoops", () => {
   });
 
   test("test_default_tolerates_one_retry_flags_two", async () => {
-    // Default threshold 3: a single retry (2 identical calls) is normal; a third identical call is flailing.
+    // Threshold 3: a single retry (2 identical calls) is normal; a third identical call is flailing. Since #308 the
+    // threshold fails only when set; unset, the same 3 is measured and reported (loop_limits.test.ts).
     const oneRetry = rep({ name: "get", args: { id: 1 } }, 2);
-    let [, out] = await runScript("detect_loops.py", traj(oneRetry));
+    let [, out] = await runScript("detect_loops.py", traj(oneRetry), "--repeat-threshold", 3);
     assertEqual(at(out, "verdict"), "pass");
     const twoRetries = rep({ name: "get", args: { id: 1 } }, 3);
-    [, out] = await runScript("detect_loops.py", traj(twoRetries));
+    [, out] = await runScript("detect_loops.py", traj(twoRetries), "--repeat-threshold", 3);
     assertEqual(at(out, "verdict"), "fail");
+    [, out] = await runScript("detect_loops.py", traj(twoRetries));
+    assertEqual(at(out, "verdict"), "pass");
+    assertEqual(at(out, "report_only"), ["identical-repeat-loop"]);
   });
 
   test("test_flailing_and_budget", async () => {
     const calls = Array.from({ length: 16 }, (_, i) => ({ name: "search", args: { q: i } }));
-    const [, out] = await runScript("detect_loops.py", traj(calls));
+    let [, out] = await runScript("detect_loops.py", traj(calls), "--repeat-threshold", 3, "--call-budget", 15);
     assertIn("possible-flailing", at(out, "findings"));
     assertIn("call-budget-exceeded", at(out, "findings"));
+    [, out] = await runScript("detect_loops.py", traj(calls));
+    assertEqual(at(out, "findings"), []);
+    assertEqual(at(out, "report_only"), ["possible-flailing", "call-budget-exceeded"]);
   });
 });
 

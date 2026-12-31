@@ -385,6 +385,30 @@ function oosRoute(converted: Dict, flag: string | null): string | null {
   return null;
 }
 
+/** The plan's scoring.repeat_threshold and scoring.call_budget, from profile.yaml's `loop_limits` (#308). Only a
+ * limit written there is set, 3 or 15 included; with none the loop check reports and fails nothing. */
+export function loopLimits(converted: Dict): [string, JsonValue][] {
+  const limits = dictGet(orEmpty(get(converted, "scoring")), "loop_limits");
+  if (limits === null || limits === undefined) return [];
+  const names: readonly (readonly [string, number])[] = [["repeat_threshold", 2], ["call_budget", 1]];
+  const say = "profile.yaml loop_limits takes `repeat_threshold` (an integer >= 2: this many identical calls to one " +
+    "tool fail the case, and twice as many different argument sets on one tool) and `call_budget` (an integer >= 1: " +
+    "more tool calls than this fail the case), either or both";
+  if (!isDict(limits)) die(`${say}; got ${pyRepr(limits)}`);
+  const unknown = keys(limits).filter((k) => !names.some(([name]) => name === k));
+  if (unknown.length > 0) die(`${say}; it has unknown key(s): ${unknown.map((k) => pyStr(k)).join(", ")}`);
+  const out: [string, JsonValue][] = [];
+  for (const [name, lo] of names) {
+    if (!limits.has(name)) continue;
+    const value = limits.get(name) as JsonValue;
+    // null is "not set", as a key left out is.
+    if (value === null) continue;
+    if (!isInt(value) || value < lo) die(`${say}; ${name} is ${pyRepr(value)}`);
+    out.push([name, value]);
+  }
+  return out;
+}
+
 export function main(argv: string[]): number {
   const ap = new ArgumentParser({
     description:
@@ -703,6 +727,7 @@ export function main(argv: string[]): number {
     oos_route: oosRoute(converted, (a["oos_route"] as string | null) ?? null),
     id_pattern: dictGet(orEmpty(get(converted, "scoring")), "record_id_pattern"),
   });
+  for (const [name, value] of loopLimits(converted)) scoring.set(name, value);
   const scriptsDir = osPath.dirname(osPath.abspath(import.meta.path));
   const plan = pyDict<JsonValue>({
     plan_version: 1,
