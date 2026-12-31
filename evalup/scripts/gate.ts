@@ -165,8 +165,21 @@ class TimeoutExpired extends Error {
   override name = "TimeoutExpired";
 }
 
-/** verify_reasons: run_cases.py --verify, as a subprocess like every scorer call here. */
-export function verifyReasons(runDir: string): string[] {
+/** The ids `dir`, another run than the gated one, holds a case under (its rows, its manifest, its cases/ folders) that
+ * the gated run's manifest says are sealed in the holdout now: no message about that run may name one (#372). */
+function sealedSinceIn(dir: string, doc: PyDict, gatedDir: string): Set<string> {
+  let folders: string[] = [];
+  try {
+    folders = readdirSync(osPath.join(dir, "cases"));
+  } catch {
+    folders = []; // --verify's to report
+  }
+  return nowSealed(runManifest(gatedDir), new Set([...caseHashes(dir, doc).keys(), ...folders]));
+}
+
+/** verify_reasons: run_cases.py --verify, as a subprocess like every scorer call here. A problem that holds an id of
+ * `unnameable` is counted, not quoted. */
+export function verifyReasons(runDir: string, unnameable: ReadonlySet<string> = new Set()): string[] {
   const runner = osPath.join(osPath.dirname(osPath.abspath(import.meta.path)), "run_cases.ts");
   let proc: { returncode: number; stdout: string };
   let payload: JsonValue;
@@ -205,10 +218,14 @@ export function verifyReasons(runDir: string): string[] {
   if (proc.returncode === 0) return [];
   const obj = isDict(payload) ? payload : new PyDict();
   const itemsFound = get(obj, "missing_artifacts");
-  const detail = truthy(itemsFound)
-    ? pyIter(itemsFound).map(pyStr).join("; ")
-    : pyStr(truthy(obj) ? get(obj, "error") : payload);
-  return [`the run directory fails evalup run-cases --verify: ${detail}`];
+  const found = truthy(itemsFound) ? pyIter(itemsFound).map(pyStr) : [pyStr(truthy(obj) ? get(obj, "error") : payload)];
+  const named = found.filter((text) => ![...unnameable].some((id) => text.includes(id)));
+  const hidden = found.length - named.length;
+  if (hidden > 0) {
+    named.push(`${hidden}${named.length > 0 ? " more" : ""} problem(s) with a case this message cannot name (sealed in the ` +
+      "holdout since)");
+  }
+  return [`the run directory fails evalup run-cases --verify: ${named.join("; ")}`];
 }
 
 /** describe: "<case id> (<failed layers>)", the form every named failure takes. */
@@ -800,7 +817,7 @@ export function loadBaselines(paths: string[], results: PyDict, verify: boolean,
       : baselineApart(base, baseDir, results, currentDir);
     if (warning) warnings.push(warning);
     if (verify) {
-      const problems = verifyReasons(baseDir);
+      const problems = verifyReasons(baseDir, sealedSinceIn(baseDir, base, currentDir));
       if (problems.length > 0) die(`bad input: --baseline ${pyRepr(runId)}: ` + problems.join("; "));
     }
     const rows = get(base, "cases");
@@ -1062,7 +1079,7 @@ export function loadRerun(path: string, results: PyDict, runDir: string, baselin
       `${differs.join(", ")}. Plan the re-run from the same suite, adapter and app commit, with the same --layer`);
   }
   if (verify) {
-    const problems = verifyReasons(path);
+    const problems = verifyReasons(path, sealedSinceIn(path, rerun, runDir));
     if (problems.length > 0) refuse(`bad input: --rerun ${pyRepr(runId)}: ` + problems.join("; "));
   }
   const rows = new Map<string, PyDict>();

@@ -422,7 +422,9 @@ says when a release bumps it.
   - A case moved into the sealed holdout since the baseline is counted and never
     named: `make-plan` lists the sealed cases by the hash of their id
     (`sealed_case_id_sha256`), which the manifest records. So also when
-    `dataset_version` is the same, in `evalup stats` and in `run-history`.
+    `dataset_version` is the same, in `evalup stats` and in `run-history`. A
+    baseline or re-run that fails `--verify` over such a case says how many of
+    its problems are with one, not which.
 - **CI no longer fails an unchanged app whose answers vary a little** (#307).
   One failed trial in k is a failed case, so 40 cases at k = 3 and a 1%
   chance per trial closed about 70% of runs with nothing changed. No verdict

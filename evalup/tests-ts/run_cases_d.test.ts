@@ -1057,6 +1057,41 @@ describe("TestBaselineComparison", () => {
     assertNotIn("c-secret", gated.stdout + gated.stderr);
   });
 
+  test("a baseline that fails --verify names no case sealed in the holdout since, at either version (#372)", async () => {
+    const regression = { mode: "regression", selecting_split: "full" };
+    const base = await runAt("regression-20260907T120000Z", 1, [makeCase("c-0001"), makeCase("c-0002"), makeCase("zsecret")], [], regression);
+    assertEqual(base.rc, 0, base.stderr);
+    const sealed = { sealed_case_id_sha256: [sealedIdHash("zsecret")] };
+    const runs: [string, number][] = [["regression-20260908T120000Z", 2], ["regression-20260909T120000Z", 1]];
+    const nows: string[] = [];
+    for (const [runId, version] of runs) nows.push((await runAt(runId, version, [makeCase("c-0001"), makeCase("c-0002")], [], { ...regression, extra: sealed })).dir);
+    const resultsPath = join(base.dir, "results.json");
+    const clean = readFileSync(resultsPath, "utf8");
+    const flipped = (...ids: string[]): string => {
+      const doc = loads(clean);
+      for (const row of getIn(doc, "cases") as PyDict<JsonValue>[]) if (ids.includes(row.get("case_id") as string)) row.set("verdict", "fail");
+      return dumps(doc);
+    };
+    const damage: [string, () => void, string][] = [
+      ["its results row", () => writeFileSync(resultsPath, flipped("zsecret")),
+        "fails evalup run-cases --verify: 1 problem(s) with a case this message cannot name (sealed in the holdout since)"],
+      ["its row and another's", () => writeFileSync(resultsPath, flipped("zsecret", "c-0002")),
+        "(c-0002: 'fail', but its verdict.json says 'pass'); 1 more problem(s) with a case this message cannot name"],
+      ["its verdict.json", () => unlinkSync(join(base.dir, "cases", "zsecret", "verdict.json")), "this message cannot name"],
+    ];
+    for (const [label, break_, said] of damage) {
+      break_();
+      for (const dir of nows) {
+        for (const json of [[], ["--json"]]) {
+          const gated = await run([...cli(join(SCRIPTS, "gate.ts")), ...json, dir, "--baseline", base.dir]);
+          assertEqual(gated.code, 2, label + gated.stdout + gated.stderr);
+          assertNotIn("zsecret", gated.stdout + gated.stderr, label);
+          assertIn(said, gated.stdout + gated.stderr, label);
+        }
+      }
+    }
+  });
+
   test("another dataset_version is refused before any spend when nothing could be compared (#372)", async () => {
     const base = await runAt(THEN, 1, [makeCase("c-0001")]);
     const sent = fx.app.calls.length;
