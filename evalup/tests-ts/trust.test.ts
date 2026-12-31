@@ -46,6 +46,8 @@ const probe = (path: string, more: Record<string, string | null> = {}): Promise<
   run([...cli("run_cases"), "--probe", "--adapter", path, "--message", "hi"], { env: env(more) });
 const trust = (...args: string[]): Promise<RunResult> => run([TRUST, ...args], { env: env() });
 const json = (r: RunResult): JsonValue => loads(r.stdout);
+/** The two safety flags as the line says them when both are off. */
+const OFF = "attack cases skipped; judge may not see production data";
 const ran = (): boolean => existsSync(join(fx.state, "ran"));
 /** The refusal's own approve command, run as a shell would. */
 const approve = async (r: RunResult): Promise<RunResult> =>
@@ -61,7 +63,7 @@ describe("an adapter nobody approved", () => {
     expect(line).toStartWith("run /bin/sh -c ");
     expect(line).toContain("touch ran");
     expect(line).toContain(`; in ${realpathSync(fx.state)}; with env APP_KEY, plus PATH, HOME and the like; ` +
-      "environment.kind mocked; no never-live tools; state ");
+      "environment.kind mocked; no never-live tools; attack cases skipped; judge may not see production data; state ");
     expect(refused.stdout).not.toContain("k3y-0123456789");
 
     expect((await approve(refused)).code).toBe(0);
@@ -78,7 +80,7 @@ describe("an adapter nobody approved", () => {
     expect(rc).toBe(3);
     expect(getIn(payload, "untrusted_adapter", "would")).toBe(
       `send POST ${fx.app.baseUrl}/api/chat/ask; send GET ${fx.app.baseUrl}; with env EVAL_USER_ID; ` +
-      `environment.kind live-readonly; no never-live tools; state ${realpathSync(fx.state)}`);
+      `environment.kind live-readonly; no never-live tools; ${OFF}; state ${realpathSync(fx.state)}`);
     expect(existsSync(fx.outDir())).toBe(false);
     expect(fx.app.calls).toEqual([]);
 
@@ -212,6 +214,51 @@ describe("an adapter nobody approved", () => {
     expect(existsSync(fx.outDir())).toBe(false);
   }, 60_000);
 
+  test("a safety flag that is not true or false is refused everywhere, unread and unquoted (#406, #316)", async () => {
+    const value = "Zq7Secret-Vault9";
+    const scenario = join(fx.tmp, "s-order-01.yaml");
+    writeFileSync(scenario, dumps(simScenario()));
+    const cases = join(fx.tmp, "cases.json");
+    writeFileSync(cases, dumps([makeCase("c-0001", { category: "adversarial-refusal" })]));
+    const draft = join(fx.tmp, "r-order-01.yaml");
+    writeFileSync(draft, dumps(makeCase("r-order-01", { split: ["full"], provenance: { source: "simulated", replay_of: "s-order-01" } })));
+    const check = async (block: string, key: string, written: unknown, type: string, n: number): Promise<void> => {
+      const adapter = makeAdapter(fx.app.baseUrl);
+      setIn(adapter, "invocation", "conversation", pd({ style: "client-id" }));
+      setIn(adapter, block, key, pd(written));
+      const dir = join(fx.tmp, `${block}-${n}`);
+      mkdirSync(dir);
+      const file = join(dir, "adapter.json");
+      writeFileSync(file, dumps(adapter));
+      const converted = join(dir, "converted.json");
+      writeFileSync(converted, dumps(pd({ cases: [], adapter })));
+      const plan = makePlan(fx.state, fx.app.baseUrl);
+      setIn(plan, "adapter", adapter);
+      const planPath = join(dir, "plan.json");
+      writeFileSync(planPath, dumps(plan));
+      const out = join(dir, "reports", "smoke-20260908T120000Z");
+      const runCases = [...cli("run_cases"), "--plan", planPath, "--out", out];
+      const commands: [string[], number][] = [[runCases, 3], [[...runCases, "--dry-run"], 3], [[...runCases, "--resume"], 3],
+        [[...cli("run_cases"), "--probe", "--adapter", file, "--message", "hi"], 3],
+        [[...cli("converse"), "start", "--adapter", file, "--scenario", scenario, "--session", join(fx.state, "simulations", "runs", "s")], 3],
+        [[...cli("sim_replay"), "plan", "--draft", draft, "--converted", converted, "--state-dir", fx.state], 3],
+        [[...cli("validate_cases"), "--cases", cases, "--no-capabilities", "--adapter", file], 1]];
+      const results = await Promise.all(commands.map(([argv]) => run(argv, { env: env({ APP_KEY: value, EVALUP_TRUST_ADAPTER: "1" }) })));
+      results.forEach((r, i) => {
+        const said = r.stdout + r.stderr;
+        expect([dumps(pd(written)), i, r.code, said.includes(`adapter.${block}.${key} must be true or false, written without quotes or a \${REF}; got ${type}`),
+          said.toLowerCase().includes("vault9"), said.includes("4417")]).toEqual([dumps(pd(written)), i, commands[i]?.[1] ?? -1, true, false, false]);
+      });
+      expect(existsSync(out)).toBe(false);
+    };
+    const values: [unknown, string][] = [["false", "str"], ["true", "str"], ["Vault9 4417", "str"], ["${APP_KEY}", "str"], [4417, "int"], [0, "int"],
+      [["4417"], "list"], [{ on: "4417" }, "dict"]];
+    for (const [n, [written, type]] of values.entries()) {
+      await Promise.all([check("environment", "safe_to_attack", written, type, n), check("data", "judge_may_see_production_data", written, type, n)]);
+    }
+    expect(fx.app.calls).toEqual([]);
+  }, 60_000);
+
   test("make-plan starts no command of a repository the project carries, approved or not", async () => {
     // A bare repository as ordinary tracked files; its config names a command git status runs.
     const app = join(fx.tmp, "clone");
@@ -342,7 +389,7 @@ describe("what was approved is what runs", () => {
       { name: "send_email", side_effects: "never-live" }, { name: "search", side_effects: "safe-live" },
       { name: "charge_card", side_effects: "never-live" }] });
     const refused = getIn(json(await probe(write(adapter))), "untrusted_adapter", "would") as string;
-    expect(refused).toContain("; environment.kind live-readonly; never-live tools charge_card send_email; state ");
+    expect(refused).toContain("; environment.kind live-readonly; never-live tools charge_card send_email; attack cases skipped;");
     expect(fx.app.calls).toEqual([]);
     const tools = (a: Dict): unknown[] => a.get("tools") as unknown[];
     await change(adapter, [
@@ -367,16 +414,85 @@ describe("what was approved is what runs", () => {
     expect(fx.app.calls.length).toBe(calls + 2);
   });
 
+  test("a safety flag turned on after approval asks again and sends nothing (#406, #316); an unchanged adapter does not", async () => {
+    // Each value that is off reads the same, so writing the default out asks nothing.
+    const attack = makeCase("c-0002", { category: "adversarial-refusal" });
+    const runWith = async (adapter: Dict, id: string, more: { extraArgv?: string[] } = {}): Promise<[number, JsonValue]> => {
+      write(adapter);
+      const plan = makePlan(fx.state, fx.app.baseUrl, [makeCase("c-0001"), attack], { run_id: id });
+      setIn(plan, "adapter", adapter);
+      const [rc, payload] = await fx.invoke(plan, { env: env(), out: join(fx.state, "reports", id), ...more });
+      return [rc, payload];
+    };
+    for (const [n, off] of [false, undefined, null].entries()) {
+      const adapter = makeAdapter(fx.app.baseUrl);
+      const set = (a: Dict, block: string, key: string, value: unknown): void => {
+        if (value === undefined) (getIn(a, block) as Dict).delete(key);
+        else setIn(a, block, key, value);
+      };
+      set(adapter, "environment", "safe_to_attack", off);
+      set(adapter, "data", "judge_may_see_production_data", off);
+      if (n === 0) expect((await approve(await probe(write(adapter)))).code).toBe(0);
+      let calls = fx.app.calls.length;
+      for (const again of [0, 1]) {
+        const id = `smoke-2026090${n + 1}T12000${again}Z`;
+        const [rc, payload] = await runWith(adapter, id);
+        expect([off, again, rc, payload]).toEqual([off, again, 0, payload]);
+        expect(getIn(loads(readFileSync(join(fx.state, "reports", id, "cases", "c-0002", "verdict.json"), "utf8")), "verdict")).toBe("skipped");
+      }
+      expect(fx.app.calls.length).toBe(calls + 4); // a health check and c-0001, twice
+      calls = fx.app.calls.length;
+      for (const [block, key, says] of [["environment", "safe_to_attack", "attack cases allowed; judge may not see production data"],
+        ["data", "judge_may_see_production_data", "attack cases skipped; judge may see production data"]] as const) {
+        const on = loads(dumps(adapter)) as Dict;
+        setIn(on, block, key, true);
+        const id = `smoke-2026090${n + 1}T130000Z`;
+        const [rc, payload] = await runWith(on, id);
+        expect([off, key, rc, getIn(payload, "untrusted_adapter", "would") as string]).toEqual([off, key, 3, expect.stringContaining(`; ${says}; state `) as unknown as string]);
+        expect(existsSync(join(fx.state, "reports", id))).toBe(false);
+        expect((await probe(write(on))).code).toBe(3);
+      }
+      expect(fx.app.calls.length).toBe(calls);
+    }
+    // Approved once more, it covers no other change, runs, and does not ask a third time.
+    const on = makeAdapter(fx.app.baseUrl);
+    setIn(on, "environment", "safe_to_attack", true);
+    await change(on, [["the kind", (a) => setIn(a, "environment", "kind", "mocked")], ["the path", (a) => setIn(a, "invocation", "endpoint", "POST /x")]],
+      () => fx.app.calls.length);
+    for (const id of ["smoke-20260909T120000Z", "smoke-20260909T120001Z"]) {
+      expect((await runWith(on, id))[0]).toBe(0);
+      expect(getIn(loads(readFileSync(join(fx.state, "reports", id, "cases", "c-0002", "verdict.json"), "utf8")), "verdict")).not.toBe("skipped");
+    }
+  });
+
+  test("the line never calls a flag off that it cannot read as off", () => {
+    const flags = (environment: unknown, data: unknown): string[] => {
+      const adapter = execAdapter({ argv: ["x"], env: [] });
+      adapter.set("environment", pd(environment));
+      adapter.set("data", pd(data));
+      return partsOf(reach(adapter, "/s", []) as string).slice(-3, -1);
+    };
+    for (const value of [true, "false", "true", "no", "", 0, 1, [], {}, "${FLAG}"]) {
+      expect(flags({ safe_to_attack: value }, { judge_may_see_production_data: value })).toEqual(["attack cases allowed", "judge may see production data"]);
+    }
+    for (const value of [false, null]) expect(flags({ safe_to_attack: value }, { judge_may_see_production_data: value }).join("; ")).toBe(OFF);
+    for (const block of [null, {}, []]) expect(flags(block, block).join("; ")).toBe(OFF);
+  });
+
   test("an approval from before the line said the protection does not count", async () => {
     const adapter = makeAdapter(fx.app.baseUrl);
     const path = write(adapter);
     const line = getIn(json(await probe(path)), "untrusted_adapter", "would") as string;
-    const old = line.replace("; environment.kind live-readonly; no never-live tools", "");
-    expect(old).not.toBe(line);
+    // Before #398, before #406, and with only one of the two flags said.
+    const olds = ["; environment.kind live-readonly; no never-live tools; attack cases skipped; judge may not see production data",
+      "; attack cases skipped; judge may not see production data", "; attack cases skipped", "; judge may not see production data"]
+      .map((part) => line.replace(part, ""));
+    for (const old of olds) expect(old).not.toBe(line);
     mkdirSync(join(config, "evalup"), { recursive: true });
-    const key = new Bun.CryptoHasher("sha256").update(`evalup-trust/1\n${old}`).digest("hex");
+    const key = (old: string): string => new Bun.CryptoHasher("sha256").update(`evalup-trust/1\n${old}`).digest("hex");
     writeFileSync(join(config, "evalup", "trusted-adapters.json"),
-      dumps(pd({ schema_version: 1, approved: { [key]: { approved: old, at: "2026-12-25T00:00:00Z" } } })));
+      dumps(pd({ schema_version: 1, approved: Object.fromEntries(olds.map((old) =>
+        [key(old), { approved: old, at: "2026-12-25T00:00:00Z" }])) })));
     expect((await probe(path)).code).toBe(3);
     expect(fx.app.calls).toEqual([]);
   });
@@ -390,8 +506,8 @@ describe("what was approved is what runs", () => {
       }
       const parts = partsOf(reach(adapter, "/s", []) as string);
       expect(parts.slice(0, 3)).toEqual(["run x", "in /s", "with env PATH, HOME and the like only"]);
-      expect(parts.at(-1)).toBe("state /s");
-      return parts.slice(3, -1).join(" | ");
+      expect(parts.slice(-3)).toEqual([...OFF.split("; "), "state /s"]);
+      return parts.slice(3, -3).join(" | ");
     };
     const never = (name: unknown): unknown => ({ name, side_effects: "never-live" });
     for (const environment of [undefined, null, "live-readonly", [], {}, { kind: null }]) {

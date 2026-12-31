@@ -44,6 +44,7 @@ import {
   SIMULATOR_VERSION,
   SIM_REPLY_SCHEMA,
   addVersionFlag,
+  judgeDataRefusal,
   loadsStrict,
   makedirs,
   neverLiveNames,
@@ -1127,6 +1128,19 @@ function keepOutOfGit(runner: runCases.Runner, cdir: string | null): void {
   if (refusal !== null) bad(refusal);
 }
 
+/** What says whether a judge may read this app's answers (#316): environment.kind and the setting. */
+function judgeData(runner: runCases.Runner): [unknown, boolean] {
+  return [aget(get(runner.adapter, "environment"), "kind"),
+    aget(get(runner.adapter, "data"), "judge_may_see_production_data") === true];
+}
+
+/** The same in the transcript, under the manifest's names: `judge-run plan --packets` reads it. */
+function recordJudgeData(transcript: Obj, runner: runCases.Runner): void {
+  const [kind, allowed] = judgeData(runner);
+  transcript.set("environment_kind", kind);
+  transcript.set("judge_may_see_production_data", allowed);
+}
+
 /** cmd_start. */
 export async function cmdStart(a: Args): Promise<number> {
   const adapter = runCases.loadProbeAdapter(a.adapter);
@@ -1220,6 +1234,7 @@ export async function cmdStart(a: Args): Promise<number> {
       ["nothing_scored", "2a: a transcript, not a case tree -- no " +
         "verdict, no expect; only an accepted replay " +
         "is ever run"]);
+    recordJudgeData(transcript, runner);
     writeTranscript(cdir, transcript);
     return [null, settings, cdir, transcript, restarts.length];
   });
@@ -1494,6 +1509,7 @@ export async function turnLocked(a: Args): Promise<number> {
   const runner = await makeRunner(adapter, a.adapter, a.timeout_s, a.insecure_tls);
   const case_ = pseudoCase(scenario);
   const state = loadState(cdir, runner, case_);
+  if (judgeDataRefusal(...judgeData(runner)) !== null) recordJudgeData(transcript, runner); // a turn may name another adapter
   keepOutOfGit(runner, null);
   keepOutOfGit(runner, cdir);
   ledger = new Ledger(runner.stateDir);

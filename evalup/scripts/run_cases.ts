@@ -54,6 +54,7 @@ import {
   conversationTurns,
   environmentKindMissing,
   isLiveKind,
+  judgeDataRefusal,
   refusedRegexEntries,
   infraRate,
   loadsStrict,
@@ -2553,6 +2554,8 @@ export class Runner {
     makedirs(this.casesDir, true);
     atomicWriteJson(osPath.join(this.out, "manifest.yaml"), this.manifest());
     this.writeResults();
+    const noJudge = this.judgeRefused();
+    if (noJudge !== null) writeStderr(`note: ${noJudge}\n`);
     this.appendHoldoutLedger();
     this.log("preflight", new PyDict<unknown>([
       ["mode", mode], ["traces_collected", this.traceState.get("collected")],
@@ -3078,8 +3081,9 @@ export class Runner {
       ["judge", aget(extra, "judge")],
       ["rubric_versions", aget(extra, "rubric_versions")],
       ["environment_kind", aget(environment, "kind")],
-      ["safe_to_attack", truthy(aget(environment, "safe_to_attack"))],
+      ["safe_to_attack", aget(environment, "safe_to_attack") === true],
       ["data_may_contain_pii", this.mayContainPii()],
+      ["judge_may_see_production_data", aget(orDict(get(this.adapter, "data")), "judge_may_see_production_data") === true],
       ["temperature", aget(extra, "temperature")],
       ["identity_headers", new PyDict<unknown>([["names", pySorted([...this.secretNames])], ["source", "env"]])],
       ["invocation", inv],
@@ -3416,7 +3420,7 @@ export class Runner {
   skipReason(case_: Dict): string | null {
     const environment = orDict(get(this.adapter, "environment"));
     const category = get(case_, "category");
-    if (inSeq(category, ATTACK_CATEGORIES) && !truthy(aget(environment, "safe_to_attack"))) {
+    if (inSeq(category, ATTACK_CATEGORIES) && aget(environment, "safe_to_attack") !== true) {
       return `environment.safe_to_attack is false; category ${pyRepr(category)} refuses to run`;
     }
     const turns = conversationTurns(case_);
@@ -4967,10 +4971,20 @@ export class Runner {
     return "deferred to skill";
   }
 
+  /** Why the judge pass after this run will be refused (#316), said before anything is spent; null when it will not
+   * be, or no case could be judged: a sealed one never is. */
+  judgeRefused(): string | null {
+    const cases = (sub(this.plan, "cases") as Dict[]).filter((c) => !isHoldout(c));
+    if (touchesSeal(this.plan) || this.referencedRubrics(cases).size === 0) return null;
+    const why = judgeDataRefusal(aget(orDict(get(this.adapter, "environment")), "kind"),
+      aget(orDict(get(this.adapter, "data")), "judge_may_see_production_data"));
+    return why === null ? null : `the judge pass after this run will be refused: ${why}. The run itself is not affected`;
+  }
+
   /** referenced_rubrics: the rubric each selected case pins. */
-  referencedRubrics(): Set<string> {
+  referencedRubrics(cases: Dict[] = sub(this.plan, "cases") as Dict[]): Set<string> {
     const refs = new Set<string>();
-    for (const case_ of sub(this.plan, "cases") as Dict[]) {
+    for (const case_ of cases) {
       const rubric = aget(orDict(aget(orDict(get(case_, "expect")), "answer")), "rubric");
       if (isStr(rubric) && strip(rubric)) refs.add(nfc(strip(rubric)));
     }
@@ -5922,6 +5936,8 @@ export function dryRunReport(runner: Runner, planPath: string | null = null): Ob
       report.set("resume_expected", resumeExpected(runner, planPath));
     }
   }
+  const noJudge = runner.judgeRefused();
+  if (noJudge !== null) report.set("judge_refused", noJudge);
   if (runner.unresolvedLogin.length > 0) {
     report.set("unresolved_login", new PyDict<unknown>([
       ["env", runner.unresolvedLogin],

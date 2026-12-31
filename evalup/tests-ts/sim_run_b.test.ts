@@ -10,7 +10,7 @@
 // suite's subprocess tests, on the shared fixtures (support/example.ts, support/sse.ts, support/runner.ts).
 import { beforeEach, describe, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -141,7 +141,7 @@ function simRunFixture() {
       const r = await RawApp.start((path) => fx.respond(path));
       raw = r;
       cleanups.add(() => r.close());
-      const a = makeAdapter(r.baseUrl);
+      const a = makeAdapter(r.baseUrl, { environment: { kind: "mocked" } });
       const inv = a.get("invocation") as Dict;
       inv.set("conversation", pd({ style: "client-id" }));
       inv.set("response_format", "sse");
@@ -335,6 +335,72 @@ describe("TestTheFlag", () => {
       assertIn("experiment.json", at(payload, "error"));
     });
   });
+
+  test("a packet pass is refused for a run, or a conversation, on production data (#316)", async () => {
+    const out = await fx.scriptedRun();
+    const [, began] = await fx.begin(out, [FLAG]);
+    assertFalse((began as Dict).has("judge_refused"));
+    const own = readText(fx.adapter);
+    const session = at(began, "session") as string;
+    const [move, ask] = await fx.converse(out, session) as [string, string];
+    await script("sim_run.ts", "packets", out);
+    const plan = async (...more: string[]): Promise<[number, string]> => {
+      const [rc, , proc] = await script("judge_run.ts", "plan", out, "--packets", ...more);
+      return [rc, proc.stdout];
+    };
+    const refused = async (says: string): Promise<void> => {
+      for (const more of [[], ["--resume"], ["--restart"]]) {
+        const [rc, said] = await plan(...more);
+        assertEqual(rc, 2, said);
+        assertIn("no judge may see these answers", said);
+        assertIn(says, said);
+      }
+    };
+    // What converse wrote down, from the adapter it was given.
+    const file = (dir: string): string => join(dir, "simulation", "transcript.json");
+    assertEqual([at(loads(readText(file(move))), "environment_kind"), at(loads(readText(file(move))), "judge_may_see_production_data")], ["mocked", false]);
+    // One conversation of the mocked run sent to a live app, by an adapter of its own; then one that says nothing.
+    const kept = readText(file(ask));
+    rmSync(ask, { recursive: true });
+    const live = loads(own) as Dict;
+    live.set("environment", pd({ kind: "live-readonly" }));
+    for (const [setting, code] of [[false, 2], [true, 0]] as const) {
+      live.set("data", pd({ judge_may_see_production_data: setting }));
+      writeFileSync(fx.adapter, dumps(live));
+      const [rc, o, proc] = await script("converse.ts", "start", "--adapter", fx.adapter, "--scenario", fx.scenarios()[1] as string, "--session", session);
+      assertEqual(rc, 0, proc.stdout + proc.stderr);
+      assertEqual(at(o, "dir"), ask);
+      if (code === 2) await refused("conversation s-ask-a1");
+      else {
+        const [prc, said] = await plan();
+        assertEqual(prc, 0, said);
+        // A later line sent with another adapter counts too.
+        live.set("data", pd({}));
+        writeFileSync(fx.adapter, dumps(live));
+        const reply = join(fx.tmp, "reply.txt");
+        writeFileSync(reply, say("and order 43?") + "\n");
+        const [trc, , tproc] = await script("converse.ts", "turn", "--adapter", fx.adapter, "--dir", ask, "--reply-file", reply, "--launch", "new");
+        assertEqual(trc, 0, tproc.stdout + tproc.stderr);
+        await refused("conversation s-ask-a1");
+      }
+      rmSync(ask, { recursive: true });
+    }
+    mkdirSync(dirname(file(ask)), { recursive: true });
+    const old = loads(kept) as Dict;
+    old.delete("environment_kind");
+    writeFileSync(file(ask), dumps(old));
+    await refused("environment.kind is not set");
+    writeFileSync(file(ask), kept);
+    assertEqual((await plan())[0], 0);
+    // The run itself.
+    const manifest = loads(readText(join(out, "manifest.yaml"))) as Dict;
+    manifest.set("environment_kind", "live-readonly");
+    writeFileSync(join(out, "manifest.yaml"), dumps(manifest));
+    await refused("this run's manifest.yaml");
+    const [rc, again] = await fx.begin(out, [FLAG]);
+    assertEqual(rc, 0);
+    assertIn("environment.kind is live", at(again, "judge_refused"));
+  }, 120_000);
 
   test("test_without_the_flag_the_run_is_untouched", async () => {
     const out = await fx.scriptedRun();

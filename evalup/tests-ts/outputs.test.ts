@@ -274,7 +274,7 @@ describe("a planted link where evalup writes", () => {
     mkdirSync(join(clone, "prompts"), { recursive: true });
     put(join(clone, "prompts", "sys.md"), "x");
     mkdirSync(join(victim, "reports", "r1", "judge", "replies"), { recursive: true });
-    put(join(victim, "reports", "r1", "manifest.yaml"), "{}");
+    put(join(victim, "reports", "r1", "manifest.yaml"), '{"environment_kind": "mocked"}');
     put(join(victim, "reports", "r1", "judge", "plan.json"), "mine");
     put(join(victim, "c1", "simulation", "transcript.json"), "{}");
     put(join(victim, "adapter.yaml"), dumps(makeAdapter(fx.app.baseUrl)));

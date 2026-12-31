@@ -114,6 +114,29 @@ describe("TestSkipGates", () => {
     assertEqual(caseCalls(fx.app.calls).length, 1);
   });
 
+  test("the run records whether a judge may see its answers, and says so first when none may (#316)", async () => {
+    const judged = makeCase("c-0001", { expect: { answer: { must_contain: ["ok"], rubric: "grounded-answer-v1" } } });
+    const sealed = makeCase("c-0001", { split: ["smoke", "holdout"], expect: { answer: { must_contain: ["ok"], rubric: "grounded-answer-v1" } } });
+    const rows: [string | null, unknown, unknown, boolean, boolean][] = [["live-readonly", false, judged, false, true],
+      ["live-readonly", undefined, judged, false, true], ["live-readonly", null, judged, false, true], ["live-readonly", true, judged, true, false],
+      [null, undefined, judged, false, true], ["mocked", false, judged, false, false], ["seeded-staging", undefined, judged, false, false],
+      ["mocked", true, judged, true, false], ["live-readonly", false, makeCase("c-0001"), false, false], ["live-readonly", false, sealed, false, false]];
+    for (const [kind, setting, case_, recorded, said] of rows) {
+      const plan = makePlan(fx.state, fx.app.baseUrl, [case_]);
+      setIn(plan, "adapter", "environment", pd(kind === null ? {} : { kind }));
+      setIn(plan, "adapter", "data", pd(setting === undefined ? {} : { judge_may_see_production_data: setting }));
+      rmSync(fx.outDir(), { recursive: true, force: true });
+      const [drc, dry, dproc] = await fx.invoke(plan, { extraArgv: ["--dry-run"] });
+      assertEqual(drc, 0, dproc.stdout + dproc.stderr);
+      const [rc, , proc] = await fx.invoke(plan);
+      assertEqual(rc, 0, proc.stdout + proc.stderr);
+      assertEqual([kind, setting ?? null, getIn(fx.read("manifest.yaml"), "judge_may_see_production_data")], [kind, setting ?? null, recorded]);
+      const note = "the judge pass after this run will be refused";
+      assertEqual([kind, setting ?? null, dproc.stdout.includes(note), (dry as PyDict<unknown>).has("judge_refused"), proc.stderr.includes(note)], [kind, setting ?? null, said, said, said]);
+      assertEqual(getIn(fx.read("cases", "c-0001", "verdict.json"), "verdict"), "pass");
+    }
+  }, 60_000);
+
   test("test_never_live_tools_without_an_environment_kind_are_refused", async () => {
     // #302: with no kind the protection was off and nothing said so. Refused before anything is sent, the health
     // check included, and by a dry run too.
