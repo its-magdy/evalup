@@ -188,7 +188,7 @@ export function sealLooks(stateDir: string, ledger: string, current: readonly Se
   const unlisted = [...seen].filter(([id, cases]) => id !== self && !runs.has(id) && sameSeal(cases, current)).map(([id]) => id);
   const hashes = new Set<string>();
   const older = new Set<string>();
-  const [dir, stem] = [osPath.dirname(ledger), osPath.basename(ledger).replace(/\.jsonl$/, "")];
+  const [dir, stem] = [osPath.dirname(ledger), osPath.basename(ledger).slice(0, -".jsonl".length)];
   const archived = osPath.isdir(dir) ? readdirSync(dir).filter((n) => n.startsWith(`${stem}-v`) && n.endsWith(".jsonl")) : [];
   for (const ledgerRuns of [runs, ...archived.map((n) => readLedger(osPath.join(dir, n)).runs)]) {
     for (const run of ledgerRuns.values()) for (const h of run.hashes ?? []) hashes.add(h);
