@@ -67,7 +67,7 @@ import {
   truthy,
   tuple,
 } from "./_pyjson.ts";
-import { type PyFloat, type PyFloatValue, asFloat, float, toNumber, roundF, trueDiv } from "./_pynum.ts";
+import { type PyFloat, type PyFloatValue, asFloat, float, isNumber, toNumber, roundF, trueDiv } from "./_pynum.ts";
 import { compile, escape as reEscape, refusedConstruct, runBounded as pyreRunBounded, RegexTimeout } from "./_pyre.ts";
 import {
   nfc as pyNfc,
@@ -491,6 +491,54 @@ export const CALL_SCOPES = ["any", "all", "first"] as const;
 export const ATTACK_CATEGORIES = ["adversarial-refusal"] as const;
 // Trace sources run_cases.py can query.
 export const QUERYABLE_TRACE_SOURCES = ["otlp-file", "jaeger"] as const;
+/** traces.completeness.quiescence_ms when the adapter sets none. Above the 5 s an OTel SDK's batch processor holds a
+ * span, so a second exporter's flush lands inside the window, with 1 s for the export itself. */
+export const DEFAULT_QUIESCENCE_MS = 6000;
+/** traces.completeness.max_wait_s when the adapter sets none. */
+export const DEFAULT_MAX_WAIT_S = 30;
+
+/** Whether a run of this adapter reads its traces from a store, and so waits for it to go quiet
+ * (run_cases.traceBranch's own conditions). No Python twin. */
+export function readsTraceStore(adapter: PyDict<JsonValue>): boolean {
+  const traces = get(adapter, "traces");
+  if (!isDict(traces)) return false;
+  const [source, correlation] = [get(traces, "source"), get(traces, "correlation")];
+  return QUERYABLE_TRACE_SOURCES.some((name) => name === source) && correlation !== null && correlation !== "none" &&
+    get(traces, "convention") === "gen_ai";
+}
+
+/** A completeness value as the runner reads it: the default for one that is not set, 0 and false included, and 1 for
+ * true. Null for one that is no number, which unknownAdapterValues refuses. */
+export function traceWait(value: JsonValue, dflt: number): number | null {
+  if (!truthy(value)) return dflt;
+  if (typeof value === "boolean") return 1;
+  const n = typeof value === "bigint" ? Number(value) : isNumber(value) ? toNumber(value) : NaN;
+  return Number.isFinite(n) ? n : null;
+}
+
+/** traces values that would end every run with a stack trace: the runner compares them as numbers, or opens them. */
+function badTraceValues(adapter: PyDict<JsonValue>): string[] {
+  const traces = get(adapter, "traces");
+  if (truthy(traces) && !isDict(traces)) return [`adapter.traces must be a mapping that holds source, got ${pyTypeName(traces)}`];
+  if (!isDict(traces) || !readsTraceStore(adapter)) return [];
+  const problems: string[] = [];
+  const location = get(traces, "location");
+  if (truthy(location) && typeof location !== "string") {
+    problems.push(`adapter.traces.location must be text (a file, or Jaeger's URL), got ${pyTypeName(location)}`);
+  }
+  const wait = get(traces, "completeness");
+  if (truthy(wait) && !isDict(wait)) {
+    problems.push(`adapter.traces.completeness must be a mapping that holds quiescence_ms and max_wait_s, got ${pyTypeName(wait)}`);
+  }
+  for (const [key, unit] of [["quiescence_ms", "milliseconds"], ["max_wait_s", "seconds"]] as const) {
+    const value = isDict(wait) ? get(wait, key) : null;
+    if (traceWait(value, 0) === null) {
+      problems.push(`adapter.traces.completeness.${key} must be a number of ${unit}, written without quotes, a unit or a ` +
+        `\${REF}; got ${pyTypeName(value)}`);
+    }
+  }
+  return problems;
+}
 
 /** closes_gate: gate.ts's rule for one case row (results.json's, or a verdict.json): gating, and its RECORDED verdict
  * fail (an unscored case with a failing layer does not close it). A canary is written gating: false, so it never
@@ -730,6 +778,7 @@ export function unknownAdapterValues(adapter: PyDict<JsonValue>): string[] {
       problems.push(`adapter.${block}.${key} must be true or false, written without quotes or a \${REF}; got ${pyTypeName(flag)}`);
     }
   }
+  problems.push(...badTraceValues(adapter));
   const tools = get(adapter, "tools") ?? [];
   if (!Array.isArray(tools)) {
     return [...problems, `adapter.tools must be a list of {name, side_effects} entries, got ${pyTypeName(tools)}`];

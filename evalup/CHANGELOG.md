@@ -474,6 +474,19 @@ says when a release bumps it.
   that warning**. A rule that nothing checks is still an error, as is one
   listed on an earlier turn (under `every_turn` too) with no `check:`; when
   the final turn has a rubric, that error now says it judges that turn only.
+- **`validate-cases --adapter` warns about a trace wait that can miss a span**
+  (#337). Only when traces are read from a store (`otlp-file`, `jaeger`):
+  `quiescence_below_batch_delay` for a `quiescence_ms` under the 5000 ms an
+  OpenTelemetry SDK's batch exporter can hold a span, since a forbidden call
+  that lands later passes; `max_wait_not_above_quiescence`, the defaults (30 s
+  and 6000 ms) counted, for a store no run can see quiet; and
+  `trace_wait_default` for a 0, which means the default and not "no wait".
+  They stay warnings under `--strict`, so no job starts to fail: a low value
+  is right for an app that sends each span as it ends. No verdict changes.
+- **A trace wait that is not a number is refused, not a stack trace.** A quoted
+  `quiescence_ms: "3000"`, a `30s`, a list, or a `traces`, `completeness` or
+  `location` of the wrong type ended `run-cases` with exit 1. It is now exit 3
+  naming the field, and an error in `validate-cases --adapter` (`unknown_value`).
 - **`validate-cases --adapter` warns when a case spells a never-live tool
   another way** (part of #407). Names are compared exactly, so with
   `send_email` in the adapter a case that names `Send_Email` was not skipped

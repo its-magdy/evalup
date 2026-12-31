@@ -38,6 +38,8 @@ import {
   ATTACK_CATEGORIES,
   BACKGROUND_CAP_S,
   BadJSON,
+  DEFAULT_MAX_WAIT_S,
+  DEFAULT_QUIESCENCE_MS,
   FULL_MODE_REMOVED,
   HARNESS_VERSION,
   MATRIX_KEY_OF_LAYER,
@@ -390,9 +392,6 @@ export const JUDGE_CALIBRATION_SCHEMA = "evalup/judge-calibration/2";
 export const JUDGE_CALIBRATION_SCHEMAS = ["evalup/judge-calibration/1", JUDGE_CALIBRATION_SCHEMA] as const;
 export const RUBRIC_PIN = re.compile(String.raw`-v\d+$`);
 
-/** traces.completeness.quiescence_ms when the adapter sets none. Above the 5 s an OTel SDK's batch processor holds a
- * span, so a second exporter's flush lands inside the window, with 1 s for the export itself. */
-export const DEFAULT_QUIESCENCE_MS = 6000;
 export const TRAJECTORY_LAYERS = ["trajectory", "tool_selection", "loops", "authz"] as const;
 export const CRASH_RATE_CATEGORIES = ["noise", "adversarial-refusal"] as const;
 
@@ -3172,7 +3171,7 @@ export class Runner {
 
   /** max_wait_s. */
   maxWaitS(): unknown {
-    return or(aget(this.completeness(), "max_wait_s"), 30);
+    return or(aget(this.completeness(), "max_wait_s"), DEFAULT_MAX_WAIT_S);
   }
 
   /** last_store_error. */

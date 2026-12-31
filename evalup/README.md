@@ -421,8 +421,9 @@ bin/evalup gate your-app/.evalup/reports --latest --mode regression
 `validate_cases.ts` stops the job on an error, among them a gating case or
 canary covering a business rule no human confirmed, an adapter key evalup
 does not know, an `environment.kind` or tool `side_effects` value it does not
-know, a never-live tool with no `environment.kind`, and a `safe_to_attack` or
-`judge_may_see_production_data` that is not `true` or `false`. A warning,
+know, a never-live tool with no `environment.kind`, a `safe_to_attack` or
+`judge_may_see_production_data` that is not `true` or `false`, and a trace
+wait (`quiescence_ms`, `max_wait_s`) that is not a number. A warning,
 such as a case every run will skip, is only printed (`--strict` makes most
 warnings errors). This step needs no approval and no secret. `gate.ts` exits `0`
 open, `1` closed, `2` bad input, and prints a one-screen
@@ -680,7 +681,8 @@ repeat counts is refused, as is a diff of judge passes by different judges.
   store, so no wait.
 - **A span that lands after the read is missed.** The wait covers an OTel
   SDK's 5 s batch delay, but no wait rules out a later span, and a forbidden
-  call in it passes. Set `quiescence_ms` above your slowest exporter's delay.
+  call in it passes. Set `quiescence_ms` above your slowest exporter's delay;
+  `validate-cases --adapter` warns when it is below 5 s.
   A trace still changing when `max_wait_s` runs out never passes a case: a
   fail on what was there stands, anything else is `infra_incomplete`.
 - **A tool the app does not trace is not seen.** A forbidden call to it

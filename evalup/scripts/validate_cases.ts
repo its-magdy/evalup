@@ -17,10 +17,11 @@ import {
   ATTACK_CATEGORIES,
   BadJSON,
   CALL_SCOPES,
+  DEFAULT_MAX_WAIT_S,
+  DEFAULT_QUIESCENCE_MS,
   HARNESS_VERSION,
   MATRIX_KEY_OF_LAYER,
   ORDER_MODES,
-  QUERYABLE_TRACE_SOURCES,
   RegexTimeout,
   SCHEMA_VERSION,
   adapterTools,
@@ -36,9 +37,11 @@ import {
   judgeDataRefusal,
   nfc,
   overlayExpect,
+  readsTraceStore,
   replaySha256,
   replaySha256BeforeHashed,
   runBounded,
+  traceWait,
   unknownAdapterValues,
   unsafeCaseId,
   printStdout,
@@ -1810,17 +1813,48 @@ export function checkSuite(rep: Report, cases: readonly Dict[], records: readonl
 // adapter, whatever else it holds.
 export const ADAPTER_OWN_KEYS = ["schema_version", "adapter_version", "invocation", "traces", "environment", "tools"] as const;
 
+// How long an OpenTelemetry SDK's batch processor can hold an ended span by default (OTEL_BSP_SCHEDULE_DELAY).
+const BATCH_DELAY_MS = 5000;
+
+/** #337: a quiet window a late span can outlast, or one no run can see. Every one is `advise`: a low value is right for
+ * an app that sends each span at once. No Python twin. */
+function checkTraceWait(rep: Report, adapter: Dict): void {
+  if (!readsTraceStore(adapter)) return;
+  const wait = mapping(get(mapping(get(adapter, "traces")), "completeness"));
+  const [quietRaw, maxRaw] = [get(wait, "quiescence_ms"), get(wait, "max_wait_s")];
+  const [quiet, max] = [traceWait(quietRaw, DEFAULT_QUIESCENCE_MS), traceWait(maxRaw, DEFAULT_MAX_WAIT_S)];
+  const said = (value: JsonValue): string => (value === true ? "true, read as 1" : value === false ? "false" : dumps(value));
+  for (const [key, raw, dflt] of [["quiescence_ms", quietRaw, `${DEFAULT_QUIESCENCE_MS} ms`],
+    ["max_wait_s", maxRaw, `${DEFAULT_MAX_WAIT_S} s`]] as const) {
+    if (raw === null || truthy(raw)) continue;
+    rep.advise(null, "trace_wait_default",
+      `traces.completeness.${key} is ${said(raw)}, which does not mean "no wait": it is read as not set, so the default, ` +
+        `${dflt}, applies. Write the number you want, or remove the line`);
+  }
+  if (quiet !== null && quiet < BATCH_DELAY_MS) {
+    rep.advise(null, "quiescence_below_batch_delay",
+      `traces.completeness.quiescence_ms is ${said(quietRaw)}, below the ${BATCH_DELAY_MS} ms an OpenTelemetry SDK's batch ` +
+        "exporter can hold a span: a trace can be read before its last spans land, and a forbidden tool call in one of " +
+        `them then passes. Set it above every exporter's delay, such as ${DEFAULT_QUIESCENCE_MS}. A low value is right ` +
+        "only if the app sends each span as it ends (a simple span processor)");
+  }
+  if (quiet !== null && max !== null && max <= quiet / 1000) {
+    const by = (raw: JsonValue, unit: string, value: number): string =>
+      truthy(raw) ? `${said(raw)} ${unit}` : `${value} ${unit}, the default`;
+    rep.advise(null, "max_wait_not_above_quiescence",
+      `traces.completeness.max_wait_s (${by(maxRaw, "s", max)}) is not above quiescence_ms ` +
+        `(${by(quietRaw, "ms", quiet)}), so no trace can be seen quiet for a whole window: whether a case is scored or ` +
+        `infra_incomplete then depends on when its spans landed. Set max_wait_s above ${quiet / 1000}`);
+  }
+}
+
 /** check_adapter: labels the adapter gives the runner no way to observe. */
 export function checkAdapter(rep: Report, cases: readonly Dict[], records: readonly CaseRecord[], adapter: Dict): void {
   const invocation = mapping(get(adapter, "invocation"));
   const traces = mapping(get(adapter, "traces"));
   const statusMap = get(invocation, "route_from_status");
   // The three trace-less triggers run_cases.trace_branch applies (SS4.4).
-  const traceless =
-    !pyEq(get(traces, "source"), "response") &&
-    (!inTuple(get(traces, "source"), QUERYABLE_TRACE_SOURCES) ||
-      inTuple(get(traces, "correlation"), [null, "none"]) ||
-      !pyEq(get(traces, "convention"), "gen_ai"));
+  const traceless = !pyEq(get(traces, "source"), "response") && !readsTraceStore(adapter);
   if (truthy(get(traces, "mapping_shim"))) {
     rep.error(
       null,
@@ -1832,6 +1866,7 @@ export function checkAdapter(rep: Report, cases: readonly Dict[], records: reado
         "other than gen_ai runs trace-less (adapter-contract.md, hard rule 5)",
     );
   }
+  checkTraceWait(rep, adapter);
   const statusOnly =
     isDict(statusMap) && truthy(statusMap) && !isNonemptyStr(get(invocation, "route_from_response")) && traceless;
   // The runner reads only string map values, after NFC.
