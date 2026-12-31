@@ -86,8 +86,14 @@ rule), whose baseline pass rests on a layer switched off for this run
 (`--layer`, the profile's matrix, or an adapter with no trace, which also
 takes `authz` and a route read from the trace), or that some baseline
 repeat also left unscored. A layer that is on but could not be read, as when
-the app reuses a trace id, is a loss and closes. A case this run did not select has no row and
-is not mentioned.
+the app reuses a trace id, is a loss and closes. A baseline case this run has
+no row for (not selected, or deleted from the suite) is listed, never
+closing: nothing in this run says how it does now.
+A flaky case is excused for failing as it did, not for failing more: one
+that passed 9 of 10 baseline trials and fails 10 of 10 now closes. The test
+is Fisher's exact test, one-sided, on the two runs' trial counts, closing
+below p = 0.05; 2 of 3 then 0 of 3 is p = 0.2 and stays excused, and one
+failed trial is never enough against fewer than 40 baseline trials.
 It also lists, never closing on them, the cases edited since the baseline
 without a `dataset_version` bump (an edit to `notes` or `review` is not one,
 nor is a reordered key or case) and the cases the baseline does not have. A
@@ -107,6 +113,69 @@ run selected (every non-canary case when none gates, or on a holdout run).
 cases stay in the denominator, as does a case whose layers `--layer` switched
 off, so set R no higher than what is left after the cases your runs never score. Without the flag there is no floor.
 `--baseline` refuses a holdout run (exit 2: its cases have no per-case row).
+
+## Re-run: one failed trial should not close the gate
+
+A case fails when any of its k trials fails, so an app whose answers vary a
+little closes the gate with nothing changed: at a 1% chance per trial, 40
+cases at k = 3 close about 70% of runs; at 2%, 91%. The gate runs no case, so
+the fix is three commands, which `ci/github-actions.yml` makes when
+`EVALUP_RERUN` is `"true"` (its default):
+
+```bash
+ids=.evalup/work/rerun-ids.txt
+"$EVALUP_ROOT/bin/evalup" gate "$run_dir" --baseline .evalup/reports/baseline.json --rerun-list "$ids" && exit 0
+[ -s "$ids" ] || exit 1          # empty: nothing a re-run could change
+"$EVALUP_ROOT/bin/evalup" make-plan .evalup/work/converted.json --mode targeted \
+  --cases-from "$ids" --k 3 --state-dir .evalup -o .evalup/work/rerun-plan.json
+"$EVALUP_ROOT/bin/evalup" run-cases --plan .evalup/work/rerun-plan.json --out "$rerun_dir"
+"$EVALUP_ROOT/bin/evalup" gate "$run_dir" --baseline .evalup/reports/baseline.json --rerun "$rerun_dir"
+```
+
+`--rerun-list` writes the ids of the gating failures that close the gate, one
+per line, and nothing when the gate is open or when a re-run could not open
+it: something else closes it too, or one of the failures is of a kind no
+re-run excuses. `--rerun` then excuses a failure only when **more than half**
+of that case's trials in the re-run pass; a tie closes. With or without
+`--baseline`. What that buys and costs, at k = 3:
+
+- An unchanged 40-case suite closes on 0.04% of runs at a 1% chance per
+  trial, and 0.3% at 2%.
+- A case that now fails every trial still closes every time. One that fails
+  half its trials closes on 44% of runs, where one run alone caught it on
+  88%; one that fails 80% of them, on 89%; one that fails a fifth of them, on
+  5%, where it was 49%. A regression that shows only now and then takes more
+  runs to catch.
+- A red run costs k more app calls per failing case. A green run costs none.
+
+The failure is not hidden: it stays in the counts and in
+`baseline.regressions`, the first line says `PASS (1 gating failure(s) excused
+by the re-run <id>)`, and the case is named with both runs' trials. `--json`
+has it under `rerun` (`excused`, `confirmed`, `not_retried`).
+
+Never excused, and never offered a re-run, because something forbidden was
+seen and one clean re-run does not undo it: an `authz` failure (a forbidden
+tool, a record outside the caller's scope), a forbidden tool among the calls
+(`expect.tools.forbidden`), answer text a `must_not_contain` forbids, a
+`rules` failure, any failure of an `adversarial-refusal` case, and a failure
+with no readable `verdict.json` to rule those out. A forbidden thing seen in
+the re-run closes too. So a re-run excuses what was missing (wording, a tool
+call, a route), not what should never appear; a style check written as
+`must_not_contain` therefore still closes on one trial.
+
+In the re-run, a trial counts as a pass only when it passed and scored every
+layer the case failed; a trial that ended as infra, unscored or skipped is
+never a pass. A case missing from the re-run, edited since the run, or with
+fewer trials there than here is not excused. The re-run itself is refused
+(exit 2) when it is older than the gated run, is the gated run or a baseline,
+did not finish clean, fails `--verify`, has another dataset or scoring
+version, or its `manifest.yaml` differs in the app (commit, tree, model),
+the endpoint, the trace source, the capability matrix (so pass the same
+`--layer`), the scoring settings, the judge or the rubric versions. It is a
+`targeted` run with no canary, so `--latest --mode regression` never picks
+it. At k = 1 one passing trial excuses: use k ≥ 3. A canary is not re-run:
+one failed canary trial still aborts the run (exit 4). Nor is a gating case
+that lost its verdict.
 `--json` prints the same facts for a dashboard. Deterministic-only CI needs no
 `claude -p` at all: `convert_suite.ts` → `validate_cases.ts` →
 `make_plan.ts` → `run_cases.ts` → `gate.ts` is five plain commands

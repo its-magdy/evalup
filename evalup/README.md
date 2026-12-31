@@ -431,7 +431,19 @@ on a layer the case never failed there), and on a gating case that passed
 every trial there and now has no pass or fail. It lists
 the cases that were flaky or already failing there without gating on them,
 and the cases edited since the baseline without a `dataset_version` bump: a
-weakened expectation passes, so read that list.
+weakened expectation passes, so read that list. A flaky case that fails more
+of its trials now than chance explains closes too, and baseline cases the
+run lacks are listed.
+A case fails when one of its k trials does, so answers that vary a little
+close the gate with nothing changed (40 cases, k = 3, a 1% chance per trial:
+about 70% of runs). `gate --rerun-list FILE` names the failures a re-run may
+check, `make-plan --mode targeted --cases-from FILE` plans it, and
+`gate --rerun <its run directory>` closes only on those that fail again in
+half or more of its trials. That costs k more calls per failing case on a red
+run, and a case failing half the time is caught on 44% of runs instead of
+88%. A forbidden tool call, an authz or `must_not_contain` failure and an
+attack case are never excused
+(`skills/run/references/ci-gate.md`, section Re-run).
 `--min-pass-rate 0.9` adds an absolute floor; it counts `gating: false`
 cases too, those on an unconfirmed rule included. A pass rate is over the
 cases that were scored, so 1 pass and 19 unscored is 100%: the first line then
@@ -477,7 +489,11 @@ failure, a run that scored nothing or fails `--verify`, an infra rate above
 `EVALUP_BASELINE: auto` and a `reports/baseline.json` in the repository it
 gates `--baseline`: of the cases, only a regression or one that passed there
 and now has no pass or fail closes, and flaky or already-failing ones
-are listed. That needs the pinned run on the runner, so commit
+are listed. With `EVALUP_RERUN: "true"` (the default) a gate closed only by
+gating failures re-runs those cases, `EVALUP_K` trials each, and asks again:
+a failure is excused when more than half of the re-run's trials pass, and is
+still counted and named. Both answers are in the job log and summary; a green
+run makes no extra call. Set `"false"` to let the first run decide. That needs the pinned run on the runner, so commit
 `reports/baseline.json` **and** the run directory it names (`pin_baseline.ts`
 writes the pointer). Without one, every gating failure closes (a notice
 says so). A baseline of another dataset or scoring version is exit 2:

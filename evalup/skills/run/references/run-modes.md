@@ -180,7 +180,8 @@ infra errors, are as in CI ([ci-gate.md](ci-gate.md)).
 
 - **An open gate is not always a clean pass.** A failed case closes it only
   when it is `gating: true`, which a case gets when a human accepts it, and
-  `--baseline` excuses a case that was flaky or already failing there. So read
+  `--baseline` excuses a case that was flaky or already failing there, and
+  `--rerun` one that most trials of a re-run passed. So read
   the first line: `NOT GATING YET`, `OPEN`, or a `PASS (…)` that counts
   excused, uncounted or skipped cases exits 0 over cases that failed or never
   ran. Look at those before you ship, and name them in the report.

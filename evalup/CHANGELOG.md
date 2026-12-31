@@ -305,6 +305,42 @@ says when a release bumps it.
 
 ### Fixed
 
+- **CI no longer fails an unchanged app whose answers vary a little** (#307).
+  One failed trial in k is a failed case, so 40 cases at k = 3 and a 1%
+  chance per trial closed about 70% of runs with nothing changed. No verdict
+  changes; `scoring_version` does not move.
+  - **A re-run.** `evalup gate --rerun-list FILE` writes the ids of the gating
+    failures that close the gate (nothing when a re-run could not open it),
+    `evalup make-plan --mode targeted --cases-from FILE` plans exactly those
+    cases, and `evalup gate --rerun <run directory>` excuses a failure only
+    when more than half of its trials in the re-run pass; a tie closes. With
+    or without `--baseline`. The CI template does this by default
+    (`EVALUP_RERUN: "true"`); a copy made before this release gets it by
+    taking the new `gate` step. Exit codes are unchanged.
+  - **What it costs.** At k = 3 an unchanged 40-case suite closes on 0.04%
+    of runs at 1% and 0.3% at 2%. A case that fails every trial still closes
+    every time; one that fails half its trials closes on 44% of runs, where
+    it was 88%. A red run makes k more app calls per failing case, a green
+    one none.
+  - **Never excused:** an `authz` failure, a forbidden tool call, answer text
+    a `must_not_contain` forbids, a `rules` failure, an `adversarial-refusal`
+    case, and a failure with no readable `verdict.json`. In the re-run an
+    infra, unscored or skipped trial is never a pass, nor is a pass that did
+    not score the layer that failed. A case missing or edited in the re-run,
+    or with fewer trials there, is not excused. A re-run that is older than
+    the run, unfinished, a baseline, or made with another app commit,
+    endpoint, trace source, capability matrix or scoring settings is exit 2.
+  - **The failure stays visible:** in the counts, in `baseline.regressions`,
+    on the first line (`PASS (1 gating failure(s) excused by the re-run …)`)
+    and under `rerun` in `--json`.
+  - **A flaky case that got worse closes.** A case that passed 9 of 10
+    baseline trials and now fails 10 of 10 was excused as flaky. It now
+    closes when Fisher's exact test on the two runs' trial counts gives
+    p < 0.05 (`baseline.flaky_worse`), so a gate that opened may close. 2 of 3
+    then 0 of 3 (p = 0.2) is still excused.
+  - **Baseline cases the run lacks are listed** (`baseline.missing_cases`,
+    and on the first line), not gating: a case may only be unselected.
+  - Canaries are unchanged: one failed canary trial still aborts the run.
 - **A forbidden record id is found before a full stop** (#296). With
   `forbidden_record_ids: [INV-1042]`, the answer "The invoice is INV-1042."
   passed, as did a tool result that ended a sentence with the id. A case that

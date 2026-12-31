@@ -106,7 +106,11 @@ for your backlog instead of being silently attempted.
   failing, a failing case the baseline never scored, or one failing a layer
   it never failed there — or on a gating case that passed them all and now
   has no pass or fail, and names the
-  flaky and already-failing ones without gating on them. `--min-pass-rate`
+  flaky and already-failing ones without gating on them (a flaky one that
+  fails more of its trials than chance explains closes). One failed trial in
+  k is a failure, so `--rerun-list` and `--rerun` let a re-run of the
+  failing cases excuse the ones most of its trials pass (ci-gate.md, section
+  Re-run; the CI template does it). `--min-pass-rate`
   adds an absolute floor over the scored cases, and the optional
   `--min-scored-share` one on how many gating cases were scored. There is no statistical delta in the gate: that
   test is `stats.ts`'s, on optimize's sealed holdout.
