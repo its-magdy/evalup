@@ -405,7 +405,9 @@ says when a release bumps it.
     compared case names one.
   - `manifest.yaml` records those adapter keys as `reply_reading_sha256`, one
     hash per key, of the text as written: no URL, header or `${REF}` value.
-    `gate --rerun` refuses a re-run whose replies were read another way.
+    `gate --rerun` refuses a re-run whose replies were read another way. When
+    only one of the two runs has the record, it says that run was made by an
+    older evalup and which one to make again.
   - **In the gate**, a new or changed gating case that fails closes, even if it
     failed in the baseline. One that passes does not close; it is counted on the
     first line and named, since it may have been weakened. A removed or renamed

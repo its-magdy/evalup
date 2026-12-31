@@ -1074,6 +1074,16 @@ export function loadRerun(path: string, results: PyDict, runDir: string, baselin
       if (!pyEq(a, b)) differs.push(key);
     } else differs.push(...parts.filter((part) => !pyEq(get(a, part), get(b, part))).map((part) => `${key}.${part}`));
   }
+  // One run records how the replies were read and the other does not: an evalup from before the record made that one.
+  const unread = [!recordsReading(ours) && "gated run", !recordsReading(theirs) && "re-run"].filter((x) => x !== false);
+  if (unread.length === 1) {
+    const others = differs.filter((key) => key !== "reply_reading_sha256");
+    refuse(`bad input: --rerun ${pyRepr(runId)} cannot be compared with the gated run -- the ${unread[0]} was made by an ` +
+      "older evalup, which does not record how the app's replies were read (no reply_reading_sha256 in its " +
+      `manifest.yaml), and the other run was not. ${unread[0] === "re-run" ? "Make the re-run again with this evalup"
+        : "Make the gated run again with this evalup, then gate that run"}` +
+      (others.length > 0 ? `. manifest.yaml also differs in ${others.join(", ")}` : ""));
+  }
   if (differs.length > 0) {
     refuse(`bad input: --rerun ${pyRepr(runId)} was not made the way the gated run was -- manifest.yaml differs in ` +
       `${differs.join(", ")}. Plan the re-run from the same suite, adapter and app commit, with the same --layer`);

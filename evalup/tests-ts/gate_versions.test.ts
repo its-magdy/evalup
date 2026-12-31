@@ -269,6 +269,24 @@ describe("gate --baseline across dataset_versions", () => {
     expect([r.rc, r.out.includes("manifest.yaml differs in reply_reading_sha256")]).toEqual([2, true]);
   });
 
+  test("a re-run beside a gated run from before the reading was recorded says which run is the old one", async () => {
+    const none = { reply_reading_sha256: null };
+    const base = writeRun(BASELINE, 1, [[A, P3], [B, P3]], none);
+    const pairs: [Record<string, unknown>, Record<string, unknown>, string][] = [
+      [none, {}, "the gated run was made by an older evalup, which does not record how the app's replies were read (no " +
+        "reply_reading_sha256 in its manifest.yaml), and the other run was not. Make the gated run again with this evalup"],
+      [{}, none, "the re-run was made by an older evalup"],
+      [none, { app: { git_sha: "other" } }, "Make the gated run again with this evalup, then gate that run. manifest.yaml also differs in app"],
+    ];
+    for (const [ours, theirs, said] of pairs) {
+      const r = await gate(writeRun(CURRENT, 1, [[A, F3], [B, P3]], ours), "--baseline", base, "--rerun", writeRun(RERUN, 1, [[A, P3]], theirs));
+      expect([r.rc, r.out.includes(said), r.out.includes("same suite, adapter")]).toEqual([2, true, false]);
+    }
+    // Both from before it: as origin/main gates them.
+    const old = await gate(writeRun(CURRENT, 1, [[A, F3], [B, P3]], none), "--baseline", base, "--rerun", writeRun(RERUN, 1, [[A, P3]], none));
+    expect(old.first).toContain(`${CURRENT}: PASS`);
+  });
+
   test("the reading a manifest records: by hash, no value of the adapter in it, and a reformatted template is the same", () => {
     const adapter = (over: Record<string, unknown> = {}): PyDict<unknown> => pd({ invocation: {
       mode: "http", base_url: "https://${HOST}/x", headers: { K: "${KEY}" }, timeout_s: 5, request_body: "{}",
