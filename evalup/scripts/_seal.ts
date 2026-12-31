@@ -413,7 +413,12 @@ export function sealLooks(stateDir: string, ledger: string, current: readonly Se
   const older = new Set<string>();
   const [dir, stem] = [osPath.dirname(ledger), osPath.basename(ledger).slice(0, -".jsonl".length)];
   const archived = osPath.isdir(dir) ? readdirSync(dir).filter((n) => n.startsWith(`${stem}-v`) && n.endsWith(".jsonl")) : [];
-  for (const name of archived) for (const run of readLedger(osPath.join(dir, name)).runs.values()) for (const h of run.hashes ?? []) earlier.add(h);
+  for (const name of archived) {
+    for (const [id, run] of readLedger(osPath.join(dir, name)).runs) {
+      // A line cut off before its hashes: its run's manifest has them, where this evalup wrote it.
+      for (const h of run.hashes ?? (seen.get(id) ?? []).map((c) => c.scored)) if (h !== null) earlier.add(h);
+    }
+  }
   const hashes = new Set(earlier);
   for (const run of runs.values()) for (const h of run.hashes ?? []) hashes.add(h);
   for (const [id, cases] of seen) {

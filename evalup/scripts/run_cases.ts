@@ -3127,6 +3127,7 @@ export class Runner {
         ["run_id", sub(this.plan, "run_id")], ["date", utcNowStamp()], ["mode", sub(this.plan, "mode")],
         ["reason", "run"], ["sealed_cases", ledgerHashes(sealedCases(sub(this.plan, "cases") as Dict[]))],
       ]);
+      const size = osPath.isfile(path) ? getsize(path) : null;
       try {
         if (looks.cut) truncateSync(path, getsize(path) - utf8Encode(looks.cut).length); // a run's own append, cut off
         // A line added by hand can lack its newline: glued to it, this look would not be counted.
@@ -3134,7 +3135,8 @@ export class Runner {
         appendFileSync(path, utf8Encode((open ? "\n" : "") + dumps(row, { ensureAscii: false }) + "\n"));
       } catch (e) {
         if (!isOSError(e)) throw e;
-        // The directory this start made would count as a look by itself, and nothing was sent.
+        // Half a line (a full disk), or the directory this start made, would count as a look, and nothing was sent.
+        if (size !== null && getsize(path) > size) truncateSync(path, size);
         if (!this.resume) rmtree(this.out);
         badInput(`cannot record this run's look in ${path} (${osErrorStr(e, path)}): no case was sent and no look was spent. Make ` +
           `the ledger writable, then ${this.resume ? "resume this run again" : "start this again: no run was left behind"}`);

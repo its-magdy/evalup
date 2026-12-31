@@ -561,7 +561,14 @@ describe("SealLimits", () => {
     row.delete("sealed_cases");
     writeFileSync(kept, dumps(row) + "\n");
     for (const n of [8, 9]) rmSync(file("datasets", "cases", `h-sealed${n}.yaml`)); // as if only one had been added
-    await look(2);
+    // A line this evalup wrote and lost the end of is another matter: its run's manifest has the hashes.
+    const argv = await planned(id(2));
+    await refused("more than two thirds of the 7", ...argv);
+    const manifest = file("reports", id(1), "manifest.yaml");
+    const doc = loads(readText(manifest)) as Dict;
+    for (const c of doc.get("cases") as Dict[]) c.delete("scored_sha256");
+    writeFileSync(manifest, dumps(doc));
+    await ok(...argv);
     assertEqual(at(await step(), "seal", "looks_left"), 4);
   }, 60_000);
 
