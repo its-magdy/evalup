@@ -493,7 +493,9 @@ are listed. With `EVALUP_RERUN: "true"` (the default) a gate closed only by
 gating failures re-runs those cases, `EVALUP_K` trials each, and asks again:
 a failure is excused when more than half of the re-run's trials pass, and is
 still counted and named. Both answers are in the job log and summary; a green
-run makes no extra call. Set `"false"` to let the first run decide. That needs the pinned run on the runner, so commit
+run makes no extra call. Set `"false"` to let the first run decide; an
+`EVALUP_REF` whose `gate` has no `--rerun-list` (`v0.6.0`) gates once too,
+with a notice. A relative gate needs the pinned run on the runner, so commit
 `reports/baseline.json` **and** the run directory it names (`pin_baseline.ts`
 writes the pointer). Without one, every gating failure closes (a notice
 says so). A baseline of another dataset or scoring version is exit 2:

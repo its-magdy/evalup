@@ -316,7 +316,10 @@ says when a release bumps it.
     when more than half of its trials in the re-run pass; a tie closes. With
     or without `--baseline`. The CI template does this by default
     (`EVALUP_RERUN: "true"`); a copy made before this release gets it by
-    taking the new `gate` step. Exit codes are unchanged.
+    taking the new `gate` step. The template's pin, `v0.6.0`, has none of
+    the three flags: its `gate` step asks `gate --help` first, and on an
+    evalup without `--rerun-list` gates once as before and says in a notice
+    that re-runs need a newer one. Exit codes are unchanged.
   - **What it costs.** At k = 3 an unchanged 40-case suite closes on 0.04%
     of runs at 1% and 0.3% at 2%. A case that fails every trial still closes
     every time; one that fails half its trials closes on 44% of runs, where

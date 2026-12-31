@@ -120,7 +120,8 @@ A case fails when any of its k trials fails, so an app whose answers vary a
 little closes the gate with nothing changed: at a 1% chance per trial, 40
 cases at k = 3 close about 70% of runs; at 2%, 91%. The gate runs no case, so
 the fix is three commands, which `ci/github-actions.yml` makes when
-`EVALUP_RERUN` is `"true"` (its default):
+`EVALUP_RERUN` is `"true"` (its default) and the pinned evalup's `gate` has
+`--rerun-list` (v0.6.0's has not: the step then gates once, with a notice):
 
 ```bash
 ids=.evalup/work/rerun-ids.txt

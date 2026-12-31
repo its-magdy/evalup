@@ -81,6 +81,9 @@ env:
   # the time is caught on 44% of runs instead of 88%. Never re-run: a
   # forbidden tool call, an authz or must_not_contain failure, an attack case.
   # "false": the first run decides.
+  # It needs an evalup whose gate has --rerun-list, which v0.6.0 has not:
+  # on an EVALUP_REF without it the gate step says so in a notice and the
+  # first run decides, as with "false".
   EVALUP_RERUN: "true"
 
   # EDIT: how this job knows your app is up (any URL answering 2xx).
@@ -193,13 +196,31 @@ jobs:
           if [ "$EVALUP_REQUIRE_CANARIES" = true ]; then
             args+=(--require-canaries)
           fi
-          rc=0
-          # The list is empty unless a re-run could open the gate: nothing
-          # failed, or something else closes it too, or what failed is
-          # something a re-run never excuses.
+          # The re-run needs the gate's --rerun-list and --rerun, and
+          # make-plan's --cases-from, which arrived together. A release
+          # before them refuses the flag (exit 2), so it is asked for only
+          # when this evalup's gate knows it. Read into a variable: a
+          # `| grep -q` would end the pipe early and fail under pipefail.
+          rerun=false
           list="$RUNNER_TEMP/rerun-ids.txt"
-          "$EVALUP" gate "${args[@]}" --rerun-list "$list" > "$RUNNER_TEMP/gate.txt" || rc=$?
-          if [ "$rc" -eq 1 ] && [ "$EVALUP_RERUN" = true ] && [ -s "$list" ]; then
+          : > "$list"
+          if [ "$EVALUP_RERUN" = true ]; then
+            gate_help="$("$EVALUP" gate --help 2>&1 || true)"
+            case "$gate_help" in
+              *--rerun-list*) rerun=true ;;
+              *) echo "::notice title=evalup::EVALUP_RERUN is \"true\", but the evalup at $EVALUP_REF has no gate --rerun-list: re-runs need a newer evalup, so the first run decides and one failed trial closes the gate" ;;
+            esac
+          fi
+          rc=0
+          if [ "$rerun" = true ]; then
+            # The list is empty unless a re-run could open the gate: nothing
+            # failed, or something else closes it too, or what failed is
+            # something a re-run never excuses.
+            "$EVALUP" gate "${args[@]}" --rerun-list "$list" > "$RUNNER_TEMP/gate.txt" || rc=$?
+          else
+            "$EVALUP" gate "${args[@]}" > "$RUNNER_TEMP/gate.txt" || rc=$?
+          fi
+          if [ "$rc" -eq 1 ] && [ "$rerun" = true ] && [ -s "$list" ]; then
             cat "$RUNNER_TEMP/gate.txt"
             { echo '### evalup gate, before the re-run'; echo '```'; cat "$RUNNER_TEMP/gate.txt"; echo '```'; } \
               >> "$GITHUB_STEP_SUMMARY"
