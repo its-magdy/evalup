@@ -1130,6 +1130,24 @@ describe("TestBaselineComparison", () => {
       [1, "c-0002", "scored another way now: traces.source, traces.tool_calls_path"]);
   });
 
+  test("a trace setting written as ${NAME} is compared as written, as the manifest records it (#372)", async () => {
+    const adapter = makeAdapter(fx.app.baseUrl, { traces: { source: "response", convention: "gen_ai", correlation: "${CORR}", tool_calls_path: "${CALLS_AT}" } });
+    sw.set(healthOnly(() => [200, pd({ message: "ok", calls: [] }), {}]));
+    const suite = [asks("c-0001", { expect: { answer: { must_contain: ["ok"] }, tools: { forbidden: ["x"] } } })];
+    const on = { capability_matrix: { answer_quality: { enabled: true }, trajectory: { enabled: true } } };
+    const at = (runId: string, version: number, argv: string[], env: Record<string, string>): Promise<[number, JsonValue | null, RunResult]> =>
+      fx.invoke(makePlan(fx.state, fx.app.baseUrl, suite, { run_id: runId, adapter, ...on,
+        manifest_extra: { dataset_version: version, judge: { model: null, status: "uncalibrated" } } }), { extraArgv: argv, env });
+    const [rc, , proc] = await at(THEN, 1, [], { CORR: "none", CALLS_AT: "calls" });
+    assertEqual(rc, 0, proc.stderr);
+    const recorded = getIn(loads(readFileSync(join(fx.outDir(THEN), "manifest.yaml"), "utf8")), "traces");
+    assertEqual([getIn(recorded, "correlation"), getIn(recorded, "tool_calls_path")], ["${CORR}", "${CALLS_AT}"]);
+    const baseline = ["--baseline-verdicts", join(fx.outDir(THEN), "verdicts_for_stats.jsonl")];
+    const [again, payload, said] = await at(NOW, 2, baseline, { CORR: "none", CALLS_AT: "calls" });
+    assertEqual(again, 0, said.stderr + dumps(payload));
+    assertEqual(getIn(loads(readFileSync(join(fx.outDir(NOW), "comparison.json"), "utf8")), "across_versions", "unchanged"), 1);
+  });
+
   test("cases the baseline never scored are listed, with the warning one version gives (#372)", async () => {
     const suite = Array.from({ length: 14 }, (_, i) => asks(`c-${String(i).padStart(4, "0")}`));
     const ids = suite.map((c) => c.get("id") as string);

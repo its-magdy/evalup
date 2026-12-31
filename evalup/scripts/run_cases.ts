@@ -6607,10 +6607,15 @@ function plannedTraces(adapter: unknown): Obj {
   const traces = orDict(get(resolveEnv(alone, true).adapter, "traces"));
   const [source, correlation] = [aget(traces, "source"), aget(traces, "correlation")];
   const inReply = pyEq(source, RESPONSE_TRACE_SOURCE);
+  // As Runner.recorded shows it: the adapter's own text where a ${REF} is in it, else the value.
+  const recorded = (key: string, absent: unknown = null): unknown => {
+    const written = aget(orDict(get(adapter as Dict, "traces")), key);
+    return holdsRef(written) ? written : aget(traces, key, absent);
+  };
   return new PyDict<unknown>([
-    ["source", source], ["correlation", correlation],
+    ["source", source], ["correlation", recorded("correlation")],
     ["collected", inReply || !traceless(source, correlation, aget(traces, "convention"))],
-    ["tool_calls_path", inReply ? aget(traces, "tool_calls_path", "tool_calls") : null],
+    ["tool_calls_path", inReply ? recorded("tool_calls_path", "tool_calls") : null],
   ]);
 }
 
