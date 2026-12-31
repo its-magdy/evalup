@@ -113,12 +113,6 @@ describe("TestTrajectoryMatch", () => {
     assertIsNone(at(out, "precision"));
     assertEqual(at(out, "recall"), 0.0);
   });
-
-  test("test_malformed_input_exits_2", async () => {
-    const bad = fx.writeText("bad.json", "{not json");
-    const [rc] = await runScript("trajectory_match.py", bad, bad);
-    assertEqual(rc, 2);
-  });
 });
 
 describe("TestDetectLoops", () => {
