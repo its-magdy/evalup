@@ -140,9 +140,9 @@ jobs:
   # #40's acceptance: the workflow template users copy into their app's repo,
   # evalup/ci/github-actions.yml, runs green here against examples/quickstart.
   # tests-ts/tools/run_template.ts runs the template's own `run:` steps,
-  # verbatim, in four passes (no baseline -> open; pinned baseline -> open; a
-  # broken case -> closed on a regression; a gating case on an unconfirmed
-  # rule -> refused). Not a reusable workflow: a real app's copy
+  # verbatim, in five passes (no baseline -> open; pinned baseline -> open; one
+  # bad trial -> re-run -> open; a broken case -> re-run -> closed on a
+  # regression; a gating case on an unconfirmed rule -> refused). Not a reusable workflow: a real app's copy
   # needs its own setup and start steps, which a caller cannot inject into
   # one. Not a copy of the steps here either: that would stay green while the
   # shipped file rotted. The plugin pin is overridden to this commit, fetched

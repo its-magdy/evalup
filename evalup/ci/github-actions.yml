@@ -72,6 +72,16 @@ env:
   # data.may_contain_pii git-ignores reports/*/cases/, so its committed
   # baseline cannot be verified here: use "off" there.
   EVALUP_BASELINE: auto
+  # "true": when gating failures are all that closes the gate, run those cases
+  # once more (EVALUP_K trials each) and close only on the ones that fail
+  # again in half or more of those trials. Without it one failed trial in
+  # EVALUP_K closes: at a 1% chance per trial, about 70% of runs of an
+  # unchanged 40-case suite. The cost: on a red run, EVALUP_K more app calls
+  # per failing case (none on a green run), and a case that now fails half
+  # the time is caught on 44% of runs instead of 88%. Never re-run: a
+  # forbidden tool call, an authz or must_not_contain failure, an attack case.
+  # "false": the first run decides.
+  EVALUP_RERUN: "true"
 
   # EDIT: how this job knows your app is up (any URL answering 2xx).
   APP_HEALTH_URL: http://127.0.0.1:8000/healthz
@@ -80,7 +90,8 @@ env:
 jobs:
   evalup:
     runs-on: ubuntu-24.04
-    # EDIT: cases x EVALUP_K x your app's latency, plus its start-up.
+    # EDIT: cases x EVALUP_K x your app's latency, plus its start-up, plus a
+    # re-run of the failing cases when EVALUP_RERUN is "true".
     timeout-minutes: 30
     env:
       # EDIT: one line per ${NAME} in adapter.yaml. run-cases resolves
@@ -164,6 +175,9 @@ jobs:
 
       # 0 open, 1 closed (every reason listed), 2 bad input -- a baseline
       # whose run directory is missing, or not comparable to this run.
+      # With EVALUP_RERUN the gate may be asked twice: the first answer stays
+      # in the log and the job summary, and a failure the re-run excuses is
+      # still counted and named in the second.
       - name: gate
         run: |
           args=("$EVALUP_RUN_DIR" --max-infra-rate "$EVALUP_MAX_INFRA_RATE")
@@ -180,19 +194,47 @@ jobs:
             args+=(--require-canaries)
           fi
           rc=0
-          "$EVALUP" gate "${args[@]}" > "$RUNNER_TEMP/gate.txt" || rc=$?
+          # The list is empty unless a re-run could open the gate: nothing
+          # failed, or something else closes it too, or what failed is
+          # something a re-run never excuses.
+          list="$RUNNER_TEMP/rerun-ids.txt"
+          "$EVALUP" gate "${args[@]}" --rerun-list "$list" > "$RUNNER_TEMP/gate.txt" || rc=$?
+          if [ "$rc" -eq 1 ] && [ "$EVALUP_RERUN" = true ] && [ -s "$list" ]; then
+            cat "$RUNNER_TEMP/gate.txt"
+            { echo '### evalup gate, before the re-run'; echo '```'; cat "$RUNNER_TEMP/gate.txt"; echo '```'; } \
+              >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice title=evalup::re-running $(wc -l < "$list" | tr -d ' ') failing case(s), $EVALUP_K trial(s) each"
+            rerun_id="targeted-$(date -u +%Y%m%dT%H%M%SZ)"
+            rerun_dir="$EVALUP_STATE_DIR/reports/$rerun_id"
+            # The same suite, adapter and k as the run above, or the gate
+            # refuses the re-run (exit 2). A re-run that aborts fails this
+            # step: it confirms nothing, and the gate was closed.
+            "$EVALUP" make-plan "$RUNNER_TEMP/converted.json" \
+              --mode targeted --cases-from "$list" --k "$EVALUP_K" \
+              --state-dir "$EVALUP_STATE_DIR" --run-id "$rerun_id" \
+              -o "$RUNNER_TEMP/rerun-plan.json"
+            echo "EVALUP_RERUN_DIR=$rerun_dir" >> "$GITHUB_ENV"
+            "$EVALUP" run-cases --plan "$RUNNER_TEMP/rerun-plan.json" \
+              --out "$rerun_dir"
+            rc=0
+            "$EVALUP" gate "${args[@]}" --rerun "$rerun_dir" > "$RUNNER_TEMP/gate.txt" || rc=$?
+          fi
           cat "$RUNNER_TEMP/gate.txt"
           { echo '### evalup gate'; echo '```'; cat "$RUNNER_TEMP/gate.txt"; echo '```'; } \
             >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
 
-      # The run directory: results.json, per-case verdicts, viewer inputs.
+      # The run directory: results.json, per-case verdicts, viewer inputs, and
+      # the re-run's beside it when one was made (the artifact then holds
+      # both directories; with one, that directory's files).
       # Under data.may_contain_pii it holds raw prompts and answers: shorten
       # retention-days, or drop this step.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && env.EVALUP_RUN_DIR != ''
         with:
           name: evalup-run
-          path: ${{ env.EVALUP_RUN_DIR }}
+          path: |
+            ${{ env.EVALUP_RUN_DIR }}
+            ${{ env.EVALUP_RERUN_DIR }}
           include-hidden-files: true
           retention-days: 14
