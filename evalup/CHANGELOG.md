@@ -332,7 +332,12 @@ says when a release bumps it.
     not score the layer that failed. A case missing or edited in the re-run,
     or with fewer trials there, is not excused. A re-run that is older than
     the run, unfinished, a baseline, or made with another app commit,
-    endpoint, trace source, capability matrix or scoring settings is exit 2.
+    adapter URL or command, trace source, capability matrix or scoring
+    settings is exit 2. The URL is compared as `adapter.yaml` writes it: a
+    manifest records `${NAME}` unresolved, since a resolved URL can carry a
+    credential, so an environment variable pointing somewhere else is not
+    seen. The gate names the variables it could not check
+    (`rerun.env_not_compared`, and a line under an excused failure).
   - **The failure stays visible:** in the counts, in `baseline.regressions`,
     on the first line (`PASS (1 gating failure(s) excused by the re-run …)`)
     and under `rerun` in `--json`.

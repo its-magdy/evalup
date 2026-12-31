@@ -397,6 +397,38 @@ describe("TestRerunFabricated", () => {
     expect((await gate(current, ["--rerun", slower]))[0]).toBe(0);
   });
 
+  test("the endpoint is compared as the adapter writes it, and what a ${NAME} held is said to be unchecked", async () => {
+    // A manifest never holds a resolved URL (it can carry a credential), so two runs the environment sent to
+    // different hosts are the same on paper. The gate cannot refuse that; it must not claim to.
+    const written = { manifest: { invocation: pd({ mode: "http", url: "${APP_BASE_URL}/ask", response_format: "json", sse: null }) } };
+    const current = writeRun(CURRENT, [["steady", ONE_BAD], ...others], written);
+    const rerun = writeRun(RERUN, [["steady", P3]], written);
+    const [rc, payload] = await gate(current, ["--rerun", rerun]);
+    expect(rc).toBe(0);
+    expect(at(payload, "rerun", "env_not_compared")).toEqual(["APP_BASE_URL"]);
+    const [, text] = await gateText(current, ["--rerun", rerun]);
+    expect(text).toContain("  not compared: what ${APP_BASE_URL} held -- manifest.yaml records the adapter's URL or command " +
+      "as written, so a re-run the environment sent to another endpoint is not seen");
+    // Another variable in the same place is a difference on paper, and refused.
+    const other = writeRun(RERUN, [["steady", P3]],
+      { manifest: { invocation: pd({ mode: "http", url: "${STAGING_URL}/ask", response_format: "json", sse: null }) } });
+    const [refusedRc, out] = await script("gate", ["--no-verify", "--json", current, "--rerun", other]);
+    expect(refusedRc).toBe(2);
+    expect(out).toContain("invocation.url");
+    // A literal URL leaves nothing unchecked, and nothing is said.
+    const literal = writeRun(CURRENT, [["steady", ONE_BAD], ...others]);
+    const [, plain] = await gateText(literal, ["--rerun", writeRun(RERUN, [["steady", P3]])]);
+    expect(plain).not.toContain("not compared");
+    const [, help] = await script("gate", ["--help"]);
+    expect(help.replace(/\s+/g, " ")).toContain("where a ${NAME} in it pointed is not recorded");
+    // What the docs promise is what the gate does: no claim that another endpoint is exit 2.
+    for (const doc of ["CHANGELOG.md", join("skills", "run", "references", "ci-gate.md")]) {
+      const said = readFileSync(join(ROOT, doc), "utf8").replace(/\s+/g, " ");
+      expect(said).toContain("an environment variable pointing somewhere else is not seen");
+      expect(said).not.toMatch(/another app commit, endpoint,|\(commit, tree, model\), the endpoint,/);
+    }
+  });
+
   test("a sealed run takes no re-run, and the two flags do not combine", async () => {
     const current = writeRun(CURRENT, [["steady", ONE_BAD], ...others]);
     const rerun = writeRun(RERUN, [["steady", P3]]);

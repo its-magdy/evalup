@@ -840,6 +840,16 @@ export interface Rerun {
   dir: string;
   rows: Map<string, PyDict>;
   hashes: Map<string, CaseHashes>;
+  /** The `${NAME}`s in the URL or command both manifests record: what each resolved to is in neither. */
+  envRefs: string[];
+}
+
+/** The environment variables a manifest's `invocation.url` and `invocation.exec` name, in order of appearance. */
+function envRefsOf(manifest: PyDict): string[] {
+  const invocation = get(manifest, "invocation");
+  if (!isDict(invocation)) return [];
+  const text = ["url", "exec"].map((key) => dumps((get(invocation, key) ?? null) as JsonValue)).join(" ");
+  return [...new Set([...text.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g)].map((m) => m[1] as string))];
 }
 
 /** A run's manifest.yaml, or exit 2: a re-run is compared with the gated run field by field. */
@@ -860,7 +870,9 @@ function manifestOf(runDir: string, flag: string): PyDict {
 
 // What must be the same in the two manifests for a re-run's pass to say anything about the gated run's fail: the app
 // and its commit, where and how it was called, what was read of its traces, and what was scored and how. `k`, the
-// mode, the timeouts and the retry schedule may differ.
+// mode, the timeouts and the retry schedule may differ. "Where" is the URL or command as adapter.yaml writes it: a
+// manifest records `${NAME}` unresolved (a resolved URL can carry a credential), so two runs whose environment sent
+// them to different hosts compare equal. That is said wherever a re-run excuses (`envRefs`), not papered over.
 const RERUN_SAME: [key: string, parts: string[] | null][] = [
   ["app", null],
   ["invocation", ["mode", "url", "response_format", "sse", "exec"]],
@@ -939,7 +951,7 @@ export function loadRerun(path: string, results: PyDict, runDir: string, baselin
     const id = isDict(row) ? get(row, "case_id") : null;
     if (isDict(row) && typeof id === "string") rows.set(id, row);
   }
-  return { run: runId, dir: path, rows, hashes: caseHashes(path, rerun) };
+  return { run: runId, dir: path, rows, hashes: caseHashes(path, rerun), envRefs: envRefsOf(ours) };
 }
 
 /** What became of each gating failure that closes the gate: whether a re-run may check it, and what the re-run said.
@@ -1018,8 +1030,9 @@ export class Settled {
     return said;
   }
 
+  /** The keys past `offered` are there only with a re-run. */
   facts(): PyDict<unknown> {
-    return new PyDict<unknown>([
+    const facts = new PyDict<unknown>([
       ["run", this.rerun === null ? null : this.rerun.run],
       ["candidates", this.candidates],
       ["excused", this.excused],
@@ -1027,6 +1040,9 @@ export class Settled {
       ["not_retried", this.notRetried],
       ["offered", false],
     ]);
+    if (this.rerun === null) return facts;
+    facts.set("env_not_compared", this.rerun.envRefs);
+    return facts;
   }
 }
 
@@ -1458,6 +1474,14 @@ function rerunLines(facts: PyDict<unknown>): string[] {
   ];
   if (list("excused").length > 0) {
     lines.push("  failed in this run, passed in the re-run, not gating: " + capped(list("excused"), LISTED_SHOWN).join("; "));
+    const refs = list("env_not_compared");
+    if (refs.length > 0) {
+      // The one thing "made the same way" cannot vouch for, said where it could have mattered.
+      lines.push(
+        `  not compared: what ${refs.map((name) => "${" + name + "}").join(", ")} held -- manifest.yaml records the ` +
+          "adapter's URL or command as written, so a re-run the environment sent to another endpoint is not seen",
+      );
+    }
   }
   return lines;
 }
@@ -1681,7 +1705,10 @@ export function main(argv: string[]): number {
       "must_not_contain failure, an attack case, a case edited or " +
       "missing there, or with fewer trials than here. Exit 2 when " +
       "the re-run is older, unfinished, or made another way (app " +
-      "commit, adapter, layers, scoring). The failure stays in " +
+      "commit, adapter, layers, scoring). The URL is compared as " +
+      "adapter.yaml writes it: where a ${NAME} in it pointed is " +
+      "not recorded, so another endpoint reached through the " +
+      "environment is not seen. The failure stays in " +
       "the counts and is named",
   });
   ap.addArgument("--rerun-list", {
