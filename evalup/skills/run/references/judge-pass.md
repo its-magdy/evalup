@@ -20,6 +20,14 @@ run skill: one plain command per call, the script path written out.
 
 ## Steps
 
+**Refused: "no judge may see these answers"** (`plan` or `record`, exit 2).
+The app is live, or its `environment.kind` is unknown, and nobody allowed a
+judge to read its answers. End the pass there: launch no judge or stand-in
+another way, and grade nothing yourself. The run and its gate stand. Say in
+the report that the rubric cases are unjudged and why, and that
+`data.judge_may_see_production_data` is the app owner's decision. Never set
+it, or change `environment.kind`, yourself to get past this.
+
 1. **Plan.** `evalup judge-run plan reports/<run-id> --rubrics <work-dir>/rubrics.json`
    (`convert_suite.ts --split-dir` wrote that file in §1). **It skips every
    case with a `fail` layer row** (reason `already failing (<layer>: fail);

@@ -32,6 +32,7 @@ import {
   RUN_ID_RE,
   addVersionFlag,
   die,
+  judgeRecordRefusal,
   judgeKey,
   loadJson,
   loadsStrict,
@@ -398,6 +399,31 @@ function loadRun(runDir: string): Dict {
     die(`bad input: ${runDir}: no manifest.yaml (is this a run ` + "directory evalup run-cases wrote?)");
   }
   return manifest;
+}
+
+/** Refuse a run whose answers may be production data no judge was allowed to see (#316), before anything is written
+ * or printed. The run records both settings; one it does not record counts as not allowed. In a packet pass each
+ * conversation must allow it too, since `converse` names its own adapter. */
+function refuseProductionData(runDir: string, manifest: Dict, packets: boolean): void {
+  const root = osPath.join(runDir, PACKETS_DIR);
+  const names = packets && osPath.isdir(root) ? sortedStrs(listdir(root)).filter((n) => !unsafeCaseId(n)) : [];
+  const check = (what: string, doc: Dict | null, again: string): void => {
+    const why = doc === null ? "its transcript.json is missing, so what its app ran on is unknown" : judgeRecordRefusal(doc);
+    if (why === null) return;
+    const todo = doc?.has("judge_may_see_production_data")
+      ? "To have answers like these judged, the app's owner sets data.judge_may_see_production_data: true in adapter.yaml, or " +
+        "environment.kind to mocked or seeded-staging where that is what the app is, approves the adapter again and " +
+        "starts a new run"
+      : `To have answers like these judged, ${again} with this evalup, which records both settings. A judge may read them ` +
+        "where environment.kind is mocked or seeded-staging, or where the app's owner sets " +
+        "data.judge_may_see_production_data: true in adapter.yaml and approves the adapter again";
+    die(`refused: no judge may see these answers. For ${what}, ${why}. Nothing was written, and the run's own scores stand. ${todo}`);
+  };
+  check("this run's manifest.yaml", manifest, "start a new run");
+  for (const n of names) {
+    check(`conversation ${n}`, readOptional(osPath.join(runDir, "simulations", "session", n, "simulation", "transcript.json")),
+      "converse again in a new run");
+  }
 }
 
 /** load_plan */
@@ -802,6 +828,7 @@ function cmdPlan(a: Args): void {
     die("--rubrics is required (it is optional only with --packets)");
   }
   const jdir = judgeDir(runDir);
+  refuseProductionData(runDir, manifest, a.packets);
   ignoreOldRun(runDir, manifest); // the replies and judged.json quote the app (#316)
   const planPath = osPath.join(jdir, "plan.json");
   const replies = osPath.join(jdir, "replies");
@@ -1942,6 +1969,7 @@ function cmdRecord(a: Args): void {
   const runDir = osPath.abspath(a.run_dir);
   const plan = loadPlan(runDir);
   const jdir = judgeDir(runDir);
+  refuseProductionData(runDir, loadRun(runDir), a.packets); // its `next` says to launch the cases
   if (truthy(a.case) === truthy(a.self_test)) {
     die("record takes exactly one of --case ID or --self-test " + "RUBRIC:good|bad");
   }

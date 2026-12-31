@@ -155,7 +155,7 @@ function makeAdapter(baseUrl: string): Obj {
       '"response_body": "{\\"message\\": \\"<answer>\\"}", ' +
       '"auth": {"type": "headers", "headers": {"X-User-Id": "${EVAL_USER_ID}"}}, "timeout_s": 5, ' +
       '"max_concurrency": 1}, "traces": {"source": "view-only", "convention": "gen_ai", "correlation": "none"}, ' +
-      '"environment": {"kind": "live-readonly", "safe_to_attack": false}, "tools": [], ' +
+      '"environment": {"kind": "mocked", "safe_to_attack": false}, "tools": [], ' +
       '"data": {"may_contain_pii": false}}',
   );
   (at(a, "invocation") as Obj).set("base_url", baseUrl);

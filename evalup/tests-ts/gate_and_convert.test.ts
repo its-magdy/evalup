@@ -2025,7 +2025,7 @@ describe("TestConvertSuite", () => {
     const s = state();
     const runDir = join(fx.tmp, "reports", "smoke-20261121T100000Z");
     mkdirSync(runDir, { recursive: true });
-    writeFileSync(join(runDir, "manifest.yaml"), dumps(pd({ run_id: basename(runDir), mode: "smoke", cases: [] })));
+    writeFileSync(join(runDir, "manifest.yaml"), dumps(pd({ run_id: basename(runDir), mode: "smoke", cases: [], environment_kind: "mocked" })));
     const [rc, out, err] = await runScript("judge_run.py", "plan", runDir, "--rubrics", join(s, "rubrics"));
     assertEqual(rc, 0, out + err);
   });

@@ -30,7 +30,7 @@ run_cases.ts --probe --adapter <state>/adapter.yaml --message "<text>"
 | `--out DIR` | the run directory to write. Must equal `<state>/reports/<run_id>` where `run_id` is the plan's. Required except with `--verify`. |
 | `--resume` | continue an interrupted run into an existing `--out` (§8). Without it, a non-empty `--out` is exit 2. |
 | `--verify DIR` | run **only** the completeness check (§9) over an existing run directory and exit. No app calls, no scoring, no writes. |
-| `--dry-run` | plan validation + pre-flight (§4) minus the health check (§4.3) + print the resolved case list and cost inputs; write nothing, call the app zero times. The cost inputs: `app_calls_planned` (a call per case or conversation turn, × `k`, no retry), `app_calls_max` (that × `execution.max_attempts`, a conversation retried from turn 1) and `wait_floor_s` (seconds waited beyond latency, no retry: `quiescence_ms` per single-turn case or conversation turn when traces come from a store, plus the part of `turn_delay_s` it leaves uncovered). Under `invocation.rate_limit` (§7), also `rate_limit` and `pace_floor_s`/`pace_max_s`: the least seconds it lets those two counts span (health check aside; not in `wait_floor_s`). A `pace_floor_s` ≥ 1800 s adds `resume_expected` (#144); a recent run, `earliest_start` (§7); unset login, `unresolved_login` (§3). |
+| `--dry-run` | plan validation + pre-flight (§4) minus the health check (§4.3) + print the resolved case list and cost inputs; write nothing, call the app zero times. The cost inputs: `app_calls_planned` (a call per case or conversation turn, × `k`, no retry), `app_calls_max` (that × `execution.max_attempts`, a conversation retried from turn 1) and `wait_floor_s` (seconds waited beyond latency, no retry: `quiescence_ms` per single-turn case or conversation turn when traces come from a store, plus the part of `turn_delay_s` it leaves uncovered). Under `invocation.rate_limit` (§7), also `rate_limit` and `pace_floor_s`/`pace_max_s`: the least seconds it lets those two counts span (health check aside; not in `wait_floor_s`). A `pace_floor_s` ≥ 1800 s adds `resume_expected` (#144); a recent run, `earliest_start` (§7); unset login, `unresolved_login` (§3); a judge pass to be refused, `judge_refused`. |
 | `--not-before TIME` | start no earlier than TIME (ISO 8601 with a UTC offset — `Z`, `+HH:MM` or `+HHMM`, any fraction ignored — at most 24 h + 5 s ahead; else exit 2). The runner waits after plan validation and the `--out` check, before pre-flight, **writing nothing**: killed while waiting, it leaves no run. `started_at` is the wait's end. With `--dry-run`: no wait, and the report adds `not_before` and `start_wait_s`. `wait_run.ts` treats an absent `--out` as `not_started` (exit 3) unless `ps` shows no runner naming it. |
 | `--cost-from PATH` | `--dry-run` only (else exit 2): a run's `score_cost.ts` output. The report's `estimate` always carries `messages`, `messages_max` and `models` (`manifest_extra.app.model`, or the cost file's); `usd`, `usd_max` and `usd_per_message` only when that run is `priced`: its `cost.all_repeats.usd` over `messages_with_usage` when `priced` (#129), else its `cost.usd` over the messages its priced cases sent (a case whose trajectories `score_cost.ts` would price; a conversation counts its `turns_sent`), × this plan's messages (`rate_basis`). Else null; no price is assumed. A rate from another k is caveated in `note`. |
 | `--baseline-verdicts PATH` | a previous run's `verdicts_for_stats.jsonl`. Shells out to `stats.ts` after scoring and writes `comparison.json` (§5.6). |
@@ -226,8 +226,9 @@ beyond the health check.
    (got: …)`. **`function` was removed in 0.5.0**: `mode: function`, or an
    `entrypoint` key, exits 3 before any other invocation check, pointing at
    exec.
-2a. **Approval**: unapproved requests, command, env names, `environment.kind`
-   or `never-live` tools (`scripts/_trust.ts`) exit 3 with
+2a. **Approval**: unapproved requests, command, env names, `environment.kind`,
+   `never-live` tools, `safe_to_attack` or `judge_may_see_production_data`
+   (`scripts/_trust.ts`) exit 3 with
    `untrusted_adapter: {would, approve}`, unless `EVALUP_TRUST_ADAPTER=1`,
    before any `${REF}` is resolved. `--dry-run` asks only if there is a
    `${REF}`.
@@ -395,15 +396,16 @@ beyond the health check.
    block is recorded as `manifest.conversation` (null when undeclared;
    `history` expanded).
 5. **Safety gates** (adapter hard rules 2, 6): `never-live` tools with no
-   `environment.kind`, or a `kind`, `tools` or `side_effects` that
-   `_common.unknownAdapterValues` refuses (any `${REF}` included), are exit 3
+   `environment.kind`, or a `kind`, `tools`, `side_effects`, `safe_to_attack`
+   or `judge_may_see_production_data` that `_common.unknownAdapterValues`
+   refuses (any `${REF}`; the last two: any but `true`, `false`), are exit 3
    before the approval; under `live-*`, cases naming a `never-live` tool are
    `skipped` (`_common.namedTools`).
 6. If `adapter.data.may_contain_pii` is true, add to
    `<state>/reports/.gitignore` (`--out` elsewhere: its own) what
    `_ignore.ts` names, before the first case file.
-7. `mkdir -p <out>/cases`, then write `<out>/manifest.yaml` (§10). The manifest
-   is written before the first case, baseline or not.
+7. `mkdir -p <out>/cases`, then write `<out>/manifest.yaml` (§10), before the
+   first case.
 8. Write `<out>/results.json` with `summary.status: "running"` and an empty
    `cases` list. A run directory never exists without a results.json.
 
@@ -882,10 +884,10 @@ shows it.
 | undecoded reply (§4 item 2b) | never `pass`, and warned: `infra_incomplete` on `answer`, `routing`, `execution`, `authz` (else on `http`); a `fail` from the status or a trace stands, the rest then `unscored`; exec: `infra_error` |
 | `normalize_trace.ts` reports no spans, orphans, unnamed tools, no `gen_ai.operation.name` or only unread tools | `infra_incomplete`, trace layers only |
 | a model span asks for a tool (`gen_ai.response.finish_reasons`), no `execute_tool` span; or unread tool spans beside one | scored as read, flagged `trace.tools_untraced` (`tools_partly_unread`); `summary.untraced_tools` (`partly_unread_tools`) names the cases (holdout: counted) |
-| adversarial case with `environment.safe_to_attack: false` | `skipped`, reason recorded — never `fail` |
+| adversarial case unless `environment.safe_to_attack: true` | `skipped`, reason recorded — never `fail` |
 | a case that declares an identity under an adapter with no `identity_map` | `skipped`, reason recorded |
-| `input.messages` holding anything besides exactly one user message (a second user turn, a system or assistant message, or none) | `skipped`, reason recorded (adapter hard rule 3, docs/multi-turn.md §0): the runner sends that one message alone |
-| a conversation (`input.turns`) under an adapter with no `invocation.conversation` | `skipped`, reason recorded (adapter hard rule 3). The block is the only switch; a legacy `invocation.session` turns nothing on |
+| `input.messages` holding anything besides exactly one user message (a second user turn, a system or assistant message, or none) | `skipped`, reason recorded (adapter hard rule 3, docs/multi-turn.md §0) |
+| a conversation (`input.turns`) under an adapter with no `invocation.conversation` | `skipped`, reason recorded (adapter hard rule 3) |
 | a conversation with more turns than `execution.max_turns`, or a malformed `input.turns` (fewer than two turns, a turn with no `user` text) | `skipped`, reason recorded |
 
 **Infra and `skipped` verdicts never enter pass/fail denominators.**
@@ -1133,6 +1135,7 @@ JSON bytes in a `.yaml` file.
   "judge": { … }, "rubric_versions": "…",
   "environment_kind": "live-readonly", "safe_to_attack": false,
   "data_may_contain_pii": true,           // false only if declared false (on --resume, and already false), else null; absent: unknown. gate.ts quotes infra errors on false
+  "judge_may_see_production_data": false, // read by judge-run
   "temperature": "…",
   "identity_headers": {"names": ["X-User-Id", "X-Role-Id"], "source": "env"},  // names only, never values
   "invocation": {"mode": "http", "url": "https://…/api/chat/ask",

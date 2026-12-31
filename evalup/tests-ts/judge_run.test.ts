@@ -601,6 +601,78 @@ describe("TestStaleness", () => {
   });
 });
 
+// #316: data.judge_may_see_production_data, as the run's manifest records it.
+describe("a run on production data", () => {
+  const fx = judgeFixture();
+  const files = (): string[] => (readdirSync(fx.runDir, { recursive: true }) as string[]).sort();
+  const settings: unknown[] = [undefined, false, null, "true", "false", 1, true];
+  const manifest = (kind: unknown, setting: unknown): void => {
+    for (const [k, v] of [["environment_kind", kind], ["judge_may_see_production_data", setting]] as const) {
+      if (v === undefined) fx.manifest.delete(k);
+      else fx.manifest.set(k, v);
+    }
+    fx.writeRun();
+  };
+
+  test("no judge gets an assignment unless the run records true", async () => {
+    fx.case("c-1");
+    // A kind recorded by an older evalup can be anything, a variable's value included, and is not repeated.
+    for (const kind of ["live-readonly", "live", "live-Vault9", "Vault9", "Mocked", null, undefined]) {
+      for (const setting of settings) {
+        rmSync(join(fx.runDir, "judge"), { recursive: true, force: true });
+        manifest(kind, setting);
+        fx.manifest.set("data_may_contain_pii", true); // a plan would write .gitignore too
+        fx.writeRun();
+        const before = files();
+        for (const flags of [[], ["--include-failed"], ["--restart"], ["--resume"]]) {
+          if (setting === true) break;
+          const out = await fx.plan(flags, { ok: false });
+          const said = dumps(out);
+          assertEqual([...(out as Dict).keys()], ["error"], `${dumps(kind ?? null)} ${dumps(setting ?? null)}`);
+          for (const part of ["no judge may see these answers", "data.judge_may_see_production_data: true", "approves the adapter again", "new run"]) assertIn(part, said);
+          assertNotIn("Vault9", said);
+          // What an older evalup did not write down is not claimed to be off or unset.
+          assertEqual(said.includes("an older evalup made it"), setting === undefined);
+          assertEqual(said.includes("is not true"), setting !== undefined);
+          assertEqual(said.includes("environment.kind is not set"), kind === null || (kind === undefined && setting !== undefined));
+          assertEqual(files(), before);
+        }
+        if (setting === true) assertEqual((at(await fx.plan(), "pending") as Dict[]).length, 3);
+      }
+    }
+  }, 120_000);
+
+  test("mocked and seeded-staging are judged as before, whatever the setting says", async () => {
+    fx.case("c-1");
+    const seen = new Set<string>();
+    for (const kind of ["mocked", "seeded-staging"]) {
+      for (const setting of settings) {
+        manifest(kind, setting);
+        const out = await fx.plan(["--restart"]);
+        seen.add(dumps(pd([at(out, "summary"), (at(out, "pending") as Dict[]).map((p) => [at(p, "kind"), at(p, "side") ?? null])])));
+      }
+    }
+    assertEqual(seen.size, 1);
+    await fx.selfTest();
+    await fx.record("c-1", fx.reply("c-1"));
+    assertEqual(at(fx.judgedCase(await fx.merge(), "c-1"), "verdict"), "pass");
+  }, 120_000);
+
+  test("a pass planned before the refusal is neither resumed nor recorded, and its replies stay", async () => {
+    fx.case("c-1");
+    await fx.plan();
+    await fx.selfTest();
+    manifest("live-readonly", undefined);
+    const before = files();
+    const [rc, out] = await fx.record("c-1", fx.reply("c-1"), { ok: false });
+    assertEqual(rc, 2);
+    assertIn("no judge may see these answers", at(out, "error"));
+    await fx.plan(["--resume"], { ok: false });
+    await fx.plan(["--restart"], { ok: false });
+    assertEqual(files().filter((f) => !f.startsWith("judge/inbox/")), before.filter((f) => !f.startsWith("judge/inbox/")));
+  });
+});
+
 // SS9: a judge canary judged `fail` voids its rubric's verdicts.
 describe("TestCanary", () => {
   const fx = judgeFixture();

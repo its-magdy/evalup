@@ -529,6 +529,27 @@ describe("TestAdapterCrossCheck", () => {
     assertNotIn("attack_category_will_skip", fx.codes(out));
   });
 
+  test("a judge that will be refused is said when a rubric is pinned, and never fails --strict (#316)", async () => {
+    const rubric = goodCase("c-judged", { expect: { answer: { must_contain: ["ok"], rubric: "grounded-answer-v1" } } });
+    const sealed = goodCase("c-sealed", { split: ["holdout"], expect: { answer: { must_contain: ["ok"], rubric: "grounded-answer-v1" } } });
+    const warned = async (cases: Dict[], environment: unknown, data: unknown, ...flags: string[]): Promise<Dict | null> => {
+      const [, out] = await fx.validate(cases, ...adapter({ schema_version: 1, invocation: {}, environment, data }), ...flags);
+      return (at(out, "findings") as Dict[]).find((f) => at(f, "code") === "judge_will_be_refused") ?? null;
+    };
+    for (const environment of [{ kind: "live-readonly" }, { kind: "live" }, {}]) {
+      for (const data of [{}, { judge_may_see_production_data: false }, { judge_may_see_production_data: null }]) {
+        for (const flags of [[], ["--strict"]]) {
+          const finding = await warned([rubric, goodCase()], environment, data, ...flags);
+          assertEqual(at(finding, "severity"), "WARN");
+          assertIn("1 case(s) pin a rubric", msgOf(finding as Parameters<typeof msgOf>[0]));
+        }
+      }
+      assertEqual(await warned([rubric], environment, { judge_may_see_production_data: true }), null);
+      assertEqual(await warned([goodCase(), sealed], environment, {}), null);
+    }
+    for (const kind of ["mocked", "seeded-staging"]) assertEqual(await warned([rubric], { kind }, {}), null);
+  });
+
   test("test_the_combined_document_is_an_adapter", async () => {
     // #125: convert_suite's combined document passed to --adapter is read through its `adapter` key, as --profile
     // reads `profile`; linted whole, it warned schema_version_missing and attack_category_will_skip, both falsely.

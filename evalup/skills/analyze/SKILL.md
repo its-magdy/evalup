@@ -298,6 +298,10 @@ short sessions until the numbers hold, so optimize for low friction per case.
 Run rubric-format.md's two passes: discovery, ~30 cases, then a stratified
 validation pass of ~100–200. Take every number from there — TPR and TNR and
 Cohen's κ, never raw accuracy, ≥90% on a slice the judge prompt never saw.
+**First, may a judge read this run?** Unless its `manifest.yaml` has
+`environment_kind` `mocked` or `seeded-staging`, or
+`judge_may_see_production_data: true`, launch no judge on it, stand-ins
+included: say that the app's owner decides that setting, and stop.
 Launch the `judge` agent (`evalup:judge` when installed; with no such type,
 the stand-in in `${CLAUDE_PLUGIN_ROOT}/skills/run/references/judge-pass.md`
 step 2) with profile.yaml's

@@ -6,10 +6,10 @@
 //
 // What is approved is a line of text, `reach`: each request or the command, the directory, the names of the
 // environment variables that leave, what never-live protection reads (environment.kind and the never-live tools,
-// #398), the state location. The same line is what the runner compares, what the refusal prints, and what
-// `evalup-trust` must be given word for word, so the permission prompt a person answers in Claude Code shows the
-// thing itself. It covers the command line, not the files the command runs: those are the project's
-// own code.
+// #398), whether attack cases are sent (#406) and a judge may see production data (#316), the state location. The same
+// line is what the runner compares, what the refusal prints, and what `evalup-trust` must be given word for word, so
+// the permission prompt a person answers in Claude Code shows the thing itself. It covers the command line, not the
+// files the command runs: those are the project's own code.
 //
 // `evalup-trust` (bin/evalup-trust, _trust_cli.ts) is its own command so that the skills' `Bash(evalup *)` does not
 // match it, and is not a subcommand of evalup for the same reason. hooks/ask-trust.sh also answers "ask" for it, for
@@ -52,9 +52,10 @@ function dict(node: unknown): Dict {
 
 const UNNAMED = "(with no name)"; // no name reads so: `show` would quote it
 
-/** The parts that say what never-live protection reads: environment.kind and the never-live tools, always both, so an
- * approval from before the line said them matches no adapter. An entry with no name counts, though a run
- * refuses it, as it does a ${REF} here (_common.unknownAdapterValues). */
+/** The parts that say what the safety settings let through: environment.kind, the never-live tools, attack cases and
+ * production data to a judge, always all four, so an approval from before the line said one matches no adapter. An
+ * entry with no name counts, though a run refuses it, as it does a ${REF} here and a flag that is not true or false
+ * (_common.unknownAdapterValues): such a flag never reads as off. */
 function protection(adapter: Dict): string[] {
   const kind = get(dict(get(adapter, "environment")), "kind");
   const catalog = get(adapter, "tools");
@@ -71,10 +72,13 @@ function protection(adapter: Dict): string[] {
     if (get(tool as Dict, "side_effects") !== "never-live") continue;
     for (const name of shown(get(tool as Dict, "name"))) listedNames.add(name);
   }
+  const off = (block: string, key: string): boolean => [null, false].includes(get(dict(get(adapter, block)), key) as boolean | null);
   const listed = sortedStrs(listedNames).filter((n) => n !== UNNAMED).concat(listedNames.has(UNNAMED) ? [UNNAMED] : []);
   return [
     `environment.kind ${kind === null ? "is not set" : isStr(kind) ? show(kind) : "is not text"}`,
     listed.length > 0 ? `never-live tools ${listed.join(" ")}` : "no never-live tools",
+    `attack cases ${off("environment", "safe_to_attack") ? "skipped" : "allowed"}`,
+    `judge ${off("data", "judge_may_see_production_data") ? "may not" : "may"} see production data`,
   ];
 }
 

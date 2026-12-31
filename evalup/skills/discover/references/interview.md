@@ -19,6 +19,11 @@ the answers under `confirmed_by_human:` in profile.yaml:
   never a default you pick: while it is false every `adversarial-refusal` case
   is skipped (runner-contract §7). Name the environment's `kind` and the tools'
   side effects when you ask.
+- Only when `environment.kind` is `live-*` or unknown: may a Claude judge read
+  this app's answers, which can hold real people's data →
+  `data.judge_may_see_production_data` in adapter.yaml. The owner's decision
+  too, never a default you pick: while it is false, `evalup judge-run` judges
+  no run of this app, and rubric cases stay unjudged.
 
 ## Business rules: confirming, outside sources, the local quote file
 

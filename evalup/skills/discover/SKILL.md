@@ -263,11 +263,10 @@ boundaries stable, or still changing week to week?
 - Real traffic exists → also enable analyze's trace-mining paths.
 
 ### 7. Interview the human
-Not in lean mode. Code says what the app does; only humans know what it
-should do. Ask the five questions in
+Not in lean mode. Ask the questions in
 [references/interview.md](references/interview.md) — boundaries, business
-rules, good answers, the domain arbiter, `safe_to_attack` — and record the
-answers where it says.
+rules, good answers, the domain arbiter, `safe_to_attack`, a judge on
+production data — and record the answers where it says.
 
 ### 8. Report findings
 `findings.md`: design gaps (no OOS route, overlapping route targets, vague tool

@@ -12,7 +12,8 @@ import { RunnerExit, adapterEnvNames, loadProbeAdapter, utcNowStamp } from "./ru
 
 const DESCRIPTION = [
   "Approve what a project's adapter.yaml does when evalup runs it: the command it starts or the URLs it calls, the",
-  "environment variables it passes on, and what never-live protection reads: environment.kind and the never-live tools.",
+  "environment variables it passes on, environment.kind and the never-live tools, whether attack cases are sent, and",
+  "whether a judge may see production data.",
   "evalup runs or sends nothing for an adapter that is not approved, or where any of these changed since. Approvals are",
   "kept in your own configuration, never in the project.",
   "",

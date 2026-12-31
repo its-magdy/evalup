@@ -33,6 +33,7 @@ import {
   namedTools,
   neverLiveTools,
   isLiveKind,
+  judgeDataRefusal,
   nfc,
   overlayExpect,
   replaySha256,
@@ -1848,8 +1849,8 @@ export function checkAdapter(rep: Report, cases: readonly Dict[], records: reado
           .map((v) => nfc(v))
       : [],
   );
-  // Truthiness, exactly as run_cases.skip_reason reads it.
-  const safeToAttack = truthy(get(mapping(get(adapter, "environment")), "safe_to_attack"));
+  // As run_cases.skip_reason reads it: only true is on, and any other value but false is an error (unknown_value).
+  const safeToAttack = get(mapping(get(adapter, "environment")), "safe_to_attack") === true;
   const conversation = get(invocation, "conversation");
   const agUi =
     pyEq(get(invocation, "response_format"), "sse") && pyEq(get(mapping(get(invocation, "sse")), "protocol"), "ag-ui");
@@ -1866,6 +1867,14 @@ export function checkAdapter(rep: Report, cases: readonly Dict[], records: reado
   const noKind = environmentKindMissing(adapter);
   if (noKind !== null) rep.error(null, "environment_kind_missing", `${noKind}. Every run is refused until then`);
   const live = isLiveKind(environmentKind);
+  const noJudge = judgeDataRefusal(environmentKind, get(mapping(get(adapter, "data")), "judge_may_see_production_data"));
+  const judged = cases.filter((c) => !isSealed(c) && isNonemptyStr(get(mapping(get(mapping(get(c, "expect")), "answer")), "rubric"))).length;
+  if (noJudge !== null && judged > 0) {
+    // advise: the run and its gate are right without a judge, so a --strict CI job must not fail on it.
+    rep.advise(null, "judge_will_be_refused",
+      `${judged} case(s) pin a rubric, and evalup judge-run will refuse to judge them: ${noJudge}. That setting is the ` +
+        "app owner's decision: ask them, and say these cases stay unjudged until they set it");
+  }
   const listed = adapterTools(adapter);
   const neverLiveLoose = new Map<string, string[]>();
   for (const tool of sortedStrs(neverLive)) {

@@ -289,15 +289,49 @@ says when a release bumps it.
     `adapter.yaml` when `convert-suite` runs, so copy the one you want there. A
     run already started with a refused value cannot be resumed: start a new one.
   - A refusal changes no verdict, so this one alone would need no re-pin.
-- **Every adapter must be approved once more after the upgrade** (#398). The
-  text you approve now also names `environment.kind` and the `never-live`
-  tools, or says there are none. Until you approve it, `run-cases`, its
-  `--probe` and `converse` stop with exit 3 and print the command to run, as
-  for a new adapter. **CI and headless runs with `EVALUP_TRUST_ADAPTER=1` are
+- **`environment.safe_to_attack` and `data.judge_may_see_production_data` take
+  only `true` or `false`** (#406, #316). The text `"false"`, in quotes, counted
+  as on, so attack cases reached the app. Any text, number, list or `${REF}`
+  is now refused (exit 3, nothing sent) by `run-cases`, `converse` and
+  `sim-replay plan`, and is an error, `unknown_value`, in `validate-cases`.
+  Not set, or `null`, is `false`. The message names the setting and the type
+  it found, never the value.
+  - **Who has to act**: an adapter that quotes either value or takes it from a
+    variable. Write `true` or `false`; two environments are two files.
+- **A judge no longer reads production answers unless you allow it** (#316).
+  `data.judge_may_see_production_data` was in the adapter contract and nothing
+  read it. The run now records it in `manifest.yaml`, and when
+  `environment.kind` is `live-*` or not set, `judge-run plan` (`--resume`,
+  `--restart` and `--packets` too) and `record` exit 2 and write nothing
+  unless it is `true`. `mocked` and `seeded-staging` are judged as before.
+  - **Who has to act**: anyone who runs the judge pass on a live app, or on an
+    adapter with no `environment.kind`. The app's owner sets it to `true`,
+    approves the adapter and starts a new run; or writes the kind, when the
+    app is a mock or a test copy. A run made by an earlier release did not
+    record the setting: under those kinds it cannot be judged, run it again.
+    A simulated conversation from an earlier release cannot be judged either,
+    whatever the kind.
+  - Runs, gates and baselines are not affected: no judged verdict is in them.
+  - You are told first: `validate-cases` warns (`judge_will_be_refused`, never
+    an error under `--strict`), `--dry-run` and `sim-run begin` report
+    `judge_refused`, and a run notes it when it starts; only when a case that
+    could be judged pins a rubric. `converse start` notes it on stderr, before
+    it sends, for a conversation in a run that `sim-run begin` opened.
+  - **Not covered**: the simulated user, the trace-analyzer, a judge started
+    without `judge-run`, your own session reading a run's files, and real
+    data copied into a `seeded-staging` app, which evalup cannot see.
+- **Every adapter must be approved once more after the upgrade** (#398, #406,
+  #316). The text you approve now also names `environment.kind` and the
+  `never-live` tools, or says there are none, and says whether attack cases
+  are sent and whether a judge may see production data. Until you approve it,
+  `run-cases`, its `--probe` and `converse` stop with exit 3 and print the
+  command to run, as for a new adapter. **CI and headless runs with `EVALUP_TRUST_ADAPTER=1` are
   unaffected.** No verdict changes, so no baseline needs a re-pin.
   - Before, changing `live-readonly` to `mocked`, or a tool from `never-live`
     to `safe-live`, in an approved adapter turned the protection off and
     evalup did not ask again. Now it asks, and sends nothing until you answer.
+    The same goes for turning on `safe_to_attack`, after which attack cases
+    were sent.
     Adding, removing or renaming a `never-live` tool asks too. Reordering
     tools, or editing one that is not `never-live`, does not.
   - At a terminal, `evalup-trust` no longer breaks a quoted value that holds

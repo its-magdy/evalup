@@ -123,7 +123,7 @@ export function judgeFixture(): JudgeFixture {
       manifest = pd({
         run_id: basename(runDir), mode: "regression", selecting_split: "full", scoring_version: 1,
         harness_version: "0.1.0", dataset_version: 1, app: { model: { executor: "gpt-4o" } },
-        judge: { model: "opus" }, cases: null,
+        judge: { model: "opus" }, cases: null, environment_kind: "mocked",
       });
       manifest.set("cases", cases);
       rubrics = [rubricEntry()];

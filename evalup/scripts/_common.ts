@@ -722,6 +722,14 @@ export function unknownAdapterValues(adapter: PyDict<JsonValue>): string[] {
   if (kind !== null) {
     check("adapter.environment.kind", kind, (text) => !holdsRef(text) && (TEST_KINDS.includes(text) || isLiveKind(text)), KINDS);
   }
+  // Any other value reads as on or off depending on who asks: the text "false" is truthy. Never quoted.
+  for (const [block, key] of [["environment", "safe_to_attack"], ["data", "judge_may_see_production_data"]] as const) {
+    const at = get(adapter, block);
+    const flag = isDict(at) ? get(at, key) : null;
+    if (flag !== null && typeof flag !== "boolean") {
+      problems.push(`adapter.${block}.${key} must be true or false, written without quotes or a \${REF}; got ${pyTypeName(flag)}`);
+    }
+  }
   const tools = get(adapter, "tools") ?? [];
   if (!Array.isArray(tools)) {
     return [...problems, `adapter.tools must be a list of {name, side_effects} entries, got ${pyTypeName(tools)}`];
@@ -742,6 +750,27 @@ export function unknownAdapterValues(adapter: PyDict<JsonValue>): string[] {
       (text) => SIDE_EFFECTS.includes(text), "safe-live, needs-mock or never-live");
   });
   return problems;
+}
+
+/** Why no judge may read what this environment's app answered (#316), or null when one may. Anything but the two test
+ * kinds is production data, a kind that is missing or unknown included. `kind` is not quoted: a run recorded before
+ * #369 can hold a variable's value there. */
+export function judgeDataRefusal(kind: unknown, allowed: unknown, setting = "is not true"): string | null {
+  if (allowed === true || (typeof kind === "string" && TEST_KINDS.includes(kind))) return null;
+  const why = isLiveKind(kind) ? "environment.kind is live" : `environment.kind is ${kind === null ? "not set" : "not one evalup knows"}, which counts as live`;
+  return `${why}, so the app's answers may hold production data, and data.judge_may_see_production_data ${setting}`;
+}
+
+/** judgeDataRefusal on what a run's manifest or a conversation's transcript recorded. One made before evalup wrote these
+ * down is said to be that: "not set" and "not true" would claim to know what its adapter said. */
+export function judgeRecordRefusal(doc: PyDict<JsonValue>): string | null {
+  const kind = get(doc, "environment_kind");
+  if (doc.has("judge_may_see_production_data")) return judgeDataRefusal(kind, get(doc, "judge_may_see_production_data"));
+  if (doc.has("environment_kind")) {
+    return judgeDataRefusal(kind, false, "was not recorded: an older evalup made it, which did not write that setting down");
+  }
+  return "an older evalup made it, which did not write down environment.kind or data.judge_may_see_production_data, so " +
+    "its environment is unknown and the app's answers may hold production data";
 }
 
 /** The adapter's never-live tools as a message names them, or null when it has none. An entry with no name counts. */
