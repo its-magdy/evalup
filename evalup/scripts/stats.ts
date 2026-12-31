@@ -791,7 +791,8 @@ export function main(argv: string[]): number {
           "the bound (6 of 20 cases flipping at once: 12.5% per look, " +
           "21.9% over three); and the champion the noise pair " +
           "measured: after a keep, the floor describes the previous " +
-          "app, so later looks are not covered.",
+          "app, so later looks are not covered. It is this seal's bound " +
+          "alone: looks at earlier seals add to it.",
       );
     } else {
       out.set("multi_look_false_keep_bound", null);

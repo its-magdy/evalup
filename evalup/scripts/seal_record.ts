@@ -43,12 +43,17 @@ import {
   linkRefusal,
   loadsStrict,
   readManifest,
+  runManifest,
+  writeStderr,
   osErrorStr,
   osPath,
   printStdout,
   scoringAge,
 } from "./_common.ts";
 import { FlockError, LOCK_EX, flock, lockLibc } from "./_flock.ts";
+import { LOOKS_PER_SEAL, type SealedCase, earnsFreshLooks, howToRenew, readLedger, sameSeal as sameSealedCases, sealLooks, sealOfRun,
+  sealSha256, sealedCases, withLedgerLock } from "./_seal.ts";
+import { convert, suiteCases } from "./prelook_fix.ts";
 import {
   type JsonValue,
   PyDict,
@@ -60,7 +65,6 @@ import {
   isDict,
   isInt,
   items,
-  loads,
   pyEq,
   pyTypeName,
   values,
@@ -111,17 +115,53 @@ function versionsOf(d: PyDict): PyDict {
   return new PyDict<JsonValue>(VERSIONS.map((key) => [key, get(d, key)]));
 }
 
-/** Is this a run of a later seal than `record`'s (a grow or a reseal bumps dataset_version)? Then the record's own pair
- * is no use to it, and its own first noise run replaces the record. */
-function ofNextSeal(record: PyDict, dataset: JsonValue): boolean {
-  return isIntValue(dataset) && intLess(get(record, "dataset_version") as Int, dataset);
+/** A finished holdout run, as the record meets it. */
+interface Run {
+  id: string;
+  versions: PyDict;
+  cases: SealedCase[];
+  startedAt: JsonValue;
+  reports: string;
+}
+
+/** Are `cases` the sealed cases `record`'s runs saw? A training edit bumps dataset_version and leaves them alone (#319),
+ * so the version speaks only where one side does not list its cases. */
+export function sameCases(record: PyDict, reports: string, cases: SealedCase[], dataset: JsonValue): boolean {
+  const [own, theirs] = [get(record, "seal_sha256"), sealSha256(cases)];
+  if (typeof own === "string" && theirs !== null) return own === theirs;
+  const first = firstRun(record, reports);
+  const saw = first === null ? [] : sealOfRun(first);
+  return saw.length > 0 && cases.length > 0 ? sameSealedCases(saw, cases) : pyEq(get(record, "dataset_version"), dataset);
+}
+
+/** The manifest of the record's first noise run, or null. */
+function firstRun(record: PyDict, reports: string): PyDict | null {
+  const id = (get(record, "noise_runs") as JsonValue[])[0];
+  return typeof id === "string" && safeRunId(id) ? runManifest(osPath.join(reports, id)) : null;
+}
+
+/** Is this a run of a later seal than `record`'s: other sealed cases, at a later dataset_version, or begun later at the same
+ * one? Then the record's own pair is no use to it, and its own first noise run replaces the record. */
+function ofNextSeal(record: PyDict, run: Run): boolean {
+  const [was, is] = [get(record, "dataset_version") as Int, get(run.versions, "dataset_version")];
+  if (sameCases(record, run.reports, run.cases, is) || !isIntValue(is)) return false;
+  if (!pyEq(was, is)) return intLess(was, is);
+  const first = firstRun(record, run.reports);
+  const began = first === null ? null : get(first, "started_at");
+  return typeof began === "string" && typeof run.startedAt === "string" && began < run.startedAt;
+}
+
+/** The candidate looks this seal had: the record's, and those of a record it replaced with no archive between, whose
+ * looks stayed spent. */
+function candidateLooks(record: PyDict): number {
+  const earlier = get(record, "earlier_candidate_looks");
+  return (isIntValue(earlier) ? Number(earlier) : 0) + (get(record, "candidate_runs") as JsonValue[]).length;
 }
 
 /** Does `record` stand against a run of `versions`, one of another k or of an earlier seal? Only a later seal's run, or
  * any run at this scoring version beside an older one's record, starts a record of its own. */
-function standsAgainst(record: PyDict, versions: PyDict): boolean {
-  return scoringAge(record) === "current" && !sameSeal(record, versions) &&
-    !ofNextSeal(record, get(versions, "dataset_version"));
+function standsAgainst(record: PyDict, run: Run): boolean {
+  return scoringAge(record) === "current" && !sameSeal(record, run) && !ofNextSeal(record, run);
 }
 
 /** What a refusal says beside a `record` that stands: what it holds and what it takes. Never a plan guessed from one
@@ -129,8 +169,8 @@ function standsAgainst(record: PyDict, versions: PyDict): boolean {
 function sealFacts(record: PyDict): string {
   const noise = get(record, "noise_runs") as JsonValue[];
   return `The seal record holds champion ${pyRepr(get(record, "champion_run"))}, noise runs ${pyStr(noise)} and candidate runs ` +
-    `${pyStr(get(record, "candidate_runs"))}, and takes only finished runs of dataset_version ` +
-    `${pyStr(get(record, "dataset_version"))}, scoring_version ${pyStr(get(record, "scoring_version"))} and k = ` +
+    `${pyStr(get(record, "candidate_runs"))}, and takes only finished runs of the same sealed cases, ` +
+    `scoring_version ${pyStr(get(record, "scoring_version"))} and k = ` +
     `${pyStr(get(record, "k"))}: two noise runs, both of the unedited app, then each candidate's. ` +
     (pairWhole(record) ? "Its noise pair is whole. "
       : "Its noise pair is not whole: that comes first, with any edit reverted and the unedited app confirmed live. ") +
@@ -159,10 +199,10 @@ function withRecordLock<T>(reports: string, body: () => T): T {
   }
 }
 
-/** holdout_run: (run_id, versions, the record) of a finished holdout run at this evalup's scoring version, or die saying why.
+/** holdout_run: (the run, the record) of a finished holdout run at this evalup's scoring version, or die saying why.
  * Every write to the record starts here, so a run of another scoring version never reaches it, and nothing is
  * written over a newer evalup's record. */
-function holdoutRun(runDir: string, recordPath: string): [string, PyDict, PyDict | null] {
+function holdoutRun(runDir: string, recordPath: string): [Run, PyDict | null] {
   if (!osPath.isdir(runDir)) die(`bad input: ${runDir}: not a directory`);
   const manifestPath = osPath.join(runDir, "manifest.yaml");
   const resultsPath = osPath.join(runDir, "results.json");
@@ -217,7 +257,8 @@ function holdoutRun(runDir: string, recordPath: string): [string, PyDict, PyDict
     );
   }
   if (problems.length > 0) die("not recorded: " + problems.join(" | "));
-  return [runId as string, versionsOf(manifest), record];
+  return [{ id: runId as string, versions: versionsOf(manifest), cases: sealOfRun(manifest), startedAt: get(manifest, "started_at"),
+    reports: osPath.dirname(runDir) }, record];
 }
 
 /** read_record. */
@@ -381,15 +422,19 @@ export function requireOneSeal(reports: string, given: DecisionFiles): number {
       wrong.push(run);
       continue;
     }
-    const off = VERSIONS.filter((key) => !isIntValue(get(manifest, key)) || !pyEq(get(manifest, key), get(record, key)));
+    const cases = sealOfRun(manifest);
+    const same = isIntValue(get(manifest, "dataset_version")) && sameCases(record, reports, cases, get(manifest, "dataset_version"));
+    const off = VERSIONS.filter((key) => key === "dataset_version" ? !same && cases.length === 0
+      : !isIntValue(get(manifest, key)) || !pyEq(get(manifest, key), get(record, key)));
     for (const key of off) {
       problems.push(`${file} (${what}): ${key} ${pyRepr(get(manifest, key))}, the seal record's is ${pyRepr(get(record, key))}`);
     }
-    if (off.length > 0) wrong.push(run);
+    if (!same && cases.length > 0) problems.push(`${file} (${what}): its sealed cases are not the seal record's`);
+    if (off.length > 0 || !same) wrong.push(run);
   }
   if (problems.length === 0) {
     requireRecordedRuns(path, record, files, runs);
-    return (get(record, "candidate_runs") as JsonValue[]).length;
+    return candidateLooks(record);
   }
   die(`refused: these are not runs of one seal, so nothing was decided or saved -- ${problems.join(" | ")}. ` +
     (age === "newer" ? "The seal record is from a newer evalup than this one: update evalup, then try again."
@@ -433,13 +478,20 @@ function currentSealAdvice(path: string, record: PyDict, wrong: readonly string[
   if (wrong.some((run) => inList(run, own))) {
     return `The seal record names a run that cannot be used: move ${path} aside, then ${NEW_PAIR}`;
   }
-  return `${PASS_ITS_RUNS}. ${sealFacts(record)}. A run of a later dataset_version belongs to a new seal, which starts ` +
+  return `${PASS_ITS_RUNS}. ${sealFacts(record)}. A run of other sealed cases belongs to another seal, which starts ` +
     "with its own noise pair, of the unedited app, at its candidate's k.";
 }
 
 /** same_seal. */
-function sameSeal(doc: PyDict, versions: PyDict): boolean {
-  return VERSIONS.every((key) => pyEq(get(doc, key), get(versions, key)));
+function sameSeal(doc: PyDict, run: Run): boolean {
+  return (["scoring_version", "k"] as const).every((key) => pyEq(get(doc, key), get(run.versions, key))) &&
+    sameCases(doc, run.reports, run.cases, get(run.versions, "dataset_version"));
+}
+
+/** What sets a run apart from the record, in words. */
+function apart(doc: PyDict, run: Run): string {
+  return `this run's ${pyStr(run.versions)} differ from the record's ${pyStr(versionsOf(doc))}` +
+    (sameCases(doc, run.reports, run.cases, get(run.versions, "dataset_version")) ? "" : ", and so do its sealed cases");
 }
 
 /** pair_whole. */
@@ -454,15 +506,15 @@ function inList(x: unknown, xs: JsonValue): boolean {
 }
 
 /** require_this_seal. */
-function requireThisSeal(doc: PyDict | null, path: string, versions: PyDict, what: string): asserts doc is PyDict {
+function requireThisSeal(doc: PyDict | null, path: string, run: Run, what: string): asserts doc is PyDict {
+  const { versions } = run;
   if (doc === null) {
     die(`not recorded: ${path} does not exist -- record the noise pair (\`evalup seal-record noise\`), two runs of the ` +
       `unedited app at k = ${pyStr(get(versions, "k"))}, before a ${what}`);
   }
-  if (!sameSeal(doc, versions)) {
+  if (!sameSeal(doc, run)) {
     die(
-      `not recorded: this run's ${pyStr(versions)} differ from the record's ` +
-        `${pyStr(versionsOf(doc))}: ` + (standsAgainst(doc, versions) ? sealFacts(doc)
+      `not recorded: ${apart(doc, run)}: ` + (standsAgainst(doc, run) ? sealFacts(doc)
         : `it is another seal's record, so this seal's noise pair comes first, two runs of the unedited app at k = ${
           pyStr(get(versions, "k"))}`),
     );
@@ -478,14 +530,17 @@ function requireThisSeal(doc: PyDict | null, path: string, versions: PyDict, wha
 type Outcome = [PyDict, string[], boolean];
 
 /** cmd_noise. */
-function cmdNoise(record: PyDict | null, path: string, runId: string, versions: PyDict): Outcome {
+function cmdNoise(record: PyDict | null, path: string, run: Run): Outcome {
+  const { id: runId, versions } = run;
   let doc = record;
+  let earlier = 0;
   const notes: string[] = [];
-  if (doc !== null && standsAgainst(doc, versions)) {
-    die(`not recorded: this run's ${pyStr(versions)} differ from the record's ${pyStr(versionsOf(doc))}, and it is not a ` +
+  if (doc !== null && standsAgainst(doc, run)) {
+    die(`not recorded: ${apart(doc, run)}, and it is not a ` +
       `later seal's. ${sealFacts(doc)}. To drop that seal, move ${path} aside first`);
   }
-  if (doc !== null && !sameSeal(doc, versions)) {
+  if (doc !== null && !sameSeal(doc, run)) {
+    earlier = candidateLooks(doc);
     notes.push(
       `replaced the record of another seal ` +
         `(${pyStr(versionsOf(doc))}, noise runs ` +
@@ -496,9 +551,12 @@ function cmdNoise(record: PyDict | null, path: string, runId: string, versions: 
   if (doc === null) {
     doc = new PyDict<JsonValue>([["schema_version", SCHEMA_VERSION]]);
     for (const [key, value] of items(versions)) doc.set(key, value);
+    const seal = sealSha256(run.cases);
+    if (seal !== null) doc.set("seal_sha256", seal);
     doc.set("noise_runs", [runId]);
     doc.set("champion_run", runId);
     doc.set("candidate_runs", []);
+    if (earlier > 0) doc.set("earlier_candidate_looks", earlier);
   } else if (inList(runId, get(doc, "noise_runs"))) {
     notes.push(`${runId} is already a noise run: nothing changed`);
     return [doc, notes, false];
@@ -513,8 +571,9 @@ function cmdNoise(record: PyDict | null, path: string, runId: string, versions: 
 }
 
 /** cmd_candidate. */
-function cmdCandidate(doc: PyDict | null, path: string, runId: string, versions: PyDict): Outcome {
-  requireThisSeal(doc, path, versions, "candidate run");
+function cmdCandidate(doc: PyDict | null, path: string, run: Run): Outcome {
+  const runId = run.id;
+  requireThisSeal(doc, path, run, "candidate run");
   if (inList(runId, get(doc, "noise_runs"))) die(`not recorded: ${runId} is a noise run of this seal`);
   if (inList(runId, get(doc, "candidate_runs"))) {
     return [doc, [`${runId} is already a candidate run: nothing ` + "changed"], false];
@@ -524,8 +583,9 @@ function cmdCandidate(doc: PyDict | null, path: string, runId: string, versions:
 }
 
 /** cmd_keep. */
-function cmdKeep(doc: PyDict | null, path: string, runId: string, versions: PyDict): Outcome {
-  requireThisSeal(doc, path, versions, "keep");
+function cmdKeep(doc: PyDict | null, path: string, run: Run): Outcome {
+  const runId = run.id;
+  requireThisSeal(doc, path, run, "keep");
   if (!inList(runId, get(doc, "candidate_runs"))) {
     die(
       `not recorded: ${runId} is not a candidate run of this seal ` + "(`evalup seal-record candidate` it first)",
@@ -573,7 +633,7 @@ function cmdShow(reports: string): PyDict<unknown> {
     ["exists", true],
     ["seal", doc],
     ["pair_whole", pairWhole(doc)],
-    ["candidate_looks", (get(doc, "candidate_runs") as JsonValue[]).length],
+    ["candidate_looks", candidateLooks(doc)],
     ["missing_run_dirs", missing],
     ["scoring_version_current", pyEq(get(doc, "scoring_version"), SCORING_VERSION)],
   ]);
@@ -610,22 +670,6 @@ function currentDatasetVersion(stateDir: string): Int {
     );
   }
   return pyIntFromStr(found[0] as string);
-}
-
-/** ledger_run_ids: the run ids of a ledger's lines (an unseal line has none). */
-function ledgerRunIds(data: Uint8Array): string[] {
-  const ids: string[] = [];
-  for (const line of splitlines(utf8Decode(data, "replace"))) {
-    let row: JsonValue;
-    try {
-      row = loads(line);
-    } catch (e) {
-      if (e instanceof PyValueError) continue;
-      throw e;
-    }
-    if (isDict(row) && typeof get(row, "run_id") === "string") ids.push(get(row, "run_id") as string);
-  }
-  return ids;
 }
 
 /** safe_run_id: a run id names one directory under reports/: never `.`, `..` or a path. */
@@ -708,11 +752,9 @@ function emptyInPlace(ledger: string, data: Uint8Array): boolean {
   return true;
 }
 
-/** stale_record. */
-function staleRecord(record: PyDict | null, current: Int): boolean {
-  if (record === null) return false;
-  const version = get(record, "dataset_version");
-  return isIntValue(version) && intLess(version, current);
+/** The suite's sealed cases as they are now. Their text is read and never shown. */
+function sealedNow(stateDir: string): SealedCase[] {
+  return sealedCases(suiteCases(convert(stateDir)));
 }
 
 /** move_record: copy an older seal's record to holdout-seal-v<its version>.json, verified, then remove it. */
@@ -749,11 +791,16 @@ function cmdArchive(stateDir: string, ledgerArg: string, fromVersion: Int | null
       ["ledger", ledger],
       ["looks", 0],
       ["seal_record", null],
-      ["notes", ["the ledger has no line: nothing to archive. This " + "seal starts with all 5 looks"]],
+      ["notes", []],
     ]);
+    const cases = sealedNow(stateDir);
+    const { unlisted } = sealLooks(stateDir, ledger, cases);
+    (get(out, "notes") as string[]).push("the ledger has no line: nothing to archive. This seal " + (unlisted.length > 0
+      ? `has ${Math.max(0, LOOKS_PER_SEAL - unlisted.length)} of its ${LOOKS_PER_SEAL} looks: reports/ holds ${unlisted.length} holdout ` +
+        "run(s) of the same sealed cases that no ledger line names"
+      : `starts with all ${LOOKS_PER_SEAL} looks`));
     if (record !== null) {
-      const current = currentDatasetVersion(stateDir);
-      if (staleRecord(record, current)) {
+      if (!sameCases(record, reports, cases, currentDatasetVersion(stateDir))) {
         const moved = moveRecord(reports, recordPath, record);
         out.set("seal_record", moved);
         (get(out, "notes") as string[]).push(
@@ -764,7 +811,7 @@ function cmdArchive(stateDir: string, ledgerArg: string, fromVersion: Int | null
     return out;
   }
   const current = currentDatasetVersion(stateDir);
-  const [seen, unknown] = oldVersions(reports, ledgerRunIds(data), record);
+  const [seen, unknown] = oldVersions(reports, [...readLedger(ledger).runs.keys()], record);
   if (unknown.length > 0 && fromVersion === null) {
     die(
       `refused: no readable manifest gives the dataset_version of ` +
@@ -791,6 +838,15 @@ function cmdArchive(stateDir: string, ledgerArg: string, fromVersion: Int | null
         "(the dataset_version before the grow). Nothing written",
     );
   }
+  const cases = sealedNow(stateDir);
+  const seal = sealLooks(stateDir, ledger, cases);
+  if (!earnsFreshLooks(seal.fresh, seal.total)) {
+    die(`refused: ${seal.total === 0 ? "the suite has no sealed case" : seal.fresh === 0 ? "every sealed case was looked at already"
+      : `only ${seal.fresh} of the ${seal.total} sealed cases were never looked at`}, so this is no new seal: its ${seal.spent} of ` +
+      `${LOOKS_PER_SEAL} looks stay spent, and nothing was moved. An edit to training cases, or a new dataset_version alone, needs ` +
+      `no archive: the seal and its record go on. ${howToRenew(seal, stateDir)}` + (seal.fresh > 0
+        ? ". Or take the new cases out of the holdout again, and the old seal goes on with the looks it has left" : ""));
+  }
   const stem = ledger.slice(0, -".jsonl".length);
   const archived = archivedVersions(osPath.dirname(ledger), osPath.basename(stem));
   const archive = `${stem}-v${old}.jsonl`;
@@ -804,7 +860,8 @@ function cmdArchive(stateDir: string, ledgerArg: string, fromVersion: Int | null
         "dataset_version). Nothing written",
     );
   }
-  if (record !== null && staleRecord(record, current)) {
+  const stale = record !== null && !sameCases(record, reports, cases, current);
+  if (record !== null && stale) {
     const target = osPath.join(reports, `holdout-seal-v${pyStr(get(record, "dataset_version"))}.json`);
     if (osPath.lexists(target) && !sameBytes(readBytes(target), readBytes(recordPath))) {
       die(`refused: ${target} already exists and is not this seal ` + "record. Nothing written");
@@ -825,8 +882,14 @@ function cmdArchive(stateDir: string, ledgerArg: string, fromVersion: Int | null
   const notes = [
     `the ledger's ${looks} look(s) of dataset_version ${old} are in ` +
       `${archive}; the ledger is empty, so this seal (dataset_version ` +
-      `${current}) starts with all 5 looks`,
+      `${current}, ${seal.fresh} of its ${seal.total} cases never looked at) starts with all ${LOOKS_PER_SEAL} looks`,
   ];
+  if (seal.unknown.length > 0) {
+    notes.push(`nothing records the sealed cases of ${pyStr(seal.unknown)}, so whether this seal repeats them was not checked`);
+  }
+  if (looks > readLedger(archive).runs.size) {
+    notes.push("a line that names no run (an unseal) does not say which cases were read: none of those may still be sealed");
+  }
   if (!wrote) {
     notes.push(`${archive} already held these bytes: an earlier ` + "archive was cut off, and this one finished it");
   }
@@ -840,7 +903,7 @@ function cmdArchive(stateDir: string, ledgerArg: string, fromVersion: Int | null
     ["dataset_version", current],
     ["seal_record", null],
   ]);
-  if (record !== null && staleRecord(record, current)) {
+  if (record !== null && stale) {
     const moved = moveRecord(reports, recordPath, record);
     out.set("seal_record", moved);
     notes.push(
@@ -850,9 +913,7 @@ function cmdArchive(stateDir: string, ledgerArg: string, fromVersion: Int | null
     );
   } else if (record !== null) {
     notes.push(
-      `${recordPath} is at dataset_version ` +
-        `${pyRepr(get(record, "dataset_version"))}, not an older ` +
-        "seal's: left in place",
+      `${recordPath} is this seal's own: left in place`,
     );
   }
   out.set("notes", notes);
@@ -875,25 +936,29 @@ const DESCRIPTION = [
   "      After each noise run. The first makes a fresh record: noise_runs",
   "      [<run-id>], champion_run <run-id>, candidate_runs [], and",
   "      dataset_version / scoring_version / k from the manifest. A record for",
-  "      an earlier seal (a lower dataset_version, or an older scoring_version)",
-  "      is replaced, and the output names it; a run of an earlier seal, or of",
-  "      this one at another k, is refused. The second appends to noise_runs. A third is",
-  "      refused.",
+  "      an earlier seal (other sealed cases, or an older scoring_version) is",
+  "      replaced, and the output names it (earlier_candidate_looks keeps its",
+  "      candidates' count when no archive came between); a run of an earlier",
+  "      seal, or of this one at another k, is refused. The second appends to",
+  "      noise_runs. A third is refused. A seal is its own sealed cases, as they",
+  "      are scored: an edit to a training case, or a dataset_version bump",
+  "      alone, leaves the record as good as it was (#319).",
   "  evalup seal-record candidate reports/<run-id>",
   "      After a candidate's holdout run. Refused before the pair is whole.",
   "      Appends to candidate_runs and prints `candidate_looks` (that list's",
-  "      length): evalup stats --candidate-looks.",
+  "      length, plus earlier_candidate_looks): evalup stats --candidate-looks.",
   "  evalup seal-record keep reports/<run-id>",
   "      After a keep: champion_run becomes that candidate run.",
   "  evalup seal-record show reports",
   "      Prints the record, whether its pair is whole, which named runs have no",
   "      directory, and whether its scoring_version is this harness's. It does",
-  "      not know the next run's dataset_version (that is datasets/dataset.yaml,",
-  "      YAML this script does not read): compare it there.",
+  "      not say whether the sealed cases changed since: evalup optimize-plan does.",
   "  evalup seal-record archive <state-dir> [--holdout-ledger <path>]",
   "                             [--from-version <N>]",
-  "      After a grow made a new seal (#157): sealed cases added and",
-  "      `dataset_version` bumped in datasets/dataset.yaml (read as text: one",
+  "      After a grow or a reseal made a new seal (#157): at least a third of the",
+  "      sealed cases were never looked at, by the ledger, an archived one or a",
+  "      holdout run under reports/. Fewer: refused, and the looks stay spent",
+  "      (#319). It needs `dataset_version` bumped in datasets/dataset.yaml (read as text: one",
   "      plain `dataset_version: <int>` line). Copies the look ledger",
   "      (datasets/holdout-looks.jsonl) byte for byte to",
   "      holdout-looks-v<old>.jsonl beside it and reads the copy back; copies",
@@ -927,10 +992,10 @@ const DESCRIPTION = [
   "no-op that says so. The record always sits at the run's parent directory's",
   "holdout-seal.json, i.e. reports/holdout-seal.json.",
   "",
-  "It reads a holdout run's manifest.yaml and results.json summary only:",
-  "never a case file, a verdict or anything else under cases/, so a",
-  "pre-approved call cannot open sealed content. It is not the ledger: the",
-  "looks spent are still the ledger's line count.",
+  "It reads a holdout run's manifest.yaml and results.json summary only,",
+  "never a verdict or anything else under cases/; `archive` also converts the",
+  "suite, to hash its sealed cases. It prints counts, never a sealed case's",
+  "id or text, so a pre-approved call cannot show sealed content.",
   "",
   "Prints one JSON object on stdout. Exit 0 on success, 2 on bad input or a",
   "refusal ({\"error\": ...} on stdout, like every script here).",
@@ -965,7 +1030,12 @@ export function main(argv: string[]): number {
     ap.error("--holdout-ledger and --from-version are archive's only");
   }
   if (command === "archive") {
-    const archived = withRecordLock(osPath.join(target, "reports"), () => cmdArchive(target, holdoutLedger, fromVersion));
+    const reports = osPath.join(target, "reports");
+    const ledger = osPath.isabs(holdoutLedger) ? holdoutLedger : osPath.join(target, holdoutLedger);
+    const archive = (): PyDict<unknown> => cmdArchive(target, holdoutLedger, fromVersion);
+    // One lock when the ledger sits in reports/ itself: a second on the same directory would wait for the first.
+    const archived = withRecordLock(reports, () => !osPath.isdir(osPath.dirname(ledger)) ||
+      osPath.realpath(osPath.dirname(ledger)) === osPath.realpath(reports) ? archive() : withLedgerLock(ledger, archive, writeStderr));
     printStdout(dumps(archived, { indent: 2 }));
     return 0;
   }
@@ -977,8 +1047,8 @@ export function main(argv: string[]): number {
   const cmd = command === "noise" ? cmdNoise : command === "candidate" ? cmdCandidate : cmdKeep;
   const [doc, notes, changed] = withRecordLock(osPath.dirname(target), () => {
     // The record is read once: the one checked is the one changed.
-    const [runId, versions, record] = holdoutRun(target, path);
-    const outcome = cmd(record, path, runId, versions);
+    const [run, record] = holdoutRun(target, path);
+    const outcome = cmd(record, path, run);
     if (outcome[2]) writeAtomic(path, outcome[0]);
     return outcome;
   });
@@ -989,7 +1059,7 @@ export function main(argv: string[]): number {
         ["seal", doc],
         ["changed", changed],
         ["pair_whole", pairWhole(doc)],
-        ["candidate_looks", (get(doc, "candidate_runs") as JsonValue[]).length],
+        ["candidate_looks", candidateLooks(doc)],
         ["notes", notes],
       ]),
       { indent: 2 },

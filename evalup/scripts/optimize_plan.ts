@@ -11,19 +11,21 @@ import { ArgumentParser } from "./_argparse.ts";
 import { BadJSON, NEW_PAIR, REPIN_HINT, SCORING_VERSION, addVersionFlag, cannotResume, die, isMain, loadObject, loadText,
   loadsStrict, osPath, printStdout, readManifest, requireRange, scoringAge, scriptArgv,
   spawnEnv, unsafeCaseId } from "./_common.ts";
-import { type JsonValue, type PyDict, type PyKey, PyValueError, dumps, get, isDict, isInt, loads, pyDict,
+import { type JsonValue, type PyDict, type PyKey, PyValueError, dumps, get, isDict, isInt, pyDict,
   pyEq } from "./_pyjson.ts";
 import { type PyFloat, float, roundF, toNumber } from "./_pynum.ts";
-import { compareCodePoints, decodeTextFile, pyRepr, pyStr, readText, splitlines, strip } from "./_pystr.ts";
+import { compareCodePoints, decodeTextFile, pyRepr, pyStr, readText } from "./_pystr.ts";
 import { loadYaml } from "./_yaml11.ts";
 import { counted, readRun } from "./cluster_failures.ts";
-import { NAME as SEAL_RECORD, readRecord } from "./seal_record.ts";
+import { LOOKS_PER_SEAL, type SealedCase, freshNeeded, howToRenew, readLedger, sameSeal, sealLooks, sealOfRun,
+  sealedCases } from "./_seal.ts";
+import { convert, suiteCases } from "./prelook_fix.ts";
+import { NAME as SEAL_RECORD, readRecord, sameCases } from "./seal_record.ts";
 import { DEFAULT_BAYES_THRESHOLD, holdoutPower, load, noHoldoutPower } from "./stats.ts";
 import { resumeOf, runnerProcess } from "./wait_run.ts";
 
 type Dict = PyDict<JsonValue>;
 
-const LOOKS_PER_SEAL = 5; // run/SKILL.md §4's N
 const PAIR = 2;
 const DEFAULT_K = 3;
 const ALPHA = 0.05; // stats' default
@@ -95,23 +97,13 @@ function datasetVersion(state: string): JsonValue {
   return version;
 }
 
-/** The ledger's lines (each a look, an unseal line included) and the runs they name, each with its look's time (a
- * resume adds no line, so it is when the run began). */
-function readLedger(path: string): [number, Map<string, string | null>] {
-  if (!osPath.isfile(path)) return [0, new Map<string, string | null>()];
-  const lines = splitlines(loadText(path) as string).filter((line) => strip(line) !== "");
-  const runs = new Map<string, string | null>();
-  for (const line of lines) {
-    try {
-      const row = loads(line);
-      const id = isDict(row) ? get(row, "run_id") : null;
-      const date = isDict(row) ? get(row, "date") : null;
-      if (typeof id === "string" && !runs.has(id)) runs.set(id, typeof date === "string" ? date : null);
-    } catch (e) {
-      if (!(e instanceof PyValueError)) throw e;
-    }
-  }
-  return [lines.length, runs];
+/** The sealed cases: the suite's as it is now, else as last converted, else null (then dataset_version tells seals apart). */
+function sealNow(state: string, suitePath: string): SealedCase[] | null {
+  const doc = osPath.isfile(osPath.join(state, "adapter.yaml")) ? suiteCases(convert(state))
+    : osPath.isfile(suitePath) ? loadsStrict(loadText(suitePath) as string) : null;
+  const cases = isDict(doc) ? get(doc, "cases") : doc;
+  const sealed = Array.isArray(cases) ? sealedCases(cases) : [];
+  return sealed.length > 0 ? sealed : null;
 }
 
 interface Candidate {
@@ -173,7 +165,7 @@ function afterPass(c: Candidate, kept: string | null): string {
 }
 
 interface Seal {
-  /** The seal record, when it is this seal's: this dataset and scoring version, every run it names still here. */
+  /** The seal record, when it is this seal's: these sealed cases, this scoring version, every run it names still here. */
   record: Dict | null;
   /** The candidate whose holdout run is the champion: its keep is recorded. */
   kept: string | null;
@@ -181,6 +173,8 @@ interface Seal {
   noise: string[];
   spent: number;
   needed: number;
+  /** New sealed cases that would give a seal its own looks. */
+  renew: number;
   out: Dict;
   warnings: string[];
   next: Next | null;
@@ -201,12 +195,18 @@ function runStatus(dir: string): JsonValue {
 
 /** The looks: spent, needed for this iteration, and what a run the ledger names and the record lacks still gives. */
 function readSeal(state: string, ledger: string, all: readonly Candidate[], candidate: string | null,
-  ignored: readonly string[]): Seal {
+  ignored: readonly string[], cases: SealedCase[] | null): Seal {
   const reports = osPath.join(state, "reports");
   const path = osPath.join(reports, SEAL_RECORD);
   const version = datasetVersion(state);
   const found = readRecord(path);
-  const [spent, looks] = readLedger(ledger);
+  const spending = cases === null ? null : sealLooks(state, ledger, cases);
+  const listed = readLedger(ledger);
+  const spent = spending?.spent ?? listed.lines;
+  const renew = spending === null ? 0 : freshNeeded(spending.fresh, spending.total);
+  // Each run, with its look's time (a resume adds no line, so it is when the run began).
+  const looks = new Map<string, string | null>([...listed.runs].map(([id, run]) => [id, run.date]));
+  for (const id of spending?.unlisted ?? []) looks.set(id, null);
   const warnings: string[] = [];
   let record: Dict | null = null;
   if (found !== null) {
@@ -215,7 +215,7 @@ function readSeal(state: string, ledger: string, all: readonly Candidate[], cand
       get(found, "champion_run")];
     const missing = named.filter((id) => typeof id !== "string" || !osPath.isdir(osPath.join(reports, id)));
     if (age === "newer") {
-      return { record: null, kept: null, k: null, noise: [], spent, needed: 0, warnings, out: pyDict<JsonValue>({ looks_spent: spent }),
+      return { record: null, kept: null, k: null, noise: [], spent, needed: 0, renew, warnings, out: pyDict<JsonValue>({ looks_spent: spent }),
         next: { step: "update-evalup", stop: true,
           do: `${path} is at scoring_version ${pyStr(get(found, "scoring_version"))}, from a newer evalup than this one ` +
             `(${SCORING_VERSION}): update evalup first` } };
@@ -223,9 +223,10 @@ function readSeal(state: string, ledger: string, all: readonly Candidate[], cand
     if (age === "older") {
       warnings.push(`${path} is at scoring_version ${pyStr(get(found, "scoring_version"))} and this evalup scores at ` +
         `${SCORING_VERSION}: its noise pair and champion run are void, and the looks spent stay spent`);
-    } else if (!pyEq(get(found, "dataset_version"), version)) {
-      warnings.push(`${path} is of dataset_version ${pyStr(get(found, "dataset_version"))} and the dataset is at ` +
-        `${pyStr(version)}: it is another seal's, so this seal has no noise pair yet`);
+    } else if (!sameCases(found, reports, cases ?? [], version)) {
+      warnings.push(`${path} is of ` + (cases === null
+        ? `dataset_version ${pyStr(get(found, "dataset_version"))} and the dataset is at ${pyStr(version)}` : "other sealed cases") +
+        ": it is another seal's, so this seal has no noise pair yet");
     } else if (missing.length > 0) {
       warnings.push(`${path} names ${missing.map((id) => pyRepr(id)).join(", ")}, with no directory under ${reports}: ` +
         `it cannot be used. Move it aside, then ${NEW_PAIR}`);
@@ -250,6 +251,11 @@ function readSeal(state: string, ledger: string, all: readonly Candidate[], cand
         `record is wrong: move ${path} aside, then ${NEW_PAIR}`);
     }
   }
+  const otherSeal = (manifest: Dict): string | null => {
+    const saw = sealOfRun(manifest);
+    if (cases !== null && saw.length > 0) return sameSeal(saw, cases) ? null : "it is of other sealed cases";
+    return pyEq(get(manifest, "dataset_version"), version) ? null : "it is of another dataset_version";
+  };
   for (const [id, when] of looks) {
     if (noise.includes(id) || candidates.includes(id)) continue;
     if (ignored.includes(id)) {
@@ -260,9 +266,7 @@ function readSeal(state: string, ledger: string, all: readonly Candidate[], cand
     const why = ((): string | null => {
       if (unsafeCaseId(id) !== null || !osPath.isdir(dir)) return "it has no run directory";
       const [manifest, problem] = readManifest(dir);
-      const other = manifest === null ? `it ${problem}`
-        : !pyEq(get(manifest, "dataset_version"), version) ? "it is of another dataset_version"
-        : k !== null && !pyEq(get(manifest, "k"), k) ? `it ran at k = ${pyStr(get(manifest, "k"))}, this seal's is ${k}` : null;
+      const other = manifest === null ? `it ${problem}` : otherSeal(manifest) ?? (k !== null && !pyEq(get(manifest, "k"), k) ? `it ran at k = ${pyStr(get(manifest, "k"))}, this seal's is ${k}` : null);
       const status = runStatus(dir);
       // A run going now is waited for whatever it is of; one only maybe going, when it is this seal's.
       const process = status === "running" ? runnerProcess(dir) : "gone";
@@ -341,6 +345,8 @@ function readSeal(state: string, ledger: string, all: readonly Candidate[], cand
     looks_spent: spent,
     looks_left: left,
     looks_needed: needed,
+    sealed_cases_never_looked_at: spending?.fresh ?? null,
+    new_sealed_cases_for_fresh_looks: spending === null ? null : renew,
     can_finish: canFinish,
     not_recorded: unrecorded,
     still_running: running,
@@ -350,6 +356,9 @@ function readSeal(state: string, ledger: string, all: readonly Candidate[], cand
   if (running.length > 0) {
     next = { step: "wait-for-run", do: `evalup wait-run reports/${running[0]}: it is still running, on a look already spent`,
       looks: 0 };
+  } else if (spending?.archiveDue === true) {
+    next = { step: "archive", looks: 0, do: `evalup seal-record archive ${state}: ${spending.fresh} of the ${spending.total} sealed cases were ` +
+      `never looked at, so this is a new seal with its own ${LOOKS_PER_SEAL} looks, and the ledger still holds the old one's. Then run this again` };
   } else if (unrecorded.length > 0) {
     const id = unrecorded[0] as string;
     next = { step: "record-run", looks: 0, do: `evalup seal-record ${short > 0 ? "noise" : "candidate"} reports/${id}: it finished and the ` +
@@ -363,7 +372,7 @@ function readSeal(state: string, ledger: string, all: readonly Candidate[], cand
       "its look is spent, and only the decision is left" };
   } else if (left < needed) {
     next = { step: "reseal", stop: true, do: `${plural(needed, "look")} needed and ${Math.max(left, 0)} left: spend nothing. ` +
-      "A reseal is due: /evalup:analyze --unseal" };
+      "A reseal is due: /evalup:analyze --unseal, or grow the seal" + (spending === null ? "" : `. ${howToRenew(spending, state)}`) };
   } else if (candidate !== null && short > 0) {
     next = { step: "finish-noise-pair", stop: true, cost: null, looks: short - finish, do: (mine?.reverted === null
       ? "revert the edit if it was made (evalup candidate revert) and confirm the unedited app is live, finish"
@@ -376,7 +385,7 @@ function readSeal(state: string, ledger: string, all: readonly Candidate[], cand
     next = { step: "apply-edit", stop: true, looks: 0, do: `candidate ${pyRepr(mine.id)}'s edit is not in the app by its record: make it, run evalup ` +
       "candidate diff, then the training run (step 4). A look now would measure the unedited app" };
   }
-  return { record, kept, k, noise, spent, needed, out, warnings, next };
+  return { record, kept, k, noise, spent, needed, renew, out, warnings, next };
 }
 
 /** The JSON object a read-only evalup CLI prints, with its exit code. */
@@ -415,10 +424,12 @@ function readSuite(path: string): Suite {
 }
 
 /** The cases a bigger suite needs, for both holdout bars and the usable floor (optimize, "When you refuse"): how many
- * to generate and how many of them to seal. `sealed` is the holdout the power check asks for, or null with no rate. */
-export function grow(s: Suite, floor: number, sealed: number | null): { generate: number; seal: number } {
-  const more = sealed === null ? 0 : Math.max(0, sealed - s.holdout);
-  const generate = Math.max(0, more, Math.ceil((s.cases - 5 * s.holdout) / 4), floor - s.usable);
+ * to generate and how many of them to seal. `sealed` is the holdout the power check asks for, or null with no rate.
+ * `renew`: the new sealed cases without which the grown seal would have too few looks left (#319). */
+export function grow(s: Suite, floor: number, sealed: number | null, renew = 0): { generate: number; seal: number } {
+  let more = sealed === null ? 0 : Math.max(0, sealed - s.holdout);
+  let generate = Math.max(0, more, Math.ceil((s.cases - 5 * s.holdout) / 4), floor - s.usable);
+  if (generate > 0) [more, generate] = [Math.max(more, renew), Math.max(generate, renew)];
   // generate §4 seals the larger of its own share of the suite after the addition and what is asked for.
   const share = generate === 0 ? 0 : Math.max(0, Math.ceil((s.cases + generate) / 5) - s.holdout);
   return { generate, seal: Math.min(generate, Math.max(share, more)) };
@@ -557,11 +568,12 @@ export function main(argv: string[]): number {
     die(`bad input: no candidate ${pyRepr(candidate)} under ${osPath.join(state, "candidates")} (evalup candidate begin)`);
   }
 
+  const suitePath = text("suite") ?? osPath.join(state, "work", "suite.json");
   const steps: Next[] = [];
   const candidates = readCandidates(state);
   const ignored = (a["ignore_run"] as string[] | null) ?? [];
   const seal = readSeal(state, osPath.join(state, text("holdout_ledger") ?? osPath.join("datasets", "holdout-looks.jsonl")),
-    candidates, candidate, ignored);
+    candidates, candidate, ignored, sealNow(state, suitePath));
   const warnings = seal.warnings;
   const out = pyDict<JsonValue>({ next: null, seal: seal.out });
 
@@ -602,11 +614,12 @@ export function main(argv: string[]): number {
     die(`bad input: the holdout plan runs at k = ${pyStr(holdout.k)} and this seal at k = ${k}: build it with --k ${k}`);
   }
 
-  const suitePath = text("suite") ?? osPath.join(state, "work", "suite.json");
   if (!osPath.isfile(suitePath) && (runArg !== null || text("suite") !== null)) {
     die(`bad input: ${suitePath} does not exist: evalup convert-suite ${state} -o ${osPath.join(state, "work", "converted.json")} ` +
       `--split-dir ${osPath.join(state, "work")} writes it`);
   }
+  // A grown seal measures its own pair: with too few looks left for that and a candidate, it has to earn new ones.
+  const renew = seal.spent > LOOKS_PER_SEAL - PAIR - 1 ? seal.renew : 0;
   const suite = osPath.isfile(suitePath) ? readSuite(suitePath) : null;
   if (suite === null) warnings.push(`${suitePath} does not exist, so the suite's size and holdout share were not checked`);
   if (suite !== null) {
@@ -614,7 +627,7 @@ export function main(argv: string[]): number {
       die(`refused: ${suitePath} holds ${suite.holdout} sealed case(s) and the holdout plan ${holdout.sealed}: one of them is ` +
         "older than the suite. Convert the suite and build the plans again");
     }
-    const more = grow(suite, floor, null);
+    const more = grow(suite, floor, null, renew);
     out.set("suite", pyDict<JsonValue>({ cases: suite.cases, usable_cases: suite.usable, usable_floor: floor,
       holdout_cases: suite.holdout, holdout_quarantined: suite.quarantined, generate: more.generate, seal: more.seal }));
     // Preconditions 2 and 3. A candidate already under way was past them.
@@ -646,7 +659,7 @@ export function main(argv: string[]): number {
     // A holdout too small for any keep prints no size: the rate alone still gives one.
     const needed = get(power, "holdout_cases_needed") ??
       get(noHoldoutPower(float(rate), float(ALPHA), float(DEFAULT_BAYES_THRESHOLD)), "holdout_cases_needed");
-    const more = grow(suite, floor, needed === null ? null : Number(needed));
+    const more = grow(suite, floor, needed === null ? null : Number(needed), renew);
     // The first refusal's count covers every bar, the power check's included.
     if (get(power, "can_keep") !== true) steps.push({ step: "grow-suite", stop: true, do: "" });
     else if (get(power, "powered") !== true) {

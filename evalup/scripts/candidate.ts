@@ -685,9 +685,13 @@ export function cmdGate(a: Args): number {
     die(`stats printed no JSON object (${e.message}); nothing saved`);
   }
   if (!isDict(doc)) die("stats printed no JSON object; nothing saved");
-  const path = osPath.join(cdir, GATE);
-  writeBytesAtomic(path, utf8Encode(stdout));
-  writeStdout(stdout);
+  // Every case here is sealed: the counts stay, and no id leaves (#319).
+  for (const key of ["cases_only_in_baseline_ids", "cases_only_in_candidate_ids"]) doc.delete(key);
+  const lost = get(doc, "lost_passes");
+  if (isDict(lost)) lost.delete("case_ids");
+  const text = dumps(doc, { indent: 2 }) + "\n";
+  writeBytesAtomic(osPath.join(cdir, GATE), utf8Encode(text));
+  writeStdout(text);
   return 0;
 }
 

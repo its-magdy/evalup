@@ -12,7 +12,7 @@
 //   - A Python dict or list operation that raises on an off-shape value (`.get` on a list, `x["k"]` missing) throws
 //     the same Python exception here (exit 1 with main's "internal error" payload), through the helpers below.
 import { dlopen, FFIType, ptr } from "bun:ffi";
-import { createHash, randomInt, randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import {
   type Dirent,
   appendFileSync,
@@ -97,6 +97,10 @@ import { ignoreRaw, ignoreRun, piiDeclared } from "./_ignore.ts";
 import * as _jaeger from "./_jaeger.ts";
 import { type UnknownKey, isTurnKey, keyPath, mistypedSplit, SPLITS, unknownAdapterKeys, unknownCaseKeys } from "./_keys.ts";
 import { BrokenPipeError, PyAttributeError, PyIndexError, PyKeyError, PyOSError, PyOverflowError } from "./_pyexc.ts";
+import {
+  LOOKS_PER_SEAL, type SealLooks, canonicalJson, contentSha256Of, isHoldoutRun, ledgerHashes, lookRefusal, sameSeal, scoredSha256Of,
+  sealLooks, sealOfRun, sealedCases, sha256Of, withLedgerLock,
+} from "./_seal.ts";
 import { SECRET_HEADER_RE, literalSecrets } from "./_secrets.ts";
 import { TRUST_ENV, UNTRUSTED, approveCommand, isApproved, reach } from "./_trust.ts";
 import {
@@ -465,22 +469,6 @@ export function preflightFail(message: string, extra: PyDict<unknown> | null = n
 /** utc_now: RFC3339, UTC, second resolution. */
 export function utcNowStamp(): string {
   return strftime(utcNow(), "%Y-%m-%dT%H:%M:%SZ");
-}
-
-/** canonical_json: sort_keys, tight separators, ensure_ascii=False, as UTF-8 bytes. */
-export function canonicalJson(obj: unknown): Uint8Array {
-  return utf8Encode(dumps(obj, { sortKeys: true, separators: [",", ":"], ensureAscii: false }));
-}
-
-/** sha256_of. */
-export function sha256Of(obj: unknown): string {
-  return createHash("sha256").update(canonicalJson(obj)).digest("hex");
-}
-
-/** A case's hash without its top-level `notes` and `review`, the two fields whose edit changes no verdict and needs no
- * `dataset_version` bump (label-lifecycle.md). `gate --baseline` compares it (#303). */
-export function contentSha256Of(case_: Dict): string {
-  return sha256Of(new PyDict<unknown>([...case_.entries()].filter(([key]) => key !== "notes" && key !== "review")));
 }
 
 /** plan_sha256_of: the `plan_sha256` the manifest records for this plan as read from its file, or null for a plan
@@ -1325,6 +1313,7 @@ export function extractPath(body: unknown, path: readonly (string | number)[]): 
 
 export const HEADER_NAME_RE = re.compile("[!#$%&'*+.^_`|~0-9A-Za-z-]+");
 export { SECRET_HEADER_RE };
+export { canonicalJson, contentSha256Of, sha256Of };
 
 /** check_static_headers: invocation.headers, as written (UNRESOLVED), checked at pre-flight. */
 export function checkStaticHeaders(invocation: Dict): void {
@@ -2571,6 +2560,24 @@ export class Runner {
     this.safetyGates();
 
     if (this.dryRun) return;
+    const ledger = this.ledgerPath();
+    if (ledger === null) this.begin();
+    else {
+      makedirs(osPath.dirname(ledger) || ".", true);
+      withLedgerLock(ledger, () => {
+        this.requireLook();
+        this.begin();
+        this.appendHoldoutLedger();
+      }, writeStderr);
+    }
+    this.log("preflight", new PyDict<unknown>([
+      ["mode", mode], ["traces_collected", this.traceState.get("collected")],
+      ["cases", (sub(this.plan, "cases") as JsonValue[]).length],
+    ]));
+  }
+
+  /** The run directory, its manifest and a first results.json. */
+  begin(): void {
     if (!this.resume) {
       // The directory exists only from here on, so another start of this plan may have got here first.
       makedirs(this.out, true);
@@ -2583,11 +2590,6 @@ export class Runner {
     this.writeResults();
     const noJudge = this.judgeRefused();
     if (noJudge !== null) writeStderr(`note: ${noJudge}\n`);
-    this.appendHoldoutLedger();
-    this.log("preflight", new PyDict<unknown>([
-      ["mode", mode], ["traces_collected", this.traceState.get("collected")],
-      ["cases", (sub(this.plan, "cases") as JsonValue[]).length],
-    ]));
   }
 
   /** A header name identity_map takes from a ${REF} must be one: the client's own refusal of another quotes it, in a
@@ -3110,7 +3112,27 @@ export class Runner {
 
   /** append_holdout_ledger: SS6 / decision D8: the runner records the look. */
   appendHoldoutLedger(): void {
-    if (!touchesSeal(this.plan)) return;
+    const path = this.ledgerPath();
+    if (path === null) return;
+    const looks = this.looks(path);
+    const recorded = this.resume && looks.runs.has(sub(this.plan, "run_id") as string);
+    if (!recorded) {
+      const row = new PyDict<unknown>([
+        ["run_id", sub(this.plan, "run_id")], ["date", utcNowStamp()], ["mode", sub(this.plan, "mode")],
+        ["reason", "run"], ["sealed_cases", ledgerHashes(sealedCases(sub(this.plan, "cases") as Dict[]))],
+      ]);
+      // A line added by hand can lack its newline: glued to it, this look would not be counted.
+      const cut = osPath.isfile(path) && !["", "\n"].includes(readText(path).slice(-1));
+      appendFileSync(path, utf8Encode((cut ? "\n" : "") + dumps(row, { ensureAscii: false }) + "\n"));
+    }
+    this.holdoutLooks = looks.spent + (recorded ? 0 : 1);
+    writeStderr(`holdout look ${recorded ? "already recorded for this run" : "recorded"}: ${this.holdoutLooks} ` +
+      `total in ${path}` + (looks.unlisted.length > 0 ? ` and the ${looks.unlisted.length} run(s) of this seal it does not name` : "") + "\n");
+  }
+
+  /** The look ledger's path, checked; null when this run is not a holdout one. */
+  ledgerPath(): string | null {
+    if (!touchesSeal(this.plan)) return null;
     const ledger = sub(sub(this.plan, "paths"), "holdout_ledger") as string;
     const path = osPath.isabs(ledger) ? ledger : osPath.join(this.stateDir, ledger);
     if (!path.endsWith(".jsonl")) {
@@ -3119,28 +3141,26 @@ export class Runner {
     }
     const refusal = ledgerRefusal(this.stateDir, path);
     if (refusal !== null) badInput(`paths.holdout_ledger: ${refusal}`);
-    makedirs(osPath.dirname(path) || ".", true);
-    let recorded = false;
-    if (this.resume && osPath.isfile(path)) {
-      for (const line of fileLines(readText(path))) {
-        try {
-          const row = loads(line);
-          recorded = recorded || (isDict(row) && pyEq(get(row, "run_id"), sub(this.plan, "run_id")));
-        } catch (e) {
-          if (!(e instanceof PyValueError)) throw e;
-        }
-      }
-    }
-    if (!recorded) {
-      const row = new PyDict<unknown>([
-        ["run_id", sub(this.plan, "run_id")], ["date", utcNowStamp()], ["mode", sub(this.plan, "mode")],
-        ["reason", "run"],
-      ]);
-      appendFileSync(path, utf8Encode(dumps(row, { ensureAscii: false }) + "\n"));
-    }
-    this.holdoutLooks = fileLines(readText(path)).filter((line) => strip(line)).length;
-    writeStderr(`holdout look ${recorded ? "already recorded for this run" : "recorded"}: ${this.holdoutLooks} ` +
-      `total in ${path}\n`);
+    return path;
+  }
+
+  /** The looks spent on this run's sealed cases, itself left out unless the ledger names it. */
+  looks(path: string): SealLooks {
+    return sealLooks(this.stateDir, path, sealedCases(sub(this.plan, "cases") as Dict[]), sub(this.plan, "run_id") as string);
+  }
+
+  /** The seal's own limit (#319): why this run may not take a look, or null. One the ledger names took its look already. */
+  refusedLook(): string | null {
+    const path = this.ledgerPath();
+    if (path === null) return null;
+    const looks = this.looks(path);
+    if (this.resume && looks.runs.has(sub(this.plan, "run_id") as string)) return null;
+    return lookRefusal(looks, this.stateDir, path);
+  }
+
+  requireLook(): void {
+    const refusal = this.refusedLook();
+    if (refusal !== null) badInput(refusal);
   }
 
   // -- SS10. manifest.yaml --
@@ -3195,7 +3215,7 @@ export class Runner {
       ["dataset_version", aget(extra, "dataset_version")],
       ["cases", (sub(this.plan, "cases") as Dict[]).map((case_) => new PyDict<unknown>([
         ["id", sub(case_, "id")], ["set", sub(this.plan, "selecting_split")], ["sha256", sha256Of(case_)],
-        ["content_sha256", contentSha256Of(case_)],
+        ["content_sha256", contentSha256Of(case_)], ["scored_sha256", scoredSha256Of(case_)],
       ]))],
       ["app", aget(extra, "app")],
       ["prompt_snapshot_hashes", aget(extra, "prompt_snapshot_hashes")],
@@ -6122,6 +6142,12 @@ export function dryRunReport(runner: Runner, planPath: string | null = null): Ob
   }
   const noJudge = runner.judgeRefused();
   if (noJudge !== null) report.set("judge_refused", noJudge);
+  const ledger = runner.ledgerPath();
+  if (ledger !== null) {
+    const refused = runner.refusedLook();
+    report.set("holdout_looks", new PyDict<unknown>([["spent", runner.looks(ledger).spent], ["limit", LOOKS_PER_SEAL],
+      ["refused", refused]]));
+  }
   if (runner.unresolvedLogin.length > 0) {
     report.set("unresolved_login", new PyDict<unknown>([
       ["env", runner.unresolvedLogin],
@@ -6514,10 +6540,16 @@ export function validateBaseline(plan: Dict, path: string): string | null {
   const m = manifest;
   const mismatches: string[] = [];
   const [, scoringMismatch, warning] = scoringComparison(m, THIS_EVALUP);
+  const ran = isHoldoutRun(m) && touchesSeal(plan) ? sealOfRun(m) : [];
+  const sealedHere = ran.length > 0 ? sealedCases(sub(plan, "cases") as Dict[]) : [];
+  if (ran.length > 0 && !sameSeal(ran, sealedHere)) {
+    mismatches.push(`sealed cases: the baseline ran ${ran.length} and this run has ${sealedHere.length}, not all of them the same`);
+  }
   for (const [key, ours] of [
-    ["dataset_version", aget(orDict(get(plan, "manifest_extra")), "dataset_version")],
-    ["k", sub(plan, "k")],
-  ] as const) {
+    // A training edit moves dataset_version and leaves the seal as it was (#319).
+    ...(ran.length > 0 ? [] : [["dataset_version", aget(orDict(get(plan, "manifest_extra")), "dataset_version")] as const]),
+    ["k", sub(plan, "k")] as const,
+  ]) {
     if (!pyEq(get(m, key), ours)) mismatches.push(`${key}: baseline ${pyRepr(get(m, key))}, this run ${pyRepr(ours)}`);
   }
   if (scoringMismatch) mismatches.splice(1, 0, scoringMismatch);
@@ -6615,6 +6647,7 @@ async function runLocked(p: Dict, runner: Runner, notBefore: PyDateTime | null):
       ? "pass --resume to continue that run, or choose a new run id" : `the run there ${why}`));
   }
 
+  runner.requireLook(); // before a wait, a request or an unfinished case's removal
   if (notBefore !== null) {
     runner.askFirst(); // now rather than after the wait
     printStderr(dumps(new PyDict<unknown>([["waiting", "not_before"], ["until", utcStamp(notBefore)]])));

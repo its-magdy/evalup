@@ -16,7 +16,7 @@ import { float } from "../scripts/_pynum.ts";
 import { pyRepr, readText } from "../scripts/_pystr.ts";
 import { assertEqual, assertFalse, assertIn, assertNotIn, assertTrue, subTests } from "./support/assert.ts";
 import { ROOT, type RunResult, SCRIPTS, cli, run, useCleanups } from "./support/proc.ts";
-import { makeCase, makePlan, pd, runnerFixture } from "./support/runner.ts";
+import { makeAdapter, makeCase, makePlan, pd, runnerFixture } from "./support/runner.ts";
 import { shlexSplit } from "./fixtures/lane1-util.ts";
 import { tempDir } from "./fixtures/lane6-util.ts";
 import { at } from "./twins.ts";
@@ -104,10 +104,13 @@ describe("OldStateNewEvalup", () => {
 
   const TRAINING = [makeCase("c-0001", { split: ["full"] }), makeCase("c-0002", { split: ["full"] })];
   const SEALED = [makeCase("h-0001", { split: ["holdout"] }), makeCase("h-0002", { split: ["holdout"] })];
+  /** After a reseal: dataset_version 2's. */
+  const RESEALED = ["h-0003", "h-0004"].map((id) => makeCase(id, { split: ["holdout"],
+    input: { messages: [{ role: "user", content: `new ${id}` }] } }));
 
   const planOf = (runId: string, datasetVersion = 1): Dict => {
     const mode = runId.split("-")[0] as string;
-    return makePlan(fx.state, fx.app.baseUrl, mode === "holdout" ? SEALED : TRAINING, {
+    return makePlan(fx.state, fx.app.baseUrl, mode !== "holdout" ? TRAINING : datasetVersion === 2 ? RESEALED : SEALED, {
       run_id: runId, mode, selecting_split: mode === "holdout" ? "holdout" : "full",
       manifest_extra: { dataset_version: datasetVersion, judge: { model: null, status: "uncalibrated" } },
     });
@@ -328,7 +331,15 @@ describe("OldStateNewEvalup", () => {
     await refused(`this evalup's is ${NEW}`, "candidate", ...decide("c1", noiseA, oldCandidate, noiseA, noiseB));
     assertFalse(existsSync(join(fx.state, "candidates", "c1", "holdout-gate.json")));
 
-    // The way on. Four of five looks are spent, so it is the reseal: a new dataset_version, and the archive.
+    // The way on. Four of five looks are spent, so it is the reseal: new sealed cases, a new dataset_version, and the archive.
+    writeFileSync(join(fx.state, "adapter.yaml"), dumps(makeAdapter(fx.app.baseUrl)));
+    writeFileSync(join(fx.state, "profile.yaml"), "schema_version: 1\ncapability_matrix: {}\n");
+    const sealed = (cases: Dict[]): void => cases.forEach((c) => writeFileSync(join(fx.state, "datasets", `${at(c, "id") as string}.yaml`), dumps(c)));
+    sealed(SEALED);
+    writeFileSync(join(fx.state, "datasets", "dataset.yaml"), "schema_version: 1\ndataset_version: 2\n");
+    await refused("every sealed case was looked at already", "seal_record", "archive", fx.state);
+    for (const c of SEALED) unlinkSync(join(fx.state, "datasets", `${at(c, "id") as string}.yaml`));
+    sealed(RESEALED);
     const oldLedger = readText(ledger());
     const oldRecord = readText(reports("holdout-seal.json"));
     writeFileSync(join(fx.state, "datasets", "dataset.yaml"), "schema_version: 1\ndataset_version: 2\n");
@@ -510,11 +521,11 @@ describe("OneSealAtOneVersion", () => {
       ["a newer record", () => seal({ scoring_version: NEW + 1 }),
         ["The seal record is from a newer evalup than this one: update evalup, then try again."]],
       ["another dataset_version", () => holdout("holdout-c", 10, { dataset_version: 2 }),
-        ["(candidate): dataset_version 2, the seal record's is 1", "A run of a later dataset_version belongs to a new seal, which starts with its own noise pair, of the unedited app"]],
+        ["(candidate): dataset_version 2, the seal record's is 1", "A run of other sealed cases belongs to another seal, which starts with its own noise pair, of the unedited app"]],
       ["a candidate of the last dataset_version", () => {
         for (const [id, n] of [["holdout-a", 1], ["holdout-b", 1]] as const) holdout(id, n, { dataset_version: 2 });
         seal({ dataset_version: 2 });
-      }, ["(candidate): dataset_version 1, the seal record's is 2", "takes only finished runs of dataset_version 2"]],
+      }, ["(candidate): dataset_version 1, the seal record's is 2", "takes only finished runs of the same sealed cases"]],
       ["another k", () => holdout("holdout-b", 1, { k: 1 }), ["(noise run): k 1, the seal record's is 3", "aside, then measure"]],
       ["a run directory with no manifest", () => unlinkSync(reports("holdout-c", "manifest.yaml")),
         [`${stats("holdout-c")} (candidate): the run has no manifest.yaml`, "this edit's own candidate run"]],
@@ -639,7 +650,7 @@ describe("OneSealAtOneVersion", () => {
         assertIn("not 'ok': the run is still going or was cut off", errorOf(out));
         return;
       }
-      assertIn("takes only finished runs of dataset_version 2, scoring_version " + `${NEW} and k = 5: two noise runs, both of ` +
+      assertIn("takes only finished runs of the same sealed cases, scoring_version " + `${NEW} and k = 5: two noise runs, both of ` +
         "the unedited app, then each candidate's.", errorOf(out));
       assertIn(pair === "whole" ? "Its noise pair is whole." : "Its noise pair is not whole: that comes first, with any edit " +
         "reverted and the unedited app confirmed live.", errorOf(out));
@@ -660,7 +671,8 @@ describe("OneSealAtOneVersion", () => {
     for (const [id, passes, command] of [["holdout-n1", 1, "noise"], ["holdout-n2", 1, "noise"], ["holdout-n3", 10, "candidate"]] as const) {
       assertEqual((await tool("seal_record", command, holdout(id, passes, next)))[0], 0);
     }
-    assertEqual((await decide(["holdout-n1", "holdout-n3", "holdout-n1", "holdout-n2"].map(stats)))[0], 0);
+    // No archive came between, so the replaced record's candidate look still counts in the bound (#319).
+    assertEqual((await decide(["holdout-n1", "holdout-n3", "holdout-n1", "holdout-n2"].map(stats), 2))[0], 0);
   }, 60_000);
 
   test("a refused decision beside a current record names its runs, and never another edit's as this one's", async () => {

@@ -20,7 +20,7 @@ import { ROOT, bunArgv, cli, run, useCleanups } from "./support/proc.ts";
 import { assertEqual, assertFalse, assertIn, assertIsNone, assertNotIn, assertTrue, subTests,
   withSubTests } from
   "./support/assert.ts";
-import { pd } from "./support/runner.ts";
+import { makeAdapter, makeCase, pd } from "./support/runner.ts";
 import { at } from "./twins.ts";
 
 const SCRIPTS = join(ROOT, "scripts");
@@ -644,6 +644,8 @@ describe("TestSealRecord", () => {
     const manifest = loads(readText(join(fx.reports, "holdout-a", "manifest.yaml")));
     const bumped = (at(manifest, "dataset_version") as number) + 1;
     const late = makeRun("holdout-c", "holdout", { dataset_version: bumped });
+    // A training edit bumps the version and leaves the seal alone (#319): it takes other sealed cases.
+    rewrite(join(late, "manifest.yaml"), (d) => updateIn(d, { cases: [{ id: "h-new", sha256: "0", scored_sha256: "1" }] }));
     let [rc, out] = await seal("candidate", late);
     assertEqual(rc, 2);
     assertIn("another seal", at(out, "error"));
@@ -671,7 +673,13 @@ describe("TestSealArchive", () => {
 
   beforeEach(() => {
     state = dirname(fx.reports);
-    mkdirSync(join(state, "datasets"));
+    // The suite as it is now: a seal none of the runs saw.
+    mkdirSync(join(state, "datasets", "cases"), { recursive: true });
+    writeFileSync(join(state, "adapter.yaml"), dumps(makeAdapter("http://127.0.0.1:9")));
+    writeFileSync(join(state, "profile.yaml"), "schema_version: 1\ncapability_matrix: {}\n");
+    for (const id of ["h-new1", "h-new2"]) {
+      writeFileSync(join(state, "datasets", "cases", `${id}.yaml`), dumps(makeCase(id, { split: ["holdout"] })));
+    }
     ledger = join(state, "datasets", "holdout-looks.jsonl");
     const manifest = loads(readText(join(fx.demoRun, "manifest.yaml")));
     old = at(manifest, "dataset_version") as number;
@@ -727,7 +735,7 @@ describe("TestSealArchive", () => {
     assertEqual(readBytes(ledger), ledgerBytes);
     assertEqual(readBytes(join(fx.reports, "holdout-seal.json")), recordBytes);
     const datasets = join(state, "datasets");
-    assertEqual(sortedStrs(readdirSync(datasets)), sortedStrs(["dataset.yaml", "holdout-looks.jsonl", ...files.keys()]));
+    assertEqual(sortedStrs(readdirSync(datasets)), sortedStrs(["cases", "dataset.yaml", "holdout-looks.jsonl", ...files.keys()]));
     for (const [name, body] of files) assertEqual(readBytes(join(datasets, name)), body, name);
     assertEqual(sortedStrs(readdirSync(fx.reports).filter((n) => isFile(join(fx.reports, n)))), ["holdout-seal.json"]);
   };
@@ -793,7 +801,7 @@ describe("TestSealArchive", () => {
     setVersion(old + 1);
     let [rc, out] = await archive();
     assertEqual(rc, 0, String(out));
-    assertIn("finished it", at(out, "notes", 1));
+    assertIn("finished it", dumps(at(out, "notes")));
     assertEqual([readBytes(archiveFile), readBytes(ledger)], [before, ""]);
     // Cut off after emptying the ledger: the record is still moved.
     const moved = join(fx.reports, `holdout-seal-v${old}.json`);

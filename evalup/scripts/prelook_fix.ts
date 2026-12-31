@@ -75,6 +75,7 @@ import {
 } from "./_pystr.ts";
 import { isSealed } from "./_keys.ts";
 import { splitPin } from "./_rubric.ts";
+import { type SealedCase, sameSeal, sealOfRun, sealedCases } from "./_seal.ts";
 import { SIGNALS_CAUGHT_AT_START, atomicWrite, deepcopy, sha256Of } from "./run_cases.ts";
 
 type Dict = PyDict<JsonValue>;
@@ -386,12 +387,13 @@ export function ledgerLines(stateDir: string, ledgers: readonly string[]): [stri
   return [paths, looks];
 }
 
-/** holdout_runs: run ids under reports/ that touched the seal at this dataset_version.
+/** holdout_runs: run ids under reports/ that touched the seal at this dataset_version, or saw exactly `sealed` at another
+ * one (a training edit bumps it and leaves the seal as it was, #319).
  *
  * A second witness beside the ledger: a holdout run's manifest records the dataset_version, and a reseal bumps it,
  * so a holdout run at the current version is a look at this seal even if a ledger was lost or moved. A manifest that
  * cannot be read is counted, not skipped. */
-export function holdoutRuns(stateDir: string, datasetVersion: JsonValue): string[] {
+export function holdoutRuns(stateDir: string, datasetVersion: JsonValue, sealed: readonly SealedCase[]): string[] {
   const reports = osPath.join(stateDir, "reports");
   const found: string[] = [];
   if (!osPath.isdir(reports)) return found;
@@ -406,14 +408,16 @@ export function holdoutRuns(stateDir: string, datasetVersion: JsonValue): string
       found.push(name);
       continue;
     }
-    const sealed =
+    const looked =
       isDict(manifest) && (pyEq(dget(manifest, "mode"), "holdout") || pyEq(dget(manifest, "selecting_split"), "holdout"));
     if (!isDict(manifest)) {
       found.push(name);
       continue;
     }
     const version = dget(manifest, "dataset_version");
-    if (sealed && (pyEq(version, datasetVersion) || version === null)) found.push(name);
+    if (looked && (pyEq(version, datasetVersion) || version === null || sameSeal(sealOfRun(manifest), sealed))) {
+      found.push(name);
+    }
   }
   return found;
 }
@@ -803,7 +807,7 @@ export function main(argv: string[]): number {
     const templates = at(convert(stateDir, "--templates"), "templates");
     const listing = sealListing(cases, templates, dget(doc, "rubrics"));
     const version = dget(orDict(dget(doc, "manifest")), "dataset_version", 1);
-    const out = pyDict<unknown>({ ledger_lines: looks, holdout_runs: holdoutRuns(stateDir, version) });
+    const out = pyDict<unknown>({ ledger_lines: looks, holdout_runs: holdoutRuns(stateDir, version, sealedCases(cases)) });
     for (const [k, v] of items(listing)) out.set(k, v);
     const missingTemplates = listing.get("missing_templates") as JsonValue[];
     if (missingTemplates.length > 0) {
@@ -869,11 +873,11 @@ function fixSuite(
   const manifest = orDict(dget(doc, "manifest"));
   const oldVersion = dget(manifest, "dataset_version", 1);
   if (!isInt(oldVersion)) die("refused: datasets/dataset.yaml's dataset_version is not an int");
-  const runs = holdoutRuns(stateDir, oldVersion);
+  const runs = holdoutRuns(stateDir, oldVersion, sealedCases(cases));
   if (runs.length > 0) {
     die(
       `refused: reports/ holds ${runs.length} holdout run(s) at ` +
-        `dataset_version ${pyRepr(oldVersion)} (${runs.join(", ")}): this seal ` +
+        `dataset_version ${pyRepr(oldVersion)} or of the same sealed cases (${runs.join(", ")}): this seal ` +
         "has been looked at even though the ledger is empty. The path " +
         "is `analyze --unseal` and a reseal",
     );

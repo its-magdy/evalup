@@ -69,6 +69,7 @@ import {
   toNumber,
   trueDiv,
 } from "./_pynum.ts";
+import { isHoldoutRun, sameSeal, sealOfRun } from "./_seal.ts";
 import { type PyDate, cpArray, dateFromisoformat, isoformat, pyRepr, pyStr, sortedStrs, splitlines, strip } from "./_pystr.ts";
 import { binomOneSidedP, binomTails } from "./stats.ts";
 
@@ -1275,6 +1276,8 @@ export function comparability(base: Run, cand: Run): string[] {
     ["mode", "a different mode selects a different case set"],
   ] as const) {
     if (!pyEq(get(base.meta, key), get(cand.meta, key))) {
+      // Two runs of one seal: a training edit bumps the version and leaves their cases as they were (#319).
+      if (key === "dataset_version" && isHoldoutRun(base.manifest) && sameSeal(sealOfRun(base.manifest), sealOfRun(cand.manifest))) continue;
       notes.push(`${key}: ${pyRepr(get(base.meta, key))} vs ${pyRepr(get(cand.meta, key))} -- ${why}`);
     }
   }
