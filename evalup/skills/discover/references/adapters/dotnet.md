@@ -117,7 +117,8 @@ each behaviour arrived, so an app pinned to an older package reads differently.
   `ExportProcessorType = ExportProcessorType.Simple` (spans sent as each one
   ends) → 500–1000 with `spans_sent_at_once: true`; the default batch →
   above its delay, e.g. 6000; a shorter delay → that plus ~1000, and never
-  under 3000. Below 5000 `validate-cases` warns, and never fails for it. A
+  under 3000. `validate-cases` cannot read the app's delay, so below 5000 it
+  warns for a batch app too, and never fails for it (`--strict` included). A
   collector between the app and the file adds its own batch timeout. Too low a value can miss a
   late span, so a forbidden call in it passes; no value rules that out.
 
