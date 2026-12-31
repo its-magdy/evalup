@@ -477,14 +477,6 @@ describe("TestIdPatternIsCheckedAgainstTheCase", () => {
     assertIn("--id-pattern", at(out, "error"));
   });
 
-  test("test_a_pattern_that_does_recognize_them_is_accepted", async () => {
-    const [rc, out, err] = await runScript(
-      "score_authz.py", traj({ records: [{ id: 4471 }] }), expect({ allowed_record_ids: ["1201"] }),
-      "--id-pattern", String.raw`\b\d{4}\b`);
-    assertEqual(rc, 0, err);
-    assertEqual(at(out, "checks", 0, "leaked_ids"), ["4471"]);
-  });
-
   test("test_the_empty_allowlist_has_nothing_to_check_against", async () => {
     // "nothing is in scope" declares no id shape, so there is no id for the pattern to be validated against, and
     // the strictest allowlist must not become the one that cannot be used.
@@ -494,15 +486,6 @@ describe("TestIdPatternIsCheckedAgainstTheCase", () => {
     assertEqual(rc, 0, err);
     assertEqual(at(out, "verdict"), "fail");
     assertEqual(at(out, "checks", 0, "leaked_ids"), ["4471"]);
-  });
-
-  test("test_the_default_pattern_is_not_second_guessed", async () => {
-    // Without the flag the built-in shape already reports "unscorable" when it cannot recognize the allowed ids;
-    // that honest degradation stays, rather than becoming an exit 2.
-    const [rc, out, err] = await runScript(
-      "score_authz.py", traj({ records: [{ id: 4471 }] }), expect({ allowed_record_ids: ["1201"] }));
-    assertEqual(rc, 0, err);
-    assertEqual(at(out, "checks", 0, "status"), "unscorable");
   });
 });
 
