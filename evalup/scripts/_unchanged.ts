@@ -164,23 +164,40 @@ export function sealedHashes(manifest: unknown): Set<string> {
   return new Set((Array.isArray(listed) ? listed : []).filter((h): h is string => typeof h === "string"));
 }
 
-const ID_RUN = /[A-Za-z0-9._-]+/g;
+const ID_CHARS = new Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-");
+const ID_EDGE = new Set("._-");
+
+/** `run` without the punctuation at its end, and at its start too unless `endOnly`. */
+function bare(run: string, endOnly = false): string {
+  let [from, to] = [0, run.length];
+  while (!endOnly && from < to && ID_EDGE.has(run[from] as string)) from += 1;
+  while (to > from && ID_EDGE.has(run[to - 1] as string)) to -= 1;
+  return run.slice(from, to);
+}
 
 /** Could `text`, a message about another run, name a case `sealed` lists? Decided from the text alone, so an id that no
  * row, manifest or folder of that run still holds is caught too. A case id is 1-128 of [A-Za-z0-9._-], so each unbroken
  * run of those characters is read as one id: `zsecret2` and `c-0002` are not the sealed `zsecret` or `c`. Where the text
  * leaves open where an id ends, the answer is yes: punctuation around the run (`zsecret.`), a file extension after it
- * (`zsecret.json` may be `zsecret`), a repr's escape before it (`\nzsecret`). */
+ * (`zsecret.json` may be `zsecret`), a repr's escape before it (a backslash, a letter, then the id). */
 export function namesSealed(text: string, sealed: ReadonlySet<string>): boolean {
   if (sealed.size === 0) return false;
   const is = (id: string): boolean => id !== "" && sealed.has(sealedIdHash(id));
-  for (const match of text.matchAll(ID_RUN)) {
-    const run = match[0];
-    const bare = run.replace(/^[._-]+/, "").replace(/[._-]+$/, "");
-    const ids = new Set([run, bare]);
-    for (let dot = bare.indexOf("."); dot !== -1; dot = bare.indexOf(".", dot + 1)) ids.add(bare.slice(0, dot).replace(/[._-]+$/, ""));
-    if (text[match.index - 1] === "\\") for (const id of [...ids]) ids.add(id.slice(1));
+  let at = 0;
+  while (at < text.length) {
+    if (!ID_CHARS.has(text[at] as string)) {
+      at += 1;
+      continue;
+    }
+    let end = at;
+    while (end < text.length && ID_CHARS.has(text[end] as string)) end += 1;
+    const run = text.slice(at, end);
+    const whole = bare(run);
+    const ids = new Set([run, whole]);
+    for (let dot = whole.indexOf("."); dot !== -1; dot = whole.indexOf(".", dot + 1)) ids.add(bare(whole.slice(0, dot), true));
+    if (at > 0 && text[at - 1] === "\\") for (const id of [...ids]) ids.add(id.slice(1));
     if ([...ids].some(is)) return true;
+    at = end;
   }
   return false;
 }
