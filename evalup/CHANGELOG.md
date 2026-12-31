@@ -704,7 +704,8 @@ says when a release bumps it.
     percent-encoded in `base_url` or `endpoint`; it was recorded decoded.
 - **An `identity_map` header name from a `${REF}` whose value is no header
   name is refused**, exit 3 before any request, naming the variable and not
-  its value. Each case that declared the identity was an `infra_error`.
+  its value, whether or not a selected case declares that identity. Before,
+  the run started and each case that declared it was an `infra_error`.
 - **A request placeholder in `invocation.base_url` or `health_check.path` is
   refused**, as in `endpoint` below: exit 3 before any request, from
   `run-cases`, `--dry-run`, `--probe`, `--resume` and `converse`. The app got
