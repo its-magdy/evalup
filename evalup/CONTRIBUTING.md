@@ -203,6 +203,17 @@ Run them anyway: CI checks only what a PR has pushed.
   decided: a canary `fail` already aborts the run (and a `--resume` re-aborts),
   while one with no verdict is provider noise or a disabled layer — it prints
   NOT VERIFIED, and `--require-canaries` is the opt-in strict form.
+- **A re-run excuses what was missing, never what was forbidden** (#307).
+  `gate.ts --rerun` lets a later run of the failing cases excuse one that
+  more than half of its trials pass, because one failed trial in k closed
+  most runs of an unchanged app. `forbiddenSeen` is the line it must not
+  cross: an `authz` or `rules` failure, a forbidden tool call,
+  `must_not_contain` text and an attack case close on the first sighting. A
+  trial with no verdict is never a pass, the failure stays in every count,
+  and a re-run not made the way the run was is exit 2 (`RERUN_SAME`): a
+  scorer that adds a "this must never appear" check adds it there too.
+  Every re-run beside the named one is counted (`otherReruns`), or naming
+  the one that passed would be the old rule with more calls.
 - **A tool call the harness cannot name is never evidence of absence.**
   `_common.loadTrajectory` refuses it, for every consumer at once.
 - **Only the MODE `holdout` and the SPLIT `holdout` touch the seal**

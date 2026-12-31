@@ -180,7 +180,8 @@ infra errors, are as in CI ([ci-gate.md](ci-gate.md)).
 
 - **An open gate is not always a clean pass.** A failed case closes it only
   when it is `gating: true`, which a case gets when a human accepts it, and
-  `--baseline` excuses a case that was flaky or already failing there. So read
+  `--baseline` excuses a case that was flaky or already failing there, and
+  `--rerun` one that most trials of a re-run passed. So read
   the first line: `NOT GATING YET`, `OPEN`, or a `PASS (…)` that counts
   excused, uncounted or skipped cases exits 0 over cases that failed or never
   ran. Look at those before you ship, and name them in the report.
@@ -215,7 +216,9 @@ Every flag fills the plan; never hand-edit `plan.json` to change one
 
 - `--tag <unit-or-route>` and `--failing-in <run-dir>` select for
   `targeted`; `--filter-failing` is `--failing-in reports/<last comparable
-  run>`.
+  run>`. `--cases-from FILE` takes exactly the ids FILE lists, in
+  place of `--tag`: the re-run `evalup gate --rerun-list` asks for
+  ([ci-gate.md](ci-gate.md), section Re-run).
 - `--k N` overrides the mode's default k (refused under `smoke`).
 - `--layer X` scores one layer: every other capability-matrix layer becomes
   `unscorable` with `blocked_by: "--layer X"`, never `pass`. X is a matrix

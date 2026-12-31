@@ -18,13 +18,16 @@
 // repository built below. The loader refuses what it cannot run faithfully: a `run:` step holding `${{ }}`, an
 // `if:` on one, a shell other than bash.
 //
-// The scenario, four passes, each on a fresh RUNNER_TEMP:
+// The scenario, five passes, each on a fresh RUNNER_TEMP:
 //   1. no baseline yet: the regression run gates absolutely, and opens;
 //   2. that run pinned (evalup pin-baseline) and committed, the app repository cloned fresh -- so only committed
 //      files reach the run -- and gated --baseline: opens, and the gate names the baseline;
-//   3. one case's expectation broken in that clone: the gate closes on a regression and the job fails;
+//   3. one case's expectation broken in that clone: the gate closes on a regression, the template re-runs that case,
+//      it fails again, and the job fails;
 //   4. a gating case made to cover the quickstart's inferred rule (dispute-window): validate-cases refuses it, so
-//      the job fails before any run and the gate never writes its summary.
+//      the job fails before any run and the gate never writes its summary;
+//   5. the suite as committed, behind a proxy that spoils one of the app's answers once (#307): the gate closes on that
+//      one failed trial, the template re-runs the case, every trial passes, and the job is green with the failure named.
 //
 // Steps call "$EVALUP" (the fetched plugin's bin/evalup), which needs `bun` >= 1.4.3 on PATH, as setup-bun
 // provides it. This runner needs Bun, git and curl.
@@ -278,13 +281,34 @@ export async function main(argv: string[]): Promise<number> {
   const tmp = mkdtempSync(join(process.env["RUNNER_TEMP"] || tmpdir(), "evalup-template-"));
   say(`plugin under test: ${repo} at ${head}\nworking in ${tmp}`);
   const failures: string[] = [];
+  // Pass 5's app: the quickstart's on a second port, behind a proxy on the first that answers the first request whose
+  // reply names 412.50 without it, once. One bad trial in k, on an app that did not change.
+  const inner = await freePort();
+  const proxy = join(tmp, "flaky-proxy.ts");
+  writeFileSync(proxy, [
+    "let spoiled = false;",
+    `Bun.serve({ hostname: "127.0.0.1", port: ${port}, async fetch(req) {`,
+    "  const url = new URL(req.url);",
+    `  const res = await fetch("http://127.0.0.1:${inner}" + url.pathname + url.search,`,
+    '    { method: req.method, headers: { "Content-Type": "application/json" },',
+    '      body: req.method === "POST" ? await req.text() : undefined });',
+    "  let text = await res.text();",
+    '  if (!spoiled && text.includes("412.50")) { spoiled = true; text = text.replace("412.50", "a few hundred"); }',
+    '  return new Response(text, { status: res.status, headers: { "Content-Type": "application/json" } });',
+    "} });",
+    "",
+  ].join("\n"), "utf8");
+  const flaky = new Map([["start-app",
+    '(cd "$(dirname "$EVALUP")/.." && nohup bun examples/quickstart/demo.ts ' +
+    `--serve --port ${inner}) > "$RUNNER_TEMP/app.log" 2>&1 &\n` +
+    `nohup bun "${proxy}" > "$RUNNER_TEMP/proxy.log" 2>&1 &\n`]]);
 
   async function runPass(n: number, workdir: string, wantRc: number, wantText: string[],
-    unwantedText: string[] = []): Promise<void> {
+    unwantedText: string[] = [], app = replace): Promise<void> {
     const runnerTemp = join(tmp, `runner-${n}`);
     mkdirSync(runnerTemp);
     say(`\n=== pass ${n}: ${basename(workdir)}, expecting exit ${wantRc}`);
-    const rc = await runSteps(env, steps, workdir, runnerTemp, overrides, replace);
+    const rc = await runSteps(env, steps, workdir, runnerTemp, overrides, app);
     const summary = join(runnerTemp, "step-summary.md");
     const text = isFile(summary) ? readText(summary) : "";
     const ghSummary = process.env["GITHUB_STEP_SUMMARY"];
@@ -304,7 +328,8 @@ export async function main(argv: string[]): Promise<number> {
     git(dev, "init", "-q");
     git(dev, "add", "-A");
     git(dev, "commit", "-q", "-m", "the app, with its evalup state");
-    await runPass(1, dev, 0, ["PASS"]);
+    // A green run makes no re-run: no second gate, no targeted run directory.
+    await runPass(1, dev, 0, ["PASS"], ["re-run"]);
     const reports = join(dev, ".evalup", "reports");
     const runs = existsSync(reports)
       ? sortedStrs(readdirSync(reports).filter((name) => name.startsWith("regression-"))).map((name) => join(reports, name))
@@ -325,12 +350,22 @@ export async function main(argv: string[]): Promise<number> {
 
     const app = join(tmp, "app");
     git(tmp, "clone", "-q", dev, app);
-    await runPass(2, app, 0, ["PASS", `baseline ${baseline}: 0 regression(s)`]);
+    await runPass(2, app, 0, ["PASS", `baseline ${baseline}: 0 regression(s)`], ["re-run"]);
+    const reran = (): number => readdirSync(join(app, ".evalup", "reports")).filter((name) => name.startsWith("targeted-")).length;
+    if (reran() !== 0) failures.push(`pass 2 made ${reran()} re-run(s) of a green run`);
+
+    // Before the suite is broken: one bad trial on the unchanged app is re-run, passes, and is excused by name.
+    await runPass(5, app, 0, ["evalup gate, before the re-run", `baseline ${baseline}: 1 regression(s)`,
+      "PASS (1 gating failure(s) excused by the re-run targeted-",
+      "failed in this run, passed in the re-run, not gating: c-4f2a91c7 (answer)"], [], flaky);
+    if (reran() !== 1) failures.push(`pass 5 left ${reran()} re-run directories, wanted 1`);
 
     let caseFile = join(app, ".evalup", "datasets", "c-4f2a91c7.yaml");
     let text = readText(caseFile);
     writeFileSync(caseFile, text.replaceAll('must_contain: ["412.50"]', 'must_contain: ["999.99"]'), "utf8");
-    await runPass(3, app, 1, [`baseline ${baseline}: 1 regression(s)`]);
+    await runPass(3, app, 1, [`baseline ${baseline}: 1 regression(s)`, "evalup gate, before the re-run",
+      "0/3 in the re-run; no majority of the re-run's trials passed"]);
+    if (reran() !== 2) failures.push(`pass 3 left ${reran()} re-run directories, wanted 2`);
 
     caseFile = join(app, ".evalup", "datasets", "c-6c1f82ab.yaml");
     text = readText(caseFile);
@@ -345,8 +380,8 @@ export async function main(argv: string[]): Promise<number> {
     if (keep) say(`\nkept: ${tmp}`);
     else rmSync(tmp, { recursive: true, force: true });
     say("\n" + (failures.length > 0 ? failures.join("\n")
-      : "the template ran: no baseline -> open, baseline -> open, regression -> closed, " +
-        "unconfirmed rule gating -> refused"));
+      : "the template ran: no baseline -> open, baseline -> open, one bad trial -> re-run -> open, " +
+        "regression -> re-run -> closed, unconfirmed rule gating -> refused"));
   }
   return failures.length > 0 ? 1 : 0;
 }

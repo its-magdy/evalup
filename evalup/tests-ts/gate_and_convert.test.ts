@@ -1041,7 +1041,8 @@ describe("TestBaselineGate", () => {
     const one = seeded();
     const two = writeRun("regression-20260901T130000Z", [["steady", ["pass", "fail", "pass"]],
       ["flaky", rep("pass", 3)], ["broken", rep("fail", 3)], ["dark", rep("infra_error", 3)]]);
-    let current = writeRun(CURRENT, [["steady", rep("fail", 3)], ["flaky", rep("fail", 3)],
+    // One pass in three now: 5/6 then 0/3 would be a flaky case failing more than chance explains (#307).
+    let current = writeRun(CURRENT, [["steady", ["fail", "pass", "fail"]], ["flaky", ["fail", "fail", "pass"]],
       ["broken", rep("fail", 3)]]);
     let [rc, payload] = await gate(current, [one, two]);
     assertEqual(rc, 0, show(payload)); // steady: 5/6 is flaky

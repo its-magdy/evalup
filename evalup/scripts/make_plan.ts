@@ -17,6 +17,7 @@ import {
   findExecutable,
   loadJsonl,
   loadObject,
+  loadText,
   osPath,
   scoringComparison,
   spawnEnv,
@@ -431,6 +432,13 @@ export function main(argv: string[]): number {
   ap.addArgument("--tag", { help: "targeted: the unit / expect.route to select" });
   ap.addArgument("--split", { choices: ["full", "smoke"], help: "targeted: the split to filter (default: full)" });
   ap.addArgument("--failing-in", { metavar: "RUN_DIR", help: "targeted: only cases that run scored fail" });
+  ap.addArgument("--cases-from", {
+    metavar: "FILE",
+    help:
+      "targeted: exactly the case ids FILE lists, one per line, in place of --tag -- the re-run of the failures " +
+      "`evalup gate --rerun-list FILE` names, for `evalup gate --rerun`. Pass the gated run's --k (and --layer); no " +
+      "canary is added. An id the split does not hold, or an empty list, is refused",
+  });
   ap.addArgument("--layer", { help: "score only this capability-matrix layer" });
   ap.addArgument("--oos-route", {
     help: "the app's out-of-scope route name " + "(default: profile oos_handling `route:<name>`; '' = none)",
@@ -496,6 +504,7 @@ export function main(argv: string[]): number {
   const tag = (a["tag"] as string | null) ?? null;
   const splitFlag = (a["split"] as string | null) ?? null;
   const failingIn = (a["failing_in"] as string | null) ?? null;
+  const casesFrom = (a["cases_from"] as string | null) ?? null;
   const kFlag = (a["k"] as number | bigint | null) ?? null;
   const runIdFlag = (a["run_id"] as string | null) ?? null;
   const layer = (a["layer"] as string | null) ?? null;
@@ -507,10 +516,15 @@ export function main(argv: string[]): number {
   if (modeRow === undefined) die(`--mode must be one of ${[...MODES.keys()].join(", ")}, got ${pyRepr(mode)}`);
   let [split, k, gate]: [string, number | bigint, string] = modeRow;
   if (mode === "targeted") {
-    if (!tag) {
+    if (casesFrom !== null && (tag || failingIn)) {
+      die("--cases-from lists the cases itself: it does not combine with --tag or --failing-in");
+    }
+    if (!tag && casesFrom === null) {
       die("--mode targeted needs --tag <unit or route>: it has no " + "'everything' form (that is regression)");
     }
     split = splitFlag || split;
+  } else if (casesFrom !== null) {
+    die("--cases-from only narrows --mode targeted");
   } else if (tag || splitFlag || failingIn) {
     die("--tag, --split and --failing-in only narrow --mode targeted");
   }
@@ -563,6 +577,22 @@ export function main(argv: string[]): number {
 
   let cases = select(allCases, split, tag);
   const notes: string[] = [];
+  if (casesFrom !== null) {
+    // The gate's list of failures to re-run (#307): those cases and no other, or no plan. A re-run that quietly ran
+    // something else would be read as an answer about cases it never sent.
+    const wanted = [...new Set((loadText(casesFrom) ?? "").split("\n").map((line) => strip(line)).filter((line) => line !== ""))];
+    if (wanted.length === 0) die(`bad input: --cases-from ${casesFrom}: lists no case id, so there is nothing to re-run`);
+    const byId = new Map(cases.map((c) => [get(c, "id"), c] as const));
+    const absent = wanted.filter((id) => !byId.has(id));
+    if (absent.length > 0) {
+      die(
+        `bad input: --cases-from ${casesFrom}: ${absent.length} id(s) are not in the suite's ${pyRepr(split)} split: ` +
+          absent.slice(0, 5).map((id) => pyRepr(id)).join(", ") + (absent.length > 5 ? `, and ${absent.length - 5} more` : ""),
+      );
+    }
+    cases = wanted.map((id) => byId.get(id) as Dict);
+    notes.push(`--cases-from: ${cases.length} listed case(s) and no canary; this run answers for those cases only`);
+  }
   if (a["single_turn"]) {
     // docs/multi-turn.md SS8: optimize keeps conversations out of the keep/revert inner loop by default; the
     // holdout gate, which decides, always runs them.
@@ -603,7 +633,7 @@ export function main(argv: string[]): number {
         `; the suite's splits are ${sorted.length > 0 ? pyRepr(sorted) : "absent"}`,
     );
   }
-  if (mode === "targeted") {
+  if (mode === "targeted" && casesFrom === null) {
     // F-161: a canary is a case like any other to the filters, so a targeted run may check the harness with none, and
     // evalup gate then prints no canary line at all. Said here, on stdout and stderr only: never in the plan.
     const note = droppedCanaries(allCases, cases, tag as string, split, failingIn);

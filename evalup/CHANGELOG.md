@@ -305,6 +305,68 @@ says when a release bumps it.
 
 ### Fixed
 
+- **CI no longer fails an unchanged app whose answers vary a little** (#307).
+  One failed trial in k is a failed case, so 40 cases at k = 3 and a 1%
+  chance per trial closed about 70% of runs with nothing changed. No verdict
+  changes; `scoring_version` does not move.
+  - **A re-run.** `evalup gate --rerun-list FILE` writes the ids of the gating
+    failures that close the gate (nothing when a re-run could not open it),
+    `evalup make-plan --mode targeted --cases-from FILE` plans exactly those
+    cases, and `evalup gate --rerun <run directory>` excuses a failure only
+    when more than half of its trials in the re-run pass; a tie closes. With
+    or without `--baseline`. The CI template does this by default
+    (`EVALUP_RERUN: "true"`); a copy made before this release gets it by
+    taking the new `gate` step. The template's pin, `v0.6.0`, has none of
+    the three flags: its `gate` step asks `gate --help` first, and on an
+    evalup without `--rerun-list` gates once as before and says in a notice
+    that re-runs need a newer one. Exit codes are unchanged.
+  - **What it costs.** At k = 3 an unchanged 40-case suite closes on 0.04%
+    of runs at 1% and 0.3% at 2%. A case that fails every trial still closes
+    every time; one that fails half its trials closes on 44% of runs, where
+    it was 88%. A red run makes k more app calls per failing case, a green
+    one none.
+  - **Never excused:** an `authz` failure, a forbidden tool call, answer text
+    a `must_not_contain` forbids, a `rules` failure, an `adversarial-refusal`
+    case, and a failure with no readable `verdict.json`. In the re-run an
+    infra, unscored or skipped trial is never a pass, nor is a pass that did
+    not score the layer that failed. A case missing or edited in the re-run,
+    or with fewer trials there, is not excused. A re-run that is older than
+    the run, unfinished, a baseline, or made with another app commit,
+    adapter URL or command, trace source, capability matrix or scoring
+    settings is exit 2. The URL is compared as `adapter.yaml` writes it: a
+    manifest records `${NAME}` unresolved, since a resolved URL can carry a
+    credential, so an environment variable pointing somewhere else is not
+    seen. The gate names the variables it could not check
+    (`rerun.env_not_compared`, and a line under an excused failure).
+  - **A failed re-run is counted together with a later one.** `--rerun`
+    counts every other `targeted-…` run beside the one it names that was
+    made since the gated run and the same way, and decides each case on
+    their trials together: a 0 of 3 re-run and a later 3 of 3 are 3 of 6, a
+    tie, and close. So one re-run that passes after one that failed does not
+    open the gate by itself. More re-runs can still tip the count past half:
+    1 of 3 then 3 of 3 is 4 of 6, and 0 of 3 then 3 of 3 twice is 6 of 9;
+    both open. The runs counted are named (`rerun.runs`), as are the ones
+    made since that could not be (`rerun.runs_not_counted`). A re-run that
+    was deleted, renamed, kept in another directory or never on this machine
+    is not seen; `ci-gate.md` lists the limits.
+  - **A thin excuse is called one.** At k = 1 a single passing trial
+    excuses. The rule stands, and an excuse resting on fewer than 3 re-run
+    trials is marked `weak evidence` on the first line and listed
+    (`rerun.weak`).
+  - **The failure stays visible:** in the counts, in `baseline.regressions`,
+    on the first line (`PASS (1 gating failure(s) excused by the re-run …)`)
+    and under `rerun` in `--json`.
+  - **A flaky case that got worse closes.** A case that passed 9 of 10
+    baseline trials and now fails 10 of 10 was excused as flaky. It now
+    closes when Fisher's exact test on the two runs' trial counts gives
+    p < 0.05 (`baseline.flaky_worse`), so a gate that opened may close. 2 of 3
+    then 0 of 3 (p = 0.2) is still excused.
+  - **Baseline cases the run lacks are listed** (`baseline.missing_cases`),
+    not gating: a case may only be unselected. The first line counts them
+    only for a run meant to hold them. A `targeted` run, and a run of another
+    mode than every baseline, selects its cases
+    (`baseline.missing_cases_unselected`): its list says "not selected".
+  - Canaries are unchanged: one failed canary trial still aborts the run.
 - **A forbidden record id is found before a full stop** (#296). With
   `forbidden_record_ids: [INV-1042]`, the answer "The invoice is INV-1042."
   passed, as did a tool result that ended a sentence with the id. A case that
