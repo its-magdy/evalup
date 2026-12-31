@@ -674,9 +674,9 @@ The runner refuses the comparison (exit 2) when the scoring version or `k`
 differs, or exactly one side selected the `holdout` split (a
 baseline manifest without `selecting_split` is not judged).
 Two holdout runs need the same sealed cases, whatever the `dataset_version`.
-Otherwise, with another `dataset_version` it pairs only cases of equal
-`content_sha256` scored the same way, the rest under
-`across_versions`; exit 2 if none, or a holdout run.
+Otherwise, across `dataset_version`s it pairs only cases of equal
+`content_sha256` scored and read alike, the rest under
+`across_versions`; exit 2 if none, or holdout.
 
 The version key is `scoring_version` (`_common.SCORING_VERSION`, #38), bumped
 only when a verdict's meaning changes (4 after 0.6.0); `harness_version` is the plugin's
@@ -1142,6 +1142,7 @@ JSON bytes in a `.yaml` file.
                  "rate_limit": {"requests": 20, "window_s": 600}},  // only when declared (§7)
   "traces": {"source": "otlp-file", "correlation": "none", "collected": false,
              "disabled_layers": ["trajectory", "tool_selection", "loops", "cost_latency"]},
+  "reply_reading_sha256": { … },   // per key
   "capability_matrix": { … },
   "scoring": { … }, "execution": { … },
   "cost_estimate": { … }

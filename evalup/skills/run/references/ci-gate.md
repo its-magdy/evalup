@@ -105,10 +105,13 @@ that did not change are compared as above and the others are not: a new or
 changed gating case that fails closes the gate, whatever it did before, and
 one that passes is counted on the first line and named, since it may have been
 weakened. A renamed case reads as one gone and one new. A case is unchanged when
-its content hash is the baseline's and nothing scores it another way (a loop limit,
-a tolerance, a layer switched off). An edit to a business rule or a
-rubric is not seen, and no verdict here rests on one. Exit 2 when no gating
-case can be compared, and when either run has no content hash: pin a new run.
+its content hash is the baseline's and the recorded settings that score it are too
+(a loop limit, a tolerance, a layer switched off, how the adapter reads the reply
+and the trace: a new `response_body` makes every case a changed one). An edit to
+what the adapter sends, or to a business rule or a rubric, is not seen; no verdict
+here rests on the last two. An unchanged case with no pass or fail in the baseline is
+counted and named too. Exit 2 when no gating case can be compared, and when either
+manifest lacks `content_sha256` or `reply_reading_sha256`: pin a new run.
 `--json` has the lists under `baseline.across_versions`. So a PR that adds a
 case needs no new baseline to be checked; pin one after it merges, so that the
 new case has one too.

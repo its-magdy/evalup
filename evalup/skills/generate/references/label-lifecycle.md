@@ -18,10 +18,11 @@ session (a relay, headless) or canaries are to be chosen. Review *before* accept
 - **When the baseline has another `dataset_version`**, `gate.ts --baseline`
   and `run-cases --baseline-verdicts` compare only the cases whose
   `content_sha256` is the baseline's and that are scored the same way (the
-  same loop limits, tolerance and layers). They name the rest: new, changed, or
+  same loop limits, tolerance and layers, and the same reading of the reply in
+  `adapter.yaml`). They name the rest: new, changed, or
   gone. In the gate, a new or changed gating case that fails closes; one that
   passes is counted on the first line, so read its edit. Both refuse (exit 2)
-  a baseline with no `content_sha256`, and a run in which nothing can be compared.
+  a baseline with no `content_sha256` or `reply_reading_sha256`, and a run in which nothing can be compared.
 - **With one `dataset_version`**, `gate.ts --baseline` lists each case whose
   `content_sha256` is not the baseline's: an edit made without the bump. It
   never closes on one, and the case's old trials still count: another reason

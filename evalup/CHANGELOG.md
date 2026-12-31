@@ -393,24 +393,36 @@ says when a release bumps it.
   checked until a new one was pinned. Both now compare the cases that did not
   change and name the rest. No verdict changes, `scoring_version` does not
   move, and a baseline of the same `dataset_version` gates exactly as before.
-  - **Unchanged** means the same `content_sha256` in both manifests and nothing
-    that scores the case another way: a loop limit, tolerance or id pattern
-    changed, or a layer switched off, makes the cases it touches changed ones.
-    An edit to a business rule or rubric is not seen, and no verdict here
-    rests on one; the gate says so when a compared case names one.
+  - **Unchanged** means the same `content_sha256` in both manifests and the same
+    recorded settings that score the case: a loop limit, tolerance or id pattern
+    changed, a layer switched off, or an edit to how `adapter.yaml` reads a
+    reply (`response_body`, `response_format`, `sse`, the `route_from_*` and
+    `result_*` keys, `mode`) or finds a trace makes the cases it touches changed
+    ones. An edit to `response_body` touches them all. Not seen: what the
+    adapter sends (`request_body`, `identity_map`), the traces' `location` and
+    waiting times, what a `${REF}` in those reading keys held, and a business
+    rule or rubric, on which no verdict here rests; the gate says so when a
+    compared case names one.
+  - `manifest.yaml` records those adapter keys as `reply_reading_sha256`, one
+    hash per key, of the text as written: no URL, header or `${REF}` value.
+    `gate --rerun` refuses a re-run whose replies were read another way.
   - **In the gate**, a new or changed gating case that fails closes, even if it
     failed in the baseline. One that passes does not close; it is counted on the
     first line and named, since it may have been weakened. A removed or renamed
-    case is named, those that failed there first.
+    case is named, those that failed there first. An unchanged case with no pass
+    or fail in any baseline is counted on the first line and named as well.
   - **Still exit 2:** no gating case left to compare, a baseline or run with no
-    `content_sha256`, another scoring version, a holdout run.
+    `content_sha256` or `reply_reading_sha256` (0.6.0 and older), another scoring version, a holdout run.
   - **`comparison.json`** pairs the unchanged cases alone, so its rates and
-    `keep` are theirs, and lists the others under `across_versions`. The gate's
+    `keep` are theirs, and lists the others under `across_versions`. Unchanged
+    cases the baseline never scored are listed there too, and give the
+    `case_attrition_warning` they give at one version. The gate's
     `--json` has `baseline.across_versions`. Neither key is there when the
     versions are the same.
   - A case moved into the sealed holdout since the baseline is counted and never
     named: `make-plan` lists the sealed cases by the hash of their id
-    (`sealed_case_id_sha256`), which the manifest records.
+    (`sealed_case_id_sha256`), which the manifest records. So also when
+    `dataset_version` is the same, in `evalup stats` and in `run-history`.
 - **CI no longer fails an unchanged app whose answers vary a little** (#307).
   One failed trial in k is a failed case, so 40 cases at k = 3 and a 1%
   chance per trial closed about 70% of runs with nothing changed. No verdict

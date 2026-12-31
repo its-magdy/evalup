@@ -358,7 +358,9 @@ Run them anyway: CI checks only what a PR has pushed.
 - **Across two `dataset_version`s only unchanged cases compare** (#372,
   `_unchanged.ts`): the same `content_sha256`, and the same settings that score
   them. A new `scoring` key owes a line in `LAYERS_OF_SCORING`; without one it
-  is taken to change every case, which is safe and compares nothing.
+  is taken to change every case, which is safe and compares nothing. A new
+  adapter key that decides what is read off a reply owes one in
+  `LAYERS_OF_READING`; without it an edit to that key passes unseen.
 - **A release is one commit, then a tag on it.** That commit bumps
   `plugin.json` and `_common.HARNESS_VERSION`, renames the CHANGELOG's
   `[Unreleased]` section to the dated version (leaving a fresh, empty
