@@ -483,6 +483,11 @@ says when a release bumps it.
   `trace_wait_default` for a 0, which means the default and not "no wait".
   They stay warnings under `--strict`, so no job starts to fail: a low value
   is right for an app that sends each span as it ends. No verdict changes.
+- **`traces.completeness.spans_sent_at_once: true`** (new, optional, #337) says
+  the app sends each span as it ends, and stops the first of those warnings.
+  Only `validate-cases` reads it; the wait does not change. Anything but `true`
+  or `false` stops nothing and is a warning (`bad_spans_sent_at_once`). An
+  older evalup refuses the key as unknown.
 - **A mistyped case is named, not a stack trace.** `split: true` or `split: 7`,
   a list as `test_type`, a number as `must_contain` beside a rule's `check:`
   ended `validate-cases` with exit 1 and no report; they are now `bad_split`,

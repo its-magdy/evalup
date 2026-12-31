@@ -106,7 +106,7 @@ export const ADAPTER_SPEC: KeySpec = {
         "source", "location", "convention", "mapping_shim", "correlation", "completeness", "eval_sampling_override",
         "tool_calls_path",
       ],
-      blocks: { completeness: all("quiescence_ms", "max_wait_s") },
+      blocks: { completeness: all("quiescence_ms", "max_wait_s", "spans_sent_at_once") },
     },
     environment: all("kind", "seed", "reset", "snapshot_state", "safe_to_attack"),
     oracle: all("kind", "connection_env", "read_only_enforced", "persona_scoping"),

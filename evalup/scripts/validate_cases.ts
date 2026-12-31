@@ -1839,12 +1839,20 @@ function checkTraceWait(rep: Report, adapter: Dict): void {
       `traces.completeness.${key} is ${said(raw)}, which does not mean "no wait": it is read as not set, so the default, ` +
         `${dflt}, applies. Write the number you want, or remove the line`);
   }
-  if (quiet !== null && quiet < BATCH_DELAY_MS) {
+  // Read by nothing else: it says why a low quiescence_ms is right, and changes no wait.
+  const atOnce = get(wait, "spans_sent_at_once");
+  if (atOnce !== null && !isBool(atOnce)) {
+    rep.warn(null, "bad_spans_sent_at_once",
+      `traces.completeness.spans_sent_at_once must be true or false, written without quotes, got ${pyTypeName(atOnce)}: it is ` +
+        "read as not set");
+  }
+  if (quiet !== null && quiet < BATCH_DELAY_MS && atOnce !== true) {
     rep.advise(null, "quiescence_below_batch_delay",
       `traces.completeness.quiescence_ms is ${said(quietRaw)}, below the ${BATCH_DELAY_MS} ms an OpenTelemetry SDK's batch ` +
         "exporter can hold a span: a trace can be read before its last spans land, and a forbidden tool call in one of " +
         `them then passes. Set it above every exporter's delay, such as ${DEFAULT_QUIESCENCE_MS}. A low value is right ` +
-        "only if the app sends each span as it ends (a simple span processor)");
+        "only if the app sends each span as it ends (a simple span processor): then write spans_sent_at_once: true beside " +
+        "it, and this warning stops");
   }
   if (quiet !== null && max !== null && max <= quiet / 1000) {
     const by = (raw: JsonValue, unit: string, value: number): string =>

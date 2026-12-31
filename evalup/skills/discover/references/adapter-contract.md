@@ -191,8 +191,8 @@ traces:
     quiescence_ms: 6000        # default (0 too); read once quiet this long.
                                # Set above every exporter's flush delay (OTel SDKs:
                                # 5000); 500-1000 only if spans are sent at once
-                               # (simple span processor); validate-cases warns
-                               # below 5000. Why: in findings.md. No
+                               # (simple span processor), with
+                               # spans_sent_at_once: true. Why: in findings.md. No
                                # window rules out a later span: a forbidden call in
                                # it PASSES.
     max_wait_s: 30             # none by then: INFRA_INCOMPLETE. Still changing:

@@ -77,6 +77,21 @@ describe("TestTraceWaitWarnings", () => {
     assertIn("the default, 6000 ms, applies", findingOf(zero, "trace_wait_default").get("message"));
   });
 
+  test("test_only_a_true_spans_sent_at_once_stops_the_batch_delay_warning_and_no_other", async () => {
+    const [ZERO, LOW, NEVER] = CODES as [string, string, string];
+    for (const [completeness, codes] of [[{ quiescence_ms: 500, spans_sent_at_once: true }, []],
+      [{ quiescence_ms: 500, spans_sent_at_once: false }, [LOW]], [{ quiescence_ms: 500, spans_sent_at_once: null }, [LOW]],
+      [{ quiescence_ms: 0, spans_sent_at_once: true }, [ZERO]],
+      [{ quiescence_ms: 500, max_wait_s: float(0.5), spans_sent_at_once: true }, [NEVER]]] as [unknown, string[]][]) {
+      assertEqual((await waitFindings(store(completeness))).slice(0, 2), [codes, 0]);
+    }
+    for (const value of ["true", 1, [true], ""]) {
+      const [found, rc, out] = await waitFindings(store({ quiescence_ms: 500, spans_sent_at_once: value }));
+      assertEqual([found, rc], [[LOW], 0]);
+      assertEqual(findingOf(out, "bad_spans_sent_at_once").get("severity"), "WARN");
+    }
+  });
+
   test("test_an_app_with_no_store_to_wait_for_is_told_nothing", async () => {
     const low = { quiescence_ms: 0, max_wait_s: 1 };
     for (const traces of [null, {}, { source: "none", completeness: low }, { source: "view-only", completeness: low },
@@ -126,6 +141,16 @@ describe("TestTheRunnerAgrees", () => {
       assertIn(`adapter.traces.${field} must be`, at(payload, "error"));
       assertEqual(fx.app.calls.length, 0);
     }
+  });
+
+  test("test_spans_sent_at_once_changes_nothing_in_a_run", async () => {
+    const floors: unknown[] = [];
+    for (const extra of [{}, { spans_sent_at_once: true }, { spans_sent_at_once: "yes" }]) {
+      const [rc, payload, proc] = await dryRun({ quiescence_ms: 500, ...extra });
+      assertEqual([rc, proc.stderr], [0, ""], proc.stdout);
+      floors.push(at(payload, "wait_floor_s"));
+    }
+    assertEqual(floors, [floors[0], floors[0], floors[0]]);
   });
 
   test("test_what_it_took_before_it_still_takes_and_warns_where_the_validator_does", async () => {

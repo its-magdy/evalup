@@ -115,10 +115,10 @@ each behaviour arrived, so an app pinned to an older package reads differently.
   can land up to 5 s after the reply. Read the exporter setup, then write
   `quiescence_ms` in adapter.yaml and say why in findings.md:
   `ExportProcessorType = ExportProcessorType.Simple` (spans sent as each one
-  ends) → 500–1000; the default batch → above its delay, e.g. 6000; a
-  shorter delay → that plus ~1000, and never under 3000. Below 5000
-  `validate-cases` warns, and never fails for it. A collector between
-  the app and the file adds its own batch timeout. Too low a value can miss a
+  ends) → 500–1000 with `spans_sent_at_once: true`; the default batch →
+  above its delay, e.g. 6000; a shorter delay → that plus ~1000, and never
+  under 3000. Below 5000 `validate-cases` warns, and never fails for it. A
+  collector between the app and the file adds its own batch timeout. Too low a value can miss a
   late span, so a forbidden call in it passes; no value rules that out.
 
 ## Optimizable surfaces
