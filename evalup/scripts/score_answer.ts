@@ -61,7 +61,7 @@ const SCHEMA_TYPES = new Map<string, (v: JsonValue) => boolean>([
   ["boolean", (v) => isBool(v)],
   ["null", (v) => v === null],
 ]);
-const SUPPORTED_KEYWORDS = new Set(["type", "required", "properties", "items", "enum"]);
+export const SUPPORTED_KEYWORDS = new Set(["type", "required", "properties", "items", "enum"]);
 const FENCE_RE: Pattern = compile(String.raw`${"```"}(?:[A-Za-z0-9_+-]*)\s*\n(.*?)(?:\n)?${"```"}`, DOTALL);
 // Case regexes are authored by humans and by the generator agent, so a catastrophic-backtracking pattern is a
 // plausible accident rather than an attack; search_bounded bounds it.

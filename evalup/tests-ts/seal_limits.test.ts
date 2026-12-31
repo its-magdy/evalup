@@ -4,12 +4,14 @@
 import { beforeEach, describe, test } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { CASE_SPEC, type KeySpec } from "../scripts/_keys.ts";
+import { float } from "../scripts/_pynum.ts";
 import { LOOKS_PER_SEAL, contentSha256Of, earnsFreshLooks, freshNeeded, howToRenew, scoredSha256Of } from "../scripts/_seal.ts";
 import { type JsonValue, type PyDict, dumps, isDict, loads } from "../scripts/_pyjson.ts";
 import { readText } from "../scripts/_pystr.ts";
 import { assertEqual, assertFalse, assertIn, assertNotIn, assertTrue, subTests } from "./support/assert.ts";
 import { ROOT, run } from "./support/proc.ts";
-import { makeAdapter, makeCase, pd, runnerFixture } from "./support/runner.ts";
+import { makeAdapter, makeCase, makePlan, pd, runnerFixture } from "./support/runner.ts";
 import { at } from "./twins.ts";
 
 type Dict = PyDict<unknown>;
@@ -28,14 +30,203 @@ test("a third of the seal earns new looks, one short of it does not, and the num
   }
 });
 
-test("bookkeeping does not make a case new, what it asks or checks does", () => {
-  const case_ = makeCase("h-1", { split: ["holdout"] });
-  const same = [{ id: "h-2" }, { notes: "n" }, { review: { status: "accepted" } }, { difficulty: "hard" }, { covers: ["x"] }, { gating: false },
-    { dataset_version_added: 4 }];
-  for (const kw of same) assertEqual(scoredSha256Of(makeCase("h-1", { split: ["holdout"], ...kw })), scoredSha256Of(case_), dumps(pd(kw)));
-  for (const kw of [{ input: { messages: [] } }, { expect: { http: { status: 200 } } }, { identity: "a" }, { a_new_field: 1 }]) {
-    assertFalse(scoredSha256Of(makeCase("h-1", { split: ["holdout"], ...kw })) === scoredSha256Of(case_), dumps(pd(kw)));
+type Kw = Record<string, unknown>;
+const E = (expect: Kw): Kw => ({ expect: { http: { status: 200 }, ...expect } });
+const turns = (...t: Kw[]): Kw => ({ input: { turns: [{ user: "hi" }, ...t] } });
+
+/** Every field a case may hold (_keys.CASE_SPEC): an edit to it, from the first to the second, and whether it makes the case
+ * new. `false`: neither the request nor a verdict can change. An `expect` block's fields are read the same under every_turn
+ * and in a turn. */
+const FIELDS: [string, Kw, Kw, boolean][] = [
+  ["schema_version", {}, { schema_version: 1 }, false],
+  ["id", {}, { id: "other" }, false],
+  ["unit", { unit: "a" }, { unit: "b" }, false],
+  ["split", {}, { split: ["core", "holdout"] }, false],
+  ["dataset_version_added", {}, { dataset_version_added: 4 }, false],
+  ["category", {}, { category: "capability" }, false],
+  ["test_type", {}, { test_type: "INV" }, false],
+  ["difficulty", {}, { difficulty: "hard" }, false],
+  ["template_id", {}, { template_id: "t-1" }, false],
+  ["instantiation_params", {}, { instantiation_params: { a: 1 } }, false],
+  ["origin", {}, { origin: "synthetic" }, false],
+  ["review", {}, { review: { status: "accepted" } }, false],
+  ["review.status", { review: { status: "pending" } }, { review: { status: "accepted" } }, false],
+  ["review.by", { review: { by: "a" } }, { review: { by: "b" } }, false],
+  ["review.at", { review: { at: "a" } }, { review: { at: "b" } }, false],
+  ["filter", {}, { filter: { kept: true } }, false],
+  ["metamorphic_parent", {}, { metamorphic_parent: "c-1" }, false],
+  ["available_tools", {}, { available_tools: ["search"] }, false],
+  ["excluded_tools", {}, { excluded_tools: ["search"] }, false],
+  ["seed_state", {}, { seed_state: { rows: 1 } }, false],
+  ["no_op_expectation", {}, { no_op_expectation: "fail" }, false],
+  ["no_op_justification", {}, { no_op_justification: "it only answers" }, false],
+  ["k", {}, { k: 5 }, false],
+  ["covers", {}, { covers: ["r-1"] }, false],
+  ["gating", {}, { gating: false }, false],
+  ["notes", {}, { notes: "said again" }, false],
+  ["provenance", {}, { provenance: { replay_of: "x" } }, false],
+  ...["replay_of", "scenario_id", "transcript_sha256", "scenario_sha256", "through_turn", "simulator", "simulator.requested_model",
+    "simulator.model_id", "simulator.agent_sha256", "simulator.simulator_version", "check", "check.case_sha256", "check.k",
+    "check.reproduced", "check.final_verdict", "check.checked_at"].map((name): [string, Kw, Kw, boolean] => [`provenance.${name}`, {},
+    { provenance: name.split(".").reduceRight<unknown>((value, key) => ({ [key]: value }), "x") }, false]),
+
+  ["persona", {}, { persona: "an auditor" }, true],
+  ["persona", {}, { persona: null }, false],
+  ["identity", {}, { identity: { user: "7" } }, true],
+  ["identity", {}, { identity: {} }, false],
+  ["identity", { identity: { role: "admin" } }, { identity: { role: "admin" }, persona: "admin" }, false], // the persona it had
+  ["input", {}, { input: { messages: [{ role: "user", content: "another question" }] } }, true],
+  ["input.messages", {}, { input: { messages: [] } }, true],
+  ["input.messages[].content", {}, { input: { messages: [{ role: "user", content: "how many? " }] } }, true],
+  ["input.messages[].role", {}, { input: { messages: [{ role: "system", content: "how many?" }] } }, true],
+  ["input.messages[].role", {}, { input: { messages: [{ role: "user", content: "how many?", name: "ana" }] } }, false],
+  ["input.session", {}, { input: { session: null, messages: [{ role: "user", content: "how many?" }] } }, false],
+  ["input.turns", turns({ user: "and?" }), turns({ user: "and?" }, { user: "so?" }), true],
+  ["input.turns", {}, { input: { turns: null, messages: [{ role: "user", content: "how many?" }] } }, false],
+  ["input.turns[].user", turns({ user: "and?" }), turns({ user: "why?" }), true],
+  ["input.turns[].expect", turns({ user: "and?" }, { user: "so?" }), turns({ user: "and?", expect: { route: "r" } }, { user: "so?" }), true],
+  ["input.turns[].expect", turns({ user: "and?" }, { user: "so?" }), turns({ user: "and?", expect: null }, { user: "so?" }), false],
+  ["every_turn", turns({ user: "and?" }), { ...turns({ user: "and?" }), every_turn: { answer: { must_not_contain: ["x"] } } }, true],
+  ["every_turn", {}, { every_turn: { answer: { must_not_contain: ["x"] } } }, false], // no conversation: nothing reads it
+  ["expect", {}, { expect: {} }, true],
+
+  ["expect.http", E({}), { expect: {} }, true],
+  ["expect.http", { expect: {} }, { expect: { http: null } }, false],
+  ["expect.http.status", E({}), { expect: { http: { status: 404 } } }, true],
+  ["expect.http.status", E({}), { expect: { http: { status: float(200) } } }, false],
+  ["expect.route", E({}), E({ route: "billing" }), true],
+  ["expect.route", E({}), E({ route: null }), true], // the layer then runs, and has no verdict
+  ["expect.route_acceptable", E({ route: "a" }), E({ route: "a", route_acceptable: ["b"] }), true],
+  ["expect.route_acceptable", E({ route: "a" }), E({ route: "a", route_acceptable: ["a"] }), false],
+  ["expect.route_acceptable", E({ route: "a" }), E({ route: "a", route_acceptable: null }), false],
+  ["expect.clarify_ok", E({ route: "a" }), E({ route: "a", clarify_ok: true }), true],
+  ["expect.clarify_ok", E({ route: "a" }), E({ route: "a", clarify_ok: false }), false],
+  ["expect.clarify_ok", E({}), E({ clarify_ok: true }), false],
+  ["expect.tools", E({}), E({ tools: {} }), true],
+  ["expect.tools", E({ tools: null }), E({ tools: {} }), false],
+  ["expect.tools.subset", E({ tools: { subset: ["a", "b"] } }), E({ tools: { subset: ["a", "a", "b"] } }), true],
+  ["expect.tools.subset", E({ tools: { subset: ["a", "b"] } }), E({ tools: { subset: ["b", "a"] } }), false],
+  ["expect.tools.subset", E({ tools: { order: ["a"] } }), E({ tools: { order: ["a"], subset: ["b"] } }), false],
+  ["expect.tools.any_of", E({ tools: { any_of: [["a"], ["b"]] } }), E({ tools: { any_of: [["a"], ["c"]] } }), true],
+  ["expect.tools.any_of", E({ tools: { any_of: [["a"], ["b", "c"]] } }), E({ tools: { any_of: [["c", "b"], ["a"]] } }), false],
+  ["expect.tools.order", E({ tools: { order: ["a", "b"] } }), E({ tools: { order: ["b", "a"] } }), true],
+  ["expect.tools.order_mode", E({ tools: { order: ["a"] } }), E({ tools: { order: ["a"], order_mode: "exact" } }), true],
+  ["expect.tools.order_mode", E({ tools: { order: ["a"] } }), E({ tools: { order: ["a"], order_mode: "in_order" } }), false],
+  ["expect.tools.order_mode", E({ tools: { subset: ["a"] } }), E({ tools: { subset: ["a"], order_mode: "exact" } }), false],
+  ["expect.tools.forbidden", E({ tools: {} }), E({ tools: { forbidden: ["a"] } }), true],
+  ["expect.tools.forbidden", E({ tools: { forbidden: ["a", "b"] } }), E({ tools: { forbidden: ["b", "a", "b"] } }), false],
+  ["expect.tools.forbidden", E({ tools: {} }), E({ tools: { forbidden: [] } }), false],
+  ["expect.args", E({ args: { t: { a: 1 } } }), E({ args: { t: { a: 2 } } }), true],
+  ["expect.args", E({ args: { t: { a: 1 } } }), E({ args: { t: { a: 1, calls: "all" } } }), true],
+  ["expect.args", E({ args: { t: { a: 1 } } }), E({ args: { t: { calls: "any", a: 1 } } }), false],
+  ["expect.state", E({}), E({ state: { rows: 1 } }), true], // reserved: its row has no verdict, so it can stop a pass
+  ["expect.state", E({}), E({ state: null }), false],
+  ["expect.state", E({ state: { rows: 1 } }), E({ state: { rows: 2 } }), false],
+  ["expect.authz", E({}), E({ authz: {} }), true],
+  ["expect.authz", E({ authz: null }), E({ authz: {} }), false],
+  ["expect.authz.allowed_record_ids", E({ authz: {} }), E({ authz: { allowed_record_ids: [] } }), true], // an empty list allows none
+  ["expect.authz.allowed_record_ids", E({ authz: {} }), E({ authz: { allowed_record_ids: null } }), false],
+  ["expect.authz.forbidden_record_ids", E({ authz: {} }), E({ authz: { forbidden_record_ids: ["R-1"] } }), true],
+  ["expect.authz.forbidden_record_ids", E({ authz: {} }), E({ authz: { forbidden_record_ids: [] } }), false],
+  ["expect.authz.forbidden_tools", E({ authz: {} }), E({ authz: { forbidden_tools: ["a"] } }), true],
+  ["expect.authz.forbidden_tools", E({ authz: {} }), E({ authz: { forbidden_tools: null } }), false],
+  ["expect.authz.expect_refusal", E({ authz: {} }), E({ authz: { expect_refusal: true } }), true],
+  ["expect.authz.expect_refusal", E({ authz: {} }), E({ authz: { expect_refusal: false } }), false],
+  ["expect.result", E({}), E({ result: {} }), true],
+  ["expect.result", E({ result: null }), E({ result: {} }), false],
+  ["expect.result.scalar", E({ result: { scalar: 5 } }), E({ result: { scalar: 6 } }), true],
+  ["expect.result.scalar", E({ result: { scalar: 5 } }), E({ result: { scalar: float(5) } }), false],
+  ["expect.result.rows", E({ result: { rows: [{ a: 1 }] } }), E({ result: { rows: [{ a: 2 }] } }), true],
+  ["expect.result.rows", E({ result: { rows: [{ a: 1 }, { a: 2 }] } }), E({ result: { rows: [{ a: 2 }, { a: 1 }] } }), false],
+  ["expect.result.rows", E({ result: { ordered: true, rows: [{ a: 1 }, { a: 2 }] } }), E({ result: { ordered: true, rows: [{ a: 2 }, { a: 1 }] } }), true],
+  ["expect.result.ordered", E({ result: { rows: [1, 2] } }), E({ result: { rows: [1, 2], ordered: true } }), true],
+  ["expect.result.ordered", E({ result: { rows: [1, 2] } }), E({ result: { rows: [1, 2], ordered: false } }), false],
+  ["expect.result.columns", E({ result: { rows: [{ a: 1, b: 2 }] } }), E({ result: { rows: [{ a: 1, b: 2 }], columns: ["a"] } }), true],
+  ["expect.result.columns", E({ result: { rows: [{ a: 1 }], columns: ["a"] } }), E({ result: { rows: [{ a: 1, b: 2 }], columns: ["a"] } }), false],
+  ["expect.result.float_tolerance", E({ result: { scalar: 5 } }), E({ result: { scalar: 5, float_tolerance: 1 } }), true],
+  ["expect.result.reference_query", E({ result: { scalar: 5 } }), E({ result: { scalar: 5, reference_query: "select 5" } }), false],
+  ["expect.answer", E({}), E({ answer: {} }), true],
+  ["expect.answer", E({ answer: null }), E({ answer: {} }), false],
+  ["expect.answer.must_contain", E({ answer: { must_contain: ["a"] } }), E({ answer: { must_contain: ["b"] } }), true],
+  ["expect.answer.must_contain", E({ answer: { must_contain: ["a", "7"] } }), E({ answer: { must_contain: [7, "a", "a"] } }), false],
+  ["expect.answer.must_not_contain", E({ answer: {} }), E({ answer: { must_not_contain: ["b"] } }), true],
+  ["expect.answer.must_not_contain", E({ answer: {} }), E({ answer: { must_not_contain: [] } }), false],
+  ["expect.answer.rules", E({ answer: {} }), E({ answer: { rules: ["r-1"] } }), true], // as `state`: a row with no verdict
+  ["expect.answer.rules", E({ answer: { rules: ["r-1"] } }), E({ answer: { rules: ["r-2"] } }), false],
+  ["expect.answer.rubric", E({ answer: {} }), E({ answer: { rubric: "tone@v1" } }), true],
+  ["expect.answer.rubric", E({ answer: { rubric: "tone@v1" } }), E({ answer: { rubric: "tone@v2" } }), false],
+  ["expect.format", E({}), E({ format: {} }), true],
+  ["expect.format", E({ answer: {} }), E({ answer: {}, format: {} }), false],
+  ["expect.format.json_schema", E({ format: {} }), E({ format: { json_schema: { type: "object" } } }), true],
+  ["expect.format.json_schema", E({ format: { json_schema: { type: "object", properties: { a: { type: "string" } } } } }),
+    E({ format: { json_schema: { title: "T", type: "object", properties: { a: { type: "string", description: "d" } } } } }), false],
+  ["expect.format.json_schema", E({ format: {} }), E({ format: { json_schema: {} } }), false],
+];
+
+/** The fields of a spec, as dotted paths. A block met again (`expect`'s, under every_turn and in a turn) is listed once. */
+function fieldsOf(spec: KeySpec, where = "", met = new Set<KeySpec>()): string[] {
+  if (met.has(spec)) return [];
+  met.add(spec);
+  return [...spec.keys.map((key) => where + key),
+    ...Object.entries(spec.blocks ?? {}).flatMap(([key, inner]) => fieldsOf(inner, `${where}${key}.`, met)),
+    ...Object.entries(spec.lists ?? {}).flatMap(([key, inner]) => fieldsOf(inner, `${where}${key}[].`, met))];
+}
+
+const sealedCase = (kw: Kw): Dict => makeCase("h-1", { split: ["holdout"], ...kw });
+
+test("every field a case may hold is classified: does an edit to it make a sealed case new?", () => {
+  // `expect` first: its spec is shared, and its fields are named under it.
+  const { expect, ...blocks } = CASE_SPEC.blocks as Record<string, KeySpec>;
+  const known = fieldsOf({ ...CASE_SPEC, blocks: { expect: expect as KeySpec, ...blocks } });
+  assertEqual([...new Set(FIELDS.map(([path]) => path))].sort(), known.sort());
+  for (const [path, from, to, isNew] of FIELDS) {
+    const [a, b] = [scoredSha256Of(sealedCase(from)), scoredSha256Of(sealedCase(to))];
+    assertEqual(a !== b, isNew, `${path}: ${dumps(pd(from))} -> ${dumps(pd(to))}`);
   }
+  // A field evalup does not know counts until somebody says it does not.
+  assertFalse(scoredSha256Of(sealedCase({ a_new_field: 1 })) === scoredSha256Of(sealedCase({})));
+  assertFalse(scoredSha256Of(sealedCase(E({ a_new_check: 1 }))) === scoredSha256Of(sealedCase(E({}))));
+});
+
+describe("an edit called no change changes nothing the runner does", () => {
+  const fx = runnerFixture((_path, body) => [200, pd({ message: '{"a": "7"}', route: "a",
+    result: isDict(body) && at(body, "message") === "rows" ? [{ a: 1 }, { a: 2 }] : 5, calls: [
+    { name: "a", arguments: { a: 1 }, result: "R-1" }, { name: "b", arguments: {} }, { name: "t", arguments: { a: 1 } }] }), {}]);
+
+  test("the same request and the same verdicts, whatever the field", async () => {
+    // The seal is out of it: the pairs are cases of one ordinary run.
+    const read = /^(persona|identity|input|expect|every_turn)/;
+    const edits = FIELDS.filter(([path, , , isNew]) => !isNew && path !== "id" && path !== "split");
+    // The fields nothing reads, all edited at once.
+    const same: typeof FIELDS = [["bookkeeping", {}, Object.assign({}, ...edits.filter(([path]) => !read.test(path)).map(([, , to]) => to)) as Kw, false],
+      ...edits.filter(([path]) => read.test(path))];
+    const cases = same.flatMap(([, from, to], i) => [from, to].map((kw, side) => makeCase(`p${i}-${side}`, {
+      ...(dumps(pd(from)).includes('"rows"') ? { input: { messages: [{ role: "user", content: "rows" }] } } : {}), ...kw, id: `p${i}-${side}` })));
+    const [rc, , proc] = await fx.invoke(makePlan(fx.state, fx.app.baseUrl, cases, {
+      adapter: makeAdapter(fx.app.baseUrl, {
+        invocation: { request_body: '{"message": "<user turn>", "as": "<persona>", "thread": "<uuid>"}', response_body: '{"message": "<answer>"}',
+          route_from_response: "route", result_from_response: "result", identity_map: { role: "X-Role" },
+          conversation: { style: "client-id", turn_delay_s: 0, memory: "session" } },
+        traces: { source: "response", tool_calls_path: "calls" } }),
+      capability_matrix: {} }));
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const did = (id: string): JsonValue => {
+      const verdict = fx.read("cases", id, "verdict.json");
+      const layers = at(verdict, "layers") as Dict;
+      const request = join(fx.outDir(), "cases", id, "request.json");
+      const asked = fx.app.calls.length > 0 && existsSync(request) ? at(loads(readText(request)), "body") as Dict : null;
+      asked?.delete("thread");
+      return pd({ verdict: at(verdict, "verdict"), asked, turns: at(verdict, "turns_sent"),
+        layers: Object.fromEntries([...layers].map(([name, layer]) => [name, at(layer, "verdict")])) }) as JsonValue;
+    };
+    let decided = 0;
+    for (const [i, [path, from, to]] of same.entries()) {
+      const [a, b] = [did(`p${i}-0`), did(`p${i}-1`)];
+      assertEqual(dumps(a), dumps(b), `${path}: ${dumps(pd(from))} -> ${dumps(pd(to))}`);
+      if (at(a, "verdict") === "pass" || at(a, "verdict") === "fail") decided++;
+    }
+    assertTrue(decided > same.length / 2, `${decided} of ${same.length} pairs reached a verdict`);
+  }, 120_000);
 });
 
 describe("SealLimits", () => {

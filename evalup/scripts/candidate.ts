@@ -673,7 +673,7 @@ export function cmdGate(a: Args): number {
   const signal = proc.signalCode;
   const returncode = proc.exitCode ?? -(typeof signal === "string" ? signalNumber(signal) : (signal ?? 0));
   if (returncode !== 0) {
-    writeStdout(stdout);
+    writeStdout(withoutIds(stdout, [champion, candidate, ...noise]));
     writeStderr(stderr);
     return returncode;
   }
@@ -693,6 +693,23 @@ export function cmdGate(a: Args): number {
   writeBytesAtomic(osPath.join(cdir, GATE), utf8Encode(text));
   writeStdout(text);
   return 0;
+}
+
+/** What stats refused, with no sealed id: it names a case it cannot read. */
+function withoutIds(text: string, files: readonly string[]): string {
+  const ids = new Set<string>();
+  for (const path of files) {
+    for (const line of osPath.isfile(path) ? splitlines(loadText(path) as string) : []) {
+      try {
+        const row = loadsStrict(line);
+        const id = isDict(row) ? get(row, "case_id") : null;
+        if (typeof id === "string" && id) ids.add(id);
+      } catch (e) {
+        if (!(e instanceof BadJSON)) throw e;
+      }
+    }
+  }
+  return [...ids].sort((a, b) => b.length - a.length).reduce((said, id) => said.replaceAll(id, "<a sealed case>"), text);
 }
 
 /** A signal's number, for Python's negative returncode of a child killed by one. */

@@ -52,7 +52,7 @@ import {
 } from "./_common.ts";
 import { FlockError, LOCK_EX, flock, lockLibc } from "./_flock.ts";
 import { LOOKS_PER_SEAL, type SealedCase, earnsFreshLooks, howToRenew, readLedger, sameSeal as sameSealedCases, sealLooks, sealOfRun,
-  sealSha256, sealedCases, withLedgerLock } from "./_seal.ts";
+  sealSha256, sealedCases, whyReused, withLedgerLock } from "./_seal.ts";
 import { convert, suiteCases } from "./prelook_fix.ts";
 import {
   type JsonValue,
@@ -71,7 +71,7 @@ import {
 } from "./_pyjson.ts";
 import { pyIntFromStr } from "./_pynum.ts";
 import { compile, escape as reEscape } from "./_pyre.ts";
-import { casefold, compareCodePoints, pyRepr, pyStr, splitlines, strip, utf8Decode, utf8Encode } from "./_pystr.ts";
+import { casefold, compareCodePoints, pyRepr, pyStr, utf8Encode } from "./_pystr.ts";
 
 export const NAME = "holdout-seal.json";
 const VERDICTS = "verdicts_for_stats.jsonl";
@@ -783,7 +783,7 @@ function cmdArchive(stateDir: string, ledgerArg: string, fromVersion: Int | null
   const refusal = ledgerRefusal(stateDir, ledger) ?? linkRefusal(stateDir, "reports", NAME);
   if (refusal !== null) die(refusal.startsWith("refused: ") ? refusal : `refused: ${refusal}`);
   const data = osPath.isfile(ledger) ? readBytes(ledger) : new Uint8Array();
-  const looks = splitlines(utf8Decode(data, "replace")).filter((line) => strip(line)).length;
+  const looks = readLedger(ledger).lines;
   const reports = osPath.join(stateDir, "reports");
   const recordPath = osPath.join(reports, NAME);
   const record = osPath.isdir(reports) ? readRecord(recordPath) : null;
@@ -796,11 +796,15 @@ function cmdArchive(stateDir: string, ledgerArg: string, fromVersion: Int | null
       ["notes", []],
     ]);
     const cases = sealedNow(stateDir);
-    const { unlisted } = sealLooks(stateDir, ledger, cases);
-    (get(out, "notes") as string[]).push("the ledger has no line: nothing to archive. This seal " + (unlisted.length > 0
+    const seal = sealLooks(stateDir, ledger, cases);
+    const { unlisted } = seal;
+    (get(out, "notes") as string[]).push("the ledger has no line: nothing to archive. " + (seal.total === 0
+      ? `The suite has no sealed case. ${howToRenew(seal, stateDir)}`
+      : seal.reused ? `No holdout run starts yet: ${whyReused(seal, stateDir)}`
+      : "This seal " + (unlisted.length > 0
       ? `has ${Math.max(0, LOOKS_PER_SEAL - unlisted.length)} of its ${LOOKS_PER_SEAL} looks: reports/ holds ${unlisted.length} holdout ` +
         "run(s) of the same sealed cases that no ledger line names"
-      : `starts with all ${LOOKS_PER_SEAL} looks`));
+      : `starts with all ${LOOKS_PER_SEAL} looks`)));
     if (record !== null) {
       if (!sameCases(record, reports, cases, currentDatasetVersion(stateDir))) {
         const moved = moveRecord(reports, recordPath, record);
@@ -843,7 +847,11 @@ function cmdArchive(stateDir: string, ledgerArg: string, fromVersion: Int | null
   const cases = sealedNow(stateDir);
   const seal = sealLooks(stateDir, ledger, cases);
   if (!earnsFreshLooks(seal.fresh, seal.total)) {
-    die(`refused: ${seal.total === 0 ? "the suite has no sealed case" : seal.fresh === 0 ? "every sealed case was looked at already"
+    if (seal.total === 0) {
+      die(`refused: the suite has no sealed case, so there is no new seal to give looks to. Nothing was moved: the ledger keeps its ` +
+        `${seal.spent} look(s). ${howToRenew(seal, stateDir)}`);
+    }
+    die(`refused: ${seal.fresh === 0 ? "every sealed case was looked at already"
       : `only ${seal.fresh} of the ${seal.total} sealed cases were never looked at`}, so this is no new seal: its ${seal.spent} of ` +
       `${LOOKS_PER_SEAL} looks stay spent, and nothing was moved. An edit to training cases, or a new dataset_version alone, needs ` +
       `no archive: the seal and its record go on. ${howToRenew(seal, stateDir)}` + (seal.fresh > 0

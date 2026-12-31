@@ -7,10 +7,12 @@
 import { createHash } from "node:crypto";
 import { closeSync, constants as fsConstants, openSync, readdirSync } from "node:fs";
 
-import { loadText, osErrorStr, osPath, runManifest } from "./_common.ts";
+import { conversationTurns, loadText, osErrorStr, osPath, runManifest } from "./_common.ts";
 import { FlockError, LOCK_EX, flock, lockLibc } from "./_flock.ts";
-import { type JsonValue, PyDict, PyValueError, dumps, get, isDict, loads, pyEq } from "./_pyjson.ts";
-import { compareCodePoints, splitlines, strip, utf8Encode } from "./_pystr.ts";
+import { type JsonValue, PyDict, PyValueError, dumps, get, isDict, isFloat, isNumber, loads, pyEq, truthy } from "./_pyjson.ts";
+import { toNumber } from "./_pynum.ts";
+import { compareCodePoints, pyStr, splitlines, strip, utf8Encode } from "./_pystr.ts";
+import { SUPPORTED_KEYWORDS } from "./score_answer.ts";
 
 type Dict = PyDict<unknown>;
 
@@ -48,13 +50,210 @@ export function contentSha256Of(case_: Dict): string {
   return sha256Of(new PyDict<unknown>([...case_.entries()].filter(([key]) => key !== "notes" && key !== "review")));
 }
 
-/** The case fields no sealed verdict depends on. A field that is not here counts, a new one included. */
-const BOOKKEEPING = new Set<string>(["id", "notes", "review", "schema_version", "dataset_version_added", "difficulty", "test_type",
-  "origin", "filter", "metamorphic_parent", "template_id", "instantiation_params", "provenance", "covers", "gating"]);
+/** The case fields that change neither the question nor a verdict's meaning. Most are read by nothing that runs or scores a
+ * case. `category` and `available_tools` can only have the adapter skip a case it would send, so they make no case new.
+ * tests-ts/seal_limits.test.ts holds a line for every field a case may have, and fails on one that is not classified;
+ * until it is, a field counts. */
+const UNSCORED_FIELDS = new Set<string>(["id", "notes", "review", "schema_version", "dataset_version_added", "difficulty", "test_type",
+  "origin", "filter", "metamorphic_parent", "template_id", "instantiation_params", "provenance", "covers", "gating", "split", "unit",
+  "category", "k", "no_op_expectation", "no_op_justification", "seed_state", "excluded_tools", "available_tools"]);
 
-/** The hash of what a sealed case asks and checks. Its id is left out: a renamed case is not a new one. */
+/** `value` as a block to change, null read as an empty one; null when it is no mapping, and then it stays as written. */
+function block(value: unknown): Dict | null {
+  return value === null ? new PyDict<unknown>() : isDict(value) ? new PyDict<unknown>((value as Dict).entries()) : null;
+}
+
+/** Drop `key` where its value reads as if it were absent. */
+function dropEmpty(d: Dict, ...names: string[]): void {
+  for (const key of names) {
+    const value = get(d, key);
+    if (value === null || (Array.isArray(value) && value.length === 0)) d.delete(key);
+  }
+}
+
+/** A flag, or a field only whose presence is read: there, or not. */
+function asFlag(d: Dict, ...names: string[]): void {
+  for (const key of names) {
+    if (truthy(get(d, key))) d.set(key, true);
+    else d.delete(key);
+  }
+}
+
+const areTexts = (value: unknown): value is string[] => Array.isArray(value) && value.every((v) => typeof v === "string");
+
+/** Lists whose order says nothing; `once`: a repeat says nothing either. Anything but a list of texts stays as written. */
+function anyOrder(d: Dict, once: boolean, ...names: string[]): void {
+  for (const key of names) {
+    const value = get(d, key);
+    if (areTexts(value)) d.set(key, (once ? [...new Set(value)] : [...value]).sort(compareCodePoints));
+  }
+}
+
+/** 200.0 as 200: every check compares a number by its value. */
+function plainNumber(value: unknown): unknown {
+  return isFloat(value) && Number.isSafeInteger(toNumber(value)) ? toNumber(value) : value;
+}
+
+/** A json_schema without the keywords score_answer ignores (a title, a description). */
+function scoredSchema(schema: unknown): unknown {
+  if (!isDict(schema)) return schema;
+  const out = new PyDict<unknown>();
+  for (const [key, value] of (schema as Dict).entries()) {
+    if (key === "properties" && isDict(value)) {
+      out.set(key, new PyDict<unknown>([...(value as Dict).entries()].map(([name, sub]) => [name, scoredSchema(sub)])));
+    } else if (key === "items") out.set(key, scoredSchema(value));
+    else if (SUPPORTED_KEYWORDS.has(key)) out.set(key, value);
+  }
+  anyOrder(out, true, "required");
+  return out;
+}
+
+/** An `expect` as its scorers read it: what they read alike is made alike. Which layers run is part of that, so a block
+ * that is there and empty is not one that is absent. */
+function scoredExpect(expect: unknown): unknown {
+  const out = truthy(expect) ? block(expect) : new PyDict<unknown>();
+  if (out === null) return expect;
+
+  const http = block(get(out, "http"));
+  if (http !== null) {
+    http.set("status", plainNumber(get(http, "status")));
+    dropEmpty(http, "status");
+    out.set("http", http.size > 0 ? http : null);
+    dropEmpty(out, "http");
+  }
+
+  const routed = out.has("route") || out.has("route_acceptable");
+  const route = get(out, "route");
+  asFlag(out, "clarify_ok");
+  if (routed) out.set("route", route);
+  if (!routed || route === null) { // no expected label: the layer is off, or has no verdict
+    out.delete("route_acceptable");
+    out.delete("clarify_ok");
+  }
+  const also = get(out, "route_acceptable");
+  if (Array.isArray(also)) out.set("route_acceptable", also.filter((r) => typeof r === "string" && r !== route));
+  anyOrder(out, true, "route_acceptable");
+  dropEmpty(out, "route_acceptable");
+
+  const tools = out.has("tools") ? block(get(out, "tools")) : null;
+  if (tools !== null) {
+    anyOrder(tools, true, "forbidden");
+    dropEmpty(tools, "forbidden");
+    anyOrder(tools, false, "subset");
+    if (!tools.has("order")) tools.delete("order_mode");
+    else if (!tools.has("any_of")) {
+      tools.delete("subset"); // `order` wins
+      if (get(tools, "order_mode") === "any_order") anyOrder(tools, false, "order");
+      if (get(tools, "order_mode") === "in_order") tools.delete("order_mode");
+    }
+    const anyOf = get(tools, "any_of");
+    if (Array.isArray(anyOf) && anyOf.every(areTexts)) {
+      const sorted = anyOf.map((alt) => [...alt].sort(compareCodePoints));
+      tools.set("any_of", [...new Map(sorted.map((alt) => [dumps(alt), alt])).entries()]
+        .sort(([a], [b]) => compareCodePoints(a, b)).map(([, alt]) => alt));
+    }
+    out.set("tools", tools);
+  }
+
+  const args = out.has("args") ? block(get(out, "args")) : null;
+  if (args !== null) {
+    for (const [tool, value] of [...args.entries()]) {
+      const specs = block(value);
+      if (specs === null) continue;
+      if (get(specs, "calls") === "any") specs.delete("calls");
+      args.set(tool, specs);
+    }
+    out.set("args", args);
+  }
+
+  const result = out.has("result") ? block(get(out, "result")) : null;
+  if (result !== null) {
+    const [scalar, rows] = [result.has("scalar"), result.has("rows")];
+    result.delete("reference_query");
+    if (!scalar && !rows) result.clear(); // nothing to compare: no verdict
+    if (scalar) result.set("scalar", plainNumber(get(result, "scalar")));
+    if (!rows) for (const key of ["ordered", "columns"]) result.delete(key);
+    asFlag(result, "ordered");
+    anyOrder(result, true, "columns");
+    if (get(result, "columns") === null) result.delete("columns"); // an empty list is an input error, not absent
+    const [cells, columns] = [get(result, "rows"), get(result, "columns")];
+    if (Array.isArray(cells)) {
+      const compared = cells.map((row) => {
+        if (!isDict(row)) return plainNumber(row);
+        const named = [...(row as Dict).entries()].filter(([key, cell]) => !Array.isArray(columns) || (cell !== null && columns.includes(key)));
+        return new PyDict<unknown>(named.map(([key, cell]) => [key, plainNumber(cell)]));
+      });
+      const text = (row: unknown): string => dumps(row, { sortKeys: true });
+      result.set("rows", result.has("ordered") ? compared : compared.sort((a, b) => compareCodePoints(text(a), text(b))));
+    }
+    out.set("result", result);
+  }
+
+  const authz = out.has("authz") ? block(get(out, "authz")) : null;
+  if (authz !== null) {
+    anyOrder(authz, true, "allowed_record_ids", "forbidden_record_ids", "forbidden_tools");
+    dropEmpty(authz, "forbidden_record_ids", "forbidden_tools");
+    if (get(authz, "allowed_record_ids") === null) authz.delete("allowed_record_ids"); // an empty list allows none
+    asFlag(authz, "expect_refusal");
+    out.set("authz", authz);
+  }
+
+  // One layer reads `answer` and `format`, and runs when either is there.
+  const [answer, format] = [block(get(out, "answer")), block(get(out, "format"))];
+  if ((out.has("answer") || out.has("format")) && answer !== null && format !== null) {
+    for (const key of ["must_contain", "must_not_contain"]) {
+      const entries = get(answer, key);
+      if (Array.isArray(entries)) answer.set(key, (entries as unknown[]).map((e) => (isNumber(e) ? pyStr(e) : e)));
+    }
+    anyOrder(answer, true, "must_contain", "must_not_contain");
+    dropEmpty(answer, "must_contain", "must_not_contain");
+    asFlag(answer, "rules", "rubric"); // no sealed case is judged: each only leaves a row with no verdict
+    const schema = get(format, "json_schema");
+    if (schema === null || (isDict(schema) && schema.size === 0)) format.delete("json_schema");
+    else format.set("json_schema", scoredSchema(schema));
+    out.delete("format");
+    if (format.size > 0) out.set("format", format);
+    out.set("answer", answer);
+  }
+
+  if (get(out, "state") !== null) out.set("state", true); // reserved: a row with no verdict
+  dropEmpty(out, "state");
+  return out;
+}
+
+/** What a sealed case asks and checks, as the runner and its scorers read it. */
+function scoredCase(case_: Dict): Dict {
+  const read = ["persona", "identity", "input", "expect", "every_turn"];
+  const out = new PyDict<unknown>([...case_.entries()].filter(([key, value]) =>
+    value !== null && !UNSCORED_FIELDS.has(key) && !read.includes(key)));
+  const identity = get(case_, "identity");
+  if (truthy(identity)) out.set("identity", identity);
+  const persona = [get(case_, "persona"), isDict(identity) ? get(identity as Dict, "role") : null].find((v) => truthy(v));
+  if (persona !== undefined) out.set("persona", persona);
+
+  const input = block(get(case_, "input"));
+  const turns = input === null ? null : get(input, "turns");
+  if (input !== null && Array.isArray(turns)) {
+    if (!input.has("messages") && turns.every((t) => isDict(t)) && !(turns.at(-1) as Dict | undefined)?.has("expect")) {
+      out.set("turns", (conversationTurns(case_ as PyDict<JsonValue>) ?? []).map(([text, expect]) => [text, scoredExpect(expect)]));
+      return out;
+    }
+    for (const key of ["input", "every_turn"]) out.set(key, get(case_, key)); // malformed: skipped as it is
+  } else {
+    // One user message and nothing beside it is sent as its text; anything else is skipped, saying what is there.
+    const messages = input === null ? null : get(input, "messages");
+    const only: unknown = Array.isArray(messages) && messages.length === 1 ? messages[0] : null;
+    if (isDict(only) && get(only as Dict, "role") === "user") out.set("asks", truthy(get(only as Dict, "content")) ? get(only as Dict, "content") : "");
+    else if (truthy(messages)) out.set("messages", messages);
+  }
+  out.set("expect", scoredExpect(get(case_, "expect")));
+  return out;
+}
+
+/** The hash of what a sealed case asks and checks. Its id is left out: a renamed case is not a new one. An edit that can
+ * change neither the request nor a verdict, whatever the adapter, does not change it. */
 export function scoredSha256Of(case_: Dict): string {
-  return sha256Of(new PyDict<unknown>([...case_.entries()].filter(([key]) => !BOOKKEEPING.has(key))));
+  return sha256Of(scoredCase(case_));
 }
 
 /** One sealed case: its id and hashes, null where a run of an older evalup did not record that one. */
@@ -126,17 +325,35 @@ export interface LedgerRun {
   hashes: string[] | null;
 }
 
-/** A ledger's lines (each a look, an unseal line or one that does not parse included) and the runs they name. */
-export function readLedger(path: string): { lines: number; runs: Map<string, LedgerRun> } {
+/** How the runner's own line begins: one cut off in the middle of its append is known by it. */
+const RUN_LINE = '{"run_id": "';
+
+export interface Ledger {
+  /** Each a look, an unseal line or one that does not parse included. */
+  lines: number;
+  runs: Map<string, LedgerRun>;
+  /** The end of a file cut off before it named its run: that run had sent nothing yet, and its directory still counts it. */
+  cut: string;
+}
+
+/** A ledger's lines and the runs they name. */
+export function readLedger(path: string): Ledger {
   const runs = new Map<string, LedgerRun>();
-  if (!osPath.isfile(path)) return { lines: 0, runs };
-  const lines = splitlines(loadText(path) as string).filter((line) => strip(line) !== "");
-  for (const line of lines) {
+  if (!osPath.isfile(path)) return { lines: 0, runs, cut: "" };
+  const text = loadText(path) as string;
+  const lines = splitlines(text).filter((line) => strip(line) !== "");
+  for (const [i, line] of lines.entries()) {
     let row: JsonValue;
     try {
       row = loads(line);
     } catch (e) {
       if (!(e instanceof PyValueError)) throw e;
+      const end = line.startsWith(RUN_LINE) ? line.indexOf('"', RUN_LINE.length) : -1;
+      const id = line.slice(RUN_LINE.length, end);
+      if (end > 0 && !runs.has(id)) runs.set(id, { date: null, hashes: null });
+      if (end < 0 && i === lines.length - 1 && !text.endsWith("\n") && (line.startsWith(RUN_LINE) || RUN_LINE.startsWith(line))) {
+        return { lines: i, runs, cut: line };
+      }
       continue;
     }
     if (!isDict(row)) continue;
@@ -145,15 +362,15 @@ export function readLedger(path: string): { lines: number; runs: Map<string, Led
     runs.set(id, { date: typeof date === "string" ? date : null,
       hashes: Array.isArray(hashes) ? hashes.filter((h): h is string => typeof h === "string") : null });
   }
-  return { lines: lines.length, runs };
+  return { lines: lines.length, runs, cut: "" };
 }
 
-/** Every holdout run under reports/ whose manifest lists its cases, and those cases. */
+/** Every holdout run under reports/ whose manifest lists its cases, and those cases. A plan written by hand can touch the
+ * seal in another mode, so the directory's name says nothing. */
 function holdoutRunsSeen(stateDir: string): Map<string, SealedCase[]> {
   const reports = osPath.join(stateDir, "reports");
   const out = new Map<string, SealedCase[]>();
-  // A run id is `<mode>-<UTC>`, and names the directory.
-  for (const name of osPath.isdir(reports) ? readdirSync(reports).filter((n) => n.startsWith("holdout-")).sort(compareCodePoints) : []) {
+  for (const name of osPath.isdir(reports) ? readdirSync(reports).sort(compareCodePoints) : []) {
     const dir = osPath.join(reports, name);
     const manifest = osPath.isdir(dir) ? runManifest(dir) : null;
     if (manifest === null || !isHoldoutRun(manifest)) continue;
@@ -170,29 +387,35 @@ export interface SealLooks {
   /** Holdout runs of this same seal under reports/ that the ledger does not name: it was lost, or is another one. */
   unlisted: string[];
   runs: Map<string, LedgerRun>;
+  cut: string;
   /** Sealed cases, and those no recorded look has seen. */
   total: number;
   fresh: number;
   /** The ledger is an older seal's, and this one has earned its own looks: `seal-record archive` comes first. */
   archiveDue: boolean;
+  /** Too much of it belongs to seals archived before it, whose looks are spent: it may take none, however short the ledger. */
+  reused: boolean;
   /** The ledger's runs whose sealed cases nothing here gives. */
   unknown: string[];
 }
 
 /** The looks spent on the seal `current`, and how much of it was ever looked at: by the ledger, the archived ones beside
  * it and every holdout run under reports/. A case an older run saw under the same id counts as looked at even if it was
- * changed since, for that run did not record what it asked. */
+ * changed since, for that run did not record what it asked.
+ *
+ * `reused` is asked at every look, not only by the archive: by the archived ledgers' own hashes alone. An older evalup
+ * archived whatever it was asked to and wrote no hashes, so a seal begun under it is not stopped now. */
 export function sealLooks(stateDir: string, ledger: string, current: readonly SealedCase[], self: string | null = null): SealLooks {
-  const { lines, runs } = readLedger(ledger);
+  const { lines, runs, cut } = readLedger(ledger);
   const seen = holdoutRunsSeen(stateDir);
   const unlisted = [...seen].filter(([id, cases]) => id !== self && !runs.has(id) && sameSeal(cases, current)).map(([id]) => id);
-  const hashes = new Set<string>();
+  const earlier = new Set<string>();
   const older = new Set<string>();
   const [dir, stem] = [osPath.dirname(ledger), osPath.basename(ledger).slice(0, -".jsonl".length)];
   const archived = osPath.isdir(dir) ? readdirSync(dir).filter((n) => n.startsWith(`${stem}-v`) && n.endsWith(".jsonl")) : [];
-  for (const ledgerRuns of [runs, ...archived.map((n) => readLedger(osPath.join(dir, n)).runs)]) {
-    for (const run of ledgerRuns.values()) for (const h of run.hashes ?? []) hashes.add(h);
-  }
+  for (const name of archived) for (const run of readLedger(osPath.join(dir, name)).runs.values()) for (const h of run.hashes ?? []) earlier.add(h);
+  const hashes = new Set(earlier);
+  for (const run of runs.values()) for (const h of run.hashes ?? []) hashes.add(h);
   for (const [id, cases] of seen) {
     if (id === self) continue;
     for (const c of cases) {
@@ -202,17 +425,27 @@ export function sealLooks(stateDir: string, ledger: string, current: readonly Se
   }
   const fresh = current.filter((c) => !hashes.has(c.scored as string) &&
     ![c.id, c.content, c.whole].some((h) => older.has(h as string))).length;
+  const total = current.length;
+  const reused = total > 0 && !earnsFreshLooks(current.filter((c) => !earlier.has(c.scored as string)).length, total);
   const unknown = [...runs].filter(([id, run]) => run.hashes === null && !seen.has(id)).map(([id]) => id);
-  return { spent: lines + unlisted.length, lines, unlisted, runs, total: current.length, fresh, unknown,
-    archiveDue: runs.size > unknown.length && earnsFreshLooks(fresh, current.length) };
+  return { spent: lines + unlisted.length, lines, unlisted, runs, cut, total, fresh, reused, unknown,
+    archiveDue: runs.size > unknown.length && earnsFreshLooks(fresh, total) };
 }
 
 /** What gives a seal its own looks, for one that has not earned them: the same words wherever it is said. */
 export function howToRenew(looks: Pick<SealLooks, "fresh" | "total">, stateDir: string): string {
-  return `A seal gets its own ${LOOKS_PER_SEAL} looks when at least ${FRESH_SHARE} of its cases were never looked at (now ` +
-    `${looks.fresh} of ${looks.total}): write and seal ${freshNeeded(looks.fresh, looks.total)} more new case(s) ` +
-    "(/evalup:generate), or swap old ones out with /evalup:analyze --unseal, raise dataset_version in " +
-    `datasets/dataset.yaml, then run \`evalup seal-record archive ${stateDir}\``;
+  const add = freshNeeded(looks.fresh, looks.total);
+  const now = looks.total === 0 ? "no case is sealed now" : `now ${looks.fresh} of ${looks.total}`;
+  const how = looks.total === 0 ? "write new cases and seal a fifth of the suite (/evalup:generate), "
+    : add === 0 ? "" : `write and seal ${add} more new case(s) (/evalup:generate), or swap old ones out with /evalup:analyze --unseal, `;
+  return `A seal gets its own ${LOOKS_PER_SEAL} looks when at least ${FRESH_SHARE} of its cases were never looked at (${now}): ${how}` +
+    `raise dataset_version in datasets/dataset.yaml, then run \`evalup seal-record archive ${stateDir}\``;
+}
+
+/** Why a seal that is mostly earlier seals' cases takes no look. */
+export function whyReused(looks: Pick<SealLooks, "fresh" | "total">, stateDir: string): string {
+  return `more than two thirds of the ${looks.total} sealed cases were in a seal archived before this one, whose looks are spent, so ` +
+    `this seal has none of its own. ${howToRenew(looks, stateDir)}. Or put back the new cases that were taken out of it`;
 }
 
 /** Why a new holdout run may not start, or null. */
@@ -222,6 +455,7 @@ export function lookRefusal(looks: SealLooks, stateDir: string, ledger: string):
       `${LOOKS_PER_SEAL} looks, but ${ledger} still holds the old one's ${looks.lines}. Run \`evalup seal-record archive ` +
       `${stateDir}\` first, then this again. Nothing was sent, written or spent`;
   }
+  if (looks.reused) return `${whyReused(looks, stateDir)}. Nothing was sent, written or spent`;
   if (looks.spent < LOOKS_PER_SEAL) return null;
   return `this seal's ${LOOKS_PER_SEAL} looks are spent (${looks.lines} in ${ledger}` + (looks.unlisted.length > 0
     ? `, and ${looks.unlisted.length} holdout run(s) of the same sealed cases under reports/ that it does not name` : "") +

@@ -27,6 +27,7 @@ import {
   rmSync,
   fstatSync,
   statSync,
+  truncateSync,
   writeSync,
 } from "node:fs";
 import { constants as osConstants } from "node:os";
@@ -602,7 +603,7 @@ function unknownPlanKeys(plan: Dict): [count: number, name: string, nearest: str
       // validate_cases' turn_key_reserved, not a typo.
       if (isTurnKey(f) && inSeq(f.key, ["assistant", "simulate"])) continue;
       const sealed = isHoldout(case_);
-      found.push([`cases[${i}] (${sub(case_, "id") as string}) ${keyPath(f, sealed)}`, f, sealed]);
+      found.push([`cases[${i}] (${shownId(case_)}) ${keyPath(f, sealed)}`, f, sealed]);
     }
   });
   const adapter = sub(plan, "adapter") as Dict;
@@ -660,12 +661,17 @@ export function validateCasesBlock(plan: Dict): void {
     const caseId = (case_).get("id") ?? null;
     if (!isStr(caseId) || !caseId) badInput(`cases[${index}] has no id`);
     const reason = unsafeCaseId(caseId);
-    if (reason) badInput(`cases[${index}] id ${pyRepr(caseId)} ${reason}`);
-    if (seen.has(caseId)) badInput(`duplicate case id ${pyRepr(caseId)}`);
+    const shown = shownId(case_);
+    if (reason) badInput(`cases[${index}] id ${shown === caseId ? pyRepr(caseId) : shown} ${reason}`);
+    if (seen.has(caseId)) {
+      // Its twin has the same id: neither may be sealed for it to be said.
+      const sealed = cases.some((c) => isDict(c) && pyEq(get(c, "id"), caseId) && isSealed(c));
+      badInput(`duplicate case id ${sealed ? SEALED_CASE : pyRepr(caseId)}`);
+    }
     seen.add(caseId);
     const splits = (case_).get("split") ?? null;
     if (!isList(splits) || !inSeq(selecting, splits)) {
-      badInput(`cases[${index}] (${caseId}) has split ${pyRepr(splits)}, which does not contain ` +
+      badInput(`cases[${index}] (${shown}) has split ${pyRepr(splits)}, which does not contain ` +
         `selecting_split ${pyRepr(selecting)} -- the skill selected wrong`);
     }
     const [unreadable] = unreadableFields(case_);
@@ -683,7 +689,7 @@ export function validateCasesBlock(plan: Dict): void {
     const refused = refusedRegexEntries(case_);
     if (refused.length > 0) {
       const [where, construct] = refused[0] as [string, string];
-      badInput(`cases[${index}] (${caseId}) ${where} uses ${construct}, which CPython's re accepts and ` +
+      badInput(`cases[${index}] (${shown}) ${where} uses ${construct}, which CPython's re accepts and ` +
         "evalup's regex engine does not (docs/python-differences.md); the check would read 'invalid regex' " +
         "instead of being scored -- rewrite the entry without it (validate-cases names every one)");
     }
@@ -3121,9 +3127,18 @@ export class Runner {
         ["run_id", sub(this.plan, "run_id")], ["date", utcNowStamp()], ["mode", sub(this.plan, "mode")],
         ["reason", "run"], ["sealed_cases", ledgerHashes(sealedCases(sub(this.plan, "cases") as Dict[]))],
       ]);
-      // A line added by hand can lack its newline: glued to it, this look would not be counted.
-      const cut = osPath.isfile(path) && !["", "\n"].includes(readText(path).slice(-1));
-      appendFileSync(path, utf8Encode((cut ? "\n" : "") + dumps(row, { ensureAscii: false }) + "\n"));
+      try {
+        if (looks.cut) truncateSync(path, getsize(path) - utf8Encode(looks.cut).length); // a run's own append, cut off
+        // A line added by hand can lack its newline: glued to it, this look would not be counted.
+        const open = osPath.isfile(path) && !["", "\n"].includes(readText(path).slice(-1));
+        appendFileSync(path, utf8Encode((open ? "\n" : "") + dumps(row, { ensureAscii: false }) + "\n"));
+      } catch (e) {
+        if (!isOSError(e)) throw e;
+        // The directory this start made would count as a look by itself, and nothing was sent.
+        if (!this.resume) rmtree(this.out);
+        badInput(`cannot record this run's look in ${path} (${osErrorStr(e, path)}): no case was sent and no look was spent. Make ` +
+          `the ledger writable, then ${this.resume ? "resume this run again" : "start this again: no run was left behind"}`);
+      }
     }
     this.holdoutLooks = looks.spent + (recorded ? 0 : 1);
     writeStderr(`holdout look ${recorded ? "already recorded for this run" : "recorded"}: ${this.holdoutLooks} ` +
@@ -5345,7 +5360,7 @@ export class Runner {
       const hint = status === null ? "" : ` (HTTP ${pyStr(status)} on every request: possibly a guard refusing the ` +
         "harness -- check invocation.headers, auth, endpoint and request_body)";
       return ["aborted_canary", EXIT_CANARY,
-        `canary ${pyStr(sub(case_, "id"))} scored ${pyStr(sub(verdict, "verdict"))}${hint}; harness/judge drift, ` +
+        `canary ${shownId(case_)} scored ${pyStr(sub(verdict, "verdict"))}${hint}; harness/judge drift, ` +
         "nothing else from this run is trustworthy"];
     }
     return this.infraAbort();
@@ -5649,6 +5664,17 @@ export function checkTurnTree(caseDir: string, verdict: unknown, shown: string):
 }
 
 export const SEALED_CASE = "<a sealed holdout case>";
+
+/** Is it sealed? For a plan not checked yet, whose `split` may be anything. */
+function isSealed(case_: Dict): boolean {
+  const split = get(case_, "split");
+  return Array.isArray(split) ? split.includes("holdout") : split === "holdout";
+}
+
+/** The case as a message names it. */
+function shownId(case_: Dict): string {
+  return isSealed(case_) ? SEALED_CASE : pyStr(get(case_, "id"));
+}
 
 /** sealed_ids: the case ids the holdout seal keeps out of every message. */
 export function sealedIds(cases: PyDict<JsonValue>, rows: unknown[] | null = null): PySet {
@@ -6110,7 +6136,7 @@ export function dryRunReport(runner: Runner, planPath: string | null = null): Ob
     ["traces", runner.traceState],
     ["cases", runner.orderedCases().map((case_) => {
       const row = new PyDict<unknown>([
-        ["id", sub(case_, "id")], ["category", get(case_, "category")], ["canary", isCanary(case_)],
+        ["id", shownId(case_)], ["category", get(case_, "category")], ["canary", isCanary(case_)],
         ["holdout", isHoldout(case_)], ["skip_reason", runner.skipReason(case_)],
       ]);
       const turns = conversationTurns(case_);

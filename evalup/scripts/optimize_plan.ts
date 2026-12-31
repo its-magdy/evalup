@@ -18,7 +18,7 @@ import { compareCodePoints, decodeTextFile, pyRepr, pyStr, readText } from "./_p
 import { loadYaml } from "./_yaml11.ts";
 import { counted, readRun } from "./cluster_failures.ts";
 import { LOOKS_PER_SEAL, type SealedCase, freshNeeded, howToRenew, readLedger, sameSeal, sealLooks, sealOfRun,
-  sealedCases } from "./_seal.ts";
+  sealedCases, whyReused } from "./_seal.ts";
 import { convert, suiteCases } from "./prelook_fix.ts";
 import { NAME as SEAL_RECORD, readRecord, sameCases } from "./seal_record.ts";
 import { DEFAULT_BAYES_THRESHOLD, holdoutPower, load, noHoldoutPower } from "./stats.ts";
@@ -173,8 +173,9 @@ interface Seal {
   noise: string[];
   spent: number;
   needed: number;
-  /** New sealed cases that would give a seal its own looks. */
+  /** New sealed cases that would give a seal its own looks, and is it short of looks for a pair and a candidate without them? */
   renew: number;
+  short: boolean;
   out: Dict;
   warnings: string[];
   next: Next | null;
@@ -215,7 +216,7 @@ function readSeal(state: string, ledger: string, all: readonly Candidate[], cand
       get(found, "champion_run")];
     const missing = named.filter((id) => typeof id !== "string" || !osPath.isdir(osPath.join(reports, id)));
     if (age === "newer") {
-      return { record: null, kept: null, k: null, noise: [], spent, needed: 0, renew, warnings, out: pyDict<JsonValue>({ looks_spent: spent }),
+      return { record: null, kept: null, k: null, noise: [], spent, needed: 0, renew, short: false, warnings, out: pyDict<JsonValue>({ looks_spent: spent }),
         next: { step: "update-evalup", stop: true,
           do: `${path} is at scoring_version ${pyStr(get(found, "scoring_version"))}, from a newer evalup than this one ` +
             `(${SCORING_VERSION}): update evalup first` } };
@@ -336,7 +337,7 @@ function readSeal(state: string, ledger: string, all: readonly Candidate[], cand
       `unedited. If it was not, pass --ignore-run ${id}`);
   }
   const needed = measured !== null ? 0 : Math.max(short, 0) + 1 - finish;
-  const left = LOOKS_PER_SEAL - spent;
+  const left = spending?.reused === true ? 0 : LOOKS_PER_SEAL - spent;
   const out = pyDict<JsonValue>({
     dataset_version: version,
     k: k,
@@ -372,7 +373,7 @@ function readSeal(state: string, ledger: string, all: readonly Candidate[], cand
       "its look is spent, and only the decision is left" };
   } else if (left < needed) {
     next = { step: "reseal", stop: true, do: `${plural(needed, "look")} needed and ${Math.max(left, 0)} left: spend nothing. ` +
-      "A reseal is due: /evalup:analyze --unseal, or grow the seal" + (spending === null ? "" : `. ${howToRenew(spending, state)}`) };
+      "A reseal is due: /evalup:analyze --unseal, or grow the seal" + (spending === null ? "" : `. ${spending.reused ? `Here ${whyReused(spending, state)}` : howToRenew(spending, state)}`) };
   } else if (candidate !== null && short > 0) {
     next = { step: "finish-noise-pair", stop: true, cost: null, looks: short - finish, do: (mine?.reverted === null
       ? "revert the edit if it was made (evalup candidate revert) and confirm the unedited app is live, finish"
@@ -385,7 +386,7 @@ function readSeal(state: string, ledger: string, all: readonly Candidate[], cand
     next = { step: "apply-edit", stop: true, looks: 0, do: `candidate ${pyRepr(mine.id)}'s edit is not in the app by its record: make it, run evalup ` +
       "candidate diff, then the training run (step 4). A look now would measure the unedited app" };
   }
-  return { record, kept, k, noise, spent, needed, renew, out, warnings, next };
+  return { record, kept, k, noise, spent, needed, renew, short: left < PAIR + 1, out, warnings, next };
 }
 
 /** The JSON object a read-only evalup CLI prints, with its exit code. */
@@ -619,7 +620,7 @@ export function main(argv: string[]): number {
       `--split-dir ${osPath.join(state, "work")} writes it`);
   }
   // A grown seal measures its own pair: with too few looks left for that and a candidate, it has to earn new ones.
-  const renew = seal.spent > LOOKS_PER_SEAL - PAIR - 1 ? seal.renew : 0;
+  const renew = seal.short ? seal.renew : 0;
   const suite = osPath.isfile(suitePath) ? readSuite(suitePath) : null;
   if (suite === null) warnings.push(`${suitePath} does not exist, so the suite's size and holdout share were not checked`);
   if (suite !== null) {
