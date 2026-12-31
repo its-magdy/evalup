@@ -551,6 +551,8 @@ export function answerUnchecked(runDir: string, results: PyDict): string | null 
 
 export interface Baseline {
   runs: string[];
+  /** Each baseline run's `mode`, in the order of `runs`. */
+  modes: unknown[];
   trials: Map<string, Trial[]>;
   /** The cases that a repeat of a baseline run left `unscored`. */
   unscored: Set<string>;
@@ -651,6 +653,7 @@ export function loadBaselines(paths: string[], results: PyDict, verify: boolean,
     );
   }
   const runs: string[] = [];
+  const modes: unknown[] = [];
   const trials = new Map<string, Trial[]>();
   const unscored = new Set<string>();
   const cases: Baseline["cases"] = [];
@@ -710,8 +713,9 @@ export function loadBaselines(paths: string[], results: PyDict, verify: boolean,
     }
     cases.push({ run: runId, hashes: caseHashes(baseDir, base) });
     runs.push(runId);
+    modes.push(get(base, "mode"));
   }
-  return { runs, trials, unscored, cases, warnings, run_dir: currentDir };
+  return { runs, modes, trials, unscored, cases, warnings, run_dir: currentDir };
 }
 
 /** standing: a case's standing in the baseline, from its pass/fail trials. */
@@ -1169,6 +1173,12 @@ function baselineReasons(results: PyDict, gating: Int, baseline: Baseline, settl
   facts.set("unchecked_cases", changes.unchecked);
   facts.set("unchecked_runs", changes.unhashed);
   facts.set("missing_cases", missingCases(results, baseline));
+  // Missing from a run meant to hold them, or only never chosen? A targeted run selects its cases, and so does a run
+  // of another mode than every baseline (a smoke run against a regression baseline): for those the list is what the
+  // run left out by design, as #297 and #303 read a case with no row. `--single-turn` is not recorded, so a
+  // regression run made with it still reads as missing its conversations.
+  const mode = get(results, "mode");
+  facts.set("missing_cases_unselected", mode === "targeted" || !baseline.modes.some((m) => pyEq(m, mode)));
   facts.set("min_trials", counts.length > 0 ? Math.min(...counts) : 0);
   facts.set("warnings", baseline.warnings);
   return [reasons, facts];
@@ -1430,8 +1440,11 @@ function baselineLines(facts: PyDict<unknown>): string[] {
   }
   if (list("missing_cases").length > 0) {
     lines.push(
-      `  ${list("missing_cases").length} baseline case(s) not in this run (not selected, or removed from the suite; ` +
-        "listed, not gating), so nothing here says how they do now: " + capped(list("missing_cases"), LISTED_SHOWN).join("; "),
+      `  ${list("missing_cases").length} baseline case(s) ` +
+        (get(base, "missing_cases_unselected") === true
+          ? `not selected by this ${pyStr(get(facts, "mode"))} run, or removed from the suite (listed, not gating)`
+          : "not in this run (not selected, or removed from the suite; listed, not gating)") +
+        ", so nothing here says how they do now: " + capped(list("missing_cases"), LISTED_SHOWN).join("; "),
     );
   }
   if (list("unchecked_cases").length > 0) {
@@ -1537,7 +1550,8 @@ export function render(
   }
   if (base) {
     const missing = (get(base, "missing_cases") as string[]).length;
-    if (missing) verdict += ` (${missing} baseline case(s) not in this run)`;
+    // Counted here only for a run meant to hold them: a targeted run's unselected cases are not missing.
+    if (missing && get(base, "missing_cases_unselected") !== true) verdict += ` (${missing} baseline case(s) not in this run)`;
     // Same reason: a weakened case passes, so nothing else on this line or in the counts names it (#303).
     const changed = (get(base, "changed_cases") as string[]).length;
     const maybe = (get(base, "maybe_changed_cases") as string[]).length;

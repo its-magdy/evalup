@@ -88,7 +88,9 @@ takes `authz` and a route read from the trace), or that some baseline
 repeat also left unscored. A layer that is on but could not be read, as when
 the app reuses a trace id, is a loss and closes. A baseline case this run has
 no row for (not selected, or deleted from the suite) is listed, never
-closing: nothing in this run says how it does now.
+closing: nothing in this run says how it does now. The first line counts
+them unless the run selects its cases (a `targeted` run, or a mode no
+baseline has).
 A flaky case is excused for failing as it did, not for failing more: one
 that passed 9 of 10 baseline trials and fails 10 of 10 now closes. The test
 is Fisher's exact test, one-sided, on the two runs' trial counts, closing

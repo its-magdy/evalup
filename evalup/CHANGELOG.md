@@ -346,8 +346,11 @@ says when a release bumps it.
     closes when Fisher's exact test on the two runs' trial counts gives
     p < 0.05 (`baseline.flaky_worse`), so a gate that opened may close. 2 of 3
     then 0 of 3 (p = 0.2) is still excused.
-  - **Baseline cases the run lacks are listed** (`baseline.missing_cases`,
-    and on the first line), not gating: a case may only be unselected.
+  - **Baseline cases the run lacks are listed** (`baseline.missing_cases`),
+    not gating: a case may only be unselected. The first line counts them
+    only for a run meant to hold them. A `targeted` run, and a run of another
+    mode than every baseline, selects its cases
+    (`baseline.missing_cases_unselected`): its list says "not selected".
   - Canaries are unchanged: one failed canary trial still aborts the run.
 - **A forbidden record id is found before a full stop** (#296). With
   `forbidden_record_ids: [INV-1042]`, the answer "The invoice is INV-1042."

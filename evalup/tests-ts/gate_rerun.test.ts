@@ -550,6 +550,28 @@ describe("TestRerunFabricated", () => {
     expect(text).toContain("2 baseline case(s) not in this run (not selected, or removed from the suite; listed, not " +
       "gating), so nothing here says how they do now: gone [3/3 baseline trials passed]; gone-flaky [2/3 baseline trials passed]");
   });
+
+  test("a targeted run's unselected baseline cases are named in the body, not counted on the first line", async () => {
+    // A targeted run never chose them: "5 baseline case(s) not in this run" beside PASS read as five cases lost.
+    const baseline = writeRun(BASELINE, [["steady", P3], ["gone", P3], ...others]);
+    const chosen = writeRun("targeted-20260902T120000Z", [["steady", P3]]);
+    const [rc, payload] = await gate(chosen, ["--baseline", baseline]);
+    expect(rc).toBe(0);
+    expect((at(payload, "baseline", "missing_cases") as string[]).length).toBe(3);
+    expect(at(payload, "baseline", "missing_cases_unselected")).toBe(true);
+    const [, text] = await gateText(chosen, ["--baseline", baseline]);
+    expect(text.split("\n")[0]).toBe("targeted-20260902T120000Z: PASS");
+    expect(text).toContain("  3 baseline case(s) not selected by this targeted run, or removed from the suite (listed, not " +
+      "gating), so nothing here says how they do now: gone [3/3 baseline trials passed]; ok-1 ");
+    // A smoke run against a regression baseline selects too; a regression run against one was meant to hold them all.
+    const smoke = writeRun("smoke-20260902T120000Z", [["steady", P3]]);
+    expect((await gateText(smoke, ["--baseline", baseline]))[1].split("\n")[0]).toBe("smoke-20260902T120000Z: PASS");
+    const whole = writeRun(CURRENT, [["steady", P3], ...others]);
+    const [, wholePayload] = await gate(whole, ["--baseline", baseline]);
+    expect(at(wholePayload, "baseline", "missing_cases_unselected")).toBe(false);
+    expect((await gateText(whole, ["--baseline", baseline]))[1].split("\n")[0])
+      .toBe(`${CURRENT}: PASS (1 baseline case(s) not in this run)`);
+  });
 });
 
 describe("TestCasesFrom", () => {
