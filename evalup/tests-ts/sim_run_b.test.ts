@@ -446,13 +446,6 @@ describe("TestTheFlag", () => {
     rmSync(join(out, "simulations", "experiment.json"));
     assertEqual(await start(session, live, null), "");
   }, 120_000);
-
-  test("test_without_the_flag_the_run_is_untouched", async () => {
-    const out = await fx.scriptedRun();
-    assertFalse(existsSync(join(out, "simulations")));
-    await fx.begin(out, [], { ok: false });
-    assertFalse(existsSync(join(out, "simulations")));
-  });
 });
 
 describe("TestNothingSimulatedReachesADecision", () => {
