@@ -44,7 +44,6 @@ import {
 } from "./_pyjson.ts";
 import { type PyFloat, pyFloatFromStr, toNumber } from "./_pynum.ts";
 import {
-  cpArray,
   decodeTextFile,
   getCloseMatches,
   pyRepr,
@@ -56,7 +55,7 @@ import {
 } from "./_pystr.ts";
 import { TRUST_ENV, isApproved, reach } from "./_trust.ts";
 import { adapterEnvNames } from "./run_cases.ts";
-import { assertedLayers } from "./validate_cases.ts";
+import { assertedLayers, isSealed } from "./validate_cases.ts";
 
 type Dict = PyDict<JsonValue>;
 
@@ -90,14 +89,6 @@ function orEmpty(x: JsonValue): JsonValue {
   return truthy(x) ? x : new PyDict<JsonValue>();
 }
 
-/** `for x in value` over a parsed JSON value: a list's items, a dict's keys, a str's characters. */
-function pyIter(value: unknown): unknown[] {
-  if (Array.isArray(value)) return value;
-  if (isDict(value)) return keys(value as Dict);
-  if (typeof value === "string") return cpArray(value);
-  throw new PyTypeError(`'${pyTypeName(value)}' object is not iterable`);
-}
-
 /** `item in seq` for a list. */
 function inList(item: unknown, seq: readonly unknown[]): boolean {
   return seq.some((x) => x === item || pyEq(x, item));
@@ -116,7 +107,11 @@ function select(cases: readonly Dict[], split: string, tag: string | null): Dict
     return Array.isArray(s) && inList(split, s);
   });
   if (tag !== null) {
-    chosen = chosen.filter((c) => pyEq(get(c, "unit"), tag) || pyEq(dictGet(orEmpty(get(c, "expect")), "route"), tag));
+    const route = (c: Dict): JsonValue => {
+      const expect = get(c, "expect");
+      return isDict(expect) ? get(expect, "route") : null;
+    };
+    chosen = chosen.filter((c) => pyEq(get(c, "unit"), tag) || pyEq(route(c), tag));
   }
   return chosen;
 }
@@ -126,7 +121,7 @@ function select(cases: readonly Dict[], split: string, tag: string | null): Dict
 function droppedCanaries(all: Dict[], chosen: Dict[], tag: string, split: string, failingIn: string | null): string | null {
   const isCanary = (c: Dict): boolean => {
     const s = get(c, "split");
-    return Array.isArray(s) && inList("canary", s) && !inList("holdout", s);
+    return Array.isArray(s) && inList("canary", s) && !isSealed(c);
   };
   const canaries = all.filter(isCanary);
   const kept = chosen.filter(isCanary).length;
@@ -625,7 +620,10 @@ export function main(argv: string[]): number {
   }
   if (cases.length === 0) {
     const have = new Set<string>();
-    for (const c of allCases) for (const s of pyIter(orEmpty(get(c, "split")))) if (typeof s === "string") have.add(s);
+    for (const c of allCases) {
+      const s = get(c, "split");
+      for (const name of Array.isArray(s) ? s : []) if (typeof name === "string") have.add(name);
+    }
     const sorted = sortedStrs(have);
     die(
       `no case selected: mode ${mode} reads split ${pyRepr(split)}` +

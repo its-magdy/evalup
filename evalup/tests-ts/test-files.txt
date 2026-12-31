@@ -30,6 +30,7 @@ tests-ts/judge_evidence.test.ts
 tests-ts/judge_run.test.ts
 tests-ts/loop_limits.test.ts
 tests-ts/match_values.test.ts
+tests-ts/mistyped_cases.test.ts
 tests-ts/multi_turn.test.ts
 tests-ts/no-native-regexp.test.ts
 tests-ts/odd_replies.test.ts

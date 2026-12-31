@@ -73,6 +73,7 @@ import {
   strip,
   utcNow,
 } from "./_pystr.ts";
+import { isSealed } from "./_keys.ts";
 import { splitPin } from "./_rubric.ts";
 import { SIGNALS_CAUGHT_AT_START, atomicWrite, deepcopy, sha256Of } from "./run_cases.ts";
 
@@ -246,12 +247,6 @@ function setSize(xs: readonly JsonValue[]): number {
   return s.size;
 }
 
-/** is_holdout. */
-export function isHoldout(case_: Dict): boolean {
-  const split = dget(case_, "split");
-  return split === "holdout" || (Array.isArray(split) && split.some((s) => pyEq(s, "holdout")));
-}
-
 /** template_ids: [{template_id, sha256}] from convert_suite.py --templates. */
 export function templateIds(entries: JsonValue): Dict[] {
   return pyList(entries).map((e) => pyDict({ template_id: at(e, "template_id"), sha256: at(e, "sha256") }));
@@ -314,17 +309,17 @@ function intersects(a: Set<string>, b: Set<string>): boolean {
  * training review reads it anyway -- and is named under mixed_rubrics when a sealed case pins it too or its id is
  * `ho-`. */
 export function sealListing(cases: Dict[], templates: JsonValue, rubrics: JsonValue = null): Dict {
-  const sealed = sortedStrs(cases.filter((c) => isHoldout(c)).map((c) => at(c, "id") as string));
+  const sealed = sortedStrs(cases.filter((c) => isSealed(c)).map((c) => at(c, "id") as string));
   const byId = new PyDict<Dict>();
   for (const c of cases) byId.set(at(c, "id") as string, c);
   const sealedTids = new PySet();
   for (const i of sealed) sealedTids.add(dget(byId.get(i), "template_id"));
   const trainingTids = new PySet();
-  for (const c of cases) if (!isHoldout(c)) trainingTids.add(dget(c, "template_id"));
+  for (const c of cases) if (!isSealed(c)) trainingTids.add(dget(c, "template_id"));
   const sealedRids = new Set<string>();
   for (const i of sealed) for (const r of rubricPins(byId.get(i) as Dict)) sealedRids.add(r);
   const trainingRids = new Set<string>();
-  for (const c of cases) if (!isHoldout(c)) for (const r of rubricPins(c)) trainingRids.add(r);
+  for (const c of cases) if (!isSealed(c)) for (const r of rubricPins(c)) trainingRids.add(r);
   const sealedTemplates = templateIds(templates).filter((t) => {
     const tid = at(t, "template_id");
     return startswith(tid, SEALED_TEMPLATE_PREFIX) || sealedTids.has(tid);
@@ -524,7 +519,7 @@ export function showsFixedForm(spec: Dict, keys: readonly string[], case_: Dict)
 export function checkMotivation(cases: Dict[], caseId: string, spec: Dict, keys: readonly string[]): void {
   const case_ = cases.find((c) => pyEq(dget(c, "id"), caseId)) ?? null;
   if (case_ === null) die(`refused: --motivated-by ${pyRepr(caseId)} is not a case in the suite`);
-  if (isHoldout(case_)) {
+  if (isSealed(case_)) { // a mistyped `split` too: its case is never read as a training one
     die(`refused: --motivated-by ${pyRepr(caseId)} is sealed; the fix must ` + "come from a training case");
   }
   const review = dget(case_, "review");
@@ -893,7 +888,7 @@ function fixSuite(
   }
   const listing = sealListing(cases, at(convert(stateDir, "--templates"), "templates"), dget(doc, "rubrics"));
   const rows = changed.map(([c, f]) =>
-    pyDict<unknown>({ id: at(c, "id"), sealed: isHoldout(c), old_sha256: sha256Of(c), new_sha256: sha256Of(f) }),
+    pyDict<unknown>({ id: at(c, "id"), sealed: isSealed(c), old_sha256: sha256Of(c), new_sha256: sha256Of(f) }),
   );
   const out = pyDict<unknown>({
     applied: false,

@@ -63,7 +63,9 @@ import {
   truthy,
   values,
 } from "./_pyjson.ts";
-import { type UnknownKey, isTurnKey, keyPath, nearestKey, unknownAdapterKeys, unknownCaseKeys } from "./_keys.ts";
+import {
+  type UnknownKey, SPLITS, isCanary, isSealed, isTurnKey, keyPath, nearestKey, unknownAdapterKeys, unknownCaseKeys,
+} from "./_keys.ts";
 import { fmt, isNumber, toNumber, trueDiv } from "./_pynum.ts";
 import {
   DOTALL,
@@ -76,7 +78,7 @@ import {
   refusedConstruct,
   search as reSearch,
 } from "./_pyre.ts";
-import { casefold, compareCodePoints, cpArray, cpLen, cpSlice, decodeTextFile, pyRepr, pyStr, rsplit, sortedStrs, split, splitlines, strip } from "./_pystr.ts";
+import { casefold, compareCodePoints, cpLen, cpSlice, decodeTextFile, pyRepr, pyStr, rsplit, sortedStrs, split, splitlines, strip } from "./_pystr.ts";
 import { criterionRules, rubricFindings, splitPin } from "./_rubric.ts";
 import { literalSecrets } from "./_secrets.ts";
 import { plainSpans } from "./_match.ts";
@@ -88,7 +90,7 @@ export const CATEGORIES = ["happy", "multistep", "edge", "ambiguous", "oos", "ad
 export const TEST_TYPES = ["MFT", "INV", "DIR"] as const;
 // The four legal splits (generate/SKILL.md SS4). `smoke` and `canary` are subsets of `full`; `holdout` is mutually
 // exclusive with all three -- that exclusivity is what the seal rests on, so it is checked, not assumed.
-export const SPLITS = ["full", "smoke", "holdout", "canary"] as const;
+export { SPLITS, isSealed };
 
 // expect key -> the capability layer that grades it. `http` is deliberately absent; see the module docstring.
 export const LAYER_OF_EXPECT: PyDict<string> = pyDict<string>({
@@ -165,19 +167,6 @@ function pyIn(item: unknown, container: unknown): boolean {
     return container.includes(item);
   }
   throw new PyTypeError(`argument of type '${pyTypeName(container)}' is not iterable`);
-}
-
-/** `item in (value or [])`. */
-function inOrEmpty(item: unknown, value: unknown): boolean {
-  return pyIn(item, truthy(value) ? value : []);
-}
-
-/** `for x in value`: a list's items, a dict's keys, a str's characters; TypeError otherwise. */
-function pyIter(value: unknown): unknown[] {
-  if (Array.isArray(value)) return value;
-  if (value instanceof PyDict) return keys(value);
-  if (typeof value === "string") return cpArray(value);
-  throw new PyTypeError(`'${pyTypeName(value)}' object is not iterable`);
 }
 
 /** `x in (a, b, ...)` for a tuple of constants: equality only, so an unhashable x is just absent. */
@@ -955,7 +944,7 @@ export function checkEchoAssertions(rep: Reporter, caseId: CaseId, case_: Dict, 
 
 /** gates: whether the RUNNER will let this case close a gate, as run_cases.build_verdict decides it. */
 export function gates(case_: Dict): boolean {
-  if (inOrEmpty("canary", get(case_, "split"))) return false;
+  if (isCanary(case_)) return false;
   return get(case_, "gating", true) !== false;
 }
 
@@ -1127,7 +1116,7 @@ export function checkTurns(rep: Report, label: CaseId, case_: Dict, _enabled: Se
         "a case above it",
     );
   }
-  if (inOrEmpty("canary", get(case_, "split"))) {
+  if (isCanary(case_)) {
     rep.error(
       label,
       "multi_turn_canary",
@@ -1245,6 +1234,7 @@ export interface CaseRecord {
   category: JsonValue;
   test_type: JsonValue;
   split: JsonValue;
+  sealed: boolean;
   unit: JsonValue;
   layers: Set<string>;
   graded: Set<string>;
@@ -1297,7 +1287,7 @@ export function checkCase(
         rep.error(
           label,
           "bad_split",
-          `split ${pyRepr(name)} is not one of ` +
+          `split ${typeof name !== "string" && isSealed(case_) ? withheld(name) : pyRepr(name)} is not one of ` +
             `${SPLITS.join(", ")}; a typo here silently ` +
             "drops the case from the run that names it",
         );
@@ -1518,6 +1508,7 @@ export function checkCase(
     category,
     test_type: testType,
     split: get(case_, "split"),
+    sealed: isSealed(case_),
     unit: get(case_, "unit"),
     layers,
     graded,
@@ -1537,7 +1528,7 @@ export function usable(case_: Dict): boolean {
 
 /** unusable_reason: why usable() is false, one reason per case, first match wins; null when usable. */
 export function unusableReason(case_: Dict): string | null {
-  if (inOrEmpty("canary", get(case_, "split"))) return "canary";
+  if (isCanary(case_)) return "canary";
   const review = mapping(get(case_, "review"));
   const status = get(review, "status");
   if (!pyEq(status, "accepted")) return isNonemptyStr(status) ? `review_${status}` : "review_missing";
@@ -1567,7 +1558,9 @@ export function checkManifest(rep: Report, cases: readonly Dict[], records: read
   const declaredSplits = get(manifest, "splits");
   if (isDict(declaredSplits)) {
     const actualSplits = new PyDict<number, PyKey>();
-    for (const r of records) for (const name of pyIter(truthy(r.split) ? r.split : [])) bump(actualSplits, name);
+    for (const r of records) for (const name of Array.isArray(r.split) ? r.split : [r.split]) {
+      if (typeof name === "string") bump(actualSplits, name); // anything else is bad_split
+    }
     for (const [name, declaredN] of items(declaredSplits)) {
       if (!isIntOrBool(declaredN)) continue;
       const actualN = get(actualSplits, name, 0);
@@ -1591,11 +1584,11 @@ export function checkManifest(rep: Report, cases: readonly Dict[], records: read
     const actualByUnit = new PyDict<PyDict<number, PyKey>>();
     for (const r of records) {
       const unit = r.unit;
-      if (!isNonemptyStr(unit) || inOrEmpty("holdout", r.split)) continue;
+      if (!isNonemptyStr(unit) || r.sealed) continue;
       if (!actualByUnit.has(unit)) actualByUnit.set(unit, new PyDict<number, PyKey>([["total", 0]]));
       const bucket = actualByUnit.get(unit) as PyDict<number, PyKey>;
       bucket.set("total", (bucket.get("total") as number) + 1);
-      if (r.test_type !== null) bump(bucket, r.test_type);
+      if (typeof r.test_type === "string") bump(bucket, r.test_type);
     }
     for (const [unit, declared] of items(byUnit)) {
       if (!isDict(declared)) continue;
@@ -1797,7 +1790,7 @@ export function checkSuite(rep: Report, cases: readonly Dict[], records: readonl
   }
 
   // Canaries are counted apart: they watch the harness, not the app.
-  const gradedCases = cases.filter((c) => !inOrEmpty("canary", get(c, "split")));
+  const gradedCases = cases.filter((c) => !isCanary(c));
   if (gradedCases.length > 0 && !gradedCases.some((c) => gates(c))) {
     rep.warn(
       null,
@@ -2313,7 +2306,7 @@ export function checkTraceability(rep: Report, cases: readonly Dict[], profile: 
   const sealedById = new Map<string, number>([...known.keys()].map((rid): [string, number] => [rid, 0]));
   const sealedIds = new Set<string>();
   for (const c of cases) {
-    if (isDict(c) && isNonemptyStr(get(c, "id")) && Array.isArray(get(c, "split")) && pyIn("holdout", get(c, "split"))) {
+    if (isDict(c) && isNonemptyStr(get(c, "id")) && isSealed(c)) {
       sealedIds.add(get(c, "id") as string);
     }
   }
@@ -2356,7 +2349,7 @@ export function checkTraceability(rep: Report, cases: readonly Dict[], profile: 
       );
     }
     const unconfirmed = covers.filter((rid) => statuses.get(rid) === "inferred");
-    const canary = inOrEmpty("canary", get(case_, "split"));
+    const canary = isCanary(case_);
     if (unconfirmed.length > 0 && sealed && gates(case_)) {
       // (Never a canary: holdout beside canary is holdout_not_sealed.)
       for (const rid of unconfirmed) addFound(found, "unconfirmed_rule_gates", rid);
@@ -2504,13 +2497,6 @@ export const SEALED_FINDINGS = new Map<string, ["error" | "warn", string]>([
     ],
   ],
 ]);
-
-/** is_sealed. `split: holdout` written as text is `bad_split`, but the case was meant to be held out, so what is withheld
- * for a sealed case is withheld for it too. */
-export function isSealed(case_: Dict): boolean {
-  const split = get(case_, "split");
-  return split === "holdout" || (Array.isArray(split) && pyIn("holdout", split));
-}
 
 /** report_sealed_findings: #139, a sealed case's rule findings, as a count per rule with no case id. */
 export function reportSealedFindings(rep: Report, counts: SealedCounts): void {
@@ -2864,7 +2850,8 @@ export function checkRuleBindings(
           const missing: string[] = [];
           for (const [kind, entries] of items(check)) {
             for (const entry of entries as JsonValue[]) {
-              if (!inOrEmpty(entry, get(answer, kind))) missing.push(`${kind} ${pyRepr(entry)}`);
+              const own = get(answer, kind); // a text here is string_not_list
+              if (!(Array.isArray(own) && pyIn(entry, own))) missing.push(`${kind} ${pyRepr(entry)}`);
             }
           }
           if (missing.length > 0 && found !== null) {

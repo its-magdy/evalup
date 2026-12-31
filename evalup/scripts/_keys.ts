@@ -10,8 +10,8 @@
 import { SequenceMatcher } from "./_difflib.ts";
 import { EXEC_KEYS } from "./_exec.ts";
 import { KEYS as HISTORY_KEYS } from "./_history.ts";
-import { type JsonValue, type PyDict, get, isDict, keys } from "./_pyjson.ts";
-import { casefold, cpArray, cpLen } from "./_pystr.ts";
+import { type JsonValue, type PyDict, get, isBool, isDict, keys, values } from "./_pyjson.ts";
+import { casefold, cpArray, cpLen, split } from "./_pystr.ts";
 import { randomLooking, secretShaped } from "./_secrets.ts";
 import { SSE_KEYS } from "./_sse.ts";
 
@@ -146,6 +146,39 @@ export function nearestKey(key: string, known: readonly string[]): string | null
     if (ratio >= HINT_RATIO && ratio > best) [nearest, best] = [name, ratio];
   }
   return nearest;
+}
+
+// The four legal splits; `holdout` is the sealed one.
+export const SPLITS = ["full", "smoke", "holdout", "canary"] as const;
+
+/** Every piece of a `split`, whatever its shape: a list's items, a mapping's keys and values, a text's words. */
+function splitPieces(value: JsonValue): JsonValue[] {
+  if (Array.isArray(value)) return value.length > 0 ? value.flatMap(splitPieces) : [null];
+  if (isDict(value)) return value.size > 0 ? [...keys(value), ...values(value).filter((v) => !isBool(v))].flatMap(splitPieces) : [null];
+  return typeof value === "string" ? split([...",;|/+&"].reduce((text, mark) => text.replaceAll(mark, " "), value)) : [value];
+}
+
+/** The splits a case's `split` was meant to name, right or mistyped (`Holdout`, `{holdout: true}`, `[[canary]]`), with
+ * null for a piece that names none (`true`, 7). A well-formed list gives its own names. No Python twin. */
+function meantSplits(value: JsonValue): Set<string | null> {
+  if (value === null || (Array.isArray(value) && value.length === 0)) return new Set(); // missing, not mistyped
+  if (Array.isArray(value) && value.every((v) => (SPLITS as readonly unknown[]).includes(v))) return new Set(value as string[]);
+  const pieces = splitPieces(value);
+  if (pieces.length === 0) return new Set([null]);
+  return new Set(pieces.map((v) => (typeof v !== "string" ? null
+    : SPLITS.find((name) => plain(v).join("").includes(name)) ?? nearestKey(v, SPLITS))));
+}
+
+/** is_sealed: the case is in the holdout, or its `split` is mistyped so that it could have been meant to be. The second
+ * kind is an ERROR (bad_split) and in no run; what is withheld for a sealed case is withheld for it too. */
+export function isSealed(case_: Dict): boolean {
+  const meant = meantSplits(get(case_, "split"));
+  return meant.has("holdout") || meant.has(null);
+}
+
+/** Whether the case is a canary, or was meant to be: it never counts as gating. */
+export function isCanary(case_: Dict): boolean {
+  return meantSplits(get(case_, "split")).has("canary");
 }
 
 function walk(block: JsonValue, spec: KeySpec, where: string, out: UnknownKey[]): void {
