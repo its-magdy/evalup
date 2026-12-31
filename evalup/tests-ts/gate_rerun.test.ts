@@ -256,7 +256,7 @@ describe("TestRerunFabricated", () => {
     expect((await gate(current, ["--rerun", writeRun(RERUN, [["steady", ["pass", "pass"]]])]))[0]).toBe(0);
   });
 
-  // -- re-running until one passes ------------------------------------------------------------------------------------
+  // -- a failed re-run and a later one that passed are counted together -----------------------------------------------
 
   const EARLIER = "targeted-20260902T120300Z";
   const LATER = "targeted-20260902T121000Z";

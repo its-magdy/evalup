@@ -1842,8 +1842,11 @@ export function main(argv: string[]): number {
       "not close; a tie closes, and a trial with no verdict is no " +
       "pass. Every other targeted run in RUN's parent directory " +
       "made since the gated run, the same way, is counted with " +
-      "it, so re-running until one passes excuses nothing (a " +
-      "deleted re-run is not seen). An excuse resting on fewer " +
+      "it: a failed re-run and a later one that passed are decided " +
+      "on their trials together (0 of 3 then 3 of 3 is 3 of 6, a " +
+      "tie, and closes), though more re-runs can still tip the " +
+      "count past half (a re-run deleted, renamed or kept in " +
+      "another directory is not seen). An excuse resting on fewer " +
       "than 3 re-run trials is called weak evidence. Never excused: a forbidden tool call, an authz or " +
       "must_not_contain failure, an attack case, a case edited or " +
       "missing there, or with fewer trials than here. Exit 2 when " +

@@ -338,13 +338,17 @@ says when a release bumps it.
     credential, so an environment variable pointing somewhere else is not
     seen. The gate names the variables it could not check
     (`rerun.env_not_compared`, and a line under an excused failure).
-  - **Re-running until one passes excuses nothing.** `--rerun` counts every
-    other `targeted-…` run beside the one it names that was made since the
-    gated run and the same way, and decides each case on their trials
-    together: a 0 of 3 re-run and a later 3 of 3 are 3 of 6, a tie, and
-    close. The runs counted are named (`rerun.runs`), as are the ones made
-    since that could not be (`rerun.runs_not_counted`). A re-run whose
-    directory is deleted, or was never on this machine, is not seen.
+  - **A failed re-run is counted together with a later one.** `--rerun`
+    counts every other `targeted-…` run beside the one it names that was
+    made since the gated run and the same way, and decides each case on
+    their trials together: a 0 of 3 re-run and a later 3 of 3 are 3 of 6, a
+    tie, and close. So one re-run that passes after one that failed does not
+    open the gate by itself. More re-runs can still tip the count past half:
+    1 of 3 then 3 of 3 is 4 of 6, and 0 of 3 then 3 of 3 twice is 6 of 9;
+    both open. The runs counted are named (`rerun.runs`), as are the ones
+    made since that could not be (`rerun.runs_not_counted`). A re-run that
+    was deleted, renamed, kept in another directory or never on this machine
+    is not seen; `ci-gate.md` lists the limits.
   - **A thin excuse is called one.** At k = 1 a single passing trial
     excuses. The rule stands, and an excuse resting on fewer than 3 re-run
     trials is marked `weak evidence` on the first line and listed

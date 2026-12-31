@@ -184,13 +184,19 @@ fewer than 3 re-run trials is marked `weak evidence` on the first line and
 listed (`rerun.weak`). A canary is not re-run:
 one failed canary trial still aborts the run (exit 4). Nor is a gating case
 that lost its verdict.
-Re-running until one passes excuses nothing: the gate counts, with the run
-`--rerun` names, every other `targeted-…` run in the same directory made
-since the gated run and the same way, decides each case on all their trials
-together, and names the runs it counted (`rerun.runs`) and the ones it could
-not (`rerun.runs_not_counted`). The limit: it sees only directories that are
-there. A deleted re-run, or one left on another machine (a CI job started
-again from a fresh checkout), is not counted.
+A failed re-run is counted together with a later one: the gate counts, with
+the run `--rerun` names, every other `targeted-…` run in the same directory
+made since the gated run and the same way, decides each case on all their
+trials together, and names the runs it counted (`rerun.runs`). A 0 of 3
+re-run and a later 3 of 3 are 3 of 6, a tie, and close, so one re-run that
+passes after one that failed does not open the gate by itself. More re-runs
+can still tip the count past half: 1 of 3 then 3 of 3 is 4 of 6, and 0 of 3
+then 3 of 3 twice is 6 of 9; both open. The limits: a re-run is not counted
+when it was deleted, renamed away from `targeted-…`, kept in another
+directory or on another machine (a CI job started again from a fresh
+checkout), or fails the comparability checks (another `--layer`, aborted, no
+manifest). The last kind is named under `not counted`
+(`rerun.runs_not_counted`); the others are not seen at all.
 `--json` prints the same facts for a dashboard. Deterministic-only CI needs no
 `claude -p` at all: `convert_suite.ts` → `validate_cases.ts` →
 `make_plan.ts` → `run_cases.ts` → `gate.ts` is five plain commands
