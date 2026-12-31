@@ -179,7 +179,9 @@ judge or the rubric versions. A manifest records `${NAME}` unresolved, so an
 environment variable pointing somewhere else is not seen: the gate names
 those variables (`not compared: …`, `rerun.env_not_compared`). It is a
 `targeted` run with no canary, so `--latest --mode regression` never picks
-it. At k = 1 one passing trial excuses: use k ≥ 3. A canary is not re-run:
+it. At k = 1 one passing trial excuses, so use k ≥ 3: an excuse resting on
+fewer than 3 re-run trials is marked `weak evidence` on the first line and
+listed (`rerun.weak`). A canary is not re-run:
 one failed canary trial still aborts the run (exit 4). Nor is a gating case
 that lost its verdict.
 Re-running until one passes excuses nothing: the gate counts, with the run

@@ -609,6 +609,31 @@ describe("TestRerunFabricated", () => {
     expect(reasons(payload)).toContain("0/1 trials passed in this run, 0/1 in the re-run");
   });
 
+  test("an excuse resting on fewer than three re-run trials is said to be weak evidence", async () => {
+    const current = writeRun(CURRENT, [["steady", ["fail"]], ["ok-1", ["pass"]]]);
+    const rerun = writeRun(RERUN, [["steady", ["pass"]]]);
+    const [rc, payload] = await gate(current, ["--rerun", rerun]);
+    expect(rc).toBe(0);
+    expect(at(payload, "rerun", "weak")).toEqual(["steady [1 re-run trial(s)]"]);
+    const [, text] = await gateText(current, ["--rerun", rerun]);
+    expect(text.split("\n")[0]).toBe(`${CURRENT}: PASS (1 gating failure(s) excused by the re-run ${RERUN}; 1 of them on ` +
+      "fewer than 3 re-run trials, weak evidence)");
+    expect(text).toContain("  weak evidence: 1 excuse(s) rest on fewer than 3 re-run trials, where one passing trial can be " +
+      "all there is (at k = 1 it is): steady [1 re-run trial(s)] -- re-run with --k 3 or more");
+    // Two trials are still fewer than three; three are not, whether from one re-run or several counted together.
+    const two = writeRun(CURRENT, [["steady", ["pass", "fail"]], ["ok-1", ["pass", "pass"]]]);
+    expect(at((await gate(two, ["--rerun", writeRun(RERUN, [["steady", ["pass", "pass"]]])]))[1], "rerun", "weak"))
+      .toEqual(["steady [2 re-run trial(s)]"]);
+    const three = writeRun(CURRENT, [["steady", ONE_BAD], ...others]);
+    const [, strong] = await gate(three, ["--rerun", writeRun(RERUN, [["steady", P3]])]);
+    expect(at(strong, "rerun", "weak")).toEqual([]);
+    const [, plain] = await gateText(three, ["--rerun", rerun]);
+    expect(plain).not.toContain("weak evidence");
+    // A failure the re-run confirms is not an excuse, weak or otherwise.
+    const [, confirmed] = await gate(current, ["--rerun", writeRun(RERUN, [["steady", ["fail"]]])]);
+    expect(at(confirmed, "rerun", "weak")).toEqual([]);
+  });
+
   // -- baseline cases the run lacks -----------------------------------------------------------------------------------
 
   test("baseline cases missing from the run are named, and do not close the gate", async () => {

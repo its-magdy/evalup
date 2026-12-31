@@ -1019,12 +1019,18 @@ export function otherReruns(named: Rerun, results: PyDict, runDir: string, basel
   return { others, skipped };
 }
 
+/** Below this many re-run trials an excuse is called weak evidence: one or two passes are what one lucky trial gives. */
+const STRONG_TRIALS = 3;
+
 /** What became of each gating failure that closes the gate: whether a re-run may check it, and what the re-run said.
  * Without a re-run every failure closes, as it always did, and `candidates` is what one could check. */
 export class Settled {
   /** The case ids a re-run may check, in the run's order. */
   candidates: string[] = [];
   excused: string[] = [];
+  /** The excused cases whose excuse rests on fewer than `STRONG_TRIALS` re-run trials, as "<case id> [n re-run
+   * trial(s)]": at k = 1 one passing trial is the whole majority. Excused all the same, and said. */
+  weak: string[] = [];
   confirmed: string[] = [];
   notRetried: string[] = [];
   /** How many of the gate's reasons are these failures and nothing else: when that is all of them, a re-run could
@@ -1055,7 +1061,7 @@ export class Settled {
   /** Why the re-runs do not excuse this failure, or null when they do; `tally` is its trials there. Every re-run
    * holding the case is counted, not only the one `--rerun` names: whichever passed must outweigh the ones that did
    * not. */
-  private judge(row: PyDict, caseId: string): { why: string | null; tally: string } {
+  private judge(row: PyDict, caseId: string): { why: string | null; tally: string; trials?: number } {
     const holding = this.all.filter((r) => r.rows.has(caseId));
     if (holding.length === 0) return { why: "the case is not in the re-run", tally: "" };
     for (const r of holding) this.used.add(r);
@@ -1098,7 +1104,7 @@ export class Settled {
       return { why: `${they} ${there.length} trial(s) of it, fewer than this run's ${here.length}`, tally };
     }
     // More than half: a tie closes, and a trial with no verdict (infra, unscored, skipped) is never a pass.
-    return { why: passes * 2 > there.length ? null : `no majority of ${their} passed`, tally };
+    return { why: passes * 2 > there.length ? null : `no majority of ${their} passed`, tally, trials: there.length };
   }
 
   /** One closing failure, named `text`: the text to close on, or null when the re-run excused it. */
@@ -1111,9 +1117,10 @@ export class Settled {
     }
     this.candidates.push(caseId as string);
     if (this.rerun === null) return text;
-    const { why, tally } = this.judge(row, caseId as string);
+    const { why, tally, trials } = this.judge(row, caseId as string);
     if (why === null) {
       this.excused.push(`${text} [${tally}]`);
+      if (trials !== undefined && trials < STRONG_TRIALS) this.weak.push(asData(`${caseId as string} [${trials} re-run trial(s)]`));
       return null;
     }
     const said = `${text} [${tally ? `${tally}; ` : ""}${why}]`;
@@ -1135,6 +1142,7 @@ export class Settled {
     facts.set("env_not_compared", this.rerun.envRefs);
     facts.set("runs", this.counted());
     facts.set("runs_not_counted", this.skipped);
+    facts.set("weak", this.weak);
     return facts;
   }
 }
@@ -1586,6 +1594,13 @@ function rerunLines(facts: PyDict<unknown>): string[] {
   }
   if (list("excused").length > 0) {
     lines.push("  failed in this run, passed in the re-run, not gating: " + capped(list("excused"), LISTED_SHOWN).join("; "));
+    if (list("weak").length > 0) {
+      lines.push(
+        `  weak evidence: ${list("weak").length} excuse(s) rest on fewer than ${STRONG_TRIALS} re-run trials, where one ` +
+          "passing trial can be all there is (at k = 1 it is): " + capped(list("weak"), LISTED_SHOWN).join("; ") +
+          ` -- re-run with --k ${STRONG_TRIALS} or more`,
+      );
+    }
     const refs = list("env_not_compared");
     if (refs.length > 0) {
       // The one thing "made the same way" cannot vouch for, said where it could have mattered.
@@ -1646,7 +1661,9 @@ export function render(
   if (passedAgain) {
     // Same reason: a failure a re-run excused is still a failure of this run.
     const runs = get(rerun as PyDict<unknown>, "runs") as string[];
-    verdict += ` (${passedAgain} gating failure(s) excused by the re-run${runs.length > 1 ? "s" : ""} ${runs.join(", ")})`;
+    const weak = (get(rerun as PyDict<unknown>, "weak") as string[]).length;
+    verdict += ` (${passedAgain} gating failure(s) excused by the re-run${runs.length > 1 ? "s" : ""} ${runs.join(", ")}` +
+      (weak ? `; ${weak} of them on fewer than ${STRONG_TRIALS} re-run trials, weak evidence` : "") + ")";
   }
   if (base) {
     const missing = (get(base, "missing_cases") as string[]).length;
@@ -1818,7 +1835,8 @@ export function main(argv: string[]): number {
       "pass. Every other targeted run in RUN's parent directory " +
       "made since the gated run, the same way, is counted with " +
       "it, so re-running until one passes excuses nothing (a " +
-      "deleted re-run is not seen). Never excused: a forbidden tool call, an authz or " +
+      "deleted re-run is not seen). An excuse resting on fewer " +
+      "than 3 re-run trials is called weak evidence. Never excused: a forbidden tool call, an authz or " +
       "must_not_contain failure, an attack case, a case edited or " +
       "missing there, or with fewer trials than here. Exit 2 when " +
       "the re-run is older, unfinished, or made another way (app " +

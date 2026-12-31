@@ -59,7 +59,10 @@ env:
   # code. Without it run-cases stops with exit 3.
   EVALUP_TRUST_ADAPTER: "1"
   # Repeats per case for the regression run. A case passes only if all k
-  # pass (pass^k); 3 is the regression default.
+  # pass (pass^k); 3 is the regression default. The re-run below uses it
+  # too: under 3, one or two passing trials are all an excuse rests on (at
+  # "1", a single one), which the gate calls weak evidence. Keep it at 3
+  # or more with EVALUP_RERUN.
   EVALUP_K: "3"
   # The gate closes above this share of calls that never reached the app.
   EVALUP_MAX_INFRA_RATE: "0.05"

@@ -345,6 +345,10 @@ says when a release bumps it.
     close. The runs counted are named (`rerun.runs`), as are the ones made
     since that could not be (`rerun.runs_not_counted`). A re-run whose
     directory is deleted, or was never on this machine, is not seen.
+  - **A thin excuse is called one.** At k = 1 a single passing trial
+    excuses. The rule stands, and an excuse resting on fewer than 3 re-run
+    trials is marked `weak evidence` on the first line and listed
+    (`rerun.weak`).
   - **The failure stays visible:** in the counts, in `baseline.regressions`,
     on the first line (`PASS (1 gating failure(s) excused by the re-run …)`)
     and under `rerun` in `--json`.
