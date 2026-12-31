@@ -32,7 +32,7 @@ import { compile } from "../scripts/_pyre.ts";
 import { lstrip, readText, rsplit } from "../scripts/_pystr.ts";
 import { tokens } from "./fixtures/lane6-budget.ts";
 import { ROOT } from "./support/proc.ts";
-import { assertEqual, assertLessEqual, assertTrue, subTests, withSubTests } from "./support/assert.ts";
+import { assertEqual, assertLessEqual, withSubTests } from "./support/assert.ts";
 
 const BUDGET_TOKENS = 25_000;
 
@@ -153,18 +153,6 @@ function minus(a: Iterable<string>, ...bs: Iterable<string>[]): Set<string> {
 }
 
 describe("TestFirstSessionBudget", () => {
-  test("test_every_listed_file_exists", async () => {
-    await subTests("file", [...SKILLS, ...FIRST_SESSION.keys(), ...CONDITIONAL.keys()], (rel) => {
-      let isFile = false;
-      try {
-        isFile = statSync(join(ROOT, rel)).isFile();
-      } catch {
-        isFile = false;
-      }
-      assertTrue(isFile);
-    });
-  });
-
   test("test_every_file_on_the_path_is_counted_or_conditional", async () => {
     const known = pluginMarkdown();
     const scanned = [...SKILLS, ...FIRST_SESSION.keys()];

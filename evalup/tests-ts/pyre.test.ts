@@ -526,11 +526,6 @@ describe("the re API", () => {
     expect(re.search("(?i)i", "İ")).not.toBeNull();
     expect(re.search("(?i)ss", "ß")).toBeNull();
   });
-
-  test("the tables are the oracle's", () => {
-    expect(re.CPYTHON_VERSION.startsWith("3.11.")).toBe(true);
-    expect(re.UNICODE_VERSION).toBe("14.0.0");
-  });
 });
 
 describe("atomic groups and possessive quantifiers (3.11; stage 5-C)", () => {

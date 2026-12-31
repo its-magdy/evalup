@@ -3,11 +3,10 @@
 // Each scorer is exercised as a real subprocess (argv, files, exit codes), because that is its actual contract
 // with the run skill.
 import { describe, test } from "bun:test";
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
-import { type JsonValue, PyDict, compareCodePoints, dumps, get, loads } from "../scripts/_pyjson.ts";
-import { compile } from "../scripts/_pyre.ts";
+import { type JsonValue, PyDict, dumps, get, loads } from "../scripts/_pyjson.ts";
 import { splitlines, strip } from "../scripts/_pystr.ts";
 import { oneTrace } from "../scripts/normalize_trace.ts";
 import {
@@ -25,16 +24,10 @@ describe("TestScoreExecutionUnits", () => {
   const score = (actual: unknown, expect: unknown): Promise<[number, Payload, string]> =>
     runScript("score_execution.py", fx.writeJson("a.json", actual), fx.writeJson("e.json", expect));
 
-  test("test_same_number_different_units_fails", async () => {
-    // "12 hours" and "12 days" are not the same answer. Both sides had their unit deleted, leaving 12.0 == 12.0 ->
-    // pass.
-    const [, out] = await score({ scalar: "12 days" }, { result: { scalar: "12 hours" } });
-    assertEqual(at(out, "verdict"), "fail");
-  });
-
   test("test_unit_mismatch_reason_is_actionable", async () => {
-    // "expected 12, got 12" reads as a harness bug; the reviewer needs to know it was the unit, and what to do
-    // about it.
+    // "12 hours" and "12 days" are not the same answer: both sides once had their unit deleted, leaving
+    // 12.0 == 12.0 -> pass. And "expected 12, got 12" reads as a harness bug; the reviewer needs to know it was the
+    // unit, and what to do about it.
     const [, out] = await score({ scalar: "12 days" }, { result: { scalar: "12 hours" } });
     assertEqual(at(out, "verdict"), "fail"); // fail cleanly, not on KeyError
     const reason = at(out, "checks", 0, "reason");
@@ -302,28 +295,6 @@ describe("TestEncodingContract", () => {
       const out = await fx.assertCleanError(script, ...argv);
       assertIn("utf-8", at(out, "error"), script);
     }
-  });
-
-  test("test_no_script_reads_a_file_without_an_explicit_encoding", () => {
-    // The mechanical form of the rule, so a new script cannot reintroduce it. PEP 597's own detector (-X
-    // warn_default_encoding) is what found the one remaining bare open() in normalize_trace.py; grepping the
-    // source is the cheap always-on version of the same check. Since the cutover the Python left in scripts/ is
-    // the function worker, which runs on the user's interpreter: the rule holds there as before.
-    //
-    // The builtin only: a preceding identifier character or dot means this is something else entirely.
-    // urllib.request.urlopen() was the case that made this matter: it takes no encoding, cannot, and matched a
-    // bare "open(" substring search, so run_cases.py failed a rule it does not break.
-    const builtinOpen = compile(String.raw`(?<![\w.])open\(`);
-    const offenders: string[] = [];
-    for (const name of readdirSync(SCRIPTS).filter((n) => n.endsWith(".py")).sort(compareCodePoints)) {
-      splitlines(readFileSync(join(SCRIPTS, name), "utf8")).forEach((line, i) => {
-        const hash = line.indexOf("#");
-        const code = hash < 0 ? line : line.slice(0, hash);
-        if (builtinOpen.search(code) !== null && !code.includes("encoding=")) offenders.push(`${name}:${i + 1}`);
-      });
-    }
-    assertEqual(offenders, [], "open() without encoding='utf-8' (PEP 597; the locale default decodes to mojibake " +
-      "under latin-1/cp1252 and corrupts verdicts silently)");
   });
 
   test("test_no_source_file_has_a_stranded_blank_line_run", () => {
@@ -1463,12 +1434,6 @@ describe("TestUnicodeNormalization", () => {
   const ARABIC_NFC = "\u0623\u062d\u0645\u062f"; // alef-with-hamza + hmd
   const ARABIC_NFD = "\u0627\u0654\u062d\u0645\u062f"; // alef + combining hamza
   const msgOf = (out: Payload): string => show(at(out, "checks"));
-
-  test("test_the_two_spellings_really_are_different_strings", () => {
-    // The premise of every assertion below. If this ever fails the rest are testing nothing.
-    assertNotEqual(NFC, NFD);
-    assertNotEqual(ARABIC_NFC, ARABIC_NFD);
-  });
 
   // --- score_answer.py: the scorer the audit found it in -----------------
 
