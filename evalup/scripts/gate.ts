@@ -844,17 +844,19 @@ export interface Rerun {
   dir: string;
   rows: Map<string, PyDict>;
   hashes: Map<string, CaseHashes>;
-  /** The `${NAME}`s in the URL or command both manifests record: what each resolved to is in neither. */
+  /** The `${NAME}`s in the settings both manifests record: what each resolved to is in neither. */
   envRefs: string[];
 }
 
 const ENV_REF = re.compile(String.raw`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`);
 
-/** The environment variables a manifest's `invocation.url` and `invocation.exec` name, in order of appearance. */
+/** The environment variables named in the settings RERUN_SAME compares as adapter.yaml writes them, in order of
+ * appearance. */
 function envRefsOf(manifest: PyDict): string[] {
   const invocation = get(manifest, "invocation");
   if (!isDict(invocation)) return [];
-  const text = ["url", "exec"].map((key) => dumps(get(invocation, key) ?? null)).join(" ");
+  const text = [...["url", "exec", "sse"].map((key) => get(invocation, key)), get(manifest, "traces"), get(manifest, "conversation")]
+    .map((value) => dumps(value ?? null)).join(" ");
   return [...new Set(ENV_REF.findall(text).map((name) => pyStr(name)))];
 }
 
@@ -1614,7 +1616,8 @@ function rerunLines(facts: PyDict<unknown>): string[] {
       // The one thing "made the same way" cannot vouch for, said where it could have mattered.
       lines.push(
         `  not compared: what ${refs.map((name) => "${" + name + "}").join(", ")} held -- manifest.yaml records the ` +
-          "adapter's URL or command as written, so a re-run the environment sent to another endpoint is not seen",
+          "adapter's settings as written, so a re-run the environment sent to another endpoint, or gave another value, " +
+          "is not seen",
       );
     }
   }

@@ -480,8 +480,17 @@ describe("TestRerunFabricated", () => {
     expect(rc).toBe(0);
     expect(at(payload, "rerun", "env_not_compared")).toEqual(["APP_BASE_URL"]);
     const [, text] = await gateText(current, ["--rerun", rerun]);
-    expect(text).toContain("  not compared: what ${APP_BASE_URL} held -- manifest.yaml records the adapter's URL or command " +
-      "as written, so a re-run the environment sent to another endpoint is not seen");
+    expect(text).toContain("  not compared: what ${APP_BASE_URL} held -- manifest.yaml records the adapter's settings " +
+      "as written, so a re-run the environment sent to another endpoint, or gave another value, is not seen");
+    // The other settings compared as written are named too.
+    const more = { manifest: { invocation: pd({ mode: "http", url: "http://h/ask", response_format: "sse",
+      sse: pd({ protocol: "data-path", text_path: "${TEXT_PATH}" }) }),
+      traces: pd({ source: "none", correlation: "${JOIN_BY}", collected: false }),
+      conversation: pd({ style: "server-id", session_from: pd({ body: "${SESSION_AT}" }) }) } };
+    const [, named] = await gate(writeRun(CURRENT, [["steady", ONE_BAD], ...others], more),
+      ["--rerun", writeRun(RERUN, [["steady", P3]], more)]);
+    expect(at(named, "rerun", "env_not_compared")).toEqual(["TEXT_PATH", "JOIN_BY", "SESSION_AT"]);
+    writeRun(CURRENT, [["steady", ONE_BAD], ...others], written);
     // Another variable in the same place is a difference on paper, and refused.
     const other = writeRun(RERUN, [["steady", P3]],
       { manifest: { invocation: pd({ mode: "http", url: "${STAGING_URL}/ask", response_format: "json", sse: null }) } });

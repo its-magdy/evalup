@@ -173,7 +173,7 @@ fewer trials there than here is not excused. The re-run itself is refused
 (exit 2) when it is older than the gated run, is the gated run or a baseline,
 did not finish clean, fails `--verify`, has another dataset or scoring
 version, or its `manifest.yaml` differs in the app (commit, tree, model),
-the URL or command as `adapter.yaml` writes it, the trace source, the
+the URL, command and other settings as `adapter.yaml` writes them, the trace source, the
 capability matrix (so pass the same `--layer`), the scoring settings, the
 judge or the rubric versions. A manifest records `${NAME}` unresolved, so an
 environment variable pointing somewhere else is not seen: the gate names
