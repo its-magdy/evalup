@@ -390,6 +390,8 @@ export interface SealLooks {
   /** Sealed cases, and those no recorded look has seen. */
   total: number;
   fresh: number;
+  /** Sealed cases in no archived ledger: this seal's own, looked at or not. */
+  own: number;
   /** The ledger is an older seal's, and this one has earned its own looks: `seal-record archive` comes first. */
   archiveDue: boolean;
   /** Too much of it belongs to seals archived before it, whose looks are spent: it may take none, however short the ledger. */
@@ -430,9 +432,10 @@ export function sealLooks(stateDir: string, ledger: string, current: readonly Se
   const fresh = current.filter((c) => !hashes.has(c.scored as string) &&
     ![c.id, c.content, c.whole].some((h) => older.has(h as string))).length;
   const total = current.length;
-  const reused = total > 0 && !earnsFreshLooks(current.filter((c) => !earlier.has(c.scored as string)).length, total);
+  const own = current.filter((c) => !earlier.has(c.scored as string)).length;
+  const reused = total > 0 && !earnsFreshLooks(own, total);
   const unknown = [...runs].filter(([id, run]) => run.hashes === null && !seen.has(id)).map(([id]) => id);
-  return { spent: lines + unlisted.length, lines, unlisted, runs, cut, total, fresh, reused, unknown,
+  return { spent: lines + unlisted.length, lines, unlisted, runs, cut, total, fresh, own, reused, unknown,
     archiveDue: runs.size > unknown.length && earnsFreshLooks(fresh, total) };
 }
 
@@ -446,10 +449,23 @@ export function howToRenew(looks: Pick<SealLooks, "fresh" | "total">, stateDir: 
     `raise dataset_version in datasets/dataset.yaml, then run \`evalup seal-record archive ${stateDir}\``;
 }
 
-/** Why a seal that is mostly earlier seals' cases takes no look. */
-export function whyReused(looks: Pick<SealLooks, "fresh" | "total">, stateDir: string): string {
+/** How many new cases a `reused` seal needs. Its own looks go on once a third of it is new since the archived seals; where
+ * fewer than `need` of them are left, it has to earn five more, as any seal does. */
+export function newForReused(looks: Pick<SealLooks, "fresh" | "own" | "total" | "spent">, need = 1): { add: number; goesOn: boolean } {
+  const goesOn = LOOKS_PER_SEAL - looks.spent >= need;
+  return { add: freshNeeded(goesOn ? looks.own : looks.fresh, looks.total), goesOn };
+}
+
+/** Why a seal that is mostly earlier seals' cases takes no look, and the way on to `need` of them. */
+export function whyReused(looks: Pick<SealLooks, "fresh" | "own" | "total" | "spent">, stateDir: string, need = 1): string {
+  const { add, goesOn } = newForReused(looks, need);
+  const left = LOOKS_PER_SEAL - looks.spent;
   return `more than two thirds of the ${looks.total} sealed cases were in a seal archived before this one, whose looks are spent, so ` +
-    `this seal has none of its own. ${howToRenew(looks, stateDir)}. Or put back the new cases that were taken out of it`;
+    "this seal takes none. " + (goesOn
+    ? `At least ${FRESH_SHARE} has to be new since then (now ${looks.own} of ${looks.total}): write and seal ${add} more new case(s) ` +
+      "(/evalup:generate), or put back the new cases that were taken out of it, raise dataset_version in datasets/dataset.yaml, " +
+      `and it goes on with its ${left} look(s)`
+    : `${howToRenew(looks, stateDir)}. Or put back the new cases that were taken out of it, and it goes on with its ${Math.max(0, left)} look(s)`);
 }
 
 /** Why a new holdout run may not start, or null. */

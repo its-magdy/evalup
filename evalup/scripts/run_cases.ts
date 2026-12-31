@@ -5282,7 +5282,8 @@ export class Runner {
         this.log("abort", new PyDict<unknown>([["reason", "canary"], ["case_id", sub(verdict, "case_id")],
           ["adopted", true]]));
         return ["aborted_canary", EXIT_CANARY,
-          `canary ${pyStr(sub(verdict, "case_id"))} scored ${pyStr(sub(verdict, "verdict"))} in the run being ` +
+          `canary ${truthy(aget(verdict, "holdout")) ? SEALED_CASE : pyStr(sub(verdict, "case_id"))} scored ` +
+          `${pyStr(sub(verdict, "verdict"))} in the run being ` +
           "resumed; harness/judge drift, nothing else from this run is trustworthy -- fix the drift and start a " +
           "new run id"];
       }

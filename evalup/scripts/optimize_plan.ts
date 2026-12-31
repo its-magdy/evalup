@@ -18,7 +18,7 @@ import { compareCodePoints, decodeTextFile, pyRepr, pyStr, readText } from "./_p
 import { loadYaml } from "./_yaml11.ts";
 import { counted, readRun } from "./cluster_failures.ts";
 import { LOOKS_PER_SEAL, type SealedCase, freshNeeded, howToRenew, readLedger, sameSeal, sealLooks, sealOfRun,
-  sealedCases, whyReused } from "./_seal.ts";
+  sealedCases, newForReused, whyReused } from "./_seal.ts";
 import { convert, suiteCases } from "./prelook_fix.ts";
 import { NAME as SEAL_RECORD, readRecord, sameCases } from "./seal_record.ts";
 import { DEFAULT_BAYES_THRESHOLD, holdoutPower, load, noHoldoutPower } from "./stats.ts";
@@ -173,7 +173,7 @@ interface Seal {
   noise: string[];
   spent: number;
   needed: number;
-  /** New sealed cases that would give a seal its own looks, and is it short of looks for a pair and a candidate without them? */
+  /** New sealed cases that would give a seal looks for a pair and a candidate, and is it short of them now? */
   renew: number;
   short: boolean;
   out: Dict;
@@ -204,7 +204,8 @@ function readSeal(state: string, ledger: string, all: readonly Candidate[], cand
   const spending = cases === null ? null : sealLooks(state, ledger, cases);
   const listed = readLedger(ledger);
   const spent = spending?.spent ?? listed.lines;
-  const renew = spending === null ? 0 : freshNeeded(spending.fresh, spending.total);
+  const forFresh = spending === null ? 0 : freshNeeded(spending.fresh, spending.total);
+  const renew = spending?.reused === true ? newForReused(spending, PAIR + 1).add : forFresh; // new cases void the pair
   // Each run, with its look's time (a resume adds no line, so it is when the run began).
   const looks = new Map<string, string | null>([...listed.runs].map(([id, run]) => [id, run.date]));
   for (const id of spending?.unlisted ?? []) looks.set(id, null);
@@ -347,7 +348,7 @@ function readSeal(state: string, ledger: string, all: readonly Candidate[], cand
     looks_left: left,
     looks_needed: needed,
     sealed_cases_never_looked_at: spending?.fresh ?? null,
-    new_sealed_cases_for_fresh_looks: spending === null ? null : renew,
+    new_sealed_cases_for_fresh_looks: spending === null ? null : forFresh,
     can_finish: canFinish,
     not_recorded: unrecorded,
     still_running: running,
@@ -373,7 +374,7 @@ function readSeal(state: string, ledger: string, all: readonly Candidate[], cand
       "its look is spent, and only the decision is left" };
   } else if (left < needed) {
     next = { step: "reseal", stop: true, do: `${plural(needed, "look")} needed and ${Math.max(left, 0)} left: spend nothing. ` +
-      "A reseal is due: /evalup:analyze --unseal, or grow the seal" + (spending === null ? "" : `. ${spending.reused ? `Here ${whyReused(spending, state)}` : howToRenew(spending, state)}`) };
+      "A reseal is due: /evalup:analyze --unseal, or grow the seal" + (spending === null ? "" : `. ${spending.reused ? `Here ${whyReused(spending, state, PAIR + 1)}` : howToRenew(spending, state)}`) };
   } else if (candidate !== null && short > 0) {
     next = { step: "finish-noise-pair", stop: true, cost: null, looks: short - finish, do: (mine?.reverted === null
       ? "revert the edit if it was made (evalup candidate revert) and confirm the unedited app is live, finish"

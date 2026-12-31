@@ -532,7 +532,12 @@ describe("SealLimits", () => {
     const next = at(await step(), "next");
     assertEqual([at(next, "step"), at(next, "stop")], ["reseal", true]);
     assertIn("write and seal 2 more new case(s)", at(next, "do"));
-    await follow(says, 7);
+    // One fewer than it asks for is refused, and what it asks for goes on with all five.
+    seal(8, 8);
+    bump();
+    await refused("write and seal 1 more new case(s)", ...await planned(id(6)));
+    seal(9, 9);
+    bump();
     await worksFrom(7, "c1");
   }, 120_000);
 
@@ -543,12 +548,22 @@ describe("SealLimits", () => {
     bump();
     await ok(...archive, fx.state);
     await look(2);
-    drop(9); // 2 of 8
-    assertIn("Or put back the new cases that were taken out", await refused("more than two thirds of the 8", ...await planned(id(3))));
-    seal(9, 9);
-    drop(1); // a bad old one: 3 of 8
+    drop(9); // 2 of 8: one replacement is enough, though all of them were looked at
+    const says = await refused("more than two thirds of the 8", ...await planned(id(3)));
+    assertIn("write and seal 1 more new case(s)", says);
+    assertIn("or put back the new cases that were taken out of it", says);
+    assertIn("goes on with its 4 look(s)", says);
+    assertIn("write and seal 1 more new case(s)", at(await step(), "next", "do"));
+    seal(10, 10);
+    bump();
     await look(3);
     assertEqual([lines(), at(await step(), "seal", "looks_left")], [2, 3]);
+    drop(1); // a bad old one: 3 of 8
+    await look(4);
+    // Two looks left are too few for a new pair and a candidate, so the plan asks for five more: 0 of 7 are unseen.
+    drop(10);
+    assertIn("write and seal 1 more", await refused("more than two thirds of the 7", ...await planned(id(5))));
+    assertIn("write and seal 4 more", at(await step(), "next", "do"));
   }, 60_000);
 
   test("a seal archived by an older evalup, which wrote no hashes, is not stopped", async () => {
@@ -617,6 +632,10 @@ describe("SealLimits", () => {
     await edited((c) => (at(c, "expect", "answer") as Dict).set("must_contain", ["/\\N{DIGIT ONE}/"]), 2);
     await edited((c, doc) => doc.set("cases", [c, c]), 2);
     await edited((c) => c.set("split", ["holdout", "canary"]), 4);
+    // Nor does resuming that run.
+    const [code, out] = await evalup("run-cases", "--plan", file("work", "edited.json"), ...argv.slice(3), "--resume");
+    assertEqual(code, 4, dumps(out));
+    assertIn("in the run being resumed", at(out, "error"));
     noIdShown();
   }, 60_000);
 
