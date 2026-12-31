@@ -57,7 +57,8 @@ import {
 import { type PyFloatValue, comb, fmt, float, trueDiv } from "./_pynum.ts";
 import { cpArray, cpLen, cpSlice, decodeTextFile, pyRepr, pyStr, sortedStrs } from "./_pystr.ts";
 import { UNDECODED } from "./_reply.ts";
-import { type CaseHashes, anyContentHash, manifestHashes, nowSealed, recordsReading, settingsChanged, settingsOn, whyNotCompared } from "./_unchanged.ts";
+import { type CaseHashes, anyContentHash, manifestHashes, namesSealed, nowSealed, recordsReading, sealedHashes, settingsChanged, settingsOn,
+  whyNotCompared } from "./_unchanged.ts";
 
 const PASS = "pass";
 const FAIL = "fail";
@@ -165,21 +166,10 @@ class TimeoutExpired extends Error {
   override name = "TimeoutExpired";
 }
 
-/** The ids `dir`, another run than the gated one, holds a case under (its rows, its manifest, its cases/ folders) that
- * the gated run's manifest says are sealed in the holdout now: no message about that run may name one (#372). */
-function sealedSinceIn(dir: string, doc: PyDict, gatedDir: string): Set<string> {
-  let folders: string[] = [];
-  try {
-    folders = readdirSync(osPath.join(dir, "cases"));
-  } catch {
-    folders = []; // --verify's to report
-  }
-  return nowSealed(runManifest(gatedDir), new Set([...caseHashes(dir, doc).keys(), ...folders]));
-}
-
-/** verify_reasons: run_cases.py --verify, as a subprocess like every scorer call here. A problem that holds an id of
- * `unnameable` is counted, not quoted. */
-export function verifyReasons(runDir: string, unnameable: ReadonlySet<string> = new Set()): string[] {
+/** verify_reasons: run_cases.py --verify, as a subprocess like every scorer call here. `sealedSince` is what the gated
+ * run's manifest lists as sealed in the holdout now, when `runDir` is another run (#372): a problem that may name one of
+ * those cases is counted, not quoted, wherever in that run the id came from. */
+export function verifyReasons(runDir: string, sealedSince: ReadonlySet<string> = new Set()): string[] {
   const runner = osPath.join(osPath.dirname(osPath.abspath(import.meta.path)), "run_cases.ts");
   let proc: { returncode: number; stdout: string };
   let payload: JsonValue;
@@ -219,7 +209,7 @@ export function verifyReasons(runDir: string, unnameable: ReadonlySet<string> = 
   const obj = isDict(payload) ? payload : new PyDict();
   const itemsFound = get(obj, "missing_artifacts");
   const found = truthy(itemsFound) ? pyIter(itemsFound).map(pyStr) : [pyStr(truthy(obj) ? get(obj, "error") : payload)];
-  const named = found.filter((text) => ![...unnameable].some((id) => text.includes(id)));
+  const named = found.filter((text) => !namesSealed(text, sealedSince));
   const hidden = found.length - named.length;
   if (hidden > 0) {
     named.push(`${hidden}${named.length > 0 ? " more" : ""} problem(s) with a case this message cannot name (sealed in the ` +
@@ -783,6 +773,7 @@ export function loadBaselines(paths: string[], results: PyDict, verify: boolean,
   const cases: Baseline["cases"] = [];
   const warnings: string[] = [];
   const here = new Set(namedRows(results).map((row) => get(row, "case_id")));
+  const sealedNow = sealedHashes(runManifest(currentDir));
   for (const path of paths) {
     const baseDir = resolveBaseline(path);
     const resultsPath = osPath.join(baseDir, "results.json");
@@ -817,7 +808,7 @@ export function loadBaselines(paths: string[], results: PyDict, verify: boolean,
       : baselineApart(base, baseDir, results, currentDir);
     if (warning) warnings.push(warning);
     if (verify) {
-      const problems = verifyReasons(baseDir, sealedSinceIn(baseDir, base, currentDir));
+      const problems = verifyReasons(baseDir, sealedNow);
       if (problems.length > 0) die(`bad input: --baseline ${pyRepr(runId)}: ` + problems.join("; "));
     }
     const rows = get(base, "cases");
@@ -1089,7 +1080,7 @@ export function loadRerun(path: string, results: PyDict, runDir: string, baselin
       `${differs.join(", ")}. Plan the re-run from the same suite, adapter and app commit, with the same --layer`);
   }
   if (verify) {
-    const problems = verifyReasons(path, sealedSinceIn(path, rerun, runDir));
+    const problems = verifyReasons(path, sealedHashes(ours));
     if (problems.length > 0) refuse(`bad input: --rerun ${pyRepr(runId)}: ` + problems.join("; "));
   }
   const rows = new Map<string, PyDict>();

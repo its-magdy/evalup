@@ -1092,6 +1092,48 @@ describe("TestBaselineComparison", () => {
     }
   });
 
+  /** A baseline holding `ids`, and one gated run at another dataset_version and one at the same, each of whose manifests
+   * lists `sealedIds` as sealed since. `gate(argv)` gates each, as text and as --json. */
+  const sealedSince = async (ids: string[], sealedIds: string[]): Promise<{ base: string;
+    gate: (argv: string[], check: (out: string, code: number) => void) => Promise<void> }> => {
+    const regression = { mode: "regression", selecting_split: "full" };
+    const base = await runAt("regression-20260907T120000Z", 1, ids.map((id) => makeCase(id)), [], regression);
+    assertEqual(base.rc, 0, base.stderr);
+    const extra = { sealed_case_id_sha256: sealedIds.map(sealedIdHash) };
+    const kept = ids.filter((id) => !sealedIds.includes(id)).map((id) => makeCase(id));
+    const nows: string[] = [];
+    for (const [runId, version] of [["regression-20260908T120000Z", 2], ["regression-20260909T120000Z", 1]] as [string, number][]) {
+      nows.push((await runAt(runId, version, kept, [], { ...regression, extra })).dir);
+    }
+    const gate = async (argv: string[], check: (out: string, code: number) => void): Promise<void> => {
+      for (const dir of nows) {
+        for (const json of [[], ["--json"]]) {
+          const gated = await run([...cli(join(SCRIPTS, "gate.ts")), ...json, ...argv, dir, "--baseline", base.dir]);
+          check(gated.stdout + gated.stderr, gated.code);
+        }
+      }
+    };
+    return { base: base.dir, gate };
+  };
+
+  test("a sealed case that only the baseline's verdicts.jsonl still holds is not named (#372)", async () => {
+    const { base, gate } = await sealedSince(["c-0001", "c-0002", "zsecret"], ["zsecret"]);
+    // The case's folder, manifest entry and results row are gone; its verdicts.jsonl row is all that names it.
+    rmSync(join(base, "cases", "zsecret"), { recursive: true });
+    for (const [name, key, id] of [["manifest.yaml", "cases", "id"], ["results.json", "cases", "case_id"]] as const) {
+      const doc = loads(readFileSync(join(base, name), "utf8")) as PyDict<JsonValue>;
+      doc.set(key, (doc.get(key) as PyDict<JsonValue>[]).filter((entry) => entry.get(id) !== "zsecret"));
+      writeFileSync(join(base, name), dumps(doc));
+    }
+    assertIn("zsecret", readFileSync(join(base, "verdicts.jsonl"), "utf8"));
+    await gate([], (out, code) => {
+      assertEqual(code, 2, out);
+      assertNotIn("zsecret", out);
+      assertIn("fails evalup run-cases --verify: ", out);
+      assertIn("problem(s) with a case this message cannot name (sealed in the holdout since)", out);
+    });
+  });
+
   test("another dataset_version is refused before any spend when nothing could be compared (#372)", async () => {
     const base = await runAt(THEN, 1, [makeCase("c-0001")]);
     const sent = fx.app.calls.length;

@@ -158,6 +158,33 @@ export function nowSealed(manifest: unknown, caseIds: Iterable<string>): Set<str
   return new Set(sealed.size === 0 ? [] : [...caseIds].filter((id) => sealed.has(sealedIdHash(id))));
 }
 
+/** The hashes a manifest lists its suite's sealed case ids as. */
+export function sealedHashes(manifest: unknown): Set<string> {
+  const listed = field(manifest, "sealed_case_id_sha256");
+  return new Set((Array.isArray(listed) ? listed : []).filter((h): h is string => typeof h === "string"));
+}
+
+const ID_RUN = /[A-Za-z0-9._-]+/g;
+
+/** Could `text`, a message about another run, name a case `sealed` lists? Decided from the text alone, so an id that no
+ * row, manifest or folder of that run still holds is caught too. A case id is 1-128 of [A-Za-z0-9._-], so each unbroken
+ * run of those characters is read as one id: `zsecret2` and `c-0002` are not the sealed `zsecret` or `c`. Where the text
+ * leaves open where an id ends, the answer is yes: punctuation around the run (`zsecret.`), a file extension after it
+ * (`zsecret.json` may be `zsecret`), a repr's escape before it (`\nzsecret`). */
+export function namesSealed(text: string, sealed: ReadonlySet<string>): boolean {
+  if (sealed.size === 0) return false;
+  const is = (id: string): boolean => id !== "" && sealed.has(sealedIdHash(id));
+  for (const match of text.matchAll(ID_RUN)) {
+    const run = match[0];
+    const bare = run.replace(/^[._-]+/, "").replace(/[._-]+$/, "");
+    const ids = new Set([run, bare]);
+    for (let dot = bare.indexOf("."); dot !== -1; dot = bare.indexOf(".", dot + 1)) ids.add(bare.slice(0, dot).replace(/[._-]+$/, ""));
+    if (text[match.index - 1] === "\\") for (const id of [...ids]) ids.add(id.slice(1));
+    if ([...ids].some(is)) return true;
+  }
+  return false;
+}
+
 /** A run that is about to be made, beside a baseline run of another `dataset_version`: what the diff may pair. */
 export interface Pairing {
   /** The cases that are the same question in both and that the baseline has a pass or fail for. */
