@@ -12,7 +12,7 @@ import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSyn
 import { join } from "node:path";
 
 import { type JsonValue, PyDict, dumps, float, loads } from "../scripts/_pyjson.ts";
-import { sealedIdHash } from "../scripts/_unchanged.ts";
+import { namesSealed, sealedIdHash } from "../scripts/_unchanged.ts";
 import { Runner, contentSha256Of } from "../scripts/run_cases.ts";
 import { pyRepr } from "../scripts/_pystr.ts";
 import {
@@ -1155,6 +1155,35 @@ describe("TestBaselineComparison", () => {
       assertEqual(code, 2, out);
       assertIn(`bad input: ${join(base, "cases", "c-0002", "verdict.json")}: `, out);
     });
+  });
+
+  test("a sealed id hides only problems with that case, not one whose id holds it (#372)", async () => {
+    const { base, gate } = await sealedSince(["c-0001", "c-0002", "zsecret2", "zsecret", "c"], ["zsecret", "c"]);
+    const resultsPath = join(base, "results.json");
+    const doc = loads(readFileSync(resultsPath, "utf8")) as PyDict<JsonValue>;
+    for (const row of doc.get("cases") as PyDict<JsonValue>[]) if (row.get("case_id") !== "c-0001") row.set("verdict", "fail");
+    writeFileSync(resultsPath, dumps(doc));
+    await gate([], (out, code) => {
+      assertEqual(code, 2, out);
+      assertIn("(c-0002: 'fail', but its verdict.json says 'pass')", out);
+      assertIn("(zsecret2: 'fail', but its verdict.json says 'pass')", out);
+      assertIn("; 2 more problem(s) with a case this message cannot name (sealed in the holdout since)", out);
+      assertEqual(out.match(/zsecret(?!2)|\(c:|\bc\b(?!-)/g), null, out);
+    });
+  });
+
+  test("namesSealed reads a whole id, and says yes where the text leaves an id's end open (#372)", () => {
+    const sealed = new Set(["zsecret", "c", "a.b"].map(sealedIdHash));
+    for (const text of ["verdicts.jsonl (row for zsecret, which has no completed case directory)", "cases/zsecret/verdict.json (missing)",
+      "/tmp/run/cases/zsecret/turns/1/response.json: Expecting value", "results.json (zsecret: 'fail')", "'zsecret'", "see zsecret.",
+      "judge/zsecret.json", "zsecret", "(c: 'fail')", "cases/c/verdict.json", "'x\\nzsecret'", "a.b", "-zsecret-", "a.b.json"]) {
+      assertTrue(namesSealed(text, sealed), text);
+    }
+    for (const text of ["results.json (zsecret2: 'fail')", "cases/c-0002/verdict.json (missing)", "xzsecret", "zsecret-2", "c_1", "abc",
+      "a.c", "cases/ (1 of the 3 cases in manifest.yaml have no readable verdict.json)", ""]) {
+      assertFalse(namesSealed(text, sealed), text);
+    }
+    assertFalse(namesSealed("zsecret", new Set()));
   });
 
   test("another dataset_version is refused before any spend when nothing could be compared (#372)", async () => {
