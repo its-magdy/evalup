@@ -55,15 +55,17 @@ describe("a real run", () => {
   const kept = mkdtempSync(join(tmpdir(), "evalup-seal-"));
   afterAll(() => rmSync(kept, { recursive: true, force: true }));
   const made = new Set<string>();
+  // What make-plan writes for each mode (its MODES table): a regression run selects the split `full`.
+  const SELECTS = { holdout: "holdout", regression: "full" } as const;
   const realRun = async (mode: "holdout" | "regression", k: number): Promise<string> => {
     const copy = join(kept, `${mode}-${k}`);
     if (made.has(copy)) return copy;
     const app = await start(new LicenceApp().call);
     const pair = (n: number, split: string[]) => [licenceCase(n === 1 ? SEALED : OPEN, { split }),
       makeCase(n === 1 ? "c-5ea1ed02" : "c-0be40002", { split })];
-    const plan = planFor(app, [...pair(1, ["regression", "holdout"]), ...(mode === "holdout" ? [] : pair(2, ["regression"]))]);
+    const plan = planFor(app, [...pair(1, ["full", "holdout"]), ...(mode === "holdout" ? [] : pair(2, ["full"]))]);
     const id = `${mode}-20260908T12000${k}Z`;
-    for (const [key, value] of [["mode", mode], ["run_id", id], ["selecting_split", mode], ["k", k]] as const) {
+    for (const [key, value] of [["mode", mode], ["run_id", id], ["selecting_split", SELECTS[mode]], ["k", k]] as const) {
       put(plan, key, value);
     }
     const [rc, , proc] = await fx.invoke(plan);
