@@ -85,6 +85,33 @@ says when a release bumps it.
   - **`rule-report`** gives, for a criterion that came back `unknown`, the
     judge pass's own reason (`not_counted` or `check_failed`) where it said
     "the judge said unknown". Runs judged earlier read the same way.
+- **A holdout seal has five looks, and they are enforced** (#319). A sixth
+  holdout run went through without a word, any `dataset_version` bump followed
+  by `seal-record archive` gave five looks back, and editing a training case
+  voided the seal's noise pair. No verdict changes.
+  - **A new holdout run is refused once the seal's five looks are spent**
+    (exit 2; nothing sent, written or spent), however it is started, two at
+    once included. A run already in the ledger can still be resumed. The
+    message says how many new sealed cases the next looks need. If your
+    ledger holds five or more lines, that is your next step. Holdout runs of
+    the same sealed cases under `reports/` count too when the ledger does not
+    name them (it was lost, or the plan names another).
+  - **`seal-record archive` gives five new looks only when at least a third of
+    the sealed cases were never looked at.** Below that it exits 2 and moves
+    nothing: the looks stay spent. Growing a seal from 45 cases to 69 passes;
+    adding one or two does not. A seal that has earned its looks is archived
+    before its first run, or that run is refused, naming the command.
+  - **A seal is its own sealed cases, not the dataset's version.** Adding,
+    editing or deleting a training case keeps the noise pair, the champion and
+    the looks. Changing a sealed case still voids the pair, now also when
+    `dataset_version` was not bumped. A note, a tag of `covers` or another
+    bookkeeping field on a sealed case changes nothing.
+  - **Older state still reads.** A run made before this release is told apart by the case
+    hashes its manifest has. A case it saw under the same id counts as looked
+    at, even if it changed since. Where a run's manifest is gone, `archive`
+    still takes `--from-version`, and says it could not check.
+  - `candidate gate` prints and saves counts of the cases one run lacks, no
+    longer their ids: they are sealed.
 - **`scoring_version` is 4**: six fixes below change verdicts (#296, #334, #310,
   #336, HTTP 408 from #327, and #308), and the answer, amount and argument
   checks accepted wrong values and rejected right ones (#309; the last five items of this list).

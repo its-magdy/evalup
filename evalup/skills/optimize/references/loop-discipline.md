@@ -61,11 +61,16 @@ case that either champion run also lacks withdraws any keep (the noise floor was
 not measured there).
 
 **Multiple-comparisons honesty.** Every holdout look spends validity (garden
-of forking paths). Count looks; force reseal after 5. Re-rolling candidates
+of forking paths). The runner refuses a look after 5. Re-rolling candidates
 until one passes the gate is the failure mode this prevents. The two champion
 runs spend two of the five, leaving three candidate looks per seal; every
 report states `multi_look_false_keep_bound` (`--candidate-looks`), at most 9%
 across those three (18% when the floor did not apply) under the model above.
+That is one seal's. Looks at several seals add up, whatever their cases: an
+unchanged app with 20-30% flaky cases was kept in 22-27% of simulated series of
+seven seals (45 cases, 21 looks), with new cases or old. So fresh looks are
+earned: at least a third of the new seal never looked at. New cases matter most
+to edits built on what earlier looks liked, where one or two change little.
 
 **Tool descriptions first.** Independent evidence: the full Trace-Free+
 curriculum-learning framework — of which better tool descriptions are a

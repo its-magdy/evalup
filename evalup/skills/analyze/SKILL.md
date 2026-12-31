@@ -392,7 +392,9 @@ the other way, and bump `dataset_version`. Then
 old seal record to files named for the old version, never deleting one (when
 it says nothing names that version, as with unseal lines alone, add
 `--from-version <the dataset_version before the bump>`). The
-count is the ledger's line count, so a bump alone leaves the new seal no look.
+count is the ledger's line count; the runner refuses a sixth look, and a bump
+alone gives none back. The archive wants at least a third of the new seal never
+looked at (newly written cases, never run) and says how many more it needs.
 A grown seal (generate §4) archives the same way, with no unseal line. A check fix before the seal's first look needs no
 unseal: it is `evalup prelook-fix`
 (`${CLAUDE_PLUGIN_ROOT}/skills/generate/references/label-lifecycle.md`).

@@ -90,7 +90,7 @@ Each refusal names its unlock, as a command:
 |---|---|---|
 | 1 | `judge.status: calibrated` when any objective dimension is judge-scored. Check the evidence, not the flag: `paths.judge_calibration`'s sidecar (`score_agreement.ts --write`) derives it; a `calibrated` profile without one is hand-set, and the runner does not honour it (the judged row stays `unjudged`). | `/evalup:analyze --label` until the sidecar backs it |
 | 2 | Usable case count ≥ ~100 with any judge-scored objective, ≥ ~50 when every objective is deterministic (Bayesian gating). | `/evalup:generate --layer <layer> --count <N>`, N from **When you refuse** below (adds beside the existing cases, changes none), then its §3 review: a human accepts each training case and flips `gating` in the same edit — never a holdout case, which reading unseals |
-| 3 | A sealed holdout exists: `by_split.holdout` ≥ 20% of the usable count (generate §4's share; 10 at the 50-case floor). Generate skips the holdout below 25 cases, so a suite that grew past 50 may still have none. A seal with fewer looks left than an iteration needs counts as none. | `/evalup:generate --layer <layer> --count <N>` on a layer the suite is thin on, N and how many to seal from **When you refuse** below: fresh, unread cases, sealed by its §4. The addition bumps `dataset_version` (so does the reseal below), so `gate.ts` refuses the pinned baseline until a new `/evalup:run --regression` is pinned (run §4): one more regression run in the unlock's cost. With no holdout, run step 2's power check before refusing here (once loop step 1 has picked a cluster; both only read), so the refusal states the number needed; looks spent → `/evalup:analyze --unseal`; a check fix before any look → `evalup prelook-fix` (generate §4) |
+| 3 | A sealed holdout exists: `by_split.holdout` ≥ 20% of the usable count (generate §4's share; 10 at the 50-case floor). Generate skips the holdout below 25 cases, so a suite that grew past 50 may still have none. A seal with fewer looks left than an iteration needs counts as none. A seal is its own sealed cases: an edit to a training case, and the `dataset_version` bump it brings, leave its record and looks as they were. | `/evalup:generate --layer <layer> --count <N>` on a layer the suite is thin on, N and how many to seal from **When you refuse** below: fresh, unread cases, sealed by its §4. The addition bumps `dataset_version` (so does the reseal below), so `gate.ts` refuses the pinned baseline until a new `/evalup:run --regression` is pinned (run §4): one more regression run in the unlock's cost. With no holdout, run step 2's power check before refusing here (once loop step 1 has picked a cluster; both only read), so the refusal states the number needed; looks spent → `/evalup:analyze --unseal`, or as many new sealed cases as `optimize-plan` names; a check fix before any look → `evalup prelook-fix` (generate §4) |
 | 4 | `stage: stable` (a pre-#42 `traffic`/`production` counts as stable). At `early`, route-target and tool boundaries still move, and a gain cannot be told from drift. | `/evalup:discover` — its §6 sets `stage` once the user confirms the boundaries hold |
 | 5 | A budget, and its meter (below). | `/evalup:optimize --budget $N`, or ask |
 | 6 | White-box prompt access, and an edit that reaches the running app (below). | none: gray-box or `repo_access: read-only` → recommendations only, written to findings |
@@ -178,8 +178,11 @@ record holds, or that was cut off and can still finish, is one fewer.
   `--ignore-run` it if it did. It is finished under its own id in step 4; never start another in its place.
 - `spent_for_nothing`: its look stays spent. Where `why` is a plan file not
   found, find that plan and it can finish.
-- `reseal`: too few left → stop and say a reseal is due
-  (`analyze --unseal`); spend nothing.
+- `archive`: the seal is new enough for its own 5 looks: run the command it
+  gives, then this again.
+- `reseal`: too few left → stop and say a reseal is due, with its `do`: how
+  many new sealed cases earn 5 more looks (`analyze --unseal` swaps old ones
+  out); spend nothing.
 
 **Last, an older baseline is pinned again**, on the unchanged champion. Build
 the plain regression plan, give `evalup optimize-plan <state> --pin-plan
@@ -247,7 +250,8 @@ reports/<run-id>`.
      `suite.seal` of them (a new seal, so the pair is re-measured, and a
      `dataset_version` bump, so precondition 3's extra regression run is in
      the cost; generate then runs `evalup seal-record archive <state>`: all 5
-     looks only on its exit 0, never after an `error`). E.g. 13 sealed, a
+     looks only on its exit 0, never after an `error`; `suite.seal` counts
+     the new cases that takes). E.g. 13 sealed, a
      cluster failing 14 of 46: about 4 expected to flip and 4 fixed needed,
      so refuse.
    - `powered: false` → say a real gain will usually not keep and offer the
@@ -372,13 +376,13 @@ reports/<run-id>`.
    seal), `<champion>` (the current champion's holdout run — what a
    candidate is compared against), `<candidate>`.
    - **The seal record, `reports/holdout-seal.json`**: `{"schema_version": 1,
-     "dataset_version", "scoring_version", "k", "noise_runs": [<noise-a>,
+     "dataset_version", "scoring_version", "k", "seal_sha256", "noise_runs": [<noise-a>,
      <noise-b>], "champion_run": <champion>, "candidate_runs": [...]}`.
-     Read it first, with `evalup seal-record show reports`. It is **this seal's** when its `dataset_version`,
-     `scoring_version` and `k` equal what the next holdout run's manifest
-     will carry (a reseal bumps `dataset_version`, an evalup upgrade can bump
-     `scoring_version`: Before step 1) and every run it names has a `reports/` directory. The looks are still
-     the ledger's line count. **No record for this seal here, or one with a
+     Read it first, with `evalup seal-record show reports`. It is **this seal's** when its runs saw the sealed cases as they are now,
+     at this `scoring_version` and `k` (an evalup upgrade can bump
+     `scoring_version`: Before step 1), and every run it names has a `reports/` directory: `optimize-plan`'s
+     `seal` says so. `dataset_version` alone decides nothing. The looks are
+     `looks_spent` there. **No record for this seal here, or one with a
      single noise run, means step 4's noise pair was not finished.** Never
      measure it with the edit applied — that measures the candidate: revert
      as step 4 says (confirmed live), finish the pair, then re-apply and run
@@ -471,7 +475,7 @@ Keep rejected-on-holdout-but-won-somewhere candidates in the pool with their
 per-case score vectors — their runs are named in `outcome.md` (Pareto idea:
 complementary strengths may merge into a later candidate). Pool is for
 generating better candidates — keep decisions come ONLY from the
-holdout gate. Holdout looks are counted; after 5, analyze forces a reseal.
+holdout gate. Holdout looks are counted; the runner refuses a sixth.
 
 ## Human gate
 No edit is kept until the owner has seen its diff and evidence and said yes:

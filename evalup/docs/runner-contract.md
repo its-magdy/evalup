@@ -671,8 +671,8 @@ a separate `stats.ts --noise-floor` run.
 They read the baseline's own `manifest.yaml` **beside** the verdicts file it
 names; a baseline without one is exit 2.
 
-The runner refuses the comparison (exit 2) when the `dataset_version` or the
-scoring version differs, or when the two runs used a different `k`. It also
+The runner refuses the comparison (exit 2) when the `dataset_version` (two
+holdout runs: the sealed cases) or the scoring version differs, or when the two runs used a different `k`. It also
 refuses a pair where exactly one side selected the `holdout` split (a
 baseline manifest without `selecting_split` is not judged): the pair would
 have zero common case ids.
@@ -815,26 +815,22 @@ outside the tree the completeness check walks.
   and from `routing_results.jsonl` / `routing_report.json` (their own
   `routing` layer still scores).
 
-**Holdout ledger.** When `mode` is `holdout`, or `selecting_split` is
-`holdout`, the runner appends one line —
-`{run_id, date, mode, reason: "run"}` — to `paths.holdout_ledger` and writes the
-running count to **stderr** (it is also in `results.json`'s
-`summary.holdout.looks_recorded`). The runner does this, not the skill; the
-count is what the N=5 reseal trigger reads (`run/SKILL.md` §4,
-`analyze/SKILL.md` §`--unseal`).
-`holdout_ledger: null` with a holdout-touching mode is exit 2 at plan
-validation. The **split** named `full` is not one: it is the unsealed set
-`regression` selects, so a regression run records no look and needs no
-ledger.
+**Holdout ledger.** When `mode` or `selecting_split` is `holdout`, the runner
+appends one line, `{run_id, date, mode, reason: "run", sealed_cases}` (their
+`scored_sha256`, sorted, no id), to `paths.holdout_ledger`, a `.jsonl` file
+(else exit 2; `null` is too, at plan validation), and writes the running count
+to **stderr** and `summary.holdout.looks_recorded`: its lines, plus any holdout
+run of these sealed cases under `reports/` it does not name.
 
-**The ledger is a `.jsonl` file**, and a path that is not is exit 2. Its
-running total is its line count. Nothing here resets it: a reseal
-(`analyze --unseal`) or a grow (`seal-record archive`) archives it to
-`holdout-looks-v<old dataset_version>.jsonl` and empties it, so the new
-seal's count starts at zero.
+**Five looks a seal** (#319). At five, a new holdout run is exit 2: nothing
+sent, written or spent; one the ledger names still resumes. A seal is its
+sealed cases as scored, so a training edit changes nothing here. `seal-record archive`
+moves the ledger to `holdout-looks-v<old dataset_version>.jsonl` only when a
+third of them were never looked at; such a seal's run before it is exit 2.
+`--dry-run` exits 0 with `holdout_looks`.
 
-The append is at pre-flight: a run that aborts has spent its look. The ledger
-holds one row per run id; a `--resume` appends only when that id has none.
+The append is at pre-flight: an aborted run spent its look. A
+`--resume` appends only when its run id has no line.
 
 ---
 
@@ -1130,7 +1126,8 @@ JSON bytes in a `.yaml` file.
 
   "dataset_version": 1,
   "cases": [{"id": "…", "set": "smoke", "sha256": "…",     // of its canonical JSON
-             "content_sha256": "…"}],     // the same without `notes` and `review`
+             "content_sha256": "…",      // the same without `notes` and `review`
+             "scored_sha256": "…"}],      // what is asked and checked: no id, no bookkeeping field
   "app": { … },                           // from manifest_extra
   "prompt_snapshot_hashes": { … },
   "judge": { … }, "rubric_versions": "…",

@@ -175,16 +175,22 @@ canary, so this rule is yours to keep.
 
 ## Growing a seal already looked at
 
-Sealing new cases into a holdout whose ledger (`datasets/holdout-looks.jsonl`)
-has lines makes a new seal (#157). After the `dataset_version` bump, run
+A seal is its own sealed cases, so none of the training edits above touch its
+looks, its record or its noise pair, bump or no bump. Sealing new cases into a
+holdout whose ledger (`datasets/holdout-looks.jsonl`) has lines makes a new
+seal (#157), and its 5 looks come back only when at least a third of it was
+never looked at (#319). After the `dataset_version` bump, run
 `evalup seal-record archive <state-dir>` yourself, as `--unseal`'s archive
 step is the skill's: no owner signature, no unseal line, no case shown. It
 copies the ledger byte for byte to `holdout-looks-v<old>.jsonl`, reads the
 copy back, empties the ledger and moves the old `reports/holdout-seal.json`
 to `holdout-seal-v<old>.json`, so the new seal has all 5 looks and
 optimize measures its noise pair afresh. Say what it printed. A refusal
-(an archive name taken, `dataset_version` not bumped, a ledger run with no
-manifest) wrote nothing: fix its cause, never the ledger by hand. One cut
+(too few new cases, an archive name taken, `dataset_version` not bumped, a
+ledger run with no manifest) wrote nothing: fix its cause, never the ledger by
+hand. With too few, the looks stay spent, and the changed seal needs its own
+noise pair: seal as many more as it says, or take the new ones out again and
+the old seal goes on. One cut
 off midway is finished by running it again.
 
 ## A sealed holdout case, before its first look
@@ -203,7 +209,8 @@ that, it is `analyze --unseal` and a reseal. Never edit a sealed case by hand.
    --motivated-by <training id>`, then the same with
    `--apply --approved-by <owner>`. It applies the fix to every case it
    matches, in every split, and refuses once the ledger has a line or
-   `reports/` holds a holdout run at this `dataset_version`. It rewrites
+   `reports/` holds a holdout run at this `dataset_version` or of the same sealed
+   cases. It rewrites
    only each case's `expect:` block, so a diff never shows an input. One
    apply at a time per dataset: a second one meanwhile exits 2, "another
    prelook-fix is applying to this dataset", and writes nothing; run it

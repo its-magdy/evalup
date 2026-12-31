@@ -149,11 +149,12 @@ No mode flag behaves as `regression` (full suite, hard gate). There is no
   stats cross the seal.
 - **Holdout-look budget**: running `--holdout` counts as one look toward the
   N=5 reseal trigger (`${CLAUDE_PLUGIN_ROOT}/skills/optimize/SKILL.md`
-  "Candidate pool": "Holdout looks are counted; after 5, analyze forces a
-  reseal"), the same as an `analyze --unseal`. Don't run `--holdout`
+  "Candidate pool"), the same as an `analyze --unseal`. After 5 the runner
+  refuses (exit 2, nothing sent or spent) and prints the way on; a run already
+  in the ledger can still `--resume`. Don't run `--holdout`
   speculatively, or as a release check (below) — it spends the same budget
   as unsealing.
-- **The ledger**: the runner appends `{run_id, date, mode, reason}` to the
+- **The ledger**: the runner appends `{run_id, date, mode, reason, sealed_cases}` to the
   `.jsonl` sidecar (`paths.holdout_ledger`, default
   `datasets/holdout-looks.jsonl`) and prints the running total on stderr —
   surface that count. That sidecar, not the dataset YAML, is the ledger
