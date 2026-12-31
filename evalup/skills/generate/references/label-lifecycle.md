@@ -190,7 +190,8 @@ optimize measures its noise pair afresh. Say what it printed. A refusal
 ledger run with no manifest) wrote nothing: fix its cause, never the ledger by
 hand. With too few, the looks stay spent, and the changed seal needs its own
 noise pair: seal as many more as it says, or take the new ones out again and
-the old seal goes on. One cut
+the old seal goes on. The third holds at every look: a seal later cut back to
+mostly archived cases gets no run until it has it again. One cut
 off midway is finished by running it again.
 
 ## A sealed holdout case, before its first look

@@ -287,3 +287,10 @@ the Python it was ported from). None of them changes a score.
     `loop_limits`) fails as Python did. Calls whose `args` are null or
     unparsed are in no identical group or argument set, and are counted in
     `args_unknown`; Python read them as identical calls with no arguments.
+41. **A seal's five looks** (#319). The runner refuses a holdout run once they
+    are spent, or when under a third of the seal is new since the archived
+    ledgers; Python counted and ran. `seal-record archive` wants that third
+    too. A ledger line gains `sealed_cases` and a manifest's case
+    `scored_sha256`. `candidate gate` gives no case id, and
+    `run-cases --dry-run` gives a sealed case's `id` as
+    `<a sealed holdout case>`.

@@ -100,18 +100,28 @@ says when a release bumps it.
     the sealed cases were never looked at.** Below that it exits 2 and moves
     nothing: the looks stay spent. Growing a seal from 45 cases to 69 passes;
     adding one or two does not. A seal that has earned its looks is archived
-    before its first run, or that run is refused, naming the command.
+    before its first run, or that run is refused, naming the command. The third
+    holds at every look: take the new cases out again, or put archived ones
+    back, and the next holdout run is refused until it is met. A seal archived
+    by an older evalup is not checked this way, since its ledger does not say
+    which cases it saw.
   - **A seal is its own sealed cases, not the dataset's version.** Adding,
     editing or deleting a training case keeps the noise pair, the champion and
     the looks. Changing a sealed case still voids the pair, now also when
-    `dataset_version` was not bumped. A note, a tag of `covers` or another
-    bookkeeping field on a sealed case changes nothing.
+    `dataset_version` was not bumped. An edit to a sealed case that can change
+    neither its request nor its verdict changes nothing: a note, `unit`,
+    `category`, another split tag, `persona: null`, the order of
+    `must_contain`.
   - **Older state still reads.** A run made before this release is told apart by the case
     hashes its manifest has. A case it saw under the same id counts as looked
     at, even if it changed since. Where a run's manifest is gone, `archive`
     still takes `--from-version`, and says it could not check.
   - `candidate gate` prints and saves counts of the cases one run lacks, no
-    longer their ids: they are sealed.
+    longer their ids: they are sealed. `run-cases --dry-run`, a refused plan
+    and a failed canary name no sealed case either.
+  - **A run stopped as it wrote its look counts once.** A cut-off ledger line
+    is its run's own, and a ledger that cannot be written stops the run
+    (exit 2) with no directory left behind.
 - **`scoring_version` is 4**: six fixes below change verdicts (#296, #334, #310,
   #336, HTTP 408 from #327, and #308), and the answer, amount and argument
   checks accepted wrong values and rejected right ones (#309; the last five items of this list).

@@ -30,7 +30,7 @@ run_cases.ts --probe --adapter <state>/adapter.yaml --message "<text>"
 | `--out DIR` | the run directory to write. Must equal `<state>/reports/<run_id>` where `run_id` is the plan's. Required except with `--verify`. |
 | `--resume` | continue an interrupted run into an existing `--out` (§8). Without it, a non-empty `--out` is exit 2. |
 | `--verify DIR` | run **only** the completeness check (§9) over an existing run directory and exit. No app calls, no scoring, no writes. |
-| `--dry-run` | plan validation + pre-flight (§4) minus the health check (§4.3) + print the resolved case list and cost inputs; write nothing, call the app zero times. The cost inputs: `app_calls_planned` (a call per case or conversation turn, × `k`, no retry), `app_calls_max` (that × `execution.max_attempts`, a conversation retried from turn 1) and `wait_floor_s` (seconds waited beyond latency, no retry: `quiescence_ms` per single-turn case or conversation turn when traces come from a store, plus the part of `turn_delay_s` it leaves uncovered). Under `invocation.rate_limit` (§7), also `rate_limit` and `pace_floor_s`/`pace_max_s`: the least seconds it lets those two counts span (health check aside; not in `wait_floor_s`). A `pace_floor_s` ≥ 1800 s adds `resume_expected` (#144); a recent run, `earliest_start` (§7); unset login, `unresolved_login` (§3); a judge pass to be refused, `judge_refused`. |
+| `--dry-run` | plan validation + pre-flight (§4) minus the health check (§4.3) + print the cases (sealed ids withheld) and cost inputs; write nothing, call the app zero times. The cost inputs: `app_calls_planned` (a call per case or conversation turn, × `k`, no retry), `app_calls_max` (that × `execution.max_attempts`, a conversation retried from turn 1) and `wait_floor_s` (seconds waited beyond latency, no retry: `quiescence_ms` per single-turn case or conversation turn when traces come from a store, plus the part of `turn_delay_s` it leaves uncovered). Under `invocation.rate_limit` (§7), also `rate_limit` and `pace_floor_s`/`pace_max_s`: the least seconds it lets those two counts span (health check aside; not in `wait_floor_s`). A `pace_floor_s` ≥ 1800 s adds `resume_expected` (#144); a recent run, `earliest_start` (§7); unset login, `unresolved_login` (§3); a judge pass to be refused, `judge_refused`. |
 | `--not-before TIME` | start no earlier than TIME (ISO 8601 with a UTC offset — `Z`, `+HH:MM` or `+HHMM`, any fraction ignored — at most 24 h + 5 s ahead; else exit 2). The runner waits after plan validation and the `--out` check, before pre-flight, **writing nothing**: killed while waiting, it leaves no run. `started_at` is the wait's end. With `--dry-run`: no wait, and the report adds `not_before` and `start_wait_s`. `wait_run.ts` treats an absent `--out` as `not_started` (exit 3) unless `ps` shows no runner naming it. |
 | `--cost-from PATH` | `--dry-run` only (else exit 2): a run's `score_cost.ts` output. The report's `estimate` always carries `messages`, `messages_max` and `models` (`manifest_extra.app.model`, or the cost file's); `usd`, `usd_max` and `usd_per_message` only when that run is `priced`: its `cost.all_repeats.usd` over `messages_with_usage` when `priced` (#129), else its `cost.usd` over the messages its priced cases sent (a case whose trajectories `score_cost.ts` would price; a conversation counts its `turns_sent`), × this plan's messages (`rate_basis`). Else null; no price is assumed. A rate from another k is caveated in `note`. |
 | `--baseline-verdicts PATH` | a previous run's `verdicts_for_stats.jsonl`. Shells out to `stats.ts` after scoring and writes `comparison.json` (§5.6). |
@@ -823,10 +823,10 @@ to **stderr** and `summary.holdout.looks_recorded`: its lines, plus any holdout
 run of these sealed cases under `reports/` it does not name.
 
 **Five looks a seal** (#319). At five, a new holdout run is exit 2: nothing
-sent, written or spent; one in the ledger resumes. A seal is its
-sealed cases as scored, so a training edit changes nothing here. `seal-record archive`
+sent, written or spent; one in the ledger resumes. A training edit changes nothing here. `seal-record archive`
 moves the ledger to `holdout-looks-v<old dataset_version>.jsonl` only when a
-third of them were never looked at; such a seal's run before it is exit 2.
+third of the sealed cases were never looked at; such a seal's run before it is
+exit 2. So is any with under a third outside the archived ledgers.
 `--dry-run` exits 0 with `holdout_looks`.
 
 The append is at pre-flight: an aborted run spent its look. A
@@ -1127,7 +1127,7 @@ JSON bytes in a `.yaml` file.
   "dataset_version": 1,
   "cases": [{"id": "…", "set": "smoke", "sha256": "…",     // of its canonical JSON
              "content_sha256": "…",      // the same without `notes` and `review`
-             "scored_sha256": "…"}],      // what is asked and checked: no id, no bookkeeping field
+             "scored_sha256": "…"}],      // what is asked and checked
   "app": { … },                           // from manifest_extra
   "prompt_snapshot_hashes": { … },
   "judge": { … }, "rubric_versions": "…",
