@@ -208,8 +208,8 @@ failed.
   `reports/` entry by mtime, nor prune `reports/` by age without reading it.
   Pass `reports/<its run_id>/verdicts_for_stats.jsonl` to
   `--baseline-verdicts` and its `k` to `--k`; the runner refuses a pair whose
-  scoring version or `k` differ, before any spend. With another
-  `dataset_version` it pairs only unchanged cases
+  scoring version or `k` differ, before any spend. Across
+  `dataset_version`s only unchanged cases pair
   (quote `across_versions`).
 - **Pin only with `evalup pin-baseline reports/<run-id>`**:
   it refuses (exit 2) a `running`, incomplete, non-`regression` or ungated
