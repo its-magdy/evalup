@@ -1,7 +1,7 @@
 // A case field of the wrong type is a finding (validate_cases) or a refused plan (run_cases), never a stack trace, and
 // a mistyped `split` is never read as an open case.
 import { describe, test } from "bun:test";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { isCanary, isSealed } from "../scripts/_keys.ts";
@@ -220,6 +220,51 @@ describe("TestAMistypedSplitIsNotPlannedOrRun", () => {
       assertIn("1 of the 2 case(s) chosen for the 'full' split have a split that is not a list of", said(proc));
       unnamed(said(proc));
     }
+  });
+
+  const ids = (...lines: string[]): string => {
+    const path = join(suite.tmp, "ids.txt");
+    writeFileSync(path, lines.join("\n") + "\n");
+    return path;
+  };
+  const planned = async (cases: unknown[], ...argv: string[]): Promise<[number, boolean, string]> => {
+    const doc = suite.writeJson("converted.json", { adapter: makePlan(suite.tmp, "http://127.0.0.1:1").get("adapter"),
+      capability_matrix: { answer_quality: { enabled: true } }, scoring: {}, profile: {}, manifest: { dataset_version: 1 }, cases });
+    const out = join(suite.tmp, "plan.json");
+    rmSync(out, { force: true });
+    const proc = await run([...cli("make_plan.ts"), doc, "--state-dir", suite.tmp, "-o", out, ...argv]);
+    return [proc.code, existsSync(out), said(proc)];
+  };
+
+  test("test_make_plan_looks_only_at_the_cases_a_cases_from_list_leaves_in_the_plan", async () => {
+    for (const split of MISTYPED) {
+      const cases = [makeCase("c-ok"), makeCase("c-also"), makeCase("c-secret", { split })];
+      const without = ids("c-ok");
+      const [rc, wrote, text] = await planned(cases, "--mode", "targeted", "--cases-from", without);
+      assertEqual([split, rc, wrote], [split, 0, true], text);
+      unnamed(text);
+      const listed = ids("c-ok", "c-secret");
+      const [rc2, wrote2, text2] = await planned(cases, "--mode", "targeted", "--cases-from", listed);
+      assertEqual([split, rc2, wrote2], [split, 2, false], text2);
+      assertIn("1 of the 2 case(s) chosen for the 'full' split have a split that is not a list of", text2);
+      unnamed(text2);
+    }
+  });
+
+  test("test_make_plan_does_not_refuse_for_one_in_a_split_the_mode_does_not_choose", async () => {
+    for (const [mode, split] of [["regression", ["smoke", "Holdout"]], ["smoke", ["full", "Canary"]], ["regression", ["holdout", "Canary"]]] as [string, string[]][]) {
+      const [rc, wrote, text] = await planned([makeCase("c-ok"), makeCase("c-secret", { split })], "--mode", mode);
+      assertEqual([mode, split, rc, wrote], [mode, split, 0, true], text);
+      unnamed(text);
+    }
+  });
+
+  test("test_make_plan_in_holdout_mode_refuses_a_holdout_case_with_a_mistyped_canary", async () => {
+    const [rc, wrote, text] = await planned([makeCase("c-ok", { split: ["holdout"] }), makeCase("c-secret", { split: ["holdout", "Canary"] })],
+      "--mode", "holdout");
+    assertEqual([rc, wrote], [2, false], text);
+    assertIn("1 of the 2 case(s) chosen for the 'holdout' split have a split that is not a list of", text);
+    unnamed(text);
   });
 
   test("test_run_cases_refuses_it_by_index_before_anything_is_written_or_sent_and_on_a_resume", async () => {
