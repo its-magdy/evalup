@@ -95,7 +95,7 @@ import { EWOULDBLOCK, FlockError, LOCK_EX, LOCK_NB, LockUnavailableError, flock,
 import * as _history from "./_history.ts";
 import { ignoreRaw, ignoreRun, piiDeclared } from "./_ignore.ts";
 import * as _jaeger from "./_jaeger.ts";
-import { type UnknownKey, isTurnKey, keyPath, unknownAdapterKeys, unknownCaseKeys } from "./_keys.ts";
+import { type UnknownKey, isTurnKey, keyPath, mistypedSplit, SPLITS, unknownAdapterKeys, unknownCaseKeys } from "./_keys.ts";
 import { BrokenPipeError, PyAttributeError, PyIndexError, PyKeyError, PyOSError, PyOverflowError } from "./_pyexc.ts";
 import { SECRET_HEADER_RE, literalSecrets } from "./_secrets.ts";
 import { TRUST_ENV, UNTRUSTED, approveCommand, isApproved, reach } from "./_trust.ts";
@@ -684,6 +684,11 @@ export function validateCasesBlock(plan: Dict): void {
     if (unreadable !== undefined) {
       badInput(`cases[${index}] (${caseId}) ${unreadable[1]}: no run can read it -- fix the case and convert again ` +
         "(evalup validate-cases names every one)");
+    }
+    // By index alone: the case may have been meant for the sealed holdout, so neither its id nor the value is shown.
+    if (mistypedSplit(splits)) {
+      badInput(`cases[${index}] has a split that is not a list of ${SPLITS.join(", ")}: it may have been meant as a ` +
+        "holdout or canary case, so nothing is run -- fix the split and convert again (evalup validate-cases names it)");
     }
     // No Python twin (stage 5-C): a check the Python scored must not read "invalid regex" here. The entry itself
     // is not printed: it may be a sealed case's.

@@ -1,6 +1,8 @@
 // A case field of the wrong type is a finding (validate_cases) or a refused plan (run_cases), never a stack trace, and
 // a mistyped `split` is never read as an open case.
 import { describe, test } from "bun:test";
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 
 import { isCanary, isSealed } from "../scripts/_keys.ts";
 import { type PyDict, dumps } from "../scripts/_pyjson.ts";
@@ -195,6 +197,49 @@ describe("TestMakePlan", () => {
         assertEqual([field, value, proc.code], [field, value, code], proc.stdout + proc.stderr);
         assertNotIn("c-bad", proc.stdout);
       }
+    }
+  });
+});
+
+// #337: a suite that skipped validate-cases is still not run with a case whose split is bad_split.
+describe("TestAMistypedSplitIsNotPlannedOrRun", () => {
+  const suite = validateFixture();
+  const fx = runnerFixture();
+  const MISTYPED = [["full", "smoke", "Holdout"], ["full", "smoke", "Canary"], ["full", "smoke", ""], ["smoke", "full", 7]];
+  const said = (proc: { stdout: string; stderr: string }): string => proc.stdout + proc.stderr;
+  const unnamed = (text: string): void => ["c-secret", "Holdout", "Canary"].forEach((word) => assertNotIn(word, text));
+
+  test("test_make_plan_refuses_a_chosen_one_with_a_count_and_writes_no_plan", async () => {
+    for (const split of MISTYPED) {
+      const doc = suite.writeJson("converted.json", { adapter: makePlan(suite.tmp, "http://127.0.0.1:1").get("adapter"),
+        capability_matrix: { answer_quality: { enabled: true } }, scoring: {}, profile: {}, manifest: { dataset_version: 1 },
+        cases: [makeCase("c-ok"), makeCase("c-secret", { split })] });
+      const out = join(suite.tmp, "plan.json");
+      const proc = await run([...cli("make_plan.ts"), doc, "--state-dir", suite.tmp, "--mode", "regression", "-o", out]);
+      assertEqual([split, proc.code, existsSync(out)], [split, 2, false], said(proc));
+      assertIn("1 of the 2 case(s) chosen for the 'full' split have a split that is not a list of", said(proc));
+      unnamed(said(proc));
+    }
+  });
+
+  test("test_run_cases_refuses_it_by_index_before_anything_is_written_or_sent_and_on_a_resume", async () => {
+    for (const split of MISTYPED) {
+      const plan = makePlan(fx.state, fx.app.baseUrl, [makeCase("c-ok"), makeCase("c-secret", { split })]);
+      for (const flags of [["--dry-run"], [], ["--resume"]]) {
+        const [rc, payload, proc] = await fx.invoke(plan, { extraArgv: flags, env: { EVALUP_TRUST_ADAPTER: "1" } });
+        assertEqual([split, flags, rc], [split, flags, 2], said(proc));
+        assertIn("cases[1] has a split that is not a list of full, smoke, holdout, canary", at(payload, "error"));
+        unnamed(said(proc));
+      }
+      assertEqual([fx.app.calls.length, readdirSync(fx.state), readdirSync(join(fx.state, "reports"))], [0, ["reports"], []]);
+    }
+  });
+
+  test("test_a_list_of_legal_names_is_planned_and_run_as_before", async () => {
+    for (const split of [["smoke", "full"], ["smoke", "full", "canary"], ["full", "smoke", "holdout"]]) {
+      const [rc, , proc] = await fx.invoke(makePlan(fx.state, fx.app.baseUrl, [makeCase("c-0001", { split })]),
+        { extraArgv: ["--dry-run"], env: { EVALUP_TRUST_ADAPTER: "1" } });
+      assertEqual([split, rc], [split, 0], said(proc));
     }
   });
 });

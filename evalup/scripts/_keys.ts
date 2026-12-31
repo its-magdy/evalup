@@ -160,11 +160,17 @@ function splitPieces(value: JsonValue): JsonValue[] {
   return words.length > 0 ? words : [null]; // a blank text says nothing, as `true` does
 }
 
+/** What validate-cases reports as bad_split: a `split` that is there and is not a list of SPLITS names. No Python twin. */
+export function mistypedSplit(value: JsonValue): boolean {
+  if (value === null) return false;
+  return !Array.isArray(value) || !value.every((v) => (SPLITS as readonly unknown[]).includes(v));
+}
+
 /** The splits a case's `split` was meant to name, right or mistyped (`Holdout`, `{holdout: true}`, `[[canary]]`), with
  * null for a piece that names none (`true`, 7). A well-formed list gives its own names. No Python twin. */
 function meantSplits(value: JsonValue): Set<string | null> {
   if (value === null || (Array.isArray(value) && value.length === 0)) return new Set(); // missing, not mistyped
-  if (Array.isArray(value) && value.every((v) => (SPLITS as readonly unknown[]).includes(v))) return new Set(value as string[]);
+  if (!mistypedSplit(value)) return new Set(value as string[]);
   // A piece means every name it holds (`full-holdout` is sealed), and the nearest one when it holds none.
   return new Set(splitPieces(value).flatMap((v) => {
     if (typeof v !== "string") return [null];

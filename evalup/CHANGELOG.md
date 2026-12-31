@@ -336,6 +336,17 @@ says when a release bumps it.
     tools, or editing one that is not `never-live`, does not.
   - At a terminal, `evalup-trust` no longer breaks a quoted value that holds
     `; ` into rows that look like separate parts.
+- **A case with a mistyped `split` is no longer planned or run** (#337).
+  `validate-cases` already failed `split: [full, Holdout]` or `[full, Canary]`
+  (`bad_split`), but a suite that skipped it ran the case as an open, gating
+  one, though it was probably meant for the sealed holdout or as a canary.
+  Now `make-plan` stops with exit 2 when a case it chose has such a split and
+  writes no plan, and `run-cases` refuses the plan with exit 2, on a
+  `--resume` too, before anything is sent or written. Neither prints the
+  case's id or the split. **What to do:** run `evalup validate-cases`, fix
+  each `split` it names to a list of `full`, `smoke`, `holdout`, `canary`,
+  and convert again. A case with no `split`, and any list of those four
+  names, is handled as before; no verdict changes.
 
 ### Fixed
 

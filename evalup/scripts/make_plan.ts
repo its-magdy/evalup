@@ -5,6 +5,7 @@
 // The summary's `run` command is `<plugin>/bin/evalup run-cases ...` since the cutover (0.4.0); the Python's was
 // `python3 <scripts>/run_cases.py ...`.
 import { ArgumentParser } from "./_argparse.ts";
+import { SPLITS, mistypedSplit } from "./_keys.ts";
 import {
   isMain,
   FULL_MODE_REMOVED,
@@ -571,6 +572,13 @@ export function main(argv: string[]): number {
   }
 
   let cases = select(allCases, split, tag);
+  // A count alone: such a case may have been meant for the sealed holdout, so no id and no value is shown (#337).
+  const mistyped = cases.filter((c) => mistypedSplit(get(c, "split"))).length;
+  if (mistyped > 0) {
+    die(`bad input: ${mistyped} of the ${cases.length} case(s) chosen for the ${pyRepr(split)} split have a split that is not a ` +
+      `list of ${SPLITS.join(", ")}: one may have been meant as a holdout or canary case, so no plan is written -- ` +
+      "fix the split and convert again (evalup validate-cases names each)");
+  }
   const notes: string[] = [];
   if (casesFrom !== null) {
     // The gate's list of failures to re-run (#307): those cases and no other, or no plan. A re-run that quietly ran
