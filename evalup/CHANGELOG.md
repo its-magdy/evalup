@@ -501,8 +501,8 @@ says when a release bumps it.
   and `identity` and `expect.http` passed. `make-plan --tag` and `prelook-fix`
   get past such a case too. No verdict changes.
 - **A mistyped `split` never makes a sealed case an open one.** `Holdout`,
-  `{holdout: true}`, `[[holdout]]`, a near spelling, and a value that says
-  nothing (`true`, 7) are withheld as a sealed case is: counted, not named, in
+  `{holdout: true}`, `[[holdout]]`, `full-holdout`, a near spelling, and a
+  value that says nothing (`true`, 7, a blank) are withheld as a sealed case is: counted, not named, in
   the rule and rubric findings and the traceability summary, and refused as
   `prelook-fix --motivated-by`. A mistyped `canary` is a canary: `validate-cases`
   never counts it as gating. The file is still refused, and `bad_split` names

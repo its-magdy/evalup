@@ -31,6 +31,16 @@ describe("TestMeantSplits", () => {
     }
   });
 
+  test("test_a_piece_that_joins_two_names_means_both", () => {
+    for (const split of ["full-holdout", ["full_holdout"], ["smoke.holdout"], "holdoutfull", ["full", ""], ["smoke", " "]]) {
+      assertEqual([split, isSealed(withSplit(split))], [split, true]);
+    }
+    for (const split of ["smoke-canary", ["full_canary"], "canary.full"]) {
+      assertEqual([split, isCanary(withSplit(split)), gates(withSplit(split))], [split, true, false]);
+    }
+    for (const split of ["full-smoke", ["full_smoke"]]) assertEqual([split, isSealed(withSplit(split))], [split, false]);
+  });
+
   test("test_a_mistyped_canary_never_gates", () => {
     for (const split of [["canary"], "canary", "Canary", "smoke canary", { canary: true }, [["canary"]], ["full", "Canary"]]) {
       assertEqual([split, isCanary(withSplit(split)), gates(withSplit(split))], [split, true, false]);

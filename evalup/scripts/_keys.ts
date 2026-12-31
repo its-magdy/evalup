@@ -155,7 +155,9 @@ export const SPLITS = ["full", "smoke", "holdout", "canary"] as const;
 function splitPieces(value: JsonValue): JsonValue[] {
   if (Array.isArray(value)) return value.length > 0 ? value.flatMap(splitPieces) : [null];
   if (isDict(value)) return value.size > 0 ? [...keys(value), ...values(value).filter((v) => !isBool(v))].flatMap(splitPieces) : [null];
-  return typeof value === "string" ? split([...",;|/+&"].reduce((text, mark) => text.replaceAll(mark, " "), value)) : [value];
+  if (typeof value !== "string") return [value];
+  const words = split([...",;|/+&"].reduce((text, mark) => text.replaceAll(mark, " "), value));
+  return words.length > 0 ? words : [null]; // a blank text says nothing, as `true` does
 }
 
 /** The splits a case's `split` was meant to name, right or mistyped (`Holdout`, `{holdout: true}`, `[[canary]]`), with
@@ -163,10 +165,12 @@ function splitPieces(value: JsonValue): JsonValue[] {
 function meantSplits(value: JsonValue): Set<string | null> {
   if (value === null || (Array.isArray(value) && value.length === 0)) return new Set(); // missing, not mistyped
   if (Array.isArray(value) && value.every((v) => (SPLITS as readonly unknown[]).includes(v))) return new Set(value as string[]);
-  const pieces = splitPieces(value);
-  if (pieces.length === 0) return new Set([null]);
-  return new Set(pieces.map((v) => (typeof v !== "string" ? null
-    : SPLITS.find((name) => plain(v).join("").includes(name)) ?? nearestKey(v, SPLITS))));
+  // A piece means every name it holds (`full-holdout` is sealed), and the nearest one when it holds none.
+  return new Set(splitPieces(value).flatMap((v) => {
+    if (typeof v !== "string") return [null];
+    const held = SPLITS.filter((name) => plain(v).join("").includes(name));
+    return held.length > 0 ? held : [nearestKey(v, SPLITS)];
+  }));
 }
 
 /** is_sealed: the case is in the holdout, or its `split` is mistyped so that it could have been meant to be. The second
