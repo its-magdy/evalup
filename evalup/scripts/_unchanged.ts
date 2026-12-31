@@ -167,22 +167,16 @@ export function sealedHashes(manifest: unknown): Set<string> {
 const ID_CHARS = new Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-");
 const ID_EDGE = new Set("._-");
 
-/** `run` without the punctuation at its end, and at its start too unless `endOnly`. */
-function bare(run: string, endOnly = false): string {
-  let [from, to] = [0, run.length];
-  while (!endOnly && from < to && ID_EDGE.has(run[from] as string)) from += 1;
-  while (to > from && ID_EDGE.has(run[to - 1] as string)) to -= 1;
-  return run.slice(from, to);
-}
-
 /** Could `text`, a message about another run, name a case `sealed` lists? Decided from the text alone, so an id that no
- * row, manifest or folder of that run still holds is caught too. A case id is 1-128 of [A-Za-z0-9._-], so each unbroken
- * run of those characters is read as one id: `zsecret2` and `c-0002` are not the sealed `zsecret` or `c`. Where the text
- * leaves open where an id ends, the answer is yes: punctuation around the run (`zsecret.`), a file extension after it
- * (`zsecret.json` may be `zsecret`), a repr's escape before it (a backslash, a letter, then the id). */
+ * row, manifest or folder of that run still holds is caught too. A case id is 1-128 of [A-Za-z0-9._-] and starts with a
+ * letter or digit, so each unbroken run of those characters is read as one id from its first letter or digit:
+ * `zsecret2` and `c-0002` are not the sealed `zsecret` or `c`. Where the text leaves open where an id ends, the answer is
+ * yes: at punctuation that ends the run (`zsecret.`), at and after a dot (`zsecret.json` may be `zsecret`), and at any
+ * of the punctuation before either, since an id may end in it (`x-.json` may be `x-` or `x`); and after a repr's escape
+ * (a backslash, a letter, then the id). */
 export function namesSealed(text: string, sealed: ReadonlySet<string>): boolean {
   if (sealed.size === 0) return false;
-  const is = (id: string): boolean => id !== "" && sealed.has(sealedIdHash(id));
+  const edge = (i: number): boolean => ID_EDGE.has(text[i] as string);
   let at = 0;
   while (at < text.length) {
     if (!ID_CHARS.has(text[at] as string)) {
@@ -191,12 +185,20 @@ export function namesSealed(text: string, sealed: ReadonlySet<string>): boolean 
     }
     let end = at;
     while (end < text.length && ID_CHARS.has(text[end] as string)) end += 1;
-    const run = text.slice(at, end);
-    const whole = bare(run);
-    const ids = new Set([run, whole]);
-    for (let dot = whole.indexOf("."); dot !== -1; dot = whole.indexOf(".", dot + 1)) ids.add(bare(whole.slice(0, dot), true));
-    if (at > 0 && text[at - 1] === "\\") for (const id of [...ids]) ids.add(id.slice(1));
-    if ([...ids].some(is)) return true;
+    for (const from of at > 0 && text[at - 1] === "\\" ? [at, at + 1] : [at]) {
+      let start = from;
+      while (start < end && edge(start)) start += 1;
+      if (start === end) continue;
+      const last = end;
+      // open: from `to`, the text reads through punctuation alone to a dot or to the end of the run.
+      let reach = last;
+      while (reach < end && edge(reach) && text[reach] !== ".") reach += 1;
+      let open = reach === end || text[reach] === ".";
+      for (let to = last; to > start; to -= 1) {
+        if (to < last) open = text[to] === "." || (edge(to) && open);
+        if ((open || text[to - 1] === ".") && sealed.has(sealedIdHash(text.slice(start, to)))) return true;
+      }
+    }
     at = end;
   }
   return false;

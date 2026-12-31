@@ -1186,6 +1186,18 @@ describe("TestBaselineComparison", () => {
     assertFalse(namesSealed("zsecret", new Set()));
   });
 
+  test("namesSealed catches a sealed id that ends in punctuation, whatever follows it (#372)", () => {
+    const sealed = new Set(["x-", "Z9.", "a.b-", "q_", "zsecret", "c"].map(sealedIdHash));
+    for (const text of ["x-.json", "results.json (summary.scorer_errors is 'x-.'; expected a list)", "see x-.", "judge/x-.json",
+      "no row for completed case x-.json", "Z9..json", "cases/Z9./verdict.json", "see Z9..", "Z9.json", "a.b-.json", "a.b--", "q_.json",
+      "see q_.", "(x-: 'fail')", "x--", "-x-.", "'y\\nx-.json'"]) {
+      assertTrue(namesSealed(text, sealed), text);
+    }
+    for (const text of ["zsecret2", "cases/c-0002/verdict.json (missing)", "x-2", "x-y.json", "Z9", "Z9-1", "q_1", "a.b", "yx-.json"]) {
+      assertFalse(namesSealed(text, sealed), text);
+    }
+  });
+
   test("another dataset_version is refused before any spend when nothing could be compared (#372)", async () => {
     const base = await runAt(THEN, 1, [makeCase("c-0001")]);
     const sent = fx.app.calls.length;
