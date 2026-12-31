@@ -176,7 +176,8 @@ version, or its `manifest.yaml` differs in the app (commit, tree, model),
 the URL, command and other settings as `adapter.yaml` writes them, the trace source, the
 capability matrix (so pass the same `--layer`), the scoring settings, the
 judge or the rubric versions. A manifest records `${NAME}` unresolved, so an
-environment variable pointing somewhere else is not seen: the gate names
+environment variable pointing somewhere else is not seen, in the URL or any
+other setting, and the re-run is not refused for it: the gate names
 those variables (`not compared: …`, `rerun.env_not_compared`). It is a
 `targeted` run with no canary, so `--latest --mode regression` never picks
 it. At k = 1 one passing trial excuses, so use k ≥ 3: an excuse resting on

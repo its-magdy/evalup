@@ -683,17 +683,28 @@ says when a release bumps it.
   before. No verdict changes, so no re-pin.
   - A `${REF}` with a short value (`a`) no longer changes other text of the
     recorded request that holds the same letters.
-  - A route some case in the plan names keeps its name in the routing report;
-    any other one from a `${REF}` is listed there as `${NAME}`.
+  - A route the suite itself names keeps its name in the routing report: one
+    in a case's `expect` or a turn's, or the plan's out-of-scope route. Any
+    other one from a `${REF}` is listed there as `${NAME}`. A resumed run
+    from before this release counts its recorded routes under the same label.
   - A setting that takes only evalup's own words (`mode`, `response_format`,
     `sse.protocol`, `conversation.style` and `memory`, `traces.source`) is
     still recorded as the word in force.
   - `gate --rerun` compares these settings as written, as it did the URL, and
-    names their variables under `not compared`. A run made before this
+    names their variables under `not compared`. So where `session_from`,
+    `sse.text_path` or `done`, or `traces.correlation` is written as
+    `${NAME}`, a re-run whose variable holds another value is no longer
+    refused for that setting (it was exit 2): it is listed as not compared,
+    as the URL already was. A run made before this
     release and a re-run made after it differ there (exit 2) when such a
     setting holds a `${REF}`: make both with one release. Older runs still
     open, resume, `--verify`, and serve as a baseline; their files are not
     rewritten, so delete one you do not want to keep.
+  - A redirect's recorded URL no longer holds a `${REF}`'s value that is
+    percent-encoded in `base_url` or `endpoint`; it was recorded decoded.
+- **An `identity_map` header name from a `${REF}` whose value is no header
+  name is refused**, exit 3 before any request, naming the variable and not
+  its value. Each case that declared the identity was an `infra_error`.
 - **A request placeholder in `invocation.base_url` or `health_check.path` is
   refused**, as in `endpoint` below: exit 3 before any request, from
   `run-cases`, `--dry-run`, `--probe`, `--resume` and `converse`. The app got
