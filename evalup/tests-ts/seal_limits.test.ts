@@ -630,6 +630,8 @@ describe("SealLimits", () => {
     };
     await edited((c) => c.set("mustcontain", 1), 2);
     await edited((c) => (at(c, "expect", "answer") as Dict).set("must_contain", ["/\\N{DIGIT ONE}/"]), 2);
+    // A field no run can read: its refusal came with a later change and named the case.
+    await edited((c) => (c.get("expect") as Dict).set("answer", "ok"), 2);
     await edited((c, doc) => doc.set("cases", [c, c]), 2);
     await edited((c) => c.set("split", ["holdout", "canary"]), 4);
     // Nor does resuming that run.

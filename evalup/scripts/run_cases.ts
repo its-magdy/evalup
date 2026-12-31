@@ -676,7 +676,7 @@ export function validateCasesBlock(plan: Dict): void {
     }
     const [unreadable] = unreadableFields(case_);
     if (unreadable !== undefined) {
-      badInput(`cases[${index}] (${caseId}) ${unreadable[1]}: no run can read it -- fix the case and convert again ` +
+      badInput(`cases[${index}] (${shown}) ${unreadable[1]}: no run can read it -- fix the case and convert again ` +
         "(evalup validate-cases names every one)");
     }
     // By index alone: the case may have been meant for the sealed holdout, so neither its id nor the value is shown.
