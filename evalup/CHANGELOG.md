@@ -672,6 +672,32 @@ says when a release bumps it.
   are refused**: write `timeout_s: 30`. So is `1e2`, which YAML reads as text
   and exec mode took by accident (write `100`), and `true`, which meant 1
   second. Unset, `0` and empty still mean 60. No verdict changes, so no re-pin.
+- **A run records a setting as the adapter writes it, `${NAME}` included.**
+  As for the messages below, but for a run's files and output. With a `${REF}`
+  in it, the endpoint's method, a number in `request_body`, a header name from
+  `identity_map`, a route from `route_from_status`, `session_from`,
+  `sse.text_path` and `done`, and `traces.correlation`, `convention` and
+  `tool_calls_path` were recorded as filled in. `run-cases`, `--dry-run`,
+  `--probe` and `converse` now record the `${REF}`. The app still gets the
+  value, checks still use it, and a setting without a `${REF}` is recorded as
+  before. No verdict changes, so no re-pin.
+  - A `${REF}` with a short value (`a`) no longer changes other text of the
+    recorded request that holds the same letters.
+  - A route some case in the plan names keeps its name in the routing report;
+    any other one from a `${REF}` is listed there as `${NAME}`.
+  - A setting that takes only evalup's own words (`mode`, `response_format`,
+    `sse.protocol`, `conversation.style` and `memory`, `traces.source`) is
+    still recorded as the word in force.
+  - `gate --rerun` compares these settings as written, as it did the URL, and
+    names their variables under `not compared`. A run made before this
+    release and a re-run made after it differ there (exit 2) when such a
+    setting holds a `${REF}`: make both with one release. Older runs still
+    open, resume, `--verify`, and serve as a baseline; their files are not
+    rewritten, so delete one you do not want to keep.
+- **A request placeholder in `invocation.base_url` or `health_check.path` is
+  refused**, as in `endpoint` below: exit 3 before any request, from
+  `run-cases`, `--dry-run`, `--probe`, `--resume` and `converse`. The app got
+  the text `<session>` or `<uuid>` as written.
 - **A pre-flight error no longer prints the value behind a `${REF}`.** As for
   `endpoint` below, but for the other fields it quotes: `mode`, `base_url`,
   `response_format`, `sse.protocol`, `health_check`, `conversation` and

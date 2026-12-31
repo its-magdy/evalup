@@ -1104,22 +1104,28 @@ export function resolveEnv(adapter: Dict, deferLogin = false): ResolvedEnv {
   return { adapter: out, secretPaths, authValues, sentRefs, deferred };
 }
 
-/** unresolve: put `${NAME}` back wherever a resolved env value sits, for the record of a request. */
-export function unresolve<T>(node: T, sentRefs: PyDict<string>): T {
-  if (node instanceof PyDict) {
-    const out = new PyDict<unknown, PyKey>();
-    for (const [key, value] of (node as PyDict<unknown, PyKey>).entries()) out.set(key, unresolve(value, sentRefs));
-    return out as T;
+/** A JSON body template as the adapter writes it, for the record of a request. A search for the value cannot build it:
+ * a number is no text, and a short value also stands in text the adapter spells out. A ${REF} outside a string is
+ * recorded as text; where the text is still no JSON without its values, it is recorded whole. */
+export function writtenTemplate(text: string): unknown {
+  const quotedRefs = JSON_TOKEN_RE.sub((match) => {
+    const token = match.group(0) as string;
+    return token.startsWith('"') || ENV_REF_RE.search(token) === null ? token : dumps(token);
+  }, text);
+  try {
+    return loads(quotedRefs);
+  } catch (e) {
+    if (e instanceof JSONDecodeError) return text;
+    throw e;
   }
-  if (Array.isArray(node)) return node.map((value: unknown) => unresolve(value, sentRefs)) as T;
-  if (!isStr(node)) return node;
-  // sorted(..., key=len(value), reverse=True): stable, so equal lengths keep their order.
-  const refs = items(sentRefs).map((item, i) => [item, i] as const);
-  refs.sort((a, b) => cpLen(b[0][1]) - cpLen(a[0][1]) || a[1] - b[1]);
-  let text: string = node;
-  for (const [[name, value]] of refs) text = replaceAll(text, value, "${" + name + "}");
-  return text as T;
 }
+
+/** A string, or what stands bare between JSON's punctuation. */
+const JSON_TOKEN_RE = re.compile(String.raw`"(?:\\[\s\S]|[^"\\])*"|(?:\$\{[A-Za-z_][A-Za-z0-9_]*\}|[^\s{}\[\],:"])+`);
+
+/** `written`, one of the adapter's texts, with its variables' values in place. */
+const filledIn = (written: string): string =>
+  ENV_REF_RE.sub((match) => process.env[match.group(1) as string] ?? "", written);
 
 /** secret_header_names: header names whose value must never be written to disk (SS3). */
 export function secretHeaderNames(adapter: Dict, secretPaths: Iterable<string>): Set<unknown> {
@@ -1208,6 +1214,18 @@ export function withoutUrl(message: string, written: unknown, url: unknown): str
   return `${ERROR_NAME_RE.search(text)?.group(0) ?? "an error"} (its text quotes the URL, which is not shown)`;
 }
 
+const IN_THE_BODY = "Put it in request_body; an app that reads it from the URL needs a command that builds the URL " +
+  "(invocation.mode: exec)";
+
+/** Refuse a request placeholder in a part of the URL: only request_body is filled in. Never quotes `text`, where a
+ * ${REF} is already its value. */
+function refusePlaceholders(field: string, text: string, instead: string): void {
+  const markers = REQUEST_PLACEHOLDERS.filter((marker) => text.includes(marker));
+  if (markers.length === 0) return;
+  preflightFail(`adapter.invocation.${field} contains ${markers.join(", ")}, and nothing is filled in there: the app ` +
+    `would get it as written. ${instead}`);
+}
+
 /** parse_endpoint: `endpoint: "POST /api/chat/ask"` -> ["POST", "/api/chat/ask"]. `written`: see quoted. */
 export function parseEndpoint(invocation: Dict, written: unknown): [string, string] {
   const endpoint = get(invocation, "endpoint");
@@ -1219,13 +1237,7 @@ export function parseEndpoint(invocation: Dict, written: unknown): [string, stri
   if (parts.length !== 2 || !(parts[1] as string).startsWith("/")) {
     preflightFail(`adapter.invocation.endpoint must be "<METHOD> /<path>", got ${quoted(endpoint, written)}`);
   }
-  const markers = REQUEST_PLACEHOLDERS.filter((marker) => (parts[1] as string).includes(marker));
-  if (markers.length > 0) {
-    // Never quotes the endpoint: a ${REF} in it is already its value here.
-    preflightFail(`adapter.invocation.endpoint contains ${markers.join(", ")}, and nothing is filled in there: the app ` +
-      "would get it as written. Put it in request_body; an app that reads it from the URL needs a command that builds " +
-      "the URL (invocation.mode: exec)");
-  }
+  refusePlaceholders("endpoint", parts[1] as string, IN_THE_BODY);
   return [upper(parts[0] as string), parts[1] as string];
 }
 
@@ -2357,6 +2369,8 @@ export class Runner {
   recordUrl: string | null = null;
   recordTemplate: unknown = null;
   method = "POST";
+  /** `method` as a record shows it: the adapter's own text where a ${REF} is in it. */
+  recordMethod = "POST";
   conversation: Obj | null = null;
   history: Dict | null = null;
   rateLimit: Dict | null;
@@ -2394,6 +2408,7 @@ export class Runner {
   holdoutLooks: number | null = null;
   status = "running";
   routingRows: Obj[] = [];
+  routesNamed: Set<string> | null = null;
   /** SS7 (#195): each trace id a case's response returned, to the first case that returned it, so a later case
    * reusing one is caught. */
   traceIdsSeen = new Map<string, string>();
@@ -2540,8 +2555,7 @@ export class Runner {
     }
     this.checkTimeout(mode);
     this.prepareConversation(invocation, mode);
-    this.recordTemplate = unresolve(this.requestTemplate, this.sentRefs);
-    this.recordUrl = unresolve(this.url, this.sentRefs);
+    this.recordRequest(invocation, mode);
 
     if (this.sends) requireApproval(adapter, this.stateDir, this.adapterPath);
     const health = await this.healthCheck(mode);
@@ -2573,15 +2587,72 @@ export class Runner {
     return path.reduce<unknown>((node, key) => (isDict(node) ? get(node as Dict, key) : null), sub(this.plan, "adapter"));
   }
 
+  /** `value`, the setting at `path`, as evalup's own files and output show it: the adapter's text where a ${REF} is in
+   * it, else the value. Not for a setting that takes only evalup's own fixed words (invocation.mode, response_format,
+   * sse.protocol, conversation.style and .memory, traces.source): pre-flight refuses every other value, so the word
+   * tells nothing a user could hide, and the cost layer and `gate --rerun` decide on it. */
+  recorded(value: unknown, ...path: string[]): unknown {
+    const written = this.written(...path);
+    return holdsRef(written) ? written : value;
+  }
+
+  /** The template, URL and method a record of a request shows, from the adapter's own text: `${NAME}`, never the
+   * variable's value. */
+  recordRequest(invocation: Dict, mode: unknown): void {
+    const body = this.written("invocation", "request_body");
+    this.recordTemplate = holdsRef(body) ? writtenTemplate(body as string) : this.requestTemplate;
+    [this.recordUrl, this.recordMethod] = [this.url, this.method];
+    if (!pyEq(mode, "http")) return;
+    const endpoint = pyStr(this.written("invocation", "endpoint"));
+    let [method, path] = split(endpoint, null, 1) as [string, string];
+    const resolved = split(pyStr(get(invocation, "endpoint")), null, 1) as [string, string];
+    // A value with a space in it splits elsewhere than the text does; the setting then stands for both parts.
+    if (path === undefined || filledIn(method) !== resolved[0]) [method, path] = [strip(endpoint), strip(endpoint)];
+    this.recordMethod = holdsRef(method) ? method : this.method;
+    this.recordUrl = rstrip(pyStr(this.written("invocation", "base_url")), "/") + path;
+  }
+
+  /** A reply's redirects as a record shows them. A followed URL is built on base_url, which stands as the adapter
+   * writes it; a variable's value elsewhere in one is put back as its ${REF}. */
+  recordedRedirects(redirects: unknown, minLen = 0): unknown {
+    if (!isList(redirects)) return redirects;
+    const written = this.written("invocation", "base_url");
+    const base = rstrip(pyStr(aget(orDict(get(this.adapter, "invocation")), "base_url")), "/");
+    const secrets = probeRedactions(sub(this.plan, "adapter") as Dict).filter(([value]) => cpLen(value) >= minLen);
+    return redirects.map((r) => {
+      const row = new PyDict<unknown>((r as unknown as Obj).entries());
+      if (pyEq(row.get("method"), this.method)) row.set("method", this.recordMethod);
+      const url = unquote(row.get("url") as string);
+      // A longer port or host that only begins like base_url's is another address.
+      const within = url.startsWith(base) && ["", "/", "?", "#"].includes(url.slice(base.length, base.length + 1));
+      row.set("url", scrub(holdsRef(written) && within
+        ? rstrip(pyStr(written), "/") + url.slice(base.length) : url, secrets));
+      return row;
+    });
+  }
+
+  /** The trace store's error `message` without what a ${REF} in traces.location filled in. */
+  storeWhy(message: string): string {
+    const declared = this.written("traces", "location");
+    return holdsRef(declared) ? this.hideLogin(withoutUrl(message, declared, aget(orDict(get(this.adapter, "traces")), "location"))) : message;
+  }
+
+  /** traces.tool_calls_path, as it is read. */
+  get toolCallsPath(): unknown {
+    return aget(orDict(get(this.adapter, "traces")), "tool_calls_path", "tool_calls");
+  }
+
   /** refusedRedirect. When a ${REF} is in base_url, its URL is shown only if it still starts with base_url as the
    * adapter writes it: any other can hold a part of the value. A host the adapter spells out is not hidden. */
   redirectNote(redirects: unknown, hidePath: boolean, shownMethod: string | null): string {
-    const note = unresolve(refusedRedirect(redirects, hidePath, shownMethod), this.sentRefs);
+    // A value under 4 characters would rewrite the message's own text (hideLogin).
+    const rows = this.recordedRedirects(redirects, PROBE_SCRUB_MIN_LEN);
+    const note = refusedRedirect(rows, hidePath, shownMethod);
     const written = this.written("invocation", "base_url");
     if (!holdsRef(written) || note.includes(` to ${rstrip(pyStr(written), "/")}`)) return note;
     const host = hostOf(aget(orDict(get(this.adapter, "invocation")), "base_url"));
     const spelled = namesHost(pyStr(written), host);
-    return unresolve(refusedRedirect(redirects, true, shownMethod, spelled ? null : host), this.sentRefs);
+    return refusedRedirect(rows, true, shownMethod, spelled ? null : host);
   }
 
   /** withoutUrl, for the failure of a call to the endpoint; null stays. */
@@ -2595,6 +2666,7 @@ export class Runner {
     const base = get(invocation, "base_url");
     if (!isStr(base) || !base) preflightFail("adapter.invocation.base_url is required for invocation.mode: http");
     // The URL is never quoted: it can hold a login. A scheme the adapter spells out is no ${REF}'s value.
+    refusePlaceholders("base_url", base, IN_THE_BODY);
     const written = pyStr(this.written("invocation", "base_url"));
     const holds = `it holds ${adapterEnvNames([written]).map((n) => `\${${n}}`).join(", ")}, whose value is not shown`;
     let scheme: string;
@@ -2615,6 +2687,10 @@ export class Runner {
     if (isStr(healthPath) && healthPath && !["/", "?"].includes(healthPath[0] as string)) {
       preflightFail(`adapter.invocation.health_check.path must start with "/", got ` +
         quoted(healthPath, this.written("invocation", "health_check", "path")));
+    }
+    if (isStr(healthPath)) {
+      refusePlaceholders("health_check.path", healthPath, "The health check is one request outside any case: write its " +
+        "path in full");
     }
     const [method, path] = parseEndpoint(invocation, this.written("invocation", "endpoint"));
     this.method = method;
@@ -2812,9 +2888,9 @@ export class Runner {
     const base = this.written("invocation", "base_url");
     const writtenMethod = holdsRef(written("method")) ? pyStr(written("method")) : null;
     const shownMethod = writtenMethod ?? method;
-    const shown = holdsRef(written("path"))
-      ? unresolve(rstrip(sub(inv, "base_url") as string, "/"), this.sentRefs) + pyStr(written("path"))
-      : unresolve(url, this.sentRefs);
+    const shown = isDict(declared)
+      ? rstrip(pyStr(base), "/") + pyStr(this.recorded(aget(declared, "path", "/"), "invocation", "health_check", "path"))
+      : pyStr(base);
     let result: Obj;
     try {
       const headers = staticHeaders(this.adapter);
@@ -2824,7 +2900,7 @@ export class Runner {
     } catch (e) {
       if (e instanceof TransportError) {
         const why = withoutUrl(e.message, [base, written("path")], url);
-        preflightFail(`health check ${shownMethod} ${shown} failed: ` + unresolve(this.hideLogin(why), this.sentRefs));
+        preflightFail(`health check ${shownMethod} ${shown} failed: ` + this.hideLogin(why));
       }
       // The exception can quote the login, or a part of a ${REF}'s value, escaped in ways hideLogin does not know, so
       // only its name is shown.
@@ -2885,13 +2961,15 @@ export class Runner {
     const correlation = aget(traces, "correlation");
     const convention = aget(traces, "convention");
     this.traceState.set("source", source);
-    this.traceState.set("correlation", correlation);
+    const [shownCorrelation, shownConvention] = [this.recorded(correlation, "traces", "correlation"),
+      this.recorded(convention, "traces", "convention")];
+    this.traceState.set("correlation", shownCorrelation);
 
     if (pyEq(source, RESPONSE_TRACE_SOURCE)) {
-      const path = aget(traces, "tool_calls_path", "tool_calls");
+      const path = this.toolCallsPath;
       if (!(isStr(path) && strip(path))) preflightFail("traces.tool_calls_path must be a dotted path (default: tool_calls)");
       this.traceState.set("collected", true);
-      this.traceState.set("tool_calls_path", path);
+      this.traceState.set("tool_calls_path", this.recorded(path, "traces", "tool_calls_path"));
       return;
     }
 
@@ -2910,7 +2988,8 @@ export class Runner {
     if (traceless) {
       this.traceState.set("collected", false);
       this.traceState.set("disabled_layers", [...TRACE_DEPENDENT_LAYERS]);
-      this.traceState.set("reason", Runner.tracelessReason(source, correlation, convention));
+      this.traceState.set("reason", Runner.tracelessReason(source, correlation, convention,
+        holdsRef(shownCorrelation) ? pyStr(shownCorrelation) : "none", shownConvention));
       return;
     }
 
@@ -2973,13 +3052,14 @@ export class Runner {
     this.traceState.set("location", shown);
   }
 
-  /** traceless_reason. */
-  static tracelessReason(source: unknown, correlation: unknown, convention: unknown): string {
+  /** traceless_reason. `shown…`: the two as a record shows them (recorded). */
+  static tracelessReason(source: unknown, correlation: unknown, convention: unknown, shownCorrelation = "none",
+    shownConvention: unknown = convention): string {
     if (inSeq(source, TRACELESS_TRACE_SOURCES) || !truthy(source)) return `traces.source: ${pyStr(source)}`;
     if (inSeq(correlation, [null, "none"])) {
-      return "traces.correlation: none -- heuristic matching forbidden (adapter hard rule 1)";
+      return `traces.correlation: ${shownCorrelation} -- heuristic matching forbidden (adapter hard rule 1)`;
     }
-    return `traces.convention: ${pyStr(convention)} ; only gen_ai spans are read (adapter hard rule 5)`;
+    return `traces.convention: ${pyStr(shownConvention)} ; only gen_ai spans are read (adapter hard rule 5)`;
   }
 
   /** safety_gates: SS4.5. Record what the environment forbids. */
@@ -3043,6 +3123,21 @@ export class Runner {
   }
 
   // -- SS10. manifest.yaml --
+  /** invocation.sse as the manifest shows it; its protocol is one of evalup's own words. */
+  recordedSse(): Dict | null {
+    if (this.sse === null) return null;
+    return new PyDict<unknown>(items(this.sse).map(([key, value]) =>
+      [key, key === "protocol" ? value : this.recorded(value, "invocation", "sse", key)])) as Dict;
+  }
+
+  /** The conversation block as the manifest shows it; its history takes no ${REF}. */
+  recordedConversation(): Obj | null {
+    if (this.conversation === null) return null;
+    const out = new PyDict<unknown>(this.conversation.entries());
+    out.set("session_from", this.recorded(out.get("session_from"), "invocation", "conversation", "session_from"));
+    return out;
+  }
+
   /** manifest: JSON bytes in a .yaml file (decision D1). */
   manifest(): Obj {
     const extra = orDict(get(this.plan, "manifest_extra"));
@@ -3055,7 +3150,7 @@ export class Runner {
       ["timeout_s", this.timeout()],
       ["timeout_enforced", true],
       ["response_format", truthy(this.sse) ? "sse" : "json"],
-      ["sse", this.sse],
+      ["sse", this.recordedSse()],
     ]);
     if (truthy(this.exec)) {
       const ex = this.exec as Obj;
@@ -3093,7 +3188,7 @@ export class Runner {
       ["identity_headers", new PyDict<unknown>([["names", pySorted([...this.secretNames])], ["source", "env"]])],
       ["invocation", inv],
       ["traces", traces],
-      ["conversation", this.conversation],
+      ["conversation", this.recordedConversation()],
       ["capability_matrix", sub(this.plan, "capability_matrix")],
       ["scoring", sub(this.plan, "scoring")],
       ["execution", this.execution],
@@ -3385,7 +3480,7 @@ export class Runner {
     try {
       spans = await jaegerFetch(location, traceId);
     } catch (e) {
-      if (e instanceof _jaeger.JaegerError) return [false, `cannot read trace store: ${e.message}`];
+      if (e instanceof _jaeger.JaegerError) return [false, `cannot read trace store: ${this.storeWhy(e.message)}`];
       throw e;
     }
     const count = _jaeger.spanCount(spans);
@@ -3396,7 +3491,7 @@ export class Runner {
     }
     if (!count) {
       return [false, `trace ${traceId} not in ${pyStr(shown)} after ${quiet ? "quiescence" : "max_wait_s"}` +
-        this.lastStoreError()];
+        this.lastStoreError((e) => this.storeWhy(e))];
     }
     this.noteStanding(traceId, shown);
     atomicWriteJson(osPath.join(caseDir, "trace.json"), wellFormed(_jaeger.tracesData(spans)));
@@ -3405,7 +3500,7 @@ export class Runner {
 
   /** trace_from_response: traces.source: response. */
   traceFromResponse(caseDir: string, traceId: unknown, body: unknown): [boolean, string | null] {
-    const [calls, reason] = responseToolCalls(body, this.traceState.get("tool_calls_path"));
+    const [calls, reason] = responseToolCalls(body, this.toolCallsPath, this.written("traces", "tool_calls_path"));
     if (reason) return [false, reason];
     const b = body as Dict;
     let usage: unknown = isDict(get(b, "usage")) ? get(b, "usage") : null;
@@ -3532,7 +3627,7 @@ export class Runner {
       } catch (e) {
         if (!(e instanceof TransportError)) throw e;
         result = null;
-        error = e.message;
+        error = this.withoutUrl(e.message) as string;
         crashed = crashed || e.kind === "connection";
         sent = false;
       }
@@ -3616,7 +3711,19 @@ export class Runner {
   sessionSource(): string {
     const source = sub(this.conversation, "session_from") as Dict;
     const kind = source.has("header") ? "header" : "body";
-    return `session_from.${kind} ${pyRepr(sub(source, kind))}`;
+    return `session_from.${kind} ${pyRepr(this.recorded(sub(source, kind), "invocation", "conversation", "session_from", kind))}`;
+  }
+
+  /** A record's headers, with a name identity_map took from a ${REF} as the adapter writes it. */
+  recordedHeaders(case_: Dict, headers: PyDict<unknown, PyKey>): PyDict<unknown, PyKey> {
+    const identity = get(case_, "identity");
+    const names = new PyDict<unknown, PyKey>();
+    for (const key of isDict(identity) ? keys(identity) : []) {
+      const written = this.written("invocation", "identity_map", key);
+      if (holdsRef(written)) names.set(aget(this.identityMap, key) as PyKey, written);
+    }
+    if (names.size === 0) return headers;
+    return new PyDict<unknown, PyKey>([...headers.entries()].map(([name, value]) => [(names.get(name) ?? name) as PyKey, value]));
   }
 
   /** request_record: a request.json, as sent or as it would have been. */
@@ -3629,9 +3736,10 @@ export class Runner {
       request.set("attempt", attempt);
     }
     request.set("persona", persona(case_));
-    request.set("headers_sent", redact(headers, secretNames === null ? this.secretNames : secretNames));
+    request.set("headers_sent",
+      this.recordedHeaders(case_, redact(headers, secretNames === null ? this.secretNames : secretNames)));
     request.set("url", this.recordUrl);
-    request.set("method", this.method);
+    request.set("method", this.recordMethod);
     request.set("body", renderTemplate(this.recordTemplate, vals));
     request.set("sent_at", sent ? utcNowStamp() : null);
     request.set("sent", sent);
@@ -3661,15 +3769,7 @@ export class Runner {
       response.set("trace_id", this.readTraceId(result));
       this.noteSnapshot(response, result);
       const redirects = get(result, "redirects");
-      if (isList(redirects)) {
-        // A followed URL is built on base_url, whose refs are resolved by now.
-        const secrets = probeRedactions(sub(this.plan, "adapter") as Dict);
-        response.set("redirects", redirects.map((r) => {
-          const row = new PyDict<unknown>((r as Obj).entries());
-          row.set("url", scrub(unquote(row.get("url") as string), secrets));
-          return row;
-        }));
-      }
+      if (isList(redirects)) response.set("redirects", this.recordedRedirects(redirects));
       const charset = get(result, "charset");
       if (isDict(charset)) {
         response.set("charset", charset);
@@ -3720,8 +3820,8 @@ export class Runner {
     const protocol = isDict(body) && isDict(get(body as Dict, "sse")) ? aget(orDict(this.sse), "protocol") : null;
     let jsonCalls: [JsonValue[] | null, string | null] | null = null;
     if (protocol === null && pyEq(sub(this.history, "tools"), _history.CARRIED)) {
-      const path = aget(orDict(get(this.adapter, "traces")), "tool_calls_path", "tool_calls");
-      jsonCalls = responseToolCalls(body, path);
+      const path = this.toolCallsPath;
+      jsonCalls = responseToolCalls(body, path, this.written("traces", "tool_calls_path"));
       if (jsonCalls[0] === null && isDict(body) && !streamGap(body) && dottedGet(body, path) === null) {
         jsonCalls = [[], null];
       }
@@ -3836,7 +3936,7 @@ export class Runner {
       } catch (e) {
         if (!(e instanceof TransportError)) throw e;
         out.set("retry", new PyDict<unknown>([
-          ["turn", index], ["request", request], ["result", null], ["error", e.message],
+          ["turn", index], ["request", request], ["result", null], ["error", this.withoutUrl(e.message)],
           ["crashed", e.kind === "connection"], ["five", null],
         ]));
         return out;
@@ -4546,7 +4646,7 @@ export class Runner {
       trajectoryGap = get(this.traceState, "reason", "no trace collected for this run");
     }
 
-    if (live("http")) layers.set("http", Runner.scoreHttp(expect, record));
+    if (live("http")) layers.set("http", Runner.scoreHttp(expect, record, this.refusedRedirectNote(record)));
 
     if (live("routing")) {
       layers.set("routing", await this.scoreRoutingRow(case_, record, traceCollected ? trajectoryPath : null, trajectoryGap));
@@ -4656,11 +4756,18 @@ export class Runner {
     return layers;
   }
 
+  /** What the http layer says of a reply's last redirect when it was not followed, or "". */
+  refusedRedirectNote(record: Obj): string {
+    const redirects = get(sub(record, "response") as Obj, "redirects");
+    const fromRef = holdsRef(this.written("invocation", "endpoint"));
+    return fromRef || holdsRef(this.written("invocation", "base_url"))
+      ? this.redirectNote(redirects, fromRef, fromRef ? "request" : null) : refusedRedirect(redirects);
+  }
+
   /** score_http: the one layer with no script: the runner compares (SS5). */
-  static scoreHttp(expect: unknown, record: Obj): Obj {
+  static scoreHttp(expect: unknown, record: Obj, redirected: string): Obj {
     const status = sub(sub(record, "response"), "status");
     const expected = aget(orDict(aget(expect, "http")), "status");
-    const redirected = refusedRedirect(get(sub(record, "response") as Obj, "redirects"));
     const why: [string, unknown][] = redirected ? [["reason", redirected]] : [];
     if (expected !== null) {
       return new PyDict<unknown>([["layer", "http"], ["verdict", pyEq(status, expected) ? PASS : FAIL],
@@ -4704,6 +4811,28 @@ export class Runner {
     return [null, null];
   }
 
+  /** `route`, which route_from_status gave for this reply, as a row records it: the adapter's text where a ${REF} is in
+   * it. A route the suite's own cases name stays: it is their text, and the routing report counts by it. */
+  recordedRoute(record: Obj, route: unknown): unknown {
+    const status = sub(sub(record, "response"), "status");
+    const map = this.written("invocation", "route_from_status");
+    if (!isDict(map) || !isStr(route)) return route;
+    const written = get(map as PyDict<unknown, PyKey>, pyStr(status), get(map as PyDict<unknown, PyKey>, status as PyKey));
+    return !holdsRef(written) || this.suiteRoutes().has(nfc(route)) ? route : written;
+  }
+
+  /** Every route label the plan's single-turn cases name. */
+  suiteRoutes(): Set<string> {
+    if (this.routesNamed === null) {
+      const named = (sub(this.plan, "cases") as Dict[]).flatMap((case_) => {
+        const expect = orDict(get(case_, "expect"));
+        return [aget(expect, "route"), ...pyIter(or(aget(expect, "route_acceptable"), []))];
+      });
+      this.routesNamed = new Set(named.filter((label) => isStr(label)).map((label) => nfc(label)));
+    }
+    return this.routesNamed;
+  }
+
   /** score_routing_row: the per-case routing row plus the verdict derived from it (SS5.2). */
   async scoreRoutingRow(case_: Dict, record: Obj, trajectoryPath: string | null, gap: unknown): Promise<Obj> {
     const expect = orDict(get(case_, "expect"));
@@ -4721,7 +4850,8 @@ export class Runner {
     }
     const clarified = truthy(clarifyField) ? truthy(dottedGet(sub(sub(record, "response"), "body"), clarifyField)) : false;
     const row = new PyDict<unknown>([
-      ["case_id", sub(case_, "id")], ["expected", aget(expect, "route")], ["observed", observed],
+      ["case_id", sub(case_, "id")], ["expected", aget(expect, "route")],
+      ["observed", source === "status" ? this.recordedRoute(record, observed) : observed],
       ["acceptable", aget(expect, "route_acceptable")], ["clarify_ok", clarifyOk], ["clarified", clarified],
     ]);
     if (row.get("expected") === null) {
@@ -4780,7 +4910,8 @@ export class Runner {
       } catch (e) {
         if (e instanceof re.PyReError) {
           return new PyDict<unknown>([["missing", true],
-            ["reason", `invocation.result_pattern is not a valid regex: ${e.message}`]]);
+            ["reason", "invocation.result_pattern is not a valid regex" + (holdsRef(this.written("invocation", "result_pattern"))
+              ? " after its environment variables are filled in (their values are not shown)" : `: ${e.message}`)]]);
         }
         if (e instanceof re.RegexTimeout) {
           return new PyDict<unknown>([["missing", true],
@@ -6772,18 +6903,15 @@ export async function probeSend(adapter: Dict, adapterPath: string, message: str
   if (pyEq(sub(runner.traceState, "source"), RESPONSE_TRACE_SOURCE)) {
     traces.set("tool_calls_path", sub(runner.traceState, "tool_calls_path"));
     if (sub(response, "error") === null) {
-      [toolCalls, toolCallsError] = responseToolCalls(sub(response, "body"), sub(runner.traceState, "tool_calls_path"),
+      [toolCalls, toolCallsError] = responseToolCalls(sub(response, "body"), runner.toolCallsPath,
         runner.written("traces", "tool_calls_path"));
     }
   } else {
     traces.set("note", "tool calls are read from a response only with traces.source: response; a trace store is " +
       "not read by the probe");
   }
-  const fromRef = holdsRef(runner.written("invocation", "endpoint"));
-  const redirected = runner.redirectNote(get(response, "redirects"), fromRef, fromRef ? "request" : null);
-  const shownResponse = new PyDict<unknown>([...response]);
-  shownResponse.set("error", runner.withoutUrl(sub(response, "error")));
-  const problems = probeProblems(shownResponse, toolCallsError, runner.sse, redirected);
+  const redirected = runner.refusedRedirectNote(record);
+  const problems = probeProblems(response, toolCallsError, runner.sse, redirected);
   if (historyCheck !== null && problems.length === 0 && !appAnswered4xx(response) && !truthy(historyCheck.get("ok"))) {
     problems.push("history check: " + pyStr(sub(historyCheck, "reason")));
   }
@@ -6831,21 +6959,21 @@ export const PROBE_ATTRIBUTE_KEYS_MAX = 40;
 export async function probeJaegerTrace(runner: Runner, traceId: unknown): Promise<Obj> {
   const location = aget(orDict(get(runner.adapter, "traces")), "location");
   const declared = aget(orDict(aget(orDict(get(runner.plan, "adapter")), "traces")), "location");
-  const shown = isStr(declared) ? declared : location;
+  const shown = isStr(declared) || holdsRef(declared) ? declared : location;
   const problem = _jaeger.locationError(location);
   if (problem) return new PyDict<unknown>([["found", false], ["reason", `location ${pyRepr(shown)} ${problem}`]]);
   if (!truthy(traceId)) return new PyDict<unknown>([["found", false], ["reason", "no trace id on the response to read"]]);
   const tid = traceId as string;
   if (!(await runner.waitForTrace(location as string, tid))) {
     return new PyDict<unknown>([["found", false], ["reason", `trace ${tid} not in ${pyStr(shown)} within max_wait_s ` +
-      `(${pyStr(runner.maxWaitS())} s)${runner.lastStoreError()}`]]);
+      `(${pyStr(runner.maxWaitS())} s)${runner.lastStoreError((e) => runner.storeWhy(e))}`]]);
   }
   let resourceSpans: JsonValue[];
   try {
     resourceSpans = await jaegerFetch(location as string, tid);
   } catch (e) {
     if (e instanceof _jaeger.JaegerError) {
-      return new PyDict<unknown>([["found", false], ["reason", `cannot read trace store: ${e.message}`]]);
+      return new PyDict<unknown>([["found", false], ["reason", `cannot read trace store: ${runner.storeWhy(e.message)}`]]);
     }
     throw e;
   }
@@ -6905,7 +7033,7 @@ export async function probeHistory(runner: Runner, message: string): Promise<[Ob
     } catch (e) {
       if (!(e instanceof TransportError)) throw e;
       result = null;
-      error = e.message;
+      error = runner.withoutUrl(e.message) as string;
       crashed = e.kind === "connection";
     }
     const response = runner.responseRecord(case_, 1, result, error, crashed, 1, index);
@@ -6928,7 +7056,7 @@ export async function probeHistory(runner: Runner, message: string): Promise<[Ob
           "(docs/client-history.md SS11)");
       }
       if (error !== null) {
-        check.set("reason", `turn 2, carrying turn 1's reply, got no usable response: ${pyStr(runner.withoutUrl(error))}`);
+        check.set("reason", `turn 2, carrying turn 1's reply, got no usable response: ${error}`);
       } else if (!(!pyLess(response.get("status"), 200) && pyLess(response.get("status"), 300))) {
         check.set("reason", `turn 2, carrying turn 1's reply, got HTTP ${pyStr(response.get("status"))}: the app ` +
           "refused the history the adapter built. Check conversation.history's templates (roles, ids, the text " +
@@ -6972,7 +7100,8 @@ export function probeTurn2ToolCalls(runner: Runner, response: Obj): Obj {
   if (sub(response, "error") !== null) {
     return new PyDict<unknown>([["tool_call_names", null], ["tool_calls_note", "turn 2 got no usable response"]]);
   }
-  const [calls, why] = responseToolCalls(sub(response, "body"), sub(runner.traceState, "tool_calls_path"));
+  const [calls, why] = responseToolCalls(sub(response, "body"), runner.toolCallsPath,
+    runner.written("traces", "tool_calls_path"));
   if (calls === null) return new PyDict<unknown>([["tool_call_names", null], ["tool_calls_note", why]]);
   return new PyDict<unknown>([["tool_call_names", calls.map((call) => get(call as Dict, "name"))]]);
 }

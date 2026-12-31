@@ -902,7 +902,7 @@ export async function sendTurn(runner: runCases.Runner, state: Obj, case_: Obj, 
       result = await runner.sendOne(body, headers);
     } catch (e) {
       if (!(e instanceof runCases.TransportError)) throw e;
-      error = e.message;
+      error = runner.withoutUrl(e.message) as string;
     } finally {
       ledger.add(["finished", float(time.time())], ["conversation", sub(transcript, "dir_name")], ["turn", index]);
     }

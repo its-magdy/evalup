@@ -297,6 +297,24 @@ describe("TestJaegerRun", () => {
   });
 });
 
+describe("a store named by a ${NAME}", () => {
+  const jc = jaegerCase();
+  const fx = jc.fx;
+
+  test("an error it gives mid-run is recorded without what the variable holds", async () => {
+    const host = jc.jaeger.url.replace("http://", "");
+    const jaeger = jc.jaeger;
+    // Up for pre-flight's join, then failing with a text that quotes the address.
+    jaeger.responder = (path, body, headers) => (jc.sent.length === 0 ? jaeger.respond(path, body, headers)
+      : [200, pd({ error: { httpCode: 500, message: `dial http://${host}/ failed` } }), {}]);
+    const [rc, , proc] = await fx.invoke(jc.jaegerPlan({ k: 1, maxWaitS: 1, location: "http://${JAEGER_AT}" }), { env: { JAEGER_AT: host } });
+    assertEqual(rc, 0, proc.stdout + proc.stderr);
+    const trace = getIn(fx.read("cases", "c-0001", "verdict.json"), "trace", "reason") as string;
+    expect(trace).toBe("cannot read trace store: query service error (its text quotes the URL, which is not shown)");
+    expect(dumps(fx.read("cases", "c-0001", "verdict.json")) + dumps(fx.read("manifest.yaml")) + proc.stdout + proc.stderr).not.toContain(host);
+  });
+});
+
 describe("TestJaegerWait", () => {
   // The quiescence wait against a store that is not settled yet.
   const jc = jaegerCase();

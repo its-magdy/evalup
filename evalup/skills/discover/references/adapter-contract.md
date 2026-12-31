@@ -51,7 +51,8 @@ invocation:
   # TEMPLATES the runner substitutes into, not examples: it never guesses a
   # request shape or hunts a response for an answer-looking string.
   endpoint: "POST /api/chat/ask"          # <METHOD> /<path>, appended to base_url;
-                                          #   a request placeholder here is refused
+                                          #   a request placeholder here, in base_url or
+                                          #   in health_check.path is refused
   request_body: '{"sessionId": "<uuid>", "message": "<user turn>"}'
   response_body: '{"message": "<answer>"}'
   # Request placeholders: <user turn> (the case's one user message, or the

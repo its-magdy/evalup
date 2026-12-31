@@ -206,11 +206,12 @@ never written into the plan.
   env ref, or whose name appears in the adapter's auth block. Non-secret headers
   (`Content-Type`, an `invocation.headers` value written literally) are
   recorded literally.
-- The same holds for what is sent **verbatim**: an env ref inside
-  `request_body`, `base_url` or `endpoint` is resolved for the wire and put back
-  as `${NAME}` in the record — `request.json`'s `body` and `url`, the manifest's
-  `invocation.url`, and `--dry-run`'s output. The reference is restored in the
-  *template*, before the case's placeholders are rendered.
+- Every other setting is recorded as `adapter.yaml` writes it, `${NAME}`
+  included; requests, checks and scorers use its value. A body is recorded as
+  its template: a number written `${N}` is `"${N}"`. A setting that takes only
+  evalup's own words (`mode`, `response_format`, `sse.protocol`,
+  `conversation.style`/`memory`, `traces.source`) is recorded as the word in
+  force.
 
 ---
 
