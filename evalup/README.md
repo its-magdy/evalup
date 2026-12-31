@@ -436,7 +436,9 @@ on a layer the case never failed there), and on a gating case that passed
 every trial there and now has no pass or fail. It lists
 the cases that were flaky or already failing there without gating on them,
 and the cases edited since the baseline without a `dataset_version` bump: a
-weakened expectation passes, so read that list. A flaky case that fails more
+weakened expectation passes, so read that list. After a bump it compares the
+cases that did not change, closes on a new or changed one that fails, and
+counts and names those that pass. A flaky case that fails more
 of its trials now than chance explains closes too, and baseline cases the
 run lacks are listed.
 A case fails when one of its k trials does, so answers that vary a little
@@ -504,8 +506,9 @@ run makes no extra call. Set `"false"` to let the first run decide; an
 with a notice. A relative gate needs the pinned run on the runner, so commit
 `reports/baseline.json` **and** the run directory it names (`pin_baseline.ts`
 writes the pointer). Without one, every gating failure closes (a notice
-says so). A baseline of another dataset or scoring version is exit 2:
-re-pin after bumping either. Under `data.may_contain_pii`, `reports/*/cases/`
+says so). A baseline of another scoring version is exit 2: re-pin
+after bumping it. One of another `dataset_version` still checks the unchanged
+cases; re-pin so that the new and changed ones have a baseline too. Under `data.may_contain_pii`, `reports/*/cases/`
 is git-ignored, so a committed baseline cannot verify: set
 `EVALUP_BASELINE: off`.
 

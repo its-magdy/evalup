@@ -85,7 +85,7 @@ clearest failures into cases (origin `real-trace:<id>`, expectation = what
 SHOULD have happened, `review.status: pending`, `gating: false` until a human
 accepts it) — which is `generate`'s "real seeds first" done literally.
 Bump `dataset_version` in `dataset.yaml` when you promote; the pinned
-baseline then stops being comparable (run/SKILL.md §4): say so, and re-pin
+baseline then covers only the unchanged cases (run/SKILL.md §4): say so, and re-pin
 after (`pin_baseline.ts`, never by hand). This is not `--mine`: that queries a live trace
 backend (the adapter's `traces` config) holding real traffic; this reads
 files the user already has.

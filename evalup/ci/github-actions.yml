@@ -180,7 +180,8 @@ jobs:
             --out "$run_dir"
 
       # 0 open, 1 closed (every reason listed), 2 bad input -- a baseline
-      # whose run directory is missing, or not comparable to this run.
+      # whose run directory is missing, or not comparable to this run. With
+      # another dataset_version the unchanged cases are still compared.
       # With EVALUP_RERUN the gate may be asked twice: the first answer stays
       # in the log and the job summary, and a failure the re-run excuses is
       # still counted and named in the second.

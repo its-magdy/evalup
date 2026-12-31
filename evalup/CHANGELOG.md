@@ -387,6 +387,30 @@ says when a release bumps it.
 
 ### Fixed
 
+- **A PR that adds or edits a case keeps its regression check** (#372). The
+  bump of `dataset_version` that the rules ask for made `gate --baseline` and
+  `run-cases --baseline-verdicts` refuse the baseline (exit 2), so no case was
+  checked until a new one was pinned. Both now compare the cases that did not
+  change and name the rest. No verdict changes, `scoring_version` does not
+  move, and a baseline of the same `dataset_version` gates exactly as before.
+  - **Unchanged** means the same `content_sha256` in both manifests and nothing
+    that scores the case another way: a loop limit, tolerance or id pattern
+    changed, or a layer switched off, makes the cases it touches changed ones.
+    An edit to a business rule or rubric is not seen, and no verdict here
+    rests on one; the gate says so when a compared case names one.
+  - **In the gate**, a new or changed gating case that fails closes, even if it
+    failed in the baseline. One that passes does not close; it is counted on the
+    first line and named, since it may have been weakened. A removed or renamed
+    case is named, those that failed there first.
+  - **Still exit 2:** no gating case left to compare, a baseline or run with no
+    `content_sha256`, another scoring version, a holdout run.
+  - **`comparison.json`** pairs the unchanged cases alone, so its rates and
+    `keep` are theirs, and lists the others under `across_versions`. The gate's
+    `--json` has `baseline.across_versions`. Neither key is there when the
+    versions are the same.
+  - A case moved into the sealed holdout since the baseline is counted and never
+    named: `make-plan` lists the sealed cases by the hash of their id
+    (`sealed_case_id_sha256`), which the manifest records.
 - **CI no longer fails an unchanged app whose answers vary a little** (#307).
   One failed trial in k is a failed case, so 40 cases at k = 3 and a 1%
   chance per trial closed about 70% of runs with nothing changed. No verdict
@@ -638,8 +662,8 @@ says when a release bumps it.
   baseline's, counts them on the verdict line, and names the cases the
   baseline does not have. It never closes on one: a hash shows an edit, not
   whether it weakened the case. Edited `notes` or `review` and reordered keys
-  or cases are not listed. No exit code changes, and a `dataset_version` that
-  differs is still refused (exit 2).
+  or cases are not listed. No exit code changes. For a `dataset_version` that
+  differs, see #372 above.
   - `manifest.yaml` records a `content_sha256` per case. A baseline made by
     0.6.0 or older has none and still works: an edited case there is listed as
     one that "may have changed", since the edit may be to a note. Re-pin to

@@ -208,15 +208,16 @@ failed.
   `reports/` entry by mtime, nor prune `reports/` by age without reading it.
   Pass `reports/<its run_id>/verdicts_for_stats.jsonl` to
   `--baseline-verdicts` and its `k` to `--k`; the runner refuses a pair whose
-  dataset version, scoring version or `k` differ, before any spend.
+  scoring version or `k` differ, before any spend. With another
+  `dataset_version` it pairs only unchanged cases
+  (quote `across_versions`).
 - **Pin only with `evalup pin-baseline reports/<run-id>`**:
   it refuses (exit 2) a `running`, incomplete, non-`regression` or ungated
   run. Quote its `notes`. First run (no pointer): run without `--baseline-verdicts`,
   pin, print "baseline established (run <id>); future runs diff against
   this." No selected case `accepted` (a first session's smoke): "not pinned:
   labels unreviewed; a `regression` run after the review pins the baseline."
-- **After a `dataset_version` bump**, pin a `regression` run made without
-  `--baseline-verdicts`. **A red run** may be pinned if the user chooses; say
+- **After a `dataset_version` bump**, pin a `regression` run. **A red run** may be pinned if the user chooses; say
   the baseline is red. **k carries over**: after a `--k 1` pin every diff
   runs `--k 1` until a k=3 run is pinned. Details:
   `${CLAUDE_PLUGIN_ROOT}/skills/generate/references/label-lifecycle.md`.

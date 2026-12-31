@@ -14,13 +14,20 @@ session (a relay, headless) or canaries are to be chosen. Review *before* accept
   `content_sha256` beside it leaves those two out: exactly the fields the
   bump rule below exempts.
 - **`dataset_version`** is the integer in `datasets/dataset.yaml`. No script
-  derives it from the hashes: `make_plan.ts` copies it into the plan, and
-  the baseline diff refuses a pair whose two values differ. It never refuses
-  on a hash.
-- **`gate.ts --baseline`** lists each case whose `content_sha256` is not the
-  baseline's: an edit made without the bump. It never closes on one, so a
-  weakened case that passes is named, not blocked: read the list. Against a
-  baseline without that hash it says "may have changed".
+  derives it from the hashes: `make_plan.ts` copies it into the plan.
+- **When the baseline has another `dataset_version`**, `gate.ts --baseline`
+  and `run-cases --baseline-verdicts` compare only the cases whose
+  `content_sha256` is the baseline's and that are scored the same way (the
+  same loop limits, tolerance and layers). They name the rest: new, changed, or
+  gone. In the gate, a new or changed gating case that fails closes; one that
+  passes is counted on the first line, so read its edit. Both refuse (exit 2)
+  a baseline with no `content_sha256`, and a run in which nothing can be compared.
+- **With one `dataset_version`**, `gate.ts --baseline` lists each case whose
+  `content_sha256` is not the baseline's: an edit made without the bump. It
+  never closes on one, and the case's old trials still count: another reason
+  to bump. Against a baseline without that hash it says "may have changed".
+- **No hash covers a business rule's or a rubric's text.** The runner scores
+  neither, so no gate verdict rests on one. After editing either, read the diff.
 - **`run_history.ts`** reads `sha256`: the same case id with a different hash
   inside one `dataset_version` is reported as `content_changed_at`.
 
@@ -65,8 +72,9 @@ of a session and say what waits. The arbiter is the owner. Never apply a
    `notes`: `2026-11-20: label fixed (<what>), approved by <owner>`.
 3. Bump `dataset_version`, set the entry to `applied` with `applied_in`, then
    convert and validate (run §1).
-4. The pinned baseline is now on the old version and no diff will pair with
-   it. Re-pin (below), and say so.
+4. The pinned baseline is now on the old version: a diff still checks the
+   cases that did not change, and no longer this one. Re-pin (below) to check
+   them all, and say so.
 
 Several fixes from one review sitting go in **one** bump, not one each.
 
@@ -251,8 +259,10 @@ its `notes`. It cannot see `dataset.yaml`: pin a run made on the current
 `dataset_version`.
 
 - **After a bump**, of `dataset_version` or of evalup's scoring version (the
-  CHANGELOG says when an upgrade bumps it): run `regression` *without* `--baseline-verdicts` (a diff
-  across versions is refused), then pin that run. It replaces the old pointer,
+  CHANGELOG says when an upgrade bumps it): run `regression`, then pin that
+  run. Until then the new and changed cases have no baseline, and after a
+  scoring bump no case has (that pair is refused: run without
+  `--baseline-verdicts`). The pin replaces the old pointer,
   and the script names the one it replaced.
 - **A red run** (gate closed) can be pinned: a diff measures change, not
   health. Pin it when the user chooses to, and say the baseline is red. The

@@ -154,7 +154,7 @@ keys are a hard error (exit 2).
   },
 
   "manifest_extra": {
-    // values the runner cannot compute; these seven keys are copied into manifest.yaml
+    // values the runner cannot compute; these keys and `sealed_case_id_sha256` are copied into manifest.yaml
     // (environment_kind comes from adapter environment.kind); any other is dropped
     "dataset_version": 1,
     "app": {"name": "...", "repo": "...", "git_sha": "dccea614", "git_tree": "dirty",
@@ -668,14 +668,15 @@ no noise floor (`noise_floor_applied: false`): the optimizer's holdout call is
 a separate `stats.ts --noise-floor` run.
 
 **The version and `k` checks run at plan validation, before any spend.**
-They read the baseline's own `manifest.yaml` **beside** the verdicts file it
-names; a baseline without one is exit 2.
+They read `manifest.yaml` **beside** the verdicts file; a baseline without one is exit 2.
 
-The runner refuses the comparison (exit 2) when the `dataset_version` (two
-holdout runs: the sealed cases) or the scoring version differs, or when the two runs used a different `k`. It also
-refuses a pair where exactly one side selected the `holdout` split (a
-baseline manifest without `selecting_split` is not judged): the pair would
-have zero common case ids.
+The runner refuses the comparison (exit 2) when the scoring version or `k`
+differs, or exactly one side selected the `holdout` split (a
+baseline manifest without `selecting_split` is not judged).
+Two holdout runs need the same sealed cases, whatever the `dataset_version`.
+Otherwise, with another `dataset_version` it pairs only cases of equal
+`content_sha256` scored the same way, the rest under
+`across_versions`; exit 2 if none, or a holdout run.
 
 The version key is `scoring_version` (`_common.SCORING_VERSION`, #38), bumped
 only when a verdict's meaning changes (4 after 0.6.0); `harness_version` is the plugin's

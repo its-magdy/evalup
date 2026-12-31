@@ -233,10 +233,11 @@ either side misses more than 10%, because
 crashed cases are filtered upstream as infra and would otherwise silently
 leave the comparison to be measured on the survivors. A keep must also hold with
 every case the baseline passed and the candidate lost counted as broken;
-if it does not, the result is "no evidence". Comparability requires the same dataset version (for two holdout runs, the
-same sealed cases) AND the same scoring version — a scorer change alters what a number means just
-like a dataset change does, so a scoring-version bump means pinning a fresh
-baseline. A plugin release that changes no verdict does not bump it, so it
+if it does not, the result is "no evidence". Comparability requires the same scoring version
+and, per case, the same content: a scorer change alters what a number means just
+like an edited case does, so a scoring-version bump means pinning a fresh
+baseline, and across two dataset versions only the unchanged cases are compared (two holdout runs: only the
+same sealed cases, whole). A plugin release that changes no verdict does not bump it, so it
 leaves every baseline comparable. pass^k (all k repeats succeed) is the reliability
 number — single-run pass rates hide flakiness. Repeated holdout looks are
 counted: the runner refuses a sixth, and only a seal with a third of its cases
