@@ -7,12 +7,11 @@
 import { createHash } from "node:crypto";
 import { closeSync, constants as fsConstants, openSync, readdirSync } from "node:fs";
 
-import { conversationTurns, loadText, osErrorStr, osPath, runManifest } from "./_common.ts";
+import { SCHEMA_KEYWORDS, conversationTurns, loadText, osErrorStr, osPath, runManifest } from "./_common.ts";
 import { FlockError, LOCK_EX, flock, lockLibc } from "./_flock.ts";
 import { type JsonValue, PyDict, PyValueError, dumps, get, isDict, isFloat, isNumber, loads, pyEq, truthy } from "./_pyjson.ts";
 import { toNumber } from "./_pynum.ts";
 import { compareCodePoints, pyStr, splitlines, strip, utf8Encode } from "./_pystr.ts";
-import { SUPPORTED_KEYWORDS } from "./score_answer.ts";
 
 type Dict = PyDict<unknown>;
 
@@ -102,7 +101,7 @@ function scoredSchema(schema: unknown): unknown {
     if (key === "properties" && isDict(value)) {
       out.set(key, new PyDict<unknown>([...(value as Dict).entries()].map(([name, sub]) => [name, scoredSchema(sub)])));
     } else if (key === "items") out.set(key, scoredSchema(value));
-    else if (SUPPORTED_KEYWORDS.has(key)) out.set(key, value);
+    else if (SCHEMA_KEYWORDS.has(key)) out.set(key, value);
   }
   anyOrder(out, true, "required");
   return out;

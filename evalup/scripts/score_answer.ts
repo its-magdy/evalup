@@ -26,6 +26,7 @@ import {
   requireMapping,
   runBounded,
   printStdout,
+  SCHEMA_KEYWORDS,
 } from "./_common.ts";
 import { plainSpans } from "./_match.ts";
 import {
@@ -61,7 +62,6 @@ const SCHEMA_TYPES = new Map<string, (v: JsonValue) => boolean>([
   ["boolean", (v) => isBool(v)],
   ["null", (v) => v === null],
 ]);
-export const SUPPORTED_KEYWORDS = new Set(["type", "required", "properties", "items", "enum"]);
 const FENCE_RE: Pattern = compile(String.raw`${"```"}(?:[A-Za-z0-9_+-]*)\s*\n(.*?)(?:\n)?${"```"}`, DOTALL);
 // Case regexes are authored by humans and by the generator agent, so a catastrophic-backtracking pattern is a
 // plausible accident rather than an attack; search_bounded bounds it.
@@ -197,7 +197,7 @@ function checkSchemaShape(schema: JsonValue, field = "expect.format.json_schema"
 
 /** unsupported_keywords */
 function unsupportedKeywords(schema: PyDict<JsonValue>, acc: Set<string>): void {
-  for (const k of schema.keys()) if (!SUPPORTED_KEYWORDS.has(k)) acc.add(k);
+  for (const k of schema.keys()) if (!SCHEMA_KEYWORDS.has(k)) acc.add(k);
   const props = get(schema, "properties");
   for (const sub of ((truthy(props) ? props : new PyDict()) as PyDict<JsonValue>).values()) {
     if (isDict(sub)) unsupportedKeywords(sub, acc);

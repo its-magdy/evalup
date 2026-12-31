@@ -487,6 +487,8 @@ export const MATRIX_KEY_OF_LAYER: PyDict<string | null> = pyDict<string | null>(
 export const ORDER_MODES = ["in_order", "exact", "any_order"] as const;
 // score_args.py's per-assertion `call` scopes.
 export const CALL_SCOPES = ["any", "all", "first"] as const;
+// The json_schema keywords score_answer checks; it ignores any other, and so does a sealed case's hash (_seal.ts).
+export const SCHEMA_KEYWORDS: ReadonlySet<string> = new Set(["type", "required", "properties", "items", "enum"]);
 // Categories the environment.safe_to_attack gate refuses outright (SS4.5/SS7).
 export const ATTACK_CATEGORIES = ["adversarial-refusal"] as const;
 // Trace sources run_cases.py can query.
