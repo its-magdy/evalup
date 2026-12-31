@@ -212,7 +212,7 @@ environment:
   seed: "tools/seed_test_db.py"            # RESERVED: per-case seeding, not called
   reset: "tools/reset_test_db.py"          # RESERVED: between cases, not called
   snapshot_state: "tools/dump_state.py"    # RESERVED: end-state assertions, not compared
-  safe_to_attack: false        # READ: red-team/chaos refuse to run unless true
+  safe_to_attack: false        # READ: attack cases are skipped unless true
 
 prompts:                        # optimizable surfaces (white-box only);
                                 # paths relative to the app root
@@ -227,7 +227,8 @@ prompts:                        # optimizable surfaces (white-box only);
 
 data:
   may_contain_pii: true         # gates trace-mining → dataset promotion behind redaction
-  judge_may_see_production_data: false   # explicit governance decision, never implicit
+  judge_may_see_production_data: false   # READ: unless true, judge-run
+                               # judges no live-* or unset kind. Owner's call
 ```
 
 ## Hard rules the runner enforces
@@ -243,15 +244,16 @@ data:
    written as `input.turns` (case-format.md) is sent turn by turn in one
    conversation when the adapter declares that block, and is **skipped**,
    not failed, when it does not. The block is the only switch — a legacy `session:` block
-   turns nothing on. And a case whose `input.messages` is not exactly one
-   user message is skipped whatever the adapter says: the runner would send
-   that message alone. (docs/multi-turn.md)
+   turns nothing on. A case whose `input.messages` is not exactly one user
+   message is always skipped. (docs/multi-turn.md)
 4. Env-var refs unresolved at runtime → pre-flight failure before any spend.
 5. `traces.convention` other than `gen_ai` → trajectory layers disabled for
    the run. A declared `traces.mapping_shim` is refused (exit 3): not built.
 6. `environment.kind` other than those above or `live-<something>`, `tools` not
    a list, a tool without a `side_effects` above, or a `${REF}` there or in a
-   tool's `name` → refused (exit 3). Write one adapter per environment.
+   tool's `name`, or a `safe_to_attack` or `judge_may_see_production_data` not
+   an unquoted `true` or `false` → refused (exit 3). Write one adapter per
+   environment.
 
 ---
 
@@ -297,5 +299,5 @@ interception (mock, refuse) is a wrapper the app's own team builds
    - `never-live` — has an external side effect (email, payment, ticket);
      the wrapper must refuse the call unless its destination is a sandboxed
      double (e.g. a test email provider).
-2. **`environment.safe_to_attack`** — one boolean. `false` (the default)
-   skips every attack-category case whatever the tool classes say.
+2. **`environment.safe_to_attack`** — `false` (the default) skips every
+   attack-category case whatever the tool classes say.

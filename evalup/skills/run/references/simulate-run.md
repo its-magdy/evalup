@@ -25,7 +25,9 @@ only as an accepted replay. Never compare two runs' simulated sections.
    (`facts_empty`, `single_ending`, `value_without_facts`: hints, never a
    refusal; quote them to the user) and the estimate: app calls, simulator
    and judge launches, and the main session's loop. Its tokens are
-   undercounts (#191). State it and ask before any spend, as run §2 does;
+   undercounts (#191). `judge_refused` in it means no judge may read this
+   run (judge-pass.md, "Refused"): say so, and that no flag can come of it.
+   State it and ask before any spend, as run §2 does;
    on an app whose spend needs the owner's approval, never start without it.
 2. **Converse.** For each scenario, the loop of
    `${CLAUDE_PLUGIN_ROOT}/skills/generate/references/simulate.md` §2,

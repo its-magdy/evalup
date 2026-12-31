@@ -238,8 +238,9 @@ Run them anyway: CI checks only what a PR has pushed.
   goes, belongs in `_trust.reach`; that is also why a plan's
   `paths.scripts_dir` must be the runner's own directory.
   The line always says `environment.kind` and the never-live tools, or that
-  there are none (#398): were they said only when present, an approval given
-  without them would still match once they were removed. `; state <dir>`
+  there are none (#398), and what `safe_to_attack` and
+  `judge_may_see_production_data` allow (#406, #316): were they said only when
+  present, an approval given without them would still match once they changed. `; state <dir>`
   stays its last part, since `find-state` reads it back from the end.
   `make-plan` starts git only for an approved adapter, since a repository's
   own config names commands git runs. `tests-ts/trust.test.ts` holds all of it.

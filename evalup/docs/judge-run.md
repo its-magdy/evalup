@@ -296,6 +296,19 @@ The pass runs **after** the run, in the run skill, in the same turn (headless
 one-turn, §10). One new CLI, `scripts/judge_run.ts`, dependency-free, does every
 deterministic step; the skill does only the launches.
 
+**Production data first** (#316). The manifest's `environment_kind` says
+whose answers these are: under anything but `mocked` or `seeded-staging`,
+missing included, `plan` (`--resume` and `--restart` too) and `record` exit 2
+and write nothing unless the manifest has
+`judge_may_see_production_data: true`. The runner copies that from
+`adapter.yaml`'s `data.judge_may_see_production_data`; a run by an evalup from
+before it was recorded is refused. The run's scores stand, and replies already
+recorded still merge. **What this does not cover:** a judge started without
+`judge-run` (`/evalup:analyze --label` is told the same rule, no script
+checks it), the simulated user, the trace-analyzer, anyone reading the run's
+files, and real data copied into a `seeded-staging` app, which evalup cannot
+see.
+
 1. **`judge_run.ts plan reports/<run-id> --rubrics <state>/rubrics`**
    selects the cases, snapshots each rubric (id, version, sha256 of the
    file bytes), checks the self-test blocks, prints the estimate (§11) and
@@ -872,6 +885,9 @@ the entries `simulations-measured.json` holds, all measured under version
 - **Where.** `<run>/simulations/judge/`, never `<run>/judge/`. `plan`
   refuses a run `sim-run begin --experimental-simulate` did not open.
   `--rubrics` defaults to the plugin's `rubrics/goal-reached/v4`.
+- **Production data.** §5's rule, on the run and on each conversation:
+  `converse` names its own adapter, so each transcript records the two values
+  of the adapter that sent it, and one from before that is refused.
 - **Selection.** Every packet, with no layer rows to read and no answer
   check: a text-less approval interrupt is judged too (rubric v4, like v2 and v3, reads its
   pending action). `--include-failed` is refused.

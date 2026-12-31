@@ -216,13 +216,16 @@ an app you approved does not ask again. What still asks: writing `.evalup/`,
 editing a prompt, and approving an adapter.
 
 **Approving an adapter.** `adapter.yaml` decides which command evalup starts
-or which URLs it calls, which environment variables go along, and whether
-`never-live` tools are protected. A cloned
+or which URLs it calls, which environment variables go along, whether
+`never-live` tools are protected, whether attack cases are sent
+(`environment.safe_to_attack`) and whether a judge may read production answers
+(`data.judge_may_see_production_data`). A cloned
 project can bring its own, so evalup runs or sends nothing until you approve
 that on this machine, once per project, and again whenever the command, the
-URLs, the variables, `environment.kind` or the list of `never-live` tools
-change. The text you approve always names that kind and those tools, or says
-there are none; a `${VAR}` in it is shown as written, not looked up. To
+URLs, the variables, `environment.kind`, the list of `never-live` tools or
+either of those two settings changes. The text you approve always names that
+kind and those tools, or says there are none, and says what each setting
+allows; a `${VAR}` in it is shown as written, not looked up. To
 approve:
 
 - In Claude Code, Claude runs `evalup-trust <adapter.yaml> '<what it does>'`
@@ -418,7 +421,8 @@ bin/evalup gate your-app/.evalup/reports --latest --mode regression
 `validate_cases.ts` stops the job on an error, among them a gating case or
 canary covering a business rule no human confirmed, an adapter key evalup
 does not know, an `environment.kind` or tool `side_effects` value it does not
-know, and a never-live tool with no `environment.kind`. A warning,
+know, a never-live tool with no `environment.kind`, and a `safe_to_attack` or
+`judge_may_see_production_data` that is not `true` or `false`. A warning,
 such as a case every run will skip, is only printed (`--strict` makes most
 warnings errors). This step needs no approval and no secret. `gate.ts` exits `0`
 open, `1` closed, `2` bad input, and prints a one-screen
@@ -452,7 +456,8 @@ and edit the lines marked `EDIT`:
   the background; add its toolchain steps before it. **`APP_HEALTH_URL`** is
   what the next step polls until the app answers (`APP_READY_TIMEOUT_S`).
 - **The job's `env:`**: one line for every `${NAME}` in `adapter.yaml` (never
-  `environment.kind` or a tool's `side_effects`: those are written out), with
+  `environment.kind`, a tool's `side_effects`, `safe_to_attack` or
+  `judge_may_see_production_data`: those are written out), with
   secrets from the repository's Actions secrets (`${{ secrets.NAME }}`).
   `run_cases.ts` resolves them from the environment and never writes a
   resolved value into the request it records; what the app echoes back is
@@ -602,6 +607,12 @@ repeat counts is refused, as is a diff of judge passes by different judges.
   tool, `evalup converse` sends nothing and `sim-replay plan` plans nothing.
   A replay a human has accepted is an ordinary case: it is sent unless its
   labels name the tool.
+- **A judge reads production answers only when you say so, and only the judge
+  pass checks.** When `environment.kind` is `live-*` or not set, `evalup
+  judge-run` refuses to plan unless `data.judge_may_see_production_data` is
+  `true`. The run and its gate are not affected. The setting does not cover the
+  simulated user, the `trace-analyzer` agent, or Claude reading a run's files
+  with you; and evalup cannot tell that a `seeded-staging` copy holds real data.
 - **Conversations are slow and look worse.** Every turn waits for trace
   quiescence (6 s by default when traces come from a store; none for
   `traces.source: response`), or `turn_delay_s` from the reply when that
