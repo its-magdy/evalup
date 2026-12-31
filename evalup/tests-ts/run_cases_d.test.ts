@@ -8,10 +8,11 @@
 // re-run).
 import { beforeEach, describe, test } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { type JsonValue, PyDict, dumps, float, loads } from "../scripts/_pyjson.ts";
+import { sealedIdHash } from "../scripts/_unchanged.ts";
 import { Runner } from "../scripts/run_cases.ts";
 import { pyRepr } from "../scripts/_pystr.ts";
 import {
@@ -934,7 +935,8 @@ describe("TestReliability", () => {
 describe("TestBaselineComparison", () => {
   // §5.6 / D3. The diff has RULES, and rules that decide whether a change ships are the category of thing this step
   // exists to take out of LLM hands.
-  const fx = runnerFixture(healthOnly(okResponder));
+  const sw = swappable(healthOnly(okResponder));
+  const fx = runnerFixture(sw.responder);
 
   /** a_baseline(run_id, drop, **manifest_kw), in `state` (fx.state unless a test made a fresh one). */
   const aBaseline = (opts: { runId?: string; drop?: string[]; manifest?: Record<string, unknown>; state?: string } = {}):
@@ -1004,6 +1006,79 @@ describe("TestBaselineComparison", () => {
     const [rc, payload] = await fx.invoke(plan, { extraArgv: ["--baseline-verdicts", baseline] });
     assertEqual(rc, 2);
     assertIn("dataset_version", getIn(payload, "error"));
+  });
+
+  /** A run of `cases` at one dataset_version, and its verdicts file. The app answers "ok". */
+  const runAt = async (runId: string, version: number, cases: PyDict<unknown>[], argv: string[] = [], over: Record<string, unknown> = {}):
+    Promise<{ rc: number; payload: JsonValue | null; stderr: string; dir: string; verdicts: string }> => {
+    const { extra, ...rest } = over as { extra?: Record<string, unknown> };
+    const plan = makePlan(fx.state, fx.app.baseUrl, cases, { run_id: runId,
+      manifest_extra: { dataset_version: version, judge: { model: null, status: "uncalibrated" }, ...extra }, ...rest });
+    const [rc, payload, proc] = await fx.invoke(plan, { extraArgv: argv });
+    const dir = fx.outDir(runId);
+    return { rc, payload, stderr: proc.stderr, dir, verdicts: join(dir, "verdicts_for_stats.jsonl") };
+  };
+  const [THEN, NOW] = ["smoke-20260907T120000Z", "smoke-20260908T120000Z"];
+  const wants = (id: string, text: string): PyDict<unknown> => makeCase(id, { expect: { answer: { must_contain: [text] } } });
+
+  test("another dataset_version pairs the unchanged cases and lists the rest (#372)", async () => {
+    const base = await runAt(THEN, 1, [makeCase("c-same"), wants("c-broke", "absent"), wants("c-weak", "absent"), makeCase("c-gone"),
+      wants("c-red", "absent"), wants("c-secret", "absent")]);
+    assertEqual(base.rc, 0, base.stderr);
+    const sealed = { sealed_case_id_sha256: [sealedIdHash("c-secret")] };
+    const now = await runAt(NOW, 2, [wants("c-new", "absent"), makeCase("c-weak"), wants("c-broke", "absent"), makeCase("c-same")],
+      ["--baseline-verdicts", base.verdicts], { extra: sealed });
+    assertEqual(now.rc, 0, now.stderr);
+    assertIn("dataset_version: baseline 1, this run 2: only the 2 case(s) unchanged since are compared; 1 changed, 1 new and " +
+      "3 not in this run are left out", now.stderr);
+    const comparison = loads(readFileSync(join(now.dir, "comparison.json"), "utf8"));
+    // The weakened case went from fail to pass: counted, it would read as a fix.
+    assertEqual([getIn(comparison, "n"), getIn(comparison, "fixed_by_candidate"), getIn(comparison, "cases_only_in_baseline")], [2, 0, 0]);
+    const across = getIn(comparison, "across_versions");
+    assertEqual(getIn(across, "changed"), [pd({ case_id: "c-weak", verdict: "pass", why: "edited" })]);
+    assertEqual(getIn(across, "new"), [pd({ case_id: "c-new", verdict: "fail" })]);
+    assertEqual(getIn(across, "not_in_this_run"), ["c-red", "c-gone"]); // the one that failed there first
+    assertEqual(getIn(across, "now_sealed"), 1);
+    for (const name of readdirSync(now.dir).filter((f) => isFile(join(now.dir, f)))) {
+      assertNotIn("c-secret", readFileSync(join(now.dir, name), "utf8"), name);
+      assertNotIn(".tmp", name);
+    }
+    assertNotIn("c-secret", now.stderr);
+    assertEqual(getIn(loads(readFileSync(join(now.dir, "manifest.yaml"), "utf8")), "sealed_case_id_sha256"),
+      sealed.sealed_case_id_sha256);
+    assertEqual((await verify(now.dir))[0], 0);
+  });
+
+  test("another dataset_version is refused before any spend when nothing could be compared (#372)", async () => {
+    const base = await runAt(THEN, 1, [makeCase("c-0001")]);
+    const sent = fx.app.calls.length;
+    const cases: [string, PyDict<unknown>[], Record<string, unknown>, string][] = [
+      ["edited", [wants("c-0001", "o")], {}, "no case is unchanged with a pass or fail there (0 new, 1 changed: edited)"],
+      ["only new", [makeCase("c-0002")], {}, "(1 new, 0 changed)"],
+      ["a layer off", [makeCase("c-0001")], { capability_matrix: { answer_quality: { enabled: false } } }, "answer_quality switched off"],
+      ["another k", [makeCase("c-0001")], { k: 3 }, "k: baseline 1, this run 3"],
+      ["a holdout run", [makeCase("c-0001", { split: ["holdout"] })],
+        { mode: "holdout", selecting_split: "holdout", run_id: "holdout-20260908T120000Z" }, "a holdout run is never compared across one"],
+    ];
+    await subTests(([label]) => `[${label}]`, cases, async ([, suite, over, said]) => {
+      const r = await runAt(NOW, 2, suite, ["--baseline-verdicts", base.verdicts], over);
+      assertEqual(r.rc, 2, r.stderr);
+      assertIn(said, getIn(r.payload, "error"));
+      assertFalse(existsSync(r.dir));
+    });
+    assertEqual(fx.app.calls.length, sent);
+  });
+
+  test("unchanged cases with no verdict now leave a comparison that says so, not a scorer error (#372)", async () => {
+    const base = await runAt(THEN, 1, [makeCase("c-0001"), makeCase("c-0002")]);
+    sw.set(healthOnly(() => [500, pd({ error: "down" }), {}]));
+    const now = await runAt(NOW, 2, [makeCase("c-0001"), makeCase("c-0002")], ["--baseline-verdicts", base.verdicts],
+      { execution: { timeout_s: 5, max_attempts: 1, backoff_s: [], infra_rate_abort: float(1), insecure_tls: false } });
+    assertEqual(now.rc, 0, now.stderr);
+    const comparison = loads(readFileSync(join(now.dir, "comparison.json"), "utf8"));
+    assertEqual(getIn(comparison, "verdict"), "unscored");
+    assertIn("nothing was compared", getIn(comparison, "reason"));
+    assertNotIn("keep", comparison);
   });
 
   test("test_a_plugin_release_alone_leaves_the_baseline_comparable", async () => {

@@ -32,6 +32,7 @@ import { float } from "../scripts/_pynum.ts";
 import { pyRepr, pyStr, readText, sortedStrs, split, splitlines } from "../scripts/_pystr.ts";
 import { SCORING_VERSION } from "../scripts/_common.ts";
 import { answerUnchecked, asData, runnerDiagnostic } from "../scripts/gate.ts";
+import { sealedIdHash } from "../scripts/_unchanged.ts";
 import { RECORDED_EXTRA, gitState } from "../scripts/make_plan.ts";
 import { contentSha256Of, sha256Of } from "../scripts/run_cases.ts";
 import {
@@ -1531,6 +1532,19 @@ describe("TestMakePlan", () => {
       assertEqual(code, 2);
       assertIn(fragment, at(err, "error"));
     });
+  });
+
+  test("the plan lists its sealed cases by the hash of their id, and only make-plan does (#372)", async () => {
+    let [, p] = await plan(SMOKE);
+    assertNotIn("sealed_case_id_sha256", at(p, "manifest_extra")); // no holdout in the suite
+    const converted = withCases((cases) => {
+      cases.push(new PyDict([...(cases[0] as PyDict).entries(), ["id", "c-sealed"], ["split", ["holdout"]]]));
+    });
+    const extra = join(tmp, "sealed-extra.json");
+    writeFileSync(extra, dumps(pd({ sealed_case_id_sha256: ["mine"] })));
+    [, p] = await plan([...SMOKE, "--manifest-extra", extra], converted);
+    assertEqual(at(p, "manifest_extra", "sealed_case_id_sha256"), [sealedIdHash("c-sealed")]);
+    assertNotIn("c-sealed", dumps(p));
   });
 
   test("test_manifest_extra_merges_under_the_computed_provenance", async () => {

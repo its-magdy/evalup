@@ -166,6 +166,7 @@ import {
   undecodedBody, unheld, wellFormed,
 } from "./_reply.ts";
 import * as _sse from "./_sse.ts";
+import { type Pairing, anyContentHash, manifestHashes, pairAcross } from "./_unchanged.ts";
 import { oneTrace, ownSpansKey, partlyUnreadToolsNoteOf, untracedToolsNoteOf } from "./normalize_trace.ts";
 import {
   PyDateTime,
@@ -2416,6 +2417,8 @@ export class Runner {
   traceIdsSeen = new Map<string, string>();
   baselineVerdicts: string | null;
   baselineWarning: string | null = null;
+  /** What `--baseline-verdicts` pairs when its run has another `dataset_version` (#372), else null. */
+  pairing: Pairing | null = null;
   /** The run directory's lock (lockRun), held until the run ends; null before it is taken. */
   lockFd: number | null = null;
 
@@ -3251,6 +3254,9 @@ export class Runner {
       ["scoring", sub(this.plan, "scoring")],
       ["execution", this.execution],
       ["cost_estimate", aget(extra, "cost_estimate")],
+      // make-plan's, only for a suite with a holdout: how a later diff knows a case it must not name (#372).
+      ...(aget(extra, "sealed_case_id_sha256") === null ? []
+        : [["sealed_case_id_sha256", aget(extra, "sealed_case_id_sha256")]] as [string, unknown][]),
     ]);
   }
 
@@ -5454,15 +5460,55 @@ export class Runner {
   /** score_comparison: SS5.6 / decision D3. The baseline diff, with its rules. */
   scoreComparison(): void {
     if (!this.baselineVerdicts) return;
-    const report = this.runScorer("stats.py",
-      [this.baselineVerdicts, osPath.join(this.out, "verdicts_for_stats.jsonl")], "comparison");
+    const mine = osPath.join(this.out, "verdicts_for_stats.jsonl");
+    const report = this.pairing === null ? this.runScorer("stats.py", [this.baselineVerdicts, mine], "comparison")
+      : this.compareUnchanged(this.baselineVerdicts, mine, this.pairing.unchanged);
     const out = dictOf(report);
+    if (this.pairing !== null) out.set("across_versions", this.acrossVersions(this.pairing));
     out.set("baseline_verdicts", this.baselineVerdicts);
     out.set("candidate_run_id", sub(this.plan, "run_id"));
     out.set("noise_floor_applied", false);
     out.set("decision_scope", "posterior bar only (cases this run lost counted as broken), no champion noise floor: not the optimizer's keep/revert decision");
     if (this.baselineWarning) out.set("comparability_warning", this.baselineWarning);
     atomicWriteJson(osPath.join(this.out, "comparison.json"), out);
+  }
+
+  /** stats over the cases unchanged since a baseline of another `dataset_version` (#372). It reads whole files, and
+   * the manifest beside them, so it is handed a copy of each with those cases alone, in this run's directory. */
+  compareUnchanged(baseline: string, mine: string, unchanged: Set<string>): Obj | JsonValue {
+    const [before, after] = [baseline, mine].map((path) => (readJsonl(path) as Dict[])
+      .filter((row) => unchanged.has(get(row, "case_id") as string))) as [Dict[], Dict[]];
+    const scored = new Set(after.map((row) => get(row, "case_id")));
+    if (!before.some((row) => scored.has(get(row, "case_id")))) {
+      return unscored("comparison", "no case unchanged since the baseline got a pass or fail in this run, so nothing was compared");
+    }
+    const [theirs, ours] = ["baseline", "candidate"].map((side) => osPath.join(this.out, `comparison_${side}.tmp.jsonl`)) as [string, string];
+    try {
+      atomicWriteJsonl(theirs, before);
+      atomicWriteJsonl(ours, after);
+      return this.runScorer("stats.py", [theirs, ours], "comparison");
+    } finally {
+      for (const path of [theirs, ours]) rmSync(path, { force: true });
+    }
+  }
+
+  /** What a diff across two `dataset_version`s left out, by name and with this run's verdict. */
+  acrossVersions(pairing: Pairing): Obj {
+    const verdicts = new Map(this.verdicts.map((v) => [sub(v, "case_id") as string, sub(v, "verdict")]));
+    const row = (id: string, why?: string): Obj => new PyDict<unknown>([["case_id", id], ["verdict", verdicts.get(id) ?? null],
+      ...(why === undefined ? [] : [["why", why]] as [string, unknown][])]);
+    // A passing changed case first: it may have been weakened, and no pass rate here counts it.
+    const changed = [...pairing.changed].map(([id, why]) => row(id, why));
+    const passing = (r: Obj): boolean => pyEq(get(r, "verdict"), PASS);
+    return new PyDict<unknown>([
+      ["note", "the baseline has another dataset_version: only the cases unchanged since are paired, and the rates, `keep` " +
+        "and every count above are theirs alone. A changed case that passes may have been weakened: read the edit"],
+      ["unchanged", pairing.unchanged.size],
+      ["changed", [...changed.filter(passing), ...changed.filter((r) => !passing(r))]],
+      ["new", pairing.added.map((id) => row(id))],
+      ["not_in_this_run", pairing.gone],
+      ["now_sealed", pairing.nowSealed],
+    ]);
   }
 
   /** finalize. */
@@ -6547,6 +6593,60 @@ export function usableTrajectory(path: string): boolean {
   return isDict(doc) && isDict(get(doc, "trajectory"));
 }
 
+/** "dataset_version: baseline 1, this run 2", or null when the two are one. */
+function datasetVersions(plan: Dict, baseline: Dict): string | null {
+  const [theirs, ours] = [get(baseline, "dataset_version"), aget(orDict(get(plan, "manifest_extra")), "dataset_version")];
+  return pyEq(theirs, ours) ? null : `dataset_version: baseline ${pyRepr(theirs)}, this run ${pyRepr(ours)}`;
+}
+
+/** What this plan's run and a baseline of another `dataset_version` can be compared on (#372), or why nothing can be:
+ * [pairing, null] or [null, why]. Read before any spend, and naming no case: a sealed one may be among them. */
+function pairedAcross(plan: Dict, baseline: Dict, path: string): [Pairing, null] | [null, string] {
+  if (touchesSeal(plan) || [get(baseline, "mode"), get(baseline, "selecting_split")].some((x) => pyEq(x, HOLDOUT_SPLIT))) {
+    return [null, "a holdout run is never compared across one, since the bump may have changed the seal"];
+  }
+  if (!anyContentHash(manifestHashes(baseline))) {
+    return [null, "its manifest.yaml has no content_sha256 to tell the unchanged cases by (made by an older evalup), so run " +
+      "`regression` without a baseline and pin it"];
+  }
+  let rows: JsonValue[];
+  try {
+    rows = readJsonl(path);
+  } catch (e) {
+    const text = excText(e, path);
+    if (text === null) throw e;
+    return [null, `its verdicts cannot be read: ${text}`];
+  }
+  const verdicts = new Map(rows.filter((row): row is Dict => isDict(row) && isStr(get(row, "case_id")))
+    .map((row) => [get(row, "case_id") as string, get(row, "verdict") as string]));
+  const cases = new Map((sub(plan, "cases") as Dict[]).map((case_) => {
+    const turns = aget(orDict(get(case_, "input")), "turns");
+    const layers = [case_, ...(isList(turns) ? turns.filter((t) => isDict(t)) as Dict[] : [])].flatMap((c) => applicableLayers(c, true));
+    return [sub(case_, "id") as string, { hash: contentSha256Of(case_), layers }];
+  }));
+  const pairing = pairAcross(baseline, { settings: plan, extra: get(plan, "manifest_extra"), cases }, verdicts);
+  if (pairing.unchanged.size === 0) {
+    const whys = [...new Set(pairing.changed.values())];
+    return [null, `no case is unchanged with a pass or fail there (${pairing.added.length} new, ${pairing.changed.size} ` +
+      `changed${whys.length > 0 ? `: ${whys.join("; ")}` : ""}), so nothing would be compared: run \`regression\` without a ` +
+      "baseline and pin it"];
+  }
+  return [pairing, null];
+}
+
+/** The pairing for a baseline validateBaseline accepted, said on stderr; null when both have one `dataset_version`. */
+function baselinePairing(plan: Dict, path: string): Pairing | null {
+  const baseline = readJson(osPath.join(osPath.dirname(osPath.abspath(path)), "manifest.yaml")) as Dict;
+  const versions = datasetVersions(plan, baseline);
+  const pairing = versions === null ? null : pairedAcross(plan, baseline, path)[0];
+  if (pairing !== null) {
+    writeStderr(`${versions}: only the ${pairing.unchanged.size} case(s) unchanged since are compared; ${pairing.changed.size} ` +
+      `changed, ${pairing.added.length} new and ${pairing.gone.length + pairing.nowSealed} not in this run are left out, and ` +
+      "listed in comparison.json\n");
+  }
+  return pairing;
+}
+
 /** validate_baseline: SS5.6 (D3) and the k-match (D7), checked at plan validation. */
 export function validateBaseline(plan: Dict, path: string): string | null {
   if (!osPath.isfile(path)) badInput(`--baseline-verdicts ${path} is not a readable file`);
@@ -6574,13 +6674,11 @@ export function validateBaseline(plan: Dict, path: string): string | null {
   if (ran.length > 0 && !sameSeal(ran, sealedHere)) {
     mismatches.push(`sealed cases: the baseline ran ${ran.length} and this run has ${sealedHere.length}, not all of them the same`);
   }
-  for (const [key, ours] of [
-    // A training edit moves dataset_version and leaves the seal as it was (#319).
-    ...(ran.length > 0 ? [] : [["dataset_version", aget(orDict(get(plan, "manifest_extra")), "dataset_version")] as const]),
-    ["k", sub(plan, "k")] as const,
-  ]) {
-    if (!pyEq(get(m, key), ours)) mismatches.push(`${key}: baseline ${pyRepr(get(m, key))}, this run ${pyRepr(ours)}`);
-  }
+  // A training edit moves dataset_version and leaves the seal as it was (#319); elsewhere only the unchanged cases pair (#372).
+  const versions = ran.length > 0 ? null : datasetVersions(plan, m);
+  const apart = versions === null ? null : pairedAcross(plan, m, path)[1];
+  if (apart !== null) mismatches.push(`${versions}, and ${apart}`);
+  if (!pyEq(get(m, "k"), sub(plan, "k"))) mismatches.push(`k: baseline ${pyRepr(get(m, "k"))}, this run ${pyRepr(sub(plan, "k"))}`);
   if (scoringMismatch) mismatches.splice(1, 0, scoringMismatch);
   const theirsSplit = get(m, "selecting_split");
   if (theirsSplit !== null
@@ -6630,6 +6728,7 @@ export async function run(plan: JsonValue, outDir: string, resume = false, dryRu
   const baselineWarning = baselineVerdicts ? validateBaseline(p, baselineVerdicts) : null;
   const runner = new Runner(p, outDir, resume, dryRun, baselineVerdicts);
   runner.baselineWarning = baselineWarning;
+  if (baselineVerdicts) runner.pairing = baselinePairing(p, baselineVerdicts);
 
   if (dryRun) {
     if (resume) {
@@ -7383,8 +7482,9 @@ export async function main(argv: string[]): Promise<number> {
   ap.addArgument("--baseline-verdicts", {
     metavar: "PATH",
     help: "a previous run's verdicts_for_stats.jsonl; pairs it against this run's with evalup stats and writes " +
-      "comparison.json. Must sit beside its own manifest.yaml, and refused up front when the dataset version, " +
-      "scoring version or k differ, or when exactly one side is a holdout run",
+      "comparison.json. Must sit beside its own manifest.yaml, and refused up front when the scoring version or " +
+      "k differ, or when exactly one side is a holdout run. With another dataset_version only the cases unchanged " +
+      "since are paired and the rest are listed; refused when there is none, or on a holdout run",
   });
   ap.addArgument("--probe", {
     action: "store_true",

@@ -54,6 +54,7 @@ import {
   strip,
   utcNow,
 } from "./_pystr.ts";
+import { sealedIdHash } from "./_unchanged.ts";
 import { TRUST_ENV, isApproved, reach } from "./_trust.ts";
 import { adapterEnvNames } from "./run_cases.ts";
 import { assertedLayers, isSealed } from "./validate_cases.ts";
@@ -230,6 +231,7 @@ export const RECORDED_EXTRA = [
 ] as const;
 // Keys the runner records from somewhere other than manifest_extra.
 const EXTRA_ELSEWHERE = new Map<string, string>([
+  ["sealed_case_id_sha256", "make-plan computes it from the suite's holdout split"],
   ["environment_kind", "the runner records the adapter's environment.kind"],
   ["app_model", 'the key is app.model: {"app": {"model": ...}}'],
   ["model", 'the app\'s model is app.model: {"app": {"model": ...}}'],
@@ -757,6 +759,11 @@ export function main(argv: string[]): number {
     for (const note of mergeNotes) printStderr(note);
     notes.push(...mergeNotes);
   }
+  // A case moved into the holdout is still in an older run by its id: with these a diff counts it and never names it.
+  const inHoldout = allCases.filter((c) => pyIter(orEmpty(get(c, "split"))).includes("holdout"))
+    .map((c) => get(c, "id")).filter((id): id is string => typeof id === "string");
+  extra.delete("sealed_case_id_sha256");
+  if (inHoldout.length > 0) extra.set("sealed_case_id_sha256", sortedStrs(inHoldout.map(sealedIdHash)));
 
   const stamp = utcNow();
   const runId = runIdFlag || `${mode}-${strftime(stamp, "%Y%m%dT%H%M%SZ")}`;

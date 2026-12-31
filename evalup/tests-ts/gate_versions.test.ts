@@ -32,10 +32,10 @@ type Case = PyDict<unknown>;
 /** [the case, its trials, its layers beside `answer` with the verdict each gave] */
 type Ran = [Case, string[], Record<string, string>?];
 
-const weaker = (c: Case): Case => update(new PyDict(c.entries()) as Case, { expect: { answer: { must_contain: ["o"] } } }) as Case;
-const with_ = (c: Case, over: Record<string, unknown>): Case => update(new PyDict(c.entries()) as Case, over) as Case;
-const [A, B, C] = ["c-a", "c-b", "c-c"].map((id) => makeCase(id) as Case) as [Case, Case, Case];
-const N = makeCase("c-new") as Case;
+const weaker = (c: Case): Case => update(new PyDict(c.entries()), { expect: { answer: { must_contain: ["o"] } } });
+const with_ = (c: Case, over: Record<string, unknown>): Case => update(new PyDict(c.entries()), over);
+const [A, B, C] = ["c-a", "c-b", "c-c"].map((id) => makeCase(id)) as [Case, Case, Case];
+const N = makeCase("c-new");
 
 describe("gate --baseline across dataset_versions", () => {
   let tmp = "";
@@ -163,7 +163,7 @@ describe("gate --baseline across dataset_versions", () => {
 
   test("a reordered suite, reordered keys and a notes or review edit change nothing; a moved split does", async () => {
     const base = writeRun(BASELINE, 1, [[A, P3], [B, P3], [C, P3]]);
-    const reversed = new PyDict([...A.entries()].reverse()) as Case;
+    const reversed = new PyDict([...A.entries()].reverse());
     let r = await gate(writeRun(CURRENT, 2, [[with_(C, { notes: "n", review: { by: "sam" } }), P3], [B, P3], [reversed, P3]]), "--baseline", base);
     expect([r.rc, r.first, across(r.doc, "compared")]).toEqual([0, `${CURRENT}: PASS`, 3]);
     r = await gate(writeRun(CURRENT, 2, [[A, P3], [B, P3], [with_(C, { split: ["full"] }), P3]]), "--baseline", base);
@@ -312,7 +312,7 @@ describe("gate --baseline across dataset_versions", () => {
   });
 
   test("a case moved into the sealed holdout is counted and never named", async () => {
-    const secret = makeCase("c-secret") as Case;
+    const secret = makeCase("c-secret");
     const base = writeRun(BASELINE, 1, [[A, P3], [secret, F3], [B, P3]]);
     const sealed = { sealed_case_id_sha256: [sealedIdHash("c-secret")] };
     const r = await gate(writeRun(CURRENT, 2, [[A, P3]], sealed), "--baseline", base);
