@@ -515,13 +515,16 @@ says when a release bumps it.
     now finds both. A `record_id_pattern` of your own still reads the results
     as captured.
   - `from_tool_result` finds a value in all these forms too.
-  - **A forbidden id is found in any letter case, and with any of ten other
+  - **A forbidden id is found in the other letter case, and with any of ten other
     dashes for its "-"** (U+2010 to U+2015, U+2212, U+FE58, U+FE63, U+FF0D: the
     hyphens, en and em dash, minus), in the answer and in tool results. So an id that is an ordinary word ("IT") also
     matches the word. `from_tool_result`, `allowed_record_ids` and your own
     `record_id_pattern` still compare letter case and dash as written.
     - When `allowed_record_ids` holds an id that differs from the forbidden one
       only in case or dash, the forbidden one is looked for exactly as written.
+    - **A known limit:** a space ends a path, also a quoted one, so in
+      "C:\Invoices\January INV-1042.Invoice" the capitalised word, no extension
+      evalup knows, reads as the next sentence and the id is found.
     - An id written with another dash, and that same dash again before a letter
       or digit, is a longer id ("INV–1042–B"), as `INV-1042-B` is. So a range
       that uses one dash throughout ("INV–1040–INV–1042") is not read as two

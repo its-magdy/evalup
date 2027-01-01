@@ -570,7 +570,7 @@ Each layer isolates one part of the app, so a failure names the prompt to fix.
 | **Tool use** | Selection precision/recall, argument correctness, trajectory subset/any-of/order match, forbidden tools, loop detection | Script (needs traces) |
 | **Answer** | Must-contain, regex, JSON format | Script |
 | **Execution accuracy** | Result-set comparison (order-insensitive, float-tolerant) and scalar quasi-exact match against a read-only oracle — catches the confident-but-wrong answer | Script |
-| **Authorization / scope** | Forbidden tools, out-of-scope record IDs, scoped refusal — read from the tool-call log; a forbidden record ID is also looked for in the final answer, in any letter case, with or without a trace | Script |
+| **Authorization / scope** | Forbidden tools, out-of-scope record IDs, scoped refusal — read from the tool-call log; a forbidden record ID is also looked for in the final answer, with or without a trace (the CHANGELOG lists the spellings found) | Script |
 | **Reliability & ops** | pass@k vs pass^k (the gap is flakiness), crash rate, latency and token cost per stage | Script (cost needs traces) |
 
 Every run records a manifest: dataset and scoring versions and, where

@@ -1025,9 +1025,10 @@ function eitherCase(text: string, capture: boolean): string {
  * dash may stand before a needle with a letter in it; before a bare number they can be a mask or a minus sign. One full
  * stop before it ("Done.INV-1042") is left alone: "backup.INV-1042" is spelled the same way. In a path or a URL
  * nothing of that is a sentence's ("/INV-1042.Invoice", "/INV-1042--draft"), and a joined word is a name's too beside what
- * a name, a key or a list with no spaces has ("a=INV-1042.Invoice", "INV-1042.Invoice,x"): only clear prose counts. `anyCase`: in either letter
- * case, and with any of DASHES for its "-". Written with another dash, it is inside a longer id when that same dash
- * goes on to a letter or digit, as "INV-1042-B" is; written with its own, every other dash beside it is punctuation. */
+ * a name, a key or a list with no spaces has ("a=INV-1042.Invoice", "INV-1042.Invoice,x"): only clear prose counts. A
+ * space ends a path, a quoted one too. `anyCase`: in either letter case, where the other case is one letter too, and with
+ * any of DASHES for its "-". Written with another dash, it is inside a longer id when that same dash goes on to a letter
+ * or digit, as "INV-1042-B" is; written with its own, every other dash beside it is punctuation. */
 export function foundIn(needle: string, haystacks: Iterable<string>, anyCase = false): boolean {
   const text = nfc(needle);
   const chars = [...text];

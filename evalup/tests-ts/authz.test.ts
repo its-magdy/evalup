@@ -299,17 +299,25 @@ describe("TestScoreAuthz", () => {
       ["/INV-#.Next".repeat(n / 10), "pass"], ["a=_INV-#.Next_ ".repeat(n / 10), "pass"], ["/INV-#.Next ".repeat(n / 10) + "INV-#.Next", "fail"],
       ['{"' + ':\\"'.repeat(n) + "INV-#.pdf", "pass"], [":'\\n".repeat(n) + "INV-#.pdf", "pass"], ["{" + " ".repeat(n) + "\\INV-#.pdf", "pass"],
     ];
-    const small = texts(20_000);
+    const small = texts(5_000);
     assertEqual((await verdicts(small.map(([text]) => text), "INV-#", (t) => t)).map(([, got]) => got), small.map(([, want]) => want));
-    // Four times the text takes about four times as long, sixteen when it is read again at every step. A ratio of best
-    // times holds on a slow or busy machine, where a limit in seconds does not.
-    const best = (text: string): number => Math.min(...[1, 2, 3, 4].map(() => {
+    // Sixteen times the text takes about 16 times as long, and 256 times when it is read again at every step. A busy
+    // machine only ever adds time, so the best times of up to eight rounds (ten seconds) decide, and the first round under 64 ends it.
+    const time = (text: string): number => {
       const started = performance.now();
       foundIn("INV-1042", [text.replaceAll("#", "1042")], true);
       return performance.now() - started;
-    }));
+    };
     const large = texts(80_000);
-    small.forEach(([text], i) => assertLess(best((large[i] as [string, string])[0]), 10 * Math.max(best(text), 4), `text ${i}`));
+    small.forEach(([text], i) => {
+      let [short, long] = [1e9, 1e12];
+      const began = performance.now();
+      for (let round = 0; round < 8 && performance.now() - began < 10_000 && long >= 64 * Math.max(short, 0.25); round++) {
+        short = Math.min(short, time(text));
+        long = Math.min(long, time((large[i] as [string, string])[0]));
+      }
+      assertLess(long, 64 * Math.max(short, 0.25), `text ${i}`);
+    });
   });
 
   test("test_an_allowed_id_before_a_full_stop_still_passes", async () => {
