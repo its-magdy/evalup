@@ -899,6 +899,14 @@ says when a release bumps it.
     `4` is), **and a `data.may_contain_pii` of `"false"`**, which was read as
     true. From a `${NAME}` too. `"1"` and `"true"` work as before.
   - An unknown `traces.source` is refused before the health check, not after.
+  - **A setting whose check depends on another that comes from a `${NAME}`**: a
+    `mode`, `auth.type` or `traces.source` from one is now checked by the value
+    it has, so the same rules apply as when it is written out. Before, some
+    were skipped, and a run could record what they keep out of its files: if
+    your adapter takes one of these from a `${NAME}`, look through its old
+    runs for a login and replace it if you find one. The text you approve for an adapter
+    also covers what such a setting can turn on, and two runs in different modes
+    no longer count as reading a reply the same way.
 - **`validate-cases --adapter` reports what every run would refuse**
   (`adapter_refused`, an error). It said nothing about a bad `timeout_s`, an
   unknown `mode`, a missing `endpoint` and most other settings. It runs the

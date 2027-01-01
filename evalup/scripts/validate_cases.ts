@@ -1938,7 +1938,7 @@ function withStandIns(adapter: Dict): Dict {
   put(["invocation", "endpoint"], (text) => `POST /${standIn(text)}`);
   put(["invocation", "health_check", "method"], () => "GET");
   put(["invocation", "health_check", "path"], (text) => `/${standIn(text)}`);
-  for (const key of keys(mapping(get(invocation, "identity_map")))) put(["invocation", "identity_map", key], () => "x");
+  keys(mapping(get(invocation, "identity_map"))).forEach((key, i) => put(["invocation", "identity_map", key], () => `X-Evalup-Stand-In-${i}`));
   put(["invocation", "max_concurrency"], () => "1");
   put(["data", "may_contain_pii"], () => "true");
   // A variable can bring any placeholder the other settings need, and close a key's text or a value's, so nothing in this

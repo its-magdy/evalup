@@ -2326,6 +2326,29 @@ function requireApproval(adapter: Dict, stateDir: string, adapterPath: string | 
     new PyDict<unknown>([["untrusted_adapter", new PyDict<unknown>([["would", line], ["approve", command]])]]));
 }
 
+/** `written`, the adapter's own text, with each setting filled in that decides which checks apply to the rest: the mode,
+ * the login's type, the identity headers, and whether a trace store is read. */
+function asDecided(written: Dict, filled: Dict): Dict {
+  const take = (node: unknown, from: unknown, names: readonly string[]): JsonValue => (!isDict(node) ? node as JsonValue
+    : new PyDict<JsonValue>(items(node as Dict).map(([key, value]) => [key, names.includes(key) ? get(mapping(from), key) : value])));
+  const out = new PyDict<JsonValue>(items(written));
+  const [from, traces] = [mapping(get(filled, "invocation")), get(written, "traces")];
+  const invocation = take(get(written, "invocation"), from, ["mode", "identity_map"]) as Dict;
+  if (invocation.has("auth")) invocation.set("auth", take(get(invocation, "auth"), get(from, "auth"), ["type"]));
+  out.set("invocation", invocation);
+  if (traces !== null) out.set("traces", take(traces, get(filled, "traces"), ["source", "correlation", "convention"]));
+  return out;
+}
+
+/** What is refused in an adapter's own text once those are known. A message quotes that text, never a value. */
+function checkDecided(adapter: Dict): void {
+  const invocation = sub(adapter, "invocation") as Dict;
+  refuseFunctionMode(invocation);
+  checkStaticHeaders(invocation);
+  const problems = pyEq(get(invocation, "mode"), "exec") ? _exec.checkConfig(get(invocation, "exec")) : unknownAdapterValues(adapter);
+  if (problems.length > 0) preflightFail(problems.join("; "));
+}
+
 /** The Runner's trace_state. */
 export type TraceState = PyDict<unknown>;
 
@@ -2565,6 +2588,7 @@ export class Runner {
     const resolved = this.resolve(adapter);
     this.adapter = resolved.adapter;
     this.authValues = resolved.authValues;
+    checkDecided(asDecided(adapter, this.adapter)); // the checks above, which a ${REF} in the mode put off
     checkConcurrency(aget(orDict(get(this.adapter, "invocation")), "max_concurrency"), this.written("invocation", "max_concurrency"));
     const problems = [...adapterProblems(this.adapter, adapter), ...items(this.authValues).flatMap(([kind, value]) =>
       placeholderProblem(`invocation.auth's ${kind} variable`, value, "Set it to the login itself"))];
@@ -6984,7 +7008,8 @@ export function probeAuthNames(adapter: unknown): PyDict<string> {
   const names = new PyDict<string>();
   for (const [kind, field] of [["bearer", "token_env"], ["cookie", "cookie_env"]] as const) {
     const v = get(auth, field);
-    if (pyEq(get(auth, "type"), kind) && isStr(v) && v) names.set(kind, v);
+    const type = get(auth, "type"); // from a ${REF}, it can be either
+    if ((pyEq(type, kind) || (isStr(type) && ENV_REF_RE.search(type) !== null)) && isStr(v) && v) names.set(kind, v);
   }
   return names;
 }

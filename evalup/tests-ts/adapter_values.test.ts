@@ -81,6 +81,10 @@ const REFUSED: [string, () => Dict, string][] = [
   ["a command's prompt argument", () => adapterOf(exec(["/usr/bin/true", "-p", "Answer this: <user turn>"])), PLACEHOLDER("exec.argv[2]", "<user turn>")],
   ["an argument after an inline script", () => adapterOf(exec(["/bin/sh", "-c", "cat", "sh", "id <uuid>"])), PLACEHOLDER("exec.argv[4]", "<uuid>")],
   ["a script file's own -c", () => adapterOf(exec(["/bin/sh", "x.sh", "-c", "id <uuid>"])), PLACEHOLDER("exec.argv[3]", "<uuid>")],
+  ["a variable in an argument, the mode from another", () => adapterOf(exec(["/bin/sh", "-c", "cat", "sh", "${TENANT}"], { mode: "${EXEC}" })), ".argv holds a ${REF}"],
+  ["a variable in the directory, the mode from another", () => adapterOf(exec(["/usr/bin/true"], { mode: "${EXEC}", exec: { argv: ["/usr/bin/true"], cwd: "${TENANT}" } })), ".cwd holds a ${REF}"],
+  ["a header that the login sets too, its type from a variable", () => adapterOf({ auth: { type: "${HEADERS}", headers: { "X-User": "a" } }, headers: { "x-user": "b" } }), "x-user is not allowed here"],
+  ["a quoted trace wait, the store from a variable", () => adapterOf({}, { traces: { ...STORE, source: "${JAEGER}", completeness: { quiescence_ms: "5" } } }), "quiescence_ms must be a number"],
   ["a history entry", () => adapterOf(withHistory({ user: '{"id": "<uuid>", "content": "<text>"}' })), PLACEHOLDER("history.user", "<uuid>")],
   ["another entry's placeholder in a history entry", () => adapterOf(withHistory({ user: '{"id": "<call id>", "content": "<text>"}' })), PLACEHOLDER("history.user", "<call id>")],
   ["a key of a history entry", () => adapterOf(withHistory({ user: '{"<message id>": 1, "content": "<text>"}' })), PLACEHOLDER("history.user has a key that", "<message id>")],
@@ -129,10 +133,11 @@ const REFUSED: [string, () => Dict, string][] = [
 ];
 
 /** What turns on a variable's value, which the run knows and the validator does not. */
-const VALUE_ONLY = ["a max_concurrency above 1 from a ${REF}", "a may_contain_pii of false from a ${REF}"];
+const VALUE_ONLY = ["a max_concurrency above 1 from a ${REF}", "a may_contain_pii of false from a ${REF}",
+  "a header that the login sets too, its type from a variable", "a quoted trace wait, the store from a variable"];
 
 describe("an adapter value no run can use is refused before anything is sent", () => {
-  const env = { TENANT: SECRET, BASE: "http://127.0.0.1:9", TOKEN: SECRET, SECONDS: "31", MANY: "4", NO: "false" };
+  const env = { TENANT: SECRET, BASE: "http://127.0.0.1:9", TOKEN: SECRET, SECONDS: "31", MANY: "4", NO: "false", EXEC: "exec", HEADERS: "headers", JAEGER: "jaeger" };
   for (const [name, adapter, says] of REFUSED) {
     test(name, async () => {
       const results = await runAll(adapter(), env);
@@ -144,6 +149,8 @@ describe("an adapter value no run can use is refused before anything is sent", (
       }
       assertEqual(fx.app.calls, []);
       assertEqual([existsSync(join(fx.tmp, "run")), existsSync(join(fx.tmp, "session"))], [false, false]);
+      const files = readdirSync(fx.tmp, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
+      assertEqual(files.filter((entry) => readFileSync(join(entry.parentPath, entry.name), "utf8").includes(SECRET)).map((entry) => entry.name), []);
     });
   }
 
@@ -196,7 +203,7 @@ describe("a ${REF} in one setting does not hide another from validate-cases", ()
     ["a trace store's URL beside part of the correlation", () => adapterOf({}, { traces: { ...STORE, location: "http://h/<uuid>", correlation: "response-field:${M}" } }), ""],
     ["a query whose start the variable holds", () => adapterOf({ base_url: "${M}?flavour=blue" }), ""],
     ["a key of the body the variable can close", () => adapterOf({ request_body: '{"${M}<uuid>${N}": 1}' }), ""],
-    ["a header no command gets, where the variable can say exec", () => adapterOf(exec(["/usr/bin/true"], { mode: "${M}", headers: { "X-A": "1" } })), ""],
+    ["a header no command gets, in an adapter only a command fits", () => adapterOf(exec(["/usr/bin/true"], { mode: "${M}", headers: { "X-A": "1" } })), "headers needs invocation.mode: http"],
     ["an endpoint with no method in its text", () => adapterOf({ endpoint: "/chat${M}" }), ""],
     ["a placeholder beside the rest of an endpoint", () => adapterOf({ endpoint: "POST${M}/<uuid>" }), PLACEHOLDER("endpoint", "<uuid>")],
     ["another scheme in a base URL", () => adapterOf({ base_url: "ftp${M}" }), ""],
@@ -264,7 +271,7 @@ describe("what stays allowed", () => {
     assertEqual([headers.get("x-tenant"), headers.get("x-user"), headers.get("x-num")], ["t-1", "u-1", "42"]);
   });
 
-  const env = { KEY: SECRET, ONE: "1", YES: "true" };
+  const env = { KEY: SECRET, ONE: "1", YES: "true", HTTP: "http", EXEC: "exec" };
   for (const [name, adapter] of [
     ["a quoted max_concurrency of 1", () => adapterOf({ max_concurrency: "1" })],
     ["a max_concurrency of 1.0", () => adapterOf({ max_concurrency: loads("1.0") })],
@@ -283,6 +290,8 @@ describe("what stays allowed", () => {
     ["a quoted status beside one that is met", () => adapterOf({ health_check: { path: "/me", expect_status: [200, "204"] } })],
     ["a status with no route", () => adapterOf({ route_from_status: { "200": "answer", "500": null } })],
     ["an embedded trace id nothing reads", () => adapterOf({ response_body: '{"message": "<answer>", "t": "x-<trace id>"}' })],
+    ["a mode of http from a ${REF}", () => adapterOf({ mode: "${HTTP}" })],
+    ["a mode of exec from a ${REF}", () => adapterOf(exec(["/bin/sh", "-c", "cat >/dev/null; echo '{\"message\": \"x\"}'"], { mode: "${EXEC}" }))],
     ["an escaped placeholder in the body", () => adapterOf({ request_body: '{"message": "<user\\u0020turn>"}' })],
     ["read paths that are numbers", () => adapterOf({ route_from_response: 1.5, clarify_from_response: 1.5, result_from_response: 2.5 })],
     ["a Perl script after -E", () => adapterOf(exec(["/usr/bin/perl", "-E", 'my $x = <STDIN>; say q({"message": "a <session> b"})']))],

@@ -366,6 +366,23 @@ describe("what was approved is what runs", () => {
     expect(ran()).toBe(false);
   });
 
+  test("what a variable can turn on is in the line: a login's variable and a trace store", async () => {
+    const adapter = makeAdapter(fx.app.baseUrl);
+    setIn(adapter, "invocation", "auth", pd({ type: "${KIND}", token_env: "APP_KEY" }));
+    setIn(adapter, "traces", pd({ source: "${STORE}", location: "http://localhost:9" }));
+    const r = await probe(write(adapter), { KIND: "none", STORE: "none" });
+    const line = getIn(json(r), "untrusted_adapter", "would") as string;
+    expect(partsOf(line)).toContain("with env APP_KEY KIND STORE");
+    expect(partsOf(line)).toContain("read traces from http://localhost:9");
+  });
+
+  test("a mode from a variable cannot be approved, so it starts no command", async () => {
+    const adapter = execAdapter();
+    setIn(adapter, "invocation", "mode", "${MODE}");
+    const r = await probe(write(adapter), { MODE: "exec" });
+    expect([r.code, r.stdout.includes("too malformed to say what it does"), ran()]).toEqual([3, true, false]);
+  });
+
   test("any change to a request asks again; a change that sends nothing new does not", async () => {
     const adapter = makeAdapter(fx.app.baseUrl);
     await change(adapter, [
