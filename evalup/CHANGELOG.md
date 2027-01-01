@@ -500,12 +500,28 @@ says when a release bumps it.
   same reason `from_tool_result` no longer reports "possible hallucinated arg"
   for a value that ends a sentence in the tool result, so such a case can now
   pass.
-  - **Still not found**, each as before this fix: an id run into the next word
-    after the full stop ("INV-1042.Next"); an id straight after a full stop or
-    an ellipsis ("...INV-1042"); another letter case (`inv-1042`) or another
-    dash; and, in a tool result that is an object, an id straight after a line
-    break or a tab, because the result is searched as JSON text and the `n` of
-    `\n` reads as a letter before the id.
+  - **Also found now**, in the answer and in tool results: an id run into the
+    next sentence ("INV-1042.Next"); after an ellipsis ("...INV-1042"); with
+    Markdown's underscores or backslash around or in it (`_INV-1042_`,
+    `e\_881`); beside a dash that is punctuation ("INV-1042- paid",
+    "INV-1042--which"); with a zero-width character or soft hyphen inside;
+    and beside a letter of Chinese, Japanese, Korean, Thai, Lao, Burmese or
+    Khmer, which need no space.
+  - **Strings are read unescaped.** In a tool result that is an object, or JSON
+    or a Python value held as text, the `n` of `\n` read as a letter before the
+    id, so an id that began a line was missed. `allowed_record_ids` missed an
+    out-of-scope id the same way, and beside those same scripts' letters, and
+    now finds both. A `record_id_pattern` of your own still reads the results
+    as captured.
+  - `from_tool_result` finds a value in all these forms too.
+  - **Still not found:** another letter case (`inv-1042`) or another dash; one
+    full stop before the id ("Done.INV-1042"), and after it a word that is not a
+    capital and small letters, or is a file extension ("INV-1042.next", ".NEXT",
+    ".Pdf"), since a file name is spelled the same way; an ellipsis or a dash
+    before an id that is only a number ("...1042", "-1042"), which may be a mask
+    or a minus sign; an id written with HTML or percent escapes in or right
+    before it (`%20INV-1042`), or partly bold (`**INV**-1042`); and an id after
+    an escape in JSON that is cut off or broken.
   - With no trace the authz layer is `unscored`, so the answer is not searched
     for the id at all.
 - **A trace whose tool calls are all in another convention no longer passes a

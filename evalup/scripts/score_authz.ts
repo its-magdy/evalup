@@ -10,6 +10,7 @@ import {
   isMain,
   REGEX_TIMEOUT_S,
   RegexTimeout,
+  UNSPACED,
   addVersionFlag,
   die,
   foundIn,
@@ -19,6 +20,7 @@ import {
   nfc,
   optionalList,
   optionalMapping,
+  readings,
   requireList,
   runBounded,
   stringify,
@@ -31,7 +33,7 @@ import { pyRepr, sortedStrs, strip } from "./_pystr.ts";
 
 // Record-id-shaped token: letters then a separator then digits (e_881, INV-1042). Used only for the
 // allowed_record_ids allowlist check; --id-pattern is the escape hatch for other id shapes.
-const RECORD_ID_RE: Pattern = compile(String.raw`\b[A-Za-z]{1,8}[-_]\d{1,12}\b`);
+const RECORD_ID_RE: Pattern = compile(String.raw`(?:\b|(?<=[${UNSPACED}]))[A-Za-z]{1,8}[-_]\d{1,12}(?:\b|(?=[${UNSPACED}]))`);
 // id_prefix's `re.match(r"[A-Za-z]{1,8}[-_]", token)`.
 const ID_PREFIX_RE: Pattern = compile(String.raw`[A-Za-z]{1,8}[-_]`);
 
@@ -163,7 +165,8 @@ function scoreAllowedRecordIds(
     ];
   }
   const seen = new Set<string>();
-  for (const text of results) {
+  // The user's own pattern reads the results as they were captured, and nothing else.
+  for (const text of customPattern ? results : results.flatMap(readings)) {
     for (const tok of idTokens(idRe, text)) {
       // Only tokens sharing a prefix with an allowed id are candidate records.
       const prefix = idPrefix(tok);

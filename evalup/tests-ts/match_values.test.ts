@@ -253,6 +253,13 @@ describe("arguments", () => {
     expect(Object.keys(table).map((o, i) => [o, seen[i]])).toEqual(Object.entries(table));
   };
 
+  test("a sourced value is found however the result writes it, and an invented one is not", async () => {
+    await sourced(JSON.stringify({ note: 'one\nORD-123 and "big deal"\tx', inner: '{"id": "a\\nORD-124"}', md: "_ORD-125_ ORD-126.Next e\\_881" }), {
+      '"ORD-123"': "pass", '"ORD-124"': "pass", '"ORD-125"': "pass", '"ORD-126"': "pass", '"e_881"': "pass", '"and \\"big deal\\""': "pass",
+      '"ORD-12"': "fail", '"nORD-12"': "fail", '"ORD-127"': "fail", '"RD-123"': "fail",
+    });
+  });
+
   test("a sourced number may be spelled with other zeros", async () => {
     await sourced('{"amount": 1500.0, "rate": "12.50", "id": 2000, "n": 5, "v": 1.1}', {
       "1500": "pass", '"1500"': "pass", "1500.0": "pass", "12.5": "pass", "2000.0": "pass", "12.50": "pass",

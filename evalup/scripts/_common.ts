@@ -904,13 +904,72 @@ export function unsafeCaseId(caseId: string): string | null {
   return null;
 }
 
-/** found_in: is `needle` present in any haystack as a whole token? A full stop after it ends the token only when no
- * letter or digit follows (#296): "INV-1042." names INV-1042, while "INV-1042.pdf" and "1042.5" are longer tokens. The
- * underscores are Markdown's: "_It is INV-1042._". */
+// Letters of scripts written without spaces (Thai, Lao, Burmese, Khmer, Chinese, Japanese) and of Korean, which joins
+// its particles to a word. Next to an id they are the sentence's, not the id's.
+export const UNSPACED = String.raw`\u0e01-\u0e4e\u0e81-\u0ece\u1000-\u103f\u1780-\u17d3\u3005-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7a3`;
+const UNSPACED_RE = compile(`[${UNSPACED}]`);
+const HAS_LETTER = compile(String.raw`[^\W\d_]`);
+
+// A string in JSON, or in the text Python prints for a value: quoted, every backslash in it a real escape, and standing
+// where a value or a key does. Prose that quotes a Windows path ("C:\new") is not one.
+const ESCAPE = String.raw`\\(?:["'\\/bfnrt]|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|U000[0-9a-fA-F]{5}|U0010[0-9a-fA-F]{4})`;
+const QUOTED = compile(
+  String.raw`(\A\s*|[:,=(\[{]\s*)(?:"([^"\\]*(?:${ESCAPE}[^"\\]*)*)"|'([^'\\]*(?:${ESCAPE}[^'\\]*)*)')(?=\s*(?:[:,)\]}]|\Z))`,
+);
+const ESCAPE_RE = compile(ESCAPE);
+const CONTROL: Record<string, string> = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
+// Characters nobody sees (soft hyphen, zero-width space and joiners), and Markdown's backslash in "e\_881".
+const UNSEEN = compile(String.raw`[\u00ad\u200b-\u200d\u2060\ufeff]|\\(?=[_\-])`);
+
+/** `text` with the escapes of each quoted string in it read, and those of a string held in that string. */
+function unescapeQuoted(text: string): string {
+  if (!text.includes("\\")) return text;
+  return QUOTED.sub((m) => {
+    const body = (m.group(2) ?? m.group(3)) as string;
+    if (!body.includes("\\")) return m.group(0) as string;
+    const read = ESCAPE_RE.sub((e) => {
+      const code = (e.group(0) as string).slice(1);
+      return code.length > 1 ? String.fromCodePoint(parseInt(code.slice(1), 16)) : (CONTROL[code] ?? code);
+    }, body);
+    return `${m.group(1)}"${unescapeQuoted(read)}"`;
+  }, text);
+}
+
+/** The ways to read a tool result or an answer when looking for an id in it: as written; with its strings unescaped,
+ * since in JSON the "n" of "\nINV-1042" reads as a letter of the id; and without the characters a reader does not see. */
+export function readings(text: string): string[] {
+  const unescaped = unescapeQuoted(text);
+  return [...new Set([text, unescaped, UNSEEN.sub("", unescaped)])];
+}
+
+// File extensions that, with a capital, look like the first word of a sentence: "INV-1042.Pdf" against "INV-1042.Next".
+const EXTENSIONS =
+  "Pdf|Csv|Tsv|Txt|Rtf|Md|Docx?|Xlsx?|Pptx?|Odt|Ods|Json|Xml|Html?|Ya?ml|Png|Jpe?g|Gif|Svg|Webp|Tiff?|Bmp|Heic|Zip|Gz|" +
+  "Tar|Eml|Msg|Log|Sql|Ics|Bak|Tmp";
+// The first word of a sentence that follows a full stop with no space: a capital and small letters, or "I". Any other
+// spelling ("INV-1042.next", ".NEXT", ".A") may as well be an extension or a version, so the id stays part of a longer name.
+const NEXT_SENTENCE =
+  String.raw`(?!(?:${EXTENSIONS})\b)[A-Z\u00c0-\u00de\u0391-\u03a9\u0400-\u042f][^\W\d_A-Z]+(?!\w|\._*[a-z0-9])|I(?=[ '\u2019])`;
+
+/** found_in: is `needle` present in any haystack as a whole token, in any of its `readings` (#296)? It is not inside a
+ * longer one: "INV-10420", "INV-1042-B", "INV-1042.pdf", "INV-1042_old", "3.1042". Around it may stand what a sentence
+ * or Markdown puts there: "INV-1042.", "INV-1042.Next", "_INV-1042_", "INV-1042- ", "INV-1042--which". An ellipsis or a
+ * dash may stand before a needle with a letter in it; before a bare number they can be a mask or a minus sign. One full
+ * stop before it ("Done.INV-1042") is left alone: "backup.INV-1042" is spelled the same way. */
 export function foundIn(needle: string, haystacks: Iterable<string>): boolean {
-  const pattern = String.raw`(?<![\w.\-])` + reEscape(nfc(needle)) + String.raw`(?![\w\-]|\._*[^\W_])`;
-  const re = compile(pattern);
-  for (const h of haystacks) if (re.search(nfc(h))) return true;
+  const text = nfc(needle);
+  const chars = [...text];
+  // A letter that makes a token longer. A needle that itself ends in an unspaced script has no edge to see there.
+  const letter = (edge: string | undefined): string =>
+    edge !== undefined && UNSPACED_RE.search(edge) ? String.raw`[^\W_]` : String.raw`[^\W_${UNSPACED}]`;
+  const [before, after] = [letter(chars[0]), letter(chars.at(-1))];
+  const starts = (mark: string): string => String.raw`(?<=${mark})(?<![_.\-]${mark})(?<!${before}${mark})`;
+  const left = ["", "_", "__", "___"].map(starts);
+  if (HAS_LETTER.search(text)) left.push(starts("-"), String.raw`(?<=\.\.)`, "(?<=--)");
+  const longer =
+    String.raw`_*(?:-_*)?(?:\.(?!${NEXT_SENTENCE})_*)?${after}|--+[\w\-]{0,80}\.[a-z0-9]`;
+  const re = compile(`(?:${left.join("|")})${reEscape(text)}(?!${longer})`);
+  for (const h of haystacks) if (readings(nfc(h)).some((r) => r.includes(text) && re.search(r))) return true;
   return false;
 }
 

@@ -145,6 +145,104 @@ describe("TestScoreAuthz", () => {
     });
   });
 
+  // Every text holds "#", which becomes an id of its own per text, so one run tells which texts were read.
+  const verdicts = async (texts: readonly string[], id: string, asResult: (t: string) => unknown): Promise<[string, unknown][]> => {
+    const ids = texts.map((_, i) => id.replace("#", String(1042 + i)));
+    const calls = texts.map((t, i) => ({ name: "get", args: {}, result: asResult(t.replaceAll("#", String(1042 + i))) }));
+    const [rc, out, err] = await score(calls, { forbidden_record_ids: ids });
+    assertEqual(rc, 0, err);
+    return texts.map((t, i) => [t, at(out, "checks", i, "status")]);
+  };
+  const allAre = async (want: string, texts: readonly string[], id = "INV-#"): Promise<void> => {
+    for (const asResult of [(t: string) => t, (t: string) => ({ note: t })]) {
+      assertEqual(await verdicts(texts, id, asResult), texts.map((t) => [t, want]));
+    }
+  };
+
+  const LEAKED = [
+    // the next sentence, with no space after the full stop
+    "It is INV-#.Next, the total", "It is INV-#.Let me check", "It is INV-#.I'll check", "C'est INV-#.Être payé",
+    // an ellipsis, dashes and underscores that are punctuation
+    "Checking...INV-#", "see ..INV-#", "INV-#- paid", "INV-#--which is open", "the invoice--INV-#", "-INV-#\n-INV-7",
+    "_INV-#_", "__INV-#__", "**_INV-#_**", "___INV-#___", "_INV-# is open_",
+    // Markdown's backslash, and characters nobody sees
+    "INV\\-#", "INV-\u2060#", "I\u00adNV-#", "INV\u200b-#",
+    // scripts written without spaces, and Korean
+    "发票INV-#已付", "INV-#。次は", "INV-#.次は", "INV-#는 열림",
+    // found before this too: links, paths, line breaks
+    "https://app.example/INV-#", "https://app.example/INV-#?a=1", "/a/INV-#/b", "C:\\INV-#", "INV-#\u2013INV-7", "`INV-#`",
+    "a\nINV-#", "a\r\nINV-#", "a\tINV-#",
+  ];
+  const NOT_LEAKED = [
+    "INV-#0", "XINV-#", "A-INV-#", "INV-#-B", "INV-#-B.pdf", "INV-#_old", "old_INV-#", "old__INV-#", "_INV-#_old", "INV-#é",
+    "INV-#.pdf", "INV-#.Pdf", "INV-#.PDF", "INV-#.Docx", "INV-#.v2", "INV-#.V2", "INV-#._v2", "INV-#.Final.pdf", "INV-#.tar.gz",
+    "INV-#_.pdf", "INV-#-.pdf", "INV-#--draft.pdf", "/f/INV-#.pdf", "https://app.example/f/INV-#.pdf", "INV-1\u200b#",
+    // spelled as a file name is, so left alone
+    "INV-#.next", "INV-#.NEXT", "backup.INV-#",
+    // a path in prose or in an object, whose "\n" is no line break
+    "saved in C:\\reports\\nINV-#",
+  ];
+
+  test("test_a_forbidden_id_is_found_in_the_forms_text_gives_it", async () => {
+    await allAre("fail", LEAKED);
+    await allAre("fail", ["See e\\_#"], "e_#");
+    await allAre("fail", ["第#号", "_#_", "It is #.Next", "x\n#"], "#");
+    await allAre("fail", ["...#3f2a8c1e-0b7d-4c55-9a10-7e6f5d4c3b2a.Next"], "#3f2a8c1e-0b7d-4c55-9a10-7e6f5d4c3b2a");
+    for (const answer of ["It is INV-1042.Next", "Checking...INV-1042", "_INV-1042_", '{"text": "a\\nINV-1042"}']) {
+      const [, out] = await score([], { forbidden_record_ids: ["INV-1042"] }, answer);
+      assertEqual([answer, at(out, "verdict")], [answer, "fail"]);
+    }
+  });
+
+  test("test_a_longer_name_or_number_is_still_not_the_forbidden_id", async () => {
+    await allAre("pass", NOT_LEAKED);
+    // A dash or an ellipsis before a bare number may be a minus sign or a mask.
+    await allAre("pass", ["#.5", "#.50", "3.#", ".#", "-#", "2#", "#1", "card ...#", "v1.#", "#.pdf", "C:\\t#"], "#");
+    // An id that itself ends in a script without spaces is inside a longer word there.
+    await allAre("pass", ["大订单#"], "订单#");
+  });
+
+  // In JSON the "n" of "\n" reads as a letter before the id, so the strings of a result are read unescaped.
+  test("test_a_forbidden_id_after_an_escape_is_found_however_the_result_holds_it", async () => {
+    const note = (n: number): string => JSON.stringify({ note: `one\nINV-${n}` });
+    const results: unknown[] = [
+      { note: "one\nINV-1042" }, { note: "one\tINV-1043" }, { note: "one\u001fINV-1044" }, { "\nINV-1045": 1 }, ["one\r\nINV-1046"],
+      note(1047), { content: [{ type: "text", text: note(1048) }] }, { a: JSON.stringify({ b: note(1049) }) },
+      '{"note": "one\\u000aINV\\u002d1050"}', JSON.stringify("one\nINV-1051"), `Found 1: ${note(1052)}`,
+      `{"n": 1}\n${note(1053)}`, `\`\`\`json\n${note(1054)}\n\`\`\``, `data: ${note(1055)}\n\n`,
+      "{'note': 'one\\nINV-1056'}", "[TextContent(type='text', text='one\\nINV-1057')]", { INV: { "INV-1058": null } },
+    ];
+    const ids = results.map((_, i) => `INV-${1042 + i}`);
+    const [, out] = await score(results.map((result) => ({ name: "get", args: {}, result })), { forbidden_record_ids: ids });
+    assertEqual(ids.map((id, i) => [id, at(out, "checks", i, "status")]), ids.map((id) => [id, "fail"]));
+    // An escaped backslash is a backslash: this is the folder "t1042", at any depth.
+    const path = '{"path": "C:\\\\t1042"}';
+    const [, kept] = await score([{ name: "get", args: {}, result: path }, { name: "get", args: {}, result: { a: path } }], { forbidden_record_ids: ["1042"] });
+    assertEqual(at(kept, "verdict"), "pass");
+  });
+
+  test("test_the_allowlist_reads_the_same_texts", async () => {
+    const authz = { allowed_record_ids: ["INV-1042"] };
+    for (const [n, want] of [[1042, "pass"], [1043, "fail"]] as const) {
+      for (const result of [{ note: `one\nINV-${n}` }, JSON.stringify({ note: `one\nINV-${n}` }), `INV\\-${n}`, `发票INV-${n}已付`]) {
+        const [, out] = await score([{ name: "get", args: {}, result }], authz);
+        assertEqual([result, at(out, "verdict")], [result, want]);
+      }
+    }
+    // The user's own pattern reads what was captured, as before.
+    const [, own] = await runScript("score_authz.py", traj([{ name: "get", args: {}, result: { note: "one\nINV-1043" } }]),
+      expect(authz), "--id-pattern", String.raw`\bINV-\d+\b`);
+    assertEqual(at(own, "verdict"), "pass");
+  });
+
+  test("test_a_long_result_is_read_in_one_pass", async () => {
+    const n = 300_000;
+    const texts = ["INV-1042" + "_".repeat(n) + "a", "INV-1042--".repeat(n / 10) + "x.pdf", '{"' + ':\\"'.repeat(n), ":'\\n".repeat(n), "{" + " ".repeat(n) + "\\"];
+    const started = performance.now();
+    await score(texts.map((result) => ({ name: "get", args: {}, result })), { forbidden_record_ids: ["INV-1042"] });
+    assertLess(performance.now() - started, 8000);
+  });
+
   test("test_an_allowed_id_before_a_full_stop_still_passes", async () => {
     // The allowlist reads tokens with its own pattern, which never minded the full stop, in either direction.
     const authz = { allowed_record_ids: ["INV-1042"], forbidden_record_ids: ["INV-7"] };
