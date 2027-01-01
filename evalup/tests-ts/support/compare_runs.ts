@@ -1,6 +1,7 @@
 // The fixture of compare.test.ts and compare_b.test.ts (#317): real runs, made by run_cases against a scripted app on a
 // local port, so every file compare reads is one the runner wrote and --verify passes on it. A case's tries are one
-// letter each: P answers what the case asks for, F does not, I is a 500 (an infra verdict).
+// letter each: P answers what the case asks for, F does not, I is a 500 (an infra verdict). R answers it and names another
+// route, U holds no answer where the adapter reads it (a case that asks for an answer alone is then unscored).
 import { afterAll, beforeAll, expect } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -64,8 +65,8 @@ export function compareRuns(): void {
       script.asked.set(key, n + 1);
       const letter = turn === "one" ? "P" : (script.tries[id] as string)[n] ?? "P";
       if (letter === "I") return [500, pd({ message: "boom" }), {}];
-      const text = script.says[id]?.[letter as "P" | "F"] ?? (letter === "P" ? "ok, try <n>" : "sorry, try <n>");
-      return [200, pd({ message: text.replaceAll("<n>", String(n + 1)), domain: "billing" }), {}];
+      const text = script.says[id]?.[letter as "P" | "F"] ?? (letter === "F" ? "sorry, try <n>" : "ok, try <n>");
+      return [200, pd({ [letter === "U" ? "reply" : "message"]: text.replaceAll("<n>", String(n + 1)), domain: letter === "R" ? "other" : "billing" }), {}];
     });
   });
   afterAll(async () => {

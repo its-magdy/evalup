@@ -23,7 +23,8 @@ describe("what it does not compare", () => {
       const then = await ran(state, { "c-a": "P", "c-edit": "F", "c-old": "F" });
       const now = await ran(state, { "c-a": "P", "c-edit": "P", "c-new": "F" }, { id: AFTER, version, cases: { "c-edit": weak } });
       const got = await compare(now, then);
-      expect(got.first).toBe("No change: the one compared case got the same result as before. Left out: 1 case that is not the same question in both runs.");
+      expect(got.first).toBe("Cannot conclude: the one compared case got the same result as before, but 1 case fails now and has no earlier result " +
+        "to compare. Left out: 1 case that is not the same question in both runs.");
       expect([ids(got.doc, "fixed"), at(got.doc, "not_compared")]).toEqual([[], [pd({ case_id: "c-edit", before: "fail", now: "pass", why: "edited" })]] as never);
       expect(got.text).toContain("1 not the same question in both runs, so not compared: c-edit (fail -> pass; edited)");
       expect(got.text).toContain("1 only in the run now: c-new (fail)");
@@ -218,7 +219,7 @@ describe("runs that cannot be compared", () => {
     for (const text of ["{", "[]", '{"run_id": "x"}', '{"run_id": "regression-20200101T000000Z"}']) {
       writeFileSync(pointer, text);
       const bad = await compare(now);
-      expect([text, bad.rc, String(at(bad.doc, "error")).startsWith("bad input: ") || String(at(bad.doc, "error")).includes("expected a JSON object")]).toEqual([text, 2, true]);
+      expect([text, bad.rc, String(at(bad.doc, "error")).startsWith("bad input: ")]).toEqual([text, 2, true]);
     }
   });
 

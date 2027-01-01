@@ -583,7 +583,9 @@ It says better or worse only when both runs tried each case the same number of
 times and the change clears the 0.95 bar `evalup stats` uses; how much two runs
 of an unchanged app differ is not measured, so this is weaker evidence than
 `/evalup:optimize`'s. A case edited or scored another way between the two runs
-is named and not compared. It exits `0` whatever it finds and `2` when the runs
+is named and not compared. A case that fails now with no earlier result to
+compare, or that passed before and has no result now, is counted on the first
+line, which then never says "No change". Canaries are left out. It exits `0` whatever it finds and `2` when the runs
 cannot be compared: to pass or fail a build, use `evalup gate`.
 
 Other `run` flags: `--tag <component>`, `--filter-failing`, `--layer X`,

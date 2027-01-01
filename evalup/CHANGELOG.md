@@ -790,8 +790,12 @@ says when a release bumps it.
   a pinned one (k = 3), and `gate --baseline` lists only what broke; `compare`
   takes the pair, lists both ways and says what to run to be sure. Without
   BEFORE it takes the pinned run. A case is broken where `gate --baseline`
-  calls it a regression, and the first line follows `stats`' keep rule, both
-  ways round. Unlike the gate it does not compare a case edited or scored
+  calls it a regression, or where it failed before and now fails a check it
+  never failed. The first line follows `stats`' keep rule, both ways round, but
+  leaves canaries out, which `comparison.json` counts. It never says "No
+  change" over a case that closes `gate --baseline`: one that fails now with no
+  earlier result to compare, or that passed before and has no result now, is
+  counted there. Unlike the gate it does not compare a case edited or scored
   another way at one `dataset_version`: it names it. Answers are shown only
   when both runs declare `data.may_contain_pii: false`. A holdout run is
   refused, and a case sealed since is counted, never named. It writes nothing
