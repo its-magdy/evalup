@@ -1873,37 +1873,25 @@ function checkTraceWait(rep: Report, adapter: Dict): void {
 
 const has = (block: Dict, key: string): boolean => get(block, key) !== null;
 
-/** What a text holding a ${REF} could become, for the checks that do not turn on its value: `start` where the text
- * begins with the variable, `part` inside it. */
-function standIn(text: string, start = "x", part = "x"): string {
-  return ENV_REF_RE.sub((m) => (m.start() === 0 ? start : part), text);
-}
+// A setting that holds a ${REF} is judged by its literal text alone. Where that is not wrong already, the setting is given
+// a value the run takes, with the literal text kept in it for the checks that look for a # or a placeholder: a false report
+// is worse than silence, since the run refuses a bad value before it sends.
 
-/** An http(s) URL with a stand-in for each ${REF}: the first completes the scheme where the text stops inside it. */
+const standIn = (text: string, start = "x"): string => ENV_REF_RE.sub((m) => (m.start() === 0 ? start : "x"), text);
+
+/** What `text` holds before its first ${REF}. */
+const opening = (text: string): string => ENV_REF_RE.split(text, 1)[0] as string;
+
 function urlStandIn(text: string): string {
-  const scheme = ["http://", "https://"].find((whole) => whole.startsWith(lower(text.slice(0, text.indexOf("${")))));
-  return ENV_REF_RE.sub((m) => {
-    const before = text.slice(0, m.start());
-    if (scheme !== undefined && !before.includes("${")) return `${scheme.slice(before.length)}h`;
-    if (before.includes("?")) return "x/"; // a value that can take the endpoint's path
-    return "0123456789".includes(before.at(-1) ?? "") ? "/" : "1"; // also where a port goes
-  }, text);
+  const start = lower(opening(text));
+  const canBeUrl = ["http://", "https://"].some((scheme) => scheme.startsWith(start) || start.startsWith(scheme));
+  return canBeUrl ? `http://h/${ENV_REF_RE.sub("/", text)}` : standIn(text);
 }
 
-/** `<METHOD> /<path>` with a stand-in for each ${REF}: any one of them can hold the space, and the rest of both. */
 function endpointStandIn(text: string): string {
-  const fits = (filled: string): boolean => {
-    const [method, path] = split(filled, null, 1);
-    return HEADER_NAME_RE.fullmatch(method ?? "") !== null && (path ?? "").startsWith("/");
-  };
-  const refs = ENV_REF_RE.split(text).length - 1;
-  const [method, path] = split(text, null, 1);
-  const readings = [path === undefined ? text : `${standIn(method as string)} ${standIn(path, "/x")}`];
-  for (let whole = 0; whole < refs; whole++) {
-    let at = 0;
-    readings.push(ENV_REF_RE.sub((m) => (at++ !== whole ? "x" : m.start() === 0 ? "POST /x" : " /x"), text));
-  }
-  return readings.find(fits) ?? standIn(text);
+  const [method = "", path = ""] = split(opening(text), null, 1);
+  const wrong = (method !== "" && HEADER_NAME_RE.fullmatch(method) === null) || (path !== "" && !path.startsWith("/"));
+  return wrong ? standIn(text) : `POST /${standIn(text)}`;
 }
 
 /** Each setting that takes one of a few words, the likeliest first: what a run checks turns on them, so one that holds
@@ -1915,7 +1903,7 @@ function wordSettings(adapter: Dict): [string[], readonly string[]][] {
   const conversation = block("invocation", "conversation");
   return [
     [["invocation", "mode"], first(has(invocation, "exec") ? "exec" : "http", ["http", "exec"])],
-    [["invocation", "auth", "type"], first(has(block("invocation", "auth"), "headers") ? "headers" : "none", [...AUTH_TYPES, "None"])],
+    [["invocation", "auth", "type"], first(has(block("invocation", "auth"), "headers") ? "headers" : "none", AUTH_TYPES)],
     [["invocation", "response_format"], first(has(invocation, "sse") ? "sse" : "json", ["json", "sse"])],
     [["invocation", "sse", "protocol"], first(has(block("invocation", "sse"), "text_path") ? "data-path" : "ag-ui", PROTOCOLS)],
     [["invocation", "conversation", "style"], first(has(conversation, "session_from") ? "server-id" : has(conversation, "history") ? "none" : "client-id",
@@ -1931,7 +1919,8 @@ function everyReading(adapter: Dict): Dict[] {
   return wordSettings(adapter).reduce((readings, [path, words]) => {
     const written = path.reduce((node: JsonValue, key) => get(mapping(node), key), adapter);
     if (typeof written !== "string" || ENV_REF_RE.search(written) === null) return readings;
-    const shape = compile(ENV_REF_RE.split(written).map((part) => escape(part as string)).join(".+"));
+    const shape = compile(ENV_REF_RE.split(written).map((part) => escape(part as string)).join(".+"),
+      path[1] === "auth" ? IGNORECASE : 0); // the runner reads None as none, and every other word as it is spelled
     const fits = words.filter((word) => shape.fullmatch(word) !== null);
     return fits.length === 0 ? readings : readings.flatMap((reading) => fits.map((word) => withSetting(reading, path, word)));
   }, [adapter]);
@@ -1960,7 +1949,7 @@ function withStandIns(adapter: Dict): Dict {
   };
   const invocation = mapping(get(adapter, "invocation"));
   const conversation = mapping(get(invocation, "conversation"));
-  put(["invocation", "base_url"], (text) => (text.includes("[") ? "http://h" : urlStandIn(text)));
+  put(["invocation", "base_url"], urlStandIn);
   put(["invocation", "endpoint"], endpointStandIn);
   put(["invocation", "health_check", "path"], (text) => standIn(text, "/x"));
   put(["invocation", "max_concurrency"], () => "1");
