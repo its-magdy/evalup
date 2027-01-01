@@ -5,6 +5,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { type PyDict, dumps, loads } from "../scripts/_pyjson.ts";
+import { planSha256Of } from "../scripts/run_cases.ts";
 import { assertEqual, assertIn, assertNotIn, subTests } from "./support/assert.ts";
 import { getIn, setIn } from "./fixtures/lane1-util.ts";
 import { cli, run } from "./support/proc.ts";
@@ -128,6 +129,20 @@ describe("an adapter value no run can use is refused before anything is sent", (
       assertEqual([existsSync(join(fx.tmp, "run")), existsSync(join(fx.tmp, "session"))], [false, false]);
     });
   }
+
+  test("a run an older version started with one is not resumed", async () => {
+    const plan = makePlan(fx.state, fx.app.baseUrl);
+    assertEqual((await fx.invoke(plan))[0], 0);
+    setIn(plan, "adapter", "invocation", "headers", pd({ "X-Request": "<session>" }));
+    const path = join(fx.outDir(), "manifest.yaml");
+    const manifest = loads(readFileSync(path, "utf8")) as Dict;
+    manifest.set("plan_sha256", planSha256Of(loads(dumps(plan))));
+    writeFileSync(path, dumps(manifest));
+    const calls = fx.app.calls.length;
+    const [rc, payload] = await fx.invoke(plan, { extraArgv: ["--resume"] });
+    assertEqual([rc, fx.app.calls.length], [3, calls]);
+    assertIn(PLACEHOLDER("headers.X-Request", "<session>"), getIn(payload, "error"));
+  });
 
   test("a placeholder a variable brings is refused by the run and unknown to the validator", async () => {
     await subTests(([name]) => name, [
