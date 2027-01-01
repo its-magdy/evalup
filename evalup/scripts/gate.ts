@@ -1015,7 +1015,7 @@ function manifestOf(runDir: string, flag: string, refuse: (message: string) => n
 const RERUN_SAME: [key: string, parts: string[] | null][] = [
   ["app", null],
   ["invocation", ["mode", "url", "response_format", "sse", "exec"]],
-  ["traces", ["source", "correlation", "collected", "disabled_layers"]],
+  ["traces", ["source", "correlation", "collected", "disabled_layers", "tool_calls_path"]],
   ["conversation", null],
   ["capability_matrix", null],
   ["scoring", null],
@@ -1028,10 +1028,14 @@ const RERUN_SAME: [key: string, parts: string[] | null][] = [
   ["temperature", null],
 ];
 
+/** The ones asked for only beside a baseline of another `dataset_version` (#372): a case is compared there only when it is
+ * read alike in both, so a re-run read another way must not excuse it. */
+const RERUN_SAME_ACROSS = new Set(["traces.tool_calls_path", "reply_reading_sha256"]);
+
 /** The re-run, or exit 2 on a run that cannot be one: a pass there must never excuse a failure it did not repeat.
  * `refuse` is what a run that cannot be one meets (exit 2 for the run `--rerun` names; `otherReruns` only sets such a
  * run aside), and `doc` its results.json when already read. */
-export function loadRerun(path: string, results: PyDict, runDir: string, baselineRuns: string[], verify: boolean,
+export function loadRerun(path: string, results: PyDict, runDir: string, baseline: Baseline | null, verify: boolean,
   refuse: (message: string) => never = die, doc: PyDict | null = null): Rerun {
   const flag = `--rerun ${path}`;
   if (sealed(results)) {
@@ -1055,7 +1059,7 @@ export function loadRerun(path: string, results: PyDict, runDir: string, baselin
   if (!stamp || typeof runId !== "string") refuse(`bad input: ${flag}: results.json's run_id is ${pyRepr(runId)}, not a run id`);
   if (!mineStamp) refuse(`bad input: --rerun: the gated run's run_id is ${pyRepr(mine)}, not a run id`);
   if (pyEq(runId, mine)) refuse(`bad input: --rerun ${pyRepr(runId)} is the run being gated: a run cannot confirm itself`);
-  if (baselineRuns.includes(runId)) {
+  if (baseline?.runs.includes(runId)) {
     refuse(`bad input: --rerun ${pyRepr(runId)} is also a --baseline: a baseline was made before the change being gated`);
   }
   if (compareCodePoints(stamp.group(2) as string, mineStamp.group(2) as string) < 0) {
@@ -1073,21 +1077,21 @@ export function loadRerun(path: string, results: PyDict, runDir: string, baselin
       `${pyRepr(get(results, "dataset_version"))}, re-run ${pyRepr(get(rerun, "dataset_version"))}`);
   }
   const [theirs, ours] = [manifestOf(path, flag, refuse), manifestOf(runDir, "--rerun", refuse)];
-  const differs: string[] = [];
+  const across = baseline !== null && baseline.across !== null;
+  let differs: string[] = [];
   for (const [key, parts] of RERUN_SAME) {
     const [a, b] = [get(ours, key), get(theirs, key)];
     if (parts === null || !isDict(a) || !isDict(b)) {
       if (!pyEq(a, b)) differs.push(key);
     } else differs.push(...parts.filter((part) => !pyEq(get(a, part), get(b, part))).map((part) => `${key}.${part}`));
   }
-  // One run records how the replies were read and the other does not: an evalup from before the record made that one.
-  const unread = [!recordsReading(ours) && "gated run", !recordsReading(theirs) && "re-run"].filter((x) => x !== false);
-  if (unread.length === 1) {
+  if (!across) differs = differs.filter((key) => !RERUN_SAME_ACROSS.has(key));
+  // The gated run has the record here (baselineApart): an evalup from before it made this re-run.
+  if (across && !recordsReading(theirs)) {
     const others = differs.filter((key) => key !== "reply_reading_sha256");
-    refuse(`bad input: --rerun ${pyRepr(runId)} cannot be compared with the gated run -- the ${unread[0]} was made by an ` +
+    refuse(`bad input: --rerun ${pyRepr(runId)} cannot be compared with the gated run -- the re-run was made by an ` +
       "older evalup, which does not record how the app's replies were read (no reply_reading_sha256 in its " +
-      `manifest.yaml), and the other run was not. ${unread[0] === "re-run" ? "Make the re-run again with this evalup"
-        : "Make the gated run again with this evalup, then gate that run"}` +
+      "manifest.yaml), and the other run was not. Make the re-run again with this evalup" +
       (others.length > 0 ? `. manifest.yaml also differs in ${others.join(", ")}` : ""));
   }
   if (differs.length > 0) {
@@ -1116,7 +1120,7 @@ class NotARerun extends Error {}
  * `skipped` names the ones made since the gated run that cannot be a re-run of it, as "<id> (<why>)": they are not
  * counted, and are said. A run made before the gated run is not about it, and is not mentioned; nor is a copy of a
  * run already counted. What this cannot see: a re-run whose directory was deleted, or left on another machine. */
-export function otherReruns(named: Rerun, results: PyDict, runDir: string, baselineRuns: string[], verify: boolean):
+export function otherReruns(named: Rerun, results: PyDict, runDir: string, baseline: Baseline | null, verify: boolean):
   { others: Rerun[]; skipped: string[] } {
   const others: Rerun[] = [];
   const skipped: string[] = [];
@@ -1160,7 +1164,7 @@ export function otherReruns(named: Rerun, results: PyDict, runDir: string, basel
       const runId = get(doc as PyDict, "run_id");
       runIdOf = runId;
       if (runId === mine || (typeof runId === "string" && seen.has(runId))) continue; // a copy counts once
-      const other = loadRerun(dir, results, runDir, baselineRuns, verify, refuse, doc as PyDict);
+      const other = loadRerun(dir, results, runDir, baseline, verify, refuse, doc as PyDict);
       seen.add(other.run);
       others.push(other);
     } catch (e) {
@@ -2150,10 +2154,10 @@ export function main(argv: string[]): number {
   }
   const baseline = baselines && baselines.length > 0 ? loadBaselines(baselines, results, !noVerify, runDir) : null;
   const rerun = rerunPath === null ? null
-    : loadRerun(rerunPath, results, runDir, baseline === null ? [] : baseline.runs, !noVerify);
+    : loadRerun(rerunPath, results, runDir, baseline, !noVerify);
   // A sealed run's failures have no row, so none can be named for a re-run.
   const beside = rerun === null ? { others: [], skipped: [] }
-    : otherReruns(rerun, results, runDir, baseline === null ? [] : baseline.runs, !noVerify);
+    : otherReruns(rerun, results, runDir, baseline, !noVerify);
   const settled = sealed(results) ? null : new Settled(runDir, results, rerun, beside.others, beside.skipped);
   const [reasons, facts] = evaluate(results, maxInfraRate, a["require_canaries"] as boolean, baseline, minPassRate,
     minScoredShare, settled);

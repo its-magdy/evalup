@@ -283,29 +283,44 @@ describe("gate --baseline across dataset_versions", () => {
     }
   });
 
-  test("a re-run whose replies were read another way excuses nothing", async () => {
-    const current = writeRun(CURRENT, 2, [[A, F3], [B, P3]]);
-    const rerun = writeRun(RERUN, 2, [[A, P3]], { reply_reading_sha256: { response_body: "b" } });
-    const r = await gate(current, "--baseline", writeRun(BASELINE, 1, [[A, P3], [B, P3]]), "--rerun", rerun);
-    expect([r.rc, r.out.includes("manifest.yaml differs in reply_reading_sha256")]).toEqual([2, true]);
+  // Whether a re-run was read as the gated run was is asked only beside a baseline of another dataset_version: at one, a
+  // re-run is checked as it was before the reading was recorded.
+  const rereads: [string, Record<string, unknown>, Record<string, unknown>, string][] = [
+    ["the reply read another way", {}, { reply_reading_sha256: { response_body: "b" } }, "manifest.yaml differs in reply_reading_sha256"],
+    ["the tool calls read from another field", { traces: { source: "response", collected: true, tool_calls_path: "calls" } },
+      { traces: { source: "response", collected: true, tool_calls_path: "good_calls" } }, "manifest.yaml differs in traces.tool_calls_path"],
+    ["a re-run from before the record", {}, { reply_reading_sha256: null }, "the re-run was made by an older evalup, which does not " +
+      "record how the app's replies were read (no reply_reading_sha256 in its manifest.yaml), and the other run was not. Make the re-run again with this evalup"],
+    ["an old re-run of another commit", {}, { reply_reading_sha256: null, app: { git_sha: "other" } }, "manifest.yaml also differs in app"],
+  ];
+  for (const [label, ours, theirs, said] of rereads) {
+    test(`a re-run excuses nothing across versions, and is checked as before at one: ${label}`, async () => {
+      const rerun = writeRun(RERUN, 2, [[A, P3]], theirs);
+      const current = writeRun(CURRENT, 2, [[A, F3], [B, P3]], ours);
+      const apart = await gate(current, "--baseline", writeRun(BASELINE, 1, [[A, P3], [B, P3]], ours), "--rerun", rerun);
+      expect([apart.rc, apart.out.includes(said)]).toEqual([2, true]);
+      const same = await gate(current, "--baseline", writeRun(BASELINE, 2, [[A, P3], [B, P3]], ours), "--rerun", rerun);
+      if ("app" in theirs) expect([same.rc, same.out.includes("manifest.yaml differs in app. Plan")]).toEqual([2, true]);
+      else expect([same.rc, same.first.startsWith(`${CURRENT}: PASS`)]).toEqual([0, true]);
+    });
+  }
+
+  test("a gated run from before the reading was recorded takes a new re-run at one version", async () => {
+    const none = { reply_reading_sha256: null };
+    const r = await gate(writeRun(CURRENT, 1, [[A, F3], [B, P3]], none), "--baseline", writeRun(BASELINE, 1, [[A, P3], [B, P3]], none),
+      "--rerun", writeRun(RERUN, 1, [[A, P3]]));
+    expect([r.rc, r.first.startsWith(`${CURRENT}: PASS`)]).toEqual([0, true]);
   });
 
-  test("a re-run beside a gated run from before the reading was recorded says which run is the old one", async () => {
-    const none = { reply_reading_sha256: null };
-    const base = writeRun(BASELINE, 1, [[A, P3], [B, P3]], none);
-    const pairs: [Record<string, unknown>, Record<string, unknown>, string][] = [
-      [none, {}, "the gated run was made by an older evalup, which does not record how the app's replies were read (no " +
-        "reply_reading_sha256 in its manifest.yaml), and the other run was not. Make the gated run again with this evalup"],
-      [{}, none, "the re-run was made by an older evalup"],
-      [none, { app: { git_sha: "other" } }, "Make the gated run again with this evalup, then gate that run. manifest.yaml also differs in app"],
-    ];
-    for (const [ours, theirs, said] of pairs) {
-      const r = await gate(writeRun(CURRENT, 1, [[A, F3], [B, P3]], ours), "--baseline", base, "--rerun", writeRun(RERUN, 1, [[A, P3]], theirs));
-      expect([r.rc, r.out.includes(said), r.out.includes("same suite, adapter")]).toEqual([2, true, false]);
-    }
-    // Both from before it: as origin/main gates them.
-    const old = await gate(writeRun(CURRENT, 1, [[A, F3], [B, P3]], none), "--baseline", base, "--rerun", writeRun(RERUN, 1, [[A, P3]], none));
-    expect(old.first).toContain(`${CURRENT}: PASS`);
+  test("another re-run beside the named one that was read another way is set aside across versions, counted at one", async () => {
+    const current = writeRun(CURRENT, 2, [[A, F3], [B, P3]]);
+    const rerun = writeRun(RERUN, 2, [[A, P3]]);
+    writeRun("targeted-20260902T120900Z", 2, [[A, P3]], { reply_reading_sha256: { response_body: "b" } });
+    const counted = async (version: number): Promise<[number, number]> => {
+      const r = await gate(current, "--baseline", writeRun(BASELINE, version, [[A, P3], [B, P3]]), "--rerun", rerun);
+      return [r.rc, (at(r.doc, "rerun", "runs") as string[]).length];
+    };
+    expect([await counted(1), await counted(2)]).toEqual([[0, 1], [0, 2]]);
   });
 
   test("the reading a manifest records: by hash, no value of the adapter in it, and a respaced template is the same", () => {
