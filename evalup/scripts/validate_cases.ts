@@ -84,13 +84,13 @@ import {
   refusedConstruct,
   search as reSearch,
 } from "./_pyre.ts";
-import { casefold, compareCodePoints, cpLen, cpSlice, decodeTextFile, pyRepr, pyStr, rsplit, sortedStrs, split, splitlines, strip } from "./_pystr.ts";
+import { casefold, compareCodePoints, cpLen, cpSlice, decodeTextFile, lower, pyRepr, pyStr, rsplit, sortedStrs, split, splitlines, strip } from "./_pystr.ts";
 import { criterionRules, rubricFindings, splitPin } from "./_rubric.ts";
 import { PROTOCOLS } from "./_sse.ts";
 import { literalSecrets } from "./_secrets.ts";
 import { plainSpans } from "./_match.ts";
 import {
-  CONVERSATION_MEMORY, CONVERSATION_STYLES, type Dict as RunnerDict, EXECUTION_DEFAULTS, KNOWN_TRACE_SOURCES, type ResolvedEnv, Runner, RunnerExit,
+  CONVERSATION_MEMORY, CONVERSATION_STYLES, type Dict as RunnerDict, EXECUTION_DEFAULTS, HEADER_NAME_RE, KNOWN_TRACE_SOURCES, type ResolvedEnv, Runner, RunnerExit,
   validateAdapterBlock,
 } from "./run_cases.ts";
 import { checkReply, isRegexEntry } from "./score_answer.ts";
@@ -1879,6 +1879,33 @@ function standIn(text: string, start = "x", part = "x"): string {
   return ENV_REF_RE.sub((m) => (m.start() === 0 ? start : part), text);
 }
 
+/** An http(s) URL with a stand-in for each ${REF}: the first completes the scheme where the text stops inside it. */
+function urlStandIn(text: string): string {
+  const scheme = ["http://", "https://"].find((whole) => whole.startsWith(lower(text.slice(0, text.indexOf("${")))));
+  return ENV_REF_RE.sub((m) => {
+    const before = text.slice(0, m.start());
+    if (scheme !== undefined && !before.includes("${")) return `${scheme.slice(before.length)}h`;
+    if (before.includes("?")) return "x/"; // a value that can take the endpoint's path
+    return "0123456789".includes(before.at(-1) ?? "") ? "/" : "1"; // also where a port goes
+  }, text);
+}
+
+/** `<METHOD> /<path>` with a stand-in for each ${REF}: any one of them can hold the space, and the rest of both. */
+function endpointStandIn(text: string): string {
+  const fits = (filled: string): boolean => {
+    const [method, path] = split(filled, null, 1);
+    return HEADER_NAME_RE.fullmatch(method ?? "") !== null && (path ?? "").startsWith("/");
+  };
+  const refs = ENV_REF_RE.split(text).length - 1;
+  const [method, path] = split(text, null, 1);
+  const readings = [path === undefined ? text : `${standIn(method as string)} ${standIn(path, "/x")}`];
+  for (let whole = 0; whole < refs; whole++) {
+    let at = 0;
+    readings.push(ENV_REF_RE.sub((m) => (at++ !== whole ? "x" : m.start() === 0 ? "POST /x" : " /x"), text));
+  }
+  return readings.find(fits) ?? standIn(text);
+}
+
 /** Each setting that takes one of a few words, the likeliest first: what a run checks turns on them, so one that holds
  * a ${REF} is tried as every word it could become (adapterRefusal). */
 function wordSettings(adapter: Dict): [string[], readonly string[]][] {
@@ -1888,7 +1915,7 @@ function wordSettings(adapter: Dict): [string[], readonly string[]][] {
   const conversation = block("invocation", "conversation");
   return [
     [["invocation", "mode"], first(has(invocation, "exec") ? "exec" : "http", ["http", "exec"])],
-    [["invocation", "auth", "type"], first(has(block("invocation", "auth"), "headers") ? "headers" : "none", AUTH_TYPES)],
+    [["invocation", "auth", "type"], first(has(block("invocation", "auth"), "headers") ? "headers" : "none", [...AUTH_TYPES, "None"])],
     [["invocation", "response_format"], first(has(invocation, "sse") ? "sse" : "json", ["json", "sse"])],
     [["invocation", "sse", "protocol"], first(has(block("invocation", "sse"), "text_path") ? "data-path" : "ag-ui", PROTOCOLS)],
     [["invocation", "conversation", "style"], first(has(conversation, "session_from") ? "server-id" : has(conversation, "history") ? "none" : "client-id",
@@ -1904,7 +1931,7 @@ function everyReading(adapter: Dict): Dict[] {
   return wordSettings(adapter).reduce((readings, [path, words]) => {
     const written = path.reduce((node: JsonValue, key) => get(mapping(node), key), adapter);
     if (typeof written !== "string" || ENV_REF_RE.search(written) === null) return readings;
-    const shape = compile(ENV_REF_RE.split(written).map((part) => escape(part as string)).join(".*"));
+    const shape = compile(ENV_REF_RE.split(written).map((part) => escape(part as string)).join(".+"));
     const fits = words.filter((word) => shape.fullmatch(word) !== null);
     return fits.length === 0 ? readings : readings.flatMap((reading) => fits.map((word) => withSetting(reading, path, word)));
   }, [adapter]);
@@ -1933,11 +1960,8 @@ function withStandIns(adapter: Dict): Dict {
   };
   const invocation = mapping(get(adapter, "invocation"));
   const conversation = mapping(get(invocation, "conversation"));
-  put(["invocation", "base_url"], (text) => (text.includes("[") ? "http://h" : standIn(text, "http://h")));
-  put(["invocation", "endpoint"], (text) => {
-    const [method, path] = split(text, null, 1);
-    return path === undefined ? standIn(text, "POST /x") : `${standIn(method as string)} ${standIn(path, "/x")}`;
-  });
+  put(["invocation", "base_url"], (text) => (text.includes("[") ? "http://h" : urlStandIn(text)));
+  put(["invocation", "endpoint"], endpointStandIn);
   put(["invocation", "health_check", "path"], (text) => standIn(text, "/x"));
   put(["invocation", "max_concurrency"], () => "1");
   put(["data", "may_contain_pii"], () => "true");
@@ -1948,7 +1972,7 @@ function withStandIns(adapter: Dict): Dict {
     return keyProblem("", written).length > 0 ? written : marks;
   });
   put(["invocation", "response_body"], () => '["<answer>", "<trace id>"]');
-  if (pyEq(get(mapping(get(adapter, "traces")), "source"), "jaeger")) put(["traces", "location"], (text) => standIn(text, "http://h"));
+  if (pyEq(get(mapping(get(adapter, "traces")), "source"), "jaeger")) put(["traces", "location"], urlStandIn);
   const exec = mapping(get(mapping(get(out, "invocation")), "exec"));
   const argv = get(exec, "argv");
   if (Array.isArray(argv) && argv.length > 0) exec.set("argv", [process.execPath, ...argv.slice(1)]);

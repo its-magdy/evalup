@@ -78,10 +78,9 @@ in a shell command.
   (#167), and under a budget, once sent, `earliest_start` (§7).
 - **Secrets.** Stricter than §3's record. Every resolved env value of four
   characters or more is put back as `${NAME}` *everywhere* in the output, the
-  app's answer and body included; a shorter auth value only alone. The body is scrubbed as a structure before it is dumped and cut,
+  app's text included; a shorter auth value in the app's text. The body is scrubbed as a structure before it is dumped and cut,
   so JSON escaping and the 4,000-character cut cannot leave part of a value.
-  A value bound for a header or the URL holding a control character (CR,
-  LF, tab…) is exit 3 naming the variable, before any send. The scrub also matches each value's JSON-escaped and `repr`
+  A value bound for a header or the URL holding a control character is exit 3 naming the variable, before any send. The scrub also matches each value's JSON-escaped and `repr`
   forms; an auth value is any `${NAME}` under `invocation.auth` plus
   `token_env`/`cookie_env`. stdout stays one report, and no outcome prints
   a traceback.

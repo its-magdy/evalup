@@ -36,23 +36,32 @@ export function placeholderProblem(field: string, text: unknown, instead: string
     `written. ${instead}`];
 }
 
-/** Every key under `node`, one to a line. */
-function keysUnder(node: unknown): string {
-  if (Array.isArray(node)) return node.map(keysUnder).join("\n");
-  if (!isDict(node)) return "";
-  return items(node as Dict).map(([key, value]) => `${pyStr(key)}\n${keysUnder(value)}`).join("\n");
-}
-
-/** The placeholders in a JSON template's keys: only its values are filled in. One that is no JSON is refused elsewhere. */
-export function keyProblem(field: string, text: unknown, markers?: readonly string[]): string[] {
-  if (!isStr(text)) return [];
+/** The keys and the text values of the JSON template `text`, each as the runner reads it: an escape in the text
+ * (`<user\u0020turn>`) is the character it stands for. null for no JSON, which is refused elsewhere. */
+function templateTexts(text: unknown): { keys: string[]; values: string[] } | null {
+  const out = { keys: [] as string[], values: [] as string[] };
+  const walk = (node: unknown): void => {
+    if (isStr(node)) out.values.push(node);
+    else if (Array.isArray(node)) node.forEach(walk);
+    else if (isDict(node)) {
+      out.keys.push(...[...(node as Dict).keys()].map((key) => pyStr(key)));
+      [...(node as Dict).values()].forEach(walk);
+    }
+  };
+  if (!isStr(text)) return null;
   try {
-    return placeholderProblem(`${field} has a key that`, keysUnder(loads(text)), "Write the key itself: only a value is filled in",
-      markers);
+    walk(loads(text));
   } catch (e) {
-    if (e instanceof JSONDecodeError) return [];
+    if (e instanceof JSONDecodeError) return null;
     throw e;
   }
+  return out;
+}
+
+/** The placeholders in a JSON template's keys: only its values are filled in. */
+export function keyProblem(field: string, text: unknown, markers?: readonly string[]): string[] {
+  return placeholderProblem(`${field} has a key that`, templateTexts(text)?.keys.join("\n"),
+    "Write the key itself: only a value is filled in", markers);
 }
 
 /** Each message template of conversation.history takes placeholders of its own (docs/client-history.md SS2). */
@@ -67,8 +76,8 @@ function historyProblems(history: unknown): string[] {
   return TEMPLATE_KEYS.flatMap((key) => {
     const [field, text] = [`invocation.conversation.history.${key}`, get(history as Dict, key)];
     const takes = HISTORY_TAKES[key];
-    const foreign = placeholderProblem(field, text, `This template takes ${takes.join(", ")}`, known.filter((m) => !takes.includes(m)));
-    return foreign.length > 0 ? foreign : keyProblem(field, text, takes);
+    const foreign = placeholderProblem(field, templateTexts(text)?.values.join("\n"), `This template takes ${takes.join(", ")}`, known.filter((m) => !takes.includes(m)));
+    return foreign.length > 0 ? foreign : keyProblem(field, text, known);
   });
 }
 
@@ -118,7 +127,7 @@ function authProblems(auth: unknown, elsewhere: boolean): string[] {
 /** Each interpreter's flag for a script given as the next argument, alone or after other letters (`-lc`, `-pe`). */
 const INLINE: [Pattern, Pattern][] = [
   [compile(String.raw`(?:ba|z|da|k|a)?sh|fish|python[0-9.]*|pypy[0-9.]*`), compile("-[A-Za-z]*c|--command")],
-  [compile(String.raw`(?:node|nodejs|bun|deno|perl|ruby)[0-9.]*`), compile("-[A-Za-z]*e|-p|--eval|--print|eval")],
+  [compile(String.raw`(?:node|nodejs|bun|deno|perl|ruby)[0-9.]*`), compile("-[A-Za-z]*[eE]|-p|--eval|--print|eval")],
   [compile(String.raw`php[0-9.]*`), compile("-r|--run")],
 ];
 /** Their options that take the next argument, so that it is no script file. */
@@ -211,7 +220,7 @@ function readProblems(invocation: Dict): string[] {
   const out: string[] = [];
   for (const key of ["route_from_response", "clarify_from_response", "result_from_response"]) {
     const path = get(invocation, key);
-    if (truthy(path) && !isStr(path) && !isInt(path)) out.push(`adapter.invocation.${key} must be a dotted path, as text`);
+    if (truthy(path) && !isStr(path) && !isNumber(path)) out.push(`adapter.invocation.${key} must be a dotted path, as text`);
   }
   const pattern = get(invocation, "result_pattern");
   if (truthy(pattern) && !isStr(pattern)) out.push("adapter.invocation.result_pattern must be a regex, as text");
@@ -250,10 +259,10 @@ export function adapterProblems(adapter: unknown, written: unknown = adapter): s
     out.push(...placeholderProblem(`invocation.exec.argv[${i}]`, arg, "The command reads the filled-in request_body on its stdin"));
   });
   out.push(...keyProblem("invocation.request_body", get(block, "request_body")));
-  const body = get(block, "request_body");
+  const body = templateTexts(get(block, "request_body"));
   const conversation = get(block, "conversation");
   const history = isDict(conversation) ? get(conversation as Dict, "history") : null; // it has its own rule on <history>
-  if (isStr(body) && strip(body) && history === null && !SAYS_WHICH_CASE.some((marker) => body.includes(marker))) {
+  if (body !== null && history === null && !SAYS_WHICH_CASE.some((marker) => body.values.some((text) => text.includes(marker)))) {
     out.push(`adapter.invocation.request_body holds none of ${SAYS_WHICH_CASE.join(", ")}, so every case would send the app ` +
       "the same request: mark where the user's message goes, spelled exactly");
   }
@@ -265,9 +274,9 @@ export function adapterProblems(adapter: unknown, written: unknown = adapter): s
     const correlation = get(traces as Dict, "correlation");
     const field = isStr(correlation) && correlation.startsWith("response-field:") ? correlation.slice("response-field:".length) : "";
     // Any other text reads the id at response_body's <trace id>.
-    const response = pyStr(get(block, "response_body"));
-    if (correlation !== "traceparent-echo" && !strip(field) && !response.includes('"<trace id>"')) {
-      out.push(response.includes("<trace id>") ? "adapter.invocation.response_body marks <trace id> inside a longer text, " +
+    const response = templateTexts(get(block, "response_body"))?.values ?? [];
+    if (correlation !== "traceparent-echo" && !strip(field) && !response.includes("<trace id>")) {
+      out.push(response.some((text) => text.includes("<trace id>")) ? "adapter.invocation.response_body marks <trace id> inside a longer text, " +
         "where it is never read: make it the field's whole value" : "adapter.traces.correlation must be traceparent-echo, response-field:<name> or none: with any other, no trace " +
         "id is read from a reply");
     }

@@ -2671,9 +2671,10 @@ export class Runner {
       const url = unquote(row.get("url") as string);
       // A longer port or host that only begins like base_url's is another address.
       const within = url.startsWith(base) && ["", "/", "?", "#"].includes(url.slice(base.length, base.length + 1));
-      row.set("url", holdsRef(written) && within
-        ? scrub(rstrip(pyStr(written), "/") + maskShort(url.slice(base.length), short, true), long)
-        : maskUrl(scrub(url, long) as string, short));
+      // base_url is the adapter's own text; what follows it, and any other address, is the app's.
+      const own = holdsRef(written) ? rstrip(pyStr(written), "/") : base;
+      row.set("url", within ? scrub(own, long) as string + maskShort(scrub(url.slice(base.length), long) as string, short, true)
+        : maskUrl(scrub(url, long) as string, short, true));
       return row;
     });
   }
@@ -5294,8 +5295,9 @@ export class Runner {
     // Elsewhere each case has its own folder, so a run started before evalup refused such ids still finishes.
     if (ignoresLetterCase(this.out)) refuseCaseTwins(this.plan);
 
-    // Asked here whatever the adapter looks like: the next lines clear unfinished cases.
+    // Here whatever the adapter looks like: the next lines clear unfinished cases.
     requireApproval(sub(this.plan, "adapter") as Dict, this.stateDir, this.adapterPath);
+    this.prepare();
     const done = new PyDict<JsonValue>();
     const listing = osPath.isdir(this.casesDir) ? sortedStrs(readdirSync(this.casesDir)) : [];
     for (const caseId of listing) {
@@ -7131,13 +7133,24 @@ export function probeReport(adapter: Dict, problems: string[], warnings: readonl
   return report;
 }
 
+/** What of a probe report's `response` and `history_check` is the app's own text. `redirects` are masked where they are
+ * recorded (recordedRedirects). */
+const APP_FIELDS = ["answer", "trace_id", "tool_calls", "body", "request_body", "repeated_ids"];
+
+/** scrub, of a block of the report that holds both evalup's text and the app's. */
+function scrubMixed(block: Obj, redactions: readonly [string, string][], frames: number): Obj {
+  return new PyDict<unknown>([...block.entries()].map(([key, value]) => [key, isDict(value) && !APP_FIELDS.includes(key)
+    ? scrubMixed(value as Obj, redactions, frames + 2) : scrub(value, redactions, frames + 2, APP_FIELDS.includes(key))]));
+}
+
 /** probe_print: scrub, then print. */
 export async function probePrint(reportIn: Obj, adapter: Dict): Promise<void> {
   let text: string;
   try {
     const redactions = probeRedactions(adapter);
     const report = new PyDict<unknown>([...reportIn.entries()].map(([key, value]) =>
-      [key, scrub(value, redactions, 3, ["response", "history_check"].includes(key))]));
+      [key, ["response", "history_check"].includes(key) && isDict(value) ? scrubMixed(value as Obj, redactions, 3)
+        : scrub(value, redactions, 3)]));
     // Built from the adapter with its refs unresolved, so no value is in it, and it is compared and run as text.
     if (reportIn.has("untrusted_adapter")) report.set("untrusted_adapter", reportIn.get("untrusted_adapter"));
     const response = get(report, "response");

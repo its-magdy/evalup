@@ -49,11 +49,21 @@ test("in the app's text a short number is masked as a value and kept in a dotted
   for (const [value, text, want] of cases) assertEqual(maskShort(text, [[value, "L"]], true), want);
 });
 
+test("in the app's text two characters or more are masked wherever they occur, and a URL's host and a dotted number stay", () => {
+  const cases: [string, string, string][] = [
+    ["zx", '{"said": "accountzx, zxy"}', '{"said": "account${L}, ${L}y"}'], ["zx", "http://zx.example:8080/accountzx?u=azx", "http://zx.example:8080/account${L}?u=a${L}"],
+    ["12", "a12 at 10.12.0.1 and v12.5", "a${L} at 10.12.0.1 and v12.5"], ["a b", "http://h/xa%20b", "http://h/x${L}"], ["zx", "say ${zx} zx", "say ${zx} ${L}"],
+    ["a", "a cat", "${L} cat"],
+  ];
+  for (const [value, text, want] of cases) assertEqual(maskShort(text, [[value, "L"]], true), want);
+  assertEqual(maskShort("it redirects to http://h/that, at once", [["at", "L"]]), "it redirects to http://h/that, at once");
+});
+
 describe("a short login value", () => {
   const fx = runnerFixture((path) => {
     if (path.startsWith("/go")) return [307, pd({}), pd({ Location: path.slice("/go".length) }) as PyDict<string>];
     if (path.startsWith("/out")) return [307, pd({}), pd({ Location: "http://127.0.0.1:9/a" }) as PyDict<string>];
-    return [200, pd({ message: "hello", who: "a", said: "login a", state: "late" }), {}];
+    return [200, pd({ message: "hello", who: "a", said: "login a", state: "late", id: "accountzx" }), {}];
   });
   const logins: [string, Record<string, unknown>][] = [
     ["a login header", { auth: { type: "headers", headers: { "X-User": "${LOGIN}" } } }], ["a bearer token", { auth: { type: "bearer", token_env: "LOGIN" } }],
@@ -64,7 +74,7 @@ describe("a short login value", () => {
     const base = fx.app.baseUrl;
     await subTests(([name]) => name, logins, async ([name, login]) => {
       for (const [endpoint, value, want] of [["/go/u/a/chat", "a", `${base}/u/\${LOGIN}/chat`], ["/go/u/%61/chat", "a", `${base}/u/\${LOGIN}/chat`],
-        ["/go/u/x%20y/chat", "x y", `${base}/u/\${LOGIN}/chat`], ["/out", "1", "http://127.0.0.1:9"], ["/go/u/abcd/chat", "abcd", `${base}/u/\${LOGIN}/chat`]] as const) {
+        ["/go/u/x%20y/chat", "x y", `${base}/u/\${LOGIN}/chat`], ["/go/u/accountzx/chat", "zx", `${base}/u/account\${LOGIN}/chat`], ["/out", "1", "http://127.0.0.1:9"], ["/go/u/abcd/chat", "abcd", `${base}/u/\${LOGIN}/chat`]] as const) {
         const plan = makePlan(fx.state, base);
         plan.set("adapter", makeAdapter(base, { invocation: { ...login, endpoint: `POST ${endpoint}` } }));
         const out = join(fx.tmp, `${name}${endpoint}`.replaceAll(/\W/g, "-"), RUN_ID);
@@ -85,6 +95,21 @@ describe("a short login value", () => {
     assertIn(`it redirects the POST to ${fx.app.baseUrl}/u/\${LOGIN}, which evalup does not follow`, getIn(payload, "error"));
   });
 
+  test("two characters inside a word of the app's are masked, and evalup's own text is not", async () => {
+    const path = join(fx.tmp, "adapter.json");
+    const adapter = makeAdapter(fx.app.baseUrl, { invocation: { auth: { type: "bearer", token_env: "LOGIN" } } });
+    setIn(adapter, "schema_version", 1);
+    writeFileSync(path, dumps(adapter));
+    const probe = async (LOGIN: string): Promise<unknown> =>
+      loads((await run([...cli("run_cases"), "--probe", "--adapter", path, "--message", "hi"], { env: { LOGIN } })).stdout);
+    const [zx, at, plain] = await Promise.all([probe("zx"), probe("at"), probe("no-such-text")]);
+    assertIn('"id": "account${LOGIN}"', getIn(zx, "response", "body_preview"));
+    assertIn('"st${LOGIN}e": "l${LOGIN}e"', getIn(at, "response", "body_preview"));
+    const own = (report: unknown): string => dumps([...(report as Map<string, unknown>)].filter(([key]) => !["request", "response"].includes(key)));
+    assertEqual([own(zx), own(at)], [own(plain), own(plain)]);
+    assertEqual(getIn(at, "request", "url"), `${fx.app.baseUrl}/api/chat/ask`);
+  });
+
   test("a probe's report keeps its own keys and text, and masks it in the app's reply", async () => {
     await subTests(([name]) => name, logins, async ([, login]) => {
       const path = join(fx.tmp, "adapter.json");
@@ -98,7 +123,7 @@ describe("a short login value", () => {
       assertEqual(own(got), own(plain));
       assertEqual(getIn(got, "request", "url"), `${fx.app.baseUrl}/api/chat/ask`);
       const body = getIn(got, "response", "body_preview");
-      assertIn('"who": "${LOGIN}", "said": "login ${LOGIN}", "state": "late"', body);
+      assertIn('"who": "${LOGIN}", "said": "login ${LOGIN}", "state": "late", "id": "accountzx"', body);
       assertNotIn('"a"', body);
     });
   });

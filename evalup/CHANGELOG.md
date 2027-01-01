@@ -873,7 +873,8 @@ says when a release bumps it.
   exit 3 before any request, the health check included, from `run-cases`,
   `--dry-run`, `--resume`, `--probe` and `converse`. The message names the field
   and never a variable's value. No verdict changes, so no re-pin. A run started
-  with such an adapter cannot be resumed: fix it and start a new one.
+  with such an adapter cannot be resumed, and its folder is left as it was: fix
+  the adapter and start a new run.
   - **A request placeholder where nothing is filled in** (`<uuid>`, `<session>`
     and the rest): in `headers`, `auth`, an `identity_map` header name, the
     method of `endpoint` or `health_check`, an `exec.argv` argument (an inline
@@ -907,9 +908,10 @@ says when a release bumps it.
   is an error now, so a check in CI can start to fail.
 - **A short login value no longer changes other text**, such as the host of a
   recorded redirect or the probe report's own keys. It is hidden where it
-  stands as a value, and a health check's redirect message hides it too. In the
-  app's own text a probe hides it wherever it stands alone, but not inside an IP
-  address or another dotted number. Older files are not rewritten.
+  stands as a value, and a health check's redirect message hides it too. In
+  text the app sent, one of two or three characters is hidden wherever it
+  occurs, as before, and one of a single character where it stands alone; a
+  URL's host and a dotted number such as an IP address stay whole. Older files are not rewritten.
 - **A bad `timeout_s` is refused before the run starts** (exit 3). `30s`,
   `"30"` or `-5` ended an http run with an internal error, and in exec mode
   made every case `infra_error` ("timed out after 30.0s", at once). The

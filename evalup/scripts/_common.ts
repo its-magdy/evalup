@@ -522,7 +522,7 @@ export function traceWait(value: JsonValue, dflt: number): number | null {
 /** Is `data.may_contain_pii` set to something read as true that does not say so, such as the text "false"? */
 export function piiUnreadable(data: unknown): boolean {
   const value = isDict(data) ? get(data as PyDict<unknown>, "may_contain_pii") : null;
-  if (!truthy(value) || value === true || value === 1) return false;
+  if (!truthy(value) || value === true || pyEq(value, 1)) return false;
   return !(typeof value === "string" && ["true", "yes", "on", "y", "1"].includes(value.trim().toLowerCase()));
 }
 

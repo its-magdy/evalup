@@ -1,7 +1,7 @@
 // An adapter value no run can use as it is written (scripts/_adapter.ts): refused before anything is sent, by every
 // command that sends, and reported by validate-cases, which runs the same check. And what must stay allowed.
 import { describe, test } from "bun:test";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { type PyDict, dumps, loads } from "../scripts/_pyjson.ts";
@@ -84,6 +84,9 @@ const REFUSED: [string, () => Dict, string][] = [
   ["a history entry", () => adapterOf(withHistory({ user: '{"id": "<uuid>", "content": "<text>"}' })), PLACEHOLDER("history.user", "<uuid>")],
   ["another entry's placeholder in a history entry", () => adapterOf(withHistory({ user: '{"id": "<call id>", "content": "<text>"}' })), PLACEHOLDER("history.user", "<call id>")],
   ["a key of a history entry", () => adapterOf(withHistory({ user: '{"<message id>": 1, "content": "<text>"}' })), PLACEHOLDER("history.user has a key that", "<message id>")],
+  ["an escaped placeholder in a history entry", () => adapterOf(withHistory({ user: '{"id": "<\\u0075uid>", "content": "<text>"}' })), PLACEHOLDER("history.user", "<uuid>")],
+  ["an escaped placeholder in a history entry's key", () => adapterOf(withHistory({ user: '{"<\\u0075uid>": "1", "content": "<text>"}' })), PLACEHOLDER("history.user has a key that", "<uuid>")],
+  ["an escaped placeholder in a key of the body", () => adapterOf({ request_body: '{"message": "<user turn>", "<\\u0075uid>": 1}' }), PLACEHOLDER("request_body has a key that", "<uuid>")],
   ["the trace store's URL", () => adapterOf({}, { traces: { ...STORE, location: "http://127.0.0.1:9/<uuid>" } }), PLACEHOLDER("traces.location", "<uuid>")],
 
   ["a body that is the same for every case", () => adapterOf({ request_body: '{"message": "<user_turn>"}' }), "request_body holds none of <user turn>"],
@@ -152,9 +155,14 @@ describe("an adapter value no run can use is refused before anything is sent", (
     const manifest = loads(readFileSync(path, "utf8")) as Dict;
     manifest.set("plan_sha256", planSha256Of(loads(dumps(plan))));
     writeFileSync(path, dumps(manifest));
-    const calls = fx.app.calls.length;
+    rmSync(join(fx.outDir(), "cases", "c-0001", "verdict.json")); // as an interrupted run leaves a case
+    const tree = (): [string, string][] => readdirSync(fx.outDir(), { recursive: true, withFileTypes: true })
+      .map((entry): [string, string] => [join(entry.parentPath, entry.name), entry.isFile() ? readFileSync(join(entry.parentPath, entry.name), "base64") : ""])
+      .sort(([a], [b]) => (a < b ? -1 : 1));
+    const [before, calls] = [tree(), fx.app.calls.length];
     const [rc, payload] = await fx.invoke(plan, { extraArgv: ["--resume"] });
     assertEqual([rc, fx.app.calls.length], [3, calls]);
+    assertEqual(tree(), before);
     assertIn(PLACEHOLDER("headers.X-Request", "<session>"), getIn(payload, "error"));
   });
 
@@ -186,6 +194,20 @@ describe("a ${REF} in one setting does not hide another from validate-cases", ()
     ["a timeout beside the login's type", () => adapterOf({ auth: { type: "${M}", token_env: "T" }, timeout_s: -5 }), "got -5"],
     ["a mode no value completes", () => adapterOf({ mode: "x-${M}" }), "http and exec only (got: 'x-${M}' after"],
     ["a trace store's URL beside part of the correlation", () => adapterOf({}, { traces: { ...STORE, location: "http://h/<uuid>", correlation: "response-field:${M}" } }), PLACEHOLDER("traces.location", "<uuid>")],
+    ["an endpoint no value completes", () => adapterOf({ endpoint: "/chat${M}" }), "endpoint must be"],
+    ["a placeholder beside the rest of an endpoint", () => adapterOf({ endpoint: "POST${M}/<uuid>" }), PLACEHOLDER("endpoint", "<uuid>")],
+    ["a base URL no value completes", () => adapterOf({ base_url: "ftp${M}" }), "must be an http:// or https:// URL"],
+    ["an endpoint's path, its space included", () => adapterOf({ endpoint: "POST${M}" }), ""],
+    ["an endpoint's method and space", () => adapterOf({ endpoint: "${M}/chat" }), ""],
+    ["an endpoint's space", () => adapterOf({ endpoint: "POST${M}/chat" }), ""],
+    ["an endpoint in two variables", () => adapterOf({ endpoint: "${M}${N}" }), ""],
+    ["the rest of a URL's scheme", () => adapterOf({ base_url: "ht${M}" }), ""],
+    ["the scheme's s", () => adapterOf({ base_url: "http${M}://h" }), ""],
+    ["the end of a base URL's query", () => adapterOf({ base_url: "http://h/i.php?route=${M}" }), ""],
+    ["a trace store's port and the rest of its scheme", () => adapterOf({}, { traces: { ...STORE, location: "htt${M}://h:${P}" } }), ""],
+    ["the end of a trace store's port", () => adapterOf({}, { traces: { ...STORE, location: "http://h:16${P}" } }), ""],
+    ["the rest of a login type", () => adapterOf({ auth: { type: "No${M}" } }), ""],
+    ["an escaped trace id", () => adapterOf({ response_body: '{"message": "<answer>", "t": "<trace\\u0020id>"}' }, { traces: { ...STORE, correlation: "body" } }), ""],
     ["a mode with nothing wrong beside it", () => adapterOf({ mode: "${M}" }), ""],
     ["a command's mode with nothing wrong beside it", () => adapterOf(exec(["/usr/bin/true"], { mode: "${M}" })), ""],
     ["a trace store's URL beside its source", () => adapterOf({}, { traces: { ...STORE, source: "${M}", location: "http://h/<uuid>" } }), ""],
@@ -252,6 +274,9 @@ describe("what stays allowed", () => {
     ["a quoted status beside one that is met", () => adapterOf({ health_check: { path: "/me", expect_status: [200, "204"] } })],
     ["a status with no route", () => adapterOf({ route_from_status: { "200": "answer", "500": null } })],
     ["an embedded trace id nothing reads", () => adapterOf({ response_body: '{"message": "<answer>", "t": "x-<trace id>"}' })],
+    ["an escaped placeholder in the body", () => adapterOf({ request_body: '{"message": "<user\\u0020turn>"}' })],
+    ["read paths that are numbers", () => adapterOf({ route_from_response: 1.5, clarify_from_response: 1.5, result_from_response: 2.5 })],
+    ["a Perl script after -E", () => adapterOf(exec(["/usr/bin/perl", "-E", 'my $x = <STDIN>; say q({"message": "a <session> b"})']))],
     ["a command's argument in angle brackets", () => adapterOf(exec(["/bin/sh", "-c", "cat >/dev/null; printf '{\"message\": \"%s\"}' \"$1\"", "sh", "<b>"]))],
     ["a script behind env and an option with a value", () => adapterOf(exec(["/usr/bin/env", "A=1", "bash", "-o", "pipefail", "-ec", "cat >/dev/null; echo '{\"message\": \"<session> x\"}'"]))],
     ["a JavaScript script that holds a placeholder's text", () => adapterOf(exec([process.execPath, "-e", 'console.log(JSON.stringify({ message: "a <user turn> b".replace("<user turn>", "x") }))']))],
@@ -264,7 +289,7 @@ describe("what stays allowed", () => {
   }
 
   test("a may_contain_pii that says true as text is true to the manifest and to git", async () => {
-    await subTests((v) => String(v), ["true", "yes", "${YES}"], async (value) => {
+    await subTests((v) => String(v), ["true", "yes", "${YES}", loads("1.0")], async (value) => {
       for (const dir of [join(fx.tmp, "run"), join(fx.state, "reports")]) rmSync(dir, { recursive: true, force: true });
       const results = await runAll(adapterOf({}, { data: { may_contain_pii: value } }), env);
       assertEqual(["run", "validate"].map((command) => results.get(command)?.[0]), [0, 0], results.get("run")?.[1]);
