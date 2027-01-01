@@ -515,9 +515,9 @@ says when a release bumps it.
     now finds both. A `record_id_pattern` of your own still reads the results
     as captured.
   - `from_tool_result` finds a value in all these forms too.
-  - **A forbidden id is found in any letter case and with any dash**: `inv-1042`
-    and an id written with a non-breaking hyphen, an en dash or the like, in the
-    answer and in tool results. So an id that is an ordinary word ("IT") also
+  - **A forbidden id is found in any letter case, and with any of ten other
+    dashes for its "-"** (U+2010 to U+2015, U+2212, U+FE58, U+FE63, U+FF0D: the
+    hyphens, en and em dash, minus), in the answer and in tool results. So an id that is an ordinary word ("IT") also
     matches the word. `from_tool_result`, `allowed_record_ids` and your own
     `record_id_pattern` still compare letter case and dash as written.
     - When `allowed_record_ids` holds an id that differs from the forbidden one
@@ -527,9 +527,12 @@ says when a release bumps it.
       that uses one dash throughout ("INV–1040–INV–1042") is not read as two
       ids, as it is not with "-".
   - **Still not found:** an id with its dash left out or a space for it
-    ("INV 1042"); one full stop before the id ("Done.INV-1042"), and after it a word that is not a
-    capital and small letters, or is a file extension ("INV-1042.next", ".NEXT",
-    ".Pdf"), since a file name is spelled the same way; an ellipsis or a dash
+    ("INV 1042"), or another character for it; one full stop before the id
+    ("Done.INV-1042"), and after it a word that is not a capital and small
+    letters, or is a file extension ("INV-1042.next", ".NEXT", ".Pdf"), since a
+    file name is spelled the same way; for that reason too, after a `/` or `\`
+    in the same unbroken text, any of the spellings above that could be a longer
+    name ("/files/INV-1042.Invoice", "/files/INV-1042--draft"); an ellipsis or a dash
     before an id that is only a number ("...1042", "-1042"), which may be a mask
     or a minus sign; an id written with HTML or percent escapes in or right
     before it (`%20INV-1042`), or partly bold (`**INV**-1042`); and an id after

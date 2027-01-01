@@ -87,7 +87,7 @@ function scoreForbiddenTools(calls: PyDict<JsonValue>[], tools: JsonValue[]): Ch
   return checks;
 }
 
-/** score_forbidden_record_ids: an id is found in either letter case and with any dash, unless an allowed id differs from
+/** score_forbidden_record_ids: an id is found in either letter case and with any of ten other dashes, unless an allowed id differs from
  * it in nothing else: then only its own spelling is the forbidden one. */
 function scoreForbiddenRecordIds(ids: JsonValue[], allowed: string[], haystacks: string[]): Check[] {
   const checks: Check[] = [];

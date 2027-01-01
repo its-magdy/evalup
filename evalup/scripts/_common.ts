@@ -68,7 +68,7 @@ import {
   tuple,
 } from "./_pyjson.ts";
 import { type PyFloat, type PyFloatValue, asFloat, float, isNumber, toNumber, roundF, trueDiv } from "./_pynum.ts";
-import { compile, escape as reEscape, refusedConstruct, runBounded as pyreRunBounded, RegexTimeout } from "./_pyre.ts";
+import { type Match, type Pattern, compile, escape as reEscape, refusedConstruct, runBounded as pyreRunBounded, RegexTimeout } from "./_pyre.ts";
 import {
   nfc as pyNfc,
   pyRepr,
@@ -943,26 +943,58 @@ export function readings(text: string): string[] {
 }
 
 // File extensions that, with a capital, look like the first word of a sentence: "INV-1042.Pdf" against "INV-1042.Next".
+// One with a digit in it (".Mp3") or of one letter never looks like a word. Left out because a sentence may well start
+// with them: Key, Pages, Numbers, Go, Out, Class, Swift, Map, Patch, Lock, Properties. Doc and Log are kept as names.
 const EXTENSIONS =
-  "Pdf|Csv|Tsv|Txt|Rtf|Md|Docx?|Xlsx?|Pptx?|Odt|Ods|Json|Xml|Html?|Ya?ml|Png|Jpe?g|Gif|Svg|Webp|Tiff?|Bmp|Heic|Zip|Gz|" +
-  "Tar|Eml|Msg|Log|Sql|Ics|Bak|Tmp";
+  "Pdf|Csv|Tsv|Txt|Rtf|Md|Mdx|Markdown|Rst|Adoc|Tex|Doc[xm]?|Dot[xm]|Xls[xmb]?|Ppt[xm]?|Od[tsp]|Epub|Mobi|" +
+  "Json|Jsonl|Ndjson|Geojson|Xml|Xsd|Xslt?|Ya?ml|Toml|Ini|Cfg|Conf|Env|Plist|Parquet|Avro|Ipynb|Html?|Xhtml|Mhtml|Css|Scss|" +
+  "Jsx?|Tsx?|Mjs|Cjs|Py|Rb|Php|Java|Kt|Cs|Cpp|Hpp|Rs|Lua|Sh|Zsh|Vue|Proto|Diff|Png|Jpe?g|Gif|Svg|Webp|Tiff?|Bmp|Heic|Avif|" +
+  "Ico|Psd|Eps|Wav|Flac|Ogg|Webm|Mov|Avi|Mkv|Zip|Gz|Xz|Tar|Tgz|Rar|Iso|Dmg|Exe|Dll|Msi|Apk|Jar|Deb|Rpm|Pem|Crt|Cer|Pfx|Csr|" +
+  "Db|Sqlite|Mdb|Accdb|Dat|Sql|Eml|Msg|Log|Ics|Vcf|Srt|Vtt|Ttf|Otf|Woff|Bak|Tmp|Orig";
 // The first word of a sentence that follows a full stop with no space: a capital and small letters, or "I". Any other
 // spelling ("INV-1042.next", ".NEXT", ".A") may as well be an extension or a version, so the id stays part of a longer name.
 const NEXT_SENTENCE =
-  String.raw`(?!(?:${EXTENSIONS})\b)[A-Z\u00c0-\u00de\u0391-\u03a9\u0400-\u042f][^\W\d_A-Z]+(?!\w|\._*[a-z0-9])|I(?=[ '\u2019])`;
+  String.raw`(?!(?:${EXTENSIONS})\b)[A-Z\u00c0-\u00de\u0391-\u03a9\u0400-\u042f][^\W\d_A-Z]+(?!\w|/\w|\._*[a-z0-9])|I(?=[ '\u2019])`;
 
-// Every character that is read as a dash, for an id looked for whatever its dash.
+// What starts a path or a URL's path, and what ends the unbroken text it stands in.
+const PATH_EDGE = compile(String.raw`(/|\\(?=\w))|[\s"'`+"`"+String.raw`<>()\[\]{},;|]`);
+
+// The characters read as a dash, for an id looked for in another spelling: "-" and ten more.
 const DASHES = [..."-\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"];
 
 // Where Markdown's italics can end, and where the line does.
 const EMPHASIS_END = compile(String.raw`_(?!\w)|\n`);
 
-/** `text` in one letter case with every dash as "-": whether an id can be in a text at all, before the pattern runs. */
+/** `text` in one letter case with each of DASHES as "-": whether an id can be in a text at all, before the pattern runs.
+ * Lower case first, since "\u1e9e" has no other upper case and "\u00df" has "SS". */
 export function folded(text: string): string {
-  return DASHES.reduce((t, dash) => t.replaceAll(dash, "-"), text.toUpperCase());
+  return DASHES.reduce((t, dash) => t.replaceAll(dash, "-"), text.toLowerCase().toUpperCase());
 }
 
-/** A pattern for `text` in either letter case and with any dash where it has one. `capture`: group 1 is its first dash
+let foldGroups: Map<string, string[]> | null = null;
+
+/** Every character that is `c` in another letter case: those `folded` makes the same. */
+function caseSpellings(c: string): string[] {
+  // ASCII needs no table: two cases, and the two other letters whose upper case is an ASCII one.
+  if (c < "\u0080") {
+    const upper = c.toUpperCase();
+    return [...new Set([c.toLowerCase(), upper]), ...(upper === "I" ? ["\u0131"] : upper === "S" ? ["\u017f"] : [])];
+  }
+  if (foldGroups === null) {
+    foldGroups = new Map();
+    for (let cp = 0x41; cp < 0x20000; cp++) {
+      const char = String.fromCodePoint(cp);
+      const key = char.toLowerCase().toUpperCase();
+      if (key === char && char.toLowerCase() === char) continue;
+      const group = foldGroups.get(key);
+      if (group === undefined) foldGroups.set(key, [char]);
+      else group.push(char);
+    }
+  }
+  return foldGroups.get(c.toLowerCase().toUpperCase()) ?? [c];
+}
+
+/** A pattern for `text` in either letter case and with any of DASHES where it has one. `capture`: group 1 is its first dash
  * when that is not the one `text` has, and is unset otherwise. */
 function eitherCase(text: string, capture: boolean): string {
   let open = capture;
@@ -973,7 +1005,7 @@ function eitherCase(text: string, capture: boolean): string {
       open = false;
       return dash;
     }
-    const spellings = [...new Set([c, c.toLowerCase(), c.toUpperCase()])].filter((x) => [...x].length === 1);
+    const spellings = caseSpellings(c);
     return spellings.length > 1 ? oneOf(spellings) : reEscape(c);
   }).join("");
 }
@@ -982,8 +1014,9 @@ function eitherCase(text: string, capture: boolean): string {
  * longer one: "INV-10420", "INV-1042-B", "INV-1042.pdf", "INV-1042_old", "3.1042". Around it may stand what a sentence
  * or Markdown puts there: "INV-1042.", "INV-1042.Next", "_INV-1042_", "INV-1042- ", "INV-1042--which". An ellipsis or a
  * dash may stand before a needle with a letter in it; before a bare number they can be a mask or a minus sign. One full
- * stop before it ("Done.INV-1042") is left alone: "backup.INV-1042" is spelled the same way. `anyCase`: in either letter
- * case, and with any dash character for its "-". Written with another dash, it is inside a longer id when that same dash
+ * stop before it ("Done.INV-1042") is left alone: "backup.INV-1042" is spelled the same way. In a path or a URL
+ * nothing of that is a sentence's: "/INV-1042.Invoice" and "/INV-1042--draft" are names. `anyCase`: in either letter
+ * case, and with any of DASHES for its "-". Written with another dash, it is inside a longer id when that same dash
  * goes on to a letter or digit, as "INV-1042-B" is; written with its own, every other dash beside it is punctuation. */
 export function foundIn(needle: string, haystacks: Iterable<string>, anyCase = false): boolean {
   const text = nfc(needle);
@@ -996,14 +1029,27 @@ export function foundIn(needle: string, haystacks: Iterable<string>, anyCase = f
   const left = [starts("")];
   if (HAS_LETTER.search(text)) left.push(starts("-"), String.raw`(?<=\.\.)`, "(?<=--)");
   // 255: no file name is longer.
-  const longer = String.raw`_*(?:-_*)?(?:\.(?!${NEXT_SENTENCE})_*)?${after}|--[\w\-]{0,255}\.[a-z0-9]`;
+  const longer = String.raw`_*(?:-_*)?(?:\.(?!${NEXT_SENTENCE})_*)?${after}|--[\w\-]{0,255}\.(?:[a-z0-9]|(?:${EXTENSIONS})\b)`;
   // The needle comes first, so that a long text is checked only where the needle stands in it.
   const plain = anyCase ? eitherCase(text, false) : reEscape(text);
   const sameDash = anyCase && chars.some((c) => DASHES.includes(c)) ? `(?!(?:\\1)_*${after})(?<!${before}(?:\\1)${plain})` : "";
-  const needleRe = (anyCase ? eitherCase(text, true) : plain) + `(?!${longer})${sameDash}`;
-  const re = compile(`${needleRe}(?<=(?:${left.join("|")})${plain})`);
+  const literal = anyCase ? eitherCase(text, true) : plain;
+  const pattern = (right: string, lefts: string[]): Pattern =>
+    compile(`${literal}(?!${right})${sameDash}(?<=(?:${lefts.join("|")})${plain})`);
+  // The id and nothing that could make it a longer name, which counts anywhere, a path included.
+  const alone = pattern(String.raw`_*(?:-[\-_]*)?(?:\._*)?${after}`, [starts("")]);
+  const inText = pattern(longer, left);
   // Markdown's underscores come in pairs; "_INV-1042" with none to close it on its line is another name.
-  const italic = compile(`${needleRe}(?<=(?:${["_", "__", "___"].map(starts).join("|")})${plain})`);
+  const italic = pattern(longer, ["_", "__", "___"].map(starts));
+  const outsidePath = function* (re: Pattern, r: string): Generator<Match> {
+    const edges = PATH_EDGE.finditer(r);
+    let step = edges.next();
+    let path = false;
+    for (const m of re.finditer(r)) {
+      for (; step.done !== true && step.value.start() < m.start(); step = edges.next()) path = step.value.group(1) !== null;
+      if (!path) yield m;
+    }
+  };
   const inItalics = (r: string): boolean => {
     const ends = EMPHASIS_END.finditer(r);
     const next = () => {
@@ -1011,7 +1057,7 @@ export function foundIn(needle: string, haystacks: Iterable<string>, anyCase = f
       return step.done === true ? null : step.value;
     };
     let end = next();
-    for (const m of italic.finditer(r)) {
+    for (const m of outsidePath(italic, r)) {
       while (end !== null && end.start() < m.end()) end = next();
       if (end === null) return false;
       if (end.group(0) === "_") return true;
@@ -1021,7 +1067,8 @@ export function foundIn(needle: string, haystacks: Iterable<string>, anyCase = f
   const key = anyCase ? folded(text) : text;
   for (const h of haystacks) {
     for (const r of readings(nfc(h))) {
-      if ((anyCase ? folded(r) : r).includes(key) && (re.search(r) || (r.includes("_") && inItalics(r)))) return true;
+      if (!(anyCase ? folded(r) : r).includes(key)) continue;
+      if (alone.search(r) || outsidePath(inText, r).next().done !== true || (r.includes("_") && inItalics(r))) return true;
     }
   }
   return false;
