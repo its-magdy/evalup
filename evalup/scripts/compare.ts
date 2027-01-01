@@ -21,7 +21,7 @@ import { type CaseHashes, namesSealed, recordsReading, sealedHashes, sealedIdHas
   from "./_unchanged.ts";
 import { PII_HINT, type Trial, asData, capped, caseHashes, caseRepeats, caseTrials, caseVerdict, failedLayers, failingGroup,
   fisherWorse, layersOfRow, loadBaselines, namedRows, piiRecorded, resolveBaseline, sealed, verifyReasons } from "./gate.ts";
-import { DEFAULT_BAYES_THRESHOLD, fewestFixedClean, keepDecision, keepIfLostBroken, posteriorProbImprovement } from "./stats.ts";
+import { DEFAULT_BAYES_THRESHOLD, fewestFixedClean, keepDecision, keepIfLostBroken, posteriorProbImprovement, smallestKeeps } from "./stats.ts";
 
 const PASS = "pass";
 const FAIL = "fail";
@@ -417,12 +417,12 @@ export function conclude(g: Groups, before: Side, after: Side): Conclusion {
       `how many of their tries pass, or had no result before.${aside}`);
   }
   if (fixed + broken === 0) return out("no_change", `No change: ${n === 1 ? "the one compared case" : `all ${n} compared cases`} got the same result as before.${aside}`);
-  const least = fewestFixedClean(bar) as number;
-  const way = broken > fixed ? ["broken", "fixed"] : ["fixed", "broken"];
-  return out("cannot_conclude", `Cannot conclude: ${counts} can be chance. ` + (n < least
-    ? `${plural(n, "case")} ${n === 1 ? "is" : "are"} too few to show anything: it takes at least ${least} ${way[0]} and none ${way[1]}.`
-    : `With none ${way[1]} it takes ${least} ${way[0]}, and more when some are.`) + aside,
-    posteriorProbImprovement(Math.max(fixed, broken), Math.min(fixed, broken)));
+  const [won, other, up, down] = broken > fixed ? [broken, fixed, "broken", "fixed"] : [fixed, broken, "fixed", "broken"];
+  const need = smallestKeeps(n, bar).find((keep) => keep.broken === other)?.fixed;
+  const few = `${plural(n, "case")} ${n === 1 ? "is" : "are"} too few to show anything`;
+  const why = need !== undefined ? `With ${other === 0 ? "none" : other} ${down} it takes ${need} ${up}.`
+    : other === 0 ? `${few}: it takes at least ${fewestFixedClean(bar)} ${up} and none ${down}.` : `With ${other} ${down}, ${few}.`;
+  return out("cannot_conclude", `Cannot conclude: ${counts}, which can be chance. ${why}${aside}`, posteriorProbImprovement(won, other));
 }
 
 const times = (k: JsonValue): string => (pyEq(k, 1) ? "once" : `${pyStr(k)} times`);

@@ -104,16 +104,20 @@ describe("what it says", () => {
     const state = fresh();
     const [then, now] = await Promise.all([ran(state, { ...all(3, "F"), "c-z": "P" }), ran(state, { ...all(3, "P"), "c-z": "P" }, { id: AFTER })]);
     const [got, back] = await Promise.all([compare(now, then), compare(then, now)]);
-    expect(got.first).toBe("Cannot conclude: 3 fixed and 0 broken of 4 compared cases can be chance. With none broken it takes 4 fixed, and more when some are.");
+    expect(got.first).toBe("Cannot conclude: 3 fixed and 0 broken of 4 compared cases, which can be chance. With none broken it takes 4 fixed.");
     expect(back.first).toContain("With none fixed it takes 4 broken");
     expect(at(await stats(then, now), "keep")).toBe(false);
+    // With one broken, as many more as stats needs, or too few cases for any number.
+    const mixed = await ran(fresh(), { ...all(3, "P"), "c-04": "F", "c-z": "P", ...Object.fromEntries(["a", "b", "c"].map((x) => [`c-${x}`, "P"])) }, { id: LATER });
+    const wide = await ran(fresh(), { ...all(3, "F"), "c-04": "P", "c-z": "P", ...Object.fromEntries(["a", "b", "c"].map((x) => [`c-${x}`, "P"])) });
+    expect((await compare(mixed, wide)).first).toBe("Cannot conclude: 3 fixed and 1 broken of 8 compared cases, which can be chance. With 1 broken it takes 6 fixed.");
     expect(got.text).toContain("c-01: 0 of 1 -> 1 of 1 (failed answer; one try, so this may be chance)");
   });
 
   test("too few cases to ever show anything says so; no change says no change", async () => {
     const state = fresh();
     const [then, now] = await Promise.all([ran(state, all(2, "F")), ran(state, all(2, "P"), { id: AFTER })]);
-    expect((await compare(now, then)).first).toBe("Cannot conclude: 2 fixed and 0 broken of 2 compared cases can be chance. 2 cases are too few " +
+    expect((await compare(now, then)).first).toBe("Cannot conclude: 2 fixed and 0 broken of 2 compared cases, which can be chance. 2 cases are too few " +
       "to show anything: it takes at least 4 fixed and none broken.");
     const same = await ran(state, all(2, "F"), { id: LATER });
     const got = await compare(same, then);

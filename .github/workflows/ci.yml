@@ -119,7 +119,8 @@ jobs:
           # A standalone assignment, so set -e sees the dispatcher's exit
           # status (a for loop's word list discards it).
           top="$("$plugin/bin/evalup" --help)"
-          names="$(printf '%s\n' "$top" | sed -n '/^commands:$/,$p' | tail -n +2)"
+          # A command's line is two spaces, its name, then what it does.
+          names="$(printf '%s\n' "$top" | sed -n 's/^  \([a-z][a-z-]*\)  .*/\1/p')"
           n=0
           for name in $names; do
             out="$("$plugin/bin/evalup" "$name" --help)"
@@ -130,10 +131,10 @@ jobs:
             n=$((n + 1))
           done
           echo "checked $n CLIs"
-          # 33 since 2026-12-25 (optimize_plan.ts, #318); the history of
+          # 34 since 2027-01-02 (compare.ts, #317); the history of
           # the count is in this job's git log.
-          [ "$n" -eq 33 ] || {
-            echo "expected 33 CLIs, found $n -- update this count and say why" >&2
+          [ "$n" -eq 34 ] || {
+            echo "expected 34 CLIs, found $n -- update this count and say why" >&2
             exit 1
           }
 
