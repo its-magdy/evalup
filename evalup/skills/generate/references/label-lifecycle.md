@@ -23,6 +23,7 @@ session (a relay, headless) or canaries are to be chosen. Review *before* accept
   gone. In the gate, a new or changed gating case that fails closes; one that
   passes is counted on the first line, so read its edit. Both refuse (exit 2)
   a baseline with no `content_sha256` or `reply_reading_sha256`, and a run in which nothing can be compared.
+  Two holdout runs of the same sealed cases pair whole instead.
 - **With one `dataset_version`**, `gate.ts --baseline` lists each case whose
   `content_sha256` is not the baseline's: an edit made without the bump. It
   never closes on one, and the case's old trials still count: another reason

@@ -101,9 +101,9 @@ No mode flag behaves as `regression` (full suite, hard gate). There is no
 - **`--filter-failing`**: add this to further restrict the (already
   tag-filtered) set to cases that scored `fail` on the most recent
   *comparable* prior run for that tag (same `dataset_version` AND same
-  scoring version — identical comparability rule as the baseline diff in
-  SKILL.md §4 and runner-contract §5.6; a scorer/dataset change invalidates
-  "prior failures" the same way it invalidates a baseline diff). No comparable
+  scoring version — stricter than the baseline diff in SKILL.md §4 and
+  runner-contract §5.6, which still pairs the unchanged cases of another
+  `dataset_version`). No comparable
   prior run exists → this is a variant of the first-run branch: fall back to
   the full tag-filtered set and say so ("no comparable prior run for tag
   `billing` — running all N tagged cases instead of just prior failures"),

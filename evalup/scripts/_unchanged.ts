@@ -1,5 +1,6 @@
 // Which cases of two runs of different `dataset_version`s are still the same question (#372). `gate --baseline` and
-// `run-cases --baseline-verdicts` compare those and name the rest; two runs of one dataset_version never come here.
+// `run-cases --baseline-verdicts` compare those and name the rest; two runs of one dataset_version, or
+// two holdout runs of the same sealed cases, never come here.
 //
 // Two things decide it. The case's `content_sha256`, equal in both manifests. And what decides a verdict from outside
 // the case: the bump also covers profile edits, so an equal hash under a loosened setting is not the same question. The

@@ -574,8 +574,10 @@ Each layer isolates one part of the app, so a failure names the prompt to fix.
 
 Every run records a manifest: dataset and scoring versions and, where
 known, the app's git SHA and model; a judge pass records its judge in
-`judge/judged.json`. A baseline diff across datasets, scoring versions or
-repeat counts is refused, as is a diff of judge passes by different judges.
+`judge/judged.json`. A baseline diff across scoring versions or repeat
+counts is refused, as is a diff of judge passes by different judges. Across
+dataset versions it covers only the unchanged cases (two holdout runs: only
+the same sealed cases, whole).
 
 ---
 

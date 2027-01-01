@@ -207,10 +207,10 @@ failed.
 - **`reports/baseline.json`** names the baseline: never take the newest
   `reports/` entry by mtime, nor prune `reports/` by age without reading it.
   Pass `reports/<its run_id>/verdicts_for_stats.jsonl` to
-  `--baseline-verdicts` and its `k` to `--k`; the runner refuses a pair whose
-  scoring version or `k` differ, before any spend. Across
+  `--baseline-verdicts` and its `k` to `--k`; the runner refuses another
+  scoring version or `k` before spending. Across
   `dataset_version`s only unchanged cases pair
-  (quote `across_versions`).
+  (quote `across_versions`); same-seal holdout runs pair whole.
 - **Pin only with `evalup pin-baseline reports/<run-id>`**:
   it refuses (exit 2) a `running`, incomplete, non-`regression` or ungated
   run. Quote its `notes`. First run (no pointer): run without `--baseline-verdicts`,

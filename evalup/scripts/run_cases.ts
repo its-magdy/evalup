@@ -2422,7 +2422,7 @@ export class Runner {
   traceIdsSeen = new Map<string, string>();
   baselineVerdicts: string | null;
   baselineWarning: string | null = null;
-  /** What `--baseline-verdicts` pairs when its run has another `dataset_version` (#372), else null. */
+  /** What `--baseline-verdicts` pairs when its run has another `dataset_version` (#372); null when they pair whole. */
   pairing: Pairing | null = null;
   /** The run directory's lock (lockRun), held until the run ends; null before it is taken. */
   lockFd: number | null = null;
@@ -6667,7 +6667,8 @@ function pairedAcross(plan: Dict, baseline: Dict, path: string): [Pairing, null]
   return [pairing, null];
 }
 
-/** The pairing for a baseline validateBaseline accepted, said on stderr; null when both have one `dataset_version`. */
+/** The pairing for a baseline validateBaseline accepted, said on stderr; null when they pair whole:
+ * one `dataset_version`, or two holdout runs of the same sealed cases. */
 function baselinePairing(plan: Dict, path: string): Pairing | null {
   const baseline = readJson(osPath.join(osPath.dirname(osPath.abspath(path)), "manifest.yaml")) as Dict;
   const versions = datasetVersions(plan, baseline);
@@ -7517,8 +7518,9 @@ export async function main(argv: string[]): Promise<number> {
     metavar: "PATH",
     help: "a previous run's verdicts_for_stats.jsonl; pairs it against this run's with evalup stats and writes " +
       "comparison.json. Must sit beside its own manifest.yaml, and refused up front when the scoring version or " +
-      "k differ, or when exactly one side is a holdout run. With another dataset_version only the cases unchanged " +
-      "since are paired and the rest are listed; refused when there is none, or on a holdout run",
+      "k differ, or when exactly one side is a holdout run. Two holdout runs of the same sealed cases are " +
+      "paired whole, at any dataset_version. Otherwise, with another dataset_version only the cases unchanged since " +
+      "are paired and the rest are listed; refused when there is none, or on a holdout run",
   });
   ap.addArgument("--probe", {
     action: "store_true",
