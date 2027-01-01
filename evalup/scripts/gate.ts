@@ -874,8 +874,9 @@ function lostVerdicts(results: PyDict, baseline: Baseline): { lost: string[]; ex
   // http and loops score nothing on their own (runner contract SS10's rollup, rule 5).
   const graded = (name: string): boolean => !["http", "loops"].includes(base(name));
   const turnOf = (name: string): number => Number(name.startsWith("t") ? name.slice(1, Math.max(1, name.indexOf("."))) : 0);
-  // `loops` has no matrix key, so it is listed only when the whole run read no trace. authz needs one too, and an
-  // unscored route there means the adapter has nowhere else to read it from; neither is in the list.
+  // `loops` has no matrix key, so it is listed only when the whole run read no trace. Without one authz is never a
+  // pass, though a forbidden id in the answer fails it, and an unscored route means the adapter has nowhere else to read
+  // it from; neither is in the list.
   const traceless = offKeys.has("loops");
   const rows = get(results, "cases");
   for (const row of Array.isArray(rows) ? rows : []) {

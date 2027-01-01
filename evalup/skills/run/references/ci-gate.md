@@ -83,9 +83,10 @@ It also closes when a gating case that passed every baseline trial has no
 pass or fail in this run, and names it. Listed instead, not closing: such a
 case that was `skipped`, that ended as infra (`--max-infra-rate` is its
 rule), whose baseline pass rests on a layer switched off for this run
-(`--layer`, the profile's matrix, or an adapter with no trace, where `authz`
-can only fail and a route read from the trace is gone), or that some baseline
-repeat also left unscored. A layer that is on but could not be read, as when
+(`--layer`, the profile's matrix, or an adapter with no trace, which also
+takes a route read from the trace and leaves `authz` `unscored` unless the
+answer holds a forbidden id, a fail, or the id list is invalid, an error), or
+that some baseline repeat also left unscored. A layer that is on but could not be read, as when
 the app reuses a trace id, is a loss and closes. A baseline case this run has
 no row for (not selected, or deleted from the suite) is listed, never
 closing: nothing in this run says how it does now. The first line counts

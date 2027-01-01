@@ -127,8 +127,8 @@ capability_matrix:               # which eval layers apply and what blocks them
     # Latency needs no trace and is always there. TTFT is RESERVED; cached tokens: score_cost.ts.
   execution:       { enabled: false, blocked_by: "no oracle configured (see oracle: above) + no case carries expect.result (scalar/rows)" }
   authz:           { enabled: true, blocked_by: "partial: no identity/persona config; allowed_record_ids needs tool-result capture and a matching record_id_pattern" }
-                                       # Scored from the tool-call log + returned record
-                                       # IDs.
+                                       # Scored from the tool-call log, returned record
+                                       # IDs and the answer (alone with no trace).
 
 business_rules:                  # versioned like the cases; reported by id (#26)
   - id: plain-text               # a case's `covers` names it
