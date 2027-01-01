@@ -13,7 +13,7 @@ import { join } from "node:path";
 
 import { type JsonValue, PyDict, dumps, float, loads } from "../scripts/_pyjson.ts";
 import { namesSealed, sealedIdHash } from "../scripts/_unchanged.ts";
-import { Runner, contentSha256Of } from "../scripts/run_cases.ts";
+import { Runner, baselinePairing, contentSha256Of, validatePlan } from "../scripts/run_cases.ts";
 import { pyRepr } from "../scripts/_pystr.ts";
 import {
   contractTreeConditions, execContractBlock, healthOnly, swappable, tsConst,
@@ -1253,6 +1253,21 @@ describe("TestBaselineComparison", () => {
       assertFalse(existsSync(r.dir));
     });
     assertEqual(fx.app.calls.length, sent);
+  });
+
+  test("a baseline that stops being comparable once it was accepted ends the run, and is not paired whole (#372)", async () => {
+    const base = await runAt(THEN, 1, [makeCase("c-0001")]);
+    const plan = validatePlan(loads(dumps(makePlan(fx.state, fx.app.baseUrl, [makeCase("c-0001")],
+      { run_id: NOW, manifest_extra: { dataset_version: 2 } }))), fx.outDir(NOW), false);
+    assertEqual([...(baselinePairing(plan, base.verdicts)?.unchanged ?? [])], ["c-0001"]);
+    appendFileSync(base.verdicts, "[]\n");
+    let said = "";
+    try {
+      baselinePairing(plan, base.verdicts);
+    } catch (e) {
+      said = String((e as Error).message);
+    }
+    assertIn("is not comparable to this one -- dataset_version: baseline 1, this run 2, and its verdicts cannot be read: row 2", said);
   });
 
   /** The app's reply, with the answer in one field and a word that always passes in another. */

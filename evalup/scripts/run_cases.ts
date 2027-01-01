@@ -6678,12 +6678,20 @@ function pairedAcross(plan: Dict, baseline: Dict, path: string): [Pairing, null]
   return [pairing, null];
 }
 
+/** The sealed cases a baseline ran when it and this plan are both holdout runs, else none: such a pair is compared by its
+ * seal, whatever the two `dataset_version`s (#319). */
+function sealRanByBoth(plan: Dict, baseline: Dict): ReturnType<typeof sealOfRun> {
+  return isHoldoutRun(baseline) && touchesSeal(plan) ? sealOfRun(baseline) : [];
+}
+
 /** The pairing for a baseline validateBaseline accepted, said on stderr; null when they pair whole:
  * one `dataset_version`, or two holdout runs of the same sealed cases. */
-function baselinePairing(plan: Dict, path: string): Pairing | null {
+export function baselinePairing(plan: Dict, path: string): Pairing | null {
   const baseline = readJson(osPath.join(osPath.dirname(osPath.abspath(path)), "manifest.yaml")) as Dict;
-  const versions = datasetVersions(plan, baseline);
-  const pairing = versions === null ? null : pairedAcross(plan, baseline, path)[0];
+  const versions = sealRanByBoth(plan, baseline).length > 0 ? null : datasetVersions(plan, baseline);
+  const [pairing, why] = versions === null ? [null, null] : pairedAcross(plan, baseline, path);
+  // The file changed since it was accepted: pairing it whole would count the changed cases.
+  if (why !== null) badInput(`baseline run ${pyRepr(get(baseline, "run_id"))} is not comparable to this one -- ${versions}, and ${why}`);
   if (pairing !== null) {
     writeStderr(`${versions}: only the ${pairing.unchanged.size} case(s) unchanged since are compared; ${pairing.changed.size} ` +
       `changed, ${pairing.added.length} new` +
@@ -6715,7 +6723,7 @@ export function validateBaseline(plan: Dict, path: string): string | null {
   const m = manifest;
   const mismatches: string[] = [];
   const [, scoringMismatch, warning] = scoringComparison(m, THIS_EVALUP);
-  const ran = isHoldoutRun(m) && touchesSeal(plan) ? sealOfRun(m) : [];
+  const ran = sealRanByBoth(plan, m);
   const sealedHere = ran.length > 0 ? sealedCases(sub(plan, "cases") as Dict[]) : [];
   if (ran.length > 0 && !sameSeal(ran, sealedHere)) {
     mismatches.push(`sealed cases: the baseline ran ${ran.length} and this run has ${sealedHere.length}, not all of them the same`);
