@@ -921,6 +921,10 @@ const CONTROL: Record<string, string> = { b: "\b", f: "\f", n: "\n", r: "\r", t:
 // Characters nobody sees (soft hyphen, zero-width space and joiners), and Markdown's backslash in "e\_881".
 const UNSEEN = compile(String.raw`[\u00ad\u200b-\u200d\u2060\ufeff]|\\(?=[_\-])`);
 
+// Escapes that may spell a letter, a digit or a dash, and the characters UNSEEN takes out from between letters.
+const HIDES_LETTERS = compile(String.raw`\\[uUx]|[\u00ad\u200b-\u200d\u2060\ufeff]`);
+const ASCII_WORD = compile("[A-Za-z0-9]+");
+
 /** `text` with the escapes of each quoted string in it read, and those of a string held in that string. */
 function unescapeQuoted(text: string): string {
   if (!text.includes("\\")) return text;
@@ -951,13 +955,18 @@ const EXTENSIONS =
   "Jsx?|Tsx?|Mjs|Cjs|Py|Rb|Php|Java|Kt|Cs|Cpp|Hpp|Rs|Lua|Sh|Zsh|Vue|Proto|Diff|Png|Jpe?g|Gif|Svg|Webp|Tiff?|Bmp|Heic|Avif|" +
   "Ico|Psd|Eps|Wav|Flac|Ogg|Webm|Mov|Avi|Mkv|Zip|Gz|Xz|Tar|Tgz|Rar|Iso|Dmg|Exe|Dll|Msi|Apk|Jar|Deb|Rpm|Pem|Crt|Cer|Pfx|Csr|" +
   "Db|Sqlite|Mdb|Accdb|Dat|Sql|Eml|Msg|Log|Ics|Vcf|Srt|Vtt|Ttf|Otf|Woff|Bak|Tmp|Orig";
+// What goes on with a file name, a path, a URL or a key after a word, where a sentence has a space or a closing mark.
+const NAME_GOES_ON = String.raw`[/\\=&@%#+(\[{$^]|~(?!~)|[,;:?!)\]}]\w`;
 // The first word of a sentence that follows a full stop with no space: a capital and small letters, or "I". Any other
 // spelling ("INV-1042.next", ".NEXT", ".A") may as well be an extension or a version, so the id stays part of a longer name.
 const NEXT_SENTENCE =
-  String.raw`(?!(?:${EXTENSIONS})\b)[A-Z\u00c0-\u00de\u0391-\u03a9\u0400-\u042f][^\W\d_A-Z]+(?!\w|/\w|\._*[a-z0-9])|I(?=[ '\u2019])`;
+  String.raw`(?!(?:${EXTENSIONS})\b)[A-Z\u00c0-\u00de\u0391-\u03a9\u0400-\u042f][^\W\d_A-Z]+(?!\w|-[\w\-]|${NAME_GOES_ON}|\._*[^\W_])|I(?=[ '\u2019])`;
 
-// What starts a path or a URL's path, and what ends the unbroken text it stands in.
-const PATH_EDGE = compile(String.raw`(/|\\(?=\w))|[\s"'`+"`"+String.raw`<>()\[\]{},;|]`);
+// What tells a name from a sentence in the unbroken text before an id: group 1 a path or a URL, group 2 a key, a list with
+// no spaces or the like. Anything else here ends that text: a space, a quote, a tag, a table's "|".
+const NAME_EDGE = compile(
+  String.raw`(/|\\(?=\w))|([,;=&+@:%)\]}?!$^]|(?<!~)~(?!~)|(?<=\w)[(\[{#])|[\s"`+"`"+String.raw`<>|]|(?<!\w)'|'(?!\w)`,
+);
 
 // The characters read as a dash, for an id looked for in another spelling: "-" and ten more.
 const DASHES = [..."-\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"];
@@ -1015,7 +1024,8 @@ function eitherCase(text: string, capture: boolean): string {
  * or Markdown puts there: "INV-1042.", "INV-1042.Next", "_INV-1042_", "INV-1042- ", "INV-1042--which". An ellipsis or a
  * dash may stand before a needle with a letter in it; before a bare number they can be a mask or a minus sign. One full
  * stop before it ("Done.INV-1042") is left alone: "backup.INV-1042" is spelled the same way. In a path or a URL
- * nothing of that is a sentence's: "/INV-1042.Invoice" and "/INV-1042--draft" are names. `anyCase`: in either letter
+ * nothing of that is a sentence's ("/INV-1042.Invoice", "/INV-1042--draft"), and a joined word is a name's too beside what
+ * a name, a key or a list with no spaces has ("a=INV-1042.Invoice", "INV-1042.Invoice,x"): only clear prose counts. `anyCase`: in either letter
  * case, and with any of DASHES for its "-". Written with another dash, it is inside a longer id when that same dash
  * goes on to a letter or digit, as "INV-1042-B" is; written with its own, every other dash beside it is punctuation. */
 export function foundIn(needle: string, haystacks: Iterable<string>, anyCase = false): boolean {
@@ -1026,10 +1036,9 @@ export function foundIn(needle: string, haystacks: Iterable<string>, anyCase = f
     edge !== undefined && UNSPACED_RE.search(edge) ? String.raw`[^\W_]` : String.raw`[^\W_${UNSPACED}]`;
   const [before, after] = [letter(chars[0]), letter(chars.at(-1))];
   const starts = (mark: string): string => String.raw`(?<=${mark})(?<![_.\-]${mark})(?<!${before}${mark})`;
-  const left = [starts("")];
-  if (HAS_LETTER.search(text)) left.push(starts("-"), String.raw`(?<=\.\.)`, "(?<=--)");
-  // 255: no file name is longer.
-  const longer = String.raw`_*(?:-_*)?(?:\.(?!${NEXT_SENTENCE})_*)?${after}|--[\w\-]{0,255}\.(?:[a-z0-9]|(?:${EXTENSIONS})\b)`;
+  // What makes the id part of a longer name. 255: no file name is longer.
+  const longer = String.raw`_*(?:-_*)?(?:\.(?!${NEXT_SENTENCE})_*)?${after}|[_\-]{1,255}(?:${NAME_GOES_ON})|[${UNSPACED}]{1,255}\.[a-z0-9]|` +
+    String.raw`--[\w\-]{0,255}(?:\.(?!${NEXT_SENTENCE})_*[^\W_]|${NAME_GOES_ON})`;
   // The needle comes first, so that a long text is checked only where the needle stands in it.
   const plain = anyCase ? eitherCase(text, false) : reEscape(text);
   const sameDash = anyCase && chars.some((c) => DASHES.includes(c)) ? `(?!(?:\\1)_*${after})(?<!${before}(?:\\1)${plain})` : "";
@@ -1037,38 +1046,60 @@ export function foundIn(needle: string, haystacks: Iterable<string>, anyCase = f
   const pattern = (right: string, lefts: string[]): Pattern =>
     compile(`${literal}(?!${right})${sameDash}(?<=(?:${lefts.join("|")})${plain})`);
   // The id and nothing that could make it a longer name, which counts anywhere, a path included.
-  const alone = pattern(String.raw`_*(?:-[\-_]*)?(?:\._*)?${after}`, [starts("")]);
-  const inText = pattern(longer, left);
-  // Markdown's underscores come in pairs; "_INV-1042" with none to close it on its line is another name.
-  const italic = pattern(longer, ["_", "__", "___"].map(starts));
-  const outsidePath = function* (re: Pattern, r: string): Generator<Match> {
-    const edges = PATH_EDGE.finditer(r);
+  const alone = pattern(String.raw`[\w\-]|\._*[^\W_]`, [String.raw`(?<![\w.\-])`]);
+  const inText = [pattern(longer, [starts("")])];
+  if (HAS_LETTER.search(text)) {
+    inText.push(pattern(`${longer}|${NAME_GOES_ON}`, [String.raw`(?<=\.\.)`]));
+    inText.push(pattern(String.raw`${longer}|--\w|\.\w|${NAME_GOES_ON}`, [starts("-"), "(?<=--)"]));
+  }
+  // Markdown's underscores come in pairs; "_INV-1042" with none to close it on its line is another name. Group "word": a
+  // word is joined to the id.
+  const italic = compile(pattern(`${longer}|${NAME_GOES_ON}`, ["_", "__", "___"].map(starts)).pattern +
+    String.raw`(?=(?P<word>_*(?:-[\-_]*)?(?:\._*)?[^\W_])?)`);
+  /** Whether a match, asked for left to right, has no path before it in its unbroken text, nor, unless `keys`, a key or
+   * a list. */
+  const proseIn = (r: string): ((m: Match, keys: boolean) => boolean) => {
+    const edges = NAME_EDGE.finditer(r);
     let step = edges.next();
-    let path = false;
-    for (const m of re.finditer(r)) {
-      for (; step.done !== true && step.value.start() < m.start(); step = edges.next()) path = step.value.group(1) !== null;
-      if (!path) yield m;
-    }
+    let [path, key] = [false, false];
+    return (m, keys) => {
+      for (; step.done !== true && step.value.start() < m.start(); step = edges.next()) {
+        const [slash, mark] = [step.value.group(1) !== null, step.value.group(2) !== null];
+        path = slash || (mark && path);
+        key = mark || (slash && key);
+      }
+      return !path && (keys || !key);
+    };
+  };
+  const found = (re: Pattern, r: string): boolean => {
+    const prose = proseIn(r);
+    for (const m of re.finditer(r)) if (prose(m, false)) return true;
+    return false;
   };
   const inItalics = (r: string): boolean => {
-    const ends = EMPHASIS_END.finditer(r);
+    const [prose, ends] = [proseIn(r), EMPHASIS_END.finditer(r)];
     const next = () => {
       const step = ends.next();
       return step.done === true ? null : step.value;
     };
     let end = next();
-    for (const m of outsidePath(italic, r)) {
+    for (const m of italic.finditer(r)) {
       while (end !== null && end.start() < m.end()) end = next();
       if (end === null) return false;
-      if (end.group(0) === "_") return true;
+      if (end.group(0) === "_" && prose(m, m.group("word") === null)) return true;
     }
     return false;
   };
   const key = anyCase ? folded(text) : text;
+  const parts = ASCII_WORD.findall(key) as string[];
   for (const h of haystacks) {
-    for (const r of readings(nfc(h))) {
+    const written = nfc(h);
+    // Reading the escapes costs the most, and only these can put together a word the text does not show.
+    const shown = anyCase ? folded(written) : written;
+    if (!HIDES_LETTERS.search(written) && !parts.every((part) => shown.includes(part))) continue;
+    for (const r of readings(written)) {
       if (!(anyCase ? folded(r) : r).includes(key)) continue;
-      if (alone.search(r) || outsidePath(inText, r).next().done !== true || (r.includes("_") && inItalics(r))) return true;
+      if (alone.search(r) || inText.some((re) => found(re, r)) || (r.includes("_") && inItalics(r))) return true;
     }
   }
   return false;

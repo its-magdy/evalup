@@ -530,9 +530,11 @@ says when a release bumps it.
     ("INV 1042"), or another character for it; one full stop before the id
     ("Done.INV-1042"), and after it a word that is not a capital and small
     letters, or is a file extension ("INV-1042.next", ".NEXT", ".Pdf"), since a
-    file name is spelled the same way; for that reason too, after a `/` or `\`
-    in the same unbroken text, any of the spellings above that could be a longer
-    name ("/files/INV-1042.Invoice", "/files/INV-1042--draft"); an ellipsis or a dash
+    file name is spelled the same way; for that reason too, any
+    spelling above that could be a longer name in a path, a URL, a key or a list
+    with no spaces ("/files/INV-1042.Invoice", "INV-1042.Invoice/",
+    "a=INV-1042--draft", "INV-7,INV-1042.Invoice"); a letter whose other case is
+    two letters ("ß" and "SS"); an ellipsis or a dash
     before an id that is only a number ("...1042", "-1042"), which may be a mask
     or a minus sign; an id written with HTML or percent escapes in or right
     before it (`%20INV-1042`), or partly bold (`**INV**-1042`); and an id after

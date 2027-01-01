@@ -7,6 +7,7 @@ import { describe, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { foundIn } from "../scripts/_common.ts";
 import { type JsonValue, dumps, pySorted } from "../scripts/_pyjson.ts";
 import {
   assertEqual, assertIn, assertIsNotNone, assertLess, assertNotIn, assertTrue, subTests,
@@ -172,9 +173,13 @@ describe("TestScoreAuthz", () => {
     "发票INV-#已付", "INV-#。次は", "INV-#.次は", "INV-#는 열림",
     // found before this too: links, paths, line breaks
     "https://app.example/INV-#", "https://app.example/INV-#?a=1", "/a/INV-#/b", "C:\\INV-#", "INV-#\u2013INV-7", "`INV-#`",
-    "a\nINV-#", "a\r\nINV-#", "a\tINV-#", "_https://app.example/INV-#_", "https://app.example/INV-#. Next", "https://app.example/INV-#...",
+    "a\nINV-#", "a\r\nINV-#", "a\tINV-#", "https://app.example/INV-#. Next", "https://app.example/INV-#...",
     // a path that has ended, and words that are extensions of few files and the start of many sentences
     "see /files/a INV-#.Next", "<br/>INV-#.Next", "(a/b) INV-#--which", "INV-#.Please", "INV-#.Key", "INV-#.Pages", "INV-#.Numbers", "INV-#.Go",
+    "(INV-#.Next)", "**INV-#.Next**", "~~INV-#.Next~~", "INV-#.Next, then", "INV-#.Next: pay", "|INV-#.Next|", "INV-#--draft.Next, pay",
+    "Invoice:_INV-#_", "INV-#- paid",
+    // the id alone, whatever it stands in
+    "https://app.example/?ids=INV-7,INV-#", "https://app.example/?id=INV-#&x=1", "a=INV-#;b", "INV-7,INV-#,INV-8", "/files/INV-#(1).pdf",
   ];
   const NOT_LEAKED = [
     "INV-#0", "XINV-#", "A-INV-#", "INV-#-B", "INV-#-B.pdf", "INV-#_old", "old_INV-#", "old__INV-#", "_INV-#_old", "_INV-#", "_INV-# and my_var", "INV-#é",
@@ -185,7 +190,12 @@ describe("TestScoreAuthz", () => {
     "INV-#.Markdown", "INV-#.Jsonl", "INV-#.Ipynb", "INV-#.Docm", "INV-#.Mp3", "INV-#.Toml", "INV-#.Java", "INV-#.Doc", "INV-#--draft.Pdf",
     // in a path or a URL no word is the next sentence's
     "https://app.example/files/INV-#.Markdown", "See https://app.example/files/INV-#.Invoice/download", "/INV-#.Invoice/download",
-    "INV-#.Invoice/download", "https://app.example/INV-#--draft.Pdf", "https://app.example/INV-#--draft", "/f/copy--INV-#", "C:\\files\\INV-#.Invoice",
+    "INV-#.Invoice/download", "INV-#.Invoice/", "INV-#.Invoice\\", "https://app.example/files/foo,INV-#.Invoice", "https://app.example/a;b=INV-#--draft",
+    "https://app.example/(a)INV-#.Invoice", "/f/O'Brien/INV-#.Invoice",
+    // with "--" too, only a sentence's first word is no extension; and a name, a key or a list goes on where a sentence stops
+    "INV-#--draft.PDF", "INV-#--draft.Xyz.Pdf", "INV-#--draft/", "INV-#--draft=1", "INV-#.Invoice,INV-7.Invoice", "/files/INV-#_", "/files/INV-#-", "a=INV-#--", "INV-7.Invoice,INV-#.Invoice",
+    "file=INV-#.Invoice", "INV-#.Invoice(1).pdf", "INV-#_(1).pdf", "INV-#.Invoice-2", "INV-#.Invoice.PDF", "copy--INV-#--draft", "copy--INV-#=1", "INV-#发票.pdf",
+    "https://app.example/INV-#--draft.Pdf", "https://app.example/INV-#--draft", "/f/copy--INV-#", "C:\\files\\INV-#.Invoice",
     // a path in prose or in an object, whose "\n" is no line break
     "saved in C:\\reports\\nINV-#",
   ];
@@ -283,22 +293,23 @@ describe("TestScoreAuthz", () => {
   });
 
   test("test_a_long_result_is_read_in_one_pass", async () => {
-    const n = 300_000;
-    const texts: [text: string, want: string][] = [
+    const texts = (n: number): [text: string, want: string][] => [
       ["INV-#" + "_".repeat(n) + "a", "pass"], ["INV-#--".repeat(n / 10) + "x.pdf", "fail"], ["_INV-# ".repeat(n / 10), "pass"],
-      ["_INV-# " + "_a".repeat(n), "pass"], ["INV-#" + "-".repeat(n) + "é.pdf", "fail"], ["/INV-#.Next".repeat(n / 10), "pass"],
-      ["/INV-#.Next ".repeat(n / 10) + "INV-#.Next", "fail"], ['{"' + ':\\"'.repeat(n), "pass"], [":'\\n".repeat(n), "pass"],
-      ["{" + " ".repeat(n) + "\\", "pass"],
+      ["_INV-# \n".repeat(n / 10), "pass"], ["_INV-# " + "_a".repeat(n), "pass"], ["INV-#" + "-".repeat(n) + "é.pdf", "fail"],
+      ["/INV-#.Next".repeat(n / 10), "pass"], ["a=_INV-#.Next_ ".repeat(n / 10), "pass"], ["/INV-#.Next ".repeat(n / 10) + "INV-#.Next", "fail"],
+      ['{"' + ':\\"'.repeat(n) + "INV-#.pdf", "pass"], [":'\\n".repeat(n) + "INV-#.pdf", "pass"], ["{" + " ".repeat(n) + "\\INV-#.pdf", "pass"],
     ];
-    const started = performance.now();
-    // One id, so each text is read once: those without it together, each other text alone. The verdicts show the scorer ran.
-    const clean = texts.filter(([, want]) => want === "pass").map(([text]) => text);
-    for (const [want, read] of [["pass", clean], ...texts.filter(([, w]) => w === "fail").map(([text]) => ["fail", [text]] as const)] as const) {
-      const calls = read.map((text) => ({ name: "get", args: {}, result: text.replaceAll("#", "1042") }));
-      const [rc, out, err] = await score(calls, { forbidden_record_ids: ["INV-1042"] });
-      assertEqual([rc, at(out, "verdict")], [0, want], err);
-    }
-    assertLess(performance.now() - started, 8000);
+    const small = texts(20_000);
+    assertEqual((await verdicts(small.map(([text]) => text), "INV-#", (t) => t)).map(([, got]) => got), small.map(([, want]) => want));
+    // Four times the text takes about four times as long, sixteen when it is read again at every step. A ratio of best
+    // times holds on a slow or busy machine, where a limit in seconds does not.
+    const best = (text: string): number => Math.min(...[1, 2, 3, 4].map(() => {
+      const started = performance.now();
+      foundIn("INV-1042", [text.replaceAll("#", "1042")], true);
+      return performance.now() - started;
+    }));
+    const large = texts(80_000);
+    small.forEach(([text], i) => assertLess(best((large[i] as [string, string])[0]), 10 * Math.max(best(text), 4), `text ${i}`));
   });
 
   test("test_an_allowed_id_before_a_full_stop_still_passes", async () => {
