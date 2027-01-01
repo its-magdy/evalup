@@ -33,7 +33,7 @@ import {
 import { constants as osConstants } from "node:os";
 import { isatty } from "node:tty";
 
-import { REQUEST_PLACEHOLDERS, adapterProblems, placeholderProblem } from "./_adapter.ts";
+import { REQUEST_PLACEHOLDERS, adapterProblems, isSerial, placeholderProblem } from "./_adapter.ts";
 import { ArgumentParser } from "./_argparse.ts";
 import {
   isMain,
@@ -816,10 +816,14 @@ export function validateAdapterBlock(plan: Dict, refuseKeys = false): void {
   }
 
   const concurrency = get(invocation, "max_concurrency");
-  if (concurrency !== null && !(isInt(concurrency) && concurrency <= 1)) {
-    badInput(`adapter.invocation.max_concurrency is ${pyRepr(concurrency)} but this runner ` +
-      "is serial-only; set it to 1 or wait for concurrent execution");
-  }
+  if (!holdsRef(concurrency)) checkConcurrency(concurrency, concurrency); // Runner.prepare checks one from a ${REF}
+}
+
+/** `written`: see quoted. */
+function checkConcurrency(value: unknown, written: unknown): void {
+  if (isSerial(value)) return;
+  badInput(`adapter.invocation.max_concurrency is ${quoted(value, written)} but this runner ` +
+    "is serial-only; set it to 1 or wait for concurrent execution");
 }
 
 export const RATE_LIMIT_KEYS = ["min_interval_s", "requests", "window_s"] as const;
@@ -2561,7 +2565,8 @@ export class Runner {
     const resolved = this.resolve(adapter);
     this.adapter = resolved.adapter;
     this.authValues = resolved.authValues;
-    const problems = [...adapterProblems(this.adapter), ...items(this.authValues).flatMap(([kind, value]) =>
+    checkConcurrency(aget(orDict(get(this.adapter, "invocation")), "max_concurrency"), this.written("invocation", "max_concurrency"));
+    const problems = [...adapterProblems(this.adapter, adapter), ...items(this.authValues).flatMap(([kind, value]) =>
       placeholderProblem(`invocation.auth's ${kind} variable`, value, "Set it to the login itself"))];
     if (problems.length > 0) preflightFail(problems.join("; "));
     this.sentRefs = resolved.sentRefs;

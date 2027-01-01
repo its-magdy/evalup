@@ -3,19 +3,22 @@
 // any request, and validate-cases runs that same pre-flight (validate_cases.adapterRefusal). No Python twin.
 //
 // It reads the RESOLVED adapter, so a problem names the field and never quotes what the field holds.
-import { readsTraceStore } from "./_common.ts";
+import { holdsRef, piiUnreadable, readsTraceStore } from "./_common.ts";
 import { ENTRY_MARKERS, TEMPLATE_KEYS } from "./_history.ts";
-import { JSONDecodeError, type JsonValue, type PyDict, type PyKey, get, isDict, isInt, isStr, items, loads, truthy } from "./_pyjson.ts";
+import { JSONDecodeError, type JsonValue, type PyDict, type PyKey, get, isDict, isInt, isNumber, isStr, items, loads, toNumber, truthy } from "./_pyjson.ts";
 import { compile } from "./_pyre.ts";
-import { pyStr, split, strip } from "./_pystr.ts";
+import { lower, pyStr, split, strip } from "./_pystr.ts";
 
 type Dict = PyDict<unknown, PyKey>;
 
 export const REQUEST_PLACEHOLDERS = [
   "<user turn>", "<uuid>", "<persona>", "<case id>", "<session>", "<request id>", "<history>",
 ] as const;
-const HEADER_NAME_RE = compile("[!#$%&'*+.^_`|~0-9A-Za-z-]+");
-const AUTH_TYPES = ["bearer", "headers", "cookie", "none"];
+const METHOD_RE = compile("[!#$%&'*+.^_`|~0-9A-Za-z-]+");
+// What http.client sends, wider than the standard: an app that reads such a name got its login.
+const SENT_NAME_RE = compile(String.raw`[\x21-\x39\x3b-\xff][\x00-\x09\x0b\x0c\x0e-\x39\x3b-\xff]*`);
+const NUMBER_RE = compile(String.raw`[+-]?[0-9]+(?:\.[0-9]*)?`);
+export const AUTH_TYPES = ["bearer", "headers", "cookie", "none"];
 
 const SAYS_WHICH_CASE = ["<user turn>", "<history>", "<case id>"];
 
@@ -69,17 +72,34 @@ function historyProblems(history: unknown): string[] {
   });
 }
 
-function authProblems(auth: unknown): string[] {
+/** Does max_concurrency ask for one call at a time, which is all a run does? As a number, as the same number in quotes, or
+ * not set. */
+export function isSerial(value: unknown): boolean {
+  if (!truthy(value)) return true;
+  if (isStr(value)) return NUMBER_RE.fullmatch(strip(value)) !== null && Number(strip(value)) <= 1;
+  return isNumber(value) && toNumber(value) <= 1;
+}
+
+/** `elsewhere`: another part of the request can carry the login, so an auth block that adds none loses none. */
+function authProblems(auth: unknown, elsewhere: boolean): string[] {
   const where = "adapter.invocation.auth";
   if (!truthy(auth)) return [];
   if (!isDict(auth)) return [`${where} must be a mapping with a type: ${AUTH_TYPES.join(", ")}`];
   const block = auth as Dict;
   const type = get(block, "type");
+  const states = ["token_env", "cookie_env", "headers"].some((key) => truthy(get(block, key)));
   if (!(isStr(type) && AUTH_TYPES.includes(type))) {
-    return [`${where}.type must be one of ${AUTH_TYPES.join(", ")}: with any other, every request would go out with no login`];
+    const saysNone = isStr(type) && type ? lower(type) === "none" : !truthy(type) && !states;
+    return saysNone || (truthy(type) && elsewhere && !states) ? []
+      : [`${where}.type must be one of ${AUTH_TYPES.join(", ")}: with any other, every request would go out with no login`];
+  }
+  const variable = type === "bearer" ? "token_env" : type === "cookie" ? "cookie_env" : null;
+  if (variable !== null && !(isStr(get(block, variable)) && get(block, variable))) {
+    return [`${where}.${variable} is required for auth.type: ${type}`];
   }
   if (type !== "headers") return [];
   const headers = get(block, "headers");
+  if (!truthy(headers) && elsewhere) return [];
   if (!isDict(headers) || !truthy(headers)) {
     return [`${where}.headers must be a mapping of name: value, since type is headers: without one, every request would go ` +
       "out with no login"];
@@ -88,24 +108,31 @@ function authProblems(auth: unknown): string[] {
     const field = `invocation.auth.headers.${pyStr(name)}`;
     const named = placeholderProblem(field, name, "Write the header's own name");
     if (named.length > 0) return named;
-    if (!(isStr(name) && HEADER_NAME_RE.fullmatch(name) !== null)) return [`adapter.${field} is not a valid header name`];
+    if (!(isStr(name) && SENT_NAME_RE.fullmatch(name) !== null)) return [`adapter.${field} is not a valid header name`];
     // A number is sent as its text, as a user id often is.
-    if (!isStr(value) && !isInt(value)) return [`adapter.${field} must be text`];
+    if (!isStr(value) && !isInt(value) && typeof value !== "boolean") return [`adapter.${field} must be text`];
     return placeholderProblem(field, value, HEADER_ADVICE);
   });
 }
 
-function httpProblems(invocation: Dict): string[] {
+/** Would a path put after `base` land inside the value of its query? One that ends in `?route=` or `?route=/api` takes it. */
+function queryCutsPath(base: string): boolean {
+  const query = base.slice(base.indexOf("?") + 1);
+  const last = query.slice(query.lastIndexOf("&") + 1);
+  return base.includes("?") && last !== "" && !last.endsWith("=") && !last.includes("/");
+}
+
+function httpProblems(invocation: Dict, written: Dict): string[] {
   const out: string[] = [];
   const base = get(invocation, "base_url");
   out.push(...placeholderProblem("invocation.base_url", base, IN_THE_BODY));
-  if (isStr(base) && (base.includes("?") || base.includes("#"))) {
+  if (isStr(base) && (queryCutsPath(base) || base.includes("#"))) {
     out.push("adapter.invocation.base_url holds a query or a fragment (? or #), and the endpoint's path is added after it: " +
       "put the query in endpoint");
   }
   const method = (field: string, text: string): string[] => {
     const held = placeholderProblem(field, text, "Write the HTTP method itself");
-    return held.length > 0 || HEADER_NAME_RE.fullmatch(text) !== null ? held
+    return held.length > 0 || METHOD_RE.fullmatch(text) !== null ? held
       : [`adapter.${field} must be one HTTP method, such as GET or POST`];
   };
   const endpoint = get(invocation, "endpoint");
@@ -115,8 +142,9 @@ function httpProblems(invocation: Dict): string[] {
     out.push(...(held.length > 0 ? held : method("invocation.endpoint's method", parts[0] as string)));
   }
 
-  out.push(...authProblems(get(invocation, "auth")));
   const headers = get(invocation, "headers"); // its shape is checkStaticHeaders'
+  out.push(...authProblems(get(invocation, "auth"), truthy(headers) || truthy(get(invocation, "identity_map")) ||
+    holdsRef(["base_url", "endpoint", "request_body"].map((key) => get(written, key)))));
   for (const [name, value] of isDict(headers) ? items(headers as Dict) : []) {
     out.push(...placeholderProblem(`invocation.headers.${pyStr(name)}`, value, HEADER_ADVICE));
   }
@@ -129,7 +157,7 @@ function httpProblems(invocation: Dict): string[] {
   }
 
   const health = get(invocation, "health_check");
-  if (truthy(health) && !isDict(health)) out.push("adapter.invocation.health_check must be a mapping with method, path and expect_status");
+  if (truthy(health) && health !== true && !isDict(health)) out.push("adapter.invocation.health_check must be a mapping with method, path and expect_status");
   if (isDict(health)) {
     const at = "invocation.health_check";
     const check = health as Dict;
@@ -141,7 +169,7 @@ function httpProblems(invocation: Dict): string[] {
     out.push(...placeholderProblem(`${at}.path`, get(check, "path"),
       "The health check is one request outside any case: write its path in full"));
     const expected = get(check, "expect_status");
-    if (truthy(expected) && !(Array.isArray(expected) && expected.every((status) => isInt(status)))) {
+    if (truthy(expected) && !(Array.isArray(expected) && expected.some((status) => isNumber(status)))) {
       out.push(`adapter.${at}.expect_status must be a list of numbers, such as [200], written without quotes`);
     }
   }
@@ -163,28 +191,30 @@ function readProblems(invocation: Dict): string[] {
     out.push("adapter.invocation.result_from_tool must be a mapping that holds tool, the tool's name as text");
   }
   const routes = get(invocation, "route_from_status");
-  if (truthy(routes) && !(isDict(routes) && [...(routes as Dict).values()].every((route) => isStr(route)))) {
+  if (truthy(routes) && !(isDict(routes) && [...(routes as Dict).values()].every((route) => route === null || isStr(route)))) {
     out.push("adapter.invocation.route_from_status must be a mapping of status: route, each route as text");
-  }
-  const response = get(invocation, "response_body");
-  if (isStr(response) && response.includes("<trace id>") && !response.includes('"<trace id>"')) {
-    out.push("adapter.invocation.response_body marks <trace id> inside a longer text, where it is never read: make it the " +
-      "field's whole value");
   }
   return out;
 }
 
-/** Why no run can use this adapter, its ${REF}s filled in, as one message per problem; [] when nothing here is wrong. */
-export function adapterProblems(adapter: unknown): string[] {
+/** Why no run can use this adapter, its ${REF}s filled in, as one message per problem; [] when nothing here is wrong.
+ * `written`: it before that. */
+export function adapterProblems(adapter: unknown, written: unknown = adapter): string[] {
   const invocation = isDict(adapter) ? get(adapter as Dict, "invocation") : null;
   if (!isDict(invocation)) return [];
   const block = invocation as Dict;
   const out: string[] = [];
   const mode = get(block, "mode");
-  if (mode === "http") out.push(...httpProblems(block));
+  if (mode === "http") out.push(...httpProblems(block, get(written as Dict, "invocation") as Dict));
+  else if (truthy(get(block, "auth")) && !isDict(get(block, "auth"))) out.push(...authProblems(get(block, "auth"), false));
+  if (piiUnreadable(get(adapter as Dict, "data"))) {
+    out.push("adapter.data.may_contain_pii must be true or false, written without quotes: this text would be read as true");
+  }
   const exec = get(block, "exec");
   const argv = mode === "exec" && isDict(exec) ? get(exec as Dict, "argv") : null;
   (Array.isArray(argv) ? argv : []).forEach((arg: unknown, i) => {
+    // An argument with other words in it is a script or a prompt, and the marker its own text.
+    if (isStr(arg) && split(REQUEST_PLACEHOLDERS.reduce((text, marker) => text.replaceAll(marker, "x"), arg)).length > 1) return;
     out.push(...placeholderProblem(`invocation.exec.argv[${i}]`, arg, "The command reads the filled-in request_body on its stdin"));
   });
   out.push(...keyProblem("invocation.request_body", get(block, "request_body")));
@@ -203,8 +233,10 @@ export function adapterProblems(adapter: unknown): string[] {
     const correlation = get(traces as Dict, "correlation");
     const field = isStr(correlation) && correlation.startsWith("response-field:") ? correlation.slice("response-field:".length) : "";
     // Any other text reads the id at response_body's <trace id>.
-    if (correlation !== "traceparent-echo" && !strip(field) && !pyStr(get(block, "response_body")).includes('"<trace id>"')) {
-      out.push("adapter.traces.correlation must be traceparent-echo, response-field:<name> or none: with any other, no trace " +
+    const response = pyStr(get(block, "response_body"));
+    if (correlation !== "traceparent-echo" && !strip(field) && !response.includes('"<trace id>"')) {
+      out.push(response.includes("<trace id>") ? "adapter.invocation.response_body marks <trace id> inside a longer text, " +
+        "where it is never read: make it the field's whole value" : "adapter.traces.correlation must be traceparent-echo, response-field:<name> or none: with any other, no trace " +
         "id is read from a reply");
     }
     if (get(traces as Dict, "source") === "jaeger") {

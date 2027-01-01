@@ -519,6 +519,13 @@ export function traceWait(value: JsonValue, dflt: number): number | null {
 }
 
 /** traces values that would end every run with a stack trace: the runner compares them as numbers, or opens them. */
+/** Is `data.may_contain_pii` set to something read as true that does not say so, such as the text "false"? */
+export function piiUnreadable(data: unknown): boolean {
+  const value = isDict(data) ? get(data as PyDict<unknown>, "may_contain_pii") : null;
+  if (!truthy(value) || value === true || value === 1) return false;
+  return !(typeof value === "string" && ["true", "yes", "on", "y", "1"].includes(value.trim().toLowerCase()));
+}
+
 function badTraceValues(adapter: PyDict<JsonValue>): string[] {
   const traces = get(adapter, "traces");
   if (truthy(traces) && !isDict(traces)) return [`adapter.traces must be a mapping that holds source, got ${pyTypeName(traces)}`];
@@ -768,6 +775,9 @@ export function isLiveKind(kind: unknown): boolean {
 /** A ${REF} to an environment variable, as the runner fills it in. */
 export const ENV_REF_RE = compile(String.raw`\$\{[A-Za-z_][A-Za-z0-9_]*\}`);
 
+/** Is a ${REF} written anywhere in `value`? */
+export const holdsRef = (value: unknown): boolean => ENV_REF_RE.search(dumps(value)) !== null;
+
 const KINDS = "seeded-staging (a test copy that reaches no real outside service), mocked (the tools are stubs) or " +
   "live-<something>, such as live-readonly (a call could reach a real person or system). When it is unknown, write " +
   "live-readonly";
@@ -780,7 +790,6 @@ const SIDE_EFFECTS = ["safe-live", "needs-mock", "never-live"];
  * kind is environmentKindMissing's. */
 export function unknownAdapterValues(adapter: PyDict<JsonValue>): string[] {
   const problems: string[] = [];
-  const holdsRef = (value: JsonValue): boolean => ENV_REF_RE.search(dumps(value)) !== null;
   const noRef = "evalup fills in no ${REF} here, so write the value itself (two environments are two adapter files)";
   const check = (field: string, value: JsonValue, known: (text: string) => boolean, takes: string): void => {
     if (typeof value === "string" && known(value)) return;
@@ -798,13 +807,16 @@ export function unknownAdapterValues(adapter: PyDict<JsonValue>): string[] {
     check("adapter.environment.kind", kind, (text) => !holdsRef(text) && (TEST_KINDS.includes(text) || isLiveKind(text)), KINDS);
   }
   // Any other value reads as on or off depending on who asks: the text "false" is truthy. Never quoted.
-  for (const [block, key] of [["environment", "safe_to_attack"], ["data", "judge_may_see_production_data"],
-    ["data", "may_contain_pii"]] as const) {
+  for (const [block, key] of [["environment", "safe_to_attack"], ["data", "judge_may_see_production_data"]] as const) {
     const at = get(adapter, block);
     const flag = isDict(at) ? get(at, key) : null;
     if (flag !== null && typeof flag !== "boolean") {
       problems.push(`adapter.${block}.${key} must be true or false, written without quotes or a \${REF}; got ${pyTypeName(flag)}`);
     }
+  }
+  const data = get(adapter, "data");
+  if (!holdsRef(isDict(data) ? get(data, "may_contain_pii") : null) && piiUnreadable(data)) { // a ${REF}: _adapter.ts
+    problems.push("adapter.data.may_contain_pii must be true or false, written without quotes: this value would be read as true");
   }
   problems.push(...badTraceValues(adapter));
   const tools = get(adapter, "tools") ?? [];

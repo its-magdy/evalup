@@ -95,14 +95,20 @@ const REFUSED: [string, () => Dict, string][] = [
   ["a status that is no list", () => adapterOf({ health_check: { path: "/me", expect_status: 200 } }), "expect_status must be a list of numbers"],
   ["a base URL with a query", () => adapterOf({ base_url: "http://127.0.0.1:9/?tenant=1" }), "base_url holds a query or a fragment"],
   ["a quoted max_concurrency", () => adapterOf({ max_concurrency: "4" }), "max_concurrency is '4'"],
+  ["a max_concurrency above 1 from a ${REF}", () => adapterOf({ max_concurrency: "${MANY}" }), "max_concurrency is '${MANY}' after its environment variables"],
+  ["a base URL whose query would take the path", () => adapterOf({ base_url: "http://127.0.0.1:9/?a=&tenant=1" }), "base_url holds a query or a fragment"],
+  ["an unknown login type beside a login it drops", () => adapterOf({ auth: { type: "api-key", token_env: "TOKEN" }, headers: { "X-Tenant": "1" } }), "auth.type must be one of"],
+  ["a bearer login with no variable", () => adapterOf({ auth: { type: "bearer" } }), "auth.token_env is required for auth.type: bearer"],
+  ["a command with a login that is text", () => adapterOf(exec(["/usr/bin/true"], { auth: "none" })), "auth must be a mapping"],
   ["a route path that is a list", () => adapterOf({ route_from_response: ["route"] }), "route_from_response must be a dotted path"],
   ["a route that is no text", () => adapterOf({ route_from_status: { "200": 5 } }), "route_from_status must be a mapping of status: route"],
   ["a result tool that is text", () => adapterOf({ result_from_tool: "sql" }), "result_from_tool must be a mapping"],
   ["a result pattern that is a number", () => adapterOf({ result_pattern: 5 }), "result_pattern must be a regex"],
-  ["a trace id inside a longer text", () => adapterOf({ response_body: '{"message": "<answer>", "t": "x-<trace id>"}' }), "marks <trace id> inside a longer text"],
+  ["a trace id inside a longer text", () => adapterOf({ response_body: '{"message": "<answer>", "t": "x-<trace id>"}' }, { traces: { ...STORE, correlation: "body" } }), "marks <trace id> inside a longer text"],
   ["an unknown correlation", () => adapterOf({}, { traces: { ...STORE, correlation: "traceparent_echo" } }), "traces.correlation must be traceparent-echo"],
   ["an unknown trace source", () => adapterOf({}, { traces: { ...STORE, source: "jaegr" } }), "traces.source must be one of"],
   ["a quoted may_contain_pii", () => adapterOf({}, { data: { may_contain_pii: "false" } }), "data.may_contain_pii must be true or false"],
+  ["a may_contain_pii of false from a ${REF}", () => adapterOf({}, { data: { may_contain_pii: "${NO}" } }), "data.may_contain_pii must be true or"],
   // Refused by the runner before; the validator said nothing.
   ["a timeout with a unit", () => adapterOf({ timeout_s: "30s" }), "timeout_s must be a plain number of seconds above 0, such as 30, got '30s'"],
   ["a quoted timeout", () => adapterOf({ timeout_s: "30" }), "got '30'"],
@@ -115,15 +121,19 @@ const REFUSED: [string, () => Dict, string][] = [
   ["a rate limit of text", () => adapterOf({ rate_limit: { min_interval_s: "1" } }), "min_interval_s must be a number"],
 ];
 
+/** What turns on a variable's value, which the run knows and the validator does not. */
+const VALUE_ONLY = ["a max_concurrency above 1 from a ${REF}", "a may_contain_pii of false from a ${REF}"];
+
 describe("an adapter value no run can use is refused before anything is sent", () => {
-  const env = { TENANT: SECRET, BASE: "http://127.0.0.1:9", TOKEN: SECRET, SECONDS: "31" };
+  const env = { TENANT: SECRET, BASE: "http://127.0.0.1:9", TOKEN: SECRET, SECONDS: "31", MANY: "4", NO: "false" };
   for (const [name, adapter, says] of REFUSED) {
     test(name, async () => {
       const results = await runAll(adapter(), env);
       for (const [command, [rc, text]] of results) {
-        assertIn(says, text, command);
+        if (command === "validate" && VALUE_ONLY.includes(name)) assertEqual([rc, text], [0, ""]);
+        else assertIn(says, text, command);
         assertNotIn(SECRET, text, command);
-        assertEqual([command, rc], [command, command === "validate" ? 1 : /max_concurrency|min_interval_s/.test(says) ? 2 : 3]);
+        assertEqual([command, rc], [command, command === "validate" ? VALUE_ONLY.includes(name) ? 0 : 1 : /max_concurrency|min_interval_s/.test(says) ? 2 : 3]);
       }
       assertEqual(fx.app.calls, []);
       assertEqual([existsSync(join(fx.tmp, "run")), existsSync(join(fx.tmp, "session"))], [false, false]);
@@ -161,6 +171,36 @@ describe("an adapter value no run can use is refused before anything is sent", (
   });
 });
 
+describe("a ${REF} in one setting does not hide another from validate-cases", () => {
+  // [name, the adapter, what validate-cases says; "" when it turns on the variable]
+  const CASES: [string, () => Dict, string][] = [
+    ["a timeout beside the mode", () => adapterOf({ mode: "${M}", timeout_s: "30s" }), "timeout_s must be a plain number"],
+    ["a command's timeout beside the mode", () => adapterOf(exec(["/usr/bin/true"], { mode: "${M}", timeout_s: "30" })), "got '30'"],
+    ["a header beside the mode", () => adapterOf({ mode: "${M}", headers: { "X-R": "<uuid>" } }), PLACEHOLDER("headers.X-R", "<uuid>")],
+    ["a history beside the mode", () => adapterOf({ mode: "${M}", ...withHistory({ user: '{"id": "<uuid>", "content": "<text>"}' }) }), PLACEHOLDER("history.user", "<uuid>")],
+    ["a delay beside the conversation's style", () => adapterOf({ conversation: { style: "${M}", turn_delay_s: "1" } }), "turn_delay_s must be a number"],
+    ["a timeout beside the login's type", () => adapterOf({ auth: { type: "${M}", token_env: "T" }, timeout_s: -5 }), "got -5"],
+    ["a mode no value completes", () => adapterOf({ mode: "x-${M}" }), "http and exec only (got: 'x-${M}' after"],
+    ["a trace store's URL beside part of the correlation", () => adapterOf({}, { traces: { ...STORE, location: "http://h/<uuid>", correlation: "response-field:${M}" } }), PLACEHOLDER("traces.location", "<uuid>")],
+    ["a mode with nothing wrong beside it", () => adapterOf({ mode: "${M}" }), ""],
+    ["a command's mode with nothing wrong beside it", () => adapterOf(exec(["/usr/bin/true"], { mode: "${M}" })), ""],
+    ["a trace store's URL beside its source", () => adapterOf({}, { traces: { ...STORE, source: "${M}", location: "http://h/<uuid>" } }), ""],
+    ["a login header beside the login's type", () => adapterOf({ auth: { type: "${M}", headers: { "X-User": "<uuid>" } } }), ""],
+    ["a login's variable beside its type", () => adapterOf({ auth: { type: "${M}", token_env: "T" } }), ""],
+  ];
+  for (const [name, adapter, says] of CASES) {
+    test(name, async () => {
+      const [path, cases] = ["adapter.json", "cases.json"].map((file) => join(fx.tmp, file)) as [string, string];
+      writeFileSync(path, dumps(adapter()));
+      writeFileSync(cases, dumps(makePlan(fx.state, fx.app.baseUrl).get("cases")));
+      const { stdout } = await run([...cli("validate_cases"), "--cases", cases, "--no-capabilities", "--adapter", path]);
+      const refused = (getIn(loads(stdout), "findings") as Dict[]).filter((f) => f.get("code") === "adapter_refused").map((f) => f.get("message") as string);
+      if (says === "") assertEqual(refused, []);
+      else assertIn(says, refused.join("\n"));
+    });
+  }
+});
+
 describe("what stays allowed", () => {
   const sent = async (adapter: Dict, env: Record<string, string> = {}): Promise<Dict> => {
     const results = await runAll(adapter, env);
@@ -187,6 +227,44 @@ describe("what stays allowed", () => {
       FORMAT: "json", BODY: '"<user turn>", "id": "<uuid>"', AT: "message", STYLE: "client-id", MEMORY: "session" });
     const headers = new Map([...(call.get("headers") as Dict)].map(([k, v]) => [String(k).toLowerCase(), v]));
     assertEqual([headers.get("x-tenant"), headers.get("x-user"), headers.get("x-num")], ["t-1", "u-1", "42"]);
+  });
+
+  const env = { KEY: SECRET, ONE: "1", YES: "true" };
+  for (const [name, adapter] of [
+    ["a quoted max_concurrency of 1", () => adapterOf({ max_concurrency: "1" })],
+    ["a max_concurrency of 1.0", () => adapterOf({ max_concurrency: loads("1.0") })],
+    ["an empty max_concurrency", () => adapterOf({ max_concurrency: "" })],
+    ["a max_concurrency of 1 from a ${REF}", () => adapterOf({ max_concurrency: "${ONE}" })],
+    ["a login type left blank", () => adapterOf({ auth: pd({ type: null }) })],
+    ["a login type of None", () => adapterOf({ auth: { type: "None" } })],
+    ["an unknown login type, the login in a header", () => adapterOf({ auth: { type: "api-key" }, headers: { "X-Api-Key": "${KEY}" } })],
+    ["an unknown login type, the login in the body", () => adapterOf({ auth: { type: "body" }, request_body: '{"message": "<user turn>", "key": "${KEY}"}' })],
+    ["an unknown login type, the login in the URL", () => adapterOf({ auth: { type: "query" }, endpoint: "POST /api/chat/ask?key=${KEY}" })],
+    ["no login headers, the case's identity in one", () => adapterOf({ auth: { type: "headers" }, identity_map: { user: "X-User" } })],
+    ["a login header that is true, and one with a bracket in its name", () => adapterOf({ auth: { type: "headers", headers: { "X-On": true, "X(User)": "v" } } })],
+    ["a base URL that takes the path in its query", () => adapterOf({ base_url: `${fx.app.baseUrl}/index.php?route=` })],
+    ["a health check that is true", () => adapterOf({ health_check: true })],
+    ["a status of 200.0", () => adapterOf({ health_check: { path: "/me", expect_status: loads("[200.0]") } })],
+    ["a quoted status beside one that is met", () => adapterOf({ health_check: { path: "/me", expect_status: [200, "204"] } })],
+    ["a status with no route", () => adapterOf({ route_from_status: { "200": "answer", "500": null } })],
+    ["an embedded trace id nothing reads", () => adapterOf({ response_body: '{"message": "<answer>", "t": "x-<trace id>"}' })],
+    ["a command whose script holds a placeholder's text", () => adapterOf(exec(["/bin/sh", "-c", "cat >/dev/null; echo '{\"message\": \"<session> x\"}'"]))],
+  ] as [string, () => Dict][]) {
+    test(name, async () => {
+      const results = await runAll(adapter(), env);
+      for (const command of ["run", "dry-run", "probe", "validate"]) assertEqual([command, results.get(command)?.[0]], [command, 0], results.get(command)?.[1]);
+    });
+  }
+
+  test("a may_contain_pii that says true as text is true to the manifest and to git", async () => {
+    await subTests((v) => String(v), ["true", "yes", "${YES}"], async (value) => {
+      for (const dir of [join(fx.tmp, "run"), join(fx.state, "reports")]) rmSync(dir, { recursive: true, force: true });
+      const results = await runAll(adapterOf({}, { data: { may_contain_pii: value } }), env);
+      assertEqual(["run", "validate"].map((command) => results.get(command)?.[0]), [0, 0], results.get("run")?.[1]);
+      const manifest = loads(readFileSync(join(fx.tmp, "run", RUN_ID, "manifest.yaml"), "utf8"));
+      assertEqual(getIn(manifest, "data_may_contain_pii"), true);
+      assertIn("*/cases/", readFileSync(join(fx.state, "reports", ".gitignore"), "utf8"));
+    });
   });
 
   test("a timeout that is unset, 0 or empty still means 60 to both", async () => {

@@ -39,6 +39,16 @@ test("evalup's own text keeps its words; the app's loses the value wherever it s
   assertEqual(maskShort("your login is a, at http://a.example/cart", A, true), "your login is ${L}, at http://a.example/cart");
 });
 
+test("in the app's text a short number is masked as a value and kept in a dotted number", () => {
+  const cases: [string, string, string][] = [
+    ["1", "the token is 1.", "the token is ${L}."], ["1", "1. Your token", "${L}. Your token"], ["1", '{"host": "127.0.0.1:8765", "id": 1}', '{"host": "127.0.0.1:8765", "id": ${L}}'],
+    ["1", "v1.1.1, (1), 1, x-1, =1", "v1.1.1, (${L}), ${L}, x-${L}, =${L}"], ["1", "1.2.3.4 and 1...", "1.2.3.4 and ${L}..."],
+    ["127", "at 127.0.0.1 as 127", "at 127.0.0.1 as ${L}"], ["0.1", "127.0.0.1 or 0.1.", "127.0.0.1 or ${L}."],
+    ["1a", "127.0.0.1a", "127.0.0.${L}"], ["1", "http://127.0.0.1/1.", "http://127.0.0.1/${L}."],
+  ];
+  for (const [value, text, want] of cases) assertEqual(maskShort(text, [[value, "L"]], true), want);
+});
+
 describe("a short login value", () => {
   const fx = runnerFixture((path) => {
     if (path.startsWith("/go")) return [307, pd({}), pd({ Location: path.slice("/go".length) }) as PyDict<string>];

@@ -14,15 +14,17 @@ const REF = String.raw`\$\{[A-Za-z_][A-Za-z0-9_]*\}`;
 const URL_TEXT = String.raw`[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>\\]+`;
 // No letter or digit beside it.
 const [OPEN, CLOSE] = [String.raw`(?<![^\W_])`, String.raw`(?![^\W_])`];
+// A number in a dotted one (an address, a version) is a part of it. A full stop after a number ends a sentence.
+const aloneIn = (value: string): string => (/^[0-9.]+$/.test(value) ? String.raw`(?<![0-9]\.)${escape(value)}(?!\.[0-9])` : escape(value));
 const URL_RE = compile(String.raw`([A-Za-z][A-Za-z0-9+.-]*://)([^/?#]*)([\s\S]*)`);
 const PIECE_RE = compile("[^/?#&=;]+");
 
-const oneOf = (pairs: Pairs): string => `(?:${pairs.map(([value]) => escape(value)).join("|")})`;
+const oneOf = (pairs: Pairs, form = escape): string => `(?:${pairs.map(([value]) => form(value)).join("|")})`;
 const nameOf = (value: string, pairs: Pairs): string => `\${${pairs.find(([v]) => v === value)?.[1] ?? ""}}`;
 
 /** Each of `pairs` that stands alone in `text`, put back as its ${NAME}. For text the app sent. */
 function maskAlone(text: string, pairs: Pairs): string {
-  return compile(`${REF}|${OPEN}${oneOf(pairs)}${CLOSE}`).sub((m) => {
+  return compile(`${REF}|${OPEN}${oneOf(pairs, aloneIn)}${CLOSE}`).sub((m) => {
     const found = m.group(0) as string;
     return pairs.some(([value]) => value === found) ? nameOf(found, pairs) : found;
   }, text);
@@ -45,12 +47,12 @@ export function maskUrl(url: string, pairs: Pairs): string {
 
 /** `text` with the values masked where one stands as a value: the whole text, quoted or in brackets, after a
  * credential's name, or in a URL. With `fromApp`, wherever one stands alone: the app's own words, where it can say the
- * login in any place, and a word lost costs less than a login shown. */
+ * login in any place, and a word lost costs less than a login shown; but not inside a dotted number. */
 export function maskShort(text: string, pairs: Pairs, fromApp = false): string {
   if (pairs.length === 0) return text;
   if (pairs.some(([value]) => value === text)) return nameOf(text, pairs);
   const v = oneOf(pairs);
-  const places = fromApp ? `${OPEN}(${v})${CLOSE}`
+  const places = fromApp ? `${OPEN}(${oneOf(pairs, aloneIn)})${CLOSE}`
     : String.raw`(?<=["'])(${v})(?=\\?["'])|(?<=\()(${v})(?=\))|` +
       String.raw`((?:token|secret|key|auth|session|password|cookie|login)[\w-]*\\?["']?\s*[:=]\s*(?:bearer +|basic +)?|\b(?:bearer|basic) +)` +
       `(${v})${CLOSE}`;

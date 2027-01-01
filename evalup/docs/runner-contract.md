@@ -81,7 +81,7 @@ in a shell command.
   app's answer and body included; a shorter auth value only alone. The body is scrubbed as a structure before it is dumped and cut,
   so JSON escaping and the 4,000-character cut cannot leave part of a value.
   A value bound for a header or the URL holding a control character (CR,
-  LF, tab, NUL…) is exit 3 naming the variable, before any send. The scrub also matches each value's JSON-escaped and `repr`
+  LF, tab…) is exit 3 naming the variable, before any send. The scrub also matches each value's JSON-escaped and `repr`
   forms; an auth value is any `${NAME}` under `invocation.auth` plus
   `token_env`/`cookie_env`. stdout stays one report, and no outcome prints
   a traceback.
@@ -183,7 +183,7 @@ a case whose `split` does not contain `selecting_split`;
 (`--resume` warns); `scripts_dir` not the runner's own, or missing a scorer
 script §5 names; a holdout-touching mode with `holdout_ledger: null`, or one
 whose path is not `.jsonl` (§6); and
-**`adapter.invocation.max_concurrency` above 1, or text** (§7).
+**`adapter.invocation.max_concurrency` above 1 or no number** (§7).
 
 Only `validate_cases.ts` lints the rest.
 

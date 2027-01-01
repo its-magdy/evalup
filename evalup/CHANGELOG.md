@@ -876,37 +876,40 @@ says when a release bumps it.
   with such an adapter cannot be resumed: fix it and start a new one.
   - **A request placeholder where nothing is filled in** (`<uuid>`, `<session>`
     and the rest): in `headers`, `auth`, an `identity_map` header name, the
-    method of `endpoint` or `health_check`, `exec.argv`, a key of
-    `request_body`, a Jaeger `traces.location`, and a `conversation.history`
+    method of `endpoint` or `health_check`, a one-word `exec.argv` argument (one
+    with other words is a script, passed on), a key of `request_body`, a Jaeger `traces.location`, and a `conversation.history`
     template, which takes its own placeholders only. The app got the text.
     Placeholders in `request_body`'s values are filled in as before, and other
     text in angle brackets is sent as before.
   - **A `request_body` with none of `<user turn>`, `<history>` and `<case id>`**,
     a misspelled one included: every case sent the same request.
   - **A login that was left out**: an `auth.type` evalup does not know
-    (`Bearer`, `basic`), none at all, or `headers` with no headers. Every
-    request went out without it, and nothing said so.
+    (`Bearer`, `basic`) or a missing one, beside a login it would drop, or
+    `headers` with no headers. Every request went out without it, and nothing
+    said so. One that adds nothing is still accepted when `headers`,
+    `identity_map`, or a `${NAME}` in the URL or the body can carry the login.
   - **A setting of the wrong shape**, which was ignored or ended the run in an
     internal error: `auth`, `identity_map` or `health_check` that is no mapping,
-    a health check's `method` or `expect_status`, `route_from_response`,
+    a health check's `method`, or an `expect_status` with no number, `route_from_response`,
     `clarify_from_response`, `result_from_response`, `result_from_tool`,
-    `result_pattern`, `route_from_status`, a `base_url` with a query, a
-    `<trace id>` inside a longer text, an unknown `traces.correlation`.
-  - **`max_concurrency` as text** (`"4"`; exit 2, as `4` is) **and
-    `data.may_contain_pii` as text**: `"false"` was read as true. Write both
-    without quotes.
+    `result_pattern`, `route_from_status`, a `base_url` whose query would take the path, a
+    `<trace id>` inside a longer text where it is read, an unknown `traces.correlation`.
+  - **A `max_concurrency` of `"4"`**, which ran one call at a time (exit 2, as
+    `4` is), **and a `data.may_contain_pii` of `"false"`**, which was read as
+    true. From a `${NAME}` too. `"1"` and `"true"` work as before.
   - An unknown `traces.source` is refused before the health check, not after.
 - **`validate-cases --adapter` reports what every run would refuse**
   (`adapter_refused`, an error). It said nothing about a bad `timeout_s`, an
   unknown `mode`, a missing `endpoint` and most other settings. It runs the
   runner's own check, so the two agree. What turns on a `${NAME}`'s value, a
-  file or a command is left to the run. An adapter with no usable `invocation`
+  file or a command is left to the run; a `${NAME}` in one setting, `mode`
+  included, does not hide another. An adapter with no usable `invocation`
   is an error now, so a check in CI can start to fail.
 - **A short login value no longer changes other text**, such as the host of a
   recorded redirect or the probe report's own keys. It is hidden where it
   stands as a value, and a health check's redirect message hides it too. In the
-  app's own text a probe hides it wherever it stands alone. Older files are not
-  rewritten.
+  app's own text a probe hides it wherever it stands alone, but not inside an IP
+  address or another dotted number. Older files are not rewritten.
 - **A bad `timeout_s` is refused before the run starts** (exit 3). `30s`,
   `"30"` or `-5` ended an http run with an internal error, and in exec mode
   made every case `infra_error` ("timed out after 30.0s", at once). The
