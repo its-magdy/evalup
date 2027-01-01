@@ -84,13 +84,13 @@ import {
   refusedConstruct,
   search as reSearch,
 } from "./_pyre.ts";
-import { casefold, compareCodePoints, cpLen, cpSlice, decodeTextFile, lower, pyRepr, pyStr, rsplit, sortedStrs, split, splitlines, strip } from "./_pystr.ts";
+import { casefold, compareCodePoints, cpLen, cpSlice, decodeTextFile, pyRepr, pyStr, rsplit, sortedStrs, split, splitlines, strip } from "./_pystr.ts";
 import { criterionRules, rubricFindings, splitPin } from "./_rubric.ts";
 import { PROTOCOLS } from "./_sse.ts";
 import { literalSecrets } from "./_secrets.ts";
 import { plainSpans } from "./_match.ts";
 import {
-  CONVERSATION_MEMORY, CONVERSATION_STYLES, type Dict as RunnerDict, EXECUTION_DEFAULTS, HEADER_NAME_RE, KNOWN_TRACE_SOURCES, type ResolvedEnv, Runner, RunnerExit,
+  CONVERSATION_MEMORY, CONVERSATION_STYLES, type Dict as RunnerDict, EXECUTION_DEFAULTS, KNOWN_TRACE_SOURCES, type ResolvedEnv, Runner, RunnerExit,
   validateAdapterBlock,
 } from "./run_cases.ts";
 import { checkReply, isRegexEntry } from "./score_answer.ts";
@@ -1873,29 +1873,14 @@ function checkTraceWait(rep: Report, adapter: Dict): void {
 
 const has = (block: Dict, key: string): boolean => get(block, key) !== null;
 
-// A setting that holds a ${REF} is judged by its literal text alone. Where that is not wrong already, the setting is given
-// a value the run takes, with the literal text kept in it for the checks that look for a # or a placeholder: a false report
-// is worse than silence, since the run refuses a bad value before it sends.
+// A setting that holds a ${REF} is never judged by how its text and the variable's could combine: a false report is worse
+// than silence, since the run refuses a bad value before it sends. It is given a value the run takes, which keeps its text
+// where that alone can be wrong: a #, a query, a request placeholder.
 
-const standIn = (text: string, start = "x"): string => ENV_REF_RE.sub((m) => (m.start() === 0 ? start : "x"), text);
-
-/** What `text` holds before its first ${REF}. */
-const opening = (text: string): string => ENV_REF_RE.split(text, 1)[0] as string;
-
-function urlStandIn(text: string): string {
-  const start = lower(opening(text));
-  const canBeUrl = ["http://", "https://"].some((scheme) => scheme.startsWith(start) || start.startsWith(scheme));
-  return canBeUrl ? `http://h/${ENV_REF_RE.sub("/", text)}` : standIn(text);
-}
-
-function endpointStandIn(text: string): string {
-  const [method = "", path = ""] = split(opening(text), null, 1);
-  const wrong = (method !== "" && HEADER_NAME_RE.fullmatch(method) === null) || (path !== "" && !path.startsWith("/"));
-  return wrong ? standIn(text) : `POST /${standIn(text)}`;
-}
+const standIn = (text: string): string => ENV_REF_RE.sub("x", text);
 
 /** Each setting that takes one of a few words, the likeliest first: what a run checks turns on them, so one that holds
- * a ${REF} is tried as every word it could become (adapterRefusal). */
+ * a ${REF} is tried as every one (adapterRefusal). */
 function wordSettings(adapter: Dict): [string[], readonly string[]][] {
   const block = (...path: string[]): Dict => path.reduce((node, key) => mapping(get(node, key)), adapter);
   const first = (word: string, words: readonly string[]): string[] => [word, ...words.filter((other) => other !== word)];
@@ -1914,15 +1899,12 @@ function wordSettings(adapter: Dict): [string[], readonly string[]][] {
   ];
 }
 
-/** `adapter`, once for each set of words its wordSettings could hold. One no word fits stays as it is written. */
+/** `adapter`, once for each set of words its wordSettings could hold. */
 function everyReading(adapter: Dict): Dict[] {
   return wordSettings(adapter).reduce((readings, [path, words]) => {
     const written = path.reduce((node: JsonValue, key) => get(mapping(node), key), adapter);
     if (typeof written !== "string" || ENV_REF_RE.search(written) === null) return readings;
-    const shape = compile(ENV_REF_RE.split(written).map((part) => escape(part as string)).join(".+"),
-      path[1] === "auth" ? IGNORECASE : 0); // the runner reads None as none, and every other word as it is spelled
-    const fits = words.filter((word) => shape.fullmatch(word) !== null);
-    return fits.length === 0 ? readings : readings.flatMap((reading) => fits.map((word) => withSetting(reading, path, word)));
+    return readings.flatMap((reading) => words.map((word) => withSetting(reading, path, word)));
   }, [adapter]);
 }
 
@@ -1949,9 +1931,12 @@ function withStandIns(adapter: Dict): Dict {
   };
   const invocation = mapping(get(adapter, "invocation"));
   const conversation = mapping(get(invocation, "conversation"));
-  put(["invocation", "base_url"], urlStandIn);
-  put(["invocation", "endpoint"], endpointStandIn);
-  put(["invocation", "health_check", "path"], (text) => standIn(text, "/x"));
+  const inUrl = (text: string): string => `http://h/${ENV_REF_RE.sub("/", text)}`;
+  put(["invocation", "base_url"], inUrl);
+  put(["invocation", "endpoint"], (text) => `POST /${standIn(text)}`);
+  put(["invocation", "health_check", "method"], () => "GET");
+  put(["invocation", "health_check", "path"], (text) => `/${standIn(text)}`);
+  for (const key of keys(mapping(get(invocation, "identity_map")))) put(["invocation", "identity_map", key], () => "x");
   put(["invocation", "max_concurrency"], () => "1");
   put(["data", "may_contain_pii"], () => "true");
   // A variable can bring any placeholder the other settings need, so they are all there; a key's is read as written.
@@ -1961,7 +1946,7 @@ function withStandIns(adapter: Dict): Dict {
     return keyProblem("", written).length > 0 ? written : marks;
   });
   put(["invocation", "response_body"], () => '["<answer>", "<trace id>"]');
-  if (pyEq(get(mapping(get(adapter, "traces")), "source"), "jaeger")) put(["traces", "location"], urlStandIn);
+  if (pyEq(get(mapping(get(adapter, "traces")), "source"), "jaeger")) put(["traces", "location"], inUrl);
   const exec = mapping(get(mapping(get(out, "invocation")), "exec"));
   const argv = get(exec, "argv");
   if (Array.isArray(argv) && argv.length > 0) exec.set("argv", [process.execPath, ...argv.slice(1)]);
