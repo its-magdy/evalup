@@ -69,12 +69,14 @@ export function replyReading(adapter: unknown): PyDict<JsonValue> {
     if (value === null) continue;
     if (name === "response_body" && typeof value === "string") {
       try {
-        value = loads(value); // spaces and key order say nothing
+        value = loads(value); // spaces say nothing
       } catch (e) {
         if (!(e instanceof PyValueError)) throw e; // pre-flight refuses it
       }
     }
-    out.set(name, createHash("sha256").update(utf8Encode(dumps(value, { sortKeys: true, ensureAscii: false }))).digest("hex"));
+    // The first `<answer>` in the template is the one read, so there the key order counts.
+    const sortKeys = name !== "response_body";
+    out.set(name, createHash("sha256").update(utf8Encode(dumps(value, { sortKeys, ensureAscii: false }))).digest("hex"));
   }
   return out;
 }

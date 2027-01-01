@@ -287,7 +287,7 @@ describe("gate --baseline across dataset_versions", () => {
     expect(old.first).toContain(`${CURRENT}: PASS`);
   });
 
-  test("the reading a manifest records: by hash, no value of the adapter in it, and a reformatted template is the same", () => {
+  test("the reading a manifest records: by hash, no value of the adapter in it, and a respaced template is the same", () => {
     const adapter = (over: Record<string, unknown> = {}): PyDict<unknown> => pd({ invocation: {
       mode: "http", base_url: "https://${HOST}/x", headers: { K: "${KEY}" }, timeout_s: 5, request_body: "{}",
       response_body: '{"message": "<answer>", "id": "<trace id>"}', ...over } });
@@ -295,11 +295,14 @@ describe("gate --baseline across dataset_versions", () => {
     expect([...was.keys()].sort()).toEqual(["mode", "response_body", "response_format"]);
     expect(dumps(was)).not.toMatch(/HOST|KEY|message/);
     const same = { base_url: "http://b", headers: {}, timeout_s: 60, request_body: "[]", response_format: "json",
-      response_body: '{"id":"<trace id>","message":"<answer>"}' };
+      response_body: '{"message":"<answer>","id":"<trace id>"}' };
     expect(dumps(replyReading(adapter(same)))).toBe(dumps(was));
     const names = (over: Record<string, unknown>): string[] =>
       settingsChanged(pd({ reply_reading_sha256: was }), pd({ reply_reading_sha256: replyReading(adapter(over)) })).map((s) => s.name);
     expect(names({ response_body: '{"note": "<answer>"}' })).toEqual(["invocation.response_body"]);
+    // The first `<answer>` is the one read, so reordered fields are another reading.
+    const two = (...fields: string[]): string => dumps(replyReading(adapter({ response_body: `{${fields.map((f) => `"${f}": "<answer>"`).join(", ")}}` })));
+    expect(two("first", "second")).not.toBe(two("second", "first"));
     expect(names({ mode: "exec", result_pattern: "x" })).toEqual(["invocation.mode", "invocation.result_pattern"]);
   });
 

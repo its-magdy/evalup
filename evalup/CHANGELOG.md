@@ -398,7 +398,8 @@ says when a release bumps it.
     changed, a layer switched off, or an edit to how `adapter.yaml` reads a
     reply (`response_body`, `response_format`, `sse`, the `route_from_*` and
     `result_*` keys, `mode`) or finds a trace makes the cases it touches changed
-    ones. An edit to `response_body` touches them all. Not seen: what the
+    ones. An edit to `response_body`, reordered fields included, touches them all.
+    Not seen: what the
     adapter sends (`request_body`, `identity_map`), the traces' `location` and
     waiting times, what a `${REF}` in those reading keys held, and a business
     rule or rubric, on which no verdict here rests; the gate says so when a
