@@ -291,8 +291,13 @@ describe("TestScoreAuthz", () => {
       ["{" + " ".repeat(n) + "\\", "pass"],
     ];
     const started = performance.now();
-    // Every text has an id of its own, so each one's verdict shows, and that the scorer ran.
-    assertEqual((await verdicts(texts.map(([text]) => text), "INV-#", (t) => t)).map(([, got]) => got), texts.map(([, want]) => want));
+    // One id, so each text is read once: those without it together, each other text alone. The verdicts show the scorer ran.
+    const clean = texts.filter(([, want]) => want === "pass").map(([text]) => text);
+    for (const [want, read] of [["pass", clean], ...texts.filter(([, w]) => w === "fail").map(([text]) => ["fail", [text]] as const)] as const) {
+      const calls = read.map((text) => ({ name: "get", args: {}, result: text.replaceAll("#", "1042") }));
+      const [rc, out, err] = await score(calls, { forbidden_record_ids: ["INV-1042"] });
+      assertEqual([rc, at(out, "verdict")], [0, want], err);
+    }
     assertLess(performance.now() - started, 8000);
   });
 
