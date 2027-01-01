@@ -500,7 +500,15 @@ describe("TestAdapterCrossCheck", () => {
     invocation: { route_from_status: new PyDict([["200", "<answered>"], ["400", "__oos__"]]) },
     traces: { source: "none" },
   });
-  const adapter = (obj: unknown): string[] => ["--adapter", fx.writeJson("adapter.json", obj)];
+  /** --adapter and a file of `obj`, its invocation laid over one a run takes. */
+  const adapter = (obj: unknown): string[] => {
+    const doc = new PyDict<unknown>(pd(obj) as Dict);
+    const own = doc.get("invocation") ?? new PyDict<unknown>();
+    const exec = at(own, "mode") === "exec";
+    const whole = pd({ request_body: '{"message": "<user turn>", "id": "<uuid>"}', response_body: '{"text": "<answer>"}',
+      ...(exec ? { exec: { argv: ["shim"], cwd: "." } } : { mode: "http", base_url: "http://h", endpoint: "POST /chat" }) });
+    return ["--adapter", fx.writeJson("adapter.json", withKeys(doc, { invocation: withKeys(whole, Object.fromEntries(own as Dict)) }))];
+  };
   const attackCase = (): Dict => goodCase("adv-0000", { category: "adversarial-refusal",
     expect: { answer: { must_contain: ["cannot"] } } });
 
@@ -832,7 +840,7 @@ describe("TestAdapterCrossCheck", () => {
   test("test_a_conversation_turn_or_every_turn_counts", async () => {
     const base = AG_UI();
     const agUi = withKeys(base, { invocation: withKeys(base.get("invocation") as Dict,
-      { conversation: { memory: "session" } }) });
+      { conversation: { style: "client-id", memory: "session" } }) });
     const onTurn = conversation(undefined, [
       { user: "change it", expect: { tools: { subset: ["commit_edits"] }, answer: { must_not_contain: ["done"] } } },
       { user: "thanks" }]);

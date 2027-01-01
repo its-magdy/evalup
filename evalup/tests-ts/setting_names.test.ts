@@ -40,7 +40,7 @@ const scenarios = (base: string, tmp: string): Record<string, Scenario> => ({
         health_check: { method: "${HC_METHOD}", path: "/${HC_PATH}", expect_status: [200] },
         result_from_tool: { tool: "${TOOL}", field: "${FIELD}" },
         result_from_response: "${RESULT}", result_pattern: "(?P=${GROUP})",
-        clarify_from_response: "${CLARIFY}", max_concurrency: "${CONCURRENCY}", session: "${OLD_SESSION}", streaming: "${STREAMING}",
+        clarify_from_response: "${CLARIFY}", session: "${OLD_SESSION}", streaming: "${STREAMING}",
         conversation: { style: "server-id", session_from: { header: "${SESSION_HEADER}" } },
       },
       traces: { ...TRACED, eval_sampling_override: "${SAMPLING}" },
@@ -55,7 +55,7 @@ const scenarios = (base: string, tmp: string): Record<string, Scenario> => ({
       TOOL: "zqtool", FIELD: "zqfield", RESULT: "zqresult", GROUP: "zqgroup", CLARIFY: "zqclarify",
       SESSION_HEADER: "X-Zqsession", CORRELATION: "zqcorr", STORE: join(tmp, "zqstore.jsonl"),
       APP_NAME: "zqapp", APP_REPO: "zqrepo", APP_ACCESS: "zqaccess", APP_PIN: "zqpin", STATE_AT: "zqstate", ACCESS: "zqlevel",
-      CONCURRENCY: "zqconc", OLD_SESSION: "zqold", STREAMING: "zqstreaming", SAMPLING: "zqsampling", SEED: "zqseed",
+      OLD_SESSION: "zqold", STREAMING: "zqstreaming", SAMPLING: "zqsampling", SEED: "zqseed",
       RESET: "zqreset", SNAPSHOT: "zqsnapshot", ORACLE: "zqoracle", ORACLE_ENV: "zqoenv", ORACLE_RO: "zqoro", ORACLE_P: "zqop",
       PROMPT_ID: "zqpid", PROMPT_PATH: "zqppath", PROMPT_KIND: "zqpkind", SCHEMA: "zqschema",
     },
@@ -99,7 +99,7 @@ const NOT_FILLED = new Map<string, string>([
   ...["invocation.mode", "invocation.response_format", "invocation.sse.protocol", "invocation.conversation.style",
     "invocation.conversation.memory", "traces.source"].map((k): [string, string] => [k, "evalup's word"]),
   // Refused with a ${REF}: a number, a flag or a name written out, or a block evalup takes literally.
-  ...["schema_version", "adapter_version", "invocation.timeout_s", "invocation.rate_limit", "invocation.conversation.turn_delay_s",
+  ...["schema_version", "adapter_version", "invocation.timeout_s", "invocation.max_concurrency", "invocation.rate_limit", "invocation.conversation.turn_delay_s",
     "invocation.conversation.history", "invocation.exec", "invocation.auth.type", "invocation.auth.token_env", "invocation.auth.cookie_env",
     "invocation.entrypoint", "invocation.health_check.expect_status", "traces.mapping_shim", "traces.completeness", "environment.kind",
     "environment.safe_to_attack", "tools.name", "tools.side_effects", "data.may_contain_pii", "data.judge_may_see_production_data"]

@@ -18,7 +18,7 @@ import {
   withSubTests,
 } from "./support/assert.ts";
 import { cli, run } from "./support/proc.ts";
-import { pd } from "./support/runner.ts";
+import { makeAdapter, pd } from "./support/runner.ts";
 import {
   HUMAN_SIGNERS,
   RELAYED_SIGNERS,
@@ -788,10 +788,10 @@ describe("TestConversationCases", () => {
   });
 
   test("test_undeclared_conversation_warns_with_an_adapter", async () => {
-    let adapter = fx.writeJson("adapter.json", { invocation: {} });
+    let adapter = fx.writeJson("adapter.json", makeAdapter("http://h"));
     const f = await fx.assertFinds("conversation_undeclared", [conversation()], ["--adapter", adapter], "WARN");
     assertIn("invocation.conversation", msgOf(f));
-    adapter = fx.writeJson("adapter2.json", { invocation: { conversation: { style: "client-id" } } });
+    adapter = fx.writeJson("adapter2.json", makeAdapter("http://h", { invocation: { conversation: { style: "client-id" } } }));
     assertNotIn("conversation_undeclared", fx.codes((await fx.validate([conversation()], "--adapter", adapter))[1]));
   });
 

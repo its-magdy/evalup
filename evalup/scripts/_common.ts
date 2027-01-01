@@ -798,7 +798,8 @@ export function unknownAdapterValues(adapter: PyDict<JsonValue>): string[] {
     check("adapter.environment.kind", kind, (text) => !holdsRef(text) && (TEST_KINDS.includes(text) || isLiveKind(text)), KINDS);
   }
   // Any other value reads as on or off depending on who asks: the text "false" is truthy. Never quoted.
-  for (const [block, key] of [["environment", "safe_to_attack"], ["data", "judge_may_see_production_data"]] as const) {
+  for (const [block, key] of [["environment", "safe_to_attack"], ["data", "judge_may_see_production_data"],
+    ["data", "may_contain_pii"]] as const) {
     const at = get(adapter, block);
     const flag = isDict(at) ? get(at, key) : null;
     if (flag !== null && typeof flag !== "boolean") {

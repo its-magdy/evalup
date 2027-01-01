@@ -77,9 +77,8 @@ in a shell command.
   JSON, `body_truncated` if cut), `usage` for `score_cost.ts --probe`
   (#167), and under a budget, once sent, `earliest_start` (§7).
 - **Secrets.** Stricter than §3's record. Every resolved env value of four
-  characters or more, and every auth value whatever its length, is put back
-  as `${NAME}` *everywhere* in the output, the app's answer and body
-  included. The body is scrubbed as a structure before it is dumped and cut,
+  characters or more is put back as `${NAME}` *everywhere* in the output, the
+  app's answer and body included; a shorter auth value only alone. The body is scrubbed as a structure before it is dumped and cut,
   so JSON escaping and the 4,000-character cut cannot leave part of a value.
   A value bound for a header or the URL holding a control character (CR,
   LF, tab, NUL…) is exit 3 naming the variable, before any send. The scrub also matches each value's JSON-escaped and `repr`
@@ -184,7 +183,7 @@ a case whose `split` does not contain `selecting_split`;
 (`--resume` warns); `scripts_dir` not the runner's own, or missing a scorer
 script §5 names; a holdout-touching mode with `holdout_ledger: null`, or one
 whose path is not `.jsonl` (§6); and
-**`adapter.invocation.max_concurrency > 1`** (§7).
+**`adapter.invocation.max_concurrency` above 1, or text** (§7).
 
 Only `validate_cases.ts` lints the rest.
 
@@ -1292,7 +1291,7 @@ can take them out.
 | 0 | Ran to completion; §9's completeness check passed. Says **nothing** about pass/fail. | complete |
 | 1 | Unhandled internal error. Traceback to stderr, `{"error": …}` to stdout. | whatever completed |
 | 2 | Bad input or usage: malformed plan, unknown key, duplicate case id, non-empty `--out` without `--resume`, plan/manifest or scoring-version mismatch on resume, another runner in `--out` (§8). | none written |
-| 3 | Pre-flight abort: unapproved adapter, unresolved env vars, health check failed, trace declared-but-not-joining or an unimplemented trace store, unimplemented or removed `invocation.mode` (`function`, or an `entrypoint` key), malformed body template, malformed `invocation.conversation`. | manifest only, or nothing. The run directory is created **inside** pre-flight, so a failure normally leaves nothing. |
+| 3 | Pre-flight abort: unapproved adapter, unresolved env vars, health check failed, trace declared-but-not-joining or an unimplemented trace store, unimplemented or removed `invocation.mode` (`function`, or an `entrypoint` key), malformed body template, malformed `invocation.conversation`, an unusable value. | manifest only, or nothing. The run directory is created **inside** pre-flight, so a failure normally leaves nothing. |
 | 4 | Canary failed — harness/judge drift; run stopped. | complete for cases finished |
 | 5 | Infra rate exceeded `infra_rate_abort`; run stopped. | complete for cases finished |
 | 6 | **Completeness check failed** — a required artifact is missing or inconsistent. `summary.missing_artifacts` names them. | incomplete, by definition |

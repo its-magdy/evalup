@@ -19,7 +19,7 @@ describe("TestTraceWaitWarnings", () => {
 
   /** The findings about the wait, as [code, severity], for an adapter with these `traces`. */
   const waitFindings = async (traces: unknown, ...extra: string[]): Promise<[string[], number, JsonValue | null]> => {
-    const adapter = pd({ schema_version: 1, invocation: { mode: "http" }, environment: { kind: "mocked" }, traces });
+    const adapter = makeAdapter("http://x", { schema_version: 1, environment: { kind: "mocked" }, traces });
     const [rc, out, err] = await fx.validate([goodCase()], "--adapter", fx.writeJson("adapter.json", adapter), ...extra);
     assertEqual(err, "");
     const found = findingsOf(out).filter((f) => CODES.includes(f.get("code") as string));
@@ -55,7 +55,7 @@ describe("TestTraceWaitWarnings", () => {
         await subTest(dumps(pd(completeness)), async () => {
           for (const source of ["otlp-file", "jaeger"]) {
             for (const flags of [[], ["--strict"]]) {
-              const [found, rc] = await waitFindings({ ...(store(completeness) as object), source }, ...flags);
+              const [found, rc] = await waitFindings({ ...(store(completeness) as object), source, location: source === "jaeger" ? "http://h" : "/spans.jsonl" }, ...flags);
               assertEqual([found, rc], [codes, 0]);
             }
           }
@@ -103,7 +103,7 @@ describe("TestTraceWaitWarnings", () => {
   });
 
   test("test_errors_stay_ahead_of_it", async () => {
-    const adapter = pd({ schema_version: 1, invocation: { mode: "http" }, environment: { kind: "mocked" },
+    const adapter = makeAdapter("http://x", { schema_version: 1, environment: { kind: "mocked" },
       traces: store({ quiescence_ms: 100 }) });
     const [rc, out] = await fx.validate([goodCase(undefined, { test_type: "NOPE" })], "--adapter",
       fx.writeJson("adapter.json", adapter));

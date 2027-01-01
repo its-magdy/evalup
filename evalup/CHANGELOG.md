@@ -869,6 +869,44 @@ says when a release bumps it.
   new runs: `score-cost` counts that repeat's tokens in `cost.all_repeats` (a
   NaN token count makes it `unpriced`), and a simulated conversation's review
   shows its pending action. Files already on disk are not rewritten.
+- **An adapter value that would be sent, or ignored, as written is refused**:
+  exit 3 before any request, the health check included, from `run-cases`,
+  `--dry-run`, `--resume`, `--probe` and `converse`. The message names the field
+  and never a variable's value. No verdict changes, so no re-pin. A run started
+  with such an adapter cannot be resumed: fix it and start a new one.
+  - **A request placeholder where nothing is filled in** (`<uuid>`, `<session>`
+    and the rest): in `headers`, `auth`, an `identity_map` header name, the
+    method of `endpoint` or `health_check`, `exec.argv`, a key of
+    `request_body`, a Jaeger `traces.location`, and a `conversation.history`
+    template, which takes its own placeholders only. The app got the text.
+    Placeholders in `request_body`'s values are filled in as before, and other
+    text in angle brackets is sent as before.
+  - **A `request_body` with none of `<user turn>`, `<history>` and `<case id>`**,
+    a misspelled one included: every case sent the same request.
+  - **A login that was left out**: an `auth.type` evalup does not know
+    (`Bearer`, `basic`), none at all, or `headers` with no headers. Every
+    request went out without it, and nothing said so.
+  - **A setting of the wrong shape**, which was ignored or ended the run in an
+    internal error: `auth`, `identity_map` or `health_check` that is no mapping,
+    a health check's `method` or `expect_status`, `route_from_response`,
+    `clarify_from_response`, `result_from_response`, `result_from_tool`,
+    `result_pattern`, `route_from_status`, a `base_url` with a query, a
+    `<trace id>` inside a longer text, an unknown `traces.correlation`.
+  - **`max_concurrency` as text** (`"4"`; exit 2, as `4` is) **and
+    `data.may_contain_pii` as text**: `"false"` was read as true. Write both
+    without quotes.
+  - An unknown `traces.source` is refused before the health check, not after.
+- **`validate-cases --adapter` reports what every run would refuse**
+  (`adapter_refused`, an error). It said nothing about a bad `timeout_s`, an
+  unknown `mode`, a missing `endpoint` and most other settings. It runs the
+  runner's own check, so the two agree. What turns on a `${NAME}`'s value, a
+  file or a command is left to the run. An adapter with no usable `invocation`
+  is an error now, so a check in CI can start to fail.
+- **A short login value no longer changes other text**, such as the host of a
+  recorded redirect or the probe report's own keys. It is hidden where it
+  stands as a value, and a health check's redirect message hides it too. In the
+  app's own text a probe hides it wherever it stands alone. Older files are not
+  rewritten.
 - **A bad `timeout_s` is refused before the run starts** (exit 3). `30s`,
   `"30"` or `-5` ended an http run with an internal error, and in exec mode
   made every case `infra_error` ("timed out after 30.0s", at once). The

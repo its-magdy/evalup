@@ -1,0 +1,215 @@
+// What no run of an adapter can use as it is written: a placeholder where evalup fills none in, and a setting whose
+// shape would be ignored, or end the run in an exception. The runner's pre-flight refuses the adapter for each, before
+// any request, and validate-cases runs that same pre-flight (validate_cases.adapterRefusal). No Python twin.
+//
+// It reads the RESOLVED adapter, so a problem names the field and never quotes what the field holds.
+import { readsTraceStore } from "./_common.ts";
+import { ENTRY_MARKERS, TEMPLATE_KEYS } from "./_history.ts";
+import { JSONDecodeError, type JsonValue, type PyDict, type PyKey, get, isDict, isInt, isStr, items, loads, truthy } from "./_pyjson.ts";
+import { compile } from "./_pyre.ts";
+import { pyStr, split, strip } from "./_pystr.ts";
+
+type Dict = PyDict<unknown, PyKey>;
+
+export const REQUEST_PLACEHOLDERS = [
+  "<user turn>", "<uuid>", "<persona>", "<case id>", "<session>", "<request id>", "<history>",
+] as const;
+const HEADER_NAME_RE = compile("[!#$%&'*+.^_`|~0-9A-Za-z-]+");
+const AUTH_TYPES = ["bearer", "headers", "cookie", "none"];
+
+const SAYS_WHICH_CASE = ["<user turn>", "<history>", "<case id>"];
+
+const IN_THE_BODY = "Put it in request_body; an app that reads it from the URL needs a command that builds the URL " +
+  "(invocation.mode: exec)";
+const HEADER_ADVICE = "Write the value itself or a ${NAME}, or put the placeholder in request_body; an app that reads " +
+  "it from a header needs a command that sends it (invocation.mode: exec)";
+
+/** Why `text`, held by `field`, is refused for a placeholder nothing fills in there, as a list of one or none. */
+export function placeholderProblem(field: string, text: unknown, instead: string,
+  markers: readonly string[] = REQUEST_PLACEHOLDERS): string[] {
+  const held = isStr(text) ? markers.filter((marker) => text.includes(marker)) : [];
+  if (held.length === 0) return [];
+  return [`adapter.${field} contains ${held.join(", ")}, and nothing is filled in there: the app would get it as ` +
+    `written. ${instead}`];
+}
+
+/** Every key under `node`, one to a line. */
+function keysUnder(node: unknown): string {
+  if (Array.isArray(node)) return node.map(keysUnder).join("\n");
+  if (!isDict(node)) return "";
+  return items(node as Dict).map(([key, value]) => `${pyStr(key)}\n${keysUnder(value)}`).join("\n");
+}
+
+/** The placeholders in a JSON template's keys: only its values are filled in. One that is no JSON is refused elsewhere. */
+export function keyProblem(field: string, text: unknown, markers?: readonly string[]): string[] {
+  if (!isStr(text)) return [];
+  try {
+    return placeholderProblem(`${field} has a key that`, keysUnder(loads(text)), "Write the key itself: only a value is filled in",
+      markers);
+  } catch (e) {
+    if (e instanceof JSONDecodeError) return [];
+    throw e;
+  }
+}
+
+/** Each message template of conversation.history takes placeholders of its own (docs/client-history.md SS2). */
+const HISTORY_TAKES: Record<(typeof TEMPLATE_KEYS)[number], readonly string[]> = {
+  user: ["<text>", "<message id>"], assistant: ["<text>", "<message id>"],
+  tool_call: ["<call id>", "<tool name>", "<arguments>"], tool_result: ["<message id>", "<call id>", "<result>"],
+};
+
+function historyProblems(history: unknown): string[] {
+  if (!isDict(history)) return [];
+  const known = [...REQUEST_PLACEHOLDERS, ...ENTRY_MARKERS];
+  return TEMPLATE_KEYS.flatMap((key) => {
+    const [field, text] = [`invocation.conversation.history.${key}`, get(history as Dict, key)];
+    const takes = HISTORY_TAKES[key];
+    const foreign = placeholderProblem(field, text, `This template takes ${takes.join(", ")}`, known.filter((m) => !takes.includes(m)));
+    return foreign.length > 0 ? foreign : keyProblem(field, text, takes);
+  });
+}
+
+function authProblems(auth: unknown): string[] {
+  const where = "adapter.invocation.auth";
+  if (!truthy(auth)) return [];
+  if (!isDict(auth)) return [`${where} must be a mapping with a type: ${AUTH_TYPES.join(", ")}`];
+  const block = auth as Dict;
+  const type = get(block, "type");
+  if (!(isStr(type) && AUTH_TYPES.includes(type))) {
+    return [`${where}.type must be one of ${AUTH_TYPES.join(", ")}: with any other, every request would go out with no login`];
+  }
+  if (type !== "headers") return [];
+  const headers = get(block, "headers");
+  if (!isDict(headers) || !truthy(headers)) {
+    return [`${where}.headers must be a mapping of name: value, since type is headers: without one, every request would go ` +
+      "out with no login"];
+  }
+  return items(headers as Dict).flatMap(([name, value]) => {
+    const field = `invocation.auth.headers.${pyStr(name)}`;
+    const named = placeholderProblem(field, name, "Write the header's own name");
+    if (named.length > 0) return named;
+    if (!(isStr(name) && HEADER_NAME_RE.fullmatch(name) !== null)) return [`adapter.${field} is not a valid header name`];
+    // A number is sent as its text, as a user id often is.
+    if (!isStr(value) && !isInt(value)) return [`adapter.${field} must be text`];
+    return placeholderProblem(field, value, HEADER_ADVICE);
+  });
+}
+
+function httpProblems(invocation: Dict): string[] {
+  const out: string[] = [];
+  const base = get(invocation, "base_url");
+  out.push(...placeholderProblem("invocation.base_url", base, IN_THE_BODY));
+  if (isStr(base) && (base.includes("?") || base.includes("#"))) {
+    out.push("adapter.invocation.base_url holds a query or a fragment (? or #), and the endpoint's path is added after it: " +
+      "put the query in endpoint");
+  }
+  const method = (field: string, text: string): string[] => {
+    const held = placeholderProblem(field, text, "Write the HTTP method itself");
+    return held.length > 0 || HEADER_NAME_RE.fullmatch(text) !== null ? held
+      : [`adapter.${field} must be one HTTP method, such as GET or POST`];
+  };
+  const endpoint = get(invocation, "endpoint");
+  const parts = isStr(endpoint) ? split(endpoint, null, 1) : [];
+  if (parts.length === 2 && (parts[1] as string).startsWith("/")) { // parseEndpoint refuses any other
+    const held = placeholderProblem("invocation.endpoint", parts[1], IN_THE_BODY);
+    out.push(...(held.length > 0 ? held : method("invocation.endpoint's method", parts[0] as string)));
+  }
+
+  out.push(...authProblems(get(invocation, "auth")));
+  const headers = get(invocation, "headers"); // its shape is checkStaticHeaders'
+  for (const [name, value] of isDict(headers) ? items(headers as Dict) : []) {
+    out.push(...placeholderProblem(`invocation.headers.${pyStr(name)}`, value, HEADER_ADVICE));
+  }
+  const names = get(invocation, "identity_map");
+  if (truthy(names) && !isDict(names)) out.push("adapter.invocation.identity_map must be a mapping of identity key: header name");
+  for (const [key, name] of isDict(names) ? items(names as Dict) : []) {
+    const field = `invocation.identity_map.${pyStr(key)}`;
+    if (truthy(name) && !isStr(name)) out.push(`adapter.${field} must be a header's name, as text`);
+    out.push(...placeholderProblem(field, name, "Write the header's own name: its value is the case's identity"));
+  }
+
+  const health = get(invocation, "health_check");
+  if (truthy(health) && !isDict(health)) out.push("adapter.invocation.health_check must be a mapping with method, path and expect_status");
+  if (isDict(health)) {
+    const at = "invocation.health_check";
+    const check = health as Dict;
+    for (const key of ["method", "path"]) {
+      if (check.has(key) && !isStr(check.get(key))) out.push(`adapter.${at}.${key} must be text; remove the line for the default`);
+    }
+    const verb = get(check, "method");
+    if (isStr(verb)) out.push(...method(`${at}.method`, verb));
+    out.push(...placeholderProblem(`${at}.path`, get(check, "path"),
+      "The health check is one request outside any case: write its path in full"));
+    const expected = get(check, "expect_status");
+    if (truthy(expected) && !(Array.isArray(expected) && expected.every((status) => isInt(status)))) {
+      out.push(`adapter.${at}.expect_status must be a list of numbers, such as [200], written without quotes`);
+    }
+  }
+  return out;
+}
+
+/** Settings that say where to read something off a reply: in another shape they read nothing, and the layer is silently
+ * without it. */
+function readProblems(invocation: Dict): string[] {
+  const out: string[] = [];
+  for (const key of ["route_from_response", "clarify_from_response", "result_from_response"]) {
+    const path = get(invocation, key);
+    if (truthy(path) && !isStr(path) && !isInt(path)) out.push(`adapter.invocation.${key} must be a dotted path, as text`);
+  }
+  const pattern = get(invocation, "result_pattern");
+  if (truthy(pattern) && !isStr(pattern)) out.push("adapter.invocation.result_pattern must be a regex, as text");
+  const tool = get(invocation, "result_from_tool");
+  if (truthy(tool) && !(isDict(tool) && isStr(get(tool as Dict, "tool")))) {
+    out.push("adapter.invocation.result_from_tool must be a mapping that holds tool, the tool's name as text");
+  }
+  const routes = get(invocation, "route_from_status");
+  if (truthy(routes) && !(isDict(routes) && [...(routes as Dict).values()].every((route) => isStr(route)))) {
+    out.push("adapter.invocation.route_from_status must be a mapping of status: route, each route as text");
+  }
+  const response = get(invocation, "response_body");
+  if (isStr(response) && response.includes("<trace id>") && !response.includes('"<trace id>"')) {
+    out.push("adapter.invocation.response_body marks <trace id> inside a longer text, where it is never read: make it the " +
+      "field's whole value");
+  }
+  return out;
+}
+
+/** Why no run can use this adapter, its ${REF}s filled in, as one message per problem; [] when nothing here is wrong. */
+export function adapterProblems(adapter: unknown): string[] {
+  const invocation = isDict(adapter) ? get(adapter as Dict, "invocation") : null;
+  if (!isDict(invocation)) return [];
+  const block = invocation as Dict;
+  const out: string[] = [];
+  const mode = get(block, "mode");
+  if (mode === "http") out.push(...httpProblems(block));
+  const exec = get(block, "exec");
+  const argv = mode === "exec" && isDict(exec) ? get(exec as Dict, "argv") : null;
+  (Array.isArray(argv) ? argv : []).forEach((arg: unknown, i) => {
+    out.push(...placeholderProblem(`invocation.exec.argv[${i}]`, arg, "The command reads the filled-in request_body on its stdin"));
+  });
+  out.push(...keyProblem("invocation.request_body", get(block, "request_body")));
+  const body = get(block, "request_body");
+  const conversation = get(block, "conversation");
+  const history = isDict(conversation) ? get(conversation as Dict, "history") : null; // it has its own rule on <history>
+  if (isStr(body) && history === null && !SAYS_WHICH_CASE.some((marker) => body.includes(marker))) {
+    out.push(`adapter.invocation.request_body holds none of ${SAYS_WHICH_CASE.join(", ")}, so every case would send the app ` +
+      "the same request: mark where the user's message goes, spelled exactly");
+  }
+  out.push(...historyProblems(history));
+  out.push(...readProblems(block));
+
+  const traces = get(adapter as Dict, "traces");
+  if (isDict(traces) && readsTraceStore(adapter as PyDict<JsonValue>)) {
+    const correlation = get(traces as Dict, "correlation");
+    const field = isStr(correlation) && correlation.startsWith("response-field:") ? correlation.slice("response-field:".length) : "";
+    // Any other text reads the id at response_body's <trace id>.
+    if (correlation !== "traceparent-echo" && !strip(field) && !pyStr(get(block, "response_body")).includes('"<trace id>"')) {
+      out.push("adapter.traces.correlation must be traceparent-echo, response-field:<name> or none: with any other, no trace " +
+        "id is read from a reply");
+    }
+    if (get(traces as Dict, "source") === "jaeger") {
+      out.push(...placeholderProblem("traces.location", get(traces as Dict, "location"), "Write Jaeger's own URL"));
+    }
+  }
+  return out;
+}

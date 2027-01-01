@@ -31,7 +31,9 @@ invocation:
   timeout_s: 60
 ```
 
-- `argv` holds no `${REF}`: argv is visible to every process on the machine.
+- `argv` is passed as written: a placeholder in it is refused, since only
+  `request_body` is filled in. It holds no `${REF}`: argv is visible to every
+  process on the machine.
   A secret goes in `env` by name, or as a `${REF}` in `request_body`.
 - `env` values of 4+ characters are scrubbed from quoted errors; shorter
   ones (a `DEBUG=1`) are settings and left alone.

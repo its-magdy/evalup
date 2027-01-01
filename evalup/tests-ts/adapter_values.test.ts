@@ -1,0 +1,185 @@
+// An adapter value no run can use as it is written (scripts/_adapter.ts): refused before anything is sent, by every
+// command that sends, and reported by validate-cases, which runs the same check. And what must stay allowed.
+import { describe, test } from "bun:test";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { type PyDict, dumps, loads } from "../scripts/_pyjson.ts";
+import { assertEqual, assertIn, assertNotIn, subTests } from "./support/assert.ts";
+import { getIn, setIn } from "./fixtures/lane1-util.ts";
+import { cli, run } from "./support/proc.ts";
+import { RUN_ID, makeAdapter, makePlan, pd, runnerFixture } from "./support/runner.ts";
+
+type Dict = PyDict<unknown>;
+const fx = runnerFixture();
+const SECRET = "tok-s3cret";
+
+/** An adapter of the stub app with `invocation` laid over it; a null value removes a key. */
+function adapterOf(invocation: Record<string, unknown>, top: Record<string, unknown> = {}): Dict {
+  const adapter = makeAdapter(fx.app.baseUrl, { schema_version: 1, environment: { kind: "mocked" }, invocation: { auth: { type: "none" }, ...invocation }, ...top });
+  const block = adapter.get("invocation") as Dict;
+  for (const [key, value] of [...block]) if (value === null) block.delete(key);
+  return adapter;
+}
+const exec = (argv: string[], more: Record<string, unknown> = {}): Record<string, unknown> => ({
+  mode: "exec", exec: { argv, cwd: "." }, auth: null, base_url: null, endpoint: null, request_body: '{"message": "<user turn>"}', ...more,
+});
+
+async function runAll(adapter: Dict, env: Record<string, string> = {}): Promise<Map<string, [number, string]>> {
+  const plan = makePlan(fx.state, fx.app.baseUrl);
+  plan.set("adapter", adapter);
+  setIn(plan, "execution", "timeout_s", null);
+  const [path, cases, scenario] = ["adapter.json", "cases.json", "scenario.json"].map((name) => join(fx.tmp, name)) as [string, string, string];
+  writeFileSync(path, dumps(adapter));
+  writeFileSync(cases, dumps(plan.get("cases")));
+  writeFileSync(scenario, dumps(pd({ schema_version: 1, id: "s-1", persona: "customer", input: { turns: [
+    { user: "hi" }, { simulate: { goal: "Find out.", persona: "Terse.", facts: {}, never_reveal: [], max_turns: 2, done_when: "done" } }] } })));
+  const ask = async (...argv: string[]): Promise<[number, string]> => {
+    const r = await run(argv, { env });
+    return [r.code, r.stdout + r.stderr];
+  };
+  const runCases = async (name: string, ...extraArgv: string[]): Promise<[number, string]> => {
+    const [rc, , proc] = await fx.invoke(plan, { extraArgv, env, out: join(fx.tmp, name, RUN_ID) });
+    return [rc, proc.stdout + proc.stderr];
+  };
+  // Without the run's variables: a validator does not have them.
+  const validate = async (): Promise<[number, string]> => {
+    const v = await run([...cli("validate_cases"), "--cases", cases, "--no-capabilities", "--adapter", path]);
+    const refused = (getIn(loads(v.stdout), "findings") as Dict[]).filter((f) => ["adapter_refused", "unknown_value"].includes(f.get("code") as string));
+    return [refused.length, refused.map((f) => f.get("message") as string).join("\n")];
+  };
+  const results = await Promise.all([runCases("run"), runCases("dry-run", "--dry-run"),
+    ask(...cli("run_cases"), "--probe", "--adapter", path, "--message", "hi"),
+    ask(...cli("converse"), "start", "--scenario", scenario, "--session", join(fx.tmp, "session"), "--adapter", path), validate()]);
+  return new Map(["run", "dry-run", "probe", "converse", "validate"].map((name, i) => [name, results[i] as [number, string]]));
+}
+
+const PLACEHOLDER = (field: string, marker: string): string => `${field} contains ${marker}, and nothing is filled in there`;
+const HISTORY = { user: '{"role": "user", "content": "<text>"}', assistant: '{"role": "assistant", "content": "<text>"}' };
+const withHistory = (over: Record<string, unknown>): Record<string, unknown> => ({
+  request_body: '{"id": "<uuid>", "messages": "<history>"}', conversation: { style: "client-id", history: { ...HISTORY, ...over } },
+});
+const STORE = { source: "jaeger", convention: "gen_ai", correlation: "traceparent-echo", location: "http://127.0.0.1:9" };
+
+/** [name, the adapter, what the refusal says]. */
+const REFUSED: [string, () => Dict, string][] = [
+  ["a header", () => adapterOf({ headers: { "X-Request": "<uuid>" } }), PLACEHOLDER("headers.X-Request", "<uuid>")],
+  ["a part of a header", () => adapterOf({ headers: { "X-Request": "chat-<session>-1" } }), PLACEHOLDER("headers.X-Request", "<session>")],
+  ["a header beside a ${REF}", () => adapterOf({ headers: { "X-Request": "${TENANT}-<uuid>" } }), PLACEHOLDER("headers.X-Request", "<uuid>")],
+  ["a login header", () => adapterOf({ auth: { type: "headers", headers: { "X-User": "<user turn>" } } }), PLACEHOLDER("auth.headers.X-User", "<user turn>")],
+  ["a login header's name", () => adapterOf({ auth: { type: "headers", headers: { "X-<uuid>": "v" } } }), PLACEHOLDER("auth.headers.X-<uuid>", "<uuid>")],
+  ["an identity header's name", () => adapterOf({ identity_map: { user: "X-<persona>" } }), PLACEHOLDER("identity_map.user", "<persona>")],
+  ["the health check's method", () => adapterOf({ health_check: { method: "<session>", path: "/me" } }), PLACEHOLDER("health_check.method", "<session>")],
+  ["the health check's path", () => adapterOf({ health_check: { path: "/me/<uuid>" } }), PLACEHOLDER("health_check.path", "<uuid>")],
+  ["the endpoint's method", () => adapterOf({ endpoint: "<uuid> /chat" }), PLACEHOLDER("endpoint's method", "<uuid>")],
+  ["the endpoint's path beside a ${REF}", () => adapterOf({ endpoint: "POST /${TENANT}/<session>" }), PLACEHOLDER("endpoint", "<session>")],
+  ["the base URL beside a ${REF}", () => adapterOf({ base_url: "${BASE}/<case id>" }), PLACEHOLDER("base_url", "<case id>")],
+  ["a key of the body", () => adapterOf({ request_body: '{"message": "<user turn>", "a": [{"<uuid>": 1}]}' }), PLACEHOLDER("request_body has a key that", "<uuid>")],
+  ["a command's argument", () => adapterOf(exec(["/usr/bin/true", "--id=<request id>"])), PLACEHOLDER("exec.argv[1]", "<request id>")],
+  ["a history entry", () => adapterOf(withHistory({ user: '{"id": "<uuid>", "content": "<text>"}' })), PLACEHOLDER("history.user", "<uuid>")],
+  ["another entry's placeholder in a history entry", () => adapterOf(withHistory({ user: '{"id": "<call id>", "content": "<text>"}' })), PLACEHOLDER("history.user", "<call id>")],
+  ["a key of a history entry", () => adapterOf(withHistory({ user: '{"<message id>": 1, "content": "<text>"}' })), PLACEHOLDER("history.user has a key that", "<message id>")],
+  ["the trace store's URL", () => adapterOf({}, { traces: { ...STORE, location: "http://127.0.0.1:9/<uuid>" } }), PLACEHOLDER("traces.location", "<uuid>")],
+
+  ["a body that is the same for every case", () => adapterOf({ request_body: '{"message": "<user_turn>"}' }), "request_body holds none of <user turn>"],
+  ["an unknown login type", () => adapterOf({ auth: { type: "Bearer", token_env: "TOKEN" } }), "auth.type must be one of bearer, headers, cookie, none"],
+  ["a login with no type", () => adapterOf({ auth: { token_env: "TOKEN" } }), "auth.type must be one of"],
+  ["a login that is text", () => adapterOf({ auth: "bearer" }), "auth must be a mapping"],
+  ["login headers left out", () => adapterOf({ auth: { type: "headers" } }), "auth.headers must be a mapping"],
+  ["a login header with no value", () => adapterOf({ auth: { type: "headers", headers: { "X-User": null } } }), "auth.headers.X-User must be text"],
+  ["an identity map that is text", () => adapterOf({ identity_map: "X-User" }), "identity_map must be a mapping"],
+  ["a health check that is text", () => adapterOf({ health_check: "/me" }), "health_check must be a mapping"],
+  ["a health check method with a path", () => adapterOf({ health_check: { method: "GET /me" } }), "health_check.method must be one HTTP method"],
+  ["a quoted status", () => adapterOf({ health_check: { path: "/me", expect_status: ["200"] } }), "expect_status must be a list of numbers"],
+  ["a status that is no list", () => adapterOf({ health_check: { path: "/me", expect_status: 200 } }), "expect_status must be a list of numbers"],
+  ["a base URL with a query", () => adapterOf({ base_url: "http://127.0.0.1:9/?tenant=1" }), "base_url holds a query or a fragment"],
+  ["a quoted max_concurrency", () => adapterOf({ max_concurrency: "4" }), "max_concurrency is '4'"],
+  ["a route path that is a list", () => adapterOf({ route_from_response: ["route"] }), "route_from_response must be a dotted path"],
+  ["a route that is no text", () => adapterOf({ route_from_status: { "200": 5 } }), "route_from_status must be a mapping of status: route"],
+  ["a result tool that is text", () => adapterOf({ result_from_tool: "sql" }), "result_from_tool must be a mapping"],
+  ["a result pattern that is a number", () => adapterOf({ result_pattern: 5 }), "result_pattern must be a regex"],
+  ["a trace id inside a longer text", () => adapterOf({ response_body: '{"message": "<answer>", "t": "x-<trace id>"}' }), "marks <trace id> inside a longer text"],
+  ["an unknown correlation", () => adapterOf({}, { traces: { ...STORE, correlation: "traceparent_echo" } }), "traces.correlation must be traceparent-echo"],
+  ["an unknown trace source", () => adapterOf({}, { traces: { ...STORE, source: "jaegr" } }), "traces.source must be one of"],
+  ["a quoted may_contain_pii", () => adapterOf({}, { data: { may_contain_pii: "false" } }), "data.may_contain_pii must be true or false"],
+  // Refused by the runner before; the validator said nothing.
+  ["a timeout with a unit", () => adapterOf({ timeout_s: "30s" }), "timeout_s must be a plain number of seconds above 0, such as 30, got '30s'"],
+  ["a quoted timeout", () => adapterOf({ timeout_s: "30" }), "got '30'"],
+  ["a negative timeout", () => adapterOf({ timeout_s: -5 }), "got -5"],
+  ["a timeout from a ${REF}", () => adapterOf({ timeout_s: "${SECONDS}" }), "got '${SECONDS}' after its environment variables"],
+  ["a timeout past a socket's", () => adapterOf({ timeout_s: 9_223_372_037 }), "must be at most 9223372036 seconds"],
+  ["an unknown mode", () => adapterOf({ mode: "htpp" }), "invocation.mode: http and exec only"],
+  ["no endpoint", () => adapterOf({ endpoint: null }), "endpoint is required"],
+  ["a body that is no JSON", () => adapterOf({ request_body: "{<user turn>" }), "request_body is not valid JSON"],
+  ["a rate limit of text", () => adapterOf({ rate_limit: { min_interval_s: "1" } }), "min_interval_s must be a number"],
+];
+
+describe("an adapter value no run can use is refused before anything is sent", () => {
+  const env = { TENANT: SECRET, BASE: "http://127.0.0.1:9", TOKEN: SECRET, SECONDS: "31" };
+  for (const [name, adapter, says] of REFUSED) {
+    test(name, async () => {
+      const results = await runAll(adapter(), env);
+      for (const [command, [rc, text]] of results) {
+        assertIn(says, text, command);
+        assertNotIn(SECRET, text, command);
+        assertEqual([command, rc], [command, command === "validate" ? 1 : /max_concurrency|min_interval_s/.test(says) ? 2 : 3]);
+      }
+      assertEqual(fx.app.calls, []);
+      assertEqual([existsSync(join(fx.tmp, "run")), existsSync(join(fx.tmp, "session"))], [false, false]);
+    });
+  }
+
+  test("a placeholder a variable brings is refused by the run and unknown to the validator", async () => {
+    await subTests(([name]) => name, [
+      ["a header", { headers: { "X-Request": "${VALUE}" } }, "headers.X-Request contains <session>"],
+      ["a bearer token", { auth: { type: "bearer", token_env: "VALUE" } }, "invocation.auth's bearer variable contains <session>"],
+      ["the health check's method", { health_check: { method: "${VALUE}", path: "/me" } }, "health_check.method contains <session>"],
+    ] as [string, Record<string, unknown>, string][], async ([, invocation, says]) => {
+      const results = await runAll(adapterOf(invocation), { VALUE: `${SECRET}<session>` });
+      for (const [command, [rc, text]] of results) {
+        assertNotIn(SECRET, text, command);
+        if (command === "validate") assertEqual([rc, text], [0, ""]);
+        else assertIn(says, text, command);
+      }
+      assertEqual(fx.app.calls, []);
+    });
+  });
+});
+
+describe("what stays allowed", () => {
+  const sent = async (adapter: Dict, env: Record<string, string> = {}): Promise<Dict> => {
+    const results = await runAll(adapter, env);
+    for (const command of ["run", "dry-run", "probe", "validate"]) assertEqual([command, ...(results.get(command) as [number, string])].slice(0, 2), [command, 0], results.get(command)?.[1]);
+    return pd(fx.app.calls.find((call) => call.path.includes("chat"))) as Dict;
+  };
+
+  test("a request_body placeholder is filled in, and angle brackets that are none go out as written", async () => {
+    const call = await sent(adapterOf({ request_body: '{"message": "<user turn>", "id": "x-<case id>", "html": "<b>"}',
+      headers: { Link: "<https://x>; rel=next", "X-Mark": "<b>" } }));
+    // The probe and the run ask at the same time.
+    assertIn(getIn(call, "body", "id"), ["x-c-0001", "x-probe"]);
+    assertEqual(getIn(call, "body", "html"), "<b>");
+    const headers = new Map([...(call.get("headers") as Dict)].map(([k, v]) => [String(k).toLowerCase(), v]));
+    assertEqual([headers.get("link"), headers.get("x-mark")], ["<https://x>; rel=next", "<b>"]);
+  });
+
+  test("a ${NAME} in the URL, the method, a header, the login, the body and the health check still works", async () => {
+    const call = await sent(adapterOf({
+      base_url: "${BASE}", endpoint: "${VERB} ${CHAT_PATH}", headers: { "X-Tenant": "${TENANT}" }, auth: { type: "${KIND}", headers: { "X-User": "${USER_ID}", "X-Num": 42 } },
+      health_check: { method: "${CHECK}", path: "${CHECK_PATH}", expect_status: [200] }, identity_map: { user: "${ID_NAME}" }, response_format: "${FORMAT}",
+      request_body: '{"m": ${BODY}}', response_body: '{"${AT}": "<answer>"}', conversation: { style: "${STYLE}", memory: "${MEMORY}" },
+    }), { BASE: fx.app.baseUrl, VERB: "POST", CHAT_PATH: "/api/chat/ask", TENANT: "t-1", KIND: "headers", USER_ID: "u-1", CHECK: "GET", CHECK_PATH: "/me", ID_NAME: "X-Id",
+      FORMAT: "json", BODY: '"<user turn>", "id": "<uuid>"', AT: "message", STYLE: "client-id", MEMORY: "session" });
+    const headers = new Map([...(call.get("headers") as Dict)].map(([k, v]) => [String(k).toLowerCase(), v]));
+    assertEqual([headers.get("x-tenant"), headers.get("x-user"), headers.get("x-num")], ["t-1", "u-1", "42"]);
+  });
+
+  test("a timeout that is unset, 0 or empty still means 60 to both", async () => {
+    await subTests((v) => String(v), [null, 0, "", 30], async (value) => {
+      rmSync(join(fx.tmp, "run"), { recursive: true, force: true });
+      await sent(adapterOf({ timeout_s: value }));
+      const manifest = loads(readFileSync(join(fx.tmp, "run", RUN_ID, "manifest.yaml"), "utf8"));
+      assertEqual(Number(getIn(manifest, "invocation", "timeout_s")), value === 30 ? 30 : 60);
+    });
+  });
+});

@@ -33,6 +33,7 @@ import {
 import { constants as osConstants } from "node:os";
 import { isatty } from "node:tty";
 
+import { REQUEST_PLACEHOLDERS, adapterProblems, placeholderProblem } from "./_adapter.ts";
 import { ArgumentParser } from "./_argparse.ts";
 import {
   isMain,
@@ -46,6 +47,7 @@ import {
   MATRIX_KEY_OF_LAYER,
   NEXT_LOOK,
   QUERYABLE_TRACE_SOURCES,
+  readsTraceStore,
   REGEX_TIMEOUT_S,
   RUN_ID_RE,
   SCHEMA_VERSION,
@@ -102,6 +104,7 @@ import {
   LOOKS_PER_SEAL, type SealLooks, canonicalJson, contentSha256Of, isHoldoutRun, ledgerHashes, lookRefusal, sameSeal, scoredSha256Of,
   sealLooks, sealOfRun, sealedCases, sha256Of, withLedgerLock,
 } from "./_seal.ts";
+import { SHORT_BELOW, maskShort, maskUrl } from "./_redact.ts";
 import { SECRET_HEADER_RE, literalSecrets } from "./_secrets.ts";
 import { TRUST_ENV, UNTRUSTED, approveCommand, isApproved, reach } from "./_trust.ts";
 import {
@@ -118,6 +121,7 @@ import {
   isValueError,
   insecureContext,
   isHTTPException,
+  quote,
   unquote,
   urlopen,
   urlsplit,
@@ -811,9 +815,9 @@ export function validateAdapterBlock(plan: Dict, refuseKeys = false): void {
     }
   }
 
-  const concurrency = get(invocation, "max_concurrency", 1);
-  if (isInt(concurrency) && concurrency > 1) {
-    badInput(`adapter.invocation.max_concurrency is ${pyStr(concurrency)} but this runner ` +
+  const concurrency = get(invocation, "max_concurrency");
+  if (concurrency !== null && !(isInt(concurrency) && concurrency <= 1)) {
+    badInput(`adapter.invocation.max_concurrency is ${pyRepr(concurrency)} but this runner ` +
       "is serial-only; set it to 1 or wait for concurrent execution");
   }
 }
@@ -1083,7 +1087,7 @@ export function resolveEnv(adapter: Dict, deferLogin = false): ResolvedEnv {
 
   const out = walk(adapter, "adapter") as Dict;
 
-  const auth = orDict(aget(orDict(out.get("invocation") ?? null), "auth"));
+  const auth = mapping(aget(orDict(out.get("invocation") ?? null), "auth")); // adapterProblems refuses any other
   const authValues = new PyDict<string>();
   for (const [kind, field] of [["bearer", "token_env"], ["cookie", "cookie_env"]] as const) {
     if (!pyEq(aget(auth, "type"), kind)) continue;
@@ -1153,9 +1157,7 @@ export function secretHeaderNames(adapter: Dict, secretPaths: Iterable<string>):
 
 // -- Invocation ------------------------------------------------------------------------------------------------------
 
-export const REQUEST_PLACEHOLDERS = [
-  "<user turn>", "<uuid>", "<persona>", "<case id>", "<session>", "<request id>", "<history>",
-] as const;
+export { REQUEST_PLACEHOLDERS };
 export const SESSION_MARKER = "<session>";
 export const CONVERSATION_KEYS = ["style", "session_from", "turn_delay_s", "memory", "history"] as const;
 export const CONVERSATION_STYLES = ["client-id", "server-id", "cookie", "none"] as const;
@@ -1219,18 +1221,6 @@ export function withoutUrl(message: string, written: unknown, url: unknown): str
   return `${ERROR_NAME_RE.search(text)?.group(0) ?? "an error"} (its text quotes the URL, which is not shown)`;
 }
 
-const IN_THE_BODY = "Put it in request_body; an app that reads it from the URL needs a command that builds the URL " +
-  "(invocation.mode: exec)";
-
-/** Refuse a request placeholder in a part of the URL: only request_body is filled in. Never quotes `text`, where a
- * ${REF} is already its value. */
-function refusePlaceholders(field: string, text: string, instead: string): void {
-  const markers = REQUEST_PLACEHOLDERS.filter((marker) => text.includes(marker));
-  if (markers.length === 0) return;
-  preflightFail(`adapter.invocation.${field} contains ${markers.join(", ")}, and nothing is filled in there: the app ` +
-    `would get it as written. ${instead}`);
-}
-
 /** parse_endpoint: `endpoint: "POST /api/chat/ask"` -> ["POST", "/api/chat/ask"]. `written`: see quoted. */
 export function parseEndpoint(invocation: Dict, written: unknown): [string, string] {
   const endpoint = get(invocation, "endpoint");
@@ -1242,7 +1232,6 @@ export function parseEndpoint(invocation: Dict, written: unknown): [string, stri
   if (parts.length !== 2 || !(parts[1] as string).startsWith("/")) {
     preflightFail(`adapter.invocation.endpoint must be "<METHOD> /<path>", got ${quoted(endpoint, written)}`);
   }
-  refusePlaceholders("endpoint", parts[1] as string, IN_THE_BODY);
   return [upper(parts[0] as string), parts[1] as string];
 }
 
@@ -1607,8 +1596,8 @@ export function refusedRedirect(redirects: unknown, hidePath = false, shownMetho
     return `it redirects the ${method} to ${url}, which evalup does not follow with this status or ` +
       "again. If that is the endpoint, make it invocation.endpoint";
   }
-  // `www.` and the bare name are one site: either holds a part of the other. A record has a short value put back as
-  // its ${REF} wherever it occurs, so a host with one in it can be any host.
+  // `www.` and the bare name are one site: either holds a part of the other. A record has a value put back as its
+  // ${REF} wherever it occurs, so a host with one in it can be any host.
   const host = hostOf(url);
   const sameSite = hideHost !== null && (url.includes("${") || (host !== ""
     && (host === hideHost || host.endsWith(`.${hideHost}`) || hideHost.endsWith(`.${host}`))));
@@ -2527,8 +2516,39 @@ export class Runner {
   }
 
   // -- SS4. Pre-flight --
+  /** The adapter with its ${REF}s filled in. */
+  resolve(adapter: Dict): ResolvedEnv {
+    return resolveEnv(adapter, !this.sends);
+  }
+
   /** preflight: in order, and any failure is exit 3 with zero app calls billed. */
   async preflight(): Promise<void> {
+    this.prepare();
+    if (this.sends) requireApproval(sub(this.plan, "adapter") as Dict, this.stateDir, this.adapterPath);
+    const mode = aget(orDict(get(this.adapter, "invocation")), "mode");
+    const health = await this.healthCheck(mode);
+    await this.traceBranch(health);
+    this.safetyGates();
+
+    if (this.dryRun) return;
+    const ledger = this.ledgerPath();
+    if (ledger === null) this.begin();
+    else {
+      makedirs(osPath.dirname(ledger) || ".", true);
+      withLedgerLock(ledger, () => {
+        this.requireLook();
+        this.begin();
+        this.appendHoldoutLedger();
+      }, writeStderr);
+    }
+    this.log("preflight", new PyDict<unknown>([
+      ["mode", mode], ["traces_collected", this.traceState.get("collected")],
+      ["cases", (sub(this.plan, "cases") as JsonValue[]).length],
+    ]));
+  }
+
+  /** What pre-flight decides with nothing sent: validate-cases runs it too (validate_cases.adapterRefusal). */
+  prepare(): void {
     const adapter = sub(this.plan, "adapter") as Dict;
     const rawInvocation = orDict(get(adapter, "invocation"));
     refuseFunctionMode(rawInvocation);
@@ -2538,9 +2558,12 @@ export class Runner {
       if (problems.length > 0) preflightFail(problems.join("; "));
     }
     this.askFirst();
-    const resolved = resolveEnv(adapter, !this.sends);
+    const resolved = this.resolve(adapter);
     this.adapter = resolved.adapter;
     this.authValues = resolved.authValues;
+    const problems = [...adapterProblems(this.adapter), ...items(this.authValues).flatMap(([kind, value]) =>
+      placeholderProblem(`invocation.auth's ${kind} variable`, value, "Set it to the login itself"))];
+    if (problems.length > 0) preflightFail(problems.join("; "));
     this.sentRefs = resolved.sentRefs;
     this.unresolvedLogin = resolved.deferred;
     this.secretNames = secretHeaderNames(this.adapter, resolved.secretPaths);
@@ -2567,27 +2590,7 @@ export class Runner {
     this.checkTimeout(mode);
     this.prepareConversation(invocation, mode);
     this.recordRequest(invocation, mode);
-
-    if (this.sends) requireApproval(adapter, this.stateDir, this.adapterPath);
-    const health = await this.healthCheck(mode);
-    await this.traceBranch(health);
-    this.safetyGates();
-
-    if (this.dryRun) return;
-    const ledger = this.ledgerPath();
-    if (ledger === null) this.begin();
-    else {
-      makedirs(osPath.dirname(ledger) || ".", true);
-      withLedgerLock(ledger, () => {
-        this.requireLook();
-        this.begin();
-        this.appendHoldoutLedger();
-      }, writeStderr);
-    }
-    this.log("preflight", new PyDict<unknown>([
-      ["mode", mode], ["traces_collected", this.traceState.get("collected")],
-      ["cases", (sub(this.plan, "cases") as JsonValue[]).length],
-    ]));
+    this.checkTraces();
   }
 
   /** The run directory, its manifest and a first results.json. */
@@ -2650,20 +2653,22 @@ export class Runner {
 
   /** A reply's redirects as a record shows them. A followed URL is built on base_url, which stands as the adapter
    * writes it; a variable's value elsewhere in one is put back as its ${REF}. */
-  recordedRedirects(redirects: unknown, minLen = 0): unknown {
+  recordedRedirects(redirects: unknown): unknown {
     if (!isList(redirects)) return redirects;
     const written = this.written("invocation", "base_url");
     // A row's URL is read unquoted, so base_url and the values are too: one may be percent-encoded.
     const base = unquote(rstrip(pyStr(aget(orDict(get(this.adapter, "invocation")), "base_url")), "/"));
-    const secrets = unquotedToo(probeRedactions(sub(this.plan, "adapter") as Dict)).filter(([value]) => cpLen(value) >= minLen);
+    const secrets = unquotedToo(probeRedactions(sub(this.plan, "adapter") as Dict));
+    const [long, short] = byLength(secrets);
     return redirects.map((r) => {
       const row = new PyDict<unknown>((r as unknown as Obj).entries());
       if (pyEq(row.get("method"), this.method)) row.set("method", this.recordMethod);
       const url = unquote(row.get("url") as string);
       // A longer port or host that only begins like base_url's is another address.
       const within = url.startsWith(base) && ["", "/", "?", "#"].includes(url.slice(base.length, base.length + 1));
-      row.set("url", scrub(holdsRef(written) && within
-        ? rstrip(pyStr(written), "/") + url.slice(base.length) : url, secrets));
+      row.set("url", holdsRef(written) && within
+        ? scrub(rstrip(pyStr(written), "/") + maskShort(url.slice(base.length), short, true), long)
+        : maskUrl(scrub(url, long) as string, short));
       return row;
     });
   }
@@ -2682,8 +2687,7 @@ export class Runner {
   /** refusedRedirect. When a ${REF} is in base_url, its URL is shown only if it still starts with base_url as the
    * adapter writes it: any other can hold a part of the value. A host the adapter spells out is not hidden. */
   redirectNote(redirects: unknown, hidePath: boolean, shownMethod: string | null): string {
-    // A value under 4 characters would rewrite the message's own text (hideLogin).
-    const rows = this.recordedRedirects(redirects, PROBE_SCRUB_MIN_LEN);
+    const rows = this.recordedRedirects(redirects);
     const note = refusedRedirect(rows, hidePath, shownMethod);
     const written = this.written("invocation", "base_url");
     if (!holdsRef(written) || note.includes(` to ${rstrip(pyStr(written), "/")}`)) return note;
@@ -2703,7 +2707,6 @@ export class Runner {
     const base = get(invocation, "base_url");
     if (!isStr(base) || !base) preflightFail("adapter.invocation.base_url is required for invocation.mode: http");
     // The URL is never quoted: it can hold a login. A scheme the adapter spells out is no ${REF}'s value.
-    refusePlaceholders("base_url", base, IN_THE_BODY);
     const written = pyStr(this.written("invocation", "base_url"));
     const holds = `it holds ${adapterEnvNames([written]).map((n) => `\${${n}}`).join(", ")}, whose value is not shown`;
     let scheme: string;
@@ -2724,10 +2727,6 @@ export class Runner {
     if (isStr(healthPath) && healthPath && !["/", "?"].includes(healthPath[0] as string)) {
       preflightFail(`adapter.invocation.health_check.path must start with "/", got ` +
         quoted(healthPath, this.written("invocation", "health_check", "path")));
-    }
-    if (isStr(healthPath)) {
-      refusePlaceholders("health_check.path", healthPath, "The health check is one request outside any case: write its " +
-        "path in full");
     }
     const [method, path] = parseEndpoint(invocation, this.written("invocation", "endpoint"));
     this.method = method;
@@ -2959,11 +2958,9 @@ export class Runner {
       ["trace_id", this.readTraceId(result)]]);
   }
 
-  /** `text`, which can hold what the app sent back, without the login's values. A value under 4 characters stays: it
-   * would rewrite the message's own text. */
+  /** `text`, which can hold what the app sent back, without the login's values. */
   hideLogin(text: string): string {
-    return scrub(text, probeRedactions(sub(this.plan, "adapter") as Dict)
-      .filter(([value]) => cpLen(value) >= PROBE_SCRUB_MIN_LEN)) as string;
+    return scrub(text, probeRedactions(sub(this.plan, "adapter") as Dict)) as string;
   }
 
   /** timeout. */
@@ -2991,6 +2988,41 @@ export class Runner {
     }
   }
 
+  /** What of `traces` no run can use, whatever the health check answers. An otlp-file store can appear with the first
+   * call, so traceBranch looks for it after that one. */
+  checkTraces(): void {
+    const traces = orDict(get(this.adapter, "traces"));
+    const source = aget(traces, "source");
+    if (pyEq(source, RESPONSE_TRACE_SOURCE)) {
+      const path = this.toolCallsPath;
+      if (!(isStr(path) && strip(path))) preflightFail("traces.tool_calls_path must be a dotted path (default: tool_calls)");
+    }
+    if (inSeq(source, UNIMPLEMENTED_TRACE_SOURCES)) {
+      preflightFail(`runner v1 queries traces.source: ${QUERYABLE_TRACE_SOURCES.join("|")} only (got: ` +
+        `${quoted(source, this.written("traces", "source"))}); declare view-only to run trace-less instead`);
+    }
+    if (unknownTraceSource(source)) {
+      preflightFail(`traces.source must be one of ${KNOWN_TRACE_SOURCES.join(" | ")} (got: ` +
+        `${quoted(source, this.written("traces", "source"))})`);
+    }
+    if (readsTraceStore(this.adapter)) this.checkLocation(false);
+  }
+
+  /** traces.location as evalup shows it: the adapter's text. */
+  get shownLocation(): unknown {
+    const declared = this.written("traces", "location");
+    return isStr(declared) || holdsRef(declared) ? declared : aget(orDict(get(this.adapter, "traces")), "location");
+  }
+
+  /** Refuse a traces.location no run can read; `onDisk`: and an otlp-file store that is not there. */
+  checkLocation(onDisk: boolean): void {
+    const traces = orDict(get(this.adapter, "traces"));
+    const [source, location] = [aget(traces, "source"), aget(traces, "location")];
+    const problem = pyEq(source, JAEGER_TRACE_SOURCE) ? _jaeger.locationError(location)
+      : !truthy(location) || (onDisk && !osPath.isfile(location as string)) ? "is not a readable file" : null;
+    if (problem) preflightFail(`traces.source: ${pyStr(source)} declares location ${pyRepr(this.shownLocation)}, which ${problem}`);
+  }
+
   /** trace_branch: SS4.4. Decide, once for the whole run, whether traces are usable. */
   async traceBranch(health: Obj): Promise<void> {
     const traces = orDict(get(this.adapter, "traces"));
@@ -3003,20 +3035,9 @@ export class Runner {
     this.traceState.set("correlation", shownCorrelation);
 
     if (pyEq(source, RESPONSE_TRACE_SOURCE)) {
-      const path = this.toolCallsPath;
-      if (!(isStr(path) && strip(path))) preflightFail("traces.tool_calls_path must be a dotted path (default: tool_calls)");
       this.traceState.set("collected", true);
-      this.traceState.set("tool_calls_path", this.recorded(path, "traces", "tool_calls_path"));
+      this.traceState.set("tool_calls_path", this.recorded(this.toolCallsPath, "traces", "tool_calls_path"));
       return;
-    }
-
-    if (inSeq(source, UNIMPLEMENTED_TRACE_SOURCES)) {
-      preflightFail(`runner v1 queries traces.source: ${QUERYABLE_TRACE_SOURCES.join("|")} only (got: ` +
-        `${quoted(source, this.written("traces", "source"))}); declare view-only to run trace-less instead`);
-    }
-    if (unknownTraceSource(source)) {
-      preflightFail(`traces.source must be one of ${KNOWN_TRACE_SOURCES.join(" | ")} (got: ` +
-        `${quoted(source, this.written("traces", "source"))})`);
     }
 
     if (traceless(source, correlation, convention)) {
@@ -3029,14 +3050,9 @@ export class Runner {
 
     const location = aget(traces, "location");
     const declared = aget(orDict(aget(orDict(get(this.plan, "adapter")), "traces")), "location");
-    const shown = isStr(declared) || holdsRef(declared) ? declared : location;
+    const shown = this.shownLocation;
     this.storeLocation = location;
-    if (pyEq(source, JAEGER_TRACE_SOURCE)) {
-      const problem = _jaeger.locationError(location);
-      if (problem) preflightFail(`traces.source: jaeger declares location ${pyRepr(shown)}, which ${problem}`);
-    } else if (!truthy(location) || !osPath.isfile(location as string)) {
-      preflightFail(`traces.source: ${pyStr(source)} declares location ${pyRepr(shown)}, which is not a readable file`);
-    }
+    this.checkLocation(true);
     const [limitS, windowS] = [toNum(this.maxWaitS()), this.quietS()];
     if (Number.isFinite(limitS) && Number.isFinite(windowS) && limitS <= windowS) {
       // No refusal: a trace whole before the first look still scores. But what a case gets then turns on timing (#336).
@@ -6867,7 +6883,7 @@ async function runLocked(p: Dict, runner: Runner, notBefore: PyDateTime | null):
 
 export const PROBE_CASE_ID = "probe";
 export const PROBE_BODY_PREVIEW_CHARS = 4000;
-export const PROBE_SCRUB_MIN_LEN = 4;
+export const PROBE_SCRUB_MIN_LEN = SHORT_BELOW;
 export const PROBE_CONTROL_RE = re.compile("[\\x00-\\x1f\\x7f]");
 export const GUARD_STATUSES = [403, 419, 422] as const;
 export const ADAPTER_4XX = [401, 403, 404, 405, 407] as const;
@@ -6883,13 +6899,16 @@ export class ProbeRunner extends Runner {
   override async traceBranch(health: Obj): Promise<void> {
     const traces = orDict(get(this.adapter, "traces"));
     const source = aget(traces, "source");
-    if (pyEq(source, RESPONSE_TRACE_SOURCE) || inSeq(source, UNIMPLEMENTED_TRACE_SOURCES) || unknownTraceSource(source)) {
+    if (pyEq(source, RESPONSE_TRACE_SOURCE)) {
       await super.traceBranch(health);
       return;
     }
     this.traceState.set("source", source);
     this.traceState.set("collected", false);
   }
+
+  /** The probe reports a location it cannot read beside the reply (probeJaegerTrace). */
+  override checkLocation(): void {}
 }
 
 /** load_probe_adapter: the adapter, from adapter.yaml (via convert_suite --adapter-file) or from JSON. */
@@ -6967,7 +6986,7 @@ export function probeRedactions(adapter: Dict): [string, string][] {
   for (const name of adapterEnvNames(adapter)) {
     const value = process.env[name];
     if (value && (authNames.has(name) || cpLen(value) >= PROBE_SCRUB_MIN_LEN)) {
-      for (const form of secretForms(value)) if (!pairs.has(form)) pairs.set(form, name);
+      for (const form of [...secretForms(value), quote(value, "")]) if (!pairs.has(form)) pairs.set(form, name);
     }
   }
   const out = items(pairs).map((item, i) => [item, i] as const);
@@ -6975,14 +6994,13 @@ export function probeRedactions(adapter: Dict): [string, string][] {
   return out.map(([item]) => item);
 }
 
-/** `redactions`, and each value as it reads once a URL holding it is unquoted, where that is another text. One that
- * unquotes to under PROBE_SCRUB_MIN_LEN characters is left out: it would rewrite text that is not the value. Longest
+/** `redactions`, and each value as it reads once a URL holding it is unquoted, where that is another text. Longest
  * first, as probe_redactions has them. */
 export function unquotedToo(redactions: readonly [string, string][]): [string, string][] {
   const out = [...redactions];
   for (const [value, name] of redactions) {
     const plain = unquote(value);
-    if (cpLen(plain) >= PROBE_SCRUB_MIN_LEN && !out.some(([known]) => known === plain)) out.push([plain, name]);
+    if (!out.some(([known]) => known === plain)) out.push([plain, name]);
   }
   return out.map((pair, i) => [pair, i] as const).sort((a, b) => cpLen(b[0][0]) - cpLen(a[0][0]) || a[1] - b[1]).map(([pair]) => pair);
 }
@@ -7004,23 +7022,30 @@ export function headerEnvNames(adapter: unknown, url = true): string[] {
 // -- as does an empty list at 494 (996). 3.12 inlines comprehensions, so this is 3.11's boundary, not 3.12's.
 const SCRUB_MAX_FRAMES = 995;
 
-/** scrub. `frames` counts the Python frames this call would stand on (scrub, comprehensions). */
-export function scrub(node: unknown, redactions: readonly [string, string][], frames = 1): unknown {
+/** `redactions` as [those a search can find, those too short for one (_redact.maskShort)]. */
+function byLength(redactions: readonly [string, string][]): [[string, string][], [string, string][]] {
+  return [redactions.filter(([value]) => cpLen(value) >= SHORT_BELOW), redactions.filter(([value]) => cpLen(value) < SHORT_BELOW)];
+}
+
+/** scrub. `frames` counts the Python frames this call would stand on (scrub, comprehensions). `fromApp`: see maskShort. A
+ * key is never rewritten for a short value: it is evalup's own name, or quoted in the probe's body_preview. */
+export function scrub(node: unknown, redactions: readonly [string, string][], frames = 1, fromApp = false): unknown {
   const container = node instanceof PyDict || Array.isArray(node);
   // A container's comprehension is a frame even when it iterates nothing.
   if (frames + (container ? 1 : 0) > SCRUB_MAX_FRAMES) throw new PyRecursionError("maximum recursion depth exceeded");
   if (node instanceof PyDict) {
     const out = new PyDict<unknown, PyKey>();
     for (const [key, value] of (node as PyDict<unknown, PyKey>).entries()) {
-      out.set(scrub(key, redactions, frames + 2) as PyKey, scrub(value, redactions, frames + 2));
+      out.set(scrub(key, byLength(redactions)[0], frames + 2) as PyKey, scrub(value, redactions, frames + 2, fromApp));
     }
     return out;
   }
-  if (Array.isArray(node)) return node.map((value: unknown) => scrub(value, redactions, frames + 2));
+  if (Array.isArray(node)) return node.map((value: unknown) => scrub(value, redactions, frames + 2, fromApp));
   if (!isStr(node)) return node;
+  const [long, short] = byLength(redactions);
   let text: string = node;
-  for (const [value, name] of redactions) text = replaceAll(text, value, "${" + name + "}");
-  return text;
+  for (const [value, name] of long) text = replaceAll(text, value, "${" + name + "}");
+  return maskShort(text, short, fromApp);
 }
 
 /** probe_problems: why this response does not verify the adapter, or []. */
@@ -7106,9 +7131,9 @@ export async function probePrint(reportIn: Obj, adapter: Dict): Promise<void> {
   let text: string;
   try {
     const redactions = probeRedactions(adapter);
-    const report = scrub(reportIn, redactions) as Obj;
-    // Built from the adapter with its refs unresolved, so no value is in it, and it is compared and run as text: a
-    // one-character auth value would otherwise rewrite its paths.
+    const report = new PyDict<unknown>([...reportIn.entries()].map(([key, value]) =>
+      [key, scrub(value, redactions, 3, ["response", "history_check"].includes(key))]));
+    // Built from the adapter with its refs unresolved, so no value is in it, and it is compared and run as text.
     if (reportIn.has("untrusted_adapter")) report.set("untrusted_adapter", reportIn.get("untrusted_adapter"));
     const response = get(report, "response");
     if (isDict(response) && (response as Obj).has("body")) {
@@ -7116,7 +7141,7 @@ export async function probePrint(reportIn: Obj, adapter: Dict): Promise<void> {
       const body = r.get("body");
       r.delete("body");
       const bodyText = dumps(body, { ensureAscii: false, default: (o) => pyStr(o) });
-      r.set("body_preview", scrub(cpSlice(bodyText, 0, PROBE_BODY_PREVIEW_CHARS), redactions));
+      r.set("body_preview", scrub(cpSlice(bodyText, 0, PROBE_BODY_PREVIEW_CHARS), redactions, 1, true));
       r.set("body_truncated", cpLen(bodyText) > PROBE_BODY_PREVIEW_CHARS);
     }
     text = dumps(report, { indent: 2, ensureAscii: false, default: (o) => pyStr(o) });

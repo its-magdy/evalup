@@ -3,6 +3,7 @@
 # imports bun:test or has a name bun test collects must be here or in test-helpers.txt (tests-ts/check-test-files.sh).
 # Add a new test file here; a file renamed, moved or hidden where bun test would not collect it then fails CI
 # instead of silently never running.
+tests-ts/adapter_values.test.ts
 tests-ts/agreement.test.ts
 tests-ts/argparse.test.ts
 tests-ts/authz.test.ts
@@ -86,6 +87,7 @@ tests-ts/seal_limits.test.ts
 tests-ts/secrets.test.ts
 tests-ts/sent_history.test.ts
 tests-ts/setting_names.test.ts
+tests-ts/short_login.test.ts
 tests-ts/sim_replay.test.ts
 tests-ts/sim_replay_b.test.ts
 tests-ts/sim_run.test.ts
