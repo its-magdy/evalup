@@ -970,7 +970,9 @@ export function foundIn(needle: string, haystacks: Iterable<string>): boolean {
   if (HAS_LETTER.search(text)) left.push(starts("-"), String.raw`(?<=\.\.)`, "(?<=--)");
   const longer =
     String.raw`_*(?:-_*)?(?:\.(?!${NEXT_SENTENCE})_*)?${after}|--+[\w\-]{0,80}\.[a-z0-9]`;
-  const re = compile(`(?:${left.join("|")})${reEscape(text)}(?!${longer})`);
+  // The needle comes first, so that a long text is checked only where the needle stands in it.
+  const literal = reEscape(text);
+  const re = compile(`${literal}(?!${longer})(?<=(?:${left.join("|")})${literal})`);
   for (const h of haystacks) if (readings(nfc(h)).some((r) => r.includes(text) && re.search(r))) return true;
   return false;
 }
