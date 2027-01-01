@@ -6647,8 +6647,15 @@ function pairedAcross(plan: Dict, baseline: Dict, path: string): [Pairing, null]
     if (text === null) throw e;
     return [null, `its verdicts cannot be read: ${text}`];
   }
-  const verdicts = new Map(rows.filter((row): row is Dict => isDict(row) && isStr(get(row, "case_id")))
-    .map((row) => [get(row, "case_id") as string, get(row, "verdict") as string]));
+  const verdicts = new Map<string, string>();
+  for (const [i, row] of rows.entries()) {
+    const [id, verdict] = isDict(row) ? [get(row, "case_id"), get(row, "verdict")] : [null, null];
+    // By number: its case may be a sealed one.
+    if (!isStr(id) || !isStr(verdict) || ![PASS, FAIL].includes(verdict) || verdicts.has(id)) {
+      return [null, `its verdicts cannot be read: row ${i + 1} is not a case_id that no row before it has, with a verdict of pass or fail`];
+    }
+    verdicts.set(id, verdict);
+  }
   const traces = plannedTraces(sub(plan, "adapter"));
   // Loops are scored off a trace, so with none in either run a loop limit decided nothing.
   const traced = [traces, get(baseline, "traces")].some((t) => isDict(t) && get(t, "collected") === true);

@@ -1238,6 +1238,23 @@ describe("TestBaselineComparison", () => {
     assertEqual(fx.app.calls.length, sent);
   });
 
+  test("a baseline verdicts row that cannot be read is refused before any spend, by its number (#372)", async () => {
+    const base = await runAt(THEN, 1, [makeCase("c-0001")]);
+    const clean = readFileSync(base.verdicts, "utf8");
+    const sent = fx.app.calls.length;
+    const bad = ["[]", "null", '{"verdict": "pass"}', '{"case_id": 7, "verdict": "pass"}', '{"case_id": "zsecret"}',
+      '{"case_id": "zsecret", "verdict": "unscored"}', '{"case_id": "zsecret", "verdict": true}', clean.trim()];
+    await subTests((row) => `[${row}]`, bad, async (row) => {
+      writeFileSync(base.verdicts, `${clean}${row}\n`);
+      const r = await runAt(NOW, 2, [makeCase("c-0001")], ["--baseline-verdicts", base.verdicts]);
+      assertEqual(r.rc, 2, r.stderr);
+      assertIn("its verdicts cannot be read: row 2 is not", getIn(r.payload, "error"));
+      assertNotIn("zsecret", dumps(r.payload) + r.stderr);
+      assertFalse(existsSync(r.dir));
+    });
+    assertEqual(fx.app.calls.length, sent);
+  });
+
   /** The app's reply, with the answer in one field and a word that always passes in another. */
   const replying = (answers: Record<string, string>): void => sw.set(healthOnly((_path, body) => {
     const said = answers[String(getIn(body, "message"))] ?? "ok";
