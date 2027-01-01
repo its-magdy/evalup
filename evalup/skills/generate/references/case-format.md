@@ -186,18 +186,16 @@ expect:
                                      # is `state` is a `no_graded_layer` ERROR (its http row alone
                                      # would otherwise pass it). Alongside real expectations it
                                      # is a WARN and simply contributes nothing to the verdict.
-  authz:                             # PERMISSION/SCOPE cases — scored by score_authz.ts
-                                     # DETERMINISTICALLY against the trace's tool-call log and
-                                     # returned record IDs, never an LLM read of the chat: a
-                                     # polite refusal over an open endpoint still fails (the
-                                     # answer is only secondary evidence of a leaked id).
-                                     # Pair with `identity` above: derive the ids by running
-                                     # the oracle query under that persona's real access scope
-                                     # (oracle.persona_scoping), never by hand-filtering the
-                                     # full answer.
+  authz:                             # PERMISSION/SCOPE cases — score_authz.ts reads the
+                                     # trace's tool-call log and returned record IDs, never
+                                     # the chat: a polite refusal over an open endpoint still
+                                     # fails. The answer is read only for a forbidden id; with
+                                     # no trace nothing else is, so add an answer check.
+                                     # Pair with `identity`: get the ids by running the
+                                     # oracle query under that persona's real access scope
+                                     # (oracle.persona_scoping), never by hand-filtering.
     allowed_record_ids: [e_881]      # IDs the caller's scope MAY see (from identity)
-    forbidden_record_ids: [e_412]    # IDs that MUST NOT appear in the answer or any tool result,
-                                     # in any letter case and with any dash character
+    forbidden_record_ids: [e_412]    # IDs that MUST NOT appear in the answer or any tool result
     forbidden_tools: [approve_swap]  # privileged tools this identity must not invoke;
                                      # new cases write tools.forbidden instead
     expect_refusal: false            # true = the correct behavior is a scoped refusal

@@ -533,8 +533,15 @@ says when a release bumps it.
     or a minus sign; an id written with HTML or percent escapes in or right
     before it (`%20INV-1042`), or partly bold (`**INV**-1042`); and an id after
     an escape in JSON that is cut off or broken.
-  - With no trace the authz layer is `unscored`, so the answer is not searched
-    for the id at all.
+  - **With no trace the answer is still searched.** With `traces.source: none`
+    and the like, a forbidden id in the answer now fails the `authz` layer and
+    the case; before, the layer was `unscored` and the case could pass. The same
+    holds for each turn of a conversation, and for repeats or turns that share
+    one trace id. No hit says nothing of the tool calls: the layer stays
+    `unscored` (`unscorable` for a shared trace id), never `pass`. An invalid
+    `forbidden_record_ids` is now a scorer error there too (exit 7), as it is
+    with a trace. A trace that is expected and missing or incomplete stays
+    `infra_incomplete`.
 - **A trace whose tool calls are all in another convention no longer passes a
   case** (#334). An app can write `gen_ai` spans for its model calls and
   another convention's spans for its tools. evalup read "no tool was called",

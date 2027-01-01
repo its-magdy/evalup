@@ -294,7 +294,8 @@ Three calls that block leaves to you:
 - Answer quality is always on. Latency comes from run results; pricing needs
   model and token usage in the trajectories and a declared price table.
 - `authz` enables *partly* when the id-leak preconditions or a persona config
-  are missing (`forbidden_tools` needs neither) — enable it and name the
+  are missing (`forbidden_tools` needs neither), or with no trace
+  (forbidden ids in the answer only) — enable it and name the
   degradation in `blocked_by`, rather than calling the layer off.
 
 `run` reads this matrix: an unnamed blocker reaches the user as an unexplained `unscorable`.

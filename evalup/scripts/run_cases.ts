@@ -3927,6 +3927,8 @@ export class Runner {
     for (const name of TRAJECTORY_LAYERS) {
       const verdict = aget(sub(layers, name), "verdict");
       if (pyEq(verdict, UNSCORABLE) || (pyEq(verdict, NA) && name !== "loops")) continue;
+      // What authzOfAnswer said is the answer's, and the answer is this turn's own.
+      if (name === "authz" && (pyEq(verdict, FAIL) || pyEq(aget(sub(layers, name), "scorer"), "score_authz.py"))) continue;
       layers.set(name, unscorable(name, reason));
     }
     (sub(scored, "record") as Obj).set("tools_untraced", false); // no layer reads this trace any more
@@ -4458,7 +4460,7 @@ export class Runner {
       record, scratches, !skip && !shared && failed === null, null, settled);
     const traceReason = failed ?? reason;
     const layers = await this.scoreLayers(case_, record, skip, scratch, expectPath, traceCollected,
-      traceReason || shared);
+      traceReason || shared, shared !== null);
     const attempt = new PyDict<unknown>([
       ["n", sub(sub(record, "response"), "repeat")], ["record", record], ["scratch", scratch], ["layers", layers],
       ["verdict", rollUp(layers, skip)], ["trace_collected", traceCollected],
@@ -4621,7 +4623,7 @@ export class Runner {
 
   /** score_layers: SS5's table, walked top to bottom for one repeat. */
   async scoreLayers(case_: Dict, record: Obj, skip: string | null, scratch: string, expectPath: string,
-    traceCollectedIn: boolean, traceReason: string | null): Promise<PyDict<unknown>> {
+    traceCollectedIn: boolean, traceReason: string | null, shared = false): Promise<PyDict<unknown>> {
     let traceCollected = traceCollectedIn;
     const expect = orDict(get(case_, "expect"));
     const applicable = new Set(applicableLayers(case_, traceCollected));
@@ -4670,7 +4672,7 @@ export class Runner {
     let trajectoryGap: unknown = traceReason;
     if (traceReason) {
       for (const name of TRAJECTORY_LAYERS) {
-        if (live(name)) {
+        if (live(name) && !(shared && name === "authz")) {
           layers.set(name, new PyDict<unknown>([["layer", name], ["verdict", INFRA_INCOMPLETE], ["reason", traceReason]]));
         }
       }
@@ -4736,7 +4738,7 @@ export class Runner {
     for (const [name, script, argv] of trajectoryScorers) {
       if (!live(name) || !pyEq(sub(layers.get(name), "verdict"), NA)) continue;
       if (!traceCollected) {
-        layers.set(name, unscored(name, trajectoryGap));
+        layers.set(name, (name === "authz" ? this.authzOfAnswer(expect, scratch, answerPath) : null) ?? unscored(name, trajectoryGap));
         continue;
       }
       layers.set(name, this.runScorer(script, argv, name));
@@ -4822,6 +4824,21 @@ export class Runner {
       }
     }
     return layers;
+  }
+
+  /** The authz row of a reply with no trace to read, or null: a forbidden record id in the answer is a fail, and an
+   * invalid list the scorer's error, as with a trace. No hit says nothing of the tool calls, so it is never a pass. The
+   * scorer gets the record ids alone: what needs the tool calls would read as checked in its row. */
+  authzOfAnswer(expect: unknown, scratch: string, answerPath: string): Obj | null {
+    const authz = orDict(aget(expect, "authz"));
+    const forbidden = aget(authz, "forbidden_record_ids");
+    if (forbidden === null || pyEq(forbidden, [])) return null;
+    const ids = new PyDict<unknown>(["forbidden_record_ids", "allowed_record_ids"].map((key) => [key, aget(authz, key)]));
+    const [noCalls, idsPath] = [osPath.join(scratch, "no_trace.json"), osPath.join(scratch, "authz_ids.json")];
+    atomicWriteJson(noCalls, new PyDict<unknown>([["tool_calls", []]]));
+    atomicWriteJson(idsPath, new PyDict<unknown>([["authz", ids]]));
+    const row = this.runScorer("score_authz.py", [noCalls, idsPath, "--answer", answerPath], "authz") as Obj;
+    return inSeq(aget(row, "verdict"), [FAIL, LAYER_ERROR]) ? row : null;
   }
 
   /** What the http layer says of a reply's last redirect when it was not followed, or "". */

@@ -203,7 +203,8 @@ maintains. These are omitted, each for a reason:
 | judge calibration (`score_agreement.ts`) | needs a judge and a real human-label set; the judged gate is *derived*, so `calibrated` alone would not open it anyway |
 | run history (`run_history.ts`) | needs two comparable runs, and a trend is not a golden path |
 | cost (`score_cost.ts`) | a trace-less run cannot be priced **at all** — no `trajectory.json`, no tokens |
-| `tool_selection`, `trajectory`, `authz` | all three read the trace's tool-call log, and there is no trace |
+| `tool_selection`, `trajectory` | both read the trace's tool-call log, and there is no trace |
+| `authz` | the demo app has one anonymous identity, so there is no scope to check. With no trace the layer could only fail on a forbidden record id in the answer |
 | conversations (`input.turns`) | the demo app keeps no conversation, so its adapter declares no `invocation.conversation`; `tests-ts/multi_turn.test.ts` drives the stub apps that do |
 | `expect.state`, `seed_state`, `available_tools`, `excluded_tools` | RESERVED: declared in the case format, scored by nothing |
 

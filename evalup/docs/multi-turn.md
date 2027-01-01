@@ -282,6 +282,7 @@ under a cluster-robust correction, §12). So:
   id, per-turn attribution is impossible, so every trace-dependent layer of
   that case (`loops` included, being in `TRAJECTORY_LAYERS`) is `unscorable`
   with that reason: honest degradation, the rule the authz scorer follows.
+  A forbidden record id in a turn's own answer still fails its `authz`.
   Slicing spans by turn is not attempted.
 - **Background writes.** Some apps store history or summarise memory after
   replying, so a turn sent too soon reads as "forgot the context". The

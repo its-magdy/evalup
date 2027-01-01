@@ -93,7 +93,8 @@ TypeScript, checked against the Python it replaced: same files, same
 hashes, same verdicts and exit codes. Since 0.5.0 nothing it runs is
 Python. 0.6.0 moves `scoring_version` to 3 (a trace evalup cannot read no
 longer passes a case, and more never-live cases are skipped), and the release
-after it to 4 (a forbidden record id is found before a full stop, a trace
+after it to 4 (a forbidden record id is found in more written forms, and in an
+answer with no trace, a trace
 whose tool calls are all in another convention no longer passes a case, and
 how a reply is read and how answers, amounts and arguments are compared
 changed), so a
@@ -569,7 +570,7 @@ Each layer isolates one part of the app, so a failure names the prompt to fix.
 | **Tool use** | Selection precision/recall, argument correctness, trajectory subset/any-of/order match, forbidden tools, loop detection | Script (needs traces) |
 | **Answer** | Must-contain, regex, JSON format | Script |
 | **Execution accuracy** | Result-set comparison (order-insensitive, float-tolerant) and scalar quasi-exact match against a read-only oracle — catches the confident-but-wrong answer | Script |
-| **Authorization / scope** | Forbidden tools, out-of-scope record IDs, scoped refusal — read from the tool-call log; a forbidden record ID is also looked for in the final answer | Script |
+| **Authorization / scope** | Forbidden tools, out-of-scope record IDs, scoped refusal — read from the tool-call log; a forbidden record ID is also looked for in the final answer, in any letter case, with or without a trace | Script |
 | **Reliability & ops** | pass@k vs pass^k (the gap is flakiness), crash rate, latency and token cost per stage | Script (cost needs traces) |
 
 Every run records a manifest: dataset and scoring versions and, where
