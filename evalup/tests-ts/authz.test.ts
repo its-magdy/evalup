@@ -174,7 +174,7 @@ describe("TestScoreAuthz", () => {
     "a\nINV-#", "a\r\nINV-#", "a\tINV-#",
   ];
   const NOT_LEAKED = [
-    "INV-#0", "XINV-#", "A-INV-#", "INV-#-B", "INV-#-B.pdf", "INV-#_old", "old_INV-#", "old__INV-#", "_INV-#_old", "INV-#é",
+    "INV-#0", "XINV-#", "A-INV-#", "INV-#-B", "INV-#-B.pdf", "INV-#_old", "old_INV-#", "old__INV-#", "_INV-#_old", "_INV-#", "_INV-# and my_var", "INV-#é",
     "INV-#.pdf", "INV-#.Pdf", "INV-#.PDF", "INV-#.Docx", "INV-#.v2", "INV-#.V2", "INV-#._v2", "INV-#.Final.pdf", "INV-#.tar.gz",
     "INV-#_.pdf", "INV-#-.pdf", "INV-#--draft.pdf", "/f/INV-#.pdf", "https://app.example/f/INV-#.pdf", "INV-1\u200b#",
     // spelled as a file name is, so left alone

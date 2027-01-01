@@ -964,7 +964,9 @@ export function foundIn(needle: string, haystacks: Iterable<string>): boolean {
     edge !== undefined && UNSPACED_RE.search(edge) ? String.raw`[^\W_]` : String.raw`[^\W_${UNSPACED}]`;
   const [before, after] = [letter(chars[0]), letter(chars.at(-1))];
   const starts = (mark: string): string => String.raw`(?<=${mark})(?<![_.\-]${mark})(?<!${before}${mark})`;
-  const left = ["", "_", "__", "___"].map(starts);
+  // Markdown's underscores come in pairs; "_INV-1042" with none to close it is another name.
+  const emphasis = ["_", "__", "___"].map((mark) => starts(mark) + String.raw`(?=[^\n]{0,200}_(?!\w))`);
+  const left = [starts(""), ...emphasis];
   if (HAS_LETTER.search(text)) left.push(starts("-"), String.raw`(?<=\.\.)`, "(?<=--)");
   const longer =
     String.raw`_*(?:-_*)?(?:\.(?!${NEXT_SENTENCE})_*)?${after}|--+[\w\-]{0,80}\.[a-z0-9]`;
