@@ -951,6 +951,9 @@ const EXTENSIONS =
 const NEXT_SENTENCE =
   String.raw`(?!(?:${EXTENSIONS})\b)[A-Z\u00c0-\u00de\u0391-\u03a9\u0400-\u042f][^\W\d_A-Z]+(?!\w|\._*[a-z0-9])|I(?=[ '\u2019])`;
 
+// Where Markdown's italics can end, and where the line does.
+const EMPHASIS_END = compile(String.raw`_(?!\w)|\n`);
+
 /** found_in: is `needle` present in any haystack as a whole token, in any of its `readings` (#296)? It is not inside a
  * longer one: "INV-10420", "INV-1042-B", "INV-1042.pdf", "INV-1042_old", "3.1042". Around it may stand what a sentence
  * or Markdown puts there: "INV-1042.", "INV-1042.Next", "_INV-1042_", "INV-1042- ", "INV-1042--which". An ellipsis or a
@@ -964,16 +967,35 @@ export function foundIn(needle: string, haystacks: Iterable<string>): boolean {
     edge !== undefined && UNSPACED_RE.search(edge) ? String.raw`[^\W_]` : String.raw`[^\W_${UNSPACED}]`;
   const [before, after] = [letter(chars[0]), letter(chars.at(-1))];
   const starts = (mark: string): string => String.raw`(?<=${mark})(?<![_.\-]${mark})(?<!${before}${mark})`;
-  // Markdown's underscores come in pairs; "_INV-1042" with none to close it is another name.
-  const emphasis = ["_", "__", "___"].map((mark) => starts(mark) + String.raw`(?=[^\n]{0,200}_(?!\w))`);
-  const left = [starts(""), ...emphasis];
+  const left = [starts("")];
   if (HAS_LETTER.search(text)) left.push(starts("-"), String.raw`(?<=\.\.)`, "(?<=--)");
-  const longer =
-    String.raw`_*(?:-_*)?(?:\.(?!${NEXT_SENTENCE})_*)?${after}|--+[\w\-]{0,80}\.[a-z0-9]`;
+  // 255: no file name is longer.
+  const longer = String.raw`_*(?:-_*)?(?:\.(?!${NEXT_SENTENCE})_*)?${after}|--[\w\-]{0,255}\.[a-z0-9]`;
   // The needle comes first, so that a long text is checked only where the needle stands in it.
-  const literal = reEscape(text);
-  const re = compile(`${literal}(?!${longer})(?<=(?:${left.join("|")})${literal})`);
-  for (const h of haystacks) if (readings(nfc(h)).some((r) => r.includes(text) && re.search(r))) return true;
+  const plain = reEscape(text);
+  const needleRe = `${plain}(?!${longer})`;
+  const re = compile(`${needleRe}(?<=(?:${left.join("|")})${plain})`);
+  // Markdown's underscores come in pairs; "_INV-1042" with none to close it on its line is another name.
+  const italic = compile(`${needleRe}(?<=(?:${["_", "__", "___"].map(starts).join("|")})${plain})`);
+  const inItalics = (r: string): boolean => {
+    const ends = EMPHASIS_END.finditer(r);
+    const next = () => {
+      const step = ends.next();
+      return step.done === true ? null : step.value;
+    };
+    let end = next();
+    for (const m of italic.finditer(r)) {
+      while (end !== null && end.start() < m.end()) end = next();
+      if (end === null) return false;
+      if (end.group(0) === "_") return true;
+    }
+    return false;
+  };
+  for (const h of haystacks) {
+    for (const r of readings(nfc(h))) {
+      if (r.includes(text) && (re.search(r) || (r.includes("_") && inItalics(r)))) return true;
+    }
+  }
   return false;
 }
 

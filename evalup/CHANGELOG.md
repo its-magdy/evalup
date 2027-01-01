@@ -503,7 +503,8 @@ says when a release bumps it.
   - **Also found now**, in the answer and in tool results: an id run into the
     next sentence ("INV-1042.Next"); after an ellipsis ("...INV-1042"); with
     Markdown's underscores or backslash around or in it (`_INV-1042_`,
-    `e\_881`); beside a dash that is punctuation ("INV-1042- paid",
+    `e\_881`), an italic passage that starts with the id included, when it
+    ends on the same line; beside a dash that is punctuation ("INV-1042- paid",
     "INV-1042--which"); with a zero-width character or soft hyphen inside;
     and beside a letter of Chinese, Japanese, Korean, Thai, Lao, Burmese or
     Khmer, which need no space.

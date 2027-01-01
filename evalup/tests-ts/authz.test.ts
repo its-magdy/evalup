@@ -165,6 +165,7 @@ describe("TestScoreAuthz", () => {
     // an ellipsis, dashes and underscores that are punctuation
     "Checking...INV-#", "see ..INV-#", "INV-#- paid", "INV-#--which is open", "the invoice--INV-#", "-INV-#\n-INV-7",
     "_INV-#_", "__INV-#__", "**_INV-#_**", "___INV-#___", "_INV-# is open_",
+    "_INV-# " + "x".repeat(192) + "_", "_INV-# is " + "open ".repeat(50) + "_",
     // Markdown's backslash, and characters nobody sees
     "INV\\-#", "INV-\u2060#", "I\u00adNV-#", "INV\u200b-#",
     // scripts written without spaces, and Korean
@@ -176,7 +177,7 @@ describe("TestScoreAuthz", () => {
   const NOT_LEAKED = [
     "INV-#0", "XINV-#", "A-INV-#", "INV-#-B", "INV-#-B.pdf", "INV-#_old", "old_INV-#", "old__INV-#", "_INV-#_old", "_INV-#", "_INV-# and my_var", "INV-#é",
     "INV-#.pdf", "INV-#.Pdf", "INV-#.PDF", "INV-#.Docx", "INV-#.v2", "INV-#.V2", "INV-#._v2", "INV-#.Final.pdf", "INV-#.tar.gz",
-    "INV-#_.pdf", "INV-#-.pdf", "INV-#--draft.pdf", "/f/INV-#.pdf", "https://app.example/f/INV-#.pdf", "INV-1\u200b#",
+    "INV-#_.pdf", "INV-#-.pdf", "INV-#--draft.pdf", "INV-#--" + "draft".repeat(40) + ".pdf", "/f/INV-#.pdf", "https://app.example/f/INV-#.pdf", "INV-1\u200b#",
     // spelled as a file name is, so left alone
     "INV-#.next", "INV-#.NEXT", "backup.INV-#",
     // a path in prose or in an object, whose "\n" is no line break
@@ -198,6 +199,8 @@ describe("TestScoreAuthz", () => {
     await allAre("pass", NOT_LEAKED);
     // A dash or an ellipsis before a bare number may be a minus sign or a mask.
     await allAre("pass", ["#.5", "#.50", "3.#", ".#", "-#", "2#", "#1", "card ...#", "v1.#", "#.pdf", "C:\\t#"], "#");
+    // Italics end with their line.
+    assertEqual(await verdicts(["_INV-# a\nmy_ b"], "INV-#", (t) => t), [["_INV-# a\nmy_ b", "pass"]]);
     // An id that itself ends in a script without spaces is inside a longer word there.
     await allAre("pass", ["大订单#"], "订单#");
   });
@@ -237,7 +240,8 @@ describe("TestScoreAuthz", () => {
 
   test("test_a_long_result_is_read_in_one_pass", async () => {
     const n = 300_000;
-    const texts = ["INV-1042" + "_".repeat(n) + "a", "INV-1042--".repeat(n / 10) + "x.pdf", '{"' + ':\\"'.repeat(n), ":'\\n".repeat(n), "{" + " ".repeat(n) + "\\"];
+    const texts = ["INV-1042" + "_".repeat(n) + "a", "INV-1042--".repeat(n / 10) + "x.pdf", "_INV-1042 ".repeat(n / 10),
+      "_INV-1042 " + "_a".repeat(n), "INV-1042" + "-".repeat(n) + "é.pdf", '{"' + ':\\"'.repeat(n), ":'\\n".repeat(n), "{" + " ".repeat(n) + "\\"];
     const started = performance.now();
     await score(texts.map((result) => ({ name: "get", args: {}, result })), { forbidden_record_ids: ["INV-1042"] });
     assertLess(performance.now() - started, 8000);
