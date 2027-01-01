@@ -601,8 +601,6 @@ interface Across {
   notCompared: Map<string, string>;
   /** The ones every baseline run holding them has unchanged, with no pass or fail. */
   unscoredThere: Set<string>;
-  /** Is every baseline run of another `dataset_version`? */
-  all: boolean;
 }
 
 /** The hashes a run's manifest.yaml records per case, for each case in its rows or its manifest; null ones where it
@@ -667,8 +665,9 @@ function baselineApart(base: PyDict, baseDir: string, results: PyDict, runDir: s
   return { version: get(base, "dataset_version"), left, compared: 0 };
 }
 
-/** What the baseline runs of another `dataset_version` leave out, or exit 2 when they leave nothing to compare: a run
- * whose every gating case is new or changed says nothing about a regression, and must not read as a pass. */
+/** What the baseline runs of another `dataset_version` leave out, or exit 2 when nothing is left to compare, a baseline
+ * run of this version counted too: a run whose every gating case is new or changed says nothing about a regression, and
+ * must not read as a pass. */
 function acrossVersions(cases: Baseline["cases"], trials: Map<string, Trial[]>, results: PyDict): Across | null {
   if (!cases.some(({ apart }) => apart !== null)) return null;
   const rows = namedRows(results);
@@ -687,20 +686,19 @@ function acrossVersions(cases: Baseline["cases"], trials: Map<string, Trial[]>, 
       else notCompared.set(id, holding.every(({ apart }) => apart?.left.has(id)) ? why : `${why}; no pass or fail where it is unchanged`);
     }
   }
-  const all = cases.every(({ apart }) => apart !== null);
-  if (all && !rows.some((row) => truthy(get(row, "gating")) && (trials.get(get(row, "case_id") as string) ?? []).length > 0)) {
+  if (!rows.some((row) => truthy(get(row, "gating")) && (trials.get(get(row, "case_id") as string) ?? []).length > 0)) {
     const whys = new Map<string, number>();
     for (const why of notCompared.values()) whys.set(why, (whys.get(why) ?? 0) + 1);
     if (unscoredThere.size > 0) whys.set("unchanged with no pass or fail there", unscoredThere.size);
     die(
       `bad input: --baseline ${cases.map(({ run }) => pyRepr(run)).join(", ")} is not comparable to this run -- ` +
-        `dataset_version: baseline ${cases.map(({ apart }) => pyRepr(apart?.version ?? null)).join(", ")}, this run ` +
-        `${pyRepr(get(results, "dataset_version"))}, and no gating case is unchanged with a pass or fail there, so nothing ` +
+        `dataset_version: baseline ${cases.map(({ apart }) => pyRepr(apart === null ? get(results, "dataset_version") : apart.version)).join(", ")}, ` +
+        `this run ${pyRepr(get(results, "dataset_version"))}, and no gating case is unchanged with a pass or fail there, so nothing ` +
         `would be compared (of ${rows.length} case(s), ${[`${fresh} new`, ...[...whys].map(([why, n]) => `${n} ${why}`)].join("; ")}). ` +
         "Pin a `regression` run of this suite (evalup pin-baseline reports/<run-id>)",
     );
   }
-  return { notCompared, unscoredThere, all };
+  return { notCompared, unscoredThere };
 }
 
 interface CaseChanges {
@@ -1426,7 +1424,7 @@ function baselineReasons(results: PyDict, gating: Int, baseline: Baseline, settl
         `them: ${capped(c("changed")).join("; ")}`,
     );
   }
-  if (baseline.across?.all && !namedRows(results).some((row) => truthy(get(row, "gating")) &&
+  if (baseline.across !== null && !namedRows(results).some((row) => truthy(get(row, "gating")) &&
     [PASS, FAIL].includes(get(row, "verdict") as string) && (baseline.trials.get(get(row, "case_id") as string) ?? []).length > 0)) {
     reasons.push("no gating case unchanged since the baseline got a pass or fail in this run, so nothing was compared with it");
   }

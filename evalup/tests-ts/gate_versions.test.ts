@@ -197,6 +197,27 @@ describe("gate --baseline across dataset_versions", () => {
     expect(at(r.doc, "baseline", "min_trials")).toBe(0);
   });
 
+  test("a baseline of this version beside one of another is no comparison by itself: it must hold a gating case too", async () => {
+    const other = writeRun(OLDER, 1, [[B, P3]]);
+    const current = writeRun(CURRENT, 2, [[A, P3], [with_(C, { gating: false }), P3]]);
+    const disjoint = writeRun(BASELINE, 2, [[N, P3], [with_(C, { gating: false }), P3]]);
+    for (const order of [[other, disjoint], [disjoint, other]]) {
+      const r = await gate(current, ...order.flatMap((path) => ["--baseline", path]));
+      expect([r.rc, r.out.includes("no gating case is unchanged with a pass or fail there, so nothing would be compared")]).toEqual([2, true]);
+      expect(r.out).toContain(`dataset_version: baseline ${order[0] === other ? "1, 2" : "2, 1"}, this run 2, and`);
+    }
+    // At one version alone it is read as it always was.
+    expect((await gate(current, "--baseline", disjoint)).rc).toBe(0);
+    // And this version's trials may be the ones compared.
+    const sharing = writeRun(BASELINE, 2, [[A, P3]]);
+    const r = await gate(current, "--baseline", other, "--baseline", sharing);
+    expect([r.rc, across(r.doc, "compared")]).toEqual([0, 1]);
+    // Held there, with no pass or fail here: nothing was compared after all.
+    const flaky = writeRun(BASELINE, 2, [[A, ["pass", "fail", "pass"]]]);
+    const lost = await gate(writeRun(CURRENT, 2, [[A, ["unscored", "unscored", "unscored"]]]), "--baseline", other, "--baseline", flaky);
+    expect([lost.rc, reasons(lost.doc).includes("so nothing was compared with it")]).toEqual([1, true]);
+  });
+
   test("a targeted run says which cases it left out by choice, as it does at one version", async () => {
     const base = writeRun(BASELINE, 1, [[A, P3], [B, P3]]);
     const r = await gate(writeRun(RERUN, 2, [[A, P3]]), "--baseline", base);
