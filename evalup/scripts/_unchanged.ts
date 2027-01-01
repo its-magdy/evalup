@@ -10,7 +10,7 @@
 // them: the runner scores neither (its `rules` and `judged` rows never pass or fail), so no verdict rests on one.
 import { createHash } from "node:crypto";
 
-import { ENV_REF_RE, MATRIX_KEY_OF_LAYER } from "./_common.ts";
+import { MATRIX_KEY_OF_LAYER } from "./_common.ts";
 import { type JsonValue, PyDict, dumps, get, isDict, items, loads, pyEq } from "./_pyjson.ts";
 import { PyValueError } from "./_pyexc.ts";
 import { sortedStrs, utf8Encode } from "./_pystr.ts";
@@ -61,17 +61,12 @@ const LAYERS_OF_READING = new Map<string, readonly string[] | null>([
 const READING = "reply_reading_sha256";
 
 /** The manifest's `reply_reading_sha256`: a hash of each of those keys the adapter declares, as adapter.yaml writes it.
- * No URL, header, credential or timing is among them, and a ${REF} is hashed as its name, so no value of one is, but for
- * the mode and response_format, which are a word of evalup's own. */
+ * No URL, header, credential or timing is among them, and a ${REF} is hashed as its name, so no value of one is. */
 export function replyReading(adapter: unknown): PyDict<JsonValue> {
   const out = new PyDict<JsonValue>();
   for (const name of LAYERS_OF_READING.keys()) {
     let value = field(field(adapter, "invocation"), name) ?? (name === "response_format" ? "json" : null);
     if (value === null) continue;
-    // A word of evalup's own, so the one the run goes by: two runs in different modes read a reply in different ways.
-    if ((name === "mode" || name === "response_format") && typeof value === "string") {
-      value = ENV_REF_RE.sub((m) => process.env[(m.group(0) as string).slice(2, -1)] ?? (m.group(0) as string), value);
-    }
     if (name === "response_body" && typeof value === "string") {
       try {
         value = loads(value); // spaces say nothing

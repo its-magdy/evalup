@@ -905,8 +905,7 @@ says when a release bumps it.
     were skipped, and a run could record what they keep out of its files: if
     your adapter takes one of these from a `${NAME}`, look through its old
     runs for a login and replace it if you find one. The text you approve for an adapter
-    also covers what such a setting can turn on, and two runs in different modes
-    no longer count as reading a reply the same way.
+    also covers what such a setting can turn on.
 - **`validate-cases --adapter` reports what every run would refuse**
   (`adapter_refused`, an error). It said nothing about a bad `timeout_s`, an
   unknown `mode`, a missing `endpoint` and most other settings. It runs the

@@ -250,20 +250,6 @@ describe("gate --baseline across dataset_versions", () => {
     expect([r.rc, across(r.doc, "compared")]).toEqual([1, 2]);
   });
 
-  test("a reply's reading goes by the mode a variable holds, and by the name of any other variable", () => {
-    const of = (mode: string, path = "a"): JsonValue => replyReading(pd({ invocation: { mode, route_from_response: path } }));
-    const before = process.env["EVALUP_T_MODE"];
-    try {
-      for (const mode of ["http", "exec"]) {
-        process.env["EVALUP_T_MODE"] = mode;
-        expect(dumps(of("${EVALUP_T_MODE}"))).toBe(dumps(of(mode)));
-      }
-      expect(dumps(of("http", "${EVALUP_T_MODE}"))).not.toBe(dumps(of("http", "exec")));
-    } finally {
-      if (before === undefined) delete process.env["EVALUP_T_MODE"]; else process.env["EVALUP_T_MODE"] = before;
-    }
-  });
-
   test("a reply or a trace read another way makes the cases it scores changed ones", async () => {
     const read = (over: Record<string, unknown>): Record<string, unknown> => ({ reply_reading_sha256: { response_body: "a", mode: "h", ...over } });
     const base = writeRun(BASELINE, 1, [[A, P3], [B, F3, { routing: "fail" }]]);
