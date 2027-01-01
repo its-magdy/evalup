@@ -191,7 +191,7 @@ export function adapterProblems(adapter: unknown): string[] {
   const body = get(block, "request_body");
   const conversation = get(block, "conversation");
   const history = isDict(conversation) ? get(conversation as Dict, "history") : null; // it has its own rule on <history>
-  if (isStr(body) && history === null && !SAYS_WHICH_CASE.some((marker) => body.includes(marker))) {
+  if (isStr(body) && strip(body) && history === null && !SAYS_WHICH_CASE.some((marker) => body.includes(marker))) {
     out.push(`adapter.invocation.request_body holds none of ${SAYS_WHICH_CASE.join(", ")}, so every case would send the app ` +
       "the same request: mark where the user's message goes, spelled exactly");
   }
