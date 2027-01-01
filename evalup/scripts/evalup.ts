@@ -19,6 +19,7 @@ const COMMANDS: readonly (readonly [string, string, () => Promise<unknown>])[] =
   ["build-review-viewer", "build_review_viewer.ts", () => import("./build_review_viewer.ts")],
   ["candidate", "candidate.ts", () => import("./candidate.ts")],
   ["cluster-failures", "cluster_failures.ts", () => import("./cluster_failures.ts")],
+  ["compare", "compare.ts", () => import("./compare.ts")],
   ["converse", "converse.ts", () => import("./converse.ts")],
   ["convert-suite", "convert_suite.ts", () => import("./convert_suite.ts")],
   ["detect-loops", "detect_loops.ts", () => import("./detect_loops.ts")],
