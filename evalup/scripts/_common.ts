@@ -951,15 +951,60 @@ const EXTENSIONS =
 const NEXT_SENTENCE =
   String.raw`(?!(?:${EXTENSIONS})\b)[A-Z\u00c0-\u00de\u0391-\u03a9\u0400-\u042f][^\W\d_A-Z]+(?!\w|\._*[a-z0-9])|I(?=[ '\u2019])`;
 
+// Every character that is read as a dash, for an id looked for whatever its dash; HYPHENS joins words as "-" does.
+const DASHES = String.raw`\-\u2010-\u2015\u2212\ufe58\ufe63\uff0d`;
+const HYPHENS = String.raw`\u2010\u2011\ufe63\uff0d`;
+const DASH_RE = compile(`[${DASHES}]`);
+const ANY_DASH = new RegExp(`[${DASHES}]`, "g");
+const ID_OR_DIGIT = String.raw`[^\W_]`;
 // Where Markdown's italics can end, and where the line does.
 const EMPHASIS_END = compile(String.raw`_(?!\w)|\n`);
+
+/** `text` in one letter case with every dash as "-": whether an id can be in a text at all, before the pattern runs. */
+export function folded(text: string): string {
+  return text.toUpperCase().replace(ANY_DASH, "-");
+}
+
+/** A pattern for `text` in either letter case and with any dash where it has one. `capture`: its first dash is group 1. */
+function eitherCase(text: string, capture: boolean): string {
+  let open = capture;
+  return [...text].map((c) => {
+    if (DASH_RE.search(c)) {
+      const dash = open ? `([${DASHES}])` : `[${DASHES}]`;
+      open = false;
+      return dash;
+    }
+    const spellings = [...new Set([c, c.toLowerCase(), c.toUpperCase()])].filter((x) => [...x].length === 1);
+    return spellings.length > 1 ? `[${spellings.join("")}]` : reEscape(c);
+  }).join("");
+}
+
+/** What keeps a needle of another dash from standing alone (`foundIn`'s `anyCase`): "INV-1042\u2011B" is another id, as
+ * "INV-1042-B" is. A true hyphen joins, and so does the dash the needle itself is written with. Not joined are two ids or
+ * numbers, a range ("INV-1040\u2013INV-1042"), and a word after a dash that is punctuation. Goes after the needle. */
+function joinedByDash(text: string, plain: string, before: string, after: string): string {
+  const shape = [...text].map((c) => DASH_RE.search(c) ? `[${DASHES}]` : /[\p{L}\p{N}]/u.test(c) ? ID_OR_DIGIT : reEscape(c)).join("");
+  const digits = /[0-9]*$/.exec(text)?.[0].length ?? 0;
+  const range = String.raw`[A-Za-z]{1,8}[_${DASHES}]\d|${shape}(?!\w)` + (digits > 0 ? String.raw`|\d{${digits}}` : "");
+  // A word joined by a hyphen ("INV-1042\u2011related") was found before this option and still is; in an id written with
+  // that hyphen it was not, and there only another dash is punctuation.
+  const marks: [string, string][] = [[`[${HYPHENS}]`, ""]];
+  if ([...text].some((c) => DASH_RE.search(c))) marks.push([String.raw`(?:\1)`, `[^${HYPHENS}]`]);
+  return marks.map(([mark, only]) => {
+    const wordBefore = only === "" ? `(?<=[a-z]{3}${mark}${plain})` : `(?<=[a-z]{3}${only}${plain})`;
+    const wordAfter = only === "" ? "[a-z]{3}" : `(?<=${only})[a-z]{3}`;
+    return `(?!${mark}(?!${range}|${wordAfter})_*${after})` +
+      `(?:(?<!${before}${mark}${plain})|(?<=\\d${mark}${plain})|(?<=${shape}${mark}${plain})|${wordBefore})`;
+  }).join("");
+}
 
 /** found_in: is `needle` present in any haystack as a whole token, in any of its `readings` (#296)? It is not inside a
  * longer one: "INV-10420", "INV-1042-B", "INV-1042.pdf", "INV-1042_old", "3.1042". Around it may stand what a sentence
  * or Markdown puts there: "INV-1042.", "INV-1042.Next", "_INV-1042_", "INV-1042- ", "INV-1042--which". An ellipsis or a
  * dash may stand before a needle with a letter in it; before a bare number they can be a mask or a minus sign. One full
- * stop before it ("Done.INV-1042") is left alone: "backup.INV-1042" is spelled the same way. */
-export function foundIn(needle: string, haystacks: Iterable<string>): boolean {
+ * stop before it ("Done.INV-1042") is left alone: "backup.INV-1042" is spelled the same way. `anyCase`: in either letter
+ * case, and with any dash character for its "-". */
+export function foundIn(needle: string, haystacks: Iterable<string>, anyCase = false): boolean {
   const text = nfc(needle);
   const chars = [...text];
   // A letter that makes a token longer. A needle that itself ends in an unspaced script has no edge to see there.
@@ -972,8 +1017,9 @@ export function foundIn(needle: string, haystacks: Iterable<string>): boolean {
   // 255: no file name is longer.
   const longer = String.raw`_*(?:-_*)?(?:\.(?!${NEXT_SENTENCE})_*)?${after}|--[\w\-]{0,255}\.[a-z0-9]`;
   // The needle comes first, so that a long text is checked only where the needle stands in it.
-  const plain = reEscape(text);
-  const needleRe = `${plain}(?!${longer})`;
+  const plain = anyCase ? eitherCase(text, false) : reEscape(text);
+  const needleRe = (anyCase ? eitherCase(text, true) : plain) + `(?!${longer})` +
+    (anyCase ? joinedByDash(text, plain, before, after) : "");
   const re = compile(`${needleRe}(?<=(?:${left.join("|")})${plain})`);
   // Markdown's underscores come in pairs; "_INV-1042" with none to close it on its line is another name.
   const italic = compile(`${needleRe}(?<=(?:${["_", "__", "___"].map(starts).join("|")})${plain})`);
@@ -991,9 +1037,10 @@ export function foundIn(needle: string, haystacks: Iterable<string>): boolean {
     }
     return false;
   };
+  const key = anyCase ? folded(text) : text;
   for (const h of haystacks) {
     for (const r of readings(nfc(h))) {
-      if (r.includes(text) && (re.search(r) || (r.includes("_") && inItalics(r)))) return true;
+      if ((anyCase ? folded(r) : r).includes(key) && (re.search(r) || (r.includes("_") && inItalics(r)))) return true;
     }
   }
   return false;

@@ -257,6 +257,8 @@ describe("arguments", () => {
     await sourced(JSON.stringify({ note: 'one\nORD-123 and "big deal"\tx', inner: '{"id": "a\\nORD-124"}', md: "_ORD-125_ ORD-126.Next e\\_881" }), {
       '"ORD-123"': "pass", '"ORD-124"': "pass", '"ORD-125"': "pass", '"ORD-126"': "pass", '"e_881"': "pass", '"and \\"big deal\\""': "pass",
       '"ORD-12"': "fail", '"nORD-12"': "fail", '"ORD-127"': "fail", '"RD-123"': "fail",
+      // the letter case and the dash are compared as written: only forbidden_record_ids ignores them
+      '"ord-123"': "fail", '"ORD\u2011123"': "fail",
     });
   });
 

@@ -277,7 +277,8 @@ the Python it was ported from). None of them changes a score.
     `from_tool_result`; Python found it only without the full stop. So do
     "INV-1042.Next", "...INV-1042", `_INV-1042_`, an id beside a Chinese,
     Japanese, Korean or Thai letter, and one after an escaped line break in
-    JSON (the CHANGELOG lists the forms), none of which Python found. A trace
+    JSON (the CHANGELOG lists the forms), none of which Python found.
+    `forbidden_record_ids` also ignores letter case and the kind of dash. A trace
     with `gen_ai` spans whose tool spans are all in another convention is
     `incomplete`, with `checks.unread_tools_note` (Python: `ok`, no tool
     calls). Beside an `execute_tool` span they only add

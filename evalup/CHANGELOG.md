@@ -515,8 +515,18 @@ says when a release bumps it.
     now finds both. A `record_id_pattern` of your own still reads the results
     as captured.
   - `from_tool_result` finds a value in all these forms too.
-  - **Still not found:** another letter case (`inv-1042`) or another dash; one
-    full stop before the id ("Done.INV-1042"), and after it a word that is not a
+  - **A forbidden id is found in any letter case and with any dash**: `inv-1042`
+    and an id written with a non-breaking hyphen, an en dash or the like, in the
+    answer and in tool results. So an id that is an ordinary word ("IT") also
+    matches the word. `from_tool_result`, `allowed_record_ids` and your own
+    `record_id_pattern` still compare letter case and dash as written.
+    - When `allowed_record_ids` holds an id that differs from the forbidden one
+      only in case or dash, the forbidden one is looked for exactly as written.
+    - A non-breaking or other true hyphen now joins as "-" does, so `INV-1042`
+      is no longer found in "INV-1042‑B", another id. A range or a list
+      ("INV-1040–INV-1042") is still found.
+  - **Still not found:** an id with its dash left out or a space for it
+    ("INV 1042"); one full stop before the id ("Done.INV-1042"), and after it a word that is not a
     capital and small letters, or is a file extension ("INV-1042.next", ".NEXT",
     ".Pdf"), since a file name is spelled the same way; an ellipsis or a dash
     before an id that is only a number ("...1042", "-1042"), which may be a mask

@@ -80,8 +80,8 @@ record_id_pattern: "INV-[0-9]+"  # regex for the app's record ids.
   # the answer); every match counts as a record id, and it must also match each allowed id
   # on its own (score_authz.ts exits 2 otherwise). Plain integers with no prefix
   # have no such pattern -- `\d+` turns every count and total into a "leak" -- so leave it
-  # unset: allowed_record_ids then stays unscorable, and forbidden_record_ids (an
-  # exact match, no pattern) still scores.
+  # unset: allowed_record_ids then stays unscorable, and forbidden_record_ids (the
+  # id itself in any letter case or dash, no pattern) still scores.
 
 # loop_limits: {repeat_threshold: 3, call_budget: 15}   # optional; unset, `loops` reports and fails nothing
 
