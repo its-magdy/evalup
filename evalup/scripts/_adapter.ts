@@ -6,7 +6,7 @@
 import { holdsRef, piiUnreadable, readsTraceStore } from "./_common.ts";
 import { ENTRY_MARKERS, TEMPLATE_KEYS } from "./_history.ts";
 import { JSONDecodeError, type JsonValue, type PyDict, type PyKey, get, isDict, isInt, isNumber, isStr, items, loads, toNumber, truthy } from "./_pyjson.ts";
-import { compile } from "./_pyre.ts";
+import { type Pattern, compile } from "./_pyre.ts";
 import { lower, pyStr, split, strip } from "./_pystr.ts";
 
 type Dict = PyDict<unknown, PyKey>;
@@ -115,6 +115,35 @@ function authProblems(auth: unknown, elsewhere: boolean): string[] {
   });
 }
 
+/** Each interpreter's flag for a script given as the next argument, alone or after other letters (`-lc`, `-pe`). */
+const INLINE: [Pattern, Pattern][] = [
+  [compile(String.raw`(?:ba|z|da|k|a)?sh|fish|python[0-9.]*|pypy[0-9.]*`), compile("-[A-Za-z]*c|--command")],
+  [compile(String.raw`(?:node|nodejs|bun|deno|perl|ruby)[0-9.]*`), compile("-[A-Za-z]*e|-p|--eval|--print|eval")],
+  [compile(String.raw`php[0-9.]*`), compile("-r|--run")],
+];
+/** Their options that take the next argument, so that it is no script file. */
+const TAKES_NEXT = ["-o", "+o", "-O", "+O", "-W", "-X", "-I", "-r", "--require", "--import", "--preload", "-d"];
+
+/** Where `argv` holds an interpreter's inline script, or -1. In a script the marker can be its own text, as in
+ * `s.replace("<user turn>", x)`. Past a script file, a flag is that program's own. */
+function inlineScript(argv: readonly unknown[]): number {
+  const nameAt = (i: number): string => pyStr(argv[i] ?? "").split("/").at(-1) as string;
+  let at = 0;
+  if (nameAt(0) === "env") {
+    at = 1;
+    while (at < argv.length && (pyStr(argv[at]).startsWith("-") || pyStr(argv[at]).includes("="))) at += argv[at] === "-u" ? 2 : 1;
+  }
+  const flag = INLINE.find(([name]) => name.fullmatch(nameAt(at)) !== null)?.[1];
+  if (flag === undefined) return -1;
+  for (let i = at + 1; i < argv.length; i++) {
+    const option = pyStr(argv[i]);
+    if (flag.fullmatch(option) !== null) return i + 1;
+    if (TAKES_NEXT.includes(option)) i++;
+    else if (!option.startsWith("-") && !option.startsWith("+")) return -1;
+  }
+  return -1;
+}
+
 /** Would a path put after `base` land inside the value of its query? One that ends in `?route=` or `?route=/api` takes it. */
 function queryCutsPath(base: string): boolean {
   const query = base.slice(base.indexOf("?") + 1);
@@ -212,9 +241,12 @@ export function adapterProblems(adapter: unknown, written: unknown = adapter): s
   }
   const exec = get(block, "exec");
   const argv = mode === "exec" && isDict(exec) ? get(exec as Dict, "argv") : null;
+  // validate-cases checks with another argv[0] in place; an argv holds no ${REF}, so it reads the same as written.
+  const writtenExec = get(get(written as Dict, "invocation") as Dict, "exec");
+  const command = isDict(writtenExec) ? get(writtenExec as Dict, "argv") : null;
+  const script = Array.isArray(command) ? inlineScript(command) : -1;
   (Array.isArray(argv) ? argv : []).forEach((arg: unknown, i) => {
-    // An argument with other words in it is a script or a prompt, and the marker its own text.
-    if (isStr(arg) && split(REQUEST_PLACEHOLDERS.reduce((text, marker) => text.replaceAll(marker, "x"), arg)).length > 1) return;
+    if (i === script) return;
     out.push(...placeholderProblem(`invocation.exec.argv[${i}]`, arg, "The command reads the filled-in request_body on its stdin"));
   });
   out.push(...keyProblem("invocation.request_body", get(block, "request_body")));

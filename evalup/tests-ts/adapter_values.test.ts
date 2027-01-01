@@ -77,6 +77,10 @@ const REFUSED: [string, () => Dict, string][] = [
   ["the base URL beside a ${REF}", () => adapterOf({ base_url: "${BASE}/<case id>" }), PLACEHOLDER("base_url", "<case id>")],
   ["a key of the body", () => adapterOf({ request_body: '{"message": "<user turn>", "a": [{"<uuid>": 1}]}' }), PLACEHOLDER("request_body has a key that", "<uuid>")],
   ["a command's argument", () => adapterOf(exec(["/usr/bin/true", "--id=<request id>"])), PLACEHOLDER("exec.argv[1]", "<request id>")],
+  ["a command's header argument", () => adapterOf(exec(["/usr/bin/true", "-H", "X-Session: <session>"])), PLACEHOLDER("exec.argv[2]", "<session>")],
+  ["a command's prompt argument", () => adapterOf(exec(["/usr/bin/true", "-p", "Answer this: <user turn>"])), PLACEHOLDER("exec.argv[2]", "<user turn>")],
+  ["an argument after an inline script", () => adapterOf(exec(["/bin/sh", "-c", "cat", "sh", "id <uuid>"])), PLACEHOLDER("exec.argv[4]", "<uuid>")],
+  ["a script file's own -c", () => adapterOf(exec(["/bin/sh", "x.sh", "-c", "id <uuid>"])), PLACEHOLDER("exec.argv[3]", "<uuid>")],
   ["a history entry", () => adapterOf(withHistory({ user: '{"id": "<uuid>", "content": "<text>"}' })), PLACEHOLDER("history.user", "<uuid>")],
   ["another entry's placeholder in a history entry", () => adapterOf(withHistory({ user: '{"id": "<call id>", "content": "<text>"}' })), PLACEHOLDER("history.user", "<call id>")],
   ["a key of a history entry", () => adapterOf(withHistory({ user: '{"<message id>": 1, "content": "<text>"}' })), PLACEHOLDER("history.user has a key that", "<message id>")],
@@ -248,6 +252,9 @@ describe("what stays allowed", () => {
     ["a quoted status beside one that is met", () => adapterOf({ health_check: { path: "/me", expect_status: [200, "204"] } })],
     ["a status with no route", () => adapterOf({ route_from_status: { "200": "answer", "500": null } })],
     ["an embedded trace id nothing reads", () => adapterOf({ response_body: '{"message": "<answer>", "t": "x-<trace id>"}' })],
+    ["a command's argument in angle brackets", () => adapterOf(exec(["/bin/sh", "-c", "cat >/dev/null; printf '{\"message\": \"%s\"}' \"$1\"", "sh", "<b>"]))],
+    ["a script behind env and an option with a value", () => adapterOf(exec(["/usr/bin/env", "A=1", "bash", "-o", "pipefail", "-ec", "cat >/dev/null; echo '{\"message\": \"<session> x\"}'"]))],
+    ["a JavaScript script that holds a placeholder's text", () => adapterOf(exec([process.execPath, "-e", 'console.log(JSON.stringify({ message: "a <user turn> b".replace("<user turn>", "x") }))']))],
     ["a command whose script holds a placeholder's text", () => adapterOf(exec(["/bin/sh", "-c", "cat >/dev/null; echo '{\"message\": \"<session> x\"}'"]))],
   ] as [string, () => Dict][]) {
     test(name, async () => {

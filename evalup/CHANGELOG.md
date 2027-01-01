@@ -876,8 +876,8 @@ says when a release bumps it.
   with such an adapter cannot be resumed: fix it and start a new one.
   - **A request placeholder where nothing is filled in** (`<uuid>`, `<session>`
     and the rest): in `headers`, `auth`, an `identity_map` header name, the
-    method of `endpoint` or `health_check`, a one-word `exec.argv` argument (one
-    with other words is a script, passed on), a key of `request_body`, a Jaeger `traces.location`, and a `conversation.history`
+    method of `endpoint` or `health_check`, an `exec.argv` argument (an inline
+    script, as after `sh -c`, is passed on), a key of `request_body`, a Jaeger `traces.location`, and a `conversation.history`
     template, which takes its own placeholders only. The app got the text.
     Placeholders in `request_body`'s values are filled in as before, and other
     text in angle brackets is sent as before.
