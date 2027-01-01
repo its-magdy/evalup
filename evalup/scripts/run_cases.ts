@@ -7518,9 +7518,9 @@ export async function main(argv: string[]): Promise<number> {
     metavar: "PATH",
     help: "a previous run's verdicts_for_stats.jsonl; pairs it against this run's with evalup stats and writes " +
       "comparison.json. Must sit beside its own manifest.yaml, and refused up front when the scoring version or " +
-      "k differ, or when exactly one side is a holdout run. Two holdout runs of the same sealed cases are " +
-      "paired whole, at any dataset_version. Otherwise, with another dataset_version only the cases unchanged since " +
-      "are paired and the rest are listed; refused when there is none, or on a holdout run",
+      "k differ, or when exactly one side is a holdout run. Two holdout runs are paired only when they ran " +
+      "the same sealed cases, then whole, at any dataset_version. Between other runs at another dataset_version only " +
+      "the cases unchanged since are paired and the rest are listed; refused when there is none",
   });
   ap.addArgument("--probe", {
     action: "store_true",

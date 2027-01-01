@@ -356,7 +356,7 @@ Run them anyway: CI checks only what a PR has pushed.
   byte-identical — that would invalidate every user's baseline for nothing.
   Say the bump in CHANGELOG.
 - **Across two `dataset_version`s only unchanged cases compare** (#372,
-  `_unchanged.ts`; two holdout runs of one seal compare whole):
+  `_unchanged.ts`; `run-cases` pairs two holdout runs of one seal whole):
   the same `content_sha256`, and the same settings that score them. A new `scoring` key owes a line in `LAYERS_OF_SCORING`; without one it
   is taken to change every case, which is safe and compares nothing. A new
   adapter key that decides what is read off a reply owes one in
