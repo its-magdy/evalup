@@ -49,7 +49,7 @@ export function at(d: unknown, ...path: (string | number)[]): JsonValue {
 /** The CLI `name` (scripts/<name>.ts) run as a subprocess, as Python's tests start it. */
 export function runCli(name: string, argv: string[]): { code: number; stdout: string; stderr: string } {
   const p = Bun.spawnSync([...scriptArgv(join(SCRIPTS, `${name}.ts`)), ...argv], { stdout: "pipe", stderr: "pipe" });
-  return { code: p.exitCode, stdout: p.stdout.toString(), stderr: p.stderr.toString() };
+  return { code: p.exitCode ?? -1, stdout: p.stdout.toString(), stderr: p.stderr.toString() };
 }
 
 /** A CLI's main(argv) run in-process, as Python's tests call module.main() under redirect_stdout: its return
