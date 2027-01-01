@@ -2575,12 +2575,7 @@ export class Runner {
     const invocation = get(this.adapter, "invocation", emptyDict()) as Dict;
     this.identityMap = or(aget(invocation, "identity_map"), emptyDict());
 
-    const broken = headerEnvNames(adapter).filter((name) => PROBE_CONTROL_RE.search(process.env[name] ?? "") !== null);
-    if (broken.length > 0) {
-      preflightFail("env var(s) holding a control character (CR, LF, tab ...), which no header or URL may carry: " +
-        broken.join(", "));
-    }
-
+    this.checkHeaderVariables(adapter);
     const mode = aget(invocation, "mode");
     if (pyEq(mode, "http")) this.prepareHttp(invocation);
     else if (pyEq(mode, "exec")) this.prepareExec(invocation);
@@ -2596,6 +2591,14 @@ export class Runner {
     this.prepareConversation(invocation, mode);
     this.recordRequest(invocation, mode);
     this.checkTraces();
+  }
+
+  checkHeaderVariables(adapter: Dict): void {
+    const broken = headerEnvNames(adapter).filter((name) => PROBE_CONTROL_RE.search(process.env[name] ?? "") !== null);
+    if (broken.length > 0) {
+      preflightFail("env var(s) holding a control character (CR, LF, tab ...), which no header or URL may carry: " +
+        broken.join(", "));
+    }
   }
 
   /** The run directory, its manifest and a first results.json. */

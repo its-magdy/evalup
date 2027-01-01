@@ -59,7 +59,7 @@ function templateTexts(text: unknown): { keys: string[]; values: string[] } | nu
 }
 
 /** The placeholders in a JSON template's keys: only its values are filled in. */
-export function keyProblem(field: string, text: unknown, markers?: readonly string[]): string[] {
+function keyProblem(field: string, text: unknown, markers?: readonly string[]): string[] {
   return placeholderProblem(`${field} has a key that`, templateTexts(text)?.keys.join("\n"),
     "Write the key itself: only a value is filled in", markers);
 }

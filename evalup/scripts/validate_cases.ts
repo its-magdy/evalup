@@ -11,7 +11,7 @@
 //     twin) matches nothing itself: score_answer.checkReply does.
 import { readFileSync } from "node:fs";
 
-import { AUTH_TYPES, keyProblem } from "./_adapter.ts";
+import { AUTH_TYPES } from "./_adapter.ts";
 import { ArgumentParser } from "./_argparse.ts";
 import {
   isMain,
@@ -21,6 +21,7 @@ import {
   DEFAULT_MAX_WAIT_S,
   DEFAULT_QUIESCENCE_MS,
   ENV_REF_RE,
+  holdsRef,
   HARNESS_VERSION,
   MATRIX_KEY_OF_LAYER,
   ORDER_MODES,
@@ -90,7 +91,7 @@ import { PROTOCOLS } from "./_sse.ts";
 import { literalSecrets } from "./_secrets.ts";
 import { plainSpans } from "./_match.ts";
 import {
-  CONVERSATION_MEMORY, CONVERSATION_STYLES, type Dict as RunnerDict, EXECUTION_DEFAULTS, KNOWN_TRACE_SOURCES, type ResolvedEnv, Runner, RunnerExit,
+  CONVERSATION_MEMORY, CONVERSATION_STYLES, EXECUTION_DEFAULTS, KNOWN_TRACE_SOURCES, type ResolvedEnv, Runner, RunnerExit,
   validateAdapterBlock,
 } from "./run_cases.ts";
 import { checkReply, isRegexEntry } from "./score_answer.ts";
@@ -1875,7 +1876,7 @@ const has = (block: Dict, key: string): boolean => get(block, key) !== null;
 
 // A setting that holds a ${REF} is never judged by how its text and the variable's could combine: a false report is worse
 // than silence, since the run refuses a bad value before it sends. It is given a value the run takes, which keeps its text
-// where that alone can be wrong: a #, a query, a request placeholder.
+// where that is wrong whatever the variable holds: a # in base_url, a request placeholder outside request_body.
 
 const standIn = (text: string): string => ENV_REF_RE.sub("x", text);
 
@@ -1931,7 +1932,8 @@ function withStandIns(adapter: Dict): Dict {
   };
   const invocation = mapping(get(adapter, "invocation"));
   const conversation = mapping(get(invocation, "conversation"));
-  const inUrl = (text: string): string => `http://h/${ENV_REF_RE.sub("/", text)}`;
+  // A variable can hold the start of a query, which makes the rest of it right.
+  const inUrl = (text: string): string => `http://h/${ENV_REF_RE.sub("/", text).replaceAll("?", "/")}`;
   put(["invocation", "base_url"], inUrl);
   put(["invocation", "endpoint"], (text) => `POST /${standIn(text)}`);
   put(["invocation", "health_check", "method"], () => "GET");
@@ -1939,14 +1941,11 @@ function withStandIns(adapter: Dict): Dict {
   for (const key of keys(mapping(get(invocation, "identity_map")))) put(["invocation", "identity_map", key], () => "x");
   put(["invocation", "max_concurrency"], () => "1");
   put(["data", "may_contain_pii"], () => "true");
-  // A variable can bring any placeholder the other settings need, so they are all there; a key's is read as written.
-  const marks = `["<user turn>", "<uuid>", "<session>"${has(conversation, "history") ? ', "<history>"' : ""}]`;
-  put(["invocation", "request_body"], (text) => {
-    const written = ENV_REF_RE.sub("0", text);
-    return keyProblem("", written).length > 0 ? written : marks;
-  });
+  // A variable can bring any placeholder the other settings need, and close a key's text or a value's, so nothing in this
+  // one is judged.
+  put(["invocation", "request_body"], () => `["<user turn>", "<uuid>", "<session>"${has(conversation, "history") ? ', "<history>"' : ""}]`);
   put(["invocation", "response_body"], () => '["<answer>", "<trace id>"]');
-  if (pyEq(get(mapping(get(adapter, "traces")), "source"), "jaeger")) put(["traces", "location"], inUrl);
+  if (pyEq(get(mapping(get(adapter, "traces")), "source"), "jaeger")) put(["traces", "location"], (text) => inUrl(text).replaceAll("#", "/"));
   const exec = mapping(get(mapping(get(out, "invocation")), "exec"));
   const argv = get(exec, "argv");
   if (Array.isArray(argv) && argv.length > 0) exec.set("argv", [process.execPath, ...argv.slice(1)]);
@@ -1954,35 +1953,39 @@ function withStandIns(adapter: Dict): Dict {
   return out;
 }
 
-/** What the runner's pre-flight decides with nothing sent, on stand-ins and with no approval asked. A message still quotes the
- * adapter's own text (Runner.written). */
+/** What the runner's pre-flight decides with nothing sent, on `reading` and with no approval asked. What the runner reads
+ * before it fills a ${REF} in stays as written, and so does a message (Runner.written). */
 class AdapterCheck extends Runner {
-  override resolve(adapter: RunnerDict): ResolvedEnv {
-    return { adapter: withStandIns(adapter), secretPaths: new Set(), authValues: new PyDict(), sentRefs: new PyDict(), deferred: [] };
+  reading: Dict = new PyDict();
+
+  override resolve(): ResolvedEnv {
+    return { adapter: withStandIns(this.reading), secretPaths: new Set(), authValues: new PyDict(), sentRefs: new PyDict(), deferred: [] };
   }
 
   override askFirst(): void {}
+
+  override checkHeaderVariables(): void {} // this machine's variables are not the run's
 }
 
 /** Why the runner refuses this adapter whatever the run's environment holds, or null. What turns on a variable's value,
  * a file or a command is not known here, and the run still checks it. */
-function adapterRefusal(adapter: Dict): string | null {
-  const readings = everyReading(adapter);
-  const first = refusalOf(readings[0] as Dict);
-  return first !== null && readings.slice(1).every((reading) => refusalOf(reading) !== null) ? first : null;
+export function adapterRefusal(adapter: Dict): string | null {
+  const refusals = everyReading(adapter).map((reading) => refusalOf(adapter, reading));
+  return refusals.includes(null) ? null : refusals.find((why) => why !== "") ?? null;
 }
 
-/** adapterRefusal, of one reading. */
-function refusalOf(adapter: Dict): string | null {
+/** adapterRefusal, of one reading; "" where the runner would end in an internal error. */
+function refusalOf(adapter: Dict, reading: Dict): string | null {
   const plan = new PyDict<JsonValue>([["adapter", adapter], ["k", 1], ["execution", EXECUTION_DEFAULTS()], ["cases", []],
     ["paths", new PyDict<JsonValue>([["state_dir", "/"]])]]);
   try {
     validateAdapterBlock(plan);
-    new AdapterCheck(plan, "", false, true).prepare();
+    const check = new AdapterCheck(plan, "", false, true);
+    check.reading = reading;
+    check.prepare();
     return null;
   } catch (e) {
-    if (e instanceof RunnerExit) return e.message;
-    throw e;
+    return e instanceof RunnerExit ? e.message : "";
   }
 }
 
@@ -2006,7 +2009,8 @@ export function checkAdapter(rep: Report, cases: readonly Dict[], records: reado
   }
   checkTraceWait(rep, adapter);
   const statusOnly =
-    isDict(statusMap) && truthy(statusMap) && !isNonemptyStr(get(invocation, "route_from_response")) && traceless;
+    isDict(statusMap) && truthy(statusMap) && !isNonemptyStr(get(invocation, "route_from_response")) && traceless &&
+    !holdsRef(statusMap) && !holdsRef(traces); // what a ${REF} there gives the run is not known here
   // The runner reads only string map values, after NFC.
   const observable = new Set<string>(
     statusOnly

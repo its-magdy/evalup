@@ -902,9 +902,10 @@ says when a release bumps it.
 - **`validate-cases --adapter` reports what every run would refuse**
   (`adapter_refused`, an error). It said nothing about a bad `timeout_s`, an
   unknown `mode`, a missing `endpoint` and most other settings. It runs the
-  runner's own check, so the two agree. What turns on a `${NAME}`'s value, a
-  file or a command is left to the run; a `${NAME}` in one setting, `mode`
-  included, does not hide another. An adapter with no usable `invocation`
+  runner's own check, so the two agree. A setting that holds a `${NAME}` is
+  reported only when no value could make it right, and never for anything in
+  `request_body`; the rest, like a file or a command, is left to the run. A
+  `${NAME}` in one setting, `mode` included, does not hide another. An adapter with no usable `invocation`
   is an error now, so a check in CI can start to fail.
 - **A short login value no longer changes other text**, such as the host of a
   recorded redirect or the probe report's own keys. It is hidden where it
