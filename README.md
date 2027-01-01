@@ -214,6 +214,15 @@ It proposes one change at a time and keeps it only if, on the sealed holdout,
 the posterior probability that it is better is at least 0.95 and it changed
 more cases than re-running the unchanged app does. You approve every kept edit.
 
+Edited something yourself? Run the suite before and after, then ask:
+
+```bash
+bin/evalup compare your-app/.evalup/reports/<run after> your-app/.evalup/reports/<run before>
+```
+
+It lists the cases fixed, broken and unchanged, with both answers, and says
+when the two runs are too few or too different to conclude anything.
+
 ### In CI, without Claude
 
 [`evalup/ci/github-actions.yml`](evalup/ci/github-actions.yml) is a workflow
@@ -267,7 +276,7 @@ diffs, and a stated Bayesian keep rule over a measured noise floor.
 
 | Path | Contents |
 |---|---|
-| `evalup/` | The plugin: 7 skills, 4 agents, 33 CLI scripts, specs in `docs/`, the worked example in `examples/quickstart/` |
+| `evalup/` | The plugin: 7 skills, 4 agents, 34 CLI scripts, specs in `docs/`, the worked example in `examples/quickstart/` |
 | `evalup/evals/` | `claude plugin eval` cases |
 | `assets/` | The recording above, kept out of the plugin so an install does not carry it |
 | `.claude-plugin/marketplace.json` | The marketplace that `claude plugin marketplace add` reads |

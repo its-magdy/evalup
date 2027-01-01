@@ -96,10 +96,17 @@ server were ported to TypeScript on 2026-12-20 (`examples/faultdesk/faultdesk.ts
 `pyproject.toml` is a sibling, and when both exist **`ruff.toml` wins and a
 `[tool.ruff]` table in `pyproject.toml` is ignored silently.**
 
-There are **33** CLIs in `scripts/` (every `.ts` not underscore-prefixed,
+There are **34** CLIs in `scripts/` (every `.ts` not underscore-prefixed,
 besides `evalup.ts`, the dispatcher) and each must answer `--help` with rc=0
-*and* non-empty output; `evalup.ts` lists them in a static table, and
-`tests-ts/bin.test.ts` diffs the table against the directory.
+*and* non-empty output; `evalup.ts` lists them in two static tables, the
+commands a person runs and the ones the skills call, each with the line
+`evalup --help` prints, and `tests-ts/bin.test.ts` diffs them against the
+directory. A new one also moves the count in CI's `cli-help` job.
+
+`compare.ts` (#317) has no rule of its own: what makes two runs comparable, a
+case the same question and a failure a regression is `gate.ts`'s, and what
+may be concluded is `stats.ts`'s. Change those there, and
+`tests-ts/compare.test.ts` holds the three to one answer.
 
 ## The runtime, and why it looks like this
 
