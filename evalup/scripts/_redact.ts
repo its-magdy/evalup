@@ -15,7 +15,8 @@ const URL_TEXT = String.raw`[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>\\]+`;
 // No letter or digit beside it.
 const [OPEN, CLOSE] = [String.raw`(?<![^\W_])`, String.raw`(?![^\W_])`];
 // A number in a dotted one (an address, a version) is a part of it. A full stop after a number ends a sentence.
-const aloneIn = (value: string): string => (/^[0-9.]+$/.test(value) ? String.raw`(?<![0-9]\.)${escape(value)}(?!\.[0-9])` : escape(value));
+const DOTTED_RE = compile("[0-9.]+");
+const aloneIn = (value: string): string => (DOTTED_RE.fullmatch(value) !== null ? String.raw`(?<![0-9]\.)${escape(value)}(?!\.[0-9])` : escape(value));
 const URL_RE = compile(String.raw`([A-Za-z][A-Za-z0-9+.-]*://)([^/?#]*)([\s\S]*)`);
 const PIECE_RE = compile("[^/?#&=;]+");
 
