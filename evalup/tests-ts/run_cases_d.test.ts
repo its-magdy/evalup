@@ -1265,6 +1265,34 @@ describe("TestBaselineComparison", () => {
     assertIn("2 scored another way now: invocation.response_body", gated.stdout);
   });
 
+  test("a tolerance loosened on what every_turn expects makes the conversation a changed case, here and in the gate (#372)", async () => {
+    sw.set(healthOnly(() => [200, pd({ message: "ok", result: 2 }), {}]));
+    const talk = makeCase("c-talk", { input: { turns: [{ user: "a" }, { user: "b" }] }, every_turn: { result: { scalar: 1 } } });
+    const adapter = makeAdapter(fx.app.baseUrl, { invocation: { result_from_response: "result", conversation: { style: "client-id" } } });
+    const at = (tolerance: number): Record<string, unknown> => ({ mode: "regression", selecting_split: "full", adapter,
+      capability_matrix: { answer_quality: { enabled: true }, execution: { enabled: true } }, scoring: { float_tolerance: tolerance } });
+    const suite = [makeCase("c-0001"), talk];
+    const base = await runAt("regression-20260907T120000Z", 1, suite, [], at(0));
+    const now = await runAt("regression-20260908T120000Z", 2, suite, ["--baseline-verdicts", base.verdicts], at(2));
+    assertEqual(now.rc, 0, now.stderr);
+    const comparison = loads(readFileSync(join(now.dir, "comparison.json"), "utf8"));
+    // It failed there and passes now: paired, it would read as a fix.
+    assertEqual([getIn(comparison, "n"), getIn(comparison, "fixed_by_candidate")], [1, 0]);
+    assertEqual(getIn(comparison, "across_versions", "changed"),
+      [pd({ case_id: "c-talk", verdict: "pass", why: "scored another way now: scoring.float_tolerance" })]);
+    const gated = await run([...cli(join(SCRIPTS, "gate.ts")), now.dir, "--baseline", base.dir]);
+    assertIn("c-talk (pass; scored another way now: scoring.float_tolerance)", gated.stdout);
+  });
+
+  test("a loop limit loosened where no run reads a trace decides nothing, here and in the gate (#372)", async () => {
+    const at = (budget: number): Record<string, unknown> => ({ mode: "regression", selecting_split: "full", scoring: { call_budget: budget } });
+    const base = await runAt("regression-20260907T120000Z", 1, [makeCase("c-0001")], [], at(3));
+    const now = await runAt("regression-20260908T120000Z", 2, [makeCase("c-0001")], ["--baseline-verdicts", base.verdicts], at(9));
+    assertEqual(now.rc, 0, now.stderr + dumps(now.payload));
+    const gated = await run([...cli(join(SCRIPTS, "gate.ts")), now.dir, "--baseline", base.dir]);
+    assertIn("only the cases unchanged since are compared: 1 of them", gated.stdout);
+  });
+
   test("a baseline that does not say how it read the replies is refused across versions only (#372)", async () => {
     const hashed = { cases: [{ id: "c-0001", content_sha256: contentSha256Of(makeCase("c-0001")) }] };
     const baseline = aBaseline({ manifest: hashed });

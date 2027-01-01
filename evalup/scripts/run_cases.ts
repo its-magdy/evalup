@@ -6649,13 +6649,17 @@ function pairedAcross(plan: Dict, baseline: Dict, path: string): [Pairing, null]
   }
   const verdicts = new Map(rows.filter((row): row is Dict => isDict(row) && isStr(get(row, "case_id")))
     .map((row) => [get(row, "case_id") as string, get(row, "verdict") as string]));
+  const traces = plannedTraces(sub(plan, "adapter"));
+  // Loops are scored off a trace, so with none in either run a loop limit decided nothing.
+  const traced = [traces, get(baseline, "traces")].some((t) => isDict(t) && get(t, "collected") === true);
   const cases = new Map((sub(plan, "cases") as Dict[]).map((case_) => {
-    const turns = aget(orDict(get(case_, "input")), "turns");
-    const layers = [case_, ...(isList(turns) ? turns.filter((t) => isDict(t)) as Dict[] : [])].flatMap((c) => applicableLayers(c, true));
+    // A conversation is scored turn by turn, each on its own expect with every_turn laid over it.
+    const turns = conversationTurns(case_)?.map(([, expect]) => new PyDict<JsonValue>([["expect", expect]]));
+    const layers = (turns ?? [case_]).flatMap((c) => applicableLayers(c, traced));
     return [sub(case_, "id") as string, { hash: contentSha256Of(case_), layers }];
   }));
   const settings = new PyDict<unknown>([["scoring", sub(plan, "scoring")], ["capability_matrix", sub(plan, "capability_matrix")],
-    ["traces", plannedTraces(sub(plan, "adapter"))], ["reply_reading_sha256", replyReading(sub(plan, "adapter"))]]);
+    ["traces", traces], ["reply_reading_sha256", replyReading(sub(plan, "adapter"))]]);
   const pairing = pairAcross(baseline, { settings, extra: get(plan, "manifest_extra"), cases }, verdicts);
   if (pairing.unchanged.size === 0) {
     const whys = [...new Set(pairing.changed.values())];
