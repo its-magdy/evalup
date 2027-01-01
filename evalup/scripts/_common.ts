@@ -951,50 +951,30 @@ const EXTENSIONS =
 const NEXT_SENTENCE =
   String.raw`(?!(?:${EXTENSIONS})\b)[A-Z\u00c0-\u00de\u0391-\u03a9\u0400-\u042f][^\W\d_A-Z]+(?!\w|\._*[a-z0-9])|I(?=[ '\u2019])`;
 
-// Every character that is read as a dash, for an id looked for whatever its dash; HYPHENS joins words as "-" does.
-const DASHES = String.raw`\-\u2010-\u2015\u2212\ufe58\ufe63\uff0d`;
-const HYPHENS = String.raw`\u2010\u2011\ufe63\uff0d`;
-const DASH_RE = compile(`[${DASHES}]`);
-const ANY_DASH = new RegExp(`[${DASHES}]`, "g");
-const ID_OR_DIGIT = String.raw`[^\W_]`;
+// Every character that is read as a dash, for an id looked for whatever its dash.
+const DASHES = [..."-\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"];
+
 // Where Markdown's italics can end, and where the line does.
 const EMPHASIS_END = compile(String.raw`_(?!\w)|\n`);
 
 /** `text` in one letter case with every dash as "-": whether an id can be in a text at all, before the pattern runs. */
 export function folded(text: string): string {
-  return text.toUpperCase().replace(ANY_DASH, "-");
+  return DASHES.reduce((t, dash) => t.replaceAll(dash, "-"), text.toUpperCase());
 }
 
-/** A pattern for `text` in either letter case and with any dash where it has one. `capture`: its first dash is group 1. */
+/** A pattern for `text` in either letter case and with any dash where it has one. `capture`: group 1 is its first dash
+ * when that is not the one `text` has, and is unset otherwise. */
 function eitherCase(text: string, capture: boolean): string {
   let open = capture;
+  const oneOf = (chars: string[]): string => `[${chars.map((c) => reEscape(c)).join("")}]`;
   return [...text].map((c) => {
-    if (DASH_RE.search(c)) {
-      const dash = open ? `([${DASHES}])` : `[${DASHES}]`;
+    if (DASHES.includes(c)) {
+      const dash = open ? `(?:${reEscape(c)}|(${oneOf(DASHES.filter((d) => d !== c))}))` : oneOf(DASHES);
       open = false;
       return dash;
     }
     const spellings = [...new Set([c, c.toLowerCase(), c.toUpperCase()])].filter((x) => [...x].length === 1);
-    return spellings.length > 1 ? `[${spellings.join("")}]` : reEscape(c);
-  }).join("");
-}
-
-/** What keeps a needle of another dash from standing alone (`foundIn`'s `anyCase`): "INV-1042\u2011B" is another id, as
- * "INV-1042-B" is. A true hyphen joins, and so does the dash the needle itself is written with. Not joined are two ids or
- * numbers, a range ("INV-1040\u2013INV-1042"), and a word after a dash that is punctuation. Goes after the needle. */
-function joinedByDash(text: string, plain: string, before: string, after: string): string {
-  const shape = [...text].map((c) => DASH_RE.search(c) ? `[${DASHES}]` : /[\p{L}\p{N}]/u.test(c) ? ID_OR_DIGIT : reEscape(c)).join("");
-  const digits = /[0-9]*$/.exec(text)?.[0].length ?? 0;
-  const range = String.raw`[A-Za-z]{1,8}[_${DASHES}]\d|${shape}(?!\w)` + (digits > 0 ? String.raw`|\d{${digits}}` : "");
-  // A word joined by a hyphen ("INV-1042\u2011related") was found before this option and still is; in an id written with
-  // that hyphen it was not, and there only another dash is punctuation.
-  const marks: [string, string][] = [[`[${HYPHENS}]`, ""]];
-  if ([...text].some((c) => DASH_RE.search(c))) marks.push([String.raw`(?:\1)`, `[^${HYPHENS}]`]);
-  return marks.map(([mark, only]) => {
-    const wordBefore = only === "" ? `(?<=[a-z]{3}${mark}${plain})` : `(?<=[a-z]{3}${only}${plain})`;
-    const wordAfter = only === "" ? "[a-z]{3}" : `(?<=${only})[a-z]{3}`;
-    return `(?!${mark}(?!${range}|${wordAfter})_*${after})` +
-      `(?:(?<!${before}${mark}${plain})|(?<=\\d${mark}${plain})|(?<=${shape}${mark}${plain})|${wordBefore})`;
+    return spellings.length > 1 ? oneOf(spellings) : reEscape(c);
   }).join("");
 }
 
@@ -1003,7 +983,8 @@ function joinedByDash(text: string, plain: string, before: string, after: string
  * or Markdown puts there: "INV-1042.", "INV-1042.Next", "_INV-1042_", "INV-1042- ", "INV-1042--which". An ellipsis or a
  * dash may stand before a needle with a letter in it; before a bare number they can be a mask or a minus sign. One full
  * stop before it ("Done.INV-1042") is left alone: "backup.INV-1042" is spelled the same way. `anyCase`: in either letter
- * case, and with any dash character for its "-". */
+ * case, and with any dash character for its "-". Written with another dash, it is inside a longer id when that same dash
+ * goes on to a letter or digit, as "INV-1042-B" is; written with its own, every other dash beside it is punctuation. */
 export function foundIn(needle: string, haystacks: Iterable<string>, anyCase = false): boolean {
   const text = nfc(needle);
   const chars = [...text];
@@ -1018,8 +999,8 @@ export function foundIn(needle: string, haystacks: Iterable<string>, anyCase = f
   const longer = String.raw`_*(?:-_*)?(?:\.(?!${NEXT_SENTENCE})_*)?${after}|--[\w\-]{0,255}\.[a-z0-9]`;
   // The needle comes first, so that a long text is checked only where the needle stands in it.
   const plain = anyCase ? eitherCase(text, false) : reEscape(text);
-  const needleRe = (anyCase ? eitherCase(text, true) : plain) + `(?!${longer})` +
-    (anyCase ? joinedByDash(text, plain, before, after) : "");
+  const sameDash = anyCase && chars.some((c) => DASHES.includes(c)) ? `(?!(?:\\1)_*${after})(?<!${before}(?:\\1)${plain})` : "";
+  const needleRe = (anyCase ? eitherCase(text, true) : plain) + `(?!${longer})${sameDash}`;
   const re = compile(`${needleRe}(?<=(?:${left.join("|")})${plain})`);
   // Markdown's underscores come in pairs; "_INV-1042" with none to close it on its line is another name.
   const italic = compile(`${needleRe}(?<=(?:${["_", "__", "___"].map(starts).join("|")})${plain})`);

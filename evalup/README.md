@@ -70,8 +70,9 @@ evals-skills is in the [repository README](../README.md#neighbours).
   `/evalup:discover` records what you declared — it installs nothing.
   Without traces, answer checks still score on the reply's text, and
   routing does when the reply names the route
-  (`invocation.route_from_response` or `route_from_status`); the tool-use,
-  trajectory and cost layers need them.
+  (`invocation.route_from_response` or `route_from_status`); a forbidden
+  record id in the reply still fails a case. The tool-use, trajectory and
+  cost layers, and the rest of authorization, need them.
 
 No existing tests and no judge API key are needed. Judging and judge
 calibration use Claude Code subagents. After a run, a case that pins a rubric
@@ -94,8 +95,7 @@ hashes, same verdicts and exit codes. Since 0.5.0 nothing it runs is
 Python. 0.6.0 moves `scoring_version` to 3 (a trace evalup cannot read no
 longer passes a case, and more never-live cases are skipped), and the release
 after it to 4 (a forbidden record id is found in more written forms, and in an
-answer with no trace, a trace
-whose tool calls are all in another convention no longer passes a case, and
+answer with no trace; a trace whose tool calls are all in another convention no longer passes a case, and
 how a reply is read and how answers, amounts and arguments are compared
 changed), so a
 baseline from an earlier release no longer compares, whatever the app: run `regression` again and pin it with

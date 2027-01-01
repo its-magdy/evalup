@@ -137,8 +137,8 @@ change) and "Distributed tracing concepts" (inbound header adoption).
 
 ## 4. What this does not change
 
-Trace-less scoring stays honest as it is: routing and answer checks score,
-the trace-dependent layers report `unscorable` with the `blocked_by` reason
+Trace-less scoring stays honest as it is: routing and answer checks score, a
+forbidden record id in the answer fails `authz`, the trace-dependent layers report `unscorable` with the `blocked_by` reason
 copied from the capability matrix, and
 `score_cost.ts` reports a trace-less run as `status: "unpriced"` with the reason. None of the above makes a
 number mean something different; it only makes more runs have the number.

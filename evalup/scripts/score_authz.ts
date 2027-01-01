@@ -223,7 +223,7 @@ export function main(argv: string[]): number {
   ap.addArgument("trajectory", { help: "normalized trajectory JSON" });
   ap.addArgument("expect", { help: "case 'expect' object JSON" });
   ap.addArgument("--answer", {
-    help: "path to the final answer text file " + "(secondary evidence only, never the " + "verdict for expect_refusal)",
+    help: "path to the final answer text file " + "(searched for " + "forbidden_record_ids, with or without tool calls)",
   });
   ap.addArgument("--id-pattern", {
     help:

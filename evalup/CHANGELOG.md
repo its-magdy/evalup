@@ -522,9 +522,10 @@ says when a release bumps it.
     `record_id_pattern` still compare letter case and dash as written.
     - When `allowed_record_ids` holds an id that differs from the forbidden one
       only in case or dash, the forbidden one is looked for exactly as written.
-    - A non-breaking or other true hyphen now joins as "-" does, so `INV-1042`
-      is no longer found in "INV-1042‑B", another id. A range or a list
-      ("INV-1040–INV-1042") is still found.
+    - An id written with another dash, and that same dash again before a letter
+      or digit, is a longer id ("INV–1042–B"), as `INV-1042-B` is. So a range
+      that uses one dash throughout ("INV–1040–INV–1042") is not read as two
+      ids, as it is not with "-".
   - **Still not found:** an id with its dash left out or a space for it
     ("INV 1042"); one full stop before the id ("Done.INV-1042"), and after it a word that is not a
     capital and small letters, or is a file extension ("INV-1042.next", ".NEXT",
