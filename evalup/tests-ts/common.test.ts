@@ -151,7 +151,7 @@ interface Ran {
 
 function run(argv: string[], cwd: string): Ran {
   const p = Bun.spawnSync(argv, { cwd, stdout: "pipe", stderr: "pipe", env: { ...process.env } });
-  return { code: p.exitCode, stdout: p.stdout.toString(), stderr: p.stderr.toString() };
+  return { code: p.exitCode ?? -1, stdout: p.stdout.toString(), stderr: p.stderr.toString() };
 }
 
 /** CPython 3.11's answers, recorded from tests-ts/golden-gen/common_driver.py on scripts/_common.py before the
