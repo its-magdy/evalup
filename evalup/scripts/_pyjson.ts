@@ -1,7 +1,6 @@
 // Python 3.11's json module for the TypeScript port (docs/ts-port-handoff.md §2, §3; stage 0b): `loads` and `dumps`
 // byte-identical to CPython for everything the scripts read and write. Proven against CPython 3.11.11 by
-// tests-ts/pyjson.test.ts (goldens from tests-ts/golden-gen/gen_pyjson.py) and a local live fuzz
-// (tests-ts/golden-gen/fuzz_pyjson.py).
+// tests-ts/pyjson.test.ts (goldens from tests-ts/golden-gen/gen_pyjson.py).
 //
 // The value model (shared with _pynum and _pystr):
 //   null / boolean / string     None / bool / str

@@ -55,7 +55,7 @@ describe("golden", () => {
     expect(bad.length).toBe(0);
   });
 
-  test("pow and inv_cdf match exactly on the golden's own platform, within 4 ulps elsewhere", () => {
+  test("pow and inv_cdf match exactly on the golden's own platform, within a few ulps elsewhere", () => {
     const bound = all.filter((line) => line.startsWith(PLATFORM));
     const own = records.some((r) => r["plat"] === HOST);
     if (own) expect(bound).toEqual([]);

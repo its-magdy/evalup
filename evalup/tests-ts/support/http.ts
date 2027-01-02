@@ -124,9 +124,9 @@ const EXPLAIN: ReadonlyMap<number, string> = new Map([
   [505, "Cannot fulfill request"],
 ]);
 
-/** http.server.DEFAULT_ERROR_MESSAGE as CPython 3.11 has it (3.13 added a <style> block). */
 /** html.escape(s, quote=False), as http.server's send_error calls it. */
 const escapeText = (s: string): string => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+/** http.server.DEFAULT_ERROR_MESSAGE as CPython 3.11 has it (3.13 added a <style> block). */
 const ERROR_PAGE = (code: number, message: string, explain: string): string =>
   '<!DOCTYPE HTML>\n<html lang="en">\n    <head>\n        <meta charset="utf-8">\n' +
   "        <title>Error response</title>\n    </head>\n    <body>\n        <h1>Error response</h1>\n" +
