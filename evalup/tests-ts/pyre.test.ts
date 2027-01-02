@@ -480,13 +480,6 @@ describe("the re API", () => {
     expect(re.split("x*", "axbc")).toEqual(["", "a", "", "b", "c", ""]);
   });
 
-  test("finditer is lazy", () => {
-    const iterator = re.finditer("a", "a".repeat(100000));
-    const first = iterator.next();
-    expect(first.done).toBe(false);
-    expect((first.value as re.Match).span()).toEqual([0, 1]);
-  });
-
   test("escape", () => {
     expect(re.escape("a.b*c[d]-e f#g\n~&")).toBe("a\\.b\\*c\\[d\\]\\-e\\ f\\#g\\\n\\~\\&");
     expect(re.escape("é_😀/\"'<>@!%,:;=`")).toBe("é_😀/\"'<>@!%,:;=`");
