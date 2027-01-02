@@ -894,8 +894,8 @@ describe("SkillsAtAnUpgrade", () => {
   });
 
   test("no skill resumes a cut-off run without asking wait-run", () => {
-    for (const name of ["optimize", "run", "start"]) {
-      before(doc("skills", name, "SKILL.md"), "evalup wait-run", "`cannot_resume`");
+    for (const path of ["optimize/SKILL.md", "run/SKILL.md", "start/references/later-session.md"]) {
+      before(doc("skills", path), "evalup wait-run", "`cannot_resume`");
     }
     assertNotIn("`--resume` it under that id", doc("skills", "optimize", "SKILL.md"));
     // The warning that scoring 2 made unreachable is no longer described.

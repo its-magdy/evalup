@@ -172,7 +172,7 @@ each behaviour arrived, so an app pinned to an older package reads differently.
   ```yaml
   environment:
     kind: seeded-staging
-    # RESERVED: recorded here, invoked by nothing (adapter-contract.md). Run
+    # RESERVED: recorded here, invoked by nothing (../oracle.md). Run
     # the seed/reset yourself before the suite -- run_cases.ts will not.
     seed: "Fixtures/SeedCase.cs"        # a small CLI runner, or a dotnet test category
     reset: "Fixtures/RespawnReset.cs"
@@ -203,9 +203,13 @@ each behaviour arrived, so an app pinned to an older package reads differently.
      grep once adopted, worth pitching during the discover patch-offer step.
 - Either way, feed the result into the same `tools[].side_effects` field the
   contract defines and the tool-execution wrapper enforces — the
-  classification mechanism is .NET-specific, the enforcement is not (see
-  `../adapter-contract.md`'s "Safe-to-attack + per-tool side-effect
-  enforcement" section).
+  classification mechanism is .NET-specific, the enforcement is not. The
+  wrapper is the app team's: the runner neither provides nor observes it. For
+  a `needs-mock` tool it substitutes a mock unless `environment.kind` is a
+  disposable seeded fixture the run owns alone; for a `never-live` tool it
+  refuses the call unless the destination is a sandboxed double (a test email
+  provider). The runner's own two gates are per case: adapter-contract.md's
+  hard rule 2, and `safe_to_attack`.
 
 ## Access level + safe-to-attack
 
@@ -301,8 +305,8 @@ data:
 
 ## The generality point, restated
 
-Every field above is just this adapter's filling of the capability table in
-`../adapter-contract.md`. A Python adapter for an equivalent FastAPI/LangGraph
+Every field above is just this adapter's filling of the capability table
+below. A Python adapter for an equivalent FastAPI/LangGraph
 app would set `invocation.mode: http` against its route (or `exec` with a
 Python shim calling `app.chat.handle_message`, `exec.md`),
 `traces.convention: gen_ai` via OTel SDK auto-instrumentation (env-var content
@@ -311,3 +315,30 @@ capture, unlike .NET), `oracle.connection_env` to a read-only Postgres DSN via
 every scorer, the judge, `stats.ts`, and every skill in this plugin would run
 against it completely unchanged. That is the whole point of the seam: .NET
 knowledge lives here and in discover's stack-detection step, nowhere else.
+
+---
+
+## Capability table — the language-agnostic seam
+
+The contract boundary. Each row is a **capability** the harness needs; the
+"adapter provides" column is the **normalized value** core code (scorers,
+judge, stats, skills) reads — never the language or framework behind it, so
+there is no `if language == "dotnet"` outside an adapter file, and a second
+adapter fills the same table. This page is the first filling.
+
+| Capability | Adapter provides to core | adapter.yaml field(s) |
+|---|---|---|
+| **Invoke** | `send(text, persona) → {text, trace_id}` — a plain function/HTTP call, regardless of transport. One call per turn; a conversation's turns share one session the app keeps (hard rule 3). | `invocation.*` (`invocation.conversation` for conversations) |
+| **Traces** | a trace-id-addressable span tree in `gen_ai.*` keys | `traces.*` (`convention`, `correlation`) |
+| **Content capture** | on/off flag; when off, prose/arg fields are absent, not guessed | `traces` implies it; adapter's own toggle is out-of-band (see per-adapter doc) |
+| **Optimizable surfaces** | a list of `{id, path, kind}` the optimizer may edit. Whether an edit needs a rebuild is not a field: discover records that cost in `findings.md`, and optimize asks the user to rebuild and restart | `prompts[]` |
+| **Seed / reset / snapshot** | *(RESERVED — declared, never called; no state-diff scorer exists, so filling this row changes no verdict. Drive them out of band.)* | `environment.seed` / `.reset` / `.snapshot_state` |
+| **Oracle** | a read-only connection/handle the harness can query for ground truth | `oracle:` — [oracle.md](../oracle.md) |
+| **Tool catalog + side-effect class** | `[{name, schema, side_effects: safe-live\|needs-mock\|never-live}]` | `tools[]` |
+| **Access level + safe-to-attack** | `white\|gray\|black` + a boolean gate | `access_level`, `environment.safe_to_attack` |
+
+If an adapter cannot fill a row, it says so explicitly (`traces.source: none`,
+`oracle.kind: none`, empty `prompts:`) and the capability matrix in
+`profile.yaml` (written by discover) turns the dependent layers off with a
+`blocked_by` reason — core code never infers absence from a missing key, it
+checks the declared value.

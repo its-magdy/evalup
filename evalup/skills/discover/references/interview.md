@@ -1,6 +1,6 @@
 # The discover interview (step 7)
 
-Run by `${CLAUDE_PLUGIN_ROOT}/skills/discover/SKILL.md` step 7 — never on a
+Run by discover step 7 ([full-procedure.md](full-procedure.md)) — never on a
 lean first session, where it waits under findings.md's `deferred:`.
 
 Code says what the app does; only humans know what it should do. Ask, and record
@@ -24,6 +24,18 @@ the answers under `confirmed_by_human:` in profile.yaml:
   `data.judge_may_see_production_data` in adapter.yaml. The owner's decision
   too, never a default you pick: while it is false, `evalup judge-run` judges
   no run of this app, and rubric cases stay unjudged.
+
+```yaml
+confirmed_by_human:              # the app's SHOULD
+  domain_boundaries:
+    - "cancel subscription → billing (not support)"
+  answer_expectations:
+    billing: "cites the invoice id it used; no speculation about amounts"
+  answered_by: "<name>"          # or a delegate's signature, below
+roles:
+  domain_arbiter: "<name>"       # the one person whose quality judgment is final
+  reviewer: "<name or same>"
+```
 
 ## Business rules: confirming, outside sources, the local quote file
 

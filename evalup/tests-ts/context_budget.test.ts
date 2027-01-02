@@ -1,4 +1,4 @@
-// The first session's context budget (#13): at most ~25k tokens of plugin text. Ported from
+// The first session's context budget (#13): at most ~12.5k tokens of plugin text. Ported from
 // tests/test_context_budget.py (stage 6, lane 6).
 //
 // A first `/evalup:start` runs start -> discover -> generate -> run in one session, and every file those skills
@@ -34,23 +34,39 @@ import { tokens } from "./fixtures/lane6-budget.ts";
 import { ROOT } from "./support/proc.ts";
 import { assertEqual, assertLessEqual, withSubTests } from "./support/assert.ts";
 
-const BUDGET_TOKENS = 25_000;
+const BUDGET_TOKENS = 12_500;
 
 const SKILLS = ["start", "discover", "generate", "run"].map((name) => `skills/${name}/SKILL.md`);
 
 // Read on every first session: the reason is the step that reads it.
 const FIRST_SESSION = new Map<string, string>([
   ["skills/discover/references/adapter-contract.md", "discover writes adapter.yaml from it"],
-  ["skills/discover/references/profile-schema.md",
-    "discover writes profile.yaml from it; start states the stage from it"],
+  ["skills/discover/references/profile-schema.md", "discover writes profile.yaml from it"],
   ["skills/discover/references/topology-detection.md", "discover step 2's signal catalogue"],
-  ["skills/generate/references/case-format.md", "generate's case schema and the validator's error/warning line"],
-  ["skills/generate/references/suite-sizing.md", "generate's quotas and the metadata caveat"],
+  ["skills/generate/references/case-format.md", "generate's case schema, to review and fix what the agent wrote"],
 ]);
 
 // Pointed at from the path, read only when the condition holds.
 const CONDITIONAL = new Map<string, string>([
+  ["skills/start/references/later-session.md", "a state location already exists"],
+  ["skills/discover/references/full-procedure.md", "discover outside lean mode: patches, maturity, interview"],
   ["skills/discover/references/rerun.md", "a later discover: an existing profile.yaml, or --diff"],
+  ["skills/discover/references/adapter-traces.md", "an app that exports traces to a store"],
+  ["skills/discover/references/oracle.md",
+    "an oracle offer (full-procedure step 5), an expect.result case, or a seeded fixture built by code " +
+    "(generate §2's dump)"],
+  ["skills/discover/references/interview.md",
+    "discover step 7, deferred on a lean first session; the label review's rule confirmations, after the first " +
+    "result"],
+  ["skills/discover/references/adapters/dotnet.md", "a .NET app only"],
+  ["skills/discover/references/adapters/exec.md", "an app driven through invocation.mode: exec only"],
+  ["skills/generate/references/suite-sizing.md", "any suite but a first session's: quotas, holdout, canaries"],
+  ["skills/generate/references/case-fields.md",
+    "a case on tool order, argument scope, result rows, identity/authz or a JSON schema"],
+  ["skills/generate/references/label-review.md", "a human is reviewing now, after the first result"],
+  ["skills/generate/references/label-lifecycle.md",
+    "after review: a wrong accepted label, a bump, a re-pin, a bulk accept, an owner not in this session, " +
+    "sealing more after a look"],
   ["skills/generate/references/generation-method.md", "rationale: read only when a rule is challenged"],
   ["skills/generate/references/conversations.md", "only when the adapter declares invocation.conversation"],
   ["skills/generate/references/simulate.md", "only under generate --simulate N"],
@@ -58,24 +74,22 @@ const CONDITIONAL = new Map<string, string>([
   ["skills/run/references/ci-gate.md", "wiring a run into CI"],
   ["skills/run/references/judge-pass.md", "after a run in which a selected case pins a rubric"],
   ["skills/run/references/simulate-run.md", "only under run --experimental-simulate (#33 2b, experimental)"],
-  ["skills/generate/references/label-lifecycle.md",
-    "after review: a wrong accepted label, a bump, a re-pin, a bulk accept, an owner not in this session, " +
-    "choosing canaries, sealing more after a look"],
-  ["skills/discover/references/oracle.md",
-    "an oracle offer (discover step 5), an expect.result case, or a seeded fixture built by code " +
-    "(generate §2b's dump)"],
-  ["skills/discover/references/interview.md",
-    "discover step 7, deferred on a lean first session; the label review's rule confirmations, after the first " +
-    "result"],
-  ["skills/discover/references/adapters/dotnet.md", "a .NET app only"],
-  ["skills/discover/references/adapters/exec.md", "an app driven through invocation.mode: exec only"],
+  ["docs/rubric-calibration.md", "analyze --label, or a rubric with `nodes:`"],
   ["docs/concepts.md", "only when the user asks what a term means"],
   ["docs/runner-contract.md", "the runner's spec, read for a specific rule"],
-  ["docs/multi-turn.md", "conversations only"],
   ["docs/client-history.md", "client-sent history only"],
-  ["docs/rubric-format.md", "rubrics are authored by the test-generator subagent, in its own context"],
-  ["docs/traces-jaeger.md", "a Jaeger trace store only"],
-  ["agents/test-generator.md", "read by the subagent, in its own context"],
+]);
+
+// What the test-generator subagent reads on a normal batch, in its own context: its own file, the case schema, and the
+// rubric's criteria form when a case needs one. `generate/SKILL.md` is never one of them.
+const GENERATOR_BUDGET_TOKENS = 4_600;
+const GENERATOR_READS = ["agents/test-generator.md", "skills/generate/references/case-format.md", "docs/rubric-format.md"];
+// Named by the agent or those two, each on a stated condition.
+const GENERATOR_CONDITIONAL = new Map<string, string>([
+  ["skills/generate/SKILL.md", "named only to say the agent never needs it"],
+  ["skills/generate/references/case-fields.md", "a field case-format.md only names"],
+  ["skills/generate/references/conversations.md", "the adapter declares invocation.conversation"],
+  ["docs/rubric-calibration.md", "analyze --label, or a rubric with `nodes:`"],
 ]);
 
 // Names the skills mention that are the app's or the state location's own files, never the plugin's.
@@ -173,6 +187,17 @@ describe("TestFirstSessionBudget", () => {
       assertEqual(minus(FIRST_SESSION.keys(), reached), new Set());
       assertEqual(minus(CONDITIONAL.keys(), reached), new Set());
     });
+  });
+
+  test("the test generator's own reads are within budget, and name nothing else unconditionally", () => {
+    const known = pluginMarkdown();
+    const reached = new Set<string>();
+    for (const rel of GENERATOR_READS) for (const f of mentioned(rel, known)[0]) reached.add(f);
+    // case-format.md is read whole; run/SKILL.md is where its validation line sends the main session, not the agent.
+    assertEqual(minus(reached, GENERATOR_READS, GENERATOR_CONDITIONAL.keys(), ["skills/run/SKILL.md"]), new Set());
+    assertEqual(minus(GENERATOR_CONDITIONAL.keys(), reached), new Set());
+    const total = GENERATOR_READS.reduce((a, rel) => a + (pyRound(tokens(rel)) as number), 0);
+    assertLessEqual(total, GENERATOR_BUDGET_TOKENS, "the test-generator's plugin text is over budget");
   });
 
   test("test_first_session_load_is_within_budget", () => {
