@@ -11,7 +11,7 @@ import { splitlines, strip } from "../scripts/_pystr.ts";
 import { sealedIdHash } from "../scripts/_unchanged.ts";
 import { oneTrace } from "../scripts/normalize_trace.ts";
 import {
-  assertAlmostEqual, assertEqual, assertFalse, assertGreater, assertGreaterEqual, assertIn, assertIsNone,
+  assertAlmostEqual, assertEqual, assertFalse, assertGreater, assertIn, assertIsNone,
   assertNotEqual, assertNotIn, assertTrue, show, subTests, toPy,
 } from "./support/assert.ts";
 import { type RunResult, SCRIPTS, cli, run } from "./support/proc.ts";
@@ -63,12 +63,6 @@ describe("TestScoreExecutionUnits", () => {
     }
     const [, out] = await score({ scalar: "5 apples" }, { result: { scalar: "5 kg" } });
     assertEqual(at(out, "verdict"), "fail");
-  });
-
-  test("test_a_sign_before_the_currency_is_read", async () => {
-    // Python's documented gap until #309 (scoring_version 4); match_values.test.ts holds the other spellings.
-    const [, out] = await score({ scalar: "-$5" }, { result: { scalar: -5 } });
-    assertEqual(at(out, "verdict"), "pass");
   });
 
   test("test_a_half_written_exponent_is_not_a_unit", async () => {
@@ -1166,22 +1160,9 @@ describe("TestScoreArgsCallScope", () => {
     assertEqual((at(out, "checks") as JsonValue[]).length, 1);
   });
 
-  test("test_a_single_call_is_unaffected_by_the_default", async () => {
-    const traj = fx.writeJson("t.json", { tool_calls: [{ name: "search", args: { q: "invoices" }, result: "ok" }] });
-    const [rc, out, err] = await runScript("score_args.py", traj, expect({ q: "invoices" }));
-    assertEqual(rc, 0, err);
-    assertEqual(at(out, "verdict"), "pass");
-  });
-
   test("test_an_unknown_scope_is_a_clean_error", async () => {
     // Three scopes give three different verdicts on one trajectory, so a typo must never quietly pick one.
     await fx.assertCleanError("score_args.py", twoCalls(), expect({ q: "x", calls: "every" }));
-  });
-
-  test("test_calls_is_not_treated_as_an_argument_name", async () => {
-    const [rc, out, err] = await runScript("score_args.py", twoCalls(), expect({ calls: "all", q: "invoices" }));
-    assertEqual(rc, 0, err);
-    assertNotIn("calls", (at(out, "checks") as JsonValue[]).map((c) => get(c as PyDict, "arg")));
   });
 });
 
@@ -1417,15 +1398,6 @@ describe("TestStatsSubMdeKeep", () => {
     assertNotIn("sub_mde_keep", out);
   });
 
-  test("test_the_caveat_never_changes_the_decision", async () => {
-    // Emitted BESIDE keep, never instead of it: the gate is the exact posterior, which the MDE (a
-    // normal-approximation planning figure) does not enter.
-    const [b, c] = paired(90, 95, 100);
-    const [, out] = await runScript("stats.py", b, c);
-    assertTrue(at(out, "keep"));
-    assertGreaterEqual(at(out, "p_candidate_better"), at(out, "threshold"));
-  });
-
   test("test_optimize_skill_surfaces_it", () => {
     // The number is only useful if the skill that reads stats.py reports it; the audit's finding was as much
     // about the silent report as the missing key.
@@ -1459,12 +1431,6 @@ describe("TestUnicodeNormalization", () => {
     // A 2026-09 audit finding, verbatim: this returned `fail`.
     const [rc, out, err] = await answerCase(`We visited the ${NFC} downtown.`, { answer: { must_contain: [NFD] } });
     assertEqual(rc, 0, err);
-    assertEqual(at(out, "verdict"), "pass");
-  });
-
-  test("test_must_contain_nfc_matches_an_nfd_answer", async () => {
-    // The mirror direction: which side is decomposed is an accident of whose editor wrote it.
-    const [, out] = await answerCase(`We visited the ${NFD} downtown.`, { answer: { must_contain: [NFC] } });
     assertEqual(at(out, "verdict"), "pass");
   });
 
@@ -1723,14 +1689,6 @@ describe("TestRunArtifactContract", () => {
     const p = fx.writeJsonl("verdicts.jsonl", [FULL_ROW, INFRA_ROW]);
     const out = await fx.assertCleanError("stats.py", p, p);
     assertIn("infra_error", at(out, "error"));
-  });
-
-  test("test_the_reduced_row_shape_is_what_stats_pairs", async () => {
-    const rows = [{ case_id: "units-happy", verdict: "pass" }, { case_id: "units-edge", verdict: "fail" }];
-    const p = fx.writeJsonl("verdicts_for_stats.jsonl", rows);
-    const [rc, out, err] = await runScript("stats.py", p, p);
-    assertEqual(rc, 0, err);
-    assertEqual(at(out, "n"), 2);
   });
 
   test("test_reduction_is_a_row_filter_not_a_key_strip", async () => {

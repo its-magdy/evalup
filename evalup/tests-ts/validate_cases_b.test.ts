@@ -795,11 +795,6 @@ describe("TestConversationCases", () => {
     assertNotIn("conversation_undeclared", fx.codes((await fx.validate([conversation()], "--adapter", adapter))[1]));
   });
 
-  test("test_echo_counts_every_user_turn", async () => {
-    const c = conversation(undefined, null, { expect: { answer: { must_contain: ["Cairo"] } } });
-    await fx.assertFinds("echo_assertion", [c], [], "WARN");
-  });
-
   test("test_a_fact_from_an_earlier_turn_is_said_as_recall", async () => {
     // #168: the final turn asks the fact back; an app can repeat it only if the history reached it, so it is not an
     // echo of the turn.

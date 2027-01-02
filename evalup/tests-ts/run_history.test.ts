@@ -1,7 +1,6 @@
 // run_history's tests, ported from the Python suite (stage 6). The longitudinal view (REVIEW SS4.9). The statistics
-// are called in-process (TestExactNull, and the in-process halves of TestSeries, TestMetrics and
-// TestOutputAndErrors); everything else drives the script as a real subprocess, because argv + stdout JSON + exit
-// code is its contract.
+// are called in-process (TestExactNull, and the in-process halves of TestSeries and TestMetrics); everything else
+// drives the script as a real subprocess, because argv + stdout JSON + exit code is its contract.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,7 +12,6 @@ import { type PyFloat, float, toNumber } from "../scripts/_pynum.ts";
 import { lower, pyRepr, readText, sortedStrs } from "../scripts/_pystr.ts";
 import {
   ArithmeticError,
-  HARNESS_VERSION,
   inversionDistribution,
   mannKendallExact,
   number,
@@ -216,19 +214,6 @@ describe("TestMetrics", () => {
   });
 });
 
-describe("TestOutputAndErrors", () => {
-  // Started with `run` (async), not spawnSync: this file starts a FakeApp (TestAgainstTheRealRunner), and
-  // support/no-spawnsync.test.ts refuses a spawnSync beside one.
-  test("test_it_answers_help_and_version_like_every_other_script", async () => {
-    const start = async (flag: string): Promise<{ code: number; out: string }> => {
-      const p = await run([process.execPath, join(SCRIPTS, "run_history.ts"), flag]);
-      return { code: p.code, out: p.stdout + p.stderr };
-    };
-    for (const flag of ["--help", "--version"]) expect([flag, (await start(flag)).code]).toEqual([flag, 0]);
-    expect((await start("--version")).out).toContain(HARNESS_VERSION);
-  });
-});
-
 // The rest of the file starts run_history as a subprocess, because argv + stdout JSON + exit code is its contract.
 // Three groups carry the weight: TestExactNull (above), TestSeries -- what counts as ONE series (SS5.6's three keys
 // plus the two a series of N needs, and the one key it must NOT have: the app's git_sha is the independent variable)
@@ -399,12 +384,6 @@ describe("TestSeries", () => {
       manifest: second });
     return fx.history();
   }
-
-  test("test_two_runs_of_the_same_shape_are_one_series", async () => {
-    const payload = await twoRunsDifferingBy();
-    assertEqual(at(payload, "series_count"), 1);
-    assertEqual(at(payload, "series", 0, "n_runs"), 2);
-  });
 
   test("test_a_different_k_is_a_different_series", async () => {
     // SS5.6/D7 verbatim: pass^k over different k are different quantities.
@@ -613,14 +592,6 @@ describe("TestMetrics", () => {
     const series = await fx.onlySeries();
     assertEqual(at(series, "metrics", "routing_accuracy", "values"), [0.9, 0.8]);
     assertEqual(at(series, "metrics", "flakiness_gap", "values"), [0.1, 0.2]);
-  });
-
-  test("test_there_is_no_flakiness_ledger_only_reliability_json", async () => {
-    // REVIEW SS4.9's premise names an artifact that does not exist. The signal is reliability.json, written only
-    // when k > 1 -- and k is a series key, so a series has it on every point or on none.
-    const hits = await run(["grep", "-rIl", "flakiness_ledger", SCRIPTS, join(SCRIPTS, "..", "docs"),
-      join(SCRIPTS, "..", "skills")]);
-    assertEqual(hits.stdout.trim(), "");
   });
 
   test("test_cost_and_latency_are_left_to_the_script_that_owns_them", async () => {

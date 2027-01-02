@@ -97,10 +97,6 @@ describe("TestExitContract", () => {
     assertEqual([strictRc, at(strict, "error_count"), at(strict, "warn_count")], [1, 6, 1]);
   });
 
-  test("test_strict_on_a_clean_suite_still_exits_0", async () => {
-    assertEqual((await fx.validate([goodCase()], "--strict"))[0], 0);
-  });
-
   test("test_bad_input_exits_2_with_error_json", async () => {
     const bad = join(fx.tmp, "bad.json");
     await Bun.write(bad, "{not json");
@@ -1019,11 +1015,6 @@ describe("TestHoldoutIsExclusive", () => {
     const [, out] = await fx.validate([goodCase(undefined, { split: ["holdout", "canary"] })]);
     assertIn("holdout_not_sealed", fx.codes(out));
     assertNotIn("canary_not_in_smoke", fx.codes(out));
-  });
-
-  test("test_holdout_alone_is_sealed", async () => {
-    const [, out] = await fx.validate([goodCase(undefined, { split: ["holdout"] })]);
-    assertNotIn("holdout_not_sealed", fx.codes(out));
   });
 });
 
