@@ -109,7 +109,7 @@ a time window (adapter hard rule 1).
 |---|---|---|
 | `traceparent-echo` | ~5-line middleware copying `Activity.Current.Id` to a response header; ASP.NET Core does **not** echo `traceparent` by default. `discover` offers the patch | none: supported |
 | `response-field:<name>` | return the trace id in the body | none: supported |
-| `request-header:traceparent` (**proposed, not built**: the runner does not know the value) | none | mint a W3C `traceparent` per call, send it, and correlate on the trace id the runner chose. ASP.NET Core adopts an inbound `traceparent` as the request's trace id (the default since .NET 5), so every server span joins on it. Still explicit and per call |
+| `request-header:traceparent` (**proposed, not built**: the runner does not know the value) | none | mint a W3C `traceparent` per call, send it, and correlate on the trace id the runner chose. ASP.NET Core adopts an inbound `traceparent` as the request's trace id, so every server span joins on it. Still explicit and per call |
 
 The third row would give an ASP.NET Core app trajectory scoring without
 touching its code, from `otlp-file` as well as `jaeger`. It needs an amendment

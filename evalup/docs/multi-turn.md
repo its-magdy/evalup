@@ -74,8 +74,8 @@ expect:                                # the FINAL turn's checks
 
 The adapter declares it. Without `invocation.conversation`, multi-turn cases
 are `skipped`; a legacy `session:` block turns nothing on (hard rule 3), so an
-old adapter never starts the driver by accident. The runner reads this block
-only, never `capability_matrix.multi_turn`.
+old adapter never starts the driver by accident. This block alone decides
+whether a conversation runs; `capability_matrix.multi_turn` does not.
 
 ```yaml
 invocation:
@@ -193,8 +193,7 @@ noise a win. So:
   and close the gate. Per-turn routing rows stay in `turns/<t>/verdict.json`.
 - **pass^k makes conversations look worse, and that is decided, not fixed.**
   Four turns at 0.9 each pass about 0.66 of the time; at the regression mode's
-  `k=3` that is about 0.28, so ten healthy conversations would close a hard
-  gate on the first run. So `generate` writes conversations `gating: false`
+  `k=3` that is about 0.28. So `generate` writes conversations `gating: false`
   until a baseline exists and the user promotes them, and `summary`, the
   report and `gate.ts` show the multi-turn pass rate beside the single-turn
   one, never only a blend.

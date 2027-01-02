@@ -483,8 +483,9 @@ skill writes under `reports/<run-id>/judge/inbox/` (covered by the README's
 `Agent(evalup:judge)` in run's `allowed-tools`: headless, an unlisted launch
 may be a silent denial. A denied launch ends the pass, not the run: `merge
 --launch-denied` still writes `judged.json`, where every selected case without
-a reply is `unjudged ("judge launch denied")`, unless the whole pass has no
-usable model id (§7), whose reason comes first. The report says so.
+a reply is `unjudged ("judge launch denied")`. Only an unusable or a second
+model id in the recorded replies (§7) comes before that reason. The report
+says so.
 
 `--no-judge` skips the pass; a run with no rubric case prints nothing about
 it. A run that outlives its turn and comes back through `wait_run.ts` is
@@ -608,10 +609,8 @@ Judge version 2's rules (#323) are held by `tests-ts/judge_evidence.test.ts`.
 ## 17. Decisions (were open questions)
 
 1. **The judge is a subagent in the session, not `claude -p` per case.** It
-   needs no API key; `claude -p --bare` would report the exact model id but
-   needs `ANTHROPIC_API_KEY`; without `--bare` it loads the user's CLAUDE.md,
-   hooks and plugins, and a nested `claude -p` may be refused in auto mode.
-   The self-reported id is checked across the pass (§7).
+   needs no API key, and its self-reported model id is checked across the pass
+   (§7).
 2. **The default budget is `--max-calls 25`**, raised by flag.
 3. **`Agent(evalup:judge)` is in run's `allowed-tools`**, or a headless launch
    may be a silent denial. The estimate prints first, `--no-judge` turns the
