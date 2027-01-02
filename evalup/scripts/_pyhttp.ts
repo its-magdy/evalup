@@ -307,7 +307,7 @@ export class ParseResult {
 }
 
 /** urlparse(url, scheme=''). */
-export function urlparse(url: string, scheme = ""): ParseResult {
+function urlparse(url: string, scheme = ""): ParseResult {
   const s = urlsplit(url, scheme);
   let path = s.path;
   let params: string;

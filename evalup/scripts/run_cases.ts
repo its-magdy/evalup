@@ -1419,15 +1419,12 @@ export function writeExchange(directory: string, record: Obj): void {
 
 /** absorb_cookies: store a response's Set-Cookie headers in the conversation's jar. */
 export function absorbCookies(jar: CookieJar, url: string, setCookies: unknown): void {
-  if (truthy(setCookies)) jar.extractCookies(pyIter(setCookies) as string[], new Request(url));
+  if (truthy(setCookies)) jar.absorb(url, pyIter(setCookies) as string[]);
 }
 
 /** merged_cookie_header: one Cookie header, the auth cookie, then the jar's (SS2). */
 export function mergedCookieHeader(jar: CookieJar, url: string, staticCookie: unknown): string | null {
-  const probe = new Request(url);
-  jar.addCookieHeader(probe);
-  const fromJar = probe.getHeader("Cookie");
-  const parts = [staticCookie, fromJar].filter((part) => truthy(part));
+  const parts = [staticCookie, jar.header(url)].filter((part) => truthy(part));
   return parts.length > 0 ? parts.map((p) => p as string).join("; ") : null;
 }
 

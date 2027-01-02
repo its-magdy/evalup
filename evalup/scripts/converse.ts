@@ -16,9 +16,8 @@
 //   - `time` is an object this module calls through, so a test can replace `time.sleep` as the Python test patches
 //     converse.time.sleep.
 //   - main catches what Python's `except Exception` catches and words it `f"{type(exc).__name__}: {exc}"`: an OS
-//     error by its Python class (FileExistsError, PermissionError, ...) and str(); _cookiejar.LoadError (an
-//     OSError, as in Python, with no errno code) by its own name. A KeyboardInterrupt ends the process as Python's
-//     did, through run_cases' endProcess.
+//     error by its Python class (FileExistsError, PermissionError, ...) and str(). A KeyboardInterrupt ends the
+//     process as Python's did, through run_cases' endProcess.
 //   - convert_suite is started as a subprocess, its `.ts` twin through _common.scriptArgv (§6); messages keep the
 //     name `convert_suite.py`.
 import { createHash } from "node:crypto";
@@ -57,7 +56,7 @@ import {
   unsafeCaseId,
   writeStderr,
 } from "./_common.ts";
-import { type CookieJar, LWPCookieJar } from "./_cookiejar.ts";
+import { CookieJar } from "./_cookiejar.ts";
 import { ignoreConversation, ignoreRaw, piiDeclared } from "./_ignore.ts";
 import { BrokenPipeError, PyKeyError, PyOSError, PyOverflowError } from "./_pyexc.ts";
 import {
@@ -143,6 +142,7 @@ export const SIM_TOKENS_NOTE = "sim_tokens is an undercount: each is the Agent r
   "last API call, not the launch's sum. Summed tokens ran " +
   "~1.8-1.9x it (#191)";
 export const SESSION_FILE = "session.json";
+const OLD_COOKIES = "cookies.lwp"; // where the jar was saved through 0.6.0
 export const AGENT_FILE = osPath.join(osPath.dirname(osPath.dirname(osPath.abspath(import.meta.path))), "agents",
   "simulated-user.md");
 export const CONTROL_RE = re.compile("[\\x00-\\x08\\x0b-\\x1f\\x7f]");
@@ -680,15 +680,23 @@ export function writePrivate(path: string, obj: unknown): void {
   chmodSync(path, 0o600);
 }
 
+/** save_state: what the next turn's process needs. `cookies`, under style: cookie only, is the jar's. */
 export function saveState(cdir: string, state: Obj): void {
-  const jar = sub(state, "jar") as LWPCookieJar | null;
-  if (jar !== null) {
-    privateFiles(() => jar.save());
-    chmodSync(jar.filename, 0o600);
-  }
-  writePrivate(simPath(cdir, "state.json"), dict(
+  const jar = sub(state, "jar") as CookieJar | null;
+  const saved = dict(
     ["session_id", sub(state, "session_id")], ["session", sub(state, "session")],
-    ["history", sub(state, "history")], ["replied_at", aget(state, "replied_at")]));
+    ["history", sub(state, "history")], ["replied_at", aget(state, "replied_at")]);
+  if (jar !== null) saved.set("cookies", jar.saved().map((cookie) => dict(...Object.entries(cookie))));
+  writePrivate(simPath(cdir, "state.json"), saved);
+}
+
+/** Why a conversation an evalup through 0.6.0 started cannot go on, or null. That one kept the cookies in a file of their
+ * own, in Python's format; going on without them would be a new session at the app, in silence. */
+function olderCookies(cdir: string): string | null {
+  if (!osPath.exists(simPath(cdir, OLD_COOKIES))) return null;
+  return `--dir ${cdir}: an older evalup started this conversation, and this version does not read the cookies it ` +
+    `saved (simulation/${OLD_COOKIES}). Nothing was sent. Finish it with that version, or end it with ` +
+    "`evalup converse abandon --dir` and start the scenario again";
 }
 
 export function loadState(cdir: string, runner: runCases.Runner, case_: Obj): Obj {
@@ -703,27 +711,28 @@ export function loadState(cdir: string, runner: runCases.Runner, case_: Obj): Ob
     if (e instanceof BadJSON) bad(`--dir ${cdir}: the conversation's state is gone (${e.message}); it has ended`);
     throw e;
   }
-  const state = freshState(cdir, runner, case_);
+  const state = runner.attemptState(case_ as runCases.Dict);
   const update: [string, unknown][] = [
     ["session_id", sub(saved, "session_id")], ["session", sub(saved, "session")], ["history", sub(saved, "history")],
     ["replied_at", aget(saved, "replied_at")]];
   for (const [k, v] of update) state.set(k, v);
-  const jar = state.get("jar") as LWPCookieJar | null;
-  if (jar !== null && osPath.exists(jar.filename)) {
-    namingPath(jar.filename, () => jar.load());
+  if (state.get("jar") !== null) {
+    const cookies = aget(saved, "cookies");
+    const jar = CookieJar.restore(isList(cookies)
+      ? cookies.map((cookie) => (isDict(cookie) ? Object.fromEntries(items(cookie)) : null)) : null);
+    if (jar === null) {
+      bad(`--dir ${cdir}: the cookies in simulation/state.json are missing or not as evalup saved them, so the app ` +
+        "would see a new session. Nothing was sent. End the conversation with `evalup converse abandon --dir` and " +
+        "start the scenario again");
+    }
+    state.set("jar", jar);
   }
   return state;
 }
 
-export function freshState(cdir: string, runner: runCases.Runner, case_: Obj): Obj {
-  const state = runner.attemptState(case_ as runCases.Dict);
-  if (state.get("jar") !== null) state.set("jar", new LWPCookieJar(simPath(cdir, "cookies.lwp")));
-  return state;
-}
-
-/** forget_state: the conversation ended; keep_jar: only the state.json goes. */
-export function forgetState(cdir: string, keepJar = false): void {
-  for (const name of keepJar ? ["state.json"] : ["state.json", "cookies.lwp"]) {
+/** forget_state: the conversation ended, or its next state is about to be written. */
+export function forgetState(cdir: string): void {
+  for (const name of ["state.json", OLD_COOKIES]) {
     try {
       unlinkSync(simPath(cdir, name));
     } catch (e) {
@@ -1231,7 +1240,7 @@ export async function cmdStart(a: Args): Promise<number> {
   const [, settings, cdir, transcript, priorRestarts] = locked;
   warnJudgeRefused(runner, sessionDir);
   const case_ = pseudoCase(scenario);
-  const state = freshState(cdir, runner, case_);
+  const state = runner.attemptState(case_ as runCases.Dict);
   for (const text of openingLines(scenario)) {
     // A start cut off mid-opening leaves pending_turn set and no state.json: the next turn abandons it.
     transcript.set("pending_turn", pyLen(sub(transcript, "turns")) + 1);
@@ -1434,6 +1443,8 @@ export async function turnLocked(a: Args): Promise<number> {
   const scenarioPath = osPath.join(cdir, "scenario.json");
   const scenario = loadsStrict(namingPath(scenarioPath, () => readText(scenarioPath))) as Obj;
   const [reply, why] = readReply(a.reply_file);
+  const older = olderCookies(cdir);
+  if (older !== null && reply?.has("say")) bad(older); // before the reply is counted; a stop sends nothing
   const record = dict(["n", pyLen(sub(transcript, "replies")) + 1], ["launch", a.launch],
     ["sim_tokens", a.sim_tokens], ["at", now()],
     ["kind", reply === null ? null : reply.has("say") ? "say" : "stop"]);
@@ -1521,7 +1532,7 @@ export async function turnLocked(a: Args): Promise<number> {
     return runCases.EXIT_OK;
   }
   // The transcript first, then the state (see the Python).
-  forgetState(cdir, true);
+  forgetState(cdir);
   writeAssignment(cdir, scenario, transcript);
   writeTranscript(cdir, transcript);
   saveState(cdir, state);

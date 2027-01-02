@@ -1,271 +1,198 @@
-// scripts/_cookiejar.ts against CPython 3.11's http.cookiejar. No Python test calls the jar on its own (the cookie
-// tests in test_multi_turn and test_converse run run_cases and converse as subprocesses), so these are not twins:
-// every expected value below was printed by CPython 3.11.14 running the same calls (3.11.18 for the negative Version), with time.time() fixed. The
-// side-by-side harness (stage 3-C) compares far more cases; these pin the paths run_cases and converse take.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+// scripts/_cookiejar.ts: what an app's Set-Cookie headers do to the next request's Cookie header (RFC 6265).
+import { describe, expect, test } from "bun:test";
 
-import {
-  CookieJar,
-  LWPCookieJar,
-  LoadError,
-  hooks,
-  http2time,
-  iso2time,
-  joinHeaderWords,
-  parseNsHeaders,
-  splitHeaderWords,
-  time2isoz,
-} from "../scripts/_cookiejar.ts";
-import { Request } from "../scripts/_pyhttp.ts";
+import { CookieJar } from "../scripts/_cookiejar.ts";
 
-let now = 1765400000.5;
-let warnings: unknown[] = [];
-const realTime = hooks.time;
-const realWarn = hooks.warn;
+const START = Date.UTC(2027, 0, 2) / 1000;
+const APP = "http://localhost:3000/api/chat";
 
-beforeEach(() => {
-  now = 1765400000.5;
-  warnings = [];
-  hooks.time = () => now;
-  hooks.warn = (e) => {
-    warnings.push(e);
-  };
-});
-
-afterEach(() => {
-  hooks.time = realTime;
-  hooks.warn = realWarn;
-});
-
-function absorb(jar: CookieJar, url: string, setCookies: string[]): void {
-  jar.extractCookies(setCookies, new Request(url));
+/** A jar on a clock that stands still, after a reply from `url`. */
+function jarAfter(url: string, ...setCookies: string[]): CookieJar {
+  const jar = new CookieJar(() => START);
+  jar.absorb(url, setCookies);
+  return jar;
 }
 
-function header(jar: CookieJar, url: string): string | null {
-  const probe = new Request(url);
-  jar.addCookieHeader(probe);
-  return probe.getHeader("Cookie");
+/** The Cookie header for the next request to the same URL. */
+function sent(url: string, ...setCookies: string[]): string | null {
+  return jarAfter(url, ...setCookies).header(url);
 }
 
-describe("CookieJar as run_cases uses it", () => {
-  test("two Set-Cookie headers both come back, in the order set", () => {
-    const jar = new CookieJar();
-    const u = "http://127.0.0.1:8123/chat";
-    absorb(jar, u, ["sid=s1; Path=/", "theme=dark; Path=/"]);
-    expect(header(jar, u)).toBe("sid=s1; theme=dark");
+describe("session cookies as common frameworks set them", () => {
+  const COOKIES: [string, string, string][] = [
+    ["Express", "connect.sid=s%3AabC-1.x%2Fy; Path=/; HttpOnly", "connect.sid=s%3AabC-1.x%2Fy"],
+    ["Django", "sessionid=k3v; expires=Sat, 16 Jan 2027 00:00:00 GMT; HttpOnly; Max-Age=1209600; Path=/; SameSite=Lax", "sessionid=k3v"],
+    ["Flask", "session=eyJhIjoxfQ.Zx.-_y; HttpOnly; Path=/", "session=eyJhIjoxfQ.Zx.-_y"],
+    ["Rails", "_app_session=a%2Bb--c%3D%3D; path=/; HttpOnly; SameSite=Lax", "_app_session=a%2Bb--c%3D%3D"],
+    ["Laravel", "laravel_session=eyJpdiI6Ij0%3D; expires=Sat, 02-Jan-2027 02:00:00 GMT; Max-Age=7200; path=/; httponly; samesite=lax", "laravel_session=eyJpdiI6Ij0%3D"],
+    ["PHP", "PHPSESSID=r2t5uvjq435r4q7ib3vtdjq120; path=/", "PHPSESSID=r2t5uvjq435r4q7ib3vtdjq120"],
+    ["Tomcat", "JSESSIONID=1A530637289A03B07199A44E8D531427; Path=/api; HttpOnly", "JSESSIONID=1A530637289A03B07199A44E8D531427"],
+    ["ASP.NET Core", ".AspNetCore.Session=CfDJ8%2Bq; path=/; samesite=lax; httponly", ".AspNetCore.Session=CfDJ8%2Bq"],
+    ["a quoted value, quotes and all", 'sid="a b"; Path=/', 'sid="a b"'],
+  ];
+  test.each(COOKIES)("%s", (_, header, cookie) => {
+    expect(sent(APP, header)).toBe(cookie);
   });
 
-  test("Max-Age=0 deletes the cookie", () => {
-    const jar = new CookieJar();
-    const u = "http://127.0.0.1:8123/chat";
-    absorb(jar, u, ["sid=s1; Path=/", "theme=dark; Path=/"]);
-    absorb(jar, u, ["theme=; Max-Age=0; Path=/"]);
-    expect(header(jar, u)).toBe("sid=s1");
+  test("several in one reply all come back, in the order they were set", () => {
+    expect(sent(APP, "sid=s1; Path=/", "theme=dark; Path=/", "csrf=t; Path=/")).toBe("sid=s1; theme=dark; csrf=t");
   });
 
-  test("localhost is localhost.local; longest path first; Secure only over https; Domain=localhost never returns", () => {
-    const jar = new CookieJar();
-    const u = "http://localhost:3000/api/chat";
-    absorb(jar, u, ["a=1", "b=2; Path=/api/chat", "c=3; Secure; Path=/", "d=4; Domain=localhost"]);
-    expect(header(jar, u)).toBe("b=2; a=1");
-    expect([...jar].map((c) => [c.domain, c.path, c.name])).toEqual([
-      ["localhost.local", "/api", "a"],
-      ["localhost.local", "/api/chat", "b"],
-      ["localhost.local", "/", "c"],
-      [".localhost", "/api", "d"],
-    ]);
-    expect(header(jar, "https://localhost:3000/api/chat/x")).toBe("b=2; a=1; c=3");
+  test("setting one again replaces its value and keeps its place", () => {
+    const jar = jarAfter(APP, "sid=s1; Path=/", "theme=dark; Path=/");
+    jar.absorb("http://localhost:3000/login", ["sid=s2; Path=/"]);
+    expect(jar.header(APP)).toBe("sid=s2; theme=dark");
   });
 
-  test("a Max-Age with no value drops every cookie of the response, with a warning", () => {
-    const jar = new CookieJar();
-    absorb(jar, "http://localhost:3000/api/chat", ["a=1", "b=2; Max-Age"]);
-    expect([...jar].length).toBe(0);
-    expect(warnings.length).toBe(1);
-    expect((warnings[0] as Error).name).toBe("TypeError");
-  });
-
-  test("Expires and Max-Age set the expiry; an expired cookie is not sent and is cleared", () => {
-    const jar = new CookieJar();
-    const u = "http://localhost:3000/api/chat";
-    absorb(jar, u, ["e=1; Expires=Wed, 09 Feb 2094 22:23:32 GMT", "f=2; Max-Age=60"]);
-    expect(header(jar, u)).toBe("e=1; f=2");
-    expect([...jar].map((c) => c.expires)).toEqual([3916592612, 1765400060]);
-    now += 61;
-    expect(header(jar, u)).toBe("e=1");
-    expect([...jar].length).toBe(1);
+  test.each([
+    "theme=; Path=/; Max-Age=0",
+    "theme=; Path=/; Max-Age=-1",
+    "theme=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+    "theme=deleted; expires=Thu, 01-Jan-1970 00:00:01 GMT; Max-Age=0; path=/",
+    "theme=; Path=/; Expires=Mon, 01 Jan 0001 00:00:00 GMT",
+  ])("%s deletes that cookie only", (header) => {
+    const jar = jarAfter(APP, "sid=s1; Path=/", "theme=dark; Path=/");
+    jar.absorb(APP, [header]);
+    expect(jar.header(APP)).toBe("sid=s1");
   });
 });
 
-describe("LWPCookieJar as converse uses it", () => {
-  let dir = "";
-  beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), "cookiejar-"));
-  });
-  afterEach(() => {
-    rmSync(dir, { recursive: true, force: true });
+describe("a header that cannot be read", () => {
+  test("a Max-Age with no value is ignored, and every cookie of the reply is kept", () => {
+    expect(sent(APP, "sid=1; Path=/; Max-Age", "theme=dark; Path=/")).toBe("sid=1; theme=dark");
   });
 
-  test("save writes Python's file, 0600, and load gives the same header", () => {
-    const p = join(dir, "c.lwp");
-    const u = "http://localhost:3000/api/chat";
-    const jar = new LWPCookieJar(p);
-    absorb(jar, u, [
-      'sid="q\\"x"; Path=/; HttpOnly; Expires=Wed, 09 Feb 2094 22:23:32 GMT',
-      "t=café; Port=3000; Version=1",
-    ]);
-    jar.save();
-    expect(readFileSync(p, "utf8")).toBe(
-      "#LWP-Cookies-2.0\n" +
-        'Set-Cookie3: sid="\\"q\\\\\\"x\\""; path="/"; domain="localhost.local"; path_spec; ' +
-        'expires="2094-02-09 22:23:32Z"; HttpOnly=None; version=0\n' +
-        'Set-Cookie3: t=café; path="/api/"; domain="localhost.local"; port=3000; port_spec; discard; ' +
-        "version=0\n",
-    );
-    expect(statSync(p).mode & 0o777).toBe(0o600);
-    const again = new LWPCookieJar(p);
-    again.load();
-    expect(header(again, u)).toBe('t=café; sid="q\\"x"');
+  test.each(["Expires=Wed, 09 Foo 2030 10:00:00 GMT", "Expires=Wed, 31 Feb 2030 10:00:00 GMT", "Expires=0", "Expires",
+    "Max-Age=", "Max-Age=soon", 'Max-Age="0"', "Domain", "Domain=", "Priority=High", "=", ""])(
+    "the attribute `%s` is ignored: a session cookie", (attribute) => {
+      const jar = jarAfter(APP, `sid=1; Path=/; ${attribute}`, "theme=dark; Path=/");
+      expect(jar.header(APP)).toBe("sid=1; theme=dark");
+      expect(jar.saved()[0]).toMatchObject({ expires: null, hostOnly: true });
+    });
+
+  test("one with no name, no `=` or a control character sets nothing; the others are kept", () => {
+    expect(sent(APP, "", "bare; Path=/", "=v; Path=/", "a=1\u0000; Path=/", "a=1\r\nX-Evil: 1", "sid=1; Path=/")).toBe("sid=1");
   });
 
-  test("an expiry past year 9999 makes save raise, leaving the magic line", () => {
-    const p = join(dir, "c.lwp");
-    const jar = new LWPCookieJar(p);
-    absorb(jar, "http://localhost:3000/api/chat", ["z=1; Max-Age=999999999999"]);
-    expect(() => jar.save()).toThrow("year 33714 is out of range");
-    expect(readFileSync(p, "utf8")).toBe("#LWP-Cookies-2.0\n");
-  });
-
-  test("a line with no domain is a LoadError naming the file and the line", () => {
-    const p = join(dir, "c.lwp");
-    writeFileSync(p, '#LWP-Cookies-2.0\nSet-Cookie3: a=b; path="/"; version=0\n');
-    const jar = new LWPCookieJar(p);
-    expect(() => jar.load()).toThrow(LoadError);
-    expect(() => jar.load()).toThrow(
-      `invalid Set-Cookie3 format file '${p}': 'a=b; path="/"; version=0'`,
-    );
+  test("one folded over two lines is read as one", () => {
+    expect(sent(APP, "sid=1;\r\n Path=/")).toBe("sid=1");
   });
 });
 
-describe("3.11.18 refuses a negative Version", () => {
-  // Printed by CPython 3.11.18 (python:3.11-slim) for the same calls (.handoff/negver/probe.py in stage 3-D);
-  // 3.11.14 kept a and e, sent n, and named '>' in the TypeError.
-  let dir = "";
-  beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), "cookiejar-"));
-  });
-  afterEach(() => {
-    rmSync(dir, { recursive: true, force: true });
+describe("expiry", () => {
+  const expires = (attributes: string): number | null | undefined => jarAfter(APP, `a=1; ${attributes}`).saved()[0]?.expires;
+
+  test("Max-Age wins over Expires, in either order", () => {
+    expect(expires("Max-Age=60; Expires=Thu, 01 Jan 1970 00:00:00 GMT")).toBe(START + 60);
+    expect(expires("Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=60")).toBe(START + 60);
+    expect(sent(APP, "a=1; Expires=Wed, 09 Feb 2094 22:23:32 GMT; Max-Age=0")).toBeNull();
   });
 
-  test("a Set-Cookie with Version=-1 is ignored; -0 is 0", () => {
-    const jar = new CookieJar();
-    const u = "http://app.example.com/api/chat";
-    absorb(jar, u, ["a=1; Version=-1", "b=2", "c=3; Version=0", "d=4; version=-0", "e=5; Version=-1; Domain=.example.com"]);
-    expect([...jar].map((c) => c.name).sort()).toEqual(["b", "c", "d"]);
-    expect(header(jar, u)).toBe("b=2; c=3; d=4");
+  test.each(["Wed, 09 Feb 2094 22:23:32 GMT", "Wednesday, 09-Feb-2094 22:23:32 GMT", "Tue Feb  9 22:23:32 2094",
+    '"Wed, 09 Feb 2094 22:23:32 GMT"'])("the date %s", (date) => {
+    expect(expires(`Expires=${date}`)).toBe(Date.UTC(2094, 1, 9, 22, 23, 32) / 1000);
   });
 
-  test("a loaded cookie with a negative version is kept but never sent; none at all is return_ok's TypeError", () => {
-    const p = join(dir, "c.lwp");
-    const u = "http://app.example.com/api/chat";
-    writeFileSync(
-      p,
-      '#LWP-Cookies-2.0\nSet-Cookie3: n=1; path="/"; domain=app.example.com; path_spec; discard; version=-2\n' +
-        'Set-Cookie3: m=2; path="/"; domain=app.example.com; path_spec; discard; version=0\n',
-    );
-    let jar = new LWPCookieJar(p);
-    jar.load();
-    expect([...jar].map((c) => c.name).sort()).toEqual(["m", "n"]);
-    expect(header(jar, u)).toBe("m=2");
-    writeFileSync(p, '#LWP-Cookies-2.0\nSet-Cookie3: v=1; path="/"; domain=app.example.com; path_spec; discard\n');
-    jar = new LWPCookieJar(p);
-    jar.load();
-    expect(() => header(jar, u)).toThrow("'<' not supported between instances of 'NoneType' and 'int'");
+  test("a two-digit year is 1970 to 2069", () => {
+    expect(expires("Expires=Mon, 01-Jan-69 00:00:00 GMT")).toBe(Date.UTC(2069, 0, 1) / 1000);
+    expect(sent(APP, "a=1; Expires=Thu, 01-Jan-70 00:00:01 GMT")).toBeNull();
+  });
+
+  test.each(["300000000000", "9".repeat(400)])("a huge Max-Age is a cookie that stays, through a save too", (age) => {
+    const jar = jarAfter(APP, `a=1; Max-Age=${age}`);
+    const again = CookieJar.restore(JSON.parse(JSON.stringify(jar.saved())), () => START + 1e9);
+    expect(again?.header(APP)).toBe("a=1");
+  });
+
+  test("a cookie is not sent, or saved, from the second it expires", () => {
+    let now = START;
+    const jar = new CookieJar(() => now);
+    jar.absorb(APP, ["a=1; Max-Age=60", "b=2"]);
+    now += 59;
+    expect(jar.header(APP)).toBe("a=1; b=2");
+    now += 1;
+    expect(jar.saved().map((c) => c.name)).toEqual(["b"]);
+    expect(jar.header(APP)).toBe("b=2");
   });
 });
 
-describe("the module's functions", () => {
-  test("http2time", () => {
-    now = 1750000000; // mid-2025 in every time zone: the two-digit year's century
-    expect(http2time("Wed, 09 Feb 1994 22:23:32 GMT")).toBe(760832612);
-    expect(http2time("Tuesday, 08-Feb-94 14:15:29 GMT")).toBe(760716929);
-    expect(http2time("08-Feb-1994 14:15:29 GMT")).toBe(760716929);
-    expect(http2time("09 Feb 1994 22:23:32 +0100")).toBe(760829012);
-    expect(http2time("1-Jan-49")).toBe(2493072000);
-    expect(http2time("garbage")).toBeNull();
-    expect(http2time("Wed, 31 Feb 2030 10:00:00 GMT")).toBe(1898762400);
+describe("where a cookie goes", () => {
+  test.each(["http://localhost:3000/", "http://127.0.0.1:8123/", "http://[::1]:3000/", "http://intranet/"])(
+    "%s, with no Domain or its own", (url) => {
+      const host = new URL(url).hostname;
+      expect(sent(url, "a=1", `b=2; Domain=${host}`)).toBe("a=1; b=2");
+    });
+
+  test("the port and the letter case of the host do not matter", () => {
+    expect(jarAfter("http://App.Example.com:8080/", "a=1").header("http://app.example.com/")).toBe("a=1");
   });
 
-  test("iso2time", () => {
-    expect(iso2time("1994-02-03 14:15:29 -0100")).toBe(760288529);
-    expect(iso2time("19940203T141529Z")).toBe(760284929);
-    expect(iso2time("1994-02-03")).toBe(760233600);
+  test("without Domain the host only, with it the subdomains too", () => {
+    const jar = jarAfter("http://example.com/", "a=1", "b=2; Domain=example.com", "c=3; Domain=.Example.COM");
+    expect(jar.header("http://example.com/")).toBe("a=1; b=2; c=3");
+    expect(jar.header("http://www.example.com/")).toBe("b=2; c=3");
+    expect(jar.header("http://badexample.com/")).toBeNull();
   });
 
-  test("parse_ns_headers", () => {
-    expect(
-      parseNsHeaders([
-        'foo=bar; path=/; Domain=.Example.com; expires="Wed, 09 Feb 1994 22:23:32 GMT"; secure',
-        'a; version="1"; max-age=5',
-      ]),
-    ).toEqual([
-      [
-        ["foo", "bar"],
-        ["path", "/"],
-        ["domain", ".Example.com"],
-        ["expires", 760832612],
-        ["secure", null],
-        ["version", "0"],
-      ],
-      [
-        ["a", null],
-        ["version", "1"],
-        ["max-age", "5"],
-      ],
-    ]);
+  test("a parent's Domain is taken; another site's, a subdomain's and a bare top-level name are refused", () => {
+    expect(sent("http://app.example.com/", "a=1; Domain=example.com")).toBe("a=1");
+    for (const domain of ["other.com", "x.app.example.com", "ample.com", "com", ".com"]) {
+      expect(sent("http://app.example.com/", `a=1; Domain=${domain}`, "b=2")).toBe("b=2");
+    }
+    expect(sent("http://app.localhost/", "a=1; Domain=localhost")).toBeNull();
+    expect(sent("http://10.0.0.1/", "a=1; Domain=0.0.1")).toBeNull(); // an address has no parent
   });
 
-  test("split_header_words and join_header_words (the docstrings' examples)", () => {
-    expect(
-      splitHeaderWords([
-        'foo="bar"; port="80,81"; discard, bar=baz',
-        'text/html; charset="iso-8859-1"',
-        String.raw`Basic realm="\"foo\bar\""`,
-      ]),
-    ).toEqual([
-      [
-        ["foo", "bar"],
-        ["port", "80,81"],
-        ["discard", null],
-      ],
-      [["bar", "baz"]],
-      [
-        ["text/html", null],
-        ["charset", "iso-8859-1"],
-      ],
-      [
-        ["Basic", null],
-        ["realm", '"foobar"'],
-      ],
-    ]);
-    expect(
-      joinHeaderWords([
-        [
-          ["text/plain", null],
-          ["charset", "iso-8859-1"],
-        ],
-      ]),
-    ).toBe('text/plain; charset="iso-8859-1"');
-    expect(joinHeaderWords([[["text/plain", null]], [["charset", "iso-8859-1"]]])).toBe(
-      'text/plain, charset="iso-8859-1"',
-    );
+  test("Path: its own directory when none is given, whole segments, longer paths first", () => {
+    const jar = jarAfter("http://h.example/api/chat?x=/y/z", "none=1", "root=2; Path=/", "deep=3; Path=/api/chat", "bad=4; Path=api");
+    expect(jar.header("http://h.example/api/chat/7")).toBe("deep=3; none=1; bad=4; root=2");
+    expect(jar.header("http://h.example/api")).toBe("none=1; bad=4; root=2");
+    expect(jar.header("http://h.example/apiary")).toBe("root=2");
+    expect(jar.header("http://h.example")).toBe("root=2");
   });
 
-  test("time2isoz", () => {
-    expect(time2isoz(1765400000)).toBe("2025-12-10 20:53:20Z");
+  test("clearing the Domain cookie of a name leaves the host's own, and the other way round", () => {
+    const url = "https://app.example.com/";
+    expect(sent(url, "sid=new; Path=/", "sid=; Path=/; Domain=app.example.com; Max-Age=0")).toBe("sid=new");
+    expect(sent(url, "sid=d; Domain=example.com", "sid=h", "sid=; Max-Age=0")).toBe("sid=d");
+  });
+
+  test("a cookie set and deleted in one reply is gone; deleted and set, it is there", () => {
+    expect(sent(APP, "sid=1", "sid=; Max-Age=0")).toBeNull();
+    expect(sent(APP, "sid=; Max-Age=0", "sid=1")).toBe("sid=1");
+  });
+
+  test("the same name on two paths is two cookies", () => {
+    expect(sent(APP, "a=root; Path=/", "a=api; Path=/api")).toBe("a=api; a=root");
+  });
+
+  test("Secure goes over https only", () => {
+    const jar = jarAfter("https://h.example/", "sid=1; Secure; Path=/", "b=2");
+    expect(jar.header("https://h.example/x")).toBe("sid=1; b=2");
+    expect(jar.header("http://h.example/x")).toBe("b=2");
+  });
+});
+
+describe("the saved jar", () => {
+  const ROW = { name: "a", value: "1", domain: "localhost", hostOnly: true, path: "/", secure: false, expires: null };
+
+  test("comes back the same: order, scope and expiry", () => {
+    const url = "https://app.example.com/api/chat";
+    const jar = jarAfter(url, 'sid="q\\"x"; Path=/; Max-Age=60', "t=caf\u00e9; Domain=example.com", "s=3; Secure");
+    const saved = JSON.parse(JSON.stringify(jar.saved())) as unknown;
+    const again = CookieJar.restore(saved, () => START);
+    expect(again?.saved()).toEqual(jar.saved());
+    expect(again?.header(url)).toBe('t=caf\u00e9; s=3; sid="q\\"x"');
+    expect(CookieJar.restore([])?.saved()).toEqual([]);
+  });
+
+  test("one saved() did not write is refused whole", () => {
+    expect(CookieJar.restore([ROW])?.saved()).toEqual([ROW]);
+    for (const bad of [null, "a", {}, [null], [[]], [{}], [ROW, { ...ROW, value: 1 }],
+      ...[{ name: "" }, { name: "a; b" }, { name: "a=b" }, { value: "1; b=2" }, { value: "1\r\nX-Evil: 1" }, { value: "\u20ac" },
+        { domain: null }, { hostOnly: "yes" }, { path: "api" }, { secure: 1 }, { expires: "never" }, { expires: NaN }]
+        .map((change) => [{ ...ROW, ...change }])]) {
+      expect(CookieJar.restore(bad)).toBeNull();
+    }
   });
 });

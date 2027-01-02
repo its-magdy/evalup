@@ -937,10 +937,9 @@ path, or a header matched case-insensitively) and rendered into `<session>`
 on turns 2+; an unset `<session>` as a dict entry's whole value **drops the
 key** rather than sending `null`. Turn 1 without the id makes the case
 `unscored` with that reason, and turn 2 is never sent. `cookie`: one
-`CookieJar` per attempt, fed from **every** `Set-Cookie` header, and **one**
-`Cookie` header composed by the runner from the auth cookie plus the jar
-(`CookieJar.add_cookie_header` adds nothing when `build_headers` already set
-a `Cookie` for `auth: {type: cookie}`); it is redacted in `request.json`.
+`CookieJar` (RFC 6265) per attempt, fed from **every** `Set-Cookie` header,
+and **one** `Cookie` header composed by the runner from the auth cookie plus
+the jar; it is redacted in `request.json`.
 
 **Client-sent history** (`history`, docs/client-history.md §3). Per
 attempt the runner keeps a list `H`. A turn's `<history>` is `H` plus a

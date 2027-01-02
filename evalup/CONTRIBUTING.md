@@ -130,12 +130,18 @@ vendored as `scripts/vendor/yaml.js`, built by esbuild from the version in
 (a Python module the runner imported through a worker) was removed in 0.5.0,
 and a Python app is reached over http or through an exec shim.
 
-**Byte-identical to the Python it replaced** (commit `d1d5f10`; what differs,
-and what differs from 0.3.0, is in `docs/python-differences.md`) for
-everything persisted, hashed or printed on stdout, with the same exit codes: the sealed holdout, replay checks,
-`plan_sha256` and the history series key are hashes over `json.dumps` output.
-That is why the CLIs reach Python's semantics through evalup's own modules,
-never through JavaScript's: JSON through `_pyjson` (no `JSON.parse` or
+**Stored bytes, hashes and verdicts stay stable; matching Python is no longer
+a goal in itself** (decided 2027-01-02, #326). The CLIs were ported to be
+byte-identical to the Python they replaced (commit `d1d5f10`). Where that
+only kept a Python quirk, plain TypeScript that does the right thing may
+replace it: the cookie jar was the first. What an earlier release wrote must
+still read, hash and score the same: the sealed holdout, replay checks,
+`plan_sha256` and the history series key are hashes over what was
+`json.dumps` output, and a change that moves a verdict needs a
+`scoring_version` bump. So replace a module as a change of its own, compare
+old and new on many inputs, and explain every difference. Until its turn
+comes, each CLI reads and writes through evalup's own modules, never
+straight through JavaScript's: JSON through `_pyjson` (no `JSON.parse` or
 `JSON.stringify` on anything persisted, hashed or printed, and no
 `Object.keys`/`entries`/`values` or `for…in` on parsed data, which move
 integer-like keys to the front), numbers through `_pynum` (`1.0` stays `1.0`),
@@ -144,7 +150,7 @@ strings through `_pystr` (code points, Python's whitespace), YAML through
 `re` syntax and semantics, with the wall-clock bound on user patterns; never a
 native `RegExp` on a user pattern). `tests-ts/pycompat-lint.test.ts` and
 `tests-ts/no-native-regexp.test.ts` enforce part of this. What a user can see
-differ from 0.3.0 is `docs/python-differences.md`; add to it rather than
+differ from the Python is `docs/python-differences.md`; add to it rather than
 letting a difference in silently.
 
 Each CLI and shared module was ported function for function from the Python,

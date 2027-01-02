@@ -70,7 +70,8 @@ function makeAdapter(baseUrl: string): Obj {
 }
 
 /** OrderApp(cookie=True): remembers by a session cookie it sets on turn 1. */
-function orderApp(): { server: ReturnType<typeof Bun.serve>; calls: Obj[] } {
+/** `attributes`: what its session cookie carries after the value. */
+function orderApp(attributes = "; Path=/"): { server: ReturnType<typeof Bun.serve>; calls: Obj[] } {
   const memory = new Map<string, string[]>();
   const calls: Obj[] = [];
   let count = 0;
@@ -88,7 +89,7 @@ function orderApp(): { server: ReturnType<typeof Bun.serve>; calls: Obj[] } {
       const headers: Record<string, string> = {};
       if (sid === null) {
         sid = `c${count}`;
-        headers["Set-Cookie"] = `sid=${sid}; Path=/`;
+        headers["Set-Cookie"] = `sid=${sid}${attributes}`;
       }
       const seen = memory.get(sid) ?? [];
       memory.set(sid, seen);
@@ -152,15 +153,17 @@ describe("TestCookieStyle", () => {
     const [rc, out] = await run("start", "--scenario", scenarioPath, "--session", session, "--adapter", adapter);
     expect(rc).toBe(0);
     const cdir = out.get("dir") as string;
-    const jar = join(cdir, "simulation", "cookies.lwp");
-    expect(existsSync(jar)).toBe(true);
-    expect(statSync(jar).mode & 0o777).toBe(0o600);
+    const state = join(cdir, "simulation", "state.json");
+    const saved = loads(readFileSync(state, "utf8")) as Obj;
+    expect(dumps(saved.get("cookies"))).toBe('[{"name": "sid", "value": "c1", "domain": "127.0.0.1", "hostOnly": true, ' +
+      '"path": "/", "secure": false, "expires": null}]');
+    expect(statSync(state).mode & 0o777).toBe(0o600);
     const [, out2] = await turn(adapter, cdir, say("when does it arrive?"));
     expect(readFileSync(out2.get("answer_path") as string, "utf8")).toBe("Order #42 arrives Friday.");
     const sent = loads(readFileSync(join(cdir, "turns", "2", "request.json"), "utf8")) as Obj;
     expect(dumps(sent.get("headers_sent"))).not.toContain("c1");
     await turn(adapter, cdir, stop());
-    expect(existsSync(jar)).toBe(false);
+    expect(existsSync(state)).toBe(false);
   });
 
   test("a --timeout-s that is no number of seconds is refused before anything is sent or written", async () => {
@@ -228,17 +231,14 @@ describe("TestCookieStyle", () => {
   });
 });
 
-// Not a twin: main's `except Exception` over the cookie jar's load (stage 4-A). LoadError is an OSError subclass
-// (in _cookiejar.ts too since stage 5-A); it is not caught before main, which words it by its Python class.
-// The expected texts are CPython 3.11's for the same files (.handoff/statecmp-4-A.py).
-describe("LoadError and OSError from the jar (stage 4-A)", () => {
+// The app's session lives in a cookie: losing it would be another conversation, with nothing to show for it.
+describe("the cookies between two turns", () => {
   let tmp = "";
   let app: ReturnType<typeof orderApp>;
   const savedUser = process.env.EVAL_USER_ID;
   beforeEach(() => {
     tmp = mkdtempSync(join(tmpdir(), "converse-"));
     mkdirSync(join(tmp, ".evalup", "simulations"), { recursive: true });
-    app = orderApp();
     process.env.EVAL_USER_ID = "1";
   });
   afterEach(() => {
@@ -248,60 +248,71 @@ describe("LoadError and OSError from the jar (stage 4-A)", () => {
     else process.env.EVAL_USER_ID = savedUser;
   });
 
-  /** A cookie conversation started, its jar then replaced by `spoil`, and the next turn's output. */
-  const spoiled = async (spoil: (jar: string) => void): Promise<[number, string, string]> => {
+  const run = async (...argv: string[]): Promise<[number, Obj]> => {
+    const { code, stdout } = await captureMainAsync(() => converse.main(argv));
+    return [code, loads(stdout) as Obj];
+  };
+
+  /** A conversation started with an app whose cookie carries `attributes`: its directory, and its next turn. */
+  const started = async (attributes?: string): Promise<[string, (reply: string) => Promise<[number, Obj]>]> => {
+    app = orderApp(attributes);
     const adapter = makeAdapter(`http://127.0.0.1:${app.server.port}`);
     (adapter.get("invocation") as Obj).set("conversation", new PyDict<unknown>([["style", "cookie"]]));
     const adapterPath = join(tmp, ".evalup", "adapter.json");
     writeFileSync(adapterPath, dumps(adapter));
     const scenarioPath = join(tmp, "scenario.json");
     writeFileSync(scenarioPath, dumps(scenario()));
-    const started = await captureMainAsync(() => converse.main(["start", "--scenario", scenarioPath, "--session",
-      join(tmp, ".evalup", "simulations", "runs", "t1"), "--adapter", adapterPath]));
-    expect(started.code).toBe(0);
-    const cdir = (loads(started.stdout) as Obj).get("dir") as string;
-    const jar = join(cdir, "simulation", "cookies.lwp");
-    spoil(jar);
-    const reply = join(tmp, "reply.txt");
-    writeFileSync(reply, say("when does it arrive?") + "\n");
-    const { code, stdout } = await captureMainAsync(() => converse.main(["turn", "--dir", cdir, "--reply-file", reply,
-      "--launch", "new", "--adapter", adapterPath]));
-    return [code, (loads(stdout) as Obj).get("error") as string, jar];
+    const [code, out] = await run("start", "--scenario", scenarioPath, "--session",
+      join(tmp, ".evalup", "simulations", "runs", "t1"), "--adapter", adapterPath);
+    expect(code).toBe(0);
+    const cdir = out.get("dir") as string;
+    return [cdir, (reply) => {
+      const path = join(tmp, "reply.txt");
+      writeFileSync(path, reply + "\n");
+      return run("turn", "--dir", cdir, "--reply-file", path, "--launch", "new", "--adapter", adapterPath);
+    }];
   };
 
-  test("a jar that is not an LWP file is LoadError", async () => {
-    const [code, error, jar] = await spoiled((p) => writeFileSync(p, "nothing\n"));
-    expect(code).toBe(1);
-    expect(error).toBe(`internal error: LoadError: '${jar}' does not look like a Set-Cookie3 (LWP) format file`);
-  });
-
-  test("a line with no domain is LoadError", async () => {
-    const [code, error, jar] = await spoiled((p) =>
-      writeFileSync(p, '#LWP-Cookies-2.0\nSet-Cookie3: a=b; path="/"; version=0\n'));
-    expect(code).toBe(1);
-    expect(error).toBe(`internal error: LoadError: invalid Set-Cookie3 format file '${jar}': ` +
-      "'a=b; path=\"/\"; version=0'");
-  });
-
-  test("a jar that is a directory is IsADirectoryError", async () => {
-    const [code, error, jar] = await spoiled((p) => {
-      rmSync(p);
-      mkdirSync(p);
+  test.each(["; Path=/; Max-Age", "; Path=/; Expires=Wed, 09 Foo 2030 10:00:00 GMT", "; Path=/; Max-Age=300000000000"])(
+    "the session survives `sid=...%s`", async (attributes) => {
+      const [, turn] = await started(attributes);
+      const [code, out] = await turn(say("when does it arrive?"));
+      expect(code).toBe(0);
+      expect(readFileSync(out.get("answer_path") as string, "utf8")).toBe("Order #42 arrives Friday.");
     });
-    expect(code).toBe(1);
-    expect(error).toBe(`internal error: IsADirectoryError: [Errno 21] Is a directory: '${jar}'`);
+
+  test("a conversation an older evalup started stops before a line is sent or counted; a stop still ends it", async () => {
+    const [cdir, turn] = await started();
+    const [state, old] = [join(cdir, "simulation", "state.json"), join(cdir, "simulation", "cookies.lwp")];
+    const saved = loads(readFileSync(state, "utf8")) as Obj;
+    saved.delete("cookies");
+    writeFileSync(state, dumps(saved));
+    writeFileSync(old, '#LWP-Cookies-2.0\nSet-Cookie3: sid=c1; path="/"; domain="127.0.0.1"; path_spec; discard; version=0\n');
+    const transcript = readFileSync(join(cdir, "simulation", "transcript.json"), "utf8");
+    const calls = app.calls.length;
+    const [code, out] = await turn(say("when does it arrive?"));
+    expect(code).toBe(2);
+    expect(out.get("error") as string).toContain("an older evalup started this conversation");
+    expect(out.get("error") as string).toContain("`evalup converse abandon --dir` and start the scenario again");
+    expect([app.calls.length, readFileSync(join(cdir, "simulation", "transcript.json"), "utf8")]).toEqual([calls, transcript]);
+    expect((await turn(stop()))[1].get("status")).toBe("stopped");
+    expect([existsSync(state), existsSync(old)]).toEqual([false, false]);
   });
 
-  // root reads a file whatever its mode (CI containers), as Python's root does.
-  test.skipIf(process.getuid?.() === 0)("an unreadable jar is PermissionError", async () => {
-    let path = "";
-    const [code, error, jar] = await spoiled((p) => {
-      path = p;
-      fs.chmodSync(p, 0);
-    });
-    fs.chmodSync(path, 0o600);
-    expect(code).toBe(1);
-    expect(error).toBe(`internal error: PermissionError: [Errno 13] Permission denied: '${jar}'`);
+  test("cookies that are missing or edited stop it too, and no message holds a value", async () => {
+    const [cdir, turn] = await started();
+    const state = join(cdir, "simulation", "state.json");
+    const calls = app.calls.length;
+    for (const cookies of [undefined, null, "sid=hush", ["sid=hush"], [new PyDict<unknown>([["name", "sid"], ["value", "hush\r\nX: 1"]])]]) {
+      const saved = loads(readFileSync(state, "utf8")) as Obj;
+      if (cookies === undefined) saved.delete("cookies");
+      else saved.set("cookies", cookies);
+      writeFileSync(state, dumps(saved));
+      const [code, out] = await turn(say("when does it arrive?"));
+      expect([code, app.calls.length]).toEqual([2, calls]);
+      expect(out.get("error") as string).toContain("the cookies in simulation/state.json are missing or not as evalup saved them");
+      expect(dumps(out)).not.toContain("hush");
+    }
   });
 });
 
