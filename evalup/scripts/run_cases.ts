@@ -7051,7 +7051,7 @@ export function urlLoginNames(adapter: Dict): string[] {
     let at = url.indexOf("?") + 1;
     for (const parameter of at === 0 ? [] : url.slice(at).split("&")) {
       const name = parameter.split("=")[0] as string;
-      if (secretParameter(unquote(name))) login(at + name.length + 1, at + parameter.length);
+      if (secretParameter(unquote(name))) login(at + name.length + 1, at + (parameter.split(";")[0] as string).length); // some apps split on ; too
       at += parameter.length + 1;
     }
   }
