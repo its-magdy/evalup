@@ -821,6 +821,32 @@ says when a release bumps it.
   `work/plan-<run-id>.json`. It
   never approves an adapter or pins, and refuses `--mode holdout`. No scoring
   change.
+- **`evalup compare RUN [BEFORE]` answers "did my edit help?"** (#317): the
+  cases fixed, broken and unchanged between two runs, with both answers, and
+  one first line that says better, worse, no change, or that nothing can be
+  concluded and why. `--baseline-verdicts` refuses a smoke run (k = 1) beside
+  a pinned one (k = 3), and `gate --baseline` lists only what broke; `compare`
+  takes the pair, lists both ways and says what to run to be sure. Without
+  BEFORE it takes the pinned run. A case is broken where `gate --baseline`
+  calls it a regression, or where it failed before and now fails a check it
+  never failed. The first line follows `stats`' keep rule, both ways round, but
+  leaves canaries out, which `comparison.json` counts. It says "No change" only
+  when every case in both runs is unchanged and any other passes in the run
+  that has it (it is counted there): one whose tries moved, that is scored more
+  strictly now, fails with no earlier result to compare, or lost its result is
+  counted there, so whatever `gate --baseline` closes on against the run before
+  is too. What the gate decides from this run alone, such as its infra rate, is
+  not. Unlike the gate it does not compare a case edited or scored another way
+  at one `dataset_version`, unless only more strictly: it names it. Answers are
+  shown only when both runs declare `data.may_contain_pii: false`. A holdout
+  run is refused, and a case that a run beside the two records as sealed is
+  counted, never named, in an error too. A run that lists a case twice is refused. It writes
+  nothing and exits 0 whatever it finds, 2 when the runs cannot be compared. No
+  scoring change.
+- **`evalup --help` says what each command does** (#317), one line each, the
+  commands a person runs apart from the ones the skills call. Names, arguments,
+  output and exit codes of the commands are unchanged; a script that read the
+  bare names from that list now finds text after them.
 - **`evalup optimize-plan`** prints what one optimize iteration needs and its
   next step (#318): looks needed and left, whether the holdout can keep a fix
   for the chosen cluster, how many cases to generate and seal if not, and the

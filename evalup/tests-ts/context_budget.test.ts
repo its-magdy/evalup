@@ -34,7 +34,7 @@ import { tokens } from "./fixtures/lane6-budget.ts";
 import { ROOT } from "./support/proc.ts";
 import { assertEqual, assertLessEqual, withSubTests } from "./support/assert.ts";
 
-const BUDGET_TOKENS = 10_500;
+const BUDGET_TOKENS = 10_550;
 
 const SKILLS = ["start", "discover", "generate", "run"].map((name) => `skills/${name}/SKILL.md`);
 

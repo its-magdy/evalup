@@ -20,10 +20,10 @@ const run = (name: string): string => `skills/run/references/${name}.md`;
 const analyze = (name: string): string => `skills/analyze/references/${name}.md`;
 
 const PATHS: [string, string[], number][] = [
-  ["a smoke run", [RUN], 2_250],
-  ["a regression run", [RUN, run("run-modes")], 3_730],
-  ["a judged regression run", [RUN, run("run-modes"), run("judge-pass")], 5_080],
-  ["a holdout or cut-off run", [RUN, run("run-modes"), run("step-by-step")], 4_300],
+  ["a smoke run", [RUN], 2_275],
+  ["a regression run", [RUN, run("run-modes")], 3_830],
+  ["a judged regression run", [RUN, run("run-modes"), run("judge-pass")], 5_180],
+  ["a holdout or cut-off run", [RUN, run("run-modes"), run("step-by-step")], 4_400],
   ["analyze --cluster", [ANALYZE], 2_650],
   ["analyze in the viewer", [ANALYZE, analyze("annotation-ux")], 3_700],
   ["analyze --transcripts", [ANALYZE, analyze("transcripts"), analyze("annotation-ux")], 4_150],
@@ -32,7 +32,7 @@ const PATHS: [string, string[], number][] = [
   ["optimize", [OPTIMIZE], 4_200],
   ["optimize, a rule questioned", [OPTIMIZE, "skills/optimize/references/loop-discipline.md"], 4_750],
   ["optimize, a special case", [OPTIMIZE, "skills/optimize/references/special-cases.md"], 5_500],
-  ["help", ["skills/help/SKILL.md"], 1_200],
+  ["help", ["skills/help/SKILL.md"], 1_230],
   ["a judge launch", ["agents/judge.md"], 1_415],
   ["a trace-analyzer launch", ["agents/trace-analyzer.md"], 975],
   // Its sha256 is in the simulator key, so a shorter one would void simulations-measured.json.

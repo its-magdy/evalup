@@ -114,6 +114,8 @@ re-run or quote.
 
 - **`reports/baseline.json` names the baseline**, not the newest `reports/`
   entry; read it before pruning `reports/`.
+- **"Did my edit help?"** `evalup compare reports/<run-id> [<before>]` (default:
+  the pinned run); quote its first line.
 - **Pin only with `evalup pin-baseline reports/<run-id>`**, when the output says
   the run may be pinned; quote its `notes`. "Not pinned": say so, with its reason.
 - **A holdout run never uses or becomes the baseline**: its

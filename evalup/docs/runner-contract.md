@@ -1134,7 +1134,7 @@ JSON bytes in a `.yaml` file.
   "prompt_snapshot_hashes": { … },
   "judge": { … }, "rubric_versions": "…",
   "environment_kind": "live-readonly", "safe_to_attack": false,
-  "data_may_contain_pii": true,           // false only if declared false (on --resume, and already false), else null; absent: unknown. gate.ts quotes infra errors on false
+  "data_may_contain_pii": true,           // false only if declared false (on --resume, and already false), else null; absent: unknown. on false gate.ts quotes infra errors, compare.ts answers
   "judge_may_see_production_data": false, // read by judge-run
   "temperature": "…",
   "identity_headers": {"names": ["X-User-Id", "X-Role-Id"], "source": "env"},  // names only, never values

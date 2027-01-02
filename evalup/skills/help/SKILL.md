@@ -51,6 +51,7 @@ document it names, and answer out of that document, never from memory.
 | What must my tracing export? Does Jaeger / Tempo / a collector count? Which layers need traces? | `${CLAUDE_PLUGIN_ROOT}/skills/discover/references/adapter-contract.md` `traces:` block, with the store details in `${CLAUDE_PLUGIN_ROOT}/skills/discover/references/adapter-traces.md`; `${CLAUDE_PLUGIN_ROOT}/docs/traces-jaeger.md` for Jaeger, and §1 for a collector; `${CLAUDE_PLUGIN_ROOT}/README.md` §What gets measured for the layers. Say that the adapter must declare the source (`otlp-file` or `jaeger`, with its correlation; a Tempo backend alone is refused, exit 3) and that the user places any collector: `discover` only records it. |
 | Why did a run refuse a diff, or stop before calling my app? | `${CLAUDE_PLUGIN_ROOT}/skills/run/references/run-modes.md` `regression` (diffs); `${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md` §3 (pre-flight, exit 3) |
 | I already have real chats / logs — can I just see what is broken? | `${CLAUDE_PLUGIN_ROOT}/skills/analyze/references/transcripts.md` — no profile, cases or run needed. |
+| Did my edit help? What did it fix or break? | `evalup compare <reports/run-id> [<run before>]` (default: the pinned run) — read its first line to them |
 | Did my run pass? How do I gate CI on it? | `evalup gate <reports/run-id>` (exit 0 open / 1 closed); for CI, `${CLAUDE_PLUGIN_ROOT}/skills/run/references/ci-gate.md` |
 | What does a real dataset / adapter / run directory look like? Show me an example. | `${CLAUDE_PLUGIN_ROOT}/examples/quickstart/README.md` |
 

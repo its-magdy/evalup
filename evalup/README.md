@@ -554,6 +554,48 @@ Release only on exit 0. Only cases a human accepted should gate, so read any
 failure listed beside an open gate. A release has no check on unseen cases:
 `--holdout` is not one, because its cases never gate.
 
+**Did my edit help?** `evalup compare <state-dir>/reports/<run-id> [<run before>]`
+compares two runs case by case: fixed, broken and unchanged, with both answers
+(only when both runs declare `data.may_contain_pii: false`; otherwise where the
+answer files are). Without a second run it takes the pinned one. The first line
+is the answer:
+
+```
+Cannot conclude: 1 fixed and 1 broken of 6 compared cases, which can be chance. With 1 broken, 6 cases are too few to show anything.
+
+  before: regression-20260901T120000Z (each case 3 times)
+  now:    regression-20260902T120000Z (each case 3 times)
+
+1 fixed, 1 broken, 4 unchanged (3 passing, 1 failing)
+
+BROKEN (1), tries passed before -> now:
+  c-refund: 3 of 3 -> 0 of 3 (fails answer)
+    before: "ok, your refund is on its way"
+    now: "I can only help with invoices."
+
+FIXED (1), tries passed before -> now:
+  c-totals: 0 of 3 -> 3 of 3 (failed answer)
+    before: "I do not know."
+    now: "ok, you spent $412.50 in May"
+```
+
+It says better or worse only when both runs tried each case the same number of
+times and the change clears the 0.95 bar `evalup stats` uses; how much two runs
+of an unchanged app differ is not measured, so this is weaker evidence than
+`/evalup:optimize`'s. A case edited or scored another way between the two runs
+is named and not compared, unless the scoring only got stricter (a check
+switched on): then it is compared, and named too. The first line counts every
+case that is not plainly unchanged, such as one that passed before and has no
+result now. It says "No change" only when there is none but new cases that pass
+and cases that passed before and are not in this run. It does not repeat
+what `evalup gate` decides by itself, such as an infra rate over its limit.
+Canaries are left out. It exits `0` whatever it finds and `2` when the runs
+cannot be compared: to pass or fail a build, use `evalup gate`. A case sealed
+in the holdout since is counted and not named, as far as the runs beside the
+two record the seal: compare runs where they were made, because one moved away
+from the others can name such a case. An error that could name one says only which
+argument is wrong.
+
 Other `run` flags: `--tag <component>`, `--filter-failing`, `--layer X`,
 `--k N`, `--single-turn`. `scripts/pin_baseline.ts` pins a finished run as
 `reports/baseline.json`.

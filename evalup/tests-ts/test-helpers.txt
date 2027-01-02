@@ -26,6 +26,7 @@ tests-ts/pyrandom.ts
 tests-ts/pyre_fuzz.ts
 tests-ts/pyre_golden.ts
 tests-ts/support/assert.ts
+tests-ts/support/compare_runs.ts
 tests-ts/support/example.ts
 tests-ts/support/helpdesk.ts
 tests-ts/support/http.ts

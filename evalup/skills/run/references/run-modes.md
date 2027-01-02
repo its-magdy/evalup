@@ -45,6 +45,9 @@ turns).
 - **Canaries are filtered too**, and the ones left out are named.
   With none left, say in the report that no canary checked the harness.
 - **Gate**: soft: a developer's feedback, never a merge gate.
+- **Did it help?** `evalup compare` (SKILL §4) concludes only between runs of the
+  same `k`: pass the pin's `--k` here when the answer matters. It decides nothing:
+  merging is the gate's, keeping an optimize edit is the holdout's.
 
 ## `holdout`
 

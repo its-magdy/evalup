@@ -545,6 +545,11 @@ export class ArgumentParser {
     return extras;
   }
 
+  /** Whether a word before any `--` is read as a positional: `-`, `-5` and `-a b` are, `--unknown` is not. */
+  isPositional(arg: string): boolean {
+    return this.parseOptional(arg) === null;
+  }
+
   /** _parse_optional: null for a positional string. */
   private parseOptional(arg: string): OptionTuple | null {
     if (arg === "" || arg[0] !== "-") return null;
