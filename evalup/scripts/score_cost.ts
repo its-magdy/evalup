@@ -7,9 +7,6 @@
 //   - Every token count, pico-USD figure and integer-millisecond latency is a bigint: Python's ints are unbounded
 //     and the docstring's point is that cost is exact integer arithmetic until rendered. A count reaches the output
 //     as a number when it fits in 2^53 − 1 (_pyjson's value model).
-//   - Decimal(str(raw)) * 10**6 is _pynum.decimalScaled.
-//   - A Python traceback (a NaN or infinite price, a decimal.Overflow) is an uncaught error here: exit 1 both
-//     ways, with Bun's message on stderr instead of the traceback.
 import { ArgumentParser } from "./_argparse.ts";
 import {
   isMain,
@@ -58,9 +55,7 @@ import {
 import {
   type PyFloat,
   type PyFloatValue,
-  PyOverflowError,
   asFloat,
-  decimalScaled,
   fmt,
   intStr,
   pyPow,
@@ -85,7 +80,7 @@ export const CACHE_USAGE_KEYS = ["cache_read_input_tokens", "cache_write_input_t
 export const ABSENT_MODEL = "<model attribute absent>";
 // Prices are per MILLION tokens, so pico-USD per token is p * 1e6.
 export const PICO_PER_USD = 10n ** 12n;
-export const PICO_PER_TOKEN_SCALE = 6; // 10 ** 6, as a power of ten
+export const PICO_PER_TOKEN_SCALE = 6; // 10 ** 6: a price's decimal places
 // The DP's state cap (score_cost.py says how it was measured).
 export const MAX_EXACT_STATES = 1_000_000;
 // Journal-style lists are truncated, not summarized away.
@@ -143,28 +138,23 @@ export function picoPerToken(field: string, model: string, raw: unknown): bigint
         "bits",
     );
   }
-  const r = decimalScaled(typeof raw === "string" ? raw : intStr(raw), PICO_PER_TOKEN_SCALE);
-  switch (r.kind) {
-    case "invalid":
-      return die(`price table: ${model}.${field}: ${pyRepr(raw)} is not a decimal number`);
-    case "nan":
-      // `value < 0` on a NaN signals InvalidOperation, a traceback in Python.
-      throw new Error("decimal.InvalidOperation: [<class 'decimal.InvalidOperation'>]");
-    case "negative":
-      return die(`price table: ${model}.${field} must be >= 0, got ${pyRepr(raw)}`);
-    case "overflow":
-      throw new Error("decimal.Overflow: [<class 'decimal.Overflow'>]");
-    case "fractional":
-      return die(
-        `price table: ${model}.${field}: ${pyRepr(raw)} has more than six decimal ` +
-          "places, which is finer than this table's exact integer " +
-          "resolution (pico-USD per token)",
-      );
-    case "infinite":
-      throw new PyOverflowError("cannot convert Infinity to integer");
-    case "ok":
-      return r.value;
+  const text = strip(String(raw));
+  const unsigned = text.startsWith("-") || text.startsWith("+") ? text.slice(1) : text;
+  const [whole = "", places = "", ...rest] = unsigned.split(".");
+  if (rest.length > 0 || whole + places === "" || ![...whole, ...places].every((c) => c >= "0" && c <= "9")) {
+    die(`price table: ${model}.${field}: ${pyRepr(raw)} is not a plain decimal number such as "0.25"`);
   }
+  const value = BigInt(whole + places.slice(0, PICO_PER_TOKEN_SCALE).padEnd(PICO_PER_TOKEN_SCALE, "0"));
+  const finer = BigInt(places.slice(PICO_PER_TOKEN_SCALE)) !== 0n; // BigInt("") is 0
+  if (text.startsWith("-") && (value !== 0n || finer)) die(`price table: ${model}.${field} must be >= 0, got ${pyRepr(raw)}`);
+  if (finer) {
+    die(
+      `price table: ${model}.${field}: ${pyRepr(raw)} has more than six decimal ` +
+        "places, which is finer than this table's exact integer " +
+        "resolution (pico-USD per token)",
+    );
+  }
+  return value;
 }
 
 /** days since 0001-01-01 of a proleptic Gregorian date (date.toordinal() − 1). */

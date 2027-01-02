@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { type JsonValue, PyDict, dumps, loads } from "../scripts/_pyjson.ts";
-import { type PyFloat, comb, decimalScaled, toNumber } from "../scripts/_pynum.ts";
+import { type PyFloat, comb, toNumber } from "../scripts/_pynum.ts";
 import {
   HOLDOUT_AGGREGATE_FLOOR,
   main,
@@ -24,7 +24,7 @@ import {
   signTestTwoSided,
 } from "../scripts/score_cost.ts";
 import { mcnemarExactPTwoSided } from "../scripts/stats.ts";
-import { PYTHON, SCRIPTS, at, captureMain } from "./twins.ts";
+import { SCRIPTS, at, captureMain } from "./twins.ts";
 
 const B = (xs: readonly number[]): bigint[] => xs.map((x) => BigInt(x));
 const num = (x: JsonValue | undefined): number => toNumber(x as number | PyFloat);
@@ -431,92 +431,35 @@ describe("TestNotADecision", () => {
   });
 });
 
-// -- the price parser against CPython ---------------------------------------
+// -- a price ----------------------------------------------------------------
 
-/** A deterministic generator (xorshift32), so a failure names a reproducible string. */
-function rng(seed: number): () => number {
-  let s = seed >>> 0 || 1;
-  return () => {
-    s ^= s << 13;
-    s >>>= 0;
-    s ^= s >>> 17;
-    s ^= s << 5;
-    s >>>= 0;
-    return s / 4294967296;
-  };
-}
+describe("picoPerToken", () => {
+  test.each([
+    ["0.25", 250_000n], ["2.50", 2_500_000n], ["10", 10_000_000n], [".5", 500_000n], ["5.", 5_000_000n], ["+3", 3_000_000n],
+    [" 1.25 ", 1_250_000n], ["0.000001", 1n], ["3.0000000000", 3_000_000n], ["-0.0", 0n], ["0", 0n], [15, 15_000_000n],
+    ["123456789012345678901234567890.000001", 123456789012345678901234567890000001n], // exact at any length
+  ] as [string | number, bigint][])("%p", (price, pico) => {
+    expect(picoPerToken("input_per_mtok", "m", price)).toBe(pico);
+  });
 
-const PIECES = [
-  "0", "1", "2", "5", "9", "00", "12", "250", "1000000", "3.125", ".", ".5", "5.", "e", "E", "e-", "e+", "-", "+",
-  "_", "__", " ", "\t", "　", "\u0085", "\u001c", " ", "​", "﻿", "٣", "١٢", "５", "\u{1D7D9}",
-  "²", "Ⅻ", "x", ",", "inf", "Infinity", "nan", "NaN", "sNaN", "e6", "e-6", "e-7", "e999999", "e-999999",
-  "e-1000026", "e-1000033", "e-1000032", "e999999999999999999", "e1000000000000000000",
-  "e-1999999999999999997", "e-1999999999999999998", "e-1999999999999999990", "e99999999999999999999",
-  "0000000000000000000000000000001", "9999999999999999999999999999", "99999999999999999999999999999",
-  "0.0000025", "0.000001", "0.0000001", "1e-6", "2.5e-6", "-0", "0e0",
-];
-
-describe("TestDecimalAgainstCPython", () => {
-  test("decimalScaled is Decimal(text) * 10**6 as pico_per_token reads it, on generated strings", () => {
-    const r = rng(20261209);
-    // A product near 10^999999 is a million-digit int: a few by hand, not in the random mix.
-    const texts: string[] = [...PIECES, "1e999993", "9.999999999999999999999999999e999992", "1e999992", "1e3994"];
-    for (let i = 0; i < 6000; i++) {
-      const n = 1 + Math.floor(r() * 5);
-      let s = "";
-      for (let j = 0; j < n; j++) s += PIECES[Math.floor(r() * PIECES.length)] as string;
-      texts.push(s);
-    }
-    // CPython's verdict for each, in pico_per_token's order of checks: the constructor, `value < 0` (a NaN
-    // raises), the multiplication (decimal.Overflow), int() of an infinity, the integral check.
-    const script = String.raw`
-import decimal, json, sys
-sys.set_int_max_str_digits(0)
-out = []
-for text in json.loads(sys.stdin.read()):
-    try:
-        v = decimal.Decimal(text)
-    except decimal.InvalidOperation:
-        out.append("invalid"); continue
-    if v.is_nan():
-        out.append("nan"); continue
-    if v < 0:
-        out.append("negative"); continue
-    try:
-        sc = v * 10 ** 6
-    except decimal.Overflow:
-        out.append("overflow"); continue
-    if sc.is_infinite():
-        out.append("infinite"); continue
-    if sc != sc.to_integral_value():
-        out.append("fractional"); continue
-    if sc != 0 and sc.adjusted() >= 4000:
-        out.append(f"ok {sc.adjusted() + 1} digits"); continue
-    out.append("ok " + str(int(sc)))
-print(json.dumps(out))
-`;
-    const p = Bun.spawnSync([PYTHON, "-I", "-c", script], {
-      stdin: new TextEncoder().encode(JSON.stringify(texts)),
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    expect(p.stderr.toString()).toBe("");
-    const want = JSON.parse(p.stdout.toString()) as string[];
-    expect(want.length).toBe(texts.length);
-    const differ: string[] = [];
-    texts.forEach((text, i) => {
-      const got = decimalScaled(text, 6);
-      let g: string = got.kind;
-      if (got.kind === "ok") {
-        const digits = got.value.toString();
-        g = digits.length > 4000 ? `ok ${digits.length} digits` : `ok ${digits}`;
+  test("a price that is no plain decimal is exit 2, naming the model and the field", () => {
+    const c = new CostCase();
+    try {
+      const run = c.writeRun("smoke-20260901T120000Z", [["c-1", "pass", 1.0, 1000, 100]]);
+      const refusal = (price: string): string => {
+        const table = { ...PRICES, models: { "m-1": { input_per_mtok: "2.50", output_per_mtok: price } } };
+        const { code, payload } = runMain([run, "--prices", c.writeJson(join(c.tmp, "bad.json"), table)]);
+        expect(code).toBe(2);
+        return payload.get("error") as string;
+      };
+      for (const price of ["NaN", "Infinity", "-inf", "1e999999999", "3e-6", "1_000", "1,5", "1.2.3", "", ".", "-", "+-1", "\u0661", "0x10"]) {
+        expect(refusal(price)).toContain("price table: m-1.output_per_mtok: ");
+        expect(refusal(price)).toContain('is not a plain decimal number such as "0.25"');
       }
-      if (g !== want[i]) differ.push(`${JSON.stringify(text)}: CPython ${want[i]}, port ${g}`);
-    });
-    expect(differ).toEqual([]);
-    // The generated set reaches every outcome.
-    expect(new Set(want.map((w) => w.split(" ")[0]))).toEqual(
-      new Set(["invalid", "nan", "negative", "overflow", "infinite", "fractional", "ok"]),
-    );
+      for (const price of ["-1", "-0.000001", "-0.0000001"]) expect(refusal(price)).toContain("price table: m-1.output_per_mtok must be >= 0");
+      for (const price of ["0.0000025", "1000000000000000000000000000.0000001"]) expect(refusal(price)).toContain("more than six decimal places");
+    } finally {
+      c.cleanup();
+    }
   });
 });

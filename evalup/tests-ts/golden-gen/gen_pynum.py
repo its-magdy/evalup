@@ -6,7 +6,6 @@ as a decimal string. Each record has "t" (the operation), its inputs, and
 "TypeName: message" when CPython raised. See _genlib.py for the format.
 """
 
-import decimal
 import math
 import platform
 import statistics
@@ -115,33 +114,6 @@ def big(r):
     return math.comb(r.randint(0, 400), r.randint(0, 200))
 
 
-def decimal_text(r):
-    k = r.random()
-    if k < 0.3:
-        return r.choice([
-            "1_000", "1__0", "_1", "1_", " 2.5 ", " 2.5", "١٢",
-            "1e-6", "-0", "+.5", "5.", "inf", "-Infinity", "nan", "sNaN",
-            "NaN12", "1,5", "0x10", "１.５", "1e1_0", "1.2_3", "1E+3",
-            " 2", "1 2", "\u0085 3", "\x1c3", "1 ", "1._5", "e5",
-            ".", "", " ", "-", "+-1", "1e", "1e+", "0.0000025", "2.5e-6",
-            "0.000001", "0.0000001", "1000000000000000000000000000.0000001",
-            "1e999999", "1e999994", "1e999993", "-1e-7", "0e99999999999",
-            "1." + "0" * 100, "3.000000", "12345678901234567890.123456",
-            "Infinity", "-inf", "INF", "NAN", "-0.0", "00012.5", "1e-1000000",
-            "\U0001D7D9", "๒.5", "1́",
-            "\U00011F51", "\U0001E4F3", "\U000116D1", "1\U00011F51",
-        ])
-    digits = "".join(r.choice("0123456789") for _ in range(r.randint(0, 35)))
-    frac = "".join(r.choice("0123456789") for _ in range(r.randint(0, 12)))
-    text = r.choice(["", "-", "+"]) + digits
-    if r.random() < 0.6:
-        text += "." + frac
-    if r.random() < 0.3:
-        text += r.choice(["e", "E"]) + r.choice(["", "-", "+"]) + str(
-            r.randint(0, 40))
-    return text
-
-
 NUM_PIECES = [
     "0", "1", "7", "12", "007", "9" * 20, "١", "٢٣", "１",
     "\U0001D7D9", "\U00011F51", "\U0001E4F3", "\U000116D1", "²", "①",
@@ -154,28 +126,6 @@ NUM_PIECES = [
 
 def num_text(r):
     return canon("".join(r.choice(NUM_PIECES) for _ in range(r.randint(0, 5))))
-
-
-def decimal_case(text):
-    try:
-        value = decimal.Decimal(text)
-    except decimal.InvalidOperation:
-        return "invalid"
-    if value.is_nan():
-        return "nan"
-    if value < 0:
-        return "negative"
-    try:
-        scaled = value * 10 ** 6
-    except decimal.Overflow:
-        return "overflow"
-    if scaled.is_infinite():
-        return "infinite"
-    if scaled != scaled.to_integral_value():
-        return "fractional"
-    if scaled != 0 and scaled.adjusted() >= 4000:   # past the digit limit
-        return f"{scaled.adjusted() + 1} digits"
-    return str(int(scaled))
 
 
 def records(seed, count):
@@ -255,10 +205,6 @@ def records(seed, count):
               r.choice([0.1, 0.2, 0.3, 1e16, -1e16, 1.0, 1e-16])
               for _ in range(r.randint(0, 30))]
         yield {"t": "sum", "xs": [bits(x) for x in xs], "out": bits(sum(xs))}
-    r = rng(seed, "decimal")
-    for _ in range(count // 5):
-        text = canon(decimal_text(r))
-        yield {"t": "decimal", "s": text, "out": decimal_case(text)}
     r = rng(seed, "numstr")
     hand = ["", " ", "1" * 4301, "1" * 4301 + "x", "-" + "1" * 4300, "1" * 4300,
             "_1", "1_", "1__0", "+_1", "1_0", " 1 ", "\u00b2", "\x1c5",

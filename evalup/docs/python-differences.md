@@ -316,3 +316,8 @@ the Python it was ported from). None of them changes a score.
     - `converse` keeps them in `simulation/state.json`, not
       `simulation/cookies.lwp`. A conversation an older evalup started is not
       continued: `converse turn` exits 2 and says to abandon it and start again.
+43. **A price in `score-cost`'s table** (#326) is a plain decimal string. Any
+    other, `"NaN"`, `"Infinity"`, `"1e-6"`, `"1_000"` and non-ASCII digits
+    included, is exit 2 naming the model and the field. Python read the last
+    three and stopped with a traceback on the first two and on
+    `"1e999999999"`. One longer than 28 digits is exact, not rounded.
