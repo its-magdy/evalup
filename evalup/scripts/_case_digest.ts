@@ -35,7 +35,7 @@ const str = (x: unknown): string => (typeof x === "string" ? x : "");
 // -- text -------------------------------------------------------------------------------------------------------------
 
 /** JSON text with what JSON leaves raw escaped too: DEL, C1, the line and bidi separators, and `##[` (a CI command). */
-function escaped(json: string): string {
+export function escaped(json: string): string {
   let out = "";
   for (const c of json) {
     const cp = c.codePointAt(0) as number;
@@ -47,7 +47,7 @@ function escaped(json: string): string {
 }
 
 /** A value on one line: a string quoted, anything else as compact JSON; cut at `limit` code points, and said so. */
-function show(value: unknown, limit = TEXT_CHARS): string {
+export function show(value: unknown, limit = TEXT_CHARS): string {
   const text = typeof value === "string" ? value : dumps(value, { ensureAscii: false, separators: [",", ":"] });
   const more = cpLen(text) - limit;
   const head = more > 0 ? cpSlice(text, 0, limit) : text;
@@ -56,7 +56,7 @@ function show(value: unknown, limit = TEXT_CHARS): string {
 }
 
 /** A name from a file (a layer, a check, a category) as it is when it is a plain word, else quoted. */
-function word(value: unknown): string {
+export function word(value: unknown): string {
   return typeof value === "string" && unsafeCaseId(value) === null ? value : show(value, 60);
 }
 

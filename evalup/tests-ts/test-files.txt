@@ -62,6 +62,7 @@ tests-ts/review_seal.test.ts
 tests-ts/review_viewer.test.ts
 tests-ts/root_layout.test.ts
 tests-ts/rule_self_test.test.ts
+tests-ts/run.test.ts
 tests-ts/run_authz_answer.test.ts
 tests-ts/run_cases.test.ts
 tests-ts/run_cases_b.test.ts

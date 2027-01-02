@@ -32,6 +32,7 @@ const COMMANDS: readonly (readonly [string, string, () => Promise<unknown>])[] =
   ["prelook-fix", "prelook_fix.ts", () => import("./prelook_fix.ts")],
   ["reduce-repeats", "reduce_repeats.ts", () => import("./reduce_repeats.ts")],
   ["rule-report", "rule_report.ts", () => import("./rule_report.ts")],
+  ["run", "run.ts", () => import("./run.ts")],
   ["run-cases", "run_cases.ts", () => import("./run_cases.ts")],
   ["run-history", "run_history.ts", () => import("./run_history.ts")],
   ["score-agreement", "score_agreement.ts", () => import("./score_agreement.ts")],
