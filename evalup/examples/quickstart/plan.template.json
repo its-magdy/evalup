@@ -1,6 +1,6 @@
 {
   "//": [
-    "The plan `run --smoke` builds for this example. run_cases.py takes JSON",
+    "The plan `run --smoke` builds for this example. run_cases.ts takes JSON",
     "and nothing else; the skill's YAML->JSON conversion IS the run's parse,",
     "not a second opinion. docs/runner-contract.md SS2 is the authority for",
     "every key below -- an unknown top-level key is exit 2, deliberately, so a",

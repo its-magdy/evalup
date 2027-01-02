@@ -366,7 +366,7 @@ with no label was never measured, so the case stays `provisional`,
 unit: they cover a one-criterion rubric and no other. Rows without a version
 and a model id are counted and calibrate nothing at run time. `/2` keeps the
 top-level `status` and `rubrics_measured` the runner's
-`check_judge_calibration` reads, so `/1` and `/2` both serve it; it only picks
+`checkJudgeCalibration` reads, so `/1` and `/2` both serve it; it only picks
 a reason string.
 
 There is no Rogan–Gladen correction: at ~100 labels its interval is too wide
@@ -394,11 +394,11 @@ discard them all. `judged.json` is written as before, so a rubric's
 API-reported one; §17 decision 1 says why it is used.
 
 **The key.** `_common.judge_key(judged)` is the one comparability rule for
-judged verdicts, like `scoring_key` for the runner's: `(judge_version,
+judged verdicts, like `scoringKey` for the runner's: `(judge_version,
 resolved_model_id, sorted (rubric_id, version, sha256))`. The runner's own key
 (contract §5.6) stays judge-free on purpose. `judge_run.ts diff <judged A>
 <judged B>` compares two passes: it refuses (exit 2, `{"error": …}`, naming
-the field) when the judge keys differ, when the two runs' `scoring_key`s or
+the field) when the judge keys differ, when the two runs' `scoringKey`s or
 `dataset_version`s differ, or when either side is not `evalup/judged/1`. When
 it is legal it reports, per state, the counts on each side and the cases whose
 judged verdict changed — counts only, never a `keep`, never a p-value. So a

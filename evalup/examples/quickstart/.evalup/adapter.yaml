@@ -56,7 +56,7 @@ oracle:
 tools: []                      # not observable without traces; see the matrix
 
 environment:
-  kind: mocked                 # READ by run_cases.py (hard rule 2)
+  kind: mocked                 # READ by run_cases.ts (hard rule 2)
   safe_to_attack: true         # READ: the app is a local fixture with no data
                                # and no side effects. WITHOUT this line the
                                # adversarial-refusal case is SKIPPED, not run --

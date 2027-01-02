@@ -1,16 +1,16 @@
 {
   "//": [
     "The YAML->JSON conversion the `run` skill performs before it calls",
-    "run_cases.py, which takes JSON and nothing else. Five sources, one",
+    "run_cases.ts, which takes JSON and nothing else. Five sources, one",
     "file: adapter.yaml verbatim, profile.yaml's capability_matrix",
     "verbatim, the profile keys the linter reads (schema_version,",
     "business_rules, risks), every case file under datasets/, and each",
     "rubric under rubrics/ (its frontmatter and the sha256 of its bytes).",
     "",
-    "It is committed because it is the exact input validate_cases.py and",
-    "run_cases.py read -- `--cases converted.json` works directly, since",
-    "the file carries a `cases` key. The YAML beside it stays the single",
-    "source of truth; tests-ts/example.test.ts holds the two apart."
+    "It is committed because it is the exact input validate_cases.ts reads",
+    "(`--cases converted.json` works, since the file carries a `cases` key)",
+    "and make_plan.ts builds run_cases.ts's plan from. The YAML beside it is",
+    "the single source of truth; tests-ts/example.test.ts holds the two apart."
   ],
   "adapter": {
     "schema_version": 1,

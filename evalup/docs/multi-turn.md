@@ -169,7 +169,7 @@ runner has its own cap to bound cost and loop length whatever the author
 supplied; the validator's WARN above 8 turns is authoring guidance and bounds
 nothing.
 
-**Repeats** (`k > 1`) re-run the whole conversation; `fold_repeats()` and
+**Repeats** (`k > 1`) re-run the whole conversation; `foldRepeats()` and
 pass^k are the same as for any case (contract §5.5).
 
 **Resume** (contract §8): a conversation is one unit. A case directory without
@@ -206,10 +206,10 @@ noise a win. So:
 
 - **Traces per turn.** Each turn's trace id comes from that turn's response;
   the existing quiescence wait (6 s quiet, up to 30 s, `run_cases.ts`
-  `wait_for_quiescence`) runs per turn when traces come from a store
+  `waitForQuiescence`) runs per turn when traces come from a store
   (`traces.source: response` has none), and each turn's tool and trajectory
   checks read only that turn's trace. Each `turns/<t>/trace.json` holds that
-  trace alone (#327), or the whole store when `collect_trace` cannot separate
+  trace alone (#327), or the whole store when `collectTrace` cannot separate
   it.
 - **One trace for the whole conversation.** Some instrumentations reuse one
   trace id across turns. When two turns of one attempt return the same trace
@@ -233,7 +233,7 @@ noise a win. So:
   conversation is priced as one case.
 - **Run time.** 20 conversations × 5 turns × (model latency + at least 6 s
   quiescence, when traces come from a store) at `k=3` is well over an hour.
-  The dry run (`run_cases.ts` `dry_run_report`) counts turns, not cases, in
+  The dry run (`run_cases.ts` `dryRunReport`) counts turns, not cases, in
   `app_calls_planned`, every retry in `app_calls_max`, and the quiescence
   floor (none for `traces.source: response`) plus what of `turn_delay_s` it
   leaves uncovered in `wait_floor_s`. A run that outlives its Bash call is

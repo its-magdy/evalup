@@ -78,11 +78,9 @@ file anywhere outside `tests-ts/golden-gen/` (dev-only generators; they sit
 in an install's copy of `tests-ts/` but never run there).
 
 The tests were ported from a Python suite in stage 6 (umbrella #255), with
-the same class and test names. Comments in `tests-ts/` cite its files
-(`tests/test_x.py`) and the stage's plan (`docs/stage-6-plan.md §N`, "plan
-§N"). Both were deleted when the stage closed; read them at the last commits
-that had them: `git show 52550cd:evalup/tests/test_x.py`, `git show
-a47da38:evalup/docs/stage-6-plan.md`.
+the same class and test names. Comments in `tests-ts/` name its files
+(`tests/test_x.py`), deleted when the stage closed; read one at the last
+commit that had it: `git show 52550cd:evalup/tests/test_x.py`.
 
 ```sh
 uv run --group dev ruff check --config ruff.toml .
@@ -148,11 +146,9 @@ differ from 0.3.0 is `docs/python-differences.md`; add to it rather than
 letting a difference in silently.
 
 Each CLI and shared module was ported function for function from the Python,
-whose module docstring is still the long documentation of most CLIs, and its
-comments cite the port's working doc (`docs/ts-port-handoff.md §N`). Both
-were deleted at the cutover; read them at the last commit that had them:
-`git show d1d5f10:evalup/scripts/<name>.py`,
-`git show d1d5f10:evalup/docs/ts-port-handoff.md`.
+and its comments name the Python twins: `git show
+d1d5f10:evalup/scripts/<name>.py`. What a reader needs is in the file's own
+comment or the page it names, never only in the deleted Python.
 
 ### How a script is started
 
@@ -200,10 +196,11 @@ Run them anyway: CI checks only what a PR has pushed.
 ## Rules that look arbitrary and are not
 
 - **`validate_cases.ts` and `run_cases.ts` take JSON, not YAML**, deliberately —
-  the YAML→JSON conversion *is* the run's parse, not a second opinion. Read the
-  docstrings before "fixing" that. And `convert_suite.ts` does the converting,
-  never the model — a suite re-typed by an LLM is the silent misparse those
-  docstrings refuse, relocated.
+  the YAML→JSON conversion *is* the run's parse, not a second opinion. A partial
+  YAML parser misreads a construct it does not know instead of failing, and a
+  linter that reads another case than the runner is worse than none. And
+  `convert_suite.ts` does the converting, never the model — a suite re-typed by
+  an LLM is the same silent misreading.
 - **`plan.json` is built by `make_plan.ts`, never by the model.** Same rule,
   one step later: a plan assembled by hand cost the first live session half
   its tool calls. One plan carries one `selecting_split`. A
@@ -333,7 +330,7 @@ Run them anyway: CI checks only what a PR has pushed.
 - **A resolved env value never reaches disk — headers *or* body.** Headers are
   redacted by name; `request_body`/`base_url`/`endpoint` refs are put back as
   `${NAME}` in the recorded template *before* placeholders render
-  (`run_cases.unresolve`). A new place that records a request owes the same.
+  (`Runner.written` in `run_cases.ts`). A new place that records a request owes the same.
 - **A new file that can hold the app's text owes a line in `_ignore.ts`**
   (#316), which git-ignores it under `data.may_contain_pii: true`. Lines are
   added above the user's, never written over them.
@@ -451,7 +448,7 @@ the wrong place. One rule, applied throughout:
   `reports/`, the state dir's own `scripts/smoke.sh`) stay bare and relative
   — they are deliberately *not* plugin paths.
 
-The paths in `README.md` and in the scripts' own docstrings are
+The paths in `README.md` and in the scripts' own comments are
 repo-relative, for a human reading the source at the plugin root.
 
 ## Four decisions the remediation wave left behind
