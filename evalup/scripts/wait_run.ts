@@ -55,7 +55,7 @@ const RUNNER_GONE = 4;
 const PLAN_NOTE =
   "<plan.json> is a placeholder, not a path: replace it with the " +
   "plan file this run was started from. <state>/work/plan.json " +
-  "(or work/plan-<run-id>.json) is missing or no longer hashes to the " +
+  "(or work/<run-id>/plan.json, or work/plan-<run-id>.json) is missing or no longer hashes to the " +
   "manifest's plan_sha256 (rebuilt since?), and --resume refuses any other plan";
 
 /** json.loads(text): ValueError is the caller's to catch; a RecursionError is not one. */
@@ -177,13 +177,14 @@ export function runnerOut(command: string): string | null {
   return value === "" ? null : value;
 }
 
-/** plan_of: #153, the plan file this run started from, or null: work/plan.json, else the copy optimize keeps of a
- * cut-off run's plan before it builds another. */
+/** plan_of: #153, the plan file this run started from, or null: work/plan.json, else the one
+ * `evalup run` made it from (run.ts), else the copy optimize keeps of a cut-off run's plan before it builds another. */
 function planOf(runDir: string, doc: PyDict<JsonValue>): string | null {
   const want = get(doc, "plan_sha256");
   if (typeof want !== "string") return null;
   const state = osPath.dirname(osPath.dirname(osPath.normpath(runDir)));
-  for (const name of ["plan.json", `plan-${osPath.basename(osPath.abspath(runDir))}.json`]) {
+  const id = osPath.basename(osPath.abspath(runDir));
+  for (const name of ["plan.json", osPath.join(id, "plan.json"), `plan-${id}.json`]) {
     const candidate = osPath.join(state, "work", name);
     const text = loadText(candidate, () => undefined);
     if (text === null) continue;

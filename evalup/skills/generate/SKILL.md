@@ -155,7 +155,7 @@ Bump `dataset_version` on any case edit but one to `notes` or `review` alone.
 ### Hand over
 The agent writes `datasets/dataset.yaml`, converts and validates, and hands back
 with no error and a reason for each warning it left. **Do not re-read or
-re-validate its cases: go straight to `evalup run <state> --mode smoke`**, which
+re-validate its cases: go straight to `evalup run <state> --mode smoke --show-cases`**, which
 validates again and runs nothing on an error. Edit a case only when that reports an
 `ERROR`: all of them in the YAML, in one round. With no run next, validate after
 any edit of your own:

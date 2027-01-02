@@ -81,8 +81,8 @@ reply (each reply re-reads the whole session):
    `${CLAUDE_PLUGIN_ROOT}/skills/generate/references/case-format.md`; in the next,
    launch its generator and load `run`. **No review before the run**: no case is
    accepted, all stay `gating: false`, and the review batch waits for step 6.
-5. **`evalup run <state> --mode smoke`**, straight after the generator hands back:
-   open or edit a case only for an `ERROR` it prints.
+5. **`evalup run <state> --mode smoke --show-cases`**, straight after the
+   generator hands back: open or edit a case only for an `ERROR` it prints.
    Wait for it as run/SKILL.md §2 says; **never end the turn while `results.json`
    says `running`**. Report per its §5, unreviewed labels and no pin included.
    **Run refused or aborted, or no case scored?** There is nothing to review: skip

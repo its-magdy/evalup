@@ -529,7 +529,7 @@ describe("TestFirstSessionFlow", () => {
     assertIn("**In one reply**: load `discover`; Read `adapter-contract.md`, `profile-schema.md` and `topology-detection.md`", start);
     assertIn("In one reply, load `generate` and Read", start);
     assertIn("launch its generator and load `run`", start);
-    assertIn("**`evalup run <state> --mode smoke`**, straight after the generator hands back", start);
+    assertIn("**`evalup run <state> --mode smoke --show-cases`**, straight after the generator hands back", start);
     assertIn("never end the turn while `results.json` says `running`", start);
     assertIn("**Run refused or aborted, or no case scored?** There is nothing to review: skip step 6", start);
     assertIn("No run with `summary.status: ok` and a scored case (`passes` + `failures` > 0) → the first session's step 5",
@@ -781,8 +781,11 @@ describe("TestEvalupRunInTheSkills", () => {
     const skill = readFlat("skills", "run", "SKILL.md");
     const script = read("scripts", "run.ts");
     assertIn("EXIT_COST_STOP = 9;", script);
-    assertIn("EXIT_GATE_CLOSED = 10;", script);
-    for (const phrase of ["| 9 | Stopped on the cost", "| 10 | Finished, **gate closed** |", "Never set `EVALUP_TRUST_ADAPTER`",
+    assertIn("EXIT_GATE_CLOSED = 1;", script);
+    assertIn("EXIT_CRASHED = 70;", script);
+    for (const phrase of ["| 9 | Stopped on the cost", "| 1 | Finished, **gate closed** |", "| 70 | A step crashed |",
+      // The report is written from that digest, which the command prints only when asked.
+      "evalup run <state-dir> --mode <mode> --show-cases", "Never set `EVALUP_TRUST_ADAPTER`",
       "**Pass `--yes` only after the user agreed, under a pre-approved budget, or headless.**", "**Never end the turn on a `running` run**",
       "`evalup run` refuses it", "**Quote no number from this run.**"]) assertIn(phrase, skill);
     // Only a regression run is compared by itself: a targeted training run names the pinned run and its k.

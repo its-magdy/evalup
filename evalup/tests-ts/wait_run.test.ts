@@ -201,6 +201,17 @@ describe("WaitRunTest", () => {
     const kept = shlexSplit(later.get("resume") as string);
     expect(kept[kept.indexOf("--plan") + 1]).toBe(copy);
     expect(later.has("plan_note")).toBe(false);
+    // `evalup run`'s own, in the run's directory; a plan there that is not this run's is passed over.
+    const own = join(tmp, "work", runId, "plan.json");
+    mkdirSync(dirname(own));
+    writeFileSync(own, "{}");
+    const planNamed = (): string => {
+      const words = shlexSplit((loads(captureMain(() => module.main([runDir, "--timeout-s", "30"])).stdout) as PyDict).get("resume") as string);
+      return words[words.indexOf("--plan") + 1] as string;
+    };
+    expect(planNamed()).toBe(copy);
+    renameSync(copy, own);
+    expect(planNamed()).toBe(own);
   });
 
   test("test_a_rebuilt_plan_is_not_named", () => {
