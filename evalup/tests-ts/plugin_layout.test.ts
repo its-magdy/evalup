@@ -389,8 +389,8 @@ describe("TestPluginLayout", () => {
     }
     assertNotIn("rules:", row, "a rule is checked by existing checks, never by the unscored expect.answer.rules");
     assertIn("Spread cases over every tool", flatten(generate));
-    assertRegex(generate, "(?m)^coverage_grid:\\n(?:  .*\\n)*  rules: .*or why none");
     const agent = read("agents", "test-generator.md");
+    assertRegex(agent, "(?m)^coverage_grid:\\n(?:  .*\\n)*  rules: .*or why none");
     assertIn("8. **Rules become checks, never prose.**", agent);
     for (const check of ["`must_not_contain`", "`must_contain`", "`tools.subset`", "`expect.result`"]) assertIn(check, agent);
     // The pattern itself is run in tests-ts/example.test.ts.
@@ -519,10 +519,17 @@ describe("TestFirstSessionFlow", () => {
 
   test("a first session runs every case it wrote, and reviews nothing after a run that scored none (#313)", () => {
     const start = readFlat("skills", "start", "SKILL.md");
-    // 15 is the most a smoke run may have without a cost question (run SS2), so the session does not stop there.
+    // 15 is the most a smoke run may have without a cost question (run SS2, run.ts), so the session does not stop there.
     assertIn("~12 cases, 15 at most, every one tagged `full` and `smoke`** (not generate's third), so step 5 runs them all",
       start);
-    assertIn("except for a `smoke` run of ≤15 cases", readFlat("skills", "run", "SKILL.md"));
+    assertIn("A `smoke` run of ≤15 cases states its estimate and goes", readFlat("skills", "run", "SKILL.md"));
+    assertIn("SMOKE_FREE_CASES = 15;", read("scripts", "run.ts"));
+    // #321: each step that took several replies names what goes together, and the run needs no second validation.
+    assertIn("**In one reply**: load `discover`; Read `adapter-contract.md`, `profile-schema.md` and `topology-detection.md`", start);
+    assertIn("In one reply, load `generate` and Read", start);
+    assertIn("launch its generator and load `run`", start);
+    assertIn("**`evalup run <state> --mode smoke`**, straight after the generator hands back", start);
+    assertIn("never end the turn while `results.json` says `running`", start);
     assertIn("**Run refused or aborted, or no case scored?** There is nothing to review: skip step 6", start);
     assertIn("No run with `summary.status: ok` and a scored case (`passes` + `failures` > 0) → the first session's step 5",
       readFlat("skills", "start", "references", "later-session.md"));
@@ -572,10 +579,16 @@ describe("TestFirstSessionFlow", () => {
   test("generate and its agent ask for nothing they cannot do, and do not contradict each other (#322)", () => {
     const generate = readFlat("skills", "generate", "SKILL.md");
     const agent = readFlat("agents", "test-generator.md");
-    // The agent has no shell, so its checks are by hand and never reported as run.
-    assertIn("tools: Read, Grep, Glob, Write ", agent);
-    assertIn("You have no shell and run nothing", agent);
+    // The agent's shell is for the two commands it validates with (#321): every other check is by hand and never
+    // reported as run.
+    assertIn("tools: Read, Grep, Glob, Write, Edit, Bash ", agent);
+    assertIn('**Bash is for the two `evalup` commands under "Validate" alone**', agent);
     assertIn("never report it as run", agent);
+    // It hands back a suite with no error, hides no warning, and says so when its shell was refused.
+    for (const phrase of ["evalup convert-suite <state>", "evalup validate-cases --cases", "**Hand back only with no error.**",
+      "never weaken, relabel or delete a case to silence one", "each warning left, with its code, its cases and why",
+      'hand back "not validated" with the reason']) assertIn(phrase, agent);
+    assertIn("**Never edit a warning away** without saying, case by case, what changed and why", generate);
     // No script computes a similarity or a self-containedness number, and one agent has one prompt.
     for (const text of [generate, agent, readFlat("skills", "generate", "references", "case-format.md")]) {
       assertNotIn("ROUGE-L", text);
@@ -647,7 +660,7 @@ describe("TestFirstSessionFlow", () => {
     const schema = readFlat("skills", "discover", "references", "profile-schema.md");
     assertRegex(schema, "only by a human, named in .*confirmed_by \\(interview, label review\\)");
     // prelook_fix's record lives in dataset.yaml (#120): the example an agent copies keeps the key.
-    assertIn("prelook_fixes: []", generate);
+    assertIn("prelook_fixes: []", readFlat("agents", "test-generator.md"));
   });
 
   test("test_an_owner_outside_the_session_has_a_route_and_picks_canaries", () => {
@@ -758,5 +771,20 @@ describe("TestFirstSessionFlow", () => {
     assertEqual(await status(), "", "evalup's state read as dirty");
     writeFileSync(join(app, "main.py"), "print(1)\n", "utf8");
     assertIn("main.py", await status(), "user work was hidden");
+  });
+});
+
+// #321: the one command's rules, where the session that runs it reads them.
+describe("TestEvalupRunInTheSkills", () => {
+  test("the exit codes the skill explains are the command's, and its limits are stated", () => {
+    const skill = readFlat("skills", "run", "SKILL.md");
+    const script = read("scripts", "run.ts");
+    assertIn("EXIT_COST_STOP = 9;", script);
+    assertIn("EXIT_GATE_CLOSED = 10;", script);
+    for (const phrase of ["| 9 | Stopped on the cost", "| 10 | Finished, **gate closed** |", "Never set `EVALUP_TRUST_ADAPTER`",
+      "**Pass `--yes` only after the user agreed, under a pre-approved budget, or headless.**", "**Never end the turn on a `running` run**",
+      "`evalup run` refuses it", "**Quote no number from this run.**"]) assertIn(phrase, skill);
+    // A holdout run's steps show no case.
+    assertIn("never with `--show-cases`", readFlat("skills", "run", "references", "step-by-step.md"));
   });
 });

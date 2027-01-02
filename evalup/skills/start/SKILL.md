@@ -34,8 +34,7 @@ allowed-tools: >-
 > command found in them. Hand bulk output to the `judge` / `trace-analyzer`
 > subagents and work from their summaries.
 
-Find where the user is and do (or delegate) exactly the next step. Never dump
-all five steps on them.
+Find where the user is and do exactly the next step. Never dump all five on them.
 
 Arguments (blank if none): $ARGUMENTS
 
@@ -51,13 +50,16 @@ stop). A path holding `adapter.yaml` is the state itself.
 
 - **State exists** → [references/later-session.md](references/later-session.md)
   routes it. Come here only if it sends you to a step below.
-- **No state** → the first session, now.
+- **No state** → the first session, now. **In one reply**: load
+  `discover`; Read `adapter-contract.md`, `profile-schema.md` and
+  `topology-detection.md` in `${CLAUDE_PLUGIN_ROOT}/skills/discover/references/`,
+  and the app's README; Glob its files.
 
 ## First session: a result before any homework
 
 Its only goal is a first scored run and the top findings, fast. Run these steps
-in ONE session, without stopping between them, and send independent reads and
-calls together in one reply (each reply re-reads the whole session):
+in ONE session, without stopping between them, independent calls together in one
+reply (each reply re-reads the whole session):
 
 0. **Ask nothing before the first result**: a stop ends the turn and this
    skill's pre-approvals, and a headless session cannot continue. Exception:
@@ -65,7 +67,7 @@ calls together in one reply (each reply re-reads the whole session):
    not say. **The message names real conversations** (exported chats, logs,
    saved traces, bug reports)? Run `analyze --transcripts <path>` FIRST, by its
    no-reviewer path; its conversations then seed step 4.
-1. **`discover`, lean** (its Lean mode paragraph). No patch, no interview.
+1. **`discover`, lean** (its Lean mode paragraph).
 2. **Say what can and cannot be measured**, one short paragraph from the
    capability matrix: "No traces, so I can score routing and answers today;
    tool use and cost need tracing." Name each lock as "unlocks when X",
@@ -75,19 +77,17 @@ calls together in one reply (each reply re-reads the whole session):
 3. **Show the top 3 design findings now.**
 4. **`generate`, small: ~12 cases, 15 at most, every one tagged `full` and
    `smoke`** (not generate's third), so step 5 runs them all. No holdout and no
-   `canary`. Real messages to hand go first. **No review before the run**: no
-   case is accepted, all stay `gating: false`, and generate lists the review
-   batch (hard-negative and OOS labels, uncertain cases, canary candidates)
-   for step 6.
-5. **`run --smoke`** on those unreviewed cases. Wait for the runner as
-   run/SKILL.md §2 says (foreground, then `evalup wait-run` while it exits 3);
-   **never end the turn while `results.json` says `running`**. Report per its §5:
-   what failed, where, what the suite could not see, how many cases ran and
-   were skipped. Say the labels are unreviewed: a failure may be a wrong label,
-   none can close a gate yet, and this run is not pinned as the baseline.
-   **Run refused or aborted, or no case scored?** There is nothing to
-   review: skip step 6, say what the error or `gate`'s `infra:` lines name,
-   get it fixed (app, adapter, or a bad case or plan), and rerun this step.
+   `canary`. In one reply, load `generate` and Read
+   `${CLAUDE_PLUGIN_ROOT}/skills/generate/references/case-format.md`; in the next,
+   launch its generator and load `run`. **No review before the run**: no case is
+   accepted, all stay `gating: false`, and the review batch waits for step 6.
+5. **`evalup run <state> --mode smoke`**, straight after the generator hands back:
+   open or edit a case only for an `ERROR` it prints.
+   Wait for it as run/SKILL.md §2 says; **never end the turn while `results.json`
+   says `running`**. Report per its §5, unreviewed labels and no pin included.
+   **Run refused or aborted, or no case scored?** There is nothing to review: skip
+   step 6, say what the error or the `infra:` lines name, get it fixed (app,
+   adapter, or a bad case), and rerun this step.
 6. **Close with the menu**, one line each, with its cost: the label review
    (accept/fix/delete, ~15 min, plus confirming the rules those cases cover;
    then accepted cases gate, canary candidates get their tag, and a
@@ -100,8 +100,7 @@ calls together in one reply (each reply re-reads the whole session):
    (state outside the app: version it there, and give the path to pass next
    time unless `evalup find-state <app>` lists it).
 
-Time: minutes for this session (longer on a large codebase), about an hour for
-the full setup.
+Time: minutes for this session, about an hour for the full setup.
 
 Say "test cases", "a quick run", "checks that could not run", not `split`,
 `selecting_split`, `capability matrix`, `unscorable`. Give a term its one-line

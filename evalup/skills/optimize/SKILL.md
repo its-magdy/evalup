@@ -48,7 +48,7 @@ says why it exists. Send independent reads and calls together in one reply.
   reason to revert.
 - **Usable case count**: `summary.usable_by_split.full` +
   `summary.by_split.holdout` (no such key: 0), as validate-cases prints them
-  (run §1). A usable training case is human-accepted, gating and no canary.
+ . A usable training case is human-accepted, gating and no canary.
   Holdout cases count by being sealed: nobody may read one to accept it.
 - **Holdout cases** are sealed cases, a count of cases; **app calls** are
   requests (cases × turns × k). **Cluster rate** is a cluster's share of the

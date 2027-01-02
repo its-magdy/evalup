@@ -96,7 +96,7 @@ server were ported to TypeScript on 2026-12-20 (`examples/faultdesk/faultdesk.ts
 `pyproject.toml` is a sibling, and when both exist **`ruff.toml` wins and a
 `[tool.ruff]` table in `pyproject.toml` is ignored silently.**
 
-There are **33** CLIs in `scripts/` (every `.ts` not underscore-prefixed,
+There are **34** CLIs in `scripts/` (every `.ts` not underscore-prefixed,
 besides `evalup.ts`, the dispatcher) and each must answer `--help` with rc=0
 *and* non-empty output; `evalup.ts` lists them in a static table, and
 `tests-ts/bin.test.ts` diffs the table against the directory.
@@ -196,6 +196,12 @@ Run them anyway: CI checks only what a PR has pushed.
   `holdout` run would decide nothing and spend a look (#301). The removed
   `--mode full` is refused with that hint (`_common.FULL_MODE_REMOVED`), by
   `make_plan.ts` and by the runner reading an old `plan.json`.
+- **`evalup run` (`run.ts`) is a chain of the other CLIs, each its own process.**
+  A check, a refusal or a number belongs in the CLI that owns it; `run.ts`
+  decides only when to stop and what to print. It starts nothing bigger than a
+  smoke run of 15 cases without `--yes`, never approves, never pins, and refuses
+  a holdout run. The runner writes to its stdout and stderr directly, so a run
+  outlives a killed parent, and `wait-run` finds `run_cases.ts` in `ps`.
 - **`gate.ts` fails closed.** Zero scored cases, a count that is not an int, or
   a run directory that fails `--verify` closes the gate. `results.json` is the
   file under audit; never let the gate take its word for its own integrity.
@@ -312,7 +318,7 @@ Run them anyway: CI checks only what a PR has pushed.
 - **JSON in is strict** (`_common.loadsStrict`): `NaN`/`Infinity`, recursion
   blow-ups and the int-digit limit are all exit 2. Only the review viewer loads
   leniently, because its job is to show whatever a run holds.
-- **The first session's plugin text has a budget: 10,700 tokens**, counted
+- **The first session's plugin text has a budget: 10,500 tokens**, counted
   as words × 1.33 by `tests-ts/context_budget.test.ts` over the four SKILL.md
   files on the start → discover → generate → run path and the references
   they read unconditionally. A new pointer from that path to a plugin file

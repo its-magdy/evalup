@@ -22,7 +22,8 @@ or change `environment.kind`, yourself.
 
 ## Steps
 
-1. **Plan.** `evalup judge-run plan reports/<run-id> --rubrics <work-dir>/rubrics.json`.
+1. **Plan.** `evalup judge-run plan reports/<run-id> --rubrics <work-dir>/rubrics.json`
+   (`<work-dir>` is `<state-dir>/work/`).
    It skips a case already failing a layer. Add `--include-failed` when the user
    is collecting labels (`/evalup:analyze --label`), or the sample lacks the
    hard cases. Show the user its `summary` (calls, tokens, time; the tokens are
@@ -83,5 +84,6 @@ Add one section to `report.md`, after the scripted results, headed **Judged
   `reasoning`. A `not_counted` one (a refusal case) settles nothing: say so.
 - Each `unjudged` case in one line with its `reason`. Holdout cases are a count
   only (`holdout_not_judged`).
-- A criterion with `rule: <id>` is reported under that rule's id by
-  `evalup rule-report` (run §5), still provisional.
+- A criterion with `rule: <id>` is reported under that rule's id, still
+  provisional: after step 4 run `evalup rule-report reports/<run-id> --profile
+  <work-dir>/profile.json --cases <work-dir>/plan.json` again.

@@ -1699,7 +1699,7 @@ describe("TestOosRouteValidation", () => {
     assertIn("--oos-route", spec);
     assertIn("exits 2", spec);
     // ...and the skill still says where the value comes from.
-    assertIn("oos_route", readFileSync(RUN_SKILL, "utf8"));
+    assertIn("`--oos-route <name>` for an out-of-scope route", readFileSync(RUN_SKILL, "utf8"));
   });
 });
 
@@ -1744,10 +1744,10 @@ describe("TestRunArtifactContract", () => {
   });
 
   test("test_the_run_skill_still_requires_both_artifacts", () => {
-    const spec = readFileSync(RUN_SKILL, "utf8");
-    for (const name of ["verdicts.jsonl", "verdicts_for_stats.jsonl"]) {
-      assertIn(name, spec, `run/SKILL.md no longer names ${name}; stats.py's paired input would have no documented ` +
-        "source");
+    assertIn("verdicts.jsonl", readFileSync(RUN_SKILL, "utf8"));
+    // `evalup run` pairs a regression run itself (#321); a holdout run's caller names the file.
+    for (const path of [join(SCRIPTS, "run.ts"), join(dirname(RUN_SKILL), "references", "step-by-step.md")]) {
+      assertIn("verdicts_for_stats.jsonl", readFileSync(path, "utf8"), "stats.py's paired input would have no documented source");
     }
   });
 });

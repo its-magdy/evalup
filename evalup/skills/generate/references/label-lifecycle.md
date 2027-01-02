@@ -74,7 +74,8 @@ of a session and say what waits. The arbiter is the owner. Never apply a
    stays `accepted`** with its original `by`/`at`. Append a dated line to
    `notes`: `2026-11-20: label fixed (<what>), approved by <owner>`.
 3. Bump `dataset_version`, set the entry to `applied` with `applied_in`, then
-   convert and validate (run §1).
+   convert and validate
+   (`${CLAUDE_PLUGIN_ROOT}/skills/run/references/step-by-step.md`).
 4. The pinned baseline is now on the old version: a diff still checks the
    cases that did not change, and no longer this one. Re-pin (below) to check
    them all, and say so.
@@ -111,7 +112,7 @@ batch in one decision, and the decision stays theirs:
    name>, at: <date>}` and, unless step 1 marked it, `gating: true` in the
    same edit. A case they
    excluded stays `pending`. Then **one** `dataset_version` bump for the
-   batch, convert and validate (run §1), and re-pin (below).
+   batch, convert and validate (run's step-by-step.md), and re-pin (below).
 
 Say in the handover how many were accepted this way. A bulk accept is a
 lighter review than §3's, so a wrong label found later is fixed as above
@@ -154,7 +155,8 @@ confirmed_by: <their name>
 
 A struck rule is deleted, with a dated line in findings.md. Then one
 `dataset_version` bump in `datasets/dataset.yaml`, then
-`evalup convert-suite` and `evalup validate-cases` as run §1 spells them.
+`evalup convert-suite` and `evalup validate-cases` as run's step-by-step.md
+spells them.
 The bump, the convert and the validate sign
 nothing, so you may run them once the owner says the edit is done; then
 re-pin (below).

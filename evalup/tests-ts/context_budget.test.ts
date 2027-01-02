@@ -1,4 +1,4 @@
-// The first session's context budget (#13): at most ~10.7k tokens of plugin text. Ported from
+// The first session's context budget (#13): at most ~10.5k tokens of plugin text. Ported from
 // tests/test_context_budget.py (stage 6, lane 6).
 //
 // A first `/evalup:start` runs start -> discover -> generate -> run in one session, and every file those skills
@@ -34,7 +34,7 @@ import { tokens } from "./fixtures/lane6-budget.ts";
 import { ROOT } from "./support/proc.ts";
 import { assertEqual, assertLessEqual, withSubTests } from "./support/assert.ts";
 
-const BUDGET_TOKENS = 10_700;
+const BUDGET_TOKENS = 10_500;
 
 const SKILLS = ["start", "discover", "generate", "run"].map((name) => `skills/${name}/SKILL.md`);
 
@@ -71,6 +71,7 @@ const CONDITIONAL = new Map<string, string>([
   ["skills/generate/references/conversations.md", "only when the adapter declares invocation.conversation"],
   ["skills/generate/references/simulate.md", "only under generate --simulate N"],
   ["skills/run/references/run-modes.md", "before a run in any mode but smoke"],
+  ["skills/run/references/step-by-step.md", "a holdout run, a suite checked without a run, or a run that was cut off"],
   ["skills/run/references/ci-gate.md", "wiring a run into CI"],
   ["skills/run/references/troubleshooting.md",
     "a rate limit, a start time or an expected resume; runner exit codes 3-7; a gate line about infra errors"],
@@ -83,7 +84,8 @@ const CONDITIONAL = new Map<string, string>([
 
 // What the test-generator subagent reads on a normal batch, in its own context: its own file, the case schema, and the
 // rubric's criteria form when a case needs one. `generate/SKILL.md` is never one of them.
-const GENERATOR_BUDGET_TOKENS = 4_600;
+// It also writes dataset.yaml and validates (#321): its context is a tenth of the main session's.
+const GENERATOR_BUDGET_TOKENS = 5_050;
 const GENERATOR_READS = ["agents/test-generator.md", "skills/generate/references/case-format.md", "docs/rubric-format.md"];
 // Named by the agent or those two, each on a stated condition.
 const GENERATOR_CONDITIONAL = new Map<string, string>([

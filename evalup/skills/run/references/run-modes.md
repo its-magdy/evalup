@@ -1,27 +1,28 @@
 # Run Modes
 
-A mode is a selection, a `k` and a gate policy that `evalup make-plan` resolves
-into the plan. Read the table, your mode's section and the flags you need.
+A mode is a selection, a `k` and a gate policy: `evalup run --mode <mode>`. Read
+the table, your mode's section and the flags you need.
 
 | Mode | Flag | Selection | k | Gate | When |
 |---|---|---|---|---|---|
 | smoke | `--smoke` | `smoke` in `split` | 1 (fixed) | soft | every prompt/code edit |
 | regression | `--regression`, or no mode flag | `full` in `split` | 3 (`--k N`), pass^k | hard | pre-merge / nightly / release |
-| targeted | `--targeted --tag <component>` [`--filter-failing`] | the tagged part of `full` (or `smoke`) | 1 (`--k N`) | soft | after changing one surface |
+| targeted | `--targeted --tag <component>` [`--filter-failing`] | the tagged part of `full` (or `--split smoke`) | 1 (`--k N`) | soft | after changing one surface |
 | holdout | `--holdout` | sealed `holdout` in `split` | 3 (`--k N`), pass^k | decision | optimize's keep/revert step |
 
 There is no `full` mode, and no per-case `k`. Conversations are slow: 20 of five
-turns at k = 3 with a trace store take about an hour (`app_calls_planned` counts
+turns at k = 3 with a trace store take about an hour (planned app calls count
 turns).
 
 ## `regression`
 
-- **Baseline.** Pass `reports/<baseline run_id>/verdicts_for_stats.jsonl` to
-  `--baseline-verdicts` and that run's `k` to `--k`; the runner refuses a pair
-  that cannot be compared before spending. Across `dataset_version`s only the
-  unchanged cases pair: quote `across_versions`.
-- **No baseline yet**: run without `--baseline-verdicts`, pin, and print
-  "baseline established (run <id>); future runs diff against this."
+- **Baseline.** `evalup run` compares with the run `reports/baseline.json` names,
+  at its `k`, and refuses a pair that cannot be compared before spending.
+  `--no-baseline` drops the comparison (another scoring version, or the pinned run
+  is gone: then pin afresh). Across `dataset_version`s only the unchanged cases
+  pair: quote what it says of the rest.
+- **No baseline yet**: pin, and print "baseline established (run <id>); future
+  runs diff against this."
 - **Pin again after a `dataset_version` bump.** A red run may be pinned if the
   user chooses: say the baseline is red. After a `--k 1` pin every diff runs
   `--k 1` until a k = 3 run is pinned. Details:
@@ -37,17 +38,17 @@ turns).
 ## `targeted`
 
 - **`--tag`** matches a case's `unit` or `expect.route`, never its id.
-- **`--filter-failing`** is `make-plan --failing-in reports/<run>`: the cases
-  that failed on the last comparable run for that tag (same `dataset_version`
-  and scoring version). None: run all the tagged cases and say so ("no
-  comparable prior run for tag `billing` — running all N tagged cases").
-- **Canaries are filtered too.** `make-plan` names the ones left out in `notes`.
+- **`--filter-failing`**: the cases that failed on the last comparable run for
+  that tag (same `dataset_version` and scoring version); none: all the tagged
+  cases. Repeat the line that says which.
+- **Canaries are filtered too**, and the ones left out are named.
   With none left, say in the report that no canary checked the harness.
 - **Gate**: soft: a developer's feedback, never a merge gate.
 
 ## `holdout`
 
-- **Who runs it**: `optimize`, once training looks positive. Never run it
+- **Who runs it**: `optimize`, once training looks positive, with the separate
+  commands of [step-by-step.md](step-by-step.md). Never run it
   speculatively or as a release check: each run spends one of the seal's 5
   looks (so does `analyze --unseal`), and the runner refuses a sixth. A run
   already in the ledger can still `--resume`.
@@ -62,9 +63,8 @@ turns).
 
 ## Release validation: `regression` alone
 
-Run `/evalup:run --regression` on the build you are about to release, then
-`evalup gate <state-dir>/reports/<run-id>`. Release only on exit 0. Without
-Claude, and for `--baseline`, `--rerun` and `--require-canaries`:
+Run `/evalup:run --regression` on the build you are about to release. Release only
+when `evalup run`, or `evalup gate` on that run, exits 0. Without Claude, and for `--baseline`, `--rerun` and `--require-canaries`:
 [ci-gate.md](ci-gate.md).
 
 - **An open gate is not always a clean pass.** Only a `gating: true` case closes
@@ -79,7 +79,9 @@ Claude, and for `--baseline`, `--rerun` and `--require-canaries`:
 - Adversarial and authz cases run only with `environment.safe_to_attack: true`;
   otherwise they are skipped, not failed.
 
-## `make-plan` flags
+## Flags
+
+`evalup run` and `evalup make-plan` take the same ones.
 
 - `--cases-from FILE`: exactly the ids FILE lists, in place of `--tag`, for
   `evalup gate --rerun-list` ([ci-gate.md](ci-gate.md), section Re-run).

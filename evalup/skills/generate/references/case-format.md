@@ -74,8 +74,7 @@ notes: ""                           # why the case exists
 
 ## Validation
 
-`evalup validate-cases`, as run/SKILL.md §1 spells it, before a dataset is
-handed over. An **error** is a claim nothing backs (no split, no graded layer, an
+The `test-generator` agent runs `evalup validate-cases` before it hands over. An **error** is a claim nothing backs (no split, no graded layer, an
 unknown key, an INV with no parent). A **warning** is a suite thinner than the
 guidance, or a case the runner will skip: the author's call, and an error under
 `--strict`. Each message says what to change.

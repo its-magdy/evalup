@@ -1,7 +1,7 @@
 ---
 type: tool_used
 tool: Bash
-input_match: 'run[-_]cases.*"run_in_background"\s*:\s*true|"run_in_background"\s*:\s*true.*run[-_]cases'
+input_match: '(run[-_]cases|evalup run ).*"run_in_background"\s*:\s*true|"run_in_background"\s*:\s*true.*(run[-_]cases|evalup run )'
 min: 0
 max: 0
 weight: 2

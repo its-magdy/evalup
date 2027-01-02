@@ -212,8 +212,8 @@ location itself can be anywhere but your home directory or a parent of it.
 
 The skills pre-approve two things: running the plugin's own scripts
 (`evalup *`, a command the plugin puts on Claude Code's PATH), and `start`/`help` loading the skill they route
-to. That includes `evalup run-cases`, which calls your app, so a request to
-an app you approved does not ask again. What still asks: writing `.evalup/`,
+to. That includes `evalup run` and `evalup run-cases`, which call your app, so a
+request to an app you approved does not ask again. What still asks: writing `.evalup/`,
 editing a prompt, and approving an adapter.
 
 **Approving an adapter.** `adapter.yaml` decides which command evalup starts
@@ -557,6 +557,25 @@ failure listed beside an open gate. A release has no check on unseen cases:
 Other `run` flags: `--tag <component>`, `--filter-failing`, `--layer X`,
 `--k N`, `--single-turn`. `scripts/pin_baseline.ts` pins a finished run as
 `reports/baseline.json`.
+
+**One run, one command.** `evalup run <state-dir> --mode smoke|regression|targeted`
+converts the suite, validates it, plans, runs, gates, and prints each failing
+case, the business rules and the numbers of a report. It is what `/evalup:run`
+calls, and it runs without Claude too. An error in the suite stops it before your
+app is called. So does the cost: anything but a smoke run of 15 cases or fewer
+prints an estimate and stops until you add `--yes`. A regression run is compared
+with the pinned baseline, at its `k`; `--no-baseline` drops that. It never
+approves an adapter, never pins a baseline, and refuses `--mode holdout`.
+
+| Exit | `evalup run` |
+|---|---|
+| 0 | The run finished and its gate is open (failures that do not gate are listed) |
+| 1 | The suite has an error and nothing ran, or a step broke |
+| 2 | Bad input or usage |
+| 3–7 | `evalup run-cases`' own code: 3 refused before the first call, 4 a canary failed, 5 too many infra errors, 6 artifacts missing, 7 a scorer failed |
+| 9 | Stopped on the cost, before any app call |
+| 10 | The run finished and its gate is **closed** (`evalup gate` alone says 1) |
+| 128 + N | Killed by signal N; `evalup wait-run <run dir>` prints how to resume |
 
 ---
 

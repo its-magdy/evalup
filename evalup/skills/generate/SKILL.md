@@ -42,9 +42,9 @@ writes the cases. Size: ~30 cases, or `--count N`; ~12 on a **first session**
 only and changes no old one. `--simulate N`:
 [references/simulate.md](references/simulate.md).
 
-**Read in one reply**: `profile.yaml`, `adapter.yaml`, `findings.md` and
-[references/case-format.md](references/case-format.md); also
-[references/suite-sizing.md](references/suite-sizing.md) (quotas, holdout,
+**Read in one reply**: `profile.yaml`, `adapter.yaml`, `findings.md` (not one you
+wrote this session) and [references/case-format.md](references/case-format.md);
+also [references/suite-sizing.md](references/suite-sizing.md) (quotas, holdout,
 canaries) **unless this is a first session**.
 
 Rules that always hold:
@@ -61,7 +61,7 @@ Why a rule here exists, only when one is challenged:
 
 ## 0. Model family
 Prefer a generator from another model family than the app's. With none, generate
-anyway. Record the generator's model and family in `dataset.yaml`.
+anyway. Give the agent its own model id and family, for `dataset.yaml`.
 
 ## 1. Build the coverage grid
 Rows are what the app chooses between before acting, by `architecture.kind`:
@@ -93,7 +93,7 @@ Fill in this order: a case per design finding; one INV of the riskiest case;
 units and rules together, costliest or most used first; the other INVs; depth.
 Never exceed the budget. Show the grid with counts before generating, headless
 too, and list what is uncovered (units, rules, findings by number) under
-`known_gaps` in `dataset.yaml`.
+`known_gaps` in `dataset.yaml`: the agent writes that file, so give it the list.
 
 **Attack cases**: while `environment.safe_to_attack` is not true every run skips
 `adversarial-refusal` cases. Write them when a finding names an attack surface
@@ -107,8 +107,8 @@ the cases out and Edit that into findings.md. Never relabel one to pass a check.
 read only then. Otherwise write none and say so in the handover.
 
 ## 2. Delegate
-The agent's file holds every authoring rule, so do not restate them. Give it, as
-paths and not as pasted text:
+The agent's file holds every authoring rule, so do not restate them. Show the grid
+and launch it in the same reply. Give it, as paths and not as pasted text:
 - the state directory, `profile.yaml`, `adapter.yaml`, `findings.md`;
 - the assignment: which unit × `test_type` × count, the findings (by number) and
   rule ids each batch serves, the `split` of each case, and the next
@@ -149,37 +149,19 @@ three, because the seal rests on that.
 
 Bump `dataset_version` on any case edit but one to `notes` or `review` alone.
 
-### Validate before handing over
-`<state>/work/` is made for you. Run these two, in this order, and again after
-any edit to a case; never transcribe a suite by hand:
+### Hand over
+The agent writes `datasets/dataset.yaml`, converts and validates, and hands back
+with no error and a reason for each warning it left. **Do not re-read or
+re-validate its cases: go straight to `evalup run <state> --mode smoke`**, which
+validates again and runs nothing on an error. Edit a case only when that reports an
+`ERROR`: all of them in the YAML, in one round. With no run next, validate after
+any edit of your own:
+`${CLAUDE_PLUGIN_ROOT}/skills/run/references/step-by-step.md`.
 
-```
-evalup convert-suite <state> -o <state>/work/converted.json --split-dir <state>/work
-evalup validate-cases --cases <state>/work/suite.json --capabilities <state>/work/capabilities.json --adapter <state>/work/adapter.json --profile <state>/work/profile.json --manifest <state>/work/manifest.json --rubrics <state>/work/rubrics.json
-```
-
-Drop `--manifest` when there is no `datasets/dataset.yaml`, and `--rubrics` when
-there is no rubric: a missing path is exit 2. Fix **every** finding in one round
-of edits, in the YAML, then run both again. Errors fail this step. Set
-`gating: false` on any unsealed case `gating_unreviewed` names that no human
-accepted, and list their ids. A sealed one goes back to the agent. Never edit a
-warning away without saying, case by case, what changed and why. Hand over
-`summary.traceability.gaps` too.
-
-Write `datasets/dataset.yaml` before the first validation:
-
-```yaml
-schema_version: 1
-dataset_version: 1          # the plan pins it
-label_fixes: []             # fixes awaiting the owner (label-lifecycle.md)
-prelook_fixes: []           # written by prelook-fix only
-cases: 12
-splits: { full: 12, smoke: 12 }
-coverage_grid:
-  by_unit:
-    billing: { total: 4, MFT: 3, INV: 1 }   # outside the holdout
-  rules: { plain-text: [c-3f9a2c1d], refund-cap: "judge-only" }   # every rule: its unsealed cases, or why none
-known_gaps: []
-generator: { model: "<its model id>", family: "<its family>" }
-size_caveat: "a pass rate is ±23 points at n = 12, ±14 at 30: compare before and after on this fixed suite, never quote it"
-```
+- The agent says "not validated" (its shell was refused): `evalup run` is the
+  check, so its errors are yours to fix.
+- `gating_unreviewed` on an unsealed case no human accepted: set `gating: false`
+  and list its id. A sealed one goes back to the agent.
+- **Never edit a warning away** without saying, case by case, what changed and why.
+  Pass on the warnings left and the gaps (`summary.traceability.gaps`, "not
+  covered").

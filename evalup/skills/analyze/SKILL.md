@@ -143,7 +143,7 @@ open-code PASSING traces in the viewer.
 ### Rules and risks with no case — every time
 
 After every `--cluster`, convert and validate with `--profile` as
-`${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md` §1 spells them, even when no case was
+`${CLAUDE_PLUGIN_ROOT}/skills/run/references/step-by-step.md` spells them, even when no case was
 edited. From `summary.traceability` (each case's `covers`), report `gaps`, and
 each risk with only one case as thin. A cluster that violates an unconfirmed rule
 is a question for the owner, not a regression: an inferred rule never gates, and
@@ -184,7 +184,7 @@ synthetic ones over time.
 ## After any case or rubric edit
 
 Convert and validate before the next run, exactly as
-`${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md` §1 spells the commands, with
+`${CLAUDE_PLUGIN_ROOT}/skills/run/references/step-by-step.md` spells the commands, with
 `--manifest`. Never type YAML into JSON yourself. Bump `dataset_version` (an edit
 to `notes` or `review` alone needs none).
 

@@ -677,9 +677,15 @@ says when a release bumps it.
 
 ### Changed
 
+- **A first session takes fewer calls** (part of #321). `/evalup:run`, and the
+  first session's run, use `evalup run`. The `test-generator` agent now writes
+  `dataset.yaml`, converts and validates its own cases, and hands back with no
+  error and a reason for each warning it left; for that it has a shell, which
+  its instructions limit to those two `evalup` commands. Where that shell is
+  refused it says so, and `evalup run` is the check.
 - **Runs, analyze and optimize read half the prompt text** (part of #321),
-  counted in characters / 4: a smoke run 2,470 tokens (was 4,950), a judged
-  regression run 5,240 (10,890), analyze 2,590 (6,760), optimize 4,200
+  counted in characters / 4: a smoke run 2,220 tokens (was 4,950), a judged
+  regression run 5,050 (10,890), analyze 2,590 (6,760), optimize 4,200
   (8,400), each judge launch 1,410 (2,830) and each trace-analyzer launch 950
   (2,200). Rare branches moved to references read only when they apply, and
   reasons out of the prompts. No rule, gate, score or judge check changes;
@@ -800,6 +806,18 @@ says when a release bumps it.
   says, with a warning unless that is `false`, so keep it out of CI logs. A run
   that holds a sealed case is refused. Without the flag the output is the same,
   and no exit code or verdict changes.
+- **`evalup run <state-dir> --mode smoke|regression|targeted` does a whole run
+  in one command** (#317, #321): convert, validate, plan, run, gate, business
+  rules and the numbers a report needs. Each was a call of its own, and each
+  call re-reads the session. It starts the existing commands, whose output, exit
+  codes and checks are unchanged. An error in the suite stops it before any app
+  call (exit 1); so does the cost of anything but a smoke run of 15 cases or
+  fewer, until `--yes` (exit 9, new). Codes 2 to 7 are `run-cases`' own. A
+  closed gate is exit 10, and the last line says it. Every warning code is
+  printed once with its count and cases, and a sealed case is counted, not
+  named. A regression run is compared with the pinned baseline by itself. It
+  never approves an adapter or pins, and refuses `--mode holdout`. No scoring
+  change.
 - **`evalup optimize-plan`** prints what one optimize iteration needs and its
   next step (#318): looks needed and left, whether the holdout can keep a fix
   for the chosen cluster, how many cases to generate and seal if not, and the

@@ -20,9 +20,10 @@ const run = (name: string): string => `skills/run/references/${name}.md`;
 const analyze = (name: string): string => `skills/analyze/references/${name}.md`;
 
 const PATHS: [string, string[], number][] = [
-  ["a smoke run", [RUN], 2_500],
-  ["a regression run", [RUN, run("run-modes")], 4_000],
-  ["a judged regression run", [RUN, run("run-modes"), run("judge-pass")], 5_300],
+  ["a smoke run", [RUN], 2_250],
+  ["a regression run", [RUN, run("run-modes")], 3_730],
+  ["a judged regression run", [RUN, run("run-modes"), run("judge-pass")], 5_080],
+  ["a holdout or cut-off run", [RUN, run("run-modes"), run("step-by-step")], 4_300],
   ["analyze --cluster", [ANALYZE], 2_650],
   ["analyze in the viewer", [ANALYZE, analyze("annotation-ux")], 3_700],
   ["analyze --transcripts", [ANALYZE, analyze("transcripts"), analyze("annotation-ux")], 4_150],
