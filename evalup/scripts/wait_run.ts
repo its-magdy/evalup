@@ -269,6 +269,18 @@ export function main(argv: string[]): number {
 
   const runDir = a["run_dir"] as string;
   const started = monotonic();
+  /** What is known of a run that has not finalized. */
+  const snapshot = (results: PyDict<JsonValue> | null, status: JsonValue, proc: string, event = lastLogEvent(runDir)): PyDict<JsonValue> => {
+    const runId = results === null ? null : get(results, "run_id");
+    return pyDict<JsonValue>({
+      run_id: truthy(runId) ? runId : osPath.basename(osPath.abspath(runDir)),
+      status: truthy(status) ? status : "running",
+      exit_code: null,
+      runner_process: proc,
+      last_event: event,
+      waited_s: waited(started),
+    });
+  };
   // #111: a runner launched with --not-before writes nothing until its time comes; waited on like a running one
   // as long as a runner naming it is alive. With none, it is the bad input it was.
   while (!startedRun(runDir)) {
@@ -288,19 +300,7 @@ export function main(argv: string[]): number {
       die(`bad input: ${runDir}: no results.json or manifest.yaml; ` + "this is not a run directory evalup run-cases has started");
     }
     if (monotonic() - started >= timeoutS) {
-      printStdout(
-        dumps(
-          pyDict<JsonValue>({
-            run_id: osPath.basename(osPath.abspath(runDir)),
-            status: "not_started",
-            exit_code: null,
-            runner_process: proc,
-            last_event: null,
-            waited_s: waited(started),
-          }),
-          { ensureAscii: false },
-        ),
-      );
+      printStdout(dumps(snapshot(null, "not_started", proc, null), { ensureAscii: false }));
       return STILL_RUNNING;
     }
     sleep(Math.min(intervalS, Math.max(0.0, timeoutS - (monotonic() - started))));
@@ -327,15 +327,7 @@ export function main(argv: string[]): number {
       status = statusOf(results);
       if (status !== null && status !== "running") continue;
       const [command, notBefore, plan] = resumeOf(runDir);
-      const runIdRaw = get(results ?? new PyDict<JsonValue>(), "run_id");
-      const out = pyDict<JsonValue>({
-        run_id: truthy(runIdRaw) ? runIdRaw : osPath.basename(osPath.abspath(runDir)),
-        status: truthy(status) ? status : "running",
-        exit_code: null,
-        runner_process: "gone",
-        last_event: lastLogEvent(runDir),
-        waited_s: waited(started),
-      });
+      const out = snapshot(results, status, proc);
       // A new run owes the limiter the same wait as a resume, so not_before is printed either way.
       const why = cannotResumeDir(runDir);
       if (why === null) out.set("resume", command);
@@ -349,20 +341,7 @@ export function main(argv: string[]): number {
       return RUNNER_GONE;
     }
     if (monotonic() - started >= timeoutS) {
-      const runIdRaw = get(results ?? new PyDict<JsonValue>(), "run_id");
-      printStdout(
-        dumps(
-          pyDict<JsonValue>({
-            run_id: truthy(runIdRaw) ? runIdRaw : osPath.basename(osPath.abspath(runDir)),
-            status: truthy(status) ? status : "running",
-            exit_code: null,
-            runner_process: proc,
-            last_event: lastLogEvent(runDir),
-            waited_s: waited(started),
-          }),
-          { ensureAscii: false },
-        ),
-      );
+      printStdout(dumps(snapshot(results, status, proc), { ensureAscii: false }));
       return STILL_RUNNING;
     }
     sleep(Math.min(intervalS, Math.max(0.0, timeoutS - (monotonic() - started))));

@@ -27,7 +27,6 @@ tests-ts/difflib.test.ts
 tests-ts/exact_binomials.test.ts
 tests-ts/example.test.ts
 tests-ts/exec.test.ts
-tests-ts/exec_nan.test.ts
 tests-ts/fault_app.test.ts
 tests-ts/find_state.test.ts
 tests-ts/gate_and_convert.test.ts

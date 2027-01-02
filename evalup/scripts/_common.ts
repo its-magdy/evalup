@@ -1565,12 +1565,6 @@ export function printStdout(text: string): void {
   streamPrint(stdoutStream(), utf8Encode(text), text);
 }
 
-/** The bytes to fd 1 at once, outside the model below: for run_cases.ts, whose own buffer is Python's stdout and
- * calls this for each write that buffer makes. An OSError is thrown as the fs error. */
-export function writeStdoutRaw(text: string): void {
-  writeAll(1, utf8Encode(text));
-}
-
 // strerror() as the C library words it, for the errors a file read or write can meet. The platform's own wording
 // where glibc and macOS differ.
 const DARWIN = process.platform === "darwin";
@@ -2035,8 +2029,7 @@ export function printStderr(text: string): void {
 // unchanged), a print as one write(2) (text and newline together, as Python's buffer reaches the fd whole, so
 // processes appending to one file do not tear lines); the model keeps Python's byte counts only. The first write that fails marks the stream's reader gone
 // (nothing more is written to it), and from then on each raw write the model makes raises that error, where
-// Python's would have, and the exit replays the finalization. run_cases.ts keeps its own async buffer for stdout
-// (writeStdoutRaw) and shares stderr's.
+// Python's would have, and the exit replays the finalization.
 
 const TEXT_CHUNK = 8192;
 

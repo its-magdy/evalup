@@ -4,7 +4,7 @@
 // The C library is libSystem on macOS; on Linux glibc's libc.so.6, else musl's (Alpine). On Windows there is no lock,
 // as Python's `fcntl = None` there; on any other platform where no C library loads, a lock is an internal error
 // (a RuntimeError), never a silent run without one.
-import { dlopen, FFIType, read } from "bun:ffi";
+import { dlopen, FFIType, type Pointer, read } from "bun:ffi";
 import { constants as osConstants } from "node:os";
 
 export const LOCK_EX = 2;
@@ -52,32 +52,22 @@ export function libcCandidates(platform: string = process.platform, arch: string
 
 /** flock, errno and strerror from the first of `paths` that loads with all three; null when none does. */
 export function loadLibc(paths: readonly string[], darwin: boolean = process.platform === "darwin"): Libc | null {
-  const sig = {
-    flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
-    strerror: { args: [FFIType.i32], returns: FFIType.cstring },
-  } as const;
+  const errnoAt = darwin ? "__error" : "__errno_location"; // glibc and musl both name it __errno_location
   for (const path of paths) {
     try {
-      if (darwin) {
-        const lib = dlopen(path, { ...sig, __error: { args: [], returns: FFIType.ptr } });
-        return {
-          flock: (fd, op) => lib.symbols.flock(fd, op),
-          errno: () => {
-            const p = lib.symbols.__error();
-            return p === null ? 0 : read.i32(p, 0);
-          },
-          strerror: (n) => String(lib.symbols.strerror(n)),
-        };
-      }
-      // glibc and musl both name errno's accessor __errno_location.
-      const lib = dlopen(path, { ...sig, __errno_location: { args: [], returns: FFIType.ptr } });
+      const { symbols } = dlopen(path, {
+        flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+        strerror: { args: [FFIType.i32], returns: FFIType.cstring },
+        [errnoAt]: { args: [], returns: FFIType.ptr },
+      });
+      const call = symbols as unknown as Record<string, (...args: number[]) => unknown>;
       return {
-        flock: (fd, op) => lib.symbols.flock(fd, op),
+        flock: (fd, op) => call["flock"]?.(fd, op) as number,
         errno: () => {
-          const p = lib.symbols.__errno_location();
+          const p = call[errnoAt]?.() as Pointer | null;
           return p === null ? 0 : read.i32(p, 0);
         },
-        strerror: (n) => String(lib.symbols.strerror(n)),
+        strerror: (n) => String(call["strerror"]?.(n)),
       };
     } catch {
       // the next one

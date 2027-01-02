@@ -13,7 +13,6 @@
 //     case-sensitively; see there).
 //   - json.dump(obj, fh, ensure_ascii=False) of text holding a lone surrogate raises UnicodeEncodeError after the
 //     chunks before it were written; dumpFile writes the same prefix, then throws.
-import { createHash } from "node:crypto";
 import { closeSync, fstatSync, openSync, readFileSync, readdirSync, statSync, unlinkSync, writeSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
@@ -84,6 +83,7 @@ import {
   utf8Encode,
 } from "./_pystr.ts";
 import { RUN_TRIGGERED, planSha256Of } from "./run_cases.ts";
+import { readJson, sha256File } from "./sim_run.ts";
 import { plainSpans } from "./_match.ts";
 import { isRegexEntry, normalizeEntry } from "./score_answer.ts";
 
@@ -372,26 +372,6 @@ function runsMatching(root: string, name: string): string[] {
 
 // ---------------------------------------------------------------------------------------------------------------
 
-function readJson(path: string, what: string): JsonValue {
-  let text: string;
-  try {
-    text = decodeTextFile(readFileSync(path));
-  } catch (e) {
-    if (isOsError(e)) die(`bad input: ${what} ${path}: ${osErrorStr(e, path)}`);
-    throw e;
-  }
-  try {
-    return loadsStrict(text);
-  } catch (e) {
-    if (e instanceof BadJSON) die(`bad input: ${what} ${path}: ${e.message}`);
-    throw e;
-  }
-}
-
-function fileSha256(path: string): string {
-  return createHash("sha256").update(readFileSync(path)).digest("hex");
-}
-
 /** q: a YAML double-quoted scalar. JSON's string escapes are a subset of YAML's, so json.dumps writes one that
  * PyYAML reads back unchanged. */
 function q(text: unknown): string {
@@ -478,7 +458,7 @@ function cmdWrite(a: Args): number {
     "provenance:",
     `  replay_of: ${q(at(transcript, "dir_name"))}`,
     `  scenario_id: ${q(at(transcript, "scenario_id"))}`,
-    `  transcript_sha256: ${q(fileSha256(tpath))}`,
+    `  transcript_sha256: ${q(sha256File(tpath))}`,
     `  scenario_sha256: ${q(at(transcript, "scenario_sha256"))}`,
     `  through_turn: ${String(through)}`,
     "  simulator:",
@@ -652,7 +632,7 @@ function recordedTranscript(
   }
   for (const cdir of candidates) {
     const path = osPath.join(cdir, "simulation", "transcript.json");
-    if (osPath.isfile(path) && pyEq(fileSha256(path), want)) return [cdir, readJson(path, "transcript"), null];
+    if (osPath.isfile(path) && pyEq(sha256File(path), want)) return [cdir, readJson(path, "transcript"), null];
   }
   const where = givenDir || osPath.join(stateDir, "simulations", "runs", "*", pyStr(name));
   return [
@@ -731,7 +711,7 @@ function recordedAnswer(cdir: string, transcript: JsonValue, n: number, line: Js
     return [null, `turn ${n}: the draft's line is not the transcript's ` + "(a turn edited, added or dropped)"];
   }
   const want = dget(turn, "answer_sha256");
-  if (truthy(want) && !pyEq(fileSha256(path), want)) return [null, `turn ${n}: answer.txt changed since it was recorded`];
+  if (truthy(want) && !pyEq(sha256File(path), want)) return [null, `turn ${n}: answer.txt changed since it was recorded`];
   try {
     return [nfc(decodeTextFile(readFileSync(path))), null];
   } catch (e) {
@@ -1188,7 +1168,7 @@ function cmdYield(a: Args): number {
     const group = groups.get(key) as PyDict<unknown>;
     if (inTuple(dget(t, "status"), TRANSCRIPT_STATUSES)) {
       group.set("transcripts", (group.get("transcripts") as number) + 1);
-      shas.set(fileSha256(path), group);
+      shas.set(sha256File(path), group);
     } else if (pyEq(dget(t, "status"), "unscored")) {
       group.set("voided", (group.get("voided") as number) + 1);
     }

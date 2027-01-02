@@ -45,7 +45,6 @@ import {
   linkRefusal,
   openOutput,
   scriptArgv,
-  spawnEnv,
   unsafeCaseId,
   SIM_EXPERIMENT,
   printStdout,
@@ -65,6 +64,7 @@ import {
   items,
   keys,
   loads,
+  pyIter as iterate,
   pyEq,
   pyLess,
   pySorted,
@@ -87,17 +87,18 @@ import {
   trueDiv,
 } from "./_pynum.ts";
 import { compile } from "./_pyre.ts";
+import { type SubprocessResult, runSubprocess } from "./run_cases.ts";
 import { isCriteriaForm, rubricFindings, splitPin } from "./_rubric.ts";
 import {
   PyDateTime,
   casefold,
   cpArray,
   cpLen,
-  decodeTextFile,
   epochMicros,
   isAlnum,
   isDigit,
   pyRepr,
+  readText,
   pyStr,
   sortedStrs,
   split,
@@ -187,14 +188,6 @@ function orDict(x: unknown): JsonValue {
   return truthy(x) ? (x as JsonValue) : new PyDict<JsonValue>();
 }
 
-/** `for x in value` over a parsed value: a list's items, a dict's keys, a str's characters; TypeError otherwise. */
-function iterate(value: unknown): JsonValue[] {
-  if (Array.isArray(value)) return value as JsonValue[];
-  if (isDict(value)) return keys(value as AnyDict) as JsonValue[];
-  if (typeof value === "string") return cpArray(value);
-  throw new PyTypeError(`'${pyTypeName(value)}' object is not iterable`);
-}
-
 /** `needle in haystack` for a parsed haystack: a dict's keys, a list's items, a substring of a str. */
 function contains(haystack: unknown, needle: unknown): boolean {
   if (isDict(haystack)) return (haystack as AnyDict).has(needle as PyKey);
@@ -247,13 +240,6 @@ function sumInts(xs: readonly (number | bigint | boolean)[]): number | bigint {
 function listdir(path: string): string[] {
   if (path.includes("\0")) throw new PyValueError("embedded null byte");
   return readdirSync(path);
-}
-
-/** open(path, encoding="utf-8").read(): strict UTF-8, universal newlines. Throws the fs error, or a PyValueError
- * (UnicodeDecodeError) worded as Python's. */
-function readTextFile(path: string): string {
-  if (path.includes("\0")) throw new PyValueError("embedded null byte");
-  return decodeTextFile(readFileSync(path));
 }
 
 /** An fs error (an OSError), as opposed to one of ours. */
@@ -401,16 +387,7 @@ function loadRubrics(source: string): JsonValue[] {
   let text: string;
   if (osPath.isdir(source)) {
     const script = osPath.join(SCRIPTS_DIR, "convert_suite.ts");
-    const proc = Bun.spawnSync([...scriptArgv(script), "--rubrics-dir", source], {
-      ...spawnEnv(),
-      stdin: "inherit",
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    // capture_output=True, text=True: strict UTF-8 with universal newlines.
-    const stdout = decodeTextFile(proc.stdout);
-    const stderr = decodeTextFile(proc.stderr);
-    const returncode = proc.exitCode ?? -(typeof proc.signalCode === "string" ? signalNumber(proc.signalCode) : 0);
+    const { returncode, stdout, stderr } = runSubprocess([...scriptArgv(script), "--rubrics-dir", source], null) as SubprocessResult;
     if (returncode !== 0) {
       let message: unknown;
       try {
@@ -425,7 +402,7 @@ function loadRubrics(source: string): JsonValue[] {
     text = stdout;
   } else if (osPath.isfile(source)) {
     try {
-      text = readTextFile(source);
+      text = readText(source);
     } catch (e) {
       if (isOsError(e)) die(`bad input: --rubrics ${source}: ${osErrorStr(e, source)}`);
       if (e instanceof PyValueError && e.message !== "embedded null byte") {
@@ -450,12 +427,6 @@ function loadRubrics(source: string): JsonValue[] {
     die(`bad input: --rubrics ${source}: no \`rubrics\` list (evalup ` + "convert-suite --rubrics-dir writes one)");
   }
   return entries;
-}
-
-/** The signal number Python's returncode is the negative of. */
-function signalNumber(name: string): number {
-  const table: Record<string, number> = { SIGHUP: 1, SIGINT: 2, SIGQUIT: 3, SIGABRT: 6, SIGKILL: 9, SIGSEGV: 11, SIGPIPE: 13, SIGTERM: 15 };
-  return table[name] ?? 0;
 }
 
 /** index_rubrics: rubric_id -> snapshot, with `invalid` naming the first ERROR. */
@@ -723,7 +694,7 @@ function previousPass(runDir: string): Dict | null {
   if (best === null) return null;
   let doc: JsonValue;
   try {
-    doc = loadsStrict(readTextFile(best[1]));
+    doc = loadsStrict(readText(best[1]));
   } catch (e) {
     if (isOsError(e) || e instanceof BadJSON) return null;
     if (e instanceof PyValueError && e.message !== "embedded null byte") return null; // UnicodeDecodeError
@@ -734,7 +705,7 @@ function previousPass(runDir: string): Dict | null {
 
 function hasAnswer(caseDir: string): boolean {
   try {
-    return strip(readTextFile(osPath.join(caseDir, "answer.txt"))) !== "";
+    return strip(readText(osPath.join(caseDir, "answer.txt"))) !== "";
   } catch (e) {
     if (isOsError(e)) return false;
     if (e instanceof PyValueError && e.message !== "embedded null byte") return false;
@@ -794,7 +765,7 @@ function cmdPlan(a: Args): void {
   if (hasReplies && !a.restart) {
     let old: JsonValue = null;
     try {
-      old = loadsStrict(readTextFile(planPath));
+      old = loadsStrict(readText(planPath));
     } catch {
       // No plan that reads: the message below stands.
     }
@@ -1072,6 +1043,15 @@ function planLaunches(
   printPlan(plan, runDir);
 }
 
+/** One more case left out for `reason`, counted by its words before any ":" or " (". */
+function tallyReason(reasons: PyDict<number>, reason: string): void {
+  const key = (reason.split(":")[0] as string).split(" (")[0] as string;
+  reasons.set(key, (reasons.get(key) ?? 0) + 1);
+}
+
+const reasonCounts = (reasons: PyDict<number>): string =>
+  sortedStrs(keys(reasons)).map((k) => `${reasons.get(k) as number} ${k}`).join(", ");
+
 function printPlan(plan: Dict, runDir: string): void {
   const cases = iterate(at(plan, "cases"));
   const selected = cases.filter((c) => truthy(at(c, "selected")));
@@ -1082,8 +1062,7 @@ function printPlan(plan: Dict, runDir: string): void {
       if (typeof reason !== "string") {
         throw new PyTypeError(`AttributeError: '${pyTypeName(reason)}' object has no attribute 'split'`);
       }
-      const key = (reason.split(":")[0] as string).split(" (")[0] as string;
-      reasons.set(key, (reasons.get(key) ?? 0) + 1);
+      tallyReason(reasons, reason);
     }
   }
   const est = at(plan, "estimate");
@@ -1092,9 +1071,7 @@ function printPlan(plan: Dict, runDir: string): void {
   const lines: string[] = [];
   if (cases.length > 0) {
     const n = cases.length;
-    const why = sortedStrs(keys(reasons))
-      .map((k) => `${reasons.get(k) as number} ${k}`)
-      .join(", ");
+    const why = reasonCounts(reasons);
     const holdoutNotJudged = at(plan, "holdout_not_judged");
     lines.push(
       `judge pass: ${n} case(s) pin a rubric; ` +
@@ -1244,7 +1221,7 @@ interface Answers {
 /** read_or_null: a file's text, or null when it is not there or not text. */
 function readOrNull(path: string): string | null {
   try {
-    return readTextFile(path);
+    return readText(path);
   } catch (e) {
     if (isOsError(e) || (e instanceof PyValueError && e.message !== "embedded null byte")) return null;
     throw e;
@@ -1862,7 +1839,7 @@ function launchesUsed(jdir: string): JsonValue[] {
   const path = osPath.join(jdir, "launches.jsonl");
   if (!osPath.isfile(path)) return [];
   const rows: JsonValue[] = [];
-  const text = readTextFile(path);
+  const text = readText(path);
   const lines = text.split("\n");
   if (lines.at(-1) === "") lines.pop();
   for (const raw of lines) {
@@ -1944,7 +1921,7 @@ function cmdRecord(a: Args): void {
   }
   let text: string;
   try {
-    text = readTextFile(a.reply_file);
+    text = readText(a.reply_file);
   } catch (e) {
     if (isOsError(e)) die(`bad input: --reply-file ${a.reply_file}: ${osErrorStr(e, a.reply_file)}`);
     if (e instanceof PyValueError && e.message !== "embedded null byte") {
@@ -2430,8 +2407,7 @@ export function countsLine(planCases: readonly JsonValue[], outCases: readonly D
     if (!truthy(at(row, "selected"))) {
       tally.notSelected += 1;
       const reason = at(row, "reason");
-      const key = typeof reason === "string" ? ((reason.split(":")[0] as string).split(" (")[0] as string) : "no reason";
-      reasons.set(key, (reasons.get(key) ?? 0) + 1);
+      tallyReason(reasons, typeof reason === "string" ? reason : "no reason");
       return;
     }
     tally.selected += 1;
@@ -2440,9 +2416,7 @@ export function countsLine(planCases: readonly JsonValue[], outCases: readonly D
     else if (pyEq(state, "calibrated")) tally.calibrated += 1;
     else tally.unjudged += 1;
   });
-  const why = sortedStrs(keys(reasons))
-    .map((k) => `${reasons.get(k) as number} ${k}`)
-    .join(", ");
+  const why = reasonCounts(reasons);
   return (
     `selected: ${tally.selected} (${tally.provisional} provisional, ${tally.calibrated} calibrated, ` +
     `${tally.unjudged} unjudged); not selected: ${tally.notSelected}` +
