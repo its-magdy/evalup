@@ -16,8 +16,9 @@ documents named below, not here.
   on Bun ≥ 1.4.3 in `scripts/` (each an `evalup <name>` subcommand through
   `bin/evalup` → `scripts/evalup.ts`; `_*.ts` are shared modules; no
   Python runs since `invocation.mode: function` was removed for 0.5.0), a
-  SessionStart hook (`hooks/check-bun.sh`), a PreToolUse hook that asks before
-  `bin/evalup-trust` (`hooks/ask-trust.sh`), specs in `docs/`, the worked example in `examples/quickstart/`,
+  SessionStart hook (`hooks/check-bun.sh`), PreToolUse hooks that ask before
+  `bin/evalup-trust` (`hooks/ask-trust.sh`) and before any command of the
+  `test-generator` agent but its two (`hooks/ask-generator.sh`), specs in `docs/`, the worked example in `examples/quickstart/`,
   five `claude plugin eval` cases in `evals/`, the `bun:test` suite in
   `tests-ts/`. The dev tools' `package.json`, `bun.lock` and `bunfig.toml`
   sit at the repo root, outside the plugin, so a user's install gets no
