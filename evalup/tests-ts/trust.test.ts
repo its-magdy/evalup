@@ -687,6 +687,10 @@ describe("the hook on the test-generator's shell", () => {
     // What it cannot read is asked about.
     expect(await asks("", null, '{"agent_type": "evalup:test-generator", "tool_input": {}}')).toBe(true);
     expect(await asks("", null, '{"agent_type":"evalup:test-generator","tool_input":{"command":"evalup convert-suite x')).toBe(true);
+    // Two commands: the second could be the one that runs.
+    for (const two of ['"command":"evalup convert-suite x","command":"id"', '"o":{"command":"evalup convert-suite x"},"command":"id"']) {
+      expect(await asks("", null, `{"agent_type":"evalup:test-generator","tool_input":{${two}}}`)).toBe(true);
+    }
     // Pretty-printed input reads the same.
     expect(await asks("", null, '{\n  "agent_type" : "test-generator",\n  "tool_input": {\n    "command" : "rm x"\n  }\n}')).toBe(true);
   });

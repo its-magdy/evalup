@@ -20,6 +20,8 @@ verdict=$(printf '%s\n' "$input" | LC_ALL=C awk '
     if (text !~ /"agent_type"[ \t\n]*:[ \t\n]*"(evalup:)?test-generator"/) { print "other"; exit }
     if (!match(text, /"command"[ \t\n]*:[ \t\n]*"([^"\\]|\\.)*"/)) { print "ask"; exit }
     command = substr(text, RSTART, RLENGTH)
+    # Two of them: which one the shell gets is not for this to guess.
+    if (substr(text, RSTART + RLENGTH) ~ /"command"[ \t\n]*:/) { print "ask"; exit }
     sub(/^"command"[ \t\n]*:[ \t\n]*"/, "", command)
     sub(/"$/, "", command)
     if (command !~ /^evalup (convert-suite|validate-cases)( |$)/) { print "ask"; exit }

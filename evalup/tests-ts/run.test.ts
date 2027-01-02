@@ -202,6 +202,31 @@ describe("evalup run: what stops it before any app call", () => {
     }
   });
 
+  test("a sealed case with no usable id is as unnamed as one with an id", async () => {
+    addCase("c-0001");
+    for (const [i, id] of [undefined, "", 77].entries()) {
+      writeFileSync(join(state, "datasets", `bad-${i}.yaml`), JSON.stringify({ ...(id === undefined ? {} : { id }), split: ["holdout"],
+        category: "SECRETCATEGORY", input: { messages: [{ role: "user", content: "SECRETWANT?" }] }, expect: { answer: { must_contain: ["SECRETWANT"] } } }));
+    }
+    const r = await go(["--mode", "smoke"]);
+    expect(r.code).toBe(1);
+    expect(r.stdout).toContain("not named)");
+    for (const text of [r.stdout, r.stderr, readFileSync(join(state, "work", "validation.json"), "utf8")]) expect(text).not.toContain("SECRET");
+  });
+
+  test("a --run-id that is taken is refused, and the plan its run resumes from is kept", async () => {
+    addCase("c-0001");
+    const id = "smoke-20260101T000000Z";
+    expect((await go(["--mode", "smoke", "--run-id", id])).code).toBe(0);
+    const plan = join(state, "work", `plan-${id}.json`);
+    const before = readFileSync(plan, "utf8");
+    addCase("c-0002");
+    const again = await go(["--mode", "smoke", "--run-id", id]);
+    expect([again.code, seen.length]).toEqual([2, 1]);
+    expect(again.stdout).toContain(`--run-id ${id} is taken`);
+    expect(readFileSync(plan, "utf8")).toBe(before);
+  });
+
   test("more than 15 smoke cases: the estimate, exit 9 and no call; --yes runs them", async () => {
     for (const id of ids(16)) addCase(id);
     const stopped = await go(["--mode", "smoke"]);

@@ -35,7 +35,8 @@ all in one reply:
 
 - `evalup gate reports/<run-id> --show-cases` (a holdout run: without the flag).
 - When a case lists or covers a rule: `evalup rule-report reports/<run-id>
-  --profile <work-dir>/profile.json --cases <work-dir>/plan-<run-id>.json`.
+  --profile <work-dir>/profile.json --cases <work-dir>/plan-<run-id>.json` (a
+  holdout run: `plan.json`).
 - Smoke: Grep `results.json` for
   `untraced_tools|partly_unread_tools|loops_report_only`. Other modes: Read
   `results.json` and, where present, `routing_report.json`, `reliability.json`,

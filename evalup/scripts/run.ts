@@ -164,7 +164,8 @@ function validate(stateDir: string, work: string): number | null {
   if (doc === null || !Array.isArray(findings) || checked.code > 1) return refused(checked) || 1;
   const summary = dict(get(doc, "summary"));
   const cases = list(loads(loadText(at("suite.json")) ?? "[]")).map(dict);
-  const sealed = new Set(cases.filter((c) => holdsHoldout(get(c, "split"))).map((c) => get(c, "id"))
+  // By its id, and by what validate-cases calls a case that has no usable one.
+  const sealed = new Set(cases.flatMap((c, i) => (holdsHoldout(get(c, "split")) ? [get(c, "id"), `<no id: cases[${i}]>`] : []))
     .filter((id): id is string => typeof id === "string"));
   // Every wording, for the reader of a shortened warning; a sealed case's is in validate-cases' own output only.
   const full = at("validation.json");
@@ -223,7 +224,13 @@ function lastRunOfTag(stateDir: string, converted: Dict, tag: string, split: str
 function ownPlan(work: string, mode: string, given: string | null): [string, string] {
   const at = (id: string): string => osPath.join(work, `plan-${id}.json`);
   // An id of another shape is make-plan's to refuse, and names no file.
-  if (given !== null) return [given, RUN_ID_RE.fullmatch(given) ? at(given) : osPath.join(work, "plan.json")];
+  if (given !== null) {
+    if (!RUN_ID_RE.fullmatch(given)) return [given, osPath.join(work, "plan.json")];
+    // A cut-off run is resumed from this file: a second run under its id would replace or remove it.
+    const taken = [at(given), osPath.join(osPath.dirname(work), "reports", given)].find((path) => osPath.lexists(path));
+    if (taken !== undefined) die(`--run-id ${given} is taken: ${taken} exists. Resume that run (evalup wait-run prints how), or use another id`);
+    return [given, at(given)];
+  }
   for (let s = 0; ; s++) {
     const id = `${mode}-${strftime(addSeconds(utcNow(), s), "%Y%m%dT%H%M%SZ")}`;
     const refusal = outputRefusal(at(id));
