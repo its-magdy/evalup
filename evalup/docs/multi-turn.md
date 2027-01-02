@@ -74,8 +74,8 @@ expect:                                # the FINAL turn's checks
 
 The adapter declares it. Without `invocation.conversation`, multi-turn cases
 are `skipped`; a legacy `session:` block turns nothing on (hard rule 3), so an
-old adapter never starts the driver by accident. This block alone decides
-whether a conversation runs; `capability_matrix.multi_turn` does not.
+old adapter never starts the driver by accident.
+`capability_matrix.multi_turn` does not start or stop it.
 
 ```yaml
 invocation:
