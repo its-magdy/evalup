@@ -881,11 +881,15 @@ describe("SkillsAtAnUpgrade", () => {
       "**Then make the edit**", "**Then measure**: run the training split"];
     flow.slice(1).forEach((then, i) => before(optimize, flow[i] as string, then));
     assertEqual(optimize.split("evalup pin-baseline").length - 1, 2, "the re-pin and step 5's keep");
-    before(doc("skills", "analyze", "SKILL.md"), "bump `dataset_version`. Then `evalup seal-record archive <state-dir>`", "The count is");
+    // --unseal's steps are in its own reference since #321.
+    assertIn("references/unseal.md", doc("skills", "analyze", "SKILL.md"));
+    const unseal = doc("skills", "analyze", "references", "unseal.md");
+    before(unseal, "bump `dataset_version`.", "Then `evalup seal-record archive <state-dir>`");
+    assertIn("the running total is its line count", unseal);
     before(optimize, "this k for every holdout run below", "(at step 2's k)");
     assertIn("too few left → stop, a reseal is due", optimize);
     assertIn("`/evalup:run --holdout --k <the seal record's> --baseline-verdicts", optimize);
-    before(doc("skills", "analyze", "SKILL.md"), "Require a reseal after 5 recorded looks, or sooner",
+    before(unseal, "Require a reseal after 5 recorded looks, or sooner",
       "when a scoring change (or a run that cannot be resumed) leaves too few for a noise pair and a candidate");
     // Step 5 pins step 4's run on the same condition the estimate leaves the pin run out.
     assertIn("none when step 4's run is that one", optimize);

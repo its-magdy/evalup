@@ -679,8 +679,9 @@ describe("TestFirstSessionFlow", () => {
   test("test_labelling_from_a_judge_pass_includes_the_failing_cases", () => {
     // #116: the judge pass skips already-failing cases by default; analyze --label starts from judged.json, so it
     // must say how to get the cases a scripted check failed into the sample.
-    const analyze = readFlat("skills", "analyze", "SKILL.md");
-    assertIn("re-plan it with `--restart --include-failed`", analyze);
+    // --label's steps are in its own reference since #321, read on that branch only.
+    assertIn("references/label.md", readFlat("skills", "analyze", "SKILL.md"));
+    assertIn("re-plan it with `--restart --include-failed`", readFlat("skills", "analyze", "references", "label.md"));
     const judgePass = readFlat("skills", "run", "references", "judge-pass.md");
     assertIn("`/evalup:analyze --label`", judgePass);
   });
