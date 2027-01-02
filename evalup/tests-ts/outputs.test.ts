@@ -138,7 +138,7 @@ describe("-o and its kin", () => {
     const sealed = makePlan(state, "", [makeCase("c-0001", { split: ["holdout"] })],
       { run_id: id, mode: "holdout", selecting_split: "holdout", gate: "decision" });
     setIn(sealed, "adapter", "invocation", pd({ mode: "exec", exec: { argv: ["/bin/cat"], cwd: "." },
-      request_body: '{"text": "ok"}', response_body: '{"text": "<answer>"}' }));
+      request_body: '{"text": "ok", "message": "<user turn>"}', response_body: '{"text": "<answer>"}' }));
     for (const [ledger, code] of [[join(home, ".claude", "looks.jsonl"), 2], ["../../x/looks.jsonl", 2],
       ["datasets/holdout-looks.jsonl", 0]] as const) {
       setIn(sealed, "paths", "holdout_ledger", ledger);

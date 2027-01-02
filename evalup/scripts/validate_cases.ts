@@ -11,6 +11,7 @@
 //     twin) matches nothing itself: score_answer.checkReply does.
 import { readFileSync } from "node:fs";
 
+import { AUTH_TYPES } from "./_adapter.ts";
 import { ArgumentParser } from "./_argparse.ts";
 import {
   isMain,
@@ -19,6 +20,8 @@ import {
   CALL_SCOPES,
   DEFAULT_MAX_WAIT_S,
   DEFAULT_QUIESCENCE_MS,
+  ENV_REF_RE,
+  holdsRef,
   HARNESS_VERSION,
   MATRIX_KEY_OF_LAYER,
   ORDER_MODES,
@@ -84,8 +87,13 @@ import {
 } from "./_pyre.ts";
 import { casefold, compareCodePoints, cpLen, cpSlice, decodeTextFile, pyRepr, pyStr, rsplit, sortedStrs, split, splitlines, strip } from "./_pystr.ts";
 import { criterionRules, rubricFindings, splitPin } from "./_rubric.ts";
+import { PROTOCOLS } from "./_sse.ts";
 import { literalSecrets } from "./_secrets.ts";
 import { plainSpans } from "./_match.ts";
+import {
+  CONVERSATION_MEMORY, CONVERSATION_STYLES, EXECUTION_DEFAULTS, KNOWN_TRACE_SOURCES, type ResolvedEnv, Runner, RunnerExit,
+  validateAdapterBlock,
+} from "./run_cases.ts";
 import { checkReply, isRegexEntry } from "./score_answer.ts";
 
 type Dict = PyDict<JsonValue>;
@@ -1864,6 +1872,125 @@ function checkTraceWait(rep: Report, adapter: Dict): void {
   }
 }
 
+const has = (block: Dict, key: string): boolean => get(block, key) !== null;
+
+// A setting that holds a ${REF} is never judged by how its text and the variable's could combine: a false report is worse
+// than silence, since the run refuses a bad value before it sends. It is given a value the run takes, which keeps its text
+// where that is wrong whatever the variable holds: a # in base_url, a request placeholder outside request_body.
+
+const standIn = (text: string): string => ENV_REF_RE.sub("x", text);
+
+/** Each setting that takes one of a few words, the likeliest first: what a run checks turns on them, so one that holds
+ * a ${REF} is tried as every one (adapterRefusal). */
+function wordSettings(adapter: Dict): [string[], readonly string[]][] {
+  const block = (...path: string[]): Dict => path.reduce((node, key) => mapping(get(node, key)), adapter);
+  const first = (word: string, words: readonly string[]): string[] => [word, ...words.filter((other) => other !== word)];
+  const invocation = block("invocation");
+  const conversation = block("invocation", "conversation");
+  return [
+    [["invocation", "mode"], first(has(invocation, "exec") ? "exec" : "http", ["http", "exec"])],
+    [["invocation", "auth", "type"], first(has(block("invocation", "auth"), "headers") ? "headers" : "none", AUTH_TYPES)],
+    [["invocation", "response_format"], first(has(invocation, "sse") ? "sse" : "json", ["json", "sse"])],
+    [["invocation", "sse", "protocol"], first(has(block("invocation", "sse"), "text_path") ? "data-path" : "ag-ui", PROTOCOLS)],
+    [["invocation", "conversation", "style"], first(has(conversation, "session_from") ? "server-id" : has(conversation, "history") ? "none" : "client-id",
+      CONVERSATION_STYLES)],
+    [["invocation", "conversation", "memory"], CONVERSATION_MEMORY],
+    [["traces", "source"], first("none", KNOWN_TRACE_SOURCES)],
+    [["traces", "correlation"], ["none", "traceparent-echo", "response-field:x"]],
+  ];
+}
+
+/** `adapter`, once for each set of words its wordSettings could hold. */
+function everyReading(adapter: Dict): Dict[] {
+  return wordSettings(adapter).reduce((readings, [path, words]) => {
+    const written = path.reduce((node: JsonValue, key) => get(mapping(node), key), adapter);
+    if (typeof written !== "string" || ENV_REF_RE.search(written) === null) return readings;
+    return readings.flatMap((reading) => words.map((word) => withSetting(reading, path, word)));
+  }, [adapter]);
+}
+
+/** A copy of `node` with `value` at `path`. */
+function withSetting(node: Dict, path: readonly string[], value: JsonValue): Dict {
+  const [key, ...rest] = path as [string, ...string[]];
+  return new PyDict<JsonValue>(items(node).map(([k, v]) => [k, k !== key ? v : rest.length === 0 ? value : withSetting(mapping(v), rest, value)]));
+}
+
+/** `adapter` with a stand-in for each ${REF}, and for the command, which only the machine a run is on can tell. */
+function withStandIns(adapter: Dict): Dict {
+  const fill = (node: JsonValue): JsonValue => {
+    if (isDict(node)) return new PyDict<JsonValue>(items(node).map(([key, value]) => [key, fill(value)]));
+    if (Array.isArray(node)) return node.map(fill);
+    return typeof node === "string" ? standIn(node) : node;
+  };
+  const out = fill(adapter) as Dict;
+  // `at`, where the adapter writes it with a ${REF}, becomes `value` of that text.
+  const put = (path: string[], value: (written: string) => JsonValue): void => {
+    const [key, blocks] = [path.at(-1) as string, path.slice(0, -1)];
+    const written = get(blocks.reduce((node, name) => mapping(get(node, name)), adapter), key);
+    if (typeof written !== "string" || ENV_REF_RE.search(written) === null) return;
+    blocks.reduce((node, name) => mapping(get(node, name)), out).set(key, value(written));
+  };
+  const invocation = mapping(get(adapter, "invocation"));
+  const conversation = mapping(get(invocation, "conversation"));
+  // A variable can hold the start of a query, which makes the rest of it right.
+  const inUrl = (text: string): string => `http://h/${ENV_REF_RE.sub("/", text).replaceAll("?", "/")}`;
+  put(["invocation", "base_url"], inUrl);
+  put(["invocation", "endpoint"], (text) => `POST /${standIn(text)}`);
+  put(["invocation", "health_check", "method"], () => "GET");
+  put(["invocation", "health_check", "path"], (text) => `/${standIn(text)}`);
+  // Longer than every static header's name, so it clashes with none.
+  const noHeader = "x".repeat(1 + Math.max(0, ...keys(mapping(get(invocation, "headers"))).map((name) => pyStr(name).length)));
+  for (const key of keys(mapping(get(invocation, "identity_map")))) put(["invocation", "identity_map", key], () => noHeader);
+  put(["invocation", "max_concurrency"], () => "1");
+  put(["data", "may_contain_pii"], () => "true");
+  // A variable can bring any placeholder the other settings need, and close a key's text or a value's, so nothing in this
+  // one is judged.
+  put(["invocation", "request_body"], () => `["<user turn>", "<uuid>", "<session>"${has(conversation, "history") ? ', "<history>"' : ""}]`);
+  put(["invocation", "response_body"], () => '["<answer>", "<trace id>"]');
+  if (pyEq(get(mapping(get(adapter, "traces")), "source"), "jaeger")) put(["traces", "location"], (text) => inUrl(text).replaceAll("#", "/"));
+  const exec = mapping(get(mapping(get(out, "invocation")), "exec"));
+  const argv = get(exec, "argv");
+  if (Array.isArray(argv) && argv.length > 0) exec.set("argv", [process.execPath, ...argv.slice(1)]);
+  if (isNonemptyStr(get(exec, "cwd"))) exec.set("cwd", "/");
+  return out;
+}
+
+/** What the runner's pre-flight decides with nothing sent, on `reading` and with no approval asked. What the runner reads
+ * before it fills a ${REF} in stays as written, and so does a message (Runner.written). */
+class AdapterCheck extends Runner {
+  reading: Dict = new PyDict();
+
+  override resolve(): ResolvedEnv {
+    return { adapter: withStandIns(this.reading), secretPaths: new Set(), authValues: new PyDict(), sentRefs: new PyDict(), deferred: [] };
+  }
+
+  override askFirst(): void {}
+
+  override checkHeaderVariables(): void {} // this machine's variables are not the run's
+}
+
+/** Why the runner refuses this adapter whatever the run's environment holds, or null. What turns on a variable's value,
+ * a file or a command is not known here, and the run still checks it. */
+export function adapterRefusal(adapter: Dict): string | null {
+  const refusals = everyReading(adapter).map((reading) => refusalOf(adapter, reading));
+  return refusals.includes(null) ? null : refusals.find((why) => why !== "") ?? null;
+}
+
+/** adapterRefusal, of one reading; "" where the runner would end in an internal error. */
+function refusalOf(adapter: Dict, reading: Dict): string | null {
+  const plan = new PyDict<JsonValue>([["adapter", adapter], ["k", 1], ["execution", EXECUTION_DEFAULTS()], ["cases", []],
+    ["paths", new PyDict<JsonValue>([["state_dir", "/"]])]]);
+  try {
+    validateAdapterBlock(plan);
+    const check = new AdapterCheck(plan, "", false, true);
+    check.reading = reading;
+    check.prepare();
+    return null;
+  } catch (e) {
+    return e instanceof RunnerExit ? e.message : "";
+  }
+}
+
 /** check_adapter: labels the adapter gives the runner no way to observe. */
 export function checkAdapter(rep: Report, cases: readonly Dict[], records: readonly CaseRecord[], adapter: Dict): void {
   const invocation = mapping(get(adapter, "invocation"));
@@ -1884,7 +2011,8 @@ export function checkAdapter(rep: Report, cases: readonly Dict[], records: reado
   }
   checkTraceWait(rep, adapter);
   const statusOnly =
-    isDict(statusMap) && truthy(statusMap) && !isNonemptyStr(get(invocation, "route_from_response")) && traceless;
+    isDict(statusMap) && truthy(statusMap) && !isNonemptyStr(get(invocation, "route_from_response")) && traceless &&
+    !holdsRef(statusMap) && !holdsRef(traces); // what a ${REF} there gives the run is not known here
   // The runner reads only string map values, after NFC.
   const observable = new Set<string>(
     statusOnly
@@ -2999,7 +3127,9 @@ export function main(argv: string[]): number {
       "(clarify_ok, route under route_from_status) and " +
       "warns on attack cases environment.safe_to_attack " +
       "would skip and on cases naming a never-live tool " +
-      "that a live environment.kind would skip",
+      "that a live environment.kind would skip; an " +
+      "adapter every run would refuse is an error, in the " +
+      "runner's own words",
   });
   ap.addArgument("--profile", {
     help:
@@ -3118,8 +3248,15 @@ export function main(argv: string[]): number {
       checkSchemaVersion(rep, adapter, "adapter");
       for (const why of unknownAdapterValues(adapter)) rep.error(null, "unknown_value", `${why}. Every run is refused until then`);
     }
-    reportUnknownKeys(rep, null, unknownAdapterKeys(adapter));
+    const unknownKeys = unknownAdapterKeys(adapter);
+    reportUnknownKeys(rep, null, unknownKeys);
     checkAdapter(rep, cases, records, adapter);
+    // Every refusal above is the runner's too, and it stops at the first.
+    if (literal.length === 0 && unknownKeys.length === 0 && unknownAdapterValues(adapter).length === 0 &&
+      environmentKindMissing(adapter) === null && !truthy(get(mapping(get(adapter, "traces")), "mapping_shim"))) {
+      const refused = adapterRefusal(adapter);
+      if (refused !== null) rep.error(null, "adapter_refused", `${refused}. Every run is refused until then`);
+    }
   }
   const judgedRules = rubricsFlag ? checkRubrics(rep, cases, rubricsFlag) : null;
   if (!rubricsFlag) checkRubricPins(rep, cases, rubrics, a["cases"] as string);

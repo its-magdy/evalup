@@ -88,7 +88,9 @@ Another stack's mechanics: [adapters/dotnet.md](adapters/dotnet.md) for .NET.
 **Templates.** Request placeholders: `<user turn>`, `<uuid>` (fresh per repeat,
 kept for a whole conversation), `<persona>`, `<case id>`, `<session>`,
 `<request id>` (fresh per request), `<history>`. A value that *is* a placeholder
-becomes the typed value; an unset `<session>` drops its key. The response
+becomes the typed value; an unset `<session>` drops its key. They are filled in
+only in the body's values and refused elsewhere; the body needs `<user turn>`,
+`<history>` or `<case id>`. The response
 template marks `<answer>` (required) and optionally `<trace id>`, by exact,
 case-sensitive key. An error envelope that spells the field differently leaves
 `answer` unscored on that path, as a failed stream does: a refusal case asserts `expect.http.status`, not

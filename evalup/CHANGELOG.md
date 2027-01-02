@@ -869,6 +869,61 @@ says when a release bumps it.
   new runs: `score-cost` counts that repeat's tokens in `cost.all_repeats` (a
   NaN token count makes it `unpriced`), and a simulated conversation's review
   shows its pending action. Files already on disk are not rewritten.
+- **An adapter value that would be sent, or ignored, as written is refused**:
+  exit 3 before any request, the health check included, from `run-cases`,
+  `--dry-run`, `--resume`, `--probe` and `converse`. `evalup run` stops at its
+  validation, exit 1, or at the runner's own exit 3. The message names the field
+  and never a variable's value. No verdict changes, so no re-pin. A run started
+  with such an adapter cannot be resumed, and its folder is left as it was: fix
+  the adapter and start a new run.
+  - **A request placeholder where nothing is filled in** (`<uuid>`, `<session>`
+    and the rest): in `headers`, `auth`, an `identity_map` header name, the
+    method of `endpoint` or `health_check`, an `exec.argv` argument (an inline
+    script, as after `sh -c`, is passed on), a key of `request_body`, a Jaeger `traces.location`, and a `conversation.history`
+    template, which takes its own placeholders only. The app got the text.
+    Placeholders in `request_body`'s values are filled in as before, and other
+    text in angle brackets is sent as before.
+  - **A `request_body` with none of `<user turn>`, `<history>` and `<case id>`**,
+    a misspelled one included: the app never got the case's message.
+  - **A login that was left out**: an `auth.type` evalup does not know
+    (`Bearer`, `basic`) or a missing one, beside a login it would drop, or
+    `headers` with no headers. Every request went out without it, and nothing
+    said so. One that adds nothing is still accepted when `headers`,
+    `identity_map`, or a `${NAME}` in the URL or the body can carry the login.
+  - **A setting of the wrong shape**, which was ignored or ended the run in an
+    internal error: `auth`, `identity_map` or `health_check` that is no mapping,
+    a health check's `method`, or an `expect_status` with no number, `route_from_response`,
+    `clarify_from_response`, `result_from_response`, `result_from_tool`,
+    `result_pattern`, `route_from_status`, a `base_url` whose query would take the path, a
+    `<trace id>` inside a longer text where it is read, an unknown `traces.correlation`.
+  - **A `max_concurrency` of `"4"`**, which ran one call at a time (exit 2, as
+    `4` is), **and a `data.may_contain_pii` of `"false"`**, which was read as
+    true. From a `${NAME}` too. `"1"` and `"true"` work as before.
+  - An unknown `traces.source` is refused before the health check, not after.
+  - **A setting whose check depends on another that comes from a `${NAME}`**: a
+    `mode`, `auth.type` or `traces.source` from one is now checked by the value
+    it has, so the same rules apply as when it is written out. Before, some
+    were skipped, and a run could record what they keep out of its files: if
+    your adapter takes one of these from a `${NAME}`, look through its old
+    runs for a login and replace it if you find one. The text you approve for an adapter
+    also covers what such a setting can turn on.
+- **`validate-cases --adapter` reports what every run would refuse**
+  (`adapter_refused`, an error). It said nothing about a bad `timeout_s`, an
+  unknown `mode`, a missing `endpoint` and most other settings. It runs the
+  runner's own check, so the two agree. A setting that holds a `${NAME}` is
+  reported only when no value could make it right, and never for anything in
+  `request_body`; the rest, like a file or a command, is left to the run. A
+  `${NAME}` in one setting, `mode` included, does not hide another. An adapter with no usable `invocation`
+  is an error now, so a check in CI can start to fail.
+- **A short login value no longer changes other text**, such as the host of a
+  recorded redirect or the probe report's own keys. It is hidden where it
+  stands as a value, and a health check's redirect message hides it too. In
+  text the app sent, one of two or three characters is hidden wherever it
+  occurs, as before, and one of a single character where it stands alone; a
+  URL's host and a dotted number such as an IP address stay whole. This now
+  covers a short login in a URL, not only one in a header. What a message of
+  evalup's quotes from the app counts as the app's text. Older files are not
+  rewritten.
 - **A bad `timeout_s` is refused before the run starts** (exit 3). `30s`,
   `"30"` or `-5` ended an http run with an internal error, and in exec mode
   made every case `infra_error` ("timed out after 30.0s", at once). The

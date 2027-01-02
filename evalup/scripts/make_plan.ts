@@ -727,7 +727,7 @@ export function main(argv: string[]): number {
   }
   // Git runs commands a repository's own config names, and which repository is the adapter's choice: none is asked
   // before the user approved the adapter (_trust.ts).
-  const line = reach(adapter, stateDir, adapterEnvNames(adapter));
+  const line = reach(adapter, stateDir, adapterEnvNames(adapter, true));
   const trusted = process.env[TRUST_ENV] === "1" || (line !== null && isApproved(line));
   const [sha, tree] = trusted ? gitState(repoPath, stateDir) : [null, "n/a"];
   if (!trusted) {

@@ -26,7 +26,7 @@ import {
   writeSync,
 } from "node:fs";
 
-import { makedirs, osPath, userConfigDir } from "./_common.ts";
+import { holdsRef, makedirs, osPath, userConfigDir } from "./_common.ts";
 import { envNames as execEnvNames, resolveCwd } from "./_exec.ts";
 import { type JsonValue, PyDict, type PyKey, PyValueError, dumps, get, isDict, isList, isStr, loads } from "./_pyjson.ts";
 import { compile } from "./_pyre.ts";
@@ -110,7 +110,8 @@ export function reach(adapter: unknown, stateDir: string, envNames: readonly str
     } else parts.push(`send GET ${show(base)}`); // the undeclared health check
   } else return null;
   const traces = dict(get(dict(adapter), "traces"));
-  if (get(traces, "source") === "jaeger") {
+  const source = get(traces, "source");
+  if (source === "jaeger" || (holdsRef(source) && get(traces, "location") !== null)) { // from a ${REF}, it can be jaeger
     const location = get(traces, "location");
     if (!isStr(location)) return null;
     parts.push(`read traces from ${show(location)}`);

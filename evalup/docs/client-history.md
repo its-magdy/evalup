@@ -361,6 +361,8 @@ Where the code had to settle something the design left open:
 - **`<request id>` renders only where the request template uses it**, and
   the request template is substituted in one pass like a message template,
   so a user turn that mentions any placeholder is sent as written.
+- **A template takes its own placeholders only**, and only in its values: a
+  `<uuid>` in `user`, or a placeholder as a key, is refused at pre-flight.
 - **AG-UI's joined text messages must equal the scored answer**, or the
   reply cannot be carried (only when `response_body` marks a field other
   than the decoded `text`): "what is carried is what was scored" is

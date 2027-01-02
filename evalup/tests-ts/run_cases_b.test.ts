@@ -490,7 +490,7 @@ describe("a declared health check signs in (#327)", () => {
     }
     const [rc, payload] = await fx.invoke(plan({ type: "headers", headers: "X-Key" }), { env });
     assertEqual([rc, fx.app.calls], [3, []]);
-    assertIn("check invocation.auth", getIn(payload, "error"));
+    assertIn("adapter.invocation.auth.headers must be a mapping", getIn(payload, "error"));
   });
 
   test("a trace id that is the login is reported without it", async () => {
@@ -679,8 +679,8 @@ describe("TestPreflight", () => {
       [base, { path: "/me?key=${FIELD}", expect_status: [204] }, "tok-s3cret",
         `health check GET ${base}/me?key=\${FIELD} returned 200, expected one of [204]`],
       [base, { path: "/me", expect_status: ["${FIELD}"] }, "tok-s3cret",
-        `health check GET ${base}/me returned 200, expected one of ['\${FIELD}'] after`],
-      [base, { path: "/me", method: "${FIELD}" }, "tok-s3cret\n", `health check \${FIELD} ${base}/me could not be sent`],
+        "adapter.invocation.health_check.expect_status must be a list of numbers"],
+      [base, { path: "/me", method: "${FIELD}" }, "tok-s3cret\n", "adapter.invocation.health_check.method must be one HTTP method"],
       [base, { path: "/${FIELD}" }, "tok-s3cret x", `health check GET ${base}/\${FIELD} failed: InvalidURL (its text quotes the URL, which is not shown)`],
       ["${FIELD}", { path: "/me" }, "http://h:tok-s3cret", "health check GET ${FIELD}/me failed: InvalidURL (its text quotes the URL, which is not shown)"],
       ["${FIELD}", { path: "/me" }, "http://h\u00e9s3cret", "health check GET ${FIELD}/me failed: "],
@@ -723,8 +723,8 @@ describe("TestPreflight", () => {
     assertNotIn("s3cret", proc.stdout + proc.stderr);
   });
 
-  test("a health_check that is no mapping is still ignored", async () => {
-    await subTests((v) => JSON.stringify(v), [true, "abc", 5, [1]], async (declared) => {
+  test("an empty health_check is still none", async () => {
+    await subTests((v) => JSON.stringify(v), [false, ""], async (declared) => {
       const plan = makePlan(fx.state, fx.app.baseUrl);
       setIn(plan, "adapter", "invocation", "health_check", declared);
       const [rc, , proc] = await fx.invoke(plan, { out: join(fx.tmp, JSON.stringify(declared).replaceAll(/\W/g, ""), RUN_ID) });
