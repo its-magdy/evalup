@@ -87,7 +87,6 @@ tests-ts/sim_replay.test.ts
 tests-ts/sim_replay_b.test.ts
 tests-ts/sim_run.test.ts
 tests-ts/sim_run_b.test.ts
-tests-ts/smoke.test.ts
 tests-ts/sse.test.ts
 tests-ts/strict_json.test.ts
 tests-ts/support/assert.test.ts

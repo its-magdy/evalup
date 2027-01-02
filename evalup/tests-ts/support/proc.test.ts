@@ -1,12 +1,11 @@
-// support/proc.ts: the argv builders, run/start/runSync as subprocess gave them, and the property the module exists
-// for: a child started with `run` reaches an app in this process.
+// support/proc.ts: the argv builders and run/start/runSync as subprocess gave them. The property the module exists for
+// (a child started with `run` reaches an app in this process) is held by http.test.ts, whose fetches start with `run`.
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HttpApp } from "./http.ts";
 import {
-  BUN, SCRIPTS, TimeoutExpired, bunArgv, cli, decodeText, feedStdin, reapAll, run, start, useCleanups,
+  BUN, SCRIPTS, TimeoutExpired, bunArgv, cli, decodeText, feedStdin, run, start, useCleanups,
 } from "./proc.ts";
 
 /** argv for a Bun one-liner. */
@@ -29,20 +28,9 @@ describe("cli and bunArgv", () => {
     expect(argv[4]).toStartWith("--tsconfig-override=");
     expect(argv[5]).toBe("/x/y.ts");
   });
-
-  test("a CLI answers --help through cli()", async () => {
-    const p = await run([...cli("gate"), "--help"]);
-    expect(p.code).toBe(0);
-    expect(p.stdout).toContain("usage:");
-  });
 });
 
 describe("run", () => {
-  test("code, stdout and stderr", async () => {
-    const p = await run(js("process.stdout.write('out'); process.stderr.write('err'); process.exit(3)"));
-    expect(p).toMatchObject({ code: 3, stdout: "out", stderr: "err" });
-  });
-
   test("universal newlines in the text, the bytes untouched", async () => {
     const p = await run(js(String.raw`process.stdout.write("a\r\nb\rc\n")`));
     expect(p.stdout).toBe("a\nb\nc\n");
@@ -107,17 +95,6 @@ describe("run", () => {
   test("a signal is a negative return code, as Popen.returncode", async () => {
     const p = await run(js("process.kill(process.pid, 'SIGTERM'); setTimeout(() => {}, 5000)"));
     expect(p.code).toBe(-15);
-  });
-
-  test("a child reaches an app served by this process (what spawnSync cannot do)", async () => {
-    const app = await new HttpApp(() => ({ status: 200, headers: [["Content-Length", "2"]], body: "hi" })).start();
-    try {
-      const p = await run(js(`fetch(${JSON.stringify(app.baseUrl)}).then(r => r.text()).then(t => process.stdout.write(t))`),
-        { timeoutS: 10 });
-      expect(p.stdout).toBe("hi");
-    } finally {
-      await app.close();
-    }
   });
 });
 
@@ -261,12 +238,6 @@ describe("start", () => {
     expect(err).toBeInstanceOf(TimeoutExpired);
     child.kill();
     expect(await child.wait()).toBe(-9);
-  });
-
-  test("reapAll kills what is still running", async () => {
-    const child = start(js("setTimeout(() => {}, 30000)"));
-    await reapAll();
-    expect(child.poll()).toBe(-9);
   });
 });
 

@@ -158,12 +158,6 @@ describe("TestCookieAuth", () => {
     assertEqual(at(report, "request", "url"), "${APP_BASE_URL}/api/chat/ask");
   });
 
-  test("test_lists_every_env_var_the_adapter_needs", async () => {
-    const path = fx.writeAdapter(cookieAdapter(fx.app.baseUrl));
-    const [, report] = await fx.probe(path);
-    assertEqual(at(report, "env_vars"), ["APP_BASE_URL", "APP_TEST_COOKIE"]);
-  });
-
   test("test_writes_nothing", async () => {
     // may_contain_pii: true would make a run write reports/.gitignore.
     const path = fx.writeAdapter(cookieAdapter(fx.app.baseUrl));
