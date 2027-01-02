@@ -14,6 +14,7 @@ tests-ts/common.test.ts
 tests-ts/compare.test.ts
 tests-ts/compare_b.test.ts
 tests-ts/compare_c.test.ts
+tests-ts/compare_d.test.ts
 tests-ts/context_budget.test.ts
 tests-ts/converse.test.ts
 tests-ts/converse_b.test.ts

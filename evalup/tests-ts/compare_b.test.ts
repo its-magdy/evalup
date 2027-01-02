@@ -24,7 +24,7 @@ describe("what it does not compare", () => {
       const now = await ran(state, { "c-a": "P", "c-edit": "P", "c-new": "F" }, { id: AFTER, version, cases: { "c-edit": weak } });
       const got = await compare(now, then);
       expect(got.first).toBe("Cannot conclude: the one compared case got the same result as before, but 1 case fails now and has no earlier result " +
-        "to compare. Left out: 1 case that is not the same question in both runs.");
+        "to compare. 2 cases are not compared: 1 not the same question in both runs (edited), 1 only in the run before.");
       expect([ids(got.doc, "fixed"), at(got.doc, "not_compared")]).toEqual([[], [pd({ case_id: "c-edit", before: "fail", now: "pass", why: "edited" })]] as never);
       expect(got.text).toContain("1 not the same question in both runs, so not compared: c-edit (fail -> pass; edited)");
       expect(got.text).toContain("1 only in the run now: c-new (fail)");
@@ -46,8 +46,8 @@ describe("what it does not compare", () => {
         ran(state, { ...four("F"), "c-e": "P" }, { ...routed, ...noAnswers, id: AFTER, version })]);
       const [better, worse] = await Promise.all([compare(loose, checked), compare(checked, loose)]);
       // Every case that checks an answer passes now because nothing reads it: no fix, and c-e alone is compared.
-      expect([better.rc, better.first]).toEqual([0, "No change: the one compared case got the same result as before. Left out: 4 cases that are " +
-        "not the same question in both runs."]);
+      expect([better.rc, better.first]).toEqual([0, "Cannot conclude: the one compared case got the same result as before, but 4 cases are not " +
+        "compared: not the same question in both runs (scored another way now: answer_quality switched off)."]);
       expect(better.text).toContain("c-a (fail -> pass; scored another way now: answer_quality switched off)");
       expect(ids(worse.doc, "broken")).toHaveLength(4);
       expect(worse.first).toBe("Cannot conclude: 0 fixed and 4 broken of 5 compared cases, but 4 broken cases are scored more strictly now " +

@@ -1,5 +1,5 @@
 // #317: the first line of `evalup compare` against what closes `evalup gate --baseline` on the same pair. A skill quotes
-// that line alone, so it must never read "No change" over a case the gate closes on. Real runs, as in compare.test.ts;
+// that line alone, so it must never read "No change" over a case the gate closes on, nor over one that is not unchanged. Real runs, as in compare.test.ts;
 // the last test cuts hundreds of pairs out of two of them and asks gate's and compare's own functions.
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
@@ -10,6 +10,7 @@ import { float } from "../scripts/_pynum.ts";
 import { sealedIdHash } from "../scripts/_unchanged.ts";
 import { compareCases, conclude, side } from "../scripts/compare.ts";
 import { evaluate, loadBaselines } from "../scripts/gate.ts";
+import { keepDecision, keepIfLostBroken, posteriorProbImprovement } from "../scripts/stats.ts";
 import { AFTER, BEFORE, type How, LATER, compare, compareRuns, fresh, gate, ids, ran, row, stats } from "./support/compare_runs.ts";
 import { at } from "./twins.ts";
 
@@ -67,7 +68,7 @@ describe("what closes the gate is on the first line", () => {
     for (const version of [1, 2]) {
       const edited = await closing({ "c-e": "PPP", ...fine }, { "c-e": "FFF", ...fine }, {}, { version, cases: { "c-e": { expect: { answer: { must_contain: ["okay"] } } } } });
       expect(edited.got.first).toBe("Cannot conclude: all 2 compared cases got the same result as before, but 1 case fails now and is not the same question " +
-        "as before. Left out: 1 case that is not the same question in both runs.");
+        "as before (edited).");
       expect(at(edited.got.doc, "broken")).toEqual([]);
     }
   });
@@ -100,7 +101,7 @@ describe("what closes the gate is on the first line", () => {
     }
     const was = { cases: { "c-can": { split: ["smoke", "full", "canary"] } } };
     const { got } = await closing({ "c-can": "P", ...fine }, { "c-can": "F", ...fine }, { ...was, k: 1 }, { k: 1 });
-    expect(got.first).toContain("but 1 case fails now and is not the same question as before.");
+    expect(got.first).toContain("but 1 case fails now and is not the same question as before (edited).");
   });
 });
 
@@ -171,19 +172,30 @@ function made(real: string, to: string, run: string, ways: Way[], now: boolean, 
   return to;
 }
 
-test("over generated pairs, whatever closes gate --baseline is counted on the first line, which is then never No change", async () => {
-  const tries: Record<string, readonly string[]> = { b: ["", "PPP", "FFF", "RRR", "PFP", "RPR", "III", "PIP"], a: ["PPP", "PIP", "UUU", "FFF"] };
+type Row = [was: string | null, now: string | null];
+/** stats' keep rule on the rows of two runs, the lost passes counted as broken; `listed`: the cases the run now lists. */
+function keeps(rows: Row[], listed: (row: Row) => boolean): boolean {
+  const n = (was: string, now: string | null): number => rows.filter((row) => row[0] === was && row[1] === now).length;
+  const [fixed, broken] = [n("fail", "pass"), n("pass", "fail")];
+  const lost = rows.filter((row) => row[0] === "pass" && row[1] === null && listed(row)).length;
+  return keepDecision(posteriorProbImprovement(fixed, broken), fixed - broken, 0.95)[0] && keepIfLostBroken(fixed, broken, lost, 0.95)[1];
+}
+
+test("over generated pairs the first line agrees with the lists, with gate --baseline and with stats, whatever moved", async () => {
+  const tries: Record<string, readonly string[]> = { b: ["", "PPP", "FFF", "RRR", "PFP", "FFP", "RPR", "III", "PIP", "FIF"], a: ["PPP", "PIP", "UUU", "FFF"], n: ["PPP", "III"] };
   const ways: Way[] = [];
   const letters: Record<string, string> = {};
   const cases: Record<string, Record<string, unknown>> = {};
   for (const [kind, patterns] of Object.entries(tries)) {
     for (const was of patterns) {
-      if (was !== "") [letters[`c-${kind}-${was}`], cases[`c-${kind}-${was}`]] = [was, kind === "b" ? both : answerOnly];
+      if (was !== "") [letters[`c-${kind}-${was}`], cases[`c-${kind}-${was}`]] = [was, kind === "b" ? both : kind === "a" ? answerOnly : { split: ["smoke", "full", "canary"] }];
       for (const is of patterns) for (const how of ["same", "edited", "note"] as const) if (was + is !== "") ways.push({ kind, was, is, how });
     }
   }
   const state = fresh();
-  const real = await ran(state, letters, { ...routed, cases });
+  // The same tries with answers not scored: paired with the first run, the scoring is stricter or looser now.
+  const off = { capability_matrix: { routing: { enabled: true }, trajectory: { enabled: false, blocked_by: "x" }, answer_quality: { enabled: false, blocked_by: "y" } } };
+  const [real, unread] = await Promise.all([ran(state, letters, { ...routed, cases }), ran(fresh(), letters, { ...routed, cases, plan: off })]);
   const steady: Way = { kind: "b", was: "PPP", is: "PPP", how: "same" };
 
   let seed = 317;
@@ -195,22 +207,32 @@ test("over generated pairs, whatever closes gate --baseline is counted on the fi
     throw new Error(message);
   };
   const number = (text: string, pattern: RegExp): number => [...text.matchAll(pattern)].reduce((sum, m) => sum + Number(m[1]), 0);
-  const seen = { closed: 0, open: 0, noChange: 0, refused: 0 };
+  const seen: Record<string, number> = { closed: 0, open: 0, refused: 0, better: 0, worse: 0, no_change: 0, cannot_conclude: 0, undone: 0, rescored: 0, flaky: 0 };
+  const hit = (what: string): void => {
+    seen[what] = (seen[what] ?? 0) + 1;
+  };
   const wrong: unknown[] = [];
-  // Each way beside a case that did not change, at one dataset_version and across two; then up to six ways at a time.
-  const quiet = ways.filter(({ was, is, how }) => was === is && how !== "edited");
-  const pairs: [Way[], number][] = [...ways.flatMap((way): [Way[], number][] => [[[way, steady], 1], [[way, steady], 2]]),
-    ...Array.from({ length: 300 }, (_, i): [Way[], number] => [[pick(ways), pick(quiet), ...Array.from({ length: i % 5 }, () => pick(ways))], 1 + (i % 3 === 0 ? 1 : 0)])];
-  for (const [i, [list, version]] of pairs.entries()) {
-    const a = made(real, join(state, `p${i}`, BEFORE), BEFORE, list, false, 1, 3);
-    const b = made(real, join(state, `p${i}`, AFTER), AFTER, list, true, version, i % 7 === 0 ? 1 : 3);
+  // Each way beside a case that did not change, at one dataset_version, across two and scored more strictly; then up to six
+  // ways at a time; then enough cases fixed or broken to conclude, beside up to two ways that may undo it.
+  type Pair = [list: Way[], version: number, scoring?: "stricter" | "looser" | undefined];
+  const still = ways.filter(({ was, is, how }) => was === is && how !== "edited");
+  const losing = ways.filter(({ was, is }) => (was === "PPP" && is !== "PPP") || (is === "PPP" && was !== "PPP"));
+  const many = (was: string, is: string, n: number): Way[] => Array.from({ length: n }, () => ({ kind: "b", was, is, how: "same" }));
+  const pairs: Pair[] = [...ways.flatMap((way): Pair[] => [[[way, steady], 1], [[way, steady], 2], [[way, steady], 1, "stricter"]]),
+    ...Array.from({ length: 300 }, (_, i): Pair => [[pick(ways), pick(still), ...Array.from({ length: i % 5 }, () => pick(ways))], 1 + (i % 3 === 0 ? 1 : 0),
+      i % 4 === 1 ? pick(["stricter", "looser"] as const) : undefined]),
+    ...Array.from({ length: 300 }, (_, i): Pair => [[...(i % 2 === 0 ? many("FFF", "PPP", i % 8 < 6 ? 4 : 6) : many("PPP", "FFF", i % 8 < 6 ? 4 : 6)),
+      ...Array.from({ length: i % 5 === 0 ? 0 : 1 + (i % 2) }, () => pick(i % 4 > 1 ? losing : ways))], 1 + (i % 3 === 0 ? 1 : 0), i % 7 === 2 ? "stricter" : undefined])];
+  for (const [i, [list, version, scoring]] of pairs.entries()) {
+    const a = made(scoring === "stricter" ? unread : real, join(state, `p${i}`, BEFORE), BEFORE, list, false, 1, 3);
+    const b = made(scoring === "looser" ? unread : real, join(state, `p${i}`, AFTER), AFTER, list, true, version, i % 11 === 0 ? 1 : 3);
     const [theirs, mine] = [read(join(a, "results.json")), read(join(b, "results.json"))];
     let baseline: ReturnType<typeof loadBaselines>;
     try {
       baseline = loadBaselines([a], mine, false, b, refuse);
     } catch (e) {
       expect(String(e)).toContain("no gating case is unchanged with a pass or fail there");
-      seen.refused += 1; // compare refuses it in the same call
+      hit("refused"); // compare refuses it in the same call
       continue;
     }
     const [reasons, facts] = evaluate(mine, float(1), false, baseline);
@@ -218,21 +240,60 @@ test("over generated pairs, whatever closes gate --baseline is counted on the fi
     const [x, y] = [side(a, theirs, BEFORE), side(b, mine, AFTER)];
     const g = compareCases(x, y, baseline, false, new Set());
     const { text, verdict, broken } = conclude(g, x, y);
-    seen[why.length > 0 ? "closed" : "open"] += 1;
-    if (verdict === "no_change") seen.noChange += 1;
+    hit(why.length > 0 ? "closed" : "open");
+    hit(verdict);
+    if (text.includes("undoes it")) hit("undone");
+    if (g.rescored.length > 0) hit("rescored");
+    if (g.flaky.length > 0) hit("flaky");
+    const problems: string[] = [];
+    const check = (ok: boolean, what: string): void => {
+      if (!ok) problems.push(what);
+    };
+
+    // The lists hold every case once, and the line is about them.
+    const canaries = list.filter(({ kind }) => kind === "n").length;
+    const groups = [g.broken, g.fixed, g.flaky, g.unchanged, g.rescored, g.lost, g.gained, g.neither, g.notCompared, g.added, g.gone];
+    check(groups.reduce((sum, group) => sum + group.length, 0) + canaries === list.length && g.canaries.length === canaries, "the lists do not add up");
+    check((verdict === "no_change") === text.startsWith("No change"), "the verdict is not the line's");
+    if (verdict === "no_change") check(g.unchanged.length === list.length - canaries, "no change over a case that is not unchanged");
+    const listed = text.includes("more tries find more failures");
+    if (!listed && g.unchanged.length === list.length - canaries && list.length > canaries) check(verdict === "no_change", "every case is unchanged, and the line does not say so");
+    const alone = number(text, /(\d+) (?:more )?cases? fails? now/g) + number(text, /(\d+) that passed before and failed now/g);
+    const lost = number(text, /(\d+) (?:more )?that passed before got no result now/g);
+    const rest = number(text, /(\d+) cases? (?:is|are) not compared/g);
+    check(alone + lost + rest === g.lost.length + g.gained.length + g.neither.length + g.notCompared.length + g.added.length + g.gone.length, "a case left out is not said, or twice");
+    check(listed || number(text, /(\d+) still fails?\b/g) === g.flaky.length, "a case whose tries moved is not said");
+    const strict = [...g.broken, ...g.fixed, ...g.flaky, ...g.rescored].filter((f) => f.strict.length > 0).length;
+    check(number(text, /(\d+) (?:more )?(?:is|are) scored another way now/g) + number(text, /(\d+) broken cases? (?:is|are) scored more strictly now/g) === strict, "stricter scoring is not said");
+
+    // gate --baseline: whatever closes it is counted.
     const found = facts.get("baseline") as Dict;
     const count = (...keys: string[]): number => keys.reduce((n, key) => n + (found.get(key) as JsonValue[]).length, 0);
     const across = found.get("across_versions") as Dict | undefined;
     const failing = count("regressions", "flaky_worse", "new_layer_failures", "no_baseline_verdict") +
       (across === undefined ? 0 : listOf(across, "not_compared_failures").length);
-    const listed = number(text, /Listed below: \d+ fixed, (\d+) broken/g);
-    const counted = (listed || broken + number(text, /(\d+) (?:more )?(?:is|are) broken:/g));
-    const alone = number(text, /(\d+) cases? fails? now/g);
-    const lost = number(text, /(\d+) that passed before got no result now/g);
-    if ((why.length > 0 && (verdict === "no_change" || text.includes("No change"))) || counted !== g.broken.length ||
-      counted + alone < failing || lost < count("lost_verdicts")) wrong.push([list, version, why, text]);
+    const counted = number(text, /Listed below: \d+ fixed, (\d+) broken/g) || broken + number(text, /(\d+) (?:more )?(?:is|are) broken:/g);
+    check(why.length === 0 || verdict !== "no_change", "no change where the gate closes");
+    check(counted === g.broken.length && counted + alone >= failing && lost >= count("lost_verdicts"), "what closes the gate is not counted");
+
+    // stats: the whole runs at one dataset_version, the unchanged cases across two (comparison.json); canaries aside.
+    const ofRow = (doc: Dict, id: string): string | null => {
+      const said = listOf(doc, "cases").find((r) => r.get("case_id") === id)?.get("verdict");
+      return said === "pass" || said === "fail" ? said : null;
+    };
+    const left = new Set(version === 1 ? [] : g.notCompared.map(([id]) => id));
+    const paired = list.flatMap((way, at_) => (way.kind === "n" || left.has(`c-${at_}`) ? [] : [[way, [ofRow(theirs, `c-${at_}`), ofRow(mine, `c-${at_}`)] as Row] as const]));
+    const rows = paired.map(([, row_]) => row_);
+    const wayOf = new Map(paired.map(([way, row_]) => [row_, way]));
+    if (verdict === "better") check(keeps(rows, (row_) => wayOf.get(row_)?.is !== ""), "better where stats does not keep");
+    if (verdict === "worse") {
+      const back = rows.map((row_): Row => [row_[1], row_[0]]);
+      check(keeps(back, (row_) => wayOf.get(rows[back.indexOf(row_)] as Row)?.was !== ""), "worse where stats does not keep the other way round");
+    }
+    if (problems.length > 0) wrong.push([problems, list, version, scoring, why, text]);
   }
   expect(wrong).toEqual([]);
-  // The generator reaches both answers, often.
-  expect([seen.closed > 200, seen.open > 100, seen.noChange > 30, seen.refused > 0, seen]).toEqual([true, true, true, true, seen]);
+  // The generator reaches every answer, often.
+  const least = { closed: 300, open: 200, refused: 1, better: 50, worse: 30, no_change: 15, cannot_conclude: 300, undone: 15, rescored: 50, flaky: 50 };
+  expect(Object.entries(least).filter(([key, n]) => (seen[key] as number) < n).map(([key]) => [key, seen])).toEqual([]);
 }, 60_000);

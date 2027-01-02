@@ -217,11 +217,14 @@ more cases than re-running the unchanged app does. You approve every kept edit.
 Edited something yourself? Run the suite before and after, then ask:
 
 ```bash
-bin/evalup compare your-app/.evalup/reports/<run after> your-app/.evalup/reports/<run before>
+bin/evalup compare your-app/.evalup/reports/regression-20260902T120000Z your-app/.evalup/reports/regression-20260901T120000Z
 ```
 
-It lists the cases fixed, broken and unchanged, with both answers, and says
-when the two runs are too few or too different to conclude anything.
+The run after the edit comes first. It lists the cases fixed, broken and
+unchanged, and says when the two runs are too few or too different to conclude
+anything. Both answers are shown only when both runs declare
+`data.may_contain_pii: false` in `adapter.yaml`; otherwise it says where the
+answer files are.
 
 ### In CI, without Claude
 

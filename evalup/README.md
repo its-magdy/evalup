@@ -583,10 +583,16 @@ It says better or worse only when both runs tried each case the same number of
 times and the change clears the 0.95 bar `evalup stats` uses; how much two runs
 of an unchanged app differ is not measured, so this is weaker evidence than
 `/evalup:optimize`'s. A case edited or scored another way between the two runs
-is named and not compared. A case that fails now with no earlier result to
-compare, or that passed before and has no result now, is counted on the first
-line, which then never says "No change". Canaries are left out. It exits `0` whatever it finds and `2` when the runs
-cannot be compared: to pass or fail a build, use `evalup gate`.
+is named and not compared, unless the scoring only got stricter (a check
+switched on): then it is compared, and named too. The first line counts every
+case that is not plainly unchanged, such as one that passed before and has no
+result now, and says "No change" only when there is none. It does not repeat
+what `evalup gate` decides by itself, such as an infra rate over its limit.
+Canaries are left out. It exits `0` whatever it finds and `2` when the runs
+cannot be compared: to pass or fail a build, use `evalup gate`. A case sealed
+in the holdout since is counted and not named, as far as the runs beside the
+two record the seal: compare runs where they were made, because one moved away
+from the others can name such a case.
 
 Other `run` flags: `--tag <component>`, `--filter-failing`, `--layer X`,
 `--k N`, `--single-turn`. `scripts/pin_baseline.ts` pins a finished run as

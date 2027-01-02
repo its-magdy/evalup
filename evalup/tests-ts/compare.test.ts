@@ -81,8 +81,9 @@ describe("the same answer as gate and stats", () => {
     expect(got.text).toContain("c-worse: 9 of 10 -> 0 of 10 (fails answer; flaky, but more than chance explains, p = 0.0001)");
     expect(ids(back.doc, "fixed")).toEqual(["c-worse"]);
     // No case's own result changed, and the sentence is about those: it must not read as if nothing moved.
-    expect(got.first).toBe("Cannot conclude: of 2 compared cases none went between pass and fail. 1 is broken: fewer of its tries pass than before.");
-    expect(back.first).toEndWith(" 1 is fixed in part: more of its tries pass than before, not all.");
+    expect(got.first).toBe("Cannot conclude: of 2 compared cases none went between pass and fail. 1 is broken: fewer of its tries pass than before. " +
+      "1 still fails and passes fewer of its tries (8 of 10 -> 7 of 10), which can be chance.");
+    expect(back.first).toContain(" 1 is fixed in part: more of its tries pass than before, not all.");
   });
 });
 
@@ -145,11 +146,12 @@ describe("what it says", () => {
     const now = await ran(state, all(5, "P"), { id: SMOKE });
     const got = await compare(now, then);
     expect([got.rc, got.first]).toEqual([0, "Cannot conclude: this run tried each case once, the run before 3 times, and more tries find more failures. " +
-      "Listed below: 5 fixed, 0 broken. Run the app again with /evalup:run --regression --k 3 (or evalup make-plan --mode regression --k 3), then compare that run."]);
+      "Listed below: 5 fixed, 0 broken. Run the app again with /evalup:run --regression --k 3 (without Claude: the script under \"Without Claude (CI)\" in " +
+      "evalup's README, its make-plan with --mode regression --k 3), then compare that run."]);
     expect(got.text).toContain("FIXED (5), tries passed before -> now:");
     expect(got.text).toContain("c-01: 0 of 3 -> 1 of 1 (failed answer; one try, so this may be chance)");
     const back = await compare(then, now);
-    expect(back.first).toContain("Compare with a run of the app from before the edit made with /evalup:run --regression --k 3 (or evalup make-plan --mode regression --k 3).");
+    expect(back.first).toContain("Compare with a run of the app from before the edit made with /evalup:run --regression --k 3 (without Claude: the script under \"Without Claude (CI)\"");
     expect(ids(back.doc, "broken")).toHaveLength(5);
     // gate takes the same pair, and names the same cases.
     expect(gateBroken((await gate(then, now)).doc)).toEqual(ids(back.doc, "broken"));

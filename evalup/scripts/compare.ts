@@ -7,11 +7,13 @@
 // question (#372) and what a failing case is beside its trials there, so a case `gate RUN --baseline BEFORE` calls a
 // regression is broken here, and so is one that failed before and now fails a check it never failed; fixed is the first
 // rule read the other way. stats.ts's keep rule decides the sentence, in both directions, over the cases that went between
-// pass and fail. Canaries are out of both, where comparison.json counts them. Whatever else closes that gate is on the
-// first line too, and then the line is never "No change".
+// pass and fail. Canaries are out of both, where comparison.json counts them. What else that gate's baseline comparison
+// closes on is on the first line too (an infra rate over its threshold is gate's own rule), and the line says "No change"
+// only when every case is in `unchanged`.
 //
 // A case sealed in the holdout since either run is counted and never named: not in the text, the JSON, an error, a path
-// or an answer.
+// or an answer. What is sealed is read from the manifests of every run beside the two, so for a run moved away from the
+// others there is nothing to read.
 import { readFileSync, readdirSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
@@ -133,8 +135,20 @@ export function side(dir: string, results: Dict, id: string): Side {
   };
 }
 
-/** A case file that parses and is no object is --verify's internal error, which says nothing to a reader (#317). */
-function checkCaseFiles(dir: string, results: Dict, refuse: (message: string) => never): void {
+/** What --verify lets by, or says nothing readable about (#317): a case listed twice, whose rows may disagree, a case file
+ * that parses and is no object, and repeats in a run that does not say how many it made (--verify takes that for one). */
+function checkCases(dir: string, results: Dict, known: ReadonlySet<string>, refuse: (message: string) => never): void {
+  const manifest = runManifest(dir) ?? new PyDict<JsonValue>();
+  const listed = get(manifest, "cases");
+  for (const [file, ids] of [["results.json", namedRows(results).map((row) => get(row, "case_id"))],
+    ["manifest.yaml", (Array.isArray(listed) ? listed : []).map((c) => (isDict(c) ? get(c, "id") : null))]] as const) {
+    const named = ids.filter((id): id is string => typeof id === "string");
+    const twice = new Set(named.filter((id, i) => named.indexOf(id) !== i));
+    if (twice.size === 0) continue;
+    const shown = [...twice].filter((id) => !known.has(sealedIdHash(id))).map((id) => asData(id));
+    refuse(`bad input: ${osPath.join(dir, file)}: lists ${plural(twice.size, "case")} more than once, which no run writes, so it ` +
+      `cannot be compared${shown.length > 0 ? `: ${capped(shown).join(", ")}` : ""}`);
+  }
   for (const row of namedRows(results)) {
     const caseId = get(row, "case_id") as string;
     const path = osPath.join(dir, "cases", caseId, "verdict.json");
@@ -146,24 +160,41 @@ function checkCaseFiles(dir: string, results: Dict, refuse: (message: string) =>
       // --verify names one that does not parse
     }
     if (!isDict(doc)) refuse(`bad input: ${path}: not a JSON object`);
+    if (get(manifest, "k") === null && Array.isArray(get(doc, "repeats"))) {
+      refuse(`bad input: ${osPath.join(dir, "manifest.yaml")}: does not say how many times each case was tried (no k), and the ` +
+        "cases hold more than one try, so the run is not as evalup wrote it");
+    }
   }
 }
 
-/** The newest run beside `dir`: what its manifest lists as sealed is what the suite holds back now. */
-function newestBeside(dir: string): string | null {
-  const parent = osPath.dirname(osPath.abspath(dir));
-  let best: [string, string] | null = null;
-  let names: string[] = [];
-  try {
-    names = readdirSync(parent);
-  } catch {
-    return null;
+/** The hashes of the cases sealed since, from the manifest of every run beside the one at `path`, a path as it was typed:
+ * nothing need be there, and it may lead into a run, or stop beside `reports/`. Every one that can be read counts, whatever its name or age: the
+ * newest entry may be a run cut off before it wrote one, or no run. `read`: the directories looked through already. */
+function sealedBeside(path: string, read: Set<string>): Set<string> {
+  const out = new Set<string>();
+  const full = osPath.abspath(path);
+  for (const start of [full, osPath.realpath(full)]) {
+    const parents = [osPath.dirname(start), osPath.join(osPath.dirname(start), "reports")];
+    for (let at = start; osPath.dirname(at) !== at; at = osPath.dirname(at)) {
+      if (osPath.isfile(osPath.join(at, "manifest.yaml"))) parents.push(osPath.dirname(at));
+    }
+    for (const parent of parents) {
+      if (read.has(parent)) continue;
+      read.add(parent);
+      let names: string[] = [];
+      try {
+        names = readdirSync(parent);
+      } catch {
+        // nothing to read there
+      }
+      for (const name of names) {
+        const dir = osPath.join(parent, name);
+        if (!osPath.isfile(osPath.join(dir, "manifest.yaml"))) continue;
+        for (const hash of sealedHashes(runManifest(dir))) out.add(hash);
+      }
+    }
   }
-  for (const name of names) {
-    const stamp = RUN_ID_RE.fullmatch(name)?.group(2);
-    if (stamp && (best === null || compareCodePoints(stamp, best[0]) > 0)) best = [stamp, name];
-  }
-  return best === null ? null : osPath.join(parent, best[1]);
+  return out;
 }
 
 /** A JSON object, or exit 2. gate's loaders say the same without `bad input:`, so what they read is read here first. */
@@ -253,7 +284,7 @@ const failedIn = (trials: Trial[], row: Dict): Set<string> =>
   new Set([...failedLayers(get(row, "layers")), ...trials.flatMap(([, layers]) => [...layers])]);
 
 /** Why this much of a move may be chance, by the tries alone; none when every try of each side agrees. */
-function doubt(a: Tries, b: Tries, worse: { p: number; worse: boolean }): string[] {
+function doubt(a: Tries, b: Tries, worse: ReturnType<typeof fisherWorse>): string[] {
   const mixed = [a, b].some(({ passed, n }) => passed > 0 && passed < n);
   if (worse.worse) return mixed ? [`flaky, but more than chance explains, p = ${fmt(float(worse.p), ".4f")}`] : [];
   if (mixed) return ["flaky, so this may be chance"];
@@ -263,22 +294,25 @@ function doubt(a: Tries, b: Tries, worse: { p: number; worse: boolean }): string
 interface Groups {
   broken: Found[];
   fixed: Found[];
-  /** Failing before and after, with another share of tries passing that chance explains. */
+  /** Failing before and after, but not alike: another share of tries passing, which chance explains, or a try that had no
+   * result, or a check it no longer fails. */
   flaky: Found[];
   unchanged: Found[];
+  /** The same result under a stricter setting: compared, as gate compares it, and not the same scoring. */
+  rescored: Found[];
   /** A pass or fail before, in some try at least, and none now; the other way round; and in neither. */
   lost: Found[];
   gained: Found[];
   neither: Found[];
-  notCompared: [id: string, verdicts: [JsonValue, JsonValue], why: string][];
+  notCompared: [id: string, verdicts: [JsonValue, JsonValue], why: string, lostPass: boolean][];
   added: Found[];
   gone: Found[];
   canaries: [id: string, verdicts: [JsonValue, JsonValue]][];
   sealed: number;
-  /** Of those, the ones this run holds: gate reads them, so the sentence says they are left out, whatever they show. */
-  sealedHere: number;
   /** Cases that passed every try with a result before and have no result now, edited ones too. */
   lostPasses: number;
+  /** The runs have one dataset_version: there stats, which cannot tell, counts an edited case like any other. */
+  oneVersion: boolean;
   /** This run has gating cases, and none of them was compared. */
   noGating: boolean;
   /** Compared cases whose manifests cannot say whether they were edited. */
@@ -288,7 +322,8 @@ interface Groups {
 export function compareCases(before: Side, after: Side, baseline: ReturnType<typeof loadBaselines>, show: boolean,
   known: ReadonlySet<string>): Groups {
   const out: Groups = { broken: [], fixed: [], flaky: [], unchanged: [], lost: [], gained: [], neither: [],
-    notCompared: [], added: [], gone: [], canaries: [], sealed: 0, sealedHere: 0, lostPasses: 0, noGating: false, unsure: 0 };
+    rescored: [], notCompared: [], added: [], gone: [], canaries: [], sealed: 0, lostPasses: 0, noGating: false, unsure: 0,
+    oneVersion: (baseline.cases[0]?.apart ?? null) === null };
   const isSealed = (id: string): boolean => known.has(sealedIdHash(id));
   // As the run asked about has it: a canary that is an ordinary case now gates there.
   const canary = (id: string): boolean =>
@@ -312,7 +347,6 @@ export function compareCases(before: Side, after: Side, baseline: ReturnType<typ
   for (const id of new Set([...after.rows.keys(), ...before.rows.keys()])) {
     if (isSealed(id)) {
       out.sealed += 1;
-      if (after.rows.has(id)) out.sealedHere += 1;
       continue;
     }
     const [was, now] = [before.rows.get(id), after.rows.get(id)];
@@ -328,11 +362,14 @@ export function compareCases(before: Side, after: Side, baseline: ReturnType<typ
       (was === undefined ? out.added : out.gone).push(found);
       continue;
     }
-    if (!scored(verdicts[1]) && found.before.n > 0 && found.before.passed === found.before.n) out.lostPasses += 1;
+    // No verdict now, where there was one or some tries had one. Not one that had none before for the same reason, and has
+    // tries with a result now too.
+    const lost = !scored(verdicts[1]) && (scored(verdicts[0]) || (found.before.n > 0 && (found.after.n === 0 || !pyEq(...verdicts))));
+    if (lost && found.before.passed === found.before.n) out.lostPasses += 1;
     const layers = [...layersOfRow(now), ...layersOfRow(was)];
     const why = whyApart(id, layers);
     if (why !== null) {
-      out.notCompared.push([id, verdicts, why]);
+      out.notCompared.push([id, verdicts, why, lost && found.before.passed === found.before.n]);
       continue;
     }
     if (apart === null) {
@@ -340,40 +377,52 @@ export function compareCases(before: Side, after: Side, baseline: ReturnType<typ
       if (!(a?.content && b?.content) && !(a?.whole && a.whole === b?.whole)) out.unsure += 1;
     }
     const [b, a] = [found.before, found.after];
+    // Named from the other side, so "switched off" is how the run before had it.
+    found.strict = settingsOn(stricter, layers).map((name) => (name.endsWith(" switched off") ? `${name} in the run before` : name));
+    const same = (): void => {
+      (found.strict.length > 0 ? out.rescored : out.unchanged).push(found);
+    };
     if (!scored(verdicts[1])) {
-      (scored(verdicts[0]) || b.n > 0 ? out.lost : out.neither).push(found);
-    } else if (verdicts[1] === FAIL) {
+      (lost ? out.lost : out.neither).push(found);
+      continue;
+    }
+    if (verdicts[1] === PASS) {
+      if (verdicts[0] === PASS) same();
+      else if (verdicts[0] === FAIL) {
+        found.failed = sortedStrs(failedIn(then, was));
+        found.notes = doubt(b, a, fisherWorse(a.passed, a.n, b.passed, b.n));
+        out.fixed.push(found);
+      } else out.gained.push(found);
+    } else {
       const failing = failedIn(trials, now);
-      const { group, fresh } = failingGroup(then, trials, failing);
-      const worse = fisherWorse(b.passed, b.n, a.passed, a.n);
+      const { group, fresh, test } = failingGroup(then, trials, failing);
       const better = fisherWorse(a.passed, a.n, b.passed, b.n);
       found.failed = sortedStrs(failing);
       if (group === "reliable" || group === "flaky_worse" || group === "new_layer") {
-        found.notes = doubt(b, a, worse);
+        found.notes = doubt(b, a, test);
         if (group === "new_layer") {
           found.newChecks = fresh;
           const on = trials.filter(([, failedNow]) => fresh.some((layer) => failedNow.has(layer))).length;
           found.notes.unshift(`failed before too, now on a new check: ${fresh.join(", ")}${on > 0 ? `, in ${on} of ${trials.length}` : ""}`);
         }
         if (!scored(verdicts[0])) found.notes.push(`no result before (${pyStr(verdicts[0])}), from the tries that had one`);
-        // Named from the other side, so "switched off" is how the run before had it.
-        found.strict = settingsOn(stricter, layers).map((name) => (name.endsWith(" switched off") ? `${name} in the run before` : name));
-        if (found.strict.length > 0) found.notes.push(`scored more strictly now: ${found.strict.join(", ")}`);
         out.broken.push(found);
-      } else if (group === "unknown") out.gained.push(found);
-      else if (better.worse) {
+      } else if (group !== "unknown" && better.worse) {
         found.notes = doubt(b, a, better);
         out.fixed.push(found);
-      } else if (a.passed * b.n === b.passed * a.n) out.unchanged.push(found);
-      else out.flaky.push(found);
-    } else if (verdicts[0] === FAIL) {
-      found.failed = sortedStrs(failedIn(then, was));
-      found.notes = doubt(b, a, fisherWorse(a.passed, a.n, b.passed, b.n));
-      out.fixed.push(found);
-    } else if (verdicts[0] === PASS) out.unchanged.push(found);
-    else out.gained.push(found);
+      } else if (!scored(verdicts[0])) out.gained.push(found);
+      else {
+        const gone = sortedStrs([...failedIn(then, was)].filter((layer) => !failing.has(layer)));
+        if (gone.length > 0) found.notes.push(`no longer fails ${gone.join(", ")}`);
+        // With as many tries of the case in both runs, as many must have passed, and had a result.
+        const alike = pyEq(before.k, after.k) ? a.passed === b.passed && a.n === b.n : a.passed * b.n === b.passed * a.n;
+        if (alike && gone.length === 0) same();
+        else out.flaky.push(found);
+      }
+    }
+    if (found.strict.length > 0) found.notes.push(`scored more strictly now: ${found.strict.join(", ")}`);
   }
-  const both = [...out.broken, ...out.fixed, ...out.flaky, ...out.unchanged, ...out.gained];
+  const both = [...out.broken, ...out.fixed, ...out.flaky, ...out.unchanged, ...out.rescored, ...out.gained];
   out.noGating = [...after.rows.values()].some((row) => truthy(get(row, "gating"))) &&
     !both.some(({ gating, before: { n } }) => gating && n > 0);
   for (const [list, broke] of [[out.broken, true], [out.fixed, false]] as const) {
@@ -387,7 +436,7 @@ export function compareCases(before: Side, after: Side, baseline: ReturnType<typ
 
 /** The cases with a pass or fail in both runs: what the sentence is about. */
 function paired(g: Groups): Found[] {
-  return [...g.broken, ...g.fixed, ...g.flaky, ...g.unchanged].filter(({ verdicts }) => verdicts.every(scored));
+  return [...g.broken, ...g.fixed, ...g.flaky, ...g.unchanged, ...g.rescored].filter(({ verdicts }) => verdicts.every(scored));
 }
 
 interface Conclusion {
@@ -401,9 +450,10 @@ interface Conclusion {
 }
 
 /** How to make a run with the tries of `like`, in Claude Code and without it. Smoke is always one try. */
-function planLike(like: Side): string {
+function runLike(like: Side): string {
   const [mode, k] = pyEq(like.k, 1) && get(like.results, "mode") === "smoke" ? ["smoke", ""] : ["regression", ` --k ${pyStr(like.k)}`];
-  return `/evalup:run --${mode}${k} (or evalup make-plan --mode ${mode}${k})`;
+  return `/evalup:run --${mode}${k} (without Claude: the script under "Without Claude (CI)" in evalup's README, its make-plan ` +
+    `with --mode ${mode}${k})`;
 }
 
 const flip = ({ verdicts: [a, b] }: Found): boolean => a !== b && scored(a) && scored(b);
@@ -414,45 +464,85 @@ function failingAlone(g: Groups): { fresh: number; changed: number } {
     changed: g.notCompared.filter(([, verdicts]) => verdicts[1] === FAIL).length };
 }
 
+/** How many of what `besides` counts the sentence has said already. */
+interface Said {
+  /** The lists are not said at all: "N fixed, M broken" stands for them. */
+  lists?: boolean;
+  lost?: number;
+  changed?: number;
+  strict?: number;
+}
+
 /** What the flips between pass and fail leave out, a sentence each: the first line is all some readers read. `loud` may
- * be a break, and holds all that closes `gate --baseline` without a flip, so no line with one says "No change". */
-function besides(g: Groups, said: { lists?: boolean; lost?: boolean } = {}): { loud: string[]; quiet: string[] } {
+ * be a break, and holds all that `gate --baseline` closes on beside a flip. The two together name every case that is not
+ * in `unchanged`, so a line with neither may say "No change". */
+function besides(g: Groups, said: Said = {}): { loud: string[]; quiet: string[] } {
   const loud: string[] = [];
   const quiet: string[] = [];
   const say = (to: string[], n: number, one: string, many: string): void => {
     if (n > 0) to.push(`${n} ${n === 1 ? one : many}.`);
   };
+  const more = (some: boolean | number | undefined): string => (some ? "more " : "");
+  const whys = (list: Groups["notCompared"]): string => {
+    const all = [...new Set(list.map(([, , why]) => why))];
+    return all.length === 0 ? "" : ` (${capped(all, 3).join("; ")})`;
+  };
   if (!said.lists) {
     const broken = g.broken.filter((f) => !flip(f));
     const again = broken.filter(({ newChecks }) => newChecks.length > 0).length;
-    const more = (list: Found[]): string => (list.some(flip) ? "more " : "");
-    say(loud, again, `${more(g.broken)}is broken: it failed before too, and now fails a check it did not fail before`,
-      `${more(g.broken)}are broken: they failed before too, and now fail a check they did not fail before`);
-    say(loud, broken.length - again, `${more(g.broken)}is broken: fewer of its tries pass than before`,
-      `${more(g.broken)}are broken: fewer of their tries pass than before`);
-    say(quiet, g.fixed.filter((f) => !flip(f)).length, `${more(g.fixed)}is fixed in part: more of its tries pass than before, not all`,
-      `${more(g.fixed)}are fixed in part: more of their tries pass than before, not all`);
+    const b = more(g.broken.some(flip));
+    say(loud, again, `${b}is broken: it failed before too, and now fails a check it did not fail before`,
+      `${b}are broken: they failed before too, and now fail a check they did not fail before`);
+    say(loud, broken.length - again, `${b}is broken: fewer of its tries pass than before`,
+      `${b}are broken: fewer of their tries pass than before`);
+    const f = more(g.fixed.some(flip));
+    say(quiet, g.fixed.filter((x) => !flip(x)).length, `${f}is fixed in part: more of its tries pass than before, not all`,
+      `${f}are fixed in part: more of their tries pass than before, not all`);
+    const share = ({ before: x, after: y }: Found): number => y.passed * x.n - x.passed * y.n;
+    const [up, down] = [g.flaky.filter((x) => share(x) > 0), g.flaky.filter((x) => share(x) < 0)];
+    const shifted = [...up, ...down];
+    say(quiet, shifted.length, `still fails and passes ${up.length > 0 ? "more" : "fewer"} of its tries ` +
+      `(${shifted[0] === undefined ? "" : moved(shifted[0])}), which can be chance`,
+      `still fail and pass another share of their tries (${up.length} more, ${down.length} fewer), which can be chance`);
+    say(quiet, g.flaky.length - shifted.length, "still fails, but not on the same checks or tries",
+      "still fail, but not on the same checks or tries");
   }
+  const strict = [...g.broken, ...g.fixed, ...g.flaky, ...g.rescored].filter((x) => x.strict.length > 0);
+  say(quiet, strict.length - (said.strict ?? 0), `${more(said.strict)}is scored another way now, more strictly (${settingsOf(strict)})`,
+    `${more(said.strict)}are scored another way now, more strictly (${settingsOf(strict)})`);
   const { fresh, changed } = failingAlone(g);
   say(loud, fresh, "case fails now and has no earlier result to compare", "cases fail now and have no earlier result to compare");
-  say(loud, changed, "case fails now and is not the same question as before", "cases fail now and are not the same question as before");
-  if (!said.lost) say(loud, g.lostPasses, "that passed before got no result now", "that passed before got no result now");
-  say(loud, g.sealedHere, "case sealed in the holdout since is left out", "cases sealed in the holdout since are left out");
+  const failing = g.notCompared.filter(([, verdicts]) => verdicts[1] === FAIL);
+  const c = more(said.changed);
+  say(loud, changed - (said.changed ?? 0), `${c}case fails now and is not the same question as before${whys(failing)}`,
+    `${c}cases fail now and are not the same question as before${whys(failing)}`);
+  const l = more(said.lost);
+  say(loud, g.lostPasses - (said.lost ?? 0), `${l}that passed before got no result now`, `${l}that passed before got no result now`);
+  say(loud, g.sealed, "case sealed in the holdout since is left out", "cases sealed in the holdout since are left out");
   if (g.noGating) loud.push("None of the cases compared is a gating case.");
-  if (g.notCompared.length > 0) {
-    quiet.push(`Left out: ${plural(g.notCompared.length, "case")} that ${g.notCompared.length === 1 ? "is" : "are"} not the same question in both runs.`);
-  }
+  // The rest, none of them failing now or passing before without a result now.
+  const apart = g.notCompared.filter(([, verdicts, , lostPass]) => verdicts[1] !== FAIL && !lostPass);
+  const rest = ([[apart.length, `not the same question in both runs${whys(apart)}`],
+    [[...g.gained, ...g.added].length - fresh, "with no earlier result"],
+    [g.lost.filter(({ before: x }) => x.passed < x.n).length, "that failed before and got no result now"],
+    [g.neither.length, "with no result in either run"], [g.gone.length, "only in the run before"]] as const).filter(([n]) => n > 0);
+  const left = rest.reduce((sum, [n]) => sum + n, 0);
+  say(quiet, left, `case is not compared: ${rest[0]?.[1] ?? ""}`,
+    `cases are not compared: ${rest.map(([n, what]) => (rest.length === 1 ? what : `${n} ${what}`)).join(", ")}`);
   return { loud, quiet };
 }
 
+const settingsOf = (list: Found[]): string => capped([...new Set(list.flatMap((f) => f.strict))]).join(", ");
+
 /** The one sentence. stats' rule on the two runs' verdicts, in both directions: a case that lost its result counts as
- * broken against "better", and one that gained it as fixed against "worse". */
+ * broken against "better", and one that gained it as fixed against "worse". At one dataset_version an edited case does
+ * too, and one that went the other way, as stats counts them there; comparison.json leaves them out across two. */
 export function conclude(g: Groups, before: Side, after: Side): Conclusion {
   const pairs = paired(g);
   const fixed = pairs.filter(({ verdicts }) => verdicts[0] === FAIL && verdicts[1] === PASS).length;
   const broken = pairs.filter(({ verdicts }) => verdicts[0] === PASS && verdicts[1] === FAIL).length;
   const n = pairs.length;
-  const out = (verdict: Conclusion["verdict"], text: string, p: number | null = null, said: Parameters<typeof besides>[1] = {}): Conclusion => {
+  const out = (verdict: Conclusion["verdict"], text: string, p: number | null = null, said: Said = {}): Conclusion => {
     const { loud, quiet } = besides(g, said);
     return { verdict, text: [text, ...loud, ...quiet].join(" "), fixed, broken, n, p };
   };
@@ -462,8 +552,8 @@ export function conclude(g: Groups, before: Side, after: Side): Conclusion {
     const lists = g.fixed.length + g.broken.length === 0 ? "" : ` Listed below: ${g.fixed.length} fixed, ${g.broken.length} broken.`;
     return out("cannot_conclude", known
       ? `Cannot conclude: this run tried each case ${times(after.k)}, the run before ${times(before.k)}, and more tries find more ` +
-        `failures.${lists} ` + (moreBefore ? `Run the app again with ${planLike(before)}, then compare that run.`
-        : `Compare with a run of the app from before the edit made with ${planLike(after)}.`)
+        `failures.${lists} ` + (moreBefore ? `Run the app again with ${runLike(before)}, then compare that run.`
+        : `Compare with a run of the app from before the edit made with ${runLike(after)}.`)
       : `Cannot conclude: a manifest.yaml does not say how many times its run tried each case.${lists}`, null, { lists: true });
   }
   const bar = DEFAULT_BAYES_THRESHOLD;
@@ -472,20 +562,28 @@ export function conclude(g: Groups, before: Side, after: Side): Conclusion {
   const counts = g.fixed.length === fixed && g.broken.length === broken ? `${fixed} fixed and ${broken} broken of ${plural(n, "compared case")}`
     : `${plural(fixed, "case")} went from fail to pass and ${broken} from pass to fail, of ${n} compared`;
   // As stats counts them: by the case's verdict.
-  const lost = g.lost.filter(({ verdicts }) => verdicts[0] === PASS).length;
-  const gained = g.gained.filter(({ verdicts }) => verdicts[1] === PASS).length;
+  const edited = (at: 0 | 1, other: (verdict: JsonValue) => boolean): number => (!g.oneVersion ? 0
+    : g.notCompared.filter(([, verdicts]) => verdicts[at] === PASS && other(verdicts[1 - at] as JsonValue)).length);
+  const none = (verdict: JsonValue): boolean => !scored(verdict);
+  const failed = (verdict: JsonValue): boolean => verdict === FAIL;
+  const lost = g.lost.filter(({ verdicts }) => verdicts[0] === PASS).length + edited(0, none);
+  const gained = g.gained.filter(({ verdicts }) => verdicts[1] === PASS).length + edited(1, none);
   const strict = g.broken.filter((f) => flip(f) && f.strict.length > 0);
-  for (const [won, other, hidden, word] of [[fixed, broken, lost, "better"], [broken, fixed, gained, "worse"]] as const) {
+  for (const [won, other, silent, apart, word] of [[fixed, broken, lost, edited(0, failed), "better"], [broken, fixed, gained, edited(1, failed), "worse"]] as const) {
     const prob = posteriorProbImprovement(won, other);
     if (!keepDecision(prob, won - other, bar)[0]) continue;
+    const hidden = silent + apart;
     if (hidden > 0 && !keepIfLostBroken(won, other, hidden, bar)[1]) {
-      return out("cannot_conclude", `Cannot conclude: ${counts}, but ${hidden} that passed ${word === "better" ? "before got no result now"
-        : "now had no result before"}, and counting ${hidden === 1 ? "it" : "them"} the other way undoes it.`, prob,
-      { lost: word === "better" && hidden === g.lostPasses });
+      const better = word === "better";
+      const parts = [...(silent > 0 ? [`${silent} that passed ${better ? "before got no result now" : "now had no result before"}`] : []),
+        ...(apart > 0 ? [`${apart} that ${better ? "passed before and failed" : "failed before and passed"} now ${apart === 1 ? "is" : "are"} not the ` +
+          "same question in both runs"] : [])];
+      return out("cannot_conclude", `Cannot conclude: ${counts}, but ${parts.join(" and ")}, and counting ${hidden === 1 ? "it" : "them"} ` +
+        "the other way undoes it.", prob, better ? { lost: silent, changed: apart } : {});
     }
     if (word === "worse" && strict.length > 0) {
       return out("cannot_conclude", `Cannot conclude: ${counts}, but ${plural(strict.length, "broken case")} ${strict.length === 1 ? "is" : "are"} ` +
-        `scored more strictly now (${[...new Set(strict.flatMap((f) => f.strict))].join(", ")}), so this may be the scoring and not your edit.`, prob);
+        `scored more strictly now (${settingsOf(strict)}), so this may be the scoring and not your edit.`, prob, { strict: strict.length });
     }
     return out(word, `${word === "better" ? "Better" : "Worse"}: ${counts}, more than chance explains (probability ` +
       `${fmt(prob, ".3f")}, ${bar} needed). How much two runs of the same app differ was not measured.`, prob);
@@ -496,9 +594,10 @@ export function conclude(g: Groups, before: Side, after: Side): Conclusion {
     if (g.fixed.length + g.broken.length > 0) {
       return out("cannot_conclude", `Cannot conclude: of ${plural(n, "compared case")} none went between pass and fail.`);
     }
-    const { loud: [first, ...loud], quiet } = besides(g);
+    const { loud, quiet } = besides(g);
+    const [first, ...others] = [...loud, ...quiet];
     if (first === undefined) return out("no_change", `No change: ${same}.`);
-    const text = [`Cannot conclude: ${same}, but ${first[0]?.toLowerCase()}${first.slice(1)}`, ...loud, ...quiet].join(" ");
+    const text = [`Cannot conclude: ${same}, but ${first[0]?.toLowerCase()}${first.slice(1)}`, ...others].join(" ");
     return { verdict: "cannot_conclude", text, fixed, broken, n, p: null };
   }
   const [won, other, up, down] = broken > fixed ? [broken, fixed, "broken", "fixed"] : [fixed, broken, "fixed", "broken"];
@@ -556,10 +655,12 @@ function render(g: Groups, conclusion: Conclusion, before: Side, after: Side, ne
   const list = <T>(items: T[], label: string, text: (x: T) => string): void => {
     if (items.length > 0) rest.push(`  ${items.length} ${label}: ${named(items, text)}`);
   };
-  list(g.flaky, "failing in both runs, passing a different number of tries, which can be chance", (f) => `${f.id} (${moved(f)}${marks(f)})`);
-  list(g.lost, "with a result before and none now", (f) => `${f.id} (${turned(f.verdicts)}` +
-    `${scored(f.verdicts[0]) ? "" : `, but ${ratio(f.before)} tries passed before`}${marks(f)})`);
-  list(g.gained, "with a result now and none before", (f) => `${f.id} (${turned(f.verdicts)}${marks(f)})`);
+  const extra = (f: Found): string => `${f.notes.map((note) => `; ${note}`).join("")}${marks(f)}`;
+  list(g.flaky, "failing in both runs, but not in the same tries or checks, which can be chance", (f) => `${f.id} (${moved(f)}${extra(f)})`);
+  list(g.rescored, "with the same result but scored another way now, so not counted as unchanged", (f) => `${f.id} (${turned(f.verdicts)}${extra(f)})`);
+  const some = (f: Found): string => (scored(f.verdicts[0]) || f.before.n === 0 ? "" : `, but ${ratio(f.before)} tries passed before`);
+  list(g.lost, "with a result before and none now", (f) => `${f.id} (${turned(f.verdicts)}${some(f)}${marks(f)})`);
+  list(g.gained, "with a result now and none before", (f) => `${f.id} (${turned(f.verdicts)}${some(f)}${marks(f)})`);
   list(g.neither, "with no result in either run", (f) => `${f.id} (${turned(f.verdicts)}${marks(f)})`);
   list(g.notCompared, "not the same question in both runs, so not compared", ([id, verdicts, why]) => `${id} (${turned(verdicts)}; ${why})`);
   list(g.added, "only in the run now", (f) => `${f.id} (${pyStr(f.verdicts[1])}${marks(f)})`);
@@ -595,7 +696,7 @@ function asJson(g: Groups, conclusion: Conclusion, before: Side, after: Side, ne
       ["noise_measured", false]])],
     ["before", run(before)], ["now", run(after)], ["before_is_newer", newer],
     ["fixed", g.fixed.map(row)], ["broken", g.broken.map(row)], ["unchanged", g.unchanged.map(({ id }) => id)],
-    ["flaky_no_clear_change", g.flaky.map(row)],
+    ["scored_more_strictly", g.rescored.map(row)], ["flaky_no_clear_change", g.flaky.map(row)],
     ["lost_result", g.lost.map(row)], ["gained_result", g.gained.map(row)], ["no_result_in_either", g.neither.map(row)],
     ["not_compared", g.notCompared.map(([id, verdicts, why]) => pair(id, verdicts, why))],
     ["only_now", g.added.map(row)], ["only_before", g.gone.map(row)],
@@ -623,34 +724,35 @@ export function main(argv: string[]): number {
   const a = ap.parseArgs(argv);
   const runDir = a["run"] as string;
   const known = new Set<string>();
-  const learn = (dir: string | null): void => {
-    for (const hash of sealedHashes(dir === null ? null : runManifest(dir))) known.add(hash);
+  const read = new Set<string>();
+  const learn = (path: string): void => {
+    for (const hash of sealedBeside(path, read)) known.add(hash);
   };
   const refuse = refuser(() => known);
   try {
+    // From both sides, before anything is said of either.
     learn(runDir);
-    learn(newestBeside(runDir));
+    if (a["before"] !== null) learn(a["before"] as string);
     const { results, id } = readRun(runDir, refuse);
     const beforePath = (a["before"] as string | null) ?? pinned(runDir, id, refuse);
     if (osPath.isfile(beforePath)) readObject(beforePath, refuse);
     const beforeDir = resolveBaseline(beforePath, refuse);
     learn(beforeDir);
-    learn(newestBeside(beforeDir));
-    checkCaseFiles(runDir, results, refuse);
+    checkCases(runDir, results, known, refuse);
     const beforeResults = osPath.join(beforeDir, "results.json");
-    if (osPath.isfile(beforeResults)) checkCaseFiles(beforeDir, readObject(beforeResults, refuse), refuse);
+    const theirs = osPath.isfile(beforeResults) ? readObject(beforeResults, refuse) : new PyDict<JsonValue>(); // gate says it is missing
+    checkCases(beforeDir, theirs, known, refuse);
     const problems = verifyReasons(runDir, known);
     if (problems.length > 0) refuse(`bad input: ${pyRepr(id)}: ${problems.join("; ")}`);
     const baseline = loadBaselines([beforePath], results, true, runDir, refuse);
     const after = side(runDir, results, id);
-    const theirs = readObject(beforeResults, refuse);
     const before = side(beforeDir, theirs, baseline.runs[0] as string);
 
     const recorded = [before.dir, after.dir].map(piiRecorded);
     const pii = recorded.every((x) => x === false) ? false : recorded.includes(true) ? true : null;
     const g = compareCases(before, after, baseline, pii === false, known);
     const conclusion = conclude(g, before, after);
-    if (conclusion.n + g.broken.length === 0) {
+    if (conclusion.n + g.broken.length + g.fixed.length === 0) {
       const why = [[g.notCompared.length, "not the same question in both"], [g.added.length, "only in this run"], [g.gone.length, "only in the run before"],
         [g.lost.length + g.gained.length + g.neither.length, "without a pass or fail in one of them"], [g.sealed, "sealed since"],
         [g.canaries.length, "canaries"]].filter(([n]) => n !== 0).map(([n, text]) => `${n} ${text}`);

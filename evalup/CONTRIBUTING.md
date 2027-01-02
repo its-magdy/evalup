@@ -107,10 +107,11 @@ directory. A new one also moves the count in CI's `cli-help` job.
 case the same question and a failure a regression is `gate.ts`'s, and what
 may be concluded is `stats.ts`'s. Change those there, and
 `tests-ts/compare.test.ts` holds the three to one answer, canaries aside:
-`comparison.json` counts them and `compare` does not. A new reason for
-`gate --baseline` to close also goes on `compare`'s first line (`besides`),
-which must not say "No change" then; `tests-ts/compare_c.test.ts` checks that
-over generated pairs.
+`comparison.json` counts them and `compare` does not. The first line counts
+every case that is not in `unchanged` (`besides`), or it may not say "No
+change": a new list goes there too, and so does a new reason for
+`gate --baseline` to close on the baseline (the infra rate and the floors are
+gate's own). `tests-ts/compare_c.test.ts` checks that over generated pairs.
 
 ## The runtime, and why it looks like this
 

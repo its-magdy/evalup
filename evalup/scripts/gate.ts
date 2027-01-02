@@ -938,14 +938,14 @@ export function fisherWorse(basePass: number, baseN: number, nowPass: number, no
  * more of its trials than chance explains (#307: excused for failing as it did, not for failing more; 9/10 there and
  * 0/10 here is not the same case any more). `failing` is every layer it fails now, in any repeat. */
 export function failingGroup(found: Trial[], now: Trial[], failing: ReadonlySet<string>):
-  { group: string; fresh: string[]; test: { p: number; worse: boolean } | null } {
+  { group: string; fresh: string[]; test: ReturnType<typeof fisherWorse> } {
   const group = standing(found);
   const seen = new Set(found.flatMap(([, layers]) => [...layers]));
   const fresh = sortedStrs([...failing].filter((l) => !seen.has(l)));
   const passes = (trials: Trial[]): number => trials.filter(([verdict]) => verdict === PASS).length;
-  const test = group === "flaky" ? fisherWorse(passes(found), found.length, passes(now), now.length) : null;
+  const test = fisherWorse(passes(found), found.length, passes(now), now.length);
   if ((group === "flaky" || group === "failing") && fresh.length > 0) return { group: "new_layer", fresh, test };
-  return { group: test?.worse ? "flaky_worse" : group, fresh, test };
+  return { group: group === "flaky" && test.worse ? "flaky_worse" : group, fresh, test };
 }
 
 /** A layer's name without a conversation's turn: `t1.answer` is `answer`. */
@@ -1382,7 +1382,7 @@ function baselineReasons(results: PyDict, gating: Int, baseline: Baseline, settl
     const why = typeof caseId === "string" ? baseline.across?.notCompared.get(caseId) : undefined;
     const { group: found_, fresh, test } = failingGroup(found, trials, now);
     const group = why !== undefined ? "changed" : found_;
-    const worse = group === "flaky_worse" && test !== null
+    const worse = group === "flaky_worse"
       ? `; ${trials.filter(([verdict]) => verdict === PASS).length}/${trials.length} now, p = ${fmt(float(test.p), ".4f")}` : "";
     if (found.length > 0) counts.push(found.length);
     const text = why !== undefined ? `${describe(row)} [${why}]` : `${describe(row)} [${passed}/${found.length} baseline trials passed` +
