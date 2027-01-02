@@ -1938,7 +1938,9 @@ function withStandIns(adapter: Dict): Dict {
   put(["invocation", "endpoint"], (text) => `POST /${standIn(text)}`);
   put(["invocation", "health_check", "method"], () => "GET");
   put(["invocation", "health_check", "path"], (text) => `/${standIn(text)}`);
-  keys(mapping(get(invocation, "identity_map"))).forEach((key, i) => put(["invocation", "identity_map", key], () => `X-Evalup-Stand-In-${i}`));
+  // Longer than every static header's name, so it clashes with none.
+  const noHeader = "x".repeat(1 + Math.max(0, ...keys(mapping(get(invocation, "headers"))).map((name) => pyStr(name).length)));
+  for (const key of keys(mapping(get(invocation, "identity_map")))) put(["invocation", "identity_map", key], () => noHeader);
   put(["invocation", "max_concurrency"], () => "1");
   put(["data", "may_contain_pii"], () => "true");
   // A variable can bring any placeholder the other settings need, and close a key's text or a value's, so nothing in this

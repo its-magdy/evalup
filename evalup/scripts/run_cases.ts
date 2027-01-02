@@ -33,7 +33,7 @@ import {
 import { constants as osConstants } from "node:os";
 import { isatty } from "node:tty";
 
-import { REQUEST_PLACEHOLDERS, adapterProblems, isSerial, placeholderProblem } from "./_adapter.ts";
+import { AUTH_TYPES, REQUEST_PLACEHOLDERS, adapterProblems, isSerial, placeholderProblem } from "./_adapter.ts";
 import { ArgumentParser } from "./_argparse.ts";
 import {
   isMain,
@@ -2312,7 +2312,7 @@ export class PySet {
 
 /** Refuse an adapter the user did not approve (scripts/_trust.ts), before anything is started or sent. */
 function requireApproval(adapter: Dict, stateDir: string, adapterPath: string | null = null): void {
-  const line = reach(adapter, stateDir, adapterEnvNames(adapter));
+  const line = reach(adapter, stateDir, adapterEnvNames(adapter, true));
   if (line === null) {
     // Trusted as a whole: the checks after this one say what is wrong.
     if (process.env[TRUST_ENV] === "1") return;
@@ -6983,8 +6983,9 @@ export function loadProbeAdapter(path: string): Dict {
   return doc;
 }
 
-/** adapter_env_names: every env var the adapter needs. */
-export function adapterEnvNames(adapter: unknown): string[] {
+/** adapter_env_names: every env var the adapter needs; with `either`, for an approval, which is asked for before a value is
+ * read, every one it could need. */
+export function adapterEnvNames(adapter: unknown, either = false): string[] {
   const names = new Set<string>();
   const walk = (node: unknown): void => {
     if (node instanceof PyDict) for (const value of values(node as Dict)) walk(value);
@@ -6992,7 +6993,7 @@ export function adapterEnvNames(adapter: unknown): string[] {
     else if (isStr(node)) for (const n of ENV_REF_RE.findall(node) as string[]) names.add(n);
   };
   walk(adapter);
-  for (const n of values(probeAuthNames(adapter))) names.add(n);
+  for (const n of values(probeAuthNames(adapter, either))) names.add(n);
   for (const n of _exec.envNames(get(mapping(get(mapping(adapter), "invocation")), "exec"))) names.add(n);
   return sortedStrs(names);
 }
@@ -7002,25 +7003,30 @@ function mapping(node: unknown): Dict {
   return isDict(node) ? (node as Dict) : emptyDict();
 }
 
-/** probe_auth_names: {kind: NAME} for auth.token_env / auth.cookie_env. */
-export function probeAuthNames(adapter: unknown): PyDict<string> {
+/** probe_auth_names: {kind: NAME} for auth.token_env / auth.cookie_env, the one auth.type sends; `either`: see
+ * adapterEnvNames. */
+export function probeAuthNames(adapter: unknown, either = false): PyDict<string> {
   const auth = mapping(get(mapping(get(mapping(adapter), "invocation")), "auth"));
   const names = new PyDict<string>();
   for (const [kind, field] of [["bearer", "token_env"], ["cookie", "cookie_env"]] as const) {
     const v = get(auth, field);
-    const type = get(auth, "type"); // from a ${REF}, it can be either
-    if ((pyEq(type, kind) || (isStr(type) && ENV_REF_RE.search(type) !== null)) && isStr(v) && v) names.set(kind, v);
+    const type = get(auth, "type");
+    if (!isStr(type) || !isStr(v) || !v) continue;
+    if ((either && ENV_REF_RE.search(type) !== null) || filledIn(type) === kind) names.set(kind, v);
   }
   return names;
 }
+
+/** What a setting of evalup's own can say. A variable that holds one is no login, and evalup's own text uses the words. */
+const OWN_WORDS: readonly string[] = ["http", "exec", "json", "sse", ...AUTH_TYPES, ...KNOWN_TRACE_SOURCES, "gen_ai", "traceparent-echo"];
 
 /** probe_redactions: (value, NAME) pairs to scrub from everything the probe prints. */
 export function probeRedactions(adapter: Dict): [string, string][] {
   const pairs = new PyDict<string>();
   const authNames = new Set(headerEnvNames(adapter, false));
-  for (const name of adapterEnvNames(adapter)) {
+  for (const name of sortedStrs(new Set([...adapterEnvNames(adapter), ...authNames]))) {
     const value = process.env[name];
-    if (value && (authNames.has(name) || cpLen(value) >= PROBE_SCRUB_MIN_LEN)) {
+    if (value && (authNames.has(name) || (cpLen(value) >= PROBE_SCRUB_MIN_LEN && !OWN_WORDS.includes(lower(value))))) {
       for (const form of [...secretForms(value), quote(value, "")]) if (!pairs.has(form)) pairs.set(form, name);
     }
   }
@@ -7043,11 +7049,9 @@ export function unquotedToo(redactions: readonly [string, string][]): [string, s
 /** header_env_names: the env vars whose value goes into a header or, with url, the URL. */
 export function headerEnvNames(adapter: unknown, url = true): string[] {
   const invocation = mapping(get(mapping(adapter), "invocation"));
-  const names = new Set<string>(values(probeAuthNames(adapter)));
-  const fields = url ? ["auth", "headers", "base_url", "endpoint"] : ["auth", "headers"];
-  for (const field of fields) {
-    for (const n of adapterEnvNames(new PyDict<JsonValue>([["x", get(invocation, field)]]))) names.add(n);
-  }
+  const names = new Set<string>(values(probeAuthNames(adapter)).map(filledIn));
+  const sent = [get(mapping(get(invocation, "auth")), "headers"), ...(url ? ["headers", "base_url", "endpoint"] : ["headers"]).map((key) => get(invocation, key))];
+  for (const n of adapterEnvNames(new PyDict<JsonValue>([["x", sent]]))) names.add(n);
   return sortedStrs(names);
 }
 

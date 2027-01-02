@@ -204,6 +204,7 @@ describe("a ${REF} in one setting does not hide another from validate-cases", ()
     ["a query whose start the variable holds", () => adapterOf({ base_url: "${M}?flavour=blue" }), ""],
     ["a key of the body the variable can close", () => adapterOf({ request_body: '{"${M}<uuid>${N}": 1}' }), ""],
     ["a header no command gets, in an adapter only a command fits", () => adapterOf(exec(["/usr/bin/true"], { mode: "${M}", headers: { "X-A": "1" } })), "headers needs invocation.mode: http"],
+    ["an identity header from a variable, beside static headers of any name", () => adapterOf({ identity_map: { user: "${M}" }, headers: { "X-Evalup-Stand-In-0": "a", x: "b", xx: "c" } }), ""],
     ["an endpoint with no method in its text", () => adapterOf({ endpoint: "/chat${M}" }), ""],
     ["a placeholder beside the rest of an endpoint", () => adapterOf({ endpoint: "POST${M}/<uuid>" }), PLACEHOLDER("endpoint", "<uuid>")],
     ["another scheme in a base URL", () => adapterOf({ base_url: "ftp${M}" }), ""],

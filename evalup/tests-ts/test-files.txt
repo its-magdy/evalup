@@ -5,6 +5,7 @@
 # instead of silently never running.
 tests-ts/adapter_hostile.test.ts
 tests-ts/adapter_values.test.ts
+tests-ts/adapter_variables.test.ts
 tests-ts/agreement.test.ts
 tests-ts/argparse.test.ts
 tests-ts/authz.test.ts

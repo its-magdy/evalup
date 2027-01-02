@@ -53,7 +53,7 @@ function main(argv: string[]): number {
     const adapter = loadProbeAdapter(adapterPath);
     const literal = literalSecrets(adapter);
     if (literal.length > 0) die(`bad input: ${adapterPath}: ${literal.join("; ")}`);
-    const line = reach(adapter, osPath.dirname(osPath.abspath(adapterPath)), adapterEnvNames(adapter));
+    const line = reach(adapter, osPath.dirname(osPath.abspath(adapterPath)), adapterEnvNames(adapter, true));
     if (line === null) die(`bad input: ${adapterPath}: no complete invocation (mode http or exec) to approve`);
     if (a["revoke"] === true) {
       out({ revoked: revoke(line) });
