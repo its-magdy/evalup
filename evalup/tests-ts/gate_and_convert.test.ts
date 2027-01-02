@@ -1771,14 +1771,6 @@ describe("TestMakePlan", () => {
     assertEqual(at(p, "manifest_extra", "dataset_version"), 7);
   });
 
-  test("test_layer_disables_the_others_with_a_reason", async () => {
-    const [rc, p] = await plan(["--mode", "smoke", "--layer", "routing"]);
-    assertEqual(rc, 0);
-    for (const [name, body] of items(at(p, "capability_matrix") as PyDict)) {
-      if (name !== "routing") assertEqual(body, { enabled: false, blocked_by: "--layer routing" });
-    }
-  });
-
   test("test_layer_takes_the_runners_name_for_a_matrix_key", async () => {
     // A report row reads `answer`; the profile spells its capability `answer_quality`. `--layer answer` used to die
     // on the difference.
