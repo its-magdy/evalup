@@ -422,7 +422,7 @@ describe("the re API", () => {
     expect(error.message).toBe("missing ), unterminated subpattern at position 5 (line 2, column 3)");
   });
 
-  test("where Python differs from JavaScript (docs/ts-port-handoff.md §3)", () => {
+  test("where Python differs from JavaScript", () => {
     expect(re.search("a$", "a\n")).not.toBeNull();
     expect(re.search("a\\Z", "a\n")).toBeNull();
     expect(re.compile("\\w+").findall("naïve ٣٤")).toEqual(["naïve", "٣٤"]);

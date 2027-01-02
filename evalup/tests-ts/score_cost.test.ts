@@ -3,8 +3,7 @@
 // TestHoldoutAggregate.test_a_total_over_too_few_cases_is_withheld (score_cost.HOLDOUT_AGGREGATE_FLOOR) and
 // TestNotADecision.test_the_output_carries_no_verdict_word_and_no_threshold, which run main() in-process here on the
 // same fixtures. The tests that start score_cost as a subprocess are in
-// score_cost_b.test.ts: it starts a FakeApp, and this file spawns CPython synchronously, so the two cannot share a
-// file (support/no-spawnsync.test.ts).
+// score_cost_b.test.ts.
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

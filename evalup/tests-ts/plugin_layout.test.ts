@@ -174,8 +174,7 @@ describe("TestPluginLayout", () => {
 
   test("a docs/ page the plugin names exists, and so does the section it cites", async () => {
     // #324 moved design history out of docs/ and trimmed what stayed, while skills, scripts and messages cite the
-    // pages by section ("docs/judge-run.md SS7"). The name below was deleted long ago: only _cookiejar.ts still cites it.
-    const deleted = new Set(["ts-port-handoff.md"]);
+    // pages by section ("docs/judge-run.md SS7").
     const files = [...["skills", "agents", "docs", "rubrics"].flatMap((d) => rglobMd(join(ROOT, d))),
       join(ROOT, "README.md"),
       ...readdirSync(join(ROOT, "scripts")).filter((n) => n.endsWith(".ts")).map((n) => join(ROOT, "scripts", n))];
@@ -184,7 +183,6 @@ describe("TestPluginLayout", () => {
       const missing: string[] = [];
       for (const m of readText(path).matchAll(/(?<![\w./-]|design-history\/)(?:\$\{CLAUDE_PLUGIN_ROOT\}\/)?docs\/([\w-]+\.md)`?(?:\s+(?:§|SS)(\d+))?/g)) {
         const [, name = "", section] = m;
-        if (deleted.has(name)) continue;
         const doc = join(ROOT, "docs", name);
         if (!isFile(doc)) missing.push(name);
         else if (section !== undefined) {

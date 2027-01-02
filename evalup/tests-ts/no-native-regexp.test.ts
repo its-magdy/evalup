@@ -11,8 +11,8 @@
 // reason; a porter who adds one adds the line in the same PR, and the reviewer reads it.
 //
 // What this test cannot see: `text.match("...")`, `text.search("...")` and `text.matchAll("...")` with a
-// STRING argument compile a RegExp implicitly, and look the same as `_pyre`'s `pattern.match(text)`. Those are on
-// the review, not here.
+// STRING argument compile a RegExp implicitly, and look the same as `_pyre`'s `pattern.match(text)`. A
+// reviewer has to look for those.
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
