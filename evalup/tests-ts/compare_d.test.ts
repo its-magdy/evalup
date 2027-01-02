@@ -119,7 +119,7 @@ describe("no message names it, whichever way the two were typed", () => {
       expect([argv, got.code, got.stdout, got.stderr.includes(said), got.stderr.includes("c-secret")]).toEqual([argv, 2, "", true, false]);
     }
     const file = join(then, "cases", "c-secret", "verdict.json");
-    writeFileSync(file, readFileSync(file, "utf8").replace("{", '{"x": NaN, '));
+    writeFileSync(file, `{"x": NaN, ${readFileSync(file, "utf8").slice(1)}`); // slice(1): past the opening brace
     const got = await compare(now, then);
     expect([got.rc, (got.text + got.out).includes("c-secret"), got.text.includes(names)]).toEqual([2, false, true]);
     // With no run that says it is sealed, the file is named.
