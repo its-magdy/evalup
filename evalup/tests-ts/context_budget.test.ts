@@ -1,4 +1,4 @@
-// The first session's context budget (#13): at most ~12.5k tokens of plugin text. Ported from
+// The first session's context budget (#13): at most ~10.7k tokens of plugin text. Ported from
 // tests/test_context_budget.py (stage 6, lane 6).
 //
 // A first `/evalup:start` runs start -> discover -> generate -> run in one session, and every file those skills
@@ -34,7 +34,7 @@ import { tokens } from "./fixtures/lane6-budget.ts";
 import { ROOT } from "./support/proc.ts";
 import { assertEqual, assertLessEqual, withSubTests } from "./support/assert.ts";
 
-const BUDGET_TOKENS = 12_500;
+const BUDGET_TOKENS = 10_700;
 
 const SKILLS = ["start", "discover", "generate", "run"].map((name) => `skills/${name}/SKILL.md`);
 
@@ -72,11 +72,12 @@ const CONDITIONAL = new Map<string, string>([
   ["skills/generate/references/simulate.md", "only under generate --simulate N"],
   ["skills/run/references/run-modes.md", "before a run in any mode but smoke"],
   ["skills/run/references/ci-gate.md", "wiring a run into CI"],
+  ["skills/run/references/troubleshooting.md",
+    "a rate limit, a start time or an expected resume; runner exit codes 3-7; a gate line about infra errors"],
   ["skills/run/references/judge-pass.md", "after a run in which a selected case pins a rubric"],
   ["skills/run/references/simulate-run.md", "only under run --experimental-simulate (#33 2b, experimental)"],
   ["docs/rubric-calibration.md", "analyze --label, or a rubric with `nodes:`"],
   ["docs/concepts.md", "only when the user asks what a term means"],
-  ["docs/runner-contract.md", "the runner's spec, read for a specific rule"],
   ["docs/client-history.md", "client-sent history only"],
 ]);
 

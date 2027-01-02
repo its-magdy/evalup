@@ -69,7 +69,7 @@ mode here rather than a disqualifier, subject to
 `judge.same_family_accepted: true` being set consciously *and* to a periodic
 cross-family spot-check audit — a required part of same-family mode, not an
 optional extra. The operator runs it with a judge outside the Claude family
-(a Claude Code subagent cannot leave it, `${CLAUDE_PLUGIN_ROOT}/agents/judge.md`);
+(a Claude Code subagent cannot leave it, `${CLAUDE_PLUGIN_ROOT}/docs/judge-run.md`);
 no plugin doc fixes its cadence or sample yet.
 
 ## The three node kinds

@@ -39,6 +39,7 @@ tests-ts/odd_replies.test.ts
 tests-ts/optimize_plan.test.ts
 tests-ts/optimize_tools.test.ts
 tests-ts/outputs.test.ts
+tests-ts/path_budget.test.ts
 tests-ts/pin_baseline.test.ts
 tests-ts/plugin_layout.test.ts
 tests-ts/prelook_fix.test.ts

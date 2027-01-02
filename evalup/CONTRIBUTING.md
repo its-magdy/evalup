@@ -266,7 +266,7 @@ Run them anyway: CI checks only what a PR has pushed.
   findings as text"); a probe on 2026-11-22 found a draft
   (`drafts/findings.txt`), other `.md` files and an Edit to an existing one
   allowed. So there discover and run Write a draft and hand it to the script.
-  discover spells the whole command and the fallback (the full text in the final
+  Both spell the whole command and the fallback (the full text in the final
   message), because a `--help` call cost a first session 771 tokens and a turn;
   later changes are Edits. It writes
   `findings.md`, `reports/**/*.md` and optimize's
@@ -312,13 +312,20 @@ Run them anyway: CI checks only what a PR has pushed.
 - **JSON in is strict** (`_common.loadsStrict`): `NaN`/`Infinity`, recursion
   blow-ups and the int-digit limit are all exit 2. Only the review viewer loads
   leniently, because its job is to show whatever a run holds.
-- **The first session's plugin text has a budget: 12,500 tokens**, counted
+- **The first session's plugin text has a budget: 10,700 tokens**, counted
   as words × 1.33 by `tests-ts/context_budget.test.ts` over the four SKILL.md
   files on the start → discover → generate → run path and the references
   they read unconditionally. A new pointer from that path to a plugin file
   fails the test until the file is counted or given the condition under
   which it is read; prose that is not needed on a first session goes into
   a reference read on that condition, not into the skills.
+- **Every later path has a budget too** (#321): `tests-ts/path_budget.test.ts`
+  caps what a smoke, regression or judged run, each analyze branch, optimize
+  and one launch of each agent read, in characters / 4. Splitting a file in
+  two that are both read saves nothing, so whole paths are capped. A rule is
+  an imperative line; its reason goes in the commit message. A rare branch is
+  a reference with its condition stated where it is met, and what a script
+  already prints or refuses is not said again.
 - **`docs/runner-contract.md` is the runner's spec and it WINS** over any skill
   prose. It holds rules only (≤ 15,000 tokens, `tests-ts/prose_budget.test.ts`); the reasons (its nine 2026-09-08 decisions
   among them) are in its git history — `git log -p docs/runner-contract.md`,

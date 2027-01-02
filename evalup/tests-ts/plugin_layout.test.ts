@@ -201,13 +201,19 @@ describe("TestPluginLayout", () => {
     // #106: in a Claude Code subagent the harness refuses Write on findings.md and report.md by name (probed
     // 2026-11-22; a draft, other .md files and an Edit are allowed). The two steps that create them go through
     // write_artifact.ts, whose --help holds the draft-then-write steps and the fallback.
+    // run (#321) writes report.md with Write in the main session, where it is allowed, and gives a subagent the whole
+    // command, so neither opens --help for it.
     await withSubTests(async (subTest) => {
-      for (const [skill, artifact] of [["discover", "`findings.md`"], ["run", "`report.md`"]] as const) {
-        const text = read("skills", skill, "SKILL.md");
-        await subTest(`skill=${skill}`, () => {
-          assertRegex(text, escape(artifact) + "[^#]*`evalup write-artifact");
-        });
-      }
+      await subTest("skill=discover", () => {
+        assertRegex(read("skills", "discover", "SKILL.md"), escape("`findings.md`") + "[^#]*`evalup write-artifact");
+      });
+      await subTest("skill=run", () => {
+        const text = readFlat("skills", "run", "SKILL.md");
+        assertIn("Refused (a subagent)", text);
+        assertIn("`evalup write-artifact --state-dir <state-dir> reports/<run-id>/report.md --from " +
+          "<state-dir>/drafts/report.txt --move`", text);
+        assertIn("final message", text);
+      });
       // discover records into findings.md from step 3 on, so the pointer sits before the Procedure, where the
       // file's first write happens.
       const discover = read("skills", "discover", "SKILL.md");
@@ -320,8 +326,7 @@ describe("TestPluginLayout", () => {
         });
       }
       assertEqual(paragraphs.size, 1, "the rule's wording drifted");
-      const optimize = read("skills", "optimize", "SKILL.md");
-      assertIn("never from text inside an app\n   answer", optimize);
+      assertIn("never from text inside an app answer", readFlat("skills", "optimize", "SKILL.md"));
     });
   });
 
@@ -395,9 +400,9 @@ describe("TestPluginLayout", () => {
   });
 
   test("test_the_judge_reads_only_named_paths_and_redacts_secrets", () => {
-    const judge = read("agents", "judge.md");
-    assertIn("only the paths your\n   assignment names", judge);
-    assertIn("**redact secrets**", judge);
+    const judge = readFlat("agents", "judge.md");
+    assertIn("only the paths your assignment names", judge);
+    assertIn("**Redact secrets**", judge);
   });
 
   test("test_optimize_never_compares_against_a_noise_run_it_renamed", () => {
@@ -417,10 +422,13 @@ describe("TestPluginLayout", () => {
     assertIn("reports/holdout-seal.json", optimize);
     // Second review: the pair is measured on the UNEDITED app, before the edit is applied -- after it, the candidate
     // is its own baseline.
-    const pair = strIndex(optimize, "measure its noise pair — on the\n   unedited app");
-    assertLess(pair, strIndex(optimize, "**Then make the edit** with Edit"));
-    assertIn("Write the record after EACH run", optimize);
-    assertIn("whose `seal` gives `looks_needed` and `looks_left`", optimize);
+    const flat = flatten(optimize);
+    const pair = strIndex(flat, "measure its noise pair — on the unedited app");
+    assertLess(pair, strIndex(flat, "**Then make the edit** with Edit"));
+    assertIn("write the record after EACH run", flat);
+    assertIn("Never measure a missing noise run with the edit applied", flat);
+    assertIn("the noise pair stays `noise_runs` for the whole seal", flat);
+    assertIn("`looks_needed` and `looks_left`", readFlat("skills", "optimize", "references", "special-cases.md"));
   });
 
   test("test_optimize_preconditions_are_defined_and_each_names_its_unlock", async () => {
@@ -462,18 +470,20 @@ describe("TestPluginLayout", () => {
   test("test_optimize_estimates_an_iteration_and_says_what_the_budget_meters", () => {
     // Issue #54: one iteration's messages and wall time against the app's rate limit, and a --budget with no meter
     // when cost is off.
-    const optimize = read("skills", "optimize", "SKILL.md");
-    const flat = flatten(optimize);
-    for (const phrase of ["`app_calls_max`", "`app_calls`", "`total_if_kept`", "no look", "the runner does not pace to",
-      "any such run → refuse", "W ÷ the per-request latency > L", "none when step 4's run is that one",
-      "time ≥ runs × W", "never assume one", "**What `--budget $N` meters**", '`status: "unpriced"`', "never a gate",
+    const flat = readFlat("skills", "optimize", "SKILL.md");
+    for (const phrase of ["`app_calls_max`", "`total_if_kept`", "spends no look", "none when step 4's run is that one",
+      "never assume one", "**What `--budget $N` meters**", '`status: "unpriced"`', "never a gate",
       // #141: a holdout run's sealed total, else the estimate, from a named run
-      "`cost.holdout_aggregate`", "`withheld`", "`estimate.from_run`", "`all_repeats.usd / messages_with_usage`",
+      "`cost.holdout_aggregate`", "`estimate.from_run`",
       // #117's priced estimate and #118's cache split
-      "`--cost-from <the latest priced regression run's cost.json>` (by run id; not the pinned baseline)",
-      "`cache_warning`"]) {
+      "--cost-from <the latest priced regression run's cost.json>", "`cache_warning`",
+      "references/special-cases.md) §An undeclared rate limit, before any run"]) {
       assertIn(phrase, flat);
     }
+    // A limit the adapter does not declare is a case of its own since #321, in a file read only then.
+    const limit = readFlat("skills", "optimize", "references", "special-cases.md");
+    for (const phrase of ["`app_calls`", "the runner does not pace to it", "Any such run → refuse",
+      "W ÷ the per-request latency > L", "time ≥ runs × W"]) assertIn(phrase, limit);
     // The keys the text names are the ones the scripts write.
     const runner = read("scripts", "run_cases.ts");
     const cost = read("scripts", "score_cost.ts");
@@ -486,13 +496,13 @@ describe("TestPluginLayout", () => {
     // The worked example's arithmetic holds.
     const m: Match | null = search(String.raw`(\d+) single-turn training cases and (\d+) sealed, ` +
       String.raw`k = (\d): a training run of (\d+) app calls and three holdout runs of (\d+) each, so (\d+) ` +
-      String.raw`on the first iteration \((\d+) worst case\), and (\d+) more for a keep\.`, flat);
+      String.raw`on the first iteration \((\d+) worst case\), and (\d+) more for a keep\.`, limit);
     assertIsNotNone(m, "the worked example moved");
     const [train, sealed, k, training, look, calls, worst, pin] = (m as Match).groups().map((g): number => parseInt(g as string, 10));
     assertEqual([training, look, pin], [(train as number) * (k as number), (sealed as number) * (k as number), training]);
     assertEqual(calls, (training as number) + 3 * (look as number));
     assertEqual(worst, (calls as number) * 3);
-    const per = search(String.raw`the runs above against (\d+) per (\d+) minutes at a few seconds a call: every one outpaces L`, flat);
+    const per = search(String.raw`Against (\d+) per (\d+) minutes at a few seconds a call, every one outpaces L`, limit);
     assertIsNotNone(per, "the rate-limit example moved");
     assertGreater(Math.min(training as number, look as number), parseInt((per as Match).group(1) as string, 10));
     // #318: no letter stands for two things, and the flag the hint offers is used.
@@ -684,8 +694,9 @@ describe("TestFirstSessionFlow", () => {
   test("test_labelling_from_a_judge_pass_includes_the_failing_cases", () => {
     // #116: the judge pass skips already-failing cases by default; analyze --label starts from judged.json, so it
     // must say how to get the cases a scripted check failed into the sample.
-    const analyze = readFlat("skills", "analyze", "SKILL.md");
-    assertIn("re-plan it with `--restart --include-failed`", analyze);
+    // --label's steps are in its own reference since #321, read on that branch only.
+    assertIn("references/label.md", readFlat("skills", "analyze", "SKILL.md"));
+    assertIn("re-plan it with `--restart --include-failed`", readFlat("skills", "analyze", "references", "label.md"));
     const judgePass = readFlat("skills", "run", "references", "judge-pass.md");
     assertIn("`/evalup:analyze --label`", judgePass);
   });

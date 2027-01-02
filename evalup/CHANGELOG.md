@@ -677,6 +677,14 @@ says when a release bumps it.
 
 ### Changed
 
+- **Runs, analyze and optimize read half the prompt text** (part of #321),
+  counted in characters / 4: a smoke run 2,470 tokens (was 4,950), a judged
+  regression run 5,240 (10,890), analyze 2,590 (6,760), optimize 4,200
+  (8,400), each judge launch 1,410 (2,830) and each trace-analyzer launch 950
+  (2,200). Rare branches moved to references read only when they apply, and
+  reasons out of the prompts. No rule, gate, score or judge check changes;
+  `judge_version` stays 2. The shorter judge prompt has not been measured on a
+  live model yet.
 - **An install carries less design history** (part of #324). The concurrency
   proposal moved to `design-history/` at the repository root, outside the
   plugin. `docs/judge-run.md`, `docs/multi-turn.md` and `docs/traces-jaeger.md`
