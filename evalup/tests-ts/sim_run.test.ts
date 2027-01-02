@@ -1,10 +1,10 @@
-// tests/test_sim_run.py's in-process tests. TestShippedFiles.test_every_rubric_is_valid is _rubric's (stage 1).
-// The rest are sim_run's (stage 4-B), on scripts/sim_run.ts: every test that calls a sim_run function in-process
-// (TestPendingAction, TestSection, TestScenarioHints.test_the_three_hints), including the two that reach
-// sim_run.converse.simulator_key (TestSection's sim_key and keyed_key helpers, deferred from 4-A), and the two that
-// read sim_run.SIM_REPORT_HEADER (TestTheFlag.test_begin_prints_the_header_the_estimate_and_the_hints,
-// TestReportHeader.test_a_report_without_the_header_is_refused). Every other test in the Python file started sim_run
-// as a subprocess; stage 6 ported those to sim_run_b.test.ts, on the shared fixtures.
+// sim_run's in-process tests. TestShippedFiles.test_every_rubric_is_valid is _rubric's. The rest are sim_run's, on
+// scripts/sim_run.ts: every test that calls a sim_run function in-process (TestPendingAction, TestSection,
+// TestScenarioHints.test_the_three_hints), including the two that reach sim_run.converse.simulator_key (TestSection's
+// sim_key and keyed_key helpers), and the two that read sim_run.SIM_REPORT_HEADER
+// (TestTheFlag.test_begin_prints_the_header_the_estimate_and_the_hints,
+// TestReportHeader.test_a_report_without_the_header_is_refused). The tests that start sim_run
+// as a subprocess are in sim_run_b.test.ts, on the shared fixtures.
 //
 // SimRunCase's fixture is built as the Python one is: a finished quickstart smoke run (run_cases.ts against a Bun
 // port of test_example's HelpdeskApp), an ag-ui stub app (test_sse's RawApp), and the CLIs it starts (converse,
@@ -147,7 +147,6 @@ const sayStop = (): string => dumps(dict(["schema", "evalup/sim-reply/1"], ["mod
 const say = (text: string): string => dumps(dict(["schema", "evalup/sim-reply/1"], ["model_id", MODEL],
   ["say", text]));
 
-/** make_adapter (tests/test_run_cases.py). */
 function makeAdapter(baseUrl: string): Obj {
   const a = jd(
     '{"app": {"name": "fake-app"}, "invocation": {"mode": "http", "base_url": "", "endpoint": "POST /api/chat/ask", ' +

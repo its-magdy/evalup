@@ -193,7 +193,7 @@ describe("the others", () => {
   });
 });
 
-// The lane 0 review and verify: places unittest fails and the first cut of assert.ts passed.
+// Places unittest fails and the first cut of assert.ts passed.
 describe("the lane 0 review's widenings", () => {
   test("assertGreaterEqual and assertLessEqual fail on a NaN", () => {
     fails(() => assertGreaterEqual(Number.NaN, 0));

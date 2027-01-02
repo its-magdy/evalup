@@ -1,6 +1,6 @@
-// JudgeRunTest, which judge_run.test.ts and sim_run.test.ts share (stage 6, lane 5), ported from tests/_fx_judge.py:
-// a small run directory built by hand -- the files the runner writes, with only the fields the judge pass reads --
-// and the plan/record/merge steps of scripts/judge_run.ts, each a subprocess.
+// JudgeRunTest, which judge_run.test.ts and sim_run.test.ts share: a small run directory built by hand -- the files
+// the runner writes, with only the fields the judge pass reads -- and the plan/record/merge steps of
+// scripts/judge_run.ts, each a subprocess.
 //
 //   describe("TestX", () => {
 //     const fx = judgeFixture();

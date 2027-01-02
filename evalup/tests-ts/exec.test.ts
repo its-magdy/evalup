@@ -1,13 +1,12 @@
-// tests/test_exec.py, all of it. The in-process tests on scripts/_exec.ts (TestCheckConfig, TestEnvAndCommand,
-// TestRun, TestDetachedGrandchild, TestSigterm) came first; the ExecRunnerCase classes, which start run_cases with an
-// exec app, followed in stage 6 (lane 4), same class and test names, same assertions through support/assert.ts.
+// The in-process tests on scripts/_exec.ts (TestCheckConfig, TestEnvAndCommand, TestRun, TestDetachedGrandchild,
+// TestSigterm); the ExecRunnerCase classes start run_cases with an exec app.
 //
-// The stand-in app is tests-ts/fixtures/lane4-exec_shim.ts, a Bun script started with the plugin's flags (bunArgv),
-// ported from tests/exec_shim.py: exec mode is language-agnostic. Two Python tests patch a module constant
-// (mock.patch.object STDOUT_CAP_BYTES = 64, STDERR_KEEP_BYTES = 40); an ES module's constants cannot be patched, so
-// their twins reach the same paths with the real sizes: a stdout one byte over 16 MiB, and a 64 KiB stderr window
-// that starts 10 characters before the secret's end. run() is async here, so the TestRun twins await it. This file
-// serves fake apps (runnerFixture), so nothing in it may block in spawnSync (support/no-spawnsync.test.ts).
+// The stand-in app is tests-ts/fixtures/lane4-exec_shim.ts, a Bun script started with the plugin's flags (bunArgv):
+// exec mode is language-agnostic. Two Python tests patch a module constant (mock.patch.object STDOUT_CAP_BYTES = 64,
+// STDERR_KEEP_BYTES = 40); an ES module's constants cannot be patched, so their twins reach the same paths with the
+// real sizes: a stdout one byte over 16 MiB, and a 64 KiB stderr window that starts 10 characters before the secret's
+// end. run() is async here, so the TestRun twins await it. This file serves fake apps (runnerFixture), so nothing in
+// it may block in spawnSync (support/no-spawnsync.test.ts).
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -410,9 +409,9 @@ describe.skipIf(!POSIX)("TestSigterm", () => {
   }, 60_000);
 });
 
-// Not a twin (stage 5-A, a §11 stage-3 leftover): a timeout past the float range is OverflowError where Python's
-// `started + timeout` raises it, after the start. So a command that cannot start is still `transport`, and one that
-// starts is killed with its group and the call raises OverflowError (CPython 3.11, measured).
+// a timeout past the float range is OverflowError where Python's `started + timeout` raises it, after the start. So a
+// command that cannot start is still `transport`, and one that starts is killed with its group and the call raises
+// OverflowError (CPython 3.11, measured).
 describe("TestHugeTimeout", () => {
   test("a command that cannot start is transport before the timeout is read", async () => {
     let caught: unknown = null;

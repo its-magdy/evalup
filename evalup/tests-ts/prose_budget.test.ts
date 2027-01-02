@@ -1,5 +1,4 @@
-// The prose budget (#42 item 3): the two long documents stay short. Ported from tests/test_prose_budget.py (stage
-// 6, lane 6).
+// The prose budget (#42 item 3): the two long documents stay short.
 //
 // `docs/runner-contract.md` holds the runner's rules only; why a rule exists goes in the commit message that makes
 // it, and git history carries it. On 2026-11-22 it was trimmed from ~19.8k tokens to ~14.3k.

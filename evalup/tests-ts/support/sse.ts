@@ -1,5 +1,5 @@
-// The AG-UI stream builders (stage 6, docs/stage-6-plan.md §2, 0.3), ported from tests/_fx_sse.py, and RawApp.
-// Events are PyDicts in the Python literals' key order, and a frame is `data: <json.dumps(event)>\n\n`.
+// The AG-UI stream builders, and RawApp. Events are PyDicts in the Python literals' key order, and a frame is `data:
+// <json.dumps(event)>\n\n`.
 import { type PyDict, dumps } from "../../scripts/_pyjson.ts";
 import { RawApp } from "./http.ts";
 import { pd } from "./runner.ts";

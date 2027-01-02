@@ -1,14 +1,11 @@
 // _pyexc.ts -- Python's built-in exception classes, as far as a caller needs to tell them apart.
 //
-// A shared module of the TypeScript port (stage 3-D), with no .py twin: one home for the classes the other shared
-// modules used to define where each first needed one. Those modules still re-export them, so an import from the
-// old home keeps working: `_pynum` (ValueError, TypeError, OverflowError, ZeroDivisionError), `_pystr`
-// (IndexError, UnicodeDecodeError, UnicodeEncodeError), `_pyjson` (RecursionError) and `_pyhttp` (OSError and its
-// connection subclasses, TimeoutError, UnicodeError).
+// One home for the classes the shared modules need. Those modules re-export them: `_pynum` (ValueError, TypeError,
+// OverflowError, ZeroDivisionError), `_pystr` (IndexError, UnicodeDecodeError, UnicodeEncodeError), `_pyjson`
+// (RecursionError) and `_pyhttp` (OSError and its connection subclasses, TimeoutError, UnicodeError).
 //
 // `name` is Python's type(exc).__name__ and `message` is str(exc), so f"{type(exc).__name__}: {exc}" reads the
-// same. Each class extends its CPython 3.11 base (stage 5-A moved the Unicode errors under UnicodeError and
-// OverflowError/ZeroDivisionError under ArithmeticError; tests-ts/pyexc.test.ts holds every pair to issubclass).
+// same. Each class extends its CPython 3.11 base (tests-ts/pyexc.test.ts holds every pair to issubclass).
 // Where a class still is not Python's own hierarchy it is named on the class. A module's own exceptions (StatisticsError,
 // JSONDecodeError, the urllib, http.client, socket and ssl ones, re's Re*Error) stay in their modules.
 // Imports nothing, so any module can import it without a cycle.

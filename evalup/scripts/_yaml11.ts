@@ -2,8 +2,8 @@
 // refuses a duplicate mapping key (convert_suite.strict_loader). The one module that imports the vendored eemeli
 // `yaml`, and only for its parser: every scalar is resolved and constructed here, by a port of PyYAML 6.0's
 // resolver.py and SafeConstructor, so `yes` is true, `010` is 8, `1e3` is a string and `2026-12-07` a date, as in
-// Python (docs/ts-port-handoff.md §3). tests-ts/yaml11.test.ts holds it to goldens made by CPython 3.11 + PyYAML
-// (`git show cd11fdae:evalup/tests-ts/golden-gen/gen_yaml11.py`) with zero differences.
+// Python. tests-ts/yaml11.test.ts holds it to goldens made by CPython 3.11 + PyYAML (`git show
+// cd11fdae:evalup/tests-ts/golden-gen/gen_yaml11.py`) with zero differences.
 //
 // loadYaml(text) is `yaml.load(text, Loader=strict_loader(yaml))`. It returns a YamlValue or throws:
 //   - YamlError: Python raised a yaml.YAMLError, which convert_suite turns into its exit-2 message. `message` is
@@ -45,8 +45,8 @@ import {
 } from "./vendor/yaml.js";
 import { pyyamlComposeError } from "./_yaml11_scan.ts";
 import { PyDict, PyTuple } from "./_pyjson.ts";
-import { asFloat, PyFloat, PyValueError, pyFloatFromStr, toNumber, unicodeDigitValue } from "./_pynum.ts";
-import { PyDate, PyDateTime, isoformat, pyRepr, strRepr, timedeltaRepr } from "./_pystr.ts";
+import { asFloat, PyFloat, PyValueError, pyFloatFromStr, toNumber, transformDecimalAndSpace } from "./_pynum.ts";
+import { PyDate, PyDateTime, checkOffset, isoformat, pyRepr, strRepr } from "./_pystr.ts";
 
 // ---------------------------------------------------------------------------------------------------------------
 // Values
@@ -335,7 +335,7 @@ function isNull(s: string): boolean {
   return s === "~" || s === "null" || s === "Null" || s === "NULL" || s === "";
 }
 
-/** A tiny cursor for the hand-written matchers below (no native regex: docs/ts-port-handoff.md §2). */
+/** A tiny cursor for the hand-written matchers below (no native regex). */
 class Scan {
   readonly s: string;
   i = 0;
@@ -382,7 +382,7 @@ function optExponent(sc: Scan): boolean {
   return true;
 }
 
-/** `(?::[0-5]?[0-9])+`: one or more */
+/** `(?::[0-5]?[0-9])+`: one or more. Two digits whenever possible: what follows is never a digit. */
 function sexagesimalTail(sc: Scan): boolean {
   let n = 0;
   for (;;) {
@@ -430,7 +430,7 @@ function isFloat(s: string): boolean {
       sc.eat("-+");
       if (!sc.eat(DIGITS)) return false;
       sc.many(`${DIGITS}_`);
-      if (!sexagesimalTailGreedy(sc)) return false;
+      if (!sexagesimalTail(sc)) return false;
       if (!sc.lit(".")) return false;
       sc.many(`${DIGITS}_`);
       return true;
@@ -445,15 +445,6 @@ function isFloat(s: string): boolean {
     const sc = new Scan(s);
     return alt(sc) && sc.done;
   });
-}
-
-/**
- * `(?::[0-5]?[0-9])+` where what follows is fixed text: the regex backtracks, so `[0-5]?[0-9]` may take one digit
- * or two. Taking two whenever possible is right: the next character after the group is `:`, `.` or the end, never
- * a digit, so a one-digit choice followed by a digit could never complete the match.
- */
-function sexagesimalTailGreedy(sc: Scan): boolean {
-  return sexagesimalTail(sc);
 }
 
 /**
@@ -1659,11 +1650,11 @@ class Constructor {
       case `${TAG_PREFIX}int`:
         return { data: this.constructInt(node) };
       case `${TAG_PREFIX}float`:
-        return { data: this.constructFloat(node) };
+        return { data: this.orValueError(() => this.constructFloat(node)) };
       case `${TAG_PREFIX}binary`:
         return { data: this.constructBinary(node) };
       case `${TAG_PREFIX}timestamp`:
-        return { data: this.constructTimestamp(node) };
+        return { data: this.orValueError(() => this.constructTimestamp(node)) };
       case `${TAG_PREFIX}omap`:
         return this.constructPairs(node, "while constructing an ordered map");
       case `${TAG_PREFIX}pairs`:
@@ -1882,16 +1873,17 @@ class Constructor {
     return intValue(result);
   }
 
-  private constructFloat(node: PNode): number | PyFloat {
+  /** A ValueError from _pynum or _pystr is one PyYAML lets through. */
+  private orValueError<T>(build: () => T): T {
     try {
-      return this.constructFloatOrRaise(node);
+      return build();
     } catch (err) {
       if (err instanceof PyValueError) throw new YamlCrash("ValueError", err.message);
       throw err;
     }
   }
 
-  private constructFloatOrRaise(node: PNode): number | PyFloat {
+  private constructFloat(node: PNode): number | PyFloat {
     let value = this.constructScalar(node).replaceAll("_", "").toLowerCase();
     const first = pyIndex0(value);
     const sign = first === "-" ? -1 : 1;
@@ -1936,7 +1928,6 @@ class Constructor {
     const month = Number(m.month);
     const day = Number(m.day);
     if (m.hour === null || m.hour === "") {
-      checkDate(year, month, day);
       return new PyDate(year, month, day);
     }
     const hour = Number(m.hour);
@@ -1944,25 +1935,10 @@ class Constructor {
     const second = Number(m.second);
     let fraction = 0;
     if (m.fraction !== null && m.fraction !== "") fraction = Number(m.fraction.slice(0, 6).padEnd(6, "0"));
-    let offset: number | null = null;
-    if (m.tzSign !== null) {
-      const delta = (Number(m.tzHour) * 60 + Number(m.tzMinute ?? "0")) * 60 * (m.tzSign === "-" ? -1 : 1);
-      if (delta <= -86400 || delta >= 86400) {
-        throw new YamlCrash(
-          "ValueError",
-          "offset must be a timedelta strictly between -timedelta(hours=24) and timedelta(hours=24), " +
-            `not ${timedeltaRepr(delta * 1000000)}.`,
-        );
-      }
-      offset = delta;
-    } else if (m.tz !== null && m.tz !== "") {
-      offset = 0;
-    }
-    checkDate(year, month, day);
-    if (hour < 0 || hour > 23) throw new YamlCrash("ValueError", "hour must be in 0..23");
-    if (minute < 0 || minute > 59) throw new YamlCrash("ValueError", "minute must be in 0..59");
-    if (second < 0 || second > 59) throw new YamlCrash("ValueError", "second must be in 0..59");
-    return new PyDateTime(year, month, day, hour, minute, second, fraction, offset === null ? null : offset * 1000000);
+    let offset: number | null = m.tz ? 0 : null;
+    if (m.tzSign !== null) offset = (Number(m.tzHour) * 60 + Number(m.tzMinute ?? "0")) * 60_000_000 * (m.tzSign === "-" ? -1 : 1);
+    if (offset !== null) checkOffset(offset); // Python makes the timezone first, so its error comes first
+    return new PyDateTime(year, month, day, hour, minute, second, fraction, offset);
   }
 }
 
@@ -1989,31 +1965,6 @@ function floatValue(x: number): number | PyFloat {
 // ---------------------------------------------------------------------------------------------------------------
 // Python's int(), float(), base64.decodebytes() and datetime checks, for what SafeConstructor hands them
 
-/** Python's str.isspace() set, which int() and float() strip around a number. */
-const PY_SPACE = new Set([
-  0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x85, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003,
-  0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000,
-]);
-
-/**
- * _PyUnicode_TransformDecimalAndSpaceToASCII: Unicode spaces become " ", decimal digits their ASCII digit; any
- * other non-ASCII character makes the literal invalid (null).
- */
-function toAsciiNumber(s: string): string | null {
-  let out = "";
-  for (const ch of s) {
-    const cp = ch.codePointAt(0) ?? 0;
-    if (cp < 0x80) out += ch;
-    else if (PY_SPACE.has(cp)) out += " ";
-    else {
-      const d = unicodeDigitValue(ch) ?? -1;
-      if (d < 0) return null;
-      out += String(d);
-    }
-  }
-  return out;
-}
-
 const ASCII_SPACE = " \t\n\x0b\x0c\r";
 function stripAscii(s: string): string {
   let a = 0;
@@ -2030,9 +1981,7 @@ function pyInt(s: string, base: 2 | 8 | 10 | 16): bigint {
     if ([...repr].length > 200) repr = [...repr].slice(0, 200).join("");
     return new YamlCrash("ValueError", `invalid literal for int() with base ${base}: ${repr}`);
   };
-  const ascii = toAsciiNumber(s);
-  if (ascii === null) throw fail();
-  let body = stripAscii(ascii);
+  let body = stripAscii(transformDecimalAndSpace(s));
   let negative = false;
   if (body.startsWith("-") || body.startsWith("+")) {
     negative = body.startsWith("-");
@@ -2125,19 +2074,6 @@ function a2bBase64(s: string): Uint8Array | string {
   }
   if (quadPos !== 0) return "Incorrect padding";
   return Uint8Array.from(out);
-}
-
-function isLeap(year: number): boolean {
-  return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-}
-const DAYS_IN_MONTH = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-function daysIn(year: number, month: number): number {
-  return month === 2 && isLeap(year) ? 29 : (DAYS_IN_MONTH[month] ?? 0);
-}
-function checkDate(year: number, month: number, day: number): void {
-  if (year < 1 || year > 9999) throw new YamlCrash("ValueError", `year ${year} is out of range`);
-  if (month < 1 || month > 12) throw new YamlCrash("ValueError", "month must be in 1..12");
-  if (day < 1 || day > daysIn(year, month)) throw new YamlCrash("ValueError", "day is out of range for month");
 }
 
 function hex2(n: number, width: number): string {

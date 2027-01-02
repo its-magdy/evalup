@@ -1,12 +1,10 @@
-// sim_run -- simulated transcripts at run time, judged, report-only (#33 2b). A 1:1 port of sim_run.py
-// (docs/ts-port-handoff.md, stage 4). The Python module's docstring is the documentation; each function here names
-// its Python twin.
+// sim_run -- simulated transcripts at run time, judged, report-only (#33 2b).
 //
 // Where the port differs in form, not in result:
 //   - Nothing here sends to an app or waits on one: converse's load_scenario starts convert_suite synchronously, and
 //     append_line is synchronous, so `main` returns a number, not a Promise.
 //   - main catches what Python's catches (run_cases.RunnerExit). Anything else ends the process with Bun's error
-//     report and exit 1 where Python printed a traceback (§4.11): an AttributeError, KeyError or TypeError on odd
+//     report and exit 1 where Python printed a traceback: an AttributeError, KeyError or TypeError on odd
 //     JSON is raised by the same operation as in Python (run_cases' aget and sub, a local `for x in` and `x or {}`).
 //   - statistics.median is local; shutil.rmtree(..., ignore_errors=True) is _common.rmtreeIgnoreErrors.
 import { createHash } from "node:crypto";
@@ -35,13 +33,13 @@ import {
 import { ignoreOldRun } from "./_ignore.ts";
 import { PyTypeError, PyUnicodeDecodeError } from "./_pyexc.ts";
 import { type JsonValue, PyDict, type PyKey, compareCodePoints, dumps, isDict, isList, isStr, keys, pyEq, pyLess,
-  pySorted, pyTypeName, truthy, tuple, values } from "./_pyjson.ts";
+  pyIter as iterate, pySorted, pyTypeName, truthy, tuple, values } from "./_pyjson.ts";
 import { isInt, toNumber, trueDiv } from "./_pynum.ts";
 import * as re from "./_pyre.ts";
-import { cpArray, cpLen, cpSlice, pyRepr, pyStr, readText, split, strip, writeText } from "./_pystr.ts";
+import { cpLen, cpSlice, pyRepr, pyStr, readText, split, strip, writeText } from "./_pystr.ts";
 import * as converse from "./converse.ts";
 import * as runCases from "./run_cases.ts";
-import { PySet, aget, sub } from "./run_cases.ts";
+import { PySet, aget, orDict, sub } from "./run_cases.ts";
 
 export { SIM_REPORT_HEADER, converse };
 
@@ -95,19 +93,6 @@ function dict(...entries: [string, unknown][]): Obj {
 }
 
 // -- Python's operations on parsed values ---------------------------------------------------------------------------
-
-/** `x or {}`. */
-function orDict(x: unknown): unknown {
-  return truthy(x) ? x : new PyDict<unknown>();
-}
-
-/** `for x in value` over a parsed value: a list's items, a dict's keys, a str's characters; TypeError otherwise. */
-function iterate(value: unknown): unknown[] {
-  if (Array.isArray(value)) return value as unknown[];
-  if (isDict(value)) return keys(value as PyDict<unknown, PyKey>) as unknown[];
-  if (typeof value === "string") return cpArray(value);
-  throw new PyTypeError(`'${pyTypeName(value)}' object is not iterable`);
-}
 
 /** `", ".join(xs)`: TypeError on an item that is not a str, as str.join raises it. */
 function joinStrs(sep: string, xs: readonly unknown[]): string {
@@ -692,7 +677,7 @@ export function section(runDir: string, measuredPath: string | null = null): Obj
   const judge = judgeTriple(judged);
   const cases = new PyDict<Obj, PyKey>();
   for (const c of iterate(orFalsy(aget(orDict(judged), "cases"), []))) {
-    if (isDict(c)) cases.set(sub(c, "case_id") as PyKey, c as Obj);
+    if (isDict(c)) cases.set(sub(c, "case_id") as PyKey, c);
   }
   // keys: {(kind, sim_key): [(cdir, t)]}, in first-seen order.
   const groups = new Map<string, Group>();

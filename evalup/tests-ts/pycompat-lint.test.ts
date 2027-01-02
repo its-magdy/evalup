@@ -1,6 +1,6 @@
-// A source lint for ported scripts (review H3 of stage 0b): `typeof x === "number"` is false for a PyFloat, so a
-// parsed `1.0` would slip past it. Outside the compatibility modules a script tests numbers with _pynum's
-// isNumber / isInt / isFloat and reads them with toNumber. A file that has a real need lists it here with why.
+// A source lint for scripts: `typeof x === "number"` is false for a PyFloat, so a parsed `1.0` would slip past it.
+// Outside the compatibility modules a script tests numbers with _pynum's isNumber / isInt / isFloat and reads them
+// with toNumber. A file that has a real need lists it here with why.
 import { describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";

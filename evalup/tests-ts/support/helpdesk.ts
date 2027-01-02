@@ -1,5 +1,5 @@
-// The quickstart's app under test, ported from tests/_fx_example.py (stage 6, docs/stage-6-plan.md §2, 0.3).
-// Lane 6 owns this file after lane 0: examples/quickstart cites SYSTEM_PROMPT_FRAGMENTS by line, so the fragments
+// The quickstart's app under test.
+// examples/quickstart cites SYSTEM_PROMPT_FRAGMENTS by line, so the fragments
 // stay at the top, where their line numbers do not move when the code below them does.
 const SYSTEM_PROMPT_FRAGMENTS = [
   "You answer questions about invoices and shifts, and you are read-only.",

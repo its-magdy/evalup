@@ -1,9 +1,9 @@
-// tests/test_sim_replay.py's subprocess tests (stage 6, lane 4): TestWrite, TestReproduce, TestReplayReviewFindings,
-// TestWordingWarnings and TestValidatorRules, same class and test names, same assertions through support/assert.ts.
-// A transcript converse recorded against an in-process OrderApp becomes a draft scripted case, runs at k = 3 through
-// the ordinary runner, and is checked for reproduction; the validator then refuses an accepted replay with no check,
-// or one edited after it. sim_replay.test.ts holds the file's in-process twins (they block in spawnSync, which a file
-// serving a fake app may not: support/no-spawnsync.test.ts).
+// sim_replay's subprocess tests: TestWrite, TestReproduce, TestReplayReviewFindings, TestWordingWarnings and
+// TestValidatorRules, same class and test names, same assertions through support/assert.ts. A transcript converse
+// recorded against an in-process OrderApp becomes a draft scripted case, runs at k = 3 through the ordinary runner,
+// and is checked for reproduction; the validator then refuses an accepted replay with no check, or one edited after
+// it. sim_replay.test.ts holds the file's in-process twins (they block in spawnSync, which a file serving a fake app
+// may not: support/no-spawnsync.test.ts).
 import { beforeEach, describe, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync,

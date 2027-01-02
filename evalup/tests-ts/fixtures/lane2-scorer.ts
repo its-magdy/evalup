@@ -1,7 +1,7 @@
-// Lane 2's fixture (stage 6): what tests/test_scorers.py's and tests/test_authz.py's `run_script` and `ScorerTest`
-// gave their classes. Each scorer is exercised as a real subprocess (argv, files, exit codes), because that is its
-// actual contract with the run skill. Fixtures are written with _pyjson.dumps, as json.dumps wrote them; a plain
-// object goes through toPy first, so a key JavaScript would reorder is refused rather than written out of order.
+// The scorer and authz tests' fixture. Each scorer is exercised as a real subprocess (argv, files, exit codes),
+// because that is its actual contract with the run skill. Fixtures are written with _pyjson.dumps, as json.dumps
+// wrote them; a plain object goes through toPy first, so a key JavaScript would reorder is refused rather than
+// written out of order.
 import { afterEach, beforeEach } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -126,12 +126,8 @@ export function otelSpan(traceId: string, spanId: string, op: string,
   return s;
 }
 
-/** Every Python file in the package, for the whole-source blank-line guard.
- *
- * In the Python test suite this was scripts/*.py and tests/*.py. Stage 6 deleted tests/, so the set is the
- * Python that stays: the golden generators (faultdesk and the eval fixture app were ported to TypeScript on
- * 2026-12-20, and function mode's worker went with function mode in 0.5.0). scripts/ is still globbed, so a
- * Python file that lands there again is checked too. */
+/** Every Python file in the package, for the whole-source blank-line guard: the golden generators. scripts/ is
+ * globbed too, so a Python file that lands there is checked. */
 export function allSources(): string[] {
   const root = dirname(SCRIPTS);
   const out: string[] = [];

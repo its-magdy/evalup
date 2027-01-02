@@ -2,7 +2,7 @@
 """Writes scripts/_pyre_tables.ts: the character tables evalup's regex engine
 (scripts/_pyre.ts) needs to agree with CPython's `re` on str patterns.
 
-Run with the oracle interpreter (docs/ts-port-handoff.md: CPython 3.11):
+Run with the oracle interpreter (CPython 3.11):
 
     uv run --python 3.11 --no-project python \
         tests-ts/golden-gen/gen_pyre_tables.py scripts/_pyre_tables.ts

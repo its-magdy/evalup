@@ -1,5 +1,5 @@
-// The fake-app core (stage 6, docs/stage-6-plan.md §2, 0.3): one HTTP server on node:net that answers as Python's
-// http.server.BaseHTTPRequestHandler did, byte for byte, so a test ported from Python sees the same wire.
+// The fake-app core: one HTTP server on node:net that answers as Python's http.server.BaseHTTPRequestHandler did,
+// byte for byte.
 //
 // What it keeps from BaseHTTPRequestHandler (CPython 3.11, the dev pin):
 //   - the request line and headers as parse_request and http.client.parse_headers read them: iso-8859-1, at most
@@ -18,9 +18,8 @@
 // and never blocks the process. That is also why a test with an app up must start its CLI with proc.run, never
 // spawnSync (support/no-spawnsync.test.ts).
 //
-// FakeApp (the Python suite's _fx_runner.py), StubApp (test_sent_history) and RawApp (_fx_sse.py) are the thin
-// wrappers below; support/helpdesk.ts has HelpdeskApp. A lane builds its file-local apps (StubJaeger, OrderApp, LicenceApp,
-// ...) on `HttpApp` the same way.
+// FakeApp, StubApp and RawApp are the thin wrappers below; support/helpdesk.ts has HelpdeskApp. A test file builds
+// its own apps (StubJaeger, OrderApp, LicenceApp, ...) on `HttpApp` the same way.
 import net from "node:net";
 import { type JsonValue, PyDict, dumps, loads } from "../../scripts/_pyjson.ts";
 import { pyIntFromStr } from "../../scripts/_pynum.ts";
@@ -261,7 +260,7 @@ export class HttpApp {
   }
 
   /** server.shutdown() + server_close(): stop listening. Open connections are cut too, so a slow handler left
-   * running cannot outlive the test (plan §5, R8). */
+   * running cannot outlive the test. */
   async close(): Promise<void> {
     liveApps.delete(this);
     for (const s of this.sockets) s.destroy();
@@ -450,7 +449,7 @@ export interface Call {
 export type FakeReply = readonly [status: number | null, payload?: unknown, headers?: HeadersLike];
 export type Responder = (path: string, body: JsonValue, headers: PyDict<string>) => FakeReply | Promise<FakeReply>;
 
-/** tests/_fx_runner.py's FakeApp: HTTP/1.0, a JSON body parsed (a body that is not JSON, or not UTF-8, reads as
+/** FakeApp: HTTP/1.0, a JSON body parsed (a body that is not JSON, or not UTF-8, reads as
  * `{}`), the payload written with json.dumps's separators, Content-Type before the responder's headers and
  * Content-Length after them. Every request is recorded in `calls` before the responder runs. */
 export class FakeApp {
@@ -496,7 +495,7 @@ export class FakeApp {
   }
 }
 
-/** tests/_fx_sse.py's RawApp: the responder gets the path and returns (status, content type, text); `calls` holds
+/** RawApp: the responder gets the path and returns (status, content type, text); `calls` holds
  * each request's parsed JSON body ({} when empty). A body that is not JSON makes the handler throw, which drops the
  * connection, as the Python handler's exception did. */
 export class RawApp {

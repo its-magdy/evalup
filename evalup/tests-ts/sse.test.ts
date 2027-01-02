@@ -1,8 +1,7 @@
-// tests/test_sse.py, all of it. The in-process tests on scripts/_sse.ts (TestFrames, TestAgUi, TestDataPath,
-// TestConfig, TestSpans) came first; the SSERunnerCase classes, which start run_cases against a RawApp, followed in
-// stage 6 (lane 4), same class and test names, same assertions through support/assert.ts. TestSpans starts
-// normalize_trace as a subprocess, as the Python does, through proc.run: this file serves fake apps, so nothing in
-// it may block in spawnSync (support/no-spawnsync.test.ts).
+// The in-process tests on scripts/_sse.ts (TestFrames, TestAgUi, TestDataPath, TestConfig, TestSpans); the
+// SSERunnerCase classes start run_cases against a RawApp. TestSpans starts normalize_trace as a subprocess, as the
+// Python does, through proc.run: this file serves fake apps, so nothing in it may block in spawnSync
+// (support/no-spawnsync.test.ts).
 import { beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

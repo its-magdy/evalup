@@ -1,10 +1,10 @@
-// tests/test_converse.py's subprocess tests (stage 6, lane 4): converse driven as a real subprocess, one process per
-// turn as the skill runs it, against an in-process app (lane4-converse.ts's OrderApp on support/http.ts). Each stub
-// keeps a conversation the way a real app does -- by a client id, a cookie or a client-sent history -- so what is
-// pinned is that the conversation survives the process boundary, that a guard stops a line before it is sent, and
-// that nothing the simulator produces is scored. Same class and test names, same assertions through
-// support/assert.ts. converse.test.ts holds the file's in-process twins and TestCookieStyle's one test (they block
-// in spawnSync, which a file serving a fake app may not: support/no-spawnsync.test.ts).
+// converse's subprocess tests: converse driven as a real subprocess, one process per turn as the skill runs it,
+// against an in-process app (lane4-converse.ts's OrderApp on support/http.ts). Each stub keeps a conversation the way
+// a real app does -- by a client id, a cookie or a client-sent history -- so what is pinned is that the conversation
+// survives the process boundary, that a guard stops a line before it is sent, and that nothing the simulator produces
+// is scored. Same class and test names, same assertions through support/assert.ts. converse.test.ts holds the file's
+// in-process twins and TestCookieStyle's one test (they block in spawnSync, which a file serving a fake app may not:
+// support/no-spawnsync.test.ts).
 import { beforeEach, describe, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
@@ -392,8 +392,7 @@ describe("TestRestart", () => {
   }, 120_000);
 });
 
-// TestCookieStyle's one test is in converse.test.ts (deleted from the Python in stage 6, lane 0: it was the suite's
-// one test with a bun:test twin).
+// TestCookieStyle's one test is in converse.test.ts.
 
 describe("TestClientSentHistory", () => {
   // The history is rebuilt from disk each call (docs/client-history.md).

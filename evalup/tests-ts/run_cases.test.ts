@@ -1,8 +1,8 @@
-// scripts/run_cases.ts in-process (stage 3): the tests of the Python suite's test_run_cases that called the runner's
-// functions directly. The runner driven as a subprocess against a fake app is in run_cases_b/c/d.test.ts (stage 6,
-// lane 1), including the tests that read a constant alone through ts_const (LAYER_ORDER, ABSENT_MODEL_KEY,
-// SEALED_CASE, SCORING_VERSION, the REQUIRED_* tables, MATRIX_KEY_OF_LAYER, HARNESS_VERSION). This file uses
-// spawnSync, so the tests with a fake app (support/http.ts) cannot live here.
+// scripts/run_cases.ts in-process: the tests of the Python suite's test_run_cases that called the runner's functions
+// directly. The runner driven as a subprocess against a fake app is in run_cases_b/c/d.test.ts, including the tests
+// that read a constant alone through ts_const (LAYER_ORDER, ABSENT_MODEL_KEY, SEALED_CASE, SCORING_VERSION, the
+// REQUIRED_* tables, MATRIX_KEY_OF_LAYER, HARNESS_VERSION). This file uses spawnSync, so the tests with a fake app
+// (support/http.ts) cannot live here.
 import { describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";

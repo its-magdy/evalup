@@ -1,4 +1,4 @@
-// How the scorers compare text, numbers in text, and JSON values (#309). No Python twin. The rules are documented for
+// How the scorers compare text, numbers in text, and JSON values (#309). The rules are documented for
 // users in docs/concepts.md ("How values are compared").
 import { nfc } from "./_common.ts";
 import { type JsonValue, isBool, isDict, isList, isStr, pyEq } from "./_pyjson.ts";

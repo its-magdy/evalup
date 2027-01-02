@@ -1,6 +1,4 @@
-// Write optimize's seal record, reports/holdout-seal.json (#143): a 1:1 port of seal_record.py
-// (docs/ts-port-handoff.md, stage 2b-C). The Python module's docstring is the documentation (and its --help text);
-// each function here names its Python twin.
+// Write optimize's seal record, reports/holdout-seal.json (#143).
 //
 // Where the port differs in form, not in result:
 //   - die() exits at once, where Python's SystemExit runs the `finally` blocks on its way out; write_atomic
@@ -10,22 +8,18 @@
 //     max() over them go through `<` and intMax, which order a number and a bigint as Python's ints.
 import { createHash } from "node:crypto";
 import {
-  chmodSync,
   closeSync,
   constants as fsConstants,
   fsyncSync,
   ftruncateSync,
-  linkSync,
   openSync,
   readFileSync,
   readSync,
   readdirSync,
-  renameSync,
   unlinkSync,
-  writeSync,
 } from "node:fs";
 
-import { mkstemp, osErrorText } from "./_atomic.ts";
+import { replaceFile } from "./_atomic.ts";
 import { ArgumentParser } from "./_argparse.ts";
 import {
   isMain,
@@ -263,73 +257,8 @@ export function readRecord(path: string): PyDict | null {
  * the mode a plain open would give it. `doc` is JSON, or bytes written as they are. With newName, an existing `path`
  * is refused instead of replaced (link never overwrites). */
 function writeAtomic(path: string, doc: PyDict | Uint8Array, newName = false): void {
-  let fd: number | null = null;
-  let tmp: string | null = null;
-  let failure: string | null = null;
-  try {
-    try {
-      [fd, tmp] = mkstemp(".evalup-", osPath.dirname(path));
-    } catch (e) {
-      throw Object.assign(e as object, {
-        pyText: osErrorText(e, (e as { pyFilename?: string }).pyFilename ?? osPath.dirname(path)),
-      });
-    }
-    const bytes = doc instanceof Uint8Array ? doc : utf8Encode(dumps(doc, { indent: 2 }) + "\n");
-    try {
-      let off = 0;
-      while (off < bytes.length) off += writeSync(fd, bytes, off);
-      fsyncSync(fd);
-      const owned = fd;
-      fd = null;
-      closeSync(owned);
-    } catch (e) {
-      throw Object.assign(e as object, { pyText: osErrorText(e, null) });
-    }
-    const umask = process.umask();
-    try {
-      chmodSync(tmp, 0o666 & ~umask);
-    } catch (e) {
-      throw Object.assign(e as object, { pyText: osErrorText(e, tmp) });
-    }
-    if (newName) {
-      try {
-        linkSync(tmp, path);
-      } catch (e) {
-        if ((e as { code?: unknown }).code === "EEXIST") {
-          // Python's die() here is a SystemExit: the `except OSError` passes it, the `finally` still runs.
-          throw Object.assign(e as object, { pyRefusal: `refused: ${path} already exists; it was not written` });
-        }
-        throw Object.assign(e as object, { pyText: osErrorText(e, tmp, path) });
-      }
-      try {
-        unlinkSync(tmp);
-      } catch (e) {
-        throw Object.assign(e as object, { pyText: osErrorText(e, tmp) });
-      }
-    } else {
-      try {
-        renameSync(tmp, path);
-      } catch (e) {
-        throw Object.assign(e as object, { pyText: osErrorText(e, tmp, path) });
-      }
-    }
-    tmp = null;
-  } catch (e) {
-    const { pyText, pyRefusal } = e as { pyText?: unknown; pyRefusal?: unknown };
-    if (typeof pyRefusal === "string") failure = pyRefusal;
-    else if (typeof pyText === "string") failure = `cannot write ${path}: ${pyText}`;
-    else throw e;
-  } finally {
-    if (fd !== null) closeSync(fd);
-    if (tmp !== null) {
-      try {
-        unlinkSync(tmp);
-      } catch {
-        // contextlib.suppress(OSError)
-      }
-    }
-  }
-  if (failure !== null) die(failure);
+  replaceFile(path, doc instanceof Uint8Array ? doc : utf8Encode(dumps(doc, { indent: 2 }) + "\n"),
+    { prefix: ".evalup-", sync: true, newName });
 }
 
 /** The four verdict files of a holdout decision. */
@@ -880,7 +809,7 @@ function cmdArchive(stateDir: string, ledgerArg: string, fromVersion: Int | null
   return out;
 }
 
-// The Python's module docstring, which its --help printed whole (RawDescriptionHelpFormatter).
+// --help prints it whole.
 const DESCRIPTION = [
   "Write optimize's seal record, reports/holdout-seal.json (#143).",
   "",

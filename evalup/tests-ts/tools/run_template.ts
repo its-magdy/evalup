@@ -1,5 +1,5 @@
-// Run the CI workflow template's shell steps, verbatim, against the quickstart. Ported from tests/run_template.py
-// (stage 6, lane 6); it reads the template with _yaml11 (YAML 1.1, as PyYAML read it), so it needs no Python.
+// Run the CI workflow template's shell steps, verbatim, against the quickstart. It reads the template with _yaml11
+// (YAML 1.1, as PyYAML read it).
 //
 // #40's acceptance criterion is that the template users copy (ci/github-actions.yml) runs green in this
 // repository's CI against examples/quickstart. A hand-kept copy of its steps in ci.yml would pass while the shipped

@@ -1,7 +1,5 @@
-// Ported from tests/test_scorers.py (stage 6, lane 2), part 2 of 3: TestScoreArgs to
-// TestScoreRoutingOOSLabelInvariance.
-// Each scorer is exercised as a real subprocess (argv, files, exit codes), because that is its actual contract
-// with the run skill.
+// Part 2 of 3 of test_scorers: TestScoreArgs to TestScoreRoutingOOSLabelInvariance. Each scorer is exercised as a
+// real subprocess (argv, files, exit codes), because that is its actual contract with the run skill.
 import { describe, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";

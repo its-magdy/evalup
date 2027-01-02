@@ -1,6 +1,6 @@
 // scripts/_pyhttp.ts against canned replies on a loopback server. Each expectation is what CPython 3.11.14's
-// urllib.request.urlopen + http.client give for the same bytes (measured side by side in stage 3, lane B: the
-// 132-case harness and a 20,000-URL urllib.parse corpus); these pin the leniencies a strict parser would lose.
+// urllib.request.urlopen + http.client give for the same bytes (measured side by side on 132 cases and a 20,000-URL
+// urllib.parse corpus); these pin the leniencies a strict parser would lose.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import net from "node:net";
 

@@ -1,7 +1,5 @@
-// Shared pieces of the in-process test twins (docs/ts-port-handoff.md §2, "In-process tests move with their
-// module"): each *.test.ts named after a tests/test_*.py file holds that file's tests that call a ported module
-// in-process, under the same class and test names. Fixtures are written as JSON text and read with _pyjson, so a
-// fixture's dicts are PyDicts in the order written, as Python's literals are.
+// Shared pieces of the in-process tests. Fixtures are written as JSON text and read with _pyjson, so a fixture's
+// dicts are PyDicts in the order written, as Python's literals are.
 import { spyOn } from "bun:test";
 import * as fs from "node:fs";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";

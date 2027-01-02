@@ -1,7 +1,6 @@
-// TestTrajectoryAnyOf, from tests/test_scorers.py: the golden check (in-process since the port: it imports
-// trajectory_match and calls its main()), and the rest of the class, ported in stage 6 (lane 2), which starts
-// trajectory_match as a subprocess. The rest of test_scorers.py is in scorers_b.test.ts (TestNoOpKeepRate) and
-// scorers_c/_d/_e.test.ts.
+// TestTrajectoryAnyOf: the golden check (in-process: it imports trajectory_match and calls its main()), and the rest
+// of the class, which starts trajectory_match as a subprocess. The other scorer tests are in scorers_b.test.ts
+// (TestNoOpKeepRate) and scorers_c/_d/_e.test.ts.
 import { describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";

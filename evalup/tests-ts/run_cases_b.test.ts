@@ -3,8 +3,8 @@
 // process's event loop: every behaviour these tests assert (a 500 storm, a deliberate 400, a hang) is a behaviour a
 // real app has, and none of them should need a real app to reproduce.
 //
-// Stage 6, lane 1: tests/test_run_cases.py, ported class for class into run_cases_b/c/d.test.ts (this file: §2 plan
-// validation through the dry run's estimate) and deleted. run_cases.test.ts keeps the in-process twins.
+// This file: §2 plan validation through the dry run's estimate; the rest is in run_cases_c/d.test.ts.
+// run_cases.test.ts keeps the in-process twins.
 import { describe, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -120,9 +120,9 @@ describe("TestPlanValidation", () => {
   });
 
   test("test_a_regex_the_engine_refuses_is_refused_before_any_call", async () => {
-    // Stage 5-C: CPython's re compiles \N{...}; evalup's engine does not, so the check would read 'invalid regex'
-    // where Python scored it (a must_not_contain could never fail). The plan is refused, naming the case and the
-    // construct, never the entry (it may be sealed).
+    // CPython's re compiles \N{...}; evalup's engine does not, so the check would read 'invalid regex' where Python
+    // scored it (a must_not_contain could never fail). The plan is refused, naming the case and the construct, never
+    // the entry (it may be sealed).
     const cases: [string, Plan][] = [
       ["expect.answer.must_not_contain[1]", makeCase("c-0001",
         { expect: { answer: { must_not_contain: ["x", "/\\N{EM DASH}/"] } } })],

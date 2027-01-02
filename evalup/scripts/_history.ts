@@ -1,5 +1,4 @@
-// Client-sent history: the messages a real client would hold. A 1:1 port of _history.py (docs/ts-port-handoff.md,
-// stage 1).
+// Client-sent history: the messages a real client would hold.
 //
 // Shared module, not a CLI. run_cases uses it when the adapter declares `invocation.conversation.history`
 // (docs/client-history.md): an app whose CLIENT sends the whole conversation in every request. The runner keeps,

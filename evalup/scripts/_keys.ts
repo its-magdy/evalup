@@ -1,5 +1,5 @@
 // The keys a case file and adapter.yaml may hold (#295): a key outside these lists is read by nothing, so a
-// misspelled one drops the check or the setting it meant. No Python twin. validate_cases reports every such key and
+// misspelled one drops the check or the setting it meant. validate_cases reports every such key and
 // run_cases refuses it, both by the exact lists: how alike two names are only picks the hint, since it cannot tell a
 // typo from a note of the user's own (`ordered_by` beside `ordered`). Notes go in `notes:` or a YAML comment.
 //
@@ -160,14 +160,14 @@ function splitPieces(value: JsonValue): JsonValue[] {
   return words.length > 0 ? words : [null]; // a blank text says nothing, as `true` does
 }
 
-/** What validate-cases reports as bad_split: a `split` that is there and is not a list of SPLITS names. No Python twin. */
+/** What validate-cases reports as bad_split: a `split` that is there and is not a list of SPLITS names. */
 export function mistypedSplit(value: JsonValue): boolean {
   if (value === null) return false;
   return !Array.isArray(value) || !value.every((v) => (SPLITS as readonly unknown[]).includes(v));
 }
 
 /** The splits a case's `split` was meant to name, right or mistyped (`Holdout`, `{holdout: true}`, `[[canary]]`), with
- * null for a piece that names none (`true`, 7). A well-formed list gives its own names. No Python twin. */
+ * null for a piece that names none (`true`, 7). A well-formed list gives its own names. */
 function meantSplits(value: JsonValue): Set<string | null> {
   if (value === null || (Array.isArray(value) && value.length === 0)) return new Set(); // missing, not mistyped
   if (!mistypedSplit(value)) return new Set(value as string[]);

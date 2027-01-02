@@ -1,5 +1,5 @@
 // #308: the loop check fails a case only against a limit somebody set, and a call whose arguments the trace does not
-// carry is unknown, never identical to another. No Python twin.
+// carry is unknown, never identical to another.
 //
 // Three parts: evalup detect-loops by itself (every way a right answer was failed, and the opposite risks), the
 // profile's `loop_limits` through convert-suite and make-plan, and the runner end to end against a fake app whose

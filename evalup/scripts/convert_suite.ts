@@ -1,13 +1,9 @@
-// Convert a state directory's YAML into the JSON validate_cases.py and run_cases.py read: a 1:1 port of
-// convert_suite.py (docs/ts-port-handoff.md, stage 2b-D). The Python module's docstring is the documentation; each
-// function here names its Python twin.
+// Convert a state directory's YAML into the JSON validate-cases and run-cases read.
 //
-// Where the port differs from the Python, by decision (coordinator, stage 2b-D):
+// Where the port differs from the Python, by decision:
 //   - YAML is read by _yaml11 (PyYAML's SafeLoader with convert_suite's duplicate-key refusal, ported), so there is
-//     no PyYAML to import and nothing to re-run under uv: yaml_module, rerun_under_uv, uv_command and install_hint
-//     have no twin, and EVALUP_NO_UV / EVALUP_PYYAML_VIA_UV are not read. `--self-check` always succeeds:
-//     {"ok": true, "pyyaml": "_yaml11", "python": <the bun binary>}. The start skill's PyYAML step and
-//     test_gate_and_convert.TestConvertSuiteSelfCheck are rewritten at the cutover (stage 5).
+//     no PyYAML to import: `--self-check` always succeeds:
+//     {"ok": true, "pyyaml": "_yaml11", "python": <the bun binary>}.
 //   - A file is read as Python's open().read() reads it (_common.loadText: strict UTF-8, universal newlines), then
 //     _yaml11.loadYaml; a rubric file as bytes, decoded strictly with no newline translation, as Python does.
 //
@@ -174,16 +170,6 @@ function walk(
   }
 }
 
-/** os.path.splitext(p)[0]. */
-function splitextRoot(p: string): string {
-  const sepIndex = p.lastIndexOf("/");
-  const dotIndex = p.lastIndexOf(".");
-  if (dotIndex > sepIndex) {
-    for (let i = sepIndex + 1; i < dotIndex; i++) if (p[i] !== ".") return p.slice(0, dotIndex);
-  }
-  return p;
-}
-
 /** Does `name` end in .yaml or .yml, in any letter case (#327)? */
 function isYamlName(name: string): boolean {
   const lowered = lower(name);
@@ -330,7 +316,7 @@ function templateEntries(stateDir: string): Dict[] {
     }
     entries.push(
       pyDict<JsonValue>({
-        template_id: splitextRoot(osPath.basename(path)),
+        template_id: osPath.splitextRoot(osPath.basename(path)),
         file: osPath.relpath(path, base),
         sha256: sha256Of(plain),
       }),

@@ -80,7 +80,7 @@ function same(a: unknown, b: unknown): boolean {
 }
 
 function looksRefused(pattern: string): boolean {
-  // the one construct the engine refuses by name: atomic groups and possessive quantifiers are built (stage 5-C)
+  // the one construct the engine refuses by name: atomic groups and possessive quantifiers are built
   return pattern.includes("\\N");
 }
 

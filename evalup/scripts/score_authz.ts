@@ -1,9 +1,8 @@
-// Authorization/scope scorer for evalup: a 1:1 port of score_authz.py (docs/ts-port-handoff.md, stage 2b). The
-// Python module's docstring is the documentation (and its --help text); each function here names its Python twin.
+// Authorization/scope scorer for evalup.
 //
 // The regex sites, as in Python: RECORD_ID_RE and id_prefix's pattern are evalup's own; --id-pattern is the user's,
 // compiled unbounded (re.compile is not bounded in Python either) and matched under runBounded in id_tokens, the one
-// §3 site in this file. id_tokens bounds the built-in pattern too, as the Python does. A pattern _pyre refuses is a
+// such site in this file. id_tokens bounds the built-in pattern too, as the Python does. A pattern _pyre refuses is a
 // PyReError, reported where Python reports re.error.
 import { ArgumentParser } from "./_argparse.ts";
 import {

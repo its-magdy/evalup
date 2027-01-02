@@ -1,5 +1,4 @@
-// Trajectory matching for evalup: a 1:1 port of trajectory_match.py (docs/ts-port-handoff.md, stage 2b). The
-// Python module's docstring is the documentation (and its --help text); each function here names its Python twin.
+// Trajectory matching for evalup.
 //
 // Where the port differs in form, not in result:
 //   - A Counter over tool names is a Map<string, number> (every name is an NFC string by then); `Counter(a) |
@@ -36,7 +35,7 @@ function count(c: Counter, k: string): number {
 }
 
 /** Counter == Counter: the same positive count for every key. */
-function counterEq(a: Counter, b: Counter): boolean {
+export function counterEq(a: Counter, b: Counter): boolean {
   if (a.size !== b.size) return false;
   for (const [k, n] of a) if (b.get(k) !== n) return false;
   return true;

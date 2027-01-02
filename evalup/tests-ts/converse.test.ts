@@ -1,9 +1,8 @@
-// tests/test_converse.py's in-process tests, on scripts/converse.ts (stage 4-A): TestReviewFindings.
-// test_a_long_backoff_is_waited_in_full (it imports converse and calls arm_budget), and
-// TestCookieStyle.test_the_jar_survives_the_process_and_is_deleted_at_the_end, deferred from stage 3-C to here
-// (the jar's save and load as converse does them), run as two in-process main() calls against a Bun server that
-// keeps OrderApp's cookie session. Every other test in the file starts converse as a subprocess; they moved to
-// converse_b.test.ts in stage 6 (lane 4), which serves a fake app and so may not sit beside this file's spawnSync.
+// converse's in-process tests, on scripts/converse.ts: TestReviewFindings. test_a_long_backoff_is_waited_in_full (it
+// imports converse and calls arm_budget), and
+// TestCookieStyle.test_the_jar_survives_the_process_and_is_deleted_at_the_end (the jar's save and load as converse
+// does them), run as two in-process main() calls against a Bun server that keeps OrderApp's cookie session. The
+// tests that start converse as a subprocess are in converse_b.test.ts, which serves a fake app and so may not sit beside this file's spawnSync.
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -55,7 +54,6 @@ const stop = (): string =>
   dumps(new PyDict<unknown>([["schema", "evalup/sim-reply/1"], ["model_id", "claude-opus-5-5"],
     ["stop", "I have my answer."], ["goal", "met"]]));
 
-/** make_adapter (tests/test_run_cases.py). */
 function makeAdapter(baseUrl: string): Obj {
   const a = jd(
     '{"app": {"name": "fake-app"}, "invocation": {"mode": "http", "base_url": "", "endpoint": "POST /api/chat/ask", ' +
@@ -316,7 +314,7 @@ describe("the cookies between two turns", () => {
   });
 });
 
-// Not a twin: private_files() (stage 4-A): umask 0o077 while the body runs, the caller's umask back after it.
+// private_files(): umask 0o077 while the body runs, the caller's umask back after it.
 describe("private files (stage 4-A)", () => {
   test("files made inside are 0600 from the start, and the umask is restored", () => {
     const tmp = mkdtempSync(join(tmpdir(), "converse-"));
@@ -344,9 +342,9 @@ describe("private files (stage 4-A)", () => {
   });
 });
 
-// Not a twin: stdout whose reader is gone (stage 4-A, review F2). Python's print waits in sys.stdout's buffer and
-// the interpreter's end fails to flush it: "Exception ignored" and status 120, for a small output and for one big
-// enough to be written (and fail) mid-run. Printed by CPython 3.11 for the same calls.
+// stdout whose reader is gone (review F2). Python's print waits in sys.stdout's buffer and the interpreter's end
+// fails to flush it: "Exception ignored" and status 120, for a small output and for one big enough to be written (and
+// fail) mid-run. Printed by CPython 3.11 for the same calls.
 describe("a stdout whose reader is gone (stage 4-A)", () => {
   const IGNORED = "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n" +
     "BrokenPipeError: [Errno 32] Broken pipe\n";
@@ -380,8 +378,8 @@ describe("a stdout whose reader is gone (stage 4-A)", () => {
   });
 });
 
-// Not a twin: `status --dir ""` (stage 4-A, review F3): an empty --dir is false, so Python reads --session, which is
-// None, and os.path.abspath(None) raises; its text is CPython 3.11's.
+// `status --dir ""` (review F3): an empty --dir is false, so Python reads --session, which is None, and
+// os.path.abspath(None) raises; its text is CPython 3.11's.
 describe("status --dir with an empty value (stage 4-A)", () => {
   test("is os.path.abspath(None)'s TypeError", async () => {
     const { code, stdout } = await captureMainAsync(() => converse.main(["status", "--dir", ""]));
@@ -434,8 +432,8 @@ test("conversationsIn reads a transcript that is not UTF-8 as unreadable (#246)"
   }
 });
 
-// Not a twin: a hand-edited transcript (stage 4-A, review F4): Python's TypeError for its `+=`, worded for the
-// operator and the operands (CPython 3.11's texts, the review's edit.py).
+// a hand-edited transcript (review F4): Python's TypeError for its `+=`, worded for the operator and the operands
+// (CPython 3.11's texts, the review's edit.py).
 describe("a hand-edited transcript's += (stage 4-A)", () => {
   let tmp = "";
   let app: ReturnType<typeof orderApp>;
@@ -486,8 +484,8 @@ describe("a hand-edited transcript's += (stage 4-A)", () => {
   });
 });
 
-// Not a twin: the C library flock(2) comes from (stage 4-A, review F5). glibc, then musl (Alpine); on Windows no
-// lock, as Python's fcntl = None; anywhere else with none loaded, a loud internal error, never a run unlocked.
+// the C library flock(2) comes from (review F5). glibc, then musl (Alpine); on Windows no lock, as Python's fcntl =
+// None; anywhere else with none loaded, a loud internal error, never a run unlocked.
 describe("the C library for flock (stage 4-A)", () => {
   test("glibc's name first, then musl's; libSystem on macOS", () => {
     expect(converse.libcCandidates("linux", "arm64")).toEqual(
@@ -545,8 +543,8 @@ describe("TestReviewFindings", () => {
   });
 });
 
-// -- Not a twin: fcntl.flock through bun:ffi (stage 4-A). The lock files are Python's, so a TypeScript and a Python
-// converse exclude each other; each side is checked against the other and against itself, in two processes.
+// -- fcntl.flock through bun:ffi. The lock files are Python's, so a TypeScript and a Python converse exclude each
+// other; each side is checked against the other and against itself, in two processes.
 
 const HOLD_S = 1.0;
 
@@ -632,7 +630,6 @@ describe("flock (stage 4-A)", () => {
     expect(got).toBe(eagain);
   });
 
-  // Python's converse was also refused while this process held turn.lock (checked until the cutover deleted it).
   test("another process's flock(2) waits for the ledger's lock", async () => {
     const ledger = new converse.Ledger(join(tmp, ".evalup"));
     const child = await ledger.locked(async () => {

@@ -1,5 +1,4 @@
-// write_artifact (#106): findings.md and report.md without the Write tool. Ported from tests/test_write_artifact.py
-// (stage 6, lane 6).
+// write_artifact (#106): findings.md and report.md without the Write tool.
 //
 // A skill run in a Claude Code subagent is refused Write on those two names, so it writes a draft and hands it to
 // this script. The script's one promise is that it lands a Markdown file inside the state location and nowhere

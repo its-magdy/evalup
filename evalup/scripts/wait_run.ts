@@ -1,6 +1,4 @@
-// Block until a run directory is finalized, in bounded slices a skill can loop: a 1:1 port of wait_run.py
-// (docs/ts-port-handoff.md, stage 2a). The Python module's docstring is the documentation; each function here names
-// its Python twin.
+// Block until a run directory is finalized, in bounded slices a skill can loop.
 //
 // Timing is Python's: the elapsed time is read from _common.monotonic, which is time.monotonic's own clock
 // (mach_absolute_time on macOS, so a machine asleep does not run the --timeout-s clock down), and each sleep is
@@ -89,13 +87,13 @@ function lastLogEvent(runDir: string): JsonValue {
   return null;
 }
 
-// The runner's script name in a process's command line: the Python's, and the TypeScript's since stage 3.
+// The runner's script name in a process's command line: an older evalup's, and this one's.
 const RUNNER_SCRIPTS = ["run_cases.py", "run_cases.ts"];
 // Started through bin/evalup, the process is `bun ... <plugin>/scripts/evalup.ts run-cases ...`: the dispatcher,
 // then the subcommand in any form it accepts (`run-cases`, `run_cases`, `run-cases.py`; scripts/evalup.ts lookup).
 const DISPATCHER = "evalup.ts";
 
-/** Does the token name the runner as a subcommand of the dispatcher? (no Python twin; stage 5-C) */
+/** Does the token name the runner as a subcommand of the dispatcher? */
 function runnerSubcommand(token: string): boolean {
   let name = token.replaceAll("_", "-");
   if (name.endsWith(".py")) name = name.slice(0, -3);
@@ -138,7 +136,7 @@ export function runnerProcess(runDir: string): string {
     const parts = split(strip(line), null, 1);
     if (parts.length !== 2 || parts[0] === me) continue;
     // Whole tokens, not substrings: a shell whose command line merely MENTIONS run_cases.py and this run id is
-    // not a runner. Stage 3: the runner is run_cases.ts (`bun ... run_cases.ts`) as well as run_cases.py.
+    // not a runner.
     const tokens = split(parts[1] as string).map((t) => rstrip(t, "/"));
     if (!isRunner(tokens)) continue;
     // The runner's own --out names the directory it writes. An absolute one must be this directory (a sibling run
@@ -269,6 +267,18 @@ export function main(argv: string[]): number {
 
   const runDir = a["run_dir"] as string;
   const started = monotonic();
+  /** What is known of a run that has not finalized. */
+  const snapshot = (results: PyDict<JsonValue> | null, status: JsonValue, proc: string, event = lastLogEvent(runDir)): PyDict<JsonValue> => {
+    const runId = results === null ? null : get(results, "run_id");
+    return pyDict<JsonValue>({
+      run_id: truthy(runId) ? runId : osPath.basename(osPath.abspath(runDir)),
+      status: truthy(status) ? status : "running",
+      exit_code: null,
+      runner_process: proc,
+      last_event: event,
+      waited_s: waited(started),
+    });
+  };
   // #111: a runner launched with --not-before writes nothing until its time comes; waited on like a running one
   // as long as a runner naming it is alive. With none, it is the bad input it was.
   while (!startedRun(runDir)) {
@@ -288,19 +298,7 @@ export function main(argv: string[]): number {
       die(`bad input: ${runDir}: no results.json or manifest.yaml; ` + "this is not a run directory evalup run-cases has started");
     }
     if (monotonic() - started >= timeoutS) {
-      printStdout(
-        dumps(
-          pyDict<JsonValue>({
-            run_id: osPath.basename(osPath.abspath(runDir)),
-            status: "not_started",
-            exit_code: null,
-            runner_process: proc,
-            last_event: null,
-            waited_s: waited(started),
-          }),
-          { ensureAscii: false },
-        ),
-      );
+      printStdout(dumps(snapshot(null, "not_started", proc, null), { ensureAscii: false }));
       return STILL_RUNNING;
     }
     sleep(Math.min(intervalS, Math.max(0.0, timeoutS - (monotonic() - started))));
@@ -327,15 +325,7 @@ export function main(argv: string[]): number {
       status = statusOf(results);
       if (status !== null && status !== "running") continue;
       const [command, notBefore, plan] = resumeOf(runDir);
-      const runIdRaw = get(results ?? new PyDict<JsonValue>(), "run_id");
-      const out = pyDict<JsonValue>({
-        run_id: truthy(runIdRaw) ? runIdRaw : osPath.basename(osPath.abspath(runDir)),
-        status: truthy(status) ? status : "running",
-        exit_code: null,
-        runner_process: "gone",
-        last_event: lastLogEvent(runDir),
-        waited_s: waited(started),
-      });
+      const out = snapshot(results, status, proc);
       // A new run owes the limiter the same wait as a resume, so not_before is printed either way.
       const why = cannotResumeDir(runDir);
       if (why === null) out.set("resume", command);
@@ -349,20 +339,7 @@ export function main(argv: string[]): number {
       return RUNNER_GONE;
     }
     if (monotonic() - started >= timeoutS) {
-      const runIdRaw = get(results ?? new PyDict<JsonValue>(), "run_id");
-      printStdout(
-        dumps(
-          pyDict<JsonValue>({
-            run_id: truthy(runIdRaw) ? runIdRaw : osPath.basename(osPath.abspath(runDir)),
-            status: truthy(status) ? status : "running",
-            exit_code: null,
-            runner_process: proc,
-            last_event: lastLogEvent(runDir),
-            waited_s: waited(started),
-          }),
-          { ensureAscii: false },
-        ),
-      );
+      printStdout(dumps(snapshot(results, status, proc), { ensureAscii: false }));
       return STILL_RUNNING;
     }
     sleep(Math.min(intervalS, Math.max(0.0, timeoutS - (monotonic() - started))));

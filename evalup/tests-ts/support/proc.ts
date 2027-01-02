@@ -1,4 +1,4 @@
-// What tests/_cli.py and `subprocess` gave the Python tests (stage 6, docs/stage-6-plan.md §2, 0.3).
+// Child processes for the tests, as Python's `subprocess` gives them.
 //
 // `run` is ASYNC on purpose. An in-process fake app (support/http.ts) cannot answer while this process sits in
 // Bun.spawnSync (measured: the request times out), so every test with a fake app starts its CLI through `run` or
@@ -330,7 +330,7 @@ export async function reapAll(): Promise<void> {
 
 /** Clean-up actions run after each test, last added first: what `self.addCleanup` gave a Python test. Call once
  * inside a `describe` (or at a file's top level); it registers the `afterEach`. Every clean-up runs even when one
- * throws; the first error is rethrown at the end. Children `start` made are reaped afterwards (plan §5, R8). */
+ * throws; the first error is rethrown at the end. Children `start` made are reaped afterwards. */
 export function useCleanups(): { add: (fn: () => unknown) => void } {
   let fns: (() => unknown)[] = [];
   afterEach(async () => {

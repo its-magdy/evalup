@@ -1,8 +1,7 @@
-// tests/test_score_cost.py, ported (stage 6): scripts/score_cost.ts, cost + latency (REVIEW SS4.3), driven as a real
-// subprocess because argv + stdout JSON + exit code is its contract. The three statistics, imported and checked
-// against arithmetic that can be done by hand or against a brute-force enumeration, are score_cost.test.ts
-// (TestExactStatistics); that file also runs main() in-process and spawns CPython synchronously, so the tests here,
-// which start a FakeApp, live apart from it (support/no-spawnsync.test.ts).
+// scripts/score_cost.ts, cost + latency (REVIEW SS4.3), driven as a real subprocess because argv + stdout JSON + exit
+// code is its contract. The three statistics, imported and checked against arithmetic that can be done by hand or
+// against a brute-force enumeration, are score_cost.test.ts (TestExactStatistics); that file also runs main()
+// in-process.
 //
 // Five groups carry the weight:
 //   TestExactStatistics -- SS4.3 asks for a BOOTSTRAP and this suite refuses one (score_cost.test.ts).

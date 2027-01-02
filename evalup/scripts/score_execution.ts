@@ -1,6 +1,4 @@
-// Deterministic execution-accuracy scorer for data-Q&A agents: a 1:1 port of score_execution.py
-// (docs/ts-port-handoff.md, stage 2b). The Python module's docstring is the documentation (and its --help text);
-// each function here names its Python twin.
+// Deterministic execution-accuracy scorer for data-Q&A agents.
 //
 // Where the port differs in form, not in result:
 //   - as_number's float is a JavaScript number (a Python float is an IEEE double); it is never output, only
@@ -12,6 +10,7 @@
 //     tests-ts/match_values.test.ts.
 //   - bag_match's explicit stack keeps each frame's iterator as a position in adj[i], consumed as Python's
 //     iterator is.
+import { counterEq } from "./trajectory_match.ts";
 import { ArgumentParser } from "./_argparse.ts";
 import {
   isMain,
@@ -360,12 +359,6 @@ function canonicalBag(rows: readonly PyDict<JsonValue>[], columns: readonly stri
   return bag;
 }
 
-function bagsEqual(a: Map<string, number>, b: Map<string, number>): boolean {
-  if (a.size !== b.size) return false;
-  for (const [k, n] of a) if (b.get(k) !== n) return false;
-  return true;
-}
-
 /** bag_match: multiset equality, every expected row paired with a DISTINCT actual row (Kuhn's augmenting path,
  * iterative). */
 function bagMatch(
@@ -377,7 +370,7 @@ function bagMatch(
   if (expected.length !== actual.length) return false;
   const n = expected.length;
   // Fast path: the two bags are already equal cell-for-cell.
-  if (bagsEqual(canonicalBag(expected, columns), canonicalBag(actual, columns))) return true;
+  if (counterEq(canonicalBag(expected, columns), canonicalBag(actual, columns))) return true;
   const adj: number[][] = [];
   for (let i = 0; i < n; i++) {
     const row: number[] = [];

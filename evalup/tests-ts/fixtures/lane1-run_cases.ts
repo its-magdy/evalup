@@ -1,5 +1,4 @@
-// What tests/test_run_cases.py shared between its classes, for run_cases_b/c/d.test.ts (stage 6, lane 1): the
-// contract readers, ts_const, health_only and the file-tree helpers.
+// What run_cases_b/c/d.test.ts share: the contract readers, ts_const, health_only and the file-tree helpers.
 import { beforeEach } from "bun:test";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";

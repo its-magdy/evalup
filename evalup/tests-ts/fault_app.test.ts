@@ -1,5 +1,4 @@
-// Tests for examples/faultdesk/ (#33 phase 2b's bar (ii) fixture). Ported from tests/test_fault_app.py (stage 6,
-// lane 6); TestScenarios.test_converse_accepts_each_one was ported in-process at stage 4-A, on scripts/converse.ts.
+// Tests for examples/faultdesk/ (#33 phase 2b's bar (ii) fixture).
 //
 // faultdesk is evidence infrastructure, not a scorer: a rule-based chat app with planted faults, a catalogue
 // (faults.json) and simulated-user scenarios. What is pinned here is that the fixture means what the catalogue says:
@@ -12,8 +11,7 @@
 // - a conversation through `converse` (real HTTP, client-sent history) is labelled by `truth`, and `score` computes
 //   bar (ii) as written.
 //
-// faultdesk was Python until 2026-12-20 (docs/stage-6-plan.md §4.2 kept it so; it is now faultdesk.ts, diffed against
-// the Python before the Python went). `fd.respond` and the module constants are the module's own, in-process
+// faultdesk was Python until 2026-12-20. `fd.respond` and the module constants are the module's own, in-process
 // (fixtures/lane6-faultdesk.ts); `fd.FaultdeskApp` is its `serve` CLI, and the CLI tests start it with Bun. Each test
 // makes its respond calls first, then asserts in the Python's order.
 import { beforeAll, beforeEach, describe, expect, test } from "bun:test";

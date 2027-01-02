@@ -1,12 +1,10 @@
-// Tool-loop and redundancy detector for evalup: a 1:1 port of detect_loops.py (docs/ts-port-handoff.md, stage 2b).
-// The Python module's docstring is the documentation (and its --help text); each function here names its Python
-// twin.
+// Tool-loop and redundancy detector for evalup.
 //
 // Where the port differs in form, not in result:
 //   - Counter((name, hash)) is a Map keyed by the 12-hex-digit hash and the name, kept in first-seen order as
 //     Python's Counter is; load_trajectory guarantees every name is a string.
 //
-// Where it differs in result, since #308 (no Python twin):
+// Where it differs in result, since #308:
 //   - A call whose arguments the trace does not carry (`args` absent or null, or normalize-trace's
 //     `{"_unparsed": true}`) has UNKNOWN arguments: it joins no group of identical calls and adds no distinct
 //     argument set, and `args_unknown` counts such calls. `{}` is carried and empty: a call with no arguments.

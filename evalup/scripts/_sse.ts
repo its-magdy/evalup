@@ -1,5 +1,4 @@
-// Server-sent event (SSE) answers, decoded into a JSON-shaped body: a 1:1 port of _sse.py (docs/ts-port-handoff.md,
-// stage 3). The Python module's docstring is the documentation; each function here names its Python twin.
+// Server-sent event (SSE) answers, decoded into a JSON-shaped body.
 //
 // Where the port differs in form, not in result:
 //   - The stream's values are any JSON: a messageId or toolCallId is a dict key in Python, so the maps keyed by one

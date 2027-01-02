@@ -1,5 +1,3 @@
-// Ported from tests/test_strict_json.py (stage 6, lane 2).
-//
 // Inputs json.loads handles in ways a JSONDecodeError handler never sees.
 //
 // All three came out of the 2026-09 audit, and all three are closed in ONE place (`_common.loads_strict`), so they

@@ -1,4 +1,4 @@
-"""Shared pieces of the stage-0b golden generators (docs/ts-port-handoff.md).
+"""Shared pieces of the golden generators.
 
 Each gen_*.py writes one gzip JSON-lines file under tests-ts/golden/: a header
 line naming the generator, the seed and the exact CPython that produced it,

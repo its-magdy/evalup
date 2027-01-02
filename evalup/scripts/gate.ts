@@ -1,14 +1,11 @@
-// Read a finished run and say, in an exit code, whether it may merge: a 1:1 port of gate.py
-// (docs/ts-port-handoff.md, stage 2b-C). The Python module's docstring is the documentation (and its --help text);
-// each function here names its Python twin.
+// Read a finished run and say, in an exit code, whether it may merge.
 //
 // Where the port differs in form, not in result:
 //   - A count is an int of any size (_pyjson gives a bigint past 2^53 - 1), and Python's bool is an int: the
 //     arithmetic on counts goes through intOf/intAdd/intSub, which follow Python's.
 //   - `map(str, x)` over a value that is not a list iterates it as Python would (a str by code point, a dict by
 //     key) and raises Python's TypeError for one that is not iterable, through pyIter.
-//   - run_cases --verify is started with _common.scriptArgv(<scripts>/run_cases.ts) (stage 3). Messages keep the
-//     run_cases.py wording.
+//   - run_cases --verify is started with _common.scriptArgv(<scripts>/run_cases.ts).
 import { readFileSync, readdirSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
@@ -39,7 +36,6 @@ import {
 import {
   type JsonValue,
   PyDict,
-  PyTypeError,
   PyValueError,
   compareCodePoints,
   dumps,
@@ -49,8 +45,9 @@ import {
   isInt,
   isNumber,
   items,
-  keys,
   loads,
+  normInt,
+  pyIter,
   pyEq,
   pyLess,
   pyTypeName,
@@ -75,35 +72,22 @@ function intOf(x: unknown): Int {
   return x as Int;
 }
 
-/** A bigint back to a number when it fits, as _pyjson's value model has it. */
-function norm(x: bigint): Int {
-  return x >= BigInt(Number.MIN_SAFE_INTEGER) && x <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(x) : x;
-}
-
 /** a + b over Python ints. */
 function intAdd(a: unknown, b: unknown): Int {
   const x = intOf(a);
   const y = intOf(b);
-  if (typeof x === "bigint" || typeof y === "bigint") return norm(BigInt(x) + BigInt(y));
+  if (typeof x === "bigint" || typeof y === "bigint") return normInt(BigInt(x) + BigInt(y));
   const s = x + y;
-  return Number.isSafeInteger(s) ? s : norm(BigInt(x) + BigInt(y));
+  return Number.isSafeInteger(s) ? s : normInt(BigInt(x) + BigInt(y));
 }
 
 /** a - b over Python ints. */
 function intSub(a: unknown, b: unknown): Int {
   const x = intOf(a);
   const y = intOf(b);
-  if (typeof x === "bigint" || typeof y === "bigint") return norm(BigInt(x) - BigInt(y));
+  if (typeof x === "bigint" || typeof y === "bigint") return normInt(BigInt(x) - BigInt(y));
   const s = x - y;
-  return Number.isSafeInteger(s) ? s : norm(BigInt(x) - BigInt(y));
-}
-
-/** iter(x) for a parsed JSON value: a list's items, a str's code points, a dict's keys; else Python's TypeError. */
-function pyIter(x: unknown): unknown[] {
-  if (Array.isArray(x)) return x;
-  if (typeof x === "string") return cpArray(x);
-  if (isDict(x)) return keys(x as PyDict);
-  throw new PyTypeError(`'${pyTypeName(x)}' object is not iterable`);
+  return Number.isSafeInteger(s) ? s : normInt(BigInt(x) - BigInt(y));
 }
 
 /** x in (0, None): Python's `in` compares with ==, so False and 0.0 are 0 too. */
@@ -412,15 +396,8 @@ function errorText(response: JsonValue): string {
  * null, an old run without the key, or no readable manifest. Only false lets an infra case's error text reach stdout
  * (a CI log). */
 export function piiRecorded(runDir: string): boolean | null {
-  const path = osPath.join(runDir, "manifest.yaml");
-  if (!osPath.isfile(path)) return null;
-  try {
-    const manifest = loads(decodeTextFile(readFileSync(path)));
-    const value = isDict(manifest) ? get(manifest, "data_may_contain_pii") : null;
-    return value === false || value === true ? value : null;
-  } catch {
-    return null;
-  }
+  const value = get(runManifest(runDir) ?? new PyDict(), "data_may_contain_pii");
+  return typeof value === "boolean" ? value : null;
 }
 
 /** The runner-authored head of a response.json `error`: what follows it may be the app's. */
@@ -454,20 +431,14 @@ export const PII_HINT = "set data.may_contain_pii: false in adapter.yaml to see 
  * runner's own words, with no app text in them (of a declared charset, only _reply.charsetToken's characters); any
  * other layer's reason may quote the app and is left out. */
 function unreadTrace(runDir: string, row: PyDict): string | null {
-  const path = osPath.join(runDir, "cases", get(row, "case_id") as string, "verdict.json");
-  if (!pyEq(get(row, "verdict"), "infra_incomplete") || !osPath.isfile(path)) return null;
-  try {
-    const verdict = loads(decodeTextFile(readFileSync(path)));
-    const layers = isDict(verdict) ? get(verdict, "layers") : null;
-    for (const layer of isDict(layers) ? layers.values() : []) {
-      const reason = isDict(layer) ? get(layer, "reason") : null;
-      if (typeof reason === "string" && (reason.startsWith("evalup normalize-trace reports status ") ||
-        reason.startsWith(`${UNDECODED}: `))) return reason;
-    }
-  } catch {
-    // An unreadable verdict.json is --verify's to report.
+  if (!pyEq(get(row, "verdict"), "infra_incomplete")) return null;
+  const layers = get(caseVerdict(runDir, get(row, "case_id") as string) ?? new PyDict(), "layers");
+  for (const layer of isDict(layers) ? layers.values() : []) {
+    const reason = isDict(layer) ? get(layer, "reason") : null;
+    if (typeof reason === "string" && (reason.startsWith("evalup normalize-trace reports status ") ||
+      reason.startsWith(`${UNDECODED}: `))) return reason;
   }
-  return null;
+  return null; // an unreadable verdict.json is --verify's to report
 }
 
 /** infra_excerpts: "<case id> -- <what its response.json says>" for the first few infra cases, display only (the
@@ -714,22 +685,18 @@ interface CaseChanges {
   unhashed: string[];
 }
 
-/** The cases of this run that are not compared with a baseline of another `dataset_version`, as "<case id> (<verdict>;
- * <why>)" (#372). A passing one first: it may have been weakened, and nothing else names it. */
-function notComparedCases(results: PyDict, across: Across): string[] {
-  const rows = namedRows(results).filter((row) => across.notCompared.has(get(row, "case_id") as string));
+/** The rows, a passing one first: it may have been weakened, and nothing else names it. */
+function passingFirst(rows: PyDict[]): PyDict[] {
   const passing = (row: PyDict): boolean => get(row, "verdict") === PASS;
-  return [...rows.filter(passing), ...rows.filter((r) => !passing(r))].map((row) => asData(
-    `${get(row, "case_id") as string} (${pyStr(get(row, "verdict"))}${truthy(get(row, "gating")) ? "" : ", not gating"}; ` +
-      `${across.notCompared.get(get(row, "case_id") as string)})`));
+  return [...rows.filter(passing), ...rows.filter((r) => !passing(r))];
 }
 
-/** The unchanged cases that no baseline run has a pass or fail for, as "<case id> (<verdict>)", a passing one first. */
-function unscoredThereCases(results: PyDict, across: Across): string[] {
-  const rows = namedRows(results).filter((row) => across.unscoredThere.has(get(row, "case_id") as string));
-  const passing = (row: PyDict): boolean => get(row, "verdict") === PASS;
-  return [...rows.filter(passing), ...rows.filter((r) => !passing(r))].map((row) =>
-    asData(`${get(row, "case_id") as string} (${pyStr(get(row, "verdict"))}${truthy(get(row, "gating")) ? "" : ", not gating"})`));
+/** This run's cases that `has` takes, as "<case id> (<verdict><why>)" (#372). */
+function listedCases(results: PyDict, has: (id: string) => boolean, why: (id: string) => string = () => ""): string[] {
+  return passingFirst(namedRows(results).filter((row) => has(get(row, "case_id") as string))).map((row) => {
+    const id = get(row, "case_id") as string;
+    return asData(`${id} (${pyStr(get(row, "verdict"))}${truthy(get(row, "gating")) ? "" : ", not gating"}${why(id)})`);
+  });
 }
 
 /** The cases of this run that are not the baseline's, though both runs carry one `dataset_version` (#303). Listed, never
@@ -740,10 +707,7 @@ function caseChanges(results: PyDict, baseline: Baseline): CaseChanges {
   const out: CaseChanges = { changed: [], maybe: [], added: [], unchecked: [], unhashed: [] };
   const mine = caseHashes(baseline.run_dir, results);
   const unhashed = new Set<string>();
-  const rows = namedRows(results);
-  // Passing first: a long list is cut in the text, and a weakened case that passes is the one nothing else names.
-  const passing = (row: PyDict): boolean => get(row, "verdict") === PASS;
-  for (const row of [...rows.filter(passing), ...rows.filter((r) => !passing(r))]) {
+  for (const row of passingFirst(namedRows(results))) {
     const id = get(row, "case_id") as string;
     const now = mine.get(id) as CaseHashes;
     let [found, changed, maybe, unchecked] = [false, false, false, false];
@@ -1013,15 +977,9 @@ function envRefsOf(manifest: PyDict): string[] {
 
 /** A run's manifest.yaml, or exit 2: a re-run is compared with the gated run field by field. */
 function manifestOf(runDir: string, flag: string, refuse: (message: string) => never = die): PyDict {
-  const path = osPath.join(runDir, "manifest.yaml");
-  let doc: JsonValue = null;
-  try {
-    doc = loads(decodeTextFile(readFileSync(path)));
-  } catch {
-    doc = null;
-  }
-  if (!isDict(doc)) {
-    refuse(`bad input: ${flag}: ${path} is not a readable manifest, so nothing says the re-run was made the way the ` +
+  const doc = runManifest(runDir);
+  if (doc === null) {
+    refuse(`bad input: ${flag}: ${osPath.join(runDir, "manifest.yaml")} is not a readable manifest, so nothing says the re-run was made the way the ` +
       "gated run was");
   }
   return doc;
@@ -1354,9 +1312,9 @@ function acrossFacts(results: PyDict, baseline: Baseline, across: Across, failur
       ...(apart === null ? [] : [["compared", apart.compared], ["not_compared", apart.left.size]] as [string, unknown][]),
     ]))],
     ["compared", compared.length],
-    ["not_compared", notComparedCases(results, across)],
+    ["not_compared", listedCases(results, (id) => across.notCompared.has(id), (id) => `; ${across.notCompared.get(id)}`)],
     ["not_compared_failures", failures],
-    ["no_verdict_in_baseline", unscoredThereCases(results, across)],
+    ["no_verdict_in_baseline", listedCases(results, (id) => across.unscoredThere.has(id))],
     ["rules_or_rubric", compared.filter((row) => layersOfRow(row).some((name) => ["rules", "judged"].includes(layerBase(name)))).length],
   ]);
 }
@@ -1396,43 +1354,19 @@ function baselineReasons(results: PyDict, gating: Int, baseline: Baseline, settl
   const { lost, excused, trials: lostTrials } = lostVerdicts(results, baseline);
   counts.push(...lostTrials);
   const reasons: string[] = [];
-  if (c("reliable").length > 0) {
+  for (const [name, what] of [
+    ["reliable", "regression(s): passed every baseline trial, fail now"],
+    ["unknown", "gating failure(s) with no pass/fail verdict in the baseline (new, or never scored there -- not known to be " +
+      "flaky, so they gate)"],
+    ["new_layer", "gating failure(s) on a layer the case never failed in the baseline (flaky or failing there on other " +
+      "layers only)"],
+    ["flaky_worse", "gating failure(s) on a case flaky in the baseline that fails more of its trials now than chance " +
+      "explains (one-sided Fisher exact test on the two runs' trial counts, p < 0.05)"],
+    ["changed", "gating failure(s) on a case that is not the baseline's any more, so nothing there excuses them"],
+  ] as const) {
+    if (c(name).length === 0) continue;
     if (settled !== null) settled.owned += 1;
-    reasons.push(
-      `${c("reliable").length} regression(s): passed every baseline trial, fail ` +
-        `now: ${capped(c("reliable")).join("; ")}`,
-    );
-  }
-  if (c("unknown").length > 0) {
-    if (settled !== null) settled.owned += 1;
-    reasons.push(
-      `${c("unknown").length} gating failure(s) with no pass/fail verdict in the baseline ` +
-        "(new, or never scored there -- not known to be flaky, so they " +
-        `gate): ${capped(c("unknown")).join("; ")}`,
-    );
-  }
-  if (c("new_layer").length > 0) {
-    if (settled !== null) settled.owned += 1;
-    reasons.push(
-      `${c("new_layer").length} gating failure(s) on a layer the case never failed in the ` +
-        "baseline (flaky or failing there on other layers only): " +
-        `${capped(c("new_layer")).join("; ")}`,
-    );
-  }
-  if (c("flaky_worse").length > 0) {
-    if (settled !== null) settled.owned += 1;
-    reasons.push(
-      `${c("flaky_worse").length} gating failure(s) on a case flaky in the baseline that fails more of its trials now ` +
-        "than chance explains (one-sided Fisher exact test on the two runs' trial counts, p < 0.05): " +
-        capped(c("flaky_worse")).join("; "),
-    );
-  }
-  if (c("changed").length > 0) {
-    if (settled !== null) settled.owned += 1;
-    reasons.push(
-      `${c("changed").length} gating failure(s) on a case that is not the baseline's any more, so nothing there excuses ` +
-        `them: ${capped(c("changed")).join("; ")}`,
-    );
+    reasons.push(`${c(name).length} ${what}: ${capped(c(name)).join("; ")}`);
   }
   if (baseline.across !== null && !namedRows(results).some((row) => truthy(get(row, "gating")) &&
     [PASS, FAIL].includes(get(row, "verdict") as string) && (baseline.trials.get(get(row, "case_id") as string) ?? []).length > 0)) {

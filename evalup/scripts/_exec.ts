@@ -1,5 +1,4 @@
-// `invocation.mode: exec` -- one process per app call: a 1:1 port of _exec.py (docs/ts-port-handoff.md, stage 3).
-// The Python module's docstring is the documentation; each function here names its Python twin.
+// `invocation.mode: exec` -- one process per app call.
 //
 // Where the port differs in form, not in result:
 //   - run() is async (Bun has no blocking pipe I/O): it returns a Promise of the same result, or rejects with the
@@ -45,6 +44,7 @@ import {
 } from "./_pyjson.ts";
 import { type PyFloat, type PyFloatValue, float, numStr, roundF, toNumber } from "./_pynum.ts";
 import { compile } from "./_pyre.ts";
+import { OS_ERROR_CLASS } from "./_flock.ts";
 import { UNDECODED, charsetRow, decodeReply, loadReply } from "./_reply.ts";
 import { cpLen, cpSlice, pyRepr, strip, utf8Decode, utf8Encode } from "./_pystr.ts";
 
@@ -566,25 +566,12 @@ function feedSink(sink: { write(d: Uint8Array): unknown; end(): unknown }, data:
 
 type Proc = Bun.Subprocess<number | "pipe", number | "pipe", number | "pipe">;
 
-// os.waitid: CPython 3.11 has it on Linux, not on macOS (nor Windows), where _wait_unreaped falls back to
-// Popen.wait. The two differ only for a NaN deadline, which only a caller of run() can pass: pre-flight refuses a
-// timeout_s that is not a finite number.
-const HAS_WAITID = process.platform === "linux";
-
 /** _wait_unreaped: wait for the child to exit until `deadline`; true when it exited. Bun reaps it (see the
  * header). */
 async function waitExit(proc: Proc, deadline: number): Promise<boolean> {
   const left = deadline - monotonic();
   if (proc.exitCode !== null || proc.signalCode !== null) return true;
-  if (!HAS_WAITID) {
-    // proc.wait(timeout=max(0.0, left)): max keeps 0.0 against a NaN, so a NaN deadline is one look, then False.
-    if (!(left > 0)) return false;
-    return within(proc.exited.then(() => true), left, false);
-  }
   if (left <= 0) return false;
-  // The waitid loop: `left <= 0` is False for a NaN and time.sleep(min(pause, left)) sleeps `pause`, so a NaN
-  // deadline waits for the command, however long it takes. No timer: setTimeout(NaN) would warn (TimeoutNaNWarning).
-  if (Number.isNaN(left)) return proc.exited.then(() => true);
   return within(proc.exited.then(() => true), left, false);
 }
 
@@ -716,17 +703,6 @@ function startChecks(argv: readonly string[], executable: string, cwd: string | 
   for (const [k, v] of envEntries) if (k.includes("\x00") || v.includes("\x00")) throw new PyValueError("embedded null byte");
 }
 
-// errno -> the OSError subclass Python raises for it.
-const OS_ERROR_CLASS: Record<string, string> = {
-  ENOENT: "FileNotFoundError",
-  EACCES: "PermissionError",
-  EPERM: "PermissionError",
-  ENOTDIR: "NotADirectoryError",
-  EISDIR: "IsADirectoryError",
-  EEXIST: "FileExistsError",
-  EINTR: "InterruptedError",
-  EAGAIN: "BlockingIOError",
-};
 // What exec(2) adds to the errors osErrorStr words.
 const EXEC_STRERROR: Record<string, string> = {
   ENOEXEC: "Exec format error",

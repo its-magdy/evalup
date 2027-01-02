@@ -1,5 +1,4 @@
-// A rubric file's rules, shared by validate_cases and judge_run: a 1:1 port of _rubric.py (docs/ts-port-handoff.md,
-// stage 1).
+// A rubric file's rules, shared by validate_cases and judge_run.
 //
 // A rubric is Markdown with YAML frontmatter (docs/rubric-format.md). This module never reads YAML: convert_suite
 // does, and hands the frontmatter over as JSON. What lives here is what a frontmatter MEANS -- the v1 run-time form

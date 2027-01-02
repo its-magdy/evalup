@@ -27,7 +27,6 @@ tests-ts/difflib.test.ts
 tests-ts/exact_binomials.test.ts
 tests-ts/example.test.ts
 tests-ts/exec.test.ts
-tests-ts/exec_nan.test.ts
 tests-ts/fault_app.test.ts
 tests-ts/find_state.test.ts
 tests-ts/gate_and_convert.test.ts
@@ -97,14 +96,12 @@ tests-ts/sim_run_b.test.ts
 tests-ts/sse.test.ts
 tests-ts/strict_json.test.ts
 tests-ts/support/assert.test.ts
-tests-ts/support/example.test.ts
 tests-ts/support/http.test.ts
 tests-ts/support/no-spawnsync.test.ts
 tests-ts/support/proc-sync.test.ts
 tests-ts/support/proc.test.ts
 tests-ts/support/py.test.ts
 tests-ts/support/runner.test.ts
-tests-ts/support/sse.test.ts
 tests-ts/trace_wait.test.ts
 tests-ts/trust.test.ts
 tests-ts/unknown_keys.test.ts

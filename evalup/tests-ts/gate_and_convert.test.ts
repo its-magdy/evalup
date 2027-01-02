@@ -1,7 +1,7 @@
-// gate, convert_suite and make_plan's tests, ported from the Python suite (stage 6): the steps that used to be the
-// model's. Both exist because of the same finding (2026-09 audit): a mechanical step left to prose. The CI gate was
-// a bash snippet needing jq and yq, so at the shell a red suite and a green one were both rc 0 with nothing printed;
-// and the YAML -> JSON conversion was the model re-typing the suite on every run.
+// gate, convert_suite and make_plan's tests: the steps that used to be the model's. Both exist because of the same
+// finding (2026-09 audit): a mechanical step left to prose. The CI gate was a bash snippet needing jq and yq, so at
+// the shell a red suite and a green one were both rc 0 with nothing printed; and the YAML -> JSON conversion was the
+// model re-typing the suite on every run.
 //
 // TestMakePlan's first two tests call scripts/make_plan.ts in-process; everything else starts the CLIs as
 // subprocesses.

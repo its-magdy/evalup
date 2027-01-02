@@ -1,4 +1,4 @@
-// tests/test_sim_run.py, ported (stage 6): #33 phase 2b, simulated transcripts at run time, judged, report-only.
+// #33 phase 2b, simulated transcripts at run time, judged, report-only.
 //
 // scripts/sim_run.ts and judge_run.ts's `--packets` pass, against a real quickstart run (the suite's HelpdeskApp)
 // and a real ag-ui stub app that ends one conversation on an approval interrupt. Each wall of

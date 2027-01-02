@@ -1,7 +1,7 @@
-// Python's random.Random for the twins that draw from a seeded stream (stage 3): the MT19937 generator CPython
-// uses, seeded from an int as random.seed(int) seeds it (init_by_array over the 32-bit words of abs(seed)), with
-// random(), getrandbits(k <= 32) and choice() as CPython 3.11 computes them -- so a twin draws the very numbers its
-// Python test drew, and its trials come out the same.
+// Python's random.Random for the twins that draw from a seeded stream: the MT19937 generator CPython uses, seeded
+// from an int as random.seed(int) seeds it (init_by_array over the 32-bit words of abs(seed)), with random(),
+// getrandbits(k <= 32) and choice() as CPython 3.11 computes them -- so a twin draws the very numbers its Python test
+// drew, and its trials come out the same.
 
 const N = 624;
 const M = 397;

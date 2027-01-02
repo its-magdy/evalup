@@ -1,6 +1,4 @@
 // Business rules scored by id (#26): rule_report, the validator's rule bindings, and a rubric criterion's `rule:`.
-// Ported from tests/test_business_rules.py (stage 6, lane 6); TestCriterionRule was ported in-process earlier, on
-// scripts/_rubric.ts.
 //
 // The quickstart tests run the real example, so what they prove is end to end: a planted rule violation fails with
 // the rule id and its source, and the report moves no decision. The rest build a run directory by hand -- the files
@@ -140,7 +138,6 @@ describe("TestPlantedViolation", () => {
     const plain = rules.get("plain-text");
     assertEqual(at(plain, "verdict"), "fail");
     assertEqual(at(plain, "status"), "confirmed");
-    // The fragment moved with the app (stage 6, lane 6): tests/test_example.py:82 -> tests-ts/support/helpdesk.ts:7.
     assertEqual(at(plain, "source"), "tests-ts/support/helpdesk.ts:7");
     assertEqual(at(plain, "scripted", "fail"), 6);
     assertEqual((at(plain, "gating_failures") as unknown[]).length, 6);
@@ -1228,7 +1225,7 @@ describe("TestTheJudgeNeverSeesTheRule", () => {
   });
 });
 
-// In-process, on scripts/_rubric.ts (ported before stage 6).
+// In-process, on scripts/_rubric.ts.
 describe("TestCriterionRule", () => {
   // copy.deepcopy(converted()["rubrics"][0]["frontmatter"]): a fresh parse is a deep copy.
   const front = (): PyDict => at(converted(), "rubrics", 0, "frontmatter") as PyDict;

@@ -1,6 +1,4 @@
-// Execution engine for evalup: run one resolved plan against the app. A 1:1 port of run_cases.py
-// (docs/ts-port-handoff.md, stage 3). The Python module's docstring is the documentation (and docs/runner-contract.md
-// the spec); each function here names its Python twin.
+// Execution engine for evalup: run one resolved plan against the app. docs/runner-contract.md is the spec.
 //
 // Where the port differs in form, not in result:
 //   - Bun has no blocking network or pipe I/O, so every function that reaches the app, a scorer, a trace store or a
@@ -25,13 +23,11 @@ import {
   readdirSync,
   renameSync,
   rmSync,
-  fstatSync,
   statSync,
   truncateSync,
   writeSync,
 } from "node:fs";
 import { constants as osConstants } from "node:os";
-import { isatty } from "node:tty";
 
 import { REQUEST_PLACEHOLDERS, adapterProblems, isSerial, placeholderProblem } from "./_adapter.ts";
 import { ArgumentParser } from "./_argparse.ts";
@@ -90,7 +86,7 @@ import {
   printStderr,
   writeStderr,
   writeStderrQuiet,
-  writeStdoutRaw,
+  printStdout,
 } from "./_common.ts";
 import { CookieJar } from "./_cookiejar.ts";
 import * as _exec from "./_exec.ts";
@@ -143,6 +139,7 @@ import {
   items,
   keys,
   loads,
+  normInt,
   pyEq,
   pyLess,
   pySorted,
@@ -246,12 +243,12 @@ function emptyDict(): Dict {
 }
 
 /** `x or {}` where x is a parsed value. */
-function orDict(x: unknown): unknown {
+export function orDict(x: unknown): unknown {
   return truthy(x) ? x : emptyDict();
 }
 
 /** `for x in value` over a parsed value: a list's items, a dict's keys, a str's characters. */
-function pyIter(value: unknown): unknown[] {
+export function pyIter(value: unknown): unknown[] {
   if (Array.isArray(value)) return value as unknown[];
   if (value instanceof PyTuple) return [...value.items];
   if (isDict(value)) return keys(value as PyDict<unknown, PyKey>);
@@ -592,7 +589,7 @@ export function validatePlan(plan: unknown, outDir: string, resume = false): Dic
   return p;
 }
 
-/** unknown_keys (#295, no Python twin): [how many case and adapter keys nothing reads, the first one's name, its
+/** unknown_keys (#295): [how many case and adapter keys nothing reads, the first one's name, its
  * nearest known key, whether its case is sealed]. Such a key drops the check or setting it meant, so a wrong answer could pass for whoever never
  * ran validate_cases. --probe and converse do not ask for this check: they give no verdict. */
 function unknownPlanKeys(plan: Dict): [count: number, name: string, nearest: string | null, sealed: boolean] {
@@ -682,7 +679,7 @@ export function validateCasesBlock(plan: Dict): void {
       badInput(`cases[${index}] has a split that is not a list of ${SPLITS.join(", ")}: it may have been meant as a ` +
         "holdout or canary case, so nothing is run -- fix the split and convert again (evalup validate-cases names it)");
     }
-    // No Python twin (stage 5-C): a check the Python scored must not read "invalid regex" here. The entry itself
+    // A check the Python scored must not read "invalid regex" here. The entry itself
     // is not printed: it may be a sealed case's.
     const refused = refusedRegexEntries(case_);
     if (refused.length > 0) {
@@ -700,7 +697,7 @@ export function validateCasesBlock(plan: Dict): void {
   }
 }
 
-/** Refuse case ids that differ only by letter case (#327, no Python twin): where letter case is ignored, both name one
+/** Refuse case ids that differ only by letter case (#327): where letter case is ignored, both name one
  * cases/<id>/, so one case overwrites the other. A sealed id is not printed, nor its twin, which is the same id. */
 function refuseCaseTwins(plan: Dict): void {
   const cases = plan.get("cases") as Dict[];
@@ -791,7 +788,7 @@ export function validateAdapterBlock(plan: Dict, refuseKeys = false): void {
 
   validateRateLimit(get(invocation, "rate_limit"));
 
-  // No Python twin (stage 5-C): result_pattern using a construct CPython compiles and the engine refuses would
+  // A result_pattern using a construct CPython compiles and the engine refuses would
   // leave every case's result unread where the Python read it.
   const resultPattern = get(invocation, "result_pattern");
   if (isStr(resultPattern)) {
@@ -910,15 +907,7 @@ export class RateBudget {
   clock: Clock;
   sleep: Sleep;
 
-  /** The spec's values as parsed, for floor_s's int arithmetic. */
-  private readonly minIntervalRaw: unknown;
-  private readonly windowRaw: unknown;
-  private readonly requestsRaw: unknown;
-
   constructor(spec: Dict, clock: Clock = monotonic, sleep: Sleep = pySleep) {
-    this.minIntervalRaw = or(get(spec, "min_interval_s"), 0);
-    this.windowRaw = or(get(spec, "window_s"), 0);
-    this.requestsRaw = get(spec, "requests");
     this.minInterval = toNum(or(get(spec, "min_interval_s"), 0));
     const requests = get(spec, "requests");
     this.requests = requests === null ? null : Number(requests);
@@ -955,62 +944,15 @@ export class RateBudget {
     }
   }
 
-  /** floor_s: the least time `calls` back-to-back calls span under this budget (#48), in Python's int and float
-   * arithmetic (an int stays exact until it meets a float; float() of an int past the float range is OverflowError). */
+  /** floor_s: the least time `calls` back-to-back calls span under this budget (#48). */
   floorS(calls: number | bigint): PyFloatValue {
     if (calls < 2) return float(0);
-    const gaps: PyNum = { i: BigInt(calls) - 1n };
-    const mi = pyNum(this.minIntervalRaw);
-    let floor = pnMul(gaps, mi);
-    if (this.requests) {
-      const req = BigInt(this.requestsRaw as number | bigint);
-      const alt = pnAdd(pnMul({ i: gaps.i / req }, pyNum(this.windowRaw)), pnMul({ i: gaps.i % req }, mi));
-      if (pnGt(alt, floor)) floor = alt;
-    }
-    return float(pnFloat(floor));
+    const gaps = Number(calls) - 1;
+    const spaced = gaps * this.minInterval;
+    const { requests } = this;
+    return float(!requests ? spaced
+      : Math.max(spaced, Math.floor(gaps / requests) * this.window + (gaps % requests) * this.minInterval));
   }
-}
-
-/** A Python int (exact) or float, for arithmetic that must follow Python's. */
-type PyNum = { i: bigint } | { f: number };
-
-function pyNum(x: unknown): PyNum {
-  if (typeof x === "boolean") return { i: x ? 1n : 0n };
-  if (isInt(x)) return { i: BigInt(x) };
-  return { f: toNumber(x as number) };
-}
-
-/** float(x): OverflowError for an int past the float range, as Python's. */
-function pnFloat(x: PyNum): number {
-  if ("f" in x) return x.f;
-  const v = Number(x.i);
-  if (!Number.isFinite(v)) throw new PyOverflowError("int too large to convert to float");
-  return v;
-}
-
-function pnMul(a: PyNum, b: PyNum): PyNum {
-  return "i" in a && "i" in b ? { i: a.i * b.i } : { f: pnFloat(a) * pnFloat(b) };
-}
-
-function pnAdd(a: PyNum, b: PyNum): PyNum {
-  return "i" in a && "i" in b ? { i: a.i + b.i } : { f: pnFloat(a) + pnFloat(b) };
-}
-
-/** a > b, exact across int and float as Python compares them. */
-function pnGt(a: PyNum, b: PyNum): boolean {
-  if ("i" in a && "i" in b) return a.i > b.i;
-  if ("f" in a && "f" in b) return a.f > b.f;
-  const [i, f, sign] = "i" in a ? [a.i, (b as { f: number }).f, 1] : [(b as { i: bigint }).i, a.f, -1];
-  if (Number.isNaN(f)) return false;
-  let c: number;
-  if (f === Infinity) c = -1;
-  else if (f === -Infinity) c = 1;
-  else {
-    const t = Math.trunc(f);
-    const ti = BigInt(t);
-    c = i !== ti ? (i < ti ? -1 : 1) : f - t > 0 ? -1 : f - t < 0 ? 1 : 0;
-  }
-  return sign * c > 0;
 }
 
 /** A parsed int or float as a JS number (the budget's arithmetic is float arithmetic either way). */
@@ -1830,7 +1772,7 @@ let SIGINT_AT_ENTRY = false;
 /** From here a SIGINT is the runner's KeyboardInterrupt (Python's default_int_handler), unless ignored at start. Not
  * before the plan is read: `--plan -` reads stdin synchronously, which a listener could not cut short, and until
  * then nothing is written and nothing started -- Bun's default ends the process by SIGINT there, as Python's
- * KeyboardInterrupt did (its traceback aside, §4.11). */
+ * KeyboardInterrupt did (its traceback aside). */
 function sigintFromHere(): void {
   if (SIGINT_AT_ENTRY) listenForSigint();
 }
@@ -2015,10 +1957,21 @@ export function uniform4xx(verdicts: readonly Obj[]): Obj | null {
  * a tool that no span shows, or null for none. A holdout case is counted, never named. summary.partly_unread_tools
  * (#334) is the same over `tools_partly_unread`: tool spans evalup does not read beside execute_tool spans. */
 export function untracedTools(verdicts: readonly unknown[], flag = "tools_untraced"): Obj | null {
-  const found = verdicts.filter((v) => truthy(aget(orDict(aget(v, "trace")), flag)));
+  return flaggedCases(verdicts.filter((v) => truthy(aget(orDict(aget(v, "trace")), flag))));
+}
+
+/** {cases, case_ids} over `found`, or null for none. A holdout case is counted, never named. */
+function flaggedCases(found: readonly unknown[]): Obj | null {
   if (found.length === 0) return null;
   return new PyDict<unknown>([["cases", found.length],
     ["case_ids", sortedStrs(found.filter((v) => !truthy(aget(v, "holdout"))).map((v) => pyStr(aget(v, "case_id"))))]]);
+}
+
+/** Those cases in words: their ids, then how many sealed ones. */
+function flaggedNames(flagged: Obj): string {
+  const ids = flagged.get("case_ids") as string[];
+  const sealed = (flagged.get("cases") as number) - ids.length;
+  return [...ids, ...(sealed > 0 ? [`${sealed} holdout case(s)`] : [])].join(", ");
 }
 
 /** Does a verdict.json hold a `loops` row, on any repeat or turn, with findings that failed nothing (#308)? It reads
@@ -2039,10 +1992,7 @@ export function hasReportOnlyLoops(verdict: unknown): boolean {
 /** summary.loops_report_only (#308): {cases, case_ids} over the cases, canaries included, whose loop check found
  * something against a limit nobody set, or null for none. A holdout case is counted, never named. */
 export function loopsReportOnly(verdicts: readonly unknown[]): Obj | null {
-  const found = verdicts.filter((v) => hasReportOnlyLoops(v));
-  if (found.length === 0) return null;
-  return new PyDict<unknown>([["cases", found.length],
-    ["case_ids", sortedStrs(found.filter((v) => !truthy(aget(v, "holdout"))).map((v) => pyStr(aget(v, "case_id"))))]]);
+  return flaggedCases(verdicts.filter((v) => hasReportOnlyLoops(v)));
 }
 
 /** body_key: a comparable form of a response body, for repeated_5xx(). Never raises. */
@@ -5552,27 +5502,21 @@ export class Runner {
     }
     const untraced = untracedTools(this.verdicts);
     if (untraced !== null) {
-      const ids = untraced.get("case_ids") as string[];
-      const sealed = (untraced.get("cases") as number) - ids.length;
       writeStderr(`WARNING: ${pyStr(untraced.get("cases"))} case(s) have a trace in which the model asked for a tool but ` +
-        `no execute_tool span is found: ${[...ids, ...(sealed > 0 ? [`${sealed} holdout case(s)`] : [])].join(", ")}. A ` +
+        `no execute_tool span is found: ${flaggedNames(untraced)}. A ` +
         "tool call may be missing there, so a forbidden one would go unseen; a run paused for approval or a handoff to " +
         "another agent looks the same. No verdict was changed. If the app did run a tool, emit an execute_tool span per call\n");
     }
     const partly = untracedTools(this.verdicts, "tools_partly_unread");
     if (partly !== null) {
-      const ids = partly.get("case_ids") as string[];
-      const sealed = (partly.get("cases") as number) - ids.length;
       writeStderr(`WARNING: ${pyStr(partly.get("cases"))} case(s) have a trace with tool spans in a form evalup does not ` +
-        `read, beside execute_tool spans it does: ${[...ids, ...(sealed > 0 ? [`${sealed} holdout case(s)`] : [])].join(", ")}. ` +
+        `read, beside execute_tool spans it does: ${flaggedNames(partly)}. ` +
         "If they are not the same calls, a tool call is missing there, so a forbidden one would go unseen; an app that " +
         "exports each call in both forms looks the same. No verdict was changed. Each case's trajectory.json names the " +
         "attribute (checks.partly_unread_tools_note). Emit an execute_tool span per call\n");
     }
     const reported = loopsReportOnly(this.verdicts);
     if (reported !== null) {
-      const ids = reported.get("case_ids") as string[];
-      const sealed = (reported.get("cases") as number) - ids.length;
       // A set limit fails what it measures, so what is reported here was measured against the one not set.
       const scoring = sub(this.plan, "scoring");
       const [unset, toSet] = sub(scoring, "repeat_threshold") !== null
@@ -5584,7 +5528,7 @@ export class Runner {
           : ["No limit is set, so it measured at its own (3 identical calls, 6 distinct argument sets on one tool, " +
             "more than 15 calls)", "`loop_limits`"];
       writeStderr(`NOTE: the loop check found repeated or many tool calls in ${pyStr(reported.get("cases"))} case(s) and ` +
-        `failed none for it: ${[...ids, ...(sealed > 0 ? [`${sealed} holdout case(s)`] : [])].join(", ")}. ${unset}; ` +
+        `failed none for it: ${flaggedNames(reported)}. ${unset}; ` +
         `each case's \`loops\` row lists what it found under report_only. To fail on them, set ${toSet} in ` +
         "profile.yaml\n");
     }
@@ -6046,32 +5990,17 @@ export function checkResultsJson(results: unknown, cases: PyDict<JsonValue>, sea
     recounted.set("unsettled_traces",
       graded.filter((v) => truthy(aget(orDict(aget(v, "trace")), "unsettled"))).length);
   }
-  if (pyIn("untraced_tools", summary)) {
-    const flagged = items(cases).filter(([, v]) => truthy(aget(orDict(aget(v, "trace")), "tools_untraced")));
+  const traceFlag = (flag: string) => (v: unknown): boolean => truthy(aget(orDict(aget(v, "trace")), flag));
+  for (const [key, holds, what] of [["untraced_tools", traceFlag("tools_untraced"), "trace.tools_untraced"],
+    ["partly_unread_tools", traceFlag("tools_partly_unread"), "trace.tools_partly_unread"],
+    ["loops_report_only", hasReportOnlyLoops, "a `loops` row that lists report_only findings"]] as const) {
+    if (!pyIn(key, summary)) continue;
+    const flagged = items(cases).filter(([, v]) => holds(v));
     const ids = sortedStrs(flagged.filter(([, v]) => !truthy(aget(v, "holdout"))).map(([cid]) => cid));
     const want = flagged.length === 0 ? null : new PyDict<unknown>([["cases", flagged.length], ["case_ids", ids]]);
     // The summary's own ids are not quoted: one may be a sealed case's.
-    if (!pyEq(aget(summary, "untraced_tools"), want)) {
-      problems.push(`results.json (summary.untraced_tools is not what the case directories hold: ${flagged.length} ` +
-        "case(s) with trace.tools_untraced)");
-    }
-  }
-  if (pyIn("partly_unread_tools", summary)) {
-    const flagged = items(cases).filter(([, v]) => truthy(aget(orDict(aget(v, "trace")), "tools_partly_unread")));
-    const ids = sortedStrs(flagged.filter(([, v]) => !truthy(aget(v, "holdout"))).map(([cid]) => cid));
-    const want = flagged.length === 0 ? null : new PyDict<unknown>([["cases", flagged.length], ["case_ids", ids]]);
-    if (!pyEq(aget(summary, "partly_unread_tools"), want)) {
-      problems.push(`results.json (summary.partly_unread_tools is not what the case directories hold: ${flagged.length} ` +
-        "case(s) with trace.tools_partly_unread)");
-    }
-  }
-  if (pyIn("loops_report_only", summary)) {
-    const flagged = items(cases).filter(([, v]) => hasReportOnlyLoops(v));
-    const ids = sortedStrs(flagged.filter(([, v]) => !truthy(aget(v, "holdout"))).map(([cid]) => cid));
-    const want = flagged.length === 0 ? null : new PyDict<unknown>([["cases", flagged.length], ["case_ids", ids]]);
-    if (!pyEq(aget(summary, "loops_report_only"), want)) {
-      problems.push(`results.json (summary.loops_report_only is not what the case directories hold: ${flagged.length} ` +
-        "case(s) with a `loops` row that lists report_only findings)");
+    if (!pyEq(aget(summary, key), want)) {
+      problems.push(`results.json (summary.${key} is not what the case directories hold: ${flagged.length} case(s) with ${what})`);
     }
   }
   if (pyIn("multi_turn", summary)) recounted.set("multi_turn", multiTurnCounts(graded as Obj[]));
@@ -6128,19 +6057,9 @@ export function loadPlan(source: string): JsonValue {
   }
 }
 
-/** Python's exact int arithmetic: a number while it is safe, a bigint past 2^53 - 1. */
-function intNorm(x: bigint): number | bigint {
-  return x >= -9007199254740991n && x <= 9007199254740991n ? Number(x) : x;
-}
-
 /** a * b for Python ints. */
 function intMul(a: number | bigint, b: number | bigint): number | bigint {
-  return intNorm(BigInt(a) * BigInt(b));
-}
-
-/** a + b for Python ints. */
-function intAdd(a: number | bigint, b: number | bigint): number | bigint {
-  return intNorm(BigInt(a) + BigInt(b));
+  return normInt(BigInt(a) * BigInt(b));
 }
 
 /** dry_run_report: SS1, pre-flight and the resolved inputs, zero app calls, zero writes. */
@@ -6162,7 +6081,7 @@ export function dryRunReport(runner: Runner, planPath: string | null = null): Ob
     }
     planned.push([intMul(k, n), toNum(k) * (n * quietS + (n - 1) * Math.max(0.0, toNum(delayRaw) - quietS))]);
   }
-  const appCallsPlanned = planned.reduce<number | bigint>((s, [calls]) => intAdd(s, calls), 0);
+  const appCallsPlanned = planned.reduce<number | bigint>((s, [calls]) => normInt(BigInt(s) + BigInt(calls)), 0);
   const appCallsMax = intMul(appCallsPlanned, sub(runner.execution, "max_attempts") as number | bigint);
   const waits = planned.map(([, wait]) => wait);
   const report = new PyDict<unknown>([
@@ -6689,9 +6608,6 @@ export function baselinePairing(plan: Dict, path: string): Pairing | null {
 /** validate_baseline: SS5.6 (D3) and the k-match (D7), checked at plan validation. */
 export function validateBaseline(plan: Dict, path: string): string | null {
   if (!osPath.isfile(path)) badInput(`--baseline-verdicts ${path} is not a readable file`);
-  const scriptsDir = sub(sub(plan, "paths"), "scripts_dir") as string;
-  const stats = osPath.join(scriptsDir, "stats.ts");
-  if (!osPath.isfile(stats)) badInput(`--baseline-verdicts needs stats.ts, which is not in ${scriptsDir}`);
   const manifestPath = osPath.join(osPath.dirname(osPath.abspath(path)), "manifest.yaml");
   let manifest: JsonValue;
   try {
@@ -6746,7 +6662,7 @@ export async function verifyCommand(outDir: string): Promise<number> {
       `run directory ${outDir} is incomplete: ${missing.length} required artifact(s) missing or inconsistent`,
       new PyDict<unknown>([["verified", outDir], ["missing_artifacts", missing]]));
   }
-  await pyPrint(dumps(new PyDict<unknown>([["verified", outDir], ["status", "ok"], ["missing_artifacts", []]]),
+  printStdout(dumps(new PyDict<unknown>([["verified", outDir], ["status", "ok"], ["missing_artifacts", []]]),
     { indent: 2 }),
   );
   return EXIT_OK;
@@ -6785,7 +6701,7 @@ export async function run(plan: JsonValue, outDir: string, resume = false, dryRu
     }
     const start = earliestStart(runner, notBefore);
     if (start !== null) report.set("earliest_start", start);
-    await pyPrint(dumps(report, { indent: 2, ensureAscii: false }));
+    printStdout(dumps(report, { indent: 2, ensureAscii: false }));
     return EXIT_OK;
   }
   if (costFrom !== null) badInput("--cost-from is a --dry-run flag: it prices the estimate");
@@ -7141,7 +7057,7 @@ export async function probePrint(reportIn: Obj, adapter: Dict): Promise<void> {
     text = dumps(new PyDict<unknown>([["probe", true], ["ok", false],
       ["error", `internal error while printing the probe report (${(e as Error).name})`]]));
   }
-  await pyPrint(text);
+  printStdout(text);
 }
 
 /** probe_command: SS1.1. */
@@ -7473,7 +7389,7 @@ function rmtree(path: string): void {
   rmSync(path, { recursive: true });
 }
 
-/** The `.ts` twin of a `.py` script path: the scorer the plan names is started as its TypeScript port. */
+/** The `.ts` file of a `.py` name: the scorer as the verdict rows name it. */
 function tsTwin(path: string): string {
   return path.endsWith(".py") ? path.slice(0, -3) + ".ts" : path;
 }
@@ -7608,7 +7524,7 @@ export async function main(argv: string[]): Promise<number> {
         badInput(`--timeout must be > 0, got ${pyStr(timeout)}`);
       }
       sigintFromHere();
-      return await endProcess(await probeCommand(s("adapter") as string, s("message"), b("insecure_tls"), timeout));
+      return endProcess(await probeCommand(s("adapter") as string, s("message"), b("insecure_tls"), timeout));
     }
     if (s("adapter") || s("message") !== null || b("insecure_tls") || (a["timeout"] ?? null) !== null) {
       badInput("--adapter, --message, --insecure-tls and --timeout are --probe flags");
@@ -7620,25 +7536,25 @@ export async function main(argv: string[]): Promise<number> {
           "directory and no scoring flags");
       }
       sigintFromHere();
-      return await endProcess(await verifyCommand(s("verify") as string));
+      return endProcess(await verifyCommand(s("verify") as string));
     }
     if (!s("plan") || !s("out")) badInput("--plan and --out are both required (or --verify DIR)");
     const notBefore = s("not_before") !== null ? parseNotBefore(s("not_before") as string) : null;
     const plan = loadPlan(s("plan") as string);
     sigintFromHere();
-    return await endProcess(await run(plan, s("out") as string, b("resume"),
+    return endProcess(await run(plan, s("out") as string, b("resume"),
       b("dry_run"), s("baseline_verdicts"), notBefore, s("cost_from"), s("plan")));
   } catch (e) {
     if (e instanceof RunnerExit) {
       try {
-        await pyPrint(dumps(e.payload(), { indent: 2, ensureAscii: false }));
+        printStdout(dumps(e.payload(), { indent: 2, ensureAscii: false }));
       } catch (printed) {
         // The payload's write to a closed reader: BrokenPipeError raised while RunnerExit was handled, uncaught.
         if (!(printed instanceof BrokenPipeError)) throw printed;
-        return await endProcess(1, false, chainedTraceback(
+        return endProcess(1, false, chainedTraceback(
           `Traceback (most recent call last):\n  File "run_cases", in main\n${pyErrorText(e)}\n`, printed));
       }
-      return await endProcess(e.code);
+      return endProcess(e.code);
     }
     // Uncaught in Python's runner: stdout flushed, then the traceback (PyErr_Print), then the interpreter's shutdown
     // and the exit -- 1, or SIGINT re-raised for KeyboardInterrupt.
@@ -7650,127 +7566,22 @@ export async function main(argv: string[]): Promise<number> {
       writeStderr(traceback);
     } catch (printed) {
       if (!(printed instanceof PyOSError)) throw printed;
-      return await endProcess(1, false, chainedTraceback(traceback, printed));
+      return endProcess(1, false, chainedTraceback(traceback, printed));
     }
     try {
-      await pyPrint(dumps(new PyDict<unknown>([["error", `internal error: ${pyErrorText(e)}`]])));
+      printStdout(dumps(new PyDict<unknown>([["error", `internal error: ${pyErrorText(e)}`]])));
     } catch (printed) {
       if (!(printed instanceof BrokenPipeError)) throw printed;
-      return await endProcess(1, false, chainedTraceback(traceback, printed));
+      return endProcess(1, false, chainedTraceback(traceback, printed));
     }
     return endProcess(EXIT_INTERNAL);
   }
 }
 
-// -- Python's sys.stdout. On a pipe or a file: a TextIOWrapper whose encoded text waits until it reaches 8192 bytes
-// (its chunk size; a write that would take it past sends what waits first), then goes to a BufferedWriter of
-// st_blksize bytes (fstat(1): 16,384 on a macOS pipe, 4096 on Linux's; io.DEFAULT_BUFFER_SIZE when 1 or less), which
-// writes to fd 1 only when a write does not fit: what it holds, then the write itself at once if still bigger than
-// the buffer. What waits is written at the interpreter's end (endProcess). On a terminal it is line-buffered: a write
-// holding a newline goes out at once.
-
-type Chunk = [text: string, bytes: number];
-const TEXT_CHUNK = 8192;
-const STDOUT_TTY = isatty(1);
-const STDOUT_BUFFER = ((): number => {
-  try {
-    const size = fstatSync(1).blksize;
-    return size > 1 ? size : 8192;
-  } catch {
-    return 8192;
-  }
-})();
-let TEXT_PENDING: Chunk[] = [];
-let TEXT_BYTES = 0;
-let HELD: Chunk[] = [];
-let HELD_BYTES = 0;
-
-/** The raw write to fd 1: BrokenPipeError when its reader is gone. */
-function rawWrite(text: string): void {
-  try {
-    writeStdoutRaw(text);
-  } catch (e) {
-    if ((e as { code?: unknown }).code === "EPIPE") throw new BrokenPipeError("[Errno 32] Broken pipe", 32);
-    throw e;
-  }
-}
-
-/** BufferedWriter's flush: all it holds, in one write; kept when that write fails. */
-async function flushBuffer(): Promise<void> {
-  if (HELD.length === 0) return;
-  rawWrite(HELD.map((c) => c[0]).join(""));
-  HELD = [];
-  HELD_BYTES = 0;
-}
-
-/** BufferedWriter.write: held when it fits, else what is held goes first and then, if still bigger than the
- * buffer, the write itself. */
-async function bufferWrite(chunk: Chunk): Promise<void> {
-  if (HELD_BYTES + chunk[1] > STDOUT_BUFFER) {
-    await flushBuffer();
-    if (chunk[1] > STDOUT_BUFFER) {
-      rawWrite(chunk[0]);
-      return;
-    }
-  }
-  HELD.push(chunk);
-  HELD_BYTES += chunk[1];
-}
-
-/** TextIOWrapper's writeflush: what waits, as one write to the buffer -- cleared first, so a write that fails
- * loses it. */
-async function flushText(): Promise<void> {
-  if (TEXT_PENDING.length === 0) return;
-  const chunk: Chunk = [TEXT_PENDING.map((c) => c[0]).join(""), TEXT_BYTES];
-  TEXT_PENDING = [];
-  TEXT_BYTES = 0;
-  await bufferWrite(chunk);
-}
-
-/** TextIOWrapper.write(text): encoded at once (a lone surrogate is UnicodeEncodeError here, before anything
- * waits). */
-async function textWrite(text: string): Promise<void> {
-  const bytes = utf8Encode(text).length;
-  if (TEXT_BYTES + bytes > TEXT_CHUNK) await flushText();
-  TEXT_PENDING.push([text, bytes]);
-  TEXT_BYTES += bytes;
-  const lineOut = STDOUT_TTY && text.includes("\n");
-  if (TEXT_BYTES >= TEXT_CHUNK || lineOut) await flushText();
-  if (lineOut) await flushBuffer();
-}
-
-/** print(text): two writes, the text and then its newline. A write to a closed reader is BrokenPipeError here
- * when it reaches fd 1, as Python's. */
-export async function pyPrint(text: string): Promise<void> {
-  await textWrite(text);
-  await textWrite("\n");
-}
-
-/** sys.stdout.flush(): false on BrokenPipeError (what the buffer held is kept, as Python's). */
-async function flushStdout(): Promise<boolean> {
-  try {
-    await flushText();
-    await flushBuffer();
-    return true;
-  } catch (e) {
-    if (e instanceof BrokenPipeError) return false;
-    throw e;
-  }
-}
-
-/** The interpreter's end, as Python's runner went through it once its main script returned or raised: stdout
- * flushed (a failure ignored, as flush_io ignores it), then the traceback of an uncaught exception (`stderrAfter`),
- * then the exit: `code`, or SIGINT for an uncaught KeyboardInterrupt. Held stdout that still cannot be written (its
- * reader closed) is the finalization's "Exception ignored" and status 120. */
-export async function endProcess(code: number, interrupt = false, stderrAfter = ""): Promise<number> {
-  await flushStdout();
+/** The process's end: the traceback of an uncaught exception (`stderrAfter`), then `code`, or SIGINT for an uncaught
+ * KeyboardInterrupt. A stdout whose reader is gone makes the status 120 (_common.ts's finalizeStdio). */
+export function endProcess(code: number, interrupt = false, stderrAfter = ""): number {
   if (stderrAfter) writeStderrQuiet(stderrAfter);
-  if (!(await flushStdout())) {
-    writeStderrQuiet("Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n" +
-      "BrokenPipeError: [Errno 32] Broken pipe\n");
-    if (interrupt) dieBySigint();
-    return 120;
-  }
   if (interrupt) dieBySigint();
   return code;
 }

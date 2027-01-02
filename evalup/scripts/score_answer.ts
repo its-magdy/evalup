@@ -1,9 +1,7 @@
-// Deterministic answer-content scorer for evalup: a 1:1 port of score_answer.py (docs/ts-port-handoff.md, stage
-// 2b). The Python module's docstring is the documentation (and its --help text); each function here names its
-// Python twin.
+// Deterministic answer-content scorer for evalup.
 //
 // The regex sites, as in Python: FENCE_RE and FLAG_SUFFIX_RE are evalup's own, compiled once and matched unbounded;
-// a `/pattern/` entry is the user's, compiled and searched under runBounded in search_bounded, the one §3 site in
+// a `/pattern/` entry is the user's, compiled and searched under runBounded in search_bounded, the one such site in
 // this file. A pattern _pyre refuses (`\N{NAME}`; docs/python-differences.md) is a PyReError and reads "invalid
 // regex"; validate_cases reports such an entry (unsupported_regex) and the runner refuses its plan, so a scored run
 // never meets one.
@@ -203,7 +201,7 @@ function unsupportedKeywords(schema: PyDict<JsonValue>, acc: Set<string>): void 
   if (isDict(items)) unsupportedKeywords(items, acc);
 }
 
-// Said in the OUTPUT, not only in the docstring: the normalization is asymmetric on this path.
+// Said in the OUTPUT: the normalization is asymmetric on this path.
 const REGEX_NFC_NOTE =
   "the answer was NFC-normalized before matching; the pattern " +
   "was not (normalizing regex source could change what a " +
@@ -281,7 +279,7 @@ function scoredEntry(kind: string, entry: JsonValue, normalized: string, answer:
   });
 }
 
-/** One entry scored on one reply, as main scores it. No Python twin: validate_cases tries a business rule's
+/** One entry scored on one reply, as main scores it. validate_cases tries a business rule's
  * `self_test` replies through it, so a sample's result is the run's result. */
 export function checkReply(kind: string, entry: JsonValue, reply: string): PyDict<JsonValue> {
   const text = universalNewlines(reply); // as main reads answer.txt

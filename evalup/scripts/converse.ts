@@ -1,6 +1,4 @@
-// converse -- send one turn of a simulated conversation (#33, phase 2a). A 1:1 port of converse.py
-// (docs/ts-port-handoff.md, stage 4). The Python module's docstring is the documentation; each function here names
-// its Python twin.
+// converse -- send one turn of a simulated conversation (#33, phase 2a).
 //
 // Where the port differs in form, not in result:
 //   - Bun has no blocking network I/O, so everything that reaches the app (or sleeps) is `async` and `main` returns a
@@ -18,8 +16,6 @@
 //   - main catches what Python's `except Exception` catches and words it `f"{type(exc).__name__}: {exc}"`: an OS
 //     error by its Python class (FileExistsError, PermissionError, ...) and str(). A KeyboardInterrupt ends the
 //     process as Python's did, through run_cases' endProcess.
-//   - convert_suite is started as a subprocess, its `.ts` twin through _common.scriptArgv (§6); messages keep the
-//     name `convert_suite.py`.
 import { createHash } from "node:crypto";
 import { chmodSync, closeSync, openSync, readFileSync, readdirSync, rmdirSync, unlinkSync, writeSync } from "node:fs";
 
@@ -54,6 +50,7 @@ import {
   outputRefusal,
   scriptArgv,
   unsafeCaseId,
+  printStdout,
   writeStderr,
 } from "./_common.ts";
 import { CookieJar } from "./_cookiejar.ts";
@@ -163,11 +160,9 @@ export function bad(message: string): never {
   throw new runCases.RunnerExit(runCases.EXIT_INPUT, message);
 }
 
-/** emit: print(json.dumps(obj, indent=2, ensure_ascii=False)), into Python's buffered sys.stdout (run_cases'
- * model): it reaches fd 1 when the buffer fills or at the end (endProcess), and a reader gone is BrokenPipeError
- * where Python's write met it. */
+/** One JSON document on stdout. A reader gone is BrokenPipeError. */
 export async function emit(obj: unknown): Promise<void> {
-  await runCases.pyPrint(dumps(obj, { indent: 2, ensureAscii: false }));
+  printStdout(dumps(obj, { indent: 2, ensureAscii: false }));
 }
 
 export function now(): string {
@@ -1750,7 +1745,7 @@ export function backoffList(text: string): unknown[] {
  * the app, then take SIGINT as Python's KeyboardInterrupt (default_int_handler): a send's `finally` (the ledger's row)
  * runs on the way out. The other subcommands keep Bun's
  * default, which ends the process by SIGINT at once, as Python's uncaught KeyboardInterrupt did (its traceback
- * aside, §4.11). */
+ * aside). */
 let SIGINT_AT_ENTRY = false;
 
 export async function main(argv: string[]): Promise<number> {
@@ -1876,7 +1871,7 @@ export async function main(argv: string[]): Promise<number> {
         code = await cmdStatus(a);
     }
     // sys.exit(main()): stdout flushed at the interpreter's end (120 and "Exception ignored" when its reader is gone).
-    return await runCases.endProcess(code);
+    return runCases.endProcess(code);
   } catch (exc) {
     if (exc instanceof runCases.RunnerExit) {
       try {
@@ -1884,25 +1879,25 @@ export async function main(argv: string[]): Promise<number> {
       } catch (printed) {
         return await uncaughtWhileHandling(exc, printed);
       }
-      return await runCases.endProcess(exc.code);
+      return runCases.endProcess(exc.code);
     }
     // Not an Exception in Python: a KeyboardInterrupt ends the process as it ended Python's.
-    if (exc instanceof runCases.PyBaseExit) return await runCases.endProcess(1, exc.interrupt, exc.traceback);
+    if (exc instanceof runCases.PyBaseExit) return runCases.endProcess(1, exc.interrupt, exc.traceback);
     // never a traceback with a secret
     try {
       await emit(dict(["error", `internal error: ${pyErrorText(exc)}`]));
     } catch (printed) {
       return await uncaughtWhileHandling(exc, printed);
     }
-    return await runCases.endProcess(runCases.EXIT_INTERNAL);
+    return runCases.endProcess(runCases.EXIT_INTERNAL);
   }
 }
 
 /** A BrokenPipeError raised by the print in one of main's handlers: uncaught in Python, so its traceback (the text
- * is §4.11's) and then the interpreter's end, whose stdout flush fails again: 120. Anything else is rethrown. */
+ * is left out) and then the interpreter's end, whose stdout flush fails again: 120. Anything else is rethrown. */
 async function uncaughtWhileHandling(first: unknown, printed: unknown): Promise<number> {
   if (!(printed instanceof BrokenPipeError)) throw printed;
-  return await runCases.endProcess(1, false, `Traceback (most recent call last):\n  File "converse", in main\n` +
+  return runCases.endProcess(1, false, `Traceback (most recent call last):\n  File "converse", in main\n` +
     `${pyErrorText(first)}\n\nDuring handling of the above exception, another exception occurred:\n\n` +
     `Traceback (most recent call last):\n  File "converse", in main\n${pyErrorText(printed)}\n`);
 }

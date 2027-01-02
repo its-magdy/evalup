@@ -1,6 +1,6 @@
-// The converse fixtures (stage 6, lane 4), ported from tests/_fx_converse.py: scenario, say, stop, OrderApp and
-// ConverseCase (`converseFixture`). Used by converse_b.test.ts and sim_replay_b.test.ts. Dicts are PyDicts in the
-// Python literals' order; converse is started with proc.run, so the in-process app answers it.
+// The converse fixtures: scenario, say, stop, OrderApp and ConverseCase (`converseFixture`). Used by
+// converse_b.test.ts and sim_replay_b.test.ts. Dicts are PyDicts in the Python literals' order; converse is started
+// with proc.run, so the in-process app answers it.
 import { beforeEach } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

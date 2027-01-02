@@ -1,7 +1,7 @@
-// examples/faultdesk (the measured fixture of #33 2b) driven from bun:test (stage 6, lane 6). faultdesk.ts was
-// faultdesk.py until 2026-12-20; the tests kept their shape: `respond` and the constants come from the module itself
-// (respond is pure, so in-process is the same answer), and every CLI test, the app included, starts faultdesk.ts
-// with Bun as a user would.
+// examples/faultdesk (the measured fixture of #33 2b) driven from bun:test. faultdesk.ts was faultdesk.py until
+// 2026-12-20; the tests kept their shape: `respond` and the constants come from the module itself (respond is pure,
+// so in-process is the same answer), and every CLI test, the app included, starts faultdesk.ts with Bun as a user
+// would.
 import { join } from "node:path";
 import { ALL_FAULTS, FALLBACK, ORDERS, SEED, parseFaults, respond as fdRespond } from
   "../../examples/faultdesk/faultdesk.ts";

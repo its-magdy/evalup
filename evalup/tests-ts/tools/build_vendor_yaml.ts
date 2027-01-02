@@ -1,6 +1,5 @@
-// Builds scripts/vendor/yaml.js: eemeli `yaml`, the one third-party runtime dependency (docs/ts-port-handoff.md
-// §1 item 2), as one self-contained ESM file. A dev tool, not a CLI: it lives in tests-ts/ so nothing in scripts/
-// can be mistaken for it. Run from evalup/:
+// Builds scripts/vendor/yaml.js: eemeli `yaml`, the one third-party runtime dependency, as one self-contained ESM
+// file. A dev tool, not a CLI: it lives in tests-ts/ so nothing in scripts/ can be mistaken for it. Run from evalup/:
 //
 //   bun run build:vendor-yaml            # rewrites scripts/vendor/yaml.js
 //
@@ -54,7 +53,7 @@ export async function buildVendorYaml(): Promise<string> {
     `// GENERATED FILE, do not edit. eemeli yaml ${yamlVersion}, bundled by esbuild ${esbuildVersion} from`,
     "// node_modules/yaml/browser/dist/index.js (the package's ESM build), as bun.lock pins both.",
     "// Rebuild from evalup/ with `bun run build:vendor-yaml`; tests-ts/vendor_yaml.test.ts byte-compares it.",
-    "// Only scripts/_yaml11.ts imports it (docs/ts-port-handoff.md §2).",
+    "// Only scripts/_yaml11.ts imports it.",
     "//",
     "// The package's LICENSE (ISC):",
     "//",

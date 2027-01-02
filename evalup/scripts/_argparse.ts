@@ -3,7 +3,7 @@
 // (2) and the `<prog>: error: <message>` line are Python's byte for byte; tests-ts/argparse.test.ts holds them to
 // goldens made by running every CLI's real parser (`git show cd11fdae:evalup/tests-ts/golden-gen/gen_argparse.py`).
 //
-// Allowed to differ (docs/ts-port-handoff.md §4): the `--help` text and the `usage:` block, which here are short
+// Allowed to differ: the `--help` text and the `usage:` block, which here are short
 // and plain; and abbreviations: `--out` for `--output` is "unrecognized arguments", not the option. A single-dash
 // option with its value attached (`-ofile`) and combined single-dash flags are not abbreviations and work.
 //
@@ -24,8 +24,7 @@
 // reader is gone ends with 120 and nothing printed.
 //
 // The program name is the command typed (`evalup gate`) under bin/evalup, else the running script's basename
-// (`x.ts`), as Python's is `x.py`, unless `prog` is given; a
-// subparser's is `<parent prog> <name>`. The oracle normalises `.py`/`.ts` in the error line (§10).
+// (`x.ts`), as Python's is `x.py`, unless `prog` is given; a subparser's is `<parent prog> <name>`.
 import { basename } from "node:path";
 import { DISPATCHED, DISPATCHED_PROG, writeStderr, writeStdout } from "./_common.ts";
 import { PyOSError } from "./_pyexc.ts";

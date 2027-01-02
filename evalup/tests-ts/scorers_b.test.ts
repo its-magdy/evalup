@@ -1,11 +1,10 @@
-// TestNoOpKeepRate from tests/test_scorers.py, the in-process twin made in stage 2b-B: it imports stats (and
-// run_cases) in-process. The rest of that Python file, deleted in stage 6 (lane 2), is in scorers.test.ts and
+// TestNoOpKeepRate: it imports stats (and run_cases) in-process. The other scorer tests are in scorers.test.ts and
 // scorers_c/_d/_e.test.ts.
 //
-// The three sampling tests (stage 3) also need run_cases.fold_repeats, and draw from tests-ts/pyrandom.ts,
-// Python's random.Random(36), so each trial comes out as in the Python test (keep_rate's two values for
-// n=20/flaky=0.2/k=1 and n=50/flaky=0.3/k=3 were compared: equal). test_correlated_flaky_cases_exceed_the_stated_
-// bound is exact enumeration over stats alone.
+// The three sampling tests also need run_cases.fold_repeats, and draw from tests-ts/pyrandom.ts, Python's
+// random.Random(36), so each trial comes out as in the Python test (keep_rate's two values for n=20/flaky=0.2/k=1 and
+// n=50/flaky=0.3/k=3 were compared: equal). test_correlated_flaky_cases_exceed_the_stated_ bound is exact enumeration
+// over stats alone.
 import { describe, expect, test } from "bun:test";
 
 import { DEFAULT_BAYES_THRESHOLD, PER_LOOK_FALSE_KEEP, keepDecision, keepIfLostBroken, noiseFloor, posteriorProbImprovement, type Verdicts } from "../scripts/stats.ts";

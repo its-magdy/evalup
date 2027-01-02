@@ -1,12 +1,8 @@
-// Apply a recorded pre-look fix to a sealed holdout, and list the seal (#99): a 1:1 port of prelook_fix.py
-// (docs/ts-port-handoff.md, stage 4-D). The Python module's docstring is the documentation; each function here
-// names its Python twin.
+// Apply a recorded pre-look fix to a sealed holdout, and list the seal (#99).
 //
 // Where the port differs in form, not in result:
-//   - convert_suite.ts is started through _common.scriptArgv (§6), at both of Python's sites. Every message still
-//     names `convert_suite.py`.
 //   - A Python dict or list operation that raises on an off-shape value (`.get` on a list, `x["k"]` missing, an
-//     unhashable set member) throws the same exception here (exit 1, §4.11), through the small helpers below.
+//     unhashable set member) throws the same exception here (exit 1), through the small helpers below.
 //   - `exc.strerror` is the C library's wording, read from _common.osErrorStr.
 import {
   closeSync,
@@ -149,16 +145,6 @@ function pyIn(x: JsonValue, container: JsonValue): boolean {
   throw new PyTypeError(`argument of type '${pyTypeName(container)}' is not iterable`);
 }
 
-/** `os.path.splitext(p)[0]` (posixpath). */
-function splitextRoot(p: string): string {
-  const sepIndex = p.lastIndexOf("/");
-  const dotIndex = p.lastIndexOf(".");
-  if (dotIndex > sepIndex) {
-    for (let k = sepIndex + 1; k < dotIndex; k++) if (p[k] !== ".") return p.slice(0, dotIndex);
-  }
-  return p;
-}
-
 /** An fs error (an OSError), as opposed to one of ours. */
 function isOsError(e: unknown): boolean {
   return typeof (e as { code?: unknown } | null)?.code === "string";
@@ -282,7 +268,7 @@ export function rubricIds(entries: JsonValue): RubricEntry[] {
     let rid = isDict(front) ? dget(front, "rubric_id") : null;
     const file = at(e, "file");
     if (!isStr(file)) throw new PyTypeError(`expected str, bytes or os.PathLike object, not ${pyTypeName(file)}`);
-    const stem = splitextRoot(osPath.basename(file));
+    const stem = osPath.splitextRoot(osPath.basename(file));
     const names = new Set<string>();
     for (const n of [rubricName(rid), rubricName(stem)]) if (n !== null) names.add(n);
     if (!isStr(rid) || !strip(rid)) rid = stem;

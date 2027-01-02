@@ -1,5 +1,4 @@
-// #195: a single-turn case whose trace id is not its own (stage 6, lane 1: ported from
-// tests/test_run_shared_trace.py, deleted).
+// #195: a single-turn case whose trace id is not its own.
 //
 // docs/runner-contract.md §7: when a response's trace id was already returned earlier in the run -- by another
 // repeat of the case, or by an earlier case -- every trace-dependent layer of the repeat is `unscorable`, naming the

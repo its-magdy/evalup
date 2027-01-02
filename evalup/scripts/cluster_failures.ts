@@ -1,11 +1,8 @@
-// Write a run's clusters.json from its verdicts.jsonl (#143): a 1:1 port of cluster_failures.py
-// (docs/ts-port-handoff.md, stage 2b-B). The Python module's docstring is the documentation (the population, the
-// grouping, what is refused); each function here names its Python twin.
+// Write a run's clusters.json from its verdicts.jsonl (#143).
 //
-// Where the port differs in form, not in result: tempfile.mkstemp and str(OSError) are _atomic.ts's.
-import { chmodSync, closeSync, readFileSync, renameSync, unlinkSync, writeSync } from "node:fs";
+import { readFileSync } from "node:fs";
 
-import { mkstemp, osErrorText } from "./_atomic.ts";
+import { replaceFile } from "./_atomic.ts";
 import { ArgumentParser } from "./_argparse.ts";
 import {
   isMain,
@@ -25,7 +22,7 @@ import { decodeTextFile, pyRepr, pyStr, sortedStrs, split, utf8Encode } from "./
 export const SOURCE = "cluster-failures";
 export const HOLDOUT = "holdout";
 
-// The Python's module docstring, which its --help printed whole (RawDescriptionHelpFormatter).
+// --help prints it whole.
 const DESCRIPTION = [
   "Write a run's clusters.json from its verdicts.jsonl (#143).",
   "",
@@ -187,52 +184,7 @@ export function existingIsOurs(path: string): boolean {
 /** write_atomic(path, doc): replace `path` whole through a fresh mkstemp file, with the mode a plain open would
  * give it. */
 export function writeAtomic(path: string, doc: JsonValue): void {
-  let fd: number | null = null;
-  let tmp: string | null = null;
-  let failure: string | null = null;
-  try {
-    try {
-      [fd, tmp] = mkstemp(".evalup-", osPath.dirname(path));
-    } catch (e) {
-      throw Object.assign(e as object, { pyText: osErrorText(e, (e as { pyFilename?: string }).pyFilename ?? path) });
-    }
-    const bytes = utf8Encode(dumps(doc, { indent: 2 }) + "\n");
-    try {
-      let off = 0;
-      while (off < bytes.length) off += writeSync(fd, bytes, off);
-      const owned = fd;
-      fd = null;
-      closeSync(owned);
-    } catch (e) {
-      throw Object.assign(e as object, { pyText: osErrorText(e, null) });
-    }
-    const umask = process.umask();
-    try {
-      chmodSync(tmp, 0o666 & ~umask);
-    } catch (e) {
-      throw Object.assign(e as object, { pyText: osErrorText(e, tmp) });
-    }
-    try {
-      renameSync(tmp, path);
-    } catch (e) {
-      throw Object.assign(e as object, { pyText: osErrorText(e, tmp, path) });
-    }
-    tmp = null;
-  } catch (e) {
-    const pyText = (e as { pyText?: unknown }).pyText;
-    if (typeof pyText !== "string") throw e;
-    failure = `cannot write ${path}: ${pyText}`;
-  } finally {
-    if (fd !== null) closeSync(fd);
-    if (tmp !== null) {
-      try {
-        unlinkSync(tmp);
-      } catch {
-        // contextlib.suppress(OSError)
-      }
-    }
-  }
-  if (failure !== null) die(failure);
+  replaceFile(path, utf8Encode(dumps(doc, { indent: 2 }) + "\n"), { prefix: ".evalup-" });
 }
 
 export function main(argv: string[]): number {

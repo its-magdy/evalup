@@ -1,8 +1,7 @@
-// bin/evalup (#41): one command on PATH for every script, no behaviour change. Ported from tests/test_bin.py
-// (stage 6, lane 6).
+// bin/evalup (#41): one command on PATH for every script, no behaviour change.
 //
-// Since the cutover (0.4.0) bin/evalup is POSIX sh: it checks Bun and starts scripts/evalup.ts with the pinned
-// flags, which runs the CLI in its process.
+// bin/evalup is POSIX sh: it checks Bun and starts scripts/evalup.ts with the pinned flags, which runs the CLI in its
+// process.
 //
 // Claude Code puts a plugin's bin/ on the Bash tool's PATH while the plugin is enabled, so `Bash(evalup *)` can
 // cover every script. That only holds while the dispatcher is a pass-through: these tests pin that each subcommand
@@ -205,8 +204,7 @@ describe("TestDispatcher", () => {
   });
 
   test("test_a_relative_start_with_cdpath_set_finds_the_plugin", async () => {
-    // Stage 5-C (Sol's finding 4): `CDPATH=. bin/evalup` from evalup/ made `cd bin/..` print the directory into the
-    // root it computed.
+    // `CDPATH=. bin/evalup` from evalup/ made `cd bin/..` print the directory into the root it computed.
     const rel = relative(ROOT, BIN);
     const want = await direct("stats", ["--version"]);
     await subTests("CDPATH", [".", ROOT, `${dirname(ROOT)}:.`], async (cdpath) => {

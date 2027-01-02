@@ -1,11 +1,8 @@
-// Cost and latency for evalup runs, and the paired diff: a 1:1 port of score_cost.py (docs/ts-port-handoff.md,
-// stage 2b-B). The Python module's docstring is the documentation (the declared price table, which runs can be
-// priced, the holdout seal, the three exact tests and the bootstrap it declines); each function here names its
-// Python twin.
+// Cost and latency for evalup runs, and the paired diff.
 //
 // Where the port differs in form, not in result:
 //   - Every token count, pico-USD figure and integer-millisecond latency is a bigint: Python's ints are unbounded
-//     and the docstring's point is that cost is exact integer arithmetic until rendered. A count reaches the output
+//     and cost is exact integer arithmetic until rendered. A count reaches the output
 //     as a number when it fits in 2^53 − 1 (_pyjson's value model).
 import { ArgumentParser } from "./_argparse.ts";
 import {
@@ -37,7 +34,6 @@ import {
   type PyKey,
   PyRecursionError,
   type PyTuple,
-  PyTypeError,
   PyValueError,
   dumps,
   get,
@@ -45,7 +41,8 @@ import {
   isFloat,
   isInt,
   items,
-  keys,
+  iterOrEmpty,
+  normInt,
   pyDict,
   pyEq,
   pyTypeName,
@@ -65,7 +62,7 @@ import {
   trueDiv,
 } from "./_pynum.ts";
 import { isHoldoutRun, sameSeal, sealOfRun } from "./_seal.ts";
-import { type PyDate, cpArray, dateFromisoformat, isoformat, pyRepr, pyStr, sortedStrs, splitlines, strip } from "./_pystr.ts";
+import { type PyDate, dateFromisoformat, isoformat, pyRepr, pyStr, sortedStrs, splitlines, strip } from "./_pystr.ts";
 import { binomOneSidedP, binomTails } from "./stats.ts";
 
 // SS6 `# only when: a trace was collected for this case`. The ONLY cost input.
@@ -74,7 +71,7 @@ export const TRAJECTORY = "trajectory.json";
 export const PRICE_SCHEMA = "evalup/price-table/1";
 // #105: optional per model, both or neither.
 export const CACHE_PRICE_FIELDS = ["cache_read_per_mtok", "cache_write_per_mtok"] as const;
-// The trajectory's per-call cache keys (normalize_trace.py CACHE_ATTRS), present only when the trace reported them.
+// The trajectory's per-call cache keys (normalize_trace.ts CACHE_ATTRS), present only when the trace reported them.
 export const CACHE_USAGE_KEYS = ["cache_read_input_tokens", "cache_write_input_tokens"] as const;
 // What a call with no gen_ai.request.model is reported, and priced, under.
 export const ABSENT_MODEL = "<model attribute absent>";
@@ -108,22 +105,9 @@ interface Prices {
   age_days: number;
 }
 
-/** An int for the output: a number when it fits, as _pyjson reads one. */
-function pyInt(x: bigint): Int {
-  return x >= -9007199254740991n && x <= 9007199254740991n ? Number(x) : x;
-}
-
 /** An int read from JSON (number or bigint), as a bigint. */
 function big(x: Int): bigint {
   return typeof x === "bigint" ? x : BigInt(x);
-}
-
-/** `for x in value` over a parsed JSON value: a list's items, a dict's keys, a str's characters. */
-function pyIter(value: unknown): unknown[] {
-  if (Array.isArray(value)) return value;
-  if (isDict(value)) return keys(value as PyDict<unknown, PyKey>);
-  if (typeof value === "string") return cpArray(value);
-  throw new PyTypeError(`'${pyTypeName(value)}' object is not iterable`);
 }
 
 // -- the price table -------------------------------------------------------
@@ -284,29 +268,20 @@ export function trajectoryUsage(path: string): Call[] | null {
   if (doc === null) return null;
   const trajectory = get(doc, "trajectory");
   if (!isDict(trajectory)) return null;
-  const calls: Call[] = [];
   const llmCalls = get(trajectory, "llm_calls");
   if (pyEq(get(doc, "status"), "incomplete") && !truthy(llmCalls)) return null;
-  for (const call of truthy(llmCalls) ? pyIter(llmCalls) : []) {
-    if (!isDict(call)) continue;
-    const u = get(call as Dict, "usage");
-    const usage: Dict = isDict(u) ? u : new PyDict<JsonValue>();
-    const nIn = tokenCount(get(usage, "input_tokens"));
-    const nOut = tokenCount(get(usage, "output_tokens"));
-    let bad = nIn === null || nOut === null;
-    const cache: (bigint | null)[] = [];
-    for (const key of CACHE_USAGE_KEYS) {
-      if (!usage.has(key)) {
-        cache.push(null);
-        continue;
-      }
-      const count = tokenCount(usage.get(key));
-      bad = bad || count === null;
-      cache.push(count ?? 0n);
-    }
-    calls.push([get(call as Dict, "model"), nIn ?? 0n, nOut ?? 0n, bad, cache[0] ?? null, cache[1] ?? null]);
-  }
-  return calls;
+  return (iterOrEmpty(llmCalls).filter((call) => isDict(call)) as Dict[]).map((call) => {
+    const u = get(call, "usage");
+    return callOf(get(call, "model"), isDict(u) ? u : new PyDict<JsonValue>(), CACHE_USAGE_KEYS);
+  });
+}
+
+/** One call's token counts; a cache count is null where `cacheKeys`' key is not reported. */
+function callOf(model: JsonValue, usage: Dict, cacheKeys: readonly [string, string]): Call {
+  const [nIn, nOut] = [tokenCount(get(usage, "input_tokens")), tokenCount(get(usage, "output_tokens"))];
+  const counts = cacheKeys.map((key) => (usage.has(key) ? tokenCount(usage.get(key)) : undefined));
+  const [cRead, cWrite] = counts.map((c) => (c === undefined ? null : c ?? 0n)) as [bigint | null, bigint | null];
+  return [model, nIn ?? 0n, nOut ?? 0n, nIn === null || nOut === null || counts.includes(null), cRead, cWrite];
 }
 
 /** token_count(value): a recorded token count as an int, or null when what was recorded cannot be one. */
@@ -436,11 +411,11 @@ export function priceRun<K extends PyKey, V>(
   }
   const withoutTrace = cases.size - withTrace;
 
-  const tokens = pyDict<JsonValue>({ input: pyInt(tokensIn), output: pyInt(tokensOut), total: pyInt(tokensIn + tokensOut) });
+  const tokens = pyDict<JsonValue>({ input: normInt(tokensIn), output: normInt(tokensOut), total: normInt(tokensIn + tokensOut) });
   if (cacheCalls) {
     // Measured, so reported whatever the source. Not added into total.
-    tokens.set("cache_read_input", pyInt(cacheTokens.get(CACHE_USAGE_KEYS[0]) as bigint));
-    tokens.set("cache_write_input", pyInt(cacheTokens.get(CACHE_USAGE_KEYS[1]) as bigint));
+    tokens.set("cache_read_input", normInt(cacheTokens.get(CACHE_USAGE_KEYS[0]) as bigint));
+    tokens.set("cache_write_input", normInt(cacheTokens.get(CACHE_USAGE_KEYS[1]) as bigint));
     tokens.set("calls_reporting_cache", cacheCalls);
   }
   const models = new PyDict<JsonValue>();
@@ -569,7 +544,7 @@ export function priceRun<K extends PyKey, V>(
 
 /** int + int for a count held as _pyjson holds it. */
 function addInt(a: Int, b: bigint): Int {
-  return pyInt(big(a) + b);
+  return normInt(big(a) + b);
 }
 
 // -- every repeat (#129) ---------------------------------------------------
@@ -593,24 +568,9 @@ export function responseUsage(path: string): Call[] | null {
 
 /** usage_calls(entries): the LLM calls a list of usage entries reports, or null for none. */
 export function usageCalls(entries: unknown): Call[] | null {
-  const calls: Call[] = [];
-  for (const entry of Array.isArray(entries) ? (entries as JsonValue[]) : []) {
-    if (!isDict(entry) || entry.size === 0) continue;
-    const nIn = tokenCount(get(entry, "input_tokens"));
-    const nOut = tokenCount(get(entry, "output_tokens"));
-    let bad = nIn === null || nOut === null;
-    const cache: (bigint | null)[] = [];
-    for (const key of RESPONSE_CACHE_KEYS) {
-      if (get(entry, key) === null) {
-        cache.push(null);
-        continue;
-      }
-      const count = tokenCount(entry.get(key));
-      bad = bad || count === null;
-      cache.push(count ?? 0n);
-    }
-    calls.push([null, nIn ?? 0n, nOut ?? 0n, bad, cache[0] ?? null, cache[1] ?? null]);
-  }
+  const calls = (Array.isArray(entries) ? (entries as JsonValue[]) : []).filter((e): e is Dict => isDict(e) && e.size > 0)
+    // _sse writes null for a cache count it did not see: not reported.
+    .map((e) => callOf(null, new PyDict(items(e).filter(([, v]) => v !== null)), RESPONSE_CACHE_KEYS));
   return calls.length > 0 ? calls : null;
 }
 
@@ -766,9 +726,9 @@ export function orderStatistics(values: readonly bigint[]): Dict | null {
   for (const v of ordered) total += v;
   const out = pyDict<JsonValue>({
     n,
-    min: pyInt(ordered[0] as bigint),
-    max: pyInt(ordered[n - 1] as bigint),
-    total: pyInt(total),
+    min: normInt(ordered[0] as bigint),
+    max: normInt(ordered[n - 1] as bigint),
+    total: normInt(total),
   });
   for (const [label, q] of [
     ["p50", 50],
@@ -778,7 +738,7 @@ export function orderStatistics(values: readonly bigint[]): Dict | null {
   ] as const) {
     // Nearest-rank: ceil(q/100 * n), 1-indexed.
     const rank = -Math.floor((-q * n) / 100);
-    out.set(label, pyInt(ordered[Math.max(rank, 1) - 1] as bigint));
+    out.set(label, normInt(ordered[Math.max(rank, 1) - 1] as bigint));
   }
   out.set(
     "saturated",
@@ -834,7 +794,7 @@ export function medianDiffCi(diffs: readonly bigint[], alpha: number | PyFloat):
   if (m === 0) return pyDict<JsonValue>({ point: null, interval: null, reason: "no paired cases" });
   const half = Math.floor(m / 2);
   const mid: JsonValue =
-    m % 2 ? pyInt(ordered[half] as bigint) : trueDiv((ordered[half - 1] as bigint) + (ordered[half] as bigint), 2);
+    m % 2 ? normInt(ordered[half] as bigint) : trueDiv((ordered[half - 1] as bigint) + (ordered[half] as bigint), 2);
   // The largest k with 2*P(X <= k-1) <= alpha. The tail grows with k, so one pass from k = 1 stops at the first miss.
   let best: number | null = null;
   let missed = 0.0; // 2*P(X <= best-1)
@@ -861,7 +821,7 @@ export function medianDiffCi(diffs: readonly bigint[], alpha: number | PyFloat):
   return pyDict<JsonValue>({
     point: mid,
     // d_(best) and d_(m-best+1), 1-indexed: the pair whose coverage the next line reports.
-    interval: [pyInt(ordered[best - 1] as bigint), pyInt(ordered[m - best] as bigint)],
+    interval: [normInt(ordered[best - 1] as bigint), normInt(ordered[m - best] as bigint)],
     coverage: asFloat(1 - missed),
     method:
       "exact distribution-free: the sign test inverted over " +
@@ -935,7 +895,7 @@ export function permutationTestExact(diffs: readonly bigint[], maxStates: Int = 
   return pyDict<JsonValue>({
     tested: true,
     m,
-    statistic_sum: pyInt(observed),
+    statistic_sum: normInt(observed),
     p_two_sided: asFloat(p < 1.0 ? p : 1.0),
     null_states: states,
     exact: true,

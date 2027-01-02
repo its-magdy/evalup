@@ -1,13 +1,12 @@
-// Python 3.11's json module for the TypeScript port (docs/ts-port-handoff.md §2, §3; stage 0b): `loads` and `dumps`
-// byte-identical to CPython for everything the scripts read and write. Proven against CPython 3.11.11 by
-// tests-ts/pyjson.test.ts (goldens from tests-ts/golden-gen/gen_pyjson.py).
+// Python 3.11's json module: `loads` and `dumps` byte-identical to CPython for everything the scripts read and write.
+// Proven against CPython 3.11.11 by tests-ts/pyjson.test.ts (goldens from tests-ts/golden-gen/gen_pyjson.py).
 //
 // The value model (shared with _pynum and _pystr):
 //   null / boolean / string     None / bool / str
 //   number                      int when integral, float otherwise (NaN and ±inf are floats)
 //   bigint                      int past ±(2^53−1), as the parser gives it
 //   PyFloat                     a float whose value is integral (`1.0`, `1e3`, `-0.0`): the parser's choice for
-//                               such a lexeme, and the porter's (`float(x)`) for a computed one
+//                               such a lexeme, and the caller's (`float(x)`) for a computed one
 //   JsonValue[]                 list (and tuple)
 //   PyDict                      dict
 //
@@ -44,7 +43,7 @@ export interface PyHashable {
 }
 
 /** A value a Python dict accepts as a key (hashable): str, int, float, bool, None, tuple, bytes (a Uint8Array),
- * and a PyHashable (a date or datetime: stage 0d's YAML loader makes them keys). */
+ * and a PyHashable (a date or datetime: the YAML loader makes them keys). */
 export type PyKey = string | number | bigint | boolean | null | PyFloat | PyTuple | Uint8Array | PyHashable;
 
 export type JsonValue = null | boolean | number | bigint | string | PyFloat | JsonValue[] | PyDict;
@@ -245,7 +244,7 @@ export function isBool(x: unknown): x is boolean {
 }
 
 /** bool(x) for the value model: None, False, a zero (0, 0.0, -0.0, 0n), "", and an empty list, tuple, dict or
- * bytes are false; everything else is true, a NaN included. `x or y` is `truthy(x) ? x : y`. Added in stage 1. */
+ * bytes are false; everything else is true, a NaN included. `x or y` is `truthy(x) ? x : y`. */
 export function truthy(x: unknown): boolean {
   if (x === null || x === undefined || x === false) return false;
   if (x === true) return true;
@@ -1013,4 +1012,22 @@ export function dumps(obj: unknown, opts: DumpsOptions = {}): string {
   const enc = new Encoder(opts);
   enc.encode(obj, 0);
   return enc.parts.join("");
+}
+
+/** `for x in value` over a parsed JSON value: a list's items, a dict's keys, a str's characters; else a TypeError. */
+export function pyIter(value: unknown): JsonValue[] {
+  if (Array.isArray(value)) return value as JsonValue[];
+  if (isDict(value)) return keys(value as PyDict<unknown, PyKey>) as JsonValue[];
+  if (typeof value === "string") return [...value];
+  throw new PyTypeError(`'${pyTypeName(value)}' object is not iterable`);
+}
+
+/** `value or []`, iterated. */
+export function iterOrEmpty(value: unknown): JsonValue[] {
+  return truthy(value) ? pyIter(value) : [];
+}
+
+/** An int as this value model holds it: a number when it is exact, else a bigint. */
+export function normInt(x: bigint): number | bigint {
+  return x >= -9007199254740991n && x <= 9007199254740991n ? Number(x) : x;
 }
