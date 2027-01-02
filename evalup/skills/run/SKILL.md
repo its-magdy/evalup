@@ -101,7 +101,7 @@ Codes 2 to 7 print `{"error": …}`: quote it.
 | 4 | A canary failed: harness drift | **Quote no number from this run.** |
 | 5 | Too many infra errors | Never report the partial rate. |
 | 6 | `summary.missing_artifacts` | Not quotable, not a baseline, no report. |
-| 7 | `summary.scorer_errors`: numbers incomplete | Report only while naming the layers left unscored. |
+| 7 | `summary.scorer_errors`: numbers incomplete | Report only while naming the layers left unscored (step-by-step.md §After a resume has the calls). |
 | 9 | Stopped on the cost | §2. |
 | 128 + N | Killed | §2's `wait-run`. |
 

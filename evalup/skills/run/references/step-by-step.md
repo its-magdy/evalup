@@ -31,7 +31,8 @@ Estimate from the dry run as run/SKILL.md §2 says, then the same command withou
 
 ## After a resume
 
-`wait-run`'s `resume` finishes the run and prints no report. Then, all in one reply:
+`wait-run`'s `resume` finishes the run and prints no report, and neither does a run
+that ended with exit 7. Then, all in one reply:
 
 - `evalup gate reports/<run-id> --show-cases` (a holdout run: without the flag).
 - When a case lists or covers a rule: `evalup rule-report reports/<run-id>
