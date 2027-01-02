@@ -677,6 +677,11 @@ says when a release bumps it.
 
 ### Changed
 
+- **An install carries less design history** (part of #324). The concurrency
+  proposal moved to `design-history/` at the repository root, outside the
+  plugin. `docs/judge-run.md`, `docs/multi-turn.md` and `docs/traces-jaeger.md`
+  keep their rules under the same section numbers, and their full old text is
+  in that folder too. No behaviour changes.
 - **The READMEs say which platforms are supported** (part of #324): macOS and
   Linux, where CI runs the tests. Native Windows and WSL are not tested. No
   behaviour changes.
