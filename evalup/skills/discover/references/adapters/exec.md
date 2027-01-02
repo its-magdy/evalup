@@ -31,10 +31,9 @@ invocation:
   timeout_s: 60
 ```
 
-- `argv` is passed as written: a placeholder in it is refused, since only
-  `request_body` is filled in. An inline script (`sh -c`, `node -e`) is not
-  checked: a placeholder there reaches the script as its own text. It holds no `${REF}`: argv is visible to every
-  process on the machine.
+- `argv` holds no `${REF}`: argv is visible to every process on the machine.
+  Nor a placeholder: only `request_body` is filled in. In an inline script
+  (`sh -c`, `node -e`) one is not checked and reaches it as its own text.
   A secret goes in `env` by name, or as a `${REF}` in `request_body`.
 - `env` values of 4+ characters are scrubbed from quoted errors; shorter
   ones (a `DEBUG=1`) are settings and left alone.
