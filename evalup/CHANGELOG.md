@@ -677,7 +677,10 @@ says when a release bumps it.
 
 ### Changed
 
-- **A first session takes fewer calls** (part of #321). `/evalup:run`, and the
+- **A first session uses about half the tokens** (#321): 1.0M input tokens, every
+  re-read counted, where it took 2.2M before (two sessions each, one small
+  demo app, Claude Sonnet). Weighted by price it is about a third less.
+- **A first session takes fewer calls** (#321). `/evalup:run`, and the
   first session's run, use `evalup run`. The `test-generator` agent now writes
   `dataset.yaml`, converts and validates its own cases, and hands back with no
   error and a reason for each warning it left; for that it has a shell. A hook
@@ -685,8 +688,8 @@ says when a release bumps it.
   is refused). Where its shell is refused it says so, and `evalup run` is the
   check.
 - **Runs, analyze and optimize read half the prompt text** (part of #321),
-  counted in characters / 4: a smoke run 2,220 tokens (was 4,950), a judged
-  regression run 5,050 (10,890), analyze 2,590 (6,760), optimize 4,200
+  counted in characters / 4: a smoke run 2,260 tokens (was 4,950), a judged
+  regression run 5,160 (10,890), analyze 2,600 (6,760), optimize 4,200
   (8,400), each judge launch 1,410 (2,830) and each trace-analyzer launch 950
   (2,200). Rare branches moved to references read only when they apply, and
   reasons out of the prompts. No rule, gate, score or judge check changes;
