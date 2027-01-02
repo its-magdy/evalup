@@ -276,7 +276,7 @@ Pre-flight: one test per refusal in §2. **Tests that move:**
 `TestConversationPreflight` (the new keys and `style: none`), `sse.test.ts`
 (the `items` field), `probe.test.ts` (the history check). No contract-reading
 test moves, since no file joins the tree. `adapter-contract.md` is read on a
-first session, so its new lines count against the 25,000-token budget
+first session, so its new lines count against the first-session token budget
 (`context_budget.test.ts`), and discover's pointer to this file needs a
 condition ("client-sent history only").
 
