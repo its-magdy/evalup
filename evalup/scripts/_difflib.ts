@@ -1,8 +1,10 @@
 // The part of CPython 3.11's difflib that evalup calls: SequenceMatcher (no isjunk; autojunk as given) with
-// get_matching_blocks, get_opcodes and get_grouped_opcodes, and unified_diff. A line-for-line port of
+// get_matching_blocks, get_opcodes and get_grouped_opcodes, unified_diff, and the best of get_close_matches. A port of
 // Lib/difflib.py; the sequences are arrays of strings, compared with ===, as Python's == compares str.
-// Users: candidate (unified_diff over splitlines(True)) and build_review_viewer (SequenceMatcher over words,
-// autojunk=False). Stage 2b, landed by the coordinator before the lanes that use it.
+// Users: candidate (unified_diff over splitlines(True)), build_review_viewer (SequenceMatcher over words,
+// autojunk=False), make_plan (closeMatch) and _keys.
+
+import { compareCodePoints, cpArray } from "./_pystr.ts";
 
 export type Opcode = [tag: "replace" | "delete" | "insert" | "equal", i1: number, i2: number, j1: number, j2: number];
 export type Match = [a: number, b: number, size: number];
@@ -12,8 +14,6 @@ export class SequenceMatcher {
   private readonly b: readonly string[];
   private readonly autojunk: boolean;
   private b2j = new Map<string, number[]>();
-  private matchingBlocks: Match[] | null = null;
-  private opcodes: Opcode[] | null = null;
 
   /** SequenceMatcher(None, a, b, autojunk). isjunk is always None in evalup, so bjunk is always empty. */
   constructor(a: readonly string[], b: readonly string[], autojunk = true) {
@@ -80,7 +80,6 @@ export class SequenceMatcher {
   }
 
   getMatchingBlocks(): Match[] {
-    if (this.matchingBlocks !== null) return this.matchingBlocks;
     const la = this.a.length;
     const lb = this.b.length;
     const queue: [number, number, number, number][] = [[0, la, 0, lb]];
@@ -113,16 +112,13 @@ export class SequenceMatcher {
     }
     if (k1) nonAdjacent.push([i1, j1, k1]);
     nonAdjacent.push([la, lb, 0]);
-    this.matchingBlocks = nonAdjacent;
     return nonAdjacent;
   }
 
   getOpcodes(): Opcode[] {
-    if (this.opcodes !== null) return this.opcodes;
     let i = 0;
     let j = 0;
     const answer: Opcode[] = [];
-    this.opcodes = answer;
     for (const [ai, bj, size] of this.getMatchingBlocks()) {
       let tag: Opcode[0] | "" = "";
       if (i < ai && j < bj) tag = "replace";
@@ -136,7 +132,8 @@ export class SequenceMatcher {
     return answer;
   }
 
-  getGroupedOpcodes(n = 3): Opcode[][] {
+  getGroupedOpcodes(): Opcode[][] {
+    const n = 3; // lines of context
     let codes: Opcode[] = this.getOpcodes().map((c) => [...c] as Opcode);
     if (codes.length === 0) codes = [["equal", 0, 1, 0, 1]];
     const first = codes[0] as Opcode;
@@ -177,32 +174,26 @@ function formatRangeUnified(start: number, stop: number): string {
   return `${beginning},${length}`;
 }
 
-/** difflib.unified_diff(a, b, fromfile, tofile, fromfiledate, tofiledate, n, lineterm), as a list. */
+/** difflib.unified_diff(a, b, fromfile, tofile), as a list. */
 export function unifiedDiff(
   a: readonly string[],
   b: readonly string[],
-  fromfile = "",
-  tofile = "",
-  fromfiledate = "",
-  tofiledate = "",
-  n = 3,
-  lineterm = "\n",
+  fromfile: string,
+  tofile: string,
 ): string[] {
   const out: string[] = [];
   let started = false;
-  for (const group of new SequenceMatcher(a, b).getGroupedOpcodes(n)) {
+  for (const group of new SequenceMatcher(a, b).getGroupedOpcodes()) {
     if (!started) {
       started = true;
-      const fromdate = fromfiledate ? `\t${fromfiledate}` : "";
-      const todate = tofiledate ? `\t${tofiledate}` : "";
-      out.push(`--- ${fromfile}${fromdate}${lineterm}`);
-      out.push(`+++ ${tofile}${todate}${lineterm}`);
+      out.push(`--- ${fromfile}\n`);
+      out.push(`+++ ${tofile}\n`);
     }
     const first = group[0] as Opcode;
     const last = group[group.length - 1] as Opcode;
     const file1Range = formatRangeUnified(first[1], last[2]);
     const file2Range = formatRangeUnified(first[3], last[4]);
-    out.push(`@@ -${file1Range} +${file2Range} @@${lineterm}`);
+    out.push(`@@ -${file1Range} +${file2Range} @@\n`);
     for (const [tag, i1, i2, j1, j2] of group) {
       if (tag === "equal") {
         for (const line of a.slice(i1, i2)) out.push(" " + line);
@@ -213,4 +204,17 @@ export function unifiedDiff(
     }
   }
   return out;
+}
+
+/** difflib.get_close_matches(word, possibilities, n=1): the closest name at 0.6 or more, or null. */
+export function closeMatch(word: string, possibilities: readonly string[]): string | null {
+  const b = cpArray(word);
+  let best: [number, string] | null = null;
+  for (const x of possibilities) {
+    const a = cpArray(x);
+    const same = new SequenceMatcher(a, b).getMatchingBlocks().reduce((n, [, , size]) => n + size, 0);
+    const ratio = (2 * same) / (a.length + b.length);
+    if (ratio >= (best?.[0] ?? 0.6) && !(ratio === best?.[0] && compareCodePoints(x, best[1]) < 0)) best = [ratio, x];
+  }
+  return best?.[1] ?? null;
 }

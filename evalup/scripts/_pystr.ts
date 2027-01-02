@@ -1,6 +1,6 @@
 // Python 3.11 string semantics for the TypeScript port (docs/ts-port-handoff.md §2, §3; stage 0b): code points,
 // Python's whitespace and line-boundary sets, repr(), casefold, code-point sorting, and the few stdlib text
-// functions the scripts call (shlex.quote, html.escape, difflib, datetime's ISO and strftime/strptime formats).
+// functions the scripts call (shlex.quote, html.escape, datetime's ISO and strftime/strptime formats).
 // Proven against CPython 3.11.11 by tests-ts/pystr.test.ts (goldens from tests-ts/golden-gen/gen_pystr.py) and a
 // local live fuzz.
 //
@@ -10,50 +10,12 @@
 // Unicode added after 14.0 is escaped by repr and left alone by the case mappings. What remains of the drift is a
 // property change to an already-assigned character (docs/ts-port-handoff.md §4 item 5); the goldens check every
 // code point and list what is excluded.
-//
-// Inventory: what scripts/*.py use, and where (surveyed 2026-12-07 on the umbrella branch).
-//   !r and repr() in messages: 289 `!r`, 12 repr()   everywhere                         -> pyRepr, pyStr
-//   len() / slices / [::-1] on text                  everywhere                           -> cpLen, cpSlice, cpAt
-//   .strip() (no argument)          25 scripts (_common converse judge_run run_cases validate_cases ...)  -> strip
-//   .lstrip()                       prelook_fix                                                          -> lstrip
-//   .rstrip("/"), ("\n"), (os.sep), ()   _jaeger run_cases prelook_fix wait_run                          -> rstrip
-//   .split() / .split(None, 1)      build_review_viewer converse judge_run run_cases sim_run wait_run    -> split
-//   .split(sep[, 1])                "," "-" "." ":" ";" "\n" "\n\n" os.sep: cluster_failures converse
-//                                   make_plan run_cases _sse sim_run sim_replay prelook_fix judge_run    -> split
-//   .rsplit(sep, 1)                 "-" "." "/": _common run_cases run_history validate_cases           -> rsplit
-//   .splitlines() / (True)          _common _jaeger candidate converse convert_suite normalize_trace
-//                                   prelook_fix score_cost seal_record validate_cases wait_run      -> splitlines
-//   .lower() / .upper()             build_review_viewer converse run_cases score_agreement rule_report
-//                                                                                                -> lower, upper
-//   .casefold()                     converse judge_run score_execution seal_record validate_cases   -> casefold
-//   .isdigit() / .isalnum() / .isalpha()   _sse judge_run normalize_trace rule_report run_cases sim_replay
-//                                                                                     -> isDigit, isAlnum, isAlpha
-//   sorted() of str                 everywhere                                                      -> sortedStrs
-//   unicodedata.normalize("NFC")    _common converse (and judge_run via _common.nfc)                      -> nfc
-//   shlex.quote                     _common run_cases                                               -> shlexQuote
-//   html.escape(quote=True)         build_review_viewer                                             -> htmlEscape
-//   difflib.SequenceMatcher(a=, b=, autojunk=False).get_opcodes()   build_review_viewer   -> SequenceMatcher
-//   difflib.unified_diff(old, new, "a/x", "b/x")   candidate                                       -> unifiedDiff
-//   difflib.get_close_matches(key, keys, n=1)      make_plan                                  -> getCloseMatches
-//   datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ" | "%Y%m%dT%H%M%SZ" | "%Y-%m-%d")
-//                                   candidate judge_run make_plan pin_baseline prelook_fix run_cases
-//                                   score_agreement sim_replay wait_run                    -> utcNow, strftime
-//   datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")   judge_run run_cases                            -> strptime
-//   datetime.fromisoformat(text)    run_cases (--not-before)                                    -> fromisoformat
-//   date.fromisoformat / .isoformat()   score_cost (price table as_of)     -> dateFromisoformat, isoformat
-//   date/datetime .isoformat()      convert_suite (jsonable, YAML dates)                              -> isoformat
-//   timedelta arithmetic, .replace(microsecond=0), .total_seconds()   run_cases wait_run
-//                                                      -> addMicros, addSeconds, replaceMicrosecond, totalSeconds
-//   open(path, encoding="utf-8").read() / .write()   _common.load_text / write_output and every reader
-//                                                                       -> readText, writeText, decodeTextFile
-//   .encode("utf-8") on hash paths (canonical_json, _replay_digest, sha256 of text)              -> utf8Encode
-//   .decode("utf-8", errors="replace")   _jaeger _exec build_review_viewer run_cases             -> utf8Decode
-//   textwrap: not used.
 
 import { readFileSync, writeFileSync } from "node:fs";
 
 import { PyDict, PyTuple, compareCodePoints, items, pyTypeName, tuple } from "./_pyjson.ts";
 import { PyIndexError, PyUnicodeDecodeError, PyUnicodeEncodeError } from "./_pyexc.ts";
+import { IGNORECASE, compile } from "./_pyre.ts";
 import {
   PyFloat,
   type PyFloatValue,
@@ -61,11 +23,11 @@ import {
   PyValueError,
   floatRepr,
   intStr,
+  pyIntFromStr,
   trueDiv,
   isOtherDigit,
   pyCasefoldOf,
   pyIsSpaceCode,
-  pyPrintableCp,
   pyUnassigned,
   strRepr,
   unicodeDigitValue,
@@ -112,40 +74,10 @@ function hasSurrogate(s: string): boolean {
   return false;
 }
 
-/** s[i], negative i counting from the end. */
-export function cpAt(s: string, i: number): string {
+/** s[start:stop], with Python's clamping and negative indices. `null` is an omitted bound. */
+export function cpSlice(s: string, start: number | null = null, stop: number | null = null): string {
   const cps = hasSurrogate(s) ? cpArray(s) : null;
-  const n = cps === null ? s.length : cps.length;
-  const k = i < 0 ? i + n : i;
-  if (k < 0 || k >= n) throw new PyIndexError("string index out of range");
-  return cps === null ? (s[k] ?? "") : (cps[k] ?? "");
-}
-
-/** s[start:stop:step], with Python's clamping and negative indices. `null` is an omitted bound. */
-export function cpSlice(s: string, start: number | null = null, stop: number | null = null, step = 1): string {
-  if (step === 0) throw new PyValueError("slice step cannot be zero");
-  const fast = !hasSurrogate(s);
-  const cps = fast ? null : cpArray(s);
-  const length = fast ? s.length : (cps?.length ?? 0);
-  const adjust = (v: number | null, dflt: number): number => {
-    if (v === null) return dflt;
-    if (v < 0) {
-      v += length;
-      if (v < 0) v = step < 0 ? -1 : 0;
-    } else if (v >= length) v = step < 0 ? length - 1 : length;
-    return v;
-  };
-  const a = adjust(start, step < 0 ? length - 1 : 0);
-  const b = adjust(stop, step < 0 ? -1 : length);
-  if (step === 1) {
-    if (b <= a) return "";
-    return fast ? s.slice(a, b) : (cps ?? []).slice(a, b).join("");
-  }
-  const at = (i: number): string => (fast ? (s[i] ?? "") : (cps?.[i] ?? ""));
-  let out = "";
-  if (step > 0) for (let i = a; i < b; i += step) out += at(i);
-  else for (let i = a; i > b; i += step) out += at(i);
-  return out;
+  return cps === null ? s.slice(start ?? 0, stop ?? undefined) : cps.slice(start ?? 0, stop ?? undefined).join("");
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -155,11 +87,6 @@ const isSpaceCode = pyIsSpaceCode;
 
 function isLineBreak(c: number): boolean {
   return (c >= 0x0a && c <= 0x0d) || (c >= 0x1c && c <= 0x1e) || c === 0x85 || c === 0x2028 || c === 0x2029;
-}
-
-/** A single character's str.isspace(). */
-export function isSpace(ch: string): boolean {
-  return ch.length === 1 && isSpaceCode(ch.charCodeAt(0));
 }
 
 function stripWith(s: string, chars: string | null | undefined, left: boolean, right: boolean): string {
@@ -227,37 +154,10 @@ export function split(s: string, sep: string | null = null, maxsplit = -1): stri
   return out;
 }
 
-/** str.rsplit(sep=None, maxsplit=-1). */
-export function rsplit(s: string, sep: string | null = null, maxsplit = -1): string[] {
-  let maxcount = maxsplit < 0 ? Number.MAX_SAFE_INTEGER : maxsplit;
-  const out: string[] = [];
-  if (sep === null) {
-    let i = s.length - 1;
-    while (maxcount-- > 0) {
-      while (i >= 0 && isSpaceCode(s.charCodeAt(i))) i--;
-      if (i < 0) break;
-      const j = i;
-      i--;
-      while (i >= 0 && !isSpaceCode(s.charCodeAt(i))) i--;
-      out.push(s.slice(i + 1, j + 1));
-    }
-    if (i >= 0) {
-      while (i >= 0 && isSpaceCode(s.charCodeAt(i))) i--;
-      if (i >= 0) out.push(s.slice(0, i + 1));
-    }
-    return out.reverse();
-  }
-  if (sep === "") throw new PyValueError("empty separator");
-  let j = s.length;
-  while (maxcount-- > 0) {
-    if (j - sep.length < 0) break;
-    const k = s.lastIndexOf(sep, j - sep.length);
-    if (k < 0) break;
-    out.push(s.slice(k + sep.length, j));
-    j = k;
-  }
-  out.push(s.slice(0, j));
-  return out.reverse();
+/** str.rsplit(sep, 1). */
+export function rsplit(s: string, sep: string): string[] {
+  const k = s.lastIndexOf(sep);
+  return k < 0 ? [s] : [s.slice(0, k), s.slice(k + sep.length)];
 }
 
 /** str.splitlines(keepends=False). */
@@ -365,11 +265,6 @@ export function isAlpha(s: string): boolean {
   return everyCp(s, (ch, cp) => (cp < 0x80 ? (cp | 0x20) >= 0x61 && (cp | 0x20) <= 0x7a : LETTER.test(ch) && !pyUnassigned(cp)));
 }
 
-/** str.isdecimal(). */
-export function isDecimal(s: string): boolean {
-  return everyCp(s, (ch, cp) => (cp < 0x80 ? cp >= 0x30 && cp <= 0x39 : unicodeDigitValue(ch) !== undefined && !pyUnassigned(cp)));
-}
-
 /** str.isdigit(): decimal digits and the other digits (superscripts, circled digits, ...). */
 export function isDigit(s: string): boolean {
   return everyCp(
@@ -386,19 +281,6 @@ export function isAlnum(s: string): boolean {
   });
 }
 
-/** str.isspace(). */
-export function isSpaceStr(s: string): boolean {
-  if (s === "") return false;
-  for (let i = 0; i < s.length; i++) if (!isSpaceCode(s.charCodeAt(i))) return false;
-  return true;
-}
-
-
-/** str.isprintable() (true for ""). */
-export function isPrintable(s: string): boolean {
-  for (const ch of s) if (!pyPrintableCp(ch, ch.codePointAt(0) ?? 0)) return false;
-  return true;
-}
 
 /** unicodedata.normalize("NFC", s) as CPython 3.11 computes it (Unicode 14.0). ICU's tables are newer, and a
  * character assigned after 14.0 can carry a combining class or a canonical composition there (measured on Bun
@@ -542,11 +424,9 @@ export function shlexQuote(s: string): string {
   return "'" + s.split("'").join("'\"'\"'") + "'";
 }
 
-/** html.escape(s, quote). */
-export function htmlEscape(s: string, quote = true): string {
-  let out = s.split("&").join("&amp;").split("<").join("&lt;").split(">").join("&gt;");
-  if (quote) out = out.split('"').join("&quot;").split("'").join("&#x27;");
-  return out;
+/** html.escape(s). */
+export function htmlEscape(s: string): string {
+  return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#x27;");
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -742,8 +622,8 @@ export function addSeconds(dt: PyDateTime, s: number): PyDateTime {
 }
 
 /** dt.replace(microsecond=0). */
-export function replaceMicrosecond(dt: PyDateTime, microsecond = 0): PyDateTime {
-  return new PyDateTime(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, microsecond, dt.utcoffset);
+export function replaceMicrosecond(dt: PyDateTime): PyDateTime {
+  return new PyDateTime(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, 0, dt.utcoffset);
 }
 
 /** (a - b).total_seconds(). Both naive or both aware, as Python requires. */
@@ -828,374 +708,15 @@ export function isoformat(dt: PyDateTime | PyDate, sep = "T"): string {
   return out;
 }
 
-// strptime: _strptime's regex for each directive, matched with backtracking, IGNORECASE, Unicode \d.
-type CharTest = (ch: string) => boolean;
-const anyDigit: CharTest = (ch) => unicodeDigitValue(ch) !== undefined && !pyUnassigned(ch.codePointAt(0) ?? 0);
-const oneOf = (chars: string): CharTest => (ch) => chars.includes(ch);
-const DIRECTIVES: Record<string, CharTest[][]> = {
-  d: [[oneOf("3"), oneOf("01")], [oneOf("12"), anyDigit], [oneOf("0"), oneOf("123456789")], [oneOf("123456789")], [oneOf(" "), oneOf("123456789")]],
-  H: [[oneOf("2"), oneOf("0123")], [oneOf("01"), anyDigit], [anyDigit]],
-  M: [[oneOf("012345"), anyDigit], [anyDigit]],
-  S: [[oneOf("6"), oneOf("01")], [oneOf("012345"), anyDigit], [anyDigit]],
-  m: [[oneOf("1"), oneOf("012")], [oneOf("0"), oneOf("123456789")], [oneOf("123456789")]],
-  Y: [[anyDigit, anyDigit, anyDigit, anyDigit]],
-};
+// _strptime's regex for "%Y-%m-%dT%H:%M:%SZ", the one format evalup reads back.
+const STAMP = String.raw`(\d\d\d\d)-(1[0-2]|0[1-9]|[1-9])-(3[0-1]|[1-2]\d|0[1-9]|[1-9]| [1-9])T(2[0-3]|[0-1]\d|\d):([0-5]\d|\d):(6[0-1]|[0-5]\d|\d)Z`;
 
-type Token = { kind: "lit"; ch: string } | { kind: "space" } | { kind: "dir"; name: string };
-
-function literalMatches(want: string, ch: string): boolean {
-  if (want === ch) return true;
-  const w = want.toLowerCase();
-  if (w >= "a" && w <= "z" && w === ch.toLowerCase() && ch.length === 1 && ch.charCodeAt(0) < 0x80) return true;
-  // re.IGNORECASE folds these two non-ASCII characters onto ASCII letters.
-  return (w === "k" && ch === "K") || (w === "s" && ch === "ſ");
-}
-
-function digitsValue(chars: string[]): number {
-  let v = 0;
-  for (const ch of chars) v = v * 10 + (unicodeDigitValue(ch) ?? 0);
-  return v;
-}
-
-/** datetime.strptime(text, fmt) for formats of %Y %m %d %H %M %S and literal characters: a naive datetime. */
-export function strptime(text: string, fmt: string): PyDateTime {
-  const tokens: Token[] = [];
-  for (let i = 0; i < fmt.length; i++) {
-    const c = fmt[i] ?? "";
-    if (c === "%") {
-      const d = fmt[++i] ?? "";
-      if (d === "%") tokens.push({ kind: "lit", ch: "%" });
-      else if (d in DIRECTIVES) tokens.push({ kind: "dir", name: d });
-      else throw new PyValueError(`strptime: directive %${d} is not supported`);
-    } else if (isSpaceCode(c.charCodeAt(0))) {
-      while (i + 1 < fmt.length && isSpaceCode(fmt.charCodeAt(i + 1))) i++;
-      tokens.push({ kind: "space" });
-    } else tokens.push({ kind: "lit", ch: c });
-  }
-  const chars = cpArray(text);
-  const groups: Record<string, string[]> = {};
-  const match = (t: number, pos: number): number => {
-    const tok = tokens[t];
-    if (tok === undefined) return pos;
-    if (tok.kind === "lit") {
-      return pos < chars.length && literalMatches(tok.ch, chars[pos] ?? "") ? match(t + 1, pos + 1) : -1;
-    }
-    if (tok.kind === "space") {
-      let end = pos;
-      while (end < chars.length && isSpace(chars[end] ?? "")) end++;
-      // \s+ is greedy: try the longest run first.
-      for (let e = end; e > pos; e--) {
-        const r = match(t + 1, e);
-        if (r >= 0) return r;
-      }
-      return -1;
-    }
-    for (const alt of DIRECTIVES[tok.name] ?? []) {
-      if (pos + alt.length > chars.length) continue;
-      let ok = true;
-      for (let k = 0; k < alt.length; k++) {
-        if (!(alt[k] ?? anyDigit)(chars[pos + k] ?? "")) {
-          ok = false;
-          break;
-        }
-      }
-      if (!ok) continue;
-      const r = match(t + 1, pos + alt.length);
-      if (r >= 0) {
-        groups[tok.name] = chars.slice(pos, pos + alt.length);
-        return r;
-      }
-    }
-    return -1;
-  };
-  const end = match(0, 0);
-  if (end < 0) throw new PyValueError(`time data ${strRepr(text)} does not match format ${strRepr(fmt)}`);
-  if (end !== chars.length) throw new PyValueError(`unconverted data remains: ${chars.slice(end).join("")}`);
-  const value = (k: string, dflt: number): number => {
-    const g = groups[k];
-    return g === undefined ? dflt : digitsValue(g.filter((ch) => ch !== " "));
-  };
-  return new PyDateTime(value("Y", 1900), value("m", 1), value("d", 1), value("H", 0), value("M", 0), value("S", 0));
-}
-
-// ISO 8601 parsing lives below, after difflib (fromisoformat, dateFromisoformat).
-
-// ---------------------------------------------------------------------------------------------------------------
-// difflib: SequenceMatcher (no isjunk), unified_diff, get_close_matches; a port of CPython 3.11's difflib.py.
-
-export type Opcode = [tag: "replace" | "delete" | "insert" | "equal", i1: number, i2: number, j1: number, j2: number];
-type Match = [number, number, number];
-
-/** difflib.SequenceMatcher(None, a, b, autojunk). Elements compare with ===; a str is given as cpArray(str). */
-export class SequenceMatcher {
-  a: readonly string[] = [];
-  b: readonly string[] = [];
-  readonly autojunk: boolean;
-  private b2j = new Map<string, number[]>();
-  private matchingBlocks: Match[] | null = null;
-  private opcodes: Opcode[] | null = null;
-  private fullbcount: Map<string, number> | null = null;
-
-  constructor(a: readonly string[] = [], b: readonly string[] = [], autojunk = true) {
-    this.autojunk = autojunk;
-    this.setSeq1(a);
-    this.setSeq2(b);
-  }
-
-  setSeq1(a: readonly string[]): void {
-    if (a === this.a) return;
-    this.a = a;
-    this.matchingBlocks = null;
-    this.opcodes = null;
-  }
-
-  setSeq2(b: readonly string[]): void {
-    if (b === this.b) return;
-    this.b = b;
-    this.matchingBlocks = null;
-    this.opcodes = null;
-    this.fullbcount = null;
-    this.chainB();
-  }
-
-  private chainB(): void {
-    const b = this.b;
-    const b2j = new Map<string, number[]>();
-    b.forEach((elt, i) => {
-      let idx = b2j.get(elt);
-      if (idx === undefined) {
-        idx = [];
-        b2j.set(elt, idx);
-      }
-      idx.push(i);
-    });
-    const popular = new Set<string>();
-    const n = b.length;
-    if (this.autojunk && n >= 200) {
-      const ntest = Math.floor(n / 100) + 1;
-      for (const [elt, idxs] of b2j) if (idxs.length > ntest) popular.add(elt);
-      for (const elt of popular) b2j.delete(elt);
-    }
-    this.b2j = b2j;
-  }
-
-  findLongestMatch(alo = 0, ahi?: number, blo = 0, bhi?: number): Match {
-    const a = this.a;
-    const b = this.b;
-    const b2j = this.b2j;
-    const hiA = ahi ?? a.length;
-    const hiB = bhi ?? b.length;
-    let besti = alo;
-    let bestj = blo;
-    let bestsize = 0;
-    let j2len = new Map<number, number>();
-    const nothing: number[] = [];
-    for (let i = alo; i < hiA; i++) {
-      const newj2len = new Map<number, number>();
-      for (const j of b2j.get(a[i] ?? "") ?? nothing) {
-        if (j < blo) continue;
-        if (j >= hiB) break;
-        const k = (j2len.get(j - 1) ?? 0) + 1;
-        newj2len.set(j, k);
-        if (k > bestsize) {
-          besti = i - k + 1;
-          bestj = j - k + 1;
-          bestsize = k;
-        }
-      }
-      j2len = newj2len;
-    }
-    // No isjunk, so bjunk is empty: only the two "not junk" extensions can move the match.
-    while (besti > alo && bestj > blo && a[besti - 1] === b[bestj - 1]) {
-      besti -= 1;
-      bestj -= 1;
-      bestsize += 1;
-    }
-    while (besti + bestsize < hiA && bestj + bestsize < hiB && a[besti + bestsize] === b[bestj + bestsize]) {
-      bestsize += 1;
-    }
-    return [besti, bestj, bestsize];
-  }
-
-  getMatchingBlocks(): Match[] {
-    if (this.matchingBlocks !== null) return this.matchingBlocks;
-    const la = this.a.length;
-    const lb = this.b.length;
-    const queue: [number, number, number, number][] = [[0, la, 0, lb]];
-    const blocks: Match[] = [];
-    while (queue.length > 0) {
-      const [alo, ahi, blo, bhi] = queue.pop() ?? [0, 0, 0, 0];
-      const x = this.findLongestMatch(alo, ahi, blo, bhi);
-      const [i, j, k] = x;
-      if (k) {
-        blocks.push(x);
-        if (alo < i && blo < j) queue.push([alo, i, blo, j]);
-        if (i + k < ahi && j + k < bhi) queue.push([i + k, ahi, j + k, bhi]);
-      }
-    }
-    blocks.sort((p, q) => p[0] - q[0] || p[1] - q[1] || p[2] - q[2]);
-    let i1 = 0;
-    let j1 = 0;
-    let k1 = 0;
-    const nonAdjacent: Match[] = [];
-    for (const [i2, j2, k2] of blocks) {
-      if (i1 + k1 === i2 && j1 + k1 === j2) k1 += k2;
-      else {
-        if (k1) nonAdjacent.push([i1, j1, k1]);
-        i1 = i2;
-        j1 = j2;
-        k1 = k2;
-      }
-    }
-    if (k1) nonAdjacent.push([i1, j1, k1]);
-    nonAdjacent.push([la, lb, 0]);
-    this.matchingBlocks = nonAdjacent;
-    return nonAdjacent;
-  }
-
-  getOpcodes(): Opcode[] {
-    if (this.opcodes !== null) return this.opcodes;
-    let i = 0;
-    let j = 0;
-    const answer: Opcode[] = [];
-    for (const [ai, bj, size] of this.getMatchingBlocks()) {
-      let tag: Opcode[0] | "" = "";
-      if (i < ai && j < bj) tag = "replace";
-      else if (i < ai) tag = "delete";
-      else if (j < bj) tag = "insert";
-      if (tag) answer.push([tag, i, ai, j, bj]);
-      i = ai + size;
-      j = bj + size;
-      if (size) answer.push(["equal", ai, i, bj, j]);
-    }
-    this.opcodes = answer;
-    return answer;
-  }
-
-  getGroupedOpcodes(n = 3): Opcode[][] {
-    let codes: Opcode[] = this.getOpcodes().map((c) => [...c] as Opcode);
-    if (codes.length === 0) codes = [["equal", 0, 1, 0, 1]];
-    const first = codes[0];
-    if (first !== undefined && first[0] === "equal") {
-      const [tag, i1, i2, j1, j2] = first;
-      codes[0] = [tag, Math.max(i1, i2 - n), i2, Math.max(j1, j2 - n), j2];
-    }
-    const last = codes[codes.length - 1];
-    if (last !== undefined && last[0] === "equal") {
-      const [tag, i1, i2, j1, j2] = last;
-      codes[codes.length - 1] = [tag, i1, Math.min(i2, i1 + n), j1, Math.min(j2, j1 + n)];
-    }
-    const nn = n + n;
-    const groups: Opcode[][] = [];
-    let group: Opcode[] = [];
-    for (const code of codes) {
-      let [tag, i1, i2, j1, j2] = code;
-      if (tag === "equal" && i2 - i1 > nn) {
-        group.push([tag, i1, Math.min(i2, i1 + n), j1, Math.min(j2, j1 + n)]);
-        groups.push(group);
-        group = [];
-        i1 = Math.max(i1, i2 - n);
-        j1 = Math.max(j1, j2 - n);
-      }
-      group.push([tag, i1, i2, j1, j2]);
-    }
-    if (group.length > 0 && !(group.length === 1 && group[0]?.[0] === "equal")) groups.push(group);
-    return groups;
-  }
-
-  ratio(): number {
-    let matches = 0;
-    for (const m of this.getMatchingBlocks()) matches += m[2];
-    return calculateRatio(matches, this.a.length + this.b.length);
-  }
-
-  quickRatio(): number {
-    if (this.fullbcount === null) {
-      const full = new Map<string, number>();
-      for (const elt of this.b) full.set(elt, (full.get(elt) ?? 0) + 1);
-      this.fullbcount = full;
-    }
-    const fullbcount = this.fullbcount;
-    const avail = new Map<string, number>();
-    let matches = 0;
-    for (const elt of this.a) {
-      const numb = avail.has(elt) ? (avail.get(elt) ?? 0) : (fullbcount.get(elt) ?? 0);
-      avail.set(elt, numb - 1);
-      if (numb > 0) matches += 1;
-    }
-    return calculateRatio(matches, this.a.length + this.b.length);
-  }
-
-  realQuickRatio(): number {
-    const la = this.a.length;
-    const lb = this.b.length;
-    return calculateRatio(Math.min(la, lb), la + lb);
-  }
-}
-
-function calculateRatio(matches: number, length: number): number {
-  return length ? (2.0 * matches) / length : 1.0;
-}
-
-function formatRangeUnified(start: number, stop: number): string {
-  let beginning = start + 1;
-  const length = stop - start;
-  if (length === 1) return `${beginning}`;
-  if (!length) beginning -= 1;
-  return `${beginning},${length}`;
-}
-
-/** list(difflib.unified_diff(a, b, fromfile, tofile, fromfiledate, tofiledate, n, lineterm)). */
-export function unifiedDiff(
-  a: readonly string[],
-  b: readonly string[],
-  fromfile = "",
-  tofile = "",
-  fromfiledate = "",
-  tofiledate = "",
-  n = 3,
-  lineterm = "\n",
-): string[] {
-  const out: string[] = [];
-  let started = false;
-  for (const group of new SequenceMatcher(a, b).getGroupedOpcodes(n)) {
-    if (!started) {
-      started = true;
-      const fromdate = fromfiledate ? `\t${fromfiledate}` : "";
-      const todate = tofiledate ? `\t${tofiledate}` : "";
-      out.push(`--- ${fromfile}${fromdate}${lineterm}`);
-      out.push(`+++ ${tofile}${todate}${lineterm}`);
-    }
-    const first = group[0];
-    const last = group[group.length - 1];
-    if (first === undefined || last === undefined) continue;
-    out.push(`@@ -${formatRangeUnified(first[1], last[2])} +${formatRangeUnified(first[3], last[4])} @@${lineterm}`);
-    for (const [tag, i1, i2, j1, j2] of group) {
-      if (tag === "equal") {
-        for (const line of a.slice(i1, i2)) out.push(" " + line);
-        continue;
-      }
-      if (tag === "replace" || tag === "delete") for (const line of a.slice(i1, i2)) out.push("-" + line);
-      if (tag === "replace" || tag === "insert") for (const line of b.slice(j1, j2)) out.push("+" + line);
-    }
-  }
-  return out;
-}
-
-/** difflib.get_close_matches(word, possibilities, n, cutoff). */
-export function getCloseMatches(word: string, possibilities: Iterable<string>, n = 3, cutoff = 0.6): string[] {
-  if (!(n > 0)) throw new PyValueError(`n must be > 0: ${pyRepr(n)}`);
-  if (!(cutoff >= 0.0 && cutoff <= 1.0)) throw new PyValueError(`cutoff must be in [0.0, 1.0]: ${pyRepr(cutoff)}`);
-  const result: [number, string][] = [];
-  const s = new SequenceMatcher();
-  s.setSeq2(cpArray(word));
-  for (const x of possibilities) {
-    s.setSeq1(cpArray(x));
-    if (s.realQuickRatio() >= cutoff && s.quickRatio() >= cutoff && s.ratio() >= cutoff) result.push([s.ratio(), x]);
-  }
-  // heapq.nlargest(n, result): the largest (score, x) tuples, largest first.
-  result.sort((p, q) => (p[0] !== q[0] ? q[0] - p[0] : compareCodePoints(q[1], p[1])));
-  return result.slice(0, n).map(([, x]) => x);
+/** datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ"): a naive datetime. */
+export function strptime(text: string): PyDateTime {
+  const m = compile(STAMP, IGNORECASE).fullmatch(text);
+  if (m === null) throw new PyValueError(`time data ${strRepr(text)} is not a %Y-%m-%dT%H:%M:%SZ stamp`);
+  const [y, mo, d, h, mi, s] = m.groups().map((g) => Number(pyIntFromStr(g as string))) as [number, number, number, number, number, number];
+  return new PyDateTime(y, mo, d, h, mi, s);
 }
 
 // ---------------------------------------------------------------------------------------------------------------

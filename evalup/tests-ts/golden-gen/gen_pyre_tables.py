@@ -148,8 +148,6 @@ def main():
         "WORD": [c for c in range(MAX) if word_re.match(chars[c])],
         "DIGIT": [c for c in range(MAX) if digit_re.match(chars[c])],
         "SPACE": [c for c in range(MAX) if space_re.match(chars[c])],
-        "ALPHA": [c for c in range(MAX) if chars[c].isalpha()],
-        "PRINTABLE": [c for c in range(MAX) if chars[c].isprintable()],
         "XID_START": [c for c in range(MAX) if chars[c].isidentifier()],
         "XID_CONTINUE": [c for c in range(MAX)
                          if ("a" + chars[c]).isidentifier()],

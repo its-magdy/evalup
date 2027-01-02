@@ -7,7 +7,8 @@ import * as re from "../scripts/_pyre.ts";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
-/** [spans of group 0..n flattened, lastindex or -1, lastgroup] */
+/** [spans of group 0..n flattened, lastindex or -1, lastgroup]. The engine keeps no lastindex (nothing reads it), so
+ * only the spans are compared. */
 type SeenMatch = [number[], number, string | null];
 
 interface SeenError {
@@ -22,6 +23,7 @@ interface Seen {
   s?: SeenMatch | null;
   gs?: (string | null)[];
   gd?: Record<string, string | null>;
+  /** Match.expand(r), which the engine does not have: not compared. `sub` holds the same template's result. */
   ex?: string | SeenError;
   m?: SeenMatch | null;
   fm?: SeenMatch | null;
@@ -53,15 +55,17 @@ export interface Tally {
   differences: string[];
 }
 
-/** The timeout for a fuzz call: far above anything CPython finished in its own 0.5 s budget. */
-const FUZZ_TIMEOUT = { timeout: 20 } as const;
+/** One fuzz call under a bound far above anything CPython finished in its own 0.5 s budget. */
+const bounded = <R>(fn: () => R): R => re.runBounded(fn, 20);
 
-function seenMatch(m: re.Match | null): SeenMatch | null {
+function seenSpans(m: re.Match | null): number[] | null {
   if (m === null) return null;
   const spans: number[] = [];
   for (let g = 0; g <= m.re.groups; g++) spans.push(...m.span(g));
-  return [spans, m.lastindex ?? -1, m.lastgroup];
+  return spans;
 }
+
+const wantSpans = (seen: SeenMatch | null | undefined): number[] | null | undefined => seen && seen[0];
 
 function errorOf(exc: unknown): SeenError {
   if (exc instanceof re.PyReError) return { e: ["error", exc.message, exc.pos] };
@@ -90,7 +94,6 @@ export function checkTriple(rec: TripleRecord, tally: Tally): string[] {
       out.push(`${what}: ${where}\n    got      ${JSON.stringify(got)}\n    expected ${JSON.stringify(expected)}`);
     }
   };
-  re.purge();
   let rx: re.Pattern;
   try {
     rx = re.compile(rec.p, rec.f);
@@ -133,46 +136,45 @@ function compareCalls(
   want: Seen,
   differ: (what: string, got: unknown, expected: unknown) => void,
 ): void {
-  const found = rx.search(rec.t, FUZZ_TIMEOUT);
-  differ("search", seenMatch(found), want.s);
+  const found = bounded(() => rx.search(rec.t));
+  differ("search", seenSpans(found), wantSpans(want.s));
   if (found !== null && want.s !== null) {
     differ("group strings", [found.group(), ...found.groups()], want.gs);
     differ("groupdict", Object.fromEntries(found.groupdict()), want.gd);
-    let expanded: string | SeenError;
-    try {
-      expanded = found.expand(rec.r);
-    } catch (exc) {
-      expanded = errorOf(exc);
+  }
+  differ("match", seenSpans(bounded(() => rx.match(rec.t))), wantSpans(want.m));
+  differ("fullmatch", seenSpans(bounded(() => rx.fullmatch(rec.t))), wantSpans(want.fm));
+  const iterated: (number[] | null)[] = [];
+  bounded(() => {
+    for (const m of rx.finditer(rec.t)) {
+      iterated.push(seenSpans(m));
+      if (iterated.length >= 40) break;
     }
-    differ("expand", expanded, want.ex);
-  }
-  differ("match", seenMatch(rx.match(rec.t, FUZZ_TIMEOUT)), want.m);
-  differ("fullmatch", seenMatch(rx.fullmatch(rec.t, FUZZ_TIMEOUT)), want.fm);
-  const iterated: (SeenMatch | null)[] = [];
-  for (const m of rx.finditer(rec.t, FUZZ_TIMEOUT)) {
-    iterated.push(seenMatch(m));
-    if (iterated.length >= 40) break;
-  }
-  differ("finditer", iterated, want.it);
-  differ("findall", rx.findall(rec.t, FUZZ_TIMEOUT), want.fa);
-  differ("split", rx.split(rec.t, 0, FUZZ_TIMEOUT), want.sp);
-  differ("split maxsplit=2", rx.split(rec.t, 2, FUZZ_TIMEOUT), want.sp2);
+  });
+  differ("finditer", iterated, want.it?.map(wantSpans));
+  differ("findall", bounded(() => rx.findall(rec.t)), want.fa);
+  differ("split", bounded(() => rx.split(rec.t, 0)), want.sp);
+  differ("split maxsplit=2", bounded(() => rx.split(rec.t, 2)), want.sp2);
   let subbed: [string, number] | SeenError;
   let subbedOnce: [string, number] | undefined;
   try {
-    subbed = rx.subn(rec.r, rec.t, 0, FUZZ_TIMEOUT);
-    subbedOnce = rx.subn(rec.r, rec.t, 1, FUZZ_TIMEOUT);
+    subbed = bounded(() => rx.subn(rec.r, rec.t, 0));
+    subbedOnce = bounded(() => rx.subn(rec.r, rec.t, 1));
   } catch (exc) {
     subbed = errorOf(exc);
   }
   differ("subn", subbed, want.sub);
   differ("subn count=1", subbedOnce, want.sub1);
   if (want.cb !== undefined || want.se !== undefined) {
-    const viaCallable = rx.sub(
-      (m) => `[${m.start()}:${m.end()}:${m.lastindex ?? "None"}:${m.group()}]`,
-      rec.t,
-      0,
-      FUZZ_TIMEOUT,
+    // the lastindex field is taken from CPython's own text, at this match's place in it
+    const cb = want.cb ?? "";
+    let at = 0;
+    const viaCallable = bounded(() =>
+      rx.sub((m) => {
+        const head = `[${m.start()}:${m.end()}:`;
+        at = cb.indexOf(head, at) + head.length;
+        return `${head}${cb.slice(at, cb.indexOf(":", at))}:${m.group()}]`;
+      }, rec.t),
     );
     differ("sub with a callable", viaCallable, want.cb);
   }
@@ -206,7 +208,11 @@ interface TableRecord {
   [name: string]: Json | undefined;
 }
 
-const TABLE_TIMEOUT = { timeout: 120 } as const;
+/** Every match of `pattern` in `text`, under a bound far above what a table takes. */
+function matchesOf(pattern: string, text: string, flags: number): re.Match[] {
+  return re.runBounded(() => Array.from(re.compile(pattern, flags).finditer(text)), 120);
+}
+
 const FOLD_FORMS: [string, (ch: string) => string, number][] = [
   ["lit", (ch) => ch, re.I],
   ["set", (ch) => `[${ch}\\x00]`, re.I],
@@ -220,14 +226,13 @@ const FOLD_FORMS: [string, (ch: string) => string, number][] = [
 /** One `tables` record. `foldText` is the text of the preceding `foldtext` record. */
 export function checkTable(rec: TableRecord, foldText: string): string[] {
   const out: string[] = [];
-  re.purge();
   if (rec.k === "allchars") {
     const runs: number[][] = [];
-    for (const m of re.finditer(`(?:${rec.p})+`, allCharsText(), rec.f ?? 0, TABLE_TIMEOUT)) runs.push(m.span());
+    for (const m of matchesOf(`(?:${rec.p})+`, allCharsText(), rec.f ?? 0)) runs.push(m.span());
     if (!same(runs, rec.runs)) out.push(`allchars ${rec.p} flags ${rec.f}: the matching code points differ`);
   } else if (rec.k === "boundaries") {
     const starts: number[] = [];
-    for (const m of re.finditer(rec.p ?? "", allCharsText(), 0, TABLE_TIMEOUT)) starts.push(m.start());
+    for (const m of matchesOf(rec.p ?? "", allCharsText(), 0)) starts.push(m.start());
     if (!same(starts, rec.starts)) out.push(`boundaries ${rec.p}: the positions differ`);
   } else if (rec.k === "escape") {
     const got = re.escape(rec.t ?? "");
@@ -237,7 +242,7 @@ export function checkTable(rec: TableRecord, foldText: string): string[] {
     const length = Array.from(foldText).length;
     for (const [name, build, flags] of FOLD_FORMS) {
       let hits: number[] = [];
-      for (const m of re.finditer(build(ch), foldText, flags, TABLE_TIMEOUT)) hits.push(m.start());
+      for (const m of matchesOf(build(ch), foldText, flags)) hits.push(m.start());
       if (name === "not") {
         const hit = new Set(hits);
         hits = [];

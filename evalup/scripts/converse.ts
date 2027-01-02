@@ -700,8 +700,8 @@ export function writePrivate(path: string, obj: unknown): void {
 export function saveState(cdir: string, state: Obj): void {
   const jar = sub(state, "jar") as LWPCookieJar | null;
   if (jar !== null) {
-    privateFiles(() => jar.save(null, true, true));
-    chmodSync(jar.filename as string, 0o600);
+    privateFiles(() => jar.save());
+    chmodSync(jar.filename, 0o600);
   }
   writePrivate(simPath(cdir, "state.json"), dict(
     ["session_id", sub(state, "session_id")], ["session", sub(state, "session")],
@@ -727,8 +727,8 @@ export function loadState(cdir: string, runner: runCases.Runner, case_: Obj): Ob
     ["replied_at", aget(saved, "replied_at")]];
   for (const [k, v] of update) state.set(k, v);
   const jar = state.get("jar") as LWPCookieJar | null;
-  if (jar !== null && osPath.exists(jar.filename as string)) {
-    namingPath(jar.filename as string, () => jar.load(null, true, true));
+  if (jar !== null && osPath.exists(jar.filename)) {
+    namingPath(jar.filename, () => jar.load());
   }
   return state;
 }

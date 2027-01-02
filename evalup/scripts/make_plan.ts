@@ -4,6 +4,7 @@
 //
 // The summary's `run` command is `<plugin>/bin/evalup run-cases ...` since the cutover (0.4.0); the Python's was
 // `python3 <scripts>/run_cases.py ...`.
+import { closeMatch } from "./_difflib.ts";
 import { ArgumentParser } from "./_argparse.ts";
 import { SPLITS, mistypedSplit } from "./_keys.ts";
 import {
@@ -46,7 +47,6 @@ import {
 import { type PyFloat, pyFloatFromStr, toNumber } from "./_pynum.ts";
 import {
   decodeTextFile,
-  getCloseMatches,
   pyRepr,
   pyStr,
   sortedStrs,
@@ -247,8 +247,8 @@ function unrecordedKeys(caller: Dict): string[] {
     if ((RECORDED_EXTRA as readonly string[]).includes(key)) continue;
     let hint = EXTRA_ELSEWHERE.get(key) ?? null;
     if (hint === null) {
-      const close = getCloseMatches(key, RECORDED_EXTRA, 1);
-      hint = close.length > 0 ? `did you mean ${pyRepr(close[0])}?` : null;
+      const close = closeMatch(key, RECORDED_EXTRA);
+      hint = close !== null ? `did you mean ${pyRepr(close)}?` : null;
     }
     out.push(
       `--manifest-extra ${pyRepr(key)} is not a key evalup run-cases ` +
@@ -260,11 +260,11 @@ function unrecordedKeys(caller: Dict): string[] {
   const app = get(caller, "app");
   for (const key of sortedStrs(isDict(app) ? keys(app) : [])) {
     if (!(APP_KEYS as readonly string[]).includes(key)) {
-      const close = getCloseMatches(key, APP_KEYS, 1);
+      const close = closeMatch(key, APP_KEYS);
       out.push(
         `--manifest-extra app.${key} is not a key anything ` +
           "reads" +
-          (close.length > 0 ? ` (did you mean app.${close[0]}?)` : "") +
+          (close !== null ? ` (did you mean app.${close}?)` : "") +
           `; the app keys are ${APP_KEYS.join(", ")}`,
       );
     }

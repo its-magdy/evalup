@@ -92,24 +92,17 @@ export class URLError extends PyOSError {
 export class HTTPError extends URLError {
   override name = "HTTPError";
   code: number;
-  msg: string;
   hdrs: HTTPMessage;
   fp: HTTPResponse | null;
-  url: string;
-  constructor(url: string, code: number, msg: string, hdrs: HTTPMessage, fp: HTTPResponse | null) {
+  constructor(code: number, msg: string, hdrs: HTTPMessage, fp: HTTPResponse | null) {
     super(msg);
     this.message = `HTTP Error ${code}: ${msg}`;
-    this.url = url;
     this.code = code;
-    this.msg = msg;
     this.hdrs = hdrs;
     this.fp = fp;
   }
   get headers(): HTTPMessage {
     return this.hdrs;
-  }
-  getcode(): number {
-    return this.code;
   }
   /** addinfourl delegates read() to its fp; with no fp, an empty BytesIO. */
   async read(amt: number | null = null): Promise<Buffer> {
@@ -128,31 +121,19 @@ export class InvalidURL extends HTTPException {
 }
 export class UnknownProtocol extends HTTPException {
   override name = "UnknownProtocol";
-  version: string;
-  constructor(version: string) {
-    super(version);
-    this.version = version;
-  }
 }
 /** str() is its repr: `IncompleteRead(3 bytes read, 7 more expected)`. */
 export class IncompleteRead extends HTTPException {
   override name = "IncompleteRead";
-  partial: Buffer;
-  expected: bigint | null;
   constructor(partial: Buffer, expected: bigint | number | null = null) {
     const e = expected === null ? "" : `, ${BigInt(expected)} more expected`;
     super(`IncompleteRead(${partial.length} bytes read${e})`);
-    this.partial = partial;
-    this.expected = expected === null ? null : BigInt(expected);
   }
 }
 export class BadStatusLine extends HTTPException {
   override name = "BadStatusLine";
-  line: string;
   constructor(line: string) {
-    const text = line ? line : pyRepr(line);
-    super(text);
-    this.line = text;
+    super(line ? line : pyRepr(line));
   }
 }
 const MAXLINE = 65536;
@@ -167,10 +148,9 @@ export class LineTooLong extends HTTPException {
     super(`got more than ${MAXLINE} bytes when reading ${lineType}`);
   }
 }
-/** A ConnectionResetError and a BadStatusLine: "" as its line, str() its own message. */
+/** A ConnectionResetError and a BadStatusLine. */
 export class RemoteDisconnected extends ConnectionResetError {
   override name = "RemoteDisconnected";
-  line = "''";
 }
 
 /** isinstance(e, http.client.HTTPException), RemoteDisconnected included. */
@@ -241,18 +221,6 @@ function encodeNarrow(s: string, codec: "ascii" | "latin-1"): Buffer {
 // ---------------------------------------------------------------------------------------------------------------
 // 2. urllib.parse (3.11.18; unchanged since 3.11.14).
 
-const USES_RELATIVE = new Set([
-  "", "ftp", "http", "gopher", "nntp", "imap", "wais", "file", "https", "shttp", "mms", "prospero", "rtsp",
-  "rtsps", "rtspu", "sftp", "svn", "svn+ssh", "ws", "wss",
-]);
-const USES_NETLOC = new Set([
-  "", "ftp", "http", "gopher", "nntp", "telnet", "imap", "wais", "file", "mms", "https", "shttp", "snews",
-  "prospero", "rtsp", "rtsps", "rtspu", "rsync", "svn", "svn+ssh", "sftp", "nfs", "git", "git+ssh", "ws", "wss",
-]);
-const USES_PARAMS = new Set([
-  "", "ftp", "hdl", "prospero", "http", "imap", "https", "shttp", "rtsp", "rtsps", "rtspu", "sip", "sips", "mms",
-  "sftp", "tel",
-]);
 const SCHEME_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+-.";
 const WHATWG_C0_CONTROL_OR_SPACE =
   "\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b\x0c\r\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b" +
@@ -275,7 +243,7 @@ function rpartition(s: string, sep: string): [string, string, string] {
   return i === -1 ? ["", "", s] : [s.slice(0, i), sep, s.slice(i + sep.length)];
 }
 
-/** urlsplit's result, with the netloc mixin's properties. */
+/** urlsplit's result, with .hostname and .port. */
 export class SplitResult {
   scheme: string;
   netloc: string;
@@ -284,18 +252,6 @@ export class SplitResult {
   fragment: string;
   constructor(scheme: string, netloc: string, path: string, query: string, fragment: string) {
     [this.scheme, this.netloc, this.path, this.query, this.fragment] = [scheme, netloc, path, query, fragment];
-  }
-  get username(): string | null {
-    return this.userinfo()[0];
-  }
-  get password(): string | null {
-    return this.userinfo()[1];
-  }
-  private userinfo(): [string | null, string | null] {
-    const [userinfo, haveInfo] = rpartition(this.netloc, "@");
-    if (!haveInfo) return [null, null];
-    const [username, havePassword, password] = partition(userinfo, ":");
-    return [username, havePassword ? password : null];
   }
   private hostinfo(): [string, string | null] {
     const hostinfo = rpartition(this.netloc, "@")[2];
@@ -350,12 +306,12 @@ export class ParseResult {
   }
 }
 
-/** urlparse(url, scheme='', allow_fragments=True). */
-export function urlparse(url: string, scheme = "", allowFragments = true): ParseResult {
-  const s = urlsplit(url, scheme, allowFragments);
+/** urlparse(url, scheme=''). */
+export function urlparse(url: string, scheme = ""): ParseResult {
+  const s = urlsplit(url, scheme);
   let path = s.path;
   let params: string;
-  if (USES_PARAMS.has(s.scheme) && path.includes(";")) [path, params] = splitparams(path);
+  if (path.includes(";")) [path, params] = splitparams(path);
   else params = "";
   return new ParseResult(s.scheme, s.netloc, path, params, s.query, s.fragment);
 }
@@ -484,8 +440,8 @@ function isIPv6(address: string): boolean {
   return hextets.every((h) => h.length > 0 && h.length <= 4 && [...h].every(isHex));
 }
 
-/** urlsplit(url, scheme='', allow_fragments=True). */
-export function urlsplit(url: string, scheme = "", allowFragments = true): SplitResult {
+/** urlsplit(url, scheme=''). */
+export function urlsplit(url: string, scheme = ""): SplitResult {
   url = lstripChars(url, WHATWG_C0_CONTROL_OR_SPACE);
   scheme = strip(scheme, WHATWG_C0_CONTROL_OR_SPACE);
   for (const b of UNSAFE_URL_BYTES_TO_REMOVE) {
@@ -513,7 +469,7 @@ export function urlsplit(url: string, scheme = "", allowFragments = true): Split
     }
     if (netloc.includes("[") && netloc.includes("]")) checkBracketedNetloc(netloc);
   }
-  if (allowFragments && url.includes("#")) [url, fragment] = splitOnce(url, "#");
+  if (url.includes("#")) [url, fragment] = splitOnce(url, "#");
   if (url.includes("?")) [url, query] = splitOnce(url, "?");
   checknetloc(netloc);
   return new SplitResult(scheme, netloc, url, query, fragment);
@@ -539,7 +495,7 @@ export function urlunparse(c: [string, string, string, string, string, string]):
 /** urlunsplit(components). */
 export function urlunsplit(c: [string, string, string, string, string]): string {
   let [scheme, netloc, url, query, fragment] = c;
-  if (netloc || (scheme && USES_NETLOC.has(scheme)) || url.slice(0, 2) === "//") {
+  if (netloc || scheme || url.slice(0, 2) === "//") {
     if (url && url.slice(0, 1) !== "/") url = "/" + url;
     url = "//" + (netloc || "") + url;
   }
@@ -549,20 +505,18 @@ export function urlunsplit(c: [string, string, string, string, string]): string 
   return url;
 }
 
-/** urljoin(base, url, allow_fragments=True). */
-export function urljoin(base: string, url: string, allowFragments = true): string {
+/** urljoin(base, url). */
+export function urljoin(base: string, url: string): string {
   if (!base) return url;
   if (!url) return base;
-  const b = urlparse(base, "", allowFragments);
-  const u = urlparse(url, b.scheme, allowFragments);
+  const b = urlparse(base);
+  const u = urlparse(url, b.scheme);
   const scheme = u.scheme;
   let { netloc, path, params, query } = u;
   const fragment = u.fragment;
-  if (scheme !== b.scheme || !USES_RELATIVE.has(scheme)) return url;
-  if (USES_NETLOC.has(scheme)) {
-    if (netloc) return urlunparse([scheme, netloc, path, params, query, fragment]);
-    netloc = b.netloc;
-  }
+  if (scheme !== b.scheme) return url;
+  if (netloc) return urlunparse([scheme, netloc, path, params, query, fragment]);
+  netloc = b.netloc;
   if (!path && !params) {
     path = b.path;
     params = b.params;
@@ -644,14 +598,6 @@ export function quote(s: string, safe = "/", encoding: "utf-8" | "iso-8859-1" = 
     out += safeSet.has(b) ? String.fromCharCode(b) : `%${b.toString(16).toUpperCase().padStart(2, "0")}`;
   }
   return out;
-}
-
-/** unwrap('<URL:type://host/path>') -> 'type://host/path'. */
-export function unwrap(url: string): string {
-  url = strip(url);
-  if (url.slice(0, 1) === "<" && url.slice(-1) === ">") url = strip(url.slice(1, -1));
-  if (url.slice(0, 4) === "URL:") url = strip(url.slice(4));
-  return url;
 }
 
 /** _splittype('type:opaquestring') -> ['type', 'opaquestring'], scheme lowered; [null, url] when none. */
@@ -1430,14 +1376,11 @@ export class HTTPMessage {
   items(): [string, string][] {
     return this.headers.map(([k, v]) => [k, v]);
   }
-  keys(): string[] {
-    return this.headers.map(([k]) => k);
-  }
   /** Message.get(name): the first value under `name`, any case. */
-  get(name: string, failobj: string | null = null): string | null {
+  get(name: string): string | null {
     const want = lower(name);
     for (const [k, v] of this.headers) if (lower(k) === want) return v;
-    return failobj;
+    return null;
   }
   /** Message.get_all(name): every value under `name`, any case, or null. */
   getAll(name: string): string[] | null {
@@ -1612,7 +1555,6 @@ export class HTTPResponse {
   reason = "";
   /** urllib's do_open replaces .msg with the reason. */
   msg = "";
-  url = "";
   chunked = false;
   chunkLeft: bigint | null = null;
   length: bigint | null = null;
@@ -1722,10 +1664,6 @@ export class HTTPResponse {
 
   close(): void {
     if (this.fp) this.closeConn();
-  }
-
-  isclosed(): boolean {
-    return this.fp === null;
   }
 
   /** read(amt=None): the body, or up to `amt` bytes of it. read(amt) returns a Content-Length body cut short
@@ -1887,11 +1825,11 @@ function isIllegalHeaderValue(value: Buffer): boolean {
   return false;
 }
 
-/** The first character of `s` in [\x00-\x20\x7f] (with \x20 only when `space`), or null. */
-function firstDisallowed(s: string, upTo: number): string | null {
+/** The first character of `s` in [\x00-\x20\x7f], or null. */
+function firstDisallowed(s: string): string | null {
   for (const c of s) {
     const code = c.charCodeAt(0);
-    if (code <= upTo || code === 0x7f) return c;
+    if (code <= 0x20 || code === 0x7f) return c;
   }
   return null;
 }
@@ -1915,33 +1853,29 @@ export class HTTPConnection {
     this.timeout = timeout;
     this.limits = limits;
     this.defaultPort = defaultPort;
-    [this.host, this.port] = this.getHostport(host, null);
+    [this.host, this.port] = this.getHostport(host);
     this.validateHost(this.host);
   }
 
   setTunnel(host: string, headers: [string, string][] = []): void {
-    [this.tunnelHost, this.tunnelPort] = this.getHostport(host, null);
+    [this.tunnelHost, this.tunnelPort] = this.getHostport(host);
     this.tunnelHeaders = headers;
   }
 
   /** _get_hostport(host, port). Python's int() takes " 80", "+80", "8_0", and any size: a port no socket can use
    * goes on to getaddrinfo, which refuses it (gaierror), or past a C long raises OverflowError. */
-  protected getHostport(host: string, port: number | bigint | null): [string, number | bigint] {
-    if (port === null) {
-      const i = host.lastIndexOf(":");
-      const j = host.lastIndexOf("]");
-      if (i > j) {
-        try {
-          port = pyIntFromStr(host.slice(i + 1));
-        } catch (e) {
-          if (!(e instanceof PyValueError)) throw e;
-          if (host.slice(i + 1) === "") port = this.defaultPort;
-          else throw new InvalidURL(`nonnumeric port: '${host.slice(i + 1)}'`);
-        }
-        host = host.slice(0, i);
-      } else {
-        port = this.defaultPort;
+  protected getHostport(host: string): [string, number | bigint] {
+    let port: number | bigint = this.defaultPort;
+    const i = host.lastIndexOf(":");
+    const j = host.lastIndexOf("]");
+    if (i > j) {
+      try {
+        port = pyIntFromStr(host.slice(i + 1));
+      } catch (e) {
+        if (!(e instanceof PyValueError)) throw e;
+        if (host.slice(i + 1) !== "") throw new InvalidURL(`nonnumeric port: '${host.slice(i + 1)}'`);
       }
+      host = host.slice(0, i);
     }
     if (host && host[0] === "[" && host[host.length - 1] === "]") host = host.slice(1, -1);
     return [host, port];
@@ -1951,7 +1885,7 @@ export class HTTPConnection {
   protected async tunnel(): Promise<void> {
     const host = this.tunnelHost as string;
     // 3.11.18: the tunnel host and headers are checked as a request's are (ValueError, uncaught by urllib)
-    const bad = firstDisallowed(host, 0x20);
+    const bad = firstDisallowed(host);
     if (bad !== null) throw new PyValueError(`Tunnel host can't contain control characters ${pyRepr(host)}`);
     const wrapped = host.includes(":") && host[0] !== "[" ? `[${host}]` : host;
     const lines = [
@@ -2032,8 +1966,8 @@ export class HTTPConnection {
     await this.send(out.length === 1 ? msg : Buffer.concat(out));
   }
 
-  /** putrequest(method, url, skip_host, skip_accept_encoding). urllib always sends Host itself (skip_host). */
-  putrequest(method: string, url: string, skipHost = false, skipAcceptEncoding = false): void {
+  /** putrequest(method, url, skip_accept_encoding). urllib always sends Host itself. */
+  putrequest(method: string, url: string, skipAcceptEncoding: boolean): void {
     if (this.state !== "Idle") throw new HTTPException(this.state);
     this.state = "Request-started";
     this.validateMethod(method);
@@ -2042,10 +1976,6 @@ export class HTTPConnection {
     this.validatePath(url);
     const request = `${method} ${url} HTTP/1.1`;
     this.output(encodeNarrow(request, "ascii"));
-    if (!skipHost) {
-      // Only urllib calls this module's putrequest, and it always passes its own Host header.
-      throw new Error("_pyhttp: putrequest without skip_host is not ported");
-    }
     if (!skipAcceptEncoding) this.putheader("Accept-Encoding", "identity");
   }
 
@@ -2058,14 +1988,14 @@ export class HTTPConnection {
   }
 
   private validatePath(url: string): void {
-    const c = firstDisallowed(url, 0x20);
+    const c = firstDisallowed(url);
     if (c !== null) {
       throw new InvalidURL(`URL can't contain control characters. ${pyRepr(url)} (found at least ${pyRepr(c)})`);
     }
   }
 
   private validateHost(host: string): void {
-    const c = firstDisallowed(host, 0x20);
+    const c = firstDisallowed(host);
     if (c !== null) {
       throw new InvalidURL(`URL can't contain control characters. ${pyRepr(host)} (found at least ${pyRepr(c)})`);
     }
@@ -2095,7 +2025,7 @@ export class HTTPConnection {
     encodeChunked = false,
   ): Promise<void> {
     const names = new Set(headers.map(([k]) => lower(k)));
-    this.putrequest(method, url, names.has("host"), names.has("accept-encoding"));
+    this.putrequest(method, url, names.has("accept-encoding"));
     if (!names.has("content-length")) {
       if (!names.has("transfer-encoding")) {
         encodeChunked = false;
@@ -2190,7 +2120,7 @@ export class Request {
   selector = "";
   headers = new Map<string, string>();
   unredirectedHdrs = new Map<string, string>();
-  private data_: Buffer | null = null;
+  readonly data: Buffer | null;
   tunnelHost: string | null = null;
   originReqHost: string;
   unverifiable: boolean;
@@ -2220,20 +2150,8 @@ export class Request {
     return this.fragment ? `${this.fullUrl_}#${this.fragment}` : this.fullUrl_;
   }
   set fullUrl(url: string) {
-    this.fullUrl_ = unwrap(url);
-    [this.fullUrl_, this.fragment] = splittag(this.fullUrl_);
+    [this.fullUrl_, this.fragment] = splittag(strip(url));
     this.parse();
-  }
-
-  get data(): Buffer | null {
-    return this.data_;
-  }
-  set data(data: Buffer | null) {
-    const same = data === null || this.data_ === null ? data === this.data_ : data.equals(this.data_);
-    if (!same) {
-      this.data_ = data;
-      if (this.hasHeader("Content-length")) this.removeHeader("Content-length");
-    }
   }
 
   private parse(): void {
@@ -2246,9 +2164,6 @@ export class Request {
 
   getMethod(): string {
     return this.method ?? (this.data !== null ? "POST" : "GET");
-  }
-  getFullUrl(): string {
-    return this.fullUrl;
   }
   setProxy(host: string, type: string): void {
     if (this.type === "https" && !this.tunnelHost) {
@@ -2273,15 +2188,6 @@ export class Request {
   }
   getHeader(name: string, fallback: string | null = null): string | null {
     return this.headers.get(name) ?? this.unredirectedHdrs.get(name) ?? fallback;
-  }
-  removeHeader(name: string): void {
-    this.headers.delete(name);
-    this.unredirectedHdrs.delete(name);
-  }
-  headerItems(): [string, string][] {
-    const hdrs = new Map(this.unredirectedHdrs);
-    for (const [k, v] of this.headers) hdrs.set(k, v);
-    return [...hdrs];
   }
 }
 
@@ -2451,7 +2357,6 @@ async function doOpen(opener: Opener, secure: boolean, req: Request): Promise<HT
     h.close();
     throw e;
   }
-  r.url = req.getFullUrl();
   r.msg = r.reason;
   return r;
 }
@@ -2469,7 +2374,7 @@ function redirectRequest(
   const follow =
     ([301, 302, 303, 307, 308].includes(code) && (m === "GET" || m === "HEAD")) ||
     ([301, 302, 303].includes(code) && m === "POST");
-  if (!follow) throw new HTTPError(req.fullUrl, code, msg, headers, fp);
+  if (!follow) throw new HTTPError(code, msg, headers, fp);
   newurl = newurl.replaceAll(" ", "%20");
   const newheaders: [string, string][] = [];
   for (const [k, v] of req.headers) {
@@ -2501,7 +2406,7 @@ async function httpError302(
   else return null;
   const urlparts = urlparse(newurl);
   if (!["http", "https", "ftp", ""].includes(urlparts.scheme)) {
-    throw new HTTPError(newurl, code, `${msg} - Redirection to url '${newurl}' is not allowed`, headers, fp);
+    throw new HTTPError(code, `${msg} - Redirection to url '${newurl}' is not allowed`, headers, fp);
   }
   const parts = urlparts.tuple();
   if (!urlparts.path && urlparts.netloc) parts[2] = "/";
@@ -2511,7 +2416,7 @@ async function httpError302(
   if (!sameOrigin(req.fullUrl, newurl)) {
     const url = newurl.slice(0, newurl.indexOf(":")) + "://" + splituser(new Request(newurl).host ?? "")[1];
     opener.redirects.push({ status: code, method: req.getMethod(), url, followed: false });
-    throw new HTTPError(req.fullUrl, code, msg, headers, fp);
+    throw new HTTPError(code, msg, headers, fp);
   }
   // Where it points, without the query, which can hold what the app keeps private.
   const url = urlunsplit([...urlsplit(newurl).tuple().slice(0, 3), "", ""] as [string, string, string, string, string]);
@@ -2522,7 +2427,7 @@ async function httpError302(
   if (req.redirectDict !== null) {
     visited = next.redirectDict = req.redirectDict;
     if ((visited.get(newurl) ?? 0) >= MAX_REPEATS || visited.size >= MAX_REDIRECTIONS) {
-      throw new HTTPError(req.fullUrl, code, INF_MSG + msg, headers, fp);
+      throw new HTTPError(code, INF_MSG + msg, headers, fp);
     }
   } else {
     visited = next.redirectDict = req.redirectDict = new Map<string, number>();
@@ -2543,7 +2448,7 @@ async function httpResponse(opener: Opener, request: Request, response: HTTPResp
       const result = await httpError302(opener, request, response, code, msg, hdrs);
       if (result) return result;
     }
-    throw new HTTPError(request.fullUrl, code, msg, hdrs, response);
+    throw new HTTPError(code, msg, hdrs, response);
   }
   return response;
 }
@@ -2573,25 +2478,18 @@ async function open(opener: Opener, req: Request, timeout: Timeout): Promise<HTT
   return response;
 }
 
-/** urllib.request.urlopen(url, data=None, timeout, context=None). An HTTPError is a reply (a status); any
+/** urllib.request.urlopen(request, timeout, context=None). An HTTPError is a reply (a status); any
  * other failure is raised as Python raises it. The response's body is read with `await response.read()`. A redirect
  * is followed only within the request's origin; each one met is appended to `redirects`. `timeout` bounds each socket
  * operation, as Python's does; `limits` bounds the call, the reading of the response's body included. */
 export async function urlopen(
-  url: string | Request,
-  opts: { data?: Buffer | null; timeout?: Timeout; context?: SSLContext | null; redirects?: Redirect[];
+  req: Request,
+  opts: { timeout?: Timeout; context?: SSLContext | null; redirects?: Redirect[];
     limits?: CallLimits } = {},
 ): Promise<HTTPResponse> {
   const opener: Opener = {
     context: opts.context ?? null, proxies: getproxiesEnvironment(), redirects: opts.redirects ?? [],
     limits: opts.limits ?? NO_LIMITS,
   };
-  let req: Request;
-  if (typeof url === "string") {
-    req = new Request(url, { data: opts.data ?? null });
-  } else {
-    req = url;
-    if (opts.data !== undefined && opts.data !== null) req.data = opts.data;
-  }
   return open(opener, req, opts.timeout ?? null);
 }

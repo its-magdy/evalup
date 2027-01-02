@@ -136,7 +136,7 @@ function mentioned(rel: string, known: Set<string>): [Set<string>, Set<string>] 
   const path = join(ROOT, rel);
   const byBasename = new Map<string, string[]>();
   for (const k of known) {
-    const base = rsplit(k, "/", 1).at(-1) as string;
+    const base = rsplit(k, "/").at(-1) as string;
     byBasename.set(base, [...(byBasename.get(base) ?? []), k]);
   }
   const found = new Set<string>();
@@ -154,7 +154,7 @@ function mentioned(rel: string, known: Set<string>): [Set<string>, Set<string>] 
     }
     let hit = candidates.find((c) => known.has(c)) ?? null;
     if (hit === null && rooted === null) {
-      const same = byBasename.get(rsplit(name, "/", 1).at(-1) as string) ?? [];
+      const same = byBasename.get(rsplit(name, "/").at(-1) as string) ?? [];
       hit = same.length === 1 ? (same[0] as string) : null;
     }
     if (hit !== null) found.add(hit);

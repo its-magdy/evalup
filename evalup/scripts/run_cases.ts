@@ -92,7 +92,7 @@ import {
   writeStderrQuiet,
   writeStdoutRaw,
 } from "./_common.ts";
-import { CookieJar, Message } from "./_cookiejar.ts";
+import { CookieJar } from "./_cookiejar.ts";
 import * as _exec from "./_exec.ts";
 import { EWOULDBLOCK, FlockError, LOCK_EX, LOCK_NB, LockUnavailableError, flock, lockLibc } from "./_flock.ts";
 import * as _history from "./_history.ts";
@@ -1154,7 +1154,7 @@ export function secretHeaderNames(adapter: Dict, secretPaths: Iterable<string>):
   const staticPrefix = "adapter.invocation.headers.";
   for (const path of secretPaths) {
     if (path.startsWith(staticPrefix)) names.add(path.slice(staticPrefix.length));
-    else if (path.includes(".invocation.auth.headers.")) names.add(rsplit(path, ".", 1).at(-1));
+    else if (path.includes(".invocation.auth.headers.")) names.add(rsplit(path, ".").at(-1));
   }
   return names;
 }
@@ -1440,21 +1440,9 @@ export function writeExchange(directory: string, record: Obj): void {
   atomicWriteJson(osPath.join(directory, "response.json"), strictNumbers(sub(record, "response") as Obj));
 }
 
-/** _CookieResponse: what CookieJar.extract_cookies reads off a response: its headers. */
-class CookieResponse {
-  readonly message = new Message();
-  constructor(setCookies: readonly unknown[]) {
-    for (const value of setCookies) this.message.setItem("Set-Cookie", value as string);
-  }
-
-  info(): Message {
-    return this.message;
-  }
-}
-
 /** absorb_cookies: store a response's Set-Cookie headers in the conversation's jar. */
 export function absorbCookies(jar: CookieJar, url: string, setCookies: unknown): void {
-  if (truthy(setCookies)) jar.extractCookies(new CookieResponse(pyIter(setCookies)), new Request(url));
+  if (truthy(setCookies)) jar.extractCookies(pyIter(setCookies) as string[], new Request(url));
 }
 
 /** merged_cookie_header: one Cookie header, the auth cookie, then the jar's (SS2). */
@@ -1962,7 +1950,7 @@ export const RUN_TRIGGERED = ["http", "loops"] as const;
 
 /** The last dotted segment of a layer name: name.rsplit(".", 1)[-1]. */
 function baseName(name: string): string {
-  return rsplit(name, ".", 1).at(-1) as string;
+  return rsplit(name, ".").at(-1) as string;
 }
 
 /** roll_up: SS10's case-verdict rollup, first match wins. */
@@ -6354,7 +6342,7 @@ export function lastFinalize(logPath: string): [boolean, PyDateTime | null] | nu
   if (finalize === null) return [false, null];
   let when: PyDateTime;
   try {
-    const naive = strptime(pyStr(get(finalize, "ts")), STAMP);
+    const naive = strptime(pyStr(get(finalize, "ts")));
     when = new PyDateTime(naive.year, naive.month, naive.day, naive.hour, naive.minute, naive.second,
       naive.microsecond, 0);
   } catch (e) {

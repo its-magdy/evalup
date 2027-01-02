@@ -2772,7 +2772,7 @@ export function checkRubrics(rep: Report, cases: readonly Dict[], path: string):
     const fileRaw = get(entry, "file");
     const file = pyStr(truthy(fileRaw) ? fileRaw : "?");
     const front = get(entry, "frontmatter");
-    let stem = rsplit(file, "/", 1).at(-1) as string;
+    let stem = rsplit(file, "/").at(-1) as string;
     stem = stem.endsWith(".md") ? cpSlice(stem, 0, -3) : stem;
     for (const [severity, code, message] of rubricFindings(front, stem)) {
       if (severity === "ERROR") rep.error(null, code, `${file}: ${message}`);

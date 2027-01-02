@@ -16,7 +16,8 @@
 import { PyDict, PyTuple, dumps, isDict, pyEq, pyLess, pyTypeName, truthy } from "../../scripts/_pyjson.ts";
 import { PyFloat } from "../../scripts/_pynum.ts";
 import { search } from "../../scripts/_pyre.ts";
-import { pyRepr, unifiedDiff } from "../../scripts/_pystr.ts";
+import { pyRepr } from "../../scripts/_pystr.ts";
+import { unifiedDiff } from "../../scripts/_difflib.ts";
 
 /** unittest's failureException. */
 export class AssertionError extends Error {

@@ -213,7 +213,7 @@ export function resumeOf(runDir: string, now: PyDateTime | null = null): [string
   let when: string | null = null;
   if (gap !== null) {
     let at = addSeconds(now ?? utcNow(), toNumber(gap));
-    if (at.microsecond) at = addSeconds(replaceMicrosecond(at, 0), 1);
+    if (at.microsecond) at = addSeconds(replaceMicrosecond(at), 1);
     when = strftime(at, "%Y-%m-%dT%H:%M:%SZ");
   }
   return [resumeCommand(runDir, plan, baseline, when), when, plan];

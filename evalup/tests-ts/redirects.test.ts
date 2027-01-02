@@ -66,7 +66,7 @@ describe("urlopen", () => {
       pd({ Location: path === "/a" ? "/b" : `${other.baseUrl}/c` }) as PyDict<string>]);
     cleanups.add(() => app.close());
     const redirects: Redirect[] = [];
-    const e = await urlopen(`${app.baseUrl}/a`, { timeout: 5, redirects }).catch((x: unknown) => x);
+    const e = await urlopen(new Request(`${app.baseUrl}/a`), { timeout: 5, redirects }).catch((x: unknown) => x);
     expect((e as HTTPError).code).toBe(302);
     expect(redirects.map((r) => [r.url, r.followed])).toEqual([[`${app.baseUrl}/b`, true], [other.baseUrl, false]]);
     expect(other.calls).toEqual([]);

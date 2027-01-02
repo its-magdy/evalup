@@ -193,7 +193,7 @@ function discover(paths: readonly string[]): string[] {
 /** run_id_time: the `<mode>-<UTC>` stamp in the id, as a sortable string. */
 export function runIdTime(runId: unknown): string {
   if (typeof runId === "string" && runId.includes("-")) {
-    const stamp = rsplit(runId, "-", 1)[1] as string;
+    const stamp = rsplit(runId, "-")[1] as string;
     const cps = cpArray(stamp);
     if (cps.length === 16 && stamp.endsWith("Z") && cps[8] === "T") return stamp;
   }

@@ -7,12 +7,13 @@
 // and plain; and abbreviations: `--out` for `--output` is "unrecognized arguments", not the option. A single-dash
 // option with its value attached (`-ofile`) and combined single-dash flags are not abbreviations and work.
 //
-// Supported: actions store, store_const, store_true, store_false, append, count, help, version; type int, float
-// or a function (which may throw ArgumentTypeError); choices; nargs ?, *, +, N, REMAINDER (argparse.REMAINDER);
+// Supported: actions store, store_true, append, help, version; type int, float
+// or a function (which may throw ArgumentTypeError); choices; nargs ? (a positional's), +, N, REMAINDER (argparse.REMAINDER);
 // required; default (a string default goes through `type`, as in Python); dest; metavar; mutually exclusive
 // groups; subparsers (add_subparsers / addParser, with set_defaults); `--`; negative numbers as values; `-` as a
 // value. Not supported, because no CLI uses them: parse_known_args with extras returned, fromfile_prefix_chars,
-// prefix characters other than `-`, argument groups (they only affect --help), append_const, extend.
+// prefix characters other than `-`, argument groups (they only affect --help), nargs *, and
+// the actions store_const, store_false, count, append_const, extend.
 //
 // Values: `type: "int"` gives a number (bigint past 2^53 − 1), `type: "float"` _pynum's PyFloatValue (a PyFloat
 // when integral, so `--timeout-s 700` prints 700.0 as Python's does). A float default must be written float(5)
@@ -29,17 +30,16 @@ import { basename } from "node:path";
 import { DISPATCHED, DISPATCHED_PROG, writeStderr, writeStdout } from "./_common.ts";
 import { PyOSError } from "./_pyexc.ts";
 import { pyEq } from "./_pyjson.ts";
-import { isInt, pyFloatFromStr, pyIntFromStr, unicodeDigitValue } from "./_pynum.ts";
+import { pyFloatFromStr, pyIntFromStr, unicodeDigitValue } from "./_pynum.ts";
 import { pyRepr } from "./_pystr.ts";
 
 export const SUPPRESS = "==SUPPRESS==";
 export const OPTIONAL = "?";
-export const ZERO_OR_MORE = "*";
 export const ONE_OR_MORE = "+";
 export const REMAINDER = "...";
 const PARSER = "A...";
 
-export type Nargs = number | "?" | "*" | "+" | "..." | "A...";
+export type Nargs = number | "?" | "+" | "..." | "A...";
 
 /** Raised by a `type` function: its message becomes `argument --x: <message>`. */
 export class ArgumentTypeError extends Error {
@@ -76,11 +76,8 @@ export type Namespace = Record<string, unknown>;
 
 export type ActionKind =
   | "store"
-  | "store_const"
   | "store_true"
-  | "store_false"
   | "append"
-  | "count"
   | "help"
   | "version"
   | "parsers";
@@ -88,7 +85,6 @@ export type ActionKind =
 export interface ArgumentOptions {
   action?: Exclude<ActionKind, "parsers">;
   nargs?: Nargs;
-  const?: unknown;
   default?: unknown;
   type?: "int" | "float" | TypeFunc;
   choices?: readonly unknown[];
@@ -104,7 +100,6 @@ class Action {
   readonly optionStrings: string[];
   dest: string;
   nargs: Nargs | null;
-  readonly constValue: unknown;
   default: unknown;
   readonly type: "int" | "float" | TypeFunc | null;
   readonly choices: readonly unknown[] | null;
@@ -128,31 +123,20 @@ class Action {
     switch (kind) {
       case "store_true":
         this.nargs = 0;
-        this.constValue = true;
         this.default = "default" in opts ? opts.default : false;
         break;
-      case "store_false":
-        this.nargs = 0;
-        this.constValue = false;
-        this.default = "default" in opts ? opts.default : true;
-        break;
-      case "store_const":
-      case "count":
       case "help":
       case "version":
         this.nargs = 0;
-        this.constValue = opts.const ?? null;
-        this.default = kind === "help" || kind === "version" ? SUPPRESS : "default" in opts ? opts.default : null;
+        this.default = SUPPRESS;
         break;
       case "parsers":
         this.nargs = PARSER;
-        this.constValue = null;
         this.default = null;
         break;
       case "store":
       case "append":
         this.nargs = opts.nargs ?? null;
-        this.constValue = opts.const ?? null;
         this.default = "default" in opts ? opts.default : null;
         break;
     }
@@ -196,9 +180,10 @@ export class Subparsers {
     this.parent = parent;
     this.action = action;
   }
-  addParser(name: string, opts: { help?: string; description?: string; prog?: string } = {}): ArgumentParser {
+  /** `help` is not shown: --help lists the names alone. */
+  addParser(name: string, opts: { help?: string; description?: string } = {}): ArgumentParser {
     const parser = new ArgumentParser({
-      prog: opts.prog ?? `${this.parent.prog} ${name}`,
+      prog: `${this.parent.prog} ${name}`,
       ...(opts.description === undefined ? {} : { description: opts.description }),
     });
     this.action.parsers.set(name, parser);
@@ -210,7 +195,6 @@ export interface ParserOptions {
   prog?: string;
   description?: string;
   epilog?: string;
-  addHelp?: boolean;
 }
 
 export class ArgumentParser {
@@ -226,9 +210,7 @@ export class ArgumentParser {
     this.prog = opts.prog ?? defaultProg();
     this.description = opts.description ?? null;
     this.epilog = opts.epilog ?? null;
-    if (opts.addHelp !== false) {
-      this.addArgument(["-h", "--help"], { action: "help", help: "show this help message and exit" });
-    }
+    this.addArgument(["-h", "--help"], { action: "help", help: "show this help message and exit" });
   }
 
   /** add_argument: `names` is the option strings, or one positional name. */
@@ -239,8 +221,7 @@ export class ArgumentParser {
     if (list.length === 1 && !first.startsWith("-")) {
       if (opts.required !== undefined) throw new Error("'required' is an invalid argument for positionals");
       const nargs = opts.nargs;
-      // _get_positional_kwargs: required unless nargs is ? or * (and * only with a default).
-      const required = !(nargs === OPTIONAL || nargs === ZERO_OR_MORE) || (nargs === ZERO_OR_MORE && !("default" in opts));
+      const required = nargs !== OPTIONAL;
       action = new Action(opts.action ?? "store", [], opts.dest ?? first, { ...opts, required });
     } else {
       const long = list.find((s) => s.startsWith("--")) ?? first;
@@ -262,11 +243,8 @@ export class ArgumentParser {
     return group;
   }
 
-  addSubparsers(opts: { dest?: string; required?: boolean; metavar?: string } = {}): Subparsers {
-    const action = new Action("parsers", [], opts.dest ?? SUPPRESS, {
-      required: opts.required ?? false,
-      ...(opts.metavar === undefined ? {} : { metavar: opts.metavar }),
-    });
+  addSubparsers(opts: { dest: string; required?: boolean }): Subparsers {
+    const action = new Action("parsers", [], opts.dest, { required: opts.required ?? false });
     this.actions.push(action);
     return new Subparsers(this, action);
   }
@@ -320,7 +298,6 @@ export class ArgumentParser {
   formatUsage(): string {
     const parts = [`usage: ${this.prog}`];
     for (const action of this.actions) {
-      if (action.help === SUPPRESS) continue;
       if (action.optionStrings.length > 0) {
         const flag = action.optionStrings[0] ?? "";
         const takes = action.nargs !== 0;
@@ -336,8 +313,8 @@ export class ArgumentParser {
   formatHelp(): string {
     let out = this.formatUsage();
     if (this.description !== null) out += `\n${this.description}\n`;
-    const positionals = this.actions.filter((a) => a.optionStrings.length === 0 && a.help !== SUPPRESS);
-    const optionals = this.actions.filter((a) => a.optionStrings.length > 0 && a.help !== SUPPRESS);
+    const positionals = this.actions.filter((a) => a.optionStrings.length === 0);
+    const optionals = this.actions.filter((a) => a.optionStrings.length > 0);
     if (positionals.length > 0) {
       out += "\npositional arguments:\n";
       for (const a of positionals) out += `  ${metavarOf(a)}${a.help === null ? "" : `  ${a.help}`}\n`;
@@ -414,7 +391,7 @@ export class ArgumentParser {
     const seenNonDefault = new Set<Action>();
     const extras: string[] = [];
 
-    const takeAction = (action: Action, args: string[], optionString: string | null = null): void => {
+    const takeAction = (action: Action, args: string[]): void => {
       seen.add(action);
       const [values, isDefault] = this.getValues(action, args);
       if (!isDefault) {
@@ -425,14 +402,14 @@ export class ArgumentParser {
           }
         }
       }
-      if (values !== SUPPRESS) this.call(action, namespace, values, optionString);
+      if (values !== SUPPRESS) this.call(action, namespace, values);
     };
 
     const consumeOptional = (startIndex: number): number => {
       const tuple = optionIndices.get(startIndex);
       if (tuple === undefined) throw new Error("no option at index");
       let { action, optionString, sep, explicitArg } = tuple;
-      const tuples: Array<[Action, string[], string]> = [];
+      const tuples: Array<[Action, string[]]> = [];
       let stop: number;
       for (;;) {
         if (action === null) {
@@ -444,7 +421,7 @@ export class ArgumentParser {
           if (argCount === 0 && optionString[1] !== "-" && explicitArg !== "") {
             if (sep !== null && sep !== "") throw new ArgumentError(action, `ignored explicit argument ${pyRepr(explicitArg)}`);
             if (explicitArg[0] === "-") throw new ArgumentError(action, `ignored explicit argument ${pyRepr(explicitArg)}`);
-            tuples.push([action, [], optionString]);
+            tuples.push([action, []]);
             const char = optionString[0] ?? "-";
             optionString = char + (explicitArg[0] ?? "");
             const next = this.optionActions.get(optionString);
@@ -467,7 +444,7 @@ export class ArgumentParser {
             }
           } else if (argCount === 1) {
             stop = startIndex + 1;
-            tuples.push([action, [explicitArg], optionString]);
+            tuples.push([action, [explicitArg]]);
             break;
           } else {
             throw new ArgumentError(action, `ignored explicit argument ${pyRepr(explicitArg)}`);
@@ -476,11 +453,11 @@ export class ArgumentParser {
           const start = startIndex + 1;
           const argCount = matchArgument(action, pattern.slice(start));
           stop = start + argCount;
-          tuples.push([action, argStrings.slice(start, stop), optionString]);
+          tuples.push([action, argStrings.slice(start, stop)]);
           break;
         }
       }
-      for (const [a, args, opt] of tuples) takeAction(a, args, opt);
+      for (const [a, args] of tuples) takeAction(a, args);
       return stop;
     };
 
@@ -539,7 +516,7 @@ export class ArgumentParser {
     for (const group of this.groups) {
       if (!group.required) continue;
       if (group.actions.some((a) => seenNonDefault.has(a))) continue;
-      const names = group.actions.filter((a) => a.help !== SUPPRESS).map((a) => actionName(a) ?? "");
+      const names = group.actions.map((a) => actionName(a) ?? "");
       this.fail(`one of the arguments ${names.join(" ")} is required`);
     }
     return extras;
@@ -597,22 +574,7 @@ export class ArgumentParser {
       const at = args.indexOf("--");
       if (at >= 0) args = [...args.slice(0, at), ...args.slice(at + 1)];
     }
-    if (args.length === 0 && action.nargs === OPTIONAL) {
-      const fromConst = action.optionStrings.length > 0;
-      let value = fromConst ? action.constValue : action.default;
-      let isDefault = !fromConst || sameObject(action.constValue, action.default);
-      if (typeof value === "string") {
-        value = this.getValue(action, value);
-        this.checkValue(action, value);
-        isDefault = false;
-      }
-      return [value, isDefault];
-    }
-    if (args.length === 0 && action.nargs === ZERO_OR_MORE && action.optionStrings.length === 0) {
-      const value = action.default !== null ? action.default : args;
-      this.checkValue(action, value);
-      return [value, action.default !== null];
-    }
+    if (args.length === 0 && action.nargs === OPTIONAL) return [action.default, true];
     if (args.length === 1 && (action.nargs === null || action.nargs === OPTIONAL)) {
       const value = this.getValue(action, args[0] ?? "");
       this.checkValue(action, value);
@@ -653,26 +615,19 @@ export class ArgumentParser {
   }
 
   /** Action.__call__ */
-  private call(action: Action, namespace: Namespace, values: unknown, optionString: string | null): void {
+  private call(action: Action, namespace: Namespace, values: unknown): void {
     switch (action.kind) {
       case "store":
         namespace[action.dest] = values;
         return;
-      case "store_const":
       case "store_true":
-      case "store_false":
-        namespace[action.dest] = action.constValue;
+        namespace[action.dest] = true;
         return;
       case "append": {
         const items = namespace[action.dest];
         const copy = Array.isArray(items) ? [...(items as unknown[])] : [];
         copy.push(values);
         namespace[action.dest] = copy;
-        return;
-      }
-      case "count": {
-        const count = namespace[action.dest];
-        namespace[action.dest] = (isInt(count) ? Number(count) : 0) + 1;
         return;
       }
       case "help":
@@ -697,7 +652,6 @@ export class ArgumentParser {
           pending.push(...rest);
           namespace[UNRECOGNIZED] = pending;
         }
-        void optionString;
         return;
       }
     }
@@ -739,11 +693,6 @@ function metavarOf(action: Action): string {
   return action.optionStrings.length > 0 ? action.dest.toUpperCase() : action.dest;
 }
 
-/** Python's `is` for the values a default and a const can share: None, True, False. */
-function sameObject(a: unknown, b: unknown): boolean {
-  return a === b && (a === null || typeof a === "boolean");
-}
-
 // ----------------------------------------------------------------------------------------------------------------
 // nargs patterns: _get_nargs_pattern and the regex match over the "A"/"O"/"-" string, without a regex engine
 
@@ -762,7 +711,6 @@ function nargsPattern(action: Action): Atom[] {
   let atoms: Atom[];
   if (nargs === null) atoms = [dashes, a(1, 1), dashes];
   else if (nargs === OPTIONAL) atoms = [dashes, a(0, 1), dashes];
-  else if (nargs === ZERO_OR_MORE) atoms = [dashes, { set: "A-", min: 0, max: Infinity }];
   else if (nargs === ONE_OR_MORE) atoms = [dashes, a(1, 1), { set: "A-", min: 0, max: Infinity }];
   else if (nargs === REMAINDER) atoms = [{ set: "-AO", min: 0, max: Infinity }];
   else if (nargs === PARSER) atoms = [dashes, a(1, 1), { set: "-AO", min: 0, max: Infinity }];
@@ -803,7 +751,6 @@ function matchArgument(action: Action, pattern: string): number {
   if (got !== null) return got[0] ?? 0;
   const nargs = action.nargs;
   if (nargs === null) throw new ArgumentError(action, "expected one argument");
-  if (nargs === OPTIONAL) throw new ArgumentError(action, "expected at most one argument");
   if (nargs === ONE_OR_MORE) throw new ArgumentError(action, "expected at least one argument");
   if (nargs !== null && typeof nargs !== "string") {
     throw new ArgumentError(action, nargs === 1 ? "expected 1 argument" : `expected ${nargs} arguments`);

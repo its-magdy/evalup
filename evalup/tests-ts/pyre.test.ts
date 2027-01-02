@@ -21,20 +21,21 @@ function timedOut(fn: () => unknown): number {
   return elapsed;
 }
 
-const QUICK = { timeout: 0.25 } as const;
+/** The bound of a runaway call, in seconds. */
+const QUICK = 0.25;
 // generous: the bound is "about the timeout", and a loaded CI machine is slow to notice
 const SLACK_MS = 1500;
 
 describe("the step clock", () => {
   test("(a+)+$ on a long non-matching input throws RegexTimeout", () => {
-    expect(timedOut(() => re.search("(a+)+$", `${"a".repeat(64)}b`, 0, QUICK))).toBeLessThan(SLACK_MS);
+    expect(timedOut(() => re.runBounded(() => re.search("(a+)+$", `${"a".repeat(64)}b`), QUICK))).toBeLessThan(SLACK_MS);
   });
 
   test("the handoff doc's case: the true answer is a match, the engine never says no match", () => {
     // Bun's own RegExp returns null here after ~0.6 s. The answer is a match (the second branch), reached only
     // after the first branch's exponential failure; within the bound the only honest result is a timeout.
     const text = `${"a".repeat(200)}b`;
-    expect(timedOut(() => re.search("^(?:(a+)+$|a+b)", text, 0, QUICK))).toBeLessThan(SLACK_MS);
+    expect(timedOut(() => re.runBounded(() => re.search("^(?:(a+)+$|a+b)", text), QUICK))).toBeLessThan(SLACK_MS);
     // and on an input small enough to finish, it is the match
     expect(re.search("^(?:(a+)+$|a+b)", `${"a".repeat(12)}b`)?.span()).toEqual([0, 13]);
   });
@@ -42,35 +43,35 @@ describe("the step clock", () => {
   test("nested quantifiers", () => {
     const text = `${"a".repeat(80)}!`;
     for (const pattern of ["(a*)*b", "(a|aa)+$", "(?:a+)+b", "(a+)*?c", "((a+)|(a+)?)+$", "(.*a){20}x"]) {
-      expect(timedOut(() => re.search(pattern, text, 0, QUICK))).toBeLessThan(SLACK_MS);
+      expect(timedOut(() => re.runBounded(() => re.search(pattern, text), QUICK))).toBeLessThan(SLACK_MS);
     }
   });
 
   test("backreference blowups", () => {
     const text = "a".repeat(300);
     for (const pattern of ["^(a+?)\\1*(a+?)\\2*(a+?)\\3*(a+?)\\4*b", "(a*)*\\1b", "^(?:(a+)\\1?)+$b"]) {
-      expect(timedOut(() => re.search(pattern, text, 0, QUICK))).toBeLessThan(SLACK_MS);
+      expect(timedOut(() => re.runBounded(() => re.search(pattern, text), QUICK))).toBeLessThan(SLACK_MS);
     }
   });
 
   test("long inputs: the single-character loops are counted too", () => {
     const megabyte = "a".repeat(1 << 20);
     // one greedy run per start position, a megabyte each: no opcode dispatch between them to speak of
-    expect(timedOut(() => re.search("a*b", megabyte, 0, QUICK))).toBeLessThan(SLACK_MS);
-    expect(timedOut(() => re.search("[^b]*?b", megabyte, 0, QUICK))).toBeLessThan(SLACK_MS);
-    expect(timedOut(() => re.search("(a+)+$", `${megabyte}b`, 0, QUICK))).toBeLessThan(SLACK_MS);
-    expect(timedOut(() => re.search("(?i)(?:a|b)*c", megabyte, 0, QUICK))).toBeLessThan(SLACK_MS);
-    expect(timedOut(() => re.findall("(a*)*$", `${megabyte}b`, 0, QUICK))).toBeLessThan(SLACK_MS);
-    expect(timedOut(() => re.sub("(a|b)*c", "", megabyte, 0, 0, QUICK))).toBeLessThan(SLACK_MS);
-    expect(timedOut(() => re.split("(a+)+c", megabyte, 0, 0, QUICK))).toBeLessThan(SLACK_MS);
-    expect(timedOut(() => Array.from(re.finditer("(a+)+c", megabyte, 0, QUICK)))).toBeLessThan(SLACK_MS);
+    expect(timedOut(() => re.runBounded(() => re.search("a*b", megabyte), QUICK))).toBeLessThan(SLACK_MS);
+    expect(timedOut(() => re.runBounded(() => re.search("[^b]*?b", megabyte), QUICK))).toBeLessThan(SLACK_MS);
+    expect(timedOut(() => re.runBounded(() => re.search("(a+)+$", `${megabyte}b`), QUICK))).toBeLessThan(SLACK_MS);
+    expect(timedOut(() => re.runBounded(() => re.search("(?i)(?:a|b)*c", megabyte), QUICK))).toBeLessThan(SLACK_MS);
+    expect(timedOut(() => re.runBounded(() => re.compile("(a*)*$").findall(`${megabyte}b`), QUICK))).toBeLessThan(SLACK_MS);
+    expect(timedOut(() => re.runBounded(() => re.compile("(a|b)*c").sub("", megabyte), QUICK))).toBeLessThan(SLACK_MS);
+    expect(timedOut(() => re.runBounded(() => re.compile("(a+)+c").split(megabyte), QUICK))).toBeLessThan(SLACK_MS);
+    expect(timedOut(() => Array.from(re.runBounded(() => re.compile("(a+)+c").finditer(megabyte), QUICK)))).toBeLessThan(SLACK_MS);
   });
 
   test("a deep match (one context per repeat) is bounded like any other", () => {
     // 200,000 iterations deep before the tail fails, at every start position: CPython's heap stack, ported
     const text = "a".repeat(200000);
-    expect(timedOut(() => re.search("(?:ab?)*c", text, 0, QUICK))).toBeLessThan(SLACK_MS);
-    expect(re.fullmatch("(?:ab?)*", text)?.end()).toBe(200000);
+    expect(timedOut(() => re.runBounded(() => re.search("(?:ab?)*c", text), QUICK))).toBeLessThan(SLACK_MS);
+    expect(re.compile("(?:ab?)*").fullmatch(text)?.end()).toBe(200000);
   });
 
   test("runBounded's default is REGEX_TIMEOUT_S, and the message names it", () => {
@@ -90,75 +91,30 @@ describe("the step clock", () => {
     expect(elapsed).toBeLessThan(2000 + SLACK_MS);
   });
 
-  test("a bare call has no bound, as in Python; timeout: null says the same", () => {
+  test("a bare call has no bound, as in Python", () => {
     // ~2^20 steps, hundreds of clock checks: the same search throws under a 1 ms bound and finishes without one
     const text = `${"a".repeat(20)}b`;
-    expect(() => re.search("(a+)+$", text, 0, { timeout: 0.001 })).toThrow(re.RegexTimeout);
+    expect(() => re.runBounded(() => re.search("(a+)+$", text), 0.001)).toThrow(re.RegexTimeout);
     expect(re.search("(a+)+$", text)).toBeNull();
-    expect(re.search("(a+)+$", text, 0, { timeout: null })).toBeNull();
-    expect(re.search("(a+)+$", text, 0, {})).toBeNull();
   });
 
   test("a timeout that is not a finite number of 0 or more is refused, never a silent no-bound", () => {
     for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1]) {
-      expect(() => re.search("a", "a", 0, { timeout: bad })).toThrow(RangeError);
-      expect(() => re.compile("a").finditer("a", { timeout: bad })).toThrow(RangeError);
       expect(() => re.runBounded(() => 1, bad)).toThrow(RangeError);
     }
-    expect(() => re.search("a", "a", 0, { timeout: "2" as unknown as number })).toThrow(RangeError);
-    expect(re.search("a", "a", 0, { timeout: 0.5 })).not.toBeNull();
+    expect(re.runBounded(() => re.search("a", "a"), 0.5)).not.toBeNull();
   });
 
   test("a one-character literal over a long run of it meets the clock in every method", () => {
     // every position is a match found by the search's prefix scan alone: the matcher's dispatch loop never runs
     const text = "a".repeat(4_000_000);
-    const tiny = { timeout: 0.002 } as const;
-    expect(timedOut(() => re.findall("a", text, 0, tiny))).toBeLessThan(SLACK_MS);
-    expect(timedOut(() => re.sub("a", "b", text, 0, 0, tiny))).toBeLessThan(SLACK_MS);
-    expect(timedOut(() => re.split("a", text, 0, 0, tiny))).toBeLessThan(SLACK_MS);
-    expect(timedOut(() => Array.from(re.finditer("a", text, 0, tiny)))).toBeLessThan(SLACK_MS);
-    expect(timedOut(() => re.findall("(a)", text, 0, tiny))).toBeLessThan(SLACK_MS);
-    expect(timedOut(() => re.findall("ab", text, 0, tiny))).toBeLessThan(SLACK_MS);
-    expect(timedOut(() => re.runBounded(() => re.findall("a", text), 0.002))).toBeLessThan(SLACK_MS);
-  });
-
-  test("a call's own timeout counts the engine's time, not the consumer's or the callable's", () => {
-    const busy = (ms: number): void => {
-      const until = performance.now() + ms;
-      while (performance.now() < until) {
-        // stands for the caller's own work
-      }
-    };
-    const text = `${"x".repeat(10000)}1`.repeat(3);
-    // A 0.5 s bound, and 400 ms of the caller's work after each match: counted, the first two alone pass the bound
-    // by 300 ms before the third scan, while the engine's own three scans have the whole 500 ms. At 0.1 s and 150 ms
-    // a loaded machine's scans outran the bound (#267), as the other timing tests' did before #264.
-    const bound = { timeout: 0.5 } as const;
-    const seen: number[] = [];
-    for (const m of re.finditer("\\d", text, 0, bound)) {
-      seen.push(m.start());
-      busy(400);
-    }
-    expect(seen).toEqual([10000, 20001, 30002]);
-    let calls = 0;
-    const replaced = re.sub(
-      "\\d",
-      () => {
-        calls += 1;
-        busy(400);
-        return "-";
-      },
-      text,
-      0,
-      0,
-      bound,
-    );
-    expect(calls).toBe(3);
-    expect(replaced.length).toBe(text.length);
-    // an iterator left idle before its first match is not timed either
-    const idle = re.finditer("\\d", text, 0, bound);
-    busy(700);
-    expect(Array.from(idle).length).toBe(3);
+    const tiny = 0.002;
+    expect(timedOut(() => re.runBounded(() => re.compile("a").findall(text), tiny))).toBeLessThan(SLACK_MS);
+    expect(timedOut(() => re.runBounded(() => re.compile("a").sub("b", text), tiny))).toBeLessThan(SLACK_MS);
+    expect(timedOut(() => re.runBounded(() => re.compile("a").split(text), tiny))).toBeLessThan(SLACK_MS);
+    expect(timedOut(() => Array.from(re.runBounded(() => re.compile("a").finditer(text), tiny)))).toBeLessThan(SLACK_MS);
+    expect(timedOut(() => re.runBounded(() => re.compile("(a)").findall(text), tiny))).toBeLessThan(SLACK_MS);
+    expect(timedOut(() => re.runBounded(() => re.compile("ab").findall(text), tiny))).toBeLessThan(SLACK_MS);
   });
 
   test("runBounded is SIGALRM's wall clock: the consumer's and the callable's time count", () => {
@@ -174,7 +130,7 @@ describe("the step clock", () => {
     let seen = 0;
     expect(() =>
       re.runBounded(() => {
-        for (const _ of re.finditer("\\d", text)) {
+        for (const _ of re.compile("\\d").finditer(text)) {
           seen += 1;
           busy(600);
         }
@@ -185,21 +141,17 @@ describe("the step clock", () => {
     expect(() =>
       re.runBounded(
         () =>
-          re.sub(
-            "\\d",
-            () => {
-              calls += 1;
-              busy(600);
-              return "-";
-            },
-            text,
-          ),
+          re.compile("\\d").sub(() => {
+            calls += 1;
+            busy(600);
+            return "-";
+          }, text),
         1.0,
       ),
     ).toThrow(re.RegexTimeout);
     expect(calls).toBe(2);
     // an iterator made inside keeps that deadline when it is consumed outside
-    const escaped = re.runBounded(() => re.finditer("\\d", text), 0.05);
+    const escaped = re.runBounded(() => re.compile("\\d").finditer(text), 0.05);
     busy(80);
     expect(() => Array.from(escaped)).toThrow(re.RegexTimeout);
   });
@@ -209,7 +161,7 @@ describe("the step clock", () => {
     // Not QUICK: the scan alone outran 0.25 s on a loaded machine (stage 6, three lanes' full runs), which tested
     // the machine, not the clock.
     const text = `${"word ".repeat(200000)}end`;
-    expect(re.findall("\\bend\\b", text, 0, { timeout: 10 })).toEqual(["end"]);
+    expect(re.runBounded(() => re.compile("\\bend\\b").findall(text), 10)).toEqual(["end"]);
   });
 
   test("runBounded shares one deadline across calls, as _common.run_bounded does", () => {
@@ -249,7 +201,7 @@ describe("the step clock", () => {
   });
 
   test("runBounded returns the function's value, and a nested bound cannot extend the outer one", () => {
-    expect(re.runBounded(() => re.findall("\\d+", "a1b22"))).toEqual(["1", "22"]);
+    expect(re.runBounded(() => re.compile("\\d+").findall("a1b22"))).toEqual(["1", "22"]);
     expect(() =>
       re.runBounded(() => re.runBounded(() => re.search("(a+)+$", `${"a".repeat(64)}b`), 30), 0.2),
     ).toThrow("regex did not finish within 0.2s");
@@ -281,8 +233,8 @@ describe("refused constructs", () => {
 
   test("refused through every entry point, never matched some other way", () => {
     expect(() => re.search("\\N{DIGIT ONE}", "1")).toThrow(re.PyReUnsupportedError);
-    expect(() => re.sub("a\\N{DIGIT ONE}", "", "a1")).toThrow(re.PyReUnsupportedError);
-    expect(() => re.findall("\\N{DIGIT ONE}", "1")).toThrow(re.PyReUnsupportedError);
+    expect(() => re.compile("a\\N{DIGIT ONE}").sub("", "a1")).toThrow(re.PyReUnsupportedError);
+    expect(() => re.compile("\\N{DIGIT ONE}").findall("1")).toThrow(re.PyReUnsupportedError);
   });
 
   test("what CPython itself refuses keeps CPython's message", () => {
@@ -314,8 +266,8 @@ describe("refused constructs", () => {
       expect(() => re.compile(nest("(?i:", n))).toThrow(re.ReRecursionError);
     }
     // and below the bound they compile and match
-    expect(re.fullmatch(nest("(?(1)", 900), "aa")).not.toBeNull();
-    expect(re.fullmatch(nest("(?:", 450), "aa")).not.toBeNull();  });
+    expect(re.compile(nest("(?(1)", 900)).fullmatch("aa")).not.toBeNull();
+    expect(re.compile(nest("(?:", 450)).fullmatch("aa")).not.toBeNull();  });
 
   test("a native RegExp is not a fallback: JavaScript-only syntax is an error", () => {
     expect(() => re.compile("(?<name>a)")).toThrow("unknown extension ?<n at position 1");
@@ -337,11 +289,11 @@ describe("positions are code points", () => {
   });
 
   test("an astral character is one character to . and to a class, a range and a repeat", () => {
-    expect(re.fullmatch(".{5}", text)).not.toBeNull();
-    expect(re.fullmatch(".{7}", text)).toBeNull();
-    expect(re.findall(".", text)).toEqual(["a", "😀", "b", "𐐀", "c"]);
-    expect(re.findall("[😀𐐀]", text)).toEqual(["😀", "𐐀"]);
-    expect(re.findall("[\\U00010000-\\U0010ffff]+", "x😀𐐀y")).toEqual(["😀𐐀"]);
+    expect(re.compile(".{5}").fullmatch(text)).not.toBeNull();
+    expect(re.compile(".{7}").fullmatch(text)).toBeNull();
+    expect(re.compile(".").findall(text)).toEqual(["a", "😀", "b", "𐐀", "c"]);
+    expect(re.compile("[😀𐐀]").findall(text)).toEqual(["😀", "𐐀"]);
+    expect(re.compile("[\\U00010000-\\U0010ffff]+").findall("x😀𐐀y")).toEqual(["😀𐐀"]);
     expect(re.search("\\U0001F600{2}", "😀😀")?.span()).toEqual([0, 2]);
   });
 
@@ -349,20 +301,20 @@ describe("positions are code points", () => {
     const m = re.search("(.)b(.)", text);
     expect(m?.groups()).toEqual(["😀", "𐐀"]);
     expect(m?.group(0)).toBe("😀b𐐀");
-    expect(re.split("b", text)).toEqual(["a😀", "𐐀c"]);
-    expect(re.sub("", "-", "😀𐐀")).toBe("-😀-𐐀-");
-    expect(Array.from(re.finditer("", "😀𐐀"), (found) => found.span())).toEqual([
+    expect(re.compile("b").split(text)).toEqual(["a😀", "𐐀c"]);
+    expect(re.compile("").sub("-", "😀𐐀")).toBe("-😀-𐐀-");
+    expect(Array.from(re.compile("").finditer("😀𐐀"), (found) => found.span())).toEqual([
       [0, 0],
       [1, 1],
       [2, 2],
     ]);
-    expect(re.sub("(.)(.)", "\\2\\1", "😀a")).toBe("a😀");
+    expect(re.compile("(.)(.)").sub("\\2\\1", "😀a")).toBe("a😀");
   });
 
   test("a lone surrogate is one code point and never pairs with its neighbour's half", () => {
     const lone = "\udc00";
     expect(re.search(".", `${lone}a`)?.span()).toEqual([0, 1]);
-    expect(re.findall(".", `😀${lone}`)).toEqual(["😀", lone]);
+    expect(re.compile(".").findall(`😀${lone}`)).toEqual(["😀", lone]);
     expect(re.search("\\udc00", `a${lone}`)?.start()).toBe(1);
   });
 
@@ -379,7 +331,7 @@ describe("positions are code points", () => {
 });
 
 describe("the re API", () => {
-  test("Match: group, groups, groupdict, span, lastindex, lastgroup", () => {
+  test("Match: group, groups, groupdict, span", () => {
     const m = re.search("(?P<key>\\w+)=(?P<value>\\d+)?(;)?", "x k=;");
     expect(m).not.toBeNull();
     if (m === null) return;
@@ -387,33 +339,26 @@ describe("the re API", () => {
     expect(m.group(1)).toBe("k");
     expect(m.group("key")).toBe("k");
     expect(m.group(2)).toBeNull();
-    expect(m.group(1, "value", 3)).toEqual(["k", null, ";"]);
     expect(m.groups()).toEqual(["k", null, ";"]);
-    expect(m.groups("")).toEqual(["k", "", ";"]);
     expect(Array.from(m.groupdict())).toEqual([
       ["key", "k"],
       ["value", null],
     ]);
-    expect(m.groupdict("-").get("value")).toBe("-");
     expect(m.start("value")).toBe(-1);
     expect(m.span(2)).toEqual([-1, -1]);
     expect(m.span()).toEqual([2, 5]);
-    expect(m.lastindex).toBe(3);
-    expect(m.lastgroup).toBeNull();
-    expect(re.search("(?P<a>x)", "x")?.lastgroup).toBe("a");
-    expect(re.search("x", "x")?.lastindex).toBeNull();
     expect(m.string).toBe("x k=;");
     expect(m.re.pattern).toBe("(?P<key>\\w+)=(?P<value>\\d+)?(;)?");
-    expect(m.expand("\\g<key>:\\2:\\3")).toBe("k::;");
+    expect(m.re.sub("\\g<key>:\\2:\\3", m.string)).toBe("x k::;");
     expect(() => m.group(4)).toThrow(re.ReIndexError);
     expect(() => m.group("nope")).toThrow("no such group");
     expect(() => m.start(-1)).toThrow(re.ReIndexError);
   });
 
   test("Pattern: attributes and the three anchors", () => {
-    const rx = re.compile("(?i)(a)(?P<b>b)?", re.M);
+    const rx = re.compile("(?i)(a)(?P<b>b)?", re.MULTILINE);
     expect(rx.pattern).toBe("(?i)(a)(?P<b>b)?");
-    expect(rx.flags).toBe(re.I | re.M | re.U);
+    expect(rx.flags).toBe(re.I | re.MULTILINE | re.UNICODE);
     expect(rx.groups).toBe(2);
     expect(Array.from(rx.groupindex)).toEqual([["b", 2]]);
     expect(rx.search("xAB")?.span()).toEqual([1, 3]);
@@ -428,56 +373,31 @@ describe("the re API", () => {
   });
 
   test("findall follows the group count", () => {
-    expect(re.findall("\\d", "a1b2")).toEqual(["1", "2"]);
-    expect(re.findall("(\\d)|x", "1x")).toEqual(["1", ""]);
-    expect(re.findall("(a)(b)?", "ab a")).toEqual([
+    expect(re.compile("\\d").findall("a1b2")).toEqual(["1", "2"]);
+    expect(re.compile("(\\d)|x").findall("1x")).toEqual(["1", ""]);
+    expect(re.compile("(a)(b)?").findall("ab a")).toEqual([
       ["a", "b"],
       ["a", ""],
     ]);
   });
 
   test("sub and subn: templates, callables, counts", () => {
-    expect(re.sub("(a)(b)?", "[\\1|\\2|\\g<0>]", "ab a")).toBe("[a|b|ab] [a||a]");
-    expect(re.sub("a", "\\n\\\\", "a")).toBe("\n\\");
-    expect(re.sub("a", "x", "aaa", 2)).toBe("xxa");
-    expect(re.subn("a", "x", "aaa")).toEqual(["xxx", 3]);
-    expect(re.sub("\\d+", (m) => String(Number(m.group()) * 2), "a 2 b 21")).toBe("a 4 b 42");
-    expect(re.sub("x*", "-", "abxd")).toBe("-a-b--d-");
-    expect(() => re.sub("a", "\\g<nope>", "b")).toThrow(re.ReIndexError);
-  });
-
-  test("a callable that returns something other than a string is Python's TypeError, raised after the last call", () => {
-    const bad = (value: unknown) => (() => value) as unknown as () => string;
-    expect(() => re.sub("a", bad(1), "xa")).toThrow("sequence item 1: expected str instance, int found");
-    expect(() => re.sub("a", bad(1.5), "a")).toThrow("sequence item 0: expected str instance, float found");
-    expect(() => re.sub("a", bad(true), "ba")).toThrow("sequence item 1: expected str instance, bool found");
-    expect(() => re.sub("a", bad([1]), "a")).toThrow("sequence item 0: expected str instance, list found");
-    expect(() => re.sub("a", bad({}), "a")).toThrow("sequence item 0: expected str instance, dict found");
-    expect(() => re.sub("a", bad(1), "a")).toThrow(re.ReTypeError);
-    // None is dropped by Python; null and undefined are dropped here
-    expect(re.sub("a", bad(null), "xaya")).toBe("xy");
-    expect(re.sub("a", bad(undefined), "xaya")).toBe("xy");
-    let calls = 0;
-    expect(() =>
-      re.sub(
-        "a",
-        (() => {
-          calls += 1;
-          return calls;
-        }) as unknown as () => string,
-        "aaa",
-      ),
-    ).toThrow("sequence item 0: expected str instance, int found");
-    expect(calls).toBe(3);
-    expect(() => re.sub("a", "\\2", "b")).toThrow("invalid group reference 2 at position 1");
-    expect(() => re.sub("a", "\\q", "b")).toThrow("bad escape \\q at position 0");
+    expect(re.compile("(a)(b)?").sub("[\\1|\\2|\\g<0>]", "ab a")).toBe("[a|b|ab] [a||a]");
+    expect(re.compile("a").sub("\\n\\\\", "a")).toBe("\n\\");
+    expect(re.compile("a").sub("x", "aaa", 2)).toBe("xxa");
+    expect(re.compile("a").subn("x", "aaa")).toEqual(["xxx", 3]);
+    expect(re.compile("\\d+").sub((m) => String(Number(m.group()) * 2), "a 2 b 21")).toBe("a 4 b 42");
+    expect(re.compile("x*").sub("-", "abxd")).toBe("-a-b--d-");
+    expect(() => re.compile("a").sub("\\g<nope>", "b")).toThrow(re.ReIndexError);
+    expect(() => re.compile("a").sub("\\2", "b")).toThrow("invalid group reference 2 at position 1");
+    expect(() => re.compile("a").sub("\\q", "b")).toThrow("bad escape \\q at position 0");
   });
 
   test("split: groups, maxsplit, empty matches", () => {
-    expect(re.split(",", "a,b,c")).toEqual(["a", "b", "c"]);
-    expect(re.split(",", "a,b,c", 1)).toEqual(["a", "b,c"]);
-    expect(re.split("(,)|(;)", "a,b;c")).toEqual(["a", ",", null, "b", null, ";", "c"]);
-    expect(re.split("x*", "axbc")).toEqual(["", "a", "", "b", "c", ""]);
+    expect(re.compile(",").split("a,b,c")).toEqual(["a", "b", "c"]);
+    expect(re.compile(",").split("a,b,c", 1)).toEqual(["a", "b,c"]);
+    expect(re.compile("(,)|(;)").split("a,b;c")).toEqual(["a", ",", null, "b", null, ";", "c"]);
+    expect(re.compile("x*").split("axbc")).toEqual(["", "a", "", "b", "c", ""]);
   });
 
   test("escape", () => {
@@ -506,9 +426,9 @@ describe("the re API", () => {
   test("where Python differs from JavaScript (docs/ts-port-handoff.md §3)", () => {
     expect(re.search("a$", "a\n")).not.toBeNull();
     expect(re.search("a\\Z", "a\n")).toBeNull();
-    expect(re.findall("\\w+", "naïve ٣٤")).toEqual(["naïve", "٣٤"]);
-    expect(re.findall("\\d", "٣4")).toEqual(["٣", "4"]);
-    expect(re.findall("\\s", "a\x1cb\x1fc﻿d\x85e")).toEqual(["\x1c", "\x1f", "\x85"]);
+    expect(re.compile("\\w+").findall("naïve ٣٤")).toEqual(["naïve", "٣٤"]);
+    expect(re.compile("\\d").findall("٣4")).toEqual(["٣", "4"]);
+    expect(re.compile("\\s").findall("a\x1cb\x1fc﻿d\x85e")).toEqual(["\x1c", "\x1f", "\x85"]);
     expect(re.search("(a)|b\\1", "b")).toBeNull();
     expect(re.search("(?:(a)|b)*", "ab")?.groups()).toEqual(["a"]);
     expect(re.search("\\bé\\b", "x é y")?.span()).toEqual([2, 3]);
@@ -527,28 +447,28 @@ describe("atomic groups and possessive quantifiers (3.11; stage 5-C)", () => {
   test("an atomic group gives back nothing it matched", () => {
     expect(span(re.search("x(?>a|ab)c", "xabc"))).toBeNull();
     expect(span(re.search("x(?:a|ab)c", "xabc"))).toEqual([0, 4]);
-    expect(span(re.match("(?>a+)b", "aaab"))).toEqual([0, 4]);
-    expect(span(re.match("(?>a+)a", "aaa"))).toBeNull();
+    expect(span(re.compile("(?>a+)b").match("aaab"))).toEqual([0, 4]);
+    expect(span(re.compile("(?>a+)a").match("aaa"))).toBeNull();
   });
 
   test("a possessive quantifier is greedy and never backtracks", () => {
-    expect(span(re.match("a*+a", "aaa"))).toBeNull();
-    expect(span(re.match("a*+b", "aab"))).toEqual([0, 3]);
-    expect(span(re.match("(?:ab)*+ab", "abab"))).toBeNull();
-    expect(span(re.match("a{1,2}+a", "aaa"))).toEqual([0, 3]);
-    expect(span(re.fullmatch("a?+", ""))).toEqual([0, 0]);
+    expect(span(re.compile("a*+a").match("aaa"))).toBeNull();
+    expect(span(re.compile("a*+b").match("aab"))).toEqual([0, 3]);
+    expect(span(re.compile("(?:ab)*+ab").match("abab"))).toBeNull();
+    expect(span(re.compile("a{1,2}+a").match("aaa"))).toEqual([0, 3]);
+    expect(span(re.compile("a?+").fullmatch(""))).toEqual([0, 0]);
   });
 
   test("CPython's captures: a failed alternative's start mark is kept outside a repeat", () => {
     // CPython 3.11.14: re.match('(?:(a)|b)*+', 'abab').groups() == ('',)
-    expect(re.match("(?:(a)|b)*+", "abab")?.groups()).toEqual([""]);
-    expect(re.match("(?:(a)|(b))++", "ab")?.groups()).toEqual(["", "b"]);
-    expect(re.match("(?>(a)|b)*", "ab")?.groups()).toEqual(["a"]);
+    expect(re.compile("(?:(a)|b)*+").match("abab")?.groups()).toEqual([""]);
+    expect(re.compile("(?:(a)|(b))++").match("ab")?.groups()).toEqual(["", "b"]);
+    expect(re.compile("(?>(a)|b)*").match("ab")?.groups()).toEqual(["a"]);
   });
 
   test("a body that matches empty ends the loop", () => {
-    expect(span(re.match("(?:a|)*+", "aab"))).toEqual([0, 2]);
-    expect(span(re.match("(?:)++", "a"))).toEqual([0, 0]);
+    expect(span(re.compile("(?:a|)*+").match("aab"))).toEqual([0, 2]);
+    expect(span(re.compile("(?:)++").match("a"))).toEqual([0, 0]);
   });
 
   test("the syntax errors are CPython's", () => {
@@ -560,7 +480,7 @@ describe("atomic groups and possessive quantifiers (3.11; stage 5-C)", () => {
   });
 
   test("a runaway pattern still times out, never a wrong answer", () => {
-    expect(() => re.search("(?>(a+)+$)", `${"a".repeat(40)}b`, 0, { timeout: 0.05 })).toThrow(re.RegexTimeout);
+    expect(() => re.runBounded(() => re.search("(?>(a+)+$)", `${"a".repeat(40)}b`), 0.05)).toThrow(re.RegexTimeout);
   });
 });
 

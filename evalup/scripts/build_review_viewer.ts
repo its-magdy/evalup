@@ -886,7 +886,7 @@ function loadFile(p: PPath, runPath: string, seal: Seal): [Dict[], string] {
 
 /** esc: html.escape(str(x), quote=True). */
 function esc(x: unknown): string {
-  return htmlEscape(pyStr(x), true);
+  return htmlEscape(pyStr(x));
 }
 
 /** as_dict: a record field that should be an object, or {} when it isn't. */

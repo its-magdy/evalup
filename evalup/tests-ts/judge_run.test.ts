@@ -216,7 +216,7 @@ describe("TestSelfTest", () => {
     fx.case("c-1");
     await fx.plan();
     const key = fx.stKey("bad");
-    const d = join(fx.runDir, "judge", "selftest", RID, rsplit(key, "-", 1)[1] as string);
+    const d = join(fx.runDir, "judge", "selftest", RID, rsplit(key, "-")[1] as string);
     assertEqual(sortedStrs(readdirSync(d)), ["answer.txt", "expect.json", "request.json", "response.json"]);
     assertIn("April 2026", readText(join(d, "answer.txt")));
     // The bad answer's `fails` list is never in what the judge reads: its prompt names files, not the rubric.

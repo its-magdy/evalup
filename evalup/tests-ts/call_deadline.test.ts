@@ -12,7 +12,7 @@ import tls from "node:tls";
 import { monotonic } from "../scripts/_common.ts";
 import { RESPONSE_CAP_BYTES, type TransportError, sendHttp } from "../scripts/run_cases.ts";
 import { PyDict, dumps } from "../scripts/_pyjson.ts";
-import { type CallLimits, ConnectionRefusedError, ResponseTooLarge, TimeoutError, type URLError, insecureContext, urlopen } from "../scripts/_pyhttp.ts";
+import { type CallLimits, ConnectionRefusedError, Request, ResponseTooLarge, TimeoutError, type URLError, insecureContext, urlopen } from "../scripts/_pyhttp.ts";
 import { type Dict, at, dict, put } from "./fixtures/lane4-util.ts";
 import { cli, run, useCleanups } from "./support/proc.ts";
 import { RUNNER, makeAdapter, makeCase, makePlan, runnerFixture } from "./support/runner.ts";
@@ -79,7 +79,7 @@ async function call(url: string, limits: Partial<CallLimits> & { within?: number
   const started = monotonic();
   const all = { deadline: limits.within === undefined ? null : started + limits.within, maxBytes: limits.maxBytes ?? null };
   try {
-    const r = await urlopen(url, { timeout, context: insecureContext(), limits: all });
+    const r = await urlopen(new Request(url), { timeout, context: insecureContext(), limits: all });
     return [(await r.read()).length, monotonic() - started];
   } catch (e) {
     return [e, monotonic() - started];
@@ -243,8 +243,9 @@ describe("urlopen's size limit", () => {
     await new Promise<void>((resolve) => flood.listen(0, "127.0.0.1", resolve));
     cleanups.add(() => flood.close());
     const started = monotonic();
-    const e = await urlopen(`http://127.0.0.1:${(flood.address() as net.AddressInfo).port}/`,
-      { data: Buffer.alloc(40 << 20, "y"), timeout: 5, limits: { deadline: started + 5, maxBytes: 1 << 20 } }).catch((x: unknown) => x);
+    const e = await urlopen(
+      new Request(`http://127.0.0.1:${(flood.address() as net.AddressInfo).port}/`, { data: Buffer.alloc(40 << 20, "y") }),
+      { timeout: 5, limits: { deadline: started + 5, maxBytes: 1 << 20 } }).catch((x: unknown) => x);
     expect([(e as URLError).reason instanceof ResponseTooLarge, monotonic() - started < 4]).toEqual([true, true]);
   });
 

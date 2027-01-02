@@ -4,7 +4,7 @@ import { beforeEach } from "bun:test";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { type JsonValue, PyDict, dumps, loads } from "../../scripts/_pyjson.ts";
-import { match } from "../../scripts/_pyre.ts";
+import { compile } from "../../scripts/_pyre.ts";
 import * as common from "../../scripts/_common.ts";
 import * as runCases from "../../scripts/run_cases.ts";
 import { ROOT } from "../support/proc.ts";
@@ -40,6 +40,8 @@ export async function execContractBlock(after: string): Promise<PyDict> {
   return ns;
 }
 
+const ONLY_WHEN = compile(String.raw`\s*([\w.<>/]+)\s+#\s*only when:\s*(.+?)\s*$`);
+
 /** contract_tree_conditions: §6's tree, as {path: condition} off the `# only when:` markers. A path is a bare
  * filename or, for a conversation's turns, a `turns/<t>/<name>` line, which REQUIRED_IF keys as `turns/*\/<name>`
  * (docs/multi-turn.md §7). */
@@ -47,7 +49,7 @@ export function contractTreeConditions(): PyDict<string> {
   const block = contractBlock("## 6. The output tree");
   const found = new PyDict<string>();
   for (const line of block.split(/\r\n|\r|\n/)) {
-    const m = match(String.raw`\s*([\w.<>/]+)\s+#\s*only when:\s*(.+?)\s*$`, line);
+    const m = ONLY_WHEN.match(line);
     if (m) found.set((m.group(1) as string).replaceAll("<t>", "*"), m.group(2) as string);
   }
   return found;

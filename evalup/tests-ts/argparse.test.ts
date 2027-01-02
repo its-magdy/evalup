@@ -33,12 +33,10 @@ interface ActionSpec {
   option_strings: string[];
   dest: string;
   nargs: number | string | null;
-  const: Tagged;
   default: Tagged;
   type: string | null;
   choices: Tagged[] | null;
   required: boolean;
-  help_suppressed: boolean;
   metavar: string | string[] | null;
   version?: string;
   parsers?: Array<[string, ParserSpec]>;
@@ -132,7 +130,6 @@ function options(spec: ActionSpec): ArgumentOptions {
   const opts: ArgumentOptions = {};
   if (spec.kind !== "store") opts.action = spec.kind as NonNullable<ArgumentOptions["action"]>;
   if ((spec.kind === "store" || spec.kind === "append") && spec.nargs !== null) opts.nargs = spec.nargs as Nargs;
-  if (spec.kind === "store_const") opts.const = decode(spec.const);
   if (spec.kind !== "help" && spec.kind !== "version") opts.default = decode(spec.default);
   if (spec.type !== null) {
     const type = TYPES[spec.type];
@@ -141,7 +138,6 @@ function options(spec: ActionSpec): ArgumentOptions {
   }
   if (spec.choices !== null) opts.choices = spec.choices.map(decode);
   if (spec.option_strings.length > 0 && spec.required) opts.required = true;
-  if (spec.help_suppressed) opts.help = SUPPRESS;
   if (spec.metavar !== null) opts.metavar = spec.metavar;
   if (spec.version !== undefined) opts.version = spec.version;
   return opts;
@@ -158,9 +154,8 @@ function build(spec: ParserSpec, parser: ArgumentParser = new ArgumentParser({ p
     if (action.kind === "help") return;
     if (action.kind === "parsers") {
       const sub = parser.addSubparsers({
-        ...(action.dest === SUPPRESS ? {} : { dest: action.dest }),
+        dest: action.dest,
         required: action.required,
-        ...(typeof action.metavar === "string" ? { metavar: action.metavar } : {}),
       });
       for (const [name, subSpec] of action.parsers ?? []) build(subSpec, sub.addParser(name));
       return;

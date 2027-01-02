@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { type JsonValue, loads } from "../scripts/_pyjson.ts";
-import { S, search } from "../scripts/_pyre.ts";
+import { DOTALL, search } from "../scripts/_pyre.ts";
 import { assertEqual, assertFalse, assertIn, assertNotIn, failTest, subTests } from "./support/assert.ts";
 import { SCRIPTS, cli, run as runProc } from "./support/proc.ts";
 import { at } from "./twins.ts";
@@ -93,7 +93,7 @@ describe("TestStrictJson", () => {
     const [rc, stdout, err] = await run("build_review_viewer.py", tmp, "-o", out);
     assertEqual(rc, 0, stdout + err);
     const page = readFileSync(out, "utf8");
-    const m = search('id="trace-data">(.*?)</script>', page, S);
+    const m = search('id="trace-data">(.*?)</script>', page, DOTALL);
     if (m === null) failTest("no trace-data block in the page");
     const block = m.group(1) as string;
 

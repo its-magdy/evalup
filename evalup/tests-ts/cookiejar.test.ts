@@ -11,28 +11,15 @@ import {
   CookieJar,
   LWPCookieJar,
   LoadError,
-  Message,
-  Request,
   hooks,
   http2time,
   iso2time,
   joinHeaderWords,
   parseNsHeaders,
-  reach,
   splitHeaderWords,
   time2isoz,
 } from "../scripts/_cookiejar.ts";
-
-/** run_cases._CookieResponse. */
-class CookieResponse {
-  readonly message = new Message();
-  constructor(setCookies: string[]) {
-    for (const value of setCookies) this.message.setItem("Set-Cookie", value);
-  }
-  info(): Message {
-    return this.message;
-  }
-}
+import { Request } from "../scripts/_pyhttp.ts";
 
 let now = 1765400000.5;
 let warnings: unknown[] = [];
@@ -54,7 +41,7 @@ afterEach(() => {
 });
 
 function absorb(jar: CookieJar, url: string, setCookies: string[]): void {
-  jar.extractCookies(new CookieResponse(setCookies), new Request(url));
+  jar.extractCookies(setCookies, new Request(url));
 }
 
 function header(jar: CookieJar, url: string): string | null {
@@ -96,7 +83,7 @@ describe("CookieJar as run_cases uses it", () => {
   test("a Max-Age with no value drops every cookie of the response, with a warning", () => {
     const jar = new CookieJar();
     absorb(jar, "http://localhost:3000/api/chat", ["a=1", "b=2; Max-Age"]);
-    expect(jar.length).toBe(0);
+    expect([...jar].length).toBe(0);
     expect(warnings.length).toBe(1);
     expect((warnings[0] as Error).name).toBe("TypeError");
   });
@@ -109,7 +96,7 @@ describe("CookieJar as run_cases uses it", () => {
     expect([...jar].map((c) => c.expires)).toEqual([3916592612, 1765400060]);
     now += 61;
     expect(header(jar, u)).toBe("e=1");
-    expect(jar.length).toBe(1);
+    expect([...jar].length).toBe(1);
   });
 });
 
@@ -130,7 +117,7 @@ describe("LWPCookieJar as converse uses it", () => {
       'sid="q\\"x"; Path=/; HttpOnly; Expires=Wed, 09 Feb 2094 22:23:32 GMT',
       "t=café; Port=3000; Version=1",
     ]);
-    jar.save(null, true, true);
+    jar.save();
     expect(readFileSync(p, "utf8")).toBe(
       "#LWP-Cookies-2.0\n" +
         'Set-Cookie3: sid="\\"q\\\\\\"x\\""; path="/"; domain="localhost.local"; path_spec; ' +
@@ -140,7 +127,7 @@ describe("LWPCookieJar as converse uses it", () => {
     );
     expect(statSync(p).mode & 0o777).toBe(0o600);
     const again = new LWPCookieJar(p);
-    again.load(null, true, true);
+    again.load();
     expect(header(again, u)).toBe('t=café; sid="q\\"x"');
   });
 
@@ -148,7 +135,7 @@ describe("LWPCookieJar as converse uses it", () => {
     const p = join(dir, "c.lwp");
     const jar = new LWPCookieJar(p);
     absorb(jar, "http://localhost:3000/api/chat", ["z=1; Max-Age=999999999999"]);
-    expect(() => jar.save(null, true, true)).toThrow("year 33714 is out of range");
+    expect(() => jar.save()).toThrow("year 33714 is out of range");
     expect(readFileSync(p, "utf8")).toBe("#LWP-Cookies-2.0\n");
   });
 
@@ -156,8 +143,8 @@ describe("LWPCookieJar as converse uses it", () => {
     const p = join(dir, "c.lwp");
     writeFileSync(p, '#LWP-Cookies-2.0\nSet-Cookie3: a=b; path="/"; version=0\n');
     const jar = new LWPCookieJar(p);
-    expect(() => jar.load(null, true, true)).toThrow(LoadError);
-    expect(() => jar.load(null, true, true)).toThrow(
+    expect(() => jar.load()).toThrow(LoadError);
+    expect(() => jar.load()).toThrow(
       `invalid Set-Cookie3 format file '${p}': 'a=b; path="/"; version=0'`,
     );
   });
@@ -191,12 +178,12 @@ describe("3.11.18 refuses a negative Version", () => {
         'Set-Cookie3: m=2; path="/"; domain=app.example.com; path_spec; discard; version=0\n',
     );
     let jar = new LWPCookieJar(p);
-    jar.load(null, true, true);
+    jar.load();
     expect([...jar].map((c) => c.name).sort()).toEqual(["m", "n"]);
     expect(header(jar, u)).toBe("m=2");
     writeFileSync(p, '#LWP-Cookies-2.0\nSet-Cookie3: v=1; path="/"; domain=app.example.com; path_spec; discard\n');
     jar = new LWPCookieJar(p);
-    jar.load(null, true, true);
+    jar.load();
     expect(() => header(jar, u)).toThrow("'<' not supported between instances of 'NoneType' and 'int'");
   });
 });
@@ -278,8 +265,7 @@ describe("the module's functions", () => {
     );
   });
 
-  test("time2isoz and reach", () => {
+  test("time2isoz", () => {
     expect(time2isoz(1765400000)).toBe("2025-12-10 20:53:20Z");
-    expect([reach("www.acme.com"), reach("acme.com"), reach("acme.local")]).toEqual([".acme.com", "acme.com", ".local"]);
   });
 });

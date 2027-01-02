@@ -408,7 +408,7 @@ export function requireList(field: string, value: unknown, opts: ListOptions = {
   const plural = opts.plural ?? null;
   const ofStrings = opts.ofStrings ?? true;
   if (!Array.isArray(value)) {
-    const leaf = rsplit(field, ".", 1).at(-1) as string;
+    const leaf = rsplit(field, ".").at(-1) as string;
     const hint =
       typeof value === "string" ? `; write \`${leaf}: [${value}]\` if you meant a single ${item}` : "";
     die(`${field} must be a list of ${plural || item + "s"}, got ` + `${pyTypeName(value)}${hint}`);

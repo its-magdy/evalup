@@ -309,7 +309,7 @@ function parseStamp(text: unknown): PyDateTime | null {
   if (typeof text !== "string") return null; // TypeError
   let t: PyDateTime;
   try {
-    t = strptime(text, "%Y-%m-%dT%H:%M:%SZ");
+    t = strptime(text);
   } catch (e) {
     if (e instanceof PyValueError || e instanceof PyTypeError) return null;
     throw e;
