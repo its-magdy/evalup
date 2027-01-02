@@ -8,7 +8,6 @@ import * as pyexc from "../scripts/_pyexc.ts";
 import * as pynum from "../scripts/_pynum.ts";
 import * as pystr from "../scripts/_pystr.ts";
 import * as pyjson from "../scripts/_pyjson.ts";
-import * as cookiejar from "../scripts/_cookiejar.ts";
 import * as pyhttp from "../scripts/_pyhttp.ts";
 import * as runHistory from "../scripts/run_history.ts";
 import { PYTHON } from "./twins.ts";
@@ -90,25 +89,9 @@ describe("TestPyExc", () => {
   });
 
   test("test_the_module_specific_ones_stay_where_they_are", () => {
-    expect(new cookiejar.LoadError("x") instanceof pyexc.PyOSError).toBe(true);
     expect(runHistory.ArithmeticError).toBe(pyexc.PyArithmeticError);
     expect(new pynum.StatisticsError("x") instanceof pyexc.PyValueError).toBe(true);
     expect(new pyhttp.GaiError("x") instanceof pyexc.PyOSError).toBe(true);
     expect(new pyhttp.RemoteDisconnected("x") instanceof pyexc.ConnectionResetError).toBe(true);
-  });
-});
-
-// Not an exception, but the same clean-up: the jar reads _pyhttp's Request.
-describe("TestOneUrllib", () => {
-  test("test_a_secure_cookie_needs_an_https_request", () => {
-    const jar = new cookiejar.CookieJar();
-    jar.extractCookies(["sid=1; Secure; Path=/"], new pyhttp.Request("https://h.example/"));
-    const probe = (url: string): string | null => {
-      const r = new pyhttp.Request(url);
-      jar.addCookieHeader(r);
-      return r.getHeader("Cookie");
-    };
-    expect(probe("https://h.example/x")).toBe("sid=1");
-    expect(probe("http://h.example/x")).toBe(null);
   });
 });

@@ -2,7 +2,6 @@
 import {
   PyFloat,
   comb,
-  decimalScaled,
   floatRepr,
   floorDiv,
   fmt,
@@ -172,17 +171,6 @@ export function checkPynum(rec: Record<string, unknown>): string[] {
       const s = String(rec["s"]);
       what = `float(${show(s)})`;
       got = attempt(() => floatRepr(pyFloatFromStr(s)));
-      break;
-    }
-    case "decimal": {
-      const s = String(rec["s"]);
-      what = `Decimal(${show(s)})`;
-      const r = decimalScaled(s, 6);
-      if (r.kind !== "ok") got = r.kind;
-      else {
-        const digits = r.value.toString();
-        got = digits.length > 4000 ? `${digits.length} digits` : digits;
-      }
       break;
     }
     default:

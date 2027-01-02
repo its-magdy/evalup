@@ -661,26 +661,7 @@ const C_DEN = [
 ];
 
 // ---------------------------------------------------------------------------------------------------------------
-// decimal.Decimal, for score_cost's price table only: Decimal(text) * 10**scale under the default context
-// (28 digits, half even), then "is it integral", then int().
-
-export type DecimalScaled =
-  | { kind: "ok"; value: bigint }
-  | { kind: "invalid" } // Decimal() raised InvalidOperation
-  | { kind: "nan" } // a NaN: Python's `value < 0` raises InvalidOperation (a traceback today)
-  | { kind: "negative" } // value < 0, -Infinity included
-  | { kind: "fractional" } // scaled != scaled.to_integral_value()
-  | { kind: "infinite" } // +Infinity: Python's int() raises OverflowError (a traceback today)
-  | { kind: "overflow" }; // the product's exponent passes Emax: decimal.Overflow (a traceback today)
-
-function isAsciiDigits(s: string): boolean {
-  if (s === "") return false;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c < 48 || c > 57) return false;
-  }
-  return true;
-}
+// Unicode's decimal digits.
 
 const ND = /^\p{Nd}/u;
 
@@ -697,103 +678,6 @@ export function unicodeDigitValue(ch: string): number | undefined {
     count++;
   }
   return count % 10;
-}
-
-// _decimal's maxcontext, under which Decimal(str) parses exactly (any rounding or clamping is InvalidOperation), and
-// the default context's Emin and Etiny, under which `* 10**scale` rounds.
-const MAXCTX_EMAX = 999999999999999999n;
-const MAXCTX_ETINY = -1999999999999999997n;
-const DEFAULT_EMIN = -999999n;
-const DEFAULT_ETINY = -1000026n;
-
-/** `Decimal(text) * 10**scale`, checked as score_cost checks a price.
- *
- * Decimal(str) is exact: an exponent outside the maxcontext's range is InvalidOperation (`1e1000000000000000000`,
- * `1e-1999999999999999998`), and the exponent is read as a bigint. The product rounds once under the default
- * context: to 28 digits, or, when subnormal, to Etiny, so `1e-1000033` times 10^6 is 0E-1000026, a price of 0. */
-export function decimalScaled(text: string, scale: number): DecimalScaled {
-  const isSpace = (ch: string): boolean => ch.length === 1 && pyIsSpaceCode(ch.charCodeAt(0));
-  // _decimal's numeric_as_ascii: strip Python whitespace, drop every underscore, map Unicode decimal digits to
-  // ASCII; any other non-ASCII character makes the string invalid.
-  const cps = Array.from(text);
-  let lo = 0;
-  let hi = cps.length;
-  while (lo < hi && isSpace(cps[lo] ?? "")) lo++;
-  while (hi > lo && isSpace(cps[hi - 1] ?? "")) hi--;
-  let ascii = "";
-  for (const ch of cps.slice(lo, hi)) {
-    if (ch === "_") continue;
-    if ((ch.codePointAt(0) ?? 0) < 128) {
-      ascii += ch;
-      continue;
-    }
-    const d = unicodeDigitValue(ch);
-    if (d === undefined) return { kind: "invalid" };
-    ascii += String(d);
-  }
-  // libmpdec's syntax: [sign] (digits [. [digits]] | . digits) [(e|E) [sign] digits], or Inf, Infinity,
-  // NaN[digits], sNaN[digits], case-insensitive.
-  let i = 0;
-  let neg = false;
-  if (ascii[0] === "+" || ascii[0] === "-") {
-    neg = ascii[0] === "-";
-    i = 1;
-  }
-  const rest = ascii.slice(i).toLowerCase();
-  if (rest === "inf" || rest === "infinity") return neg ? { kind: "negative" } : { kind: "infinite" };
-  for (const word of ["nan", "snan"]) {
-    if (rest.startsWith(word)) {
-      const payload = rest.slice(word.length);
-      if (payload === "" || isAsciiDigits(payload)) return { kind: "nan" };
-    }
-  }
-  let mantissa = rest;
-  let expText = "";
-  const eAt = rest.indexOf("e");
-  if (eAt >= 0) {
-    mantissa = rest.slice(0, eAt);
-    expText = rest.slice(eAt + 1);
-    const body = expText[0] === "+" || expText[0] === "-" ? expText.slice(1) : expText;
-    if (!isAsciiDigits(body)) return { kind: "invalid" };
-  }
-  const dot = mantissa.indexOf(".");
-  const intDigits = dot < 0 ? mantissa : mantissa.slice(0, dot);
-  const fracDigits = dot < 0 ? "" : mantissa.slice(dot + 1);
-  if (intDigits === "" && fracDigits === "") return { kind: "invalid" };
-  if ((intDigits !== "" && !isAsciiDigits(intDigits)) || (fracDigits !== "" && !isAsciiDigits(fracDigits))) {
-    return { kind: "invalid" };
-  }
-  let coeff = BigInt(intDigits + fracDigits);
-  let exp = (expText === "" ? 0n : BigInt(expText)) - BigInt(fracDigits.length);
-  const ndExact = coeff === 0n ? 1 : coeff.toString().length;
-  if (exp < MAXCTX_ETINY || exp + BigInt(ndExact - 1) > MAXCTX_EMAX) return { kind: "invalid" };
-  if (neg && coeff !== 0n) return { kind: "negative" };
-  if (coeff === 0n) return { kind: "ok", value: 0n };
-  exp += BigInt(scale);
-  const nd = coeff.toString().length;
-  if (exp + BigInt(nd - 1) < DEFAULT_EMIN) {
-    if (exp < DEFAULT_ETINY) {
-      const drop = DEFAULT_ETINY - exp;
-      // Past nd + 1 dropped digits the quotient and the half are both zero: the result is 0.
-      coeff = drop > BigInt(nd + 1) ? 0n : divRoundHalfEven(coeff, Number(drop));
-    }
-    return coeff === 0n ? { kind: "ok", value: 0n } : { kind: "fractional" };
-  }
-  // The multiplication rounds the coefficient to 28 significant digits, half even.
-  if (nd > 28) {
-    coeff = divRoundHalfEven(coeff, nd - 28);
-    exp += BigInt(nd - 28);
-    if (coeff.toString().length > 28) {
-      coeff /= 10n;
-      exp += 1n;
-    }
-  }
-  if (exp + BigInt(coeff.toString().length - 1) > 999999n) return { kind: "overflow" }; // DefaultContext.Emax
-  if (exp >= 0n) return { kind: "ok", value: coeff * pow10(Number(exp)) };
-  if (exp < -28n) return { kind: "fractional" }; // at most 28 digits, so not divisible by 10^29
-  const div = pow10(Number(-exp));
-  if (coeff % div !== 0n) return { kind: "fractional" };
-  return { kind: "ok", value: coeff / div };
 }
 
 // ---------------------------------------------------------------------------------------------------------------

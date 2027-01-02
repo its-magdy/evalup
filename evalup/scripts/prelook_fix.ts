@@ -762,7 +762,11 @@ export function main(argv: string[]): number {
   });
   ap.addArgument("--transformation", {
     metavar: "FILE|JSON",
-    help: "the fix: a JSON object (see the module docstring)",
+    help:
+      'the fix, as JSON or a file holding it: {"statement": "<what is wrong and why, without holdout content>", ' +
+      '"op": ..., "path": "expect.<key>", ...}. The op is replace_item (every list item equal to "from" becomes ' +
+      '"to"), remove_item (every list item equal to "value" goes), set (the value becomes "to" when it equals ' +
+      '"from") or delete (the key goes when its value equals "from"). A path may also be a list of keys',
   });
   ap.addArgument("--motivated-by", {
     metavar: "CASE_ID",

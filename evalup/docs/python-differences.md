@@ -49,9 +49,8 @@ What can differ, and only this:
    printed a traceback. The exit code and stdout match, except where a
    script relays a child's crash text into its own stdout message
    (`sim-replay`'s `evalup convert-suite: …`): that text is Bun's report.
-4. **A warning's text** (the cookie jar's): its category and message, not
-   Python's source location and traceback. When and how often it warns
-   match.
+4. **No warning from the cookie jar**: Python printed `http.cookiejar bug!`
+   when it lost a reply's cookies. They are not lost now (item 42).
 5. **The default User-Agent** is `evalup/<version>`.
 
 ## Inputs evalup reads differently
@@ -81,8 +80,7 @@ What can differ, and only this:
 10. **Bad bytes**: argv that is not UTF-8 arrives as U+FFFD (Python failed
     on it); bad UTF-8 on stdin fails as under a UTF-8 locale even under the
     C locale; an environment value that is not UTF-8 reaches a child as
-    U+FFFD; a corrupt `cookies.lwp` past its first 8 KiB is an error, not a
-    warning.
+    U+FFFD.
 11. **fd 0 closed**: read as an empty stdin. `write_artifact` says "the text
     is empty; nothing was written" where Python said "no --from and no text
     on stdin" (both exit 2); `validate_cases --cases -` says `-: no cases
@@ -298,3 +296,28 @@ the Python it was ported from). None of them changes a score.
     `scored_sha256`. `candidate gate` gives no case id, and
     `run-cases --dry-run` gives a sealed case's `id` as
     `<a sealed holdout case>`.
+42. **Cookies** (`conversation.style: cookie`, #326) follow RFC 6265, not
+    `http.cookiejar`.
+    - An attribute that cannot be read is ignored: a `Max-Age` or `Domain` with
+      no value, `Max-Age="60"`, an `Expires` with no such month or day, a
+      `Path` with no leading `/` (the default path then). Python dropped the
+      cookie, never sent it, or for a bare `Max-Age` or an unknown month
+      dropped every cookie of the reply.
+    - A `Domain` equal to a host with no dot in it (`localhost`, `intranet`) is
+      the host itself; Python stored that cookie and never sent it.
+    - A cookie set and deleted in one reply is gone; Python kept it. An
+      `Expires` before 1970 deletes; Python kept the cookie until the end.
+    - Two attributes of one name: the last counts, not the first. `Port` and
+      `Version` mean nothing. A date's zone is always UTC.
+    - Refused now: `Domain=0.0.1` on `10.0.0.1`, a cookie with no `=`, one with
+      a control character in it.
+    - Cookies of one path length go out in the order they were set; Python put
+      those with no `Domain` and those with one in separate groups.
+    - `converse` keeps them in `simulation/state.json`, not
+      `simulation/cookies.lwp`. A conversation an older evalup started is not
+      continued: `converse turn` exits 2 and says to abandon it and start again.
+43. **A price in `score-cost`'s table** (#326) is a plain decimal string. Any
+    other, `"NaN"`, `"Infinity"`, `"1e-6"`, `"1_000"` and non-ASCII digits
+    included, is exit 2 naming the model and the field. Python read the last
+    three and stopped with a traceback on the first two and on
+    `"1e999999999"`. One longer than 28 digits is exact, not rounded.

@@ -1294,6 +1294,34 @@ says when a release bumps it.
   `baseline.json`, reports, results, datasets, scenarios and replays stay
   trackable. A file you already committed stays tracked: `git rm --cached` it.
   Without the flag nothing changes.
+- **A malformed cookie no longer costs a conversation its session** (part of
+  #326). Under `conversation.style: cookie`, one `Max-Age` with no value, or an
+  `Expires` with an unknown month, dropped every cookie of that reply, so the
+  next turn was a new session at the app and its answers were scored as if it
+  had forgotten. The attribute is now ignored, as RFC 6265 says. A very large
+  `Max-Age` no longer ends `converse` with an internal error, and a cookie with
+  `Domain=localhost`, set by an app on `localhost`, is now sent back. No
+  scoring rule changes and `scoring_version` does not move; an app whose
+  cookies were lost answers differently, so its next run may too. Every other
+  difference is in `docs/python-differences.md` §42.
+  - **Who has to act.** Only someone with a `converse` conversation open across
+    the upgrade, on a cookie app: `converse turn` exits 2 before it sends or
+    counts anything. `evalup converse abandon --dir` it and start the scenario
+    again, or finish it with the older version. `converse` now keeps the cookies in
+    `simulation/state.json` (mode 0600), no longer in `simulation/cookies.lwp`.
+    Do not go back to an older version with a conversation open: it finds no
+    cookies there and starts a new session without saying so.
+- **A price `score-cost` cannot read is exit 2, naming the field** (part of
+  #326). `"NaN"`, `"Infinity"` and `"1e999999999"` in `prices.json` ended it with
+  a stack trace. A price is now a plain decimal string such as `"0.25"`: one
+  with an exponent (`"3e-6"`, most often a price per token where the table wants
+  one per million), a `_` or non-ASCII digits is refused too. Every other price
+  costs exactly what it did.
+- **Messages that sent you to text that is gone** now say it themselves (part
+  of #326): `prelook-fix --help` describes the JSON `--transformation` takes,
+  `score-cost --help` the price table, `convert-suite --help` what
+  `--self-check` does, and two `score-agreement` messages what they meant. They
+  named the Python scripts' own documentation, deleted in 0.4.0.
 
 ## [0.6.0] — 2026-12-25
 

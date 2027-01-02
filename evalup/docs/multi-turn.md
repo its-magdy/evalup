@@ -101,10 +101,11 @@ value is exactly `<session>` is dropped while it is unset; a string that
 merely contains it gets `""`.
 
 **The runner composes one `Cookie` header**, from the static auth cookie plus
-the jar's cookies. The jar's `add_cookie_header` (`_cookiejar.ts`) adds
-nothing when `buildHeaders` already set a `Cookie` for `auth: {type: cookie}`,
-so the app's session cookie would never reach turn 2. The jar is fed from
-**every** `Set-Cookie` header: a plain header map keeps only the last one.
+the jar's cookies (`_cookiejar.ts`, RFC 6265). The jar is fed from **every**
+`Set-Cookie` header: a plain header map keeps only the last one. An attribute
+it cannot read is ignored, so a malformed header never costs the session.
+`converse` keeps the jar between two turns under `cookies` in the
+conversation's `simulation/state.json` (mode 0600, deleted at the end).
 
 Exec mode: the command is started once per turn with the rendered body on
 stdin; `<uuid>`/`<session>` work the same way (`session_from.body` reads

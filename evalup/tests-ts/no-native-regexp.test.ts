@@ -60,6 +60,26 @@ const ALLOWED: Allowed[] = [
     source: String.raw`/^\p{N}/u`,
     why: "str.isnumeric()-family test for one code point, masked to CPython's tables",
   },
+  {
+    file: "scripts/_cookiejar.ts",
+    source: String.raw`/[^\t\x20-\x7e\x80-\xff]/`,
+    why: "what no header may hold: one explicit class over an app's Set-Cookie",
+  },
+  {
+    file: "scripts/_cookiejar.ts",
+    source: String.raw`/[?#]/`,
+    why: "the end of a URL's path: one explicit class",
+  },
+  {
+    file: "scripts/_cookiejar.ts",
+    source: String.raw`/[\t\x20-\x2f\x3b-\x40\x5b-\x60\x7b-\x7e]+/`,
+    why: "RFC 6265 §5.1.1's date delimiters, as the RFC lists them",
+  },
+  {
+    file: "scripts/_cookiejar.ts",
+    source: String.raw`/\r?\n[ \t]+/g`,
+    why: "a folded header line: explicit characters, one quantifier each",
+  },
 ];
 
 const ROOT = join(import.meta.dir, "..");

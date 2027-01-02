@@ -7,7 +7,6 @@ import {
   PyFloat,
   asFloat,
   comb,
-  decimalScaled,
   float,
   floatRepr,
   floorDiv,
@@ -218,44 +217,7 @@ describe("int(str) and float(str) (review H2, M4)", () => {
   test("a digit Unicode added after 14.0 is not a digit to CPython 3.11", () => {
     expect(unicodeDigitValue("\u{11F51}")).toBe(undefined);
     expect(unicodeDigitValue("٣")).toBe(3);
-    for (const ch of ["\u{11F51}", "\u{1E4F3}", "\u{116D1}"]) expect(decimalScaled(ch, 6)).toEqual({ kind: "invalid" });
+    for (const ch of ["\u{1E4F3}", "\u{116D1}"]) expect(unicodeDigitValue(ch)).toBe(undefined);
   });
 });
 
-describe("decimalScaled (score_cost's price check)", () => {
-  test("Decimal(str) * 10**6, then integral", () => {
-    expect(decimalScaled("3e-6", 6)).toEqual({ kind: "ok", value: 3n });
-    expect(decimalScaled("0.0000025", 6)).toEqual({ kind: "fractional" });
-    expect(decimalScaled(" 1_0.5 ", 6)).toEqual({ kind: "ok", value: 10500000n });
-    expect(decimalScaled("١٢", 6)).toEqual({ kind: "ok", value: 12000000n });
-    expect(decimalScaled("1,5", 6)).toEqual({ kind: "invalid" });
-    expect(decimalScaled("-1e-7", 6)).toEqual({ kind: "negative" });
-    expect(decimalScaled("NaN", 6)).toEqual({ kind: "nan" });
-    expect(decimalScaled("inf", 6)).toEqual({ kind: "infinite" });
-    expect(decimalScaled("1000000000000000000000000000.0000001", 6)).toEqual({
-      kind: "ok",
-      value: 10n ** 33n,
-    });
-  });
-
-  test("an exponent outside the maxcontext is invalid, and a subnormal product rounds to Etiny (CPython 3.11)", () => {
-    const cases: [string, string][] = [
-      ["1e-1000033", "ok"],
-      ["5e-1000033", "ok"],
-      ["1e-9999999", "ok"],
-      ["1e-1000032", "fractional"],
-      ["1e-1000027", "fractional"],
-      ["1e1000000000000000000", "invalid"],
-      ["1e-1999999999999999998", "invalid"],
-      ["0e-1999999999999999998", "invalid"],
-      ["-0e-1999999999999999998", "invalid"],
-      ["1e99999999999999999999", "invalid"],
-      ["1e9007199254740993", "overflow"],
-      ["1e999994", "overflow"],
-      ["9.99999999999999999999999999999e999993", "overflow"],
-    ];
-    for (const [text, kind] of cases) expect([text, decimalScaled(text, 6).kind]).toEqual([text, kind]);
-    expect(decimalScaled("1e-1000033", 6)).toEqual({ kind: "ok", value: 0n });
-    expect(decimalScaled("1e999993", 6)).toEqual({ kind: "ok", value: 10n ** 999999n });
-  });
-});
