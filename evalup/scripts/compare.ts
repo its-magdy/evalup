@@ -785,9 +785,13 @@ function asJson(g: Groups, conclusion: Conclusion, before: Side, after: Side, ne
 }
 
 export function main(argv: string[]): number {
-  let typed: string[] = [];
+  const end = argv.includes("--") ? argv.indexOf("--") : argv.length;
   const ap = new (class extends ArgumentParser {
     override errorExit(message: string): ArgparseExit {
+      // The words that can be paths, whether or not the line parses, and the run pinned beside the first. With none, every
+      // word: nothing says what is sealed, so the error must not repeat what was typed.
+      const paths = argv.filter((word, i) => i > end || (i < end && this.isPositional(word)));
+      const typed = paths.length === 0 ? argv : [...paths, pointerBeside(paths[0] as string)];
       return super.errorExit(speaker(typed).show(message, "the arguments are not RUN [BEFORE] [--json]"));
     }
   })({
@@ -806,15 +810,11 @@ export function main(argv: string[]): number {
     help: "the run from before the edit: a run directory or a baseline.json (default: the baseline.json beside RUN, the pinned run)",
   });
   ap.addArgument("--json", { action: "store_true", help: "print everything as JSON, each list in full" });
-  // The words that can be paths, whether or not the line parses; a lone one is compared with the run pinned beside it. With
-  // none, every word: nothing says what is sealed, so the usage error must not repeat what was typed.
-  const end = argv.indexOf("--");
-  const words = argv.filter((word, i) => (end >= 0 && i > end) || ap.isPositional(word));
-  const lone = words.filter((word) => word !== "--").length === 1;
-  typed = words.length === 0 ? argv : lone ? [...words, pointerBeside(words[0] as string)] : words;
-  const a = ap.parseArgs(argv);
+  // --json goes first: the parser settles the optional BEFORE at the flag after RUN, so `RUN --json BEFORE` would be refused.
+  const isJson = (word: string, i: number): boolean => i < end && word === "--json";
+  const a = ap.parseArgs([...argv.filter(isJson), ...argv.filter((word, i) => !isJson(word, i))]);
   const runDir = a["run"] as string;
-  const { known, show, refuse } = speaker(typed);
+  const { known, show, refuse } = speaker([runDir, (a["before"] as string | null) ?? pointerBeside(runDir)]);
   try {
     const { results, id } = readRun(runDir, refuse);
     const beforePath = (a["before"] as string | null) ?? pinned(runDir, id, refuse);

@@ -164,6 +164,43 @@ test("a usage error names the bad word, whatever it stands beside, and a sealed 
   }));
 });
 
+test("--json gives the same comparison before, between and after the two paths, and no other word moves", async () => {
+  const [state, cwd] = [fresh(), fresh()];
+  const [then, now] = await Promise.all([ran(state, { "c-a": "F", "c-b": "P" }), ran(state, { "c-a": "P", "c-b": "P" }, { id: AFTER })]);
+  symlinkSync(then, join(cwd, "-"));
+  const said = async (argv: string[]) => {
+    const { code, stdout, stderr } = await run([...cli(join(SCRIPTS, "compare")), ...argv], { cwd });
+    return { code, stdout, stderr };
+  };
+  const last = await said([now, then, "--json"]);
+  expect([last.code, last.stderr, ids(loads(last.stdout) as Dict, "fixed")]).toEqual([0, "", ["c-a"]]);
+  for (const argv of [["--json", now, then], [now, "--json", then], [now, "--json", "--", then], ["--json", now, "--json", then]]) {
+    expect([argv, await said(argv)]).toEqual([argv, last]);
+  }
+  // The output names a run as it was typed.
+  const dash = await said([now, "-", "--json"]);
+  expect([dash.code, await said([now, "--json", "-"])]).toEqual([0, dash]);
+  const extra = join(state, "reports", "c-other");
+  for (const [argv, words] of [[[now, "--json", then, extra], extra], [[now, then, extra, "--jsno", "--json"], `${extra} --jsno`],
+    [[now, then, "--", "--json"], "--json"], [[now, "--jsno", then], `--jsno ${then}`]] as [string[], string][]) {
+    const got = await said(argv);
+    expect([argv, got.code, got.stdout, got.stderr.endsWith(`error: unrecognized arguments: ${words}\n`) || got.stderr]).toEqual([argv, 2, "", true]);
+  }
+});
+
+test("a usage error withholds a case whose seal only the pinned run leads to, however many paths were typed", async () => {
+  const [state, linked, cwd] = [fresh(), fresh(), fresh()];
+  const [then, now] = await Promise.all([ran(state, { "c-a": "P" }), ran(state, { "c-a": "P" }, { id: AFTER }), ran(linked, { "c-a": "P" }, { id: LATER, ...seals("c-secret") })]);
+  const pointer = join(linked, "reports", "baseline.json");
+  writeFileSync(pointer, dumps({ run_id: LATER }));
+  symlinkSync(pointer, join(state, "reports", "baseline.json"));
+  const bad = join(state, "reports", "c-secret");
+  for (const argv of [[now, "--jsno", bad], [now, then, bad], [now, "--json", then, bad], ["--json=c-secret", now, then]]) {
+    const got = await run([...cli(join(SCRIPTS, "compare")), ...argv], { cwd });
+    expect([argv, got.code, got.stdout, got.stderr.includes("the reason names a case sealed in the holdout since"), got.stderr.includes("c-secret")]).toEqual([argv, 2, "", true, false]);
+  }
+});
+
 test("a named pipe where a run, a manifest or a baseline.json should be is exit 2, and is never opened", async () => {
   const state = fresh();
   const [then, now] = await Promise.all([ran(state, { "c-a": "P" }), ran(state, { "c-a": "P" }, { id: AFTER })]);
