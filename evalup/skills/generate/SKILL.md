@@ -113,6 +113,9 @@ and launch it in the same reply. Give it, as paths and not as pasted text:
 - the assignment: which unit × `test_type` × count, the findings (by number) and
   rule ids each batch serves, the `split` of each case, and the next
   `dataset_version`;
+- **a first session pins no rubric** while `data.judge_may_see_production_data` is
+  false (no judge may read a live run): string checks only. Name in the handover
+  cases a judge would settle;
 - real messages or traces to seed from, **first** wherever they exist. Record
   which cases are synthetic only: a regression scaffold, not a measure of quality;
 - data a probe showed (names, counts, the app's own words). Probe before labels are

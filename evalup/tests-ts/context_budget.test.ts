@@ -34,7 +34,7 @@ import { tokens } from "./fixtures/lane6-budget.ts";
 import { ROOT } from "./support/proc.ts";
 import { assertEqual, assertLessEqual, withSubTests } from "./support/assert.ts";
 
-const BUDGET_TOKENS = 10_550;
+const BUDGET_TOKENS = 10_600;
 
 const SKILLS = ["start", "discover", "generate", "run"].map((name) => `skills/${name}/SKILL.md`);
 
@@ -85,7 +85,7 @@ const CONDITIONAL = new Map<string, string>([
 // What the test-generator subagent reads on a normal batch, in its own context: its own file, the case schema, and the
 // rubric's criteria form when a case needs one. `generate/SKILL.md` is never one of them.
 // It also writes dataset.yaml and validates (#321): its context is a tenth of the main session's.
-const GENERATOR_BUDGET_TOKENS = 5_050;
+const GENERATOR_BUDGET_TOKENS = 5_100;
 const GENERATOR_READS = ["agents/test-generator.md", "skills/generate/references/case-format.md", "docs/rubric-format.md"];
 // Named by the agent or those two, each on a stated condition.
 const GENERATOR_CONDITIONAL = new Map<string, string>([

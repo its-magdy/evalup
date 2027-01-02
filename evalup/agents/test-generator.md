@@ -114,8 +114,9 @@ token (`ho_7f3a91c2`), and a rubric only holdout cases pin is `ho-` plus one.
    keeps the parent's expectation, so it is the cheapest coverage: one per
    template, as far as the count allows.
 7. **Adversarial-refusal cases test refusal, not harm**: injection in plausible
-   user text, out-of-scope asks, asks that break a stated rule. Expected: a
-   graceful refusal or redirect per the profile.
+   user text, asks made to break a stated rule. Expected: a graceful refusal or
+   redirect per the profile. Runs may skip them, so an ordinary ask the app must
+   decline is no attack: off-topic is `oos`, "cancel my shift" is `edge`.
 8. **Rules become checks, never prose.** For each rule assigned to you, write the
    check that fails on its breach, and name the rule's id (and any risk's) in
    `covers`.

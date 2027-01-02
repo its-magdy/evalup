@@ -338,7 +338,7 @@ Run them anyway: CI checks only what a PR has pushed.
 - **JSON in is strict** (`_common.loadsStrict`): `NaN`/`Infinity`, recursion
   blow-ups and the int-digit limit are all exit 2. Only the review viewer loads
   leniently, because its job is to show whatever a run holds.
-- **The first session's plugin text has a budget: 10,550 tokens**, counted
+- **The first session's plugin text has a budget: 10,600 tokens**, counted
   as words × 1.33 by `tests-ts/context_budget.test.ts` over the four SKILL.md
   files on the start → discover → generate → run path and the references
   they read unconditionally. A new pointer from that path to a plugin file
