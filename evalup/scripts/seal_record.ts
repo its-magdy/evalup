@@ -5,11 +5,10 @@
 // Where the port differs in form, not in result:
 //   - die() exits at once, where Python's SystemExit runs the `finally` blocks on its way out; write_atomic
 //     therefore closes and removes its temp file before it dies.
-//   - tempfile.mkstemp is written out, as write_artifact.ts does: the same prefix, directory, flags (O_EXCL,
-//     O_NOFOLLOW) and mode 0600.
+//   - tempfile.mkstemp is _atomic.ts's.
 //   - A version read from a file is an int of any size (_pyjson gives a bigint past 2^53 - 1); comparisons and
-//     max() over them go through intLess/intMax, which order a number and a bigint as Python's ints.
-import { createHash, randomInt } from "node:crypto";
+//     max() over them go through `<` and intMax, which order a number and a bigint as Python's ints.
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   closeSync,
@@ -26,6 +25,7 @@ import {
   writeSync,
 } from "node:fs";
 
+import { mkstemp, osErrorText } from "./_atomic.ts";
 import { ArgumentParser } from "./_argparse.ts";
 import {
   isMain,
@@ -59,7 +59,6 @@ import {
   PyDict,
   type PyKey,
   PyTypeError,
-  PyValueError,
   dumps,
   get,
   isDict,
@@ -81,33 +80,11 @@ const VERSIONS = ["dataset_version", "scoring_version", "k"] as const;
 
 type Int = number | bigint;
 
-/** is_int (named apart from _pyjson's isInt, which it calls). */
-function isIntValue(value: unknown): value is Int {
-  return isInt(value);
-}
-
-/** a < b over Python ints. */
-function intLess(a: Int, b: Int): boolean {
-  return a < b;
-}
-
 /** max() over Python ints: the first of the largest. */
 function intMax(xs: readonly Int[]): Int {
   let best = xs[0] as Int;
-  for (const x of xs.slice(1)) if (intLess(best, x)) best = x;
+  for (const x of xs.slice(1)) if (best < x) best = x;
   return best;
-}
-
-/** str(OSError) with no filename, or with two (`'a' -> 'b'`, as os.link and os.replace word it). */
-function osErrorText(e: unknown, filename: string | null, filename2: string | null = null): string {
-  if (filename === null) {
-    const marker = "\u0000";
-    const withName = osErrorStr(e, marker);
-    const suffix = `: ${pyRepr(marker)}`;
-    return withName.endsWith(suffix) ? withName.slice(0, -suffix.length) : withName;
-  }
-  const text = osErrorStr(e, filename);
-  return filename2 === null || !text.startsWith("[Errno ") ? text : `${text} -> ${pyRepr(filename2)}`;
 }
 
 /** {key: d.get(key) for key in VERSIONS}. */
@@ -144,8 +121,8 @@ function firstRun(record: PyDict, reports: string): PyDict | null {
  * one? Then the record's own pair is no use to it, and its own first noise run replaces the record. */
 function ofNextSeal(record: PyDict, run: Run): boolean {
   const [was, is] = [get(record, "dataset_version") as Int, get(run.versions, "dataset_version")];
-  if (sameCases(record, run.reports, run.cases, is) || !isIntValue(is)) return false;
-  if (!pyEq(was, is)) return intLess(was, is);
+  if (sameCases(record, run.reports, run.cases, is) || !isInt(is)) return false;
+  if (!pyEq(was, is)) return was < is;
   const first = firstRun(record, run.reports);
   const began = first === null ? null : get(first, "started_at");
   return typeof began === "string" && typeof run.startedAt === "string" && began < run.startedAt;
@@ -155,7 +132,7 @@ function ofNextSeal(record: PyDict, run: Run): boolean {
  * looks stayed spent. */
 function candidateLooks(record: PyDict): number {
   const earlier = get(record, "earlier_candidate_looks");
-  return (isIntValue(earlier) ? Number(earlier) : 0) + (get(record, "candidate_runs") as JsonValue[]).length;
+  return (isInt(earlier) ? Number(earlier) : 0) + (get(record, "candidate_runs") as JsonValue[]).length;
 }
 
 /** Does `record` stand against a run of `versions`, one of another k or of an earlier seal? Only a later seal's run, or
@@ -226,7 +203,7 @@ function holdoutRun(runDir: string, recordPath: string): [Run, PyDict | null] {
     problems.push(`mode is ${pyRepr(get(manifest, "mode"))}: the seal record ` + "names holdout runs only");
   }
   for (const key of VERSIONS) {
-    if (!isIntValue(get(manifest, key))) {
+    if (!isInt(get(manifest, key))) {
       problems.push(`manifest ${key} is ${pyRepr(get(manifest, key))}, not ` + "an integer");
     }
   }
@@ -247,7 +224,7 @@ function holdoutRun(runDir: string, recordPath: string): [Run, PyDict | null] {
     );
   }
   const scoring = get(manifest, "scoring_version");
-  if (stuck === null && isIntValue(scoring) && !pyEq(scoring, SCORING_VERSION)) {
+  if (stuck === null && isInt(scoring) && !pyEq(scoring, SCORING_VERSION)) {
     problems.push(
       `the run is at scoring_version ${pyStr(scoring)} and this evalup scores at ${SCORING_VERSION}. ` +
         (newer
@@ -274,37 +251,12 @@ export function readRecord(path: string): PyDict | null {
   if (!isDict(doc) || !Array.isArray(get(doc, "noise_runs")) || !Array.isArray(get(doc, "candidate_runs"))) {
     die(`bad input: ${path} is not a seal record; move it aside, then ` + "record the noise runs again");
   }
-  const odd = VERSIONS.find((key) => !isIntValue(get(doc, key)));
+  const odd = VERSIONS.find((key) => !isInt(get(doc, key)));
   if (odd !== undefined) {
     die(`bad input: ${path} is not a seal record (${odd} is ${pyRepr(get(doc, odd))}, not an integer); move it aside, then ` +
       "record this seal's runs again, the noise runs first (evalup seal-record; no new look)");
   }
   return doc;
-}
-
-const TEMP_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_";
-
-/** tempfile.mkstemp(prefix=prefix, dir=dir): [fd, path]. Throws the fs error, with the path it was opening. */
-function mkstemp(prefix: string, dir: string): [number, string] {
-  const flags =
-    fsConstants.O_RDWR | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW; // Node opens every fd O_CLOEXEC itself
-  let last: unknown = null;
-  for (let attempt = 0; attempt < 10000; attempt++) {
-    let name = "";
-    for (let i = 0; i < 8; i++) name += TEMP_CHARS[randomInt(TEMP_CHARS.length)];
-    const file = osPath.join(dir, prefix + name);
-    try {
-      return [openSync(file, flags, 0o600), file];
-    } catch (e) {
-      (e as { pyFilename?: string }).pyFilename = file;
-      if ((e as { code?: unknown }).code === "EEXIST") {
-        last = e;
-        continue;
-      }
-      throw e;
-    }
-  }
-  throw last;
 }
 
 /** write_atomic: replace `path` whole through a fresh mkstemp file (never an existing name, never a symlink), with
@@ -423,9 +375,9 @@ export function requireOneSeal(reports: string, given: DecisionFiles): number {
       continue;
     }
     const cases = sealOfRun(manifest);
-    const same = isIntValue(get(manifest, "dataset_version")) && sameCases(record, reports, cases, get(manifest, "dataset_version"));
+    const same = isInt(get(manifest, "dataset_version")) && sameCases(record, reports, cases, get(manifest, "dataset_version"));
     const off = VERSIONS.filter((key) => key === "dataset_version" ? !same && cases.length === 0
-      : !isIntValue(get(manifest, key)) || !pyEq(get(manifest, key), get(record, key)));
+      : !isInt(get(manifest, key)) || !pyEq(get(manifest, key), get(record, key)));
     for (const key of off) {
       problems.push(`${file} (${what}): ${key} ${pyRepr(get(manifest, key))}, the seal record's is ${pyRepr(get(record, key))}`);
     }
@@ -644,10 +596,8 @@ function cmdShow(reports: string): PyDict<unknown> {
 /** read_bytes. */
 function readBytes(path: string): Uint8Array {
   try {
-    if (path.includes("\0")) throw new PyValueError("embedded null byte");
     return readFileSync(path);
   } catch (e) {
-    if (e instanceof PyValueError) throw e;
     die(`cannot read ${path}: ${osErrorStr(e, path)}`);
   }
 }
@@ -696,10 +646,10 @@ function oldVersions(reports: string, runIds: string[], record: PyDict | null): 
         version = null;
       }
     }
-    if (isIntValue(version)) seen.set(`reports/${runId}/manifest.yaml`, version);
+    if (isInt(version)) seen.set(`reports/${runId}/manifest.yaml`, version);
     else unknown.push(runId);
   }
-  if (record !== null && isIntValue(get(record, "dataset_version"))) {
+  if (record !== null && isInt(get(record, "dataset_version"))) {
     seen.set(`reports/${NAME}`, get(record, "dataset_version") as Int);
   }
   return [seen, unknown];
@@ -713,7 +663,7 @@ function archivedVersions(directory: string, stem: string): Int[] {
     const m = pattern.fullmatch(casefold(name));
     if (m) out.push(pyIntFromStr(m.group(1) as string));
   }
-  return out.sort((a, b) => (intLess(a, b) ? -1 : intLess(b, a) ? 1 : 0));
+  return out.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 /** copy_verified: write `data` to the new name `path` and read it back. Returns true when it wrote. */
@@ -862,7 +812,7 @@ function cmdArchive(stateDir: string, ledgerArg: string, fromVersion: Int | null
   const archive = `${stem}-v${old}.jsonl`;
   const resumed = osPath.isfile(archive) && !osPath.islink(archive) && sameBytes(readBytes(archive), data);
   const above = archived.filter((v) => !(resumed && pyEq(v, old)));
-  if (!intLess(intMax([old, ...above]), current)) {
+  if (intMax([old, ...above]) >= current) {
     die(
       `refused: datasets/dataset.yaml's dataset_version is ${current}, ` +
         `not above the old seal's ${old} and every archived version ` +

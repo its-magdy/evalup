@@ -1,8 +1,7 @@
 // Python 3.11 number semantics for the TypeScript port (docs/ts-port-handoff.md §2, §3; stage 0b).
 //
 // Every float Python prints, rounds or formats goes through here, so a TS run writes the bytes a Python run
-// writes. Proven against CPython 3.11.11 by tests-ts/pynum.test.ts (goldens from tests-ts/golden-gen/gen_pynum.py)
-// and a local live fuzz (tests-ts/golden-gen/fuzz_pynum.py).
+// writes. Proven against CPython 3.11.11 by tests-ts/pynum.test.ts (goldens from tests-ts/golden-gen/gen_pynum.py).
 //
 // The int/float split. JavaScript has one number type; Python has two, and they print differently (`1` vs `1.0`).
 // The rule used across _pynum, _pyjson and _pystr:
@@ -13,37 +12,10 @@
 //     is a float in Python and can be integral (`float(x)`), and unwraps with `toNumber` for arithmetic.
 //   - `boolean` is Python's bool (an int subclass: `isInt` says no, arithmetic helpers accept it as 0/1).
 //   - every helper whose Python result is a float (trueDiv, roundF and pyRound of a float, pySum with a float,
-//     median of an even count, totalSeconds, pyPow, normalInvCdf, float // and %) returns PyFloatValue,
+//     totalSeconds, pyPow, normalInvCdf, float //) returns PyFloatValue,
 //     `number | PyFloat`: an integral or -0.0 result is a PyFloat, so it dumps as `2.0`, and the type checker
 //     makes the caller say toNumber before doing arithmetic with it. asFloat(x) wraps a computed float the same
 //     way. Test numbers with isNumber/isInt/isFloat, never `typeof x === "number"` (tests-ts/pycompat-lint).
-//
-// Inventory: what scripts/*.py use, and where (surveyed 2026-12-07 on the umbrella branch).
-//   round(x, n), n = 1, 3, 4, 5, 6, 9 and a variable (_common.infra_rate)
-//                                 _common _exec build_review_viewer cluster_failures judge_run normalize_trace
-//                                 reduce_repeats run_cases run_history score_agreement score_cost score_routing
-//                                 sim_replay stats trajectory_match wait_run                         -> pyRound
-//   round(x) to an int            build_review_viewer judge_run run_cases score_cost                  -> pyRound
-//   f-string specs `.0%` `.1%` `+.1%` (gate, stats, run_cases, score_agreement, score_cost, validate_cases),
-//     `.2f` (run_cases, sim_run), `.3f` `.4f` (stats, run_cases, score_cost), `g` (run_cases, stats,
-//     score_answer, score_authz), `.6g` (score_agreement), `016x` (_sse), `<16` (rule_report)       -> fmt
-//   str(float) / repr(float) in f-strings and messages, everywhere                     -> floatRepr, pyStr (_pystr)
-//   math.comb                     reduce_repeats score_agreement stats                                 -> comb
-//   int / int true division of math.comb results, int * float (0.5 ** n)
-//                                 reduce_repeats score_agreement stats                     -> trueDiv, intToFloat
-//   math.isfinite / isnan / ceil / sqrt   build_review_viewer make_plan run_cases score_cost score_execution
-//                                 stats: IEEE-identical in JS (Number.isFinite, Number.isNaN, Math.ceil,
-//                                 Math.sqrt); nothing here
-//   statistics.median             sim_run (of ints, then int())                                        -> median
-//   statistics.NormalDist().inv_cdf   stats (z_sum)                                                   -> normalInvCdf
-//   decimal.Decimal(str) * 10**6, to_integral_value   score_cost (price table)                -> decimalScaled
-//   int(str) / float(str)         score_execution.as_number, run_cases (Retry-After, ~1505), _sse._at,
-//                                 normalize_trace, converse and make_plan backoff lists, argparse type=int/float
-//                                                                                  -> pyIntFromStr, pyFloatFromStr
-//   // and % on ints             judge_run sim_run run_history score_cost run_cases converse    -> floorDiv, pyMod
-//   sum() of floats               many: plain left-to-right addition (3.11; 3.12 compensates)         -> pySum
-//   float ** int (p ** i)         score_agreement: the C library's pow() through bun:ffi, as CPython calls it
-//                                 (JavaScript's `**` is several ulps off for large exponents)        -> pyPow
 
 import { FFIType, dlopen } from "bun:ffi";
 import { PyOverflowError, PyTypeError, PyValueError, PyZeroDivisionError } from "./_pyexc.ts";
@@ -211,9 +183,9 @@ function shortestDigits(x: number): { digits: string; exp10: number } {
   return { digits: digits.slice(0, end), exp10 };
 }
 
-function expSuffix(exp10: number, upper = false): string {
+function expSuffix(exp10: number): string {
   const a = Math.abs(exp10);
-  return (upper ? "E" : "e") + (exp10 < 0 ? "-" : "+") + (a < 10 ? "0" : "") + String(a);
+  return "e" + (exp10 < 0 ? "-" : "+") + (a < 10 ? "0" : "") + String(a);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -315,265 +287,33 @@ function roundIntBig(x: bigint, ndigits: number): bigint {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// format(value, spec): the format-spec mini-language, for the specs scripts use and their near neighbours.
+// format(value, spec) for the specs the scripts use.
 
-interface Spec {
-  fill: string;
-  align: string;
-  sign: string;
-  z: boolean;
-  alt: boolean;
-  zero: boolean;
-  width: number;
-  grouping: string;
-  precision: number;
-  type: string;
-}
-
-function parseSpec(spec: string): Spec {
-  const cps = Array.from(spec);
-  let i = 0;
-  let fill = "";
-  let align = "";
-  const isAlign = (c: string | undefined): boolean => c === "<" || c === ">" || c === "^" || c === "=";
-  if (cps.length >= 2 && isAlign(cps[1])) {
-    fill = cps[0] ?? "";
-    align = cps[1] ?? "";
-    i = 2;
-  } else if (isAlign(cps[0])) {
-    align = cps[0] ?? "";
-    i = 1;
+/** Python's f"{value:spec}" for [+].Nf, [+].N% and [.N]g. */
+export function fmt(value: number | bigint | PyFloat, spec: string): string {
+  const type = spec.at(-1);
+  const signed = spec[0] === "+";
+  const dot = spec.indexOf(".");
+  const precision = dot < 0 ? 6 : Number(spec.slice(dot + 1, -1));
+  const v = toNumber(value) * (type === "%" ? 100 : 1);
+  const sign = v < 0 || Object.is(v, -0) ? "-" : signed ? "+" : "";
+  const unit = type === "%" ? "%" : "";
+  if (!Number.isFinite(v)) return sign + (Number.isNaN(v) ? "nan" : "inf") + unit;
+  if (type !== "g") {
+    const digits = roundToPlaces(v, precision).units.toString().padStart(precision + 1, "0");
+    return sign + (precision > 0 ? digits.slice(0, -precision) + "." + digits.slice(-precision) : digits) + unit;
   }
-  let sign = "";
-  if (cps[i] === "+" || cps[i] === "-" || cps[i] === " ") sign = cps[i++] ?? "";
-  let z = false;
-  if (cps[i] === "z") {
-    z = true;
-    i++;
-  }
-  let alt = false;
-  if (cps[i] === "#") {
-    alt = true;
-    i++;
-  }
-  let zero = false;
-  if (cps[i] === "0") {
-    zero = true;
-    i++;
-  }
-  let width = -1;
-  let start = i;
-  while (i < cps.length && (cps[i] ?? "") >= "0" && (cps[i] ?? "") <= "9") i++;
-  if (i > start) width = Number(cps.slice(start, i).join(""));
-  let grouping = "";
-  if (cps[i] === "," || cps[i] === "_") grouping = cps[i++] ?? "";
-  let precision = -1;
-  if (cps[i] === ".") {
-    i++;
-    start = i;
-    while (i < cps.length && (cps[i] ?? "") >= "0" && (cps[i] ?? "") <= "9") i++;
-    if (i === start) throw new PyValueError("Format specifier missing precision");
-    precision = Number(cps.slice(start, i).join(""));
-  }
-  let type = "";
-  if (i < cps.length) type = cps[i++] ?? "";
-  if (i < cps.length) throw new PyValueError("Invalid format specifier");
-  if (zero && fill === "" && align === "") {
-    fill = "0";
-    align = "=";
-  }
-  if (fill === "") fill = " ";
-  return { fill, align, sign, z, alt, zero, width, grouping, precision, type };
-}
-
-function group(intDigits: string, sep: string, every: number): string {
-  if (sep === "") return intDigits;
-  let out = "";
-  for (let i = intDigits.length; i > 0; i -= every) {
-    const piece = intDigits.slice(Math.max(0, i - every), i);
-    out = out === "" ? piece : piece + sep + out;
-  }
-  return out;
-}
-
-function pad(sign: string, body: string, s: Spec, defaultAlign: string): string {
-  const align = s.align || defaultAlign;
-  const len = Array.from(sign + body).length;
-  const n = s.width - len;
-  if (n <= 0) return sign + body;
-  const fill = s.fill.repeat(n);
-  switch (align) {
-    case "<":
-      return sign + body + fill;
-    case ">":
-      return fill + sign + body;
-    case "=":
-      return sign + fill + body;
-    default: {
-      const left = s.fill.repeat(Math.floor(n / 2));
-      const right = s.fill.repeat(n - Math.floor(n / 2));
-      return left + sign + body + right;
-    }
-  }
-}
-
-function signOf(neg: boolean, s: Spec): string {
-  if (neg) return "-";
-  if (s.sign === "+") return "+";
-  if (s.sign === " ") return " ";
-  return "";
-}
-
-function formatInt(v: bigint, s: Spec): string {
-  if (s.precision >= 0) throw new PyValueError("Precision not allowed in integer format specifier");
-  if (s.z) throw new PyValueError("Negative zero coercion (z) not allowed in integer format specifier");
-  const neg = v < 0n;
-  const a = neg ? -v : v;
-  let body: string;
-  let prefix = "";
-  switch (s.type) {
-    case "":
-    case "d":
-    case "n":
-      body = group(a.toString(), s.grouping, 3);
-      break;
-    case "x":
-      body = group(a.toString(16), s.grouping === "_" ? "_" : "", 4);
-      if (s.alt) prefix = "0x";
-      break;
-    case "X":
-      body = group(a.toString(16).toUpperCase(), s.grouping === "_" ? "_" : "", 4);
-      if (s.alt) prefix = "0X";
-      break;
-    case "o":
-      body = group(a.toString(8), s.grouping === "_" ? "_" : "", 4);
-      if (s.alt) prefix = "0o";
-      break;
-    case "b":
-      body = group(a.toString(2), s.grouping === "_" ? "_" : "", 4);
-      if (s.alt) prefix = "0b";
-      break;
-    default:
-      throw new PyValueError(`Unknown format code '${s.type}' for object of type 'int'`);
-  }
-  if (s.align === "=" && s.fill === "0" && s.grouping !== "") {
-    throw new PyValueError("fmt: zero padding with grouping is not supported");
-  }
-  return pad(signOf(neg, s) + prefix, body, s, ">");
-}
-
-const FLOAT_TYPES = ["", "e", "E", "f", "F", "g", "G", "%", "n"];
-
-function formatFloat(v: number, s: Spec): string {
-  let type = s.type;
-  if (!FLOAT_TYPES.includes(type)) throw new PyValueError(`Unknown format code '${type}' for object of type 'float'`);
-  if (type === "n") type = "g";
-  const upper = type === "F" || type === "E" || type === "G";
-  if (type === "%") v = v * 100;
-  if (Number.isNaN(v) || !Number.isFinite(v)) {
-    const neg = v === -Infinity;
-    let word = Number.isNaN(v) ? "nan" : "inf";
-    if (upper) word = word.toUpperCase();
-    if (type === "%") word += "%";
-    return pad(signOf(neg, s), word, s, ">");
-  }
-  let neg = v < 0 || Object.is(v, -0);
-  let body: string;
-  if (type === "") {
-    if (s.precision >= 0) throw new PyValueError("fmt: a float with precision and no type is not supported");
-    body = floatRepr(Math.abs(v));
-    if (s.grouping !== "") body = groupFixed(body, s.grouping);
-  } else if (type === "f" || type === "F" || type === "%") {
-    const p = s.precision < 0 ? 6 : s.precision;
-    const r = roundToPlaces(v, p);
-    let digits = r.units.toString();
-    if (p > 0) {
-      digits = digits.padStart(p + 1, "0");
-      body = group(digits.slice(0, -p), s.grouping, 3) + "." + digits.slice(-p);
-    } else body = group(digits, s.grouping, 3) + (s.alt ? "." : "");
-    if (s.z && r.units === 0n) neg = false;
-    if (type === "%") body += "%";
-  } else if (type === "e" || type === "E") {
-    const p = s.precision < 0 ? 6 : s.precision;
-    const r = roundToSignificant(v, p + 1);
-    body = (r.digits[0] ?? "0") + (p > 0 || s.alt ? "." : "") + r.digits.slice(1) + expSuffix(r.exp10, upper);
-    if (s.z && allZeros(r.digits)) neg = false;
-  } else if (type === "g" || type === "G") {
-    let p = s.precision < 0 ? 6 : s.precision;
-    if (p === 0) p = 1;
-    const r = roundToSignificant(v, p);
-    let digits = r.digits;
-    const zero = allZeros(digits);
-    if (s.z && zero) neg = false;
-    if (!s.alt) {
-      let end = digits.length;
-      while (end > 1 && digits[end - 1] === "0") end--;
-      digits = digits.slice(0, end);
-    }
-    const exp10 = zero ? 0 : r.exp10;
-    const decpt = exp10 + 1;
-    if (decpt > -4 && decpt <= p) {
-      if (decpt <= 0) body = "0." + "0".repeat(-decpt) + digits;
-      else if (decpt >= digits.length) {
-        body = group(digits + "0".repeat(decpt - digits.length), s.grouping, 3) + (s.alt ? "." : "");
-      } else body = group(digits.slice(0, decpt), s.grouping, 3) + "." + digits.slice(decpt);
-    } else {
-      body = (digits[0] ?? "0") + (digits.length > 1 || s.alt ? "." + digits.slice(1) : "") + expSuffix(exp10, upper);
-    }
-  } else {
-    type = s.type;
-    throw new PyValueError(`Unknown format code '${type}' for object of type 'float'`);
-  }
-  if (s.align === "=" && s.fill === "0" && s.grouping !== "") {
-    throw new PyValueError("fmt: zero padding with grouping is not supported");
-  }
-  return pad(signOf(neg, s), body, s, ">");
-}
-
-function groupFixed(body: string, sep: string): string {
-  let i = 0;
-  while (i < body.length && body.charCodeAt(i) >= 48 && body.charCodeAt(i) <= 57) i++;
-  return group(body.slice(0, i), sep, 3) + body.slice(i);
-}
-
-function allZeros(digits: string): boolean {
-  for (let i = 0; i < digits.length; i++) if (digits[i] !== "0") return false;
-  return true;
-}
-
-function formatStr(v: string, s: Spec): string {
-  if (s.type !== "" && s.type !== "s") throw new PyValueError(`Unknown format code '${s.type}' for object of type 'str'`);
-  if (s.sign !== "") throw new PyValueError("Sign not allowed in string format specifier");
-  if (s.align === "=") throw new PyValueError("'=' alignment not allowed in string format specifier");
-  let body = v;
-  if (s.precision >= 0) body = Array.from(v).slice(0, s.precision).join("");
-  return pad("", body, s, "<");
-}
-
-/** Python's format(value, spec) and f"{value:spec}". */
-export function fmt(value: number | bigint | PyFloat | boolean | string, spec: string): string {
-  const s = parseSpec(spec);
-  if (typeof value === "string") return formatStr(value, s);
-  if (typeof value === "boolean") {
-    if (spec === "") return value ? "True" : "False";
-    value = value ? 1 : 0;
-  }
-  if (typeof value === "bigint" || (typeof value === "number" && Number.isInteger(value))) {
-    const big = typeof value === "bigint" ? value : BigInt(value);
-    if (!FLOAT_TYPES.includes(s.type) || s.type === "" || s.type === "n") return formatInt(big, s);
-    return formatFloat(typeof value === "bigint" ? bigToFloat(value) : value, s);
-  }
-  const v = value instanceof PyFloat ? value.value : value;
-  return formatFloat(v, s);
+  const r = roundToSignificant(v, precision);
+  let digits = r.digits;
+  while (digits.length > 1 && digits.endsWith("0")) digits = digits.slice(0, -1);
+  const decpt = r.exp10 + 1;
+  if (decpt <= -4 || decpt > precision) return sign + digits[0] + (digits.length > 1 ? "." + digits.slice(1) : "") + expSuffix(r.exp10);
+  if (decpt <= 0) return sign + "0." + "0".repeat(-decpt) + digits;
+  return sign + (decpt >= digits.length ? digits.padEnd(decpt, "0") : digits.slice(0, decpt) + "." + digits.slice(decpt));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // Integer arithmetic Python does exactly.
-
-/** Python's float(int): correctly rounded, OverflowError past the float range. */
-export function intToFloat(x: bigint): PyFloatValue {
-  return asFloat(bigToFloat(x));
-}
 
 function bigToFloat(x: bigint): number {
   const v = Number(x);
@@ -681,23 +421,6 @@ export function floorDiv(a: Num, b: Num): number | bigint | PyFloat {
   return asFloat(floatDivmod(toNumber(a), wx)[0]);
 }
 
-/** Python's %: the result takes the divisor's sign. Int and float as for floorDiv. */
-export function pyMod(a: bigint, b: bigint | number): bigint;
-export function pyMod(a: number, b: bigint): bigint;
-export function pyMod(a: number | PyFloat, b: number | PyFloat): number | PyFloat;
-export function pyMod(a: Num, b: Num): number | bigint | PyFloat {
-  if (intOperands(a, b)) {
-    const x = asBig(a as number | bigint, "pyMod");
-    const y = asBig(b as number | bigint, "pyMod");
-    if (y === 0n) throw new PyZeroDivisionError("integer division or modulo by zero");
-    const r = x - bigFloorDiv(x, y) * y;
-    return typeof a === "bigint" || typeof b === "bigint" ? r : Number(r);
-  }
-  const wx = toNumber(b);
-  if (wx === 0) throw new PyZeroDivisionError("float modulo");
-  return asFloat(floatDivmod(toNumber(a), wx)[1]);
-}
-
 function bigFloorDiv(x: bigint, y: bigint): bigint {
   const q = x / y;
   return (x % y !== 0n) && ((x < 0n) !== (y < 0n)) ? q - 1n : q;
@@ -748,17 +471,6 @@ export function pySum(xs: Iterable<number | PyFloat>): PyFloatValue {
     total += toNumber(x);
   }
   return anyFloat ? asFloat(total) : total;
-}
-
-/** statistics.median. An odd count returns the middle item as it is (an int stays an int); an even count averages
- * the two middle items with a true division, a float. */
-export function median(xs: readonly (number | PyFloat)[]): PyFloatValue {
-  const data = [...xs].sort((a, b) => toNumber(a) - toNumber(b));
-  const n = data.length;
-  if (n === 0) throw new StatisticsError("no median for empty data");
-  const i = Math.floor(n / 2);
-  if (n % 2 === 1) return data[i] ?? NaN;
-  return asFloat((toNumber(data[i - 1] ?? NaN) + toNumber(data[i] ?? NaN)) / 2);
 }
 
 /** m * 2^e, exactly, for finite x (m a signed integer). */
@@ -817,14 +529,13 @@ export function fma(a: number, b: number, c: number): number {
 // The platform's C math library, as CPython calls it: pow() for float ** int and log() for inv_cdf. CPython's
 // answer is whatever that library returns (macOS's pow is one ulp from correctly rounded in about 1 case in 1,000;
 // glibc's differs elsewhere), so the port calls the same library through bun:ffi. Loaded on first use. Where it
-// cannot be loaded, pow falls back to the correctly rounded power and log to Math.log; libmSource() says which.
+// cannot be loaded, pow falls back to the correctly rounded power and log to Math.log.
 interface Libm {
   pow: (x: number, y: number) => number;
   log: (x: number) => number;
 }
 
 let libm: Libm | null | undefined;
-let libmPath = "";
 
 function loadLibm(): Libm | null {
   if (libm !== undefined) return libm;
@@ -837,7 +548,6 @@ function loadLibm(): Libm | null {
         log: { args: [FFIType.f64], returns: FFIType.f64 },
       });
       libm = { pow: h.symbols.pow, log: h.symbols.log };
-      libmPath = path;
       return libm;
     } catch {
       // try the next name
@@ -845,11 +555,6 @@ function loadLibm(): Libm | null {
   }
   libm = null;
   return null;
-}
-
-/** Which pow()/log() the port uses: the library path, or "fallback" (correctly rounded pow, Math.log). */
-export function libmSource(): string {
-  return loadLibm() === null ? "fallback" : libmPath;
 }
 
 function libLog(x: number): number {
@@ -891,16 +596,15 @@ export function powCorrectlyRounded(x: number, n: number): number {
  * without FMA does not. CPython's NormalDist.inv_cdf therefore differs in the last place between the two. */
 const FUSED_DEFAULT = process.arch === "arm64";
 
-/** statistics.NormalDist(mu, sigma).inv_cdf(p): Wichura's AS241, as CPython 3.11's C accelerator
- * (_statistics._normal_dist_inv_cdf) computes it. `fused` follows the platform's CPython build (see above). */
-export function normalInvCdf(p: number, mu = 0.0, sigma = 1.0, fused = FUSED_DEFAULT): PyFloatValue {
-  return asFloat(invCdf(p, mu, sigma, fused));
+/** statistics.NormalDist().inv_cdf(p): Wichura's AS241, as CPython 3.11's C accelerator
+ * (_statistics._normal_dist_inv_cdf) computes it, fused as the platform's CPython build is (see above). */
+export function normalInvCdf(p: number): PyFloatValue {
+  return asFloat(invCdf(p));
 }
 
-function invCdf(p: number, mu: number, sigma: number, fused: boolean): number {
+function invCdf(p: number): number {
   if (p <= 0.0 || p >= 1.0) throw new StatisticsError("p must be in the range 0.0 < p < 1.0");
-  if (sigma <= 0.0) throw new StatisticsError("cdf() not defined when sigma at or below zero");
-  const f = fused ? fma : (a: number, b: number, c: number): number => a * b + c;
+  const f = FUSED_DEFAULT ? fma : (a: number, b: number, c: number): number => a * b + c;
   const poly = (cs: readonly number[], r: number): number => {
     let acc = cs[0] ?? 0;
     for (let i = 1; i < cs.length; i++) acc = f(acc, r, cs[i] ?? 0);
@@ -913,8 +617,7 @@ function invCdf(p: number, mu: number, sigma: number, fused: boolean): number {
     const r = f(-q, q, 0.180625);
     num = poly(A_NUM, r) * q;
     den = poly(A_DEN, r);
-    const x = num / den;
-    return f(x, sigma, mu);
+    return num / den;
   }
   let r = q <= 0.0 ? p : 1.0 - p;
   r = Math.sqrt(-libLog(r));
@@ -927,9 +630,8 @@ function invCdf(p: number, mu: number, sigma: number, fused: boolean): number {
     num = poly(C_NUM, r);
     den = poly(C_DEN, r);
   }
-  let x = num / den;
-  if (q < 0.0) x = -x;
-  return f(x, sigma, mu);
+  const x = num / den;
+  return q < 0.0 ? -x : x;
 }
 
 // The coefficients, highest power first, as written in CPython's statistics.py / _statisticsmodule.c.

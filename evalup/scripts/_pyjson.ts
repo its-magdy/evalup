@@ -1,7 +1,6 @@
 // Python 3.11's json module for the TypeScript port (docs/ts-port-handoff.md §2, §3; stage 0b): `loads` and `dumps`
 // byte-identical to CPython for everything the scripts read and write. Proven against CPython 3.11.11 by
-// tests-ts/pyjson.test.ts (goldens from tests-ts/golden-gen/gen_pyjson.py) and a local live fuzz
-// (tests-ts/golden-gen/fuzz_pyjson.py).
+// tests-ts/pyjson.test.ts (goldens from tests-ts/golden-gen/gen_pyjson.py).
 //
 // The value model (shared with _pynum and _pystr):
 //   null / boolean / string     None / bool / str
@@ -19,31 +18,9 @@
 // bool, None and tuple keys, as json.dumps writes them). A plain object would put integer-like keys ("10", "2")
 // first and let `__proto__` reach the prototype; recording the order beside a plain object breaks silently the
 // first time code assigns a key directly. With a PyDict the type checker stops `doc.key` and `Object.keys(doc)`
-// is empty, so a slip shows at once. Read through `get`, `keys`, `values`, `items`, `has`, `set` below (or the
+// is empty, so a slip shows at once. Read through `get`, `keys`, `values`, `items` below (or the
 // methods); `dumps` and `pyRepr` also take a Map, and a plain object literal unless it has an integer-like key,
 // whose order JavaScript has already lost.
-//
-// Inventory: what scripts/*.py use, and where (surveyed 2026-12-07 on the umbrella branch).
-//   json.loads / json.load        _common _exec _history _sse build_review_viewer converse convert_suite gate
-//                                 judge_run normalize_trace pin_baseline run_cases score_answer seal_record
-//                                 sim_replay wait_run                                                 -> loads
-//   json.loads(parse_constant=)   _common.loads_strict (refuses NaN/Infinity)                 -> parseConstant
-//   JSONDecoder(parse_constant=).raw_decode(text, i)   judge_run (the judge's reply)              -> rawDecode
-//   str(JSONDecodeError), the int digit limit's ValueError, RecursionError   _common _history run_cases
-//                                 score_answer                       -> JSONDecodeError, PyRecursionError
-//   json.dumps(x)                 compact default separators: _common candidate convert_suite detect_loops
-//                                 gate judge_run normalize_trace run_cases score_* seal_record sim_replay
-//                                 stats validate_cases wait_run write_artifact
-//   indent=2                      33 calls (artifacts, every pretty report)
-//   ensure_ascii=False            34 calls; ensure_ascii=True (the default) everywhere else
-//   sort_keys=True                9 calls: build_review_viewer detect_loops prelook_fix run_cases run_history
-//                                 score_execution _common
-//   separators=(",", ":")         2 calls, with sort_keys and ensure_ascii=False: run_cases.canonical_json
-//                                 (plan_sha256, case sha256) and _common._replay_digest
-//   allow_nan=False               build_review_viewer, convert_suite
-//   default=                      convert_suite (jsonable: dates -> isoformat), run_cases (str, repr)
-//   json.dump(x, fh, ...)         sim_replay: the same text as dumps, no trailing newline. Every other file
-//                                 write is dumps(...) + "\n" by the caller; nothing here adds a newline.
 
 import { PyRecursionError } from "./_pyexc.ts";
 import {
@@ -188,10 +165,6 @@ export class PyDict<V = JsonValue, K extends PyKey = string> implements Iterable
   [Symbol.iterator](): IterableIterator<[K, V]> {
     return this.entries();
   }
-
-  forEach(cb: (value: V, key: K, dict: this) => void): void {
-    for (const [k, v] of this.entries()) cb(v, k, this);
-  }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -241,16 +214,6 @@ export function get<V, D = null, K extends PyKey = string>(
 ): V | D {
   if (d.has(key)) return d.get(key) as V;
   return (dflt === undefined ? null : dflt) as D;
-}
-
-/** `key in dict`. */
-export function has<V, K extends PyKey = string>(d: PyDict<V, K> | Map<K, V>, key: K): boolean {
-  return d.has(key);
-}
-
-/** dict[key] = value: an existing key keeps its place. */
-export function set<V, K extends PyKey = string>(d: PyDict<V, K> | Map<K, V>, key: K, value: V): void {
-  d.set(key, value);
 }
 
 /** A PyDict from a plain object literal (no integer-like keys) or from [key, value] pairs. */
@@ -442,11 +405,6 @@ export function pySorted<T>(xs: readonly T[], key: (x: T) => unknown = (x) => x)
 /** json.JSONDecodeError. `message` is str(exc); `pos`, `lineno`, `colno` count code points, as Python does. */
 export class JSONDecodeError extends PyValueError {
   override name = "JSONDecodeError";
-  readonly msg: string;
-  readonly doc: string;
-  readonly pos: number;
-  readonly lineno: number;
-  readonly colno: number;
   constructor(msg: string, doc: string, unitPos: number) {
     const pos = codePointIndex(doc, unitPos);
     let lineno = 1;
@@ -459,15 +417,10 @@ export class JSONDecodeError extends PyValueError {
     }
     const colno = lastNl < 0 ? pos + 1 : pos - codePointIndex(doc, lastNl);
     super(`${msg}: line ${lineno} column ${colno} (char ${pos})`);
-    this.msg = msg;
-    this.doc = doc;
-    this.pos = pos;
-    this.lineno = lineno;
-    this.colno = colno;
   }
 }
 
-// RecursionError from nesting past the limit (see `maxDepth`): _pyexc's PyRecursionError, re-exported here.
+// RecursionError from nesting past the limit: _pyexc's PyRecursionError, re-exported here.
 export { PyRecursionError };
 
 function codePointIndex(s: string, unitIndex: number): number {
@@ -493,12 +446,11 @@ export type ParseConstant = (name: "NaN" | "Infinity" | "-Infinity") => JsonValu
 export interface LoadsOptions {
   /** json.loads(parse_constant=): called for NaN, Infinity, -Infinity; may throw to refuse them. */
   parseConstant?: ParseConstant;
-  /** Nesting at which RecursionError is raised. Python's limit is its recursion limit (1000) less the frames
-   * already on the stack when json.loads is called, so it varies by call site: 995 containers parse at module
-   * level, 992 from a script's main() -> load_json -> loads_strict. Default 992. */
-  maxDepth?: number;
 }
 
+/** Nesting at which RecursionError is raised: CPython's limit varies with the call stack. */
+const LOADS_MAX_DEPTH = 992;
+const DUMPS_MAX_DEPTH = 991;
 const INT_MAX_STR_DIGITS = 4300;
 const MAX_SAFE = 9007199254740991;
 
@@ -532,14 +484,12 @@ class Scanner {
   readonly s: string;
   readonly len: number;
   readonly parseConstant: ParseConstant;
-  readonly maxDepth: number;
   depth = 0;
 
   constructor(s: string, opts: LoadsOptions) {
     this.s = s;
     this.len = s.length;
     this.parseConstant = opts.parseConstant ?? defaultConstant;
-    this.maxDepth = opts.maxDepth ?? 992;
   }
 
   err(msg: string, pos: number): JSONDecodeError {
@@ -665,7 +615,7 @@ class Scanner {
   }
 
   nested(idx: number, kind: "object" | "array"): [JsonValue, number] {
-    if (this.depth >= this.maxDepth) {
+    if (this.depth >= LOADS_MAX_DEPTH) {
       throw new PyRecursionError(`maximum recursion depth exceeded while decoding a JSON ${kind} from a unicode string`);
     }
     this.depth++;
@@ -824,9 +774,6 @@ export interface DumpsOptions {
   allowNan?: boolean;
   /** json.dumps(default=): called for a value with no JSON form; its result is encoded in its place. */
   default?: (o: unknown) => unknown;
-  /** Container nesting at which RecursionError is raised. Python's limit is its recursion limit less the frames
-   * already on the stack (995 levels fail at module level); 991 is a script's main() a few calls deep. */
-  maxDepth?: number;
 }
 
 const NEEDS_ESCAPE_ASCII = /[^\x20-\x21\x23-\x5b\x5d-\x7e]/;
@@ -933,14 +880,11 @@ class Encoder {
   readonly ensureAscii: boolean;
   readonly allowNan: boolean;
   readonly dflt: ((o: unknown) => unknown) | undefined;
-  readonly maxDepth: number;
-  /** json.dump, or dumps with an indent, runs json/encoder.py's _make_iterencode; dumps without one, the C one. */
-  readonly pyEncoder: boolean;
   readonly markers = new Set<object>();
   readonly parts: string[] = [];
   depth = 0;
 
-  constructor(opts: DumpsOptions, pyEncoder: boolean) {
+  constructor(opts: DumpsOptions) {
     this.indent = opts.indent ?? null;
     const seps = opts.separators ?? (this.indent === null ? [", ", ": "] : [",", ": "]);
     this.itemSep = seps[0];
@@ -949,12 +893,10 @@ class Encoder {
     this.ensureAscii = opts.ensureAscii ?? true;
     this.allowNan = opts.allowNan ?? true;
     this.dflt = opts.default;
-    this.maxDepth = opts.maxDepth ?? 991;
-    this.pyEncoder = pyEncoder || this.indent !== null;
   }
 
   float(v: number): string {
-    return encodeFloat(v, this.allowNan, this.pyEncoder);
+    return encodeFloat(v, this.allowNan, this.indent !== null);
   }
 
   keyString(k: unknown): string {
@@ -970,10 +912,10 @@ class Encoder {
 
   enter(o: object): void {
     if (this.markers.has(o)) throw new PyValueError("Circular reference detected");
-    if (this.depth >= this.maxDepth) {
+    if (this.depth >= DUMPS_MAX_DEPTH) {
       throw new PyRecursionError(
         "maximum recursion depth exceeded " +
-          (this.pyEncoder ? "while calling a Python object" : "while encoding a JSON object"),
+          (this.indent !== null ? "while calling a Python object" : "while encoding a JSON object"),
       );
     }
     this.depth++;
@@ -1068,15 +1010,7 @@ class Encoder {
 
 /** json.dumps(obj, ...). */
 export function dumps(obj: unknown, opts: DumpsOptions = {}): string {
-  const enc = new Encoder(opts, false);
-  enc.encode(obj, 0);
-  return enc.parts.join("");
-}
-
-/** json.dump(obj, fh, ...): the text json.dump writes, without a newline after it. json.dump always runs the
- * pure-Python encoder, so its errors are worded as dumps-with-an-indent's are (`...not JSON compliant: nan`). */
-export function dump(obj: unknown, opts: DumpsOptions = {}): string {
-  const enc = new Encoder(opts, true);
+  const enc = new Encoder(opts);
   enc.encode(obj, 0);
   return enc.parts.join("");
 }

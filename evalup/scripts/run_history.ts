@@ -142,7 +142,7 @@ function pyDiv(a: Num | boolean, b: Num | boolean): PyFloatValue {
 
 /** round(x, ndigits): an int stays an int, a float is rounded half to even. */
 function round(x: Num, ndigits: number): Num {
-  if (isInt(x)) return typeof x === "bigint" ? pyRound(x, ndigits) : pyRound(x, ndigits);
+  if (isInt(x)) return pyRound(x as bigint, ndigits);
   return roundF(x, ndigits);
 }
 
@@ -164,7 +164,6 @@ function pyMax<T>(xs: readonly T[]): T {
 /** discover: expand each argument into run directories. */
 function discover(paths: readonly string[]): string[] {
   const found: string[] = [];
-  const roots: string[] = [];
   for (const path of paths) {
     if (!osPath.isdir(path)) {
       die(`${path} is not a directory (expected a reports/ directory or ` + "a run directory)");
@@ -173,7 +172,6 @@ function discover(paths: readonly string[]): string[] {
       found.push(osPath.abspath(path));
       continue;
     }
-    roots.push(path);
     for (const name of sortedStrs(readdirSync(path))) {
       const child = osPath.join(path, name);
       // reports/ also holds baseline.json and .gitignore (SS6); those are files, so they are not candidates.
@@ -182,7 +180,7 @@ function discover(paths: readonly string[]): string[] {
   }
   if (found.length === 0) {
     die(
-      `no run directory found under ${roots.join(", ") || paths.join(", ")} -- a run directory is one ` +
+      `no run directory found under ${paths.join(", ")} -- a run directory is one ` +
         `containing ${RUN_MANIFEST}.`,
     );
   }
@@ -193,7 +191,7 @@ function discover(paths: readonly string[]): string[] {
 /** run_id_time: the `<mode>-<UTC>` stamp in the id, as a sortable string. */
 export function runIdTime(runId: unknown): string {
   if (typeof runId === "string" && runId.includes("-")) {
-    const stamp = rsplit(runId, "-", 1)[1] as string;
+    const stamp = rsplit(runId, "-")[1] as string;
     const cps = cpArray(stamp);
     if (cps.length === 16 && stamp.endsWith("Z") && cps[8] === "T") return stamp;
   }

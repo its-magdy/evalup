@@ -442,11 +442,6 @@ export function holdoutPower(n: number, headroom: Flt, noise: Int, alpha: Flt, t
   });
 }
 
-/** sorted() of case ids, Python's comparison (a TypeError on a mix of types, as Python raises). */
-function sortedIds(ids: PyKey[]): PyKey[] {
-  return pySorted(ids);
-}
-
 /** `set(a) & set(b)`, `set(a) - set(b)` over dict keys: a's keys, filtered (sorted afterwards, so order is moot). */
 function keysWhere(a: Verdicts, b: Verdicts, inB: boolean): PyKey[] {
   return [...a.keys()].filter((c) => b.has(c) === inB);
@@ -616,11 +611,11 @@ export function main(argv: string[]): number {
   const base = load(baseline as string);
   const cand = load(candidate as string);
   warnMixedScoring([baseline as string, candidate as string, ...(noiseFloorArg ?? [])]);
-  const common = sortedIds(keysWhere(base, cand, true));
+  const common = pySorted(keysWhere(base, cand, true));
   if (common.length === 0) die("no common case ids - runs not comparable (check dataset_version)");
   // Attrition is REPORTED, never silently absorbed (stats.py says why).
-  const baseOnly = sortedIds(keysWhere(base, cand, false));
-  const candOnly = sortedIds(keysWhere(cand, base, false));
+  const baseOnly = pySorted(keysWhere(base, cand, false));
+  const candOnly = pySorted(keysWhere(cand, base, false));
   const sealed = sealedSince(candidate as string, baseOnly);
   const named = (ids: readonly PyKey[]): JsonValue[] => ids.filter((id) => !sealed.has(id)).slice(0, MAX_REPORTED_IDS) as JsonValue[];
   // What the candidate LOST: the baseline scored it, the candidate's run did not. Both holdout runs are of one sealed

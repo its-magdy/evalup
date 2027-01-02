@@ -2,20 +2,11 @@
 // converse execute, ported function for function (docs/ts-port-handoff.md, stage 3, lane C). 3.11.18 refuses a
 // negative `Version` (set_ok_version, return_ok_version, _cookie_from_cookie_tuple), which 3.11.14 accepted (3-D).
 //
-// Shared module, not a CLI, and new: Python has no `_cookiejar.py`, it imports the standard library. Who uses what:
-//
-//   run_cases  `CookieJar()` with the default `DefaultCookiePolicy`; `jar.extract_cookies(_CookieResponse(values),
-//              urllib.request.Request(url))`, where `_CookieResponse.info()` is an `email.message.Message` holding
-//              one `Set-Cookie` per raw value; `jar.add_cookie_header(Request(url))`, then the probe's
-//              `get_header("Cookie")`.
-//   converse   `LWPCookieJar(path)`, `.save(ignore_discard=True, ignore_expires=True)`, `.load(...)` likewise,
-//              `.filename`.
-//
-// So this file holds, besides the jar, `Message` (`email.message.Message` under the compat32 policy: `msg[name] =
-// value` and `get_all`). `urllib.request.Request` and the `urllib.parse` functions the jar calls (`urlparse`,
-// `urlsplit`, `quote`) are `_pyhttp`'s, the ones run_cases sends with, and are re-exported here with `unquote` and
-// `unwrap`. Only the default policy's settings are reachable, so `DefaultCookiePolicy` takes no arguments; its
-// attributes keep their names and the branches that read them stay.
+// Shared module, not a CLI: run_cases uses `CookieJar`, converse `LWPCookieJar` (`save` and `load` with Python's
+// ignore_discard and ignore_expires). `extractCookies` takes the raw Set-Cookie values. `Request` and the
+// `urllib.parse` functions are `_pyhttp`'s, the ones run_cases sends with. Only the default policy is here: no
+// caller can set another, so what its settings would switch on (RFC 2965 cookies, third-party checks, block
+// lists, strict domains) is not.
 //
 // Python's `time.time()` is `hooks.time()`, so a test fixes the clock (CPython's tests patch `time.time`; so does
 // the side-by-side harness). It is also the clock `_str2time` reads for a two-digit year's century, through
@@ -29,8 +20,8 @@
 // text is not Python's (it has no traceback).
 import { compile, A as RE_ASCII, I as RE_I, X as RE_X } from "./_pyre.ts";
 import { writeStderr } from "./_common.ts";
-import { PyAttributeError, PyKeyError, PyOSError } from "./_pyexc.ts";
-import { Request, quote, unquote, unwrap, urlparse, urlsplit } from "./_pyhttp.ts";
+import { PyAttributeError, PyOSError } from "./_pyexc.ts";
+import { type Request, quote, urlparse, urlsplit } from "./_pyhttp.ts";
 import { PyOverflowError, PyTypeError, PyValueError, pyIntFromStr } from "./_pynum.ts";
 import {
   cpLen,
@@ -49,13 +40,6 @@ import {
 import { closeSync, openSync, writeSync } from "node:fs";
 
 // ---------------------------------------------------------------------------------------------------------------
-// Python's exceptions that the module raises. The built-in ones live in _pyexc.ts and are re-exported here, where
-// AttributeError, KeyError and OSError (as utcfromtimestamp raises it when gmtime() fails) were first defined.
-
-export { PyAttributeError, PyKeyError, PyOSError };
-// urllib.request.Request and the urllib.parse functions the jar calls are _pyhttp's (stage 3-D: one Request, one
-// urllib.parse); re-exported here, where the jar's own copies were.
-export { Request, quote, unquote, unwrap, urlsplit };
 /** http.cookiejar.LoadError, an OSError. */
 export class LoadError extends PyOSError {
   override name = "LoadError";
@@ -86,14 +70,7 @@ export const hooks: { time: () => number; warn: (err: unknown) => void } = {
   warn: defaultWarn,
 };
 
-const debug = false;
-
-function _debug(..._args: unknown[]): void {
-  if (!debug) return;
-}
-
 const DEFAULT_HTTP_PORT = "80";
-const MISSING_FILENAME_TEXT = "a filename was not supplied (nor was the CookieJar instance initialised with one)";
 
 function _warn_unhandled_exception(err: unknown): void {
   hooks.warn(err);
@@ -102,22 +79,14 @@ function _warn_unhandled_exception(err: unknown): void {
 // ---------------------------------------------------------------------------------------------------------------
 // The small pieces of Python the module leans on.
 
-function startswith(s: string, prefix: string): boolean {
-  return s.startsWith(prefix);
-}
-
-function endswith(s: string, suffix: string): boolean {
-  return s.endsWith(suffix);
-}
-
 /** int(text) for a str: a bigint, ValueError as Python words it. */
 function intOf(text: string): bigint {
   return BigInt(pyIntFromStr(text));
 }
 
 /** A cookie's version where Python compares it with an int: None there is a TypeError naming the first operator. */
-function ver(cookie: Cookie, op: "<" | ">" = ">"): bigint {
-  if (cookie.version === null) throw new PyTypeError(`'${op}' not supported between instances of 'NoneType' and 'int'`);
+function ver(cookie: Cookie): bigint {
+  if (cookie.version === null) throw new PyTypeError(`'<' not supported between instances of 'NoneType' and 'int'`);
   return cookie.version;
 }
 
@@ -465,7 +434,7 @@ export function splitHeaderWords(header_values: readonly string[]): Pair[][] {
           }
         }
         pairs.push([name, value]);
-      } else if (startswith(lstrip(text), ",")) {
+      } else if (lstrip(text).startsWith(",")) {
         // concatenated headers, as per RFC 2616 section 4.2
         text = cpSlice(lstrip(text), 1);
         if (pairs.length) result.push(pairs);
@@ -508,8 +477,8 @@ export function joinHeaderWords(lists: readonly (readonly Pair[])[]): string {
 }
 
 function strip_quotes(text: string): string {
-  if (startswith(text, '"')) text = text.slice(1);
-  if (endswith(text, '"')) text = text.slice(0, -1);
+  if (text.startsWith('"')) text = text.slice(1);
+  if (text.endsWith('"')) text = text.slice(0, -1);
   return text;
 }
 
@@ -517,16 +486,8 @@ function strip_quotes(text: string): string {
 type NsValue = string | number | null;
 type NsPair = [string, NsValue];
 
-/** A header value as compat32's get_all returns it: a str, or a Header for a value holding surrogates. */
-export class Header {
-  readonly value: string;
-  constructor(value: string) {
-    this.value = value;
-  }
-}
-
 /** Ad-hoc parser for Netscape protocol cookie-attributes (http.cookiejar.parse_ns_headers). */
-export function parseNsHeaders(ns_headers: readonly (string | Header)[]): NsPair[][] {
+export function parseNsHeaders(ns_headers: readonly string[]): NsPair[][] {
   const known_attrs = [
     "expires",
     "domain",
@@ -543,7 +504,6 @@ export function parseNsHeaders(ns_headers: readonly (string | Header)[]): NsPair
     const pairs: NsPair[] = [];
     let version_set = false;
 
-    if (ns_header instanceof Header) throw new PyAttributeError("'Header' object has no attribute 'split'");
     // XXX: The following does not strictly adhere to RFCs in that empty
     // names and values are legal (the former will only appear once and will
     // be overwritten if multiple occurrences are present). This is
@@ -591,65 +551,11 @@ export function parseNsHeaders(ns_headers: readonly (string | Header)[]): NsPair
 
 const IPV4_RE = compile(String.raw`\.\d+$`, RE_ASCII);
 
-/** Return True if text is a host domain name. */
-export function isHDN(text: string): boolean {
-  // XXX
-  // This may well be wrong.  Which RFC is HDN defined in, if any (for
-  //  the purposes of RFC 2965)?
-  // For the current implementation, what about IPv6?  Remember to look
-  //  at other uses of IPV4_RE also, if change this.
-  if (IPV4_RE.search(text)) return false;
-  if (text === "") return false;
-  if (startswith(text, ".") || endswith(text, ".")) return false;
-  return true;
-}
-
-/** Return True if domain A domain-matches domain B, according to RFC 2965. */
-export function domainMatch(A: string, B: string): boolean {
-  // Note that, if A or B are IP addresses, the only relevant part of the
-  // definition of the domain-match algorithm is the direct string-compare.
-  A = lower(A);
-  B = lower(B);
-  if (A === B) return true;
-  if (!isHDN(A)) return false;
-  const i = A.lastIndexOf(B);
-  if (i === -1 || i === 0) {
-    // A does not have form NB, or N is the empty string
-    return false;
-  }
-  if (!startswith(B, ".")) return false;
-  if (!isHDN(B.slice(1))) return false;
-  return true;
-}
-
-/** Return True if text is a sort-of-like a host domain name. For accepting/blocking domains. */
-function liberal_is_HDN(text: string): boolean {
-  if (IPV4_RE.search(text)) return false;
-  return true;
-}
-
-/** For blocking/accepting domains. A and B may be host domain names or IP addresses. */
-function user_domain_match(A: string, B: string): boolean {
-  A = lower(A);
-  B = lower(B);
-  if (!(liberal_is_HDN(A) && liberal_is_HDN(B))) {
-    if (A === B) {
-      // equal IP addresses
-      return true;
-    }
-    return false;
-  }
-  const initial_dot = startswith(B, ".");
-  if (initial_dot && endswith(A, B)) return true;
-  if (!initial_dot && A === B) return true;
-  return false;
-}
-
 const cut_port_re = compile(String.raw`:\d+$`, RE_ASCII);
 
 /** Return request-host, as defined by RFC 2965, lowercased. */
 export function requestHost(request: Request): string {
-  const url = request.getFullUrl();
+  const url = request.fullUrl;
   let host = urlparse(url).netloc;
   if (host === "") host = request.getHeader("Host", "") ?? "";
 
@@ -668,10 +574,10 @@ export function effRequestHost(request: Request): [string, string] {
 
 /** Path component of request-URI, as defined by RFC 2965. */
 export function requestPath(request: Request): string {
-  const url = request.getFullUrl();
+  const url = request.fullUrl;
   const parts = urlsplit(url);
   let path = escapePath(parts.path);
-  if (!startswith(path, "/")) {
+  if (!path.startsWith("/")) {
     // fix bad RFC 2396 absoluteURI
     path = "/" + path;
   }
@@ -686,7 +592,6 @@ export function requestPort(request: Request): string | null {
   if (i >= 0) {
     port = host.slice(i + 1);
     if (!isIntStr(port)) {
-      _debug("nonnumeric port: '%s'", port);
       return null;
     }
   } else {
@@ -715,25 +620,6 @@ export function escapePath(path: string): string {
   return path;
 }
 
-/** Return reach of host h, as defined by RFC 2965, section 1. */
-export function reach(h: string): string {
-  let i = h.indexOf(".");
-  if (i >= 0) {
-    // a = h[:i]  # this line is only here to show what a is
-    const b = h.slice(i + 1);
-    i = b.indexOf(".");
-    if (isHDN(h) && (i >= 0 || b === "local")) return "." + b;
-  }
-  return h;
-}
-
-/** RFC 2965, section 3.3.6: an unverifiable transaction to a third-party host. */
-export function isThirdParty(request: Request): boolean {
-  const req_host = requestHost(request);
-  if (!domainMatch(req_host, reach(request.originReqHost))) return true;
-  else return false;
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // Cookie
 
@@ -758,7 +644,6 @@ export class Cookie {
   discard: Flag;
   comment: string | null;
   comment_url: string | null;
-  rfc2109: boolean;
   _rest: Map<string, string | null>;
 
   constructor(
@@ -778,7 +663,6 @@ export class Cookie {
     comment: string | null,
     comment_url: string | null,
     rest: Map<string, string | null>,
-    rfc2109 = false,
   ) {
     let v: bigint | null = null;
     if (version !== null) v = typeof version === "bigint" ? version : intOf(version);
@@ -809,21 +693,8 @@ export class Cookie {
     this.discard = discard;
     this.comment = comment;
     this.comment_url = comment_url;
-    this.rfc2109 = rfc2109;
 
     this._rest = new Map(rest);
-  }
-
-  has_nonstandard_attr(name: string): boolean {
-    return this._rest.has(name);
-  }
-
-  get_nonstandard_attr(name: string, defaultValue: string | null = null): string | null {
-    return this._rest.has(name) ? (this._rest.get(name) ?? null) : defaultValue;
-  }
-
-  set_nonstandard_attr(name: string, value: string | null): void {
-    this._rest.set(name, value);
   }
 
   isExpired(now: number | null = null): boolean {
@@ -839,52 +710,12 @@ export class Cookie {
 /** Implements the standard rules for accepting and returning cookies (http.cookiejar.DefaultCookiePolicy), with
  * the constructor's defaults: the only settings the callers use. */
 export class DefaultCookiePolicy {
-  static readonly DomainStrictNoDots = 1;
-  static readonly DomainStrictNonDomain = 2;
-  static readonly DomainRFC2965Match = 4;
-
-  static readonly DomainLiberal = 0;
-  static readonly DomainStrict = 1 | 2;
-
-  readonly netscape = true;
-  readonly rfc2965 = false;
-  readonly rfc2109_as_netscape: boolean | null = null;
-  readonly hide_cookie2 = false;
-  readonly strict_domain = false;
-  readonly strict_rfc2965_unverifiable = true;
-  readonly strict_ns_unverifiable = false;
-  readonly strict_ns_domain: number = DefaultCookiePolicy.DomainLiberal;
-  readonly strict_ns_set_initial_dollar = false;
-  readonly strict_ns_set_path = false;
-  readonly secure_protocols: readonly (string | null)[] = ["https", "wss"];
-  private readonly _blocked_domains: readonly string[] = [];
-  private readonly _allowed_domains: readonly string[] | null = null;
   _now = 0;
-
-  isBlocked(domain: string): boolean {
-    for (const blocked_domain of this._blocked_domains) {
-      if (user_domain_match(domain, blocked_domain)) return true;
-    }
-    return false;
-  }
-
-  isNotAllowed(domain: string): boolean {
-    if (this._allowed_domains === null) return false;
-    for (const allowed_domain of this._allowed_domains) {
-      if (user_domain_match(domain, allowed_domain)) return false;
-    }
-    return true;
-  }
 
   /** If it returns false, the cookie is refused. */
   setOk(cookie: Cookie, request: Request): boolean {
-    _debug(" - checking cookie %s=%s", cookie.name, cookie.value);
-
     for (const fn of [
       this.set_ok_version,
-      this.set_ok_verifiability,
-      this.set_ok_name,
-      this.set_ok_path,
       this.set_ok_domain,
       this.set_ok_port,
     ]) {
@@ -898,150 +729,34 @@ export class DefaultCookiePolicy {
     if (cookie.version === null) {
       // Version is always set to 0 by parse_ns_headers if it's a Netscape
       // cookie, so this must be an invalid RFC 2965 cookie.
-      _debug("   Set-Cookie2 without version attribute (%s=%s)", cookie.name, cookie.value);
       return false;
     }
     if (cookie.version < 0n) {
       // Neither the Netscape (version 0) nor the RFC 2965 (version > 0)
       // rules would apply, so the domain checks would all be skipped.
-      _debug("   negative version attribute (%s=%s)", cookie.name, cookie.value);
       return false;
     }
-    if (cookie.version > 0n && !this.rfc2965) {
-      _debug("   RFC 2965 cookies are switched off");
-      return false;
-    } else if (cookie.version === 0n && !this.netscape) {
-      _debug("   Netscape cookies are switched off");
-      return false;
-    }
-    return true;
-  }
-
-  set_ok_verifiability(cookie: Cookie, request: Request): boolean {
-    if (request.unverifiable && isThirdParty(request)) {
-      const version = ver(cookie);
-      if (version > 0n && this.strict_rfc2965_unverifiable) {
-        _debug("   third-party RFC 2965 cookie during unverifiable transaction");
-        return false;
-      } else if (version === 0n && this.strict_ns_unverifiable) {
-        _debug("   third-party Netscape cookie during unverifiable transaction");
-        return false;
-      }
-    }
-    return true;
-  }
-
-  set_ok_name(cookie: Cookie, _request: Request): boolean {
-    // Try and stop servers setting V0 cookies designed to hack other
-    // servers that know both V0 and V1 protocols.
-    if (cookie.version === 0n && this.strict_ns_set_initial_dollar && startswith(cookie.name, "$")) {
-      _debug("   illegal name (starts with '$'): '%s'", cookie.name);
-      return false;
-    }
-    return true;
-  }
-
-  set_ok_path(cookie: Cookie, request: Request): boolean {
-    if (truthy(cookie.path_specified)) {
-      const req_path = requestPath(request);
-      const version = ver(cookie);
-      if (
-        (version > 0n || (version === 0n && this.strict_ns_set_path)) &&
-        !this.pathReturnOk(cookie.path ?? "", request)
-      ) {
-        _debug("   path attribute %s is not a prefix of request path %s", cookie.path, req_path);
-        return false;
-      }
-    }
+    if (cookie.version > 0n) return false;
     return true;
   }
 
   set_ok_domain(cookie: Cookie, request: Request): boolean {
-    if (this.isBlocked(cookie.domain)) {
-      _debug("   domain %s is in user block-list", cookie.domain);
-      return false;
-    }
-    if (this.isNotAllowed(cookie.domain)) {
-      _debug("   domain %s is not in user allow-list", cookie.domain);
-      return false;
-    }
     if (truthy(cookie.domain_specified)) {
-      const [req_host, erhn] = effRequestHost(request);
+      const [, erhn] = effRequestHost(request);
       const domain = cookie.domain;
-      const version = ver(cookie);
-      if (this.strict_domain && domain.split(".").length - 1 >= 2) {
-        // XXX This should probably be compared with the Konqueror
-        // (kcookiejar.cpp) and Mozilla implementations, but it's a
-        // losing battle.
-        const i = domain.lastIndexOf(".");
-        const j = i <= 0 ? -1 : domain.lastIndexOf(".", i - 1);
-        if (j === 0) {
-          // domain like .foo.bar
-          const tld = domain.slice(i + 1);
-          const sld = domain.slice(j + 1, i);
-          if (
-            [
-              "co",
-              "ac",
-              "com",
-              "edu",
-              "org",
-              "net",
-              "gov",
-              "mil",
-              "int",
-              "aero",
-              "biz",
-              "cat",
-              "coop",
-              "info",
-              "jobs",
-              "mobi",
-              "museum",
-              "name",
-              "pro",
-              "travel",
-              "eu",
-            ].includes(lower(sld)) &&
-            cpLen(tld) === 2
-          ) {
-            // domain like .co.uk
-            _debug("   country-code second level domain %s", domain);
-            return false;
-          }
-        }
-      }
       let undotted_domain: string;
-      if (startswith(domain, ".")) undotted_domain = domain.slice(1);
+      if (domain.startsWith(".")) undotted_domain = domain.slice(1);
       else undotted_domain = domain;
       const embedded_dots = undotted_domain.indexOf(".") >= 0;
-      if (!embedded_dots && !endswith(erhn, ".local")) {
-        _debug("   non-local domain %s contains no embedded dot", domain);
+      if (!embedded_dots && !erhn.endsWith(".local")) {
         return false;
       }
-      if (version === 0n) {
-        if (
-          !(endswith(erhn, domain) || endswith(erhn, `${undotted_domain}.local`)) &&
-          !startswith(erhn, ".") &&
-          !endswith("." + erhn, domain)
-        ) {
-          _debug("   effective request-host %s (even with added initial dot) does not end with %s", erhn, domain);
-          return false;
-        }
-      }
-      if (version > 0n || this.strict_ns_domain & DefaultCookiePolicy.DomainRFC2965Match) {
-        if (!domainMatch(erhn, domain)) {
-          _debug("   effective request-host %s does not domain-match %s", erhn, domain);
-          return false;
-        }
-      }
-      if (version > 0n || this.strict_ns_domain & DefaultCookiePolicy.DomainStrictNoDots) {
-        const n = cpLen(domain);
-        const host_prefix = n === 0 ? "" : cpSlice(req_host, 0, -n);
-        if (host_prefix.indexOf(".") >= 0 && !IPV4_RE.search(req_host)) {
-          _debug("   host prefix %s for domain %s contains a dot", host_prefix, domain);
-          return false;
-        }
+      if (
+        !(erhn.endsWith(domain) || erhn.endsWith(`${undotted_domain}.local`)) &&
+        !erhn.startsWith(".") &&
+        !("." + erhn).endsWith(domain)
+      ) {
+        return false;
       }
     }
     return true;
@@ -1054,7 +769,6 @@ export class DefaultCookiePolicy {
       let found = false;
       for (const p of (cookie.port ?? "").split(",")) {
         if (!isIntStr(p)) {
-          _debug("   bad port %s (not numeric)", p);
           return false;
         }
         if (p === req_port) {
@@ -1063,7 +777,6 @@ export class DefaultCookiePolicy {
         }
       }
       if (!found) {
-        _debug("   request port (%s) not found in %s", req_port, cookie.port);
         return false;
       }
     }
@@ -1074,11 +787,9 @@ export class DefaultCookiePolicy {
   returnOk(cookie: Cookie, request: Request): boolean {
     // Path has already been checked by .path_return_ok(), and domain
     // blocking done by .domain_return_ok().
-    _debug(" - checking cookie %s=%s", cookie.name, cookie.value);
 
     for (const fn of [
       this.return_ok_version,
-      this.return_ok_verifiability,
       this.return_ok_secure,
       this.return_ok_expires,
       this.return_ok_port,
@@ -1090,38 +801,16 @@ export class DefaultCookiePolicy {
   }
 
   return_ok_version(cookie: Cookie, _request: Request): boolean {
-    const version = ver(cookie, "<");
+    const version = ver(cookie);
     if (version < 0n) {
-      _debug("   negative version attribute");
       return false;
     }
-    if (version > 0n && !this.rfc2965) {
-      _debug("   RFC 2965 cookies are switched off");
-      return false;
-    } else if (version === 0n && !this.netscape) {
-      _debug("   Netscape cookies are switched off");
-      return false;
-    }
-    return true;
-  }
-
-  return_ok_verifiability(cookie: Cookie, request: Request): boolean {
-    if (request.unverifiable && isThirdParty(request)) {
-      const version = ver(cookie);
-      if (version > 0n && this.strict_rfc2965_unverifiable) {
-        _debug("   third-party RFC 2965 cookie during unverifiable transaction");
-        return false;
-      } else if (version === 0n && this.strict_ns_unverifiable) {
-        _debug("   third-party Netscape cookie during unverifiable transaction");
-        return false;
-      }
-    }
+    if (version > 0n) return false;
     return true;
   }
 
   return_ok_secure(cookie: Cookie, request: Request): boolean {
-    if (truthy(cookie.secure) && !this.secure_protocols.includes(request.type)) {
-      _debug("   secure cookie with non-secure request");
+    if (truthy(cookie.secure) && request.type !== "https") {
       return false;
     }
     return true;
@@ -1129,7 +818,6 @@ export class DefaultCookiePolicy {
 
   return_ok_expires(cookie: Cookie, _request: Request): boolean {
     if (cookie.isExpired(this._now)) {
-      _debug("   cookie expired");
       return false;
     }
     return true;
@@ -1147,7 +835,6 @@ export class DefaultCookiePolicy {
         }
       }
       if (!found) {
-        _debug("   request port %s does not match cookie port %s", req_port, cookie.port);
         return false;
       }
     }
@@ -1155,31 +842,14 @@ export class DefaultCookiePolicy {
   }
 
   return_ok_domain(cookie: Cookie, request: Request): boolean {
-    const [req_host, erhn] = effRequestHost(request);
+    const [, erhn] = effRequestHost(request);
     const domain = cookie.domain;
-    const version = ver(cookie);
 
     let dotdomain: string;
-    if (domain && !startswith(domain, ".")) dotdomain = "." + domain;
+    if (domain && !domain.startsWith(".")) dotdomain = "." + domain;
     else dotdomain = domain;
 
-    // strict check of non-domain cookies: Mozilla does this, MSIE5 doesn't
-    if (
-      version === 0n &&
-      this.strict_ns_domain & DefaultCookiePolicy.DomainStrictNonDomain &&
-      !truthy(cookie.domain_specified) &&
-      domain !== erhn
-    ) {
-      _debug("   cookie with unspecified domain does not string-compare equal to request domain");
-      return false;
-    }
-
-    if (version > 0n && !domainMatch(erhn, domain)) {
-      _debug("   effective request-host name %s does not domain-match RFC 2965 cookie domain %s", erhn, domain);
-      return false;
-    }
-    if (version === 0n && !endswith("." + erhn, dotdomain)) {
-      _debug("   request-host %s does not match Netscape cookie domain %s", req_host, domain);
+    if (!("." + erhn).endsWith(dotdomain)) {
       return false;
     }
     return true;
@@ -1189,35 +859,24 @@ export class DefaultCookiePolicy {
     // Liberal check of.  This is here as an optimization to avoid
     // having to load lots of MSIE cookie files unless necessary.
     let [req_host, erhn] = effRequestHost(request);
-    if (!startswith(req_host, ".")) req_host = "." + req_host;
-    if (!startswith(erhn, ".")) erhn = "." + erhn;
+    if (!req_host.startsWith(".")) req_host = "." + req_host;
+    if (!erhn.startsWith(".")) erhn = "." + erhn;
     let dotdomain: string;
-    if (domain && !startswith(domain, ".")) dotdomain = "." + domain;
+    if (domain && !domain.startsWith(".")) dotdomain = "." + domain;
     else dotdomain = domain;
-    if (!(endswith(req_host, dotdomain) || endswith(erhn, dotdomain))) return false;
-
-    if (this.isBlocked(domain)) {
-      _debug("   domain %s is in user block-list", domain);
-      return false;
-    }
-    if (this.isNotAllowed(domain)) {
-      _debug("   domain %s is not in user allow-list", domain);
-      return false;
-    }
+    if (!(req_host.endsWith(dotdomain) || erhn.endsWith(dotdomain))) return false;
 
     return true;
   }
 
   pathReturnOk(path: string, request: Request): boolean {
-    _debug("- checking cookie path=%s", path);
     const req_path = requestPath(request);
     const pathlen = cpLen(path);
     if (req_path === path) return true;
-    else if (startswith(req_path, path) && (endswith(path, "/") || cpSlice(req_path, pathlen, pathlen + 1) === "/")) {
+    else if (req_path.startsWith(path) && (path.endsWith("/") || cpSlice(req_path, pathlen, pathlen + 1) === "/")) {
       return true;
     }
 
-    _debug("  %s does not path-match %s", req_path, path);
     return false;
   }
 }
@@ -1238,15 +897,8 @@ function* deepvalues(mapping: Map<string, Map<string, Map<string, Cookie>>>): Ge
 type Standard = Map<string, string | number | bigint | boolean | null>;
 type CookieTuple = [string, string | null, Standard, Map<string, string | null>];
 
-const NON_WORD_RE = compile(String.raw`\W`);
-const QUOTE_RE = compile(String.raw`([\"\\])`);
 const MAGIC_RE = compile(String.raw`^\#LWP-Cookies-(\d+\.\d+)`, RE_ASCII);
 const PORT_SPACE_RE = compile(String.raw`\s+`);
-
-/** What extract_cookies reads off a response: `info()`, a Message of its headers. */
-export interface ResponseLike {
-  info(): Message;
-}
 
 /** Collection of HTTP cookies (http.cookiejar.CookieJar), under the default policy. */
 export class CookieJar {
@@ -1262,16 +914,13 @@ export class CookieJar {
   private _cookies_for_domain(domain: string, request: Request): Cookie[] {
     const cookies: Cookie[] = [];
     if (!this._policy.domainReturnOk(domain, request)) return [];
-    _debug("Checking %s for cookies to return", domain);
     const cookies_by_path = this._cookies.get(domain) ?? new Map<string, Map<string, Cookie>>();
     for (const [path, cookies_by_name] of cookies_by_path) {
       if (!this._policy.pathReturnOk(path, request)) continue;
       for (const cookie of cookies_by_name.values()) {
         if (!this._policy.returnOk(cookie, request)) {
-          _debug("   not returning cookie");
           continue;
         }
-        _debug("   it's a match");
         cookies.push(cookie);
       }
     }
@@ -1290,51 +939,13 @@ export class CookieJar {
     // add cookies in order of most specific (ie. longest) path first
     cookies.sort((a, b) => cpLen(b.path ?? "") - cpLen(a.path ?? ""));
 
-    let version_set = false;
-
-    const attrs: string[] = [];
-    for (const cookie of cookies) {
-      // set version of Cookie header
-      const version = ver(cookie);
-      if (!version_set) {
-        version_set = true;
-        if (version > 0n) attrs.push(`$Version=${version}`);
-      }
-
-      // quote cookie value if necessary
-      // (not for Netscape protocol, which already has any quotes
-      //  intact, due to the poorly-specified Netscape Cookie: syntax)
-      let value: string | null;
-      if (cookie.value !== null && NON_WORD_RE.search(cookie.value) && version > 0n) {
-        value = QUOTE_RE.sub(String.raw`\\\1`, cookie.value);
-      } else {
-        value = cookie.value;
-      }
-
-      // add cookie-attributes to be returned in Cookie header
-      if (cookie.value === null) attrs.push(cookie.name);
-      else attrs.push(`${cookie.name}=${value}`);
-      if (version > 0n) {
-        if (truthy(cookie.path_specified)) attrs.push(`$Path="${cookie.path}"`);
-        if (startswith(cookie.domain, ".")) {
-          let domain = cookie.domain;
-          if (!truthy(cookie.domain_initial_dot) && startswith(domain, ".")) domain = domain.slice(1);
-          attrs.push(`$Domain="${domain}"`);
-        }
-        if (cookie.port !== null) {
-          let p = "$Port";
-          if (truthy(cookie.port_specified)) p = p + `="${cookie.port}"`;
-          attrs.push(p);
-        }
-      }
-    }
-
+    // The policy returns version 0 cookies only: the value goes back as it came.
+    const attrs = cookies.map((cookie) => (cookie.value === null ? cookie.name : `${cookie.name}=${cookie.value}`));
     return attrs;
   }
 
   /** Add correct Cookie: header to request (urllib.request.Request object). */
   addCookieHeader(request: Request): void {
-    _debug("add_cookie_header");
     this._policy._now = this._now = Math.floor(hooks.time());
 
     const cookies = this._cookies_for_request(request);
@@ -1342,16 +953,6 @@ export class CookieJar {
     const attrs = this._cookie_attrs(cookies);
     if (attrs.length) {
       if (!request.hasHeader("Cookie")) request.addUnredirectedHeader("Cookie", attrs.join("; "));
-    }
-
-    // if necessary, advertise that we know RFC 2965
-    if (this._policy.rfc2965 && !this._policy.hide_cookie2 && !request.hasHeader("Cookie2")) {
-      for (const cookie of cookies) {
-        if (cookie.version !== 1n) {
-          request.addUnredirectedHeader("Cookie2", '$Version="1"');
-          break;
-        }
-      }
     }
 
     this.clearExpiredCookies();
@@ -1395,7 +996,6 @@ export class CookieJar {
         }
         if (k === "domain") {
           if (v === null) {
-            _debug("   missing value for domain attribute");
             bad_cookie = true;
             break;
           }
@@ -1408,7 +1008,6 @@ export class CookieJar {
             continue;
           }
           if (v === null) {
-            _debug("   missing or invalid value for expires attribute: treating as session cookie");
             continue;
           }
         }
@@ -1422,7 +1021,6 @@ export class CookieJar {
             age = intOf(v as string);
           } catch (e) {
             if (!(e instanceof PyValueError)) throw e;
-            _debug("   missing or invalid (non-numeric) value for max-age attribute");
             bad_cookie = true;
             break;
           }
@@ -1435,7 +1033,6 @@ export class CookieJar {
         }
         if (value_attrs.includes(k) || boolean_attrs.includes(k)) {
           if (v === null && !["port", "comment", "commenturl"].includes(k)) {
-            _debug("   missing value for %s attribute", k);
             bad_cookie = true;
             break;
           }
@@ -1505,11 +1102,11 @@ export class CookieJar {
     const domain_specified = domain !== undefined;
     // but first we have to remember whether it starts with a dot
     let domain_initial_dot = false;
-    if (domain_specified) domain_initial_dot = startswith(domain as string, ".");
+    if (domain_specified) domain_initial_dot = (domain as string).startsWith(".");
     if (domain === undefined) {
       const [, erhn] = effRequestHost(request);
       domain = erhn;
-    } else if (!startswith(domain, ".")) {
+    } else if (!domain.startsWith(".")) {
       domain = "." + domain;
     }
 
@@ -1536,12 +1133,7 @@ export class CookieJar {
     } else if (expires <= this._now) {
       // Expiry date in past is request to delete cookie.  This can't be
       // in DefaultCookiePolicy, because can't delete cookies there.
-      try {
-        this.clear(domain, path, name);
-      } catch (e) {
-        if (!(e instanceof PyKeyError)) throw e;
-      }
-      _debug("Expiring cookie, domain='%s', path='%s', name='%s'", domain, path, name);
+      this.remove(domain, path, name);
       return null;
     }
 
@@ -1576,84 +1168,18 @@ export class CookieJar {
     return cookies;
   }
 
-  private _process_rfc2109_cookies(cookies: Cookie[]): void {
-    let rfc2109_as_ns = this._policy.rfc2109_as_netscape;
-    if (rfc2109_as_ns === null) rfc2109_as_ns = !this._policy.rfc2965;
-    for (const cookie of cookies) {
-      if (cookie.version === 1n) {
-        cookie.rfc2109 = true;
-        if (rfc2109_as_ns) {
-          // treat 2109 cookies as Netscape cookies rather than
-          // as RFC2965 cookies
-          cookie.version = 0n;
-        }
-      }
-    }
-  }
-
   /** Return sequence of Cookie objects extracted from response object. */
-  makeCookies(response: ResponseLike, request: Request): Cookie[] {
-    // get cookie-attributes for RFC 2965 and Netscape protocols
-    const headers = response.info();
-    const rfc2965_hdrs = headers.getAll("Set-Cookie2", []) ?? [];
-    const ns_hdrs = headers.getAll("Set-Cookie", []) ?? [];
+  makeCookies(setCookies: readonly string[], request: Request): Cookie[] {
     this._policy._now = this._now = Math.floor(hooks.time());
-
-    const rfc2965 = this._policy.rfc2965;
-    const netscape = this._policy.netscape;
-
-    if (
-      (!rfc2965_hdrs.length && !ns_hdrs.length) ||
-      (!ns_hdrs.length && !rfc2965) ||
-      (!rfc2965_hdrs.length && !netscape) ||
-      (!netscape && !rfc2965)
-    ) {
-      return []; // no relevant cookie headers: quick exit
-    }
-
     let cookies: Cookie[];
     try {
-      cookies = this._cookies_from_attrs_set(
-        splitHeaderWords(
-          rfc2965_hdrs.map((h) => {
-            if (h instanceof Header) throw new PyTypeError("expected string or bytes-like object, got 'Header'");
-            return h;
-          }),
-        ),
-        request,
-      );
+      cookies = this._cookies_from_attrs_set(parseNsHeaders(setCookies), request);
     } catch (e) {
       _warn_unhandled_exception(e);
-      cookies = [];
+      return [];
     }
-
-    if (ns_hdrs.length && netscape) {
-      let ns_cookies: Cookie[];
-      try {
-        // RFC 2109 and Netscape cookies
-        ns_cookies = this._cookies_from_attrs_set(parseNsHeaders(ns_hdrs), request);
-      } catch (e) {
-        _warn_unhandled_exception(e);
-        ns_cookies = [];
-      }
-      this._process_rfc2109_cookies(ns_cookies);
-
-      // Look for Netscape cookies (from Set-Cookie headers) that match
-      // corresponding RFC 2965 cookies (from Set-Cookie2 headers).
-      // For each match, keep the RFC 2965 cookie and ignore the Netscape
-      // cookie (RFC 2965 section 9.1).  Actually, RFC 2109 cookies are
-      // bundled in with the Netscape cookies for this purpose, which is
-      // reasonable behaviour.
-      if (rfc2965) {
-        const lookup = new Set<string>();
-        const keyOf = (c: Cookie): string => `${c.domain}\0${c.path}\0${c.name}`;
-        for (const cookie of cookies) lookup.add(keyOf(cookie));
-        ns_cookies = ns_cookies.filter((ns_cookie) => !lookup.has(keyOf(ns_cookie)));
-      }
-
-      if (ns_cookies.length) cookies.push(...ns_cookies);
-    }
-
+    // An RFC 2109 cookie is treated as a Netscape one.
+    for (const cookie of cookies) if (cookie.version === 1n) cookie.version = 0n;
     return cookies;
   }
 
@@ -1669,81 +1195,29 @@ export class CookieJar {
   }
 
   /** Extract cookies from response, where allowable given the request. */
-  extractCookies(response: ResponseLike, request: Request): void {
-    for (const cookie of this.makeCookies(response, request)) {
+  extractCookies(setCookies: readonly string[], request: Request): void {
+    for (const cookie of this.makeCookies(setCookies, request)) {
       if (this._policy.setOk(cookie, request)) {
-        _debug(" setting cookie: %s", cookie);
         this.setCookie(cookie);
       }
     }
   }
 
-  /** Clear some cookies: all, a domain's, a domain and path's, or one by name. KeyError if none matches. */
-  clear(domain: string | null = null, path: string | null = null, name: string | null = null): void {
-    if (name !== null) {
-      if (domain === null || path === null) {
-        throw new PyValueError("domain and path must be given to remove a cookie by name");
-      }
-      const byPath = this._cookies.get(domain);
-      if (byPath === undefined) throw new PyKeyError(pyRepr(domain));
-      const byName = byPath.get(path);
-      if (byName === undefined) throw new PyKeyError(pyRepr(path));
-      if (!byName.delete(name)) throw new PyKeyError(pyRepr(name));
-    } else if (path !== null) {
-      if (domain === null) throw new PyValueError("domain must be given to remove cookies by path");
-      const byPath = this._cookies.get(domain);
-      if (byPath === undefined) throw new PyKeyError(pyRepr(domain));
-      if (!byPath.delete(path)) throw new PyKeyError(pyRepr(path));
-    } else if (domain !== null) {
-      if (!this._cookies.delete(domain)) throw new PyKeyError(pyRepr(domain));
-    } else {
-      this._cookies = new Map();
-    }
+  /** Remove one cookie, if it is there. */
+  private remove(domain: string, path: string, name: string): void {
+    this._cookies.get(domain)?.get(path)?.delete(name);
   }
 
   /** Discard all expired cookies. */
   clearExpiredCookies(): void {
     const now = hooks.time();
     for (const cookie of this) {
-      if (cookie.isExpired(now)) this.clear(cookie.domain, cookie.path, cookie.name);
+      if (cookie.isExpired(now)) this.remove(cookie.domain, cookie.path as string, cookie.name);
     }
   }
 
   [Symbol.iterator](): Generator<Cookie> {
     return deepvalues(this._cookies);
-  }
-
-  /** len(jar). */
-  get length(): number {
-    let i = 0;
-    for (const _cookie of this) i = i + 1;
-    return i;
-  }
-}
-
-/** A CookieJar that can be loaded from and saved to a file (http.cookiejar.FileCookieJar). */
-export class FileCookieJar extends CookieJar {
-  filename: string | null;
-  delayload: boolean;
-
-  constructor(filename: string | null = null, delayload = false) {
-    super();
-    this.filename = filename;
-    this.delayload = delayload;
-  }
-
-  /** Load cookies from a file. */
-  load(filename: string | null = null, ignore_discard = false, ignore_expires = false): void {
-    if (filename === null) {
-      if (this.filename !== null) filename = this.filename;
-      else throw new PyValueError(MISSING_FILENAME_TEXT);
-    }
-
-    this._really_load(readText(filename), filename, ignore_discard, ignore_expires);
-  }
-
-  protected _really_load(_text: string, _filename: string, _ignore_discard: boolean, _ignore_expires: boolean): void {
-    throw new Error("NotImplementedError");
   }
 }
 
@@ -1787,28 +1261,24 @@ function readlines(text: string): string[] {
 }
 
 /** The LWPCookieJar saves a sequence of "Set-Cookie3" lines (http.cookiejar.LWPCookieJar). */
-export class LWPCookieJar extends FileCookieJar {
+export class LWPCookieJar extends CookieJar {
+  readonly filename: string;
+  constructor(filename: string) {
+    super();
+    this.filename = filename;
+  }
+
   /** Return cookies as a string of "\n"-separated "Set-Cookie3" headers. */
-  asLwpStr(ignore_discard = true, ignore_expires = true): string {
-    const now = hooks.time();
+  asLwpStr(): string {
     const r: string[] = [];
-    for (const cookie of this) {
-      if (!ignore_discard && truthy(cookie.discard)) continue;
-      if (!ignore_expires && cookie.isExpired(now)) continue;
-      r.push(`Set-Cookie3: ${lwpCookieStr(cookie)}`);
-    }
+    for (const cookie of this) r.push(`Set-Cookie3: ${lwpCookieStr(cookie)}`);
     return [...r, ""].join("\n");
   }
 
-  save(filename: string | null = null, ignore_discard = false, ignore_expires = false): void {
-    if (filename === null) {
-      if (this.filename !== null) filename = this.filename;
-      else throw new PyValueError(MISSING_FILENAME_TEXT);
-    }
-
+  save(): void {
     // os.open(filename, O_CREAT | O_WRONLY | O_TRUNC, 0o600), then a text file whose writes are buffered: an
     // error building or encoding the body leaves the magic line alone in the file, as Python's close() flushes it.
-    const fd = openSync(filename, "w", 0o600);
+    const fd = openSync(this.filename, "w", 0o600);
     try {
       // There really isn't an LWP Cookies 2.0 format, but this indicates
       // that there is extra information in here (domain_dot and
@@ -1816,7 +1286,7 @@ export class LWPCookieJar extends FileCookieJar {
       const magic = utf8Encode("#LWP-Cookies-2.0\n");
       let body: Uint8Array;
       try {
-        body = utf8Encode(this.asLwpStr(ignore_discard, ignore_expires));
+        body = utf8Encode(this.asLwpStr());
       } catch (e) {
         writeAll(fd, magic);
         throw e;
@@ -1830,8 +1300,9 @@ export class LWPCookieJar extends FileCookieJar {
     }
   }
 
-  protected override _really_load(text: string, filename: string, ignore_discard: boolean, ignore_expires: boolean): void {
-    const lines = readlines(text);
+  load(): void {
+    const filename = this.filename;
+    const lines = readlines(readText(filename));
     let index = 0;
     const readline = (): string => lines[index++] ?? "";
     const magic = readline();
@@ -1839,8 +1310,6 @@ export class LWPCookieJar extends FileCookieJar {
       const msg = `${pyRepr(filename)} does not look like a Set-Cookie3 (LWP) format file`;
       throw new LoadError(msg);
     }
-
-    const now = hooks.time();
 
     const header = "Set-Cookie3:";
     const boolean_attrs = ["port_spec", "path_spec", "domain_dot", "secure", "discard"];
@@ -1851,7 +1320,7 @@ export class LWPCookieJar extends FileCookieJar {
       for (;;) {
         line = readline();
         if (line === "") break;
-        if (!startswith(line, header)) continue;
+        if (!line.startsWith(header)) continue;
         line = strip(line.slice(header.length));
 
         for (const data of splitHeaderWords([line])) {
@@ -1883,7 +1352,7 @@ export class LWPCookieJar extends FileCookieJar {
           if (expires === null) discard = true;
           const domain = h("domain") as string | null;
           if (domain === null) throw new PyAttributeError("'NoneType' object has no attribute 'startswith'");
-          const domain_specified = startswith(domain, ".");
+          const domain_specified = domain.startsWith(".");
           const c = new Cookie(
             h("version") as string | null,
             name,
@@ -1902,8 +1371,6 @@ export class LWPCookieJar extends FileCookieJar {
             h("commenturl") as string | null,
             rest,
           );
-          if (!ignore_discard && truthy(c.discard)) continue;
-          if (!ignore_expires && c.isExpired(now)) continue;
           this.setCookie(c);
         }
       }
@@ -1917,34 +1384,4 @@ export class LWPCookieJar extends FileCookieJar {
 function writeAll(fd: number, bytes: Uint8Array): void {
   let off = 0;
   while (off < bytes.length) off += writeSync(fd, bytes, off, bytes.length - off);
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// email.message.Message under compat32: the part `_CookieResponse` uses.
-
-/** str has surrogates: Python's `s.encode()` would fail. */
-function hasSurrogates(s: string): boolean {
-  return !s.isWellFormed();
-}
-
-/** email.message.Message (compat32): `msg[name] = value` appends; get_all returns every value of a name. */
-export class Message {
-  private readonly _headers: [string, string][] = [];
-
-  /** msg[name] = val: appends, never replaces (compat32 has no header_max_count). */
-  setItem(name: string, val: string): void {
-    this._headers.push([name, val]);
-  }
-
-  /** Every value of the named field in order, or failobj when there is none. A value holding surrogates comes
-   * back as a Header, as compat32's header_fetch_parse returns one. */
-  getAll<F>(name: string, failobj: F): (string | Header)[] | F {
-    const values: (string | Header)[] = [];
-    name = lower(name);
-    for (const [k, v] of this._headers) {
-      if (lower(k) === name) values.push(hasSurrogates(v) ? new Header(v) : v);
-    }
-    if (!values.length) return failobj;
-    return values;
-  }
 }

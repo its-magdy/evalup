@@ -10,12 +10,10 @@ import { float, floatRepr } from "../scripts/_pynum.ts";
 import {
   contains,
   PyDateTime,
-  SequenceMatcher,
   casefold,
   cpLen,
   cpSlice,
   fromisoformat,
-  getCloseMatches,
   htmlEscape,
   isoformat,
   lower,
@@ -31,7 +29,6 @@ import {
   strptime,
   totalSeconds,
   tuple,
-  unifiedDiff,
   upper,
   utcNow,
   utf8Decode,
@@ -84,7 +81,7 @@ describe("repr", () => {
 describe("strings", () => {
   test("split, rsplit, splitlines, strip with Python's sets", () => {
     expect(split(" a  b c ", null, 1)).toEqual(["a", "b c "]);
-    expect(rsplit("a,b,,c", ",", 1)).toEqual(["a,b,", "c"]);
+    expect(rsplit("a,b,,c", ",")).toEqual(["a,b,", "c"]);
     expect(splitlines("x\r\ny\x1cz\x85", true)).toEqual(["x\r\n", "y\x1c", "z\x85"]);
     expect(strip(" \x1c﻿a　")).toBe("﻿a");
     expect(() => split("a", "")).toThrow("empty separator");
@@ -100,7 +97,7 @@ describe("strings", () => {
 
   test("code points", () => {
     expect(cpLen("\u{1F600}a")).toBe(2);
-    expect(cpSlice("a\u{1F600}bc", null, null, -1)).toBe("cb\u{1F600}a");
+    expect(cpSlice("a\u{1F600}bc", 1, -1)).toBe("\u{1F600}b");
     expect(sortedStrs(["～", "\u{1F600}", "a"])).toEqual(["a", "～", "\u{1F600}"]);
   });
 
@@ -115,7 +112,7 @@ describe("strings", () => {
 describe("datetime", () => {
   test("fromisoformat, strptime, isoformat, strftime", () => {
     expect(isoformat(fromisoformat("2026-11-22T14:05:00+01:30"))).toBe("2026-11-22T14:05:00+01:30");
-    expect(isoformat(strptime("2026-1-5t9:3:7z", "%Y-%m-%dT%H:%M:%SZ"))).toBe("2026-01-05T09:03:07");
+    expect(isoformat(strptime("2026-1-5t9:3:7z"))).toBe("2026-01-05T09:03:07");
     expect(() => fromisoformat("2026-11-22T24:00")).toThrow("hour must be in 0..23");
     expect(() => fromisoformat("+026-11-22")).toThrow("Invalid isoformat string: '+026-11-22'");
     const t = new PyDateTime(2026, 12, 7, 9, 5, 3, 0, 0);
@@ -158,23 +155,6 @@ describe("UTF-8 as Python's codec (review M1, M2)", () => {
       "'utf-8' codec can't encode characters in position 0-1: surrogates not allowed",
     );
     expect(utf8Decode(Uint8Array.from([0x61, 0xff, 0x62]), "replace")).toBe("a�b");
-  });
-});
-
-describe("difflib", () => {
-  test("unified_diff, with the 'No newline' line left to the caller", () => {
-    expect(unifiedDiff(["a\n", "b\n", "c"], ["a\n", "c"], "a/x", "b/x")).toEqual([
-      "--- a/x\n", "+++ b/x\n", "@@ -1,3 +1,2 @@\n", " a\n", "-b\n", " c",
-    ]);
-  });
-
-  test("SequenceMatcher opcodes and get_close_matches", () => {
-    const sm = new SequenceMatcher("the cat sat".split(" "), "the dog sat down".split(" "), false);
-    expect(sm.getOpcodes()).toEqual([
-      ["equal", 0, 1, 0, 1], ["replace", 1, 2, 1, 2], ["equal", 2, 3, 2, 3], ["insert", 3, 3, 3, 4],
-    ]);
-    expect(getCloseMatches("harnes", ["harness_version", "model", "git_sha"], 1)).toEqual([]);
-    expect(getCloseMatches("modle", ["model", "mode", "git_sha"], 1)).toEqual(["mode"]);
   });
 });
 

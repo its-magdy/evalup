@@ -47,7 +47,9 @@ import {
   scriptArgv,
   spawnEnv,
   unsafeCaseId,
+  SIM_EXPERIMENT,
   printStdout,
+  writeOutput,
 } from "./_common.ts";
 import { ignoreOldRun } from "./_ignore.ts";
 import {
@@ -294,12 +296,6 @@ function printJson(doc: unknown, ensureAscii: boolean): void {
 
 // ---------------------------------------------------------------------------------------------------------------
 
-/** now */
-function now(): PyDateTime {
-  return utcNow();
-}
-
-/** stamp */
 function stamp(t: PyDateTime): string {
   return strftime(t, "%Y-%m-%dT%H:%M:%SZ");
 }
@@ -309,7 +305,7 @@ function parseStamp(text: unknown): PyDateTime | null {
   if (typeof text !== "string") return null; // TypeError
   let t: PyDateTime;
   try {
-    t = strptime(text, "%Y-%m-%dT%H:%M:%SZ");
+    t = strptime(text);
   } catch (e) {
     if (e instanceof PyValueError || e instanceof PyTypeError) return null;
     throw e;
@@ -317,41 +313,9 @@ function parseStamp(text: unknown): PyDateTime | null {
   return new PyDateTime(t.year, t.month, t.day, t.hour, t.minute, t.second, t.microsecond, 0);
 }
 
-/** write_json */
 function writeJson(path: string, doc: unknown): void {
-  try {
-    makedirs(osPath.dirname(path), true);
-  } catch (e) {
-    // os.makedirs is outside Python's try: an OSError here is a traceback.
-    if (isOsError(e)) throw new Error(osErrorStr(e, (e as MakedirsError).pyFilename ?? path));
-    throw e;
-  }
-  const text = dumps(doc, { indent: 2, ensureAscii: false }) + "\n";
-  let fd: number;
-  try {
-    if (path.includes("\0")) throw new PyValueError("embedded null byte");
-    fd = openOutput(path);
-  } catch (e) {
-    if (!isOsError(e)) throw e;
-    die(`cannot write output: ${osErrorStr(e, path)}`);
-  }
-  try {
-    const bytes = utf8Encode(text);
-    try {
-      let off = 0;
-      while (off < bytes.length) off += writeSync(fd, bytes, off);
-    } catch (e) {
-      if (!isOsError(e)) throw e;
-      closeSync(fd);
-      die(`cannot write output: ${osErrorStr(e, path)}`);
-    }
-  } finally {
-    try {
-      closeSync(fd);
-    } catch {
-      // already closed on the die path
-    }
-  }
+  makedirsOrCrash(osPath.dirname(path));
+  writeOutput(path, dumps(doc, { indent: 2, ensureAscii: false }) + "\n", null, false);
 }
 
 /** read_optional: a JSON object, or null when the file is absent. */
@@ -366,13 +330,11 @@ function readOptional(path: string): Dict | null {
 let PASS_DIR = "judge";
 const PACKET_PASS_DIR = osPath.join("simulations", "judge");
 const PACKETS_DIR = osPath.join("simulations", "packets");
-const SIM_EXPERIMENT = osPath.join("simulations", "experiment.json");
 const SCRIPTS_DIR = import.meta.dir;
 const PACKET_RUBRICS = osPath.join(osPath.dirname(SCRIPTS_DIR), "rubrics", "goal-reached", "v4");
 const PACKET_RUBRIC_ID = "goal-reached";
 const NOT_CALIBRATED_PACKET = "a simulated transcript is never calibrated " + "(phase 2b: provisional at most)";
 
-/** judge_dir */
 function judgeDir(runDir: string): string {
   const dir = osPath.join(runDir, PASS_DIR);
   const link = linkRefusal(runDir, PASS_DIR);
@@ -391,7 +353,6 @@ function checkExperiment(runDir: string): void {
   }
 }
 
-/** load_run */
 function loadRun(runDir: string): Dict {
   if (!osPath.isdir(runDir)) die(`bad input: ${runDir}: not a run directory`);
   const manifest = readOptional(osPath.join(runDir, "manifest.yaml"));
@@ -426,7 +387,6 @@ function refuseProductionData(runDir: string, manifest: Dict, packets: boolean):
   }
 }
 
-/** load_plan */
 function loadPlan(runDir: string): Dict {
   const path = osPath.join(judgeDir(runDir), "plan.json");
   const plan = readOptional(path);
@@ -574,7 +534,6 @@ function rubricRef(caseDir: string): [string | null, Dict | null] {
   return [null, null];
 }
 
-/** turn_numbers */
 function turnNumbers(caseDir: string): (number | bigint)[] {
   const turnsDir = osPath.join(caseDir, "turns");
   if (!osPath.isdir(turnsDir)) return [];
@@ -585,7 +544,6 @@ function turnNumbers(caseDir: string): (number | bigint)[] {
   return pySorted(out);
 }
 
-/** layer_rows */
 function layerRows(verdict: Dict): [string, string][] {
   const layers = get(verdict, "layers");
   if (!isDict(layers)) return [];
@@ -624,7 +582,6 @@ function evidenceFiles(caseDir: string): string[] {
   return names.filter((n) => osPath.isfile(osPath.join(caseDir, n)));
 }
 
-/** assignment_prompt */
 function assignmentPrompt(key: unknown, rubricId: unknown, snap: unknown, caseDir: string, expectRefusal: boolean): string {
   const files = evidenceFiles(caseDir);
   const lines = [
@@ -745,7 +702,6 @@ function selfTestKey(rubricId: unknown, snap: unknown, side: string): string {
   return `selftest-${pyStr(rubricId)}-${pyStr(at(at(snap, "self_test_labels"), side))}`;
 }
 
-/** input_tokens */
 function inputTokens(caseDir: string): number {
   let total = 0;
   for (const name of [...evidenceFiles(caseDir), "expect.json"]) {
@@ -786,7 +742,6 @@ function previousPass(runDir: string): Dict | null {
   return isDict(doc) ? doc : null;
 }
 
-/** has_answer */
 function hasAnswer(caseDir: string): boolean {
   try {
     return strip(readTextFile(osPath.join(caseDir, "answer.txt"))) !== "";
@@ -816,7 +771,6 @@ interface Args {
   packets: boolean;
 }
 
-/** cmd_plan */
 function cmdPlan(a: Args): void {
   const runDir = osPath.abspath(a.run_dir);
   const manifest = loadRun(runDir);
@@ -916,7 +870,6 @@ function packetCases(runDir: string, rubrics: Dict, source: string): Dict[] {
   return rows;
 }
 
-/** case_rows */
 function caseRows(runDir: string, manifest: Dict, rubrics: Dict, a: Args): [Dict[], number] {
   const mode = get(manifest, "mode");
   // "full" is a removed mode (#42), still read here: a run recorded under it may have read sealed cases.
@@ -972,7 +925,6 @@ function caseRows(runDir: string, manifest: Dict, rubrics: Dict, a: Args): [Dict
   return [cases, holdout];
 }
 
-/** plan_launches */
 function planLaunches(
   runDir: string,
   jdir: string,
@@ -1114,7 +1066,7 @@ function planLaunches(
     ["harness_version", HARNESS_VERSION],
     ["run_id", get(manifest, "run_id")],
     ["run_dir", runDir],
-    ["created_at", stamp(now())],
+    ["created_at", stamp(utcNow())],
     ["requested_model", requested],
     ["max_calls", maxCalls],
     ["include_failed", a.include_failed],
@@ -1130,7 +1082,6 @@ function planLaunches(
   printPlan(plan, runDir);
 }
 
-/** print_plan */
 function printPlan(plan: Dict, runDir: string): void {
   const cases = iterate(at(plan, "cases"));
   const selected = cases.filter((c) => truthy(at(c, "selected")));
@@ -1260,7 +1211,6 @@ export function lastJsonObject(text: string): Dict | null {
   }
 }
 
-/** _reject */
 function reject(name: string): never {
   throw new PyValueError(`${name} is not JSON`);
 }
@@ -1964,7 +1914,6 @@ function resolveModel(records: PyDict<Dict, PyKey>): [string | null, string | nu
   return [ids.length > 0 ? (ids[0] as string) : null, null, seen];
 }
 
-/** cmd_record */
 function cmdRecord(a: Args): void {
   const runDir = osPath.abspath(a.run_dir);
   const plan = loadPlan(runDir);
@@ -2023,7 +1972,7 @@ function cmdRecord(a: Args): void {
       dumps(
         new PyDict<JsonValue>([
           ["key", key],
-          ["at", stamp(now())],
+          ["at", stamp(utcNow())],
           ["tokens", a.tokens],
         ]),
       ) + "\n",
@@ -2035,7 +1984,7 @@ function cmdRecord(a: Args): void {
     ["kind", at(launch, "kind")],
     ["rubric_id", at(launch, "rubric_id")],
     ["rubric_sha256", at(snap, "sha256")],
-    ["recorded_at", stamp(now())],
+    ["recorded_at", stamp(utcNow())],
     ["reply_file", osPath.abspath(a.reply_file)],
     ["status", status],
     ["reason", reason],
@@ -2102,12 +2051,7 @@ function sameFamily(manifest: Dict): string {
   };
   walk(model);
   if (leaves.length === 0) return "unknown";
-  return leaves.some((v) => casefoldIncludesClaude(v)) ? "yes" : "no";
-}
-
-/** `"claude" in v.casefold()` */
-function casefoldIncludesClaude(v: string): boolean {
-  return casefold(v).includes("claude");
+  return leaves.some((v) => casefold(v).includes("claude")) ? "yes" : "no";
 }
 
 /** load_calibration: [sidecar, sha256, reason]: the sidecar if it can back anything. */
@@ -2183,7 +2127,6 @@ function fold(every: readonly JsonValue[]): [string | null, string | null] {
   return [null, "unknown on " + names.join(", ")];
 }
 
-/** cmd_merge */
 function cmdMerge(a: Args): void {
   const runDir = osPath.abspath(a.run_dir);
   const manifest = loadRun(runDir);
@@ -2378,8 +2321,8 @@ function cmdMerge(a: Args): void {
   const started = parseStamp(get(plan, "created_at"));
   let last: PyDateTime | null = null;
   for (const u of used) {
-    if (parseStamp(dget(u, "at")) === null) continue;
-    const t = parseStamp(dget(u, "at")) as PyDateTime;
+    const t = parseStamp(dget(u, "at"));
+    if (t === null) continue;
     if (last === null || epochMicros(t) > epochMicros(last)) last = t;
   }
   const summary = new PyDict<JsonValue>([
@@ -2520,7 +2463,6 @@ export function countsLine(planCases: readonly JsonValue[], outCases: readonly D
 
 // -- diff -------------------------------------------------------------------
 
-/** cmd_diff */
 function cmdDiff(a: Args): void {
   const docs: Dict[] = [];
   for (const path of [a.a, a.b]) {

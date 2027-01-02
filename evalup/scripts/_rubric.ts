@@ -32,7 +32,6 @@ export function splitPin(ref: string): [string, number | bigint | null] {
   return [cpSlice(ref, 0, m.start()), pyIntFromStr(m.group(1) as string)];
 }
 
-/** is_criteria_form. */
 export function isCriteriaForm(front: unknown): boolean {
   return isDict(front) && pyEq(get(front as PyDict<unknown, PyKey>, "form"), CRITERIA_FORM);
 }
@@ -50,11 +49,6 @@ export function criterionRules(front: unknown): PyDict<string> {
     if (typeof id === "string" && typeof rule === "string") out.set(id, rule);
   }
   return out;
-}
-
-/** _is_int. */
-function isIntValue(value: unknown): value is number | bigint {
-  return isInt(value);
 }
 
 /** sorted(set(d) - set(allowed)): the keys of `d` not in `allowed`, sorted as Python sorts them. */
@@ -82,7 +76,7 @@ export function rubricFindings(front: unknown, fileStem: string | null = null): 
     err("rubric_file_name", `rubric_id ${pyRepr(rid)} is in ${fileStem}.md; ` + "the file is rubrics/<rubric_id>.md");
   }
   const version = get(f, "version");
-  if (!isIntValue(version) || version < 1) {
+  if (!isInt(version) || version < 1) {
     err("rubric_version", `version ${pyRepr(version)} must be an ` + "integer >= 1");
   }
   const form = get(f, "form");

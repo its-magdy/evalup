@@ -233,14 +233,14 @@ describe("the errors are Python's, worded as Python words them", () => {
     await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
     const port = (probe.address() as net.AddressInfo).port;
     await new Promise<void>((resolve) => probe.close(() => resolve()));
-    const e = await urlopen(`http://127.0.0.1:${port}/x`, { timeout: 2 }).catch((x: unknown) => x);
+    const e = await urlopen(new Request(`http://127.0.0.1:${port}/x`), { timeout: 2 }).catch((x: unknown) => x);
     expect(e).toBeInstanceOf(URLError);
     expect((e as URLError).reason).toBeInstanceOf(ConnectionRefusedError);
     expect(((e as URLError).reason as Error).message).toMatch(/^\[Errno \d+\] Connection refused$/);
   });
 
   test("host names and ports getaddrinfo refuses: idna's UnicodeError, a C long's OverflowError, non-ASCII by name", async () => {
-    const err = async (url: string): Promise<Error> => (await urlopen(url, { timeout: 2 }).catch((x: unknown) => x)) as Error;
+    const err = async (url: string): Promise<Error> => (await urlopen(new Request(url), { timeout: 2 }).catch((x: unknown) => x)) as Error;
     const empty = await err("http://a..b/x");
     expect(empty.name).toBe("UnicodeError");
     expect(empty.message).toBe("encoding with 'idna' codec failed (UnicodeError: label empty or too long)");
@@ -290,7 +290,7 @@ describe("TLS", () => {
     for (const [reply, message] of cases) {
       const [srv, port] = await rawTls(reply, 1500);
       try {
-        const e = (await urlopen(`https://127.0.0.1:${port}/x`, { timeout: 0.5, context: insecureContext() }).catch(
+        const e = (await urlopen(new Request(`https://127.0.0.1:${port}/x`), { timeout: 0.5, context: insecureContext() }).catch(
           (x: unknown) => x,
         )) as URLError;
         expect((e.reason as Error).message).toBe(message);
@@ -305,7 +305,7 @@ describe("TLS", () => {
     await new Promise<void>((resolve) => closer.listen(0, "127.0.0.1", resolve));
     const port = (closer.address() as net.AddressInfo).port;
     try {
-      const e = await urlopen(`https://127.0.0.1:${port}/x`, { timeout: 2, context: insecureContext() }).catch(
+      const e = await urlopen(new Request(`https://127.0.0.1:${port}/x`), { timeout: 2, context: insecureContext() }).catch(
         (x: unknown) => x,
       );
       expect(e).toBeInstanceOf(URLError);
@@ -378,7 +378,7 @@ describe("a timeout past setTimeout's range", () => {
     try {
       const port = (slow.address() as net.AddressInfo).port;
       for (const timeout of [2_200_000, 1e9]) {
-        const response = await urlopen(`http://127.0.0.1:${port}/`, { timeout });
+        const response = await urlopen(new Request(`http://127.0.0.1:${port}/`), { timeout });
         expect(response.getcode()).toBe(200);
         expect((await response.read()).toString()).toBe("ok");
         response.close();

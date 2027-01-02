@@ -24,7 +24,7 @@
 import net from "node:net";
 import { type JsonValue, PyDict, dumps, loads } from "../../scripts/_pyjson.ts";
 import { pyIntFromStr } from "../../scripts/_pynum.ts";
-import { htmlEscape, split } from "../../scripts/_pystr.ts";
+import { split } from "../../scripts/_pystr.ts";
 
 /** One header line as sent: the name's spelling kept, the value as email's compat32 parser returns it. */
 export type Header = [name: string, value: string];
@@ -124,6 +124,8 @@ const EXPLAIN: ReadonlyMap<number, string> = new Map([
   [505, "Cannot fulfill request"],
 ]);
 
+/** html.escape(s, quote=False), as http.server's send_error calls it. */
+const escapeText = (s: string): string => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 /** http.server.DEFAULT_ERROR_MESSAGE as CPython 3.11 has it (3.13 added a <style> block). */
 const ERROR_PAGE = (code: number, message: string, explain: string): string =>
   '<!DOCTYPE HTML>\n<html lang="en">\n    <head>\n        <meta charset="utf-8">\n' +
@@ -302,8 +304,8 @@ export class HttpApp {
     let version = "HTTP/0.9";
     let method = "";
     const sendError = async (code: number, message: string, explain?: string): Promise<boolean> => {
-      const page = Buffer.from(ERROR_PAGE(code, htmlEscape(message, false),
-        htmlEscape(explain ?? EXPLAIN.get(code) ?? "???", false)), "utf8");
+      const page = Buffer.from(ERROR_PAGE(code, escapeText(message),
+        escapeText(explain ?? EXPLAIN.get(code) ?? "???")), "utf8");
       const head = version === "HTTP/0.9" ? "" : this.head(code, message) + "Connection: close\r\n" +
         `Content-Type: text/html;charset=utf-8\r\nContent-Length: ${page.length}\r\n\r\n`;
       await this.write(sock, latin1(head));

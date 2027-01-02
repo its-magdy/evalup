@@ -48,6 +48,7 @@ import {
   cpArray,
   cpLen,
   cpSlice,
+  compareCodePoints,
   htmlEscape,
   lower,
   pyRepr,
@@ -164,22 +165,10 @@ function comparePaths(a: PPath, b: PPath): number {
   const pb = b.root ? [b.root, ...b.parts] : [...b.parts];
   const n = Math.min(pa.length, pb.length);
   for (let i = 0; i < n; i++) {
-    const c = comparePoints(pa[i] as string, pb[i] as string);
+    const c = compareCodePoints(pa[i] as string, pb[i] as string);
     if (c !== 0) return c;
   }
   return pa.length - pb.length;
-}
-
-function comparePoints(a: string, b: string): number {
-  const ca = cpArray(a);
-  const cb = cpArray(b);
-  const n = Math.min(ca.length, cb.length);
-  for (let i = 0; i < n; i++) {
-    const x = (ca[i] as string).codePointAt(0) as number;
-    const y = (cb[i] as string).codePointAt(0) as number;
-    if (x !== y) return x - y;
-  }
-  return ca.length - cb.length;
 }
 
 /** A ValueError or NotImplementedError from Path.glob, worded as pathlib words it. */
@@ -230,7 +219,7 @@ function translate(pat: string): (Piece | typeof STAR)[] {
           for (let m = chunks.length - 1; m > 0; m--) {
             const prev = cpArray(chunks[m - 1] as string);
             const next = cpArray(chunks[m] as string);
-            if (comparePoints(prev.at(-1) as string, next[0] as string) > 0) {
+            if (compareCodePoints(prev.at(-1) as string, next[0] as string) > 0) {
               chunks[m - 1] = prev.slice(0, -1).join("") + next.slice(1).join("");
               chunks.splice(m, 1);
             }
@@ -886,7 +875,7 @@ function loadFile(p: PPath, runPath: string, seal: Seal): [Dict[], string] {
 
 /** esc: html.escape(str(x), quote=True). */
 function esc(x: unknown): string {
-  return htmlEscape(pyStr(x), true);
+  return htmlEscape(pyStr(x));
 }
 
 /** as_dict: a record field that should be an object, or {} when it isn't. */

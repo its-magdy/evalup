@@ -17,26 +17,6 @@
 //
 // All positions are code points, as in Python: `start()`, `end()`, `span()` and every slice count U+1F600 as one.
 //
-// --- The `re` surface evalup's scripts use (inventory of scripts/*.py, 2026-12-07) ---
-//   module functions  re.compile (42 sites), re.search (9), re.sub (4), re.escape (4), re.match (1),
-//                     re.finditer (1), re.findall (1)
-//   Pattern methods   .search .match .fullmatch .finditer .findall .sub; attribute .pattern
-//   repl in sub       a str with no backslash; a str with \1 \2 group references; a callable (m) -> str
-//   Match methods     .group(0) .group(n) .groups() .start() .end() .span()
-//   flags             re.I / re.IGNORECASE, re.DOTALL as arguments; (?m) inline; (?i:...) named in messages
-//   errors            `except re.error` at five user-pattern sites, three of them printing str(exc);
-//                     sim_replay also catches OverflowError, ValueError and RecursionError from re
-//   syntax            classes and ranges, \d \s \w \W \S \b, greedy and lazy repeats, {m,n}, groups, (?:...),
-//                     lookahead (?= (?!, lookbehind (?<= (?<!, alternation, ^ $ under (?m)
-//   not used by evalup's own patterns, but reachable from a user pattern, so built and fuzzed all the same:
-//                     named groups, backreferences, conditionals, split, subn, groupdict, lastindex, lastgroup,
-//                     expand, flags a s x, scoped flags, \A \Z, octal / \x / \u / \U escapes
-//   user-pattern entry points: score_answer `/pattern/` (re.search), score_authz --id-pattern (finditer),
-//                     run_cases invocation.result_pattern (re.search, group(1) or group(0)), sim_replay
-//                     (re.finditer, spans), validate_cases (re.search with re.IGNORECASE), _common.found_in.
-//                     The slash form is tested inline in three scripts (`entry[1:-1]`); none parses flags after
-//                     the closing slash (score_answer refuses `/x/i`), so there is no parseUserRegex here.
-//
 // --- Refused; each throws PyReUnsupportedError, a PyReError (refusedConstruct names it) ---
 //   `\N{NAME}`: needs the Unicode name table. validate_cases rejects a case entry using it and the runner refuses
 //       the plan (docs/python-differences.md). Possessive quantifiers `*+ ++ ?+ {m,n}+` and atomic groups `(?>...)`
@@ -63,10 +43,9 @@
 //       `sub` callable or between `finditer` matches counts, exactly as under the signal. Synchronous only.
 //   The matcher reads the clock every CLOCK_CHECK_STEPS steps (opcodes, characters consumed by a
 //       single-character repeat, search positions) and throws RegexTimeout; it never returns a wrong answer.
-//   `{ timeout: seconds }` on one call is a second, narrower bound: the engine's own time for that call.
 //   Python-side exceptions are separate classes so a port can keep each `except` clause as it is: `re.error` is
-//       PyReError (PyReUnsupportedError is one); ValueError, IndexError, OverflowError, RecursionError and
-//       TypeError are ReValueError, ReIndexError, ReOverflowError, ReRecursionError and ReTypeError, and are NOT
+//       PyReError (PyReUnsupportedError is one); ValueError, IndexError, OverflowError and
+//       RecursionError are ReValueError, ReIndexError, ReOverflowError and ReRecursionError, and are NOT
 //       PyReError, exactly as they are not `re.error`.
 //
 // --- Speed (Bun 1.4.3, Apple silicon, 2026-12-07) ---
@@ -77,35 +56,28 @@
 //       kept between calls.
 
 import {
-  ALPHA_SET,
   DIGIT_SET,
   EXTRA_CASES,
   LOWER_MAP,
-  PRINTABLE_SET,
   SPACE_SET,
   UPPER_MAP,
   WORD_SET,
   XID_CONTINUE_SET,
   XID_START_SET,
 } from "./_pyre_tables.ts";
-
-export { CPYTHON_VERSION, UNICODE_VERSION } from "./_pyre_tables.ts";
+import { pyIntFromStr, strRepr as pyRepr } from "./_pynum.ts";
+import { isAlpha } from "./_pystr.ts";
 
 // ---------------------------------------------------------------------------------------------------------------
 // Flags (the values of Python's re.RegexFlag)
 
 export const TEMPLATE = 1;
-export const T = 1;
 export const IGNORECASE = 2;
 export const I = 2;
 export const LOCALE = 4;
-export const L = 4;
 export const MULTILINE = 8;
-export const M = 8;
 export const DOTALL = 16;
-export const S = 16;
 export const UNICODE = 32;
-export const U = 32;
 export const VERBOSE = 64;
 export const X = 64;
 export const DEBUG = 128;
@@ -220,39 +192,6 @@ export class ReOverflowError extends Error {
   }
 }
 
-/** Where Python's `re` raises TypeError: a `sub` callable that returns something other than a str. */
-export class ReTypeError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "ReTypeError";
-  }
-}
-
-/** type(x).__name__ for the JavaScript values a callable can hand back by mistake. */
-function pyTypeName(value: unknown): string {
-  switch (typeof value) {
-    case "number":
-      return Number.isInteger(value) ? "int" : "float";
-    case "bigint":
-      return "int";
-    case "boolean":
-      return "bool";
-    case "function":
-      return "function";
-    case "symbol":
-      return "symbol";
-    case "object":
-      if (value === null) return "NoneType";
-      if (Array.isArray(value)) return "list";
-      if (value instanceof Uint8Array) return "bytes";
-      return "dict";
-    case "string":
-      return "str";
-    case "undefined":
-      return "NoneType";
-  }
-}
-
 /** Where Python's `re` raises SystemError: a match whose capture group's start is past its end, which CPython 3.11
  *  reaches on a possessive repeat or atomic group whose body is a branch holding a group (re.match('(?:(a)|b)*+',
  *  'aabb'): a failed alternative's start mark is kept). Not re.error, so no `except re.error` catches it. */
@@ -326,8 +265,6 @@ class CodePointSet {
 const WORD = new CodePointSet(WORD_SET);
 const DIGIT = new CodePointSet(DIGIT_SET);
 const SPACE = new CodePointSet(SPACE_SET);
-const ALPHA = new CodePointSet(ALPHA_SET);
-const PRINTABLE = new CodePointSet(PRINTABLE_SET);
 const XID_START = new CodePointSet(XID_START_SET);
 const XID_CONTINUE = new CodePointSet(XID_CONTINUE_SET);
 
@@ -426,30 +363,6 @@ function cpOf(ch: string): number {
   return ch.codePointAt(0) as number;
 }
 
-function hex(n: number, width: number): string {
-  return n.toString(16).padStart(width, "0");
-}
-
-/** repr() of a str. */
-function pyRepr(text: string): string {
-  const quote = text.includes("'") && !text.includes('"') ? '"' : "'";
-  let out = quote;
-  for (const ch of text) {
-    const c = cpOf(ch);
-    if (ch === quote || ch === "\\") out += `\\${ch}`;
-    else if (ch === "\t") out += "\\t";
-    else if (ch === "\n") out += "\\n";
-    else if (ch === "\r") out += "\\r";
-    else if (c < 0x20 || c === 0x7f) out += `\\x${hex(c, 2)}`;
-    else if (c < 0x7f) out += ch;
-    else if (PRINTABLE.has(c)) out += ch;
-    else if (c < 0x100) out += `\\x${hex(c, 2)}`;
-    else if (c < 0x10000) out += `\\u${hex(c, 4)}`;
-    else out += `\\U${hex(c, 8)}`;
-  }
-  return out + quote;
-}
-
 function isIdentifier(name: string): boolean {
   let first = true;
   for (const ch of name) {
@@ -460,15 +373,6 @@ function isIdentifier(name: string): boolean {
   return !first;
 }
 
-function isAlpha(text: string): boolean {
-  let any = false;
-  for (const ch of text) {
-    if (!ALPHA.has(cpOf(ch))) return false;
-    any = true;
-  }
-  return any;
-}
-
 function intTooLong(digits: number): ReValueError {
   return new ReValueError(
     `Exceeds the limit (${INT_MAX_STR_DIGITS} digits) for integer string conversion: value has ${digits} digits; ` +
@@ -476,55 +380,14 @@ function intTooLong(digits: number): ReValueError {
   );
 }
 
-/** int(text) for a str, base 10: whitespace stripped, a sign, Unicode decimal digits, single underscores between
- *  digits. `null` is ValueError. */
+/** int(text) for a str: `null` is ValueError, but for the digit limit's. */
 function pyInt(text: string): bigint | null {
-  const chars: string[] = [];
-  for (const ch of text) {
-    const c = cpOf(ch);
-    // CPython maps a non-ASCII space to " " and leaves ASCII alone, then strips C whitespace: so U+00A0 and
-    // U+0085 are stripped, and U+001C to U+001F (which str.isspace() accepts) are not
-    if (c < 128) chars.push(ch);
-    else if (SPACE.has(c)) chars.push(" ");
-    else if (DIGIT.has(c)) {
-      // decimal digits come in runs of ten, 0 to 9 (asserted by the table generator)
-      chars.push(String((c - runStart(c)) % 10));
-    } else return null;
+  try {
+    return BigInt(pyIntFromStr(text));
+  } catch (exc) {
+    if ((exc as Error).message.startsWith("Exceeds")) throw new ReValueError((exc as Error).message);
+    return null;
   }
-  let lo = 0;
-  let hi = chars.length;
-  while (lo < hi && WHITESPACE.includes(chars[lo] as string)) lo += 1;
-  while (hi > lo && WHITESPACE.includes(chars[hi - 1] as string)) hi -= 1;
-  let negative = false;
-  if (lo < hi && (chars[lo] === "+" || chars[lo] === "-")) {
-    negative = chars[lo] === "-";
-    lo += 1;
-  }
-  if (lo >= hi) return null;
-  let digits = "";
-  let prevUnderscore = true; // a leading underscore is invalid
-  for (let i = lo; i < hi; i++) {
-    const ch = chars[i] as string;
-    if (ch === "_") {
-      if (prevUnderscore) return null;
-      prevUnderscore = true;
-    } else if (ch >= "0" && ch <= "9") {
-      digits += ch;
-      prevUnderscore = false;
-    } else return null;
-  }
-  if (prevUnderscore) return null;
-  if (digits.length > INT_MAX_STR_DIGITS) throw intTooLong(digits.length);
-  const value = BigInt(digits);
-  return negative ? -value : value;
-}
-
-/** The first code point of the run of ten decimal digits `c` is in. */
-function runStart(c: number): number {
-  let start = c;
-  while (DIGIT.has(start - 1)) start -= 1;
-  // adjacent runs (none in Unicode 14, but cheap to honour): step in tens from the contiguous block's start
-  return start + Math.floor((c - start) / 10) * 10;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -2062,17 +1925,17 @@ function subjectOf(text: string): Subject {
 let ambientDeadline: number | null = null;
 let ambientSeconds = REGEX_TIMEOUT_S;
 
-function checkSeconds(seconds: number, what: string): void {
+function checkSeconds(seconds: number): void {
   // NaN would compare false against every clock reading and silently disable the bound
   if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) {
-    throw new RangeError(`${what} must be a finite number of seconds, 0 or more; got ${String(seconds)}`);
+    throw new RangeError(`runBounded's bound must be a finite number of seconds, 0 or more; got ${String(seconds)}`);
   }
 }
 
 /** `_common.run_bounded`: run `fn` with one wall-clock deadline for everything inside it, as SIGALRM gives
  *  Python. The clock starts here and does not stop: time spent in `fn`'s own code, in a `sub` callable or between
- *  two `finditer` matches counts, and the next regex call or match after the deadline throws RegexTimeout. A call's
- *  own `timeout` still applies when it is sooner; a nested runBounded cannot extend the outer one.
+ *  two `finditer` matches counts, and the next regex call or match after the deadline throws RegexTimeout. A
+ *  nested runBounded cannot extend the outer one.
  *
  *  Synchronous only. The deadline is set for the duration of the call to `fn` and cleared when it returns, so an
  *  async `fn` escapes it at its first `await`: everything after that runs unbounded. A `finditer` iterator created
@@ -2082,7 +1945,7 @@ function checkSeconds(seconds: number, what: string): void {
  *  pattern does in Python. Wrap each user-pattern site (score_answer, score_authz, run_cases, sim_replay,
  *  validate_cases), as `_common.run_bounded` wraps them today. */
 export function runBounded<R>(fn: () => R, seconds: number = REGEX_TIMEOUT_S): R {
-  checkSeconds(seconds, "runBounded's bound");
+  checkSeconds(seconds);
   const previous = ambientDeadline;
   const previousSeconds = ambientSeconds;
   const mine = performance.now() + seconds * 1000;
@@ -2096,14 +1959,6 @@ export function runBounded<R>(fn: () => R, seconds: number = REGEX_TIMEOUT_S): R
     ambientDeadline = previous;
     ambientSeconds = previousSeconds;
   }
-}
-
-/** Per-call options. `timeout` is a bound in seconds on the time this call spends matching; `null`, the default,
- *  is no bound of its own (an enclosing runBounded still applies). Unlike runBounded it counts the engine's time
- *  only: for `finditer` the time between two matches, and for `sub` the time in the callable, is not counted. A
- *  value that is not a finite number of 0 or more is a RangeError. */
-export interface CallOptions {
-  readonly timeout?: number | null;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -2125,73 +1980,38 @@ class State {
   ptr = 0;
   readonly marks: Int32Array;
   lastmark = -1;
-  lastindex = -1;
   repeat: Repeat | null = null;
   matchAll = false;
   mustAdvance = false;
   steps = 0;
   nextCheck = CLOCK_CHECK_STEPS;
-  /** The sooner of the call's own deadline and runBounded's; Infinity when there is neither. */
-  deadline = Infinity;
-  seconds = Infinity;
-  private own = Infinity; // moves forward by the time spent outside the engine
-  private readonly ownSeconds: number;
-  private readonly shared: number; // runBounded's: wall clock, never moves
-  private readonly sharedSeconds: number;
-  private leftAt = 0;
+  /** runBounded's: wall clock; Infinity when there is none. */
+  readonly deadline = ambientDeadline ?? Infinity;
+  readonly seconds = ambientSeconds;
 
-  constructor(program: Program, groups: number, subject: Subject, options: CallOptions | undefined) {
+  constructor(program: Program, groups: number, subject: Subject) {
     this.program = program;
     this.subject = subject;
     this.text = subject.cps;
     this.end = subject.length;
     this.marks = new Int32Array(groups * 2);
-    const timeout = options?.timeout ?? null;
-    if (timeout !== null) {
-      checkSeconds(timeout, "timeout");
-      this.own = performance.now() + timeout * 1000;
-    }
-    this.ownSeconds = timeout ?? Infinity;
-    this.shared = ambientDeadline ?? Infinity;
-    this.sharedSeconds = ambientSeconds;
-    this.pick();
     // SIGALRM would have fired between two short calls; a call that starts past the shared deadline says so
-    if (this.shared !== Infinity && performance.now() > this.shared) throw new RegexTimeout(this.sharedSeconds);
+    this.enter();
   }
 
-  private pick(): void {
-    if (this.shared < this.own) {
-      this.deadline = this.shared;
-      this.seconds = this.sharedSeconds;
-    } else {
-      this.deadline = this.own;
-      this.seconds = this.ownSeconds;
-    }
-  }
-
-  /** Control is about to leave the engine for the caller's code (a finditer consumer, a sub callable). */
-  leave(): void {
-    if (this.own !== Infinity) this.leftAt = performance.now();
-  }
-
-  /** Back from the caller's code: the call's own bound did not run meanwhile; runBounded's did, and is checked. */
+  /** Back from the caller's code, whose time counts too. */
   enter(): void {
-    if (this.own !== Infinity) {
-      this.own += performance.now() - this.leftAt;
-      this.pick();
-    }
-    if (this.shared !== Infinity && performance.now() > this.shared) throw new RegexTimeout(this.sharedSeconds);
+    if (performance.now() > this.deadline) throw new RegexTimeout(this.seconds);
   }
 
   /** state_reset */
   reset(): void {
     this.lastmark = -1;
-    this.lastindex = -1;
     this.repeat = null;
   }
 
   checkClock(): void {
-    if (performance.now() > this.deadline) throw new RegexTimeout(this.seconds);
+    this.enter();
     this.nextCheck = this.steps + CLOCK_CHECK_STEPS;
   }
 }
@@ -2296,7 +2116,6 @@ let cPattern: Int32Array = new Int32Array(ctxCap);
 let cPtr: Int32Array = new Int32Array(ctxCap);
 let cCount = new Float64Array(ctxCap);
 let cLastmark: Int32Array = new Int32Array(ctxCap);
-let cLastindex: Int32Array = new Int32Array(ctxCap);
 let cChr: Int32Array = new Int32Array(ctxCap);
 let cJump: Uint8Array = new Uint8Array(ctxCap);
 let cTop: Uint8Array = new Uint8Array(ctxCap);
@@ -2324,7 +2143,6 @@ function growCtx(): void {
   counts.set(cCount);
   cCount = counts;
   cLastmark = grow32(cLastmark);
-  cLastindex = grow32(cLastindex);
   cChr = grow32(cChr);
   cJump = grow8(cJump);
   cTop = grow8(cTop);
@@ -2348,7 +2166,6 @@ function trimStacks(): void {
     cPtr = new Int32Array(ctxCap);
     cCount = new Float64Array(ctxCap);
     cLastmark = new Int32Array(ctxCap);
-    cLastindex = new Int32Array(ctxCap);
     cChr = new Int32Array(ctxCap);
     cJump = new Uint8Array(ctxCap);
     cTop = new Uint8Array(ctxCap);
@@ -2441,7 +2258,6 @@ function sreMatch(st: State, startPattern: number, toplevel: boolean): boolean {
           case OP_MARK: {
             // <MARK> <gid>
             const i = code[pattern] as number;
-            if (i & 1) st.lastindex = (i >> 1) + 1;
             if (i > st.lastmark) {
               // lastmark is the highest valid index in marks; if it rises by more than one, the marks in
               // between were not met and are cleared
@@ -2582,7 +2398,6 @@ function sreMatch(st: State, startPattern: number, toplevel: boolean): boolean {
           case OP_BRANCH:
             // <BRANCH> <0=skip> code <JUMP> ... <NULL>
             cLastmark[ctx] = st.lastmark;
-            cLastindex[ctx] = st.lastindex;
             if (st.repeat !== null) dtop = markPush(marks, st.lastmark, dtop);
             label = L_BRANCH;
             break dispatch;
@@ -2623,7 +2438,6 @@ function sreMatch(st: State, startPattern: number, toplevel: boolean): boolean {
               break dispatch;
             }
             cLastmark[ctx] = st.lastmark;
-            cLastindex[ctx] = st.lastindex;
             if (st.repeat !== null) dtop = markPush(marks, st.lastmark, dtop);
             if (code[tail] === OP_LITERAL) {
               // tail starts with a literal. skip positions where the rest of the pattern cannot match
@@ -2675,7 +2489,6 @@ function sreMatch(st: State, startPattern: number, toplevel: boolean): boolean {
             }
             // general case
             cLastmark[ctx] = st.lastmark;
-            cLastindex[ctx] = st.lastindex;
             if (st.repeat !== null) dtop = markPush(marks, st.lastmark, dtop);
             label = L_MIN_REPEAT_ONE;
             break dispatch;
@@ -2747,7 +2560,6 @@ function sreMatch(st: State, startPattern: number, toplevel: boolean): boolean {
             // see if the tail matches
             st.repeat = rep.prev;
             cLastmark[ctx] = st.lastmark;
-            cLastindex[ctx] = st.lastindex;
             if (st.repeat !== null) dtop = markPush(marks, st.lastmark, dtop);
             // DO_JUMP(JUMP_MIN_UNTIL_2, pattern)
             cPattern[ctx] = pattern;
@@ -2841,7 +2653,6 @@ function sreMatch(st: State, startPattern: number, toplevel: boolean): boolean {
             if (ptr >= back) {
               st.ptr = ptr - back;
               cLastmark[ctx] = st.lastmark;
-              cLastindex[ctx] = st.lastindex;
               if (st.repeat !== null) dtop = markPush(marks, st.lastmark, dtop);
               // DO_JUMP0(JUMP_ASSERT_NOT, pattern + 2)
               cPattern[ctx] = pattern;
@@ -3032,7 +2843,6 @@ function sreMatch(st: State, startPattern: number, toplevel: boolean): boolean {
           // we may have enough matches, but if we can match another item, do so
           rep.count = n;
           cLastmark[ctx] = st.lastmark;
-          cLastindex[ctx] = st.lastindex;
           dtop = markPush(marks, st.lastmark, dtop);
           // zero-width match protection
           if (dtop + 1 > dataCap) growData(dtop + 1);
@@ -3088,7 +2898,6 @@ function sreMatch(st: State, startPattern: number, toplevel: boolean): boolean {
           // save the marks; zero-width match protection: `ptr` is where this match starts, and a match that
           // ends there ends the loop
           cLastmark[ctx] = st.lastmark;
-          cLastindex[ctx] = st.lastindex;
           dtop = markPush(marks, st.lastmark, dtop);
           ptr = st.ptr;
           // DO_JUMP0(JUMP_POSS_REPEAT_2, pattern + 3)
@@ -3129,7 +2938,6 @@ function sreMatch(st: State, startPattern: number, toplevel: boolean): boolean {
             }
             if (st.repeat !== null && lastmark >= 0) markRestore(marks, lastmark, dtop);
             st.lastmark = lastmark;
-            st.lastindex = cLastindex[ctx] as number;
             pattern += code[pattern] as number;
             label = L_BRANCH;
             break;
@@ -3141,7 +2949,6 @@ function sreMatch(st: State, startPattern: number, toplevel: boolean): boolean {
             }
             if (st.repeat !== null && lastmark >= 0) markRestore(marks, lastmark, dtop);
             st.lastmark = lastmark;
-            st.lastindex = cLastindex[ctx] as number;
             ptr--;
             cCount[ctx] = (cCount[ctx] as number) - 1;
             label = jump === JUMP_REPEAT_ONE_1 ? L_REPEAT_ONE_1 : L_REPEAT_ONE_2;
@@ -3153,7 +2960,6 @@ function sreMatch(st: State, startPattern: number, toplevel: boolean): boolean {
             }
             if (st.repeat !== null && lastmark >= 0) markRestore(marks, lastmark, dtop);
             st.lastmark = lastmark;
-            st.lastindex = cLastindex[ctx] as number;
             st.ptr = ptr;
             st.steps = steps;
             st.nextCheck = nextCheck;
@@ -3191,7 +2997,6 @@ function sreMatch(st: State, startPattern: number, toplevel: boolean): boolean {
               dtop -= lastmark + 1;
             }
             st.lastmark = lastmark;
-            st.lastindex = cLastindex[ctx] as number;
             rep.count = (cCount[ctx] as number) - 1;
             st.ptr = ptr;
             label = L_MAX_UNTIL_TAIL;
@@ -3215,7 +3020,6 @@ function sreMatch(st: State, startPattern: number, toplevel: boolean): boolean {
               dtop -= lastmark + 1;
             }
             st.lastmark = lastmark;
-            st.lastindex = cLastindex[ctx] as number;
             st.ptr = ptr;
             const n = cCount[ctx] as number;
             const max = code[rep.pattern + 2] as number;
@@ -3275,7 +3079,6 @@ function sreMatch(st: State, startPattern: number, toplevel: boolean): boolean {
               dtop -= lastmark + 1;
             }
             st.lastmark = lastmark;
-            st.lastindex = cLastindex[ctx] as number;
             st.ptr = ptr;
             ret = false;
             label = L_POSS_REPEAT_TAIL;
@@ -3296,7 +3099,6 @@ function sreMatch(st: State, startPattern: number, toplevel: boolean): boolean {
               dtop -= lastmark + 1;
             }
             st.lastmark = lastmark;
-            st.lastindex = cLastindex[ctx] as number;
             pattern += code[pattern] as number;
             label = L_DISPATCH;
             break;
@@ -3359,7 +3161,6 @@ function sreSearch(st: State): boolean {
       if (sreMatch(st, 2 * prefixSkip, false)) return true;
       ++ptr;
       st.lastmark = -1;
-      st.lastindex = -1;
     }
     return false;
   }
@@ -3402,7 +3203,6 @@ function sreSearch(st: State): boolean {
           // close but no cigar -- try again
           if (++ptr >= end) return false;
           st.lastmark = -1;
-          st.lastindex = -1;
         }
         i = overlap[i - 1] as number;
       } while (i !== 0);
@@ -3426,7 +3226,6 @@ function sreSearch(st: State): boolean {
       if (sreMatch(st, 0, false)) return true;
       ptr++;
       st.lastmark = -1;
-      st.lastindex = -1;
     }
   }
 
@@ -3444,7 +3243,6 @@ function sreSearch(st: State): boolean {
   while (!status && ptr < end) {
     ptr++;
     st.lastmark = -1;
-    st.lastindex = -1;
     st.start = ptr;
     st.ptr = ptr;
     status = sreMatch(st, 0, false);
@@ -3461,10 +3259,6 @@ export type GroupKey = number | string;
 export class Match {
   readonly re: Pattern;
   readonly string: string;
-  readonly pos: number;
-  readonly endpos: number;
-  /** The last matched group's number, or null. */
-  readonly lastindex: number | null;
   private readonly subject: Subject;
   private readonly regs: Int32Array;
 
@@ -3473,8 +3267,6 @@ export class Match {
     this.re = pattern;
     this.subject = st.subject;
     this.string = st.subject.text;
-    this.pos = 0;
-    this.endpos = st.end;
     const groups = pattern.groups;
     const regs = new Int32Array(2 * (groups + 1));
     regs[0] = st.start;
@@ -3495,13 +3287,6 @@ export class Match {
       }
     }
     this.regs = regs;
-    this.lastindex = st.lastindex >= 0 ? st.lastindex : null;
-  }
-
-  /** The last matched group's name, or null. */
-  get lastgroup(): string | null {
-    if (this.lastindex === null) return null;
-    return this.re.indexgroup[this.lastindex] ?? null;
   }
 
   private index(group: GroupKey): number {
@@ -3521,31 +3306,20 @@ export class Match {
     return this.subject.slice(a, this.regs[2 * i + 1] as number);
   }
 
-  /** `m.group()`, `m.group(g)`, `m.group(g1, g2, ...)`. */
+  /** `m.group()`, `m.group(g)`. */
   group(): string;
   group(group: GroupKey): string | null;
-  group(group: GroupKey, ...more: GroupKey[]): (string | null)[];
-  group(...groups: GroupKey[]): string | null | (string | null)[] {
-    if (groups.length === 0) return this.slice(0);
-    if (groups.length === 1) return this.slice(this.index(groups[0] as GroupKey));
-    return groups.map((g) => this.slice(this.index(g)));
+  group(group: GroupKey = 0): string | null {
+    return this.slice(this.index(group));
   }
 
-  groups(): (string | null)[];
-  groups<D>(defaultValue: D): (string | D)[];
-  groups(defaultValue: unknown = null): unknown[] {
-    const out: unknown[] = [];
-    for (let i = 1; i <= this.re.groups; i++) out.push(this.slice(i) ?? defaultValue);
-    return out;
+  groups(): (string | null)[] {
+    return Array.from({ length: this.re.groups }, (_, i) => this.slice(i + 1));
   }
 
   /** Named groups in definition order. A Map, so a group named `__proto__` or `constructor` is just a key. */
-  groupdict(): Map<string, string | null>;
-  groupdict<D>(defaultValue: D): Map<string, string | D>;
-  groupdict(defaultValue: unknown = null): Map<string, unknown> {
-    const out = new Map<string, unknown>();
-    for (const [name, i] of this.re.groupindex) out.set(name, this.slice(i) ?? defaultValue);
-    return out;
+  groupdict(): Map<string, string | null> {
+    return new Map([...this.re.groupindex].map(([name, i]) => [name, this.slice(i)]));
   }
 
   /** -1 for a group that did not take part. */
@@ -3560,11 +3334,6 @@ export class Match {
   span(group: GroupKey = 0): [number, number] {
     const i = this.index(group);
     return [this.regs[2 * i] as number, this.regs[2 * i + 1] as number];
-  }
-
-  /** `m.expand(template)`: the template's backslash escapes and group references filled in from this match. */
-  expand(template: string): string {
-    return expandTemplate(parseTemplate(template, this.re), this);
   }
 }
 
@@ -3673,8 +3442,6 @@ export class Pattern {
   readonly groups: number;
   /** Group name to number, in definition order. */
   readonly groupindex: ReadonlyMap<string, number>;
-  /** @internal Group number to name. */
-  readonly indexgroup: readonly (string | null)[];
   private readonly program: Program;
 
   /** @internal Use `compile`. */
@@ -3686,18 +3453,15 @@ export class Pattern {
     this.flags = finalFlags;
     this.groups = p.state.groups - 1;
     this.groupindex = p.state.groupdict;
-    const indexgroup = new Array<string | null>(p.state.groups).fill(null);
-    for (const [name, i] of p.state.groupdict) indexgroup[i] = name;
-    this.indexgroup = indexgroup;
   }
 
-  private state(text: string, options: CallOptions | undefined): State {
-    return new State(this.program, this.groups, subjectOf(text), options);
+  private state(text: string): State {
+    return new State(this.program, this.groups, subjectOf(text));
   }
 
   /** The first match anywhere in `text`, or null. */
-  search(text: string, options?: CallOptions): Match | null {
-    const st = this.state(text, options);
+  search(text: string): Match | null {
+    const st = this.state(text);
     try {
       return sreSearch(st) ? new Match(this, st) : null;
     } finally {
@@ -3706,8 +3470,8 @@ export class Pattern {
   }
 
   /** A match at the start of `text`, or null. */
-  match(text: string, options?: CallOptions): Match | null {
-    const st = this.state(text, options);
+  match(text: string): Match | null {
+    const st = this.state(text);
     try {
       return matchAtStart(st) ? new Match(this, st) : null;
     } finally {
@@ -3716,8 +3480,8 @@ export class Pattern {
   }
 
   /** A match of the whole of `text`, or null. */
-  fullmatch(text: string, options?: CallOptions): Match | null {
-    const st = this.state(text, options);
+  fullmatch(text: string): Match | null {
+    const st = this.state(text);
     st.matchAll = true;
     try {
       return matchAtStart(st) ? new Match(this, st) : null;
@@ -3726,11 +3490,10 @@ export class Pattern {
     }
   }
 
-/** Every non-overlapping match, lazily, left to right. A `timeout` covers the matching of the whole iteration
-   *  and not the consumer's time between matches; inside runBounded the consumer's time counts too. */
-  finditer(text: string, options?: CallOptions): IterableIterator<Match> {
-    const st = this.state(text, options);
-    st.leave();
+/** Every non-overlapping match, lazily, left to right. Inside runBounded the consumer's time between
+   *  matches counts too. */
+  finditer(text: string): IterableIterator<Match> {
+    const st = this.state(text);
     return this.scan(st);
   }
 
@@ -3750,14 +3513,13 @@ export class Pattern {
       const match = new Match(this, st);
       st.mustAdvance = st.ptr === st.start;
       st.start = st.ptr;
-      st.leave();
       yield match;
     }
   }
 
   /** With no group: the matches. With one: that group ("" when unset). With more: an array per match. */
-  findall(text: string, options?: CallOptions): (string | string[])[] {
-    const st = this.state(text, options);
+  findall(text: string): (string | string[])[] {
+    const st = this.state(text);
     const subject = st.subject;
     const out: (string | string[])[] = [];
     try {
@@ -3782,8 +3544,8 @@ export class Pattern {
   }
 
   /** `maxsplit` 0 is no limit. A capturing group's text is in the result, `null` where it did not take part. */
-  split(text: string, maxsplit = 0, options?: CallOptions): (string | null)[] {
-    const st = this.state(text, options);
+  split(text: string, maxsplit = 0): (string | null)[] {
+    const st = this.state(text);
     const subject = st.subject;
     const out: (string | null)[] = [];
     let n = 0;
@@ -3811,15 +3573,15 @@ export class Pattern {
   }
 
   /** `count` 0 is every match. */
-  sub(repl: Replacement, text: string, count = 0, options?: CallOptions): string {
-    return this.subx(repl, text, count, options)[0];
+  sub(repl: Replacement, text: string, count = 0): string {
+    return this.subx(repl, text, count)[0];
   }
 
-  subn(repl: Replacement, text: string, count = 0, options?: CallOptions): [string, number] {
-    return this.subx(repl, text, count, options);
+  subn(repl: Replacement, text: string, count = 0): [string, number] {
+    return this.subx(repl, text, count);
   }
 
-  private subx(repl: Replacement, text: string, limit: number, options: CallOptions | undefined): [string, number] {
+  private subx(repl: Replacement, text: string, limit: number): [string, number] {
     let filter: Replacement = repl;
     if (typeof repl === "string" && repl.includes("\\")) {
       // not a literal; hand it over to the template compiler (re._subx)
@@ -3831,9 +3593,9 @@ export class Pattern {
         filter = (match: Match): string => expandTemplate(template, match);
       }
     }
-    const st = this.state(text, options);
+    const st = this.state(text);
     const subject = st.subject;
-    const out: unknown[] = [];
+    const out: string[] = [];
     let n = 0;
     let i = 0;
     while (!limit || n < limit) {
@@ -3853,11 +3615,8 @@ export class Pattern {
       else {
         // pass match object through filter
         const match = new Match(this, st);
-        st.leave();
-        const item: unknown = filter(match);
+        out.push(filter(match));
         st.enter();
-        // Python drops None; undefined is the nearest thing a JavaScript callable returns by accident
-        if (item !== null && item !== undefined) out.push(item);
       }
       i = e;
       n += 1;
@@ -3866,13 +3625,6 @@ export class Pattern {
     }
     // get segment following last match
     if (i < st.end) out.push(subject.slice(i, st.end));
-    // str.join's check, at the end as in Python: every callable has run by the time a bad item is reported
-    for (let k = 0; k < out.length; k++) {
-      const item = out[k];
-      if (typeof item !== "string") {
-        throw new ReTypeError(`sequence item ${k}: expected str instance, ${pyTypeName(item)} found`);
-      }
-    }
     return [out.join(""), n];
   }
 }
@@ -3928,71 +3680,8 @@ export function compile(pattern: string | Pattern, flags = 0): Pattern {
   return compiled;
 }
 
-/** `re.purge`. */
-export function purge(): void {
-  cache.clear();
-}
-
-export function search(pattern: string | Pattern, text: string, flags = 0, options?: CallOptions): Match | null {
-  return compile(pattern, flags).search(text, options);
-}
-
-export function match(pattern: string | Pattern, text: string, flags = 0, options?: CallOptions): Match | null {
-  return compile(pattern, flags).match(text, options);
-}
-
-export function fullmatch(pattern: string | Pattern, text: string, flags = 0, options?: CallOptions): Match | null {
-  return compile(pattern, flags).fullmatch(text, options);
-}
-
-export function finditer(
-  pattern: string | Pattern,
-  text: string,
-  flags = 0,
-  options?: CallOptions,
-): IterableIterator<Match> {
-  return compile(pattern, flags).finditer(text, options);
-}
-
-export function findall(
-  pattern: string | Pattern,
-  text: string,
-  flags = 0,
-  options?: CallOptions,
-): (string | string[])[] {
-  return compile(pattern, flags).findall(text, options);
-}
-
-export function split(
-  pattern: string | Pattern,
-  text: string,
-  maxsplit = 0,
-  flags = 0,
-  options?: CallOptions,
-): (string | null)[] {
-  return compile(pattern, flags).split(text, maxsplit, options);
-}
-
-export function sub(
-  pattern: string | Pattern,
-  repl: Replacement,
-  text: string,
-  count = 0,
-  flags = 0,
-  options?: CallOptions,
-): string {
-  return compile(pattern, flags).sub(repl, text, count, options);
-}
-
-export function subn(
-  pattern: string | Pattern,
-  repl: Replacement,
-  text: string,
-  count = 0,
-  flags = 0,
-  options?: CallOptions,
-): [string, number] {
-  return compile(pattern, flags).subn(repl, text, count, options);
+export function search(pattern: string | Pattern, text: string, flags = 0): Match | null {
+  return compile(pattern, flags).search(text);
 }
 
 const ESCAPE_CHARS = "()[]{}?*+-|^$\\.&~# \t\n\r\v\f";

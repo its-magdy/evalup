@@ -58,18 +58,13 @@ const PLAN_NOTE =
   "(or work/<run-id>/plan.json, or work/plan-<run-id>.json) is missing or no longer hashes to the " +
   "manifest's plan_sha256 (rebuilt since?), and --resume refuses any other plan";
 
-/** json.loads(text): ValueError is the caller's to catch; a RecursionError is not one. */
-function jsonLoads(text: string): JsonValue {
-  return loads(text);
-}
-
 /** read_results: results.json, or null while it is unreadable. */
 function readResults(runDir: string): PyDict<JsonValue> | null {
   const path = osPath.join(runDir, "results.json");
   if (!osPath.isfile(path)) return null;
   let doc: JsonValue;
   try {
-    doc = jsonLoads(loadText(path, () => undefined) || "");
+    doc = loads(loadText(path, () => undefined) || "");
   } catch (e) {
     if (e instanceof PyValueError) return null;
     throw e;
@@ -77,7 +72,6 @@ function readResults(runDir: string): PyDict<JsonValue> | null {
   return isDict(doc) ? (doc) : null;
 }
 
-/** last_log_event. */
 function lastLogEvent(runDir: string): JsonValue {
   const path = osPath.join(runDir, "run.log");
   if (!osPath.isfile(path)) return null;
@@ -86,7 +80,7 @@ function lastLogEvent(runDir: string): JsonValue {
     const line = strip(raw);
     if (!line) continue;
     try {
-      return jsonLoads(line);
+      return loads(line);
     } catch (e) {
       if (e instanceof PyValueError) return pyDict<JsonValue>({ event: "<unparseable line>" });
       throw e;
@@ -190,7 +184,7 @@ function planOf(runDir: string, doc: PyDict<JsonValue>): string | null {
     if (text === null) continue;
     let plan: JsonValue;
     try {
-      plan = jsonLoads(text);
+      plan = loads(text);
     } catch (e) {
       if (e instanceof PyValueError) continue;
       throw e;
@@ -213,7 +207,7 @@ export function resumeOf(runDir: string, now: PyDateTime | null = null): [string
   let when: string | null = null;
   if (gap !== null) {
     let at = addSeconds(now ?? utcNow(), toNumber(gap));
-    if (at.microsecond) at = addSeconds(replaceMicrosecond(at, 0), 1);
+    if (at.microsecond) at = addSeconds(replaceMicrosecond(at), 1);
     when = strftime(at, "%Y-%m-%dT%H:%M:%SZ");
   }
   return [resumeCommand(runDir, plan, baseline, when), when, plan];
@@ -224,7 +218,6 @@ function startedRun(runDir: string): boolean {
   return ["results.json", "manifest.yaml"].some((name) => osPath.isfile(osPath.join(runDir, name)));
 }
 
-/** status_of. */
 function statusOf(results: PyDict<JsonValue> | null): JsonValue {
   const summary = truthy(results) ? get(results as PyDict<JsonValue>, "summary") : null;
   if (isDict(summary)) return get(summary, "status");

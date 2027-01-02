@@ -62,9 +62,6 @@ describe("TestPyExc", () => {
     expect(pystr.PyIndexError).toBe(pyexc.PyIndexError);
     expect(pystr.PyUnicodeDecodeError).toBe(pyexc.PyUnicodeDecodeError);
     expect(pystr.PyUnicodeEncodeError).toBe(pyexc.PyUnicodeEncodeError);
-    expect(cookiejar.PyAttributeError).toBe(pyexc.PyAttributeError);
-    expect(cookiejar.PyKeyError).toBe(pyexc.PyKeyError);
-    expect(cookiejar.PyOSError).toBe(pyexc.PyOSError);
     expect(pyhttp.PyOSError).toBe(pyexc.PyOSError);
     expect(pyhttp.ConnectionError).toBe(pyexc.ConnectionError);
     expect(pyhttp.BrokenPipeError).toBe(pyexc.BrokenPipeError);
@@ -101,21 +98,11 @@ describe("TestPyExc", () => {
   });
 });
 
-// Not an exception, but the same clean-up: the jar's urllib is _pyhttp's (one Request, one urllib.parse).
+// Not an exception, but the same clean-up: the jar reads _pyhttp's Request.
 describe("TestOneUrllib", () => {
-  test("test_the_jar_uses_pyhttps_request_and_parse", () => {
-    expect(cookiejar.Request).toBe(pyhttp.Request);
-    expect(cookiejar.urlsplit).toBe(pyhttp.urlsplit);
-    expect(cookiejar.quote).toBe(pyhttp.quote);
-    expect(cookiejar.unquote).toBe(pyhttp.unquote);
-    expect(cookiejar.unwrap).toBe(pyhttp.unwrap);
-  });
-
   test("test_a_secure_cookie_needs_an_https_request", () => {
     const jar = new cookiejar.CookieJar();
-    const msg = new cookiejar.Message();
-    msg.setItem("Set-Cookie", "sid=1; Secure; Path=/");
-    jar.extractCookies({ info: () => msg }, new pyhttp.Request("https://h.example/"));
+    jar.extractCookies(["sid=1; Secure; Path=/"], new pyhttp.Request("https://h.example/"));
     const probe = (url: string): string | null => {
       const r = new pyhttp.Request(url);
       jar.addCookieHeader(r);

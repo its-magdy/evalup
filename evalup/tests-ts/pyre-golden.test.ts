@@ -16,7 +16,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { CPYTHON_VERSION, UNICODE_VERSION } from "../scripts/_pyre.ts";
+import { CPYTHON_VERSION, UNICODE_VERSION } from "../scripts/_pyre_tables.ts";
 import { checkFile, type Tally } from "./pyre_golden.ts";
 
 const GOLDEN = join(import.meta.dir, "golden");

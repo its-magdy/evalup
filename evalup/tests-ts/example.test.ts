@@ -33,7 +33,7 @@ import { describe, test } from "bun:test";
 import { existsSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { type JsonValue, PyDict, dumps, get, loads } from "../scripts/_pyjson.ts";
-import { compile, findall, search } from "../scripts/_pyre.ts";
+import { compile, search } from "../scripts/_pyre.ts";
 import { PyDate, PyDateTime, isoformat, pyStr, readText, rsplit, sortedStrs, split, splitlines, strip } from
   "../scripts/_pystr.ts";
 import { loadYaml } from "../scripts/_yaml11.ts";
@@ -262,7 +262,7 @@ describe("TestBusinessRules", () => {
       const body = text.slice(i + marker.length);
       return body.split("\n## ", 1)[0] as string;
     }
-    const [path, line] = rsplit(source, ":", 1) as [string, string];
+    const [path, line] = rsplit(source, ":") as [string, string];
     const all = splitlines(readText(join(ROOT, path)));
     const n = parseInt(line, 10) - 1;
     if (!(n >= 0 && n < all.length)) throw new Error("IndexError: list index out of range");
@@ -419,13 +419,13 @@ describe("TestPlanTemplate", () => {
   // valid JSON, and wrong.
   test("test_the_five_substituted_values_are_the_only_placeholders", () => {
     const raw = stripComments(loads(readText(join(EXAMPLE, "plan.template.json"))) as Dict);
-    const found = new Set(findall("<[A-Z_]+>", dumps(raw)) as string[]);
+    const found = new Set(compile("<[A-Z_]+>").findall(dumps(raw)) as string[]);
     assertEqual(found, new Set(["<RUN_ID>", "<PLUGIN_ROOT>", "<STATE_DIR>", "<ADAPTER_YAML_AS_JSON>",
       "<PROFILE_CAPABILITY_MATRIX>", "<SUITE_JSON_CASES>"]));
     // `<uuid>`, `<user turn>` and `<answer>` are the ADAPTER's own request and response placeholders
     // (adapter-contract.md), substituted by the runner rather than by the skill -- so the pattern is deliberately
     // narrow, and only SHOUTING placeholders are the template's.
-    assertEqual(findall("<[A-Z_]+>", dumps(fx.buildPlan())), [], "a plan placeholder survived into the built plan");
+    assertEqual(compile("<[A-Z_]+>").findall(dumps(fx.buildPlan())), [], "a plan placeholder survived into the built plan");
   });
 });
 

@@ -408,7 +408,7 @@ export function requireList(field: string, value: unknown, opts: ListOptions = {
   const plural = opts.plural ?? null;
   const ofStrings = opts.ofStrings ?? true;
   if (!Array.isArray(value)) {
-    const leaf = rsplit(field, ".", 1).at(-1) as string;
+    const leaf = rsplit(field, ".").at(-1) as string;
     const hint =
       typeof value === "string" ? `; write \`${leaf}: [${value}]\` if you meant a single ${item}` : "";
     die(`${field} must be a list of ${plural || item + "s"}, got ` + `${pyTypeName(value)}${hint}`);
@@ -893,7 +893,6 @@ export function replaySha256BeforeHashed(case_: PyDict<JsonValue>): string {
   return replayDigest(body);
 }
 
-/** _replay_digest. */
 function replayDigest(body: PyDict<JsonValue>): string {
   const provenance = get(body, "provenance");
   if (isDict(provenance)) {
@@ -1337,7 +1336,6 @@ export class BadJSON extends PyValueError {
   override name = "BadJSON";
 }
 
-/** _reject_constant. */
 function rejectConstant(name: string): never {
   throw new BadJSON(
     `${name} is not JSON: a non-finite number has no strict-JSON ` +
@@ -1359,7 +1357,6 @@ export function loadsStrict(text: string): JsonValue {
   }
 }
 
-/** load_json(path, on_error=None, strict=True). */
 export function loadJson(path: string, onError: OnError | null = null, strict = true): JsonValue | null {
   const fail = onError ?? die;
   try {
@@ -1375,7 +1372,6 @@ export function loadJson(path: string, onError: OnError | null = null, strict = 
   }
 }
 
-/** load_object. */
 export function loadObject(path: string): PyDict<JsonValue> {
   const doc = loadJson(path);
   if (!isDict(doc)) die(`${path}: expected a JSON object, got ` + `${pyTypeName(doc)}`);
@@ -1400,32 +1396,17 @@ export function badRun(message: unknown): never {
   throw new BadRun(pyStr(message));
 }
 
-/** os.path.basename: everything after the last "/" (Node's basename also drops a trailing slash). */
-function pyBasename(path: string): string {
-  return path.slice(path.lastIndexOf("/") + 1);
-}
-
 /** read_run_json(path, on_error=bad_run): read one run artifact through load_json's error contract, as an
  * object. */
 export function readRunJson(path: string, onError: OnError = badRun): PyDict<JsonValue> {
   const doc = loadJson(path, onError);
-  if (!isDict(doc)) onError(`${pyBasename(path)}: expected a JSON object, got ` + `${pyTypeName(doc)}`);
+  if (!isDict(doc)) onError(`${osPath.basename(path)}: expected a JSON object, got ` + `${pyTypeName(doc)}`);
   return doc as PyDict<JsonValue>;
-}
-
-/** os.path.isfile. */
-function isFile(path: string): boolean {
-  if (path.includes("\0")) return false;
-  try {
-    return statSync(path).isFile();
-  } catch {
-    return false;
-  }
 }
 
 /** read_optional_run_json: a conditional artifact. Absent -- or unreadable -- is null. */
 export function readOptionalRunJson(path: string): PyDict<JsonValue> | null {
-  if (!isFile(path)) return null;
+  if (!osPath.isfile(path)) return null;
   try {
     return readRunJson(path);
   } catch (e) {

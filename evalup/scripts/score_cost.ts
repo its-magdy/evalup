@@ -95,9 +95,6 @@ export const HOLDOUT_AGGREGATE_FLOOR = 5;
 // The runner's per-case record; the only file here that names a sealed id.
 export const VERDICTS = "verdicts.jsonl";
 
-// The words this file must never emit, because each of them is a verdict and stats.py owns the only one.
-export const FORBIDDEN_VERDICT_WORDS = ["keep", "better", "worse", "improved", "regressed", "budget", "pass_rate"] as const;
-
 type Dict = PyDict<JsonValue>;
 /** A Python int as _pyjson's value model holds it. */
 type Int = number | bigint;
@@ -126,11 +123,6 @@ function big(x: Int): bigint {
   return typeof x === "bigint" ? x : BigInt(x);
 }
 
-/** isinstance(x, int) and not isinstance(x, bool) */
-function isPlainInt(x: unknown): x is Int {
-  return isInt(x);
-}
-
 /** `for x in value` over a parsed JSON value: a list's items, a dict's keys, a str's characters. */
 function pyIter(value: unknown): unknown[] {
   if (Array.isArray(value)) return value;
@@ -143,7 +135,7 @@ function pyIter(value: unknown): unknown[] {
 
 /** pico_per_token(field, model, raw): a decimal price string -> integer pico-USD per token, or die. */
 export function picoPerToken(field: string, model: string, raw: unknown): bigint {
-  if (typeof raw === "boolean" || !(typeof raw === "string" || isPlainInt(raw))) {
+  if (typeof raw === "boolean" || !(typeof raw === "string" || isInt(raw))) {
     die(
       `price table: ${model}.${field} must be a decimal STRING (got ` +
         `${pyTypeName(raw)}) -- a float price is not exactly ` +
@@ -283,7 +275,7 @@ export function caseUsage(runDir: string, caseId: string, row: unknown = null): 
   const r: Dict = isDict(row) ? (row as Dict) : new PyDict<JsonValue>();
   if (truthy(get(r, "multi_turn"))) {
     const sent = get(r, "turns_sent");
-    if (!isPlainInt(sent) || sent < 1) return null;
+    if (!isInt(sent) || sent < 1) return null;
     const calls: Call[] = [];
     for (let turn = 1; turn <= sent; turn++) {
       const usage = trajectoryUsage(osPath.join(runDir, "cases", caseId, "turns", String(turn), TRAJECTORY));
@@ -337,7 +329,7 @@ export function tokenCount(value: unknown): bigint | null {
     if (Number.isFinite(x) && Number.isInteger(x)) v = BigInt(x);
   }
   if (typeof v === "bigint" && v >= 0n) return v;
-  if (isPlainInt(v) && v >= 0) return big(v);
+  if (isInt(v) && v >= 0) return big(v);
   return null;
 }
 
@@ -594,8 +586,7 @@ function addInt(a: Int, b: bigint): Int {
 
 // The one trace source whose usage a repeat's response.json carries.
 export const RESPONSE_TRACE_SOURCE = "response";
-// A response's usage keys (_sse's), in the order trajectory_usage returns them.
-export const RESPONSE_USAGE_KEYS = ["input_tokens", "output_tokens"] as const;
+// A response's cache keys (_sse's), in the order trajectory_usage returns them.
 export const RESPONSE_CACHE_KEYS = ["cached_input_tokens", "cache_write_input_tokens"] as const;
 
 /** response_usage(path): the LLM calls one recorded response.json reports, or null. */
@@ -653,7 +644,7 @@ export function repeatUnits(runDir: string, cases: PyDict<Dict>, k: Int): PyDict
     if (!Array.isArray(repeats)) continue;
     for (const entry of repeats) {
       const n = isDict(entry) ? get(entry, "n") : null;
-      if (!isPlainInt(n) || n < 1) continue;
+      if (!isInt(n) || n < 1) continue;
       const repeatDir = osPath.join(caseDir, "repeats", intStr(n));
       if (!truthy(get(row, "multi_turn"))) {
         units.set(tuple(caseId, n), [osPath.join(repeatDir, "response.json")]);
@@ -661,7 +652,7 @@ export function repeatUnits(runDir: string, cases: PyDict<Dict>, k: Int): PyDict
       }
       const sent = get(entry as Dict, "turns_sent");
       const paths: string[] = [];
-      if (isPlainInt(sent) && sent >= 1) {
+      if (isInt(sent) && sent >= 1) {
         for (let t = 1; t <= sent; t++) paths.push(osPath.join(repeatDir, "turns", String(t), "response.json"));
       }
       units.set(tuple(caseId, n), paths);
@@ -685,7 +676,7 @@ export interface Run {
 /** price_all_repeats(run, prices, cache_parts): `cost.all_repeats` (#129), every repeat priced, or null at k = 1. */
 export function priceAllRepeats(run: Run, prices: Prices | null, cacheParts: boolean): Dict | null {
   const k = get(run.meta, "k");
-  if (!isPlainInt(k) || k < 2) return null;
+  if (!isInt(k) || k < 2) return null;
   const traces = get(run.manifest, "traces");
   const source = isDict(traces) ? get(traces, "source") : null;
   if (!pyEq(source, RESPONSE_TRACE_SOURCE)) {
@@ -751,10 +742,9 @@ export function priceAllRepeats(run: Run, prices: Prices | null, cacheParts: boo
   return block;
 }
 
-/** dict.pop(key): the value, removed (a KeyError when absent, which no caller reaches). */
+/** dict.pop(key): the value, removed. */
 function pop(d: Dict, key: string): JsonValue {
-  if (!d.has(key)) throw new Error(`KeyError: ${pyRepr(key)}`);
-  const v = d.get(key) as JsonValue;
+  const v = get(d, key);
   d.delete(key);
   return v;
 }
@@ -979,18 +969,13 @@ export function pairedBlock(
   const out = pyDict<JsonValue>({
     n_paired: diffs.length,
     total_delta: trueDiv(sum, scale),
-    mean_delta: diffs.length ? asFloat(toNumber(trueDiv(sum, diffs.length)) / toNumber(intToFloatExact(scale))) : null,
+    mean_delta: diffs.length ? asFloat(toNumber(trueDiv(sum, diffs.length)) / Number(scale)) : null,
     median_delta_ci: scaledCi(medianDiffCi(diffs, alpha), scale),
     sign_test: signTestTwoSided(diffs),
     permutation_test: scaledPermutation(permutationTestExact(diffs, maxStates), scale),
   });
   if (unit) out.set("unit", unit);
   return out;
-}
-
-/** float(int) of a scale (10^3 or 10^12, both exact). */
-function intToFloatExact(x: bigint): number {
-  return Number(x);
 }
 
 /** `x / scale` for x an int or a float, as Python divides. */
@@ -1187,7 +1172,7 @@ export function sealedTotals(raw: Dict, keyList: readonly string[], casesWithUsa
 /** sealed_cost(run, prices): cost.holdout_aggregate (#141), the sealed cases' spend, totals only. */
 export function sealedCost(run: Run, prices: Prices | null): Dict | null {
   const n = get(run.meta, "holdout_excluded");
-  if (!isPlainInt(n) || n < 1) return null;
+  if (!isInt(n) || n < 1) return null;
   const block = pyDict<JsonValue>({ n, floor: HOLDOUT_AGGREGATE_FLOOR });
   const [rows, why] = sealedRows(run);
   if (rows === null) {
@@ -1203,7 +1188,7 @@ export function sealedCost(run: Run, prices: Prices | null): Dict | null {
   const every = priceAllRepeats({ ...run, cases: rows }, prices, cacheParts);
   if (every !== null && !every.has("repeats_sent")) {
     // Another trace source: nothing per repeat is on disk.
-    block.set("all_repeats", pyDict<JsonValue>(["k", "status", "reason"].map((key) => [key, pyIndex(every, key)] as const)));
+    block.set("all_repeats", pyDict<JsonValue>(["k", "status", "reason"].map((key) => [key, get(every, key)] as const)));
   } else if (every !== null) {
     const units = repeatUnits(run.dir, rows, every.get("k") as Int);
     const spent = new Set<string>();
@@ -1221,12 +1206,6 @@ export function sealedCost(run: Run, prices: Prices | null): Dict | null {
       "never pricing it at zero. Each figure is withheld below the floor.",
   );
   return block;
-}
-
-/** d[key], a KeyError when absent (no caller reaches one). */
-function pyIndex(d: Dict, key: string): JsonValue {
-  if (!d.has(key)) throw new Error(`KeyError: ${pyRepr(key)}`);
-  return d.get(key) as JsonValue;
 }
 
 /** latency_block(cases) */

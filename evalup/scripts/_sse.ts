@@ -172,7 +172,6 @@ function at(node: JsonValue, path: JsonValue): JsonValue {
   return node;
 }
 
-/** _data_path. */
 function dataPath(payloads: string[], textPath: JsonValue, done: JsonValue): Obj {
   const parts: string[] = [];
   let bad = 0;
@@ -209,7 +208,6 @@ interface Call {
   result: JsonValue;
 }
 
-/** _ag_ui. */
 function agUi(payloads: string[]): Obj {
   const messages = new PyDict<string[], PyKey>();
   const order: JsonValue[] = [];
@@ -417,7 +415,6 @@ export function toolCallsToOtlp(
   calls: readonly unknown[],
   traceId: JsonValue,
   usage: unknown = null,
-  agentName: JsonValue = null,
 ): Obj {
   const root = hex16(1);
 
@@ -444,7 +441,6 @@ export function toolCallsToOtlp(
       name: "invoke_agent",
       attributes: attrs([
         ["gen_ai.operation.name", "invoke_agent"],
-        ["gen_ai.agent.name", agentName],
       ]),
     }),
   ];

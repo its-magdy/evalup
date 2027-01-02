@@ -30,9 +30,10 @@ import {
 } from "./_pyjson.ts";
 import { pyIntFromStr } from "./_pynum.ts";
 import {
-  cpArray, cpLen, cpSlice, isAlnum, isDigit, lower, pyRepr, pyStr, sortedStrs, strip, upper, utf8Encode,
+  cpArray, cpLen, cpSlice, isAlnum, isDigit, lower, pyRepr, pyStr, sortedStrs, strip, upper,
 } from "./_pystr.ts";
 import { splitPin } from "./_rubric.ts";
+import { sha256Of as sha256OfCase } from "./_seal.ts";
 import { profileRules, ruleCheck, ruleStatus } from "./validate_cases.ts";
 
 type Dict = PyDict<JsonValue>;
@@ -220,12 +221,6 @@ function scriptedResult(verdict: Dict, prefix: string, check: Dict): Dict {
   return pyDict<JsonValue>({ verdict: "unscored", reason: reasons.join("; ") || "not scored" });
 }
 
-/** The run's own case: sha256 over canonical JSON, as the manifest records it (run_cases' sha256_of). */
-function caseSha256(c: JsonValue): string {
-  const text = dumps(c, { sortKeys: true, separators: [",", ":"], ensureAscii: false });
-  return createHash("sha256").update(utf8Encode(text)).digest("hex");
-}
-
 /** case_covers (round 3, F-307): --cases' `covers` per case id, for the cases whose sha256 the run's manifest
  * records -- the run's own cases, not a suite edited since -- and how many matched an id but not its hash. */
 function caseCovers(path: string, runDir: string): [Map<string, string[]>, number] {
@@ -247,7 +242,7 @@ function caseCovers(path: string, runDir: string): [Map<string, string[]>, numbe
   for (const c of list) {
     const id = isDict(c) ? get(c, "id") : null;
     if (typeof id !== "string" || !want.has(id) || out.has(id)) continue;
-    if (!pyEq(caseSha256(c), want.get(id))) {
+    if (!pyEq(sha256OfCase(c), want.get(id))) {
       mismatched += 1;
       continue;
     }

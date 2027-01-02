@@ -230,7 +230,7 @@ export function convert(stateDir: string, ...flags: string[]): JsonValue {
 export function suiteCases(doc: JsonValue): Dict[] {
   const cases = pyList(orList(dget(doc, "cases")));
   const ids = cases.map((c) => (isDict(c) ? dget(c, "id") : null));
-  if (!ids.every((i) => isStr(i)) || setSize(ids) !== ids.length) {
+  if (!ids.every((i) => isStr(i)) || new Set(ids).size !== ids.length) {
     die("refused: a case has no id, or two share one; validate the suite " + "first (run/SKILL.md SS1)");
   }
   return cases as Dict[];
@@ -239,13 +239,6 @@ export function suiteCases(doc: JsonValue): Dict[] {
 /** `x or []`. */
 function orList(x: JsonValue): JsonValue {
   return truthy(x) ? x : [];
-}
-
-/** len(set(xs)). */
-function setSize(xs: readonly JsonValue[]): number {
-  const s = new PyDict<true, PyKey>();
-  for (const x of xs) s.set(x as PyKey, true);
-  return s.size;
 }
 
 /** template_ids: [{template_id, sha256}] from convert_suite.py --templates. */

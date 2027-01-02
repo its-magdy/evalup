@@ -22,7 +22,7 @@ import { dirname, join } from "node:path";
 
 import { type JsonValue, PyDict, dumps, keys, loads, values } from "../scripts/_pyjson.ts";
 import { float, pyRound } from "../scripts/_pynum.ts";
-import { split as reSplit } from "../scripts/_pyre.ts";
+import { compile } from "../scripts/_pyre.ts";
 import { lower, readText, split, splitlines } from "../scripts/_pystr.ts";
 import { LAYER_ORDER, TRACE_DEPENDENT_LAYERS } from "../scripts/run_cases.ts";
 import {
@@ -511,7 +511,7 @@ describe("TestHoldoutSeal", () => {
       assertNotIn(name, body, name);
     }
     assertEqual(body.split('"verdicts.jsonl"').length - 1, 1);
-    const functions = reSplit("\\n(?:export )?(?:async )?function ", body) as string[];
+    const functions = compile("\\n(?:export )?(?:async )?function ").split(body) as string[];
     const readers = functions.slice(1).filter((f) => f.includes("VERDICTS)")).map((f) => split(f, "(", 1)[0]);
     assertEqual(readers, ["sealedRows"]);
     const callers = functions.slice(1)

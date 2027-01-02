@@ -5,15 +5,11 @@
 // Where the port differs in form, not in result:
 //   - die() exits at once, where Python's SystemExit runs the `finally` blocks on its way out; write_atomic
 //     therefore cleans up its temp file before it dies.
-//   - tempfile.mkstemp is written out: the same prefix, directory, flags (O_EXCL, O_NOFOLLOW) and mode 0600, so an
-//     OS error names the same kind of path.
-import { randomInt } from "node:crypto";
+//   - tempfile.mkstemp is _atomic.ts's.
 import {
   chmodSync,
   closeSync,
-  constants as fsConstants,
   fstatSync,
-  openSync,
   readFileSync,
   renameSync,
   statSync,
@@ -22,6 +18,7 @@ import {
 } from "node:fs";
 import { isatty } from "node:tty";
 
+import { mkstemp, osErrorText } from "./_atomic.ts";
 import { ArgumentParser } from "./_argparse.ts";
 import {
   isMain,
@@ -33,7 +30,6 @@ import {
   makedirs,
   noDotPart,
   rootLink,
-  osErrorStr,
   osPath,
   printStdout,
   stateLike,
@@ -91,18 +87,6 @@ const DESCRIPTION = [
   "Usage:",
   "  evalup write-artifact --state-dir <state> <dest.md> [--from <draft>] [--move]",
 ].join("\n");
-
-/** str(OSError) with no filename, or with two (`'a' -> 'b'`, as os.replace words it). */
-function osErrorText(e: unknown, filename: string | null, filename2: string | null = null): string {
-  if (filename === null) {
-    const marker = "\u0000";
-    const withName = osErrorStr(e, marker);
-    const suffix = `: ${pyRepr(marker)}`;
-    return withName.endsWith(suffix) ? withName.slice(0, -suffix.length) : withName;
-  }
-  const text = osErrorStr(e, filename);
-  return filename2 === null || !text.startsWith("[Errno ") ? text : `${text} -> ${pyRepr(filename2)}`;
-}
 
 /** inside: true when `path` is strictly below `root` (both already realpath'd). */
 function inside(root: string, path: string): boolean {
@@ -198,14 +182,8 @@ function readText(src: string | null): string {
   if (src === null && (stdinClosed() || isatty(0))) die("bad input: no --from and no text on stdin");
   let bytes: Uint8Array;
   try {
-    if (src !== null) {
-      if (src.includes("\0")) throw new PyValueError("embedded null byte");
-      bytes = readFileSync(src);
-    } else {
-      bytes = readFileSync(0);
-    }
+    bytes = readFileSync(src ?? 0);
   } catch (e) {
-    if (e instanceof PyValueError) throw e;
     die(`bad input: ${osErrorText(e, src)}`);
   }
   try {
@@ -239,31 +217,6 @@ function existingMode(path: string): number {
     const umask = process.umask();
     return 0o666 & ~umask;
   }
-}
-
-const TEMP_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_";
-
-/** tempfile.mkstemp(prefix=prefix, dir=dir): [fd, path]. Throws the fs error, with the path it was opening. */
-function mkstemp(prefix: string, dir: string): [number, string] {
-  const flags =
-    fsConstants.O_RDWR | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW; // Node opens every fd O_CLOEXEC itself
-  let last: unknown = null;
-  for (let attempt = 0; attempt < 10000; attempt++) {
-    let name = "";
-    for (let i = 0; i < 8; i++) name += TEMP_CHARS[randomInt(TEMP_CHARS.length)];
-    const file = osPath.join(dir, prefix + name);
-    try {
-      return [openSync(file, flags, 0o600), file];
-    } catch (e) {
-      (e as { pyFilename?: string }).pyFilename = file;
-      if ((e as { code?: unknown }).code === "EEXIST") {
-        last = e;
-        continue;
-      }
-      throw e;
-    }
-  }
-  throw last;
 }
 
 /** write_atomic: replace `path` whole, so a reader sees the old file or the new one. */

@@ -16,7 +16,7 @@ import { describe, test } from "bun:test";
 import { accessSync, constants as fsConstants, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { type PyDict, loads } from "../scripts/_pyjson.ts";
-import { MULTILINE, type Match, compile, escape, findall, search } from "../scripts/_pyre.ts";
+import { MULTILINE, type Match, compile, escape, search } from "../scripts/_pyre.ts";
 import { cpSlice, readText, sortedStrs, split, strip } from "../scripts/_pystr.ts";
 import { isDir, isFile, shlexSplit, strIndex, tempDir } from "./fixtures/lane6-util.ts";
 import { ROOT, run, useCleanups } from "./support/proc.ts";
@@ -166,7 +166,7 @@ describe("TestPluginLayout", () => {
       const text = readText(path);
       assertEqual(pythonCall.findall(text), []);
       const found = new Set([...(named.findall(text) as string[]),
-        ...(findall("(?m)^evalup ([a-z][a-z-]*)", text) as string[])]);
+        ...(compile("(?m)^evalup ([a-z][a-z-]*)").findall(text) as string[])]);
       assertEqual(new Set([...found].filter((x) => !commands.has(x))), new Set());
       for (const f of found) seen.add(f);
     });
@@ -268,7 +268,7 @@ describe("TestPluginLayout", () => {
       ["analyze", ["Agent(evalup:trace-analyzer)", "Agent(evalup:judge)"]]]);
     await subTests((p) => `skill=${parentName(p)}`, skillFiles(), (path) => {
       const block = blockOf(path);
-      const agents = findall(String.raw`\bAgent\b(?:\([^)]*\))?`, block);
+      const agents = compile(String.raw`\bAgent\b(?:\([^)]*\))?`).findall(block);
       assertEqual(agents, granted.get(parentName(path)) ?? []);
     });
   });
@@ -413,8 +413,7 @@ describe("TestPluginLayout", () => {
     const optimize = read("skills", "optimize", "SKILL.md");
     // #143: the call runs through `evalup candidate gate`, which saves stats' output as the candidate's
     // holdout-gate.json.
-    const calls = findall(String.raw`evalup candidate gate --state-dir \S+ --app \S+ --id \S+ (\S+) (\S+) --noise-floor (\S+) (\S+)`,
-      optimize) as string[][];
+    const calls = compile(String.raw`evalup candidate gate --state-dir \S+ --app \S+ --id \S+ (\S+) (\S+) --noise-floor (\S+) (\S+)`).findall(optimize) as string[][];
     assertEqual(calls.length, 1, "one decision call");
     const [champion, candidate, noiseA, noiseB] = calls[0] as [string, string, string, string];
     assertIn("<champion>", champion);
@@ -444,23 +443,23 @@ describe("TestPluginLayout", () => {
     // unreachable.
     assertIn("Holdout cases count by being sealed", flat);
     assertIn("usable_by_split:", read("scripts", "validate_cases.ts"));
-    const rows = findall(String.raw`^\| (\d) \| (.+) \| (.+) \|$`, optimize, MULTILINE) as string[][];
+    const rows = compile(String.raw`^\| (\d) \| (.+) \| (.+) \|$`, MULTILINE).findall(optimize) as string[][];
     assertEqual(rows.map(([n]) => n), [..."123456"]);
     assertIn("A sealed holdout exists", (rows[2] as string[])[1]);
     const hints = new Map<string, Set<string>>();
     for (const path of skillFiles()) {
       const hint = search(String.raw`^argument-hint: "(.*)"$`, readText(path), MULTILINE);
       hints.set(parentName(path),
-        hint ? new Set(findall(String.raw`--[\w-]+`, hint.group(1) as string) as string[]) : new Set());
+        hint ? new Set(compile(String.raw`--[\w-]+`).findall(hint.group(1) as string) as string[]) : new Set());
     }
     await subTests(([n]) => `precondition=${n}`, rows, ([, , unlock]) => {
       const u = unlock as string;
       // Every --flag up to the next command, placeholders between.
-      const commands = findall(String.raw`/evalup:(\w+)((?:(?!/evalup:)[^|])*)`, u) as string[][];
+      const commands = compile(String.raw`/evalup:(\w+)((?:(?!/evalup:)[^|])*)`).findall(u) as string[][];
       if (commands.length === 0) assertTrue(u.startsWith("none:"), u);
       for (const [skill, flags] of commands as [string, string][]) {
         assertIn(skill, [...hints.keys()], "no such skill");
-        for (const flag of findall(String.raw`--[\w-]+`, flags) as string[]) {
+        for (const flag of compile(String.raw`--[\w-]+`).findall(flags) as string[]) {
           // Membership, not substring: `--lab` is no flag.
           assertIn(flag, hints.get(skill), `${skill} takes no ${flag}`);
         }

@@ -7,6 +7,7 @@
 //     therefore removes its temp file before it dies, as Python's `except` does.
 import { closeSync, constants as fsConstants, renameSync, unlinkSync, writeSync } from "node:fs";
 
+import { osErrorText } from "./_atomic.ts";
 import { ArgumentParser } from "./_argparse.ts";
 import {
   isMain,
@@ -24,12 +25,7 @@ import {
 } from "./_common.ts";
 import { type JsonValue, PyDict, PyValueError, dumps, get, isDict, isInt, loads, pyEq, pyLess, truthy } from "./_pyjson.ts";
 import { pyRepr, pyStr, readText, strftime, utcNow, utf8Encode } from "./_pystr.ts";
-import { capped, evaluate, verifyReasons } from "./gate.ts";
-
-/** is_int (named apart from _pyjson's isInt, which it calls). */
-function isIntValue(value: unknown): boolean {
-  return isInt(value);
-}
+import { capped, evaluate, inZeroOrNone, verifyReasons } from "./gate.ts";
 
 /** read_manifest. */
 function readManifest(runDir: string): PyDict {
@@ -72,7 +68,7 @@ export function refusals(runDir: string, manifest: PyDict, results: PyDict, allo
     );
   }
   for (const key of ["dataset_version", "scoring_version", "k"]) {
-    if (!isIntValue(get(manifest, key))) {
+    if (!isInt(get(manifest, key))) {
       out.push(
         `manifest ${key} is ${pyRepr(get(manifest, key))}, not an ` +
           "integer (a run older than the field, or a doctored " +
@@ -81,7 +77,7 @@ export function refusals(runDir: string, manifest: PyDict, results: PyDict, allo
     }
   }
   const scoring = get(manifest, "scoring_version");
-  if (isIntValue(scoring) && !pyEq(scoring, SCORING_VERSION)) {
+  if (isInt(scoring) && !pyEq(scoring, SCORING_VERSION)) {
     out.push(
       `the run is at scoring_version ${pyStr(scoring)} and this evalup scores at ${pyStr(SCORING_VERSION)}, so no ` +
         `later run could be diffed against it. ${REPIN_HINT}`,
@@ -110,11 +106,6 @@ export function refusals(runDir: string, manifest: PyDict, results: PyDict, allo
   return out;
 }
 
-/** x in (0, None): Python's `in` compares with ==, so False and 0.0 are 0 too. */
-function inZeroOrNone(x: unknown): boolean {
-  return x === null || pyEq(x, 0);
-}
-
 /** notes_for. `previous` is null (no pointer), UNREADABLE, or the previous pointer's object. */
 export function notesFor(manifest: PyDict, results: PyDict, previous: PyDict | null, allowUngated: boolean): string[] {
   const notes: string[] = [];
@@ -134,7 +125,7 @@ export function notesFor(manifest: PyDict, results: PyDict, previous: PyDict | n
         "--k 1 (the runner refuses a k mismatch); re-pin at the " +
         "mode's default k to diff at it",
     );
-  } else if (isIntValue(k)) {
+  } else if (isInt(k)) {
     notes.push(`later diffs against this baseline need k=${pyStr(k)}`);
   }
   const rows = get(results, "cases");
@@ -163,7 +154,7 @@ export function notesFor(manifest: PyDict, results: PyDict, previous: PyDict | n
     } else {
       notes.push(`replaces baseline ${pyRepr(was[0])} (dataset_version ` + `${pyRepr(was[1])})`);
     }
-    if (isIntValue(was[1]) && pyLess(get(manifest, "dataset_version"), was[1])) {
+    if (isInt(was[1]) && pyLess(get(manifest, "dataset_version"), was[1])) {
       notes.push(
         `this run's dataset_version ` +
           `${pyStr(get(manifest, "dataset_version"))} is OLDER than ` +
@@ -175,20 +166,6 @@ export function notesFor(manifest: PyDict, results: PyDict, previous: PyDict | n
 }
 
 export const UNREADABLE: PyDict = new PyDict([["unreadable", true]]);
-
-/** str(OSError) with two filenames, as os.replace words it: `[Errno N] msg: 'a' -> 'b'`. */
-function osErrorText2(e: unknown, filename: string, filename2: string): string {
-  const text = osErrorStr(e, filename);
-  return text.startsWith("[Errno ") ? `${text} -> ${pyRepr(filename2)}` : text;
-}
-
-/** str(OSError) with no filename: `[Errno N] msg`. */
-function osErrorNoName(e: unknown): string {
-  const marker = "\u0000";
-  const withName = osErrorStr(e, marker);
-  const suffix = `: ${pyRepr(marker)}`;
-  return withName.endsWith(suffix) ? withName.slice(0, -suffix.length) : withName;
-}
 
 /** write_atomic: run_cases.atomic_write's pattern, a plain file write, the pid in the temp name, and the temp file
  * removed when the rename fails. */
@@ -209,14 +186,14 @@ function writeAtomic(path: string, doc: PyDict): void {
     } catch (e) {
       if (e instanceof PyValueError) throw e;
       // A failed write on a file object names no file.
-      throw Object.assign(e as object, { pyText: osErrorNoName(e) });
+      throw Object.assign(e as object, { pyText: osErrorText(e, null) });
     } finally {
       closeSync(fd);
     }
     try {
       renameSync(tmp, path);
     } catch (e) {
-      throw Object.assign(e as object, { pyText: osErrorText2(e, tmp, path) });
+      throw Object.assign(e as object, { pyText: osErrorText(e, tmp, path) });
     }
   } catch (e) {
     const pyText = (e as { pyText?: unknown }).pyText;

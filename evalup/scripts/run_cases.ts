@@ -92,7 +92,7 @@ import {
   writeStderrQuiet,
   writeStdoutRaw,
 } from "./_common.ts";
-import { CookieJar, Message } from "./_cookiejar.ts";
+import { CookieJar } from "./_cookiejar.ts";
 import * as _exec from "./_exec.ts";
 import { EWOULDBLOCK, FlockError, LOCK_EX, LOCK_NB, LockUnavailableError, flock, lockLibc } from "./_flock.ts";
 import * as _history from "./_history.ts";
@@ -282,11 +282,6 @@ function replaceAll(s: string, old: string, rep: string): string {
   return s.split(old).join(rep);
 }
 
-/** isinstance(x, (int, float)) and not isinstance(x, bool). */
-function isRealNumber(x: unknown): x is number | bigint | PyFloat {
-  return isNumber(x);
-}
-
 /** math.isfinite(x) for an int or float: OverflowError for an int past the float range, as in Python. */
 function isFinite_(x: number | bigint | PyFloat): boolean {
   if (typeof x === "bigint") {
@@ -467,12 +462,10 @@ export class RunnerExit extends Error {
   }
 }
 
-/** bad_input. */
 export function badInput(message: string, extra: PyDict<unknown> | null = null): never {
   throw new RunnerExit(EXIT_INPUT, message, extra);
 }
 
-/** preflight_fail. */
 export function preflightFail(message: string, extra: PyDict<unknown> | null = null): never {
   throw new RunnerExit(EXIT_PREFLIGHT, message, extra);
 }
@@ -529,24 +522,20 @@ export function atomicWrite(path: string, text: string): void {
   renameSync(tmp, path);
 }
 
-/** atomic_write_json. */
 export function atomicWriteJson(path: string, obj: unknown): void {
   atomicWrite(path, dumps(obj, { indent: 2, ensureAscii: false }) + "\n");
 }
 
-/** atomic_write_jsonl. */
 export function atomicWriteJsonl(path: string, rows: readonly unknown[]): void {
   atomicWrite(path, rows.map((row) => dumps(row, { ensureAscii: false }) + "\n").join(""));
 }
 
-/** read_json. */
 export function readJson(path: string): JsonValue {
   return loads(readText(path));
 }
 
 // -- SS2. Plan validation --------------------------------------------------------------------------------------------
 
-/** validate_plan. */
 export function validatePlan(plan: unknown, outDir: string, resume = false): Dict {
   if (!isDict(plan)) badInput(`plan must be a JSON object, got ${pyTypeName(plan)}`);
   const p = plan as Dict;
@@ -658,7 +647,6 @@ function warnUnknownKeys(plan: Dict): void {
     "validate-cases names every one)\n");
 }
 
-/** validate_cases_block. */
 export function validateCasesBlock(plan: Dict): void {
   const cases = sub(plan, "cases");
   if (!isList(cases) || cases.length === 0) badInput("cases must be a non-empty list");
@@ -773,7 +761,7 @@ export function validateExecutionBlock(plan: Dict): void {
       `${pyStr(BigInt(attempts) - 1n)} entries (one per retry), got ${pyRepr(backoff)}`);
   }
   const rate = execution.get("infra_rate_abort") as JsonValue;
-  if (!isRealNumber(rate) || !(pyLess(0, rate) && !pyLess(1, rate))) {
+  if (!isNumber(rate) || !(pyLess(0, rate) && !pyLess(1, rate))) {
     badInput(`execution.infra_rate_abort must be a fraction in (0, 1], got ${pyRepr(rate)}`);
   }
   const cap = execution.get("max_turns") as JsonValue;
@@ -783,7 +771,6 @@ export function validateExecutionBlock(plan: Dict): void {
   }
 }
 
-/** validate_adapter_block. */
 export function validateAdapterBlock(plan: Dict, refuseKeys = false): void {
   const adapter = sub(plan, "adapter");
   if (!isDict(adapter)) badInput(`adapter must be an object, got ${pyTypeName(adapter)}`);
@@ -836,7 +823,7 @@ export function validateRateLimit(block: unknown): void {
   if (!isDict(block)) badInput(`${where} must be an object, got ${pyTypeName(block)}`);
   const b = block as Dict;
   // A value or a key that does not belong here can be anything, a secret in the wrong place included: not quoted.
-  const got = (value: unknown): string => (isRealNumber(value) ? pyRepr(value) : `a ${pyTypeName(value)}`);
+  const got = (value: unknown): string => (isNumber(value) ? pyRepr(value) : `a ${pyTypeName(value)}`);
   const unknown = unknownKeys(b, RATE_LIMIT_KEYS);
   if (unknown.length > 0) badInput(`${where} holds ${unknown.length} unknown key(s); it takes ${RATE_LIMIT_KEYS.join(", ")}`);
   if (!RATE_LIMIT_KEYS.some((key) => get(b, key) !== null)) {
@@ -844,7 +831,7 @@ export function validateRateLimit(block: unknown): void {
   }
   for (const key of ["min_interval_s", "window_s"]) {
     const value = get(b, key);
-    if (value !== null && (!isRealNumber(value) || !isFinite_(value) || toNumber(value) <= 0
+    if (value !== null && (!isNumber(value) || !isFinite_(value) || toNumber(value) <= 0
         || toNumber(value) > RATE_LIMIT_MAX_S)) {
       badInput(`${where}.${key} must be a number of seconds in (0, ${RATE_LIMIT_MAX_S}], got ${got(value)}`);
     }
@@ -903,11 +890,6 @@ export async function pySleep(x: unknown): Promise<void> {
   }
 }
 
-/** time.sleep for a computed float. */
-export async function sleepS(seconds: number): Promise<void> {
-  await pySleep(seconds);
-}
-
 /** The whole seconds pySocketTimeout can hold: 2^63 ns. */
 const SOCKET_TIMEOUT_MAX_S = 9_223_372_036;
 
@@ -933,7 +915,7 @@ export class RateBudget {
   private readonly windowRaw: unknown;
   private readonly requestsRaw: unknown;
 
-  constructor(spec: Dict, clock: Clock = monotonic, sleep: Sleep = sleepS) {
+  constructor(spec: Dict, clock: Clock = monotonic, sleep: Sleep = pySleep) {
     this.minIntervalRaw = or(get(spec, "min_interval_s"), 0);
     this.windowRaw = or(get(spec, "window_s"), 0);
     this.requestsRaw = get(spec, "requests");
@@ -951,7 +933,6 @@ export class RateBudget {
     this.sleep = sleep;
   }
 
-  /** wait_s. */
   waitS(): number {
     if (this.finished.length === 0) return 0.0;
     const now = this.clock();
@@ -1154,7 +1135,7 @@ export function secretHeaderNames(adapter: Dict, secretPaths: Iterable<string>):
   const staticPrefix = "adapter.invocation.headers.";
   for (const path of secretPaths) {
     if (path.startsWith(staticPrefix)) names.add(path.slice(staticPrefix.length));
-    else if (path.includes(".invocation.auth.headers.")) names.add(rsplit(path, ".", 1).at(-1));
+    else if (path.includes(".invocation.auth.headers.")) names.add(rsplit(path, ".").at(-1));
   }
   return names;
 }
@@ -1266,9 +1247,7 @@ export function renderTemplate(node: unknown, vals: PyDict<unknown>): unknown {
   if (vals.has(node)) return vals.get(node);
   const markers = keys(vals).filter((marker) => node.includes(marker));
   if (markers.length === 0) return node;
-  const ordered = markers.map((m, i) => [m, i] as const)
-    .sort((a, b) => cpLen(b[0]) - cpLen(a[0]) || a[1] - b[1])
-    .map(([m]) => m);
+  const ordered = markers.sort((a, b) => cpLen(b) - cpLen(a));
   const pattern = re.compile(ordered.map((m) => re.escape(m)).join("|"));
   return pattern.sub((match) => {
     const value = vals.get(match.group(0) as string);
@@ -1304,7 +1283,6 @@ export function findMarkerPath(node: unknown, marker: string, path: KeyPath = []
   return pyEq(node, marker) ? path : null;
 }
 
-/** extract_path. */
 export function extractPath(body: unknown, path: readonly (string | number)[]): unknown {
   let node = body;
   for (const key of path) {
@@ -1426,7 +1404,6 @@ export function buildHeaders(adapter: Dict, case_: Dict, identityMap: unknown, a
   return headers;
 }
 
-/** redact. */
 export function redact(headers: PyDict<unknown, PyKey>, secretNames: Set<unknown>): PyDict<unknown, PyKey> {
   const out = new PyDict<unknown, PyKey>();
   for (const [name, value] of headers.entries()) out.set(name, secretNames.has(name) ? "<redacted>" : value);
@@ -1440,21 +1417,9 @@ export function writeExchange(directory: string, record: Obj): void {
   atomicWriteJson(osPath.join(directory, "response.json"), strictNumbers(sub(record, "response") as Obj));
 }
 
-/** _CookieResponse: what CookieJar.extract_cookies reads off a response: its headers. */
-class CookieResponse {
-  readonly message = new Message();
-  constructor(setCookies: readonly unknown[]) {
-    for (const value of setCookies) this.message.setItem("Set-Cookie", value as string);
-  }
-
-  info(): Message {
-    return this.message;
-  }
-}
-
 /** absorb_cookies: store a response's Set-Cookie headers in the conversation's jar. */
 export function absorbCookies(jar: CookieJar, url: string, setCookies: unknown): void {
-  if (truthy(setCookies)) jar.extractCookies(new CookieResponse(pyIter(setCookies)), new Request(url));
+  if (truthy(setCookies)) jar.extractCookies(pyIter(setCookies) as string[], new Request(url));
 }
 
 /** merged_cookie_header: one Cookie header, the auth cookie, then the jar's (SS2). */
@@ -1556,7 +1521,6 @@ function contentType(headers: unknown): string {
   return "";
 }
 
-/** is_event_stream. */
 export function isEventStream(headers: unknown): boolean {
   return lower(strip(split(contentType(headers), ";")[0] as string)) === "text/event-stream";
 }
@@ -1814,16 +1778,15 @@ const SIGACTION = ((): { handler: (signo: number) => bigint; setDefault: (signo:
     return none;
   }
 })();
-const SIGNAL_HANDLER_AT_START = SIGACTION.handler;
 
 /** SIGINT ignored when this process started (a background job): Python's runner keeps it ignored. */
-const SIGINT_IGNORED = SIGNAL_HANDLER_AT_START(osConstants.signals.SIGINT) === 1n;
+const SIGINT_IGNORED = SIGACTION.handler(osConstants.signals.SIGINT) === 1n;
 
 /** Of SIGINT, SIGTERM and SIGHUP, the ones not ignored when this process started (read at load, before any listener
  * is added): the ones prelook_fix may hold across its write window. Removing Bun's last listener for a signal sets
  * it to SIG_DFL, so a signal ignored at start (nohup's SIGHUP) must never get one. */
 export const SIGNALS_CAUGHT_AT_START: readonly NodeJS.Signals[] = (["SIGINT", "SIGTERM", "SIGHUP"] as const)
-  .filter((name) => SIGNAL_HANDLER_AT_START(osConstants.signals[name]) !== 1n);
+  .filter((name) => SIGACTION.handler(osConstants.signals[name]) !== 1n);
 
 /** A SIGINT the runner's own code must raise as KeyboardInterrupt at its next checkpoint. */
 let PENDING_INTERRUPT = false;
@@ -1895,7 +1858,6 @@ function dieBySigint(): never {
 
 // -- Layer applicability (contract SS5's trigger column) -----------------------------------------------------------
 
-/** applicable_layers. */
 export function applicableLayers(case_: Dict, traceCollected: boolean): string[] {
   const expect = orDict(get(case_, "expect"));
   const answer = orDict(aget(expect, "answer"));
@@ -1913,17 +1875,14 @@ export function applicableLayers(case_: Dict, traceCollected: boolean): string[]
   return layers;
 }
 
-/** na. */
 export function na(name: string): Obj {
   return new PyDict<unknown>([["layer", name], ["verdict", NA]]);
 }
 
-/** unscorable. */
 export function unscorable(name: string, blockedBy: unknown): Obj {
   return new PyDict<unknown>([["layer", name], ["verdict", UNSCORABLE], ["blocked_by", blockedBy]]);
 }
 
-/** unscored. */
 export function unscored(name: string, reason: unknown): Obj {
   return new PyDict<unknown>([["layer", name], ["verdict", UNSCORED], ["reason", reason]]);
 }
@@ -1962,7 +1921,7 @@ export const RUN_TRIGGERED = ["http", "loops"] as const;
 
 /** The last dotted segment of a layer name: name.rsplit(".", 1)[-1]. */
 function baseName(name: string): string {
-  return rsplit(name, ".", 1).at(-1) as string;
+  return rsplit(name, ".").at(-1) as string;
 }
 
 /** roll_up: SS10's case-verdict rollup, first match wins. */
@@ -2119,7 +2078,6 @@ export function caseText(case_: Dict): unknown {
   return "";
 }
 
-/** user_turn_count. */
 export function userTurnCount(case_: Dict): number {
   return pyIter(caseMessages(case_)).filter((m) => isDict(m) && pyEq(aget(m, "role"), "user")).length;
 }
@@ -2162,7 +2120,6 @@ export function multiTurnCounts(graded: readonly Obj[]): Obj | null {
   ]);
 }
 
-/** flatten_layers. */
 export function flattenLayers(layers: PyDict<unknown>): PyDict<unknown> {
   const out = new PyDict<unknown>();
   for (const [name, layer] of items(layers)) out.set(name, aget(layer, "verdict"));
@@ -2249,11 +2206,6 @@ function timeTime(): number {
   return Date.now() / 1000;
 }
 
-/** str(uuid.uuid4()). */
-function uuid4(): string {
-  return randomUUID();
-}
-
 /** An OSError as Python raises it from open() or os.stat: a Node system error, or a PyOSError. */
 export function isOSError(e: unknown): boolean {
   if (e instanceof PyOSError) return true;
@@ -2304,9 +2256,6 @@ export class PySet {
   }
   values(): unknown[] {
     return keys(this.d);
-  }
-  and(other: PySet): PySet {
-    return new PySet(this.values().filter((x) => other.has(x)));
   }
 }
 
@@ -2734,7 +2683,6 @@ export class Runner {
       ? withoutUrl(error, [this.written("invocation", "base_url"), this.written("invocation", "endpoint")], this.url) : error;
   }
 
-  /** prepare_http. */
   prepareHttp(invocation: Dict): void {
     const base = get(invocation, "base_url");
     if (!isStr(base) || !base) preflightFail("adapter.invocation.base_url is required for invocation.mode: http");
@@ -2903,7 +2851,7 @@ export class Runner {
     }
     if (pyEq(style, "cookie") && !pyEq(mode, "http")) preflightFail(`${where}.style: cookie needs invocation.mode: http`);
     const delay = get(b, "turn_delay_s", 0);
-    if (!isRealNumber(delay) || pyLess(delay, 0)) {
+    if (!isNumber(delay) || pyLess(delay, 0)) {
       preflightFail(`${where}.turn_delay_s must be a number >= 0, got ${got("turn_delay_s")}`);
     }
     const memory = get(b, "memory");
@@ -2995,7 +2943,6 @@ export class Runner {
     return scrub(text, probeRedactions(sub(this.plan, "adapter") as Dict), 1, fromApp) as string;
   }
 
-  /** timeout. */
   timeout(): unknown {
     const declared = get(this.execution, "timeout_s");
     if (truthy(declared)) return declared;
@@ -3010,7 +2957,7 @@ export class Runner {
     const where = fromPlan ? "execution.timeout_s (the plan's, or the command's timeout flag)" : "adapter.invocation.timeout_s";
     const got = quoted(value, fromPlan ? null : this.written("invocation", "timeout_s"));
     // Number(), not toNumber: an int past the float range is Infinity here, not an OverflowError.
-    const seconds = typeof value === "bigint" ? Number(value) : isRealNumber(value) ? toNumber(value) : NaN;
+    const seconds = typeof value === "bigint" ? Number(value) : isNumber(value) ? toNumber(value) : NaN;
     if (!(Number.isFinite(seconds) && seconds > 0)) {
       preflightFail(`${where} must be a plain number of seconds above 0, such as 30, got ${got}` +
         (isStr(value) ? "; a quoted number, a ${NAME} or 1e2 (write 100) is text" : ""));
@@ -3171,8 +3118,7 @@ export class Runner {
 
   /** append_holdout_ledger: SS6 / decision D8: the runner records the look. */
   appendHoldoutLedger(): void {
-    const path = this.ledgerPath();
-    if (path === null) return;
+    const path = this.ledgerPath() as string;
     const looks = this.looks(path);
     const recorded = this.resume && looks.runs.has(sub(this.plan, "run_id") as string);
     if (!recorded) {
@@ -3315,12 +3261,11 @@ export class Runner {
   // -- trace collection --
   /** read_trace_id: explicit correlation only (adapter hard rule 1). */
   readTraceId(result: Obj): string | null {
-    if (pyEq(this.traceState.get("source"), RESPONSE_TRACE_SOURCE)) return uuid4().split("-").join("");
+    if (pyEq(this.traceState.get("source"), RESPONSE_TRACE_SOURCE)) return randomUUID().split("-").join("");
     const value = this.rawTraceId(result);
     return isStr(value) && value ? value : null;
   }
 
-  /** raw_trace_id. */
   rawTraceId(result: Obj): unknown {
     const correlation = aget(orDict(get(this.adapter, "traces")), "correlation");
     const body = get(result, "body");
@@ -3381,17 +3326,14 @@ export class Runner {
     }
   }
 
-  /** completeness. */
   completeness(): unknown {
     return orDict(aget(orDict(get(this.adapter, "traces")), "completeness"));
   }
 
-  /** max_wait_s. */
   maxWaitS(): unknown {
     return or(aget(this.completeness(), "max_wait_s"), DEFAULT_MAX_WAIT_S);
   }
 
-  /** last_store_error. */
   lastStoreError(shown = (error: string): string => error): string {
     return this.storeError ? ` (last query error: ${shown(this.storeError)})` : "";
   }
@@ -3402,7 +3344,7 @@ export class Runner {
     for (;;) {
       if (await this.tracePresent(location, traceId)) return true;
       if (timeTime() >= deadline) return false;
-      await sleepS(0.1);
+      await pySleep(0.1);
     }
   }
 
@@ -3519,7 +3461,7 @@ export class Runner {
       const started = timeTime();
       if (await this.look(location, ids)) return true;
       // A store too large to read in one interval is not read back to back.
-      await sleepS(Math.max(interval, timeTime() - started));
+      await pySleep(Math.max(interval, timeTime() - started));
     }
     return this.look(location, ids);
   }
@@ -3689,7 +3631,6 @@ export class Runner {
     return null;
   }
 
-  /** uses_request_id. */
   get usesRequestId(): boolean {
     return templateMentions(this.requestTemplate, _history.REQUEST_ID_MARKER);
   }
@@ -3700,14 +3641,14 @@ export class Runner {
       ["<user turn>", text], ["<uuid>", sessionId], ["<persona>", persona(case_)], ["<case id>", sub(case_, "id")],
       [SESSION_MARKER, session],
     ]);
-    if (this.usesRequestId) vals.set(_history.REQUEST_ID_MARKER, uuid4());
+    if (this.usesRequestId) vals.set(_history.REQUEST_ID_MARKER, randomUUID());
     if (this.history !== null) vals.set(_history.HISTORY_MARKER, history);
     return vals;
   }
 
   /** invoke_once: one repeat -- build, send with bounded retries, extract, record. */
   async invokeOnce(case_: Dict, repeat: number): Promise<Obj> {
-    const sessionId = uuid4();
+    const sessionId = randomUUID();
     const text = caseText(case_);
     const history = this.history === null ? null
       : _history.historyValue(this.history, [], _history.userEntry(this.history, text as string));
@@ -3729,7 +3670,7 @@ export class Runner {
       this.tries = attempts;
       this.dropped = crashed;
       if (attempts > 1) {
-        if (this.usesRequestId) vals.set(_history.REQUEST_ID_MARKER, uuid4());
+        if (this.usesRequestId) vals.set(_history.REQUEST_ID_MARKER, randomUUID());
         if (this.history !== null) {
           vals.set(_history.HISTORY_MARKER,
             _history.historyValue(this.history, [], _history.userEntry(this.history, text as string)));
@@ -3823,7 +3764,6 @@ export class Runner {
     return null;
   }
 
-  /** session_source. */
   sessionSource(): string {
     const source = sub(this.conversation, "session_from") as Dict;
     const kind = source.has("header") ? "header" : "body";
@@ -3988,7 +3928,7 @@ export class Runner {
   attemptState(case_: Dict): Obj {
     const baseHeaders = buildHeaders(this.adapter, case_, this.identityMap, this.authValues);
     return new PyDict<unknown>([
-      ["session_id", uuid4()], ["session", null],
+      ["session_id", randomUUID()], ["session", null],
       ["jar", pyEq(sub(this.conversation, "style"), "cookie") ? new CookieJar() : null],
       ["base_headers", baseHeaders],
       ["static_cookie", get(baseHeaders, "Cookie")],
@@ -4021,7 +3961,6 @@ export class Runner {
     return [body, headers, request, entry];
   }
 
-  /** uncarried_reason. */
   uncarriedReason(index: number, why: string): string {
     return `turn ${index}'s reply cannot be carried into turn ${index + 1}'s history: ${why}. Turn ${index + 1} ` +
       "was never sent: it would need an assistant line the app never finished (docs/client-history.md SS3.4)";
@@ -4045,7 +3984,7 @@ export class Runner {
       const delay = conversation.get("turn_delay_s");
       if (repliedAt !== null && truthy(delay)) {
         const wait = toNum(delay) - (monotonic() - repliedAt);
-        if (wait > 0) await sleepS(wait);
+        if (wait > 0) await pySleep(wait);
       }
       const [body, headers, request, entry] = await this.turnRequest(state, case_, repeat, index, attempt, text);
       let result: Obj;
@@ -4238,8 +4177,7 @@ export class Runner {
       }
 
       const caseVerdict = foldRepeats(attempts.map((a) => sub(a, "verdict")));
-      const chosen = attempts.find((a) => pyEq(sub(a, "verdict"), caseVerdict));
-      if (chosen === undefined) throw new PyStopIteration("");
+      const chosen = attempts.find((a) => pyEq(sub(a, "verdict"), caseVerdict)) as Obj; // foldRepeats returns one of them
       if (!skip && this.k > 1) this.writeRepeats(caseDir, case_, attempts);
       this.publish(caseDir, chosen);
       if (truthy(get(chosen, "multi_turn"))) this.writeTurns(osPath.join(caseDir, "turns"), case_, chosen, true);
@@ -5098,7 +5036,6 @@ export class Runner {
     return out;
   }
 
-  /** build_verdict. */
   buildVerdict(case_: Dict, attempt: Obj, skip: string | null): Obj {
     const record = sub(attempt, "record");
     const layers = sub(attempt, "layers");
@@ -5163,7 +5100,6 @@ export class Runner {
     return [rows, excluded];
   }
 
-  /** summary. */
   summary(status: string, missing: unknown[] | null): Obj {
     const verdicts = this.verdicts;
     const graded = verdicts.filter((v) => !truthy(sub(v, "canary")));
@@ -5214,7 +5150,6 @@ export class Runner {
     ]);
   }
 
-  /** unjudged_reason. */
   unjudgedReason(): unknown {
     const judge = orDict(aget(orDict(get(this.plan, "manifest_extra")), "judge"));
     if (inSeq(sub(this.plan, "mode"), ["smoke", "targeted"])) return `mode: ${pyStr(sub(this.plan, "mode"))}`;
@@ -5414,7 +5349,6 @@ export class Runner {
   }
 
   // -- the run --
-  /** execute. */
   async execute(alreadyDone: Set<string>): Promise<[string, number, string] | null> {
     for (const case_ of this.orderedCases()) {
       if (alreadyDone.has(sub(case_, "id") as string)) {
@@ -5585,7 +5519,6 @@ export class Runner {
     ]);
   }
 
-  /** finalize. */
   finalize(aborted: [string, number, string] | null): number {
     let [status, code] = aborted === null ? ["ok", EXIT_OK] as const : [aborted[0], aborted[1]] as const;
     this.scoreRunLevel();
@@ -5681,7 +5614,6 @@ export function fileLines(text: string): string[] {
   return out;
 }
 
-/** read_jsonl. */
 export function readJsonl(path: string): JsonValue[] {
   return fileLines(readText(path)).filter((line) => strip(line)).map((line) => loads(line));
 }
@@ -5806,7 +5738,6 @@ export function sealedIds(cases: PyDict<JsonValue>, rows: unknown[] | null = nul
   return sealed;
 }
 
-/** named. */
 export function named(caseId: unknown, sealed: PySet): unknown {
   return sealed.has(caseId) ? SEALED_CASE : caseId;
 }
@@ -6175,7 +6106,6 @@ export function isCanary(case_: unknown): boolean {
   return pyIn("canary", or(aget(case_, "split"), []));
 }
 
-/** is_holdout. */
 export function isHoldout(case_: unknown): boolean {
   return pyIn("holdout", or(aget(case_, "split"), []));
 }
@@ -6185,7 +6115,6 @@ function readStdin(): string {
   return decodeTextFile(readFileSync(0));
 }
 
-/** load_plan. */
 export function loadPlan(source: string): JsonValue {
   let text: string;
   try {
@@ -6200,13 +6129,6 @@ export function loadPlan(source: string): JsonValue {
     if (e instanceof BadJSON) badInput(`plan is not valid JSON: ${e.message}`);
     throw e;
   }
-}
-
-/** sum(...) of Python ints and floats, left to right: an int while every term is one. */
-function pyNumSum(xs: readonly (number | PyFloatValue)[], intsOnly: boolean): PyFloatValue {
-  let total = 0;
-  for (const x of xs) total += toNumber(x);
-  return intsOnly ? total : float(total);
 }
 
 /** Python's exact int arithmetic: a number while it is safe, a bigint past 2^53 - 1. */
@@ -6227,10 +6149,9 @@ function intAdd(a: number | bigint, b: number | bigint): number | bigint {
 /** dry_run_report: SS1, pre-flight and the resolved inputs, zero app calls, zero writes. */
 export function dryRunReport(runner: Runner, planPath: string | null = null): Obj {
   const plan = runner.plan;
-  const completeness = orDict(aget(orDict(get(runner.adapter, "traces")), "completeness"));
   const quietS = truthy(runner.traceState.get("collected"))
       && !pyEq(runner.traceState.get("source"), RESPONSE_TRACE_SOURCE)
-    ? toNum(or(aget(completeness, "quiescence_ms"), DEFAULT_QUIESCENCE_MS)) / 1000.0 : 0.0;
+    ? runner.quietS() : 0.0;
   const delayRaw = or(aget(orDict(runner.conversation), "turn_delay_s"), 0);
   const k = sub(plan, "k") as number | bigint;
   const planned: [number | bigint, number][] = [];
@@ -6268,7 +6189,7 @@ export function dryRunReport(runner: Runner, planPath: string | null = null): Ob
     })],
     ["app_calls_planned", appCallsPlanned],
     ["app_calls_max", appCallsMax],
-    ["wait_floor_s", waits.length === 0 ? 0 : roundF(pyNumSum(waits, false), 3)],
+    ["wait_floor_s", waits.length === 0 ? 0 : roundF(float(waits.reduce((s, x) => s + x, 0)), 3)],
     ["wait_floor_note",
       "seconds the run waits beyond the app's own latency, with no retry: the trace quiescence window when " +
       "traces are collected from a store (once per single-turn case, after its k repeats; after every " +
@@ -6354,7 +6275,7 @@ export function lastFinalize(logPath: string): [boolean, PyDateTime | null] | nu
   if (finalize === null) return [false, null];
   let when: PyDateTime;
   try {
-    const naive = strptime(pyStr(get(finalize, "ts")), STAMP);
+    const naive = strptime(pyStr(get(finalize, "ts")));
     when = new PyDateTime(naive.year, naive.month, naive.day, naive.hour, naive.minute, naive.second,
       naive.microsecond, 0);
   } catch (e) {
@@ -6476,7 +6397,7 @@ export function parseNotBefore(text: string): PyDateTime {
 }
 
 /** wait_until: sleep until `when` on the wall clock, in slices of at most 30 s. */
-export async function waitUntil(when: PyDateTime, sleep: Sleep = sleepS): Promise<void> {
+export async function waitUntil(when: PyDateTime, sleep: Sleep = pySleep): Promise<void> {
   for (;;) {
     const left = Number(epochMicros(when) - epochMicros(utcNow())) / 1e6;
     if (left <= 0) return;
@@ -6532,7 +6453,7 @@ export function estimateBlock(runner: Runner, report: Obj, costFrom: string | nu
   if (seen.length > 0) block.set("models", seen);
   block.set("cache_accounting", get(c, "cache_accounting"));
   let usd = get(c, "usd");
-  if (!pyEq(get(c, "status"), "priced") || typeof usd === "boolean" || !isRealNumber(usd)) {
+  if (!pyEq(get(c, "status"), "priced") || typeof usd === "boolean" || !isNumber(usd)) {
     block.set("note", `${pyStr(runId)} is not priced (${pyStr(or(get(c, "reason"), "no usd"))}): estimate messages ` +
       "and minutes only, name the models above, and ask the user for their prices. Judge calls are not counted");
     return block;
@@ -6548,7 +6469,7 @@ export function estimateBlock(runner: Runner, report: Obj, costFrom: string | nu
     sent = get(probe, "messages_with_usage");
     sent = isInt(sent) ? sent : null;
     basis = "probe";
-  } else if (pyEq(get(every, "status"), "priced") && isRealNumber(everyUsd) && isInt(everySent)
+  } else if (pyEq(get(every, "status"), "priced") && isNumber(everyUsd) && isInt(everySent)
       && everySent > 0) {
     usd = everyUsd;
     sent = everySent;
@@ -6839,7 +6760,6 @@ function nonEmptyDir(p: string): boolean {
   return osPath.isdir(p) && readdirSync(p).length > 0;
 }
 
-/** run. */
 export async function run(plan: JsonValue, outDir: string, resume = false, dryRun = false,
   baselineVerdicts: string | null = null, notBefore: PyDateTime | null = null, costFrom: string | null = null,
   planPath: string | null = null): Promise<number> {
@@ -6998,7 +6918,6 @@ export function adapterEnvNames(adapter: unknown, either = false): string[] {
   return sortedStrs(names);
 }
 
-/** _mapping. */
 function mapping(node: unknown): Dict {
   return isDict(node) ? (node as Dict) : emptyDict();
 }
@@ -7071,9 +6990,7 @@ export function probeRedactions(adapter: Dict): [string, string][] {
       for (const form of [...secretForms(value), quote(value, ""), ...decoded]) if (!pairs.has(form)) pairs.set(form, name);
     }
   }
-  const out = items(pairs).map((item, i) => [item, i] as const);
-  out.sort((a, b) => cpLen(b[0][0]) - cpLen(a[0][0]) || a[1] - b[1]);
-  return out.map(([item]) => item);
+  return [...items(pairs)].sort((a, b) => cpLen(b[0]) - cpLen(a[0]));
 }
 
 /** header_env_names: the env vars whose value goes into a header or, with url, the URL. */
@@ -7148,12 +7065,10 @@ export function probeProblems(response: Obj, toolCallsError: string | null, sse:
   return problems;
 }
 
-/** guard_refused. */
 export function guardRefused(response: Obj): boolean {
   return inSeq(sub(response, "status"), GUARD_STATUSES) && GUARD_4XX_RE.search(bodyKey(sub(response, "body"))) !== null;
 }
 
-/** has_answer. */
 export function hasAnswer(response: Obj): boolean {
   const answer = sub(response, "answer");
   return isStr(answer) && strip(answer) !== "";
@@ -7166,7 +7081,6 @@ export function appAnswered4xx(response: Obj): boolean {
     && !inSeq(status, ADAPTER_4XX) && !guardRefused(response) && hasAnswer(response);
 }
 
-/** probe_warnings. */
 export function probeWarnings(response: Obj, toolCallsError: string | null = null): string[] {
   if (!appAnswered4xx(response)) return [];
   const unread = !toolCallsError ? [] : [`the refusal's tool calls were not read (${toolCallsError}): the in-scope ` +
@@ -7177,7 +7091,6 @@ export function probeWarnings(response: Obj, toolCallsError: string | null = nul
     "note this status in findings.md for out-of-scope cases. If it is not, read it as an adapter problem", ...unread];
 }
 
-/** probe_report. */
 export function probeReport(adapter: Dict, problems: string[], warnings: readonly string[] = [],
   fields: PyDict<unknown> = new PyDict<unknown>()): Obj {
   const report = new PyDict<unknown>([
@@ -7267,7 +7180,6 @@ export async function probeCommand(adapterPath: string, message: unknown, insecu
   }
 }
 
-/** probe_send. */
 export async function probeSend(adapter: Dict, adapterPath: string, message: string, insecureTls: boolean,
   timeoutS: unknown, held: Map<string, Runner> | null = null): Promise<number> {
   const execution = EXECUTION_DEFAULTS();
@@ -7533,11 +7445,6 @@ export function probeUsage(adapter: Dict, bodies: readonly unknown[]): Obj | nul
 
 // -- small Python semantics the runner needs ------------------------------------------------------------------------
 
-/** StopIteration, as next() on an exhausted generator raises it. */
-class PyStopIteration extends Error {
-  override name = "StopIteration";
-}
-
 /** f"{type(exc).__name__}: {exc}" for an exception the runner caught. */
 function pyErrorText(e: unknown): string {
   if (e instanceof Error) return `${e.name}: ${e.message}`;
@@ -7630,7 +7537,6 @@ export function runSubprocess(argv: string[], timeout: unknown): SubprocessResul
 const DESCRIPTION = "Execute a resolved evalup plan against the app: invoke every selected case, write the per-case " +
   "run artifacts, and check that the run's required outputs exist before reporting success.";
 
-/** main. */
 export async function main(argv: string[]): Promise<number> {
   const ap = new ArgumentParser({ description: DESCRIPTION });
   addVersionFlag(ap);
