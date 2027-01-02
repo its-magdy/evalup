@@ -410,7 +410,7 @@ describe.skipIf(!POSIX)("TestSigterm", () => {
   }, 60_000);
 });
 
-// Not a twin (stage 5-A, a §11 stage-3 leftover): a timeout past the float range is OverflowError where Python's
+// Not a twin: a timeout past the float range is OverflowError where Python's
 // `started + timeout` raises it, after the start. So a command that cannot start is still `transport`, and one that
 // starts is killed with its group and the call raises OverflowError (CPython 3.11, measured).
 describe("TestHugeTimeout", () => {

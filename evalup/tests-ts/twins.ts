@@ -1,7 +1,6 @@
-// Shared pieces of the in-process test twins (docs/ts-port-handoff.md §2, "In-process tests move with their
-// module"): each *.test.ts named after a tests/test_*.py file holds that file's tests that call a ported module
-// in-process, under the same class and test names. Fixtures are written as JSON text and read with _pyjson, so a
-// fixture's dicts are PyDicts in the order written, as Python's literals are.
+// Shared pieces of the in-process test twins: each *.test.ts named after a tests/test_*.py file holds that file's
+// tests that call a ported module in-process, under the same class and test names. Fixtures are written as JSON text
+// and read with _pyjson, so a fixture's dicts are PyDicts in the order written, as Python's literals are.
 import { spyOn } from "bun:test";
 import * as fs from "node:fs";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -13,7 +12,7 @@ import { type JsonValue, PyDict, dumps, loads } from "../scripts/_pyjson.ts";
 
 export const ROOT = join(import.meta.dir, "..");
 export const SCRIPTS = join(ROOT, "scripts");
-/** The interpreter for the twins that still run a Python CLI (a part of the test not yet ported). */
+/** The Python the tests that need one start (CONTRIBUTING.md, "The checks"). */
 export const PYTHON = process.env["EVALUP_TEST_PYTHON"] ?? "python3";
 /** The fixtures' adapters are the tests' own, so every CLI a test starts may act on them. trust.test.ts, whose subject
  * is the approval, takes it out again. */

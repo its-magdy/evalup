@@ -258,7 +258,7 @@ describe("TestJsonScriptBlockEscaping", () => {
   });
 });
 
-// A record is evidence to render, not a schema to enforce (module docstring). `x or {}` guarded against null but not
+// A record is evidence to render, not a schema to enforce. `x or {}` guarded against null but not
 // against the wrong type, so a drifted field took the whole page down with an AttributeError — which is neither the
 // promised {"error": ...} contract nor a rendered page.
 describe("TestOffShapeRecords", () => {
@@ -309,8 +309,8 @@ describe("TestOffShapeRecords", () => {
   });
 });
 
-// §22 calls for one self-contained file — a page that fetches anything external also leaks the trace contents it was
-// given to the network.
+// EVAL-DESIGN-RECOMMENDATION.md §22 calls for one self-contained file — a page that fetches anything external also
+// leaks the trace contents it was given to the network.
 describe("TestSelfContained", () => {
   const { page } = viewerFixture();
 
@@ -733,7 +733,7 @@ describe("TestPrototypeNamedIds", () => {
 //
 // Two records sharing a trace_id get the later one suffixed to "abc#1", where the number is that record's POSITION
 // under whatever --glob built the page. Export already carries the original id and case_id for exactly this reason
-// (annotation-ux.md: "case_id is never suffixed — join on those, not on the #N id"), but the load path keyed straight
+// (annotation-ux.md: join on `case_id`, the #N suffix is not stable), but the load path keyed straight
 // off trace_id — so one case added ahead of the duplicate renumbered it, and a previously-reviewed record came back
 // with no dot, back inside the "unannotated only" filter, and missing from the taxonomy counts. Silent, and it looks
 // like work you never did.

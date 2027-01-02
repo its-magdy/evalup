@@ -1,7 +1,7 @@
 // scripts/_cookiejar.ts against CPython 3.11's http.cookiejar. No Python test calls the jar on its own (the cookie
 // tests in test_multi_turn and test_converse run run_cases and converse as subprocesses), so these are not twins:
-// every expected value below was printed by CPython 3.11.14 running the same calls (3.11.18 for the negative Version), with time.time() fixed. The
-// side-by-side harness (stage 3-C) compares far more cases; these pin the paths run_cases and converse take.
+// every expected value below was printed by CPython 3.11.14 running the same calls (3.11.18 for the negative Version), with time.time() fixed.
+// The port was compared on far more cases; these pin the paths run_cases and converse take.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -151,7 +151,7 @@ describe("LWPCookieJar as converse uses it", () => {
 });
 
 describe("3.11.18 refuses a negative Version", () => {
-  // Printed by CPython 3.11.18 (python:3.11-slim) for the same calls (.handoff/negver/probe.py in stage 3-D);
+  // Printed by CPython 3.11.18 (python:3.11-slim) for the same calls;
   // 3.11.14 kept a and e, sent n, and named '>' in the TypeError.
   let dir = "";
   beforeEach(() => {

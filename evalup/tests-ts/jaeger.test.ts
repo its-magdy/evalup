@@ -418,7 +418,7 @@ describe("TestJaegerPreflight", () => {
   });
 
   test("test_an_unreachable_query_service_exits_3_and_says_so", async () => {
-    // A closed port can be bound again by another test under --parallel (plan §5, R5): a port that answered is
+    // A closed port can be bound again by another test under --parallel: a port that answered is
     // tried again with a fresh one, at most three times; the assertions are on the last try.
     let rc = 0;
     let payload: JsonValue = null;

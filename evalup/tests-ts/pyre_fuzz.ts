@@ -2,8 +2,8 @@
 //
 //     bun tests-ts/pyre_fuzz.ts /tmp/pyre-fuzz-1.jsonl.gz [more files...]
 //
-// Prints one summary line per file and the first differences; exits 1 on any difference. This is the local
-// ≥ 200k run of docs/ts-port-handoff.md §5 stage 0c; `bun test` runs the committed subset.
+// Prints one summary line per file and the first differences; exits 1 on any difference. This is the local run, for
+// 200k random triples or more with none different; `bun test` runs the committed subset.
 import { checkFile, type Tally } from "./pyre_golden.ts";
 
 function main(argv: string[]): number {

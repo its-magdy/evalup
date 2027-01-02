@@ -390,7 +390,7 @@ describe("TestErrorFindings", () => {
   });
 
   test("test_state_only_case_is_an_error_not_a_free_pass", async () => {
-    // Step 10. `expect.state` used to map onto the trajectory layer, so a case whose only expectation was an
+    // `expect.state` used to map onto the trajectory layer, so a case whose only expectation was an
     // end-state assertion earned the graded stamp -- and run_cases then scored `state` unscored (no state-diff
     // scorer exists) and rolled the case up to `pass` off its `http` row alone. A case that cannot fail is precisely
     // what no_graded_layer exists to stop, so the mapping is gone and the ERROR names the reserved key rather than
@@ -585,8 +585,8 @@ describe("TestWarnFindings", () => {
   });
 
   test("test_reserved_expectation_warns_beside_a_real_layer", async () => {
-    // With a graded layer present the case is fine; the state key is dead weight, which is a WARN on Step 4's line
-    // (wasted authoring, no false number) exactly as multi_turn_in_messages is.
+    // With a graded layer present the case is fine; the state key is dead weight, which is a WARN on the
+    // error-against-warning line (wasted authoring, no false number) exactly as multi_turn_in_messages is.
     const c = goodCase("c-mixed", { expect: { answer: { must_contain: ["x"] }, state: { unchanged: true } } });
     const f = await fx.assertFinds("reserved_expectation", [c], [], "WARN");
     assertEqual(f.get("case_id"), "c-mixed");
@@ -597,7 +597,7 @@ describe("TestWarnFindings", () => {
   });
 
   test("test_reserved_case_fields_warn", async () => {
-    // seed_state, excluded_tools and available_tools are declared by case-format.md and driven by nothing:
+    // seed_state, excluded_tools and available_tools are reserved in case-fields.md and driven by nothing:
     // run_cases never invokes environment.seed/.reset/.snapshot_state, no layer scores a tool the agent was told to
     // avoid, and the tool catalog cannot be narrowed per case. Each one silently changes what the author thinks the
     // case tests, so each says so once.

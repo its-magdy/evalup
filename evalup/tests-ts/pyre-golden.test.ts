@@ -1,7 +1,7 @@
 // scripts/_pyre.ts against CPython 3.11's `re`, on the committed golden files: zero differences.
 //
 // The files are written by tests-ts/golden-gen/gen_pyre_fuzz.py (the commands are in its docstring) and are a
-// subset: the full run of docs/ts-port-handoff.md stage 0c is >= 200k random triples through
+// subset: the full local run is >= 200k random triples through
 // `bun tests-ts/pyre_fuzz.ts`. To regenerate, from evalup/:
 //
 //   uv run --python 3.11 --no-project python tests-ts/golden-gen/gen_pyre_fuzz.py random --seed 1 \

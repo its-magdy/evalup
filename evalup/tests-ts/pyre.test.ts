@@ -31,7 +31,7 @@ describe("the step clock", () => {
     expect(timedOut(() => re.runBounded(() => re.search("(a+)+$", `${"a".repeat(64)}b`), QUICK))).toBeLessThan(SLACK_MS);
   });
 
-  test("the handoff doc's case: the true answer is a match, the engine never says no match", () => {
+  test("a runaway pattern: the true answer is a match, the engine never says no match", () => {
     // Bun's own RegExp returns null here after ~0.6 s. The answer is a match (the second branch), reached only
     // after the first branch's exponential failure; within the bound the only honest result is a timeout.
     const text = `${"a".repeat(200)}b`;
@@ -423,7 +423,7 @@ describe("the re API", () => {
     expect(error.message).toBe("missing ), unterminated subpattern at position 5 (line 2, column 3)");
   });
 
-  test("where Python differs from JavaScript (docs/ts-port-handoff.md §3)", () => {
+  test("where Python differs from JavaScript", () => {
     expect(re.search("a$", "a\n")).not.toBeNull();
     expect(re.search("a\\Z", "a\n")).toBeNull();
     expect(re.compile("\\w+").findall("naïve ٣٤")).toEqual(["naïve", "٣٤"]);

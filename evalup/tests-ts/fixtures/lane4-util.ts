@@ -1,4 +1,4 @@
-// Lane 4's small helpers (stage 6, docs/stage-6-plan.md §3.3): the dict operations the Python tests wrote inline
+// The conversation and transport tests' small helpers: the dict operations the Python tests wrote inline
 // (`d["a"]["b"]`, `d.pop(k)`, `del d[k]`, `dict(d, k=v)`), on the PyDicts _pyjson and support/runner.ts build, so
 // key order stays Python's.
 import { writeFileSync } from "node:fs";

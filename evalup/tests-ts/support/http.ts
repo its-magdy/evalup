@@ -1,4 +1,4 @@
-// The fake-app core (stage 6, docs/stage-6-plan.md §2, 0.3): one HTTP server on node:net that answers as Python's
+// The fake-app core: one HTTP server on node:net that answers as Python's
 // http.server.BaseHTTPRequestHandler did, byte for byte, so a test ported from Python sees the same wire.
 //
 // What it keeps from BaseHTTPRequestHandler (CPython 3.11, the dev pin):
@@ -261,7 +261,7 @@ export class HttpApp {
   }
 
   /** server.shutdown() + server_close(): stop listening. Open connections are cut too, so a slow handler left
-   * running cannot outlive the test (plan §5, R8). */
+   * running cannot outlive the test. */
   async close(): Promise<void> {
     liveApps.delete(this);
     for (const s of this.sockets) s.destroy();

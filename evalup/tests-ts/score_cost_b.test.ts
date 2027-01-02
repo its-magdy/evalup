@@ -1,11 +1,12 @@
-// tests/test_score_cost.py, ported (stage 6): scripts/score_cost.ts, cost + latency (REVIEW SS4.3), driven as a real
-// subprocess because argv + stdout JSON + exit code is its contract. The three statistics, imported and checked
+// tests/test_score_cost.py, ported (stage 6): scripts/score_cost.ts, cost + latency (the 2026-08 review), driven as a
+// real subprocess because argv + stdout JSON + exit code is its contract. The three statistics, imported and checked
 // against arithmetic that can be done by hand or against a brute-force enumeration, are score_cost.test.ts
 // (TestExactStatistics); that file also runs main() in-process and spawns CPython synchronously, so the tests here,
 // which start a FakeApp, live apart from it (support/no-spawnsync.test.ts).
 //
 // Five groups carry the weight:
-//   TestExactStatistics -- SS4.3 asks for a BOOTSTRAP and this suite refuses one (score_cost.test.ts).
+//   TestExactStatistics -- the three exact tests that stand in for the BOOTSTRAP the review asked for
+//                          (score_cost.test.ts); that the output declines one by name is in TestNotADecision below.
 //   TestPriceTable      -- the table is DECLARED, dated, exact-integer, and matched verbatim. An unknown model
 //                          withholds the DOLLARS and keeps the TOKENS.
 //   TestWhichRunsPrice  -- a trace-less run has no cost input at all and a full latency block. This is the field
@@ -176,8 +177,8 @@ describe("TestPriceTable", () => {
     assertEqual(at(cost, "tokens"), { input: 1_000_000, output: 100_000, total: 1_100_000 });
   });
 
-  // A partial total is an undercount that reads exactly like a cheap run, which is the failure SS4.3 is about.
-  // Tokens are MEASURED and dollars are DERIVED, so only the derived half is withheld.
+  // A partial total is an undercount that reads exactly like a cheap run, which is the failure this script exists to
+  // show. Tokens are MEASURED and dollars are DERIVED, so only the derived half is withheld.
   test("test_an_unknown_model_withholds_the_dollars_and_keeps_the_tokens", async () => {
     const r = fx.writeRun("smoke-20260901T120000Z", [["c-1", "pass", float(1.0), 1000, 100]], { model: "m-9" });
     const [rc, payload, err] = await runScript(r, "--prices", fx.prices());
@@ -190,7 +191,7 @@ describe("TestPriceTable", () => {
   });
 
   // Each of these used to be priced as ZERO tokens at "status": "priced" -- a negative one as negative dollars
-  // (2026-09 audit). That is the zero-imputation case_usage's docstring forbids, one level down.
+  // (2026-09 audit). caseUsage never reports a missing trace as zero tokens; this is the same rule one level down.
   test("test_a_token_count_that_is_not_a_count_withholds_the_dollars", async () => {
     await subTests((bad) => `input_tokens=${dumps(bad)}`, [1000.5, -1000, "1000", true] as unknown[], async (bad) => {
       const r = fx.writeRun("smoke-20260901T120000Z", [["c-1", "pass", float(1.0), bad, 100]]);
@@ -398,7 +399,7 @@ describe("TestPaired", () => {
     assertIn("--max-exact-states", at(payload, "error"));
   });
 
-  // The closest this script comes to SS4.3's "2% better but 3x more expensive", and deliberately a partition:
+  // The closest this script comes to the review's "2% better but 3x more expensive", and deliberately a partition:
   // dollars-per-net-fixed-case needs the discordant-pair count, and computing that here would be a second
   // implementation of stats.ts's pairing.
   test("test_the_partition_by_verdict_change_is_not_a_rate", async () => {
@@ -785,12 +786,12 @@ describe("TestHoldoutAggregate", () => {
 
 // -- one keep rule ---------------------------------------------------------
 
-// `stats.ts` owns the only definition of "better" in this package. SS4.3's fix implies a second one; this file
-// reports beside it instead.
+// `stats.ts` owns the only definition of "better" in this package. The 2026-08 review's fix implied a second one;
+// this file reports beside it instead.
 describe("TestNotADecision", () => {
   const fx = costFixture();
 
-  // SS4.3 is the only SS4 item that names a METHOD, and the method it names contradicts stats.ts's standard.
+  // The review named a METHOD for this, a bootstrap, and it contradicts stats.ts's standard.
   // Declining it silently would leave a reader thinking it was overlooked.
   test("test_the_bootstrap_is_declined_by_name_in_the_payload", async () => {
     const r = fx.simple("smoke-20260901T120000Z");
@@ -800,8 +801,8 @@ describe("TestNotADecision", () => {
     assertIn("Monte Carlo", at(payload, "declined"));
   });
 
-  // A number copied into a report loses its docstring. cached tokens, TTFT, retries and k>1 all change what the
-  // figure means.
+  // A number copied into a report leaves the code's comments behind. cached tokens, TTFT, retries and k>1 all change
+  // what the figure means.
   test("test_the_limits_ride_in_the_payload_not_only_the_docstring", async () => {
     const r = fx.simple("smoke-20260901T120000Z");
     const [rc, payload, err] = await runScript(r);
@@ -1293,10 +1294,9 @@ describe("TestAgainstTheRealRunner", () => {
     for (const caseId of sealed) assertNotIn(caseId, blob);
   });
 
-  // The Step 10 question, answered the other way. cost_latency is `enabled: true` in profile-schema.md and is in
-  // TRACE_DEPENDENT_LAYERS, but it has NO row in the contract's SS5 layer table and no entry in LAYER_ORDER --
-  // deliberately, because a per-case cost VERDICT would need a per-case budget and the case format has no such
-  // field. It is run-level, like score_routing (SS5.2).
+  // cost_latency is a capability in profile-schema.md's matrix and is in TRACE_DEPENDENT_LAYERS, but it has NO row in
+  // the contract's SS5 layer table and no entry in LAYER_ORDER -- deliberately, because a per-case cost VERDICT would
+  // need a per-case budget and the case format has no such field. It is run-level, like score_routing (SS5.2).
   test("test_cost_latency_is_declared_but_is_not_a_per_case_layer", () => {
     assertIn("cost_latency", [...TRACE_DEPENDENT_LAYERS]);
     assertNotIn("cost_latency", [...LAYER_ORDER]);

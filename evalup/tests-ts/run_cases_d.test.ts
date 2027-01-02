@@ -171,7 +171,7 @@ describe("TestLayerTable", () => {
 
   test("test_a_vacuous_case_is_not_a_pass", async () => {
     // §10 rule 6, caught at run time as well as at authoring time. This test used to assert the opposite -- that the
-    // case below PASSES on its `http` row alone -- which is the defect Step 10 found rather than a rule anyone chose.
+    // case below PASSES on its `http` row alone -- which was a defect rather than a rule anyone chose.
     // `expect.state` is RESERVED (no scorer compares environment snapshots), so this case measured nothing about the
     // app's behaviour, and a status code is a liveness check: validate_cases already refuses to count `expect.http`
     // toward gradedness. Counting it one level up, in the rollup, is what turned every unscorable real layer into a
@@ -394,7 +394,7 @@ describe("TestRoutingRunLevel", () => {
   });
 
   test("test_oos_route_is_pre_checked_not_discovered_from_exit_2", async () => {
-    // Step 3 made score_routing exit 2 when --oos-route names a label the data does not carry. A run that simply
+    // score_routing exits 2 when --oos-route names a label the data does not carry. A run that simply
     // selected no OOS case is not an error, so the runner performs the check itself.
     const cases = [makeCase("c-units", { expect: { http: { status: 200 }, route: "units" } })];
     const plan = routingPlan(cases, { route_from_status: statusRoutes(["200", "units"]) });

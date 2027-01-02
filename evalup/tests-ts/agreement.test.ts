@@ -209,7 +209,7 @@ describe("TestStatistics", () => {
   });
 
   // THE regression test for this scorer. Get the positive class backwards and an always-pass judge reads as
-  // near-perfect -- exactly the 90%-pass-app trap rubric-format.md names.
+  // near-perfect -- exactly the 90%-pass-app trap rubric-calibration.md names.
   test("test_positive_is_fail_so_an_always_pass_judge_scores_tpr_zero", async () => {
     const rows = [
       ...rowsOf(12, (i) => ({ case_id: `f${i}`, label: "fail", judge_label: "pass" })),
@@ -391,7 +391,7 @@ describe("TestUnknownAndAggregation", () => {
     assertTrue(strs(at(block, "notes")).some((n) => n.includes("'unknown'")));
   });
 
-  // profile-schema.md's rule, asserted rather than restated.
+  // label.md's rule, asserted rather than restated.
   test("test_one_uncalibrated_rubric_holds_the_whole_harness", async () => {
     const rows = [
       ...calibratedRows({ rubric: "billing_answer" }),
@@ -457,7 +457,7 @@ describe("TestInputContract", () => {
     assertEqual(at(out, "labelled_pairs"), 2);
   });
 
-  // Step 3 found NFC missing in six scorers; a seventh would split one rubric into two groups over an invisible
+  // NFC was once missing in six scorers; a seventh would split one rubric into two groups over an invisible
   // difference.
   test("test_labels_are_compared_in_nfc", async () => {
     const rows = [

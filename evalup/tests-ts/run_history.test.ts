@@ -1,4 +1,4 @@
-// run_history's tests, ported from the Python suite (stage 6). The longitudinal view (REVIEW SS4.9). The statistics
+// run_history's tests, ported from the Python suite (stage 6). The longitudinal view. The statistics
 // are called in-process (TestExactNull, and the in-process halves of TestSeries and TestMetrics); everything else
 // drives the script as a real subprocess, because argv + stdout JSON + exit code is its contract.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -433,7 +433,7 @@ describe("TestSeries", () => {
   });
 
   test("test_a_different_selecting_split_splits_the_series", async () => {
-    // The key SS5.6's PAIR rule does not have. stats.py survives a split mismatch by intersecting case ids and
+    // The key SS5.6's PAIR rule does not have. stats.ts survives a split mismatch by intersecting case ids and
     // warning about attrition; a mean has nothing to intersect, so a 4-case smoke rate and a 200-case full rate
     // would land on one line.
     const payload = await twoRunsDifferingBy({ selecting_split: "full", mode: "regression" });
@@ -441,7 +441,7 @@ describe("TestSeries", () => {
   });
 
   test("test_disabling_a_layer_splits_the_series", async () => {
-    // Since Step 10 a case whose real layers all come back unscored rolls up `unscored` instead of riding `http` to
+    // A case whose real layers all come back unscored rolls up `unscored` instead of riding `http` to
     // a pass, so the same app scores differently with trajectory off.
     const payload = await twoRunsDifferingBy({ capability_matrix: {
       routing: { enabled: false }, trajectory: { enabled: false, blocked_by: "no trace" } } });
@@ -596,8 +596,8 @@ describe("TestMetrics", () => {
 
   test("test_cost_and_latency_are_left_to_the_script_that_owns_them", async () => {
     // latency_s IS on disk per case in results.json and is deliberately not aggregated here; cost needs a price
-    // table, which is DATED, so it is not a series metric even in principle. Step 9c gave both an owner
-    // (score_cost) and this string now names it rather than pointing at a step nobody can look up.
+    // table, which is DATED, so it is not a series metric even in principle. score_cost owns
+    // both, and the output names it.
     fx.ramp([["pass"], ["fail"]]);
     const payload = await fx.history();
     const names = new Set([...keys(at(payload, "series", 0, "metrics") as PyDict),
@@ -610,7 +610,7 @@ describe("TestMetrics", () => {
   });
 
   test("test_it_states_no_second_definition_of_better", async () => {
-    // stats.py owns the keep rule. A drift flag describes a sequence.
+    // stats.ts owns the keep rule. A drift flag describes a sequence.
     fx.ramp([["pass"], ["fail"], ["fail"]]);
     const blob = lower(dumps(await fx.history()));
     for (const banned of ['"keep"', "improved", "regressed", "worsened"]) assertNotIn(banned, blob);
@@ -853,7 +853,7 @@ describe("TestOutputAndErrors", () => {
 
 describe("TestAgainstTheRealRunner", () => {
   // The field-by-field claim, checked against run_cases rather than against this file's own fixtures. "All the data
-  // is already on disk" has been the wrong sentence once before (Step 9a's recon). The synthetic fixtures above would
+  // is already on disk" has been the wrong sentence once before. The synthetic fixtures above would
   // keep passing if the runner renamed `summary.status` tomorrow, so one test drives the real runner twice and reads
   // the result.
   const cleanups = useCleanups();

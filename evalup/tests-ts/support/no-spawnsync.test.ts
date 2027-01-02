@@ -1,4 +1,4 @@
-// No blocking child process beside an in-process fake app (stage 6, docs/stage-6-plan.md §2, 0.3; §5 R1).
+// No blocking child process beside an in-process fake app.
 //
 // An app served by support/http.ts answers on this process's event loop. While the process sits in Bun.spawnSync
 // (or execSync, or twins.ts's runCli, or proc.ts's runSync) nothing on that loop runs, so a CLI the test started

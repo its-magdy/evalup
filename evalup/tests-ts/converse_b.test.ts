@@ -377,7 +377,7 @@ describe("TestRestart", () => {
     assertTrue((at(out, "dir") as string).endsWith("-a2"));
   });
 
-  // 5.2 s in the Python (plan Appendix B): its own limit.
+  // It waits on purpose (5.2 s in the Python): its own limit.
   test("test_restarts_are_capped_and_a_repeated_5xx_is_named", async () => {
     (fx.appImpl as OrderApp).fail = new Map(Array.from({ length: 9 }, (_, i) => [i + 1, [500, {}]] as const));
     fx.adapter();

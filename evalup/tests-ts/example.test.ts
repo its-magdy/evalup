@@ -186,7 +186,7 @@ describe("TestCommittedInputsConform", () => {
     }
   });
 
-  // generate/SKILL.md SS4: `c-<hash8>`, encoding neither unit nor category. The shipped field-test suite violates
+  // case-format.md: `c-<hash8>`, encoding neither unit nor category. The shipped field-test suite violates
   // exactly this rule (`units-happy-54f8f914`) and no validator code catches it -- so the example's own ids are
   // checked here, where a copied-in id would fail.
   test("test_case_ids_are_opaque", () => {
@@ -197,7 +197,7 @@ describe("TestCommittedInputsConform", () => {
     }
   });
 
-  // Steps 0-2 made `split` a field. A directory named after a split is the pre-2026-08 layout, and it is why every
+  // `split` is a field. A directory named after a split is the pre-2026-08 layout, and it is why every
   // field-test case reports missing_split.
   test("test_splits_are_a_field_and_not_a_directory", () => {
     const datasets = join(STATE, "datasets");
@@ -550,8 +550,8 @@ describe("TestTheExampleRuns", () => {
     assertFalse(existsSync(join(fx.state, "datasets")));
   });
 
-  // Step 9a: `judge.status` is necessary, not sufficient. The example ships no judge, so the judged layer must report
-  // a reason rather than a verdict -- and never an exit code.
+  // docs/runner-contract.md SS5.4: `judge.status` is necessary, not sufficient. The example ships no judge, so the
+  // judged layer must report a reason rather than a verdict -- and never an exit code.
   test("test_the_judged_gate_stays_shut_without_a_calibration_sidecar", async () => {
     const [rc, , proc] = await fx.invoke(fx.buildPlan());
     assertEqual(rc, 0, proc.stdout + proc.stderr);

@@ -1,5 +1,4 @@
-// unittest's assertions with Python's semantics (stage 6, docs/stage-6-plan.md §2, 0.3), so a ported test makes
-// the same assertions as the Python it replaces, and a reviewer can check them one for one (§3.1 rule 1, §5 R2).
+// unittest's assertions with Python's semantics, so a ported test makes the same assertions as the Python it replaced.
 //
 // Equality is Python's `==`: 1 == 1.0 == True, a dict ignores order, a list compares item by item. Both sides are
 // normalised first, so a test may write its expected value as a plain object literal and compare it with a PyDict
@@ -9,7 +8,7 @@
 // almost always means a missing key read with `.get(k)`, which Python's `d[k]` would have raised on. Read a key
 // with twins.ts's `at()` (which throws) or _pyjson's `get()` (which returns null, as dict.get does).
 //
-// Patterns are Python `re` through scripts/_pyre.ts, never a native RegExp (§3.1 rule 5).
+// Patterns are Python `re` through scripts/_pyre.ts, never a native RegExp.
 //
 // `subTests` is unittest's subTest loop: every case runs, the failures are collected with their parameters, and
 // the test fails once at the end. One bun:test test per Python test, as stage 6's ledger counted them.

@@ -1,10 +1,10 @@
-"""Shared pieces of the stage-0b golden generators (docs/ts-port-handoff.md).
+"""Shared pieces of the golden generators.
 
 Each gen_*.py writes one gzip JSON-lines file under tests-ts/golden/: a header
 line naming the generator, the seed and the exact CPython that produced it,
 then one record per line. Every record is written with ensure_ascii=True, so
 a lone surrogate or a control character survives the trip to Bun's
-JSON.parse unchanged. Run with CPython 3.11 only (the oracle's interpreter):
+JSON.parse unchanged. Run with CPython 3.11 only, the version the port follows:
 
     uv run --python 3.11.11 --no-project python tests-ts/golden-gen/gen_x.py
 

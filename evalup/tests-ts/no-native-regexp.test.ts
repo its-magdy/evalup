@@ -1,4 +1,4 @@
-// No native RegExp in scripts/ (docs/ts-port-handoff.md §2, "No native RegExp on a user pattern").
+// No native RegExp on a user pattern in scripts/.
 //
 // The rule. A user-supplied pattern is compiled and matched by scripts/_pyre.ts, never by `new RegExp`: Bun's
 // engine returns a silent wrong "no match" on a runaway pattern, cannot be interrupted, and differs from Python
@@ -8,11 +8,11 @@
 // The exception. A native regex literal is allowed only for an evalup-authored pattern with explicit ASCII
 // classes, no `i` flag, none of `. $ \w \d \s \b`, no nested quantifier, and never on a decision a verdict
 // depends on. Each one is listed in ALLOWED below, by file and by the literal's exact source text, with the
-// reason; a porter who adds one adds the line in the same PR, and the reviewer reads it.
+// reason; whoever adds one adds the line in the same PR, and the reviewer reads it.
 //
 // What this test cannot see: `text.match("...")`, `text.search("...")` and `text.matchAll("...")` with a
-// STRING argument compile a RegExp implicitly, and look the same as `_pyre`'s `pattern.match(text)`. Those are on
-// the review checklist (§9.3), not here.
+// STRING argument compile a RegExp implicitly, and look the same as `_pyre`'s `pattern.match(text)`. Those are for
+// the reviewer to catch.
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";

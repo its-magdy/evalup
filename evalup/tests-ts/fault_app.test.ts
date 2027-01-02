@@ -12,8 +12,8 @@
 // - a conversation through `converse` (real HTTP, client-sent history) is labelled by `truth`, and `score` computes
 //   bar (ii) as written.
 //
-// faultdesk was Python until 2026-12-20 (docs/stage-6-plan.md §4.2 kept it so; it is now faultdesk.ts, diffed against
-// the Python before the Python went). `fd.respond` and the module constants are the module's own, in-process
+// faultdesk was Python until 2026-12-20 (it is now faultdesk.ts, diffed against the Python
+// before the Python went). `fd.respond` and the module constants are the module's own, in-process
 // (fixtures/lane6-faultdesk.ts); `fd.FaultdeskApp` is its `serve` CLI, and the CLI tests start it with Bun. Each test
 // makes its respond calls first, then asserts in the Python's order.
 import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
