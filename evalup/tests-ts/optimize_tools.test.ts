@@ -972,7 +972,8 @@ describe("TestClusterFailures", () => {
 // The skill names each script where it used to do the step by hand.
 describe("TestOptimizeCallsThem", () => {
   test("test_optimize_uses_the_scripts_not_git_or_hand_edits", async () => {
-    const text = readText(join(ROOT, "skills", "optimize", "SKILL.md"));
+    const dir = join(ROOT, "skills", "optimize");
+    const text = readText(join(dir, "SKILL.md")) + readText(join(dir, "references", "special-cases.md"));
     await withSubTests(async (subTest) => {
       for (const call of ["evalup candidate begin", "evalup candidate diff", "evalup candidate revert",
         "evalup candidate gate", "evalup seal-record noise", "evalup seal-record candidate", "evalup seal-record keep",

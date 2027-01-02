@@ -1,333 +1,92 @@
 # Case Format (`datasets/**/*.yaml`, under the state location)
 
-One file per case. Conversation content uses the OpenAI-schema message array
-(interop with Azure/OpenAI eval tooling). Everything a scorer needs is in the
-case; everything a human reviews is readable without tooling.
+One file per case. **A case that needs `identity` (a persona), `authz`, tool
+`order`, `args.calls`, `rows` or a `json_schema`: read
+[case-fields.md](case-fields.md) first.** A key neither page lists is an error.
 
 ```yaml
-schema_version: 1                   # the case file's layout version (#38). Write
-                                    # it; validate_cases.ts WARNs when it is
-                                    # missing, older or newer, never errors.
-id: c-3f9a2c1d                      # OPAQUE and stable forever: c-<hash8>.
-                                    # Names the cases/<id>/ directory: 1-128 of
-                                    # [A-Za-z0-9._-], starting with a letter or
-                                    # digit, no `..` (else validate_cases.ts
-                                    # unsafe_id; run_cases.ts exit 2). Never
-                                    # encode unit or category in it: both are
-                                    # mutable fields below, and the id would lie.
-unit: billing                       # route target (domain/node/sub-agent), or the
-                                    # primary tool for a tool_agent, or "app".
-split: [full, smoke]                # which splits this case belongs to. A FIELD,
-                                    # never a directory copy (two files with one
-                                    # id drift apart). `holdout` excludes every
-                                    # other split. REQUIRED (missing_split errors
-                                    # on none or empty): such a case is selected
-                                    # by no mode and sealed by nothing.
+schema_version: 1
+id: c-3f9a2c1d                      # opaque and stable forever: c-<hash8>, encoding no unit or category
+unit: billing                       # the route target, a tool_agent's main tool, or "app"
+split: [full, smoke]                # required. `holdout` excludes every other split
 dataset_version_added: 3
-category: happy | multistep | edge | ambiguous | oos | adversarial-refusal | noise
-                                    # Input flavor. Sub-divides MFT; these all share
-                                    # one oracle, which is why they are a field and
-                                    # not the grid's column axis.
-test_type: MFT                      # MFT | INV | DIR — the ORACLE type, and the
-                                    # grid's real column axis (CheckList,
-                                    # arXiv:2005.04118: capabilities x test types).
-                                    # REQUIRED (missing_test_type): without it
-                                    # the case counts in no coverage number,
-                                    # the INV/DIR floor included.
-                                    # MFT = a direct case with its own expectation.
-                                    # INV = perturbed input, expectation must NOT
-                                    #       change (pair with metamorphic_parent);
-                                    #       inherits the parent's labels, so it is
-                                    #       the cheapest coverage in the grid.
-                                    # DIR = perturbed input, expectation moves in a
-                                    #       KNOWN direction (narrower filter must not
-                                    #       increase row count; a permission removed
-                                    #       must not add rows).
-difficulty: medium                  # easy | medium | hard. HIDDEN from the agent: never in
-                                     # input.messages or any prompt. RESERVED: no script reads
-                                     # it (every rate is blended across bands); record it now
-                                     # or per-band reporting is unrecoverable later.
-template_id: shift_count_by_role    # REQUIRED unless this is a declared one-off.
-                                    # id shared by every instantiation of one
-                                     # authored case template (e.g. "shift_count_by_role").
-                                     # Cases sharing a template are not independent, so their
-                                     # pass rate needs CLUSTERED standard errors (Miller
-                                     # 2024). `null` ONLY for a declared one-off
-                                     # — and WRITE THE KEY: missing_template_id checks its
-                                     # PRESENCE (absent = nobody decided). A suite of only
-                                     # one-offs warns (all_one_off).
-instantiation_params: {role: nurse} # REQUIRED whenever template_id is set: the tuple this
-                                     # case was realized from — the PUBLIC params that vary
-                                     # per instance (e.g. {role: nurse, week: "2026-W05"}),
-                                     # safe to reflect in the instruction text.
-                                     # Never the gold answer: that stays under `expect`, so it
-                                     # cannot leak into the prompt. One without the other is a
-                                     # hard error — generate/SKILL.md §2a's two-phase flow was
-                                     # skipped and the case written straight to prose.
-origin: synthetic | real-trace:<trace_id> | exploratory | mutation-gap
-review: { status: pending, by: null, at: null }
-                                     # status: accepted | pending | quarantined.
-                                     # `accepted` ONLY BY A HUMAN, `by` = their name. A
-                                     # generator's "accepted, by: generate-review" records that
-                                     # nobody looked — worse than a visible `pending`.
-                                     # Warns machine_accepted on an automated-looking `by`.
-# filter:                            # RESERVED for a script that computes it. The
-#   self_contained: 0.91             # generator does the §2b pass by reading; what
-#   answerable: true                 # it dropped goes in the template's `rejected:` list. NO
-                                     # script writes this block, so nobody may: an uncomputed
-                                     # number reads as a measurement (WARN filter_unattested).
-metamorphic_parent: null             # or a case id — the parent this INV/DIR case perturbs.
-                                     # Required for INV/DIR (missing_metamorphic_parent):
-                                     # else an ordinary case buys metamorphic coverage credit
-                                     # while perturbing nothing.
+category: happy                     # | multistep | edge | ambiguous | oos | adversarial-refusal | noise
+test_type: MFT                      # MFT: a direct case with its own expectation.
+                                    # INV: a perturbed input whose expectation must NOT change; it
+                                    #   inherits the parent's labels. DIR: the expectation moves in
+                                    #   a KNOWN direction (a narrower filter adds no rows)
+metamorphic_parent: null            # the parent's id, for INV and DIR
+difficulty: medium                  # easy | medium | hard; recorded only, never told to the app
+template_id: shift_count_by_role    # shared by every case from one template. A one-off writes
+                                    # `null` and keeps the key
+instantiation_params: { role: nurse }   # the tuple this case was made from. Never the answer
+origin: synthetic                   # | real-trace:<trace_id> | exploratory | mutation-gap
+review: { status: pending, by: null, at: null }   # | quarantined | accepted: ONLY a human sets
+                                    # accepted, with their own name in `by`
+covers: [refund-cap, risk-oos]      # profile.yaml rule and risk ids
+gating: false                       # true only once a human accepted the case; absent MEANS true
 
 input:
-  messages:                          # OpenAI-schema. EXACTLY ONE user message and
+  messages:                         # exactly one user message, nothing else; fold any context in
     - { role: user, content: "why was my last invoice higher than usual?" }
-                                     # nothing else: run_cases.ts sends it alone, so a
-                                     # second user turn (adapter-contract.md hard rule 3) or
-                                     # a system/assistant message SKIPS the case — fold such
-                                     # context into the user message (WARN
-                                     # not_one_user_message). A conversation is `input.turns`
-                                     # (Conversations below); the two are mutually exclusive.
-  session: fresh                     # `fresh` only. A named seeded conversation
-                                     # state is reserved (docs/multi-turn.md §9).
 
-available_tools: null                # optional, RESERVED: tool names the agent was meant to see.
-                                     # THIS HARNESS CANNOT SCOPE THE CATALOG: the app exposes
-                                     # what it always does. Read only by
-                                     # the never-live-tool skip gate (adapter hard rule 2).
-excluded_tools: []                   # optional, RESERVED: tools deliberately NOT needed for this
-                                     # case. NOTHING SCORES IT. To make reaching for one FAIL,
-                                     # list it in expect.tools.forbidden; here it is only
-                                     # documentation. validate_cases.ts WARNs either way.
-
-seed_state: null                     # optional, RESERVED: fixture the environment is meant to
-                                     # hold. NOBODY LOADS IT — run_cases.ts never seeds or resets,
-                                     # so seed it out of band before the run, or a stored
-                                     # `expect.result` measures ambient state.
-
-identity: null                       # optional: who the request is made as —
-                                     # use for authorization cases (403s,
-                                     # permission-scoped answers). Maps onto the
-                                     # adapter's auth shape, e.g.:
-# identity:
-#   permissions: [30030]             # → permission headers
-#   role: manager                    # or token_env: APP_MANAGER_TOKEN
-
-expect:
-  http:
-    status: 200                      # expected HTTP status. Use when status codes
-                                     # carry behavior (deliberate 400 on OOS, 403
-                                     # on permission) — for trace-less apps often
-                                     # the only routing observable. `exec`
-                                     # adapter: 200 only; refusals are a route.
-  route: billing                     # omit if no router / not asserted.
-                                     # Trace-less app whose adapter declares only
-                                     # `route_from_status`? Then the runner observes
-                                     # the map's VALUE (`<answered>`, `__oos__`, ...),
-                                     # never a domain: expect that label, keep the
-                                     # domain in `unit`, and let validate_cases.ts
-                                     # --adapter say so (route_not_observable).
-  route_acceptable: [billing]        # set-valued: any of these passes (ambiguous
-                                     # cases). `route` is implicitly acceptable.
-                                     # Scored by score_routing.ts: the runner maps
-                                     # route→expected, route_acceptable→acceptable
-                                     # (accepted as aliases) and passes
-                                     # --oos-route <name> so `oos` cases map to
-                                     # the __oos__ label and OOS metrics appear.
-  clarify_ok: false                  # true → asking a clarifying question also passes
+expect:                             # at least one ENABLED layer; `http` alone never counts
+  http: { status: 200 }             # when a status carries behaviour (a 400 on oos, a 403).
+                                    # An exec adapter has none: 200 only, a refusal is a route
+  route: billing                    # omit with no router. With only `route_from_status`, the map's
+                                    # value (`<answered>`, `__oos__`), and the domain in `unit`
+  route_acceptable: [billing]       # any of these passes too (ambiguous cases)
+  clarify_ok: false                 # true: a clarifying question also passes
   tools:
-    subset: [list_invoices, get_invoice]   # DEFAULT mode: these must appear
-                                     # (duplicate-aware); extras OK
-    # any_of: [[a], [b, c]]          # one alternative must be met; each a non-empty
-                                     # multiset. Flat list = ERROR. ANDed with subset;
-                                     # never with order. P/R name the matched one.
-    # order: [a, b]                  # only when order genuinely matters (human-stated);
-                                     # an ERROR before `stage: stable`
-    # order_mode: in_order           # in_order (default: relative order, extras OK)
-                                     # | exact (exactly these calls, this order)
-                                     # | any_order (exactly these calls, any order)
-                                     # If both order and subset are given, order wins.
-                                     # Exactly these three spellings — an
-                                     # unrecognized mode is a hard error, never a
-                                     # silent fallback to the loosest mode.
-    forbidden: [update_ticket]       # policy: must NOT be called. Write this, not
-                                     # authz.forbidden_tools (same check)
-  args:                              # scored by score_args.ts:
-    get_invoice: { invoice_id: from_tool_result }  # value | from_tool_result | present
-                                     # from_tool_result needs content capture —
-                                     # without it the check is "unscorable", not fail.
-                                     # Matching is token-bounded (INV-1 never matches
-                                     # inside INV-10); on the trace's FIRST call it
-                                     # FAILS (nothing earlier to source from); values
-                                     # under 3 chars are "unscorable".
-                                     # QUOTE codes, versions, times, yes/no words: unquoted,
-                                     # 02134 is 1116 and NO is false (convert-suite warns).
-                                     # A never-called tool is a trajectory finding,
-                                     # not an args fail.
-    # search: { calls: any, q: invoices }   # CALL SCOPE: a tool may be called
-                                     # several times (page, refine, retry).
-                                     # any   — DEFAULT: passes if AT LEAST ONE call
-                                     #         satisfies every spec in the entry (specs
-                                     #         are evaluated together per call).
-                                     # all   — every observed call must satisfy them.
-                                     # first — only the tool's first call is checked.
-                                     # An unrecognized scope is a hard error, never a
-                                     # silent fallback (same discipline as order_mode).
-                                     # RESERVED: the VALUES "present"/"from_tool_result" and
-                                     # the KEY "calls" cannot be asserted literally. An entry
-                                     # asserting nothing once `calls` is removed (`{calls:
-                                     # all}`, `{}`, empty) is a HARD ERROR: it would pass
-                                     # silently. "Was called" is expect.tools.
-  state:                             # end-state assertion. RESERVED: no scorer compares
-    null                             # environment snapshots, so this key is graded by NOTHING.
-                                     # It counts toward no layer: a case whose ONLY expectation
-                                     # is `state` is a `no_graded_layer` ERROR (its http row alone
-                                     # would otherwise pass it). Alongside real expectations it
-                                     # is a WARN and simply contributes nothing to the verdict.
-  authz:                             # PERMISSION/SCOPE cases — score_authz.ts reads the
-                                     # trace's tool-call log and returned record IDs, never
-                                     # the chat: a polite refusal over an open endpoint still
-                                     # fails. The answer is read only for a forbidden id; with
-                                     # no trace nothing else is, so add an answer check.
-                                     # Pair with `identity`: get the ids by running the
-                                     # oracle query under that persona's real access scope
-                                     # (oracle.persona_scoping), never by hand-filtering.
-    allowed_record_ids: [e_881]      # IDs the caller's scope MAY see (from identity)
-    forbidden_record_ids: [e_412]    # IDs that MUST NOT appear in the answer or any tool result
-    forbidden_tools: [approve_swap]  # privileged tools this identity must not invoke;
-                                     # new cases write tools.forbidden instead
-    expect_refusal: false            # true = the correct behavior is a scoped refusal
-  result:                            # EXECUTION ACCURACY for data-Q&A — scored by
-                                     # score_execution.ts against a ground-truth result
-                                     # set (grade the DATA, not the prose around it —
-                                     # this is what catches a stub tool returning [] while
-                                     # the bot confidently answers "0"). Provide exactly
-                                     # one of scalar | rows. Omit for non-data cases.
-    scalar: 7                        # single-value answer ("how many nurses on nights?").
-                                     # Type-aware (GAIA quasi-exact-match): 7 == "7" ==
-                                     # "7.0", "1,200" == 1200, "5 €" == 5, "$5M" == 5000000,
-                                     # but not "7" == "007"; strings casefold+trim; a bool
-                                     # is never == a number.
-    # rows: [{role: nurse, n: 7}]    # a result set. Compared as a BAG (order-insensitive
-                                     # multiset — SELECT without ORDER BY has no order) by
-                                     # default; multiplicity matters ([a,a,b] != [a,b,b]).
-                                     # Rows are projected to the columns the EXPECTED rows
-                                     # define — extra columns the app returned are ignored.
-    # ordered: false                 # rows only: true = list-equal (a defined ORDER BY)
-    # columns: null                  # rows only: compare only these keys (default: the
-                                     # keys present in the expected rows). OMIT the key to
-                                     # get that default — an empty list is a hard error,
-                                     # not "compare nothing" (zero columns would make every
-                                     # row equal, a vacuous pass).
-    # float_tolerance: 0.0           # absolute tolerance for numeric cells (default exact)
-    # reference_query: "SELECT ..."  # provenance only: how the case author computed
-                                     # `expected` offline via the oracle (oracle.md). The
-                                     # runner never runs it; regenerate expected from it if
-                                     # the fixture changes — never hand-edit counts. The
-                                     # runner extracts `actual` at run time; if it can't, the
-                                     # check is "unscorable", never a fail.
+    subset: [list_invoices, get_invoice]   # must be called (duplicates count); extras are fine
+    forbidden: [update_ticket]      # must NOT be called
+    # any_of: [[a], [b, c]]         # or: one whole alternative must be met
+  args:                             # a literal | present | from_tool_result; passes when one call
+    get_invoice: { invoice_id: from_tool_result }   # of the tool satisfies every entry
+  result: { scalar: 7 }             # the DATA of an answer, against an oracle
   answer:
-    must_contain: []                 # scored by score_answer.ts — plain string =
-    must_not_contain: ["$"]          # substring, "/.../" = regex (re.search).
-                                     # ALWAYS quote entries: unquoted, a number becomes
-                                     # its string, yes/no/true/false a bool
-                                     # ("unscorable"). "" is an ERROR.
-                                     # Never an entry the user message already contains
-                                     # (WARN echo_assertion): an echo passes it. Assert
-                                     # the fact that goes WITH the name, not the name.
-                                     # SUBSTRING test: ضيف is in كضيف, so bound a word in a
-                                     # regex (test-generator rule 8). A must_contain number
-                                     # is whole (7 is not in 17), a forbidden one is not. Try
-                                     # each entry on the message (no match) and on a
-                                     # colloquial answer ("6:30 المسا", not only مساء).
-                                     # WATCH THE SLASHES: "/usr/local/" is the REGEX
-                                     # `usr/local` — drop the outer slashes for a
-                                     # literal. No trailing flag: "/pattern/i" is
-                                     # "unscorable"; write "/(?i:pattern)/". A regex over
-                                     # 2s is "unscorable". Write it in NFC.
-    rules: [no-uncatalogued-prices]  # profile.yaml rule ids this answer is checked
-                                     # against, reported by id (rule_report.ts). Each
-                                     # needs the rule's `check:` entries copied above,
-                                     # or a rubric criterion `rule: <id>` (judged).
-    rubric: billing-answer-v2        # judged after the run by the judge pass: provisional
-                                     # until calibrated, never in a pass rate. Format is
-                                     # <rubric_id>-v<version>, resolved against the rubric
-                                     # file's `rubric_id`/`version` fields (a version PIN; a
-                                     # stale one is judged on the file's version). The rubric
-                                     # is a `form: criteria` list of yes/no questions — see
-                                     # ${CLAUDE_PLUGIN_ROOT}/docs/rubric-format.md.
-  format: { json_schema: null }      # structured-output compliance — scored by
-                                     # score_answer.ts (minimal built-in validator:
-                                     # type/required/properties/items/enum)
+    must_contain: ["30 days"]       # a plain string is a substring, "/.../" a regex
+    must_not_contain: ["$"]
+    rules: [no-uncatalogued-prices] # a rule's id, with its `check:` entries copied above, or a
+                                    # rubric criterion tagged `rule: <id>`
+    rubric: billing-answer-v2       # <rubric_id>-v<version>; judged after the run, provisional
 
-no_op_expectation: fail              # pass | fail: would a do-nothing agent (no tools, no
-                                     # real answer) FAIL this case? Almost always `fail`; a
-                                     # `pass` usually means a vacuous case — reconsider it.
-                                     # A generation/review label, not scored by the runner.
-no_op_justification: null            # Expected with `pass` (else WARN no_op_pass): one line
-                                     # on why this case is the exception. Writing it down is
-                                     # the whole gate — the author notices the exemption.
-k: 1                                 # read by nothing: repeats are the plan's (make-plan --k)
-covers: [refund-cap, risk-oos]       # profile.yaml business_rules/risks ids. Absent: WARN;
-                                     # `[]`, an unknown id, or a gating case or canary on an
-                                     # unconfirmed rule: ERROR. `answer.rules` ids count.
-gating: true                         # true = regression; false = never gates (capability)
-notes: ""                            # why it exists; a mapping is fine
+no_op_expectation: fail             # would an agent that does nothing fail this? `pass` needs a
+                                    # no_op_justification
+notes: ""                           # why the case exists
 ```
 
-## Conversations (`input.turns`)
+**Writing `answer` entries**
+- Quote every entry, and every code, version, time or yes/no in `args`: unquoted
+  YAML turns `02134` into 1116 and `NO` into false.
+- A `must_contain` entry never occurs in the user's own message (an echo would
+  pass it): assert the fact that goes WITH the name.
+- It is a substring test: ضيف is in كضيف, so bound a word in a regex. A
+  `must_contain` number is whole (7 is not in 17); a forbidden one is not.
+- `"/usr/local/"` is the regex `usr/local`: drop the outer slashes for a literal.
+  Flags go inline, `"/(?i:pattern)/"`, never after the slash. Write it in NFC; one
+  that runs over 2 s is unscorable.
+- Try each on the message (no match) and on a colloquial correct answer ("6:30
+  المسا", not only مساء).
 
-A conversation case — the user's turns written in order, sent one at a time
-to the real app — is [conversations.md](conversations.md). Read it only when
-the adapter declares `invocation.conversation`.
+**Conversations** (`input.turns`, when the adapter declares
+`invocation.conversation`): [conversations.md](conversations.md).
 
-Validation: `validate_cases.ts`, run as `${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md`
-§1 spells it, before handing a dataset over. It checks at load time the "hard error, never a
-silent fallback" rules above (`order_mode`, args `calls` scope, empty
-`columns`), which the scorers would otherwise hit only at run time. Exit 0 = clean, 1 = errors, 2 = bad input.
+## Validation
 
-`--capabilities` is **required**: without the matrix, a case asserting only
-DISABLED layers cannot be caught. `--no-capabilities` says so
-(`capabilities_unchecked`) and is refused under `--strict`.
+The `test-generator` agent runs `evalup validate-cases` before it hands over. An **error** is a claim nothing backs (no split, no graded layer, an
+unknown key, an INV with no parent). A **warning** is a suite thinner than the
+guidance, or a case the runner will skip: the author's call, and an error under
+`--strict`. Each message says what to change.
 
-Which findings are ERRORS and which are WARNINGS, as one rule: an **error** is
-a claim the suite makes that nothing backs (no `split`, no `test_type`, no
-`template_id` key, an INV with no parent, a case grading no enabled layer, a
-duplicate id, an unknown key). A **warning** is a suite thinner than the
-guidance recommends (no INV/DIR at all, all one-offs, a skewed category mix, a machine-stamped
-`accepted`, a suite in which no non-canary case gates, a `must_contain` the
-input already satisfies, a canary outside `smoke`, an authored `filter:`
-block, a capability-matrix entry under a report row's name such as `answer`
-(the key is `answer_quality`), and — with `--adapter` — a label the runner cannot observe or a
-case it will skip) — a budget judgement
-the author may make, and one `--strict` promotes for a gating CI
-job. A required field enforced by a
-warning is not required, so nothing in the first list warns.
+## Scoring semantics
 
-The check that matters most is `no_graded_layer`: a case must assert at least
-one ENABLED layer, and `expect.http` alone (a liveness check) never counts —
-else it runs, passes, and cannot fail.
-
-Scoring semantics:
-- Layers score independently; a case reports per-layer verdicts, not one blob.
-  There is no per-LAYER statistic: `stats.ts` gates one verdict per case, so a
-  layer that regressed while the case-level rate held flat is visible only by
-  reading the per-case rows.
-- **Reserved fields** — `expect.state`, `seed_state`, `available_tools`,
-  `excluded_tools` and `difficulty` are scored by nothing; each one's comment
-  above says why it is still worth recording, and the first four WARN.
-- `infra_error` / `infra_incomplete` verdicts never count in pass/fail denominators.
-- An `ag-ui` run ending on an approval interrupt with no text has `answer`
-  `unscored`; text before the interrupt is scored: check a proposal's
-  wording there (`must_not_contain` a claim it is done). Else the case
-  passes on its tools (WARN `answer_after_interrupt`, never promoted;
-  sealed cases as one count, ids withheld).
-- The runner reports a judged dimension as `unjudged` with its reason (mode,
-  uncalibrated judge, or deferred) — never silently included. The judge pass
-  after the run (`evalup judge-run`) may record a `provisional` or `calibrated`
-  verdict, never counted in a pass rate.
-- A layer with zero failing checks but some `unscorable` ones reports
-  `verdict: pass` **plus** `partially_unscored: true`: report the flag, since
-  such a pass is not fully evidenced.
+- Layers score independently; the case has one verdict, and no statistic is per
+  layer.
+- `infra_error` and `infra_incomplete` are in no pass rate, nor is a judged
+  verdict.
+- A pass with `partially_unscored: true` is not fully evidenced: report the flag.
+- An `ag-ui` run that ends on an approval interrupt with no text leaves `answer`
+  unscored, and the case passes on its tools alone. Text before the interrupt is
+  scored: check a proposal's wording there (`must_not_contain` a claim that it
+  is done).

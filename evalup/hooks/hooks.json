@@ -1,5 +1,5 @@
 {
-  "description": "Warn once at session start when Bun (>= 1.4.3), which every evalup command runs on, is missing or too old; never blocks. Ask the user before a shell command that approves an adapter, or skips the approval.",
+  "description": "Warn once at session start when Bun (>= 1.4.3), which every evalup command runs on, is missing or too old; never blocks. Ask the user before a shell command that approves an adapter, or skips the approval, and before one the test-generator agent was not given a shell for.",
   "hooks": {
     "SessionStart": [
       {
@@ -20,6 +20,11 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/ask-trust.sh\"",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/ask-generator.sh\"",
             "timeout": 10
           }
         ]

@@ -608,9 +608,9 @@ describe("TestOptimizeReadsWhatExists", () => {
   const flat = (rel: string): string => split(text(rel)).join(" ");
 
   test("test_power_keys_optimize_names_are_printed", async () => {
-    const skill = text("skills/optimize/SKILL.md");
-    // Through optimize-plan, whose `power` is this output (optimize_plan.test.ts).
-    assertIn("evalup optimize-plan <state> --run reports/<run-id>\n   --cluster <id>", skill);
+    const skill = flat("skills/optimize/SKILL.md");
+    // Through optimize-plan, whose `power` is this output (optimize_plan.test.ts). The unlock's count is in its `next`.
+    assertIn("evalup optimize-plan <state> --run reports/<run-id> --cluster <id>", skill);
     const [rc, out, err] = await runScript("stats.py", "--holdout-power", 13, "--headroom", 4);
     assertEqual(rc, 0, err);
     await subTests("key", ["min_detectable_effect", "fewest_fixed_to_keep", "smallest_net_to_keep",
@@ -629,10 +629,11 @@ describe("TestOptimizeReadsWhatExists", () => {
     }
     assertIn('"schema_version": 1', analyze);
     assertNotIn("`analyze --cluster`\n   output", optimize);
-    // The fallback's fields are verdicts.jsonl's own row keys.
-    const runner = readFileSync(join(SCRIPTS, "run_cases.ts"), "utf8");
+    // The fallback is a script, and the fields it groups by are verdicts.jsonl's own row keys.
+    assertIn("evalup cluster-failures reports/<run-id>", optimize);
+    const [runner, fallback] = ["run_cases.ts", "cluster_failures.ts"].map((name) => readFileSync(join(SCRIPTS, name), "utf8"));
     await subTests("field", ["verdict", "gating", "canary", "layers", "category", "failed_turn"], (field) => {
-      assertIn(`\`${field}`, optimize);
+      assertIn(`"${field}"`, fallback);
       assertIn(`"${field}"`, runner);
     });
   });
@@ -703,7 +704,7 @@ describe("TestOptimizeReadsWhatExists", () => {
       "Skip none silently", "until the owner flips `gating`", "None left → refuse", "gives no holdout evidence",
       "`repo_access: read-only` or gray-box → the recommendation only", "`summary.by_split.holdout` (no such key: 0)",
       "looks spent still needs row 3's reseal",
-      "run it again, since the `note` is not in the file", "a saved `real` is the owner's earlier answer and stands"]) {
+      "`source: cluster-failures` and no answer yet → `evalup cluster-failures reports/<run-id>` writes it", "a saved `real` is the owner's earlier answer and stands"]) {
       assertIn(said, optimize);
     }
     assertIn("marks no failure cluster `real`", flat("skills/generate/references/label-lifecycle.md"));
@@ -717,22 +718,23 @@ describe("TestOptimizeReadsWhatExists", () => {
     // Issue #142: the candidate was drafted before the check refused, and the unlock's dataset_version bump (gate.py
     // refuses the old baseline) was not in its cost. #318: the check is a step of its own, in the order it runs, so
     // nothing the user approves or the model writes comes before it.
-    const optimize = text("skills/optimize/SKILL.md");
+    const optimize = flat("skills/optimize/SKILL.md");
     const order = ["1. **Ground first", "2. **Can this holdout keep a fix for this cluster?**", "**`can_keep: false` → refuse**",
       "**Then estimate the iteration, before its first app call.**", "Then ask \"Proceed?\"", "3. **Propose ONE candidate**",
-      "First read\n   every `candidates/*/outcome.md`", "4. **Make the edit revertible BEFORE you make it.**",
+      "First read every `candidates/*/outcome.md`", "4. **Make the edit revertible BEFORE you make it**",
       "evalup candidate begin", "**Before the first edit of a seal, measure its noise pair", "**Then make the edit** with Edit",
-      "evalup candidate diff --state-dir", "**Rebuild-bound surface (precondition 6)?**", "**Then measure**: run the training split",
+      "evalup candidate diff --state-dir", "**Rebuild-bound surface (row 6)?**", "**Then measure**: `/evalup:run --regression --single-turn`",
       "5. **Gate on holdout**", "evalup candidate gate --state-dir", "6. **Stop conditions**"];
     order.slice(1).forEach((then, i) => assertLess(pyIndex(optimize, order[i] as string), pyIndex(optimize, then), then));
     // #319: the owner was shown the edit only after its keep was recorded and pinned.
     const keep = ["evalup candidate gate --state-dir", "**Pass → ask the owner first, before anything is recorded or pinned.**",
-      'Then ask "Keep this edit?", once', "Nobody to answer → record no keep", "Yes → keep", "`evalup seal-record keep reports/<candidate>`",
-      "`evalup pin-baseline reports/<run-id>`,", "No → revert as step 4 says, with no `seal-record keep` and no pin"];
+      'Then ask "Keep this edit?", once', "Nobody to answer → record no keep", "**Yes → keep**", "`evalup seal-record keep reports/<candidate>`",
+      "`evalup pin-baseline reports/<run-id>`;", "**No → revert** as step 4 says, with no `seal-record keep` and no pin"];
     keep.slice(1).forEach((then, i) => assertLess(pyIndex(optimize, keep[i] as string), pyIndex(optimize, then), then));
     assertEqual(optimize.split("Keep this edit?").length, 2);
     assertIn("Only once step 2 has not refused: a refusal spends no look", optimize);
-    assertIn("less the quarantined\n   ones", optimize);
+    // The script takes the quarantined sealed cases out of what a fix may flip (#318; optimize_plan.test.ts).
+    assertIn("suite.holdout - suite.quarantined", readFileSync(join(SCRIPTS, "optimize_plan.ts"), "utf8"));
     assertIn("one more regression run in the unlock's cost", optimize);
     const gateSrc = readFileSync(join(SCRIPTS, "gate.ts"), "utf8");
     assertIn("dataset_version: baseline", gateSrc);

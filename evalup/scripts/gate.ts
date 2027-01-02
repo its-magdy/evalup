@@ -13,6 +13,7 @@ import { readFileSync, readdirSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
 import * as re from "./_pyre.ts";
+import { DIGEST_MAX_CASES, caseDigest } from "./_case_digest.ts";
 import {
   ATTACK_CATEGORIES,
   isMain,
@@ -2131,6 +2132,19 @@ export function main(argv: string[]): number {
       "checked",
   });
   ap.addArgument("--json", { action: "store_true", help: "print the summary as JSON instead of text" });
+  ap.addArgument("--show-cases", {
+    action: "store_true",
+    help:
+      "after the summary, print each case that did not pass: the user's message, what each failing check " +
+      "expected and got, the app's answer and HTTP status, and its directory; then the passing and skipped ids. " +
+      "It prints the app's text whatever data.may_contain_pii says, so keep it out of CI logs. Refused for a " +
+      "run that holds sealed holdout cases. The summary and the exit code are the same; not with --json",
+  });
+  ap.addArgument("--max-cases", {
+    type: "int",
+    metavar: "N",
+    help: `with --show-cases, the most cases shown in detail (default: ${DIGEST_MAX_CASES}); the rest are counted and named`,
+  });
   const a = ap.parseArgs(argv);
   const maxInfraRate = a["max_infra_rate"] as PyFloatValue;
   const minPassRate = (a["min_pass_rate"] as PyFloatValue | null) ?? null;
@@ -2139,6 +2153,11 @@ export function main(argv: string[]): number {
   const latest = a["latest"] as boolean;
   const noVerify = a["no_verify"] as boolean;
   const baselines = (a["baseline"] as string[] | null) ?? null;
+  const showCases = a["show_cases"] as boolean;
+  const maxCases = (a["max_cases"] as number | bigint | null) ?? null;
+  if (showCases && a["json"]) die("bad input: --show-cases prints text after the summary: drop --json");
+  if (maxCases !== null && !showCases) die("bad input: --max-cases needs --show-cases");
+  if (maxCases !== null && maxCases < 0) die("bad input: --max-cases must be 0 or more");
   requireRange("--max-infra-rate", maxInfraRate, { lo: 0, hi: 1 });
   if (minPassRate !== null) requireRange("--min-pass-rate", minPassRate, { lo: 0, hi: 1 });
   if (minScoredShare !== null) requireRange("--min-scored-share", minScoredShare, { lo: 0, hi: 1 });
@@ -2190,6 +2209,7 @@ export function main(argv: string[]): number {
     printStdout(render(facts, reasons, infraExcerpts(runDir, results), answerUnchecked(runDir, results),
       notGatingFailures(runDir, results), anyGates(results)));
   }
+  if (showCases) printStdout(caseDigest(runDir, results, maxCases === null ? DIGEST_MAX_CASES : Number(maxCases)));
   return reasons.length > 0 ? 1 : 0;
 }
 

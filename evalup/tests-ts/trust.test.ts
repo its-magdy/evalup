@@ -648,3 +648,58 @@ describe("the hook that makes Claude Code ask", () => {
     for (const command of ["evalup run-cases --plan p.json", "git status"]) expect([command, await decide(command)]).toEqual([command, ""]);
   });
 });
+
+describe("the hook on the test-generator's shell", () => {
+  const HOOK = join(ROOT, "hooks", "ask-generator.sh");
+  const decide = async (command: string, agent: string | null = "evalup:test-generator", raw?: string): Promise<string> => (await run([HOOK], {
+    input: raw ?? dumps(pd({ session_id: "s", cwd: "/w/test-generator", hook_event_name: "PreToolUse", ...(agent === null ? {} : { agent_id: "a1", agent_type: agent }),
+      tool_name: "Bash", tool_input: pd({ command, description: "test-generator" }) }), { ensureAscii: false }) })).stdout;
+  const asks = async (...args: Parameters<typeof decide>): Promise<boolean> => {
+    const out = await decide(...args);
+    if (out === "") return false;
+    expect(getIn(loads(out), "hookSpecificOutput", "permissionDecision")).toBe("ask");
+    return true;
+  };
+
+  test("is registered beside the other one", () => {
+    const doc = loads(readFileSync(join(ROOT, "hooks", "hooks.json"), "utf8"));
+    expect(getIn(doc, "hooks", "PreToolUse", 0, "hooks", 1, "command")).toBe('"${CLAUDE_PLUGIN_ROOT}/hooks/ask-generator.sh"');
+  });
+
+  test("is silent for its two commands, as its file spells them", async () => {
+    const agent = readFileSync(join(ROOT, "agents", "test-generator.md"), "utf8").split("\n").filter((l) => l.startsWith("evalup "));
+    expect(agent).toHaveLength(2);
+    for (const line of agent) {
+      for (const state of ["/w/app/.evalup", "'/w/my app/.evalup'", '"/w/my app/.evalup"', "/w/caf\u00e9/.evalup"]) {
+        const command = line.replaceAll("<state>", state);
+        for (const name of ["evalup:test-generator", "test-generator"]) expect([command, await asks(command, name)]).toEqual([command, false]);
+      }
+    }
+  });
+
+  test("asks for anything else the agent runs", async () => {
+    const ok = "evalup convert-suite /w/.evalup";
+    for (const command of ["ls", "evalup run /w/.evalup --mode smoke", "evalup", "evalup run-cases --probe", "evalup convert-suitex", "evalup  convert-suite x",
+      `cd /w && ${ok}`, `X=1 ${ok}`, `/tmp/evalup convert-suite x`, `${ok}; id`, `${ok} & id`, `${ok} | sh`, `${ok} > /w/x`, `${ok} < /w/x`, `${ok}\nid`, `${ok}\rid`,
+      `${ok}\tx`, `${ok} $(id)`, `${ok} $HOME`, `${ok} \`id\``, `${ok} \\; id`, `${ok} "$(id)"`, `${ok} (id)`, `${ok} {a,b}`, `${ok} *`, `${ok} #x`, ""]) {
+      expect([command, await asks(command)]).toEqual([command, true]);
+    }
+    // What it cannot read is asked about.
+    expect(await asks("", null, '{"agent_type": "evalup:test-generator", "tool_input": {}}')).toBe(true);
+    expect(await asks("", null, '{"agent_type":"evalup:test-generator","tool_input":{"command":"evalup convert-suite x')).toBe(true);
+    // Two commands: the second could be the one that runs.
+    for (const two of ['"command":"evalup convert-suite x","command":"id"', '"o":{"command":"evalup convert-suite x"},"command":"id"']) {
+      expect(await asks("", null, `{"agent_type":"evalup:test-generator","tool_input":{${two}}}`)).toBe(true);
+    }
+    // Pretty-printed input reads the same.
+    expect(await asks("", null, '{\n  "agent_type" : "test-generator",\n  "tool_input": {\n    "command" : "rm x"\n  }\n}')).toBe(true);
+  });
+
+  test("is silent for the main session and every other agent, whatever the command says", async () => {
+    for (const agent of [null, "evalup:judge", "general-purpose", "other:test-generator", "test-generator-2"]) {
+      for (const command of ["rm -rf x", 'echo \'"agent_type":"evalup:test-generator"\'', "cat agents/test-generator.md"]) {
+        expect([agent, command, await asks(command, agent)]).toEqual([agent, command, false]);
+      }
+    }
+  });
+});

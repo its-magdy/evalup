@@ -382,7 +382,7 @@ export function scoreGroup(rows: readonly Pair[], opts: Opts): Dict {
         "excluded from the table (counting one as pass or fail would " +
         "manufacture agreement it never expressed). Above " +
         `${fmt(UNKNOWN_WARN_RATE, ".0%")} the criterion's ambiguity is the finding, ` +
-        "not the numbers below it -- see analyze/SKILL.md §--label step 2.",
+        "not the numbers below it -- see analyze/references/label.md, step 2 of each case.",
     );
   }
   const tprCi = clopperPearson(tp, nFail, opts.confidence);

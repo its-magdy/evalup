@@ -19,6 +19,8 @@ type Command = readonly [name: string, file: string, load: () => Promise<unknown
 /** The commands a person runs, in the order of use: subcommand name, the script's file name in this directory, its
  * import, and what `evalup --help` says it does, in one line. */
 const COMMANDS: readonly Command[] = [
+  ["run", "run.ts", () => import("./run.ts"),
+    "Run your suite in one go: check it, plan, run, score and gate"],
   ["compare", "compare.ts", () => import("./compare.ts"),
     "Did my edit help? Fixed, broken and unchanged cases between two runs"],
   ["gate", "gate.ts", () => import("./gate.ts"),

@@ -2,7 +2,7 @@
 
 The `oracle:` block and how the execution layer's `actual` reaches its
 scorer. Part of [adapter-contract.md](adapter-contract.md); read it when the
-app has a data-access layer worth an oracle (discover step 5's offer) or a
+app has a data-access layer worth an oracle (full-procedure.md step 5's offer) or a
 case asserts `expect.result`.
 
 ## Oracle capability — read-only ground truth, never the write path
@@ -48,6 +48,10 @@ DB): compute `expected` two independent ways (e.g. raw SQL vs. an ORM/pandas
 query) and keep the case only if both agree — disagreement means the question
 is ambiguous and belongs back in generate, not in the dataset.
 
+`environment.seed`, `.reset` and `.snapshot_state` may be recorded in
+adapter.yaml, but the runner calls none of them: seed and reset out of band,
+before the run.
+
 ### Fixture dump — before generate's §2, when code builds the seed
 
 A seeded fixture grounds an expectation only as data the generator can read.
@@ -90,9 +94,17 @@ handoff:
   3. A parsed value from the prose answer, only if 1–2 are unavailable and the
      adapter declares a stable extraction pattern — the weakest source, use
      sparingly.
-  The runner reaches each of the three through the `invocation` declaration
-  that names it — `result_from_tool`, `result_from_response`, `result_pattern`
-  (adapter-contract.md's `invocation:` block) — and tries them in that order. The result is written as the tiny
+  Declare the strongest the app supports; the runner tries them in this order:
+
+  ```yaml
+  invocation:
+    result_from_tool: { tool: run_sql, field: rows }   # the last matching execute_tool span's
+                                        # result; `field` is an optional dotted path into it
+    result_from_response: "data.count"  # a dotted path into the response body
+    result_pattern: "there are (\\d+)"  # a regex over the prose answer, group 1 if it has one
+  ```
+
+  The result is written as the tiny
   JSON file `score_execution.ts` expects: a list becomes `{"rows": [...]}`,
   anything else `{"scalar": <v>}`. No further coercion: the scorer owns the
   type-aware comparison, and a second normalization in the runner would be a

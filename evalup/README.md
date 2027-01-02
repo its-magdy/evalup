@@ -212,8 +212,8 @@ location itself can be anywhere but your home directory or a parent of it.
 
 The skills pre-approve two things: running the plugin's own scripts
 (`evalup *`, a command the plugin puts on Claude Code's PATH), and `start`/`help` loading the skill they route
-to. That includes `evalup run-cases`, which calls your app, so a request to
-an app you approved does not ask again. What still asks: writing `.evalup/`,
+to. That includes `evalup run` and `evalup run-cases`, which call your app, so a
+request to an app you approved does not ask again. What still asks: writing `.evalup/`,
 editing a prompt, and approving an adapter.
 
 **Approving an adapter.** `adapter.yaml` decides which command evalup starts
@@ -600,6 +600,26 @@ Other `run` flags: `--tag <component>`, `--filter-failing`, `--layer X`,
 `--k N`, `--single-turn`. `scripts/pin_baseline.ts` pins a finished run as
 `reports/baseline.json`.
 
+**One run, one command.** `evalup run <state-dir> --mode smoke|regression|targeted`
+converts the suite, validates it, plans, runs, gates, and prints each failing
+case, the business rules and the numbers of a report. It is what `/evalup:run`
+calls, and it runs without Claude too. An error in the suite stops it before your
+app is called. So does the cost: anything but a smoke run of 15 cases or fewer
+prints an estimate and stops until you add `--yes`. A regression run is compared
+with the pinned baseline, at its `k`, except under `--layer` or another `--k`;
+`--no-baseline` drops that. It never
+approves an adapter, never pins a baseline, and refuses `--mode holdout`.
+
+| Exit | `evalup run` |
+|---|---|
+| 0 | The run finished and its gate is open (failures that do not gate are listed) |
+| 1 | The suite has an error and nothing ran, or a step broke |
+| 2 | Bad input or usage |
+| 3–7 | `evalup run-cases`' own code: 3 refused before the first call, 4 a canary failed, 5 too many infra errors, 6 artifacts missing, 7 a scorer failed |
+| 9 | Stopped on the cost, before any app call |
+| 10 | The run finished and its gate is **closed** (`evalup gate` alone says 1) |
+| 128 + N | Killed by signal N; `evalup wait-run <run dir>` prints how to resume |
+
 ---
 
 ## What gets measured
@@ -772,9 +792,9 @@ pull request and every push to `main`.
 | `examples/quickstart/README.md` | The worked example: what `discover`, `generate` and `run` write, and what a trace-less app can score |
 | `docs/workflow.md` | Day 1 → steady state → production, and who does what |
 | `docs/concepts.md` | Eval layers, staged rigor, ground truth, the judge |
-| `skills/discover/references/adapter-contract.md` | The language-agnostic adapter spec (its `oracle:` block and result extraction are `oracle.md` beside it); `skills/discover/references/adapters/dotnet.md` is the first reference adapter (.NET) |
+| `skills/discover/references/adapter-contract.md` | The language-agnostic adapter spec (a trace store is `adapter-traces.md`, the `oracle:` block and result extraction `oracle.md`, beside it); `skills/discover/references/adapters/dotnet.md` is the first reference adapter (.NET) |
 | `docs/runner-contract.md` | The plan and run-directory format `run_cases.ts` reads and writes |
-| `docs/rubric-format.md` | The decomposed-binary judge rubric and calibration |
+| `docs/rubric-format.md` | The judge rubric's criteria form, which the run-time judge grades; `docs/rubric-calibration.md` beside it has the DAG form and calibration |
 | `docs/traces-jaeger.md` | `traces.source: jaeger`, feeding `otlp-file` from a Tempo (or older Jaeger) setup, and the design note for header-based correlation |
 | `docs/multi-turn.md` | Multi-turn conversations (Phase 1 built): the scripted-turn driver, how app sessions are kept, and why a conversation counts as one case |
 | `skills/analyze/references/annotation-ux.md` | The open → axial error-analysis workflow |

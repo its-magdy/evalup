@@ -27,6 +27,9 @@ expect:                                # the FINAL turn's checks, as for any cas
 gating: false                          # until a baseline exists (generate §3)
 ```
 
+- **Write 10–20 by default**: they are slow. They stay `gating: false` until a
+  baseline exists and the user promotes them: pass^k makes them look worse (four
+  turns at 0.9 pass is about 0.66), so recommend repeats (`--k`) for a run.
 - **Word turns so they do not depend on the reply's exact wording**, and put
   a checkpoint `expect` on turn 1 so a wrong start is caught where it
   happens. Near-duplicate detection compares whole conversations.

@@ -68,7 +68,7 @@ const MAX_TURNS_DEFAULT = 12;
 const MAX_BACKOFF_S = 300;
 
 // mode -> (selecting_split, default k, gate)
-const MODES = new Map<string, [string, number, string]>([
+export const MODES = new Map<string, [string, number, string]>([
   ["smoke", ["smoke", 1, "soft"]],
   ["regression", ["full", 3, "hard"]],
   ["targeted", ["full", 1, "soft"]],
@@ -103,7 +103,7 @@ function isConversation(case_: Dict): boolean {
 }
 
 /** select. */
-function select(cases: readonly Dict[], split: string, tag: string | null): Dict[] {
+export function select(cases: readonly Dict[], split: string, tag: string | null): Dict[] {
   let chosen = cases.filter((c) => {
     const s = get(c, "split");
     return Array.isArray(s) && inList(split, s);
@@ -138,7 +138,7 @@ function droppedCanaries(all: Dict[], chosen: Dict[], tag: string, split: string
 
 /** failing_ids(run_dir, dataset_version, notes=None): ids that run scored `fail`, or null when it is not
  * comparable. */
-function failingIds(runDir: string, datasetVersion: JsonValue, notes: string[] | null = null): PyDict<true, PyKey> | null {
+export function failingIds(runDir: string, datasetVersion: JsonValue, notes: string[] | null = null): PyDict<true, PyKey> | null {
   // manifest.yaml is written as JSON (a YAML subset) by the stdlib-only runner.
   const manifest = loadObject(osPath.join(runDir, "manifest.yaml"));
   const [comparable, , warning] = scoringComparison(

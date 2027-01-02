@@ -677,6 +677,24 @@ says when a release bumps it.
 
 ### Changed
 
+- **A first session uses about half the tokens** (#321): 1.0M input tokens, every
+  re-read counted, where it took 2.2M before (two sessions each, one small
+  demo app, Claude Sonnet). Weighted by price it is about a third less.
+- **A first session takes fewer calls** (#321). `/evalup:run`, and the
+  first session's run, use `evalup run`. The `test-generator` agent now writes
+  `dataset.yaml`, converts and validates its own cases, and hands back with no
+  error and a reason for each warning it left; for that it has a shell. A hook
+  asks you before it runs anything but those two `evalup` commands (headless, it
+  is refused). Where its shell is refused it says so, and `evalup run` is the
+  check.
+- **Runs, analyze and optimize read half the prompt text** (part of #321),
+  counted in characters / 4: a smoke run 2,260 tokens (was 4,950), a judged
+  regression run 5,160 (10,890), analyze 2,600 (6,760), optimize 4,200
+  (8,400), each judge launch 1,410 (2,830) and each trace-analyzer launch 950
+  (2,200). Rare branches moved to references read only when they apply, and
+  reasons out of the prompts. No rule, gate, score or judge check changes;
+  `judge_version` stays 2. The shorter judge prompt has not been measured on a
+  live model yet.
 - **An install carries less design history** (part of #324). The concurrency
   proposal moved to `design-history/` at the repository root, outside the
   plugin. `docs/judge-run.md`, `docs/multi-turn.md` and `docs/traces-jaeger.md`
@@ -783,6 +801,29 @@ says when a release bumps it.
 
 ### Added
 
+- **`evalup gate <run> --show-cases` prints the run's cases in one text**
+  (#321): after the usual summary, each case that did not pass with the user's
+  message, what each failing check expected and got, the app's answer and HTTP
+  status, its tries at k > 1, the rules it covers and its directory; then the
+  passing and skipped ids. It shows 25 cases in detail (`--max-cases N`) and
+  names the rest. It prints the app's text whatever `data.may_contain_pii`
+  says, with a warning unless that is `false`, so keep it out of CI logs. A run
+  that holds a sealed case is refused. Without the flag the output is the same,
+  and no exit code or verdict changes.
+- **`evalup run <state-dir> --mode smoke|regression|targeted` does a whole run
+  in one command** (#317, #321): convert, validate, plan, run, gate, business
+  rules and the numbers a report needs. Each was a call of its own, and each
+  call re-reads the session. It starts the existing commands, whose output, exit
+  codes and checks are unchanged. An error in the suite stops it before any app
+  call (exit 1); so does the cost of anything but a smoke run of 15 cases or
+  fewer, until `--yes` (exit 9, new). Codes 2 to 7 are `run-cases`' own. A
+  closed gate is exit 10, and the last line says it. Every warning code is
+  printed once with its count and cases; of a sealed case only the code and a
+  count. A regression run is compared with the pinned baseline by itself, except
+  under `--layer` or another `--k`. Each run keeps its plan as
+  `work/plan-<run-id>.json`. It
+  never approves an adapter or pins, and refuses `--mode holdout`. No scoring
+  change.
 - **`evalup compare RUN [BEFORE]` answers "did my edit help?"** (#317): the
   cases fixed, broken and unchanged between two runs, with both answers, and
   one first line that says better, worse, no change, or that nothing can be

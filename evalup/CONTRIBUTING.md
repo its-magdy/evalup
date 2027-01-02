@@ -96,7 +96,7 @@ server were ported to TypeScript on 2026-12-20 (`examples/faultdesk/faultdesk.ts
 `pyproject.toml` is a sibling, and when both exist **`ruff.toml` wins and a
 `[tool.ruff]` table in `pyproject.toml` is ignored silently.**
 
-There are **34** CLIs in `scripts/` (every `.ts` not underscore-prefixed,
+There are **35** CLIs in `scripts/` (every `.ts` not underscore-prefixed,
 besides `evalup.ts`, the dispatcher) and each must answer `--help` with rc=0
 *and* non-empty output; `evalup.ts` lists them in two static tables, the
 commands a person runs and the ones the skills call, each with the line
@@ -211,6 +211,13 @@ Run them anyway: CI checks only what a PR has pushed.
   `holdout` run would decide nothing and spend a look (#301). The removed
   `--mode full` is refused with that hint (`_common.FULL_MODE_REMOVED`), by
   `make_plan.ts` and by the runner reading an old `plan.json`.
+- **`evalup run` (`run.ts`) is a chain of the other CLIs, each its own process.**
+  A check, a refusal or a number belongs in the CLI that owns it; `run.ts`
+  decides only when to stop and what to print. Each run has its own plan file,
+  `work/plan-<run-id>.json`, since two can run at once. It starts nothing bigger than a
+  smoke run of 15 cases without `--yes`, never approves, never pins, and refuses
+  a holdout run. The runner writes to its stdout and stderr directly, so a run
+  outlives a killed parent, and `wait-run` finds `run_cases.ts` in `ps`.
 - **`gate.ts` fails closed.** Zero scored cases, a count that is not an int, or
   a run directory that fails `--verify` closes the gate. `results.json` is the
   file under audit; never let the gate take its word for its own integrity.
@@ -263,6 +270,10 @@ Run them anyway: CI checks only what a PR has pushed.
   way for an adapter or a plan to start something, or to choose where a request
   goes, belongs in `_trust.reach`; that is also why a plan's
   `paths.scripts_dir` must be the runner's own directory.
+  The same hook entry runs `hooks/ask-generator.sh`: the test-generator agent has
+  Bash for `convert-suite` and `validate-cases` alone, and any other command of
+  its is asked about. It goes by the hook input's `agent_type`, so a stand-in
+  launched as `general-purpose` is not covered.
   The line always says `environment.kind` and the never-live tools, or that
   there are none (#398), and what `safe_to_attack` and
   `judge_may_see_production_data` allow (#406, #316): were they said only when
@@ -275,14 +286,15 @@ Run them anyway: CI checks only what a PR has pushed.
   path, id or key read from one is checked before it is written to, and
   `candidates/<id>/before.json` counts only when `candidate` noted, in the
   user's own configuration, that it wrote it.
-- **`findings.md` and a run's `report.md` are created through
-  `evalup write-artifact`, never Write** (#106). In a Claude Code subagent
+- **In a subagent, `findings.md` and a run's `report.md` are created through
+  `evalup write-artifact`, never Write** (#106); the main session may Write them. In a Claude Code subagent
   the harness refuses Write on those two names ("Subagents should return
   findings as text"); a probe on 2026-11-22 found a draft
   (`drafts/findings.txt`), other `.md` files and an Edit to an existing one
-  allowed. So discover and run Write a draft and hand it to the script,
-  whose `--help` is the one place the steps and the fallback (the full text
-  in the final message) are written; later changes are Edits. It writes
+  allowed. So there discover and run Write a draft and hand it to the script.
+  Both spell the whole command and the fallback (the full text in the final
+  message), because a `--help` call cost a first session 771 tokens and a turn;
+  later changes are Edits. It writes
   `findings.md`, `reports/**/*.md` and optimize's
   `candidates/<id>/{reflection,outcome}.md` inside a real state location only, and
   `--move` deletes only a regular file under `<state>/drafts/`, so a
@@ -326,13 +338,20 @@ Run them anyway: CI checks only what a PR has pushed.
 - **JSON in is strict** (`_common.loadsStrict`): `NaN`/`Infinity`, recursion
   blow-ups and the int-digit limit are all exit 2. Only the review viewer loads
   leniently, because its job is to show whatever a run holds.
-- **The first session's plugin text has a budget: 25,000 tokens**, counted
+- **The first session's plugin text has a budget: 10,600 tokens**, counted
   as words × 1.33 by `tests-ts/context_budget.test.ts` over the four SKILL.md
   files on the start → discover → generate → run path and the references
   they read unconditionally. A new pointer from that path to a plugin file
   fails the test until the file is counted or given the condition under
   which it is read; prose that is not needed on a first session goes into
   a reference read on that condition, not into the skills.
+- **Every later path has a budget too** (#321): `tests-ts/path_budget.test.ts`
+  caps what a smoke, regression or judged run, each analyze branch, optimize
+  and one launch of each agent read, in characters / 4. Splitting a file in
+  two that are both read saves nothing, so whole paths are capped. A rule is
+  an imperative line; its reason goes in the commit message. A rare branch is
+  a reference with its condition stated where it is met, and what a script
+  already prints or refuses is not said again.
 - **`docs/runner-contract.md` is the runner's spec and it WINS** over any skill
   prose. It holds rules only (≤ 15,000 tokens, `tests-ts/prose_budget.test.ts`); the reasons (its nine 2026-09-08 decisions
   among them) are in its git history — `git log -p docs/runner-contract.md`,

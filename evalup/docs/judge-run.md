@@ -23,7 +23,7 @@ exactly one state:
 | `calibrated` | judged, and §6 holds: a calibration record for the **same rubric id, rubric version and resolved model id** | the same, plus the sidecar's TPR/TNR | never in v1 (§8) |
 
 `provisional` is the normal outcome: calibration needs 100–200 stratified
-labels (`rubric-format.md` §"Calibration workflow"). So the verdict is shown,
+labels (`rubric-calibration.md` §"Calibration workflow"). So the verdict is shown,
 with its evidence, and walled off from every decision (§8).
 
 The case's judged verdict is a fold over its criteria, first match wins,
@@ -57,7 +57,7 @@ The rules live in `scripts/_rubric.ts`, shared by the linter
 
 - `criteria` is 1–12 entries; ids are snake_case and unique; a `question`
   is one question (a criterion that can fail for either of two reasons is
-  `rubric-format.md`'s double-barreled node — split it).
+  `rubric-calibration.md`'s double-barreled node — split it).
 - `self_test.good` and `self_test.bad` are both present; `bad.fails` names
   at least one criterion id, each one real. A rubric without a self-test is
   a linter ERROR for `form: criteria`.
@@ -535,8 +535,8 @@ report says it on the first judged line whenever it is not `no`: "the app
 and its judge are both Claude: a judge passes its own family's failing
 outputs more often (Panickssery et al. 2024, arXiv 2508.06709, arXiv
 2604.06996); measured for this app only once labels exist." A Claude Code
-subagent cannot leave the Claude family (`agents/judge.md`), so the warning
-is the remedy available, plus §6's condition 5.
+subagent cannot leave the Claude family, so the warning is the remedy
+available, plus §6's condition 5.
 
 ## 13. The report, and labels
 

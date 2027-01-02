@@ -866,26 +866,39 @@ describe("SkillsAtAnUpgrade", () => {
   const doc = (...parts: string[]): string => readText(join(ROOT, ...parts)).replaceAll(/\s+/g, " ");
 
   test("optimize checks both versions before it runs, spends a look or edits", () => {
+    // optimize-plan finds each of these, and what to do about one is in special-cases.md since #321: read only when it
+    // says so, before any run, look or edit.
     const optimize = doc("skills", "optimize", "SKILL.md");
+    const special = doc("skills", "optimize", "references", "special-cases.md");
+    before(optimize, "settle its `next` before any run, look or edit", "1. **Ground first, edit never-first");
+    before(optimize, "names another **scoring version**", "references/special-cases.md) §Before step 1");
     for (const text of ["`scoring_version_current`", "`reports/baseline.json`'s `scoring_version`", "a seal's first iteration again"]) {
-      assertIn(text, optimize);
+      assertIn(text, special);
     }
     // In the order they run (#318): the versions, a candidate cut off, the looks, then the one run that may come before
     // the power check. It has its own cost and yes, and gives step 1 its clusters.
-    const flow = ["**First, has evalup's scoring version changed?**", "**Then settle a candidate that was cut off.**",
-      "**Then count the looks this iteration needs**", "`<state>/work/plan-<run-id>.json` now", "stop and say a reseal is due",
+    const settle = ["**First, has evalup's scoring version changed?**", "**Then settle a candidate that was cut off**",
+      "**Then count the looks this iteration needs**", "`<state>/work/plan-<run-id>.json` now",
+      "evalup wait-run reports/<run-id> --timeout-s 5", "stop and say a reseal is due",
       "**Last, an older baseline is pinned again**", "ask \"Proceed?\" for this run alone",
-      "`/evalup:run --regression` without `--baseline-verdicts`, then `evalup pin-baseline reports/<run-id>`",
-      "1. **Ground first, edit never-first**", "2. **Can this holdout keep a fix for this cluster?**",
-      "**Then estimate the iteration, before its first app call.**", "evalup wait-run reports/<run-id> --timeout-s 5",
-      "**Then make the edit**", "**Then measure**: run the training split"];
+      "`/evalup:run --regression --no-baseline`, then `evalup pin-baseline reports/<run-id>`"];
+    settle.slice(1).forEach((then, i) => before(special, settle[i] as string, then));
+    const flow = ["evalup optimize-plan <state>` and settle its `next`",
+      "1. **Ground first, edit never-first", "2. **Can this holdout keep a fix for this cluster?**",
+      "**Then estimate the iteration, before its first app call.**", "Finish a cut-off one first (special-cases.md)",
+      "**Then make the edit**", "**Then measure**: `/evalup:run --regression --single-turn`"];
     flow.slice(1).forEach((then, i) => before(optimize, flow[i] as string, then));
-    assertEqual(optimize.split("evalup pin-baseline").length - 1, 2, "the re-pin and step 5's keep");
-    before(doc("skills", "analyze", "SKILL.md"), "bump `dataset_version`. Then `evalup seal-record archive <state-dir>`", "The count is");
-    before(optimize, "this k for every holdout run below", "(at step 2's k)");
-    assertIn("too few left → stop, a reseal is due", optimize);
+    assertEqual(optimize.split("evalup pin-baseline").length - 1, 1, "step 5's keep");
+    assertEqual(special.split("evalup pin-baseline").length - 1, 1, "the re-pin");
+    // --unseal's steps are in its own reference since #321.
+    assertIn("references/unseal.md", doc("skills", "analyze", "SKILL.md"));
+    const unseal = doc("skills", "analyze", "references", "unseal.md");
+    before(unseal, "bump `dataset_version`.", "Then `evalup seal-record archive <state-dir>`");
+    assertIn("the running total is its line count", unseal);
+    assertIn("this k for every holdout run below", optimize);
+    assertIn("too few left → stop, a reseal is due", special);
     assertIn("`/evalup:run --holdout --k <the seal record's> --baseline-verdicts", optimize);
-    before(doc("skills", "analyze", "SKILL.md"), "Require a reseal after 5 recorded looks, or sooner",
+    before(unseal, "Require a reseal after 5 recorded looks, or sooner",
       "when a scoring change (or a run that cannot be resumed) leaves too few for a noise pair and a candidate");
     // Step 5 pins step 4's run on the same condition the estimate leaves the pin run out.
     assertIn("none when step 4's run is that one", optimize);
@@ -894,10 +907,11 @@ describe("SkillsAtAnUpgrade", () => {
   });
 
   test("no skill resumes a cut-off run without asking wait-run", () => {
-    for (const name of ["optimize", "run", "start"]) {
-      before(doc("skills", name, "SKILL.md"), "evalup wait-run", "`cannot_resume`");
+    for (const parts of [["run", "SKILL.md"], ["start", "references", "later-session.md"], ["optimize", "references", "special-cases.md"]]) {
+      before(doc("skills", ...parts), "evalup wait-run", "`cannot_resume`");
+      assertNotIn("`--resume` it under that id", doc("skills", ...parts));
     }
-    assertNotIn("`--resume` it under that id", doc("skills", "optimize", "SKILL.md"));
+    assertIn("Finish a cut-off one first (special-cases.md)", doc("skills", "optimize", "SKILL.md"));
     // The warning that scoring 2 made unreachable is no longer described.
     assertNotIn("with a stderr line saying so", doc("docs", "runner-contract.md"));
   });

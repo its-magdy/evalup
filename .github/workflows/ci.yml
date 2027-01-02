@@ -131,10 +131,10 @@ jobs:
             n=$((n + 1))
           done
           echo "checked $n CLIs"
-          # 34 since 2027-01-02 (compare.ts, #317); the history of
+          # 35 since 2027-01-02 (compare.ts and run.ts, #317); the history of
           # the count is in this job's git log.
-          [ "$n" -eq 34 ] || {
-            echo "expected 34 CLIs, found $n -- update this count and say why" >&2
+          [ "$n" -eq 35 ] || {
+            echo "expected 35 CLIs, found $n -- update this count and say why" >&2
             exit 1
           }
 

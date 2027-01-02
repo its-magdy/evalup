@@ -1,305 +1,115 @@
 # Adapter Contract (`adapter.yaml`, in the state location)
 
-The adapter is the ONLY thing the harness knows about an app. Everything else
-derives from it. Secrets are env-var references: a literal one is refused,
-by its field's name or its shape, before it is copied or sent.
-
-**Path resolution.** Every path below is relative to one of two roots, and each
-field says which: the **state location** (this file's own directory), or the
-**app root** (`app.repo`, itself resolved against the state location). Paths
-never resolve against the plugin's own `${CLAUDE_PLUGIN_ROOT}/scripts/` —
-those are the harness's files, not the app's.
+The only thing the harness knows about an app. A key that is not listed here or
+in a page it links is refused. **No secrets: every credential is an env-var
+reference**; a literal one is refused before it is copied or sent. Paths are
+relative to this file's directory, except `prompts[].path` (the app root).
 
 ```yaml
-schema_version: 1              # evalup state-file layout; validate_cases.ts warns without it
+schema_version: 1
 app:
   name: my-chat-app
-  repo: ..                     # relative to this file (`..`: state in <app>/.evalup/), or absolute; omit for endpoint-only
-  repo_access: read-write | read-only   # read-only: no code patches; discover records
-                               # each declined patch + its cost in findings.md,
-                               # and optimize writes recommendations only
-  git_pinned: true             # runs record the app's git SHA in the manifest
-
-state_location: .evalup/   # where all eval state lives. Default: `.evalup/`
-                               # inside the app repo. Any external path works —
-                               # supported for read-only repos and QA sandboxes.
-
-access_level: white | gray | black
+  repo: ..                     # the app root, relative to this file; omit for endpoint-only
+  repo_access: read-write      # | read-only: no patches, and optimize only recommends
+  git_pinned: true             # the run manifest records the app's git SHA
+state_location: .evalup/       # default, inside the app; any external path works
+access_level: white            # | gray | black
 
 invocation:
-  mode: http | exec   # `cli` is refused (exit 3): use exec. `function` was
-                      # removed in 0.5.0 (exit 3): a Python app gets an exec shim
-  # http mode
-  base_url: ${APP_BASE_URL}
-  # No TLS field. An https base_url with a self-signed LOCAL dev certificate
-  # needs `make_plan.ts --insecure-tls` (plan execution.insecure_tls,
-  # runner-contract §2); the adapter never turns verification off.
-  # auth — one of these shapes (env refs only, never literals):
+  mode: http                   # | exec, a command per call: adapters/exec.md
+  base_url: ${APP_BASE_URL}    # self-signed local https: make-plan's --insecure-tls, never here
   auth: { type: bearer, token_env: APP_TEST_TOKEN }
-  # auth: { type: headers,                          # header-based trust (custom
-  #         headers: { X-User-Id: ${TEST_USER},     # permission headers)
-  #                    X-User-Permissions: ${TEST_PERMS} } }
-  # auth: { type: cookie, cookie_env: APP_TEST_COOKIE }
-  # auth: { type: none }
-  headers: { Origin: "${APP_ORIGIN}" }  # optional: sent on EVERY request (and
-                                # the health check) beside auth -- the Origin
-                                # (scheme://host[:port], no path) or CSRF header
-                                # a guard checks. A secret as ${REF}; never a
-                                # name auth or identity_map sets.
-
-  # --- http mode: how a request is BUILT and a response is READ ---
-  # TEMPLATES the runner substitutes into, not examples: it never guesses a
-  # request shape or hunts a response for an answer-looking string.
-  endpoint: "POST /api/chat/ask"          # <METHOD> /<path>, appended to base_url;
-                                          #   a placeholder here, in base_url or
-                                          #   health_check.path is refused
+  # | { type: headers, headers: { X-User-Id: "${TEST_USER}" } }
+  # | { type: cookie, cookie_env: APP_TEST_COOKIE } | { type: none }
+  headers: { Origin: "${APP_ORIGIN}" }   # optional, sent on every request: the Origin
+                               # (scheme://host[:port], no path) or CSRF header a guard checks
+  endpoint: "POST /api/chat/ask"         # <METHOD> /<path>
   request_body: '{"sessionId": "<uuid>", "message": "<user turn>"}'
   response_body: '{"message": "<answer>"}'
-  # Request placeholders: <user turn> (the case's one user message, or the
-  # current turn of a conversation), <uuid> (a fresh id per repeat -- per
-  # conversation attempt, reused on every turn), <persona>, <case id>,
-  # <session> (the id a server-id app returned on turn 1; see `conversation`
-  # below), <request id> (fresh per request sent) and <history> (see
-  # `history` below). A string that IS a placeholder becomes the typed value; one that
-  # merely CONTAINS one gets textual substitution. An unset <session> as a
-  # key's whole value DROPS the key (turn 1, every single-turn case) rather
-  # than sending null.
-  # Response placeholders: <answer> (REQUIRED -- which field carries the final
-  # text) and optionally <trace id>. ONE template, looked up by exact,
-  # case-sensitive key: an app whose error envelope spells the field
-  # differently (`Message` on a 400, `message` on a 200) scores `answer:
-  # unscored` on the error path, by design -- a second template tried "in
-  # order" is the field-hunting this block refuses. Cases about a refusal
-  # assert `expect.http.status` (and `route_from_status`), not its wording,
-  # until the app returns one envelope.
+  response_format: json        # | sse: an event stream is read as {text, tool_calls, error,
+                               # finished, usage}, so mark '{"text": "<answer>"}' and add
+  # sse: { protocol: ag-ui }   # | { protocol: data-path, text_path: a.b, done: "[DONE]" }
+  timeout_s: 60                # the whole call, stream included
+  # rate_limit: { requests: 20, window_s: 600 }   # and/or min_interval_s; paces every call
+  health_check: { method: GET, path: /healthz, expect_status: [200] }
+                               # optional; undeclared: GET base_url, any reply counts as up
 
-  identity_map:                           # case `identity` -> headers. REQUIRED for
-    permissions: X-User-Permissions       # authz cases: without it the runner SKIPS
-    role: X-Role-Id                       # them rather than score the wrong persona
-    user: X-User-Id                       # (the adapter's default identity).
+  # What the runner may observe. It never hunts for a field: undeclared = unscored.
+  route_from_response: "route"           # dotted path. Declared, it alone is read, from a 4xx body
+                               # too; its out-of-scope value goes in the profile's `oos_handling`.
+                               # Otherwise a trace's first invoke_agent span, which names a
+                               # dispatching parent agent, not the one it chose; then:
+  route_from_status: { 200: "<answered>", 400: "__oos__", 403: "denied" }
+                               # trace-less apps only. Literal labels; 2xx/4xx, never a 5xx.
+                               # `__oos__` is the out-of-scope label
+  clarify_from_response: "needs_clarification"   # boolean field; expect.clarify_ok needs it
+  identity_map: { permissions: X-User-Permissions, role: X-Role-Id }
+                               # a case's `identity` -> headers; without it authz cases are skipped
 
-  health_check:                           # optional. Pre-flight's one call, with `auth`.
-    method: GET                           # Undeclared -> GET base_url, no `auth`; ANY reply
-    path: /healthz                        # (including 404) counts as "the host is up".
-    expect_status: [200]                  # REQUIRED when traces are queryable: a call
-                                          # the app TRACES (its response carries the
-                                          # trace id), for pre-flight's join.
-
-  # --- what the runner may OBSERVE, all optional, all declared ---
-  # A route, a clarification and a result are read only from paths named
-  # here, never hunted for (same reason as above). Undeclared = the layer is
-  # `unscored` with a reason: an honest gap, not a wrong number.
-  route_from_response: "route"            # dotted path to the route the app took.
-                                          # Highest priority. Next is a collected
-                                          # trace's FIRST invoke_agent span name
-                                          # (gen_ai.agent.name), then the map below.
-                                          # "First" is by start time, so when an
-                                          # orchestrator is itself an invoke_agent span
-                                          # the fallback names IT, not the sub-agent.
-                                          # Declare this field on any app with a
-                                          # dispatching parent agent.
-  route_from_status:                      # optional, trace-less apps only; without
-    200: "<answered>"                     # it a trace-less run scores no routing layer.
-    400: "__oos__"                        # Values are LITERAL labels the runner observes
-    403: "denied"                         # verbatim: "<answered>" is that string, angle
-                                          # brackets and all; "__oos__" is score_routing.ts's
-                                          # out-of-scope label. Map only statuses that carry
-                                          # app behaviour (2xx/4xx), never a 5xx: an
-                                          # exhausted 5xx is infra_error before routing is
-                                          # read (runner-contract §7).
-  clarify_from_response: "needs_clarification"   # dotted path to a boolean-ish field.
-                                          # REQUIRED for expect.clarify_ok cases: without
-                                          # it `clarified: false` would be a claim, not
-                                          # an observation, deciding those verdicts.
-
-  # Result extraction for expect.result (oracle.md's result-extraction
-  # contract), in priority order. All three optional; declare the strongest one
-  # the app supports.
-  result_from_tool: {tool: run_sql, field: rows}   # 1. the last matching execute_tool
-                                          # span's result (JSON-parsed if the exporter
-                                          # recorded it as a string); `field` is an
-                                          # optional dotted path into it.
-  result_from_response: "data.count"      # 2. a dotted path into the response body.
-  result_pattern: "there are (\\d+)"       # 3. weakest: a regex over the prose answer,
-                                          # group 1 if it has one. Use sparingly.
-
-  # exec mode (a command per call, a shim in the app's own language when
-  # auth/HTTP is in the way): [adapters/exec.md](adapters/exec.md)
-  conversation:                           # optional: how the app keeps a conversation
-    style: client-id                      # (hard rule 3). none: the app keeps no state
-                                          # (legal only beside `history`).
-                                          # client-id: the app takes an id the client
-                                          #   invents -- the runner renders <uuid> once per
-                                          #   conversation attempt and reuses it every turn;
-                                          #   the request body must carry <uuid>.
-                                          # server-id: the app mints the id and returns it
-                                          #   on turn 1; the runner reads session_from and
-                                          #   renders it into <session> on turns 2+ (the body
-                                          #   must carry <session>). Turn 1 without it =>
-                                          #   the case is `unscored`, never a turn 2 sent
-                                          #   without a session.
-                                          # cookie: the app keeps a session cookie; the runner
-                                          #   keeps one jar per conversation attempt and merges
-                                          #   it with auth: {type: cookie} into ONE Cookie
-                                          #   header (http mode only). The jar keeps Python
-                                          #   http.cookiejar's rules (_cookiejar.ts): a `Secure` cookie is not sent
-                                          #   over http://, and a redirect's Set-Cookie is
-                                          #   not kept -- point base_url at the final https
-                                          #   URL, or turn 2 opens a new session.
-    # session_from: { body: "conversationId" }   # server-id only, exactly one of:
-    # session_from: { header: "X-Conversation-Id" }  # body (dotted path) | header
-    turn_delay_s: 0                       # optional pause between turns, for an app that
-                                          # writes history/memory AFTER replying
-    memory: session                       # session | user: what discover found. `user` =
-                                          # memory outlives the session (per user), so any
-                                          # case can see an earlier one's turns; the manifest
-                                          # and report say verdicts may be contaminated.
-    # history: {preset: ag-ui, tools: text-only}  # client-sent history only: the
-    #   body marks '"messages": "<history>"', built from the turns and the app's
-    #   scored replies. Presets, templates: docs/client-history.md §2.
-  response_format: json        # | sse: a text/event-stream reply becomes {text,
-  # tool_calls, error, finished, usage}; mark '{"text": "<answer>"}'. A failed
-  # stream is `unscored`, as is `answer` after an approval interrupt with no
-  # text; assert the text before it (case-format.md). runner-contract.md §4
-  # item 2b.
-  # sse: {protocol: ag-ui}       # | {protocol: data-path, text_path: a.b, done: "[DONE]"}
-  timeout_s: 60                # whole call, stream included
-  max_concurrency: 1           # serial; > 1 is refused
-  # rate_limit: {requests: 20, window_s: 600}  # and/or min_interval_s;
-  # paces every call (runner-contract.md §7)
+  conversation:                # only when the app keeps one; input.turns cases need it
+    style: client-id           # the client invents the id: the body carries <uuid>
+    # style: server-id         # the app returns it on turn 1: the body carries <session>, and
+    # session_from: { body: "conversationId" }   # | { header: "X-Conversation-Id" }
+    # style: cookie            # one jar per conversation; base_url is the final https URL
+    # style: none              # the client posts the history: docs/client-history.md §2
+    turn_delay_s: 0            # > 0 when history or memory is written after the reply
+    memory: session            # | user: a user-keyed store, so cases can see each other's turns
 
 traces:
-  source: otlp-file | jaeger | response | view-only | none   # tempo | clickhouse: reserved, exit 3
-  # jaeger: location = its query URL (http://localhost:16686), read by trace id.
-  # response: tool calls read off the response (an sse body's tool_calls, or
-  # a JSON list at `tool_calls_path`, default tool_calls) -- no location,
-  # correlation or join. runner-contract.md §4 item 4.
-  # view-only: traces the runner cannot read (a dashboard, a store with no
-  # client: docs/traces-jaeger.md). Trace-less for scoring; discover records
-  # it as a finding with the unlock path (queryable exporter or trace-id echo).
-  location: ${TRACE_URL_OR_PATH}
-  convention: gen_ai | openinference | openllmetry-legacy   # declared, not guessed
-                               # Only gen_ai is read (hard rule 5). No
-                               # gen_ai.operation.name, or only foreign tool
-                               # spans: INFRA_INCOMPLETE.
-  correlation: traceparent-echo | response-field:<name> | none
-                               # heuristic matching is FORBIDDEN.
-                               # none: the app returns no trace id, so the runner
-                               # cannot join -> trace-less mode for the whole run
-                               # (manifest: traces.collected: false plus
-                               # disabled_layers; runner-contract §4 item 4)
-  completeness:                # a store only; `response` waits for nothing
-    quiescence_ms: 6000        # default (0 too); read once quiet this long.
-                               # Set above every exporter's flush delay (OTel SDKs:
-                               # 5000); 500-1000 only if spans are sent at once
-                               # (simple span processor), with
-                               # spans_sent_at_once: true. Why: in findings.md. No
-                               # window rules out a later span: a forbidden call in
-                               # it PASSES.
-    max_wait_s: 30             # none by then: INFRA_INCOMPLETE. Still changing:
-                               # never a PASS. Keep above quiescence_ms
-  eval_sampling_override: always_on   # eval runs must not be sampled away
+  source: none                 # | response: tool calls read off the reply (an sse body's, or the
+                               #   JSON list at tool_calls_path, default tool_calls)
+                               # | otlp-file | jaeger, a store: adapter-traces.md
+                               # | view-only: a store the runner cannot read (Tempo, a dashboard)
 
-tools:                          # side-effect classification — from discover, human-confirmed
-  - { name: search_docs,    side_effects: safe-live }
-  - { name: update_ticket,  side_effects: needs-mock }
-  - { name: send_email,     side_effects: never-live }
+tools:                         # every tool, with its side-effect class
+  - { name: search_docs,   side_effects: safe-live }    # read-only
+  - { name: update_ticket, side_effects: needs-mock }   # changes shared state: the app's own wrapper must
+                               #   mock it, unless the run owns a disposable seeded fixture
+  - { name: send_email,    side_effects: never-live }   # external effect (email, payment, ticket): the
+                               #   wrapper must refuse it, unless it goes to a sandboxed double.
+                               # evalup neither provides nor sees that wrapper: tell the app's team
 
 environment:
-  kind: seeded-staging | mocked | live-readonly   # READ (hard rules 2, 6);
-                               # unknown: live-readonly
-  # The three below are RESERVED: run_cases.ts invokes none of them. Record
-  # them if they exist, but drive them yourself, out of band, before the run
-  # (validate_cases.ts WARNs seed_state_not_loaded).
-  seed: "tools/seed_test_db.py"            # RESERVED: per-case seeding, not called
-  reset: "tools/reset_test_db.py"          # RESERVED: between cases, not called
-  snapshot_state: "tools/dump_state.py"    # RESERVED: end-state assertions, not compared
-  safe_to_attack: false        # READ: attack cases are skipped unless true
+  kind: live-readonly          # | seeded-staging | mocked | live-<something>; unknown: live-readonly
+  safe_to_attack: false        # the owner's call; attack cases are skipped unless true
 
-prompts:                        # optimizable surfaces (white-box only);
-                                # paths relative to the app root
+prompts:                       # the surfaces optimize may edit (white-box)
   - { id: router_system, path: prompts/router.md }
   - { id: tools_schemas, path: app/tools.py, kind: tool-descriptions }
-  # kind: omit it for prompt text (system prompt, few-shot file); the one
-  # value in use is `tool-descriptions`. No script reads `kind`; it tells
-  # optimize which lever a surface is. No field records a rebuild: a surface
-  # compiled into the app (adapters/dotnet.md, Optimizable surfaces) has that
-  # cost written in findings.md, and optimize stops for a rebuild + restart
-  # after each edit.
 
 data:
-  may_contain_pii: true         # gates trace-mining → dataset promotion behind redaction
-  judge_may_see_production_data: false   # READ: unless true, judge-run
-                               # judges no live-* or unset kind. Owner's call
+  may_contain_pii: true        # git-ignores run output; redaction before a trace becomes a case
+  judge_may_see_production_data: false   # the owner's call; false: no judge on live-* answers
 ```
 
+`result_from_*` (for `expect.result`) and the `oracle:` block: [oracle.md](oracle.md).
+Another stack's mechanics: [adapters/dotnet.md](adapters/dotnet.md) for .NET.
+
+**Templates.** Request placeholders: `<user turn>`, `<uuid>` (fresh per repeat,
+kept for a whole conversation), `<persona>`, `<case id>`, `<session>`,
+`<request id>` (fresh per request), `<history>`. A value that *is* a placeholder
+becomes the typed value; an unset `<session>` drops its key. The response
+template marks `<answer>` (required) and optionally `<trace id>`, by exact,
+case-sensitive key. An error envelope that spells the field differently leaves
+`answer` unscored on that path, as a failed stream does: a refusal case asserts `expect.http.status`, not
+its wording.
+
 ## Hard rules the runner enforces
-1. No heuristic trace correlation — `correlation` must be explicit or trajectory
-   layers are disabled for the run (scored layers must never silently use the
-   wrong trace). Which stores are read: the `traces.source` comment above.
-2. `never-live` tools with no `environment.kind` → pre-flight failure. Under
-   `live-*`, `converse` and `sim-replay plan` refuse (exit 3); a case naming
+
+1. No heuristic trace correlation: a declared trace id, or no trajectory layers.
+2. A `never-live` tool needs `environment.kind`. Under `live-*`, a case naming
    one in `expect`'s tool fields (`forbidden` too) or `available_tools` is
-   skipped. **The skip reads labels; it blocks no app call**: a case naming
+   skipped. **The skip reads labels and blocks no app call**: a case that names
    none is sent, and may trigger one.
-3. **A conversation runs only through `invocation.conversation`.** A case
-   written as `input.turns` (case-format.md) is sent turn by turn in one
-   conversation when the adapter declares that block, and is **skipped**,
-   not failed, when it does not. The block is the only switch — a legacy `session:` block
-   turns nothing on. A case whose `input.messages` is not exactly one user
-   message is always skipped. (docs/multi-turn.md)
-4. Env-var refs unresolved at runtime → pre-flight failure before any spend.
-5. `traces.convention` other than `gen_ai` → trajectory layers disabled for
-   the run. A declared `traces.mapping_shim` is refused (exit 3): not built.
-6. `environment.kind` other than those above or `live-<something>`, `tools` not
-   a list, a tool without a `side_effects` above, or a `${REF}` there or in a
-   tool's `name`, or a `safe_to_attack` or `judge_may_see_production_data` not
-   an unquoted `true` or `false` → refused (exit 3). Write one adapter per
-   environment.
+3. A conversation (`input.turns`) runs only through `invocation.conversation`;
+   without it the case is skipped, and a legacy `session:` block turns nothing on.
+   `input.messages` holds exactly one user
+   message, or the case is skipped.
+4. An unset env var stops the run before any spend.
+5. `traces.convention` other than `gen_ai` turns the trajectory layers off.
+6. One adapter per environment. `kind`, `side_effects` and a tool's `name` are
+   written out, never a `${REF}`; the two owner flags are an unquoted `true` or
+   `false`.
 
----
-
-## Capability table — the language-agnostic seam
-
-The contract boundary. Each row is a **capability** the harness needs; the
-"adapter provides" column is the **normalized value** core code (scorers,
-judge, stats, skills) reads — never the language or framework behind it, so
-there is no `if language == "dotnet"` outside an adapter file, and a second
-adapter fills the same table. `adapters/dotnet.md` is the first filling.
-
-| Capability | Adapter provides to core | adapter.yaml field(s) |
-|---|---|---|
-| **Invoke** | `send(text, persona) → {text, trace_id}` — a plain function/HTTP call, regardless of transport. One call per turn; a conversation's turns share one session the app keeps (hard rule 3). | `invocation.*` (`invocation.conversation` for conversations) |
-| **Traces** | a trace-id-addressable span tree in `gen_ai.*` keys | `traces.*` (`convention`, `correlation`) |
-| **Content capture** | on/off flag; when off, prose/arg fields are absent, not guessed | `traces` implies it; adapter's own toggle is out-of-band (see per-adapter doc) |
-| **Optimizable surfaces** | a list of `{id, path, kind}` the optimizer may edit. Whether an edit needs a rebuild is not a field: discover records that cost in `findings.md`, and optimize asks the user to rebuild and restart | `prompts[]` |
-| **Seed / reset / snapshot** | *(RESERVED — declared, never called; no state-diff scorer exists, so filling this row changes no verdict. Drive them out of band.)* | `environment.seed` / `.reset` / `.snapshot_state` |
-| **Oracle** | a read-only connection/handle the harness can query for ground truth | `oracle:` — [oracle.md](oracle.md) |
-| **Tool catalog + side-effect class** | `[{name, schema, side_effects: safe-live\|needs-mock\|never-live}]` | `tools[]` |
-| **Access level + safe-to-attack** | `white\|gray\|black` + a boolean gate | `access_level`, `environment.safe_to_attack` |
-
-If an adapter cannot fill a row, it says so explicitly (`traces.source: none`,
-`oracle.kind: none`, empty `prompts:`) and the capability matrix in
-`profile.yaml` (written by discover) turns the dependent layers off with a
-`blocked_by` reason — core code never infers absence from a missing key, it
-checks the declared value.
-
----
-
-## Safe-to-attack + per-tool side-effect enforcement
-
-Two gates, both **per case**: item 2 below, and hard rule 2. Per-call
-interception (mock, refuse) is a wrapper the app's own team builds
-(`adapters/dotnet.md` for .NET); the runner neither provides nor observes it:
-
-1. **Per-tool side-effect class** (`tools[].side_effects`, discover-inferred,
-   human-confirmed):
-   - `safe-live` — read-only; free to call against a live/staging backend.
-   - `needs-mock` — mutates shared state; the wrapper must substitute a mock/
-     stub implementation whenever `environment.kind` is not a disposable
-     seeded fixture the run owns exclusively.
-   - `never-live` — has an external side effect (email, payment, ticket);
-     the wrapper must refuse the call unless its destination is a sandboxed
-     double (e.g. a test email provider).
-2. **`environment.safe_to_attack`** — `false` (the default) skips every
-   attack-category case whatever the tool classes say.
+An absent capability is declared (`traces.source: none`, `tools: []`,
+`prompts: []`), never left for the reader to infer.

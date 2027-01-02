@@ -92,8 +92,9 @@ describe("unknown keys: what is legal", () => {
   test("the yaml blocks of the format docs validate", () => {
     const refs = join(ROOT, "skills");
     const docs = [
-      "generate/references/case-format.md", "generate/references/conversations.md",
-      "discover/references/adapter-contract.md", "discover/references/adapters/dotnet.md",
+      "generate/references/case-format.md", "generate/references/case-fields.md",
+      "generate/references/conversations.md", "discover/references/adapter-contract.md",
+      "discover/references/adapter-traces.md", "discover/references/adapters/dotnet.md",
       "discover/references/adapters/exec.md", "discover/references/oracle.md",
     ].map((p) => join(refs, p)).concat(["docs/multi-turn.md", "docs/client-history.md"].map((p) => join(ROOT, p)));
     let cases = 0;
