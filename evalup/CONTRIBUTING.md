@@ -319,6 +319,13 @@ Run them anyway: CI checks only what a PR has pushed.
   fails the test until the file is counted or given the condition under
   which it is read; prose that is not needed on a first session goes into
   a reference read on that condition, not into the skills.
+- **Every later path has a budget too** (#321): `tests-ts/path_budget.test.ts`
+  caps what a smoke, regression or judged run, each analyze branch, optimize
+  and one launch of each agent read, in characters / 4. Splitting a file in
+  two that are both read saves nothing, so whole paths are capped. A rule is
+  an imperative line; its reason goes in the commit message. A rare branch is
+  a reference with its condition stated where it is met, and what a script
+  already prints or refuses is not said again.
 - **`docs/runner-contract.md` is the runner's spec and it WINS** over any skill
   prose. It holds rules only (≤ 15,000 tokens, `tests-ts/prose_budget.test.ts`); the reasons (its nine 2026-09-08 decisions
   among them) are in its git history — `git log -p docs/runner-contract.md`,

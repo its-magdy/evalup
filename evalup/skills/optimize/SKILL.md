@@ -182,8 +182,7 @@ run, look or edit. When it, or a warning, names another **scoring version**, a
    seal needs goes in before the pair (`evalup prelook-fix`). Those looks are
    spent even if no candidate reaches the holdout.
 
-   **Then make the edit** with Edit (it asks: the edit is the user's call), and
-   right after it `evalup candidate diff --state-dir <state> --app <app> --id <id>`.
+   **Then make the edit** with Edit (it asks the user), and right after it `evalup candidate diff --state-dir <state> --app <app> --id <id>`.
 
    **Rebuild-bound surface (row 6)?** Stop before running anything: ask the user
    to rebuild and restart the instance at `invocation.base_url` (`mode: exec`: a
@@ -238,8 +237,8 @@ run, look or edit. When it, or a warning, names another **scoring version**, a
      look stays spent. A refused revert does not reopen the answer: ask only how
      to undo the edit.
 
-   **Fail or no evidence → revert**, nothing to ask, and report regressions on any
-   layer, not just the target.
+   **Training not positive, fail or no evidence → revert**, nothing to ask, and
+   report regressions on any layer, not just the target.
 
    **Every decision writes `candidates/<id>/outcome.md`**, as `reflection.md` was
    written: kept, reverted after training, reverted at the holdout, or declined by
