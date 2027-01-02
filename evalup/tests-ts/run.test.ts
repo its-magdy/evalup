@@ -104,6 +104,7 @@ describe("evalup run: a smoke run", () => {
     for (const id of ids(8)) expect(r.stdout).toContain(`[${id}] FAIL`);
     expect(r.stdout).toContain('FAIL answer must_contain "INV-2001": "not found in answer"');
     expect(r.stdout).toContain("business rules: 4 in profile.yaml");
+    expect(r.stdout).toContain("Passed of scored, by layer: "); // the numbers a report quotes, in a smoke run too: nobody opens results.json for them
     expect(r.stdout).toContain("Labels: 0 of 12 accepted by a human. A failure may be the label's error");
     expect(r.stdout.trimEnd().endsWith("\nGATE OPEN (exit 0), which is not a pass: 8 cases failed")).toBe(true);
     // The run is named before its first call, and the estimate said.

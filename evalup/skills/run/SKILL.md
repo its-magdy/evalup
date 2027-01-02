@@ -148,9 +148,9 @@ Write `reports/<run-id>/report.md` with Write. Refused (a subagent): Write
   label that looks wrong:
   `${CLAUDE_PLUGIN_ROOT}/skills/generate/references/label-lifecycle.md`.
 - **Page one: the top-3 failure clusters**, each with 1–2 expected-vs-actual
-  excerpts, the implicated surface and an effort tag. Then the metrics
-  (`execution` and `authz` in their own rows), confusion matrix,
-  `spurious_labels`, pass@k / pass^k gap and `excluded_cases`.
+  excerpts, the implicated surface and an effort tag. Then the numbers the output
+  printed (`execution` and `authz` in their own rows), and no others: one it left
+  out does not exist for this run.
 - **Routing read from the HTTP status** is answered-vs-refused: say so and for how
   many, never "routing accuracy".
 - **What the run could not see**, always: the unscored, skipped and not-scored

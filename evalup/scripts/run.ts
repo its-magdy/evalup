@@ -398,17 +398,15 @@ function reportLines(f: Facts): string[] {
   const summary = dict(get(results, "summary"));
   const out: string[] = [];
   const canaries = new Set(f.cases.filter((c) => list(get(c, "split")).includes("canary")).map((c) => get(c, "id")));
-  if (f.mode !== "smoke") {
-    const layers = layerLine(results, canaries);
-    if (layers !== null) out.push(layers);
-    const routing = readRun(f.runDir, "routing_report.json");
-    if (routing !== null) out.push(...routingLines(routing));
-    const reliability = readRun(f.runDir, "reliability.json");
-    if (reliability !== null) out.push(...reliabilityLines(reliability));
-    const comparison = readRun(f.runDir, "comparison.json");
-    if (comparison !== null) {
-      out.push(`Against ${f.baseline === null ? "the baseline" : `baseline ${f.baseline}`}:`, ...comparisonLines(comparison));
-    }
+  const layers = layerLine(results, canaries);
+  if (layers !== null) out.push(layers);
+  const routing = readRun(f.runDir, "routing_report.json");
+  if (routing !== null) out.push(...routingLines(routing));
+  const reliability = readRun(f.runDir, "reliability.json");
+  if (reliability !== null) out.push(...reliabilityLines(reliability));
+  const comparison = readRun(f.runDir, "comparison.json");
+  if (comparison !== null) {
+    out.push(`Against ${f.baseline === null ? "the baseline" : `baseline ${f.baseline}`}:`, ...comparisonLines(comparison));
   }
   const byStatus = f.cases.filter((c) => {
     const id = get(c, "id");
