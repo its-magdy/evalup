@@ -125,9 +125,10 @@ describe("a short login value", () => {
     await subTests(([name]) => name, [
       ["three characters", "/back?token=${LOGIN}", "A7q", "/seen/account${LOGIN}/x"], ["one character", "/back?api_key=${LOGIN}", "q", "/seen/accountq/x"],
       ["one character alone", "/back/alone?key=${LOGIN}", "q", "/seen/${LOGIN}/x"], ["beside another", "/back?lang=de&password=${LOGIN}", "A7q", "/seen/account${LOGIN}/x"],
-      ["a parameter that only looks like one", "/back?keyword=${LOGIN}", "en", "/seen/accounten/x"], ["a language", "/back?lang=${LOGIN}", "en", "/seen/accounten/x"], ["a path piece", "/back/${LOGIN}", "en", "/seen/accounten/x"],
+      ["a part of the value", "/back?token=staging/${LOGIN}", "A7q", "/seen/accountstaging/${LOGIN}/x"], ["a name from a variable", "/back?${PARAM}=${LOGIN}", "A7q", "/seen/account${LOGIN}/x"],
+      ["a path that reads like a parameter", "/back/key=${LOGIN}", "en", "/seen/accountkey=en/x"], ["a parameter that only looks like one", "/back?keyword=${LOGIN}", "en", "/seen/accounten/x"], ["a language", "/back?lang=${LOGIN}", "en", "/seen/accounten/x"], ["a path piece", "/back/${LOGIN}", "en", "/seen/accounten/x"],
     ] as [string, string, string, string][], async ([name, endpoint, value, want]) => {
-      const { texts } = await observe(name, { endpoint: `POST ${endpoint}` }, { LOGIN: value, SEEN: value });
+      const { texts } = await observe(name, { endpoint: `POST ${endpoint}` }, { LOGIN: value, PARAM: "token" });
       assertEqual(texts.filter((text) => text.includes(`"url": "${fx.app.baseUrl}${want}"`)).length, 3, name);
     });
   });
@@ -138,13 +139,16 @@ describe("a short login value", () => {
   });
 
   test("which variables of a URL are a login: its userinfo and a credential's parameter, in each URL", () => {
-    const env = { SHORT_A: "A7q", SHORT_B: "me", SHORT_C: "en", SHORT_D: "80" };
+    const env = { SHORT_A: "A7q", SHORT_B: "me", SHORT_C: "en", SHORT_D: "80", SHORT_E: "key", LONG_Q: "http://h/?r=" };
     const before = Object.keys(env).map((name) => [name, process.env[name]] as const);
     Object.assign(process.env, env);
     try {
       for (const [invocation, location, want] of [
         [{ base_url: "http://${SHORT_B}:${SHORT_A}@h:${SHORT_D}/${SHORT_C}" }, null, "SHORT_A,SHORT_B"], [{ endpoint: "POST /c?a=1&apiKey=x${SHORT_A}&lang=${SHORT_C}" }, null, "SHORT_A"],
         [{ base_url: "http://h/?r=", endpoint: "POST /c&api%5Fkey=${SHORT_A}" }, null, "SHORT_A"], [{ health_check: { path: "/h?lang=${SHORT_C}&access_token=${SHORT_A}" } }, null, "SHORT_A"],
+        [{ endpoint: "POST /c?token=${SHORT_A}&x=1&client_secret=${SHORT_B}&lang=${SHORT_C}" }, null, "SHORT_A,SHORT_B"], [{ endpoint: "POST /c/key=${SHORT_C}#token=${SHORT_C}" }, null, ""],
+        [{ endpoint: "POST /c?a=b?token=${SHORT_C}" }, null, ""], [{ endpoint: "POST /c?key${SHORT_C}=${SHORT_A}" }, null, ""], [{ endpoint: "POST /c?a=1&api_${SHORT_E}=${SHORT_A}" }, null, "SHORT_A"],
+        [{ base_url: "${LONG_Q}", endpoint: "POST /c&token=${SHORT_A}" }, null, "LONG_Q,SHORT_A"],
         [{}, "http://u:${SHORT_A}@j:${SHORT_D}", "SHORT_A"], [{ endpoint: "POST /c?jwt=${SHORT_A}&author=${SHORT_C}", request_body: '{"lang": "${SHORT_C}"}' }, null, "SHORT_A"],
       ] as [Record<string, unknown>, string | null, string][]) {
         const adapter = loads(dumps(pd({ invocation, traces: { location } }))) as Parameters<typeof probeRedactions>[0];

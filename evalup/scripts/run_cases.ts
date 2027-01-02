@@ -7029,16 +7029,22 @@ function withoutWords(node: JsonValue, path = ""): JsonValue {
 
 const USERINFO_RE = re.compile("(?:^|://)([^/?#]*)@");
 
-/** The variables that stand as a login in one of the adapter's URLs: in its userinfo, or as the value of a query parameter
- * with a credential's name. The parameters are looked for in the whole text, since base_url can hold the query's start. */
+/** The variables that stand as a login in one of the adapter's URLs: in its userinfo, or in the value of a query parameter
+ * with a credential's name. Each URL is read whole, since base_url, or a variable in it, can hold the query's start. */
 function urlLoginNames(adapter: Dict): string[] {
   const invocation = mapping(get(adapter, "invocation"));
-  const urls = [get(invocation, "base_url"), get(invocation, "endpoint"), get(mapping(get(invocation, "health_check")), "path"),
-    get(mapping(get(adapter, "traces")), "location")].filter((url) => isStr(url));
-  return adapterEnvNames(urls.flatMap((url) => [USERINFO_RE.search(url)?.group(1) ?? "", ...re.split("[?&;#/]", url).map((piece) => {
-    const [name, value] = split(piece as string, "=", 1);
-    return value !== undefined && secretParameter(unquote(name as string)) ? value : "";
-  })]));
+  const text = (value: unknown): string => (isStr(value) ? value : "");
+  const [base, endpoint] = [rstrip(text(get(invocation, "base_url")), "/"), text(get(invocation, "endpoint"))];
+  const urls = [base + (split(endpoint, null, 1)[1] ?? endpoint), base + text(get(mapping(get(invocation, "health_check")), "path")),
+    text(get(mapping(get(adapter, "traces")), "location"))];
+  return adapterEnvNames(urls.flatMap((url) => {
+    const [head, ...rest] = url.split("?") as [string, ...string[]];
+    const query = (filledIn(head).includes("?") ? url : rest.join("?")).split("#")[0] as string;
+    return [USERINFO_RE.search(url)?.group(1) ?? "", ...query.split("&").map((parameter) => {
+      const [name, ...value] = parameter.split("=") as [string, ...string[]];
+      return secretParameter(unquote(filledIn(name))) ? value.join("=") : "";
+    })];
+  }));
 }
 
 /** probe_redactions: (value, NAME) pairs to scrub from everything the probe prints. */
