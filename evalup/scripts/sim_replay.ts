@@ -372,7 +372,6 @@ function runsMatching(root: string, name: string): string[] {
 
 // ---------------------------------------------------------------------------------------------------------------
 
-/** read_json. */
 function readJson(path: string, what: string): JsonValue {
   let text: string;
   try {
@@ -389,7 +388,6 @@ function readJson(path: string, what: string): JsonValue {
   }
 }
 
-/** file_sha256. */
 function fileSha256(path: string): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
@@ -400,7 +398,6 @@ function q(text: unknown): string {
   return dumps(text, { ensureAscii: false });
 }
 
-/** stamp. */
 function stamp(): string {
   return strftime(utcNow(), "%Y-%m-%dT%H:%M:%SZ");
 }
@@ -424,7 +421,6 @@ interface Args {
   session: string;
 }
 
-/** cmd_write. */
 function cmdWrite(a: Args): number {
   const cdir = osPath.abspath(a.dir as string);
   const tpath = osPath.join(cdir, "simulation", "transcript.json");
@@ -695,7 +691,6 @@ function spans(entry: string, text: string): [number, number][] {
     try {
       found = runBounded(() => {
         const out: [number, number][] = [];
-        if (MAX_MATCHES <= 0) return out;
         for (const m of compile(cpSlice(entry, 1, -1)).finditer(text)) {
           out.push(m.span());
           if (out.length >= MAX_MATCHES) break;
@@ -873,14 +868,12 @@ export function wordingWarnings(case_: Dict, cdir: string, transcript: JsonValue
   return [out, unread, missed];
 }
 
-/** checks_dir. */
 function checksDir(stateDir: string, caseId: string): string {
   const link = linkRefusal(stateDir, "simulations", "checks", caseId);
   if (link !== null) die(link);
   return osPath.join(osPath.abspath(stateDir), "simulations", "checks", caseId);
 }
 
-/** cmd_plan. */
 function cmdPlan(a: Args): number {
   if (a.k < MIN_K) die(`bad input: --k ${String(a.k)}: the reproduce check is k >= ${MIN_K}`);
   const case_ = loadDraft(a.draft);
@@ -1018,7 +1011,7 @@ function cmdPlan(a: Args): number {
 const GRADED = ["pass", "fail"] as const;
 
 /** turn_problem: why turn t of one repeat does not count as reproduced, or null. */
-function turnProblem(_t: number, row: JsonValue, final: boolean): string | null {
+function turnProblem(row: JsonValue, final: boolean): string | null {
   if (row === null) return "not sent (a checkpoint stopped it, or infra)";
   const layers = orDict(dget(row, "layers"));
   if (!isDict(layers)) throw new PyAttributeError(`'${pyTypeName(layers)}' object has no attribute 'items'`);
@@ -1063,7 +1056,7 @@ function checkRun(case_: Dict, runDir: string): [boolean, string[], Obj[]] {
       const path = osPath.join(rdir, "turns", String(t), "verdict.json");
       const turnRow = osPath.isfile(path) ? readJson(path, "a turn verdict") : null;
       rowTurns.set(t, turnRow === null ? null : dget(turnRow, "verdict"));
-      const problem = turnProblem(t, turnRow, t === turns);
+      const problem = turnProblem(turnRow, t === turns);
       if (problem) reasons.push(`repeat ${n}, turn ${t}: ${problem}`);
     }
     rows.push(row);
@@ -1079,7 +1072,6 @@ function checkRun(case_: Dict, runDir: string): [boolean, string[], Obj[]] {
   return [reasons.length === 0, reasons, rows];
 }
 
-/** cmd_check. */
 function cmdCheck(a: Args): number {
   const case_ = loadDraft(a.draft);
   const caseId = get(case_, "id") as string;

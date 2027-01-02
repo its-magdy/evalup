@@ -17,6 +17,7 @@
 // same entry follows the string hash (PYTHONHASHSEED), so only that order can differ.
 import { randomUUID } from "node:crypto";
 
+import { ENV_REF_RE } from "./_common.ts";
 import {
   JSONDecodeError,
   type JsonValue,
@@ -53,7 +54,6 @@ export const [TEXT_ONLY, CARRIED] = TOOLS_MODES;
 
 export const ENTRY_MARKERS = ["<text>", "<message id>", "<call id>", "<tool name>", "<arguments>", "<result>"] as const;
 const ENTRY_RE = compile(ENTRY_MARKERS.map((m) => reEscape(m)).join("|"));
-const ENV_REF_RE = compile(String.raw`\$\{[A-Za-z_][A-Za-z0-9_]*\}`);
 
 const TOOL_CALL =
   '{"id": "<call id>", "type": "function", "function": ' + '{"name": "<tool name>", "arguments": "<arguments>"}}';
@@ -88,7 +88,6 @@ function strings(node: unknown): string[] {
   return out;
 }
 
-/** _mentions. */
 function mentions(node: unknown, marker: string): boolean {
   return strings(node).some((s) => s.includes(marker));
 }
@@ -301,7 +300,6 @@ export function historyValue(config: Dict, history: Iterable<unknown>, entry: un
   return truthy(get(config, "turn_beside")) ? [...history] : [...history, entry];
 }
 
-/** _assistant. */
 function assistant(config: Dict, text: string, messageId: unknown, calls: Dict[]): unknown {
   const entry = render(
     get(config, "assistant"),
@@ -328,7 +326,6 @@ function assistant(config: Dict, text: string, messageId: unknown, calls: Dict[]
   return entry;
 }
 
-/** _results. */
 function results(config: Dict, calls: Dict[], messageIds: Dict): unknown[] {
   return calls.map((call) =>
     render(
@@ -351,7 +348,6 @@ function callId(call: unknown): string | null {
   return null;
 }
 
-/** _uncarriable. */
 function uncarriable(call: unknown): string | null {
   if (callId(call) === null) return "a tool call in the reply carried no id";
   const c = call as Dict;
@@ -427,7 +423,6 @@ interface Group {
   calls: Dict[];
 }
 
-/** _ag_ui_entries. */
 function agUiEntries(config: Dict, body: unknown, answer: string, carried: boolean): [unknown[] | null, unknown] {
   const itemsRaw = isDict(body) ? get(body as Dict, "items") : null;
   if (!Array.isArray(itemsRaw)) return [null, "the decoded stream has no items list"];
@@ -529,7 +524,6 @@ function idPaths(node: unknown, path: readonly unknown[] = []): PyTuple[] {
   return out;
 }
 
-/** _at. */
 function at(entry: unknown, path: PyTuple): unknown {
   let node = entry;
   for (const key of path.items) {

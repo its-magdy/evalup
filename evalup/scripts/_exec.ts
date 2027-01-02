@@ -219,10 +219,8 @@ export function scrub(text: string, secrets: readonly Secret[]): string {
     }
   }
   // sorted(..., key=len, reverse=True) is stable: equal lengths keep their first-seen order.
-  const ordered = [...pairs.entries()]
-    .map((p, i) => [p, i] as const)
-    .sort((a, b) => cpLen(b[0][0]) - cpLen(a[0][0]) || a[1] - b[1]);
-  for (const [[form, name]] of ordered) text = text.split(form).join("${" + name + "}");
+  const ordered = [...pairs.entries()].sort((a, b) => cpLen(b[0]) - cpLen(a[0]));
+  for (const [form, name] of ordered) text = text.split(form).join("${" + name + "}");
   return text;
 }
 
@@ -608,7 +606,6 @@ function killGroup(proc: Proc): void {
   }
 }
 
-/** _longest_form. */
 function longestForm(secrets: readonly Secret[]): number {
   let longest = 0;
   for (const [value] of secrets) {
@@ -627,7 +624,6 @@ function readFailures(out: Drain, err: Drain): string {
     .join("");
 }
 
-/** _stderr_tail. */
 function stderrTail(drain: Drain, secrets: readonly Secret[]): string {
   const [data, total] = drain.snapshot();
   let text = utf8Decode(data, "replace");

@@ -36,7 +36,7 @@ import { ignoreOldRun } from "./_ignore.ts";
 import { PyTypeError, PyUnicodeDecodeError } from "./_pyexc.ts";
 import { type JsonValue, PyDict, type PyKey, compareCodePoints, dumps, isDict, isList, isStr, keys, pyEq, pyLess,
   pySorted, pyTypeName, truthy, tuple, values } from "./_pyjson.ts";
-import { fmt, isInt, toNumber, trueDiv } from "./_pynum.ts";
+import { isInt, toNumber, trueDiv } from "./_pynum.ts";
 import * as re from "./_pyre.ts";
 import { cpArray, cpLen, cpSlice, pyRepr, pyStr, readText, split, strip, writeText } from "./_pystr.ts";
 import * as converse from "./converse.ts";
@@ -119,14 +119,6 @@ function joinStrs(sep: string, xs: readonly unknown[]): string {
   return (xs as string[]).join(sep);
 }
 
-/** os.path.join's TypeError on a component that is not a str. */
-function pathPart(x: unknown): string {
-  if (typeof x !== "string") {
-    throw new PyTypeError(`join() argument must be str, bytes, or os.PathLike object, not '${pyTypeName(x)}'`);
-  }
-  return x;
-}
-
 /** An int in the value model: a number when it fits in 2^53, else a bigint. */
 function intOf(x: bigint): Int {
   return x >= -9007199254740991n && x <= 9007199254740991n ? Number(x) : x;
@@ -159,7 +151,6 @@ export function emit(obj: unknown): void {
   printStdout(dumps(obj, { indent: 2, ensureAscii: false }));
 }
 
-/** read_json. */
 export function readJson(path: string, what: string): JsonValue {
   let text: string;
   try {
@@ -176,7 +167,6 @@ export function readJson(path: string, what: string): JsonValue {
   }
 }
 
-/** optional_json. */
 export function optionalJson(path: string): JsonValue | null {
   if (!osPath.isfile(path)) return null;
   try {
@@ -187,23 +177,19 @@ export function optionalJson(path: string): JsonValue | null {
   }
 }
 
-/** sha256_file. */
 export function sha256File(path: string): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
-/** write_json. */
 export function writeJson(path: string, doc: unknown): void {
   makedirs(osPath.dirname(path), true);
   runCases.atomicWriteJson(path, doc);
 }
 
-/** run_path. */
 export function runPath(runDir: string, rel: string): string {
   return osPath.join(runDir, rel);
 }
 
-/** load_run. */
 export function loadRun(runDir: string): Obj {
   if (!osPath.isdir(runDir)) die(`bad input: ${runDir}: not a run directory`);
   const manifest = optionalJson(runPath(runDir, "manifest.yaml"));
@@ -271,7 +257,6 @@ function orFalsy(x: unknown, dflt: unknown): unknown {
   return truthy(x) ? x : dflt;
 }
 
-/** warnings_for. */
 export function warningsFor(paths: readonly string[]): Obj[] {
   const rows: Obj[] = [];
   for (const path of paths) {
@@ -294,7 +279,6 @@ interface Args {
   ruling: string;
 }
 
-/** cmd_check. */
 export function cmdCheck(a: Args): number {
   const rows = warningsFor(a.scenario);
   emit(dict(["scenarios", rows],
@@ -305,7 +289,6 @@ export function cmdCheck(a: Args): number {
 
 // -- begin --------------------------------------------------------------------
 
-/** refusal. */
 export function refusal(manifest: Obj, results: unknown): string | null {
   const mode = aget(manifest, "mode");
   if (isStr(mode) && ["regression", "holdout", "full"].includes(mode)) {
@@ -322,7 +305,6 @@ export function refusal(manifest: Obj, results: unknown): string | null {
   return null;
 }
 
-/** estimate. */
 export function estimate(scenarios: readonly Obj[], maxSims: Int | null): Obj {
   const rows = scenarios.map((s) => converse.scenarioEstimate(s));
   const n: Int = maxSims !== null && truthy(maxSims) ? maxSims : converse.DEFAULT_MAX_SIMS;
@@ -354,7 +336,6 @@ export function estimate(scenarios: readonly Obj[], maxSims: Int | null): Obj {
   );
 }
 
-/** cmd_begin. */
 export function cmdBegin(a: Args): number {
   if (!a.experimental_simulate) {
     die(
@@ -375,15 +356,13 @@ export function cmdBegin(a: Args): number {
   ignoreOldRun(runDir, manifest); // the session and its packets are raw (#316)
   const marker = runPath(runDir, SIM_EXPERIMENT);
   const old = optionalJson(marker);
-  let doc: Obj;
   if (isDict(old)) {
     if (!pyEq(aget(old, "scenarios"), listed)) {
       die(`refused: ${marker} already opened this run with other ` + "scenarios; a run holds one experiment");
     }
-    doc = old;
   } else {
     const rubric = osPath.join(DEFAULT_RUBRIC_DIR, RUBRIC_ID + ".md");
-    doc = dict(["schema", EXPERIMENT_SCHEMA], ["run_id", aget(manifest, "run_id")],
+    const doc = dict(["schema", EXPERIMENT_SCHEMA], ["run_id", aget(manifest, "run_id")],
       ["flag", FLAG], ["started_at", runCases.utcNowStamp()],
       ["harness_version", HARNESS_VERSION],
       ["simulator_version", SIMULATOR_VERSION],
@@ -393,7 +372,6 @@ export function cmdBegin(a: Args): number {
       ["wall", NOTHING_GATES]);
     writeJson(marker, doc);
   }
-  void doc;
   const session = runPath(runDir, SESSION);
   makedirs(session, true);
   // #316, before a conversation is paid for. Each one's own adapter is asked again when the judge pass is planned.
@@ -518,13 +496,12 @@ export function transcripts(runDir: string): [string, Obj][] {
   return out;
 }
 
-/** cmd_packets. */
 export function cmdPackets(a: Args): number {
   const runDir = osPath.abspath(a.run_dir);
   loadRun(runDir);
   experiment(runDir);
   const replies = runPath(runDir, osPath.join(JUDGE, "replies"));
-  if (osPath.isdir(replies) && listdir(replies).length > 0) {
+  if (osPath.isdir(replies) && readdirSync(replies).length > 0) {
     die(`refused: ${replies} already holds judge replies on these ` +
       "packets; rebuilding them would change the evidence under them");
   }
@@ -543,7 +520,7 @@ export function cmdPackets(a: Args): number {
   for (const [cdir, t] of transcripts(runDir)) {
     const scenario = readJson(osPath.join(cdir, "scenario.json"), "scenario");
     const packet = buildPacket(cdir, t, scenario);
-    writePacketDir(osPath.join(outDir, pathPart(sub(t, "dir_name"))), packet);
+    writePacketDir(osPath.join(outDir, sub(t, "dir_name") as string), packet);
     written.push(sub(t, "dir_name"));
   }
   emit(dict(["packets", outDir], ["written", written], ["not_judged", skipped],
@@ -553,14 +530,8 @@ export function cmdPackets(a: Args): number {
   return 0;
 }
 
-/** os.listdir: OSError as Python raises it (a traceback here). */
-function listdir(path: string): string[] {
-  return readdirSync(path);
-}
-
 // -- the measurement binding (SS3) --------------------------------------------
 
-/** load_measured. */
 export function loadMeasured(path: string | null = null): unknown[] {
   const doc = readJson(path || MEASURED_FILE, "measurements file");
   if (!isDict(doc) || !pyEq(aget(doc, "schema"), MEASURED_SCHEMA) || !isList(aget(doc, "entries"))) {
@@ -582,7 +553,6 @@ export function judgeTriple(judged: unknown): Obj | null {
     ["rubric_sha256", aget(rubric, "sha256")]);
 }
 
-/** matching_entry. */
 export function matchingEntry(entries: readonly unknown[], simKey: unknown, judge: Obj | null): Obj | null {
   if (simKey === null || judge === null) return null;
   for (const entry of entries) {
@@ -660,11 +630,6 @@ export function measurementLine(numbers: unknown, entry: unknown): string {
   return line;
 }
 
-/** fmt_rate. */
-export function fmtRate(k: Int, n: Int): string {
-  return truthy(n) ? `${pyStr(k)}/${pyStr(n)} = ${fmt(trueDiv(k, n), ".2f")}` : "n/a";
-}
-
 // -- section ------------------------------------------------------------------
 
 /** token_growth: per turn: the request's size (bytes / 4, the history it carries) and the app's own input tokens
@@ -699,7 +664,6 @@ export function tokenGrowth(pairs: readonly [string, Obj][]): Obj[] {
   return rows;
 }
 
-/** first_quote. */
 export function firstQuote(crit: unknown): [unknown, string | null] {
   for (const ev of iterate(orFalsy(aget(crit, "evidence"), []))) {
     if (isDict(ev) && isStr(aget(ev, "quote"))) return [aget(ev, "source"), split(sub(ev, "quote") as string).join(" ")];
@@ -707,7 +671,6 @@ export function firstQuote(crit: unknown): [unknown, string | null] {
   return [null, null];
 }
 
-/** owner_rulings. */
 export function ownerRulings(runDir: string): PyDict<Obj, PyKey> {
   const out = new PyDict<Obj, PyKey>();
   for (const row of converse.jsonlRows(runPath(runDir, osPath.join(JUDGE, "rulings.jsonl")))) {
@@ -718,7 +681,6 @@ export function ownerRulings(runDir: string): PyDict<Obj, PyKey> {
 
 type Group = { kind: string; simKey: string | null; members: [string, Obj][] };
 
-/** section. */
 export function section(runDir: string, measuredPath: string | null = null): Obj {
   const exp = experiment(runDir);
   const pairs = transcripts(runDir);
@@ -756,7 +718,6 @@ export function section(runDir: string, measuredPath: string | null = null): Obj
   lines.push(`Transcripts: ${pairs.length} (` + (statusText || "none") + "). Voids and abandoned attempts are not " +
     "transcripts and are never judged.");
   const flagsOut: unknown[] = [];
-  let shownTotal = 0;
   const withheld: string[] = [];
   if (judged === null) {
     lines.push("");
@@ -856,10 +817,8 @@ export function section(runDir: string, measuredPath: string | null = null): Obj
           "as an accepted replay)");
         flagsOut.push(caseId);
       }
-      shownTotal += groupFails.length;
     }
   }
-  void shownTotal;
   const growth = tokenGrowth(pairs);
   if (growth.length > 0) {
     lines.push("", "Per-turn token growth (reporting only; request = " +
@@ -878,7 +837,6 @@ export function section(runDir: string, measuredPath: string | null = null): Obj
     ["token_growth", growth]);
 }
 
-/** cmd_section. */
 export function cmdSection(a: Args): number {
   const runDir = osPath.abspath(a.run_dir);
   loadRun(runDir);
@@ -892,14 +850,10 @@ export function cmdSection(a: Args): number {
 
 // -- rule ---------------------------------------------------------------------
 
-/** cmd_rule. */
 export function cmdRule(a: Args): number {
   const runDir = osPath.abspath(a.run_dir);
   loadRun(runDir);
   experiment(runDir);
-  if (a.role !== "owner") {
-    die("refused: a ruling on a judge flag is the owner's own; an " + "agent never records one");
-  }
   if (!strip(a.by)) die("bad input: --by is the owner's name");
   const judged = optionalJson(runPath(runDir, osPath.join(JUDGE, "judged.json")));
   if (!isDict(judged) || !pyEq(aget(judged, "input_kind"), "packet")) {

@@ -159,7 +159,6 @@ export const time = {
   },
 };
 
-/** bad. */
 export function bad(message: string): never {
   throw new runCases.RunnerExit(runCases.EXIT_INPUT, message);
 }
@@ -171,7 +170,6 @@ export async function emit(obj: unknown): Promise<void> {
   await runCases.pyPrint(dumps(obj, { indent: 2, ensureAscii: false }));
 }
 
-/** now. */
 export function now(): string {
   return runCases.utcNowStamp();
 }
@@ -425,13 +423,11 @@ export function scenarioProblems(doc: unknown): string[] {
   return out;
 }
 
-/** simulate_block. */
 export function simulateBlock(scenario: Obj): Obj {
   const turns = sub(sub(scenario, "input"), "turns") as unknown[];
   return sub(sub(turns, -1), "simulate") as Obj;
 }
 
-/** opening_lines. */
 export function openingLines(scenario: Obj): unknown[] {
   const turns = sub(sub(scenario, "input"), "turns") as unknown[];
   return turns.slice(0, -1).map((turn) => sub(turn, "user"));
@@ -442,7 +438,6 @@ export function normal(text: string): string {
   return split(casefold(nfc(text))).join(" ");
 }
 
-/** file_sha256. */
 export function fileSha256(path: string): string | null {
   try {
     return createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -573,7 +568,6 @@ export class Ledger {
     return out;
   }
 
-  /** not_before. */
   notBefore(): unknown {
     const times = this.rows().map((row) => get(row, "not_before")).filter((v) => isIntOrFloat(v));
     if (times.length === 0) return null;
@@ -582,7 +576,6 @@ export class Ledger {
     return best;
   }
 
-  /** add. */
   add(...row: [string, unknown][]): void {
     appendLine(this.path, dict(...row));
   }
@@ -609,12 +602,10 @@ export async function armBudget(runner: runCases.Runner, ledger: Ledger): Promis
 
 // -- the conversation directory -----------------------------------------------------------------------------------
 
-/** sim_path. */
 export function simPath(cdir: string, name: string): string {
   return osPath.join(cdir, "simulation", name);
 }
 
-/** read_transcript. */
 export function readTranscript(cdir: string): Obj {
   const link = linkRefusal(cdir);
   if (link !== null) bad(link);
@@ -631,7 +622,6 @@ export function readTranscript(cdir: string): Obj {
   }
 }
 
-/** write_transcript. */
 export function writeTranscript(cdir: string, transcript: Obj): void {
   runCases.atomicWriteJson(simPath(cdir, "transcript.json"), transcript);
 }
@@ -646,12 +636,7 @@ export function jsonlRows(path: string): Obj[] {
     if (isOSError(e)) return [];
     throw e;
   }
-  // `for line in fh`: lines split at "\n" after universal newlines, each with its newline.
-  let start = 0;
-  while (start < text.length) {
-    const i = text.indexOf("\n", start);
-    const line = i < 0 ? text.slice(start) : text.slice(start, i + 1);
-    start = i < 0 ? text.length : i + 1;
+  for (const line of runCases.fileLines(text)) {
     if (!strip(line)) continue;
     let row: unknown;
     try {
@@ -690,13 +675,11 @@ export function privateFiles<T>(body: () => T): T {
   }
 }
 
-/** write_private. */
 export function writePrivate(path: string, obj: unknown): void {
   privateFiles(() => runCases.atomicWriteJson(path, obj));
   chmodSync(path, 0o600);
 }
 
-/** save_state. */
 export function saveState(cdir: string, state: Obj): void {
   const jar = sub(state, "jar") as LWPCookieJar | null;
   if (jar !== null) {
@@ -708,7 +691,6 @@ export function saveState(cdir: string, state: Obj): void {
     ["history", sub(state, "history")], ["replied_at", aget(state, "replied_at")]));
 }
 
-/** load_state. */
 export function loadState(cdir: string, runner: runCases.Runner, case_: Obj): Obj {
   const path = simPath(cdir, "state.json");
   let saved: unknown;
@@ -733,7 +715,6 @@ export function loadState(cdir: string, runner: runCases.Runner, case_: Obj): Ob
   return state;
 }
 
-/** fresh_state. */
 export function freshState(cdir: string, runner: runCases.Runner, case_: Obj): Obj {
   const state = runner.attemptState(case_ as runCases.Dict);
   if (state.get("jar") !== null) state.set("jar", new LWPCookieJar(simPath(cdir, "cookies.lwp")));
@@ -752,7 +733,6 @@ export function forgetState(cdir: string, keepJar = false): void {
   }
 }
 
-/** pseudo_case. */
 export function pseudoCase(scenario: Obj): Obj {
   const case_ = dict(["id", sub(scenario, "id")], ["input", dict(["turns", []])]);
   if (scenario.has("persona")) case_.set("persona", scenario.get("persona"));
@@ -811,7 +791,7 @@ interface Args {
 }
 
 /** session_settings: the session's caps, fixed by its first start (session.json). Call under ledger.locked(). */
-export function sessionSettings(sessionDir: string, a: Args, _ledger: Ledger): Obj {
+export function sessionSettings(sessionDir: string, a: Args): Obj {
   const path = osPath.join(sessionDir, SESSION_FILE);
   const given: [string, unknown][] = [["max_sims", a.max_sims], ["max_launches", a.max_launches],
     ["max_attempts", a.max_attempts], ["backoff_s", a.backoff_s]];
@@ -846,7 +826,6 @@ function mul(a: unknown, b: number): unknown {
   return p <= MAX_SAFE && p >= -MAX_SAFE ? Number(p) : p;
 }
 
-/** read_session. */
 export function readSession(sessionDir: string): Obj {
   const path = osPath.join(sessionDir, SESSION_FILE);
   try {
@@ -858,7 +837,6 @@ export function readSession(sessionDir: string): Obj {
   }
 }
 
-/** session_replies. */
 export function sessionReplies(sessionDir: string): unknown {
   let total: unknown = 0;
   for (const [, t] of conversationsIn(sessionDir)) if (truthy(t)) total = add(total, pyLen(sub(t, "replies")));
@@ -986,7 +964,6 @@ export async function sendTurn(runner: runCases.Runner, state: Obj, case_: Obj, 
 // #212: converse's reason for a whole run that streamed text and then stopped at an approval interrupt.
 export const INTERRUPT_TEXT_GAP = "the run ended on an approval interrupt after its text";
 
-/** interrupted_after_text. */
 export function interruptedAfterText(body: unknown): boolean {
   return isDict(body) && isDict(get(body as Obj, "sse")) && runCases.streamGap(body) === null &&
     get(body as Obj, "interrupted") === true;
@@ -1023,7 +1000,6 @@ export async function restart(cdir: string, transcript: Obj, turn: Obj, ledger: 
   return wait;
 }
 
-/** end. */
 export function end(cdir: string, transcript: Obj, status: string, reason: string | null = null): void {
   transcript.set("status", status);
   transcript.set("reason", reason);
@@ -1074,7 +1050,6 @@ export const INTERRUPT_TEXT_WARNING = "the app ended the run on an approval inte
   "unflagged. The turn's text is recorded as its answer; a replay " +
   "through that turn scores that text, as the runner does (#212)";
 
-/** simulated_count. */
 export function simulatedCount(transcript: Obj): number {
   return list(sub(transcript, "turns")).filter((t) => pyEq(sub(t, "source"), "simulated")).length;
 }
@@ -1156,7 +1131,6 @@ function warnJudgeRefused(runner: runCases.Runner, sessionDir: string): void {
   if (why !== null) writeStderr(`note: judge-run will refuse to judge this run's conversations, this one included: ${why}\n`);
 }
 
-/** cmd_start. */
 export async function cmdStart(a: Args): Promise<number> {
   const adapter = runCases.loadProbeAdapter(a.adapter);
   const scenario = loadScenario(a.scenario as string);
@@ -1171,7 +1145,7 @@ export async function cmdStart(a: Args): Promise<number> {
   // Counted and created under the ledger's lock, so starts that overlap cannot both pass --max-sims.
   const locked = await ledger.locked(async (): Promise<[number, null, null, null, null] | [null, Obj, string, Obj,
     number]> => {
-    const settings = sessionSettings(sessionDir, a, ledger);
+    const settings = sessionSettings(sessionDir, a);
     const existing = conversationsIn(sessionDir);
     if (cmp(">=", existing.length, sub(settings, "max_sims"))) {
       await emit(dict(["error", `max_sims ${pyStr(sub(settings, "max_sims"))}: ` +
@@ -1284,7 +1258,6 @@ export async function cmdStart(a: Args): Promise<number> {
   return runCases.EXIT_OK;
 }
 
-/** scenario_estimate. */
 export function scenarioEstimate(scenario: Obj): Obj {
   const block = simulateBlock(scenario);
   const cap = get(block, "max_turns", DEFAULT_MAX_TURNS as unknown);
@@ -1391,7 +1364,6 @@ export function noteModel(transcript: Obj, modelId: unknown): void {
   else if (!pyEq(sub(simulator, "model_id"), modelId)) simulator.set("model_id", "mixed");
 }
 
-/** load_open. */
 export function loadOpen(a: Args): [string, Obj] {
   const cdir = abspath(a.dir);
   const transcript = readTranscript(cdir);
@@ -1435,7 +1407,6 @@ export const INTERRUPTED = (turn: unknown): string => `the previous call was cut
   "was being sent): what the app stored is unknown, so the conversation " +
   "is not continued and nothing is re-sent";
 
-/** cmd_turn. */
 export async function cmdTurn(a: Args): Promise<number> {
   const cdir = abspath(a.dir);
   if (!osPath.isdir(osPath.join(cdir, "simulation"))) bad(`--dir ${cdir}: not a conversation directory`);
@@ -1449,7 +1420,6 @@ export async function cmdTurn(a: Args): Promise<number> {
   }
 }
 
-/** turn_locked. */
 export async function turnLocked(a: Args): Promise<number> {
   const [cdir, transcript] = loadOpen(a);
   const sessionDir = osPath.dirname(cdir);
@@ -1620,7 +1590,6 @@ function hashable(x: unknown): PyKey {
 
 // -- status -------------------------------------------------------------------------------------------------------
 
-/** new_group. */
 export function newGroup(): Obj {
   const counts = (names: readonly string[]): Obj => dict(...names.map((n): [string, unknown] => [n, 0]));
   return dict(["transcripts", 0], ["flagged", 0],
@@ -1640,7 +1609,6 @@ function bump(d: unknown, key: PyKey, n: unknown = 1): void {
   (d as PyDict<unknown, PyKey>).set(key, add(sub(d, key), n, "+="));
 }
 
-/** tally. */
 export function tally(group: Obj, cdir: string, t: Obj): void {
   for (const record of list(sub(t, "replies"))) {
     const mode = sub(sub(group, "replies"), hashable(sub(record, "launch")));
@@ -1673,7 +1641,6 @@ export function tally(group: Obj, cdir: string, t: Obj): void {
   }
 }
 
-/** cmd_status. */
 export async function cmdStatus(a: Args): Promise<number> {
   if (truthy(a.dir)) {
     const cdir = abspath(a.dir);
@@ -1776,7 +1743,6 @@ export function backoffList(text: string): unknown[] {
  * aside, §4.11). */
 let SIGINT_AT_ENTRY = false;
 
-/** main. */
 export async function main(argv: string[]): Promise<number> {
   const ap = new ArgumentParser({
     description: "Send one turn of a simulated conversation (#33 phase " +
