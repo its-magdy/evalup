@@ -1315,6 +1315,11 @@ says when a release bumps it.
   with an exponent (`"3e-6"`, most often a price per token where the table wants
   one per million), a `_` or non-ASCII digits is refused too. Every other price
   costs exactly what it did.
+- **Messages that sent you to text that is gone** now say it themselves (part
+  of #326): `prelook-fix --help` describes the JSON `--transformation` takes,
+  `score-cost --help` the price table, `convert-suite --help` what
+  `--self-check` does, and two `score-agreement` messages what they meant. They
+  named the Python scripts' own documentation, deleted in 0.4.0.
 
 ## [0.6.0] — 2026-12-25
 

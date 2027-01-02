@@ -1593,9 +1593,11 @@ export function main(argv: string[]): number {
   ap.addArgument("--baseline", { help: "a second run directory; adds the paired block" });
   ap.addArgument("--prices", {
     help:
-      "the declared price-table sidecar (see the module " +
-      "docstring). Without it, tokens are reported and " +
-      "dollars are not.",
+      'your price table, a JSON file: {"schema": "evalup/price-table/1", "as_of": "<YYYY-MM-DD>", "source": ' +
+      '"<where the prices are from>", "models": {"<the model name in the trace>": {"input_per_mtok": "2.50", ' +
+      '"output_per_mtok": "10.00"}}}, in USD per million tokens. Optional: cache_read_per_mtok with ' +
+      'cache_write_per_mtok, and "aliases": {"<a name in the trace>": "<a model above>"}. Without the table, tokens ' +
+      "are reported and dollars are not.",
   });
   ap.addArgument("--alpha", {
     type: "float",

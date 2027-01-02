@@ -563,7 +563,7 @@ export function main(argv: string[]): number {
   ap.addArgument("state_dir", { nargs: "?", help: "the state location, e.g. <app>/.evalup" });
   ap.addArgument("--self-check", {
     action: "store_true",
-    help: "only check that PyYAML imports, and exit: 0 with " + "its version, 2 with the install hint",
+    help: "check that evalup starts on this machine: print {\"ok\": true, ...} and the Bun it runs on, and exit 0",
   });
   ap.addArgument("--adapter-file", {
     metavar: "PATH",

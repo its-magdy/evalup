@@ -395,8 +395,8 @@ export function scoreGroup(rows: readonly Pair[], opts: Opts): Dict {
       notes.push(
         `${name} ${pyStr(value)} clears ${pyStr(floor)} but its exact ` +
           `${fmt(opts.confidence, ".0%")} lower bound is ${pyStr(ci[0])} -- the estimate ` +
-          "is thin at this n. Reported, not gated (see the module " +
-          "docstring on where approximations may live).",
+          "is thin at this n. This note changes no result; more labelled " +
+          "pairs would narrow the interval.",
       );
     }
   }
@@ -534,8 +534,9 @@ export function main(argv: string[]): number {
         "read). A viewer export holds the human side only; the judge's " +
         "verdict is in a run's judge/judged.json, never in the " +
         "runner's judged layer, so the labelling flow must record both " +
-        "sides on one line -- see this script's docstring and " +
-        "annotation-ux.md.",
+        "sides on one line: `label` is the human's, `judge_label` the " +
+        "judge's. analyze/references/label.md, under Record, lists the " +
+        "line's fields.",
     );
   }
 
