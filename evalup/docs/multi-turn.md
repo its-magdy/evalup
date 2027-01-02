@@ -47,7 +47,8 @@ expect:                                # the FINAL turn's checks
   `validate_cases.ts` errors on both, and on a `turns` list of length 1
   (write a single-turn case).
 - **Each turn is an object with a `user` key, never a bare string.**
-  `assistant:` and `simulate:` are reserved beside it and refused (§9).
+  `assistant:` and `simulate:` are reserved beside it and refused (§9); a bare
+  string would need a migration to take them.
 - **The top-level `expect` is the final turn's claim**, and every authoring
   rule reads it as for any case. A case whose only graded
   check sits on a checkpoint is a `no_graded_layer` ERROR, and the message
@@ -72,7 +73,9 @@ expect:                                # the FINAL turn's checks
 ## 2. How the app keeps the conversation
 
 The adapter declares it. Without `invocation.conversation`, multi-turn cases
-are `skipped`; a legacy `session:` block turns nothing on (hard rule 3).
+are `skipped`; a legacy `session:` block turns nothing on (hard rule 3), so an
+old adapter never starts the driver by accident. The runner reads this block
+only, never `capability_matrix.multi_turn`.
 
 ```yaml
 invocation:
@@ -91,10 +94,11 @@ invocation:
 | `server-id` | mints the id and returns it in turn 1's reply, in the body or a header | reads `session_from` off turn 1's response and renders it into `<session>` on turns 2+ (see below for turn 1). Turn 1 without the field ⇒ the case is `unscored` with that reason, never a turn 2 sent without a session |
 | `cookie` | keeps state in a session cookie | keeps one cookie jar per conversation attempt and composes the `Cookie` header itself (see below) |
 
-**`<session>` on turn 1 is omitted, not `null`.** An app binding a
-non-nullable id answers `null` with a 400, and an app that accepts `null` also
-accepts a missing key. A dict entry whose value is exactly `<session>` is
-dropped while it is unset; a string that merely contains it gets `""`.
+**`<session>` on turn 1 is omitted, not `null`.** Unset, it would render as
+JSON `null`. An app binding a non-nullable id answers `null` with a 400, and
+an app that accepts `null` also accepts a missing key. A dict entry whose
+value is exactly `<session>` is dropped while it is unset; a string that
+merely contains it gets `""`.
 
 **The runner composes one `Cookie` header**, from the static auth cookie plus
 the jar's cookies. The jar's `add_cookie_header` (`_cookiejar.ts`) adds
@@ -109,8 +113,8 @@ keeps a conversation by id in storage of its own, or takes a client-sent
 history.
 
 **Client-sent history** (the client posts the whole conversation in every
-request) is declared with a `history` key in the same block:
-[client-history.md](client-history.md).
+request) needs a declared mapping, because every app wants a different shape:
+a `history` key in the same block, [client-history.md](client-history.md).
 
 `discover` writes the block from the app's own conversation handling.
 `profile.yaml`'s `capability_matrix.multi_turn` is `enabled` when it is
@@ -129,8 +133,9 @@ One conversation attempt:
    after it is a turn built on a derailed conversation. `unscored` means the
    harness could not look (no trace, no `route_from_response`), not that the
    app failed; stopping there would never send a final turn that *can* be
-   scored, which is the usual case for a trace-less adapter.
-   `verdict.json` records `failed_turn` and that turn's reason.
+   scored, and would punish the author for adding a checkpoint. With a
+   trace-less adapter that is the usual case. `verdict.json` records
+   `failed_turn` and that turn's reason.
 
 **The case verdict is `rollUp()` over the union of every sent turn's layers**,
 keyed `t<n>.<layer>` (`t1.routing`, `t2.answer`, …), **and then a checkpoint
@@ -159,8 +164,10 @@ that 5xxs deterministically at turn N has turns 1..N-1 replayed on every
 attempt.
 
 **A hard cap, in the plan:** `execution.max_turns` (default 12, set by
-`make_plan.ts`). A case with more turns is `skipped` with that reason.
-The validator's WARN above 8 turns is authoring guidance.
+`make_plan.ts`). A case with more turns is `skipped` with that reason. The
+runner has its own cap to bound cost and loop length whatever the author
+supplied; the validator's WARN above 8 turns is authoring guidance and bounds
+nothing.
 
 **Repeats** (`k > 1`) re-run the whole conversation; `fold_repeats()` and
 pass^k are the same as for any case (contract §5.5).
@@ -179,14 +186,15 @@ noise a win. So:
   `run_history.ts` see one row per conversation. The row carries `multi_turn`,
   `turns_sent` and `failed_turn`.
 - **Routing's run-level report** (contract §5.2) means single-turn routing. A
-  conversation adds no row to `routing_results.jsonl`, and that file is
-  required only when a non-canary **single-turn** case is routing-scorable;
-  otherwise a suite whose only routes sit in conversations would demand a file
-  nobody wrote, exit 6 and close the gate. Per-turn routing rows stay in
-  `turns/<t>/verdict.json`.
+  conversation adds no row to `routing_results.jsonl`, or its deciding turn
+  would land in the confusion matrix. That file is required only when a
+  non-canary **single-turn** case is routing-scorable; otherwise a suite whose
+  only routes sit in conversations would demand a file nobody wrote, exit 6
+  and close the gate. Per-turn routing rows stay in `turns/<t>/verdict.json`.
 - **pass^k makes conversations look worse, and that is decided, not fixed.**
   Four turns at 0.9 each pass about 0.66 of the time; at the regression mode's
-  `k=3` that is about 0.28. So `generate` writes conversations `gating: false`
+  `k=3` that is about 0.28, so ten healthy conversations would close a hard
+  gate on the first run. So `generate` writes conversations `gating: false`
   until a baseline exists and the user promotes them, and `summary`, the
   report and `gate.ts` show the multi-turn pass rate beside the single-turn
   one, never only a blend.
@@ -225,12 +233,13 @@ noise a win. So:
   `score_cost.ts`'s `caseUsage` sums `turns/<t>/trajectory.json`, so a
   conversation is priced as one case.
 - **Run time.** 20 conversations × 5 turns × (model latency + at least 6 s
-  quiescence, when traces come from a store) at `k=3` is well over an hour. The
-  dry run (`run_cases.ts` `dry_run_report`) counts turns, not cases, in
+  quiescence, when traces come from a store) at `k=3` is well over an hour.
+  The dry run (`run_cases.ts` `dry_run_report`) counts turns, not cases, in
   `app_calls_planned`, every retry in `app_calls_max`, and the quiescence
-  floor (none for `traces.source: response`) plus what of `turn_delay_s`
-  it leaves uncovered in `wait_floor_s`. A headless run needs several
-  `wait_run.ts` waits (540 s each).
+  floor (none for `traces.source: response`) plus what of `turn_delay_s` it
+  leaves uncovered in `wait_floor_s`. A run that outlives its Bash call is
+  waited for with `wait_run.ts` (540 s a wait by default), so a long one takes
+  several waits.
 
 ## 6. Memory that outlives the session
 
@@ -249,7 +258,8 @@ conversation: `buildHeaders` renders no placeholder in the identity headers.
 
 The case directory keeps every file contract §6 requires, holding the
 **deciding turn** (the stopping turn, or the last), so `--verify` and
-`analyze` read a conversation without knowing it is one. Beside them:
+`analyze` read a conversation without knowing it is one (the review page reads
+`turns/` too, and shows every turn). Beside them:
 
 - `turns/<t>/` holds five files for every sent turn: `request.json`,
   `response.json`, `verdict.json`, `expect.json` and `answer.txt`; plus
@@ -266,7 +276,7 @@ re-scores a historical run without re-invoking the app.
 
 | Part | Rule |
 |---|---|
-| `generate` | Turns that do not depend on the reply's exact wording ("only the expired ones" works whatever the app said, so long as it showed licences). A checkpoint on turn 1, so a wrong start is caught where it happens. `clarify_ok` checkpoints only where the clarification is deterministic. `gating: false` until a baseline. Near-duplicate detection compares whole conversations. |
+| `generate` | Turns that do not depend on the reply's exact wording ("only the expired ones" works whatever the app said, so long as it showed licences). A checkpoint on turn 1, so a wrong start is caught where it happens. `clarify_ok` checkpoints only where the clarification is deterministic. `gating: false` until a baseline; repeats recommended. Near-duplicate detection compares whole conversations. |
 | `validate_cases.ts` | `turns`: shape (objects with `user`), length (WARN above 8), no assistant entries, the mutual exclusion with `messages`, a multi-turn canary ERROR, the final-turn gradedness message, and §0's check. |
 | `analyze` | "Failed at turn N" is a diagnosis of its own: memory, follow-up routing, confirmation handling. It reads the gaps between turns (§5). |
 | `optimize` | Multi-turn cases stay out of the inner keep/revert loop (`make_plan.ts --single-turn`); `--include-multi-turn` opts in. They always run in the final check, and the report says the candidate was selected on single-turn cases only. The blind spot (a prompt change that regresses context handling is seen only at the final check) is accepted: a loop that never finishes is worse. |
@@ -285,8 +295,9 @@ re-scores a historical run without re-invoking the app.
   ([multi-turn-phase2b.md](multi-turn-phase2b.md)); 2c–2d are not built.
   `simulate` stays a reserved turn key.
 - Not built:
-  - **Pre-written assistant turns** as seeded context (`assistant:`, reserved):
-    the app may never say those lines. Gold-history tests wait for them.
+  - **Pre-written assistant turns** as seeded context (`assistant:`,
+    reserved): they only work where the client sends the history, and the app
+    may never say those lines. Gold-history tests wait for them.
   - **Whole-conversation and end-state checks** ("the order was looked up
     once", "the ticket ended resolved").
   - **Continue after a failed checkpoint** (§3).

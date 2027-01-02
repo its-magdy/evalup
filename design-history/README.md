@@ -1,9 +1,9 @@
 # Design history
 
 Old design documents, kept in full. **Nothing here is a rule.** They say why a
-part of evalup was built the way it was, what was weighed and dropped, and what
-was proposed and not built. Statements about the code were true when written
-and may not be now.
+part of evalup was built the way it was, what was weighed and dropped, and
+what was proposed and not built. They include proposals, may contradict
+themselves or each other, and may not match the code.
 
 The live rules are in `evalup/docs/`, above all
 [runner-contract.md](../evalup/docs/runner-contract.md), and in

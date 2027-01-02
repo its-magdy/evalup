@@ -96,9 +96,11 @@ judge that cannot tell its own rubric's obvious cases apart.
 ## 4. One call per case, and what the call returns
 
 **One judge call per selected case grades all of the rubric's criteria**,
-never one call per criterion or per repeat: a launch costs 17–35k tokens or
-more (§11). The calling skill launches `evalup:judge` once per case
-with an assignment that names files, not pasted text:
+never one call per criterion or per repeat. The 2026-09 user tests measured
+17–35k tokens of overhead per launch, read off its last API call only, so an
+undercount (§11); one launch per criterion would multiply it. The calling
+skill launches `evalup:judge` once per case with an assignment that names
+files, not pasted text:
 
 - the user message(s): `cases/<id>/request.json`'s body, and for a
   conversation every `turns/<t>/request.json` (§9);
@@ -265,14 +267,17 @@ see.
    judged a different rubric file")`, and `plan --resume` never rewrites a
    snapshot that already has replies.
 
-**Default selection, on the layers, not the rollup.** A case is judged when
-it pins a rubric, has an answer, and none of its layer rows is `fail`,
-`error`, `infra_error` or `infra_incomplete`. Reading the rollup is not
-enough: a layer `error` rolls the case up `unscored` above a sibling `fail`.
-The others are listed in `plan.json` as `unjudged` with that reason.
-`--include-failed` adds the `fail` cases (useful when labelling, since a
-calibration sample oversamples failures). Holdout cases are never selected
-(§9), `--include-failed` or not.
+**Default selection, on the layers, not the rollup.** A case is judged when it
+pins a rubric, has an answer, and none of its layer rows is `fail`, `error`,
+`infra_error` or `infra_incomplete`: its scripted layers passed or could not
+check the answer, so a judge verdict is new information. A case whose rollup
+is `skipped` is left out first, before any layer is read: it has no answer to
+judge. Apart from that the rollup is not enough: a
+layer `error` rolls the case up `unscored` above a sibling `fail`, and a
+scorer error is a number nobody should quote. The others are listed in
+`plan.json` as `unjudged` with that reason. `--include-failed` adds the `fail`
+cases (useful when labelling, since a calibration sample oversamples
+failures). Holdout cases are never selected (§9), `--include-failed` or not.
 
 The files, all under the run directory, none of them the runner's:
 
@@ -389,16 +394,16 @@ discard them all. `judged.json` is written as before, so a rubric's
 API-reported one; §17 decision 1 says why it is used.
 
 **The key.** `_common.judge_key(judged)` is the one comparability rule for
-judged verdicts, like `scoring_key` for the runner's:
-`(judge_version, resolved_model_id, sorted (rubric_id, version, sha256))`.
-`judge_run.ts diff <judged A> <judged B>` compares two passes: it refuses
-(exit 2, `{"error": …}`, naming the field) when the judge keys differ, when
-the two runs' `scoring_key`s or `dataset_version`s differ, or when either
-side is not `evalup/judged/1`. When it is legal it reports, per state, the
-counts on each side and the cases whose judged verdict changed — counts
-only, never a `keep`, never a p-value. So a model change behind the alias,
-or any edit to a rubric file, refuses the diff: a judged series cannot drift
-silently.
+judged verdicts, like `scoring_key` for the runner's: `(judge_version,
+resolved_model_id, sorted (rubric_id, version, sha256))`. The runner's own key
+(contract §5.6) stays judge-free on purpose. `judge_run.ts diff <judged A>
+<judged B>` compares two passes: it refuses (exit 2, `{"error": …}`, naming
+the field) when the judge keys differ, when the two runs' `scoring_key`s or
+`dataset_version`s differ, or when either side is not `evalup/judged/1`. When
+it is legal it reports, per state, the counts on each side and the cases whose
+judged verdict changed — counts only, never a `keep`, never a p-value. So a
+model change behind the alias, or any edit to a rubric file, refuses the diff:
+a judged series cannot drift silently.
 
 `JUDGE_VERSION` is bumped when a rule in §1, §4 or §6 changes what a judged
 verdict means, by the same discipline as `SCORING_VERSION`
@@ -476,9 +481,10 @@ a heredoc or a pipe, so a reply reaches `record` as `--reply-file`, a file the
 skill writes under `reports/<run-id>/judge/inbox/` (covered by the README's
 `--permission-mode acceptEdits`). The launch is covered by
 `Agent(evalup:judge)` in run's `allowed-tools`: headless, an unlisted launch
-may be a silent denial. A denied launch ends the pass, not the run: every case
-without a reply is `unjudged ("judge launch denied")`, `merge --launch-denied`
-still writes `judged.json`, and the report says so.
+may be a silent denial. A denied launch ends the pass, not the run: `merge
+--launch-denied` still writes `judged.json`, where every selected case without
+a reply is `unjudged ("judge launch denied")`, unless the whole pass has no
+usable model id (§7), whose reason comes first. The report says so.
 
 `--no-judge` skips the pass; a run with no rubric case prints nothing about
 it. A run that outlives its turn and comes back through `wait_run.ts` is
@@ -503,9 +509,10 @@ The per-launch range is measured subagent overhead, read off the Agent result.
 That shows a launch's last API call, not its sum (#191), so `plan` labels the
 range (`estimate.tokens_note`), `--tokens` and the measured `tokens_per_call`
 as undercounts. The input term is the bytes ÷ 4 of every file each assignment
-names, turn files and `trajectory.json` included, summed per call. Once a pass
-has run, `plan` reads the previous `judged.json` beside it and prints its
-measured `wall_s` per call, and its tokens when the launches reported them.
+names, turn files and `trajectory.json` included, summed per call, never a
+fixed figure: a conversation or a long trace is most of it. Once a pass has
+run, `plan` reads the previous `judged.json` beside it and prints its measured
+`wall_s` per call, and its tokens when the launches reported them.
 
 **A budget, not only an estimate.** `--max-calls` (default 25) caps the pass,
 counting **every launch**: self-test calls (spent first) and every retry
@@ -545,9 +552,9 @@ as every other excerpt.
 `rubric_version` (the case's `graded_version`), `judge_model_id` and
 `judge_version`; the human's call fills `label`. **When a case has a recorded
 reply, `--label` copies it and launches no second judge**: another launch
-would label a different judge's verdict. **Agreements are recorded too, not
-only disagreements**: a sample of only the cases a human contested would make
-TPR and TNR meaningless.
+would cost tokens and label a different judge's verdict. **Agreements are
+recorded too, not only disagreements**: a sample of only the cases a human
+contested would make TPR and TNR meaningless.
 
 ## 14. The quickstart's rubric case
 
@@ -566,7 +573,8 @@ The numbers `tests-ts/judge_run.test.ts` cites:
 
 1. Every criterion `unknown`, one `unknown` among passes, a refusal, bad JSON,
    a wrong `schema`, or a missing, extra or duplicated criterion id ⇒
-   `unjudged`. A checked `fail` beside an `unknown` ⇒ `fail`.
+   `unjudged`, even when every criterion present is `pass`. A `fail` with
+   valid evidence beside an `unknown` ⇒ `fail`.
    1a. Prose, the object, then a trailing line records; of two objects, the
    last.
 2. No judged verdict moves a decision: with and without a `judge/` holding a
@@ -575,20 +583,25 @@ The numbers `tests-ts/judge_run.test.ts` cites:
    `--verify` and `stats.ts`'s output are byte-identical. The same for a judge
    canary's `fail`.
 3. Another `resolved_model_id`, or a rubric's `version` or `sha256`, refuses
-   the diff, naming the field.
+   the diff (exit 2), naming the field.
 4. A self-test reply that passes the bad answer, or a missing one, leaves every
-   case on the rubric `unjudged`.
+   case on the rubric `unjudged ("self-test failed: …")`, none provisional.
 5. A quote not in its file, one citing `expect.json`, and a `pass` with no
    quote each make the criterion `unknown`; a `[REDACTED …]` quote matches.
 6. Two model ids in one pass ⇒ every case `unjudged`.
 7. Each of §6's conditions failing alone leaves the case `provisional` with
    that reason (condition 4 aside, §19).
-8. No holdout case is judged, and none is named in `judged.json`.
-9. Selection (§5) reads the layer rows; `--include-failed` adds `fail` only.
+8. No holdout case is judged, and none is named in `judged.json`, which only
+   counts them.
+9. Selection (§5): a `skipped` case is out, checked on the case rollup before
+   any layer; so is a case with a `fail`, `error` or `infra_*` layer row, an
+   `unscored` rollup over a layer `error` included. `--include-failed` adds
+   `fail` only, never a holdout case.
    9a. A reply stamped with another rubric sha256 is `unjudged`; a stale pin
-   stays `provisional`.
-10. Over `--max-calls`, the extra cases are `unjudged`, in plan order;
-    self-test calls and retries count.
+   records both `pinned_version` and `graded_version`, which differ, and stays
+   `provisional`.
+10. Over `--max-calls`, the extra cases are `unjudged` with the budget reason,
+    in plan order; self-test calls and retries count.
 
 Judge version 2's rules (#323) are held by `tests-ts/judge_evidence.test.ts`.
 
@@ -596,19 +609,21 @@ Judge version 2's rules (#323) are held by `tests-ts/judge_evidence.test.ts`.
 
 1. **The judge is a subagent in the session, not `claude -p` per case.** It
    needs no API key; `claude -p --bare` would report the exact model id but
-   needs `ANTHROPIC_API_KEY`. The self-reported id is checked across the pass
-   (§7).
+   needs `ANTHROPIC_API_KEY`; without `--bare` it loads the user's CLAUDE.md,
+   hooks and plugins, and a nested `claude -p` may be refused in auto mode.
+   The self-reported id is checked across the pass (§7).
 2. **The default budget is `--max-calls 25`**, raised by flag.
 3. **`Agent(evalup:judge)` is in run's `allowed-tools`**, or a headless launch
    may be a silent denial. The estimate prints first, `--no-judge` turns the
    pass off, and the budget bounds it.
 4. **Business rules stay `unscored` in the runner's row** (#26). A judged rule
-   is a criterion tagged `rule: <id>` in the case's one call; `judged.json`
-   carries each rubric's `criterion_rules` from the plan's snapshot, and
-   `rule_report.ts` reports the verdict under the rule's id.
+   is a criterion tagged `rule: <id>` in the case's one call, since a call per
+   rule would undo §4's budget; `judged.json` carries each rubric's
+   `criterion_rules` from the plan's snapshot, and `rule_report.ts` reports
+   the verdict under the rule's id.
 5. **`gate.ts` ignores judged layers**, `calibrated` included (§8).
-6. **`fail` cases are not judged by default**: they cannot change a verdict
-   that already failed. `--include-failed` when labelling.
+6. **`fail` cases are not judged by default**: they cost calls and cannot
+   change a verdict that already failed. `--include-failed` when labelling.
 7. **A stale case pin is judged on the file's version, never `calibrated`**
    (§6 condition 3), or every rubric edit would blank the judged layer until
    each case is re-pinned.
