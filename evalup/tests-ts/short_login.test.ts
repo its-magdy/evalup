@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import { type PyDict, dumps, loads } from "../scripts/_pyjson.ts";
 import { maskShort, maskUrl } from "../scripts/_redact.ts";
-import { probeRedactions } from "../scripts/run_cases.ts";
+import { urlLoginNames } from "../scripts/run_cases.ts";
 import { assertEqual, assertIn, assertNotIn, subTests } from "./support/assert.ts";
 import { getIn, setIn } from "./fixtures/lane1-util.ts";
 import { scenario as simScenario } from "./fixtures/lane4-converse.ts";
@@ -126,9 +126,10 @@ describe("a short login value", () => {
       ["three characters", "/back?token=${LOGIN}", "A7q", "/seen/account${LOGIN}/x"], ["one character", "/back?api_key=${LOGIN}", "q", "/seen/accountq/x"],
       ["one character alone", "/back/alone?key=${LOGIN}", "q", "/seen/${LOGIN}/x"], ["beside another", "/back?lang=de&password=${LOGIN}", "A7q", "/seen/account${LOGIN}/x"],
       ["a part of the value", "/back?token=staging/${LOGIN}", "A7q", "/seen/accountstaging/${LOGIN}/x"], ["a name from a variable", "/back?${PARAM}=${LOGIN}", "A7q", "/seen/account${LOGIN}/x"],
+      ["a query's start from a variable", "/back?${PREFIX}${LOGIN}", "A7q", "/seen/account${LOGIN}/x"], ["a semicolon", "/back?tenant=demo;token=${LOGIN}", "A7q", "/seen/account${LOGIN}/x"],
       ["a path that reads like a parameter", "/back/key=${LOGIN}", "en", "/seen/accountkey=en/x"], ["a parameter that only looks like one", "/back?keyword=${LOGIN}", "en", "/seen/accounten/x"], ["a language", "/back?lang=${LOGIN}", "en", "/seen/accounten/x"], ["a path piece", "/back/${LOGIN}", "en", "/seen/accounten/x"],
     ] as [string, string, string, string][], async ([name, endpoint, value, want]) => {
-      const { texts } = await observe(name, { endpoint: `POST ${endpoint}` }, { LOGIN: value, PARAM: "token" });
+      const { texts } = await observe(name, { endpoint: `POST ${endpoint}` }, { LOGIN: value, PARAM: "token", PREFIX: "tenant=demo&token=" });
       assertEqual(texts.filter((text) => text.includes(`"url": "${fx.app.baseUrl}${want}"`)).length, 3, name);
     });
   });
@@ -138,24 +139,38 @@ describe("a short login value", () => {
     assertEqual([paths, texts.filter((text) => text.includes("A7q"))], [[], []]);
   });
 
-  test("which variables of a URL are a login: its userinfo and a credential's parameter, in each URL", () => {
-    const env = { SHORT_A: "A7q", SHORT_B: "me", SHORT_C: "en", SHORT_D: "80", SHORT_E: "key", LONG_Q: "http://h/?r=" };
-    const before = Object.keys(env).map((name) => [name, process.env[name]] as const);
-    Object.assign(process.env, env);
-    try {
-      for (const [invocation, location, want] of [
-        [{ base_url: "http://${SHORT_B}:${SHORT_A}@h:${SHORT_D}/${SHORT_C}" }, null, "SHORT_A,SHORT_B"], [{ endpoint: "POST /c?a=1&apiKey=x${SHORT_A}&lang=${SHORT_C}" }, null, "SHORT_A"],
-        [{ base_url: "http://h/?r=", endpoint: "POST /c&api%5Fkey=${SHORT_A}" }, null, "SHORT_A"], [{ health_check: { path: "/h?lang=${SHORT_C}&access_token=${SHORT_A}" } }, null, "SHORT_A"],
-        [{ endpoint: "POST /c?token=${SHORT_A}&x=1&client_secret=${SHORT_B}&lang=${SHORT_C}" }, null, "SHORT_A,SHORT_B"], [{ endpoint: "POST /c/key=${SHORT_C}#token=${SHORT_C}" }, null, ""],
-        [{ endpoint: "POST /c?a=b?token=${SHORT_C}" }, null, ""], [{ endpoint: "POST /c?key${SHORT_C}=${SHORT_A}" }, null, ""], [{ endpoint: "POST /c?a=1&api_${SHORT_E}=${SHORT_A}" }, null, "SHORT_A"],
-        [{ base_url: "${LONG_Q}", endpoint: "POST /c&token=${SHORT_A}" }, null, "LONG_Q,SHORT_A"],
-        [{}, "http://u:${SHORT_A}@j:${SHORT_D}", "SHORT_A"], [{ endpoint: "POST /c?jwt=${SHORT_A}&author=${SHORT_C}", request_body: '{"lang": "${SHORT_C}"}' }, null, "SHORT_A"],
-      ] as [Record<string, unknown>, string | null, string][]) {
-        const adapter = loads(dumps(pd({ invocation, traces: { location } }))) as Parameters<typeof probeRedactions>[0];
-        assertEqual([...new Set(probeRedactions(adapter).map(([, name]) => name))].sort().join(","), want);
+  test("which variables of a URL are a login: those in its userinfo or in a credential parameter's value, as the URL is sent", () => {
+    // [base_url, endpoint, the health check's path, traces.location, the variables, which are a login]
+    const c = (endpoint: string, env: Record<string, string>, want: string, more: { base?: string; health?: string; location?: string } = {}) => ({ endpoint, env, want, ...more });
+    for (const { endpoint, env, want, base = "http://h", health, location } of [
+      // userinfo
+      c("POST /c", { U: "me", L: "A7q", P: "80", G: "en" }, "L,U", { base: "http://${U}:${L}@h:${P}/${G}" }), c("POST /c", { U: "me:q@h" }, "U", { base: "http://${U}" }),
+      c("POST /c", { S: "://me:", L: "A7q" }, "L,S", { base: "http${S}${L}@h" }), c("POST /c/a@${G}", { G: "en" }, ""), c("POST /c?u=a@${G}", { G: "en" }, ""),
+      c("POST /c", { L: "A7q", P: "80" }, "L", { location: "http://u:${L}@j:${P}" }),
+      // names
+      c("POST /c?a=1&apiKey=x${L}&lang=${G}", { L: "A7q", G: "en" }, "L"), c("POST /c&api%5Fkey=${L}", { L: "A7q" }, "L", { base: "http://h/?r=" }),
+      c("POST /c?jwt=${L}&author=${G}&keyword=${G}", { L: "A7q", G: "en" }, "L"), c("POST /c?key${G}=${L}", { G: "en", L: "A7q" }, ""), c("POST /c?a=1&api_${K}=${L}", { K: "key", L: "A7q" }, "L"),
+      c("POST /c", { L: "A7q", G: "en" }, "L", { health: "/h?lang=${G}&access_token=${L}" }), c("POST /c?token=${L}&x=1&client_secret=${M};lang=${G}", { L: "A7q", M: "me", G: "en" }, "L,M"),
+      // where the query starts and ends, and in which text
+      c("POST /c/key=${G}#token=${G}", { G: "en" }, ""), c("POST /c?a=b?token=${G}", { G: "en" }, ""), c("POST /c#?token=${G}", { G: "en" }, ""),
+      c("POST /dict/key=${G}", { B: "http://h/?route=/api", G: "en" }, "", { base: "${B}" }), c("POST /dict&key=${G}", { B: "http://h/?route=/api", G: "en" }, "G", { base: "${B}" }),
+      c("POST /dict&key=${G}", { G: "en" }, "G", { base: "http://h/?route=/api" }), c("POST /dict&key=${G}", { B: "http://h/api", G: "en" }, "", { base: "${B}" }),
+      c("POST /c${Q}token=${L}", { Q: "?", L: "A7q" }, "L"), c("POST /c${Q}token=${L}", { Q: "/", L: "A7q" }, ""), c("POST /c${Q}token=${L}", { Q: "#?", L: "A7q" }, ""),
+      c("POST /c?${Q}${L}", { Q: "tenant=demo&token=", L: "A7q" }, "L"), c("POST /c?${Q}", { Q: "t=1&key=q" }, "Q"), c("POST /c?${Q}", { Q: "t=1&k=q" }, ""),
+      c("POST /c", { B: "http://h/?key=q&r=" }, "B", { base: "${B}" }), c("POST${E}", { E: " /c?key=q" }, "E"),
+      // values
+      c("POST /c?token=staging/${L}", { L: "A7q" }, "L"), c("POST /c?token=${L}", { L: "a?b" }, "L"), c("POST /c?token=${L}", { L: "a=b" }, "L"), c("POST /c?token=${L}", { L: "%3D" }, "L"), c("POST /c?token=${L}", { L: "%26" }, "L"),
+      c("POST /c?token%3D${L}", { L: "A7q" }, ""), c("POST /c?token=${L}", { L: "" }, ""), c("POST /c?token=${NOT_SET}", {}, ""), c("POST /c?token=&lang=${G}", { G: "en" }, ""),
+      c("POST /c?lang=${G}&token=${G}", { G: "en" }, "G"), c("POST /c?token=${L}${L}", { L: "q" }, "L"), c("POST /c?é=${G}&token=😀${L}&lang=${M}", { G: "en", L: "A7q", M: "de" }, "L"),
+    ]) {
+      const adapter = loads(dumps(pd({ invocation: { base_url: base, endpoint, ...(health === undefined ? {} : { health_check: { path: health } }) }, traces: { location: location ?? null } }))) as Parameters<typeof urlLoginNames>[0];
+      const before = Object.keys(env).map((name) => [name, process.env[name]] as const);
+      Object.assign(process.env, env);
+      try {
+        assertEqual([base, endpoint, env, urlLoginNames(adapter).sort().join(",")], [base, endpoint, env, want]);
+      } finally {
+        for (const [name, value] of before) if (value === undefined) delete process.env[name]; else process.env[name] = value;
       }
-    } finally {
-      for (const [name, value] of before) if (value === undefined) delete process.env[name]; else process.env[name] = value;
     }
   });
 

@@ -7027,24 +7027,36 @@ function withoutWords(node: JsonValue, path = ""): JsonValue {
     .map(([key, value]) => [key, withoutWords(value, `${path}${key}.`)]));
 }
 
-const USERINFO_RE = re.compile("(?:^|://)([^/?#]*)@");
-
-/** The variables that stand as a login in one of the adapter's URLs: in its userinfo, or in the value of a query parameter
- * with a credential's name. Each URL is read whole, since base_url, or a variable in it, can hold the query's start. */
-function urlLoginNames(adapter: Dict): string[] {
+/** The variables that stand as a login in one of the adapter's URLs, whole or in part: in its userinfo, or in the value of
+ * a query parameter with a credential's name. Only the filled-in URL is read, with the place each value takes in it. */
+export function urlLoginNames(adapter: Dict): string[] {
   const invocation = mapping(get(adapter, "invocation"));
   const text = (value: unknown): string => (isStr(value) ? value : "");
   const [base, endpoint] = [rstrip(text(get(invocation, "base_url")), "/"), text(get(invocation, "endpoint"))];
-  const urls = [base + (split(endpoint, null, 1)[1] ?? endpoint), base + text(get(mapping(get(invocation, "health_check")), "path")),
-    text(get(mapping(get(adapter, "traces")), "location"))];
-  return adapterEnvNames(urls.flatMap((url) => {
-    const [head, ...rest] = url.split("?") as [string, ...string[]];
-    const query = (filledIn(head).includes("?") ? url : rest.join("?")).split("#")[0] as string;
-    return [USERINFO_RE.search(url)?.group(1) ?? "", ...query.split("&").map((parameter) => {
-      const [name, ...value] = parameter.split("=") as [string, ...string[]];
-      return secretParameter(unquote(filledIn(name))) ? value.join("=") : "";
-    })];
-  }));
+  const names = new Set<string>();
+  for (const written of [base + (split(endpoint, null, 1)[1] ?? endpoint), base + text(get(mapping(get(invocation, "health_check")), "path")),
+    text(get(mapping(get(adapter, "traces")), "location"))]) {
+    let filled = "";
+    const spans: [string, number, number][] = [];
+    ENV_REF_RE.split(written).forEach((piece, i) => { // text and a variable's name by turns
+      const value = i % 2 === 0 ? piece as string : process.env[piece as string] ?? "";
+      if (i % 2 === 1) spans.push([piece as string, filled.length, filled.length + value.length]);
+      filled += value;
+    });
+    const login = (from: number, to: number): void => {
+      for (const [name, start, end] of spans) if (Math.max(start, from) < Math.min(end, to)) names.add(name);
+    };
+    const [url, host] = [filled.split("#")[0] as string, filled.indexOf("://") + 3];
+    const authority = url.slice(host).replaceAll("?", "/").split("/")[0] as string;
+    login(host, host + authority.lastIndexOf("@"));
+    let at = url.indexOf("?") + 1;
+    for (const parameter of at === 0 ? [] : url.slice(at).replaceAll(";", "&").split("&")) {
+      const name = parameter.split("=")[0] as string;
+      if (secretParameter(unquote(name))) login(at + name.length + 1, at + parameter.length);
+      at += parameter.length + 1;
+    }
+  }
+  return [...names];
 }
 
 /** probe_redactions: (value, NAME) pairs to scrub from everything the probe prints. */
