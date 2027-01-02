@@ -270,7 +270,7 @@ class RewrittenArgs {
 
 /** case_files: every *.yaml under datasets/, but dataset.yaml and anything under a templates/ dir. `templatesDir`: the
  * state's own templates/, no more cases through a link than by name. */
-function caseFiles(datasetsDir: string, templatesDir: string): string[] {
+export function caseFiles(datasetsDir: string, templatesDir: string): string[] {
   const found: string[] = [];
   const skipped = new Skipped();
   walk(datasetsDir, skipped, (root, dirs, files) => {
