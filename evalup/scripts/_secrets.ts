@@ -149,6 +149,14 @@ function secretWord(name: string): boolean {
   return (WORD_RE.findall(name) as string[]).some((word) => SECRET_WORDS.includes(lower(word)));
 }
 
+/** Does a query parameter's name say that it holds a credential? By the rules above, a header's for each of its words, so
+ * `api_key` and `sessionToken` do, and `keyword` and `author` do not. */
+export function secretParameter(name: string): boolean {
+  const field = bare(name);
+  return (WORD_RE.findall(name) as string[]).some((word) => SECRET_HEADER_RE.fullmatch(word) !== null) ||
+    SECRET_FIELD_RE.fullmatch(field) !== null || MAYBE_SECRET_FIELDS.includes(field);
+}
+
 /** Under a key evalup does not know, in any block it does (`auht:`, `auth:` one level too high, `oracle.password`): a
  * credential by its field's name. The probe and convert_suite let such a key pass (#295), so there only this check
  * speaks for it. */

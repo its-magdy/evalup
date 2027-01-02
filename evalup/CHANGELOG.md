@@ -919,7 +919,9 @@ says when a release bumps it.
   stands as a value, and a health check's redirect message hides it too. In
   text the app sent, one of two or three characters is hidden wherever it
   occurs, as before, and one of a single character where it stands alone; a
-  URL's host and a dotted number such as an IP address stay whole. Older files are not rewritten.
+  URL's host and a dotted number such as an IP address stay whole. This now
+  covers a short login in a URL, not only one in a header. Older files are not
+  rewritten.
 - **A bad `timeout_s` is refused before the run starts** (exit 3). `30s`,
   `"30"` or `-5` ended an http run with an internal error, and in exec mode
   made every case `infra_error` ("timed out after 30.0s", at once). The

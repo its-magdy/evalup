@@ -6,6 +6,7 @@ import { join } from "node:path";
 
 import { type PyDict, dumps, loads } from "../scripts/_pyjson.ts";
 import { maskShort, maskUrl } from "../scripts/_redact.ts";
+import { probeRedactions } from "../scripts/run_cases.ts";
 import { assertEqual, assertIn, assertNotIn, subTests } from "./support/assert.ts";
 import { getIn, setIn } from "./fixtures/lane1-util.ts";
 import { scenario as simScenario } from "./fixtures/lane4-converse.ts";
@@ -62,6 +63,11 @@ test("in the app's text two characters or more are masked wherever they occur, a
 
 describe("a short login value", () => {
   const fx = runnerFixture((path) => {
+    if (path.startsWith("/back")) { // the last parameter's value, or the path's own piece, in the redirect's path
+      const [at, query = ""] = path.split("?") as [string, string?];
+      const said = at.split("/")[2] ?? query.split("=").at(-1);
+      return [307, pd({}), pd({ Location: at === "/back/alone" ? `/seen/${query.split("=").at(-1)}/x` : `/seen/account${said}/x` }) as PyDict<string>];
+    }
     if (path.startsWith("/go")) return [307, pd({}), pd({ Location: path.slice("/go".length) }) as PyDict<string>];
     if (path.startsWith("/out")) return [307, pd({}), pd({ Location: "http://127.0.0.1:9/a" }) as PyDict<string>];
     return [200, pd({ message: "hello", who: "a", said: "login a", state: "late", id: "accountzx" }), {}];
@@ -87,29 +93,66 @@ describe("a short login value", () => {
     });
   });
 
+  /** What a run, a probe and the opening of a conversation leave in files and print, with the calls they made. */
+  const observe = async (name: string, invocation: Record<string, unknown>, env: Record<string, string>, app = fx.app): Promise<{ texts: string[]; paths: string[] }> => {
+    const dir = join(fx.tmp, name.replaceAll(/\W/g, "-"));
+    mkdirSync(dir);
+    const adapter = makeAdapter(app.baseUrl, { schema_version: 1, invocation: { auth: { type: "none" }, conversation: { style: "client-id" }, ...invocation } });
+    const [path, scenario] = [join(dir, "adapter.json"), join(dir, "s-order-01.yaml")];
+    writeFileSync(path, dumps(adapter));
+    writeFileSync(scenario, dumps(simScenario()));
+    const plan = makePlan(fx.state, app.baseUrl);
+    plan.set("adapter", adapter);
+    const calls = app.calls.length;
+    const [, , ran] = await fx.invoke(plan, { env, out: join(dir, RUN_ID) });
+    const probed = await run([...cli("run_cases"), "--probe", "--adapter", path, "--message", "hi"], { env });
+    const talked = await run([...cli("converse"), "start", "--adapter", path, "--scenario", scenario, "--session", join(dir, "session")], { env });
+    const files = readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => readFileSync(join(entry.parentPath, entry.name), "utf8"));
+    return { texts: [...files, ...[ran, probed, talked].map((r) => r.stdout + r.stderr)], paths: app.calls.slice(calls).map((call) => call.path) };
+  };
+
   test("a login that reads like one of evalup's words is masked wherever it is sent, also when it fills a word setting too", async () => {
-    const base = fx.app.baseUrl;
-    await subTests(([name]) => name, [["the URL alone", { auth: { type: "none" } }], ["the URL and the login's type", { auth: { type: "${LOGIN}", token_env: "TOKEN" } }]] as [string, Record<string, unknown>][],
+    await subTests(([name]) => name, [["the URL alone", {}], ["the URL and the login's type", { auth: { type: "${LOGIN}", token_env: "TOKEN" } }]] as [string, Record<string, unknown>][],
       async ([name, login]) => {
-        const dir = join(fx.tmp, name.replaceAll(/\W/g, "-"));
-        mkdirSync(dir);
-        const adapter = makeAdapter(base, { schema_version: 1, invocation: { ...login, endpoint: "POST /go/u/${LOGIN}", conversation: { style: "client-id" } } });
-        const [path, scenario] = [join(dir, "adapter.json"), join(dir, "s-order-01.yaml")];
-        writeFileSync(path, dumps(adapter));
-        writeFileSync(scenario, dumps(simScenario()));
-        const plan = makePlan(fx.state, base);
-        plan.set("adapter", adapter);
-        const env = { LOGIN: "bearer", TOKEN: "tok-s3cret" };
-        const calls = fx.app.calls.length;
-        const [, , ran] = await fx.invoke(plan, { env, out: join(dir, RUN_ID) });
-        const probed = await run([...cli("run_cases"), "--probe", "--adapter", path, "--message", "hi"], { env });
-        const talked = await run([...cli("converse"), "start", "--adapter", path, "--scenario", scenario, "--session", join(dir, "session")], { env });
-        assertEqual(fx.app.calls.slice(calls).filter((call) => call.path === "/go/u/bearer").length, 3);
-        const files = readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => readFileSync(join(entry.parentPath, entry.name), "utf8"));
-        const all = [...files, ...[ran, probed, talked].map((r) => r.stdout + r.stderr)];
-        assertEqual(all.filter((text) => text.includes("/u/bearer")), []);
-        assertEqual(all.filter((text) => text.includes(`"url": "${base}/u/\${LOGIN}"`)).length, 3);
+        const { texts, paths } = await observe(name, { ...login, endpoint: "POST /go/u/${LOGIN}" }, { LOGIN: "bearer", TOKEN: "tok-s3cret" });
+        assertEqual(paths.filter((path) => path === "/go/u/bearer").length, 3);
+        assertEqual(texts.filter((text) => text.includes("/u/bearer")), []);
+        assertEqual(texts.filter((text) => text.includes(`"url": "${fx.app.baseUrl}/u/\${LOGIN}"`)).length, 3);
       });
+  });
+
+  test("a short login in a URL's query is masked, and another short variable there is not", async () => {
+    await subTests(([name]) => name, [
+      ["three characters", "/back?token=${LOGIN}", "A7q", "/seen/account${LOGIN}/x"], ["one character", "/back?api_key=${LOGIN}", "q", "/seen/accountq/x"],
+      ["one character alone", "/back/alone?key=${LOGIN}", "q", "/seen/${LOGIN}/x"], ["beside another", "/back?lang=de&password=${LOGIN}", "A7q", "/seen/account${LOGIN}/x"],
+      ["a parameter that only looks like one", "/back?keyword=${LOGIN}", "en", "/seen/accounten/x"], ["a language", "/back?lang=${LOGIN}", "en", "/seen/accounten/x"], ["a path piece", "/back/${LOGIN}", "en", "/seen/accounten/x"],
+    ] as [string, string, string, string][], async ([name, endpoint, value, want]) => {
+      const { texts } = await observe(name, { endpoint: `POST ${endpoint}` }, { LOGIN: value, SEEN: value });
+      assertEqual(texts.filter((text) => text.includes(`"url": "${fx.app.baseUrl}${want}"`)).length, 3, name);
+    });
+  });
+
+  test("a short login in a URL's userinfo, which reaches no host, is in no file and no output", async () => {
+    const { texts, paths } = await observe("userinfo", { base_url: fx.app.baseUrl.replace("//", "//me:${LOGIN}@") }, { LOGIN: "A7q" });
+    assertEqual([paths, texts.filter((text) => text.includes("A7q"))], [[], []]);
+  });
+
+  test("which variables of a URL are a login: its userinfo and a credential's parameter, in each URL", () => {
+    const env = { SHORT_A: "A7q", SHORT_B: "me", SHORT_C: "en", SHORT_D: "80" };
+    const before = Object.keys(env).map((name) => [name, process.env[name]] as const);
+    Object.assign(process.env, env);
+    try {
+      for (const [invocation, location, want] of [
+        [{ base_url: "http://${SHORT_B}:${SHORT_A}@h:${SHORT_D}/${SHORT_C}" }, null, "SHORT_A,SHORT_B"], [{ endpoint: "POST /c?a=1&apiKey=x${SHORT_A}&lang=${SHORT_C}" }, null, "SHORT_A"],
+        [{ base_url: "http://h/?r=", endpoint: "POST /c&api%5Fkey=${SHORT_A}" }, null, "SHORT_A"], [{ health_check: { path: "/h?lang=${SHORT_C}&access_token=${SHORT_A}" } }, null, "SHORT_A"],
+        [{}, "http://u:${SHORT_A}@j:${SHORT_D}", "SHORT_A"], [{ endpoint: "POST /c?jwt=${SHORT_A}&author=${SHORT_C}", request_body: '{"lang": "${SHORT_C}"}' }, null, "SHORT_A"],
+      ] as [Record<string, unknown>, string | null, string][]) {
+        const adapter = loads(dumps(pd({ invocation, traces: { location } }))) as Parameters<typeof probeRedactions>[0];
+        assertEqual([...new Set(probeRedactions(adapter).map(([, name]) => name))].sort().join(","), want);
+      }
+    } finally {
+      for (const [name, value] of before) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
   });
 
   test("a health check's redirect message does not show it", async () => {

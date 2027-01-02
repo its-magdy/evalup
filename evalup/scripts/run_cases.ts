@@ -105,7 +105,7 @@ import {
   sealLooks, sealOfRun, sealedCases, sha256Of, withLedgerLock,
 } from "./_seal.ts";
 import { SHORT_BELOW, maskShort, maskUrl } from "./_redact.ts";
-import { SECRET_HEADER_RE, literalSecrets } from "./_secrets.ts";
+import { SECRET_HEADER_RE, literalSecrets, secretParameter } from "./_secrets.ts";
 import { TRUST_ENV, UNTRUSTED, approveCommand, isApproved, reach } from "./_trust.ts";
 import {
   ConnectionError,
@@ -7027,10 +7027,24 @@ function withoutWords(node: JsonValue, path = ""): JsonValue {
     .map(([key, value]) => [key, withoutWords(value, `${path}${key}.`)]));
 }
 
+const USERINFO_RE = re.compile("(?:^|://)([^/?#]*)@");
+
+/** The variables that stand as a login in one of the adapter's URLs: in its userinfo, or as the value of a query parameter
+ * with a credential's name. The parameters are looked for in the whole text, since base_url can hold the query's start. */
+function urlLoginNames(adapter: Dict): string[] {
+  const invocation = mapping(get(adapter, "invocation"));
+  const urls = [get(invocation, "base_url"), get(invocation, "endpoint"), get(mapping(get(invocation, "health_check")), "path"),
+    get(mapping(get(adapter, "traces")), "location")].filter((url) => isStr(url));
+  return adapterEnvNames(urls.flatMap((url) => [USERINFO_RE.search(url)?.group(1) ?? "", ...re.split("[?&;#/]", url).map((piece) => {
+    const [name, value] = split(piece as string, "=", 1);
+    return value !== undefined && secretParameter(unquote(name as string)) ? value : "";
+  })]));
+}
+
 /** probe_redactions: (value, NAME) pairs to scrub from everything the probe prints. */
 export function probeRedactions(adapter: Dict): [string, string][] {
   const pairs = new PyDict<string>();
-  const authNames = new Set(headerEnvNames(adapter, false));
+  const authNames = new Set([...headerEnvNames(adapter, false), ...urlLoginNames(adapter)]);
   for (const name of sortedStrs(new Set([...adapterEnvNames(withoutWords(adapter)), ...authNames]))) {
     const value = process.env[name];
     if (value && (authNames.has(name) || cpLen(value) >= PROBE_SCRUB_MIN_LEN)) {
