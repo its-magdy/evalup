@@ -1,3 +1,5 @@
+> **History, not rules: a proposal that was not built.** Moved out of `evalup/docs/` on 2027-01-02 (#324); runs are serial, as [runner-contract.md](../evalup/docs/runner-contract.md) §7 says. Bare paths are relative to `evalup/`.
+
 # Concurrent case execution — design
 
 **Status:** spec only, written 2026-11-21 for issue #30. Nothing is built.
