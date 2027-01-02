@@ -1,13 +1,14 @@
 // A short login value in what evalup records and prints: masked where it stands as the login, and no other text, host or
 // key changed (scripts/_redact.ts).
 import { describe, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { type PyDict, dumps, loads } from "../scripts/_pyjson.ts";
 import { maskShort, maskUrl } from "../scripts/_redact.ts";
 import { assertEqual, assertIn, assertNotIn, subTests } from "./support/assert.ts";
 import { getIn, setIn } from "./fixtures/lane1-util.ts";
+import { scenario as simScenario } from "./fixtures/lane4-converse.ts";
 import { cli, run } from "./support/proc.ts";
 import { RUN_ID, makeAdapter, makePlan, pd, runnerFixture } from "./support/runner.ts";
 
@@ -84,6 +85,31 @@ describe("a short login value", () => {
         assertEqual([value, getIn(response, "redirects", 0, "url")], [value, want]);
       }
     });
+  });
+
+  test("a login that reads like one of evalup's words is masked wherever it is sent, also when it fills a word setting too", async () => {
+    const base = fx.app.baseUrl;
+    await subTests(([name]) => name, [["the URL alone", { auth: { type: "none" } }], ["the URL and the login's type", { auth: { type: "${LOGIN}", token_env: "TOKEN" } }]] as [string, Record<string, unknown>][],
+      async ([name, login]) => {
+        const dir = join(fx.tmp, name.replaceAll(/\W/g, "-"));
+        mkdirSync(dir);
+        const adapter = makeAdapter(base, { schema_version: 1, invocation: { ...login, endpoint: "POST /go/u/${LOGIN}", conversation: { style: "client-id" } } });
+        const [path, scenario] = [join(dir, "adapter.json"), join(dir, "s-order-01.yaml")];
+        writeFileSync(path, dumps(adapter));
+        writeFileSync(scenario, dumps(simScenario()));
+        const plan = makePlan(fx.state, base);
+        plan.set("adapter", adapter);
+        const env = { LOGIN: "bearer", TOKEN: "tok-s3cret" };
+        const calls = fx.app.calls.length;
+        const [, , ran] = await fx.invoke(plan, { env, out: join(dir, RUN_ID) });
+        const probed = await run([...cli("run_cases"), "--probe", "--adapter", path, "--message", "hi"], { env });
+        const talked = await run([...cli("converse"), "start", "--adapter", path, "--scenario", scenario, "--session", join(dir, "session")], { env });
+        assertEqual(fx.app.calls.slice(calls).filter((call) => call.path === "/go/u/bearer").length, 3);
+        const files = readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => readFileSync(join(entry.parentPath, entry.name), "utf8"));
+        const all = [...files, ...[ran, probed, talked].map((r) => r.stdout + r.stderr)];
+        assertEqual(all.filter((text) => text.includes("/u/bearer")), []);
+        assertEqual(all.filter((text) => text.includes(`"url": "${base}/u/\${LOGIN}"`)).length, 3);
+      });
   });
 
   test("a health check's redirect message does not show it", async () => {

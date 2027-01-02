@@ -33,7 +33,7 @@ import {
 import { constants as osConstants } from "node:os";
 import { isatty } from "node:tty";
 
-import { AUTH_TYPES, REQUEST_PLACEHOLDERS, adapterProblems, isSerial, placeholderProblem } from "./_adapter.ts";
+import { REQUEST_PLACEHOLDERS, adapterProblems, isSerial, placeholderProblem } from "./_adapter.ts";
 import { ArgumentParser } from "./_argparse.ts";
 import {
   isMain,
@@ -7017,16 +7017,23 @@ export function probeAuthNames(adapter: unknown, either = false): PyDict<string>
   return names;
 }
 
-/** What a setting of evalup's own can say. A variable that holds one is no login, and evalup's own text uses the words. */
-const OWN_WORDS: readonly string[] = ["http", "exec", "json", "sse", ...AUTH_TYPES, ...KNOWN_TRACE_SOURCES, "gen_ai", "traceparent-echo"];
+/** The settings evalup reads as a word of its own and sends nowhere. */
+const WORD_SETTINGS: readonly string[] = ["invocation.mode", "invocation.auth.type", "invocation.response_format", "invocation.sse.protocol",
+  "invocation.conversation.style", "invocation.conversation.memory", "traces.source", "traces.convention"];
+
+/** `node` without them, so a variable that fills nothing else is no login. */
+function withoutWords(node: JsonValue, path = ""): JsonValue {
+  return !isDict(node) ? node : new PyDict<JsonValue>(items(node).filter(([key]) => !WORD_SETTINGS.includes(path + key))
+    .map(([key, value]) => [key, withoutWords(value, `${path}${key}.`)]));
+}
 
 /** probe_redactions: (value, NAME) pairs to scrub from everything the probe prints. */
 export function probeRedactions(adapter: Dict): [string, string][] {
   const pairs = new PyDict<string>();
   const authNames = new Set(headerEnvNames(adapter, false));
-  for (const name of sortedStrs(new Set([...adapterEnvNames(adapter), ...authNames]))) {
+  for (const name of sortedStrs(new Set([...adapterEnvNames(withoutWords(adapter)), ...authNames]))) {
     const value = process.env[name];
-    if (value && (authNames.has(name) || (cpLen(value) >= PROBE_SCRUB_MIN_LEN && !OWN_WORDS.includes(lower(value))))) {
+    if (value && (authNames.has(name) || cpLen(value) >= PROBE_SCRUB_MIN_LEN)) {
       for (const form of [...secretForms(value), quote(value, "")]) if (!pairs.has(form)) pairs.set(form, name);
     }
   }
@@ -7049,7 +7056,7 @@ export function unquotedToo(redactions: readonly [string, string][]): [string, s
 /** header_env_names: the env vars whose value goes into a header or, with url, the URL. */
 export function headerEnvNames(adapter: unknown, url = true): string[] {
   const invocation = mapping(get(mapping(adapter), "invocation"));
-  const names = new Set<string>(values(probeAuthNames(adapter)).map(filledIn));
+  const names = new Set<string>(values(probeAuthNames(adapter)));
   const sent = [get(mapping(get(invocation, "auth")), "headers"), ...(url ? ["headers", "base_url", "endpoint"] : ["headers"]).map((key) => get(invocation, key))];
   for (const n of adapterEnvNames(new PyDict<JsonValue>([["x", sent]]))) names.add(n);
   return sortedStrs(names);
