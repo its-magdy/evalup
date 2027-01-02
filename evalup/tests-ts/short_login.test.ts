@@ -63,6 +63,7 @@ test("in the app's text two characters or more are masked wherever they occur, a
 
 describe("a short login value", () => {
   const fx = runnerFixture((path) => {
+    if (path.startsWith("/echo")) return [200, pd({ message: `You said ${decodeURIComponent(path.split("=").at(-1) as string)}, sent when it was open.` }), {}];
     if (path.startsWith("/back")) { // the last parameter's value, or the path's own piece, in the redirect's path
       const [at, query = ""] = path.split("?") as [string, string?];
       const said = at.split("/")[2] ?? query.split("=").at(-1);
@@ -131,6 +132,17 @@ describe("a short login value", () => {
     ] as [string, string, string, string][], async ([name, endpoint, value, want]) => {
       const { texts } = await observe(name, { endpoint: `POST ${endpoint}` }, { LOGIN: value, PARAM: "token", PREFIX: "tenant=demo&token=" });
       assertEqual(texts.filter((text) => text.includes(`"url": "${fx.app.baseUrl}${want}"`)).length, 3, name);
+    });
+  });
+
+  test("a login the app reads from a URL and says back decoded is masked, and an ordinary short text is not", async () => {
+    await subTests(([name]) => name, [["long", "token", "ab%26cd", "${LOGIN}"], ["three characters", "token", "A%377", "${LOGIN}"], ["with a quote", "token", "a%22b%5Cc", "${LOGIN}"],
+      ["long, no login's name", "q", "ab%26cd", "${LOGIN}"], ["decoded to two characters, no login's name", "lang", "%65%6E", "en"]] as const, async ([, parameter, value, want]) => {
+      const path = join(fx.tmp, "adapter.json");
+      writeFileSync(path, dumps(makeAdapter(fx.app.baseUrl, { schema_version: 1, invocation: { auth: { type: "none" }, endpoint: `POST /echo?${parameter}=\${LOGIN}` } })));
+      const r = await run([...cli("run_cases"), "--probe", "--adapter", path, "--message", "hi"], { env: { LOGIN: value } });
+      const said = `You said ${want}, sent when it was open.`;
+      assertEqual([getIn(loads(r.stdout), "response", "answer"), getIn(loads(r.stdout), "response", "body_preview")], [said, dumps(pd({ message: said }))]);
     });
   });
 

@@ -2690,8 +2690,7 @@ export class Runner {
     const written = this.written("invocation", "base_url");
     // A row's URL is read unquoted, so base_url and the values are too: one may be percent-encoded.
     const base = unquote(rstrip(pyStr(aget(orDict(get(this.adapter, "invocation")), "base_url")), "/"));
-    const secrets = unquotedToo(probeRedactions(sub(this.plan, "adapter") as Dict));
-    const [long, short] = byLength(secrets);
+    const [long, short] = byLength(probeRedactions(sub(this.plan, "adapter") as Dict));
     return redirects.map((r) => {
       const row = new PyDict<unknown>((r as unknown as Obj).entries());
       if (pyEq(row.get("method"), this.method)) row.set("method", this.recordMethod);
@@ -7066,23 +7065,14 @@ export function probeRedactions(adapter: Dict): [string, string][] {
   for (const name of sortedStrs(new Set([...adapterEnvNames(withoutWords(adapter)), ...authNames]))) {
     const value = process.env[name];
     if (value && (authNames.has(name) || cpLen(value) >= PROBE_SCRUB_MIN_LEN)) {
-      for (const form of [...secretForms(value), quote(value, "")]) if (!pairs.has(form)) pairs.set(form, name);
+      const plain = unquote(value); // as the app reads it from a URL; ordinary text of a few characters is left alone
+      const decoded = authNames.has(name) || cpLen(plain) >= PROBE_SCRUB_MIN_LEN ? secretForms(plain) : [];
+      for (const form of [...secretForms(value), quote(value, ""), ...decoded]) if (!pairs.has(form)) pairs.set(form, name);
     }
   }
   const out = items(pairs).map((item, i) => [item, i] as const);
   out.sort((a, b) => cpLen(b[0][0]) - cpLen(a[0][0]) || a[1] - b[1]);
   return out.map(([item]) => item);
-}
-
-/** `redactions`, and each value as it reads once a URL holding it is unquoted, where that is another text. Longest
- * first, as probe_redactions has them. */
-export function unquotedToo(redactions: readonly [string, string][]): [string, string][] {
-  const out = [...redactions];
-  for (const [value, name] of redactions) {
-    const plain = unquote(value);
-    if (!out.some(([known]) => known === plain)) out.push([plain, name]);
-  }
-  return out.map((pair, i) => [pair, i] as const).sort((a, b) => cpLen(b[0][0]) - cpLen(a[0][0]) || a[1] - b[1]).map(([pair]) => pair);
 }
 
 /** header_env_names: the env vars whose value goes into a header or, with url, the URL. */
