@@ -802,7 +802,7 @@ says when a release bumps it.
   at one `dataset_version`, unless only more strictly: it names it. Answers are
   shown only when both runs declare `data.may_contain_pii: false`. A holdout
   run is refused, and a case that a run beside the two records as sealed is
-  counted, never named. A run that lists a case twice is refused. It writes
+  counted, never named, in an error too. A run that lists a case twice is refused. It writes
   nothing and exits 0 whatever it finds, 2 when the runs cannot be compared. No
   scoring change.
 - **`evalup --help` says what each command does** (#317), one line each, the

@@ -208,7 +208,7 @@ test("over generated pairs the first line agrees with the lists, with gate --bas
     throw new Error(message);
   };
   const number = (text: string, pattern: RegExp): number => [...text.matchAll(pattern)].reduce((sum, m) => sum + Number(m[1]), 0);
-  const seen: Record<string, number> = { closed: 0, open: 0, refused: 0, better: 0, worse: 0, no_change: 0, cannot_conclude: 0, undone: 0, rescored: 0, flaky: 0, alongside: 0 };
+  const seen: Record<string, number> = { closed: 0, open: 0, refused: 0, better: 0, worse: 0, no_change: 0, cannot_conclude: 0, undone: 0, rescored: 0, flaky: 0, alongside: 0, unequal: 0, unequal_flaky: 0, undone_worse: 0 };
   const hit = (what: string): void => {
     seen[what] = (seen[what] ?? 0) + 1;
   };
@@ -246,6 +246,8 @@ test("over generated pairs the first line agrees with the lists, with gate --bas
     if (text.includes("undoes it")) hit("undone");
     if (g.rescored.length > 0) hit("rescored");
     if (g.flaky.length > 0) hit("flaky");
+    if (/that (?:passed now had no result before|failed before and passed now)/.test(text)) hit("undone_worse");
+    if (x.k !== y.k) hit(g.flaky.length > 0 ? "unequal_flaky" : "unequal");
     const problems: string[] = [];
     const check = (ok: boolean, what: string): void => {
       if (!ok) problems.push(what);
@@ -261,16 +263,28 @@ test("over generated pairs the first line agrees with the lists, with gate --bas
     const steadyOnly = g.unchanged.length > 0 && g.unchanged.length + alongside === list.length - canaries;
     if (verdict === "no_change") check(steadyOnly, "no change over a case that is not unchanged");
     if (verdict === "no_change" && alongside > 0) hit("alongside");
-    const listed = text.includes("more tries find more failures");
-    if (!listed && steadyOnly) check(verdict === "no_change", "nothing got worse or better, and the line does not say no change");
+    const unequal = text.includes("more tries find more failures");
+    check(unequal === (x.k !== y.k), "the tries differ, and the line does not say so");
+    if (!unequal && steadyOnly) check(verdict === "no_change", "nothing got worse or better, and the line does not say no change");
     const alone = number(text, /(\d+) (?:more )?cases? fails? now/g) + number(text, /(\d+) that passed before and failed now/g);
     const lost = number(text, /(\d+) (?:more )?that passed before got no result now/g);
-    const rest = number(text, /(\d+) cases? (?:is|are) not compared/g) + number(text, /(\d+) new cases? pass/g) +
+    const back_ = number(text, /(\d+) that passed now had no result before/g) + number(text, /(\d+) that failed before and passed now/g);
+    const rest = back_ + number(text, /(\d+) cases? (?:is|are) not compared/g) + number(text, /(\d+) new cases? pass/g) +
       number(text, /(\d+) cases? that passed before (?:is|are) not in this run/g);
     check(alone + lost + rest === g.lost.length + g.gained.length + g.neither.length + g.notCompared.length + g.added.length + g.gone.length, "a case left out is not said, or twice");
-    check(listed || number(text, /(\d+) still fails?\b/g) === g.flaky.length, "a case whose tries moved is not said");
-    const strict = [...g.broken, ...g.fixed, ...g.flaky, ...g.rescored].filter((f) => f.strict.length > 0).length;
-    check(number(text, /(\d+) (?:more )?(?:is|are) scored another way now/g) + number(text, /(\d+) broken cases? (?:is|are) scored more strictly now/g) === strict, "stricter scoring is not said");
+    const still_ = number(text, /(\d+) still fails?\b/g);
+    check(still_ === g.flaky.length, "a case whose tries moved is not said");
+    const strictly = (groups_: (typeof g.broken)[]): number => groups_.flat().filter((f) => f.strict.length > 0).length;
+    const rescored = number(text, /(\d+) (?:more )?(?:is|are) scored another way now/g);
+    check(rescored === strictly([g.rescored]), "stricter scoring is not said");
+    check(number(text, /(\d+) of the cases that moved (?:is|are) scored another way now/g) + number(text, /(\d+) broken cases? (?:is|are) scored more strictly now/g) ===
+      strictly([g.broken, g.fixed, g.flaky]), "stricter scoring of a case that moved is not said, or twice");
+    // Every case that is not unchanged once, whatever the sentences are.
+    const [up, down] = [/(\d+) fixed(?: and|,) \d+ broken/g, /\d+ fixed(?: and|,) (\d+) broken/g];
+    const moves = number(text, up) + number(text, down) + number(text, /(\d+) cases? went from fail to pass/g) + number(text, /(\d+) from pass to fail/g) +
+      number(text, /(\d+) (?:more )?(?:is|are) broken:/g) + number(text, /(\d+) (?:more )?(?:is|are) fixed in part:/g);
+    check(moves === g.broken.length + g.fixed.length, "a fixed or broken case is not said, or twice");
+    check(moves + still_ + rescored + alone + lost + rest === list.length - canaries - g.unchanged.length, "the line's counts do not add up to the cases");
 
     // gate --baseline: whatever closes it is counted.
     const found = facts.get("baseline") as Dict;
@@ -300,6 +314,7 @@ test("over generated pairs the first line agrees with the lists, with gate --bas
   }
   expect(wrong).toEqual([]);
   // The generator reaches every answer, often.
-  const least = { closed: 300, open: 200, refused: 1, better: 50, worse: 30, no_change: 15, cannot_conclude: 300, undone: 15, rescored: 50, flaky: 50, alongside: 5 };
+  const least = { closed: 300, open: 200, refused: 1, better: 50, worse: 30, no_change: 15, cannot_conclude: 300, undone: 15, rescored: 50, flaky: 50, alongside: 5,
+    unequal: 50, unequal_flaky: 5, undone_worse: 5 };
   expect(Object.entries(least).filter(([key, n]) => (seen[key] as number) < n).map(([key]) => [key, seen])).toEqual([]);
 }, 60_000);

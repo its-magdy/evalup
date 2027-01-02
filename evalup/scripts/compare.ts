@@ -12,12 +12,13 @@
 // only when every case in both runs is in `unchanged` and every other one passes in the run that has it.
 //
 // A case sealed in the holdout since either run is counted and never named: not in the text, the JSON, an error, a path
-// or an answer. What is sealed is read from the manifests of every run beside the two, so for a run moved away from the
-// others there is nothing to read.
-import { readFileSync, readdirSync } from "node:fs";
+// or an answer. What is sealed is read once, before anything is said, from the manifests of every run beside the two
+// (sealedBeside), and every message goes out through `speaker`; for a run moved away from the others there is nothing to
+// read.
+import { readFileSync, readdirSync, readlinkSync, statSync } from "node:fs";
 
-import { ArgumentParser } from "./_argparse.ts";
-import { RUN_ID_RE, addVersionFlag, die, isMain, loadJson, loadText, osPath, printStdout, runManifest, unsafeCaseId } from "./_common.ts";
+import { type ArgparseExit, ArgumentParser } from "./_argparse.ts";
+import { RUN_ID_RE, addVersionFlag, die, isMain, loadJson, loadText, osPath, printStdout, readManifest, runManifest, unsafeCaseId } from "./_common.ts";
 import { type JsonValue, PyDict, compareCodePoints, dumps, get, isBool, isDict, isInt, loads, pyEq, truthy } from "./_pyjson.ts";
 import { float, fmt, roundF } from "./_pynum.ts";
 import { cpSlice, pyRepr, pyStr, sortedStrs } from "./_pystr.ts";
@@ -87,26 +88,39 @@ interface Answer {
 
 // -- the two runs ---------------------------------------------------------------------------------------------------
 
-/** exit 2 in gate's words, without its flag's name, and never with the id of a case sealed since. */
-function refuser(known: () => ReadonlySet<string>): (message: string) => never {
-  return (message) => {
+/** exit 2. `plain` is the message with nothing in it but the argument's name: what is said when the rest must not be. */
+type Refuse = (message: string, plain?: string) => never;
+
+interface Speaker {
+  known: ReadonlySet<string>;
+  /** `text`, or `plain` where it names a sealed case, or may: what is sealed beside a path that was typed is not known. */
+  show: (text: string, plain: string) => string;
+  refuse: Refuse;
+}
+
+/** The one way out for a message. Only the comparison itself, which `known` has been kept out of, is printed past it. */
+function speaker(typed: string[]): Speaker {
+  const { known, unread } = sealedBeside(typed);
+  const show = (text: string, plain: string): string => {
+    if (namesSealed(text, known)) return `${plain}, and the reason names a case sealed in the holdout since, so it is not shown here`;
+    return unread && text !== plain ? `${plain}; which cases are sealed in the holdout cannot be read beside both runs, so no more is shown here` : text;
+  };
+  return { known, show, refuse: (message, plain = "bad input: the two runs cannot be compared") => {
+    // gate's words, without its flag's name.
     const text = message.replace("is the run being gated, or was passed twice", "is the run asked about: pass two different runs")
       .replaceAll("--baseline ", "").replaceAll("run being gated", "run asked about");
-    if (namesSealed(text, known())) {
-      die("bad input: the two runs cannot be compared, and the reason names a case sealed in the holdout since, so it is " +
-        "not shown here");
-    }
-    return die(text);
-  };
+    return die(show(text, plain));
+  } };
 }
 
 /** The run asked about, or exit 2. Checked as gate checks a baseline: a run that did not finish clean is not quotable. */
-function readRun(path: string, refuse: (message: string) => never): { results: Dict; id: string } {
-  if (!osPath.isdir(path)) refuse(`bad input: ${path}: not a run directory (a run is reports/<run-id>)`);
+function readRun(path: string, refuse: Refuse): { results: Dict; id: string } {
+  const notRun = "not a run directory (a run is reports/<run-id>)";
+  if (!osPath.isdir(path)) refuse(`bad input: ${path}: ${notRun}`, `bad input: RUN: ${notRun}`);
   const resultsPath = osPath.join(path, "results.json");
   if (!osPath.isfile(resultsPath)) {
-    refuse(`bad input: ${path}: holds no results.json, so it is not a run directory (reports/<run-id>), or its run never ` +
-      "started");
+    const none = "holds no results.json, so it is not a run directory (reports/<run-id>), or its run never started";
+    refuse(`bad input: ${path}: ${none}`, `bad input: RUN: ${none}`);
   }
   const results = readObject(resultsPath, refuse);
   const id = get(results, "run_id");
@@ -118,7 +132,8 @@ function readRun(path: string, refuse: (message: string) => never): { results: D
   const exit = get(results, "exit_code");
   if (status !== "ok" || !(exit === null || pyEq(exit, 0))) {
     refuse(`bad input: ${pyRepr(id)}: status ${pyRepr(status)}, exit code ${pyRepr(exit)} -- a run that did not finish clean ` +
-      "is not quotable, so it is not compared (`evalup wait-run` says whether one still going or cut off can be resumed)");
+      "is not quotable, so it is not compared (`evalup wait-run` says whether one still going or cut off can be resumed)",
+      `bad input: ${pyRepr(id)}: did not finish clean, so it is not compared`);
   }
   if (sealed(results)) {
     refuse(`bad input: ${pyRepr(id)} holds sealed holdout cases, which have no per-case row to compare: \`evalup stats\` (the ` +
@@ -137,8 +152,9 @@ export function side(dir: string, results: Dict, id: string): Side {
 
 /** What --verify lets by, or says nothing readable about (#317): a case listed twice, whose rows may disagree, a case file
  * that parses and is no object, and repeats in a run that does not say how many it made (--verify takes that for one). */
-function checkCases(dir: string, results: Dict, known: ReadonlySet<string>, refuse: (message: string) => never): void {
-  const manifest = runManifest(dir) ?? new PyDict<JsonValue>();
+function checkCases(name: string, dir: string, results: Dict, known: ReadonlySet<string>, refuse: Refuse): void {
+  const [manifest, problem] = readManifest(dir);
+  if (manifest === null) refuse(`bad input: ${dir} ${problem}`, `bad input: ${name} has no manifest.yaml that can be read`);
   const listed = get(manifest, "cases");
   for (const [file, ids] of [["results.json", namedRows(results).map((row) => get(row, "case_id"))],
     ["manifest.yaml", (Array.isArray(listed) ? listed : []).map((c) => (isDict(c) ? get(c, "id") : null))]] as const) {
@@ -167,49 +183,94 @@ function checkCases(dir: string, results: Dict, known: ReadonlySet<string>, refu
   }
 }
 
-/** The hashes of the cases sealed since, from the manifest of every run beside the one at `path`, a path as it was typed:
- * nothing need be there, and it may lead into a run, or stop beside `reports/`. Every one that can be read counts, whatever its name or age: the
- * newest entry may be a run cut off before it wrote one, or no run. `read`: the directories looked through already. */
-function sealedBeside(path: string, read: Set<string>): Set<string> {
+const pointerBeside = (runDir: string): string => osPath.join(osPath.dirname(osPath.abspath(runDir)), "baseline.json");
+
+/** Every path `typed` stands for, nothing of which need exist: itself, each link on the way to what it is, and the same of
+ * the run it points at when it is a baseline.json, beside each of them (resolveBaseline takes the one beside the path typed). */
+function placesOf(typed: string): string[] {
   const out = new Set<string>();
-  const full = osPath.abspath(path);
-  for (const start of [full, osPath.realpath(full)]) {
-    const parents = [osPath.dirname(start), osPath.join(osPath.dirname(start), "reports")];
-    for (let at = start; osPath.dirname(at) !== at; at = osPath.dirname(at)) {
-      if (osPath.isfile(osPath.join(at, "manifest.yaml"))) parents.push(osPath.dirname(at));
-    }
-    for (const parent of parents) {
-      if (read.has(parent)) continue;
-      read.add(parent);
-      let names: string[] = [];
+  const follow = (path: string): void => {
+    for (let at = osPath.abspath(path); !out.has(at);) {
+      out.add(at);
       try {
-        names = readdirSync(parent);
+        at = osPath.abspath(osPath.join(osPath.realpath(osPath.dirname(at)), readlinkSync(at)));
       } catch {
-        // nothing to read there
-      }
-      for (const name of names) {
-        const dir = osPath.join(parent, name);
-        if (!osPath.isfile(osPath.join(dir, "manifest.yaml"))) continue;
-        for (const hash of sealedHashes(runManifest(dir))) out.add(hash);
+        break; // no link
       }
     }
+    out.add(osPath.realpath(path));
+  };
+  follow(typed);
+  try {
+    const id = get(loads(readFileSync(typed, "utf8")) as Dict, "run_id");
+    if (typeof id === "string" && RUN_ID_RE.fullmatch(id)) for (const at of [...out]) follow(osPath.join(osPath.dirname(at), id));
+  } catch {
+    // no pointer
   }
-  return out;
+  return [...out];
+}
+
+/** The hashes of the cases sealed since, from the manifest of every run beside each path typed, which may also lead into a
+ * run, or stop beside `reports/`. Every one that can be read counts, whatever its name or age: the newest entry may be a
+ * run cut off before it wrote one, or no run. `unread`: there is none beside one of the paths, or one cannot be read. */
+function sealedBeside(typed: string[]): { known: Set<string>; unread: boolean } {
+  const known = new Set<string>();
+  let unread = false;
+  const missing = (e: unknown): boolean => ["ENOENT", "ENOTDIR"].includes((e as { code?: string }).code ?? "");
+  /** How many manifests were read in `parent`. */
+  const look = (parent: string): number => {
+    let found = 0;
+    let names: string[] = [];
+    try {
+      names = readdirSync(parent);
+    } catch (e) {
+      if (!missing(e)) unread = true;
+    }
+    for (const name of names) {
+      const dir = osPath.join(parent, name);
+      try {
+        statSync(osPath.join(dir, "manifest.yaml"));
+      } catch (e) {
+        if (!missing(e)) unread = true;
+        continue;
+      }
+      const manifest = runManifest(dir);
+      if (manifest === null) unread = true;
+      else found += 1;
+      for (const hash of sealedHashes(manifest)) known.add(hash);
+    }
+    return found;
+  };
+  const read = new Map<string, number>();
+  for (const path of typed) {
+    const parents = placesOf(path).flatMap((start) => {
+      const out = [osPath.dirname(start), osPath.join(osPath.dirname(start), "reports")];
+      for (let at = start; osPath.dirname(at) !== at; at = osPath.dirname(at)) {
+        if (osPath.isfile(osPath.join(at, "manifest.yaml"))) out.push(osPath.dirname(at));
+      }
+      return out;
+    });
+    for (const parent of parents) if (!read.has(parent)) read.set(parent, look(parent));
+    if (!parents.some((parent) => (read.get(parent) as number) > 0)) unread = true;
+  }
+  return { known, unread };
 }
 
 /** A JSON object, or exit 2. gate's loaders say the same without `bad input:`, so what they read is read here first. */
-function readObject(path: string, refuse: (message: string) => never): Dict {
+function readObject(path: string, refuse: Refuse): Dict {
   const doc = loadJson(path, refuse);
   if (!isDict(doc)) refuse(`bad input: ${path}: not a JSON object`);
   return doc;
 }
 
 /** The run before when none is named: the pinned one beside RUN. */
-function pinned(runDir: string, id: string, refuse: (message: string) => never): string {
-  const reports = osPath.dirname(osPath.abspath(runDir));
-  const pointer = osPath.join(reports, "baseline.json");
+function pinned(runDir: string, id: string, refuse: Refuse): string {
+  const pointer = pointerBeside(runDir);
   const pass = "pass the run from before your edit: evalup compare RUN BEFORE";
-  if (!osPath.isfile(pointer)) refuse(`bad input: no run to compare ${id} with: ${reports} has no baseline.json (no run is pinned). So ${pass}`);
+  if (!osPath.isfile(pointer)) {
+    const none = (where: string): string => `bad input: no run to compare ${id} with: ${where} has no baseline.json (no run is pinned). So ${pass}`;
+    refuse(none(osPath.dirname(pointer)), none("the directory of RUN"));
+  }
   if (pyEq(get(readObject(pointer, refuse), "run_id"), id)) {
     refuse(`bad input: no run to compare ${id} with: it is the pinned baseline itself. So ${pass}`);
   }
@@ -309,8 +370,6 @@ interface Groups {
   gone: Found[];
   canaries: [id: string, verdicts: [JsonValue, JsonValue]][];
   sealed: number;
-  /** Cases that passed every try with a result before and have no result now, edited ones too. */
-  lostPasses: number;
   /** The runs have one dataset_version: there stats, which cannot tell, counts an edited case like any other. */
   oneVersion: boolean;
   /** This run has gating cases, and none of them was compared. */
@@ -320,15 +379,15 @@ interface Groups {
 }
 
 export function compareCases(before: Side, after: Side, baseline: ReturnType<typeof loadBaselines>, show: boolean,
-  known: ReadonlySet<string>): Groups {
+  known: ReadonlySet<string>, refuse: Refuse = die): Groups {
   const out: Groups = { broken: [], fixed: [], flaky: [], unchanged: [], lost: [], gained: [], neither: [],
-    rescored: [], notCompared: [], added: [], gone: [], canaries: [], sealed: 0, lostPasses: 0, noGating: false, unsure: 0,
+    rescored: [], notCompared: [], added: [], gone: [], canaries: [], sealed: 0, noGating: false, unsure: 0,
     oneVersion: (baseline.cases[0]?.apart ?? null) === null };
   const isSealed = (id: string): boolean => known.has(sealedIdHash(id));
   // As the run asked about has it: a canary that is an ordinary case now gates there.
   const canary = (id: string): boolean =>
     truthy(get(caseVerdict((after.rows.has(id) ? after : before).dir, id) ?? new PyDict<JsonValue>(), "canary"));
-  const trialsOf = (run: Side, row: Dict | undefined): Trial[] => (row === undefined ? [] : caseTrials(caseRepeats(run.dir, row)));
+  const trialsOf = (run: Side, row: Dict | undefined): Trial[] => (row === undefined ? [] : caseTrials(caseRepeats(run.dir, row, null, refuse)));
   const apart = baseline.cases[0]?.apart ?? null;
   // At one dataset_version gate compares an edited case and says so; here it is another question, as across two. A run
   // made before evalup recorded how a reply was read says nothing of that setting.
@@ -365,7 +424,6 @@ export function compareCases(before: Side, after: Side, baseline: ReturnType<typ
     // No verdict now, where there was one or some tries had one. Not one that had none before for the same reason, and has
     // tries with a result now too.
     const lost = !scored(verdicts[1]) && (scored(verdicts[0]) || (found.before.n > 0 && (found.after.n === 0 || !pyEq(...verdicts))));
-    if (lost && found.before.passed === found.before.n) out.lostPasses += 1;
     const layers = [...layersOfRow(now), ...layersOfRow(was)];
     const why = whyApart(id, layers);
     if (why !== null) {
@@ -464,68 +522,76 @@ function failingAlone(g: Groups): { fresh: number; changed: number } {
     changed: g.notCompared.filter(([, verdicts]) => verdicts[1] === FAIL).length };
 }
 
-/** How many of what `besides` counts the sentence has said already. */
-interface Said {
-  /** The lists are not said at all: "N fixed, M broken" stands for them. */
-  lists?: boolean;
-  lost?: number;
-  changed?: number;
-  strict?: number;
+/** The cases that passed every try with a result before and have no result now, edited ones too. */
+function lostPasses(g: Groups): string[] {
+  return [...g.lost.filter(({ before: x }) => x.passed === x.n).map(({ id }) => id),
+    ...g.notCompared.filter(([, , , lostPass]) => lostPass).map(([id]) => id)];
 }
 
-/** What the flips between pass and fail leave out, a sentence each: the first line is all some readers read. `loud` may
- * be a break, and holds all that `gate --baseline` closes on beside a flip. The two together name every case that is not
- * in `unchanged`. */
-function besides(g: Groups, said: Said = {}): { loud: string[]; quiet: string[] } {
+/** What the sentence before leaves out, a sentence each: the first line is all some readers read. `loud` may be a break,
+ * and holds all that `gate --baseline` closes on beside a flip. The two together name every case that is not in
+ * `unchanged`, and each once: `said` holds those counted already, and every sentence takes its cases out of the rest.
+ * Scoring that got stricter is said of cases counted elsewhere too, as "of the cases that moved"; `strictSaid`: of which
+ * it was said. */
+function besides(g: Groups, said: Iterable<string> = [], strictSaid: Found[] = []): { loud: string[]; quiet: string[] } {
   const loud: string[] = [];
   const quiet: string[] = [];
+  const counted = new Set(said);
+  /** The cases of `list` not counted yet, now counted; and "more " when some were. */
+  const take = <T extends Found | Groups["notCompared"][number] | string>(list: T[]): [T[], string] => {
+    const idOf = (x: T): string => (typeof x === "string" ? x : Array.isArray(x) ? x[0] : x.id);
+    const left = list.filter((x) => !counted.has(idOf(x)));
+    for (const x of left) counted.add(idOf(x));
+    return [left, left.length < list.length ? "more " : ""];
+  };
   const say = (to: string[], n: number, one: string, many: string): void => {
     if (n > 0) to.push(`${n} ${n === 1 ? one : many}.`);
   };
-  const more = (some: boolean | number | undefined): string => (some ? "more " : "");
   const whys = (list: Groups["notCompared"]): string => {
     const all = [...new Set(list.map(([, , why]) => why))];
     return all.length === 0 ? "" : ` (${capped(all, 3).join("; ")})`;
   };
-  if (!said.lists) {
-    const broken = g.broken.filter((f) => !flip(f));
-    const again = broken.filter(({ newChecks }) => newChecks.length > 0).length;
-    const b = more(g.broken.some(flip));
-    say(loud, again, `${b}is broken: it failed before too, and now fails a check it did not fail before`,
-      `${b}are broken: they failed before too, and now fail a check they did not fail before`);
-    say(loud, broken.length - again, `${b}is broken: fewer of its tries pass than before`,
-      `${b}are broken: fewer of their tries pass than before`);
-    const f = more(g.fixed.some(flip));
-    say(quiet, g.fixed.filter((x) => !flip(x)).length, `${f}is fixed in part: more of its tries pass than before, not all`,
-      `${f}are fixed in part: more of their tries pass than before, not all`);
-    const share = ({ before: x, after: y }: Found): number => y.passed * x.n - x.passed * y.n;
-    const [up, down] = [g.flaky.filter((x) => share(x) > 0), g.flaky.filter((x) => share(x) < 0)];
-    const shifted = [...up, ...down];
-    say(quiet, shifted.length, `still fails and passes ${up.length > 0 ? "more" : "fewer"} of its tries ` +
-      `(${shifted[0] === undefined ? "" : moved(shifted[0])}), which can be chance`,
-      `still fail and pass another share of their tries (${up.length} more, ${down.length} fewer), which can be chance`);
-    say(quiet, g.flaky.length - shifted.length, "still fails, but not on the same checks or tries",
-      "still fail, but not on the same checks or tries");
-  }
-  const strict = [...g.broken, ...g.fixed, ...g.flaky, ...g.rescored].filter((x) => x.strict.length > 0);
-  say(quiet, strict.length - (said.strict ?? 0), `${more(said.strict)}is scored another way now, more strictly (${settingsOf(strict)})`,
-    `${more(said.strict)}are scored another way now, more strictly (${settingsOf(strict)})`);
-  const { fresh, changed } = failingAlone(g);
-  say(loud, fresh, "case fails now and has no earlier result to compare", "cases fail now and have no earlier result to compare");
-  const failing = g.notCompared.filter(([, verdicts]) => verdicts[1] === FAIL);
-  const c = more(said.changed);
-  say(loud, changed - (said.changed ?? 0), `${c}case fails now and is not the same question as before${whys(failing)}`,
-    `${c}cases fail now and are not the same question as before${whys(failing)}`);
-  const l = more(said.lost);
-  say(loud, g.lostPasses - (said.lost ?? 0), `${l}that passed before got no result now`, `${l}that passed before got no result now`);
+  const [broken, b] = take(g.broken);
+  const again = broken.filter(({ newChecks }) => newChecks.length > 0).length;
+  say(loud, again, `${b}is broken: it failed before too, and now fails a check it did not fail before`,
+    `${b}are broken: they failed before too, and now fail a check they did not fail before`);
+  say(loud, broken.length - again, `${b}is broken: fewer of its tries pass than before`,
+    `${b}are broken: fewer of their tries pass than before`);
+  const [fixed, f] = take(g.fixed);
+  say(quiet, fixed.length, `${f}is fixed in part: more of its tries pass than before, not all`,
+    `${f}are fixed in part: more of their tries pass than before, not all`);
+  const [flaky] = take(g.flaky);
+  const share = ({ before: x, after: y }: Found): number => y.passed * x.n - x.passed * y.n;
+  const [up, down] = [flaky.filter((x) => share(x) > 0), flaky.filter((x) => share(x) < 0)];
+  const shifted = [...up, ...down];
+  say(quiet, shifted.length, `still fails and passes ${up.length > 0 ? "more" : "fewer"} of its tries ` +
+    `(${shifted[0] === undefined ? "" : moved(shifted[0])}), which can be chance`,
+    `still fail and pass another share of their tries (${up.length} more, ${down.length} fewer), which can be chance`);
+  say(quiet, flaky.length - shifted.length, "still fails, but not on the same checks or tries",
+    "still fail, but not on the same checks or tries");
+  const strict = [...g.broken, ...g.fixed, ...g.flaky].filter((x) => x.strict.length > 0 && !strictSaid.includes(x));
+  say(quiet, strict.length, `of the cases that moved is scored another way now, more strictly (${settingsOf(strict)})`,
+    `of the cases that moved are scored another way now, more strictly (${settingsOf(strict)})`);
+  const [rescored] = take(g.rescored);
+  const r = strict.length + strictSaid.length > 0 ? "more " : "";
+  say(quiet, rescored.length, `${r}is scored another way now, more strictly (${settingsOf(rescored)})`,
+    `${r}are scored another way now, more strictly (${settingsOf(rescored)})`);
+  const failsNow = ({ verdicts }: Found): boolean => verdicts[1] === FAIL;
+  const [alone] = take([...g.gained, ...g.added].filter(failsNow));
+  say(loud, alone.length, "case fails now and has no earlier result to compare", "cases fail now and have no earlier result to compare");
+  const [changed, c] = take(g.notCompared.filter(([, verdicts]) => verdicts[1] === FAIL));
+  say(loud, changed.length, `${c}case fails now and is not the same question as before${whys(changed)}`,
+    `${c}cases fail now and are not the same question as before${whys(changed)}`);
+  const [lost, l] = take(lostPasses(g));
+  say(loud, lost.length, `${l}that passed before got no result now`, `${l}that passed before got no result now`);
   say(loud, g.sealed, "case sealed in the holdout since is left out", "cases sealed in the holdout since are left out");
   if (g.noGating) loud.push("None of the cases compared is a gating case.");
   // The rest, none of them failing now or passing before without a result now.
-  const apart = g.notCompared.filter(([, verdicts, , lostPass]) => verdicts[1] !== FAIL && !lostPass);
-  const rest = ([[apart.length, `not the same question in both runs${whys(apart)}`],
-    [[...g.gained, ...g.added].length - fresh, "with no earlier result"],
-    [g.lost.filter(({ before: x }) => x.passed < x.n).length, "that failed before and got no result now"],
-    [g.neither.length, "with no result in either run"], [g.gone.length, "only in the run before"]] as const).filter(([n]) => n > 0);
+  const [apart] = take(g.notCompared);
+  const [came] = take([...g.gained, ...g.added]);
+  const rest = ([[apart.length, `not the same question in both runs${whys(apart)}`], [came.length, "with no earlier result"],
+    [take(g.lost)[0].length, "that failed before and got no result now"],
+    [take(g.neither)[0].length, "with no result in either run"], [take(g.gone)[0].length, "only in the run before"]] as const).filter(([n]) => n > 0);
   const left = rest.reduce((sum, [n]) => sum + n, 0);
   say(quiet, left, `case is not compared: ${rest[0]?.[1] ?? ""}`,
     `cases are not compared: ${rest.map(([n, what]) => (rest.length === 1 ? what : `${n} ${what}`)).join(", ")}`);
@@ -542,8 +608,11 @@ export function conclude(g: Groups, before: Side, after: Side): Conclusion {
   const fixed = pairs.filter(({ verdicts }) => verdicts[0] === FAIL && verdicts[1] === PASS).length;
   const broken = pairs.filter(({ verdicts }) => verdicts[0] === PASS && verdicts[1] === FAIL).length;
   const n = pairs.length;
-  const out = (verdict: Conclusion["verdict"], text: string, p: number | null = null, said: Said = {}): Conclusion => {
-    const { loud, quiet } = besides(g, said);
+  const moves = [...g.broken, ...g.fixed];
+  // What the sentence says by itself: the flips, or both lists whole.
+  const idsOf = (list: Found[]): string[] => list.map(({ id }) => id);
+  const out = (verdict: Conclusion["verdict"], text: string, p: number | null = null, said = idsOf(moves.filter(flip)), strictSaid: Found[] = []): Conclusion => {
+    const { loud, quiet } = besides(g, said, strictSaid);
     return { verdict, text: [text, ...loud, ...quiet].join(" "), fixed, broken, n, p };
   };
   const known = [before.k, after.k].every((k) => isInt(k) && !isBool(k));
@@ -554,7 +623,7 @@ export function conclude(g: Groups, before: Side, after: Side): Conclusion {
       ? `Cannot conclude: this run tried each case ${times(after.k)}, the run before ${times(before.k)}, and more tries find more ` +
         `failures.${lists} ` + (moreBefore ? `Run the app again with ${runLike(before)}, then compare that run.`
         : `Compare with a run of the app from before the edit made with ${runLike(after)}.`)
-      : `Cannot conclude: a manifest.yaml does not say how many times its run tried each case.${lists}`, null, { lists: true });
+      : `Cannot conclude: a manifest.yaml does not say how many times its run tried each case.${lists}`, null, idsOf(moves));
   }
   const bar = DEFAULT_BAYES_THRESHOLD;
   // The lists also hold a case that only passes more or fewer of its tries, had a result in some tries alone, or fails
@@ -562,28 +631,28 @@ export function conclude(g: Groups, before: Side, after: Side): Conclusion {
   const counts = g.fixed.length === fixed && g.broken.length === broken ? `${fixed} fixed and ${broken} broken of ${plural(n, "compared case")}`
     : `${plural(fixed, "case")} went from fail to pass and ${broken} from pass to fail, of ${n} compared`;
   // As stats counts them: by the case's verdict.
-  const edited = (at: 0 | 1, other: (verdict: JsonValue) => boolean): number => (!g.oneVersion ? 0
-    : g.notCompared.filter(([, verdicts]) => verdicts[at] === PASS && other(verdicts[1 - at] as JsonValue)).length);
+  const edited = (at: 0 | 1, other: (verdict: JsonValue) => boolean): string[] => (!g.oneVersion ? []
+    : g.notCompared.filter(([, verdicts]) => verdicts[at] === PASS && other(verdicts[1 - at] as JsonValue)).map(([id]) => id));
   const none = (verdict: JsonValue): boolean => !scored(verdict);
   const failed = (verdict: JsonValue): boolean => verdict === FAIL;
-  const lost = g.lost.filter(({ verdicts }) => verdicts[0] === PASS).length + edited(0, none);
-  const gained = g.gained.filter(({ verdicts }) => verdicts[1] === PASS).length + edited(1, none);
+  const lost = [...idsOf(g.lost.filter(({ verdicts }) => verdicts[0] === PASS)), ...edited(0, none)];
+  const gained = [...idsOf(g.gained.filter(({ verdicts }) => verdicts[1] === PASS)), ...edited(1, none)];
   const strict = g.broken.filter((f) => flip(f) && f.strict.length > 0);
   for (const [won, other, silent, apart, word] of [[fixed, broken, lost, edited(0, failed), "better"], [broken, fixed, gained, edited(1, failed), "worse"]] as const) {
     const prob = posteriorProbImprovement(won, other);
     if (!keepDecision(prob, won - other, bar)[0]) continue;
-    const hidden = silent + apart;
+    const hidden = silent.length + apart.length;
     if (hidden > 0 && !keepIfLostBroken(won, other, hidden, bar)[1]) {
       const better = word === "better";
-      const parts = [...(silent > 0 ? [`${silent} that passed ${better ? "before got no result now" : "now had no result before"}`] : []),
-        ...(apart > 0 ? [`${apart} that ${better ? "passed before and failed" : "failed before and passed"} now ${apart === 1 ? "is" : "are"} not the ` +
+      const parts = [...(silent.length > 0 ? [`${silent.length} that passed ${better ? "before got no result now" : "now had no result before"}`] : []),
+        ...(apart.length > 0 ? [`${apart.length} that ${better ? "passed before and failed" : "failed before and passed"} now ${apart.length === 1 ? "is" : "are"} not the ` +
           "same question in both runs"] : [])];
       return out("cannot_conclude", `Cannot conclude: ${counts}, but ${parts.join(" and ")}, and counting ${hidden === 1 ? "it" : "them"} ` +
-        "the other way undoes it.", prob, better ? { lost: silent, changed: apart } : {});
+        "the other way undoes it.", prob, [...idsOf(moves.filter(flip)), ...silent, ...apart]);
     }
     if (word === "worse" && strict.length > 0) {
       return out("cannot_conclude", `Cannot conclude: ${counts}, but ${plural(strict.length, "broken case")} ${strict.length === 1 ? "is" : "are"} ` +
-        `scored more strictly now (${settingsOf(strict)}), so this may be the scoring and not your edit.`, prob, { strict: strict.length });
+        `scored more strictly now (${settingsOf(strict)}), so this may be the scoring and not your edit.`, prob, undefined, strict);
     }
     return out(word, `${word === "better" ? "Better" : "Worse"}: ${counts}, more than chance explains (probability ` +
       `${fmt(prob, ".3f")}, ${bar} needed). How much two runs of the same app differ was not measured.`, prob);
@@ -698,7 +767,7 @@ function asJson(g: Groups, conclusion: Conclusion, before: Side, after: Side, ne
   const { fresh, changed } = failingAlone(g);
   return obj([
     ["conclusion", obj([["verdict", conclusion.verdict], ["text", conclusion.text], ["compared", conclusion.n],
-      ["failing_not_compared", fresh + changed], ["passed_before_no_result_now", g.lostPasses],
+      ["failing_not_compared", fresh + changed], ["passed_before_no_result_now", lostPasses(g).length],
       ["fail_to_pass", conclusion.fixed], ["pass_to_fail", conclusion.broken],
       ["probability", conclusion.p === null ? null : roundF(conclusion.p, 3)], ["threshold", DEFAULT_BAYES_THRESHOLD],
       ["noise_measured", false]])],
@@ -713,7 +782,14 @@ function asJson(g: Groups, conclusion: Conclusion, before: Side, after: Side, ne
 }
 
 export function main(argv: string[]): number {
-  const ap = new ArgumentParser({
+  // A path typed, and the pinned run when only one is; with none, a word that is no path.
+  const words = argv.filter((word, i) => !word.startsWith("-") || argv.slice(0, i).includes("--"));
+  const typed = words.length === 1 ? [...words, pointerBeside(words[0] as string)] : words.length > 0 ? words : argv;
+  const ap = new (class extends ArgumentParser {
+    override errorExit(message: string): ArgparseExit {
+      return super.errorExit(speaker(typed).show(message, "the arguments are not RUN [BEFORE] [--json]"));
+    }
+  })({
     description:
       "Did my edit help? Compares two finished runs case by case: " +
       "fixed, broken and unchanged, both answers side by side, and " +
@@ -731,25 +807,19 @@ export function main(argv: string[]): number {
   ap.addArgument("--json", { action: "store_true", help: "print everything as JSON, each list in full" });
   const a = ap.parseArgs(argv);
   const runDir = a["run"] as string;
-  const known = new Set<string>();
-  const read = new Set<string>();
-  const learn = (path: string): void => {
-    for (const hash of sealedBeside(path, read)) known.add(hash);
-  };
-  const refuse = refuser(() => known);
+  const { known, show, refuse } = speaker(typed);
   try {
-    // From both sides, before anything is said of either.
-    learn(runDir);
-    if (a["before"] !== null) learn(a["before"] as string);
     const { results, id } = readRun(runDir, refuse);
     const beforePath = (a["before"] as string | null) ?? pinned(runDir, id, refuse);
+    const neither = "not a run directory or a baseline.json pointer";
     if (osPath.isfile(beforePath)) readObject(beforePath, refuse);
+    else if (!osPath.isdir(beforePath)) refuse(`bad input: ${beforePath}: ${neither}`, `bad input: BEFORE: ${neither}`);
     const beforeDir = resolveBaseline(beforePath, refuse);
-    learn(beforeDir);
-    checkCases(runDir, results, known, refuse);
+    checkCases("RUN", runDir, results, known, refuse);
     const beforeResults = osPath.join(beforeDir, "results.json");
-    const theirs = osPath.isfile(beforeResults) ? readObject(beforeResults, refuse) : new PyDict<JsonValue>(); // gate says it is missing
-    checkCases(beforeDir, theirs, known, refuse);
+    if (!osPath.isfile(beforeResults)) refuse(`bad input: ${beforePath}: ${beforeDir} holds no results.json`, "bad input: BEFORE holds no results.json");
+    const theirs = readObject(beforeResults, refuse);
+    checkCases("BEFORE", beforeDir, theirs, known, refuse);
     const problems = verifyReasons(runDir, known);
     if (problems.length > 0) refuse(`bad input: ${pyRepr(id)}: ${problems.join("; ")}`);
     const baseline = loadBaselines([beforePath], results, true, runDir, refuse);
@@ -758,7 +828,7 @@ export function main(argv: string[]): number {
 
     const recorded = [before.dir, after.dir].map(piiRecorded);
     const pii = recorded.every((x) => x === false) ? false : recorded.includes(true) ? true : null;
-    const g = compareCases(before, after, baseline, pii === false, known);
+    const g = compareCases(before, after, baseline, pii === false, known, refuse);
     const conclusion = conclude(g, before, after);
     if (conclusion.n + g.broken.length + g.fixed.length === 0) {
       const why = [[g.notCompared.length, "not the same question in both"], [g.added.length, "only in this run"], [g.gone.length, "only in the run before"],
@@ -771,7 +841,7 @@ export function main(argv: string[]): number {
     }
     const stamp = (run: Side): string => RUN_ID_RE.fullmatch(run.id)?.group(2) ?? "";
     const newer = compareCodePoints(stamp(before), stamp(after)) > 0;
-    const warnings = [...baseline.warnings];
+    const warnings = baseline.warnings.map((text) => show(text, "the two runs may not have been scored alike"));
     if (g.unsure > 0) {
       warnings.push(`cannot tell whether ${plural(g.unsure, "compared case")} ${g.unsure === 1 ? "was" : "were"} edited between the ` +
         "runs: one was made by an evalup that did not record it");

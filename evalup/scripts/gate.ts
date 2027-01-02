@@ -274,12 +274,18 @@ function gatingRows(results: PyDict, limit = 5): string[] {
 
 // -- --baseline (#40): a gate policy over verdicts already written ----------
 
+/** loadObject, whose exit is `refuse`: what it says may name a case the caller must not. */
+function objectAt(path: string, refuse: (message: string) => never): PyDict {
+  const doc = loadJson(path, refuse);
+  return isDict(doc) ? doc : refuse(`${path}: expected a JSON object, got ${pyTypeName(doc)}`);
+}
+
 /** resolve_baseline: a run directory, or a baseline.json pointer (pin_baseline.py's). `refuse` is what a path that is
  * neither meets, here and below: exit 2, in this command's words or in those of another that loads a baseline. */
 export function resolveBaseline(path: string, refuse: (message: string) => never = die): string {
   if (osPath.isdir(path)) return path;
   if (osPath.isfile(path)) {
-    const runId = get(loadObject(path), "run_id");
+    const runId = get(objectAt(path, refuse), "run_id");
     if (typeof runId !== "string" || !RUN_ID_RE.fullmatch(runId)) {
       refuse(
         `bad input: --baseline ${path}: run_id is ${pyRepr(runId)}, not a ` +
@@ -310,7 +316,8 @@ export type Trial = [verdict: string, failed: Set<string>, passed: Set<string>];
 
 /** Every repeat one run holds for one case, as (verdict, layers); the row stands for a case with none recorded.
  * `unreadable` is called first when the case's verdict.json is no JSON object, and may exit in its own words. */
-export function caseRepeats(runDir: string, row: PyDict, unreadable: ((caseId: string) => void) | null = null): [JsonValue, JsonValue][] {
+export function caseRepeats(runDir: string, row: PyDict, unreadable: ((caseId: string) => void) | null = null,
+  refuse: (message: string) => never = die): [JsonValue, JsonValue][] {
   const caseId = get(row, "case_id");
   if (typeof caseId === "string" && unsafeCaseId(caseId) === null) {
     const path = osPath.join(runDir, "cases", caseId, "verdict.json");
@@ -324,7 +331,7 @@ export function caseRepeats(runDir: string, row: PyDict, unreadable: ((caseId: s
         }
         if (!isDict(doc)) unreadable(caseId);
       }
-      const repeats = get(loadObject(path), "repeats");
+      const repeats = get(objectAt(path, refuse), "repeats");
       if (Array.isArray(repeats) && repeats.length > 0) {
         return repeats.filter((r): r is PyDict => isDict(r)).map((r) => [get(r, "verdict"), get(r, "layers")]);
       }
@@ -791,7 +798,7 @@ export function loadBaselines(paths: string[], results: PyDict, verify: boolean,
     if (!osPath.isfile(resultsPath)) {
       refuse(`bad input: --baseline ${path}: ${baseDir} holds no ` + "results.json");
     }
-    const base = loadObject(resultsPath);
+    const base = objectAt(resultsPath, refuse);
     const runId = get(base, "run_id");
     const summary = get(base, "summary");
     const status = isDict(summary) ? get(summary, "status") : null;
@@ -834,7 +841,7 @@ export function loadBaselines(paths: string[], results: PyDict, verify: boolean,
         const caseId = get(row, "case_id") as string;
         if (apart?.left.has(caseId)) continue; // another question there: its trials excuse nothing here
         if (!trials.has(caseId)) trials.set(caseId, []);
-        const repeats = caseRepeats(baseDir, row, unreadable);
+        const repeats = caseRepeats(baseDir, row, unreadable, refuse);
         const found = caseTrials(repeats);
         (trials.get(caseId) as Trial[]).push(...found);
         if (apart !== null && found.length > 0 && here.has(caseId)) apart.compared += 1;

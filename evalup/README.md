@@ -593,7 +593,8 @@ Canaries are left out. It exits `0` whatever it finds and `2` when the runs
 cannot be compared: to pass or fail a build, use `evalup gate`. A case sealed
 in the holdout since is counted and not named, as far as the runs beside the
 two record the seal: compare runs where they were made, because one moved away
-from the others can name such a case.
+from the others can name such a case. An error that could name one says only which
+argument is wrong.
 
 Other `run` flags: `--tag <component>`, `--filter-failing`, `--layer X`,
 `--k N`, `--single-turn`. `scripts/pin_baseline.ts` pins a finished run as

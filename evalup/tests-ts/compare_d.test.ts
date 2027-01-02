@@ -2,13 +2,14 @@
 // of pairs where no case went between pass and fail, or an edited one did. compare_c.test.ts holds the same over
 // generated pairs; the runs are real (support/compare_runs.ts).
 import { describe, expect, test } from "bun:test";
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { cpSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 
 import { type JsonValue, type PyDict, dumps, loads } from "../scripts/_pyjson.ts";
 import { sealedIdHash } from "../scripts/_unchanged.ts";
 import { AFTER, BEFORE, LATER, compare, compareRuns, fresh, gate, ids, ran, row, stats } from "./support/compare_runs.ts";
-import { at } from "./twins.ts";
+import { cli, run } from "./support/proc.ts";
+import { SCRIPTS, at } from "./twins.ts";
 
 compareRuns();
 
@@ -64,6 +65,66 @@ describe("what is sealed", () => {
     const inside = await compare(join(then, "cases", "c-secret"));
     expect([inside.rc, inside.text.includes("c-secret")]).toEqual([2, false]);
     expect((await compare(join(other, "c-other"), then)).text).toContain("c-other: not a run directory");
+  });
+});
+
+describe("no message names it, whichever way the two were typed", () => {
+  const names = "the reason names a case sealed in the holdout since";
+  const unread = "which cases are sealed in the holdout cannot be read beside both runs, so no more is shown here";
+
+  test("the seal is found through a pointer, and every link between what was typed and the run", async () => {
+    const [state, links, hop] = [fresh(), fresh(), fresh()];
+    const [then] = await Promise.all([ran(state, { "c-a": "P" }), ran(state, { "c-a": "P" }, { id: LATER, ...seals("c-secret") })]);
+    const id = basename(then);
+    const at_ = (dir: string): string => join(dir, "reports", id);
+    symlinkSync(then, at_(links));
+    const pointer = join(links, "reports", "baseline.json");
+    writeFileSync(pointer, dumps({ run_id: id }));
+    symlinkSync(pointer, join(hop, "pinned"));
+    // The seal is beside a link in the middle: neither beside what is typed nor beside the run.
+    const [far, middle, near] = [fresh(), fresh(), fresh()];
+    await Promise.all([ran(far, { "c-a": "P" }), ran(middle, { "c-a": "P" }, { id: LATER, ...seals("c-secret") })]);
+    symlinkSync(at_(far), at_(middle));
+    symlinkSync(at_(middle), at_(near));
+    const bad = join(links, "c-secret");
+    await Promise.all([[bad, then], [bad, pointer], [bad, join(hop, "pinned")], [at_(links), bad], [join(links, "reports", "c-secret")], [bad, at_(near)]].map(async (argv) => {
+      const got = await compare(...argv);
+      expect([argv, got.rc, (got.text + got.out).includes("c-secret"), got.text.includes(names)]).toEqual([argv, 2, false, true]);
+    }));
+  });
+
+  test("where no seal can be read beside a path, or one beside it cannot, the message holds nothing that was typed", async () => {
+    const [state, bare, torn] = [fresh(), fresh(), fresh()];
+    const [good] = await Promise.all([ran(state, { "c-a": "P" }), ran(torn, { "c-a": "P" }), ran(torn, { "c-a": "P" }, { id: LATER, ...seals("c-secret") })]);
+    writeFileSync(join(torn, "reports", LATER, "manifest.yaml"), "{");
+    mkdirSync(join(bare, "c-secret"));
+    const neither = "not a run directory or a baseline.json pointer";
+    const cases: [string[], string][] = [[[join(bare, "no", "c-secret"), good], "RUN: not a run directory (a run is reports/<run-id>)"],
+      [[good, join(bare, "no", "c-secret")], `BEFORE: ${neither}`], [[join(bare, "c-secret"), good], "RUN: holds no results.json"],
+      [[good, join(bare, "c-secret")], "BEFORE holds no results.json"], [[join(torn, "c-secret"), good], "RUN: not a run directory"], [[good, join(torn, "c-secret")], `BEFORE: ${neither}`]];
+    await Promise.all(cases.map(async ([argv, said]) => {
+      const got = await compare(...argv);
+      const error = String(at(got.doc, "error"));
+      expect([argv, got.rc, error.startsWith(`bad input: ${said}`), error.endsWith(`; ${unread}`), (got.text + got.out).includes("c-secret")]).toEqual([argv, 2, true, true, false]);
+    }));
+  });
+
+  test("a usage error, and a case file that gate alone refuses, are no way past it", async () => {
+    const state = fresh();
+    const [then, now] = await Promise.all([ran(state, { "c-a": "P", "c-secret": "P" }), ran(state, { "c-a": "P", "c-secret": "P" }, { id: AFTER }),
+      ran(state, { "c-a": "P" }, { id: LATER, ...seals("c-secret") })]);
+    for (const [argv, said] of [[[now, then, "c-secret"], "the arguments are not RUN [BEFORE] [--json]"], [["--json=c-secret", now], "the arguments are not RUN [BEFORE] [--json]"],
+      [[now, then, join(state, "c-other")], `unrecognized arguments: ${join(state, "c-other")}`], [[], "the following arguments are required: RUN"]] as [string[], string][]) {
+      const got = await run([...cli(join(SCRIPTS, "compare")), ...argv]);
+      expect([argv, got.code, got.stdout, got.stderr.includes(said), got.stderr.includes("c-secret")]).toEqual([argv, 2, "", true, false]);
+    }
+    const file = join(then, "cases", "c-secret", "verdict.json");
+    writeFileSync(file, readFileSync(file, "utf8").replace("{", '{"x": NaN, '));
+    const got = await compare(now, then);
+    expect([got.rc, (got.text + got.out).includes("c-secret"), got.text.includes(names)]).toEqual([2, false, true]);
+    // With no run that says it is sealed, the file is named.
+    renameSync(join(state, "reports", LATER), join(state, LATER));
+    expect((await compare(now, then)).text).toContain(`${file}: NaN is not JSON`);
   });
 });
 
@@ -156,6 +217,27 @@ describe("the first line", () => {
         }
       }
     }
+  });
+
+  test("a case that undoes a better or a worse is counted there and nowhere else on the line", async () => {
+    const state = fresh();
+    const [then, now] = await Promise.all([ran(state, { ...four("F"), "c-e": "P", "c-old": "P" }), ran(state, { ...four("P"), "c-e": "U" }, { id: AFTER })]);
+    const [got, back] = await Promise.all([compare(now, then), compare(then, now)]);
+    expect(got.first).toBe("Cannot conclude: 4 fixed and 0 broken of 4 compared cases, but 1 that passed before got no result now, and counting it the other " +
+      "way undoes it. 1 case is not compared: only in the run before.");
+    expect(back.first).toBe("Cannot conclude: 0 fixed and 4 broken of 4 compared cases, but 1 that passed now had no result before, and counting it the other " +
+      "way undoes it. 1 case is not compared: with no earlier result.");
+  });
+
+  test("with unequal tries it counts the cases whose tries moved, as with equal ones", async () => {
+    const state = fresh();
+    const [then, now] = await Promise.all([ran(state, { "c-f": "FPP", "c-b": "PPP", "c-s": "PPP" }), ran(state, { "c-f": "FP", "c-b": "FF", "c-s": "PP" }, { id: AFTER })]);
+    const [got, back] = await Promise.all([compare(now, then), compare(then, now)]);
+    expect(got.first).toStartWith("Cannot conclude: this run tried each case 2 times, the run before 3 times, and more tries find more failures. " +
+      "Listed below: 0 fixed, 1 broken. Run the app again with ");
+    expect(got.first).toEndWith(" 1 still fails and passes fewer of its tries (2 of 3 -> 1 of 2), which can be chance.");
+    expect(back.first).toContain("Listed below: 1 fixed, 0 broken.");
+    expect(back.first).toEndWith(" 1 still fails and passes more of its tries (1 of 2 -> 2 of 3), which can be chance.");
   });
 
   test("a case that passes under a stricter setting is named with it, both ways round, and is not unchanged", async () => {
