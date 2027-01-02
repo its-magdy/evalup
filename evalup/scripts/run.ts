@@ -8,17 +8,23 @@
 //
 // It never approves an adapter, never sets EVALUP_TRUST_ADAPTER, never spends a holdout look and never pins a baseline.
 //
-// Exit codes. Every non-zero code of run-cases is this command's, with the runner's own JSON error printed by the runner
-// itself. Beside them: 1 is also an error validate-cases found (nothing was run), and a step that broke; 9 is the cost
-// stop, before any app call; 10 is a finished run whose gate is closed. 128 + N is a runner killed by signal N.
+// Everything a run is made from is in `<state>/work/<run-id>/`, made here and only when nothing has that name: no other
+// run, started meanwhile or after an edit, changes what this one checked, planned or reports on.
+//
+// What the app said is printed only under --show-cases: this output goes into CI logs.
+//
+// Exit codes. 1 is a finished run whose gate is closed and nothing else, as `evalup gate`'s is. 2 is bad input, an error
+// validate-cases found, or a run the gate cannot read. 3 to 7 are run-cases' own, with its JSON error printed by the
+// runner itself. 9 is the cost stop, before any app call. 70 is a step that crashed: a script does that with exit 1 and
+// no answer, so 1 is believed only beside the output that explains it. 128 + N is a runner killed by signal N.
 import { constants as osConstants } from "node:os";
-import { closeSync, constants as fsConstants, openSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync, rmdirSync, unlinkSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
 import { escaped, show, word } from "./_case_digest.ts";
 import {
-  FULL_MODE_REMOVED, RUN_ID_RE, addVersionFlag, die, isMain, loadObject, loadText, osPath, outputRefusal, printStdout, scriptArgv,
-  spawnEnv, unsafeCaseId, writeOutput,
+  FULL_MODE_REMOVED, RUN_ID_RE, addVersionFlag, die, isMain, linkRefusal, loadObject, loadText, makedirs, nfc, osErrorStr, osPath,
+  outputRefusal, printStdout, scriptArgv, spawnEnv, unsafeCaseId, writeOutput, writeStderrQuiet,
 } from "./_common.ts";
 import { MODES, failingIds, select } from "./make_plan.ts";
 import { type JsonValue, PyDict, dumps, get, isDict, isInt, items, loads, pyDict, truthy } from "./_pyjson.ts";
@@ -26,8 +32,10 @@ import { isNumber } from "./_pynum.ts";
 import { addSeconds, compareCodePoints, decodeTextFile, pyRepr, pyStr, strftime, strip, utcNow } from "./_pystr.ts";
 import { machineSigned } from "./validate_cases.ts";
 
+export const EXIT_GATE_CLOSED = 1;
 export const EXIT_COST_STOP = 9;
-export const EXIT_GATE_CLOSED = 10;
+/** A step that could not say why in its own code: a crash, or a signal that ended it. */
+export const EXIT_CRASHED = 70;
 /** The most cases a smoke run may have and still start without a yes (run/SKILL.md §2). */
 export const SMOKE_FREE_CASES = 15;
 
@@ -51,7 +59,11 @@ const idText = (id: unknown): string => (typeof id === "string" && unsafeCaseId(
 // -- the steps ----------------------------------------------------------------------------------------------------------
 
 interface Step {
-  code: number;
+  /** The command's name: `validate-cases`. */
+  name: string;
+  /** null: a signal ended it. */
+  code: number | null;
+  signal: string | null;
   out: string;
   err: string;
 }
@@ -60,9 +72,8 @@ interface Step {
 function step(script: string, args: readonly string[], quiet = false): Step {
   const proc = Bun.spawnSync([...scriptArgv(osPath.join(import.meta.dir, script)), ...args],
     { ...spawnEnv(), stdin: "ignore", stdout: "pipe", stderr: quiet ? "pipe" : "inherit" });
-  const signal = proc.signalCode as keyof typeof osConstants.signals | undefined;
   return {
-    code: proc.exitCode ?? 128 + (signal === undefined ? 0 : osConstants.signals[signal]),
+    name: script.slice(0, -3).replaceAll("_", "-"), code: proc.exitCode, signal: proc.signalCode === undefined ? null : String(proc.signalCode),
     out: decodeTextFile(proc.stdout), err: quiet ? decodeTextFile(proc.stderr as Uint8Array) : "",
   };
 }
@@ -77,10 +88,17 @@ function printed(out: string): Dict | null {
   }
 }
 
-/** A step that refused or broke: its own words, and its exit code. */
-function refused(done: Step): number {
+/** A step that refused or crashed: its own words, and this command's exit code. A refusal is exit 2, or one of the
+ * codes up to `last` that are the step's own. */
+function refused(done: Step, last = 2): number {
   for (const text of [done.err, done.out]) if (strip(text)) say(text.trimEnd());
-  return done.code;
+  if (done.code !== null && done.code >= 2 && done.code <= last) return done.code;
+  return crashed(done.name, done.code, done.signal);
+}
+
+function crashed(name: string, code: number | null, signal: string | null): number {
+  say(`evalup ${name} crashed (${code === null ? signal : `exit ${code}`}): a fault of evalup's, and no answer about the suite or the app.`);
+  return EXIT_CRASHED;
 }
 
 /** The runner, in the foreground. It writes to this command's own stdout and stderr, so its JSON error arrives unchanged
@@ -99,6 +117,81 @@ async function runner(args: readonly string[]): Promise<[number, string | null]>
   for (const signal of signals) process.removeListener(signal, forward);
   const by = child.signalCode as keyof typeof osConstants.signals | null;
   return by === null ? [child.exitCode as number, null] : [128 + osConstants.signals[by], by];
+}
+
+// -- the run's own files ------------------------------------------------------------------------------------------------------
+
+/** `<state>/work/<run-id>/`: the converted suite, the validator's report and the plan of one run. */
+interface Work {
+  id: string;
+  dir: string;
+  /** `work/` was not there before. */
+  madeRoot: boolean;
+  /** A printed line sends the reader to the validator's report. */
+  reportNamed: boolean;
+}
+
+const REPORT = "validation.json";
+
+/** Make `dir`, or take one that holds only the report of a command that stopped before its run. False: it is another
+ * run's. Of two commands that meet such a report, the one that deletes it has the directory. */
+function take(dir: string): boolean {
+  const root = osPath.dirname(dir);
+  for (let tries = 0; ; tries++) {
+    try {
+      makedirs(root, true);
+      mkdirSync(dir);
+      return true;
+    } catch (e) {
+      const code = (e as { code?: unknown }).code;
+      // Another command, stopped, has just removed the empty work/ it had made.
+      if (code === "ENOENT" && tries < 5) continue;
+      if (code !== "EEXIST" || !osPath.isdir(root)) die(`cannot write output: ${osErrorStr(e, dir)}`);
+    }
+    try {
+      if (readdirSync(dir).join("/") !== REPORT) return false;
+      unlinkSync(osPath.join(dir, REPORT));
+      return readdirSync(dir).length === 0;
+    } catch {
+      return false;
+    }
+  }
+}
+
+/** This run's id and its directory, before anything is read from the suite: `<mode>-<UTC now>`, or the next second
+ * nothing has. */
+function claim(stateDir: string, mode: string, given: string | null): Work {
+  if (!osPath.isdir(stateDir)) die(`bad input: ${stateDir}: not a directory`);
+  if (given !== null && !RUN_ID_RE.fullmatch(given)) {
+    die(`--run-id must match <mode>-<YYYYMMDDTHHMMSSZ>, got ${pyRepr(given)}: it names the run's directories. Omit it for <mode>-<UTC now>`);
+  }
+  const root = osPath.join(stateDir, "work");
+  const madeRoot = !osPath.lexists(root);
+  for (let s = 0; s <= 60; s++) {
+    const id = given ?? `${mode}-${strftime(addSeconds(utcNow(), s), "%Y%m%dT%H%M%SZ")}`;
+    const dir = osPath.join(root, id);
+    const refusal = linkRefusal(stateDir, "work", id) ?? outputRefusal(dir, true);
+    if (refusal !== null) die(refusal);
+    const run = osPath.join(stateDir, "reports", id);
+    const ran = osPath.lexists(run);
+    if (!ran && take(dir)) return { id, dir, madeRoot, reportNamed: false };
+    // A cut-off run is resumed from its plan: a second run under its id would replace or remove it.
+    if (given !== null) die(`--run-id ${given} is taken: ${ran ? run : dir} exists. Resume that run (evalup wait-run prints how), or use another id`);
+  }
+  return die(`no free run id: ${root} and reports/ hold a ${mode} run for each of the next 60 seconds`);
+}
+
+/** What no run started from is of no use to anyone; the report stays when a printed line names it. */
+function tidy(work: Work): void {
+  try {
+    const kept = work.reportNamed ? [REPORT] : [];
+    for (const name of readdirSync(work.dir)) if (!kept.includes(name)) rmSync(osPath.join(work.dir, name), { recursive: true, force: true });
+    if (readdirSync(work.dir).length > 0) return;
+    rmdirSync(work.dir);
+    if (work.madeRoot) rmdirSync(osPath.dirname(work.dir));
+  } catch {
+    // work/ holds another run's files, or this one's cannot be removed: no reason to change what the command said.
+  }
 }
 
 // -- validation -----------------------------------------------------------------------------------------------------------
@@ -151,9 +244,9 @@ function unnamed(text: string, sealed: ReadonlySet<string>): string {
 }
 
 /** convert-suite, then validate-cases over what it wrote. null: go on; else the exit code. */
-function validate(stateDir: string, work: string): number | null {
-  const at = (name: string): string => osPath.join(work, name);
-  const converted = step("convert_suite.ts", [stateDir, "-o", at("converted.json"), "--split-dir", work]);
+function validate(stateDir: string, work: Work): number | null {
+  const at = (name: string): string => osPath.join(work.dir, name);
+  const converted = step("convert_suite.ts", [stateDir, "-o", at("converted.json"), "--split-dir", work.dir]);
   if (converted.code !== 0) return refused(converted);
   const args = ["--cases", at("suite.json"), "--capabilities", at("capabilities.json"), "--adapter", at("adapter.json"),
     "--profile", at("profile.json")];
@@ -161,20 +254,24 @@ function validate(stateDir: string, work: string): number | null {
   const checked = step("validate_cases.ts", args);
   const doc = printed(checked.out);
   const findings = get(doc ?? new PyDict<JsonValue>(), "findings");
-  if (doc === null || !Array.isArray(findings) || checked.code > 1) return refused(checked) || 1;
+  // Its exit 1 is "the suite has errors" only beside the report that lists them.
+  if (doc === null || !Array.isArray(findings) || (checked.code !== 0 && checked.code !== 1)) return refused(checked);
   const summary = dict(get(doc, "summary"));
   const cases = list(loads(loadText(at("suite.json")) ?? "[]")).map(dict);
   // By its id, and by what validate-cases calls a case that has no usable one.
   const sealed = new Set(cases.flatMap((c, i) => (holdsHoldout(get(c, "split")) ? [get(c, "id"), `<no id: cases[${i}]>`] : []))
     .filter((id): id is string => typeof id === "string"));
   // Every wording, for the reader of a shortened warning; a sealed case's is in validate-cases' own output only.
-  const full = at("validation.json");
+  const full = at(REPORT);
   const shown = findings.map(dict).filter((f) => !sealed.has(get(f, "case_id") as string))
     .map((f) => new PyDict<JsonValue>([...f.entries()].map(([k, v]): [string, JsonValue] => [k, typeof v === "string" ? unnamed(v, sealed) : v])));
   writeOutput(full, dumps(pyDict<JsonValue>({ findings: shown }), { indent: 2, ensureAscii: false }) + "\n");
   const errors = Number(get(doc, "error_count"));
   say(`Validated ${plural(cases.length, "case")}: ${plural(errors, "error")}, ${plural(Number(get(doc, "warn_count")), "warning")}`);
-  for (const line of findingLines(findings.map(dict), sealed, full)) say(line);
+  for (const line of findingLines(findings.map(dict), sealed, full)) {
+    if (line.includes(full)) work.reportNamed = true;
+    say(line);
+  }
   const fixes = list(get(summary, "label_fixes_open")).map(dict);
   if (fixes.length > 0) {
     const open = fixes.filter((f) => !sealed.has(get(f, "case") as string));
@@ -185,8 +282,8 @@ function validate(stateDir: string, work: string): number | null {
   const gaps = list(get(dict(get(summary, "traceability")), "gaps"));
   if (gaps.length > 0) say(`  not covered: ${gaps.map((g) => oneLine(pyStr(g))).join("; ")}`);
   if (checked.code === 0) return null;
-  say("NOTHING WAS RUN: fix every ERROR in the YAML, in one round, then run this again. Never edit work/*.json.");
-  return checked.code;
+  say("NOTHING WAS RUN: fix every ERROR in the YAML, in one round, then run this again. Never edit a file in work/.");
+  return 2;
 }
 
 function holdsHoldout(split: unknown): boolean {
@@ -216,32 +313,6 @@ function lastRunOfTag(stateDir: string, converted: Dict, tag: string, split: str
     if (scored && failingIds(dir, wanted) !== null) return dir;
   }
   return null;
-}
-
-/** This run's id and a plan file of its own, `work/plan-<run-id>.json`: one shared plan.json could be another run's by
- * the time this one reports (or is resumed: wait-run looks for that name). The file is made here, so that two runs
- * started in one second take two ids. */
-function ownPlan(work: string, mode: string, given: string | null): [string, string] {
-  const at = (id: string): string => osPath.join(work, `plan-${id}.json`);
-  // An id of another shape is make-plan's to refuse, and names no file.
-  if (given !== null) {
-    if (!RUN_ID_RE.fullmatch(given)) return [given, osPath.join(work, "plan.json")];
-    // A cut-off run is resumed from this file: a second run under its id would replace or remove it.
-    const taken = [at(given), osPath.join(osPath.dirname(work), "reports", given)].find((path) => osPath.lexists(path));
-    if (taken !== undefined) die(`--run-id ${given} is taken: ${taken} exists. Resume that run (evalup wait-run prints how), or use another id`);
-    return [given, at(given)];
-  }
-  for (let s = 0; ; s++) {
-    const id = `${mode}-${strftime(addSeconds(utcNow(), s), "%Y%m%dT%H%M%SZ")}`;
-    const refusal = outputRefusal(at(id));
-    if (refusal !== null) die(refusal);
-    try {
-      closeSync(openSync(at(id), fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o666));
-      return [id, at(id)];
-    } catch (e) {
-      if ((e as { code?: unknown }).code !== "EEXIST" || s >= 60) throw e;
-    }
-  }
 }
 
 interface Baseline {
@@ -323,16 +394,27 @@ function flagged(summary: Dict, key: string): string | null {
   return [...ids.map(idText), ...(hidden > 0 ? [plural(hidden, "sealed case")] : [])].join(", ");
 }
 
-function routingLines(report: Dict): string[] {
+/** The routes the run's cases, its profile and its adapter name. Any other is text the app sent where a route is read. */
+function namedRoutes(plan: Dict, profile: Dict): ReadonlySet<unknown> {
+  const declared = [...list(get(profile, "route_targets")), ...list(get(profile, "routing_contract"))]
+    .flatMap((t) => (isDict(t) ? [get(t as Dict, "name"), get(t as Dict, "route")] : [t]));
+  const asked = list(get(plan, "cases")).flatMap((c) => expects(dict(c))).flatMap((e) => [get(e, "route"), ...list(get(e, "route_acceptable"))]);
+  const byStatus = dict(get(dict(get(dict(get(plan, "adapter")), "invocation")), "route_from_status"));
+  return new Set<unknown>(["__oos__", "__no_route__", ...[...declared, ...asked, ...byStatus.values()].map((name) => nfc(name))]);
+}
+
+/** `routes`: the ones that may be named, or null for any. */
+function routingLines(report: Dict, routes: ReadonlySet<unknown> | null): string[] {
   if (!report.has("accuracy")) return truthy(get(report, "reason")) ? [`Routing: ${show(get(report, "reason"))}`] : [];
+  const named = (route: unknown): string => (routes === null || routes.has(route) ? word(route) : "(a route nothing declares)");
   const wrong: string[] = [];
   for (const [expected, row] of items(dict(get(report, "confusion_matrix")))) {
-    for (const [got, n] of items(dict(row))) if (got !== expected) wrong.push(`${word(expected)} -> ${word(got)} ${pyStr(n)}`);
+    for (const [got, n] of items(dict(row))) if (got !== expected) wrong.push(`${named(expected)} -> ${named(got)} ${pyStr(n)}`);
   }
   const spurious = list(get(dict(get(report, "spurious_labels")), "labels"));
   return [`Routing: accuracy ${pyStr(get(report, "accuracy"))}, macro-F1 ${pyStr(get(report, "macro_f1"))} (n=${pyStr(get(report, "n"))})` +
     `; confused (expected -> got): ${wrong.join(", ") || "none"}` +
-    (spurious.length > 0 ? `; spurious labels: ${spurious.map((s) => word(s)).join(", ")}` : "")];
+    (spurious.length > 0 ? `; spurious labels: ${[...new Set(spurious.map(named))].join(", ")}` : "")];
 }
 
 function reliabilityLines(report: Dict): string[] {
@@ -397,6 +479,7 @@ interface Facts {
   /** Part of the suite was left out (--layer, --single-turn): no baseline. */
   partial: boolean;
   closed: boolean;
+  routes: ReadonlySet<unknown> | null;
 }
 
 /** What the report needs and the digest does not say; an empty field is left out. */
@@ -408,7 +491,7 @@ function reportLines(f: Facts): string[] {
   const layers = layerLine(results, canaries);
   if (layers !== null) out.push(layers);
   const routing = readRun(f.runDir, "routing_report.json");
-  if (routing !== null) out.push(...routingLines(routing));
+  if (routing !== null) out.push(...routingLines(routing, f.routes));
   const reliability = readRun(f.runDir, "reliability.json");
   if (reliability !== null) out.push(...reliabilityLines(reliability));
   const comparison = readRun(f.runDir, "comparison.json");
@@ -462,9 +545,10 @@ export async function main(argv: string[]): Promise<number> {
   const ap = new ArgumentParser({
     description:
       "Convert, validate, plan, run and gate a suite in one command, and print what a report needs. Exit 0: the run " +
-      "finished and its gate is open. 1: the suite has an error and nothing was run, or a step broke. 2: bad input. 3-7: " +
-      `the runner's own code. ${EXIT_COST_STOP}: stopped on the cost, before any app call; pass --yes once the user agreed. ` +
-      `${EXIT_GATE_CLOSED}: the run finished and its gate is CLOSED. 128 + N: the runner was killed by signal N.`,
+      `finished and its gate is open. ${EXIT_GATE_CLOSED}: the run finished and its gate is CLOSED, as evalup gate's. 2: bad input, ` +
+      "an error in the suite (nothing was run), or a run the gate cannot read. 3-7: evalup run-cases' own. " +
+      `${EXIT_COST_STOP}: stopped on the cost, before any app call; pass --yes once the user agreed. ${EXIT_CRASHED}: a step ` +
+      "crashed. 128 + N: the runner was killed by signal N.",
   });
   addVersionFlag(ap);
   ap.addArgument("state_dir", { help: "the state location (e.g. <app>/.evalup)" });
@@ -473,6 +557,11 @@ export async function main(argv: string[]): Promise<number> {
     action: "store_true",
     help: `start a run that is not a smoke run of ${SMOKE_FREE_CASES} cases or fewer. Only after the user saw the estimate and ` +
       "agreed, under a budget they approved, or headless",
+  });
+  ap.addArgument("--show-cases", {
+    action: "store_true",
+    help: "after the gate's summary, print each case that did not pass with the app's answer (evalup gate --show-cases). It " +
+      "prints the app's text whatever data.may_contain_pii says, so keep it out of CI logs",
   });
   ap.addArgument("--cost-from", { metavar: "COST_JSON", help: "a priced run's evalup score-cost output: the estimate is in dollars too" });
   ap.addArgument("--not-before", { metavar: "ISO_TIME", help: "start no earlier than this (run-cases --not-before)" });
@@ -506,7 +595,6 @@ export async function main(argv: string[]): Promise<number> {
   if (on("filter-failing") && text("failing-in") !== null) die("--filter-failing finds the run itself: drop it or --failing-in");
   if (on("no-baseline") && text("baseline-verdicts") !== null) die("--no-baseline and --baseline-verdicts exclude each other");
   const stateDir = text("state_dir") as string;
-  const work = osPath.join(stateDir, "work");
   const given = text("baseline-verdicts");
   const notes: string[] = [];
   let pin = mode === "regression" && given === null && !on("no-baseline") ? pinned(stateDir) : null;
@@ -520,11 +608,16 @@ export async function main(argv: string[]): Promise<number> {
     pin = null;
   }
 
+  const work = claim(stateDir, mode, text("run-id"));
+  const runId = work.id;
+  process.on("exit", () => {
+    if (!osPath.lexists(osPath.join(stateDir, "reports", runId))) tidy(work);
+  });
   const invalid = validate(stateDir, work);
   if (invalid !== null) return invalid;
 
-  const converted = osPath.join(work, "converted.json");
-  const [runId, planPath] = ownPlan(work, mode, text("run-id"));
+  const converted = osPath.join(work.dir, "converted.json");
+  const planPath = osPath.join(work.dir, "plan.json");
   const planArgs = [converted, "--mode", mode, "--state-dir", stateDir, "-o", planPath];
   for (const name of PLAN_VALUES) {
     const value = name === "run-id" ? runId : text(name) ?? (name === "k" ? pin?.k ?? null : null);
@@ -542,17 +635,10 @@ export async function main(argv: string[]): Promise<number> {
   }
   const planned = step("make_plan.ts", planArgs, true);
   const made = printed(planned.out);
-  if (planned.code !== 0 || made === null) {
-    rmSync(planPath, { force: true });
-    return refused(planned) || 1;
-  }
+  if (planned.code !== 0 || made === null) return refused(planned);
   const plan = loadObject(planPath);
   notes.push(...list(get(made, "notes")).map((n) => pyStr(n)));
   const runDir = pyStr(get(made, "out"));
-  // A plan no run started from is of no use to anyone.
-  process.on("exit", () => {
-    if (!osPath.lexists(runDir)) rmSync(planPath, { force: true });
-  });
   const count = Number(get(made, "cases"));
   const runArgs = ["--plan", planPath, "--out", runDir];
   const verdicts = given ?? pin?.verdicts ?? null;
@@ -567,7 +653,7 @@ export async function main(argv: string[]): Promise<number> {
   const dry = step("run_cases.ts", [...runArgs, "--dry-run", ...(costFrom === null ? [] : [`--cost-from=${costFrom}`])], true);
   const estimate = printed(dry.out);
   // A refusal that the run itself would meet is left to it: it is the one that asks for the adapter's approval first.
-  if ((dry.code !== 0 || estimate === null) && (!go || costFrom !== null)) return refused(dry) || 1;
+  if ((dry.code !== 0 || estimate === null) && (!go || costFrom !== null)) return refused(dry, 7);
   if (dry.code === 0 && estimate !== null) for (const line of estimateLines(estimate, !go)) say(line);
   if (!go) {
     say(`STOPPED BEFORE ANY APP CALL (exit ${EXIT_COST_STOP}): give the user this estimate and ask. Once they agree, run the same ` +
@@ -582,33 +668,49 @@ export async function main(argv: string[]): Promise<number> {
     say(`The runner was killed (${killed}): nothing of this run is a result. evalup wait-run ${runDir} prints how to resume it.`);
     return code;
   }
-  if (code !== 0) return code;
-
-  const gate = step("gate.ts", [runDir, "--show-cases"]);
-  say("");
-  say(gate.out.trimEnd());
-  if (gate.code > 1) {
-    say(`The run finished, and evalup gate could not read it (exit ${gate.code}): quote no number.`);
-    return 1;
+  if (code !== 0) {
+    if (code >= 2 && code <= 7) return code;
+    if (osPath.lexists(runDir)) say(`Nothing of this run is a result. evalup wait-run ${runDir} prints how to resume it.`);
+    return crashed("run-cases", code, null);
   }
-  const cases = list(get(plan, "cases")).map(dict);
-  const profile = osPath.join(work, "profile.json");
+
+  const shown = on("show-cases");
+  const gate = step("gate.ts", [runDir, ...(shown ? ["--show-cases"] : [])]);
+  // A closed gate gives its reasons: an exit 1 without one is a crash.
+  const closed = gate.code === EXIT_GATE_CLOSED && gate.out.split("\n").some((line) => strip(line).startsWith("gate closed:"));
   say("");
-  if (namesRule(cases) && list(get(loadObject(profile), "business_rules")).length > 0) {
-    const rules = step("rule_report.ts", [runDir, "--profile", profile, "--cases", planPath]);
+  if (gate.code !== 0 && !closed) {
+    const exit = refused(gate);
+    say(`The run finished, and evalup gate ${exit === 2 ? "cannot read it" : "gave no verdict"}: quote no number. Its directory: ${runDir}`);
+    return exit;
+  }
+  say(gate.out.trimEnd());
+  if (!shown) say(`Each case that did not pass, with the app's answer: evalup gate ${runDir} --show-cases`);
+  const cases = list(get(plan, "cases")).map(dict);
+  const profilePath = osPath.join(work.dir, "profile.json");
+  const profile = loadObject(profilePath);
+  say("");
+  if (namesRule(cases) && list(get(profile, "business_rules")).length > 0) {
+    const rules = step("rule_report.ts", [runDir, "--profile", profilePath, "--cases", planPath]);
     const lines = list(get(printed(rules.out) ?? new PyDict<JsonValue>(), "summary"));
     if (rules.code === 0 && lines.length > 0) for (const line of lines) say(oneLine(pyStr(line)));
-    else say(`business rules: not reported (evalup rule-report, exit ${rules.code}): ${oneLine(strip(rules.out))}`);
+    else say(`business rules: not reported (evalup rule-report, ${rules.code === null ? rules.signal : `exit ${rules.code}`}): ${oneLine(strip(rules.out))}`);
   }
   for (const line of reportLines({ mode, stateDir, runDir, cases, baseline: pin?.id ?? null, partial: text("layer") !== null || on("single-turn"),
-    closed: gate.code !== 0 })) say(line);
+    closed, routes: shown ? null : namedRoutes(plan, profile) })) say(line);
   const soft = get(plan, "gate") === "soft" ? " It is a soft gate: feedback on an edit, not a merge decision." : "";
   const summary = dict(get(readRun(runDir, "results.json") ?? new PyDict<JsonValue>(), "summary"));
   const failures = Number(get(summary, "failures") ?? 0);
   const scored = Number(get(summary, "passes") ?? 0) + failures;
   const open = scored === 0 ? ", and no case was scored: no result" : failures > 0 ? `, which is not a pass: ${plural(failures, "case")} failed` : "";
-  say(gate.code === 0 ? `GATE OPEN (exit 0)${open}` : `GATE CLOSED (exit ${EXIT_GATE_CLOSED}): see \`gate closed:\` above.${soft}`);
-  return gate.code === 0 ? 0 : EXIT_GATE_CLOSED;
+  say(closed ? `GATE CLOSED (exit ${EXIT_GATE_CLOSED}): see \`gate closed:\` above.${soft}` : `GATE OPEN (exit 0)${open}`);
+  return closed ? EXIT_GATE_CLOSED : 0;
 }
 
-if (isMain(import.meta)) process.exit(await main(process.argv.slice(2)));
+if (isMain(import.meta)) {
+  process.exit(await main(process.argv.slice(2)).catch((e: unknown) => {
+    // Uncaught, it would be exit 1: a closed gate's.
+    writeStderrQuiet(`${e instanceof Error ? (e.stack ?? e.message) : String(e)}\n`);
+    return EXIT_CRASHED;
+  }));
+}

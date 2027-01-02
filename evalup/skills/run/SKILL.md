@@ -39,15 +39,15 @@ one of the seal's 5 looks, and `evalup run` refuses it.
 ## 1. One command
 
 ```
-evalup run <state-dir> --mode <mode> [flags] [--yes]
+evalup run <state-dir> --mode <mode> --show-cases [flags] [--yes]
 ```
 
 It converts, validates, plans, estimates, runs and gates, and prints all §5
 needs. Launch it in the **foreground** of one Bash call, `timeout` 600000.
 **Never write the plan or a case body by hand.**
 
-- **`ERROR`** (exit 1, nothing ran): fix them all in the YAML, in one round, and
-  run it again. Never edit `work/*.json`.
+- **`ERROR`** (exit 2, nothing ran): fix them all in the YAML, in one round, and
+  run it again. Never edit `work/`.
 - Name each label fix it lists as awaiting the owner. Edit no warning away
   without saying so.
 - Settings are flags, never edits: `--oos-route <name>` for an out-of-scope route
@@ -89,20 +89,20 @@ Report nothing from a `running` run.
 
 ## 3. Read the exit code
 
-Codes 2 to 7 print `{"error": …}`: quote it.
+Codes 2 to 7 print `{"error": …}` or `ERROR` lines: quote it.
 
 | Code | Meaning | Response |
 |---|---|---|
 | 0 | Finished, gate open; not a pass by itself | §5. |
-| 10 | Finished, **gate closed** | §5; quote each `gate closed:` line. |
-| 1 | The suite has an error, or a harness bug | §1; a traceback: report it, no blind retry. |
-| 2 | Bad input or usage | Fix it, re-run. |
+| 1 | Finished, **gate closed** | §5; quote each `gate closed:` line. |
+| 2 | Bad input, or a suite `ERROR` | Fix it (§1), re-run. |
 | 3 | Pre-flight refused | `untrusted_adapter`: say in one sentence what its `would` says, then run its `approve` command alone, as printed: the prompt is the user's to answer. On a no, or nobody to ask, stop. Never set `EVALUP_TRUST_ADAPTER`. |
 | 4 | A canary failed: harness drift | **Quote no number from this run.** |
 | 5 | Too many infra errors | Never report the partial rate. |
 | 6 | `summary.missing_artifacts` | Not quotable, not a baseline, no report. |
 | 7 | `summary.scorer_errors`: numbers incomplete | Report only while naming the layers left unscored (step-by-step.md §After a resume has the calls). |
 | 9 | Stopped on the cost | §2. |
+| 70 | A step crashed | Report it; no blind retry. |
 | 128 + N | Killed | §2's `wait-run`. |
 
 **Codes 3–7, or a gate line with `infra:`, "on every attempt", "on every

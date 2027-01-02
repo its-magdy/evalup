@@ -815,13 +815,17 @@ says when a release bumps it.
   rules and the numbers a report needs. Each was a call of its own, and each
   call re-reads the session. It starts the existing commands, whose output, exit
   codes and checks are unchanged. An error in the suite stops it before any app
-  call (exit 1); so does the cost of anything but a smoke run of 15 cases or
-  fewer, until `--yes` (exit 9, new). Codes 2 to 7 are `run-cases`' own. A
-  closed gate is exit 10, and the last line says it. Every warning code is
+  call (exit 2); so does the cost of anything but a smoke run of 15 cases or
+  fewer, until `--yes` (exit 9, new). Exit 1 is a closed gate and nothing else,
+  as `evalup gate`'s is; 3 to 7 are `run-cases`' own; a step that crashed is 70.
+  The app's answers are printed only with `--show-cases`, which the skills pass
+  and a CI job should not; without it, a route the app returned that neither the
+  cases nor the profile name is not printed either. Every warning code is
   printed once with its count and cases; of a sealed case only the code and a
   count. A regression run is compared with the pinned baseline by itself, except
-  under `--layer` or another `--k`. Each run keeps its plan as
-  `work/plan-<run-id>.json`. It
+  under `--layer` or another `--k`. Each run keeps the suite it converted, the
+  validator's report and its plan in `work/<run-id>/`, where `wait-run` finds
+  the plan, so a run started beside it changes nothing in it. It
   never approves an adapter or pins, and refuses `--mode holdout`. No scoring
   change.
 - **`evalup compare RUN [BEFORE]` answers "did my edit help?"** (#317): the
@@ -872,7 +876,7 @@ says when a release bumps it.
 - **An adapter value that would be sent, or ignored, as written is refused**:
   exit 3 before any request, the health check included, from `run-cases`,
   `--dry-run`, `--resume`, `--probe` and `converse`. `evalup run` stops at its
-  validation, exit 1, or at the runner's own exit 3. The message names the field
+  validation, exit 2, or at the runner's own exit 3. The message names the field
   and never a variable's value. No verdict changes, so no re-pin. A run started
   with such an adapter cannot be resumed, and its folder is left as it was: fix
   the adapter and start a new run.

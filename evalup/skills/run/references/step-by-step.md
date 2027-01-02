@@ -1,6 +1,6 @@
 # The steps of `evalup run`, one by one
 
-For a holdout run, a suite to check without a run, or a run that was cut off. `<work-dir>` is `<state-dir>/work/`: derived files, rebuilt every time.
+For a holdout run, a suite to check without a run, or a run that was cut off. `<work-dir>` is `<state-dir>/work/`, or `<state-dir>/work/<run-id>/` once `evalup run` started the run.
 
 ## Convert and validate
 
@@ -35,8 +35,7 @@ all in one reply:
 
 - `evalup gate reports/<run-id> --show-cases` (a holdout run: without the flag).
 - When a case lists or covers a rule: `evalup rule-report reports/<run-id>
-  --profile <work-dir>/profile.json --cases <work-dir>/plan-<run-id>.json` (a
-  holdout run: `plan.json`).
+  --profile <work-dir>/profile.json --cases <work-dir>/plan.json`.
 - Smoke: Grep `results.json` for
   `untraced_tools|partly_unread_tools|loops_report_only`. Other modes: Read
   `results.json` and, where present, `routing_report.json`, `reliability.json`,
