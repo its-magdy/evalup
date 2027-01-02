@@ -79,13 +79,10 @@ interface Token {
   readonly id: TokenId;
   readonly start: ScanMark;
   readonly end: ScanMark;
-  /** directive name, alias/anchor name, scalar plainness */
+  /** directive name, alias/anchor name */
   readonly name?: string;
   readonly major?: number;
   readonly handle?: string | null;
-  readonly suffix?: string;
-  readonly prefix?: string;
-  readonly plain?: boolean;
 }
 
 interface SimpleKey {
@@ -529,18 +526,16 @@ class Scanner {
     const start = this.mark();
     let ch = this.peek(1);
     let handle: string | null;
-    let suffix: string;
     if (ch === "<") {
       handle = null;
       this.forward(2);
-      suffix = this.scanTagUri("tag", start);
+      this.scanTagUri("tag", start);
       if (this.peek() !== ">") {
         throw fail("ScannerError", "while parsing a tag", start, `expected '>', but found ${strRepr(this.peek())}`, this.mark());
       }
       this.forward();
     } else if (BLANK_Z.includes(ch)) {
       handle = null;
-      suffix = "!";
       this.forward();
     } else {
       let length = 1;
@@ -559,12 +554,12 @@ class Scanner {
         handle = "!";
         this.forward();
       }
-      suffix = this.scanTagUri("tag", start);
+      this.scanTagUri("tag", start);
     }
     if (!SPACE_BREAKS_Z.includes(this.peek())) {
       throw fail("ScannerError", "while scanning a tag", start, `expected ' ', but found ${strRepr(this.peek())}`, this.mark());
     }
-    return { id: "<tag>", start, end: this.mark(), handle, suffix };
+    return { id: "<tag>", start, end: this.mark(), handle };
   }
 
   private scanBlockScalar(folded: boolean): Token {
@@ -600,7 +595,7 @@ class Scanner {
       end = this.scanBlockScalarBreaks(indent);
       if (!(this.column === indent && this.peek() !== "\0")) break;
     }
-    return { id: "<scalar>", start, end, plain: false };
+    return { id: "<scalar>", start, end };
   }
 
   private scanBlockScalarIndicators(start: ScanMark): number | null {
@@ -659,7 +654,7 @@ class Scanner {
       this.scanFlowScalarNonSpaces(double, start);
     }
     this.forward();
-    return { id: "<scalar>", start, end: this.mark(), plain: false };
+    return { id: "<scalar>", start, end: this.mark() };
   }
 
   private scanFlowScalarNonSpaces(double: boolean, start: ScanMark): void {
@@ -753,7 +748,7 @@ class Scanner {
       const more = this.scanPlainSpaces();
       if (!more || this.peek() === "#" || (this.flowLevel === 0 && this.column < indent)) break;
     }
-    return { id: "<scalar>", start, end, plain: true };
+    return { id: "<scalar>", start, end };
   }
 
   /** scan_plain_spaces: whether it returned any chunk (a falsy return ends the scalar). */

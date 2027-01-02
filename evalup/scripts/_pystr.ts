@@ -507,7 +507,7 @@ export function timedeltaRepr(us: number): string {
   return `datetime.timedelta(${parts.length === 0 ? "0" : parts.join(", ")})`;
 }
 
-function checkOffset(us: number): void {
+export function checkOffset(us: number): void {
   if (us <= -86400000000 || us >= 86400000000) {
     throw new PyValueError(
       "offset must be a timedelta strictly between -timedelta(hours=24) and timedelta(hours=24), " +

@@ -887,7 +887,7 @@ export function strRepr(s: string): string {
 
 /** _PyUnicode_TransformDecimalAndSpaceToASCII: below U+007F a character is kept; a Python space becomes ' ', a
  * decimal digit its ASCII digit; anything else becomes '?' and ends the string. */
-function transformDecimalAndSpace(s: string): string {
+export function transformDecimalAndSpace(s: string): string {
   let out = "";
   for (const ch of s) {
     const cp = ch.codePointAt(0) ?? 0;
