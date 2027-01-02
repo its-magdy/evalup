@@ -5,9 +5,6 @@
 // which run main() in-process here on the same fixtures. The rest of tests/test_score_cost.py, which starts
 // score_cost as a subprocess, is score_cost_b.test.ts (stage 6): it starts a FakeApp, and this file spawns CPython
 // synchronously, so the two cannot share a file (support/no-spawnsync.test.ts).
-//
-// TestDecimalAgainstCPython is this port's own: the price parser (Decimal(str(raw)) * 10**6) against CPython's
-// decimal module on a generated set of strings.
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

@@ -62,7 +62,8 @@ describe("a header that cannot be read", () => {
     expect(sent(APP, "sid=1; Path=/; Max-Age", "theme=dark; Path=/")).toBe("sid=1; theme=dark");
   });
 
-  test.each(["Expires=Wed, 09 Foo 2030 10:00:00 GMT", "Expires=Wed, 31 Feb 2030 10:00:00 GMT", "Expires=0", "Expires",
+  test.each(["Expires=Wed, 09 Foo 2030 10:00:00 GMT", "Expires=Wed, 31 Feb 2030 10:00:00 GMT",
+    "Expires=Fri, 01 Jan 1600 00:00:00 GMT", "Expires=0", "Expires",
     "Max-Age=", "Max-Age=soon", 'Max-Age="0"', "Domain", "Domain=", "Priority=High", "=", ""])(
     "the attribute `%s` is ignored: a session cookie", (attribute) => {
       const jar = jarAfter(APP, `sid=1; Path=/; ${attribute}`, "theme=dark; Path=/");
