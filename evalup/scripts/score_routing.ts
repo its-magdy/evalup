@@ -1,5 +1,11 @@
-// Routing scorer for evalup: a 1:1 port of score_routing.py (docs/ts-port-handoff.md, stage 2b). The Python module's
-// docstring is the documentation (and its --help text); each function here names its Python twin.
+// Routing scorer for evalup: a 1:1 port of score_routing.py; each function here names its Python twin. The rows and the
+// report are docs/runner-contract.md §5.2.
+//
+// A case that passes through `acceptable` or a clarification is no mismatch: it is left out of the matrix and of
+// P/R/F1, counted under `accepted_alternates`, and `accuracy` still counts it as a pass. So `micro_f1` is not
+// redundant: it is the matrix's own accuracy, which nothing else reports, and its gap to macro_f1 is the
+// class-imbalance warning. Micro weighs every case alike and macro every route, so they part when a busy route
+// carries the score over a failing one.
 //
 // Where the port differs in form, not in result:
 //   - A route label is any hashable JSON value, as in Python (a str in practice): the confusion matrix and the
@@ -187,7 +193,9 @@ export function main(argv: string[]): number {
     );
   }
 
-  // Macro averages run over labels with SUPPORT only (see score_routing.py).
+  // Macro averages run over labels with SUPPORT only. A label that was only predicted (__no_route__, a made-up route)
+  // has no expected case, so its F1 of 0 is no measurement: averaged in, it would drag macro_f1 down and set off the
+  // gap warning below. It stays visible under spurious_labels.
   const supported = [...perTarget].filter(([, d]) => truthy(d.get("support")));
   const supportedLabels = new PyDict<true, PyKey>();
   for (const [lab] of supported) supportedLabels.set(lab, true);

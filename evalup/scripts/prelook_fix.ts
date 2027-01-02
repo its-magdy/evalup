@@ -1,12 +1,23 @@
-// Apply a recorded pre-look fix to a sealed holdout, and list the seal (#99): a 1:1 port of prelook_fix.py
-// (docs/ts-port-handoff.md, stage 4-D). The Python module's docstring is the documentation; each function here
-// names its Python twin.
+// Apply a recorded pre-look fix to a sealed holdout, and list the seal (#99): a 1:1 port of prelook_fix.py; each
+// function here names its Python twin. When a fix is allowed and what it records is in
+// skills/generate/references/label-lifecycle.md, "A sealed holdout case, before its first look".
+//
+// --transformation is a JSON object, a file's path or the object itself:
+//   {"statement": "<what is wrong and why, in words that name no holdout case>",
+//    "op": "replace_item" | "remove_item" | "set" | "delete",
+//    "path": "expect.<key>[.<key>...]" (or a list of keys), and the op's operands}
+//   replace_item  {"from": X, "to": Y}   every item equal to X in the list at path becomes Y
+//   remove_item   {"value": X}           every item equal to X leaves the list at path
+//   set           {"from": X, "to": Y}   the value at path, when equal to X, becomes Y
+//   delete        {"from": X}            the key at path, when its value equals X, goes
+// A case matches when the op would change it, and every match is changed, in every split: nobody picks which sealed
+// cases get it. The hash of a case is the one a run records: sha256 of its canonical JSON (manifest.yaml's
+// cases[].sha256).
 //
 // Where the port differs in form, not in result:
-//   - convert_suite.ts is started through _common.scriptArgv (§6), at both of Python's sites. Every message still
-//     names `convert_suite.py`.
+//   - convert_suite.ts is started through _common.scriptArgv, at both of Python's sites.
 //   - A Python dict or list operation that raises on an off-shape value (`.get` on a list, `x["k"]` missing, an
-//     unhashable set member) throws the same exception here (exit 1, §4.11), through the small helpers below.
+//     unhashable set member) throws the same exception here (exit 1), through the small helpers below.
 //   - `exc.strerror` is the C library's wording, read from _common.osErrorStr.
 import {
   closeSync,
@@ -92,7 +103,7 @@ const OPERANDS: ReadonlyMap<string, readonly string[]> = new Map([
   ["delete", ["from"]],
 ]);
 const SEALED_TEMPLATE_PREFIX = "ho_";
-const SEALED_RUBRIC_PREFIX = "ho-"; // a rubric id is [a-z0-9-] (_rubric.py)
+const SEALED_RUBRIC_PREFIX = "ho-"; // a rubric id is [a-z0-9-] (_rubric.ts)
 
 const SCRIPTS_DIR = import.meta.dir;
 
@@ -203,7 +214,7 @@ function runConvertSuite(args: readonly string[]): { returncode: number; stdout:
   return { returncode: returncodeOf(proc), stdout };
 }
 
-// -- reading the suite, through convert_suite.py only -------------------------------------------------------------
+// -- reading the suite, through convert_suite.ts only -------------------------------------------------------------
 
 /** convert. */
 export function convert(stateDir: string, ...flags: string[]): JsonValue {
@@ -241,7 +252,7 @@ function orList(x: JsonValue): JsonValue {
   return truthy(x) ? x : [];
 }
 
-/** template_ids: [{template_id, sha256}] from convert_suite.py --templates. */
+/** template_ids: [{template_id, sha256}] from convert_suite.ts --templates. */
 export function templateIds(entries: JsonValue): Dict[] {
   return pyList(entries).map((e) => pyDict({ template_id: at(e, "template_id"), sha256: at(e, "sha256") }));
 }
@@ -273,7 +284,7 @@ export function rubricPins(case_: Dict): Set<string> {
 
 type RubricEntry = [entry: Dict, names: Set<string>];
 
-/** rubric_ids: [(entry, names)] from convert_suite.py's `rubrics`: `entry` is {rubric_id, sha256} (the frontmatter
+/** rubric_ids: [(entry, names)] from convert_suite.ts's `rubrics`: `entry` is {rubric_id, sha256} (the frontmatter
  * rubric_id, else the file name), `names` every form a pin could match (both, normalized). */
 export function rubricIds(entries: JsonValue): RubricEntry[] {
   const out: RubricEntry[] = [];
@@ -546,7 +557,7 @@ const VERSION_LINE = compile(String.raw`(?m)^dataset_version:[ \t]*(\d+)([ \t]*(
 const PRELOOK_HEAD = compile(String.raw`(?m)^prelook_fixes:[ \t]*(\[\])?[ \t]*$`);
 
 /** bump_manifest_text: dataset.yaml with dataset_version + 1 and `entries` appended under `prelook_fixes:`, edited
- * as text (no YAML writer here). Anything this cannot place with certainty is a refusal; convert_suite.py re-reads
+ * as text (no YAML writer here). Anything this cannot place with certainty is a refusal; convert_suite.ts re-reads
  * the result either way. */
 export function bumpManifestText(text: string, oldVersion: JsonValue, entries: readonly Dict[]): string {
   const next = plusOne(oldVersion);

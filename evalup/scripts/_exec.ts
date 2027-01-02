@@ -1,5 +1,8 @@
-// `invocation.mode: exec` -- one process per app call: a 1:1 port of _exec.py (docs/ts-port-handoff.md, stage 3).
-// The Python module's docstring is the documentation; each function here names its Python twin.
+// `invocation.mode: exec` -- one process per app call: a 1:1 port of _exec.py; each function here names its Python
+// twin. The rules (an argv list and no shell, the allowlisted environment, the process group, which failure is a
+// timeout, a crash or `transport`) are docs/runner-contract.md §4 item 2d; how to write the command is
+// skills/discover/references/adapters/exec.md. A crash, a non-zero exit or a signal, is thrown here as kind
+// `connection`, which run_cases records as `crashed`.
 //
 // Where the port differs in form, not in result:
 //   - run() is async (Bun has no blocking pipe I/O): it returns a Promise of the same result, or rejects with the

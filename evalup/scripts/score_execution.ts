@@ -1,6 +1,9 @@
-// Deterministic execution-accuracy scorer for data-Q&A agents: a 1:1 port of score_execution.py
-// (docs/ts-port-handoff.md, stage 2b). The Python module's docstring is the documentation (and its --help text);
-// each function here names its Python twin.
+// Deterministic execution-accuracy scorer for data-Q&A agents: a 1:1 port of score_execution.py; each function here
+// names its Python twin. It compares the result set, never the query or the prose, so any correct path to the data
+// passes. How rows and scalars compare is in skills/generate/references/case-fields.md ("Results with rows"). It only
+// compares: the expected side is stored in the case and the runner extracts the actual one (docs/runner-contract.md
+// §5.3); one it could not extract is `unscorable`, never a mismatch. A bare expected number accepts any unit back, since with one unit this cannot
+// tell decoration from a wrong unit: a unit that is part of the answer goes into the expected value.
 //
 // Where the port differs in form, not in result:
 //   - as_number's float is a JavaScript number (a Python float is an IEEE double); it is never output, only
@@ -443,7 +446,8 @@ function scoreRows(spec: PyDict<JsonValue>, expected: JsonValue[], actual: JsonV
       reason: "actual.rows must be a list, got " + `${pyTypeName(actual)}`,
     });
   }
-  // OMITTED and EXPLICITLY EMPTY `columns` must stay distinguishable (see score_execution.py).
+  // OMITTED and EXPLICITLY EMPTY `columns` must stay distinguishable: taken as omitted, `columns: []` would compare
+  // whole rows, and a correct result with an extra column would fail. So an empty list is an error, not a mode.
   let columns: string[];
   let scalarRows: boolean;
   const declared = get(spec, "columns");

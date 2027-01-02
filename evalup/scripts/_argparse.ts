@@ -1,11 +1,12 @@
 // The subset of Python's argparse the 31 CLIs use, with CPython 3.11's parsing semantics and error lines: a port
-// of argparse.ArgumentParser.parse_known_args and what it calls (3.11.11, the oracle's interpreter). The exit code
+// of argparse.ArgumentParser.parse_known_args and what it calls (3.11.11, .tool-versions). The exit code
 // (2) and the `<prog>: error: <message>` line are Python's byte for byte; tests-ts/argparse.test.ts holds them to
 // goldens made by running every CLI's real parser (`git show cd11fdae:evalup/tests-ts/golden-gen/gen_argparse.py`).
 //
-// Allowed to differ (docs/ts-port-handoff.md §4): the `--help` text and the `usage:` block, which here are short
-// and plain; and abbreviations: `--out` for `--output` is "unrecognized arguments", not the option. A single-dash
-// option with its value attached (`-ofile`) and combined single-dash flags are not abbreviations and work.
+// Allowed to differ (docs/python-differences.md, item 1): the `--help` text and the `usage:` block, which here are
+// short and plain; and abbreviations: `--out` for `--output` is "unrecognized arguments", not the option. A
+// single-dash option with its value attached (`-ofile`) and combined single-dash flags are not abbreviations and
+// work.
 //
 // Supported: actions store, store_true, append, help, version; type int, float
 // or a function (which may throw ArgumentTypeError); choices; nargs ? (a positional's), +, N, REMAINDER (argparse.REMAINDER);
@@ -25,7 +26,7 @@
 //
 // The program name is the command typed (`evalup gate`) under bin/evalup, else the running script's basename
 // (`x.ts`), as Python's is `x.py`, unless `prog` is given; a
-// subparser's is `<parent prog> <name>`. The oracle normalises `.py`/`.ts` in the error line (§10).
+// subparser's is `<parent prog> <name>`.
 import { basename } from "node:path";
 import { DISPATCHED, DISPATCHED_PROG, writeStderr, writeStdout } from "./_common.ts";
 import { PyOSError } from "./_pyexc.ts";

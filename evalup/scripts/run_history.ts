@@ -1,5 +1,17 @@
-// Longitudinal view over a state dir's runs for evalup: a 1:1 port of run_history.py (docs/ts-port-handoff.md,
-// stage 2a). The Python module's docstrings are the documentation; each function here names its Python twin.
+// Longitudinal view over a state dir's runs for evalup: a 1:1 port of run_history.py; each function here names its
+// Python twin. What it is for is in skills/analyze/references/history-and-cost.md, "Trends"; what makes one series is
+// in the output's `comparability`. Layers switched off at run time (the manifest's traces.disabled_layers) are an
+// outcome, not a setting: a warning, never a series key, since splitting on them would hide the loss.
+//
+// Why exact Mann-Kendall, at the five to fifteen runs a series has before the dataset changes: Cox-Stuart tests n/2
+// pairs, so at n = 6 its smallest one-sided p is 0.125 and it can never flag, where Mann-Kendall uses all 15 pairs and
+// reaches 1/720; Page's test needs several values per run, or the same cases in every run. It finds a monotone tendency
+// only. One drop that then stays flat can pass it, no flag is not proof of no drift (`p_floor`, `underpowered`), a run
+// of 4 cases counts as much as one of 400, and nothing corrects for the number of metrics tested (`metrics_tested`).
+//
+// The journal takes its cases from results.json, which only counts the sealed ones: the runner's per-case verdict
+// files, which name them, are not read. The manifest gives the series key and each case's hash. Nothing is written
+// into a run directory: history belongs to reports/, and a copy inside one run is stale when the next one lands.
 //
 // Where the port differs in form, not in result:
 //   - The exact null's polynomial coefficients are bigints (Python's ints are unbounded); a count printed in the
@@ -57,9 +69,9 @@ import { nowSealed } from "./_unchanged.ts";
 const ROUTING_REPORT = "routing_report.json";
 const RELIABILITY = "reliability.json";
 
-// stats.py's ATTRITION_WARN_FRACTION, restated at series scope.
+// stats.ts's ATTRITION_WARN_FRACTION, restated at series scope.
 const ATTRITION_WARN_FRACTION = 0.1;
-// stats.py's MAX_REPORTED_IDS, in spirit.
+// stats.ts's MAX_REPORTED_IDS, in spirit.
 const MAX_REPORTED_CASES = 40;
 // Past the cap the series is still emitted and the drift block says it was not tested.
 export const MAX_EXACT_RUNS = 100;

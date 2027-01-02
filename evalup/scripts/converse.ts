@@ -1,6 +1,12 @@
-// converse -- send one turn of a simulated conversation (#33, phase 2a). A 1:1 port of converse.py
-// (docs/ts-port-handoff.md, stage 4). The Python module's docstring is the documentation; each function here names
-// its Python twin.
+// converse -- send one turn of a simulated conversation (#33, phase 2a). A 1:1 port of converse.py; each function here
+// names its Python twin. How it is driven is in skills/generate/references/simulate.md, the design in
+// docs/multi-turn-phase2-proposal.md.
+//
+// It scores nothing. What it prints names files and never quotes them, the app's answers and the simulator's text
+// alike, so app output stays out of the main session (#37). Nothing is re-sent inside a conversation: a retryable
+// outcome ends the attempt (exit 4), and a restarted simulation is a new simulation. The conversation's client state
+// (simulation/state.json and cookies.lwp, mode 0600) is deleted when it ends, and resolved auth never reaches disk: the
+// headers are rebuilt from the environment on every call.
 //
 // Where the port differs in form, not in result:
 //   - Bun has no blocking network I/O, so everything that reaches the app (or sleeps) is `async` and `main` returns a
@@ -19,8 +25,7 @@
 //     error by its Python class (FileExistsError, PermissionError, ...) and str(); _cookiejar.LoadError (an
 //     OSError, as in Python, with no errno code) by its own name. A KeyboardInterrupt ends the process as Python's
 //     did, through run_cases' endProcess.
-//   - convert_suite is started as a subprocess, its `.ts` twin through _common.scriptArgv (§6); messages keep the
-//     name `convert_suite.py`.
+//   - convert_suite is started as a subprocess, its `.ts` twin through _common.scriptArgv.
 import { createHash } from "node:crypto";
 import { chmodSync, closeSync, openSync, readFileSync, readdirSync, rmdirSync, unlinkSync, writeSync } from "node:fs";
 
@@ -129,14 +134,18 @@ export const RESTART = "restart";
 export const CAPPED = "capped";
 export const ABANDONED = "abandoned";
 export const APPROVAL_INTERRUPT = "approval_interrupt";
-// The statuses that make a transcript (see the Python).
+// The statuses that make a transcript: the yield's denominator, and the only ones flagged. app_error is the app's 4xx
+// or empty answer, flagged turn_error. approval_interrupt (#186, #212) is never flagged: the app is waiting, nothing
+// failed. unscored is a void: a simulator error (`reply`, `never_reveal`) or the harness's (`harness`: no session id,
+// a reply the history cannot carry). The rest are attempts.
 export const TRANSCRIPT_STATUSES = [STOPPED, MAX_TURNS, APP_ERROR, APPROVAL_INTERRUPT] as const;
 export const FLAG_CODES = ["max_turns", "goal_not_met", "turn_error"] as const;
 export const SIMULATOR_VOIDS = ["reply", "never_reveal"] as const;
 export const SIMULATOR_ERRORS = ["none", "benign", "critical"] as const;
 export const FLAG_RULINGS = ["real", "not_real", "unclear"] as const;
 export const LABEL_ROLES = ["owner", "delegate"] as const;
-// A reply's tokens summed over its API calls (see the Python, #190, #191).
+// A reply's tokens summed over its API calls, fresh or continued: a continued reply re-reads its whole context (#190),
+// and a reply takes about two calls, a Read and then the answer (#191).
 export const LAUNCH_TOKENS = [47_000, 50_000] as const;
 // --sim-tokens is what the Agent result shows: the launch's last call.
 export const SIM_TOKENS_NOTE = "sim_tokens is an undercount: each is the Agent result's " +
@@ -314,7 +323,7 @@ function dict(...entries: [string, unknown][]): Obj {
 
 // -- the scenario -------------------------------------------------------------------------------------------------
 
-/** load_scenario: the scenario as a dict: JSON, or YAML through convert_suite.py. */
+/** load_scenario: the scenario as a dict: JSON, or YAML through convert_suite.ts. */
 export function loadScenario(path: string): Obj {
   if (!osPath.isfile(path)) bad(`--scenario ${path}: not a file`);
   let text: string;
@@ -521,7 +530,11 @@ function openAppend(path: string): number {
   return openSync(path, "a");
 }
 
-/** Ledger: every app call converse makes for this app, by wall-clock finish time (see the Python). */
+/** Ledger: every app call converse makes for this app, by wall-clock finish time, so the adapter's rate budget (#76)
+ * holds across processes and conversations. Its lock is held for the wait, the send and the append: up to four converse
+ * calls can overlap. On Windows there is no lock, and two of them can share a slot. A row may also carry `not_before`,
+ * the wait a retryable outcome asked for: the next call, of any conversation, waits it out, so the skill never
+ * sleeps. */
 export class Ledger {
   path: string;
   lockPath: string;
@@ -1520,7 +1533,8 @@ export async function turnLocked(a: Args): Promise<number> {
     await emit(summary(cdir, transcript, "done"));
     return runCases.EXIT_OK;
   }
-  // The transcript first, then the state (see the Python).
+  // The transcript first, then the state: a crash between them leaves a transcript that knows the turn and no stale
+  // state to resend from (the old state.json goes before the transcript is written).
   forgetState(cdir, true);
   writeAssignment(cdir, scenario, transcript);
   writeTranscript(cdir, transcript);
@@ -1740,7 +1754,7 @@ export function backoffList(text: string): unknown[] {
  * the app, then take SIGINT as Python's KeyboardInterrupt (default_int_handler): a send's `finally` (the ledger's row)
  * runs on the way out. The other subcommands keep Bun's
  * default, which ends the process by SIGINT at once, as Python's uncaught KeyboardInterrupt did (its traceback
- * aside, §4.11). */
+ * aside). */
 let SIGINT_AT_ENTRY = false;
 
 export async function main(argv: string[]): Promise<number> {
@@ -1889,7 +1903,7 @@ export async function main(argv: string[]): Promise<number> {
 }
 
 /** A BrokenPipeError raised by the print in one of main's handlers: uncaught in Python, so its traceback (the text
- * is §4.11's) and then the interpreter's end, whose stdout flush fails again: 120. Anything else is rethrown. */
+ * is not Python's) and then the interpreter's end, whose stdout flush fails again: 120. Anything else is rethrown. */
 async function uncaughtWhileHandling(first: unknown, printed: unknown): Promise<number> {
   if (!(printed instanceof BrokenPipeError)) throw printed;
   return await runCases.endProcess(1, false, `Traceback (most recent call last):\n  File "converse", in main\n` +

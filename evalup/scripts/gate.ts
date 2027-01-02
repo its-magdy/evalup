@@ -1,14 +1,15 @@
-// Read a finished run and say, in an exit code, whether it may merge: a 1:1 port of gate.py
-// (docs/ts-port-handoff.md, stage 2b-C). The Python module's docstring is the documentation (and its --help text);
-// each function here names its Python twin.
+// Read a finished run and say, in an exit code, whether it may merge: a 1:1 port of gate.py;
+// each function here names its Python twin. What closes it is in CONTRIBUTING.md ("`gate.ts` fails closed", "A re-run
+// excuses what was missing, never what was forbidden"); `--baseline`, `--rerun` and use in CI are in
+// skills/run/references/ci-gate.md. run_cases exits 0 on a red suite, since its code says whether the run completed:
+// this is the other half, and no model may be in it.
 //
 // Where the port differs in form, not in result:
 //   - A count is an int of any size (_pyjson gives a bigint past 2^53 - 1), and Python's bool is an int: the
 //     arithmetic on counts goes through intOf/intAdd/intSub, which follow Python's.
 //   - `map(str, x)` over a value that is not a list iterates it as Python would (a str by code point, a dict by
 //     key) and raises Python's TypeError for one that is not iterable, through pyIter.
-//   - run_cases --verify is started with _common.scriptArgv(<scripts>/run_cases.ts) (stage 3). Messages keep the
-//     run_cases.py wording.
+//   - run_cases --verify is started with _common.scriptArgv(<scripts>/run_cases.ts).
 import { readFileSync, readdirSync } from "node:fs";
 
 import { ArgumentParser } from "./_argparse.ts";
@@ -168,7 +169,7 @@ class TimeoutExpired extends Error {
   override name = "TimeoutExpired";
 }
 
-/** verify_reasons: run_cases.py --verify, as a subprocess like every scorer call here. `sealedSince` is what the gated
+/** verify_reasons: run_cases.ts --verify, as a subprocess like every scorer call here. `sealedSince` is what the gated
  * run's manifest lists as sealed in the holdout now, when `runDir` is another run (#372): a problem that may name one of
  * those cases is counted, not quoted, wherever in that run the id came from. */
 export function verifyReasons(runDir: string, sealedSince: ReadonlySet<string> = new Set()): string[] {
@@ -276,7 +277,7 @@ function objectAt(path: string, refuse: (message: string) => never): PyDict {
   return isDict(doc) ? doc : refuse(`${path}: expected a JSON object, got ${pyTypeName(doc)}`);
 }
 
-/** resolve_baseline: a run directory, or a baseline.json pointer (pin_baseline.py's). `refuse` is what a path that is
+/** resolve_baseline: a run directory, or a baseline.json pointer (pin_baseline.ts's). `refuse` is what a path that is
  * neither meets, here and below: exit 2, in this command's words or in those of another that loads a baseline. */
 export function resolveBaseline(path: string, refuse: (message: string) => never = die): string {
   if (osPath.isdir(path)) return path;

@@ -1,6 +1,9 @@
-// Write reports/baseline.json from a finished run's manifest (#53): a 1:1 port of pin_baseline.py
-// (docs/ts-port-handoff.md, stage 2b-C). The Python module's docstring is the documentation (and its --help text);
-// each function here names its Python twin.
+// Write reports/baseline.json from a finished run's manifest (#53): a 1:1 port of pin_baseline.py; each function here
+// names its Python twin. What it refuses is in refusals() and skills/generate/references/label-lifecycle.md
+// §Re-pinning. Which run to pin stays the skill's decision.
+//
+// A run whose gate is closed is pinned, and the notes say so: a diff measures change, not health. It reads no YAML, so
+// it cannot see that dataset.yaml has moved on since the run; the next diff then compares only the unchanged cases.
 //
 // Where the port differs in form, not in result:
 //   - die() exits at once, where Python's SystemExit runs the `finally` blocks on its way out; write_atomic

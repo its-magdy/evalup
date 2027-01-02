@@ -175,8 +175,7 @@ describe("TestPluginLayout", () => {
 
   test("a docs/ page the plugin names exists, and so does the section it cites", async () => {
     // #324 moved design history out of docs/ and trimmed what stayed, while skills, scripts and messages cite the
-    // pages by section ("docs/judge-run.md SS7"). The two names below were deleted long ago and are cited as history.
-    const deleted = new Set(["ts-port-handoff.md", "stage-6-plan.md"]);
+    // pages by section ("docs/judge-run.md SS7").
     const files = [...["skills", "agents", "docs", "rubrics"].flatMap((d) => rglobMd(join(ROOT, d))),
       join(ROOT, "README.md"),
       ...readdirSync(join(ROOT, "scripts")).filter((n) => n.endsWith(".ts")).map((n) => join(ROOT, "scripts", n))];
@@ -185,7 +184,6 @@ describe("TestPluginLayout", () => {
       const missing: string[] = [];
       for (const m of readText(path).matchAll(/(?<![\w./-]|design-history\/)(?:\$\{CLAUDE_PLUGIN_ROOT\}\/)?docs\/([\w-]+\.md)`?(?:\s+(?:§|SS)(\d+))?/g)) {
         const [, name = "", section] = m;
-        if (deleted.has(name)) continue;
         const doc = join(ROOT, "docs", name);
         if (!isFile(doc)) missing.push(name);
         else if (section !== undefined) {
@@ -258,7 +256,7 @@ describe("TestPluginLayout", () => {
   });
 
   test("test_run_pre_approves_the_judge_and_nothing_wider", async () => {
-    // docs/judge-run.md SS10 and open question 3: headless, an unlisted subagent launch may be a silent denial. Only
+    // docs/judge-run.md SS10 and SS17 decision 3: headless, an unlisted subagent launch may be a silent denial. Only
     // the judge, never a bare `Agent`, and no other skill launches it at run time. #33: generate --simulate launches
     // the simulated user, and so does run under --experimental-simulate (#33 2b), after the judge.
     const granted = new Map([["run", ["Agent(evalup:judge)", "Agent(evalup:simulated-user)"]],

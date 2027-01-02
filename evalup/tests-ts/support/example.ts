@@ -1,6 +1,6 @@
 // The quickstart example's fixtures (stage 6), ported from the Python suite's ExampleCase (tests/_fx_example.py):
 // `exampleFixture` gives a `describe` what ExampleCase gave a class: a temp state directory, the HelpdeskApp up,
-// the committed converted.json, and the plan run/SKILL.md SS1 builds from plan.template.json.
+// the committed converted.json, and the plan a run would be given, built from plan.template.json.
 import { beforeEach } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -59,7 +59,7 @@ export interface ExampleFixture {
   readonly app: HelpdeskApp;
   readonly converted: Dict;
   addCleanup(fn: () => unknown): void;
-  /** Exactly the substitution run/SKILL.md SS1 performs: five values the template cannot commit. */
+  /** plan.template.json with the five values it cannot commit filled in. */
   buildPlan(overrides?: Overrides): Dict;
   /** The runner on `plan`, with HELPDESK_BASE_URL set: (returncode, stdout JSON or null, the process). */
   invoke(plan: Dict, extraArgv?: readonly string[]): Promise<[number, JsonValue | null, RunResult]>;

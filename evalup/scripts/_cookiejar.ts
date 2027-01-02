@@ -1,6 +1,6 @@
 // HTTP cookies for the cookie conversation style: the part of CPython 3.11.18's `http.cookiejar` that run_cases and
-// converse execute, ported function for function (docs/ts-port-handoff.md, stage 3, lane C). 3.11.18 refuses a
-// negative `Version` (set_ok_version, return_ok_version, _cookie_from_cookie_tuple), which 3.11.14 accepted (3-D).
+// converse execute, ported function for function. 3.11.18 refuses a negative `Version` (set_ok_version,
+// return_ok_version, _cookie_from_cookie_tuple), which 3.11.14 accepted.
 //
 // Shared module, not a CLI: run_cases uses `CookieJar`, converse `LWPCookieJar` (`save` and `load` with Python's
 // ignore_discard and ignore_expires). `extractCookies` takes the raw Set-Cookie values. `Request` and the
@@ -8,9 +8,9 @@
 // caller can set another, so what its settings would switch on (RFC 2965 cookies, third-party checks, block
 // lists, strict domains) is not.
 //
-// Python's `time.time()` is `hooks.time()`, so a test fixes the clock (CPython's tests patch `time.time`; so does
-// the side-by-side harness). It is also the clock `_str2time` reads for a two-digit year's century, through
-// `time.localtime`: here the local year of `new Date()`, which follows TZ as Python does.
+// Python's `time.time()` is `hooks.time()`, so a test fixes the clock (CPython's tests patch `time.time`). It is
+// also the clock `_str2time` reads for a two-digit year's century, through `time.localtime`: here the local year of
+// `new Date()`, which follows TZ as Python does.
 //
 // Exceptions keep Python's class names (`ValueError`, `TypeError`, `OverflowError`, `AttributeError`, `KeyError`,
 // `LoadError`). Where `http.cookiejar` swallows every exception (`make_cookies`, `_really_load`) it first calls

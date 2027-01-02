@@ -1,6 +1,11 @@
-// Reliability reducer for repeated runs of the SAME case: a 1:1 port of reduce_repeats.py (docs/ts-port-handoff.md,
-// stage 2b-B). The Python module's docstring is the documentation (pass@k and pass^k, exact combinatorics); each
-// function here names its Python twin.
+// Reliability reducer for repeated runs of the SAME case: a 1:1 port of reduce_repeats.py; each function here names its
+// Python twin.
+//
+// For a case with c passes in n repeats, exactly and with no sampling, then averaged over the cases:
+//   pass@k = 1 - C(n-c, k) / C(n, k)   it succeeds at least once in k tries (the unbiased Codex/HumanEval estimator)
+//   pass^k = C(c, k) / C(n, k)         it succeeds on all k tries (tau-bench): the reliability number
+// Both are always reported, since their gap is the flakiness signal and a single run hides it. k defaults to the
+// smallest repeat count present, so no case is dropped.
 import { ArgumentParser } from "./_argparse.ts";
 import { isMain, addVersionFlag, die, loadJsonl, requireRange, printStdout } from "./_common.ts";
 import { type JsonValue, PyDict, type PyKey, dumps, pyDict, pyEq, pySorted } from "./_pyjson.ts";

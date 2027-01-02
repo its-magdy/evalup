@@ -8,7 +8,7 @@ import { FakeApp, type FakeReply, type Responder } from "../support/http.ts";
 import { type Overrides, makeCase, makePlan, otlp, pd, runnerFixture, span } from "../support/runner.ts";
 import { type Dict, dict, put, withItems, writeJson } from "./lane4-util.ts";
 
-/** make_case as a two-turn conversation: the final turn's checks are the top-level expect, as case-format.md
+/** make_case as a two-turn conversation: the final turn's checks are the top-level expect, as conversations.md
  * says. */
 export function conversationCase(caseId = "c-convo-01", turns: unknown[] | null = null, overrides: Overrides = {}): Dict {
   const c = makeCase(caseId, overrides);

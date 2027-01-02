@@ -10,9 +10,9 @@ target-version = "py311"
 line-length = 88
 
 # PLW1514 (explicit encoding=) is preview-gated. It is cited BY NAME in
-# _common.load_text's docstring, alongside PEP 597, as the reason every read in
-# this harness passes encoding="utf-8" -- so it is enabled rather than left as
-# folklore a future edit can quietly drop.
+# tests-ts/scorers_e.test.ts, alongside PEP 597, as the reason every read passed
+# encoding="utf-8" in the Python the port replaced: the default is the locale's,
+# so a C locale could change what a file says. The generators keep to it.
 preview = true
 
 [lint]

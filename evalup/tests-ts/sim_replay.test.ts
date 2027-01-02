@@ -1,11 +1,11 @@
 // tests/test_sim_replay.py's tests that call a scripts/ module in-process: _common.replay_sha256 /
-// replay_sha256_before_hashed (TestValidatorRules, on scripts/_common.ts; the hash is checked by validate_cases.py,
+// replay_sha256_before_hashed (TestValidatorRules, on scripts/_common.ts; the hash is checked by validate_cases.ts,
 // so these also prove the TypeScript hash is the one Python accepts), and sim_replay itself (TestWordingHeuristic,
 // and TestReproduce.test_a_plan_record_bound_to_the_old_hash_is_named, which calls load_draft in-process; stage 4).
 // The rest of the file starts sim_replay as a subprocess: sim_replay_b.test.ts since stage 6 (lane 4).
 //
 // TestReproduce's twin needs no app: the check it asserts is refused on the plan record, before any run is read,
-// so its transcript is written here in converse.py's shape rather than recorded against a fake app.
+// so its transcript is written here in converse.ts's shape rather than recorded against a fake app.
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -89,7 +89,7 @@ describe("TestReproduce", () => {
     const tmp = mkdtempSync(join(tmpdir(), "evalup-twin-"));
     try {
       const state = join(tmp, ".evalup");
-      // transcript_dir(): one scripted opening line, one simulated line, then a stop (converse.py's transcript).
+      // transcript_dir(): one scripted opening line, one simulated line, then a stop (converse.ts's transcript).
       const cdir = join(state, "simulations", "runs", "t1", "s-order-01-a1");
       const lines = ["my order is #42", "when does it arrive?"];
       const replies = ["APP-ONLY-TEXT noted order #42.", "Order #42 arrives Friday."];

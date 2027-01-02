@@ -3,10 +3,10 @@
 // run_cases refuses it, both by the exact lists: how alike two names are only picks the hint, since it cannot tell a
 // typo from a note of the user's own (`ordered_by` beside `ordered`). Notes go in `notes:` or a YAML comment.
 //
-// Each list is what the code reads plus what case-format.md and adapter-contract.md document, the reserved fields
-// included. A block whose keys the user chooses is left out (headers, identity, identity_map, route_from_status,
-// expect.args, a result's rows, a json_schema, body templates), as is `filter` (its presence is already a WARN).
-// A new key goes here in the change that reads or documents it.
+// Each list is what the code reads plus what case-format.md, adapter-contract.md and the pages beside them document,
+// the reserved fields included. A block whose keys the user chooses is left out (headers, identity, identity_map,
+// route_from_status, expect.args, a result's rows, a json_schema, body templates), as is `filter` (its presence is
+// already a WARN). A new key goes here in the change that reads or documents it.
 import { SequenceMatcher } from "./_difflib.ts";
 import { EXEC_KEYS } from "./_exec.ts";
 import { KEYS as HISTORY_KEYS } from "./_history.ts";

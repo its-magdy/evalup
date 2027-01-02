@@ -1,6 +1,10 @@
-// Tool-loop and redundancy detector for evalup: a 1:1 port of detect_loops.py (docs/ts-port-handoff.md, stage 2b).
-// The Python module's docstring is the documentation (and its --help text); each function here names its Python
+// Tool-loop and redundancy detector for evalup: a 1:1 port of detect_loops.py; each function here names its Python
 // twin.
+//
+// Three findings in one trajectory: one tool called with the same arguments threshold times or more; one tool called
+// with twice that many different argument sets or more (flailing); more calls than the budget. The built-in threshold
+// is 3 because two identical calls are one retry, normal after a transient tool error, while three mean the agent saw
+// the same result twice and tried the same thing again. 2 is the strict setting.
 //
 // Where the port differs in form, not in result:
 //   - Counter((name, hash)) is a Map keyed by the 12-hex-digit hash and the name, kept in first-seen order as
@@ -114,8 +118,8 @@ export function main(argv: string[]): number {
   for (const { name, h, n } of exact.values()) {
     if (atLeast(n, repeatThreshold)) identicalRepeats.push(pyDict<JsonValue>({ tool: name, args_hash: h, count: n }));
   }
-  // Flailing is measured in DISTINCT argument sets, not raw call count, so the two findings stay independent (see
-  // detect_loops.py).
+  // Flailing is measured in DISTINCT argument sets, not raw call count, so the two findings stay independent: N
+  // identical calls are a repeat loop only, and a tool that repeats itself and churns through arguments reports both.
   const heavyTools: JsonValue[] = [];
   for (const [name, hashes] of distinctArgs) {
     if (atLeast(hashes.size, doubled)) {

@@ -49,8 +49,8 @@ dev = [
 #
 # That file is ~45 lines of which most are comments, and the comments are the
 # content -- every selected rule carries the defect class it catches or names
-# the comment in the code that already argues for it, and README.md
-# "Requirements" sends readers there to read it. Inlining that under
+# the comment in the code that already argues for it, and CONTRIBUTING.md
+# "The checks" sends readers there to read it. Inlining that under
 # [tool.ruff] would bury an annotated document inside a file that is otherwise
 # 15 lines of dev-deps, and would force an edit to the blessed `ruff check
 # --config ruff.toml .` in both CONTRIBUTING.md and README.md for no

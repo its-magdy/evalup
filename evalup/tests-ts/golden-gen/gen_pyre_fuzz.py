@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The oracle for scripts/_pyre.ts: what CPython's `re` does, written down.
 
-Run with CPython 3.11 (docs/ts-port-handoff.md: the port's oracle), from evalup/:
+Run with CPython 3.11, the version the engine follows, from evalup/:
 
     uv run --python 3.11 --no-project python tests-ts/golden-gen/gen_pyre_fuzz.py \
         random --seed 1 --count 50000 --out /tmp/pyre-fuzz-1.jsonl.gz

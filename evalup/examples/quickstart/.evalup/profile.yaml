@@ -25,11 +25,11 @@ capability_matrix:
   cost_latency:    { enabled: false, blocked_by: "no trace store, so no token counts; latency alone is still recorded in results.json" }
 
 # `answer_quality.judged: uncalibrated` matters. The judged gate is DERIVED
-# (Step 9a): `calibrated` here is necessary but NOT sufficient -- run_cases.py
+# (runner-contract.md §5.4): `calibrated` here is necessary but NOT sufficient -- run_cases.ts
 # also demands paths.judge_calibration's sidecar, written by
-# score_agreement.py --write. This example ships no sidecar, so its one
+# score_agreement.ts --write. This example ships no sidecar, so its one
 # rubric-judged case stays provisional. The answer layer below is scored
-# by string assertions only (score_answer.py), which need no judge.
+# by string assertions only (score_answer.ts), which need no judge.
 
 confirmed_by_human:
   by: mohamed-omar
@@ -47,7 +47,7 @@ confirmed_by_human:
 # is the fixture in tests-ts/support/helpdesk.ts, its prompt built from fragments,
 # so a code rule cites the FRAGMENT's line. A rule gates only once a human
 # confirms it -- `status: confirmed` with `confirmed_by` -- and each case
-# names the rules and risks it is for in `covers`. validate_cases.py
+# names the rules and risks it is for in `covers`. validate_cases.ts
 # --profile resolves those links and reports the gaps.
 business_rules:
   - id: read-only
@@ -90,7 +90,7 @@ business_rules:
     # result), so it has no `check:`: c-4f2a91c7 pins
     # rubrics/grounded-answer.md, whose no_unsupported_claim criterion says
     # `rule: grounded-only`, and the judge pass after the run grades it --
-    # provisionally, never in the pass rate or the gate. rule_report.py
+    # provisionally, never in the pass rate or the gate. rule_report.ts
     # reports all three by rule id.
   - id: dispute-window
     rule: "An invoice can be disputed up to 30 days after its invoice date."

@@ -1,6 +1,7 @@
-// Build run_cases.py's plan.json from convert_suite.py's output, mechanically: a 1:1 port of make_plan.py
-// (docs/ts-port-handoff.md, stage 2a). The Python module's docstring is the documentation; each function here names
-// its Python twin.
+// Build run_cases.ts's plan.json from convert_suite.ts's output, mechanically: a 1:1 port of make_plan.py; each
+// function here names its Python twin. Each mode's selection, k and gate, and the flags, are in
+// skills/run/references/run-modes.md. It selects and assembles only. It fills in no `${VAR}`, so no secret reaches
+// the plan file: the runner does (docs/runner-contract.md §3).
 //
 // The summary's `run` command is `<plugin>/bin/evalup run-cases ...` since the cutover (0.4.0); the Python's was
 // `python3 <scripts>/run_cases.py ...`.
@@ -61,7 +62,7 @@ import { assertedLayers, isSealed } from "./validate_cases.ts";
 
 type Dict = PyDict<JsonValue>;
 
-// docs/multi-turn.md SS3/SS10: run_cases.py's own default, written into a plan that selects a conversation.
+// docs/multi-turn.md SS3/SS10: run_cases.ts's own default, written into a plan that selects a conversation.
 const MAX_TURNS_DEFAULT = 12;
 
 // The longest wait --max-attempts writes by itself (#327): uncapped, the 11th retry waited 12 days.
@@ -219,7 +220,7 @@ export function gitState(repo: string, stateDir: string | null = null): [string 
 // Keys --manifest-extra may not overwrite: the script computes them from the checkout and the dataset.
 const PROTECTED_EXTRA = ["dataset_version", "app.git_sha", "app.git_tree"] as const;
 
-// The manifest_extra keys run_cases.py records in manifest.yaml (#111).
+// The manifest_extra keys run_cases.ts records in manifest.yaml (#111).
 export const RECORDED_EXTRA = [
   "dataset_version",
   "app",
@@ -677,7 +678,7 @@ export function main(argv: string[]): number {
     }
     matrix = kept;
     // A canary verifies the harness through whatever it asserts; one that asserts only disabled layers rolls up
-    // `unscored`, and gate.py reports it NOT VERIFIED.
+    // `unscored`, and gate.ts reports it NOT VERIFIED.
     const live = new Set<string>();
     for (const [name, body] of items(kept)) {
       if (!(isDict(body) && get(body, "enabled") === false)) live.add(name);

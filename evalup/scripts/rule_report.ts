@@ -1,8 +1,9 @@
-// Report a finished run by business rule (#26): a 1:1 port of rule_report.py (docs/ts-port-handoff.md, stage
-// 2b-D). The Python module's docstring is the documentation; each function here names its Python twin.
+// Report a finished run by business rule (#26): a 1:1 port of rule_report.py; each function here names its Python twin.
+// It scores nothing: every verdict it reports is one a scorer or the judge pass already wrote, attributed to a rule
+// (CONTRIBUTING.md, "Business rules are reported by id, never scored anew"). Sealed holdout cases are counts only, with
+// no id, entry or quote.
 //
-// rule_report.py imports profile_rules, rule_check and rule_status from validate_cases.py; this imports the same
-// three from validate_cases.ts.
+// profile_rules, rule_check and rule_status are validate_cases', so the linter and the report read a rule alike.
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 
@@ -100,7 +101,7 @@ function readOptional(path: string): Dict | null {
 function loadProfile(path: string): Dict {
   let doc = readObject(path, "the profile");
   if (doc.has("cases") && isDict(get(doc, "profile"))) {
-    // convert_suite.py's combined document, as validate_cases.py reads it.
+    // convert_suite.ts's combined document, as validate_cases.ts reads it.
     doc = doc.get("profile") as Dict;
   }
   return doc;

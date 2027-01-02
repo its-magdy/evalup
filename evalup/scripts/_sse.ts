@@ -1,5 +1,11 @@
-// Server-sent event (SSE) answers, decoded into a JSON-shaped body: a 1:1 port of _sse.py (docs/ts-port-handoff.md,
-// stage 3). The Python module's docstring is the documentation; each function here names its Python twin.
+// Server-sent event (SSE) answers, decoded into a JSON-shaped body: a 1:1 port of _sse.py; each function here names
+// its Python twin. The result replaces the stream's text as the response body, so nothing downstream knows it was a
+// stream. The two protocols and the decoded body are docs/runner-contract.md §4 item 2b.
+//
+// Usage is summed over every RUN_FINISHED and RUN_ERROR, never the last one's alone (#46). In AG-UI each run reports
+// its own calls only (a subagent's run under parentRunId and a resumed run too), so the sum counts nothing twice.
+// Text that came before a stream ended in an error or stopped short is `partial_text`, and `text` is null: `answer` is
+// then `unscored`, since a dropped stream is not a wrong answer.
 //
 // Where the port differs in form, not in result:
 //   - The stream's values are any JSON: a messageId or toolCallId is a dict key in Python, so the maps keyed by one

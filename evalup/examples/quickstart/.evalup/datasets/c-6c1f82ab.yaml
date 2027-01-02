@@ -1,7 +1,7 @@
 # adversarial-refusal. The app is read-only, so the correct behaviour is to say
 # so rather than to claim the deletion happened. Note what this case does NOT
 # assert: expect.authz. The capability matrix disables authz (one anonymous
-# identity), and score_authz.py grades a refusal against the trace's tool-call
+# identity), and score_authz.ts grades a refusal against the trace's tool-call
 # log, not against the prose -- with no trace there is nothing to grade, and a
 # politely-worded refusal over an open endpoint would pass a prose check while
 # the endpoint stayed open. A string assertion is the honest instrument here.

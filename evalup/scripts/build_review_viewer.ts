@@ -1,6 +1,12 @@
-// Generate a self-contained static HTML trace/annotation viewer. The loading is a 1:1 port of build_review_viewer.py
-// (docs/ts-port-handoff.md, stage 2b-E), and a function that names a Python twin follows it; what the page shows and
-// saves has moved on since (#314, #315).
+// Generate a self-contained static HTML trace/annotation viewer. The loading is a 1:1 port of build_review_viewer.py,
+// and a function that names a Python twin follows it; what the page shows and saves has moved on since (#314, #315).
+// The workflow and the annotation lines are in skills/analyze/references/annotation-ux.md.
+//
+// A record is evidence to show, not a schema to enforce: extra keys are ignored, a field of the wrong shape is dropped
+// and named on the page. `cost_usd` and `stage_costs` are shown when a record holds them; run_cases writes neither, so
+// a runner's own run shows no cost (`evalup score-cost` computes it for the run). A file with no record in it is a
+// "nothing to review" page, since a fresh run can have none; a directory with none is an error, since there it means a
+// wrong path or --glob (unless its cases are sealed).
 //
 // Where the port differs in form, not in result:
 //   - pathlib is written out below (TypeScript only): the parts of PurePosixPath the script reads (str, name,
@@ -727,7 +733,7 @@ function sibling(caseDir: PPath, name: string, json = name.endsWith(".json")): J
   }
 }
 
-/** from_case_dir: a run_cases.py verdict.json, joined with its siblings into the record shape this page renders.
+/** from_case_dir: a run_cases.ts verdict.json, joined with its siblings into the record shape this page renders.
  * The verdict's own keys win. A turn of a conversation is such a directory too (docs/multi-turn.md SS7), so a
  * multi-turn case carries `conversation_turns`, each turn joined the same way. */
 export function fromCaseDir(verdict: Dict, caseDir: PPath): Dict {

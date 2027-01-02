@@ -1,7 +1,20 @@
-// Judge/human agreement scorer for evalup, the calibration gate: a 1:1 port of score_agreement.py
-// (docs/ts-port-handoff.md, stage 2b-B). The Python module's docstring is the documentation (POSITIVE = fail, the
-// input format, latest-wins, the exactness rules, the thresholds, the sidecar); each function here names its
-// Python twin.
+// Judge/human agreement scorer for evalup, the calibration gate: a 1:1 port of score_agreement.py; each function here
+// names its Python twin. The input lines are in skills/analyze/references/annotation-ux.md ("Storage format") and
+// label.md beside it ("Record"), the workflow and the floors in docs/rubric-calibration.md ("Calibration workflow").
+//
+// POSITIVE is `fail`: TPR is the share of human fails the judge caught, of those it gave a verdict on. Backwards, an
+// always-pass judge would look good.
+//
+// The log is append-only, and the last line in FILE ORDER wins for one case and node, never the latest `ts`: the
+// viewer does the same, and the numbers must match the page the reviewer read.
+//
+// Where an approximation may live: nowhere. A floor is compared with the point estimate. Beside TPR and TNR stand their
+// exact Clopper-Pearson intervals, which gate nothing; a note says when the lower bound is under the floor. Kappa has
+// no exact interval at small n, so none is given: Fisher's exact one-sided p tests only that kappa is above 0, never
+// that it reaches the floor. --min-per-class is 10 because below it a 0.90 floor means "perfect" (at 5 cases, 5 of
+// 5).
+//
+// The sidecar attests only to the rubrics in its input: run_cases refuses the judged gate when a case pins another.
 //
 // Where the port differs in form, not in result: a Python float is a JS number inside the arithmetic and is
 // wrapped (asFloat, roundF) where it reaches the output; `int * float` converts the int first, correctly rounded,
@@ -97,7 +110,7 @@ export function fisherExactOneSided(tp: number, fn_: number, fp: number, tn: num
     const rest = colFail - x;
     if (rest >= 0 && rest <= rowPass) total += comb(rowFail, x) * comb(rowPass, rest);
   }
-  // Six SIGNIFICANT figures, not six decimal places (score_agreement.py says why).
+  // Six SIGNIFICANT figures, not six decimal places: this p runs to 1e-25, which six places would print as 0.0.
   return pyFloatFromStr(fmt(trueDiv(total, denom), ".6g"));
 }
 
@@ -218,7 +231,8 @@ export function loadPairs(path: string): [Pair[], number] {
       // #323: a label is of one judge version's verdict; one made before the field existed is version 1's.
       stated === null && rubricVersion !== null ? 1 : stated,
     );
-    // Dedupe over EVERY line, paired or not, before filtering for judge_label (score_agreement.py says why).
+    // Dedupe over EVERY line, paired or not, before filtering for judge_label, so a later plain re-annotation drops an
+    // earlier calibration pair instead of being invisible to it.
     if ((key.items[3] === null) !== (key.items[4] === null)) {
       die(
         `${path}:${lineno}: rubric_version and judge_model_id come ` +
@@ -426,7 +440,7 @@ export function scoreGroup(rows: readonly Pair[], opts: Opts): Dict {
   return out;
 }
 
-/** sidecar(out, opts): the artifact run_cases.py reads (plan paths.judge_calibration). */
+/** sidecar(out, opts): the artifact run_cases.ts reads (plan paths.judge_calibration). */
 export function sidecar(out: Dict): Dict {
   const rubrics = out.get("rubrics") as PyDict<Dict>;
   const groups = out.get("groups") as PyDict<Dict>;
@@ -558,14 +572,14 @@ export function main(argv: string[]): number {
   }
   const rubrics = new PyDict<Dict>();
   for (const name of sortedStrs(groups.keys())) rubrics.set(name, scoreGroup(groups.get(name) as Pair[], opts));
-  // profile-schema.md §`judge:`: `calibrated` only when EVERY active rubric is individually calibrated.
+  // skills/analyze/references/label.md: `calibrated` only when EVERY active rubric is individually calibrated.
   const status = [...rubrics.values()].every((b) => b.get("calibrated") === true) ? "calibrated" : "uncalibrated";
 
   let labelled = 0;
   for (const b of rubrics.values()) labelled += b.get("labelled_pairs") as number;
   const out = pyDict<JsonValue>({
     status,
-    // Bare rubric ids, what run_cases.py's calibration check matches.
+    // Bare rubric ids, what run_cases.ts's calibration check matches.
     rubrics_measured: sortedStrs(new Set([...rubrics.keys()].map((n) => (keys.get(n) as Dict).get("rubric_id") as string))),
     labelled_pairs: labelled,
     unpaired_annotations: unpaired,

@@ -389,7 +389,7 @@ describe("TestStatsHoldoutPower", () => {
   const w = (name: string, vs: string[]): string =>
     fx.writeJsonl(name, vs.map((v, i) => ({ case_id: `c${String(i).padStart(3, "0")}`, verdict: v })));
 
-  /** Two-file stats.py on n cases with this split and a noise pair disagreeing on `noise` cases (all of them, so
+  /** Two-file stats.ts on n cases with this split and a noise pair disagreeing on `noise` cases (all of them, so
    * every change is covered). */
   const gate = async (n: number, fixed: number, broken: number, noise: number): Promise<JsonValue> => {
     let base = [...rep("fail", fixed), ...rep("pass", broken)];
@@ -650,9 +650,9 @@ describe("TestOptimizeReadsWhatExists", () => {
   });
 
   test("a bigger suite's size is the least that meets every bar", () => {
-    // `evalup optimize-plan` works this out since #318; the skill only names its keys. generate §4 seals the larger of
-    // its share and what it is asked for (#110, #130, #142: 5 x needed stalled, ceil(E/4) over-asked, N >= T alone left
-    // the usable count under the floor).
+    // `evalup optimize-plan` works this out since #318; the skill only names its keys. suite-sizing.md seals the
+    // larger of its share and what it is asked for (#110, #130, #142: 5 x needed stalled, ceil(E/4) over-asked, N >=
+    // T alone left the usable count under the floor).
     const optimize = flat("skills/optimize/SKILL.md");
     for (const key of ["`suite.generate`", "`suite.seal`"]) assertIn(key, optimize);
     assertNotIn("⌈", optimize);
@@ -715,7 +715,7 @@ describe("TestOptimizeReadsWhatExists", () => {
   });
 
   test("test_the_power_check_comes_before_the_draft_and_costs_a_rebaseline", () => {
-    // Issue #142: the candidate was drafted before the check refused, and the unlock's dataset_version bump (gate.py
+    // Issue #142: the candidate was drafted before the check refused, and the unlock's dataset_version bump (gate.ts
     // refuses the old baseline) was not in its cost. #318: the check is a step of its own, in the order it runs, so
     // nothing the user approves or the model writes comes before it.
     const optimize = flat("skills/optimize/SKILL.md");

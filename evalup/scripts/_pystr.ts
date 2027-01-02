@@ -1,14 +1,16 @@
-// Python 3.11 string semantics for the TypeScript port (docs/ts-port-handoff.md §2, §3; stage 0b): code points,
-// Python's whitespace and line-boundary sets, repr(), casefold, code-point sorting, and the few stdlib text
-// functions the scripts call (shlex.quote, html.escape, datetime's ISO and strftime/strptime formats).
-// Proven against CPython 3.11.11 by tests-ts/pystr.test.ts (goldens from tests-ts/golden-gen/gen_pystr.py) and a
-// local live fuzz.
+// Python 3.11 string semantics for the TypeScript port: code points, Python's whitespace and line-boundary sets,
+// repr(), casefold, code-point sorting, and the few stdlib text functions the scripts call (shlex.quote,
+// html.escape, datetime's ISO and strftime/strptime formats). JavaScript's own differ: `.length` and slices
+// count UTF-16 units, `.sort()` puts U+1F600 before U+FF5E, `trim()` strips U+FEFF and keeps U+001C to U+001F and
+// U+0085.
+// Proven against CPython 3.11.11 by tests-ts/pystr.test.ts (goldens from tests-ts/golden-gen/gen_pystr.py, which a
+// larger --count and another --seed make a local fuzz, compared by tests-ts/golden-gen/check.ts).
 //
 // Unicode tables. Where Python asks its own Unicode 14.0 tables (isprintable for repr, isalpha, isdigit, lower,
 // upper, casefold), this module asks Bun's ICU through \p{…} and toLowerCase/toUpperCase, masked by
 // PY_UNASSIGNED (below): a code point CPython 3.11 calls unassigned is treated as Python treats it, so a character
 // Unicode added after 14.0 is escaped by repr and left alone by the case mappings. What remains of the drift is a
-// property change to an already-assigned character (docs/ts-port-handoff.md §4 item 5); the goldens check every
+// property change to an already-assigned character (docs/python-differences.md, item 7); the goldens check every
 // code point and list what is excluded.
 
 import { readFileSync, writeFileSync } from "node:fs";

@@ -1,4 +1,4 @@
-// Lane 1's small helpers (stage 6, docs/stage-6-plan.md §3.3): what the runner tests did with Python's dict
+// The runner tests' small helpers: what they did with Python's dict
 // subscripts and the clock, so a ported test reads as the Python did.
 import { type JsonValue, PyDict, compareCodePoints, keys } from "../../scripts/_pyjson.ts";
 import { pd } from "../support/runner.ts";

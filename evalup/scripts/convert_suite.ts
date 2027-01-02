@@ -1,13 +1,17 @@
-// Convert a state directory's YAML into the JSON validate_cases.py and run_cases.py read: a 1:1 port of
-// convert_suite.py (docs/ts-port-handoff.md, stage 2b-D). The Python module's docstring is the documentation; each
-// function here names its Python twin.
+// Convert a state directory's YAML into the JSON validate_cases and run_cases read: a 1:1 port of convert_suite.py;
+// each function here names its Python twin.
 //
-// Where the port differs from the Python, by decision (coordinator, stage 2b-D):
+// A script does it, never the model (CONTRIBUTING.md): the linter and the runner both read this one document, so a
+// value a model mistyped in it would be seen by neither. validate_cases checks the suite, not this. `${VAR}`
+// references stay as written: the runner resolves them, and a secret must not reach this file. Two things YAML gets
+// wrong for this job: a duplicate key is refused, since YAML keeps the last and an expectation would vanish, and a
+// date is written as its ISO string. --templates gives hashes, never content, since a holdout's template is sealed.
+//
+// Where the port differs from the Python, by decision:
 //   - YAML is read by _yaml11 (PyYAML's SafeLoader with convert_suite's duplicate-key refusal, ported), so there is
 //     no PyYAML to import and nothing to re-run under uv: yaml_module, rerun_under_uv, uv_command and install_hint
 //     have no twin, and EVALUP_NO_UV / EVALUP_PYYAML_VIA_UV are not read. `--self-check` always succeeds:
-//     {"ok": true, "pyyaml": "_yaml11", "python": <the bun binary>}. The start skill's PyYAML step and
-//     test_gate_and_convert.TestConvertSuiteSelfCheck are rewritten at the cutover (stage 5).
+//     {"ok": true, "pyyaml": "_yaml11", "python": <the bun binary>} (docs/python-differences.md, item 13).
 //   - A file is read as Python's open().read() reads it (_common.loadText: strict UTF-8, universal newlines), then
 //     _yaml11.loadYaml; a rubric file as bytes, decoded strictly with no newline translation, as Python does.
 //
@@ -79,7 +83,7 @@ export function misplacedLoopLimits(profile: Dict): string[] {
   if (isDict(scoring)) out.push(...[...scoring.keys()].filter(reads).map((key) => `scoring.${key}`));
   return out;
 }
-// The profile keys the combined document carries under "profile": what make_plan.py and validate_cases.py
+// The profile keys the combined document carries under "profile": what make_plan.ts and validate_cases.ts
 // --profile read.
 const PROFILE_FIELDS = ["schema_version", "stage", "judge", "business_rules", "risks", "app_model"] as const;
 
@@ -731,7 +735,7 @@ export function main(argv: string[]): number {
     adapter,
     capability_matrix: matrix,
     scoring,
-    // make_plan.py copies `judge` into manifest_extra; the rest is what validate_cases.py --profile reads.
+    // make_plan.ts copies `judge` into manifest_extra; the rest is what validate_cases.ts --profile reads.
     profile: profileOut,
     manifest,
     cases: sorted,

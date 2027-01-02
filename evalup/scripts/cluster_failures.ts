@@ -1,6 +1,6 @@
-// Write a run's clusters.json from its verdicts.jsonl (#143): a 1:1 port of cluster_failures.py
-// (docs/ts-port-handoff.md, stage 2b-B). The Python module's docstring is the documentation (the population, the
-// grouping, what is refused); each function here names its Python twin.
+// Write a run's clusters.json from its verdicts.jsonl (#143): a 1:1 port of cluster_failures.py; each function here
+// names its Python twin. The population, the grouping and what is refused are in DESCRIPTION below, which --help
+// prints.
 //
 // Where the port differs in form, not in result: tempfile.mkstemp and str(OSError) are _atomic.ts's.
 import { chmodSync, closeSync, readFileSync, renameSync, unlinkSync, writeSync } from "node:fs";
@@ -25,7 +25,7 @@ import { decodeTextFile, pyRepr, pyStr, sortedStrs, split, utf8Encode } from "./
 export const SOURCE = "cluster-failures";
 export const HOLDOUT = "holdout";
 
-// The Python's module docstring, which its --help printed whole (RawDescriptionHelpFormatter).
+// Printed whole by --help, line breaks kept.
 const DESCRIPTION = [
   "Write a run's clusters.json from its verdicts.jsonl (#143).",
   "",

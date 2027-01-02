@@ -724,7 +724,7 @@ sources report their cache counts as tokens and stay `"none"`.
 **Repeats (#129):** at k > 1, `cost.all_repeats` prices every
 `repeats/<n>/response.json`'s usage (`traces.source: response` only);
 `cost.usd` stays the representative repeat's. The
-script's docstring states each limit and its payload carries it.
+script's output states each limit (`declared_limits`).
 
 ---
 

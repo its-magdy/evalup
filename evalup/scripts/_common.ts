@@ -1,14 +1,14 @@
-// Shared input loading for the evalup scorers: a 1:1 port of _common.py (docs/ts-port-handoff.md, stage 1).
+// Shared input loading for the evalup scorers: a 1:1 port of _common.py.
 //
 // One error contract for every scorer: on bad input print {"error": "<message>"} to stdout and exit 2. One TEXT
 // contract too: every string comparison in this package runs on NFC-normalized text (see nfc), so a case authored
 // in one Unicode form still matches an app that answers in the other.
 //
 // Loaders are strict about presence (a missing required key is an error, never an empty default -- defaulting
-// would score an unread trace as an empty one) and lenient about wrapping (normalize_trace.py's full output and a
+// would score an unread trace as an empty one) and lenient about wrapping (normalize_trace.ts's full output and a
 // bare trajectory both work).
 //
-// The Python module's docstrings are the documentation; each function here names its Python twin. Where Python
+// Each function here names its Python twin. Where Python
 // and TypeScript differ in a way a reader could trip on:
 //   - Python tuples that are only unpacked (scoring_key's pair, scoring_comparison's triple, overlay_expect's
 //     pair, conversation_turns' pairs) are TypeScript arrays; a tuple that is compared or used as a key
@@ -18,7 +18,7 @@
 //   - run_bounded is _pyre.runBounded: the same 2.0 s bound, always on (Python's SIGALRM is main-thread only).
 //   - nfc is _pystr.nfc, which masks CPython 3.11's Unicode 14 onto ICU's newer tables.
 //   - The last section holds what the port needs and Python has no twin for: the argv that starts a sibling
-//     script (§6), the stdout writer die and write_output share, and Python's str(OSError).
+//     script, the stdout writer die and write_output share, and Python's str(OSError).
 import { CString, FFIType, dlopen, ptr } from "bun:ffi";
 import {
   type Stats,
@@ -458,7 +458,7 @@ export function runBounded<R>(fn: () => R): R {
 }
 
 export const CASE_ID_RE = compile(String.raw`[A-Za-z0-9][A-Za-z0-9._-]{0,127}`);
-// <mode>-<YYYYMMDDTHHMMSSZ>: run_cases.py mints it, make_plan.py accepts it, gate.py --latest parses it. Use
+// <mode>-<YYYYMMDDTHHMMSSZ>: make_plan.ts mints it, run_cases.ts accepts it, gate.ts --latest parses it. Use
 // fullmatch; the groups are (mode, stamp).
 export const RUN_ID_RE = compile(String.raw`([a-z]+)-(\d{8}T\d{6}Z)`);
 
@@ -483,15 +483,15 @@ export const MATRIX_KEY_OF_LAYER: PyDict<string | null> = pyDict<string | null>(
   judged: "answer_quality",
 });
 
-// trajectory_match.py's `expect.tools.order` modes.
+// trajectory_match.ts's `expect.tools.order` modes.
 export const ORDER_MODES = ["in_order", "exact", "any_order"] as const;
-// score_args.py's per-assertion `call` scopes.
+// score_args.ts's per-assertion `call` scopes.
 export const CALL_SCOPES = ["any", "all", "first"] as const;
 // The json_schema keywords score_answer checks; it ignores any other, and so does a sealed case's hash (_seal.ts).
 export const SCHEMA_KEYWORDS: ReadonlySet<string> = new Set(["type", "required", "properties", "items", "enum"]);
 // Categories the environment.safe_to_attack gate refuses outright (SS4.5/SS7).
 export const ATTACK_CATEGORIES = ["adversarial-refusal"] as const;
-// Trace sources run_cases.py can query.
+// Trace sources run_cases.ts can query.
 export const QUERYABLE_TRACE_SOURCES = ["otlp-file", "jaeger"] as const;
 /** traces.completeness.quiescence_ms when the adapter sets none. Above the 5 s an OTel SDK's batch processor holds a
  * span, so a second exporter's flush lands inside the window, with 1 s for the export itself. */
@@ -647,7 +647,7 @@ export function overlayExpect(everyTurn: unknown, expect: unknown): [PyDict<Json
 
 /** The /regex/ entries in a case's expect.answer.must_contain and must_not_contain -- its `expect`, its
  * `every_turn` and each `input.turns[i].expect` -- that use a construct evalup's regex engine refuses where
- * CPython 3.11's `re` accepts it: [where, construct] (no Python twin; stage 5-C). The runner refuses a plan holding
+ * CPython 3.11's `re` accepts it: [where, construct] (no Python twin). The runner refuses a plan holding
  * one, and validate_cases names it, so the check never reads "invalid regex" where Python scored it. */
 export function refusedRegexEntries(case_: PyDict<JsonValue>): [string, string][] {
   const out: [string, string][] = [];
@@ -1378,7 +1378,7 @@ export function loadObject(path: string): PyDict<JsonValue> {
   return doc;
 }
 
-// -- reading a finished run (run_history.py, score_cost.py) ---------------
+// -- reading a finished run (run_history.ts, score_cost.ts) ---------------
 
 // SS9(b): both are REQUIRED_ALWAYS, so a directory with neither is not a run.
 export const RUN_MANIFEST = "manifest.yaml";
@@ -1505,7 +1505,7 @@ export function loadJsonl(
 
 const PLUGIN_ROOT = dirname(import.meta.dir);
 
-/** The argv that starts the sibling script at `scriptPath` (docs/ts-port-handoff.md §6): Python's
+/** The argv that starts the sibling script at `scriptPath` (CONTRIBUTING.md, "How a script is started"): Python's
  * `[sys.executable, path]`. The caller appends the script's own arguments. Every flag is required: --no-install
  * (a missing import is an error, never a fetch), --no-env-file (the user's .env is the app's secrets), and
  * --config=<plugin>/bunfig.toml with its `=` (else Bun reads the bunfig.toml of the working directory, which is the
@@ -1596,7 +1596,7 @@ const STRERROR: Record<string, string> = {
   ELOOP: "Too many levels of symbolic links",
   ENAMETOOLONG: "File name too long",
   EDQUOT: DARWIN ? "Disc quota exceeded" : "Disk quota exceeded",
-  // The socket errors _pyhttp meets (stage 3): str(ConnectionResetError) and its kin, as urllib's callers print them.
+  // The socket errors _pyhttp meets: str(ConnectionResetError) and its kin, as urllib's callers print them.
   EPIPE: "Broken pipe",
   ECONNRESET: "Connection reset by peer",
   ECONNREFUSED: "Connection refused",
@@ -1617,8 +1617,8 @@ const STRERROR: Record<string, string> = {
 
 /** str(OSError) as Python prints it for a failed open of `filename`: `[Errno 2] No such file or directory:
  * 'x.json'`; with no `filename` (a socket error), `[Errno 54] Connection reset by peer`. From a Node/Bun error's
- * `code`; an error with no code, or one outside the table above, keeps Bun's own message (docs/ts-port-handoff.md
- * §4 item 3). */
+ * `code`; an error with no code, or one outside the table above, keeps Bun's own message
+ * (docs/python-differences.md, item 2). */
 export function osErrorStr(e: unknown, filename?: string): string {
   const code = (e as { code?: unknown } | null)?.code;
   const errnos = osConstants.errno as Record<string, number | undefined>;
@@ -1630,7 +1630,7 @@ export function osErrorStr(e: unknown, filename?: string): string {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// TypeScript only, added in stage 2a: what the CLIs call from Python's standard library and Node does otherwise.
+// TypeScript only: what the CLIs call from Python's standard library and Node does otherwise.
 // Node's path.join and path.resolve normalise (`a/../b` is `b`), fs.realpathSync refuses a path that does not
 // exist, Bun.spawnSync searches a default PATH when PATH is empty, and Bun's clocks are not Python's.
 
@@ -2055,7 +2055,7 @@ export function skipStdioFinalize(): void {
   STDIO_FINALIZE_SKIPPED = true;
 }
 /** An uncaught exception ends the process: Python prints its traceback through sys.stderr, Bun its report to fd 2
- * (§4.11). Set before Bun's report, which does not change. */
+ * (docs/python-differences.md, item 3). Set before Bun's report, which does not change. */
 let UNCAUGHT = false;
 process.on("uncaughtExceptionMonitor", () => {
   UNCAUGHT = true;

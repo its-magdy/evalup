@@ -230,7 +230,7 @@ describe("TestCookieStyle", () => {
 
 // Not a twin: main's `except Exception` over the cookie jar's load (stage 4-A). LoadError is an OSError subclass
 // (in _cookiejar.ts too since stage 5-A); it is not caught before main, which words it by its Python class.
-// The expected texts are CPython 3.11's for the same files (.handoff/statecmp-4-A.py).
+// The expected texts are CPython 3.11's for the same files.
 describe("LoadError and OSError from the jar (stage 4-A)", () => {
   let tmp = "";
   let app: ReturnType<typeof orderApp>;

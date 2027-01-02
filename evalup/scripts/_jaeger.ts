@@ -1,5 +1,4 @@
-// traces.source: jaeger -- one trace, by its id, from Jaeger's query service: a 1:1 port of _jaeger.py
-// (docs/ts-port-handoff.md, stage 3).
+// traces.source: jaeger -- one trace, by its id, from Jaeger's query service: a 1:1 port of _jaeger.py.
 //
 // The runner never searches Jaeger: it asks for the trace whose id the app's response declared (adapter hard rule
 // 1), so there is no time window, no service filter and nothing to pick between. The endpoint is api_v3's HTTP

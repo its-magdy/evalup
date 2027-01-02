@@ -988,7 +988,7 @@ describe("TestOneConversationOneRow", () => {
       assertEqual(pick("c-convo-01"), { multi_turn: true, turns_sent: 2, failed_turn: 2 });
       assertEqual(pick("c-plain"), { multi_turn: false, turns_sent: 1, failed_turn: null });
     }
-    // stats.py's input is unchanged: one {case_id, verdict} per case.
+    // stats.ts's input is unchanged: one {case_id, verdict} per case.
     const stats = fx.jsonl("verdicts_for_stats.jsonl")
       .sort((a, b) => ((at(a, "case_id") as string) < (at(b, "case_id") as string) ? -1 : 1));
     assertEqual(stats, [{ case_id: "c-convo-01", verdict: "fail" }, { case_id: "c-plain", verdict: "pass" }]);
@@ -1266,8 +1266,8 @@ describe("TestDryRunCountsTurns", () => {
 });
 
 describe("TestCostOfAConversation", () => {
-  // SS4/SS5 in score_cost.py: a conversation is priced as one case, the sum of its turns; a pair that sent different
-  // numbers of turns is refused and named.
+  // docs/multi-turn.md SS5: a conversation is priced as one case, the sum of its turns. SS4: a pair that sent different
+  // numbers of turns is left out of the paired tests and named.
   const PRICES = {
     schema: "evalup/price-table/1", as_of: "2026-10-06",
     currency: "USD", source: "test",

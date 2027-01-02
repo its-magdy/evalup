@@ -1,5 +1,5 @@
 // scripts/vendor/yaml.js is the committed bundle of the `yaml` version bun.lock pins, and nothing else under scripts/
-// imports from node_modules at run time (docs/ts-port-handoff.md §1 item 2, §2).
+// imports from node_modules at run time: the `.ts` files ship and run as they are, with no node_modules beside them.
 import { expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

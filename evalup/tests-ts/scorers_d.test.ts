@@ -106,7 +106,7 @@ describe("TestScoreArgs", () => {
 });
 
 describe("TestLoaderContract", () => {
-  // Scorers accept normalize_trace.py output directly and reject wrong shapes loudly: a missing tool_calls key
+  // Scorers accept normalize_trace.ts output directly and reject wrong shapes loudly: a missing tool_calls key
   // must never score as an empty trace.
   const fx = new ScorerFixture();
 
@@ -263,7 +263,7 @@ describe("TestTrajectoryMatchShapeValidation", () => {
   //
   // A string is a sequence too (of characters), so every matcher accepted one and scored nonsense from it. This is
   // the manufactured-failure class, not the traceback class: exit 0, clean JSON, wrong verdict, nothing downstream
-  // able to tell. Same rule score_execution.py applies to expect.result.columns.
+  // able to tell. Same rule score_execution.ts applies to expect.result.columns.
   const fx = new ScorerFixture();
   const traj = (): string => fx.writeJson("t.json", { tool_calls: [{ name: "foo" }] });
 
@@ -641,7 +641,7 @@ describe("TestNormalizeTraceValues", () => {
   });
 
   test("test_a_cache_count_that_is_not_one_is_kept_raw_not_zeroed", async () => {
-    // int_or_zero would turn "lots" into 0 and 80.5 into 80, and score_cost.py would split the price on a count
+    // int_or_zero would turn "lots" into 0 and 80.5 into 80, and score_cost.ts would split the price on a count
     // nobody reported.
     await subTests("raw", [{ stringValue: "lots" }, { doubleValue: 80.5 }, { intValue: "-3" }], async (raw) => {
       const spans = [otelSpan("t1", "b", "chat", { extraAttrs: [
@@ -1016,7 +1016,7 @@ const SCORERS = ["normalize_trace.py", "score_routing.py", "trajectory_match.py"
 
 // Everything that parses JSON owes the exit-2-with-{"error"} contract. The viewer generator does (it reads run
 // records), so it belongs here even though it scores nothing. score_agreement and run_history score no case, but both
-// parse JSON read off a run and both were outside this sweep until Step 9b noticed. gate reads results.json off a
+// parse JSON read off a run and both were once outside this sweep. gate reads results.json off a
 // run, so it is in the sweep for the same reason.
 const JSON_CLI_SCRIPTS = [...SCORERS, "build_review_viewer.py", "score_agreement.py", "run_history.py", "score_cost.py",
   "gate.py"];

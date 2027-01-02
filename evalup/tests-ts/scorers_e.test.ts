@@ -55,7 +55,7 @@ describe("TestScoreExecutionUnits", () => {
   test("test_a_bare_expected_number_accepts_any_unit_back", async () => {
     // The full price of the one-sided tolerance, pinned rather than left implicit: with nothing to compare a unit
     // against, the scorer cannot tell a presentational unit from a wrong one, so "5 apples" passes an expected 5
-    // exactly as "$5" does. Documented in the module docstring: write the unit into the expected value if it is
+    // exactly as "$5" does. score_execution.ts's header says so: write the unit into the expected value if it is
     // part of the answer, which puts the strict both-sides rule back in play.
     for (const actual of ["5 apples", "5 kg", "5 widgets"]) {
       const [, out] = await score({ scalar: actual }, { result: { scalar: 5 } });
@@ -1399,7 +1399,7 @@ describe("TestStatsSubMdeKeep", () => {
   });
 
   test("test_optimize_skill_surfaces_it", () => {
-    // The number is only useful if the skill that reads stats.py reports it; the audit's finding was as much
+    // The number is only useful if the skill that reads stats.ts reports it; the audit's finding was as much
     // about the silent report as the missing key.
     const spec = readFileSync(join(dirname(SCRIPTS), "skills", "optimize", "SKILL.md"), "utf8");
     assertIn("sub_mde_keep", spec);
@@ -1422,7 +1422,7 @@ describe("TestUnicodeNormalization", () => {
   const ARABIC_NFD = "\u0627\u0654\u062d\u0645\u062f"; // alef + combining hamza
   const msgOf = (out: Payload): string => show(at(out, "checks"));
 
-  // --- score_answer.py: the scorer the audit found it in -----------------
+  // --- score_answer.ts: the scorer the audit found it in -----------------
 
   const answerCase = (answer: string, expect: unknown): Promise<[number, Payload, string]> =>
     runScript("score_answer.py", fx.writeText("a.txt", answer), fx.writeJson("e.json", expect));
@@ -1496,7 +1496,7 @@ describe("TestUnicodeNormalization", () => {
     assertEqual(at(out, "verdict"), "pass", msgOf(out));
   });
 
-  // --- score_args.py ----------------------------------------------------
+  // --- score_args.ts ----------------------------------------------------
 
   test("test_literal_arg_expectation_normalizes", async () => {
     const traj = fx.writeJson("t.json", { tool_calls: [{ name: "search", args: { q: NFC } }] });
@@ -1542,7 +1542,7 @@ describe("TestUnicodeNormalization", () => {
     assertEqual(at(out, "verdict"), "pass", msgOf(out));
   });
 
-  // --- score_execution.py -----------------------------------------------
+  // --- score_execution.ts -----------------------------------------------
 
   test("test_scalar_execution_answer_normalizes", async () => {
     // casefold does not compose, so this scorer's existing quasi-exact normalization was not enough on its own.
@@ -1560,7 +1560,7 @@ describe("TestUnicodeNormalization", () => {
     assertEqual(at(out, "verdict"), "pass", msgOf(out));
   });
 
-  // --- score_routing.py -------------------------------------------------
+  // --- score_routing.ts -------------------------------------------------
 
   test("test_route_labels_normalize", async () => {
     const rows = [{ case_id: "c1", expected: NFD, observed: NFC }];
@@ -1571,7 +1571,7 @@ describe("TestUnicodeNormalization", () => {
     assertEqual((at(out, "per_target") as PyDict).size, 1);
   });
 
-  // --- trajectory_match.py ----------------------------------------------
+  // --- trajectory_match.ts ----------------------------------------------
 
   test("test_expected_tool_names_normalize", async () => {
     const traj = fx.writeJson("t.json", { tool_calls: [{ name: `get_${NFC}` }] });
@@ -1655,7 +1655,7 @@ describe("TestOosRouteValidation", () => {
   });
 
   test("test_the_precondition_is_documented_where_it_is_now_enforced", () => {
-    // This assertion used to read `run/SKILL.md`, which called the scorer by hand. Step 5c moved the call into the
+    // This assertion used to read `run/SKILL.md`, which called the scorer by hand. The call moved into the
     // runner: the skill now only chooses `scoring.oos_route`, and the runner checks the label against the selected
     // cases and OMITS the flag rather than discovering the error from an exit code. So the precondition is pinned
     // where it is enforced (the runner contract) and the skill is free to stay short. Dropping the assertion
@@ -1672,7 +1672,7 @@ describe("TestOosRouteValidation", () => {
 describe("TestRunArtifactContract", () => {
   // run/SKILL.md requires every run to write BOTH `verdicts.jsonl` (the full per-case record) and
   // `verdicts_for_stats.jsonl` (pass/fail rows only), and names the latter as the paired input for a baseline diff.
-  // Nothing checked that the two-file split was actually necessary, or that the reduced file is what stats.py
+  // Nothing checked that the two-file split was actually necessary, or that the reduced file is what stats.ts
   // accepts, and a spec whose only enforcement is a failed diff months later is the kind that quietly rots.
   //
   // The row shapes below are copied from the field-test run's real artifacts, not invented, so this pins the shape
@@ -1684,7 +1684,7 @@ describe("TestRunArtifactContract", () => {
     layers: { http_contract: "infra_error" }, verdict: "infra_error" };
 
   test("test_the_unreduced_record_is_rejected_not_silently_counted", async () => {
-    // Why two files rather than one. Pointing stats.py at verdicts.jsonl is a hard error the moment it holds an
+    // Why two files rather than one. Pointing stats.ts at verdicts.jsonl is a hard error the moment it holds an
     // infra row: exactly the design that keeps a crashed case from being scored as a failure.
     const p = fx.writeJsonl("verdicts.jsonl", [FULL_ROW, INFRA_ROW]);
     const out = await fx.assertCleanError("stats.py", p, p);
