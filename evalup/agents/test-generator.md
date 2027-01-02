@@ -145,8 +145,11 @@ token (`ho_7f3a91c2`), and a rubric only holdout cases pin is `ho-` plus one.
      the first source, `tools.subset` listing X twice.
    - a stated count: `expect.result` from the oracle.
    - **where no regex decides** (an ambiguous-name reply, a decline, "nothing is
-     scheduled"): pin a `form: criteria` rubric with its `self_test`, written per
-     `${CLAUDE_PLUGIN_ROOT}/docs/rubric-format.md`.
+     scheduled"): **also** pin a `form: criteria` rubric with its `self_test`, written
+     per `${CLAUDE_PLUGIN_ROOT}/docs/rubric-format.md`. Never instead of a string check:
+     a judged verdict is provisional and may not run, so a wrong answer seen or predicted
+     (another month's figure, a refusal about the wrong subject) still goes in
+     `must_not_contain`.
 
    Check every entry by hand on a correct colloquial answer and on a breach:
    `must_contain` misses the message and matches the correct answer;

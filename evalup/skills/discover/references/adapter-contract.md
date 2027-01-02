@@ -35,9 +35,10 @@ invocation:
                                # optional; undeclared: GET base_url, any reply counts as up
 
   # What the runner may observe. It never hunts for a field: undeclared = unscored.
-  route_from_response: "route"           # dotted path. First choice; then a trace's first
-                               # invoke_agent span, which names a dispatching parent agent rather
-                               # than the one it chose (so declare this field there); then:
+  route_from_response: "route"           # dotted path. Declared, it alone is read, from a 4xx body
+                               # too; its out-of-scope value goes in the profile's `oos_handling`.
+                               # Otherwise a trace's first invoke_agent span, which names a
+                               # dispatching parent agent, not the one it chose; then:
   route_from_status: { 200: "<answered>", 400: "__oos__", 403: "denied" }
                                # trace-less apps only. Literal labels; 2xx/4xx, never a 5xx.
                                # `__oos__` is the out-of-scope label
