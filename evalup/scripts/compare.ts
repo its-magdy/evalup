@@ -153,7 +153,8 @@ export function side(dir: string, results: Dict, id: string): Side {
 /** What --verify lets by, or says nothing readable about (#317): a case listed twice, whose rows may disagree, a case file
  * that parses and is no object, and repeats in a run that does not say how many it made (--verify takes that for one). */
 function checkCases(name: string, dir: string, results: Dict, known: ReadonlySet<string>, refuse: Refuse): void {
-  const [manifest, problem] = readManifest(dir);
+  const file = osPath.join(dir, "manifest.yaml");
+  const [manifest, problem] = osPath.exists(file) && !osPath.isfile(file) ? [null, "has a manifest.yaml that is not a regular file"] : readManifest(dir);
   if (manifest === null) refuse(`bad input: ${dir} ${problem}`, `bad input: ${name} has no manifest.yaml that can be read`);
   const listed = get(manifest, "cases");
   for (const [file, ids] of [["results.json", namedRows(results).map((row) => get(row, "case_id"))],
@@ -202,7 +203,8 @@ function placesOf(typed: string): string[] {
   };
   follow(typed);
   try {
-    const id = get(loads(readFileSync(typed, "utf8")) as Dict, "run_id");
+    // Asked first here and below: opening a named pipe or a device may never return.
+    const id = osPath.isfile(typed) ? get(loads(readFileSync(typed, "utf8")) as Dict, "run_id") : null;
     if (typeof id === "string" && RUN_ID_RE.fullmatch(id)) for (const at of [...out]) follow(osPath.join(osPath.dirname(at), id));
   } catch {
     // no pointer
@@ -228,13 +230,14 @@ function sealedBeside(typed: string[]): { known: Set<string>; unread: boolean } 
     }
     for (const name of names) {
       const dir = osPath.join(parent, name);
+      let regular = false;
       try {
-        statSync(osPath.join(dir, "manifest.yaml"));
+        regular = statSync(osPath.join(dir, "manifest.yaml")).isFile();
       } catch (e) {
         if (!missing(e)) unread = true;
         continue;
       }
-      const manifest = runManifest(dir);
+      const manifest = regular ? runManifest(dir) : null;
       if (manifest === null) unread = true;
       else found += 1;
       for (const hash of sealedHashes(manifest)) known.add(hash);
@@ -782,10 +785,17 @@ function asJson(g: Groups, conclusion: Conclusion, before: Side, after: Side, ne
 }
 
 export function main(argv: string[]): number {
-  // A path typed, and the pinned run when only one is; with none, a word that is no path.
-  const words = argv.filter((word, i) => !word.startsWith("-") || argv.slice(0, i).includes("--"));
-  const typed = words.length === 1 ? [...words, pointerBeside(words[0] as string)] : words.length > 0 ? words : argv;
+  // RUN and BEFORE as the parser reads them, or the pinned run; every word when it cannot read them.
+  let typed = argv;
   const ap = new (class extends ArgumentParser {
+    override parseKnownArgs(args: string[]): ReturnType<ArgumentParser["parseKnownArgs"]> {
+      const [found, extras] = super.parseKnownArgs(args);
+      const run = found["run"] as string;
+      // One too many is named in the usage error, so what is sealed beside it counts as well; a mistyped option is no path.
+      typed = [run, (found["before"] as string | null) ?? pointerBeside(run),
+        ...extras.filter((word) => !word.startsWith("-") || argv.includes("--"))];
+      return [found, extras];
+    }
     override errorExit(message: string): ArgparseExit {
       return super.errorExit(speaker(typed).show(message, "the arguments are not RUN [BEFORE] [--json]"));
     }

@@ -128,6 +128,46 @@ describe("no message names it, whichever way the two were typed", () => {
   });
 });
 
+test("a path named - is read for what is sealed beside it, as the parser takes it for a path", async () => {
+  const [left, right, cwd] = [fresh(), fresh(), fresh()];
+  const [then] = await Promise.all([ran(left, { "c-a": "P" }), ran(left, { "c-a": "P" }, { id: LATER, ...seals("c-secret") }), ran(right, { "c-a": "P" }, { id: AFTER })]);
+  symlinkSync(then, join(cwd, "-"));
+  const bad = join(right, "reports", "c-secret");
+  for (const argv of [[bad, "-"], ["-", bad], ["--", bad, "-"]]) {
+    const got = await run([...cli(join(SCRIPTS, "compare")), ...argv], { cwd });
+    expect([argv, got.code, got.stdout.includes("names a case sealed in the holdout since"), got.stdout.includes("c-secret")]).toEqual([argv, 2, true, false]);
+  }
+});
+
+test("a named pipe where a run, a manifest or a baseline.json should be is exit 2, and is never opened", async () => {
+  const state = fresh();
+  const [then, now] = await Promise.all([ran(state, { "c-a": "P" }), ran(state, { "c-a": "P" }, { id: AFTER })]);
+  const pipe = async (path: string): Promise<string> => {
+    expect((await run(["mkfifo", path])).code).toBe(0);
+    return path;
+  };
+  const ends = async (argv: string[], said: string): Promise<void> => {
+    const got = await run([...cli(join(SCRIPTS, "compare")), ...argv], { timeoutS: 20 });
+    expect([argv, got.code, got.stdout.includes(said)]).toEqual([argv, 2, true]);
+  };
+  const typed = await pipe(join(state, "reports", "pipe"));
+  await ends([typed, then], "pipe: not a run directory (a run is reports/<run-id>)");
+  await ends([now, typed], "pipe: not a run directory or a baseline.json pointer");
+  const pointer = await pipe(join(state, "reports", "baseline.json"));
+  await ends([now], "has no baseline.json (no run is pinned)");
+  await ends([now, pointer], "baseline.json: not a run directory or a baseline.json pointer");
+  // The manifest of either run, and of a third beside them, which then cannot say what is sealed.
+  for (const dir of [now, then]) {
+    renameSync(join(dir, "manifest.yaml"), join(dir, "kept"));
+    await pipe(join(dir, "manifest.yaml"));
+    await ends([now, then], `${dir === now ? "RUN" : "BEFORE"} has no manifest.yaml that can be read`);
+    renameSync(join(dir, "kept"), join(dir, "manifest.yaml"));
+  }
+  mkdirSync(join(state, "reports", LATER));
+  await pipe(join(state, "reports", LATER, "manifest.yaml"));
+  await ends([join(state, "reports", "no"), then], "which cases are sealed in the holdout cannot be read beside both runs");
+});
+
 describe("files that disagree with themselves", () => {
   test("a case listed twice is exit 2 on either side, by name unless it is sealed, and gate says what it said", async () => {
     const state = fresh();
