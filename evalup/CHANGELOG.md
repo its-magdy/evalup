@@ -876,7 +876,7 @@ says when a release bumps it.
 - **An adapter value that would be sent, or ignored, as written is refused**:
   exit 3 before any request, the health check included, from `run-cases`,
   `--dry-run`, `--resume`, `--probe` and `converse`. `evalup run` stops at its
-  validation, exit 1, or at the runner's own exit 3. The message names the field
+  validation, exit 2, or at the runner's own exit 3. The message names the field
   and never a variable's value. No verdict changes, so no re-pin. A run started
   with such an adapter cannot be resumed, and its folder is left as it was: fix
   the adapter and start a new run.
