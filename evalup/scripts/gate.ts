@@ -274,20 +274,27 @@ function gatingRows(results: PyDict, limit = 5): string[] {
 
 // -- --baseline (#40): a gate policy over verdicts already written ----------
 
-/** resolve_baseline: a run directory, or a baseline.json pointer (pin_baseline.py's). */
-function resolveBaseline(path: string): string {
+/** loadObject, whose exit is `refuse`: what it says may name a case the caller must not. */
+function objectAt(path: string, refuse: (message: string) => never): PyDict {
+  const doc = loadJson(path, refuse);
+  return isDict(doc) ? doc : refuse(`${path}: expected a JSON object, got ${pyTypeName(doc)}`);
+}
+
+/** resolve_baseline: a run directory, or a baseline.json pointer (pin_baseline.py's). `refuse` is what a path that is
+ * neither meets, here and below: exit 2, in this command's words or in those of another that loads a baseline. */
+export function resolveBaseline(path: string, refuse: (message: string) => never = die): string {
   if (osPath.isdir(path)) return path;
   if (osPath.isfile(path)) {
-    const runId = get(loadObject(path), "run_id");
+    const runId = get(objectAt(path, refuse), "run_id");
     if (typeof runId !== "string" || !RUN_ID_RE.fullmatch(runId)) {
-      die(
+      refuse(
         `bad input: --baseline ${path}: run_id is ${pyRepr(runId)}, not a ` +
           "run id (<mode>-<YYYYMMDDTHHMMSSZ>)",
       );
     }
     return osPath.join(osPath.dirname(osPath.abspath(path)), runId);
   }
-  die(`bad input: --baseline ${path}: not a run directory or a ` + "baseline.json pointer");
+  refuse(`bad input: --baseline ${path}: not a run directory or a ` + "baseline.json pointer");
 }
 
 /** The layers a row or a repeat gave this verdict. */
@@ -301,15 +308,16 @@ function layersWith(layers: unknown, wanted: string): Set<string> {
 }
 
 /** failed_layers: the layers a row or a repeat failed. */
-function failedLayers(layers: unknown): Set<string> {
+export function failedLayers(layers: unknown): Set<string> {
   return layersWith(layers, FAIL);
 }
 
-type Trial = [verdict: string, failed: Set<string>, passed: Set<string>];
+export type Trial = [verdict: string, failed: Set<string>, passed: Set<string>];
 
 /** Every repeat one run holds for one case, as (verdict, layers); the row stands for a case with none recorded.
  * `unreadable` is called first when the case's verdict.json is no JSON object, and may exit in its own words. */
-function caseRepeats(runDir: string, row: PyDict, unreadable: ((caseId: string) => void) | null = null): [JsonValue, JsonValue][] {
+export function caseRepeats(runDir: string, row: PyDict, unreadable: ((caseId: string) => void) | null = null,
+  refuse: (message: string) => never = die): [JsonValue, JsonValue][] {
   const caseId = get(row, "case_id");
   if (typeof caseId === "string" && unsafeCaseId(caseId) === null) {
     const path = osPath.join(runDir, "cases", caseId, "verdict.json");
@@ -323,7 +331,7 @@ function caseRepeats(runDir: string, row: PyDict, unreadable: ((caseId: string) 
         }
         if (!isDict(doc)) unreadable(caseId);
       }
-      const repeats = get(loadObject(path), "repeats");
+      const repeats = get(objectAt(path, refuse), "repeats");
       if (Array.isArray(repeats) && repeats.length > 0) {
         return repeats.filter((r): r is PyDict => isDict(r)).map((r) => [get(r, "verdict"), get(r, "layers")]);
       }
@@ -333,7 +341,7 @@ function caseRepeats(runDir: string, row: PyDict, unreadable: ((caseId: string) 
 }
 
 /** case_trials: the pass/fail trials among a case's repeats, with the layers each failed and passed. */
-function caseTrials(repeats: [JsonValue, JsonValue][]): Trial[] {
+export function caseTrials(repeats: [JsonValue, JsonValue][]): Trial[] {
   const out: Trial[] = [];
   for (const [verdict, layers] of repeats) {
     if (verdict === PASS || verdict === FAIL) out.push([verdict, failedLayers(layers), layersWith(layers, PASS)]);
@@ -342,7 +350,7 @@ function caseTrials(repeats: [JsonValue, JsonValue][]): Trial[] {
 }
 
 /** sealed. */
-function sealed(results: PyDict): boolean {
+export function sealed(results: PyDict): boolean {
   const summary = get(results, "summary");
   const holdout = isDict(summary) ? get((truthy(summary) ? summary : new PyDict()), "holdout") : null;
   return get(results, "mode") === "holdout" || isDict(holdout);
@@ -407,7 +415,7 @@ function errorText(response: JsonValue): string {
 /** What the run's manifest.yaml records as `data_may_contain_pii` (runner contract SS10): false, true, or null for
  * null, an old run without the key, or no readable manifest. Only false lets an infra case's error text reach stdout
  * (a CI log). */
-function piiRecorded(runDir: string): boolean | null {
+export function piiRecorded(runDir: string): boolean | null {
   const path = osPath.join(runDir, "manifest.yaml");
   if (!osPath.isfile(path)) return null;
   try {
@@ -505,7 +513,7 @@ function answerState(layers: unknown): { scored: boolean; declared: boolean } {
 }
 
 /** A case's verdict.json, or null when it cannot be read: display only, so it never ends the gate. */
-function caseVerdict(runDir: string, caseId: string): PyDict | null {
+export function caseVerdict(runDir: string, caseId: string): PyDict | null {
   try {
     const doc = loads(decodeTextFile(readFileSync(osPath.join(runDir, "cases", caseId, "verdict.json"))));
     return isDict(doc) ? doc : null;
@@ -605,7 +613,7 @@ interface Across {
 
 /** The hashes a run's manifest.yaml records per case, for each case in its rows or its manifest; null ones where it
  * records none, or cannot be read. */
-function caseHashes(runDir: string, results: PyDict): Map<string, CaseHashes> {
+export function caseHashes(runDir: string, results: PyDict): Map<string, CaseHashes> {
   const out = new Map<string, CaseHashes>();
   const rows = get(results, "cases");
   for (const row of Array.isArray(rows) ? rows : []) {
@@ -618,24 +626,24 @@ function caseHashes(runDir: string, results: PyDict): Map<string, CaseHashes> {
 }
 
 /** The rows of a run that name their case. */
-function namedRows(results: PyDict): PyDict[] {
+export function namedRows(results: PyDict): PyDict[] {
   const rows = get(results, "cases");
   return (Array.isArray(rows) ? rows : []).filter((row): row is PyDict => isDict(row) && typeof get(row, "case_id") === "string");
 }
 
 /** The layers a case's row has, whatever they gave; `n/a` is a layer the case does not have. */
-function layersOfRow(row: PyDict | undefined): string[] {
+export function layersOfRow(row: PyDict | undefined): string[] {
   const layers = row === undefined ? null : get(row, "layers");
   return isDict(layers) ? items(layers).filter(([, verdict]) => verdict !== NOT_APPLICABLE).map(([name]) => name) : [];
 }
 
 /** A baseline run of another `dataset_version` (#372): which of its cases are still this run's, or exit 2 when no hash
  * could say. */
-function baselineApart(base: PyDict, baseDir: string, results: PyDict, runDir: string): Apart {
+function baselineApart(base: PyDict, baseDir: string, results: PyDict, runDir: string, refuse: (message: string) => never): Apart {
   const [theirs, mine] = [caseHashes(baseDir, base), caseHashes(runDir, results)];
   const old = [!anyContentHash(theirs) && "baseline", !anyContentHash(mine) && "gated"].filter((x) => x !== false);
   if (old.length > 0) {
-    die(
+    refuse(
       `bad input: --baseline ${pyRepr(get(base, "run_id"))} is not comparable to this run -- dataset_version: baseline ` +
         `${pyRepr(get(base, "dataset_version"))}, this run ${pyRepr(get(results, "dataset_version"))}, and the ` +
         `${old.join(" and the ")} run's manifest.yaml has no content_sha256 to tell the unchanged cases by (made by an ` +
@@ -645,7 +653,7 @@ function baselineApart(base: PyDict, baseDir: string, results: PyDict, runDir: s
   const unread = [!recordsReading(runManifest(baseDir)) && "baseline", !recordsReading(runManifest(runDir)) && "gated"]
     .filter((x) => x !== false);
   if (unread.length > 0) {
-    die(
+    refuse(
       `bad input: --baseline ${pyRepr(get(base, "run_id"))} is not comparable to this run -- dataset_version: baseline ` +
         `${pyRepr(get(base, "dataset_version"))}, this run ${pyRepr(get(results, "dataset_version"))}, and the ` +
         `${unread.join(" and the ")} run's manifest.yaml does not say how the app's replies were read (no ` +
@@ -668,7 +676,7 @@ function baselineApart(base: PyDict, baseDir: string, results: PyDict, runDir: s
 /** What the baseline runs of another `dataset_version` leave out, or exit 2 when nothing is left to compare, a baseline
  * run of this version counted too: a run whose every gating case is new or changed says nothing about a regression, and
  * must not read as a pass. */
-function acrossVersions(cases: Baseline["cases"], trials: Map<string, Trial[]>, results: PyDict): Across | null {
+function acrossVersions(cases: Baseline["cases"], trials: Map<string, Trial[]>, results: PyDict, refuse: (message: string) => never): Across | null {
   if (!cases.some(({ apart }) => apart !== null)) return null;
   const rows = namedRows(results);
   const notCompared = new Map<string, string>();
@@ -690,7 +698,7 @@ function acrossVersions(cases: Baseline["cases"], trials: Map<string, Trial[]>, 
     const whys = new Map<string, number>();
     for (const why of notCompared.values()) whys.set(why, (whys.get(why) ?? 0) + 1);
     if (unscoredThere.size > 0) whys.set("unchanged with no pass or fail there", unscoredThere.size);
-    die(
+    refuse(
       `bad input: --baseline ${cases.map(({ run }) => pyRepr(run)).join(", ")} is not comparable to this run -- ` +
         `dataset_version: baseline ${cases.map(({ apart }) => pyRepr(apart === null ? get(results, "dataset_version") : apart.version)).join(", ")}, ` +
         `this run ${pyRepr(get(results, "dataset_version"))}, and no gating case is unchanged with a pass or fail there, so nothing ` +
@@ -766,10 +774,11 @@ function caseChanges(results: PyDict, baseline: Baseline): CaseChanges {
 }
 
 /** load_baselines: the baseline runs' trials, or exit 2 on a baseline that cannot be one. */
-export function loadBaselines(paths: string[], results: PyDict, verify: boolean, runDir: string): Baseline {
+export function loadBaselines(paths: string[], results: PyDict, verify: boolean, runDir: string,
+  refuse: (message: string) => never = die): Baseline {
   const currentDir = runDir;
   if (sealed(results)) {
-    die(
+    refuse(
       "bad input: --baseline cannot gate a run holding sealed holdout " +
         "cases: they have no per-case row in results.json to compare, " +
         "so a regression among them could not be seen",
@@ -784,46 +793,46 @@ export function loadBaselines(paths: string[], results: PyDict, verify: boolean,
   const here = new Set(namedRows(results).map((row) => get(row, "case_id")));
   const sealedNow = sealedHashes(runManifest(currentDir));
   for (const path of paths) {
-    const baseDir = resolveBaseline(path);
+    const baseDir = resolveBaseline(path, refuse);
     const resultsPath = osPath.join(baseDir, "results.json");
     if (!osPath.isfile(resultsPath)) {
-      die(`bad input: --baseline ${path}: ${baseDir} holds no ` + "results.json");
+      refuse(`bad input: --baseline ${path}: ${baseDir} holds no ` + "results.json");
     }
-    const base = loadObject(resultsPath);
+    const base = objectAt(resultsPath, refuse);
     const runId = get(base, "run_id");
     const summary = get(base, "summary");
     const status = isDict(summary) ? get(summary, "status") : null;
     if (status !== "ok" || !inZeroOrNone(get(base, "exit_code"))) {
-      die(
+      refuse(
         `bad input: --baseline ${pyRepr(runId)}: status ${pyRepr(status)}, exit ` +
           `code ${pyRepr(get(base, "exit_code"))} -- a run that did not finish ` +
           "clean is not quotable, so it is not a baseline",
       );
     }
     if (typeof runId !== "string" || !RUN_ID_RE.fullmatch(runId)) {
-      die(`bad input: --baseline ${path}: results.json's run_id is ` + `${pyRepr(runId)}, not a run id`);
+      refuse(`bad input: --baseline ${path}: results.json's run_id is ` + `${pyRepr(runId)}, not a run id`);
     }
     if (pyEq(runId, get(results, "run_id")) || runs.includes(runId)) {
-      die(`bad input: --baseline ${pyRepr(runId)} is the run being gated, ` + "or was passed twice");
+      refuse(`bad input: --baseline ${pyRepr(runId)} is the run being gated, ` + "or was passed twice");
     }
     if (sealed(base)) {
-      die(`bad input: --baseline ${pyRepr(runId)} holds sealed holdout ` + "cases, which have no per-case row to compare");
+      refuse(`bad input: --baseline ${pyRepr(runId)} holds sealed holdout ` + "cases, which have no per-case row to compare");
     }
     const [comparable, mismatch, warning] = scoringComparison(base, results);
     if (!comparable) {
-      die(`bad input: --baseline ${pyRepr(runId)} is not comparable to this ` + `run -- ${pyStr(mismatch)}. ${scoringHint(base, results)}`);
+      refuse(`bad input: --baseline ${pyRepr(runId)} is not comparable to this ` + `run -- ${pyStr(mismatch)}. ${scoringHint(base, results)}`);
     }
     const apart = pyEq(get(base, "dataset_version"), get(results, "dataset_version")) ? null
-      : baselineApart(base, baseDir, results, currentDir);
+      : baselineApart(base, baseDir, results, currentDir, refuse);
     if (warning) warnings.push(warning);
     if (verify) {
       const problems = verifyReasons(baseDir, sealedNow);
-      if (problems.length > 0) die(`bad input: --baseline ${pyRepr(runId)}: ` + problems.join("; "));
+      if (problems.length > 0) refuse(`bad input: --baseline ${pyRepr(runId)}: ` + problems.join("; "));
     }
     // With --no-verify nothing has read the case files yet: one that cannot be read must not name a case sealed since.
     const unreadable = (caseId: string): void => {
       if (!sealedNow.has(sealedIdHash(caseId))) return;
-      die(`bad input: --baseline ${pyRepr(runId)}: the verdict.json of a case this message cannot name (sealed in the ` +
+      refuse(`bad input: --baseline ${pyRepr(runId)}: the verdict.json of a case this message cannot name (sealed in the ` +
         "holdout since) cannot be read as a JSON object");
     };
     const rows = get(base, "cases");
@@ -832,7 +841,7 @@ export function loadBaselines(paths: string[], results: PyDict, verify: boolean,
         const caseId = get(row, "case_id") as string;
         if (apart?.left.has(caseId)) continue; // another question there: its trials excuse nothing here
         if (!trials.has(caseId)) trials.set(caseId, []);
-        const repeats = caseRepeats(baseDir, row, unreadable);
+        const repeats = caseRepeats(baseDir, row, unreadable, refuse);
         const found = caseTrials(repeats);
         (trials.get(caseId) as Trial[]).push(...found);
         if (apart !== null && found.length > 0 && here.has(caseId)) apart.compared += 1;
@@ -843,7 +852,7 @@ export function loadBaselines(paths: string[], results: PyDict, verify: boolean,
     runs.push(runId);
     modes.push(get(base, "mode"));
   }
-  const across = acrossVersions(cases, trials, results);
+  const across = acrossVersions(cases, trials, results, refuse);
   const gone = cases.flatMap(({ hashes }) => [...hashes.keys()]).filter((id) => !here.has(id));
   const sealedSince = nowSealed(runManifest(currentDir), gone);
   return { runs, modes, trials, unscored, cases, warnings, run_dir: currentDir, across, sealed: sealedSince };
@@ -928,6 +937,22 @@ export function fisherWorse(basePass: number, baseN: number, nowPass: number, no
   const all = comb(baseN + nowN, nowN);
   if (all === 0n) return { p: 1, worse: false };
   return { p: Number((tail * 1_000_000n) / all) / 1_000_000, worse: tail * 20n < all };
+}
+
+/** What a case that fails now is, beside its trials in the baseline: `standing`'s word, or `new_layer` for a flaky or
+ * failing one that fails on a layer it never failed there (an excuse covers the layers the baseline saw fail, not the
+ * case: a case flaky on `routing` that now fails `authz` has a new failure), or `flaky_worse` for a flaky one that fails
+ * more of its trials than chance explains (#307: excused for failing as it did, not for failing more; 9/10 there and
+ * 0/10 here is not the same case any more). `failing` is every layer it fails now, in any repeat. */
+export function failingGroup(found: Trial[], now: Trial[], failing: ReadonlySet<string>):
+  { group: string; fresh: string[]; test: ReturnType<typeof fisherWorse> } {
+  const group = standing(found);
+  const seen = new Set(found.flatMap(([, layers]) => [...layers]));
+  const fresh = sortedStrs([...failing].filter((l) => !seen.has(l)));
+  const passes = (trials: Trial[]): number => trials.filter(([verdict]) => verdict === PASS).length;
+  const test = fisherWorse(passes(found), found.length, passes(now), now.length);
+  if ((group === "flaky" || group === "failing") && fresh.length > 0) return { group: "new_layer", fresh, test };
+  return { group: group === "flaky" && test.worse ? "flaky_worse" : group, fresh, test };
 }
 
 /** A layer's name without a conversation's turn: `t1.answer` is `answer`. */
@@ -1357,29 +1382,15 @@ function baselineReasons(results: PyDict, gating: Int, baseline: Baseline, settl
     const caseId = get(row, "case_id");
     const found = typeof caseId === "string" ? (baseline.trials.get(caseId) ?? []) : [];
     const passed = found.filter(([verdict]) => verdict === PASS).length;
-    let group = standing(found);
-    // An excuse covers the layers the baseline saw fail, not the case: a case flaky on `routing` that now fails
-    // `authz` has a new failure. The layers failing now are every repeat's, not only the row's.
+    // The layers failing now are every repeat's, not only the row's.
+    const trials = caseTrials(caseRepeats(baseline.run_dir, row));
     const now = failedLayers(get(row, "layers"));
-    for (const [, layers] of caseTrials(caseRepeats(baseline.run_dir, row))) for (const l of layers) now.add(l);
+    for (const [, layers] of trials) for (const l of layers) now.add(l);
     const why = typeof caseId === "string" ? baseline.across?.notCompared.get(caseId) : undefined;
-    if (why !== undefined) group = "changed";
-    const seen = new Set<string>();
-    for (const [, layers] of found) for (const l of layers) seen.add(l);
-    const fresh = sortedStrs([...now].filter((l) => !seen.has(l)));
-    if ((group === "flaky" || group === "failing") && fresh.length > 0) group = "new_layer";
-    // A flaky case is excused for failing as it did, not for failing more (#307): 9/10 there and 0/10 here is not
-    // the same case any more. The trials are this run's repeats.
-    let worse = "";
-    if (group === "flaky") {
-      const trials = caseTrials(caseRepeats(baseline.run_dir, row));
-      const nowPassed = trials.filter(([verdict]) => verdict === PASS).length;
-      const test = fisherWorse(passed, found.length, nowPassed, trials.length);
-      if (test.worse) {
-        group = "flaky_worse";
-        worse = `; ${nowPassed}/${trials.length} now, p = ${fmt(float(test.p), ".4f")}`;
-      }
-    }
+    const { group: found_, fresh, test } = failingGroup(found, trials, now);
+    const group = why !== undefined ? "changed" : found_;
+    const worse = group === "flaky_worse"
+      ? `; ${trials.filter(([verdict]) => verdict === PASS).length}/${trials.length} now, p = ${fmt(float(test.p), ".4f")}` : "";
     if (found.length > 0) counts.push(found.length);
     const text = why !== undefined ? `${describe(row)} [${why}]` : `${describe(row)} [${passed}/${found.length} baseline trials passed` +
       (group === "new_layer" ? `; never failed ${fresh.join(", ")} there` : "") + worse + "]";

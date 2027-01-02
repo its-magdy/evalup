@@ -93,10 +93,23 @@ describe("TestDispatcher", () => {
   test("test_help_lists_every_cli_and_nothing_else", async () => {
     const proc = await runBin(["--help"]);
     assertEqual(proc.code, 0, proc.stderr);
-    const at1 = proc.stdout.indexOf("commands:\n");
-    if (at1 < 0) throw new Error("IndexError: list index out of range");
-    const listed = splitlines(proc.stdout.slice(at1 + "commands:\n".length)).map((l) => strip(l)).filter((l) => l);
-    assertEqual(listed, CLIS.map((p) => stem(p).replaceAll("_", "-")));
+    const listed = splitlines(proc.stdout).filter((l) => l.startsWith("  ")).map((l) => strip(l).split(" ")[0] as string);
+    assertEqual(sortedStrs(listed), sortedStrs(CLIS.map((p) => stem(p).replaceAll("_", "-"))));
+  });
+
+  test("help: a line says what each command does, in two groups, and no script is loaded to print it (#317)", async () => {
+    const { stdout } = await runBin(["--help"]);
+    const [people, skills] = stdout.slice(stdout.indexOf("commands:\n")).split("\nused by the skills:\n") as [string, string];
+    for (const name of ["compare", "gate", "run-cases", "pin-baseline"]) assertIn(`\n  ${name} `, people);
+    for (const name of ["stats", "score-answer", "seal-record"]) assertIn(`  ${name} `, skills);
+    for (const line of splitlines(stdout).filter((l) => l.startsWith("  "))) {
+      assertTrue(/^ {2}[a-z-]+ {2,}\S.{10,}$/.test(line) && line.length <= 100, line);
+    }
+    // A copy whose scripts all fail to load still prints it.
+    const plugin = join(mkTmp(), "plugin");
+    for (const part of [".claude-plugin", "bin", "scripts", "bunfig.toml", "tsconfig.json"]) cpSync(join(ROOT, part), join(plugin, part), { recursive: true });
+    for (const script of CLIS) writeFileSync(join(plugin, "scripts", basename(script)), 'throw new Error("loaded");\n');
+    assertEqual((await runBin(["--help"], join(plugin, "bin", "evalup"))).stdout, stdout);
   });
 
   test("test_no_arguments_is_usage_on_stderr_exit_2", async () => {

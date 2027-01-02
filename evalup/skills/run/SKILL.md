@@ -217,6 +217,7 @@ failed.
   pin, print "baseline established (run <id>); future runs diff against
   this." No selected case `accepted` (a first session's smoke): "not pinned:
   labels unreviewed; a `regression` run after the review pins the baseline."
+- **"Did my edit help?"** `evalup compare reports/<run-id> [<before>]`; quote its first line.
 - **After a `dataset_version` bump**, pin a `regression` run. **A red run** may be pinned if the user chooses; say
   the baseline is red. **k carries over**: after a `--k 1` pin every diff
   runs `--k 1` until a k=3 run is pinned. Details:
@@ -252,8 +253,8 @@ beside them with `evalup write-artifact` (see `--help`).
   [references/simulate-run.md](references/simulate-run.md), after the judge pass.
 - **Before quoting any app response**, check the adapter's
   `data.may_contain_pii`. If true, redact the excerpts and say they are
-  redacted: reports are written to be shared and committed. When nothing
-  needed redacting, say "redaction pass, 0 redactions".
+  redacted: reports are written to be shared and committed. Nothing
+  to redact: say "redaction pass, 0 redactions".
 - **Count cases the way `results.json` does, and say which count you mean.**
   `summary.n` is every non-canary case SELECTED — skipped and infra cases
   included — so it is never a pass-rate denominator: divide `passes` by
@@ -277,8 +278,8 @@ beside them with `evalup write-artifact` (see `--help`).
   as their own rows — never folded into `answer` or `trajectory`. **Say what
   routing measured:** when a case's `layers.routing.observed_from` in
   `verdict.json` is `"status"` (the adapter's `route_from_status`), its
-  routing verdict is whether the HTTP status mapped to the expected label —
-  answered-vs-refused — and says nothing about which route target handled
+  routing verdict is whether the HTTP status mapped to the expected label
+  and says nothing about which route target handled
   the request (runner-contract §5.2). If every scored case says `status`,
   head the routing section with that sentence and never quote the number as
   routing accuracy; if only some do, say how many. Surface
@@ -289,12 +290,12 @@ beside them with `evalup write-artifact` (see `--help`).
   the verdict: a paired diff drops crashed cases, so "improved" may cover
   only survivors.
 - **Zero failures is a result, not a broken step.** Skip the clusters only
-  when no case failed, gating or not: state "0 failures (n=<N>)" and still
+  when no case failed, gating or not: state "0 failures (n=<N>)" and
   print the `unscored`/`skipped`/`unscorable` counts. Report the gating count
   apart ("0 gating failures" when every failure is `gating: false`, as on a
   first session) — never as a reason to skip clusters.
 - **Holdout cases stay aggregate-only** in `report.md`, whichever mode
-  selected them (`results.json` already enforces it).
+  selected them.
 
 ## 6. Headless / CI gate
 
@@ -302,11 +303,11 @@ beside them with `evalup write-artifact` (see `--help`).
 path**: it produces the run, then a separate tokenless step —
 `evalup gate reports/<run-id>` (or `reports/
 --latest --mode regression`) — exits 0 open / 1 closed. Run it after every
-interactive run too: the runner's own exit 0 says nothing about pass/fail (§3).
+interactive run: the runner's own exit 0 says nothing about pass/fail (§3).
 Quote its first line's `X of N case(s) scored`, if any.
 It prints `multi-turn: P/S pass (N conversation(s)); single-turn: P/S pass`
-and a memory warning when the app's memory is `user`-keyed: quote both rates in
-the report, never only the blend. Its canary line reads `canaries 1/2 pass; 1 NOT VERIFIED` when a canary got
+and a memory warning when the app's memory is `user`-keyed: quote both rates,
+never only the blend. Its canary line reads `canaries 1/2 pass; 1 NOT VERIFIED` when a canary got
 no verdict (infra, or a layer `--layer` disabled): report that as "the
 harness was not verified by that canary", never as a canary failure (exit 4).
 `--require-canaries` closes the gate on it. That step, the

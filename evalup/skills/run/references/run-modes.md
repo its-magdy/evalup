@@ -111,6 +111,13 @@ No mode flag behaves as `regression` (full suite, hard gate). There is no
 - **k**: 1 by default; `--k N` overrides. Targeted does not force repeats.
 - **Gate**: soft. This is a developer feedback loop ("did my tool-description
   edit fix what I think it fixed?"), not a merge gate.
+- **Did it help?** `evalup compare reports/<this run> [<run before>]` lists
+  the fixed, broken and unchanged cases, with both answers when both runs
+  declare `data.may_contain_pii: false`; without a second run it takes the
+  pinned one. Quote its first line whole: it concludes only between runs of
+  the same `k`, and a pinned run usually has k = 3, so pass `--k 3` here when
+  the answer matters. It decides nothing: merging is `evalup gate`'s, and
+  keeping an optimize edit is the holdout's.
 - **When**: immediately after `optimize` (or a manual edit) touches one
   prompt/tool description/route — see
   `${CLAUDE_PLUGIN_ROOT}/skills/optimize/SKILL.md` step 4 ("Measure"), which
