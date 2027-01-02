@@ -56,9 +56,8 @@ const SCHEMA_TYPES = new Map<string, (v: JsonValue) => boolean>([
   ["object", (v) => isDict(v)],
   ["array", (v) => isList(v)],
   ["string", (v) => isStr(v)],
-  // isinstance(v, int) is true for a bool too; validate_schema refuses a bool for integer/number before asking.
-  ["integer", (v) => isInt(v) || isBool(v)],
-  ["number", (v) => isNumber(v) || isBool(v)],
+  ["integer", (v) => isInt(v)],
+  ["number", (v) => isNumber(v)],
   ["boolean", (v) => isBool(v)],
   ["null", (v) => v === null],
 ]);
@@ -137,8 +136,6 @@ function validateSchema(value: JsonValue, schema: PyDict<JsonValue>, path = "$")
     const typeOk = (name: JsonValue): boolean => {
       const py = isStr(name) ? SCHEMA_TYPES.get(name) : undefined;
       if (py === undefined) return false;
-      // bool is a subclass of int; don't let true pass as integer.
-      if ((name === "integer" || name === "number") && isBool(value)) return false;
       return py(value);
     };
     if (!allowed.some((x) => typeOk(x))) return [`${path}: expected type ${pyStr(t)}, ` + `got ${pyTypeName(value)}`];

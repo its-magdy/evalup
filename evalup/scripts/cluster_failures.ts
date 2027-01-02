@@ -2,11 +2,10 @@
 // (docs/ts-port-handoff.md, stage 2b-B). The Python module's docstring is the documentation (the population, the
 // grouping, what is refused); each function here names its Python twin.
 //
-// Where the port differs in form, not in result: tempfile.mkstemp is written out as write_artifact.ts writes it
-// (the same prefix rule, flags O_EXCL|O_NOFOLLOW and mode 0600), and str(OSError) is _common.osErrorStr.
-import { randomInt } from "node:crypto";
-import { chmodSync, closeSync, constants as fsConstants, openSync, readFileSync, renameSync, unlinkSync, writeSync } from "node:fs";
+// Where the port differs in form, not in result: tempfile.mkstemp and str(OSError) are _atomic.ts's.
+import { chmodSync, closeSync, readFileSync, renameSync, unlinkSync, writeSync } from "node:fs";
 
+import { mkstemp, osErrorText } from "./_atomic.ts";
 import { ArgumentParser } from "./_argparse.ts";
 import {
   isMain,
@@ -16,7 +15,6 @@ import {
   loadJsonl,
   loadObject,
   loadsStrict,
-  osErrorStr,
   osPath,
   printStdout,
 } from "./_common.ts";
@@ -176,7 +174,6 @@ export function leftOut(rows: readonly Dict[]): string | null {
 export function existingIsOurs(path: string): boolean {
   let doc: JsonValue;
   try {
-    if (path.includes("\0")) throw new PyValueError("embedded null byte");
     doc = loadsStrict(decodeTextFile(readFileSync(path)));
   } catch (e) {
     if (e instanceof PyValueError || typeof (e as { code?: unknown } | null)?.code === "string") return false;
@@ -185,42 +182,6 @@ export function existingIsOurs(path: string): boolean {
   if (!isDict(doc) || !pyEq(get(doc, "source"), SOURCE)) return false;
   const clusters = get(doc, "clusters");
   return !Array.isArray(clusters) || clusters.every((c) => !isDict(c) || pyEq(get(c, "status"), "unconfirmed"));
-}
-
-const TEMP_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_";
-
-/** tempfile.mkstemp(prefix=prefix, dir=dir): [fd, path]. Throws the fs error, with the path it was opening. */
-function mkstemp(prefix: string, dir: string): [number, string] {
-  const flags = fsConstants.O_RDWR | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW;
-  let last: unknown = null;
-  for (let attempt = 0; attempt < 10000; attempt++) {
-    let name = "";
-    for (let i = 0; i < 8; i++) name += TEMP_CHARS[randomInt(TEMP_CHARS.length)];
-    const file = osPath.join(dir, prefix + name);
-    try {
-      return [openSync(file, flags, 0o600), file];
-    } catch (e) {
-      (e as { pyFilename?: string }).pyFilename = file;
-      if ((e as { code?: unknown }).code === "EEXIST") {
-        last = e;
-        continue;
-      }
-      throw e;
-    }
-  }
-  throw last;
-}
-
-/** str(OSError): with no filename, one, or two (`'a' -> 'b'`, as os.replace words it). */
-function osErrorText(e: unknown, filename: string | null, filename2: string | null = null): string {
-  if (filename === null) {
-    const marker = "\u0000";
-    const withName = osErrorStr(e, marker);
-    const suffix = `: ${pyRepr(marker)}`;
-    return withName.endsWith(suffix) ? withName.slice(0, -suffix.length) : withName;
-  }
-  const text = osErrorStr(e, filename);
-  return filename2 === null || !text.startsWith("[Errno ") ? text : `${text} -> ${pyRepr(filename2)}`;
 }
 
 /** write_atomic(path, doc): replace `path` whole through a fresh mkstemp file, with the mode a plain open would

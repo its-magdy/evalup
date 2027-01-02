@@ -3,18 +3,15 @@
 // gate, and the path rules); each function here names its Python twin.
 //
 // Where the port differs in form, not in result:
-//   - tempfile.mkstemp is written out as write_artifact.ts writes it (the same prefix rule, flags
-//     O_EXCL|O_NOFOLLOW and mode 0600), and str(OSError) is _common.osErrorStr.
+//   - tempfile.mkstemp and str(OSError) are _atomic.ts's.
 //   - `gate` starts stats.ts with _common.scriptArgv (the subprocess edge candidate → stats stays a subprocess),
 //     and reads its output as `text=True, encoding="utf-8"` does: strict UTF-8, universal newlines.
 //   - difflib.unified_diff is _difflib.unifiedDiff; bytes.decode("utf-8", "replace") and str.splitlines(True) are
 //     _pystr's.
-import { createHash, randomInt } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   closeSync,
-  constants as fsConstants,
-  openSync,
   readFileSync,
   readdirSync,
   renameSync,
@@ -24,6 +21,7 @@ import {
 } from "node:fs";
 import { constants as osConstants } from "node:os";
 
+import { mkstemp, osErrorText } from "./_atomic.ts";
 import { ArgumentParser, REMAINDER } from "./_argparse.ts";
 import {
   isMain,
@@ -39,7 +37,6 @@ import {
   loadText,
   loadsStrict,
   makedirs,
-  osErrorStr,
   osPath,
   scriptArgv,
   spawnEnv,
@@ -148,21 +145,8 @@ export function noSymlink(path: string): boolean {
   return osPath.realpath(path) === osPath.normpath(path);
 }
 
-/** str(OSError): with no filename, one, or two (`'a' -> 'b'`, as os.replace words it). */
-function osErrorText(e: unknown, filename: string | null, filename2: string | null = null): string {
-  if (filename === null) {
-    const marker = "\u0000";
-    const withName = osErrorStr(e, marker);
-    const suffix = `: ${pyRepr(marker)}`;
-    return withName.endsWith(suffix) ? withName.slice(0, -suffix.length) : withName;
-  }
-  const text = osErrorStr(e, filename);
-  return filename2 === null || !text.startsWith("[Errno ") ? text : `${text} -> ${pyRepr(filename2)}`;
-}
-
 /** read_bytes(path): bytes, not text: a prompt file is restored byte for byte. */
 export function readBytes(path: string): Uint8Array {
-  if (path.includes("\0")) throw new PyValueError("embedded null byte");
   try {
     return readFileSync(path);
   } catch (e) {
@@ -275,30 +259,6 @@ export function loadRecord(cdir: string, app: string): Dict {
 /** default_mode() */
 export function defaultMode(): number {
   return 0o666 & ~process.umask();
-}
-
-const TEMP_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_";
-
-/** tempfile.mkstemp(prefix=prefix, dir=dir): [fd, path]. Throws the fs error, with the path it was opening. */
-function mkstemp(prefix: string, dir: string): [number, string] {
-  const flags = fsConstants.O_RDWR | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW;
-  let last: unknown = null;
-  for (let attempt = 0; attempt < 10000; attempt++) {
-    let name = "";
-    for (let i = 0; i < 8; i++) name += TEMP_CHARS[randomInt(TEMP_CHARS.length)];
-    const file = osPath.join(dir, prefix + name);
-    try {
-      return [openSync(file, flags, 0o600), file];
-    } catch (e) {
-      (e as { pyFilename?: string }).pyFilename = file;
-      if ((e as { code?: unknown }).code === "EEXIST") {
-        last = e;
-        continue;
-      }
-      throw e;
-    }
-  }
-  throw last;
 }
 
 /** write_bytes_atomic(path, data, mode=None, context=""): replace `path` whole through a fresh temp file, with

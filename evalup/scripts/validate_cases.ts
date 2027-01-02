@@ -657,12 +657,10 @@ export function checkStage(rep: Report, stage: JsonValue): JsonValue {
 }
 
 /** check_order_stage: expect.tools.order before `stage: stable` is an ERROR (#51). */
-export function checkOrderStage(rep: Report, cases: readonly JsonValue[], stage: JsonValue, written: JsonValue = null): void {
+export function checkOrderStage(rep: Report, cases: readonly Dict[], stage: JsonValue, written: JsonValue = null): void {
   if (stage === null || pyEq(stage, "stable")) return;
   const said = written === null || pyEq(written, stage) ? pyStr(stage) : `${pyStr(written)} (read as ${pyStr(stage)})`;
-  cases.forEach((case_, i) => {
-    if (!isDict(case_)) return;
-    const c = case_;
+  cases.forEach((c, i) => {
     const label = isNonemptyStr(get(c, "id")) ? get(c, "id") : `<no id: cases[${i}]>`;
     const blocks: [string, JsonValue][] = [
       ["expect", get(c, "expect")],
@@ -1079,7 +1077,7 @@ export function checkExpectBlock(rep: Reporter, label: CaseId, case_: Dict, expe
 }
 
 /** check_turns: docs/multi-turn.md SS1's authoring rules for `input.turns`. */
-export function checkTurns(rep: Report, label: CaseId, case_: Dict, _enabled: Set<string>): void {
+export function checkTurns(rep: Report, label: CaseId, case_: Dict): void {
   const inp = mapping(get(case_, "input"));
   let everyTurn = get(case_, "every_turn");
   if (!inp.has("turns")) {
@@ -1479,9 +1477,8 @@ export function checkCase(
   checkResult(rep, label, expect, isSealed(case_));
   checkAuthz(rep, label, expect);
   checkAnswerEntries(rep, label, expect, isSealed(case_));
-  const final = conversationTurns(case_);
-  checkEchoAssertions(rep, label, case_, expect, final && final.length > 0 ? final.length - 1 : null);
-  checkTurns(rep, label, case_, enabled);
+  checkEchoAssertions(rep, label, case_, expect, turns && turns.length > 0 ? turns.length - 1 : null);
+  checkTurns(rep, label, case_);
 
   if (pyEq(get(case_, "no_op_expectation"), "pass") && !isNonemptyStr(get(case_, "no_op_justification"))) {
     rep.warn(
@@ -2485,7 +2482,7 @@ export function checkTraceability(rep: Report, cases: readonly Dict[], profile: 
   const sealedById = new Map<string, number>([...known.keys()].map((rid): [string, number] => [rid, 0]));
   const sealedIds = new Set<string>();
   for (const c of cases) {
-    if (isDict(c) && isNonemptyStr(get(c, "id")) && isSealed(c)) {
+    if (isNonemptyStr(get(c, "id")) && isSealed(c)) {
       sealedIds.add(get(c, "id") as string);
     }
   }
@@ -2493,7 +2490,6 @@ export function checkTraceability(rep: Report, cases: readonly Dict[], profile: 
   // The three per-case findings that name a rule id (#139) go the same way for a sealed case.
   const sealedFindings: SealedCounts = new Map();
   for (const case_ of cases) {
-    if (!isDict(case_)) continue;
     const label = isNonemptyStr(get(case_, "id")) ? (get(case_, "id") as string) : null;
     const sealed = (label !== null && sealedIds.has(label)) || isSealed(case_);
     const found = new Map<string, [string, string]>(); // a sealed case's (code, rule id)s
@@ -2604,7 +2600,7 @@ export function checkTraceability(rep: Report, cases: readonly Dict[], profile: 
       .map((e) => strip(get(e as Dict, "id") as string)),
     cases_covering_nothing: sortedStrs(
       cases
-        .filter((c) => isDict(c) && isNonemptyStr(get(c, "id")) && caseCovers(c).length === 0)
+        .filter((c) => isNonemptyStr(get(c, "id")) && caseCovers(c).length === 0)
         .map((c) => get(c, "id") as string),
     ),
   });
@@ -2787,7 +2783,6 @@ export function checkRubrics(rep: Report, cases: readonly Dict[], path: string):
   let sealedMissing = 0;
   let sealedStale = 0;
   for (const case_ of cases) {
-    if (!isDict(case_)) continue;
     const ref = rubricPin(case_);
     if (ref === null) continue;
     const [rid, pin] = splitPin(nfc(strip(ref)));
@@ -2990,7 +2985,6 @@ export function checkRuleBindings(
   }
   const sealedFindings: SealedCounts = new Map();
   for (const case_ of cases) {
-    if (!isDict(case_)) continue;
     const label = isNonemptyStr(get(case_, "id")) ? get(case_, "id") : null;
     const found = isSealed(case_) ? new Map<string, [string, string]>() : null; // #139, as traceability
     const ref = rubricPin(case_);
@@ -3206,7 +3200,7 @@ export function main(argv: string[]): number {
   for (const c of cases) if (isNonemptyStr(get(c, "id"))) allIds.add(get(c, "id") as string);
   const records = cases.map((case_, i) => checkCase(rep, case_, allIds, enabled, i));
   const categories = checkSuite(rep, cases, records);
-  for (const case_ of cases) if (isDict(case_)) checkSchemaVersion(rep, case_, "case", get(case_, "id"));
+  for (const case_ of cases) checkSchemaVersion(rep, case_, "case", get(case_, "id"));
   let traceability: Dict | null = null;
   let profile: Dict = new PyDict<JsonValue>();
   if (profileFlag) {
@@ -3219,7 +3213,7 @@ export function main(argv: string[]): number {
     const written = get(profile, "stage");
     checkOrderStage(rep, cases, checkStage(rep, written), written);
     traceability = checkTraceability(rep, cases, profile);
-  } else if (cases.some((c) => isDict(c) && c.has("covers"))) {
+  } else if (cases.some((c) => c.has("covers"))) {
     rep.warn(
       null,
       "covers_unchecked",
@@ -3262,7 +3256,7 @@ export function main(argv: string[]): number {
   if (!rubricsFlag) checkRubricPins(rep, cases, rubrics, a["cases"] as string);
   if (profileFlag) {
     checkRuleBindings(rep, cases, profile, judgedRules);
-  } else if (cases.some((c) => isDict(c) && caseRuleIds(c).length > 0)) {
+  } else if (cases.some((c) => caseRuleIds(c).length > 0)) {
     rep.warn(
       null,
       "rules_unchecked",
@@ -3273,17 +3267,7 @@ export function main(argv: string[]): number {
   }
   let openFixes: Dict[] | null = null;
   if (manifestFlag) {
-    const text = readInput(manifestFlag);
-    let manifest: JsonValue;
-    try {
-      manifest = loadsStrict(text);
-    } catch (e) {
-      if (!(e instanceof BadJSON)) throw e;
-      die(`bad input: ${manifestFlag}: ${e.message}`);
-    }
-    if (!isDict(manifest)) {
-      die(`${manifestFlag}: expected a JSON object (dataset.yaml's ` + `fields), got ${pyTypeName(manifest)}`);
-    }
+    const manifest = loadJsonObject(manifestFlag, "dataset.yaml's fields");
     checkSchemaVersion(rep, manifest, "manifest");
     checkManifest(rep, cases, records, manifest);
     openFixes = checkLabelFixes(rep, allIds, manifest);
@@ -3315,7 +3299,6 @@ export function main(argv: string[]): number {
     for (const name of recordSplits(record)) {
       if (reason) {
         const key = splitKey(name);
-        if (!unusableCounts.has(key)) unusableCounts.set(key, new Map());
         const bucket = unusableCounts.get(key) as Map<string, number>;
         bucket.set(reason, (bucket.get(reason) ?? 0) + 1);
       }

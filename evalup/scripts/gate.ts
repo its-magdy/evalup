@@ -107,7 +107,7 @@ function pyIter(x: unknown): unknown[] {
 }
 
 /** x in (0, None): Python's `in` compares with ==, so False and 0.0 are 0 too. */
-function inZeroOrNone(x: unknown): boolean {
+export function inZeroOrNone(x: unknown): boolean {
   return x === null || x === undefined || pyEq(x, 0);
 }
 
@@ -266,11 +266,6 @@ export function notGatingFailures(runDir: string, results: PyDict): string[] {
 function anyGates(results: PyDict): boolean {
   const rows = get(results, "cases");
   return (Array.isArray(rows) ? rows : []).some((row) => isDict(row) && truthy(get(row, "gating")));
-}
-
-/** gating_rows: the first few gating failures, as "<case id> (<failed layers>)". */
-function gatingRows(results: PyDict, limit = 5): string[] {
-  return capped(gatingFailRows(results).map(describe), limit);
 }
 
 // -- --baseline (#40): a gate policy over verdicts already written ----------
@@ -777,7 +772,6 @@ function caseChanges(results: PyDict, baseline: Baseline): CaseChanges {
 /** load_baselines: the baseline runs' trials, or exit 2 on a baseline that cannot be one. */
 export function loadBaselines(paths: string[], results: PyDict, verify: boolean, runDir: string,
   refuse: (message: string) => never = die): Baseline {
-  const currentDir = runDir;
   if (sealed(results)) {
     refuse(
       "bad input: --baseline cannot gate a run holding sealed holdout " +
@@ -792,7 +786,7 @@ export function loadBaselines(paths: string[], results: PyDict, verify: boolean,
   const cases: Baseline["cases"] = [];
   const warnings: string[] = [];
   const here = new Set(namedRows(results).map((row) => get(row, "case_id")));
-  const sealedNow = sealedHashes(runManifest(currentDir));
+  const sealedNow = sealedHashes(runManifest(runDir));
   for (const path of paths) {
     const baseDir = resolveBaseline(path, refuse);
     const resultsPath = osPath.join(baseDir, "results.json");
@@ -824,7 +818,7 @@ export function loadBaselines(paths: string[], results: PyDict, verify: boolean,
       refuse(`bad input: --baseline ${pyRepr(runId)} is not comparable to this ` + `run -- ${pyStr(mismatch)}. ${scoringHint(base, results)}`);
     }
     const apart = pyEq(get(base, "dataset_version"), get(results, "dataset_version")) ? null
-      : baselineApart(base, baseDir, results, currentDir, refuse);
+      : baselineApart(base, baseDir, results, runDir, refuse);
     if (warning) warnings.push(warning);
     if (verify) {
       const problems = verifyReasons(baseDir, sealedNow);
@@ -855,8 +849,8 @@ export function loadBaselines(paths: string[], results: PyDict, verify: boolean,
   }
   const across = acrossVersions(cases, trials, results, refuse);
   const gone = cases.flatMap(({ hashes }) => [...hashes.keys()]).filter((id) => !here.has(id));
-  const sealedSince = nowSealed(runManifest(currentDir), gone);
-  return { runs, modes, trials, unscored, cases, warnings, run_dir: currentDir, across, sealed: sealedSince };
+  const sealedSince = nowSealed(runManifest(runDir), gone);
+  return { runs, modes, trials, unscored, cases, warnings, run_dir: runDir, across, sealed: sealedSince };
 }
 
 /** standing: a case's standing in the baseline, from its pass/fail trials. */
@@ -880,9 +874,8 @@ function lostVerdicts(results: PyDict, baseline: Baseline): { lost: string[]; ex
   const summary = get(results, "summary");
   const listed = isDict(summary) ? get(summary, "unscorable_layers") : null;
   const offKeys = new Set<unknown>(Array.isArray(listed) ? listed : []);
-  const base = (name: string): string => name.slice(name.lastIndexOf(".") + 1); // a conversation's `t1.answer`
   // http and loops score nothing on their own (runner contract SS10's rollup, rule 5).
-  const graded = (name: string): boolean => !["http", "loops"].includes(base(name));
+  const graded = (name: string): boolean => !["http", "loops"].includes(layerBase(name));
   const turnOf = (name: string): number => Number(name.startsWith("t") ? name.slice(1, Math.max(1, name.indexOf("."))) : 0);
   // `loops` has no matrix key, so it is listed only when the whole run read no trace. Without one authz is never a
   // pass, though a forbidden id in the answer fails it, and an unscored route means the adapter has nowhere else to read
@@ -899,8 +892,8 @@ function lostVerdicts(results: PyDict, baseline: Baseline): { lost: string[]; ex
     const passed = new Set(found.flatMap(([, , names]) => [...names]).filter(graded));
     const now = layersWith(get(row, "layers"), PASS);
     const unscoredNow = layersWith(get(row, "layers"), UNSCORED);
-    const isOff = (name: string): boolean => offKeys.has(get(MATRIX_KEY_OF_LAYER, base(name), base(name))) ||
-      (traceless && ["authz", "routing"].includes(base(name)) && unscoredNow.has(name));
+    const isOff = (name: string): boolean => offKeys.has(get(MATRIX_KEY_OF_LAYER, layerBase(name), layerBase(name))) ||
+      (traceless && ["authz", "routing"].includes(layerBase(name)) && unscoredNow.has(name));
     // Without the layers that are off, would this trial still have passed? It needs a graded pass, and a conversation
     // needs one on its final turn (SS7.1, finalTurnCertifies).
     const restsOnOff = ([, , names]: Trial): boolean => {
@@ -1559,7 +1552,7 @@ export function evaluate(
       // Rows short of the count (a sealed holdout's failures have none) leave failures no re-run could name.
       if (pyEq(failed.length, gating)) settled.owned += 1;
     }
-    const rows = gatingRows(results);
+    const rows = capped(gatingFailRows(results).map(describe));
     reasons.push(
       `${gating} gating failure(s)` +
         (rows.length > 0 ? ": " + rows.join("; ") : "") +
@@ -1580,9 +1573,8 @@ export function evaluate(
     reasons.push(`infra rate ${fmt(infraRate, ".1%")} is above ` + `${fmt(maxInfraRate, ".1%")}`);
   }
   const missingRaw = get(summary, "missing_artifacts");
-  const missing = truthy(missingRaw) ? missingRaw : [];
-  if (truthy(missing)) {
-    reasons.push("missing artifacts: " + pyIter(missing).map(pyStr).join(", "));
+  if (truthy(missingRaw)) {
+    reasons.push("missing artifacts: " + pyIter(missingRaw).map(pyStr).join(", "));
   }
   const scored = intAdd(count(summary, "passes"), count(summary, "failures"));
   if (!scored) {
