@@ -22,8 +22,8 @@ fixture to ground data in.
 
 **Before writing, read in one reply**: those files and
 `${CLAUDE_PLUGIN_ROOT}/skills/generate/references/case-format.md`. Open another
-plugin file only where a line below names it for a case you are writing; you never
-need `skills/generate/SKILL.md`.
+plugin file only where a line below, or that page, names it for a case you are
+writing; you never need `skills/generate/SKILL.md`.
 
 - **Never more cases than the assignment's count.** One case may serve a unit, a
   finding and a rule; report what did not fit.
