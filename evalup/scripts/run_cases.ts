@@ -7049,7 +7049,7 @@ export function urlLoginNames(adapter: Dict): string[] {
     const authority = url.slice(host).replaceAll("?", "/").split("/")[0] as string;
     login(host, host + authority.lastIndexOf("@"));
     let at = url.indexOf("?") + 1;
-    for (const parameter of at === 0 ? [] : url.slice(at).replaceAll(";", "&").split("&")) {
+    for (const parameter of at === 0 ? [] : url.slice(at).split("&")) {
       const name = parameter.split("=")[0] as string;
       if (secretParameter(unquote(name))) login(at + name.length + 1, at + parameter.length);
       at += parameter.length + 1;

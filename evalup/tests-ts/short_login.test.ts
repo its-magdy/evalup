@@ -127,7 +127,7 @@ describe("a short login value", () => {
       ["three characters", "/back?token=${LOGIN}", "A7q", "/seen/account${LOGIN}/x"], ["one character", "/back?api_key=${LOGIN}", "q", "/seen/accountq/x"],
       ["one character alone", "/back/alone?key=${LOGIN}", "q", "/seen/${LOGIN}/x"], ["beside another", "/back?lang=de&password=${LOGIN}", "A7q", "/seen/account${LOGIN}/x"],
       ["a part of the value", "/back?token=staging/${LOGIN}", "A7q", "/seen/accountstaging/${LOGIN}/x"], ["a name from a variable", "/back?${PARAM}=${LOGIN}", "A7q", "/seen/account${LOGIN}/x"],
-      ["a query's start from a variable", "/back?${PREFIX}${LOGIN}", "A7q", "/seen/account${LOGIN}/x"], ["a semicolon", "/back?tenant=demo;token=${LOGIN}", "A7q", "/seen/account${LOGIN}/x"],
+      ["a query's start from a variable", "/back?${PREFIX}${LOGIN}", "A7q", "/seen/account${LOGIN}/x"], ["a semicolon, which is a part of the value", "/back?filter=status=open;key=${LOGIN}", "en", "/seen/accounten/x"],
       ["a path that reads like a parameter", "/back/key=${LOGIN}", "en", "/seen/accountkey=en/x"], ["a parameter that only looks like one", "/back?keyword=${LOGIN}", "en", "/seen/accounten/x"], ["a language", "/back?lang=${LOGIN}", "en", "/seen/accounten/x"], ["a path piece", "/back/${LOGIN}", "en", "/seen/accounten/x"],
     ] as [string, string, string, string][], async ([name, endpoint, value, want]) => {
       const { texts } = await observe(name, { endpoint: `POST ${endpoint}` }, { LOGIN: value, PARAM: "token", PREFIX: "tenant=demo&token=" });
@@ -162,7 +162,7 @@ describe("a short login value", () => {
       // names
       c("POST /c?a=1&apiKey=x${L}&lang=${G}", { L: "A7q", G: "en" }, "L"), c("POST /c&api%5Fkey=${L}", { L: "A7q" }, "L", { base: "http://h/?r=" }),
       c("POST /c?jwt=${L}&author=${G}&keyword=${G}", { L: "A7q", G: "en" }, "L"), c("POST /c?key${G}=${L}", { G: "en", L: "A7q" }, ""), c("POST /c?a=1&api_${K}=${L}", { K: "key", L: "A7q" }, "L"),
-      c("POST /c", { L: "A7q", G: "en" }, "L", { health: "/h?lang=${G}&access_token=${L}" }), c("POST /c?token=${L}&x=1&client_secret=${M};lang=${G}", { L: "A7q", M: "me", G: "en" }, "L,M"),
+      c("POST /c", { L: "A7q", G: "en" }, "L", { health: "/h?lang=${G}&access_token=${L}" }), c("POST /c?token=${L}&x=1&client_secret=${M}&lang=${G}", { L: "A7q", M: "me", G: "en" }, "L,M"), c("POST /c?filter=status=open;key=${G}", { G: "en" }, ""), c("POST /c?tenant=demo;token=${G}", { G: "en" }, ""),
       // where the query starts and ends, and in which text
       c("POST /c/key=${G}#token=${G}", { G: "en" }, ""), c("POST /c?a=b?token=${G}", { G: "en" }, ""), c("POST /c#?token=${G}", { G: "en" }, ""),
       c("POST /dict/key=${G}", { B: "http://h/?route=/api", G: "en" }, "", { base: "${B}" }), c("POST /dict&key=${G}", { B: "http://h/?route=/api", G: "en" }, "G", { base: "${B}" }),
