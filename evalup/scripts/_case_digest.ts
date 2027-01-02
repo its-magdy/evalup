@@ -107,7 +107,11 @@ function datasetCases(runDir: string): { cases: Map<string, Dict>; unread: numbe
   return { cases, unread };
 }
 
-const held = (case_: Dict): boolean => list(get(case_, "split")).includes("holdout");
+/** `split: holdout`, a string, is a validation error, but this file is read as written: it still marks a sealed case. */
+const held = (case_: Dict): boolean => {
+  const split = get(case_, "split");
+  return typeof split === "string" ? split.includes("holdout") : list(split).includes("holdout");
+};
 
 // -- the seal ---------------------------------------------------------------------------------------------------------
 

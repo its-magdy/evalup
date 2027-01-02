@@ -62,7 +62,7 @@ says why it exists. Send independent reads and calls together in one reply.
 | 1 | `judge.status: calibrated`, backed by its sidecar, for a judge-scored objective (none exists today) | `/evalup:analyze --label` |
 | 2 | Usable case count ≥ ~50 (~100 with a judge-scored objective) | `/evalup:generate --layer <layer> --count <N>`, then its review: a human accepts each training case and flips `gating`, never a holdout case |
 | 3 | A sealed holdout exists: `by_split.holdout` ≥ 20% of the usable count, with enough looks left | `/evalup:generate --layer <layer> --count <N>` with fresh, unread cases sealed by its §4, and one more regression run in the unlock's cost (the `dataset_version` bump needs a new pin). Looks spent → `/evalup:analyze --unseal` |
-| 4 | `stage: stable` (or an old `traffic`/`production`) | `/evalup:discover`, whose §6 sets it once the user confirms the boundaries hold |
+| 4 | `stage: stable` (or an old `traffic`/`production`) | `/evalup:discover`, which sets it once the user confirms the boundaries hold |
 | 5 | A budget, and its meter (below) | `/evalup:optimize --budget $N`, or ask |
 | 6 | White-box prompt access, and an edit that reaches the running app | none: gray-box or `repo_access: read-only` → recommendations only, written to findings, no edit |
 

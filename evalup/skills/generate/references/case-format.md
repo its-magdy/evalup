@@ -1,7 +1,8 @@
 # Case Format (`datasets/**/*.yaml`, under the state location)
 
-One file per case. Fields this page only names are in
-[case-fields.md](case-fields.md); a key neither lists is an error.
+One file per case. **A case that needs `identity` (a persona), `authz`, tool
+`order`, `args.calls`, `rows` or a `json_schema`: read
+[case-fields.md](case-fields.md) first.** A key neither page lists is an error.
 
 ```yaml
 schema_version: 1

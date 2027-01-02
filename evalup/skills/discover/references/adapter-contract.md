@@ -62,8 +62,11 @@ traces:
 
 tools:                         # every tool, with its side-effect class
   - { name: search_docs,   side_effects: safe-live }    # read-only
-  - { name: update_ticket, side_effects: needs-mock }   # changes shared state
-  - { name: send_email,    side_effects: never-live }   # external effect: email, payment, ticket
+  - { name: update_ticket, side_effects: needs-mock }   # changes shared state: the app's own wrapper must
+                               #   mock it, unless the run owns a disposable seeded fixture
+  - { name: send_email,    side_effects: never-live }   # external effect (email, payment, ticket): the
+                               #   wrapper must refuse it, unless it goes to a sandboxed double.
+                               # evalup neither provides nor sees that wrapper: tell the app's team
 
 environment:
   kind: live-readonly          # | seeded-staging | mocked | live-<something>; unknown: live-readonly

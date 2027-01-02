@@ -278,6 +278,7 @@ describe("gate --show-cases", () => {
     ["the case's verdict says holdout", () => make([{ ...sealedCase, doc: { holdout: true } }, other])],
     ["the manifest's sealed hashes hold the id", () => make([sealedCase, other], { manifest: { sealed_case_id_sha256: [sealedIdHash("c-zz-held")] } })],
     ["the dataset sealed the case since", () => make([{ ...sealedCase, data: { split: ["holdout"], input: { messages: [pd({ role: "user", content: SECRET })] } } }, other])],
+    ["the dataset marks it with a string split", () => make([{ ...sealedCase, data: { split: "holdout", input: { messages: [pd({ role: "user", content: SECRET })] } } }, other])],
     ["there is no manifest", () => make([sealedCase, other], { manifest: null })],
     ["the manifest is damaged", () => {
       make([sealedCase, other]);
