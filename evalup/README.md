@@ -586,7 +586,8 @@ of an unchanged app differ is not measured, so this is weaker evidence than
 is named and not compared, unless the scoring only got stricter (a check
 switched on): then it is compared, and named too. The first line counts every
 case that is not plainly unchanged, such as one that passed before and has no
-result now, and says "No change" only when there is none. It does not repeat
+result now. It says "No change" only when there is none but new cases that pass
+and cases that passed before and are not in this run. It does not repeat
 what `evalup gate` decides by itself, such as an infra rate over its limit.
 Canaries are left out. It exits `0` whatever it finds and `2` when the runs
 cannot be compared: to pass or fail a build, use `evalup gate`. A case sealed

@@ -1,5 +1,6 @@
 // #317: the first line of `evalup compare` against what closes `evalup gate --baseline` on the same pair. A skill quotes
-// that line alone, so it must never read "No change" over a case the gate closes on, nor over one that is not unchanged. Real runs, as in compare.test.ts;
+// that line alone, so it must never read "No change" over a case the gate closes on, nor over one that is neither unchanged nor passing in
+// the only run that has it. Real runs, as in compare.test.ts;
 // the last test cuts hundreds of pairs out of two of them and asks gate's and compare's own functions.
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
@@ -207,7 +208,7 @@ test("over generated pairs the first line agrees with the lists, with gate --bas
     throw new Error(message);
   };
   const number = (text: string, pattern: RegExp): number => [...text.matchAll(pattern)].reduce((sum, m) => sum + Number(m[1]), 0);
-  const seen: Record<string, number> = { closed: 0, open: 0, refused: 0, better: 0, worse: 0, no_change: 0, cannot_conclude: 0, undone: 0, rescored: 0, flaky: 0 };
+  const seen: Record<string, number> = { closed: 0, open: 0, refused: 0, better: 0, worse: 0, no_change: 0, cannot_conclude: 0, undone: 0, rescored: 0, flaky: 0, alongside: 0 };
   const hit = (what: string): void => {
     seen[what] = (seen[what] ?? 0) + 1;
   };
@@ -255,12 +256,17 @@ test("over generated pairs the first line agrees with the lists, with gate --bas
     const groups = [g.broken, g.fixed, g.flaky, g.unchanged, g.rescored, g.lost, g.gained, g.neither, g.notCompared, g.added, g.gone];
     check(groups.reduce((sum, group) => sum + group.length, 0) + canaries === list.length && g.canaries.length === canaries, "the lists do not add up");
     check((verdict === "no_change") === text.startsWith("No change"), "the verdict is not the line's");
-    if (verdict === "no_change") check(g.unchanged.length === list.length - canaries, "no change over a case that is not unchanged");
+    // In one run alone, and passing there.
+    const alongside = g.added.filter((f) => f.verdicts[1] === "pass").length + g.gone.filter((f) => f.verdicts[0] === "pass").length;
+    const steadyOnly = g.unchanged.length > 0 && g.unchanged.length + alongside === list.length - canaries;
+    if (verdict === "no_change") check(steadyOnly, "no change over a case that is not unchanged");
+    if (verdict === "no_change" && alongside > 0) hit("alongside");
     const listed = text.includes("more tries find more failures");
-    if (!listed && g.unchanged.length === list.length - canaries && list.length > canaries) check(verdict === "no_change", "every case is unchanged, and the line does not say so");
+    if (!listed && steadyOnly) check(verdict === "no_change", "nothing got worse or better, and the line does not say no change");
     const alone = number(text, /(\d+) (?:more )?cases? fails? now/g) + number(text, /(\d+) that passed before and failed now/g);
     const lost = number(text, /(\d+) (?:more )?that passed before got no result now/g);
-    const rest = number(text, /(\d+) cases? (?:is|are) not compared/g);
+    const rest = number(text, /(\d+) cases? (?:is|are) not compared/g) + number(text, /(\d+) new cases? pass/g) +
+      number(text, /(\d+) cases? that passed before (?:is|are) not in this run/g);
     check(alone + lost + rest === g.lost.length + g.gained.length + g.neither.length + g.notCompared.length + g.added.length + g.gone.length, "a case left out is not said, or twice");
     check(listed || number(text, /(\d+) still fails?\b/g) === g.flaky.length, "a case whose tries moved is not said");
     const strict = [...g.broken, ...g.fixed, ...g.flaky, ...g.rescored].filter((f) => f.strict.length > 0).length;
@@ -294,6 +300,6 @@ test("over generated pairs the first line agrees with the lists, with gate --bas
   }
   expect(wrong).toEqual([]);
   // The generator reaches every answer, often.
-  const least = { closed: 300, open: 200, refused: 1, better: 50, worse: 30, no_change: 15, cannot_conclude: 300, undone: 15, rescored: 50, flaky: 50 };
+  const least = { closed: 300, open: 200, refused: 1, better: 50, worse: 30, no_change: 15, cannot_conclude: 300, undone: 15, rescored: 50, flaky: 50, alongside: 5 };
   expect(Object.entries(least).filter(([key, n]) => (seen[key] as number) < n).map(([key]) => [key, seen])).toEqual([]);
 }, 60_000);

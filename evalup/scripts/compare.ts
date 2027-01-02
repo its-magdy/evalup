@@ -9,7 +9,7 @@
 // rule read the other way. stats.ts's keep rule decides the sentence, in both directions, over the cases that went between
 // pass and fail. Canaries are out of both, where comparison.json counts them. What else that gate's baseline comparison
 // closes on is on the first line too (an infra rate over its threshold is gate's own rule), and the line says "No change"
-// only when every case is in `unchanged`.
+// only when every case in both runs is in `unchanged` and every other one passes in the run that has it.
 //
 // A case sealed in the holdout since either run is counted and never named: not in the text, the JSON, an error, a path
 // or an answer. What is sealed is read from the manifests of every run beside the two, so for a run moved away from the
@@ -475,7 +475,7 @@ interface Said {
 
 /** What the flips between pass and fail leave out, a sentence each: the first line is all some readers read. `loud` may
  * be a break, and holds all that `gate --baseline` closes on beside a flip. The two together name every case that is not
- * in `unchanged`, so a line with neither may say "No change". */
+ * in `unchanged`. */
 function besides(g: Groups, said: Said = {}): { loud: string[]; quiet: string[] } {
   const loud: string[] = [];
   const quiet: string[] = [];
@@ -594,9 +594,17 @@ export function conclude(g: Groups, before: Side, after: Side): Conclusion {
     if (g.fixed.length + g.broken.length > 0) {
       return out("cannot_conclude", `Cannot conclude: of ${plural(n, "compared case")} none went between pass and fail.`);
     }
+    // A case in one run alone that passes there says nothing got worse or better, so it is counted and does not hedge.
+    const passes = (at: 0 | 1) => ({ verdicts }: Found): boolean => verdicts[at] === PASS;
+    const [came, went] = [g.added.filter(passes(1)).length, g.gone.filter(passes(0)).length];
+    const other = besides({ ...g, added: g.added.filter((f) => !passes(1)(f)), gone: g.gone.filter((f) => !passes(0)(f)) });
+    if (other.loud.length + other.quiet.length === 0) {
+      const text = [`No change: ${same}.`, ...(came > 0 ? [`${plural(came, "new case passes", "new cases pass")}.`] : []),
+        ...(went > 0 ? [`${plural(went, "case that passed before is", "cases that passed before are")} not in this run.`] : [])].join(" ");
+      return { verdict: "no_change", text, fixed, broken, n, p: null };
+    }
     const { loud, quiet } = besides(g);
-    const [first, ...others] = [...loud, ...quiet];
-    if (first === undefined) return out("no_change", `No change: ${same}.`);
+    const [first = "", ...others] = [...loud, ...quiet];
     const text = [`Cannot conclude: ${same}, but ${first[0]?.toLowerCase()}${first.slice(1)}`, ...others].join(" ");
     return { verdict: "cannot_conclude", text, fixed, broken, n, p: null };
   }

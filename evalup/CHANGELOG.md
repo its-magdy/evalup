@@ -793,7 +793,8 @@ says when a release bumps it.
   calls it a regression, or where it failed before and now fails a check it
   never failed. The first line follows `stats`' keep rule, both ways round, but
   leaves canaries out, which `comparison.json` counts. It says "No change" only
-  when every case is unchanged: one whose tries moved, that is scored more
+  when every case in both runs is unchanged and any other passes in the run
+  that has it (it is counted there): one whose tries moved, that is scored more
   strictly now, fails with no earlier result to compare, or lost its result is
   counted there, so whatever `gate --baseline` closes on against the run before
   is too. What the gate decides from this run alone, such as its infra rate, is

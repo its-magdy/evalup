@@ -178,7 +178,27 @@ describe("the first line", () => {
     }
   });
 
-  test("says no change only when every case is: one with no result in either run, a new one and a removed one are named", async () => {
+  test("a new case that passes and a removed one that passed do not hedge no change; any other new or removed one does", async () => {
+    const state = fresh();
+    const steady = { "c-1": "P", "c-2": "P" };
+    const [then, now, more] = await Promise.all([ran(state, { ...steady, "c-old": "P" }), ran(state, { ...steady, "c-new": "P" }, { id: AFTER }),
+      ran(state, { ...steady, "c-new": "P", "c-old": "P", "c-x": "P" }, { id: LATER })]);
+    const same = "No change: all 2 compared cases got the same result as before.";
+    const [got, grown, closed] = await Promise.all([compare(now, then), compare(more, then), gate(now, then)]);
+    expect(got.first).toBe(`${same} 1 new case passes. 1 case that passed before is not in this run.`);
+    expect([closed.rc, at(got.doc, "conclusion", "verdict"), ids(got.doc, "only_now"), ids(got.doc, "only_before")]).toEqual([0, "no_change", ["c-new"], ["c-old"]]);
+    expect(got.text).toContain("1 only in the run before: c-old (pass)");
+    expect(grown.first).toBe("No change: all 3 compared cases got the same result as before. 2 new cases pass.");
+    expect((await compare(then, more)).first).toBe("No change: all 3 compared cases got the same result as before. 2 cases that passed before are not in this run.");
+
+    const other = fresh();
+    const [failed, plain] = await Promise.all([ran(other, { ...steady, "c-x": "F" }), ran(other, steady, { id: AFTER })]);
+    const but = "Cannot conclude: all 2 compared cases got the same result as before, but 1 case";
+    expect((await compare(plain, failed)).first).toBe(`${but} is not compared: only in the run before.`);
+    expect((await compare(failed, plain)).first).toBe(`${but} fails now and has no earlier result to compare.`);
+  });
+
+  test("beside a case with no result in either run, a new one and a removed one do not read as no change", async () => {
     const state = fresh();
     const [then, now] = await Promise.all([ran(state, { "c-1": "P", "c-u": "U", "c-old": "P" }), ran(state, { "c-1": "P", "c-u": "I", "c-new": "P" }, { id: AFTER })]);
     expect((await compare(now, then)).first).toBe("Cannot conclude: the one compared case got the same result as before, but 3 cases are not compared: " +
